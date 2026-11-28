@@ -539,7 +539,7 @@
       </footer>`;
     overlay.appendChild(dialog); document.body.appendChild(overlay);
     const role = name => dialog.querySelector(`[data-role="${name}"]`);
-    const action = name => dialog.querySelector(`[data-action="${name}"]`);
+    const action = name => [...dialog.querySelectorAll('[data-action]')].find(node => node.dataset.action === name) || null;
     role('folder').textContent = normalizePath(folder);
     let batchPlan = null;
     let busy = false;

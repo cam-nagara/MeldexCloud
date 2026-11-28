@@ -815,6 +815,7 @@ function _toolMenuNavType(toolType) {
     board: 'board',
     calendar: 'calendar',
     csv: 'csv',
+    media: 'media',
     folder: 'folder',
   }[toolType] || 'page';
 }

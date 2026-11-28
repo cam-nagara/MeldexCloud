@@ -140,7 +140,10 @@ function setGroupBy(dbPath, prop, options = {}) {
 
 // renderPivotに統合（後述のrenderPivot改修で使用）
 
-function _dbValueMatchesAdvancedFilter(valueObj, filter) {
+function _dbValueMatchesAdvancedFilter(valueObj, filter, context = {}) {
+  if (typeof window !== 'undefined' && window.MeldexDynamicViewValues?.isDynamicOperator(filter?.operator)) {
+    return window.MeldexDynamicViewValues.matches(valueObj, filter, context) === true;
+  }
   const target = filter.field === 'status' ? (valueObj?.status || '') : (valueObj?.value || '');
   switch (filter.operator) {
     case 'equals': return target === filter.value;
@@ -153,13 +156,13 @@ function _dbValueMatchesAdvancedFilter(valueObj, filter) {
   }
 }
 
-function _dbValuesMatchAdvancedFilter(values, filter) {
+function _dbValuesMatchAdvancedFilter(values, filter, context = {}) {
   const list = Array.isArray(values) ? values : [];
   if (!list.length) return ['empty', 'not_contains', 'not_equals'].includes(filter.operator);
   if (filter.operator === 'not_equals' || filter.operator === 'not_contains') {
-    return list.every(v => _dbValueMatchesAdvancedFilter(v, filter));
+    return list.every(v => _dbValueMatchesAdvancedFilter(v, filter, context));
   }
-  return list.some(v => _dbValueMatchesAdvancedFilter(v, filter));
+  return list.some(v => _dbValueMatchesAdvancedFilter(v, filter, context));
 }
 
 // 互換テスト用: function _dbFilterValuesForCurrentView(values)
@@ -168,7 +171,7 @@ function _dbFilterValuesForCurrentView(values, filterMode) {
   return typeof filterValues === 'function' ? filterValues(list, undefined, filterMode) : list;
 }
 
-function _dbEntityPassesAdvancedFilters(entityData, filters, filterMode) {
+function _dbEntityPassesAdvancedFilters(entityData, filters, filterMode, context = {}) {
   if (!Array.isArray(filters) || filters.length === 0) return true;
   return filters.every(filter => {
     if (filter.property === '*') {
@@ -176,11 +179,11 @@ function _dbEntityPassesAdvancedFilters(entityData, filters, filterMode) {
         // 互換テスト用: .flatMap(vals => Array.isArray(vals) ? _dbFilterValuesForCurrentView(vals) : [])
         .flatMap(vals => Array.isArray(vals) ? _dbFilterValuesForCurrentView(vals, filterMode) : [])
         .filter(v => v && typeof v === 'object');
-      return _dbValuesMatchAdvancedFilter(allValues, filter);
+      return _dbValuesMatchAdvancedFilter(allValues, filter, context);
     }
     // 互換テスト用: const values = _dbFilterValuesForCurrentView(entityData?.[filter.property] || []);
     const values = _dbFilterValuesForCurrentView(entityData?.[filter.property] || [], filterMode);
-    return _dbValuesMatchAdvancedFilter(values, filter);
+    return _dbValuesMatchAdvancedFilter(values, filter, context);
   });
 }
 

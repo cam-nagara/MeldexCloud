@@ -20,6 +20,8 @@
   const _naturalSizeCache = new WeakMap();
 
   let _pdfjsPromise = null;
+  let _pdfWorker = null;
+  let _pdfWorkerReady = null;
   function ensurePdfjs() {
     if (!_pdfjsPromise) {
       // PDF.js v4.4.168 — Apache 2.0 (vendor/pdfjs/LICENSE, NOTICE)
@@ -33,10 +35,32 @@
 
   async function openDocument(url) {
     const lib = await ensurePdfjs();
+    // 編集後の再読込でも、同じ画面のワーカーを使う。文書のdestroyとは寿命を分ける。
+    // PDF.jsは明示的に渡されたworkerを文書終了時に破棄しない。
+    let worker = null;
+    if (typeof lib.PDFWorker === 'function') {
+      if (!_pdfWorker || _pdfWorker.destroyed) {
+        const next = new lib.PDFWorker();
+        _pdfWorker = next;
+        _pdfWorkerReady = next.promise.then(() => next).catch(error => {
+          if (_pdfWorker === next) { _pdfWorker = null; _pdfWorkerReady = null; }
+          try { next.destroy(); } catch {}
+          throw error;
+        });
+      }
+      worker = await _pdfWorkerReady;
+    }
     // 全体は順に読み込み（stream）、足りない部分だけ範囲指定で取る。先回りの範囲取得（autoFetch）は
     // 表示に要る部分の取得と取り合うため行わない（2026-11-27 計測。168MBのスキャンPDFで開くまで5〜10%短縮）。
-    return lib.getDocument({ url, disableAutoFetch: true }).promise;
+    return lib.getDocument({ url, disableAutoFetch: true, ...(worker ? { worker } : {}) }).promise;
   }
+
+  window.addEventListener?.('pagehide', event => {
+    if (event.persisted) return;
+    const worker = _pdfWorker;
+    _pdfWorker = null; _pdfWorkerReady = null;
+    if (worker && !worker.destroyed) { try { worker.destroy(); } catch {} }
+  });
 
   function cancelCanvasTask(canvas) {
     const task = canvas && _canvasRenderTasks.get(canvas);

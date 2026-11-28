@@ -25511,7 +25511,7 @@ if (typeof window !== 'undefined') {
   function setup(config, legacyOptions) {
     const opts = typeof config === 'string' || config instanceof Element ? { ...legacyOptions, toolbar: config } : config || {};
     const toolbar = typeof opts.toolbar === 'string' ? document.querySelector(opts.toolbar) : opts.toolbar;
-    if (!toolbar || toolbar.matches('.gb-toolbar-app--vertical')) return null;
+    if (!toolbar || toolbar.matches('.gb-toolbar-app--vertical, [data-toolbar-overflow="off"]')) return null;
     if (registry.has(toolbar)) {
       const entry = registry.get(toolbar);
       entry.keep = opts.keep || entry.keep;

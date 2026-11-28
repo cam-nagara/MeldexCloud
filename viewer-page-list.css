@@ -5,13 +5,21 @@
 .viewer-pages-settings { display: grid; gap: 4px; padding-block: 8px; }
 .viewer-pages-settings label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .viewer-pages-settings select { max-width: 100%; }
+#viewer-pages-thumbnail-settings:not([hidden]) { display: grid; gap: 4px; }
+#viewer-pages-thumbnail-size { flex: 1 1 80px; min-width: 0; max-width: 100%; }
+#viewer-pages-thumbnail-size:disabled { opacity: .5; }
 #viewer-pages-status, #viewer-pages-load-status { color: var(--fg2); }
-#viewer-pages-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-#viewer-pages-rows { position: relative; }
-.viewer-page-row { position: absolute; inset-inline: 0; height: 152px; display: grid; gap: 4px; padding-block: 4px; }
+#viewer-pages-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
+#viewer-pages-rows { position: relative; width: var(--viewer-grid-width, 100%); margin-inline: auto; }
+.viewer-page-row { position: absolute; inset-inline: 0; height: var(--viewer-row-height); display: grid; padding-block: 4px; }
 .viewer-page-row.viewer-page-spread { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .viewer-page-row[data-first-side="right"] > :only-child { grid-column: 2; }
-#viewer-pages-scroll .viewer-page-item { min-width: 0; height: 140px; white-space: normal; }
+#viewer-pages-scroll .viewer-page-item:not(.viewer-epub-toc-item) {
+  display: flex; flex-direction: column; align-items: center; min-width: 0; padding: 0; white-space: normal;
+}
+#viewer-pages-scroll .viewer-page-spread > :first-child { align-items: flex-end; }
+#viewer-pages-scroll .viewer-page-spread > :nth-child(2),
+#viewer-pages-scroll .viewer-page-spread[data-first-side="right"] > :only-child { align-items: flex-start; }
 #viewer-pages-scroll .viewer-page-item[aria-current="page"] { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--bg4); }
 /* ページの編集（PDFだけ）: 選択の印とドロップ位置（UI共通ルール: 行と行の間＝アクセント色2pxの水平線と左端の小円、
    横に並ぶページの間＝タブの並べ替えと同じ共通トークンの縦線）。強調は寸法を変えない。 */
@@ -29,9 +37,13 @@
 /* EPUBの目次（1行ずつ。字下げは階層） */
 .viewer-page-row.viewer-epub-toc-row { height: 30px; padding-block: 1px; grid-template-columns: minmax(0, 1fr); }
 #viewer-pages-scroll .viewer-epub-toc-item { height: 28px; display: block; text-align: start; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.viewer-page-preview { height: 112px; display: flex; justify-content: center; align-items: center; overflow: hidden; }
-.viewer-page-preview img, .viewer-page-preview canvas { max-width: 100%; max-height: 108px; object-fit: contain; }
-.viewer-page-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px; }
+.viewer-page-figure {
+  width: min(100%, calc(var(--viewer-thumbnail-height) * var(--viewer-thumbnail-aspect, 1)));
+  text-align: center;
+}
+.viewer-page-preview { display: block; min-height: 22px; }
+.viewer-page-preview img, .viewer-page-preview canvas { display: block; width: 100%; height: auto; }
+.viewer-page-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 20px; }
 #viewer-pages-resize { position: absolute; z-index: 2; inset: 0 calc(var(--note-toc-resize-hit, 8px) / -2) 0 auto; width: var(--note-toc-resize-hit, 8px); cursor: col-resize; touch-action: none; }
 .viewer-pages-open #display { margin-left: var(--viewer-page-list-width, 200px); }
 /* 本文と操作バーの左端を揃え、一覧が「ページ一覧」ボタンやシークバーを覆わない。 */
@@ -47,3 +59,42 @@
   :root:not([data-toolbar-density="desktop"]) #viewer-pages-close { min-width: var(--ui-h-touch); min-height: var(--ui-h-touch); }
   :root:not([data-toolbar-density="desktop"]) .viewer-pages-settings select { min-height: var(--ui-h-touch); }
 }
+.viewer-page-item.viewer-page-hidden .viewer-page-preview { opacity: .45; }
+.viewer-pdf-output-dialog { width: min(560px, calc(100vw - 32px)); max-width: 100%; height: min(760px, calc(100vh - 32px)); max-height: calc(100vh - 32px); margin: auto; box-sizing: border-box; overflow: hidden; border: 1px solid var(--border); border-radius: 10px; padding: 0; color: var(--fg); background: var(--bg2); box-shadow: 0 18px 60px rgb(0 0 0 / .45); }
+.viewer-pdf-output-dialog::backdrop { background: rgb(0 0 0 / .55); }
+.viewer-pdf-output-form { display: flex; flex-direction: column; gap: 12px; height: 100%; min-height: 0; }
+.viewer-pdf-output-form [data-field="scroll-body"] { display: grid; gap: 12px; min-height: 0; overflow: auto; padding: 18px 18px 0; }
+.viewer-pdf-output-form header, .viewer-pdf-output-form footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: 0 0 auto; padding: 0 18px; }
+.viewer-pdf-output-form header { padding-top: 18px; }
+.viewer-pdf-output-form footer { padding-bottom: 18px; }
+.viewer-pdf-output-form header button { border: 0; background: transparent; color: inherit; font-size: 22px; cursor: pointer; }
+.viewer-pdf-output-form label { display: grid; gap: 5px; }
+.viewer-pdf-output-form input:not([type="checkbox"]), .viewer-pdf-output-form select { min-height: 34px; box-sizing: border-box; width: 100%; padding: 5px 8px; color: inherit; background: var(--bg3); border: 1px solid var(--border); border-radius: 5px; }
+.viewer-pdf-output-form [data-field="proposal"] { padding: 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg3); }
+.viewer-pdf-output-form [data-field="visual-preview"] { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg3); }
+.viewer-pdf-output-form [data-field="visual-preview"] > [data-field="visual-preview-list"] { display: grid; gap: 8px; }
+.viewer-pdf-visual-preview-item { display: grid; gap: 4px; min-width: 0; }
+.viewer-pdf-visual-preview-images { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.viewer-pdf-visual-preview-images figure { display: grid; gap: 3px; min-width: 0; margin: 0; }
+.viewer-pdf-visual-preview-images figcaption { color: var(--fg2); font-size: 11px; }
+.viewer-pdf-visual-preview-images img { display: block; width: 100%; max-height: 150px; object-fit: contain; background: var(--bg); border: 1px solid var(--border); }
+.viewer-pdf-output-note { margin: 0; color: var(--fg2); font-size: 12px; }
+.viewer-pdf-book-analysis { max-height: 160px; overflow: auto; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg3); font-size: 12px; }
+.viewer-pdf-book-analysis ul { margin: 6px 0; padding-left: 18px; }
+.viewer-pdf-book-analysis li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; }
+.viewer-pdf-book-analysis li > label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.viewer-pdf-book-analysis li input[type="checkbox"] { width: auto; min-width: 16px; min-height: 16px; flex: 0 0 auto; }
+.viewer-pdf-book-analysis li small { grid-column: 1 / -1; }
+.viewer-pdf-book-analysis li .candidate-evidence { grid-column: 2; grid-row: 1; white-space: nowrap; }
+.viewer-pdf-book-analysis small, .viewer-pdf-book-pending { color: var(--fg2); }
+.viewer-pdf-output-form [data-field="status"] { min-height: 20px; color: var(--danger, #f88); }
+.viewer-pdf-output-form [data-field="arrangement-field"] { display: grid; gap: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg3); }
+.viewer-pdf-output-form [data-field="rescan-field"] { display: grid; gap: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg3); }
+.viewer-pdf-output-form [data-field="rescan-result"] { min-height: 20px; color: var(--fg2); }
+.viewer-pdf-output-form [data-field="deskew-field"] { display: grid; gap: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg3); }
+.viewer-pdf-arrangement-role { display: grid; grid-template-columns: 54px minmax(0, 1fr); align-items: center; gap: 8px; }
+.gb-ocr-proofing-pages { display: flex; flex-wrap: wrap; gap: 4px; max-height: 96px; overflow: auto; padding: 6px; border: 1px solid var(--border); border-radius: 6px; }
+.gb-ocr-proofing-detail { display: grid; gap: 6px; min-width: 0; }
+.gb-ocr-proofing-text { max-height: 140px; overflow: auto; white-space: pre-wrap; margin: 0; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg3); }
+.gb-ocr-proofing-candidate { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 0; border-top: 1px solid var(--border); }
+.gb-ocr-proofing-candidate small { color: var(--fg2); flex: 1 1 100%; }

@@ -9,14 +9,22 @@
   const rowsHost = document.getElementById('viewer-pages-rows');
   const mode = document.getElementById('viewer-pages-mode');
   const first = document.getElementById('viewer-pages-first');
+  const direction = document.getElementById('viewer-pages-direction');
+  const thumbnailSettings = document.getElementById('viewer-pages-thumbnail-settings');
+  const thumbnailSize = document.getElementById('viewer-pages-thumbnail-size');
+  const thumbnailFit = document.getElementById('viewer-pages-thumbnail-fit');
+  const defaultThumbnailSize = Number(thumbnailSize.defaultValue);
+  let savedThumbnailSize = defaultThumbnailSize;
   const grip = document.getElementById('viewer-pages-resize');
   const status = document.getElementById('viewer-pages-status');
   const folderStatus = document.getElementById('viewer-pages-load-status');
   const narrow = () => document.documentElement.dataset.toolbarDensity !== 'desktop' && matchMedia('(max-width: 820px)').matches;
-  const PAGE_ROW_HEIGHT = 152;
+  const THUMBNAIL_MAX_ASPECT_HEIGHT = 1.5;
+  const THUMBNAIL_ROW_EXTRA = 32;
   // EPUBは縮小画像ではなく本の目次（nav / NCX、無ければ章の一覧）を1行ずつ出す（viewer-epub.js）。
   const EPUB_ROW_HEIGHT = 30;
-  let rowHeight = PAGE_ROW_HEIGHT;
+  let rowHeight = EPUB_ROW_HEIGHT;
+  let drawnVersion = -1, drawnBegin = -1, drawnEnd = -1;
   const isEpub = () => !!Scene.isEpub?.() && !!window.MeldexViewerEpub?.isReady?.();
   const heading = pane.querySelector('.viewer-pages-header strong');
   function epubEntries() {
@@ -35,6 +43,8 @@
     const entries = source && signature.startsWith('epub:') && !reveal && source.length ? source : epubEntries();
     const nextSignature = 'epub:' + entries.length + ':' + Scene.getIndex();
     rowHeight = EPUB_ROW_HEIGHT;
+    rowsHost.style.setProperty('--viewer-row-height', rowHeight + 'px');
+    rowsHost.style.removeProperty('--viewer-grid-width');
     if (heading) heading.textContent = '目次';
     if (source !== entries || signature !== nextSignature) {
       source = entries; signature = nextSignature;
@@ -117,11 +127,32 @@
   function schedule() {
     if (!frame) frame = requestAnimationFrame(() => { frame = 0; draw(); });
   }
+  function resizeThumbnails() {
+    if (!visible || isEpub()) return;
+    const columns = mode.value === 'spread' ? 2 : 1;
+    const gridWidth = thumbnailFit.checked ? scroll.clientWidth : Number(thumbnailSize.value) * columns;
+    const height = Math.ceil(gridWidth / columns * THUMBNAIL_MAX_ASPECT_HEIGHT);
+    rowsHost.style.setProperty('--viewer-grid-width', gridWidth + 'px');
+    rowsHost.style.setProperty('--viewer-thumbnail-height', height + 'px');
+    const nextRowHeight = height + THUMBNAIL_ROW_EXTRA;
+    if (rowHeight !== nextRowHeight) {
+      const anchor = scroll.scrollTop / rowHeight;
+      rowHeight = nextRowHeight;
+      rowsHost.style.setProperty('--viewer-row-height', rowHeight + 'px');
+      rowsHost.style.height = groups.length * rowHeight + 'px';
+      scroll.scrollTop = anchor * rowHeight;
+    }
+  }
   function sync(reveal = false) {
     const nextIdentity = Scene.preferenceIdentity();
     if (identity !== nextIdentity) {
       identity = nextIdentity;
       const saved = prefs.read(identity);
+      thumbnailSize.value = Number.isFinite(saved.thumbnailSize) ? saved.thumbnailSize : defaultThumbnailSize;
+      savedThumbnailSize = Number(thumbnailSize.value);
+      thumbnailFit.checked = saved.thumbnailFit !== false;
+      thumbnailSize.disabled = thumbnailFit.checked;
+      window.GBUI?.refreshRangeFill(thumbnailSize);
       visible = saved.visible === true;
       width = Number.isFinite(saved.width) ? Math.max(160, Math.min(480, saved.width)) : 200;
       // 閉じている間は位置を読み書きしない（読むだけで配置の計算が走る）。開く時に先頭へ戻す。
@@ -133,24 +164,27 @@
     }
     mode.value = Scene.getMode();
     first.value = Scene.getFirstSide();
+    direction.value = Scene.getDirection();
     first.disabled = mode.value === 'single';
     if (!visible) {
       // 閉じている間はページの組み分けを作らない。開いた時に作り直す（起動直後の最初の画像を待たせない）。
       source = null;
       return;
     }
-    if (isEpub()) { syncEpub(reveal); return; }
-    if (rowHeight !== PAGE_ROW_HEIGHT) { rowHeight = PAGE_ROW_HEIGHT; source = null; signature = ''; }
+    const epub = isEpub();
+    thumbnailSettings.hidden = epub;
+    if (epub) { syncEpub(reveal); return; }
+    resizeThumbnails();
     if (heading && heading.textContent !== 'ページ一覧') heading.textContent = 'ページ一覧';
     const items = Scene.getItems();
     const names = new Set(items.map(item => item.name));
     extraEntries = folderEntries.filter(entry => !names.has(entry.name));
-    const nextSignature = mode.value + ':' + (Scene.getDirection?.() || '') + ':' + first.value + ':' + Scene.getIndex() + ':' + items.map(item => item.w + 'x' + item.h).join(',') + ':' + extraEntries.length;
+    const nextSignature = mode.value + ':' + (Scene.getDirection?.() || '') + ':' + first.value + ':' + Scene.getIndex() + ':' + items.map((item, index) => item.w + 'x' + item.h + (Scene.isPdfPageHidden(index) ? 'h' : '')).join(',') + ':' + extraEntries.length;
     if (source !== items || signature !== nextSignature) {
       source = items; signature = nextSignature;
       groups = []; indexRows = [];
       for (let i = 0; i < items.length;) {
-        let group = Scene.getGroup(i);
+        let group = Scene.isPdfPageHidden(i) ? [i] : Scene.getGroup(i).filter((n, j) => n === i + j);
         if (i < Scene.getIndex() && group.includes(Scene.getIndex())) group = group.filter(n => n < Scene.getIndex());
         if (!group.length) break;
         group.forEach(n => { indexRows[n] = groups.length; });
@@ -177,6 +211,14 @@
       loadFolder();
     }
   }
+  function setThumbnailAspect(preview, width, height) {
+    if (width > 0 && height > 0) preview.parentElement.style.setProperty('--viewer-thumbnail-aspect', width / height);
+  }
+  function showThumbnail(preview, canvas) {
+    setThumbnailAspect(preview, canvas.width, canvas.height);
+    preview.onclick = null;
+    preview.replaceChildren(canvas);
+  }
   function makeCell(index) {
     const item = source[index] || extraEntries[index - source.length];
     const extra = index >= source.length;
@@ -186,11 +228,16 @@
     const current = Scene.getGroup(Scene.getIndex()).includes(index);
     button.setAttribute('aria-current', current ? 'page' : 'false');
     const label = Scene.isPdf() ? 'ページ ' + (index + 1) : item.name || item.path;
-    button.title = label; button.setAttribute('aria-label', label);
+    const hidden = Scene.isPdfPageHidden(index);
+    const displayLabel = hidden ? label + '（非表示）' : label;
+    button.title = displayLabel; button.setAttribute('aria-label', displayLabel);
+    button.classList.toggle('viewer-page-hidden', hidden);
+    const figure = document.createElement('span'); figure.className = 'viewer-page-figure';
     const preview = document.createElement('span'); preview.className = 'viewer-page-preview';
+    figure.appendChild(preview);
     if (Scene.isPdf()) {
       const cached = cache.get(index);
-      if (cached) preview.appendChild(cached);
+      if (cached) showThumbnail(preview, cached);
       else { preview.textContent = 'PDF'; button.dataset.pending = 'true'; }
     } else if (!extra && item.type === 'image') {
       const image = document.createElement('img'); image.loading = 'lazy'; image.alt = '';
@@ -199,14 +246,21 @@
       Promise.resolve(window.MeldexPwaFileUrl?.ensureDisplayUrl?.(thumbnail)).then(info => {
         if (image.isConnected) image.src = info?.url || thumbnail;
       }).catch(() => { if (image.isConnected) preview.textContent = '画像'; });
+      image.onload = () => setThumbnailAspect(preview, image.naturalWidth, image.naturalHeight);
       image.onerror = () => { preview.textContent = '画像'; };
       preview.appendChild(image);
     } else preview.textContent = item.type === 'video' ? '▶ 動画' : item.type === 'audio' ? '♪ 音声' : /\.pdf$/i.test(item.name) ? 'PDF' : 'ファイル';
-    const text = document.createElement('span'); text.className = 'viewer-page-label'; text.textContent = label;
-    button.append(preview, text);
+    const text = document.createElement('span'); text.className = 'viewer-page-label';
+    text.textContent = Scene.isPdf() ? 'p' + (index + 1) + (hidden ? '（非表示）' : '') : displayLabel;
+    figure.appendChild(text);
+    button.appendChild(figure);
     // ページの編集（PDFだけ）の選択の印・ドラッグ・説明を付ける（viewer-page-edit.js）
     window.MeldexViewerPageEdit?.decorateCell?.(button, index, { pdf: Scene.isPdf(), extra });
     button.onclick = async () => {
+      if (hidden) {
+        Scene.flashStatus('目次の右クリックから、このページを再表示できます');
+        return;
+      }
       Scene.pause();
       if (!extra) Scene.goToIndex(groups[indexRows[index]]?.[0] ?? index);
       else if (/\.pdf$/i.test(item.name)) await Scene.reopenWithUrl('viewer.html?pdf=' + encodeURIComponent(item.path));
@@ -226,9 +280,11 @@
     if (!visible || !source) return;
     const begin = Math.max(0, Math.floor(scroll.scrollTop / rowHeight) - 1);
     const end = Math.min(groups.length, begin + Math.ceil(scroll.clientHeight / rowHeight) + 3);
+    if (drawnVersion === version && drawnBegin === begin && drawnEnd === end) { pump(); return; }
+    drawnVersion = version; drawnBegin = begin; drawnEnd = end;
     const fragment = document.createDocumentFragment();
     for (let i = begin; i < end; i++) {
-      const row = document.createElement('div'); row.className = 'viewer-page-row'; row.style.top = i * rowHeight + 'px';
+      const row = document.createElement('div'); row.className = 'viewer-page-row'; row.style.top = 'calc(var(--viewer-row-height) * ' + i + ')';
       if (signature.startsWith('epub:')) {
         row.classList.add('viewer-epub-toc-row');
         row.appendChild(makeEpubCell(i));
@@ -269,7 +325,7 @@
           const page = await doc.getPage(index + 1);
           if (stamp !== version || !visible || !cell.isConnected) continue;
           const natural = page.getViewport({ scale: 1 });
-          const viewport = page.getViewport({ scale: Math.min(108 / natural.width, 108 / natural.height) });
+          const viewport = page.getViewport({ scale: Math.min(240 / natural.width, 360 / natural.height) });
           const canvas = document.createElement('canvas');
           canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
           const task = page.render({ canvasContext: canvas.getContext('2d'), viewport });
@@ -286,8 +342,14 @@
           if (stamp !== version || !visible) continue;
           cache.set(index, canvas);
           if (cache.size > 64) cache.delete(cache.keys().next().value);
-          if (cell.isConnected) cell.querySelector('.viewer-page-preview').replaceChildren(canvas);
-          else schedule();
+          if (cell.isConnected) showThumbnail(cell.querySelector('.viewer-page-preview'), canvas);
+          else {
+            const current = rowsHost.querySelector('.viewer-page-item[data-index="' + index + '"] .viewer-page-preview');
+            if (current) {
+              delete current.closest('.viewer-page-item').dataset.pending;
+              showThumbnail(current, canvas);
+            }
+          }
         } catch (_) {
           if (cell.isConnected) {
             const preview = cell.querySelector('.viewer-page-preview');
@@ -305,6 +367,25 @@
   // 選んで閉じたら選択欄からフォーカスを外し、続く矢印キーをページ送りにする（表示モードを変えない）。
   mode.onchange = () => { Scene.setMode(mode.value); sync(true); window.MeldexViewerControls?.releaseViewSelect?.(mode); };
   first.onchange = () => { Scene.setFirstSide(first.value); sync(true); window.MeldexViewerControls?.releaseViewSelect?.(first); };
+  direction.onchange = () => { Scene.setDirection(direction.value); sync(true); window.MeldexViewerControls?.releaseViewSelect?.(direction); };
+  thumbnailFit.onchange = () => {
+    const next = thumbnailFit.checked;
+    if (!save({ thumbnailFit: next })) thumbnailFit.checked = !next;
+    thumbnailSize.disabled = thumbnailFit.checked;
+    resizeThumbnails();
+    schedule();
+  };
+  thumbnailSize.oninput = () => { resizeThumbnails(); schedule(); };
+  thumbnailSize.onchange = () => {
+    const next = Number(thumbnailSize.value);
+    if (save({ thumbnailSize: next })) savedThumbnailSize = next;
+    else {
+      thumbnailSize.value = savedThumbnailSize;
+      window.GBUI?.refreshRangeFill(thumbnailSize);
+      resizeThumbnails();
+      schedule();
+    }
+  };
   scroll.addEventListener('scroll', schedule, { passive: true });
   pane.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); setVisible(false); } });
   function resize(value, persist) {
@@ -328,7 +409,7 @@
       e.preventDefault(); e.stopPropagation(); resize(width + (e.key === 'ArrowLeft' ? -16 : 16), true);
     }
   };
-  new ResizeObserver(schedule).observe(scroll);
+  new ResizeObserver(() => { resizeThumbnails(); schedule(); }).observe(scroll);
   window.addEventListener('viewer-page-state', () => sync());
   window.addEventListener('viewer-page-settings-save', e => {
     status.textContent = e.detail.ok ? '' : '表示設定を保存できませんでした。もう一度操作してください';
@@ -338,6 +419,7 @@
   window.MeldexViewerPageList = Object.freeze({
     redraw() { signature = ''; source = null; cache.clear(); version++; sync(); },
     isVisible: () => visible,
+    setVisible,
     rowsHost, scroll,
   });
   Scene.ready.then(() => sync(true));

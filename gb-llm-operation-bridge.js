@@ -3,7 +3,7 @@
   'use strict';
 
   const CLIENT_TOOL_NAMES = new Set([
-    'llm_list_ui_controls', 'llm_ui_action', 'configure_form_view', 'history_restore_confirm', 'search_manual', 'read_manual',
+    'llm_list_ui_controls', 'llm_ui_action', 'configure_form_view', 'configure_sheet_view_filters', 'history_restore_confirm', 'auto_workflow_confirm', 'document_workflow_confirm', 'search_manual', 'read_manual',
   ]);
   const CONTROL_SELECTOR = [
     '[data-action]',
@@ -732,6 +732,99 @@
     };
   }
 
+  async function configureSheetViewFilters(args = {}) {
+    const dbPath = _normalizePath(args.db_path || args.dbPath || args.path || '');
+    if (!dbPath) throw new Error('db_path は必須です');
+    _requirePathUnlocked(dbPath);
+    const activePath = typeof state !== 'undefined' ? _normalizePath(state.currentDbPath || '') : '';
+    const activePane = typeof _dbFindActiveTabPaneForPath === 'function' && _dbFindActiveTabPaneForPath(dbPath);
+    if (activePath !== dbPath && !activePane) throw new Error('対象シートを現在の画面で開いてください');
+    const operation = String(args.operation || 'set').trim().toLowerCase();
+    const paneState = typeof _currentPaneState === 'function' ? (_currentPaneState() || {}) : {};
+    const requestedViewId = String(args.view_id || args.viewId || '').trim();
+    const options = { currentViewId: requestedViewId, ctx: paneState };
+    if (options.currentViewId && paneState.currentViewId && options.currentViewId !== String(paneState.currentViewId)) throw new Error('指定した表示は現在の表示と一致しません');
+    let current = typeof getCurrentDbViewConfigEntry === 'function' ? getCurrentDbViewConfigEntry(dbPath, options) : null;
+    // Cloud では、Dropbox の表示設定を読み込んだ直後に通常の表示設定キャッシュが
+    // まだ空のことがある。表示中のシートと保存済み設定を同じパスで照合し、指定された
+    // 表示ID（なければ現在の表示番号）だけを候補にする。任意の別表示へはフォールバックしない。
+    if (!current && activePath === dbPath && typeof _readDbViewConfigForBridge === 'function') {
+      const bridgeConfig = _readDbViewConfigForBridge(dbPath);
+      const bridgeViews = Array.isArray(bridgeConfig?.savedViews) ? bridgeConfig.savedViews : [];
+      let bridgeIndex = requestedViewId
+        ? bridgeViews.findIndex(view => String(view?.id || '') === requestedViewId)
+        : -1;
+      if (bridgeIndex < 0 && !requestedViewId && Number.isInteger(paneState.currentViewIdx)) bridgeIndex = paneState.currentViewIdx;
+      if (bridgeIndex < 0 && !requestedViewId && Number.isInteger(bridgeConfig?.currentViewIdx)) bridgeIndex = bridgeConfig.currentViewIdx;
+      if (bridgeIndex >= 0 && bridgeViews[bridgeIndex]) current = bridgeViews[bridgeIndex];
+    }
+    if (!current) throw new Error('対象シートの表示設定が見つかりません');
+    if (args.view_name && String(current.name || '') !== String(args.view_name)) throw new Error('指定した表示名は現在の表示と一致しません');
+    if (operation === 'read') {
+      const liveCtx = typeof _currentPaneState === 'function' ? (_currentPaneState() || {}) : paneState;
+      const bridgeConfig = _readDbViewConfigForBridge(dbPath);
+      const bridgeViews = Array.isArray(bridgeConfig.savedViews) ? bridgeConfig.savedViews : [];
+      const bridgeIndex = Number.isInteger(liveCtx.currentViewIdx) ? liveCtx.currentViewIdx : (Number.isInteger(bridgeConfig.currentViewIdx) ? bridgeConfig.currentViewIdx : 0);
+      const bridgeView = bridgeViews[bridgeIndex] || {};
+      const contextualFilters = typeof getAdvancedFilters === 'function' ? getAdvancedFilters(dbPath, { ...options, ctx: liveCtx }) : [];
+      const apiFilters = contextualFilters.length ? contextualFilters : (typeof getAdvancedFilters === 'function' ? getAdvancedFilters(dbPath) : []);
+      const currentFilters = apiFilters.length ? apiFilters : (Array.isArray(bridgeView.advancedFilters) ? bridgeView.advancedFilters : current.advancedFilters);
+      return { ok: true, db_path: dbPath, view_name: current.name || '', filters: Array.isArray(currentFilters) ? currentFilters : [] };
+    }
+    if (operation !== 'set') throw new Error('operation は read または set を指定してください');
+    const filters = Array.isArray(args.filters) ? args.filters : [];
+    if (!window.MeldexDynamicViewValues?.validateAiFilterRequest) throw new Error('動的条件の判定機構が読み込まれていません');
+    const normalized = filters.map(filter => {
+      const request = filter && typeof filter === 'object' ? { ...filter } : {};
+      const checked = window.MeldexDynamicViewValues?.validateAiFilterRequest?.(request, {
+        workspaceId: String(window.MeldexWorkspaces?.getActiveId?.() || '').trim(),
+      });
+      if (!checked.ok) throw new Error(checked.reason || '動的条件を検証できません');
+      return checked.filter;
+    });
+    const previousConfig = _readDbViewConfigForBridge(dbPath);
+    const nextConfig = typeof structuredClone === 'function' ? structuredClone(previousConfig) : JSON.parse(JSON.stringify(previousConfig));
+    const before = { localStorage: _captureLocalStorageAll(), control: null };
+    const views = Array.isArray(nextConfig.savedViews) ? nextConfig.savedViews : [];
+    const targetViewId = options.currentViewId || String(paneState.currentViewId || '').trim();
+    let viewIndex = targetViewId ? views.findIndex(view => String(view?.id || '') === targetViewId) : -1;
+    if (viewIndex < 0) viewIndex = views.findIndex(view => String(view?.name || '') === String(current.name || ''));
+    if (viewIndex < 0 && Number.isInteger(paneState.currentViewIdx)) viewIndex = paneState.currentViewIdx;
+    if (viewIndex < 0) viewIndex = Number.isInteger(previousConfig.currentViewIdx) ? previousConfig.currentViewIdx : 0;
+    if (!views[viewIndex]) throw new Error('現在の表示を保存設定から特定できません');
+    views[viewIndex].advancedFilters = normalized;
+    nextConfig.savedViews = views;
+    nextConfig.currentViewIdx = viewIndex;
+    // 即時保存できる環境では、通常保存を先に予約してから即時保存すると、Cloudの
+    // デバウンス中の要求が新しい保存を無効化し、成功した設定まで失敗扱いになる。
+    // チャット操作は一度だけ即時保存し、履歴はこの処理の完了後にまとめて記録する。
+    const saved = typeof saveDbViewConfigImmediate === 'function'
+      ? await saveDbViewConfigImmediate(dbPath, nextConfig, { ctx: paneState, skipHistory: true }) !== false
+      : (typeof saveDbViewConfig === 'function'
+        ? saveDbViewConfig(dbPath, nextConfig, { historyLabel: 'チャットAI: シート表示条件', ctx: paneState }) !== false
+        : false);
+    if (!saved) throw new Error('表示条件を保存できませんでした');
+    let backendSaved = true;
+    if (typeof saveDbViewConfigImmediate === 'function' && typeof MeldexSheetViewConfigEnvironment?.put === 'function') {
+      backendSaved = (await saveDbViewConfigImmediate(dbPath, getDbViewConfig(dbPath), { ctx: paneState })) !== false;
+    } else if (typeof flushPendingDbViewConfigBackendSave === 'function') {
+      backendSaved = (await flushPendingDbViewConfigBackendSave(dbPath)) !== false;
+    }
+    if (!backendSaved) {
+      _writeDbViewConfigForBridge(dbPath, previousConfig);
+      if (typeof _clearDbViewConfigReadMemo === 'function') _clearDbViewConfigReadMemo();
+      throw new Error('表示条件を保存できませんでした。元の条件を保持しました');
+    }
+    if (typeof state !== 'undefined' && state.currentDbPath === dbPath) {
+      try { if (typeof renderPivot === 'function') renderPivot(typeof _currentPaneState === 'function' ? _currentPaneState() : undefined); } catch {}
+    }
+    await _nextFrame();
+    const after = { localStorage: _captureLocalStorageAll(), control: null };
+    const changedKeys = _storageChangedKeys(before.localStorage, after.localStorage);
+    const historyPushed = _pushOperationHistory('LLM操作: シート表示条件', before, after, changedKeys, dbPath);
+    return { ok: true, saved: true, db_path: dbPath, view_name: current.name || '', filters: normalized, history: historyPushed, changed_keys: changedKeys };
+  }
+
   function _dbFolderNotePathForBridge(dbPath) {
     const normalized = _normalizePath(dbPath);
     if (!normalized) return '';
@@ -765,6 +858,7 @@
       if (name === 'llm_list_ui_controls') return listControls(args);
       if (name === 'llm_ui_action') return await uiAction(args);
       if (name === 'configure_form_view') return await configureFormView(args);
+      if (name === 'configure_sheet_view_filters') return await configureSheetViewFilters(args);
       if (name === 'history_restore_confirm') {
         const path = String(args.path || '');
         const version = String(args.version || '');
@@ -773,6 +867,31 @@
         const message = `AIから履歴版を復元しますか？\n\n対象: ${path}\n保存版: ${version}\n\n現在の内容は復元前に自動保存されます。`;
         const approved = typeof cfConfirm === 'function'
           ? await cfConfirm(message, { danger: true, okLabel: 'この版へ復元' })
+          : false;
+        return { ok: !!approved, approved: !!approved };
+      }
+      if (name === 'auto_workflow_confirm') {
+        const workflow = args.workflow || {};
+        const summary = JSON.stringify({
+          name: workflow.name || '', input: workflow.input || {}, destination: workflow.destination || {},
+        }, null, 2);
+        const message = `このオートを実行しますか？\n\n${summary}\n\n保存先への登録・更新を行います。`;
+        const approved = typeof cfConfirm === 'function'
+          ? await cfConfirm(message, { danger: false, okLabel: 'このオートを実行' })
+          : false;
+        return { ok: !!approved, approved: !!approved };
+      }
+      if (name === 'document_workflow_confirm') {
+        const source = String(args.source || '');
+        const workflow = args.workflow || {};
+        const renameOnly = workflow.rename_only === true;
+        const destination = workflow.destination_root || workflow.output_folder || workflow.output_path || '';
+        if (!source || (!destination && !(renameOnly && workflow.rename_name))) return { ok: false, approved: false, error: '原本と保存先が不足しています' };
+        const message = renameOnly
+          ? `このPDFの書名だけを変更しますか？\n\n原本: ${source}\n変更後: ${workflow.rename_name}\n\n確認後に一度だけ実行します。`
+          : `このPDFを分類・保存しますか？\n\n原本: ${source}\n保存先: ${destination}\n\n原本の移動を含む場合は、確認後に一度だけ実行します。`;
+        const approved = typeof cfConfirm === 'function'
+          ? await cfConfirm(message, { danger: true, okLabel: renameOnly ? '書名を変更する' : '分類・保存する' })
           : false;
         return { ok: !!approved, approved: !!approved };
       }
@@ -800,6 +919,7 @@
     listControls,
     uiAction,
     configureFormView,
+    configureSheetViewFilters,
     handleClientToolRequest,
     promptSummary,
     isClientTool(name) {

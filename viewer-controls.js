@@ -209,7 +209,7 @@
   // ツールバーのボタンにフォーカスが残っていても（再生ボタンを押した直後など）矢印キー等の
   // ビューワー操作は効かせ、Space/Enter だけはボタン自身の押下に任せる。シークバーでは
   // 矢印キー等をスライダー操作に任せる（値の変更がそのまま前後移動になる）。
-  const VIEW_SELECTS = '#sel-mode, #sel-direction, #viewer-pages-mode, #viewer-pages-first';
+  const VIEW_SELECTS = '#sel-mode, #sel-direction, #viewer-pages-mode, #viewer-pages-first, #viewer-pages-direction';
   const RANGE_NATIVE_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
   function shouldLeaveKeyToFocusedControl(e) {
     const target = e.target;

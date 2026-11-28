@@ -6,6 +6,8 @@
       parameters:{type:'object',properties:{path:{type:'string'}},required:['path'],additionalProperties:false}},
     {name:'write_file',description:'参照対象のテキストを作成・更新する。既存ファイルは直前read_fileの全文とetagが必須。構造化データは専用操作を使う。',
       parameters:{type:'object',properties:{path:{type:'string'},content:{type:'string'},expected_etag:{type:'string'}},required:['path','content'],additionalProperties:false}},
+    {name:'configure_sheet_view_filters',description:'現在開いているシート表示の条件を読む、または保存する。動的条件は閲覧者と時刻に応じて表示時に判定する。',
+      parameters:{type:'object',properties:{db_path:{type:'string'},operation:{type:'string',enum:['read','set']},view_id:{type:'string'},view_name:{type:'string'},filters:{type:'array',items:{type:'object'}}},required:['db_path','operation'],additionalProperties:false}},
   ];
   const fail=(message,code='invalid_tool_input')=>Object.assign(new Error(message),{code});
   function normalize(path){
@@ -92,6 +94,12 @@
         current();
         if(!definitions.some(d=>d.name===name))throw fail('宣言されていないツールは実行できません','unknown_tool');
         const args=parseArguments(input),allowed=name==='read_file'?['path']:['path','content','expected_etag'];
+        if(name==='configure_sheet_view_filters'){
+          const bridge=global.GBMeldexLlmOperations?.handleClientToolRequest;
+          if(typeof bridge!=='function')throw fail('シート表示条件の画面操作口が利用できません','client_tool_unavailable');
+          const result=await bridge({name,args});
+          return JSON.stringify(result||{ok:false,error:'表示条件の保存結果を確認できません'});
+        }
         if(typeof args.path!=='string'||Object.keys(args).some(key=>!allowed.includes(key)))throw fail('ツールの引数が不正です');
         const path=resolvePath(body,args.path);
         if(name==='read_file'){

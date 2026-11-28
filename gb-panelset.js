@@ -1376,29 +1376,23 @@
             }
             panelsetNode.activeGroupId = g.id;
             pane.activeTabIndex = tabIdx;
-            if (panelsetNode.collapsed) {
-              // 展開時は親splitの保存幅と折りたたみDOMも復元する必要がある。
-              // collapsedだけを書き換えると本体がレール幅のままになる。
-              _setPanelsetCollapsed(panelsetNode, false, { skipActivePaneCallback: true });
-              if (!body.isConnected) {
-                // 開く時に全体描画が走ると（退避した中身はその場で開けないため）、この本体は画面から外れ、
-                // 新しい本体へ選んだタブが描かれている。ここで外れた本体へもう一度描くと、本物の中身
-                // （オプションパネル等）が外れた本体へ移され、右サイドバーが空になる（M-014 ボード網羅テストで発見）。
-                if (typeof GBPaneBridge?.refreshPaneAfterTabSwitch === 'function') {
-                  GBPaneBridge.refreshPaneAfterTabSwitch(pane.id, { previousActivePane: null });
-                }
-                if (typeof GBLayout?.saveLayout === 'function') GBLayout.saveLayout();
-                return;
-              }
-            } else {
-              panelsetNode.collapsed = false;
-              delete panelsetNode._userCollapsed;
-              col.classList.remove('gb-dock-collapsed');
-              body.style.display = 'flex';
-            }
+            // 閉じた右レールでも次のパネルの枠を先に作る。展開で全体描画へ
+            // 戻ると、メインのビューワーやシートまで取り付け直してしまう。
             body.replaceChildren();
             if (g.root && typeof GBLayout?.renderNode === 'function') {
               body.appendChild(GBLayout.renderNode(g.root, depth));
+            }
+            if (panelsetNode.collapsed) {
+              _setPanelsetCollapsed(panelsetNode, false, {
+                skipActivePaneCallback: true, rightDockContentPrepared: true,
+              });
+              if (!body.isConnected) {
+                // 局所切替が使えない画面では、全体描画で新しくできた枠だけを更新する。
+                if (typeof GBPaneBridge?.refreshPaneAfterTabSwitch === 'function') {
+                  GBPaneBridge.refreshPaneAfterTabSwitch(pane.id, { previousActivePane: null });
+                }
+                return;
+              }
             }
             dockBar.querySelectorAll('.gb-dock-icon[data-tab-id]').forEach(icon => {
               const active = icon.dataset.groupId === g.id

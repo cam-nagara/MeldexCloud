@@ -1233,7 +1233,7 @@ const GBLayout = (() => {
     };
   }
 
-  function _toggleFixedRailInPlace(node) {
+  function _toggleFixedRailInPlace(node, options) {
     if (!node || node.type !== 'panelset') return false;
     const isChat = node.meldexRole === 'chat-sidebar';
     if (node.meldexRole !== 'left-sidebar' && node.meldexRole !== 'right-sidebar' && !isChat) return false;
@@ -1249,7 +1249,9 @@ const GBLayout = (() => {
     // （.gb-legacy-snapshot-host）だけが置かれる。その場合は全体描画で本物を取り付け直す。
     // 本物が残っていて写しが重なっているだけなら、写しを外して（取り付け処理と同じ）その場で開く。
     const isSnapshot = el => el.classList?.contains('gb-legacy-snapshot-host');
-    if (!node.collapsed && panes.some(pane => ![..._paneMap[pane.id].contentEl.children].some(child => !isSnapshot(child)))) return false;
+    const preparedRightDock = node.meldexRole === 'right-sidebar' && options?.rightDockContentPrepared;
+    if (!node.collapsed && !preparedRightDock
+        && panes.some(pane => ![..._paneMap[pane.id].contentEl.children].some(child => !isSnapshot(child)))) return false;
     const chatDock = isChat ? _prepareChatDockInPlace(node) : null;
     if (isChat && !chatDock) return false;
     const splitEls = new Map();
@@ -1506,7 +1508,7 @@ const GBLayout = (() => {
       // その場で通す。その場で開閉した時は全体描画の後処理が走らないため。
       setActivePane(nextActivePane, { sync: true });
     }
-    const inPlace = _toggleFixedRailInPlace(node);
+    const inPlace = _toggleFixedRailInPlace(node, options);
     if (nextActivePane && nextActivePane === previousActivePane && !inPlace && typeof setActivePane === 'function') {
       setActivePane(nextActivePane, { skipCallback: !!options?.skipActivePaneCallback });
     }

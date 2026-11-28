@@ -1,0 +1,38 @@
+.gb-auto-panel {
+  position: fixed;
+  z-index: calc(var(--ui-z-modal, 300) - 1);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--ui-fg-default, var(--fg));
+  background: var(--ui-bg-surface, var(--bg2));
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm, 6px);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, .36);
+}
+.gb-auto-panel .gb-float-panel-header {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  min-height: var(--ui-panel-header-height);
+  padding-inline: var(--ui-space-3);
+  background: var(--ui-header-bg);
+  border-bottom: 1px solid var(--ui-border);
+  cursor: move;
+}
+.gb-auto-panel .gb-float-panel-header strong { margin-inline-end: auto; }
+.gb-auto-panel .gb-float-panel-body { overflow: auto; padding: var(--ui-space-3); }
+.gb-auto-panel .gb-section { margin-block-end: var(--ui-space-3); }
+.gb-auto-panel .gb-section-desc { overflow-wrap: anywhere; }
+.gb-auto-panel .gb-auto-workflow-summary {
+  color: var(--accent, #7db8ff);
+  font-size: .9em;
+  white-space: normal;
+}
+@media (max-width: 640px) {
+  .gb-auto-panel[data-mobile-sheet-eligible="1"] {
+    inset: auto 0 0 !important;
+    width: 100% !important;
+    height: min(80dvh, 550px) !important;
+  }
+}

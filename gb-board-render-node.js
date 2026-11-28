@@ -49,11 +49,16 @@ function bdCreateRenderContext(options = {}) {
     : ((board?.displayFilters?.highlightParentChildGroups === true && typeof _bdParentChildGroups === 'function')
       ? _bdParentChildGroups({ hiddenIds, drillRoot: drillRoot || '' })
       : new Map());
+  const dynamicSelfHighlightIds = options.dynamicSelfHighlightIds instanceof Set
+    ? options.dynamicSelfHighlightIds
+    : (typeof window !== 'undefined' && window.MeldexBoardDynamicViewHighlight?.resolveSelfNodeIds
+      ? window.MeldexBoardDynamicViewHighlight.resolveSelfNodeIds(board, options) : new Set());
   return {
     hiddenIds,
     drillRoot,
     drillIds,
     parentChildGroupColors,
+    dynamicSelfHighlightIds,
     autoDepthStyleMap,
     fastCardRender: options.fastCardRender === true,
   };
@@ -267,6 +272,7 @@ function bdRenderNode(node, options = {}) {
   div.addEventListener('focus', () => bdSelectNodeForKeyboard(node.id));
   div.addEventListener('keydown', (ev) => bdHandleNodeKeyboard(ev, node.id));
   if (bd.selected.has(node.id)) div.classList.add('bd-selected');
+  if (ctx.dynamicSelfHighlightIds?.has(String(node.id))) div.classList.add('bd-dynamic-self-highlight');
   bdApplyNodeBaseStyles(div, node, nodeStyle, showStatus);
   const groupColor = ctx.parentChildGroupColors?.get(node.id);
   if (groupColor && typeof _bdApplyParentChildGroupHighlight === 'function') {
@@ -1052,6 +1058,7 @@ function bdRenderContainedNode(ch, ctx, fastCardRender) {
   chDiv.addEventListener('focus', () => bdSelectNodeForKeyboard(ch.id));
   chDiv.addEventListener('keydown', (ev) => bdHandleNodeKeyboard(ev, ch.id));
   if (bd.selected.has(ch.id)) chDiv.classList.add('bd-selected');
+  if (ctx.dynamicSelfHighlightIds?.has(String(ch.id))) chDiv.classList.add('bd-dynamic-self-highlight');
   chDiv.dataset.shape = chStyle.shape || 'rect';
   const chGroupColor = ctx.parentChildGroupColors?.get(ch.id);
   if (chGroupColor && typeof _bdApplyParentChildGroupHighlight === 'function') _bdApplyParentChildGroupHighlight(chDiv, chStyle.shape || '', chGroupColor);

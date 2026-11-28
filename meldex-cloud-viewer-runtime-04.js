@@ -213,7 +213,7 @@
   // ツールバーのボタンにフォーカスが残っていても（再生ボタンを押した直後など）矢印キー等の
   // ビューワー操作は効かせ、Space/Enter だけはボタン自身の押下に任せる。シークバーでは
   // 矢印キー等をスライダー操作に任せる（値の変更がそのまま前後移動になる）。
-  const VIEW_SELECTS = '#sel-mode, #sel-direction, #viewer-pages-mode, #viewer-pages-first';
+  const VIEW_SELECTS = '#sel-mode, #sel-direction, #viewer-pages-mode, #viewer-pages-first, #viewer-pages-direction';
   const RANGE_NATIVE_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
   function shouldLeaveKeyToFocusedControl(e) {
     const target = e.target;
@@ -483,14 +483,22 @@
   const rowsHost = document.getElementById('viewer-pages-rows');
   const mode = document.getElementById('viewer-pages-mode');
   const first = document.getElementById('viewer-pages-first');
+  const direction = document.getElementById('viewer-pages-direction');
+  const thumbnailSettings = document.getElementById('viewer-pages-thumbnail-settings');
+  const thumbnailSize = document.getElementById('viewer-pages-thumbnail-size');
+  const thumbnailFit = document.getElementById('viewer-pages-thumbnail-fit');
+  const defaultThumbnailSize = Number(thumbnailSize.defaultValue);
+  let savedThumbnailSize = defaultThumbnailSize;
   const grip = document.getElementById('viewer-pages-resize');
   const status = document.getElementById('viewer-pages-status');
   const folderStatus = document.getElementById('viewer-pages-load-status');
   const narrow = () => document.documentElement.dataset.toolbarDensity !== 'desktop' && matchMedia('(max-width: 820px)').matches;
-  const PAGE_ROW_HEIGHT = 152;
+  const THUMBNAIL_MAX_ASPECT_HEIGHT = 1.5;
+  const THUMBNAIL_ROW_EXTRA = 32;
   // EPUBは縮小画像ではなく本の目次（nav / NCX、無ければ章の一覧）を1行ずつ出す（viewer-epub.js）。
   const EPUB_ROW_HEIGHT = 30;
-  let rowHeight = PAGE_ROW_HEIGHT;
+  let rowHeight = EPUB_ROW_HEIGHT;
+  let drawnVersion = -1, drawnBegin = -1, drawnEnd = -1;
   const isEpub = () => !!Scene.isEpub?.() && !!window.MeldexViewerEpub?.isReady?.();
   const heading = pane.querySelector('.viewer-pages-header strong');
   function epubEntries() {
@@ -509,6 +517,8 @@
     const entries = source && signature.startsWith('epub:') && !reveal && source.length ? source : epubEntries();
     const nextSignature = 'epub:' + entries.length + ':' + Scene.getIndex();
     rowHeight = EPUB_ROW_HEIGHT;
+    rowsHost.style.setProperty('--viewer-row-height', rowHeight + 'px');
+    rowsHost.style.removeProperty('--viewer-grid-width');
     if (heading) heading.textContent = '目次';
     if (source !== entries || signature !== nextSignature) {
       source = entries; signature = nextSignature;
@@ -591,11 +601,32 @@
   function schedule() {
     if (!frame) frame = requestAnimationFrame(() => { frame = 0; draw(); });
   }
+  function resizeThumbnails() {
+    if (!visible || isEpub()) return;
+    const columns = mode.value === 'spread' ? 2 : 1;
+    const gridWidth = thumbnailFit.checked ? scroll.clientWidth : Number(thumbnailSize.value) * columns;
+    const height = Math.ceil(gridWidth / columns * THUMBNAIL_MAX_ASPECT_HEIGHT);
+    rowsHost.style.setProperty('--viewer-grid-width', gridWidth + 'px');
+    rowsHost.style.setProperty('--viewer-thumbnail-height', height + 'px');
+    const nextRowHeight = height + THUMBNAIL_ROW_EXTRA;
+    if (rowHeight !== nextRowHeight) {
+      const anchor = scroll.scrollTop / rowHeight;
+      rowHeight = nextRowHeight;
+      rowsHost.style.setProperty('--viewer-row-height', rowHeight + 'px');
+      rowsHost.style.height = groups.length * rowHeight + 'px';
+      scroll.scrollTop = anchor * rowHeight;
+    }
+  }
   function sync(reveal = false) {
     const nextIdentity = Scene.preferenceIdentity();
     if (identity !== nextIdentity) {
       identity = nextIdentity;
       const saved = prefs.read(identity);
+      thumbnailSize.value = Number.isFinite(saved.thumbnailSize) ? saved.thumbnailSize : defaultThumbnailSize;
+      savedThumbnailSize = Number(thumbnailSize.value);
+      thumbnailFit.checked = saved.thumbnailFit !== false;
+      thumbnailSize.disabled = thumbnailFit.checked;
+      window.GBUI?.refreshRangeFill(thumbnailSize);
       visible = saved.visible === true;
       width = Number.isFinite(saved.width) ? Math.max(160, Math.min(480, saved.width)) : 200;
       // 閉じている間は位置を読み書きしない（読むだけで配置の計算が走る）。開く時に先頭へ戻す。
@@ -607,24 +638,27 @@
     }
     mode.value = Scene.getMode();
     first.value = Scene.getFirstSide();
+    direction.value = Scene.getDirection();
     first.disabled = mode.value === 'single';
     if (!visible) {
       // 閉じている間はページの組み分けを作らない。開いた時に作り直す（起動直後の最初の画像を待たせない）。
       source = null;
       return;
     }
-    if (isEpub()) { syncEpub(reveal); return; }
-    if (rowHeight !== PAGE_ROW_HEIGHT) { rowHeight = PAGE_ROW_HEIGHT; source = null; signature = ''; }
+    const epub = isEpub();
+    thumbnailSettings.hidden = epub;
+    if (epub) { syncEpub(reveal); return; }
+    resizeThumbnails();
     if (heading && heading.textContent !== 'ページ一覧') heading.textContent = 'ページ一覧';
     const items = Scene.getItems();
     const names = new Set(items.map(item => item.name));
     extraEntries = folderEntries.filter(entry => !names.has(entry.name));
-    const nextSignature = mode.value + ':' + (Scene.getDirection?.() || '') + ':' + first.value + ':' + Scene.getIndex() + ':' + items.map(item => item.w + 'x' + item.h).join(',') + ':' + extraEntries.length;
+    const nextSignature = mode.value + ':' + (Scene.getDirection?.() || '') + ':' + first.value + ':' + Scene.getIndex() + ':' + items.map((item, index) => item.w + 'x' + item.h + (Scene.isPdfPageHidden(index) ? 'h' : '')).join(',') + ':' + extraEntries.length;
     if (source !== items || signature !== nextSignature) {
       source = items; signature = nextSignature;
       groups = []; indexRows = [];
       for (let i = 0; i < items.length;) {
-        let group = Scene.getGroup(i);
+        let group = Scene.isPdfPageHidden(i) ? [i] : Scene.getGroup(i).filter((n, j) => n === i + j);
         if (i < Scene.getIndex() && group.includes(Scene.getIndex())) group = group.filter(n => n < Scene.getIndex());
         if (!group.length) break;
         group.forEach(n => { indexRows[n] = groups.length; });
@@ -651,6 +685,14 @@
       loadFolder();
     }
   }
+  function setThumbnailAspect(preview, width, height) {
+    if (width > 0 && height > 0) preview.parentElement.style.setProperty('--viewer-thumbnail-aspect', width / height);
+  }
+  function showThumbnail(preview, canvas) {
+    setThumbnailAspect(preview, canvas.width, canvas.height);
+    preview.onclick = null;
+    preview.replaceChildren(canvas);
+  }
   function makeCell(index) {
     const item = source[index] || extraEntries[index - source.length];
     const extra = index >= source.length;
@@ -660,11 +702,16 @@
     const current = Scene.getGroup(Scene.getIndex()).includes(index);
     button.setAttribute('aria-current', current ? 'page' : 'false');
     const label = Scene.isPdf() ? 'ページ ' + (index + 1) : item.name || item.path;
-    button.title = label; button.setAttribute('aria-label', label);
+    const hidden = Scene.isPdfPageHidden(index);
+    const displayLabel = hidden ? label + '（非表示）' : label;
+    button.title = displayLabel; button.setAttribute('aria-label', displayLabel);
+    button.classList.toggle('viewer-page-hidden', hidden);
+    const figure = document.createElement('span'); figure.className = 'viewer-page-figure';
     const preview = document.createElement('span'); preview.className = 'viewer-page-preview';
+    figure.appendChild(preview);
     if (Scene.isPdf()) {
       const cached = cache.get(index);
-      if (cached) preview.appendChild(cached);
+      if (cached) showThumbnail(preview, cached);
       else { preview.textContent = 'PDF'; button.dataset.pending = 'true'; }
     } else if (!extra && item.type === 'image') {
       const image = document.createElement('img'); image.loading = 'lazy'; image.alt = '';
@@ -673,14 +720,21 @@
       Promise.resolve(window.MeldexPwaFileUrl?.ensureDisplayUrl?.(thumbnail)).then(info => {
         if (image.isConnected) image.src = info?.url || thumbnail;
       }).catch(() => { if (image.isConnected) preview.textContent = '画像'; });
+      image.onload = () => setThumbnailAspect(preview, image.naturalWidth, image.naturalHeight);
       image.onerror = () => { preview.textContent = '画像'; };
       preview.appendChild(image);
     } else preview.textContent = item.type === 'video' ? '▶ 動画' : item.type === 'audio' ? '♪ 音声' : /\.pdf$/i.test(item.name) ? 'PDF' : 'ファイル';
-    const text = document.createElement('span'); text.className = 'viewer-page-label'; text.textContent = label;
-    button.append(preview, text);
+    const text = document.createElement('span'); text.className = 'viewer-page-label';
+    text.textContent = Scene.isPdf() ? 'p' + (index + 1) + (hidden ? '（非表示）' : '') : displayLabel;
+    figure.appendChild(text);
+    button.appendChild(figure);
     // ページの編集（PDFだけ）の選択の印・ドラッグ・説明を付ける（viewer-page-edit.js）
     window.MeldexViewerPageEdit?.decorateCell?.(button, index, { pdf: Scene.isPdf(), extra });
     button.onclick = async () => {
+      if (hidden) {
+        Scene.flashStatus('目次の右クリックから、このページを再表示できます');
+        return;
+      }
       Scene.pause();
       if (!extra) Scene.goToIndex(groups[indexRows[index]]?.[0] ?? index);
       else if (/\.pdf$/i.test(item.name)) await Scene.reopenWithUrl('viewer.html?pdf=' + encodeURIComponent(item.path));
@@ -700,9 +754,11 @@
     if (!visible || !source) return;
     const begin = Math.max(0, Math.floor(scroll.scrollTop / rowHeight) - 1);
     const end = Math.min(groups.length, begin + Math.ceil(scroll.clientHeight / rowHeight) + 3);
+    if (drawnVersion === version && drawnBegin === begin && drawnEnd === end) { pump(); return; }
+    drawnVersion = version; drawnBegin = begin; drawnEnd = end;
     const fragment = document.createDocumentFragment();
     for (let i = begin; i < end; i++) {
-      const row = document.createElement('div'); row.className = 'viewer-page-row'; row.style.top = i * rowHeight + 'px';
+      const row = document.createElement('div'); row.className = 'viewer-page-row'; row.style.top = 'calc(var(--viewer-row-height) * ' + i + ')';
       if (signature.startsWith('epub:')) {
         row.classList.add('viewer-epub-toc-row');
         row.appendChild(makeEpubCell(i));
@@ -743,7 +799,7 @@
           const page = await doc.getPage(index + 1);
           if (stamp !== version || !visible || !cell.isConnected) continue;
           const natural = page.getViewport({ scale: 1 });
-          const viewport = page.getViewport({ scale: Math.min(108 / natural.width, 108 / natural.height) });
+          const viewport = page.getViewport({ scale: Math.min(240 / natural.width, 360 / natural.height) });
           const canvas = document.createElement('canvas');
           canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
           const task = page.render({ canvasContext: canvas.getContext('2d'), viewport });
@@ -760,8 +816,14 @@
           if (stamp !== version || !visible) continue;
           cache.set(index, canvas);
           if (cache.size > 64) cache.delete(cache.keys().next().value);
-          if (cell.isConnected) cell.querySelector('.viewer-page-preview').replaceChildren(canvas);
-          else schedule();
+          if (cell.isConnected) showThumbnail(cell.querySelector('.viewer-page-preview'), canvas);
+          else {
+            const current = rowsHost.querySelector('.viewer-page-item[data-index="' + index + '"] .viewer-page-preview');
+            if (current) {
+              delete current.closest('.viewer-page-item').dataset.pending;
+              showThumbnail(current, canvas);
+            }
+          }
         } catch (_) {
           if (cell.isConnected) {
             const preview = cell.querySelector('.viewer-page-preview');
@@ -779,6 +841,25 @@
   // 選んで閉じたら選択欄からフォーカスを外し、続く矢印キーをページ送りにする（表示モードを変えない）。
   mode.onchange = () => { Scene.setMode(mode.value); sync(true); window.MeldexViewerControls?.releaseViewSelect?.(mode); };
   first.onchange = () => { Scene.setFirstSide(first.value); sync(true); window.MeldexViewerControls?.releaseViewSelect?.(first); };
+  direction.onchange = () => { Scene.setDirection(direction.value); sync(true); window.MeldexViewerControls?.releaseViewSelect?.(direction); };
+  thumbnailFit.onchange = () => {
+    const next = thumbnailFit.checked;
+    if (!save({ thumbnailFit: next })) thumbnailFit.checked = !next;
+    thumbnailSize.disabled = thumbnailFit.checked;
+    resizeThumbnails();
+    schedule();
+  };
+  thumbnailSize.oninput = () => { resizeThumbnails(); schedule(); };
+  thumbnailSize.onchange = () => {
+    const next = Number(thumbnailSize.value);
+    if (save({ thumbnailSize: next })) savedThumbnailSize = next;
+    else {
+      thumbnailSize.value = savedThumbnailSize;
+      window.GBUI?.refreshRangeFill(thumbnailSize);
+      resizeThumbnails();
+      schedule();
+    }
+  };
   scroll.addEventListener('scroll', schedule, { passive: true });
   pane.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); setVisible(false); } });
   function resize(value, persist) {
@@ -802,7 +883,7 @@
       e.preventDefault(); e.stopPropagation(); resize(width + (e.key === 'ArrowLeft' ? -16 : 16), true);
     }
   };
-  new ResizeObserver(schedule).observe(scroll);
+  new ResizeObserver(() => { resizeThumbnails(); schedule(); }).observe(scroll);
   window.addEventListener('viewer-page-state', () => sync());
   window.addEventListener('viewer-page-settings-save', e => {
     status.textContent = e.detail.ok ? '' : '表示設定を保存できませんでした。もう一度操作してください';
@@ -812,6 +893,7 @@
   window.MeldexViewerPageList = Object.freeze({
     redraw() { signature = ''; source = null; cache.clear(); version++; sync(); },
     isVisible: () => visible,
+    setVisible,
     rowsHost, scroll,
   });
   Scene.ready.then(() => sync(true));
@@ -1052,12 +1134,16 @@
   let etag = '';
   let etagPath = '';
   let etagGeneration = 0;
+  let etagRead = null;
   let busy = false;
   let dropTarget = null;
   let cropped = new Set();   // Meldexでトリミングしたページ（「トリミングを解除」の出し分け）
   let cropSession = null;
 
-  const isPdf = () => !!Scene?.isPdf?.() && !!Scene.getPdfPath?.();
+  const isCloud = () => !!window.MeldexRuntimeAdapter?.isBrowserDataMode?.();
+  const isStandalone = () => document.documentElement?.dataset?.standaloneNative === '1';
+  const unavailableNote = () => isCloud() ? 'Cloud版ではPDFのページ編集は利用できません' : PDF_ONLY_NOTE;
+  const isPdf = () => !isCloud() && !!Scene?.isPdf?.() && !!Scene.getPdfPath?.();
   const pdfPath = () => String(Scene?.getPdfPath?.() || '');
   const rowsHost = () => document.getElementById('viewer-pages-rows');
   const cellOf = node => node?.closest?.('.viewer-page-item');
@@ -1066,6 +1152,11 @@
 
   function status(message, ms = 5000) { Scene?.flashStatus?.(message, ms); }
   function errorText(error) {
+    const statusCode = Number(error?.status || error?.response?.status || 0);
+    const rawMessage = String(error?.message || error || '');
+    if (statusCode >= 500 || /failed to fetch|network error|load failed/i.test(rawMessage)) {
+      return '処理に失敗しました。元ファイルは変更されていません。もう一度お試しください';
+    }
     const detail = error?.detail ?? error?.body?.detail ?? error?.data?.detail;
     if (detail && typeof detail === 'object') return detail.message || JSON.stringify(detail);
     return String(detail || error?.message || error || '');
@@ -1075,11 +1166,17 @@
     const path = pdfPath();
     if (!force && etag && etagPath === path) return etag;
     const generation = etagGeneration;
-    const state = await window.apiFetch('/pdf-pages/state?path=' + encodeURIComponent(path), { silentError: true, requireRemoteCommit: true });
-    if (generation !== etagGeneration || path !== pdfPath()) return ensureEtag(true);
-    etag = String(state?.etag || ''); etagPath = path;
-    rememberCropped(state);
-    return etag;
+    if (etagRead?.path === path && etagRead.generation === generation) return etagRead.promise;
+    const read = { path, generation, promise: null };
+    read.promise = window.apiFetch('/pdf-pages/state?path=' + encodeURIComponent(path), { silentError: true, requireRemoteCommit: true })
+      .then(state => {
+        if (generation !== etagGeneration || path !== pdfPath()) return ensureEtag(true);
+        etag = String(state?.etag || ''); etagPath = path;
+        rememberCropped(state);
+        return etag;
+      }).finally(() => { if (etagRead === read) etagRead = null; });
+    etagRead = read;
+    return read.promise;
   }
   function rememberCropped(result) {
     if (Array.isArray(result?.cropped_pages)) cropped = new Set(result.cropped_pages.map(Number));
@@ -1089,11 +1186,14 @@
   // アノテートはページの番号（#page=N）と、表示範囲の中の位置で保存している。ページの番号がずれる複製と、
   // 表示範囲が変わるトリミングは、該当するページにアノテートがあれば行わない（アノテートを別のページ・位置へ
   // ずらさない）。確かめられない時も行わない。
-  async function annotatedPages(path) {
+  async function annotatedPages(path, pages) {
     if (document.documentElement.dataset.viewerAnnotationCapability === 'disabled') return [];
-    const rows = await window.apiFetch('/annotations?target=' + encodeURIComponent(path) + '&pages=1&limit=10000', { silentError: true });
+    const query = new URLSearchParams({ target: path, pages: '1', limit: '10000' });
+    if (pages?.length) query.set('page_numbers', pages.map(i => i + 1).join(','));
+    const rows = await window.apiFetch('/annotations?' + query, { silentError: true });
+    if (!Array.isArray(rows) || rows.length >= 10000) throw new Error('アノテートを最後まで確認できませんでした');
     const found = new Set();
-    for (const row of Array.isArray(rows) ? rows : []) {
+    for (const row of rows) {
       const match = /#page=(\d+)$/i.exec(String(row?.target_path || ''));
       let index = match ? Number(match[1]) - 1 : NaN;
       if (!Number.isInteger(index)) {
@@ -1107,16 +1207,16 @@
   }
   const pageList = pages => pages.slice(0, 5).map(p => p + 1).join('・') + (pages.length > 5 ? ' ほか' : '');
   // 戻り値: 止める理由（行ってよければ空文字）
-  async function annotationBlock(path, affected, verb) {
+  async function annotationBlock(path, affected, verb, pages) {
     let annotated;
-    try { annotated = await annotatedPages(path); }
-    catch (error) { return 'アノテートの有無を確かめられないため、' + verb + 'しませんでした（ファイルは変更していません）。もう一度操作してください: ' + errorText(error); }
+    try { annotated = await annotatedPages(path, pages); }
+    catch (_) { return 'アノテートの有無を確かめられないため、' + verb + 'しませんでした（ファイルは変更していません）。もう一度操作してください'; }
     const hit = annotated.filter(affected);
     return hit.length ? 'ページ ' + pageList(hit) + ' のアノテートの位置がずれるため、' + verb + 'しませんでした（ファイルは変更していません）' : '';
   }
-  function guardFor(path, verb, undoAffected, redoAffected) {
+  function guardFor(path, verb, undoAffected, redoAffected, pages) {
     const check = async (affected, what) => {
-      const reason = await annotationBlock(path, affected, what);
+      const reason = await annotationBlock(path, affected, what, pages);
       if (reason) { status(reason, 8000); throw new Error(reason); }
     };
     return { undo: () => check(undoAffected, verb + 'の取り消しを'), redo: () => check(redoAffected, verb + 'のやり直しを') };
@@ -1139,10 +1239,11 @@
   }
 
   function decorateCell(button, index, info) {
-    if (!info?.pdf || info.extra) {
+    if (!info?.pdf || info.extra || !isPdf()) {
       // 画像フォルダ等では編集しない。理由は説明（ツールチップ）で分かるようにする。
-      button.title = (button.title ? button.title + '\n' : '') + PDF_ONLY_NOTE;
-      button.dataset.pageEditNote = PDF_ONLY_NOTE;
+      button.title = (button.title ? button.title + '\n' : '') + unavailableNote();
+      button.dataset.pageEditNote = unavailableNote();
+      delete button.dataset.pageEdit;
       button.removeAttribute('draggable');
       return;
     }
@@ -1159,7 +1260,7 @@
   function selection() { return [...selected].filter(i => i >= 0 && i < pageCount()).sort((a, b) => a - b); }
 
   // ---------- 保存と履歴 ----------
-  function pushHistory(label, beforeVersion, guard) {
+  function pushHistory(label, beforeVersion, guard, resetPdfVisibility) {
     const path = pdfPath();
     let undoVersion = beforeVersion;
     let redoVersion = '';
@@ -1171,7 +1272,7 @@
       rememberCropped(result);
       // 書き込みが終わった時点で履歴の操作は完了にする（続けて取り消し・やり直しを押しても受け付ける）。
       // 表示の読み直しはその後で進める。
-      void Scene.reloadPdfDocument(Math.min(nextIndex ?? Scene.getIndex(), Math.max(0, (result?.page_count || 1) - 1)), { preserveEditRevision: true })
+      void Scene.reloadPdfDocument(Math.min(nextIndex ?? Scene.getIndex(), Math.max(0, (result?.page_count || 1) - 1)), { preserveEditRevision: true, resetPdfVisibility })
         .then(() => window.MeldexViewerPageList?.redraw?.());
       return result;
     };
@@ -1192,13 +1293,16 @@
     return window.MeldexViewerHistory?.push?.(label, undo, redo);
   }
 
-  async function edit(label, operations, { sources, images, moveFrom, focusIndex, select, guard, done } = {}) {
-    if (!isPdf()) { status(PDF_ONLY_NOTE); return false; }
+  async function edit(label, operations, { sources, images, moveFrom, focusIndex, select, guard, done, beforeWrite } = {}) {
+    if (!isPdf()) { status(unavailableNote()); return false; }
     if (busy) { status('ページの編集を保存しています。終わってからもう一度操作してください'); return false; }
     busy = true;
     const path = pdfPath();
     try {
-      const current = await ensureEtag();
+      // 独立した版と保護の読込だけを重ねる。どちらかの失敗・拒否では書き込まない。
+      const [current, blocked] = await Promise.all([ensureEtag(), beforeWrite?.()]);
+      if (path !== pdfPath()) { status('対象のPDFが変わったため、編集しませんでした', 5000); return false; }
+      if (blocked) { status(blocked, 8000); return false; }
       const body = { path, if_match_etag: current, operations };
       if (sources) body.sources = sources;
       if (images) body.images = images;
@@ -1207,10 +1311,11 @@
       etagGeneration++;
       etag = String(result?.etag || ''); etagPath = path;
       rememberCropped(result);
-      pushHistory(label, String(result?.before_version || ''), guard);
+      const resetPdfVisibility = operations.some(({ op }) => !['crop', 'uncrop', 'rotate', 'flip'].includes(op));
+      pushHistory(label, String(result?.before_version || ''), guard, resetPdfVisibility);
       selected = new Set(select || []);
       // 書き込みが終わったら次の操作を受け付ける。表示の読み直しは後から進める（新しい読み直しが古いものを置き換える）
-      void Scene.reloadPdfDocument(focusIndex ?? Scene.getIndex(), { preserveEditRevision: true }).then(() => window.MeldexViewerPageList?.redraw?.());
+      void Scene.reloadPdfDocument(focusIndex ?? Scene.getIndex(), { preserveEditRevision: true, resetPdfVisibility }).then(() => window.MeldexViewerPageList?.redraw?.());
       if (result?.move_source_error) status(result.move_source_error, 8000);
       else status(done || label + 'しました', 2500);
       window.dispatchEvent(new CustomEvent('meldex-viewer-pdf-pages-edited', { detail: { path, operations, result } }));
@@ -1228,15 +1333,14 @@
 
   // ---------- 複製 ----------
   async function duplicate(pages) {
-    if (!isPdf()) { status(PDF_ONLY_NOTE); return false; }
+    if (!isPdf()) { status(unavailableNote()); return false; }
     if (busy) { status('ページの編集を保存しています。終わってからもう一度操作してください'); return false; }
     const path = pdfPath();
     const first = pages[0];
     // 写しを最初のページの直後へ入れるので、それより後ろのページの番号がずれる
-    const blocked = await annotationBlock(path, i => i > first, '複製');
-    if (blocked) { status(blocked, 8000); return false; }
     const copies = pages.map((p, k) => p + k + 1);
     return edit('ページの複製', [{ op: 'duplicate', pages }], {
+      beforeWrite: () => annotationBlock(path, i => i > first, '複製'),
       focusIndex: copies[0], select: copies, done: 'ページを複製しました',
       // 取り消すと写しが消えて、最初の写しから後ろの番号が戻る。やり直しは複製と同じ
       guard: guardFor(path, '複製', i => i >= first + 1, i => i > first),
@@ -1260,7 +1364,7 @@
   function closeCrop() { cropSession?.box?.close?.(); cropSession = null; }
 
   async function startCrop(pages, index) {
-    if (!isPdf()) { status(PDF_ONLY_NOTE); return false; }
+    if (!isPdf()) { status(unavailableNote()); return false; }
     if (!window.MeldexCropBox) { status('トリミングの枠を読み込めませんでした。画面を開き直してください', 6000); return false; }
     if (busy) { status('ページの編集を保存しています。終わってからもう一度操作してください'); return false; }
     if (Number(Scene.getRotateDeg?.() || 0) % 360 || Scene.getFlipH?.() || Scene.getFlipV?.()) {
@@ -1269,15 +1373,22 @@
     }
     closeCrop();
     const path = pdfPath();
-    const blocked = await annotationBlock(path, i => pages.includes(i), 'トリミング');
-    if (blocked) { status(blocked, 8000); return false; }
+    const pdf = Scene.getPdfDocument();
+    const session = { path, index, pages };
+    cropSession = session;
+    const isCurrent = () => cropSession === session && pdfPath() === path && Scene.getPdfDocument() === pdf;
+    const blocked = await annotationBlock(path, i => pages.includes(i), 'トリミング', pages);
+    if (!isCurrent()) { if (cropSession === session) closeCrop(); return false; }
+    if (blocked) { closeCrop(); status(blocked, 8000); return false; }
     // 本文にそのページを出す（スマホ幅では目次を閉じて、ページの上で枠を動かせるようにする）
     Scene.pause?.();
     if (!Scene.getGroup?.(Scene.getIndex())?.includes(index)) Scene.goToIndex(index);
     if (window.MeldexViewerPageList?.isVisible?.() && matchMedia('(max-width: 820px)').matches && document.documentElement.dataset.toolbarDensity !== 'desktop') {
       document.getElementById('viewer-pages-close')?.click();
     }
-    if (!await waitForCanvas(index)) { status('ページを表示できないため、トリミングを始められませんでした。もう一度操作してください', 6000); return false; }
+    const canvas = await waitForCanvas(index);
+    if (!isCurrent()) { if (cropSession === session) closeCrop(); return false; }
+    if (!canvas) { closeCrop(); status('ページを表示できないため、トリミングを始められませんでした。もう一度操作してください', 6000); return false; }
     let all = null;
     let extra = null;
     if (pages.length > 1) {
@@ -1288,8 +1399,6 @@
       extra.append(all, document.createTextNode('選んだ ' + pages.length + ' ページすべてに当てる'));
       extra.title = '同じ割合の範囲を、選んだページすべてに当てます';
     }
-    const session = { path, index, pages };
-    cropSession = session;
     session.box = window.MeldexCropBox.open({
       target: () => pageCanvas(index)?.getBoundingClientRect() || null,
       box: [0, 0, 1, 1],
@@ -1302,19 +1411,17 @@
       ],
       onAction: async (id, box) => {
         if (id !== 'apply') return true;
+        if (!isCurrent()) return true;
         if (box[0] <= 0 && box[1] <= 0 && box[2] >= 1 && box[3] >= 1) {
           status('範囲がページ全体です。枠の辺や四隅をドラッグして範囲を狭めてください', 5000);
           return false;
         }
         const targets = all?.checked ? pages : [index];
-        if (targets.length > 1 || targets[0] !== index) {
-          const reason = await annotationBlock(path, i => targets.includes(i), 'トリミング');
-          if (reason) { status(reason, 8000); return false; }
-        }
         // 失敗した時は枠を開いたままにして、同じ範囲で再試行できるようにする
         const result = await edit('ページのトリミング', [{ op: 'crop', pages: targets, box }], {
+          beforeWrite: () => annotationBlock(path, i => targets.includes(i), 'トリミング', targets),
           focusIndex: index, select: targets, done: 'ページをトリミングしました',
-          guard: guardFor(path, 'トリミング', i => targets.includes(i), i => targets.includes(i)),
+          guard: guardFor(path, 'トリミング', i => targets.includes(i), i => targets.includes(i), targets),
         });
         return result ? true : false;
       },
@@ -1324,17 +1431,339 @@
   }
 
   async function uncrop(pages) {
-    if (!isPdf()) { status(PDF_ONLY_NOTE); return false; }
+    if (!isPdf()) { status(unavailableNote()); return false; }
     if (busy) { status('ページの編集を保存しています。終わってからもう一度操作してください'); return false; }
     const targets = pages.filter(p => cropped.has(p));
     if (!targets.length) { status('トリミングしたページがありません'); return false; }
     const path = pdfPath();
-    const blocked = await annotationBlock(path, i => targets.includes(i), 'トリミングの解除');
-    if (blocked) { status(blocked, 8000); return false; }
     return edit('トリミングの解除', [{ op: 'uncrop', pages: targets }], {
+      beforeWrite: () => annotationBlock(path, i => targets.includes(i), 'トリミングの解除', targets),
       focusIndex: targets[0], select: pages, done: 'トリミングを解除しました',
-      guard: guardFor(path, 'トリミングの解除', i => targets.includes(i), i => targets.includes(i)),
+      guard: guardFor(path, 'トリミングの解除', i => targets.includes(i), i => targets.includes(i), targets),
     });
+  }
+
+  // ---------- 編集案の確認と別ファイル保存 ----------
+  function outputPathDefault(path) {
+    const normalized = String(path || '').replace(/\\/g, '/');
+    const slash = normalized.lastIndexOf('/');
+    const dir = slash >= 0 ? normalized.slice(0, slash + 1) : '';
+    const name = slash >= 0 ? normalized.slice(slash + 1) : normalized;
+    const stem = name.replace(/\.pdf$/i, '') || '編集見本';
+    return dir + stem + '-編集済み.pdf';
+  }
+  function outputProposalText(proposal) {
+    const preview = proposal?.preview || {};
+    const source = Number(proposal?.source_page_count || 0);
+    const result = Number(preview.page_count || 0);
+    return `元のページ数: ${source} / 保存後のページ数: ${result}`;
+  }
+  function openOutputDialog(pages) {
+    if (!isPdf()) { status(unavailableNote()); return; }
+    if (!pages?.length) { status('先に目次で対象ページを選択してください'); return; }
+    const path = pdfPath();
+    const dialog = document.createElement('dialog');
+    dialog.className = 'viewer-pdf-output-dialog';
+    dialog.dataset.e2eId = 'viewer-pdf-output-dialog';
+    dialog.innerHTML = `<form method="dialog" class="viewer-pdf-output-form">
+      <header><strong>編集案を別ファイルへ保存</strong><button type="button" data-action="close" aria-label="閉じる">×</button></header>
+      <div data-field="scroll-body">
+      <p class="viewer-pdf-output-source"></p>
+      <label>編集内容<select data-field="operation">
+        <option value="duplicate">選択ページを複製</option>
+        <option value="rotate">選択ページを90度回転</option>
+        <option value="hide">選択ページを非表示（PDF本体は保持）</option>
+        <option value="labels">表示ラベルを指定</option>
+        <option value="deskew">微小な傾きを補正</option>
+        <option value="arrangement">装丁順・遊び紙を指定</option>
+        <option value="cover-slices">元カバーを複製して区間を切り出す</option>
+        <option value="rescan-candidate">再スキャン候補を照合して差し替え</option>
+      </select></label>
+      <p data-field="selection"></p>
+      <label data-field="label-field" hidden>表示ラベルの接頭辞<input data-field="label-prefix" value="p" spellcheck="false"></label>
+      <section data-field="deskew-field" hidden aria-label="微小な傾き補正">
+        <label>補正角度（-8〜8度、0付近は不可）<input data-field="deskew-degrees" type="number" min="-8" max="8" step="0.1" placeholder="実測値を入力" required></label>
+        <label>補正の根拠<input data-field="deskew-reason" placeholder="実測した根拠を入力" spellcheck="false" required></label>
+        <p class="viewer-pdf-output-note">実測した角度と根拠を入力してください。90度回転や意図的な見開き図には適用しません。</p>
+      </section>
+      <section data-field="arrangement-field" hidden aria-label="装丁順の指定">
+        <p class="viewer-pdf-output-note">ページごとの役割を指定します。未指定のページは元の順を保ちます。</p>
+        <div data-field="role-list"></div>
+        <label><input type="checkbox" data-field="include-original-cover" checked> 元のカバーを含める</label>
+        <label><input type="checkbox" data-field="hide-flyleaf"> 遊び紙を非表示にする（PDF本体は保持）</label>
+        <label>元カバーのページ番号<input data-field="cover-page" type="number" min="1" value="1"></label>
+        <label>切り出し区間（役割:左,上,右,下）<textarea data-field="cover-segments" rows="3">cover:0,0,0.5,1\nfront_flap:0.5,0,1,1</textarea></label>
+        <button type="button" data-action="refresh-cover-analysis">区間を再解析</button>
+      </section>
+      <section data-field="rescan-field" hidden aria-label="再スキャン候補">
+        <label>候補PDFの場所<input data-field="rescan-path" spellcheck="false" placeholder="候補PDFの場所"></label>
+        <label>候補ページ番号<input data-field="rescan-page" type="number" min="1" value="1"></label>
+        <button type="button" data-action="rescan-check">候補を照合</button>
+        <div data-field="rescan-result" role="status" aria-live="polite">候補は確認待ちです。明示的に採用するまで保存しません。</div>
+      </section>
+      <section data-field="book-analysis" class="viewer-pdf-book-analysis" aria-label="書籍PDFの候補"></section>
+      <p class="viewer-pdf-output-note">候補は確認待ちとして表示します。保存を押すまで元PDFには反映しません。</p>
+      <div data-field="proposal" role="status" aria-live="polite">編集案を確認しています...</div>
+      <section data-field="visual-preview" hidden aria-label="対象ページの前後比較">
+        <strong>対象ページの前後比較（低解像度）</strong>
+        <div data-field="visual-preview-list"></div>
+        <p class="viewer-pdf-output-note">選択したページだけを表示しています。原本は変更されません。</p>
+      </section>
+      <label>保存先（PDF）<input data-field="destination" required spellcheck="false"></label>
+      <p data-field="status" role="alert"></p>
+      </div>
+      <footer><button type="button" data-action="cancel">キャンセル</button><button type="button" data-action="save" disabled>確認して保存</button></footer>
+    </form>`;
+    document.body.append(dialog);
+    const operation = dialog.querySelector('[data-field="operation"]');
+    const destination = dialog.querySelector('[data-field="destination"]');
+    const proposalEl = dialog.querySelector('[data-field="proposal"]');
+    const visualPreview = dialog.querySelector('[data-field="visual-preview"]');
+    const visualPreviewList = dialog.querySelector('[data-field="visual-preview-list"]');
+    const statusEl = dialog.querySelector('[data-field="status"]');
+    const save = dialog.querySelector('[data-action="save"]');
+    const selectedText = dialog.querySelector('[data-field="selection"]');
+    const analysisEl = dialog.querySelector('[data-field="book-analysis"]');
+    const labelField = dialog.querySelector('[data-field="label-field"]');
+    const deskewField = dialog.querySelector('[data-field="deskew-field"]');
+    const deskewDegrees = dialog.querySelector('[data-field="deskew-degrees"]');
+    const deskewReason = dialog.querySelector('[data-field="deskew-reason"]');
+    const labelPrefix = dialog.querySelector('[data-field="label-prefix"]');
+    const arrangementField = dialog.querySelector('[data-field="arrangement-field"]');
+    const rescanField = dialog.querySelector('[data-field="rescan-field"]');
+    const rescanPath = dialog.querySelector('[data-field="rescan-path"]');
+    const rescanPage = dialog.querySelector('[data-field="rescan-page"]');
+    const rescanCheck = dialog.querySelector('[data-action="rescan-check"]');
+    const rescanResultEl = dialog.querySelector('[data-field="rescan-result"]');
+    const roleList = dialog.querySelector('[data-field="role-list"]');
+    const includeOriginalCover = dialog.querySelector('[data-field="include-original-cover"]');
+    const hideFlyleaf = dialog.querySelector('[data-field="hide-flyleaf"]');
+    const coverPage = dialog.querySelector('[data-field="cover-page"]');
+    const coverSegments = dialog.querySelector('[data-field="cover-segments"]');
+    const refreshCoverAnalysis = dialog.querySelector('[data-action="refresh-cover-analysis"]');
+    const standalone = isStandalone();
+    if (standalone) {
+      dialog.querySelectorAll('option[value="deskew"], option[value="arrangement"], option[value="cover-slices"], option[value="rescan-candidate"]')
+        .forEach(option => option.remove());
+      analysisEl.hidden = true;
+    }
+    dialog.querySelector('.viewer-pdf-output-source').textContent = '元ファイル: ' + path;
+    selectedText.textContent = '対象ページ: ' + pages.map(i => 'p' + (i + 1)).join(', ');
+    destination.value = outputPathDefault(path);
+    let currentProposal = null;
+    let coverSliceOperations = [];
+    let previewGeneration = 0;
+    let coverAnalysisTimer = 0;
+    let coverAnalysisGeneration = 0;
+    let coverAnalysisPending = false;
+    let rescanSelection = null;
+    const close = () => { dialog.close(); dialog.remove(); };
+    const roleOrder = ['cover', 'front_flap', 'title_page', 'flyleaf', 'body', 'back_flap', 'back_cover', 'original_cover'];
+    const roleNames = { cover: '表紙', front_flap: '折り返し（前）', title_page: '扉', flyleaf: '遊び紙', body: '本文', back_flap: '折り返し（後）', back_cover: '裏表紙', original_cover: '元のカバー' };
+    for (let index = 0; index < pageCount(); index++) {
+      const row = document.createElement('label'); row.className = 'viewer-pdf-arrangement-role';
+      const select = document.createElement('select'); select.dataset.page = String(index);
+      select.innerHTML = '<option value="">未指定</option>' + roleOrder.map(role => `<option value="${role}">${roleNames[role]}</option>`).join('');
+      row.append(`p${index + 1}`, select); roleList.append(row);
+    }
+    const deskewReady = () => {
+      if (operation.value !== 'deskew') return true;
+      const degrees = Number(deskewDegrees.value);
+      return Number.isFinite(degrees) && Math.abs(degrees) >= 0.1 && Math.abs(degrees) <= 8 && deskewReason.value.trim().length > 0;
+    };
+    const makeOperations = () => operation.value === 'arrangement'
+      ? (() => {
+        const roles = [...roleList.querySelectorAll('select')].map(select => ({ page: Number(select.dataset.page), role: select.value }));
+        const order = roles.slice().sort((a, b) => {
+          const ar = roleOrder.indexOf(a.role), br = roleOrder.indexOf(b.role);
+          return (ar < 0 ? roleOrder.length : ar) - (br < 0 ? roleOrder.length : br) || a.page - b.page;
+        }).map(item => item.page);
+        const position = new Map(order.map((page, index) => [page, index]));
+        const hidden = roles.filter(item => (item.role === 'original_cover' && !includeOriginalCover.checked) || (item.role === 'flyleaf' && hideFlyleaf.checked)).map(item => position.get(item.page)).filter(Number.isInteger);
+        return [{ op: 'reorder', pages: order }, ...(hidden.length ? [{ op: 'hide', pages: hidden }] : [])];
+      })()
+      : operation.value === 'cover-slices' ? buildCoverSliceOperations()
+      : operation.value === 'deskew' ? (deskewReady() ? [{ op: 'deskew', pages, degrees: Number(deskewDegrees.value), reason: deskewReason.value.trim() }] : (() => { throw new Error('補正角度と実測した根拠を入力してください'); })())
+      : operation.value === 'rescan-candidate' && rescanSelection ? [{ op: 'replace_pages', pages: [pages[0]], source: 'rescan', source_pages: [rescanSelection.page] }]
+      : operation.value === 'rotate'
+      ? [{ op: 'rotate', pages, degrees: 90 }]
+      : operation.value === 'hide' ? [{ op: 'hide', pages }]
+        : operation.value === 'labels' ? [{ op: 'set_labels', labels: Array.from({ length: pageCount() }, (_, i) => (labelPrefix.value.trim() || 'p') + (i + 1)) }]
+          : [{ op: 'duplicate', pages }];
+    const makeSources = () => operation.value === 'rescan-candidate' && rescanSelection
+      ? [{ key: 'rescan', path: rescanSelection.path, etag: rescanSelection.etag }]
+      : [];
+    const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+    const showAnalysis = result => {
+      if (Array.isArray(result?.cover_slice?.operations)) coverSliceOperations = result.cover_slice.operations;
+      const titles = Array.isArray(result?.title_candidates) ? result.title_candidates : [];
+      const detected = result?.detected || {};
+      const pending = [
+        ...(result?.orientation?.pending || []).map(item => `方向/傾き p${Number(item.page ?? 0) + 1}: ${item.reason || '確認待ち'}`),
+        ...(result?.cover_plan?.pending || []).map(item => `装丁順 p${Number(item.page ?? 0) + 1}: ${item.reason || '確認待ち'}`),
+      ];
+      const numbering = result?.numbering || {};
+      if (numbering.gaps?.length) pending.push('ノンブル欠番: ' + numbering.gaps.join(', '));
+      if (numbering.duplicates?.length) pending.push('ノンブル重複: ' + numbering.duplicates.join(', '));
+      if (numbering.reverse_order_candidate) pending.push('ノンブル逆順候補: 確認待ち');
+      const numberEvidence = result?.number_evidence || detected.number_evidence || [];
+      const reviewCandidates = [
+        ...(result?.cover_candidates || detected.cover_candidates || []).map(item => `装丁候補 p${Number(item.page ?? 0) + 1}: ${item.reason || '確認待ち'}`),
+        ...(result?.orientation_review || detected.orientation_review || []).map(item => `横長・方向候補 p${Number(item.page ?? 0) + 1}: ${item.reason || '確認待ち'}`),
+        ...(result?.image_orientation || detected.image_orientation || []).map(item => `傾き候補 p${Number(item.page ?? 0) + 1}: ${item.reason || '確認待ち'}`),
+      ];
+      const evidenceHtml = numberEvidence.length
+        ? '<p>印刷番号の候補（自動確定しません）</p><ul>' + numberEvidence.slice(0, 40).map(item => `<li>p${Number(item.page ?? 0) + 1}: ${item.number == null ? '未確定' : esc(item.number)}・${esc(item.reason || '根拠を確認してください')}・信頼度 ${Number(item.confidence || 0).toFixed(2)}</li>`).join('') + '</ul>'
+        : '<p>印刷番号の候補はありません</p>';
+      analysisEl.innerHTML = '<strong>書籍候補（自動適用しません）</strong>'
+        + (titles.length ? '<ul>' + titles.slice(0, 12).map((item, i) => `<li><label><input type="checkbox" class="candidate-choice" data-candidate-index="${i}"> <span>${esc(item.text)}</span></label> <small>p${esc(item.page)}・${esc(item.reason)}・確認待ち</small> <button type="button" class="candidate-evidence" data-page="${Number(item.page || 1) - 1}">根拠ページへ</button></li>`).join('') + '</ul>' : '<p>書名候補は見つかりませんでした</p>')
+        + evidenceHtml
+        + (reviewCandidates.length ? '<p>装丁・方向の候補（自動適用しません）</p><ul>' + reviewCandidates.slice(0, 40).map(esc).map(item => `<li>${item}</li>`).join('') + '</ul>' : '')
+        + (pending.length ? '<p class="viewer-pdf-book-pending">保留: ' + pending.map(esc).join(' / ') + '</p>' : '<p>方向・ノンブル・装丁順に保留はありません</p>');
+      analysisEl.querySelectorAll('.candidate-evidence').forEach(button => button.addEventListener('click', () => {
+        const index = Number(button.dataset.page);
+        if (Number.isInteger(index)) Scene.goToIndex?.(index);
+      }));
+      analysisEl.querySelectorAll('.candidate-choice').forEach(button => button.addEventListener('change', () => {
+        button.closest('li')?.classList.toggle('is-confirmed', button.checked);
+      }));
+    };
+    const parseCoverSegments = () => coverSegments.value.split(/\r?\n/).map(line => {
+      const [role, ...values] = line.split(':');
+      const box = values.join(':').split(',').map(Number);
+      return { role: role?.trim(), box };
+    }).filter(item => item.role && item.box.length === 4 && item.box.every(Number.isFinite));
+    const buildCoverSliceOperations = () => {
+      const original = Math.max(0, Number(coverPage.value || 1) - 1);
+      const segments = parseCoverSegments();
+      return [
+        ...segments.map(() => ({ op: 'duplicate', pages: [original] })),
+        ...segments.slice().reverse().map((segment, offset) => ({ op: 'crop', pages: [original + offset + 1], box: segment.box })),
+      ];
+    };
+    const loadBookAnalysis = () => {
+      const generation = ++coverAnalysisGeneration;
+      coverAnalysisPending = true;
+      save.disabled = true;
+      return window.apiPost('/pdf-pages/book-preview', { path, roles: [], orientation: [], numbers: [], include_original_cover: includeOriginalCover.checked,
+        cover_page: Math.max(0, Number(coverPage.value || 1) - 1), cover_segments: parseCoverSegments() }, { silentError: true }).then(result => {
+        if (generation === coverAnalysisGeneration) showAnalysis(result);
+        return result;
+      }).finally(() => {
+        if (generation !== coverAnalysisGeneration) return;
+        coverAnalysisPending = false;
+        if (operation.value === 'cover-slices') void preview();
+        else void preview();
+      });
+    };
+    const preview = async () => {
+      if (coverAnalysisPending && operation.value === 'cover-slices') return;
+      const generation = ++previewGeneration;
+      save.disabled = true; currentProposal = null;
+      proposalEl.textContent = '編集案を確認しています...'; statusEl.textContent = '';
+      visualPreview.hidden = true; visualPreviewList.replaceChildren();
+      try {
+        const current = await ensureEtag(true);
+        const previewPages = ['deskew', 'cover-slices', 'rescan-candidate'].includes(operation.value) ? pages.slice(0, 2) : [];
+        const result = await window.apiPost('/pdf-pages/preview', { path, if_match_etag: current, operations: makeOperations(), sources: makeSources(),
+          ...(previewPages.length ? { render_preview: { enabled: true, pages: previewPages } } : {}) }, { silentError: true, requireRemoteCommit: true });
+        if (generation !== previewGeneration) return;
+        currentProposal = result?.proposal || null;
+        if (!currentProposal) throw new Error('編集案を取得できませんでした');
+        proposalEl.textContent = outputProposalText(currentProposal) + ' / 元ファイルは変更されません';
+        visualPreviewList.replaceChildren();
+        const previews = Array.isArray(result?.preview_images) ? result.preview_images : [];
+        visualPreview.hidden = !previews.length;
+        previews.forEach(item => {
+          const group = document.createElement('div'); group.className = 'viewer-pdf-visual-preview-item';
+          const title = document.createElement('strong'); title.textContent = `p${Number(item.page) + 1}`;
+          const images = document.createElement('div'); images.className = 'viewer-pdf-visual-preview-images';
+          for (const [label, source] of [['原画像', item.before], ['仕上がり', item.after]]) {
+            const figure = document.createElement('figure');
+            const caption = document.createElement('figcaption'); caption.textContent = label;
+            const image = document.createElement('img'); image.alt = `${title.textContent} ${label}`; image.src = source;
+            figure.append(caption, image); images.append(figure);
+          }
+          group.append(title, images); visualPreviewList.append(group);
+        });
+        save.disabled = !destination.value.trim() || !deskewReady() || (operation.value === 'rescan-candidate' && !rescanSelection);
+      } catch (error) {
+        if (generation !== previewGeneration) return;
+        proposalEl.textContent = '編集案を確認できませんでした';
+        statusEl.textContent = errorText(error);
+      }
+    };
+    if (standalone) void preview();
+    else loadBookAnalysis().catch(error => { analysisEl.textContent = '書籍候補を確認できませんでした: ' + errorText(error); });
+    operation.addEventListener('change', () => { labelField.hidden = operation.value !== 'labels'; deskewField.hidden = operation.value !== 'deskew'; arrangementField.hidden = !['arrangement', 'cover-slices'].includes(operation.value); rescanField.hidden = operation.value !== 'rescan-candidate'; rescanSelection = null; rescanResultEl.textContent = '候補は確認待ちです。明示的に採用するまで保存しません。'; if (standalone) void preview(); else void loadBookAnalysis(); });
+    labelPrefix.addEventListener('input', () => { if (operation.value === 'labels') void preview(); });
+    deskewDegrees.addEventListener('input', () => { if (operation.value === 'deskew') void preview(); });
+    deskewReason.addEventListener('input', () => { if (operation.value === 'deskew') void preview(); });
+    roleList.addEventListener('change', () => { if (operation.value === 'arrangement') void preview(); });
+    includeOriginalCover.addEventListener('change', () => { if (operation.value === 'arrangement') void preview(); });
+    hideFlyleaf.addEventListener('change', () => { if (operation.value === 'arrangement') void preview(); });
+    const scheduleCoverAnalysis = () => {
+      if (operation.value !== 'cover-slices') return;
+      clearTimeout(coverAnalysisTimer);
+      coverAnalysisPending = true; save.disabled = true; previewGeneration++;
+      coverAnalysisTimer = setTimeout(() => { void loadBookAnalysis(); }, 250);
+    };
+    coverPage.addEventListener('input', scheduleCoverAnalysis);
+    coverSegments.addEventListener('input', scheduleCoverAnalysis);
+    coverPage.addEventListener('change', scheduleCoverAnalysis);
+    coverSegments.addEventListener('change', scheduleCoverAnalysis);
+    refreshCoverAnalysis.addEventListener('click', scheduleCoverAnalysis);
+    rescanCheck.addEventListener('click', async () => {
+      const candidatePath = rescanPath.value.trim();
+      if (!candidatePath) { rescanResultEl.textContent = '候補PDFの場所を入力してください'; return; }
+      rescanCheck.disabled = true; save.disabled = true; rescanResultEl.textContent = '候補を照合しています...';
+      try {
+        const state = await window.apiFetch('/pdf-pages/state?path=' + encodeURIComponent(candidatePath), { silentError: true });
+        const etag = String(state?.etag || '');
+        if (!etag) throw new Error('候補PDFの版を確認できません');
+        const result = await window.apiPost('/pdf-pages/rescan-preview', { path, page: pages[0], threshold: .90,
+          candidates: [{ id: candidatePath, path: candidatePath, page: Math.max(0, Number(rescanPage.value || 1) - 1), etag }] }, { silentError: true });
+        if (result?.status !== 'accepted' || !result.selected) {
+          rescanSelection = null; rescanResultEl.textContent = '候補は確認待ちです：' + String(result?.reason || '一意に採用できません'); return;
+        }
+        rescanSelection = { path: candidatePath, page: Number(result.selected.page), etag, similarity: result.selected.similarity };
+        rescanResultEl.textContent = `採用候補：一致度 ${Number(result.selected.similarity || 0).toFixed(3)}。保存前にもう一度版を確認します。`;
+        void preview();
+      } catch (error) { rescanSelection = null; rescanResultEl.textContent = '照合できませんでした：' + errorText(error); }
+      finally { rescanCheck.disabled = false; }
+    });
+    destination.addEventListener('input', () => { save.disabled = !currentProposal || !destination.value.trim() || !deskewReady() || (operation.value === 'rescan-candidate' && !rescanSelection); });
+    dialog.querySelector('[data-action="close"]').addEventListener('click', close);
+    dialog.querySelector('[data-action="cancel"]').addEventListener('click', close);
+    save.addEventListener('click', async () => {
+      if (!currentProposal || !destination.value.trim()) return;
+      save.disabled = true; statusEl.textContent = '保存しています...';
+      try {
+        const current = await ensureEtag(true);
+        const sources = makeSources();
+        if (sources.length) {
+          const latest = await window.apiFetch('/pdf-pages/state?path=' + encodeURIComponent(sources[0].path), { silentError: true });
+          if (String(latest?.etag || '') !== sources[0].etag) throw new Error('候補PDFが変更されています。もう一度照合してください');
+        }
+        const result = await window.apiPost('/pdf-pages/edit-output', {
+          path, destination: destination.value.trim(), if_match_etag: current, operations: makeOperations(), sources,
+        }, { silentError: true, requireRemoteCommit: true });
+        if (!result?.ok) throw new Error('別ファイルへ保存できませんでした');
+        statusEl.textContent = '保存しました。保存先を開いています...';
+        const label = String(result.destination || destination.value).split('/').pop();
+        const open = window.parent !== window && typeof window.parent.openMedia === 'function'
+          ? window.parent.openMedia.bind(window.parent) : (typeof window.openMedia === 'function' ? window.openMedia : null);
+        if (open) open(label, result.destination, 'pdf');
+        else location.href = 'viewer.html?pdf=' + encodeURIComponent(result.destination);
+        setTimeout(close, 250);
+      } catch (error) {
+        statusEl.textContent = '保存できませんでした。元ファイルは変更していません: ' + errorText(error);
+        save.disabled = false;
+      }
+    });
+    dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
+    dialog.showModal();
+    void preview();
   }
 
   // ---------- 右クリックメニュー ----------
@@ -1347,10 +1776,16 @@
     const side = Scene.getFirstSide?.();
     const spread = Scene.getMode?.() !== 'single';
     const anyCropped = pages.some(p => cropped.has(p));
+    const anyHidden = pages.some(i => Scene.isPdfPageHidden(i));
+    const anyVisible = pages.some(i => !Scene.isPdfPageHidden(i));
     const items = [
+      { label: '編集案を確認して別ファイル保存...', icon: 'fileOutput', title: '選択ページの編集案を確認し、元PDFを変更せず別ファイルへ保存します',
+        action: () => openOutputDialog(pages) },
+      { type: 'separator' },
       { label: label + 'を複製', icon: 'copy', title: '選んだページそれぞれの直後へ写しを置きます',
         action: () => duplicate(pages) },
-      { label: 'トリミング...', icon: 'crop', title: 'ページの上に範囲の枠を出して、表示する範囲を決めます（中身は消えず、解除で元に戻せます）',
+      { label: 'トリミング...', icon: 'crop', disabled: anyHidden,
+        title: anyHidden ? '非表示のページを再表示してからトリミングできます' : 'ページの上に範囲の枠を出して、表示する範囲を決めます（中身は消えず、解除で元に戻せます）',
         action: () => startCrop(pages, index) },
       { label: 'トリミングを解除', icon: 'maximize2', disabled: !anyCropped,
         title: anyCropped ? 'トリミングする前の範囲に戻します' : 'トリミングしたページを選ぶと使えます',
@@ -1379,7 +1814,12 @@
         { label: (side === 'right' ? '● ' : '') + '右', action: () => Scene.setFirstSide('right') },
       ] },
       { type: 'separator' },
+      ...(anyVisible ? [{ label: label + 'を非表示', icon: 'eyeOff', title: 'PDFは変更せず、閲覧時にこのページを飛ばします',
+        action: () => Scene.setPdfPagesHidden(pages, true) }] : []),
+      ...(anyHidden ? [{ label: label + 'を再表示', icon: 'eye',
+        action: () => Scene.setPdfPagesHidden(pages, false) }] : []),
       { label: label + 'を削除', icon: 'trash2', danger: true, disabled: count >= n,
+        title: 'PDF本体からページを取り除きます',
         action: () => edit('ページの削除', [{ op: 'delete', pages }], { focusIndex: Math.min(pages[0], n - count - 1), select: [] }) },
     ];
     window.MeldexContextMenuUI?.openAt({ x: event.clientX, y: event.clientY, ariaLabel: 'ページの編集', items });
@@ -4914,7 +5354,7 @@ async function _applyImportedCustomColors(rawColors, mode) {
   document.addEventListener('pointerdown', event => {
     if (event.button !== 0 || !event.shiftKey || document.documentElement.dataset.viewerAnnotationCapability === 'disabled') return;
     const scene = engine()?.findSceneForClientPoint(event.clientX, event.clientY);
-    if (!scene) return;
+    if (!scene || !scene.wrap.contains(event.target)) return;
     event.preventDefault(); event.stopImmediatePropagation();
     cancel();
     dragging = { scene, path: scene.path, point: engine().clientToLocal(scene.svg, event.clientX, event.clientY), pointer: event.pointerId };
@@ -6525,9 +6965,9 @@ function format(snapshot) {
   'use strict';
 
   const Scene = () => window.MeldexViewerScene;
-  const Annotations = () => window.MeldexViewerAnnotations;
   const sep = () => ({ type: 'separator' });
   const annotationsAvailable = () => document.documentElement.dataset.viewerAnnotationCapability !== 'disabled';
+  const highlightItems = () => annotationsAvailable() ? (window.MeldexViewerHighlights?.menuItems() || []) : [];
   // アノテートのバージョン管理は単独ウィンドウのビューワーだけで開く（本体のパネル内では
   // 本体のアノテートパネルにバージョン管理がある）。以前はツールバーのボタンだった。
   const annotationVersionsAvailable = () => window.parent === window
@@ -6590,8 +7030,8 @@ function format(snapshot) {
   // ページ送り・拡大縮小・再生などの閲覧操作は、選択を外して右クリックするか、メインメニューから使う。
   function selectionItems(text) {
     return [
+      ...highlightItems(),
       { label: 'コピー', icon: 'copy', shortcut: 'Ctrl+C', action: () => copySelectedText(text) },
-      ...(annotationsAvailable() ? (window.MeldexViewerHighlights?.menuItems() || []) : []),
       sep(),
       ...searchItems(null, { textOnly: true }),
       ...(typeof window.MeldexViewerOcr?.search === 'function'
@@ -6632,7 +7072,7 @@ function format(snapshot) {
     { value: 'right', label: '右へ', icon: 'arrowRight' },
   ];
 
-  function items(target) {
+  function items(target, { main = false } = {}) {
     const scene = Scene();
     const playbackActive = scene.isPlaybackActive?.() ?? scene.isPlaying();
     // 前へ・次へ・1枚ずらしのアイコンは進む方向に合わせる（ショートカット表記はレジストリの現在値）。
@@ -6640,7 +7080,7 @@ function format(snapshot) {
       || { prev: 'chevronLeft', next: 'chevronRight', shiftBackward: 'arrowLeft', shiftForward: 'arrowRight' };
     const direction = scene.getDirection?.() || 'right';
     return [
-      ...searchItems(target),
+      ...(main ? [] : [...highlightItems(), ...searchItems(target)]),
       ...(window.MeldexViewerScreenshotSource?.menuItems?.() || []),
       ...(window.MeldexViewerOcr?.menuItems?.() || []),
       { label: '前へ', icon: icons.prev, shortcutId: 'viewer.prev', action: () => { scene.pause(); scene.prevGroup(); } },
@@ -6688,7 +7128,6 @@ function format(snapshot) {
       ] },
       ...(annotationsAvailable() ? [
         sep(),
-        ...(window.MeldexViewerHighlights?.menuItems() || []),
         { label: 'アノテート', icon: 'squarePen', shortcutId: 'viewer.annotation', action: () => window.MeldexViewerAnnotationEntry.toggle() },
         ...(annotationVersionsAvailable() ? [
           { label: 'アノテートのバージョン管理...', icon: 'history', action: openAnnotationVersions },
@@ -6698,6 +7137,44 @@ function format(snapshot) {
         sep(),
         { label: '既定アプリに設定...', icon: 'settings', action: () => window.MeldexStandaloneDefaultApps.openDialog({ source: 'menu' }) },
       ] : []),
+    ];
+  }
+
+  function mainItems() {
+    const scene = Scene();
+    const path = scene.getPdfPath() || scene.getEpubPath() || scene.currentPath();
+    const normalize = value => String(value || '').replace(/\\/g, '/');
+    let files = [];
+    if (path && window.parent !== window) {
+      const host = window.parent;
+      const isActiveFile = () => normalize(host.getCurrentFilePath?.()) === normalize(path);
+      if (isActiveFile() && typeof host.buildToolMenuItems === 'function') {
+        const convert = entry => entry.separator ? sep() : {
+          label: entry.label, icon: entry.icon, title: entry.title, disabled: entry.disabled,
+          items: entry.submenu?.map(convert),
+          action: entry.action && (() => {
+            if (isActiveFile()) return entry.action({ trigger: mainMenuButton });
+          }),
+        };
+        files = host.buildToolMenuItems('media', { path }).map(convert);
+      } else if (typeof host.revealPathInFolderTree === 'function') {
+        files = [{ label: 'フォルダツリーで表示', icon: 'folderTree', action: () => host.revealPathInFolderTree(path) }];
+      }
+    }
+    if (path && !files.some(item => item.label === 'パスをコピー')) {
+      files.push({ label: 'パスをコピー', icon: 'copy', action: () => navigator.clipboard.writeText(path)
+        .then(() => scene.flashStatus('パスをコピーしました'))
+        .catch(() => scene.flashStatus('パスをコピーできませんでした')) });
+    }
+    const tools = items(null, { main: true });
+    const close = files.at(-1)?.label === '閉じる' ? files.splice(-2) : [];
+    return [
+      ...files,
+      ...(files.length ? [sep()] : []),
+      { label: '目次を表示', icon: 'list', action: () => window.MeldexViewerPageList?.setVisible(true) },
+      sep(),
+      ...tools,
+      ...close,
     ];
   }
 
@@ -6713,16 +7190,15 @@ function format(snapshot) {
     const hit = annotationsAvailable() && !(text && pointOnSelection(clientX, clientY))
       ? window.MeldexViewerAnnotationScene?.hitAt?.(clientX, clientY) : null;
     if (hit) {
-      menuItems = [{ label: '色...', ariaLabel: '色...', icon: 'palette', e2eId: 'viewer-annotation-recolor',
-        action: () => void window.MeldexViewerAnnotationScene.recolor(hit, clientX, clientY) }, sep(), ...menuItems];
+      menuItems.splice(highlightItems().length, 0, { label: '色...', ariaLabel: '色...', icon: 'palette', e2eId: 'viewer-annotation-recolor',
+        action: () => void window.MeldexViewerAnnotationScene.recolor(hit, clientX, clientY) }, sep());
     }
     window.MeldexContextMenuUI?.openAt({ x: clientX, y: clientY, ariaLabel: 'ビューワーメニュー', items: menuItems });
   }
   // EPUBの本文（iframe）の右クリックから開く入口（viewer-epub.js が親の座標へ直して呼ぶ）
   window.MeldexViewerContextMenu = Object.freeze({ openAt: openMenuAt });
 
-  // ツールバー左端のアプリアイコン＝メインメニューボタン（UI共通ルール19）。右クリックと同じメニューを
-  // ボタンの直下に開き、閉じたらボタンへフォーカスを戻す。開いている間にもう一度押すと閉じる。
+  // ファイルと目次の操作を先に置き、閲覧操作は表示と再生のまとまりで続ける。
   const mainMenuButton = document.getElementById('btn-viewer-main-menu');
   if (mainMenuButton) {
     let closedByButtonPress = false;
@@ -6741,7 +7217,7 @@ function format(snapshot) {
       if (!window.MeldexContextMenuUI?.openAt) return;
       mainMenuButton.setAttribute('aria-expanded', 'true');
       window.MeldexContextMenuUI.openAt({
-        anchorRect: mainMenuButton.getBoundingClientRect(), ariaLabel: 'ビューワーメニュー', items: items(),
+        anchorRect: mainMenuButton.getBoundingClientRect(), ariaLabel: 'ビューワーのメインメニュー', items: mainItems(),
         restoreFocus: mainMenuButton,
         onClose: () => mainMenuButton.setAttribute('aria-expanded', 'false'),
       });

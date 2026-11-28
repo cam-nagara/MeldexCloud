@@ -90,6 +90,83 @@
     if (!response.ok) throw new Error(typeof value.detail === 'string' ? value.detail : 'OCRを利用できません');
     return value;
   }
+  async function pdfRequest(path, body) {
+    const response = await window.fetch('/api/pdf-pages' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const value = await response.json();
+    if (!response.ok) throw new Error(typeof value.detail === 'string' ? value.detail : 'PDFの校正を利用できません');
+    return value;
+  }
+  async function scanWithProgress(path, statePath, ocrEngine = engine, ocrDevice = device) {
+    const scanBody = { path, state_path: statePath, async: true, ocr_engine: ocrEngine };
+    if (ocrEngine === 'book') scanBody.ocr_device = ocrDevice;
+    const started = await pdfRequest('/ocr/scan', scanBody);
+    if (!started?.job_id) return started;
+    const methodLabel = ocrEngine === 'book' ? `書籍OCR・${ocrDevice === 'gpu' ? 'GPU' : 'CPU'}` : (ocrEngine === 'windows' ? '横書き（Windows）' : '縦書き・フキダシ');
+    const statusText = document.createElement('p'); statusText.textContent = `${methodLabel}の走査を開始しています…`;
+    const cancel = document.createElement('button'); cancel.className = 'gb-btn'; cancel.textContent = '停止';
+    let stopRequested = false;
+    let stopAccepted = false;
+    let stopError = null;
+    let modalClosed = false;
+    const closeModal = result => { if (!modalClosed) { modalClosed = true; modal.close(result); } };
+    const modal = window.GBUI.createModal({ title: 'OCR走査の進み具合', body: [statusText], footer: [cancel], initialFocus: () => cancel, closeOnEsc: false, closeOnOverlay: false });
+    cancel.addEventListener('click', async () => {
+      if (stopRequested || stopAccepted) return;
+      stopRequested = true; cancel.disabled = true; statusText.textContent = '停止しています…';
+      try {
+        const response = await window.fetch('/api/jobs/' + encodeURIComponent(started.job_id) + '/cancel', { method: 'POST' });
+        let value = null;
+        try { value = await response.json(); } catch (_) { /* 本文なしでもHTTP状態を優先する */ }
+        if (!response.ok) throw new Error(typeof value?.detail === 'string' ? value.detail : `停止要求に失敗しました（${response.status}）`);
+        stopAccepted = true;
+        statusText.textContent = '停止を受け付けました。保存済みのページから再開できます…';
+      } catch (error) {
+        stopRequested = false;
+        stopError = error;
+        cancel.disabled = false;
+        statusText.textContent = error?.message || '停止要求に失敗しました。処理を続けています。';
+      }
+    });
+    modal.open();
+    try {
+      const readProofState = async () => {
+        const pages = [];
+        const first = await pdfRequest('/ocr/state', { path, state_path: statePath, page_start: 0, page_end: 19, context_pages: 0 });
+        const total = Number(first.total_pages || 0);
+        pages.push(...(first.pages || []).filter(page => !page.is_context));
+        for (let start = 20; start < total; start += 20) {
+          const part = await pdfRequest('/ocr/state', { path, state_path: statePath, page_start: start,
+            page_end: Math.min(total - 1, start + 19), context_pages: 0 });
+          pages.push(...(part.pages || []).filter(page => !page.is_context));
+        }
+        return { ...first, pages, state_path: statePath };
+      };
+      while (true) {
+        const response = await window.fetch('/api/jobs/' + encodeURIComponent(started.job_id));
+        let jobState = null;
+        try { jobState = await response.json(); } catch (_) { /* 下のHTTP状態で利用者へ伝える */ }
+        if (!response.ok) throw new Error(typeof jobState?.detail === 'string' ? jobState.detail : `OCR走査の状態取得に失敗しました（${response.status}）`);
+        const current = jobState.progress || {};
+        statusText.textContent = `${methodLabel}を走査中：${Number(current.processed || 0)}/${current.total == null ? '?' : current.total}ページ${current.current ? `（${current.current}）` : ''}`;
+        if (jobState.status === 'done') {
+          closeModal('done');
+          if (Array.isArray(jobState.result?.proof_state?.pages)) return jobState.result.proof_state;
+          // 非同期ジョブは絶対パスを返さず件数だけを返す。完了済みの記録を
+          // 本体のページ範囲取得入口から読み直す。
+          return await readProofState();
+        }
+        if (jobState.status === 'error') throw new Error(jobState.error || 'OCR走査に失敗しました');
+        if (jobState.status === 'cancelled') {
+          closeModal('cancelled');
+          return { cancelled: true, state_path: jobState.result?.state_path || statePath };
+        }
+        if (stopError) throw stopError;
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+    } finally { closeModal('finished'); }
+  }
   function progress() {
     try { return window.parent.MeldexOperationProgress || window.MeldexOperationProgress; }
     catch (_) { return window.MeldexOperationProgress; }
@@ -225,6 +302,105 @@
     });
     render(); modal.open();
   }
+  async function proofingEditor() {
+    const target = currentTargets()[0];
+    if (!target || !scene().isPdf()) return;
+    const statePath = `${target.item.path}.ocr.json`;
+    const scan = await scanWithProgress(target.item.path, statePath, engine, device);
+    if (scan?.cancelled) {
+      await dialog('OCR走査を停止しました。校正をもう一度開くと、保存済みのページから再開します。');
+      return;
+    }
+    const state = scan && Array.isArray(scan.pages) ? scan : null;
+    if (!state) throw new Error('OCR校正記録を読み込めません');
+    state.pages = state.pages.map(page => {
+      const history = page.history || {};
+      const editHistory = Array.isArray(page.edit_history) ? page.edit_history : Array(Number(history.edit_count || 0)).fill(null);
+      return { ...page, edit_history: editHistory, edit_cursor: page.edit_cursor ?? history.edit_cursor ?? 0 };
+    });
+    const proofStatePath = state.state_path || statePath;
+    const pageMap = new Map(state.pages.map(page => [page.page, page]));
+    const summary = document.createElement('p');
+    summary.className = 'gb-section-desc';
+    summary.dataset.e2eId = 'ocr-proofing-progress';
+    const list = document.createElement('div');
+    list.className = 'gb-ocr-proofing-pages';
+    const pageTitle = document.createElement('h3');
+    const source = document.createElement('pre');
+    const recognized = document.createElement('pre');
+    const candidates = document.createElement('div');
+    source.className = recognized.className = 'gb-ocr-proofing-text';
+    const previous = document.createElement('button'); previous.className = 'gb-btn'; previous.textContent = '前のページ';
+    const next = document.createElement('button'); next.className = 'gb-btn'; next.textContent = '次のページ';
+    const undo = document.createElement('button'); undo.className = 'gb-btn'; undo.textContent = '取り消し';
+    const redo = document.createElement('button'); redo.className = 'gb-btn'; redo.textContent = 'やり直し';
+    const exportButton = document.createElement('button'); exportButton.className = 'gb-btn'; exportButton.textContent = '別PDFへ保存';
+    const close = document.createElement('button'); close.className = 'gb-btn'; close.textContent = '閉じる';
+    let selectedPage = state.pages.find(page => page.status === 'done') || state.pages[0];
+    const pages = () => state.pages.filter(page => page.status === 'done');
+    const updateSummary = () => {
+      const done = pages().length;
+      summary.textContent = `全ページの進み具合：${done}/${state.total_pages || state.pages.length}ページ`;
+    };
+    const updateDetail = () => {
+      if (!selectedPage) return;
+      const sourceKindLabel = { embedded_text: '既存の文字層', image: '画像から認識', scanned_image: '画像から認識', blank_page: '白紙' };
+      pageTitle.textContent = `ページ ${Number(selectedPage.page) + 1}（${sourceKindLabel[selectedPage.source_kind] || 'OCR'}）`;
+      source.textContent = `元の文字\n${(selectedPage.original_lines || []).map(line => line.text || '').join('\n') || '元の文字はありません'}`;
+      recognized.textContent = `現在の認識結果\n${(selectedPage.lines || []).map(line => line.text || '').join('\n') || '認識結果はありません'}`;
+      candidates.replaceChildren();
+      const list = Array.isArray(selectedPage.candidates) ? selectedPage.candidates : [];
+      if (!list.length) {
+        candidates.textContent = '候補はありません。自動適用はしていません。';
+      } else {
+        list.forEach((candidate, index) => {
+          const row = document.createElement('div'); row.className = 'gb-ocr-proofing-candidate';
+          const label = document.createElement('span');
+          label.textContent = `候補${index + 1}：${candidate.text || ''}（${candidate.status === 'pending' ? '確認待ち' : '採用可能'}）`;
+          const evidence = document.createElement('small'); evidence.textContent = candidate.evidence ? ` 根拠：${candidate.evidence}` : '';
+          const accept = document.createElement('button'); accept.className = 'gb-btn'; accept.textContent = 'この候補を採用';
+          accept.disabled = candidate.status === 'pending' || typeof candidate.line !== 'number';
+          accept.addEventListener('click', async () => {
+            accept.disabled = true;
+            try {
+              const result = await pdfRequest('/ocr/correction', { path: target.item.path, state_path: proofStatePath, page: selectedPage.page,
+                action: 'edit', revision: selectedPage.revision || '', patches: [{ line: candidate.line, text: String(candidate.text || '') }] });
+              if (result?.page) { pageMap.set(result.page.page, result.page); selectedPage = result.page; state.pages = state.pages.map(page => page.page === selectedPage.page ? result.page : page); updateDetail(); }
+            } finally { accept.disabled = false; }
+          });
+          row.append(label, evidence, accept); candidates.append(row);
+        });
+      }
+      undo.disabled = !selectedPage.edit_cursor;
+      redo.disabled = !(selectedPage.edit_history && selectedPage.edit_cursor < selectedPage.edit_history.length);
+    };
+    pages().forEach(page => {
+      const button = document.createElement('button'); button.className = 'gb-btn'; button.textContent = `p${Number(page.page) + 1}`;
+      button.addEventListener('click', () => { selectedPage = pageMap.get(page.page) || page; updateDetail(); });
+      list.append(button);
+    });
+    const changeHistory = async action => {
+      if (!selectedPage) return;
+      const result = await pdfRequest('/ocr/correction', { path: target.item.path, state_path: proofStatePath, page: selectedPage.page,
+        action, revision: selectedPage.revision || '' });
+      if (result?.page) { selectedPage = result.page; pageMap.set(result.page.page, result.page); state.pages = state.pages.map(page => page.page === selectedPage.page ? result.page : page); updateDetail(); }
+    };
+    previous.addEventListener('click', () => { const index = pages().findIndex(page => page.page === selectedPage?.page); if (index > 0) { selectedPage = pages()[index - 1]; updateDetail(); } });
+    next.addEventListener('click', () => { const index = pages().findIndex(page => page.page === selectedPage?.page); if (index >= 0 && index + 1 < pages().length) { selectedPage = pages()[index + 1]; updateDetail(); } });
+    undo.addEventListener('click', () => changeHistory('undo'));
+    redo.addEventListener('click', () => changeHistory('redo'));
+    exportButton.addEventListener('click', async () => {
+      const destination = await dialog('校正結果を別PDFへ保存します。保存先を入力してください。', 'input',
+        { title: 'OCR校正済みPDFの保存先', value: target.item.path.replace(/\.pdf$/i, '-OCR-proofed.pdf') });
+      if (!destination) return;
+      const result = await pdfRequest('/ocr/export', { path: target.item.path, state_path: proofStatePath, destination });
+      if (result?.path) await dialog(`保存しました：${result.path}`);
+    });
+    const modal = window.GBUI.createModal({ title: 'OCR全ページ校正', body: [summary, list, pageTitle, source, recognized, candidates],
+      footer: [previous, next, undo, redo, exportButton, close], initialFocus: () => close, closeOnEsc: true, closeOnOverlay: false });
+    close.addEventListener('click', () => modal.close('close'));
+    updateSummary(); updateDetail(); modal.open();
+  }
   async function exportPdf() {
     const target = currentTargets()[0];
     if (!target) return;
@@ -308,6 +484,7 @@
         { label: 'OCR修正を元に戻す', action: safe(() => correctHistory('undo')) },
         { label: 'OCR修正をやり直す', action: safe(() => correctHistory('redo')) }] : []),
       ...(hasTarget && scene().isPdf() && capability.canExport ? [{ label: '検索可能なPDFを別名保存…', action: safe(exportPdf) }] : []),
+      ...(hasTarget && scene().isPdf() ? [{ label: 'OCR全ページ校正…', action: safe(proofingEditor) }] : []),
       { type: 'separator' },
       ...(capability.windows ? [{ label: `${engine === 'windows' ? '● ' : ''}横書き（Windows）`, action: () => { engine = 'windows'; onSceneChanged(); } }] : []),
       { label: `${engine === 'manga' ? '● ' : ''}縦書き・フキダシ`, action: () => { engine = 'manga'; onSceneChanged(); } },

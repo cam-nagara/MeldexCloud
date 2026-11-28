@@ -6384,6 +6384,8 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
   const _naturalSizeCache = new WeakMap();
 
   let _pdfjsPromise = null;
+  let _pdfWorker = null;
+  let _pdfWorkerReady = null;
   function ensurePdfjs() {
     if (!_pdfjsPromise) {
       // PDF.js v4.4.168 — Apache 2.0 (vendor/pdfjs/LICENSE, NOTICE)
@@ -6397,10 +6399,32 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
 
   async function openDocument(url) {
     const lib = await ensurePdfjs();
+    // 編集後の再読込でも、同じ画面のワーカーを使う。文書のdestroyとは寿命を分ける。
+    // PDF.jsは明示的に渡されたworkerを文書終了時に破棄しない。
+    let worker = null;
+    if (typeof lib.PDFWorker === 'function') {
+      if (!_pdfWorker || _pdfWorker.destroyed) {
+        const next = new lib.PDFWorker();
+        _pdfWorker = next;
+        _pdfWorkerReady = next.promise.then(() => next).catch(error => {
+          if (_pdfWorker === next) { _pdfWorker = null; _pdfWorkerReady = null; }
+          try { next.destroy(); } catch {}
+          throw error;
+        });
+      }
+      worker = await _pdfWorkerReady;
+    }
     // 全体は順に読み込み（stream）、足りない部分だけ範囲指定で取る。先回りの範囲取得（autoFetch）は
     // 表示に要る部分の取得と取り合うため行わない（2026-11-27 計測。168MBのスキャンPDFで開くまで5〜10%短縮）。
-    return lib.getDocument({ url, disableAutoFetch: true }).promise;
+    return lib.getDocument({ url, disableAutoFetch: true, ...(worker ? { worker } : {}) }).promise;
   }
+
+  window.addEventListener?.('pagehide', event => {
+    if (event.persisted) return;
+    const worker = _pdfWorker;
+    _pdfWorker = null; _pdfWorkerReady = null;
+    if (worker && !worker.destroyed) { try { worker.destroy(); } catch {} }
+  });
 
   function cancelCanvasTask(canvas) {
     const task = canvas && _canvasRenderTasks.get(canvas);
@@ -8483,6 +8507,83 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     if (!response.ok) throw new Error(typeof value.detail === 'string' ? value.detail : 'OCRを利用できません');
     return value;
   }
+  async function pdfRequest(path, body) {
+    const response = await window.fetch('/api/pdf-pages' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const value = await response.json();
+    if (!response.ok) throw new Error(typeof value.detail === 'string' ? value.detail : 'PDFの校正を利用できません');
+    return value;
+  }
+  async function scanWithProgress(path, statePath, ocrEngine = engine, ocrDevice = device) {
+    const scanBody = { path, state_path: statePath, async: true, ocr_engine: ocrEngine };
+    if (ocrEngine === 'book') scanBody.ocr_device = ocrDevice;
+    const started = await pdfRequest('/ocr/scan', scanBody);
+    if (!started?.job_id) return started;
+    const methodLabel = ocrEngine === 'book' ? `書籍OCR・${ocrDevice === 'gpu' ? 'GPU' : 'CPU'}` : (ocrEngine === 'windows' ? '横書き（Windows）' : '縦書き・フキダシ');
+    const statusText = document.createElement('p'); statusText.textContent = `${methodLabel}の走査を開始しています…`;
+    const cancel = document.createElement('button'); cancel.className = 'gb-btn'; cancel.textContent = '停止';
+    let stopRequested = false;
+    let stopAccepted = false;
+    let stopError = null;
+    let modalClosed = false;
+    const closeModal = result => { if (!modalClosed) { modalClosed = true; modal.close(result); } };
+    const modal = window.GBUI.createModal({ title: 'OCR走査の進み具合', body: [statusText], footer: [cancel], initialFocus: () => cancel, closeOnEsc: false, closeOnOverlay: false });
+    cancel.addEventListener('click', async () => {
+      if (stopRequested || stopAccepted) return;
+      stopRequested = true; cancel.disabled = true; statusText.textContent = '停止しています…';
+      try {
+        const response = await window.fetch('/api/jobs/' + encodeURIComponent(started.job_id) + '/cancel', { method: 'POST' });
+        let value = null;
+        try { value = await response.json(); } catch (_) { /* 本文なしでもHTTP状態を優先する */ }
+        if (!response.ok) throw new Error(typeof value?.detail === 'string' ? value.detail : `停止要求に失敗しました（${response.status}）`);
+        stopAccepted = true;
+        statusText.textContent = '停止を受け付けました。保存済みのページから再開できます…';
+      } catch (error) {
+        stopRequested = false;
+        stopError = error;
+        cancel.disabled = false;
+        statusText.textContent = error?.message || '停止要求に失敗しました。処理を続けています。';
+      }
+    });
+    modal.open();
+    try {
+      const readProofState = async () => {
+        const pages = [];
+        const first = await pdfRequest('/ocr/state', { path, state_path: statePath, page_start: 0, page_end: 19, context_pages: 0 });
+        const total = Number(first.total_pages || 0);
+        pages.push(...(first.pages || []).filter(page => !page.is_context));
+        for (let start = 20; start < total; start += 20) {
+          const part = await pdfRequest('/ocr/state', { path, state_path: statePath, page_start: start,
+            page_end: Math.min(total - 1, start + 19), context_pages: 0 });
+          pages.push(...(part.pages || []).filter(page => !page.is_context));
+        }
+        return { ...first, pages, state_path: statePath };
+      };
+      while (true) {
+        const response = await window.fetch('/api/jobs/' + encodeURIComponent(started.job_id));
+        let jobState = null;
+        try { jobState = await response.json(); } catch (_) { /* 下のHTTP状態で利用者へ伝える */ }
+        if (!response.ok) throw new Error(typeof jobState?.detail === 'string' ? jobState.detail : `OCR走査の状態取得に失敗しました（${response.status}）`);
+        const current = jobState.progress || {};
+        statusText.textContent = `${methodLabel}を走査中：${Number(current.processed || 0)}/${current.total == null ? '?' : current.total}ページ${current.current ? `（${current.current}）` : ''}`;
+        if (jobState.status === 'done') {
+          closeModal('done');
+          if (Array.isArray(jobState.result?.proof_state?.pages)) return jobState.result.proof_state;
+          // 非同期ジョブは絶対パスを返さず件数だけを返す。完了済みの記録を
+          // 本体のページ範囲取得入口から読み直す。
+          return await readProofState();
+        }
+        if (jobState.status === 'error') throw new Error(jobState.error || 'OCR走査に失敗しました');
+        if (jobState.status === 'cancelled') {
+          closeModal('cancelled');
+          return { cancelled: true, state_path: jobState.result?.state_path || statePath };
+        }
+        if (stopError) throw stopError;
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+    } finally { closeModal('finished'); }
+  }
   function progress() {
     try { return window.parent.MeldexOperationProgress || window.MeldexOperationProgress; }
     catch (_) { return window.MeldexOperationProgress; }
@@ -8618,6 +8719,105 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     });
     render(); modal.open();
   }
+  async function proofingEditor() {
+    const target = currentTargets()[0];
+    if (!target || !scene().isPdf()) return;
+    const statePath = `${target.item.path}.ocr.json`;
+    const scan = await scanWithProgress(target.item.path, statePath, engine, device);
+    if (scan?.cancelled) {
+      await dialog('OCR走査を停止しました。校正をもう一度開くと、保存済みのページから再開します。');
+      return;
+    }
+    const state = scan && Array.isArray(scan.pages) ? scan : null;
+    if (!state) throw new Error('OCR校正記録を読み込めません');
+    state.pages = state.pages.map(page => {
+      const history = page.history || {};
+      const editHistory = Array.isArray(page.edit_history) ? page.edit_history : Array(Number(history.edit_count || 0)).fill(null);
+      return { ...page, edit_history: editHistory, edit_cursor: page.edit_cursor ?? history.edit_cursor ?? 0 };
+    });
+    const proofStatePath = state.state_path || statePath;
+    const pageMap = new Map(state.pages.map(page => [page.page, page]));
+    const summary = document.createElement('p');
+    summary.className = 'gb-section-desc';
+    summary.dataset.e2eId = 'ocr-proofing-progress';
+    const list = document.createElement('div');
+    list.className = 'gb-ocr-proofing-pages';
+    const pageTitle = document.createElement('h3');
+    const source = document.createElement('pre');
+    const recognized = document.createElement('pre');
+    const candidates = document.createElement('div');
+    source.className = recognized.className = 'gb-ocr-proofing-text';
+    const previous = document.createElement('button'); previous.className = 'gb-btn'; previous.textContent = '前のページ';
+    const next = document.createElement('button'); next.className = 'gb-btn'; next.textContent = '次のページ';
+    const undo = document.createElement('button'); undo.className = 'gb-btn'; undo.textContent = '取り消し';
+    const redo = document.createElement('button'); redo.className = 'gb-btn'; redo.textContent = 'やり直し';
+    const exportButton = document.createElement('button'); exportButton.className = 'gb-btn'; exportButton.textContent = '別PDFへ保存';
+    const close = document.createElement('button'); close.className = 'gb-btn'; close.textContent = '閉じる';
+    let selectedPage = state.pages.find(page => page.status === 'done') || state.pages[0];
+    const pages = () => state.pages.filter(page => page.status === 'done');
+    const updateSummary = () => {
+      const done = pages().length;
+      summary.textContent = `全ページの進み具合：${done}/${state.total_pages || state.pages.length}ページ`;
+    };
+    const updateDetail = () => {
+      if (!selectedPage) return;
+      const sourceKindLabel = { embedded_text: '既存の文字層', image: '画像から認識', scanned_image: '画像から認識', blank_page: '白紙' };
+      pageTitle.textContent = `ページ ${Number(selectedPage.page) + 1}（${sourceKindLabel[selectedPage.source_kind] || 'OCR'}）`;
+      source.textContent = `元の文字\n${(selectedPage.original_lines || []).map(line => line.text || '').join('\n') || '元の文字はありません'}`;
+      recognized.textContent = `現在の認識結果\n${(selectedPage.lines || []).map(line => line.text || '').join('\n') || '認識結果はありません'}`;
+      candidates.replaceChildren();
+      const list = Array.isArray(selectedPage.candidates) ? selectedPage.candidates : [];
+      if (!list.length) {
+        candidates.textContent = '候補はありません。自動適用はしていません。';
+      } else {
+        list.forEach((candidate, index) => {
+          const row = document.createElement('div'); row.className = 'gb-ocr-proofing-candidate';
+          const label = document.createElement('span');
+          label.textContent = `候補${index + 1}：${candidate.text || ''}（${candidate.status === 'pending' ? '確認待ち' : '採用可能'}）`;
+          const evidence = document.createElement('small'); evidence.textContent = candidate.evidence ? ` 根拠：${candidate.evidence}` : '';
+          const accept = document.createElement('button'); accept.className = 'gb-btn'; accept.textContent = 'この候補を採用';
+          accept.disabled = candidate.status === 'pending' || typeof candidate.line !== 'number';
+          accept.addEventListener('click', async () => {
+            accept.disabled = true;
+            try {
+              const result = await pdfRequest('/ocr/correction', { path: target.item.path, state_path: proofStatePath, page: selectedPage.page,
+                action: 'edit', revision: selectedPage.revision || '', patches: [{ line: candidate.line, text: String(candidate.text || '') }] });
+              if (result?.page) { pageMap.set(result.page.page, result.page); selectedPage = result.page; state.pages = state.pages.map(page => page.page === selectedPage.page ? result.page : page); updateDetail(); }
+            } finally { accept.disabled = false; }
+          });
+          row.append(label, evidence, accept); candidates.append(row);
+        });
+      }
+      undo.disabled = !selectedPage.edit_cursor;
+      redo.disabled = !(selectedPage.edit_history && selectedPage.edit_cursor < selectedPage.edit_history.length);
+    };
+    pages().forEach(page => {
+      const button = document.createElement('button'); button.className = 'gb-btn'; button.textContent = `p${Number(page.page) + 1}`;
+      button.addEventListener('click', () => { selectedPage = pageMap.get(page.page) || page; updateDetail(); });
+      list.append(button);
+    });
+    const changeHistory = async action => {
+      if (!selectedPage) return;
+      const result = await pdfRequest('/ocr/correction', { path: target.item.path, state_path: proofStatePath, page: selectedPage.page,
+        action, revision: selectedPage.revision || '' });
+      if (result?.page) { selectedPage = result.page; pageMap.set(result.page.page, result.page); state.pages = state.pages.map(page => page.page === selectedPage.page ? result.page : page); updateDetail(); }
+    };
+    previous.addEventListener('click', () => { const index = pages().findIndex(page => page.page === selectedPage?.page); if (index > 0) { selectedPage = pages()[index - 1]; updateDetail(); } });
+    next.addEventListener('click', () => { const index = pages().findIndex(page => page.page === selectedPage?.page); if (index >= 0 && index + 1 < pages().length) { selectedPage = pages()[index + 1]; updateDetail(); } });
+    undo.addEventListener('click', () => changeHistory('undo'));
+    redo.addEventListener('click', () => changeHistory('redo'));
+    exportButton.addEventListener('click', async () => {
+      const destination = await dialog('校正結果を別PDFへ保存します。保存先を入力してください。', 'input',
+        { title: 'OCR校正済みPDFの保存先', value: target.item.path.replace(/\.pdf$/i, '-OCR-proofed.pdf') });
+      if (!destination) return;
+      const result = await pdfRequest('/ocr/export', { path: target.item.path, state_path: proofStatePath, destination });
+      if (result?.path) await dialog(`保存しました：${result.path}`);
+    });
+    const modal = window.GBUI.createModal({ title: 'OCR全ページ校正', body: [summary, list, pageTitle, source, recognized, candidates],
+      footer: [previous, next, undo, redo, exportButton, close], initialFocus: () => close, closeOnEsc: true, closeOnOverlay: false });
+    close.addEventListener('click', () => modal.close('close'));
+    updateSummary(); updateDetail(); modal.open();
+  }
   async function exportPdf() {
     const target = currentTargets()[0];
     if (!target) return;
@@ -8701,6 +8901,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
         { label: 'OCR修正を元に戻す', action: safe(() => correctHistory('undo')) },
         { label: 'OCR修正をやり直す', action: safe(() => correctHistory('redo')) }] : []),
       ...(hasTarget && scene().isPdf() && capability.canExport ? [{ label: '検索可能なPDFを別名保存…', action: safe(exportPdf) }] : []),
+      ...(hasTarget && scene().isPdf() ? [{ label: 'OCR全ページ校正…', action: safe(proofingEditor) }] : []),
       { type: 'separator' },
       ...(capability.windows ? [{ label: `${engine === 'windows' ? '● ' : ''}横書き（Windows）`, action: () => { engine = 'windows'; onSceneChanged(); } }] : []),
       { label: `${engine === 'manga' ? '● ' : ''}縦書き・フキダシ`, action: () => { engine = 'manga'; onSceneChanged(); } },
@@ -10820,13 +11021,49 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
   // 1枚ずらし（見開きの組を全体で1ページずらす）。開いている間だけの表示状態で、保存しない。
   // 開くファイル・表示モード・開始ページを変えたら元へ戻す。
   let pairShift = 0;
+  let hiddenPdfPages = new Set();
+  let visiblePdfPages = null;
+  function pdfVisibilityKey() {
+    return (pdfDoc?.fingerprints?.[1] || pdfDoc?.fingerprints?.[0] || '') + ':' + items.length;
+  }
+  function applyPdfVisibility(indices) {
+    const hidden = new Set(indices.filter(i => Number.isInteger(i) && i >= 0 && i < items.length));
+    hiddenPdfPages = hidden.size < items.length ? hidden : new Set();
+    visiblePdfPages = hiddenPdfPages.size ? items.map((_, i) => i).filter(i => !hiddenPdfPages.has(i)) : null;
+  }
+  function restorePdfVisibility() {
+    const saved = PageState.read(preferenceIdentity()).pdfVisibility;
+    applyPdfVisibility(saved?.key === pdfVisibilityKey() && Array.isArray(saved.hidden) ? saved.hidden : []);
+  }
+  function setPdfPagesHidden(indices, hide) {
+    if (!isPdf || !pdfDoc) return false;
+    const hidden = new Set(hiddenPdfPages);
+    indices.forEach(i => hide ? hidden.add(i) : hidden.delete(i));
+    if (hidden.size >= items.length) {
+      flashStatus('表示するページを少なくとも1ページ残してください');
+      return false;
+    }
+    const pages = [...hidden];
+    if (!savePageSettings({ pdfVisibility: { key: pdfVisibilityKey(), hidden: pages } })) return false;
+    applyPdfVisibility(pages);
+    void showGroup(idx);
+    notifyPageState();
+    return true;
+  }
+  function visiblePdfIndex(index) {
+    if (!visiblePdfPages) return index;
+    const next = visiblePdfPages.findIndex(page => page >= index);
+    return next < 0 ? visiblePdfPages.length - 1 : next;
+  }
   // 見開きで右から左へめくるか（進む方向「左へ」）。最初のページを右に置く。
   function rightToLeft() { return mode !== 'single' && direction === 'left'; }
   function leadOffset() { return (PageState.leadingBlank(mode, firstSide, direction) ? 1 : 0) ^ pairShift; }
   function pdfPairStart(index) {
-    if (mode === 'single') return index;
+    const position = visiblePdfIndex(index);
     const offset = leadOffset();
-    return index < offset ? 0 : offset + Math.floor((index - offset) / 2) * 2;
+    const start = mode === 'single' ? position
+      : position < offset ? 0 : offset + Math.floor((position - offset) / 2) * 2;
+    return visiblePdfPages?.[start] ?? start;
   }
   function preferenceIdentity() { return pdfPath || epubPath || singleFile || folderPath || sheetContextId || 'local'; }
   function savePageSettings(patch) {
@@ -11290,11 +11527,12 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
         pdfDoc = openedPdf;
         items = [];
         for (let i = 1; i <= pdfDoc.numPages; i++) items.push({type: 'pdf-page', pageNum: i, url: '', w: 0, h: 0, path: pdfPath});
+        restorePdfVisibility();
         // 新しく開いたPDFは先頭ページから表示する（直前に見ていたフォルダの画像番号を引き継がない）
-        idx = 0;
-        const size0 = await PdfRenderer.getPageNaturalSize(pdfDoc, 1);
+        idx = pdfPairStart(0);
+        const size0 = await PdfRenderer.getPageNaturalSize(pdfDoc, idx + 1);
         if (generation !== targetGeneration) return false;
-        items[0].w = size0.width; items[0].h = size0.height;
+        items[idx].w = size0.width; items[idx].h = size0.height;
         applyFit();
       } catch (e) {
         if (generation !== targetGeneration) return false;
@@ -11428,10 +11666,11 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
 
   // PDFのページを編集した後に、同じPDFを読み直す。表示モード・倍率・回転は保ち、指定のページの辺りを表示する。
   // 読み直しに失敗したら前の表示のまま知らせる（編集の結果はファイルに保存済み）。
-  async function reloadPdfDocument(nextIndex = idx, { preserveEditRevision = false } = {}) {
+  async function reloadPdfDocument(nextIndex = idx, { preserveEditRevision = false, resetPdfVisibility = false } = {}) {
     if (!isPdf || !pdfPath) return false;
     const generation = ++targetGeneration;
     showGroupToken++;
+    cancelPdfPrefetch();
     const base = Utils.fileRawUrlForPath(pdfPath);
     const url = base + (base.includes('?') ? '&' : '?') + 'rev=' + Date.now();
     let opened;
@@ -11441,20 +11680,22 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
       if (generation === targetGeneration) flashStatus('編集後のPDFを読み直せませんでした: ' + (error?.message || error), 6000);
       return false;
     }
-    if (generation !== targetGeneration) return false;
+    if (generation !== targetGeneration) { try { opened.destroy?.(); } catch {} return false; }
     const previous = pdfDoc;
     pdfDoc = opened;
     renderCache.clear();
+    renderInflight.clear();
     items = [];
     for (let i = 1; i <= pdfDoc.numPages; i++) items.push({ type: 'pdf-page', pageNum: i, url: '', w: 0, h: 0, path: pdfPath });
-    idx = Math.max(0, Math.min(items.length - 1, Number(nextIndex) || 0));
-    try {
-      const size = await PdfRenderer.getPageNaturalSize(pdfDoc, idx + 1);
-      if (generation !== targetGeneration) return false;
-      items[idx].w = size.width; items[idx].h = size.height;
-    } catch (_) {}
+    if (preserveEditRevision && hiddenPdfPages.size) {
+      const hidden = resetPdfVisibility ? [] : [...hiddenPdfPages];
+      savePageSettings({ pdfVisibility: { key: pdfVisibilityKey(), hidden } });
+      applyPdfVisibility(hidden);
+    } else restorePdfVisibility();
+    idx = pdfPairStart(Math.max(0, Math.min(items.length - 1, Number(nextIndex) || 0)));
     if (previous && previous !== opened) { try { previous.destroy?.(); } catch (_) {} }
-    await showGroup(pdfPairStart(idx));
+    // 描画前の寸法確認は表示するページをまとめて行う showGroup に任せる。
+    await showGroup(idx);
     if (generation !== targetGeneration) return false;
     if (!preserveEditRevision) window.dispatchEvent(new CustomEvent('viewer-pdf-document-reloaded', { detail: { path: pdfPath } }));
     notifyPageState();
@@ -11525,6 +11766,13 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
   function getGroup(startIdx) {
     if (items.length === 0) return [];
     if (startIdx < 0 || startIdx >= items.length) startIdx = 0;
+    if (isPdf && visiblePdfPages) {
+      const position = visiblePdfIndex(startIdx);
+      const page = visiblePdfPages[position];
+      const next = visiblePdfPages[position + 1];
+      return mode === 'single' || (position === 0 && leadOffset() === 1) || next === undefined
+        ? [page] : [page, next];
+    }
     // シート画像セルでは「前へ／次へ」をセル内の画像1枚単位で扱う。
     // 通常フォルダ閲覧の見開き設定は維持するが、セルをまたぐグループ化はしない。
     if (sheetContextId) return [startIdx];
@@ -11717,8 +11965,9 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     prefetchTimer = setTimeout(async () => {
       prefetchTimer = 0;
       const current = getGroup(idx);
-      const nextStart = idx + current.length < items.length ? idx + current.length : -1;
-      const prevStart = idx > 0 ? pdfPairStart(idx - 1) : -1;
+      const nextStart = (current.at(-1) ?? idx) + 1 < items.length ? (current.at(-1) ?? idx) + 1 : -1;
+      const prevPage = previousVisiblePdfPage(idx, false);
+      const prevStart = prevPage >= 0 ? pdfPairStart(prevPage) : -1;
       for (const start of [nextStart, prevStart]) {
         if (start < 0 || generation !== prefetchGeneration || doc !== pdfDoc) return;
         const group = getGroup(start);
@@ -11967,12 +12216,18 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
   function nextGroup() {
     if (isEpub) return window.MeldexViewerEpub?.next?.();
     const group = getGroup(idx);
-    showGroup(idx + group.length);
+    const last = group.at(-1) ?? idx;
+    showGroup(isPdf && visiblePdfPages && last === visiblePdfPages.at(-1) ? 0 : last + 1);
+  }
+  function previousVisiblePdfPage(index, wrap = true) {
+    if (!visiblePdfPages) return index > 0 ? index - 1 : (wrap ? items.length - 1 : -1);
+    return visiblePdfPages[visiblePdfIndex(index) - 1] ?? (wrap ? visiblePdfPages.at(-1) : -1);
   }
   function goToIndex(newIdx) { return showGroup(newIdx); } // シークバー等の直接ジャンプ用
   async function prevGroup() {
     if (isEpub) return window.MeldexViewerEpub?.prev?.();
     if (items.length === 0) return;
+    if (isPdf) { showGroup(previousVisiblePdfPage(idx)); return; }
     if (mode === 'single') { showGroup(idx <= 0 ? items.length - 1 : idx - 1); return; }
     if (!isPdf && idx <= 0) {
       await preloadImageMeta(0);
@@ -11985,7 +12240,6 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     if (prev < 0) prev = items.length - 1;
     if (!isPdf) await Promise.all([items[prev], items[prev - 1]].filter(Boolean).map(loadImageMeta));
     if (mode !== 'single' && !isPdf && prev > 0 && items[prev] && items[prev-1] && Utils.isPortrait(items[prev]) && Utils.isPortrait(items[prev-1])) prev--;
-    if (isPdf) prev = pdfPairStart(prev);
     showGroup(prev);
   }
 
@@ -12046,7 +12300,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
   function shiftBackward() {
     if (mode === 'single' || isEpub) { prevGroup(); return; }
     pairShift ^= 1;
-    showGroup(Math.max(0, idx - 1));
+    showGroup(isPdf ? Math.max(0, previousVisiblePdfPage(idx, false)) : Math.max(0, idx - 1));
   }
 
   // 画像要素にフィットモード+ズームを適用（width/heightで直接サイズ指定）
@@ -12967,6 +13221,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     getItems: () => items, getIndex: () => idx, getMode: () => mode, getDirection: () => direction, isPdf: () => isPdf,
     isEpub: () => isEpub, getEpubPath: () => epubPath,
     getPdfDocument: () => pdfDoc, whenPdfIdle, getPdfPath: () => pdfPath, getSingleFile: () => singleFile, getActiveLayerId: () => activeLayer,
+    isPdfPageHidden: index => isPdf && hiddenPdfPages.has(index), setPdfPagesHidden,
     getFitMode: () => fitMode, isPdfAutoFit: () => pdfAutoFit, getZoom: () => zoom, getDisplayScale, getPanX: () => panX, getPanY: () => panY,
     getFlipH: () => flipH, getFlipV: () => flipV,
     getRotateDeg: () => rotateDeg, isBgBlur: () => bgBlur, isHudVisible: () => hudVisible,

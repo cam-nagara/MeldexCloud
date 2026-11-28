@@ -68,7 +68,7 @@
   function getState(container) {
     let state = stateByContainer.get(container);
     if (!state) {
-      state = { activeTab: 'overview', items: [], summary: null, query: '', type: '', includeSuperseded: false, role: 'viewer', roleLoaded: false };
+      state = { activeTab: 'overview', items: [], summary: null, query: '', type: '', includeSuperseded: false, assigneeFilter: '', dueFilter: '', role: 'viewer', viewer: null, roleLoaded: false };
       stateByContainer.set(container, state);
     }
     return state;
@@ -80,6 +80,7 @@
     try {
       const me = await kvApi('/auth/me');
       state.role = me?.role || 'viewer';
+      state.viewer = me?.account || me?.user || me?.profile || me || null;
     } catch {
       state.role = 'viewer';
     }
@@ -307,6 +308,15 @@
         <select class="gb-select" data-kv-type data-e2e-id="settings-knowledge-type" aria-label="記憶継承の種類">
           ${['', 'fact', 'decision', 'preference', 'correction', 'team_consensus'].map(type => `<option value="${type}" ${state.type === type ? 'selected' : ''}>${kvTypeLabel(type)}</option>`).join('')}
         </select>
+        <select class="gb-select" data-kv-assignee-filter data-e2e-id="settings-knowledge-assignee-filter" aria-label="担当者で絞り込み">
+          <option value="" ${!state.assigneeFilter ? 'selected' : ''}>担当者: すべて</option>
+          <option value="self" ${state.assigneeFilter === 'self' ? 'selected' : ''}>自分が管理する資料</option>
+        </select>
+        <select class="gb-select" data-kv-due-filter data-e2e-id="settings-knowledge-due-filter" aria-label="見直し期限で絞り込み">
+          <option value="" ${!state.dueFilter ? 'selected' : ''}>見直し期限: すべて</option>
+          <option value="overdue" ${state.dueFilter === 'overdue' ? 'selected' : ''}>期限切れ</option>
+          <option value="none" ${state.dueFilter === 'none' ? 'selected' : ''}>期限なし</option>
+        </select>
         <label class="gb-check"><input type="checkbox" data-kv-superseded data-e2e-id="settings-knowledge-include-superseded" aria-label="訂正済みの記憶項目も表示" ${state.includeSuperseded ? 'checked' : ''}> 訂正済みも表示</label>
         <button type="button" class="gb-btn gb-btn-sm gb-btn-quiet" data-kv-action="refresh" data-e2e-id="settings-knowledge-refresh" aria-label="更新" title="更新">${kvIcon('refreshCw', 14)} 更新</button>
       </section>
@@ -323,6 +333,14 @@
     panel.querySelector('[data-kv-type]')?.addEventListener('change', event => {
       state.type = event.target.value;
       loadItems(container);
+    });
+    panel.querySelector('[data-kv-assignee-filter]')?.addEventListener('change', event => {
+      state.assigneeFilter = event.target.value;
+      renderList(container);
+    });
+    panel.querySelector('[data-kv-due-filter]')?.addEventListener('change', event => {
+      state.dueFilter = event.target.value;
+      renderList(container);
     });
     panel.querySelector('[data-kv-superseded]')?.addEventListener('change', event => {
       state.includeSuperseded = !!event.target.checked;
@@ -354,21 +372,55 @@
     }
   }
 
+  function _kvAssigneeId(value) {
+    if (value && typeof value === 'object') return String(value.account_id || value.accountId || value.user_id || value.userId || value.member_id || value.memberId || value.id || '').trim();
+    return String(value || '').trim();
+  }
+
+  function _kvAssigneeLabel(value) {
+    if (value && typeof value === 'object') return String(value.name || value.display_name || value.displayName || value.email || _kvAssigneeId(value) || '未設定');
+    return String(value || '').trim() || '未設定';
+  }
+
+  function _kvViewerId(container) {
+    const viewer = getState(container).viewer || {};
+    return String(viewer.account_id || viewer.accountId || viewer.user_id || viewer.userId || viewer.member_id || viewer.memberId || viewer.id || '').trim();
+  }
+
+  function _kvVisibleItems(container) {
+    const state = getState(container);
+    let items = state.items.slice();
+    if (state.assigneeFilter === 'self') {
+      const viewerId = _kvViewerId(container);
+      items = viewerId ? items.filter(item => _kvAssigneeId(item.assignee || item.assignee_id || item.owner || item.owner_id || item.created_by) === viewerId) : [];
+    }
+    if (state.dueFilter === 'none') items = items.filter(item => !String(item.due || item.review_due || item.review_due_at || item.expires_at || '').trim());
+    if (state.dueFilter === 'overdue') {
+      items = items.filter(item => {
+        const due = String(item.due || item.review_due || item.review_due_at || item.expires_at || '').trim();
+        return !!due && window.MeldexDynamicViewValues?.matches?.(due, { operator: 'dynamic_overdue' }, {}) === true;
+      });
+    }
+    return items;
+  }
+
   function renderList(container) {
     const state = getState(container);
     const list = container.querySelector('[data-kv-list]');
     if (!list) return;
-    if (!state.items.length) {
+    const visibleItems = _kvVisibleItems(container);
+    if (!visibleItems.length) {
       list.innerHTML = '<div class="gb-section-desc">記憶項目はまだありません。</div>';
       return;
     }
     const writable = canWrite(container);
-    list.innerHTML = state.items.map(item => renderItem(item, writable)).join('');
+    list.innerHTML = visibleItems.map(item => renderItem(item, writable)).join('');
     list.querySelectorAll('[data-kv-id]').forEach(row => {
       const id = Number(row.dataset.kvId);
       if (writable) {
         row.querySelector('[data-kv-action="pin"]')?.addEventListener('click', () => togglePin(container, id));
         row.querySelector('[data-kv-action="edit"]')?.addEventListener('click', () => editItem(container, id));
+        row.querySelector('[data-kv-action="edit-review"]')?.addEventListener('click', () => editReview(container, id));
         row.querySelector('[data-kv-action="delete"]')?.addEventListener('click', () => deleteItem(container, id));
       }
       row.querySelector('[data-kv-action="chat"]')?.addEventListener('click', () => openSourceChat(container, id));
@@ -392,10 +444,12 @@
         </div>
         <div class="kv-item-statement">${kvEsc(item.statement)}</div>
         ${item.reasoning ? `<div class="gb-section-desc kv-item-reason">理由: ${kvEsc(item.reasoning)}</div>` : ''}
+        <div class="gb-section-desc kv-item-review" data-e2e-id="settings-knowledge-item-${itemId}-review">担当: ${kvEsc(_kvAssigneeLabel(item.assignee || item.assignee_id || item.owner || item.owner_id || item.created_by))}　見直し期限: ${kvEsc(String(item.due || item.review_due || item.review_due_at || item.expires_at || '').trim() || 'なし')}</div>
         <div class="kv-item-actions">
           <span class="gb-section-desc">信頼度 ${Number(item.confidence || 0).toFixed(2)}</span>
           ${writable ? `<button type="button" class="gb-btn gb-btn-sm gb-btn-quiet" data-kv-action="pin" data-e2e-id="settings-knowledge-item-${itemId}-pin" aria-label="${pinLabel}" title="${pinLabel}">${kvIcon('pin', 14)} ${pinLabel}</button>
-          <button type="button" class="gb-btn gb-btn-sm gb-btn-quiet" data-kv-action="edit" data-e2e-id="settings-knowledge-item-${itemId}-edit" aria-label="編集" title="編集">${kvIcon('pencil', 14)} 編集</button>` : ''}
+          <button type="button" class="gb-btn gb-btn-sm gb-btn-quiet" data-kv-action="edit" data-e2e-id="settings-knowledge-item-${itemId}-edit" aria-label="編集" title="編集">${kvIcon('pencil', 14)} 編集</button>
+          <button type="button" class="gb-btn gb-btn-sm gb-btn-quiet" data-kv-action="edit-review" data-e2e-id="settings-knowledge-item-${itemId}-edit-review" aria-label="担当と期限を編集" title="担当と期限を編集">${kvIcon('calendarClock', 14)} 担当・期限</button>` : ''}
           ${item.source_chat_path ? `<button type="button" class="gb-btn gb-btn-sm gb-btn-quiet" data-kv-action="chat" data-e2e-id="settings-knowledge-item-${itemId}-chat" aria-label="元チャットを開く" title="元チャットを開く">${kvIcon('messageSquare', 14)} 元チャット</button>` : ''}
           ${writable ? `<button type="button" class="gb-btn gb-btn-sm gb-btn-danger" data-kv-action="delete" data-e2e-id="settings-knowledge-item-${itemId}-delete" aria-label="削除" title="削除">${kvIcon('trash2', 14)} 削除</button>` : ''}
         </div>
@@ -429,11 +483,53 @@
       setAlert(container, '記憶内容を空にはできません。', true);
       return;
     }
-    await kvApi('/knowledge_items/' + encodeURIComponent(id), {
-      method: 'PUT',
-      body: JSON.stringify({ statement }),
-    });
-    loadItems(container);
+    try {
+      await kvApi('/knowledge_items/' + encodeURIComponent(id), {
+        method: 'PUT',
+        body: JSON.stringify({ statement }),
+      });
+      await loadItems(container);
+    } catch (err) {
+      setAlert(container, '保存に失敗: ' + (err.message || err), true);
+    }
+  }
+
+  async function editReview(container, id) {
+    if (!ensureCanWrite(container)) return;
+    const item = itemById(container, id);
+    if (!item) return;
+    const currentAssignee = _kvAssigneeLabel(item.assignee || item.assignee_id || item.owner || item.owner_id || item.created_by);
+    const rawAssignee = await promptText('担当者の安定IDまたは名前（空欄で未設定）', currentAssignee === '未設定' ? '' : currentAssignee, { okLabel: '次へ' });
+    if (rawAssignee == null) return;
+    const rawDue = await promptText('見直し期限（YYYY-MM-DD、空欄で期限なし）', String(item.due || item.review_due || item.review_due_at || item.expires_at || ''), { okLabel: '保存' });
+    if (rawDue == null) return;
+    const due = String(rawDue || '').trim();
+    if (due && !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(due)) {
+      setAlert(container, '見直し期限は YYYY-MM-DD または日時で入力してください。', true);
+      return;
+    }
+    let assignee = String(rawAssignee || '').trim();
+    if (assignee && window.MeldexUserPicker?.getCandidates) {
+      const candidates = await window.MeldexUserPicker.getCandidates({ force: false }).catch(() => []);
+      const workspaceMembers = window.MeldexWorkspaces?.getActiveWorkspace?.()?.members || [];
+      const matches = [...candidates, ...workspaceMembers.map(member => ({ name: member?.name || member?.user || '', id: member?.accountId || member?.account_id || member?.userId || member?.user_id || member?.memberId || member?.member_id || '' }))]
+        .filter(candidate => String(candidate?.name || '').trim() === assignee && _kvAssigneeId(candidate));
+      const unique = [...new Map(matches.map(candidate => [_kvAssigneeId(candidate), candidate])).values()];
+      if (unique.length === 1) assignee = { accountId: _kvAssigneeId(unique[0]), name: String(unique[0].name || assignee) };
+      else if (!/^[A-Za-z0-9_.:@-]{3,}$/.test(assignee)) {
+        setAlert(container, '担当者を安定IDで特定できません。候補から選択してください。', true);
+        return;
+      }
+    }
+    try {
+      await kvApi('/knowledge_items/' + encodeURIComponent(id), {
+        method: 'PUT',
+        body: JSON.stringify({ assignee, due }),
+      });
+      await loadItems(container);
+    } catch (err) {
+      setAlert(container, '担当・期限の保存に失敗: ' + (err.message || err), true);
+    }
   }
 
   async function deleteItem(container, id) {

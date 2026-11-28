@@ -116,7 +116,7 @@ function showUnifiedFilterModal() {
   const condDiv = o.querySelector('#uf-conditions');
   if (advFilters.length) {
     advFilters.forEach(f => condDiv.insertAdjacentHTML('beforeend', _ufConditionRow(f, dbPath, ctx)));
-    condDiv.querySelectorAll('.uf-cond').forEach(row => _ufPopulateCommonTagsDatalist(row));
+    condDiv.querySelectorAll('.uf-cond').forEach(row => { _ufPopulateCommonTagsDatalist(row); _ufRefreshDynamicConditionRow(row); });
   }
   const initialProperty = String(options.initialProperty || '');
   if (initialProperty && !advFilters.some(filter => filter?.property === initialProperty)) {
@@ -126,6 +126,8 @@ function showUnifiedFilterModal() {
   condDiv?.addEventListener('change', (e) => {
     const propSelect = e.target?.closest?.('[data-field="property"]');
     if (propSelect) _ufRefreshConditionRowForPropertyChange(propSelect);
+    const operatorSelect = e.target?.closest?.('[data-field="operator"]');
+    if (operatorSelect) _ufRefreshDynamicConditionRow(operatorSelect.closest('.uf-cond'));
   });
   // 列の値フィルター一覧 + 追加用セレクト
   _ufRenderColumnFilterList(o.querySelector('#uf-col-filters'), dbPath, ctx);
@@ -154,6 +156,12 @@ function _ufConditionRow(f, dbPath, ctx) {
   const datalistId = 'uf-common-tags-dl-' + rowSeq;
   const resolvedDbPath = dbPath || state.currentDbPath;
   const isCommonTags = selectedProp !== '*' && getPropertyTypes(resolvedDbPath)?.[selectedProp]?.type === 'common-tags';
+  const propType = selectedProp !== '*' ? getPropertyTypes(resolvedDbPath)?.[selectedProp]?.type : '';
+  const dynamicOps = typeof window !== 'undefined' && window.MeldexDynamicViewValues
+    ? window.MeldexDynamicViewValues.operatorsForType(propType) : [];
+  const dynamicLabels = { dynamic_self: '自分を含む', dynamic_today: '今日', dynamic_this_week: '今週', dynamic_next_7_days: '今日から7日間', dynamic_overdue: '期限切れ' };
+  if (window.MeldexDynamicViewValues?.isDynamicOperator(f?.operator) && !dynamicOps.includes(f.operator)) dynamicOps.push(f.operator);
+  const dynamicOptions = dynamicOps.map(op => `<option data-dynamic="1" value="${op}" ${f?.operator===op?'selected':''}>${dynamicLabels[op] || op}</option>`).join('');
   const valueListAttr = isCommonTags ? ` list="${datalistId}" placeholder="タグ名の一部を入力"` : '';
   return `<div class="uf-cond" data-uf-common-tags-datalist-id="${datalistId}">
     <select data-field="field" class="gb-select gb-select-short" aria-label="条件の対象"><option value="value" ${f?.field==='value'?'selected':''}>値</option><option value="status" ${f?.field==='status'?'selected':''}>ステータス</option></select>
@@ -165,6 +173,7 @@ function _ufConditionRow(f, dbPath, ctx) {
       <option value="not_equals" ${f?.operator==='not_equals'?'selected':''}>不一致</option>
       <option value="empty" ${f?.operator==='empty'?'selected':''}>空</option>
       <option value="not_empty" ${f?.operator==='not_empty'?'selected':''}>空でない</option>
+      ${dynamicOptions}
     </select>
     <input type="text" data-field="value" class="gb-input" aria-label="条件の値" value="${esc(f?.value ?? '')}"${valueListAttr}>
     <datalist id="${datalistId}"></datalist>
@@ -193,6 +202,17 @@ function _ufRefreshConditionRowForPropertyChange(propSelect) {
   if (!row || !overlay) return;
   const dbPath = overlay.dataset.ufDbPath || overlay._ufCtx?.dbPath || state.currentDbPath;
   const propName = propSelect.value;
+  const operatorSelect = row.querySelector('[data-field="operator"]');
+  if (operatorSelect && typeof window !== 'undefined' && window.MeldexDynamicViewValues) {
+    const selected = operatorSelect.value;
+    operatorSelect.querySelectorAll('option[data-dynamic]').forEach(option => option.remove());
+    const type = propName !== '*' ? getPropertyTypes(dbPath)?.[propName]?.type : '';
+    const labels = { dynamic_self: '自分を含む', dynamic_today: '今日', dynamic_this_week: '今週', dynamic_next_7_days: '今日から7日間', dynamic_overdue: '期限切れ' };
+    window.MeldexDynamicViewValues.operatorsForType(type).forEach(op => {
+      const option = document.createElement('option'); option.dataset.dynamic = '1'; option.value = op; option.textContent = labels[op] || op; operatorSelect.appendChild(option);
+    });
+    if (window.MeldexDynamicViewValues.isDynamicOperator(selected) && !window.MeldexDynamicViewValues.operatorsForType(type).includes(selected)) operatorSelect.value = 'contains';
+  }
   const isCommonTags = propName !== '*' && getPropertyTypes(dbPath)?.[propName]?.type === 'common-tags';
   const valueInput = row.querySelector('[data-field="value"]');
   const datalistId = row.dataset.ufCommonTagsDatalistId;
@@ -206,6 +226,13 @@ function _ufRefreshConditionRowForPropertyChange(propSelect) {
       valueInput.placeholder = '';
     }
   }
+  _ufRefreshDynamicConditionRow(row);
+}
+function _ufRefreshDynamicConditionRow(row) {
+  const op = row?.querySelector('[data-field="operator"]')?.value || '';
+  const input = row?.querySelector('[data-field="value"]');
+  const dynamic = typeof window !== 'undefined' && window.MeldexDynamicViewValues?.isDynamicOperator(op);
+  if (input) { input.disabled = dynamic; input.placeholder = dynamic ? '表示時に自動判定' : ''; if (dynamic) input.value = ''; }
 }
 function _ufAddCondition() {
   const overlay = document.querySelector('.gb-unified-filter-overlay');
@@ -312,11 +339,14 @@ function _ufApply() {
     if (dbPath && window.MeldexGlobalTags?.resolveCommonTagsFilterValueSync) {
       rawValue = window.MeldexGlobalTags.resolveCommonTagsFilterValueSync(dbPath, propName, rawValue);
     }
+    const operator = row.querySelector('[data-field="operator"]').value;
+    const dynamic = typeof window !== 'undefined' && window.MeldexDynamicViewValues?.isDynamicOperator(operator);
     filters.push({
       field: row.querySelector('[data-field="field"]').value,
       property: propName,
-      operator: row.querySelector('[data-field="operator"]').value,
-      value: rawValue,
+      operator,
+      value: dynamic ? '' : rawValue,
+      ...(dynamic ? { reference: operator === 'dynamic_self' ? 'viewer' : 'clock' } : {}),
     });
   });
   // ステータス/条件フィルタ/列の値フィルターは同じ保存ビュー状態として一度の保存操作で

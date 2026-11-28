@@ -192,6 +192,9 @@
     row.source_status = String(body?.source_status ?? row.source_status ?? '').trim();
     row.source_chat_path = _normalizeFolderPath(body?.source_chat_path ?? row.source_chat_path ?? '');
     row.source_msg_id = String(body?.source_msg_id ?? row.source_msg_id ?? '').trim();
+    row.assignee = body?.assignee ?? row.assignee ?? body?.owner ?? row.owner ?? '';
+    row.due = String(body?.due ?? row.due ?? '').trim();
+    row.created_by = String(body?.created_by ?? row.created_by ?? '').trim();
     row.source_file_path = _normalizeFolderPath(body?.source_file_path ?? row.source_file_path ?? '');
     row.canonical_source_path = _normalizeFolderPath(body?.canonical_source_path ?? row.canonical_source_path ?? '');
     if (Object.prototype.hasOwnProperty.call(body || {}, 'pinned')) row.pinned = _asBool(body.pinned);
@@ -216,6 +219,18 @@
     if (!includeDeleted) items = items.filter(item => !item.deleted_at);
     if (!includeSuperseded) items = items.filter(item => !item.superseded_by);
     if (type) items = items.filter(item => item.type === type);
+    const dynamicOperator = String(query.dynamic_operator || '').trim();
+    if (dynamicOperator && window.MeldexDynamicViewValues?.isDynamicOperator) {
+      const context = window.MeldexDynamicViewValues.getEvaluationContext?.() || {};
+      items = items.filter(item => {
+        const filter = { operator: dynamicOperator };
+        const value = dynamicOperator === 'dynamic_self'
+          ? (item.assignee || item.owner || item.created_by || '')
+          : (item.due || item.expires_at || '');
+        if (dynamicOperator !== 'dynamic_self' && !String(value || '').trim()) return false;
+        return window.MeldexDynamicViewValues.matches(value, filter, context) === true;
+      });
+    }
     items = items.filter(item => _matches(item, query.q, ['subject', 'statement', 'reasoning', 'source_status', 'type']));
     return { items: _sortByFreshness(items), count: items.length, verification: store.verification };
   }

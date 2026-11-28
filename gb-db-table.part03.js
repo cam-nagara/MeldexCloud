@@ -342,6 +342,8 @@ function _dbSortedEntityNames(data, dbPath, ctx, options = {}) {
   const columnValueFilters = options.columnValueFilters
     || (typeof getColumnValueFilters === 'function' ? getColumnValueFilters(dbPath, { ctx }) : {});
   const filterMode = options.filterMode ?? ctx?.filter ?? (typeof state !== 'undefined' ? state.filter : undefined) ?? 'disabled';
+  const dynamicContext = typeof window !== 'undefined' && window.MeldexDynamicViewValues?.getEvaluationContext
+    ? window.MeldexDynamicViewValues.getEvaluationContext({ ctx }) : {};
   const sortCfg = (typeof getDbSortConfig === 'function' ? getDbSortConfig(dbPath, { ctx }) : getDbViewConfig(dbPath).sortConfig)
     || { key: 'name', dir: 'asc' };
   const manualOrder = typeof getDbManualOrder === 'function'
@@ -349,7 +351,7 @@ function _dbSortedEntityNames(data, dbPath, ctx, options = {}) {
     : getDbViewConfig(dbPath).manualOrder;
   let entityNames = Object.keys(entitiesMap);
   if (options.applyAdvancedFilters && Array.isArray(advFilters) && advFilters.length && typeof _dbEntityPassesAdvancedFilters === 'function') {
-    entityNames = entityNames.filter(name => _dbEntityPassesAdvancedFilters(entitiesMap[name], advFilters, filterMode));
+    entityNames = entityNames.filter(name => _dbEntityPassesAdvancedFilters(entitiesMap[name], advFilters, filterMode, dynamicContext));
   }
   if (typeof _dbEntityPassesColumnValueFilters === 'function' && Object.keys(columnValueFilters || {}).length) {
     entityNames = entityNames.filter(name => _dbEntityPassesColumnValueFilters(

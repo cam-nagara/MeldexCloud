@@ -636,7 +636,11 @@ function showDbSearchModal(options) {
     try {
       const data = await doDbSearch(q, scopeSelect.value);
       if (seq !== searchSeq) return;
-      lastResults = data.entities || [];
+      const searchContext = window.MeldexDynamicViewValues?.getEvaluationContext
+        ? window.MeldexDynamicViewValues.getEvaluationContext() : {};
+      lastResults = window.MeldexDbCrossSearchDynamic?.filterResults
+        ? window.MeldexDbCrossSearchDynamic.filterResults(data.entities || [], searchContext)
+        : (data.entities || []);
       _renderDbSearchResults(resultArea, lastResults, q, entry => {
         modalApi.close('result-select');
         if (entry.path) _dbOpenConfiguredTarget(entry.path, entry.name || '', { linkType: 'entity' });

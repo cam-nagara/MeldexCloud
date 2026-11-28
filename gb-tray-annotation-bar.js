@@ -33,7 +33,9 @@
     targetIcon: null,
     commentInput: null,
     status: null,
+    statusRow: null,
     retryButton: null,
+    picking: false,
   };
 
   function isHost() {
@@ -56,7 +58,7 @@
 
   // pywebview の窓口は読み込み後に届く。届くまで少し待ち、無ければ null を返す（ブラウザでの確認用）。
   function _waitForBridge(timeoutMs) {
-    if (window.pywebview && window.pywebview.api) return Promise.resolve(true);
+    if (_bridge('tray_annotation_bar_state')) return Promise.resolve(true);
     return new Promise(resolve => {
       const done = ok => { window.removeEventListener('pywebviewready', onReady); clearTimeout(timer); resolve(ok); };
       const onReady = () => done(true);
@@ -78,10 +80,15 @@
 
   function _setStatus(text, isError, options) {
     if (!state.status) return;
+    const visible = !!text;
     state.status.textContent = String(text || '');
     state.status.dataset.statusKind = text ? (isError ? 'error' : 'success') : '';
     state.status.setAttribute('role', isError ? 'alert' : 'status');
     if (state.retryButton) state.retryButton.hidden = !(options && options.retry);
+    if (state.statusRow.hidden === visible) {
+      state.statusRow.hidden = !visible;
+      _call('tray_annotation_bar_show_feedback', visible);
+    }
   }
 
   function _setBusy(busy) {
@@ -179,7 +186,7 @@
     state.targetLabel.textContent = targetLabel(target);
     const description = targetDescription(target);
     state.targetButton.title = description;
-    state.targetButton.setAttribute('aria-label', description);
+    state.targetButton.setAttribute('aria-label', target ? description : targetLabel(target));
     state.targetButton.dataset.targetKind = target ? target.kind : '';
     const shared = window.MeldexFileIcons?.itemIconHtml;
     state.targetIcon.innerHTML = !target
@@ -202,17 +209,31 @@
   }
 
   async function pickTarget() {
-    if (!window.GBFolderPicker?.pickFolder) {
+    if (state.picking) return null;
+    state.picking = true;
+    try {
+      return await _openTargetPicker();
+    } finally {
+      state.picking = false;
+    }
+  }
+
+  async function _openTargetPicker() {
+    if (!await _waitForBridge(3000) || !window.GBFolderPicker?.pickFolder) {
       _setStatus('フォルダツリーを読み込めませんでした', true);
       return null;
     }
     const current = state.target;
+    if (!await _call('tray_annotation_bar_resize', PICKER_SIZE.width, PICKER_SIZE.height)) {
+      _setStatus('アノテート先の選択画面を開けませんでした', true);
+      return null;
+    }
     document.body.dataset.trayAnnotationBarPicking = '1';
-    await _call('tray_annotation_bar_resize', PICKER_SIZE.width, PICKER_SIZE.height);
     let selection = null;
     try {
       selection = await window.GBFolderPicker.pickFolder({
         title: 'アノテート先を選択',
+        dialogVariant: 'standard',
         selectFiles: true,
         selectSheetTopics: true,
         selectFolders: false,
@@ -226,8 +247,9 @@
     } catch (error) {
       _setStatus(`アノテート先を選べませんでした: ${error?.message || error}`, true);
     } finally {
-      delete document.body.dataset.trayAnnotationBarPicking;
       await _call('tray_annotation_bar_restore_size');
+      delete document.body.dataset.trayAnnotationBarPicking;
+      state.targetButton.focus({ preventScroll: true });
     }
     const target = normalizeTarget(selection);
     if (!target) return null;
@@ -369,10 +391,11 @@
 
   const _STYLE = `
     body[data-tray-annotation-bar="1"] { margin: 0; overflow: hidden; background: var(--bg); }
-    .tray-annotation-bar { position: fixed; inset: 0; z-index: 1; display: flex; flex-direction: column;
+    .tray-annotation-bar { position: fixed; inset: 0; z-index: 1; display: flex; flex-direction: column; justify-content: center;
       gap: var(--ui-space-1); padding: var(--ui-space-2) var(--ui-space-3); background: var(--bg); color: var(--fg);
       box-sizing: border-box; font-size: var(--ui-font-12); }
     .tray-annotation-bar-row { display: flex; align-items: center; gap: var(--ui-space-2); min-width: 0; }
+    .tray-annotation-bar-icon-btn { flex: 0 0 auto; }
     .tray-annotation-bar-drag { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
       width: var(--ui-h-xs); height: var(--ui-h-sm); color: var(--fg2); cursor: grab; touch-action: none; }
     .tray-annotation-bar-target { display: inline-flex; align-items: center; gap: var(--ui-space-2); flex: 0 1 auto;
@@ -380,12 +403,20 @@
     .tray-annotation-bar-target-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .tray-annotation-bar-target[data-target-kind=""] .tray-annotation-bar-target-label { color: var(--fg2); }
     .tray-annotation-bar-sep { flex: 0 0 auto; width: 1px; height: var(--ui-h-xs); background: var(--border); }
-    .tray-annotation-bar-comment { flex: 1 1 auto; min-width: 0; height: var(--ui-h-sm); }
+    .tray-annotation-bar-comment { flex: 1 1 0; width: 0; min-width: 0; height: var(--ui-h-sm); }
     .tray-annotation-bar-status-row { min-height: var(--ui-h-2xs); }
+    .tray-annotation-bar-status-row[hidden] { display: none; }
     .tray-annotation-bar-status { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
       white-space: nowrap; color: var(--fg2); font-size: var(--ui-font-11); }
     .tray-annotation-bar-status[data-status-kind="error"] { color: var(--red); }
     body[data-tray-annotation-bar-picking="1"] .tray-annotation-bar { visibility: hidden; }
+    body[data-tray-annotation-bar-picking="1"] .gb-modal-overlay[data-gb-folder-picker] {
+      padding: 0; background: transparent;
+    }
+    body[data-tray-annotation-bar-picking="1"] .gb-folder-picker-modal {
+      position: absolute; inset: 0; width: auto; max-width: none; height: auto; max-height: none;
+      margin: 0; box-sizing: border-box;
+    }
   `;
 
   function _isolate(shell) {
@@ -421,6 +452,7 @@
     row.className = 'tray-annotation-bar-row';
     row.setAttribute('role', 'toolbar');
     row.setAttribute('aria-label', 'アノテートバーの操作');
+    row.dataset.toolbarOverflow = 'off';
 
     const drag = document.createElement('span');
     drag.className = 'tray-annotation-bar-drag';
@@ -466,16 +498,21 @@
       addComment();
     });
     row.appendChild(comment);
-    const send = _button('comment', 'send', 'コメントをアノテート先に記録');
+    const send = _button('comment-send', 'send', 'コメントをアノテート先に記録');
     send.addEventListener('click', () => addComment());
     row.appendChild(send);
     const close = _button('close', 'x', 'アノテートバーを閉じる');
-    close.addEventListener('click', () => _call('tray_annotation_bar_close'));
+    close.addEventListener('click', async () => {
+      if (!await _waitForBridge(3000) || !await _call('tray_annotation_bar_close')) {
+        _setStatus('アノテートバーを閉じられませんでした', true);
+      }
+    });
     row.appendChild(close);
     shell.appendChild(row);
 
     const statusRow = document.createElement('div');
     statusRow.className = 'tray-annotation-bar-row tray-annotation-bar-status-row';
+    statusRow.hidden = true;
     const status = document.createElement('div');
     status.className = 'tray-annotation-bar-status';
     status.dataset.e2eId = 'tray-annotation-bar-status';
@@ -494,7 +531,7 @@
 
     document.body.appendChild(shell);
     Object.assign(state, {
-      shell, targetButton, targetLabel: targetText, targetIcon, commentInput: comment, status, retryButton: retry,
+      shell, targetButton, targetLabel: targetText, targetIcon, commentInput: comment, status, statusRow, retryButton: retry,
     });
     _isolate(shell);
     if (typeof replaceIcons === 'function') replaceIcons(shell);

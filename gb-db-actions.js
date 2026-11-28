@@ -16,7 +16,7 @@ function _formatDbActionDate(date, includeTime) {
 }
 
 // === テンプレート変数展開 ===
-function _expandTemplate(template, entryName, properties) {
+function _expandTemplate(template, entryName, properties, context = {}) {
   if (!template || typeof template !== 'string') return template || '';
   const propMap = properties && typeof properties === 'object' ? properties : {};
   const propNames = Object.keys(propMap).sort((a, b) => b.length - a.length);
@@ -34,9 +34,9 @@ function _expandTemplate(template, entryName, properties) {
       continue;
     }
     if (template.startsWith('$entry_name', i)) { result += entryName || ''; i += '$entry_name'.length; continue; }
-    if (template.startsWith('$user', i)) { result += typeof getUsername === 'function' ? getUsername() : 'anonymous'; i += '$user'.length; continue; }
-    if (template.startsWith('$today', i)) { result += _formatDbActionDate(new Date(), false); i += '$today'.length; continue; }
-    if (template.startsWith('$now', i)) { result += _formatDbActionDate(new Date(), true); i += '$now'.length; continue; }
+    if (template.startsWith('$user', i)) { result += context.user || (typeof getUsername === 'function' ? getUsername() : 'anonymous'); i += '$user'.length; continue; }
+    if (template.startsWith('$today', i)) { result += _formatDbActionDate(context.now || new Date(), false); i += '$today'.length; continue; }
+    if (template.startsWith('$now', i)) { result += _formatDbActionDate(context.now || new Date(), true); i += '$now'.length; continue; }
     if (template.startsWith('$prop:', i)) {
       const start = i + '$prop:'.length;
       let end = start;
@@ -338,18 +338,19 @@ function _pushDbActionHistory(action, targetDb, name, entityPath, entryId, value
 async function _executeDbAction(action, data, entityPath, inputValues) {
   const entryName = data.entity || '';
   const properties = data.properties || {};
+  const templateContext = { now: new Date(), user: typeof getUsername === 'function' ? getUsername() : 'anonymous' };
 
   // target_db パス解決（現在のDB相対）
   const dbPath = _dbActionBaseDbPath(entityPath);
   const targetDb = _resolveDbActionRelativePath(dbPath, action.target_db || '');
 
   // エントリ名テンプレート展開 + サニタイズ
-  let newEntryName = _expandTemplate(action.entry_name || entryName, entryName, properties);
+  let newEntryName = _expandTemplate(action.entry_name || entryName, entryName, properties, templateContext);
   newEntryName = newEntryName.replace(/[\\/:*?"<>|]/g, '_');
   const valueWrites = [];
   if (action.auto_copy) {
     for (const [propName, tmpl] of Object.entries(action.auto_copy)) {
-      const val = _expandTemplate(tmpl, entryName, properties);
+      const val = _expandTemplate(tmpl, entryName, properties, templateContext);
       if (val) valueWrites.push({ property: propName, value: val });
     }
   }

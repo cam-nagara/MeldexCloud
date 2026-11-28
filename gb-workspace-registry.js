@@ -68,6 +68,7 @@
     _loaded = true;
     const activeId = _readActiveId();
     if (activeId && !_cache.some(item => item.id === activeId)) _writeActiveId('');
+    _event({ reason: 'load', activeId: _readActiveId(), workspaces: _cache.slice() });
     return _cache.slice();
   }
 

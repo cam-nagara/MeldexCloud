@@ -294,3 +294,6 @@ body[data-board-view-active="1"][data-board-right-pinned="1"] #right-panel {
     transition: none;
   }
 }
+.bd-dynamic-self-highlight {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-color, #68b7ff) 75%, transparent), 0 0 18px color-mix(in srgb, var(--accent-color, #68b7ff) 35%, transparent);
+}

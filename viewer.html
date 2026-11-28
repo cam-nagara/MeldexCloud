@@ -28,8 +28,8 @@
 
 
 
-<script src="gb-cloud-runtime-config.js?v=a387e2e521900b80"></script>
-<script src="meldex-cloud-viewer-runtime-02.js?v=130031587bb14d27"></script>
+<script src="gb-cloud-runtime-config.js?v=aeae06b67f336a9b"></script>
+<script src="meldex-cloud-viewer-runtime-02.js?v=8aba28d3abbfce65"></script>
 
 
 
@@ -63,6 +63,14 @@
   <div class="viewer-pages-settings">
     <label>表示<select id="viewer-pages-mode" class="tb-select"><option value="single">単ページ</option><option value="spread">見開き</option></select></label>
     <label>開始ページ<select id="viewer-pages-first" class="tb-select"><option value="left">左ページ</option><option value="right">右ページ</option></select></label>
+    <label>進む方向<select id="viewer-pages-direction" class="tb-select">
+      <option value="up">上へ</option><option value="down">下へ</option>
+      <option value="left">左へ</option><option value="right">右へ</option>
+    </select></label>
+    <div id="viewer-pages-thumbnail-settings">
+      <label>サムネイルの大きさ<input id="viewer-pages-thumbnail-size" class="gb-range" type="range" min="48" max="320" value="104"></label>
+      <label><input id="viewer-pages-thumbnail-fit" type="checkbox" checked>フィット</label>
+    </div>
   </div>
   <div id="viewer-pages-status" role="status" aria-live="polite"></div>
   <div id="viewer-pages-load-status" role="status" aria-live="polite"></div>
@@ -134,7 +142,7 @@
 <button id="btn-hud" style="display:none;"></button>
 <button id="btn-original" style="display:none;"></button>
 
-<script src="meldex-cloud-viewer-runtime-03.js?v=bb36130563171517"></script>
+<script src="meldex-cloud-viewer-runtime-03.js?v=8e09c40eb1de5e35"></script>
 
 
 
@@ -176,7 +184,7 @@
     });
   });
 </script>
-<script src="meldex-cloud-viewer-runtime-04.js?v=10dc11cf0de50736"></script>
+<script src="meldex-cloud-viewer-runtime-04.js?v=03d1e0b46001fc74"></script>
 
 
 

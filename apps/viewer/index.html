@@ -2,7 +2,7 @@
 <html data-standalone-app="viewer" data-standalone-cloud="viewer" data-meldex-cloud-app="viewer" lang="ja" spellcheck="false">
 <head>
   <base href="../../">
-  <meta name="meldex-app-version" content="0.7.1012">
+  <meta name="meldex-app-version" content="0.7.1017">
   <meta name="robots" content="noindex,nofollow,noarchive">
   <meta name="theme-color" content="#0b0d10">
   <meta name="mobile-web-app-capable" content="yes">
@@ -72,6 +72,14 @@
   <div class="viewer-pages-settings">
     <label>表示<select id="viewer-pages-mode" class="tb-select"><option value="single">単ページ</option><option value="spread">見開き</option></select></label>
     <label>開始ページ<select id="viewer-pages-first" class="tb-select"><option value="left">左ページ</option><option value="right">右ページ</option></select></label>
+    <label>進む方向<select id="viewer-pages-direction" class="tb-select">
+      <option value="up">上へ</option><option value="down">下へ</option>
+      <option value="left">左へ</option><option value="right">右へ</option>
+    </select></label>
+    <div id="viewer-pages-thumbnail-settings">
+      <label>サムネイルの大きさ<input id="viewer-pages-thumbnail-size" class="gb-range" type="range" min="48" max="320" value="104"></label>
+      <label><input id="viewer-pages-thumbnail-fit" type="checkbox" checked>フィット</label>
+    </div>
   </div>
   <div id="viewer-pages-status" role="status" aria-live="polite"></div>
   <div id="viewer-pages-load-status" role="status" aria-live="polite"></div>

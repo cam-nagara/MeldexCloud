@@ -218,7 +218,7 @@
   document.addEventListener('pointerdown', event => {
     if (event.button !== 0 || !event.shiftKey || document.documentElement.dataset.viewerAnnotationCapability === 'disabled') return;
     const scene = engine()?.findSceneForClientPoint(event.clientX, event.clientY);
-    if (!scene) return;
+    if (!scene || !scene.wrap.contains(event.target)) return;
     event.preventDefault(); event.stopImmediatePropagation();
     cancel();
     dragging = { scene, path: scene.path, point: engine().clientToLocal(scene.svg, event.clientX, event.clientY), pointer: event.pointerId };

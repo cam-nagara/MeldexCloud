@@ -3,9 +3,9 @@
   'use strict';
 
   const Scene = () => window.MeldexViewerScene;
-  const Annotations = () => window.MeldexViewerAnnotations;
   const sep = () => ({ type: 'separator' });
   const annotationsAvailable = () => document.documentElement.dataset.viewerAnnotationCapability !== 'disabled';
+  const highlightItems = () => annotationsAvailable() ? (window.MeldexViewerHighlights?.menuItems() || []) : [];
   // アノテートのバージョン管理は単独ウィンドウのビューワーだけで開く（本体のパネル内では
   // 本体のアノテートパネルにバージョン管理がある）。以前はツールバーのボタンだった。
   const annotationVersionsAvailable = () => window.parent === window
@@ -68,8 +68,8 @@
   // ページ送り・拡大縮小・再生などの閲覧操作は、選択を外して右クリックするか、メインメニューから使う。
   function selectionItems(text) {
     return [
+      ...highlightItems(),
       { label: 'コピー', icon: 'copy', shortcut: 'Ctrl+C', action: () => copySelectedText(text) },
-      ...(annotationsAvailable() ? (window.MeldexViewerHighlights?.menuItems() || []) : []),
       sep(),
       ...searchItems(null, { textOnly: true }),
       ...(typeof window.MeldexViewerOcr?.search === 'function'
@@ -110,7 +110,7 @@
     { value: 'right', label: '右へ', icon: 'arrowRight' },
   ];
 
-  function items(target) {
+  function items(target, { main = false } = {}) {
     const scene = Scene();
     const playbackActive = scene.isPlaybackActive?.() ?? scene.isPlaying();
     // 前へ・次へ・1枚ずらしのアイコンは進む方向に合わせる（ショートカット表記はレジストリの現在値）。
@@ -118,7 +118,7 @@
       || { prev: 'chevronLeft', next: 'chevronRight', shiftBackward: 'arrowLeft', shiftForward: 'arrowRight' };
     const direction = scene.getDirection?.() || 'right';
     return [
-      ...searchItems(target),
+      ...(main ? [] : [...highlightItems(), ...searchItems(target)]),
       ...(window.MeldexViewerScreenshotSource?.menuItems?.() || []),
       ...(window.MeldexViewerOcr?.menuItems?.() || []),
       { label: '前へ', icon: icons.prev, shortcutId: 'viewer.prev', action: () => { scene.pause(); scene.prevGroup(); } },
@@ -166,7 +166,6 @@
       ] },
       ...(annotationsAvailable() ? [
         sep(),
-        ...(window.MeldexViewerHighlights?.menuItems() || []),
         { label: 'アノテート', icon: 'squarePen', shortcutId: 'viewer.annotation', action: () => window.MeldexViewerAnnotationEntry.toggle() },
         ...(annotationVersionsAvailable() ? [
           { label: 'アノテートのバージョン管理...', icon: 'history', action: openAnnotationVersions },
@@ -176,6 +175,44 @@
         sep(),
         { label: '既定アプリに設定...', icon: 'settings', action: () => window.MeldexStandaloneDefaultApps.openDialog({ source: 'menu' }) },
       ] : []),
+    ];
+  }
+
+  function mainItems() {
+    const scene = Scene();
+    const path = scene.getPdfPath() || scene.getEpubPath() || scene.currentPath();
+    const normalize = value => String(value || '').replace(/\\/g, '/');
+    let files = [];
+    if (path && window.parent !== window) {
+      const host = window.parent;
+      const isActiveFile = () => normalize(host.getCurrentFilePath?.()) === normalize(path);
+      if (isActiveFile() && typeof host.buildToolMenuItems === 'function') {
+        const convert = entry => entry.separator ? sep() : {
+          label: entry.label, icon: entry.icon, title: entry.title, disabled: entry.disabled,
+          items: entry.submenu?.map(convert),
+          action: entry.action && (() => {
+            if (isActiveFile()) return entry.action({ trigger: mainMenuButton });
+          }),
+        };
+        files = host.buildToolMenuItems('media', { path }).map(convert);
+      } else if (typeof host.revealPathInFolderTree === 'function') {
+        files = [{ label: 'フォルダツリーで表示', icon: 'folderTree', action: () => host.revealPathInFolderTree(path) }];
+      }
+    }
+    if (path && !files.some(item => item.label === 'パスをコピー')) {
+      files.push({ label: 'パスをコピー', icon: 'copy', action: () => navigator.clipboard.writeText(path)
+        .then(() => scene.flashStatus('パスをコピーしました'))
+        .catch(() => scene.flashStatus('パスをコピーできませんでした')) });
+    }
+    const tools = items(null, { main: true });
+    const close = files.at(-1)?.label === '閉じる' ? files.splice(-2) : [];
+    return [
+      ...files,
+      ...(files.length ? [sep()] : []),
+      { label: '目次を表示', icon: 'list', action: () => window.MeldexViewerPageList?.setVisible(true) },
+      sep(),
+      ...tools,
+      ...close,
     ];
   }
 
@@ -191,16 +228,15 @@
     const hit = annotationsAvailable() && !(text && pointOnSelection(clientX, clientY))
       ? window.MeldexViewerAnnotationScene?.hitAt?.(clientX, clientY) : null;
     if (hit) {
-      menuItems = [{ label: '色...', ariaLabel: '色...', icon: 'palette', e2eId: 'viewer-annotation-recolor',
-        action: () => void window.MeldexViewerAnnotationScene.recolor(hit, clientX, clientY) }, sep(), ...menuItems];
+      menuItems.splice(highlightItems().length, 0, { label: '色...', ariaLabel: '色...', icon: 'palette', e2eId: 'viewer-annotation-recolor',
+        action: () => void window.MeldexViewerAnnotationScene.recolor(hit, clientX, clientY) }, sep());
     }
     window.MeldexContextMenuUI?.openAt({ x: clientX, y: clientY, ariaLabel: 'ビューワーメニュー', items: menuItems });
   }
   // EPUBの本文（iframe）の右クリックから開く入口（viewer-epub.js が親の座標へ直して呼ぶ）
   window.MeldexViewerContextMenu = Object.freeze({ openAt: openMenuAt });
 
-  // ツールバー左端のアプリアイコン＝メインメニューボタン（UI共通ルール19）。右クリックと同じメニューを
-  // ボタンの直下に開き、閉じたらボタンへフォーカスを戻す。開いている間にもう一度押すと閉じる。
+  // ファイルと目次の操作を先に置き、閲覧操作は表示と再生のまとまりで続ける。
   const mainMenuButton = document.getElementById('btn-viewer-main-menu');
   if (mainMenuButton) {
     let closedByButtonPress = false;
@@ -219,7 +255,7 @@
       if (!window.MeldexContextMenuUI?.openAt) return;
       mainMenuButton.setAttribute('aria-expanded', 'true');
       window.MeldexContextMenuUI.openAt({
-        anchorRect: mainMenuButton.getBoundingClientRect(), ariaLabel: 'ビューワーメニュー', items: items(),
+        anchorRect: mainMenuButton.getBoundingClientRect(), ariaLabel: 'ビューワーのメインメニュー', items: mainItems(),
         restoreFocus: mainMenuButton,
         onClose: () => mainMenuButton.setAttribute('aria-expanded', 'false'),
       });

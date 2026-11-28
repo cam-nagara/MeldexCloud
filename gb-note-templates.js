@@ -145,7 +145,8 @@
       ...item, builtin: false, category: item.category || 'カスタム', categoryLabel: item.categoryLabel || item.category || 'カスタム',
       badge: options.dbPath && metadata?.note_template?.id === item.id ? '設定中' : 'ノート',
       description: item.content.split('\n').find(line => line.trim())?.replace(/^#+\s*/, '').slice(0, 80) || '',
-      renderThumbnail: host => renderDocThumbnail(item.content, host),
+      renderThumbnail: host => renderDocThumbnail(window.MeldexDynamicTemplateValues?.expand
+        ? window.MeldexDynamicTemplateValues.expand(item.content) : item.content, host),
     }));
     const footerActions = [];
     if (library.deviceAvailable || options.deviceOnly) {
@@ -179,7 +180,9 @@
         if (!editor.isConnected || editor.dataset.path !== path || editor.contentEditable === 'false') throw new Error('適用先が変わりました');
         editor.focus(); const range = document.createRange(); range.selectNodeContents(editor);
         const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
-        document.execCommand('insertHTML', false, mdToHtml(current.content, { basePath: path }));
+        const content = window.MeldexDynamicTemplateValues?.expand
+          ? window.MeldexDynamicTemplateValues.expand(current.content) : current.content;
+        document.execCommand('insertHTML', false, mdToHtml(content, { basePath: path }));
         editor.dispatchEvent(new Event('input', { bubbles: true }));
         return true;
       } },

@@ -383,7 +383,7 @@ function markAutoVersionDirty(path, type) {
 }
 
 function _historyActionAttrs(action, args = []) {
-  return `data-action="${esc(action)}" data-args="${esc(JSON.stringify(args))}"`;
+  return 'data-action="' + esc(action) + '" data-args="' + esc(JSON.stringify(args)) + '"';
 }
 
 function _versionDisplayDate(version) {

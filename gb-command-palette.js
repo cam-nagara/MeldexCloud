@@ -589,6 +589,10 @@
         return openKnowledgeHomeView('taste');
       }, { keywords: ['taste', '感性', '個人化'], priority: 56 }),
     );
+    if (window.MeldexAutoPanel?.available()) {
+      items.push(_command('auto:open', 'コマンド', 'オートパネルを開く', '定期実行の確認と変更', 'clock',
+        () => window.MeldexAutoPanel.open(), { keywords: ['自動化', '定期実行', 'auto'], priority: 62 }));
+    }
     return items;
   }
 

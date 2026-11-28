@@ -326,13 +326,15 @@ async function _chatHandleClientToolRequest(data, activityLog) {
   try {
     const headers = { 'Content-Type': 'application/json' };
     if (_authToken) headers['Authorization'] = 'Bearer ' + _authToken;
-    await fetch(API_BASE + '/chat/client-tool-result', {
+    const response = await fetch(API_BASE + '/chat/client-tool-result', {
       method: 'POST',
       headers,
       body: JSON.stringify({ call_id: data.call_id || '', name, result }),
     });
+    if (!response.ok) throw new Error('クライアント側操作の結果送信に失敗しました（HTTP ' + response.status + '）');
   } catch (e) {
     console.warn('chat client tool result post failed:', e);
+    try { showStatus('チャット操作の結果を送信できませんでした: ' + (e?.message || e), true); } catch {}
   }
 }
 

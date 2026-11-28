@@ -112,11 +112,13 @@
   function prepareCustom(doc, template) {
     if (!template || typeof template !== 'object' || Array.isArray(template)) throw new Error('カスタムテンプレートが壊れています');
     const next = clone(doc || {});
-    if (global.GBScriptNoteRoleModel?.applyTemplate) global.GBScriptNoteRoleModel.applyTemplate(next, clone(template));
+    const resolvedTemplate = global.MeldexDynamicTemplateValues?.expandObject
+      ? global.MeldexDynamicTemplateValues.expandObject(template) : clone(template);
+    if (global.GBScriptNoteRoleModel?.applyTemplate) global.GBScriptNoteRoleModel.applyTemplate(next, resolvedTemplate);
     else {
-      if (template.layoutMode) next.layoutMode = String(template.layoutMode);
-      if (template.editor && typeof template.editor === 'object') next.editor = clone(template.editor);
-      if (template.rubyPresentation && typeof template.rubyPresentation === 'object') next.rubyPresentation = clone(template.rubyPresentation);
+      if (resolvedTemplate.layoutMode) next.layoutMode = String(resolvedTemplate.layoutMode);
+      if (resolvedTemplate.editor && typeof resolvedTemplate.editor === 'object') next.editor = clone(resolvedTemplate.editor);
+      if (resolvedTemplate.rubyPresentation && typeof resolvedTemplate.rubyPresentation === 'object') next.rubyPresentation = clone(resolvedTemplate.rubyPresentation);
     }
     const validation = global.GBScriptNoteRoleModel?.validateDocument?.(next);
     if (validation && !validation.valid) throw new Error(`カスタムテンプレート検査に失敗しました: ${validation.errors.join(' / ')}`);

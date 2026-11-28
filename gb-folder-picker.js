@@ -918,7 +918,8 @@
         title: options.title || 'フォルダを選択',
         body,
         footer: [cancel, ok],
-        variant: 'mobile-sheet',
+        variant: options.dialogVariant || 'mobile-sheet',
+        resizable: options.dialogVariant === 'standard' ? false : undefined,
         extraClass: 'gb-folder-picker-modal',
         initialFocus: () => searchInput || tree,
         closeLabel: 'フォルダ選択を閉じる',
@@ -933,6 +934,7 @@
       });
       const overlay = modalApi.overlay;
       const modal = modalApi.modal;
+      if (options.dialogVariant === 'standard') overlay.dataset.mobileDialogSheet = 'off';
       overlay.dataset.gbFolderPicker = '1';
       overlay.dataset.e2eId = 'gb-folder-picker-overlay';
       modal.dataset.e2eId = 'gb-folder-picker-dialog';

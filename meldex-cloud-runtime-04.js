@@ -7679,6 +7679,8 @@
       parameters:{type:'object',properties:{path:{type:'string'}},required:['path'],additionalProperties:false}},
     {name:'write_file',description:'参照対象のテキストを作成・更新する。既存ファイルは直前read_fileの全文とetagが必須。構造化データは専用操作を使う。',
       parameters:{type:'object',properties:{path:{type:'string'},content:{type:'string'},expected_etag:{type:'string'}},required:['path','content'],additionalProperties:false}},
+    {name:'configure_sheet_view_filters',description:'現在開いているシート表示の条件を読む、または保存する。動的条件は閲覧者と時刻に応じて表示時に判定する。',
+      parameters:{type:'object',properties:{db_path:{type:'string'},operation:{type:'string',enum:['read','set']},view_id:{type:'string'},view_name:{type:'string'},filters:{type:'array',items:{type:'object'}}},required:['db_path','operation'],additionalProperties:false}},
   ];
   const fail=(message,code='invalid_tool_input')=>Object.assign(new Error(message),{code});
   function normalize(path){
@@ -7765,6 +7767,12 @@
         current();
         if(!definitions.some(d=>d.name===name))throw fail('宣言されていないツールは実行できません','unknown_tool');
         const args=parseArguments(input),allowed=name==='read_file'?['path']:['path','content','expected_etag'];
+        if(name==='configure_sheet_view_filters'){
+          const bridge=global.GBMeldexLlmOperations?.handleClientToolRequest;
+          if(typeof bridge!=='function')throw fail('シート表示条件の画面操作口が利用できません','client_tool_unavailable');
+          const result=await bridge({name,args});
+          return JSON.stringify(result||{ok:false,error:'表示条件の保存結果を確認できません'});
+        }
         if(typeof args.path!=='string'||Object.keys(args).some(key=>!allowed.includes(key)))throw fail('ツールの引数が不正です');
         const path=resolvePath(body,args.path);
         if(name==='read_file'){
@@ -19838,6 +19846,9 @@
     row.source_status = String(body?.source_status ?? row.source_status ?? '').trim();
     row.source_chat_path = _normalizeFolderPath(body?.source_chat_path ?? row.source_chat_path ?? '');
     row.source_msg_id = String(body?.source_msg_id ?? row.source_msg_id ?? '').trim();
+    row.assignee = body?.assignee ?? row.assignee ?? body?.owner ?? row.owner ?? '';
+    row.due = String(body?.due ?? row.due ?? '').trim();
+    row.created_by = String(body?.created_by ?? row.created_by ?? '').trim();
     row.source_file_path = _normalizeFolderPath(body?.source_file_path ?? row.source_file_path ?? '');
     row.canonical_source_path = _normalizeFolderPath(body?.canonical_source_path ?? row.canonical_source_path ?? '');
     if (Object.prototype.hasOwnProperty.call(body || {}, 'pinned')) row.pinned = _asBool(body.pinned);
@@ -19862,6 +19873,18 @@
     if (!includeDeleted) items = items.filter(item => !item.deleted_at);
     if (!includeSuperseded) items = items.filter(item => !item.superseded_by);
     if (type) items = items.filter(item => item.type === type);
+    const dynamicOperator = String(query.dynamic_operator || '').trim();
+    if (dynamicOperator && window.MeldexDynamicViewValues?.isDynamicOperator) {
+      const context = window.MeldexDynamicViewValues.getEvaluationContext?.() || {};
+      items = items.filter(item => {
+        const filter = { operator: dynamicOperator };
+        const value = dynamicOperator === 'dynamic_self'
+          ? (item.assignee || item.owner || item.created_by || '')
+          : (item.due || item.expires_at || '');
+        if (dynamicOperator !== 'dynamic_self' && !String(value || '').trim()) return false;
+        return window.MeldexDynamicViewValues.matches(value, filter, context) === true;
+      });
+    }
     items = items.filter(item => _matches(item, query.q, ['subject', 'statement', 'reasoning', 'source_status', 'type']));
     return { items: _sortByFreshness(items), count: items.length, verification: store.verification };
   }
@@ -58520,7 +58543,7 @@ if (typeof window !== 'undefined') {
   function setup(config, legacyOptions) {
     const opts = typeof config === 'string' || config instanceof Element ? { ...legacyOptions, toolbar: config } : config || {};
     const toolbar = typeof opts.toolbar === 'string' ? document.querySelector(opts.toolbar) : opts.toolbar;
-    if (!toolbar || toolbar.matches('.gb-toolbar-app--vertical')) return null;
+    if (!toolbar || toolbar.matches('.gb-toolbar-app--vertical, [data-toolbar-overflow="off"]')) return null;
     if (registry.has(toolbar)) {
       const entry = registry.get(toolbar);
       entry.keep = opts.keep || entry.keep;
@@ -91935,7 +91958,7 @@ async function _applyImportedCustomColors(rawColors, mode) {
       </footer>`;
     overlay.appendChild(dialog); document.body.appendChild(overlay);
     const role = name => dialog.querySelector(`[data-role="${name}"]`);
-    const action = name => dialog.querySelector(`[data-action="${name}"]`);
+    const action = name => [...dialog.querySelectorAll('[data-action]')].find(node => node.dataset.action === name) || null;
     role('folder').textContent = normalizePath(folder);
     let batchPlan = null;
     let busy = false;

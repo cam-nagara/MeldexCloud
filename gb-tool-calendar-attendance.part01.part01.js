@@ -355,7 +355,9 @@
       const merged = window.MeldexCalendarSaveQueue
         ? window.MeldexCalendarSaveQueue.mergeServerEvents(events, this._events)
         : events;
-      this._events = merged.map(event => editing.get(event.id) || event);
+      const visibleEvents = window.MeldexCalendarDynamicView?.filterComponentEvents
+        ? window.MeldexCalendarDynamicView.filterComponentEvents(this, merged) : merged;
+      this._events = visibleEvents.map(event => editing.get(event.id) || event);
       const receivedIds = new Set(merged.map(event => event.id));
       for (const [id, event] of editing) if (!receivedIds.has(id)) this._events.push(event);
     } catch {

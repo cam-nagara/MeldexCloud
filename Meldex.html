@@ -16,6 +16,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <title>Meldex BETA</title>
 <style>
+html[data-tray-annotation-bar="1"] #gb-splash { display: none !important; }
 html[data-desktop-launch="1"]{
   width:100%!important;height:100%!important;min-width:0!important;min-height:0!important;
   max-width:none!important;max-height:none!important;overflow:hidden!important;
@@ -60,6 +61,10 @@ html[data-desktop-launch="1"] #gb-layout-root{
 // Desktop recovery must run before any external startup script can fail.
 (function () {
   const params = new URLSearchParams(location.search);
+  if (params.get('tray_annotation_bar') === '1') {
+    document.documentElement.dataset.trayAnnotationBar = '1';
+    return;
+  }
   if (params.get('desktop') !== '1') return;
   const retryParam = '_meldexStartupRetry';
   let settled = false;
@@ -250,7 +255,7 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
     }
   } catch (e) {}
 })();
-</script><script src="meldex-cloud-runtime-03.js?v=f0ad5f15228514d1"></script><script src="gb-cloud-runtime-config.js?v=a387e2e521900b80"></script><script src="meldex-cloud-runtime-04.js?v=d03a470eeb08496a"></script>
+</script><script src="meldex-cloud-runtime-03.js?v=f0ad5f15228514d1"></script><script src="gb-cloud-runtime-config.js?v=aeae06b67f336a9b"></script><script src="meldex-cloud-runtime-04.js?v=46fb384142f43236"></script>
 
 
 
@@ -332,7 +337,8 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
 
 
 
-<link rel="stylesheet" href="meldex-cloud-core.css?v=193075107929eadf">
+
+<link rel="stylesheet" href="meldex-cloud-core.css?v=89c1770a88c7773e">
 </head>
 <body>
 <div id="gb-splash" style="position:fixed;inset:0;z-index:9999;background:var(--bg,#1e1e1e);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;">
@@ -343,6 +349,7 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
   </div>
   <style>@keyframes gb-splash-bar{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}</style>
 </div>
+<script src="meldex-cloud-runtime-05.js?v=f9cbd0d28d1fd2b9"></script>
 <div id="activity-bar" style="display:none !important;"></div>
 <div id="sidebar-backdrop" class="sidebar-backdrop" style="display:none !important;" data-action="toggleSidebar()"></div>
 <div id="sidebar" style="display:none;">
@@ -895,7 +902,8 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
   <div class="ab-sep"></div>
   <button id="rab-history" type="button" title="履歴" aria-label="履歴" aria-pressed="false" data-action="toggleRightPanelTab('history')"><span class="ico ico-history"></span></button>
 </div>
-<script src="meldex-cloud-runtime-05.js?v=3b610ac9fa6b00d0"></script>
+<script src="meldex-cloud-runtime-06.js?v=b56c8466958fbe54"></script>
+
 
 
 
@@ -1024,7 +1032,7 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
   }
 })();
 </script>
-<script src="meldex-cloud-runtime-06.js?v=306e5c9d8d3e25fa"></script>
+<script src="meldex-cloud-runtime-07.js?v=785ae75540d88296"></script>
 
 
 
