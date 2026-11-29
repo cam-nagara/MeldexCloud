@@ -1,3 +1,41 @@
+      }
+      if (embedded) reloadEmbeddedAnnotations();
+      else renderNote(res.id, 'sticky', noteData, msg.color || ann.color, 1, getUsername(), res.created);
+    }).catch(() => {
+      if (embedded && typeof _dispatchEmbeddedAnnotationMessage === 'function') {
+        _dispatchEmbeddedAnnotationMessage({ type: 'ann-remove-note', annId: annClientId });
+      }
+    });
+  }
+});
+
+// Phase C: bdToMd/bdSave等のスタブは廃止 → gb-canvas-engine.js + gb-canvas-features.js に実装済み
+
+function bdOpenBgPalette(event) {
+  if (typeof openColorPalette !== 'function') return;
+  const swatch = document.getElementById('bd-bg-swatch');
+  const canvas = document.getElementById('bd-canvas');
+  if (!swatch || !canvas) return;
+  openColorPalette(swatch, (typeof bd !== 'undefined' && bd._bgColor) || '', function(v) {
+    canvas.style.background = v;
+    setColorSwatchValue(swatch, v);
+    if (typeof bd !== 'undefined') bd._bgColor = v || '';
+    if (typeof bdMarkExtrasDirty === 'function') {
+      bdMarkExtrasDirty({ minimap: true, boardUi: true }, 'bg-palette');
+      if (typeof bdScheduleBoardUpdates === 'function') bdScheduleBoardUpdates();
+    }
+  });
+}
+
+async function openBoard(label, path, opts) {
+  const openOpts = opts || {};
+  let navPushedBeforeLoad = false;
+  let mountedBoardLoad = null;
+  let requestedPane = null;
+  let requestedPaneId = null;
+  let requestedTab = null;
+  let requestedTabIndex = -1;
+  let requestedTabSnapshot = null;
   const showOpenLoading = !openOpts.silent
     && !openOpts.skipGlobalUi
     && typeof showLoading === 'function'
@@ -118,7 +156,7 @@ function openMedia(label, path, type, opts) {
   if (!openOpts.skipRecent) addRecent(label, path, 'media');
   if (!openOpts.skipHighlight) highlightOutlinerNode(path);
   // 詳細パネルにファイル情報を表示
-  if (!openOpts.skipGlobalUi && typeof _showFileInfoInDetailPanel === 'function') _showFileInfoInDetailPanel(path);
+  if (!viewerRouted && !openOpts.skipGlobalUi && typeof _showFileInfoInDetailPanel === 'function') _showFileInfoInDetailPanel(path);
   // ビューワーペインを更新
   state.currentPagePath = path;
   const container = document.getElementById('media-content');
@@ -860,41 +898,3 @@ function _isHeartbeatCloudMode() {
     || document.body?.dataset?.cloudMode === 'dropbox'
     || document.body?.dataset?.cloudMode === 'browser';
 }
-
-// クイックメモ・Xブックマーク・Xアカウントの保存先シートへ、選んだシートテンプレートを
-// 適用する（保存の完了は本体の定期確認で受け取る）。適用済みのシートは記録で飛ばされる。
-let _importSheetChangesRevision = null;
-function _applyImportSheetChangeTemplates(state) {
-  const revision = typeof state?.revision === 'string' ? state.revision : '';
-  if (!revision || revision === _importSheetChangesRevision) return;
-  const applyMany = window.MeldexImportSheetTemplates?.applyMany;
-  if (typeof applyMany !== 'function') return;
-  _importSheetChangesRevision = revision;
-  const byImporter = new Map();
-  (Array.isArray(state.items) ? state.items : []).forEach(item => {
-    if (!item?.importer || !item?.path) return;
-    if (!byImporter.has(item.importer)) byImporter.set(item.importer, []);
-    byImporter.get(item.importer).push(item.path);
-  });
-  byImporter.forEach((paths, importer) => {
-    Promise.resolve(applyMany(importer, paths)).catch(error => {
-      console.warn('[Meldex] インポート先シートへテンプレートを適用できませんでした', importer, error);
-    });
-  });
-}
-
-function _sendHeartbeat() {
-  if (_heartbeatInFlight) return _heartbeatInFlight;
-  _heartbeatInFlight = fetch('/api/heartbeat', { method: 'POST' })
-    .then(response => response.ok ? response.json() : null)
-    .then(async data => {
-      _applyImportSheetChangeTemplates(data?.import_sheet_changes);
-      const revision = data?.webclip_directory_revision;
-      if (typeof revision !== 'string') return;
-      const changedSheetPaths = Array.isArray(data?.webclip_changed_sheet_paths)
-        ? data.webclip_changed_sheet_paths : [];
-      const applyChangedSheetTemplates = async () => {
-        if (!changedSheetPaths.length) return true;
-        const applyMany = window.MeldexImportSheetTemplates?.applyMany;
-        if (typeof applyMany !== 'function') return false;
-        await applyMany('web-clipper', changedSheetPaths);

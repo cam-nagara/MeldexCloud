@@ -1,3 +1,51 @@
+  if (!record.created) record.created = now;
+  if (!record.created_at) record.created_at = record.created;
+  record.modified = now;
+  record.modified_at = now;
+  if (!record.target_path && body?.target_path) record.target_path = _normalizeFolderPath(body.target_path);
+  if (!record.target_id && record.target_path) record.target_id = _fnvFileId(record.target_path);
+  if (!record.user) record.user = _currentUserName(body);
+  if (body && Object.prototype.hasOwnProperty.call(body, 'target_path')) {
+    record.target_path = _normalizeFolderPath(body.target_path || '');
+    record.target_id = body.target_id || (record.target_path ? _fnvFileId(record.target_path) : '');
+  }
+  if (body && Object.prototype.hasOwnProperty.call(body, 'target_id')) record.target_id = String(body.target_id || '');
+  if (body && Object.prototype.hasOwnProperty.call(body, 'type')) record.type = String(body.type || 'stroke');
+  if (body && Object.prototype.hasOwnProperty.call(body, 'shape')) record.shape = String(body.shape || '');
+  if (body && Object.prototype.hasOwnProperty.call(body, 'data')) record.data = _annotationJsonField(body.data, {});
+  if (body && Object.prototype.hasOwnProperty.call(body, 'color')) record.color = String(body.color || '#ffeb3b');
+  if (body && Object.prototype.hasOwnProperty.call(body, 'opacity')) record.opacity = Number(body.opacity == null ? 1 : body.opacity);
+  if (body && Object.prototype.hasOwnProperty.call(body, 'user')) record.user = _currentUserName(body);
+  ANNOTATION_EXT_KEYS.forEach((key) => {
+    if (!body || !Object.prototype.hasOwnProperty.call(body, key)) return;
+    if (key === 'target_ref' || key === 'copied_to_refs') record[key] = _annotationJsonField(body[key], key === 'copied_to_refs' ? [] : null);
+    else if (key === 'orphan' || key === 'resolved') record[key] = _annotationFlag(body[key]);
+    else record[key] = body[key];
+  });
+  if (!record.type) record.type = 'stroke';
+  if (record.data == null) record.data = {};
+  if (!record.color) record.color = '#ffeb3b';
+  if (record.opacity == null || !Number.isFinite(Number(record.opacity))) record.opacity = 1;
+  return record;
+}
+
+// --- 保存(共通ストレージ層。固有形式付随物廃止・管理データ一元化計画 Phase 4) ---
+//
+// 書込は record.target_path から個人/共有ワークスペースの管理スコープを解決する。
+// 一方、idしか受け取らない読取・削除と全件一覧は書込先スコープを一意に特定
+// できないため、resolveManagementScopesForProvider が返す全スコープ(接続中
+// ルート + 登録ソース由来の共有ワークスペース)を集約して、書込先と読取・
+// 削除先が分裂しないようにする(個人Vault接続のまま共有ソースの文書へアノテートを
+// 付けた場合、共有管理領域に保存されたそのアノテートを同じセッションで読めること)。
+
+async function _annotationScopes(provider) {
+  const resolver = window.MeldexDropboxManagementRootResolver;
+  if (!resolver || typeof resolver.resolveManagementScopesForProvider !== 'function') {
+    throw new Error('gb-dropbox-management-root-resolver.js が読み込まれていません');
+  }
+  return resolver.resolveManagementScopesForProvider(provider);
+}
+
 function _annotationUnavailable(error, operation) {
   if (error?.status === 409 || error?.status === 410 || error?.status === 503) return error;
   const wrapped = new Error(`アノテートSystemStorageの${operation}に失敗しました`);
@@ -219,6 +267,7 @@ async function _listAnnotationRecords(provider, query) {
   try { scopes = await _annotationScopes(provider); } catch (error) { throw _annotationUnavailable(error, 'scope解決'); }
   for (const scope of scopes) {
     let stored = [];
+    let knownIds = null;
     try {
       const kind = contract.SystemStorageKind.ANNOTATIONS;
       if (query && (query.bulk || query.annId || query.targetId || query.targetPath)) {
@@ -227,7 +276,9 @@ async function _listAnnotationRecords(provider, query) {
           const error = new Error('アノテートmetadata indexを構築中です。再試行してください');
           error.status = 503; error.code = 'annotation_index_incomplete'; throw error;
         }
-        const ids = await _annotationTargetResolver().indexedIds(scope.adapter, kind, query);
+        const selection = await _annotationTargetResolver().indexSelection(scope.adapter, kind, query);
+        const ids = selection.ids;
+        knownIds = selection.knownIds;
         for (const id of ids) {
           const item = await scope.adapter.load(kind, id);
           if (item) stored.push(item);
@@ -247,7 +298,7 @@ async function _listAnnotationRecords(provider, query) {
         } while (cursor);
       }
     } catch (error) { throw _annotationUnavailable(error, '一覧読込'); }
-    for (const id of await _annotationTargetResolver().indexedKnownIds(
+    for (const id of knownIds || await _annotationTargetResolver().indexedKnownIds(
       scope.adapter, contract.SystemStorageKind.ANNOTATIONS,
     )) {
       const key = String(id);
@@ -847,54 +898,3 @@ async function _prepareCloudFileEdit(provider, path, currentContent, nextContent
   const documentId = _editDocumentId(normalized, eventId);
   const payload = {
     object_type: 'edit-record', original_relative_path: normalized, event_id: eventId,
-    timestamp: _nowIso(), ...actor, action: exists ? 'update_body' : 'create_file',
-    file_kind: String(options.fileKind || _historyFileKind(normalized, nextContent)),
-    entity_name: _splitNameAndExt(_basename(normalized)).stem,
-    property_name: String(options.propertyName || ''),
-    body_diff_summary: String(options.bodyDiffSummary || _historyDiffSummary(currentContent, nextContent)).slice(0, 1000),
-    planned_content_hash: _contentHistoryHash(nextContent), previous_revision: String(sourceRevision || ''),
-    committed: false, committed_at: '', committed_revision: '', aborted: false,
-    integrity_schema_version: 1,
-  };
-  const intent = await adapter.save(kind, documentId, payload, { expectedRevision: null });
-  if (_isSharedHistoryOwner()) {
-    let protectedIntent = null;
-    let protectionError = null;
-    try {
-      protectedIntent = await _protectSharedEditRevision(provider, adapter, intent);
-    } catch (error) {
-      protectionError = error;
-    }
-    if ((!protectedIntent?.ok && !protectedIntent?.skipped) || protectionError) {
-      await adapter.save(kind, documentId, {
-        ...payload, aborted: true, aborted_at: _nowIso(), abort_reason: 'owner_signature_failed',
-      }, { expectedRevision: intent?.revision || undefined }).catch(() => null);
-      throw protectionError || new Error('変更レコードへ管理者署名を保存できませんでした');
-    }
-  } else {
-    await _protectSharedEditRevision(provider, adapter, intent).catch(() => null);
-  }
-  const metadata = _snapshotActorMetadata(
-    previous, actor, transition ? 'before_editor_transition' : 'before_write',
-    eventId, transition ? actor : null, sourceRevision,
-  );
-  try {
-    const snapshotPath = _normalizeFolderPath(options.snapshotPath || normalized);
-    if (options.snapshotKind === 'folder') {
-      if (transition) await _saveFolderVersion(provider, snapshotPath, {
-        auto: true, label: '編集者交代前', metadata,
-      });
-    } else if (exists && transition) {
-      await _saveFileVersion(provider, snapshotPath, {
-        auto: true, label: '編集者交代前', max_auto: 30,
-        expectedRevision: sourceRevision, metadata,
-      });
-    }
-  } catch (error) {
-    await _markSharedEditMutationPending(provider, adapter, intent).catch(() => null);
-    const aborted = await adapter.save(kind, documentId, {
-      ...payload, aborted: true, aborted_at: _nowIso(), abort_reason: 'snapshot_failed',
-    }, { expectedRevision: intent?.revision || undefined }).catch(() => null);
-    if (aborted) await _protectSharedEditRevision(provider, adapter, aborted).catch(() => null);
-    throw error;
-  }

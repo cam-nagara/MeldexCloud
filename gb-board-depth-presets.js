@@ -292,11 +292,10 @@
     return JSON.stringify(normalizeStyles(styles));
   }
 
-  function matchedPresetId() {
+  function matchedPresetId(presets = listPresets()) {
     const current = fingerprint(currentStyles());
     if (!current || current === '[]') return '';
     const state = boardState();
-    const presets = listPresets();
     // 同じ内容を別名保存しても、選んだプリセットを標準搭載のものへ戻さない。
     // 選択IDはボードの保存・履歴に含め、別タブや復元時も同じ選択へ戻す。
     const preferred = state?.activeDepthStylePreset
@@ -732,10 +731,11 @@
     trigger.setAttribute('aria-expanded', 'false');
 
     const refresh = () => {
-      const activeId = matchedPresetId();
-      const preset = activeId ? findPreset(activeId) : null;
+      const presets = listPresets();
+      const activeId = matchedPresetId(presets);
+      const preset = activeId ? presets.find(entry => entry.id === activeId) : null;
       trigger.innerHTML = `<span class="bd-style-picker-preview">${previewHtml(preset ? preset.styles : currentStyles())}</span>`
-        + `<span class="bd-style-picker-label">${escText(triggerLabel())}</span>`
+        + `<span class="bd-style-picker-label">${escText(preset ? presetSummary(preset) : 'プリセット未適用（編集中）')}</span>`
         + '<span class="bd-style-picker-caret" aria-hidden="true">▾</span>';
     };
     refresh();

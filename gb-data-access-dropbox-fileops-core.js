@@ -250,11 +250,11 @@
     return links;
   }
 
-  async function _folderLinksStateForProvider(provider, documentId) {
+  async function _folderLinksStateForProvider(provider, documentId, writeSession = null) {
     if (typeof _readFolderLinksManaged !== 'function') {
       throw new Error('フォルダリンク管理データを読み込めません');
     }
-    return _readFolderLinksManaged(provider, documentId);
+    return _readFolderLinksManaged(provider, documentId, writeSession);
   }
 
   async function _updateFolderLinksStateForProvider(provider, updater, documentId, writeSession = null) {
@@ -338,9 +338,15 @@
     const chatIndex = segments.indexOf('_chat');
     const chatDocument = chatIndex >= 0 && segments.length === chatIndex + 4
       && segments[chatIndex + 1] === 'llm' && /\.md$/i.test(segments[segments.length - 1]);
+    const attachmentIndex = segments.indexOf('_attachments');
+    const topicScenario = attachmentIndex > 0 && segments.length === attachmentIndex + 3
+      && /^[a-z0-9_-]+$/i.test(segments[attachmentIndex + 1])
+      && !/^_(?:chat|skills|models|knowledge|meldex|trash)$/i.test(segments[attachmentIndex + 1])
+      && /\.mel-scenario$/i.test(segments[segments.length - 1]);
     if (!raw || raw.startsWith('/') || segments.some((segment, index) => !segment
       || segment === '.' || segment === '..' || segment.startsWith('.')
-      || (segment.startsWith('_') && !(chatDocument && index >= chatIndex)))) throw _invalidTrashRestorePath();
+      || (segment.startsWith('_') && !(chatDocument && index >= chatIndex)
+        && !(topicScenario && (index === attachmentIndex || index === attachmentIndex + 1))))) throw _invalidTrashRestorePath();
     const normalized = _normalizeFolderPath(raw);
     if (!normalized || normalized !== raw) throw _invalidTrashRestorePath();
     return normalized;

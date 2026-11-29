@@ -1,3 +1,6 @@
+      setTimeout(_scheduleRefresh, 180);
+      setTimeout(_scheduleRefresh, 420);
+    });
     document.addEventListener('focusout', () => { if (_isEnabled()) setTimeout(_scheduleRefresh, 80); });
     document.addEventListener('input', (event) => {
       if (!_isEnabled()) return;

@@ -330,7 +330,7 @@ window.GBAnnotationSurfaces = (() => {
     }
     const host = document.getElementById('gb-subpanel-content');
     const tab = typeof GBSubPanel !== 'undefined' && GBSubPanel.isOpen() ? GBSubPanel.getCurrentTarget() : null;
-    if (tab && !out.some(s => s.host === host) && visible(host)) out.push({ id: 'gb-subpanel-inner-pane', host, tab });
+    if (tab && _ANNOTATION_TARGET_VIEW_TYPES.has(tab.type) && !out.some(s => s.host === host) && visible(host)) out.push({ id: 'gb-subpanel-inner-pane', host, tab });
     return out;
   }
   function sync(options = {}) {
@@ -443,10 +443,24 @@ window.GBAnnotationSurfaces = (() => {
     }
   }
   const observe = () => {
-    new MutationObserver(() => {
+    // These controls never mount annotation surfaces. Removing a menu from
+    // body must be treated like changing its children, without pane geometry.
+    const chrome = '#meldex-operation-tray, .meldex-operation-live-region, .gb-context-menu, .gb-toolbar-overflow-popup, #outliner-tree, #body-home, #rp-history-list, #detail-tab-op-history';
+    const transient = '#meldex-operation-tray, .meldex-operation-live-region, .gb-context-menu, .gb-toolbar-overflow-popup';
+    const chromeOnly = record => {
+      if (record.type !== 'childList') return false;
+      if (record.target?.closest?.(chrome)) return true;
+      const nodes = [...(record.addedNodes || []), ...(record.removedNodes || [])];
+      return nodes.some(node => node.nodeType === 1) && nodes.every(node => node.nodeType !== 1 || node.matches?.(transient));
+    };
+    new MutationObserver(records => {
       if (scheduled || !enabled()) return;
+      // Content, surface mounting and permission changes still synchronize.
+      if (records.length && records.every(chromeOnly)) return;
       scheduled = true;
-      requestAnimationFrame(() => { scheduled = false; sync(); });
+      // RAFは配置・描画の前。ツリー等の変更直後に寸法を読むと全体の配置を強制する。
+      // そのフレームを描いてから確認し、待っている間の変更も同じ確認にまとめる。
+      requestAnimationFrame(() => setTimeout(() => { scheduled = false; sync(); }, 0));
     }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-cloud-readonly', 'data-cloud-quota-blocked'] });
     sync();
   };

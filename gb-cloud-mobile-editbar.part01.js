@@ -1079,6 +1079,9 @@
   }
 
   function _isLegacyRichTextEditable(editable) {
+    // Managed entity surfaces own native input/Undo, like their desktop bar.
+    // The legacy list converter records a different block-history stack.
+    if (editable?.matches?.('.meldex-entity-detail-editor')) return false;
     return !!editable?.matches?.('#page-content, #entity-freetext, #dp-editable');
   }
 

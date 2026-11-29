@@ -2,7 +2,7 @@
 <html data-standalone-app="viewer" data-standalone-cloud="viewer" data-meldex-cloud-app="viewer" lang="ja" spellcheck="false">
 <head>
   <base href="../../">
-  <meta name="meldex-app-version" content="0.7.1032">
+  <meta name="meldex-app-version" content="0.7.1107">
   <meta name="robots" content="noindex,nofollow,noarchive">
   <meta name="theme-color" content="#0b0d10">
   <meta name="mobile-web-app-capable" content="yes">
@@ -77,6 +77,7 @@
       <option value="up">上へ</option><option value="down">下へ</option>
       <option value="left">左へ</option><option value="right">右へ</option>
     </select></label>
+    <label class="viewer-pages-hidden-toggle"><input id="viewer-pages-show-hidden" type="checkbox">非表示ページを復元</label>
     <div id="viewer-pages-thumbnail-settings">
       <label>サムネイルの大きさ<input id="viewer-pages-thumbnail-size" class="gb-range" type="range" min="48" max="320" value="104"></label>
       <label><input id="viewer-pages-thumbnail-fit" type="checkbox" checked>フィット</label>
@@ -171,6 +172,9 @@
 <script src="viewer-text-layer.js"></script>
 <script src="gb-ui.js"></script>
 <script src="gb-file-icons.js"></script>
+<script src="viewer-history.js"></script>
+<script src="gb-delete-impact-warning.js"></script>
+<script src="viewer-created-file-history.js"></script>
 <script src="meldex-local-model-ui.js"></script>
 <script src="viewer-visual-controls.js"></script>
 <script src="viewer-ocr-controls.js"></script>

@@ -832,7 +832,10 @@ function closeColorPalette({ restoreFocus = false } = {}) {
   const onClose = _gbPaletteOnClose;
   _gbPaletteOnClose = null;
   _gbPaletteRemovalObserver?.disconnect(); _gbPaletteRemovalObserver = null;
-  if (_gbPalettePopup) { _gbPalettePopup.remove(); _gbPalettePopup = null; }
+  if (_gbPalettePopup) {
+    window.GBModalShell?.releaseLayer?.(_gbPalettePopup);
+    _gbPalettePopup.remove(); _gbPalettePopup = null;
+  }
   _gbPaletteAnchor = null;
   document.querySelectorAll('.gb-palette-context-menu, .gb-ctx-menu').forEach(menu => {
     if (typeof menu._requestClose === 'function') menu._requestClose();

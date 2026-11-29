@@ -416,8 +416,10 @@
     const label = String(options.label || '処理中');
     const kind = String(options.kind || 'operation');
     const quiet = !!options.quiet;
+    const fastInitialPoll = options.fastInitialPoll === true;
     const retryIds = Array.isArray(options.retryIds) ? options.retryIds.slice() : [];
     let complete = options.onComplete;
+    let canPoll = typeof options.canPoll === 'function' ? options.canPoll : null;
     let ownerFrame = options.ownerFrame, ownerDocument = options.ownerDocument;
     options = null;
     let jobId = '', cancelRequested = false;
@@ -431,7 +433,7 @@
     };
     const discardClosedOwner = () => {
       if (ownerFrame && (!ownerFrame.isConnected || ownerFrame.contentDocument !== ownerDocument)) {
-        complete = null; ownerFrame = null; ownerDocument = null;
+        complete = null; canPoll = null; ownerFrame = null; ownerDocument = null;
       }
     };
     const operation = quiet ? null : begin({ label, kind, background: true, cancellable: true, cancelCompletes: false,
@@ -439,8 +441,9 @@
       retry: () => {
         discardClosedOwner();
         return runRemoteJob({ endpoint, body: JSON.parse(bodyText), label, kind, quiet,
+          fastInitialPoll,
           retryIds: [...retryIds, operation.id],
-          onComplete: complete, ownerFrame, ownerDocument });
+          onComplete: complete, canPoll, ownerFrame, ownerDocument });
       },
     });
     try {
@@ -449,10 +452,13 @@
       if (!jobId) throw new Error('処理の番号を取得できませんでした');
       operation?.setPersistentJobId(jobId);
       if (cancelRequested) await send('/jobs/' + encodeURIComponent(jobId), '{}');
+      let pollAttempt = 0;
       while (current.status === 'queued' || current.status === 'running') {
         discardClosedOwner();
         operation?.update({ mode: current.total ? 'determinate' : 'indeterminate', processed: current.processed, total: current.total });
-        await new Promise(resolve => window.setTimeout(resolve, 250));
+        await new Promise(resolve => window.setTimeout(resolve, fastInitialPoll && pollAttempt++ < 3 ? 50 : 250));
+        discardClosedOwner();
+        if (canPoll && !canPoll()) continue;
         current = await send('/jobs/' + encodeURIComponent(jobId));
       }
       if (current.status === 'cancelled') { operation?.cancelled(); return null; }

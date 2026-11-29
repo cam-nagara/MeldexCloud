@@ -368,12 +368,14 @@ function _elShowExportMenu(anchorBtn, grid, context) {
     },
   ];
   if (globalThis.MeldexDbTopicLayoutStyle && context?.layoutId) {
-    items.push(
+    const templateItems = [
       { key: 'export-template', label: 'トピックレイアウトを保存', icon: 'save', run: () => _elDownloadTopicLayoutTemplate(context) },
       { key: 'import-template', label: 'トピックレイアウトを読み込む', icon: 'upload', run: () => _elChooseTopicLayoutTemplate(context) },
       { key: 'save-shared-template', label: '共有テンプレートへ保存', icon: 'library', run: () => _elSaveTopicLayoutToSharedLibrary(context) },
       { key: 'load-shared-template', label: '共有テンプレートから読み込む', icon: 'folderOpen', run: () => _elLoadTopicLayoutFromSharedLibrary(context) },
-    );
+    ];
+    const writable = _elCanMutateGrid(context.grid || grid, context.options);
+    items.push(...templateItems.filter(item => writable || !['import-template', 'load-shared-template'].includes(item.key)));
   }
   _elShowActionMenu(anchorBtn, items, 'entity-layout-export-menu');
 }
@@ -390,19 +392,34 @@ function _elTopicLayoutColumns(dbPath, pivotData) {
 }
 
 function _elDownloadTopicLayoutTemplate(context) {
-  const layout = _elGetState(context.dbPath)?.layouts.find(item => item.id === context.layoutId);
-  if (!layout) return;
-  const api = globalThis.MeldexDbTopicLayoutStyle;
-  const template = api.exportTemplate(layout, _elTopicLayoutColumns(context.dbPath, context.pivotData));
-  const blob = new Blob([JSON.stringify(template, null, 2)], { type: 'application/json' });
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(blob);
-  link.download = layout.name.replace(/[\\/:*?"<>|]+/g, '_') + api.TEMPLATE_EXTENSION;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 0);
+  try {
+    const layout = _elGetState(context.dbPath)?.layouts.find(item => item.id === context.layoutId);
+    if (!layout) return;
+    const api = globalThis.MeldexDbTopicLayoutStyle;
+    const template = api.exportTemplate(layout, _elTopicLayoutColumns(context.dbPath, context.pivotData));
+    _elDownloadTopicLayoutPayload(template, layout.name);
+    if (typeof showStatus === 'function') showStatus('トピックレイアウトのファイル保存を開始しました', false);
+  } catch (error) {
+    if (typeof showStatus === 'function') showStatus('トピックレイアウトを書き出せません: ' + (error?.userMessage || error?.message || error), true);
+  }
+}
+
+function _elDownloadTopicLayoutPayload(template, name) {
+  let url = '';
+  try {
+    const blob = new Blob([JSON.stringify(template, null, 2)], { type: 'application/json' });
+    const link = document.createElement('a');
+    url = URL.createObjectURL(blob);
+    link.href = url;
+    link.download = String(name || 'テンプレート').replace(/[\\/:*?"<>|]+/g, '_') + globalThis.MeldexDbTopicLayoutStyle.TEMPLATE_EXTENSION;
+    link.click();
+  } finally {
+    if (url) setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
 }
 
 function _elChooseTopicLayoutTemplate(context) {
+  if (!context.grid?.isConnected || !_elCanMutateGrid(context.grid, context.options)) return;
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = '.json,.meldex-topic-layout.json,application/json';
@@ -410,7 +427,9 @@ function _elChooseTopicLayoutTemplate(context) {
     const file = input.files?.[0];
     if (!file) return;
     try {
-      const template = JSON.parse(await file.text());
+      const text = await file.text();
+      if (!context.grid.isConnected || !_elCanMutateGrid(context.grid, context.options)) return;
+      const template = JSON.parse(text);
       let imported = null;
       _elMutateState(context.dbPath, 'トピックレイアウト: 読み込み', file.name, state => {
         imported = globalThis.MeldexDbTopicLayoutStyle.importTemplate(template, state.layouts, _elTopicLayoutColumns(context.dbPath, context.pivotData));
@@ -423,6 +442,7 @@ function _elChooseTopicLayoutTemplate(context) {
         if (typeof showStatus === 'function') showStatus('同名のトピックレイアウトが既にあります', true);
         return;
       }
+      _elSession(context.grid, context.entityPath).tab = imported.layout.id;
       const unresolved = imported.mappings.filter(item => item.match === 'unresolved').length;
       if (typeof showStatus === 'function') showStatus(unresolved ? `読み込みました（未割り当ての列: ${unresolved}件）` : 'トピックレイアウトを読み込みました');
       context.rerender?.();
@@ -456,10 +476,12 @@ async function _elSaveTopicLayoutToSharedLibrary(context) {
 }
 
 async function _elLoadTopicLayoutFromSharedLibrary(context) {
+  if (!context.grid?.isConnected || !_elCanMutateGrid(context.grid, context.options)) return;
   const api = globalThis.MeldexDbTopicLayoutStyle;
   const library = api?.loadSharedTemplateLibrary
     ? await api.loadSharedTemplateLibrary()
     : { source: 'device-cache', templates: api?.loadSharedTemplates?.() || [] };
+  if (!context.grid.isConnected || !_elCanMutateGrid(context.grid, context.options)) return;
   const templates = library.templates || [];
   if (!templates.length) {
     if (typeof showStatus === 'function') showStatus('保存済みの共有テンプレートはありません', true);
@@ -469,7 +491,7 @@ async function _elLoadTopicLayoutFromSharedLibrary(context) {
   const selected = typeof cfPrompt === 'function'
     ? await cfPrompt('読み込む共有テンプレート名', choices[0], { okLabel: '読み込む', description: choices.join(' / ') })
     : choices[0];
-  if (selected == null) return;
+  if (selected == null || !context.grid.isConnected || !_elCanMutateGrid(context.grid, context.options)) return;
   const template = templates.find(item => String(item.layout?.name || '') === String(selected).trim());
   if (!template) {
     if (typeof showStatus === 'function') showStatus('指定した共有テンプレートが見つかりません', true);
@@ -542,6 +564,7 @@ async function _elShowAddLayoutMenu(anchor, context) {
   body.setAttribute('aria-modal', 'false');
   body.tabIndex = -1;
   body._anchor = anchor;
+  body._formOwner = context.grid;
   const addLayout = document.createElement('button'); addLayout.type = 'button';
   addLayout.className = 'el-tab-menu-item'; addLayout.textContent = '新規に追加';
   addLayout.setAttribute('role', 'menuitem'); addLayout.dataset.e2eId = 'entity-layout-tab-menu-new';
@@ -608,7 +631,7 @@ async function _elShowAddLayoutMenu(anchor, context) {
     }, context.dbPath, draft.layout.id, render);
     position();
   };
-  const choose = (template, saved = null, edit = true, builtin = false) => {
+  const choose = (template, saved = null, edit = true, builtin = false, deferListRefresh = false) => {
     selectedBuiltin = builtin;
     previous = saved && !builtin ? JSON.parse(JSON.stringify(saved)) : null;
     draft = JSON.parse(JSON.stringify(template));
@@ -616,7 +639,8 @@ async function _elShowAddLayoutMenu(anchor, context) {
     name.value = draft.layout.name; dirty = !saved;
     details.hidden = !edit; body.classList.toggle('is-editing', edit);
     report(edit ? '配置や書式を編集し、「保存」で確定します。' : 'テンプレートを選ぶとシートに追加します。');
-    render(); refresh(); syncControls(); position();
+    render();
+    if (!deferListRefresh) { refresh(); syncControls(); position(); }
     if (edit) name.focus({ preventScroll: true });
   };
   const editTemplate = (template, builtin) => {
@@ -627,18 +651,29 @@ async function _elShowAddLayoutMenu(anchor, context) {
     report('標準テンプレートを複製して編集します。「保存」で追加します。');
   };
   const refresh = () => {
-    list.replaceChildren();
-    if (!allTemplates().length) {
+    const current = allTemplates();
+    if (!current.length) {
       const empty = document.createElement('div'); empty.className = 'el-preset-empty';
-      empty.textContent = '保存済みテンプレートはありません'; list.appendChild(empty);
+      empty.textContent = '保存済みテンプレートはありません'; list.replaceChildren(empty);
+      return;
     }
-    allTemplates().forEach(template => {
+    const existing = new Map([...list.children].map(row => [row._presetKey, row]));
+    const occurrences = new Map(), rows = [];
+    current.forEach(template => {
       const builtin = builtins.includes(template);
+      const base = JSON.stringify([builtin ? 'builtin' : 'user', template.layout?.name]);
+      const occurrence = occurrences.get(base) || 0; occurrences.set(base, occurrence + 1);
+      const key = base + ':' + occurrence, fingerprint = JSON.stringify(template);
+      const active = builtin ? selectedBuiltin && draft?.layout.name === template.layout.name
+        : !selectedBuiltin && previous?.layout.name === template.layout.name;
+      const retained = existing.get(key);
+      if (retained?._presetFingerprint === fingerprint) {
+        retained.classList.toggle('active', active); rows.push(retained); return;
+      }
       const row = document.createElement('div'); row.className = 'el-preset-item';
+      row._presetKey = key; row._presetFingerprint = fingerprint;
       row.dataset.presetSource = builtin ? 'builtin' : 'user';
-      row.classList.toggle('active', builtin
-        ? selectedBuiltin && draft?.layout.name === template.layout.name
-        : !selectedBuiltin && previous?.layout.name === template.layout.name);
+      row.classList.toggle('active', active);
       row.setAttribute('role', 'none');
       const apply = document.createElement('button'); apply.type = 'button'; apply.className = 'el-preset-apply';
       apply.setAttribute('role', 'menuitem'); apply.setAttribute('aria-label', template.layout.name);
@@ -668,8 +703,15 @@ async function _elShowAddLayoutMenu(anchor, context) {
         const badge = document.createElement('span'); badge.className = 'el-preset-badge'; badge.textContent = '標準';
         row.appendChild(badge);
       }
-      row.appendChild(edit); list.appendChild(row);
+      row.appendChild(edit); rows.push(row);
     });
+    const wanted = new Set(rows);
+    for (const row of [...list.children]) if (!wanted.has(row)) row.remove();
+    let next = list.firstElementChild;
+    for (const row of rows) {
+      if (row === next) next = next.nextElementSibling;
+      else list.insertBefore(row, next);
+    }
   };
   const newDraft = () => api.exportTemplate(_elNormalizeLayout({ name: '新しいテンプレート' }), _elTopicLayoutColumns(context.dbPath, context.pivotData));
   const button = (key, label, icon, run) => {
@@ -702,9 +744,8 @@ async function _elShowAddLayoutMenu(anchor, context) {
   button('export', 'ファイルに保存', 'download', () => {
     if (!draft) return;
     const template = JSON.parse(JSON.stringify(draft)); template.layout.name = name.value.trim();
-    const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob([JSON.stringify(template, null, 2)], { type: 'application/json' }));
-    link.download = (template.layout.name || 'テンプレート').replace(/[\\/:*?"<>|]+/g, '_') + api.TEMPLATE_EXTENSION;
-    link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 0);
+    _elDownloadTopicLayoutPayload(template, template.layout.name);
+    report('ファイルの保存を開始しました。');
   });
   button('import', 'ファイルから読込', 'upload', () => {
     const input = document.createElement('input'); input.type = 'file'; input.accept = '.json,application/json';
@@ -718,9 +759,20 @@ async function _elShowAddLayoutMenu(anchor, context) {
     }); input.click();
   });
   const remove = button('delete', '削除', 'trash2', async () => {
-    if (!previous || !canEdit() || !await cfConfirm('テンプレート「' + previous.layout.name + '」を削除しますか？')) return;
-    if (!canEdit()) return;
-    await persist(null);
+    if (!previous || !canEdit()) return;
+    let pending = null;
+    const begin = () => {
+      if (!pending && canEdit()) {
+        // Capture failure immediately, even while the confirmation is closing.
+        pending = persist(null).then(() => ({ ok: true }), error => ({ ok: false, error }));
+      }
+    };
+    if (!await cfConfirm('テンプレート「' + previous.layout.name + '」を削除しますか？', { onAccept: begin })) return;
+    begin(); // Compatibility with hosts whose confirmation ignores onAccept.
+    if (pending) {
+      const result = await pending;
+      if (!result.ok) throw result.error;
+    }
   });
   remove.classList.add('danger');
   const persist = async template => {
@@ -731,14 +783,26 @@ async function _elShowAddLayoutMenu(anchor, context) {
     try {
       const result = await api.changeSharedTemplateInLibrary(previous, template);
       templates = result.templates;
-      if (template) choose(template, template);
+      if (template) {
+        // The saved layout is the live draft. Keep its editor and selection;
+        // only the persisted baseline and the trimmed name have changed.
+        previous = JSON.parse(JSON.stringify(template));
+        draft.layout.name = template.layout.name;
+        name.value = template.layout.name;
+        dirty = false; selectedBuiltin = false;
+      }
       else if (allTemplates().length) {
-        const first = allTemplates()[0]; choose(first, first, false, builtins.includes(first));
+        const first = allTemplates()[0]; choose(first, first, false, builtins.includes(first), true);
       }
       else { previous = null; draft = null; dirty = false; name.value = ''; details.hidden = true; body.classList.remove('is-editing'); render(); }
-      refresh(); report(template
+      refresh();
+      if (!template) position();
+      report(template
         ? (result.shared ? 'テンプレートを保存しました。' : 'この端末にテンプレートを保存しました。')
         : (result.shared ? 'テンプレートを削除しました。' : 'この端末のテンプレートを削除しました。'));
+    } catch (error) {
+      const reason = error?.userMessage || error?.message || String(error);
+      throw new Error('テンプレートを' + (template ? '保存' : '削除') + 'できませんでした: ' + reason, { cause: error });
     } finally {
       busy = false; editor.inert = false; controls.forEach(item => { item.disabled = false; });
       syncControls();

@@ -535,6 +535,25 @@
 .el-preset-name-row { margin-bottom: 8px; }
 .el-preset-popup input { font: inherit; padding: var(--ui-space-3, 6px) var(--ui-space-4, 8px); }
 .el-preset-name-row input { flex: 1; min-width: 120px; }
+
+body[data-cloud-mobile="1"] .el-preset-popup > .el-tab-menu-item,
+body[data-cloud-mobile="1"] .el-preset-popup .el-preset-actions > button,
+body[data-cloud-mobile="1"] .el-preset-popup .el-preset-item > button {
+  min-width: var(--ui-h-touch, 44px);
+  min-height: var(--ui-h-touch, 44px);
+}
+body[data-cloud-mobile="1"] .el-preset-popup .el-preset-name-row input {
+  min-height: var(--ui-h-touch, 44px);
+}
+@media (max-width: 600px) {
+  .el-preset-popup > .el-tab-menu-item,
+  .el-preset-popup .el-preset-actions > button,
+  .el-preset-popup .el-preset-item > button {
+    min-width: var(--ui-h-touch, 44px);
+    min-height: var(--ui-h-touch, 44px);
+  }
+  .el-preset-popup .el-preset-name-row input { min-height: var(--ui-h-touch, 44px); }
+}
 .el-preset-message { min-height: 1.5em; margin: 6px 0 0; color: var(--fg2); }
 .el-preset-message[data-error="true"] { color: var(--red); }
 .el-preset-editor { min-width: 0; }

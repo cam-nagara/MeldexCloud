@@ -237,7 +237,7 @@
     _activeEditable = editable || _activeEditable;
     _activeChatInput = chatInput || (_activeChatInput?.isConnected ? _activeChatInput : null);
     _activePlainInput = plainInput || (_activePlainInput?.isConnected ? _activePlainInput : null);
-    _updateViewportVars();
+    if (enabled) _updateViewportVars();
     _ensureMainButton();
     _ensureEditBar();
     _ensureInputBar();
@@ -296,7 +296,7 @@
     _ensureAnnotationBar();
     document.addEventListener('meldex-cloud-mobile-viewport', (event) => {
       _viewportState = event.detail || {};
-      _updateViewportVars(_viewportState);
+      if (_isEnabled()) _updateViewportVars(_viewportState);
       _scheduleRefresh();
     });
     document.addEventListener('selectionchange', () => {

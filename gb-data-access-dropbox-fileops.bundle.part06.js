@@ -1,3 +1,54 @@
+        throw new Error('制作管理の列定義ファイルは汎用アップロードから変更できません');
+      }
+      const uploadBytes = _decodeUploadData(body?.data || '');
+      if (_productionReservedEntryProperties(targetPath).length && /\.md$/i.test(targetPath)) {
+        _rejectProductionLegacyEntryContent(targetPath, new TextDecoder().decode(uploadBytes));
+      }
+      let identity = null;
+      if (/\.(?:apng|jpe?g|png|webp)$/i.test(targetPath)) {
+        const prepared = await imageAftercare.prepare(provider, targetPath, uploadBytes, {
+          source: 'upload-file', filename: targetName,
+        });
+        if (prepared.publish_required) {
+          try {
+            await _writeBytes(provider, targetPath, uploadBytes);
+          } catch (error) {
+            await imageAftercare.cancel(provider, prepared, error?.message).catch(console.warn);
+            throw error;
+          }
+        }
+        identity = await imageAftercare.record(
+          provider, targetPath, uploadBytes, { source: 'upload-file', prepared },
+        );
+      } else {
+        await _writeBytes(provider, targetPath, uploadBytes);
+      }
+      return {
+        ok: true, path: targetPath, name: targetName,
+        aftercare_pending: !!identity?.aftercare_pending || drainedIdentity.blocked > 0,
+      };
+    }
+
+    if (pathname === '/file-meta' && method === 'GET') {
+      const provider = await _requirePwaProvider('read');
+      const targetPath = _normalizeFolderPath(url.searchParams.get('path') || '');
+      const entry = await _resolveEntryHandle(provider, targetPath);
+      if (!entry) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
+      if (entry.kind === 'directory') {
+        const directoryStats = typeof provider.statPath === 'function'
+          ? await provider.statPath(targetPath).catch(() => null)
+          : null;
+        return {
+          created: directoryStats?.created || directoryStats?.modified || '',
+          modified: directoryStats?.modified || '',
+          kind: 'folder',
+        };
+      }
+      const stats = await _fileStats(entry.handle);
+      return {
+        created: stats.modified,
+        modified: stats.modified,
+        size: stats.size,
         kind: 'file',
       };
     }
@@ -821,6 +872,11 @@
             source: payload.path, destination: destPath, kind: source.kind,
             provider_id: '', provider_rev: '', manifest_digest: '', aftercare_completed: [],
           }, identity);
+          // Another screen can prepare or complete the same operation between
+          // load and prepare. Its durable destination/result owns the retry.
+          if (record?.state === 'completed') return record.result;
+          destPath = String(record?.intent?.destination || '');
+          destName = _basename(destPath);
         }
         if (!destPath) throw new Error('prepared Cloudファイル操作の保存先が不正です');
         const proof = record.intent.publish_proof || null;
@@ -832,69 +888,13 @@
         if (stagingCandidates.length > 1) {
           throw Object.assign(new Error('prepared Cloud複製の一時候補が複数あるため自動再開できません'), { status: 409 });
         }
-        const destinationExists = await _freshPathExists(provider, destPath);
+        // A new destination was freshly checked by chooseDestination. Atomic
+        // no-replace publication still rejects arrivals after that check. A
+        // recovered record (including one returned by a racing prepare) keeps
+        // the fresh ownership check before it can adopt any existing file.
+        const needsRecoveryCheck = resuming || !!proof || !!record.intent.provider_id;
+        const destinationExists = needsRecoveryCheck ? await _freshPathExists(provider, destPath) : false;
         if (destinationExists && stagingCandidates.length) {
           throw Object.assign(new Error('prepared Cloud複製のfinalとstagingが同時に存在します'), { status: 409 });
         }
         if (!destinationExists && stagingCandidates.length === 1) {
-          const stagingPath = stagingCandidates[0];
-          const stagingProof = source.kind === 'directory'
-            ? await _cloudFolderIdentityProof(provider, stagingPath)
-            : await _providerObjectIdentity(provider, stagingPath, null).then(value => ({
-                provider_id: value.id, provider_rev: value.rev, manifest_digest: '',
-              }));
-          if (stagingPath !== proof.staging_path || stagingProof.provider_id !== proof.provider_id
-              || stagingProof.provider_rev !== proof.provider_rev
-              || stagingProof.manifest_digest !== proof.manifest_digest) {
-            throw Object.assign(new Error('prepared Cloud複製のstagingがpublish proofと一致しません'), { status: 409 });
-          }
-          await provider.movePathNoReplace(stagingPath, destPath);
-        }
-        // A fresh negative result above needs no second identity lookup before
-        // publication. Concurrent arrivals still fail at atomic no-replace.
-        // Existing/recovered destinations retain the full ownership check.
-        let ownership = destinationExists || stagingCandidates.length === 1
-          ? await _providerObjectIdentity(provider, destPath, null).catch(() => null) : null;
-        const ownershipComplete = ownership?.id && (source.kind === 'directory' || ownership?.rev);
-        if (ownershipComplete && !record.intent.provider_id && proof) {
-          const freshProof = source.kind === 'directory'
-            ? await _cloudFolderIdentityProof(provider, destPath)
-            : { provider_id: ownership.id, provider_rev: ownership.rev, manifest_digest: '' };
-          if (freshProof.provider_id !== proof.provider_id
-              || freshProof.provider_rev !== proof.provider_rev
-              || freshProof.manifest_digest !== proof.manifest_digest) {
-            throw Object.assign(new Error('prepared Cloud複製先がpublish proofと一致しません'), { status: 409 });
-          }
-          record.intent = { ...record.intent, provider_id: ownership.id,
-            provider_rev: ownership.rev || '', manifest_digest: freshProof.manifest_digest || '' };
-          await journal.updateIntent(provider, operationId, operation, payload, record.intent);
-        } else if (!ownershipComplete) {
-          const orphan = record.intent.orphan_staging;
-          if (orphan?.path) {
-            const currentOrphan = await _providerObjectIdentity(provider, orphan.path, null)
-              .catch(() => null);
-            if (currentOrphan?.id) {
-              if (currentOrphan.id !== orphan.provider_id
-                  || (orphan.provider_rev && currentOrphan.rev !== orphan.provider_rev)) {
-                throw Object.assign(new Error('前回の孤立一時項目がforeign変更されています'), { status: 409 });
-              }
-              throw Object.assign(new Error('前回の孤立一時項目が保全されています'), {
-                status: 503, meldexCode: 'copy_staging_orphan_retained',
-              });
-            }
-            record.intent = { ...record.intent };
-            delete record.intent.orphan_staging;
-            await journal.updateIntent(provider, operationId, operation, payload, record.intent);
-          }
-          let transaction;
-          try {
-            transaction = await _copyPathWithIdentityTransaction(
-              provider, payload.path, destPath, source.kind, {
-                includeFormContent: options.includeFormContent === true,
-                persistPublishProof: async publishProof => {
-                  record.intent = { ...record.intent, publish_proof: publishProof };
-                  await journal.updateIntent(provider, operationId, operation, payload, record.intent);
-                },
-              },
-            );
-          } catch (error) {

@@ -16,6 +16,11 @@
             source: payload.path, destination: destPath, kind: source.kind,
             provider_id: '', provider_rev: '', manifest_digest: '', aftercare_completed: [],
           }, identity);
+          // Another screen can prepare or complete the same operation between
+          // load and prepare. Its durable destination/result owns the retry.
+          if (record?.state === 'completed') return record.result;
+          destPath = String(record?.intent?.destination || '');
+          destName = _basename(destPath);
         }
         if (!destPath) throw new Error('prepared Cloudファイル操作の保存先が不正です');
         const proof = record.intent.publish_proof || null;
@@ -27,7 +32,12 @@
         if (stagingCandidates.length > 1) {
           throw Object.assign(new Error('prepared Cloud複製の一時候補が複数あるため自動再開できません'), { status: 409 });
         }
-        const destinationExists = await _freshPathExists(provider, destPath);
+        // A new destination was freshly checked by chooseDestination. Atomic
+        // no-replace publication still rejects arrivals after that check. A
+        // recovered record (including one returned by a racing prepare) keeps
+        // the fresh ownership check before it can adopt any existing file.
+        const needsRecoveryCheck = resuming || !!proof || !!record.intent.provider_id;
+        const destinationExists = needsRecoveryCheck ? await _freshPathExists(provider, destPath) : false;
         if (destinationExists && stagingCandidates.length) {
           throw Object.assign(new Error('prepared Cloud複製のfinalとstagingが同時に存在します'), { status: 409 });
         }

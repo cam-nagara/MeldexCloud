@@ -1,3 +1,51 @@
+    try { return await promise; }
+    finally { if (_cloudCopyFlights.get(identity.key) === record) _cloudCopyFlights.delete(identity.key); }
+  }
+
+  async function _loadCloudCopyOperation(provider, operationId, operation, payload, identity = null) {
+    const resolved = identity || await _cloudCopyIdentity(provider, operationId, operation, payload);
+    const state = await _readCloudCopyJournal(provider, operation, resolved.writeSession);
+    const record = _normalizeOutlinerOperations(state.outliner_operations)
+      .find(row => row.operation_id === operationId) || null;
+    _assertCloudCopyRecord(record, operationId, operation, resolved);
+    return record;
+  }
+
+  async function _listPreparedCloudCopyOperations(provider, operation, limit = 50) {
+    const bounded = Math.max(1, Math.min(50, Number(limit) || 50));
+    const scope = await _folderLinksManagementScope(provider);
+    if (!scope) throw new Error('Cloudファイル操作の保存境界を識別できません');
+    const state = await _readCloudCopyJournal(provider, operation);
+    return _normalizeOutlinerOperations(state.outliner_operations)
+      .filter(record => (record.state === 'prepared' || record.state === 'awaiting_proof')
+        && (!operation || record.operation === operation)
+        && record.scope_id === scope)
+      .slice(0, bounded)
+      .map(record => structuredClone(record));
+  }
+
+  async function _listCompletedCloudCopyOperations(provider, operation, limit = 512) {
+    const bounded = Math.max(1, Math.min(_CLOUD_COPY_COMPLETED_LIMIT, Number(limit) || 512));
+    const scope = await _folderLinksManagementScope(provider);
+    if (!scope) throw new Error('Cloudファイル操作の保存境界を識別できません');
+    const state = await _readCloudCopyJournal(provider, operation);
+    return _normalizeOutlinerOperations(state.outliner_operations)
+      .filter(record => record.state === 'completed'
+        && (!operation || record.operation === operation)
+        && record.scope_id === scope)
+      .slice(-bounded)
+      .map(record => structuredClone(record));
+  }
+
+  async function _prepareCloudCopyOperation(provider, operationId, operation, payload, intent, identity = null) {
+    const resolved = identity || await _cloudCopyIdentity(provider, operationId, operation, payload);
+    let selected = null;
+    await _updateCloudCopyJournal(provider, operation, state => {
+      const operations = _normalizeOutlinerOperations(state.outliner_operations);
+      const previous = operations.find(row => row.operation_id === operationId) || null;
+      _assertCloudCopyRecord(previous, operationId, operation, resolved);
+      selected = previous || {
+        operation_id: operationId, operation, fingerprint: resolved.fingerprint,
         scope_id: resolved.scope,
         state: intent?.operation_state === 'awaiting_proof' ? 'awaiting_proof' : 'prepared',
         intent: structuredClone(intent),
@@ -850,50 +898,3 @@ function _mergeAnnotationRecord(existing, body, options) {
   const now = options?.now || _nowIso();
   const record = { ...(existing || {}) };
   if (!record.id) record.id = options?.id || _randomId('ann');
-  if (!record.created) record.created = now;
-  if (!record.created_at) record.created_at = record.created;
-  record.modified = now;
-  record.modified_at = now;
-  if (!record.target_path && body?.target_path) record.target_path = _normalizeFolderPath(body.target_path);
-  if (!record.target_id && record.target_path) record.target_id = _fnvFileId(record.target_path);
-  if (!record.user) record.user = _currentUserName(body);
-  if (body && Object.prototype.hasOwnProperty.call(body, 'target_path')) {
-    record.target_path = _normalizeFolderPath(body.target_path || '');
-    record.target_id = body.target_id || (record.target_path ? _fnvFileId(record.target_path) : '');
-  }
-  if (body && Object.prototype.hasOwnProperty.call(body, 'target_id')) record.target_id = String(body.target_id || '');
-  if (body && Object.prototype.hasOwnProperty.call(body, 'type')) record.type = String(body.type || 'stroke');
-  if (body && Object.prototype.hasOwnProperty.call(body, 'shape')) record.shape = String(body.shape || '');
-  if (body && Object.prototype.hasOwnProperty.call(body, 'data')) record.data = _annotationJsonField(body.data, {});
-  if (body && Object.prototype.hasOwnProperty.call(body, 'color')) record.color = String(body.color || '#ffeb3b');
-  if (body && Object.prototype.hasOwnProperty.call(body, 'opacity')) record.opacity = Number(body.opacity == null ? 1 : body.opacity);
-  if (body && Object.prototype.hasOwnProperty.call(body, 'user')) record.user = _currentUserName(body);
-  ANNOTATION_EXT_KEYS.forEach((key) => {
-    if (!body || !Object.prototype.hasOwnProperty.call(body, key)) return;
-    if (key === 'target_ref' || key === 'copied_to_refs') record[key] = _annotationJsonField(body[key], key === 'copied_to_refs' ? [] : null);
-    else if (key === 'orphan' || key === 'resolved') record[key] = _annotationFlag(body[key]);
-    else record[key] = body[key];
-  });
-  if (!record.type) record.type = 'stroke';
-  if (record.data == null) record.data = {};
-  if (!record.color) record.color = '#ffeb3b';
-  if (record.opacity == null || !Number.isFinite(Number(record.opacity))) record.opacity = 1;
-  return record;
-}
-
-// --- 保存(共通ストレージ層。固有形式付随物廃止・管理データ一元化計画 Phase 4) ---
-//
-// 書込は record.target_path から個人/共有ワークスペースの管理スコープを解決する。
-// 一方、idしか受け取らない読取・削除と全件一覧は書込先スコープを一意に特定
-// できないため、resolveManagementScopesForProvider が返す全スコープ(接続中
-// ルート + 登録ソース由来の共有ワークスペース)を集約して、書込先と読取・
-// 削除先が分裂しないようにする(個人Vault接続のまま共有ソースの文書へアノテートを
-// 付けた場合、共有管理領域に保存されたそのアノテートを同じセッションで読めること)。
-
-async function _annotationScopes(provider) {
-  const resolver = window.MeldexDropboxManagementRootResolver;
-  if (!resolver || typeof resolver.resolveManagementScopesForProvider !== 'function') {
-    throw new Error('gb-dropbox-management-root-resolver.js が読み込まれていません');
-  }
-  return resolver.resolveManagementScopesForProvider(provider);
-}

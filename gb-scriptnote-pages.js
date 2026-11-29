@@ -131,6 +131,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const status = this._filterStatuses?.size === 1 ? [...this._filterStatuses][0] : (current.status || '');
     if (this._cellEditMode) this._exitEditMode?.();
     this._pushUndo('ページ追加');
+    const previousRows = this.doc.rows.map(row => this._isScenarioBreakRow(row, breakNames) ? { ...row } : row);
     const breakRow = this._newScenarioRow(breakType ? { kind: 'type', id: breakType.id } : null, status);
     const contentRow = this._newScenarioRow(contentType ? { kind: 'type', id: contentType.id } : null, status);
     const insertAt = position === 'above' ? start : end;
@@ -141,7 +142,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     else rows.splice(insertAt, 0, breakRow, contentRow);
     this._realternateScenarioBreaks(insertAt);
     this._calcCache = null;
-    this._render();
+    if (!this._renderRowsIncrementally?.(previousRows)) this._render();
     this._markDirty({ skipUndo: true });
     const target = this._isRoleVisible?.(contentRow) === false ? breakRow : contentRow;
     if (this._getCellElement?.(target.id, focusColId)) this._setActiveCell(target.id, focusColId, false);
@@ -180,6 +181,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const run = () => {
       if (this._cellEditMode) this._exitEditMode?.();
       this._pushUndo(pageCount > 1 ? `${pageCount}ページを削除` : 'ページ削除');
+      const previousRows = this.doc.rows.map(row => this._isScenarioBreakRow(row, breakNames) ? { ...row } : row);
       this.doc.rows = this.doc.rows.filter(row => !remove.has(row.id));
       remove.forEach(id => this._rowSelection?.delete?.(id));
       this._gridCellSelection?.clear?.();
@@ -189,7 +191,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       this._activeCellColId = null;
       this._realternateScenarioBreaks(firstStart);
       this._calcCache = null;
-      this._render();
+      if (!this._renderRowsIncrementally?.(previousRows)) this._render();
       this._markDirty({ skipUndo: true });
       this._updateRowSelectionUI?.();
       this._activateCellNearAfterClose?.(firstStart, colId);
@@ -210,6 +212,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const breakNames = this._scenarioBreakTypeNames();
     const { start, end } = this._scenarioPageRange(index, breakNames);
     this._pushUndo('ページ複製');
+    const previousRows = this.doc.rows.map(row => this._isScenarioBreakRow(row, breakNames) ? { ...row } : row);
     const copies = rows.slice(start, end).map(row => ({
       ...JSON.parse(JSON.stringify(row)),
       id: `sn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -222,7 +225,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     rows.splice(end, 0, ...copies);
     this._realternateScenarioBreaks(end);
     this._calcCache = null;
-    this._render();
+    if (!this._renderRowsIncrementally?.(previousRows)) this._render();
     this._markDirty({ skipUndo: true });
     return copies;
   },
@@ -241,6 +244,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const breakNames = this._scenarioBreakTypeNames();
     if (!this._isScenarioBreakRow(rows[Math.min(page.start, neighbor.start)], breakNames)) return false;
     this._pushUndo('ページ移動');
+    const previousRows = this.doc.rows.map(row => this._isScenarioBreakRow(row, breakNames) ? { ...row } : row);
     const first = dir < 0 ? neighbor : page;
     const second = dir < 0 ? page : neighbor;
     const firstRows = rows.slice(first.start, first.end);
@@ -248,7 +252,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     rows.splice(first.start, second.end - first.start, ...secondRows, ...firstRows);
     this._realternateScenarioBreaks(first.start);
     this._calcCache = null;
-    this._render();
+    if (!this._renderRowsIncrementally?.(previousRows)) this._render();
     this._markDirty({ skipUndo: true });
     const colId = this._activeCellColId || '_text';
     if (this._getCellElement?.(rowId, colId)) this._setActiveCell(rowId, colId, false);

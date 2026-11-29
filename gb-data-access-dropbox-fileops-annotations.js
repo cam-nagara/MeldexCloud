@@ -365,6 +365,7 @@ async function _listAnnotationRecords(provider, query) {
   try { scopes = await _annotationScopes(provider); } catch (error) { throw _annotationUnavailable(error, 'scope解決'); }
   for (const scope of scopes) {
     let stored = [];
+    let knownIds = null;
     try {
       const kind = contract.SystemStorageKind.ANNOTATIONS;
       if (query && (query.bulk || query.annId || query.targetId || query.targetPath)) {
@@ -373,7 +374,9 @@ async function _listAnnotationRecords(provider, query) {
           const error = new Error('アノテートmetadata indexを構築中です。再試行してください');
           error.status = 503; error.code = 'annotation_index_incomplete'; throw error;
         }
-        const ids = await _annotationTargetResolver().indexedIds(scope.adapter, kind, query);
+        const selection = await _annotationTargetResolver().indexSelection(scope.adapter, kind, query);
+        const ids = selection.ids;
+        knownIds = selection.knownIds;
         for (const id of ids) {
           const item = await scope.adapter.load(kind, id);
           if (item) stored.push(item);
@@ -393,7 +396,7 @@ async function _listAnnotationRecords(provider, query) {
         } while (cursor);
       }
     } catch (error) { throw _annotationUnavailable(error, '一覧読込'); }
-    for (const id of await _annotationTargetResolver().indexedKnownIds(
+    for (const id of knownIds || await _annotationTargetResolver().indexedKnownIds(
       scope.adapter, contract.SystemStorageKind.ANNOTATIONS,
     )) {
       const key = String(id);

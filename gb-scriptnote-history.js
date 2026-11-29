@@ -16,7 +16,13 @@ function _sn2HistoryLayoutKey(doc) {
   const keys = ['fileType', 'version', 'title', 'layoutMode', 'templateId', 'templateVersion',
     'templatePurpose', 'templateSourceRefs', 'pageSettings', 'editor', 'scenarioTypes', 'characters',
     'characterDb', 'notes', 'rubyRules', 'rubyPresentation', 'source', 'views'];
-  return _sn2HistoryValueKey(Object.fromEntries(keys.map(key => [key, doc[key]])));
+  const content = Object.fromEntries(keys.map(key => [key, doc[key]]));
+  // 管理表が「なし」の見本へ付ける固定IDは、本文の書式や構成を変えない。
+  if (content.editor?.noneType?.id === 'none') {
+    content.editor = { ...content.editor, noneType: { ...content.editor.noneType } };
+    delete content.editor.noneType.id;
+  }
+  return _sn2HistoryValueKey(content);
 }
 
 function _sn2HistoryWithoutColumnIconsKey(doc) {
@@ -256,7 +262,17 @@ Object.assign(ScriptNoteEditor.prototype, {
         && this._restoreNoneCharacterPaintSnapshot?.(data) === true;
       const roleBodyPatched = !rowsOnly && !headerIconsPatched && !columnLayoutPatched && !noneCharacterPaintPatched
         && this._restoreRoleManagementBodySnapshot?.(data) === true;
-      const layoutPatched = headerIconsPatched || columnLayoutPatched || noneCharacterPaintPatched || roleBodyPatched;
+      const roleStylePatched = !rowsOnly && !headerIconsPatched && !columnLayoutPatched && !noneCharacterPaintPatched && !roleBodyPatched
+        && this._restoreRoleStyleSnapshot?.(data) === true;
+      // pageSettingsは印刷DOMだけが読む。本文も他の書式も同じなら、紙面設定だけを戻す。
+      const printSettingsPatched = !rowsOnly && !headerIconsPatched && !columnLayoutPatched && !noneCharacterPaintPatched && !roleBodyPatched && !roleStylePatched
+        && _sn2HistoryValueKey(rowsBefore) === _sn2HistoryValueKey(data.rows)
+        && _sn2HistoryLayoutKey({ ...this.doc, pageSettings: undefined }) === _sn2HistoryLayoutKey({ ...data, pageSettings: undefined });
+      if (printSettingsPatched) {
+        if (Object.prototype.hasOwnProperty.call(data, 'pageSettings')) this.doc.pageSettings = data.pageSettings;
+        else delete this.doc.pageSettings;
+      }
+      const layoutPatched = headerIconsPatched || columnLayoutPatched || noneCharacterPaintPatched || roleBodyPatched || roleStylePatched || printSettingsPatched;
       if (rowsOnly) {
         // 残すセルのハンドラーが参照する行と書式も、現在の文書のオブジェクトに保つ。
         const previousById = new Map(rowsBefore.map(row => [row.id, row]));

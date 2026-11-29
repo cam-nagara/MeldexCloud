@@ -153,39 +153,66 @@
     return true;
   }
 
-  // 本文だけの履歴復元と行の分割。書式・絞り込み・縦書きなどは従来の全体描画へ戻す。
+  // 本文だけの履歴復元と行の分割。書式や見開き区切り線は従来の全体描画へ戻す。
   _renderRowsIncrementally(previousRows) {
-    if (!this.host || this.doc.editor?.viewMode === 'vertical' || !this.doc.editor?.wrapMode
-        || this.doc.editor?.mergeDisplay || this.doc.editor?.spreadBorder?.enabled
-        || this._filterRoles || this._filterStatuses || this._hideRoles?.size || this._hideStatuses?.size
+    if (!this.host || !this.doc.editor?.wrapMode
+        || this.doc.editor?.spreadBorder?.enabled
         || typeof this._repackWrapForResize !== 'function') return false;
     const editor = this.host.querySelector('.sn2-scroll.sn2-wrap .sn2-editor');
     const group = editor?.querySelector('.sn2-column-group');
     if (!group) return false;
+    // 本文を差し替える前の位置を保持する。途中の配置で読むと不要な再配置と
+    // 一時的な縮小による位置の切り詰めが起こる。
+    const scroll = editor.closest('.sn2-scroll');
+    const previousScroll = { top: scroll.scrollTop, left: scroll.scrollLeft };
     const oldElements = new Map([...editor.querySelectorAll('.sn2-row')].map(row => [row.dataset.rowId, row]));
     const oldModels = new Map(previousRows.map(row => [row.id, row]));
+    const oldVisibleRows = previousRows.filter(row => this._isRoleVisible(row));
+    const visibleRows = this.doc.rows.filter(row => this._isRoleVisible(row));
+    const oldPredecessors = new Map(oldVisibleRows.map((row, index) => [row.id, oldVisibleRows[index - 1]]));
+    const indices = new Map(this.doc.rows.map((row, index) => [row.id, index]));
+    const mergeDisplay = !!this.doc.editor?.mergeDisplay;
+    const mergedNames = (row, previous) => [
+      !!(previous && row.role && previous.role === row.role),
+      !!(previous && row.character && previous.character === row.character),
+    ].join(',');
     if (!this.doc.rows.some(row => oldModels.get(row.id) === row && oldElements.has(row.id))) return false;
     const sample = oldElements.values().next().value;
+    // 見出し自体は変えない操作なので、行を差し替える前に寸法を読む。
+    // 同じ呼出しの最終段組みまでMapを渡し、差替え途中の全文の再配置を避ける。
+    const measurements = new Map();
+    const rowHeights = new Map([...oldElements.values()].map(row => [row, row.style.height]));
+    if (this._prepareWrapRowHeights?.(measurements) === false) return false;
     const visibleColumns = [...sample.children].map(cell => cell.dataset?.colId).filter(Boolean).map(id => ({ id }));
     const customColumns = this._getCustomColumns();
     const calc = this._calcPagePanel();
     const retainedIds = new Set();
-    this.doc.rows.forEach((row, index) => {
+    const rubyRows = new Set();
+    visibleRows.forEach((row, visibleIndex) => {
+      const index = indices.get(row.id);
+      const previousVisible = visibleRows[visibleIndex - 1];
       retainedIds.add(row.id);
       const previous = oldElements.get(row.id);
-      if (previous && oldModels.get(row.id) === row) return;
-      const next = this._buildRowEl(row, index, calc[index], false,
-        index ? this.doc.rows[index - 1] : null, index ? calc[index - 1] : null, customColumns, visibleColumns);
+      // 前行が変わっても名前の省略が同じなら本文を残す。省略が変わる行は作り直す。
+      if (previous && oldModels.get(row.id) === row
+          && (!mergeDisplay || mergedNames(row, oldPredecessors.get(row.id))
+            === mergedNames(row, previousVisible))) return;
+      const next = this._buildRowEl(row, index, calc[index], mergeDisplay,
+        previousVisible || null, previousVisible ? calc[indices.get(previousVisible.id)] : null, customColumns, visibleColumns);
+      // 新しい行も接続前に現在の行高へ合わせ、本文を未確定の高さで配置しない。
+      // その後の実寸検査は既存の段組み処理で行う。
+      if (this.doc.editor?.viewMode === 'vertical') next.style.height = (previous || sample).style.height;
+      rubyRows.add(next);
       if (previous) previous.replaceWith(next);
       else group.appendChild(next);
     });
     for (const [id, element] of oldElements) if (!retainedIds.has(id)) element.remove();
-    this._updateGuttersFrom(0, { movedRowIds: [] });
-    const indices = new Map(this.doc.rows.map((row, index) => [row.id, index]));
+    this._updateGuttersFrom(0, { movedRowIds: [], documentOrder: true });
     const customById = new Map(customColumns.map(column => [column.id, column]));
     editor.querySelectorAll('.sn2-row').forEach(element => {
       const index = indices.get(element.dataset.rowId);
       const row = this.doc.rows[index];
+      element.querySelector('.sn2-handle')?.setAttribute('aria-label', `${index + 1}行目のメニュー`);
       element.querySelector('.sn2-row-check')?.setAttribute('aria-label', `行を選択: ${index + 1}`);
       element.querySelector('.sn2-text')?.setAttribute('aria-label', `本文、${index + 1}行、キャラ${row.character || '未設定'}、タイプ${row.role || '未設定'}`);
       element.querySelectorAll('.sn2-custom-cell').forEach(cell => {
@@ -194,14 +221,24 @@
         if (column) control?.setAttribute('aria-label', `${column.label || column.id || '列'}列、${index + 1}行`);
       });
     });
-    if (!this._repackWrapForResize(true)) return false;
-    this._adjustRubySpacing();
-    if (editor.querySelector('[data-ruby]')) this._repackWrapForResize();
-    const scroll = editor.closest('.sn2-scroll');
-    this._setupPanSpacer(scroll, editor, 'horizontal');
+    this._updateRowSelectionUI?.();
+    this._updateRoleCellSelectionUI?.();
+    this._updateGridCellSelectionUI?.();
+    this._updateTextCellSelectionUI?.();
+    // 本文・書式・高さが同じ行は字形の相対位置も同じ。残したDOMの補正を外して
+    // 全文を配置し直さず、新しい行と高さが変わった行だけをまとめて測る。
+    for (const [row, height] of rowHeights) if (row.isConnected && row.style.height !== height) rubyRows.add(row);
+    if (rubyRows.size) this._adjustRubySpacing({
+      isConnected: editor.isConnected,
+      querySelectorAll: selector => [...rubyRows].flatMap(row => [...row.querySelectorAll(selector)]),
+    });
+    if (!this._repackWrapForResize(true, measurements, previousScroll)) return false;
+    this._setupPanSpacer(scroll, editor, this.doc.editor?.viewMode || 'horizontal');
     if (this._path && typeof CommentBadges !== 'undefined') {
       try { CommentBadges.refreshScriptnote(this._path, this.host); } catch {}
     }
+    const activeCell = this._activeCellRowId && this._getCellElement?.(this._activeCellRowId, this._activeCellColId);
+    if (!this._pushUndoSuppressed && activeCell && !activeCell.classList.contains('sn2-cell-active')) this._restoreActiveCellHighlight?.();
     return true;
   }
 
@@ -352,10 +389,12 @@
     const moved = options.movedRowIds ? new Set(options.movedRowIds) : null;
     const calc = this._calcPagePanel();
     const cc = this.doc.editor?.countConfig || {};
-    const rows = this.host.querySelectorAll('.sn2-row');
+    const rows = [...this.host.querySelectorAll('.sn2-row')];
     const isVert = this.doc.editor?.viewMode === 'vertical';
     const mergeDisplay = !!this.doc.editor?.mergeDisplay;
     const rowIndexById = new Map(this.doc.rows.map((row, index) => [row.id, index]));
+    // 段組み前の差分更新ではDOMがまだ旧順のことがある。絞り込み等の通常経路はDOM順を保つ。
+    if (options.documentOrder) rows.sort((a, b) => rowIndexById.get(a.dataset.rowId) - rowIndexById.get(b.dataset.rowId));
     const clearCc = (el) => { delete el.dataset.ccBg; delete el.dataset.ccColor; delete el.dataset.ccWeight; delete el.dataset.ccSize; };
     const setCc = (el, gs) => { if (gs.bgColor) el.dataset.ccBg = gs.bgColor; if (gs.textColor) el.dataset.ccColor = gs.textColor; if (gs.fontWeight) el.dataset.ccWeight = gs.fontWeight; if (gs.fontSize) el.dataset.ccSize = gs.fontSize; };
     const sameGutter = (el, text, gs) => el.textContent === text
@@ -392,7 +431,7 @@
         }
         // スタイル再適用（番号が変わった行と動いた行だけ。スタイルは行の位置に依らない）
         const row = this.doc.rows[docIdx];
-        if (row && changed) this._applyRowStyle(rowEl, row.role);
+        if (row && changed) this._applyRowStyle(rowEl, row.role, { guttersOnly: !!moved && !moved.has(rowId) });
       }
       prevVisibleCalc = rowCalc;
     }
@@ -477,22 +516,22 @@
   }
 
   // B-MANGA と同じJIS系配置・隣接衝突解決をCSS座標へ反映する。
-  _adjustRubySpacing() {
-    if (!this.host) return;
+  _adjustRubySpacing(root = this.host) {
+    if (!root) return;
     const model = typeof MeldexRubyPresentation !== 'undefined' ? MeldexRubyPresentation : null;
-    if (!model) { this._adjustTcyAlignment(this.host); return; }
-    model.refreshRubyNodes(this);
+    if (!model) { this._adjustTcyAlignment(root); return; }
+    model.refreshRubyNodes({ doc: this.doc, host: root });
     const presentation = model.ensureDocument(this.doc);
     const isVertical = this.doc?.editor?.viewMode === 'vertical';
-    const spans = this.host.querySelectorAll('.sn2-text [data-ruby], .sn2-custom-text [data-ruby]');
-    if (!spans.length) { this._adjustTcyAlignment(this.host); return; }
+    const spans = root.querySelectorAll('.sn2-text [data-ruby], .sn2-custom-text [data-ruby]');
+    if (!spans.length) { this._adjustTcyAlignment(root); return; }
     const z = typeof _getZoom === 'function' ? _getZoom() : 1;
     // 最初の字形測定より前に末尾文字の計測要素も置き、同じ配置計算で測る。
-    const suffixCells = [...this.host.querySelectorAll('.sn2-text[data-after]:not(:empty)')]
+    const suffixCells = [...root.querySelectorAll('.sn2-text[data-after]:not(:empty)')]
       .filter(cell => cell.querySelector('[data-ruby]'));
     const suffixProbes = this._prepareAfterTextRubyBoundaries(suffixCells);
     try {
-      this._adjustTcyAlignment(this.host);
+      this._adjustTcyAlignment(root);
       // 配置の計算はノートと共通（MeldexRubyPresentation.layoutRubySpans）。
       model.layoutRubySpans(spans, {
         presentation,
@@ -1071,6 +1110,7 @@
   // === 破棄 ===
 
   destroy() {
+    this._panSpacerLayout = null;
     this._closeRoleMenu();
     if (typeof this._closeRubyPopup === 'function') this._closeRubyPopup({ restoreFocus: false });
     if (this._saveTimer) { clearTimeout(this._saveTimer); this._saveTimer = null; }

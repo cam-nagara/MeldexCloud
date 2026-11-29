@@ -1849,12 +1849,16 @@
   function collectPaletteTargets(options = {}) {
     if (!options.force && _paletteTargetCache) return _paletteTargetCache;
     ensurePaletteObserver();
-    const targets = [];
-    PALETTE_TARGET_SPECS.forEach(([selector, target]) => {
-      document.querySelectorAll(selector).forEach((el, index) => {
-        targets.push({ el, index, target });
+    // 全画面の走査は一度にし、従来の選択子ごとの順序・番号・重複を保つ。
+    const groups = PALETTE_TARGET_SPECS.map(() => []);
+    document.querySelectorAll(PALETTE_TARGET_SELECTOR).forEach(el => {
+      PALETTE_TARGET_SPECS.forEach(([selector, target], groupIndex) => {
+        if (!el.matches(selector)) return;
+        const group = groups[groupIndex];
+        group.push({ el, index: group.length, target });
       });
     });
+    const targets = groups.flat();
     _paletteTargetCache = targets;
     return targets;
   }
@@ -2710,11 +2714,14 @@
     const themeDef = getActiveBoardTheme(board);
     const canvas = canvasEl || document.getElementById('bd-canvas');
     const world = worldEl || document.getElementById('bd-world');
+    const fileStyle = board?._fileStyle && typeof board._fileStyle === 'object' ? board._fileStyle : {};
+    const fileStyleBg = String(fileStyle['--bd-bg'] || '').trim();
+    // 描画内で既に読んだ文書色を再利用し、キャンバス変更後の強制再配置を避ける。
+    const readDocumentBg = global.bdReadRenderCssVar || global.getCssVar;
+    const documentBg = canvas && !fileStyleBg && boardUsesDocumentTheme(board) && typeof readDocumentBg === 'function'
+      ? (readDocumentBg('--bd-bg') || '').trim() : '';
     applyBoardThemeCssVars(board, canvas, world, themeDef);
     if (canvas) {
-      const fileStyle = board?._fileStyle && typeof board._fileStyle === 'object' ? board._fileStyle : {};
-      const fileStyleBg = String(fileStyle['--bd-bg'] || '').trim();
-      const documentBg = typeof global.getCssVar === 'function' ? (global.getCssVar('--bd-bg') || '').trim() : '';
       const bg = fileStyleBg || (boardUsesDocumentTheme(board)
         ? (documentBg || themeDef?.board?.backgroundColor || '')
         : (themeDef?.ui?.cssVars?.['--bd-bg'] || themeDef?.board?.backgroundColor || ''));

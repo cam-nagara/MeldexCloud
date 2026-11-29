@@ -158,6 +158,11 @@
 
   function renderTargetHeader(container, rawContext, options) {
     if (!container) return null;
+    // 対象の可視判定は本文の実寸を読む。見出しを書き換える前に済ませ、
+    // 一括更新などでcaptionが決まっている呼出しでは読み直さない。
+    const editor = options?.caption ? null : global.GBEditorHost?.get();
+    const sourceCaption = global.GBEditorHost ? (editor?.surface === 'subpanel' ? '対象 サブ' : '対象 メイン') : '対象';
+    const captionText = String(options?.caption || sourceCaption);
     let header = container.querySelector?.(':scope > [data-context-target-header]') || null;
     if (!header) {
       header = global.document?.createElement?.('div') || null;
@@ -170,9 +175,7 @@
     const descriptor = describeOptionTarget(rawContext, options);
     const caption = header.querySelector('.gb-context-target-header__caption');
     const name = header.querySelector('.gb-context-target-header__name');
-    const editor = global.GBEditorHost?.get();
-    const sourceCaption = global.GBEditorHost ? (editor?.surface === 'subpanel' ? '対象 サブ' : '対象 メイン') : '対象';
-    if (caption) caption.textContent = String(options?.caption || sourceCaption);
+    if (caption) caption.textContent = captionText;
     if (name) {
       name.textContent = descriptor.label;
       name.title = descriptor.title || descriptor.label;

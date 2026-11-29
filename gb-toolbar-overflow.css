@@ -95,7 +95,6 @@
 .gb-toolbar-overflow-popup {
   box-sizing: border-box;
   position: fixed;
-  z-index: 10050;
   display: flex;
   flex-direction: column;
   width: min(320px, calc((100vw - 16px) / var(--meldex-ui-zoom, 1)));
@@ -108,6 +107,8 @@
   border-radius: var(--ui-popup-radius, 6px);
   box-shadow: var(--ui-shadow-lg, 0 8px 24px #0008);
 }
+/* 共通メニューCSSが後から読まれても、既存の失敗通知の上で操作できる。 */
+.gb-context-menu.gb-toolbar-overflow-popup { z-index: 2147483647; }
 .gb-toolbar-overflow-popup .gb-tbo-row {
   box-sizing: border-box;
   display: flex;

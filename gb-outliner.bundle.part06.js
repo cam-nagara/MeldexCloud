@@ -1,3 +1,54 @@
+    return !!p && (p === current || current.endsWith('/' + p) || p.endsWith('/' + current));
+  });
+}
+
+async function _outlinerRefreshFolderPanelFor(folderPaths) {
+  if (!_outlinerFolderPanelShows(folderPaths) || typeof _folderRefreshCurrentFolder !== 'function') return;
+  try { await _folderRefreshCurrentFolder(); } catch (error) { console.warn('[outliner] フォルダパネルの更新に失敗しました', error); }
+}
+
+// 1つのフォルダの子だけを保存先の一覧に合わせる（複製・貼り付けの後の差分反映）。
+// 以前は複製・貼り付けのたびにツリー全体を読み直し、反映まで1.3〜2.5秒かかっていた（app/AGENTS.md の0.3秒の目安を
+// 大きく超える。2026-11-22 M-014 フォルダツリー網羅テスト）。開いていない（未読込の）フォルダは何もしない
+// （開いた時に読む）。仮想化した大きなフォルダ・読めなかった時は false を返し、呼び出し側が全体を読み直す。
+async function _outlinerSyncFolderChildren(folderPath) {
+  // ホームフォルダの直下はホームの節に並ぶ（フォルダの行が無い）ので、ホームの節を読み直す
+  if (typeof _homeFolderPath !== 'undefined' && _homeFolderPath && String(folderPath) === String(_homeFolderPath)) {
+    if (typeof renderHomeFolderTree === 'function') await renderHomeFolderTree({ force: true, reason: 'outliner-sync' });
+    return true;
+  }
+  const parentNode = typeof _findTreeNodeByPath === 'function' ? _findTreeNodeByPath(folderPath) : null;
+  if (!parentNode) return true;
+  const container = parentNode.querySelector(':scope > .tree-children');
+  if (!container || container.dataset.loaded !== 'true') return true;
+  if (container.dataset.virtual === 'true') return false;
+  const sortCfg = getSortForFolder(folderPath);
+  // シートの子はSQLiteのエントリ。通常のファイル一覧で照合すると既存トピックを消してしまう。
+  const sheet = parentNode._nodeData?.type === 'database';
+  let items;
+  if (sheet) {
+    const pivot = await apiFetch('/pivot?path=' + encodeURIComponent(folderPath) + '&tree_only=true', { skipBrowseCache: true });
+    if (!pivot?.entities || typeof pivot.entities !== 'object' || Array.isArray(pivot.entities)) return false;
+    items = _outlinerSheetTreeItems(parentNode._nodeData, pivot);
+  } else {
+    items = await _outlinerFetchFolderListingForConfirm(folderPath, parentNode, {
+      detail: !['manual', 'name'].includes(sortCfg.sort),
+    });
+  }
+  if (!Array.isArray(items) || !container.isConnected) return false;
+  const ordered = sortCfg.sort === 'manual' ? _sortItemsByManualOrder(items, folderPath)
+    : [...items].sort((a, b) => compareItemsForFolderSort(a, b, sortCfg.sort, sortCfg.order));
+  const existing = new Map();
+  container.querySelectorAll(':scope > .tree-node').forEach(node => {
+    const path = node._nodeData?.path;
+    if (path && !node.classList.contains('tree-node-pending-create')) existing.set(path, node);
+  });
+  const keep = new Set();
+  let previous = null;
+  for (const item of ordered) {
+    if (!item?.path) continue;
+    let node = existing.get(item.path);
+    if (!node) node = createTreeNodeFromBrowse(item);
     keep.add(node);
     const next = previous ? previous.nextSibling : container.firstChild;
     if (node !== next) container.insertBefore(node, next);
@@ -12,7 +63,7 @@
 }
 
 // 複数のフォルダを差分で反映し、どれかが差分で反映できなければツリー全体を読み直す。
-async function _outlinerSyncFoldersOrReload(folderPaths) {
+async function _outlinerSyncFoldersOrReload(folderPaths, options = {}) {
   const unique = Array.from(new Set((folderPaths || []).map(path => String(path || '')).filter(Boolean)));
   let ok = unique.length > 0;
   for (const path of unique) {
@@ -20,7 +71,7 @@ async function _outlinerSyncFoldersOrReload(folderPaths) {
     catch (error) { console.warn('[outliner] 差分の反映に失敗しました', error); ok = false; }
   }
   if (!ok && typeof loadOutliner === 'function') await loadOutliner();
-  await _outlinerRefreshFolderPanelFor(unique);
+  if (options.panelAlreadyReflected?.() !== true) await _outlinerRefreshFolderPanelFor(unique);
   return ok;
 }
 
@@ -72,7 +123,10 @@ function _outlinerSetCopyPendingNode(node, pending) {
 function _beginOutlinerPublishedCopyPreview(item, detail) {
   const path = detail.new_path;
   const parent = _outlinerParentPath(path);
-  const same = other => typeof _folderDropPathsEqual === 'function' ? _folderDropPathsEqual(path, other) : path === other;
+  const key = typeof _folderPathKeyer === 'function' ? _folderPathKeyer() : null;
+  const wanted = key?.(path);
+  const same = other => key ? !!other && wanted != null && key(other) === wanted
+    : typeof _folderDropPathsEqual === 'function' ? _folderDropPathsEqual(path, other) : path === other;
   const findNode = () => (typeof _findTreeNodeByPath === 'function' ? _findTreeNodeByPath(path) : null)
     || Array.from(document.querySelectorAll('.tree-node[data-path]')).find(node => same(node.dataset.path));
   const hadTree = !!findNode();
@@ -137,7 +191,7 @@ async function _outlinerPostCopyWithPreview(route, body, item, options = {}) {
     const nativeProgress = window.MeldexOsFileIntake?.isSupported?.() === true;
     const result = await apiPost(route, nativeProgress ? { ...prepared.body, copy_publish_stream: true,
       ...(options.nativeCopySnapshotGroup ? { copy_snapshot_group: options.nativeCopySnapshotGroup } : {}) } : prepared.body,
-      nativeProgress ? { copyPublishStream: { operationId: prepared.body.operation_id, sourcePath: prepared.body.path } } : {});
+      nativeProgress ? { priority: 'high', copyPublishStream: { operationId: prepared.body.operation_id, sourcePath: prepared.body.path } } : {});
     succeeded = result?.ok !== false;
     if (succeeded && active) window.MeldexStableCopyOperationIds?.complete?.(prepared.key);
     return result;
@@ -270,7 +324,15 @@ async function _outlinerRunDuplicate(items) {
   const result = await _outlinerDuplicateItems(items);
   if (result.ok > 0) {
     // 複製は元と同じフォルダにできる。そのフォルダだけを差分で反映する（全体の読み直しをしない）。
-    try { await _outlinerSyncFoldersOrReload((items || []).map(item => _outlinerParentPath(item.path))); }
+    const panelAlreadyReflected = () => result.created?.length > 0 && result.created.every(path =>
+      result.panelReflectedPaths?.includes(path)
+      && typeof _folderPath !== 'undefined' && typeof _folderItems !== 'undefined'
+      && typeof _folderDropPathsEqual === 'function'
+      && _folderDropPathsEqual(_folderPath, _outlinerParentPath(path))
+      && _folderItems.some(item => _folderDropPathsEqual(item.path, path)));
+    // Recheck after tree reconciliation: the user may have switched panels
+    // while it was pending. History replay keeps the usual refresh path.
+    try { await _outlinerSyncFoldersOrReload((items || []).map(item => _outlinerParentPath(item.path)), { panelAlreadyReflected }); }
     catch (error) { console.error('[outliner duplicate] 表示の更新に失敗', error); }
   }
   _outlinerReportBatchResult(result, '複製しました', '複製に失敗しました');
@@ -567,7 +629,6 @@ async function _outlinerRefreshAfterTreePaste(destFolder, pastedPaths) {
   await _outlinerSyncFoldersOrReload(folders);
   // 次の貼り付けでは、その間にフォルダパネル等でコピー・切り取りされたかもしれないので、元が分からない扱いにする
   _outlinerClipboardOrigin = null;
-  await panelRefresh();
   if (!origin && typeof refreshOutliner === 'function') {
     setTimeout(() => { refreshOutliner({ force: true, reason: 'outliner-paste-unknown-origin' }).catch?.(() => {}); }, 0);
   }
@@ -593,9 +654,8 @@ async function deleteOutlinerTreeSelection() {
       const linkedDelete = typeof handleDisplayedFolderLinkDelete === 'function'
         ? await handleDisplayedFolderLinkDelete(targets, '', {
           refresh: async () => {
-            if (typeof loadOutliner === 'function') await loadOutliner();
-            if (typeof renderHomeFolderTree === 'function') renderHomeFolderTree();
-            if (typeof renderWorkspaceSidebar === 'function') renderWorkspaceSidebar();
+            const folders = [...new Set(targets.map(item => item.link_folder_path).filter(Boolean))];
+            await _outlinerSyncFoldersOrReload(folders);
           },
         })
         : { handled: false, result: null };
@@ -611,10 +671,9 @@ async function deleteOutlinerTreeSelection() {
         onItemDeleted: (item) => {
           _removeOutlinerNodesForPaths([item.path]);
         },
-        refresh: async () => {
-          if (typeof loadOutliner === 'function') await loadOutliner();
-          if (typeof renderHomeFolderTree === 'function') renderHomeFolderTree();
-          if (typeof renderWorkspaceSidebar === 'function') renderWorkspaceSidebar();
+        refresh: async (_phase, historyResult) => {
+          const paths = [...targets.map(item => item.path), ...(historyResult?.restoredPaths || [])];
+          await _outlinerSyncFoldersOrReload(paths.map(path => _outlinerParentPath(path)));
         },
       });
       _removeOutlinerNodesForPaths(result.deletedPaths);
@@ -839,62 +898,3 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
       showContainedFiles(nodeData);
     }, null, 'files');
     addSep();
-  }
-
-  // --- 編集ロック ---
-  if (!isMulti && window.MeldexFileIcons?.canEdit(nodeData) && !isItemLocked(nodeData.path)) {
-    addMenuItem('アイコンを変更', () => {
-      closeTreeContextMenu();
-      window.MeldexFileIcons.openPicker(nodeData, nodeEl.querySelector('.tree-icon') || nodeEl);
-    }, null, 'smile');
-    addSep();
-  }
-  if (!isMulti && nodeData.path && !isEntity) {
-    const locked = isItemLocked(nodeData.path);
-    const systemLocked = typeof isSystemLockedItem === 'function' && isSystemLockedItem(nodeData.path);
-    const canEditLock = typeof isFileLockOwner === 'function' && isFileLockOwner();
-    if (systemLocked) {
-      const lockedItem = addMenuItem('システム保護', () => {}, null, 'lock');
-      lockedItem.style.opacity = '0.65';
-      lockedItem.style.cursor = 'default';
-      lockedItem.title = 'システム保護中です';
-      lockedItem.dataset.gbTooltip = lockedItem.title;
-    } else if (!canEditLock) {
-      const lockedItem = addMenuItem(locked ? '編集ロック中' : '編集ロック（管理者のみ）', () => {}, null, 'lock');
-      lockedItem.style.opacity = '0.65';
-      lockedItem.style.cursor = 'default';
-      lockedItem.title = '編集ロックの設定は管理者のみ可能です';
-      lockedItem.dataset.gbTooltip = lockedItem.title;
-    } else {
-      const lockPanel = _outlinerCreateSubmenu('編集ロック');
-      _outlinerAppendSubmenu(menu, '編集ロック', 'lock', lockPanel);
-      [['編集ロックする', true, 'lock'], ['編集ロック解除', false, 'unlock']].forEach(([label, val, icon]) => {
-        _outlinerAppendMenuItem(lockPanel, {
-          html: radioMark(locked === val) + _outlinerMenuIconHtml(icon, 12) + '<span>' + _outlinerEscHtml(label) + '</span>',
-          checked: locked === val,
-          action: async () => {
-          closeTreeContextMenu();
-          const changed = locked !== val ? await toggleItemLock(nodeData.path) : true;
-          if (!changed) return;
-          const lbl = nodeEl.querySelector('.tree-label');
-          if (lbl) lbl.style.fontStyle = isItemLocked(nodeData.path) ? 'italic' : '';
-          showStatus(val ? '編集ロックしました' : '編集ロックを解除しました');
-          },
-        });
-      });
-    }
-  }
-
-  const _locked = nodeData.path ? isItemLocked(nodeData.path) : false;
-
-  // --- メインカレンダーに設定（calendarタイプのみ） ---
-  if (!isMulti && nodeData.type === 'calendar' && nodeData.path) {
-    const mainCalId = localStorage.getItem('main-calendar-id');
-    const mainCalPath = localStorage.getItem('main-calendar-path');
-    const nodeFid = _pathToFileId(nodeData.path);
-    const isMain = (mainCalId && nodeFid && mainCalId === nodeFid) || mainCalPath === nodeData.path;
-    const calPanel = _outlinerCreateSubmenu('メインカレンダー');
-    _outlinerAppendSubmenu(menu, 'メインカレンダー', 'calendar', calPanel);
-    [['設定する', true], ['解除する', false]].forEach(([label, val]) => {
-      _outlinerAppendMenuItem(calPanel, {
-        html: radioMark(isMain === val) + '<span>' + _outlinerEscHtml(label) + '</span>',

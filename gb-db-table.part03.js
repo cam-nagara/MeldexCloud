@@ -199,9 +199,10 @@ function _dbReflowPinnedColumnOffsets(table) {
   const headers = Array.from(table.querySelectorAll('thead th'));
   // 行先頭コントロール列（常時先頭固定）の分だけ、後続の固定列オフセットを右にずらす。
   const controlsHeader = headers.find(th => th.classList.contains('col-row-controls-header'));
-  let left = controlsHeader
-    ? Math.max(0, Math.round(controlsHeader.offsetWidth || parseFloat(controlsHeader.style.width) || 52))
-    : 0;
+  const controlsHidden = !controlsHeader || (typeof getComputedStyle === 'function' && getComputedStyle(controlsHeader).display === 'none');
+  let left = controlsHidden
+    ? 0
+    : Math.max(0, Math.round(controlsHeader.offsetWidth || parseFloat(controlsHeader.style.width) || 52));
   headers.forEach((th, colIndex) => {
     const isEntity = th.classList.contains('col-entity-header');
     const isEntityPinned = isEntity && th.style.position === 'sticky';
@@ -264,7 +265,8 @@ function _dbAlignPinnedColumnSeams(table) {
   // 前回の補正を外した同一レイアウトから再計測する。ここから補正の再適用までは
   // 同じフレーム内なので、中間状態が画面へ描画されることはない。
   entries.forEach(entry => _dbSetPinnedColumnShift(table, entry, 0));
-  let targetLeft = controlsHeader?.getBoundingClientRect?.().right ?? null;
+  const controlsRect = controlsHeader?.getBoundingClientRect?.();
+  let targetLeft = (controlsRect && controlsRect.width > 0) ? controlsRect.right : null;
   entries.forEach((entry, index) => {
     const rect = entry.header.getBoundingClientRect();
     // 先頭の固定列は既存の sticky left を基準にする。狭幅時には行コントロール列自体も

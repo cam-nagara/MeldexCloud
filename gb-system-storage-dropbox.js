@@ -17,20 +17,11 @@
  * を呼ぶ」経路(Phase 0監査ノート§1.1 系統D)であり、Python版のような
  * 「ローカル同期フォルダ経由」ではない。
  *
- * ## 既存基盤の再利用(新しい認証経路を作らない)
- *
- * - HTTP呼び出し: window.MeldexDropboxAuth.apiRpc / apiContent
- *   (gb-dropbox-auth.js。トークン取得・401時のリフレッシュ・リトライは
- *   ここが担う。本モジュールは一切新しい認証コードを書かない)
- * - 個人領域の設定ルート: window.MeldexSourceFolderRegistry.getSettingsPath()
- *   (既定 `/MeldexSettings`。gb-source-folder-registry.js)
- * - 共有ワークスペースの共有フォルダ名: window.MeldexWorkspaceSharedLedger.WORKSPACE_SHARE_DIR
- *   (既定 `MeldexShare`。gb-workspace-shared-ledger.js)
- * - Dropboxパスの正規化・結合(normalizeDropboxPath 等)は
- *   gb-source-folder-registry.js の実装が非公開(モジュール内private関数)の
- *   ため呼び出せない。gb-workspace-ledger-io.js が同じ理由で採用している
- *   「既存ファイルへの依存を増やさないための複製」方針にならい、
- *   同じロジックをこのファイル内に複製する(gb-workspace-ledger-io.js 冒頭コメント参照)。
+ * ## 既存基盤の再利用（新しい認証経路を作らない）
+ * - HTTP: MeldexDropboxAuth.apiRpc / apiContent（トークン・401再試行も委任）。
+ * - 個人ルート: MeldexSourceFolderRegistry.getSettingsPath()（既定 /MeldexSettings）。
+ * - 共有名: MeldexWorkspaceSharedLedger.WORKSPACE_SHARE_DIR（既定 MeldexShare）。
+ * - パス整形: Registryの非公開実装へ依存せず、gb-workspace-ledger-io.jsと同じ方針で保持。
  *
  * ## revisionについて(重要)
  *
@@ -50,13 +41,9 @@
  *
  * ## オフライン時の送信待ち
  *
- * save() 自体は契約どおり同期的に成功/失敗する(黙って保留にしない)。
- * オフライン時に自動で送信待ちへ回したい呼び出し元は saveWithOfflineQueue()
- * を使う。標準の standalone-offline-outbox.js は apiPost/apiPut 等の
- * グローバル関数を横取りする設計で、save()/load() という別形状のAPIを持つ
- * 本モジュールには噛み合わないため転用せず、localStorageベースの
- * 最小限の送信待ちキュー(上限リトライ回数あり。無制限リトライはしない)を
- * 実装する。
+ * save() は成功/失敗を返し、黙って保留しない。送信待ちは saveWithOfflineQueue() を明示する。
+ * standalone-offline-outbox.js は apiPost/apiPut を横取りするため転用せず、
+ * localStorageの上限付き再試行キューを使う。無制限の再試行はしない。
  */
 (function () {
   'use strict';
@@ -319,10 +306,10 @@
     }
   }
 
-  async function _downloadEnvelope(fullPath, namespaceKind, freshMissingCheck = false) {
+  async function _downloadEnvelope(fullPath, namespaceKind, freshMissingCheck = false, expectedAccountId) {
     let response;
     try {
-      response = await _content('files/download', { path: fullPath }, undefined, namespaceKind, freshMissingCheck);
+      response = await _content('files/download', { path: fullPath }, undefined, namespaceKind, freshMissingCheck, expectedAccountId);
     } catch (err) {
       if (_isNotFoundError(err)) return null;
       throw err;
@@ -464,9 +451,9 @@
         detail: extra && extra.detail,
       });
     }
-    async _readExisting(kind, documentId, freshMissingCheck = false) {
+    async _readExisting(kind, documentId, freshMissingCheck = false, expectedAccountId) {
       const path = this._pathFor(kind, documentId);
-      const result = await _downloadEnvelope(path, this._namespaceKind, freshMissingCheck);
+      const result = await _downloadEnvelope(path, this._namespaceKind, freshMissingCheck, expectedAccountId);
       if (!result) return null;
       const contract = _contract();
       try {
@@ -530,7 +517,7 @@
     async load(kind, documentId, options) {
       const contract = _contract();
       const docId = contract.sanitizeDocumentId(documentId);
-      const record = await this._readExisting(kind, docId, options?.fresh === true);
+      const record = await this._readExisting(kind, docId, options?.fresh === true, options?.expectedAccountId);
       if (record) {
         this._loadedWriteBases.set(record, {
           kind, documentId: docId, account: await _envelopeCacheAccount(),
@@ -737,9 +724,10 @@
       if (opts.baseRecord) this._loadedWriteBases.delete(opts.baseRecord);
       // load→更新→save の直列処理だけは、同じアダプタ・アカウントで取得した控えを再利用する。
       // 外部更新は後段の Dropbox update(rev) が必ず検出し、競合時は従来の退避経路へ進む。
-      // 変更なし・初期設定・アカウント指定の保存は、従来どおり直前に読み直す。
+      // 変更なし・初期設定は直前に読み直す。アカウント指定の控え利用は明示要求と同じ所有者に限定。
       const canReuseBase = loadedBase?.account && loadedBase.kind === kind && loadedBase.documentId === docId
-        && !initialSnapshot && !opts.expectedAccountId && expectedRevision === loadedBase.record.revision
+        && !initialSnapshot && (!opts.expectedAccountId || (opts.reuseLoadedBaseWithExpectedAccount === true
+          && opts.expectedAccountId === loadedBase.account)) && expectedRevision === loadedBase.record.revision
         && loadedBase.account === await _envelopeCacheAccount()
         && contract.canonicalJsonStringify(loadedBase.record.payload) !== contract.canonicalJsonStringify(payload);
       const existing = canReuseBase ? loadedBase.record : await this._readExisting(kind, docId, true);
@@ -790,7 +778,7 @@
       contract.checkTotalSizeQuota(kind, existingTotal, bytes.length, { policy });
 
       const mode = currentRevision ? { '.tag': 'update', update: currentRevision } : 'add';
-      let uploadMeta;
+      let uploadMeta, uploadResponse;
       try {
         const response = await _content('files/upload', {
           path, mode, autorename: false, mute: false, strict_conflict: true,
@@ -799,6 +787,7 @@
           headers: { 'Content-Type': 'application/octet-stream' },
           body: bytes,
         }, this._namespaceKind, false, opts.expectedAccountId);
+        uploadResponse = response;
         uploadMeta = await response.json();
       } catch (error) {
         if (_isConflictError(error)) {
@@ -827,6 +816,16 @@
         throw Object.assign(new contract.SystemStorageWriteError(`管理データの書込に失敗しました: ${error && error.message}`), { status: error?.status || error?.status_code || error?.httpStatus });
       }
       record.revision = String((uploadMeta && uploadMeta.rev) || currentRevision || '');
+      if (kind === contract.SystemStorageKind.EDIT_LOCKS && uploadMeta?.rev) {
+        // A later lease check still lists the directory afresh. It may reuse
+        // these exact uploaded bytes only if that listing reports this rev.
+        // Bind the cache to the request's account, never a later login state.
+        try {
+          const account = window.MeldexDropboxAuth?.getResponseAccountId?.(uploadResponse);
+          if (account) await contract.readAtListedRevision(`${account}|${this._namespaceKind}|${path}`, record.revision,
+            async () => ({ data: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), rev: record.revision }));
+        } catch (_) { /* Optional cache failure must not turn a saved lease into a failed write. */ }
+      }
       this._audit('info', 'save', kind, docId, { message: '保存しました' });
       this._loadedWriteBases.set(record, { kind, documentId: docId, account: await _envelopeCacheAccount(), record: JSON.parse(JSON.stringify(record)) });
       return record;

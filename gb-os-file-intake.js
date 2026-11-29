@@ -46,7 +46,7 @@
   }
   async function pasteIntoFolder(path, snapshot) {
     if (!path || !isSupported()) return false;
-    const data = snapshot || await apiPost('/os-clipboard/read', {}, { silentError: true });
+    const data = snapshot || await apiPost('/os-clipboard/read', {}, { silentError: true, priority: 'high' });
     if (!data.items?.length) return false;
     const result = await runBackgroundJob('/os-clipboard/import', { ticket: data.ticket, path }, {
       label: data.cut ? '外部ファイルを移動中' : '外部ファイルを貼り付け中',

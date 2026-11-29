@@ -1,3 +1,39 @@
+}
+
+function _isOutlinerDropboxConflictName(name) {
+  const normalized = String(name || '').replace(/_/g, ' ');
+  return /\bconflicted\s+copy\b/i.test(normalized) || /競合.*コピー/.test(normalized);
+}
+
+function _outlinerOriginalPathForConflictPath(path) {
+  const normalized = _normalizeOutlinerConflictPath(path);
+  const index = normalized.lastIndexOf('/');
+  const dir = index >= 0 ? normalized.slice(0, index) : '';
+  const name = index >= 0 ? normalized.slice(index + 1) : normalized;
+  const match = /^(.*)\s+\((?:[^)]*conflicted\s+copy[^)]*|[^)]*競合[^)]*コピー[^)]*)\)(\.[^.]*)?$/i.exec(name);
+  if (!match) return '';
+  const originalName = `${match[1] || ''}${match[2] || ''}`.trim();
+  if (!originalName) return '';
+  return dir ? `${dir}/${originalName}` : originalName;
+}
+
+function _registerOutlinerConflictPaths(items) {
+  if (!Array.isArray(items)) return;
+  const paths = new Set(items.map(item => _normalizeOutlinerConflictPath(item?.path)).filter(Boolean));
+  items.forEach(item => {
+    const path = _normalizeOutlinerConflictPath(item?.path);
+    if (!path || !_isOutlinerDropboxConflictName(_outlinerConflictBasename(path))) return;
+    OUTLINER_CONFLICT_PATHS.add(path);
+    const originalPath = _outlinerOriginalPathForConflictPath(path);
+    if (originalPath && paths.has(originalPath)) OUTLINER_CONFLICT_PATHS.add(originalPath);
+  });
+}
+
+function _isOutlinerConflictPath(path) {
+  const normalized = _normalizeOutlinerConflictPath(path);
+  if (!normalized) return false;
+  return OUTLINER_CONFLICT_PATHS.has(normalized)
+    || _isOutlinerDropboxConflictName(_outlinerConflictBasename(normalized))
     || !!window.MeldexSaveSafety?.isConflictPath?.(normalized);
 }
 
@@ -459,10 +495,10 @@ function createTreeNodeFromBrowse(item, rootPath) {
             const sourceParam = item.sourceId ? '&sourceId=' + encodeURIComponent(item.sourceId) : '';
             const detailParam = needsClientSort && sortCfg.sort !== 'manual' ? '&detail=true' : '';
             // 子が多いフォルダは全件を取らず、ページごとに取って、見えている範囲が末尾へ近づいたら続きを取る
-            const pagedChildren = await _outlinerLoadPagedFolderChildren(childrenDiv, item, div, rootPath, apiSort, sortCfg.order);
-            if (pagedChildren) warmItems = [];
+            const pagedChildren = await _outlinerLoadPagedFolderChildren(childrenDiv, item, div, rootPath, apiSort, sortCfg.order, { detail: needsClientSort && sortCfg.sort !== 'manual' });
+            if (pagedChildren === true) warmItems = [];
             else {
-            const children = await apiFetch('/browse?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + sortCfg.order + rootParam + sourceParam + detailParam + '&all_files=true&form_hierarchy=true');
+            const children = pagedChildren?.items || await apiFetch('/browse?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + sortCfg.order + rootParam + sourceParam + detailParam + '&all_files=true&form_hierarchy=true');
             const childList = Array.isArray(children) ? children : (Array.isArray(children?.items) ? children.items : []);
             let visibleChildren = childList.filter(child => !(typeof isOutlinerDeletePendingPath === 'function' && isOutlinerDeletePendingPath(child?.path)));
             registerFileTypes(visibleChildren);
@@ -861,39 +897,3 @@ function createTreeNodeFromBrowse(item, rootPath) {
     // 移動元コンテナが仮想化されていた場合、DOM移動だけでは配列側に残留するため
     // 事前に元の親コンテナを記録しておき、移動完了後に配列からも取り除く。
     const _dragSourceParents = new Map(nodes.map(n => [n, n.parentElement]));
-
-    // Alt+D&D: フォルダリンク登録（移動ではなくリンク）
-    if (e.altKey && (isFolder || isDB)) {
-      const linkItems = nodes.map(n => n._nodeData).filter(d => d?.path);
-      try {
-        const result = typeof addFolderLinksBatchWithHistory === 'function'
-          ? await addFolderLinksBatchWithHistory(linkItems, item.path)
-          : await apiPost('/folder-links/batch/add', { items: linkItems.map(d => ({ file_path: d.path })), folder_path: item.path });
-        const failed = result?.failed_count || 0;
-        const changed = result?.created_count || 0;
-        showStatus(`${changed} 件を「${item.name}」にも表示しました${failed ? `（${failed} 件失敗）` : ''}`, failed > 0 && changed === 0);
-      } catch (error) {
-        showStatus('リンク登録に失敗しました' + (error?.userMessage || error?.message ? '：' + (error.userMessage || error.message) : ''), true);
-      }
-      clearDragIndicators();
-      // リンクを置いたフォルダだけを差分で反映する（全体の読み直しをしない）
-      await _outlinerSyncFoldersOrReload([item.path]);
-      return;
-    }
-
-    const position = row.classList.contains('drag-over-above') ? 'above'
-      : row.classList.contains('drag-over-inside') ? 'inside'
-      : 'below';
-    clearDragIndicators();
-
-    if (item._form_parent_path && position !== 'inside') {
-      showStatus('このシートの中、または移動先のフォルダへドロップしてください');
-      return;
-    }
-
-    // ワークスペースセクションのルート行への上下ドロップは、並び替えではなく
-    // ルートフォルダ外（vaultルート）への実移動になってしまうため受け付けない
-    if (position !== 'inside' && item._isRoot && div.closest('#body-workspaces')) {
-      showStatus('ワークスペースの中に移動する場合は、ワークスペース名の上にドロップしてください');
-      return;
-    }

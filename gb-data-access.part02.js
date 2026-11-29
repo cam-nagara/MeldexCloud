@@ -1493,29 +1493,35 @@
     };
     if (_runtime()?.isBrowserDataMode?.()) {
       const endpoint = String(path || '').split('?')[0].replace(/^\/api/, '');
-      const changesUiConfig = _requestMethod(requestOpts) !== 'GET'
-        && (endpoint === '/ui-config' || /^\/ui-config\/history\/[^/]+\/restore$/.test(endpoint));
-      const send = () => _pwaJsonRequest(path, requestOpts);
-      let localResult;
-      if (changesUiConfig) {
-        // The browser implementation awaits hashing/history before publishing.
-        // Serialize both ordinary saves and restores, including other tabs.
-        const run = () => globalThis.navigator?.locks?.request
-          ? navigator.locks.request(PWA_UI_CONFIG_KEY, send) : send();
-        const pending = _pwaUiConfigWriteTail.catch(() => {}).then(run);
-        _pwaUiConfigWriteTail = pending;
-        localResult = await pending;
-      } else localResult = await send();
-      if (localResult === NOT_HANDLED) {
-        _logCompare({ ...logBase, adapter: `${mode}-unhandled`, durationMs: Math.round(performance.now() - started) });
-        const err = new Error('この操作を完了できませんでした。画面を更新してもう一度試してください。');
-        err.status = 500;
-        err.code = 'cloud_route_unwired';
-        err.route = String(path || '');
-        throw err;
-      }
-      _logCompare({ ...logBase, adapter: mode, durationMs: Math.round(performance.now() - started) });
-      return localResult;
+      // 背景同期の結果を待つ検索・チャット等を、この待機へ巻き込まない。
+      const prioritizesCopy = ['/outliner/duplicate', '/outliner/save-as', '/active-lock', '/active-lock/acquire-batch'].includes(endpoint);
+      const finishForeground = prioritizesCopy && !['GET', 'HEAD', 'OPTIONS'].includes(_requestMethod(requestOpts)) && requestOpts.background !== true
+        ? window.MeldexPortableKnowledge?.beginForegroundWork?.() : null;
+      try {
+        const changesUiConfig = _requestMethod(requestOpts) !== 'GET'
+          && (endpoint === '/ui-config' || /^\/ui-config\/history\/[^/]+\/restore$/.test(endpoint));
+        const send = () => _pwaJsonRequest(path, requestOpts);
+        let localResult;
+        if (changesUiConfig) {
+          // The browser implementation awaits hashing/history before publishing.
+          // Serialize both ordinary saves and restores, including other tabs.
+          const run = () => globalThis.navigator?.locks?.request
+            ? navigator.locks.request(PWA_UI_CONFIG_KEY, send) : send();
+          const pending = _pwaUiConfigWriteTail.catch(() => {}).then(run);
+          _pwaUiConfigWriteTail = pending;
+          localResult = await pending;
+        } else localResult = await send();
+        if (localResult === NOT_HANDLED) {
+          _logCompare({ ...logBase, adapter: `${mode}-unhandled`, durationMs: Math.round(performance.now() - started) });
+          const err = new Error('この操作を完了できませんでした。画面を更新してもう一度試してください。');
+          err.status = 500;
+          err.code = 'cloud_route_unwired';
+          err.route = String(path || '');
+          throw err;
+        }
+        _logCompare({ ...logBase, adapter: mode, durationMs: Math.round(performance.now() - started) });
+        return localResult;
+      } finally { finishForeground?.(); }
     }
     const result = await _legacyJsonRequest(path, requestOpts);
     _logCompare({ ...logBase, adapter: 'legacy', durationMs: Math.round(performance.now() - started), mode });

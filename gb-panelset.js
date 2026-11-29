@@ -1363,6 +1363,7 @@
           // 展開中の固定右レールの切替ではルートレイアウトを再描画しない。メインパネルの
           // DOM・選択・スクロールを保持したまま、右サイドバー本体だけ差し替える。
           const switchFixedRightRailContent = () => {
+            if (!body.isConnected) return;
             const previousGroup = groups.find(item => item?.id === panelsetNode.activeGroupId);
             // 同じアイコンの再選択でも本体DOMを作り直すため、現在の
             // ライブコンテナを先に退避する。省略すると設定欄自体が消失する。

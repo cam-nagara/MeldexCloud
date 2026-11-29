@@ -502,6 +502,7 @@ if (typeof window !== 'undefined') {
 
 async function _restoreOutlinerDeleteRecords(records) {
   const restored = [];
+  const reflectedByParent = new Map();
   const failures = [];
   const skipped = [];
   const pending = (records || []).filter(record => record?.deleted && record.trashRef?.trash_name);
@@ -515,11 +516,25 @@ async function _restoreOutlinerDeleteRecords(records) {
       record.currentPath = result?.restored_to || result?.restored_path || record.item.path;
       record.deleted = false;
       restored.push(result);
+      // The API has confirmed this exact restored path. Keep its original
+      // identity; renamed conflict results still use the normal disk refresh.
+      const basename = path => String(path || '').replace(/\\/g, '/').split('/').pop();
+      if (typeof _folderApplySavedDropResults === 'function' && basename(record.currentPath) === basename(record.item.path)) {
+        const parent = _outlinerParentPath(record.currentPath);
+        if (!reflectedByParent.has(parent)) reflectedByParent.set(parent, []);
+        reflectedByParent.get(parent).push({ item: { ...record.item, path: record.currentPath,
+          ...(result?.file_id ? { file_id: result.file_id } : {}) } });
+      }
     } else {
       const error = outcome?.error || new Error('復元できませんでした');
       failures.push({ record, error });
     }
   });
+  for (const [parent, rows] of reflectedByParent) {
+    try {
+      if (typeof _folderApplySavedDropResults === 'function') _folderApplySavedDropResults(parent, rows, []);
+    } catch (error) { console.warn('[restore] 保存済みの表示反映に失敗', error); }
+  }
   return { restored, failures, skipped };
 }
 
@@ -560,6 +575,7 @@ function pushCreatedOutlinerItemHistory(item, label, options = {}) {
   };
   const entry = historyPush(label,
     async () => {
+      if (typeof options.beforeUndo === 'function') await options.beforeUndo(current);
       const warning = typeof MeldexDeleteImpactWarning !== 'undefined' ? MeldexDeleteImpactWarning : null;
       const confirmation = warning?.authorizeReversibleDelete
         ? await warning.authorizeReversibleDelete([{ path: current.path, kind }])
@@ -574,12 +590,15 @@ function pushCreatedOutlinerItemHistory(item, label, options = {}) {
     },
     async () => {
       if (!trashRef) throw new Error('ゴミ箱の項目が見つかりません');
+      if (typeof options.beforeRedo === 'function') await options.beforeRedo(current);
       const restored = await apiPost('/outliner/restore', {
         trash_name: trashRef.trash_name,
         ...(trashRef.trash_root ? { trash_root: trashRef.trash_root } : {}),
       });
       current.path = restored?.restored_to || restored?.restored_path || current.path;
+      if (typeof historyMarkFileEffects === 'function') historyMarkFileEffects(entry, { undoDeletes: [current.path] });
       trashRef = null;
+      if (typeof options.onRedo === 'function') { try { await options.onRedo(current); } catch {} }
       await refresh('redo');
     },
     options.scope ?? (typeof _historyActiveScope !== 'undefined' ? _historyActiveScope : ''));
@@ -737,6 +756,7 @@ async function deleteOutlinerItemsWithHistory(items, options = {}) {
           deletedPaths: deleteRecords.filter(record => record.deleted).map(record => record.currentPath),
           trashNames,
           failedCount: restoreFailures.length,
+          restoredPaths: restored.map(result => result?.restored_to || result?.restored_path).filter(Boolean),
         });
         if (restoreFailures.length) {
           throw new Error(`${restoreFailures.length} 件を復元できませんでした。成功した項目は再試行しません`);
@@ -758,24 +778,17 @@ async function deleteOutlinerItemsWithHistory(items, options = {}) {
           ? await MeldexDeleteImpactWarning.authorizeReversibleDelete(redoTargets)
           : { confirmed: true, operation: 'trash' };
         if (!confirmed) throw new Error('削除の参照確認に失敗しました');
-        const confirmationPayload = typeof MeldexDeleteImpactWarning !== 'undefined'
-          ? MeldexDeleteImpactWarning.confirmationPayload(confirmed)
-          : {};
         const redoFailures = [];
         let redoSkippedCount = 0;
         const pendingPaths = pendingRecords.map(record => record.currentPath);
         if (pendingPaths.length) _markOutlinerDeletePending(pendingPaths);
-        for (const record of pendingRecords) {
+        // 確認の控えは対象集合に結び付く。個別の要求に分割せず、初回と同じ経路で送る。
+        const redoResults = await _deleteOutlinerTargetsSequentially(redoTargets, { confirmation: confirmed });
+        for (const [index, record] of pendingRecords.entries()) {
           const item = record.item;
-          const res = await apiPost('/outliner/delete', {
-            path: record.currentPath,
-            kind: item.type === 'folder' || item.kind === 'folder' ? 'folder' : 'file',
-            ...(item.assetId ? { assetId: item.assetId } : {}),
-            ...confirmationPayload,
-          }).catch(error => {
-            redoFailures.push({ item, error });
-            return null;
-          });
+          const result = redoResults[index];
+          const res = result?.status === 'fulfilled' ? result.value : null;
+          if (!res) redoFailures.push({ item, error: result?.reason || new Error('削除結果がありません') });
           const ref = _outlinerTrashRefFromResponse(res);
           if (ref) {
             record.trashRef = ref;
@@ -1052,7 +1065,7 @@ async function _outlinerSyncFolderChildren(folderPath) {
 }
 
 // 複数のフォルダを差分で反映し、どれかが差分で反映できなければツリー全体を読み直す。
-async function _outlinerSyncFoldersOrReload(folderPaths) {
+async function _outlinerSyncFoldersOrReload(folderPaths, options = {}) {
   const unique = Array.from(new Set((folderPaths || []).map(path => String(path || '')).filter(Boolean)));
   let ok = unique.length > 0;
   for (const path of unique) {
@@ -1060,7 +1073,7 @@ async function _outlinerSyncFoldersOrReload(folderPaths) {
     catch (error) { console.warn('[outliner] 差分の反映に失敗しました', error); ok = false; }
   }
   if (!ok && typeof loadOutliner === 'function') await loadOutliner();
-  await _outlinerRefreshFolderPanelFor(unique);
+  if (options.panelAlreadyReflected?.() !== true) await _outlinerRefreshFolderPanelFor(unique);
   return ok;
 }
 
@@ -1112,7 +1125,10 @@ function _outlinerSetCopyPendingNode(node, pending) {
 function _beginOutlinerPublishedCopyPreview(item, detail) {
   const path = detail.new_path;
   const parent = _outlinerParentPath(path);
-  const same = other => typeof _folderDropPathsEqual === 'function' ? _folderDropPathsEqual(path, other) : path === other;
+  const key = typeof _folderPathKeyer === 'function' ? _folderPathKeyer() : null;
+  const wanted = key?.(path);
+  const same = other => key ? !!other && wanted != null && key(other) === wanted
+    : typeof _folderDropPathsEqual === 'function' ? _folderDropPathsEqual(path, other) : path === other;
   const findNode = () => (typeof _findTreeNodeByPath === 'function' ? _findTreeNodeByPath(path) : null)
     || Array.from(document.querySelectorAll('.tree-node[data-path]')).find(node => same(node.dataset.path));
   const hadTree = !!findNode();
@@ -1177,7 +1193,7 @@ async function _outlinerPostCopyWithPreview(route, body, item, options = {}) {
     const nativeProgress = window.MeldexOsFileIntake?.isSupported?.() === true;
     const result = await apiPost(route, nativeProgress ? { ...prepared.body, copy_publish_stream: true,
       ...(options.nativeCopySnapshotGroup ? { copy_snapshot_group: options.nativeCopySnapshotGroup } : {}) } : prepared.body,
-      nativeProgress ? { copyPublishStream: { operationId: prepared.body.operation_id, sourcePath: prepared.body.path } } : {});
+      nativeProgress ? { priority: 'high', copyPublishStream: { operationId: prepared.body.operation_id, sourcePath: prepared.body.path } } : {});
     succeeded = result?.ok !== false;
     if (succeeded && active) window.MeldexStableCopyOperationIds?.complete?.(prepared.key);
     return result;
@@ -1310,7 +1326,15 @@ async function _outlinerRunDuplicate(items) {
   const result = await _outlinerDuplicateItems(items);
   if (result.ok > 0) {
     // 複製は元と同じフォルダにできる。そのフォルダだけを差分で反映する（全体の読み直しをしない）。
-    try { await _outlinerSyncFoldersOrReload((items || []).map(item => _outlinerParentPath(item.path))); }
+    const panelAlreadyReflected = () => result.created?.length > 0 && result.created.every(path =>
+      result.panelReflectedPaths?.includes(path)
+      && typeof _folderPath !== 'undefined' && typeof _folderItems !== 'undefined'
+      && typeof _folderDropPathsEqual === 'function'
+      && _folderDropPathsEqual(_folderPath, _outlinerParentPath(path))
+      && _folderItems.some(item => _folderDropPathsEqual(item.path, path)));
+    // Recheck after tree reconciliation: the user may have switched panels
+    // while it was pending. History replay keeps the usual refresh path.
+    try { await _outlinerSyncFoldersOrReload((items || []).map(item => _outlinerParentPath(item.path)), { panelAlreadyReflected }); }
     catch (error) { console.error('[outliner duplicate] 表示の更新に失敗', error); }
   }
   _outlinerReportBatchResult(result, '複製しました', '複製に失敗しました');
@@ -1607,7 +1631,6 @@ async function _outlinerRefreshAfterTreePaste(destFolder, pastedPaths) {
   await _outlinerSyncFoldersOrReload(folders);
   // 次の貼り付けでは、その間にフォルダパネル等でコピー・切り取りされたかもしれないので、元が分からない扱いにする
   _outlinerClipboardOrigin = null;
-  await panelRefresh();
   if (!origin && typeof refreshOutliner === 'function') {
     setTimeout(() => { refreshOutliner({ force: true, reason: 'outliner-paste-unknown-origin' }).catch?.(() => {}); }, 0);
   }
@@ -1633,9 +1656,8 @@ async function deleteOutlinerTreeSelection() {
       const linkedDelete = typeof handleDisplayedFolderLinkDelete === 'function'
         ? await handleDisplayedFolderLinkDelete(targets, '', {
           refresh: async () => {
-            if (typeof loadOutliner === 'function') await loadOutliner();
-            if (typeof renderHomeFolderTree === 'function') renderHomeFolderTree();
-            if (typeof renderWorkspaceSidebar === 'function') renderWorkspaceSidebar();
+            const folders = [...new Set(targets.map(item => item.link_folder_path).filter(Boolean))];
+            await _outlinerSyncFoldersOrReload(folders);
           },
         })
         : { handled: false, result: null };
@@ -1651,10 +1673,9 @@ async function deleteOutlinerTreeSelection() {
         onItemDeleted: (item) => {
           _removeOutlinerNodesForPaths([item.path]);
         },
-        refresh: async () => {
-          if (typeof loadOutliner === 'function') await loadOutliner();
-          if (typeof renderHomeFolderTree === 'function') renderHomeFolderTree();
-          if (typeof renderWorkspaceSidebar === 'function') renderWorkspaceSidebar();
+        refresh: async (_phase, historyResult) => {
+          const paths = [...targets.map(item => item.path), ...(historyResult?.restoredPaths || [])];
+          await _outlinerSyncFoldersOrReload(paths.map(path => _outlinerParentPath(path)));
         },
       });
       _removeOutlinerNodesForPaths(result.deletedPaths);
@@ -2167,13 +2188,14 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
   // --- 色設定 ---
   addSep();
   {
+    const colorTargets = [...treeSelection.items];
     const currentColor = getNodeColor(nodeData.path);
     const colorItem = _outlinerAppendMenuItem(menu, {
       html: '',
       action: () => {
         openColorPalette(swatch, currentColor, (c) => {
           closeTreeContextMenu();
-          applyColorToSelection(c || null);
+          applyColorToSelection(c || null, colorTargets);
         });
       },
     });

@@ -586,7 +586,21 @@ function renderEntityPropsGridInto(grid, data, entityPath, options) {
         const next = typeof getPropertyLayout === 'function' ? getPropertyLayout(parentDb, allProps, { ctx: opts.ctx }) : { order: arr, hidden: [], groups: [] };
         next.order = arr;
         if (typeof savePropertyLayout === 'function') {
-          if (!await savePropertyLayout(parentDb, next, { ctx: opts.ctx })) return;
+          const owner = typeof opts.historyScope === 'function' ? opts.historyScope() : opts.historyScope;
+          const historyScope = typeof owner === 'string' ? owner : undefined;
+          const renderCurrent = () => {
+            if (!grid.isConnected || grid.__entryPropEntityPath !== entityPath) return false;
+            renderEntityPropsGridInto(grid, data, entityPath, options);
+            return true;
+          };
+          const onRestore = _entityPropsHistoryRestore(parentDb, renderCurrent,
+            historyScope ?? (typeof _dbViewConfigHistoryScope === 'function' ? _dbViewConfigHistoryScope(parentDb) : undefined));
+          const pending = savePropertyLayout(parentDb, next, { ctx: opts.ctx, historyScope, onRestore });
+          // The immediate saver records the draft before its first await.
+          // Show that order now, then repaint the rolled-back state if rejected.
+          renderCurrent();
+          if (!await pending) renderCurrent();
+          return;
         } else {
           setEntryPropOrder(parentDb, arr);
         }

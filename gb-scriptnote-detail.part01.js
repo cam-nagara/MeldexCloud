@@ -1279,9 +1279,8 @@ Object.assign(ScriptNoteEditor.prototype, {
     if (!key) return;
     if (!this.doc.editor) this.doc.editor = {};
     this._pushUndo('区切り表示設定変更');
-    // undo スナップショット直列化では空の countConfig が整理されるため、取得直前に作る。
-    if (!this.doc.editor.countConfig) this.doc.editor.countConfig = {};
-    const cc = this.doc.editor.countConfig;
+    // undo 直列化は空の設定を整理する。反映可能か調べるまで現在値は変更しない。
+    const cc = { ...(this.doc.editor.countConfig || {}) };
     if (key.endsWith('Pad')) {
       const parsed = Number(value);
       cc[key] = Math.max(0, Math.min(5, Number.isFinite(parsed) ? Math.round(parsed) : 0));
@@ -1296,11 +1295,17 @@ Object.assign(ScriptNoteEditor.prototype, {
     } else {
       cc[key] = String(value == null ? '' : value).trim();
     }
-    this._calcCache = null;
-    this._updateGuttersFrom(0);
-    this._render();
+    const next = { ...this.doc, editor: { ...this.doc.editor, countConfig: cc } };
+    if (!this._restoreRoleStyleSnapshot?.(next)) {
+      if (!this.doc.editor.countConfig) this.doc.editor.countConfig = {};
+      Object.assign(this.doc.editor.countConfig, cc);
+      this._calcCache = null;
+      this._updateGuttersFrom(0);
+      this._render();
+    }
     this._markDirty();
     this._refreshDetailCountPreviews(panelContainer);
+    this._refreshRoleManagementPreviews?.(panelContainer);
   },
 
   _buildCountConfigFormatControls(colId, panelContainer) {

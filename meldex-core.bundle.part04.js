@@ -1,3 +1,14 @@
+          e2.preventDefault();
+          focusMenuItem(items, 0);
+        } else if (e2.key === 'End') {
+          e2.preventDefault();
+          focusMenuItem(items, items.length - 1);
+        } else if (e2.key === 'ArrowLeft' && onArrowLeft) {
+          e2.preventDefault();
+          onArrowLeft();
+        }
+      };
+      const createMenuButton = ({ label, icon, action, danger = false, role = 'menuitem', checked = null }) => {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'gb-context-menu-item' + (danger ? ' danger' : '');
@@ -887,14 +898,3 @@ function initStandaloneMarkup(container, getTargetPath) {
     if (_ann.tool === 'sticky') {
       const targetPath = _saCurrentTargetPath();
       if (!targetPath) {
-        _saReportSaveFailure(new Error('missing target path'), 'アノテートの保存先を確認できませんでした');
-        return;
-      }
-      const noteData = _saFitNoteData({ x: pt.x, y: pt.y, width: 180, height: 100, text: '' });
-      try {
-        const res = await apiPost('/annotations', { target_path: targetPath, type: 'comment', shape: 'sticky', data: noteData, color: _ann.color, opacity: _ann.opacity, user: _getUser() });
-        if (_saCurrentTargetPath() !== targetPath) return;
-        _renderNote(res.id, noteData, _ann.color);
-      } catch (error) { _saReportSaveFailure(error, '付箋作成に失敗しました'); }
-      return;
-    }

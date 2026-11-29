@@ -183,6 +183,9 @@
   }
 
   function _isLegacyRichTextEditable(editable) {
+    // Managed entity surfaces own native input/Undo, like their desktop bar.
+    // The legacy list converter records a different block-history stack.
+    if (editable?.matches?.('.meldex-entity-detail-editor')) return false;
     return !!editable?.matches?.('#page-content, #entity-freetext, #dp-editable');
   }
 
@@ -824,7 +827,7 @@
     _activeEditable = editable || _activeEditable;
     _activeChatInput = chatInput || (_activeChatInput?.isConnected ? _activeChatInput : null);
     _activePlainInput = plainInput || (_activePlainInput?.isConnected ? _activePlainInput : null);
-    _updateViewportVars();
+    if (enabled) _updateViewportVars();
     _ensureMainButton();
     _ensureEditBar();
     _ensureInputBar();
@@ -883,7 +886,7 @@
     _ensureAnnotationBar();
     document.addEventListener('meldex-cloud-mobile-viewport', (event) => {
       _viewportState = event.detail || {};
-      _updateViewportVars(_viewportState);
+      if (_isEnabled()) _updateViewportVars(_viewportState);
       _scheduleRefresh();
     });
     document.addEventListener('selectionchange', () => {
@@ -895,6 +898,3 @@
       if (!_isEnabled()) return;
       _saveSelection();
       _scheduleRefresh();
-      setTimeout(_scheduleRefresh, 180);
-      setTimeout(_scheduleRefresh, 420);
-    });

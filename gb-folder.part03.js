@@ -24,7 +24,11 @@ function _folderRefreshCurrentFolder() {
       { skipNavPush: true, skipSaveLastView: true },
     );
   }
-  if (_folderPath) return openFolder(_folderPath.split(/[\\/]/).pop() || _folderPath, _folderPath, { ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}) });
+  if (_folderPath) return openFolder(_folderPath.split(/[\\/]/).pop() || _folderPath, _folderPath, {
+    ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}),
+    keepInteractionSurface: true, skipShowView: true, skipNavPush: true,
+    skipSaveLastView: true, skipGlobalUi: true, reportError: true,
+  });
   return Promise.resolve();
 }
 

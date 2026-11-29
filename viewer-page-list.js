@@ -10,6 +10,7 @@
   const mode = document.getElementById('viewer-pages-mode');
   const first = document.getElementById('viewer-pages-first');
   const direction = document.getElementById('viewer-pages-direction');
+  const showHiddenToggle = document.getElementById('viewer-pages-show-hidden');
   const thumbnailSettings = document.getElementById('viewer-pages-thumbnail-settings');
   const thumbnailSize = document.getElementById('viewer-pages-thumbnail-size');
   const thumbnailFit = document.getElementById('viewer-pages-thumbnail-fit');
@@ -74,7 +75,11 @@
     return button;
   }
   let identity = '', source = null, signature = '', groups = [], indexRows = [];
+  let scrollTargetItems = null, scrollTargetKey = '';
+  let showHiddenPages = false;
+  let displayOrdinal = [];
   let visible = false, width = 200, frame = 0, version = 0, rendering = false;
+  let thumbnailColumns = 0;
   let documentRef = null;
   let extraEntries = [], folderEntries = [], folderRequest = null;
   async function loadFolder() {
@@ -130,6 +135,7 @@
   function resizeThumbnails() {
     if (!visible || isEpub()) return;
     const columns = mode.value === 'spread' ? 2 : 1;
+    thumbnailColumns = columns;
     const gridWidth = thumbnailFit.checked ? scroll.clientWidth : Number(thumbnailSize.value) * columns;
     const height = Math.ceil(gridWidth / columns * THUMBNAIL_MAX_ASPECT_HEIGHT);
     rowsHost.style.setProperty('--viewer-grid-width', gridWidth + 'px');
@@ -150,8 +156,11 @@
       const saved = prefs.read(identity);
       thumbnailSize.value = Number.isFinite(saved.thumbnailSize) ? saved.thumbnailSize : defaultThumbnailSize;
       savedThumbnailSize = Number(thumbnailSize.value);
+      thumbnailColumns = 0;
       thumbnailFit.checked = saved.thumbnailFit !== false;
       thumbnailSize.disabled = thumbnailFit.checked;
+      showHiddenPages = false;
+      if (showHiddenToggle) showHiddenToggle.checked = false;
       window.GBUI?.refreshRangeFill(thumbnailSize);
       visible = saved.visible === true;
       width = Number.isFinite(saved.width) ? Math.max(160, Math.min(480, saved.width)) : 200;
@@ -169,12 +178,15 @@
     if (!visible) {
       // 閉じている間はページの組み分けを作らない。開いた時に作り直す（起動直後の最初の画像を待たせない）。
       source = null;
+      scrollTargetItems = null; scrollTargetKey = '';
       return;
     }
     const epub = isEpub();
     thumbnailSettings.hidden = epub;
     if (epub) { syncEpub(reveal); return; }
-    resizeThumbnails();
+    // 幅の変化はResizeObserver、設定の変更は各入力で反映する。
+    // ページの位置や寸法の通知ごとに同じ幅を読み、本文の配置を強制し直さない。
+    if (thumbnailColumns !== (mode.value === 'spread' ? 2 : 1)) resizeThumbnails();
     if (heading && heading.textContent !== 'ページ一覧') heading.textContent = 'ページ一覧';
     const items = Scene.getItems();
     const names = new Set(items.map(item => item.name));
@@ -182,14 +194,31 @@
     const nextSignature = mode.value + ':' + (Scene.getDirection?.() || '') + ':' + first.value + ':' + Scene.getIndex() + ':' + items.map((item, index) => item.w + 'x' + item.h + (Scene.isPdfPageHidden(index) ? 'h' : '')).join(',') + ':' + extraEntries.length;
     if (source !== items || signature !== nextSignature) {
       source = items; signature = nextSignature;
-      groups = []; indexRows = [];
-      for (let i = 0; i < items.length;) {
-        let group = Scene.isPdfPageHidden(i) ? [i] : Scene.getGroup(i).filter((n, j) => n === i + j);
-        if (i < Scene.getIndex() && group.includes(Scene.getIndex())) group = group.filter(n => n < Scene.getIndex());
-        if (!group.length) break;
-        group.forEach(n => { indexRows[n] = groups.length; });
-        groups.push(group);
-        i += group.length;
+      groups = []; indexRows = []; displayOrdinal = [];
+      if (Scene.isPdf() && showHiddenPages) {
+        // 復元モードは通常ページを混ぜず、非表示ページだけを物理番号で並べる。
+        items.forEach((_, n) => {
+          if (Scene.isPdfPageHidden(n)) {
+            indexRows[n] = groups.length;
+            groups.push([n]);
+          }
+        });
+      } else {
+        const visited = new Set();
+        let ordinal = 0;
+        for (let i = 0; i < items.length; i++) {
+          if (Scene.isPdf() && Scene.isPdfPageHidden(i)) continue;
+          if (visited.has(i)) continue;
+          const physicalGroup = Scene.getGroup(i).filter(n => n >= 0 && n < items.length);
+          let group = physicalGroup.filter(n => !visited.has(n) && (!Scene.isPdf() || !Scene.isPdfPageHidden(n)));
+          if (!group.length) group = [i];
+          if (i < Scene.getIndex() && group.includes(Scene.getIndex())) group = group.filter(n => n < Scene.getIndex());
+          if (group.length) {
+            group.forEach(n => { indexRows[n] = groups.length; });
+            groups.push(group);
+            group.forEach(n => { visited.add(n); displayOrdinal[n] = ++ordinal; });
+          }
+        }
       }
       extraEntries.forEach((_, i) => groups.push([items.length + i]));
       // Keep complete spread groups together while sorting all folder files naturally.
@@ -206,7 +235,12 @@
     }
     if (visible) {
       const top = (indexRows[Scene.getIndex()] || 0) * rowHeight;
-      if (reveal || top < scroll.scrollTop || top + rowHeight > scroll.scrollTop + scroll.clientHeight) scroll.scrollTop = top;
+      const targetKey = [Scene.getIndex(), top, mode.value, first.value, direction.value].join(':');
+      // 同じページの寸法通知では、目次を再計測したり閲覧中のスクロールを戻したりしない。
+      if (reveal || scrollTargetItems !== items || scrollTargetKey !== targetKey) {
+        if (reveal || top < scroll.scrollTop || top + rowHeight > scroll.scrollTop + scroll.clientHeight) scroll.scrollTop = top;
+        scrollTargetItems = items; scrollTargetKey = targetKey;
+      }
       schedule();
       loadFolder();
     }
@@ -227,9 +261,10 @@
     button.dataset.index = index;
     const current = Scene.getGroup(Scene.getIndex()).includes(index);
     button.setAttribute('aria-current', current ? 'page' : 'false');
-    const label = Scene.isPdf() ? 'ページ ' + (index + 1) : item.name || item.path;
     const hidden = Scene.isPdfPageHidden(index);
-    const displayLabel = hidden ? label + '（非表示）' : label;
+    const hiddenRestore = Scene.isPdf() && showHiddenPages && hidden;
+    const label = Scene.isPdf() ? (hiddenRestore ? '非表示ページ' : 'ページ ' + (displayOrdinal[index] || index + 1)) : item.name || item.path;
+    const displayLabel = hiddenRestore ? 'このページを再表示' : (hidden ? label + '（非表示）' : label);
     button.title = displayLabel; button.setAttribute('aria-label', displayLabel);
     button.classList.toggle('viewer-page-hidden', hidden);
     const figure = document.createElement('span'); figure.className = 'viewer-page-figure';
@@ -292,14 +327,24 @@
       preview.appendChild(image);
     } else preview.textContent = item.type === 'video' ? '▶ 動画' : item.type === 'audio' ? '♪ 音声' : /\.pdf$/i.test(item.name) ? 'PDF' : 'ファイル';
     const text = document.createElement('span'); text.className = 'viewer-page-label';
-    text.textContent = Scene.isPdf() ? 'p' + (index + 1) + (hidden ? '（非表示）' : '') : displayLabel;
+    text.textContent = Scene.isPdf() ? (hiddenRestore ? '非表示' : 'p' + (displayOrdinal[index] || index + 1)) : displayLabel;
     figure.appendChild(text);
     button.appendChild(figure);
     // ページの編集（PDFだけ）の選択の印・ドラッグ・説明を付ける（viewer-page-edit.js）
-    window.MeldexViewerPageEdit?.decorateCell?.(button, index, { pdf: Scene.isPdf(), extra });
+    if (!hiddenRestore) window.MeldexViewerPageEdit?.decorateCell?.(button, index, { pdf: Scene.isPdf(), extra });
     button.onclick = async () => {
       if (hidden) {
-        Scene.flashStatus('目次の右クリックから、このページを再表示できます');
+        if (hiddenRestore && Scene.setPdfPagesHidden([index], false)) {
+          const remainingHidden = source.some((_, n) => n !== index && Scene.isPdfPageHidden(n));
+          if (!remainingHidden) {
+            showHiddenPages = false;
+            if (showHiddenToggle) showHiddenToggle.checked = false;
+          }
+          signature = ''; source = null; version++;
+          sync(true);
+        } else {
+          Scene.flashStatus('目次の設定から「非表示ページを復元」をオンにしてください');
+        }
         return;
       }
       Scene.pause();
@@ -319,6 +364,8 @@
   }
   function draw() {
     if (!visible || !source) return;
+    const focused = document.hasFocus() && rowsHost.contains(document.activeElement) ? document.activeElement.closest?.('.viewer-page-item') : null;
+    const focusedIndex = focused?.dataset.index;
     const begin = Math.max(0, Math.floor(scroll.scrollTop / rowHeight) - 1);
     const end = Math.min(groups.length, begin + Math.ceil(scroll.clientHeight / rowHeight) + 3);
     if (drawnVersion === version && drawnBegin === begin && drawnEnd === end) { pump(); return; }
@@ -344,11 +391,14 @@
       fragment.appendChild(row);
     }
     rowsHost.replaceChildren(fragment);
+    // 現在の行や縮小画像の更新で、Deleteなどの入力先を失わない。外の操作面からは奪わない。
+    if (focusedIndex != null) rowsHost.querySelector('.viewer-page-item[data-index="' + Number(focusedIndex) + '"]')?.focus({ preventScroll: true });
     pump();
   }
   // 本文のページを描き始めたら、描いている途中のサムネイルを止めて手を譲る（viewer-scene.js が知らせる）。
   let activeThumbnailTask = null;
-  window.addEventListener('viewer-pdf-busy', () => { try { activeThumbnailTask?.cancel(); } catch (_) {} });
+  let thumbnailBodyGeneration = 0;
+  window.addEventListener('viewer-pdf-busy', () => { thumbnailBodyGeneration++; try { activeThumbnailTask?.cancel(); } catch (_) {} });
   async function pump() {
     if (rendering || !visible || !documentRef) return;
     rendering = true;
@@ -358,7 +408,14 @@
         if (!cell) break;
         // 本文のページを描いている間は待つ。サムネイルもページ全体の画像を読み解くため、
         // 先に描くと、まだ見ていないページへ移った時の表示が遅れていた（2026-11-27）。
-        await Scene.whenPdfIdle?.();
+        // 本文の描画完了だけでなく、その画面更新を先に通す。直後の縮小画像の
+        // 読解・配置が本文の最初の表示を待たせないよう、別フレームへ譲る。
+        let bodyGeneration;
+        do {
+          bodyGeneration = thumbnailBodyGeneration;
+          await Scene.whenPdfIdle?.();
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        } while (visible && bodyGeneration !== thumbnailBodyGeneration);
         if (!visible || cell.dataset.pending !== 'true' || !cell.isConnected) continue;
         cell.dataset.pending = 'working';
         const index = Number(cell.dataset.index), stamp = version, doc = documentRef;
@@ -416,6 +473,22 @@
     resizeThumbnails();
     schedule();
   };
+  showHiddenToggle?.addEventListener('change', () => {
+    showHiddenPages = showHiddenToggle.checked;
+    // 復元一覧を選んだ直後に設定ポップアップがサムネイルを覆わないよう閉じる。
+    const settingsPopup = document.getElementById('viewer-pages-settings-popup');
+    const settingsToggle = document.getElementById('viewer-pages-settings-toggle');
+    if (settingsPopup?.hidden === false) {
+      settingsPopup.hidden = true;
+      settingsToggle?.setAttribute('aria-expanded', 'false');
+      settingsToggle?.setAttribute('aria-label', '目次の設定を開く');
+      if (settingsToggle) settingsToggle.title = '目次の設定';
+    }
+    signature = '';
+    source = null;
+    version++;
+    sync(true);
+  });
   thumbnailSize.oninput = () => { resizeThumbnails(); schedule(); };
   thumbnailSize.onchange = () => {
     const next = Number(thumbnailSize.value);

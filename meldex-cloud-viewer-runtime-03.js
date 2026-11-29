@@ -4322,17 +4322,23 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
 
   function close() {
     if (!active) return;
-    clearTimeout(active.hoverTimer);
-    active.submenu?.remove();
-    active.menu.remove();
-    document.removeEventListener('pointerdown', active.outside, true);
-    document.removeEventListener('keydown', active.keydown, true);
-    document.removeEventListener('mousemove', active.mousemove);
-    const restore = active.restoreFocus;
-    const onClose = active.onClose;
+    const closing = active;
     active = null;
+    clearTimeout(closing.hoverTimer);
+    document.removeEventListener('pointerdown', closing.outside, true);
+    document.removeEventListener('keydown', closing.keydown, true);
+    document.removeEventListener('mousemove', closing.mousemove);
+    const restore = closing.restoreFocus;
+    const onClose = closing.onClose;
+    // フォーカス中の要素を先に消すと一度bodyへ落ち、呼出元へ戻す際にも
+    // 配置計算が走る。接続中に引き渡し、focusイベントで新しいメニューが
+    // 開かれても、この回のメニューだけを除去する。
+    if (restore && !closing.menu.contains(restore) && !closing.submenu?.contains(restore)) {
+      restore.focus?.({ preventScroll: true });
+    }
+    closing.submenu?.remove();
+    closing.menu.remove();
     _notifyLayout();
-    restore?.focus?.({ preventScroll: true });
     try { onClose?.(); } catch (error) { console.warn('[MeldexContextMenuUI] onClose failed', error); }
   }
 
@@ -4562,7 +4568,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     return menu;
   }
 
-  global.MeldexContextMenuUI = Object.freeze({ openAt, close, isOpen: () => !!active,
+  global.MeldexContextMenuUI = Object.freeze({ openAt, close, isOpen: () => !!active, notifyLayout: _notifyLayout,
     contains: target => !!(active?.menu.contains(target) || active?.submenu?.contains(target)),
   });
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -6397,7 +6403,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     return _pdfjsPromise;
   }
 
-  async function openDocument(url) {
+  async function openDocument(url, options) {
     const lib = await ensurePdfjs();
     // 編集後の再読込でも、同じ画面のワーカーを使う。文書のdestroyとは寿命を分ける。
     // PDF.jsは明示的に渡されたworkerを文書終了時に破棄しない。
@@ -6416,7 +6422,8 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     }
     // 全体は順に読み込み（stream）、足りない部分だけ範囲指定で取る。先回りの範囲取得（autoFetch）は
     // 表示に要る部分の取得と取り合うため行わない（2026-11-27 計測。168MBのスキャンPDFで開くまで5〜10%短縮）。
-    return lib.getDocument({ url, disableAutoFetch: true, ...(worker ? { worker } : {}) }).promise;
+    const source = options?.data ? { data: options.data, docBaseUrl: new URL(url, document.baseURI).href } : { url };
+    return lib.getDocument({ ...source, disableAutoFetch: true, ...(worker ? { worker } : {}) }).promise;
   }
 
   window.addEventListener?.('pagehide', event => {
@@ -8677,6 +8684,551 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
 
 ;
 
+/* === viewer-history.js === */
+;
+/* 単独ビューワーの履歴。注釈の部品を後から読んでもPDF保存の履歴を保持する。 */
+(function () {
+  'use strict';
+  const localHistory = [], localRedo = [];
+  let localHistoryBusy = false;
+  let localReservations = 0, localHistoryGeneration = 0, localCaptureReservation = null, localReservationWave = null;
+  function appendLocalHistory(entry) {
+    if (localCaptureReservation) {
+      const index = localHistory.indexOf(localCaptureReservation.entry);
+      if (index < 0) return false;
+      localHistory[index] = entry;
+      localCaptureReservation.finish();
+    } else localHistory.push(entry);
+    localHistoryGeneration++; localRedo.length = 0;
+    return true;
+  }
+  function reserveLocalHistory(label) {
+    if (window.parent !== window || localHistoryBusy) return null;
+    if (!localReservations) localReservationWave = { redo: localRedo.slice(), generation: localHistoryGeneration };
+    const entry = { label }, wave = localReservationWave;
+    localHistory.push(entry); localRedo.length = 0; localReservations++;
+    let finished = false;
+    const reservation = {
+      entry,
+      finish() { if (!finished) { finished = true; localReservations--; } },
+      capture(register) {
+        if (finished) return false;
+        const previous = localCaptureReservation;
+        localCaptureReservation = reservation;
+        try { return register(); }
+        finally { localCaptureReservation = previous; reservation.cancel(); }
+      },
+      cancel() {
+        if (finished) return;
+        const index = localHistory.indexOf(entry);
+        if (index >= 0) localHistory.splice(index, 1);
+        reservation.finish();
+        if (!localReservations && localHistoryGeneration === wave.generation) {
+          localRedo.splice(0, localRedo.length, ...wave.redo);
+        }
+      },
+    };
+    return reservation;
+  }
+  async function replayLocalHistory(redo) {
+    if (localHistoryBusy || localReservations || window.parent !== window) return false;
+    const from = redo ? localRedo : localHistory, to = redo ? localHistory : localRedo;
+    const entry = from.at(-1);
+    if (!entry) return false;
+    if (entry.undo && window.MeldexEmbeddedMetadata?.hasPendingMemos?.()) {
+      window.MeldexViewerScene?.flashStatus?.('メモの保存が終わってから履歴を操作してください', 5000);
+      return false;
+    }
+    localHistoryBusy = true;
+    try {
+      await (redo ? entry.redo : entry.undo)();
+      from.pop(); to.push(entry);
+      return true;
+    } catch (error) {
+      if (entry.onError) entry.onError(error);
+      else window.MeldexViewerScene?.flashStatus?.('履歴を適用できませんでした: ' + (error?.message || error), 5000);
+      return false;
+    }
+    finally { localHistoryBusy = false; }
+  }
+  document.addEventListener('keydown', event => {
+    if (window.parent !== window || !(event.ctrlKey || event.metaKey) || event.altKey
+      || event.target.closest?.('input,textarea,[contenteditable=true]')) return;
+    const key = event.key.toLowerCase();
+    if (key !== 'z' && key !== 'y') return;
+    event.preventDefault(); event.stopImmediatePropagation();
+    void replayLocalHistory(key === 'y' || event.shiftKey);
+  }, true);
+  // 単独版では共通の本体履歴がない。評価・メモも注釈と同じ順序で戻す。
+  window.MeldexViewerHistory = Object.freeze({
+    reserve: reserveLocalHistory,
+    replay: replayLocalHistory,
+    canUndo: () => !localHistoryBusy && !localReservations && localHistory.length > 0,
+    canRedo: () => !localHistoryBusy && !localReservations && localRedo.length > 0,
+    pushEntry(entry) {
+      if (window.parent !== window || localHistoryBusy || typeof entry?.undo !== 'function' || typeof entry?.redo !== 'function') return false;
+      return appendLocalHistory(entry);
+    },
+    push(label, undo, redo) {
+      if (window.parent !== window || localHistoryBusy || typeof undo !== 'function' || typeof redo !== 'function') return false;
+      return appendLocalHistory({ label, undo, redo });
+    },
+  });
+})();
+
+;
+
+/* === gb-delete-impact-warning.js === */
+;
+/* gb-delete-impact-warning.js
+ * ファイル参照整合性・削除警告・全ファイルバックリンク実装計画 Phase 4:
+ * 削除確認ダイアログへの被参照警告の統合。
+ *
+ * 計画書: app/docs/file-reference-integrity-and-backlinks-plan-2026-07-31.md §2.2・§10.1
+ * Phase0委任: app/docs/file-reference-integrity-phase0-2026-08-01/notes.md §4「4c」
+ *
+ * 完全削除など確認が必要な操作には被参照件数を表示し、ゴミ箱＋Undo/Redo＋共通履歴で
+ * 回復できる通常削除には、同じ整合性トークンだけを非表示で取得する薄いレイヤー。
+ * サーバー側の判定・カウントは一切行わず、削除影響照会（POST /references/delete-impact。
+ * apiPost が API ベース URL を前置するため、ここでは `/api` を自分で付けないこと —
+ * 付けると `/api/api/...` になり常に失敗し、削除確認そのものが黙って中止されていた
+ * 〔2026-08-18 実UI検査で判明。承認済みバックログ完了計画 Track A-4〕）
+ * （meldex_api_reference_delete_impact.py）の結果をそのままDOMへ反映する。
+ *
+ * 影響照会が完了しtokenを発行できた場合だけ確認操作を有効にする。削除APIは
+ * tokenを再検証するため、UIを迂回しても被参照ありの削除は進まない。
+ *
+ * [2026-08-01 フェーズB徹底チェック 修正3(b)] 大きなフォルダの削除影響照会は
+ * 数百ms〜数秒かかることがある。以前は confirmDeleteWithImpact が照会完了を
+ * 待ってから cfConfirm を呼んでいたため、確認ダイアログの表示自体が照会の
+ * 遅さに引きずられてブロックされ、さらに照会がタイムアウト/失敗すると
+ * 警告なしのまま静かに進んでいた（「遅いほど警告が消える」）。
+ * 今は確認ダイアログを即座に表示し、「参照を確認しています…」のプレースホルダー
+ * を非同期の実結果へ差し替える。照会失敗時は「参照0件」と偽らず、明示的に
+ * 確認できなかった旨を表示する（黙って消さない）。
+ */
+(function () {
+  'use strict';
+
+  // 参照元の内訳表示の上限（計画書§2.2「代表的な参照元」）。API応答の
+  // sources 自体も50件で切り詰められているが、UI表示はさらに少なく絞る。
+  const NAMES_SHOWN = 3;
+
+  function _isNonEmptyString(value) {
+    return typeof value === 'string' && value.trim() !== '';
+  }
+
+  function targetFor(raw, overrides) {
+    const source = raw && typeof raw === 'object' ? raw : {};
+    const extra = overrides && typeof overrides === 'object' ? overrides : {};
+    const path = extra.path || source.path || '';
+    const type = extra.kind || source.kind || source.type;
+    const target = { path, kind: type === 'folder' || type === 'directory' ? 'folder' : 'file' };
+    const assetId = extra.assetId || extra.asset_id || source.assetId || source.asset_id;
+    if (_isNonEmptyString(assetId)) target.assetId = String(assetId);
+    const physicalPath = extra.physicalPath || extra._physicalPath || source.physicalPath || source._physicalPath;
+    if (_isNonEmptyString(physicalPath)) target.physicalPath = String(physicalPath);
+    return target;
+  }
+
+  function _toDeleteImpactItems(targets) {
+    const list = Array.isArray(targets) ? targets : [targets];
+    return list
+      .map((t) => {
+        if (_isNonEmptyString(t)) return { path: t, kind: 'file' };
+        if (t && typeof t === 'object' && _isNonEmptyString(t.path)) {
+          const item = { path: t.path, kind: t.kind || (t.type === 'folder' ? 'folder' : 'file') };
+          // フェーズB徹底チェック 修正1: assetId（改名・移動をまたいで不変の
+          // 安定ID）を捨てずにサーバーへ渡す。camelCase/snake_caseどちらの
+          // 呼び出し元にも対応する（呼び出し元は現状どちらも持たないことが
+          // 多いが、将来 assetId を持つ呼び出し元が現れてもここで欠落しない）。
+          const assetId = t.assetId || t.asset_id;
+          if (_isNonEmptyString(assetId)) item.assetId = assetId;
+          const physicalPath = t.physicalPath || t._physicalPath;
+          if (_isNonEmptyString(physicalPath)) item.physicalPath = physicalPath;
+          return item;
+        }
+        return null;
+      })
+      .filter(Boolean);
+  }
+
+  // サーバーへの照会本体。通信失敗・タイムアウト・ok!==true はすべて
+  // failed:true として区別する（「参照なし」と黙って丸め込まない。修正3(b)）。
+  async function _fetchDeleteImpactWithStatus(items, operation = 'trash', signal = null) {
+    if (!items.length) return { impact: null, failed: false };
+    if (typeof apiPost !== 'function') return { impact: null, failed: true };
+    try {
+      const result = await apiPost('/references/delete-impact', { items, operation }, { silentError: true, ...(signal ? { signal } : {}) });
+      if (result && result.ok) return { impact: result, failed: false };
+      return { impact: null, failed: true, reason: String(result?.error || result?.message || '') };
+    } catch (error) {
+      return { impact: null, failed: true, reason: String(error?.userMessage || error?.message || error || '') };
+    }
+  }
+
+  // 参照の確認に失敗して削除を中止した時の表示。原因（通信・保存先のエラー）を必ず添える。
+  function _impactFailureMessage(reason, fallback) {
+    const base = fallback || '参照の確認に失敗したため、削除を中止しました';
+    const detail = String(reason || '').trim();
+    return detail ? `${base}（原因: ${detail}）` : `${base}。`;
+  }
+
+  // targets: パス文字列の配列、または {path, kind, assetId} オブジェクトの配列。
+  // 通信失敗時は null を返す（後方互換の公開API。失敗と「確認できたが0件」を
+  // 区別したい場合は confirmDeleteWithImpact 側の非同期差し替えを使うこと）。
+  async function fetchDeleteImpact(targets) {
+    const items = _toDeleteImpactItems(targets);
+    const { impact } = await _fetchDeleteImpactWithStatus(items, 'trash');
+    return impact;
+  }
+
+  // impact/itemCountから警告本文の子要素を組み立て、box（既存DOM要素）へ
+  // 追加する。buildWarningNode（同期一括版）と confirmDeleteWithImpact
+  // （非同期プレースホルダー差し替え版）の共通描画ロジック。
+  // 戻り値: 実際に何か表示すべき内容があったかどうか（false なら警告不要）。
+  function _renderWarningContent(box, impact, itemCount) {
+    const sourceCount = Number((impact && impact.sourceFileCount) || 0);
+    const incomplete = impact ? impact.complete === false : false;
+
+    if (sourceCount > 0) {
+      const headline = document.createElement('div');
+      headline.className = 'gb-delete-impact-warning-headline';
+      headline.dataset.e2eId = 'delete-impact-warning-headline';
+      headline.textContent = itemCount > 1
+        ? `削除対象は合計 ${sourceCount} 件のファイルから参照されています`
+        : `このファイルは ${sourceCount} 件のファイルから参照されています`;
+      box.appendChild(headline);
+
+      const names = (impact.sources || [])
+        .map((s) => (s && (s.display_name || s.source_path)) || '')
+        .filter(_isNonEmptyString);
+      if (names.length) {
+        const list = document.createElement('div');
+        list.className = 'gb-delete-impact-warning-list';
+        list.dataset.e2eId = 'delete-impact-warning-list';
+        const shown = names.slice(0, NAMES_SHOWN);
+        const restCount = sourceCount - shown.length;
+        list.textContent = restCount > 0 ? `${shown.join('、')} ほか${restCount}件` : shown.join('、');
+        box.appendChild(list);
+      }
+    }
+
+    if (incomplete) {
+      const note = document.createElement('div');
+      note.className = 'gb-delete-impact-warning-incomplete';
+      note.dataset.e2eId = 'delete-impact-warning-incomplete';
+      note.textContent = '一部の参照先を確認できませんでした。ゴミ箱へ移動できますが、表示されていない参照が残る可能性があります。完全削除は安全のため実行できません。';
+      box.appendChild(note);
+    }
+
+    // インポート・機能生成ファイル保護計画 Phase 2: 削除対象が機能の保存先
+    // （Xブックマーク・Web Clipper・外部インポート・スタッフ管理・クイックメモ・
+    // エクスポート等）またはその祖先フォルダの場合の専用警告。削除はブロック
+    // しない（案1「移動追従＋削除警告」）。
+    const featureSaveDirs = Array.isArray(impact && impact.featureSaveDirs) ? impact.featureSaveDirs : [];
+    const shownLabels = new Set();
+    featureSaveDirs.forEach((item) => {
+      const label = item && item.label;
+      if (!_isNonEmptyString(label) || shownLabels.has(label)) return;
+      shownLabels.add(label);
+      const note = document.createElement('div');
+      note.className = 'gb-delete-impact-warning-feature-save-dir';
+      note.dataset.e2eId = 'delete-impact-warning-feature-save-dir';
+      note.textContent = `このフォルダは${label}の保存先です。削除すると、次にこの機能を使うときに既定の場所へ新しく作り直されます`;
+      box.appendChild(note);
+    });
+
+    return sourceCount > 0 || incomplete || shownLabels.size > 0;
+  }
+
+  // impact（fetchDeleteImpactの戻り値）から警告DOM要素を組み立てる。
+  // 警告が不要（被参照0件かつ索引完全）なら null を返す。
+  // itemCount: 削除対象トップレベル項目数（文言の単数/複数切替に使う）。
+  function buildWarningNode(impact, itemCount) {
+    if (!impact) return null;
+    const box = document.createElement('div');
+    // gb-confirm-message を継承させることで、cfConfirm/_enhanceCfDialog の
+    // aria-describedby 収集にも自動的に含まれる（app/gb-ui.part03.css の
+    // .gb-delete-impact-warning が見た目を通常削除と区別する）。
+    box.className = 'gb-confirm-message gb-delete-impact-warning';
+    box.setAttribute('role', 'note');
+    box.dataset.e2eId = 'delete-impact-warning';
+    const hasContent = _renderWarningContent(box, impact, itemCount);
+    return hasContent ? box : null;
+  }
+
+  // 照会中に確認ダイアログへ即座に差し込むプレースホルダー。
+  function _buildLoadingNode() {
+    const box = document.createElement('div');
+    box.className = 'gb-confirm-message gb-delete-impact-warning gb-delete-impact-warning-loading';
+    box.setAttribute('role', 'note');
+    box.setAttribute('aria-live', 'polite');
+    box.dataset.e2eId = 'delete-impact-warning';
+    const note = document.createElement('div');
+    note.className = 'gb-delete-impact-warning-loading-text';
+    note.dataset.e2eId = 'delete-impact-warning-loading';
+    note.textContent = '参照を確認しています…';
+    box.appendChild(note);
+    return box;
+  }
+
+  // 非同期の照会結果を、既にダイアログへ挿入済みのプレースホルダーboxへ
+  // 差し替える。box自体はDOMへ挿入済みのため、中身を書き換えるだけで表示中の
+  // ダイアログへ即座に反映される（cfConfirmはextraNodeを参照渡しでDOMへ
+  // 挿入するため）。ダイアログが既に閉じられていた場合（box.isConnected===false）
+  // は何もしない。
+  function _applyDeleteImpactResult(box, itemCount, impact, failed) {
+    if (!box || !box.isConnected) return;
+    box.classList.remove('gb-delete-impact-warning-loading');
+    box.removeAttribute('aria-live');
+    box.innerHTML = '';
+
+    if (failed) {
+      // 照会失敗・タイムアウト時は「参照0件」と偽らず、確認できなかった旨を
+      // 明示する（修正3(b): 黙って警告を消さない）。
+      const note = document.createElement('div');
+      note.className = 'gb-delete-impact-warning-incomplete';
+      note.dataset.e2eId = 'delete-impact-warning-failed';
+      note.textContent = '参照の確認ができませんでした';
+      box.appendChild(note);
+      return;
+    }
+
+    const hasContent = _renderWarningContent(box, impact, itemCount);
+    if (!hasContent) {
+      // 警告不要と判明 → プレースホルダーごと消して通常の削除確認と同じ
+      // 見た目に戻す。
+      box.remove();
+    }
+  }
+
+  // 削除確認ダイアログを、被参照警告つきで表示する共通入口。
+  // 既存の cfConfirm(message, options) と同じ戻り値（Promise<boolean>）。
+  // targets が空、cfConfirm未読込の場合は従来どおり確認は出す（警告が出せない
+  // ことを理由に確認自体を省略しない）。被参照の照会はダイアログ表示を
+  // ブロックしない（修正3(b)）。
+  function confirmationPayload(confirmation) {
+    if (!confirmation || typeof confirmation !== 'object') return {};
+    const payload = {};
+    if (Array.isArray(confirmation.confirmations) && confirmation.confirmations.length) {
+      payload.confirmations = confirmation.confirmations;
+    }
+    const confirmationToken = String(confirmation.confirmationToken || '');
+    const graphRevision = String(confirmation.graphRevision || '');
+    if (confirmationToken && graphRevision) {
+      payload.confirmationToken = confirmationToken;
+      payload.graphRevision = graphRevision;
+    }
+    return payload;
+  }
+
+  async function confirmDeleteWithImpact(targets, message, options) {
+    if (typeof cfConfirm !== 'function') return false;
+    const items = _toDeleteImpactItems(targets);
+    const opts = Object.assign({}, options || {});
+    const operation = opts.operation === 'permanent' ? 'permanent' : 'trash';
+    delete opts.operation;
+    if (!items.length) {
+      return cfConfirm(message, opts);
+    }
+    const { impact, failed, reason } = await _fetchDeleteImpactWithStatus(items, operation, opts.signal || null);
+    if (failed || !impact || (operation === 'permanent' && impact.complete === false)) {
+      if (typeof cfAlert === 'function') {
+        await cfAlert(failed || !impact ? _impactFailureMessage(reason) : '参照の確認が不完全なため、完全削除を中止しました。');
+      }
+      return false;
+    }
+    const warning = buildWarningNode(impact, items.length);
+    if (warning) opts.extraNode = warning;
+    if (!await cfConfirm(message, opts)) return false;
+    return {
+      confirmed: true,
+      confirmationToken: impact.confirmationToken,
+      graphRevision: impact.graphRevision,
+      confirmations: impact.confirmations,
+      operation,
+    };
+  }
+
+  // ゴミ箱とUndo/Redoで回復できる操作向け。参照グラフの整合性トークンは従来どおり
+  // 取得するが、利用者を確認ダイアログで止めない。照会に失敗した場合は安全側で中止する。
+  async function authorizeReversibleDelete(targets, options) {
+    const items = _toDeleteImpactItems(targets);
+    const opts = Object.assign({}, options || {});
+    if (!items.length) return { confirmed: true, operation: 'trash' };
+    const { impact, failed, reason } = await _fetchDeleteImpactWithStatus(items, 'trash', opts.signal || null);
+    if (failed || !impact) {
+      const message = _impactFailureMessage(reason);
+      if (typeof cfAlert === 'function') await cfAlert(message);
+      else if (typeof showStatus === 'function') showStatus(message, true);
+      return false;
+    }
+    return {
+      confirmed: true,
+      confirmationToken: impact.confirmationToken,
+      graphRevision: impact.graphRevision,
+      confirmations: impact.confirmations,
+      operation: 'trash',
+    };
+  }
+
+  window.MeldexDeleteImpactWarning = {
+    fetchDeleteImpact,
+    buildWarningNode,
+    confirmDeleteWithImpact,
+    authorizeReversibleDelete,
+    confirmationPayload,
+    targetFor,
+  };
+})();
+
+;
+
+/* === viewer-created-file-history.js === */
+;
+/* 別名で作ったPDFの履歴。原本を編集し直さず、出力だけをゴミ箱へ移して戻す。 */
+(function () {
+  'use strict';
+  const normalize = value => String(value || '').replace(/\\/g, '/');
+  function capture(options) {
+    const { sourcePath, label = '別PDFを保存' } = options;
+    const owner = window.parent !== window ? window.parent : window;
+    const main = typeof owner.pushCreatedOutlinerItemHistory === 'function';
+    if (main && owner !== window && owner.MeldexViewerCreatedFiles) {
+      return owner.MeldexViewerCreatedFiles.capture({ ...options, viewerWindow: window });
+    }
+    const view = options.viewerWindow || window;
+    const viewAlive = () => !main || view === window || !!view.frameElement?.isConnected;
+    const native = !main && new URL(window.location.href).searchParams.get('native') === '1';
+    const context = () => JSON.stringify({
+      mode: owner.MeldexRuntimeAdapter?.getMode?.(),
+      workspace: owner.MeldexRuntimeAdapter?.getWorkspaceState?.(),
+      scope: owner.MeldexFileIcons?.scope?.(),
+      actor: owner.MeldexProfileIdentity?.getStableActorId?.(),
+      root: main ? null : window.MeldexViewerScene?.currentRootPath?.(),
+    });
+    const snapshot = context(), provider = owner.MeldexStorageAdapter?.getProvider?.();
+    const current = () => context() === snapshot && owner.MeldexStorageAdapter?.getProvider?.() === provider;
+    const assertContext = () => { if (!current()) throw new Error('作業先が変わったため履歴を適用できません'); };
+    const reservation = main
+      ? owner.historyReserve(label, '', '', { preserveRedoOnCancel: true })
+      : window.MeldexViewerHistory?.reserve?.(label);
+    if (!reservation) throw new Error('履歴の操作が終わってから保存してください');
+    let committed = false, released = false;
+    const transport = main ? owner : window;
+    const navigate = async (from, to) => {
+      if (!viewAlive()) return;
+      const scene = view.MeldexViewerScene;
+      if (!current() || !scene || normalize(scene.getPdfPath?.()) !== normalize(from)) return;
+      if (main && typeof owner.openMedia === 'function') {
+        await owner.openMedia(normalize(to).split('/').pop(), to, 'pdf');
+      } else {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('file'); url.searchParams.delete('folder'); url.searchParams.set('pdf', to);
+        await scene.reopenWithUrl(url.href);
+      }
+    };
+    const ticket = {
+      cancel() { if (!released) { released = true; reservation.cancel(); } },
+      async write(endpoint, body, requestOptions) {
+        try {
+          assertContext();
+          const request = JSON.parse(JSON.stringify(body));
+          if (request.sources?.length) {
+            const source = request.sources[0];
+            const latest = await transport.apiFetch('/pdf-pages/state?path=' + encodeURIComponent(source.path), { silentError: true });
+            if (String(latest?.etag || '') !== source.etag) throw new Error('候補PDFが変更されています。もう一度照合してください');
+          }
+          assertContext();
+          const result = await transport.apiPost(endpoint, request, requestOptions);
+          if (!result || result.ok === false) throw new Error('別ファイルへ保存できませんでした');
+          return ticket.commit(result) ? result : null;
+        } finally { ticket.cancel(); }
+      },
+      async exportOcrJob(body, label) {
+        try {
+          assertContext();
+          const result = await transport.MeldexOperationProgress.runRemoteJob({
+            endpoint: '/api/viewer-ocr', body, label, kind: 'viewer-ocr', fastInitialPoll: true,
+            ownerFrame: main && viewAlive() ? view.frameElement : null,
+            ownerDocument: main && viewAlive() ? view.document : null,
+          });
+          return result && ticket.commit(result) ? result : null;
+        } finally { ticket.cancel(); }
+      },
+      commit(result) {
+        if (committed) return true;
+        if (!current()) { ticket.cancel(); return false; }
+        const output = String(result?.destination || result?.path || ''), etag = String(result?.etag || '');
+        if (!output || !etag || normalize(output) === normalize(sourcePath)) {
+          throw new Error('保存先の履歴に必要な情報を確認できません');
+        }
+        const item = { path: output, type: 'pdf' };
+        let outputWasOpen = false;
+        const rememberOutput = value => { outputWasOpen = viewAlive() && normalize(view.MeldexViewerScene?.getPdfPath?.()) === normalize(value.path); };
+        const beforeUndo = async value => {
+          assertContext();
+          rememberOutput(value);
+          const metadata = await owner.apiFetch('/file?path=' + encodeURIComponent(value.path) + '&metadata_only=1', { silentError: true });
+          assertContext();
+          if (String(metadata?.etag || '') !== etag) throw new Error('保存後にPDFが変更されたため取り消しを中止しました');
+        };
+        const register = () => {
+          if (main) return owner.pushCreatedOutlinerItemHistory(item, label, {
+            scope: '', beforeUndo, beforeRedo: assertContext,
+            onUndo: value => navigate(value.path, sourcePath),
+            onRedo: value => outputWasOpen ? navigate(sourcePath, value.path) : undefined,
+          });
+          let trashRef = null;
+          const nativeReceipt = result.created_file_history;
+          if (native && !nativeReceipt?.token) throw new Error('単独版の作成履歴を確認できません');
+          const show = async (from, to) => {
+            try { await navigate(from, to); }
+            catch { window.MeldexViewerScene?.flashStatus?.('ファイルの履歴は適用しました。表示するファイルを開き直してください', 5000); }
+          };
+          return window.MeldexViewerHistory.push(label, async () => {
+            if (native) {
+              assertContext();
+              rememberOutput(item);
+              await window.apiPost('/pdf-pages/output-history', { token: nativeReceipt.token, action: 'undo' }, { silentError: true });
+            } else {
+              await beforeUndo(item);
+              const warning = window.MeldexDeleteImpactWarning;
+              const confirmation = await warning.authorizeReversibleDelete([{ path: item.path, kind: 'file' }]);
+              if (!confirmation) throw new Error('参照を確認できません');
+              assertContext();
+              const deleted = await window.apiPost('/outliner/delete-batch', {
+                items: [{ path: item.path, kind: 'file' }], ...warning.confirmationPayload(confirmation),
+              }, { silentError: true });
+              const row = deleted?.results?.[0];
+              if (!row?.ok || !row.value?.trash_name) throw new Error(row?.error || '作ったPDFをゴミ箱へ移せません');
+              trashRef = row.value;
+            }
+            await show(item.path, sourcePath);
+          }, async () => {
+            assertContext();
+            const restored = native
+              ? await window.apiPost('/pdf-pages/output-history', { token: nativeReceipt.token, action: 'redo' }, { silentError: true })
+              : await window.apiPost('/outliner/restore', { trash_name: trashRef.trash_name, trash_root: trashRef.trash_root || '' }, { silentError: true });
+            item.path = restored?.restored_to || restored?.restored_path || item.path;
+            trashRef = null;
+            if (outputWasOpen) await show(sourcePath, item.path);
+          });
+        };
+        const entry = reservation.capture(register);
+        if (!entry) throw new Error('作成したPDFの履歴を登録できません');
+        committed = true;
+        return true;
+      },
+    };
+    return ticket;
+  }
+  window.MeldexViewerCreatedFiles = Object.freeze({ capture });
+})();
+
+;
+
 /* === meldex-local-model-ui.js === */
 ;
 /* Shared opt-in model fetch/remove confirmation for local viewer engines. */
@@ -9111,7 +9663,10 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     const response = await window.fetch('/api/pdf-pages' + path, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
-    const value = await response.json();
+    const value = await response.json().catch(error => {
+      if (response.ok) throw error;
+      return {};
+    });
     if (!response.ok) throw new Error(typeof value.detail === 'string' ? value.detail : 'PDFの校正を利用できません');
     return value;
   }
@@ -9194,6 +9749,8 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
       if (!capability[body.engine]?.installed) return install(true);
     }
     return progress().runRemoteJob({ endpoint: '/api/viewer-ocr', body, label, quiet,
+      fastInitialPoll: body.action === 'export',
+      canPoll: quiet && body.action === 'read' ? () => !scene()?.isPdfBusy?.() : undefined,
       kind: body.action === 'install' ? 'download' : 'viewer-ocr',
       ownerFrame: window.frameElement, ownerDocument: document,
       onComplete: result => {
@@ -9227,9 +9784,19 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     clearNativeRegion();
     const generation = ++sceneGeneration;
     if (!capability || !local()) return;
+    if (scene()?.isPdf?.()) {
+      // 保存後の本文を先に表示する。OCRの保存済み情報の読込は描画と競合させない。
+      await scene()?.whenPdfIdle?.();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      if (generation !== sceneGeneration) return;
+    }
     for (const target of currentTargets()) {
       const path = target.item.path;
       await target.media._viewerNativeTextReady;
+      // フレームや文字を待つ間に、次の編集・描画が始まる場合もある。
+      // 読込を始める直前にも本文の処理を待ち、置換済みの場面を捨てる。
+      if (scene()?.isPdf?.()) await scene()?.whenPdfIdle?.();
+      if (generation !== sceneGeneration) return;
       const result = await job({ action: 'read', path, page: scene().isPdf() ? target.item.pageNum : 1, engine }, '', { quiet: true });
       if (generation !== sceneGeneration) return;
       apply(result, path);
@@ -9337,6 +9904,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     });
     const proofStatePath = state.state_path || statePath;
     const pageMap = new Map(state.pages.map(page => [page.page, page]));
+    let proofClosed = false;
     const summary = document.createElement('p');
     summary.className = 'gb-section-desc';
     summary.dataset.e2eId = 'ocr-proofing-progress';
@@ -9377,14 +9945,14 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
           const evidence = document.createElement('small'); evidence.textContent = candidate.evidence ? ` 根拠：${candidate.evidence}` : '';
           const accept = document.createElement('button'); accept.className = 'gb-btn'; accept.textContent = 'この候補を採用';
           accept.disabled = candidate.status === 'pending' || typeof candidate.line !== 'number';
-          accept.addEventListener('click', async () => {
+          accept.addEventListener('click', () => reportProofError(async () => {
             accept.disabled = true;
             try {
               const result = await pdfRequest('/ocr/correction', { path: target.item.path, state_path: proofStatePath, page: selectedPage.page,
                 action: 'edit', revision: selectedPage.revision || '', patches: [{ line: candidate.line, text: String(candidate.text || '') }] });
               if (result?.page) { pageMap.set(result.page.page, result.page); selectedPage = result.page; state.pages = state.pages.map(page => page.page === selectedPage.page ? result.page : page); updateDetail(); }
             } finally { accept.disabled = false; }
-          });
+          }));
           row.append(label, evidence, accept); candidates.append(row);
         });
       }
@@ -9404,19 +9972,32 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     };
     previous.addEventListener('click', () => { const index = pages().findIndex(page => page.page === selectedPage?.page); if (index > 0) { selectedPage = pages()[index - 1]; updateDetail(); } });
     next.addEventListener('click', () => { const index = pages().findIndex(page => page.page === selectedPage?.page); if (index >= 0 && index + 1 < pages().length) { selectedPage = pages()[index + 1]; updateDetail(); } });
-    undo.addEventListener('click', () => changeHistory('undo'));
-    redo.addEventListener('click', () => changeHistory('redo'));
-    exportButton.addEventListener('click', async () => {
+    const reportProofError = task => Promise.resolve().then(task).catch(error => {
+      if (!proofClosed) return dialog(error?.message || '校正記録を保存できません');
+    });
+    undo.addEventListener('click', () => reportProofError(() => changeHistory('undo')));
+    redo.addEventListener('click', () => reportProofError(() => changeHistory('redo')));
+    exportButton.addEventListener('click', () => reportProofError(async () => {
       const destination = await dialog('校正結果を別PDFへ保存します。保存先を入力してください。', 'input',
         { title: 'OCR校正済みPDFの保存先', value: target.item.path.replace(/\.pdf$/i, '-OCR-proofed.pdf') });
       if (!destination) return;
-      const result = await pdfRequest('/ocr/export', { path: target.item.path, state_path: proofStatePath, destination });
-      if (result?.path) await dialog(`保存しました：${result.path}`);
-    });
+      if (proofClosed) return;
+      const result = await saveOutputWithHistory(target.item.path,
+        history => history.write('/pdf-pages/ocr/export', { path: target.item.path, state_path: proofStatePath, destination },
+          { silentError: true, requireRemoteCommit: true }));
+      if (result?.path && !proofClosed) await dialog(`保存しました：${result.path}`);
+    }));
     const modal = window.GBUI.createModal({ title: 'OCR全ページ校正', body: [summary, list, pageTitle, source, recognized, candidates],
-      footer: [previous, next, undo, redo, exportButton, close], initialFocus: () => close, closeOnEsc: true, closeOnOverlay: false });
+      footer: [previous, next, undo, redo, exportButton, close], initialFocus: () => close, closeOnEsc: true, closeOnOverlay: false,
+      onClose: () => { proofClosed = true; } });
     close.addEventListener('click', () => modal.close('close'));
     updateSummary(); updateDetail(); modal.open();
+  }
+  async function saveOutputWithHistory(sourcePath, save) {
+    const history = window.MeldexViewerCreatedFiles.capture({ sourcePath, label: '検索可能なPDFを別名保存' });
+    try {
+      return await save(history);
+    } finally { history.cancel(); }
   }
   async function exportPdf() {
     const target = currentTargets()[0];
@@ -9424,7 +10005,8 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     const destination = await dialog('新しいPDFの保存先を入力してください。既存のファイルは上書きしません。', 'input',
       { title: '検索可能なPDFを別名保存', value: target.item.path.replace(/\.pdf$/i, '-OCR.pdf') });
     if (!destination) return;
-    const result = await job({ action: 'export', path: target.item.path, destination, engine }, '検索可能なPDFを別名保存');
+    const result = await saveOutputWithHistory(target.item.path,
+      history => history.exportOcrJob({ action: 'export', path: target.item.path, destination, engine }, '検索可能なPDFを別名保存'));
     if (!result) return;
     await dialog(`保存しました：${result.path}${result.omittedVisibleLines ? '\n元の可視文字と重なる認識結果は重複を避けて除外しました。' : ''}`);
   }
@@ -11635,6 +12217,33 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     const saved = PageState.read(preferenceIdentity()).pdfVisibility;
     applyPdfVisibility(saved?.key === pdfVisibilityKey() && Array.isArray(saved.hidden) ? saved.hidden : []);
   }
+  // 複製は元ページの直後へ挿入されるため、非表示状態もページ対応に沿って移す。
+  // 削除・移動など対応を一意に復元できない操作は呼び出し側で従来どおりリセットする。
+  function remapPdfVisibilityForDuplicate(indices, operations, direction = 'forward') {
+    let hidden = new Set((indices || []).filter(i => Number.isInteger(i) && i >= 0));
+    const list = Array.isArray(operations) ? operations : [];
+    const ordered = direction === 'backward' ? [...list].reverse() : list;
+    for (const operation of ordered) {
+      if (operation?.op !== 'duplicate' || !Array.isArray(operation.pages)) return null;
+      const pages = [...new Set(operation.pages.filter(i => Number.isInteger(i) && i >= 0))]
+        .sort((a, b) => direction === 'backward' ? a - b : b - a);
+      for (const page of pages) {
+        if (direction === 'backward') {
+          const sourceHidden = hidden.has(page);
+          const next = new Set([...hidden]
+            .filter(index => index !== page + 1)
+            .map(index => index > page + 1 ? index - 1 : index));
+          if (sourceHidden) next.add(page);
+          hidden = next;
+        } else {
+          const next = new Set([...hidden].map(index => index > page ? index + 1 : index));
+          if (hidden.has(page)) next.add(page + 1);
+          hidden = next;
+        }
+      }
+    }
+    return [...hidden].sort((a, b) => a - b);
+  }
   function setPdfPagesHidden(indices, hide) {
     if (!isPdf || !pdfDoc) return false;
     const hidden = new Set(hiddenPdfPages);
@@ -11654,6 +12263,11 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     if (!visiblePdfPages) return index;
     const next = visiblePdfPages.findIndex(page => page >= index);
     return next < 0 ? visiblePdfPages.length - 1 : next;
+  }
+  function goToVisiblePdfOrdinal(position) {
+    if (!isPdf || !visiblePdfPages) return goToIndex(position);
+    const target = visiblePdfPages[Math.max(0, Math.min(visiblePdfPages.length - 1, Number(position) || 0))];
+    return showGroup(target);
   }
   // 見開きで右から左へめくるか（進む方向「左へ」）。最初のページを右に置く。
   function rightToLeft() { return mode !== 'single' && direction === 'left'; }
@@ -12266,16 +12880,34 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
 
   // PDFのページを編集した後に、同じPDFを読み直す。表示モード・倍率・回転は保ち、指定のページの辺りを表示する。
   // 読み直しに失敗したら前の表示のまま知らせる（編集の結果はファイルに保存済み）。
-  async function reloadPdfDocument(nextIndex = idx, { preserveEditRevision = false, resetPdfVisibility = false } = {}) {
+  async function reloadPdfDocument(nextIndex = idx, {
+    preserveEditRevision = false,
+    resetPdfVisibility = false,
+    pdfVisibilityOperations = null,
+    pdfVisibilityDirection = 'forward',
+    committedPdf = null,
+  } = {}) {
     if (!isPdf || !pdfPath) return false;
     const generation = ++targetGeneration;
     showGroupToken++;
     cancelPdfPrefetch();
     const base = Utils.fileRawUrlForPath(pdfPath);
     const url = base + (base.includes('?') ? '&' : '?') + 'rev=' + Date.now();
+    let data = null;
+    if (preserveEditRevision && committedPdf?.path === pdfPath && committedPdf.etag
+        && typeof committedPdf.base64 === 'string' && committedPdf.base64.length <= Math.ceil(2 * 1024 * 1024 / 3) * 4) {
+      try {
+        const decoded = atob(committedPdf.base64);
+        if (decoded.length <= 2 * 1024 * 1024) data = Uint8Array.from(decoded, char => char.charCodeAt(0));
+      } catch (_) { /* An unusable receipt retains the normal authenticated reload. */ }
+    }
     let opened;
     try {
-      opened = await PdfRenderer.openDocument(url);
+      if (data) {
+        try { opened = await PdfRenderer.openDocument(url, { data }); }
+        catch (_) { if (generation !== targetGeneration) return false; }
+      }
+      if (!opened) opened = await PdfRenderer.openDocument(url);
     } catch (error) {
       if (generation === targetGeneration) flashStatus('編集後のPDFを読み直せませんでした: ' + (error?.message || error), 6000);
       return false;
@@ -12288,7 +12920,10 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     items = [];
     for (let i = 1; i <= pdfDoc.numPages; i++) items.push({ type: 'pdf-page', pageNum: i, url: '', w: 0, h: 0, path: pdfPath });
     if (preserveEditRevision && hiddenPdfPages.size) {
-      const hidden = resetPdfVisibility ? [] : [...hiddenPdfPages];
+      let hidden = resetPdfVisibility ? [] : [...hiddenPdfPages];
+      if (!resetPdfVisibility && pdfVisibilityOperations) {
+        hidden = remapPdfVisibilityForDuplicate(hidden, pdfVisibilityOperations, pdfVisibilityDirection) || [];
+      }
       savePageSettings({ pdfVisibility: { key: pdfVisibilityKey(), hidden } });
       applyPdfVisibility(hidden);
     } else restorePdfVisibility();
@@ -12436,6 +13071,17 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
   // 本文のページを描いている間は、ページ一覧のサムネイルが待つ（viewer-page-list.js）。
   let mainPdfRenders = 0;
   let pdfIdleWaiters = [];
+  function beginPdfWork() {
+    if (++mainPdfRenders === 1) window.dispatchEvent(new CustomEvent('viewer-pdf-busy'));
+    let finished = false;
+    return () => {
+      if (finished) return;
+      finished = true;
+      mainPdfRenders--;
+      releasePdfIdleWaiters();
+    };
+  }
+  function isPdfBusy() { return mainPdfRenders > 0; }
   function whenPdfIdle() {
     if (!mainPdfRenders) return Promise.resolve();
     return new Promise(resolve => pdfIdleWaiters.push(resolve));
@@ -12538,14 +13184,16 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
       updateZoomLabel();
       return;
     }
+    const visibleCount = isPdf && visiblePdfPages ? visiblePdfPages.length : items.length;
+    const visiblePosition = isPdf && visiblePdfPages ? visiblePdfIndex(idx) + 1 : idx + 1;
     document.getElementById('counter').textContent = isEpub && window.MeldexViewerEpub?.isReady?.()
       ? window.MeldexViewerEpub.positionLabel()
-      : (items.length ? (idx + 1) + ' / ' + items.length : '0 / 0');
+      : (items.length ? visiblePosition + ' / ' + visibleCount : '0 / 0');
     const seekBar = document.getElementById('seek-bar');
     seekBar.min = 0;
     seekBar.step = 1;
-    seekBar.max = Math.max(0, items.length - 1);
-    seekBar.value = idx;
+    seekBar.max = Math.max(0, visibleCount - 1);
+    seekBar.value = isPdf && visiblePdfPages ? Math.max(0, visiblePosition - 1) : idx;
     updateZoomLabel();
   }
 
@@ -12629,12 +13277,11 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     let target = newIdx < 0 ? items.length - 1 : (newIdx >= items.length ? 0 : newIdx);
     target = pdfPairStart(target);
     cancelPdfPrefetch(new Set(getGroup(target).map(i => items[i]?.pageNum)));
-    if (++mainPdfRenders === 1) window.dispatchEvent(new CustomEvent('viewer-pdf-busy'));
+    const finishPdfWork = beginPdfWork();
     try {
       return await showGroupNow(newIdx);
     } finally {
-      mainPdfRenders--;
-      releasePdfIdleWaiters();
+      finishPdfWork();
     }
   }
 
@@ -13839,9 +14486,9 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     getFolderPath: () => _currentFolderPath,
     canListFolder: () => !isPdf && !isEpub && !sheetContextId && !isMulti && !/^(?:blob:|data:|zip:)/i.test(singleFile),
     ensureItemUrl,
-    getItems: () => items, getIndex: () => idx, getMode: () => mode, getDirection: () => direction, isPdf: () => isPdf,
+    getItems: () => items, getIndex: () => idx, getMode: () => mode, getDirection: () => direction, goToVisiblePdfOrdinal, isPdf: () => isPdf,
     isEpub: () => isEpub, getEpubPath: () => epubPath,
-    getPdfDocument: () => pdfDoc, whenPdfIdle, getPdfPath: () => pdfPath, getSingleFile: () => singleFile, getActiveLayerId: () => activeLayer,
+    getPdfDocument: () => pdfDoc, isPdfBusy, whenPdfIdle, beginPdfWork, getPdfPath: () => pdfPath, getSingleFile: () => singleFile, getActiveLayerId: () => activeLayer,
     isPdfPageHidden: index => isPdf && hiddenPdfPages.has(index), setPdfPagesHidden,
     getFitMode: () => fitMode, isPdfAutoFit: () => pdfAutoFit, getZoom: () => zoom, getDisplayScale, getPanX: () => panX, getPanY: () => panY,
     getFlipH: () => flipH, getFlipV: () => flipV,

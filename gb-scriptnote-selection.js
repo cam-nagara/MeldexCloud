@@ -174,9 +174,9 @@ Object.assign(ScriptNoteEditor.prototype, {
     return newRow;
   },
 
-  _finishRowBulkEdit() {
+  _finishRowBulkEdit(previousRows = null) {
     this._calcCache = null;
-    this._render();
+    if (!previousRows || !this._renderRowsIncrementally?.(previousRows)) this._render();
     this._markDirty({ skipUndo: true });
     this._updateRowSelectionUI();
   },
@@ -190,6 +190,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const total = plans.reduce((sum, plan) => sum + plan.count, 0);
     if (!total) return false;
     this._pushUndo(`${total}行を追加`);
+    const previousRows = this.doc.rows.slice();
     plans.forEach(plan => {
       const idx = this.doc.rows.findIndex(row => row.id === plan.anchorId);
       if (idx < 0) return;
@@ -197,7 +198,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       const created = Array.from({ length: plan.count }, () => this._createScenarioEmptyRow(base));
       this.doc.rows.splice(plan.position === 'above' ? idx : idx + 1, 0, ...created);
     });
-    this._finishRowBulkEdit();
+    this._finishRowBulkEdit(previousRows);
     return true;
   },
 
@@ -207,6 +208,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const resolved = this._rowBulkTargets(targets);
     if (!resolved) return false;
     this._pushUndo(resolved.count > 1 ? `${resolved.count}行を複製` : '行複製');
+    const previousRows = this.doc.rows.slice();
     const byId = new Map(this.doc.rows.map(row => [row.id, row]));
     this._rowBulkInsertPlans(resolved, 'below').forEach(plan => {
       const idx = this.doc.rows.findIndex(row => row.id === plan.anchorId);
@@ -217,7 +219,7 @@ Object.assign(ScriptNoteEditor.prototype, {
         .map(row => ({ ...JSON.parse(JSON.stringify(row)), id: this._newScenarioRowId() }));
       this.doc.rows.splice(idx + 1, 0, ...copies);
     });
-    this._finishRowBulkEdit();
+    this._finishRowBulkEdit(previousRows);
     return true;
   },
 
@@ -238,8 +240,9 @@ Object.assign(ScriptNoteEditor.prototype, {
     const visible = new Set(next);
     let cursor = 0;
     this._pushUndo('行移動（複数）');
+    const previousRows = this.doc.rows;
     this.doc.rows = this.doc.rows.map(row => (visible.has(row.id) ? byId.get(next[cursor++]) : row));
-    this._finishRowBulkEdit();
+    this._finishRowBulkEdit(previousRows);
     return true;
   },
 
@@ -249,6 +252,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     if (!resolved) return false;
     const ids = new Set(resolved.ids);
     this._pushUndo(resolved.count > 1 ? '一括タイプ変更' : 'タイプ変更');
+    const previousRows = this.doc.rows.map(row => ids.has(row.id) ? { ...row } : row);
     this.doc.rows.forEach(row => {
       if (!ids.has(row.id)) return;
       if (globalThis.GBScriptNoteRoleModel?.assignRowType) {
@@ -259,7 +263,7 @@ Object.assign(ScriptNoteEditor.prototype, {
         row.role = name;
       }
     });
-    this._finishRowBulkEdit();
+    this._finishRowBulkEdit(previousRows);
     return true;
   },
 
@@ -359,9 +363,22 @@ Object.assign(ScriptNoteEditor.prototype, {
   _scheduleTextCellLiveResize(textEl) {
     if (!textEl?.isConnected) return;
     if (this._textCellLiveResizeRaf) cancelAnimationFrame(this._textCellLiveResizeRaf);
+    const ownerDocument = this.doc, ownerHost = this.host;
     this._textCellLiveResizeRaf = requestAnimationFrame(() => {
       this._textCellLiveResizeRaf = 0;
+      if (this.doc !== ownerDocument || this.host !== ownerHost || !textEl.isConnected
+          || (ownerHost && !ownerHost.contains(textEl))) return;
+      if (!textEl.getClientRects().length) return;
       this._syncTextCellLiveSize(textEl);
+      // 変換中は入力要素を動かさず、確定後に現在の文書の段組みを更新する。
+      if (!this._imeComposing && this.doc?.editor?.wrapMode) {
+        const scroll = textEl.closest('.sn2-scroll');
+        if (scroll && typeof this._repackWrapForResize === 'function') {
+          this._repackWrapForResize();
+          const editor = scroll.querySelector('.sn2-editor');
+          if (editor) this._setupPanSpacer?.(scroll, editor, this.doc.editor.viewMode || 'horizontal');
+        }
+      }
     });
   },
 
@@ -837,11 +854,12 @@ Object.assign(ScriptNoteEditor.prototype, {
     const idx = this.doc.rows.findIndex(row => row.id === rowId);
     if (idx < 0) return null;
     this._pushUndo('行複製');
+    const previousRows = this.doc.rows.slice();
     const nextId = (globalThis.crypto?.randomUUID?.() || ('sn-row-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2)));
     const copy = { ...JSON.parse(JSON.stringify(this.doc.rows[idx])), id: nextId };
     this.doc.rows.splice(idx + 1, 0, copy);
     this._calcCache = null;
-    this._render();
+    if (!this._renderRowsIncrementally?.(previousRows)) this._render();
     this._markDirty({ skipUndo: true });
     return copy;
   },
@@ -853,11 +871,12 @@ Object.assign(ScriptNoteEditor.prototype, {
     const targetIdx = this._rowHandleNeighborIndex(idx, dir);
     if (targetIdx < 0) return false;
     this._pushUndo('行入れ替え');
+    const previousRows = this.doc.rows.slice();
     const tmp = this.doc.rows[idx];
     this.doc.rows[idx] = this.doc.rows[targetIdx];
     this.doc.rows[targetIdx] = tmp;
     this._calcCache = null;
-    this._render();
+    if (!this._renderRowsIncrementally?.(previousRows)) this._render();
     this._markDirty({ skipUndo: true });
     return true;
   },
@@ -867,6 +886,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const row = this.doc.rows.find(item => item.id === rowId);
     if (!row) return false;
     this._pushUndo('タイプ変更');
+    const previousRows = this.doc.rows.map(item => item.id === rowId ? { ...item } : item);
     if (globalThis.GBScriptNoteRoleModel?.assignRowType) {
       globalThis.GBScriptNoteRoleModel.assignRowType(this.doc, row, name);
     } else if (globalThis.GBScriptNoteRoleModel?.assignRowRole) {
@@ -875,7 +895,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       row.role = name;
     }
     this._calcCache = null;
-    this._render();
+    if (!this._renderRowsIncrementally?.(previousRows)) this._render();
     this._markDirty({ skipUndo: true });
     return true;
   },
@@ -893,11 +913,12 @@ Object.assign(ScriptNoteEditor.prototype, {
     }
     const focusColId = this._activeCellColId || '_text';
     this._pushUndo('行削除');
+    const previousRows = this.doc.rows.slice();
     this.doc.rows.splice(idx, 1);
     this._rowSelection?.delete?.(rowId);
     if (this._activeCellRowId === rowId) { this._activeCellRowId = null; this._cellEditMode = false; }
     this._calcCache = null;
-    this._render();
+    if (!this._renderRowsIncrementally?.(previousRows)) this._render();
     this._markDirty({ skipUndo: true });
     this._updateRowSelectionUI?.();
     // 削除した位置の次の行をアクティブにし、キーボード操作を続けられるようにする。

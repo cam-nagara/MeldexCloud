@@ -205,7 +205,8 @@ function _sn2SetActiveScriptNotePath(ctx, targetPath, saveResult = {}) {
     comp.state.scenarioPath = targetPath;
     comp.state.label = label;
   }
-  if (typeof GBTabs !== 'undefined' && comp?.tabId) GBTabs.setTabLabel?.(comp.tabId, label);
+  if (typeof comp?._syncTabStateFromScenario === 'function') comp._syncTabStateFromScenario();
+  else if (typeof GBTabs !== 'undefined' && comp?.tabId) GBTabs.setTabLabel?.(comp.tabId, label);
   if (typeof historySetScope === 'function' && typeof editor._historyScope === 'function') historySetScope(editor._historyScope());
   if (typeof startAutoVersion === 'function') startAutoVersion(targetPath, 'file');
 }
@@ -361,6 +362,14 @@ async function saveCurrentScriptNoteAs(path, options = {}) {
     } else {
       delete editor.doc.meldex;
     }
+  }
+  // 新しい写しは、通常の新規作成と同じ可逆な削除・復元を使う。
+  // 既存ファイルへの上書きは「作ったファイル」として削除しない。
+  if (!targetExists && typeof pushCreatedOutlinerItemHistory === 'function') {
+    const label = typeof getScriptNoteLabelFromPath === 'function'
+      ? getScriptNoteLabelFromPath(targetPath)
+      : String(targetPath).replace(/\\/g, '/').split('/').pop();
+    pushCreatedOutlinerItemHistory({ path: targetPath, type: 'scriptnote' }, 'シナリオ形式で別名保存: ' + label, { scope: '' });
   }
   _sn2SetActiveScriptNotePath(ctx, targetPath, saveResult);
   return true;
@@ -1142,8 +1151,9 @@ async function buildScriptNoteExportDocument(editor, options = {}) {
 
   // HTML保存・公開は、使っている文字だけのフォント（画面と同じ書体）を埋め込む。iPhone 等には同じ
   // フォントが無く、置き換わると字形・文字の幅・約物の向きが変わってルビもずれるため。
-  // 画像（PNG）は画面と同じブラウザで描くため、従来の埋め込みのままにする。
-  const subsetFont = options.purpose !== 'image' && options.embedFont !== false
+  // PNGもSVGへフォントを埋め込むため、使用文字に絞って復号の負荷を減らす。
+  // Cloud・単独アプリなど絞れない環境では、従来の全文字の埋め込みへ戻る。
+  const subsetFont = options.embedFont !== false
     && typeof MeldexExportHtml !== 'undefined' && typeof MeldexExportHtml.subsetFontCss === 'function'
     ? MeldexExportHtml.subsetFontCss(scroll)
     : Promise.resolve(null);

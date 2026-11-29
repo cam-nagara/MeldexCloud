@@ -23,15 +23,15 @@
 
   const METADATA_VERSION = 1;
 
-  // 対象4形式（現行形式のみ）。
+  // Python版の CURRENT_FORMAT_EXTENSIONS と同じ現行形式。
   const CURRENT_FORMAT_EXTENSIONS = [
     ['.mel-board', 'board'],
     ['.mel-scenario', 'scenario'],
     ['.mel-timer', 'timer'],
-    ['.mel-sheet', 'sheet'], ['.mel-form', 'form'],
+    ['.mel-sheet', 'sheet'], ['.mel-form', 'form'], ['.mel-map', 'map'],
   ];
 
-  const JSON_FORMATS = new Set(['scenario', 'timer', 'sheet', 'form']);
+  const JSON_FORMATS = new Set(['scenario', 'timer', 'sheet', 'form', 'map']);
 
   // フロントマター全体（開始"---" 〜 終了"---"）を検出する正規表現。
   // ^ は文字列先頭に固定されるため match.index は常に 0 になる

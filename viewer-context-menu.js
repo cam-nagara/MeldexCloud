@@ -208,7 +208,6 @@
     return [
       ...files,
       ...(files.length ? [sep()] : []),
-      { label: '目次を表示', icon: 'list', action: () => window.MeldexViewerPageList?.setVisible(true) },
       sep(),
       ...close,
     ];

@@ -7,12 +7,51 @@
     return operation === 'created-cloud-image-identity' ? _cloudImageJournalDocumentId : undefined;
   }
 
-  async function _readCloudCopyJournal(provider, operation) {
-    return _folderLinksStateForProvider(provider, _cloudCopyJournalDocumentId(operation));
+  async function _readCloudCopyJournal(provider, operation, writeSession = null) {
+    return _folderLinksStateForProvider(provider, _cloudCopyJournalDocumentId(operation), writeSession);
   }
 
   async function _updateCloudCopyJournal(provider, operation, updater, writeSession = null) {
-    return _updateFolderLinksStateForProvider(provider, updater, _cloudCopyJournalDocumentId(operation), writeSession);
+    if (!writeSession) return _updateFolderLinksStateForProvider(provider, updater, _cloudCopyJournalDocumentId(operation));
+    // Only live copies of the same provider/scope/document share this session.
+    // Collect updates that are already waiting when the fresh base arrives;
+    // each member completes only after the combined CAS has been acknowledged.
+    const queue = writeSession.journalUpdates || (writeSession.journalUpdates = []);
+    const pending = new Promise((resolve, reject) => queue.push({ updater, resolve, reject }));
+    if (!writeSession.journalDraining) {
+      writeSession.journalDraining = true;
+      void Promise.resolve().then(async () => {
+        try {
+          while (queue.length) {
+            let batch = null;
+            const errors = new Map();
+            try {
+              const saved = await _updateFolderLinksStateForProvider(provider, state => {
+                batch ||= queue.splice(0);
+                errors.clear();
+                let next = state, accepted = 0;
+                for (const item of batch) {
+                  try { next = item.updater(structuredClone(next)); accepted++; }
+                  catch (error) { errors.set(item, error); }
+                }
+                if (!accepted) throw new Error('複製履歴の更新を適用できません');
+                return next;
+              }, _cloudCopyJournalDocumentId(operation), writeSession);
+              for (const item of batch) {
+                if (errors.has(item)) item.reject(errors.get(item));
+                else item.resolve(saved);
+              }
+            } catch (error) {
+              // A failure before the updater ran (for example an account
+              // switch) still rejects the requests waiting for this write.
+              batch ||= queue.splice(0);
+              for (const item of batch) item.reject(errors.get(item) || error);
+            }
+          }
+        } finally { writeSession.journalDraining = false; }
+      });
+    }
+    return pending;
   }
 
   function _canonicalCloudCopyValue(value) {
@@ -63,10 +102,13 @@
       }
       return previous.promise;
     }
-    const writeSession = {};
+    const journalDocument = _cloudCopyJournalDocumentId(operation) || '';
+    const peer = [..._cloudCopyFlights.values()].find(flight => flight.provider === provider
+      && flight.scope === identity.scope && flight.journalDocument === journalDocument);
+    const writeSession = peer?.writeSession || {};
     identity.writeSession = writeSession;
     const promise = Promise.resolve().then(() => task(identity));
-    const record = { fingerprint: identity.fingerprint, promise, writeSession };
+    const record = { fingerprint: identity.fingerprint, promise, writeSession, provider, scope: identity.scope, journalDocument };
     _cloudCopyFlights.set(identity.key, record);
     try { return await promise; }
     finally { if (_cloudCopyFlights.get(identity.key) === record) _cloudCopyFlights.delete(identity.key); }
@@ -74,7 +116,7 @@
 
   async function _loadCloudCopyOperation(provider, operationId, operation, payload, identity = null) {
     const resolved = identity || await _cloudCopyIdentity(provider, operationId, operation, payload);
-    const state = await _readCloudCopyJournal(provider, operation);
+    const state = await _readCloudCopyJournal(provider, operation, resolved.writeSession);
     const record = _normalizeOutlinerOperations(state.outliner_operations)
       .find(row => row.operation_id === operationId) || null;
     _assertCloudCopyRecord(record, operationId, operation, resolved);

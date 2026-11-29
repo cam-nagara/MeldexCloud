@@ -348,8 +348,7 @@
     row.tombstone = true;
     return mutateIndex(adapter, kind, entries => { entries[row.id] = row; });
   }
-  async function indexedIds(adapter, kind, query = {}) {
-    const current = await adapter.load(kind, INDEX_ID);
+  function selectIndex(current, query = {}) {
     const entries = current?.payload?.schema_version === INDEX_SCHEMA ? current.payload.entries || {} : {};
     const targetPath = path(query.targetPath); const targetId = text(query.targetId); const annId = text(query.annId);
     const user = text(query.user); const annotationType = text(query.annType);
@@ -365,7 +364,16 @@
       return true;
     }).sort((a, b) => text(b.created).localeCompare(text(a.created)));
     const limit = Math.max(1, Math.min(200, Number(query.limit || 200)));
-    return rows.slice(0, limit).map(row => row.id);
+    return { ids: rows.slice(0, limit).map(row => row.id), knownIds: Object.keys(entries) };
+  }
+
+  async function indexSelection(adapter, kind, query = {}) {
+    // この要求の選択と旧形式の抑止には同じ索引を使い、次の要求では必ず読み直す。
+    return selectIndex(await adapter.load(kind, INDEX_ID), query);
+  }
+
+  async function indexedIds(adapter, kind, query = {}) {
+    return (await indexSelection(adapter, kind, query)).ids;
   }
 
   async function indexedKnownIds(adapter, kind) {
@@ -500,7 +508,7 @@
 
   window.MeldexCloudAnnotationTargetResolver = Object.freeze({
     INDEX_ID, AnnotationTargetError, freshProviderIdentity, resolveTarget, prepareWrite, migrateRecord,
-    rebindClaimAfterMove, indexUpsert, indexDelete, indexTombstone, indexedIds, indexedKnownIds,
+    rebindClaimAfterMove, indexUpsert, indexDelete, indexTombstone, indexedIds, indexedKnownIds, indexSelection,
     indexCoverage, indexCoverBatch, prepareLegacyRecordForMove,
     rewritePath, rewriteStoredRecordAfterMove, tombstoneStoredRecord, markStoredRecordOrphan,
   });

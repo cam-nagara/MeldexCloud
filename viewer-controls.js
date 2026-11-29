@@ -64,7 +64,8 @@
   document.getElementById('seek-bar').addEventListener('input', function() {
     if (window.MeldexViewerMediaSeek?.isMediaMode?.() && window.MeldexViewerMediaSeek.seekTo(this.value)) return;
     Scene.pause();
-    Scene.goToIndex(parseInt(this.value, 10));
+    if (Scene.isPdf?.() && Scene.goToVisiblePdfOrdinal) Scene.goToVisiblePdfOrdinal(parseInt(this.value, 10));
+    else Scene.goToIndex(parseInt(this.value, 10));
   });
   // アノテートボタン。本体のビューワーパネル内（iframe）では本体側に同じ入口があるため出さない
   // （常に最前面ボタンと同じ扱い）。使えないファイル（Cloudの直接オープン等）でも出さない。

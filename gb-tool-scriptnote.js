@@ -1081,7 +1081,9 @@ class ScriptNoteComponent extends ToolComponent {
                 await new Promise(resolve => setTimeout(resolve, 50));
               }
               editor._fileRenamePending = new Promise(resolve => { releaseFileRename = resolve; });
-              res = await apiPost('/outliner/rename', { old_path: oldPath, new_name: newTitle, type: 'scriptnote' });
+              const renameBody = { old_path: oldPath, new_name: newTitle, type: 'scriptnote' };
+              res = await (typeof _outlinerRenameRequest === 'function'
+                ? _outlinerRenameRequest(renameBody) : apiPost('/outliner/rename', renameBody));
               if (editor._path !== oldPath) {
                 if (typeof showStatus === 'function') {
                   showStatus('ファイル名は変更しましたが、同時に別の変更があったため画面へ反映できませんでした。フォルダツリーから開き直してください', true);

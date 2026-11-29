@@ -450,10 +450,17 @@
       }
       const current = _mergeSharedTemplates(remote.templates, loadSharedTemplates(opts.storage))
         .filter(item => !remote.deletedNames.includes(String(item.layout?.name || '').trim()));
-      if (current.some(item => String(item.layout?.name || '').trim() === name)) {
+      const existing = current.find(item => String(item.layout?.name || '').trim() === name);
+      const retryDeviceCopy = existing && remote.available
+        && !remote.templates.some(item => String(item.layout?.name || '').trim() === name)
+        && _templateFingerprint(existing) === _templateFingerprint(template);
+      if (existing && !retryDeviceCopy) {
         return { saved: false, shared: remote.available, reason: 'duplicate-name', templates: current };
       }
-      const next = [...current, clone(template)];
+      // A failed shared write may have left this exact template only on this
+      // device. Retry the CAS write without adding a second copy or replacing
+      // any template that has since appeared remotely.
+      const next = retryDeviceCopy ? current : [...current, clone(template)];
       if (!remote.available) return saveToDevice(next);
       try {
         const saved = await _putSharedLibrary(fetcher, next, remote.revision, remote.deletedNames.filter(item => item !== name));

@@ -1,3 +1,14 @@
+    let visibleLeft = -panX / zoom;
+    let visibleTop = -panY / zoom;
+    let visibleRight = visibleLeft + viewportW / zoom;
+    let visibleBottom = visibleTop + viewportH / zoom;
+    if (typeof host.getBoundingClientRect === 'function') {
+      try {
+        const r = host.getBoundingClientRect();
+        const pts = [
+          _boardClientToWorld(r.left, r.top),
+          _boardClientToWorld(r.right, r.top),
+          _boardClientToWorld(r.right, r.bottom),
           _boardClientToWorld(r.left, r.bottom),
         ].filter(pt => Number.isFinite(pt?.x) && Number.isFinite(pt?.y));
         if (pts.length) {
@@ -887,14 +898,3 @@
           e2.preventDefault();
           focusMenuItem(items, currentIndex - 1);
         } else if (e2.key === 'Home') {
-          e2.preventDefault();
-          focusMenuItem(items, 0);
-        } else if (e2.key === 'End') {
-          e2.preventDefault();
-          focusMenuItem(items, items.length - 1);
-        } else if (e2.key === 'ArrowLeft' && onArrowLeft) {
-          e2.preventDefault();
-          onArrowLeft();
-        }
-      };
-      const createMenuButton = ({ label, icon, action, danger = false, role = 'menuitem', checked = null }) => {

@@ -1,3 +1,79 @@
+    if (needsReload) {
+      // 遅延読込または仮想化モデルで反映し、DOMだけの挿入を避ける。
+      const createdNode = _findTreeNodeByPath(res.node.path);
+      _selectOutlinerCreateNode(createdNode);
+      _openOutlinerCreatedNode(res.node, res.node.name, formOpenOptions);
+      return;
+    }
+
+    let insertTarget = target.deferTreeInsert
+      ? _resolveOutlinerCreateInsertTarget(parentPath, { expandUnloaded: true, preferHome: options.preferHome })
+      : target;
+    // API待機中にワークスペースセクション等が再描画され、挿入先コンテナが
+    // DOMから切断されていた場合は挿入先を再解決する
+    if (!insertTarget.deferTreeInsert && !insertTarget.container?.isConnected) {
+      insertTarget = _resolveOutlinerCreateInsertTarget(parentPath, { expandUnloaded: true, preferHome: options.preferHome });
+    }
+    const nd = res.node;
+    const name = nd.name || nd.label || label;
+    // 挿入先が最後まで解決できない場合はルート等へ誤挿入せず全体再読込に委ねる
+    if (!insertTarget.deferTreeInsert && !insertTarget.container) {
+      await _outlinerCreateFallbackToReload(pendingNode, nd, name, formOpenOptions);
+      return;
+    }
+    const virtualInsert = !insertTarget.deferTreeInsert
+      && window.GBOutlinerVirtualRender?.isVirtualContainer(insertTarget.container);
+    if (virtualInsert) {
+      if (pendingNode?.parentNode) pendingNode.remove();
+      window.GBOutlinerVirtualRender.dropInto(insertTarget.container, [res.node]);
+    }
+    const newNode = insertTarget.deferTreeInsert ? null
+      : virtualInsert ? _findTreeNodeByPath(res.node.path) : createTreeNodeFromBrowse(res.node);
+
+    if (!insertTarget.deferTreeInsert && newNode && !virtualInsert) {
+      if (pendingNode && pendingNode.parentNode) pendingNode.replaceWith(newNode);
+      else _insertOutlinerCreateNode(insertTarget.container, newNode, anchorNode);
+      // 挿入直後に切断されている場合の軽い保険
+      if (!newNode.isConnected) loadOutliner();
+    }
+
+    // 選択状態にする
+    if (!insertTarget.deferTreeInsert) _selectOutlinerCreateNode(newNode);
+    if (typeof _folderApplySavedDropResults === 'function') {
+      _folderApplySavedDropResults(parentPath, [{ item: { ...res.node, name } }], []);
+    }
+    // 作成が確定した行を先に描画する。ボード等の初期表示で行の反映まで待たせない。
+    const createVault = typeof state !== 'undefined' ? state.vaultPath : '';
+    if (type !== 'form-app') await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0))));
+    if (createVault !== (typeof state !== 'undefined' ? state.vaultPath : '')) return;
+    // コンテンツを開く
+    const opened = _openOutlinerCreatedNode(nd, name, formOpenOptions);
+    if (type === 'form-app') {
+      await opened;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }
+    // フォルダパネルが同じフォルダを開いていれば、作ったものをすぐ出す
+    if (typeof _outlinerRefreshFolderPanelFor === 'function') _outlinerRefreshFolderPanelFor([parentPath]);
+    // 一緒に作ったもの（フォームのシート）も、作った場所のフォルダを差分で反映して出す。
+    // ホームフォルダの直下は、ホームの節の読み込みと重なると作ったものが消えることがあった（節の一覧を
+    // 作成の前の内容で描き直す: 2026-11-22 M-014）ので、作成の後にホームの節を読み直す。
+    const createdInHome = typeof _homeFolderPath !== 'undefined' && _homeFolderPath && parentPath === _homeFolderPath;
+    if ((companions.length || createdInHome) && typeof _outlinerSyncFoldersOrReload === 'function') {
+      await _outlinerSyncFoldersOrReload([parentPath]);
+    }
+  } catch (e) {
+    if (e && e.isTimeout) {
+      await _outlinerHandleCreateTimeout(pendingNode, parentPath, type, existingNames, saveCreateOrder);
+    } else {
+      if (pendingNode && pendingNode.parentNode) pendingNode.remove();
+      showStatus((e && e.message) || '追加に失敗しました', true);
+    }
+  }
+}
+
+// シートの中へエントリを追加する（シートに作れるのはエントリだけ）
+async function addSheetEntryAt(sheetPath) {
+  const path = String(sheetPath || '').trim();
   if (!path) return;
   const reservation = typeof historyReserve === 'function' ? historyReserve('トピック追加', '') : null;
   try {
@@ -119,7 +195,7 @@ function startTreeLabelEdit(labelEl, nodeData, onFinish) {
       _outlinerPendingRenames.set(pendingKey, pendingRename);
       let renameOutcome = { ok: false };
       try {
-        const res = await apiPost('/outliner/rename', {
+        const res = await _outlinerRenameRequest({
           old_path: oldPath,
           new_name: nv,
           type: nodeData.type || 'page',
@@ -174,6 +250,35 @@ function _outlinerTreeFormPath(fromPath, responsePath) {
   const cut = Math.max(from.lastIndexOf('/'), from.lastIndexOf('\\'));
   const baseName = next.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
   return (cut >= 0 ? from.slice(0, cut + 1) : '') + baseName;
+}
+
+async function _outlinerRenameRequest(body) {
+  if (!['page', 'scriptnote'].includes(body?.type) || body?.title_only === true || typeof runBackgroundJob !== 'function') {
+    return apiPost('/outliner/rename', body);
+  }
+  const requestOptions = { method: 'POST', body: JSON.stringify(body) };
+  try {
+    const result = await runBackgroundJob('/outliner/rename', { ...body, background: true }, {
+      operationLabel: '名前の変更', operationKind: 'file-rename', operationDelayMs: 0,
+      cancellable: false, pollIntervalMs: 50,
+    });
+    window.MeldexSaveSafety?.reportApiSuccess?.('/outliner/rename', requestOptions, result);
+    if (typeof _scheduleLinkDictionaryRefreshForMutation === 'function') _scheduleLinkDictionaryRefreshForMutation('/outliner/rename');
+    return result;
+  } catch (error) {
+    if (error?.errorStatus) {
+      if (window.MeldexSaveSafety?.enrichError) {
+        window.MeldexSaveSafety.enrichError(error, { detail: error.errorDetail || error.message }, Number(error.errorStatus));
+      } else {
+        error.status = Number(error.errorStatus);
+        error.meldexDetail = error.errorDetail;
+      }
+    }
+    // 完了を確認できない場合は既存の事後確認へ回し、未確認の保存を失敗として再送しない。
+    if (error?.jobId && !error?.jobStatus && !error?.jobError) error.isTimeout = true;
+    window.MeldexSaveSafety?.reportApiError?.('/outliner/rename', requestOptions, error);
+    throw error;
+  }
 }
 
 function _outlinerApplyRenameSuccess(oldPath, newPath, newName, fileId, nodeData, oldName, options) {
@@ -257,13 +362,13 @@ function _outlinerApplyRenameSuccess(oldPath, newPath, newName, fileId, nodeData
   let currentPath = newPath;
   const renameTo = async (fromPath, fileStem, displayTitle) => {
     if (titleOnlyRename) {
-      const res = await apiPost('/outliner/rename', { old_path: fromPath, new_name: displayTitle, type: itemType, title_only: true });
+      const res = await _outlinerRenameRequest({ old_path: fromPath, new_name: displayTitle, type: itemType, title_only: true });
       return { response: res, path: _outlinerTreeFormPath(fromPath, res?.new_path || fromPath) };
     }
-    let res = await apiPost('/outliner/rename', { old_path: fromPath, new_name: fileStem, type: itemType, title_only: false });
+    let res = await _outlinerRenameRequest({ old_path: fromPath, new_name: fileStem, type: itemType, title_only: false });
     let path = _outlinerTreeFormPath(fromPath, res?.new_path || fromPath);
     if (displayTitle && displayTitle !== fileStem) {
-      const titled = await apiPost('/outliner/rename', { old_path: path, new_name: displayTitle, type: itemType, title_only: true });
+      const titled = await _outlinerRenameRequest({ old_path: path, new_name: displayTitle, type: itemType, title_only: true });
       res = { ...res, ...titled, new_path: path, file_id: titled?.file_id || res?.file_id };
     }
     return { response: res, path };
@@ -793,108 +898,3 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
   let childrenDiv = null;
   let path = null;
   let recoveringUnmounted = false;
-  if (current) {
-    childrenDiv = _outlinerKeyboardVirtualContainerFor(current);
-    if (!childrenDiv) return false; // 非仮想化行の通常移動は既存経路(_getVisibleTreeNodes)に委ねる
-    path = current._nodeData && current._nodeData.path;
-  } else {
-    // 選択行がアンマウント済み(current===null): treeSelection.lastClickedが保持する
-    // 安定パス(._nodeData.path、DOM接続の有無に依存しない)から所属コンテナを復元する。
-    const lastPath = treeSelection.lastClicked && treeSelection.lastClicked._nodeData && treeSelection.lastClicked._nodeData.path;
-    if (!lastPath || typeof vr.containerForPath !== 'function') return false;
-    childrenDiv = vr.containerForPath(lastPath);
-    if (!childrenDiv) return false;
-    path = lastPath;
-    recoveringUnmounted = true;
-  }
-
-  const state = childrenDiv._virtualState;
-  if (!state || !path) return false;
-  const currentIndex = state.flat.findIndex(entry => entry.id === path);
-  if (currentIndex < 0) return false;
-
-  const delta = key === 'ArrowUp' ? -1 : 1;
-  const nextIndex = Math.max(0, Math.min(state.flat.length - 1, currentIndex + delta));
-  // コンテナの論理先頭/末尾に既に居て、これ以上コンテナ内側では動けない場合
-  // （かつアンマウント復帰中でもない場合）は、親/兄弟への移動を含む既存経路に委ねる。
-  if (nextIndex === currentIndex && !recoveringUnmounted) return false;
-
-  const target = state.mountedByIndex.get(nextIndex) || vr.ensureLogicalIndexMounted(childrenDiv, nextIndex);
-  if (!target) return false;
-  _outlinerKeyboardSelectNode(target);
-  return true;
-}
-
-(function initOutlinerTreeKeyboardNavigation() {
-  const scroller = document.getElementById('tree-scroll-container');
-  if (!scroller) return;
-  if (!scroller.hasAttribute('tabindex')) scroller.tabIndex = 0;
-  scroller.addEventListener('keydown', _handleOutlinerTreeKeydown);
-})();
-
-// ドラッグ中のホイールスクロール対応
-(function() {
-  let _isDragging = false;
-  document.addEventListener('dragstart', () => { _isDragging = true; });
-  document.addEventListener('dragend', () => { _isDragging = false; });
-  document.addEventListener('drop', () => { _isDragging = false; });
-  // ドラッグ中にホイールでスクロール可能にする
-  const scrollTargets = ['tree-scroll-container'];
-  scrollTargets.forEach(id => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.addEventListener('wheel', (e) => {
-      if (!_isDragging) return;
-      e.preventDefault();
-      el.scrollTop += e.deltaY;
-    }, { passive: false });
-  });
-})();
-
-(function initOutlinerLassoSelection() {
-  const scroller = document.getElementById('tree-scroll-container');
-  if (!scroller) return;
-  const LASSO_DRAG_THRESHOLD = 4;
-  let active = false;
-  let tracking = false;
-  let box = null;
-  let startX = 0;
-  let startY = 0;
-  let startClientX = 0;
-  let startClientY = 0;
-  let selectionMode = 'replace';
-  let selectionScope = '#outliner-tree,#body-home';
-  let baseSelection = [];
-  let pointerId = null;
-  let pointerCaptured = false;
-  let _savedScrollerPosition = null;
-
-  function _outlinerLassoMode(event) {
-    if (event.ctrlKey || event.metaKey) return 'toggle';
-    if (event.shiftKey) return 'add';
-    return 'replace';
-  }
-
-  function _outlinerLassoScopeFromTarget(target) {
-    if (target?.closest?.('#body-home')) return '#body-home';
-    if (target?.closest?.('#body-workspaces')) return '#body-workspaces';
-    if (target?.closest?.('#outliner-tree')) return '#outliner-tree';
-    const section = target?.closest?.('.sidebar-section');
-    if (section?.id === 'section-home') return '#body-home';
-    if (section?.id === 'section-workspaces') return '#body-workspaces';
-    if (section?.id === 'section-roots') return '#outliner-tree';
-    return '#outliner-tree,#body-home';
-  }
-
-  // 空白ヒットテスト（§2.5・§4.1-2）: gb-outliner-input.js の共通入力判定モジュールへ委譲する。
-  // 「明示コントロール」「項目行」のいずれでもない場合だけ矩形選択の待機対象にする。
-  // 項目行（.tree-node-row）からの押下は、選択状態やmodifierキーに関わらず、
-  // 矩形選択に一切入らない（ネイティブHTML5ドラッグ = 項目移動に判定を委ねる）。
-  function _outlinerLassoIsBlankTarget(target) {
-    if (window.GBOutlinerInput?.classifyPointerTarget) {
-      return window.GBOutlinerInput.classifyPointerTarget(target) === 'blank';
-    }
-    // gb-outliner-input.js 未読込時のフォールバック（読み込み順に依存しないための保険）
-    if (target?.closest?.('.tree-hover-btn, .tree-toggle, .tree-node-row, .sidebar-section-header, .fav-item, input, textarea, button, select, [contenteditable="true"]')) return false;
-    if (target?.closest?.('#outliner-tree, #body-home, #body-workspaces')) return true;
-    const section = target?.closest?.('.sidebar-section');

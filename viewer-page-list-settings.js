@@ -30,7 +30,16 @@
   document.getElementById('viewer-pages-close')?.addEventListener('click', () => setOpen(false));
   document.getElementById('btn-page-list')?.addEventListener('click', () => setOpen(false));
   document.addEventListener('pointerdown', event => {
-    if (!popup.hidden && !popup.contains(event.target) && event.target !== toggle && !toggle.contains(event.target)) setOpen(false);
+    if (!popup.hidden && !popup.contains(event.target) && event.target !== toggle && !toggle.contains(event.target)) {
+      // Closing through the decorative header must not clear a reading selection.
+      // Real controls and the document retain their normal pointer behavior.
+      if (event.target.closest?.('.viewer-pages-header')
+          && !event.target.closest('button,input,select,textarea,a,[contenteditable="true"]')) {
+        event.preventDefault();
+        toggle.focus({preventScroll: true});
+      }
+      setOpen(false);
+    }
   }, true);
   document.addEventListener('keydown', closeOnEscape);
 })();

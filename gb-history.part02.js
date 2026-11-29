@@ -475,15 +475,36 @@ function _historyIsBusy() {
 // 保存完了時に fill()／capture() で中身を入れ、保存失敗時は cancel() で枠を取り除く。
 // 中身が入るまで、その枠の取り消し・やり直しは順番待ちのまま保存完了を待つ。
 let _historyCaptureReservation = null;
+// Redo belongs to a group of overlapping pending saves, not to the first
+// reservation to finish. A successful edit invalidates the affected groups.
+const _historyRedoWaves = new WeakMap();
+function _historyInvalidateRedoWave(scope) {
+  for (const stack of new Set([_getStack(scope), _historyGlobal])) {
+    const wave = _historyRedoWaves.get(stack);
+    if (wave) wave.invalidated = true;
+  }
+}
 
 function historyReserve(label, scope, detail, options = {}) {
-  const redoBefore = options.preserveRedoOnCancel ? _getStack(scope).redo.slice() : null;
-  const globalRedoBefore = options.preserveRedoOnCancel && scope ? _historyGlobal.redo.slice() : null;
-  const entry = historyPush(label, null, null, scope, detail);
+  const waves = options.preserveRedoOnCancel
+    ? [...new Set([_getStack(scope), _historyGlobal])].map(stack => {
+      let wave = _historyRedoWaves.get(stack);
+      if (!wave) {
+        wave = { stack, redo: stack.redo.slice(), pending: 0, invalidated: false };
+        _historyRedoWaves.set(stack, wave);
+      }
+      wave.pending++;
+      return wave;
+    }) : [];
+  const entry = historyPush(label, null, null, scope, detail, true);
   let settle = null;
   entry._historyPending = new Promise(resolve => { settle = resolve; });
   let finished = false;
-  const finish = () => {
+  const finish = (committed = false) => {
+    if (committed) _historyInvalidateRedoWave(entry.scope);
+    for (const wave of waves) {
+      if (--wave.pending === 0) _historyRedoWaves.delete(wave.stack);
+    }
     finished = true;
     delete entry._historyPending;
     settle();
@@ -499,7 +520,7 @@ function historyReserve(label, scope, detail, options = {}) {
       entry.redo = redoFn;
       if (nextLabel) entry.label = nextLabel;
       if (nextDetail) entry.detail = nextDetail;
-      finish();
+      finish(true);
       return entry;
     },
     // 中で呼ばれる最初の historyPush をこの枠へ入れる（既存の履歴登録関数をそのまま使うため）。
@@ -517,7 +538,6 @@ function historyReserve(label, scope, detail, options = {}) {
       if (finished) return;
       const scoped = _getStack(entry.scope);
       const stillReserved = scoped.undo.includes(entry) || scoped.redo.includes(entry);
-      const newerScopedEdit = [...scoped.undo, ...scoped.redo].some(item => item.id > entry.id);
       const stacks = [scoped, _historyGlobal];
       stacks.forEach(stack => {
         ['undo', 'redo'].forEach(kind => {
@@ -525,13 +545,11 @@ function historyReserve(label, scope, detail, options = {}) {
           if (index >= 0) stack[kind].splice(index, 1);
         });
       });
-      // A different document does not invalidate this scope's Redo. Global
-      // Redo, in contrast, is invalidated by any later edit.
-      if (redoBefore && stillReserved && !newerScopedEdit && !scoped.redo.length) {
-        scoped.redo.push(...redoBefore);
-      }
-      if (globalRedoBefore && stillReserved && _historyEntrySequence === entry.id) {
-        _historyGlobal.redo.splice(0, _historyGlobal.redo.length, ...globalRedoBefore);
+      for (const wave of waves) {
+        if (!stillReserved) wave.invalidated = true;
+        if (wave.pending === 1 && !wave.invalidated && !wave.stack.redo.length) {
+          wave.stack.redo.push(...wave.redo);
+        }
       }
       finish();
     },
@@ -539,12 +557,13 @@ function historyReserve(label, scope, detail, options = {}) {
   return reservation;
 }
 
-function historyPush(label, undoFn, redoFn, scope, detail) {
+function historyPush(label, undoFn, redoFn, scope, detail, reserving = false) {
   const reservation = _historyCaptureReservation;
   if (reservation && !reservation.finished && (reservation.entry.scope || '') === (scope || '')) {
     _historyCaptureReservation = null;
     return reservation.fill(undoFn, redoFn, label, detail);
   }
+  if (!reserving) _historyInvalidateRedoWave(scope);
   const s = _getStack(scope);
   const entry = { id: ++_historyEntrySequence, label, detail: detail || '', undo: undoFn, redo: redoFn, time: Date.now(), scope: scope || '' };
   s.undo.push(entry);
@@ -795,7 +814,7 @@ function _historyPanelHtml(filterId) {
       && (typeof row.entry.redo === 'function' || !!row.entry._historyPending);
     const tag = clickable ? 'button' : 'div';
     const action = clickable ? _historyActionAttrs('historyPanelRedoEntry', [row.scope || '', row.entry.id]) : '';
-    html += `<${tag} class="gb-hp-entry gb-hp-entry-redo${clickable ? ' gb-hp-entry-clickable' : ''}"${clickable ? ' type="button" title="' + esc('この操作をやり直す: ' + parts.title) + '"' : ''}${action}${clickable && busy ? ' disabled' : ''}>`
+    html += `<${tag} class="gb-hp-entry gb-hp-entry-redo${clickable ? ' gb-hp-entry-clickable' : ''}" data-e2e-id="history-panel-redo-entry:${esc(row.scope || 'shared')}:${esc(String(row.entry.id))}"${clickable ? ' type="button" title="' + esc('この操作をやり直す: ' + parts.title) + '"' : ''}${action}${clickable && busy ? ' disabled' : ''}>`
       + `${_hpScopeIcon(row.scope)}${_historyRowTag(row, filter)}<span class="gb-hp-label">${esc(parts.title)}</span>`
       + `<span class="gb-hp-time">${_historyRowTime(row.entry)}</span>`
       + (parts.detail ? `<span class="gb-hp-detail">${esc(parts.detail)}</span>` : '')

@@ -410,7 +410,8 @@
           if (val) chara.indent = String(val) + 'em';
           else delete chara.indent;
           this._calcCache = null;
-          this._render(); this._markDirty();
+          if (!this._refreshRoleIndentLayout?.()) this._render();
+          this._markDirty();
           this._refreshRoleManagementPreviews?.(panelContainer);
           return;
         }
@@ -590,6 +591,7 @@
 
   _refreshRowStyles() {
     if (!this.host) return;
+    this._roleStylePaintRevision = (this._roleStylePaintRevision || 0) + 1;
     this.host.querySelectorAll('.sn2-row').forEach(rowEl => {
       const rowId = rowEl.dataset.rowId;
       const row = this.doc.rows.find(r => r.id === rowId);

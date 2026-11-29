@@ -10,7 +10,7 @@ const DB_ROW_CONTROLS_FALLBACK_WIDTH = 44;
 function _dbRowControlsWidth(tableEl) {
   if (tableEl && typeof getComputedStyle === 'function') {
     const w = parseFloat(getComputedStyle(tableEl).getPropertyValue('--db-row-controls-w'));
-    if (Number.isFinite(w) && w > 0) return w;
+    if (Number.isFinite(w) && w >= 0) return w;
   }
   return DB_ROW_CONTROLS_FALLBACK_WIDTH;
 }

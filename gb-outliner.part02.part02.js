@@ -156,18 +156,33 @@ function getAddParentPath(nodeEl, nodeData, options = {}) {
 }
 
 // 選択中の全ノードに色を適用
-function applyColorToSelection(color) {
+function applyColorToSelection(color, targets = treeSelection.items) {
   const before = captureOutlinerSettingsHistory([NODE_COLORS_KEY]);
-  const detail = [...treeSelection.items]
+  const selected = [...targets].filter(node => node._nodeData);
+  if (!selected.length) return false;
+  const detail = selected
     .map(nodeEl => nodeEl._nodeData?.path || nodeEl._nodeData?.name || '')
     .filter(Boolean)
     .join(', ');
-  treeSelection.items.forEach(nodeEl => {
+  const colors = getNodeColors();
+  selected.forEach(nodeEl => {
+    const path = nodeEl._nodeData.path;
+    if (!path) return;
+    const key = _pathToFileId(path) || path;
+    if (color) colors[key] = color;
+    else delete colors[key];
+  });
+  try {
+    if (selected.some(node => node._nodeData.path)) localStorage.setItem(NODE_COLORS_KEY, JSON.stringify(colors));
+  } catch (error) {
+    showStatus('色設定を保存できません。保存先を確認して再試行してください', true);
+    return false;
+  }
+  selected.forEach(nodeEl => {
     const data = nodeEl._nodeData;
     if (!data) return;
     const row = nodeEl.querySelector('.tree-node-row');
     if (row) applyNodeColor(row, color);
-    if (data.path) setNodeColor(data.path, color);
   });
   pushOutlinerSettingsHistory(
     color ? 'フォルダツリー: 色設定' : 'フォルダツリー: 色リセット',
@@ -176,6 +191,7 @@ function applyColorToSelection(color) {
     [NODE_COLORS_KEY]
   );
   showStatus(color ? '色を設定しました' : '色をリセットしました');
+  return true;
 }
 
 /* ==============================

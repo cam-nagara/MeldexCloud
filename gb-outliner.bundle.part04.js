@@ -1,3 +1,39 @@
+    // Alt+D&D: フォルダリンク登録（移動ではなくリンク）
+    if (e.altKey && (isFolder || isDB)) {
+      const linkItems = nodes.map(n => n._nodeData).filter(d => d?.path);
+      try {
+        const result = typeof addFolderLinksBatchWithHistory === 'function'
+          ? await addFolderLinksBatchWithHistory(linkItems, item.path)
+          : await apiPost('/folder-links/batch/add', { items: linkItems.map(d => ({ file_path: d.path })), folder_path: item.path });
+        const failed = result?.failed_count || 0;
+        const changed = result?.created_count || 0;
+        showStatus(`${changed} 件を「${item.name}」にも表示しました${failed ? `（${failed} 件失敗）` : ''}`, failed > 0 && changed === 0);
+      } catch (error) {
+        showStatus('リンク登録に失敗しました' + (error?.userMessage || error?.message ? '：' + (error.userMessage || error.message) : ''), true);
+      }
+      clearDragIndicators();
+      // リンクを置いたフォルダだけを差分で反映する（全体の読み直しをしない）
+      await _outlinerSyncFoldersOrReload([item.path]);
+      return;
+    }
+
+    const position = row.classList.contains('drag-over-above') ? 'above'
+      : row.classList.contains('drag-over-inside') ? 'inside'
+      : 'below';
+    clearDragIndicators();
+
+    if (item._form_parent_path && position !== 'inside') {
+      showStatus('このシートの中、または移動先のフォルダへドロップしてください');
+      return;
+    }
+
+    // ワークスペースセクションのルート行への上下ドロップは、並び替えではなく
+    // ルートフォルダ外（vaultルート）への実移動になってしまうため受け付けない
+    if (position !== 'inside' && item._isRoot && div.closest('#body-workspaces')) {
+      showStatus('ワークスペースの中に移動する場合は、ワークスペース名の上にドロップしてください');
+      return;
+    }
+
     const targetParent = div.parentElement;
 
     // リンクファイルチェック
@@ -416,14 +452,16 @@ function _outlinerPreparePagedChildren(record, items) {
   return list;
 }
 
-async function _outlinerLoadPagedFolderChildren(childrenDiv, item, folderNode, rootPath, apiSort, order) {
+async function _outlinerLoadPagedFolderChildren(childrenDiv, item, folderNode, rootPath, apiSort, order, options = {}) {
   if (window.MeldexRuntimeAdapter?.isDropboxMode?.() || !item?.path) return false;
   if (globalThis.localStorage?.getItem?.('tree-layout') === 'grid') return false;
   const base = '/browse-page?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + order
     + (rootPath ? '&root=' + encodeURIComponent(rootPath) : '') + '&all_files=true';
   const isCurrent = () => childrenDiv.isConnected;
   let probe;
-  try { probe = await _outlinerFetchChildrenPage(base + '&limit=1&at=0', isCurrent); } catch { return false; }
+  try { probe = await _outlinerFetchChildrenPage(base + '&limit=1&at=0&form_hierarchy=true' + (options.detail ? '&detail=true' : ''), isCurrent); } catch { return false; }
+  // 最後まで受信済みなら、リンク・フォームを含む同じ一覧を読み直さず通常の描画へ渡す。
+  if (probe?.pending === false && probe.at_end === true && Array.isArray(probe.items)) return { items: probe.items };
   if (!probe || !(Number(probe.total) > _outlinerPagedChildrenThreshold)) return false;
   const first = await _outlinerFetchChildrenPage(base + '&limit=' + OUTLINER_PAGED_CHILDREN_PAGE + '&at=0', isCurrent);
   if (!first) return false;
@@ -859,42 +897,3 @@ function _prepareOutlinerDeleteTargets(items) {
   });
   return roots.map(({ _comparePath, ...item }) => item);
 }
-
-async function _deleteOutlinerTargetsSequentially(targets, options = {}) {
-  const batchTargets = (Array.isArray(targets) ? targets : []).filter(item => item && item.path);
-  const confirmationPayload = typeof MeldexDeleteImpactWarning !== 'undefined'
-    ? MeldexDeleteImpactWarning.confirmationPayload(options.confirmation)
-    : {};
-  if (batchTargets.length) {
-    try {
-      const payload = await apiPost('/outliner/delete-batch', {
-        items: batchTargets.map(item => ({
-          path: item.path,
-          kind: item.kind === 'folder' || item.type === 'folder' ? 'folder' : 'file',
-          ...(item.assetId ? { assetId: item.assetId } : {}),
-          ...((item.entry_id || item.entryId) ? { expected_entry_id: item.entry_id || item.entryId,
-            expected_entry_name: item.name || undefined } : {}),
-        })),
-        ...confirmationPayload,
-      }, { silentError: options.silentError === true });
-      const batchResults = Array.isArray(payload?.results) ? payload.results : [];
-      if (batchResults.length === batchTargets.length) {
-        return batchResults.map((entry, index) => {
-          const item = batchTargets[index];
-          if (entry?.ok) {
-            const value = entry.value || { ok: true };
-            const trashRef = _outlinerTrashRefFromResponse(value);
-            if (trashRef && typeof options.onSuccess === 'function') {
-              try { options.onSuccess(item, value); } catch {}
-            }
-            return { status: 'fulfilled', value };
-          }
-          const reason = entry?.detail || entry?.error || '削除に失敗しました';
-          if (typeof options.onFailure === 'function') {
-            try { options.onFailure(item, reason); } catch {}
-          }
-          return { status: 'rejected', reason };
-        });
-      }
-      throw new Error('削除結果を確認できませんでした。フォルダツリーを更新して状態を確認してください。');
-    } catch (reason) {

@@ -11,9 +11,18 @@
   let active = null;
   let pending = false;
   let hostSequence = 0;
+  const mutationToolbars = new Set();
+  let mutationFramePending = false;
   const geometryIds = new WeakMap();
   let geometrySequence = 0;
   const externalClass = value => String(value || '').split(/\s+/).filter(name => name && name !== hiddenClass && name !== 'gb-toolbar-overflow-host' && name !== 'gb-tbo-title-compact' && name !== 'tb-autohide-hold').join(' ');
+  // Theme/root changes invalidate the neutral-state shortcut without reading
+  // layout. Their size effects are checked by the usual geometry pass.
+  const ambientGeometrySignature = () => JSON.stringify([
+    document.documentElement.className, document.documentElement.getAttribute('style'),
+    [...document.body.classList].filter(name => name !== 'gb-command-palette-open').join(' '),
+    document.body.getAttribute('style'),
+  ]);
   const matches = (el, selectors) => selectors.some(selector => el.matches(selector));
   const label = el => el.getAttribute('aria-label') || el.title || el.textContent.trim() || '操作';
   const controls = el => (el.matches('button, select, input:not([type="hidden"])') ? [el]
@@ -25,9 +34,11 @@
     if (!active) return;
     const entry = active;
     active = null;
+    window.GBModalShell?.releaseLayer?.(entry.popup);
     entry.popup.remove();
     entry.popup = null;
     entry.more.setAttribute('aria-expanded', 'false');
+    window.MeldexContextMenuUI?.notifyLayout?.();
     if (restoreFocus) entry.more.focus({ preventScroll: true });
   }
 
@@ -133,14 +144,24 @@
     active = entry;
     entry.more.setAttribute('aria-expanded', 'true');
     place(popup, entry.more.getBoundingClientRect());
+    window.MeldexContextMenuUI?.notifyLayout?.();
     popup.querySelector('.gb-tbo-row:not(:disabled)')?.focus({ preventScroll: true });
+  }
+
+  function hiddenByInlineAncestor(element) {
+    // Parked legacy views use display:none on their containing view/storage.
+    // Their geometry cannot affect overflow until the panel is shown again.
+    for (let node = element; node?.nodeType === 1; node = node.parentElement) {
+      if (node.hidden || node.style.display === 'none') return true;
+    }
+    return false;
   }
 
   function recompute(entry) {
     const { toolbar, more } = entry;
     const hadMoreFocus = document.activeElement === more;
-    if (!toolbar.isConnected || !toolbar.getClientRects().length) return;
-    // MAP, Folder and sidebar search change state without changing bar geometry.
+    if (!toolbar.isConnected || hiddenByInlineAncestor(toolbar) || !toolbar.getClientRects().length) return;
+    // Main toolbars, MAP, Folder and sidebar search change state without changing bar geometry.
     // Reuse only explicitly opted-in layouts; live popup state is still synced.
     const signature = entry.stableGeometry ? geometrySignature(entry) : null;
     if (signature !== null && signature === entry.geometrySignature) { syncPopup(entry); return; }
@@ -179,18 +200,23 @@
       const keepsLonger = el => matches(el, entry.priority) || el.matches('[data-toolbar-overflow-priority]');
       candidates.sort((a, b) => Number(keepsLonger(a)) - Number(keepsLonger(b)) || items.indexOf(b) - items.indexOf(a));
       const flow = getComputedStyle(toolbar);
-      if (toolbar.matches('.gb-form-app-toolbar') && ['flex', 'inline-flex'].includes(flow.display)
-          && flow.flexWrap === 'nowrap' && ['row', 'row-reverse'].includes(flow.flexDirection) && candidates.length) {
-        // The Form's single flex row fits monotonically as this ordered prefix
-        // is retired. Keep the same priority/order without a layout per button.
-        const hidePrefix = count => candidates.forEach((el, index) => el.classList.toggle(hiddenClass, index < count));
+      if (['flex', 'inline-flex'].includes(flow.display) && flow.flexWrap === 'nowrap'
+          && ['row', 'row-reverse'].includes(flow.flexDirection) && candidates.length) {
+        // Hiding a longer prefix of this priority order only frees space.
+        // Find the same smallest prefix without forcing a layout per button.
+        let hiddenCount = 0;
+        const hidePrefix = count => {
+          for (let i = count; i < hiddenCount; i++) candidates[i].classList.remove(hiddenClass);
+          for (let i = hiddenCount; i < count; i++) candidates[i].classList.add(hiddenClass);
+          hiddenCount = count;
+        };
         if (!fits()) {
           let low = 1, high = candidates.length;
           while (low < high) {
-            const count = Math.floor((low + high) / 2);
-            hidePrefix(count);
-            if (fits()) high = count;
-            else low = count + 1;
+            const middle = Math.floor((low + high) / 2);
+            hidePrefix(middle);
+            if (fits()) high = middle;
+            else low = middle + 1;
           }
           hidePrefix(low);
           candidates.slice(0, low).forEach(el => removed.add(el));
@@ -211,30 +237,35 @@
     if (hadMoreFocus && !more.hidden) more.focus({ preventScroll: true });
     if (active === entry && (before.length !== entry.overflow.length || before.some((el, i) => el !== entry.overflow[i]))) close(true);
     entry.geometrySignature = entry.stableGeometry ? geometrySignature(entry) : null;
+    entry.ambientGeometrySignature = entry.stableGeometry ? ambientGeometrySignature() : null;
     syncPopup(entry);
   }
 
   function geometrySignature(entry) {
     const { toolbar, more } = entry;
     const style = getComputedStyle(toolbar);
+    const fixedSvg = el => el?.namespaceURI === 'http://www.w3.org/2000/svg' && el.localName === 'svg'
+      && ['width', 'height'].every(name => /^\d+(?:\.\d+)?$/.test(el.getAttribute(name) || '') && Number(el.getAttribute(name)) > 0);
     // Native option data affects the toolbar only through the select's rendered
     // size. Measure that size, so fixed/clamped selectors can refresh their data
     // without invalidation while intrinsic-width changes still trigger layout.
     const nodes = [...toolbar.children].filter(el => el !== more && !el.hidden)
       .flatMap(el => [el, ...el.querySelectorAll('*')]).filter(el => !more.contains(el)
-        && (!el.closest('option, optgroup') || el.closest('.' + hiddenClass)));
+        && (!el.closest('option, optgroup') || el.closest('.' + hiddenClass))
+        && !(el.namespaceURI === 'http://www.w3.org/2000/svg' && el.localName !== 'svg'
+          && fixedSvg(el.parentElement?.closest?.('svg'))));
     return JSON.stringify([toolbar.clientWidth, toolbar.clientHeight, innerWidth, innerHeight,
-      externalClass(toolbar.className), toolbar.getAttribute('style'),
+      externalClass(toolbar.className), toolbar.getAttribute('style'), toolbar.getAttribute('data-cal-surface'),
       document.documentElement.className, document.documentElement.getAttribute('style'),
       // Palette visibility is an interaction flag with no toolbar styling.
       // Its close/action sequence must not invalidate stable folder geometry.
       String(document.body.className || '').split(/\s+/).filter(name => name && name !== 'gb-command-palette-open').join(' '),
       document.body.getAttribute('style'), style.font, style.zoom,
       entry.keep, entry.priority, nodes.map(el => {
-        if (!geometryIds.has(el)) geometryIds.set(el, ++geometrySequence);
+        if (!fixedSvg(el) && !geometryIds.has(el)) geometryIds.set(el, ++geometrySequence);
         const selectBox = el.tagName === 'SELECT' ? el.getBoundingClientRect() : null;
-        return [geometryIds.get(el), el.tagName, externalClass(el.className?.baseVal ?? el.className),
-        el.getAttribute('style'), el.hidden, el.getAttribute('width'), el.getAttribute('size'),
+        return [fixedSvg(el) ? 0 : geometryIds.get(el), el.tagName, externalClass(el.className?.baseVal ?? el.className),
+        el.getAttribute('style'), el.hidden, el.getAttribute('width'), el.getAttribute('height'), el.getAttribute('size'), el.getAttribute('data-cal-surface'),
         selectBox ? [selectBox.width, selectBox.height] : null,
         el.matches('[data-toolbar-fixed-text], [data-toolbar-fixed-text] *') ? '' :
           [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('')]; })]);
@@ -277,6 +308,22 @@
     }, 0);
   }
 
+  function scheduleMutation(toolbar) {
+    mutationToolbars.add(toolbar);
+    if (mutationFramePending) return;
+    mutationFramePending = true;
+    // Let changed content paint before reading toolbar bounds. Initial setup,
+    // resize and explicit refresh still use the immediate timer path.
+    const afterPaint = () => setTimeout(() => {
+      mutationFramePending = false;
+      const changed = [...mutationToolbars];
+      mutationToolbars.clear();
+      changed.forEach(schedule);
+    }, 0);
+    if (document.visibilityState === 'hidden') afterPaint();
+    else requestAnimationFrame(afterPaint);
+  }
+
   function setup(config, legacyOptions) {
     const opts = typeof config === 'string' || config instanceof Element ? { ...legacyOptions, toolbar: config } : config || {};
     const toolbar = typeof opts.toolbar === 'string' ? document.querySelector(opts.toolbar) : opts.toolbar;
@@ -307,7 +354,7 @@
     more.setAttribute('aria-expanded', 'false');
     more.hidden = true;
     const entry = { toolbar, more, overflow: [], keep: opts.keep || [], priority: opts.priority || [],
-      stableGeometry: opts.stableGeometry === undefined ? toolbar.matches('.folder-toolbar, #sidebar-search-bar, .gb-form-app-toolbar') : !!opts.stableGeometry };
+      stableGeometry: opts.stableGeometry === undefined ? toolbar.matches('.gb-toolbar-main, .folder-toolbar, #sidebar-search-bar, .gb-form-app-toolbar, #tb-db') : !!opts.stableGeometry };
     registry.set(toolbar, entry);
     toolbar.classList.add('gb-toolbar-overflow-host');
     toolbar.appendChild(more);
@@ -339,16 +386,24 @@
         if (record.target.closest?.(hosts) && !record.target.closest('.gb-toolbar-overflow-popup')) {
           // Ignore our own visibility classes to avoid a measurement loop.
           if (record.attributeName !== 'class' || externalClass(record.oldValue) !== externalClass(record.target.className)) {
-            registry.forEach((_, toolbar) => { if (toolbar.contains(record.target)) changed.add(toolbar); });
+            registry.forEach((entry, toolbar) => {
+              if (!toolbar.contains(record.target)) return;
+              // Disabled state is already absent from a stable layout's
+              // geometry signature. Sync the popup before any layout read.
+              if (record.type === 'attributes' && record.attributeName === 'disabled'
+                  && entry.stableGeometry && typeof entry.geometrySignature === 'string'
+                  && entry.ambientGeometrySignature === ambientGeometrySignature()) syncPopup(entry);
+              else changed.add(toolbar);
+            });
           }
         }
         if (record.type === 'attributes' && record.attributeName !== 'class') {
           registry.forEach((_, toolbar) => { if (record.target !== toolbar && record.target.contains?.(toolbar)) changed.add(toolbar); });
         }
       }
-      changed.forEach(toolbar => schedule(toolbar));
+      changed.forEach(scheduleMutation);
     }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeOldValue: true,
-      attributeFilter: ['hidden', 'style', 'class', 'disabled', 'data-cal-surface'] });
+      attributeFilter: ['hidden', 'style', 'class', 'disabled', 'width', 'height', 'size', 'data-cal-surface'] });
     document.addEventListener('pointerdown', event => { if (active && !active.popup.contains(event.target) && !active.more.contains(event.target)) close(); });
     document.addEventListener('keydown', event => {
       if (!active) return;
@@ -361,12 +416,29 @@
       }
     });
     window.addEventListener('resize', () => { close(); schedule(); });
-    document.fonts?.ready.then(schedule);
+    const fontsChanged = event => {
+      const normalize = value => String(value || '').trim().replace(/^['"]|['"]$/g, '').toLowerCase();
+      const loaded = event?.fontfaces?.map(face => normalize(face.family));
+      registry.forEach((entry, toolbar) => {
+        // PDF.js loads fonts for document text as well. Those do not change
+        // the toolbar; measuring every control then would delay its first paint.
+        const nodes = new Set([toolbar, ...(entry.sources?.keys() || []), ...Array.from(entry.sources?.values() || []).flat()]);
+        const affected = !loaded?.length || loaded.some(name => name.includes('\\')) || [...nodes].some(node => {
+          const family = getComputedStyle(node).fontFamily;
+          if (family.includes('\\')) return true;
+          return [...family.matchAll(/"([^"]*)"|'([^']*)'|([^,]+)/g)]
+            .some(match => loaded.includes(normalize(match[1] ?? match[2] ?? match[3])));
+        });
+        if (affected) { entry.geometrySignature = null; schedule(toolbar); }
+      });
+    };
+    document.fonts?.ready.then(fontsChanged);
+    document.fonts?.addEventListener?.('loadingdone', fontsChanged);
   }
   // あふれメニューへ退避した操作は非表示でfocusできない。ダイアログを閉じた後の
   // focus復帰先などには、見えている「隠れている操作を表示」ボタンを代わりに返す。
   function focusTarget(el) {
-    if (!el?.isConnected || el.getClientRects().length) return el;
+    if (!el?.isConnected || !el.closest?.('.' + hiddenClass) || el.getClientRects().length) return el;
     for (const [toolbar, entry] of registry) {
       if (!entry.more.hidden && toolbar.contains(el) && entry.overflow.some(item => item.contains(el))) return entry.more;
     }

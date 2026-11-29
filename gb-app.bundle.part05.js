@@ -1,3 +1,40 @@
+  const timeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0;
+  if (!timeout) return Promise.resolve(promise);
+  const startedAt = typeof _perfNowMs === 'function' ? _perfNowMs() : Date.now();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      console.warn(`[Meldex] startup timeout: ${label} (${timeout}ms)`);
+      if (typeof _logPerfEvent === 'function') {
+        _logPerfEvent('startup.timeout.' + label, startedAt, { timeoutMs: timeout });
+      }
+      if (typeof _sendLog === 'function') {
+        _sendLog('warn', { message: `[startup-timeout] ${label}`, timeoutMs: timeout });
+      }
+      resolve(fallbackValue);
+    }, timeout);
+    Promise.resolve(promise).then((value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (typeof _logPerfEvent === 'function') {
+        _logPerfEvent('startup.ready.' + label, startedAt, { timeoutMs: timeout });
+      }
+      resolve(value);
+    }).catch((error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (typeof _logPerfEvent === 'function') {
+        _logPerfEvent('startup.error.' + label, startedAt, {
+          timeoutMs: timeout,
+          error: error?.message || String(error),
+        });
+      }
+      reject(error);
+    });
   });
 }
 
@@ -24,6 +61,7 @@ function _refreshOutlinerAfterStartupReady() {
     const outlinerOptions = {
       coalesce: true,
       skipIfRecentlyLoaded: true,
+      preserveUnchangedRoots: true,
       reason: 'startup-ready',
     };
     if (typeof refreshOutliner === 'function') return refreshOutliner(outlinerOptions);
@@ -860,41 +898,3 @@ function _selectScreenshotRegionFromCanvas(canvas) {
 }
 
 async function captureScreenshot(mode) {
-  let stream = null;
-  let hideState = null;
-  try {
-    const hideFirst = mode.includes('hide');
-    if (hideFirst) hideState = await _hideMeldexWindowForScreenshot();
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: { displaySurface: 'monitor' } });
-    const video = document.createElement('video');
-    const loaded = new Promise((resolve, reject) => {
-      video.onloadeddata = resolve;
-      video.onerror = () => reject(new Error('画面キャプチャ映像を読み込めませんでした'));
-    });
-    video.srcObject = stream;
-    await video.play();
-    await loaded;
-    await new Promise(r => setTimeout(r, 200));
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
-    canvas.getContext('2d').drawImage(video, 0, 0);
-    stream.getTracks().forEach(t => t.stop());
-    stream = null;
-    if (hideFirst) {
-      await _restoreMeldexWindowForScreenshot(hideState);
-      hideState = null;
-    }
-    let outputCanvas = canvas;
-    if (_screenshotModeIsRegion(mode)) {
-      const region = await _selectScreenshotRegionFromCanvas(canvas);
-      if (!region) return;
-      outputCanvas = _cropScreenshotCanvas(canvas, region);
-    }
-    const b64 = outputCanvas.toDataURL('image/png');
-    const screenshotHome = ((typeof _homeFolderPath !== 'undefined' ? _homeFolderPath : '') || '').replace(/[\\/]$/, '');
-    const defaultScreenshotFolder = screenshotHome ? screenshotHome + '/スクリーンショット' : 'スクリーンショット';
-    const screenshotFolder = localStorage.getItem('meldex-screenshot-folder') || defaultScreenshotFolder;
-    const currentTarget = (typeof getAnnotationTarget === 'function' ? getAnnotationTarget() : (typeof currentFilePath !== 'undefined' ? currentFilePath : '')) || '';
-    const res = await apiPost('/annotation/screenshot', {
-      data: b64,
-      target_path: screenshotFolder,

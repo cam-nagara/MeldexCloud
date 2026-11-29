@@ -1,3 +1,54 @@
+    timestamp: _nowIso(), ...actor, action: exists ? 'update_body' : 'create_file',
+    file_kind: String(options.fileKind || _historyFileKind(normalized, nextContent)),
+    entity_name: _splitNameAndExt(_basename(normalized)).stem,
+    property_name: String(options.propertyName || ''),
+    body_diff_summary: String(options.bodyDiffSummary || _historyDiffSummary(currentContent, nextContent)).slice(0, 1000),
+    planned_content_hash: _contentHistoryHash(nextContent), previous_revision: String(sourceRevision || ''),
+    committed: false, committed_at: '', committed_revision: '', aborted: false,
+    integrity_schema_version: 1,
+  };
+  const intent = await adapter.save(kind, documentId, payload, { expectedRevision: null });
+  if (_isSharedHistoryOwner()) {
+    let protectedIntent = null;
+    let protectionError = null;
+    try {
+      protectedIntent = await _protectSharedEditRevision(provider, adapter, intent);
+    } catch (error) {
+      protectionError = error;
+    }
+    if ((!protectedIntent?.ok && !protectedIntent?.skipped) || protectionError) {
+      await adapter.save(kind, documentId, {
+        ...payload, aborted: true, aborted_at: _nowIso(), abort_reason: 'owner_signature_failed',
+      }, { expectedRevision: intent?.revision || undefined }).catch(() => null);
+      throw protectionError || new Error('変更レコードへ管理者署名を保存できませんでした');
+    }
+  } else {
+    await _protectSharedEditRevision(provider, adapter, intent).catch(() => null);
+  }
+  const metadata = _snapshotActorMetadata(
+    previous, actor, transition ? 'before_editor_transition' : 'before_write',
+    eventId, transition ? actor : null, sourceRevision,
+  );
+  try {
+    const snapshotPath = _normalizeFolderPath(options.snapshotPath || normalized);
+    if (options.snapshotKind === 'folder') {
+      if (transition) await _saveFolderVersion(provider, snapshotPath, {
+        auto: true, label: '編集者交代前', metadata,
+      });
+    } else if (exists && transition) {
+      await _saveFileVersion(provider, snapshotPath, {
+        auto: true, label: '編集者交代前', max_auto: 30,
+        expectedRevision: sourceRevision, metadata,
+      });
+    }
+  } catch (error) {
+    await _markSharedEditMutationPending(provider, adapter, intent).catch(() => null);
+    const aborted = await adapter.save(kind, documentId, {
+      ...payload, aborted: true, aborted_at: _nowIso(), abort_reason: 'snapshot_failed',
+    }, { expectedRevision: intent?.revision || undefined }).catch(() => null);
+    if (aborted) await _protectSharedEditRevision(provider, adapter, aborted).catch(() => null);
+    throw error;
+  }
   return { provider, adapter, kind, documentId, intentRevision: intent?.revision || '', payload, eventId, intentRecord: intent };
 }
 
@@ -847,54 +898,3 @@ async function _undeleteFileVersion(provider, path, token) {
     const seen = new Set();
     for (const file of files) {
       if (file.entry_type === 'directory') continue;
-      const relPath = _safeRelativeFile(file.rel_path, 'rel_path');
-      // Older snapshots may contain a prepared receipt. Never roll operation
-      // completion back together with user contents, or a replay could resurrect data.
-      if (_isFormCandidateReceiptRelPath(relPath)) continue;
-      if (seen.has(relPath.toLowerCase())) throw new Error('復元対象のパスが重複しています');
-      seen.add(relPath.toLowerCase());
-      const path = _joinPath(folderPath, relPath);
-      const entry = await _resolveEntryHandle(provider, path);
-      if (entry && entry.kind !== 'file') throw new Error('復元先にファイル以外の項目があります');
-      const current = entry ? await _readConflictSnapshot(provider, path) : { bytes: null, revision: null };
-      plans.push({ path, relPath, ...current });
-    }
-    const token = await _conflictSnapshotSha256(new TextEncoder().encode(JSON.stringify(plans.map(plan => [plan.relPath, plan.revision]))));
-    return { plans, token };
-  }
-
-  async function _readFolderVersion(provider, folderPath, version, includeRevision = false) {
-    const { record } = await _findFolderVersionRecord(provider, folderPath, version, false);
-    if (!record) throw new Error('フォルダバージョンが見つかりません');
-    const payload={...record.payload,annotation_snapshot:_rebindVersionAnnotations(record.payload.annotation_snapshot,_normalizeFolderPath(folderPath))};
-    if (!includeRevision) return payload;
-    const baseline = await _folderRestoreBaseline(provider, _normalizeFolderPath(folderPath), record.payload.files || []);
-    return { ...payload, restore_revision: baseline.token };
-  }
-
-  async function _readFolderVersionFile(provider, folderPath, version, file) {
-    const relFile = _safeRelativeFile(file, 'file');
-    const meta = await _readFolderVersion(provider, folderPath, version);
-    const snapshot = (Array.isArray(meta.files) ? meta.files : []).find(row => row?.rel_path === relFile);
-    if (!snapshot?.content_base64) throw new Error('バージョン内のファイルが見つかりません');
-    const binary = atob(snapshot.content_base64);
-    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
-    return { content: new TextDecoder().decode(bytes) };
-  }
-
-  async function _restoreFolderVersion(provider, folderPath, version, options = {}) {
-    const normalized = _normalizeFolderPath(folderPath);
-    const folder = await _resolveEntryHandle(provider, normalized);
-    if (!folder || folder.kind !== 'directory') throw new Error(`フォルダが見つかりません: ${normalized}`);
-    const safeVersion = _safeVersionName(version);
-    const meta = await _readFolderVersion(provider, normalized, safeVersion);
-    const protectedFile = (Array.isArray(meta.files) ? meta.files : []).find(file => {
-      const relPath = _normalizeFolderPath(file?.rel_path || '');
-      return relPath && _isProductionFolderNotePath(_joinPath(normalized, relPath));
-    });
-    if (protectedFile) {
-      throw new Error('制作管理の列定義を含むフォルダ履歴は汎用復元できません');
-    }
-    for (const file of (Array.isArray(meta.files) ? meta.files : [])) {
-      const relPath = _safeRelativeFile(file.rel_path, 'rel_path');
-      const dst = _joinPath(normalized, relPath);

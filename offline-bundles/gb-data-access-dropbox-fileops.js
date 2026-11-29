@@ -250,11 +250,11 @@
     return links;
   }
 
-  async function _folderLinksStateForProvider(provider, documentId) {
+  async function _folderLinksStateForProvider(provider, documentId, writeSession = null) {
     if (typeof _readFolderLinksManaged !== 'function') {
       throw new Error('フォルダリンク管理データを読み込めません');
     }
-    return _readFolderLinksManaged(provider, documentId);
+    return _readFolderLinksManaged(provider, documentId, writeSession);
   }
 
   async function _updateFolderLinksStateForProvider(provider, updater, documentId, writeSession = null) {
@@ -338,9 +338,15 @@
     const chatIndex = segments.indexOf('_chat');
     const chatDocument = chatIndex >= 0 && segments.length === chatIndex + 4
       && segments[chatIndex + 1] === 'llm' && /\.md$/i.test(segments[segments.length - 1]);
+    const attachmentIndex = segments.indexOf('_attachments');
+    const topicScenario = attachmentIndex > 0 && segments.length === attachmentIndex + 3
+      && /^[a-z0-9_-]+$/i.test(segments[attachmentIndex + 1])
+      && !/^_(?:chat|skills|models|knowledge|meldex|trash)$/i.test(segments[attachmentIndex + 1])
+      && /\.mel-scenario$/i.test(segments[segments.length - 1]);
     if (!raw || raw.startsWith('/') || segments.some((segment, index) => !segment
       || segment === '.' || segment === '..' || segment.startsWith('.')
-      || (segment.startsWith('_') && !(chatDocument && index >= chatIndex)))) throw _invalidTrashRestorePath();
+      || (segment.startsWith('_') && !(chatDocument && index >= chatIndex)
+        && !(topicScenario && (index === attachmentIndex || index === attachmentIndex + 1))))) throw _invalidTrashRestorePath();
     const normalized = _normalizeFolderPath(raw);
     if (!normalized || normalized !== raw) throw _invalidTrashRestorePath();
     return normalized;
@@ -785,12 +791,51 @@
     return operation === 'created-cloud-image-identity' ? _cloudImageJournalDocumentId : undefined;
   }
 
-  async function _readCloudCopyJournal(provider, operation) {
-    return _folderLinksStateForProvider(provider, _cloudCopyJournalDocumentId(operation));
+  async function _readCloudCopyJournal(provider, operation, writeSession = null) {
+    return _folderLinksStateForProvider(provider, _cloudCopyJournalDocumentId(operation), writeSession);
   }
 
   async function _updateCloudCopyJournal(provider, operation, updater, writeSession = null) {
-    return _updateFolderLinksStateForProvider(provider, updater, _cloudCopyJournalDocumentId(operation), writeSession);
+    if (!writeSession) return _updateFolderLinksStateForProvider(provider, updater, _cloudCopyJournalDocumentId(operation));
+    // Only live copies of the same provider/scope/document share this session.
+    // Collect updates that are already waiting when the fresh base arrives;
+    // each member completes only after the combined CAS has been acknowledged.
+    const queue = writeSession.journalUpdates || (writeSession.journalUpdates = []);
+    const pending = new Promise((resolve, reject) => queue.push({ updater, resolve, reject }));
+    if (!writeSession.journalDraining) {
+      writeSession.journalDraining = true;
+      void Promise.resolve().then(async () => {
+        try {
+          while (queue.length) {
+            let batch = null;
+            const errors = new Map();
+            try {
+              const saved = await _updateFolderLinksStateForProvider(provider, state => {
+                batch ||= queue.splice(0);
+                errors.clear();
+                let next = state, accepted = 0;
+                for (const item of batch) {
+                  try { next = item.updater(structuredClone(next)); accepted++; }
+                  catch (error) { errors.set(item, error); }
+                }
+                if (!accepted) throw new Error('複製履歴の更新を適用できません');
+                return next;
+              }, _cloudCopyJournalDocumentId(operation), writeSession);
+              for (const item of batch) {
+                if (errors.has(item)) item.reject(errors.get(item));
+                else item.resolve(saved);
+              }
+            } catch (error) {
+              // A failure before the updater ran (for example an account
+              // switch) still rejects the requests waiting for this write.
+              batch ||= queue.splice(0);
+              for (const item of batch) item.reject(errors.get(item) || error);
+            }
+          }
+        } finally { writeSession.journalDraining = false; }
+      });
+    }
+    return pending;
   }
 
   function _canonicalCloudCopyValue(value) {
@@ -841,10 +886,13 @@
       }
       return previous.promise;
     }
-    const writeSession = {};
+    const journalDocument = _cloudCopyJournalDocumentId(operation) || '';
+    const peer = [..._cloudCopyFlights.values()].find(flight => flight.provider === provider
+      && flight.scope === identity.scope && flight.journalDocument === journalDocument);
+    const writeSession = peer?.writeSession || {};
     identity.writeSession = writeSession;
     const promise = Promise.resolve().then(() => task(identity));
-    const record = { fingerprint: identity.fingerprint, promise, writeSession };
+    const record = { fingerprint: identity.fingerprint, promise, writeSession, provider, scope: identity.scope, journalDocument };
     _cloudCopyFlights.set(identity.key, record);
     try { return await promise; }
     finally { if (_cloudCopyFlights.get(identity.key) === record) _cloudCopyFlights.delete(identity.key); }
@@ -852,7 +900,7 @@
 
   async function _loadCloudCopyOperation(provider, operationId, operation, payload, identity = null) {
     const resolved = identity || await _cloudCopyIdentity(provider, operationId, operation, payload);
-    const state = await _readCloudCopyJournal(provider, operation);
+    const state = await _readCloudCopyJournal(provider, operation, resolved.writeSession);
     const record = _normalizeOutlinerOperations(state.outliner_operations)
       .find(row => row.operation_id === operationId) || null;
     _assertCloudCopyRecord(record, operationId, operation, resolved);
@@ -2015,6 +2063,7 @@ async function _listAnnotationRecords(provider, query) {
   try { scopes = await _annotationScopes(provider); } catch (error) { throw _annotationUnavailable(error, 'scope解決'); }
   for (const scope of scopes) {
     let stored = [];
+    let knownIds = null;
     try {
       const kind = contract.SystemStorageKind.ANNOTATIONS;
       if (query && (query.bulk || query.annId || query.targetId || query.targetPath)) {
@@ -2023,7 +2072,9 @@ async function _listAnnotationRecords(provider, query) {
           const error = new Error('アノテートmetadata indexを構築中です。再試行してください');
           error.status = 503; error.code = 'annotation_index_incomplete'; throw error;
         }
-        const ids = await _annotationTargetResolver().indexedIds(scope.adapter, kind, query);
+        const selection = await _annotationTargetResolver().indexSelection(scope.adapter, kind, query);
+        const ids = selection.ids;
+        knownIds = selection.knownIds;
         for (const id of ids) {
           const item = await scope.adapter.load(kind, id);
           if (item) stored.push(item);
@@ -2043,7 +2094,7 @@ async function _listAnnotationRecords(provider, query) {
         } while (cursor);
       }
     } catch (error) { throw _annotationUnavailable(error, '一覧読込'); }
-    for (const id of await _annotationTargetResolver().indexedKnownIds(
+    for (const id of knownIds || await _annotationTargetResolver().indexedKnownIds(
       scope.adapter, contract.SystemStorageKind.ANNOTATIONS,
     )) {
       const key = String(id);
@@ -5309,6 +5360,11 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
             source: payload.path, destination: destPath, kind: source.kind,
             provider_id: '', provider_rev: '', manifest_digest: '', aftercare_completed: [],
           }, identity);
+          // Another screen can prepare or complete the same operation between
+          // load and prepare. Its durable destination/result owns the retry.
+          if (record?.state === 'completed') return record.result;
+          destPath = String(record?.intent?.destination || '');
+          destName = _basename(destPath);
         }
         if (!destPath) throw new Error('prepared Cloudファイル操作の保存先が不正です');
         const proof = record.intent.publish_proof || null;
@@ -5320,7 +5376,12 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         if (stagingCandidates.length > 1) {
           throw Object.assign(new Error('prepared Cloud複製の一時候補が複数あるため自動再開できません'), { status: 409 });
         }
-        const destinationExists = await _freshPathExists(provider, destPath);
+        // A new destination was freshly checked by chooseDestination. Atomic
+        // no-replace publication still rejects arrivals after that check. A
+        // recovered record (including one returned by a racing prepare) keeps
+        // the fresh ownership check before it can adopt any existing file.
+        const needsRecoveryCheck = resuming || !!proof || !!record.intent.provider_id;
+        const destinationExists = needsRecoveryCheck ? await _freshPathExists(provider, destPath) : false;
         if (destinationExists && stagingCandidates.length) {
           throw Object.assign(new Error('prepared Cloud複製のfinalとstagingが同時に存在します'), { status: 409 });
         }

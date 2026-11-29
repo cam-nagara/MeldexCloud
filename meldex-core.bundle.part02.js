@@ -1,4 +1,15 @@
-        if (pending) _showMobileStatusToast(pending.text, pending.isError, true);
+  if (text && !atPaint && !phoneWidth && typeof requestAnimationFrame === 'function') {
+    _mobileStatusToastPending = { text, isError };
+    if (!_mobileStatusToastFrame) {
+      _mobileStatusToastFrame = requestAnimationFrame(() => {
+        const frame = _mobileStatusToastFrame;
+        setTimeout(() => {
+          if (_mobileStatusToastFrame !== frame) return;
+          _mobileStatusToastFrame = 0;
+          const pending = _mobileStatusToastPending;
+          _mobileStatusToastPending = null;
+          if (pending) _showMobileStatusToast(pending.text, pending.isError, true);
+        }, 0);
       });
     }
     return;
@@ -887,14 +898,3 @@ function initIframeMarkup(scrollContainer, options = {}) {
     const zoom = (typeof bd !== 'undefined') ? Math.max(0.1, bd.zoom || 1) : 1;
     const panX = (typeof bd !== 'undefined') ? (Number(bd.panX) || 0) : 0;
     const panY = (typeof bd !== 'undefined') ? (Number(bd.panY) || 0) : 0;
-    let visibleLeft = -panX / zoom;
-    let visibleTop = -panY / zoom;
-    let visibleRight = visibleLeft + viewportW / zoom;
-    let visibleBottom = visibleTop + viewportH / zoom;
-    if (typeof host.getBoundingClientRect === 'function') {
-      try {
-        const r = host.getBoundingClientRect();
-        const pts = [
-          _boardClientToWorld(r.left, r.top),
-          _boardClientToWorld(r.right, r.top),
-          _boardClientToWorld(r.right, r.bottom),

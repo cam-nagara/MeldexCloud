@@ -303,31 +303,148 @@
   /**
    * エントリ詳細画面に添付ファイル一覧・追加・削除・プレビューセクションを描画する (Phase 3)。
    */
+  async function _registerCreatedScenarioHistory(entryPath, result, options = {}) {
+    if (typeof historyPush !== 'function' || result?.attachment?.kind !== 'scenario') return null;
+    const attachment = JSON.parse(JSON.stringify(result.attachment));
+    let documentId = result.document_id;
+    if (!documentId) {
+      const file = await apiFetch('/file?path=' + encodeURIComponent(attachment.path));
+      documentId = JSON.parse(file.content || '{}').meldex?.document_id;
+    }
+    if (!documentId) throw new Error('作成したシナリオの識別子を確認できません');
+    const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
+    const equal = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+    const read = () => apiFetch('/entity?path=' + encodeURIComponent(entryPath), { skipBrowseCache: true });
+    let trashRef = null, detached = false, fileRestored = true;
+    const verifyCreatedFile = async () => {
+      const file = await apiFetch('/file?path=' + encodeURIComponent(attachment.path), { silentError: true, skipBrowseCache: true });
+      const document = JSON.parse(String(file.content || '').replace(/^\uFEFF/, ''));
+      if (document.fileType !== 'meldex-scriptnote' || document.meldex?.document_id !== documentId) {
+        throw new Error('作成したものと別の文書へ変わっているため取り消せません');
+      }
+    };
+    const restoreLink = async () => {
+      const current = await read();
+      const restored = await apiPost('/sheet-entry/restore-created-scenario', {
+        entry_path: entryPath, attachment, document_id: documentId, expected_revision: current.revision,
+      });
+      if (!restored?.ok) throw new Error('シナリオのリンクの復元を確認できません');
+      detached = false;
+    };
+    const detachLink = async () => {
+      const current = await read();
+      const linked = (current.entry_attachments || []).find(item => item.id === attachment.id);
+      if (!linked && detached) return;
+      if (!linked || !equal(linked, attachment)) throw new Error('作成したリンクが変更されているため取り消せません');
+      try {
+        const result = await apiPost('/sheet-entry/detach', {
+          entry_path: entryPath, attachment_id: attachment.id, delete_file: false, expected_revision: current.revision,
+        });
+        if (!result?.ok) throw new Error('リンクの解除を確認できません');
+      } catch (error) {
+        // 応答だけを失った場合も、実際の保存内容を確認してから次へ進む。
+        const latest = await read();
+        if ((latest.entry_attachments || []).some(item => item.id === attachment.id)) throw error;
+      }
+      detached = true;
+    };
+    const trashFile = async () => {
+      const warning = typeof MeldexDeleteImpactWarning !== 'undefined' ? MeldexDeleteImpactWarning : null;
+      const confirmation = warning?.authorizeReversibleDelete
+        ? await warning.authorizeReversibleDelete([{ path: attachment.path, kind: 'file' }]) : { confirmed: true, operation: 'trash' };
+      if (!confirmation) throw new Error('参照を確認できないため取り消しを中止しました');
+      // 確認の控えを取った後にも識別子を照合する。それ以後の差し替えは控えの実体検証が止める。
+      await verifyCreatedFile();
+      const [result] = await _deleteOutlinerTargetsSequentially([{ path: attachment.path, type: 'scriptnote', kind: 'file' }], { confirmation });
+      if (result?.status !== 'fulfilled') throw new Error(String(result?.reason?.message || result?.reason || 'シナリオをゴミ箱へ移せません'));
+      const reference = _outlinerTrashRefFromResponse(result.value);
+      if (!reference) throw new Error('ゴミ箱の復元情報を確認できません');
+      trashRef = reference;
+      fileRestored = false;
+    };
+    // 開き直し後も、その時点で接続している同じトピックの面だけを更新する。
+    const surfaces = () => typeof document === 'undefined' ? [] : [...document.querySelectorAll('.meldex-entity-attachments-section')]
+      .filter(section => section.isConnected && _normalizePath(section._createdScenarioHistorySurface?.path) === _normalizePath(entryPath))
+      .map(section => section._createdScenarioHistorySurface);
+    const prepare = async () => {
+      for (const surface of surfaces()) {
+        if (typeof surface.flush === 'function' && await surface.flush() === false) throw new Error('未保存の編集を保存できませんでした');
+      }
+    };
+    const refresh = async phase => {
+      for (const surface of surfaces()) {
+        if (typeof surface.refresh === 'function' && await surface.refresh(phase === 'redo' ? attachment.id : undefined) === false) {
+          throw new Error('リンク一覧を更新できないためファイル操作を中止しました');
+        }
+      }
+    };
+    const entry = historyPush('トピック: シナリオを新規作成', async () => {
+      if (!fileRestored && trashRef) { await refresh('undo'); return; }
+      await verifyCreatedFile();
+      await prepare();
+      await detachLink();
+      // リンク先の編集部品は、実体がある間に保存して終了させる。
+      try { await refresh('undo'); await trashFile(); }
+      catch (error) {
+        try { await restoreLink(); await refresh('redo'); }
+        catch (compensation) { throw new Error(`${error.message}（リンクの復旧も失敗しました: ${compensation.message}）`); }
+        throw error;
+      }
+    }, async () => {
+      if (!fileRestored) {
+        if (!trashRef) throw new Error('ゴミ箱の復元情報がありません');
+        const restored = await apiPost('/outliner/restore', {
+          trash_name: trashRef.trash_name, ...(trashRef.trash_root ? { trash_root: trashRef.trash_root } : {}),
+        });
+        if (!restored?.ok) throw new Error('シナリオの復元を確認できません');
+        fileRestored = true;
+      }
+      try { await restoreLink(); }
+      catch (error) {
+        const latest = await read();
+        if ((latest.entry_attachments || []).some(item => equal(item, attachment))) {
+          detached = false;
+        } else {
+          try { await trashFile(); }
+          catch (compensation) { throw new Error(`${error.message}（復元したファイルの退避も失敗しました: ${compensation.message}）`); }
+          throw error;
+        }
+      }
+      await refresh('redo');
+    }, '');
+    if (typeof historyMarkFileEffects === 'function') historyMarkFileEffects(entry, { undoDeletes: [attachment.path] });
+    return entry;
+  }
+
   function renderEntryAttachmentsSection(container, data, entryPath, options = {}) {
     const section = document.createElement('section');
     section.className = 'meldex-entity-attachments-section';
     section.dataset.e2eId = 'entity-attachments-section';
     section.dataset.instanceId = String(++sectionSequence);
+    section._createdScenarioHistorySurface = { path: entryPath, flush: options.beforeMutation, refresh: options.onReload };
 
     const header = document.createElement('div');
     header.className = 'meldex-entity-attachments-header gb-pane-tabs';
     header.dataset.mobileTabContainer = '1';
 
     const snapshotPath = String(options.htmlSnapshotPath || '').replace(/\\/g, '/');
-    const attachments = (Array.isArray(data?.entry_attachments) ? data.entry_attachments : []).filter(item => {
+    const visibleAttachments = value => (Array.isArray(value?.entry_attachments) ? value.entry_attachments : []).filter(item => {
       const itemPath = String(item?.path || item?.src || '').replace(/\\/g, '/');
       // Old Web imports sometimes linked the same HTML file as a generic
       // attachment.  The dedicated HTML panel is its single presentation.
       return !snapshotPath || itemPath !== snapshotPath;
     });
+    let attachments = visibleAttachments(data);
     const columns = options.columnsPanel;
     const columnsId = '__columns__';
     const layoutIdPrefix = '__layout__:';
-    const layoutState = columns && typeof window.GBEntityLayout?.getState === 'function'
+    const readLayoutState = () => columns && typeof window.GBEntityLayout?.getState === 'function'
       ? window.GBEntityLayout.getState(options.parentDb || _normalizePath(entryPath).replace(/\/[^/]*$/, ''))
       : null;
+    const layoutState = readLayoutState();
     const layoutsById = new Map((layoutState?.layouts || []).map(layout => [String(layout.id), layout]));
-    const topicLayouts = (layoutState?.tabOrder || [])
+    let topicLayouts = (layoutState?.tabOrder || [])
       .filter(id => id !== window.GBEntityLayout?.COLUMNS_TAB_ID && layoutsById.has(String(id)))
       .map(id => layoutsById.get(String(id)));
     const htmlPanel = options.htmlPanel;
@@ -359,16 +476,77 @@
       content.appendChild(inlineNote);
     }
     const editors = new Map();
+    const pendingLoads = new Map();
     let selectedId = '';
+    let selectionSequence = 0;
     let switching = Promise.resolve(true);
     let disposed = false;
-    const flushEditors = async () => {
+    const flushEditors = async (navigation = false) => {
+      // Loading panes are inert, so navigation need only save ready editors.
+      // Explicit save, refresh and dispose still wait for every pending read.
+      if (!navigation) while (pendingLoads.size) await Promise.all([...pendingLoads.values()].map(slot => slot.promise));
       if (inlineNote && await options.saveInlineNote?.() === false) return false;
-      for (const editor of editors.values()) if (await editor.flush?.() === false) return false;
+      for (const [id, editor] of editors) {
+        if (navigation && pendingLoads.has(id)) continue;
+        if (await editor.flush?.() === false) return false;
+      }
       return true;
     };
     section._linkedFiles = {
       flush: async () => { await switching; return disposed || flushEditors(); },
+      refresh: async (nextData, nextOptions = {}) => {
+        const previousScroll = list.scrollLeft;
+        const update = switching.catch(() => false).then(async () => {
+          if (disposed || !await flushEditors()) return false;
+          const nextSnapshotPath = String(nextOptions.htmlSnapshotPath || '').replace(/\\/g, '/');
+          // A different HTML source needs the ordinary explicit source-change
+          // path; metadata changes keep the mounted document and editors.
+          if (nextSnapshotPath !== snapshotPath) return false;
+          const nextAttachments = visibleAttachments(nextData);
+          const sameSource = (a, b) => a && b && ['path', 'kind', 'mode', 'file_id'].every(key => a[key] === b[key]);
+          for (const [attachmentId, editor] of editors) {
+            if (sameSource(attachments.find(item => item.id === attachmentId), nextAttachments.find(item => item.id === attachmentId))) continue;
+            if (await editor.dispose?.() === false) return false;
+            editors.delete(attachmentId);
+            Array.from(content.children).find(pane => pane.dataset.attachmentId === attachmentId)?.remove();
+          }
+          if (disposed) return false;
+          section._closeAttachmentMenu?.(); section._closeAddMenu?.();
+          data = nextData; attachments = nextAttachments;
+          const currentLayouts = readLayoutState();
+          layoutsById.clear();
+          (currentLayouts?.layouts || []).forEach(layout => layoutsById.set(String(layout.id), layout));
+          topicLayouts = (currentLayouts?.tabOrder || [])
+            .filter(id => id !== window.GBEntityLayout?.COLUMNS_TAB_ID && layoutsById.has(String(id)))
+            .map(id => layoutsById.get(String(id)));
+          const scrollLeft = list.scrollLeft;
+          const focusedId = list.contains(document.activeElement) ? document.activeElement?.dataset.attachmentId : null;
+          const defaultOrder = [
+            ...(columns ? [columnsId] : []), ...topicLayouts.map(layout => layoutIdPrefix + layout.id),
+            ...(htmlPanel ? [htmlId] : []), ...(inlineNote ? [inlineNoteId] : []), ...attachments.map(item => item.id),
+          ];
+          const remaining = new Set(defaultOrder);
+          tabRows().forEach(row => {
+            const id = row.dataset.attachmentId;
+            if (remaining.has(id)) return;
+            row.remove(); tabItems.delete(id); tabDescriptors.delete(id);
+          });
+          appendBuiltinTabs(); appendAttachmentTabs(); applyTabPrefs(defaultOrder);
+          section.classList.toggle('is-empty', attachments.length === 0 && !columns && !inlineNote);
+          if (!header.contains(list) && (attachments.length || columns || inlineNote || htmlPanel)) header.prepend(list);
+          list.scrollLeft = scrollLeft;
+          if (focusedId) Array.from(list.querySelectorAll('[role=tab]')).find(tab => tab.dataset.attachmentId === focusedId)?.focus({ preventScroll: true });
+          return true;
+        });
+        switching = update;
+        if (!await update) return false;
+        const requestedId = typeof nextOptions.selectedId === 'string' ? nextOptions.selectedId : selectedId;
+        const nextItem = tabItems.get(requestedId) || tabItems.get(visibleTabRows()[0]?.dataset.attachmentId);
+        if (!nextItem) { selectedId = ''; updateSelection(); return true; }
+        const selected = await selectAttachment(nextItem, { activate: typeof nextOptions.selectedId === 'string' });
+        if (typeof nextOptions.selectedId !== 'string') list.scrollLeft = previousScroll;
+        return selected;
+      },
       dispose: async () => {
         await switching;
         if (disposed) return true;
@@ -382,23 +560,57 @@
     };
     function updateSelection() {
       section.dataset.selectedAttachment = selectedId;
+      let selectedTab = null;
       list.querySelectorAll('[role=tab]').forEach(tab => {
         const selected = tab.dataset.attachmentId === selectedId;
         tab.closest('.gb-tab')?.classList.toggle('active', selected);
         tab.setAttribute('aria-selected', String(selected)); tab.tabIndex = selected ? 0 : -1;
-        if (selected) tab.closest('.gb-tab')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        if (selected) selectedTab = tab;
       });
       const paneId = selectedId.startsWith(layoutIdPrefix) ? columnsId : selectedId;
       Array.from(content.children).forEach(pane => { pane.hidden = pane.dataset.attachmentId !== paneId; });
+      // Scroll can force layout. Hide the previous (potentially large) editor
+      // first so it is not laid out again immediately before being hidden.
+      selectedTab?.closest('.gb-tab')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     }
     function selectAttachment(item, selectionOptions = {}) {
-      switching = switching.catch(() => false).then(async () => {
+      const requestSequence = ++selectionSequence;
+      const previousSelection = switching;
+      let releaseSelection;
+      const committedSelection = new Promise(resolve => { releaseSelection = resolve; });
+      let operation, ownedLoad = null;
+      const activate = id => {
+        if (!disposed && requestSequence === selectionSequence && selectedId === id && selectionOptions.activate !== false)
+          editors.get(id)?.activate?.();
+      };
+      const restoreSelection = id => {
+        if (disposed || requestSequence !== selectionSequence || selectedId !== item.id) return;
+        selectedId = id; updateSelection();
+        const pending = pendingLoads.get(id);
+        if (pending && pending !== ownedLoad) pending.promise.then(ok => { if (ok) activate(id); });
+        else activate(id);
+      };
+      operation = previousSelection.catch(() => false).then(async () => {
         if (disposed) return false;
-        if (selectedId === item.id && !editors.get(item.id)?.failed) {
+        // A queued click may follow a metadata refresh or a detach.
+        const currentItem = tabItems.get(item.id);
+        if (!currentItem) return false;
+        item = currentItem;
+        let selectionNotified = false;
+        const notifySelected = () => {
+          if (selectionNotified) return;
+          selectionNotified = true;
+          selectionOptions.onSelected?.();
+          releaseSelection(true);
+        };
+        const builtin = item.id === columnsId || item.id === inlineNoteId || item.id === htmlId || item.topicLayoutId;
+        if (selectedId === item.id && !pendingLoads.has(item.id) && (builtin || editors.has(item.id) && !editors.get(item.id).failed)) {
+          updateSelection();
+          notifySelected();
           if (selectionOptions.activate !== false) editors.get(item.id)?.activate?.();
           return true;
         }
-        if (!await flushEditors()) return false;
+        if (!await flushEditors(true)) return false;
         if (disposed) return false;
         if (item.id === columnsId || item.id === inlineNoteId || item.id === htmlId || item.topicLayoutId) {
           editors.get(selectedId)?.deactivate?.();
@@ -407,6 +619,7 @@
             return false;
           }
           selectedId = item.id; updateSelection();
+          notifySelected();
           // A hidden linked editor must not remain the target of the inspector.
           if (selectionOptions.activate !== false) {
             const builtin = columns || inlineNote;
@@ -429,6 +642,16 @@
           }
           return true;
         }
+        const pending = pendingLoads.get(item.id);
+        if (pending) {
+          const previousId = selectedId === item.id ? pending.previousId : selectedId;
+          editors.get(selectedId)?.deactivate?.();
+          selectedId = item.id; updateSelection(); notifySelected();
+          const ok = await pending.promise;
+          if (!ok) { restoreSelection(previousId); return false; }
+          activate(item.id);
+          return true;
+        }
         if (editors.get(item.id)?.failed) {
           await editors.get(item.id).dispose();
           editors.delete(item.id);
@@ -437,6 +660,7 @@
         const previous = editors.get(selectedId);
         previous?.deactivate?.();
         if (!editors.has(item.id)) {
+          const previousId = selectedId;
           const pane = document.createElement('div');
           pane.className = 'meldex-entity-linked-pane';
           pane.setAttribute('role', 'tabpanel');
@@ -444,19 +668,72 @@
           pane.dataset.attachmentId = item.id;
           pane.id = 'linked-pane-' + section.dataset.instanceId + '-' + item.id;
           content.appendChild(pane);
-          const editor = window.MeldexTopicLinkedEditor.mount(pane, item, entryPath, options);
-          editors.set(item.id, editor);
-          await editor.ready;
+          selectedId = item.id;
+          updateSelection();
+          pane.textContent = '読み込み中…';
+          pane.setAttribute('aria-busy', 'true');
+          pane.inert = true;
+          ownedLoad = { promise: operation, previousId };
+          pendingLoads.set(item.id, ownedLoad);
+          notifySelected();
+          // Paint the committed selection before mounting a board or other
+          // editor that can do substantial synchronous initialization.
+          await new Promise(resolve => {
+            let firstFrame = null, secondFrame = null, finished = false;
+            const finish = () => {
+              if (finished) return;
+              finished = true;
+              clearTimeout(timer);
+              if (typeof cancelAnimationFrame === 'function') {
+                if (firstFrame !== null) cancelAnimationFrame(firstFrame);
+                if (secondFrame !== null) cancelAnimationFrame(secondFrame);
+              }
+              resolve();
+            };
+            // Hidden windows can suspend animation frames. Save and close
+            // must still be able to flush the selected editor.
+            // A busy visible window can miss several frames. Give it a chance
+            // to paint before heavy mounting; hidden windows need no paint.
+            const timer = setTimeout(finish, document.visibilityState === 'hidden' ? 50 : 200);
+            if (typeof requestAnimationFrame === 'function') {
+              firstFrame = requestAnimationFrame(() => {
+                if (!finished) secondFrame = requestAnimationFrame(finish);
+              });
+            }
+          });
+          if (disposed) { pane.remove(); return false; }
+          let editor;
+          try {
+            pane.textContent = '';
+            editor = window.MeldexTopicLinkedEditor.mount(pane, item, entryPath, options);
+            editors.set(item.id, editor);
+            if (selectedId !== item.id) editor.deactivate?.();
+            await editor.ready;
+            pane.removeAttribute('aria-busy');
+            pane.inert = false;
+          } catch (error) {
+            try { await editor?.dispose?.(); } catch (_) {}
+            editors.delete(item.id); pane.remove(); restoreSelection(previousId);
+            throw error;
+          }
         }
-        selectedId = item.id;
-        updateSelection();
+        if (disposed || requestSequence !== selectionSequence) return !disposed;
+        if (selectedId !== item.id) {
+          selectedId = item.id;
+          updateSelection();
+        }
+        notifySelected();
         if (selectionOptions.activate !== false) editors.get(selectedId)?.activate?.();
         return true;
       }).catch(error => {
         if (typeof showStatus === 'function') showStatus('リンク先を開けませんでした: ' + (error.message || error), true);
         return false;
+      }).finally(() => {
+        if (ownedLoad && pendingLoads.get(item.id) === ownedLoad) pendingLoads.delete(item.id);
+        releaseSelection(true);
       });
-      return switching;
+      switching = committedSelection;
+      return operation;
     }
 
     function navigateTab(event, current) {
@@ -477,6 +754,7 @@
     // 並び順と閉じたタブはこの端末の表示設定としてトピックごとに保存し、
     // 並び順は同じシートの他のトピックの既定にも使う。
     const tabItems = new Map();
+    const tabDescriptors = new Map();
     const tabPrefKeyBase = 'meldex.topicTabs.v1:';
     const tabPrefEntryKey = tabPrefKeyBase + 'entry:' + _normalizePath(entryPath);
     const tabPrefSheetKey = tabPrefKeyBase + 'sheet:' + _normalizePath(entryPath).replace(/\/[^/]*$/, '');
@@ -507,42 +785,129 @@
         global.localStorage?.setItem(tabPrefSheetKey, JSON.stringify({ order }));
       } catch { /* 表示設定のため、保存できなくても操作は続ける */ }
     }
-    function applyTabPrefs() {
+    function applyTabPrefs(defaultOrder) {
       const prefs = readTabPrefs();
       const rows = tabRows();
-      if (prefs.order.length) {
+      if (prefs.order.length || defaultOrder?.length) {
         const rank = new Map(prefs.order.map((id, index) => [id, index]));
-        rows.map((row, index) => ({ row, index, rank: rank.has(row.dataset.attachmentId) ? rank.get(row.dataset.attachmentId) : Infinity }))
+        const baseRank = new Map((defaultOrder || rows.map(row => row.dataset.attachmentId)).map((id, index) => [id, index]));
+        const ordered = rows.map((row, index) => ({ row, index: baseRank.get(row.dataset.attachmentId) ?? index, rank: rank.has(row.dataset.attachmentId) ? rank.get(row.dataset.attachmentId) : Infinity }))
           .sort((a, b) => (a.rank - b.rank) || (a.index - b.index))
-          .forEach(({ row }) => list.appendChild(row));
+          .map(item => item.row);
+        ordered.forEach((row, index) => {
+          const current = tabRows()[index];
+          if (current !== row) list.insertBefore(row, current || null);
+        });
       }
       const hidden = new Set(prefs.hidden);
       rows.forEach(row => { row.hidden = hidden.has(row.dataset.attachmentId); });
       if (rows.length && !visibleTabRows().length) rows.forEach(row => { row.hidden = false; });
     }
-    function selectTabById(id) {
+    function selectTabById(id, selectionOptions) {
       const item = tabItems.get(id);
-      if (item) selectAttachment(item);
+      return item ? selectAttachment(item, selectionOptions) : Promise.resolve(false);
+    }
+    let tabChangeTail = Promise.resolve();
+    function changeTabs(action) {
+      const pending = tabChangeTail.catch(() => false).then(action);
+      tabChangeTail = pending;
+      return pending;
     }
     function closeTabs(ids, preferredId) {
-      const closing = new Set(ids);
-      const rows = visibleTabRows();
-      const remaining = rows.filter(row => !closing.has(row.dataset.attachmentId));
-      if (!closing.size || !remaining.length) return;
-      const selectedIndex = rows.findIndex(row => row.dataset.attachmentId === selectedId);
-      rows.forEach(row => { if (closing.has(row.dataset.attachmentId)) row.hidden = true; });
-      saveTabPrefs();
-      if (!closing.has(selectedId)) return;
-      const fallback = (preferredId && !closing.has(preferredId) ? preferredId : '')
-        || rows.slice(selectedIndex + 1).find(row => !row.hidden)?.dataset.attachmentId
-        || rows.slice(0, Math.max(0, selectedIndex)).reverse().find(row => !row.hidden)?.dataset.attachmentId
-        || remaining[0].dataset.attachmentId;
-      selectTabById(fallback);
+      return changeTabs(async () => {
+        const closing = new Set(ids);
+        const rows = visibleTabRows();
+        const remaining = rows.filter(row => !closing.has(row.dataset.attachmentId));
+        if (!closing.size || !remaining.length) return;
+        let hidden = false;
+        const hide = () => {
+          rows.forEach(row => { if (closing.has(row.dataset.attachmentId)) row.hidden = true; });
+          hidden = true;
+        };
+        const restore = () => {
+          if (hidden) rows.forEach(row => { if (closing.has(row.dataset.attachmentId)) row.hidden = false; });
+        };
+        const selectedIndex = rows.findIndex(row => row.dataset.attachmentId === selectedId);
+        if (closing.has(selectedId)) {
+          const fallback = (preferredId && remaining.some(row => row.dataset.attachmentId === preferredId) ? preferredId : '')
+            || rows.slice(selectedIndex + 1).find(row => !closing.has(row.dataset.attachmentId))?.dataset.attachmentId
+            || rows.slice(0, Math.max(0, selectedIndex)).reverse().find(row => !closing.has(row.dataset.attachmentId))?.dataset.attachmentId
+            || remaining[0].dataset.attachmentId;
+          try {
+            if (await selectTabById(fallback, { onSelected: hide }) === false) { restore(); return false; }
+          } catch (error) { restore(); throw error; }
+        }
+        hide();
+        saveTabPrefs();
+        return true;
+      });
     }
     function reopenClosedTabs() {
-      tabRows().forEach(row => { row.hidden = false; });
-      saveTabPrefs();
+      return changeTabs(() => {
+        tabRows().forEach(row => { row.hidden = false; });
+        saveTabPrefs();
+      });
     }
+    function moveTab(id, direction) {
+      return changeTabs(() => {
+        const rows = visibleTabRows();
+        const index = rows.findIndex(row => row.dataset.attachmentId === id);
+        const neighbor = rows[index + direction];
+        if (index < 0 || !neighbor) return false;
+        list.insertBefore(rows[index], direction < 0 ? neighbor : neighbor.nextSibling);
+        saveTabPrefs();
+        return true;
+      });
+    }
+
+    const historyScope = (typeof options.historyScope === 'function' ? options.historyScope() : options.historyScope) || '';
+    const entryRef = { entry_id: String(data.entry_id || data._id || data.id || ''), entry_path: entryPath };
+    const reserveAttachment = (label = '添付ファイルの追加') => typeof historyReserve === 'function'
+      ? historyReserve(label, historyScope, entryPath, { preserveRedoOnCancel: true }) : null;
+    const committedAppend = (current, result) => result?.attachment && result.revision === current?.revision + 1
+      ? { ...current, entry_attachments: [...(current.entry_attachments || []), result.attachment], revision: result.revision } : undefined;
+    const committedRemoval = (current, result, attachmentId) => {
+      const remaining = (current?.entry_attachments || []).filter(item => item.id !== attachmentId);
+      return result?.detached_id === attachmentId && result.revision === current?.revision + 1
+        && result.remaining_count === remaining.length
+        ? { ...current, entry_attachments: remaining, revision: result.revision } : undefined;
+    };
+    async function appendWithRevision(send, initial) {
+      let current = initial || options.getCurrentEntity?.() || data;
+      const readCurrent = () => apiFetch('/entity?path=' + encodeURIComponent(entryPath), { cache: 'no-store', skipBrowseCache: true });
+      if (current?.path !== entryPath || !Number.isInteger(current?.revision)) current = await readCurrent();
+      if (entryRef.entry_id && String(current.entry_id || current._id || current.id || '') !== entryRef.entry_id)
+        throw new Error('回答の識別子が変わっています');
+      let result;
+      try { result = await send(current); }
+      catch (error) {
+        if (Number(error.status || error.httpStatus) !== 409 || !/他の端末で更新/.test(error.message || '') || /保持|復元.*失敗/.test(error.message || '') || error.preserve_asset || error.orphanPath) throw error;
+        current = await readCurrent();
+        if (String(current.entry_id || current._id || current.id || '') !== entryRef.entry_id) throw new Error('回答の識別子が変わっています');
+        result = await send(current);
+      }
+      return { current, result };
+    }
+    function fillAttachmentHistory(reservation, created, history = {}) {
+      if (!created.length) { reservation?.cancel(); return; }
+      let items = created.map(item => JSON.parse(JSON.stringify(item))), positions = { ...(history.positions || {}) };
+      const restoreFirst = history.restoreFirst === true;
+      const apply = async restore => {
+        const path = window.GbDbEntryIdentity?.resolvePath(entryRef, entryPath, options.parentDb) || entryPath;
+        await window.MeldexEntityDetail?.refreshAttachmentsHistory(path, historyScope, null, true);
+        const current = await apiFetch('/entity?path=' + encodeURIComponent(path), { cache: 'no-store', skipBrowseCache: true });
+        if (String(current.entry_id || current._id || current.id || '') !== entryRef.entry_id) throw new Error('回答の識別子が変わっています');
+        const result = await apiPost('/sheet-entry/attachment-history', {
+          entry_path: path, expected_entry_id: entryRef.entry_id, expected_revision: current.revision,
+          ...(restore ? { restore: items, positions } : { remove_ids: items.map(item => item.id) }),
+        });
+        if (!result?.ok) throw new Error('添付の履歴を保存できませんでした');
+        if (!restore && result.removed?.length) { items = result.removed; positions = result.positions || {}; }
+        await window.MeldexEntityDetail?.refreshAttachmentsHistory(path, historyScope, restore ? items.at(-1)?.id : undefined);
+      };
+      reservation?.fill(() => apply(restoreFirst), () => apply(!restoreFirst));
+    }
+
 
     function closeAllTabMenus() {
       section._closeAttachmentMenu?.();
@@ -601,6 +966,9 @@
       const rows = visibleTabRows();
       const ids = rows.map(row => row.dataset.attachmentId);
       const index = ids.indexOf(desc.id);
+      add('左へ移動', 'chevronLeft', () => moveTab(desc.id, -1), index <= 0);
+      add('右へ移動', 'chevronRight', () => moveTab(desc.id, 1), index < 0 || index >= ids.length - 1);
+      separator();
       add('タブを閉じる', 'x', () => closeTabs([desc.id]), index < 0 || ids.length <= 1);
       add('左のタブを閉じる', 'panelLeftClose', () => closeTabs(ids.slice(0, index), desc.id), index <= 0);
       add('右のタブを閉じる', 'panelRightClose', () => closeTabs(ids.slice(index + 1), desc.id), index < 0 || index >= ids.length - 1);
@@ -624,20 +992,51 @@
       }
       if (item && !options.readOnly) {
         const remove = async deleteFile => {
+          const target = Object.fromEntries(['id', 'path', 'kind', 'mode', 'file_id'].map(key => [key, item[key]]));
           const name = item.name || item.path;
           const question = deleteFile ? `ファイル「${name}」を削除してトピックから外しますか？ この削除はUndoでは元に戻せません。` : `「${name}」をトピックから外しますか？ ファイルは残ります。`;
           // ファイルを残して外すだけの時は確認を出さない（Ctrl+Z・やり直し・共通の履歴で戻せる。app/AGENTS.md、
           // 2026-11-21 予期しないダイアログの検査）。ファイルも消す時は元に戻せないので確認する。
-          const confirmed = !deleteFile || (typeof cfConfirm === 'function' ? await cfConfirm(question) : confirm(question));
-          if (!confirmed || options.beforeMutation && !await options.beforeMutation()) return;
-          const current = await apiFetch('/entity?path=' + encodeURIComponent(entryPath));
-          const result = await apiPost('/sheet-entry/detach', { entry_path: entryPath, attachment_id: item.id, delete_file: deleteFile, expected_revision: current.revision });
-          if (result?.ok) {
-            if (result.delete_warning) globalThis.showStatus?.('リンクは外れましたが、' +
-              (typeof result.delete_warning === 'string' ? result.delete_warning : JSON.stringify(result.delete_warning)), true);
-            else globalThis.showStatus?.(deleteFile ? 'リンク先ファイルを削除しました' : 'トピックから外しました（ファイルは残ります）');
-            await options.onReload?.();
-          }
+          const mutate = async () => {
+            if (options.beforeMutation && !await options.beforeMutation()) return;
+            let reservation = deleteFile ? null : reserveAttachment('添付ファイルの解除');
+            try {
+              const { current, result } = await appendWithRevision(current => {
+              const currentTarget = (current.entry_attachments || []).find(candidate => candidate.id === target.id);
+              if (!currentTarget)
+                  throw new Error('解除する添付の保存前情報がありません');
+              if (!['path', 'kind', 'mode', 'file_id'].every(key => currentTarget[key] === target[key]))
+                throw new Error('添付が変更されています。再読込して確認してください');
+                return apiPost('/sheet-entry/detach', {
+                entry_path: entryPath, attachment_id: target.id, delete_file: deleteFile, expected_revision: current.revision,
+                ...(entryRef.entry_id ? { expected_entry_id: entryRef.entry_id } : {}),
+                });
+              });
+              if (!result?.ok) throw new Error('添付の解除を保存できませんでした');
+              if (!deleteFile) {
+              const removed = (current.entry_attachments || []).find(candidate => candidate.id === target.id);
+                if (!removed) throw new Error('解除した添付の保存前情報がありません');
+                fillAttachmentHistory(reservation, [removed], { restoreFirst: true,
+                positions: { [target.id]: current.entry_attachments.findIndex(candidate => candidate.id === target.id) } });
+              }
+              reservation = null;
+              if (result.delete_warning) globalThis.showStatus?.('リンクは外れましたが、' +
+                (typeof result.delete_warning === 'string' ? result.delete_warning : JSON.stringify(result.delete_warning)), true);
+              else globalThis.showStatus?.(deleteFile ? 'リンク先ファイルを削除しました' : 'トピックから外しました（ファイルは残ります）');
+            await options.onReload?.(undefined, { committedEntity: committedRemoval(current, result, target.id) });
+            } catch (error) { reservation?.cancel(); throw error; }
+          };
+          if (!deleteFile) return mutate();
+          let pending = null;
+          const begin = () => {
+            if (!pending) pending = mutate().then(() => ({ ok: true }), error => ({ ok: false, error }));
+          };
+          const confirmed = typeof cfConfirm === 'function'
+            ? await cfConfirm(question, { onAccept: begin }) : confirm(question);
+          if (!confirmed) return;
+          begin(); // Older confirmation hosts may ignore onAccept.
+          const outcome = await pending;
+          if (!outcome.ok) throw outcome.error;
         };
         separator();
         add('トピックから外す', 'unlink', () => remove(false));
@@ -702,6 +1101,25 @@
 
     // タブ1つ分（アイコン＋名前＋ホバー時の「…」）。構造とクラスはメインパネルのタブに揃える。
     function appendTabRow(desc) {
+      const existing = tabDescriptors.get(desc.id);
+      if (existing) {
+        const { row, descriptor } = existing;
+        const oldIcon = getAttachmentIcon(descriptor.iconSource.kind, descriptor.iconSource.name);
+        const newIcon = getAttachmentIcon(desc.iconSource.kind, desc.iconSource.name);
+        Object.assign(descriptor, desc);
+        tabItems.set(desc.id, desc.selectable);
+        const tab = row.querySelector('[role=tab]'), label = tab.querySelector('.gb-tab-label'), more = row.querySelector('.gb-tab-more');
+        if (label.textContent !== desc.label) label.textContent = desc.label;
+        if (row.dataset.tabTitle !== desc.label) row.dataset.tabTitle = desc.label;
+        if (tab.dataset.tabTitle !== desc.label) tab.dataset.tabTitle = desc.label;
+        if (tab.title !== (desc.title || '')) tab.title = desc.title || '';
+        if (tab.getAttribute('aria-controls') !== desc.controls) tab.setAttribute('aria-controls', desc.controls);
+        if (more.getAttribute('aria-label') !== desc.label + 'のタブ操作') more.setAttribute('aria-label', desc.label + 'のタブ操作');
+        if (oldIcon !== newIcon) row.querySelector('.gb-tab-icon').innerHTML = _icon(newIcon, 14);
+        const pane = Array.from(content.children).find(item => item.dataset.attachmentId === desc.id);
+        if (desc.attachment && pane && pane.getAttribute('aria-label') !== desc.label) pane.setAttribute('aria-label', desc.label);
+        return row;
+      }
       const row = document.createElement('div'); row.className = 'gb-tab meldex-entity-attachment-item';
       row.dataset.attachmentId = desc.id;
       row.dataset.tabTitle = desc.label;
@@ -736,29 +1154,33 @@
       row.append(iconBox, tab, more);
       wireTabDrag(row);
       tabItems.set(desc.id, desc.selectable);
+      tabDescriptors.set(desc.id, { row, descriptor: desc });
       list.appendChild(row);
       return row;
     }
 
-    if (columns) appendTabRow({
-      id: columnsId, label: '列一覧', selectable: { id: columnsId }, iconSource: { kind: 'sheet', name: '' },
-      e2eId: 'entity-topic-columns-tab', controls: columns.id,
-    });
-    topicLayouts.forEach(layout => {
-      const id = layoutIdPrefix + layout.id;
-      appendTabRow({
-        id, label: layout.name || 'レイアウト', selectable: { id, topicLayoutId: layout.id },
-        iconSource: { kind: 'sheet', name: '' }, e2eId: 'entity-topic-layout-tab', controls: columns.id,
+    function appendBuiltinTabs() {
+      if (columns) appendTabRow({
+        id: columnsId, label: '列一覧', selectable: { id: columnsId }, iconSource: { kind: 'sheet', name: '' },
+        e2eId: 'entity-topic-columns-tab', controls: columns.id,
       });
-    });
-    if (htmlPanel) appendTabRow({
-      id: htmlId, label: 'HTML', selectable: { id: htmlId }, iconSource: { kind: 'file', name: 'page.html' },
-      e2eId: 'entity-topic-html-tab', controls: htmlPanel.id,
-    });
-    if (inlineNote) appendTabRow({
-      id: inlineNoteId, label: 'ノート', selectable: { id: inlineNoteId }, iconSource: { kind: 'note', name: '' },
-      e2eId: 'entity-topic-inline-note-tab', controls: inlineNote.id,
-    });
+      topicLayouts.forEach(layout => {
+        const id = layoutIdPrefix + layout.id;
+        appendTabRow({
+          id, label: layout.name || 'レイアウト', selectable: { id, topicLayoutId: layout.id },
+          iconSource: { kind: 'sheet', name: '' }, e2eId: 'entity-topic-layout-tab', controls: columns.id,
+        });
+      });
+      if (htmlPanel) appendTabRow({
+        id: htmlId, label: 'HTML', selectable: { id: htmlId }, iconSource: { kind: 'file', name: 'page.html' },
+        e2eId: 'entity-topic-html-tab', controls: htmlPanel.id,
+      });
+      if (inlineNote) appendTabRow({
+        id: inlineNoteId, label: 'ノート', selectable: { id: inlineNoteId }, iconSource: { kind: 'note', name: '' },
+        e2eId: 'entity-topic-inline-note-tab', controls: inlineNote.id,
+      });
+    }
+    appendBuiltinTabs();
 
     if (!options.readOnly) {
       const addContainer = document.createElement('div');
@@ -782,24 +1204,32 @@
       async function uploadFiles(files) {
         if (files.length === 0) return;
         if (options.beforeMutation && !await options.beforeMutation()) return;
+        const reservation = reserveAttachment(), created = [];
         let count = 0;
         let selectedId;
+        let committedEntity;
         for (const file of files) {
           try {
             const formData = new FormData();
             formData.append('entry_path', entryPath);
             formData.append('file', file);
             formData.append('mode', 'move');
-            const result = await apiPostForm('/sheet-entry/upload-intake', formData);
+            const { current, result } = await appendWithRevision(current => {
+              formData.set('expected_revision', String(current.revision));
+              return apiPostForm('/sheet-entry/upload-intake', formData);
+            }, committedEntity);
             if (!result?.ok) throw new Error('ファイルの保存を確認できませんでした');
             count += 1;
             selectedId = result.attachment?.id;
+            if (result.attachment) created.push(result.attachment);
+            committedEntity = committedAppend(current, result);
           } catch (err) {
             if (typeof showStatus === 'function') showStatus('リンクの追加に失敗しました: ' + (err.message || err), true);
           }
         }
+        fillAttachmentHistory(reservation, created);
         if (count && typeof showStatus === 'function') showStatus(`${count}件のファイルをリンクしました`);
-        if (count && typeof options.onReload === 'function') await options.onReload(selectedId);
+        if (count && typeof options.onReload === 'function') await options.onReload(selectedId, count === files.length ? { committedEntity } : {});
       }
       fileInput.addEventListener('change', async (e) => {
         try { await uploadFiles(Array.from(e.target.files || [])); }
@@ -811,24 +1241,29 @@
       async function handleCreateNew(type, defaultLabel) {
         const label = '無題';
         addBtn.disabled = true;
+        const reservation = reserveAttachment();
         try {
           if (options.beforeMutation && !await options.beforeMutation()) throw new Error('未保存の編集を保存できませんでした');
-          // 列の編集でもrevisionは進む。追加は最新の本文・既存リンクを保ったまま行う。
-          const current = typeof apiFetch === 'function'
-            ? await apiFetch('/entity?path=' + encodeURIComponent(entryPath)) : data;
-          const res = await apiPost('/sheet-entry/create-file', {
+          // Append against the saved CAS base. Only a stale append needs another
+          // read; the server retains the current body, values and other links.
+          const { current, result: res } = await appendWithRevision(current => apiPost('/sheet-entry/create-file', {
             entry_path: entryPath,
             type: type,
             label: label.trim() || defaultLabel,
             expected_revision: current?.revision != null ? current.revision : undefined,
           // 索引のwriter待ち・共有ミラー確定まで待つ。既定15秒で中断すると、
           // サーバーだけ作成が完了して利用者が重複作成してしまう。
-          }, { timeoutMs: 120000 });
+          }, { timeoutMs: 120000 }));
           if (res?.ok) {
+            if (type === 'scriptnote' && !historyScope) {
+              reservation?.cancel();
+              await _registerCreatedScenarioHistory(entryPath, res, options);
+            } else fillAttachmentHistory(reservation, res.attachment ? [res.attachment] : []);
             if (typeof showStatus === 'function') showStatus(`「${label}」を作成してリンクしました`);
-            if (typeof options.onReload === 'function') await options.onReload(res.attachment?.id);
-          }
+            if (typeof options.onReload === 'function') await options.onReload(res.attachment?.id, { committedEntity: committedAppend(current, res) });
+          } else throw new Error('ファイルの保存を確認できませんでした');
         } catch (err) {
+          reservation?.cancel();
           if (typeof showStatus === 'function') showStatus('新規作成に失敗しました: ' + (err.message || err), true);
         } finally {
           addBtn.disabled = false;
@@ -948,14 +1383,17 @@
 
     section.appendChild(header);
 
-    attachments.forEach((item) => {
-      const name = item.name || item.path.split('/').pop();
-      appendTabRow({
-        id: item.id, label: name, selectable: item, attachment: item, iconSource: item,
-        e2eId: `entity-attachment-select-${item.id}`, action: 'select-attachment', title: item.path || '',
-        controls: 'linked-pane-' + section.dataset.instanceId + '-' + item.id,
+    function appendAttachmentTabs() {
+      attachments.forEach((item) => {
+        const name = item.name || item.path.split('/').pop();
+        appendTabRow({
+          id: item.id, label: name, selectable: item, attachment: item, iconSource: item,
+          e2eId: `entity-attachment-select-${item.id}`, action: 'select-attachment', title: item.path || '',
+          controls: 'linked-pane-' + section.dataset.instanceId + '-' + item.id,
+        });
       });
-    });
+    }
+    appendAttachmentTabs();
     applyTabPrefs();
 
     // 添付セクションへのファイルドロップ
@@ -1150,8 +1588,9 @@
     const entryDocuments = window.__MeldexPwaDataAccessInternals?.sheetEntryAttachmentDocument;
     const readEntryDocument = async path => (await entryDocuments?.read?.(provider, path))
       || frontmatterLite.readFrontmatter(provider, path);
-    const writeEntryDocument = async (path, frontmatter, textBody, expectedRevision) => {
+    const writeEntryDocument = async (path, frontmatter, textBody, expectedRevision, snapshot) => {
       if (await entryDocuments?.patch?.(provider, path, frontmatter, expectedRevision)) return;
+      if (snapshot) return frontmatterLite.writeFrontmatter(provider, path, frontmatter, textBody, snapshot);
       await provider.writeText(path, frontmatterLite.frontmatterText(frontmatter, textBody));
     };
 
@@ -1177,6 +1616,174 @@
       };
     }
 
+    if (pathname === '/sheet-entry/attachment-history' && normMethod === 'POST') {
+      const payload = typeof body === 'string' ? JSON.parse(body || '{}') : (body || {});
+      const entryPath = payload.entry_path, remove = payload.remove_ids || [], restore = payload.restore || [], positions = payload.positions || {};
+      if (!entryPath || !payload.expected_entry_id || payload.expected_revision == null
+          || !Array.isArray(remove) || !Array.isArray(restore) || !!remove.length === !!restore.length
+          || remove.length > 100 || restore.length > 100 || remove.some(id => typeof id !== 'string' || !id)) {
+        throw _httpError(400, '添付の履歴が不正です');
+      }
+      return _withEntryLock(entryPath, async () => {
+        await window.MeldexFileLockStore?.requireUnlocked?.(provider, entryPath, { action: 'attachment-history' });
+        const snapshot = await readEntryDocument(entryPath);
+        const { frontmatter, body: textBody } = snapshot;
+        if (String(frontmatter.type || '').trim().toLowerCase() !== 'settings-entry') throw _httpError(400, '回答ではありません');
+        const revision = Number(frontmatter.meldex_revision || 0);
+        if (String(frontmatter.id || '') !== payload.expected_entry_id || revision !== Number(payload.expected_revision)) {
+          throw _httpError(409, 'この回答は他の端末で更新されています');
+        }
+        const current = Array.isArray(frontmatter.entry_attachments) ? frontmatter.entry_attachments : [];
+        const removed = current.filter(item => remove.includes(item.id));
+        const removedPositions = Object.fromEntries(current.map((item, index) => [item.id, index]).filter(([id]) => remove.includes(id)));
+        const next = current.filter(item => !remove.includes(item.id));
+        const parent = String(entryPath).replace(/\\/g, '/').split('/').slice(0, -1).join('/');
+        const settings = await frontmatterLite.readFrontmatter(provider, parent + '/' + parent.split('/').pop() + '.md').catch(error => {
+          if (frontmatterLite.isNotFoundError?.(error)) return { frontmatter: {} };
+          throw error;
+        });
+        const folder = String(settings.frontmatter?.attachment_folder || '添付ファイル').replace(/\\/g, '/').split('/').pop();
+        const owner = String(frontmatter.id).replace(/[^a-zA-Z0-9_-]/g, '_');
+        const roots = ['_attachments', folder].map(name => parent + '/' + name + '/' + owner + '/');
+        const seen = new Set();
+        for (const item of restore) {
+          if (!item || typeof item.id !== 'string' || !item.id || seen.has(item.id)
+              || !['link', 'move', 'copy'].includes(item.mode) || !item.name || !item.kind || !item.created_at) {
+            throw _httpError(400, '添付の履歴が不正です');
+          }
+          seen.add(item.id);
+          const existing = next.find(row => row.id === item.id);
+          if (existing) {
+            if (['path', 'kind', 'mode'].some(key => existing[key] !== item[key])) throw _httpError(409, '添付の識別子が変わっています');
+            continue;
+          }
+          const path = String(item.path || '').replace(/\\/g, '/');
+          if (/^[\/]|^[a-z]:/i.test(path) || path.split('/').some(part => !part || part === '.' || part === '..')
+              || !roots.some(root => path.startsWith(root) && path.length > root.length)) throw _httpError(400, '回答専用の添付領域外には復元できません');
+          const stat = await provider.statPath(path);
+          if (!stat) throw _httpError(404, '復元する添付が見つかりません');
+          const directory = stat.kind === 'directory' || stat.type === 'dir' || stat.type === 'folder' || stat.isDirectory === true || stat['.tag'] === 'folder';
+          const kind = directory ? 'sheet' : /\.mel-board$/i.test(path) ? 'board' : /\.mel-scenario$/i.test(path) ? 'scenario' : /\.mel-form$/i.test(path) ? 'form'
+            : /\.(png|jpe?g|gif|webp|bmp)$/i.test(path) ? 'image' : /\.pdf$/i.test(path) ? 'pdf' : /\.(mp4|webm|mov|mkv)$/i.test(path) ? 'video' : 'file';
+          if (item.kind !== kind && !(/\.md$/i.test(path) && ['note', 'file'].includes(item.kind))) throw _httpError(400, '添付の種類が変わっています');
+          if (item.file_id) {
+            const links = await window.__MeldexPwaDataAccessInternals?._readFolderLinks?.(provider) || [];
+            const identity = stat.file_id || links.find(link => _normalizePath(link.path) === path)?.file_id;
+            if (item.file_id !== identity) throw _httpError(409, '添付ファイルの識別子を確認できません');
+          }
+          const index = positions[item.id] ?? next.length;
+          if (!Number.isInteger(index) || index < 0) throw _httpError(400, '添付の位置が不正です');
+          if (next.some(row => row.mode === item.mode && String(row.path).toLowerCase() === path.toLowerCase())) throw _httpError(409, '添付が重複しています');
+          next.splice(Math.min(index, next.length), 0, JSON.parse(JSON.stringify(item)));
+        }
+        const changed = JSON.stringify(next) !== JSON.stringify(current);
+        if (changed) await writeEntryDocument(entryPath, { ...frontmatter, entry_attachments: next, meldex_revision: revision + 1 }, textBody, revision, snapshot);
+        return { ok: true, revision: revision + Number(changed), removed, positions: removedPositions };
+      });
+    }
+
+    if (pathname === '/sheet-entry/upload-intake' && normMethod === 'POST' && body instanceof FormData && body.get('entry_path')) {
+      const entryPath = String(body.get('entry_path')), file = body.get('file');
+      if (!file || typeof file.arrayBuffer !== 'function') throw _httpError(400, 'ファイルがありません');
+      const name = String(file.name || '');
+      if (!name || /[\\/\x00-\x1f]/.test(name) || name === '.' || name === '..') throw _httpError(400, 'ファイル名が不正です');
+      return _withEntryLock(entryPath, async () => {
+        await window.MeldexFileLockStore?.requireUnlocked?.(provider, entryPath, { action: 'attachment-upload' });
+        const snapshot = await readEntryDocument(entryPath), fm = snapshot.frontmatter;
+        if (String(fm.type || '').trim().toLowerCase() !== 'settings-entry') throw _httpError(400, '回答ではありません');
+        const revision = Number(fm.meldex_revision || 0), expected = body.get('expected_revision');
+        if (expected != null && Number(expected) !== revision) throw _httpError(409, 'この回答は他の端末で更新されています');
+        const parent = entryPath.replace(/\\/g, '/').split('/').slice(0, -1).join('/');
+        const owner = String(fm.id || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+        if (!owner) throw _httpError(400, '回答の識別子がありません');
+        const id = global.crypto.randomUUID().replace(/-/g, '');
+        const path = `${parent}/_attachments/${owner}/${id}/${name}`;
+        if (typeof provider.uploadBytesConditional !== 'function') throw _httpError(503, '条件付き保存に対応していません');
+        await window.MeldexFileLockStore?.requireUnlocked?.(provider, path, { action: 'attachment-upload' });
+        let bytes = new Uint8Array(await file.arrayBuffer());
+        const identity = global.MeldexDocumentIdentity;
+        const text = /\.(md|mel-board|mel-scenario|mel-sheet|mel-form|mel-timer|mel-map)$/i.test(name) ? new TextDecoder().decode(bytes) : null;
+        const header = text?.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+        if (/\.md$/i.test(name) && header && String(frontmatterLite.yamlLite(header[1]).type || '').trim().toLowerCase() === 'chat') throw _httpError(400, 'トピックにチャットは追加できません');
+        if (text != null && !identity) throw _httpError(503, '添付ファイルの識別子処理を利用できません');
+        const format = text != null ? identity?.formatForPath?.(name, text) : null;
+        if (format) {
+          const copied = identity.regenerateDocumentId(text, format);
+          if (!copied.documentId) throw _httpError(400, '添付ファイルの識別子を作成できません');
+          bytes = new TextEncoder().encode(copied.text);
+        }
+        const kind = /\.mel-board$/i.test(name) ? 'board' : /\.mel-scenario$/i.test(name) ? 'scenario' : /\.mel-form$/i.test(name) ? 'form' : /\.mel-sheet$/i.test(name) ? 'sheet'
+          : /\.(png|jpe?g|gif|webp|bmp)$/i.test(name) ? 'image' : /\.pdf$/i.test(name) ? 'pdf' : /\.(mp4|webm|mov|mkv)$/i.test(name) ? 'video' : 'file';
+        const item = { id: 'att_' + id, path, name, kind, mode: 'copy', size: bytes.length, created_at: new Date().toISOString() };
+        await provider.uploadBytesConditional(path, bytes, null);
+        try {
+          await writeEntryDocument(entryPath, { ...fm, entry_attachments: [...(fm.entry_attachments || []), item], meldex_revision: revision + 1 }, snapshot.body, revision, snapshot);
+        } catch (error) {
+          let committed;
+          try { committed = await readEntryDocument(entryPath); }
+          catch (_) { throw error; } // An uncertain save must retain its document.
+          if (committed.frontmatter?.entry_attachments?.some(row => row.id === item.id && row.path === path)) {
+            return { ok: true, attachment: item, revision: Number(committed.frontmatter.meldex_revision), entry_path: entryPath };
+          }
+          // Remove only our unique, unchanged upload; preserve an externally edited file.
+          try {
+            const current = new Uint8Array(await (await provider.downloadAsFile(path)).arrayBuffer());
+            if (current.length === bytes.length && current.every((byte, i) => byte === bytes[i])) await provider.deletePath(path);
+          } catch (cleanupError) { console.warn('添付の後片付けに失敗しました', cleanupError); }
+          throw error;
+        }
+        return { ok: true, attachment: item, revision: revision + 1, entry_path: entryPath };
+      });
+    }
+
+    if (pathname === '/sheet-entry/restore-created-scenario' && normMethod === 'POST') {
+      const payload = typeof body === 'string' ? JSON.parse(body || '{}') : (body || {});
+      const entryPath = payload.entry_path;
+      const attachment = payload.attachment;
+      if (!entryPath || !Number.isInteger(payload.expected_revision) || payload.expected_revision < 0
+        || !attachment || ['id', 'path', 'name', 'kind', 'mode', 'created_at'].some(key => typeof attachment[key] !== 'string' || !attachment[key].trim())
+        || attachment.kind !== 'scenario' || attachment.mode !== 'move'
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payload.document_id || '')) {
+        throw _httpError(400, '作成したシナリオの復元情報が不正です');
+      }
+      return _withEntryLock(entryPath, async () => {
+        const snapshot = await readEntryDocument(entryPath);
+        const { frontmatter, body: textBody } = snapshot;
+        if (frontmatter?.type !== 'settings-entry') throw _httpError(400, '添付先はトピックではありません');
+        frontmatterLite.assertWritable(frontmatter);
+        const revision = Number(frontmatter.meldex_revision || 0);
+        if (revision !== payload.expected_revision) throw _httpError(409, 'このトピックは他の端末で更新されています');
+        const safePath = _validateAttachmentPathToDelete(attachment.path, entryPath, frontmatter);
+        if (!safePath || !safePath.endsWith('.mel-scenario') || safePath.split('/').pop() !== attachment.name
+          || safePath.split('/').length !== _normalizePath(entryPath).split('/').length + 2) {
+          throw _httpError(400, 'トピック専用のシナリオ領域外のリンクは復元できません');
+        }
+        const checker = global.MeldexFileLockStore?.requireUnlocked;
+        if (typeof checker !== 'function') throw _httpError(503, '編集ロックを確認できません');
+        await checker(provider, entryPath, { action: 'restore-created-scenario' });
+        await checker(provider, safePath, { action: 'restore-created-scenario' });
+        const document = JSON.parse(await provider.readText(safePath));
+        if (document.fileType !== 'meldex-scriptnote' || document.meldex?.document_id !== payload.document_id) {
+          throw _httpError(409, '復元先は作成したシナリオと別の文書です');
+        }
+        const attachments = Array.isArray(frontmatter.entry_attachments) ? frontmatter.entry_attachments : [];
+        const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
+          ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
+        const existing = attachments.find(item => item.id === attachment.id);
+        if (existing) {
+          if (JSON.stringify(canonical(existing)) !== JSON.stringify(canonical(attachment))) throw _httpError(409, '同じ識別子の別のリンクが既にあります');
+          return { ok: true, attachment: existing, revision };
+        }
+        if (attachments.some(item => item.mode === attachment.mode && _normalizePath(item.path).toLowerCase() === safePath.toLowerCase())) {
+          throw _httpError(409, '同じ添付が既に登録されています');
+        }
+        const updated = { ...frontmatter, entry_attachments: [...attachments, { ...attachment }], meldex_revision: revision + 1 };
+        await writeEntryDocument(entryPath, updated, textBody, revision, snapshot);
+        return { ok: true, attachment: { ...attachment }, revision: revision + 1 };
+      });
+    }
+
+
     if (pathname === '/sheet-entry/detach' && normMethod === 'POST') {
       const payload = typeof body === 'string' ? JSON.parse(body || '{}') : (body || {});
       const entryPath = payload.entry_path || payload.path;
@@ -1187,8 +1794,18 @@
       if (!entryPath) throw _httpError(400, 'entry_path は必須です');
       if (!attachmentId) throw _httpError(400, 'attachment_id は必須です');
 
+      await window.__MeldexPwaDataAccessInternals?._requirePwaProvider?.('readwrite');
       return _withEntryLock(entryPath, async () => {
+        await window.MeldexFileLockStore?.requireUnlocked?.(provider, entryPath, { action: 'attachment-detach' });
         const { frontmatter, body: textBody } = await readEntryDocument(entryPath);
+        if (Object.prototype.hasOwnProperty.call(payload, 'expected_entry_id')) {
+          if (typeof payload.expected_entry_id !== 'string' || !payload.expected_entry_id.trim()) {
+            throw _httpError(400, 'expected_entry_id は空でない文字列が必要です');
+          }
+          if (frontmatter?.id !== payload.expected_entry_id) {
+            throw _httpError(409, '回答トピックが置き換わっています');
+          }
+        }
         const currentRevision = Number(frontmatter?.meldex_revision || 0);
         if (expectedRevision != null && Number(expectedRevision) !== currentRevision) {
           throw _httpError(409, 'このトピックは他の端末で更新されています');
@@ -1208,6 +1825,7 @@
             throw _httpError(400, 'トピック専用のリンクファイル領域外のファイルは削除できません');
           }
           normTargetToDelete = validated;
+          await window.MeldexFileLockStore?.requireUnlocked?.(provider, normTargetToDelete, { action: 'attachment-delete' });
         }
 
         let targetExists = false;
@@ -1300,7 +1918,11 @@
       itemType = typeAlias[itemType] || itemType;
       if (['chat', 'folder'].includes(itemType)) throw _httpError(400, 'トピックにチャットとフォルダは追加できません');
 
-      const { frontmatter, body: textBody } = await readEntryDocument(entryPath);
+      const snapshot = await readEntryDocument(entryPath);
+      const { frontmatter, body: textBody } = snapshot;
+      if (String(frontmatter?.type || '').trim().toLowerCase() !== 'settings-entry') {
+        throw _httpError(400, '回答ではありません');
+      }
       const currentRevision = Number(frontmatter?.meldex_revision || 0);
       if (expectedRevision != null && Number(expectedRevision) !== currentRevision) {
         throw _httpError(409, 'このトピックは他の端末で更新されています');
@@ -1323,6 +1945,7 @@
 
       let createdPath = '';
       let createdContent = null;
+      let createdDocumentId = '';
       let kind = 'file';
       let linkMode = false;
 
@@ -1357,7 +1980,9 @@
           source: { importedFrom: '', modeName: 'マンガ縦書き' },
           meldex: { metadata_version: 1, document_id: global.MeldexDocumentIdentity?.newDocumentId?.() || global.crypto?.randomUUID?.() || `scenario-${Date.now()}` },
         };
-        await provider.writeText(createdPath, JSON.stringify(emptyDoc, null, 2));
+        createdDocumentId = emptyDoc.meldex.document_id;
+        createdContent = JSON.stringify(emptyDoc, null, 2);
+        await provider.writeText(createdPath, createdContent);
       } else if (itemType === 'form-app') {
         const name = await uniqueName(label, '.mel-form');
         createdPath = `${attachmentDir}/${name}`;
@@ -1365,12 +1990,15 @@
         const doc = { fileType: 'meldex-form', schema_version: 1, title: name.replace(/\.mel-form$/, ''),
           sheet: { path: sheetDir }, layout: null, formConfig: { mode: 'entry' },
           meldex: { metadata_version: 1, document_id: global.crypto?.randomUUID?.() || `form-${Date.now()}`, topic_attachment: true } };
-        await provider.writeText(createdPath, JSON.stringify(doc, null, 2));
+        createdContent = JSON.stringify(doc, null, 2);
+        await provider.writeText(createdPath, createdContent);
       } else if (itemType === 'board') {
         const name = await uniqueName(label, '.mel-board');
         createdPath = `${attachmentDir}/${name}`;
         kind = 'board';
-        const boardContent = `---\ntype: board\nschema_version: 1\nxmind:\n  n0: {autoStyle: true}\n---\n# ${name.replace(/\.mel-board$/, '')}\n\n`;
+        const documentId = global.MeldexDocumentIdentity?.newDocumentId?.() || global.crypto?.randomUUID?.() || `board-${Date.now()}`;
+        const boardContent = `---\ntype: board\nschema_version: 1\nmeldex:\n  metadata_version: 1\n  document_id: ${JSON.stringify(documentId)}\nxmind:\n  n0: {autoStyle: true}\n---\n# ${name.replace(/\.mel-board$/, '')}\n\n`;
+        createdContent = boardContent;
         await provider.writeText(createdPath, boardContent);
       } else {
         throw _httpError(400, `未対応のファイルタイプです: ${itemType}`);
@@ -1394,17 +2022,22 @@
       };
 
       try {
-        await writeEntryDocument(entryPath, updated, textBody, currentRevision);
+        await writeEntryDocument(entryPath, updated, textBody, currentRevision, snapshot);
       } catch (err) {
         let compensated = false;
         try {
-          const safeToDelete = createdContent == null || await provider.readText(createdPath) === createdContent;
+          const committed = await readEntryDocument(entryPath);
+          const referenced = committed.frontmatter?.entry_attachments?.some(item => item.path === createdPath);
+          const safeToDelete = !referenced && createdContent != null && await provider.readText(createdPath) === createdContent;
           if (safeToDelete) {
             await provider.deletePath(createdPath);
             compensated = true;
           }
         } catch (_) {}
-        if (!compensated) err.orphanPath = createdPath;
+        if (!compensated) {
+          err.orphanPath = createdPath;
+          err.message += '（作成したファイルを保持しました）';
+        }
         throw err;
       }
 
@@ -1412,6 +2045,7 @@
         ok: true,
         entry_path: entryPath,
         attachment: attachmentItem,
+        ...(createdDocumentId ? { document_id: createdDocumentId } : {}),
         revision: currentRevision + 1,
         created: linkMode ? { kind, path: createdPath } : undefined,
       };

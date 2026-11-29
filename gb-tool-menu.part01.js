@@ -426,6 +426,10 @@ async function _resolveScriptNoteTargetFromScenario(sourcePath, label = '') {
         content: JSON.stringify(exportDoc, null, 2),
         create_only: true,
       });
+      if (typeof pushCreatedOutlinerItemHistory === 'function') {
+        pushCreatedOutlinerItemHistory({ path: candidatePath, type: 'scriptnote' },
+          '旧シナリオからインポート: ' + getScriptNoteLabelFromPath(candidatePath, label), { scope: '' });
+      }
       return { path: candidatePath, label: getScriptNoteLabelFromPath(candidatePath, label), created: true };
     }
     if (typeof isScriptNoteFileDoc === 'function' && isScriptNoteFileDoc(probe.parsed)) {
@@ -522,7 +526,7 @@ function openScenarioInScriptNote(path, label = '', opts) {
         return;
       }
       // activate()が正しいpathで既にロード済みならスキップ
-      if (!_openOpts.forceReload && comp._hasLoadedScenarioPath?.(target.path) && comp._hasRenderedScriptNoteDom?.()) return;
+      if (!target.created && !_openOpts.forceReload && comp._hasLoadedScenarioPath?.(target.path) && comp._hasRenderedScriptNoteDom?.()) return;
       if (typeof comp.restoreState === 'function' && !comp._editor?.doc) comp.restoreState(tabState);
       comp._loadScenario(target.path, { skipNavPush: true });
     };

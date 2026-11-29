@@ -1,3 +1,54 @@
+      const relPath = _safeRelativeFile(file.rel_path, 'rel_path');
+      // Older snapshots may contain a prepared receipt. Never roll operation
+      // completion back together with user contents, or a replay could resurrect data.
+      if (_isFormCandidateReceiptRelPath(relPath)) continue;
+      if (seen.has(relPath.toLowerCase())) throw new Error('復元対象のパスが重複しています');
+      seen.add(relPath.toLowerCase());
+      const path = _joinPath(folderPath, relPath);
+      const entry = await _resolveEntryHandle(provider, path);
+      if (entry && entry.kind !== 'file') throw new Error('復元先にファイル以外の項目があります');
+      const current = entry ? await _readConflictSnapshot(provider, path) : { bytes: null, revision: null };
+      plans.push({ path, relPath, ...current });
+    }
+    const token = await _conflictSnapshotSha256(new TextEncoder().encode(JSON.stringify(plans.map(plan => [plan.relPath, plan.revision]))));
+    return { plans, token };
+  }
+
+  async function _readFolderVersion(provider, folderPath, version, includeRevision = false) {
+    const { record } = await _findFolderVersionRecord(provider, folderPath, version, false);
+    if (!record) throw new Error('フォルダバージョンが見つかりません');
+    const payload={...record.payload,annotation_snapshot:_rebindVersionAnnotations(record.payload.annotation_snapshot,_normalizeFolderPath(folderPath))};
+    if (!includeRevision) return payload;
+    const baseline = await _folderRestoreBaseline(provider, _normalizeFolderPath(folderPath), record.payload.files || []);
+    return { ...payload, restore_revision: baseline.token };
+  }
+
+  async function _readFolderVersionFile(provider, folderPath, version, file) {
+    const relFile = _safeRelativeFile(file, 'file');
+    const meta = await _readFolderVersion(provider, folderPath, version);
+    const snapshot = (Array.isArray(meta.files) ? meta.files : []).find(row => row?.rel_path === relFile);
+    if (!snapshot?.content_base64) throw new Error('バージョン内のファイルが見つかりません');
+    const binary = atob(snapshot.content_base64);
+    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+    return { content: new TextDecoder().decode(bytes) };
+  }
+
+  async function _restoreFolderVersion(provider, folderPath, version, options = {}) {
+    const normalized = _normalizeFolderPath(folderPath);
+    const folder = await _resolveEntryHandle(provider, normalized);
+    if (!folder || folder.kind !== 'directory') throw new Error(`フォルダが見つかりません: ${normalized}`);
+    const safeVersion = _safeVersionName(version);
+    const meta = await _readFolderVersion(provider, normalized, safeVersion);
+    const protectedFile = (Array.isArray(meta.files) ? meta.files : []).find(file => {
+      const relPath = _normalizeFolderPath(file?.rel_path || '');
+      return relPath && _isProductionFolderNotePath(_joinPath(normalized, relPath));
+    });
+    if (protectedFile) {
+      throw new Error('制作管理の列定義を含むフォルダ履歴は汎用復元できません');
+    }
+    for (const file of (Array.isArray(meta.files) ? meta.files : [])) {
+      const relPath = _safeRelativeFile(file.rel_path, 'rel_path');
+      const dst = _joinPath(normalized, relPath);
       if (!_productionReservedEntryProperties(dst).length) continue;
       const snapshot = meta.files.find(row => row?.rel_path === relPath);
       if (!snapshot?.content_base64) throw new Error('バージョン内のファイルが見つかりません');
@@ -847,54 +898,3 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         targetPath = _joinPath(targetDir, targetName);
       }
       if (_isProductionFolderNotePath(targetPath)) {
-        throw new Error('制作管理の列定義ファイルは汎用アップロードから変更できません');
-      }
-      const uploadBytes = _decodeUploadData(body?.data || '');
-      if (_productionReservedEntryProperties(targetPath).length && /\.md$/i.test(targetPath)) {
-        _rejectProductionLegacyEntryContent(targetPath, new TextDecoder().decode(uploadBytes));
-      }
-      let identity = null;
-      if (/\.(?:apng|jpe?g|png|webp)$/i.test(targetPath)) {
-        const prepared = await imageAftercare.prepare(provider, targetPath, uploadBytes, {
-          source: 'upload-file', filename: targetName,
-        });
-        if (prepared.publish_required) {
-          try {
-            await _writeBytes(provider, targetPath, uploadBytes);
-          } catch (error) {
-            await imageAftercare.cancel(provider, prepared, error?.message).catch(console.warn);
-            throw error;
-          }
-        }
-        identity = await imageAftercare.record(
-          provider, targetPath, uploadBytes, { source: 'upload-file', prepared },
-        );
-      } else {
-        await _writeBytes(provider, targetPath, uploadBytes);
-      }
-      return {
-        ok: true, path: targetPath, name: targetName,
-        aftercare_pending: !!identity?.aftercare_pending || drainedIdentity.blocked > 0,
-      };
-    }
-
-    if (pathname === '/file-meta' && method === 'GET') {
-      const provider = await _requirePwaProvider('read');
-      const targetPath = _normalizeFolderPath(url.searchParams.get('path') || '');
-      const entry = await _resolveEntryHandle(provider, targetPath);
-      if (!entry) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
-      if (entry.kind === 'directory') {
-        const directoryStats = typeof provider.statPath === 'function'
-          ? await provider.statPath(targetPath).catch(() => null)
-          : null;
-        return {
-          created: directoryStats?.created || directoryStats?.modified || '',
-          modified: directoryStats?.modified || '',
-          kind: 'folder',
-        };
-      }
-      const stats = await _fileStats(entry.handle);
-      return {
-        created: stats.modified,
-        modified: stats.modified,
-        size: stats.size,

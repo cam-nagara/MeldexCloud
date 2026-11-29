@@ -195,7 +195,10 @@ function _dbColumnFilterConditionSummaryText(cond) {
 }
 
 function _dbCloseColumnFilterPopup() {
-  document.querySelectorAll('.db-column-filter-popover').forEach(el => el.remove());
+  document.querySelectorAll('.db-column-filter-popover').forEach(el => {
+    window.GBModalShell?.releaseLayer?.(el);
+    el.remove();
+  });
 }
 
 function _dbPositionColumnPopup(popover, source) {

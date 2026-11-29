@@ -101,6 +101,7 @@ function _refreshOutlinerAfterStartupReady() {
     const outlinerOptions = {
       coalesce: true,
       skipIfRecentlyLoaded: true,
+      preserveUnchangedRoots: true,
       reason: 'startup-ready',
     };
     if (typeof refreshOutliner === 'function') return refreshOutliner(outlinerOptions);

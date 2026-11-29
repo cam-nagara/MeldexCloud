@@ -170,7 +170,8 @@
     const headers = new Headers(opts?.headers || undefined);
     if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
     headers.set(HEADER, token());
-    const requestOptions = { ...(opts || {}), headers };
+    const requestOptions = { ...(opts || {}), headers,
+      ...(_isMutation(opts) ? { priority: opts?.priority || 'high' } : {}) };
     // This request runs before apiFetch's mutation timeout. Bound both fetch
     // and response-body reads, and fail closed before attempting a write. The
     // lock store may be on Dropbox/NAS, so use the normal read window rather

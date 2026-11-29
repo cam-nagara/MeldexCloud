@@ -297,6 +297,16 @@
 
   async function _folderToolbarRefresh(preservePaths = [], options = {}) {
     const folderPath = _folderToolbarCurrentPath();
+    const surface = typeof _folderGridEl === 'function' ? _folderGridEl() : null;
+    const surfaceOpts = typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {};
+    const vault = typeof state !== 'undefined' ? state.vaultPath : '';
+    const provider = global.MeldexStorageAdapter?.getProvider?.();
+    const isCurrent = () => (typeof state !== 'undefined' ? state.vaultPath : '') === vault
+      && global.MeldexStorageAdapter?.getProvider?.() === provider
+      && (options.refreshFolder === false || (_folderToolbarCurrentPath() === folderPath
+        && (!surface || surface.isConnected !== false)
+        && (typeof _folderGridEl === 'function' ? _folderGridEl() : null) === surface))
+      && (!options.isCurrent || options.isCurrent());
     // 他の面（メイン／サブパネル）が同じフォルダ・変わったフォルダを表示していれば、そちらも読み直す
     if (typeof _folderNotifyFoldersChanged === 'function') {
       _folderNotifyFoldersChanged([folderPath, ...(Array.isArray(options.treeFolders) ? options.treeFolders : [])].filter(Boolean));
@@ -314,36 +324,36 @@
       const treeSync = _folderToolbarSyncTree(options.treeFolders, refreshTrees);
       const folderOk = options.refreshFolder === false || !folderPath || typeof openFolder !== 'function'
         ? true
-        : (await openFolder(folderPath.split(/[\\/]/).pop() || folderPath, folderPath, {
-          ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}),
+        : !isCurrent() ? false : (await openFolder(folderPath.split(/[\\/]/).pop() || folderPath, folderPath, {
+          ...surfaceOpts, keepInteractionSurface: true,
           skipShowView: true, skipSaveLastView: true, skipNavPush: true, skipHighlight: true, skipGlobalUi: true,
-          ...(options.isCurrent ? { isLegacyLoadCurrent: options.isCurrent } : {}),
+          isLegacyLoadCurrent: isCurrent,
         })) !== false;
-      if (options.refreshFolder !== false && folderOk && preservePaths.length && typeof renderFolderGrid === 'function' && !(options.isCurrent && !options.isCurrent())) {
+      if (options.refreshFolder !== false && folderOk && preservePaths.length && typeof renderFolderGrid === 'function' && isCurrent()) {
         renderFolderGrid({ preserveSelectedPaths: preservePaths });
       }
       await treeSync;
       _folderToolbarScheduleUpdate();
-      return folderOk;
+      return folderOk && isCurrent();
     }
     // Creation is already durable. Display its folder contents immediately;
     // refreshing other roots must not hold the new item behind a full scan.
     const treeResults = !options.backgroundTrees ? await refreshTrees() : [];
-    if (options.isCurrent && !options.isCurrent()) return false;
+    if (!isCurrent()) return false;
     let folderOk = true;
     if (options.refreshFolder !== false && folderPath && typeof openFolder === 'function') {
       const scroller = options.preserveScroll && typeof _folderGridEl === 'function' ? _folderGridEl() : null;
       const scroll = scroller ? [scroller.scrollLeft, scroller.scrollTop] : null;
       folderOk = await openFolder(folderPath.split(/[\\/]/).pop() || folderPath, folderPath, {
-        ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}),
+        ...surfaceOpts, keepInteractionSurface: true,
         skipShowView: true,
         skipSaveLastView: true,
         skipNavPush: true,
         skipHighlight: true,
         skipGlobalUi: true,
-        ...(options.isCurrent ? { isLegacyLoadCurrent: options.isCurrent } : {}),
+        isLegacyLoadCurrent: isCurrent,
       }) !== false;
-      if (options.isCurrent && !options.isCurrent()) return false;
+      if (!isCurrent()) return false;
       if (folderOk && preservePaths.length && typeof renderFolderGrid === 'function') {
         renderFolderGrid({ preserveSelectedPaths: preservePaths });
       }
@@ -584,21 +594,25 @@
       return;
     }
     if (typeof executeFolderPasteWithChoice === 'function') {
-      await executeFolderPasteWithChoice(clip, destFolder, {
-        ...options,
-        onCutResult: failedItems => {
-          // The clipboard belongs to this closure. Do not overwrite a newer
-          // copy/cut made while the asynchronous paste was in progress.
-          if (_folderToolbarClipboard === clip) {
-            _folderToolbarClipboard = failedItems.length ? { mode: 'cut', items: failedItems } : null;
-          }
-        },
-        // 貼り付けたフォルダの中身を先に描き、ツリーの読み直しは後で行う（全体の読み直しを待つと 1〜2 秒かかっていた）
-        refresh: typeof options.refresh === 'function' ? options.refresh : ((paths, refreshOptions = {}) => _folderToolbarRefresh(paths || [], {
-          ...refreshOptions,
-          treeFolders: [destFolder, ...(clip.mode === 'cut' ? clip.items.map(item => _folderToolbarParentPath(item.path)) : [])],
-        })),
-      });
+      try {
+        await executeFolderPasteWithChoice(clip, destFolder, {
+          ...options,
+          onCutResult: failedItems => {
+            // The clipboard belongs to this closure. Do not overwrite a newer
+            // copy/cut made while the asynchronous paste was in progress.
+            if (_folderToolbarClipboard === clip) {
+              _folderToolbarClipboard = failedItems.length ? { mode: 'cut', items: failedItems } : null;
+            }
+          },
+          // 貼り付けたフォルダの中身を先に描き、ツリーの読み直しは後で行う（全体の読み直しを待つと 1〜2 秒かかっていた）
+          refresh: typeof options.refresh === 'function' ? options.refresh : ((paths, refreshOptions = {}) => _folderToolbarRefresh(paths || [], {
+            ...refreshOptions,
+            treeFolders: [destFolder, ...(clip.mode === 'cut' ? clip.items.map(item => _folderToolbarParentPath(item.path)) : [])],
+          })),
+        });
+      } catch (error) {
+        showStatus('貼り付けの処理を完了できませんでした: ' + (error?.userMessage || error?.message || error || ''), true);
+      }
       return;
     }
     if (_folderToolbarIsLockedPath(destFolder)) {
@@ -747,23 +761,41 @@
       return;
     }
     const topLevelTargets = _folderToolbarTopLevelItems(targets);
+    const sourcePath = _folderToolbarCurrentPath();
+    const sourceGrid = typeof _folderGridEl === 'function' ? _folderGridEl() : null;
+    const selectedPaths = typeof _folderSelectedItems !== 'undefined'
+      ? _folderSelectedItems.map(item => item.path) : null;
+    const vault = typeof state !== 'undefined' ? state.vaultPath : '';
+    const provider = global.MeldexStorageAdapter?.getProvider?.();
+    const sameStorage = () => (typeof state !== 'undefined' ? state.vaultPath : '') === vault
+      && global.MeldexStorageAdapter?.getProvider?.() === provider;
+    const refresh = async () => {
+      if (!sameStorage()) return false;
+      if (_folderToolbarCurrentPath() === sourcePath) return _folderToolbarRefresh();
+      if (typeof _folderNotifyFoldersChanged === 'function') _folderNotifyFoldersChanged([sourcePath]);
+      return false;
+    };
     // handleDisplayedFolderLinkDelete は gb-folder-link-batch.js 側の定義。読み込み漏れ等で
     // 未定義の場合にReferenceErrorで削除処理全体が止まらないよう、存在確認してから呼ぶ
     // （2026-08-19 実UI検査: 同スクリプトがMeldex.htmlに読み込まれておらず、削除ボタンが
     // クリックしても無反応のまま静かに失敗していた）。
     const linkedDelete = typeof handleDisplayedFolderLinkDelete === 'function'
-      ? await handleDisplayedFolderLinkDelete(topLevelTargets, _folderToolbarCurrentPath(), { refresh: _folderToolbarRefresh })
+      ? await handleDisplayedFolderLinkDelete(topLevelTargets, sourcePath, { refresh })
       : { handled: false, result: null };
     if (linkedDelete.handled) return;
     const result = await deleteOutlinerItemsWithHistory(topLevelTargets, {
       label: topLevelTargets.length + ' 件を削除',
-      refresh: async () => {
-        await _folderToolbarRefresh();
-      },
+      refresh,
     });
-    if (typeof _folderSelectedItems !== 'undefined') _folderSelectedItems = [];
-    if (typeof _folderSelected !== 'undefined') _folderSelected = null;
-    await _folderToolbarRefresh();
+    if (sameStorage() && _folderToolbarCurrentPath() === sourcePath
+        && (typeof _folderGridEl === 'function' ? _folderGridEl() : null) === sourceGrid
+        && (!selectedPaths || (typeof _folderSelectedItems !== 'undefined'
+          && _folderSelectedItems.length === selectedPaths.length
+          && _folderSelectedItems.every((item, index) => item.path === selectedPaths[index])))) {
+      if (typeof _folderSelectedItems !== 'undefined') _folderSelectedItems = [];
+      if (typeof _folderSelected !== 'undefined') _folderSelected = null;
+    }
+    await refresh();
     const deletedCount = result.deletedCount || result.succeeded.length;
     if (result.failedCount > 0) showStatus(`${deletedCount} 件を削除、${result.failedCount} 件は失敗しました`, true);
     else if (deletedCount > 0) showStatus(deletedCount + ' 件を削除しました（Undoで戻せます）');

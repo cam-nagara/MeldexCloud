@@ -107,27 +107,34 @@
   // 一度失敗しただけで恒久的な失敗表示にしないよう、確定前に一度だけ再試行する
   // （「本当に何も無い」と「本当に読み込みに失敗した」を区別するため）。
   const WORKSPACE_SIDEBAR_LOAD_RETRY_DELAY_MS = 700;
+  let workspaceSidebarLoads = 0;
 
   function _delay(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
   }
 
   async function _loadWorkspaceRowsWithRetry() {
+    workspaceSidebarLoads += 1;
     try {
-      return await window.MeldexWorkspaces.load({ force: true, silentError: true });
-    } catch (firstError) {
-      await _delay(WORKSPACE_SIDEBAR_LOAD_RETRY_DELAY_MS);
-      return await window.MeldexWorkspaces.load({ force: true, silentError: true });
+      try {
+        return await window.MeldexWorkspaces.load({ force: true, silentError: true });
+      } catch (firstError) {
+        await _delay(WORKSPACE_SIDEBAR_LOAD_RETRY_DELAY_MS);
+        return await window.MeldexWorkspaces.load({ force: true, silentError: true });
+      }
+    } finally {
+      workspaceSidebarLoads -= 1;
     }
   }
 
-  async function renderWorkspaceSidebar() {
+  async function renderWorkspaceSidebar(options = {}) {
+    if (options.useCached === true) options = { ...options, fromCache: true };
     const body = _body();
     if (!body || !window.MeldexWorkspaces) return;
     if (typeof _unregisterTreeSubtree === 'function') _unregisterTreeSubtree(body);
     body.innerHTML = '<div class="sidebar-empty" style="padding:8px 12px;color:var(--fg2);font-size:12px;">読み込み中...</div>';
     try {
-      const rows = await _loadWorkspaceRowsWithRetry();
+      const rows = options.fromCache ? window.MeldexWorkspaces.getCached() : await _loadWorkspaceRowsWithRetry();
       const activeId = window.MeldexWorkspaces.getActiveId();
       body.innerHTML = '';
       // 未作成（空）はソースフォルダ・ホームフォルダと同じく何も表示しない
@@ -183,7 +190,13 @@
     // デスクトップ付箋の小窓には左サイドバーが無い。ワークスペース取得だけ走らせない。
     if ((typeof _isTrayAnnotationHost === 'function' && _isTrayAnnotationHost()) || (typeof _isTrayAnnotationBarHost === 'function' && _isTrayAnnotationBarHost())) return;
     renderWorkspaceSidebar();
-    window.addEventListener('meldex:workspaces-changed', () => renderWorkspaceSidebar());
+    window.addEventListener('meldex:workspaces-changed', event => {
+      if (event?.detail?.reason === 'load') {
+        // Our own load renders its result below. Other callers already updated
+        // the registry cache, so their notification needs no further request.
+        if (!workspaceSidebarLoads) renderWorkspaceSidebar({ fromCache: true });
+      } else renderWorkspaceSidebar();
+    });
   }
 
   window.renderWorkspaceSidebar = renderWorkspaceSidebar;

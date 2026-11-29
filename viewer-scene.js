@@ -130,6 +130,33 @@
     const saved = PageState.read(preferenceIdentity()).pdfVisibility;
     applyPdfVisibility(saved?.key === pdfVisibilityKey() && Array.isArray(saved.hidden) ? saved.hidden : []);
   }
+  // 複製は元ページの直後へ挿入されるため、非表示状態もページ対応に沿って移す。
+  // 削除・移動など対応を一意に復元できない操作は呼び出し側で従来どおりリセットする。
+  function remapPdfVisibilityForDuplicate(indices, operations, direction = 'forward') {
+    let hidden = new Set((indices || []).filter(i => Number.isInteger(i) && i >= 0));
+    const list = Array.isArray(operations) ? operations : [];
+    const ordered = direction === 'backward' ? [...list].reverse() : list;
+    for (const operation of ordered) {
+      if (operation?.op !== 'duplicate' || !Array.isArray(operation.pages)) return null;
+      const pages = [...new Set(operation.pages.filter(i => Number.isInteger(i) && i >= 0))]
+        .sort((a, b) => direction === 'backward' ? a - b : b - a);
+      for (const page of pages) {
+        if (direction === 'backward') {
+          const sourceHidden = hidden.has(page);
+          const next = new Set([...hidden]
+            .filter(index => index !== page + 1)
+            .map(index => index > page + 1 ? index - 1 : index));
+          if (sourceHidden) next.add(page);
+          hidden = next;
+        } else {
+          const next = new Set([...hidden].map(index => index > page ? index + 1 : index));
+          if (hidden.has(page)) next.add(page + 1);
+          hidden = next;
+        }
+      }
+    }
+    return [...hidden].sort((a, b) => a - b);
+  }
   function setPdfPagesHidden(indices, hide) {
     if (!isPdf || !pdfDoc) return false;
     const hidden = new Set(hiddenPdfPages);
@@ -149,6 +176,11 @@
     if (!visiblePdfPages) return index;
     const next = visiblePdfPages.findIndex(page => page >= index);
     return next < 0 ? visiblePdfPages.length - 1 : next;
+  }
+  function goToVisiblePdfOrdinal(position) {
+    if (!isPdf || !visiblePdfPages) return goToIndex(position);
+    const target = visiblePdfPages[Math.max(0, Math.min(visiblePdfPages.length - 1, Number(position) || 0))];
+    return showGroup(target);
   }
   // 見開きで右から左へめくるか（進む方向「左へ」）。最初のページを右に置く。
   function rightToLeft() { return mode !== 'single' && direction === 'left'; }
@@ -761,16 +793,34 @@
 
   // PDFのページを編集した後に、同じPDFを読み直す。表示モード・倍率・回転は保ち、指定のページの辺りを表示する。
   // 読み直しに失敗したら前の表示のまま知らせる（編集の結果はファイルに保存済み）。
-  async function reloadPdfDocument(nextIndex = idx, { preserveEditRevision = false, resetPdfVisibility = false } = {}) {
+  async function reloadPdfDocument(nextIndex = idx, {
+    preserveEditRevision = false,
+    resetPdfVisibility = false,
+    pdfVisibilityOperations = null,
+    pdfVisibilityDirection = 'forward',
+    committedPdf = null,
+  } = {}) {
     if (!isPdf || !pdfPath) return false;
     const generation = ++targetGeneration;
     showGroupToken++;
     cancelPdfPrefetch();
     const base = Utils.fileRawUrlForPath(pdfPath);
     const url = base + (base.includes('?') ? '&' : '?') + 'rev=' + Date.now();
+    let data = null;
+    if (preserveEditRevision && committedPdf?.path === pdfPath && committedPdf.etag
+        && typeof committedPdf.base64 === 'string' && committedPdf.base64.length <= Math.ceil(2 * 1024 * 1024 / 3) * 4) {
+      try {
+        const decoded = atob(committedPdf.base64);
+        if (decoded.length <= 2 * 1024 * 1024) data = Uint8Array.from(decoded, char => char.charCodeAt(0));
+      } catch (_) { /* An unusable receipt retains the normal authenticated reload. */ }
+    }
     let opened;
     try {
-      opened = await PdfRenderer.openDocument(url);
+      if (data) {
+        try { opened = await PdfRenderer.openDocument(url, { data }); }
+        catch (_) { if (generation !== targetGeneration) return false; }
+      }
+      if (!opened) opened = await PdfRenderer.openDocument(url);
     } catch (error) {
       if (generation === targetGeneration) flashStatus('編集後のPDFを読み直せませんでした: ' + (error?.message || error), 6000);
       return false;
@@ -783,7 +833,10 @@
     items = [];
     for (let i = 1; i <= pdfDoc.numPages; i++) items.push({ type: 'pdf-page', pageNum: i, url: '', w: 0, h: 0, path: pdfPath });
     if (preserveEditRevision && hiddenPdfPages.size) {
-      const hidden = resetPdfVisibility ? [] : [...hiddenPdfPages];
+      let hidden = resetPdfVisibility ? [] : [...hiddenPdfPages];
+      if (!resetPdfVisibility && pdfVisibilityOperations) {
+        hidden = remapPdfVisibilityForDuplicate(hidden, pdfVisibilityOperations, pdfVisibilityDirection) || [];
+      }
       savePageSettings({ pdfVisibility: { key: pdfVisibilityKey(), hidden } });
       applyPdfVisibility(hidden);
     } else restorePdfVisibility();
@@ -931,6 +984,17 @@
   // 本文のページを描いている間は、ページ一覧のサムネイルが待つ（viewer-page-list.js）。
   let mainPdfRenders = 0;
   let pdfIdleWaiters = [];
+  function beginPdfWork() {
+    if (++mainPdfRenders === 1) window.dispatchEvent(new CustomEvent('viewer-pdf-busy'));
+    let finished = false;
+    return () => {
+      if (finished) return;
+      finished = true;
+      mainPdfRenders--;
+      releasePdfIdleWaiters();
+    };
+  }
+  function isPdfBusy() { return mainPdfRenders > 0; }
   function whenPdfIdle() {
     if (!mainPdfRenders) return Promise.resolve();
     return new Promise(resolve => pdfIdleWaiters.push(resolve));
@@ -1033,14 +1097,16 @@
       updateZoomLabel();
       return;
     }
+    const visibleCount = isPdf && visiblePdfPages ? visiblePdfPages.length : items.length;
+    const visiblePosition = isPdf && visiblePdfPages ? visiblePdfIndex(idx) + 1 : idx + 1;
     document.getElementById('counter').textContent = isEpub && window.MeldexViewerEpub?.isReady?.()
       ? window.MeldexViewerEpub.positionLabel()
-      : (items.length ? (idx + 1) + ' / ' + items.length : '0 / 0');
+      : (items.length ? visiblePosition + ' / ' + visibleCount : '0 / 0');
     const seekBar = document.getElementById('seek-bar');
     seekBar.min = 0;
     seekBar.step = 1;
-    seekBar.max = Math.max(0, items.length - 1);
-    seekBar.value = idx;
+    seekBar.max = Math.max(0, visibleCount - 1);
+    seekBar.value = isPdf && visiblePdfPages ? Math.max(0, visiblePosition - 1) : idx;
     updateZoomLabel();
   }
 
@@ -1124,12 +1190,11 @@
     let target = newIdx < 0 ? items.length - 1 : (newIdx >= items.length ? 0 : newIdx);
     target = pdfPairStart(target);
     cancelPdfPrefetch(new Set(getGroup(target).map(i => items[i]?.pageNum)));
-    if (++mainPdfRenders === 1) window.dispatchEvent(new CustomEvent('viewer-pdf-busy'));
+    const finishPdfWork = beginPdfWork();
     try {
       return await showGroupNow(newIdx);
     } finally {
-      mainPdfRenders--;
-      releasePdfIdleWaiters();
+      finishPdfWork();
     }
   }
 
@@ -2334,9 +2399,9 @@
     getFolderPath: () => _currentFolderPath,
     canListFolder: () => !isPdf && !isEpub && !sheetContextId && !isMulti && !/^(?:blob:|data:|zip:)/i.test(singleFile),
     ensureItemUrl,
-    getItems: () => items, getIndex: () => idx, getMode: () => mode, getDirection: () => direction, isPdf: () => isPdf,
+    getItems: () => items, getIndex: () => idx, getMode: () => mode, getDirection: () => direction, goToVisiblePdfOrdinal, isPdf: () => isPdf,
     isEpub: () => isEpub, getEpubPath: () => epubPath,
-    getPdfDocument: () => pdfDoc, whenPdfIdle, getPdfPath: () => pdfPath, getSingleFile: () => singleFile, getActiveLayerId: () => activeLayer,
+    getPdfDocument: () => pdfDoc, isPdfBusy, whenPdfIdle, beginPdfWork, getPdfPath: () => pdfPath, getSingleFile: () => singleFile, getActiveLayerId: () => activeLayer,
     isPdfPageHidden: index => isPdf && hiddenPdfPages.has(index), setPdfPagesHidden,
     getFitMode: () => fitMode, isPdfAutoFit: () => pdfAutoFit, getZoom: () => zoom, getDisplayScale, getPanX: () => panX, getPanY: () => panY,
     getFlipH: () => flipH, getFlipV: () => flipV,

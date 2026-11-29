@@ -694,6 +694,8 @@
     canvas.style.cursor = e.ctrlKey ? 'zoom-in' : e.shiftKey ? _rotateCursor : 'grab';
   }
   function onKeydownSpace(e) {
+    const modifier = e.code === 'ControlLeft' || e.code === 'ControlRight' || e.code === 'ShiftLeft' || e.code === 'ShiftRight';
+    if (e.code !== 'Space' && !(_spaceDown && modifier)) return;
     if (!bdIsInteractiveCanvas(canvas)) return;
     if (e.code === 'Space' && !e.repeat && !bd.editing) {
       if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA' || document.activeElement?.isContentEditable) return;

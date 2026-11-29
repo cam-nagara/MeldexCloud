@@ -618,16 +618,22 @@ function attachHoverSubmenu(triggerEl, panelEl, options = {}) {
     if (host) _hoverSubmenuGroups.set(host, owner);
     clearHide();
     keepAncestors();
+    const wasVisible = panelEl.isConnected && panelEl.style.display !== 'none' && !panelEl.hidden;
     if (Number.isFinite(event?.clientX)) origin = { x: event.clientX, y: event.clientY };
     triggerEl.setAttribute('aria-expanded', 'true');
     if (panelEl.parentElement !== document.body) document.body.appendChild(panelEl);
     panelEl.style.position = 'fixed';
-    panelEl.style.zIndex = '10002';
+    // 共通レイヤー管理がある場合は初回昇格を委ねる。表示中の再入では
+    // 固定値を再代入せず、既に確定した開順を保持する。
+    if (!wasVisible && !window.GBModalShell?.raiseLayer) panelEl.style.zIndex = '10002';
     panelEl.style.left = ''; panelEl.style.right = ''; panelEl.style.top = '';
     panelEl.style.maxWidth = ''; panelEl.style.maxHeight = '';
     panelEl.style.overflowX = ''; panelEl.style.overflowY = '';
     panelEl.style.display = 'block';
     panelEl.hidden = false;
+    // bodyへポータル化したサブメニューも、通常のpositionPopupと同じ共通レイヤー順へ入れる。
+    // 固定z-indexだけを代入すると、後から開いたモーダルや別ポップアップに隠れる。
+    window.GBModalShell?.raiseLayer?.(panelEl);
     const rect = triggerEl.getBoundingClientRect();
     const z = _getZoom();
     panelEl.style.left = (rect.right / z) + 'px';
@@ -657,6 +663,7 @@ function attachHoverSubmenu(triggerEl, panelEl, options = {}) {
   const hideNow = () => {
     _hoverSubmenuGroups.get(panelEl)?.close();
     clearHide(); panelEl.style.display = 'none';
+    window.GBModalShell?.releaseLayer?.(panelEl);
     triggerEl.setAttribute('aria-expanded', 'false');
     options.onHide?.();
   };
@@ -883,7 +890,7 @@ function _isMobileStatusToastNeeded() {
 
 function _showMobileStatusToast(text, isError, atPaint = false) {
   if (!document.body) return;
-  // デスクトップでは表示判定のスタイル読取を描画前の1回へまとめる。
+  // デスクトップでは表示判定のスタイル読取を描画後の1回へまとめる。
   // 通知本文（ステータスバー）は呼出元ですでに更新済み。電話幅は即時表示する。
   const phoneWidth = typeof window !== 'undefined' && (typeof window.matchMedia === 'function'
     ? window.matchMedia('(max-width: 768px)').matches : window.innerWidth > 0 && window.innerWidth <= 768);
@@ -891,10 +898,14 @@ function _showMobileStatusToast(text, isError, atPaint = false) {
     _mobileStatusToastPending = { text, isError };
     if (!_mobileStatusToastFrame) {
       _mobileStatusToastFrame = requestAnimationFrame(() => {
-        _mobileStatusToastFrame = 0;
-        const pending = _mobileStatusToastPending;
-        _mobileStatusToastPending = null;
-        if (pending) _showMobileStatusToast(pending.text, pending.isError, true);
+        const frame = _mobileStatusToastFrame;
+        setTimeout(() => {
+          if (_mobileStatusToastFrame !== frame) return;
+          _mobileStatusToastFrame = 0;
+          const pending = _mobileStatusToastPending;
+          _mobileStatusToastPending = null;
+          if (pending) _showMobileStatusToast(pending.text, pending.isError, true);
+        }, 0);
       });
     }
     return;
@@ -4128,10 +4139,7 @@ function _fitPopupAroundAvoidRect(baseLeft, baseTop, pw, ph, vw, vh, gap, avoid)
 function positionPopup(popup, anchorRect, options = {}) {
   window.MeldexMenuIcons?.decorate?.(popup);
   popup.classList.add('gb-popup-surface');
-  window.GBModalShell?.raiseLayer?.(popup);
   const z = _getZoom();
-  const vw = document.documentElement.clientWidth;
-  const vh = document.documentElement.clientHeight;
   const gap = options.gap ?? 4;
   // 'below' | 'right' | 'left'
   // 'left' はノート縦書き用。縦書きでは本文の続きが下に伸びるため、下へ開くと
@@ -4148,8 +4156,12 @@ function positionPopup(popup, anchorRect, options = {}) {
   popup.style.overflowX = '';
   popup.style.visibility = 'hidden';
   if (!popup.parentNode) document.body.appendChild(popup);
+  const vw = document.documentElement.clientWidth;
+  const vh = document.documentElement.clientHeight;
   const pw = popup.offsetWidth;
   const ph = popup.offsetHeight;
+  // 初期のスタイル変更と寸法読取をまとめ、層の確認で同じ配置を再計算しない。
+  window.GBModalShell?.raiseLayer?.(popup);
   let left, top;
   if (preferDirection === 'right') {
     // 右に表示、収まらなければ左

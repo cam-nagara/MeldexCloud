@@ -356,24 +356,41 @@
     GBTabs.activateTab(match.paneId, match.tabId, groupChanged ? { ...(options || {}), forceRender: true } : options);
   }
 
+  const _pendingContentPaneRestores = new Map();
   function _scheduleContentPaneRestore(paneId) {
-    if (!paneId) return;
-    const run = () => {
-      if (typeof GBLayout === 'undefined' || !GBLayout.root || !GBLayout.paneMap?.[paneId]) return;
-      const paneInfo = _getPaneInfoById(paneId);
-      if (!paneInfo || _isToolbarUtilityView(paneInfo.activeTab?.type)) return;
-      _refreshMountedPane(paneId);
-      const toolbarView = _toolbarViewForTab(paneInfo.activeTab) || state.view || '';
-      _ensureDbSubviewVisibleForPane(paneId, GBLayout.paneMap?.[paneId]?.contentEl || null, toolbarView, paneInfo.activeTab);
-      _syncStateView();
-      _mountFloatingAnnotationUi();
-      if (toolbarView && typeof _updateToolbars === 'function') _updateToolbars(toolbarView);
-      if (typeof replaceIcons === 'function') replaceIcons();
+    if (!paneId || _pendingContentPaneRestores.has(paneId)) return;
+    const job = { done: false, frame: null, timers: [] };
+    _pendingContentPaneRestores.set(paneId, job);
+    const finish = () => {
+      job.done = true;
+      if (_pendingContentPaneRestores.get(paneId) === job) _pendingContentPaneRestores.delete(paneId);
+      if (job.frame !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(job.frame);
+      job.timers.forEach(clearTimeout);
     };
-    queueMicrotask(run);
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
-    setTimeout(run, 0);
-    setTimeout(run, 80);
+    const run = (lastAttempt = false) => {
+      if (job.done) return;
+      if (typeof GBLayout === 'undefined' || !GBLayout.root || !GBLayout.paneMap?.[paneId]) {
+        if (lastAttempt) finish();
+        return;
+      }
+      const paneInfo = _getPaneInfoById(paneId);
+      if (!paneInfo || paneInfo.contentEl?.isConnected === false || _isToolbarUtilityView(paneInfo.activeTab?.type)) {
+        if (lastAttempt) finish();
+        return;
+      }
+      try {
+        _refreshMountedPane(paneId);
+        const toolbarView = _toolbarViewForTab(paneInfo.activeTab) || state.view || '';
+        _ensureDbSubviewVisibleForPane(paneId, GBLayout.paneMap?.[paneId]?.contentEl || null, toolbarView, paneInfo.activeTab);
+        _syncStateView();
+        _mountFloatingAnnotationUi();
+        if (toolbarView && typeof _updateToolbars === 'function') _updateToolbars(toolbarView);
+        if (typeof replaceIcons === 'function') replaceIcons();
+      } finally { finish(); }
+    };
+    queueMicrotask(() => run());
+    if (typeof requestAnimationFrame === 'function') job.frame = requestAnimationFrame(() => run());
+    job.timers.push(setTimeout(() => run(), 0), setTimeout(() => run(true), 80));
   }
 
   function _toolLabel(toolType) {

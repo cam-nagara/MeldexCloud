@@ -247,6 +247,33 @@ class ScriptNoteEditor {
 
   // === ドキュメント操作 ===
 
+  _canKeepRenderedEditingText() {
+    if (!this.host || !Array.isArray(this.doc?.rows) || this._imeComposing
+        || (this._activeCellColId && this._activeCellColId !== '_text')
+        || typeof this._syncRowFromDom !== 'function') return false;
+    const active = document.activeElement;
+    if (active && this.host.contains(active) && active.closest?.('.sn2-custom-cell')) return false;
+    // 保存と同じルビ・リンク・改行の解釈で照合する。同期先は行の複製に限定し、
+    // 現在の本文・dirty・履歴・保存待ちを変更しない。
+    const byId = new Map(this.doc.rows.map(row => [row.id, row]));
+    if (byId.size !== this.doc.rows.length) return false;
+    const probe = {
+      doc: { rows: [] },
+      _formatManualLinkMarkup: this._formatManualLinkMarkup?.bind(this),
+      _isTerminalSentinelBrNode: this._isTerminalSentinelBrNode?.bind(this),
+    };
+    try {
+      for (const text of this.host.querySelectorAll('.sn2-text')) {
+        const row = byId.get(text.dataset.rowId);
+        if (!row) return false;
+        const copy = { ...row }; probe.doc.rows = [copy];
+        this._syncRowFromDom.call(probe, text, { skipUndo: true, skipDirty: true });
+        if (copy.text !== row.text) return false;
+      }
+      return true;
+    } catch (_) { return false; }
+  }
+
   loadDoc(parsed, path = '', etag = '', conflictGeneration = null, identity = null, options = {}) {
     const coordinator = window.MeldexDocumentSaveCoordinator;
     let documentKey = path;
@@ -257,6 +284,12 @@ class ScriptNoteEditor {
       const current = coordinator.getConflict?.(documentKey);
       if (!current || current.generation !== conflictGeneration) return false;
     }
+    const previousDocument = this.doc;
+    const previousFilter = JSON.stringify(this._captureScenarioViewFilter?.() ?? null);
+    const canKeepReloadBody = !!(previousDocument && path && path === this._path
+      && !this._dirty && !this._imeComposing
+      && (!this._cellEditMode || this._canKeepRenderedEditingText())
+      && this.host?.querySelector('.sn2-scroll') && typeof this._adoptScriptNoteRenderedDocument === 'function');
     if (this._undoTimer) { clearTimeout(this._undoTimer); this._undoTimer = null; }
     if (this._saveTimer) { clearTimeout(this._saveTimer); this._saveTimer = null; }
     const previousRegisteredPath = this._sn2RegisteredPath || '';
@@ -317,7 +350,43 @@ class ScriptNoteEditor {
       this._ensureScenarioViews();
       this._applyScenarioViewFilter?.(this._activeScenarioView(), { render: false });
     }
-    this._render();
+    // 保存版・履歴・選択は読込として更新する。本文も書式も同じなら、
+    // 同じ文書の編集欄や段組みを壊して全体を配置し直す必要はない。
+    let keepReloadBody = false;
+    if (canKeepReloadBody && typeof _sn2HistoryValueKey === 'function'
+        && previousFilter === JSON.stringify(this._captureScenarioViewFilter?.() ?? null)
+        && previousDocument.meldex?.document_id === this.doc.meldex?.document_id) {
+      try {
+        const contentKey = doc => {
+          const content = { ...doc }; delete content.meldex;
+          // 保存先には無いことがある、管理表の固定の表示用IDだけを正規化する。
+          if (content.editor?.noneType?.id === 'none') {
+            content.editor = { ...content.editor, noneType: { ...content.editor.noneType } };
+            delete content.editor.noneType.id;
+          }
+          return _sn2HistoryValueKey(content);
+        };
+        keepReloadBody = contentKey(previousDocument) === contentKey(this.doc);
+      } catch (_) { /* 比較できない拡張値があれば通常どおり描画する。 */ }
+    }
+    // 読込済みの新本文へ、古い編集欄を同期してはいけない。入力の区切りだけを終了する。
+    this._cellEditMode = false;
+    this._endTextInputUndo?.();
+    this._clearActiveCell?.();
+    const selection = window.getSelection?.();
+    if (selection?.anchorNode && this.host?.contains(selection.anchorNode)) selection.removeAllRanges();
+    if (keepReloadBody && this._adoptScriptNoteRenderedDocument(previousDocument, this.doc)) {
+      const metadata = this.doc.meldex;
+      const hasMetadata = Object.prototype.hasOwnProperty.call(this.doc, 'meldex');
+      // 文書の区切りは新しくし、古い確認・ポップアップの変更は無効にする。
+      // 表示中の行と書式の参照だけを、内容が同じ新しい文書へ引き継ぐ。
+      Object.assign(this.doc, previousDocument);
+      if (hasMetadata) this.doc.meldex = metadata; else delete this.doc.meldex;
+      this._updateGridCellSelectionUI?.();
+      this._updateTextCellSelectionUI?.();
+      this._updateRowSelectionUI?.();
+      this._applyReadOnlyDom?.();
+    } else this._render();
     this._pushUndo('初期状態');
     if (coordinator && path && conflictGeneration != null) {
       const resolved = coordinator.resolveConflict(documentKey, conflictGeneration);
@@ -363,27 +432,33 @@ class ScriptNoteEditor {
   _applyReadOnlyDom() {
     if (!this.host) return;
     const readOnly = !!this._readOnly;
-    this.host.dataset.readOnly = readOnly ? 'true' : 'false';
-    this.host.setAttribute('aria-readonly', readOnly ? 'true' : 'false');
+    const flag = readOnly ? 'true' : 'false';
+    const setAttributeIfChanged = (node, name, value) => {
+      if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+    };
+    setAttributeIfChanged(this.host, 'data-read-only', flag);
+    setAttributeIfChanged(this.host, 'aria-readonly', flag);
     this.host.querySelectorAll('.sn2-text, .sn2-custom-text').forEach((el) => {
-      el.contentEditable = readOnly ? 'false' : 'true';
-      el.setAttribute('aria-readonly', readOnly ? 'true' : 'false');
+      setAttributeIfChanged(el, 'contenteditable', readOnly ? 'false' : 'true');
+      setAttributeIfChanged(el, 'aria-readonly', flag);
     });
     this.host.querySelectorAll('button, input, select, textarea').forEach((el) => {
       if (readOnly) {
         if (!this._readOnlyDisabledState.has(el)) this._readOnlyDisabledState.set(el, !!el.disabled);
-        el.disabled = true;
+        if (!el.disabled) el.disabled = true;
       } else if (this._readOnlyDisabledState.has(el)) {
-        el.disabled = this._readOnlyDisabledState.get(el);
+        const disabled = this._readOnlyDisabledState.get(el);
+        if (el.disabled !== disabled) el.disabled = disabled;
         this._readOnlyDisabledState.delete(el);
       }
     });
     this.host.querySelectorAll('[draggable="true"]').forEach((el) => {
-      el.draggable = !readOnly;
+      if (el.draggable !== !readOnly) el.draggable = !readOnly;
     });
     this.host.querySelectorAll('.sn2-handle, .sn2-col-resizer').forEach((el) => {
-      el.style.pointerEvents = readOnly ? 'none' : '';
-      el.setAttribute('aria-disabled', readOnly ? 'true' : 'false');
+      const pointerEvents = readOnly ? 'none' : '';
+      if (el.style.pointerEvents !== pointerEvents) el.style.pointerEvents = pointerEvents;
+      setAttributeIfChanged(el, 'aria-disabled', flag);
     });
   }
 
@@ -996,7 +1071,7 @@ class ScriptNoteEditor {
     return parts.length ? parts.join(';') : null;
   }
 
-  _applyRowStyle(rowEl, role) {
+  _applyRowStyle(rowEl, role, options = {}) {
     const textEl = rowEl.querySelector('.sn2-text');
     const characterBtn = rowEl.querySelector('.sn2-character-btn');
     const roleBtn = rowEl.querySelector('.sn2-role-btn');
@@ -1124,14 +1199,16 @@ class ScriptNoteEditor {
         if (overflow) overflowEl.dataset.overflow = overflow; else delete overflowEl.dataset.overflow;
       }
     };
-    // 行背景は設定しない（ハンドル列はCSS側でページ背景色を使う）
-    rowEl.style.background = '';
     // ガター列（大区切り）
     applyGutterStyle(gutterEl, '_gutter');
     applyCellAlignment(gutterEl, '_gutter');
     // ガター2列（小区切り）
     applyGutterStyle(gutter2El, '_gutter2');
     applyCellAlignment(gutter2El, '_gutter2');
+    // 番号だけの変更では本文・キャラ・タイプの属性や文字組みを触らない。
+    if (options?.guttersOnly === true) return;
+    // 行背景は設定しない（ハンドル列はCSS側でページ背景色を使う）
+    rowEl.style.background = '';
     // キャラ列。キャラ固有の名前書式だけを適用し、本文書式とは分離する。
     if (characterBtn) {
       // キャラ空欄の行は、キャラ表「（なし）」行の名前書式を使う。
@@ -1393,12 +1470,27 @@ class ScriptNoteEditor {
         const state = this.doc.editor || {};
         const currentMode = state.viewMode || 'horizontal';
         if (!state.wrapMode || currentMode !== viewMode) return;
+        // 予約から実行までに隠れた場合も、次の表示時まで段組みを保留する。
+        if (readSize() <= 0) {
+          lastSize = 0;
+          this._wrapResizeLastSize = 0;
+          return;
+        }
         this._repackWrapForResize?.();
+        const editor = scroll.querySelector?.('.sn2-editor');
+        if (editor) this._setupPanSpacer?.(scroll, editor, currentMode);
       }, 0);
     };
     const checkSize = () => {
       const nextSize = readSize();
-      if (nextSize <= 0 || Math.abs(nextSize - lastSize) < 2) return;
+      if (nextSize <= 0) {
+        if (scroll.isConnected) {
+          lastSize = 0;
+          this._wrapResizeLastSize = 0;
+        }
+        return;
+      }
+      if (Math.abs(nextSize - lastSize) < 2) return;
       lastSize = nextSize;
       this._wrapResizeLastSize = nextSize;
       scheduleRender();
@@ -1484,7 +1576,9 @@ class ScriptNoteEditor {
   _render() {
     if (!this.host || !this.doc) return;
     this._repackWrapForResize = null;
+    this._prepareWrapRowHeights = null;
     this._refreshScriptNoteColumnLayout = null;
+    this._adoptScriptNoteRenderedDocument = null;
     this._teardownWrapResizeObserver();
     if (typeof this._sanitizeRowSelection === 'function') this._sanitizeRowSelection();
     // フロートバーを除去（document.body上にあるため host.innerHTML='' では消えない）
@@ -1493,6 +1587,9 @@ class ScriptNoteEditor {
     const prevScroll = this.host.querySelector('.sn2-scroll');
     const savedScrollTop = prevScroll ? prevScroll.scrollTop : 0;
     const savedScrollLeft = prevScroll ? prevScroll.scrollLeft : 0;
+    // 初回の段分けの目安だけを旧領域から読む。新しい本文を置いた後に
+    // settleWrapPackingが現在の実寸で全行の収まりを確定する。
+    const previousViewportRect = prevScroll?.getBoundingClientRect();
     this._calcCache = null;
     const calc = this._calcPagePanel();
     const viewMode = this.doc.editor?.viewMode || 'horizontal';

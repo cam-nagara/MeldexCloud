@@ -146,16 +146,27 @@
     }
   }
 
-  function _openDb() {
-    return new Promise((resolve, reject) => {
+  let _dbPromise = null;
+  function _openDb(isolated = false) {
+    if (!isolated && _dbPromise) return _dbPromise;
+    const pending = new Promise((resolve, reject) => {
       const req = indexedDB.open(DB_NAME, 1);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        const invalidate = () => { if (_dbPromise === pending) _dbPromise = null; };
+        db.onversionchange = () => { invalidate(); db.close(); };
+        db.onclose = invalidate;
+        resolve(db);
+      };
       req.onerror = () => reject(req.error || new Error('Dropbox 認証DBを開けません'));
     });
+    if (!isolated) _dbPromise = pending;
+    void pending.catch(() => { if (_dbPromise === pending) _dbPromise = null; });
+    return pending;
   }
 
   async function _idbGet(key) {
@@ -166,8 +177,6 @@
       const req = store.get(key);
       req.onsuccess = () => resolve(req.result || null);
       req.onerror = () => reject(req.error || new Error('Dropbox 認証DB読み込み失敗'));
-      tx.oncomplete = () => db.close();
-      tx.onerror = () => db.close();
     });
   }
 
@@ -179,8 +188,6 @@
       const req = store.put(value, key);
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error || new Error('Dropbox 認証DB保存失敗'));
-      tx.oncomplete = () => db.close();
-      tx.onerror = () => db.close();
     });
   }
 
@@ -192,8 +199,6 @@
       const req = store.delete(key);
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error || new Error('Dropbox 認証DB削除失敗'));
-      tx.oncomplete = () => db.close();
-      tx.onerror = () => db.close();
     });
   }
 
@@ -681,7 +686,7 @@
   }
 
   async function _updateHomeHandoffSession(change) {
-    const db = await _openDb();
+    const db = await _openDb(true);
     try {
       return await new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite'), store = tx.objectStore(STORE_NAME);
@@ -879,12 +884,15 @@
     return session;
   }
 
-  async function getValidAccessToken(expectedAccountId) {
-    const session = await getValidSession();
+  function _accessTokenForSession(session, expectedAccountId) {
     if (expectedAccountId && String(session?.accountId || session?.account?.account_id || '') !== expectedAccountId) {
       throw Object.assign(new Error('Dropboxアカウントが変わりました。読み直してください'), { status: 409 });
     }
     return session?.accessToken || '';
+  }
+
+  async function getValidAccessToken(expectedAccountId) {
+    return _accessTokenForSession(await getValidSession(), expectedAccountId);
   }
 
   async function beginAuth(options) {
@@ -1016,10 +1024,14 @@
     throw new Error(`${label || 'Dropbox API'} の呼び出しに失敗しました: ${lastError?.message || String(lastError)}`);
   }
 
-  async function _fileApiHeaders(route, baseHeaders, options) {
+  async function _fileApiHeaders(route, baseHeaders, options, session) {
     const headers = { ...(baseHeaders || {}) };
     if (/^files\//.test(String(route || ''))) {
-      const pathRoot = await getPathRootHeader(options?.namespaceKind);
+      // Token and namespace belong to one fresh request snapshot. A later
+      // request (including a 401 retry) reads the current session again.
+      if (session?.account) _accountRootInfo = session.account.root_info || null;
+      const pathRoot = session?.account ? _pathRootHeaderFromAccount(session.account, options?.namespaceKind)
+        : await getPathRootHeader(options?.namespaceKind);
       if (pathRoot) headers['Dropbox-API-Path-Root'] = pathRoot;
     }
     return headers;
@@ -1030,6 +1042,13 @@
       return '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0');
     });
   }
+
+  const _responseAccountIds = new WeakMap();
+  function _rememberResponseAccount(response, session) {
+    _responseAccountIds.set(response, String(session?.accountId || session?.account?.account_id || ''));
+    return response;
+  }
+  function getResponseAccountId(response) { return _responseAccountIds.get(response) || ''; }
 
   async function _refreshAfterUnauthorized() {
     const session = await getSession();
@@ -1123,14 +1142,15 @@
   async function apiRpc(route, body, options) {
     if (route === 'files/get_metadata' || route === 'files/list_folder') await _guardMissingRead(body?.path, options);
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const token = await getValidAccessToken();
+      const session = await getValidSession();
+      const token = _accessTokenForSession(session);
       if (!token) throw new Error('Dropboxへもう一度接続してください');
       const response = await _fetchDropboxWithRetry(route, async () => fetch('https://api.dropboxapi.com/2/' + String(route || '').replace(/^\/+/, ''), {
         method: 'POST',
         headers: await _fileApiHeaders(route, {
           Authorization: 'Bearer ' + token,
           'Content-Type': 'application/json',
-        }, options),
+        }, options, session),
         body: body == null ? 'null' : JSON.stringify(body),
       }), _isMediaRead(route, body?.path));
       if (response.ok) {
@@ -1160,14 +1180,15 @@
   // （2026-11-26 利用者報告）。本文・応答ともJSON（縮小表示はbase64）。画像の読み込みと同じ枠（同時2本）で送る。
   async function apiThumbnailBatch(entries, options) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const token = await getValidAccessToken();
+      const session = await getValidSession();
+      const token = _accessTokenForSession(session);
       if (!token) throw new Error('Dropboxへもう一度接続してください');
       const response = await _fetchDropboxWithRetry('files/get_thumbnail_batch', async () => fetch('https://content.dropboxapi.com/2/files/get_thumbnail_batch', {
         method: 'POST',
         headers: await _fileApiHeaders('files/get_thumbnail_batch', {
           Authorization: 'Bearer ' + token,
           'Content-Type': 'application/json',
-        }, options),
+        }, options, session),
         body: JSON.stringify({ entries: entries || [] }),
       }), true);
       if (response.ok) {
@@ -1188,7 +1209,8 @@
   async function apiContent(route, arg, init, options) {
     if (route === 'files/download') await _guardMissingRead(arg?.path, options);
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const token = await getValidAccessToken(options?.expectedAccountId);
+      const session = await getValidSession();
+      const token = _accessTokenForSession(session, options?.expectedAccountId);
       if (!token) throw new Error('Dropboxへもう一度接続してください');
       const requestInit = init ? { ...init } : {};
       requestInit.method = requestInit.method || 'POST';
@@ -1196,7 +1218,7 @@
         Authorization: 'Bearer ' + token,
         'Dropbox-API-Arg': _jsonHeaderValue(arg || {}),
         ...(requestInit.headers || {}),
-      }, options);
+      }, options, session);
       const response = await _fetchDropboxWithRetry(route, async () => {
         const result = await fetch('https://content.dropboxapi.com/2/' + String(route || '').replace(/^\/+/, ''), requestInit);
         // Keep the slot until the download body finishes, not just its headers.
@@ -1229,7 +1251,7 @@
       }, _isMediaRead(route, arg?.path));
       if (response.ok) {
         if (/^files\/(?:upload|upload_session\/finish)/.test(route)) _invalidateReadFolders(arg?.path || arg?.commit?.path, options);
-        return response;
+        return _rememberResponseAccount(response, session);
       }
       if (response.status === 401 && attempt === 0 && await _refreshAfterUnauthorized()) {
         continue;
@@ -1306,6 +1328,7 @@
     hasConnection,
     getValidSession,
     getValidAccessToken,
+    getResponseAccountId,
     clearSession,
     clearPending,
     getPendingAuth,

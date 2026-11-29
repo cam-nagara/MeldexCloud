@@ -1171,15 +1171,25 @@ function _dbRenameLocalRefs(dbPath, oldName, newName) {
   if (dirty) saveDbViewConfig(dbPath, c);
 }
 function _dbUndoRename(dbPath, oldName, newName, ctx, ref = {}) {
-  const scope = _dbScope(dbPath);
+  const scope = typeof ref?.historyScope === 'string' ? ref.historyScope : _dbScope(dbPath);
+  const prepare = async () => {
+    if (typeof ref?.beforeRestore === 'function' && await ref.beforeRestore() === false)
+      throw new Error('回答の編集を保存できませんでした');
+  };
+  const refresh = async () => {
+    if (typeof ref?.onRestored === 'function') await ref.onRestored();
+    else await window.GbDbEntryIdentity.reload(ctx, dbPath);
+  };
   historyPush('名前を変更: ' + oldName + ' → ' + newName,
     async () => {
+      await prepare();
       await window.GbDbEntryIdentity.rename({ ...ref, dbPath, oldName: newName, newName: oldName, ctx });
-      await window.GbDbEntryIdentity.reload(ctx, dbPath);
+      await refresh();
     },
     async () => {
+      await prepare();
       await window.GbDbEntryIdentity.rename({ ...ref, dbPath, oldName, newName, ctx });
-      await window.GbDbEntryIdentity.reload(ctx, dbPath);
+      await refresh();
     },
     scope
   );

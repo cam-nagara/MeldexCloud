@@ -652,10 +652,7 @@ function _fitPopupAroundAvoidRect(baseLeft, baseTop, pw, ph, vw, vh, gap, avoid)
 function positionPopup(popup, anchorRect, options = {}) {
   window.MeldexMenuIcons?.decorate?.(popup);
   popup.classList.add('gb-popup-surface');
-  window.GBModalShell?.raiseLayer?.(popup);
   const z = _getZoom();
-  const vw = document.documentElement.clientWidth;
-  const vh = document.documentElement.clientHeight;
   const gap = options.gap ?? 4;
   // 'below' | 'right' | 'left'
   // 'left' はノート縦書き用。縦書きでは本文の続きが下に伸びるため、下へ開くと
@@ -672,8 +669,12 @@ function positionPopup(popup, anchorRect, options = {}) {
   popup.style.overflowX = '';
   popup.style.visibility = 'hidden';
   if (!popup.parentNode) document.body.appendChild(popup);
+  const vw = document.documentElement.clientWidth;
+  const vh = document.documentElement.clientHeight;
   const pw = popup.offsetWidth;
   const ph = popup.offsetHeight;
+  // 初期のスタイル変更と寸法読取をまとめ、層の確認で同じ配置を再計算しない。
+  window.GBModalShell?.raiseLayer?.(popup);
   let left, top;
   if (preferDirection === 'right') {
     // 右に表示、収まらなければ左

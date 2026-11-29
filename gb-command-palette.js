@@ -1084,6 +1084,7 @@
   function closeCommandPalette(options = {}) {
     state.visualUrls.forEach(url => URL.revokeObjectURL(url)); state.visualUrls = [];
     if (!state.overlay) return;
+    window.GBModalShell?.releaseLayer?.(state.overlay);
     // 一覧・本文検索の遅延応答で、閉じた候補を再描画しない。
     state.seq++;
     clearTimeout(state.searchTimer);

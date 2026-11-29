@@ -250,6 +250,7 @@
     init,
     render,
     renderNode,
+    refreshPaneTabLabels,
     refreshPaneTabs,
     resetLayout,
     saveLayout,

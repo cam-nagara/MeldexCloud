@@ -326,9 +326,14 @@
       if (choice === 'cancel') return;
       if (choice === 'link') {
         if (typeof addFolderLinksBatchWithHistory === 'function') {
-          const result = await addFolderLinksBatchWithHistory(items, destFolder, options);
           const refresh = typeof options.refresh === 'function' ? options.refresh : (typeof _folderToolbarRefresh === 'function' ? _folderToolbarRefresh : null);
-          if (refresh) await refresh();
+          // This caller reconciles the changed folder after the save. Avoid an
+          // earlier full-tree rebuild for every link in the batch.
+          const result = await addFolderLinksBatchWithHistory(items, destFolder, { ...options, deferViewRefresh: !!refresh });
+          // Read the destination only after commit, so a slow pre-save listing
+          // cannot replace the newly saved link with an older snapshot.
+          if (options.revealTreeDestination && typeof _outlinerRevealCopyDestination === 'function') _outlinerRevealCopyDestination(destFolder);
+          if (refresh) await refresh([]);
           const created = result?.created_count || 0;
           const unchanged = result?.unchanged_count || 0;
           const failed = result?.failed_count || 0;
@@ -346,6 +351,7 @@
     const reservation = typeof historyReserve === 'function'
       ? historyReserve(mode === 'cut' ? 'フォルダ: 切り取り貼り付け' : 'フォルダ: コピー貼り付け', '') : null;
     const pendingPreviews = new Map();
+    let registerHistory = null;
     try {
     // cut または copy の実行
     const pastedPaths = [];
@@ -489,7 +495,7 @@
         label: 'フォルダ: 切り取り貼り付け',
         detail: `${executedMoves.length} 件 → ${destFolder}`,
       });
-      if (reservation) reservation.capture(registerMoves); else registerMoves();
+      if (reservation) registerHistory = registerMoves; else registerMoves();
     } else {
       if (executedCopies.length && typeof historyPush === 'function') {
         const copyUndo = () => replayHistoryItems(executedCopies, false, async c => {
@@ -504,7 +510,7 @@
           c.newPath = result?.restored_path || result?.new_path || c.newPath;
         }, options);
         const registerCopies = () => historyPush('フォルダ: コピー貼り付け', copyUndo, copyRedo, '', `${executedCopies.length} 件 → ${destFolder}`);
-        if (reservation) reservation.capture(registerCopies); else registerCopies();
+        if (reservation) registerHistory = registerCopies; else registerCopies();
       }
     }
 
@@ -525,8 +531,14 @@
     }
     if (typeof updateFolderToolbarActions === 'function') updateFolderToolbarActions();
     } finally {
-      [...pendingPreviews.values()].reverse().forEach(finish => finish());
-      reservation?.cancel();
+      try {
+        [...pendingPreviews.values()].reverse().forEach(finish => finish());
+      } finally {
+        // Keep the reservation pending through reconciliation and its final
+        // notice. A failed cut has no history entry, but still has aftercare.
+        try { if (registerHistory) reservation.capture(registerHistory); }
+        finally { reservation?.cancel(); }
+      }
     }
   }
 

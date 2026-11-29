@@ -72,6 +72,30 @@
     return pane;
   }
 
+  // 改名は電話幅・最大化中も、編集中の本文や選択を取り外さず名前だけ反映する。
+  function refreshPaneTabLabels(paneId) {
+    const node = findNode(_root, paneId)?.node;
+    const pane = _paneMap[paneId]?.el;
+    if (!node || !pane?.isConnected) return false;
+    const tabs = new Map((node.tabs || []).map(tab => [tab.id, tab]));
+    pane.querySelectorAll(':scope > .gb-pane-tabs .gb-tab[data-tab-id]').forEach(element => {
+      const tab = tabs.get(element.dataset.tabId);
+      if (!tab) return;
+      const label = tab.label || 'タブ';
+      element.dataset.tabTitle = label;
+      element.setAttribute('aria-label', label);
+      if (element.title) element.title = label;
+      const text = element.querySelector('.gb-tab-label');
+      if (text) text.textContent = tab.label || '';
+      const more = element.querySelector('.gb-tab-more');
+      if (more) {
+        more.title = label;
+        more.setAttribute('aria-label', label + 'のタブ操作');
+      }
+    });
+    return true;
+  }
+
   function refreshPaneTabs(paneId) {
     if (!_layoutEl || !paneId) return false;
     if (_maximizedPaneId) return false;

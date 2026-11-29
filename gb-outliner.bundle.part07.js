@@ -1,3 +1,62 @@
+  }
+
+  // --- 編集ロック ---
+  if (!isMulti && window.MeldexFileIcons?.canEdit(nodeData) && !isItemLocked(nodeData.path)) {
+    addMenuItem('アイコンを変更', () => {
+      closeTreeContextMenu();
+      window.MeldexFileIcons.openPicker(nodeData, nodeEl.querySelector('.tree-icon') || nodeEl);
+    }, null, 'smile');
+    addSep();
+  }
+  if (!isMulti && nodeData.path && !isEntity) {
+    const locked = isItemLocked(nodeData.path);
+    const systemLocked = typeof isSystemLockedItem === 'function' && isSystemLockedItem(nodeData.path);
+    const canEditLock = typeof isFileLockOwner === 'function' && isFileLockOwner();
+    if (systemLocked) {
+      const lockedItem = addMenuItem('システム保護', () => {}, null, 'lock');
+      lockedItem.style.opacity = '0.65';
+      lockedItem.style.cursor = 'default';
+      lockedItem.title = 'システム保護中です';
+      lockedItem.dataset.gbTooltip = lockedItem.title;
+    } else if (!canEditLock) {
+      const lockedItem = addMenuItem(locked ? '編集ロック中' : '編集ロック（管理者のみ）', () => {}, null, 'lock');
+      lockedItem.style.opacity = '0.65';
+      lockedItem.style.cursor = 'default';
+      lockedItem.title = '編集ロックの設定は管理者のみ可能です';
+      lockedItem.dataset.gbTooltip = lockedItem.title;
+    } else {
+      const lockPanel = _outlinerCreateSubmenu('編集ロック');
+      _outlinerAppendSubmenu(menu, '編集ロック', 'lock', lockPanel);
+      [['編集ロックする', true, 'lock'], ['編集ロック解除', false, 'unlock']].forEach(([label, val, icon]) => {
+        _outlinerAppendMenuItem(lockPanel, {
+          html: radioMark(locked === val) + _outlinerMenuIconHtml(icon, 12) + '<span>' + _outlinerEscHtml(label) + '</span>',
+          checked: locked === val,
+          action: async () => {
+          closeTreeContextMenu();
+          const changed = locked !== val ? await toggleItemLock(nodeData.path) : true;
+          if (!changed) return;
+          const lbl = nodeEl.querySelector('.tree-label');
+          if (lbl) lbl.style.fontStyle = isItemLocked(nodeData.path) ? 'italic' : '';
+          showStatus(val ? '編集ロックしました' : '編集ロックを解除しました');
+          },
+        });
+      });
+    }
+  }
+
+  const _locked = nodeData.path ? isItemLocked(nodeData.path) : false;
+
+  // --- メインカレンダーに設定（calendarタイプのみ） ---
+  if (!isMulti && nodeData.type === 'calendar' && nodeData.path) {
+    const mainCalId = localStorage.getItem('main-calendar-id');
+    const mainCalPath = localStorage.getItem('main-calendar-path');
+    const nodeFid = _pathToFileId(nodeData.path);
+    const isMain = (mainCalId && nodeFid && mainCalId === nodeFid) || mainCalPath === nodeData.path;
+    const calPanel = _outlinerCreateSubmenu('メインカレンダー');
+    _outlinerAppendSubmenu(menu, 'メインカレンダー', 'calendar', calPanel);
+    [['設定する', true], ['解除する', false]].forEach(([label, val]) => {
+      _outlinerAppendMenuItem(calPanel, {
+        html: radioMark(isMain === val) + '<span>' + _outlinerEscHtml(label) + '</span>',
         checked: isMain === val,
         action: () => {
         closeTreeContextMenu();
@@ -227,13 +286,14 @@
   // --- 色設定 ---
   addSep();
   {
+    const colorTargets = [...treeSelection.items];
     const currentColor = getNodeColor(nodeData.path);
     const colorItem = _outlinerAppendMenuItem(menu, {
       html: '',
       action: () => {
         openColorPalette(swatch, currentColor, (c) => {
           closeTreeContextMenu();
-          applyColorToSelection(c || null);
+          applyColorToSelection(c || null, colorTargets);
         });
       },
     });
@@ -455,18 +515,33 @@ function getAddParentPath(nodeEl, nodeData, options = {}) {
 }
 
 // 選択中の全ノードに色を適用
-function applyColorToSelection(color) {
+function applyColorToSelection(color, targets = treeSelection.items) {
   const before = captureOutlinerSettingsHistory([NODE_COLORS_KEY]);
-  const detail = [...treeSelection.items]
+  const selected = [...targets].filter(node => node._nodeData);
+  if (!selected.length) return false;
+  const detail = selected
     .map(nodeEl => nodeEl._nodeData?.path || nodeEl._nodeData?.name || '')
     .filter(Boolean)
     .join(', ');
-  treeSelection.items.forEach(nodeEl => {
+  const colors = getNodeColors();
+  selected.forEach(nodeEl => {
+    const path = nodeEl._nodeData.path;
+    if (!path) return;
+    const key = _pathToFileId(path) || path;
+    if (color) colors[key] = color;
+    else delete colors[key];
+  });
+  try {
+    if (selected.some(node => node._nodeData.path)) localStorage.setItem(NODE_COLORS_KEY, JSON.stringify(colors));
+  } catch (error) {
+    showStatus('色設定を保存できません。保存先を確認して再試行してください', true);
+    return false;
+  }
+  selected.forEach(nodeEl => {
     const data = nodeEl._nodeData;
     if (!data) return;
     const row = nodeEl.querySelector('.tree-node-row');
     if (row) applyNodeColor(row, color);
-    if (data.path) setNodeColor(data.path, color);
   });
   pushOutlinerSettingsHistory(
     color ? 'フォルダツリー: 色設定' : 'フォルダツリー: 色リセット',
@@ -475,6 +550,7 @@ function applyColorToSelection(color) {
     [NODE_COLORS_KEY]
   );
   showStatus(color ? '色を設定しました' : '色をリセットしました');
+  return true;
 }
 
 /* ==============================
@@ -822,79 +898,3 @@ async function addItemAt(parentPath, type, options = {}) {
       });
     }
     await saveCreateOrder(res.node);
-    if (needsReload) {
-      // 遅延読込または仮想化モデルで反映し、DOMだけの挿入を避ける。
-      const createdNode = _findTreeNodeByPath(res.node.path);
-      _selectOutlinerCreateNode(createdNode);
-      _openOutlinerCreatedNode(res.node, res.node.name, formOpenOptions);
-      return;
-    }
-
-    let insertTarget = target.deferTreeInsert
-      ? _resolveOutlinerCreateInsertTarget(parentPath, { expandUnloaded: true, preferHome: options.preferHome })
-      : target;
-    // API待機中にワークスペースセクション等が再描画され、挿入先コンテナが
-    // DOMから切断されていた場合は挿入先を再解決する
-    if (!insertTarget.deferTreeInsert && !insertTarget.container?.isConnected) {
-      insertTarget = _resolveOutlinerCreateInsertTarget(parentPath, { expandUnloaded: true, preferHome: options.preferHome });
-    }
-    const nd = res.node;
-    const name = nd.name || nd.label || label;
-    // 挿入先が最後まで解決できない場合はルート等へ誤挿入せず全体再読込に委ねる
-    if (!insertTarget.deferTreeInsert && !insertTarget.container) {
-      await _outlinerCreateFallbackToReload(pendingNode, nd, name, formOpenOptions);
-      return;
-    }
-    const virtualInsert = !insertTarget.deferTreeInsert
-      && window.GBOutlinerVirtualRender?.isVirtualContainer(insertTarget.container);
-    if (virtualInsert) {
-      if (pendingNode?.parentNode) pendingNode.remove();
-      window.GBOutlinerVirtualRender.dropInto(insertTarget.container, [res.node]);
-    }
-    const newNode = insertTarget.deferTreeInsert ? null
-      : virtualInsert ? _findTreeNodeByPath(res.node.path) : createTreeNodeFromBrowse(res.node);
-
-    if (!insertTarget.deferTreeInsert && newNode && !virtualInsert) {
-      if (pendingNode && pendingNode.parentNode) pendingNode.replaceWith(newNode);
-      else _insertOutlinerCreateNode(insertTarget.container, newNode, anchorNode);
-      // 挿入直後に切断されている場合の軽い保険
-      if (!newNode.isConnected) loadOutliner();
-    }
-
-    // 選択状態にする
-    if (!insertTarget.deferTreeInsert) _selectOutlinerCreateNode(newNode);
-    if (typeof _folderApplySavedDropResults === 'function') {
-      _folderApplySavedDropResults(parentPath, [{ item: { ...res.node, name } }], []);
-    }
-    // 作成が確定した行を先に描画する。ボード等の初期表示で行の反映まで待たせない。
-    const createVault = typeof state !== 'undefined' ? state.vaultPath : '';
-    if (type !== 'form-app') await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0))));
-    if (createVault !== (typeof state !== 'undefined' ? state.vaultPath : '')) return;
-    // コンテンツを開く
-    const opened = _openOutlinerCreatedNode(nd, name, formOpenOptions);
-    if (type === 'form-app') {
-      await opened;
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    }
-    // フォルダパネルが同じフォルダを開いていれば、作ったものをすぐ出す
-    if (typeof _outlinerRefreshFolderPanelFor === 'function') _outlinerRefreshFolderPanelFor([parentPath]);
-    // 一緒に作ったもの（フォームのシート）も、作った場所のフォルダを差分で反映して出す。
-    // ホームフォルダの直下は、ホームの節の読み込みと重なると作ったものが消えることがあった（節の一覧を
-    // 作成の前の内容で描き直す: 2026-11-22 M-014）ので、作成の後にホームの節を読み直す。
-    const createdInHome = typeof _homeFolderPath !== 'undefined' && _homeFolderPath && parentPath === _homeFolderPath;
-    if ((companions.length || createdInHome) && typeof _outlinerSyncFoldersOrReload === 'function') {
-      await _outlinerSyncFoldersOrReload([parentPath]);
-    }
-  } catch (e) {
-    if (e && e.isTimeout) {
-      await _outlinerHandleCreateTimeout(pendingNode, parentPath, type, existingNames, saveCreateOrder);
-    } else {
-      if (pendingNode && pendingNode.parentNode) pendingNode.remove();
-      showStatus((e && e.message) || '追加に失敗しました', true);
-    }
-  }
-}
-
-// シートの中へエントリを追加する（シートに作れるのはエントリだけ）
-async function addSheetEntryAt(sheetPath) {
-  const path = String(sheetPath || '').trim();

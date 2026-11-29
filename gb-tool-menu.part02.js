@@ -279,6 +279,49 @@ function buildToolMenuItems(toolType, component) {
     ],
   };
 
+  // アプリごとの責務が近い操作は、既存の共通サブメニュー部品でまとめる。
+  // デスクトップで現役ツールバーと重複する操作はメインメニューから外し、
+  // モバイルでは隠れるデスクトップツールバーの代わりに入口を保持する。
+  const organizeSpecificMenu = (tool, items) => {
+    const isMobileMenu = document.body?.dataset?.cloudMobile === '1'
+      || document.body?.dataset?.mobileUiLocal === '1';
+    const duplicateLabels = isMobileMenu ? new Set() : ({
+      page: new Set(['現在のノートからテンプレートを作成...', 'ノートテンプレート...', '検索・置換', 'オプションを表示']),
+      scriptnote: new Set(['テンプレート...', '現在のシナリオからテンプレートを作成...', '検索・置換']),
+      database: new Set(['シートテンプレート...', '現在のシートからテンプレートを作成...', '新規トピックのノートテンプレート...', '検索・置換', '列の表示と順序']),
+      csv: new Set(['行を追加', '列を追加', 'CSVをシートに変換...']),
+      folder: new Set(['検索・置換', 'スライドショー', '表示設定', 'オプションを表示']),
+      board: new Set(['検索・置換', 'テンプレート...', '現在のボードからテンプレートを作成...']),
+    }[tool] || new Set());
+    const groups = {
+      page: [['テンプレート', label => label.includes('テンプレート')], ['公開', label => label.startsWith('公開')]],
+      scriptnote: [['テンプレート', label => label.includes('テンプレート')], ['公開', label => label.startsWith('公開')]],
+      database: [
+        ['テンプレート', label => label.includes('テンプレート')],
+        ['検索・表示', label => ['検索・置換', '列の表示と順序', 'シート横断検索'].includes(label)],
+        ['検証・管理', label => ['整合性検証', '検証ルール管理', 'アーカイブ管理...'].includes(label)],
+        ['公開', label => label.startsWith('公開')],
+      ],
+      board: [['テンプレート', label => label.includes('テンプレート')], ['リンクトピック', label => label.includes('リンクトピック')], ['公開', label => label.startsWith('公開')]],
+      calendar: [['公開・同期', label => ['同期設定...', '公開設定...'].includes(label)]],
+      csv: [['編集', label => ['行を追加', '列を追加'].includes(label)], ['変換・公開', label => ['CSVをシートに変換...', '公開設定...'].includes(label)]],
+      folder: [['検索・表示', label => ['検索・置換', '現在のフォルダを開く', 'スライドショー', '表示設定', 'オプションを表示'].includes(label)]],
+    }[tool] || [];
+    if (!groups.length) return items;
+    const remaining = items.filter(item => !duplicateLabels.has(item?.label));
+    const result = [];
+    for (const [groupLabel, matches] of groups) {
+      const selected = [];
+      for (let index = remaining.length - 1; index >= 0; index -= 1) {
+        const item = remaining[index];
+        if (item?.label && matches(item.label)) selected.unshift(...remaining.splice(index, 1));
+      }
+      if (selected.length >= 2) result.push({ label: groupLabel, icon: 'layers', submenu: selected });
+      else result.push(...selected);
+    }
+    return [...result, ...remaining];
+  };
+
   const folderCreateItems = [
     { label: 'フォルダ', icon: 'folder', action: () => _createFolderViewItem('folder') },
     { label: 'ノート', icon: 'page', action: () => _createFolderViewItem('page') },
@@ -327,7 +370,7 @@ function buildToolMenuItems(toolType, component) {
 
   return [
     ...common,
-    ...(specific[toolType] || []),
+    ...organizeSpecificMenu(toolType, specific[toolType] || []),
     { separator: true },
     ...registrationItems,
     ...fileActions,

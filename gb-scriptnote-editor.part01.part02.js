@@ -34,6 +34,7 @@
       const wrapSizeGlobalKey = JSON.stringify([
         viewMode, editor.style.cssText, scroll.style.cssText,
         typeof _getZoom === 'function' ? _getZoom() : 1,
+        'destination-break-gap-v1',
       ]);
       const selectedWrapSizeCache = this._findWrapRowSizeCache(wrapSizeGlobalKey);
       const wrapSizeCache = selectedWrapSizeCache?.map || null;
@@ -41,6 +42,7 @@
       const cachedRowSizes = wrapRowKeys.map(key => wrapSizeCache?.get(key) ?? null);
       const unmeasuredRowIndices = cachedRowSizes.flatMap((size, index) => size == null ? [index] : []);
       let lastFinalRowSizes = null;
+      let lastWrapAvailableSize = 0;
       let verticalWrapHeaderHeight = 0;
       const cachedVerticalHeight = viewMode === 'vertical' && wrapSizeCache
         ? Number(selectedWrapSizeCache.verticalHeight) : 0;
@@ -76,7 +78,12 @@
         return rectSize;
       };
       const wrapFitGuard = 2;
-      const maxSize = measureWrapViewportSize();
+      // 空の領域を配置してから測ると、本文を置く前後で画面全体の見た目を
+      // 計算し直す。仮の段分けには既知の表示領域を使い、最終段分けで実測する。
+      const initialViewportSize = (viewMode === 'vertical'
+        ? previousViewportRect?.width ?? window.innerWidth
+        : previousViewportRect?.height ?? window.innerHeight) / zPack;
+      const maxSize = Number.isFinite(initialViewportSize) && initialViewportSize > 0 ? initialViewportSize : 100;
       let verticalMeasureHeader = null;
       if (viewMode === 'vertical' && unmeasuredRowIndices.length) {
         verticalMeasureHeader = buildHeader(false, 'measure');
@@ -98,7 +105,7 @@
 
       // 読み取りと書き込みを分けてまとめる。行ごとに「書いて測る」を繰り返すと、
       // 1行ごとに画面全体の再レイアウトが走り、行数に比例して重くなる。
-      const applyVerticalWrapSizing = (measurements = null) => {
+      const applyVerticalWrapSizing = (measurements = null, expandText = true) => {
         if (viewMode !== 'vertical') return;
         const zV = typeof _getZoom === 'function' ? _getZoom() : 1;
         const groups = [...editor.querySelectorAll('.sn2-column-group')];
@@ -106,8 +113,16 @@
           const h = group.querySelector('.sn2-header');
           if (!h) return null;
           if (measurements?.has(h)) return measurements.get(h);
+          // 段ごとの見出しは同じ列・書式の複製。同じ同期更新中に段が増えても、
+          // 先に測った実寸を使い、移した全文を新しい見出しのために配置し直さない。
+          const sharedHeight = measurements?.get(applyVerticalWrapSizing);
+          if (sharedHeight > 0) {
+            measurements.set(h, sharedHeight);
+            return sharedHeight;
+          }
           const height = h.getBoundingClientRect().height / zV;
           measurements?.set(h, height);
+          if (height > 0) measurements?.set(applyVerticalWrapSizing, height);
           return height;
         });
         verticalWrapHeaderHeight = headerHeights.find(height => height > 0) || 0;
@@ -118,6 +133,9 @@
           const currentHeight = r.style.height || '';
           if (!currentHeight.endsWith('px') || Math.abs(parseFloat(currentHeight) - headerHeights[index]) >= 0.001) r.style.height = height;
         }));
+        // ルビ配置前は行高だけを確定する。途中の本文幅を測ってから広げると、
+        // 直後のルビ計測・最終幅の計測でも全文の再配置が必要になる。
+        if (!expandText) return;
         const widths = [];
         groupRows.forEach(rows => rows.forEach(r => {
           const txt = r.querySelector('.sn2-text');
@@ -155,10 +173,12 @@
         const packed = [[]];
         let current = 0;
         for (let i = 0; i < allRowEls.length; i++) {
-          const rowSize = Math.max(1, Math.ceil(sizes[i] || 1));
+          const before = packed[packed.length - 1].length ? (getWrapBreakBefore(allRowEls[i]) ?? 0) : 0;
+          let rowSize = Math.max(1, Math.ceil((sizes[i] || 1) + before));
           if (current + rowSize > availableSize && packed[packed.length - 1].length > 0) {
             packed.push([]);
             current = 0;
+            rowSize = Math.max(1, Math.ceil(sizes[i] || 1));
           }
           packed[packed.length - 1].push(allRowEls[i]);
           current += rowSize;
@@ -176,11 +196,40 @@
         const after = parseFloat(viewMode === 'vertical' ? style.marginLeft : style.marginBottom) || 0;
         return { before, after, total: before + after };
       };
+      const parseWrapGap = value => {
+        const text = String(value || '').trim();
+        if (text === '0') return 0;
+        return /^(?:\d+(?:\.\d+)?|\.\d+)px$/.test(text) ? parseFloat(text) : null;
+      };
+      const inlineWrapGap = name => parseWrapGap(editor.style.getPropertyValue(name) || scroll.style.getPropertyValue(name));
+      let wrapBreakGap = inlineWrapGap('--sn2-page-break-gap');
+      let wrapSpreadGap = inlineWrapGap('--sn2-spread-border-gap');
+      let fixedWrapMarginRows = new WeakSet();
+      const getWrapBreakBefore = el => {
+        if (el.dataset?.kind !== 'break' || scroll.classList.contains('sn2-no-page-break-spacing')
+            || fixedWrapMarginRows.has(el) || wrapBreakGap === null) return null;
+        if (!el.hasAttribute('data-spread-border')) return wrapBreakGap;
+        return wrapSpreadGap === null ? null : wrapBreakGap + wrapSpreadGap;
+      };
+      const refreshWrapBreakSpacing = () => {
+        const style = getComputedStyle(editor);
+        wrapBreakGap = parseWrapGap(style.getPropertyValue('--sn2-page-break-gap'));
+        wrapSpreadGap = parseWrapGap(style.getPropertyValue('--sn2-spread-border-gap'));
+        fixedWrapMarginRows = new WeakSet();
+      };
       const measureWrapOuterSize = (el) => {
         const rect = el.getBoundingClientRect();
         const margins = measureWrapMargins(el);
         const bodySize = (viewMode === 'vertical' ? rect.width : rect.height) / zPack;
-        return Math.ceil(Math.max(bodySize + margins.total, 1));
+        const gap = getWrapBreakBefore(el);
+        let before = margins.before;
+        if (gap !== null) {
+          const first = el.previousElementSibling?.classList.contains('sn2-header');
+          if (Math.abs(before - (first ? 0 : gap)) < 0.01) before = 0;
+          else fixedWrapMarginRows.add(el);
+        }
+        // 段の先頭では消える改ページ余白は、移動先で加える。個別のmargin指定は保持する。
+        return Math.max(bodySize + before + margins.after, 1);
       };
       const repackVerticalWrapFromFinalWidths = (measurements = null) => {
         if (viewMode !== 'vertical') return false;
@@ -195,9 +244,11 @@
             currentScrollRect.right,
             currentScrollRect.left + (((scroll.clientWidth || currentScrollRect.width / zV) * zV))
           );
+          // 行の段内での収まりを測る。横へパンした表示位置は段の幅には含めない。
+          const panOffset = scroll.scrollLeft * zV;
           return [...editor.querySelectorAll('.sn2-column-group > .sn2-row')].map(row => {
             const rect = row.getBoundingClientRect();
-            return Math.max(0, currentScrollRect.left - rect.left, rect.right - visibleRight);
+            return Math.max(0, currentScrollRect.left - (rect.left + panOffset), rect.right + panOffset - visibleRight);
           }).filter(amount => amount > 1);
         }
         const visibleBottom = Math.min(
@@ -211,7 +262,7 @@
       };
       const repackWrapFromFinalSizes = (force = false, measurements = null) => {
         if (viewMode === 'vertical') repackVerticalWrapFromFinalWidths(measurements);
-        const overflowAmounts = measureWrapOverflowAmounts();
+        let overflowAmounts = force ? null : measureWrapOverflowAmounts();
         if (!force && !overflowAmounts.length) return false;
         const zV = typeof _getZoom === 'function' ? _getZoom() : 1;
         const firstHeader = editor.querySelector('.sn2-column-group .sn2-header');
@@ -220,10 +271,16 @@
           : headerSize;
         const currentMaxSize = measureWrapViewportSize();
         const baseAvailSize = Math.max(currentMaxSize - Math.ceil(measuredHeaderSize) - wrapFitGuard, 100);
+        lastWrapAvailableSize = baseAvailSize;
+        refreshWrapBreakSpacing();
         const finalRowSizes = allRowEls.map(measureWrapOuterSize);
         lastFinalRowSizes = finalRowSizes;
         const packedColumns = packWrapColumns(finalRowSizes, baseAvailSize);
-        const needsRebuild = overflowAmounts.length || currentWrapColumnSignature() !== wrapColumnSignature(packedColumns);
+        const columnsChanged = currentWrapColumnSignature() !== wrapColumnSignature(packedColumns);
+        // 所属が変わる段は必ず配置し直す。古い位置での全行計測を挟まず、
+        // 下の配置後の実測で収まりを確認する。同じ段なら現在のはみ出しも測る。
+        if (!columnsChanged && overflowAmounts === null) overflowAmounts = measureWrapOverflowAmounts();
+        const needsRebuild = columnsChanged || overflowAmounts?.length;
         if (!needsRebuild) return false;
         rebuildWrapColumns(packedColumns);
         if (viewMode === 'vertical') repackVerticalWrapFromFinalWidths(measurements);
@@ -232,6 +289,7 @@
           const overflowGuard = Math.ceil(Math.max(...remainingOverflow) / zV) + wrapFitGuard;
           const adjustedAvailSize = Math.max(baseAvailSize - overflowGuard, 100);
           if (adjustedAvailSize < baseAvailSize) {
+            lastWrapAvailableSize = adjustedAvailSize;
             rebuildWrapColumns(packWrapColumns(finalRowSizes, adjustedAvailSize));
             if (viewMode === 'vertical') repackVerticalWrapFromFinalWidths(measurements);
           }
@@ -239,7 +297,7 @@
         return true;
       };
       const resetVerticalWrapHorizontalPosition = () => {
-        if (viewMode !== 'vertical') return;
+        if (viewMode !== 'vertical' || scroll.scrollLeft === 0) return;
         scroll.scrollLeft = 0;
       };
       const settleWrapPacking = (forceFirstPass = false, resetPosition = true, measurements = new Map()) => {
@@ -264,19 +322,42 @@
       editor.style.removeProperty('flex-direction');
       editor.style.removeProperty('align-items');
       editor.style.removeProperty('width');
-      this._repackWrapForResize = (refreshRows = false) => {
-        const top = scroll.scrollTop, left = scroll.scrollLeft;
+      this._repackWrapForResize = (refreshRows = false, measurements = new Map(), previousScroll = null) => {
+        const top = previousScroll?.top ?? scroll.scrollTop, left = previousScroll?.left ?? scroll.scrollLeft;
         if (refreshRows) {
+          const previousSizes = lastWrapAvailableSize > 0 && lastFinalRowSizes?.length === allRowEls.length
+            ? new Map(allRowEls.map((row, index) => [row.dataset.rowId, lastFinalRowSizes[index]])) : null;
           const byId = new Map([...editor.querySelectorAll('.sn2-row')].map(row => [row.dataset.rowId, row]));
-          const current = this.doc.rows.map(row => byId.get(row.id));
+          const current = this.doc.rows.filter(row => this._isRoleVisible(row)).map(row => byId.get(row.id));
           if (current.some(row => !row)) return false;
           allRowEls.splice(0, allRowEls.length, ...current);
+          // 古い段のまま寸法を確定せず、直前の実寸で先に仮配置する。
+          // 下のforce計測は省かず、本文やviewportが変わった場合も実寸で補正する。
+          if (previousSizes) {
+            const estimate = allRowEls.map(row => previousSizes.get(row.dataset.rowId) ?? headerSize);
+            const columns = packWrapColumns(estimate, lastWrapAvailableSize);
+            if (currentWrapColumnSignature() !== wrapColumnSignature(columns)) rebuildWrapColumns(columns);
+          }
         }
-        settleWrapPacking(true);
-        scroll.scrollTop = top; scroll.scrollLeft = left;
+        settleWrapPacking(true, false, measurements);
+        if (scroll.scrollTop !== top) scroll.scrollTop = top;
+        if (scroll.scrollLeft !== left) scroll.scrollLeft = left;
         return true;
       };
-      const ownerDocument = this.doc, ownerHost = this.host;
+      let ownerDocument = this.doc;
+      const ownerHost = this.host;
+      this._prepareWrapRowHeights = measurements => {
+        if (this.doc !== ownerDocument || this.host !== ownerHost || !scroll.isConnected
+            || !ownerHost.contains(scroll)) return false;
+        applyVerticalWrapSizing(measurements, false);
+        return true;
+      };
+      this._adoptScriptNoteRenderedDocument = (previous, next) => {
+        if (ownerDocument !== previous || this.doc !== next || this.host !== ownerHost
+            || !scroll.isConnected || !ownerHost.contains(scroll)) return false;
+        ownerDocument = next;
+        return true;
+      };
       this._refreshScriptNoteColumnLayout = () => {
         if (this.doc !== ownerDocument || this.host !== ownerHost || !scroll.isConnected
           || !ownerHost.contains(scroll)) return false;
@@ -318,7 +399,7 @@
         setColVars(scroll); setColVars(editor);
         if (nextColumnWidth !== null) editor.style.setProperty('--sn2-column-width', nextColumnWidth + 'px');
         // 初期配置と同じく、高さを先に決めてルビを測り、全行の配置は最後の1回にする。
-        if (viewMode === 'vertical') applyVerticalWrapSizing();
+        if (viewMode === 'vertical') applyVerticalWrapSizing(null, false);
         this._adjustRubySpacing();
         this._repackWrapForResize();
         this._setupPanSpacer(scroll, editor, viewMode);
@@ -331,9 +412,9 @@
       // まだ寸法の変わる途中で全行を段組みすると、直後に同じ計測をやり直す。
       // 同期更新中だけ同じ見出しの実寸を共有する。別フレーム・リサイズには持ち越さない。
       const initialHeaderMeasurements = new Map();
-      if (viewMode === 'vertical') applyVerticalWrapSizing(initialHeaderMeasurements);
+      if (viewMode === 'vertical') applyVerticalWrapSizing(initialHeaderMeasurements, false);
       this._adjustRubySpacing();
-      // 新しく作った領域は未スクロール。以後の再配置では従来どおり起点へ戻して測る。
+      // 新しく作った領域は未スクロール。再配置時も表示位置に依存せず段内の収まりを測る。
       settleWrapPacking(true, false, initialHeaderMeasurements);
       if (lastFinalRowSizes?.length === wrapRowKeys.length) {
         // Undo/Redoで直前の本文へ戻る時も、その本文の実測寸法を再利用する。
@@ -357,4 +438,6 @@
         requestAnimationFrame(() => {
           if (this.doc !== ownerDocument || this.host !== ownerHost || !scroll.isConnected
             || !ownerHost.contains(scroll)) return;
-          settleWrapPacking(true);
+          // 同期更新で段組みは確定済み。次フレームでも実際のはみ出しを確認し、
+          // 収まっている本文の全行寸法・余白は重ねて測らない。
+          settleWrapPacking();

@@ -109,23 +109,27 @@ function _resolveRpAnnotationCurrentTarget() {
 
 function _syncLegacyRightPanelTargetHeaders() {
   const targetContext = window.GBOptionTargetContext?.get?.();
-  window.GBOptionTargetContext?.renderHeader?.(document.getElementById('rp-detail'), targetContext);
-  window.GBOptionTargetContext?.renderHeader?.(document.getElementById('rp-tags'), targetContext);
-  window.GBOptionTargetContext?.renderHeader?.(document.getElementById('rp-history'), targetContext);
+  const editor = window.GBEditorHost?.get();
+  const headerCaption = window.GBEditorHost ? (editor?.surface === 'subpanel' ? '対象 サブ' : '対象 メイン') : '対象';
   const annotation = document.getElementById('rp-annotation');
   const scope = document.getElementById('rp-ann-scope')?.value || 'current';
-  if (scope === 'all') {
-    window.GBOptionTargetContext?.renderHeader?.(annotation, null, { scopeLabel: '全ファイル' });
-    return;
+  let annotationContext = null, annotationOptions;
+  // 対象・可視性をまとめて読み終えてから、各見出しを書き換える。
+  if (scope === 'all') annotationOptions = { scopeLabel: '全ファイル', caption: headerCaption };
+  else {
+    const path = _resolveRpAnnotationCurrentTarget();
+    // 保存用のファイル名と画面のノート名は別。開いているタブの表示名で揃える。
+    annotationContext = path ? { targets: [{ path, kind: 'file', label: _rpAnnotationFileLabel({ target_path: path }) }] } : targetContext;
+    const surface = window.GBAnnotationSurfaces?.target();
+    const surfaceCaption = surface ? (surface.id === 'gb-subpanel-inner-pane' || surface.host.closest('#gb-subpanel-content') ? '対象 サブ' : '対象 メイン') : undefined;
+    // PDFは全ページを一覧にするので、見出しにはページを出さない（カードに各ページを出す）
+    const pdfPage = _rpAnnotationWholePdfListing(path) ? '' : /\.pdf#page=(\d+)$/i.exec(path)?.[1];
+    annotationOptions = { caption: pdfPage ? `${surfaceCaption || '対象'} ・ ${pdfPage}ページ` : (surfaceCaption || headerCaption) };
   }
-  const path = _resolveRpAnnotationCurrentTarget();
-  // 保存用のファイル名と画面のノート名は別。開いているタブの表示名で揃える。
-  const context = path ? { targets: [{ path, kind: 'file', label: _rpAnnotationFileLabel({ target_path: path }) }] } : targetContext;
-  const surface = window.GBAnnotationSurfaces?.target();
-  const caption = surface ? (surface.id === 'gb-subpanel-inner-pane' || surface.host.closest('#gb-subpanel-content') ? '対象 サブ' : '対象 メイン') : undefined;
-  // PDFは全ページを一覧にするので、見出しにはページを出さない（カードに各ページを出す）
-  const pdfPage = _rpAnnotationWholePdfListing(path) ? '' : /\.pdf#page=(\d+)$/i.exec(path)?.[1];
-  window.GBOptionTargetContext?.renderHeader?.(annotation, context, { caption: pdfPage ? `${caption || '対象'} ・ ${pdfPage}ページ` : caption });
+  window.GBOptionTargetContext?.renderHeader?.(document.getElementById('rp-detail'), targetContext, { caption: headerCaption });
+  window.GBOptionTargetContext?.renderHeader?.(document.getElementById('rp-tags'), targetContext, { caption: headerCaption });
+  window.GBOptionTargetContext?.renderHeader?.(document.getElementById('rp-history'), targetContext, { caption: headerCaption });
+  window.GBOptionTargetContext?.renderHeader?.(annotation, annotationContext, annotationOptions);
 }
 
 document.addEventListener('meldex:option-target-changed', _syncLegacyRightPanelTargetHeaders);

@@ -846,7 +846,7 @@ async function _restoreAnnotationHistoryRow(row, expectedRow) {
   const expected = _normalizeAnnotationHistoryRow(expectedRow);
   if (expected?.modified) payload.expected_modified = expected.modified;
   else payload.expected_absent = true;
-  await apiPost('/annotations/restore', payload, { silentError: true, diagnosticOp: 'annotation.history.restore' });
+  await apiPost('/annotations/restore?include_annotation_revision=false', payload, { silentError: true, diagnosticOp: 'annotation.history.restore' });
   _refreshAnnotationHistoryTarget(payload);
   return true;
 }

@@ -456,10 +456,68 @@ function _folderRenderListHeader(container) {
   header.addEventListener('mousedown', stopHeaderEvent);
   header.addEventListener('click', stopHeaderEvent);
   header.addEventListener('dblclick', stopHeaderEvent);
-  const iconHead = Object.assign(document.createElement('span'), { className: 'fv-list-icon-head' });
-  iconHead.style.gridColumn = '1';
-  iconHead.style.gridRow = '1';
-  header.appendChild(iconHead);
+  const selectAll = document.createElement('input');
+  selectAll.type = 'checkbox';
+  selectAll.className = 'fv-list-select-all';
+  selectAll.dataset.e2eId = 'folder-list-select-all';
+  selectAll.setAttribute('aria-label', '操作可能なフォルダ項目をすべて選択');
+  selectAll.style.gridColumn = '1';
+  selectAll.style.gridRow = '1';
+  const selectable = () => (_folderVisibleItems.length ? _folderVisibleItems : _getFolderFilteredItems())
+    .filter(item => item?.path && !item?.contained_reference
+      && !(typeof isItemLocked === 'function' && isItemLocked(item.path)));
+  const syncSelectAll = () => {
+    const large = globalThis.MeldexFolderLarge?.active?.() ? globalThis.MeldexFolderLarge : null;
+    if (large) {
+      const state = large.state?.() || {};
+      const total = Number(state.count || 0);
+      const selectedCount = Number(large.selectionCount?.() || 0);
+      selectAll.disabled = total === 0;
+      selectAll.checked = total > 0 && selectedCount === total;
+      selectAll.indeterminate = selectedCount > 0 && selectedCount < total;
+      return;
+    }
+    const rows = selectable();
+    const paths = new Set(_folderSelectedItems.map(item => item?.path).filter(Boolean));
+    const selectedCount = rows.filter(item => paths.has(item.path)).length;
+    selectAll.disabled = rows.length === 0;
+    selectAll.checked = rows.length > 0 && selectedCount === rows.length;
+    selectAll.indeterminate = selectedCount > 0 && selectedCount < rows.length;
+  };
+  selectAll.addEventListener('pointerdown', event => event.stopPropagation());
+  selectAll.addEventListener('mousedown', event => event.stopPropagation());
+  selectAll.addEventListener('click', event => event.stopPropagation());
+  selectAll.addEventListener('change', () => {
+    const large = globalThis.MeldexFolderLarge?.active?.() ? globalThis.MeldexFolderLarge : null;
+    if (large) {
+      if (selectAll.checked) large.selectAll?.();
+      else large.clearSelection?.();
+      _syncFolderCheckboxes();
+      syncSelectAll();
+      return;
+    }
+    const rows = selectable();
+    const paths = new Set(rows.map(item => item.path));
+    if (selectAll.checked) {
+      const byPath = new Map(_folderSelectedItems.map(item => [item?.path, item]));
+      rows.forEach(item => byPath.set(item.path, item));
+      _folderSelectedItems = [...byPath.values()].filter(Boolean);
+    } else {
+      _folderSelectedItems = _folderSelectedItems.filter(item => !paths.has(item?.path));
+    }
+    _folderSelected = _folderSelectedItems[_folderSelectedItems.length - 1] || null;
+    const grid = _folderGridEl();
+    grid?.querySelectorAll('.fv-item').forEach(row => {
+      const path = row.dataset.path || '';
+      if (paths.has(path)) row.classList.toggle('selected', selectAll.checked);
+    });
+    _syncFolderCheckboxes();
+    _updateFolderBulkBar();
+    syncSelectAll();
+  });
+  selectAll._syncFolderSelectAll = syncSelectAll;
+  syncSelectAll();
+  header.appendChild(selectAll);
   _folderListColumns().forEach((column, index) => {
     const button = document.createElement('button');
     button.type = 'button';
@@ -605,6 +663,7 @@ function _syncFolderCheckboxes() {
     const chk = el.querySelector('.fv-check');
     if (chk) chk.checked = el.classList.contains('selected');
   });
+  document.querySelectorAll('.fv-list-select-all').forEach(selectAll => selectAll._syncFolderSelectAll?.());
 }
 
 function _normalizeFolderSelectionForVisibleItems() {

@@ -16,25 +16,43 @@
     this.host.appendChild(scroll);
     this._bind();
     this._applyReadOnlyDom();
+    const nonWrapDocument = this.doc, nonWrapHost = this.host;
+    const applyVerticalRowHeights = () => {
+      const h = scroll.querySelector('.sn2-header');
+      if (!h) return null;
+      const zV = typeof _getZoom === 'function' ? _getZoom() : 1;
+      const height = h.getBoundingClientRect().height / zV;
+      if (!(height > 0)) return null;
+      const rows = [...scroll.querySelectorAll('.sn2-row')];
+      let changed = false;
+      rows.forEach(row => {
+        if (Math.abs(parseFloat(row.style.height) - height) < 0.001) return;
+        row.style.height = height + 'px';
+        changed = true;
+      });
+      return { rows, changed };
+    };
+    // ルビの字形は、見出しと揃えた最終の行高で測る。
+    if (viewMode === 'vertical') applyVerticalRowHeights();
     this._adjustRubySpacing();
     // 縦書き: ヘッダーの高さを測定し行に適用（ヘッダーと行の下端を揃える）
     // + テキストが折り返して幅が必要な行はmin-widthを拡張
     if (viewMode === 'vertical') {
       requestAnimationFrame(() => {
-        const h = scroll.querySelector('.sn2-header');
-        if (!h) return;
+        if (this.doc !== nonWrapDocument || this.host !== nonWrapHost || !scroll.isConnected
+            || !nonWrapHost.contains(scroll)) return;
+        const measured = applyVerticalRowHeights();
+        if (!measured) return;
+        if (measured.changed) this._adjustRubySpacing();
         const zV = typeof _getZoom === 'function' ? _getZoom() : 1;
-        const hH = h.getBoundingClientRect().height / zV;
-        const rows = [...scroll.querySelectorAll('.sn2-row')];
-        rows.forEach(r => { r.style.height = hH + 'px'; });
-        const widths = rows.map(r => {
+        const widths = measured.rows.map(r => {
           const txt = r.querySelector('.sn2-text');
           return txt ? [r, r.getBoundingClientRect().width / zV, txt.scrollWidth] : null;
         });
         widths.forEach(measurement => {
           if (!measurement) return;
           const [row, width, textWidth] = measurement;
-          if (textWidth > width) row.style.minWidth = textWidth + 'px';
+          if (textWidth > width && row.style.minWidth !== textWidth + 'px') row.style.minWidth = textWidth + 'px';
         });
       });
     }
@@ -56,42 +74,46 @@
   // スペーサーも追加し、視覚的な左方向にもパン可能にする。
   _setupPanSpacer(scroll, editor, viewMode) {
     if (!scroll || !editor) return;
-    // 既存のスペーサーをすべて除去（再描画時の蓄積防止）
-    scroll.querySelectorAll('.sn2-pan-spacer').forEach(el => el.remove());
-    editor.querySelectorAll(':scope > .sn2-pan-spacer-inline').forEach(el => el.remove());
-    // 縦書き row-reverse モード: 視覚的左方向の余白用の inline スペーサー
     const wrapMode = !!this.doc.editor?.wrapMode;
-    if (viewMode === 'vertical' && !wrapMode) {
-      const inline = document.createElement('div');
+    const needsInline = (viewMode === 'vertical' && !wrapMode) || (wrapMode && viewMode !== 'vertical');
+    const inlineSpacers = [...editor.querySelectorAll(':scope > .sn2-pan-spacer-inline')];
+    let inline = needsInline ? inlineSpacers.shift() : null;
+    inlineSpacers.forEach(element => element.remove());
+    if (needsInline && !inline) {
+      inline = document.createElement('div');
       inline.className = 'sn2-pan-spacer-inline';
       inline.style.cssText = 'flex-shrink:0;width:60vw;height:1px;pointer-events:none;background:transparent;';
       editor.appendChild(inline);
     }
-    // 横書き折り返しモード: 表の右側にさらにパン余白を追加
-    if (wrapMode && viewMode !== 'vertical') {
-      const inline = document.createElement('div');
-      inline.className = 'sn2-pan-spacer-inline';
-      inline.style.cssText = 'flex-shrink:0;width:60vw;height:1px;pointer-events:none;background:transparent;';
-      editor.appendChild(inline);
+    // 同じ編集領域の余白は保持する。取り外すと一時的にスクロール範囲が縮み、
+    // 下端へパンしていた位置が戻るほか、本文全体の再配置が必要になる。
+    const spacers = [...scroll.querySelectorAll(':scope > .sn2-pan-spacer')];
+    let absSpacer = spacers.shift();
+    spacers.forEach(element => element.remove());
+    if (!absSpacer) {
+      absSpacer = document.createElement('div');
+      absSpacer.className = 'sn2-pan-spacer';
+      scroll.appendChild(absSpacer);
     }
-    // 全モード共通: editor の右下に絶対配置スペーサー
-    const absSpacer = document.createElement('div');
-    absSpacer.className = 'sn2-pan-spacer';
-    scroll.appendChild(absSpacer);
-    // レイアウト確定後に位置を計算
+    const previous = this._panSpacerLayout;
+    if (previous?.queued && previous.scroll === scroll && previous.editor === editor
+        && previous.spacer === absSpacer) return;
+    const state = { scroll, editor, spacer: absSpacer, queued: true };
+    this._panSpacerLayout = state;
     const place = () => {
-      if (!editor.isConnected || !absSpacer.isConnected) return;
+      if (this._panSpacerLayout !== state || !editor.isConnected || !absSpacer.isConnected) return;
       const wPx = Math.round(window.innerWidth * 0.6);
       const hPx = Math.round(window.innerHeight * 0.6);
       const right = editor.offsetLeft + editor.offsetWidth;
       const bottom = editor.offsetTop + editor.offsetHeight;
-      absSpacer.style.left = (right + wPx) + 'px';
-      absSpacer.style.top = (bottom + hPx) + 'px';
+      const left = (right + wPx) + 'px', top = (bottom + hPx) + 'px';
+      if (absSpacer.style.left !== left) absSpacer.style.left = left;
+      if (absSpacer.style.top !== top) absSpacer.style.top = top;
     };
     requestAnimationFrame(() => {
       place();
-      // 折り返しモードや縦書きモードでは2フレーム目に再計算（高さ調整後の位置を反映）
-      requestAnimationFrame(place);
+      // 後続の高さ調整を含む最新の寸法で確定する。待機中の呼出しはここへまとめる。
+      requestAnimationFrame(() => { place(); state.queued = false; });
     });
   }
 
@@ -1042,14 +1064,6 @@
             sel.removeAllRanges();
             sel.addRange(restoreRange);
           }
-        });
-      } else {
-        // settleWrapPacking は別メソッドのローカル const のため、ここからは参照できない。
-        // ファイル分割前は同じスコープに居たが、現状のコード構造では到達不可能。
-        // ReferenceError を防ぐため typeof で存在チェックしてから呼ぶ。
-        // （未到達時は折り返し再パックが走らないが、次のフル再レンダリングで反映される）
-        requestAnimationFrame(() => {
-          if (typeof settleWrapPacking === 'function') settleWrapPacking();
         });
       }
     });

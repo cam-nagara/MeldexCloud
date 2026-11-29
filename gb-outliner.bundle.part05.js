@@ -1,3 +1,41 @@
+async function _deleteOutlinerTargetsSequentially(targets, options = {}) {
+  const batchTargets = (Array.isArray(targets) ? targets : []).filter(item => item && item.path);
+  const confirmationPayload = typeof MeldexDeleteImpactWarning !== 'undefined'
+    ? MeldexDeleteImpactWarning.confirmationPayload(options.confirmation)
+    : {};
+  if (batchTargets.length) {
+    try {
+      const payload = await apiPost('/outliner/delete-batch', {
+        items: batchTargets.map(item => ({
+          path: item.path,
+          kind: item.kind === 'folder' || item.type === 'folder' ? 'folder' : 'file',
+          ...(item.assetId ? { assetId: item.assetId } : {}),
+          ...((item.entry_id || item.entryId) ? { expected_entry_id: item.entry_id || item.entryId,
+            expected_entry_name: item.name || undefined } : {}),
+        })),
+        ...confirmationPayload,
+      }, { silentError: options.silentError === true });
+      const batchResults = Array.isArray(payload?.results) ? payload.results : [];
+      if (batchResults.length === batchTargets.length) {
+        return batchResults.map((entry, index) => {
+          const item = batchTargets[index];
+          if (entry?.ok) {
+            const value = entry.value || { ok: true };
+            const trashRef = _outlinerTrashRefFromResponse(value);
+            if (trashRef && typeof options.onSuccess === 'function') {
+              try { options.onSuccess(item, value); } catch {}
+            }
+            return { status: 'fulfilled', value };
+          }
+          const reason = entry?.detail || entry?.error || '削除に失敗しました';
+          if (typeof options.onFailure === 'function') {
+            try { options.onFailure(item, reason); } catch {}
+          }
+          return { status: 'rejected', reason };
+        });
+      }
+      throw new Error('削除結果を確認できませんでした。フォルダツリーを更新して状態を確認してください。');
+    } catch (reason) {
       // Only an absent legacy endpoint permits a single-item fallback. A token
       // may already be consumed after a conflict, timeout or uncertain response.
       if (![404, 405].includes(Number(reason?.status))) {
@@ -362,6 +400,7 @@ if (typeof window !== 'undefined') {
 
 async function _restoreOutlinerDeleteRecords(records) {
   const restored = [];
+  const reflectedByParent = new Map();
   const failures = [];
   const skipped = [];
   const pending = (records || []).filter(record => record?.deleted && record.trashRef?.trash_name);
@@ -375,11 +414,25 @@ async function _restoreOutlinerDeleteRecords(records) {
       record.currentPath = result?.restored_to || result?.restored_path || record.item.path;
       record.deleted = false;
       restored.push(result);
+      // The API has confirmed this exact restored path. Keep its original
+      // identity; renamed conflict results still use the normal disk refresh.
+      const basename = path => String(path || '').replace(/\\/g, '/').split('/').pop();
+      if (typeof _folderApplySavedDropResults === 'function' && basename(record.currentPath) === basename(record.item.path)) {
+        const parent = _outlinerParentPath(record.currentPath);
+        if (!reflectedByParent.has(parent)) reflectedByParent.set(parent, []);
+        reflectedByParent.get(parent).push({ item: { ...record.item, path: record.currentPath,
+          ...(result?.file_id ? { file_id: result.file_id } : {}) } });
+      }
     } else {
       const error = outcome?.error || new Error('復元できませんでした');
       failures.push({ record, error });
     }
   });
+  for (const [parent, rows] of reflectedByParent) {
+    try {
+      if (typeof _folderApplySavedDropResults === 'function') _folderApplySavedDropResults(parent, rows, []);
+    } catch (error) { console.warn('[restore] 保存済みの表示反映に失敗', error); }
+  }
   return { restored, failures, skipped };
 }
 
@@ -420,6 +473,7 @@ function pushCreatedOutlinerItemHistory(item, label, options = {}) {
   };
   const entry = historyPush(label,
     async () => {
+      if (typeof options.beforeUndo === 'function') await options.beforeUndo(current);
       const warning = typeof MeldexDeleteImpactWarning !== 'undefined' ? MeldexDeleteImpactWarning : null;
       const confirmation = warning?.authorizeReversibleDelete
         ? await warning.authorizeReversibleDelete([{ path: current.path, kind }])
@@ -434,12 +488,15 @@ function pushCreatedOutlinerItemHistory(item, label, options = {}) {
     },
     async () => {
       if (!trashRef) throw new Error('ゴミ箱の項目が見つかりません');
+      if (typeof options.beforeRedo === 'function') await options.beforeRedo(current);
       const restored = await apiPost('/outliner/restore', {
         trash_name: trashRef.trash_name,
         ...(trashRef.trash_root ? { trash_root: trashRef.trash_root } : {}),
       });
       current.path = restored?.restored_to || restored?.restored_path || current.path;
+      if (typeof historyMarkFileEffects === 'function') historyMarkFileEffects(entry, { undoDeletes: [current.path] });
       trashRef = null;
+      if (typeof options.onRedo === 'function') { try { await options.onRedo(current); } catch {} }
       await refresh('redo');
     },
     options.scope ?? (typeof _historyActiveScope !== 'undefined' ? _historyActiveScope : ''));
@@ -597,6 +654,7 @@ async function deleteOutlinerItemsWithHistory(items, options = {}) {
           deletedPaths: deleteRecords.filter(record => record.deleted).map(record => record.currentPath),
           trashNames,
           failedCount: restoreFailures.length,
+          restoredPaths: restored.map(result => result?.restored_to || result?.restored_path).filter(Boolean),
         });
         if (restoreFailures.length) {
           throw new Error(`${restoreFailures.length} 件を復元できませんでした。成功した項目は再試行しません`);
@@ -618,24 +676,17 @@ async function deleteOutlinerItemsWithHistory(items, options = {}) {
           ? await MeldexDeleteImpactWarning.authorizeReversibleDelete(redoTargets)
           : { confirmed: true, operation: 'trash' };
         if (!confirmed) throw new Error('削除の参照確認に失敗しました');
-        const confirmationPayload = typeof MeldexDeleteImpactWarning !== 'undefined'
-          ? MeldexDeleteImpactWarning.confirmationPayload(confirmed)
-          : {};
         const redoFailures = [];
         let redoSkippedCount = 0;
         const pendingPaths = pendingRecords.map(record => record.currentPath);
         if (pendingPaths.length) _markOutlinerDeletePending(pendingPaths);
-        for (const record of pendingRecords) {
+        // 確認の控えは対象集合に結び付く。個別の要求に分割せず、初回と同じ経路で送る。
+        const redoResults = await _deleteOutlinerTargetsSequentially(redoTargets, { confirmation: confirmed });
+        for (const [index, record] of pendingRecords.entries()) {
           const item = record.item;
-          const res = await apiPost('/outliner/delete', {
-            path: record.currentPath,
-            kind: item.type === 'folder' || item.kind === 'folder' ? 'folder' : 'file',
-            ...(item.assetId ? { assetId: item.assetId } : {}),
-            ...confirmationPayload,
-          }).catch(error => {
-            redoFailures.push({ item, error });
-            return null;
-          });
+          const result = redoResults[index];
+          const res = result?.status === 'fulfilled' ? result.value : null;
+          if (!res) redoFailures.push({ item, error: result?.reason || new Error('削除結果がありません') });
           const ref = _outlinerTrashRefFromResponse(res);
           if (ref) {
             record.trashRef = ref;
@@ -847,54 +898,3 @@ function _outlinerFolderPanelShows(folderPaths) {
   const current = String(_folderPath).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
   return (folderPaths || []).some(path => {
     const p = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-    return !!p && (p === current || current.endsWith('/' + p) || p.endsWith('/' + current));
-  });
-}
-
-async function _outlinerRefreshFolderPanelFor(folderPaths) {
-  if (!_outlinerFolderPanelShows(folderPaths) || typeof _folderRefreshCurrentFolder !== 'function') return;
-  try { await _folderRefreshCurrentFolder(); } catch (error) { console.warn('[outliner] フォルダパネルの更新に失敗しました', error); }
-}
-
-// 1つのフォルダの子だけを保存先の一覧に合わせる（複製・貼り付けの後の差分反映）。
-// 以前は複製・貼り付けのたびにツリー全体を読み直し、反映まで1.3〜2.5秒かかっていた（app/AGENTS.md の0.3秒の目安を
-// 大きく超える。2026-11-22 M-014 フォルダツリー網羅テスト）。開いていない（未読込の）フォルダは何もしない
-// （開いた時に読む）。仮想化した大きなフォルダ・読めなかった時は false を返し、呼び出し側が全体を読み直す。
-async function _outlinerSyncFolderChildren(folderPath) {
-  // ホームフォルダの直下はホームの節に並ぶ（フォルダの行が無い）ので、ホームの節を読み直す
-  if (typeof _homeFolderPath !== 'undefined' && _homeFolderPath && String(folderPath) === String(_homeFolderPath)) {
-    if (typeof renderHomeFolderTree === 'function') await renderHomeFolderTree({ force: true, reason: 'outliner-sync' });
-    return true;
-  }
-  const parentNode = typeof _findTreeNodeByPath === 'function' ? _findTreeNodeByPath(folderPath) : null;
-  if (!parentNode) return true;
-  const container = parentNode.querySelector(':scope > .tree-children');
-  if (!container || container.dataset.loaded !== 'true') return true;
-  if (container.dataset.virtual === 'true') return false;
-  const sortCfg = getSortForFolder(folderPath);
-  // シートの子はSQLiteのエントリ。通常のファイル一覧で照合すると既存トピックを消してしまう。
-  const sheet = parentNode._nodeData?.type === 'database';
-  let items;
-  if (sheet) {
-    const pivot = await apiFetch('/pivot?path=' + encodeURIComponent(folderPath) + '&tree_only=true', { skipBrowseCache: true });
-    if (!pivot?.entities || typeof pivot.entities !== 'object' || Array.isArray(pivot.entities)) return false;
-    items = _outlinerSheetTreeItems(parentNode._nodeData, pivot);
-  } else {
-    items = await _outlinerFetchFolderListingForConfirm(folderPath, parentNode, {
-      detail: !['manual', 'name'].includes(sortCfg.sort),
-    });
-  }
-  if (!Array.isArray(items) || !container.isConnected) return false;
-  const ordered = sortCfg.sort === 'manual' ? _sortItemsByManualOrder(items, folderPath)
-    : [...items].sort((a, b) => compareItemsForFolderSort(a, b, sortCfg.sort, sortCfg.order));
-  const existing = new Map();
-  container.querySelectorAll(':scope > .tree-node').forEach(node => {
-    const path = node._nodeData?.path;
-    if (path && !node.classList.contains('tree-node-pending-create')) existing.set(path, node);
-  });
-  const keep = new Set();
-  let previous = null;
-  for (const item of ordered) {
-    if (!item?.path) continue;
-    let node = existing.get(item.path);
-    if (!node) node = createTreeNodeFromBrowse(item);

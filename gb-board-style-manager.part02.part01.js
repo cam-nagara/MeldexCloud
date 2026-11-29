@@ -39,7 +39,10 @@ function _bdCloseStyleManagerPopup(options) {
   const anchor = _bdStyleManagerPopupAnchor;
   _bdSetStyleManagerPopupAnchorState(anchor, false);
   // 追跡中のポップアップだけでなく、過去に取り残された同種のポップアップも必ず片付ける。
-  document.querySelectorAll('.bd-style-manager-popup:not(.bd-depth-preset-popup)').forEach(el => el.remove());
+  document.querySelectorAll('.bd-style-manager-popup:not(.bd-depth-preset-popup)').forEach(el => {
+    window.GBModalShell?.releaseLayer?.(el);
+    el.remove();
+  });
   _bdStyleManagerPopup = null;
   _bdStyleManagerPopupAnchor = null;
   if (_bdStyleManagerPopupCloseHandler) {

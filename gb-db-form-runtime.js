@@ -305,7 +305,7 @@
     });
   }
   async function confirmLeave(root) {
-    for (const popup of document.querySelectorAll('.gb-form-subform-editor')) {
+    for (const popup of document.querySelectorAll('.gb-form-subform-editor,.el-preset-popup')) {
       if (popup._formOwner && (popup._formOwner === root || root.contains(popup._formOwner))
         && popup._requestClose && !await popup._requestClose()) return false;
     }
@@ -384,6 +384,16 @@
       const option = document.createElement('option'); option.value = path; option.textContent = name; select.appendChild(option);
     }
     select.value = session.path;
+    function updateRecordTitle(path, name) {
+      if (!select.isConnected) return;
+      const target = normalPath(path);
+      for (const option of select.options) {
+        if (normalPath(option.value) === target) option.textContent = name;
+      }
+      for (const key of session.created.keys()) {
+        if (normalPath(key) === target) session.created.set(key, name);
+      }
+    }
     const change = async path => {
       if (!await confirmLeave(panel)) { select.value = session.path; return; }
       session.path = path; select.value = path; await renderRecord();
@@ -467,6 +477,7 @@
           } else {
             const hint = document.createElement('p'); hint.textContent = '既存トピックの編集には共通レイアウトを選択してください。'; panel.appendChild(hint);
             await MeldexEntityDetail.mount({ root: panel, path, surface: 'main', readOnly: access.readOnly, ctx, emptyProperties: cfg.fields,
+              onTitleChange: name => updateRecordTitle(path, name),
               historyScope: () => ctx?.formApp?._historyScope?.() || (typeof _dbViewConfigHistoryScope === 'function' ? _dbViewConfigHistoryScope(dbPath) : 'db:' + dbPath),
             }).ready;
           }

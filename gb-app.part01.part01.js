@@ -1165,7 +1165,9 @@ function renameAppPathReferences(oldPath, newPath, opts) {
   if (layoutChanged && typeof GBLayout !== 'undefined') {
     // Title-only updates must not remount an editor or interrupt a Sheet load.
     if ((oldPath === newPath || options.preserveMountedViews) && typeof GBLayout.refreshPaneTabs === 'function') {
-      GBLayout.getAllPanes(GBLayout.root).forEach(pane => GBLayout.refreshPaneTabs(pane.id));
+      GBLayout.getAllPanes(GBLayout.root).forEach(pane => {
+        if (!GBLayout.refreshPaneTabLabels?.(pane.id)) GBLayout.refreshPaneTabs(pane.id);
+      });
     } else if (typeof GBLayout.render === 'function') GBLayout.render();
     if (typeof GBLayout.saveLayout === 'function') GBLayout.saveLayout();
   }

@@ -68,7 +68,8 @@
   document.getElementById('seek-bar').addEventListener('input', function() {
     if (window.MeldexViewerMediaSeek?.isMediaMode?.() && window.MeldexViewerMediaSeek.seekTo(this.value)) return;
     Scene.pause();
-    Scene.goToIndex(parseInt(this.value, 10));
+    if (Scene.isPdf?.() && Scene.goToVisiblePdfOrdinal) Scene.goToVisiblePdfOrdinal(parseInt(this.value, 10));
+    else Scene.goToIndex(parseInt(this.value, 10));
   });
   // アノテートボタン。本体のビューワーパネル内（iframe）では本体側に同じ入口があるため出さない
   // （常に最前面ボタンと同じ扱い）。使えないファイル（Cloudの直接オープン等）でも出さない。
@@ -491,6 +492,7 @@
   const mode = document.getElementById('viewer-pages-mode');
   const first = document.getElementById('viewer-pages-first');
   const direction = document.getElementById('viewer-pages-direction');
+  const showHiddenToggle = document.getElementById('viewer-pages-show-hidden');
   const thumbnailSettings = document.getElementById('viewer-pages-thumbnail-settings');
   const thumbnailSize = document.getElementById('viewer-pages-thumbnail-size');
   const thumbnailFit = document.getElementById('viewer-pages-thumbnail-fit');
@@ -555,7 +557,11 @@
     return button;
   }
   let identity = '', source = null, signature = '', groups = [], indexRows = [];
+  let scrollTargetItems = null, scrollTargetKey = '';
+  let showHiddenPages = false;
+  let displayOrdinal = [];
   let visible = false, width = 200, frame = 0, version = 0, rendering = false;
+  let thumbnailColumns = 0;
   let documentRef = null;
   let extraEntries = [], folderEntries = [], folderRequest = null;
   async function loadFolder() {
@@ -611,6 +617,7 @@
   function resizeThumbnails() {
     if (!visible || isEpub()) return;
     const columns = mode.value === 'spread' ? 2 : 1;
+    thumbnailColumns = columns;
     const gridWidth = thumbnailFit.checked ? scroll.clientWidth : Number(thumbnailSize.value) * columns;
     const height = Math.ceil(gridWidth / columns * THUMBNAIL_MAX_ASPECT_HEIGHT);
     rowsHost.style.setProperty('--viewer-grid-width', gridWidth + 'px');
@@ -631,8 +638,11 @@
       const saved = prefs.read(identity);
       thumbnailSize.value = Number.isFinite(saved.thumbnailSize) ? saved.thumbnailSize : defaultThumbnailSize;
       savedThumbnailSize = Number(thumbnailSize.value);
+      thumbnailColumns = 0;
       thumbnailFit.checked = saved.thumbnailFit !== false;
       thumbnailSize.disabled = thumbnailFit.checked;
+      showHiddenPages = false;
+      if (showHiddenToggle) showHiddenToggle.checked = false;
       window.GBUI?.refreshRangeFill(thumbnailSize);
       visible = saved.visible === true;
       width = Number.isFinite(saved.width) ? Math.max(160, Math.min(480, saved.width)) : 200;
@@ -650,12 +660,15 @@
     if (!visible) {
       // 閉じている間はページの組み分けを作らない。開いた時に作り直す（起動直後の最初の画像を待たせない）。
       source = null;
+      scrollTargetItems = null; scrollTargetKey = '';
       return;
     }
     const epub = isEpub();
     thumbnailSettings.hidden = epub;
     if (epub) { syncEpub(reveal); return; }
-    resizeThumbnails();
+    // 幅の変化はResizeObserver、設定の変更は各入力で反映する。
+    // ページの位置や寸法の通知ごとに同じ幅を読み、本文の配置を強制し直さない。
+    if (thumbnailColumns !== (mode.value === 'spread' ? 2 : 1)) resizeThumbnails();
     if (heading && heading.textContent !== 'ページ一覧') heading.textContent = 'ページ一覧';
     const items = Scene.getItems();
     const names = new Set(items.map(item => item.name));
@@ -663,14 +676,31 @@
     const nextSignature = mode.value + ':' + (Scene.getDirection?.() || '') + ':' + first.value + ':' + Scene.getIndex() + ':' + items.map((item, index) => item.w + 'x' + item.h + (Scene.isPdfPageHidden(index) ? 'h' : '')).join(',') + ':' + extraEntries.length;
     if (source !== items || signature !== nextSignature) {
       source = items; signature = nextSignature;
-      groups = []; indexRows = [];
-      for (let i = 0; i < items.length;) {
-        let group = Scene.isPdfPageHidden(i) ? [i] : Scene.getGroup(i).filter((n, j) => n === i + j);
-        if (i < Scene.getIndex() && group.includes(Scene.getIndex())) group = group.filter(n => n < Scene.getIndex());
-        if (!group.length) break;
-        group.forEach(n => { indexRows[n] = groups.length; });
-        groups.push(group);
-        i += group.length;
+      groups = []; indexRows = []; displayOrdinal = [];
+      if (Scene.isPdf() && showHiddenPages) {
+        // 復元モードは通常ページを混ぜず、非表示ページだけを物理番号で並べる。
+        items.forEach((_, n) => {
+          if (Scene.isPdfPageHidden(n)) {
+            indexRows[n] = groups.length;
+            groups.push([n]);
+          }
+        });
+      } else {
+        const visited = new Set();
+        let ordinal = 0;
+        for (let i = 0; i < items.length; i++) {
+          if (Scene.isPdf() && Scene.isPdfPageHidden(i)) continue;
+          if (visited.has(i)) continue;
+          const physicalGroup = Scene.getGroup(i).filter(n => n >= 0 && n < items.length);
+          let group = physicalGroup.filter(n => !visited.has(n) && (!Scene.isPdf() || !Scene.isPdfPageHidden(n)));
+          if (!group.length) group = [i];
+          if (i < Scene.getIndex() && group.includes(Scene.getIndex())) group = group.filter(n => n < Scene.getIndex());
+          if (group.length) {
+            group.forEach(n => { indexRows[n] = groups.length; });
+            groups.push(group);
+            group.forEach(n => { visited.add(n); displayOrdinal[n] = ++ordinal; });
+          }
+        }
       }
       extraEntries.forEach((_, i) => groups.push([items.length + i]));
       // Keep complete spread groups together while sorting all folder files naturally.
@@ -687,7 +717,12 @@
     }
     if (visible) {
       const top = (indexRows[Scene.getIndex()] || 0) * rowHeight;
-      if (reveal || top < scroll.scrollTop || top + rowHeight > scroll.scrollTop + scroll.clientHeight) scroll.scrollTop = top;
+      const targetKey = [Scene.getIndex(), top, mode.value, first.value, direction.value].join(':');
+      // 同じページの寸法通知では、目次を再計測したり閲覧中のスクロールを戻したりしない。
+      if (reveal || scrollTargetItems !== items || scrollTargetKey !== targetKey) {
+        if (reveal || top < scroll.scrollTop || top + rowHeight > scroll.scrollTop + scroll.clientHeight) scroll.scrollTop = top;
+        scrollTargetItems = items; scrollTargetKey = targetKey;
+      }
       schedule();
       loadFolder();
     }
@@ -708,9 +743,10 @@
     button.dataset.index = index;
     const current = Scene.getGroup(Scene.getIndex()).includes(index);
     button.setAttribute('aria-current', current ? 'page' : 'false');
-    const label = Scene.isPdf() ? 'ページ ' + (index + 1) : item.name || item.path;
     const hidden = Scene.isPdfPageHidden(index);
-    const displayLabel = hidden ? label + '（非表示）' : label;
+    const hiddenRestore = Scene.isPdf() && showHiddenPages && hidden;
+    const label = Scene.isPdf() ? (hiddenRestore ? '非表示ページ' : 'ページ ' + (displayOrdinal[index] || index + 1)) : item.name || item.path;
+    const displayLabel = hiddenRestore ? 'このページを再表示' : (hidden ? label + '（非表示）' : label);
     button.title = displayLabel; button.setAttribute('aria-label', displayLabel);
     button.classList.toggle('viewer-page-hidden', hidden);
     const figure = document.createElement('span'); figure.className = 'viewer-page-figure';
@@ -773,14 +809,24 @@
       preview.appendChild(image);
     } else preview.textContent = item.type === 'video' ? '▶ 動画' : item.type === 'audio' ? '♪ 音声' : /\.pdf$/i.test(item.name) ? 'PDF' : 'ファイル';
     const text = document.createElement('span'); text.className = 'viewer-page-label';
-    text.textContent = Scene.isPdf() ? 'p' + (index + 1) + (hidden ? '（非表示）' : '') : displayLabel;
+    text.textContent = Scene.isPdf() ? (hiddenRestore ? '非表示' : 'p' + (displayOrdinal[index] || index + 1)) : displayLabel;
     figure.appendChild(text);
     button.appendChild(figure);
     // ページの編集（PDFだけ）の選択の印・ドラッグ・説明を付ける（viewer-page-edit.js）
-    window.MeldexViewerPageEdit?.decorateCell?.(button, index, { pdf: Scene.isPdf(), extra });
+    if (!hiddenRestore) window.MeldexViewerPageEdit?.decorateCell?.(button, index, { pdf: Scene.isPdf(), extra });
     button.onclick = async () => {
       if (hidden) {
-        Scene.flashStatus('目次の右クリックから、このページを再表示できます');
+        if (hiddenRestore && Scene.setPdfPagesHidden([index], false)) {
+          const remainingHidden = source.some((_, n) => n !== index && Scene.isPdfPageHidden(n));
+          if (!remainingHidden) {
+            showHiddenPages = false;
+            if (showHiddenToggle) showHiddenToggle.checked = false;
+          }
+          signature = ''; source = null; version++;
+          sync(true);
+        } else {
+          Scene.flashStatus('目次の設定から「非表示ページを復元」をオンにしてください');
+        }
         return;
       }
       Scene.pause();
@@ -800,6 +846,8 @@
   }
   function draw() {
     if (!visible || !source) return;
+    const focused = document.hasFocus() && rowsHost.contains(document.activeElement) ? document.activeElement.closest?.('.viewer-page-item') : null;
+    const focusedIndex = focused?.dataset.index;
     const begin = Math.max(0, Math.floor(scroll.scrollTop / rowHeight) - 1);
     const end = Math.min(groups.length, begin + Math.ceil(scroll.clientHeight / rowHeight) + 3);
     if (drawnVersion === version && drawnBegin === begin && drawnEnd === end) { pump(); return; }
@@ -825,11 +873,14 @@
       fragment.appendChild(row);
     }
     rowsHost.replaceChildren(fragment);
+    // 現在の行や縮小画像の更新で、Deleteなどの入力先を失わない。外の操作面からは奪わない。
+    if (focusedIndex != null) rowsHost.querySelector('.viewer-page-item[data-index="' + Number(focusedIndex) + '"]')?.focus({ preventScroll: true });
     pump();
   }
   // 本文のページを描き始めたら、描いている途中のサムネイルを止めて手を譲る（viewer-scene.js が知らせる）。
   let activeThumbnailTask = null;
-  window.addEventListener('viewer-pdf-busy', () => { try { activeThumbnailTask?.cancel(); } catch (_) {} });
+  let thumbnailBodyGeneration = 0;
+  window.addEventListener('viewer-pdf-busy', () => { thumbnailBodyGeneration++; try { activeThumbnailTask?.cancel(); } catch (_) {} });
   async function pump() {
     if (rendering || !visible || !documentRef) return;
     rendering = true;
@@ -839,7 +890,14 @@
         if (!cell) break;
         // 本文のページを描いている間は待つ。サムネイルもページ全体の画像を読み解くため、
         // 先に描くと、まだ見ていないページへ移った時の表示が遅れていた（2026-11-27）。
-        await Scene.whenPdfIdle?.();
+        // 本文の描画完了だけでなく、その画面更新を先に通す。直後の縮小画像の
+        // 読解・配置が本文の最初の表示を待たせないよう、別フレームへ譲る。
+        let bodyGeneration;
+        do {
+          bodyGeneration = thumbnailBodyGeneration;
+          await Scene.whenPdfIdle?.();
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        } while (visible && bodyGeneration !== thumbnailBodyGeneration);
         if (!visible || cell.dataset.pending !== 'true' || !cell.isConnected) continue;
         cell.dataset.pending = 'working';
         const index = Number(cell.dataset.index), stamp = version, doc = documentRef;
@@ -897,6 +955,22 @@
     resizeThumbnails();
     schedule();
   };
+  showHiddenToggle?.addEventListener('change', () => {
+    showHiddenPages = showHiddenToggle.checked;
+    // 復元一覧を選んだ直後に設定ポップアップがサムネイルを覆わないよう閉じる。
+    const settingsPopup = document.getElementById('viewer-pages-settings-popup');
+    const settingsToggle = document.getElementById('viewer-pages-settings-toggle');
+    if (settingsPopup?.hidden === false) {
+      settingsPopup.hidden = true;
+      settingsToggle?.setAttribute('aria-expanded', 'false');
+      settingsToggle?.setAttribute('aria-label', '目次の設定を開く');
+      if (settingsToggle) settingsToggle.title = '目次の設定';
+    }
+    signature = '';
+    source = null;
+    version++;
+    sync(true);
+  });
   thumbnailSize.oninput = () => { resizeThumbnails(); schedule(); };
   thumbnailSize.onchange = () => {
     const next = Number(thumbnailSize.value);
@@ -983,7 +1057,16 @@
   document.getElementById('viewer-pages-close')?.addEventListener('click', () => setOpen(false));
   document.getElementById('btn-page-list')?.addEventListener('click', () => setOpen(false));
   document.addEventListener('pointerdown', event => {
-    if (!popup.hidden && !popup.contains(event.target) && event.target !== toggle && !toggle.contains(event.target)) setOpen(false);
+    if (!popup.hidden && !popup.contains(event.target) && event.target !== toggle && !toggle.contains(event.target)) {
+      // Closing through the decorative header must not clear a reading selection.
+      // Real controls and the document retain their normal pointer behavior.
+      if (event.target.closest?.('.viewer-pages-header')
+          && !event.target.closest('button,input,select,textarea,a,[contenteditable="true"]')) {
+        event.preventDefault();
+        toggle.focus({preventScroll: true});
+      }
+      setOpen(false);
+    }
   }, true);
   document.addEventListener('keydown', closeOnEscape);
 })();
@@ -1225,7 +1308,9 @@
   let etagPath = '';
   let etagGeneration = 0;
   let etagRead = null;
+  let annotationGuardSupported = false;
   let busy = false;
+  let pdfReloadTail = Promise.resolve();
   let dropTarget = null;
   let cropped = new Set();   // Meldexでトリミングしたページ（「トリミングを解除」の出し分け）
   let cropSession = null;
@@ -1252,6 +1337,131 @@
     return String(detail || error?.message || error || '');
   }
 
+  function queuePdfReload(index, options) {
+    // reloadPdfDocument emits viewer-page-state after the body and page
+    // metadata are ready. The page-list listener redraws from that event, so
+    // a second explicit redraw would duplicate thumbnail work and release
+    // priority too early in lightweight hosts.
+    const run = () => Promise.resolve(Scene.reloadPdfDocument(index, options));
+    const next = pdfReloadTail.catch(() => {}).then(run);
+    pdfReloadTail = next.catch(() => {});
+    return next;
+  }
+
+  // PDF全体を書き直す処理はHTTP要求から切り離し、共通進捗へ預ける。
+  // 通信断後もジョブの終端を確認してから成功/失敗を表示する。
+  function progressHost() {
+    try {
+      if (window.parent && window.parent !== window
+          && typeof window.parent.MeldexOperationProgress?.begin === 'function') {
+        return window.parent.MeldexOperationProgress;
+      }
+    } catch (_) {}
+    return window.MeldexOperationProgress;
+  }
+  async function runPdfEditJob(body, label, endpoint = '/pdf-pages/edit', kind = 'pdf-page-edit') {
+    const progress = progressHost();
+    const operation = progress?.begin?.({
+      kind, label: label || 'PDFページを処理中', mode: 'indeterminate',
+      background: false, showImmediately: true, cancellable: false,
+    });
+    let jobStarted = false;
+    let jobId = '';
+    try {
+      const started = await window.apiPost(endpoint, { ...body, async: true }, REMOTE);
+      jobId = String(started?.job_id || '');
+      // 旧単独版・軽量なテストアダプターは完了結果を直接返すため互換を保つ。
+      if (!jobId && (started?.etag || started?.destination || started?.before_version)) {
+        operation?.succeed({ summary: (label || 'PDF編集') + 'が完了しました' });
+        return started;
+      }
+      if (!jobId) throw new Error('PDF編集の処理番号を取得できませんでした');
+      jobStarted = true;
+      operation?.setPersistentJobId?.(jobId);
+      let state = null;
+      let transientFailures = 0;
+      const deadline = Date.now() + 30 * 60 * 1000;
+      const jobStatusCode = error => Number(error?.status || error?.response?.status || error?.errorStatus || 0);
+      while (Date.now() < deadline) {
+        try {
+          state = await window.apiFetch('/jobs/' + encodeURIComponent(jobId), { silentError: true, requireRemoteCommit: true });
+          transientFailures = 0;
+        } catch (error) {
+          transientFailures += 1;
+          if (jobStatusCode(error) === 404) {
+            error.pdfJobMayContinue = true;
+            error.jobLost = true;
+            throw error;
+          }
+          operation?.update({
+            phase: '通信回復待ち',
+            currentItem: jobId,
+            message: '状態を再確認中…',
+            details: [{ stage: '通信', message: 'PDF編集ジョブの状態を再取得しています' }],
+          });
+          await new Promise(resolve => setTimeout(resolve, Math.min(2000, transientFailures * 250)));
+          continue;
+        }
+        const progress = state?.progress || {};
+        operation?.update({ mode: progress.total ? 'determinate' : 'indeterminate', processed: progress.processed || 0,
+          total: progress.total || undefined, phase: progress.phase || '', message: progress.message || '' });
+        if (!['running', 'queued', 'cancelling'].includes(String(state?.status || ''))) break;
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      if (!state || ['running', 'queued', 'cancelling'].includes(String(state.status || ''))) {
+        const error = new Error('PDF編集の完了確認がタイムアウトしました。処理履歴から状態を確認してください');
+        error.pdfJobMayContinue = true;
+        throw error;
+      }
+      if (state.status === 'cancelled') { operation?.cancelled(); return false; }
+      if (state.status !== 'done') {
+        const detail = state.error_detail ?? state.detail;
+        const message = typeof detail === 'string'
+          ? detail
+          : state.error || state.message || 'PDF編集に失敗しました';
+        const error = new Error(String(message));
+        // Keep the terminal job payload available to the common progress card.
+        // API callers use these fields to distinguish a conflict from a
+        // storage failure without scraping the localized message.
+        error.jobStatus = state;
+        error.errorStatus = state.error_status;
+        error.errorDetail = detail;
+        throw error;
+      }
+      operation?.succeed({ summary: label + 'が完了しました' });
+      return state.result || {};
+    } catch (error) {
+      error.pdfJobStarted = jobStarted;
+      if (jobId) error.jobId = jobId;
+      if (error?.pdfJobMayContinue) {
+        // The server accepted the job, but its terminal state is unknown.
+        // Keep the persistent job ID on the operation and surface an
+        // attention state instead of claiming that the source was untouched.
+        operation?.unknown({
+          summary: '保存結果を確認できませんでした',
+          message: '処理番号を使って完了・失敗を確認してください',
+          error: 'PDF編集の完了状態を確認できませんでした',
+          details: [{ stage: '処理番号', message: String(error.jobId || operation?.getState?.()?.persistentJobId || '') }],
+        });
+      } else {
+        const failure = { error: errorText(error) };
+        if (error?.errorStatus != null || error?.errorDetail != null) {
+          const detail = typeof error.errorDetail === 'string'
+            ? error.errorDetail
+            : JSON.stringify(error.errorDetail || {});
+          failure.details = [{ stage: error.errorStatus != null ? 'HTTP ' + error.errorStatus : '保存結果', message: detail }];
+        }
+        operation?.fail(failure);
+      }
+      throw error;
+    }
+  }
+  // 本体と単独ホストのどちらも、ジョブ状態APIと共通進捗があれば追跡可能な
+  // 非同期経路を使う。旧単独ホストは apiFetch/進捗を提供しないため従来の
+  // 同期経路へ残り、古いアダプターが直接結果を返す場合は上の互換分岐で完了する。
+  const canUseAsyncPdfEdit = () => typeof window.apiFetch === 'function'
+    && typeof progressHost()?.begin === 'function';
+
   async function ensureEtag(force = false) {
     const path = pdfPath();
     if (!force && etag && etagPath === path) return etag;
@@ -1269,6 +1479,7 @@
     return read.promise;
   }
   function rememberCropped(result) {
+    if (typeof result?.annotation_guard === 'boolean') annotationGuardSupported = result.annotation_guard;
     if (Array.isArray(result?.cropped_pages)) cropped = new Set(result.cropped_pages.map(Number));
   }
 
@@ -1350,29 +1561,35 @@
   function selection() { return [...selected].filter(i => i >= 0 && i < pageCount()).sort((a, b) => a - b); }
 
   // ---------- 保存と履歴 ----------
-  function pushHistory(label, beforeVersion, guard, resetPdfVisibility, annotationRevision = '') {
+  function pushHistory(label, beforeVersion, guard, resetPdfVisibility, annotationRevision = '', pdfVisibilityOperations = null) {
     const path = pdfPath();
     let undoVersion = beforeVersion;
     let redoVersion = '';
     let expectedAnnotationRevision = String(annotationRevision || '');
-    const restore = async (version, nextIndex) => {
+    const restore = async (version, nextIndex, pdfVisibilityDirection = 'backward') => {
+      await pdfReloadTail;
       const current = await ensureEtag(true);
       const body = { path, version, if_match_etag: current };
       if (expectedAnnotationRevision) body.annotation_revision = expectedAnnotationRevision;
-      const result = await window.apiPost('/pdf-pages/restore', body, REMOTE);
+      const result = await runPdfEditJob(body, 'PDFページを復元中', '/pdf-pages/restore', 'pdf-page-restore');
       etagGeneration++;
       etag = String(result?.etag || ''); etagPath = path;
       expectedAnnotationRevision = String(result?.annotation_revision || '');
       rememberCropped(result);
       // 書き込みが終わった時点で履歴の操作は完了にする（続けて取り消し・やり直しを押しても受け付ける）。
       // 表示の読み直しはその後で進める。
-      void Scene.reloadPdfDocument(Math.min(nextIndex ?? Scene.getIndex(), Math.max(0, (result?.page_count || 1) - 1)), { preserveEditRevision: true, resetPdfVisibility })
-        .then(() => window.MeldexViewerPageList?.redraw?.());
+      void queuePdfReload(Math.min(nextIndex ?? Scene.getIndex(), Math.max(0, (result?.page_count || 1) - 1)), {
+        preserveEditRevision: true,
+        resetPdfVisibility,
+        pdfVisibilityOperations,
+        pdfVisibilityDirection,
+      })
+        .catch(error => status('復元は保存済みですが、表示を更新できませんでした: ' + errorText(error), 8000));
       return result;
     };
     // 複製・トリミングは、戻す前にアノテートがずれないかを確かめる（ずれる時は戻さず、理由を知らせる）
-    const undo = async () => { await guard?.undo?.(); const r = await restore(undoVersion); redoVersion = String(r?.before_version || ''); };
-    const redo = async () => { await guard?.redo?.(); const r = await restore(redoVersion); undoVersion = String(r?.before_version || ''); };
+    const undo = async () => { await pdfReloadTail; await guard?.undo?.(); const r = await restore(undoVersion); redoVersion = String(r?.before_version || ''); };
+    const redo = async () => { await pdfReloadTail; await guard?.redo?.(); const r = await restore(redoVersion, undefined, 'forward'); undoVersion = String(r?.before_version || ''); };
     const parentHistory = window.parent !== window ? window.parent.historyPush : null;
     if (typeof parentHistory === 'function') {
       // 本体では、この画面の取り消し（Ctrl+Z）が向かう文書単位の履歴へ積む（ページを移っても取り消せる）
@@ -1387,30 +1604,62 @@
     return window.MeldexViewerHistory?.push?.(label, undo, redo);
   }
 
-  async function edit(label, operations, { sources, images, moveFrom, focusIndex, select, guard, done, beforeWrite } = {}) {
+  async function edit(label, operations, { sources, images, moveFrom, focusIndex, select, guard, done, beforeWrite, annotationGuard = false } = {}) {
     if (!isPdf()) { status(unavailableNote()); return false; }
-    if (busy) { status('ページの編集を保存しています。終わってからもう一度操作してください'); return false; }
+    if (busy) { status('ページの編集を処理中です。終わってからもう一度操作してください'); return false; }
     busy = true;
     const path = pdfPath();
+    const finishPdfWork = Scene.beginPdfWork?.();
+    let repaint = null;
     try {
-      // 独立した版と保護の読込だけを重ねる。どちらかの失敗・拒否では書き込まない。
-      const [current, blocked] = await Promise.all([ensureEtag(), beforeWrite?.()]);
+      // 新しい版の応答が保護への対応も知らせる。未対応なら従来の事前確認を行う。
+      // それ以外の独立した版と保護の読込は重ね、どちらかの失敗・拒否では書き込まない。
+      const revision = ensureEtag();
+      const check = annotationGuard ? revision.then(() => annotationGuardSupported ? null : beforeWrite?.()) : beforeWrite?.();
+      const [current, blocked] = await Promise.all([revision, check]);
       if (path !== pdfPath()) { status('対象のPDFが変わったため、編集しませんでした', 5000); return false; }
       if (blocked) { status(blocked, 8000); return false; }
-      const body = { path, if_match_etag: current, operations };
+      const body = { path, if_match_etag: current, operations, include_pdf_content: true };
+      if (annotationGuard) body.protect_annotations = true;
       if (sources) body.sources = sources;
       if (images) body.images = images;
       if (moveFrom) body.move_from = moveFrom;
-      const result = await window.apiPost('/pdf-pages/edit', body, REMOTE);
+      const result = typeof canUseAsyncPdfEdit === 'function' && canUseAsyncPdfEdit()
+        ? await runPdfEditJob(body, label)
+        : await window.apiPost('/pdf-pages/edit', body, REMOTE);
       etagGeneration++;
       etag = String(result?.etag || ''); etagPath = path;
       rememberCropped(result);
-      const resetPdfVisibility = operations.some(({ op }) => !['crop', 'uncrop', 'rotate', 'flip'].includes(op));
+      const canRemapPdfVisibility = operations.every(({ op }) => ['crop', 'uncrop', 'rotate', 'flip', 'duplicate'].includes(op))
+        && operations.some(({ op }) => op === 'duplicate');
+      const pdfVisibilityOperations = canRemapPdfVisibility
+        ? operations.filter(({ op }) => op === 'duplicate')
+        : null;
+      const resetPdfVisibility = operations.some(({ op }) => !['crop', 'uncrop', 'rotate', 'flip', 'duplicate'].includes(op))
+        || (!canRemapPdfVisibility && operations.some(({ op }) => op === 'duplicate'));
       pushHistory(label, String(result?.before_version || ''), guard, resetPdfVisibility,
-        String(result?.annotation_revision || ''));
+        String(result?.annotation_revision || ''), pdfVisibilityOperations);
       selected = new Set(select || []);
       // 書き込みが終わったら次の操作を受け付ける。表示の読み直しは後から進める（新しい読み直しが古いものを置き換える）
-      void Scene.reloadPdfDocument(focusIndex ?? Scene.getIndex(), { preserveEditRevision: true, resetPdfVisibility }).then(() => window.MeldexViewerPageList?.redraw?.());
+      const reload = typeof queuePdfReload === 'function'
+        ? queuePdfReload(focusIndex ?? Scene.getIndex(), {
+        preserveEditRevision: true,
+        resetPdfVisibility,
+        pdfVisibilityOperations,
+        pdfVisibilityDirection: 'forward',
+        committedPdf: result?.pdf_content?.path === path && result.pdf_content.etag === result.etag ? result.pdf_content : undefined,
+      })
+        : Promise.resolve(Scene.reloadPdfDocument(focusIndex ?? Scene.getIndex(), {
+          preserveEditRevision: true,
+          resetPdfVisibility,
+          pdfVisibilityOperations,
+          pdfVisibilityDirection: 'forward',
+          committedPdf: result?.pdf_content?.path === path && result.pdf_content.etag === result.etag ? result.pdf_content : undefined,
+        }));
+      // Keep thumbnail rendering paused until the saved PDF body has been
+      // reloaded and painted. The edit itself is already committed, so the
+      // caller can continue while the display-priority token remains held.
+      repaint = reload;
       if (result?.move_source_error) status(result.move_source_error, 8000);
       else status(done || label + 'しました', 2500);
       window.dispatchEvent(new CustomEvent('meldex-viewer-pdf-pages-edited', { detail: { path, operations, result } }));
@@ -1419,17 +1668,25 @@
       // 競合・ロック・保存の失敗。ファイルは変わっていない（版の印を取り直して、同じ操作で再試行できる）。
       etag = '';
       etagGeneration++;
-      status('ページを編集できませんでした（ファイルは変更していません）: ' + errorText(error), 8000);
+      const message = error?.pdfJobMayContinue
+        ? '保存処理はサーバーで継続中の可能性があります。処理履歴で完了を確認してください: '
+        : 'ページを編集できませんでした（ファイルは変更していません）: ';
+      status(message + errorText(error), 8000);
+      if (path === pdfPath()) prefetchEtag();
       return false;
     } finally {
       busy = false;
+      if (repaint) {
+        void repaint.catch(error => status('編集は保存済みですが、表示を更新できませんでした: ' + errorText(error), 8000))
+          .finally(() => finishPdfWork?.());
+      } else finishPdfWork?.();
     }
   }
 
   // ---------- 複製 ----------
   async function duplicate(pages) {
     if (!isPdf()) { status(unavailableNote()); return false; }
-    if (busy) { status('ページの編集を保存しています。終わってからもう一度操作してください'); return false; }
+    if (busy) { status('ページの編集を処理中です。終わってからもう一度操作してください'); return false; }
     const path = pdfPath();
     const first = pages[0];
     // 写しを最初のページの直後へ入れるので、それより後ろのページの番号がずれる
@@ -1463,7 +1720,7 @@
   async function startCrop(pages, index) {
     if (!isPdf()) { status(unavailableNote()); return false; }
     if (!window.MeldexCropBox) { status('トリミングの枠を読み込めませんでした。画面を開き直してください', 6000); return false; }
-    if (busy) { status('ページの編集を保存しています。終わってからもう一度操作してください'); return false; }
+    if (busy) { status('ページの編集を処理中です。終わってからもう一度操作してください'); return false; }
     if (Number(Scene.getRotateDeg?.() || 0) % 360 || Scene.getFlipH?.() || Scene.getFlipV?.()) {
       status('表示の回転・反転を元に戻してからトリミングしてください（ページの回転・反転はそのままで使えます）', 6000);
       return false;
@@ -1516,6 +1773,7 @@
         const targets = all?.checked ? pages : [index];
         // 失敗した時は枠を開いたままにして、同じ範囲で再試行できるようにする
         const result = await edit('ページのトリミング', [{ op: 'crop', pages: targets, box }], {
+          annotationGuard: true,
           beforeWrite: () => annotationBlock(path, i => targets.includes(i), 'トリミング', targets),
           focusIndex: index, select: targets, done: 'ページをトリミングしました',
           guard: guardFor(path, 'トリミング', i => targets.includes(i), i => targets.includes(i), targets),
@@ -1529,11 +1787,12 @@
 
   async function uncrop(pages) {
     if (!isPdf()) { status(unavailableNote()); return false; }
-    if (busy) { status('ページの編集を保存しています。終わってからもう一度操作してください'); return false; }
+    if (busy) { status('ページの編集を処理中です。終わってからもう一度操作してください'); return false; }
     const targets = pages.filter(p => cropped.has(p));
     if (!targets.length) { status('トリミングしたページがありません'); return false; }
     const path = pdfPath();
     return edit('トリミングの解除', [{ op: 'uncrop', pages: targets }], {
+      annotationGuard: true,
       beforeWrite: () => annotationBlock(path, i => targets.includes(i), 'トリミングの解除', targets),
       focusIndex: targets[0], select: pages, done: 'トリミングを解除しました',
       guard: guardFor(path, 'トリミングの解除', i => targets.includes(i), i => targets.includes(i), targets),
@@ -1648,6 +1907,8 @@
     selectedText.textContent = '対象ページ: ' + pages.map(i => 'p' + (i + 1)).join(', ');
     destination.value = outputPathDefault(path);
     let currentProposal = null;
+    let proposalEtag = '';
+    let saving = false;
     let coverSliceOperations = [];
     let previewGeneration = 0;
     let coverAnalysisTimer = 0;
@@ -1667,6 +1928,11 @@
       if (operation.value !== 'deskew') return true;
       const degrees = Number(deskewDegrees.value);
       return Number.isFinite(degrees) && Math.abs(degrees) >= 0.1 && Math.abs(degrees) <= 8 && deskewReason.value.trim().length > 0;
+    };
+    const updateSave = () => {
+      save.disabled = saving || !currentProposal || !proposalEtag || !destination.value.trim() || !deskewReady()
+        || (operation.value === 'cover-slices' && coverAnalysisPending)
+        || (operation.value === 'rescan-candidate' && !rescanSelection);
     };
     const makeOperations = () => operation.value === 'arrangement'
       ? (() => {
@@ -1739,7 +2005,9 @@
       ];
     };
     const loadBookAnalysis = () => {
+      clearTimeout(coverAnalysisTimer); coverAnalysisTimer = 0;
       const generation = ++coverAnalysisGeneration;
+      previewGeneration++; currentProposal = null; proposalEtag = '';
       coverAnalysisPending = true;
       save.disabled = true;
       return window.apiPost('/pdf-pages/book-preview', { path, roles: [], orientation: [], numbers: [], include_original_cover: includeOriginalCover.checked,
@@ -1756,7 +2024,7 @@
     const preview = async () => {
       if (coverAnalysisPending && operation.value === 'cover-slices') return;
       const generation = ++previewGeneration;
-      save.disabled = true; currentProposal = null;
+      save.disabled = true; currentProposal = null; proposalEtag = '';
       proposalEl.textContent = '編集案を確認しています...'; statusEl.textContent = '';
       visualPreview.hidden = true; visualPreviewList.replaceChildren();
       try {
@@ -1767,6 +2035,7 @@
         if (generation !== previewGeneration) return;
         currentProposal = result?.proposal || null;
         if (!currentProposal) throw new Error('編集案を取得できませんでした');
+        proposalEtag = current;
         proposalEl.textContent = outputProposalText(currentProposal) + ' / 元ファイルは変更されません';
         visualPreviewList.replaceChildren();
         const previews = Array.isArray(result?.preview_images) ? result.preview_images : [];
@@ -1783,7 +2052,7 @@
           }
           group.append(title, images); visualPreviewList.append(group);
         });
-        save.disabled = !destination.value.trim() || !deskewReady() || (operation.value === 'rescan-candidate' && !rescanSelection);
+        updateSave();
       } catch (error) {
         if (generation !== previewGeneration) return;
         proposalEl.textContent = '編集案を確認できませんでした';
@@ -1803,6 +2072,7 @@
       if (operation.value !== 'cover-slices') return;
       clearTimeout(coverAnalysisTimer);
       coverAnalysisPending = true; save.disabled = true; previewGeneration++;
+      coverAnalysisGeneration++; currentProposal = null; proposalEtag = '';
       coverAnalysisTimer = setTimeout(() => { void loadBookAnalysis(); }, 250);
     };
     coverPage.addEventListener('input', scheduleCoverAnalysis);
@@ -1829,34 +2099,50 @@
       } catch (error) { rescanSelection = null; rescanResultEl.textContent = '照合できませんでした：' + errorText(error); }
       finally { rescanCheck.disabled = false; }
     });
-    destination.addEventListener('input', () => { save.disabled = !currentProposal || !destination.value.trim() || !deskewReady() || (operation.value === 'rescan-candidate' && !rescanSelection); });
+    destination.addEventListener('input', updateSave);
     dialog.querySelector('[data-action="close"]').addEventListener('click', close);
     dialog.querySelector('[data-action="cancel"]').addEventListener('click', close);
     save.addEventListener('click', async () => {
-      if (!currentProposal || !destination.value.trim()) return;
-      save.disabled = true; statusEl.textContent = '保存しています...';
+      if (saving || !currentProposal || !destination.value.trim()) return;
+      let creationHistory = null;
+      saving = true;
+      save.disabled = true; statusEl.textContent = '保存処理を開始しています...';
       try {
-        const current = await ensureEtag(true);
+        creationHistory = window.MeldexViewerCreatedFiles.capture({ sourcePath: path });
+        const current = proposalEtag;
+        if (!current) throw new Error('編集案をもう一度確認してください');
         const sources = makeSources();
+        const operations = makeOperations();
+        const confirmedDestination = destination.value.trim();
         if (sources.length) {
           const latest = await window.apiFetch('/pdf-pages/state?path=' + encodeURIComponent(sources[0].path), { silentError: true });
           if (String(latest?.etag || '') !== sources[0].etag) throw new Error('候補PDFが変更されています。もう一度照合してください');
         }
-        const result = await window.apiPost('/pdf-pages/edit-output', {
-          path, destination: destination.value.trim(), if_match_etag: current, operations: makeOperations(), sources,
-        }, { silentError: true, requireRemoteCommit: true });
+        const outputBody = {
+          path, destination: confirmedDestination, if_match_etag: current, operations, sources,
+        };
+        const hasProgress = typeof progressHost === 'function' && typeof progressHost()?.begin === 'function';
+        const result = hasProgress
+          ? await runPdfEditJob(outputBody, '編集案を別PDFへ保存', '/pdf-pages/edit-output')
+          : await creationHistory.write('/pdf-pages/edit-output', outputBody, { silentError: true, requireRemoteCommit: true });
         if (!result?.ok) throw new Error('別ファイルへ保存できませんでした');
+        if (hasProgress) creationHistory?.commit(result);
+        if (!dialog.isConnected) return;
         statusEl.textContent = '保存しました。保存先を開いています...';
-        const label = String(result.destination || destination.value).split('/').pop();
+        const label = String(result.destination || confirmedDestination).split('/').pop();
         const open = window.parent !== window && typeof window.parent.openMedia === 'function'
           ? window.parent.openMedia.bind(window.parent) : (typeof window.openMedia === 'function' ? window.openMedia : null);
+        close();
         if (open) open(label, result.destination, 'pdf');
-        else location.href = 'viewer.html?pdf=' + encodeURIComponent(result.destination);
-        setTimeout(close, 250);
+        else await Scene.reopenWithUrl('viewer.html?pdf=' + encodeURIComponent(result.destination)
+          + (new URL(location.href).searchParams.get('native') === '1' ? '&native=1' : ''));
       } catch (error) {
-        statusEl.textContent = '保存できませんでした。元ファイルは変更していません: ' + errorText(error);
+        statusEl.textContent = error?.pdfJobMayContinue
+          ? '保存処理はサーバーで継続中の可能性があります。処理履歴で完了を確認してください: ' + errorText(error)
+          : '保存できませんでした。元ファイルは変更していません: ' + errorText(error);
         save.disabled = false;
       }
+      finally { creationHistory?.cancel(); saving = false; if (dialog.isConnected) updateSave(); }
     });
     dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
     dialog.showModal();
@@ -1876,9 +2162,6 @@
     const anyHidden = pages.some(i => Scene.isPdfPageHidden(i));
     const anyVisible = pages.some(i => !Scene.isPdfPageHidden(i));
     const items = [
-      { label: '編集案を確認して別ファイル保存...', icon: 'fileOutput', title: '選択ページの編集案を確認し、元PDFを変更せず別ファイルへ保存します',
-        action: () => openOutputDialog(pages) },
-      { type: 'separator' },
       { label: label + 'を複製', icon: 'copy', title: '選んだページそれぞれの直後へ写しを置きます',
         action: () => duplicate(pages) },
       { label: 'トリミング...', icon: 'crop', disabled: anyHidden,
@@ -2938,7 +3221,10 @@ function closeColorPalette({ restoreFocus = false } = {}) {
   const onClose = _gbPaletteOnClose;
   _gbPaletteOnClose = null;
   _gbPaletteRemovalObserver?.disconnect(); _gbPaletteRemovalObserver = null;
-  if (_gbPalettePopup) { _gbPalettePopup.remove(); _gbPalettePopup = null; }
+  if (_gbPalettePopup) {
+    window.GBModalShell?.releaseLayer?.(_gbPalettePopup);
+    _gbPalettePopup.remove(); _gbPalettePopup = null;
+  }
   _gbPaletteAnchor = null;
   document.querySelectorAll('.gb-palette-context-menu, .gb-ctx-menu').forEach(menu => {
     if (typeof menu._requestClose === 'function') menu._requestClose();
@@ -6302,8 +6588,6 @@ async function _applyImportedCustomColors(rawColors, mode) {
   // 保存結果側。読み込み結果は setState(true)/onSceneChanged 完了時の viewer-ann-state-changed で
   // 代替する — シーン再構築のたびに現在の active/drawing 状態を親へ通知することで、親側は
   // 「今開いている画像のアノテートを読み込み終えた」タイミングを間接的に把握できる）。
-  const localHistory = [], localRedo = [];
-  let localHistoryBusy = false;
   async function applyLocalAnnotationRows(targetRows, previousRows, completed) {
     const target = targetRows || [], previous = previousRows || [];
     const targetIds = new Set(target.map(row => String(row.id)));
@@ -6338,57 +6622,25 @@ async function _applyImportedCustomColors(rawColors, mode) {
     };
     return { undo: () => replay(before, after, undoCompleted), redo: () => replay(after, before, redoCompleted) };
   }
-  async function replayLocalHistory(redo) {
-    if (localHistoryBusy || window.parent !== window) return false;
-    const from = redo ? localRedo : localHistory, to = redo ? localHistory : localRedo;
-    const entry = from.at(-1);
-    if (!entry) return false;
-    const desired = redo ? entry.after : entry.before, previous = redo ? entry.before : entry.after;
-    if (entry.undo && window.MeldexEmbeddedMetadata?.hasPendingMemos?.()) {
-      Scene()?.flashStatus?.('メモの保存が終わってから履歴を操作してください', 5000);
-      return false;
-    }
-    localHistoryBusy = true;
-    try {
-      if (entry.undo) await (redo ? entry.redo : entry.undo)();
-      else if (desired) await window.apiPost('/annotations/restore', { ...desired,
+  function localAnnotationEntry(history) {
+    if (Array.isArray(history.beforeRows) || Array.isArray(history.afterRows)) return localAnnotationBatch(history);
+    const replay = async (desired, previous) => {
+      if (desired) await window.apiPost('/annotations/restore', { ...desired,
         ...(previous ? { expected_modified: previous.modified || previous.created } : { expected_absent: true }) });
       else await window.apiDelete('/annotations/' + encodeURIComponent(previous.id)
         + '?expected_modified=' + encodeURIComponent(previous.modified || previous.created || ''));
-      from.pop(); to.push(entry);
-      if (!entry.undo) {
-        await SceneEngine().rebuild();
-        window.dispatchEvent(new CustomEvent('meldex-viewer-annotations-changed'));
-      }
-      return true;
-    } catch (error) {
-      if (entry.undo) Scene()?.flashStatus?.('履歴を適用できませんでした: ' + (error?.message || error), 5000);
-      else SceneEngine().viewerAnnotationSaveFailed(error, 'アノテートの履歴を適用できませんでした');
-      return false;
-    }
-    finally { localHistoryBusy = false; }
+      await SceneEngine().rebuild();
+      window.dispatchEvent(new CustomEvent('meldex-viewer-annotations-changed'));
+    };
+    return {
+      undo: () => replay(history.before, history.after),
+      redo: () => replay(history.after, history.before),
+      onError: error => SceneEngine().viewerAnnotationSaveFailed(error, 'アノテートの履歴を適用できませんでした'),
+    };
   }
-  document.addEventListener('keydown', event => {
-    if (window.parent !== window || !(event.ctrlKey || event.metaKey) || event.altKey
-      || event.target.closest?.('input,textarea,[contenteditable=true]')) return;
-    const key = event.key.toLowerCase();
-    if (key !== 'z' && key !== 'y') return;
-    event.preventDefault(); event.stopImmediatePropagation();
-    void replayLocalHistory(key === 'y' || event.shiftKey);
-  }, true);
-  // 単独版では共通の本体履歴がない。評価・メモも注釈と同じ順序で戻す。
-  window.MeldexViewerHistory = Object.freeze({
-    push(label, undo, redo) {
-      if (window.parent !== window || localHistoryBusy || typeof undo !== 'function' || typeof redo !== 'function') return false;
-      localHistory.push({ label, undo, redo }); localRedo.length = 0;
-      return true;
-    },
-  });
   window.__viewerAnnotationReportSave = function reportSaveResult(ok, action, error, result, history) {
-    if (ok && history && window.parent === window && !localHistoryBusy) {
-      const batch = Array.isArray(history.beforeRows) || Array.isArray(history.afterRows);
-      localHistory.push(batch ? localAnnotationBatch(structuredClone(history)) : structuredClone(history));
-      localRedo.length = 0;
+    if (ok && history && window.parent === window) {
+      window.MeldexViewerHistory?.pushEntry(localAnnotationEntry(structuredClone(history)));
     }
     if (ok) window.dispatchEvent(new CustomEvent('meldex-viewer-annotations-changed'));
     _postToParent({
@@ -6700,8 +6952,8 @@ async function _applyImportedCustomColors(rawColors, mode) {
     setAvailability,
     toggleFromShortcut, isActive, isDrawing,
     resetPointerPath, onSceneChanged,
-    canUndo: () => !localHistoryBusy && localHistory.length > 0,
-    canRedo: () => !localHistoryBusy && localRedo.length > 0,
+    canUndo: () => !!window.MeldexViewerHistory?.canUndo(),
+    canRedo: () => !!window.MeldexViewerHistory?.canRedo(),
   };
 })();
 
@@ -7267,7 +7519,6 @@ function format(snapshot) {
     return [
       ...files,
       ...(files.length ? [sep()] : []),
-      { label: '目次を表示', icon: 'list', action: () => window.MeldexViewerPageList?.setVisible(true) },
       sep(),
       ...close,
     ];

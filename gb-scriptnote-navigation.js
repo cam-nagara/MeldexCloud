@@ -78,11 +78,14 @@ Object.assign(ScriptNoteEditor.prototype, {
   _setActiveCell(rowId, colId, enterEdit) {
     if (!rowId || !colId) return;
     if (this._readOnly && enterEdit) return;
+    const nextActiveCell = this._getCellElement(rowId, colId);
     // 既存のアクティブセル強調をすべて解除（テキスト系セルはcontentEditableも復元する）
     this.host?.querySelectorAll('.sn2-cell-active').forEach(el => {
+      if (el === nextActiveCell && !enterEdit) return;
       el.classList.remove('sn2-cell-active');
       if (el.classList.contains('sn2-text') || el.classList.contains('sn2-custom-text')) {
-        el.contentEditable = this._readOnly ? 'false' : 'true';
+        const editable = this._readOnly ? 'false' : 'true';
+        if (el.contentEditable !== editable) el.contentEditable = editable;
       }
     });
     // 他の選択系（矩形セル・テキストセル・行・タイプセル選択）とは相互排他
@@ -123,7 +126,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     // それ以外: アクティブ化のみ（編集はしない）
     this._cellEditMode = false;
     cellEl.classList.add('sn2-cell-active');
-    if (isTextLike) cellEl.contentEditable = 'false';
+    if (isTextLike && cellEl.contentEditable !== 'false') cellEl.contentEditable = 'false';
     cellEl.tabIndex = 0;
     cellEl.focus();
   },
@@ -194,7 +197,8 @@ Object.assign(ScriptNoteEditor.prototype, {
     const cellEl = this._getCellElement(this._activeCellRowId, this._activeCellColId);
     if (!cellEl) return false;
     cellEl.classList.add('sn2-cell-active');
-    if (cellEl.classList.contains('sn2-text') || cellEl.classList.contains('sn2-custom-text')) cellEl.contentEditable = 'false';
+    if ((cellEl.classList.contains('sn2-text') || cellEl.classList.contains('sn2-custom-text'))
+        && cellEl.contentEditable !== 'false') cellEl.contentEditable = 'false';
     cellEl.tabIndex = 0;
     try { cellEl.focus({ preventScroll: true }); } catch { cellEl.focus(); }
     return true;
@@ -625,7 +629,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     this._activeCellRowId = null;
     this._activeCellColId = null;
     this._calcCache = null;
-    this._render();
+    if (!this._renderRowsIncrementally?.(rows)) this._render();
     this._markDirty({ skipUndo: true });
     this._updateRowSelectionUI?.();
     this._activateCellNear(removeIndex, colId);
@@ -645,6 +649,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const idx = this.doc.rows.findIndex(r => r.id === rowId);
     if (idx < 0) return;
     this._pushUndo('行追加');
+    const previousRows = this.doc.rows.slice();
     let newRole = '';
     if (this._filterRoles && this._filterRoles.size === 1) newRole = [...this._filterRoles][0];
     let newStatus = this.doc.rows[idx].status || '';
@@ -667,7 +672,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     }
     this.doc.rows.splice(position === 'above' ? idx : idx + 1, 0, newRow);
     this._calcCache = null;
-    this._render();
+    if (!this._renderRowsIncrementally?.(previousRows)) this._render();
     this._markDirty({ skipUndo: true });
     this._setActiveCell(newRow.id, focusColId, false);
     return newRow;

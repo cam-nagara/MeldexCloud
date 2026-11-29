@@ -201,12 +201,23 @@ const MeldexExportImage = (() => {
         + `<html xmlns="http://www.w3.org/1999/xhtml"${htmlAttrs}${htmlStyle}><head><style>${_escapeStyleForXhtml(styles)}</style></head>${bodyXml}</html>`
         + '</foreignObject></svg>';
 
+      // 直列化とSVGのレイアウト・画像化を同じ長いタスクへ積み上げない。
+      // iframeはfinallyまで保持し、同じ寸法・内容を非同期で復号する。
+      await new Promise(resolve => setTimeout(resolve, 0));
+      // 巨大なSVGをpercent形式へ同期変換・再解釈せず、非同期のbase64 data URLにする。
+      // data URLを保つことでforeignObjectを含むCanvasの同一生成元条件も保つ。
+      const svgUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(reader.error || new Error('画像化用のSVGを変換できませんでした'));
+        reader.readAsDataURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+      });
       const image = new Image();
-      image.decoding = 'sync';
+      image.decoding = 'async';
       await new Promise((resolve, reject) => {
         image.onload = resolve;
         image.onerror = () => reject(new Error('画像化用のSVGを読み込めませんでした'));
-        image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+        image.src = svgUrl;
       });
       // 非表示ウィンドウでは decode() が保留されることがあるため上限時間を設ける（読込自体は onload で完了済み）
       try { await Promise.race([image.decode?.(), new Promise(resolve => setTimeout(resolve, 2000))]); } catch {}
@@ -264,8 +275,8 @@ const MeldexExportImage = (() => {
     const h2c = await _loadHtml2Canvas();
     const scale = (options?.dpr || window.devicePixelRatio || 1);
     const rect = contentEl.getBoundingClientRect?.() || {};
-    const width = Math.ceil(options?.width || contentEl.scrollWidth || rect.width || contentEl.clientWidth || 1200);
-    const height = Math.ceil(options?.height || contentEl.scrollHeight || rect.height || contentEl.clientHeight || 800);
+    const width = Math.ceil(options?.fallbackSize?.width || options?.width || contentEl.scrollWidth || rect.width || contentEl.clientWidth || 1200);
+    const height = Math.ceil(options?.fallbackSize?.height || options?.height || contentEl.scrollHeight || rect.height || contentEl.clientHeight || 800);
     let backgroundColor;
     for (let parent = contentEl; parent; parent = parent.parentElement) {
       const color = getComputedStyle(parent).backgroundColor;
@@ -485,7 +496,13 @@ const MeldexExportImage = (() => {
     const extraOptions = {};
     if (viewType === 'entity-layout' && typeof MeldexExportHtml !== 'undefined' && MeldexExportHtml.entityLayoutExportOptions) {
       const layoutOptions = MeldexExportHtml.entityLayoutExportOptions();
-      if (layoutOptions) extraOptions.width = layoutOptions.width + 32;
+      if (layoutOptions) {
+        // The HTML service renders body padding; html2canvas captures the
+        // canvas itself. Preserve its border box and undo display-only scaling.
+        extraOptions.width = layoutOptions.width + 32;
+        extraOptions.fallbackSize = { width: layoutOptions.width, height: layoutOptions.height };
+        extraOptions.onclone = (_document, canvas) => layoutOptions.htmlOptions.preTransform(canvas);
+      }
     }
 
     const htmlOptions = _getHtmlOptionsForView(viewType);

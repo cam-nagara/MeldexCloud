@@ -1030,6 +1030,21 @@ async function _folderImportOsNode(node, parentPath, result, progress) {
   progress?.updateOperation?.(result.ok + result.failed);
 }
 
+// Capture only for this synchronous scan; the next scan reads the current account/vault again.
+function _folderPathKeyer() {
+  const provider = window.MeldexStorageAdapter?.getProvider?.();
+  const cloudKey = window.__MeldexPwaDataAccessInternals?._folderLinkPathKey;
+  if (provider?._dropboxLocation && cloudKey) return value => cloudKey(provider, value) || null;
+  const browserData = window.MeldexRuntimeAdapter?.isBrowserDataMode?.();
+  const base = String(typeof state !== 'undefined' ? state.vaultPath || '' : '').replace(/\\/g, '/');
+  const localBase = !provider?._dropboxLocation && !browserData && /^(?:[a-z]:\/|\/)/i.test(base);
+  return value => {
+    let normalized = String(value || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    if (normalized && localBase && !/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(normalized)) normalized = base.replace(/\/+$/, '') + '/' + normalized;
+    return /^[a-z]:(?:\/|$)/i.test(normalized) || normalized.startsWith('//') ? normalized.toLowerCase() : normalized;
+  };
+}
+
 function _folderLocalPathKey(value) {
   let normalized = String(value || '').replace(/\\/g, '/').replace(/\/+$/, '');
   const provider = window.MeldexStorageAdapter?.getProvider?.();
@@ -1114,9 +1129,11 @@ function _folderVisibleOutlinerChildren(parentPath) {
     if (home) return home;
   }
   if (typeof _findTreeNodeByPath !== 'function') return null;
+  const key = typeof _folderPathKeyer === 'function' ? _folderPathKeyer() : null;
+  const wanted = key?.(parentPath);
   const parentNode = _findTreeNodeByPath(parentPath) || Array.from(document.querySelectorAll(
     '#outliner-tree .tree-node, #body-home .tree-node, #body-workspaces .tree-node'
-  )).find(node => _folderDropPathsEqual(node._nodeData?.path, parentPath));
+  )).find(node => node._nodeData?.path && (key ? wanted != null && key(node._nodeData.path) === wanted : _folderDropPathsEqual(node._nodeData.path, parentPath)));
   if (!parentNode) {
     return (typeof _homeFolderPath !== 'undefined' && _folderDropPathsEqual(parentPath, _homeFolderPath))
       ? document.getElementById('body-home')
@@ -1164,6 +1181,40 @@ function _folderApplySavedDropResults(parentPath, savedResults, files, options =
       return _folderLocalPathKey(value);
     };
     const byPath = new Map(_folderItems.map(item => [pathKey(item?.path), item]));
+    const container = typeof _folderGridEl === 'function' ? _folderGridEl() : null;
+    const freshKeys = rows.map(item => pathKey(item.path));
+    // Native copy publication has already inserted these cards. Confirmation
+    // with the same fields must preserve them, their selection and layout.
+    // Changed metadata or an unfinished/explicitly selected surface still uses
+    // the normal render path below.
+    const unchangedPublication = window.MeldexOsFileIntake?.isSupported?.() === true
+      && !Array.isArray(options?.selectPaths)
+      && (typeof _folderDragInProgress === 'undefined' || !_folderDragInProgress)
+      && !globalThis.MeldexFolderLarge?.active?.()
+      && container?._folderRenderedPath != null && _folderDropPathsEqual(container._folderRenderedPath, parentPath)
+      && rows.every(item => {
+        const previous = byPath.get(pathKey(item.path));
+        return previous && Object.entries(item).every(([field, value]) => field === 'path' || previous[field] === value);
+      });
+    if (unchangedPublication) {
+      _folderInsertDroppedItemsIntoOutliner(parentPath, rows);
+      return rows.length;
+    }
+    const canInsert = typeof _folderApplyCreatedItems === 'function'
+      && window.MeldexOsFileIntake?.isSupported?.() === true
+      && !Array.isArray(options?.selectPaths)
+      && (typeof _folderDragInProgress === 'undefined' || !_folderDragInProgress)
+      && !globalThis.MeldexFolderLarge?.active?.()
+      && container?._folderRenderedPath != null && _folderDropPathsEqual(container._folderRenderedPath, parentPath)
+      && new Set(freshKeys).size === rows.length && freshKeys.every(key => key != null && !byPath.has(key));
+    if (canInsert) {
+      try {
+        if (_folderApplyCreatedItems(rows, { pathKey, skipNotify: true }) === rows.length) {
+          _folderInsertDroppedItemsIntoOutliner(parentPath, rows);
+          return rows.length;
+        }
+      } catch (error) { console.warn('[saved result] 項目だけの表示反映に失敗', error); }
+    }
     rows.forEach(item => {
       const key = pathKey(item.path);
       const existing = byPath.get(key);
@@ -1241,7 +1292,10 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     const sourceKey = _folderMembershipKey(source.path);
     return sourceKey && sourceKey !== targetKey && !targetKey.startsWith(sourceKey + '/');
   });
-  if (!targetPath || items.length === 0) {
+  // 空の drag/drop は、チェック欄の選択操作やキャンセルされた外部イベントからも
+  // 到達し得る。これは移動要求ではないため、失敗通知・進捗を発行しない。
+  if (!targetPath || dropped.length === 0) return 0;
+  if (items.length === 0) {
     showStatus('移動できる項目がありません', true);
     return 0;
   }

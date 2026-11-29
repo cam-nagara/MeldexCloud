@@ -520,7 +520,8 @@
 
   function _renderTray(operations) {
     const el = _ensureTray();
-    const previousScroll = el.querySelector('.meldex-operation-list')?.scrollTop || 0;
+    // Read position on user scroll, not between DOM updates that would force a full layout.
+    const previousScroll = el.querySelector('.meldex-operation-list')?._meldexScrollTop || 0;
     const expanded = new Set(Array.from(el.querySelectorAll('.meldex-operation-row')).filter(function (row) {
       return row.querySelector('details')?.open;
     }).map(function (row) { return row.dataset.operationId; }));
@@ -598,6 +599,8 @@
     }
     const list = document.createElement('div');
     list.className = 'meldex-operation-list';
+    list._meldexScrollTop = previousScroll;
+    list.addEventListener('scroll', function () { list._meldexScrollTop = list.scrollTop; }, { passive: true });
     // The scrollable tray must retain every retry/cancel action. Truncating
     // the first six records made a seventh failed job impossible to retry.
     visible.forEach(function (operation) {
@@ -657,8 +660,13 @@
     if (!document.body) return;
     if (detail?.reason === 'begin' && detail.operation?.visible === false) return;
     const operations = detail?.operations || window.MeldexOperationProgress.list();
-    _renderTray(operations);
-    _renderOrigins(operations);
+    const hiddenUnchanged = detail?.operation?.visible === false &&
+      !lastOperations.some(operation => operation.id === detail.operation.id);
+    if (hiddenUnchanged) lastOperations = operations;
+    else {
+      _renderTray(operations);
+      _renderOrigins(operations);
+    }
     if (detail?.operation && (detail.reason === 'failed' || detail.reason === 'partial' || detail.reason === 'succeeded')) {
       const op = detail.operation;
       const stateText = _statusLabel(op);

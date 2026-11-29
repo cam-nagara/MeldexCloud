@@ -159,8 +159,6 @@
   // 保存結果側。読み込み結果は setState(true)/onSceneChanged 完了時の viewer-ann-state-changed で
   // 代替する — シーン再構築のたびに現在の active/drawing 状態を親へ通知することで、親側は
   // 「今開いている画像のアノテートを読み込み終えた」タイミングを間接的に把握できる）。
-  const localHistory = [], localRedo = [];
-  let localHistoryBusy = false;
   async function applyLocalAnnotationRows(targetRows, previousRows, completed) {
     const target = targetRows || [], previous = previousRows || [];
     const targetIds = new Set(target.map(row => String(row.id)));
@@ -195,57 +193,25 @@
     };
     return { undo: () => replay(before, after, undoCompleted), redo: () => replay(after, before, redoCompleted) };
   }
-  async function replayLocalHistory(redo) {
-    if (localHistoryBusy || window.parent !== window) return false;
-    const from = redo ? localRedo : localHistory, to = redo ? localHistory : localRedo;
-    const entry = from.at(-1);
-    if (!entry) return false;
-    const desired = redo ? entry.after : entry.before, previous = redo ? entry.before : entry.after;
-    if (entry.undo && window.MeldexEmbeddedMetadata?.hasPendingMemos?.()) {
-      Scene()?.flashStatus?.('メモの保存が終わってから履歴を操作してください', 5000);
-      return false;
-    }
-    localHistoryBusy = true;
-    try {
-      if (entry.undo) await (redo ? entry.redo : entry.undo)();
-      else if (desired) await window.apiPost('/annotations/restore', { ...desired,
+  function localAnnotationEntry(history) {
+    if (Array.isArray(history.beforeRows) || Array.isArray(history.afterRows)) return localAnnotationBatch(history);
+    const replay = async (desired, previous) => {
+      if (desired) await window.apiPost('/annotations/restore', { ...desired,
         ...(previous ? { expected_modified: previous.modified || previous.created } : { expected_absent: true }) });
       else await window.apiDelete('/annotations/' + encodeURIComponent(previous.id)
         + '?expected_modified=' + encodeURIComponent(previous.modified || previous.created || ''));
-      from.pop(); to.push(entry);
-      if (!entry.undo) {
-        await SceneEngine().rebuild();
-        window.dispatchEvent(new CustomEvent('meldex-viewer-annotations-changed'));
-      }
-      return true;
-    } catch (error) {
-      if (entry.undo) Scene()?.flashStatus?.('履歴を適用できませんでした: ' + (error?.message || error), 5000);
-      else SceneEngine().viewerAnnotationSaveFailed(error, 'アノテートの履歴を適用できませんでした');
-      return false;
-    }
-    finally { localHistoryBusy = false; }
+      await SceneEngine().rebuild();
+      window.dispatchEvent(new CustomEvent('meldex-viewer-annotations-changed'));
+    };
+    return {
+      undo: () => replay(history.before, history.after),
+      redo: () => replay(history.after, history.before),
+      onError: error => SceneEngine().viewerAnnotationSaveFailed(error, 'アノテートの履歴を適用できませんでした'),
+    };
   }
-  document.addEventListener('keydown', event => {
-    if (window.parent !== window || !(event.ctrlKey || event.metaKey) || event.altKey
-      || event.target.closest?.('input,textarea,[contenteditable=true]')) return;
-    const key = event.key.toLowerCase();
-    if (key !== 'z' && key !== 'y') return;
-    event.preventDefault(); event.stopImmediatePropagation();
-    void replayLocalHistory(key === 'y' || event.shiftKey);
-  }, true);
-  // 単独版では共通の本体履歴がない。評価・メモも注釈と同じ順序で戻す。
-  window.MeldexViewerHistory = Object.freeze({
-    push(label, undo, redo) {
-      if (window.parent !== window || localHistoryBusy || typeof undo !== 'function' || typeof redo !== 'function') return false;
-      localHistory.push({ label, undo, redo }); localRedo.length = 0;
-      return true;
-    },
-  });
   window.__viewerAnnotationReportSave = function reportSaveResult(ok, action, error, result, history) {
-    if (ok && history && window.parent === window && !localHistoryBusy) {
-      const batch = Array.isArray(history.beforeRows) || Array.isArray(history.afterRows);
-      localHistory.push(batch ? localAnnotationBatch(structuredClone(history)) : structuredClone(history));
-      localRedo.length = 0;
+    if (ok && history && window.parent === window) {
+      window.MeldexViewerHistory?.pushEntry(localAnnotationEntry(structuredClone(history)));
     }
     if (ok) window.dispatchEvent(new CustomEvent('meldex-viewer-annotations-changed'));
     _postToParent({
@@ -557,7 +523,7 @@
     setAvailability,
     toggleFromShortcut, isActive, isDrawing,
     resetPointerPath, onSceneChanged,
-    canUndo: () => !localHistoryBusy && localHistory.length > 0,
-    canRedo: () => !localHistoryBusy && localRedo.length > 0,
+    canUndo: () => !!window.MeldexViewerHistory?.canUndo(),
+    canRedo: () => !!window.MeldexViewerHistory?.canRedo(),
   };
 })();

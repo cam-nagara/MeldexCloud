@@ -364,8 +364,8 @@
   let _preRender = null;
   let _postRender = null;
 
-  // モバイルモード判定
-  function _isMobileLayout() { return window.innerWidth <= 768; }
+  // モバイルモード判定（Notion風スマホUIの横向き844px・見開き折りたたみ800〜884pxでも単一ペイン描画を維持）
+  function _isMobileLayout() { return window.innerWidth <= 768 || document.body?.dataset?.mobileNotionUi === '1'; }
   let _wasMobileLayout = false;
 
   // 古いペインに紐付いた ResizeObserver を解放する。

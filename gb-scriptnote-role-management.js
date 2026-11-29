@@ -28,7 +28,15 @@ Object.assign(ScriptNoteEditor.prototype, {
         if (type?.isBreak || type?.kind === 'break') breaks.add(name);
         if (type?.isSummary || type?.kind === 'summary') summaries.add(name);
       });
-      return this._roleManagementValueKey({ content, roles: doc.rows.map(row => model.getEffectiveRole(doc, row)),
+      const roles = doc.rows.map(row => {
+        const effective = model.getEffectiveRole(doc, row);
+        if (!effective?.character) return effective;
+        const character = { ...effective.character };
+        // 初期タイプは次に人物を割り当てる時の既定値。現在行への影響は解決済みのtype/styleで比較する。
+        delete character.typeId;
+        return { ...effective, character };
+      });
+      return this._roleManagementValueKey({ content, roles,
         breaks: [...breaks].sort(), summaries: [...summaries].sort() });
     } catch (_) { return null; }
   },
@@ -72,21 +80,234 @@ Object.assign(ScriptNoteEditor.prototype, {
     } catch (_) { return false; }
   },
 
+  _roleManagementCharacterStyleOnly(beforeSnapshot, afterSnapshot) {
+    const properties = new Set(['bgColor', 'textColor', 'fontWeight', 'fontStyle', 'fontSize', 'fontFamily',
+      'textStrokeColor', 'textStrokeWidth', 'leftAccent', 'underline', 'accentColor']);
+    const withoutNameStyle = snapshot => {
+      if (!snapshot || !Array.isArray(snapshot.roles)) return null;
+      return { ...snapshot, roles: snapshot.roles.map(role => {
+        if (!role?.character || typeof role.character !== 'object' || Array.isArray(role.character)) return role;
+        const character = { ...role.character };
+        if (character.nameColor == null || typeof character.nameColor === 'string') delete character.nameColor;
+        const style = character.roleStyle;
+        if (style && typeof style === 'object' && !Array.isArray(style)) {
+          const rest = Object.fromEntries(Object.entries(style).filter(([key, value]) =>
+            !properties.has(key) || (value !== null && typeof value === 'object')));
+          if (Object.keys(rest).length) character.roleStyle = rest;
+          else delete character.roleStyle;
+        }
+        return { ...role, character };
+      }) };
+    };
+    try {
+      const before = withoutNameStyle(JSON.parse(beforeSnapshot)), after = withoutNameStyle(JSON.parse(afterSnapshot));
+      return before !== null && after !== null
+        && this._roleManagementValueKey(before) === this._roleManagementValueKey(after);
+    } catch (_) { return false; }
+  },
+
+  _roleManagementRowPatch(beforeSnapshot, afterSnapshot, targetRows) {
+    if (this._readOnly || this._imeComposing || !this.doc?.editor?.wrapMode
+        || this.doc.editor.spreadBorder?.enabled || this._filterRoles || this._hideRoles?.size
+        || this._filterStatuses || this._hideStatuses?.size
+        || typeof this._renderRowsIncrementally !== 'function') return null;
+    try {
+      // 履歴の書式変更では行データを変えないことが多い。参照置換ではない場合、
+      // 解決済みの役割を含む大きなsnapshotを読み直す前に既存の書式復元へ戻す。
+      if (targetRows !== this.doc.rows && JSON.stringify(targetRows) === JSON.stringify(this.doc.rows)) return null;
+      const before = JSON.parse(beforeSnapshot), after = JSON.parse(afterSnapshot);
+      if (!before || !after) return null;
+      const oldRows = before.content.rows, nextRows = after.content.rows;
+      // 管理表からの変更は現在の行配列を渡す。snapshotはキー順が正規化済みなので、
+      // 行が同じなら各行の役割を再比較せず、参照置換の差分処理から戻せる。
+      if (JSON.stringify(oldRows) === JSON.stringify(nextRows)) return null;
+      const withoutRows = snapshot => ({ ...snapshot, content: { ...snapshot.content, rows: undefined }, roles: undefined });
+      if (this._roleManagementValueKey(withoutRows(before)) !== this._roleManagementValueKey(withoutRows(after))
+          || oldRows.length !== nextRows.length || nextRows.length !== targetRows.length
+          || new Set(oldRows.map(row => row.id)).size !== oldRows.length) return null;
+      // 参照の置換だけに限定する。本文や未知項目を変えた操作へは流用しない。
+      const withoutReferences = row => {
+        const copy = { ...row };
+        for (const key of ['role', 'type', 'character', 'typeRef', 'characterRef', 'roleRef']) delete copy[key];
+        return copy;
+      };
+      const previous = [], next = [];
+      let changed = false, retained = false;
+      for (let index = 0; index < oldRows.length; index++) {
+        const old = oldRows[index], row = nextRows[index], target = targetRows[index];
+        if (!old.id || old.id !== row.id || row.id !== target.id
+            || this._roleManagementValueKey(withoutReferences(old)) !== this._roleManagementValueKey(withoutReferences(row))) return null;
+        const sameRow = this._roleManagementValueKey(old) === this._roleManagementValueKey(row);
+        const sameRole = this._roleManagementValueKey(before.roles[index]) === this._roleManagementValueKey(after.roles[index]);
+        if (sameRow && sameRole) {
+          const current = this.doc.rows[index];
+          previous.push(current); next.push(current); retained = true;
+        } else {
+          previous.push(old); next.push(target); changed ||= !sameRow;
+        }
+      }
+      return changed && retained ? { previous, next } : null;
+    } catch (_) { return null; }
+  },
+
   _restoreRoleManagementBodySnapshot(data) {
     const body = this.host?.querySelector?.('.sn2-editor');
     if (!body?.isConnected || !this.host.contains(body)) return false;
     const before = this._roleManagementBodySnapshot(this.doc);
-    if (before === null || before !== this._roleManagementBodySnapshot(data)) return false;
-    const restore = (previous, next) => {
+    const after = this._roleManagementBodySnapshot(data);
+    const patch = before !== null && before !== after ? this._roleManagementRowPatch(before, after, data?.rows) : null;
+    if (before === null || (before !== after && !patch)) return false;
+    const restore = (previous, next, keepInitialType = false) => {
       const byId = new Map(previous.map(item => [item.id, item]));
       return next.map(item => {
         const old = byId.get(item.id);
+        if (old && keepInitialType
+            && this._roleManagementValueKey({ ...old, typeId: undefined })
+              === this._roleManagementValueKey({ ...item, typeId: undefined })) {
+          // 本文のイベントが持つ人物の参照を保ち、次の割り当てには復元した既定値を使う。
+          if (Object.prototype.hasOwnProperty.call(item, 'typeId')) old.typeId = item.typeId;
+          else delete old.typeId;
+          return old;
+        }
         return old && this._roleManagementValueKey(old) === this._roleManagementValueKey(item) ? old : item;
       });
     };
     // 本文のセルが参照するモデルは保持する。変更した未使用の役割だけ交換する。
     this.doc.scenarioTypes = restore(this.doc.scenarioTypes, data.scenarioTypes);
-    this.doc.characters = restore(this.doc.characters, data.characters);
+    this.doc.characters = restore(this.doc.characters, data.characters, true);
+    if (patch) {
+      this.doc.rows = patch.next;
+      this._calcCache = null;
+      // 差分配置は途中で断念する場合もある。モデルを戻した後は必ず描画を完了する。
+      if (!this._renderRowsIncrementally(patch.previous)) this._render();
+    }
+    return true;
+  },
+
+  _refreshRoleIndentLayout() {
+    const body = this.host?.querySelector?.('.sn2-editor');
+    if (!body?.isConnected || !this.host.contains(body) || !this.doc?.editor?.wrapMode
+        || this.doc.editor.spreadBorder?.enabled
+        || typeof this._prepareWrapRowHeights !== 'function' || typeof this._repackWrapForResize !== 'function'
+        || typeof this._refreshRowStyles !== 'function' || typeof this._adjustRubySpacing !== 'function') return false;
+    const measurements = new Map();
+    if (this._prepareWrapRowHeights(measurements) === false) return false;
+    this.host.querySelectorAll('.sn2-row').forEach(row => row.style.removeProperty('min-width'));
+    this._calcCache = null;
+    this._refreshRowStyles(); this._adjustRubySpacing();
+    if (this._repackWrapForResize(false, measurements) === false) return false;
+    const scroll = this.host.querySelector('.sn2-scroll');
+    if (scroll) this._setupPanSpacer?.(scroll, body, this.doc.editor.viewMode || 'horizontal');
+    return true;
+  },
+
+  _restoreRoleStyleSnapshot(data) {
+    const body = this.host?.querySelector?.('.sn2-editor');
+    if (!body?.isConnected || !this.host.contains(body) || !this.doc?.editor?.wrapMode
+        || typeof this._prepareWrapRowHeights !== 'function' || typeof this._repackWrapForResize !== 'function'
+        || typeof this._refreshRowStyles !== 'function' || typeof this._adjustRubySpacing !== 'function') return false;
+    // 本文、役割の名前・並び・参照、区切り等の構造はすべて同じ場合だけ再利用する。
+    // 未知の書式は比較から除かず、従来の全体更新へ戻す。
+    const properties = new Set(['bgColor', 'textColor', 'fontWeight', 'fontStyle', 'fontSize', 'fontFamily',
+      'textStrokeColor', 'textStrokeWidth', 'leftAccent', 'underline', 'accentColor', 'textBefore', 'textAfter']);
+    const countProperties = new Set(['primary', 'secondary'].flatMap(prefix =>
+      ['Label', 'Pad', 'Pos', 'LabelBefore', 'LabelAfter'].map(suffix => prefix + suffix)));
+    const withoutStyle = value => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      return Object.fromEntries(Object.entries(value).filter(([key, item]) => !properties.has(key) || (item !== null && typeof item === 'object')));
+    };
+    const key = doc => {
+      if (Number(doc?.schema_version) < 4 || !Array.isArray(doc?.rows)
+          || !Array.isArray(doc.scenarioTypes) || !Array.isArray(doc.characters)) return null;
+      const role = (item, isCharacter = false) => {
+        const result = withoutStyle(item);
+        if (isCharacter && (item.nameColor == null || typeof item.nameColor === 'string')) delete result.nameColor;
+        if (item.indent === null || typeof item.indent !== 'object') delete result.indent;
+        for (const field of ['roleStyle', 'textStyle', 'gutterStyle', 'gutter2Style']) {
+          const style = withoutStyle(item[field]);
+          if (style && typeof style === 'object' && !Array.isArray(style) && !Object.keys(style).length) delete result[field];
+          else if (style !== undefined) result[field] = style;
+        }
+        // 追加列の構成は変えない。既存列の文字の書式だけを戻す。
+        if (item.customStyles && typeof item.customStyles === 'object' && !Array.isArray(item.customStyles)) {
+          result.customStyles = Object.fromEntries(Object.entries(item.customStyles).map(([id, style]) => [id, withoutStyle(style)]));
+        }
+        return result;
+      };
+      const editor = { ...(doc.editor || {}) };
+      if (editor.countConfig && typeof editor.countConfig === 'object' && !Array.isArray(editor.countConfig)) {
+        const count = Object.fromEntries(Object.entries(editor.countConfig).filter(([field, value]) =>
+          !countProperties.has(field) || (value !== null && typeof value === 'object')));
+        if (Object.keys(count).length) editor.countConfig = count;
+        else delete editor.countConfig;
+      }
+      // 管理表が「なし」の見本へ付ける固定ID。表示用の印だけで本文を作り直さない。
+      if (editor.noneType && typeof editor.noneType === 'object' && !Array.isArray(editor.noneType)) {
+        editor.noneType = { ...editor.noneType };
+        if (editor.noneType.id === 'none') delete editor.noneType.id;
+        if (editor.noneType.indent === null || typeof editor.noneType.indent !== 'object') delete editor.noneType.indent;
+      }
+      const content = { ...doc, editor, scenarioTypes: doc.scenarioTypes.map(item => role(item)), characters: doc.characters.map(item => role(item, true)) };
+      delete content.activeViewId;
+      const identity = { ...(doc.meldex || {}) }; delete identity.save_stamp;
+      if (Object.keys(identity).length) content.meldex = identity;
+      else delete content.meldex;
+      return this._roleManagementValueKey(content);
+    };
+    let rolesChanged, countsChanged, noneTypeChanged;
+    try {
+      const before = key(this.doc);
+      if (before === null || before !== key(data)) return false;
+      rolesChanged = this._roleManagementValueKey([this.doc.scenarioTypes, this.doc.characters])
+        !== this._roleManagementValueKey([data.scenarioTypes, data.characters]);
+      countsChanged = this._roleManagementValueKey(this.doc.editor?.countConfig)
+        !== this._roleManagementValueKey(data.editor?.countConfig);
+      noneTypeChanged = this._roleManagementValueKey(this.doc.editor?.noneType)
+        !== this._roleManagementValueKey(data.editor?.noneType);
+      const indentChanged = this.doc.editor?.noneType?.indent !== data.editor?.noneType?.indent
+        || ['scenarioTypes', 'characters'].some(field => this.doc[field].some((item, index) => item.indent !== data[field][index]?.indent));
+      if (indentChanged && this.doc.editor.spreadBorder?.enabled) return false;
+      if ((!rolesChanged && !countsChanged && !noneTypeChanged) || (countsChanged && typeof this._updateGuttersFrom !== 'function')) return false;
+    } catch (_) { return false; }
+    const measurements = new Map();
+    // 書式を変える前に既存見出しの高さを測り、本文の途中の配置を作らない。
+    if (this._prepareWrapRowHeights(measurements) === false) return false;
+    const restore = (previous, next) => {
+      for (const field of Object.keys(previous)) if (!Object.prototype.hasOwnProperty.call(next, field)) delete previous[field];
+      for (const [field, value] of Object.entries(next)) {
+        if (this._roleManagementValueKey(previous[field]) === this._roleManagementValueKey(value)) continue;
+        const old = previous[field];
+        if (old && value && typeof old === 'object' && typeof value === 'object'
+            && !Array.isArray(old) && !Array.isArray(value)) restore(old, value);
+        else previous[field] = value;
+      }
+    };
+    if (rolesChanged) {
+      this.doc.scenarioTypes.forEach((item, index) => restore(item, data.scenarioTypes[index]));
+      this.doc.characters.forEach((item, index) => restore(item, data.characters[index]));
+    }
+    if (noneTypeChanged) {
+      const previous = this.doc.editor.noneType, next = data.editor.noneType;
+      if (previous && next && typeof previous === 'object' && typeof next === 'object'
+          && !Array.isArray(previous) && !Array.isArray(next)) restore(previous, next);
+      else if (Object.prototype.hasOwnProperty.call(data.editor, 'noneType')) this.doc.editor.noneType = next;
+      else delete this.doc.editor.noneType;
+    }
+    if (countsChanged) {
+      const previous = this.doc.editor.countConfig, next = data.editor.countConfig;
+      if (previous && next && typeof previous === 'object' && typeof next === 'object'
+          && !Array.isArray(previous) && !Array.isArray(next)) restore(previous, next);
+      else if (Object.prototype.hasOwnProperty.call(data.editor, 'countConfig')) this.doc.editor.countConfig = next;
+      else delete this.doc.editor.countConfig;
+    }
+    // 大きな字に合わせて広げた幅は、文字を小さく戻す時に持ち越さない。
+    this.host.querySelectorAll('.sn2-row').forEach(row => row.style.removeProperty('min-width'));
+    this._calcCache = null;
+    if (countsChanged) this._updateGuttersFrom(0);
+    if (rolesChanged || noneTypeChanged) { this._refreshRowStyles(); this._adjustRubySpacing(); }
+    this._repackWrapForResize(false, measurements);
+    const scroll = this.host.querySelector('.sn2-scroll');
+    if (scroll) this._setupPanSpacer?.(scroll, body, this.doc.editor.viewMode || 'horizontal');
     return true;
   },
 
@@ -161,19 +382,33 @@ Object.assign(ScriptNoteEditor.prototype, {
     let bodyHost = this.host;
     let bodyElement = bodyHost?.querySelector?.('.sn2-editor');
     let bodyReadOnly = !!this._readOnly, bodyPath = this._path;
-    const touch = () => {
+    let bodyStyleRevision = this._roleStylePaintRevision || 0;
+    const touch = (options = {}) => {
       const nextSnapshot = this._roleManagementBodySnapshot(doc);
-      const keepBody = this.doc === doc && this.host === bodyHost && bodyElement?.isConnected
+      const sameContext = this.doc === doc && this.host === bodyHost && bodyElement?.isConnected
         && bodyReadOnly === !!this._readOnly && bodyPath === this._path
-        && bodyHost.contains(bodyElement) && bodyHost.querySelector('.sn2-editor') === bodyElement
+        && bodyHost.contains(bodyElement) && bodyHost.querySelector('.sn2-editor') === bodyElement;
+      const keepBody = sameContext && bodyStyleRevision === (this._roleStylePaintRevision || 0)
         && bodySnapshot !== null && bodySnapshot === nextSnapshot;
+      const characterStyleOnly = sameContext && !keepBody && options?.characterStylesOnly === true
+        && !this._readOnly && !this._imeComposing && doc.editor?.wrapMode && !doc.editor.spreadBorder?.enabled
+        && !this._filterRoles && !this._hideRoles?.size && !this._filterStatuses && !this._hideStatuses?.size
+        && this._roleManagementCharacterStyleOnly(bodySnapshot, nextSnapshot);
+      const patch = sameContext && !keepBody && !characterStyleOnly
+        ? this._roleManagementRowPatch(bodySnapshot, nextSnapshot, doc.rows) : null;
       this._calcCache = null;
       this._markDirty();
-      if (!keepBody) this._render();
+      if (characterStyleOnly) {
+        if (!this._refreshRoleIndentLayout()) this._render();
+      } else if (patch) {
+        doc.rows = patch.next;
+        if (!this._renderRowsIncrementally(patch.previous)) this._render();
+      } else if (!keepBody) this._render();
       bodySnapshot = nextSnapshot;
       bodyHost = this.host;
       bodyElement = bodyHost?.querySelector?.('.sn2-editor');
       bodyReadOnly = !!this._readOnly; bodyPath = this._path;
+      bodyStyleRevision = this._roleStylePaintRevision || 0;
     };
     const rename = (method, item, name) => {
       if (this._readOnly) throw new Error('編集ロック中のため変更できません');
@@ -519,7 +754,6 @@ Object.assign(ScriptNoteEditor.prototype, {
       color: style.textColor || backgroundText || (isCustom ? 'inherit' : baseText),
       fontWeight: style.fontWeight === 'bold' || style.bold ? 'bold' : '',
       fontStyle: style.fontStyle === 'italic' || style.italic ? 'italic' : '',
-      fontSize: style.fontSize ? `${style.fontSize}px` : '',
       fontFamily: style.fontFamily || '',
       webkitTextStrokeColor: style.textStrokeColor || '',
       webkitTextStrokeWidth: style.textStrokeWidth ? `${style.textStrokeWidth}px` : '',
@@ -534,6 +768,9 @@ Object.assign(ScriptNoteEditor.prototype, {
       justifyContent: style.textAlign === 'left' ? 'flex-start' : style.textAlign === 'right' ? 'flex-end' : (style.textValign ? 'center' : ''),
     });
     preview.dataset.valign = style.textValign || '';
+    // 書式見本は本文のサイズを示す。パネル入力欄の共通12pxやモバイル入力欄の最小値で上書きしない。
+    // 未指定へ戻した時は優先指定も取り除き、通常のパネル表示へ戻す。
+    preview.style.setProperty('font-size', style.fontSize ? `${style.fontSize}px` : '', style.fontSize ? 'important' : '');
     preview.dataset.overflow = style.textOverflow || '';
   },
 
@@ -1979,9 +2216,7 @@ Object.assign(ScriptNoteEditor.prototype, {
         if (value === '' || value == null) delete style[prop];
         else style[prop] = value;
         if (prop === 'textColor') character.nameColor = value || '';
-        adapter.touch();
-        this._refreshRowStyles();
-        this._markDirty();
+        adapter.touch({ characterStylesOnly: true });
         this._refreshRoleManagementPreviews(panelContainer);
       },
       onReset: () => {
@@ -1992,9 +2227,7 @@ Object.assign(ScriptNoteEditor.prototype, {
           delete style.textColor;
         }
         character.nameColor = '';
-        adapter.touch();
-        this._refreshRowStyles();
-        this._markDirty();
+        adapter.touch({ characterStylesOnly: true });
         this._refreshRoleManagementPreviews(panelContainer);
       },
     });
@@ -2033,9 +2266,8 @@ Object.assign(ScriptNoteEditor.prototype, {
       values[prop] = shared ? candidates[0] : (flagProps.has(prop) ? false : '');
     });
     const refresh = () => {
-      adapter.touch();
-      this._refreshRowStyles();
-      this._markDirty();
+      // touch が影響する本文の更新と保存通知を行う。全行の書式を重ねて適用しない。
+      adapter.touch({ characterStylesOnly: true });
       this._refreshRoleManagementPreviews(panelContainer);
     };
     openFormatPopup(anchorEl, {

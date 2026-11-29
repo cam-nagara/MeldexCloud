@@ -1,3 +1,41 @@
+  let stream = null;
+  let hideState = null;
+  try {
+    const hideFirst = mode.includes('hide');
+    if (hideFirst) hideState = await _hideMeldexWindowForScreenshot();
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: { displaySurface: 'monitor' } });
+    const video = document.createElement('video');
+    const loaded = new Promise((resolve, reject) => {
+      video.onloadeddata = resolve;
+      video.onerror = () => reject(new Error('画面キャプチャ映像を読み込めませんでした'));
+    });
+    video.srcObject = stream;
+    await video.play();
+    await loaded;
+    await new Promise(r => setTimeout(r, 200));
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+    canvas.getContext('2d').drawImage(video, 0, 0);
+    stream.getTracks().forEach(t => t.stop());
+    stream = null;
+    if (hideFirst) {
+      await _restoreMeldexWindowForScreenshot(hideState);
+      hideState = null;
+    }
+    let outputCanvas = canvas;
+    if (_screenshotModeIsRegion(mode)) {
+      const region = await _selectScreenshotRegionFromCanvas(canvas);
+      if (!region) return;
+      outputCanvas = _cropScreenshotCanvas(canvas, region);
+    }
+    const b64 = outputCanvas.toDataURL('image/png');
+    const screenshotHome = ((typeof _homeFolderPath !== 'undefined' ? _homeFolderPath : '') || '').replace(/[\\/]$/, '');
+    const defaultScreenshotFolder = screenshotHome ? screenshotHome + '/スクリーンショット' : 'スクリーンショット';
+    const screenshotFolder = localStorage.getItem('meldex-screenshot-folder') || defaultScreenshotFolder;
+    const currentTarget = (typeof getAnnotationTarget === 'function' ? getAnnotationTarget() : (typeof currentFilePath !== 'undefined' ? currentFilePath : '')) || '';
+    const res = await apiPost('/annotation/screenshot', {
+      data: b64,
+      target_path: screenshotFolder,
       source_target: currentTarget,
       mode: mode,
       width: outputCanvas.width,
@@ -860,41 +898,3 @@ window.addEventListener('message', (e) => {
     }).then(res => {
       if (res?.id && typeof _pushAnnotationCreateHistory === 'function') {
         _pushAnnotationCreateHistory(res.id, 'アノテート: 付箋追加', msg.targetPath || ann.targetPath).catch(() => {});
-      }
-      if (embedded) reloadEmbeddedAnnotations();
-      else renderNote(res.id, 'sticky', noteData, msg.color || ann.color, 1, getUsername(), res.created);
-    }).catch(() => {
-      if (embedded && typeof _dispatchEmbeddedAnnotationMessage === 'function') {
-        _dispatchEmbeddedAnnotationMessage({ type: 'ann-remove-note', annId: annClientId });
-      }
-    });
-  }
-});
-
-// Phase C: bdToMd/bdSave等のスタブは廃止 → gb-canvas-engine.js + gb-canvas-features.js に実装済み
-
-function bdOpenBgPalette(event) {
-  if (typeof openColorPalette !== 'function') return;
-  const swatch = document.getElementById('bd-bg-swatch');
-  const canvas = document.getElementById('bd-canvas');
-  if (!swatch || !canvas) return;
-  openColorPalette(swatch, (typeof bd !== 'undefined' && bd._bgColor) || '', function(v) {
-    canvas.style.background = v;
-    setColorSwatchValue(swatch, v);
-    if (typeof bd !== 'undefined') bd._bgColor = v || '';
-    if (typeof bdMarkExtrasDirty === 'function') {
-      bdMarkExtrasDirty({ minimap: true, boardUi: true }, 'bg-palette');
-      if (typeof bdScheduleBoardUpdates === 'function') bdScheduleBoardUpdates();
-    }
-  });
-}
-
-async function openBoard(label, path, opts) {
-  const openOpts = opts || {};
-  let navPushedBeforeLoad = false;
-  let mountedBoardLoad = null;
-  let requestedPane = null;
-  let requestedPaneId = null;
-  let requestedTab = null;
-  let requestedTabIndex = -1;
-  let requestedTabSnapshot = null;

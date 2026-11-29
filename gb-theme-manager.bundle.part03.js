@@ -53,12 +53,16 @@
   function collectPaletteTargets(options = {}) {
     if (!options.force && _paletteTargetCache) return _paletteTargetCache;
     ensurePaletteObserver();
-    const targets = [];
-    PALETTE_TARGET_SPECS.forEach(([selector, target]) => {
-      document.querySelectorAll(selector).forEach((el, index) => {
-        targets.push({ el, index, target });
+    // 全画面の走査は一度にし、従来の選択子ごとの順序・番号・重複を保つ。
+    const groups = PALETTE_TARGET_SPECS.map(() => []);
+    document.querySelectorAll(PALETTE_TARGET_SELECTOR).forEach(el => {
+      PALETTE_TARGET_SPECS.forEach(([selector, target], groupIndex) => {
+        if (!el.matches(selector)) return;
+        const group = groups[groupIndex];
+        group.push({ el, index: group.length, target });
       });
     });
+    const targets = groups.flat();
     _paletteTargetCache = targets;
     return targets;
   }
@@ -894,7 +898,3 @@
     }
     Object.entries(vars).forEach(([key, value]) => {
       if (!key.startsWith('--bd-') || value === undefined || value === null || value === '') return;
-      if (key === '--bd-default-font-family') {
-        if (hasFileVar(key)) return;
-        const normalized = typeof global.normalizeFontFamilyValue === 'function'
-          ? global.normalizeFontFamilyValue(value)

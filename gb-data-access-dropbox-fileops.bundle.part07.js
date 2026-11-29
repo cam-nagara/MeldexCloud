@@ -1,3 +1,64 @@
+          const stagingPath = stagingCandidates[0];
+          const stagingProof = source.kind === 'directory'
+            ? await _cloudFolderIdentityProof(provider, stagingPath)
+            : await _providerObjectIdentity(provider, stagingPath, null).then(value => ({
+                provider_id: value.id, provider_rev: value.rev, manifest_digest: '',
+              }));
+          if (stagingPath !== proof.staging_path || stagingProof.provider_id !== proof.provider_id
+              || stagingProof.provider_rev !== proof.provider_rev
+              || stagingProof.manifest_digest !== proof.manifest_digest) {
+            throw Object.assign(new Error('prepared Cloud複製のstagingがpublish proofと一致しません'), { status: 409 });
+          }
+          await provider.movePathNoReplace(stagingPath, destPath);
+        }
+        // A fresh negative result above needs no second identity lookup before
+        // publication. Concurrent arrivals still fail at atomic no-replace.
+        // Existing/recovered destinations retain the full ownership check.
+        let ownership = destinationExists || stagingCandidates.length === 1
+          ? await _providerObjectIdentity(provider, destPath, null).catch(() => null) : null;
+        const ownershipComplete = ownership?.id && (source.kind === 'directory' || ownership?.rev);
+        if (ownershipComplete && !record.intent.provider_id && proof) {
+          const freshProof = source.kind === 'directory'
+            ? await _cloudFolderIdentityProof(provider, destPath)
+            : { provider_id: ownership.id, provider_rev: ownership.rev, manifest_digest: '' };
+          if (freshProof.provider_id !== proof.provider_id
+              || freshProof.provider_rev !== proof.provider_rev
+              || freshProof.manifest_digest !== proof.manifest_digest) {
+            throw Object.assign(new Error('prepared Cloud複製先がpublish proofと一致しません'), { status: 409 });
+          }
+          record.intent = { ...record.intent, provider_id: ownership.id,
+            provider_rev: ownership.rev || '', manifest_digest: freshProof.manifest_digest || '' };
+          await journal.updateIntent(provider, operationId, operation, payload, record.intent);
+        } else if (!ownershipComplete) {
+          const orphan = record.intent.orphan_staging;
+          if (orphan?.path) {
+            const currentOrphan = await _providerObjectIdentity(provider, orphan.path, null)
+              .catch(() => null);
+            if (currentOrphan?.id) {
+              if (currentOrphan.id !== orphan.provider_id
+                  || (orphan.provider_rev && currentOrphan.rev !== orphan.provider_rev)) {
+                throw Object.assign(new Error('前回の孤立一時項目がforeign変更されています'), { status: 409 });
+              }
+              throw Object.assign(new Error('前回の孤立一時項目が保全されています'), {
+                status: 503, meldexCode: 'copy_staging_orphan_retained',
+              });
+            }
+            record.intent = { ...record.intent };
+            delete record.intent.orphan_staging;
+            await journal.updateIntent(provider, operationId, operation, payload, record.intent);
+          }
+          let transaction;
+          try {
+            transaction = await _copyPathWithIdentityTransaction(
+              provider, payload.path, destPath, source.kind, {
+                includeFormContent: options.includeFormContent === true,
+                persistPublishProof: async publishProof => {
+                  record.intent = { ...record.intent, publish_proof: publishProof };
+                  await journal.updateIntent(provider, operationId, operation, payload, record.intent);
+                },
+              },
+            );
+          } catch (error) {
             if (error?.meldexOrphanStaging) {
               record.intent = { ...record.intent,
                 orphan_staging: error.meldexOrphanStaging };

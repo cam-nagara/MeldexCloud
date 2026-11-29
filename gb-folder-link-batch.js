@@ -14,22 +14,25 @@ function _folderLinkBatchItems(items) {
   return Array.from(unique.values());
 }
 
-function _refreshFolderLinkBatch(items, folderPath, tagsContainer) {
+function _refreshFolderLinkBatch(items, folderPath, tagsContainer, options = {}) {
   items.forEach(item => {
     if (typeof _folderInvalidateMembershipsForPath === 'function') _folderInvalidateMembershipsForPath(item.file_path);
-    if (typeof _refreshFolderLinkUi === 'function') _refreshFolderLinkUi(item.file_path, folderPath, tagsContainer);
+    if (options.deferViewRefresh) {
+      if (tagsContainer && typeof loadFileFolderTags === 'function') loadFileFolderTags(item.file_path, tagsContainer);
+    } else if (typeof _refreshFolderLinkUi === 'function') _refreshFolderLinkUi(item.file_path, folderPath, tagsContainer);
   });
 }
 
-function _pushFolderLinkBatchHistory(label, undoPath, redoPath, items, folderPath, folderId, tagsContainer) {
+function _pushFolderLinkBatchHistory(label, undoPath, redoPath, items, folderPath, folderId, tagsContainer, options = {}) {
   if (typeof historyPush !== 'function' || !items.length) return;
   let undoPending = _folderLinkBatchItems(items);
   let redoPending = [];
   const itemKey = item => String(item?.file_id || item?.file_path || item?.path || '');
   const appendUnique = (target, additions) => _folderLinkBatchItems(target.concat(additions));
+  const refresh = typeof options.historyRefresh === 'function' ? options.historyRefresh : null;
   const run = async (path, takePending, setPending, addOpposite) => {
     const requested = takePending();
-    if (!requested.length) return;
+    if (!requested.length) { if (refresh) await refresh(); return; }
     const result = await apiPost(path, {
       items: requested,
       ...(folderId ? { folder_id: folderId } : { folder_path: folderPath }),
@@ -46,7 +49,8 @@ function _pushFolderLinkBatchHistory(label, undoPath, redoPath, items, folderPat
     });
     setPending(failed);
     addOpposite(transitioned);
-    _refreshFolderLinkBatch(requested, folderPath, tagsContainer);
+    _refreshFolderLinkBatch(requested, folderPath, tagsContainer, { deferViewRefresh: !!refresh });
+    if (refresh) await refresh();
     if (failed.length) throw new Error(`${failed.length} 件のリンク操作に失敗しました。成功分を反映し、残りは再試行できます`);
   };
   historyPush(label, async () => run(
@@ -73,7 +77,7 @@ async function addFolderLinksBatchWithHistory(items, folderPath, options = {}) {
   const result = await apiPost('/folder-links/batch/add', payload);
   const created = (result?.results || []).filter(row => row.status === 'created');
   _pushFolderLinkBatchHistory('所属フォルダリンク: 一括登録', '/folder-links/batch/remove', '/folder-links/batch/add', created, folderPath, folderId, options.tagsContainer || null);
-  _refreshFolderLinkBatch(normalized, folderPath, options.tagsContainer || null);
+  _refreshFolderLinkBatch(normalized, folderPath, options.tagsContainer || null, options);
   return result;
 }
 
@@ -87,8 +91,8 @@ async function removeFolderLinksBatchWithHistory(items, folderPath, options = {}
   };
   const result = await apiPost('/folder-links/batch/remove', payload);
   const removed = (result?.results || []).filter(row => row.status === 'removed');
-  _pushFolderLinkBatchHistory('所属フォルダリンク: 一括解除', '/folder-links/batch/add', '/folder-links/batch/remove', removed, folderPath, folderId, options.tagsContainer || null);
-  _refreshFolderLinkBatch(normalized, folderPath, options.tagsContainer || null);
+  _pushFolderLinkBatchHistory('所属フォルダリンク: 一括解除', '/folder-links/batch/add', '/folder-links/batch/remove', removed, folderPath, folderId, options.tagsContainer || null, options);
+  _refreshFolderLinkBatch(normalized, folderPath, options.tagsContainer || null, options);
   return result;
 }
 
@@ -112,13 +116,14 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   // リンクの解除は元に戻す・やり直し・ヒストリーの3経路で戻せるので確認を出さない（app/AGENTS.md。
   // 2026-11-22 M-014 フォルダパネル網羅テストで、取り消せるのに確認が出ていたため外した）。
   let result;
+  const refresh = typeof options.refresh === 'function' ? options.refresh : null;
   try {
-    result = await removeFolderLinksBatchWithHistory(linked, folderPath);
+    result = await removeFolderLinksBatchWithHistory(linked, folderPath, { deferViewRefresh: !!refresh, historyRefresh: refresh });
   } catch (error) {
     showStatus('リンクを解除できませんでした: ' + (error?.userMessage || error?.message || error || ''), true);
     return { handled: true, result: null };
   }
-  if (typeof options.refresh === 'function') await options.refresh();
+  if (refresh) await refresh();
   const removed = result?.removed_count || 0;
   const failed = result?.failed_count || 0;
   if (failed) showStatus(`${removed} 件のリンクを解除し、${failed} 件は解除できませんでした（元ファイルは残ります）`, true);

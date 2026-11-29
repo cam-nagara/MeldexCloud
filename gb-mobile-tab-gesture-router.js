@@ -196,8 +196,11 @@
     return { bar, scroll, state };
   }
 
-  function measureOverflow(prepared) {
+  function measureOverflow(prepared, phone) {
     if (!prepared) return null;
+    // Phone tabs already use the dropdown. Reset desktop overflow without
+    // forcing a layout read for bars that the phone CSS hides.
+    if (phone) return { ...prepared, visible: true, slack: 0, active: null };
     const { bar, scroll, state } = prepared;
     const width = scroll.clientWidth;
     if (!width) return { ...prepared, visible: false };
@@ -321,7 +324,7 @@
     // Creating a switcher can invalidate layout. Finish those writes before
     // measuring every bar, then apply overflow changes together.
     const prepared = tablists.map(prepareOverflow);
-    const measured = prepared.map(measureOverflow);
+    const measured = prepared.map(item => measureOverflow(item, phone));
     measured.forEach(item => syncOverflow(item, phone));
     for (const [bar, state] of overflowBars) {
       if (bar.isConnected) continue;
@@ -420,8 +423,8 @@
   }
 
   // DOMが変わるたびに全タブバーを走査するため、変更が連続する画面では走査が
-  // 積み上がる。連続した変更は1回の走査にまとめる（実行の順番は従来どおり、
-  // 次の描画より前）。
+  // 積み上がる。連続した変更は描画後の1回へまとめ、本文の更新と同じ処理で
+  // 全タブの寸法を強制確定しない。初期取り付けと明示的なsyncは即時のまま。
   let syncQueued = false;
   function scheduleSync() {
     if (syncQueued) return;
@@ -434,7 +437,7 @@
       // 描画へ一度も戻らない無限連鎖になる（画面は止まるがウィンドウは閉じられる状態）。
       observer?.takeRecords();
     };
-    if (typeof queueMicrotask === 'function') queueMicrotask(run);
+    if (typeof global.requestAnimationFrame === 'function') global.requestAnimationFrame(() => setTimeout(run, 0));
     else setTimeout(run, 0);
   }
 

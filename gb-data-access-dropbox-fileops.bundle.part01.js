@@ -254,11 +254,11 @@
     return links;
   }
 
-  async function _folderLinksStateForProvider(provider, documentId) {
+  async function _folderLinksStateForProvider(provider, documentId, writeSession = null) {
     if (typeof _readFolderLinksManaged !== 'function') {
       throw new Error('フォルダリンク管理データを読み込めません');
     }
-    return _readFolderLinksManaged(provider, documentId);
+    return _readFolderLinksManaged(provider, documentId, writeSession);
   }
 
   async function _updateFolderLinksStateForProvider(provider, updater, documentId, writeSession = null) {
@@ -342,9 +342,15 @@
     const chatIndex = segments.indexOf('_chat');
     const chatDocument = chatIndex >= 0 && segments.length === chatIndex + 4
       && segments[chatIndex + 1] === 'llm' && /\.md$/i.test(segments[segments.length - 1]);
+    const attachmentIndex = segments.indexOf('_attachments');
+    const topicScenario = attachmentIndex > 0 && segments.length === attachmentIndex + 3
+      && /^[a-z0-9_-]+$/i.test(segments[attachmentIndex + 1])
+      && !/^_(?:chat|skills|models|knowledge|meldex|trash)$/i.test(segments[attachmentIndex + 1])
+      && /\.mel-scenario$/i.test(segments[segments.length - 1]);
     if (!raw || raw.startsWith('/') || segments.some((segment, index) => !segment
       || segment === '.' || segment === '..' || segment.startsWith('.')
-      || (segment.startsWith('_') && !(chatDocument && index >= chatIndex)))) throw _invalidTrashRestorePath();
+      || (segment.startsWith('_') && !(chatDocument && index >= chatIndex)
+        && !(topicScenario && (index === attachmentIndex || index === attachmentIndex + 1))))) throw _invalidTrashRestorePath();
     const normalized = _normalizeFolderPath(raw);
     if (!normalized || normalized !== raw) throw _invalidTrashRestorePath();
     return normalized;
@@ -789,12 +795,51 @@
     return operation === 'created-cloud-image-identity' ? _cloudImageJournalDocumentId : undefined;
   }
 
-  async function _readCloudCopyJournal(provider, operation) {
-    return _folderLinksStateForProvider(provider, _cloudCopyJournalDocumentId(operation));
+  async function _readCloudCopyJournal(provider, operation, writeSession = null) {
+    return _folderLinksStateForProvider(provider, _cloudCopyJournalDocumentId(operation), writeSession);
   }
 
   async function _updateCloudCopyJournal(provider, operation, updater, writeSession = null) {
-    return _updateFolderLinksStateForProvider(provider, updater, _cloudCopyJournalDocumentId(operation), writeSession);
+    if (!writeSession) return _updateFolderLinksStateForProvider(provider, updater, _cloudCopyJournalDocumentId(operation));
+    // Only live copies of the same provider/scope/document share this session.
+    // Collect updates that are already waiting when the fresh base arrives;
+    // each member completes only after the combined CAS has been acknowledged.
+    const queue = writeSession.journalUpdates || (writeSession.journalUpdates = []);
+    const pending = new Promise((resolve, reject) => queue.push({ updater, resolve, reject }));
+    if (!writeSession.journalDraining) {
+      writeSession.journalDraining = true;
+      void Promise.resolve().then(async () => {
+        try {
+          while (queue.length) {
+            let batch = null;
+            const errors = new Map();
+            try {
+              const saved = await _updateFolderLinksStateForProvider(provider, state => {
+                batch ||= queue.splice(0);
+                errors.clear();
+                let next = state, accepted = 0;
+                for (const item of batch) {
+                  try { next = item.updater(structuredClone(next)); accepted++; }
+                  catch (error) { errors.set(item, error); }
+                }
+                if (!accepted) throw new Error('複製履歴の更新を適用できません');
+                return next;
+              }, _cloudCopyJournalDocumentId(operation), writeSession);
+              for (const item of batch) {
+                if (errors.has(item)) item.reject(errors.get(item));
+                else item.resolve(saved);
+              }
+            } catch (error) {
+              // A failure before the updater ran (for example an account
+              // switch) still rejects the requests waiting for this write.
+              batch ||= queue.splice(0);
+              for (const item of batch) item.reject(errors.get(item) || error);
+            }
+          }
+        } finally { writeSession.journalDraining = false; }
+      });
+    }
+    return pending;
   }
 
   function _canonicalCloudCopyValue(value) {
@@ -845,56 +890,11 @@
       }
       return previous.promise;
     }
-    const writeSession = {};
+    const journalDocument = _cloudCopyJournalDocumentId(operation) || '';
+    const peer = [..._cloudCopyFlights.values()].find(flight => flight.provider === provider
+      && flight.scope === identity.scope && flight.journalDocument === journalDocument);
+    const writeSession = peer?.writeSession || {};
     identity.writeSession = writeSession;
     const promise = Promise.resolve().then(() => task(identity));
-    const record = { fingerprint: identity.fingerprint, promise, writeSession };
+    const record = { fingerprint: identity.fingerprint, promise, writeSession, provider, scope: identity.scope, journalDocument };
     _cloudCopyFlights.set(identity.key, record);
-    try { return await promise; }
-    finally { if (_cloudCopyFlights.get(identity.key) === record) _cloudCopyFlights.delete(identity.key); }
-  }
-
-  async function _loadCloudCopyOperation(provider, operationId, operation, payload, identity = null) {
-    const resolved = identity || await _cloudCopyIdentity(provider, operationId, operation, payload);
-    const state = await _readCloudCopyJournal(provider, operation);
-    const record = _normalizeOutlinerOperations(state.outliner_operations)
-      .find(row => row.operation_id === operationId) || null;
-    _assertCloudCopyRecord(record, operationId, operation, resolved);
-    return record;
-  }
-
-  async function _listPreparedCloudCopyOperations(provider, operation, limit = 50) {
-    const bounded = Math.max(1, Math.min(50, Number(limit) || 50));
-    const scope = await _folderLinksManagementScope(provider);
-    if (!scope) throw new Error('Cloudファイル操作の保存境界を識別できません');
-    const state = await _readCloudCopyJournal(provider, operation);
-    return _normalizeOutlinerOperations(state.outliner_operations)
-      .filter(record => (record.state === 'prepared' || record.state === 'awaiting_proof')
-        && (!operation || record.operation === operation)
-        && record.scope_id === scope)
-      .slice(0, bounded)
-      .map(record => structuredClone(record));
-  }
-
-  async function _listCompletedCloudCopyOperations(provider, operation, limit = 512) {
-    const bounded = Math.max(1, Math.min(_CLOUD_COPY_COMPLETED_LIMIT, Number(limit) || 512));
-    const scope = await _folderLinksManagementScope(provider);
-    if (!scope) throw new Error('Cloudファイル操作の保存境界を識別できません');
-    const state = await _readCloudCopyJournal(provider, operation);
-    return _normalizeOutlinerOperations(state.outliner_operations)
-      .filter(record => record.state === 'completed'
-        && (!operation || record.operation === operation)
-        && record.scope_id === scope)
-      .slice(-bounded)
-      .map(record => structuredClone(record));
-  }
-
-  async function _prepareCloudCopyOperation(provider, operationId, operation, payload, intent, identity = null) {
-    const resolved = identity || await _cloudCopyIdentity(provider, operationId, operation, payload);
-    let selected = null;
-    await _updateCloudCopyJournal(provider, operation, state => {
-      const operations = _normalizeOutlinerOperations(state.outliner_operations);
-      const previous = operations.find(row => row.operation_id === operationId) || null;
-      _assertCloudCopyRecord(previous, operationId, operation, resolved);
-      selected = previous || {
-        operation_id: operationId, operation, fingerprint: resolved.fingerprint,

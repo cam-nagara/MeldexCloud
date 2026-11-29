@@ -27,7 +27,7 @@
       _outlinerPendingRenames.set(pendingKey, pendingRename);
       let renameOutcome = { ok: false };
       try {
-        const res = await apiPost('/outliner/rename', {
+        const res = await _outlinerRenameRequest({
           old_path: oldPath,
           new_name: nv,
           type: nodeData.type || 'page',
@@ -82,6 +82,35 @@ function _outlinerTreeFormPath(fromPath, responsePath) {
   const cut = Math.max(from.lastIndexOf('/'), from.lastIndexOf('\\'));
   const baseName = next.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
   return (cut >= 0 ? from.slice(0, cut + 1) : '') + baseName;
+}
+
+async function _outlinerRenameRequest(body) {
+  if (!['page', 'scriptnote'].includes(body?.type) || body?.title_only === true || typeof runBackgroundJob !== 'function') {
+    return apiPost('/outliner/rename', body);
+  }
+  const requestOptions = { method: 'POST', body: JSON.stringify(body) };
+  try {
+    const result = await runBackgroundJob('/outliner/rename', { ...body, background: true }, {
+      operationLabel: '名前の変更', operationKind: 'file-rename', operationDelayMs: 0,
+      cancellable: false, pollIntervalMs: 50,
+    });
+    window.MeldexSaveSafety?.reportApiSuccess?.('/outliner/rename', requestOptions, result);
+    if (typeof _scheduleLinkDictionaryRefreshForMutation === 'function') _scheduleLinkDictionaryRefreshForMutation('/outliner/rename');
+    return result;
+  } catch (error) {
+    if (error?.errorStatus) {
+      if (window.MeldexSaveSafety?.enrichError) {
+        window.MeldexSaveSafety.enrichError(error, { detail: error.errorDetail || error.message }, Number(error.errorStatus));
+      } else {
+        error.status = Number(error.errorStatus);
+        error.meldexDetail = error.errorDetail;
+      }
+    }
+    // 完了を確認できない場合は既存の事後確認へ回し、未確認の保存を失敗として再送しない。
+    if (error?.jobId && !error?.jobStatus && !error?.jobError) error.isTimeout = true;
+    window.MeldexSaveSafety?.reportApiError?.('/outliner/rename', requestOptions, error);
+    throw error;
+  }
 }
 
 function _outlinerApplyRenameSuccess(oldPath, newPath, newName, fileId, nodeData, oldName, options) {
@@ -165,13 +194,13 @@ function _outlinerApplyRenameSuccess(oldPath, newPath, newName, fileId, nodeData
   let currentPath = newPath;
   const renameTo = async (fromPath, fileStem, displayTitle) => {
     if (titleOnlyRename) {
-      const res = await apiPost('/outliner/rename', { old_path: fromPath, new_name: displayTitle, type: itemType, title_only: true });
+      const res = await _outlinerRenameRequest({ old_path: fromPath, new_name: displayTitle, type: itemType, title_only: true });
       return { response: res, path: _outlinerTreeFormPath(fromPath, res?.new_path || fromPath) };
     }
-    let res = await apiPost('/outliner/rename', { old_path: fromPath, new_name: fileStem, type: itemType, title_only: false });
+    let res = await _outlinerRenameRequest({ old_path: fromPath, new_name: fileStem, type: itemType, title_only: false });
     let path = _outlinerTreeFormPath(fromPath, res?.new_path || fromPath);
     if (displayTitle && displayTitle !== fileStem) {
-      const titled = await apiPost('/outliner/rename', { old_path: path, new_name: displayTitle, type: itemType, title_only: true });
+      const titled = await _outlinerRenameRequest({ old_path: path, new_name: displayTitle, type: itemType, title_only: true });
       res = { ...res, ...titled, new_path: path, file_id: titled?.file_id || res?.file_id };
     }
     return { response: res, path };

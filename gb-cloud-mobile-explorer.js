@@ -1026,6 +1026,8 @@
     if (_treeClickBridgeInstalled) return;
     _treeClickBridgeInstalled = true;
     const handleTreeClick = (event) => {
+      // 修飾キーはツリーの複数・範囲選択へ渡す。フォルダー移動に変換しない。
+      if (event.ctrlKey || event.metaKey || event.shiftKey) return;
       const sidebar = _sidebar();
       if (!sidebar?.classList?.contains('cloud-mobile-tree-screen-open')) return;
       if (_mode !== 'tree') return;

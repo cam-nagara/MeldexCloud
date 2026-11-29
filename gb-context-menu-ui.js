@@ -59,17 +59,23 @@
 
   function close() {
     if (!active) return;
-    clearTimeout(active.hoverTimer);
-    active.submenu?.remove();
-    active.menu.remove();
-    document.removeEventListener('pointerdown', active.outside, true);
-    document.removeEventListener('keydown', active.keydown, true);
-    document.removeEventListener('mousemove', active.mousemove);
-    const restore = active.restoreFocus;
-    const onClose = active.onClose;
+    const closing = active;
     active = null;
+    clearTimeout(closing.hoverTimer);
+    document.removeEventListener('pointerdown', closing.outside, true);
+    document.removeEventListener('keydown', closing.keydown, true);
+    document.removeEventListener('mousemove', closing.mousemove);
+    const restore = closing.restoreFocus;
+    const onClose = closing.onClose;
+    // フォーカス中の要素を先に消すと一度bodyへ落ち、呼出元へ戻す際にも
+    // 配置計算が走る。接続中に引き渡し、focusイベントで新しいメニューが
+    // 開かれても、この回のメニューだけを除去する。
+    if (restore && !closing.menu.contains(restore) && !closing.submenu?.contains(restore)) {
+      restore.focus?.({ preventScroll: true });
+    }
+    closing.submenu?.remove();
+    closing.menu.remove();
     _notifyLayout();
-    restore?.focus?.({ preventScroll: true });
     try { onClose?.(); } catch (error) { console.warn('[MeldexContextMenuUI] onClose failed', error); }
   }
 
@@ -299,7 +305,7 @@
     return menu;
   }
 
-  global.MeldexContextMenuUI = Object.freeze({ openAt, close, isOpen: () => !!active,
+  global.MeldexContextMenuUI = Object.freeze({ openAt, close, isOpen: () => !!active, notifyLayout: _notifyLayout,
     contains: target => !!(active?.menu.contains(target) || active?.submenu?.contains(target)),
   });
 })(typeof window !== 'undefined' ? window : globalThis);

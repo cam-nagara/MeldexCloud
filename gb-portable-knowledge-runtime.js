@@ -30,6 +30,42 @@
   let worker = null;
   let workerSequence = 0;
   const workerRequests = new Map();
+  let foregroundWork = 0;
+  let publicationGeneration = 0;
+  const publicationWaiters = new Set();
+
+  function _wakePublicationWaiters() {
+    const waiters = [...publicationWaiters];
+    publicationWaiters.clear();
+    waiters.forEach(resolve => resolve());
+  }
+
+  // 待機は保存先の呼出しの外で行う。複数の前景操作は全件終了するまで待つ。
+  function beginForegroundWork() {
+    foregroundWork++;
+    let finished = false;
+    return () => {
+      if (finished) return;
+      finished = true;
+      if (--foregroundWork === 0) _wakePublicationWaiters();
+    };
+  }
+
+  async function _publicationTurn(provider, generation) {
+    while (true) {
+      const current = await _provider();
+      if (generation !== publicationGeneration || _runtimeMode() !== 'dropbox' || current !== provider) {
+        throw new Error('接続先が変わったため、前のアカウントの背景保存を中止しました');
+      }
+      if (!foregroundWork) return;
+      await new Promise(resolve => publicationWaiters.add(resolve));
+    }
+  }
+
+  function _invalidatePublication() {
+    publicationGeneration++;
+    _wakePublicationWaiters();
+  }
 
   function _now() {
     return new Date().toISOString();
@@ -360,14 +396,18 @@
   }
 
   async function _publish(provider, scan, adapter) {
+    const generation = publicationGeneration;
+    await _publicationTurn(provider, generation);
     if (!(await _canPublish(provider))) return { published: 0, readonly: true };
     const kinds = systemStorage().SystemStorageKind;
     const ConflictError = systemStorage().SystemStorageConflictError;
     let published = 0;
     for (const item of scan.publishArtifacts) {
       try {
+        await _publicationTurn(provider, generation);
         const existing = await adapter.load(kinds.PORTABLE_KNOWLEDGE_ARTIFACTS, item.docId).catch(() => null);
         if (!existing) {
+          await _publicationTurn(provider, generation);
           await adapter.save(kinds.PORTABLE_KNOWLEDGE_ARTIFACTS, item.docId, item.artifact, { expectedRevision: null });
         }
         published += 1;
@@ -378,22 +418,24 @@
       }
       if (published % 10 === 0) await _yield();
     }
-    await _publishManifest(adapter, scan.manifest);
+    await _publishManifest(adapter, scan.manifest, provider, generation);
     return { published, readonly: false };
   }
 
-  async function _publishManifest(adapter, scanManifest) {
+  async function _publishManifest(adapter, scanManifest, provider, generation) {
     const kinds = systemStorage().SystemStorageKind;
     const ConflictError = systemStorage().SystemStorageConflictError;
     const deviceDocId = _deviceDocId();
     const MAX_ATTEMPTS = 5;
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      await _publicationTurn(provider, generation);
       const current = await adapter.load(kinds.PORTABLE_KNOWLEDGE_DEVICES, deviceDocId);
       const next = _newManifest(current?.payload);
       Object.assign(next.documents, scanManifest.documents);
       if (current && JSON.stringify(current.payload.documents || {}) === JSON.stringify(next.documents)) return;
       next.updated_at = _now();
       try {
+        await _publicationTurn(provider, generation);
         await adapter.save(kinds.PORTABLE_KNOWLEDGE_DEVICES, deviceDocId, next, { expectedRevision: current ? current.revision : null });
         return;
       } catch (error) {
@@ -577,15 +619,18 @@
   global.addEventListener?.('online', () => schedule('online', 1000));
   global.addEventListener?.('focus', () => schedule('focus', 1500));
   global.addEventListener?.('meldex:mode-changed', () => {
+    _invalidatePublication();
     initialized = false;
     schedule('mode-change', 500);
   });
+  global.addEventListener?.('meldex:dropbox-auth-session-changed', _invalidatePublication);
   document.addEventListener?.('visibilitychange', () => {
     if (document.visibilityState === 'visible') schedule('visible', 1000);
   });
   setInterval(() => schedule('periodic', 0), SYNC_INTERVAL_MS);
 
   global.MeldexPortableKnowledge = Object.freeze({
+    beginForegroundWork,
     isAvailable,
     initialize,
     schedule,

@@ -1,3 +1,5 @@
+      } else if (e.clientX < rect.right) {
+        tabEl.classList.add('drag-over-right');
         return;
       }
     }
@@ -896,5 +898,3 @@ async function _gbAppApiFetchDoFetch(url, requestOpts, timeoutMs, consumeRespons
     if (externalSignal && onExternalAbort) externalSignal.removeEventListener('abort', onExternalAbort);
   }
 }
-
-// Leave HTTP/1 connection slots for saves and the newly opened document.

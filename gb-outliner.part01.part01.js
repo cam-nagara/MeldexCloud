@@ -397,8 +397,6 @@ async function loadOutliner(options) {
   }
 
   const loadGeneration = ++_outlinerLoadGeneration;
-  _outlinerAutoExpandScheduled = 0;
-  _outlinerAutoExpandOverflowNotified = false;
   const loadPromise = (async () => {
     const useLoadingIndicator = !opts.suppressLoading;
     const loading = useLoadingIndicator ? showLoading('フォルダを読み込み中...', { key: 'outliner' }) : null;
@@ -406,7 +404,11 @@ async function loadOutliner(options) {
     try {
       // フォルダツリー改修Phase4: 再読込前に未開始のサムネイル/形式アイコン取得と
       // 監視をすべて後始末する（設定OFF切替後の再読込もこの経路を通る）
-      window.GBOutlinerThumbnails?.resetAll();
+      const prepareRender = () => {
+        _outlinerAutoExpandScheduled = 0;
+        _outlinerAutoExpandOverflowNotified = false;
+        window.GBOutlinerThumbnails?.resetAll();
+      };
       if (typeof _primeFileLockCacheFromStorage === 'function') _primeFileLockCacheFromStorage();
       // スクロール位置を保存してから再読み込み
       const tree = document.getElementById('tree-scroll-container');
@@ -419,7 +421,15 @@ async function loadOutliner(options) {
           }
           return { stale: true };
         }
-        renderOutlinerMultiRoot(Array.isArray(roots) ? roots : []);
+        const rootList = Array.isArray(roots) ? roots : [];
+        // 起動の確認が遅れても、同じ根元の応答で操作中の枝と位置を作り直さない。
+        if (opts.preserveUnchangedRoots && !opts.force && _outlinerHasUnchangedRoots(rootList)) {
+          if (typeof _registerFileIds === 'function') _registerFileIds(_outlinerVisibleRoots(rootList));
+          _outlinerLastLoadCompletedAt = _outlinerNowMs();
+          return { reused: true };
+        }
+        prepareRender();
+        renderOutlinerMultiRoot(rootList);
         rendered = true;
         if (typeof _logPerfEvent === 'function') {
           _logPerfEvent('outliner.load.roots', perfStartedAt, {
@@ -427,6 +437,7 @@ async function loadOutliner(options) {
           });
         }
       } catch (e) {
+        if (opts.preserveUnchangedRoots && !opts.force && _outlinerHasRenderedTree()) throw e;
         // フォールバック: 従来のルートフォルダルート
         try {
           const items = await apiFetch('/browse?all_files=true&form_hierarchy=true');
@@ -436,6 +447,7 @@ async function loadOutliner(options) {
             }
             return { stale: true };
           }
+          prepareRender();
           renderOutlinerLegacy(items);
           rendered = true;
           if (typeof _logPerfEvent === 'function') {
@@ -446,6 +458,7 @@ async function loadOutliner(options) {
           }
         } catch (e2) {
           if (loadGeneration === _outlinerLoadGeneration) {
+            prepareRender();
             renderOutlinerLegacy([]);
             rendered = true;
           }
@@ -745,23 +758,17 @@ function renderOutlinerLegacy(items) {
   }
 }
 
-function renderOutlinerMultiRoot(roots) {
-  const el = document.getElementById('outliner-tree');
-  _unregisterTreeSubtree(el);
-  el.innerHTML = '';
+function _outlinerVisibleRoots(roots) {
   // ワークスペース由来のルートはワークスペースセクション側で表示するため、ソースフォルダセクションには描画しない
-  const visibleRoots = roots.filter(r => r.visible
+  return roots.filter(r => r.visible
     && !(r.kind === 'workspace' || r.workspaceId)
     && !(typeof isOutlinerDeletePendingPath === 'function' && isOutlinerDeletePendingPath(r.path)));
-  OUTLINER_CONFLICT_PATHS.clear();
-  _registerOutlinerConflictPaths(visibleRoots);
-  if (typeof _registerFileIds === 'function') _registerFileIds(visibleRoots);
+}
 
-  // 各ルートを通常のフォルダノードとしてツリーに追加（_isRootフラグ付き）
-  const fragment = document.createDocumentFragment();
-  for (const root of visibleRoots) {
+function _outlinerRootItems(roots) {
+  return _outlinerVisibleRoots(roots).map(root => {
     const isWorkspaceRoot = root.kind === 'workspace' || !!root.workspaceId;
-    const rootItem = {
+    return {
       name: root.name,
       type: 'folder',
       path: root.path,
@@ -774,7 +781,36 @@ function renderOutlinerMultiRoot(roots) {
       file_id: root.file_id || '',
       _isRoot: true,
     };
-    fragment.appendChild(createTreeNodeFromBrowse(rootItem, root.path));
+  });
+}
+
+function _outlinerHasUnchangedRoots(roots) {
+  const tree = document.getElementById('outliner-tree');
+  const nodes = Array.from(tree?.querySelectorAll(':scope > .tree-node') || []);
+  if (!nodes.length) return false;
+  const items = _outlinerRootItems(roots);
+  if (nodes.length !== items.length) return false;
+  const keys = ['name', 'type', 'path', 'sourceId', 'provider', 'dropboxPath', 'needsMapping', 'rootKind', 'workspaceId', 'file_id', '_isRoot'];
+  const signature = item => JSON.stringify(keys.map(key => item?.[key]));
+  const current = nodes.map(node => signature(node._nodeData)).sort();
+  const incoming = items.map(signature).sort();
+  return current.every((value, index) => value === incoming[index]);
+}
+
+function renderOutlinerMultiRoot(roots) {
+  const el = document.getElementById('outliner-tree');
+  _unregisterTreeSubtree(el);
+  el.innerHTML = '';
+  const visibleRoots = _outlinerVisibleRoots(roots);
+  const rootItems = _outlinerRootItems(visibleRoots);
+  OUTLINER_CONFLICT_PATHS.clear();
+  _registerOutlinerConflictPaths(visibleRoots);
+  if (typeof _registerFileIds === 'function') _registerFileIds(visibleRoots);
+
+  // 各ルートを通常のフォルダノードとしてツリーに追加（_isRootフラグ付き）
+  const fragment = document.createDocumentFragment();
+  for (const rootItem of rootItems) {
+    fragment.appendChild(createTreeNodeFromBrowse(rootItem, rootItem.path));
   }
   el.appendChild(fragment);
   window.dispatchEvent(new CustomEvent('meldex:outliner-rendered'));

@@ -498,13 +498,23 @@ const GBPaneBridge = (() => {
     return items;
   }
 
+  let _scrollRestoreBatch = null;
+
   function _applyScrollState(root, scrolls) {
     for (const item of (scrolls || [])) {
       const el = _scopedSelector(root, item.selector);
       if (!el) continue;
-      el.scrollLeft = item.left || 0;
-      el.scrollTop = item.top || 0;
+      const entry = [el, item.left || 0, item.top || 0];
+      // 同期の組み立てが終わってから復元する。要素自体を控え、途中で
+      // 詳細が別の文書へ交換されても、その新しい内容へ位置を引き継がない。
+      if (_scrollRestoreBatch) _scrollRestoreBatch.push(entry);
+      else _writeScrollState(...entry);
     }
+  }
+
+  function _writeScrollState(el, left, top) {
+    el.scrollLeft = left;
+    el.scrollTop = top;
   }
 
   function _applyScopedDetailTab(root, tabName) {
@@ -1172,26 +1182,35 @@ const GBPaneBridge = (() => {
 
   // render後: 各ペインのアクティブタブに応じてコンテンツをマウント
   function _afterRender() {
-    for (const info of _virtualPanesBeforeRender) {
-      if (info?.contentEl?.isConnected && info.node?.id) GBLayout.paneMap[info.node.id] = info;
+    const previousScrollBatch = _scrollRestoreBatch;
+    const scrollBatch = [];
+    _scrollRestoreBatch = scrollBatch;
+    try {
+      for (const info of _virtualPanesBeforeRender) {
+        if (info?.contentEl?.isConnected && info.node?.id) GBLayout.paneMap[info.node.id] = info;
+      }
+      _virtualPanesBeforeRender = [];
+      _mountAllPanes();
+      _pruneOrphanPaneState();
+      // アクティブペインのタブタイプを state.view に同期
+      _syncStateView();
+      // 取り消し・やり直しの対象スコープをアクティブタブへ追随させる（パネル取り違え対策）
+      if (typeof _meldexSyncActiveTabHistoryScope === 'function') _meldexSyncActiveTabHistoryScope();
+      _mountFloatingAnnotationUi();
+      // 詳細パネル・ビューワーをアクティブペインに同期
+      _syncDetailForActivePane(GBLayout.activePane);
+      // ツールボタンの active 状態をパネル表示状態に同期
+      _syncToolButtonStates();
+      if (typeof GBAppLayouts !== 'undefined' && typeof GBAppLayouts.syncButtons === 'function') {
+        GBAppLayouts.syncButtons();
+      }
+      // render後のDOMに対してアイコン置換
+      if (typeof replaceIcons === 'function') replaceIcons();
+    } finally {
+      _scrollRestoreBatch = previousScrollBatch;
+      if (previousScrollBatch) previousScrollBatch.push(...scrollBatch);
+      else scrollBatch.forEach(entry => _writeScrollState(...entry));
     }
-    _virtualPanesBeforeRender = [];
-    _mountAllPanes();
-    _pruneOrphanPaneState();
-    // アクティブペインのタブタイプを state.view に同期
-    _syncStateView();
-    // 取り消し・やり直しの対象スコープをアクティブタブへ追随させる（パネル取り違え対策）
-    if (typeof _meldexSyncActiveTabHistoryScope === 'function') _meldexSyncActiveTabHistoryScope();
-    _mountFloatingAnnotationUi();
-    // 詳細パネル・ビューワーをアクティブペインに同期
-    _syncDetailForActivePane(GBLayout.activePane);
-    // ツールボタンの active 状態をパネル表示状態に同期
-    _syncToolButtonStates();
-    if (typeof GBAppLayouts !== 'undefined' && typeof GBAppLayouts.syncButtons === 'function') {
-      GBAppLayouts.syncButtons();
-    }
-    // render後のDOMに対してアイコン置換
-    if (typeof replaceIcons === 'function') replaceIcons();
   }
 
   function _pruneOrphanPaneState() {

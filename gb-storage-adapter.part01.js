@@ -1114,22 +1114,30 @@
             || checked.location !== JSON.stringify(this._dropboxLocation(current))) {
           this._metaCache.delete(current);
           this._metaCheckedAt.delete(current);
-          meta = await this.getMetadata(current);
+          // The preceding segment (or workspace root) is already known here.
+          // Ask the service about this directory itself, without another
+          // ancestor-list cache hint. Its access/type checks still run.
+          meta = await this.getMetadata(current, { skipMissingGuard: true });
         }
         if (meta?.['.tag'] === 'folder') continue;
         if (meta) throw new Error(`フォルダと同じパスにファイルがあります: ${current}`);
+        let createdMeta = null;
         try {
           const location = this._dropboxLocation(current);
-          await this._rpc('files/create_folder_v2', {
+          const locationKey = JSON.stringify(location);
+          const created = await this._rpc('files/create_folder_v2', {
             path: location.path,
             autorename: false,
           }, location);
+          if (created?.metadata?.['.tag'] === 'folder'
+              && locationKey === JSON.stringify(this._dropboxLocation(current))) createdMeta = created.metadata;
         } catch (err) {
           this._forgetMetaSelf(current);
           const existing = await this.statPath(current);
           if (!existing || existing.kind !== 'directory') throw err;
         }
         this._forgetMetaSelf(current);
+        if (createdMeta) this._rememberMeta(current, createdMeta);
       }
       return new DropboxDirectoryHandle(this, normalized);
     }

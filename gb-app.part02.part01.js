@@ -790,7 +790,23 @@ async function _gbAppApiFetchDoFetch(url, requestOpts, timeoutMs, consumeRespons
 // Startup/background reads must not queue a user mutation behind all six
 // browser connections. Do not cancel these reads or change their results.
 let _gbAppRegularRequests = 0;
+let _gbAppForegroundCopies = 0;
 const _gbAppRegularRequestQueue = [];
+function _gbAppDrainRegularRequests() {
+  while (!_gbAppForegroundCopies && _gbAppRegularRequests < 3 && _gbAppRegularRequestQueue.length) {
+    _gbAppRegularRequestQueue.shift().start();
+  }
+}
+function _gbAppBeginForegroundCopy() {
+  _gbAppForegroundCopies++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    _gbAppForegroundCopies--;
+    _gbAppDrainRegularRequests();
+  };
+}
 function _gbAppApiFetchAcquireLane(path, opts) {
   const endpoint = String(path || '').split('?', 1)[0].replace(/^\/api/, '');
   const backgroundWrite = ['/beta/consent', '/beta/feedback-template', '/staff-registry/upsert', '/debugger/flush'].includes(endpoint);
@@ -799,6 +815,14 @@ function _gbAppApiFetchAcquireLane(path, opts) {
   const signal = opts?.signal;
   const abortError = () => Object.assign(new Error('リクエストが中断されました'), {name:'AbortError'});
   if (signal?.aborted) return Promise.reject(abortError());
+  const durableFolderWrite = opts?.background !== true
+    && ['/folder-links/batch/add', '/outliner/restore', '/outliner/restore-batch'].includes(endpoint);
+  if (_gbAppApiFetchMethod(opts) === 'POST' && (durableFolderWrite || (opts?.priority === 'high'
+      && ['/outliner/duplicate', '/outliner/save-as'].includes(endpoint)))) {
+    // Keep already running reads and visible reads alive. Only new background
+    // reads wait for the durable folder write response, including its failure cleanup.
+    return Promise.resolve(_gbAppBeginForegroundCopy());
+  }
   if (!regular) return Promise.resolve(() => {});
   return new Promise((resolve, reject) => {
     const entry = {
@@ -810,7 +834,7 @@ function _gbAppApiFetchAcquireLane(path, opts) {
           if (released) return;
           released = true;
           _gbAppRegularRequests--;
-          _gbAppRegularRequestQueue.shift()?.start();
+          _gbAppDrainRegularRequests();
         });
       },
       abort() {
@@ -821,7 +845,7 @@ function _gbAppApiFetchAcquireLane(path, opts) {
         reject(abortError());
       },
     };
-    if (_gbAppRegularRequests < 3) entry.start();
+    if (!_gbAppForegroundCopies && _gbAppRegularRequests < 3) entry.start();
     else {
       _gbAppRegularRequestQueue.push(entry);
       signal?.addEventListener('abort', entry.abort, {once:true});
@@ -1195,11 +1219,17 @@ function _gbAppNotifyPathsWritten(path, body, result) {
   try {
     const paths = new Set();
     const add = value => { if (typeof value === 'string' && value && value.length < 2048) paths.add(value.replace(/\\/g, '/')); };
-    const query = new URLSearchParams(String(path || '').split('?')[1] || '');
-    ['path', 'db_path', 'dbPath', 'folder'].forEach(key => add(query.get(key)));
-    if (body && typeof body === 'object') {
-      ['path', 'file_path', 'entry_path', 'folder_path', 'db_path', 'dbPath', 'src', 'dst', 'old_path', 'new_path', 'target', 'dest'].forEach(key => add(body[key]));
-      if (Array.isArray(body.paths)) body.paths.slice(0, 200).forEach(add);
+    const endpoint = String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '');
+    if (['/pdf-pages/edit-output', '/pdf-pages/ocr/export'].includes(endpoint)) {
+      // 別名保存は原本を変更しない。原本を表示する別の面を再読込しない。
+      add(result?.destination || result?.path || body?.destination);
+    } else {
+      const query = new URLSearchParams(String(path || '').split('?')[1] || '');
+      ['path', 'db_path', 'dbPath', 'folder'].forEach(key => add(query.get(key)));
+      if (body && typeof body === 'object') {
+        ['path', 'file_path', 'entry_path', 'folder_path', 'db_path', 'dbPath', 'src', 'dst', 'old_path', 'new_path', 'target', 'dest'].forEach(key => add(body[key]));
+        if (Array.isArray(body.paths)) body.paths.slice(0, 200).forEach(add);
+      }
     }
     // 名前変更・移動は、応答の新しい場所と組にして知らせる（埋め込みの参照を追従させる）。
     const renamed = [];
@@ -1231,25 +1261,30 @@ async function apiPost(path, body, options = {}) {
       || { body: { ...body, operation_id: crypto.randomUUID() }, key: '' };
     body = prepared.body; stableCopyKey = prepared.key;
   }
-  if (typeof _gbAppNotifyEntityValuesChanged === 'function') _gbAppNotifyEntityValuesChanged(path, 'pending', body);
-  let result;
+  const copyEndpoint = String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '');
+  const finishCopy = options?.priority === 'high' && ['/outliner/duplicate', '/outliner/save-as'].includes(copyEndpoint)
+    ? _gbAppBeginForegroundCopy() : null;
   try {
-    result = await apiFetch(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      ...(options || {}),
-    });
-  } catch (error) {
-    if (typeof _gbAppNotifyEntityValuesChanged === 'function') setTimeout(() => _gbAppNotifyEntityValuesChanged(path, 'failed', body), 0);
-    throw error;
-  }
-  window.MeldexStableCopyOperationIds?.complete(stableCopyKey);
-  window.MeldexChatManagementSheet?.notifyMutation?.(path, body);
-  _scheduleLinkDictionaryRefreshForMutation(path);
-  if (typeof _gbAppNotifyEntityValuesChanged === 'function') _gbAppNotifyEntityValuesChanged(path, 'saved', body);
-  _gbAppNotifyPathsWritten(path, body, result);
-  return result;
+    if (typeof _gbAppNotifyEntityValuesChanged === 'function') _gbAppNotifyEntityValuesChanged(path, 'pending', body);
+    let result;
+    try {
+      result = await apiFetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        ...(options || {}),
+      });
+    } catch (error) {
+      if (typeof _gbAppNotifyEntityValuesChanged === 'function') setTimeout(() => _gbAppNotifyEntityValuesChanged(path, 'failed', body), 0);
+      throw error;
+    }
+    window.MeldexStableCopyOperationIds?.complete(stableCopyKey);
+    window.MeldexChatManagementSheet?.notifyMutation?.(path, body);
+    _scheduleLinkDictionaryRefreshForMutation(path);
+    if (typeof _gbAppNotifyEntityValuesChanged === 'function') _gbAppNotifyEntityValuesChanged(path, 'saved', body);
+    _gbAppNotifyPathsWritten(path, body, result);
+    return result;
+  } finally { finishCopy?.(); }
 }
 
 /* ==============================

@@ -991,16 +991,27 @@
     }
   }
 
-  function _openDb() {
-    return new Promise((resolve, reject) => {
+  let _dbPromise = null;
+  function _openDb(isolated = false) {
+    if (!isolated && _dbPromise) return _dbPromise;
+    const pending = new Promise((resolve, reject) => {
       const req = indexedDB.open(DB_NAME, 1);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        const invalidate = () => { if (_dbPromise === pending) _dbPromise = null; };
+        db.onversionchange = () => { invalidate(); db.close(); };
+        db.onclose = invalidate;
+        resolve(db);
+      };
       req.onerror = () => reject(req.error || new Error('Dropbox 認証DBを開けません'));
     });
+    if (!isolated) _dbPromise = pending;
+    void pending.catch(() => { if (_dbPromise === pending) _dbPromise = null; });
+    return pending;
   }
 
   async function _idbGet(key) {
@@ -1011,8 +1022,6 @@
       const req = store.get(key);
       req.onsuccess = () => resolve(req.result || null);
       req.onerror = () => reject(req.error || new Error('Dropbox 認証DB読み込み失敗'));
-      tx.oncomplete = () => db.close();
-      tx.onerror = () => db.close();
     });
   }
 
@@ -1024,8 +1033,6 @@
       const req = store.put(value, key);
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error || new Error('Dropbox 認証DB保存失敗'));
-      tx.oncomplete = () => db.close();
-      tx.onerror = () => db.close();
     });
   }
 
@@ -1037,8 +1044,6 @@
       const req = store.delete(key);
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error || new Error('Dropbox 認証DB削除失敗'));
-      tx.oncomplete = () => db.close();
-      tx.onerror = () => db.close();
     });
   }
 
@@ -1526,7 +1531,7 @@
   }
 
   async function _updateHomeHandoffSession(change) {
-    const db = await _openDb();
+    const db = await _openDb(true);
     try {
       return await new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite'), store = tx.objectStore(STORE_NAME);
@@ -1724,12 +1729,15 @@
     return session;
   }
 
-  async function getValidAccessToken(expectedAccountId) {
-    const session = await getValidSession();
+  function _accessTokenForSession(session, expectedAccountId) {
     if (expectedAccountId && String(session?.accountId || session?.account?.account_id || '') !== expectedAccountId) {
       throw Object.assign(new Error('Dropboxアカウントが変わりました。読み直してください'), { status: 409 });
     }
     return session?.accessToken || '';
+  }
+
+  async function getValidAccessToken(expectedAccountId) {
+    return _accessTokenForSession(await getValidSession(), expectedAccountId);
   }
 
   async function beginAuth(options) {
@@ -1861,10 +1869,14 @@
     throw new Error(`${label || 'Dropbox API'} の呼び出しに失敗しました: ${lastError?.message || String(lastError)}`);
   }
 
-  async function _fileApiHeaders(route, baseHeaders, options) {
+  async function _fileApiHeaders(route, baseHeaders, options, session) {
     const headers = { ...(baseHeaders || {}) };
     if (/^files\//.test(String(route || ''))) {
-      const pathRoot = await getPathRootHeader(options?.namespaceKind);
+      // Token and namespace belong to one fresh request snapshot. A later
+      // request (including a 401 retry) reads the current session again.
+      if (session?.account) _accountRootInfo = session.account.root_info || null;
+      const pathRoot = session?.account ? _pathRootHeaderFromAccount(session.account, options?.namespaceKind)
+        : await getPathRootHeader(options?.namespaceKind);
       if (pathRoot) headers['Dropbox-API-Path-Root'] = pathRoot;
     }
     return headers;
@@ -1875,6 +1887,13 @@
       return '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0');
     });
   }
+
+  const _responseAccountIds = new WeakMap();
+  function _rememberResponseAccount(response, session) {
+    _responseAccountIds.set(response, String(session?.accountId || session?.account?.account_id || ''));
+    return response;
+  }
+  function getResponseAccountId(response) { return _responseAccountIds.get(response) || ''; }
 
   async function _refreshAfterUnauthorized() {
     const session = await getSession();
@@ -1968,14 +1987,15 @@
   async function apiRpc(route, body, options) {
     if (route === 'files/get_metadata' || route === 'files/list_folder') await _guardMissingRead(body?.path, options);
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const token = await getValidAccessToken();
+      const session = await getValidSession();
+      const token = _accessTokenForSession(session);
       if (!token) throw new Error('Dropboxへもう一度接続してください');
       const response = await _fetchDropboxWithRetry(route, async () => fetch('https://api.dropboxapi.com/2/' + String(route || '').replace(/^\/+/, ''), {
         method: 'POST',
         headers: await _fileApiHeaders(route, {
           Authorization: 'Bearer ' + token,
           'Content-Type': 'application/json',
-        }, options),
+        }, options, session),
         body: body == null ? 'null' : JSON.stringify(body),
       }), _isMediaRead(route, body?.path));
       if (response.ok) {
@@ -2005,14 +2025,15 @@
   // （2026-11-26 利用者報告）。本文・応答ともJSON（縮小表示はbase64）。画像の読み込みと同じ枠（同時2本）で送る。
   async function apiThumbnailBatch(entries, options) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const token = await getValidAccessToken();
+      const session = await getValidSession();
+      const token = _accessTokenForSession(session);
       if (!token) throw new Error('Dropboxへもう一度接続してください');
       const response = await _fetchDropboxWithRetry('files/get_thumbnail_batch', async () => fetch('https://content.dropboxapi.com/2/files/get_thumbnail_batch', {
         method: 'POST',
         headers: await _fileApiHeaders('files/get_thumbnail_batch', {
           Authorization: 'Bearer ' + token,
           'Content-Type': 'application/json',
-        }, options),
+        }, options, session),
         body: JSON.stringify({ entries: entries || [] }),
       }), true);
       if (response.ok) {
@@ -2033,7 +2054,8 @@
   async function apiContent(route, arg, init, options) {
     if (route === 'files/download') await _guardMissingRead(arg?.path, options);
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const token = await getValidAccessToken(options?.expectedAccountId);
+      const session = await getValidSession();
+      const token = _accessTokenForSession(session, options?.expectedAccountId);
       if (!token) throw new Error('Dropboxへもう一度接続してください');
       const requestInit = init ? { ...init } : {};
       requestInit.method = requestInit.method || 'POST';
@@ -2041,7 +2063,7 @@
         Authorization: 'Bearer ' + token,
         'Dropbox-API-Arg': _jsonHeaderValue(arg || {}),
         ...(requestInit.headers || {}),
-      }, options);
+      }, options, session);
       const response = await _fetchDropboxWithRetry(route, async () => {
         const result = await fetch('https://content.dropboxapi.com/2/' + String(route || '').replace(/^\/+/, ''), requestInit);
         // Keep the slot until the download body finishes, not just its headers.
@@ -2074,7 +2096,7 @@
       }, _isMediaRead(route, arg?.path));
       if (response.ok) {
         if (/^files\/(?:upload|upload_session\/finish)/.test(route)) _invalidateReadFolders(arg?.path || arg?.commit?.path, options);
-        return response;
+        return _rememberResponseAccount(response, session);
       }
       if (response.status === 401 && attempt === 0 && await _refreshAfterUnauthorized()) {
         continue;
@@ -2151,6 +2173,7 @@
     hasConnection,
     getValidSession,
     getValidAccessToken,
+    getResponseAccountId,
     clearSession,
     clearPending,
     getPendingAuth,
@@ -5326,22 +5349,30 @@
             || checked.location !== JSON.stringify(this._dropboxLocation(current))) {
           this._metaCache.delete(current);
           this._metaCheckedAt.delete(current);
-          meta = await this.getMetadata(current);
+          // The preceding segment (or workspace root) is already known here.
+          // Ask the service about this directory itself, without another
+          // ancestor-list cache hint. Its access/type checks still run.
+          meta = await this.getMetadata(current, { skipMissingGuard: true });
         }
         if (meta?.['.tag'] === 'folder') continue;
         if (meta) throw new Error(`フォルダと同じパスにファイルがあります: ${current}`);
+        let createdMeta = null;
         try {
           const location = this._dropboxLocation(current);
-          await this._rpc('files/create_folder_v2', {
+          const locationKey = JSON.stringify(location);
+          const created = await this._rpc('files/create_folder_v2', {
             path: location.path,
             autorename: false,
           }, location);
+          if (created?.metadata?.['.tag'] === 'folder'
+              && locationKey === JSON.stringify(this._dropboxLocation(current))) createdMeta = created.metadata;
         } catch (err) {
           this._forgetMetaSelf(current);
           const existing = await this.statPath(current);
           if (!existing || existing.kind !== 'directory') throw err;
         }
         this._forgetMetaSelf(current);
+        if (createdMeta) this._rememberMeta(current, createdMeta);
       }
       return new DropboxDirectoryHandle(this, normalized);
     }
@@ -9678,46 +9709,86 @@
     });
   }
 
-  async function _readManagementPayload(provider, kind, documentId) {
-    const adapter = await _managementAdapter(provider, kind);
-    const record = await adapter.load(kind, documentId);
-    return { adapter, record, payload: record?.payload || null };
-  }
-
-  async function _writeManagementPayload(provider, kind, documentId, updater, retries = 5, writeSession = null) {
-    let adapter = await _managementAdapter(provider, kind);
-    let session = null;
-    if (writeSession) {
-      const description = await adapter.describe?.();
-      const account = await window.MeldexDropboxAuth?.getCurrentAccount?.(false);
+  async function _readManagementPayload(provider, kind, documentId, writeSession = null) {
+    while (writeSession?._pendingWrite) await writeSession._pendingWrite;
+    if (writeSession?._initialRead) return writeSession._initialRead;
+    const reading = (async () => {
+      const adapter = await _managementAdapter(provider, kind);
+      let session = null;
+      const description = writeSession && await adapter.describe?.();
+      const account = description && await window.MeldexDropboxAuth?.getCurrentAccount?.(false);
       if (description && account?.account_id) {
         const scope = JSON.stringify([account.account_id, description.boundary, description.management_root, description.namespace_kind, kind, documentId]);
         if (writeSession.scope && (writeSession.scope !== scope || writeSession.provider !== provider)) {
           throw new Error('複製中に保存先またはアカウントが変わったため停止しました');
         }
-        if (!writeSession.scope) Object.assign(writeSession, { scope, provider, adapter });
-        adapter = writeSession.adapter;
+        if (!writeSession.scope) Object.assign(writeSession, { scope, provider, adapter, expectedAccountId: account.account_id });
         session = writeSession;
-      } else if (writeSession.scope) throw new Error('複製中の保存先またはアカウントを確認できません');
-    }
-    let lastError = null;
-    for (let attempt = 0; attempt < retries; attempt += 1) {
-      const current = session?.record || await adapter.load(kind, documentId);
-      const next = await updater(current?.payload || null);
-      try {
-        const saved = await adapter.save(kind, documentId, next, {
-          expectedRevision: current?.revision ?? null,
-          baseRecord: current,
-        });
-        if (session) session.record = saved;
-        return saved;
-      } catch (error) {
-        if (session) delete session.record;
-        lastError = error;
-        if (error?.name !== 'SystemStorageConflictError' && error?.code !== 'system_storage_conflict') throw error;
+      } else if (writeSession?.scope) throw new Error('複製中の保存先またはアカウントを確認できません');
+      const record = session && Object.prototype.hasOwnProperty.call(session, 'record') ? session.record
+        : await adapter.load(kind, documentId, session ? { expectedAccountId: session.expectedAccountId } : undefined);
+      if (session) {
+        const current = await window.MeldexDropboxAuth?.getCurrentAccount?.(false);
+        if (current?.account_id !== session.expectedAccountId) throw new Error('複製中にアカウントが変わったため停止しました');
+        session.record = record;
       }
+      return { adapter, record, payload: record?.payload || null };
+    })();
+    if (writeSession) writeSession._initialRead = reading;
+    try { return await reading; }
+    finally { if (writeSession?._initialRead === reading) delete writeSession._initialRead; }
+  }
+
+  async function _writeManagementPayload(provider, kind, documentId, updater, retries = 5, writeSession = null) {
+    // 同じ画面の並行コピーは同じ保存記録を順番に更新する。保存拒否でも次の更新を止めない。
+    const previousWrite = writeSession?._pendingWrite;
+    let releaseWrite, pendingWrite;
+    if (writeSession) {
+      pendingWrite = new Promise(resolve => { releaseWrite = resolve; });
+      writeSession._pendingWrite = pendingWrite;
     }
-    throw lastError;
+    try {
+      if (previousWrite) await previousWrite;
+      if (writeSession?._initialRead) await writeSession._initialRead;
+      let adapter = await _managementAdapter(provider, kind);
+      let session = null;
+      if (writeSession) {
+        const description = await adapter.describe?.();
+        const account = await window.MeldexDropboxAuth?.getCurrentAccount?.(false);
+        if (description && account?.account_id) {
+          const scope = JSON.stringify([account.account_id, description.boundary, description.management_root, description.namespace_kind, kind, documentId]);
+          if (writeSession.scope && (writeSession.scope !== scope || writeSession.provider !== provider)) {
+            throw new Error('複製中に保存先またはアカウントが変わったため停止しました');
+          }
+          if (!writeSession.scope) Object.assign(writeSession, { scope, provider, adapter, expectedAccountId: account.account_id });
+          adapter = writeSession.adapter;
+          session = writeSession;
+        } else if (writeSession.scope) throw new Error('複製中の保存先またはアカウントを確認できません');
+      }
+      let lastError = null;
+      for (let attempt = 0; attempt < retries; attempt += 1) {
+        const current = session && Object.prototype.hasOwnProperty.call(session, 'record') ? session.record
+          : await adapter.load(kind, documentId, session ? { expectedAccountId: session.expectedAccountId } : undefined);
+        const next = await updater(current?.payload || null);
+        try {
+          const saved = await adapter.save(kind, documentId, next, {
+            expectedRevision: current?.revision ?? null,
+            baseRecord: current,
+            ...(session ? { expectedAccountId: session.expectedAccountId, reuseLoadedBaseWithExpectedAccount: true } : {}),
+          });
+          if (session) session.record = saved;
+          return saved;
+        } catch (error) {
+          if (session) delete session.record;
+          lastError = error;
+          if (error?.name !== 'SystemStorageConflictError' && error?.code !== 'system_storage_conflict') throw error;
+        }
+      }
+      throw lastError;
+    } finally {
+      releaseWrite?.();
+      if (writeSession && writeSession._pendingWrite === pendingWrite) delete writeSession._pendingWrite;
+    }
   }
 
   async function _pwaWorkspaceDescriptor() {
@@ -10002,10 +10073,10 @@
     return _folderLinksStore();
   }
 
-  async function _readFolderLinksManaged(provider, documentId = FOLDER_LINKS_DOCUMENT_ID) {
+  async function _readFolderLinksManaged(provider, documentId = FOLDER_LINKS_DOCUMENT_ID, writeSession = null) {
     const kind = window.MeldexSystemStorage?.SystemStorageKind?.FOLDER_ASSOCIATIONS;
     if (!provider || !kind) throw new Error('フォルダ関連付けの管理データ契約が未初期化です');
-    const managed = await _readManagementPayload(provider, kind, documentId);
+    const managed = await _readManagementPayload(provider, kind, documentId, writeSession);
     const current = managed.payload;
     if (!current) return { links: documentId === FOLDER_LINKS_DOCUMENT_ID ? await _readFolderLinks(provider) : [], requests: [], outliner_operations: [] };
     const currentRaw = Array.isArray(current) ? current : current?.links;
@@ -12327,29 +12398,35 @@
     };
     if (_runtime()?.isBrowserDataMode?.()) {
       const endpoint = String(path || '').split('?')[0].replace(/^\/api/, '');
-      const changesUiConfig = _requestMethod(requestOpts) !== 'GET'
-        && (endpoint === '/ui-config' || /^\/ui-config\/history\/[^/]+\/restore$/.test(endpoint));
-      const send = () => _pwaJsonRequest(path, requestOpts);
-      let localResult;
-      if (changesUiConfig) {
-        // The browser implementation awaits hashing/history before publishing.
-        // Serialize both ordinary saves and restores, including other tabs.
-        const run = () => globalThis.navigator?.locks?.request
-          ? navigator.locks.request(PWA_UI_CONFIG_KEY, send) : send();
-        const pending = _pwaUiConfigWriteTail.catch(() => {}).then(run);
-        _pwaUiConfigWriteTail = pending;
-        localResult = await pending;
-      } else localResult = await send();
-      if (localResult === NOT_HANDLED) {
-        _logCompare({ ...logBase, adapter: `${mode}-unhandled`, durationMs: Math.round(performance.now() - started) });
-        const err = new Error('この操作を完了できませんでした。画面を更新してもう一度試してください。');
-        err.status = 500;
-        err.code = 'cloud_route_unwired';
-        err.route = String(path || '');
-        throw err;
-      }
-      _logCompare({ ...logBase, adapter: mode, durationMs: Math.round(performance.now() - started) });
-      return localResult;
+      // 背景同期の結果を待つ検索・チャット等を、この待機へ巻き込まない。
+      const prioritizesCopy = ['/outliner/duplicate', '/outliner/save-as', '/active-lock', '/active-lock/acquire-batch'].includes(endpoint);
+      const finishForeground = prioritizesCopy && !['GET', 'HEAD', 'OPTIONS'].includes(_requestMethod(requestOpts)) && requestOpts.background !== true
+        ? window.MeldexPortableKnowledge?.beginForegroundWork?.() : null;
+      try {
+        const changesUiConfig = _requestMethod(requestOpts) !== 'GET'
+          && (endpoint === '/ui-config' || /^\/ui-config\/history\/[^/]+\/restore$/.test(endpoint));
+        const send = () => _pwaJsonRequest(path, requestOpts);
+        let localResult;
+        if (changesUiConfig) {
+          // The browser implementation awaits hashing/history before publishing.
+          // Serialize both ordinary saves and restores, including other tabs.
+          const run = () => globalThis.navigator?.locks?.request
+            ? navigator.locks.request(PWA_UI_CONFIG_KEY, send) : send();
+          const pending = _pwaUiConfigWriteTail.catch(() => {}).then(run);
+          _pwaUiConfigWriteTail = pending;
+          localResult = await pending;
+        } else localResult = await send();
+        if (localResult === NOT_HANDLED) {
+          _logCompare({ ...logBase, adapter: `${mode}-unhandled`, durationMs: Math.round(performance.now() - started) });
+          const err = new Error('この操作を完了できませんでした。画面を更新してもう一度試してください。');
+          err.status = 500;
+          err.code = 'cloud_route_unwired';
+          err.route = String(path || '');
+          throw err;
+        }
+        _logCompare({ ...logBase, adapter: mode, durationMs: Math.round(performance.now() - started) });
+        return localResult;
+      } finally { finishForeground?.(); }
     }
     const result = await _legacyJsonRequest(path, requestOpts);
     _logCompare({ ...logBase, adapter: 'legacy', durationMs: Math.round(performance.now() - started), mode });
@@ -13169,20 +13246,11 @@
  * を呼ぶ」経路(Phase 0監査ノート§1.1 系統D)であり、Python版のような
  * 「ローカル同期フォルダ経由」ではない。
  *
- * ## 既存基盤の再利用(新しい認証経路を作らない)
- *
- * - HTTP呼び出し: window.MeldexDropboxAuth.apiRpc / apiContent
- *   (gb-dropbox-auth.js。トークン取得・401時のリフレッシュ・リトライは
- *   ここが担う。本モジュールは一切新しい認証コードを書かない)
- * - 個人領域の設定ルート: window.MeldexSourceFolderRegistry.getSettingsPath()
- *   (既定 `/MeldexSettings`。gb-source-folder-registry.js)
- * - 共有ワークスペースの共有フォルダ名: window.MeldexWorkspaceSharedLedger.WORKSPACE_SHARE_DIR
- *   (既定 `MeldexShare`。gb-workspace-shared-ledger.js)
- * - Dropboxパスの正規化・結合(normalizeDropboxPath 等)は
- *   gb-source-folder-registry.js の実装が非公開(モジュール内private関数)の
- *   ため呼び出せない。gb-workspace-ledger-io.js が同じ理由で採用している
- *   「既存ファイルへの依存を増やさないための複製」方針にならい、
- *   同じロジックをこのファイル内に複製する(gb-workspace-ledger-io.js 冒頭コメント参照)。
+ * ## 既存基盤の再利用（新しい認証経路を作らない）
+ * - HTTP: MeldexDropboxAuth.apiRpc / apiContent（トークン・401再試行も委任）。
+ * - 個人ルート: MeldexSourceFolderRegistry.getSettingsPath()（既定 /MeldexSettings）。
+ * - 共有名: MeldexWorkspaceSharedLedger.WORKSPACE_SHARE_DIR（既定 MeldexShare）。
+ * - パス整形: Registryの非公開実装へ依存せず、gb-workspace-ledger-io.jsと同じ方針で保持。
  *
  * ## revisionについて(重要)
  *
@@ -13202,13 +13270,9 @@
  *
  * ## オフライン時の送信待ち
  *
- * save() 自体は契約どおり同期的に成功/失敗する(黙って保留にしない)。
- * オフライン時に自動で送信待ちへ回したい呼び出し元は saveWithOfflineQueue()
- * を使う。標準の standalone-offline-outbox.js は apiPost/apiPut 等の
- * グローバル関数を横取りする設計で、save()/load() という別形状のAPIを持つ
- * 本モジュールには噛み合わないため転用せず、localStorageベースの
- * 最小限の送信待ちキュー(上限リトライ回数あり。無制限リトライはしない)を
- * 実装する。
+ * save() は成功/失敗を返し、黙って保留しない。送信待ちは saveWithOfflineQueue() を明示する。
+ * standalone-offline-outbox.js は apiPost/apiPut を横取りするため転用せず、
+ * localStorageの上限付き再試行キューを使う。無制限の再試行はしない。
  */
 (function () {
   'use strict';
@@ -13471,10 +13535,10 @@
     }
   }
 
-  async function _downloadEnvelope(fullPath, namespaceKind, freshMissingCheck = false) {
+  async function _downloadEnvelope(fullPath, namespaceKind, freshMissingCheck = false, expectedAccountId) {
     let response;
     try {
-      response = await _content('files/download', { path: fullPath }, undefined, namespaceKind, freshMissingCheck);
+      response = await _content('files/download', { path: fullPath }, undefined, namespaceKind, freshMissingCheck, expectedAccountId);
     } catch (err) {
       if (_isNotFoundError(err)) return null;
       throw err;
@@ -13616,9 +13680,9 @@
         detail: extra && extra.detail,
       });
     }
-    async _readExisting(kind, documentId, freshMissingCheck = false) {
+    async _readExisting(kind, documentId, freshMissingCheck = false, expectedAccountId) {
       const path = this._pathFor(kind, documentId);
-      const result = await _downloadEnvelope(path, this._namespaceKind, freshMissingCheck);
+      const result = await _downloadEnvelope(path, this._namespaceKind, freshMissingCheck, expectedAccountId);
       if (!result) return null;
       const contract = _contract();
       try {
@@ -13682,7 +13746,7 @@
     async load(kind, documentId, options) {
       const contract = _contract();
       const docId = contract.sanitizeDocumentId(documentId);
-      const record = await this._readExisting(kind, docId, options?.fresh === true);
+      const record = await this._readExisting(kind, docId, options?.fresh === true, options?.expectedAccountId);
       if (record) {
         this._loadedWriteBases.set(record, {
           kind, documentId: docId, account: await _envelopeCacheAccount(),
@@ -13889,9 +13953,10 @@
       if (opts.baseRecord) this._loadedWriteBases.delete(opts.baseRecord);
       // load→更新→save の直列処理だけは、同じアダプタ・アカウントで取得した控えを再利用する。
       // 外部更新は後段の Dropbox update(rev) が必ず検出し、競合時は従来の退避経路へ進む。
-      // 変更なし・初期設定・アカウント指定の保存は、従来どおり直前に読み直す。
+      // 変更なし・初期設定は直前に読み直す。アカウント指定の控え利用は明示要求と同じ所有者に限定。
       const canReuseBase = loadedBase?.account && loadedBase.kind === kind && loadedBase.documentId === docId
-        && !initialSnapshot && !opts.expectedAccountId && expectedRevision === loadedBase.record.revision
+        && !initialSnapshot && (!opts.expectedAccountId || (opts.reuseLoadedBaseWithExpectedAccount === true
+          && opts.expectedAccountId === loadedBase.account)) && expectedRevision === loadedBase.record.revision
         && loadedBase.account === await _envelopeCacheAccount()
         && contract.canonicalJsonStringify(loadedBase.record.payload) !== contract.canonicalJsonStringify(payload);
       const existing = canReuseBase ? loadedBase.record : await this._readExisting(kind, docId, true);
@@ -13942,7 +14007,7 @@
       contract.checkTotalSizeQuota(kind, existingTotal, bytes.length, { policy });
 
       const mode = currentRevision ? { '.tag': 'update', update: currentRevision } : 'add';
-      let uploadMeta;
+      let uploadMeta, uploadResponse;
       try {
         const response = await _content('files/upload', {
           path, mode, autorename: false, mute: false, strict_conflict: true,
@@ -13951,6 +14016,7 @@
           headers: { 'Content-Type': 'application/octet-stream' },
           body: bytes,
         }, this._namespaceKind, false, opts.expectedAccountId);
+        uploadResponse = response;
         uploadMeta = await response.json();
       } catch (error) {
         if (_isConflictError(error)) {
@@ -13979,6 +14045,16 @@
         throw Object.assign(new contract.SystemStorageWriteError(`管理データの書込に失敗しました: ${error && error.message}`), { status: error?.status || error?.status_code || error?.httpStatus });
       }
       record.revision = String((uploadMeta && uploadMeta.rev) || currentRevision || '');
+      if (kind === contract.SystemStorageKind.EDIT_LOCKS && uploadMeta?.rev) {
+        // A later lease check still lists the directory afresh. It may reuse
+        // these exact uploaded bytes only if that listing reports this rev.
+        // Bind the cache to the request's account, never a later login state.
+        try {
+          const account = window.MeldexDropboxAuth?.getResponseAccountId?.(uploadResponse);
+          if (account) await contract.readAtListedRevision(`${account}|${this._namespaceKind}|${path}`, record.revision,
+            async () => ({ data: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), rev: record.revision }));
+        } catch (_) { /* Optional cache failure must not turn a saved lease into a failed write. */ }
+      }
       this._audit('info', 'save', kind, docId, { message: '保存しました' });
       this._loadedWriteBases.set(record, { kind, documentId: docId, account: await _envelopeCacheAccount(), record: JSON.parse(JSON.stringify(record)) });
       return record;
@@ -17220,9 +17296,15 @@
     const chatIndex = segments.indexOf('_chat');
     const chatDocument = chatIndex >= 0 && segments.length === chatIndex + 4
       && segments[chatIndex + 1] === 'llm' && /\.md$/i.test(segments[segments.length - 1]);
+    const attachmentIndex = segments.indexOf('_attachments');
+    const topicScenario = attachmentIndex > 0 && segments.length === attachmentIndex + 3
+      && /^[a-z0-9_-]+$/i.test(segments[attachmentIndex + 1])
+      && !/^_(?:chat|skills|models|knowledge|meldex|trash)$/i.test(segments[attachmentIndex + 1])
+      && /\.mel-scenario$/i.test(segments[segments.length - 1]);
     if (!raw || raw.startsWith('/') || segments.some((segment, index) => !segment
       || segment === '.' || segment === '..' || segment.startsWith('.')
-      || (segment.startsWith('_') && !(chatDocument && index >= chatIndex)))) throw _invalidTrashRestorePath();
+      || (segment.startsWith('_') && !(chatDocument && index >= chatIndex)
+        && !(topicScenario && (index === attachmentIndex || index === attachmentIndex + 1))))) throw _invalidTrashRestorePath();
     const normalized = _normalizeFolderPath(raw);
     if (!normalized || normalized !== raw) throw _invalidTrashRestorePath();
     return normalized;
@@ -19091,7 +19173,8 @@
     const headers = new Headers(opts?.headers || undefined);
     if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
     headers.set(HEADER, token());
-    const requestOptions = { ...(opts || {}), headers };
+    const requestOptions = { ...(opts || {}), headers,
+      ...(_isMutation(opts) ? { priority: opts?.priority || 'high' } : {}) };
     // This request runs before apiFetch's mutation timeout. Bound both fetch
     // and response-body reads, and fail closed before attempting a write. The
     // lock store may be on Dropbox/NAS, so use the normal read window rather
@@ -29470,18 +29553,27 @@
 
   async function _patchSheetEntryAttachments(provider, path, frontmatter, expectedRevision) {
     const dbPath = _dirname(_normalizeFolderPath(path));
-    if (!(await _sheetStoreMode(provider, dbPath)).enabled) return false;
-    await _requireUnlocked(provider, dbPath, { action: 'entry-attachments' });
-    await _requireUnlocked(provider, path, { action: 'entry-attachments' });
+    const basis = frontmatter?.[_frontmatterReadRevision];
+    const knownStoreRow = basis?.provider === provider && basis.path === _normalizeFolderPath(path);
+    if (!knownStoreRow && !(await _sheetStoreMode(provider, dbPath)).enabled) return false;
     if (typeof provider.writeJsonMerged !== 'function') throw new Error('リンク情報を安全に保存できません');
     const fileName = _sheetStoreFileName(path);
-    const manifest = await _readSheetManifest(provider, dbPath);
+    // Independent reads share network latency, but every guard must finish
+    // successfully before opening the conditional write.
+    const [, , manifest] = await Promise.all([
+      _requireUnlocked(provider, dbPath, { action: 'entry-attachments' }),
+      _requireUnlocked(provider, path, { action: 'entry-attachments' }),
+      _readSheetManifest(provider, dbPath),
+    ]);
     const shard = manifest?.row_shard?.[fileName];
     if (manifest && !shard) throw Object.assign(new Error('トピックが見つかりません'), { status: 404 });
     const storePath = shard ? _sheetShardPath(dbPath, shard) : _sheetStorePath(dbPath);
     await provider.writeJsonMerged(storePath, current => {
       const row = current?.rows?.[fileName];
       if (!row || row.deleted) throw Object.assign(new Error('トピックが見つかりません'), { status: 404 });
+      if (frontmatter.id && String(row.frontmatter?.id || '') !== String(frontmatter.id)) {
+        throw Object.assign(new Error('回答の識別子が変わっています'), { status: 409 });
+      }
       if (Number(row.frontmatter?.meldex_revision || 0) !== Number(expectedRevision)) {
         throw Object.assign(new Error('このトピックは他の端末で更新されています'), { status: 409 });
       }
@@ -29527,7 +29619,9 @@
       entity: parsed.frontmatter.display_title || _sheetStoreEntityName(path),
       path,
       properties,
-      page_content: String(parsed.body || '').trim(),
+      // Match native entity reads: whitespace belongs to the saved Markdown
+      // (indentation, hard breaks, and empty lines), including in save receipts.
+      page_content: String(parsed.body || ''),
       quick_memo: parsed.frontmatter.quick_memo === true,
       quick_memo_legacy_title: parsed.frontmatter.quick_memo === true && !Object.hasOwn(parsed.frontmatter, 'quick_memo_title'),
       id: parsed.frontmatter.id || '',
@@ -34780,15 +34874,15 @@
 
   const METADATA_VERSION = 1;
 
-  // 対象4形式（現行形式のみ）。
+  // Python版の CURRENT_FORMAT_EXTENSIONS と同じ現行形式。
   const CURRENT_FORMAT_EXTENSIONS = [
     ['.mel-board', 'board'],
     ['.mel-scenario', 'scenario'],
     ['.mel-timer', 'timer'],
-    ['.mel-sheet', 'sheet'], ['.mel-form', 'form'],
+    ['.mel-sheet', 'sheet'], ['.mel-form', 'form'], ['.mel-map', 'map'],
   ];
 
-  const JSON_FORMATS = new Set(['scenario', 'timer', 'sheet', 'form']);
+  const JSON_FORMATS = new Set(['scenario', 'timer', 'sheet', 'form', 'map']);
 
   // フロントマター全体（開始"---" 〜 終了"---"）を検出する正規表現。
   // ^ は文字列先頭に固定されるため match.index は常に 0 になる
@@ -35451,11 +35545,11 @@
     return links;
   }
 
-  async function _folderLinksStateForProvider(provider, documentId) {
+  async function _folderLinksStateForProvider(provider, documentId, writeSession = null) {
     if (typeof _readFolderLinksManaged !== 'function') {
       throw new Error('フォルダリンク管理データを読み込めません');
     }
-    return _readFolderLinksManaged(provider, documentId);
+    return _readFolderLinksManaged(provider, documentId, writeSession);
   }
 
   async function _updateFolderLinksStateForProvider(provider, updater, documentId, writeSession = null) {
@@ -35539,9 +35633,15 @@
     const chatIndex = segments.indexOf('_chat');
     const chatDocument = chatIndex >= 0 && segments.length === chatIndex + 4
       && segments[chatIndex + 1] === 'llm' && /\.md$/i.test(segments[segments.length - 1]);
+    const attachmentIndex = segments.indexOf('_attachments');
+    const topicScenario = attachmentIndex > 0 && segments.length === attachmentIndex + 3
+      && /^[a-z0-9_-]+$/i.test(segments[attachmentIndex + 1])
+      && !/^_(?:chat|skills|models|knowledge|meldex|trash)$/i.test(segments[attachmentIndex + 1])
+      && /\.mel-scenario$/i.test(segments[segments.length - 1]);
     if (!raw || raw.startsWith('/') || segments.some((segment, index) => !segment
       || segment === '.' || segment === '..' || segment.startsWith('.')
-      || (segment.startsWith('_') && !(chatDocument && index >= chatIndex)))) throw _invalidTrashRestorePath();
+      || (segment.startsWith('_') && !(chatDocument && index >= chatIndex)
+        && !(topicScenario && (index === attachmentIndex || index === attachmentIndex + 1))))) throw _invalidTrashRestorePath();
     const normalized = _normalizeFolderPath(raw);
     if (!normalized || normalized !== raw) throw _invalidTrashRestorePath();
     return normalized;
@@ -35986,12 +36086,51 @@
     return operation === 'created-cloud-image-identity' ? _cloudImageJournalDocumentId : undefined;
   }
 
-  async function _readCloudCopyJournal(provider, operation) {
-    return _folderLinksStateForProvider(provider, _cloudCopyJournalDocumentId(operation));
+  async function _readCloudCopyJournal(provider, operation, writeSession = null) {
+    return _folderLinksStateForProvider(provider, _cloudCopyJournalDocumentId(operation), writeSession);
   }
 
   async function _updateCloudCopyJournal(provider, operation, updater, writeSession = null) {
-    return _updateFolderLinksStateForProvider(provider, updater, _cloudCopyJournalDocumentId(operation), writeSession);
+    if (!writeSession) return _updateFolderLinksStateForProvider(provider, updater, _cloudCopyJournalDocumentId(operation));
+    // Only live copies of the same provider/scope/document share this session.
+    // Collect updates that are already waiting when the fresh base arrives;
+    // each member completes only after the combined CAS has been acknowledged.
+    const queue = writeSession.journalUpdates || (writeSession.journalUpdates = []);
+    const pending = new Promise((resolve, reject) => queue.push({ updater, resolve, reject }));
+    if (!writeSession.journalDraining) {
+      writeSession.journalDraining = true;
+      void Promise.resolve().then(async () => {
+        try {
+          while (queue.length) {
+            let batch = null;
+            const errors = new Map();
+            try {
+              const saved = await _updateFolderLinksStateForProvider(provider, state => {
+                batch ||= queue.splice(0);
+                errors.clear();
+                let next = state, accepted = 0;
+                for (const item of batch) {
+                  try { next = item.updater(structuredClone(next)); accepted++; }
+                  catch (error) { errors.set(item, error); }
+                }
+                if (!accepted) throw new Error('複製履歴の更新を適用できません');
+                return next;
+              }, _cloudCopyJournalDocumentId(operation), writeSession);
+              for (const item of batch) {
+                if (errors.has(item)) item.reject(errors.get(item));
+                else item.resolve(saved);
+              }
+            } catch (error) {
+              // A failure before the updater ran (for example an account
+              // switch) still rejects the requests waiting for this write.
+              batch ||= queue.splice(0);
+              for (const item of batch) item.reject(errors.get(item) || error);
+            }
+          }
+        } finally { writeSession.journalDraining = false; }
+      });
+    }
+    return pending;
   }
 
   function _canonicalCloudCopyValue(value) {
@@ -36042,10 +36181,13 @@
       }
       return previous.promise;
     }
-    const writeSession = {};
+    const journalDocument = _cloudCopyJournalDocumentId(operation) || '';
+    const peer = [..._cloudCopyFlights.values()].find(flight => flight.provider === provider
+      && flight.scope === identity.scope && flight.journalDocument === journalDocument);
+    const writeSession = peer?.writeSession || {};
     identity.writeSession = writeSession;
     const promise = Promise.resolve().then(() => task(identity));
-    const record = { fingerprint: identity.fingerprint, promise, writeSession };
+    const record = { fingerprint: identity.fingerprint, promise, writeSession, provider, scope: identity.scope, journalDocument };
     _cloudCopyFlights.set(identity.key, record);
     try { return await promise; }
     finally { if (_cloudCopyFlights.get(identity.key) === record) _cloudCopyFlights.delete(identity.key); }
@@ -36053,7 +36195,7 @@
 
   async function _loadCloudCopyOperation(provider, operationId, operation, payload, identity = null) {
     const resolved = identity || await _cloudCopyIdentity(provider, operationId, operation, payload);
-    const state = await _readCloudCopyJournal(provider, operation);
+    const state = await _readCloudCopyJournal(provider, operation, resolved.writeSession);
     const record = _normalizeOutlinerOperations(state.outliner_operations)
       .find(row => row.operation_id === operationId) || null;
     _assertCloudCopyRecord(record, operationId, operation, resolved);
@@ -37216,6 +37358,7 @@ async function _listAnnotationRecords(provider, query) {
   try { scopes = await _annotationScopes(provider); } catch (error) { throw _annotationUnavailable(error, 'scope解決'); }
   for (const scope of scopes) {
     let stored = [];
+    let knownIds = null;
     try {
       const kind = contract.SystemStorageKind.ANNOTATIONS;
       if (query && (query.bulk || query.annId || query.targetId || query.targetPath)) {
@@ -37224,7 +37367,9 @@ async function _listAnnotationRecords(provider, query) {
           const error = new Error('アノテートmetadata indexを構築中です。再試行してください');
           error.status = 503; error.code = 'annotation_index_incomplete'; throw error;
         }
-        const ids = await _annotationTargetResolver().indexedIds(scope.adapter, kind, query);
+        const selection = await _annotationTargetResolver().indexSelection(scope.adapter, kind, query);
+        const ids = selection.ids;
+        knownIds = selection.knownIds;
         for (const id of ids) {
           const item = await scope.adapter.load(kind, id);
           if (item) stored.push(item);
@@ -37244,7 +37389,7 @@ async function _listAnnotationRecords(provider, query) {
         } while (cursor);
       }
     } catch (error) { throw _annotationUnavailable(error, '一覧読込'); }
-    for (const id of await _annotationTargetResolver().indexedKnownIds(
+    for (const id of knownIds || await _annotationTargetResolver().indexedKnownIds(
       scope.adapter, contract.SystemStorageKind.ANNOTATIONS,
     )) {
       const key = String(id);
@@ -40510,6 +40655,11 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
             source: payload.path, destination: destPath, kind: source.kind,
             provider_id: '', provider_rev: '', manifest_digest: '', aftercare_completed: [],
           }, identity);
+          // Another screen can prepare or complete the same operation between
+          // load and prepare. Its durable destination/result owns the retry.
+          if (record?.state === 'completed') return record.result;
+          destPath = String(record?.intent?.destination || '');
+          destName = _basename(destPath);
         }
         if (!destPath) throw new Error('prepared Cloudファイル操作の保存先が不正です');
         const proof = record.intent.publish_proof || null;
@@ -40521,7 +40671,12 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         if (stagingCandidates.length > 1) {
           throw Object.assign(new Error('prepared Cloud複製の一時候補が複数あるため自動再開できません'), { status: 409 });
         }
-        const destinationExists = await _freshPathExists(provider, destPath);
+        // A new destination was freshly checked by chooseDestination. Atomic
+        // no-replace publication still rejects arrivals after that check. A
+        // recovered record (including one returned by a racing prepare) keeps
+        // the fresh ownership check before it can adopt any existing file.
+        const needsRecoveryCheck = resuming || !!proof || !!record.intent.provider_id;
+        const destinationExists = needsRecoveryCheck ? await _freshPathExists(provider, destPath) : false;
         if (destinationExists && stagingCandidates.length) {
           throw Object.assign(new Error('prepared Cloud複製のfinalとstagingが同時に存在します'), { status: 409 });
         }
@@ -46659,31 +46814,148 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
   /**
    * エントリ詳細画面に添付ファイル一覧・追加・削除・プレビューセクションを描画する (Phase 3)。
    */
+  async function _registerCreatedScenarioHistory(entryPath, result, options = {}) {
+    if (typeof historyPush !== 'function' || result?.attachment?.kind !== 'scenario') return null;
+    const attachment = JSON.parse(JSON.stringify(result.attachment));
+    let documentId = result.document_id;
+    if (!documentId) {
+      const file = await apiFetch('/file?path=' + encodeURIComponent(attachment.path));
+      documentId = JSON.parse(file.content || '{}').meldex?.document_id;
+    }
+    if (!documentId) throw new Error('作成したシナリオの識別子を確認できません');
+    const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
+    const equal = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+    const read = () => apiFetch('/entity?path=' + encodeURIComponent(entryPath), { skipBrowseCache: true });
+    let trashRef = null, detached = false, fileRestored = true;
+    const verifyCreatedFile = async () => {
+      const file = await apiFetch('/file?path=' + encodeURIComponent(attachment.path), { silentError: true, skipBrowseCache: true });
+      const document = JSON.parse(String(file.content || '').replace(/^\uFEFF/, ''));
+      if (document.fileType !== 'meldex-scriptnote' || document.meldex?.document_id !== documentId) {
+        throw new Error('作成したものと別の文書へ変わっているため取り消せません');
+      }
+    };
+    const restoreLink = async () => {
+      const current = await read();
+      const restored = await apiPost('/sheet-entry/restore-created-scenario', {
+        entry_path: entryPath, attachment, document_id: documentId, expected_revision: current.revision,
+      });
+      if (!restored?.ok) throw new Error('シナリオのリンクの復元を確認できません');
+      detached = false;
+    };
+    const detachLink = async () => {
+      const current = await read();
+      const linked = (current.entry_attachments || []).find(item => item.id === attachment.id);
+      if (!linked && detached) return;
+      if (!linked || !equal(linked, attachment)) throw new Error('作成したリンクが変更されているため取り消せません');
+      try {
+        const result = await apiPost('/sheet-entry/detach', {
+          entry_path: entryPath, attachment_id: attachment.id, delete_file: false, expected_revision: current.revision,
+        });
+        if (!result?.ok) throw new Error('リンクの解除を確認できません');
+      } catch (error) {
+        // 応答だけを失った場合も、実際の保存内容を確認してから次へ進む。
+        const latest = await read();
+        if ((latest.entry_attachments || []).some(item => item.id === attachment.id)) throw error;
+      }
+      detached = true;
+    };
+    const trashFile = async () => {
+      const warning = typeof MeldexDeleteImpactWarning !== 'undefined' ? MeldexDeleteImpactWarning : null;
+      const confirmation = warning?.authorizeReversibleDelete
+        ? await warning.authorizeReversibleDelete([{ path: attachment.path, kind: 'file' }]) : { confirmed: true, operation: 'trash' };
+      if (!confirmation) throw new Error('参照を確認できないため取り消しを中止しました');
+      // 確認の控えを取った後にも識別子を照合する。それ以後の差し替えは控えの実体検証が止める。
+      await verifyCreatedFile();
+      const [result] = await _deleteOutlinerTargetsSequentially([{ path: attachment.path, type: 'scriptnote', kind: 'file' }], { confirmation });
+      if (result?.status !== 'fulfilled') throw new Error(String(result?.reason?.message || result?.reason || 'シナリオをゴミ箱へ移せません'));
+      const reference = _outlinerTrashRefFromResponse(result.value);
+      if (!reference) throw new Error('ゴミ箱の復元情報を確認できません');
+      trashRef = reference;
+      fileRestored = false;
+    };
+    // 開き直し後も、その時点で接続している同じトピックの面だけを更新する。
+    const surfaces = () => typeof document === 'undefined' ? [] : [...document.querySelectorAll('.meldex-entity-attachments-section')]
+      .filter(section => section.isConnected && _normalizePath(section._createdScenarioHistorySurface?.path) === _normalizePath(entryPath))
+      .map(section => section._createdScenarioHistorySurface);
+    const prepare = async () => {
+      for (const surface of surfaces()) {
+        if (typeof surface.flush === 'function' && await surface.flush() === false) throw new Error('未保存の編集を保存できませんでした');
+      }
+    };
+    const refresh = async phase => {
+      for (const surface of surfaces()) {
+        if (typeof surface.refresh === 'function' && await surface.refresh(phase === 'redo' ? attachment.id : undefined) === false) {
+          throw new Error('リンク一覧を更新できないためファイル操作を中止しました');
+        }
+      }
+    };
+    const entry = historyPush('トピック: シナリオを新規作成', async () => {
+      if (!fileRestored && trashRef) { await refresh('undo'); return; }
+      await verifyCreatedFile();
+      await prepare();
+      await detachLink();
+      // リンク先の編集部品は、実体がある間に保存して終了させる。
+      try { await refresh('undo'); await trashFile(); }
+      catch (error) {
+        try { await restoreLink(); await refresh('redo'); }
+        catch (compensation) { throw new Error(`${error.message}（リンクの復旧も失敗しました: ${compensation.message}）`); }
+        throw error;
+      }
+    }, async () => {
+      if (!fileRestored) {
+        if (!trashRef) throw new Error('ゴミ箱の復元情報がありません');
+        const restored = await apiPost('/outliner/restore', {
+          trash_name: trashRef.trash_name, ...(trashRef.trash_root ? { trash_root: trashRef.trash_root } : {}),
+        });
+        if (!restored?.ok) throw new Error('シナリオの復元を確認できません');
+        fileRestored = true;
+      }
+      try { await restoreLink(); }
+      catch (error) {
+        const latest = await read();
+        if ((latest.entry_attachments || []).some(item => equal(item, attachment))) {
+          detached = false;
+        } else {
+          try { await trashFile(); }
+          catch (compensation) { throw new Error(`${error.message}（復元したファイルの退避も失敗しました: ${compensation.message}）`); }
+          throw error;
+        }
+      }
+      await refresh('redo');
+    }, '');
+    if (typeof historyMarkFileEffects === 'function') historyMarkFileEffects(entry, { undoDeletes: [attachment.path] });
+    return entry;
+  }
+
   function renderEntryAttachmentsSection(container, data, entryPath, options = {}) {
     const section = document.createElement('section');
     section.className = 'meldex-entity-attachments-section';
     section.dataset.e2eId = 'entity-attachments-section';
     section.dataset.instanceId = String(++sectionSequence);
+    section._createdScenarioHistorySurface = { path: entryPath, flush: options.beforeMutation, refresh: options.onReload };
 
     const header = document.createElement('div');
     header.className = 'meldex-entity-attachments-header gb-pane-tabs';
     header.dataset.mobileTabContainer = '1';
 
     const snapshotPath = String(options.htmlSnapshotPath || '').replace(/\\/g, '/');
-    const attachments = (Array.isArray(data?.entry_attachments) ? data.entry_attachments : []).filter(item => {
+    const visibleAttachments = value => (Array.isArray(value?.entry_attachments) ? value.entry_attachments : []).filter(item => {
       const itemPath = String(item?.path || item?.src || '').replace(/\\/g, '/');
       // Old Web imports sometimes linked the same HTML file as a generic
       // attachment.  The dedicated HTML panel is its single presentation.
       return !snapshotPath || itemPath !== snapshotPath;
     });
+    let attachments = visibleAttachments(data);
     const columns = options.columnsPanel;
     const columnsId = '__columns__';
     const layoutIdPrefix = '__layout__:';
-    const layoutState = columns && typeof window.GBEntityLayout?.getState === 'function'
+    const readLayoutState = () => columns && typeof window.GBEntityLayout?.getState === 'function'
       ? window.GBEntityLayout.getState(options.parentDb || _normalizePath(entryPath).replace(/\/[^/]*$/, ''))
       : null;
+    const layoutState = readLayoutState();
     const layoutsById = new Map((layoutState?.layouts || []).map(layout => [String(layout.id), layout]));
-    const topicLayouts = (layoutState?.tabOrder || [])
+    let topicLayouts = (layoutState?.tabOrder || [])
       .filter(id => id !== window.GBEntityLayout?.COLUMNS_TAB_ID && layoutsById.has(String(id)))
       .map(id => layoutsById.get(String(id)));
     const htmlPanel = options.htmlPanel;
@@ -46715,16 +46987,77 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       content.appendChild(inlineNote);
     }
     const editors = new Map();
+    const pendingLoads = new Map();
     let selectedId = '';
+    let selectionSequence = 0;
     let switching = Promise.resolve(true);
     let disposed = false;
-    const flushEditors = async () => {
+    const flushEditors = async (navigation = false) => {
+      // Loading panes are inert, so navigation need only save ready editors.
+      // Explicit save, refresh and dispose still wait for every pending read.
+      if (!navigation) while (pendingLoads.size) await Promise.all([...pendingLoads.values()].map(slot => slot.promise));
       if (inlineNote && await options.saveInlineNote?.() === false) return false;
-      for (const editor of editors.values()) if (await editor.flush?.() === false) return false;
+      for (const [id, editor] of editors) {
+        if (navigation && pendingLoads.has(id)) continue;
+        if (await editor.flush?.() === false) return false;
+      }
       return true;
     };
     section._linkedFiles = {
       flush: async () => { await switching; return disposed || flushEditors(); },
+      refresh: async (nextData, nextOptions = {}) => {
+        const previousScroll = list.scrollLeft;
+        const update = switching.catch(() => false).then(async () => {
+          if (disposed || !await flushEditors()) return false;
+          const nextSnapshotPath = String(nextOptions.htmlSnapshotPath || '').replace(/\\/g, '/');
+          // A different HTML source needs the ordinary explicit source-change
+          // path; metadata changes keep the mounted document and editors.
+          if (nextSnapshotPath !== snapshotPath) return false;
+          const nextAttachments = visibleAttachments(nextData);
+          const sameSource = (a, b) => a && b && ['path', 'kind', 'mode', 'file_id'].every(key => a[key] === b[key]);
+          for (const [attachmentId, editor] of editors) {
+            if (sameSource(attachments.find(item => item.id === attachmentId), nextAttachments.find(item => item.id === attachmentId))) continue;
+            if (await editor.dispose?.() === false) return false;
+            editors.delete(attachmentId);
+            Array.from(content.children).find(pane => pane.dataset.attachmentId === attachmentId)?.remove();
+          }
+          if (disposed) return false;
+          section._closeAttachmentMenu?.(); section._closeAddMenu?.();
+          data = nextData; attachments = nextAttachments;
+          const currentLayouts = readLayoutState();
+          layoutsById.clear();
+          (currentLayouts?.layouts || []).forEach(layout => layoutsById.set(String(layout.id), layout));
+          topicLayouts = (currentLayouts?.tabOrder || [])
+            .filter(id => id !== window.GBEntityLayout?.COLUMNS_TAB_ID && layoutsById.has(String(id)))
+            .map(id => layoutsById.get(String(id)));
+          const scrollLeft = list.scrollLeft;
+          const focusedId = list.contains(document.activeElement) ? document.activeElement?.dataset.attachmentId : null;
+          const defaultOrder = [
+            ...(columns ? [columnsId] : []), ...topicLayouts.map(layout => layoutIdPrefix + layout.id),
+            ...(htmlPanel ? [htmlId] : []), ...(inlineNote ? [inlineNoteId] : []), ...attachments.map(item => item.id),
+          ];
+          const remaining = new Set(defaultOrder);
+          tabRows().forEach(row => {
+            const id = row.dataset.attachmentId;
+            if (remaining.has(id)) return;
+            row.remove(); tabItems.delete(id); tabDescriptors.delete(id);
+          });
+          appendBuiltinTabs(); appendAttachmentTabs(); applyTabPrefs(defaultOrder);
+          section.classList.toggle('is-empty', attachments.length === 0 && !columns && !inlineNote);
+          if (!header.contains(list) && (attachments.length || columns || inlineNote || htmlPanel)) header.prepend(list);
+          list.scrollLeft = scrollLeft;
+          if (focusedId) Array.from(list.querySelectorAll('[role=tab]')).find(tab => tab.dataset.attachmentId === focusedId)?.focus({ preventScroll: true });
+          return true;
+        });
+        switching = update;
+        if (!await update) return false;
+        const requestedId = typeof nextOptions.selectedId === 'string' ? nextOptions.selectedId : selectedId;
+        const nextItem = tabItems.get(requestedId) || tabItems.get(visibleTabRows()[0]?.dataset.attachmentId);
+        if (!nextItem) { selectedId = ''; updateSelection(); return true; }
+        const selected = await selectAttachment(nextItem, { activate: typeof nextOptions.selectedId === 'string' });
+        if (typeof nextOptions.selectedId !== 'string') list.scrollLeft = previousScroll;
+        return selected;
+      },
       dispose: async () => {
         await switching;
         if (disposed) return true;
@@ -46738,23 +47071,57 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     };
     function updateSelection() {
       section.dataset.selectedAttachment = selectedId;
+      let selectedTab = null;
       list.querySelectorAll('[role=tab]').forEach(tab => {
         const selected = tab.dataset.attachmentId === selectedId;
         tab.closest('.gb-tab')?.classList.toggle('active', selected);
         tab.setAttribute('aria-selected', String(selected)); tab.tabIndex = selected ? 0 : -1;
-        if (selected) tab.closest('.gb-tab')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        if (selected) selectedTab = tab;
       });
       const paneId = selectedId.startsWith(layoutIdPrefix) ? columnsId : selectedId;
       Array.from(content.children).forEach(pane => { pane.hidden = pane.dataset.attachmentId !== paneId; });
+      // Scroll can force layout. Hide the previous (potentially large) editor
+      // first so it is not laid out again immediately before being hidden.
+      selectedTab?.closest('.gb-tab')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     }
     function selectAttachment(item, selectionOptions = {}) {
-      switching = switching.catch(() => false).then(async () => {
+      const requestSequence = ++selectionSequence;
+      const previousSelection = switching;
+      let releaseSelection;
+      const committedSelection = new Promise(resolve => { releaseSelection = resolve; });
+      let operation, ownedLoad = null;
+      const activate = id => {
+        if (!disposed && requestSequence === selectionSequence && selectedId === id && selectionOptions.activate !== false)
+          editors.get(id)?.activate?.();
+      };
+      const restoreSelection = id => {
+        if (disposed || requestSequence !== selectionSequence || selectedId !== item.id) return;
+        selectedId = id; updateSelection();
+        const pending = pendingLoads.get(id);
+        if (pending && pending !== ownedLoad) pending.promise.then(ok => { if (ok) activate(id); });
+        else activate(id);
+      };
+      operation = previousSelection.catch(() => false).then(async () => {
         if (disposed) return false;
-        if (selectedId === item.id && !editors.get(item.id)?.failed) {
+        // A queued click may follow a metadata refresh or a detach.
+        const currentItem = tabItems.get(item.id);
+        if (!currentItem) return false;
+        item = currentItem;
+        let selectionNotified = false;
+        const notifySelected = () => {
+          if (selectionNotified) return;
+          selectionNotified = true;
+          selectionOptions.onSelected?.();
+          releaseSelection(true);
+        };
+        const builtin = item.id === columnsId || item.id === inlineNoteId || item.id === htmlId || item.topicLayoutId;
+        if (selectedId === item.id && !pendingLoads.has(item.id) && (builtin || editors.has(item.id) && !editors.get(item.id).failed)) {
+          updateSelection();
+          notifySelected();
           if (selectionOptions.activate !== false) editors.get(item.id)?.activate?.();
           return true;
         }
-        if (!await flushEditors()) return false;
+        if (!await flushEditors(true)) return false;
         if (disposed) return false;
         if (item.id === columnsId || item.id === inlineNoteId || item.id === htmlId || item.topicLayoutId) {
           editors.get(selectedId)?.deactivate?.();
@@ -46763,6 +47130,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
             return false;
           }
           selectedId = item.id; updateSelection();
+          notifySelected();
           // A hidden linked editor must not remain the target of the inspector.
           if (selectionOptions.activate !== false) {
             const builtin = columns || inlineNote;
@@ -46785,6 +47153,16 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           }
           return true;
         }
+        const pending = pendingLoads.get(item.id);
+        if (pending) {
+          const previousId = selectedId === item.id ? pending.previousId : selectedId;
+          editors.get(selectedId)?.deactivate?.();
+          selectedId = item.id; updateSelection(); notifySelected();
+          const ok = await pending.promise;
+          if (!ok) { restoreSelection(previousId); return false; }
+          activate(item.id);
+          return true;
+        }
         if (editors.get(item.id)?.failed) {
           await editors.get(item.id).dispose();
           editors.delete(item.id);
@@ -46793,6 +47171,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         const previous = editors.get(selectedId);
         previous?.deactivate?.();
         if (!editors.has(item.id)) {
+          const previousId = selectedId;
           const pane = document.createElement('div');
           pane.className = 'meldex-entity-linked-pane';
           pane.setAttribute('role', 'tabpanel');
@@ -46800,19 +47179,72 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           pane.dataset.attachmentId = item.id;
           pane.id = 'linked-pane-' + section.dataset.instanceId + '-' + item.id;
           content.appendChild(pane);
-          const editor = window.MeldexTopicLinkedEditor.mount(pane, item, entryPath, options);
-          editors.set(item.id, editor);
-          await editor.ready;
+          selectedId = item.id;
+          updateSelection();
+          pane.textContent = '読み込み中…';
+          pane.setAttribute('aria-busy', 'true');
+          pane.inert = true;
+          ownedLoad = { promise: operation, previousId };
+          pendingLoads.set(item.id, ownedLoad);
+          notifySelected();
+          // Paint the committed selection before mounting a board or other
+          // editor that can do substantial synchronous initialization.
+          await new Promise(resolve => {
+            let firstFrame = null, secondFrame = null, finished = false;
+            const finish = () => {
+              if (finished) return;
+              finished = true;
+              clearTimeout(timer);
+              if (typeof cancelAnimationFrame === 'function') {
+                if (firstFrame !== null) cancelAnimationFrame(firstFrame);
+                if (secondFrame !== null) cancelAnimationFrame(secondFrame);
+              }
+              resolve();
+            };
+            // Hidden windows can suspend animation frames. Save and close
+            // must still be able to flush the selected editor.
+            // A busy visible window can miss several frames. Give it a chance
+            // to paint before heavy mounting; hidden windows need no paint.
+            const timer = setTimeout(finish, document.visibilityState === 'hidden' ? 50 : 200);
+            if (typeof requestAnimationFrame === 'function') {
+              firstFrame = requestAnimationFrame(() => {
+                if (!finished) secondFrame = requestAnimationFrame(finish);
+              });
+            }
+          });
+          if (disposed) { pane.remove(); return false; }
+          let editor;
+          try {
+            pane.textContent = '';
+            editor = window.MeldexTopicLinkedEditor.mount(pane, item, entryPath, options);
+            editors.set(item.id, editor);
+            if (selectedId !== item.id) editor.deactivate?.();
+            await editor.ready;
+            pane.removeAttribute('aria-busy');
+            pane.inert = false;
+          } catch (error) {
+            try { await editor?.dispose?.(); } catch (_) {}
+            editors.delete(item.id); pane.remove(); restoreSelection(previousId);
+            throw error;
+          }
         }
-        selectedId = item.id;
-        updateSelection();
+        if (disposed || requestSequence !== selectionSequence) return !disposed;
+        if (selectedId !== item.id) {
+          selectedId = item.id;
+          updateSelection();
+        }
+        notifySelected();
         if (selectionOptions.activate !== false) editors.get(selectedId)?.activate?.();
         return true;
       }).catch(error => {
         if (typeof showStatus === 'function') showStatus('リンク先を開けませんでした: ' + (error.message || error), true);
         return false;
+      }).finally(() => {
+        if (ownedLoad && pendingLoads.get(item.id) === ownedLoad) pendingLoads.delete(item.id);
+        releaseSelection(true);
       });
-      return switching;
+      switching = committedSelection;
+      return operation;
     }
 
     function navigateTab(event, current) {
@@ -46833,6 +47265,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     // 並び順と閉じたタブはこの端末の表示設定としてトピックごとに保存し、
     // 並び順は同じシートの他のトピックの既定にも使う。
     const tabItems = new Map();
+    const tabDescriptors = new Map();
     const tabPrefKeyBase = 'meldex.topicTabs.v1:';
     const tabPrefEntryKey = tabPrefKeyBase + 'entry:' + _normalizePath(entryPath);
     const tabPrefSheetKey = tabPrefKeyBase + 'sheet:' + _normalizePath(entryPath).replace(/\/[^/]*$/, '');
@@ -46863,42 +47296,129 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         global.localStorage?.setItem(tabPrefSheetKey, JSON.stringify({ order }));
       } catch { /* 表示設定のため、保存できなくても操作は続ける */ }
     }
-    function applyTabPrefs() {
+    function applyTabPrefs(defaultOrder) {
       const prefs = readTabPrefs();
       const rows = tabRows();
-      if (prefs.order.length) {
+      if (prefs.order.length || defaultOrder?.length) {
         const rank = new Map(prefs.order.map((id, index) => [id, index]));
-        rows.map((row, index) => ({ row, index, rank: rank.has(row.dataset.attachmentId) ? rank.get(row.dataset.attachmentId) : Infinity }))
+        const baseRank = new Map((defaultOrder || rows.map(row => row.dataset.attachmentId)).map((id, index) => [id, index]));
+        const ordered = rows.map((row, index) => ({ row, index: baseRank.get(row.dataset.attachmentId) ?? index, rank: rank.has(row.dataset.attachmentId) ? rank.get(row.dataset.attachmentId) : Infinity }))
           .sort((a, b) => (a.rank - b.rank) || (a.index - b.index))
-          .forEach(({ row }) => list.appendChild(row));
+          .map(item => item.row);
+        ordered.forEach((row, index) => {
+          const current = tabRows()[index];
+          if (current !== row) list.insertBefore(row, current || null);
+        });
       }
       const hidden = new Set(prefs.hidden);
       rows.forEach(row => { row.hidden = hidden.has(row.dataset.attachmentId); });
       if (rows.length && !visibleTabRows().length) rows.forEach(row => { row.hidden = false; });
     }
-    function selectTabById(id) {
+    function selectTabById(id, selectionOptions) {
       const item = tabItems.get(id);
-      if (item) selectAttachment(item);
+      return item ? selectAttachment(item, selectionOptions) : Promise.resolve(false);
+    }
+    let tabChangeTail = Promise.resolve();
+    function changeTabs(action) {
+      const pending = tabChangeTail.catch(() => false).then(action);
+      tabChangeTail = pending;
+      return pending;
     }
     function closeTabs(ids, preferredId) {
-      const closing = new Set(ids);
-      const rows = visibleTabRows();
-      const remaining = rows.filter(row => !closing.has(row.dataset.attachmentId));
-      if (!closing.size || !remaining.length) return;
-      const selectedIndex = rows.findIndex(row => row.dataset.attachmentId === selectedId);
-      rows.forEach(row => { if (closing.has(row.dataset.attachmentId)) row.hidden = true; });
-      saveTabPrefs();
-      if (!closing.has(selectedId)) return;
-      const fallback = (preferredId && !closing.has(preferredId) ? preferredId : '')
-        || rows.slice(selectedIndex + 1).find(row => !row.hidden)?.dataset.attachmentId
-        || rows.slice(0, Math.max(0, selectedIndex)).reverse().find(row => !row.hidden)?.dataset.attachmentId
-        || remaining[0].dataset.attachmentId;
-      selectTabById(fallback);
+      return changeTabs(async () => {
+        const closing = new Set(ids);
+        const rows = visibleTabRows();
+        const remaining = rows.filter(row => !closing.has(row.dataset.attachmentId));
+        if (!closing.size || !remaining.length) return;
+        let hidden = false;
+        const hide = () => {
+          rows.forEach(row => { if (closing.has(row.dataset.attachmentId)) row.hidden = true; });
+          hidden = true;
+        };
+        const restore = () => {
+          if (hidden) rows.forEach(row => { if (closing.has(row.dataset.attachmentId)) row.hidden = false; });
+        };
+        const selectedIndex = rows.findIndex(row => row.dataset.attachmentId === selectedId);
+        if (closing.has(selectedId)) {
+          const fallback = (preferredId && remaining.some(row => row.dataset.attachmentId === preferredId) ? preferredId : '')
+            || rows.slice(selectedIndex + 1).find(row => !closing.has(row.dataset.attachmentId))?.dataset.attachmentId
+            || rows.slice(0, Math.max(0, selectedIndex)).reverse().find(row => !closing.has(row.dataset.attachmentId))?.dataset.attachmentId
+            || remaining[0].dataset.attachmentId;
+          try {
+            if (await selectTabById(fallback, { onSelected: hide }) === false) { restore(); return false; }
+          } catch (error) { restore(); throw error; }
+        }
+        hide();
+        saveTabPrefs();
+        return true;
+      });
     }
     function reopenClosedTabs() {
-      tabRows().forEach(row => { row.hidden = false; });
-      saveTabPrefs();
+      return changeTabs(() => {
+        tabRows().forEach(row => { row.hidden = false; });
+        saveTabPrefs();
+      });
     }
+    function moveTab(id, direction) {
+      return changeTabs(() => {
+        const rows = visibleTabRows();
+        const index = rows.findIndex(row => row.dataset.attachmentId === id);
+        const neighbor = rows[index + direction];
+        if (index < 0 || !neighbor) return false;
+        list.insertBefore(rows[index], direction < 0 ? neighbor : neighbor.nextSibling);
+        saveTabPrefs();
+        return true;
+      });
+    }
+
+    const historyScope = (typeof options.historyScope === 'function' ? options.historyScope() : options.historyScope) || '';
+    const entryRef = { entry_id: String(data.entry_id || data._id || data.id || ''), entry_path: entryPath };
+    const reserveAttachment = (label = '添付ファイルの追加') => typeof historyReserve === 'function'
+      ? historyReserve(label, historyScope, entryPath, { preserveRedoOnCancel: true }) : null;
+    const committedAppend = (current, result) => result?.attachment && result.revision === current?.revision + 1
+      ? { ...current, entry_attachments: [...(current.entry_attachments || []), result.attachment], revision: result.revision } : undefined;
+    const committedRemoval = (current, result, attachmentId) => {
+      const remaining = (current?.entry_attachments || []).filter(item => item.id !== attachmentId);
+      return result?.detached_id === attachmentId && result.revision === current?.revision + 1
+        && result.remaining_count === remaining.length
+        ? { ...current, entry_attachments: remaining, revision: result.revision } : undefined;
+    };
+    async function appendWithRevision(send, initial) {
+      let current = initial || options.getCurrentEntity?.() || data;
+      const readCurrent = () => apiFetch('/entity?path=' + encodeURIComponent(entryPath), { cache: 'no-store', skipBrowseCache: true });
+      if (current?.path !== entryPath || !Number.isInteger(current?.revision)) current = await readCurrent();
+      if (entryRef.entry_id && String(current.entry_id || current._id || current.id || '') !== entryRef.entry_id)
+        throw new Error('回答の識別子が変わっています');
+      let result;
+      try { result = await send(current); }
+      catch (error) {
+        if (Number(error.status || error.httpStatus) !== 409 || !/他の端末で更新/.test(error.message || '') || /保持|復元.*失敗/.test(error.message || '') || error.preserve_asset || error.orphanPath) throw error;
+        current = await readCurrent();
+        if (String(current.entry_id || current._id || current.id || '') !== entryRef.entry_id) throw new Error('回答の識別子が変わっています');
+        result = await send(current);
+      }
+      return { current, result };
+    }
+    function fillAttachmentHistory(reservation, created, history = {}) {
+      if (!created.length) { reservation?.cancel(); return; }
+      let items = created.map(item => JSON.parse(JSON.stringify(item))), positions = { ...(history.positions || {}) };
+      const restoreFirst = history.restoreFirst === true;
+      const apply = async restore => {
+        const path = window.GbDbEntryIdentity?.resolvePath(entryRef, entryPath, options.parentDb) || entryPath;
+        await window.MeldexEntityDetail?.refreshAttachmentsHistory(path, historyScope, null, true);
+        const current = await apiFetch('/entity?path=' + encodeURIComponent(path), { cache: 'no-store', skipBrowseCache: true });
+        if (String(current.entry_id || current._id || current.id || '') !== entryRef.entry_id) throw new Error('回答の識別子が変わっています');
+        const result = await apiPost('/sheet-entry/attachment-history', {
+          entry_path: path, expected_entry_id: entryRef.entry_id, expected_revision: current.revision,
+          ...(restore ? { restore: items, positions } : { remove_ids: items.map(item => item.id) }),
+        });
+        if (!result?.ok) throw new Error('添付の履歴を保存できませんでした');
+        if (!restore && result.removed?.length) { items = result.removed; positions = result.positions || {}; }
+        await window.MeldexEntityDetail?.refreshAttachmentsHistory(path, historyScope, restore ? items.at(-1)?.id : undefined);
+      };
+      reservation?.fill(() => apply(restoreFirst), () => apply(!restoreFirst));
+    }
+
 
     function closeAllTabMenus() {
       section._closeAttachmentMenu?.();
@@ -46957,6 +47477,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       const rows = visibleTabRows();
       const ids = rows.map(row => row.dataset.attachmentId);
       const index = ids.indexOf(desc.id);
+      add('左へ移動', 'chevronLeft', () => moveTab(desc.id, -1), index <= 0);
+      add('右へ移動', 'chevronRight', () => moveTab(desc.id, 1), index < 0 || index >= ids.length - 1);
+      separator();
       add('タブを閉じる', 'x', () => closeTabs([desc.id]), index < 0 || ids.length <= 1);
       add('左のタブを閉じる', 'panelLeftClose', () => closeTabs(ids.slice(0, index), desc.id), index <= 0);
       add('右のタブを閉じる', 'panelRightClose', () => closeTabs(ids.slice(index + 1), desc.id), index < 0 || index >= ids.length - 1);
@@ -46980,20 +47503,51 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       }
       if (item && !options.readOnly) {
         const remove = async deleteFile => {
+          const target = Object.fromEntries(['id', 'path', 'kind', 'mode', 'file_id'].map(key => [key, item[key]]));
           const name = item.name || item.path;
           const question = deleteFile ? `ファイル「${name}」を削除してトピックから外しますか？ この削除はUndoでは元に戻せません。` : `「${name}」をトピックから外しますか？ ファイルは残ります。`;
           // ファイルを残して外すだけの時は確認を出さない（Ctrl+Z・やり直し・共通の履歴で戻せる。app/AGENTS.md、
           // 2026-11-21 予期しないダイアログの検査）。ファイルも消す時は元に戻せないので確認する。
-          const confirmed = !deleteFile || (typeof cfConfirm === 'function' ? await cfConfirm(question) : confirm(question));
-          if (!confirmed || options.beforeMutation && !await options.beforeMutation()) return;
-          const current = await apiFetch('/entity?path=' + encodeURIComponent(entryPath));
-          const result = await apiPost('/sheet-entry/detach', { entry_path: entryPath, attachment_id: item.id, delete_file: deleteFile, expected_revision: current.revision });
-          if (result?.ok) {
-            if (result.delete_warning) globalThis.showStatus?.('リンクは外れましたが、' +
-              (typeof result.delete_warning === 'string' ? result.delete_warning : JSON.stringify(result.delete_warning)), true);
-            else globalThis.showStatus?.(deleteFile ? 'リンク先ファイルを削除しました' : 'トピックから外しました（ファイルは残ります）');
-            await options.onReload?.();
-          }
+          const mutate = async () => {
+            if (options.beforeMutation && !await options.beforeMutation()) return;
+            let reservation = deleteFile ? null : reserveAttachment('添付ファイルの解除');
+            try {
+              const { current, result } = await appendWithRevision(current => {
+              const currentTarget = (current.entry_attachments || []).find(candidate => candidate.id === target.id);
+              if (!currentTarget)
+                  throw new Error('解除する添付の保存前情報がありません');
+              if (!['path', 'kind', 'mode', 'file_id'].every(key => currentTarget[key] === target[key]))
+                throw new Error('添付が変更されています。再読込して確認してください');
+                return apiPost('/sheet-entry/detach', {
+                entry_path: entryPath, attachment_id: target.id, delete_file: deleteFile, expected_revision: current.revision,
+                ...(entryRef.entry_id ? { expected_entry_id: entryRef.entry_id } : {}),
+                });
+              });
+              if (!result?.ok) throw new Error('添付の解除を保存できませんでした');
+              if (!deleteFile) {
+              const removed = (current.entry_attachments || []).find(candidate => candidate.id === target.id);
+                if (!removed) throw new Error('解除した添付の保存前情報がありません');
+                fillAttachmentHistory(reservation, [removed], { restoreFirst: true,
+                positions: { [target.id]: current.entry_attachments.findIndex(candidate => candidate.id === target.id) } });
+              }
+              reservation = null;
+              if (result.delete_warning) globalThis.showStatus?.('リンクは外れましたが、' +
+                (typeof result.delete_warning === 'string' ? result.delete_warning : JSON.stringify(result.delete_warning)), true);
+              else globalThis.showStatus?.(deleteFile ? 'リンク先ファイルを削除しました' : 'トピックから外しました（ファイルは残ります）');
+            await options.onReload?.(undefined, { committedEntity: committedRemoval(current, result, target.id) });
+            } catch (error) { reservation?.cancel(); throw error; }
+          };
+          if (!deleteFile) return mutate();
+          let pending = null;
+          const begin = () => {
+            if (!pending) pending = mutate().then(() => ({ ok: true }), error => ({ ok: false, error }));
+          };
+          const confirmed = typeof cfConfirm === 'function'
+            ? await cfConfirm(question, { onAccept: begin }) : confirm(question);
+          if (!confirmed) return;
+          begin(); // Older confirmation hosts may ignore onAccept.
+          const outcome = await pending;
+          if (!outcome.ok) throw outcome.error;
         };
         separator();
         add('トピックから外す', 'unlink', () => remove(false));
@@ -47058,6 +47612,25 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
 
     // タブ1つ分（アイコン＋名前＋ホバー時の「…」）。構造とクラスはメインパネルのタブに揃える。
     function appendTabRow(desc) {
+      const existing = tabDescriptors.get(desc.id);
+      if (existing) {
+        const { row, descriptor } = existing;
+        const oldIcon = getAttachmentIcon(descriptor.iconSource.kind, descriptor.iconSource.name);
+        const newIcon = getAttachmentIcon(desc.iconSource.kind, desc.iconSource.name);
+        Object.assign(descriptor, desc);
+        tabItems.set(desc.id, desc.selectable);
+        const tab = row.querySelector('[role=tab]'), label = tab.querySelector('.gb-tab-label'), more = row.querySelector('.gb-tab-more');
+        if (label.textContent !== desc.label) label.textContent = desc.label;
+        if (row.dataset.tabTitle !== desc.label) row.dataset.tabTitle = desc.label;
+        if (tab.dataset.tabTitle !== desc.label) tab.dataset.tabTitle = desc.label;
+        if (tab.title !== (desc.title || '')) tab.title = desc.title || '';
+        if (tab.getAttribute('aria-controls') !== desc.controls) tab.setAttribute('aria-controls', desc.controls);
+        if (more.getAttribute('aria-label') !== desc.label + 'のタブ操作') more.setAttribute('aria-label', desc.label + 'のタブ操作');
+        if (oldIcon !== newIcon) row.querySelector('.gb-tab-icon').innerHTML = _icon(newIcon, 14);
+        const pane = Array.from(content.children).find(item => item.dataset.attachmentId === desc.id);
+        if (desc.attachment && pane && pane.getAttribute('aria-label') !== desc.label) pane.setAttribute('aria-label', desc.label);
+        return row;
+      }
       const row = document.createElement('div'); row.className = 'gb-tab meldex-entity-attachment-item';
       row.dataset.attachmentId = desc.id;
       row.dataset.tabTitle = desc.label;
@@ -47092,29 +47665,33 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       row.append(iconBox, tab, more);
       wireTabDrag(row);
       tabItems.set(desc.id, desc.selectable);
+      tabDescriptors.set(desc.id, { row, descriptor: desc });
       list.appendChild(row);
       return row;
     }
 
-    if (columns) appendTabRow({
-      id: columnsId, label: '列一覧', selectable: { id: columnsId }, iconSource: { kind: 'sheet', name: '' },
-      e2eId: 'entity-topic-columns-tab', controls: columns.id,
-    });
-    topicLayouts.forEach(layout => {
-      const id = layoutIdPrefix + layout.id;
-      appendTabRow({
-        id, label: layout.name || 'レイアウト', selectable: { id, topicLayoutId: layout.id },
-        iconSource: { kind: 'sheet', name: '' }, e2eId: 'entity-topic-layout-tab', controls: columns.id,
+    function appendBuiltinTabs() {
+      if (columns) appendTabRow({
+        id: columnsId, label: '列一覧', selectable: { id: columnsId }, iconSource: { kind: 'sheet', name: '' },
+        e2eId: 'entity-topic-columns-tab', controls: columns.id,
       });
-    });
-    if (htmlPanel) appendTabRow({
-      id: htmlId, label: 'HTML', selectable: { id: htmlId }, iconSource: { kind: 'file', name: 'page.html' },
-      e2eId: 'entity-topic-html-tab', controls: htmlPanel.id,
-    });
-    if (inlineNote) appendTabRow({
-      id: inlineNoteId, label: 'ノート', selectable: { id: inlineNoteId }, iconSource: { kind: 'note', name: '' },
-      e2eId: 'entity-topic-inline-note-tab', controls: inlineNote.id,
-    });
+      topicLayouts.forEach(layout => {
+        const id = layoutIdPrefix + layout.id;
+        appendTabRow({
+          id, label: layout.name || 'レイアウト', selectable: { id, topicLayoutId: layout.id },
+          iconSource: { kind: 'sheet', name: '' }, e2eId: 'entity-topic-layout-tab', controls: columns.id,
+        });
+      });
+      if (htmlPanel) appendTabRow({
+        id: htmlId, label: 'HTML', selectable: { id: htmlId }, iconSource: { kind: 'file', name: 'page.html' },
+        e2eId: 'entity-topic-html-tab', controls: htmlPanel.id,
+      });
+      if (inlineNote) appendTabRow({
+        id: inlineNoteId, label: 'ノート', selectable: { id: inlineNoteId }, iconSource: { kind: 'note', name: '' },
+        e2eId: 'entity-topic-inline-note-tab', controls: inlineNote.id,
+      });
+    }
+    appendBuiltinTabs();
 
     if (!options.readOnly) {
       const addContainer = document.createElement('div');
@@ -47138,24 +47715,32 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       async function uploadFiles(files) {
         if (files.length === 0) return;
         if (options.beforeMutation && !await options.beforeMutation()) return;
+        const reservation = reserveAttachment(), created = [];
         let count = 0;
         let selectedId;
+        let committedEntity;
         for (const file of files) {
           try {
             const formData = new FormData();
             formData.append('entry_path', entryPath);
             formData.append('file', file);
             formData.append('mode', 'move');
-            const result = await apiPostForm('/sheet-entry/upload-intake', formData);
+            const { current, result } = await appendWithRevision(current => {
+              formData.set('expected_revision', String(current.revision));
+              return apiPostForm('/sheet-entry/upload-intake', formData);
+            }, committedEntity);
             if (!result?.ok) throw new Error('ファイルの保存を確認できませんでした');
             count += 1;
             selectedId = result.attachment?.id;
+            if (result.attachment) created.push(result.attachment);
+            committedEntity = committedAppend(current, result);
           } catch (err) {
             if (typeof showStatus === 'function') showStatus('リンクの追加に失敗しました: ' + (err.message || err), true);
           }
         }
+        fillAttachmentHistory(reservation, created);
         if (count && typeof showStatus === 'function') showStatus(`${count}件のファイルをリンクしました`);
-        if (count && typeof options.onReload === 'function') await options.onReload(selectedId);
+        if (count && typeof options.onReload === 'function') await options.onReload(selectedId, count === files.length ? { committedEntity } : {});
       }
       fileInput.addEventListener('change', async (e) => {
         try { await uploadFiles(Array.from(e.target.files || [])); }
@@ -47167,24 +47752,29 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       async function handleCreateNew(type, defaultLabel) {
         const label = '無題';
         addBtn.disabled = true;
+        const reservation = reserveAttachment();
         try {
           if (options.beforeMutation && !await options.beforeMutation()) throw new Error('未保存の編集を保存できませんでした');
-          // 列の編集でもrevisionは進む。追加は最新の本文・既存リンクを保ったまま行う。
-          const current = typeof apiFetch === 'function'
-            ? await apiFetch('/entity?path=' + encodeURIComponent(entryPath)) : data;
-          const res = await apiPost('/sheet-entry/create-file', {
+          // Append against the saved CAS base. Only a stale append needs another
+          // read; the server retains the current body, values and other links.
+          const { current, result: res } = await appendWithRevision(current => apiPost('/sheet-entry/create-file', {
             entry_path: entryPath,
             type: type,
             label: label.trim() || defaultLabel,
             expected_revision: current?.revision != null ? current.revision : undefined,
           // 索引のwriter待ち・共有ミラー確定まで待つ。既定15秒で中断すると、
           // サーバーだけ作成が完了して利用者が重複作成してしまう。
-          }, { timeoutMs: 120000 });
+          }, { timeoutMs: 120000 }));
           if (res?.ok) {
+            if (type === 'scriptnote' && !historyScope) {
+              reservation?.cancel();
+              await _registerCreatedScenarioHistory(entryPath, res, options);
+            } else fillAttachmentHistory(reservation, res.attachment ? [res.attachment] : []);
             if (typeof showStatus === 'function') showStatus(`「${label}」を作成してリンクしました`);
-            if (typeof options.onReload === 'function') await options.onReload(res.attachment?.id);
-          }
+            if (typeof options.onReload === 'function') await options.onReload(res.attachment?.id, { committedEntity: committedAppend(current, res) });
+          } else throw new Error('ファイルの保存を確認できませんでした');
         } catch (err) {
+          reservation?.cancel();
           if (typeof showStatus === 'function') showStatus('新規作成に失敗しました: ' + (err.message || err), true);
         } finally {
           addBtn.disabled = false;
@@ -47304,14 +47894,17 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
 
     section.appendChild(header);
 
-    attachments.forEach((item) => {
-      const name = item.name || item.path.split('/').pop();
-      appendTabRow({
-        id: item.id, label: name, selectable: item, attachment: item, iconSource: item,
-        e2eId: `entity-attachment-select-${item.id}`, action: 'select-attachment', title: item.path || '',
-        controls: 'linked-pane-' + section.dataset.instanceId + '-' + item.id,
+    function appendAttachmentTabs() {
+      attachments.forEach((item) => {
+        const name = item.name || item.path.split('/').pop();
+        appendTabRow({
+          id: item.id, label: name, selectable: item, attachment: item, iconSource: item,
+          e2eId: `entity-attachment-select-${item.id}`, action: 'select-attachment', title: item.path || '',
+          controls: 'linked-pane-' + section.dataset.instanceId + '-' + item.id,
+        });
       });
-    });
+    }
+    appendAttachmentTabs();
     applyTabPrefs();
 
     // 添付セクションへのファイルドロップ
@@ -47506,8 +48099,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     const entryDocuments = window.__MeldexPwaDataAccessInternals?.sheetEntryAttachmentDocument;
     const readEntryDocument = async path => (await entryDocuments?.read?.(provider, path))
       || frontmatterLite.readFrontmatter(provider, path);
-    const writeEntryDocument = async (path, frontmatter, textBody, expectedRevision) => {
+    const writeEntryDocument = async (path, frontmatter, textBody, expectedRevision, snapshot) => {
       if (await entryDocuments?.patch?.(provider, path, frontmatter, expectedRevision)) return;
+      if (snapshot) return frontmatterLite.writeFrontmatter(provider, path, frontmatter, textBody, snapshot);
       await provider.writeText(path, frontmatterLite.frontmatterText(frontmatter, textBody));
     };
 
@@ -47533,6 +48127,174 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       };
     }
 
+    if (pathname === '/sheet-entry/attachment-history' && normMethod === 'POST') {
+      const payload = typeof body === 'string' ? JSON.parse(body || '{}') : (body || {});
+      const entryPath = payload.entry_path, remove = payload.remove_ids || [], restore = payload.restore || [], positions = payload.positions || {};
+      if (!entryPath || !payload.expected_entry_id || payload.expected_revision == null
+          || !Array.isArray(remove) || !Array.isArray(restore) || !!remove.length === !!restore.length
+          || remove.length > 100 || restore.length > 100 || remove.some(id => typeof id !== 'string' || !id)) {
+        throw _httpError(400, '添付の履歴が不正です');
+      }
+      return _withEntryLock(entryPath, async () => {
+        await window.MeldexFileLockStore?.requireUnlocked?.(provider, entryPath, { action: 'attachment-history' });
+        const snapshot = await readEntryDocument(entryPath);
+        const { frontmatter, body: textBody } = snapshot;
+        if (String(frontmatter.type || '').trim().toLowerCase() !== 'settings-entry') throw _httpError(400, '回答ではありません');
+        const revision = Number(frontmatter.meldex_revision || 0);
+        if (String(frontmatter.id || '') !== payload.expected_entry_id || revision !== Number(payload.expected_revision)) {
+          throw _httpError(409, 'この回答は他の端末で更新されています');
+        }
+        const current = Array.isArray(frontmatter.entry_attachments) ? frontmatter.entry_attachments : [];
+        const removed = current.filter(item => remove.includes(item.id));
+        const removedPositions = Object.fromEntries(current.map((item, index) => [item.id, index]).filter(([id]) => remove.includes(id)));
+        const next = current.filter(item => !remove.includes(item.id));
+        const parent = String(entryPath).replace(/\\/g, '/').split('/').slice(0, -1).join('/');
+        const settings = await frontmatterLite.readFrontmatter(provider, parent + '/' + parent.split('/').pop() + '.md').catch(error => {
+          if (frontmatterLite.isNotFoundError?.(error)) return { frontmatter: {} };
+          throw error;
+        });
+        const folder = String(settings.frontmatter?.attachment_folder || '添付ファイル').replace(/\\/g, '/').split('/').pop();
+        const owner = String(frontmatter.id).replace(/[^a-zA-Z0-9_-]/g, '_');
+        const roots = ['_attachments', folder].map(name => parent + '/' + name + '/' + owner + '/');
+        const seen = new Set();
+        for (const item of restore) {
+          if (!item || typeof item.id !== 'string' || !item.id || seen.has(item.id)
+              || !['link', 'move', 'copy'].includes(item.mode) || !item.name || !item.kind || !item.created_at) {
+            throw _httpError(400, '添付の履歴が不正です');
+          }
+          seen.add(item.id);
+          const existing = next.find(row => row.id === item.id);
+          if (existing) {
+            if (['path', 'kind', 'mode'].some(key => existing[key] !== item[key])) throw _httpError(409, '添付の識別子が変わっています');
+            continue;
+          }
+          const path = String(item.path || '').replace(/\\/g, '/');
+          if (/^[\/]|^[a-z]:/i.test(path) || path.split('/').some(part => !part || part === '.' || part === '..')
+              || !roots.some(root => path.startsWith(root) && path.length > root.length)) throw _httpError(400, '回答専用の添付領域外には復元できません');
+          const stat = await provider.statPath(path);
+          if (!stat) throw _httpError(404, '復元する添付が見つかりません');
+          const directory = stat.kind === 'directory' || stat.type === 'dir' || stat.type === 'folder' || stat.isDirectory === true || stat['.tag'] === 'folder';
+          const kind = directory ? 'sheet' : /\.mel-board$/i.test(path) ? 'board' : /\.mel-scenario$/i.test(path) ? 'scenario' : /\.mel-form$/i.test(path) ? 'form'
+            : /\.(png|jpe?g|gif|webp|bmp)$/i.test(path) ? 'image' : /\.pdf$/i.test(path) ? 'pdf' : /\.(mp4|webm|mov|mkv)$/i.test(path) ? 'video' : 'file';
+          if (item.kind !== kind && !(/\.md$/i.test(path) && ['note', 'file'].includes(item.kind))) throw _httpError(400, '添付の種類が変わっています');
+          if (item.file_id) {
+            const links = await window.__MeldexPwaDataAccessInternals?._readFolderLinks?.(provider) || [];
+            const identity = stat.file_id || links.find(link => _normalizePath(link.path) === path)?.file_id;
+            if (item.file_id !== identity) throw _httpError(409, '添付ファイルの識別子を確認できません');
+          }
+          const index = positions[item.id] ?? next.length;
+          if (!Number.isInteger(index) || index < 0) throw _httpError(400, '添付の位置が不正です');
+          if (next.some(row => row.mode === item.mode && String(row.path).toLowerCase() === path.toLowerCase())) throw _httpError(409, '添付が重複しています');
+          next.splice(Math.min(index, next.length), 0, JSON.parse(JSON.stringify(item)));
+        }
+        const changed = JSON.stringify(next) !== JSON.stringify(current);
+        if (changed) await writeEntryDocument(entryPath, { ...frontmatter, entry_attachments: next, meldex_revision: revision + 1 }, textBody, revision, snapshot);
+        return { ok: true, revision: revision + Number(changed), removed, positions: removedPositions };
+      });
+    }
+
+    if (pathname === '/sheet-entry/upload-intake' && normMethod === 'POST' && body instanceof FormData && body.get('entry_path')) {
+      const entryPath = String(body.get('entry_path')), file = body.get('file');
+      if (!file || typeof file.arrayBuffer !== 'function') throw _httpError(400, 'ファイルがありません');
+      const name = String(file.name || '');
+      if (!name || /[\\/\x00-\x1f]/.test(name) || name === '.' || name === '..') throw _httpError(400, 'ファイル名が不正です');
+      return _withEntryLock(entryPath, async () => {
+        await window.MeldexFileLockStore?.requireUnlocked?.(provider, entryPath, { action: 'attachment-upload' });
+        const snapshot = await readEntryDocument(entryPath), fm = snapshot.frontmatter;
+        if (String(fm.type || '').trim().toLowerCase() !== 'settings-entry') throw _httpError(400, '回答ではありません');
+        const revision = Number(fm.meldex_revision || 0), expected = body.get('expected_revision');
+        if (expected != null && Number(expected) !== revision) throw _httpError(409, 'この回答は他の端末で更新されています');
+        const parent = entryPath.replace(/\\/g, '/').split('/').slice(0, -1).join('/');
+        const owner = String(fm.id || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+        if (!owner) throw _httpError(400, '回答の識別子がありません');
+        const id = global.crypto.randomUUID().replace(/-/g, '');
+        const path = `${parent}/_attachments/${owner}/${id}/${name}`;
+        if (typeof provider.uploadBytesConditional !== 'function') throw _httpError(503, '条件付き保存に対応していません');
+        await window.MeldexFileLockStore?.requireUnlocked?.(provider, path, { action: 'attachment-upload' });
+        let bytes = new Uint8Array(await file.arrayBuffer());
+        const identity = global.MeldexDocumentIdentity;
+        const text = /\.(md|mel-board|mel-scenario|mel-sheet|mel-form|mel-timer|mel-map)$/i.test(name) ? new TextDecoder().decode(bytes) : null;
+        const header = text?.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+        if (/\.md$/i.test(name) && header && String(frontmatterLite.yamlLite(header[1]).type || '').trim().toLowerCase() === 'chat') throw _httpError(400, 'トピックにチャットは追加できません');
+        if (text != null && !identity) throw _httpError(503, '添付ファイルの識別子処理を利用できません');
+        const format = text != null ? identity?.formatForPath?.(name, text) : null;
+        if (format) {
+          const copied = identity.regenerateDocumentId(text, format);
+          if (!copied.documentId) throw _httpError(400, '添付ファイルの識別子を作成できません');
+          bytes = new TextEncoder().encode(copied.text);
+        }
+        const kind = /\.mel-board$/i.test(name) ? 'board' : /\.mel-scenario$/i.test(name) ? 'scenario' : /\.mel-form$/i.test(name) ? 'form' : /\.mel-sheet$/i.test(name) ? 'sheet'
+          : /\.(png|jpe?g|gif|webp|bmp)$/i.test(name) ? 'image' : /\.pdf$/i.test(name) ? 'pdf' : /\.(mp4|webm|mov|mkv)$/i.test(name) ? 'video' : 'file';
+        const item = { id: 'att_' + id, path, name, kind, mode: 'copy', size: bytes.length, created_at: new Date().toISOString() };
+        await provider.uploadBytesConditional(path, bytes, null);
+        try {
+          await writeEntryDocument(entryPath, { ...fm, entry_attachments: [...(fm.entry_attachments || []), item], meldex_revision: revision + 1 }, snapshot.body, revision, snapshot);
+        } catch (error) {
+          let committed;
+          try { committed = await readEntryDocument(entryPath); }
+          catch (_) { throw error; } // An uncertain save must retain its document.
+          if (committed.frontmatter?.entry_attachments?.some(row => row.id === item.id && row.path === path)) {
+            return { ok: true, attachment: item, revision: Number(committed.frontmatter.meldex_revision), entry_path: entryPath };
+          }
+          // Remove only our unique, unchanged upload; preserve an externally edited file.
+          try {
+            const current = new Uint8Array(await (await provider.downloadAsFile(path)).arrayBuffer());
+            if (current.length === bytes.length && current.every((byte, i) => byte === bytes[i])) await provider.deletePath(path);
+          } catch (cleanupError) { console.warn('添付の後片付けに失敗しました', cleanupError); }
+          throw error;
+        }
+        return { ok: true, attachment: item, revision: revision + 1, entry_path: entryPath };
+      });
+    }
+
+    if (pathname === '/sheet-entry/restore-created-scenario' && normMethod === 'POST') {
+      const payload = typeof body === 'string' ? JSON.parse(body || '{}') : (body || {});
+      const entryPath = payload.entry_path;
+      const attachment = payload.attachment;
+      if (!entryPath || !Number.isInteger(payload.expected_revision) || payload.expected_revision < 0
+        || !attachment || ['id', 'path', 'name', 'kind', 'mode', 'created_at'].some(key => typeof attachment[key] !== 'string' || !attachment[key].trim())
+        || attachment.kind !== 'scenario' || attachment.mode !== 'move'
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payload.document_id || '')) {
+        throw _httpError(400, '作成したシナリオの復元情報が不正です');
+      }
+      return _withEntryLock(entryPath, async () => {
+        const snapshot = await readEntryDocument(entryPath);
+        const { frontmatter, body: textBody } = snapshot;
+        if (frontmatter?.type !== 'settings-entry') throw _httpError(400, '添付先はトピックではありません');
+        frontmatterLite.assertWritable(frontmatter);
+        const revision = Number(frontmatter.meldex_revision || 0);
+        if (revision !== payload.expected_revision) throw _httpError(409, 'このトピックは他の端末で更新されています');
+        const safePath = _validateAttachmentPathToDelete(attachment.path, entryPath, frontmatter);
+        if (!safePath || !safePath.endsWith('.mel-scenario') || safePath.split('/').pop() !== attachment.name
+          || safePath.split('/').length !== _normalizePath(entryPath).split('/').length + 2) {
+          throw _httpError(400, 'トピック専用のシナリオ領域外のリンクは復元できません');
+        }
+        const checker = global.MeldexFileLockStore?.requireUnlocked;
+        if (typeof checker !== 'function') throw _httpError(503, '編集ロックを確認できません');
+        await checker(provider, entryPath, { action: 'restore-created-scenario' });
+        await checker(provider, safePath, { action: 'restore-created-scenario' });
+        const document = JSON.parse(await provider.readText(safePath));
+        if (document.fileType !== 'meldex-scriptnote' || document.meldex?.document_id !== payload.document_id) {
+          throw _httpError(409, '復元先は作成したシナリオと別の文書です');
+        }
+        const attachments = Array.isArray(frontmatter.entry_attachments) ? frontmatter.entry_attachments : [];
+        const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
+          ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
+        const existing = attachments.find(item => item.id === attachment.id);
+        if (existing) {
+          if (JSON.stringify(canonical(existing)) !== JSON.stringify(canonical(attachment))) throw _httpError(409, '同じ識別子の別のリンクが既にあります');
+          return { ok: true, attachment: existing, revision };
+        }
+        if (attachments.some(item => item.mode === attachment.mode && _normalizePath(item.path).toLowerCase() === safePath.toLowerCase())) {
+          throw _httpError(409, '同じ添付が既に登録されています');
+        }
+        const updated = { ...frontmatter, entry_attachments: [...attachments, { ...attachment }], meldex_revision: revision + 1 };
+        await writeEntryDocument(entryPath, updated, textBody, revision, snapshot);
+        return { ok: true, attachment: { ...attachment }, revision: revision + 1 };
+      });
+    }
+
+
     if (pathname === '/sheet-entry/detach' && normMethod === 'POST') {
       const payload = typeof body === 'string' ? JSON.parse(body || '{}') : (body || {});
       const entryPath = payload.entry_path || payload.path;
@@ -47543,8 +48305,18 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       if (!entryPath) throw _httpError(400, 'entry_path は必須です');
       if (!attachmentId) throw _httpError(400, 'attachment_id は必須です');
 
+      await window.__MeldexPwaDataAccessInternals?._requirePwaProvider?.('readwrite');
       return _withEntryLock(entryPath, async () => {
+        await window.MeldexFileLockStore?.requireUnlocked?.(provider, entryPath, { action: 'attachment-detach' });
         const { frontmatter, body: textBody } = await readEntryDocument(entryPath);
+        if (Object.prototype.hasOwnProperty.call(payload, 'expected_entry_id')) {
+          if (typeof payload.expected_entry_id !== 'string' || !payload.expected_entry_id.trim()) {
+            throw _httpError(400, 'expected_entry_id は空でない文字列が必要です');
+          }
+          if (frontmatter?.id !== payload.expected_entry_id) {
+            throw _httpError(409, '回答トピックが置き換わっています');
+          }
+        }
         const currentRevision = Number(frontmatter?.meldex_revision || 0);
         if (expectedRevision != null && Number(expectedRevision) !== currentRevision) {
           throw _httpError(409, 'このトピックは他の端末で更新されています');
@@ -47564,6 +48336,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
             throw _httpError(400, 'トピック専用のリンクファイル領域外のファイルは削除できません');
           }
           normTargetToDelete = validated;
+          await window.MeldexFileLockStore?.requireUnlocked?.(provider, normTargetToDelete, { action: 'attachment-delete' });
         }
 
         let targetExists = false;
@@ -47656,7 +48429,11 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       itemType = typeAlias[itemType] || itemType;
       if (['chat', 'folder'].includes(itemType)) throw _httpError(400, 'トピックにチャットとフォルダは追加できません');
 
-      const { frontmatter, body: textBody } = await readEntryDocument(entryPath);
+      const snapshot = await readEntryDocument(entryPath);
+      const { frontmatter, body: textBody } = snapshot;
+      if (String(frontmatter?.type || '').trim().toLowerCase() !== 'settings-entry') {
+        throw _httpError(400, '回答ではありません');
+      }
       const currentRevision = Number(frontmatter?.meldex_revision || 0);
       if (expectedRevision != null && Number(expectedRevision) !== currentRevision) {
         throw _httpError(409, 'このトピックは他の端末で更新されています');
@@ -47679,6 +48456,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
 
       let createdPath = '';
       let createdContent = null;
+      let createdDocumentId = '';
       let kind = 'file';
       let linkMode = false;
 
@@ -47713,7 +48491,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           source: { importedFrom: '', modeName: 'マンガ縦書き' },
           meldex: { metadata_version: 1, document_id: global.MeldexDocumentIdentity?.newDocumentId?.() || global.crypto?.randomUUID?.() || `scenario-${Date.now()}` },
         };
-        await provider.writeText(createdPath, JSON.stringify(emptyDoc, null, 2));
+        createdDocumentId = emptyDoc.meldex.document_id;
+        createdContent = JSON.stringify(emptyDoc, null, 2);
+        await provider.writeText(createdPath, createdContent);
       } else if (itemType === 'form-app') {
         const name = await uniqueName(label, '.mel-form');
         createdPath = `${attachmentDir}/${name}`;
@@ -47721,12 +48501,15 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         const doc = { fileType: 'meldex-form', schema_version: 1, title: name.replace(/\.mel-form$/, ''),
           sheet: { path: sheetDir }, layout: null, formConfig: { mode: 'entry' },
           meldex: { metadata_version: 1, document_id: global.crypto?.randomUUID?.() || `form-${Date.now()}`, topic_attachment: true } };
-        await provider.writeText(createdPath, JSON.stringify(doc, null, 2));
+        createdContent = JSON.stringify(doc, null, 2);
+        await provider.writeText(createdPath, createdContent);
       } else if (itemType === 'board') {
         const name = await uniqueName(label, '.mel-board');
         createdPath = `${attachmentDir}/${name}`;
         kind = 'board';
-        const boardContent = `---\ntype: board\nschema_version: 1\nxmind:\n  n0: {autoStyle: true}\n---\n# ${name.replace(/\.mel-board$/, '')}\n\n`;
+        const documentId = global.MeldexDocumentIdentity?.newDocumentId?.() || global.crypto?.randomUUID?.() || `board-${Date.now()}`;
+        const boardContent = `---\ntype: board\nschema_version: 1\nmeldex:\n  metadata_version: 1\n  document_id: ${JSON.stringify(documentId)}\nxmind:\n  n0: {autoStyle: true}\n---\n# ${name.replace(/\.mel-board$/, '')}\n\n`;
+        createdContent = boardContent;
         await provider.writeText(createdPath, boardContent);
       } else {
         throw _httpError(400, `未対応のファイルタイプです: ${itemType}`);
@@ -47750,17 +48533,22 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       };
 
       try {
-        await writeEntryDocument(entryPath, updated, textBody, currentRevision);
+        await writeEntryDocument(entryPath, updated, textBody, currentRevision, snapshot);
       } catch (err) {
         let compensated = false;
         try {
-          const safeToDelete = createdContent == null || await provider.readText(createdPath) === createdContent;
+          const committed = await readEntryDocument(entryPath);
+          const referenced = committed.frontmatter?.entry_attachments?.some(item => item.path === createdPath);
+          const safeToDelete = !referenced && createdContent != null && await provider.readText(createdPath) === createdContent;
           if (safeToDelete) {
             await provider.deletePath(createdPath);
             compensated = true;
           }
         } catch (_) {}
-        if (!compensated) err.orphanPath = createdPath;
+        if (!compensated) {
+          err.orphanPath = createdPath;
+          err.message += '（作成したファイルを保持しました）';
+        }
         throw err;
       }
 
@@ -47768,6 +48556,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         ok: true,
         entry_path: entryPath,
         attachment: attachmentItem,
+        ...(createdDocumentId ? { document_id: createdDocumentId } : {}),
         revision: currentRevision + 1,
         created: linkMode ? { kind, path: createdPath } : undefined,
       };
@@ -52852,6 +53641,11 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       const node = row.closest?.('.tree-node');
       const data = node?._nodeData || row._nodeData || null;
       if (!data && !row.matches?.('.fav-item, .sidebar-item')) return;
+      if (node && (event.ctrlKey || event.metaKey || event.shiftKey)) {
+        // 選択を続ける入力は、直前の行タップで予約した終了より新しい意図。
+        _sidebarOpenGeneration++;
+        return;
+      }
       // フォルダ/シート行も含め、ツリー行タップは常にドロワーを閉じる
       // （フォルダ/シートは selectFolderFromTree が主経路で即時クローズするが、
       // これは取りこぼし時の安全網として機能する）。
@@ -54335,16 +55129,22 @@ function attachHoverSubmenu(triggerEl, panelEl, options = {}) {
     if (host) _hoverSubmenuGroups.set(host, owner);
     clearHide();
     keepAncestors();
+    const wasVisible = panelEl.isConnected && panelEl.style.display !== 'none' && !panelEl.hidden;
     if (Number.isFinite(event?.clientX)) origin = { x: event.clientX, y: event.clientY };
     triggerEl.setAttribute('aria-expanded', 'true');
     if (panelEl.parentElement !== document.body) document.body.appendChild(panelEl);
     panelEl.style.position = 'fixed';
-    panelEl.style.zIndex = '10002';
+    // 共通レイヤー管理がある場合は初回昇格を委ねる。表示中の再入では
+    // 固定値を再代入せず、既に確定した開順を保持する。
+    if (!wasVisible && !window.GBModalShell?.raiseLayer) panelEl.style.zIndex = '10002';
     panelEl.style.left = ''; panelEl.style.right = ''; panelEl.style.top = '';
     panelEl.style.maxWidth = ''; panelEl.style.maxHeight = '';
     panelEl.style.overflowX = ''; panelEl.style.overflowY = '';
     panelEl.style.display = 'block';
     panelEl.hidden = false;
+    // bodyへポータル化したサブメニューも、通常のpositionPopupと同じ共通レイヤー順へ入れる。
+    // 固定z-indexだけを代入すると、後から開いたモーダルや別ポップアップに隠れる。
+    window.GBModalShell?.raiseLayer?.(panelEl);
     const rect = triggerEl.getBoundingClientRect();
     const z = _getZoom();
     panelEl.style.left = (rect.right / z) + 'px';
@@ -54374,6 +55174,7 @@ function attachHoverSubmenu(triggerEl, panelEl, options = {}) {
   const hideNow = () => {
     _hoverSubmenuGroups.get(panelEl)?.close();
     clearHide(); panelEl.style.display = 'none';
+    window.GBModalShell?.releaseLayer?.(panelEl);
     triggerEl.setAttribute('aria-expanded', 'false');
     options.onHide?.();
   };
@@ -54600,7 +55401,7 @@ function _isMobileStatusToastNeeded() {
 
 function _showMobileStatusToast(text, isError, atPaint = false) {
   if (!document.body) return;
-  // デスクトップでは表示判定のスタイル読取を描画前の1回へまとめる。
+  // デスクトップでは表示判定のスタイル読取を描画後の1回へまとめる。
   // 通知本文（ステータスバー）は呼出元ですでに更新済み。電話幅は即時表示する。
   const phoneWidth = typeof window !== 'undefined' && (typeof window.matchMedia === 'function'
     ? window.matchMedia('(max-width: 768px)').matches : window.innerWidth > 0 && window.innerWidth <= 768);
@@ -54608,10 +55409,14 @@ function _showMobileStatusToast(text, isError, atPaint = false) {
     _mobileStatusToastPending = { text, isError };
     if (!_mobileStatusToastFrame) {
       _mobileStatusToastFrame = requestAnimationFrame(() => {
-        _mobileStatusToastFrame = 0;
-        const pending = _mobileStatusToastPending;
-        _mobileStatusToastPending = null;
-        if (pending) _showMobileStatusToast(pending.text, pending.isError, true);
+        const frame = _mobileStatusToastFrame;
+        setTimeout(() => {
+          if (_mobileStatusToastFrame !== frame) return;
+          _mobileStatusToastFrame = 0;
+          const pending = _mobileStatusToastPending;
+          _mobileStatusToastPending = null;
+          if (pending) _showMobileStatusToast(pending.text, pending.isError, true);
+        }, 0);
       });
     }
     return;
@@ -57845,10 +58650,7 @@ function _fitPopupAroundAvoidRect(baseLeft, baseTop, pw, ph, vw, vh, gap, avoid)
 function positionPopup(popup, anchorRect, options = {}) {
   window.MeldexMenuIcons?.decorate?.(popup);
   popup.classList.add('gb-popup-surface');
-  window.GBModalShell?.raiseLayer?.(popup);
   const z = _getZoom();
-  const vw = document.documentElement.clientWidth;
-  const vh = document.documentElement.clientHeight;
   const gap = options.gap ?? 4;
   // 'below' | 'right' | 'left'
   // 'left' はノート縦書き用。縦書きでは本文の続きが下に伸びるため、下へ開くと
@@ -57865,8 +58667,12 @@ function positionPopup(popup, anchorRect, options = {}) {
   popup.style.overflowX = '';
   popup.style.visibility = 'hidden';
   if (!popup.parentNode) document.body.appendChild(popup);
+  const vw = document.documentElement.clientWidth;
+  const vh = document.documentElement.clientHeight;
   const pw = popup.offsetWidth;
   const ph = popup.offsetHeight;
+  // 初期のスタイル変更と寸法読取をまとめ、層の確認で同じ配置を再計算しない。
+  window.GBModalShell?.raiseLayer?.(popup);
   let left, top;
   if (preferDirection === 'right') {
     // 右に表示、収まらなければ左
@@ -58394,9 +59200,18 @@ if (typeof window !== 'undefined') {
   let active = null;
   let pending = false;
   let hostSequence = 0;
+  const mutationToolbars = new Set();
+  let mutationFramePending = false;
   const geometryIds = new WeakMap();
   let geometrySequence = 0;
   const externalClass = value => String(value || '').split(/\s+/).filter(name => name && name !== hiddenClass && name !== 'gb-toolbar-overflow-host' && name !== 'gb-tbo-title-compact' && name !== 'tb-autohide-hold').join(' ');
+  // Theme/root changes invalidate the neutral-state shortcut without reading
+  // layout. Their size effects are checked by the usual geometry pass.
+  const ambientGeometrySignature = () => JSON.stringify([
+    document.documentElement.className, document.documentElement.getAttribute('style'),
+    [...document.body.classList].filter(name => name !== 'gb-command-palette-open').join(' '),
+    document.body.getAttribute('style'),
+  ]);
   const matches = (el, selectors) => selectors.some(selector => el.matches(selector));
   const label = el => el.getAttribute('aria-label') || el.title || el.textContent.trim() || '操作';
   const controls = el => (el.matches('button, select, input:not([type="hidden"])') ? [el]
@@ -58408,9 +59223,11 @@ if (typeof window !== 'undefined') {
     if (!active) return;
     const entry = active;
     active = null;
+    window.GBModalShell?.releaseLayer?.(entry.popup);
     entry.popup.remove();
     entry.popup = null;
     entry.more.setAttribute('aria-expanded', 'false');
+    window.MeldexContextMenuUI?.notifyLayout?.();
     if (restoreFocus) entry.more.focus({ preventScroll: true });
   }
 
@@ -58516,14 +59333,24 @@ if (typeof window !== 'undefined') {
     active = entry;
     entry.more.setAttribute('aria-expanded', 'true');
     place(popup, entry.more.getBoundingClientRect());
+    window.MeldexContextMenuUI?.notifyLayout?.();
     popup.querySelector('.gb-tbo-row:not(:disabled)')?.focus({ preventScroll: true });
+  }
+
+  function hiddenByInlineAncestor(element) {
+    // Parked legacy views use display:none on their containing view/storage.
+    // Their geometry cannot affect overflow until the panel is shown again.
+    for (let node = element; node?.nodeType === 1; node = node.parentElement) {
+      if (node.hidden || node.style.display === 'none') return true;
+    }
+    return false;
   }
 
   function recompute(entry) {
     const { toolbar, more } = entry;
     const hadMoreFocus = document.activeElement === more;
-    if (!toolbar.isConnected || !toolbar.getClientRects().length) return;
-    // MAP, Folder and sidebar search change state without changing bar geometry.
+    if (!toolbar.isConnected || hiddenByInlineAncestor(toolbar) || !toolbar.getClientRects().length) return;
+    // Main toolbars, MAP, Folder and sidebar search change state without changing bar geometry.
     // Reuse only explicitly opted-in layouts; live popup state is still synced.
     const signature = entry.stableGeometry ? geometrySignature(entry) : null;
     if (signature !== null && signature === entry.geometrySignature) { syncPopup(entry); return; }
@@ -58562,18 +59389,23 @@ if (typeof window !== 'undefined') {
       const keepsLonger = el => matches(el, entry.priority) || el.matches('[data-toolbar-overflow-priority]');
       candidates.sort((a, b) => Number(keepsLonger(a)) - Number(keepsLonger(b)) || items.indexOf(b) - items.indexOf(a));
       const flow = getComputedStyle(toolbar);
-      if (toolbar.matches('.gb-form-app-toolbar') && ['flex', 'inline-flex'].includes(flow.display)
-          && flow.flexWrap === 'nowrap' && ['row', 'row-reverse'].includes(flow.flexDirection) && candidates.length) {
-        // The Form's single flex row fits monotonically as this ordered prefix
-        // is retired. Keep the same priority/order without a layout per button.
-        const hidePrefix = count => candidates.forEach((el, index) => el.classList.toggle(hiddenClass, index < count));
+      if (['flex', 'inline-flex'].includes(flow.display) && flow.flexWrap === 'nowrap'
+          && ['row', 'row-reverse'].includes(flow.flexDirection) && candidates.length) {
+        // Hiding a longer prefix of this priority order only frees space.
+        // Find the same smallest prefix without forcing a layout per button.
+        let hiddenCount = 0;
+        const hidePrefix = count => {
+          for (let i = count; i < hiddenCount; i++) candidates[i].classList.remove(hiddenClass);
+          for (let i = hiddenCount; i < count; i++) candidates[i].classList.add(hiddenClass);
+          hiddenCount = count;
+        };
         if (!fits()) {
           let low = 1, high = candidates.length;
           while (low < high) {
-            const count = Math.floor((low + high) / 2);
-            hidePrefix(count);
-            if (fits()) high = count;
-            else low = count + 1;
+            const middle = Math.floor((low + high) / 2);
+            hidePrefix(middle);
+            if (fits()) high = middle;
+            else low = middle + 1;
           }
           hidePrefix(low);
           candidates.slice(0, low).forEach(el => removed.add(el));
@@ -58594,30 +59426,35 @@ if (typeof window !== 'undefined') {
     if (hadMoreFocus && !more.hidden) more.focus({ preventScroll: true });
     if (active === entry && (before.length !== entry.overflow.length || before.some((el, i) => el !== entry.overflow[i]))) close(true);
     entry.geometrySignature = entry.stableGeometry ? geometrySignature(entry) : null;
+    entry.ambientGeometrySignature = entry.stableGeometry ? ambientGeometrySignature() : null;
     syncPopup(entry);
   }
 
   function geometrySignature(entry) {
     const { toolbar, more } = entry;
     const style = getComputedStyle(toolbar);
+    const fixedSvg = el => el?.namespaceURI === 'http://www.w3.org/2000/svg' && el.localName === 'svg'
+      && ['width', 'height'].every(name => /^\d+(?:\.\d+)?$/.test(el.getAttribute(name) || '') && Number(el.getAttribute(name)) > 0);
     // Native option data affects the toolbar only through the select's rendered
     // size. Measure that size, so fixed/clamped selectors can refresh their data
     // without invalidation while intrinsic-width changes still trigger layout.
     const nodes = [...toolbar.children].filter(el => el !== more && !el.hidden)
       .flatMap(el => [el, ...el.querySelectorAll('*')]).filter(el => !more.contains(el)
-        && (!el.closest('option, optgroup') || el.closest('.' + hiddenClass)));
+        && (!el.closest('option, optgroup') || el.closest('.' + hiddenClass))
+        && !(el.namespaceURI === 'http://www.w3.org/2000/svg' && el.localName !== 'svg'
+          && fixedSvg(el.parentElement?.closest?.('svg'))));
     return JSON.stringify([toolbar.clientWidth, toolbar.clientHeight, innerWidth, innerHeight,
-      externalClass(toolbar.className), toolbar.getAttribute('style'),
+      externalClass(toolbar.className), toolbar.getAttribute('style'), toolbar.getAttribute('data-cal-surface'),
       document.documentElement.className, document.documentElement.getAttribute('style'),
       // Palette visibility is an interaction flag with no toolbar styling.
       // Its close/action sequence must not invalidate stable folder geometry.
       String(document.body.className || '').split(/\s+/).filter(name => name && name !== 'gb-command-palette-open').join(' '),
       document.body.getAttribute('style'), style.font, style.zoom,
       entry.keep, entry.priority, nodes.map(el => {
-        if (!geometryIds.has(el)) geometryIds.set(el, ++geometrySequence);
+        if (!fixedSvg(el) && !geometryIds.has(el)) geometryIds.set(el, ++geometrySequence);
         const selectBox = el.tagName === 'SELECT' ? el.getBoundingClientRect() : null;
-        return [geometryIds.get(el), el.tagName, externalClass(el.className?.baseVal ?? el.className),
-        el.getAttribute('style'), el.hidden, el.getAttribute('width'), el.getAttribute('size'),
+        return [fixedSvg(el) ? 0 : geometryIds.get(el), el.tagName, externalClass(el.className?.baseVal ?? el.className),
+        el.getAttribute('style'), el.hidden, el.getAttribute('width'), el.getAttribute('height'), el.getAttribute('size'), el.getAttribute('data-cal-surface'),
         selectBox ? [selectBox.width, selectBox.height] : null,
         el.matches('[data-toolbar-fixed-text], [data-toolbar-fixed-text] *') ? '' :
           [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('')]; })]);
@@ -58660,6 +59497,22 @@ if (typeof window !== 'undefined') {
     }, 0);
   }
 
+  function scheduleMutation(toolbar) {
+    mutationToolbars.add(toolbar);
+    if (mutationFramePending) return;
+    mutationFramePending = true;
+    // Let changed content paint before reading toolbar bounds. Initial setup,
+    // resize and explicit refresh still use the immediate timer path.
+    const afterPaint = () => setTimeout(() => {
+      mutationFramePending = false;
+      const changed = [...mutationToolbars];
+      mutationToolbars.clear();
+      changed.forEach(schedule);
+    }, 0);
+    if (document.visibilityState === 'hidden') afterPaint();
+    else requestAnimationFrame(afterPaint);
+  }
+
   function setup(config, legacyOptions) {
     const opts = typeof config === 'string' || config instanceof Element ? { ...legacyOptions, toolbar: config } : config || {};
     const toolbar = typeof opts.toolbar === 'string' ? document.querySelector(opts.toolbar) : opts.toolbar;
@@ -58690,7 +59543,7 @@ if (typeof window !== 'undefined') {
     more.setAttribute('aria-expanded', 'false');
     more.hidden = true;
     const entry = { toolbar, more, overflow: [], keep: opts.keep || [], priority: opts.priority || [],
-      stableGeometry: opts.stableGeometry === undefined ? toolbar.matches('.folder-toolbar, #sidebar-search-bar, .gb-form-app-toolbar') : !!opts.stableGeometry };
+      stableGeometry: opts.stableGeometry === undefined ? toolbar.matches('.gb-toolbar-main, .folder-toolbar, #sidebar-search-bar, .gb-form-app-toolbar, #tb-db') : !!opts.stableGeometry };
     registry.set(toolbar, entry);
     toolbar.classList.add('gb-toolbar-overflow-host');
     toolbar.appendChild(more);
@@ -58722,16 +59575,24 @@ if (typeof window !== 'undefined') {
         if (record.target.closest?.(hosts) && !record.target.closest('.gb-toolbar-overflow-popup')) {
           // Ignore our own visibility classes to avoid a measurement loop.
           if (record.attributeName !== 'class' || externalClass(record.oldValue) !== externalClass(record.target.className)) {
-            registry.forEach((_, toolbar) => { if (toolbar.contains(record.target)) changed.add(toolbar); });
+            registry.forEach((entry, toolbar) => {
+              if (!toolbar.contains(record.target)) return;
+              // Disabled state is already absent from a stable layout's
+              // geometry signature. Sync the popup before any layout read.
+              if (record.type === 'attributes' && record.attributeName === 'disabled'
+                  && entry.stableGeometry && typeof entry.geometrySignature === 'string'
+                  && entry.ambientGeometrySignature === ambientGeometrySignature()) syncPopup(entry);
+              else changed.add(toolbar);
+            });
           }
         }
         if (record.type === 'attributes' && record.attributeName !== 'class') {
           registry.forEach((_, toolbar) => { if (record.target !== toolbar && record.target.contains?.(toolbar)) changed.add(toolbar); });
         }
       }
-      changed.forEach(toolbar => schedule(toolbar));
+      changed.forEach(scheduleMutation);
     }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeOldValue: true,
-      attributeFilter: ['hidden', 'style', 'class', 'disabled', 'data-cal-surface'] });
+      attributeFilter: ['hidden', 'style', 'class', 'disabled', 'width', 'height', 'size', 'data-cal-surface'] });
     document.addEventListener('pointerdown', event => { if (active && !active.popup.contains(event.target) && !active.more.contains(event.target)) close(); });
     document.addEventListener('keydown', event => {
       if (!active) return;
@@ -58744,12 +59605,29 @@ if (typeof window !== 'undefined') {
       }
     });
     window.addEventListener('resize', () => { close(); schedule(); });
-    document.fonts?.ready.then(schedule);
+    const fontsChanged = event => {
+      const normalize = value => String(value || '').trim().replace(/^['"]|['"]$/g, '').toLowerCase();
+      const loaded = event?.fontfaces?.map(face => normalize(face.family));
+      registry.forEach((entry, toolbar) => {
+        // PDF.js loads fonts for document text as well. Those do not change
+        // the toolbar; measuring every control then would delay its first paint.
+        const nodes = new Set([toolbar, ...(entry.sources?.keys() || []), ...Array.from(entry.sources?.values() || []).flat()]);
+        const affected = !loaded?.length || loaded.some(name => name.includes('\\')) || [...nodes].some(node => {
+          const family = getComputedStyle(node).fontFamily;
+          if (family.includes('\\')) return true;
+          return [...family.matchAll(/"([^"]*)"|'([^']*)'|([^,]+)/g)]
+            .some(match => loaded.includes(normalize(match[1] ?? match[2] ?? match[3])));
+        });
+        if (affected) { entry.geometrySignature = null; schedule(toolbar); }
+      });
+    };
+    document.fonts?.ready.then(fontsChanged);
+    document.fonts?.addEventListener?.('loadingdone', fontsChanged);
   }
   // あふれメニューへ退避した操作は非表示でfocusできない。ダイアログを閉じた後の
   // focus復帰先などには、見えている「隠れている操作を表示」ボタンを代わりに返す。
   function focusTarget(el) {
-    if (!el?.isConnected || el.getClientRects().length) return el;
+    if (!el?.isConnected || !el.closest?.('.' + hiddenClass) || el.getClientRects().length) return el;
     for (const [toolbar, entry] of registry) {
       if (!entry.more.hidden && toolbar.contains(el) && entry.overflow.some(item => item.contains(el))) return entry.more;
     }
@@ -59279,8 +60157,10 @@ if (typeof window !== 'undefined') {
     const label = String(options.label || '処理中');
     const kind = String(options.kind || 'operation');
     const quiet = !!options.quiet;
+    const fastInitialPoll = options.fastInitialPoll === true;
     const retryIds = Array.isArray(options.retryIds) ? options.retryIds.slice() : [];
     let complete = options.onComplete;
+    let canPoll = typeof options.canPoll === 'function' ? options.canPoll : null;
     let ownerFrame = options.ownerFrame, ownerDocument = options.ownerDocument;
     options = null;
     let jobId = '', cancelRequested = false;
@@ -59294,7 +60174,7 @@ if (typeof window !== 'undefined') {
     };
     const discardClosedOwner = () => {
       if (ownerFrame && (!ownerFrame.isConnected || ownerFrame.contentDocument !== ownerDocument)) {
-        complete = null; ownerFrame = null; ownerDocument = null;
+        complete = null; canPoll = null; ownerFrame = null; ownerDocument = null;
       }
     };
     const operation = quiet ? null : begin({ label, kind, background: true, cancellable: true, cancelCompletes: false,
@@ -59302,8 +60182,9 @@ if (typeof window !== 'undefined') {
       retry: () => {
         discardClosedOwner();
         return runRemoteJob({ endpoint, body: JSON.parse(bodyText), label, kind, quiet,
+          fastInitialPoll,
           retryIds: [...retryIds, operation.id],
-          onComplete: complete, ownerFrame, ownerDocument });
+          onComplete: complete, canPoll, ownerFrame, ownerDocument });
       },
     });
     try {
@@ -59312,10 +60193,13 @@ if (typeof window !== 'undefined') {
       if (!jobId) throw new Error('処理の番号を取得できませんでした');
       operation?.setPersistentJobId(jobId);
       if (cancelRequested) await send('/jobs/' + encodeURIComponent(jobId), '{}');
+      let pollAttempt = 0;
       while (current.status === 'queued' || current.status === 'running') {
         discardClosedOwner();
         operation?.update({ mode: current.total ? 'determinate' : 'indeterminate', processed: current.processed, total: current.total });
-        await new Promise(resolve => window.setTimeout(resolve, 250));
+        await new Promise(resolve => window.setTimeout(resolve, fastInitialPoll && pollAttempt++ < 3 ? 50 : 250));
+        discardClosedOwner();
+        if (canPoll && !canPoll()) continue;
         current = await send('/jobs/' + encodeURIComponent(jobId));
       }
       if (current.status === 'cancelled') { operation?.cancelled(); return null; }
@@ -59878,7 +60762,8 @@ if (typeof window !== 'undefined') {
 
   function _renderTray(operations) {
     const el = _ensureTray();
-    const previousScroll = el.querySelector('.meldex-operation-list')?.scrollTop || 0;
+    // Read position on user scroll, not between DOM updates that would force a full layout.
+    const previousScroll = el.querySelector('.meldex-operation-list')?._meldexScrollTop || 0;
     const expanded = new Set(Array.from(el.querySelectorAll('.meldex-operation-row')).filter(function (row) {
       return row.querySelector('details')?.open;
     }).map(function (row) { return row.dataset.operationId; }));
@@ -59956,6 +60841,8 @@ if (typeof window !== 'undefined') {
     }
     const list = document.createElement('div');
     list.className = 'meldex-operation-list';
+    list._meldexScrollTop = previousScroll;
+    list.addEventListener('scroll', function () { list._meldexScrollTop = list.scrollTop; }, { passive: true });
     // The scrollable tray must retain every retry/cancel action. Truncating
     // the first six records made a seventh failed job impossible to retry.
     visible.forEach(function (operation) {
@@ -60015,8 +60902,13 @@ if (typeof window !== 'undefined') {
     if (!document.body) return;
     if (detail?.reason === 'begin' && detail.operation?.visible === false) return;
     const operations = detail?.operations || window.MeldexOperationProgress.list();
-    _renderTray(operations);
-    _renderOrigins(operations);
+    const hiddenUnchanged = detail?.operation?.visible === false &&
+      !lastOperations.some(operation => operation.id === detail.operation.id);
+    if (hiddenUnchanged) lastOperations = operations;
+    else {
+      _renderTray(operations);
+      _renderOrigins(operations);
+    }
     if (detail?.operation && (detail.reason === 'failed' || detail.reason === 'partial' || detail.reason === 'succeeded')) {
       const op = detail.operation;
       const stateText = _statusLabel(op);
@@ -65309,7 +66201,7 @@ const MeldexDnD = (() => {
   }
   async function pasteIntoFolder(path, snapshot) {
     if (!path || !isSupported()) return false;
-    const data = snapshot || await apiPost('/os-clipboard/read', {}, { silentError: true });
+    const data = snapshot || await apiPost('/os-clipboard/read', {}, { silentError: true, priority: 'high' });
     if (!data.items?.length) return false;
     const result = await runBackgroundJob('/os-clipboard/import', { ticket: data.ticket, path }, {
       label: data.cut ? '外部ファイルを移動中' : '外部ファイルを貼り付け中',
@@ -79458,11 +80350,14 @@ ${reason.message}`
   let _observerStarted = false;
   let _staleOverlayRecoveryStarted = false;
   let _legacyDialogId = 0;
+  // positionPopup() は再配置でも呼ばれるため、同じ接続中の面を再昇格しない。
+  const _raisedPopupLayers = new WeakMap();
 
   // 既存パネルの固定z-indexより低いモーダルを作らない。子の色・入力ポップアップも
   // 同じ処理を通し、親を上げた結果だけで子が背面へ隠れることを防ぐ。
   function raiseLayer(element) {
     if (!element?.isConnected) return;
+    if (_raisedPopupLayers.get(element)?.connected) return;
     const own = Number.parseInt(getComputedStyle(element).zIndex, 10) || 0;
     let highest = 0;
     const candidates = document.querySelectorAll(
@@ -79482,6 +80377,11 @@ ${reason.message}`
       }
     }
     if (highest >= own) element.style.setProperty('z-index', String(highest + 2), 'important');
+    _raisedPopupLayers.set(element, { connected: true });
+  }
+
+  function releaseLayer(element) {
+    if (element) _raisedPopupLayers.delete(element);
   }
 
   function _zoom() {
@@ -80297,6 +81197,7 @@ ${reason.message}`
 
   window.GBModalShell = {
     raiseLayer,
+    releaseLayer,
     enhanceOverlay,
     enhanceAll,
     clamp: _clampModal,
@@ -81598,7 +82499,10 @@ function closeColorPalette({ restoreFocus = false } = {}) {
   const onClose = _gbPaletteOnClose;
   _gbPaletteOnClose = null;
   _gbPaletteRemovalObserver?.disconnect(); _gbPaletteRemovalObserver = null;
-  if (_gbPalettePopup) { _gbPalettePopup.remove(); _gbPalettePopup = null; }
+  if (_gbPalettePopup) {
+    window.GBModalShell?.releaseLayer?.(_gbPalettePopup);
+    _gbPalettePopup.remove(); _gbPalettePopup = null;
+  }
   _gbPaletteAnchor = null;
   document.querySelectorAll('.gb-palette-context-menu, .gb-ctx-menu').forEach(menu => {
     if (typeof menu._requestClose === 'function') menu._requestClose();
@@ -85060,12 +85964,16 @@ async function _applyImportedCustomColors(rawColors, mode) {
   function collectPaletteTargets(options = {}) {
     if (!options.force && _paletteTargetCache) return _paletteTargetCache;
     ensurePaletteObserver();
-    const targets = [];
-    PALETTE_TARGET_SPECS.forEach(([selector, target]) => {
-      document.querySelectorAll(selector).forEach((el, index) => {
-        targets.push({ el, index, target });
+    // 全画面の走査は一度にし、従来の選択子ごとの順序・番号・重複を保つ。
+    const groups = PALETTE_TARGET_SPECS.map(() => []);
+    document.querySelectorAll(PALETTE_TARGET_SELECTOR).forEach(el => {
+      PALETTE_TARGET_SPECS.forEach(([selector, target], groupIndex) => {
+        if (!el.matches(selector)) return;
+        const group = groups[groupIndex];
+        group.push({ el, index: group.length, target });
       });
     });
+    const targets = groups.flat();
     _paletteTargetCache = targets;
     return targets;
   }
@@ -85921,11 +86829,14 @@ async function _applyImportedCustomColors(rawColors, mode) {
     const themeDef = getActiveBoardTheme(board);
     const canvas = canvasEl || document.getElementById('bd-canvas');
     const world = worldEl || document.getElementById('bd-world');
+    const fileStyle = board?._fileStyle && typeof board._fileStyle === 'object' ? board._fileStyle : {};
+    const fileStyleBg = String(fileStyle['--bd-bg'] || '').trim();
+    // 描画内で既に読んだ文書色を再利用し、キャンバス変更後の強制再配置を避ける。
+    const readDocumentBg = global.bdReadRenderCssVar || global.getCssVar;
+    const documentBg = canvas && !fileStyleBg && boardUsesDocumentTheme(board) && typeof readDocumentBg === 'function'
+      ? (readDocumentBg('--bd-bg') || '').trim() : '';
     applyBoardThemeCssVars(board, canvas, world, themeDef);
     if (canvas) {
-      const fileStyle = board?._fileStyle && typeof board._fileStyle === 'object' ? board._fileStyle : {};
-      const fileStyleBg = String(fileStyle['--bd-bg'] || '').trim();
-      const documentBg = typeof global.getCssVar === 'function' ? (global.getCssVar('--bd-bg') || '').trim() : '';
       const bg = fileStyleBg || (boardUsesDocumentTheme(board)
         ? (documentBg || themeDef?.board?.backgroundColor || '')
         : (themeDef?.ui?.cssVars?.['--bd-bg'] || themeDef?.board?.backgroundColor || ''));
@@ -89523,8 +90434,7 @@ async function _applyImportedCustomColors(rawColors, mode) {
     row.tombstone = true;
     return mutateIndex(adapter, kind, entries => { entries[row.id] = row; });
   }
-  async function indexedIds(adapter, kind, query = {}) {
-    const current = await adapter.load(kind, INDEX_ID);
+  function selectIndex(current, query = {}) {
     const entries = current?.payload?.schema_version === INDEX_SCHEMA ? current.payload.entries || {} : {};
     const targetPath = path(query.targetPath); const targetId = text(query.targetId); const annId = text(query.annId);
     const user = text(query.user); const annotationType = text(query.annType);
@@ -89540,7 +90450,16 @@ async function _applyImportedCustomColors(rawColors, mode) {
       return true;
     }).sort((a, b) => text(b.created).localeCompare(text(a.created)));
     const limit = Math.max(1, Math.min(200, Number(query.limit || 200)));
-    return rows.slice(0, limit).map(row => row.id);
+    return { ids: rows.slice(0, limit).map(row => row.id), knownIds: Object.keys(entries) };
+  }
+
+  async function indexSelection(adapter, kind, query = {}) {
+    // この要求の選択と旧形式の抑止には同じ索引を使い、次の要求では必ず読み直す。
+    return selectIndex(await adapter.load(kind, INDEX_ID), query);
+  }
+
+  async function indexedIds(adapter, kind, query = {}) {
+    return (await indexSelection(adapter, kind, query)).ids;
   }
 
   async function indexedKnownIds(adapter, kind) {
@@ -89675,7 +90594,7 @@ async function _applyImportedCustomColors(rawColors, mode) {
 
   window.MeldexCloudAnnotationTargetResolver = Object.freeze({
     INDEX_ID, AnnotationTargetError, freshProviderIdentity, resolveTarget, prepareWrite, migrateRecord,
-    rebindClaimAfterMove, indexUpsert, indexDelete, indexTombstone, indexedIds, indexedKnownIds,
+    rebindClaimAfterMove, indexUpsert, indexDelete, indexTombstone, indexedIds, indexedKnownIds, indexSelection,
     indexCoverage, indexCoverBatch, prepareLegacyRecordForMove,
     rewritePath, rewriteStoredRecordAfterMove, tombstoneStoredRecord, markStoredRecordOrphan,
   });
@@ -94751,6 +95670,8 @@ async function _applyImportedCustomColors(rawColors, mode) {
     if (_treeClickBridgeInstalled) return;
     _treeClickBridgeInstalled = true;
     const handleTreeClick = (event) => {
+      // 修飾キーはツリーの複数・範囲選択へ渡す。フォルダー移動に変換しない。
+      if (event.ctrlKey || event.metaKey || event.shiftKey) return;
       const sidebar = _sidebar();
       if (!sidebar?.classList?.contains('cloud-mobile-tree-screen-open')) return;
       if (_mode !== 'tree') return;

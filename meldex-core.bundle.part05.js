@@ -1,3 +1,14 @@
+        _saReportSaveFailure(new Error('missing target path'), 'アノテートの保存先を確認できませんでした');
+        return;
+      }
+      const noteData = _saFitNoteData({ x: pt.x, y: pt.y, width: 180, height: 100, text: '' });
+      try {
+        const res = await apiPost('/annotations', { target_path: targetPath, type: 'comment', shape: 'sticky', data: noteData, color: _ann.color, opacity: _ann.opacity, user: _getUser() });
+        if (_saCurrentTargetPath() !== targetPath) return;
+        _renderNote(res.id, noteData, _ann.color);
+      } catch (error) { _saReportSaveFailure(error, '付箋作成に失敗しました'); }
+      return;
+    }
     if (_ann.tool === 'eraser') {
       const els = Array.from(layer.querySelectorAll('path, polygon, rect')).reverse();
       for (const el of els) {
@@ -536,10 +547,7 @@ function _fitPopupAroundAvoidRect(baseLeft, baseTop, pw, ph, vw, vh, gap, avoid)
 function positionPopup(popup, anchorRect, options = {}) {
   window.MeldexMenuIcons?.decorate?.(popup);
   popup.classList.add('gb-popup-surface');
-  window.GBModalShell?.raiseLayer?.(popup);
   const z = _getZoom();
-  const vw = document.documentElement.clientWidth;
-  const vh = document.documentElement.clientHeight;
   const gap = options.gap ?? 4;
   // 'below' | 'right' | 'left'
   // 'left' はノート縦書き用。縦書きでは本文の続きが下に伸びるため、下へ開くと
@@ -556,8 +564,12 @@ function positionPopup(popup, anchorRect, options = {}) {
   popup.style.overflowX = '';
   popup.style.visibility = 'hidden';
   if (!popup.parentNode) document.body.appendChild(popup);
+  const vw = document.documentElement.clientWidth;
+  const vh = document.documentElement.clientHeight;
   const pw = popup.offsetWidth;
   const ph = popup.offsetHeight;
+  // 初期のスタイル変更と寸法読取をまとめ、層の確認で同じ配置を再計算しない。
+  window.GBModalShell?.raiseLayer?.(popup);
   let left, top;
   if (preferDirection === 'right') {
     // 右に表示、収まらなければ左
@@ -886,15 +898,3 @@ document.addEventListener('DOMContentLoaded', () => {
     '閉じる': 'x',
     '別名で保存': 'save',
     '名前を付けて保存': 'save',
-    'ファイルを複製': 'copyPlus',
-    'ファイルを削除': 'trash2',
-    '印刷': 'printer',
-    'CSVからインポート': 'import',
-    'Excelからインポート': 'import',
-    '旧シナリオからインポート': 'import',
-    'シフト表を取り込む': 'import',
-    'Excelからシナリオを作成': 'fileSpreadsheet',
-    'CSVとして保存': 'download',
-    'Excelとして保存': 'download',
-    'HTMLとして保存': 'download',
-    'Markdownとして保存': 'download',

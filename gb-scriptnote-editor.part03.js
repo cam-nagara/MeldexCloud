@@ -566,7 +566,7 @@
             };
           }
         }
-        addCommentHere(override || undefined, { anchorEl: commentAnchorEl });
+        addCommentHere(override || undefined, { anchorEl: commentAnchorEl, retainOnFailure: true });
       }, true, 'add-comment'));
       menu.appendChild(mkItem('コメント一覧を開く', () => {
         const filePath = this._path || this.doc?.source?.path || '';
@@ -813,6 +813,7 @@
           ? e.clientX < rect.left + rect.width / 2
           : e.clientY >= rect.top + rect.height / 2;
         this._pushUndo(pdragRowIds.length > 1 ? '行移動（複数）' : '行移動');
+        const previousRows = this.doc.rows.slice();
         const draggedSet = new Set(pdragRowIds);
         const moved = pdragRowIds.map(id => this.doc.rows.find(r => r.id === id)).filter(Boolean);
         for (let i = this.doc.rows.length - 1; i >= 0; i--) {
@@ -823,7 +824,7 @@
         else if (insertAfter) insertAt++;
         this.doc.rows.splice(insertAt, 0, ...moved);
         this._calcCache = null;
-        this._render();
+        if (!this._renderRowsIncrementally?.(previousRows)) this._render();
         this._markDirty();
       }
       pdragCleanup();

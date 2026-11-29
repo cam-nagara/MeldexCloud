@@ -823,6 +823,11 @@
       const node = row.closest?.('.tree-node');
       const data = node?._nodeData || row._nodeData || null;
       if (!data && !row.matches?.('.fav-item, .sidebar-item')) return;
+      if (node && (event.ctrlKey || event.metaKey || event.shiftKey)) {
+        // 選択を続ける入力は、直前の行タップで予約した終了より新しい意図。
+        _sidebarOpenGeneration++;
+        return;
+      }
       // フォルダ/シート行も含め、ツリー行タップは常にドロワーを閉じる
       // （フォルダ/シートは selectFolderFromTree が主経路で即時クローズするが、
       // これは取りこぼし時の安全網として機能する）。

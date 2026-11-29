@@ -229,6 +229,33 @@
     }
   }
 
+  async function refreshTitleHistoryOwners(scope, entryId, path, flushOnly = false) {
+    const matches = target => target?.connected && target.scope === scope
+      && (entryId ? target.entryId === entryId : target.path === path);
+    for (const root of document.querySelectorAll('[data-meldex-entity-detail]')) {
+      const controller = root._meldexEntityDetailController;
+      if (!matches(controller?.valueHistoryTarget?.())) continue;
+      await controller.ready;
+      if (root._meldexEntityDetailController !== controller || !matches(controller.valueHistoryTarget())) continue;
+      if (flushOnly) {
+        if (await controller.flush() === false) throw new Error('回答の編集を保存できませんでした');
+      } else await controller.refreshTitleHistory?.();
+    }
+  }
+
+  async function refreshAttachmentsHistory(path, scope, selectedId, flushOnly = false) {
+    const matches = target => target?.connected && target.path === path && (target.scope || '') === (scope || '');
+    for (const root of document.querySelectorAll('[data-meldex-entity-detail]')) {
+      const controller = root._meldexEntityDetailController;
+      if (!matches(controller?.valueHistoryTarget?.())) continue;
+      await controller.ready;
+      if (root._meldexEntityDetailController !== controller || !matches(controller.valueHistoryTarget())) continue;
+      if (flushOnly) {
+        if (await controller.flush() === false) throw new Error('回答の編集を保存できませんでした');
+      } else await controller.refreshAttachments(selectedId);
+    }
+  }
+
   async function refreshViewConfigHistory(dbPath, scope) {
     const matches = target => target?.connected && target.path === dbPath
       && (typeof scope !== 'string' || target.scope === scope);
@@ -328,7 +355,12 @@
       const refreshSeq = ++state.attachmentRefreshSeq;
       const localViewConfigOnly = refreshOptions.localViewConfigOnly === true;
       try {
-        let refreshed = localViewConfigOnly ? null
+        const committed = refreshOptions.committedEntity;
+        const entityId = value => String(value?.entry_id || value?._id || value?.id || '');
+        const usableCommit = committed && committed.path === state.path && entityId(committed)
+          && entityId(committed) === entityId(state.data) && Number.isInteger(committed.revision)
+          && committed.revision >= Number(state.data?.revision || 0) && Array.isArray(committed.entry_attachments);
+        let refreshed = localViewConfigOnly ? null : usableCommit ? committed
           : await apiFetch('/entity?path=' + encodeURIComponent(state.path), { silentError: true });
         if (state.disposed || root.dataset.meldexEntityDetail !== id || refreshSeq !== state.attachmentRefreshSeq) {
           return false;
@@ -339,7 +371,8 @@
           || typeof MeldexSheetEntryAttachments.renderEntryAttachmentsSection !== 'function') {
           return false;
         }
-        if (currentSection._linkedFiles && !await currentSection._linkedFiles.dispose()) return false;
+        const canRefreshInPlace = typeof currentSection._linkedFiles?.refresh === 'function';
+        if (!canRefreshInPlace && currentSection._linkedFiles && !await currentSection._linkedFiles.dispose()) return false;
         if (state.disposed || refreshSeq !== state.attachmentRefreshSeq) return false;
         // Layout settings change neither attachments nor the record's CAS base.
         // Read the current snapshot after linked editors finish flushing.
@@ -349,29 +382,38 @@
           entry_attachments: Array.isArray(refreshed?.entry_attachments) ? refreshed.entry_attachments : [],
           revision: refreshed?.revision ?? state.data?.revision,
         };
-        const staging = document.createElement('div');
-        MeldexSheetEntryAttachments.renderEntryAttachmentsSection(staging, nextSectionData, state.path, {
-          readOnly: root.dataset.readOnly === '1',
-          surface: state.surface,
-          parentDb: state.parentDb,
-          columnsPanel: state.columnsPane,
-          inlineNotePanel: state.inlineNotePanel,
-          htmlPanel: state.htmlPanel,
-          htmlSnapshotPath: htmlSnapshotPath(nextSectionData),
-          saveInlineNote: save,
-          onReload: refreshAttachmentsOnly,
-          beforeMutation: flush,
-          selectTopicLayout: state.selectTopicLayout,
-          topicLayoutContext: state.topicLayoutContext,
-          historyScope: () => state.topicHistoryScope?.() || '',
-          selectedId: typeof selectedId === 'string' ? selectedId : currentSection.dataset.selectedAttachment,
-        });
-        if (state.disposed || root.dataset.meldexEntityDetail !== id || refreshSeq !== state.attachmentRefreshSeq) {
-          return false;
+        if (canRefreshInPlace) {
+          if (!await currentSection._linkedFiles.refresh(nextSectionData, {
+            selectedId,
+            htmlSnapshotPath: htmlSnapshotPath(nextSectionData),
+          })) return false;
+        } else {
+          const staging = document.createElement('div');
+          MeldexSheetEntryAttachments.renderEntryAttachmentsSection(staging, nextSectionData, state.path, {
+            readOnly: root.dataset.readOnly === '1',
+            surface: state.surface,
+            parentDb: state.parentDb,
+            columnsPanel: state.columnsPane,
+            inlineNotePanel: state.inlineNotePanel,
+            htmlPanel: state.htmlPanel,
+            htmlSnapshotPath: htmlSnapshotPath(nextSectionData),
+            saveInlineNote: save,
+            onReload: refreshAttachmentsOnly,
+            beforeMutation: flush,
+            getCurrentEntity: () => state.data,
+            selectTopicLayout: state.selectTopicLayout,
+            topicLayoutContext: state.topicLayoutContext,
+            historyScope: () => state.topicHistoryScope?.() || '',
+            selectedId: typeof selectedId === 'string' ? selectedId : currentSection.dataset.selectedAttachment,
+          });
+          if (state.disposed || root.dataset.meldexEntityDetail !== id || refreshSeq !== state.attachmentRefreshSeq) {
+            return false;
+          }
+          const nextSection = staging.firstElementChild;
+          if (!nextSection) return false;
+          currentSection.replaceWith(nextSection);
         }
-        const nextSection = staging.firstElementChild;
-        if (!nextSection) return false;
-        currentSection.replaceWith(nextSection);
+        if (state.disposed || root.dataset.meldexEntityDetail !== id || refreshSeq !== state.attachmentRefreshSeq) return false;
         // 添付操作でもエントリrevisionは進む。ただし別端末が本文を更新していた
         // 場合まで本文側のCAS基準を進めると、その変更を次回保存で上書きできて
         // しまう。取得本文が現在の保存済みbaselineと一致し、保存処理も進行中で
@@ -491,7 +533,26 @@
           || entity?._entry_path === state.path
           || Object.values(entity || {}).some(values => Array.isArray(values) && values.some(value => value?.file === state.path))));
       const renameDbPath = renameCtx?.dbPath || parent;
-      const titleScope = typeof _dbScope === 'function' ? _dbScope(renameDbPath) : '';
+      const formTitleScope = renameCtx?.formApp
+        ? (typeof options.historyScope === 'function' ? options.historyScope() : options.historyScope) : undefined;
+      const titleScope = typeof formTitleScope === 'string' ? formTitleScope
+        : (typeof _dbScope === 'function' ? _dbScope(renameDbPath) : '');
+      const refreshTitleBaseline = async () => {
+        if (state.disposed || !root.isConnected) return false;
+        const path = state.path;
+        const refreshed = await apiFetch('/entity?path=' + encodeURIComponent(path));
+        if (state.disposed || !root.isConnected || state.path !== path) return false;
+        if (!state.saving && String(refreshed.page_content || '') === String(state.editor?.dataset.lastSavedMd || '')) {
+          state.data.revision = refreshed.revision;
+          state.data.freetext_etag = refreshed.freetext_etag;
+          if (state.editor) {
+            state.editor.dataset.lastSavedRevision = String(refreshed.revision);
+            state.editor.dataset.lastSavedEtag = refreshed.freetext_etag || '';
+          }
+        }
+        return true;
+      };
+      state.refreshTitleHistory = refreshTitleBaseline;
       const titleOwner = window.GBEditorHost?.register(title, {
         path: state.path, kind: 'entity', label: savedTitle, surface: state.surface,
         ctx: { viewMode: 'entity', entityPath: state.path, dbPath: renameDbPath },
@@ -540,6 +601,17 @@
         }
         title.contentEditable = 'false';
         state.titleFailed = false;
+        const titlePath = state.path;
+        const displayTitle = name => {
+          if (state.disposed || !root.isConnected || state.path !== titlePath) return;
+          options.onTitleChange?.(name);
+          root.querySelectorAll('.gb-form-record-nav select option').forEach(option => {
+            if (option.value === titlePath) option.textContent = name;
+          });
+        };
+        // The confirmed Form label is visible immediately; the persisted name
+        // and history change only after storage accepts it. Keep a failed draft.
+        if (typeof formTitleScope === 'string') displayTitle(next);
         state.titleSaving = (async () => {
           try {
             if (!await save()) throw new Error('本文を保存できませんでした');
@@ -549,31 +621,29 @@
               entryId, ctx: renameCtx,
             });
             if (renamed?.ok === false) throw new Error('名前を変更できませんでした');
-            if (typeof _dbUndoRename === 'function') _dbUndoRename(renameDbPath, oldName, next, renameCtx,
-              { path: state.path, entryId });
+            if (typeof _dbUndoRename === 'function') {
+              const ref = { path: state.path, entryId };
+              if (typeof formTitleScope === 'string') {
+                const path = state.path;
+                ref.historyScope = titleScope;
+                ref.beforeRestore = () => refreshTitleHistoryOwners(titleScope, entryId, path, true);
+                ref.onRestored = () => refreshTitleHistoryOwners(titleScope, entryId, path);
+              }
+              _dbUndoRename(renameDbPath, oldName, next, renameCtx, ref);
+            }
             savedTitle = next;
             state.data.entity = next;
-            options.onTitleChange?.(next);
+            displayTitle(next);
             // Retained form editors keep their inputs and undo stack. Only the
             // enclosing record's display label changes after this rename.
-            root.querySelectorAll('.gb-form-record-nav select option').forEach(option => {
-              if (option.value === state.path) option.textContent = next;
-            });
             // 表示名変更は同じ論理パス・IDを維持する。保存基準だけ取り直す。
             // A display-name change must preserve the live linked editors and
             // their undo stacks. Refresh only the entry's save baseline.
-            const refreshed = await apiFetch('/entity?path=' + encodeURIComponent(state.path));
-            if (!state.saving && String(refreshed.page_content || '') === String(state.editor?.dataset.lastSavedMd || '')) {
-              state.data.revision = refreshed.revision;
-              state.data.freetext_etag = refreshed.freetext_etag;
-              if (state.editor) {
-                state.editor.dataset.lastSavedRevision = String(refreshed.revision);
-                state.editor.dataset.lastSavedEtag = refreshed.freetext_etag || '';
-              }
-            }
+            await refreshTitleBaseline();
             return true;
           } catch (error) {
             state.titleFailed = true;
+            if (typeof formTitleScope === 'string') displayTitle(savedTitle);
             if (typeof showStatus === 'function') showStatus('トピック名の保存に失敗しました: ' + (error.userMessage || error.message || error), true);
             return false;
           } finally {
@@ -711,6 +781,7 @@
         grid._elHistoryScope = state.topicHistoryScope();
         return {
         grid, entityPath: state.path, dbPath: parent, pivotData: options.ctx?.pivotData || data,
+        layoutId: state.currentTopicLayoutId || (window.GBEntityLayout?.COLUMNS_TAB_ID || 'columns'),
         options: entityGridOptions,
         rerender: async () => {
           if (state.disposed) return;
@@ -865,6 +936,7 @@
           saveInlineNote: save,
           onReload: refreshAttachmentsOnly,
           beforeMutation: flush,
+          getCurrentEntity: () => state.data,
           selectTopicLayout: state.selectTopicLayout,
           topicLayoutContext: state.topicLayoutContext,
           historyScope: () => state.topicHistoryScope?.() || '',
@@ -975,6 +1047,8 @@
         if (state.disposed || !root.isConnected) return false;
         return state.topicLayoutContext?.().rerender?.() || false;
       },
+      refreshAttachments: refreshAttachmentsOnly,
+      refreshTitleHistory: () => state.refreshTitleHistory?.() || false,
       flush, dispose, rerender, refreshValueProperty: (property, snapshot) => state.refreshValueProperty?.(property, snapshot) || false, ready: null,
     };
     controller.ready = Promise.resolve(previousDispose).catch(() => false).then(saved => {
@@ -1005,5 +1079,5 @@
 
   // 直接エントリを描画するCloudモバイル経路も、同じ閲覧専用・編集ロック判定を
   // 再利用できるよう公開する。判定の二重実装を作らない。
-  window.MeldexEntityDetail = { mount, resolveReadOnly, refreshViewConfigHistory };
+  window.MeldexEntityDetail = { mount, resolveReadOnly, refreshViewConfigHistory, refreshAttachmentsHistory };
 })();

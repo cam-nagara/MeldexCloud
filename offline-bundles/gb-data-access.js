@@ -394,46 +394,86 @@
     });
   }
 
-  async function _readManagementPayload(provider, kind, documentId) {
-    const adapter = await _managementAdapter(provider, kind);
-    const record = await adapter.load(kind, documentId);
-    return { adapter, record, payload: record?.payload || null };
-  }
-
-  async function _writeManagementPayload(provider, kind, documentId, updater, retries = 5, writeSession = null) {
-    let adapter = await _managementAdapter(provider, kind);
-    let session = null;
-    if (writeSession) {
-      const description = await adapter.describe?.();
-      const account = await window.MeldexDropboxAuth?.getCurrentAccount?.(false);
+  async function _readManagementPayload(provider, kind, documentId, writeSession = null) {
+    while (writeSession?._pendingWrite) await writeSession._pendingWrite;
+    if (writeSession?._initialRead) return writeSession._initialRead;
+    const reading = (async () => {
+      const adapter = await _managementAdapter(provider, kind);
+      let session = null;
+      const description = writeSession && await adapter.describe?.();
+      const account = description && await window.MeldexDropboxAuth?.getCurrentAccount?.(false);
       if (description && account?.account_id) {
         const scope = JSON.stringify([account.account_id, description.boundary, description.management_root, description.namespace_kind, kind, documentId]);
         if (writeSession.scope && (writeSession.scope !== scope || writeSession.provider !== provider)) {
           throw new Error('複製中に保存先またはアカウントが変わったため停止しました');
         }
-        if (!writeSession.scope) Object.assign(writeSession, { scope, provider, adapter });
-        adapter = writeSession.adapter;
+        if (!writeSession.scope) Object.assign(writeSession, { scope, provider, adapter, expectedAccountId: account.account_id });
         session = writeSession;
-      } else if (writeSession.scope) throw new Error('複製中の保存先またはアカウントを確認できません');
-    }
-    let lastError = null;
-    for (let attempt = 0; attempt < retries; attempt += 1) {
-      const current = session?.record || await adapter.load(kind, documentId);
-      const next = await updater(current?.payload || null);
-      try {
-        const saved = await adapter.save(kind, documentId, next, {
-          expectedRevision: current?.revision ?? null,
-          baseRecord: current,
-        });
-        if (session) session.record = saved;
-        return saved;
-      } catch (error) {
-        if (session) delete session.record;
-        lastError = error;
-        if (error?.name !== 'SystemStorageConflictError' && error?.code !== 'system_storage_conflict') throw error;
+      } else if (writeSession?.scope) throw new Error('複製中の保存先またはアカウントを確認できません');
+      const record = session && Object.prototype.hasOwnProperty.call(session, 'record') ? session.record
+        : await adapter.load(kind, documentId, session ? { expectedAccountId: session.expectedAccountId } : undefined);
+      if (session) {
+        const current = await window.MeldexDropboxAuth?.getCurrentAccount?.(false);
+        if (current?.account_id !== session.expectedAccountId) throw new Error('複製中にアカウントが変わったため停止しました');
+        session.record = record;
       }
+      return { adapter, record, payload: record?.payload || null };
+    })();
+    if (writeSession) writeSession._initialRead = reading;
+    try { return await reading; }
+    finally { if (writeSession?._initialRead === reading) delete writeSession._initialRead; }
+  }
+
+  async function _writeManagementPayload(provider, kind, documentId, updater, retries = 5, writeSession = null) {
+    // 同じ画面の並行コピーは同じ保存記録を順番に更新する。保存拒否でも次の更新を止めない。
+    const previousWrite = writeSession?._pendingWrite;
+    let releaseWrite, pendingWrite;
+    if (writeSession) {
+      pendingWrite = new Promise(resolve => { releaseWrite = resolve; });
+      writeSession._pendingWrite = pendingWrite;
     }
-    throw lastError;
+    try {
+      if (previousWrite) await previousWrite;
+      if (writeSession?._initialRead) await writeSession._initialRead;
+      let adapter = await _managementAdapter(provider, kind);
+      let session = null;
+      if (writeSession) {
+        const description = await adapter.describe?.();
+        const account = await window.MeldexDropboxAuth?.getCurrentAccount?.(false);
+        if (description && account?.account_id) {
+          const scope = JSON.stringify([account.account_id, description.boundary, description.management_root, description.namespace_kind, kind, documentId]);
+          if (writeSession.scope && (writeSession.scope !== scope || writeSession.provider !== provider)) {
+            throw new Error('複製中に保存先またはアカウントが変わったため停止しました');
+          }
+          if (!writeSession.scope) Object.assign(writeSession, { scope, provider, adapter, expectedAccountId: account.account_id });
+          adapter = writeSession.adapter;
+          session = writeSession;
+        } else if (writeSession.scope) throw new Error('複製中の保存先またはアカウントを確認できません');
+      }
+      let lastError = null;
+      for (let attempt = 0; attempt < retries; attempt += 1) {
+        const current = session && Object.prototype.hasOwnProperty.call(session, 'record') ? session.record
+          : await adapter.load(kind, documentId, session ? { expectedAccountId: session.expectedAccountId } : undefined);
+        const next = await updater(current?.payload || null);
+        try {
+          const saved = await adapter.save(kind, documentId, next, {
+            expectedRevision: current?.revision ?? null,
+            baseRecord: current,
+            ...(session ? { expectedAccountId: session.expectedAccountId, reuseLoadedBaseWithExpectedAccount: true } : {}),
+          });
+          if (session) session.record = saved;
+          return saved;
+        } catch (error) {
+          if (session) delete session.record;
+          lastError = error;
+          if (error?.name !== 'SystemStorageConflictError' && error?.code !== 'system_storage_conflict') throw error;
+        }
+      }
+      throw lastError;
+    } finally {
+      releaseWrite?.();
+      if (writeSession && writeSession._pendingWrite === pendingWrite) delete writeSession._pendingWrite;
+    }
   }
 
   async function _pwaWorkspaceDescriptor() {
@@ -718,10 +758,10 @@
     return _folderLinksStore();
   }
 
-  async function _readFolderLinksManaged(provider, documentId = FOLDER_LINKS_DOCUMENT_ID) {
+  async function _readFolderLinksManaged(provider, documentId = FOLDER_LINKS_DOCUMENT_ID, writeSession = null) {
     const kind = window.MeldexSystemStorage?.SystemStorageKind?.FOLDER_ASSOCIATIONS;
     if (!provider || !kind) throw new Error('フォルダ関連付けの管理データ契約が未初期化です');
-    const managed = await _readManagementPayload(provider, kind, documentId);
+    const managed = await _readManagementPayload(provider, kind, documentId, writeSession);
     const current = managed.payload;
     if (!current) return { links: documentId === FOLDER_LINKS_DOCUMENT_ID ? await _readFolderLinks(provider) : [], requests: [], outliner_operations: [] };
     const currentRaw = Array.isArray(current) ? current : current?.links;
@@ -3043,29 +3083,35 @@
     };
     if (_runtime()?.isBrowserDataMode?.()) {
       const endpoint = String(path || '').split('?')[0].replace(/^\/api/, '');
-      const changesUiConfig = _requestMethod(requestOpts) !== 'GET'
-        && (endpoint === '/ui-config' || /^\/ui-config\/history\/[^/]+\/restore$/.test(endpoint));
-      const send = () => _pwaJsonRequest(path, requestOpts);
-      let localResult;
-      if (changesUiConfig) {
-        // The browser implementation awaits hashing/history before publishing.
-        // Serialize both ordinary saves and restores, including other tabs.
-        const run = () => globalThis.navigator?.locks?.request
-          ? navigator.locks.request(PWA_UI_CONFIG_KEY, send) : send();
-        const pending = _pwaUiConfigWriteTail.catch(() => {}).then(run);
-        _pwaUiConfigWriteTail = pending;
-        localResult = await pending;
-      } else localResult = await send();
-      if (localResult === NOT_HANDLED) {
-        _logCompare({ ...logBase, adapter: `${mode}-unhandled`, durationMs: Math.round(performance.now() - started) });
-        const err = new Error('この操作を完了できませんでした。画面を更新してもう一度試してください。');
-        err.status = 500;
-        err.code = 'cloud_route_unwired';
-        err.route = String(path || '');
-        throw err;
-      }
-      _logCompare({ ...logBase, adapter: mode, durationMs: Math.round(performance.now() - started) });
-      return localResult;
+      // 背景同期の結果を待つ検索・チャット等を、この待機へ巻き込まない。
+      const prioritizesCopy = ['/outliner/duplicate', '/outliner/save-as', '/active-lock', '/active-lock/acquire-batch'].includes(endpoint);
+      const finishForeground = prioritizesCopy && !['GET', 'HEAD', 'OPTIONS'].includes(_requestMethod(requestOpts)) && requestOpts.background !== true
+        ? window.MeldexPortableKnowledge?.beginForegroundWork?.() : null;
+      try {
+        const changesUiConfig = _requestMethod(requestOpts) !== 'GET'
+          && (endpoint === '/ui-config' || /^\/ui-config\/history\/[^/]+\/restore$/.test(endpoint));
+        const send = () => _pwaJsonRequest(path, requestOpts);
+        let localResult;
+        if (changesUiConfig) {
+          // The browser implementation awaits hashing/history before publishing.
+          // Serialize both ordinary saves and restores, including other tabs.
+          const run = () => globalThis.navigator?.locks?.request
+            ? navigator.locks.request(PWA_UI_CONFIG_KEY, send) : send();
+          const pending = _pwaUiConfigWriteTail.catch(() => {}).then(run);
+          _pwaUiConfigWriteTail = pending;
+          localResult = await pending;
+        } else localResult = await send();
+        if (localResult === NOT_HANDLED) {
+          _logCompare({ ...logBase, adapter: `${mode}-unhandled`, durationMs: Math.round(performance.now() - started) });
+          const err = new Error('この操作を完了できませんでした。画面を更新してもう一度試してください。');
+          err.status = 500;
+          err.code = 'cloud_route_unwired';
+          err.route = String(path || '');
+          throw err;
+        }
+        _logCompare({ ...logBase, adapter: mode, durationMs: Math.round(performance.now() - started) });
+        return localResult;
+      } finally { finishForeground?.(); }
     }
     const result = await _legacyJsonRequest(path, requestOpts);
     _logCompare({ ...logBase, adapter: 'legacy', durationMs: Math.round(performance.now() - started), mode });

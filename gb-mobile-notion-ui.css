@@ -1,0 +1,3313 @@
+/* Notion-inspired Mobile UI layer for Meldex (v5 - Polished Complete Design System)
+ * Isolated stylesheet to minimize merge conflicts with main/other worktrees.
+ * Active when body[data-mobile-notion-ui="1"] is set on mobile viewports.
+ */
+
+:root {
+  --mn-header-h: 48px;
+  --mn-bottom-h: 54px;
+  --mn-left-rail-w: 46px;
+  --mn-right-rail-w: 46px;
+  --mn-safe-top: var(--cloud-mobile-safe-top, env(safe-area-inset-top, 0px));
+  --mn-safe-bottom: var(--cloud-mobile-safe-bottom, env(safe-area-inset-bottom, 0px));
+  --mn-radius-sm: 8px;
+  --mn-radius-md: 12px;
+  --mn-radius-lg: 18px;
+  --mn-z-chrome: 9000;
+  --mn-z-home: 9010;
+  --mn-z-format: 9015;
+  --mn-z-sidebar: 9025;
+  --mn-z-sheet: 9040;
+  --mn-z-search: 9050;
+}
+
+/* Hide Notion mobile UI elements on desktop / when disabled */
+#mn-top-header,
+#mn-bottom-nav,
+#mn-sheet-backdrop,
+#mn-format-bar,
+#mn-left-rail,
+#mn-right-drawer,
+#mn-subpanel-stage,
+#mn-right-edge-indicator,
+#mn-tree-tools-dropdown-btn,
+#mn-tree-tools-menu {
+  display: none;
+}
+
+/* Eliminate clunky desktop scrollbars on mobile viewport (also prevents 16px sheet gap) */
+html:has(body[data-mobile-notion-ui="1"]),
+body[data-mobile-notion-ui="1"],
+body[data-mobile-notion-ui="1"] #mn-home-overlay,
+body[data-mobile-notion-ui="1"] #mn-search-body,
+body[data-mobile-notion-ui="1"] #tree-scroll-container,
+body[data-mobile-notion-ui="1"] #folder-grid,
+body[data-mobile-notion-ui="1"] #page-content,
+body[data-mobile-notion-ui="1"] .mn-sheet-scroll,
+body[data-mobile-notion-ui="1"] .gb-pane-body {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+
+html:has(body[data-mobile-notion-ui="1"])::-webkit-scrollbar,
+body[data-mobile-notion-ui="1"]::-webkit-scrollbar,
+body[data-mobile-notion-ui="1"] #mn-home-overlay::-webkit-scrollbar,
+body[data-mobile-notion-ui="1"] #mn-search-body::-webkit-scrollbar,
+body[data-mobile-notion-ui="1"] #tree-scroll-container::-webkit-scrollbar,
+body[data-mobile-notion-ui="1"] #folder-grid::-webkit-scrollbar,
+body[data-mobile-notion-ui="1"] #page-content::-webkit-scrollbar,
+body[data-mobile-notion-ui="1"] .mn-sheet-scroll::-webkit-scrollbar,
+body[data-mobile-notion-ui="1"] .gb-pane-body::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+body[data-mobile-notion-ui="1"] {
+  --mn-bg: var(--bg, #191919);
+  --mn-surface: var(--bg2, #202020);
+  --mn-elevated: var(--bg3, #2b2b2b);
+  --mn-fg: var(--fg, #e6e6e4);
+  --mn-fg-muted: var(--fg2, #9b9a97);
+  --mn-border: color-mix(in srgb, var(--border, rgba(255, 255, 255, 0.09)) 72%, transparent);
+  --mn-accent: var(--accent, #2383e2);
+  --mn-glass: color-mix(in srgb, var(--mn-bg) 92%, transparent);
+  --mn-card-bg: color-mix(in srgb, var(--mn-surface) 94%, var(--mn-bg));
+  --mn-shadow-sm: 0 1px 4px rgba(0, 0, 0, 0.14);
+  --mn-shadow-lg: 0 -8px 32px rgba(0, 0, 0, 0.34);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+  -webkit-tap-highlight-color: transparent;
+  overflow-x: hidden !important;
+}
+
+/* ==============================
+   Clean Mobile Canvas & Chrome
+   ============================== */
+html body[data-mobile-notion-ui="1"] #left-chrome-floating,
+html body[data-mobile-notion-ui="1"] #status-bar,
+html body[data-mobile-notion-ui="1"] .gb-pane-header,
+/* Hide only pane-owned shell tabs.  Attachment tabs live inside the pane
+ * body and must remain available at phone width. */
+html body[data-mobile-notion-ui="1"] .gb-pane > .gb-pane-tabs,
+html body[data-mobile-notion-ui="1"][data-cloud-mobile="1"] .gb-pane.gb-pane-role-main > .gb-pane-tabs,
+html body[data-mobile-notion-ui="1"] .gb-pane.gb-pane-role-main > .gb-pane-tabs,
+html body[data-mobile-notion-ui="1"] .cloud-mobile-left-drawer-handle,
+html body[data-mobile-notion-ui="1"] .cloud-mobile-pane-tree-back,
+html body[data-mobile-notion-ui="1"] #btn-tb-annotation,
+html body[data-mobile-notion-ui="1"] .annotation-fab,
+html body[data-mobile-notion-ui="1"] .cloud-mobile-editbar,
+html body[data-mobile-notion-ui="1"] #cloud-mobile-editbar,
+html body[data-mobile-notion-ui="1"][data-cloud-mobile-editing-ui="1"] .cloud-mobile-main-button,
+html body[data-mobile-notion-ui="1"] .cloud-mobile-main-button,
+html body[data-mobile-notion-ui="1"][data-cloud-mobile-editing-ui="1"] .cloud-mobile-board-annotation-fab,
+html body[data-mobile-notion-ui="1"] .cloud-mobile-board-annotation-fab,
+html body[data-mobile-notion-ui="1"] .cloud-mobile-explorer-fab,
+html body[data-mobile-notion-ui="1"] #sidebar-backdrop,
+html body[data-mobile-notion-ui="1"] #sidebar-backdrop.open {
+  display: none !important;
+  pointer-events: none !important;
+  opacity: 0 !important;
+  z-index: -1 !important;
+}
+
+/* Suppress desktop hover tooltips that linger on touch devices */
+html body[data-mobile-notion-ui="1"] .gb-tooltip,
+html body[data-mobile-notion-ui="1"] #gb-tooltip {
+  display: none !important;
+}
+
+body[data-mobile-notion-ui="1"] #center-area {
+  box-sizing: border-box !important;
+  padding-top: calc(var(--mn-header-h) + var(--cloud-mobile-safe-top, env(safe-area-inset-top, 0px))) !important;
+  padding-bottom: calc(var(--mn-bottom-h) + var(--cloud-mobile-safe-bottom, env(safe-area-inset-bottom, 0px))) !important;
+  background: var(--mn-bg) !important;
+  transform: translateX(0);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+/* Push Main Panel out to the left when Subpanel slides in from the right */
+body[data-mobile-notion-ui="1"][data-mn-active-panel="subpanel"] #center-area {
+  transform: translateX(-100%) !important;
+  pointer-events: none !important;
+}
+
+/* Dedicated Full-Width Subpanel Stage: slides in from right, pushes Main out to left */
+body[data-mobile-notion-ui="1"] #mn-subpanel-stage {
+  position: fixed;
+  top: calc(var(--mn-header-h) + var(--cloud-mobile-safe-top, env(safe-area-inset-top, 0px)));
+  left: 0;
+  right: 0;
+  bottom: calc(var(--mn-bottom-h) + var(--cloud-mobile-safe-bottom, env(safe-area-inset-bottom, 0px)));
+  z-index: calc(var(--mn-z-chrome) - 2);
+  display: flex;
+  flex-direction: column;
+  background: var(--mn-bg);
+  color: var(--mn-fg);
+  overflow: hidden;
+  transform: translateX(100%);
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.24s;
+  will-change: transform;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-active-panel="subpanel"] #mn-subpanel-stage {
+  transform: translateX(0);
+  visibility: visible;
+  pointer-events: auto;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s;
+}
+
+body[data-mobile-notion-ui="1"] #mn-subpanel-stage > #gb-subpanel-root {
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 1 auto !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+}
+
+body[data-mobile-notion-ui="1"][data-cloud-mobile-keyboard="1"] #center-area {
+  padding-bottom: 48px !important;
+}
+
+/* ==============================
+   Top Header (Notion App style: Back/Settings | Title | Actions)
+   ============================== */
+body[data-mobile-notion-ui="1"] #mn-top-header {
+  position: fixed;
+  top: var(--cloud-visual-offset-top, 0px);
+  left: 0;
+  right: 0;
+  z-index: var(--mn-z-chrome);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+  height: calc(var(--mn-header-h) + var(--cloud-mobile-safe-top, env(safe-area-inset-top, 0px)));
+  padding: var(--cloud-mobile-safe-top, env(safe-area-inset-top, 0px)) 8px 0 6px;
+  box-sizing: border-box;
+  background: var(--mn-glass);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border-bottom: 1px solid var(--mn-border);
+  color: var(--mn-fg);
+}
+
+.mn-header-left-btn {
+  min-width: 38px;
+  height: 38px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--mn-fg);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.14s ease, transform 0.1s ease;
+}
+
+.mn-header-left-btn:active {
+  background: var(--mn-elevated);
+  transform: scale(0.95);
+}
+
+.mn-header-left-label {
+  max-width: 78px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  color: var(--mn-fg-muted);
+}
+
+.mn-header-left-label:empty {
+  display: none;
+}
+
+.mn-icon-btn {
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  min-height: 38px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--mn-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.14s ease, transform 0.1s ease;
+}
+
+.mn-icon-btn:active {
+  background: var(--mn-elevated);
+  transform: scale(0.94);
+}
+
+.mn-header-title-btn {
+  min-width: 0;
+  height: 36px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--mn-fg);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  touch-action: manipulation;
+}
+
+.mn-header-title-btn:active {
+  background: var(--mn-elevated);
+}
+
+.mn-header-title-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mn-fg-muted);
+}
+
+.mn-header-title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.mn-header-tab-pill {
+  flex: 0 0 auto;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--mn-elevated);
+  color: var(--mn-fg-muted);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mn-header-tab-pill[hidden] {
+  display: none !important;
+}
+
+.mn-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* ==============================
+   Bottom Navigation Bar (6 Tabs: Tree / Panel / Create / Sidebar / Chat / Annotate)
+   ============================== */
+body[data-mobile-notion-ui="1"] #mn-bottom-nav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--mn-z-chrome);
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  align-items: stretch;
+  height: calc(var(--mn-bottom-h) + var(--cloud-mobile-safe-bottom, env(safe-area-inset-bottom, 0px)));
+  padding: 4px 2px calc(4px + var(--cloud-mobile-safe-bottom, env(safe-area-inset-bottom, 0px))) 2px;
+  box-sizing: border-box;
+  background: var(--mn-glass);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  border-top: 1px solid var(--mn-border);
+}
+
+body[data-mobile-notion-ui="1"][data-cloud-mobile-keyboard="1"] #mn-bottom-nav {
+  display: none !important;
+}
+
+.mn-nav-item {
+  border: none;
+  background: transparent;
+  color: var(--mn-fg-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px 2px;
+  border-radius: 10px;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: color 0.14s ease, transform 0.1s ease;
+}
+
+.mn-nav-item:active {
+  transform: scale(0.93);
+}
+
+.mn-nav-item.active {
+  color: var(--mn-accent) !important;
+}
+
+.mn-nav-item.active .mn-nav-icon {
+  color: var(--mn-accent) !important;
+}
+
+.mn-nav-item.active .mn-nav-label {
+  color: var(--mn-accent) !important;
+  font-weight: 600;
+}
+
+.mn-nav-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+}
+
+.mn-nav-label {
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* ==============================
+   A. Notion Home (Recent Cards + Inline Collapsible Tree)
+   ============================== */
+body[data-mobile-notion-ui="1"] #mn-home-overlay.open {
+  position: fixed;
+  top: calc(var(--mn-header-h) + var(--cloud-mobile-safe-top, env(safe-area-inset-top, 0px)));
+  left: 0;
+  right: 0;
+  bottom: calc(var(--mn-bottom-h) + var(--cloud-mobile-safe-bottom, env(safe-area-inset-bottom, 0px)));
+  z-index: var(--mn-z-home);
+  display: block;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  background: var(--mn-bg);
+  color: var(--mn-fg);
+  padding: 14px 16px 32px;
+  box-sizing: border-box;
+}
+
+.mn-section {
+  margin-bottom: 22px;
+}
+
+.mn-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  padding: 0 2px;
+}
+
+.mn-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mn-fg-muted);
+  letter-spacing: 0.02em;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mn-section-action {
+  border: none;
+  background: transparent;
+  color: var(--mn-fg-muted);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 6px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.mn-section-action:active {
+  background: var(--mn-elevated);
+  color: var(--mn-fg);
+}
+
+/* Horizontal "Jump back in" cards (Notion iOS/Android style) */
+.mn-recent-rail {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding: 2px 2px 6px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+}
+
+.mn-recent-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.mn-recent-card {
+  flex: 0 0 138px;
+  height: 112px;
+  scroll-snap-align: start;
+  border: 1px solid var(--mn-border);
+  border-radius: var(--mn-radius-md);
+  background: var(--mn-card-bg);
+  color: var(--mn-fg);
+  padding: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 0.12s ease, background-color 0.14s ease;
+}
+
+.mn-recent-card:active {
+  transform: scale(0.97);
+  background: var(--mn-elevated);
+}
+
+.mn-recent-card-cover {
+  height: 34px;
+  background: color-mix(in srgb, var(--mn-elevated) 82%, var(--mn-bg));
+  border-bottom: 1px solid var(--mn-border);
+  position: relative;
+}
+
+.mn-recent-card-icon {
+  position: absolute;
+  left: 10px;
+  bottom: -13px;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  background: var(--mn-surface);
+  border: 1px solid var(--mn-border);
+  color: var(--mn-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mn-recent-card-body {
+  flex: 1 1 auto;
+  padding: 18px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 0;
+}
+
+.mn-recent-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.28;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.mn-recent-card-meta {
+  font-size: 11px;
+  color: var(--mn-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Inline collapsible page tree (core Notion mobile experience) */
+.mn-tree-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.mn-tree-row {
+  min-height: 42px;
+  padding: 4px 4px 4px 2px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--mn-fg);
+  box-sizing: border-box;
+}
+
+.mn-tree-row:active {
+  background: var(--mn-elevated);
+}
+
+.mn-tree-toggle {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 32px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mn-fg-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  touch-action: manipulation;
+  transition: transform 0.14s ease;
+}
+
+.mn-tree-toggle.expanded svg {
+  transform: rotate(90deg);
+}
+
+.mn-tree-toggle-spacer {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 32px;
+  display: inline-block;
+}
+
+.mn-tree-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 36px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.mn-tree-icon {
+  flex: 0 0 18px;
+  color: var(--mn-fg-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mn-tree-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 450;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mn-tree-add-btn {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--mn-fg-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.mn-tree-add-btn:active {
+  background: var(--mn-elevated);
+  color: var(--mn-fg);
+}
+
+/* Clean grouped list (Search / Sheets / App Menus) */
+.mn-list-card {
+  border: 1px solid var(--mn-border);
+  border-radius: var(--mn-radius-md);
+  background: var(--mn-card-bg);
+  overflow: hidden;
+}
+
+.mn-list-row {
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 14px;
+  border: none;
+  border-bottom: 1px solid var(--mn-border);
+  background: transparent;
+  color: var(--mn-fg);
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+  touch-action: manipulation;
+}
+
+.mn-list-row:last-child {
+  border-bottom: none;
+}
+
+.mn-list-row:active {
+  background: var(--mn-elevated);
+}
+
+.mn-list-row-icon {
+  flex: 0 0 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mn-fg-muted);
+}
+
+.mn-list-row-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mn-list-row-title {
+  font-size: 14.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mn-list-row-sub {
+  font-size: 11.5px;
+  color: var(--mn-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mn-list-row-chevron {
+  flex: 0 0 auto;
+  color: var(--mn-fg-muted);
+  opacity: 0.55;
+}
+
+.mn-empty-hint {
+  padding: 16px 14px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--mn-fg-muted);
+}
+
+/* ==============================
+   Board / App Mobile Toolbars & Toast
+   ============================== */
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .cloud-mobile-tree-menu {
+  display: none !important;
+}
+
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .cloud-mobile-tree-screen-header {
+  grid-template-columns: minmax(0, 1fr) auto !important;
+}
+
+/* Keep board/input/annotation mobile toolbars cleanly above bottom nav */
+html body[data-mobile-notion-ui="1"][data-cloud-mobile-editing-ui="1"] .cloud-mobile-boardbar,
+html body[data-mobile-notion-ui="1"] .cloud-mobile-boardbar,
+html body[data-mobile-notion-ui="1"][data-cloud-mobile-editing-ui="1"] .cloud-mobile-inputbar,
+html body[data-mobile-notion-ui="1"] .cloud-mobile-inputbar,
+html body[data-mobile-notion-ui="1"][data-cloud-mobile-editing-ui="1"] .cloud-mobile-annotationbar,
+html body[data-mobile-notion-ui="1"] .cloud-mobile-annotationbar {
+  bottom: calc(var(--mn-bottom-h) + var(--cloud-mobile-safe-bottom, env(safe-area-inset-bottom, 0px))) !important;
+  left: 0 !important;
+  right: 0 !important;
+  border-radius: 0 !important;
+  border-left: none !important;
+  border-right: none !important;
+  padding: 4px 6px !important;
+  z-index: 8990 !important;
+}
+
+/* Compact boardbar & annotationbar buttons so more actions fit comfortably and scroll cleanly */
+html body[data-mobile-notion-ui="1"] .cloud-mobile-boardbar-row,
+html body[data-mobile-notion-ui="1"] .cloud-mobile-annotationbar-row {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  gap: 4px !important;
+  padding-right: 0 !important;
+  scrollbar-width: none !important;
+}
+
+html body[data-mobile-notion-ui="1"] .cloud-mobile-boardbar-row::-webkit-scrollbar,
+html body[data-mobile-notion-ui="1"] .cloud-mobile-annotationbar-row::-webkit-scrollbar {
+  display: none !important;
+}
+
+html body[data-mobile-notion-ui="1"] .cloud-mobile-annotationbar-row::after {
+  display: none !important;
+}
+
+html body[data-mobile-notion-ui="1"] .cloud-mobile-boardbar-btn,
+html body[data-mobile-notion-ui="1"] .cloud-mobile-annotationbar-btn {
+  min-width: 48px !important;
+  padding: 4px 6px !important;
+  font-size: 10.5px !important;
+  flex: 0 0 auto !important;
+}
+
+/* Hide redundant annotation bar Close button (footer Annotate button toggles it off) */
+html body[data-mobile-notion-ui="1"] .cloud-mobile-annotationbar [data-e2e-id="cloud-mobile-annotationbar-close"] {
+  display: none !important;
+}
+
+/* Position annotation bar > scroll button cleanly at right edge */
+html body[data-mobile-notion-ui="1"] .cloud-mobile-annotationbar-row > .mn-tb-scroll-btn.right {
+  right: 0 !important;
+  z-index: 8 !important;
+}
+
+/* Full-screen temporary Quick Memo overlay on mobile (no right rail) */
+html body[data-mobile-notion-ui="1"] .gb-quick-memo-panel:not([hidden]) {
+  position: fixed !important;
+  top: var(--cloud-visual-offset-top, 0px) !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  width: 100vw !important;
+  max-width: 100vw !important;
+  height: var(--cloud-visual-vh, 100dvh) !important;
+  max-height: var(--cloud-visual-vh, 100dvh) !important;
+  transform: none !important;
+  border-radius: 0 !important;
+  border: none !important;
+  margin: 0 !important;
+  z-index: calc(var(--mn-z-sheet) + 15) !important;
+  background: var(--mn-bg) !important;
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+html body[data-mobile-notion-ui="1"] .gb-quick-memo-panel .gb-quick-memo-panel-header {
+  min-height: calc(48px + var(--cloud-mobile-safe-top, env(safe-area-inset-top, 0px))) !important;
+  padding: var(--cloud-mobile-safe-top, env(safe-area-inset-top, 0px)) 10px 0 14px !important;
+  background: var(--mn-surface) !important;
+  border-bottom: 1px solid var(--mn-border) !important;
+}
+
+html body[data-mobile-notion-ui="1"] .gb-quick-memo-panel [data-role="close"] {
+  min-width: 38px !important;
+  min-height: 38px !important;
+}
+
+html body[data-mobile-notion-ui="1"] .gb-quick-memo-panel .gb-quick-memo-panel-body {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+}
+
+/* Hide duplicate view-tabs row inside bottom boardbar (top .bd-view-tabs-row stays) */
+html body[data-mobile-notion-ui="1"] .cloud-mobile-boardbar .bd-topic-view-controls,
+html body[data-mobile-notion-ui="1"] .cloud-mobile-boardbar .bd-view-tabs-row,
+html body[data-mobile-notion-ui="1"] .cloud-mobile-boardbar .cloud-mobile-boardbar-views {
+  display: none !important;
+}
+
+/* Hide overlapping top-bar reveal capsule on board view */
+html body[data-mobile-notion-ui="1"] .bd-immersive-top-reveal,
+html body[data-mobile-notion-ui="1"] [aria-label="上端ツールバーを開く"] {
+  display: none !important;
+}
+
+/* Toast notification always above bottom nav (never clipped) */
+html body[data-mobile-notion-ui="1"] #gb-mobile-status-toast {
+  bottom: calc(var(--mn-bottom-h) + var(--cloud-mobile-safe-bottom, env(safe-area-inset-bottom, 0px)) + 12px) !important;
+  z-index: 9080 !important;
+  max-width: calc(100vw - 24px) !important;
+  border-radius: 10px !important;
+  line-height: 1.4 !important;
+}
+
+body[data-mobile-notion-ui="1"][data-cloud-mobile-keyboard="1"] #gb-mobile-status-toast {
+  bottom: 58px !important;
+}
+
+/* ==============================
+   Eliminate 32px Collapsed Desktop Dock Slits & Clean Main <-> Subpanel Switching
+   ============================== */
+html body[data-mobile-notion-ui="1"] .gb-split-horizontal > .gb-split-child:not(:has(#main-views)):has(> .gb-dock.gb-dock-collapsed),
+html body[data-mobile-notion-ui="1"] .gb-split-horizontal > .gb-split-child:not(:has(#main-views)):has(> [data-meldex-role="left-sidebar"]),
+html body[data-mobile-notion-ui="1"] .gb-split-horizontal > .gb-split-child:not(:has(#main-views)):has(> [data-meldex-role="right-sidebar"]),
+html body[data-mobile-notion-ui="1"] .gb-split-horizontal > .gb-split-child:not(:has(#main-views)):has(> [data-meldex-role="chat-sidebar"]),
+html body[data-mobile-notion-ui="1"] .gb-split-horizontal > .gb-split-child:not(:has(#main-views)):has(> .gb-dock [data-meldex-role="left-sidebar"]),
+html body[data-mobile-notion-ui="1"] .gb-split-horizontal > .gb-split-child:not(:has(#main-views)):has(> .gb-dock [data-meldex-role="right-sidebar"]),
+html body[data-mobile-notion-ui="1"] .gb-split-horizontal > .gb-split-child:not(:has(#main-views)):has(> .gb-dock [data-meldex-role="chat-sidebar"]) {
+  display: none !important;
+  width: 0 !important;
+  min-width: 0 !important;
+  flex: 0 0 0 !important;
+  overflow: hidden !important;
+}
+
+html body[data-mobile-notion-ui="1"]:not([data-mn-active-panel="subpanel"]) .gb-split-horizontal > .gb-split-child:not(:has(#main-views)):has(> [data-meldex-role="subpanel-workspace"]),
+html body[data-mobile-notion-ui="1"]:not([data-mn-active-panel="subpanel"]) .gb-split-horizontal > .gb-split-child:not(:has(#main-views)):has(> .gb-dock [data-meldex-role="subpanel-workspace"]) {
+  display: none !important;
+  width: 0 !important;
+  flex: 0 0 0 !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-active-panel="subpanel"]:not([data-mn-layout="fold"]) .gb-split-horizontal > .gb-split-child:not(:has([data-meldex-role="subpanel-workspace"])) {
+  display: none !important;
+  width: 0 !important;
+  flex: 0 0 0 !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-active-panel="subpanel"] .gb-split-horizontal > .gb-split-child:has([data-meldex-role="subpanel-workspace"]) {
+  display: flex !important;
+  width: 100% !important;
+  min-width: 100% !important;
+  flex: 1 1 100% !important;
+}
+
+/* Ensure #file-search-bar and all fixed popups/modals sit cleanly BELOW #mn-top-header */
+html body[data-mobile-notion-ui="1"] #file-search-bar:not(.open) {
+  display: none !important;
+}
+
+html body[data-mobile-notion-ui="1"] #file-search-bar.open {
+  position: fixed !important;
+  top: calc(var(--mn-header-h) + var(--cloud-mobile-safe-top, env(safe-area-inset-top, 0px)) + 4px) !important;
+  left: 8px !important;
+  right: 8px !important;
+  max-width: calc(100vw - 16px) !important;
+  z-index: calc(var(--mn-z-chrome) + 5) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45) !important;
+}
+
+html body[data-mobile-notion-ui="1"] .sn2-search-popup,
+html body[data-mobile-notion-ui="1"] .bd-find-bar,
+html body[data-mobile-notion-ui="1"] #bd-find-bar {
+  top: calc(var(--mn-header-h) + var(--cloud-mobile-safe-top, env(safe-area-inset-top, 0px)) + 4px) !important;
+  z-index: calc(var(--mn-z-chrome) + 5) !important;
+}
+
+html body[data-mobile-notion-ui="1"] .modal-overlay,
+html body[data-mobile-notion-ui="1"] .gb-modal-overlay,
+html body[data-mobile-notion-ui="1"] #command-palette-overlay,
+html body[data-mobile-notion-ui="1"] #quick-memo-overlay {
+  z-index: calc(var(--mn-z-sheet) + 12) !important;
+}
+
+html body[data-mobile-notion-ui="1"] .gb-context-menu,
+html body[data-mobile-notion-ui="1"] .gf-filter-popup,
+html body[data-mobile-notion-ui="1"] .folder-toolbar-create-menu,
+html body[data-mobile-notion-ui="1"] .note-status-filter-popup,
+html body[data-mobile-notion-ui="1"] .note-block-menu {
+  z-index: calc(var(--mn-z-sheet) + 8) !important;
+}
+
+/* Sticky horizontal overflow <> scroll arrows inside mobile toolbars */
+.mn-tb-scroll-btn {
+  display: none !important;
+  position: sticky !important;
+  top: 0 !important;
+  z-index: 24 !important;
+  flex: 0 0 26px !important;
+  width: 26px !important;
+  height: 30px !important;
+  padding: 0 !important;
+  border: 1px solid var(--mn-border) !important;
+  border-radius: 7px !important;
+  background: var(--mn-surface, #16181c) !important;
+  color: var(--mn-fg) !important;
+  opacity: 1 !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  touch-action: manipulation !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .mn-tb-scroll-btn {
+  height: 28px !important;
+}
+
+.mn-tb-scroll-btn.left {
+  left: 0 !important;
+  box-shadow: 6px 0 10px rgba(0, 0, 0, 0.34) !important;
+  order: -100 !important;
+}
+
+.mn-tb-scroll-btn.right {
+  right: 0 !important;
+  box-shadow: -6px 0 10px rgba(0, 0, 0, 0.34) !important;
+  order: 100 !important;
+}
+
+.mn-tb-scroll-btn.visible {
+  display: inline-flex !important;
+}
+
+/* Vertical scroll chevron buttons (^ / v) for overflowing rails (#mn-left-rail / #mn-right-rail / landscape #mn-bottom-nav) */
+.mn-rail-scroll-btn {
+  display: none !important;
+  position: sticky !important;
+  left: 0 !important;
+  right: 0 !important;
+  z-index: 6 !important;
+  flex: 0 0 22px !important;
+  width: 100% !important;
+  height: 22px !important;
+  min-height: 22px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: none !important;
+  border-radius: 4px !important;
+  align-items: center !important;
+  justify-content: center !important;
+  color: var(--mn-fg) !important;
+  cursor: pointer !important;
+  touch-action: manipulation !important;
+}
+
+.mn-rail-scroll-btn.up {
+  top: 0 !important;
+  background: linear-gradient(180deg, var(--mn-surface) 72%, transparent) !important;
+}
+
+.mn-rail-scroll-btn.down {
+  bottom: 0 !important;
+  background: linear-gradient(0deg, var(--mn-surface) 72%, transparent) !important;
+}
+
+.mn-rail-scroll-btn.visible {
+  display: flex !important;
+}
+
+/* Prevent CSV workbench bar from squeezing into a narrow vertical left slit inside #pivot-view */
+html body[data-mobile-notion-ui="1"][data-csv-sheet-mode="1"] #pivot-view {
+  display: flex !important;
+  flex-direction: column !important;
+  width: 100% !important;
+  min-width: 0 !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-csv-sheet-mode="1"] #pivot-view > .csv-workbench-bar {
+  flex: 0 0 auto !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-height: 40px !important;
+  height: 40px !important;
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 6px !important;
+  padding: 4px 8px !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  scrollbar-width: none !important;
+  box-sizing: border-box !important;
+  position: static !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-csv-sheet-mode="1"] #pivot-view > .csv-workbench-bar::-webkit-scrollbar {
+  display: none !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-csv-sheet-mode="1"] #pivot-view > .csv-workbench-bar > * {
+  flex-shrink: 0 !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-csv-sheet-mode="1"] #pivot-view > .csv-workbench-bar input {
+  width: 112px !important;
+}
+
+/* ==============================
+   C. Folder View (Clean Desktop #folder-toolbar + Gallery & List)
+   ============================== */
+body[data-mobile-notion-ui="1"] #folder-view {
+  background: var(--mn-bg) !important;
+}
+
+/* Show #folder-toolbar as clean 1-row horizontally scrollable bar with ALL desktop buttons accessible */
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 4px !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  min-height: 42px !important;
+  height: 42px !important;
+  padding: 3px 8px !important;
+  background: var(--mn-surface) !important;
+  border-bottom: 1px solid var(--mn-border) !important;
+  scrollbar-width: none !important;
+  box-sizing: border-box !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar::-webkit-scrollbar {
+  display: none !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-title,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar > .tb-file-icon,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar > .tb-main-menu-btn,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar > .tb-spacer {
+  display: none !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-btn-slideshow,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar [data-e2e-id="folder-reload-current"],
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar button[title="検索と置換"],
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar button[title="オプションを開く"],
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-toolbar-actions,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-toolbar-add {
+  display: inline-flex !important;
+  align-items: center !important;
+  flex-shrink: 0 !important;
+  position: static !important;
+}
+
+/* Reveal board toolbar when user toggles "ツールバー" ON */
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] .bd-toolbar,
+html body[data-mobile-notion-ui="1"][data-cloud-mobile="1"][data-mn-show-toolbar="1"] .bd-toolbar {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  min-height: 44px !important;
+  padding: 4px 8px !important;
+  background: var(--mn-surface) !important;
+  border-bottom: 1px solid var(--mn-border) !important;
+  scrollbar-width: none !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] .bd-toolbar > *,
+html body[data-mobile-notion-ui="1"][data-cloud-mobile="1"][data-mn-show-toolbar="1"] .bd-toolbar > * {
+  display: inline-flex !important;
+  flex-shrink: 0 !important;
+}
+
+/* Visual indicators for left-edge (back) & right-edge (right sidebar) swipes */
+#mn-edge-indicator,
+#mn-right-edge-indicator {
+  position: fixed;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  background: var(--mn-surface, #252525);
+  border: 1px solid var(--mn-border, rgba(255, 255, 255, 0.16));
+  color: var(--mn-fg, #fff);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  z-index: 9090;
+  pointer-events: none;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+#mn-edge-indicator {
+  left: -48px;
+}
+
+#mn-right-edge-indicator {
+  right: -48px;
+}
+
+body[data-mobile-notion-ui="1"] #mn-edge-indicator.active,
+body[data-mobile-notion-ui="1"] #mn-right-edge-indicator.active {
+  display: flex;
+}
+
+body[data-mobile-notion-ui="1"] #mn-edge-indicator.ready,
+body[data-mobile-notion-ui="1"] #mn-right-edge-indicator.ready {
+  background: var(--mn-accent, #2383e2);
+  color: #fff;
+  border-color: transparent;
+}
+
+/* ==============================
+   Left Rail (attached to Folder Tree) & Right Sidebar + Right Rail
+   ============================== */
+/* Left Rail slides cleanly from the left together with Folder Tree */
+body[data-mobile-notion-ui="1"] #mn-left-rail {
+  position: fixed;
+  top: var(--cloud-visual-offset-top, 0px);
+  left: 0;
+  width: var(--mn-left-rail-w, 46px);
+  height: calc(var(--cloud-visual-vh, 100dvh) - var(--mn-bottom-h) - var(--cloud-mobile-safe-bottom, env(safe-area-inset-bottom, 0px)));
+  z-index: calc(var(--mn-z-sidebar) + 2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  padding: calc(6px + var(--cloud-mobile-safe-top, env(safe-area-inset-top, 0px))) 0 8px;
+  box-sizing: border-box;
+  background: var(--mn-surface);
+  border-right: 1px solid var(--mn-border);
+  transform: translateX(-100%);
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.22s;
+  will-change: transform;
+}
+
+body[data-mobile-notion-ui="1"] #mn-left-rail::-webkit-scrollbar,
+body[data-mobile-notion-ui="1"] #mn-right-rail::-webkit-scrollbar {
+  display: none;
+}
+
+body[data-mobile-notion-ui="1"].cloud-mobile-tree-screen-active #mn-left-rail {
+  transform: translateX(0);
+  visibility: visible;
+  pointer-events: auto;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s;
+}
+
+.mn-rail-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  flex: 0 0 auto;
+}
+
+.mn-rail-group.top {
+  flex: 0 0 auto;
+  overflow: visible;
+}
+
+.mn-rail-group.bottom {
+  flex: 0 0 auto;
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px solid var(--mn-border);
+}
+
+.mn-rail-sep {
+  width: 24px;
+  height: 1px;
+  background: var(--mn-border);
+  margin: 3px 0;
+  flex: 0 0 auto;
+}
+
+.mn-rail-btn {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--mn-fg-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.12s ease, color 0.12s ease, transform 0.1s ease;
+}
+
+.mn-rail-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+#mn-right-rail {
+  flex: 0 0 var(--mn-right-rail-w, 46px);
+  width: var(--mn-right-rail-w, 46px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  padding: calc(6px + var(--cloud-mobile-safe-top, env(safe-area-inset-top, 0px))) 0 8px;
+  box-sizing: border-box;
+  background: var(--mn-surface);
+  border-left: 1px solid var(--mn-border);
+  overflow: hidden;
+}
+
+/* Chat panel close button when opened outside or inside drawer */
+#mn-chat-close-btn {
+  display: none;
+}
+
+body[data-mobile-notion-ui="1"] #rp-chat #mn-chat-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  margin-left: auto;
+  margin-right: 4px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--mn-fg-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  touch-action: manipulation;
+}
+
+body[data-mobile-notion-ui="1"] #rp-chat #mn-chat-close-btn:active {
+  background: var(--mn-elevated);
+  color: var(--mn-fg);
+}
+
+.mn-rail-btn:active {
+  transform: scale(0.93);
+  background: var(--mn-elevated);
+}
+
+.mn-rail-btn.active {
+  background: color-mix(in srgb, var(--mn-accent) 18%, var(--mn-elevated));
+  color: var(--mn-fg);
+}
+
+/* Right Sidebar & Chat Overlay: slides cleanly in from the right */
+body[data-mobile-notion-ui="1"] #mn-right-drawer {
+  position: fixed;
+  top: var(--cloud-visual-offset-top, 0px);
+  left: 0;
+  right: 0;
+  bottom: calc(var(--mn-bottom-h) + var(--cloud-mobile-safe-bottom, env(safe-area-inset-bottom, 0px)));
+  z-index: calc(var(--mn-z-sidebar) + 3);
+  display: flex;
+  flex-direction: row;
+  background: var(--mn-bg);
+  color: var(--mn-fg);
+  box-sizing: border-box;
+  transform: translateX(100%);
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.22s;
+  will-change: transform;
+}
+
+/* Hide Right Rail when Chat is open so Chat uses 100% full width */
+body[data-mobile-notion-ui="1"] #mn-right-drawer[data-mn-tab="chat"] #mn-right-rail {
+  display: none !important;
+}
+
+/* Hide duplicate inner chat close button when docked inside #mn-right-drawer (drawer header already has ×) */
+body[data-mobile-notion-ui="1"] #mn-right-drawer #rp-chat #mn-chat-close-btn {
+  display: none !important;
+}
+
+/* Strict single-row horizontal scrollbars with <> arrows for Chat composer controls, Chat tabs, & Sheet view tabs */
+html body[data-mobile-notion-ui="1"] .chat-composer-controls,
+html body[data-mobile-notion-ui="1"] .team-composer-controls,
+html body[data-mobile-notion-ui="1"] .chat-session-toolbar,
+html body[data-mobile-notion-ui="1"] #rp-chat > div:first-child,
+html body[data-mobile-notion-ui="1"] .db-view-tabs,
+html body[data-mobile-notion-ui="1"] .tl-settings,
+html body[data-mobile-notion-ui="1"] .sp-opts {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  scrollbar-width: none !important;
+  touch-action: pan-x !important;
+}
+
+html body[data-mobile-notion-ui="1"] .chat-composer-controls::-webkit-scrollbar,
+html body[data-mobile-notion-ui="1"] .team-composer-controls::-webkit-scrollbar,
+html body[data-mobile-notion-ui="1"] .chat-session-toolbar::-webkit-scrollbar,
+html body[data-mobile-notion-ui="1"] #rp-chat > div:first-child::-webkit-scrollbar,
+html body[data-mobile-notion-ui="1"] .db-view-tabs::-webkit-scrollbar,
+html body[data-mobile-notion-ui="1"] .tl-settings::-webkit-scrollbar,
+html body[data-mobile-notion-ui="1"] .sp-opts::-webkit-scrollbar {
+  display: none !important;
+}
+
+html body[data-mobile-notion-ui="1"] .chat-composer-controls > *,
+html body[data-mobile-notion-ui="1"] .team-composer-controls > *,
+html body[data-mobile-notion-ui="1"] .chat-session-toolbar > *,
+html body[data-mobile-notion-ui="1"] #rp-chat > div:first-child > *,
+html body[data-mobile-notion-ui="1"] .db-view-tabs > *,
+html body[data-mobile-notion-ui="1"] .tl-settings > *,
+html body[data-mobile-notion-ui="1"] .sp-opts > * {
+  flex-shrink: 0 !important;
+}
+
+body[data-mobile-notion-ui="1"] #mn-right-drawer.open {
+  transform: translateX(0);
+  visibility: visible;
+  pointer-events: auto;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s;
+}
+
+.mn-right-drawer-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--mn-bg);
+}
+
+.mn-right-drawer-header {
+  flex: 0 0 auto;
+  height: calc(48px + var(--cloud-mobile-safe-top, env(safe-area-inset-top, 0px)));
+  padding: var(--cloud-mobile-safe-top, env(safe-area-inset-top, 0px)) 10px 0 14px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--mn-border);
+  background: var(--mn-bg);
+}
+
+.mn-right-drawer-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--mn-fg);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.mn-right-drawer-host {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mn-right-drawer-host > #right-panel {
+  display: flex !important;
+  flex-direction: column !important;
+  position: static !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  height: 100% !important;
+  flex: 1 1 auto !important;
+  border: none !important;
+  background: var(--mn-bg) !important;
+  overflow: hidden !important;
+}
+
+.mn-right-drawer-host > #right-panel > #right-panel-tabs {
+  display: none !important;
+}
+
+.mn-right-drawer-host > #right-panel > .rp-content.active {
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+}
+
+/* Right rail is defined above with scrollable full desktop button list */
+
+body[data-mobile-notion-ui="1"] #mn-folder-bar {
+  display: flex;
+  align-items: center;
+  padding: 8px 12px;
+  background: var(--mn-bg);
+  border-bottom: 1px solid var(--mn-border);
+  flex: 0 0 auto;
+}
+
+.mn-folder-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  width: 100%;
+}
+
+.mn-folder-pills::-webkit-scrollbar {
+  display: none;
+}
+
+.mn-pill-btn {
+  flex: 0 0 auto;
+  height: 31px;
+  padding: 0 10px;
+  border: 1px solid var(--mn-border);
+  border-radius: 999px;
+  background: var(--mn-surface);
+  color: var(--mn-fg);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  touch-action: manipulation;
+  white-space: nowrap;
+}
+
+.mn-pill-btn:active {
+  background: var(--mn-elevated);
+}
+
+.mn-pill-btn.primary {
+  margin-left: auto;
+  background: var(--mn-accent);
+  border-color: transparent;
+  color: #fff;
+}
+
+/* Folder Grid & List Items — Strict layout class separation (grid-layout vs list-layout) */
+body[data-mobile-notion-ui="1"] #folder-grid {
+  padding: 12px 12px 36px !important;
+  background: var(--mn-bg) !important;
+  box-sizing: border-box !important;
+}
+
+body[data-mobile-notion-ui="1"] #folder-grid .fv-check {
+  display: none !important;
+}
+
+/* 1) Gallery / Grid layout (.grid-layout) */
+body[data-mobile-notion-ui="1"] #folder-grid.grid-layout {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 10px !important;
+  align-content: start !important;
+  align-items: start !important;
+}
+
+body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-item,
+body[data-mobile-notion-ui="1"] #folder-grid.waterfall-layout .fv-item,
+body[data-mobile-notion-ui="1"] #folder-grid.hflow-layout .fv-item {
+  position: relative !important;
+  border: 1px solid var(--mn-border) !important;
+  border-radius: var(--mn-radius-md) !important;
+  background: var(--mn-card-bg) !important;
+  overflow: hidden !important;
+  box-shadow: var(--mn-shadow-sm) !important;
+  transition: transform 0.12s ease, background-color 0.14s ease !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  height: auto !important;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-item:active {
+  transform: scale(0.97) !important;
+  background: var(--mn-elevated) !important;
+}
+
+/* Horizontal folder/sheet cards inside grid-layout: reserve right space for '...' button */
+body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-folder-list-item {
+  padding-right: 42px !important;
+}
+
+body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-folder-list-item > .fv-more-btn {
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  right: 6px !important;
+  bottom: auto !important;
+}
+
+/* Always pin card '...' menu to top-right so it NEVER collides with bottom type/date meta */
+body[data-mobile-notion-ui="1"] #folder-grid:not(.list-layout) .fv-item > .fv-more-btn {
+  position: absolute !important;
+  top: 6px !important;
+  right: 6px !important;
+  bottom: auto !important;
+  left: auto !important;
+  z-index: 3 !important;
+  width: 30px !important;
+  height: 30px !important;
+  border-radius: 999px !important;
+  background: rgba(20, 20, 22, 0.62) !important;
+  color: #fff !important;
+  backdrop-filter: blur(6px);
+  opacity: 0.92 !important;
+}
+
+body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-thumb {
+  width: 100% !important;
+  aspect-ratio: 4 / 3 !important;
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  border-radius: 0 !important;
+  background: var(--mn-elevated) !important;
+  overflow: hidden !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-thumb img {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+  display: block !important;
+}
+
+body[data-mobile-notion-ui="1"] #folder-grid:not(.list-layout) .fv-name {
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  color: var(--mn-fg) !important;
+  padding: 8px 10px 2px !important;
+  line-height: 1.3 !important;
+}
+
+body[data-mobile-notion-ui="1"] #folder-grid:not(.list-layout) .fv-meta,
+body[data-mobile-notion-ui="1"] #folder-grid:not(.list-layout) .fv-sub {
+  font-size: 11px !important;
+  color: var(--mn-fg-muted) !important;
+  padding: 0 10px 9px !important;
+}
+
+/* 2) List layout (.list-layout) — Single-column Notion page list (never 2-column) */
+body[data-mobile-notion-ui="1"] #folder-grid.list-layout {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 2px !important;
+  padding: 6px 10px 36px !important;
+}
+
+body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-list-header {
+  display: none !important;
+}
+
+body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-item {
+  width: 100% !important;
+  min-height: 52px !important;
+  padding: 6px 8px !important;
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 10px !important;
+  border: none !important;
+  border-bottom: 1px solid var(--mn-border) !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  box-sizing: border-box !important;
+  position: relative !important;
+  touch-action: manipulation;
+  user-select: none;
+}
+
+body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-item:active {
+  background: var(--mn-elevated) !important;
+}
+
+body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-thumb {
+  flex: 0 0 38px !important;
+  width: 38px !important;
+  height: 38px !important;
+  min-width: 38px !important;
+  border-radius: 7px !important;
+  overflow: hidden !important;
+  background: var(--mn-elevated) !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-thumb img {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+}
+
+body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-name,
+body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-list-name {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  font-size: 14.5px !important;
+  font-weight: 500 !important;
+  color: var(--mn-fg) !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  padding: 0 !important;
+}
+
+body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-list-extra-meta,
+body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-meta {
+  display: none !important;
+}
+
+body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-more-btn {
+  position: static !important;
+  flex: 0 0 34px !important;
+  width: 34px !important;
+  height: 34px !important;
+  margin-left: auto !important;
+  order: 99 !important;
+  opacity: 0.72 !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+}
+
+/* ==============================
+   Notion Search Overlay
+   ============================== */
+body[data-mobile-notion-ui="1"] #mn-search-overlay.open {
+  position: fixed;
+  inset: 0;
+  z-index: var(--mn-z-search);
+  display: flex;
+  flex-direction: column;
+  background: var(--mn-bg);
+  color: var(--mn-fg);
+  padding-top: var(--cloud-mobile-safe-top, env(safe-area-inset-top, 0px));
+  padding-bottom: var(--cloud-mobile-safe-bottom, env(safe-area-inset-bottom, 0px));
+}
+
+.mn-search-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--mn-border);
+}
+
+.mn-search-input-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 10px;
+  background: var(--mn-surface);
+  border: 1px solid var(--mn-border);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mn-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--mn-fg);
+  font-size: 16px;
+  outline: none;
+}
+
+.mn-search-cancel {
+  border: none;
+  background: transparent;
+  color: var(--mn-accent);
+  font-size: 15px;
+  font-weight: 500;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+
+.mn-search-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px 24px;
+}
+
+/* ==============================
+   Notion Compact Bottom Sheet (Full-width, never overflows vertically)
+   ============================== */
+body[data-mobile-notion-ui="1"] #mn-sheet-backdrop.open {
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  width: 100vw !important;
+  max-width: 100vw !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  z-index: var(--mn-z-sheet) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: flex-end !important;
+  align-items: stretch !important;
+  box-sizing: border-box !important;
+  background: rgba(0, 0, 0, 0.45);
+  animation: mn-fade-in 0.16s ease;
+}
+
+@keyframes mn-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes mn-slide-up {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
+@keyframes mn-slide-down {
+  from { transform: translateY(-100%); }
+  to { transform: translateY(0); }
+}
+
+/* Top-anchored dropdown sheet when triggered from Top Header buttons */
+body[data-mobile-notion-ui="1"] #mn-sheet-backdrop.open.from-top {
+  justify-content: flex-start !important;
+  padding-top: calc(var(--mn-header-h) + var(--cloud-mobile-safe-top, env(safe-area-inset-top, 0px))) !important;
+}
+
+html body[data-mobile-notion-ui="1"] #mn-sheet-backdrop.from-top > .mn-sheet,
+html body[data-mobile-notion-ui="1"] #mn-sheet-backdrop.from-top > .mn-sheet[role="dialog"] {
+  border-radius: 0 0 var(--mn-radius-lg) var(--mn-radius-lg) !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42) !important;
+  padding: 10px 12px 10px !important;
+  animation: mn-slide-down 0.16s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+html body[data-mobile-notion-ui="1"] #mn-sheet-backdrop.from-top .mn-sheet-handle {
+  order: 99;
+  margin: 8px auto 2px;
+}
+
+html body[data-mobile-notion-ui="1"] #mn-sheet-backdrop > .mn-sheet,
+html body[data-mobile-notion-ui="1"] #mn-sheet-backdrop > .mn-sheet[role="dialog"],
+.mn-sheet {
+  width: 100% !important;
+  min-width: 100% !important;
+  max-width: 100% !important;
+  height: auto !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  max-height: min(65vh, 520px) !important;
+  background: var(--mn-surface);
+  color: var(--mn-fg);
+  border-radius: var(--mn-radius-lg) var(--mn-radius-lg) 0 0;
+  box-shadow: var(--mn-shadow-lg);
+  padding: 6px 12px calc(14px + var(--cloud-mobile-safe-bottom, env(safe-area-inset-bottom, 0px)));
+  box-sizing: border-box !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+  animation: mn-slide-up 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.15s ease;
+}
+
+.mn-sheet-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--mn-fg-muted);
+  opacity: 0.35;
+  margin: 2px auto 8px;
+  flex: 0 0 auto;
+}
+
+.mn-sheet-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px 8px;
+}
+
+.mn-sheet-title {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.mn-sheet-sub {
+  font-size: 11.5px;
+  color: var(--mn-fg-muted);
+  margin-top: 1px;
+}
+
+.mn-sheet-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Compact 2-column & 4-column action tiles inside bottom sheet */
+.mn-sheet-tile-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.mn-sheet-tile-grid.cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.mn-sheet-tile {
+  min-height: 44px;
+  padding: 9px 10px;
+  border: 1px solid var(--mn-border);
+  border-radius: 10px;
+  background: var(--mn-card-bg);
+  color: var(--mn-fg);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  touch-action: manipulation;
+  text-align: left;
+  transition: transform 0.1s ease, background-color 0.12s ease;
+}
+
+.mn-sheet-tile.vertical {
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  padding: 10px 4px;
+  font-size: 11px;
+  text-align: center;
+}
+
+.mn-sheet-tile.active {
+  border-color: var(--mn-accent);
+  background: color-mix(in srgb, var(--mn-accent) 14%, var(--mn-card-bg));
+  color: var(--mn-fg);
+}
+
+.mn-sheet-tile:active {
+  transform: scale(0.96);
+  background: var(--mn-elevated);
+}
+
+.mn-sheet .mn-list-row {
+  min-height: 42px;
+  padding: 8px 12px;
+}
+
+.mn-sheet .mn-list-row-title {
+  font-size: 14px;
+}
+
+/* ==============================
+   Sidebar (Full-Width Notion Tree with Left Rail)
+   ============================== */
+/* Sidebar slides cleanly from the left */
+body[data-mobile-notion-ui="1"] #sidebar {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1) !important;
+  will-change: transform;
+}
+
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open {
+  z-index: var(--mn-z-sidebar) !important;
+  left: 46px !important;
+  width: calc(100% - 46px) !important;
+  max-width: calc(100% - 46px) !important;
+  height: calc(var(--cloud-visual-vh, 100dvh) - var(--mn-bottom-h) - var(--cloud-mobile-safe-bottom, env(safe-area-inset-bottom, 0px))) !important;
+  background: var(--mn-bg) !important;
+  border-right: none !important;
+  box-shadow: none !important;
+  transform: translateX(0) !important;
+}
+
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .cloud-mobile-tree-screen-header {
+  background: var(--mn-bg) !important;
+  border-bottom: 1px solid var(--mn-border) !important;
+  min-height: calc(48px + var(--cloud-mobile-safe-top, 0px)) !important;
+  padding: calc(4px + var(--cloud-mobile-safe-top, 0px)) 10px 4px 14px !important;
+}
+
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .cloud-mobile-tree-add,
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .cloud-mobile-tree-refresh {
+  width: 38px !important;
+  height: 38px !important;
+  border: none !important;
+  border-radius: 9px !important;
+  background: transparent !important;
+}
+
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .sidebar-section-header {
+  min-height: 36px;
+  padding: 6px 14px !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  color: var(--mn-fg-muted) !important;
+  letter-spacing: 0.02em;
+}
+
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .tree-node-row,
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .fav-item,
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .sidebar-item {
+  min-height: 42px !important;
+  padding-top: 6px !important;
+  padding-bottom: 6px !important;
+  margin: 1px 8px;
+  border-radius: 8px;
+  font-size: 15px !important;
+}
+
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open #sidebar-search-bar {
+  padding: 8px 12px !important;
+  gap: 6px !important;
+  border-bottom: 1px solid var(--mn-border) !important;
+  background: var(--mn-bg) !important;
+}
+
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open #sidebar-search-input {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  height: 36px !important;
+  border-radius: 9px !important;
+  padding: 0 10px !important;
+  font-size: 15px !important;
+  background: var(--mn-surface) !important;
+}
+
+/* Keep search input wide; move overflow tree tools into the chevron-down dropdown */
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open #btn-tree-display,
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open #btn-filter-toggle,
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open #btn-outliner-refresh,
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open #btn-tree-sort {
+  display: none !important;
+}
+
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open #mn-tree-tools-dropdown-btn {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border: 1px solid var(--mn-border);
+  border-radius: 8px;
+  background: var(--mn-surface);
+  color: var(--mn-fg);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+body[data-mobile-notion-ui="1"] #mn-tree-tools-menu.open {
+  position: fixed;
+  z-index: calc(var(--mn-z-sheet) + 5);
+  min-width: 196px;
+  background: var(--mn-surface);
+  border: 1px solid var(--mn-border);
+  border-radius: 12px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mn-tree-tools-item {
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--mn-fg);
+  font-size: 13.5px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.mn-tree-tools-item:active {
+  background: var(--mn-elevated);
+}
+
+/* ==============================
+   Note Editor (Notion Page Look & Sticky-Done Format Bar)
+   ============================== */
+body[data-mobile-notion-ui="1"] #page-view {
+  background: var(--mn-bg) !important;
+}
+
+/* Hide desktop row-left +, drag handles, and selection checkboxes across Note / Sheet / Scenario on mobile */
+html body[data-mobile-notion-ui="1"] .note-block-handle,
+html body[data-mobile-notion-ui="1"] .gb-note-block-handle,
+html body[data-mobile-notion-ui="1"] .note-block-menu-trigger,
+html body[data-mobile-notion-ui="1"] .note-block-gutter,
+html body[data-mobile-notion-ui="1"] #block-drag-handle,
+html body[data-mobile-notion-ui="1"] #note-block-add,
+html body[data-mobile-notion-ui="1"] #table-row-drag-handle,
+html body[data-mobile-notion-ui="1"] .row-drag-handle,
+html body[data-mobile-notion-ui="1"] .row-select-cb,
+html body[data-mobile-notion-ui="1"] .row-select-all-cb,
+html body[data-mobile-notion-ui="1"] :is(#pivot-table, .pivot-table, .gb-production-all-flat-table) :is(.col-row-controls, .col-row-controls-header),
+html body[data-mobile-notion-ui="1"] .sn2-row-check,
+html body[data-mobile-notion-ui="1"] .sn2-row-handle,
+html body[data-mobile-notion-ui="1"] .sn2-row-add,
+html body[data-mobile-notion-ui="1"] .sn2-drag-handle {
+  display: none !important;
+  pointer-events: none !important;
+}
+
+html body[data-mobile-notion-ui="1"] :is(#pivot-table, .pivot-table) {
+  --db-row-controls-w: 0px !important;
+}
+
+body[data-mobile-notion-ui="1"] #page-rt-toolbar {
+  height: auto !important;
+  min-height: 0 !important;
+  padding: 18px 20px 6px !important;
+  border: none !important;
+  background: transparent !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  overflow: visible !important;
+}
+
+body[data-mobile-notion-ui="1"] #page-rt-toolbar > *:not(#page-title):not(.tb-file-icon) {
+  display: none !important;
+}
+
+/* Never show #app-toolbar when not on a Sheet/CSV view (prevents 2-row toolbar stacking on Note/Folder) */
+html body[data-mobile-notion-ui="1"] #center-area #app-toolbar:not([data-sheet-toolbar="1"]) {
+  display: none !important;
+}
+
+/* Always show Sheet / CSV (#app-toolbar > #tb-db) strictly as a single 42px row */
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #app-toolbar[data-sheet-toolbar="1"] {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  width: 100% !important;
+  min-height: 42px !important;
+  height: 42px !important;
+  max-height: 42px !important;
+  padding: 3px 8px !important;
+  background: var(--mn-surface) !important;
+  border-bottom: 1px solid var(--mn-border) !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  scrollbar-width: none !important;
+  flex-shrink: 0 !important;
+  box-sizing: border-box !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #app-toolbar::-webkit-scrollbar {
+  display: none !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #app-toolbar[data-sheet-toolbar="1"] > #tb-db {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 4px !important;
+  width: max-content !important;
+  min-width: 100% !important;
+  height: 36px !important;
+  max-height: 36px !important;
+  padding: 0 !important;
+  background: transparent !important;
+  border: none !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #app-toolbar[data-sheet-toolbar="1"] .db-toolbar-display-actions,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #app-toolbar[data-sheet-toolbar="1"] .db-toolbar-actions-right,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-toolbar-actions {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  flex-shrink: 0 !important;
+  gap: 4px !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #app-toolbar > #tb-db::-webkit-scrollbar {
+  display: none !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #app-toolbar > #tb-db > *:not([hidden]):not(.hidden):not(#toolbar-category):not(.tb-file-icon):not(.tb-main-menu-btn):not(.tb-spacer) {
+  display: inline-flex !important;
+  align-items: center !important;
+  flex-shrink: 0 !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #app-toolbar > #tb-db #toolbar-category,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #app-toolbar > #tb-db .tb-file-icon,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #app-toolbar > #tb-db .tb-main-menu-btn,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #app-toolbar > #tb-db .tb-spacer {
+  display: none !important;
+}
+
+/* Always show active app toolbars (Note / Scenario / Board / Form / Map / Pane) with higher specificity than gb-cloud-mobile-editbar.css */
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #page-rt-toolbar,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views [data-editor-local-id="page-rt-toolbar"],
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #se-toolbar,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views .bd-toolbar,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views .gb-form-app-toolbar,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views .gb-toolbar-map,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views .gb-pane.active .gb-toolbar:not(#folder-toolbar):not(#entity-rt-toolbar):not(#html-toolbar) {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 4px !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  min-height: 42px !important;
+  height: 42px !important;
+  max-height: 42px !important;
+  padding: 3px 8px !important;
+  border-bottom: 1px solid var(--mn-border) !important;
+  background: var(--mn-surface) !important;
+  scrollbar-width: none !important;
+  box-sizing: border-box !important;
+}
+
+/* Also ensure sub-groups inside any app toolbar never wrap to a second row */
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views .gb-toolbar > *,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views .bd-toolbar > *,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views .gb-form-app-toolbar > *,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views .gb-toolbar-map > * {
+  flex-shrink: 0 !important;
+  flex-wrap: nowrap !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #page-rt-toolbar::-webkit-scrollbar,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views [data-editor-local-id="page-rt-toolbar"]::-webkit-scrollbar,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #se-toolbar::-webkit-scrollbar,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views .bd-toolbar::-webkit-scrollbar {
+  display: none !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #page-rt-toolbar > *:not([hidden]):not(.hidden):not(#page-title):not([data-editor-local-id="page-title"]):not(.tb-file-icon):not(.tb-main-menu-btn):not(.tb-spacer),
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views [data-editor-local-id="page-rt-toolbar"] > *:not([hidden]):not(.hidden):not(#page-title):not([data-editor-local-id="page-title"]):not(.tb-file-icon):not(.tb-main-menu-btn):not(.tb-spacer),
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #se-toolbar > *:not([hidden]):not(.hidden):not(.tb-file-icon):not(.tb-main-menu-btn):not(.tb-spacer),
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views .bd-toolbar > *:not([hidden]):not(.hidden):not(.tb-file-icon):not(.tb-main-menu-btn):not(.tb-spacer) {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+}
+
+/* Keep all toolbar buttons & controls vertically centered within the 42px bar so active highlight borders never clip top/bottom */
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area :is(#page-rt-toolbar, [data-editor-local-id="page-rt-toolbar"], #app-toolbar > #tb-db, #folder-toolbar, #se-toolbar, .bd-toolbar, .gb-form-app-toolbar, .gb-toolbar-map) :is(button:not(.mn-tb-scroll-btn), .tb-icon-btn, .note-heading-toolbar-btn, select) {
+  height: 30px !important;
+  min-height: 30px !important;
+  max-height: 30px !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  border-radius: 6px !important;
+  box-sizing: border-box !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #page-rt-toolbar > .sep,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views [data-editor-local-id="page-rt-toolbar"] > .sep,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #se-toolbar > .sep {
+  width: 1px !important;
+  height: 18px !important;
+  margin: 0 2px !important;
+  background: var(--mn-border) !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #page-rt-toolbar #page-title,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #page-rt-toolbar .tb-file-icon,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #page-rt-toolbar .tb-main-menu-btn,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #page-rt-toolbar .tb-spacer,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views [data-editor-local-id="page-rt-toolbar"] [data-editor-local-id="page-title"],
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views [data-editor-local-id="page-rt-toolbar"] .tb-file-icon,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views [data-editor-local-id="page-rt-toolbar"] .tb-main-menu-btn,
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views [data-editor-local-id="page-rt-toolbar"] .tb-spacer {
+  display: none !important;
+}
+
+body[data-mobile-notion-ui="1"] #page-rt-toolbar .tb-file-icon {
+  font-size: 24px !important;
+  width: 28px !important;
+  height: 28px !important;
+  flex: 0 0 auto;
+}
+
+body[data-mobile-notion-ui="1"] #page-title {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  font-size: 26px !important;
+  font-weight: 700 !important;
+  line-height: 1.28 !important;
+  letter-spacing: -0.02em !important;
+  color: var(--mn-fg) !important;
+  padding: 2px 0 !important;
+  border: none !important;
+  background: transparent !important;
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+}
+
+body[data-mobile-notion-ui="1"] .note-editor-body {
+  padding-left: 0 !important;
+  margin-left: 0 !important;
+}
+
+body[data-mobile-notion-ui="1"] #page-content,
+body[data-mobile-notion-ui="1"] [data-editor-local-id="page-content"] {
+  padding: 10px 14px 96px 14px !important;
+  padding-inline: 14px !important;
+  font-size: 16px !important;
+  line-height: 1.72 !important;
+  color: var(--mn-fg) !important;
+  max-width: 720px;
+  margin: 0 auto;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+/* Remove extra left offset from desktop .heading-section / heading padding so left and right margins match (14px) */
+body[data-mobile-notion-ui="1"] :is(#page-content, [data-editor-local-id="page-content"]) > .heading-section {
+  margin-inline-start: 0 !important;
+  padding-inline-start: 0 !important;
+}
+
+body[data-mobile-notion-ui="1"] :is(#page-content, [data-editor-local-id="page-content"]) .heading-section .heading-section {
+  margin-inline-start: 0 !important;
+  padding-inline-start: 10px !important;
+}
+
+body[data-mobile-notion-ui="1"] :is(#page-content, [data-editor-local-id="page-content"]) :is(h1, h2, h3, h4, h5, h6),
+body[data-mobile-notion-ui="1"] :is(#page-content, [data-editor-local-id="page-content"]) .heading-section > :is(h1, h2, h3, h4, h5, h6) {
+  margin-inline-start: 0 !important;
+  padding-inline-start: 0 !important;
+}
+
+body[data-mobile-notion-ui="1"] #page-content h1 {
+  font-size: 23px !important;
+  margin-top: 20px !important;
+  margin-bottom: 6px !important;
+}
+
+body[data-mobile-notion-ui="1"] #page-content h2 {
+  font-size: 19px !important;
+  margin-top: 16px !important;
+  margin-bottom: 4px !important;
+}
+
+/* Compact 2-part floating format bar above keyboard: scrollable tools + sticky Done button */
+body[data-mobile-notion-ui="1"] #mn-format-bar.visible {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--mn-z-format);
+  display: flex;
+  align-items: center;
+  height: 46px;
+  background: var(--mn-surface);
+  border-top: 1px solid var(--mn-border);
+  box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.16);
+}
+
+.mn-fmt-scroll {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.mn-fmt-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.mn-fmt-sticky {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  border-left: 1px solid var(--mn-border);
+  background: var(--mn-surface);
+}
+
+.mn-fmt-btn {
+  flex: 0 0 auto;
+  min-width: 36px;
+  height: 36px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--mn-fg);
+  font-size: 14px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.mn-fmt-btn.done {
+  color: var(--mn-accent);
+  font-size: 13.5px;
+  padding: 0 10px;
+}
+
+.mn-fmt-btn:active {
+  background: var(--mn-elevated);
+}
+
+.mn-fmt-sep {
+  flex: 0 0 1px;
+  width: 1px;
+  height: 18px;
+  background: var(--mn-border);
+  margin: 0 2px;
+}
+
+body[data-mobile-notion-ui="1"] #welcome-view {
+  padding: 24px 20px;
+}
+
+/* ==============================
+   Latest Desktop-Parity Annotation Bar & Float Panel Mobile Fit (v0.7.1031)
+   ============================== */
+body[data-mobile-notion-ui="1"] .cloud-mobile-annotationbar-btn[data-e2e-id="cloud-mobile-annotationbar-comment"],
+body[data-mobile-notion-ui="1"] .cloud-mobile-annotationbar-btn[data-e2e-id="cloud-mobile-annotationbar-list"],
+body[data-mobile-notion-ui="1"] .cloud-mobile-annotationbar-btn[data-e2e-id="cloud-mobile-annotationbar-line"] {
+  display: none !important;
+}
+
+body[data-mobile-notion-ui="1"] .mn-ann-color-swatch {
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.8);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+  box-sizing: border-box;
+}
+
+body[data-mobile-notion-ui="1"] #mn-ann-pen-line-menu {
+  position: fixed;
+  bottom: calc(var(--mn-bottom-h) + var(--mn-safe-bottom) + 64px);
+  z-index: calc(var(--mn-z-chrome) + 32);
+  min-width: 148px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--mn-surface);
+  border: 1px solid var(--mn-border);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mn-ann-tool-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--mn-fg);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mn-ann-tool-menu-item.active {
+  background: color-mix(in srgb, var(--mn-accent) 16%, var(--mn-elevated));
+  color: var(--mn-accent);
+}
+
+body[data-mobile-notion-ui="1"] .cloud-mobile-annotationbar-btn.is-disabled {
+  opacity: 0.42 !important;
+}
+
+body[data-mobile-notion-ui="1"] #mn-ann-opacity-popover {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(var(--mn-bottom-h) + var(--mn-safe-bottom) + 64px);
+  z-index: calc(var(--mn-z-chrome) + 30);
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--mn-surface);
+  border: 1px solid var(--mn-border);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
+  color: var(--mn-fg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mn-ann-opacity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--mn-fg-muted);
+}
+
+.mn-ann-opacity-val {
+  font-size: 13px;
+  color: var(--mn-accent);
+}
+
+.mn-ann-opacity-range {
+  width: 100%;
+  height: 28px;
+  accent-color: var(--mn-accent);
+  margin: 0;
+}
+
+.mn-ann-opacity-presets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.mn-ann-opacity-chip {
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--mn-border);
+  background: var(--mn-elevated);
+  color: var(--mn-fg);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.mn-ann-opacity-chip.active {
+  border-color: var(--mn-accent);
+  color: var(--mn-accent);
+  background: color-mix(in srgb, var(--mn-accent) 14%, var(--mn-elevated));
+}
+
+/* Auto panel & generic float panels full-width on 390px mobile (and track virtual keyboard height!) */
+body[data-mobile-notion-ui="1"] .gb-float-panel:not(.gb-quick-memo-panel):not([hidden]) {
+  position: fixed !important;
+  top: var(--cloud-visual-offset-top, 0px) !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: auto !important;
+  width: 100vw !important;
+  max-width: 100vw !important;
+  height: calc(var(--cloud-visual-vh, 100dvh) - var(--mn-bottom-h) - var(--mn-safe-bottom)) !important;
+  max-height: calc(var(--cloud-visual-vh, 100dvh) - var(--mn-bottom-h) - var(--mn-safe-bottom)) !important;
+  margin: 0 !important;
+  border-radius: 0 !important;
+  transform: none !important;
+  z-index: calc(var(--mn-z-chrome) + 25) !important;
+}
+
+/* Universal virtual keyboard push-up: Quick Memo, Float Panels, Main & Subpanel shrink to --cloud-visual-vh */
+body[data-mobile-notion-ui="1"][data-cloud-mobile-keyboard="1"] .gb-quick-memo-panel:not([hidden]),
+body[data-mobile-notion-ui="1"][data-cloud-mobile-keyboard="1"] .gb-float-panel:not([hidden]) {
+  top: var(--cloud-visual-offset-top, 0px) !important;
+  bottom: auto !important;
+  height: var(--cloud-visual-vh, 100dvh) !important;
+  max-height: var(--cloud-visual-vh, 100dvh) !important;
+}
+
+body[data-mobile-notion-ui="1"][data-cloud-mobile-keyboard="1"]:not([data-mn-layout="landscape"]) #center-area,
+body[data-mobile-notion-ui="1"][data-cloud-mobile-keyboard="1"]:not([data-mn-layout="landscape"]) #mn-subpanel-stage {
+  height: var(--cloud-visual-vh, 100dvh) !important;
+  max-height: var(--cloud-visual-vh, 100dvh) !important;
+  padding-bottom: 0 !important;
+}
+
+#mn-land-kb-editor {
+  display: none;
+}
+
+/* Landscape + Virtual Keyboard Open: Upper Half 2-Column Split (to the right of left vertical footer!)
+   Left Half = Active Panel Content | Right Half = Active Text Input (Chat / Quick Memo / Live Editor) */
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"][data-cloud-mobile-keyboard="1"] {
+  --mn-land-kb-half: calc((100vw - var(--mn-land-nav-w) - var(--mn-safe-right)) / 2);
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"][data-cloud-mobile-keyboard="1"] #center-area {
+  left: var(--mn-land-nav-w) !important;
+  right: auto !important;
+  width: var(--mn-land-kb-half) !important;
+  max-width: var(--mn-land-kb-half) !important;
+  height: calc(var(--cloud-visual-vh, 100dvh) - var(--mn-safe-top)) !important;
+  border-right: 1px solid var(--mn-border) !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"][data-cloud-mobile-keyboard="1"] #mn-right-drawer.open {
+  left: auto !important;
+  right: var(--mn-safe-right) !important;
+  width: var(--mn-land-kb-half) !important;
+  max-width: var(--mn-land-kb-half) !important;
+  height: var(--cloud-visual-vh, 100dvh) !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"][data-cloud-mobile-keyboard="1"] .gb-quick-memo-panel:not([hidden]) {
+  left: auto !important;
+  right: var(--mn-safe-right) !important;
+  width: var(--mn-land-kb-half) !important;
+  max-width: var(--mn-land-kb-half) !important;
+  top: var(--cloud-visual-offset-top, 0px) !important;
+  bottom: auto !important;
+  height: var(--cloud-visual-vh, 100dvh) !important;
+  max-height: var(--cloud-visual-vh, 100dvh) !important;
+  border-left: 1px solid var(--mn-border) !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"][data-cloud-mobile-keyboard="1"] #mn-land-kb-editor.open {
+  display: flex !important;
+  flex-direction: column !important;
+  position: fixed !important;
+  top: var(--cloud-visual-offset-top, 0px) !important;
+  right: var(--mn-safe-right) !important;
+  left: auto !important;
+  width: var(--mn-land-kb-half) !important;
+  height: var(--cloud-visual-vh, 100dvh) !important;
+  z-index: calc(var(--mn-z-chrome) + 18) !important;
+  background: var(--mn-surface) !important;
+  border-left: 1px solid var(--mn-border) !important;
+  box-sizing: border-box !important;
+}
+
+.mn-land-kb-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 30px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--mn-border);
+  background: var(--mn-bg);
+  flex: 0 0 30px;
+}
+
+.mn-land-kb-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--mn-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mn-land-kb-done {
+  border: none;
+  background: transparent;
+  color: var(--mn-accent);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+
+.mn-land-kb-textarea {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  padding: 8px 10px;
+  border: none;
+  outline: none;
+  resize: none;
+  background: var(--mn-surface);
+  color: var(--mn-fg);
+  font-size: 14px;
+  line-height: 1.55;
+  font-family: inherit;
+  box-sizing: border-box;
+}
+
+/* Landscape-only utility buttons & chat dropdown/popup triggers hidden outside landscape */
+.mn-land-only-btn,
+.mn-land-chat-tab-dd,
+.mn-land-chat-bar-close,
+.mn-chat-controls-trigger {
+  display: none !important;
+}
+
+/* ==============================
+   Adaptive Landscape Phone Layout (e.g. 844x390 / 932x430)
+   - No bottom footer (#mn-bottom-nav hidden)
+   - Desktop-parity Left Rail (#mn-left-rail) & Right Rail (#mn-right-rail) always visible on left/right edges
+   - Whole-rail swipe & ^ / v scroll buttons (no pinned bottom group)
+   - Zero gap between rails and sliding Tree / Right Drawer
+   - Full virtual keyboard (--cloud-visual-vh) tracking
+   ============================== */
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] {
+  --mn-header-h: 0px;
+  --mn-bottom-h: 0px;
+  --mn-safe-left: env(safe-area-inset-left, 0px);
+  --mn-safe-right: env(safe-area-inset-right, 0px);
+  --mn-land-nav-w: calc(52px + var(--mn-safe-left));
+}
+
+/* Vertical Footer Rail on the left edge in Landscape (stays visible even when virtual keyboard opens) */
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-bottom-nav,
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"][data-cloud-mobile-keyboard="1"] #mn-bottom-nav {
+  display: flex !important;
+  position: fixed !important;
+  top: var(--cloud-visual-offset-top, 0px) !important;
+  left: 0 !important;
+  right: auto !important;
+  bottom: auto !important;
+  width: var(--mn-land-nav-w) !important;
+  height: var(--cloud-visual-vh, 100dvh) !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: space-evenly !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  scrollbar-width: none !important;
+  padding: 4px 2px 4px calc(2px + var(--mn-safe-left)) !important;
+  border-top: none !important;
+  border-right: 1px solid var(--mn-border) !important;
+  z-index: calc(var(--mn-z-sidebar) + 4) !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-bottom-nav::-webkit-scrollbar {
+  display: none !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-bottom-nav .mn-nav-item {
+  width: 46px !important;
+  height: 46px !important;
+  min-width: 0 !important;
+  padding: 2px 0 !important;
+  gap: 2px !important;
+  flex: 0 0 auto !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-bottom-nav .mn-nav-label {
+  font-size: 9px !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-top-header {
+  display: none !important;
+}
+
+/* Left Rail slides in together with Folder Tree right beside the left vertical footer */
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-left-rail {
+  position: fixed !important;
+  left: var(--mn-land-nav-w) !important;
+  top: var(--cloud-visual-offset-top, 0px) !important;
+  bottom: auto !important;
+  width: var(--mn-left-rail-w, 46px) !important;
+  height: var(--cloud-visual-vh, 100dvh) !important;
+  padding-left: 0 !important;
+  transform: translateX(-100%) !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  display: flex !important;
+  z-index: calc(var(--mn-z-sidebar) + 2) !important;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.22s !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"].cloud-mobile-tree-screen-active #mn-left-rail {
+  transform: translateX(0) !important;
+  visibility: visible !important;
+  pointer-events: auto !important;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s !important;
+}
+
+/* Right Rail stays docked inside #mn-right-drawer so Right Rail + Sidebar slide together */
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-right-rail {
+  position: static !important;
+  width: var(--mn-right-rail-w, 46px) !important;
+  height: 100% !important;
+  transform: none !important;
+  visibility: visible !important;
+  pointer-events: auto !important;
+  box-shadow: none !important;
+}
+
+/* Main content spans from right of left vertical footer to right edge */
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #center-area {
+  position: fixed !important;
+  left: var(--mn-land-nav-w) !important;
+  right: var(--mn-safe-right) !important;
+  width: auto !important;
+  top: calc(var(--cloud-visual-offset-top, 0px) + var(--mn-safe-top)) !important;
+  bottom: auto !important;
+  height: calc(var(--cloud-visual-vh, 100dvh) - var(--mn-safe-top)) !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-subpanel-stage {
+  left: var(--mn-land-nav-w) !important;
+  right: var(--mn-safe-right) !important;
+  width: auto !important;
+  top: calc(var(--cloud-visual-offset-top, 0px) + var(--mn-safe-top)) !important;
+  bottom: auto !important;
+  height: calc(var(--cloud-visual-vh, 100dvh) - var(--mn-safe-top)) !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"][data-mn-show-toolbar="1"] #center-area :is(#page-rt-toolbar, [data-editor-local-id="page-rt-toolbar"], #app-toolbar, #folder-toolbar, #se-toolbar, .bd-toolbar, .gb-form-app-toolbar, .gb-toolbar-map) {
+  min-height: 38px !important;
+  height: 38px !important;
+  max-height: 38px !important;
+  padding: 3px 8px !important;
+}
+
+/* Expose App Main Menu, File Icon (20px), and File Name (desktop-parity 16px / 30px) inside ALL app toolbars in Landscape */
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"][data-mn-show-toolbar="1"] #center-area :is(#page-rt-toolbar, [data-editor-local-id="page-rt-toolbar"], #app-toolbar > #tb-db, #folder-toolbar, #se-toolbar, .bd-toolbar, .gb-form-app-toolbar, .gb-toolbar-map) :is(.tb-main-menu-btn, .tb-file-icon) {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"][data-mn-show-toolbar="1"] #center-area :is(#page-rt-toolbar, [data-editor-local-id="page-rt-toolbar"], #app-toolbar > #tb-db, #folder-toolbar, #se-toolbar, .bd-toolbar, .gb-form-app-toolbar, .gb-toolbar-map) .tb-file-icon {
+  width: 20px !important;
+  height: 20px !important;
+  font-size: 18px !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"][data-mn-show-toolbar="1"] #center-area :is(#page-rt-toolbar, [data-editor-local-id="page-rt-toolbar"], #app-toolbar > #tb-db, #folder-toolbar, #se-toolbar, .bd-toolbar, .gb-form-app-toolbar, .gb-toolbar-map) :is(#page-title, [data-editor-local-id="page-title"], #folder-title, #toolbar-category, .tb-file-title) {
+  display: inline-flex !important;
+  align-items: center !important;
+  flex: 0 0 auto !important;
+  max-width: 220px !important;
+  height: 30px !important;
+  line-height: 30px !important;
+  font-size: 16px !important;
+  font-weight: 600 !important;
+  padding: 0 4px !important;
+  margin: 0 6px 0 0 !important;
+  color: var(--mn-fg) !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"][data-mn-show-toolbar="1"] #center-area :is(#page-rt-toolbar, [data-editor-local-id="page-rt-toolbar"], #app-toolbar > #tb-db, #folder-toolbar, #se-toolbar, .bd-toolbar, .gb-form-app-toolbar, .gb-toolbar-map) :is(button:not(.mn-tb-scroll-btn), .tb-icon-btn, .note-heading-toolbar-btn, select) {
+  height: 28px !important;
+  min-height: 28px !important;
+  max-height: 28px !important;
+}
+
+/* Landscape side sheets: Left Rail + Tree flush against left vertical footer; Right Sidebar + Right Rail flush at right edge */
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #sidebar {
+  left: calc(var(--mn-land-nav-w) + var(--mn-left-rail-w, 46px)) !important;
+  right: auto !important;
+  width: min(320px, calc(48vw - var(--mn-left-rail-w, 46px))) !important;
+  max-width: min(320px, calc(48vw - var(--mn-left-rail-w, 46px))) !important;
+  top: var(--cloud-visual-offset-top, 0px) !important;
+  bottom: auto !important;
+  height: var(--cloud-visual-vh, 100dvh) !important;
+  border-right: 1px solid var(--mn-border) !important;
+  box-shadow: 12px 0 32px rgba(0, 0, 0, 0.45) !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-right-drawer {
+  left: auto !important;
+  right: 0 !important;
+  width: min(400px, 52vw) !important;
+  max-width: min(400px, 52vw) !important;
+  top: var(--cloud-visual-offset-top, 0px) !important;
+  bottom: auto !important;
+  height: var(--cloud-visual-vh, 100dvh) !important;
+  padding-right: var(--mn-safe-right) !important;
+  border-left: 1px solid var(--mn-border) !important;
+  box-shadow: -12px 0 32px rgba(0, 0, 0, 0.45) !important;
+}
+
+/* Landscape Chat: single 28px top bar (Tab Dropdown + Room Select + Actions + Close) + Full Messages + 1-row Composer (Popup trigger + Input + Send) */
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-right-drawer[data-mn-tab="chat"] {
+  width: min(440px, 56vw) !important;
+  max-width: min(440px, 56vw) !important;
+}
+
+/* Hide redundant top drawer header & horizontal tab strip (replaced by dropdown at left of room bar!) */
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-right-drawer[data-mn-tab="chat"] .mn-right-drawer-header,
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-right-drawer[data-mn-tab="chat"] .mn-right-header,
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-right-drawer[data-mn-tab="chat"] #rp-chat > div:first-child {
+  display: none !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-right-drawer[data-mn-tab="chat"] .mn-right-drawer-body,
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-right-drawer[data-mn-tab="chat"] #mn-right-body {
+  height: 100% !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-right-drawer[data-mn-tab="chat"] #rp-chat {
+  display: flex !important;
+  flex-direction: column !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-right-drawer[data-mn-tab="chat"] #chat-llm-panel,
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-right-drawer[data-mn-tab="chat"] #chat-team-panel {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  height: 100% !important;
+  overflow: hidden !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .mn-land-chat-tab-dd {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 3px !important;
+  flex: 0 0 auto !important;
+  max-width: 112px !important;
+  height: 24px !important;
+  padding: 0 7px !important;
+  border-radius: 5px !important;
+  border: 1px solid var(--mn-border) !important;
+  background: var(--mn-elevated) !important;
+  color: var(--mn-fg) !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  white-space: nowrap !important;
+  cursor: pointer !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .mn-land-chat-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .mn-land-chat-bar-close {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex: 0 0 24px !important;
+  width: 24px !important;
+  height: 24px !important;
+  border: none !important;
+  border-radius: 5px !important;
+  background: transparent !important;
+  color: var(--mn-fg-muted) !important;
+  cursor: pointer !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .mn-chat-controls-trigger {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex: 0 0 30px !important;
+  width: 30px !important;
+  height: 30px !important;
+  border-radius: 6px !important;
+  border: 1px solid var(--mn-border) !important;
+  background: var(--mn-elevated) !important;
+  color: var(--mn-fg) !important;
+  cursor: pointer !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] [data-e2e-id="team-room-privacy-notice"],
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-room-title,
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-composer-resize,
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-composer-resize {
+  display: none !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .team-room-toolbar,
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .chat-session-toolbar {
+  display: flex !important;
+  align-items: center !important;
+  gap: 4px !important;
+  padding: 2px 6px !important;
+  min-height: 30px !important;
+  height: 30px !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-room-select {
+  min-width: 72px !important;
+  height: 24px !important;
+  font-size: 11.5px !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-messages,
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-messages {
+  padding: 6px 8px !important;
+  min-height: 0 !important;
+  flex: 1 1 auto !important;
+}
+
+/* Single-row composer: controls moved into 1-button popup! */
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-composer,
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-composer {
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: center !important;
+  height: 40px !important;
+  min-height: 40px !important;
+  max-height: 44px !important;
+  padding: 4px 6px !important;
+  box-sizing: border-box !important;
+  border-top: 1px solid var(--mn-border) !important;
+  flex-shrink: 0 !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-composer > div:has(> #chat-input),
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-composer > div:has(> #team-input) {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 4px !important;
+  width: 100% !important;
+  height: 32px !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-target-badge,
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .chat-composer-controls:not(.mn-in-popup),
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .team-composer-controls:not(.mn-in-popup) {
+  display: none !important;
+}
+
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-input,
+html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-input {
+  height: 30px !important;
+  min-height: 30px !important;
+  max-height: 30px !important;
+  padding: 4px 8px !important;
+  font-size: 12px !important;
+  line-height: 20px !important;
+  overflow-y: auto !important;
+  box-sizing: border-box !important;
+}
+
+/* Floating Popups for Landscape Chat Tab Dropdown & Composer Controls */
+body[data-mobile-notion-ui="1"] #mn-land-chat-tab-menu {
+  position: fixed;
+  z-index: calc(var(--mn-z-chrome) + 35);
+  min-width: 152px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--mn-surface);
+  border: 1px solid var(--mn-border);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+body[data-mobile-notion-ui="1"] #mn-chat-controls-popup {
+  position: fixed;
+  z-index: calc(var(--mn-z-chrome) + 35);
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--mn-surface);
+  border: 1px solid var(--mn-border);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.52);
+}
+
+body[data-mobile-notion-ui="1"] #mn-chat-controls-popup .chat-composer-controls.mn-in-popup,
+body[data-mobile-notion-ui="1"] #mn-chat-controls-popup .team-composer-controls.mn-in-popup {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  gap: 6px !important;
+  margin: 0 !important;
+  height: auto !important;
+  max-height: none !important;
+  min-height: 0 !important;
+  max-width: none !important;
+  overflow: visible !important;
+}
+
+body[data-mobile-notion-ui="1"] #mn-chat-controls-popup .mn-tb-scroll-btn {
+  display: none !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-composer > div:has(> #chat-input) > div,
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-composer > div:has(> #team-input) > div {
+  flex-direction: row !important;
+  align-items: center !important;
+  align-self: center !important;
+  gap: 3px !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-send-btn,
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-send-btn {
+  padding: 4px 9px !important;
+  min-width: 42px !important;
+  height: 30px !important;
+  font-size: 12px !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-voice-btn,
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-composer .stamp-btn,
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-composer .stamp-btn {
+  padding: 3px !important;
+  width: 28px !important;
+  height: 30px !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .chat-composer-controls,
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .team-composer-controls {
+  flex: 0 1 auto !important;
+  max-width: 112px !important;
+  margin-top: 0 !important;
+  min-height: 30px !important;
+  height: 30px !important;
+  max-height: 30px !important;
+}
+
+/* Landscape Virtual Keyboard Open: hide secondary room/controls bars for max message space */
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"][data-cloud-mobile-keyboard="1"] .team-room-toolbar,
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"][data-cloud-mobile-keyboard="1"] .chat-session-toolbar,
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"][data-cloud-mobile-keyboard="1"] .chat-composer-controls,
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"][data-cloud-mobile-keyboard="1"] .team-composer-controls {
+  display: none !important;
+}
+
+/* Annotation Bar & Board Bar docked cleanly to the right of left vertical footer in Landscape */
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .cloud-mobile-boardbar {
+  position: fixed !important;
+  left: var(--mn-land-nav-w) !important;
+  right: var(--mn-safe-right) !important;
+  top: calc(var(--cloud-visual-offset-top, 0px) + var(--cloud-visual-vh, 100dvh) - 54px) !important;
+  bottom: auto !important;
+  width: auto !important;
+  z-index: calc(var(--mn-z-chrome) + 12) !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .cloud-mobile-annotationbar,
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #ann-toolbar.visible {
+  position: fixed !important;
+  top: calc(var(--cloud-visual-offset-top, 0px) + var(--cloud-visual-vh, 100dvh) - 56px) !important;
+  left: auto !important;
+  right: calc(8px + var(--mn-safe-right)) !important;
+  bottom: auto !important;
+  width: auto !important;
+  max-width: calc(100vw - var(--mn-safe-left) - var(--mn-safe-right) - 16px) !important;
+  overflow-x: auto !important;
+  flex-wrap: nowrap !important;
+  z-index: calc(var(--mn-z-chrome) + 15) !important;
+}
+
+/* Match view-tab bar row height snugly to the tabs across ALL apps (Sheet / Board / Scenario / Form) */
+html body[data-mobile-notion-ui="1"] :is(.db-view-tabs, .gb-view-tabs, .bd-view-tabs-row, .sn2-view-tabs, .gb-form-tabs) {
+  height: 34px !important;
+  min-height: 34px !important;
+  max-height: 36px !important;
+  padding: 3px 8px !important;
+  align-items: center !important;
+  box-sizing: border-box !important;
+}
+
+html body[data-mobile-notion-ui="1"] :is(.db-view-tabs, .gb-view-tabs, .bd-view-tabs-row, .sn2-view-tabs, .gb-form-tabs) :is(button:not(.mn-tb-scroll-btn), .db-view-tab, .gb-view-tab, select) {
+  height: 28px !important;
+  min-height: 28px !important;
+  max-height: 28px !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  line-height: 26px !important;
+  box-sizing: border-box !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-sheet-backdrop .mn-sheet {
+  max-width: 460px !important;
+  margin-left: auto !important;
+  margin-right: auto !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-ann-opacity-popover {
+  left: calc(var(--mn-land-rail-w) + 16px) !important;
+  right: auto !important;
+  width: 300px !important;
+  bottom: 62px !important;
+}
+
+/* ==============================
+   Adaptive Foldable Dual-Screen Layout (Pixel Fold / iPhone Duo / horizontal-viewport-segments: 2)
+   - True 2-pane side-by-side split across the center hinge
+   - Hinge-safe 3+3 bottom navigation & hinge-avoiding sheets/popovers
+   ============================== */
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"] {
+  --mn-fold-hinge: 16px;
+  --mn-fold-left-w: env(viewport-segment-width 0 0, calc(50% - var(--mn-fold-hinge) / 2));
+  --mn-fold-right-w: env(viewport-segment-width 1 0, calc(50% - var(--mn-fold-hinge) / 2));
+  --mn-fold-right-x: env(viewport-segment-left 1 0, calc(50% + var(--mn-fold-hinge) / 2));
+}
+
+/* Split bottom nav 3 + [hinge gap] + 3 so no button straddles the fold crease */
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"] #mn-bottom-nav {
+  padding-inline: 10px !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"] #mn-bottom-nav .mn-nav-item:nth-child(3) {
+  margin-right: calc(var(--mn-fold-hinge) / 2 + 8px) !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"] #mn-bottom-nav .mn-nav-item:nth-child(4) {
+  margin-left: calc(var(--mn-fold-hinge) / 2 + 8px) !important;
+}
+
+/* Base fixed geometry for #center-area in Fold mode so 2-pane splits position accurately */
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"] #center-area {
+  position: fixed !important;
+  top: calc(var(--mn-header-h) + var(--mn-safe-top)) !important;
+  bottom: calc(var(--mn-bottom-h) + var(--mn-safe-bottom)) !important;
+  left: 0 !important;
+  right: 0 !important;
+  width: auto !important;
+  height: auto !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+}
+
+/* Ensure split pane & main-views always fill #center-area at >=768px widths (landscape / fold) */
+body[data-mobile-notion-ui="1"] #center-area > #main-area,
+body[data-mobile-notion-ui="1"] #center-area #main-center-row,
+body[data-mobile-notion-ui="1"] #center-area #main-views,
+body[data-mobile-notion-ui="1"] #center-area .gb-split-horizontal > .gb-split-child:not(:has(> .gb-dock)),
+body[data-mobile-notion-ui="1"] #center-area .gb-pane.active,
+body[data-mobile-notion-ui="1"] #center-area .gb-pane.active > .gb-pane-content {
+  min-height: 0 !important;
+  flex: 1 1 auto !important;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+/* Fold Split 1: Folder Tree (Rail + Tree) on Left Half + Document on Right Half */
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="left-tree"] #mn-left-rail {
+  left: 0 !important;
+  width: var(--mn-left-rail-w, 48px) !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="left-tree"] #sidebar.cloud-mobile-tree-screen-open {
+  left: var(--mn-left-rail-w, 48px) !important;
+  right: auto !important;
+  width: calc(var(--mn-fold-left-w) - var(--mn-left-rail-w, 48px)) !important;
+  max-width: calc(var(--mn-fold-left-w) - var(--mn-left-rail-w, 48px)) !important;
+  border-right: 1px solid var(--mn-border) !important;
+  box-sizing: border-box !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="left-tree"] #mn-top-header {
+  left: var(--mn-fold-right-x) !important;
+  right: 0 !important;
+  width: var(--mn-fold-right-w) !important;
+  max-width: var(--mn-fold-right-w) !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="left-tree"] #center-area {
+  left: var(--mn-fold-right-x) !important;
+  right: 0 !important;
+  width: var(--mn-fold-right-w) !important;
+  max-width: var(--mn-fold-right-w) !important;
+}
+
+/* Fold Split 2: Main Document on Left Half + Subpanel on Right Half */
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="right-subpanel"] #mn-top-header,
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="right-subpanel"] #center-area {
+  left: 0 !important;
+  right: auto !important;
+  width: var(--mn-fold-left-w) !important;
+  max-width: var(--mn-fold-left-w) !important;
+  transform: none !important;
+  pointer-events: auto !important;
+  border-right: 1px solid var(--mn-border) !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="right-subpanel"] #mn-subpanel-stage.open {
+  left: var(--mn-fold-right-x) !important;
+  right: 0 !important;
+  width: var(--mn-fold-right-w) !important;
+  max-width: var(--mn-fold-right-w) !important;
+  border-left: 1px solid var(--mn-border) !important;
+}
+
+/* Fold Split 3: Main Document on Left Half + Right Sidebar / Chat on Right Half */
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="right-drawer"] #mn-top-header,
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="right-drawer"] #center-area {
+  left: 0 !important;
+  right: auto !important;
+  width: var(--mn-fold-left-w) !important;
+  max-width: var(--mn-fold-left-w) !important;
+  border-right: 1px solid var(--mn-border) !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="right-drawer"] #mn-right-drawer.open {
+  left: var(--mn-fold-right-x) !important;
+  right: 0 !important;
+  width: var(--mn-fold-right-w) !important;
+  max-width: var(--mn-fold-right-w) !important;
+  border-left: 1px solid var(--mn-border) !important;
+}
+
+/* Fold hinge avoidance for sheets & popovers: anchor inside the Right Half */
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"] #mn-sheet-backdrop .mn-sheet {
+  margin-left: calc(var(--mn-fold-right-x) + 8px) !important;
+  margin-right: 8px !important;
+  width: calc(var(--mn-fold-right-w) - 16px) !important;
+  max-width: calc(var(--mn-fold-right-w) - 16px) !important;
+}
+
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"] #mn-ann-opacity-popover {
+  left: calc(var(--mn-fold-right-x) + 10px) !important;
+  right: 10px !important;
+  width: auto !important;
+}
+
+/* Annotation Bar docked at bottom-right (within Right Half, hinge-safe) in Fold mode */
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"] .cloud-mobile-annotationbar,
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"] #ann-toolbar.visible {
+  position: fixed !important;
+  top: auto !important;
+  left: auto !important;
+  right: 12px !important;
+  bottom: calc(var(--mn-bottom-h) + var(--mn-safe-bottom) + 10px) !important;
+  width: auto !important;
+  max-width: calc(var(--mn-fold-right-w) - 16px) !important;
+  overflow-x: auto !important;
+  flex-wrap: nowrap !important;
+  z-index: calc(var(--mn-z-chrome) + 15) !important;
+  border-radius: 12px !important;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45) !important;
+}

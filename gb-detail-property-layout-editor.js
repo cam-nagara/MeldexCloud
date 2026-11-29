@@ -99,6 +99,8 @@ async function savePropertyLayout(dbPath, layout, options = {}) {
       skipHistory: options.skipHistory === true,
       historyLabel: options.historyLabel || 'シート表示: 列レイアウト',
       historyDetail: options.historyDetail || '',
+      historyScope: options.historyScope,
+      onRestore: options.onRestore,
     });
     if (!saved) throw new Error('表示設定の保存に失敗しました');
     return true;

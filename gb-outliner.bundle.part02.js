@@ -1,3 +1,39 @@
+  if (!el) return;
+  // 今回のpointerdownで採取した位置だけを使い、後続フレームへ復元を予約しない。
+  const saved = el._savedScrollTop;
+  if (Number.isFinite(saved) && _treeClickScrollLock > 0 && Math.abs(el.scrollTop - saved) > 1) {
+    el.scrollTop = saved;
+  }
+}
+// pointerdown 時にスクロール位置を保存（render() の保護と二重だが安全網）
+(function initTreeScrollGuard() {
+  const scroller = document.getElementById('tree-scroll-container');
+  if (!scroller) return;
+  scroller.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    if (!e.target.closest('.tree-node-row, .fav-item')) return;
+    // 先頭(0)も今回のクリック位置。以前の正の値を残すと、先頭のクリックでそこへ飛ぶ。
+    scroller._savedScrollTop = scroller.scrollTop;
+    _treeClickScrollLock++;
+    setTimeout(() => { _treeClickScrollLock = Math.max(0, _treeClickScrollLock - 1); }, 1500);
+  });
+})();
+
+function _getTreeSelectionScope(nodeEl) {
+  if (nodeEl?.closest('#body-home')) return '#body-home';
+  if (nodeEl?.closest('#body-workspaces')) return '#body-workspaces';
+  return '#outliner-tree';
+}
+
+function _getVisibleTreeNodes(scopeSelector) {
+  return String(scopeSelector || '#outliner-tree')
+    .split(',')
+    .map(scope => scope.trim())
+    .filter(Boolean)
+    .flatMap(scope => [...document.querySelectorAll(`${scope} .tree-node`)])
+    .filter((node, index, nodes) => nodes.indexOf(node) === index && node.getClientRects().length > 0);
+}
+
 // 複数選択管理
 // 「現在選択中」の色は、ツリー本体と最近使った項目／お気に入りを横断して一つだけにする。
 // data-active-workspace は接続先を表す別状態なので、ここでは変更しない。
@@ -862,39 +898,3 @@ function _outlinerConflictBasename(path) {
   const normalized = _normalizeOutlinerConflictPath(path).replace(/\/+$/, '');
   const index = normalized.lastIndexOf('/');
   return index >= 0 ? normalized.slice(index + 1) : normalized;
-}
-
-function _isOutlinerDropboxConflictName(name) {
-  const normalized = String(name || '').replace(/_/g, ' ');
-  return /\bconflicted\s+copy\b/i.test(normalized) || /競合.*コピー/.test(normalized);
-}
-
-function _outlinerOriginalPathForConflictPath(path) {
-  const normalized = _normalizeOutlinerConflictPath(path);
-  const index = normalized.lastIndexOf('/');
-  const dir = index >= 0 ? normalized.slice(0, index) : '';
-  const name = index >= 0 ? normalized.slice(index + 1) : normalized;
-  const match = /^(.*)\s+\((?:[^)]*conflicted\s+copy[^)]*|[^)]*競合[^)]*コピー[^)]*)\)(\.[^.]*)?$/i.exec(name);
-  if (!match) return '';
-  const originalName = `${match[1] || ''}${match[2] || ''}`.trim();
-  if (!originalName) return '';
-  return dir ? `${dir}/${originalName}` : originalName;
-}
-
-function _registerOutlinerConflictPaths(items) {
-  if (!Array.isArray(items)) return;
-  const paths = new Set(items.map(item => _normalizeOutlinerConflictPath(item?.path)).filter(Boolean));
-  items.forEach(item => {
-    const path = _normalizeOutlinerConflictPath(item?.path);
-    if (!path || !_isOutlinerDropboxConflictName(_outlinerConflictBasename(path))) return;
-    OUTLINER_CONFLICT_PATHS.add(path);
-    const originalPath = _outlinerOriginalPathForConflictPath(path);
-    if (originalPath && paths.has(originalPath)) OUTLINER_CONFLICT_PATHS.add(originalPath);
-  });
-}
-
-function _isOutlinerConflictPath(path) {
-  const normalized = _normalizeOutlinerConflictPath(path);
-  if (!normalized) return false;
-  return OUTLINER_CONFLICT_PATHS.has(normalized)
-    || _isOutlinerDropboxConflictName(_outlinerConflictBasename(normalized))

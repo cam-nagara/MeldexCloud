@@ -599,7 +599,7 @@ function openMedia(label, path, type, opts) {
   if (!openOpts.skipRecent) addRecent(label, path, 'media');
   if (!openOpts.skipHighlight) highlightOutlinerNode(path);
   // 詳細パネルにファイル情報を表示
-  if (!openOpts.skipGlobalUi && typeof _showFileInfoInDetailPanel === 'function') _showFileInfoInDetailPanel(path);
+  if (!viewerRouted && !openOpts.skipGlobalUi && typeof _showFileInfoInDetailPanel === 'function') _showFileInfoInDetailPanel(path);
   // ビューワーペインを更新
   state.currentPagePath = path;
   const container = document.getElementById('media-content');

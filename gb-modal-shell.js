@@ -12,11 +12,14 @@
   let _observerStarted = false;
   let _staleOverlayRecoveryStarted = false;
   let _legacyDialogId = 0;
+  // positionPopup() は再配置でも呼ばれるため、同じ接続中の面を再昇格しない。
+  const _raisedPopupLayers = new WeakMap();
 
   // 既存パネルの固定z-indexより低いモーダルを作らない。子の色・入力ポップアップも
   // 同じ処理を通し、親を上げた結果だけで子が背面へ隠れることを防ぐ。
   function raiseLayer(element) {
     if (!element?.isConnected) return;
+    if (_raisedPopupLayers.get(element)?.connected) return;
     const own = Number.parseInt(getComputedStyle(element).zIndex, 10) || 0;
     let highest = 0;
     const candidates = document.querySelectorAll(
@@ -36,6 +39,11 @@
       }
     }
     if (highest >= own) element.style.setProperty('z-index', String(highest + 2), 'important');
+    _raisedPopupLayers.set(element, { connected: true });
+  }
+
+  function releaseLayer(element) {
+    if (element) _raisedPopupLayers.delete(element);
   }
 
   function _zoom() {
@@ -851,6 +859,7 @@
 
   window.GBModalShell = {
     raiseLayer,
+    releaseLayer,
     enhanceOverlay,
     enhanceAll,
     clamp: _clampModal,
