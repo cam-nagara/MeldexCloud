@@ -312,14 +312,16 @@ window.GBAnnotationSurfaces = (() => {
     s.bridge?.dispose?.();
     s.host.removeAttribute('data-annotation-selected');
   }
-  function candidates() {
+  function candidates(immediateForm = false) {
     const out = [];
     for (const [id, info] of Object.entries(typeof GBLayout !== 'undefined' ? GBLayout.paneMap || {} : {})) {
       const node = info.node || GBLayout.findNode?.(GBLayout.root, id)?.node;
       const tab = node?.tabs?.[node.activeTabIndex];
       if (tab?.type === 'form-app') {
         const app = typeof getComponentInstance === 'function' ? getComponentInstance(tab.id) : null;
-        if (!app?.surface?.isConnected || app.path !== tab.path) continue;
+        if (!app?.surface?.isConnected || app.path !== tab.path
+            || app._annotationReadyGeneration !== app._annotationContentGeneration
+              && !(immediateForm && app.surface.querySelector('form'))) continue;
       }
       // 対象外のフォルダ等では寸法を読まない。大量カードの追加直後に不要な全体配置を確定させない。
       if (tab && _ANNOTATION_TARGET_VIEW_TYPES.has(tab.type) && visible(info.contentEl)) {
@@ -331,10 +333,10 @@ window.GBAnnotationSurfaces = (() => {
     if (tab && !out.some(s => s.host === host) && visible(host)) out.push({ id: 'gb-subpanel-inner-pane', host, tab });
     return out;
   }
-  function sync() {
+  function sync(options = {}) {
     if (!enabled()) return;
     const live = new Set();
-    for (const { id, host, tab } of candidates()) {
+    for (const { id, host, tab } of candidates(!!options?.immediateForm)) {
       const path = tab.path || tab.state?.pagePath || tab.state?.dbPath || tab.state?.scenarioPath || tab.state?.entityPath || tab.state?.boardPath || (tab.type === 'calendar' ? 'calendar:panel' : '');
       if (!path || tab.type === 'map') continue;
       const iframe = ['html', 'media'].includes(tab.type)
@@ -384,7 +386,7 @@ window.GBAnnotationSurfaces = (() => {
       || [...surfaces.values()].find(s => s.host.closest('.gb-pane,.cloud-mobile-side-drawer')?.contains(el));
   }
   function toggle(source) {
-    sync();
+    sync({ immediateForm: true });
     if (ann.active) return close();
     const target = fromElement(source || document.activeElement) || selected || surfaces.values().next().value;
     if (!target || target.readOnly) { showStatus('この画面ではアノテートを編集できません', true); return false; }
@@ -576,7 +578,7 @@ window.GBAnnotationSurfaces = (() => {
       if (!path) return false;
       const documentPath = path.replace(/(\.pdf)#page=\d+$/i, '$1');
       const same = value => samePath(value, path);
-      sync();
+      sync({ immediateForm: true });
       const sceneHas = s => { try { return !!s.iframe?.contentWindow?.MeldexViewerAnnotationScene?.findSceneByPath?.(path); } catch { return false; } };
       const find = () => [selected, ...surfaces.values()].filter(Boolean).find(s => same(s.path)
         || s.iframe && samePath(s.sourcePath, documentPath)
@@ -592,7 +594,7 @@ window.GBAnnotationSurfaces = (() => {
         }
         while (performance.now() < deadline) {
           if (revision !== revealRevision) return true;
-          sync(); s = find(); if (s) break;
+          sync({ immediateForm: true }); s = find(); if (s) break;
           await new Promise(resolve => setTimeout(resolve, 25));
         }
       }

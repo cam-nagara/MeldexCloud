@@ -78,7 +78,7 @@ function _ptContextForDbPath(dbPath, ctx) {
 function setPropertyType(dbPath, propName, typeConfig, ctxOverride) {
   const targetPath = dbPath || state.currentDbPath || '';
   const currentTypes = getPropertyTypes(targetPath, ctxOverride) || {};
-  const previousConfig = JSON.parse(JSON.stringify(currentTypes[propName] || {}));
+  const previousConfig = JSON.parse(JSON.stringify(Object.prototype.hasOwnProperty.call(currentTypes, propName) ? currentTypes[propName] || {} : {}));
   const protectionLevel = _dbSchemaProtectionLevel(targetPath, propName);
   if (protectionLevel
     && Object.prototype.hasOwnProperty.call(currentTypes, propName)
@@ -89,7 +89,7 @@ function setPropertyType(dbPath, propName, typeConfig, ctxOverride) {
   // localStorage にキャッシュ（従来通り）
   const c = getDbViewConfig(targetPath);
   if (!c.propertyTypes) c.propertyTypes = {};
-  c.propertyTypes[propName] = typeConfig;
+  Object.defineProperty(c.propertyTypes, propName, { value: typeConfig, enumerable: true, configurable: true, writable: true });
   // 削除した列と同じ名前で列を作り直した時は、保存先のシートの設定の削除済み一覧からも外す。
   // 手元だけ外していたため、再読み込みや別の端末では今ある列が削除済みとして扱われていた（2026-11-21 実データ「姓」）。
   const unmarkedDeleted = _unmarkDbPropertyDeletedInConfig(c, propName);
@@ -98,7 +98,7 @@ function setPropertyType(dbPath, propName, typeConfig, ctxOverride) {
   const targetMetadata = _ptMetadataForDbPath(targetPath, ctxOverride);
   if (targetMetadata) {
     if (!targetMetadata.property_types) targetMetadata.property_types = {};
-    targetMetadata.property_types[propName] = typeConfig;
+    Object.defineProperty(targetMetadata.property_types, propName, { value: typeConfig, enumerable: true, configurable: true, writable: true });
     if (_ptIsCurrentDbPath(targetPath)) state.dbMetadata = targetMetadata;
   }
   // バックエンドに永続保存
@@ -124,11 +124,11 @@ function setPropertyType(dbPath, propName, typeConfig, ctxOverride) {
 function _ptRestoreLocalStoredTypeConfig(dbPath, propName, previousConfig, ctx) {
   const restored = JSON.parse(JSON.stringify(previousConfig || {}));
   const currentTypes = getPropertyTypes(dbPath, ctx) || {};
-  if (Object.keys(restored).length) currentTypes[propName] = restored;
+  if (Object.keys(restored).length) Object.defineProperty(currentTypes, propName, { value: restored, enumerable: true, configurable: true, writable: true });
   else delete currentTypes[propName];
   const localConfig = getDbViewConfig(dbPath);
   if (!localConfig.propertyTypes) localConfig.propertyTypes = {};
-  if (Object.keys(restored).length) localConfig.propertyTypes[propName] = restored;
+  if (Object.keys(restored).length) Object.defineProperty(localConfig.propertyTypes, propName, { value: restored, enumerable: true, configurable: true, writable: true });
   else delete localConfig.propertyTypes[propName];
   saveDbViewConfig(dbPath, localConfig, { skipBackend: true, skipHistory: true, ctx });
   const metadata = _ptMetadataForDbPath(dbPath, ctx);
@@ -755,7 +755,7 @@ async function _savePropertyTypesToBackend(dbPath, extraMetadata, ctxOverride) {
           if (payload.style?.__chipTypeMigration) delete meta.__chipThemeMigrationPending;
         } catch (e) {
           console.warn('プロパティ型設定のバックエンド保存に失敗:', e);
-          showStatus('列タイプの保存に失敗しました: ' + (e?.message || e), true);
+          showStatus('列タイプの保存に失敗しました: ' + (e?.userMessage || e?.message || e), true);
           saveError = e;
           queue.dirty = false;
         }

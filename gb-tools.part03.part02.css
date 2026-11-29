@@ -181,6 +181,19 @@
    ホスト側の transform は上の揺れアニメーションが使うため、内側の span を回す。 */
 #block-drag-handle .block-drag-handle-glyph,
 #table-row-drag-handle .block-drag-handle-glyph { display: block; line-height: 1; }
+#block-drag-handle.note-row-control-handle { gap: 2px; }
+#block-drag-handle.note-row-control-handle .block-drag-handle-glyph { flex: 0 0 auto; }
+.note-row-select-cb {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .note-row-select-cb { width: 22px; height: 22px; }
+}
 #block-drag-handle.is-note-vertical .block-drag-handle-glyph,
 #table-row-drag-handle.is-note-vertical .block-drag-handle-glyph { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) {

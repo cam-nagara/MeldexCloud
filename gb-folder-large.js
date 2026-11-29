@@ -31,7 +31,7 @@
   const KIND_CHOICES = [['folder', 'フォルダ'], ['image', '画像'], ['video', '動画'], ['audio', '音声'], ['page', 'ノート'], ['other', 'その他']];
   const UNAVAILABLE_TIP = '大きなフォルダでは使えません';
   const IMAGE_EXT = /\.(png|apng|jpe?g|jpe|jfif|gif|bmp|webp|svg|ico|avif|tiff?|heic|heif|psd|psb)$/i;
-  const VIDEO_EXT = /\.(mp4|webm|mov|avi|mkv)$/i;
+  const VIDEO_EXT = /\.(mp4|m4v|webm|ogv|mov|avi|mkv|wmv|mpg|mpeg)$/i;
   const AUDIO_EXT = /\.(mp3|wav|ogg|flac|m4a|aac)$/i;
 
   let threshold = DEFAULT_THRESHOLD;

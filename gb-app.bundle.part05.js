@@ -1,3 +1,18 @@
+  });
+}
+
+function _runStartupBackground(label, promise, onReady) {
+  Promise.resolve(promise)
+    .then((value) => {
+      if (typeof onReady === 'function') onReady(value);
+      return value;
+    })
+    .catch((error) => {
+      console.warn(`[Meldex] startup background task failed: ${label}`, error);
+      if (typeof _sendLog === 'function') {
+        _sendLog('warn', {
+          message: `[startup-bg-failed] ${label}: ${error?.message || error}`,
+          stack: error?.stack || '',
         });
       }
       return null;
@@ -883,18 +898,3 @@ async function captureScreenshot(mode) {
     const res = await apiPost('/annotation/screenshot', {
       data: b64,
       target_path: screenshotFolder,
-      source_target: currentTarget,
-      mode: mode,
-      width: outputCanvas.width,
-      height: outputCanvas.height,
-    });
-    if (res.path) {
-      if (typeof loadRpAnnotationList === 'function') loadRpAnnotationList();
-      showStatus('スクリーンショットを保存しました', false, { showSaveDialog: true });
-    }
-  } catch (e) {
-    if (e.name !== 'NotAllowedError') showStatus('スクリーンショット失敗: ' + e.message, true);
-  } finally {
-    if (stream) stream.getTracks().forEach(t => t.stop());
-    if (hideState) await _restoreMeldexWindowForScreenshot(hideState);
-  }

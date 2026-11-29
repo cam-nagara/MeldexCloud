@@ -1133,7 +1133,7 @@ function _selectSidebarShortcutItem(item) {
   ).replace(/\\/g, '/');
 }
 
-function updateRecentItems() {
+function updateRecentItems(options = {}) {
   const container = document.getElementById('body-recent');
   if (!container) return;
   // #body-recent は #tree-scroll-container 内にあるため、innerHTML を空にすると
@@ -1152,12 +1152,21 @@ function updateRecentItems() {
     // クリック後のホイール操作を、クリック時の古い位置へ戻さない。
     return;
   }
-  const savedScrollTop = (!lockActive && treeScroll) ? treeScroll.scrollTop : 0;
   const recent = _outlinerReadStorageArray('meldex-recent').filter(item => item && typeof item === 'object').slice(0, 5);
+  // addRecent updates the usage time even when the displayed rows are the
+  // same. Retain their DOM and scroll geometry only for that caller; explicit
+  // refreshes still rebuild icons and other externally updated visuals.
+  const signature = JSON.stringify(recent.map(({ time, ...item }) => item));
+  const previous = container._gbRecentView;
+  const nodes = Array.from(container.childNodes || []);
+  if (options?.reuseUnchanged && previous?.signature === signature && previous.nodes.length === nodes.length
+      && previous.nodes.every((node, index) => node === nodes[index])) return;
+  const savedScrollTop = (!lockActive && treeScroll) ? treeScroll.scrollTop : 0;
   window.GBOutlinerThumbnails?.detachWithin?.(container);
   container.innerHTML = '';
   // 一覧の差し替えが同期で終わった時点だけ復元する。次フレームへの再予約は、その後のスクロールを古い位置へ戻す。
   const _restoreAfter = () => {
+    container._gbRecentView = { signature, nodes: Array.from(container.childNodes || []) };
     if (lockActive || !treeScroll) return; // ガード稼働中はスキップ
     if (treeScroll.scrollTop !== savedScrollTop) treeScroll.scrollTop = savedScrollTop;
   };

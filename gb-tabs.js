@@ -235,6 +235,15 @@ const GBTabs = (() => {
     }
 
     const tab = createTab(label, type, path, state);
+    // 新規フォームだけ、画面の取り付け前に自身の読込を開始する。既存タブの
+    // 再利用・ロック拒否は上で処理済み。Promiseや本文は保存するタブ状態へ含めない。
+    if (type === 'form-app' && path && typeof FormAppComponent !== 'undefined'
+        && typeof FormAppComponent.prepareOpenRead === 'function') {
+      const supplied = opts.formOpenRead;
+      const read = supplied?.path === path && FormAppComponent._preparedOpenReads?.has(supplied)
+        ? supplied : FormAppComponent.prepareOpenRead(path);
+      if (read) Object.defineProperty(tab, '_formOpenRead', { value: read, configurable: true });
+    }
     pane.tabs.push(tab);
     pane.activeTabIndex = pane.tabs.length - 1;
     const previousActivePane = GBLayout.activePane;

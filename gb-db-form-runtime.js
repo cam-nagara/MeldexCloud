@@ -100,7 +100,8 @@
     const cfg = model().forLayout(ctx.layout);
     const prop = cell.prop;
     if (!cfg.fields.includes(prop)) return false;
-    const values = ctx.data?.properties?.[prop] || [];
+    const storedValues = Object.hasOwn(ctx.data?.properties || {}, prop) ? ctx.data.properties[prop] : null;
+    const values = Array.isArray(storedValues) ? storedValues : [];
     const candidates = typeof filterValues === 'function' ? filterValues(values) : values;
     if (candidates.some(item => item.rich_html)) return false;
     let candidate = candidates[0] || null;
@@ -225,8 +226,8 @@
       if (!row) continue;
       const peers = placed.get(cell.prop) || [];
       if (peers.length && row.querySelector('input')?.type !== 'file') {
-        row = _buildFormInputRow(cell.prop, model().forLayout(layout), propTypes[cell.prop]
-          || { type: cell.columnType || 'text', options: cell.columnOptions || [] });
+        row = _buildFormInputRow(cell.prop, model().forLayout(layout), Object.hasOwn(propTypes, cell.prop) ? propTypes[cell.prop]
+          : { type: cell.columnType || 'text', options: cell.columnOptions || [] });
       } else if (peers.length) {
         // File inputs have one upload source; additional placements display the chosen names.
         row = document.createElement('div'); row.textContent = '画像は同じ項目の入力欄から追加してください';
@@ -250,31 +251,50 @@
         // The input owns the accessible label; the decorative caption must not be a second target.
         caption.removeAttribute('aria-label');
       }
-      if (!Object.prototype.hasOwnProperty.call(propTypes, cell.prop)) {
-        const control = row.querySelector('input,textarea,select'); if (control) control.disabled = true;
+      let wasMissing = false;
+      row._syncFormMissingColumn = () => {
+        const missing = !Object.prototype.hasOwnProperty.call(propTypes, cell.prop);
+        if (!missing && !wasMissing) return;
+        wasMissing = missing;
+        row.querySelectorAll('input,textarea,select').forEach(input => {
+          input.disabled = missing || ctx?.readOnly === true || ctx?.writeBlocked === true || ctx?.destroyed === true
+            || _dbFormIsAutomaticColumn(propTypes[cell.prop]) || !!checkColumnEditable(dbPath, cell.prop, ctx);
+        });
+        if (!missing) {
+          row.querySelectorAll('[data-form-add-column],[data-form-add-column-message]').forEach(element => element.remove());
+          return;
+        }
+        if (row.querySelector('[data-form-add-column]')) return;
         const add = document.createElement('button'); add.type = 'button'; add.className = 'gb-btn'; add.textContent = '列を追加';
         add.setAttribute('aria-label', '「' + cell.prop + '」列をシートに追加');
-        const message = document.createElement('span'); message.setAttribute('role', 'status');
+        const message = document.createElement('span'); message.setAttribute('role', 'status'); message.dataset.formAddColumnMessage = cell.prop;
         row.append(add, message);
         add.addEventListener('click', async () => {
           if (!await canWrite(host, dbPath, dbPath, ctx)) return;
           add.disabled = true;
           try {
-            const result = await _elAddMissingColumn({ grid: host, dbPath, options: { ctx } }, cell);
+            const result = await _elAddMissingColumn({ grid: host, dbPath, options: { ctx,
+              onSchemaWriteError: ctx?.formApp ? error => _elReportFormColumnError(host, add, message, error) : undefined } }, cell);
             if (result && host.isConnected) {
-              Object.assign(propTypes, result.propertyTypes);
-              peers.forEach(peer => {
-                peer.querySelectorAll('input,textarea,select').forEach(input => { input.disabled = !!checkColumnEditable(dbPath, cell.prop, ctx); });
-                peer.querySelectorAll('[data-form-add-column]').forEach(button => button.remove());
-              });
+              Object.defineProperties(propTypes, Object.getOwnPropertyDescriptors(result.propertyTypes));
+              peers.forEach(peer => peer._syncFormMissingColumn?.());
               message.textContent = '';
             }
           } catch (error) { message.textContent = error.userMessage || error.message || String(error); }
           finally { add.disabled = false; }
         });
         add.dataset.formAddColumn = cell.prop;
-      }
+      };
+      row._syncFormMissingColumn();
     }
+    if (ctx?.formApp) ctx._onFormColumnSchemaChanged = metadata => {
+      if (!form.isConnected) return;
+      const types = { ...(metadata.property_types || {}) };
+      Object.keys(propTypes).forEach(name => delete propTypes[name]); Object.defineProperties(propTypes, Object.getOwnPropertyDescriptors(types));
+      for (const peers of placed.values()) peers.forEach(row => row._syncFormMissingColumn?.());
+      refreshCharts();
+      return true;
+    };
     form.querySelector('button[type=submit]').before(host);
     refreshCharts();
     requestAnimationFrame(() => {
@@ -389,7 +409,11 @@
         const effective = { ...cfg, fields, required: cfg.required.filter(prop => fields.includes(prop)), submitLabel: 'トピックを作成' };
         const layout = ctx?.formApp?.getLayout() || _elGetState(dbPath).layouts.find(item => item.id === cfg.layoutId);
         const displayTypes = { ...propTypes };
-        (layout?.cells || []).forEach(cell => { if (cell.type === 'field' && !displayTypes[cell.prop]) displayTypes[cell.prop] = { type: cell.columnType || 'text', options: cell.columnOptions || [] }; });
+        (layout?.cells || []).forEach(cell => {
+          if (cell.type === 'field' && !Object.hasOwn(displayTypes, cell.prop)) Object.defineProperty(displayTypes, cell.prop, {
+            value: { type: cell.columnType || 'text', options: cell.columnOptions || [] }, enumerable: true, writable: true, configurable: true,
+          });
+        });
         const ownerApp = ctx?.formApp, ownerDoc = ownerApp?.store?.doc?.meldex?.document_id;
         const form = _buildFormAnswerPanel(dbPath, effective, displayTypes, false, { ctx,
           historyScope: () => ownerApp?._historyScope?.() || (typeof _dbViewConfigHistoryScope === 'function' ? _dbViewConfigHistoryScope(dbPath) : 'db:' + dbPath),

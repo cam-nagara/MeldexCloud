@@ -46,7 +46,7 @@
       }));
       let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
       await _runPostMutationStep(warnings, 'references', async () => {
-        relocate = await _relocateReferences(provider, sourcePath, conflict.path, source.kind === 'directory');
+        relocate = await _relocateReferences(provider, sourcePath, conflict.path, source.kind === 'directory', { pathAliases: true });
       });
       return {
         ok: true,

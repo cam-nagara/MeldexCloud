@@ -374,6 +374,22 @@ function renderDbViewTabs(ctx) {
   // 配置する。ツールバーを持たない埋め込み表示（actionHost が null）では、タブ行への
   // 代替配置をせずどちらも表示しない。
   if (actionHost) {
+    if (typeof _isMobileSheetViewport === 'function' && _isMobileSheetViewport()) {
+      const stickyBtn = document.createElement('button');
+      stickyBtn.type = 'button';
+      stickyBtn.className = 'tb-icon-btn';
+      _markDbViewToolbarAction(stickyBtn);
+      stickyBtn.dataset.e2eId = `db-mobile-header-sticky-${e2eScope}`;
+      stickyBtn.dataset.mobileSheetHeaderSticky = '1';
+      stickyBtn.dataset.dbPath = String(dbPath || '');
+      const stickyOn = typeof _getMobileSheetHeaderSticky === 'function' && _getMobileSheetHeaderSticky(dbPath);
+      stickyBtn.innerHTML = lucide('pin', 16);
+      stickyBtn.setAttribute('aria-pressed', String(stickyOn));
+      stickyBtn.setAttribute('aria-label', 'スマホで見出し行を固定');
+      stickyBtn.title = stickyOn ? '見出し行の固定を解除（スマホ）' : '見出し行を固定（スマホ）';
+      stickyBtn.addEventListener('click', () => toggleMobileSheetHeaderSticky(dbPath, ctx));
+      actionHost.appendChild(stickyBtn);
+    }
     // テンプレートボタン
     if (typeof showTemplateGalleryModal === 'function') {
       const tmplBtn = document.createElement('button');

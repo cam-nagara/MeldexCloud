@@ -102,9 +102,21 @@ function _isTrustedEmbeddedMessage(e) {
 function _syncViewerCurrentFileFromMessage(msg) {
   const path = typeof msg?.path === 'string' ? msg.path : '';
   if (!path) return false;
+  const previous = window._meldexEmbeddedViewerFilePath || '';
+  window._meldexEmbeddedViewerFilePath = path;
   state.currentPagePath = path;
   if (typeof highlightOutlinerNode === 'function') highlightOutlinerNode(path);
   if (typeof _showFileInfoInDetailPanel === 'function') _showFileInfoInDetailPanel(path);
+  // フォルダから埋込みPDFを開く場合、タブの論理pathはフォルダのままでも
+  // アノテート対象はビューワーが現在表示しているPDFを優先する。同一PDFの
+  // ページ送りでは再取得せず、ファイル切替時だけ一覧を更新する。
+  const base = value => String(value || '').replace(/#page=\d+$/i, '').replace(/[\\/]$/, '');
+  if (base(previous) !== base(path) && typeof _rememberRpAnnotationCurrentTarget === 'function') {
+    _rememberRpAnnotationCurrentTarget(path);
+    if (document.getElementById('rp-annotation')?.classList.contains('active') && typeof loadRpAnnotationList === 'function') {
+      void loadRpAnnotationList();
+    }
+  }
   return true;
 }
 
@@ -309,7 +321,13 @@ window.addEventListener('message', (e) => {
     // A hidden Viewer can finish loading after navigation back to a Sheet.
     // Its late notification must not replace the current option/file target.
     if (!sourceIframe.getClientRects().length) return;
-    if (!fromSubpanelViewer) _syncViewerCurrentFileFromMessage(msg);
+    if (!fromSubpanelViewer) {
+      // フォルダ内プレビューのiframeは #html-iframe ではないため、通知元を
+      // 現在の埋込みビューワーとして記録し、対象解決側で可視性も再確認する。
+      window._meldexEmbeddedViewerFrame = sourceIframe;
+      window._meldexEmbeddedViewerPaneId = sourceIframe.closest?.('.gb-pane')?.dataset?.paneId || '';
+      _syncViewerCurrentFileFromMessage(msg);
+    }
     return;
   }
   if (msg.type === 'viewer-sheet-context-request' && window.MeldexViewerSheetContext) {

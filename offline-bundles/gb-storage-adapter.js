@@ -562,7 +562,7 @@
       return String(meta?.rev || meta?.content_hash || meta?.server_modified || meta?.client_modified || '');
     }
 
-    _rememberDownloadedFile(relativePath, file, meta) {
+    _rememberDownloadedFile(relativePath, file, meta, options = {}) {
       const normalized = _normalizeRelativePath(relativePath);
       const size = Number(file?.size || meta?.size || 0);
       if (!normalized || !file || size > DROPBOX_FILE_CACHE_MAX_BYTES) {
@@ -572,6 +572,10 @@
       this._fileCache.set(normalized, {
         file,
         metaKey: this._fileCacheMetaKey(meta),
+        providerId: String(meta?.id || ''),
+        revision: String(meta?.rev || ''),
+        verifiedSnapshot: options.verifiedSnapshot === true,
+        sourceOnly: options.sourceOnly === true,
         size,
         location: JSON.stringify(this._dropboxLocation(normalized)),
         at: Date.now(),
@@ -589,6 +593,7 @@
       const normalized = _normalizeRelativePath(relativePath);
       const cached = this._fileCache.get(normalized);
       if (!cached) return null;
+      if (cached.sourceOnly) return null;
       if (!revisionValidated && Date.now() - Number(cached.at || 0) > DROPBOX_FILE_CACHE_TTL_MS) {
         this._fileCache.delete(normalized);
         return null;
@@ -1392,7 +1397,7 @@
           file.__meldexMediaKey = meta.rev === media.meta.rev ? media.key : '';
           if (meta.rev === media.meta.rev) await this._persistCachedFile(media, file);
         }
-        if (remember) this._rememberDownloadedFile(normalized, file, meta);
+        if (remember) this._rememberDownloadedFile(normalized, file, meta, { verifiedSnapshot: true });
         return file;
       })();
       this._fileDownloadInFlight.set(flightKey, promise);
@@ -1492,6 +1497,11 @@
         status: 503, code: 'strict_cas_unavailable',
       });
       this._rememberMeta(normalized, meta);
+      if (meta.id && meta.rev) this._rememberDownloadedFile(normalized,
+        _createFile(bytes, meta.name || _basename(normalized), {
+          type: response.headers.get('content-type') || _mimeFromPath(normalized),
+          lastModified: _jsonDate(meta.server_modified || meta.client_modified || ''),
+        }), meta, { verifiedSnapshot: true, sourceOnly: true });
       return { bytes, revision: meta.rev };
     }
 
@@ -1522,8 +1532,27 @@
         ...(ids.length === 3 ? { metadata: after } : {}) };
     }
 
-    async readBytesIdentityFresh(relativePath) {
+    async readBytesIdentityFresh(relativePath, options = {}) {
       const normalized = _normalizeRelativePath(relativePath), location = this._dropboxLocation(normalized);
+      const cached = options.reuseVerifiedDownload === true ? this._fileCache.get(normalized) : null;
+      // Only immutable bytes obtained by the network snapshot reader qualify;
+      // display caches and the default strict copy read do not use this path.
+      if (cached?.verifiedSnapshot && cached.providerId && cached.revision && cached.location === JSON.stringify(location)) {
+        const bytes = new Uint8Array(await cached.file.arrayBuffer());
+        const current = await this._rpc('files/get_metadata', {
+          path: location.path, include_deleted: false, include_has_explicit_shared_members: false,
+        }, { ...location, freshMissingCheck: true, skipMissingGuard: true });
+        if (cached.location !== JSON.stringify(this._dropboxLocation(normalized))) {
+          throw Object.assign(new Error('原文の確認中にDropboxの保存先が変更されました'), { status: 409, code: 'source_scope_changed' });
+        }
+        if (current?.['.tag'] === 'file' && current.id === cached.providerId && current.rev === cached.revision) {
+          this._rememberMeta(normalized, current);
+          this._rememberDownloadedFile(normalized, cached.file, current,
+            { verifiedSnapshot: true, sourceOnly: cached.sourceOnly });
+          return { bytes, revision: current.rev, provider_id: current.id, metadata: current };
+        }
+        this._forgetFileCache(normalized);
+      }
       const response = await this._content('files/download', { path: location.path }, undefined, { ...location, skipMissingGuard: true });
       const downloaded = _safeJsonParse(response.headers.get('dropbox-api-result'), null) || {};
       const bytes = new Uint8Array(await response.arrayBuffer());
@@ -1537,7 +1566,8 @@
         throw Object.assign(new Error('Dropboxファイルの読込中に内容または識別番号が変わりました'), { status: 409, meldexCode: 'etag_conflict' });
       }
       this._rememberMeta(normalized, current);
-      return { bytes, revision: current.rev, provider_id: current.id };
+      return { bytes, revision: current.rev, provider_id: current.id,
+        ...(options.reuseVerifiedDownload === true ? { metadata: current } : {}) };
     }
 
     async getTemporaryLink(relativePath) {

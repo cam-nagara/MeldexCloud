@@ -17,6 +17,19 @@
   color: var(--fg2);
   appearance: none;
 }
+
+/* 見出し行の固定はスマートフォン幅だけ。タブレットの粗いポインターだけでは変更しない。 */
+@media (max-width: 640px) {
+  :is(#pivot-table, .pivot-table):not(.db-mobile-header-sticky) thead {
+    position: static !important;
+    top: auto !important;
+  }
+  :is(#pivot-table, .pivot-table).db-mobile-header-sticky thead {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+}
 .entry-prop-values .cell-add-btn:hover,
 .entry-prop-values .cell-add-btn:focus-visible {
   color: var(--ui-hover-fg);

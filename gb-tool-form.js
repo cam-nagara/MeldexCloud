@@ -16,9 +16,12 @@ class FormAppComponent extends ToolComponent {
       if (!hint && component instanceof FormAppComponent && component.path === target && component.store?.doc?.sheet?.path
           && !component.store.dirty && !component.store.pending) hint = component;
     });
-    if (hint) {
-      read.sheetSource = MeldexFormDocument.clone(hint.store.doc.sheet);
-      read.sheet = settle(() => hint._readSheet(read.sheetSource));
+    const sheetHint = hint?.store.doc.sheet || FormAppComponent._closedSheetHints?.get(target);
+    if (sheetHint) {
+      // 手掛かりだけを保持し、回答・権限は毎回取得する。本文の参照先と一致するかは
+      // _loadSheet で改めて検証し、外部で参照先が変更されていた時は採用しない。
+      read.sheetSource = MeldexFormDocument.clone(sheetHint);
+      read.sheet = settle(() => FormAppComponent.prototype._readSheet.call(hint, read.sheetSource, { foreground: true }));
     }
     (FormAppComponent._preparedOpenReads ||= new WeakSet()).add(read);
     return read;
@@ -93,6 +96,8 @@ class FormAppComponent extends ToolComponent {
     if (this.path && path !== this.path && !await this.flush()) return false;
     if (this.store?.pending) await this.store.pending;
     if (generation !== this._generation || !this.el) return false;
+    this._annotationContentGeneration = generation;
+    this._annotationReadyGeneration = null;
     clearTimeout(this._saveTimer);
     if (options.discardDraft) this._removeOwnDraft();
     this.path = path;
@@ -139,7 +144,7 @@ class FormAppComponent extends ToolComponent {
       // A successful copy already supplies its saved definition. Show that
       // content while checking edit access, with every interaction blocked.
       if (hasSavedCopy && !cached) {
-        await this._loadSheet(previewSheet ? { ...options.copyOpen, ready: Promise.resolve({ data: options.copyOpen.previewData }) } : options.copyOpen);
+        await this._loadSheet(previewSheet ? { ...options.copyOpen, ready: Promise.resolve({ data: options.copyOpen.previewData }) } : options.copyOpen, { foreground: true });
         if (generation !== this._generation || !this.el) return false;
         sheetLoaded = !previewSheet;
         if (!settledAccess || previewSheet) {
@@ -154,7 +159,7 @@ class FormAppComponent extends ToolComponent {
       if (checkedAccess.error) throw checkedAccess.error;
       if (commitReady?.abandoned) throw new Error('接続先が変わったため、複製の表示を中止しました');
       if (previewSheet) {
-        await this._loadSheet(options.copyOpen, { preserveContextUntilReady: true });
+        await this._loadSheet(options.copyOpen, { preserveContextUntilReady: true, foreground: true });
         if (generation !== this._generation || !this.el) return false;
         sheetLoaded = true;
       }
@@ -187,16 +192,19 @@ class FormAppComponent extends ToolComponent {
         if (generation !== this._generation || this.store !== store) return false;
       }
       if (this._pendingSheetSwitch) this._blockSheetSwitch(store.doc.sheet.path);
-      else if (!sheetLoaded) await this._loadSheet(options.copyOpen, { openRead });
+      else if (!sheetLoaded) await this._loadSheet(options.copyOpen, { openRead, foreground: true });
       if (generation !== this._generation) return false;
       this._render(); this._changed();
       // Mount annotation geometry after the first content frame, rather than
       // measuring a loading placeholder and forcing layout twice on each open.
-      globalThis.requestAnimationFrame?.(() => requestAnimationFrame(() => {
-        if (generation !== this._generation || !this.el?.isConnected) return;
+      const mountAnnotations = () => {
+        if (generation !== this._annotationContentGeneration || !this.el?.isConnected) return;
+        this._annotationReadyGeneration = generation;
         window.GBAnnotationSurfaces?.sync?.();
-        if (hasSavedCopy) this._syncDetailPanel();
-      }));
+        if (hasSavedCopy && globalThis.requestAnimationFrame) this._syncDetailPanel();
+      };
+      if (globalThis.requestAnimationFrame) requestAnimationFrame(() => requestAnimationFrame(mountAnnotations));
+      else mountAnnotations();
       this._scheduleResponseIntake();
       if (!hasSavedCopy || !globalThis.requestAnimationFrame) this._syncDetailPanel();
       if (this.store.dirty && !this.definitionReadOnly && !this._pendingSheetSwitch) {
@@ -448,24 +456,25 @@ class FormAppComponent extends ToolComponent {
           ? new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(read())))) : read();
       } };
   }
-  async _readSheet(source) {
+  async _readSheet(source, { foreground = false } = {}) {
     if (!source.path) return {};
     let path = source.path;
     const browserData = globalThis.MeldexExportSave?.isBrowserDataContext?.();
     const identity = browserData ? source.cloud_id : source.id;
     if (identity) {
-      const resolved = await apiFetch('/file-path?id=' + encodeURIComponent(identity) + '&hint=' + encodeURIComponent(source.path), { silentError: true });
+      const resolved = await apiFetch('/file-path?id=' + encodeURIComponent(identity) + '&hint=' + encodeURIComponent(source.path), { silentError: true, ...(foreground ? { foreground: true } : {}) });
       if (!resolved?.path) throw new Error('シートの識別番号を確認できません');
       path = resolved.path;
     }
+    const readOptions = foreground ? { foreground: true } : undefined;
     const [metadata, pivot, access] = await Promise.all([
-      apiFetch('/db-metadata?path=' + encodeURIComponent(path)),
-      apiFetch('/pivot?path=' + encodeURIComponent(path)),
+      apiFetch('/db-metadata?path=' + encodeURIComponent(path), readOptions),
+      apiFetch('/pivot?path=' + encodeURIComponent(path), readOptions),
       MeldexEntityDetail.resolveReadOnly(path, false),
     ]);
     return { dbPath: path, dbMetadata: metadata, pivotData: pivot, readOnly: !!access.readOnly };
   }
-  async _loadSheet(copyOpen, { preserveContextUntilReady = false, openRead = null } = {}) {
+  async _loadSheet(copyOpen, { preserveContextUntilReady = false, openRead = null, foreground = false } = {}) {
     this.sheetError = '';
     this._sourceMoved = false;
     const source = this.store.doc.sheet;
@@ -488,7 +497,7 @@ class FormAppComponent extends ToolComponent {
         const result = await copyOpen.ready;
         if (result.error) throw result.error;
         data = result.data;
-      } else data = await this._readSheet(source);
+      } else data = await this._readSheet(source, { foreground });
       if (!current()) return;
       Object.assign(ctx, data, { readOnly: !!data.readOnly || this._embeddedReadOnly === true });
       if (typeof _stampPivotValueEntityPaths === 'function') _stampPivotValueEntityPaths(data.dbPath, data.pivotData);
@@ -573,6 +582,24 @@ class FormAppComponent extends ToolComponent {
       controls.forEach(([control, disabled]) => { control.disabled = disabled; });
       if (current() && this.surface) this.surface.inert = false;
     }
+  }
+  _scheduleToolbarChoices(control, read) {
+    const store = this.store, generation = this._generation;
+    let started = false;
+    const start = () => {
+      if (started) return;
+      started = true;
+      control.removeEventListener('pointerdown', start);
+      control.removeEventListener('focus', start);
+      if (!control.isConnected || this.store !== store || this._generation !== generation) return;
+      read();
+    };
+    // Current sheet and fields are already available. Prefetch other choices
+    // after the first content frame; user interaction can start them sooner.
+    control.addEventListener('pointerdown', start, { once: true });
+    control.addEventListener('focus', start, { once: true });
+    if (globalThis.requestAnimationFrame) requestAnimationFrame(() => requestAnimationFrame(start));
+    else start();
   }
   async _fillSheets(select) {
     try {
@@ -834,7 +861,7 @@ class FormAppComponent extends ToolComponent {
     }
     this.sheetSelect = select; source.appendChild(select); bar.appendChild(source);
     select.disabled = this.definitionReadOnly; select.addEventListener('change', () => this._chooseSheet().catch(error => showStatus(error.message, true)));
-    this._fillSheets(select);
+    this._scheduleToolbarChoices(select, () => this._fillSheets(select));
     if (this.ctx.dbPath && !this.sheetError) {
       bar.appendChild(textButton('シートを開く', () => this._openSheet()));
       const templateButton = iconButton('テンプレート', 'layoutTemplate', event => this._openTemplatePicker(event.currentTarget));
@@ -845,7 +872,8 @@ class FormAppComponent extends ToolComponent {
       presets.dataset.e2eId = `form-${this.tabId}-layout`;
       presets.hidden = true; presets.tabIndex = -1; presets.setAttribute('aria-hidden', 'true');
       const current = document.createElement('option'); current.value = ''; current.textContent = this.getLayout() ? '現在の配置: ' + this.getLayout().name : 'テンプレートを選択'; presets.appendChild(current);
-      presets.disabled = this.definitionReadOnly; presets.addEventListener('change', () => this._usePreset(presets).catch(error => showStatus(error.message, true))); bar.appendChild(presets); this._presetOptions(presets);
+      presets.disabled = this.definitionReadOnly; presets.addEventListener('change', () => this._usePreset(presets).catch(error => showStatus(error.message, true))); bar.appendChild(presets);
+      this._scheduleToolbarChoices(presets, () => this._presetOptions(presets));
       const automatic = textButton('現在の列から配置を作成', () => this._automaticLayout()); automatic.disabled = this.definitionReadOnly; bar.appendChild(automatic);
       const design = textButton('配置を編集', () => this._design()); design.disabled = this.definitionReadOnly || !this.getLayout(); bar.appendChild(design);
     }
@@ -990,7 +1018,7 @@ class FormAppComponent extends ToolComponent {
     root.appendChild(list);
     const annotate = this._button('アノテートを追加', event => {
       const target = [...(this.surface?.querySelectorAll?.('[data-form-field]') || [])].find(el => el.dataset.formField === field);
-      window.CommentBadges?.addCommentHere?.({ targetKind: 'form_field', filePath: this.path, targetRef: { file: this.path, field }, snapshot: field }, { anchorEl: target || event.currentTarget, retainOnFailure: true, returnSavedRow: true });
+      window.CommentBadges?.addCommentHere?.({ targetKind: 'form_field', filePath: this.path, targetRef: { file: this.path, field }, snapshot: field }, { anchorEl: target || event.currentTarget, retainOnFailure: true, returnSavedRow: true, includeAnnotationRevision: false });
     });
     annotate.dataset.e2eId = 'form-field-add-annotation';
     root.appendChild(annotate);
@@ -1031,7 +1059,26 @@ class FormAppComponent extends ToolComponent {
   onPathRename(oldPath, newPath, options) {
     if (!this.path || !this.store) return;
     (this._referenceRenames ||= []).push([oldPath, newPath]);
-    const path = _mapRenamedPath(this.path, oldPath, newPath);
+    let path = _mapRenamedPath(this.path, oldPath, newPath);
+    if (path === this.path && typeof MeldexRuntimeAdapter !== 'undefined') {
+      if (MeldexRuntimeAdapter.isBrowserDataMode?.() === false) path = this._mapReferenceRename(this.path, oldPath, newPath);
+      else if (MeldexRuntimeAdapter.isBrowserDataMode?.() === true) {
+        const mapped = this._mapReferenceRename(this.path, oldPath, newPath);
+        if (mapped !== this.path) {
+          // Keep the retained tab's alias, so a later caller notification does
+          // not switch it to another spelling of the same Dropbox location.
+          try {
+            const provider = MeldexStorageAdapter.getProvider(), root = this.path.match(/^__dropbox_root__\/[^/]+/)?.[0] || '';
+            const base = provider._dropboxLocation(root), next = provider._dropboxLocation(mapped);
+            const normalized = value => String(value || '').replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+            const prefix = normalized(base.path), value = normalized(next.path);
+            if (base.namespaceKind === next.namespaceKind && (value.toLowerCase() === prefix.toLowerCase()
+              || value.toLowerCase().startsWith(prefix === '/' ? '/' : prefix.toLowerCase() + '/')))
+              path = [root, value.slice(prefix === '/' ? 1 : prefix.length).replace(/^\/+/, '')].filter(Boolean).join('/');
+          } catch (_) { /* An unverified alias must not change a retained tab. */ }
+        }
+      }
+    }
     if (path !== this.path) {
       const oldKey = this._draftKey(); this.path = path; this.state.formPath = path;
       if (this.store.dirty) { this._changed(); try { localStorage.removeItem(oldKey); } catch (_) {} }
@@ -1059,6 +1106,14 @@ class FormAppComponent extends ToolComponent {
   destroy(options = {}) {
     if (!options.skipFlush && (this.store?.dirty || this.store?.pending
       || this.el?.querySelector('[data-form-dirty="true"],[data-form-has-pending]'))) return false;
+    if (this.path) {
+      const hints = FormAppComponent._closedSheetHints ||= new Map();
+      hints.delete(this.path);
+      if (this.store?.doc.sheet.path && !this.store.dirty && !this.store.pending && !this._sourceMoved) {
+        hints.set(this.path, MeldexFormDocument.clone(this.store.doc.sheet));
+        while (hints.size > 32) hints.delete(hints.keys().next().value);
+      }
+    }
     clearTimeout(this._responseTimer);
     ++this._generation; clearTimeout(this._saveTimer);
     window.removeEventListener('beforeunload', this._beforeUnload);
@@ -1069,6 +1124,8 @@ class FormAppComponent extends ToolComponent {
 registerToolComponent('form-app', { cls: FormAppComponent, icon: 'clipboardList', label: 'フォーム', multi: true, requiresViewLock: true });
 if (typeof window !== 'undefined') for (const event of ['meldex:dropbox-auth-session-changed', 'meldex:mode-changed']) {
   window.addEventListener?.(event, () => {
+    FormAppComponent._closedSheetHints?.clear();
+    FormAppComponent._tabOpenRequests?.clear();
     for (const pending of FormAppComponent._pendingCopyCommits?.values() || []) pending.abandoned = true;
     FormAppComponent._pendingCopyCommits?.clear();
   });
@@ -1087,10 +1144,33 @@ if (typeof historyRegisterSnapshotProvider === 'function') historyRegisterSnapsh
 
 async function openFormApp(path, label, options = {}) {
   const paneId = options.paneId || (typeof getScriptNoteTargetPaneId === 'function' ? getScriptNoteTargetPaneId() : GBLayout.activePane);
+  const requests = FormAppComponent._tabOpenRequests ||= new Map(), request = {};
+  requests.set(paneId, request);
   let tabId;
   if (options.formCopyOpen) (FormAppComponent._copyOpen ||= new Map()).set(path, options.formCopyOpen);
-  try { tabId = GBTabs.addTab(paneId, label || 'フォーム', 'form-app', path, { formPath: path, label: label || 'フォーム' }, options); }
-  finally { FormAppComponent._copyOpen?.delete(path); }
+  try {
+    const pane = GBLayout.findNode(GBLayout.root, paneId)?.node;
+    const reusable = !options.forceNewTab && (options.preferTargetPane
+      ? pane?.tabs?.some(tab => tab.type === 'form-app' && tab.path === path)
+      : GBTabs.findPaneWithTab?.('form-app', path));
+    if (path && pane && !options.formCopyOpen && !reusable
+        && (!GBLayout.isPaneLocked?.(paneId) || GBLayout.findFirstUnlockedPane?.(paneId))) {
+      const read = FormAppComponent.prepareOpenRead(path);
+      if (read) {
+        const activePane = GBLayout.activePane, activeTab = GBTabs.getActiveTab?.(paneId)?.id;
+        // apiFetch は読込枠を非同期で確保する。通信を送り出してから画面を取り付ける。
+        await new Promise(resolve => setTimeout(resolve, 0));
+        if (requests.get(paneId) !== request || GBLayout.activePane !== activePane
+            || GBLayout.findNode(GBLayout.root, paneId)?.node !== pane
+            || GBTabs.getActiveTab?.(paneId)?.id !== activeTab) return false;
+        options = { ...options, formOpenRead: read };
+      }
+    }
+    tabId = GBTabs.addTab(paneId, label || 'フォーム', 'form-app', path, { formPath: path, label: label || 'フォーム' }, options);
+  } finally {
+    FormAppComponent._copyOpen?.delete(path);
+    if (requests.get(paneId) === request) requests.delete(paneId);
+  }
   if (!tabId) return false;
   if (typeof navPush === 'function' && !options.skipNavPush) navPush({ type: 'form-app', path, label: label || 'フォーム' }, paneId);
   if (!options.skipSaveLastView && typeof saveLastView === 'function') saveLastView({ type: 'form-app', path, label: label || 'フォーム' });

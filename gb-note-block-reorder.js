@@ -294,9 +294,10 @@
   // 6. ハンドル: 表示（hover/touch、全編集ホスト共通）
   // ============================================================
   let _handle = null;
-  let _addButton = null;
+  let _rowSelect = null;
   let _hoverTargetBlock = null;
   let _hoverEditable = null;
+  const _selectedBlocks = new Set();
   let _activeDrag = null;
   let _lastTouchTs = 0; // タッチ直後の合成mousemove判定用
 
@@ -306,9 +307,9 @@
     _handle.style.width = size + 'px';
     _handle.style.height = size + 'px';
     _handle.style.fontSize = enabled ? '20px' : '16px';
-    if (_addButton) {
-      _addButton.style.width = size + 'px';
-      _addButton.style.height = size + 'px';
+    if (_rowSelect) {
+      _rowSelect.style.width = enabled ? '22px' : '16px';
+      _rowSelect.style.height = enabled ? '22px' : '16px';
     }
   }
 
@@ -332,32 +333,41 @@
     } catch (_) { /* 計測不能時は0扱い */ }
     const vertical = _axis(editable).vertical;
     _handle.classList.toggle('is-note-vertical', vertical);
+    const handleSize = parseFloat(_handle.style.width) || HANDLE_H;
+    const selectSize = parseFloat(_rowSelect?.style.width) || 16;
+    // 本文外側に「ハンドル → チェック → 本文」の順で収める。
+    // 末尾に2pxの間隔を残し、モバイルの44pxハンドルにも同じ規則を適用する。
+    const controlGutter = handleSize + 2 + selectSize + 2;
     if (vertical) {
       const contentTop = er.top + padTop * z;
-      _handle.style.top = (Math.max(2, contentTop - 22) / z) + 'px';
+      _handle.style.top = (Math.max(2, contentTop - controlGutter) / z) + 'px';
       _handle.style.left = (blockRect.left / z) + 'px';
-      _positionAddButton(true);
+      _positionRowSelect(true);
       return;
     }
     _handle.style.top = (blockRect.top / z) + 'px';
     const contentLeft = er.left + padLeft * z;
-    _handle.style.left = (Math.max(2, contentLeft - 22) / z) + 'px';
-    _positionAddButton(false);
+    _handle.style.left = (Math.max(2, contentLeft - controlGutter) / z) + 'px';
+    _positionRowSelect(false);
   }
 
-  function _positionAddButton(vertical) {
-    if (!_addButton) return;
-    const size = parseFloat(_addButton.style.width) || HANDLE_H;
-    // 狭いガター・タッチ用44pxでも、追加ボタンが画面外へ消えないよう二つを一緒に補正する。
-    const axis = vertical ? 'top' : 'left';
-    const start = Math.max(size + 4, parseFloat(_handle.style[axis]));
-    _handle.style[axis] = start + 'px';
-    _addButton.style.left = (vertical ? parseFloat(_handle.style.left) : start - size - 2) + 'px';
-    _addButton.style.top = (vertical ? start - size - 2 : parseFloat(_handle.style.top)) + 'px';
+  function _positionRowSelect(vertical) {
+    if (!_rowSelect || !_handle) return;
+    const size = parseFloat(_rowSelect.style.width) || 16;
+    const handleSize = parseFloat(_handle.style.width) || HANDLE_H;
+    if (vertical) {
+      // 本文上端の外側に、ハンドル→チェックの順で置く。本文に重ねない。
+      _rowSelect.style.left = parseFloat(_handle.style.left) + 'px';
+      _rowSelect.style.top = (parseFloat(_handle.style.top) + handleSize + 2) + 'px';
+    } else {
+      // 本文左端の外側に、ハンドル→チェックの順で置く。文字編集領域を塞がない。
+      _rowSelect.style.left = (parseFloat(_handle.style.left) + handleSize + 2) + 'px';
+      _rowSelect.style.top = (parseFloat(_handle.style.top) + (handleSize - size) / 2) + 'px';
+    }
   }
 
   function _hideHandle() {
-    for (const button of [_handle, _addButton]) {
+    for (const button of [_handle, _rowSelect]) {
       if (!button) continue;
       button.style.opacity = '0'; button.style.pointerEvents = 'none';
       button.tabIndex = -1; button.setAttribute('aria-hidden', 'true');
@@ -365,6 +375,28 @@
     _hoverTargetBlock = null;
     _hoverEditable = null;
     if (LR()) LR().hideRowHighlight();
+  }
+
+  function _syncRowSelect(block) {
+    if (!_rowSelect) return;
+    for (const selected of _selectedBlocks) {
+      if (!selected?.isConnected) _selectedBlocks.delete(selected);
+    }
+    const checked = !!(block && _selectedBlocks.has(block));
+    _rowSelect.checked = checked;
+    _rowSelect.setAttribute('aria-checked', checked ? 'true' : 'false');
+    _rowSelect.setAttribute('aria-label', block
+      ? `行を選択: ${block.textContent?.trim()?.slice(0, 40) || '現在の行'}` : '行を選択');
+  }
+
+  function _toggleRowSelect(block) {
+    if (!block) return;
+    if (_selectedBlocks.has(block)) {
+      _selectedBlocks.delete(block);
+    } else {
+      _selectedBlocks.add(block);
+    }
+    _syncRowSelect(block);
   }
 
   function _onDocumentMouseMove(e) {
@@ -382,14 +414,14 @@
     const lr = LR();
     if (!nbt) return;
     if (_handle && (e.target === _handle || _handle.contains(e.target))) return; // ハンドル上では現状維持
-    if (_addButton?.contains(e.target)) return;
+    if (_rowSelect && (e.target === _rowSelect || _rowSelect.contains(e.target))) return;
+
     if (_hoverEditable?.isConnected && _hoverTargetBlock?.isConnected && _handle?.style.opacity === '1') {
       const hr = _handle.getBoundingClientRect();
-      const ar = _addButton?.getBoundingClientRect() || hr;
       const vertical = _axis(_hoverEditable).vertical;
       const inBridge = vertical
-        ? e.clientX >= Math.min(hr.left, ar.left) - 4 && e.clientX <= Math.max(hr.right, ar.right) + 4 && e.clientY >= Math.min(hr.top, ar.top) - 4 && e.clientY <= hr.bottom + 28
-        : e.clientY >= Math.min(hr.top, ar.top) - 4 && e.clientY <= Math.max(hr.bottom, ar.bottom) + 4 && e.clientX >= Math.min(hr.left, ar.left) - 4 && e.clientX <= hr.right + 28;
+        ? e.clientX >= hr.left - 4 && e.clientX <= hr.right + 4 && e.clientY >= hr.top - 4 && e.clientY <= hr.bottom + 28
+        : e.clientY >= hr.top - 4 && e.clientY <= hr.bottom + 4 && e.clientX >= hr.left - 4 && e.clientX <= hr.right + 28;
       if (inBridge) return;
     }
     const editable = e.target && e.target.closest ? e.target.closest(nbt.EDITABLE_SELECTOR) : null;
@@ -409,8 +441,9 @@
     _hoverEditable = editable;
     handle.style.opacity = '1';
     handle.style.pointerEvents = 'auto';
-    for (const button of [handle, _addButton]) { button.tabIndex = 0; button.removeAttribute('aria-hidden'); }
-    _addButton.style.opacity = '1'; _addButton.style.pointerEvents = 'auto';
+    for (const button of [handle, _rowSelect]) { button.tabIndex = 0; button.removeAttribute('aria-hidden'); }
+    _syncRowSelect(block);
+    _rowSelect.style.opacity = '1'; _rowSelect.style.pointerEvents = 'auto';
   }
 
   function _onDocumentTouchStart(e) {
@@ -420,11 +453,10 @@
     if (!nbt) return;
     if (_hoverEditable?.isConnected && _hoverTargetBlock?.isConnected && _handle?.style.opacity === '1') {
       const hr = _handle.getBoundingClientRect();
-      const ar = _addButton?.getBoundingClientRect() || hr;
       const vertical = _axis(_hoverEditable).vertical;
       const inBridge = vertical
-        ? e.clientX >= Math.min(hr.left, ar.left) - 4 && e.clientX <= Math.max(hr.right, ar.right) + 4 && e.clientY >= Math.min(hr.top, ar.top) - 4 && e.clientY <= hr.bottom + 28
-        : e.clientY >= Math.min(hr.top, ar.top) - 4 && e.clientY <= Math.max(hr.bottom, ar.bottom) + 4 && e.clientX >= Math.min(hr.left, ar.left) - 4 && e.clientX <= hr.right + 28;
+        ? e.clientX >= hr.left - 4 && e.clientX <= hr.right + 4 && e.clientY >= hr.top - 4 && e.clientY <= hr.bottom + 28
+        : e.clientY >= hr.top - 4 && e.clientY <= hr.bottom + 4 && e.clientX >= hr.left - 4 && e.clientX <= hr.right + 28;
       if (inBridge) return;
     }
     const editable = e.target && e.target.closest ? e.target.closest(nbt.EDITABLE_SELECTOR) : null;
@@ -441,8 +473,9 @@
     _hoverEditable = editable;
     handle.style.opacity = '1';
     handle.style.pointerEvents = 'auto';
-    for (const button of [handle, _addButton]) { button.tabIndex = 0; button.removeAttribute('aria-hidden'); }
-    _addButton.style.opacity = '1'; _addButton.style.pointerEvents = 'auto';
+    for (const button of [handle, _rowSelect]) { button.tabIndex = 0; button.removeAttribute('aria-hidden'); }
+    _syncRowSelect(block);
+    _rowSelect.style.opacity = '1'; _rowSelect.style.pointerEvents = 'auto';
   }
 
   // ============================================================
@@ -575,6 +608,30 @@
       global.MeldexNoteBlockContextMenu.copyHeadingLink(info.block);
     });
     menu.appendChild(copyBtn);
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'gb-context-menu-item';
+    addBtn.setAttribute('role', 'menuitem');
+    addBtn.dataset.e2eId = 'note-row-add-after';
+    addBtn.textContent = 'この行の下に追加';
+    addBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const target = info.block;
+      const targetEditable = editable;
+      closeHeadingMenu();
+      menu.remove();
+      if (!target?.isConnected || !NBT()?.isEditableWritable(targetEditable)) return;
+      const targetRect = (LR() && LR().rowOwnRect(target, targetEditable)) || target.getBoundingClientRect();
+      global.MeldexNoteBlockMenu.open({
+        anchorRect: { top: targetRect.bottom, bottom: targetRect.bottom, left: targetRect.left, right: targetRect.right },
+        editable: targetEditable,
+        insertMode: true,
+        onSelect: (typeId) => { NBT().insertLineAfter(typeId, targetEditable, target); _hideHandle(); },
+        onClose: () => { if (LR()) LR().hideRowHighlight(); },
+      });
+    });
+    menu.appendChild(addBtn);
     for (const action of _rowActions(editable, info.block)) {
       const button = document.createElement('button');
       button.type = 'button'; button.className = 'gb-context-menu-item';
@@ -802,6 +859,7 @@
     if (_handle && _handle.isConnected) return _handle;
     const handle = document.createElement('div');
     handle.id = HANDLE_ID;
+    handle.classList.add('note-row-control-handle');
     // グリップ記号は2列×3行の点。縦書き（行が横に並ぶ）では90度回す必要があるが、
     // ホスト側の transform は境界シェイクのアニメーションが使うため内側の span を回す。
     handle.innerHTML = '<span class="block-drag-handle-glyph">⠿</span>';
@@ -825,27 +883,25 @@
         e.preventDefault(); _openBlockMenuFor(_hoverEditable, _hoverTargetBlock);
       }
     });
-    const add = document.createElement('button');
-    add.id = 'note-block-add'; add.type = 'button'; add.textContent = '+';
-    add.setAttribute('aria-label', 'この行の下に追加'); add.title = 'この行の下に追加';
-    add.setAttribute('aria-haspopup', 'menu');
-    add.tabIndex = -1; add.setAttribute('aria-hidden', 'true');
-    add.style.cssText = handle.style.cssText + 'cursor:pointer;border:0;background:var(--bg2);border-radius:4px;pointer-events:none;';
-    add.addEventListener('mousedown', (e) => e.preventDefault());
-    add.addEventListener('pointerenter', _onHandlePointerEnter);
-    add.addEventListener('pointerleave', _onHandlePointerLeave);
-    add.addEventListener('click', (e) => {
+    const rowSelect = document.createElement('input');
+    rowSelect.type = 'checkbox';
+    rowSelect.className = 'note-row-select-cb';
+    rowSelect.setAttribute('role', 'checkbox');
+    rowSelect.setAttribute('aria-label', '行を選択');
+    rowSelect.setAttribute('aria-checked', 'false');
+    rowSelect.tabIndex = -1;
+    rowSelect.setAttribute('aria-hidden', 'true');
+    rowSelect.style.cssText = 'position:fixed;left:0;top:0;width:16px;height:16px;margin:0;opacity:0;pointer-events:none;accent-color:var(--accent);z-index:10001;cursor:pointer;';
+    // ネイティブのポインタークリックを維持し、行選択の実クリックでもclickを発火させる。
+    // ハンドル側へのドラッグ開始だけは伝播を止めて本文編集へ渡さない。
+    rowSelect.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+    rowSelect.addEventListener('click', (e) => {
+      e.preventDefault();
       e.stopPropagation();
-      const editable = _hoverEditable, block = _hoverTargetBlock;
-      if (!block || !NBT()?.isEditableWritable(editable)) return;
-      global.MeldexNoteBlockMenu.open({
-        anchorRect: add.getBoundingClientRect(), editable, insertMode: true,
-        onSelect: (typeId) => { NBT().insertLineAfter(typeId, editable, block); _hideHandle(); },
-        onClose: () => { if (LR()) LR().hideRowHighlight(); },
-      });
+      _toggleRowSelect(_hoverTargetBlock);
     });
-    document.body.appendChild(add);
-    _addButton = add;
+    document.body.appendChild(rowSelect);
+    _rowSelect = rowSelect;
     _handle = handle;
     return handle;
   }

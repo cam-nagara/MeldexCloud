@@ -2,7 +2,7 @@
 <html data-standalone-app="viewer" data-standalone-cloud="viewer" data-meldex-cloud-app="viewer" lang="ja" spellcheck="false">
 <head>
   <base href="../../">
-  <meta name="meldex-app-version" content="0.7.1017">
+  <meta name="meldex-app-version" content="0.7.1032">
   <meta name="robots" content="noindex,nofollow,noarchive">
   <meta name="theme-color" content="#0b0d10">
   <meta name="mobile-web-app-capable" content="yes">
@@ -68,7 +68,8 @@
 <div class="bg-layer" id="bgA"></div>
 <div class="bg-layer" id="bgB"></div>
 <aside id="viewer-pages" aria-label="ページ一覧" hidden>
-  <div class="viewer-pages-header"><strong>ページ一覧</strong><button id="viewer-pages-close" class="tb-icon-btn" aria-label="ページ一覧を閉じる" title="ページ一覧を閉じる">×</button></div>
+  <div class="viewer-pages-header"><strong>ページ一覧</strong><span class="viewer-pages-header-actions"><button id="viewer-pages-settings-toggle" class="tb-icon-btn" type="button" aria-label="目次の設定を開く" title="目次の設定" aria-expanded="false" aria-controls="viewer-pages-settings-popup"><span class="ico ico-slidersHorizontal"></span></button><button id="viewer-pages-close" class="tb-icon-btn" aria-label="ページ一覧を閉じる" title="ページ一覧を閉じる">×</button></span></div>
+  <div id="viewer-pages-settings-popup" class="viewer-pages-settings-popup" hidden>
   <div class="viewer-pages-settings">
     <label>表示<select id="viewer-pages-mode" class="tb-select"><option value="single">単ページ</option><option value="spread">見開き</option></select></label>
     <label>開始ページ<select id="viewer-pages-first" class="tb-select"><option value="left">左ページ</option><option value="right">右ページ</option></select></label>
@@ -80,6 +81,7 @@
       <label>サムネイルの大きさ<input id="viewer-pages-thumbnail-size" class="gb-range" type="range" min="48" max="320" value="104"></label>
       <label><input id="viewer-pages-thumbnail-fit" type="checkbox" checked>フィット</label>
     </div>
+  </div>
   </div>
   <div id="viewer-pages-status" role="status" aria-live="polite"></div>
   <div id="viewer-pages-load-status" role="status" aria-live="polite"></div>
@@ -107,6 +109,8 @@
 
 <div id="controls" class="gb-toolbar gb-toolbar-main gb-toolbar-viewer">
   <button id="btn-viewer-main-menu" class="tb-app-icon tb-main-menu-btn" data-app-icon="media" data-gb-tooltip-key="toolbar.mainMenu" type="button" title="メインメニュー" aria-label="ビューワーのメインメニュー" aria-haspopup="menu" aria-expanded="false" data-e2e-id="viewer-main-menu"></button>
+  <span id="viewer-file-icon" class="tb-file-icon viewer-file-icon" data-file-icon-app="page" data-file-icon-static="true" data-file-icon-type="page" role="img" aria-label="開いているファイルのアイコン"></span>
+  <span id="viewer-file-title" class="tb-title tb-file-title viewer-file-title" title=""></span>
   <button id="btn-page-list" class="tb-icon-btn" title="ページ一覧" aria-label="ページ一覧" aria-expanded="false" aria-controls="viewer-pages"><span class="ico ico-list"></span></button>
   <!-- 前後のフォルダのアイコン（skipBack / skipForward）は共通のアイコン置換表に無いため、viewer-controls.js が描画する -->
   <button id="btn-prev-folder" class="tb-icon-btn" title="前のフォルダ (↑)" aria-label="前のフォルダ" data-e2e-id="viewer-prev-folder" data-shortcut-id="viewer.prevFolder"></button>
@@ -166,6 +170,7 @@
 <script src="viewer-pdf-renderer.js"></script>
 <script src="viewer-text-layer.js"></script>
 <script src="gb-ui.js"></script>
+<script src="gb-file-icons.js"></script>
 <script src="meldex-local-model-ui.js"></script>
 <script src="viewer-visual-controls.js"></script>
 <script src="viewer-ocr-controls.js"></script>
@@ -195,6 +200,7 @@
 </script>
 <script src="viewer-controls.js"></script>
 <script src="viewer-page-list.js"></script>
+<script src="viewer-page-list-settings.js"></script>
 <script src="gb-crop-box.js"></script>
 <script src="viewer-page-edit.js"></script>
 <!-- アノテートのフロートパネルは本体と同じ共通カラーパレットを開く（gb-color-palette.js） -->

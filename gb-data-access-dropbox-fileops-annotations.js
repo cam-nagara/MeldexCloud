@@ -225,9 +225,23 @@ async function _writeAnnotationRecord(provider, record, options = {}) {
     }
     saveOptions = { expectedRevision: current.revision };
   }
-  await adapter.save(kind, docId, record, saveOptions);
+  if (!record.target_identity) {
+    record = await _annotationTargetResolver().prepareWrite({
+      provider, adapter, boundary: adapter.describe().boundary, record,
+      operationId: `annotation-write:${docId}`,
+    });
+  }
+  const resolver = _annotationTargetResolver();
+  const [written, indexBase] = await Promise.allSettled([
+    adapter.save(kind, docId, record, saveOptions),
+    adapter.load(kind, resolver.INDEX_ID),
+  ]);
+  // Both operations must finish even when one fails: a retry must not race
+  // a write still running from the previous request.
+  if (written.status === 'rejected') throw written.reason;
+  if (indexBase.status === 'rejected') throw indexBase.reason;
   const migrated = await _migrateAnnotationStoredRecord(provider, adapter, docId);
-  await _annotationTargetResolver().indexUpsert(adapter, kind, migrated.record?.payload || record);
+  await resolver.indexUpsert(adapter, kind, migrated.record?.payload || record, { baseRecord: indexBase.value });
   return migrated.record?.payload || record;
 }
 

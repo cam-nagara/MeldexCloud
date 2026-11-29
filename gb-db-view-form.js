@@ -500,7 +500,7 @@ function _buildFormInputRow(prop, cfg, ptc) {
     const empty = document.createElement('option');
     empty.value = '';
     input.appendChild(empty);
-    (ptc.options || []).forEach(o => {
+    [...new Set(ptc.options || [])].forEach(o => {
       const option = document.createElement('option');
       option.value = o;
       option.textContent = o;

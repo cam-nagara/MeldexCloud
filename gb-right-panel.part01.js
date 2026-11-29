@@ -28,7 +28,34 @@ function _normalizeRightPanelTabName(tabName) {
 }
 
 let _lastRpAnnotationCurrentTarget = '';
-const _RP_ANNOTATION_LIST_QUERY = 'limit=0';
+// 一覧は無制限のpayloadを一度に受け取らない。サーバーのoffsetと組み合わせて
+// PDF全ページ・全状態でも段階取得する（編集APIの取得契約は変更しない）。
+// API上限までのカード安全な投影は1往復にして、通常の大量一覧の待ち時間を
+// 増やさない。10,000件を超える場合だけoffsetで追加取得する。
+const _RP_ANNOTATION_LIST_PAGE_SIZE = 10000;
+const _RP_ANNOTATION_LIST_QUERY = 'limit=' + _RP_ANNOTATION_LIST_PAGE_SIZE;
+
+async function _fetchRpAnnotationRows(target, { pages = false, requestOptions = {} } = {}) {
+  const rows = [];
+  const seenIds = new Set();
+  for (let offset = 0; ; offset += _RP_ANNOTATION_LIST_PAGE_SIZE) {
+    const params = `${_RP_ANNOTATION_LIST_QUERY}&offset=${offset}`
+      + '&summary=1'
+      + (pages ? '&pages=1' : '')
+      + (target ? '&target=' + encodeURIComponent(target) : '');
+    const page = await apiFetch('/annotations?' + params, requestOptions) || [];
+    const fresh = page.filter(row => {
+      const key = row?.id ? `id:${row.id}` : `row:${JSON.stringify(row)}`;
+      if (seenIds.has(key)) return false;
+      seenIds.add(key); return true;
+    });
+    rows.push(...fresh);
+    // Browser fixtures and older providers may ignore pagination and return their
+    // complete result. Treat that as one complete response instead of looping.
+    if (page.length < _RP_ANNOTATION_LIST_PAGE_SIZE || fresh.length === 0) break;
+  }
+  return rows;
+}
 
 function _isRpAnnotationConcreteTarget(value) {
   const target = String(value || '').trim();
@@ -50,6 +77,16 @@ function _rememberRpAnnotationCurrentTarget(target) {
 function _resolveRpAnnotationCurrentTarget() {
   const panel = document.getElementById('rp-annotation');
   const search = document.getElementById('rp-ann-search');
+  const embeddedFrame = window._meldexEmbeddedViewerFrame;
+  if (embeddedFrame && (!embeddedFrame.isConnected || !embeddedFrame.getClientRects?.().length)) {
+    // 閉じたフォルダ埋込みPDFの前回対象を、次のフォルダ/タブ解決へ持ち越さない。
+    window._meldexEmbeddedViewerFrame = null;
+    window._meldexEmbeddedViewerFilePath = '';
+    window._meldexEmbeddedViewerPaneId = '';
+    _lastRpAnnotationCurrentTarget = '';
+    if (panel) delete panel.dataset.currentTarget;
+    if (search) delete search.dataset.currentTarget;
+  }
   const targetFilter = _readRpAnnotationTargetFilter(search);
   const candidates = [
     (typeof GBPaneBridge !== 'undefined' && typeof GBPaneBridge.getCurrentAnnotationTarget === 'function')
@@ -255,6 +292,8 @@ async function loadRpAnnotationList(options = {}) {
   const requestOptions = { foreground: list.getClientRects().length > 0, signal: controller.signal };
   list._rpAnnotationObserver?.disconnect();
   list._rpAnnotationObserver = null;
+  list._rpAnnotationImageObserver?.disconnect();
+  list._rpAnnotationImageObserver = null;
   list.dataset.annotationTotal = '0';
   list.innerHTML = '<div style="padding:12px;text-align:center;color:var(--fg2);font-size:12px;">読み込み中...</div>';
   const viewMode = document.getElementById('rp-ann-view')?.value || localStorage.getItem('rp-ann-view-mode') || 'preview';
@@ -310,7 +349,7 @@ async function loadRpAnnotationList(options = {}) {
       const queries = window.MeldexRuntimeAdapter?.isBrowserDataMode?.()
         ? currentTargetCandidates : currentTargetCandidates.slice(0, 1);
       const pages = await Promise.all(queries.map(candidate =>
-        apiFetch('/annotations?' + _RP_ANNOTATION_LIST_QUERY + (wholePdf ? '&pages=1' : '') + '&target=' + encodeURIComponent(candidate), requestOptions)));
+        _fetchRpAnnotationRows(candidate, { pages: wholePdf, requestOptions })));
       for (const rows of pages) {
         (rows || []).forEach(row => {
           if (row?.id && !byId.has(row.id)) byId.set(row.id, row);
@@ -318,7 +357,7 @@ async function loadRpAnnotationList(options = {}) {
       }
       items = [...byId.values()];
     } else {
-      items = await apiFetch('/annotations?' + _RP_ANNOTATION_LIST_QUERY, requestOptions);
+      items = await _fetchRpAnnotationRows('', { requestOptions });
     }
     if (revision !== _rpAnnotationListRevision) return;
     const norm = snapshot ? items : (items || []).map(_normalizeAnnotationRow);
@@ -834,6 +873,7 @@ function _renderRpAnnotationBatches(container, items, build) {
       _rpAnnotationTime._batchCache = previousTimes; _rpAnnotationFileLabel._batchCache = previousLabels;
     }
     more.before(fragment);
+    _activateRpDeferredAnnotationImages(container);
     if (count === items.length) { more.remove(); container._rpAnnotationObserver?.disconnect(); container._rpAnnotationObserver = null; }
     else more.textContent = `さらに表示（残り ${items.length - count}件）`;
   };
@@ -842,6 +882,40 @@ function _renderRpAnnotationBatches(container, items, build) {
     container._rpAnnotationObserver = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) append(); }, { root: container, rootMargin: '100px' });
     container._rpAnnotationObserver.observe(more);
   }
+}
+
+function _activateRpDeferredAnnotationImages(container) {
+  if (!container || typeof container.querySelectorAll !== 'function') return;
+  if (typeof IntersectionObserver === 'undefined') {
+    container.querySelectorAll('[data-rp-deferred-src]').forEach(element => {
+      const source = element.dataset.rpDeferredSrc || '';
+      if (element.tagName?.toLowerCase() === 'image') element.setAttribute('href', source);
+      else element.src = source;
+      delete element.dataset.rpDeferredSrc;
+    });
+    return;
+  }
+  if (!container._rpAnnotationImageObserver) {
+    container._rpAnnotationImageObserver = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const element = entry.target;
+        const source = element.dataset.rpDeferredSrc || '';
+        if (!source) continue;
+        if (element.tagName?.toLowerCase() === 'image') element.setAttribute('href', source);
+        else {
+          element.src = source;
+          if (typeof MeldexImageLoading !== 'undefined' && !element._rpImageTracked) {
+            element._rpImageTracked = true;
+            MeldexImageLoading.track?.(element, { host: element.parentElement, errorMode: 'silent' });
+          }
+        }
+        delete element.dataset.rpDeferredSrc;
+        container._rpAnnotationImageObserver.unobserve(element);
+      }
+    }, { root: container, rootMargin: '120px' });
+  }
+  container.querySelectorAll('[data-rp-deferred-src]').forEach(element => container._rpAnnotationImageObserver.observe(element));
 }
 
 // Phase 5-b: ファイル名・ユーザー名(生値。ローカル利用時は「local」)に続けて、
@@ -940,6 +1014,14 @@ function _rpAnnotationFileRawUrl(path) {
   }
   const base = (typeof API_BASE !== 'undefined' && API_BASE) ? API_BASE : '/api';
   return new URL(String(base).replace(/\/+$/, '') + '/file-raw?path=' + encodeURIComponent(path), window.location.href).toString();
+}
+
+function _rpAnnotationThumbnailUrl(path, size = 640) {
+  if (typeof MeldexResourceUrl !== 'undefined' && typeof MeldexResourceUrl.apiUrl === 'function') {
+    try { return MeldexResourceUrl.apiUrl('/thumbnail', { path, size }); } catch { /* フォールバックへ */ }
+  }
+  const base = (typeof API_BASE !== 'undefined' && API_BASE) ? API_BASE : '/api';
+  return new URL(String(base).replace(/\/+$/, '') + '/thumbnail?path=' + encodeURIComponent(path) + '&size=' + encodeURIComponent(size), window.location.href).toString();
 }
 
 // Meldex内D&D(gb-dnd の共通ペイロード。フォルダツリー等の既存の受け手が
@@ -1110,9 +1192,17 @@ function _buildRpScreenshotPreview(a) {
   }
   const img = document.createElement('img');
   img.className = 'rp-ann-screenshot-thumb rp-ann-preview-image';
-  img.src = _rpAnnotationFileRawUrl(imagePath);
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  img.dataset.rpDeferredSrc = _rpAnnotationThumbnailUrl(imagePath);
+  img.dataset.rpDeferredFallback = _rpAnnotationFileRawUrl(imagePath);
   img.alt = a.data?.source_file || imagePath.split(/[\\/]/).pop() || 'スクリーンショット';
   img.onerror = () => {
+    if (img.dataset.rpDeferredFallback && !img.dataset.rpRawFallbackUsed) {
+      img.dataset.rpRawFallbackUsed = '1';
+      img.src = img.dataset.rpDeferredFallback;
+      return;
+    }
     img.style.display = 'none';
     const fallback = document.createElement('div');
     fallback.className = 'rp-ann-screenshot-fallback';
@@ -1122,7 +1212,6 @@ function _buildRpScreenshotPreview(a) {
     wrap.appendChild(fallback);
   };
   wrap.appendChild(img);
-  window.MeldexImageLoading?.track?.(img, { host: wrap, errorMode: 'silent' });
   return wrap;
 }
 
@@ -1196,7 +1285,15 @@ function _buildRpImageBackedShapePreview(a) {
   // 共通の描線表示は overflow:visible。下敷きの画像が枠の外へはみ出さないよう切り取る。
   svg.style.overflow = 'hidden';
   const image = document.createElementNS(_RP_SVG_NS, 'image');
-  image.setAttribute('href', _rpAnnotationFileRawUrl(imagePath.replace(/#.*$/, '')));
+  const imageSourcePath = imagePath.replace(/#.*$/, '');
+  image.dataset.rpDeferredSrc = _rpAnnotationThumbnailUrl(imageSourcePath);
+  image.dataset.rpDeferredFallback = _rpAnnotationFileRawUrl(imageSourcePath);
+  image.addEventListener('error', () => {
+    if (image.dataset.rpDeferredFallback && !image.dataset.rpRawFallbackUsed) {
+      image.dataset.rpRawFallbackUsed = '1';
+      image.setAttribute('href', image.dataset.rpDeferredFallback);
+    }
+  });
   image.setAttribute('x', '0');
   image.setAttribute('y', '0');
   image.setAttribute('width', String(mediaWidth));

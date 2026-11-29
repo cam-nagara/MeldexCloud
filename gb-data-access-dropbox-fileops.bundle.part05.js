@@ -1,3 +1,30 @@
+      if (!_productionReservedEntryProperties(dst).length) continue;
+      const snapshot = meta.files.find(row => row?.rel_path === relPath);
+      if (!snapshot?.content_base64) throw new Error('バージョン内のファイルが見つかりません');
+      const binary = atob(snapshot.content_base64);
+      _rejectProductionLegacyEntryContent(dst, new TextDecoder().decode(Uint8Array.from(binary, char => char.charCodeAt(0))));
+    }
+    if (typeof provider.uploadBytesConditional !== 'function') throw new Error('安全な条件付き復元を利用できません');
+    const baseline = await _folderRestoreBaseline(provider, normalized, meta.files || []);
+    if (options.restore_revision && options.restore_revision !== baseline.token) {
+      throw Object.assign(new Error('確認後にフォルダ内のファイルが更新されました。再確認してください'), { status: 409 });
+    }
+    for (const plan of baseline.plans) {
+      const file = meta.files.find(file => file.rel_path === plan.relPath);
+      if (typeof file.content_base64 !== 'string') throw new Error('保存版の内容がありません');
+      plan.nextBytes = Uint8Array.from(atob(file.content_base64), char => char.charCodeAt(0));
+      await window.MeldexFileLockStore?.requireUnlocked?.(provider, plan.path, { action: 'folder-version-restore' });
+    }
+    const backup = await _saveFolderVersion(provider, normalized, { auto: true, label: 'pre_restore', include_annotations: meta.annotation_snapshot != null });
+    const committed = [];
+    try {
+      for (const plan of baseline.plans) {
+        await window.MeldexFileLockStore?.requireUnlocked?.(provider, plan.path, { action: 'folder-version-restore' });
+        const saved = await provider.uploadBytesConditional(plan.path, plan.nextBytes, plan.revision);
+        const revision = String(saved?.rev || saved?.revision || '');
+        committed.push({ plan, revision });
+        if (!revision) throw new Error('復元後の更新情報を確認できません');
+        const readback = await _readConflictSnapshot(provider, plan.path);
         if (readback.sha256 !== await _conflictSnapshotSha256(plan.nextBytes)) throw new Error('復元後の内容が一致しません');
       }
       await _restoreVersionAnnotations(provider, normalized, meta.annotation_snapshot, options.annotation_revision);
@@ -871,30 +898,3 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         created: stats.modified,
         modified: stats.modified,
         size: stats.size,
-        kind: 'file',
-      };
-    }
-
-    if (pathname === '/folder-links' && method === 'GET') {
-      const provider = await _requirePwaProvider('read');
-      let folderPath = _normalizeFolderPath(url.searchParams.get('folder') || '');
-      const folderId = String(url.searchParams.get('folder_id') || '').trim();
-      if (!folderPath && folderId) folderPath = await _findPathByFileId(provider, folderId);
-      const result = [];
-      for (const link of (await _folderLinksForProvider(provider)).filter((row) => (folderId ? row.folder_id === folderId : row.folder_path === folderPath))) {
-        result.push({
-          file_id: link.file_id,
-          path: link.path,
-          name: _displayLabelForPath(link.path, ''),
-          exists: !!(await _resolveEntryHandle(provider, link.path)),
-          linked: true,
-          link_folder_path: link.folder_path || folderPath,
-        });
-      }
-      return result;
-    }
-
-    const folderLinkRoute = internals._handleFolderLinkBatchRoute;
-    const folderLinkBatchResult = typeof folderLinkRoute === 'function'
-      ? await folderLinkRoute(pathname, method, body) : undefined;
-    if (folderLinkBatchResult !== undefined) return folderLinkBatchResult;

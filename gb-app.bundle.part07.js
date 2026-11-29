@@ -1,3 +1,36 @@
+  const showOpenLoading = !openOpts.silent
+    && !openOpts.skipGlobalUi
+    && typeof showLoading === 'function'
+    && typeof hideLoading === 'function';
+  const prevView = state.view;
+  const prevBoardPath = state.currentBoardPath;
+  const currentTitleEl = document.getElementById('current-title');
+  const prevTitle = currentTitleEl ? currentTitleEl.textContent : '';
+  const restorePreviousView = () => {
+    if (navPushedBeforeLoad && requestedPane && requestedTab && requestedTabSnapshot) {
+      Object.assign(requestedTab, requestedTabSnapshot.fields);
+      requestedTab.navHistory = requestedTabSnapshot.navHistory;
+      requestedTab.navIndex = requestedTabSnapshot.navIndex;
+      requestedPane.activeTabIndex = requestedTabIndex;
+      if (typeof GBLayout !== 'undefined' && typeof GBLayout.render === 'function') GBLayout.render();
+      if (typeof GBLayout !== 'undefined' && typeof GBLayout.saveLayout === 'function') GBLayout.saveLayout({ immediate: true });
+    }
+    state.currentBoardPath = prevBoardPath || null;
+    if (currentTitleEl && !openOpts.skipGlobalUi) currentTitleEl.textContent = prevTitle;
+    if (!openOpts.skipShowView && prevView && prevView !== 'board') showView(prevView);
+    else if (!openOpts.skipStateView) state.view = prevView || '';
+  };
+  const loading = showOpenLoading ? showLoading('ボードを読み込み中...', { key: 'board:' + path }) : null;
+  try {
+    if (!openOpts.skipStateView) state.view = 'board';
+    state.currentBoardPath = path;
+    if (!openOpts.skipHistoryScope && typeof historySetScope === 'function') historySetScope('');
+    // ペインブリッジでは board はコンポーネント型なので、showView('board') 自体は
+    // DOMをマウントしない。先にnavPushして対象のCanvasComponentをマウントし、
+    // そのコンポーネントが開始した読込を待つ。既存キャンバスからの切替も同じ順序にし、
+    // 読込後のタブ再構築が取得済みモデルを古いdumpで置き換えないようにする。
+    if (!openOpts.skipNavPush
+      && typeof navPush === 'function'
       && typeof GBPaneBridge !== 'undefined'
       && GBPaneBridge?.initialized) {
       // ツリーやサブパネルをクリックすると activePane はその補助パネルになる。
@@ -865,36 +898,3 @@ function _sendHeartbeat() {
         const applyMany = window.MeldexImportSheetTemplates?.applyMany;
         if (typeof applyMany !== 'function') return false;
         await applyMany('web-clipper', changedSheetPaths);
-        return true;
-      };
-      if (_webclipDirectoryRevision === null) {
-        if (!(await applyChangedSheetTemplates())) return;
-        _webclipDirectoryRevision = revision;
-        return;
-      }
-      if (_webclipDirectoryRevision === revision) return;
-      const isCurrent = () => {
-        const active = typeof document === 'undefined' ? null : document.activeElement;
-        const input = active?.closest?.('input, textarea, [contenteditable="true"]');
-        const controls = ['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file', 'hidden', 'image'];
-        return !(active?.isContentEditable || input && !controls.includes(input.type));
-      };
-      // Recheck after asynchronous tree refresh, too: editing can start meanwhile.
-      if (!isCurrent()) return;
-      let result;
-      if (typeof window.refreshFolderAfterExternalChange === 'function') {
-        result = await window.refreshFolderAfterExternalChange({ isCurrent });
-      } else if (typeof refreshOutliner === 'function') {
-        result = await refreshOutliner({ force: true, coalesce: true, reason: 'webclip-directory-change' });
-      } else return;
-      if (result === false || Array.isArray(result) && result.some(row => row?.status === 'rejected')) return;
-      if (!(await applyChangedSheetTemplates())) return;
-      _webclipDirectoryRevision = revision;
-    })
-    .catch(() => {})
-    .finally(() => { _heartbeatInFlight = null; });
-  return _heartbeatInFlight;
-}
-
-function _startHeartbeat() {
-  _sendHeartbeat();

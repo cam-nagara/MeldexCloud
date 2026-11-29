@@ -229,6 +229,18 @@
     }
   }
 
+  async function refreshViewConfigHistory(dbPath, scope) {
+    const matches = target => target?.connected && target.path === dbPath
+      && (typeof scope !== 'string' || target.scope === scope);
+    for (const root of document.querySelectorAll('[data-meldex-entity-detail]')) {
+      const controller = root._meldexEntityDetailController;
+      if (!matches(controller?.viewConfigHistoryTarget?.())) continue;
+      await controller.ready;
+      if (root._meldexEntityDetailController !== controller || !matches(controller.viewConfigHistoryTarget())) continue;
+      await controller.refreshViewConfig?.();
+    }
+  }
+
   function mount(rootOrOptions, path, surface, readOnly) {
     const options = rootOrOptions?.nodeType
       ? { root: rootOrOptions, path, surface, readOnly }
@@ -312,10 +324,12 @@
       return true;
     }
 
-    async function refreshAttachmentsOnly(selectedId) {
+    async function refreshAttachmentsOnly(selectedId, refreshOptions = {}) {
       const refreshSeq = ++state.attachmentRefreshSeq;
+      const localViewConfigOnly = refreshOptions.localViewConfigOnly === true;
       try {
-        const refreshed = await apiFetch('/entity?path=' + encodeURIComponent(state.path), { silentError: true });
+        let refreshed = localViewConfigOnly ? null
+          : await apiFetch('/entity?path=' + encodeURIComponent(state.path), { silentError: true });
         if (state.disposed || root.dataset.meldexEntityDetail !== id || refreshSeq !== state.attachmentRefreshSeq) {
           return false;
         }
@@ -327,6 +341,9 @@
         }
         if (currentSection._linkedFiles && !await currentSection._linkedFiles.dispose()) return false;
         if (state.disposed || refreshSeq !== state.attachmentRefreshSeq) return false;
+        // Layout settings change neither attachments nor the record's CAS base.
+        // Read the current snapshot after linked editors finish flushing.
+        if (localViewConfigOnly) refreshed = state.data;
         const nextSectionData = {
           ...(state.data || {}),
           entry_attachments: Array.isArray(refreshed?.entry_attachments) ? refreshed.entry_attachments : [],
@@ -359,7 +376,7 @@
         // 場合まで本文側のCAS基準を進めると、その変更を次回保存で上書きできて
         // しまう。取得本文が現在の保存済みbaselineと一致し、保存処理も進行中で
         // ない時だけ、添付操作によるrevision更新として追随する。
-        const bodyBaselineUnchanged = !state.saving
+        const bodyBaselineUnchanged = !localViewConfigOnly && !state.saving
           && refreshed?.page_content != null
           && String(refreshed.page_content) === String(state.editor?.dataset.lastSavedMd || '');
         state.data = {
@@ -707,7 +724,7 @@
           if (sessionTab && sessionTab !== state.currentTopicLayoutId) state.currentTopicLayoutId = sessionTab;
           const selected = state.currentTopicLayoutId && state.currentTopicLayoutId !== (window.GBEntityLayout?.COLUMNS_TAB_ID || 'columns')
             ? layoutTabPrefix + state.currentTopicLayoutId : undefined;
-          await refreshAttachmentsOnly(selected);
+          await refreshAttachmentsOnly(selected, { localViewConfigOnly: true });
           const layouts = (typeof getDbViewConfig === 'function' ? getDbViewConfig(parent).entityLayouts : null) || [];
           const keep = layouts.some(layout => layout.id === state.currentTopicLayoutId) ? state.currentTopicLayoutId : (window.GBEntityLayout?.COLUMNS_TAB_ID || 'columns');
           if (typeof renderEntityPropsGridInto === 'function') {
@@ -952,6 +969,12 @@
       get editor() { return state.editor; },
       valueHistoryTarget() { return { path: state.path, entryId: state.valueHistoryEntryId || '', connected: root.isConnected && !state.disposed,
         scope: typeof options.historyScope === 'function' ? options.historyScope() : options.historyScope }; },
+      viewConfigHistoryTarget() { return { path: state.parentDb, connected: root.isConnected && !state.disposed,
+        scope: state.topicHistoryScope?.() || '' }; },
+      refreshViewConfig() {
+        if (state.disposed || !root.isConnected) return false;
+        return state.topicLayoutContext?.().rerender?.() || false;
+      },
       flush, dispose, rerender, refreshValueProperty: (property, snapshot) => state.refreshValueProperty?.(property, snapshot) || false, ready: null,
     };
     controller.ready = Promise.resolve(previousDispose).catch(() => false).then(saved => {
@@ -982,5 +1005,5 @@
 
   // 直接エントリを描画するCloudモバイル経路も、同じ閲覧専用・編集ロック判定を
   // 再利用できるよう公開する。判定の二重実装を作らない。
-  window.MeldexEntityDetail = { mount, resolveReadOnly };
+  window.MeldexEntityDetail = { mount, resolveReadOnly, refreshViewConfigHistory };
 })();

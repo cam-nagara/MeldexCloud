@@ -267,7 +267,10 @@
         method: 'PUT',
         body: JSON.stringify(_lockBody(normalized, options)),
       });
-      const entry = response?.entry || null;
+      const received = response?.entry || null;
+      // Native responses omit this request-only check flag. Remember a
+      // successful descendant check locally, without mutating a signed record.
+      const entry = received && needsDescendantCheck ? { ...received, include_descendants: true } : received;
       if (entry) localLocks.set(normalized, entry);
       _startHeartbeat();
       return entry;

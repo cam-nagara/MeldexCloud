@@ -13,7 +13,7 @@
   let hostSequence = 0;
   const geometryIds = new WeakMap();
   let geometrySequence = 0;
-  const externalClass = value => String(value || '').split(/\s+/).filter(name => name && name !== hiddenClass && name !== 'gb-toolbar-overflow-host' && name !== 'gb-tbo-title-compact').join(' ');
+  const externalClass = value => String(value || '').split(/\s+/).filter(name => name && name !== hiddenClass && name !== 'gb-toolbar-overflow-host' && name !== 'gb-tbo-title-compact' && name !== 'tb-autohide-hold').join(' ');
   const matches = (el, selectors) => selectors.some(selector => el.matches(selector));
   const label = el => el.getAttribute('aria-label') || el.title || el.textContent.trim() || '操作';
   const controls = el => (el.matches('button, select, input:not([type="hidden"])') ? [el]
@@ -148,7 +148,7 @@
     const compactTitle = toolbar.matches('.gb-toolbar-main')
       ? Array.from(toolbar.children).find(el => el.matches('.tb-file-title'))
       : null;
-    compactTitle?.classList.remove('gb-tbo-title-compact');
+    if (compactTitle?.classList.contains('gb-tbo-title-compact')) compactTitle.classList.remove('gb-tbo-title-compact');
     const before = entry.overflow;
     // 付いていないクラスの削除も変更通知になり、他の監視を起こすため、付いている時だけ外す。
     Array.from(toolbar.children).forEach(el => { if (el.classList.contains(hiddenClass)) el.classList.remove(hiddenClass); });
@@ -178,10 +178,29 @@
       // data-toolbar-overflow-priority の付いた群れ（フォルダ表示の「追加」等）も最後まで残す。
       const keepsLonger = el => matches(el, entry.priority) || el.matches('[data-toolbar-overflow-priority]');
       candidates.sort((a, b) => Number(keepsLonger(a)) - Number(keepsLonger(b)) || items.indexOf(b) - items.indexOf(a));
-      for (const el of candidates) {
-        if (fits()) break;
-        el.classList.add(hiddenClass);
-        removed.add(el);
+      const flow = getComputedStyle(toolbar);
+      if (toolbar.matches('.gb-form-app-toolbar') && ['flex', 'inline-flex'].includes(flow.display)
+          && flow.flexWrap === 'nowrap' && ['row', 'row-reverse'].includes(flow.flexDirection) && candidates.length) {
+        // The Form's single flex row fits monotonically as this ordered prefix
+        // is retired. Keep the same priority/order without a layout per button.
+        const hidePrefix = count => candidates.forEach((el, index) => el.classList.toggle(hiddenClass, index < count));
+        if (!fits()) {
+          let low = 1, high = candidates.length;
+          while (low < high) {
+            const count = Math.floor((low + high) / 2);
+            hidePrefix(count);
+            if (fits()) high = count;
+            else low = count + 1;
+          }
+          hidePrefix(low);
+          candidates.slice(0, low).forEach(el => removed.add(el));
+        }
+      } else {
+        for (const el of candidates) {
+          if (fits()) break;
+          el.classList.add(hiddenClass);
+          removed.add(el);
+        }
       }
       // Keep the 240px title contract until all movable operations have been
       // retired. Only an extremely narrow host may compact the title itself.
@@ -198,7 +217,12 @@
   function geometrySignature(entry) {
     const { toolbar, more } = entry;
     const style = getComputedStyle(toolbar);
-    const nodes = [...toolbar.querySelectorAll('*')].filter(el => el !== more && !more.contains(el));
+    // Native option data affects the toolbar only through the select's rendered
+    // size. Measure that size, so fixed/clamped selectors can refresh their data
+    // without invalidation while intrinsic-width changes still trigger layout.
+    const nodes = [...toolbar.children].filter(el => el !== more && !el.hidden)
+      .flatMap(el => [el, ...el.querySelectorAll('*')]).filter(el => !more.contains(el)
+        && (!el.closest('option, optgroup') || el.closest('.' + hiddenClass)));
     return JSON.stringify([toolbar.clientWidth, toolbar.clientHeight, innerWidth, innerHeight,
       externalClass(toolbar.className), toolbar.getAttribute('style'),
       document.documentElement.className, document.documentElement.getAttribute('style'),
@@ -208,8 +232,10 @@
       document.body.getAttribute('style'), style.font, style.zoom,
       entry.keep, entry.priority, nodes.map(el => {
         if (!geometryIds.has(el)) geometryIds.set(el, ++geometrySequence);
+        const selectBox = el.tagName === 'SELECT' ? el.getBoundingClientRect() : null;
         return [geometryIds.get(el), el.tagName, externalClass(el.className?.baseVal ?? el.className),
         el.getAttribute('style'), el.hidden, el.getAttribute('width'), el.getAttribute('size'),
+        selectBox ? [selectBox.width, selectBox.height] : null,
         el.matches('[data-toolbar-fixed-text], [data-toolbar-fixed-text] *') ? '' :
           [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('')]; })]);
   }
@@ -281,7 +307,7 @@
     more.setAttribute('aria-expanded', 'false');
     more.hidden = true;
     const entry = { toolbar, more, overflow: [], keep: opts.keep || [], priority: opts.priority || [],
-      stableGeometry: opts.stableGeometry === undefined ? toolbar.matches('.folder-toolbar, #sidebar-search-bar') : !!opts.stableGeometry };
+      stableGeometry: opts.stableGeometry === undefined ? toolbar.matches('.folder-toolbar, #sidebar-search-bar, .gb-form-app-toolbar') : !!opts.stableGeometry };
     registry.set(toolbar, entry);
     toolbar.classList.add('gb-toolbar-overflow-host');
     toolbar.appendChild(more);
@@ -295,8 +321,13 @@
 
   function scan(root) {
     if (root.nodeType !== 1) return;
-    if (root.matches(hosts) && !root.parentElement?.closest(hosts)) setup(root);
-    root.querySelectorAll(hosts).forEach(toolbar => { if (!toolbar.parentElement?.closest(hosts)) setup(toolbar); });
+    const register = toolbar => {
+      const entry = registry.get(toolbar);
+      if (entry && entry.more.parentElement === toolbar && toolbar.lastElementChild === entry.more) schedule(toolbar);
+      else setup(toolbar);
+    };
+    if (root.matches(hosts) && !root.parentElement?.closest(hosts)) register(root);
+    root.querySelectorAll(hosts).forEach(toolbar => { if (!toolbar.parentElement?.closest(hosts)) register(toolbar); });
   }
   function start() {
     scan(document.body);
@@ -358,7 +389,7 @@
  * それ以外の操作はビューワーと同じく使う時だけ表示する。行は残すので本文の位置は動かない。
  * 表示する条件（CSSは gb-toolbar-overflow.css）: ツールバーへのマウス、キーボードのフォーカス、
  * ツールバーから開いたメニューやポップアップが開いている間。隠すのは条件が消えて少し経ってから。
- * 設定「ツールバーを自動で隠す」（localStorage 'meldex-toolbar-autohide' が '0' でオフ。既定オン）。 */
+ * 設定「ツールバーを自動で隠す」（localStorage 'meldex-toolbar-autohide' が '1' でオン。既定オフ）。 */
 (function () {
   'use strict';
   if (window.MeldexToolbarAutoHide) return;
@@ -372,18 +403,23 @@
   let timer = 0;
 
   function isEnabled() {
-    try { return localStorage.getItem(KEY) !== '0'; } catch { return true; }
+    try { return localStorage.getItem(KEY) === '1'; } catch { return false; }
   }
   function applyRootState() {
     document.documentElement.dataset.toolbarAutohide = isEnabled() ? 'on' : 'off';
   }
   function setEnabled(enabled) {
     try {
-      if (enabled) localStorage.removeItem(KEY);
+      if (enabled) localStorage.setItem(KEY, '1');
       else localStorage.setItem(KEY, '0');
     } catch { /* 保存できない環境でもこの画面には反映する */ }
     applyRootState();
     window.dispatchEvent(new CustomEvent('meldex:toolbar-autohide-change', { detail: { enabled: !!enabled } }));
+  }
+  function clearSetting() {
+    try { localStorage.removeItem(KEY); } catch { /* 保存できない環境でも既定値へ戻す */ }
+    applyRootState();
+    window.dispatchEvent(new CustomEvent('meldex:toolbar-autohide-change', { detail: { enabled: false } }));
   }
   function visiblePopups(toolbar) {
     const found = [];
@@ -432,7 +468,7 @@
       window.dispatchEvent(new CustomEvent('meldex:toolbar-autohide-change', { detail: { enabled: isEnabled() } }));
     });
   }
-  window.MeldexToolbarAutoHide = Object.freeze({ KEY, TOOLBAR, isEnabled, setEnabled, applyRootState, hold });
+  window.MeldexToolbarAutoHide = Object.freeze({ KEY, TOOLBAR, isEnabled, setEnabled, clearSetting, applyRootState, hold });
   applyRootState();
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
   else start();

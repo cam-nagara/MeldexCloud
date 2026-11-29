@@ -220,6 +220,11 @@ function showFolderPreview(item) {
         applyPreviewSwitch(false);
       }
     } else {
+      if (existingIframe && window._meldexEmbeddedViewerFrame === existingIframe) {
+        window._meldexEmbeddedViewerFrame = null;
+        window._meldexEmbeddedViewerFilePath = '';
+        window._meldexEmbeddedViewerPaneId = '';
+      }
       previewPane.innerHTML = '';
       previewPane.appendChild(_renderPreviewContent(item));
       window.MeldexMediaPlayback?.start(previewPane.querySelector('video'));
@@ -623,7 +628,7 @@ function _inferViewerFileTypeFromPath(path) {
   const ext = String(path || '').split('?')[0].split('#')[0].split('.').pop().toLowerCase();
   if (!ext || ext === String(path || '').toLowerCase()) return '';
   if (['jpg', 'jpeg', 'jpe', 'jfif', 'png', 'apng', 'gif', 'webp', 'svg', 'bmp', 'avif', 'ico', 'tif', 'tiff', 'heic', 'heif', 'psd', 'psb'].includes(ext)) return 'image';
-  if (['mp4', 'mov', 'avi', 'webm', 'mkv'].includes(ext)) return 'video';
+  if (['mp4', 'm4v', 'ogv', 'mov', 'avi', 'webm', 'mkv', 'wmv', 'mpg', 'mpeg'].includes(ext)) return 'video';
   if (['mp3', 'wav', 'ogg', 'flac', 'm4a'].includes(ext)) return 'audio';
   if (ext === 'pdf' || ext === 'epub') return 'pdf';
   if (ext === 'csv') return 'csv';

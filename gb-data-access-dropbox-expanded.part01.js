@@ -400,7 +400,7 @@
 
   internals._rejectImportLockedPropertyEdit = _rejectImportLockedPropertyEdit;
 
-  async function _ensureFolderNote(provider, folderPath, type, displayTitle) {
+  async function _ensureFolderNote(provider, folderPath, type, displayTitle, options = {}) {
     const folder = _normalizeFolderPath(folderPath);
     const name = _basename(folder);
     if (!name) throw new Error('フォルダパスが不正です');
@@ -421,13 +421,17 @@
         if (!frontmatter.cloud_storage) frontmatter.cloud_storage = 'sheet-store-v1';
       }
     }
-    await _writeFrontmatterFile(provider, note, frontmatter, existing.body || `# ${name}\n\n`);
+    const body = existing.body || `# ${name}\n\n`;
+    // Metadata updates commit these defaults together with the requested change.
+    // Preserve the read snapshot's revision for that single conditional write.
+    if (options.deferWrite) return { path: note, frontmatter, body };
+    await _writeFrontmatterFile(provider, note, frontmatter, body);
     if (frontmatter.type === 'settings-db' && !productionSheet) await _ensureSheetStore(provider, folder);
     return note;
   }
 
-  async function _databaseKind(provider, folderPath) {
-    const note = await _folderFrontmatter(provider, folderPath);
+  async function _databaseKind(provider, folderPath, knownNote) {
+    const note = knownNote || await _folderFrontmatter(provider, folderPath);
     const type = String(note.frontmatter?.type || '');
     if (type === 'calendar-db') return 'calendar-db';
     if (type === 'settings-db') return 'settings-db';
@@ -969,7 +973,7 @@
     // A canonical store already determines the storage format. Value-write
     // guards still read the current column settings separately before writing.
     if (options.existingStoreOnly && store) return { enabled: true, store };
-    const note = await _folderFrontmatter(provider, dbPath).catch(() => ({ frontmatter: {} }));
+    const note = options.folderNote || await _folderFrontmatter(provider, dbPath).catch(() => ({ frontmatter: {} }));
     const fm = note.frontmatter || {};
     return {
       enabled: !!store || String(fm.storage || fm.sheet_storage || fm.entry_storage || fm.storage_backend || '').toLowerCase() === 'sqlite'
@@ -1309,7 +1313,7 @@
       ? { ...result, entity_snapshot: _entityPayloadFromParsed(path, parsed) } : result;
   }
 
-  async function _readPivotFromSheetStore(provider, dbPath, filters, mode, signal) {
+  async function _readPivotFromSheetStore(provider, dbPath, filters, mode, signal, folderNote) {
     const base = _normalizeFolderPath(dbPath);
     const store = await _sheetStoreForRead(provider, base, mode, signal);
     const entities = {};
@@ -1330,7 +1334,7 @@
       new_format: true,
       cloud_sheet_store: true,
     };
-    const attachmentFolder = await _attachmentFolderForSheet(provider, base);
+    const attachmentFolder = await _attachmentFolderForSheet(provider, base, folderNote);
     if (attachmentFolder) result.attachment_folder = attachmentFolder;
     return result;
   }
@@ -1374,11 +1378,11 @@
 
   // 添付フォルダはシートの行ではないが、フォルダツリーからは実フォルダとして開けるようにする
   // （デスクトップ版 registered_attachment_folder_name と同じく、記録がある名前だけを対象にする）。
-  async function _attachmentFolderForSheet(provider, folderPath) {
+  async function _attachmentFolderForSheet(provider, folderPath, knownNote) {
     const attachments = window.MeldexSheetAttachments;
     if (!attachments) return '';
     try {
-      const note = await _folderFrontmatter(provider, folderPath);
+      const note = knownNote || await _folderFrontmatter(provider, folderPath);
       const name = attachments.attachmentFolderNameFromFrontmatter(note?.frontmatter);
       if (!name) return '';
       const entry = await _resolveEntryHandle(provider, _joinPath(folderPath, name)).catch(() => null);
@@ -1392,11 +1396,14 @@
     const base = _normalizeFolderPath(dbPath);
     const entry = await _resolveEntryHandle(provider, base);
     if (!entry || entry.kind !== 'directory') throw new Error(`シートが見つかりません: ${base}`);
-    const kind = await _databaseKind(provider, base);
+    // Reuse this request's current definition for its read-only decisions.
+    // Later requests still fetch it again; write guards keep their fresh reads.
+    const folderNote = await _folderFrontmatter(provider, base);
+    const kind = await _databaseKind(provider, base, folderNote);
     const filters = statusFilter ? String(statusFilter).split(',').map(v => v.trim()).filter(Boolean) : null;
     if (kind === 'settings-db') {
-      const mode = await _sheetStoreMode(provider, base, signal);
-      if (mode.enabled) return _readPivotFromSheetStore(provider, base, filters, mode, signal);
+      const mode = await _sheetStoreMode(provider, base, signal, { folderNote });
+      if (mode.enabled) return _readPivotFromSheetStore(provider, base, filters, mode, signal, folderNote);
     }
     const entities = {};
     const properties = new Set();
@@ -1445,7 +1452,7 @@
       new_format: true,
       calendar_db: kind === 'calendar-db',
     };
-    const attachmentFolder = await _attachmentFolderForSheet(provider, base);
+    const attachmentFolder = await _attachmentFolderForSheet(provider, base, folderNote);
     if (attachmentFolder) result.attachment_folder = attachmentFolder;
     return result;
   }
@@ -3051,11 +3058,13 @@
       _rejectProductionStructuralMetadataChanges(target, preflightNote.frontmatter, body);
     }
     await _requireUnlocked(provider, target, { action: 'db-metadata' });
-    await _ensureFolderNote(provider, target, 'settings-db');
+    const prepared = _isProductionManagementSheetMetadataPath(target) ? null
+      : await _ensureFolderNote(provider, target, 'settings-db', undefined, { deferWrite: true });
+    if (!prepared) await _ensureFolderNote(provider, target, 'settings-db');
     // 汚染済みの制作管理シートは列設定保存でも自己修復する（ノート浄化後に読み直す）
     await _repairProductionSheetStoreIfNeeded(provider, target);
-    const notePath = await _folderNotePath(provider, target);
-    const parsed = await _readFrontmatterFile(provider, notePath);
+    const notePath = prepared?.path || await _folderNotePath(provider, target);
+    const parsed = prepared || await _readFrontmatterFile(provider, notePath);
     const fm = { ...(parsed.frontmatter || {}) };
     const expectedSchemaRevision = body?.expected_schema_revision;
     const currentSchemaRevision = Number(fm.schema_revision || 0);

@@ -1875,9 +1875,23 @@ async function _writeAnnotationRecord(provider, record, options = {}) {
     }
     saveOptions = { expectedRevision: current.revision };
   }
-  await adapter.save(kind, docId, record, saveOptions);
+  if (!record.target_identity) {
+    record = await _annotationTargetResolver().prepareWrite({
+      provider, adapter, boundary: adapter.describe().boundary, record,
+      operationId: `annotation-write:${docId}`,
+    });
+  }
+  const resolver = _annotationTargetResolver();
+  const [written, indexBase] = await Promise.allSettled([
+    adapter.save(kind, docId, record, saveOptions),
+    adapter.load(kind, resolver.INDEX_ID),
+  ]);
+  // Both operations must finish even when one fails: a retry must not race
+  // a write still running from the previous request.
+  if (written.status === 'rejected') throw written.reason;
+  if (indexBase.status === 'rejected') throw indexBase.reason;
   const migrated = await _migrateAnnotationStoredRecord(provider, adapter, docId);
-  await _annotationTargetResolver().indexUpsert(adapter, kind, migrated.record?.payload || record);
+  await resolver.indexUpsert(adapter, kind, migrated.record?.payload || record, { baseRecord: indexBase.value });
   return migrated.record?.payload || record;
 }
 
@@ -2575,12 +2589,13 @@ function _editRecordPrefix(path) {
   return `edit-${_fnvFileId(_normalizeFolderPath(path))}-`;
 }
 
-async function _reconcileCloudEditIntents(provider, path, currentContent) {
+async function _reconcileCloudEditIntents(provider, path, currentContent, options = {}) {
   const normalized = _normalizeFolderPath(path);
-  await _awaitPendingEditFinalizations({provider, path:normalized});
+  await _awaitPendingEditFinalizations(options.includeAllRecords ? undefined : {provider, path:normalized});
   const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
   const adapter = await _managementAdapterForProvider(provider, kind, normalized);
-  const records = await adapter.listDocuments(kind, { documentIdPrefix: _editRecordPrefix(normalized) });
+  const records = await adapter.listDocuments(kind, options.includeAllRecords
+    ? undefined : { documentIdPrefix: _editRecordPrefix(normalized) });
   const currentHash = _contentHistoryHash(currentContent);
   let changed = false;
   for (const row of records) {
@@ -2981,13 +2996,14 @@ async function _saveFileVersion(provider, path, options) {
   return { ok: true, version: versionName };
 }
 
-async function _listFileVersions(provider, path) {
+async function _listFileVersions(provider, path, options = {}) {
   const normalized = _normalizeFolderPath(path);
   const source = await _resolveEntryHandle(provider, normalized);
   if (!source || source.kind !== 'file') throw Object.assign(new Error(`ファイルが見つかりません: ${normalized}`), { status: 404, code: 'file_missing' });
   const adapter = await _managementAdapterForProvider(provider, window.MeldexSystemStorage.SystemStorageKind.VERSIONS, normalized);
   await _awaitPendingEditFinalizations();
-  const entries = await adapter.listDocuments(window.MeldexSystemStorage.SystemStorageKind.VERSIONS);
+  const entries = options.records || await adapter.listDocuments(window.MeldexSystemStorage.SystemStorageKind.VERSIONS);
+  if (typeof options.onManagementRecords === 'function') options.onManagementRecords(entries);
   const versions = [];
   for (const entry of entries) {
     const payload = entry.payload || {};
@@ -3037,15 +3053,22 @@ async function _buildCloudVersionTimeline(provider, url) {
   const entries = [];
   const target = await _resolveEntryHandle(provider, path);
   const folderTarget = target?.kind === 'directory';
+  const includeFileVersions = !folderTarget && url.searchParams.get('include_file_versions') === '1';
+  let fullFileVersions, managementRecords, reconciledRecords;
   if (target?.kind === 'file') {
     try {
-      await _reconcileCloudEditIntents(provider, path, await provider.readText(path));
+      const reconciled = await _reconcileCloudEditIntents(provider, path, await provider.readText(path),
+        includeFileVersions ? { includeAllRecords: true } : undefined);
+      if (includeFileVersions) reconciledRecords = reconciled?.records || undefined;
     } catch (error) {
       console.warn('編集履歴の同期待ち確認に失敗しました:', error);
     }
   }
-  if (kinds.has('named') || kinds.has('auto')) {
-    const versions = folderTarget ? await _listFolderVersions(provider, path) : await _listFileVersions(provider, path);
+  if (kinds.has('named') || kinds.has('auto') || includeFileVersions) {
+    const versions = folderTarget ? await _listFolderVersions(provider, path) : await _listFileVersions(provider, path,
+      includeFileVersions ? { records: reconciledRecords,
+        onManagementRecords: kinds.has('edit') ? records => { managementRecords = records; } : undefined } : undefined);
+    if (includeFileVersions) fullFileVersions = versions;
     for (const row of versions) {
       const auto = !!row.auto;
       if (!kinds.has(auto ? 'auto' : 'named')) continue;
@@ -3068,7 +3091,10 @@ async function _buildCloudVersionTimeline(provider, url) {
     }
   }
   if (kinds.has('edit')) {
-    for (const record of await _listSharedEditRecords(provider, path, folderTarget)) {
+    // Both panels use this one post-reconciliation snapshot. Integrity checks
+    // remain in _listSharedEditRecords; no records survive into another request.
+    for (const record of await _listSharedEditRecords(provider, path, folderTarget,
+      managementRecords ? { records: managementRecords } : undefined)) {
       const row = record.payload || {};
       const integrityStatus = String(record.integrity?.status || 'pending-owner-signature');
       entries.push({
@@ -3105,7 +3131,8 @@ async function _buildCloudVersionTimeline(provider, url) {
     .sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
   const offset = Math.max(0, Number(url.searchParams.get('offset') || 0));
   const limit = Math.max(1, Math.min(500, Number(url.searchParams.get('limit') || 100)));
-  return { ok: true, total: filtered.length, entries: filtered.slice(offset, offset + limit) };
+  return { ok: true, total: filtered.length, entries: filtered.slice(offset, offset + limit),
+    ...(includeFileVersions ? { file_versions: fullFileVersions } : {}) };
 }
 
 function _safeVersionName(value) {
@@ -5517,7 +5544,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       }));
       let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
       await _runPostMutationStep(warnings, 'references', async () => {
-        relocate = await _relocateReferences(provider, sourcePath, conflict.path, source.kind === 'directory');
+        relocate = await _relocateReferences(provider, sourcePath, conflict.path, source.kind === 'directory', { pathAliases: true });
       });
       return {
         ok: true,

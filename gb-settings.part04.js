@@ -26,9 +26,12 @@
 
   const toolbarAutoHideCb = settingsControl('modal-toolbar-autohide');
   if (toolbarAutoHideCb) {
-    if (window.MeldexToolbarAutoHide?.setEnabled) window.MeldexToolbarAutoHide.setEnabled(toolbarAutoHideCb.checked);
-    else if (toolbarAutoHideCb.checked) localStorage.removeItem('meldex-toolbar-autohide');
-    else localStorage.setItem('meldex-toolbar-autohide', '0');
+    const nextValue = toolbarAutoHideCb.checked ? '1' : '0';
+    const initialValue = toolbarAutoHideCb.dataset.initialSetting || '';
+    if (nextValue !== initialValue) {
+      if (window.MeldexToolbarAutoHide?.setEnabled) window.MeldexToolbarAutoHide.setEnabled(toolbarAutoHideCb.checked);
+      else localStorage.setItem('meldex-toolbar-autohide', nextValue);
+    }
   }
 
   const pasteLinkPromptCb = settingsControl('modal-paste-link-prompt-enabled');
@@ -1258,7 +1261,9 @@ function _restoreSettingsDialogStorageAfterHistory(keys) {
     applyStatusbarHidden(localStorage.getItem('meldex-statusbar-hidden') === '1');
   }
   if (keys.includes('meldex-toolbar-autohide') && window.MeldexToolbarAutoHide?.setEnabled) {
-    window.MeldexToolbarAutoHide.setEnabled(localStorage.getItem('meldex-toolbar-autohide') !== '0');
+    const value = localStorage.getItem('meldex-toolbar-autohide');
+    if (value === null && window.MeldexToolbarAutoHide.clearSetting) window.MeldexToolbarAutoHide.clearSetting();
+    else window.MeldexToolbarAutoHide.setEnabled(value === '1');
   }
   if (keys.includes('gb:thumbnail-fit') && typeof applyThumbnailFit === 'function') {
     applyThumbnailFit(resolveThumbnailFitMode());

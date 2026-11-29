@@ -1,11 +1,16 @@
 /* Uses the note TOC item and resize components from gb-tools.css. */
 #viewer-pages { position: absolute; inset: 0 auto 0 0; width: var(--viewer-page-list-width, 200px); z-index: 25; display: flex; flex-direction: column; padding: var(--ui-outline-padding, 8px); border-right: 1px solid var(--ui-outline-border, var(--border)); background: var(--ui-outline-bg, var(--bg2)); font-size: var(--ui-outline-font-size, 12px); }
 #viewer-pages[hidden] { display: none; }
-.viewer-pages-header { display: flex; align-items: center; justify-content: space-between; }
-.viewer-pages-settings { display: grid; gap: 4px; padding-block: 8px; }
-.viewer-pages-settings label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.viewer-pages-settings select { max-width: 100%; }
-#viewer-pages-thumbnail-settings:not([hidden]) { display: grid; gap: 4px; }
+.viewer-pages-header { display: flex; align-items: center; justify-content: space-between; min-width: 0; }
+.viewer-pages-header-actions { display: inline-flex; align-items: center; gap: 2px; }
+.viewer-pages-settings-popup { position: absolute; z-index: 3; inset: 42px 8px auto 8px; max-width: calc(100% - 16px); padding: 6px; border: 1px solid var(--ui-popup-border, var(--border)); border-radius: var(--ui-menu-radius, 6px); background: var(--ui-popup-bg, var(--bg3)); box-shadow: var(--ui-shadow-lg, 0 8px 24px rgb(0 0 0 / .35)); }
+.viewer-pages-settings-popup[hidden] { display: none; }
+.viewer-pages-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
+.viewer-pages-settings > label { display: inline-flex; flex: 1 1 auto; min-width: 0; align-items: center; gap: 4px; white-space: nowrap; }
+.viewer-pages-settings > label > select { flex: 1 1 auto; min-width: 0; max-width: 100%; }
+#viewer-pages-thumbnail-settings:not([hidden]) { display: contents; }
+#viewer-pages-thumbnail-settings > label { display: inline-flex; flex: 1 1 100px; min-width: 0; align-items: center; gap: 4px; white-space: nowrap; }
+#viewer-pages-thumbnail-settings > label:first-child { flex-basis: 150px; }
 #viewer-pages-thumbnail-size { flex: 1 1 80px; min-width: 0; max-width: 100%; }
 #viewer-pages-thumbnail-size:disabled { opacity: .5; }
 #viewer-pages-status, #viewer-pages-load-status { color: var(--fg2); }
@@ -48,6 +53,11 @@
 .viewer-pages-open #display { margin-left: var(--viewer-page-list-width, 200px); }
 /* 本文と操作バーの左端を揃え、一覧が「ページ一覧」ボタンやシークバーを覆わない。 */
 .viewer-pages-open #controls.gb-toolbar-viewer { left: var(--viewer-page-list-width, 200px); }
+.viewer-file-icon { flex: 0 0 auto; margin-inline-start: 2px; }
+.viewer-file-title { flex: 0 1 min(240px, 24vw); width: min(240px, 24vw); max-width: min(240px, 24vw); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 620px) {
+  .viewer-file-title { flex-basis: min(150px, 32vw); width: min(150px, 32vw); max-width: min(150px, 32vw); }
+}
 .viewer-solitary-page { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .viewer-solitary-page[data-side="right"] > :first-child { grid-column: 2; grid-row: 1; }
 .viewer-solitary-page[data-side="right"] > .viewer-blank-page { grid-column: 1; grid-row: 1; }

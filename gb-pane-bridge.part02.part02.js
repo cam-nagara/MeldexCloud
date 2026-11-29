@@ -74,13 +74,17 @@
     const tbDb = appTb?.querySelector?.('#tb-db') || document.getElementById('tb-db');
     if (tbDb) tbDb.style.display = effectiveIsDbView ? 'contents' : 'none';
     // 見た目の規則はこの目印で見分ける（style属性を :has() で見ると全体の再計算が起きる。2026-11-27）。
-    if (appTb) appTb.dataset.sheetToolbar = effectiveIsDbView ? '1' : '0';
+    if (appTb) {
+      const sheetToolbar = effectiveIsDbView ? '1' : '0';
+      if (appTb.dataset.sheetToolbar !== sheetToolbar) appTb.dataset.sheetToolbar = sheetToolbar;
+    }
     const rtTb = appTb?.querySelector?.('#rt-toolbar') || document.getElementById('rt-toolbar');
     // page-view内に専用ツールバー(#page-rt-toolbar)があるので、app-toolbar内のrt-toolbarは常に非表示
     if (rtTb) rtTb.style.display = 'none';
     if (appTb) {
       appTb.classList.toggle('visible', effectiveIsDbView);
-      appTb.dataset.activeToolbar = effectiveIsDbView ? 'sheet' : '';
+      const activeToolbar = effectiveIsDbView ? 'sheet' : '';
+      if (appTb.dataset.activeToolbar !== activeToolbar) appTb.dataset.activeToolbar = activeToolbar;
     }
 
     // ツールバーをアクティブペインのcontentElの先頭に移動
@@ -653,7 +657,7 @@
       return tabId;
     };
 
-    function _loadVersionTab(tabId, path, vType) {
+    function _loadVersionTab(tabId, path, vType, prefetched) {
       if (!tabId) return;
       if (typeof GBLayout?.isMobileLayout === 'function' && GBLayout.isMobileLayout()
           && typeof GBDockPopup !== 'undefined' && typeof GBDockPopup.open === 'function') {
@@ -672,7 +676,10 @@
       }
       if (!path) return;
       const comp = typeof getComponentInstance === 'function' ? getComponentInstance(tabId) : null;
-      if (comp && comp._loadVersions) comp._loadVersions(path, vType || 'file');
+      const alreadyLoading = prefetched && comp?._preparedFormRead === prefetched
+        && comp?._preparedFormReadSeq === comp?._loadSeq
+        && comp?.state?.versionPath === path && comp?.state?.versionType === (vType || 'file');
+      if (comp && comp._loadVersions && !alreadyLoading) comp._loadVersions(path, vType || 'file', prefetched);
     }
 
     function _openVersionInRightRail(path, vType, follow) {
@@ -699,18 +706,51 @@
         loadPath = tab.state.versionPath || tab.path || '';
         loadType = tab.state.versionType || vType;
       }
-      _activateToolPaneMatch(rail);
-      if (typeof GBLayout.revealPane === 'function') GBLayout.revealPane(rail.paneId, { userIntent: true, activate: true });
-      if (typeof GBLayout.refreshPaneTabs === 'function') {
-        try { GBLayout.refreshPaneTabs(rail.paneId); } catch (_) {}
-      }
-      if (typeof GBLayout.saveLayout === 'function') GBLayout.saveLayout();
-      if (!path && typeof _syncFollowingVersionTabs === 'function') {
-        _syncFollowingVersionTabs();
-        loadPath = tab.state?.versionPath || loadPath;
-        loadType = tab.state?.versionType || loadType;
-      }
-      _loadVersionTab(rail.tabId, loadPath, loadType);
+      const currentComponent = typeof getComponentInstance === 'function' ? getComponentInstance(rail.tabId) : null;
+      const prefetched = vType === 'file' && typeof _prepareFormVersionRead === 'function'
+        ? _prepareFormVersionRead(loadPath, currentComponent?.state || tab.state || {}, currentComponent?._timelineOffset || 0) : null;
+      const preparedReads = prefetched && typeof VersionComponent === 'function'
+        ? (VersionComponent._preparedFormReads ||= new Map()) : null;
+      preparedReads?.set(rail.tabId, prefetched);
+      const activePane = GBLayout.activePane;
+      const activeTabId = typeof GBTabs !== 'undefined' ? GBTabs.getActiveTab?.(activePane)?.id : '';
+      const mount = () => {
+        try {
+          if (prefetched) {
+            const liveTab = GBLayout.findNode(GBLayout.root, rail.paneId)?.node?.tabs?.find(item => item.id === rail.tabId);
+            if (liveTab !== tab || String(tab.state?.versionPath || tab.path || '') !== prefetched.path
+                || (activePane && GBLayout.activePane !== activePane)
+                || (activeTabId && GBTabs.getActiveTab?.(activePane)?.id !== activeTabId)
+                || GBLayout.isPaneLocked?.(rail.paneId)
+                || (preparedReads && preparedReads.get(rail.tabId) !== prefetched)) return;
+          }
+          const groupChanged = !!(rail.panelsetNode && rail.groupId && rail.panelsetNode.activeGroupId !== rail.groupId);
+          // Form の明示操作もレールの既存の局所切替を使い、メインのフォームを
+          // 取り外して描き直さない。同じアイコンの再選択は閉じる操作なので避ける。
+          const locallyActivated = !!(prefetched && rail.panelsetNode
+            && (groupChanged || rail.panelsetNode.collapsed)
+            && typeof GBPanelSet !== 'undefined' && typeof GBPanelSet.activateFixedRightRailTab === 'function'
+            && GBPanelSet.activateFixedRightRailTab(rail.panelsetNode, rail.groupId, rail.paneId, rail.tabId));
+          if (!locallyActivated) _activateToolPaneMatch(rail);
+          if (typeof GBLayout.revealPane === 'function') GBLayout.revealPane(rail.paneId, { userIntent: true, activate: true });
+          if (!locallyActivated && !groupChanged && typeof GBLayout.refreshPaneTabs === 'function') {
+            try { GBLayout.refreshPaneTabs(rail.paneId); } catch (_) {}
+          }
+          if (typeof GBLayout.saveLayout === 'function') GBLayout.saveLayout();
+          if (!path && typeof _syncFollowingVersionTabs === 'function') {
+            _syncFollowingVersionTabs();
+            loadPath = tab.state?.versionPath || loadPath;
+            loadType = tab.state?.versionType || loadType;
+          }
+          _loadVersionTab(rail.tabId, loadPath, loadType, prefetched);
+        } finally {
+          if (preparedReads?.get(rail.tabId) === prefetched) preparedReads.delete(rail.tabId);
+        }
+      };
+      if (prefetched) {
+        if (typeof showStatus === 'function') showStatus('版管理を開いています');
+        prefetched.reads.then(() => setTimeout(mount, 0));
+      } else mount();
       return rail.tabId;
     }
 

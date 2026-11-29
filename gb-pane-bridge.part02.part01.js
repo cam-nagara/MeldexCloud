@@ -546,7 +546,33 @@
   }
 
   function _getCurrentAnnotationTarget(preferredPaneId) {
-    if (!preferredPaneId && window.GBAnnotationSurfaces?.enabled()) return window.GBAnnotationSurfaces.target()?.path || '';
+    const embeddedFrame = window._meldexEmbeddedViewerFrame;
+    if (embeddedFrame && (!embeddedFrame.isConnected || !embeddedFrame.getClientRects?.().length)) {
+      // フォルダを閉じて通常のシートへ戻った後に、切断済みiframeのPDFを
+      // アノテート対象として保持し続けない。次の正規ペイン解決へ戻す。
+      window._meldexEmbeddedViewerFrame = null;
+      window._meldexEmbeddedViewerFilePath = '';
+      window._meldexEmbeddedViewerPaneId = '';
+    }
+    if (!preferredPaneId && window.GBAnnotationSurfaces?.enabled()) {
+      const viewerPath = window._meldexEmbeddedViewerFilePath || '';
+      const viewerFrame = window._meldexEmbeddedViewerFrame;
+      const framePaneId = window._meldexEmbeddedViewerPaneId || '';
+      const activePaneId = typeof GBLayout !== 'undefined' ? (GBLayout.activePane || '') : '';
+      if (viewerFrame?.isConnected && viewerFrame.getClientRects?.().length
+          && (!framePaneId || !activePaneId || framePaneId === activePaneId)
+          && /\.pdf(?:#page=\d+)?$/i.test(viewerPath)) return viewerPath;
+      return window.GBAnnotationSurfaces.target()?.path || '';
+    }
+    // フォルダの埋込みビューワーはタブpathがフォルダのまま残るため、
+    // viewer-current-file-changed が確定したPDFをアノテート対象にする。
+    if (!preferredPaneId && window._meldexEmbeddedViewerFrame?.isConnected
+        && window._meldexEmbeddedViewerFrame.getClientRects?.().length
+        && (!window._meldexEmbeddedViewerPaneId || typeof GBLayout === 'undefined'
+          || !GBLayout.activePane || window._meldexEmbeddedViewerPaneId === GBLayout.activePane)) {
+      const viewerPath = window._meldexEmbeddedViewerFilePath || '';
+      if (/\.pdf(?:#page=\d+)?$/i.test(viewerPath)) return viewerPath;
+    }
     const info = _getAnnotationContentPaneInfo(preferredPaneId);
     return _getAnnotationTargetForTab(info?.activeTab) || '';
   }

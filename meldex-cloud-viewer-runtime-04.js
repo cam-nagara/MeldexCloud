@@ -427,8 +427,15 @@
       controls.classList.add('controls-active');
       syncParentAnnotationButton(true);
     }
-    // 全アプリ共通の設定（gb-toolbar-autohide.js）。オフなら隠さない。
-    const autoHideEnabled = () => !window.MeldexToolbarAutoHide || window.MeldexToolbarAutoHide.isEnabled();
+    // 全アプリ共通の設定。通常アプリの既定は表示だが、ビューワーだけは既定で隠す。
+    // 利用者が明示した 0/1 は共通設定として優先する。
+    const autoHideEnabled = () => {
+      try {
+        const key = window.MeldexToolbarAutoHide?.KEY || 'meldex-toolbar-autohide';
+        const value = localStorage.getItem(key);
+        return value === null || value === '1';
+      } catch { return true; }
+    };
     function menuOpen() {
       return !!controls.querySelector('[aria-expanded="true"]')
         || !!document.querySelector('.gb-toolbar-overflow-popup, .gb-context-menu:not([hidden])');
@@ -713,15 +720,56 @@
       const cached = cache.get(index);
       if (cached) showThumbnail(preview, cached);
       else { preview.textContent = 'PDF'; button.dataset.pending = 'true'; }
-    } else if (!extra && item.type === 'image') {
+    } else if ((!extra && item.type === 'image') || item.type === 'video') {
       const image = document.createElement('img'); image.loading = 'lazy'; image.alt = '';
-      const thumbnail = window.MeldexStandaloneNative || /^(?:blob:|data:)/i.test(item.path || '') ? item.url
+      const thumbnail = item.type === 'video' ? '/api/thumbnail?path=' + encodeURIComponent(item.path) + '&size=160'
+        : window.MeldexStandaloneNative || /^(?:blob:|data:)/i.test(item.path || '') ? item.url
         : '/api/thumbnail?path=' + encodeURIComponent(item.path) + '&size=160';
+      let posterStarted = false;
+      const startVideoPoster = () => {
+        const browserDataMode = !!window.MeldexRuntimeAdapter?.isBrowserDataMode?.();
+        if (posterStarted || item.type !== 'video' || !item.url || browserDataMode || !image.isConnected) {
+          if (image.isConnected && item.type !== 'video') preview.textContent = '画像';
+          return;
+        }
+        posterStarted = true;
+        // Shell/キャッシュが使えない環境では、表示対象の動画から最初の1枚だけを
+        // 取り出す。動画本体を目次へ埋め込まず、失敗時は従来のアイコンへ戻す。
+        const video = document.createElement('video');
+        video.preload = 'metadata'; video.muted = true; video.playsInline = true;
+        let finished = false;
+        const cleanup = () => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timeout);
+          video.removeAttribute('src');
+          try { video.load(); } catch (_) {}
+        };
+        const timeout = setTimeout(() => {
+          cleanup();
+          if (image.isConnected) preview.textContent = '▶ 動画';
+        }, 8000);
+        video.onloadeddata = () => {
+          try {
+            const width = video.videoWidth, height = video.videoHeight;
+            if (!width || !height || !image.isConnected) throw new Error('動画の寸法を取得できません');
+            const canvas = document.createElement('canvas');
+            const scale = Math.min(160 / width, 160 / height, 1);
+            canvas.width = Math.max(1, Math.round(width * scale));
+            canvas.height = Math.max(1, Math.round(height * scale));
+            canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+            image.src = canvas.toDataURL('image/png');
+          } catch (_) { if (image.isConnected) preview.textContent = '▶ 動画'; }
+          cleanup();
+        };
+        video.onerror = () => { cleanup(); if (image.isConnected) preview.textContent = '▶ 動画'; };
+        video.src = item.url;
+      };
       Promise.resolve(window.MeldexPwaFileUrl?.ensureDisplayUrl?.(thumbnail)).then(info => {
         if (image.isConnected) image.src = info?.url || thumbnail;
-      }).catch(() => { if (image.isConnected) preview.textContent = '画像'; });
+      }).catch(startVideoPoster);
       image.onload = () => setThumbnailAspect(preview, image.naturalWidth, image.naturalHeight);
-      image.onerror = () => { preview.textContent = '画像'; };
+      image.onerror = () => item.type === 'video' ? startVideoPoster() : (preview.textContent = '画像');
       preview.appendChild(image);
     } else preview.textContent = item.type === 'video' ? '▶ 動画' : item.type === 'audio' ? '♪ 音声' : /\.pdf$/i.test(item.name) ? 'PDF' : 'ファイル';
     const text = document.createElement('span'); text.className = 'viewer-page-label';
@@ -897,6 +945,47 @@
     rowsHost, scroll,
   });
   Scene.ready.then(() => sync(true));
+})();
+
+;
+
+/* === viewer-page-list-settings.js === */
+;
+/* 目次設定ポップアップ。設定要素のIDと変更イベントはviewer-page-list.jsと共有する。 */
+(function () {
+  'use strict';
+  const toggle = document.getElementById('viewer-pages-settings-toggle');
+  const popup = document.getElementById('viewer-pages-settings-popup');
+  if (!toggle || !popup) return;
+  const setOpen = open => {
+    popup.hidden = !open;
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    toggle.setAttribute('aria-label', open ? '目次の設定を閉じる' : '目次の設定を開く');
+    // 設定を開いている間は、ボタンのツールチップがポップアップの上に残らないようにする。
+    if (open) {
+      try { window.GBTooltip?.hide?.({ suppressUntilLeave: true }); } catch (_) { /* optional */ }
+      toggle.title = '';
+    } else {
+      toggle.title = '目次の設定';
+    }
+  };
+  const closeOnEscape = event => {
+    if (event.key !== 'Escape' || popup.hidden) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setOpen(false);
+    toggle.focus();
+  };
+  toggle.addEventListener('keydown', closeOnEscape, true);
+  // 目次内のselectからのEscapeは、viewer-page-list.jsのpane listenerより先に消費する。
+  popup.addEventListener('keydown', closeOnEscape, true);
+  toggle.addEventListener('click', event => { event.stopPropagation(); setOpen(popup.hidden); });
+  document.getElementById('viewer-pages-close')?.addEventListener('click', () => setOpen(false));
+  document.getElementById('btn-page-list')?.addEventListener('click', () => setOpen(false));
+  document.addEventListener('pointerdown', event => {
+    if (!popup.hidden && !popup.contains(event.target) && event.target !== toggle && !toggle.contains(event.target)) setOpen(false);
+  }, true);
+  document.addEventListener('keydown', closeOnEscape);
 })();
 
 ;
@@ -1116,8 +1205,9 @@
  * - 右クリックの「複製」で選んだページそれぞれの直後へ写しを置く（中身は共有、PDFの注釈は写さない）
  * - 「トリミング...」で本文の上に範囲の枠（共通部品 MeldexCropBox）を出し、ページの表示範囲（CropBox）を
  *   変える（中身は消さない。「トリミングを解除」で元に戻す）。選んだ全ページへ同じ割合で当てられる
- * - アノテートはページの番号と、ページの表示範囲の中の位置で保存している。番号や位置がずれる複製・
- *   トリミング（その取り消し・やり直しも）は、該当するページにアノテートがある時は行わない
+ * - アノテートはページの番号と、ページの表示範囲の中の位置で保存している。通常版の複製はサーバー側の
+ *   協調保存でページ番号とIDを同時に変換し、単独版では従来どおり位置ずれを防ぐため保護する
+ * - トリミング（その取り消し・やり直し）は、該当するページにアノテートがある時は行わない
  * - 画像フォルダの目次では編集しない（説明だけ出す）
  */
 (function () {
@@ -1260,15 +1350,19 @@
   function selection() { return [...selected].filter(i => i >= 0 && i < pageCount()).sort((a, b) => a - b); }
 
   // ---------- 保存と履歴 ----------
-  function pushHistory(label, beforeVersion, guard, resetPdfVisibility) {
+  function pushHistory(label, beforeVersion, guard, resetPdfVisibility, annotationRevision = '') {
     const path = pdfPath();
     let undoVersion = beforeVersion;
     let redoVersion = '';
+    let expectedAnnotationRevision = String(annotationRevision || '');
     const restore = async (version, nextIndex) => {
       const current = await ensureEtag(true);
-      const result = await window.apiPost('/pdf-pages/restore', { path, version, if_match_etag: current }, REMOTE);
+      const body = { path, version, if_match_etag: current };
+      if (expectedAnnotationRevision) body.annotation_revision = expectedAnnotationRevision;
+      const result = await window.apiPost('/pdf-pages/restore', body, REMOTE);
       etagGeneration++;
       etag = String(result?.etag || ''); etagPath = path;
+      expectedAnnotationRevision = String(result?.annotation_revision || '');
       rememberCropped(result);
       // 書き込みが終わった時点で履歴の操作は完了にする（続けて取り消し・やり直しを押しても受け付ける）。
       // 表示の読み直しはその後で進める。
@@ -1312,7 +1406,8 @@
       etag = String(result?.etag || ''); etagPath = path;
       rememberCropped(result);
       const resetPdfVisibility = operations.some(({ op }) => !['crop', 'uncrop', 'rotate', 'flip'].includes(op));
-      pushHistory(label, String(result?.before_version || ''), guard, resetPdfVisibility);
+      pushHistory(label, String(result?.before_version || ''), guard, resetPdfVisibility,
+        String(result?.annotation_revision || ''));
       selected = new Set(select || []);
       // 書き込みが終わったら次の操作を受け付ける。表示の読み直しは後から進める（新しい読み直しが古いものを置き換える）
       void Scene.reloadPdfDocument(focusIndex ?? Scene.getIndex(), { preserveEditRevision: true, resetPdfVisibility }).then(() => window.MeldexViewerPageList?.redraw?.());
@@ -1340,10 +1435,12 @@
     // 写しを最初のページの直後へ入れるので、それより後ろのページの番号がずれる
     const copies = pages.map((p, k) => p + k + 1);
     return edit('ページの複製', [{ op: 'duplicate', pages }], {
-      beforeWrite: () => annotationBlock(path, i => i > first, '複製'),
+      // 通常版は /pdf-pages/edit がPDFとMeldexアノテートを協調保存する。
+      // 単独版にはその保存経路がないため、既存の安全ガードを維持する。
+      beforeWrite: isStandalone() ? () => annotationBlock(path, i => i > first, '複製') : undefined,
       focusIndex: copies[0], select: copies, done: 'ページを複製しました',
       // 取り消すと写しが消えて、最初の写しから後ろの番号が戻る。やり直しは複製と同じ
-      guard: guardFor(path, '複製', i => i >= first + 1, i => i > first),
+      guard: isStandalone() ? guardFor(path, '複製', i => i >= first + 1, i => i > first) : null,
     });
   }
 
@@ -7166,14 +7263,12 @@ function format(snapshot) {
         .then(() => scene.flashStatus('パスをコピーしました'))
         .catch(() => scene.flashStatus('パスをコピーできませんでした')) });
     }
-    const tools = items(null, { main: true });
     const close = files.at(-1)?.label === '閉じる' ? files.splice(-2) : [];
     return [
       ...files,
       ...(files.length ? [sep()] : []),
       { label: '目次を表示', icon: 'list', action: () => window.MeldexViewerPageList?.setVisible(true) },
       sep(),
-      ...tools,
       ...close,
     ];
   }

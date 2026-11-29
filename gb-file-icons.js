@@ -410,11 +410,12 @@
   function toolbarTarget(el) {
     const app = TOOLBAR_APPS[el.dataset.fileIconApp] || TOOLBAR_APPS.page;
     // 本体のシート・ノート・CSV・フォルダ表示は画面を1つだけ持つ（表示中のファイルが正）。
-    const path = String((app.current && app.current()) || tabPath(ownTab(el), app.keys) || '');
-    const item = {path, type: app.type};
+    const path = String(el.dataset.fileIconPath || (app.current && app.current()) || tabPath(ownTab(el), app.keys) || '');
+    const item = {path, type: el.dataset.fileIconType || app.type};
     if (app.type === 'folder' && isRootPath(path)) item._isRoot = true;
     let reason = '';
-    if (!path) reason = TOOLBAR_LABEL;
+    if (el.dataset.fileIconStatic === 'true') reason = '表示中のファイル';
+    else if (!path) reason = TOOLBAR_LABEL;
     else if (isStandalone()) reason = 'この画面ではアイコンを変更できません';
     else if (!canEdit(item)) reason = 'このファイルはアイコンを変更できません';
     else if (document.body?.dataset?.cloudReadonly === '1' || document.body?.dataset?.cloudQuotaBlocked === '1') reason = '閲覧専用のためアイコンを変更できません';

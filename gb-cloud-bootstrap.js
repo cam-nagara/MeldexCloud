@@ -1064,7 +1064,11 @@
       async function beginDropboxConnection(options = {}) {
         saveInputs();
         const popup = _prepareAuthWindow(options);
+        updateSessionStatus('認証画面を準備しています…', false, '認証画面が開くまでお待ちください。');
         try {
+          if (!options.manual && _shouldUseSameTabDropboxAuth()) {
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          }
           const auth = await _auth().beginAuth({
             manual: !!options.manual,
             forceReapprove: !!options.switchAccount,
@@ -1073,10 +1077,12 @@
           activeAuthState = options.manual ? '' : String(auth.pending?.state || '');
           if (options.manual) overlay.querySelector('#cloud-manual-box').style.display = '';
           _openAuthWindow(auth.authorizationUrl, { manual: !!options.manual, popup, state: activeAuthState });
+          updateSessionStatus('認証画面で接続を許可してください', false, '開いた認証画面で操作を続けてください。完了すると接続状態が更新されます。');
         } catch (error) {
           activeAuthState = '';
           if (popup) { try { popup.close(); } catch {} }
           if (_authPopup === popup) _authPopup = null;
+          await refreshSessionStatus();
           throw error;
         }
       }

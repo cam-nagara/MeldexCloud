@@ -1266,6 +1266,24 @@
     const normalizedOld = _normalizeFolderPath(oldPath);
     const normalizedNew = _normalizeFolderPath(newPath);
     const mappings = [{ oldPath: normalizedOld, newPath: normalizedNew }];
+    // A folder move may use registered-root paths while stored references use
+    // the workspace alias. Map both ends through the same verified root.
+    if (options?.pathAliases && typeof provider?._dropboxLocation === 'function') {
+      const before = provider._dropboxLocation(normalizedOld), after = provider._dropboxLocation(normalizedNew);
+      const physical = value => String(value?.path || '').replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+      if (before?.namespaceKind && before.namespaceKind === after?.namespaceKind) {
+        const from = physical(before), to = physical(after);
+        for (const root of await _workspaceScanRoots()) {
+          const base = provider._dropboxLocation(root), prefix = physical(base);
+          if (base?.namespaceKind !== before.namespaceKind) continue;
+          const within = path => path.toLowerCase() === prefix.toLowerCase() || path.toLowerCase().startsWith(prefix === '/' ? '/' : prefix.toLowerCase() + '/');
+          if (!within(from) || !within(to)) continue;
+          const alias = path => _normalizeFolderPath([root, path.slice(prefix === '/' ? 1 : prefix.length).replace(/^\/+/, '')].filter(Boolean).join('/'));
+          const oldAlias = alias(from), newAlias = alias(to);
+          if (oldAlias && newAlias && !mappings.some(row => row.oldPath === oldAlias)) mappings.push({ oldPath: oldAlias, newPath: newAlias });
+        }
+      }
+    }
     // Same-parent renames may arrive through a registered Dropbox root while
     // a form or sheet stores the workspace-relative alias of the same location.
     if (options?.sameParentAliases && typeof provider?._dropboxLocation === 'function') {

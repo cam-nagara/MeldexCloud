@@ -542,6 +542,37 @@ class CompareComponent extends ToolComponent {
 // ワークスペースの記録を見る（制作タスク実績時間の計画書 §7.2）。
 const PRODUCTION_DAILY_KIND = 'production-daily';
 
+function _prepareFormVersionRead(path, state = {}, offset = 0) {
+  if (!/\.mel-form$/i.test(String(path || ''))) return null;
+  const kind = state.timelineKind || 'named,auto,edit';
+  if (kind === PRODUCTION_DAILY_KIND) return null;
+  const params = new URLSearchParams({ target_path: path, kinds: kind, limit: '200', offset: String(offset || 0) });
+  if (state.timelineActorKind) params.set('actor_kind', state.timelineActorKind);
+  const query = params.toString();
+  // Begin before mounting the rail, retaining list -> timeline order because
+  // listing may migrate legacy versions. Every rejection stays handled even
+  // when the user leaves before the prepared result is consumed.
+  const prepared = { path, query };
+  if (globalThis.MeldexExportSave?.isBrowserDataContext?.()) {
+    // Cloud's timeline reconciles pending edits before listing restore points.
+    // Return that complete list with the filtered timeline, rather than reading
+    // the same management documents once here and again inside the timeline.
+    const shared = apiFetch('/version-panel/timeline?' + query + '&include_file_versions=1', { foreground: true });
+    prepared.reads = Promise.allSettled([shared.then(value => {
+      if (!Array.isArray(value?.file_versions)) throw new Error('フォームの保存版一覧を取得できません');
+      return value.file_versions;
+    }), shared]).then(results => prepared.results = results);
+    return prepared;
+  }
+  prepared.reads = Promise.allSettled([
+    apiFetch('/version/list?path=' + encodeURIComponent(path), { silentError: true, foreground: true }),
+  ]).then(async ([versions]) => {
+    const [timeline] = await Promise.allSettled([apiFetch('/version-panel/timeline?' + query, { foreground: true })]);
+    return prepared.results = [versions, timeline];
+  });
+  return prepared;
+}
+
 class VersionComponent extends ToolComponent {
   destroy() {
     this._destroyed = true;
@@ -652,7 +683,8 @@ class VersionComponent extends ToolComponent {
     showList();
   }
 
-  async _loadVersions(path, vType) {
+  async _loadVersions(path, vType, prefetched) {
+    prefetched = prefetched || VersionComponent._preparedFormReads?.get(this.tabId);
     const loadSeq = (this._loadSeq || 0) + 1;
     this._loadSeq = loadSeq;
     // 旧レイアウトに残ったチャット用タブも履歴を取得しない。
@@ -694,6 +726,11 @@ class VersionComponent extends ToolComponent {
     const isDb = vType === 'db';
     const timelineKind = this.state.timelineKind || 'named,auto,edit';
     const timelineActorKind = this.state.timelineActorKind || '';
+    const params = new URLSearchParams({ target_path: path, kinds: timelineKind, limit: '200', offset: String(this._timelineOffset || 0) });
+    if (timelineActorKind) params.set('actor_kind', timelineActorKind);
+    const prepared = vType === 'file' && prefetched?.path === path && prefetched.query === params.toString() ? prefetched : null;
+    this._preparedFormRead = prepared;
+    this._preparedFormReadSeq = prepared ? loadSeq : null;
     // ファイル編集中(file/db)はファイルバージョンのみ、フォルダ選択中はフォルダバージョンのみを取得・表示する
     let versions = [];
     let folderVersions = [];
@@ -708,7 +745,11 @@ class VersionComponent extends ToolComponent {
       } catch (error) { errors.push('フォルダバージョン: ' + (error?.message || '取得失敗')); }
     } else {
       try {
-        versions = await apiFetch((isDb ? '/version/list-db' : '/version/list') + '?path=' + encodeURIComponent(path), { silentError: true });
+        if (prepared) {
+          const result = (prepared.results || await prepared.reads)[0];
+          if (result.status === 'rejected') throw result.reason;
+          versions = result.value;
+        } else versions = await apiFetch((isDb ? '/version/list-db' : '/version/list') + '?path=' + encodeURIComponent(path), { silentError: true });
       } catch (error) {
         // SQLite内のトピックは論理パスを持つが、個別のMarkdownファイルは無い。
         // 実在するトピックと確認できた場合だけ、保存先のシートの版を表示する。
@@ -738,9 +779,11 @@ class VersionComponent extends ToolComponent {
     // 制作進行の日次記録は対象ファイルに紐づかないため、タイムラインAPIは呼ばない
     if (timelineKind !== PRODUCTION_DAILY_KIND) {
       try {
-        const params = new URLSearchParams({ target_path: path, kinds: timelineKind, limit: '200', offset: String(this._timelineOffset || 0) });
-        if (timelineActorKind) params.set('actor_kind', timelineActorKind);
-        timeline = await apiFetch('/version-panel/timeline?' + params.toString());
+        if (prepared) {
+          const result = (prepared.results || await prepared.reads)[1];
+          if (result.status === 'rejected') throw result.reason;
+          timeline = result.value;
+        } else timeline = await apiFetch('/version-panel/timeline?' + params.toString());
       } catch (error) { errors.push('タイムライン: ' + (error?.message || '取得失敗')); }
     }
     if (this._destroyed || this._loadSeq !== loadSeq || !this.el) return;

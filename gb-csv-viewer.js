@@ -478,7 +478,11 @@ function _csvSyncSheetToolbar(label, path, openOpts) {
   actions.textContent = '';
   actions.appendChild(_csvToolbarButton('行を追加', 'listPlus', '+', addCsvRow, 'csv-sheet-add-row'));
   actions.appendChild(_csvToolbarButton('列を追加', 'columns3', '+', addCsvColumn, 'csv-sheet-add-column'));
-  actions.appendChild(_csvToolbarTextButton('シートに変換', convertCsvToDb, 'csv-sheet-convert-to-sheet'));
+}
+
+function _csvSyncMainMenuLabel() {
+  const button = document.querySelector('#csv-toolbar .tool-menu-btn[data-main-menu="csv"]');
+  if (button) button.setAttribute('aria-label', 'シートのメインメニュー');
 }
 
 function _csvPrepareVisibleSurface(label, path, openOpts) {
@@ -499,6 +503,7 @@ function _csvPrepareVisibleSurface(label, path, openOpts) {
     return;
   }
   _csvSheetModeActive = false;
+  _csvSyncMainMenuLabel();
   showView('csv');
 }
 

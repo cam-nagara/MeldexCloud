@@ -58,11 +58,11 @@
       const config = types[name] && typeof types[name] === 'object' ? types[name] : {};
       let id = String(config.property_id || '').trim();
       if (!id) {
-        const inherited = String(ids[name] || '').trim();
+        const inherited = String(Object.prototype.hasOwnProperty.call(ids, name) ? ids[name] || '' : '').trim();
         id = inherited && (!claimed.has(inherited) || claimed.get(inherited) === name) ? inherited : newId('prop');
         claimed.set(id, name);
       }
-      ids[name] = id;
+      Object.defineProperty(ids, name, { value: id, enumerable: true, configurable: true, writable: true });
       config.property_id = id;
       types[name] = config;
     });
@@ -143,8 +143,8 @@
       || message.includes('failed to fetch');
   }
 
-  async function putIdempotent(path, body, reconcile) {
-    const request = () => apiPut(path, body, { silentError: true, timeoutMs: 120000 });
+  async function putIdempotent(path, body, reconcile, requestOptions = {}) {
+    const request = () => apiPut(path, body, { ...requestOptions, silentError: true, timeoutMs: 120000 });
     try {
       return await request();
     } catch (firstError) {
@@ -180,6 +180,12 @@
         expected_schema_revision: Number.isInteger(expected) ? expected : 0,
         operation_id: options.operationId || newId('schema_op'),
       };
+      const requestOptions = {};
+      if (ctx?.deferSchemaUnlock === true) requestOptions.deferSchemaUnlock = true;
+      if (typeof ctx?.onSchemaWriteError === 'function') requestOptions.onMutationError = error => {
+        const status = Number(error?.status || error?.status_code || error?.httpStatus);
+        if ([400, 401, 403, 404, 409, 422, 423].includes(status)) ctx.onSchemaWriteError(error);
+      };
       const result = await putIdempotent(
         '/db-metadata?path=' + encodeURIComponent(dbPath),
         body,
@@ -189,7 +195,7 @@
           if (!receipt) return null;
           // 控えには全列の property_ids を持たない（2026-11-20）。シートの今の値で補う。
           return ('property_ids' in receipt) ? receipt : { ...receipt, property_ids: { ...(current.property_ids || {}) } };
-        }
+        }, requestOptions
       );
       return applyMetadataResult(dbPath, result || {}, payload, generation);
     });

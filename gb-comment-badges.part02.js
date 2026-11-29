@@ -84,6 +84,7 @@
       if (ctx.targetRef) payload.target_ref = ctx.targetRef;
       if (ctx.snapshot) payload.target_snapshot = ctx.snapshot;
       if (opts.returnSavedRow) payload.return_saved_row = true;
+      if (opts.includeAnnotationRevision === false) payload.include_annotation_revision = false;
       const res = await apiPost('/annotations', payload);
       if (res?.id && typeof _pushAnnotationCreateHistory === 'function') {
         await _pushAnnotationCreateHistory(res.id, 'アノテート: コメント追加', ctx.filePath || '', undefined,

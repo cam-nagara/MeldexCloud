@@ -571,7 +571,7 @@ function addRecent(label, path, type) {
   if (recent.length > RECENT_MAX) recent.length = RECENT_MAX;
   localStorage.setItem(RECENT_KEY, JSON.stringify(recent));
   rememberRailAppFile(recent[0]);
-  if (typeof updateRecentItems === 'function') updateRecentItems();
+  if (typeof updateRecentItems === 'function') updateRecentItems({ reuseUnchanged: true });
 }
 
 function _mapRenamedPath(path, oldPath, newPath) {

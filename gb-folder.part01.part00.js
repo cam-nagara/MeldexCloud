@@ -1093,7 +1093,7 @@ function _folderDroppedFileFallbackItem(saved, file) {
   const lower = filename.toLowerCase();
   const suffix = (lower.match(/(\.[^.]+)$/) || [])[1] || '';
   const imageExt = new Set(['.png','.apng','.jpg','.jpeg','.jpe','.jfif','.gif','.bmp','.webp','.svg','.ico','.avif','.tif','.tiff','.heic','.heif','.psd','.psb']);
-  const videoExt = new Set(['.mp4','.webm','.mov','.avi','.mkv']);
+  const videoExt = new Set(['.mp4','.m4v','.webm','.ogv','.mov','.avi','.mkv','.wmv','.mpg','.mpeg']);
   const audioExt = new Set(['.mp3','.wav','.ogg','.flac','.m4a','.aac']);
   let type = 'unknown';
   let name = filename;

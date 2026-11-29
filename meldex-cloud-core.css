@@ -6046,7 +6046,8 @@ mark.db-find-current-text {
 }
 .gb-tab-overflow-menu .gb-mobile-tab-menu-row { min-height: 28px; }
 .gb-tab-overflow-menu .gb-mobile-tab-menu-item { padding: 5px 10px; font-size: 12px; }
-.gb-tab-overflow-menu .gb-mobile-tab-menu-close { flex-basis: 28px; width: 28px; font-size: 16px; }
+.gb-tab-overflow-menu .gb-mobile-tab-menu-close,
+.gb-tab-overflow-menu .gb-mobile-tab-menu-more { flex-basis: 28px; width: 28px; font-size: 16px; }
 
 @media (max-width: 640px) {
   .gb-tab-overflow-button { display: none !important; }
@@ -6090,18 +6091,22 @@ mark.db-find-current-text {
 }
 .gb-mobile-tab-menu-row { display: flex; align-items: stretch; min-height: 44px; }
 .gb-mobile-tab-menu-item,
-.gb-mobile-tab-menu-close {
+.gb-mobile-tab-menu-close,
+.gb-mobile-tab-menu-more {
   border: 0;
   background: transparent;
   color: var(--fg);
   font: inherit;
 }
 .gb-mobile-tab-menu-item { flex: 1; min-width: 0; padding: 8px 10px; text-align: left; }
-.gb-mobile-tab-menu-close { flex: 0 0 44px; width: 44px; font-size: 20px; }
+.gb-mobile-tab-menu-close,
+.gb-mobile-tab-menu-more { flex: 0 0 44px; width: 44px; font-size: 20px; }
 .gb-mobile-tab-menu-item:hover,
 .gb-mobile-tab-menu-item:focus-visible,
 .gb-mobile-tab-menu-close:hover,
-.gb-mobile-tab-menu-close:focus-visible { background: var(--ui-hover-bg); outline: none; }
+.gb-mobile-tab-menu-close:focus-visible,
+.gb-mobile-tab-menu-more:hover,
+.gb-mobile-tab-menu-more:focus-visible { background: var(--ui-hover-bg); outline: none; }
 
 /* gb-subpanel.css: 右サイドバー常設サブパネル */
 
@@ -7150,6 +7155,15 @@ iframe.meldex-entity-linked-media {
 .meldex-topic-columns-pane[hidden],
 .meldex-topic-inline-note-pane[hidden] { display: none !important; }
 .meldex-entity-attachment-more { flex: none; }
+/* Wider touch screens keep the direct tabs; their actions must stay reachable. */
+@media (pointer: coarse) and (min-width: 641px) {
+  .meldex-entity-attachments-header { min-height: 44px; }
+  .meldex-entity-attachments-header .gb-tab { min-height: 44px; padding-right: 46px; }
+  .meldex-entity-attachments-header .gb-tab-more {
+    display: inline-flex; width: 44px; height: 44px; right: 0;
+    opacity: 1; pointer-events: auto;
+  }
+}
 .meldex-entity-linked-pane:has(.gb-form-app) { display: flex; flex: 1; min-height: 0; overflow: hidden; }
 .meldex-entity-linked-pane > .gb-form-app { flex: 1; min-width: 0; min-height: 0; overflow: auto; }
 #tb-db #toolbar-category,
@@ -10581,8 +10595,9 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
    エントリ名列（col-entity）は列順に関係なく、固定設定時に JS が共通 left 値を付与する。 */
 /* 行先頭コントロール列の幅。JS 側（固定列の sticky left の起点）もこの変数を読むので、
    タッチ環境などで広げる場合はこの変数だけを上書きする（両者がズレると固定列が横にずれる）。
-   幅の内訳: ＋(14) + 2 + ハンドル(12) + 2 + チェックボックス(16) = 46px + 左右の余白と枠線。 */
-#pivot-table, .pivot-table { --db-row-controls-w: 56px; }
+   幅の内訳: ハンドル(12) + 2 + チェックボックス(16) と左右の最小余白に抑え、
+   クリック領域そのものはチェックボックスの16pxを維持する。 */
+#pivot-table, .pivot-table { --db-row-controls-w: 44px; }
 #pivot-table th.col-row-controls-header, .pivot-table th.col-row-controls-header {
   position: sticky; left: 0; z-index: 12;
   min-width: var(--db-row-controls-w); width: var(--db-row-controls-w); max-width: var(--db-row-controls-w);
@@ -18817,6 +18832,19 @@ blockquote .quote-cite a {
    ホスト側の transform は上の揺れアニメーションが使うため、内側の span を回す。 */
 #block-drag-handle .block-drag-handle-glyph,
 #table-row-drag-handle .block-drag-handle-glyph { display: block; line-height: 1; }
+#block-drag-handle.note-row-control-handle { gap: 2px; }
+#block-drag-handle.note-row-control-handle .block-drag-handle-glyph { flex: 0 0 auto; }
+.note-row-select-cb {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .note-row-select-cb { width: 22px; height: 22px; }
+}
 #block-drag-handle.is-note-vertical .block-drag-handle-glyph,
 #table-row-drag-handle.is-note-vertical .block-drag-handle-glyph { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) {
@@ -30606,6 +30634,19 @@ input.gb-fmt-num { min-width: 64px; }
   background: transparent;
   color: var(--fg2);
   appearance: none;
+}
+
+/* 見出し行の固定はスマートフォン幅だけ。タブレットの粗いポインターだけでは変更しない。 */
+@media (max-width: 640px) {
+  :is(#pivot-table, .pivot-table):not(.db-mobile-header-sticky) thead {
+    position: static !important;
+    top: auto !important;
+  }
+  :is(#pivot-table, .pivot-table).db-mobile-header-sticky thead {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
 }
 .entry-prop-values .cell-add-btn:hover,
 .entry-prop-values .cell-add-btn:focus-visible {

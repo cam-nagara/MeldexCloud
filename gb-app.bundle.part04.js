@@ -725,7 +725,10 @@ apiFetch = async function(path, opts) {
   }
   const entityCreate = String(opts.method || 'GET').toUpperCase() === 'POST'
     && String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '') === '/entity/create';
-  const deferredCommittedUnlock = entityCreate || (String(opts.method || 'GET').toUpperCase() === 'POST'
+  const schemaBody = opts.deferSchemaUnlock === true && sheetWide === 'schema'
+    && String(opts.method || 'GET').toUpperCase() === 'PUT'
+    && String(path).split('?')[0].replace(/^\/api(?=\/|$)/, '') === '/db-metadata' ? _apiLockJsonBody(opts) : null;
+  const deferredCommittedUnlock = !!schemaBody || entityCreate || (String(opts.method || 'GET').toUpperCase() === 'POST'
     && ['/outliner/add', '/outliner/duplicate', '/outliner/save-as'].includes(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '')));
   let mutationSucceeded = false;
   try {
@@ -743,7 +746,12 @@ apiFetch = async function(path, opts) {
     if (mutationRequest && !/[?&]_actor_kind=/.test(path)) identityParams.push('_actor_kind=human');
     if (identityParams.length) path += (path.includes('?') ? '&' : '?') + identityParams.join('&');
     let result = await _origApiFetch(path, opts);
-    mutationSucceeded = !entityCreate || !!(result?.entry_id && result?.path);
+    mutationSucceeded = schemaBody ? result?.ok === true
+      && typeof schemaBody.operation_id === 'string' && !!schemaBody.operation_id.trim()
+      && result.operation_id === schemaBody.operation_id
+      && Number.isSafeInteger(schemaBody.expected_schema_revision) && Number.isSafeInteger(result.schema_revision)
+      && result.schema_revision === schemaBody.expected_schema_revision + 1
+      : !entityCreate || !!(result?.entry_id && result?.path);
     if (lockRejectedOrder) result = _apiMergeLockRejectedResults(result, lockRejectedOrder);
     if (result?.history_sync_pending) {
       if (typeof showStatus === 'function') showStatus('本文は保存しました。変更履歴は接続回復後に同期します', true);
@@ -751,10 +759,17 @@ apiFetch = async function(path, opts) {
       if (typeof showStatus === 'function') showStatus('本文は保存しましたが、変更履歴を記録できませんでした', true);
     }
     return result;
+  } catch (error) {
+    if (typeof opts.onMutationError === 'function'
+      && !['GET', 'HEAD'].includes(String(opts.method || 'GET').toUpperCase())) {
+      try { void Promise.resolve(opts.onMutationError(error)).catch(feedbackError => console.warn('保存失敗の表示に失敗:', feedbackError)); }
+      catch (feedbackError) { console.warn('保存失敗の表示に失敗:', feedbackError); }
+    }
+    throw error;
   } finally {
     const release = transientLease?.release?.();
     if (deferredCommittedUnlock && mutationSucceeded) {
-      // The new item and copy aftercare are durable. Show it while the short-lived lease
+      // The item, copy aftercare or schema receipt is durable. Show it while the short-lived lease
       // is released; the lock store waits for that release before reacquiring.
       void Promise.resolve(release).catch(error => console.warn('保存後のロック解除に失敗:', error));
     } else await release;
@@ -883,18 +898,3 @@ function _withStartupTimeout(label, promise, timeoutMs, fallbackValue) {
       }
       reject(error);
     });
-  });
-}
-
-function _runStartupBackground(label, promise, onReady) {
-  Promise.resolve(promise)
-    .then((value) => {
-      if (typeof onReady === 'function') onReady(value);
-      return value;
-    })
-    .catch((error) => {
-      console.warn(`[Meldex] startup background task failed: ${label}`, error);
-      if (typeof _sendLog === 'function') {
-        _sendLog('warn', {
-          message: `[startup-bg-failed] ${label}: ${error?.message || error}`,
-          stack: error?.stack || '',

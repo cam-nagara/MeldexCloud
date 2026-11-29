@@ -464,7 +464,7 @@ async function showSettingsModal(opts) {
             <span>ステータスバーを非表示にする</span>
           </label>
           <label class="gb-check">
-            <input type="checkbox" id="modal-toolbar-autohide" data-e2e-id="settings-toolbar-autohide" ${localStorage.getItem('meldex-toolbar-autohide') !== '0' ? 'checked' : ''}>
+            <input type="checkbox" id="modal-toolbar-autohide" data-e2e-id="settings-toolbar-autohide" data-initial-setting="${localStorage.getItem('meldex-toolbar-autohide') || ''}" ${localStorage.getItem('meldex-toolbar-autohide') === '1' ? 'checked' : ''}>
             <span>ツールバーを自動で隠す</span>
             ${fieldHelp('メインメニューボタン・ファイルアイコン・ファイル名は常に表示し、ほかのボタンはツールバーにマウスを乗せた時だけ表示します。ビューワーはツールバー全体を隠します。', { e2eId: 'settings-toolbar-autohide-help' })}
           </label>

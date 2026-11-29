@@ -82,11 +82,13 @@
     if (!targetPath) return null;
     const missing = missingLegacyTargets.get(provider);
     if (Number(missing?.get(targetPath) || 0) > Date.now()) return null;
-    if (typeof provider?.readBytesFresh !== 'function') {
+    const reader = typeof provider?.readBytesIdentityFresh === 'function'
+      ? provider.readBytesIdentityFresh : provider?.readBytesFresh;
+    if (typeof reader !== 'function') {
       throw new AnnotationTargetError('fresh Dropbox bytes契約を利用できません', 503, 'fresh_bytes_unavailable');
     }
     let read;
-    try { read = await provider.readBytesFresh(targetPath); } catch (error) {
+    try { read = await reader.call(provider, targetPath, { reuseVerifiedDownload: true }); } catch (error) {
       // provider自身が、読込途中の保存を検出する場合も同じ1回の再試行枠を使う。
       if (error?.status === 409 && (error?.meldexCode || error?.code) === 'etag_conflict') {
         if (revisionRetry === 0) return discoverIdentity(provider, record, 1);
@@ -117,7 +119,12 @@
     const format = helper?.formatForPath?.(targetPath, content);
     const uid = format ? text(helper.readDocumentId(content, format)) : '';
     if (!uid) return null;
-    const meta = providerIdentity(await freshStat(provider, targetPath));
+    const verified = providerIdentity(read.metadata);
+    if (verified.id && verified.rev && read.revision && verified.rev !== text(read.revision)) {
+      throw new AnnotationTargetError('アノテート対象のfresh bytes/revisionが一致しません', 409, 'annotation_target_revision_changed');
+    }
+    const meta = verified.id && verified.rev && read.revision
+      ? verified : providerIdentity(await freshStat(provider, targetPath));
     if (!meta.id || !meta.rev || (read.revision && text(read.revision) !== meta.rev)) {
       // 保存と読取が重なった時だけ1回読み直す。別文書への置換や更新の継続は拒否する。
       if (revisionRetry === 0 && meta.id && meta.rev && read.revision && text(read.revision) !== meta.rev) {
@@ -188,8 +195,10 @@
     });
   }
 
-  async function saveReadback(adapter, kind, documentId, payload, expectedRevision) {
-    const saved = await adapter.save(kind, documentId, payload, { expectedRevision });
+  async function saveReadback(adapter, kind, documentId, payload, expectedRevision, baseRecord) {
+    const saved = await adapter.save(kind, documentId, payload, {
+      expectedRevision, ...(baseRecord ? { baseRecord } : {}),
+    });
     const readback = await adapter.load(kind, documentId);
     if (!readback || readback.revision !== saved.revision || !equal(readback.payload, payload)) {
       throw new AnnotationTargetError('アノテートrecordのCAS readbackに失敗しました', 409, 'annotation_migration_readback_failed');
@@ -263,6 +272,20 @@
     throw new AnnotationTargetError('claim rebindのCAS retry上限に達しました');
   }
 
+  async function prepareWrite({ provider, adapter, boundary, record, operationId }) {
+    if (migrationBlocked(record)) throw new AnnotationTargetError('削除済みアノテートrecordは移行できません', 410, 'annotation_record_deleted');
+    // Unknown legacy paths are resolved once, after the committed readback.
+    // Preparing those paths too would download the same source twice.
+    if (!explicitIdentity(record)) return record;
+    const resolved = await resolveTarget({ provider, adapter, boundary, record });
+    if (resolved.mode === 'legacy') return record;
+    if (identity(record.target_identity)) {
+      validateAliases(record, resolved.identity);
+      return record;
+    }
+    return migratedPayload(record, resolved, text(operationId) || `annotation-write:${record.id}`, new Date().toISOString());
+  }
+
   async function migrateRecord({ provider, adapter, boundary, kind, documentId, operationId, maxRetries = MAX_RETRIES }) {
     for (let attempt = 0; attempt < maxRetries; attempt += 1) {
       const current = await adapter.load(kind, documentId);
@@ -294,9 +317,9 @@
       tombstone: migrationBlocked(record),
     };
   }
-  async function mutateIndex(adapter, kind, callback, nextCoverage) {
+  async function mutateIndex(adapter, kind, callback, nextCoverage, initialRecord) {
     for (let attempt = 0; attempt < MAX_RETRIES; attempt += 1) {
-      const current = await adapter.load(kind, INDEX_ID);
+      const current = attempt === 0 && initialRecord !== undefined ? initialRecord : await adapter.load(kind, INDEX_ID);
       const payload = current?.payload?.schema_version === INDEX_SCHEMA ? clone(current.payload) : {
         schema_version: INDEX_SCHEMA, entries: {},
         coverage: { cursor: '', revision: '', complete: false },
@@ -307,15 +330,15 @@
       if (nextCoverage) payload.coverage = {
         cursor: text(nextCoverage.cursor), revision: text(nextCoverage.revision), complete: nextCoverage.complete === true,
       };
-      try { return await saveReadback(adapter, kind, INDEX_ID, payload, current ? current.revision : null); } catch (error) {
+      try { return await saveReadback(adapter, kind, INDEX_ID, payload, current ? current.revision : null, current); } catch (error) {
         if (!conflict(error)) throw error;
       }
     }
     throw new AnnotationTargetError('アノテートmetadata indexのCAS retry上限に達しました');
   }
-  async function indexUpsert(adapter, kind, record) {
+  async function indexUpsert(adapter, kind, record, options = {}) {
     const row = indexRow(record); if (!row.id) throw new AnnotationTargetError('アノテートmetadata idが欠損しています');
-    return mutateIndex(adapter, kind, entries => { entries[row.id] = row; });
+    return mutateIndex(adapter, kind, entries => { entries[row.id] = row; }, undefined, options.baseRecord);
   }
   async function indexDelete(adapter, kind, documentId) {
     return mutateIndex(adapter, kind, entries => { delete entries[text(documentId)]; });
@@ -476,7 +499,7 @@
   }
 
   window.MeldexCloudAnnotationTargetResolver = Object.freeze({
-    INDEX_ID, AnnotationTargetError, freshProviderIdentity, resolveTarget, migrateRecord,
+    INDEX_ID, AnnotationTargetError, freshProviderIdentity, resolveTarget, prepareWrite, migrateRecord,
     rebindClaimAfterMove, indexUpsert, indexDelete, indexTombstone, indexedIds, indexedKnownIds,
     indexCoverage, indexCoverBatch, prepareLegacyRecordForMove,
     rewritePath, rewriteStoredRecordAfterMove, tombstoneStoredRecord, markStoredRecordOrphan,

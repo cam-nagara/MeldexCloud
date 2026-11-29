@@ -1,3 +1,30 @@
+        kind: 'file',
+      };
+    }
+
+    if (pathname === '/folder-links' && method === 'GET') {
+      const provider = await _requirePwaProvider('read');
+      let folderPath = _normalizeFolderPath(url.searchParams.get('folder') || '');
+      const folderId = String(url.searchParams.get('folder_id') || '').trim();
+      if (!folderPath && folderId) folderPath = await _findPathByFileId(provider, folderId);
+      const result = [];
+      for (const link of (await _folderLinksForProvider(provider)).filter((row) => (folderId ? row.folder_id === folderId : row.folder_path === folderPath))) {
+        result.push({
+          file_id: link.file_id,
+          path: link.path,
+          name: _displayLabelForPath(link.path, ''),
+          exists: !!(await _resolveEntryHandle(provider, link.path)),
+          linked: true,
+          link_folder_path: link.folder_path || folderPath,
+        });
+      }
+      return result;
+    }
+
+    const folderLinkRoute = internals._handleFolderLinkBatchRoute;
+    const folderLinkBatchResult = typeof folderLinkRoute === 'function'
+      ? await folderLinkRoute(pathname, method, body) : undefined;
+    if (folderLinkBatchResult !== undefined) return folderLinkBatchResult;
 
     if (pathname === '/folder-links/add' && method === 'POST') {
       const filePath = _normalizeFolderPath(body?.file_path || '');
@@ -871,30 +898,3 @@
               },
             );
           } catch (error) {
-            if (error?.meldexOrphanStaging) {
-              record.intent = { ...record.intent,
-                orphan_staging: error.meldexOrphanStaging };
-              await journal.updateIntent(provider, operationId, operation, payload, record.intent);
-            }
-            throw error;
-          }
-          ownership = transaction.ownership;
-          formContent = transaction.form_content || null;
-          if (!ownership?.id || (source.kind !== 'directory' && !ownership?.rev)) {
-            throw new Error('Cloud複製先のprovider identityを確認できません');
-          }
-          record.intent = {
-            ...record.intent, provider_id: ownership.id, provider_rev: ownership.rev,
-            manifest_digest: transaction.manifest_digest || '',
-          };
-          // publish前の証明は既に永続化済み。所有情報は直後のaftercare開始と一緒に、効果の実行前に確定する。
-        } else if (ownership.id !== record.intent.provider_id
-            || (source.kind !== 'directory' && ownership.rev !== record.intent.provider_rev)) {
-          throw Object.assign(new Error('prepared Cloud複製先が後続更新と競合しています'), { status: 409 });
-        }
-        const folderCheckpoint = source.kind === 'directory'
-          ? () => _cloudFolderIdentityProof(provider, destPath) : null;
-        if (folderCheckpoint && record.intent.manifest_digest
-            && !record.intent.aftercare_in_progress) {
-          const current = await folderCheckpoint();
-          const expected = record.intent.aftercare_manifest_digest || record.intent.manifest_digest;

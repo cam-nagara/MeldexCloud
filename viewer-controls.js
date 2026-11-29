@@ -423,8 +423,15 @@
       controls.classList.add('controls-active');
       syncParentAnnotationButton(true);
     }
-    // 全アプリ共通の設定（gb-toolbar-autohide.js）。オフなら隠さない。
-    const autoHideEnabled = () => !window.MeldexToolbarAutoHide || window.MeldexToolbarAutoHide.isEnabled();
+    // 全アプリ共通の設定。通常アプリの既定は表示だが、ビューワーだけは既定で隠す。
+    // 利用者が明示した 0/1 は共通設定として優先する。
+    const autoHideEnabled = () => {
+      try {
+        const key = window.MeldexToolbarAutoHide?.KEY || 'meldex-toolbar-autohide';
+        const value = localStorage.getItem(key);
+        return value === null || value === '1';
+      } catch { return true; }
+    };
     function menuOpen() {
       return !!controls.querySelector('[aria-expanded="true"]')
         || !!document.querySelector('.gb-toolbar-overflow-popup, .gb-context-menu:not([hidden])');

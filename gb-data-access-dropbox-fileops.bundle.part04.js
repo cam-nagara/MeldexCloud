@@ -1,3 +1,18 @@
+  return { provider, adapter, kind, documentId, intentRevision: intent?.revision || '', payload, eventId, intentRecord: intent };
+}
+
+// 本文の保存が終わった後の「履歴の確定」は、通信を10回以上（実測で約15秒）使う。
+// 本文はこの時点で保存済みなので、確定は裏で続け、保存の完了を待たせない。
+// 確定が終わる前に同じ履歴を読む処理（次の保存・履歴表示・移動に伴う付け替え）は、
+// _awaitPendingEditFinalizations で先に完了を待つので、順序は従来と変わらない。
+// 確定できなかった場合は従来どおり、次回の保存時に内容の一致で回収される。
+const _pendingEditFinalizations = new Set();
+const _pendingEditFinalizationScopes = new WeakMap();
+
+const PENDING_EDIT_FINALIZATION_WAIT_MS = 45000;
+
+async function _awaitPendingEditFinalizations(target) {
+  const normalized = target?.path ? _normalizeFolderPath(target.path) : '';
   const deadline = Date.now() + PENDING_EDIT_FINALIZATION_WAIT_MS;
   while (_pendingEditFinalizations.size) {
     const pending = [..._pendingEditFinalizations].filter(promise => {
@@ -285,13 +300,14 @@ async function _saveFileVersion(provider, path, options) {
   return { ok: true, version: versionName };
 }
 
-async function _listFileVersions(provider, path) {
+async function _listFileVersions(provider, path, options = {}) {
   const normalized = _normalizeFolderPath(path);
   const source = await _resolveEntryHandle(provider, normalized);
   if (!source || source.kind !== 'file') throw Object.assign(new Error(`ファイルが見つかりません: ${normalized}`), { status: 404, code: 'file_missing' });
   const adapter = await _managementAdapterForProvider(provider, window.MeldexSystemStorage.SystemStorageKind.VERSIONS, normalized);
   await _awaitPendingEditFinalizations();
-  const entries = await adapter.listDocuments(window.MeldexSystemStorage.SystemStorageKind.VERSIONS);
+  const entries = options.records || await adapter.listDocuments(window.MeldexSystemStorage.SystemStorageKind.VERSIONS);
+  if (typeof options.onManagementRecords === 'function') options.onManagementRecords(entries);
   const versions = [];
   for (const entry of entries) {
     const payload = entry.payload || {};
@@ -341,15 +357,22 @@ async function _buildCloudVersionTimeline(provider, url) {
   const entries = [];
   const target = await _resolveEntryHandle(provider, path);
   const folderTarget = target?.kind === 'directory';
+  const includeFileVersions = !folderTarget && url.searchParams.get('include_file_versions') === '1';
+  let fullFileVersions, managementRecords, reconciledRecords;
   if (target?.kind === 'file') {
     try {
-      await _reconcileCloudEditIntents(provider, path, await provider.readText(path));
+      const reconciled = await _reconcileCloudEditIntents(provider, path, await provider.readText(path),
+        includeFileVersions ? { includeAllRecords: true } : undefined);
+      if (includeFileVersions) reconciledRecords = reconciled?.records || undefined;
     } catch (error) {
       console.warn('編集履歴の同期待ち確認に失敗しました:', error);
     }
   }
-  if (kinds.has('named') || kinds.has('auto')) {
-    const versions = folderTarget ? await _listFolderVersions(provider, path) : await _listFileVersions(provider, path);
+  if (kinds.has('named') || kinds.has('auto') || includeFileVersions) {
+    const versions = folderTarget ? await _listFolderVersions(provider, path) : await _listFileVersions(provider, path,
+      includeFileVersions ? { records: reconciledRecords,
+        onManagementRecords: kinds.has('edit') ? records => { managementRecords = records; } : undefined } : undefined);
+    if (includeFileVersions) fullFileVersions = versions;
     for (const row of versions) {
       const auto = !!row.auto;
       if (!kinds.has(auto ? 'auto' : 'named')) continue;
@@ -372,7 +395,10 @@ async function _buildCloudVersionTimeline(provider, url) {
     }
   }
   if (kinds.has('edit')) {
-    for (const record of await _listSharedEditRecords(provider, path, folderTarget)) {
+    // Both panels use this one post-reconciliation snapshot. Integrity checks
+    // remain in _listSharedEditRecords; no records survive into another request.
+    for (const record of await _listSharedEditRecords(provider, path, folderTarget,
+      managementRecords ? { records: managementRecords } : undefined)) {
       const row = record.payload || {};
       const integrityStatus = String(record.integrity?.status || 'pending-owner-signature');
       entries.push({
@@ -409,7 +435,8 @@ async function _buildCloudVersionTimeline(provider, url) {
     .sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
   const offset = Math.max(0, Number(url.searchParams.get('offset') || 0));
   const limit = Math.max(1, Math.min(500, Number(url.searchParams.get('limit') || 100)));
-  return { ok: true, total: filtered.length, entries: filtered.slice(offset, offset + limit) };
+  return { ok: true, total: filtered.length, entries: filtered.slice(offset, offset + limit),
+    ...(includeFileVersions ? { file_versions: fullFileVersions } : {}) };
 }
 
 function _safeVersionName(value) {
@@ -871,30 +898,3 @@ async function _undeleteFileVersion(provider, path, token) {
     for (const file of (Array.isArray(meta.files) ? meta.files : [])) {
       const relPath = _safeRelativeFile(file.rel_path, 'rel_path');
       const dst = _joinPath(normalized, relPath);
-      if (!_productionReservedEntryProperties(dst).length) continue;
-      const snapshot = meta.files.find(row => row?.rel_path === relPath);
-      if (!snapshot?.content_base64) throw new Error('バージョン内のファイルが見つかりません');
-      const binary = atob(snapshot.content_base64);
-      _rejectProductionLegacyEntryContent(dst, new TextDecoder().decode(Uint8Array.from(binary, char => char.charCodeAt(0))));
-    }
-    if (typeof provider.uploadBytesConditional !== 'function') throw new Error('安全な条件付き復元を利用できません');
-    const baseline = await _folderRestoreBaseline(provider, normalized, meta.files || []);
-    if (options.restore_revision && options.restore_revision !== baseline.token) {
-      throw Object.assign(new Error('確認後にフォルダ内のファイルが更新されました。再確認してください'), { status: 409 });
-    }
-    for (const plan of baseline.plans) {
-      const file = meta.files.find(file => file.rel_path === plan.relPath);
-      if (typeof file.content_base64 !== 'string') throw new Error('保存版の内容がありません');
-      plan.nextBytes = Uint8Array.from(atob(file.content_base64), char => char.charCodeAt(0));
-      await window.MeldexFileLockStore?.requireUnlocked?.(provider, plan.path, { action: 'folder-version-restore' });
-    }
-    const backup = await _saveFolderVersion(provider, normalized, { auto: true, label: 'pre_restore', include_annotations: meta.annotation_snapshot != null });
-    const committed = [];
-    try {
-      for (const plan of baseline.plans) {
-        await window.MeldexFileLockStore?.requireUnlocked?.(provider, plan.path, { action: 'folder-version-restore' });
-        const saved = await provider.uploadBytesConditional(plan.path, plan.nextBytes, plan.revision);
-        const revision = String(saved?.rev || saved?.revision || '');
-        committed.push({ plan, revision });
-        if (!revision) throw new Error('復元後の更新情報を確認できません');
-        const readback = await _readConflictSnapshot(provider, plan.path);

@@ -110,8 +110,9 @@
    エントリ名列（col-entity）は列順に関係なく、固定設定時に JS が共通 left 値を付与する。 */
 /* 行先頭コントロール列の幅。JS 側（固定列の sticky left の起点）もこの変数を読むので、
    タッチ環境などで広げる場合はこの変数だけを上書きする（両者がズレると固定列が横にずれる）。
-   幅の内訳: ＋(14) + 2 + ハンドル(12) + 2 + チェックボックス(16) = 46px + 左右の余白と枠線。 */
-#pivot-table, .pivot-table { --db-row-controls-w: 56px; }
+   幅の内訳: ハンドル(12) + 2 + チェックボックス(16) と左右の最小余白に抑え、
+   クリック領域そのものはチェックボックスの16pxを維持する。 */
+#pivot-table, .pivot-table { --db-row-controls-w: 44px; }
 #pivot-table th.col-row-controls-header, .pivot-table th.col-row-controls-header {
   position: sticky; left: 0; z-index: 12;
   min-width: var(--db-row-controls-w); width: var(--db-row-controls-w); max-width: var(--db-row-controls-w);

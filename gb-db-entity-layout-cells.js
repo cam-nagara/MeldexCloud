@@ -135,16 +135,26 @@ function _elBuildFieldCellContent(cell, ctx) {
         add.disabled = true; message.textContent = '列を追加しています…';
         let saved = false;
         try {
-          const result = await _elAddMissingColumn(ctx, cell);
+          const requestCtx = ctx.options?.ctx?.formApp ? { ...ctx, options: { ...ctx.options,
+            onSchemaWriteError: error => _elReportFormColumnError(ctx.grid, add, message, error) } } : ctx;
+          const result = await _elAddMissingColumn(requestCtx, cell);
           if (!result) { message.textContent = ''; return; }
           saved = true;
-          const fresh = await apiFetch('/entity?path=' + encodeURIComponent(ctx.entityPath), { silentError: true });
+          // Adding this scalar column changes schema, not answers. A Form keeps
+          // its loaded record and editing controls; an entry switch is checked
+          // by the targeted refresh before that snapshot can be reused.
+          const fresh = ctx.options?.ctx?.formApp
+            ? { ...ctx.data, properties: { ...(ctx.data.properties || {}) } }
+            : await apiFetch('/entity?path=' + encodeURIComponent(ctx.entityPath), { silentError: true });
           if (!ctx.grid.isConnected) return;
           ctx.data.properties = fresh.properties || {};
           // 空の列も追加直後からシート上の項目として表示する。
-          if (!Object.prototype.hasOwnProperty.call(ctx.data.properties, propName)) ctx.data.properties[propName] = [];
-          Object.assign(ctx.propTypes, result.propertyTypes);
-          ctx.rerender();
+          if (!Object.prototype.hasOwnProperty.call(ctx.data.properties, propName)) Object.defineProperty(ctx.data.properties, propName, {
+            value: [], enumerable: true, configurable: true, writable: true,
+          });
+          Object.defineProperties(ctx.propTypes, Object.getOwnPropertyDescriptors(result.propertyTypes));
+          if (ctx.options?.ctx?.formApp) await _elRefreshFormColumnSchema(ctx.options.ctx, ctx.options.ctx.dbMetadata, propName, fresh, ctx.entityPath);
+          else ctx.rerender();
           if (typeof showStatus === 'function') showStatus('列を追加しました: ' + propName);
         } catch (error) {
           message.textContent = (saved ? '列は追加済みです。再表示できませんでした: ' : '列を追加できません: ')
@@ -161,6 +171,93 @@ function _elBuildFieldCellContent(cell, ctx) {
 
 // 同じシートの複数セルから同時に追加しても、最新メタデータを読み直して1列ずつ確定する。
 const _elColumnAddQueues = new Map();
+function _elReportFormColumnError(grid, button, message, error) {
+  if (!grid?.isConnected || !button?.isConnected) return;
+  const text = error?.userMessage || error?.message || String(error);
+  message.textContent = text;
+  if (typeof showStatus === 'function' && button.getClientRects().length) showStatus('列を追加できません: ' + text, true);
+}
+async function _elRefreshFormColumnSchema(ownerCtx, metadata, name, snapshot, snapshotPath) {
+  if (typeof document === 'undefined') return;
+  const root = ownerCtx?.containerEl;
+  if (!root?.isConnected) return;
+  const normalize = value => String(value || '').replace(/\\/g, '/');
+  for (const canvas of root.querySelectorAll('.el-canvas')) {
+    const live = canvas._elContext;
+    if (!canvas.isConnected || !live?.grid?.isConnected || live.editMode || live.options?.ctx !== ownerCtx) continue;
+    const fresh = snapshot && normalize(snapshotPath || snapshot.path) === normalize(live.entityPath) ? snapshot
+      : await apiFetch('/entity?path=' + encodeURIComponent(live.entityPath), { skipBrowseCache: true, cache: 'no-store' });
+    if (!canvas.isConnected || !live.grid.isConnected || live.options?.ctx !== ownerCtx) continue;
+    const types = { ...(metadata.property_types || {}) };
+    Object.keys(live.propTypes).forEach(key => delete live.propTypes[key]); Object.defineProperties(live.propTypes, Object.getOwnPropertyDescriptors(types));
+    if (Object.hasOwn(fresh.properties || {}, name)) Object.defineProperty(live.data.properties, name, {
+      value: fresh.properties[name], enumerable: true, configurable: true, writable: true,
+    }); else delete live.data.properties[name];
+    if (Number(fresh.revision) >= Number(live.data.revision || 0)) {
+      live.data.revision = fresh.revision; live.options?.onRevision?.(fresh.revision);
+    }
+    for (const cell of live.layout.cells.filter(cell => cell.type === 'field' && cell.prop === name)) {
+      const element = canvas.querySelector('.el-cell[data-cell-id="' + CSS.escape(cell.id) + '"]');
+      if (!element || element.querySelector('[data-form-dirty="true"],.value-input,.cell-inline-input,.cell-inline-select,.cell-date-editor,[contenteditable="true"]')) continue;
+      const previous = element.querySelector(':scope > .el-cell-content');
+      if (previous) previous.replaceWith(_elBuildFieldCellContent(cell, live));
+      if (typeof _elAutoFitCellText === 'function') _elAutoFitCellText(element, cell);
+    }
+    if (typeof _elRefreshLayoutCharts === 'function') _elRefreshLayoutCharts(live);
+  }
+}
+function _elRegisterFormColumnAddHistory(owner, dbPath, name, config, propertyId) {
+  if (!owner || typeof historyPush !== 'function') return;
+  const scope = owner._historyScope(), after = JSON.parse(JSON.stringify(config));
+  const own = object => Object.hasOwn(object || {}, name) ? object[name] : undefined;
+  const assign = (object, value) => Object.defineProperty(object, name, { value, enumerable: true, writable: true, configurable: true });
+  const canonical = value => JSON.stringify((function sorted(item) {
+    if (Array.isArray(item)) return item.map(sorted);
+    if (item && typeof item === 'object') return Object.fromEntries(Object.keys(item).sort().map(key => [key, sorted(item[key])]));
+    return item;
+  })(value));
+  const normalized = path => globalThis.MeldexDbFormRuntime?.normalPath?.(path) || String(path || '').replace(/\\/g, '/');
+  const restore = async present => {
+    let app = owner;
+    const matches = candidate => candidate?.el?.isConnected && candidate._historyScope?.() === scope
+      && normalized(candidate.ctx?.dbPath) === normalized(dbPath);
+    if (!matches(app) && typeof forEachComponent === 'function') forEachComponent(candidate => { if (matches(candidate)) app = candidate; });
+    if (!matches(app)) throw new Error('列を変更したフォームを開き直してください');
+    const live = app.ctx;
+    if (live.destroyed || live.writeBlocked || live.readOnly
+      || globalThis.MeldexDbFormRuntime?.canWrite && !await MeldexDbFormRuntime.canWrite(app.el, dbPath, dbPath, live))
+      throw new Error('このシートの列は変更できません');
+    const metadata = await apiFetch('/db-metadata?path=' + encodeURIComponent(dbPath), { skipBrowseCache: true, cache: 'no-store' });
+    if (live.destroyed || live.writeBlocked || live.readOnly
+      || globalThis.MeldexDbFormRuntime?.canWrite && !await MeldexDbFormRuntime.canWrite(app.el, dbPath, dbPath, live))
+      throw new Error('このシートの列は変更できません');
+    const types = { ...(metadata.property_types || {}) }, ids = { ...(metadata.property_ids || {}) };
+    if (present ? Object.hasOwn(types, name) || Object.hasOwn(ids, name) : canonical(own(types)) !== canonical(after) || own(ids) !== propertyId)
+      throw new Error('他の編集で列の設定が変わりました。開き直してください');
+    if (present) { assign(types, JSON.parse(JSON.stringify(after))); assign(ids, propertyId); }
+    else { delete types[name]; delete ids[name]; }
+    const schema = globalThis.GbDbSchemaMutation;
+    if (!schema?.saveMetadata) throw new Error('列の保存処理を利用できません');
+    const payload = { property_types: types, property_ids: ids };
+    const result = await schema.saveMetadata(dbPath, payload, { dbPath, dbMetadata: metadata });
+    const localValue = canonical(own(live.dbMetadata.property_types));
+    const synchronize = localValue === canonical(present ? undefined : after) || localValue === canonical(present ? after : undefined);
+    live.dbMetadata.schema_revision = Math.max(Number(live.dbMetadata.schema_revision) || 0, Number(result?.schema_revision) || 0);
+    if (synchronize) {
+      const localTypes = { ...(live.dbMetadata.property_types || {}) }, localIds = { ...(live.dbMetadata.property_ids || {}) };
+      if (present) { assign(localTypes, JSON.parse(JSON.stringify(after))); assign(localIds, propertyId); }
+      else { delete localTypes[name]; delete localIds[name]; }
+      live.dbMetadata.property_types = localTypes; live.dbMetadata.property_ids = localIds;
+    }
+    if (synchronize && typeof getDbViewConfig === 'function' && typeof saveDbViewConfig === 'function') {
+      const local = getDbViewConfig(dbPath); local.propertyTypes = { ...(local.propertyTypes || {}) };
+      if (present) assign(local.propertyTypes, JSON.parse(JSON.stringify(after))); else delete local.propertyTypes[name];
+      saveDbViewConfig(dbPath, local, { skipBackend: true, skipHistory: true, ctx: live });
+    }
+    if (synchronize && !await live._onFormColumnSchemaChanged?.(live.dbMetadata)) await _elRefreshFormColumnSchema(live, live.dbMetadata, name);
+  };
+  historyPush('列追加: ' + name, () => restore(false), () => restore(true), scope);
+}
 function _elAddMissingColumn(ctx, cell) {
   const key = String(ctx.dbPath || '').replace(/\\/g, '/');
   const previous = _elColumnAddQueues.get(key);
@@ -171,7 +268,8 @@ function _elAddMissingColumn(ctx, cell) {
     if (!allowed()) return null;
     const metadata = await apiFetch('/db-metadata?path=' + encodeURIComponent(ctx.dbPath), { silentError: true });
     if (!allowed()) return null;
-    const schemaCtx = { dbPath: ctx.dbPath, dbMetadata: metadata };
+    const schemaCtx = { dbPath: ctx.dbPath, dbMetadata: metadata,
+      deferSchemaUnlock: !!ctx.options?.ctx?.formApp, onSchemaWriteError: ctx.options?.onSchemaWriteError };
     const name = String(cell.prop || '').trim();
     if (!name) throw new Error('列名が設定されていません');
     if (!Object.prototype.hasOwnProperty.call(metadata.property_types || {}, name)) {
@@ -182,6 +280,12 @@ function _elAddMissingColumn(ctx, cell) {
         config.options = [...new Set(cell.columnOptions.filter(option => typeof option === 'string' && option))];
       const saved = await setPropertyType(ctx.dbPath, name, config, schemaCtx);
       if (saved === false) throw new Error('このシートには列を追加できません');
+      const owner = ctx.options?.ctx?.formApp;
+      if (owner) {
+        const types = getPropertyTypes(ctx.dbPath, schemaCtx) || {}, id = schemaCtx.dbMetadata.property_ids?.[name] || types[name]?.property_id;
+        _elRegisterFormColumnAddHistory(owner, ctx.dbPath, name, types[name], id);
+        if (owner.ctx?.dbMetadata) Object.assign(owner.ctx.dbMetadata, schemaCtx.dbMetadata);
+      }
     }
     return { propertyTypes: getPropertyTypes(ctx.dbPath, schemaCtx) || {} };
   });

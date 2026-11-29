@@ -194,7 +194,11 @@ function showToolMenu(e, toolType, component) {
   dd.setAttribute('aria-label', 'ツールメニュー');
   dd.style.cssText = 'position:fixed;z-index:9999;min-width:220px;';
 
-  const items = buildToolMenuItems(toolType, component);
+  // CSV表示のメインメニューはCSV固有の保存操作ではなく、シート共通操作を入口にする。
+  // ボタンの既存csv actionは維持し、通常のCSVツールバー契約と重複させない。
+  const menuToolType = toolType === 'csv' && typeof state !== 'undefined' && state.view === 'csv'
+    ? 'database' : toolType;
+  const items = buildToolMenuItems(menuToolType, component);
   _renderToolMenuItems(dd, items, false, dd);
 
   const rect = btn ? btn.getBoundingClientRect() : { left: e.clientX, bottom: e.clientY };

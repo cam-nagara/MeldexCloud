@@ -1,3 +1,18 @@
+      source_target: currentTarget,
+      mode: mode,
+      width: outputCanvas.width,
+      height: outputCanvas.height,
+    });
+    if (res.path) {
+      if (typeof loadRpAnnotationList === 'function') loadRpAnnotationList();
+      showStatus('スクリーンショットを保存しました', false, { showSaveDialog: true });
+    }
+  } catch (e) {
+    if (e.name !== 'NotAllowedError') showStatus('スクリーンショット失敗: ' + e.message, true);
+  } finally {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    if (hideState) await _restoreMeldexWindowForScreenshot(hideState);
+  }
 }
 
 // モバイル: スワイプでサイドバー開閉
@@ -506,9 +521,21 @@ function _isTrustedEmbeddedMessage(e) {
 function _syncViewerCurrentFileFromMessage(msg) {
   const path = typeof msg?.path === 'string' ? msg.path : '';
   if (!path) return false;
+  const previous = window._meldexEmbeddedViewerFilePath || '';
+  window._meldexEmbeddedViewerFilePath = path;
   state.currentPagePath = path;
   if (typeof highlightOutlinerNode === 'function') highlightOutlinerNode(path);
   if (typeof _showFileInfoInDetailPanel === 'function') _showFileInfoInDetailPanel(path);
+  // フォルダから埋込みPDFを開く場合、タブの論理pathはフォルダのままでも
+  // アノテート対象はビューワーが現在表示しているPDFを優先する。同一PDFの
+  // ページ送りでは再取得せず、ファイル切替時だけ一覧を更新する。
+  const base = value => String(value || '').replace(/#page=\d+$/i, '').replace(/[\\/]$/, '');
+  if (base(previous) !== base(path) && typeof _rememberRpAnnotationCurrentTarget === 'function') {
+    _rememberRpAnnotationCurrentTarget(path);
+    if (document.getElementById('rp-annotation')?.classList.contains('active') && typeof loadRpAnnotationList === 'function') {
+      void loadRpAnnotationList();
+    }
+  }
   return true;
 }
 
@@ -713,7 +740,13 @@ window.addEventListener('message', (e) => {
     // A hidden Viewer can finish loading after navigation back to a Sheet.
     // Its late notification must not replace the current option/file target.
     if (!sourceIframe.getClientRects().length) return;
-    if (!fromSubpanelViewer) _syncViewerCurrentFileFromMessage(msg);
+    if (!fromSubpanelViewer) {
+      // フォルダ内プレビューのiframeは #html-iframe ではないため、通知元を
+      // 現在の埋込みビューワーとして記録し、対象解決側で可視性も再確認する。
+      window._meldexEmbeddedViewerFrame = sourceIframe;
+      window._meldexEmbeddedViewerPaneId = sourceIframe.closest?.('.gb-pane')?.dataset?.paneId || '';
+      _syncViewerCurrentFileFromMessage(msg);
+    }
     return;
   }
   if (msg.type === 'viewer-sheet-context-request' && window.MeldexViewerSheetContext) {
@@ -865,36 +898,3 @@ async function openBoard(label, path, opts) {
   let requestedTab = null;
   let requestedTabIndex = -1;
   let requestedTabSnapshot = null;
-  const showOpenLoading = !openOpts.silent
-    && !openOpts.skipGlobalUi
-    && typeof showLoading === 'function'
-    && typeof hideLoading === 'function';
-  const prevView = state.view;
-  const prevBoardPath = state.currentBoardPath;
-  const currentTitleEl = document.getElementById('current-title');
-  const prevTitle = currentTitleEl ? currentTitleEl.textContent : '';
-  const restorePreviousView = () => {
-    if (navPushedBeforeLoad && requestedPane && requestedTab && requestedTabSnapshot) {
-      Object.assign(requestedTab, requestedTabSnapshot.fields);
-      requestedTab.navHistory = requestedTabSnapshot.navHistory;
-      requestedTab.navIndex = requestedTabSnapshot.navIndex;
-      requestedPane.activeTabIndex = requestedTabIndex;
-      if (typeof GBLayout !== 'undefined' && typeof GBLayout.render === 'function') GBLayout.render();
-      if (typeof GBLayout !== 'undefined' && typeof GBLayout.saveLayout === 'function') GBLayout.saveLayout({ immediate: true });
-    }
-    state.currentBoardPath = prevBoardPath || null;
-    if (currentTitleEl && !openOpts.skipGlobalUi) currentTitleEl.textContent = prevTitle;
-    if (!openOpts.skipShowView && prevView && prevView !== 'board') showView(prevView);
-    else if (!openOpts.skipStateView) state.view = prevView || '';
-  };
-  const loading = showOpenLoading ? showLoading('ボードを読み込み中...', { key: 'board:' + path }) : null;
-  try {
-    if (!openOpts.skipStateView) state.view = 'board';
-    state.currentBoardPath = path;
-    if (!openOpts.skipHistoryScope && typeof historySetScope === 'function') historySetScope('');
-    // ペインブリッジでは board はコンポーネント型なので、showView('board') 自体は
-    // DOMをマウントしない。先にnavPushして対象のCanvasComponentをマウントし、
-    // そのコンポーネントが開始した読込を待つ。既存キャンバスからの切替も同じ順序にし、
-    // 読込後のタブ再構築が取得済みモデルを古いdumpで置き換えないようにする。
-    if (!openOpts.skipNavPush
-      && typeof navPush === 'function'

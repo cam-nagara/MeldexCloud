@@ -239,15 +239,56 @@
       const cached = cache.get(index);
       if (cached) showThumbnail(preview, cached);
       else { preview.textContent = 'PDF'; button.dataset.pending = 'true'; }
-    } else if (!extra && item.type === 'image') {
+    } else if ((!extra && item.type === 'image') || item.type === 'video') {
       const image = document.createElement('img'); image.loading = 'lazy'; image.alt = '';
-      const thumbnail = window.MeldexStandaloneNative || /^(?:blob:|data:)/i.test(item.path || '') ? item.url
+      const thumbnail = item.type === 'video' ? '/api/thumbnail?path=' + encodeURIComponent(item.path) + '&size=160'
+        : window.MeldexStandaloneNative || /^(?:blob:|data:)/i.test(item.path || '') ? item.url
         : '/api/thumbnail?path=' + encodeURIComponent(item.path) + '&size=160';
+      let posterStarted = false;
+      const startVideoPoster = () => {
+        const browserDataMode = !!window.MeldexRuntimeAdapter?.isBrowserDataMode?.();
+        if (posterStarted || item.type !== 'video' || !item.url || browserDataMode || !image.isConnected) {
+          if (image.isConnected && item.type !== 'video') preview.textContent = '画像';
+          return;
+        }
+        posterStarted = true;
+        // Shell/キャッシュが使えない環境では、表示対象の動画から最初の1枚だけを
+        // 取り出す。動画本体を目次へ埋め込まず、失敗時は従来のアイコンへ戻す。
+        const video = document.createElement('video');
+        video.preload = 'metadata'; video.muted = true; video.playsInline = true;
+        let finished = false;
+        const cleanup = () => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timeout);
+          video.removeAttribute('src');
+          try { video.load(); } catch (_) {}
+        };
+        const timeout = setTimeout(() => {
+          cleanup();
+          if (image.isConnected) preview.textContent = '▶ 動画';
+        }, 8000);
+        video.onloadeddata = () => {
+          try {
+            const width = video.videoWidth, height = video.videoHeight;
+            if (!width || !height || !image.isConnected) throw new Error('動画の寸法を取得できません');
+            const canvas = document.createElement('canvas');
+            const scale = Math.min(160 / width, 160 / height, 1);
+            canvas.width = Math.max(1, Math.round(width * scale));
+            canvas.height = Math.max(1, Math.round(height * scale));
+            canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+            image.src = canvas.toDataURL('image/png');
+          } catch (_) { if (image.isConnected) preview.textContent = '▶ 動画'; }
+          cleanup();
+        };
+        video.onerror = () => { cleanup(); if (image.isConnected) preview.textContent = '▶ 動画'; };
+        video.src = item.url;
+      };
       Promise.resolve(window.MeldexPwaFileUrl?.ensureDisplayUrl?.(thumbnail)).then(info => {
         if (image.isConnected) image.src = info?.url || thumbnail;
-      }).catch(() => { if (image.isConnected) preview.textContent = '画像'; });
+      }).catch(startVideoPoster);
       image.onload = () => setThumbnailAspect(preview, image.naturalWidth, image.naturalHeight);
-      image.onerror = () => { preview.textContent = '画像'; };
+      image.onerror = () => item.type === 'video' ? startVideoPoster() : (preview.textContent = '画像');
       preview.appendChild(image);
     } else preview.textContent = item.type === 'video' ? '▶ 動画' : item.type === 'audio' ? '♪ 音声' : /\.pdf$/i.test(item.name) ? 'PDF' : 'ファイル';
     const text = document.createElement('span'); text.className = 'viewer-page-label';

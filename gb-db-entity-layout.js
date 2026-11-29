@@ -161,10 +161,13 @@ function _elMutateState(dbPath, label, detail, mutator, options = {}) {
 }
 
 // タブ操作用: 再描画クロージャを取り消し復元時にも安全に呼べる形へ包む
-function _elRestoreOption(grid, rerender) {
+function _elRestoreOption(grid, rerender, dbPath) {
+  const scope = typeof grid?._elHistoryScope === 'string' ? grid._elHistoryScope : undefined;
   return {
     onRestore: () => {
-      if (grid?.isConnected && typeof rerender === 'function') rerender();
+      if (grid?.isConnected && typeof rerender === 'function') return rerender();
+      // A Form reload replaces the grid while keeping its document history.
+      if (dbPath) return window.MeldexEntityDetail?.refreshViewConfigHistory?.(dbPath, scope);
     },
     // トピックの画面がシートの横（サブパネル・ドロワー）で開いている時は、そのシートの履歴の範囲に積む
     // （統合タブからの操作。シートで Ctrl+Z を押すと届く。2026-11-21）。単独のタブでは共通の範囲のまま。
@@ -221,7 +224,7 @@ function _elAddLayout(grid, entityPath, dbPath, rerender) {
     state.layouts.push(layout);
     state.tabOrder.push(layout.id);
     state.currentTab = layout.id;
-  }, _elRestoreOption(grid, rerender));
+  }, _elRestoreOption(grid, rerender, dbPath));
   if (!newId) return;
   const session = _elSession(grid, entityPath);
   session.tab = newId;
@@ -249,7 +252,7 @@ async function _elRenameLayout(grid, entityPath, dbPath, layoutId, rerender) {
     const target = st.layouts.find(l => l.id === layoutId);
     if (!target) return false;
     target.name = name;
-  }, _elRestoreOption(grid, rerender));
+  }, _elRestoreOption(grid, rerender, dbPath));
   if (typeof rerender === 'function') rerender();
 }
 
@@ -282,7 +285,7 @@ async function _elDuplicateLayout(grid, entityPath, dbPath, layoutId, rerender) 
     st.layouts.push(clone);
     st.tabOrder.splice(insertAt >= 0 ? insertAt + 1 : st.tabOrder.length, 0, clone.id);
     st.currentTab = clone.id;
-  }, _elRestoreOption(grid, rerender));
+  }, _elRestoreOption(grid, rerender, dbPath));
   if (!newId) return;
   _elSession(grid, entityPath).tab = newId;
   if (typeof showStatus === 'function') showStatus('トピックレイアウトを複製しました: ' + name);
@@ -303,7 +306,7 @@ async function _elDeleteLayout(grid, entityPath, dbPath, layoutId, rerender) {
     st.layouts.splice(idx, 1);
     st.tabOrder = st.tabOrder.filter(id => id !== layoutId);
     if (st.currentTab === layoutId) st.currentTab = st.tabOrder[0] || EL_COLUMNS_TAB_ID;
-  }, _elRestoreOption(grid, rerender));
+  }, _elRestoreOption(grid, rerender, dbPath));
   const session = _elSession(grid, entityPath);
   if (session.tab === layoutId) session.tab = null; // 次描画で並び順先頭タブへ戻す
   if (typeof showStatus === 'function') showStatus('トピックレイアウトを削除しました: ' + layout.name);
@@ -319,7 +322,7 @@ function _elReorderTabs(grid, dbPath, fromId, toId, placeAfter, rerender) {
     if (targetIdx < 0) return false;
     order.splice(placeAfter ? targetIdx + 1 : targetIdx, 0, fromId);
     st.tabOrder = order;
-  }, _elRestoreOption(grid, rerender));
+  }, _elRestoreOption(grid, rerender, dbPath));
   if (typeof rerender === 'function') rerender();
 }
 
@@ -415,7 +418,7 @@ function _elChooseTopicLayoutTemplate(context) {
         state.layouts.push(imported.layout);
         state.tabOrder.push(imported.layout.id);
         state.currentTab = imported.layout.id;
-      }, _elRestoreOption(context.grid, context.rerender));
+      }, _elRestoreOption(context.grid, context.rerender, context.dbPath));
       if (!imported?.added) {
         if (typeof showStatus === 'function') showStatus('同名のトピックレイアウトが既にあります', true);
         return;
@@ -479,7 +482,7 @@ async function _elLoadTopicLayoutFromSharedLibrary(context) {
     layoutState.layouts.push(imported.layout);
     layoutState.tabOrder.push(imported.layout.id);
     layoutState.currentTab = imported.layout.id;
-  }, _elRestoreOption(context.grid, context.rerender));
+  }, _elRestoreOption(context.grid, context.rerender, context.dbPath));
   if (!imported?.added) {
     if (typeof showStatus === 'function') showStatus('同名のトピックレイアウトが既にあります', true);
     return;
@@ -507,7 +510,7 @@ function _elAddPresetLayout(context, template) {
     add(_elGetState(context.dbPath));
     if (!imported?.added || context.commitLayout(imported.layout) === false) return;
   } else {
-    _elMutateState(context.dbPath, 'トピックレイアウト: テンプレートから追加', template.layout.name, add, _elRestoreOption(context.grid, context.rerender));
+    _elMutateState(context.dbPath, 'トピックレイアウト: テンプレートから追加', template.layout.name, add, _elRestoreOption(context.grid, context.rerender, context.dbPath));
   }
   if (!imported?.added) return;
   _elSession(context.grid, context.entityPath).tab = imported.layout.id;

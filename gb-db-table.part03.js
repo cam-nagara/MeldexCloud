@@ -1,3 +1,43 @@
+function _isMobileSheetViewport() {
+  // この設定はスマートフォン幅だけに出す。粗いポインターだけの大型タブレット／タッチPCには広げない。
+  try { return !!window.matchMedia?.('(max-width: 640px)')?.matches; }
+  catch { return false; }
+}
+
+function _mobileSheetHeaderStickyKey(dbPath) {
+  return 'meldex:mobile-sheet-header-sticky:' + String(dbPath || '').replace(/\\/g, '/');
+}
+
+function _getMobileSheetHeaderSticky(dbPath) {
+  if (!_isMobileSheetViewport()) return true;
+  try { return window.localStorage.getItem(_mobileSheetHeaderStickyKey(dbPath)) === '1'; }
+  catch { return false; }
+}
+
+function _applyMobileSheetHeaderSticky(dbPath, ctx) {
+  const table = typeof _currentPivotTable === 'function'
+    ? _currentPivotTable(ctx)
+    : (!ctx ? document.getElementById('pivot-table') : null);
+  if (!table) return false;
+  table.classList.toggle('db-mobile-header-sticky', _getMobileSheetHeaderSticky(dbPath));
+  return true;
+}
+
+function toggleMobileSheetHeaderSticky(dbPath, ctx) {
+  if (!_isMobileSheetViewport()) return false;
+  const next = !_getMobileSheetHeaderSticky(dbPath);
+  try { window.localStorage.setItem(_mobileSheetHeaderStickyKey(dbPath), next ? '1' : '0'); }
+  catch { return false; }
+  _applyMobileSheetHeaderSticky(dbPath, ctx);
+  document.querySelectorAll('[data-mobile-sheet-header-sticky="1"]').forEach(btn => {
+    if (btn.dataset.dbPath === String(dbPath || '')) {
+      btn.setAttribute('aria-pressed', String(next));
+      btn.title = next ? '見出し行の固定を解除（スマホ）' : '見出し行を固定（スマホ）';
+    }
+  });
+  return true;
+}
+
 function _applySelectedColumnClasses(ctx, dbPath) {
   const table = typeof _currentPivotTable === 'function'
     ? _currentPivotTable(ctx)
@@ -148,7 +188,7 @@ function _dbUpdateRowRenderWidth(table, colIndex, width) {
     opts.savedWidths = { ...(opts.savedWidths || {}), [prop]: nextWidth };
   }
   if (typeof _dbPinnedColumnOffsets === 'function' && opts.renderedCols) {
-    const rowControlsWidth = typeof _dbRowControlsWidth === 'function' ? _dbRowControlsWidth(table) : 56;
+    const rowControlsWidth = typeof _dbRowControlsWidth === 'function' ? _dbRowControlsWidth(table) : DB_ROW_CONTROLS_FALLBACK_WIDTH;
     opts.pinnedOffsets = _dbPinnedColumnOffsets(opts.renderedCols, opts.pinnedCols, opts.entityColumnPinned,
       opts.savedWidths, opts._entityW, rowControlsWidth);
   }
@@ -687,6 +727,7 @@ function renderPivot(ctx) {
     tblEl.dataset.cellOverflow = cellDisplay.overflow;
     tblEl.dataset.cellWrapLines = String(cellDisplay.lines);
     tblEl.style.setProperty('--db-cell-wrap-lines', String(cellDisplay.lines));
+    _applyMobileSheetHeaderSticky(dbPath, ctx);
   }
   syncDbCellDisplayToolbar(dbPath, ctx);
 
@@ -696,7 +737,7 @@ function renderPivot(ctx) {
 
   // 行先頭コントロール列（＋追加/ドラッグハンドル/選択チェックボックス）。常に先頭固定・並べ替え対象外。
   // 幅は gb-tools.part01.part01.css の CSS 変数 --db-row-controls-w が正（タッチ環境では拡幅される）。
-  const ROW_CONTROLS_WIDTH = typeof _dbRowControlsWidth === 'function' ? _dbRowControlsWidth(tblEl) : 56;
+  const ROW_CONTROLS_WIDTH = typeof _dbRowControlsWidth === 'function' ? _dbRowControlsWidth(tblEl) : DB_ROW_CONTROLS_FALLBACK_WIDTH;
   const thControls = document.createElement('th');
   thControls.className = 'col-row-controls-header';
   thControls.dataset.e2eId = _dbE2eId(ctx, 'column-header', 'row-controls');

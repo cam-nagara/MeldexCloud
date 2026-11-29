@@ -554,7 +554,7 @@
       });
     }
     function showTabMenu(event, desc, more) {
-      event.preventDefault(); event.stopPropagation();
+      event?.preventDefault?.(); event?.stopPropagation?.();
       closeAllTabMenus();
       const item = desc.attachment;
       const menu = document.createElement('div'); menu.className = 'gb-context-menu tab-context-menu';
@@ -731,6 +731,7 @@
       more.innerHTML = _icon('ellipsis', 14);
       more.addEventListener('pointerdown', event => event.stopPropagation());
       more.addEventListener('click', event => showTabMenu(event, desc, more));
+      tab._meldexOpenTabMenu = anchor => showTabMenu(null, desc, anchor || more);
       row.addEventListener('contextmenu', event => showTabMenu(event, desc, more));
       row.append(iconBox, tab, more);
       wireTabDrag(row);

@@ -204,14 +204,12 @@
         .then(() => scene.flashStatus('パスをコピーしました'))
         .catch(() => scene.flashStatus('パスをコピーできませんでした')) });
     }
-    const tools = items(null, { main: true });
     const close = files.at(-1)?.label === '閉じる' ? files.splice(-2) : [];
     return [
       ...files,
       ...(files.length ? [sep()] : []),
       { label: '目次を表示', icon: 'list', action: () => window.MeldexViewerPageList?.setVisible(true) },
       sep(),
-      ...tools,
       ...close,
     ];
   }

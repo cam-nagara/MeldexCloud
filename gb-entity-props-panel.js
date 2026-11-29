@@ -47,14 +47,23 @@ function _entityPropsViewState(dbPath, entityPath) {
 }
 
 // 取り消し/やり直しで表示設定が巻き戻った後の画面の更新（開いている列一覧の再描画は呼び出し元が渡す）
-function _entityPropsHistoryRestore(dbPath, onRestore) {
+function _entityPropsHistoryRestore(dbPath, onRestore, scope) {
   // シートの表示全体は読み直さない（トピックの画面の表示中に読み直すと、シートの画面へ切り替わってしまう）。
   // 列一覧の開閉・列幅は列一覧だけが使う設定なので、開いている列一覧だけを描き直す。
   return (...args) => {
     if (typeof onRestore === 'function') {
-      try { onRestore(...args); } catch (error) { console.warn('[entity-props] restore refresh failed', error); }
+      try {
+        const restored = onRestore(...args);
+        if (restored !== false) return restored;
+      } catch (error) { console.warn('[entity-props] restore refresh failed', error); }
     }
+    return window.MeldexEntityDetail?.refreshViewConfigHistory?.(dbPath, scope);
   };
+}
+
+function _entityPropsHistoryScope(options) {
+  const scope = typeof options?.historyScope === 'function' ? options.historyScope() : options?.historyScope;
+  return typeof scope === 'string' ? scope : '';
 }
 
 function _setEntityPropsCollapsed(dbPath, entityPath, collapsed, options = {}) {
@@ -66,10 +75,9 @@ function _setEntityPropsCollapsed(dbPath, entityPath, collapsed, options = {}) {
       historyLabel: '列一覧: 開閉',
       historyDetail: next ? '折りたたみ' : '展開',
       skipHistory: options.skipHistory === true,
-      onRestore: _entityPropsHistoryRestore(dbPath, options.onRestore),
-      // トピックの画面（フルページタブ）の履歴は共通スコープ('')。シートの 'db:' スコープへ積むと
-      // トピックの画面から Ctrl+Z が届かない。共通へ積めばシートタブからも（共通へのフォールバックで）戻せる
-      historyScope: '',
+      onRestore: _entityPropsHistoryRestore(dbPath, options.onRestore, _entityPropsHistoryScope(options)),
+      // Formなど所有者の履歴を優先し、通常のトピック画面は従来の共通範囲へ積む。
+      historyScope: _entityPropsHistoryScope(options),
     });
     return;
   }
@@ -86,8 +94,8 @@ function _setEntityPropsColWidth(dbPath, entityPath, widthPx, options = {}) {
       historyLabel: '列一覧: 列幅',
       historyDetail: next + 'px',
       skipHistory: options.skipHistory === true,
-      onRestore: _entityPropsHistoryRestore(dbPath, options.onRestore),
-      historyScope: '',
+      onRestore: _entityPropsHistoryRestore(dbPath, options.onRestore, _entityPropsHistoryScope(options)),
+      historyScope: _entityPropsHistoryScope(options),
     });
     return next;
   }
@@ -142,8 +150,10 @@ function _buildEntityPropsHeader(grid, data, entityPath, options, dbPath, hasPro
     } else {
       const cur = _entityPropsViewState(dbPath, entityPath);
       _setEntityPropsCollapsed(dbPath, entityPath, !cur.collapsed, {
+        historyScope: options.historyScope,
         onRestore: () => {
-          if (grid?.isConnected && typeof renderEntityPropsGridInto === 'function') renderEntityPropsGridInto(grid, data, entityPath, options);
+          if (!grid?.isConnected) return false;
+          if (typeof renderEntityPropsGridInto === 'function') return renderEntityPropsGridInto(grid, data, entityPath, options);
         },
       });
     }
@@ -184,7 +194,7 @@ function _buildEntityPropsHeader(grid, data, entityPath, options, dbPath, hasPro
   widthBtn.innerHTML = typeof lucide === 'function' ? lucide('slidersHorizontal', 14) : '⚙';
   widthBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    _showEntityPropsColWidthPopup(widthBtn, grid, dbPath, entityPath);
+    _showEntityPropsColWidthPopup(widthBtn, grid, dbPath, entityPath, options);
   });
   if (options?.readOnly !== true && options?.showColumnWidth !== false) header.appendChild(widthBtn);
 
@@ -193,7 +203,7 @@ function _buildEntityPropsHeader(grid, data, entityPath, options, dbPath, hasPro
 
 // 列幅設定ポップアップ。number入力は即時プレビュー(CSS変数setProperty)し、
 // change/Enter/リセットで view_config へ確定保存する。
-function _showEntityPropsColWidthPopup(anchorBtn, grid, dbPath, entityPath) {
+function _showEntityPropsColWidthPopup(anchorBtn, grid, dbPath, entityPath, options = {}) {
   _closeEntityPropsColWidthPopup();
   const viewState = _entityPropsViewState(dbPath, entityPath);
 
@@ -231,8 +241,9 @@ function _showEntityPropsColWidthPopup(anchorBtn, grid, dbPath, entityPath) {
     const clamped = preview(input.value);
     input.value = String(clamped);
     _setEntityPropsColWidth(dbPath, entityPath, clamped, {
+      historyScope: options.historyScope,
       onRestore: () => {
-        if (!grid?.isConnected) return;
+        if (!grid?.isConnected) return false;
         const restored = _entityPropsViewState(dbPath, entityPath).colWidth;
         grid.style.setProperty('--entity-prop-col-width', restored + 'px');
         if (input.isConnected) input.value = String(restored);

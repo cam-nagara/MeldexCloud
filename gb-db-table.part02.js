@@ -1,6 +1,8 @@
 // 行先頭コントロール列（＋追加/ドラッグハンドル/選択チェックボックス）の分だけ、
 // キーボードナビゲーション上の「実DOM列インデックス」の最小値が 1 になる（0列目は常に非対象）。
 const DB_ROW_CONTROLS_COL_COUNT = 1;
+// CSSのデスクトップ既定値。モバイルでは計算済みのCSS変数（48px）を優先する。
+const DB_ROW_CONTROLS_FALLBACK_WIDTH = 44;
 
 // 行先頭コントロール列の幅。正は CSS 変数 --db-row-controls-w（gb-tools.part01.part01.css）で、
 // タッチ環境では gb-sheet-mobile.css が上書きする。固定列の sticky left はこの幅を起点にするため、
@@ -10,7 +12,7 @@ function _dbRowControlsWidth(tableEl) {
     const w = parseFloat(getComputedStyle(tableEl).getPropertyValue('--db-row-controls-w'));
     if (Number.isFinite(w) && w > 0) return w;
   }
-  return 56;
+  return DB_ROW_CONTROLS_FALLBACK_WIDTH;
 }
 
 function _dbTableUsesManualSort(ctx) {
@@ -29,7 +31,7 @@ function _dbTableWarnManualSortRequired() {
 
 function _dbPinnedColumnOffsets(renderedCols, pinnedCols, entityColumnPinned, savedWidths, entityWidth, rowControlsWidth) {
   const offsets = {};
-  let left = Number.isFinite(rowControlsWidth) ? rowControlsWidth : 56;
+  let left = Number.isFinite(rowControlsWidth) ? rowControlsWidth : DB_ROW_CONTROLS_FALLBACK_WIDTH;
   const pinnedState = typeof getPinnedColumnRangeState === 'function'
     ? getPinnedColumnRangeState(renderedCols, pinnedCols, entityColumnPinned)
     : { pinnedCols, entityColumnPinned };

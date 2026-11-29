@@ -79,9 +79,23 @@ async function _writeAnnotationRecord(provider, record, options = {}) {
     }
     saveOptions = { expectedRevision: current.revision };
   }
-  await adapter.save(kind, docId, record, saveOptions);
+  if (!record.target_identity) {
+    record = await _annotationTargetResolver().prepareWrite({
+      provider, adapter, boundary: adapter.describe().boundary, record,
+      operationId: `annotation-write:${docId}`,
+    });
+  }
+  const resolver = _annotationTargetResolver();
+  const [written, indexBase] = await Promise.allSettled([
+    adapter.save(kind, docId, record, saveOptions),
+    adapter.load(kind, resolver.INDEX_ID),
+  ]);
+  // Both operations must finish even when one fails: a retry must not race
+  // a write still running from the previous request.
+  if (written.status === 'rejected') throw written.reason;
+  if (indexBase.status === 'rejected') throw indexBase.reason;
   const migrated = await _migrateAnnotationStoredRecord(provider, adapter, docId);
-  await _annotationTargetResolver().indexUpsert(adapter, kind, migrated.record?.payload || record);
+  await resolver.indexUpsert(adapter, kind, migrated.record?.payload || record, { baseRecord: indexBase.value });
   return migrated.record?.payload || record;
 }
 
@@ -779,12 +793,13 @@ function _editRecordPrefix(path) {
   return `edit-${_fnvFileId(_normalizeFolderPath(path))}-`;
 }
 
-async function _reconcileCloudEditIntents(provider, path, currentContent) {
+async function _reconcileCloudEditIntents(provider, path, currentContent, options = {}) {
   const normalized = _normalizeFolderPath(path);
-  await _awaitPendingEditFinalizations({provider, path:normalized});
+  await _awaitPendingEditFinalizations(options.includeAllRecords ? undefined : {provider, path:normalized});
   const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
   const adapter = await _managementAdapterForProvider(provider, kind, normalized);
-  const records = await adapter.listDocuments(kind, { documentIdPrefix: _editRecordPrefix(normalized) });
+  const records = await adapter.listDocuments(kind, options.includeAllRecords
+    ? undefined : { documentIdPrefix: _editRecordPrefix(normalized) });
   const currentHash = _contentHistoryHash(currentContent);
   let changed = false;
   for (const row of records) {
@@ -883,18 +898,3 @@ async function _prepareCloudFileEdit(provider, path, currentContent, nextContent
     if (aborted) await _protectSharedEditRevision(provider, adapter, aborted).catch(() => null);
     throw error;
   }
-  return { provider, adapter, kind, documentId, intentRevision: intent?.revision || '', payload, eventId, intentRecord: intent };
-}
-
-// 本文の保存が終わった後の「履歴の確定」は、通信を10回以上（実測で約15秒）使う。
-// 本文はこの時点で保存済みなので、確定は裏で続け、保存の完了を待たせない。
-// 確定が終わる前に同じ履歴を読む処理（次の保存・履歴表示・移動に伴う付け替え）は、
-// _awaitPendingEditFinalizations で先に完了を待つので、順序は従来と変わらない。
-// 確定できなかった場合は従来どおり、次回の保存時に内容の一致で回収される。
-const _pendingEditFinalizations = new Set();
-const _pendingEditFinalizationScopes = new WeakMap();
-
-const PENDING_EDIT_FINALIZATION_WAIT_MS = 45000;
-
-async function _awaitPendingEditFinalizations(target) {
-  const normalized = target?.path ? _normalizeFolderPath(target.path) : '';

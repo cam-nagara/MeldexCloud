@@ -91,6 +91,20 @@
         });
       });
       row.appendChild(item);
+      if (typeof tab._meldexOpenTabMenu === 'function') {
+        const more = document.createElement('button');
+        more.type = 'button'; more.className = 'gb-mobile-tab-menu-more';
+        const label = `${tabTitle(tab)}のタブ操作`;
+        more.setAttribute('aria-label', label); more.title = label;
+        more.setAttribute('aria-haspopup', 'menu'); more.disabled = item.disabled;
+        more.innerHTML = typeof global.lucide === 'function' ? global.lucide('ellipsis', 16) : '…';
+        more.addEventListener('click', event => {
+          event.preventDefault(); event.stopPropagation();
+          closeMenu(menu, trigger, false);
+          if (tab.isConnected && !tab.matches(':disabled,[aria-disabled="true"]')) tab._meldexOpenTabMenu?.(trigger);
+        });
+        row.appendChild(more);
+      }
       if (tablist.classList.contains('gb-pane-tabs') && tab.dataset.tabId) {
         const close = document.createElement('button');
         close.type = 'button';

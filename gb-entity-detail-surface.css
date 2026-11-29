@@ -283,6 +283,15 @@ iframe.meldex-entity-linked-media {
 .meldex-topic-columns-pane[hidden],
 .meldex-topic-inline-note-pane[hidden] { display: none !important; }
 .meldex-entity-attachment-more { flex: none; }
+/* Wider touch screens keep the direct tabs; their actions must stay reachable. */
+@media (pointer: coarse) and (min-width: 641px) {
+  .meldex-entity-attachments-header { min-height: 44px; }
+  .meldex-entity-attachments-header .gb-tab { min-height: 44px; padding-right: 46px; }
+  .meldex-entity-attachments-header .gb-tab-more {
+    display: inline-flex; width: 44px; height: 44px; right: 0;
+    opacity: 1; pointer-events: auto;
+  }
+}
 .meldex-entity-linked-pane:has(.gb-form-app) { display: flex; flex: 1; min-height: 0; overflow: hidden; }
 .meldex-entity-linked-pane > .gb-form-app { flex: 1; min-width: 0; min-height: 0; overflow: auto; }
 #tb-db #toolbar-category,

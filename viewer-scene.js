@@ -977,7 +977,28 @@
   // pywebview は document.title の変化をネイティブのタイトルバーへ反映しないため、
   // 単独版サーバー（/api/standalone/window-title）経由でウィンドウ名を変えてもらう。
   let _windowTitlePath = '';
+  function updateViewerFileChrome() {
+    const icon = document.getElementById('viewer-file-icon');
+    const title = document.getElementById('viewer-file-title');
+    if (!icon || !title) return;
+    const item = items.length ? items[Math.max(0, Math.min(items.length - 1, idx))] : null;
+    const rawPath = String(currentViewerPathForFolderNavigation() || '');
+    const documentPath = String(pdfPath || epubPath || '');
+    const documentName = documentPath.split(/[\\/]/).pop() || '';
+    const name = documentName || String(item?.name || '') || rawPath.split(/[\\/]/).pop() || '';
+    const type = item?.type === 'video' ? 'video' : item?.type === 'audio' ? 'audio' : item?.type === 'folder' ? 'folder' : item?.type === 'image' ? 'image' : 'page';
+    title.textContent = name;
+    title.title = name;
+    icon.dataset.fileIconType = type;
+    icon.dataset.fileIconPath = rawPath;
+    icon.innerHTML = window.MeldexFileIcons?.itemIconHtml?.({ path: rawPath, type }, 16)
+      || (typeof lucide === 'function' ? lucide(type === 'folder' ? 'folder' : type === 'video' ? 'video' : type === 'audio' ? 'music' : 'fileText', 16) : '');
+    icon.setAttribute('aria-label', name ? `${name}のファイルアイコン` : '開いているファイルのアイコン');
+    icon.hidden = !name;
+    title.hidden = !name;
+  }
   function updateWindowTitle() {
+    updateViewerFileChrome();
     if (Utils.isEmbeddedMeldexViewer()) return;
     // items[].path は作業範囲からの相対パスのことがある（単独版は開いたファイルのフォルダが作業範囲）。
     // その場合は作業範囲の絶対パス（nativeRoot）を前に付けてフォルダを組み立てる。

@@ -58,6 +58,8 @@ function buildToolMenuItems(toolType, component) {
   const hasFile = !!currentPath;
   const activeTab = typeof GBTabs !== 'undefined' && typeof GBLayout !== 'undefined' ? GBTabs.getActiveTab(GBLayout.activePane) : null;
   const formComponent = component || (activeTab && typeof getComponentInstance === 'function' ? getComponentInstance(activeTab.id) : null);
+  const isCsvSurface = toolType === 'database' && typeof state !== 'undefined' && state.view === 'csv'
+    && typeof convertCsvToDb === 'function';
   const newItemType = {
     page: 'page', scriptnote: 'scriptnote', database: 'database',
     board: 'board', 'form-app': 'form-app', calendar: 'calendar', csv: 'page', folder: 'page'
@@ -216,6 +218,7 @@ function buildToolMenuItems(toolType, component) {
       { label: '検証ルール管理', action: () => { if (typeof showValidationRulesModal === 'function') showValidationRulesModal(state.currentDbPath || currentPath); }, disabled: !hasFile },
       { label: 'アーカイブ管理...', action: () => { if (typeof showSheetArchiveModal === 'function') showSheetArchiveModal(state.currentDbPath || currentPath); }, disabled: !hasFile },
       { separator: true },
+      ...(isCsvSurface ? [{ label: 'CSVをシートに変換...', action: () => convertCsvToDb(), disabled: !hasFile }] : []),
       { label: '公開設定...', action: context => { if (typeof showPublishSettingsModal === 'function') showPublishSettingsModal({ returnFocus: context?.trigger }); }, disabled: !hasFile },
     ],
     board: [
@@ -260,7 +263,7 @@ function buildToolMenuItems(toolType, component) {
       { label: '行を追加', action: () => { if (typeof addCsvRow === 'function') addCsvRow(); }, disabled: !hasFile },
       { label: '列を追加', action: () => { if (typeof addCsvColumn === 'function') addCsvColumn(); }, disabled: !hasFile },
       { separator: true },
-      { label: 'シートに変換...', action: () => { if (typeof convertCsvToDb === 'function') convertCsvToDb(); }, disabled: !hasFile },
+      { label: 'CSVをシートに変換...', action: () => { if (typeof convertCsvToDb === 'function') convertCsvToDb(); }, disabled: !hasFile },
       { label: '公開設定...', action: context => { if (typeof showPublishSettingsModal === 'function') showPublishSettingsModal({ returnFocus: context?.trigger }); }, disabled: !hasFile },
     ],
     folder: [
@@ -269,7 +272,10 @@ function buildToolMenuItems(toolType, component) {
       { label: 'スライドショー', action: () => { if (typeof openFolderSlideshow === 'function') openFolderSlideshow(); }, disabled: !hasFile },
       { separator: true },
       { label: '表示設定', action: () => { if (typeof showFolderDisplaySettings === 'function') showFolderDisplaySettings(); } },
-      { label: 'オプションを表示', action: () => { if (typeof showFolderPanelSettings === 'function') showFolderPanelSettings(); } },
+      { label: 'オプションを表示', action: context => {
+        if (typeof _openDetailRightPanel === 'function') _openDetailRightPanel(context?.trigger);
+        else if (typeof openRightPanelTab === 'function') openRightPanelTab('detail', context?.trigger);
+      } },
     ],
   };
 
