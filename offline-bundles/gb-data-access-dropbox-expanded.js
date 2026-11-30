@@ -1546,14 +1546,18 @@
     return structuredClone(parsed);
   }
 
-  async function _readFrontmatterFile(provider, path) {
+  async function _readFrontmatterFile(provider, path, { optionalFile = false } = {}) {
     const read = provider.readBytesSnapshot || provider.readBytesFresh;
     if (typeof read !== 'function') return _parsedSheetText(provider, path, await _readText(provider, path, ''));
     let snapshot;
     try { snapshot = await read.call(provider, path); }
     catch (error) {
-      if (error?.status !== 404 && error?.name !== 'NotFoundError'
-          && !/not_found|ファイルが見つかりません/.test(String(error?.message || ''))) throw error;
+      const message = String(error?.message || '');
+      const missing = error?.status === 404 || error?.name === 'NotFoundError'
+        || /not_found|ファイルが見つかりません/.test(message);
+      const notFile = error?.httpStatus === 409 && /^path\/not_file(?:\/|$)/.test(message);
+      if (optionalFile && (missing || notFile)) return null;
+      if (!missing) throw error;
       snapshot = { bytes: new Uint8Array(), revision: null };
     }
     const parsed = _parsedSheetText(provider, path, new TextDecoder().decode(snapshot.bytes));
@@ -1588,11 +1592,15 @@
     return { ok: true, locked: false };
   }
 
-  async function _folderNotePath(provider, folderPath) {
+  function _folderNoteCandidate(folderPath) {
     const folder = _normalizeFolderPath(folderPath);
     const name = _basename(folder);
-    if (!name) return '';
-    const note = _joinPath(folder, name + '.md');
+    return name ? _joinPath(folder, name + '.md') : '';
+  }
+
+  async function _folderNotePath(provider, folderPath) {
+    const note = _folderNoteCandidate(folderPath);
+    if (!note) return '';
     const entry = await _resolveEntryHandle(provider, note);
     return entry?.kind === 'file' ? note : '';
   }
@@ -1614,16 +1622,18 @@
     return { ...frontmatter, [_frontmatterReadRevision]: { ...snapshot, revision } };
   }
 
-  async function _folderFrontmatter(provider, folderPath) {
+  async function _folderFrontmatter(provider, folderPath, { forDisplay = false } = {}) {
     let flights = _folderNoteFlights.get(provider);
     if (!flights) { flights = new Map(); _folderNoteFlights.set(provider, flights); }
-    const key = JSON.stringify([provider._mediaScope || '', provider._dropboxLocation?.(folderPath) || folderPath]);
+    const directDownload = forDisplay && typeof provider.readBytesSnapshot === 'function';
+    const key = JSON.stringify([provider._mediaScope || '', provider._dropboxLocation?.(folderPath) || folderPath, directDownload]);
     if (flights.has(key)) return _cloneFolderNote(await flights.get(key));
     const pending = (async () => {
-      const note = await _folderNotePath(provider, folderPath);
-      if (!note) return { path: '', frontmatter: {}, body: '' };
-      const parsed = await _readFrontmatterFile(provider, note);
-      return { path: note, ...parsed };
+      // A Dropbox download verifies the file and returns its revision together
+      // with the content. Display reads can use that result as the file check.
+      const note = directDownload ? _folderNoteCandidate(folderPath) : await _folderNotePath(provider, folderPath);
+      const parsed = note ? await _readFrontmatterFile(provider, note, { optionalFile: directDownload }) : null;
+      return parsed ? { path: note, ...parsed } : { path: '', frontmatter: {}, body: '' };
     })();
     flights.set(key, pending);
     try { return _cloneFolderNote(await pending); }
@@ -2697,11 +2707,17 @@
 
   async function _readPivot(provider, dbPath, statusFilter, signal) {
     const base = _normalizeFolderPath(dbPath);
-    const entry = await _resolveEntryHandle(provider, base);
-    if (!entry || entry.kind !== 'directory') throw new Error(`シートが見つかりません: ${base}`);
+    const directNote = typeof provider.readBytesSnapshot === 'function'
+      ? await _folderFrontmatter(provider, base, { forDisplay: true }) : null;
+    // A successful download of the definition inside the folder also proves
+    // that its parent is a directory. Legacy folders can lack that file.
+    if (!directNote?.path) {
+      const entry = await _resolveEntryHandle(provider, base);
+      if (!entry || entry.kind !== 'directory') throw new Error(`シートが見つかりません: ${base}`);
+    }
     // Reuse this request's current definition for its read-only decisions.
     // Later requests still fetch it again; write guards keep their fresh reads.
-    const folderNote = await _folderFrontmatter(provider, base);
+    const folderNote = directNote || await _folderFrontmatter(provider, base);
     const kind = await _databaseKind(provider, base, folderNote);
     const filters = statusFilter ? String(statusFilter).split(',').map(v => v.trim()).filter(Boolean) : null;
     if (kind === 'settings-db') {
@@ -4080,7 +4096,7 @@
 
   async function _dbMetadata(provider, path, includeForm = false) {
     const target = _normalizeFolderPath(path);
-    const note = await _folderFrontmatter(provider, target);
+    const note = await _folderFrontmatter(provider, target, { forDisplay: true });
     const fm = note.frontmatter || {};
     return {
       type: fm.type || '',
