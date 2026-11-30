@@ -1,7 +1,7 @@
 {
   "type": "meldex-manual-corpus",
   "schema_version": 1,
-  "manual_version": "0.7.1151",
+  "manual_version": "0.7.1152",
   "manual_url": "https://cam-nagara.github.io/MeldexCloud/manual.html",
   "source_digest": "95becc24549e859446c11302dd9d018f2aa4cd11b26cd60fa0042b2792a7790c",
   "document_count": 204,

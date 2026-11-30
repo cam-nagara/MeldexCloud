@@ -268238,6 +268238,9 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     const toTreePath = path => {
       const want = _folderToolbarNormalizePath(path).toLowerCase();
       if (!want) return '';
+      // ホーム直下はツリー行ではなくセクションの見出しとして表示する。
+      if (typeof _homeFolderPath !== 'undefined' && _homeFolderPath
+          && want === _folderToolbarNormalizePath(_homeFolderPath).toLowerCase()) return _homeFolderPath;
       const node = Array.from(document.querySelectorAll('#outliner-tree .tree-node, #body-home .tree-node, #body-workspaces .tree-node')).find(candidate => {
         const key = _folderToolbarNormalizePath(candidate._nodeData?.path || candidate.dataset?.path || '').toLowerCase();
         return key === want || key.endsWith('/' + want);
