@@ -1,3 +1,4 @@
+      });
       return;
     }
     const annClientId = msg.annClientId || ('pending-note-' + Date.now().toString(36));
@@ -897,4 +898,3 @@ function trackIframeLoading(iframe, msg, opts) {
   _iframeLoadingTrackers.get(key)?.();
   if (options.silent || options.skipGlobalUi) return;
   const loading = showLoading(msg || 'ビューアを読み込み中...', { key });
-  let done = false;

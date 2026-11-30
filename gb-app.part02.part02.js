@@ -266,6 +266,7 @@ async function init() {
   const initStartedAt = typeof _perfNowMs === 'function' ? _perfNowMs() : Date.now();
   const startupUrlParams = new URLSearchParams(window.location.search);
   const standaloneApp = String(startupUrlParams.get('standaloneApp') || '').trim().toLowerCase();
+  const isChatStandalone = standaloneApp === 'chat';
   // A surface window uses the same authenticated local service, but must not
   // eagerly rebuild the shared folder tree, workspace roots, or history. The
   // selected tool opens lazily through standalone-entry-mode.js.

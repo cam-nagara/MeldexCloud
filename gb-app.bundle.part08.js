@@ -1,3 +1,4 @@
+  let done = false;
   let timer = null;
   const finish = () => {
     if (done) return;

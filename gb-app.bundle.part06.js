@@ -1,3 +1,4 @@
+      extraClass: 'screenshot-region-shell',
       geometryKey: 'screenshot-region-selector',
       minWidth: '0',
       initialFocus: stage,
@@ -897,4 +898,3 @@ window.addEventListener('message', (e) => {
       Promise.resolve(createNote(msg.x, msg.y, 'sticky')).finally(() => {
         ann.color = prevColor;
         ann.opacity = prevOpacity;
-      });

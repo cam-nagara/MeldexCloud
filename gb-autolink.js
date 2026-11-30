@@ -534,6 +534,20 @@ const MeldexAutoLink = (() => {
   }
 
   // ── 内部: DOM要素内のテキストノードにリンク・ルビを適用 ──
+  const localPathPrefix = String.raw`(?:[a-z]:[\\/]|\\\\|\.{1,2}\/|\/(?!\/))`;
+  const addressPattern = new RegExp(String.raw`"(${localPathPrefix}[^"\r\n]+)"|「(${localPathPrefix}[^」\r\n]+)」|(?:https?:\/\/|(?<![\w/])${localPathPrefix})[^\s<>"「」]+`, 'gi');
+  const openingDelimiter = { ')': '(', ']': '[', '}': '{' };
+
+  function trimAddressEnd(address) {
+    let text = address.replace(/[。、，．,;!?]+$/u, '');
+    for (let closing = text.at(-1); closing in openingDelimiter; closing = text.at(-1)) {
+      const opening = openingDelimiter[closing];
+      if (text.split(closing).length <= text.split(opening).length) break;
+      text = text.slice(0, -1);
+    }
+    return text;
+  }
+
   function _applyToDomInternal(el, st, useDictionary, detectAddresses) {
     // 自動リンクがオフの時は、ルビのある語だけが対象（ルビの無い語は本文のまま）。
     const sorted = useDictionary ? _sortedDict().filter(entry => st.autoLinks || (st.autoRuby && entry.ruby)) : [];
@@ -545,12 +559,15 @@ const MeldexAutoLink = (() => {
       let matched = false;
       const frag = document.createDocumentFragment();
       let lastIdx = 0;
-      const addresses = detectAddresses && st.autoLinks ? [...content.matchAll(/(?:https?:\/\/|[a-z]:[\\/]|\\\\|(?<![\w/])(?:\.{1,2}\/|\/(?!\/)))[^\s<>"「」]+/gi)].map(match => {
-        const text = match[0].replace(/[。、，．,;!?)}\]]+$/u, '');
-        return { pos: match.index, entry: { text, path: text } };
+      const addresses = detectAddresses && st.autoLinks ? [...content.matchAll(addressPattern)].map(match => {
+        const quoted = match[1] ?? match[2];
+        const text = quoted ?? trimAddressEnd(match[0]);
+        return { pos: match.index + (quoted ? 1 : 0), entry: { text, path: text } };
       }).filter(match => match.entry.text) : [];
+      let addressIndex = 0;
       while (lastIdx < content.length) {
-        let earliest = addresses.find(match => match.pos >= lastIdx) || null;
+        while (addresses[addressIndex]?.pos < lastIdx) addressIndex++;
+        let earliest = addresses[addressIndex] || null;
         for (const entry of sorted) {
           if (!entry.text || entry.text.length < 2) continue;
           const pos = content.indexOf(entry.text, lastIdx);
