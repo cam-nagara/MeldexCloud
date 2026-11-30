@@ -319,6 +319,9 @@
 
     const mode = clip.mode || 'copy';
     const items = clip.items;
+    const surface = Object.hasOwn(options, 'folderSurface') ? options.folderSurface
+      : (typeof _folderResolveRenderOverride === 'function' ? _folderResolveRenderOverride() : null);
+    const onSurface = callback => typeof _folderOnSurface === 'function' ? _folderOnSurface(surface, callback) : callback();
 
     // ダイアログ表示判定
     if (shouldPromptFolderPasteChoice(items, destFolder, mode)) {
@@ -382,7 +385,9 @@
       if (!unappliedMoves.length || (mover.batched && !mover.isChunkEnd(item))) return;
       const moves = unappliedMoves;
       unappliedMoves = [];
-      if (typeof _folderApplyCommittedMoves === 'function') _folderApplyCommittedMoves(moves);
+      onSurface(() => {
+        if (typeof _folderApplyCommittedMoves === 'function') _folderApplyCommittedMoves(moves);
+      });
     };
 
     // 複数移動でも、最初の保存を待つ前に全対象を操作中の表示へ移す
@@ -393,14 +398,14 @@
       if (parent === destination || (typeof _folderToolbarPathWithin === 'function' && _folderToolbarPathWithin(destFolder, item.path))) continue;
       if (typeof isItemLocked === 'function' && isItemLocked(item.path)) continue;
       if (typeof _outlinerAwaitPendingRename === 'function') await _outlinerAwaitPendingRename(item);
-      const finishPanel = typeof _folderStagePasteMove === 'function' ? _folderStagePasteMove(item, destFolder) : () => {};
+      const finishPanel = onSurface(() => typeof _folderStagePasteMove === 'function' ? _folderStagePasteMove(item, destFolder) : null);
       const node = typeof _findTreeNodeByPath === 'function' ? _findTreeNodeByPath(item.path) : null;
       const parentNode = typeof _folderVisibleOutlinerChildren === 'function' ? _folderVisibleOutlinerChildren(destFolder) : null;
       const finishTree = node && typeof _stageOutlinerMovePreview === 'function'
         ? _stageOutlinerMovePreview(node, parentNode || document.createDocumentFragment(), destFolder) : () => {};
       pendingPreviews.set(item, () => {
         if (!pendingPreviews.has(item)) return;
-        pendingPreviews.delete(item); finishTree(true); finishPanel();
+        pendingPreviews.delete(item); finishTree(true); onSurface(() => finishPanel?.());
       });
     }
 
@@ -449,13 +454,14 @@
             pastedPaths.push(newPath);
             executedCopies.push({ origPath: item.path, newPath, applied: true, item });
             try {
-              if (typeof _folderApplySavedDropResults === 'function') {
+              onSurface(() => {
+                if (typeof _folderApplySavedDropResults !== 'function') return;
                 const reflected = _folderApplySavedDropResults(destFolder, [{ item: {
                   path: newPath, name: res?.new_name || item.name, type: item.type,
                 } }], [], { selectPaths: pastedPaths });
                 if (reflected && typeof _folderPath !== 'undefined' && typeof _folderDropPathsEqual === 'function'
                     && _folderDropPathsEqual(_folderPath, destFolder)) executedCopies[executedCopies.length - 1].panelReflected = true;
-              }
+              });
             } catch (error) { console.warn('[paste] 保存済みの表示反映に失敗', error); }
           }
         }
@@ -476,7 +482,9 @@
         oldParent: source.parent || '', fileId: res?.file_id || source.file_id });
       unappliedMoves.push(executedMoves[executedMoves.length - 1]);
     });
-    if (unappliedMoves.length && typeof _folderApplyCommittedMoves === 'function') { const moves = unappliedMoves; unappliedMoves = []; _folderApplyCommittedMoves(moves); }
+    if (unappliedMoves.length) onSurface(() => {
+      if (typeof _folderApplyCommittedMoves === 'function') _folderApplyCommittedMoves(unappliedMoves);
+    });
     global.MeldexImportProgress?.finishOperation?.(progress, {
       failed: failed.length,
       summary: `${pastedPaths.length}件完了・${failed.length}件失敗`,
@@ -517,8 +525,8 @@
 
     const refresh = typeof options.refresh === 'function' ? options.refresh : (typeof _folderToolbarRefresh === 'function' ? _folderToolbarRefresh : null);
     const panelReflected = mode === 'copy' && executedCopies.length > 0 && executedCopies.every(copy => copy.panelReflected)
-      && typeof _folderPath !== 'undefined' && typeof _folderDropPathsEqual === 'function' && _folderDropPathsEqual(_folderPath, destFolder)
-      && executedCopies.every(copy => _folderItems.some(item => _folderDropPathsEqual(item.path, copy.newPath)));
+      && onSurface(() => typeof _folderPath !== 'undefined' && typeof _folderDropPathsEqual === 'function' && _folderDropPathsEqual(_folderPath, destFolder)
+        && executedCopies.every(copy => _folderItems.some(item => _folderDropPathsEqual(item.path, copy.newPath))));
     // 確定したコピーは追加時に選択まで描く。選択だけのために全カードを作り直さない。
     // 履歴のrefreshは従来通り。保存直後だけ、確定したカードを保持したままツリーを照合する。
     if (refresh) await refresh(pastedPaths.filter(Boolean), panelReflected ? { refreshFolder: false, treeFolders: [destFolder] } : undefined);

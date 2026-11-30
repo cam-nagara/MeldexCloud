@@ -65170,7 +65170,7 @@ const MeldexDnD = (() => {
     if (!element?.closest) return null;
     const specific = element.closest([
       '[data-meldex-drop-indicator-target]',
-      '.tree-node-row', '.fv-item', '#folder-grid',
+      '.tree-node-row', '.fv-item', '#folder-grid', '.gb-subpanel-folder-root',
       '.gb-form-input-row', '.gb-image-cell', '.gb-cell-dropzone', '.db-link-drop-target',
       '#page-content', '#entity-freetext', '.gb-subpanel-note-content', '[data-editor-local-id="page-content"]',
       '#bd-canvas', '.gb-board-root', '#db-view-container', '.gb-database-root',
@@ -66349,8 +66349,8 @@ const MeldexDnD = (() => {
       return typeof state !== 'undefined' ? state.vaultPath : '';
     }
     if (typeof _folderPath === 'undefined') return '';
-    if (element?.closest?.('.gb-subpanel-folder-root')) return _folderGridEl() === element ? _folderPath : '';
-    return element?.closest?.('#folder-view') && !_folderIsIndependentSurface() ? _folderPath : '';
+    const owner = typeof _folderSurfaceOfTarget === 'function' ? _folderSurfaceOfTarget(element) : undefined;
+    return owner !== undefined ? _folderOnSurface(owner, () => _folderPath) || '' : '';
   }
   function dispatchFiles(target, files) {
     if (!target?.isConnected || !files.length) return false;
@@ -66420,6 +66420,7 @@ const MeldexDnD = (() => {
   }, true);
   document.addEventListener('keydown', event => {
     if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || String(event.key).toLowerCase() !== 'v' || event.repeat || event.isComposing || !isSupported()) return;
+    if (event.target.closest?.('#folder-view, .gb-subpanel-folder-root, .gb-subpanel-folder-toolbar')) return;
     const target = targetFor(event.target);
     if (!target) return;
     const folder = folderFor(target);

@@ -1,6 +1,7 @@
 function _folderCurrentContextItem() {
   if (!_folderPath) return null;
-  const title = document.getElementById('folder-title')?.textContent || _folderPath.split(/[\\/]/).pop() || _folderPath;
+  const mainTitle = !_folderIsIndependentSurface() && document.getElementById('folder-title')?.textContent;
+  const title = mainTitle || _folderPath.split(/[\\/]/).pop() || _folderPath;
   return { name: title, path: _folderPath, type: 'folder' };
 }
 
@@ -128,9 +129,53 @@ function _folderExportItems(item) {
   return items;
 }
 
-function _installFolderBlankContextMenu(container) {
-  if (!container || container.dataset.blankContextMenuBound === '1') return;
-  container.dataset.blankContextMenuBound = '1';
+function _installFolderGridInteractions(container) {
+  if (!container || container.dataset.folderInteractionsBound === '1') return;
+  container.dataset.folderInteractionsBound = '1';
+  container.tabIndex = 0;
+  container.addEventListener('pointerdown', event => {
+    if (event.button === 0 && !event.target.closest?.('button, a, input, textarea, select, [contenteditable]')) {
+      container.focus({ preventScroll: true });
+    }
+  }, true);
+
+  function folderDropTarget(event) {
+    if (event.defaultPrevented || event.target.closest?.('input, textarea, [contenteditable]')) return null;
+    const card = event.target.closest?.('.fv-item');
+    // フォルダやシートのカード内へのドロップは、カード側が扱う。
+    if (card && ['folder', 'database'].includes(card.dataset.itemType)) return null;
+    if (typeof MeldexDnD === 'undefined' || MeldexDnD.resolveTargetRoute(event).kind !== 'topic-placement') return null;
+    const target = _folderCurrentContextItem();
+    if (_folderCanAcceptMoveDrop(event, target)) return target;
+    return null;
+  }
+  container.addEventListener('dragover', event => {
+    const target = folderDropTarget(event);
+    if (!target) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = 'move';
+    MeldexDnD.showDropIndicator(container, { label: `「${target.name}」にドロップ` });
+  });
+  container.addEventListener('drop', async event => {
+    const target = folderDropTarget(event);
+    if (!target) return;
+    event.preventDefault();
+    event.stopPropagation();
+    MeldexDnD.hideDropIndicator();
+    const surface = _folderResolveRenderOverride();
+    let resolved;
+    try {
+      resolved = await MeldexDnD.resolveDropData(event, 'node');
+      if (!resolved) return;
+      const completed = await _folderOnSurface(surface, () => _folderMoveItemsFromDrop(event, target, resolved.payload));
+      if (completed > 0) MeldexDnD.completeDrop(resolved);
+      else MeldexDnD.failDrop(resolved);
+    } catch (error) {
+      if (resolved) MeldexDnD.failDrop(resolved);
+      _folderReportFailure('フォルダへのドロップ', error);
+    }
+  });
   container.addEventListener('contextmenu', (e) => {
     if (e.target.closest?.('.fv-item')) return;
     if (e.target.closest?.('.gb-context-menu')) return;

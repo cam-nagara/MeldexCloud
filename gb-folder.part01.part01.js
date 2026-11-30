@@ -1211,6 +1211,7 @@ function _folderCreateItemCard(item, idx, context) {
           path: selected.path,
           type: selected.type || 'file',
           linked: !!selected.linked,
+          file_id: selected.file_id || '',
           sourceSurface: 'folder-panel',
         }));
       const primary = dragItems.find(selected => selected.path === item.path) || dragItems[0];
@@ -1286,10 +1287,12 @@ function _folderCreateItemCard(item, idx, context) {
       _folderClearManualDropIndicators();
       if (osDrop) { await _folderImportOsDrop(e, item); return; }
       if (manualDrop) { _folderApplyManualDrop(manualDrop, item); return; }
+      const surface = _folderResolveRenderOverride();
       const resolved = typeof MeldexDnD !== 'undefined' ? await MeldexDnD.resolveDropData(e, 'node') : null;
-      const completed = linkDrop
-        ? await _folderCreateLinksFromDrop(e, item, resolved?.payload)
-        : await _folderMoveItemsFromDrop(e, item, resolved?.payload);
+      if (routedNode && !resolved) return;
+      const completed = await _folderOnSurface(surface, () => linkDrop
+        ? _folderCreateLinksFromDrop(e, item, resolved?.payload)
+        : _folderMoveItemsFromDrop(e, item, resolved?.payload));
       if (resolved && completed > 0) MeldexDnD.completeDrop(resolved);
       else if (resolved) MeldexDnD.failDrop(resolved);
     });
@@ -1555,7 +1558,7 @@ function renderFolderGrid(opts) {
   container.className = _folderIsIndependentSurface()
     ? ('gb-subpanel-folder-root ' + layoutClass)
     : layoutClass;
-  _installFolderBlankContextMenu(container);
+  _installFolderGridInteractions(container);
   if (!_folderIsIndependentSurface()) {
     const layoutSelect = document.getElementById('folder-layout-select');
     if (layoutSelect) layoutSelect.value = _folderLayout;

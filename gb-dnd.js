@@ -44,7 +44,7 @@ const MeldexDnD = (() => {
     if (!element?.closest) return null;
     const specific = element.closest([
       '[data-meldex-drop-indicator-target]',
-      '.tree-node-row', '.fv-item', '#folder-grid',
+      '.tree-node-row', '.fv-item', '#folder-grid', '.gb-subpanel-folder-root',
       '.gb-form-input-row', '.gb-image-cell', '.gb-cell-dropzone', '.db-link-drop-target',
       '#page-content', '#entity-freetext', '.gb-subpanel-note-content', '[data-editor-local-id="page-content"]',
       '#bd-canvas', '.gb-board-root', '#db-view-container', '.gb-database-root',

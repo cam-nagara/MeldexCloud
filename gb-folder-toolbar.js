@@ -597,8 +597,10 @@
 
   async function folderToolbarPasteToFolder(destFolder, options = {}) {
     const grid = typeof _folderGridEl === 'function' ? _folderGridEl() : null;
-    const loadSeq = window._openFolderLoadSeq;
-    const sameGrid = () => loadSeq === window._openFolderLoadSeq
+    const surface = typeof _folderResolveRenderOverride === 'function' ? _folderResolveRenderOverride() : null;
+    const folderPath = _folderToolbarCurrentPath();
+    const loadSeq = _folderSurfaceLoadSeq.get(surface || 'main');
+    const sameGrid = () => _folderSurfaceLoadSeq.get(surface || 'main') === loadSeq
       && (!grid || (grid.isConnected && grid === _folderGridEl()));
     const reflectMoves = moves => sameGrid() && typeof _folderApplyMoveToListing === 'function'
       && _folderApplyMoveToListing(moves, destFolder, { selectDestination: true });
@@ -642,10 +644,18 @@
             }
           },
           // 貼り付けたフォルダの中身を先に描き、ツリーの読み直しは後で行う（全体の読み直しを待つと 1〜2 秒かかっていた）
-          refresh: typeof options.refresh === 'function' ? options.refresh : ((paths, refreshOptions = {}) => _folderToolbarRefresh(paths || [], {
-            ...refreshOptions,
-            treeFolders: [destFolder, ...(clip.mode === 'cut' ? clip.items.map(item => _folderToolbarParentPath(item.path)) : [])],
-          })),
+          folderSurface: surface,
+          refresh: typeof options.refresh === 'function' ? options.refresh : ((paths, refreshOptions = {}) => {
+            const folders = [destFolder, ...(clip.mode === 'cut' ? clip.items.map(item => _folderToolbarParentPath(item.path)) : [])];
+            const refresh = _folderOnSurface(surface, () => _folderToolbarRefresh(paths || [], {
+              ...refreshOptions,
+              refreshFolder: refreshOptions.refreshFolder !== false && _folderToolbarCurrentPath() === folderPath,
+              treeFolders: folders,
+            }));
+            if (refresh !== undefined) return refresh;
+            _folderNotifyFoldersChanged(folders);
+            return _folderToolbarSyncTree(folders);
+          }),
         });
       } catch (error) {
         showStatus('貼り付けの処理を完了できませんでした: ' + (error?.userMessage || error?.message || error || ''), true);
@@ -1081,6 +1091,23 @@
     }
     syncFolderSubfolderContentsButtons();
   }
+
+  document.addEventListener('keydown', event => {
+    if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.isComposing || event.repeat) return;
+    const key = event.key.toLowerCase();
+    if (!['c', 'x', 'v'].includes(key) || _folderKeyboardEventFromTextEditor(event)) return;
+    const target = event.target.closest?.('#folder-view, .gb-subpanel-folder-root, .gb-subpanel-folder-toolbar');
+    if (!target) return;
+    const surface = _folderSurfaceOfTarget(event.target);
+    if (surface === undefined) return;
+    _folderActivateSurface(surface);
+    if (key === 'v' ? !folderToolbarCanPasteTo(_folderToolbarCurrentPath()) : !_folderToolbarSelectionItems().length) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (key === 'c') folderToolbarCopySelection();
+    if (key === 'x') folderToolbarCutSelection();
+    if (key === 'v') void folderToolbarPasteSelection().catch(error => _folderReportFailure('貼り付け', error));
+  }, true);
 
   function initFolderToolbarActions() {
     const buttons = _folderToolbarButtons();

@@ -864,6 +864,7 @@ function _folderDragPayloadItemsFromEvent(event, payloadOverride) {
     name: row?.name || '',
     path: row?.path || '',
     type: row?.type || 'file',
+    file_id: row?.file_id || '',
     sourceSurface: row?.sourceSurface || sourceSurface || 'main',
   })).filter(row => {
     const key = _folderMembershipKey(row.path);
@@ -1331,6 +1332,15 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
       return 0;
     }
   }
+  const surface = _folderResolveRenderOverride();
+  const renderedFolder = _folderPath;
+  const onDropSurface = callback => _folderOnSurface(surface, () => {
+    if (_folderPath === renderedFolder) return callback();
+  });
+  const reflectMoves = moves => {
+    if (onDropSurface(() => { _folderApplyCommittedMoves(moves); return true; })) return;
+    _folderApplyCommittedMoves(moves);
+  };
   const progress = window.MeldexImportProgress;
   const progressToken = progress?.beginOperation?.('ファイルを移動中', items.length, { delayMs: 0, kind: 'file-move' });
   const pendingPaths = items.filter(source => source.sourceSurface !== 'sheet-image' && _folderIsDirectChildOfCurrent(source.path))
@@ -1365,7 +1375,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     if (!unappliedMoves.length || (mover.batched && !mover.isChunkEnd(source))) return;
     const moves = unappliedMoves;
     unappliedMoves = [];
-    _folderApplyCommittedMoves(moves);
+    reflectMoves(moves);
   };
   try {
     for (const source of items) {
@@ -1395,6 +1405,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
           currentPath: res?.new_path || oldPath,
           name: res?.new_name || source.name,
           type: source.type,
+          item: source,
           fileId: res?.file_id || source.file_id,
         });
         if (!copySource) {
@@ -1416,8 +1427,10 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
       } catch (error) {
         _folderPendingMovePaths.delete(_folderMembershipKey(source.path));
         // 失敗した項目を一覧へ戻す。まとめて送った分は、塊の終わりに1回だけ描き直す
-        if (!mover.batched) renderFolderGrid({ preserveSelectedPaths: pendingSelection });
-        else if (mover.isChunkEnd(source)) { applyMovesToView(source); renderFolderGrid({ preserveSelectedPaths: pendingSelection }); }
+        if (!mover.batched || mover.isChunkEnd(source)) {
+          applyMovesToView(source);
+          onDropSurface(() => renderFolderGrid({ preserveSelectedPaths: pendingSelection }));
+        }
         failures.push({ name: source.name || source.path, error });
       }
       progress?.updateOperation?.(ok + failures.length, null, progressToken);
@@ -1426,10 +1439,10 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     mover.unclaimed().forEach(({ source, res }) => {
       ok += 1;
       movedItems.push({ oldPath: source.path, newPath: res?.new_path || source.path, currentPath: res?.new_path || source.path,
-        name: res?.new_name || source.name, type: source.type, fileId: res?.file_id || source.file_id });
+        name: res?.new_name || source.name, type: source.type, item: source, fileId: res?.file_id || source.file_id });
       unappliedMoves.push(movedItems[movedItems.length - 1]);
     });
-    if (unappliedMoves.length) { const moves = unappliedMoves; unappliedMoves = []; _folderApplyCommittedMoves(moves); }
+    if (unappliedMoves.length) reflectMoves(unappliedMoves);
   } finally {
     const destLabel = targetItem?.name || String(targetPath).split('/').pop() || targetPath;
     progress?.finishOperation?.(progressToken, {
@@ -1439,10 +1452,9 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
       details: failures,
     });
   }
-  if (movedItems.length && !mover.batched) _folderApplyCommittedMoves(movedItems);
   // 応答を受け取れなかった塊があった時は、実際の状態が分からないので一覧を読み直す
-  if (mover.uncertain && _folderPath && typeof openFolder === 'function') {
-    try { await openFolder(_folderPath.split('/').pop() || _folderPath, _folderPath, { ..._folderSurfaceOpts(), silent: true, skipNavPush: true, skipShowView: true, skipSaveLastView: true, skipHighlight: true, skipGlobalUi: true }); }
+  if (mover.uncertain) {
+    try { await onDropSurface(_folderRefreshCurrentFolder); }
     catch (error) { console.warn('[folder move] 一覧の読み直しに失敗しました', error); }
   }
   // パネルを先に描き直し、ツリーは移動元と移動先のフォルダだけを差分で反映する（並行）。全体の読み直しを待つと
@@ -1484,7 +1496,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
   } finally {
     const hadPending = pendingPaths.some(path => _folderPendingMovePaths.has(path));
     pendingPaths.forEach(path => _folderPendingMovePaths.delete(path));
-    if (hadPending) renderFolderGrid({ preserveSelectedPaths: pendingSelection });
+    if (hadPending) onDropSurface(() => renderFolderGrid({ preserveSelectedPaths: pendingSelection }));
     moveReservation?.cancel();
   }
 }

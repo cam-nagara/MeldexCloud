@@ -735,7 +735,7 @@
     const independent = typeof _folderIsIndependentSurface === 'function' && _folderIsIndependentSurface();
     container.className = (independent ? 'gb-subpanel-folder-root ' : '') + layoutClass + ' fv-large';
     container.style.position = 'relative';
-    if (typeof _installFolderBlankContextMenu === 'function') _installFolderBlankContextMenu(container);
+    if (typeof _installFolderGridInteractions === 'function') _installFolderGridInteractions(container);
     if (!independent) {
       const select = document.getElementById('folder-layout-select');
       if (select && typeof _folderLayout !== 'undefined') select.value = _folderLayout;
