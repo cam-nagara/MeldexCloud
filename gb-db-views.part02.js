@@ -529,6 +529,40 @@ function _buildGalleryToolbar(dbPath, galleryCfg, visibleProps, activeCardProps,
   return toolbar;
 }
 
+function _renderDbBlog(container, ctx, dbPath, entities, names) {
+  const creationTime = name => Date.parse(entities[name]?._created || '') || 0;
+  const sorted = getDbSortConfig(dbPath, { ctx })?.key
+    ? names : names.slice().sort((a, b) => creationTime(b) - creationTime(a));
+  ctx._lastEntityNames = sorted;
+  if (!sorted.length) {
+    renderEmptyState(container, 'fileText', 'トピックがありません', 'トピックを追加して開始してください');
+    return;
+  }
+  const feed = document.createElement('div');
+  feed.className = 'db-blog-feed';
+  for (const name of sorted) {
+    const path = _entityPath(dbPath, name, ctx.pivotData);
+    const article = document.createElement('article');
+    const heading = document.createElement('h2');
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'gb-btn';
+    open.textContent = _dbTopicDisplayName(name, entities[name]);
+    open.onclick = () => _dbOpenConfiguredEntity(path, name, ctx, open);
+    heading.appendChild(open);
+    article.appendChild(heading);
+    if (creationTime(name)) {
+      const time = document.createElement('time');
+      time.dateTime = new Date(creationTime(name)).toISOString();
+      time.textContent = new Date(creationTime(name)).toLocaleString('ja-JP');
+      article.appendChild(time);
+    }
+    window.MeldexDbBodyExcerpt?.append(article, path);
+    feed.appendChild(article);
+  }
+  container.replaceChildren(feed);
+}
+
 function renderGallery(ctx) {
   ctx = ctx || _currentPaneState();
   const data = ctx.pivotData || state.pivotData;
@@ -555,6 +589,10 @@ function renderGallery(ctx) {
           || _dbEntityPassesColumnValueFilters(name, entitiesMap[name], columnValueFilters, dbPath, ctx, ctx?.filter)))
       .sort();
   ctx._lastEntityNames = [...entityNames];
+  if (ctx.viewMode === 'blog') {
+    _renderDbBlog(container, ctx, dbPath, entitiesMap, entityNames);
+    return;
+  }
   if (entityNames.length === 0) {
     if (typeof _dbRenderEmptyStateWithCreate === 'function') {
       _dbRenderEmptyStateWithCreate(container, 'layoutGrid', 'トピックがありません', 'トピックを追加して開始してください', ctx);
@@ -626,7 +664,7 @@ function renderGallery(ctx) {
     if (galleryCfg.showEntryName !== false) {
       title = document.createElement('div');
       title.className = 'gallery-card-title';
-      title.textContent = entityName;
+      title.textContent = _dbTopicDisplayName(entityName, entityData);
       card.appendChild(title);
     }
 
@@ -797,6 +835,7 @@ function _getKanbanConfig(dbPath, ctx) {
     : { cardImageThumbCount: 3, cardPropLineCount: 1 };
   return {
     groupBy: cfg.groupBy || '_status',
+    visibleGroup: cfg.visibleGroup || null,
     groupOrders: cfg.groupOrders || {},
     showEntryName: cfg.showEntryName !== false,
     showBodyExcerpt: cfg.showBodyExcerpt === true,
@@ -1025,7 +1064,32 @@ function renderKanban(ctx) {
   const statusColors = new Map(_kanbanStatusDefs(dbPath).map(st => [st.name, st.color]));
 
   const groupKeys = _dbOrderedGroupKeys([...columns.keys()], kanbanCfg.groupOrders[groupByProp] || propTypes[groupByProp]?.tagOrder);
-  groupKeys.forEach(colKey => {
+  const groupFilter = document.createElement('select');
+  groupFilter.className = 'chart-select';
+  groupFilter.dataset.e2eId = 'kanban-group-filter';
+  groupFilter.setAttribute('aria-label', '表示するグループ');
+  groupFilter.add(new Option('すべてのグループ', ''));
+  groupKeys.forEach((key, index) => groupFilter.add(new Option(String(key), String(index))));
+  toolbar.insertBefore(groupFilter, toolbar.querySelector('[data-e2e-id="kanban-display-props"]'));
+  const selectedGroup = kanbanCfg.visibleGroup;
+  const savedIndex = selectedGroup?.by === groupByProp ? groupKeys.indexOf(selectedGroup.key) : -1;
+  groupFilter.value = savedIndex < 0 ? '' : String(savedIndex);
+  groupFilter.onchange = () => {
+    const restoreFocus = document.activeElement === groupFilter;
+    const key = groupFilter.value === '' ? undefined : groupKeys[Number(groupFilter.value)];
+    const current = getCurrentDbViewTypeSpecific(dbPath, 'kanban', { ctx }) || {};
+    const next = { ...current };
+    if (key === undefined) delete next.visibleGroup;
+    else next.visibleGroup = { by: groupByProp, key };
+    setCurrentDbViewTypeSpecific(dbPath, 'kanban', next, {
+      ctx, historyLabel: 'シート表示: カンバンの表示グループ',
+      detail: key === undefined ? 'すべてのグループ' : String(key),
+    });
+    renderKanban(ctx);
+    if (restoreFocus) container.querySelector('[data-e2e-id="kanban-group-filter"]')?.focus({ preventScroll: true });
+  };
+  const visibleGroupKeys = savedIndex < 0 ? groupKeys : [groupKeys[savedIndex]];
+  visibleGroupKeys.forEach(colKey => {
     const cards = columns.get(colKey);
     const col = document.createElement('div');
     col.className = 'kanban-column';
@@ -1036,7 +1100,7 @@ function renderKanban(ctx) {
     colHeader.className = 'kanban-column-header';
     _dbBindReorderHandle(colHeader, {
       label: colKey, key: colKey, root: board, selector: '.kanban-column', axis: 'x', keys: () => groupKeys,
-      disabled: () => board.dataset.reorderSaving === '1',
+      disabled: () => savedIndex >= 0 || board.dataset.reorderSaving === '1',
       commit: async next => {
         if (board.dataset.reorderSaving === '1') return;
         board.dataset.reorderSaving = '1';
@@ -1270,7 +1334,7 @@ function renderKanban(ctx) {
       if (kanbanCfg.showEntryName !== false) {
         const title = document.createElement('div');
         title.className = 'kanban-card-title';
-        title.textContent = card.name;
+        title.textContent = _dbTopicDisplayName(card.name, card.data);
         cardEl.appendChild(title);
       }
 

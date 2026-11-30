@@ -23,3 +23,10 @@
     transition: none;
   }
 }
+pre[data-note-code-count]::after {
+  content: attr(data-note-code-count) ' 文字';
+  display: block;
+  text-align: end;
+  color: var(--fg2);
+  font: 0.75rem system-ui, sans-serif;
+}

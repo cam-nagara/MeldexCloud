@@ -46,7 +46,7 @@ function _hasDbViewObjectState(value) {
 }
 function _normalizeDbViewModeValue(mode) {
   const value = String(mode || '').trim();
-  return ['pivot', 'tree', 'gallery', 'kanban', 'calendar', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(value)
+  return ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'calendar', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(value)
     ? value
     : 'pivot';
 }

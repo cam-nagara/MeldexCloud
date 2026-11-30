@@ -202,7 +202,7 @@ const GBPaneBridge = (() => {
   }
 
   function _isPathScopedLegacyType(type) {
-    return ['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'entity', 'page', 'media', 'html', 'folder', 'board'].includes(type);
+    return ['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'entity', 'page', 'media', 'html', 'folder', 'board'].includes(type);
   }
 
   function _legacySnapshotKey(tab) {
@@ -927,7 +927,7 @@ const GBPaneBridge = (() => {
     let currentPath = '';
     if (viewName === 'page' || viewName === 'media' || viewName === 'html') currentPath = state.currentPagePath;
     else if (viewName === 'entity') currentPath = state.currentEntityPath;
-    else if (['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName)) currentPath = state.currentDbPath;
+    else if (['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName)) currentPath = state.currentDbPath;
     // メインのペインの照合なので、メインの面のフォルダを見る（サブパネルの面をつないでいる間も）
     else if (viewName === 'folder' && typeof _folderPath !== 'undefined') currentPath = typeof _folderMainPath === 'function' ? _folderMainPath() : _folderPath;
     // CSVも面ごとの状態。メインのペインの照合なので、メインの面のCSVを見る
@@ -948,7 +948,7 @@ const GBPaneBridge = (() => {
     const paneRenderCtx = paneCtx || (pane?.id ? { paneId: pane.id, containerEl: paneContentEl, tableId: 'pivot-table' } : null);
     if (paneRenderCtx) {
       paneRenderCtx.containerEl = paneContentEl || paneRenderCtx.containerEl;
-      if (['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName)) {
+      if (['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName)) {
         paneRenderCtx.dbPath = path || paneRenderCtx.dbPath;
       }
     }
@@ -971,7 +971,7 @@ const GBPaneBridge = (() => {
     const resolvedViewName = typeof _resolveDbPaneDisplayView === 'function'
       ? _resolveDbPaneDisplayView(viewName, tab)
       : viewName;
-    const sheetView = ['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName);
+    const sheetView = ['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName);
     const renderedSheet = sheetView ? viewEl?.querySelector?.('#' + _normalizeDbPaneView(resolvedViewName) + '-view') : null;
     const needsLiveReload = (!adoptsUnmarkedLiveContent
       && (_normalizeDbPaneView(liveView) !== _normalizeDbPaneView(viewName) || livePath !== path))
@@ -983,7 +983,7 @@ const GBPaneBridge = (() => {
     const token = {};
     const isCurrentLoadJob = () => _legacyLoadJobs.get(containerId)?.token === token;
     const scopedBridgeOpts = { ...bridgeOpts, isLegacyLoadCurrent: isCurrentLoadJob };
-    if (['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName)) {
+    if (['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName)) {
       const requestedViewMode = tab.state?.viewMode || resolvedViewName || viewName;
       scopedBridgeOpts.requestedViewMode = ['calendar', 'tasks', 'shifts'].includes(requestedViewMode)
         ? 'timeline'

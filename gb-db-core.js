@@ -147,7 +147,7 @@ async function _dbOpenConfiguredTarget(path, label, options = {}) {
     ? _dbPaneContextFromEvent(options.sourceEl, { dbPath: options.dbPath }) : null);
   const dbPath = options.dbPath || ctx?.dbPath || state.currentDbPath || '';
   const cfg = typeof getDbViewConfig === 'function' ? getDbViewConfig(dbPath) : {};
-  const target = cfg.defaultPanel === 'main' ? 'main' : 'right-sidebar';
+  const target = !options.state?.selectedAttachmentId && cfg.defaultPanel === 'main' ? 'main' : 'right-sidebar';
   if (target === 'main' && options.linkType === 'entity') {
     if (_dbEntityHasPendingEditorFlush(path)) {
       // A previous gesture may still have left a fulfilled read in the short
@@ -186,11 +186,13 @@ async function _dbOpenConfiguredTarget(path, label, options = {}) {
   }
 }
 
-async function _dbOpenConfiguredEntity(path, label, ctx, sourceEl) {
+async function _dbOpenConfiguredEntity(path, label, ctx, sourceEl, selectedAttachmentId) {
   try {
     const dbPath = ctx?.dbPath || _dbPathFromEntityPath(path);
     const resolvedPath = await _dbResolveEntityPathForOpen(dbPath, label, path);
-    return await _dbOpenConfiguredTarget(resolvedPath, label, { ctx, sourceEl, linkType: 'entity' });
+    const displayName = _dbTopicDisplayName(label, ctx?.pivotData?.entities?.[label]);
+    return await _dbOpenConfiguredTarget(resolvedPath, displayName, { ctx, sourceEl, linkType: 'entity',
+      state: selectedAttachmentId ? { selectedAttachmentId } : undefined });
   } catch (error) {
     if (typeof showStatus === 'function') showStatus(error?.message || 'トピックの作成完了を確認できませんでした', true);
     return false;
@@ -202,6 +204,12 @@ async function _dbOpenConfiguredEntity(path, label, ctx, sourceEl) {
 // 表示側が後者まで entityData._<source> と解釈すると、通常の列値を読めず空表示になるため、
 // エントリメタデータを参照する予約値だけをここで明示的に判定する。
 const DB_ENTITY_METADATA_PROPERTY_SOURCES = new Set(['created', 'modified', 'modified_by']);
+
+function _dbTopicDisplayName(name, row) {
+  if (typeof row?._quick_memo_title !== 'string') return name;
+  const legacyTitle = String(name).match(/^\d{4}-?\d{2}-?\d{2}(?:_\d{6})?_(.+?)_(?:memo[\w-]*|[a-z0-9]{1,8})(?:_\d+)?$/i)?.[1];
+  return row._quick_memo_title || legacyTitle || name;
+}
 
 function _dbPropertyMetadataSource(ptc) {
   const source = String(ptc?.source || '').trim();
@@ -1347,7 +1355,7 @@ function _dbFindPaneContextForPath(dbPath) {
 function _dbFindActiveTabPaneForPath(dbPath) {
   const target = _dbNormalizePath(dbPath);
   if (!target || typeof GBLayout === 'undefined' || !GBLayout.root || typeof GBLayout.getAllPanes !== 'function') return null;
-  const sheetTabTypes = new Set(['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
+  const sheetTabTypes = new Set(['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
   const panes = GBLayout.getAllPanes(GBLayout.root) || [];
   for (const pane of panes) {
     const tab = pane.tabs?.[pane.activeTabIndex];
@@ -1410,7 +1418,7 @@ function _dbCurrentViewModeForContext(ctx, dbPath) {
 function _renderCurrentDbView(ctx, dbPath) {
   const mode = _dbCurrentViewModeForContext(ctx, dbPath);
   if (mode === 'tree' && typeof renderDbTreeView === 'function') renderDbTreeView(ctx);
-  else if (mode === 'gallery' && typeof renderGallery === 'function') renderGallery(ctx);
+  else if (['gallery', 'blog'].includes(mode) && typeof renderGallery === 'function') renderGallery(ctx);
   else if (mode === 'kanban' && typeof renderKanban === 'function') renderKanban(ctx);
   else if (mode === 'timeline' && typeof renderTimeline === 'function') renderTimeline(ctx);
   else if (mode === 'chart' && typeof renderChart === 'function') renderChart(ctx);

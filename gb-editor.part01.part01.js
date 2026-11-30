@@ -1018,9 +1018,9 @@ function _schedulePageDisplayLayers(path, pc, html, isStalePageLoad) {
       // auto-linkだけを適用する。元HTMLへの総入れ替えはhydration済みDOMを失う。
       const scroll = window.MeldexNoteRuby?.captureScroll?.(pc);
       if (typeof MeldexAutoLink !== 'undefined') {
-        MeldexAutoLink.applyToDom(pc, path);
+        MeldexAutoLink.applyToDom(pc, path, { addresses: true });
       } else {
-        pc.innerHTML = applyAutoLinks(html, path);
+        pc.innerHTML = applyAutoLinks(html, path, { addresses: true });
       }
       window.MeldexNoteDisplaySettings?.refreshRubyNodes?.(pc);
       window.MeldexNoteEmptyPrompt?.sync?.(pc);
@@ -1119,6 +1119,8 @@ async function openPage(label, path, opts) {
     pc.contentEditable = 'true';
     _wireNoteEditableElement(pc);
   }
+  if (openOpts.containerEl && typeof bindNoteEditorContextMenu === 'function') bindNoteEditorContextMenu(pc);
+  window.MeldexNoteBlockTypes?.trackCodeCounts?.(pc);
   // 修正3（誤PUTの防止）: 旧ノート用の2秒自動保存タイマーを、pc.dataset.path
   // 書き換え（この少し下）より前にここで確実にキャンセルする。従来は
   // この後に複数回のawait（apiFetch等）を挟んだ後、792行目付近でしか
@@ -1751,22 +1753,33 @@ function _editableRangeFromPoint(el, x, y) {
 }
 
 function _safeAutoLinkPasteHtml(html) {
-  const tmp = document.createElement('div');
+  const tmp = document.createElement('template');
   tmp.innerHTML = html;
-  const blockTags = new Set(['P', 'DIV', 'SECTION', 'ARTICLE', 'LI']);
+  const blockTags = new Set(['P', 'DIV', 'SECTION', 'ARTICLE']);
+  const preservedTags = new Set(['BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE', 'CODE',
+    'UL', 'OL', 'LI', 'B', 'STRONG', 'I', 'EM', 'U', 'S']);
   const walk = (node) => {
     if (node.nodeType === 3) return esc(node.textContent || '');
     if (node.nodeType !== 1) return '';
     const tag = node.tagName;
     if (tag === 'BR') return '<br>';
+    if (['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'TEMPLATE'].includes(tag)
+      || node.matches('._nl-id,.callout-icon,.heading-icon')) return '';
     if (node.classList?.contains('auto-link') && node.dataset?.path) {
       const label = node.textContent || node.dataset.path;
       return `<span class="auto-link" data-path="${esc(node.dataset.path)}" style="color:var(--accent);text-decoration:underline;cursor:pointer;">${esc(label)}</span>`;
     }
     const inner = [...node.childNodes].map(walk).join('');
+    if (node.classList.contains('callout-block')) {
+      const type = ['info', 'warning', 'danger', 'success'].find(key => node.classList.contains('callout-' + key)) || 'info';
+      const body = node.querySelector(':scope > .callout-body');
+      const contents = body ? [...body.childNodes].map(walk).join('') : inner;
+      return `<div class="callout-block callout-${type}" contenteditable="false"><span class="callout-icon" contenteditable="false">ⓘ</span><div class="callout-body" contenteditable="true">${contents || '<br>'}</div></div>`;
+    }
+    if (preservedTags.has(tag)) return `<${tag.toLowerCase()}>${inner || '<br>'}</${tag.toLowerCase()}>`;
     return blockTags.has(tag) ? `<div>${inner || '<br>'}</div>` : inner;
   };
-  return [...tmp.childNodes].map(walk).join('');
+  return [...tmp.content.childNodes].map(walk).join('');
 }
 
 function _readFileAsDataURL(file) {
@@ -1928,13 +1941,59 @@ async function _pasteNoteClipboardFile(editor, pastedFile) {
 // クリップボード貼り付け: テキスト + 画像対応
 // クリップボード貼り付け: テキスト + 画像/動画対応（_wireNoteEditableElement から配線）
 function _wireNotePasteHandler(pc) {
+  window.MeldexNoteBlockTypes?.trackCodeCounts?.(pc);
+  const blockSelector = 'blockquote,h1,h2,h3,h4,h5,h6,pre,.callout-block';
+  const noteBlocksMime = 'application/x-meldex-note-blocks';
+  let plainPaste = false;
+  pc.addEventListener('keydown', event => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') plainPaste = event.shiftKey;
+  });
+  pc.addEventListener('keyup', event => {
+    if (event.key.toLowerCase() === 'v') plainPaste = false;
+  });
+  pc.addEventListener('copy', event => {
+    const selection = window.getSelection();
+    if (!event.clipboardData || !selection?.rangeCount || selection.isCollapsed) return;
+    const range = selection.getRangeAt(0);
+    if (!pc.contains(range.startContainer) || !pc.contains(range.endContainer)) return;
+    const fragment = document.createElement('div');
+    fragment.appendChild(range.cloneContents());
+    const start = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+    const enclosing = start?.closest(blockSelector);
+    if (enclosing?.contains(range.endContainer) && pc.contains(enclosing)) {
+      const row = enclosing.cloneNode(false);
+      const originalBody = enclosing.querySelector('.callout-body,.quote-body,code');
+      const body = originalBody?.contains(range.startContainer) && originalBody.contains(range.endContainer)
+        ? originalBody.cloneNode(false) : row;
+      if (body !== row) row.appendChild(body);
+      body.append(...fragment.childNodes);
+      fragment.appendChild(row);
+    }
+    if (!fragment.querySelector(blockSelector)) return;
+    const html = _safeAutoLinkPasteHtml(fragment.innerHTML);
+    event.preventDefault();
+    event.clipboardData.setData('text/plain', selection.toString());
+    event.clipboardData.setData('text/html', html);
+    event.clipboardData.setData(noteBlocksMime, html);
+  });
+  pc.addEventListener('input', event => {
+    if (event.isComposing || event.inputType !== 'insertText' || !/\s$/.test(event.data || '')) return;
+    const range = window.getSelection()?.rangeCount ? window.getSelection().getRangeAt(0) : null;
+    if (range?.collapsed && pc.contains(range.startContainer)) {
+      const block = _notePasteBlock(pc, range.startContainer);
+      if (/[\\/]/.test(block.textContent)) _decorateNotePastedBlocks(pc, block);
+    }
+  });
   pc.addEventListener('paste', async function(e) {
   if (!this.isContentEditable) return;
   const cd = e.clipboardData;
   if (!cd) return;
+  const textOnly = plainPaste;
+  plainPaste = false;
+  if (textOnly) e.stopPropagation();
 
   // OS由来のファイルが含まれている場合は、形式を限定せず汎用保管庫へ保存して挿入する。
-  const pastedFile = [...cd.files][0];
+  const pastedFile = !textOnly && [...cd.files][0];
   if (pastedFile) {
     if (this.dataset.standaloneFileInput === '1') return;
     e.preventDefault();
@@ -1943,8 +2002,8 @@ function _wireNotePasteHandler(pc) {
   }
 
   // auto-link を含むHTMLの場合はリッチ貼り付け
-  const html = cd.getData('text/html');
-  if (html && html.includes('auto-link') && html.includes('data-path')) {
+  const html = textOnly ? '' : cd.getData(noteBlocksMime) || cd.getData('text/html');
+  if (html && /auto-link|<blockquote\b|<h[1-6]\b|<pre\b|callout-block/i.test(html)) {
     e.preventDefault();
     const safeHtml = _safeAutoLinkPasteHtml(html);
     if (safeHtml.trim()) {
@@ -1960,7 +2019,7 @@ function _wireNotePasteHandler(pc) {
     const pasteStartBlock = _notePasteBlock(this, window.getSelection()?.getRangeAt?.(0)?.startContainer);
     document.execCommand('insertText', false, text);
     // 貼り付けた語にも、このノートの設定どおりに自動リンク・自動ルビを付ける（2026-11-21）。
-    _decorateNotePastedBlocks(this, pasteStartBlock);
+    if (!textOnly) _decorateNotePastedBlocks(this, pasteStartBlock);
     // 共有リンクだけを貼った時は、その場で動画・ポストの埋め込みを表示する（保存内容は変えない）
     if (/^\s*https?:\/\/\S+\s*$/.test(text)) {
       const editor = this;
@@ -2004,7 +2063,7 @@ function _decorateNotePastedBlocks(editor, startBlock) {
     if (!blocks.includes(endBlock) && !blocks.some(b => b.contains(endBlock))) blocks.push(endBlock);
   }
   try {
-    blocks.forEach(block => MeldexAutoLink.applyToDom(block, path));
+    blocks.forEach(block => MeldexAutoLink.applyToDom(block, path, { addresses: true }));
     window.MeldexNoteDisplaySettings?.refreshRubyNodes?.(editor);
   } finally {
     const range = document.createRange();

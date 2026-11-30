@@ -1122,7 +1122,7 @@
     const paneId = _mainPaneIdForRailApp();
     const pane = GBLayout?.findNode?.(GBLayout.root, paneId)?.node;
     const tabType = pane?.tabs?.[pane.activeTabIndex]?.type || '';
-    const type = ['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(tabType)
+    const type = ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(tabType)
       ? 'database' : tabType;
     root.querySelectorAll('.gb-dock-rail-app[data-rail-app-type]').forEach(btn => {
       const active = btn.dataset.railAppType === type;

@@ -91,11 +91,23 @@ function _tableCellCtxMenuHandler(e) {
 
 // editable コンテナにテーブルセルメニューを付ける
 function bindTableCellContextMenu(el) {
-  if (!el || el._tableCellCtxMenuAttached) return;
+  if (!el) return;
+  if (el._tableCellCtxMenuAttached) return el._tableCellCtxMenuCleanup;
   el._tableCellCtxMenuAttached = true;
   el.addEventListener('contextmenu', _tableCellCtxMenuHandler);
-  // タッチ/ペンの長押しでも同じハンドラを発火
-  if (typeof addLongPressHandler === 'function') addLongPressHandler(el, _tableCellCtxMenuHandler);
+  const releaseLongPress = typeof addLongPressHandler === 'function' ? addLongPressHandler(el, _tableCellCtxMenuHandler) : null;
+  const cleanup = () => {
+    if (el._tableCellCtxMenuCleanup !== cleanup) return;
+    releaseLongPress?.();
+    el.removeEventListener('contextmenu', _tableCellCtxMenuHandler);
+    document.querySelectorAll('.table-cell-menu').forEach(menu => {
+      if (menu._noteTableEditable === el) { menu._meldexContextMenuCleanup?.(); menu.remove(); }
+    });
+    delete el._tableCellCtxMenuAttached;
+    delete el._tableCellCtxMenuCleanup;
+  };
+  el._tableCellCtxMenuCleanup = cleanup;
+  return cleanup;
 }
 
 // 静的要素に初期バインド（#dp-editable は gb-detail-panel.part02.js の _dpBindAutoSave で動的バインド）

@@ -21,7 +21,7 @@ const GBSubPanel = (() => {
   const CONTENT_ID = 'gb-subpanel-content';
   const INNER_PANE_ID = 'gb-subpanel-inner-pane';
   const EMPTY_MESSAGE = 'リンクのメニューから「サブパネルで開く」を選ぶと、ここに表示されます。';
-  const DB_VIEW_TYPES = new Set(['database', 'db', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
+  const DB_VIEW_TYPES = new Set(['database', 'db', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
   const MAX_HISTORY = 50;
 
   let _root = null;
@@ -794,6 +794,7 @@ const GBSubPanel = (() => {
       // （メインパネルのトピックと同じ）。スマホのドロワーだけは見出しに出す。
       const inDrawer = _isMobileDrawerEnabled();
       window.MeldexEntityDetail.mount({ root, path: entry.path, surface: 'subpanel',
+        selectedAttachmentId: entry.state?.selectedAttachmentId,
         titleEl: inDrawer ? _titleTextEl : null, parentHost: inDrawer ? _parentLinkHost : null, onTitleChange: name => {
           entry.label = name;
           _navHistory.forEach(item => { if (item.path === entry.path) item.label = name; });

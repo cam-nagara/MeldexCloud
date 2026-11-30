@@ -317,6 +317,12 @@ function _makeDbGlobalSortMenuItems(dbPath, ctx) {
     { label: (sc.key === 'name' && sc.dir === 'desc' ? radioMark(true) : '　') + '名前 降順', action: () => _applyDbSortConfigForView(dbPath, { key: 'name', dir: 'desc' }, '名前 降順', ctx) },
     { label: (sc.key === 'manual' ? radioMark(true) : '　') + 'マニュアル', action: () => _applyDbSortConfigForView(dbPath, { key: 'manual', dir: 'asc' }, 'マニュアル', ctx) },
   ];
+  if (ctx?.viewMode === 'blog') for (const [dir, label] of [['desc', '作成日時 新しい順'], ['asc', '作成日時 古い順']]) {
+    items.push({
+      label: (sc.key === '_created' && sc.dir === dir ? radioMark(true) : '　') + label,
+      action: () => _applyDbSortConfigForView(dbPath, { key: '_created', dir }, label, ctx),
+    });
+  }
   if (pivotData?.properties?.length) {
     items.push({ type: 'sep' });
     pivotData.properties.forEach(p => {

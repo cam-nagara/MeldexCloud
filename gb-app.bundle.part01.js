@@ -552,7 +552,7 @@ const RECENT_MAX = 8;
 const RECENT_KEY = 'meldex-recent';
 
 function _railAppType(type) {
-  if (['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'database'].includes(type)) return 'database';
+  if (['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'database'].includes(type)) return 'database';
   if (type === 'scenario') return 'scriptnote';
   return ['page', 'scriptnote', 'board', 'form-app', 'map'].includes(type) ? type : '';
 }
@@ -845,7 +845,7 @@ function _purgePublishStorageForDeletedPaths(deletedPaths) {
 
 function _refreshRenamedCurrentDatabase(previousDbPath, nextDbPath) {
   if (!previousDbPath || previousDbPath === nextDbPath || typeof selectDatabase !== 'function') return;
-  const dbViews = new Set(['pivot', 'database', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'calendar', 'tasks', 'shifts', 'chart', 'graph', 'form']);
+  const dbViews = new Set(['pivot', 'database', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'calendar', 'tasks', 'shifts', 'chart', 'graph', 'form']);
   if (!dbViews.has(state.view)) return;
   const ctx = typeof _currentPaneState === 'function' ? _currentPaneState() : undefined;
   Promise.resolve(selectDatabase(nextDbPath, ctx, {
@@ -861,7 +861,7 @@ function _renameRuntimePathReferences(oldPath, newPath, exactLabel) {
   // Title-only renames keep the mounted editor and its unsaved input intact.
   // Refresh the visible title at the same boundary as the tab label.
   if (exactLabel != null) {
-    const dbViews = new Set(['pivot', 'database', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'calendar', 'tasks', 'shifts', 'chart', 'graph', 'form']);
+    const dbViews = new Set(['pivot', 'database', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'calendar', 'tasks', 'shifts', 'chart', 'graph', 'form']);
     if (state.currentDbPath === newPath && dbViews.has(state.view)) {
       for (const id of ['toolbar-category', 'current-title']) {
         const el = document.getElementById(id);

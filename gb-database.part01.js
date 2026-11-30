@@ -312,7 +312,7 @@ async function _migrateDbViewConfigToBackend(dbPath, options = {}) {
 async function selectDatabase(dbPath, ctx, opts) {
   const historyProjection = window.MeldexChatManagementSheet?.isPath?.(dbPath) === true;
   const openOpts = historyProjection ? { ...opts, readOnly:true, skipAutoVersion:true, skipRecent:true } : (opts || {});
-  const requestedViewMode = ['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']
+  const requestedViewMode = ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']
     .includes(String(openOpts.requestedViewMode || '').trim())
     ? String(openOpts.requestedViewMode).trim()
     : '';
@@ -371,7 +371,7 @@ async function selectDatabase(dbPath, ctx, opts) {
       dbLoadController.signal.addEventListener('abort', endLoading, { once: true });
     }
     const _isDbSwitch = (syncGlobalState ? state.currentDbPath : ctx.dbPath) !== dbPath;
-    const _returningToSheet = !['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'calendar', 'tasks', 'shifts']
+    const _returningToSheet = !['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'calendar', 'tasks', 'shifts']
       .includes(String(syncGlobalState ? state.view : ctx.viewMode || ''));
     if ((_isDbSwitch || _returningToSheet || !ctx.pivotData || openOpts.forceReload)
         && typeof _dbBeginSheetTransition === 'function') {
@@ -726,7 +726,7 @@ async function selectDatabase(dbPath, ctx, opts) {
     let renderedViewMode = dbViewMode;
     if (!hasDbViews && typeof renderDbNoViewsGuide === 'function') renderDbNoViewsGuide(ctx);
     else if (dbViewMode === 'tree' && typeof renderDbTreeView === 'function') renderDbTreeView(ctx);
-    else if (dbViewMode === 'gallery') renderGallery(ctx);
+    else if (dbViewMode === 'gallery' || dbViewMode === 'blog') renderGallery(ctx);
     else if (dbViewMode === 'kanban') renderKanban(ctx);
     else if (dbViewMode === 'timeline' || dbViewMode === 'calendar' || dbViewMode === 'tasks' || dbViewMode === 'shifts') renderTimeline(ctx);
     else if (dbViewMode === 'gantt' && typeof renderGantt === 'function') renderGantt(ctx);

@@ -1043,23 +1043,19 @@ function renderEntityCell(entityName, propName, ctx, options) {
         : metaVal.replace('T', ' ').substring(0, 16);
     } else if (metadataSource === 'modified_by' && metaVal) {
       span.innerHTML = (typeof _userAvatarSmall === 'function' ? _userAvatarSmall(metaVal) + ' ' : '') + esc(metaVal);
-    } else {
-      span.textContent = '—';
     }
     container.appendChild(span);
   }
   // ロールアップ型: リレーション先の集計値を非同期表示
   // 設定が未完了（リレーション列が未選択）のままここで値の表示へ落とすと、
   // 元のテキスト値がそのまま出てテキスト列と見分けが付かなくなるため、
-  // 「まだ集計していない列」だと分かる表示にして値編集の見た目にはしない。
-  // 件数以外の集計で参照先の列が未選択の時も、値が出ないまま「—」にせず未設定と示す。
+  // 変換前の値は出さず、設定方法は補足だけに残す。
   else if (ptc && ptc.type === 'rollup' && (!ptc.relationProp || typeof calcRollupValue !== 'function'
       || (!ptc.targetProp && (ptc.aggregation || 'values') !== 'count'))) {
     const span = document.createElement('span');
     span.className = 'db-cell-display-text db-cell-unconfigured';
     span.style.cssText = 'font-size:13px;color:var(--fg2);';
-    span.textContent = '未設定';
-    span.title = '列タイプの設定でリレーション列と参照先の列を指定してください';
+    td.title = '列タイプの設定でリレーション列と参照先の列を指定してください';
     container.appendChild(span);
     colorValues = [];
   }
@@ -1091,7 +1087,7 @@ function renderEntityCell(entityName, propName, ctx, options) {
         if (cc) { td.style.background = cc.bg; td.style.color = cc.fg; }
         return;
       }
-      const displayValue = val === '-' ? '-' : String(val);
+      const displayValue = val === '-' || val == null ? '' : String(val);
       let rollupValues = [{ value: displayValue, status: '採用' }];
       if (advFilters.length > 0) rollupValues = applyAdvancedFilters(rollupValues, propName, advFilters);
       if (rollupValues.length === 0) {
@@ -1152,13 +1148,12 @@ function renderEntityCell(entityName, propName, ctx, options) {
     colorValues = values.length > 0 ? values : [val];
     container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter }));
   }
-  // 数式型: 数式が未入力のうちはロールアップと同じく「未設定」を出す（下のコメント参照）
+  // 数式型: 数式が未入力のうちは空欄にする。
   else if (ptc && ptc.type === 'formula' && !ptc.formula) {
     const span = document.createElement('span');
     span.className = 'db-cell-display-text db-cell-unconfigured';
     span.style.cssText = 'font-size:13px;color:var(--fg2);';
-    span.textContent = '未設定';
-    span.title = '列タイプの設定で数式を入力してください';
+    td.title = '列タイプの設定で数式を入力してください';
     container.appendChild(span);
     colorValues = [];
   }
@@ -1326,7 +1321,7 @@ function renderEntityRow(entityName, ctx, options) {
 
   const nameSpan = document.createElement('span');
   nameSpan.className = 'entity-name-label';
-  nameSpan.textContent = entityName;
+  nameSpan.textContent = _dbTopicDisplayName(entityName, entityData);
   nameSpan.style.paddingLeft = '4px';
   nameSpan.draggable = true;
   // nameSpan dragstart / dragend は tbody 委譲で処理
@@ -1386,6 +1381,27 @@ function renderEntityRow(entityName, ctx, options) {
     if (typeof showDbCardContextMenu === 'function') showDbCardContextMenu(e, dbPath, entityName, undefined, { rowBatch: true });
   });
   nameMain.appendChild(nameSpan);
+  for (const attachment of Array.isArray(entityData?._entry_attachments) ? entityData._entry_attachments : []) {
+    if (!attachment?.id || !attachment.path) continue;
+    const canOpenAttachmentTab = typeof window.GBSubPanel?.open === 'function';
+    const attachmentButton = document.createElement(canOpenAttachmentTab ? 'button' : 'span');
+    const attachmentLabel = attachment.name || attachment.path.split(/[/\\]/).pop();
+    attachmentButton.className = canOpenAttachmentTab ? 'tb-icon-btn db-topic-attachment-btn' : 'ico';
+    attachmentButton.title = attachmentLabel;
+    const icon = window.MeldexSheetEntryAttachments?.getAttachmentIcon?.(attachment.kind, attachmentLabel) || 'file';
+    attachmentButton.innerHTML = lucide(icon, 14);
+    nameMain.appendChild(attachmentButton);
+    if (!canOpenAttachmentTab) continue;
+    attachmentButton.type = 'button';
+    attachmentButton.setAttribute('aria-label', attachmentLabel + ' のタブを開く');
+    attachmentButton.addEventListener('pointerdown', event => event.stopPropagation());
+    attachmentButton.addEventListener('dblclick', event => event.stopPropagation());
+    attachmentButton.addEventListener('click', event => {
+      event.stopPropagation();
+      const entryPath = _entityPath(dbPath, entityName, ctx?.pivotData);
+      if (entryPath) void _dbOpenConfiguredEntity(entryPath, entityName, ctx, attachmentButton, attachment.id);
+    });
+  }
   nameMain.appendChild(openBtn);
   nameMain.appendChild(moreBtn);
   tdName.appendChild(nameMain);

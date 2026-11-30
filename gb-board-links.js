@@ -82,7 +82,7 @@ function _bdOpenExternalActionUrl(path) {
   return false;
 }
 
-const _BD_LINK_OPENABLE_TYPES = new Set(['page', 'entity', 'scriptnote', 'database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'html', 'folder', 'calendar', 'csv', 'media', 'board']);
+const _BD_LINK_OPENABLE_TYPES = new Set(['page', 'entity', 'scriptnote', 'database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'html', 'folder', 'calendar', 'csv', 'media', 'board']);
 const _BD_DEFAULT_OPEN_TARGET_KEY = 'gb:board-default-open-target:v1';
 const _BD_VALID_OPEN_TARGETS = new Set(['main', 'right-sidebar']);
 const _bdResolvedLinkTypeCache = new Map();
@@ -444,7 +444,7 @@ function _bdResolveLinkedEntry(path, label, linkType) {
   if (explicitType === 'csv') return { type: 'csv', label: nextLabel, path: nextPath };
   if (explicitType === 'html') return { type: 'html', label: nextLabel, path: nextPath };
   if (explicitType === 'entity') return { type: 'entity', label: nextLabel, path: nextPath };
-  if (['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph', 'form'].includes(explicitType)) return { type: explicitType, label: nextLabel, path: nextPath };
+  if (['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'form'].includes(explicitType)) return { type: explicitType, label: nextLabel, path: nextPath };
   if (explicitType === 'folder') return { type: 'folder', label: nextLabel, path: nextPath };
   if (explicitType === 'calendar') return { type: 'timeline', label: nextLabel, path: nextPath, calendarFile: true };
   if (explicitType === 'pdf' || (explicitType === 'document' && (ext === 'pdf' || ext === 'epub'))) {
@@ -576,7 +576,7 @@ function _bdRetargetActiveTabInPane(targetPaneId, targetPane, entry, tabState) {
   const activeTab = tabs[index];
   if (!activeTab || activeTab.pinned) return '';
   if (activeTab.path && activeTab.path !== entry.path) {
-  const dbTypes = new Set(['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
+  const dbTypes = new Set(['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
     if (dbTypes.has(activeTab.type) && typeof _navPushWithViewState === 'function') {
       const paneCtx = typeof getPaneContext === 'function' ? getPaneContext(targetPaneId) : null;
       _navPushWithViewState({
@@ -1045,7 +1045,7 @@ function _bdStandaloneUrlForEntry(entry) {
     });
     return 'Meldex.html?' + query.toString();
   }
-  if (['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph', 'form'].includes(entry.type)) {
+  if (['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'form'].includes(entry.type)) {
     return 'sheet-standalone.html?open=' + encodeURIComponent(entry.path);
   }
   if (entry.type === 'board') return 'board-standalone.html?open=' + encodeURIComponent(entry.path);
@@ -1190,7 +1190,7 @@ function _bdFileIcon(ext, path, linkType) {
   if (explicitType === 'scriptnote') return byType('scriptnote', 'bookOpenText');
   if (explicitType === 'board') return byType('board', 'presentation');
   if (explicitType === 'timer' || explicitType === 'unsupported') return 'fileQuestion';
-  if (['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph'].includes(explicitType)) return byType('database', 'db');
+  if (['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph'].includes(explicitType)) return byType('database', 'db');
   if (explicitType === 'csv') return 'table';
   if (explicitType === 'html') return 'globe';
   if (explicitType === 'folder') return byType('folder', 'folder');

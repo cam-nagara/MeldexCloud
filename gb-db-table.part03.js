@@ -405,7 +405,15 @@ function _dbSortedEntityNames(data, dbPath, ctx, options = {}) {
       filterMode,
     ));
   }
-  if (sortCfg.key === 'manual') {
+  if (sortCfg.key === '_created') {
+    const time = name => Date.parse(entitiesMap[name]?._created || '');
+    entityNames.sort((a, b) => {
+      const left = time(a), right = time(b);
+      if (!Number.isFinite(left)) return Number.isFinite(right) ? 1 : 0;
+      if (!Number.isFinite(right)) return -1;
+      return sortCfg.dir === 'desc' ? right - left : left - right;
+    });
+  } else if (sortCfg.key === 'manual') {
     const order = Array.isArray(manualOrder)
       ? manualOrder
       : (typeof _getEntityOrderSnapshot === 'function'

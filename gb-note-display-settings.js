@@ -277,7 +277,7 @@
   function rerenderHost(pc, path) {
     if (!pc || typeof MeldexAutoLink === 'undefined') return;
     var scroll = global.MeldexNoteRuby?.captureScroll?.(pc);
-    MeldexAutoLink.applyToDom(pc, path);
+    MeldexAutoLink.applyToDom(pc, path, { addresses: true });
     refreshRubyNodes(pc);
     global.MeldexNoteEmptyPrompt?.sync?.(pc);
     global.MeldexNoteRuby?.restoreScroll?.(scroll);

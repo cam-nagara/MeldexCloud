@@ -130,6 +130,8 @@
 .gb-tbo-row > :is(input, select) { min-width: 0; max-width: 55%; margin-left: auto; }
 .gb-tbo-row:hover:not(:disabled), .gb-tbo-row.active { background: var(--ui-hover-bg, var(--bg3)); }
 .gb-tbo-row:disabled { opacity: .45; }
+.gb-tbo-row[aria-pressed]::after { margin-inline-start: auto; color: var(--fg2); content: 'オフ'; }
+.gb-tbo-row[aria-pressed="true"]::after { color: var(--accent); content: 'オン'; }
 .gb-tbo-close { align-self: flex-end; min-height: 28px; color: inherit; background: transparent; border: 0; cursor: pointer; }
 @media (pointer: coarse), (max-width: 640px) {
   /* PCのツールバー用22px指定（.gb-toolbar-main …）より詳細度で勝たせ、スマホでは44pxの操作面にする。 */

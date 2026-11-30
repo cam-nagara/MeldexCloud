@@ -222,7 +222,7 @@
   gap: 3px;
   justify-content: start;
   align-content: start;
-  grid-auto-rows: min-content;
+  grid-auto-rows: var(--fv-grid-row-height, min-content);
 }
 .gb-subpanel-folder-root > .fv-empty-state {
   grid-column: 1 / -1;
@@ -249,11 +249,11 @@
 .gb-subpanel-folder-root.waterfall-layout { position: relative; }
 .gb-subpanel-folder-root.waterfall-layout .fv-item { position: absolute; width: var(--fv-card-w, 120px); }
 .gb-subpanel-folder-root.waterfall-layout .fv-thumb { width: 100%; height: auto; }
-.gb-subpanel-folder-root.waterfall-layout .fv-thumb img { width: 100%; height: auto; max-height: none; }
+.gb-subpanel-folder-root.waterfall-layout .fv-thumb > img { width: 100%; height: auto; max-height: none; }
 .gb-subpanel-folder-root.hflow-layout { display: flex; flex-wrap: wrap; gap: 3px; align-items: flex-start; align-content: flex-start; }
 .gb-subpanel-folder-root.hflow-layout .fv-item { width: auto; }
 .gb-subpanel-folder-root.hflow-layout .fv-thumb { width: auto; height: var(--fv-card-h, 120px); }
-.gb-subpanel-folder-root.hflow-layout .fv-thumb img { height: 100%; width: auto; max-width: none; }
+.gb-subpanel-folder-root.hflow-layout .fv-thumb > img { height: 100%; width: auto; max-width: none; }
 .gb-subpanel-folder-root.list-layout .fv-item,
 .gb-subpanel-folder-root:not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-item {
   overflow: visible;

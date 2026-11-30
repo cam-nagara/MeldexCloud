@@ -860,7 +860,7 @@ function _resolveAutoLinkPath(filePath) {
   if (/^(?:javascript|vbscript|data):/i.test(String(filePath).trim())) return '';
   if (/^(https?:|mailto:)/i.test(filePath)) return filePath;
   // Windowsの絶対パス（D:/ 等）またはUnix絶対パス（/で始まる）
-  if (/^[A-Za-z]:[\\/]/.test(filePath) || filePath.startsWith('/')) return filePath;
+  if (/^[A-Za-z]:[\\/]/.test(filePath) || filePath.startsWith('/') || filePath.startsWith('\\\\')) return filePath;
   // ソースフォルダの印つきパスは既に保存先を指定している。vaultを重ねない。
   const source = window.MeldexSourceFolderRegistry?.parseSourcePath?.(filePath);
   if (source) return source.virtualPath;
@@ -1013,6 +1013,11 @@ async function _openLinkInCurrentTab(filePath, name) {
 
 // 旧API互換: onAutoLinkClick → サブパネルオープンに委譲
 function onAutoLinkClick(el, e) {
+  const address = String(el.dataset.path || '');
+  if (/^https?:\/\//i.test(address)) {
+    if (typeof openExternalBrowserUrl === 'function') return openExternalBrowserUrl(address);
+    return window.open(address, '_blank', 'noopener,noreferrer');
+  }
   const filePath = _resolveAutoLinkPath(el.dataset.path);
   if (!filePath) return;
   if (filePath.replace(/\\/g, '/').includes('_chat/llm/') && filePath.includes('#')) {

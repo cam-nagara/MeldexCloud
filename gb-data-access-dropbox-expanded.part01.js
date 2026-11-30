@@ -1334,6 +1334,8 @@
       page_content: String(parsed.body || ''),
       quick_memo: parsed.frontmatter.quick_memo === true,
       quick_memo_legacy_title: parsed.frontmatter.quick_memo === true && !Object.hasOwn(parsed.frontmatter, 'quick_memo_title'),
+      _quick_memo_title: parsed.frontmatter.quick_memo === true && !parsed.frontmatter.display_title
+        ? String(parsed.frontmatter.quick_memo_title || '') : null,
       id: parsed.frontmatter.id || '',
       entry_attachments: Array.isArray(parsed.frontmatter.entry_attachments) ? parsed.frontmatter.entry_attachments : [],
       revision: Number(parsed.frontmatter.meldex_revision || 0),
@@ -1375,6 +1377,9 @@
 
   function _entityRowFromEntry(entryPath, entityName, frontmatter, filters) {
     const entity = Object.assign(Object.create(null), { _entry_path: entryPath, _revision: Number(frontmatter.meldex_revision || 0) });
+    if (frontmatter.created) entity._created = String(frontmatter.created);
+    if (frontmatter.quick_memo === true && !frontmatter.display_title) entity._quick_memo_title = String(frontmatter.quick_memo_title || '');
+    if (Array.isArray(frontmatter.entry_attachments)) entity._entry_attachments = frontmatter.entry_attachments;
     if (frontmatter.display_icon) entity._display_icon = String(frontmatter.display_icon);
     if (frontmatter.id) entity._id = frontmatter.id;
     if (frontmatter.modified) entity._modified = String(frontmatter.modified);

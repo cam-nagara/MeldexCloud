@@ -1433,7 +1433,7 @@ html.thumb-fit-contain .tree-node-row .tree-thumb-img {
   background: var(--page-selection-color, var(--ui-selection-bg));
   color: var(--page-selection-fg, var(--ui-selection-fg, inherit));
 }
-#entity-freetext blockquote, :is(#page-content,[data-editor-local-id="page-content"]) blockquote, #dp-editable blockquote, #board-note-editable blockquote {
+#entity-freetext blockquote, :is(#page-content,[data-editor-local-id="page-content"],.meldex-entity-detail-editor) blockquote, #dp-editable blockquote, #board-note-editable blockquote {
   border-inline-start: 3px solid var(--page-quote-border); padding-block: 4px; padding-inline: 12px; margin-block: 4px;
   color: var(--page-quote-fg); background: var(--page-quote-bg);
   font-weight: var(--page-quote-bold); font-style: var(--page-quote-italic);

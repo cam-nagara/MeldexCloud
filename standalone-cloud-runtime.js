@@ -161,7 +161,7 @@
     const path = normalizePath(raw);
     const lower = path.toLowerCase();
     const hint = String(body?.linkType || body?.type || '').toLowerCase();
-    const sheetLink = ['database', 'sheet', 'pivot', 'gallery', 'kanban', 'timeline', 'chart', 'graph'].includes(hint);
+    const sheetLink = ['database', 'sheet', 'pivot', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph'].includes(hint);
     const app = sheetLink ? 'sheet'
       : hint.includes('board') || ['.mel-board', '.board.md'].some((ext) => lower.endsWith(ext)) ? 'board'
       : hint.includes('scenario') || hint.includes('scriptnote') || ['.mel-scenario', '.scriptnote.json'].some((ext) => lower.endsWith(ext)) ? 'scenario'

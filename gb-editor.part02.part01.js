@@ -1246,7 +1246,7 @@ let rtSavedSelection = null;
 
 function _rtEditableFromNode(node) {
   const el = node?.nodeType === 1 ? node : node?.parentElement;
-  const editable = el?.closest?.('#page-content, #entity-freetext, #dp-editable, .meldex-entity-detail-editor') || null;
+  const editable = el?.closest?.('#page-content, #entity-freetext, #dp-editable, [data-editor-local-id="page-content"], .meldex-entity-detail-editor') || null;
   if (!editable || editable.contentEditable !== 'true') return null;
   return editable;
 }
@@ -1379,12 +1379,13 @@ function rtCmd(cmd, value, historyEditor) {
     if (historyEditor) editable.focus({ preventScroll: true });
   }
   const blockType = cmd === 'insertUnorderedList' ? 'ul' : cmd === 'insertOrderedList' ? 'ol'
+    : cmd === 'insertCodeBlock' ? 'code'
     : cmd === 'formatBlock' ? (/^h[1-6]$/i.test(value || '') ? String(value).toLowerCase() : /^(p|div)$/i.test(value || '') ? 'body' : String(value || '').toLowerCase() === 'blockquote' ? 'quote' : '') : '';
   if (blockType && window.MeldexNoteBlockTypes) {
     const types = window.MeldexNoteBlockTypes;
     const selection = window.getSelection();
     const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-    return types.convertSelectionTo(blockType, { editable, range, toggle: cmd.startsWith('insert') });
+    return types.convertSelectionTo(blockType, { editable, range, toggle: blockType !== 'body' });
   }
   document.execCommand(cmd, false, value || null);
   if (cmd === 'formatBlock') _rtClearNoteTitleAtSelection(editable);
@@ -1635,8 +1636,15 @@ function insertNoteTable(rows = 3, cols = 3) {
 }
 
 function insertCallout() {
+  const types = window.MeldexNoteBlockTypes;
+  const current = _rtEnsureEditableSelection();
+  const range = window.getSelection()?.rangeCount ? window.getSelection().getRangeAt(0) : null;
+  const info = current && range && types?.resolveCurrentBlock(current, range);
+  if (info) {
+    return types.convertSelectionTo('callout', { editable: current, range, toggle: true });
+  }
   // パネル内のツールバーへフォーカスが移った場合も、本文の選択位置へ戻す。
-  const hosts = '#page-content, #entity-freetext, #dp-editable';
+  const hosts = '#page-content, #entity-freetext, #dp-editable, [data-editor-local-id="page-content"], .meldex-entity-detail-editor';
   const editable = document.activeElement?.closest(hosts) || _rtEnsureEditableSelection()?.closest(hosts);
   if (!editable) return;
   const originalPath = editable.dataset.path || editable.dataset.entityPath;

@@ -6154,7 +6154,7 @@
     const subpanel = element?.closest?.('.gb-subpanel');
     if (subpanel) {
       const current = global.GBSubPanel?.getCurrentTarget?.();
-      const sheetTypes = new Set(['database', 'pivot', 'gallery', 'kanban', 'timeline',
+      const sheetTypes = new Set(['database', 'pivot', 'gallery', 'blog', 'kanban', 'timeline',
         'calendar', 'tasks', 'shifts', 'chart', 'graph']);
       const type = current?.type === 'board' ? 'board'
         : (sheetTypes.has(current?.type) ? 'database' : '');
@@ -20530,7 +20530,7 @@ const GBLayout = (() => {
     const paneId = _mainPaneIdForRailApp();
     const pane = GBLayout?.findNode?.(GBLayout.root, paneId)?.node;
     const tabType = pane?.tabs?.[pane.activeTabIndex]?.type || '';
-    const type = ['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(tabType)
+    const type = ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(tabType)
       ? 'database' : tabType;
     root.querySelectorAll('.gb-dock-rail-app[data-rail-app-type]').forEach(btn => {
       const active = btn.dataset.railAppType === type;
@@ -21057,7 +21057,7 @@ const GBTabs = (() => {
   let _tabIdCounter = 0;
 
   const TAB_ICONS = {
-    pivot: 'db', tree: 'listTree', gallery: 'db', kanban: 'db', timeline: 'db',
+    pivot: 'db', tree: 'listTree', gallery: 'db', blog: 'db', kanban: 'db', timeline: 'db',
     media: 'galleryThumbnails', html: 'globe',
     chart: 'db', graph: 'db', compare: 'columns',
     search: 'search', scriptnote: 'bookOpenText', 'form-app': 'clipboardList', map: 'map', version: 'gitBranch',
@@ -47883,7 +47883,7 @@ const GBLinkRouter = (() => {
     else if (explicitType === 'csv') entry = { type: 'csv', label: nextLabel, path: nextPath };
     else if (explicitType === 'html') entry = { type: 'html', label: nextLabel, path: nextPath };
     else if (explicitType === 'entity') entry = { type: 'entity', label: nextLabel, path: nextPath };
-    else if (['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph', 'form'].includes(explicitType)) entry = { type: explicitType, label: nextLabel, path: nextPath };
+    else if (['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'form'].includes(explicitType)) entry = { type: explicitType, label: nextLabel, path: nextPath };
     else if (explicitType === 'folder') entry = { type: 'folder', label: nextLabel, path: nextPath };
     else if (explicitType === 'calendar') entry = { type: 'timeline', label: nextLabel, path: nextPath, calendarFile: true };
     else if (explicitType === 'pdf' || (explicitType === 'document' && (extension === 'pdf' || extension === 'epub'))) {
@@ -48144,7 +48144,7 @@ function _bdOpenExternalActionUrl(path) {
   return false;
 }
 
-const _BD_LINK_OPENABLE_TYPES = new Set(['page', 'entity', 'scriptnote', 'database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'html', 'folder', 'calendar', 'csv', 'media', 'board']);
+const _BD_LINK_OPENABLE_TYPES = new Set(['page', 'entity', 'scriptnote', 'database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'html', 'folder', 'calendar', 'csv', 'media', 'board']);
 const _BD_DEFAULT_OPEN_TARGET_KEY = 'gb:board-default-open-target:v1';
 const _BD_VALID_OPEN_TARGETS = new Set(['main', 'right-sidebar']);
 const _bdResolvedLinkTypeCache = new Map();
@@ -48506,7 +48506,7 @@ function _bdResolveLinkedEntry(path, label, linkType) {
   if (explicitType === 'csv') return { type: 'csv', label: nextLabel, path: nextPath };
   if (explicitType === 'html') return { type: 'html', label: nextLabel, path: nextPath };
   if (explicitType === 'entity') return { type: 'entity', label: nextLabel, path: nextPath };
-  if (['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph', 'form'].includes(explicitType)) return { type: explicitType, label: nextLabel, path: nextPath };
+  if (['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'form'].includes(explicitType)) return { type: explicitType, label: nextLabel, path: nextPath };
   if (explicitType === 'folder') return { type: 'folder', label: nextLabel, path: nextPath };
   if (explicitType === 'calendar') return { type: 'timeline', label: nextLabel, path: nextPath, calendarFile: true };
   if (explicitType === 'pdf' || (explicitType === 'document' && (ext === 'pdf' || ext === 'epub'))) {
@@ -48638,7 +48638,7 @@ function _bdRetargetActiveTabInPane(targetPaneId, targetPane, entry, tabState) {
   const activeTab = tabs[index];
   if (!activeTab || activeTab.pinned) return '';
   if (activeTab.path && activeTab.path !== entry.path) {
-  const dbTypes = new Set(['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
+  const dbTypes = new Set(['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
     if (dbTypes.has(activeTab.type) && typeof _navPushWithViewState === 'function') {
       const paneCtx = typeof getPaneContext === 'function' ? getPaneContext(targetPaneId) : null;
       _navPushWithViewState({
@@ -49107,7 +49107,7 @@ function _bdStandaloneUrlForEntry(entry) {
     });
     return 'Meldex.html?' + query.toString();
   }
-  if (['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph', 'form'].includes(entry.type)) {
+  if (['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'form'].includes(entry.type)) {
     return 'sheet-standalone.html?open=' + encodeURIComponent(entry.path);
   }
   if (entry.type === 'board') return 'board-standalone.html?open=' + encodeURIComponent(entry.path);
@@ -49252,7 +49252,7 @@ function _bdFileIcon(ext, path, linkType) {
   if (explicitType === 'scriptnote') return byType('scriptnote', 'bookOpenText');
   if (explicitType === 'board') return byType('board', 'presentation');
   if (explicitType === 'timer' || explicitType === 'unsupported') return 'fileQuestion';
-  if (['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph'].includes(explicitType)) return byType('database', 'db');
+  if (['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph'].includes(explicitType)) return byType('database', 'db');
   if (explicitType === 'csv') return 'table';
   if (explicitType === 'html') return 'globe';
   if (explicitType === 'folder') return byType('folder', 'folder');
@@ -66451,7 +66451,8 @@ function _sn2StopSep() {
   }
 
   function entityName(data, path) {
-    return data?.entity || String(path || '').split(/[\\/]/).pop()?.replace(/\.md$/i, '') || '';
+    const name = data?.entity || String(path || '').split(/[\\/]/).pop()?.replace(/\.md$/i, '') || '';
+    return typeof _dbTopicDisplayName === 'function' ? _dbTopicDisplayName(name, data) : name;
   }
 
   function xPostId(data) {
@@ -66532,7 +66533,10 @@ function _sn2StopSep() {
     root.dataset.readOnly = readOnly ? '1' : '0';
     root.setAttribute('aria-readonly', readOnly ? 'true' : 'false');
     // トピック名のように書式なしの入力欄は、編集できる状態へ戻す時も書式なし（plaintext-only）のまま戻す。
-    root.querySelectorAll('[contenteditable]').forEach(el => el.setAttribute('contenteditable', readOnly ? 'false' : (el.dataset.editableMode || 'true')));
+    root.querySelectorAll('[contenteditable]').forEach(el => {
+      const mode = el.dataset.editableMode || (el.matches('.callout-block,.callout-icon,.quote-cite,._nl-id') ? 'false' : 'true');
+      el.setAttribute('contenteditable', readOnly ? 'false' : mode);
+    });
     root.querySelectorAll('input, textarea, select').forEach(el => {
       if ('readOnly' in el) el.readOnly = readOnly;
       if (el.tagName === 'SELECT') el.disabled = readOnly;
@@ -66608,7 +66612,39 @@ function _sn2StopSep() {
       }
     }, true);
     toolbar.appendChild(link);
-    toolbar.addEventListener('pointerdown', () => editor.focus(), true);
+    const types = window.MeldexNoteBlockTypes;
+    if (types) {
+      const blockButtons = new Map();
+      for (const id of ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'quote', 'callout', 'code']) {
+        const definition = types.getType(id);
+        const control = button(definition.label, definition.icon, () => {
+          const selection = window.getSelection();
+          if (!selection?.rangeCount) return;
+          const range = selection.getRangeAt(0).cloneRange();
+          types.convertSelectionTo(id, { editable: editor, range, toggle: true });
+        });
+        control.classList.add('tb-icon-btn');
+        control.dataset.meldexEditAction = '1';
+        control.addEventListener('mousedown', event => event.preventDefault());
+        toolbar.appendChild(control);
+        blockButtons.set(id, control);
+      }
+      const sync = () => {
+        const selection = window.getSelection();
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        const id = range && editor.contains(range.startContainer)
+          ? types.getBlockTypeId(types.resolveCurrentBlock(editor, range)) : '';
+        blockButtons.forEach((control, key) => {
+          control.setAttribute('aria-pressed', String(key === id));
+          control.classList.toggle('active', key === id);
+        });
+      };
+      editor.addEventListener('keyup', sync);
+      editor.addEventListener('pointerup', sync);
+      editor.addEventListener('focusin', sync);
+      editor.addEventListener('input', sync);
+      sync();
+    }
     return toolbar;
   }
 
@@ -66742,7 +66778,7 @@ function _sn2StopSep() {
     async function flush() {
       clearTimeout(state.timer);
       state.timer = 0;
-      if (state.saving) await state.saving.catch(() => {});
+      if (state.saving && !await state.saving.catch(() => false)) return false;
       if (state.titleSaving && !await state.titleSaving) return false;
       if (state.titleFailed) return false;
       const links = root.querySelector('.meldex-entity-attachments-section');
@@ -66756,6 +66792,8 @@ function _sn2StopSep() {
       if (!await flush().catch(() => false)) return false;
       if (await root.querySelector('.meldex-entity-attachments-section')?._linkedFiles?.dispose?.() === false) return false;
       state.disposed = true;
+      state.editorCleanup?.();
+      state.editorCleanup = null;
       state.valuesCleanup?.();
       state.titleCleanup?.();
       if (options.parentHost) options.parentHost.replaceChildren();
@@ -66862,6 +66900,8 @@ function _sn2StopSep() {
       root.dataset.meldexEntityDetail = id;
       root.dataset.surface = state.surface;
       root.dataset.path = state.path;
+      state.editorCleanup?.();
+      state.editorCleanup = null;
       state.titleCleanup?.();
       state.titleCleanup = null;
       state.valuesCleanup?.();
@@ -67346,6 +67386,7 @@ function _sn2StopSep() {
           inlineNotePanel: state.inlineNotePanel,
           htmlPanel: state.htmlPanel,
           htmlSnapshotPath: snapshotPath,
+          selectedId: options.selectedAttachmentId,
           saveInlineNote: save,
           onReload: refreshAttachmentsOnly,
           beforeMutation: flush,
@@ -67384,7 +67425,7 @@ function _sn2StopSep() {
       editor.dataset.lastSavedEtag = data?.freetext_etag || '';
       editor.dataset.lastSavedTransportRevision = '';
       editor.innerHTML = raw.trim() && typeof mdToHtml === 'function'
-        ? (typeof applyAutoLinks === 'function' ? applyAutoLinks(mdToHtml(raw, { basePath: state.path }), state.path) : mdToHtml(raw))
+        ? (typeof applyAutoLinks === 'function' ? applyAutoLinks(mdToHtml(raw, { basePath: state.path }), state.path, { addresses: true }) : mdToHtml(raw))
         : '';
       // 旧クイックメモの自動見出しは表示だけ隠す。保存原文は保持する。
       if (data.quick_memo_legacy_title === true && /^# [^\r\n]+(?:\r?\n|$)/.test(raw)) {
@@ -67399,6 +67440,11 @@ function _sn2StopSep() {
       if (state.surface === 'main') toolbar.id = 'entity-rt-toolbar';
       (inlineNotePanel || columnsPane).appendChild(toolbar);
       (inlineNotePanel || columnsPane).appendChild(editor);
+      const releaseNote = typeof bindNoteEditorContextMenu === 'function' ? bindNoteEditorContextMenu(editor) : null;
+      const releaseTable = typeof bindTableCellContextMenu === 'function' ? bindTableCellContextMenu(editor) : null;
+      state.editorCleanup = () => { releaseNote?.(); releaseTable?.(); };
+      if (typeof _wireNotePasteHandler === 'function') _wireNotePasteHandler(editor);
+      window.MeldexNoteBlockReorder?.initHandle?.();
 
       // 新規ファイル作成は「ファイルを追加」メニューへ集約する。
 
@@ -67418,7 +67464,8 @@ function _sn2StopSep() {
           });
         }, 2000);
       });
-      editor.addEventListener('blur', () => {
+      editor.addEventListener('focusout', event => {
+        if (editor.contains(event.relatedTarget)) return;
         flush().then(saved => {
           if (saved && typeof showStatus === 'function') showStatus('トピック本文を保存しました', false, { passiveSave: true });
         }).catch(() => {
@@ -75285,7 +75332,7 @@ function _hasDbViewObjectState(value) {
 }
 function _normalizeDbViewModeValue(mode) {
   const value = String(mode || '').trim();
-  return ['pivot', 'tree', 'gallery', 'kanban', 'calendar', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(value)
+  return ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'calendar', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(value)
     ? value
     : 'pivot';
 }
@@ -80581,7 +80628,7 @@ async function _refreshRestoredVersionTarget(path, type) {
     await Promise.resolve(openBoard(label, path));
   } else if (state.view === 'entity' && state.currentEntityPath && typeof selectEntity === 'function') {
     await Promise.resolve(selectEntity(state.currentEntityPath));
-  } else if (['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'calendar', 'tasks', 'shifts'].includes(state.view) && state.currentDbPath && typeof selectDatabase === 'function') {
+  } else if (['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'calendar', 'tasks', 'shifts'].includes(state.view) && state.currentDbPath && typeof selectDatabase === 'function') {
     await Promise.resolve(selectDatabase(state.currentDbPath));
   } else if (state.view === 'csv' && typeof _csvPath !== 'undefined' && _sameVersionTargetPath(_csvPath, path) && typeof openCsvFile === 'function') {
     await Promise.resolve(openCsvFile(path.split('/').pop() || '', path));
@@ -81123,7 +81170,7 @@ function _getCurrentVersionTarget() {
   if (state.view === 'page') { const pc = document.getElementById('page-content'); path = pc?.dataset?.path || ''; }
   else if (state.view === 'entity') { const ep = state.currentEntityPath; path = ep ? (ep.endsWith('.md') ? ep : ep + '/_freetext.md') : ''; }
   else if (state.view === 'board') { path = bd.path || ''; }
-  else if ((state.view === 'pivot' || state.view === 'tree' || state.view === 'gallery' || state.view === 'kanban' || state.view === 'timeline') && state.currentDbPath) { path = state.currentDbPath; type = 'db'; }
+  else if ((state.view === 'pivot' || state.view === 'tree' || state.view === 'gallery' || state.view === 'blog' || state.view === 'kanban' || state.view === 'timeline') && state.currentDbPath) { path = state.currentDbPath; type = 'db'; }
   else if (state.view === 'csv') { path = (typeof _csvPath !== 'undefined') ? _csvPath : ''; }
   else if (state.view === 'scriptnote') {
     const comp = activeTab?.type === 'scriptnote' && typeof getComponentInstance === 'function'
@@ -82814,7 +82861,7 @@ function _meldexScheduleActiveComponent() {
 // ため直接参照できない）。シート（データベース）が実際に画面表示されている時に
 // state.view が取り得る値の全集合。showView() を経由しない他ツールへの切替では
 // state.view はこの集合外の値（'csv'/'page'/'entity'/'board'/'folder' 等）になる。
-const _MELDEX_DB_VIEW_MODES = ['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'calendar', 'tasks', 'shifts'];
+const _MELDEX_DB_VIEW_MODES = ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'calendar', 'tasks', 'shifts'];
 
 // isCalendarDb()（系統(B)判定）は `state.pivotData.calendar_db` の残留値だけを見るため、
 // カレンダー表示モードのシートを閉じて別ツールへ切り替えた後も真のままになり得る
@@ -103962,7 +104009,7 @@ async function resetLayoutToDefault() {
   'use strict';
 
   const DB_VIEW_TYPES = new Set([
-    'database', 'db', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt',
+    'database', 'db', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt',
     'calendar', 'tasks', 'shifts', 'chart', 'graph', 'form',
   ]);
   const manualReloads = new Map();
@@ -104344,7 +104391,7 @@ async function resetLayoutToDefault() {
 (function () {
   'use strict';
 
-  const DB_VIEW_TYPES = new Set(['database', 'db', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
+  const DB_VIEW_TYPES = new Set(['database', 'db', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
 
   function _normalizePath(path) {
     return String(path || '').replace(/\\/g, '/').replace(/\/+$/g, '');
@@ -115300,13 +115347,11 @@ const MeldexAutoLink = (() => {
     const st = _effectiveState(filePath, options);
     if (!st.autoLinks && !st.autoRuby) return html;
     _ensureActiveWorkFolderScope(filePath);
-    if (!html || _linkDict.length === 0) return html;
-
-    if (!_isInWorkFolderScope(filePath)) return html;
+    if (!html) return html;
 
     const div = document.createElement('div');
     div.innerHTML = html;
-    _applyToDomInternal(div, st);
+    _applyToDomInternal(div, st, _isInWorkFolderScope(filePath), options.addresses === true);
     return div.innerHTML;
   }
 
@@ -115318,16 +115363,14 @@ const MeldexAutoLink = (() => {
     strip(el);
     if (!st.autoLinks && !st.autoRuby) return;
     _ensureActiveWorkFolderScope(filePath);
-    if (_linkDict.length === 0) return;
-    if (!_isInWorkFolderScope(filePath)) return;
-    _applyToDomInternal(el, st);
+    _applyToDomInternal(el, st, _isInWorkFolderScope(filePath), options.addresses === true);
   }
 
   // ── 内部: DOM要素内のテキストノードにリンク・ルビを適用 ──
-  function _applyToDomInternal(el, st) {
+  function _applyToDomInternal(el, st, useDictionary, detectAddresses) {
     // 自動リンクがオフの時は、ルビのある語だけが対象（ルビの無い語は本文のまま）。
-    const sorted = _sortedDict().filter(entry => st.autoLinks || (st.autoRuby && entry.ruby));
-    if (sorted.length === 0) return;
+    const sorted = useDictionary ? _sortedDict().filter(entry => st.autoLinks || (st.autoRuby && entry.ruby)) : [];
+    if (!sorted.length && !(detectAddresses && st.autoLinks)) return;
     const textNodes = _collectTextNodes(el);
     for (const tNode of textNodes) {
       const content = tNode.textContent;
@@ -115335,8 +115378,12 @@ const MeldexAutoLink = (() => {
       let matched = false;
       const frag = document.createDocumentFragment();
       let lastIdx = 0;
+      const addresses = detectAddresses && st.autoLinks ? [...content.matchAll(/(?:https?:\/\/|[a-z]:[\\/]|\\\\|(?<![\w/])(?:\.{1,2}\/|\/(?!\/)))[^\s<>"「」]+/gi)].map(match => {
+        const text = match[0].replace(/[。、，．,;!?)}\]]+$/u, '');
+        return { pos: match.index, entry: { text, path: text } };
+      }).filter(match => match.entry.text) : [];
       while (lastIdx < content.length) {
-        let earliest = null;
+        let earliest = addresses.find(match => match.pos >= lastIdx) || null;
         for (const entry of sorted) {
           if (!entry.text || entry.text.length < 2) continue;
           const pos = content.indexOf(entry.text, lastIdx);
@@ -117736,9 +117783,9 @@ function _schedulePageDisplayLayers(path, pc, html, isStalePageLoad) {
       // auto-linkだけを適用する。元HTMLへの総入れ替えはhydration済みDOMを失う。
       const scroll = window.MeldexNoteRuby?.captureScroll?.(pc);
       if (typeof MeldexAutoLink !== 'undefined') {
-        MeldexAutoLink.applyToDom(pc, path);
+        MeldexAutoLink.applyToDom(pc, path, { addresses: true });
       } else {
-        pc.innerHTML = applyAutoLinks(html, path);
+        pc.innerHTML = applyAutoLinks(html, path, { addresses: true });
       }
       window.MeldexNoteDisplaySettings?.refreshRubyNodes?.(pc);
       window.MeldexNoteEmptyPrompt?.sync?.(pc);
@@ -117837,6 +117884,8 @@ async function openPage(label, path, opts) {
     pc.contentEditable = 'true';
     _wireNoteEditableElement(pc);
   }
+  if (openOpts.containerEl && typeof bindNoteEditorContextMenu === 'function') bindNoteEditorContextMenu(pc);
+  window.MeldexNoteBlockTypes?.trackCodeCounts?.(pc);
   // 修正3（誤PUTの防止）: 旧ノート用の2秒自動保存タイマーを、pc.dataset.path
   // 書き換え（この少し下）より前にここで確実にキャンセルする。従来は
   // この後に複数回のawait（apiFetch等）を挟んだ後、792行目付近でしか
@@ -118469,22 +118518,33 @@ function _editableRangeFromPoint(el, x, y) {
 }
 
 function _safeAutoLinkPasteHtml(html) {
-  const tmp = document.createElement('div');
+  const tmp = document.createElement('template');
   tmp.innerHTML = html;
-  const blockTags = new Set(['P', 'DIV', 'SECTION', 'ARTICLE', 'LI']);
+  const blockTags = new Set(['P', 'DIV', 'SECTION', 'ARTICLE']);
+  const preservedTags = new Set(['BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE', 'CODE',
+    'UL', 'OL', 'LI', 'B', 'STRONG', 'I', 'EM', 'U', 'S']);
   const walk = (node) => {
     if (node.nodeType === 3) return esc(node.textContent || '');
     if (node.nodeType !== 1) return '';
     const tag = node.tagName;
     if (tag === 'BR') return '<br>';
+    if (['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'TEMPLATE'].includes(tag)
+      || node.matches('._nl-id,.callout-icon,.heading-icon')) return '';
     if (node.classList?.contains('auto-link') && node.dataset?.path) {
       const label = node.textContent || node.dataset.path;
       return `<span class="auto-link" data-path="${esc(node.dataset.path)}" style="color:var(--accent);text-decoration:underline;cursor:pointer;">${esc(label)}</span>`;
     }
     const inner = [...node.childNodes].map(walk).join('');
+    if (node.classList.contains('callout-block')) {
+      const type = ['info', 'warning', 'danger', 'success'].find(key => node.classList.contains('callout-' + key)) || 'info';
+      const body = node.querySelector(':scope > .callout-body');
+      const contents = body ? [...body.childNodes].map(walk).join('') : inner;
+      return `<div class="callout-block callout-${type}" contenteditable="false"><span class="callout-icon" contenteditable="false">ⓘ</span><div class="callout-body" contenteditable="true">${contents || '<br>'}</div></div>`;
+    }
+    if (preservedTags.has(tag)) return `<${tag.toLowerCase()}>${inner || '<br>'}</${tag.toLowerCase()}>`;
     return blockTags.has(tag) ? `<div>${inner || '<br>'}</div>` : inner;
   };
-  return [...tmp.childNodes].map(walk).join('');
+  return [...tmp.content.childNodes].map(walk).join('');
 }
 
 function _readFileAsDataURL(file) {
@@ -118646,13 +118706,59 @@ async function _pasteNoteClipboardFile(editor, pastedFile) {
 // クリップボード貼り付け: テキスト + 画像対応
 // クリップボード貼り付け: テキスト + 画像/動画対応（_wireNoteEditableElement から配線）
 function _wireNotePasteHandler(pc) {
+  window.MeldexNoteBlockTypes?.trackCodeCounts?.(pc);
+  const blockSelector = 'blockquote,h1,h2,h3,h4,h5,h6,pre,.callout-block';
+  const noteBlocksMime = 'application/x-meldex-note-blocks';
+  let plainPaste = false;
+  pc.addEventListener('keydown', event => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') plainPaste = event.shiftKey;
+  });
+  pc.addEventListener('keyup', event => {
+    if (event.key.toLowerCase() === 'v') plainPaste = false;
+  });
+  pc.addEventListener('copy', event => {
+    const selection = window.getSelection();
+    if (!event.clipboardData || !selection?.rangeCount || selection.isCollapsed) return;
+    const range = selection.getRangeAt(0);
+    if (!pc.contains(range.startContainer) || !pc.contains(range.endContainer)) return;
+    const fragment = document.createElement('div');
+    fragment.appendChild(range.cloneContents());
+    const start = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+    const enclosing = start?.closest(blockSelector);
+    if (enclosing?.contains(range.endContainer) && pc.contains(enclosing)) {
+      const row = enclosing.cloneNode(false);
+      const originalBody = enclosing.querySelector('.callout-body,.quote-body,code');
+      const body = originalBody?.contains(range.startContainer) && originalBody.contains(range.endContainer)
+        ? originalBody.cloneNode(false) : row;
+      if (body !== row) row.appendChild(body);
+      body.append(...fragment.childNodes);
+      fragment.appendChild(row);
+    }
+    if (!fragment.querySelector(blockSelector)) return;
+    const html = _safeAutoLinkPasteHtml(fragment.innerHTML);
+    event.preventDefault();
+    event.clipboardData.setData('text/plain', selection.toString());
+    event.clipboardData.setData('text/html', html);
+    event.clipboardData.setData(noteBlocksMime, html);
+  });
+  pc.addEventListener('input', event => {
+    if (event.isComposing || event.inputType !== 'insertText' || !/\s$/.test(event.data || '')) return;
+    const range = window.getSelection()?.rangeCount ? window.getSelection().getRangeAt(0) : null;
+    if (range?.collapsed && pc.contains(range.startContainer)) {
+      const block = _notePasteBlock(pc, range.startContainer);
+      if (/[\\/]/.test(block.textContent)) _decorateNotePastedBlocks(pc, block);
+    }
+  });
   pc.addEventListener('paste', async function(e) {
   if (!this.isContentEditable) return;
   const cd = e.clipboardData;
   if (!cd) return;
+  const textOnly = plainPaste;
+  plainPaste = false;
+  if (textOnly) e.stopPropagation();
 
   // OS由来のファイルが含まれている場合は、形式を限定せず汎用保管庫へ保存して挿入する。
-  const pastedFile = [...cd.files][0];
+  const pastedFile = !textOnly && [...cd.files][0];
   if (pastedFile) {
     if (this.dataset.standaloneFileInput === '1') return;
     e.preventDefault();
@@ -118661,8 +118767,8 @@ function _wireNotePasteHandler(pc) {
   }
 
   // auto-link を含むHTMLの場合はリッチ貼り付け
-  const html = cd.getData('text/html');
-  if (html && html.includes('auto-link') && html.includes('data-path')) {
+  const html = textOnly ? '' : cd.getData(noteBlocksMime) || cd.getData('text/html');
+  if (html && /auto-link|<blockquote\b|<h[1-6]\b|<pre\b|callout-block/i.test(html)) {
     e.preventDefault();
     const safeHtml = _safeAutoLinkPasteHtml(html);
     if (safeHtml.trim()) {
@@ -118678,7 +118784,7 @@ function _wireNotePasteHandler(pc) {
     const pasteStartBlock = _notePasteBlock(this, window.getSelection()?.getRangeAt?.(0)?.startContainer);
     document.execCommand('insertText', false, text);
     // 貼り付けた語にも、このノートの設定どおりに自動リンク・自動ルビを付ける（2026-11-21）。
-    _decorateNotePastedBlocks(this, pasteStartBlock);
+    if (!textOnly) _decorateNotePastedBlocks(this, pasteStartBlock);
     // 共有リンクだけを貼った時は、その場で動画・ポストの埋め込みを表示する（保存内容は変えない）
     if (/^\s*https?:\/\/\S+\s*$/.test(text)) {
       const editor = this;
@@ -118722,7 +118828,7 @@ function _decorateNotePastedBlocks(editor, startBlock) {
     if (!blocks.includes(endBlock) && !blocks.some(b => b.contains(endBlock))) blocks.push(endBlock);
   }
   try {
-    blocks.forEach(block => MeldexAutoLink.applyToDom(block, path));
+    blocks.forEach(block => MeldexAutoLink.applyToDom(block, path, { addresses: true }));
     window.MeldexNoteDisplaySettings?.refreshRubyNodes?.(editor);
   } finally {
     const range = document.createRange();
@@ -120643,7 +120749,7 @@ let rtSavedSelection = null;
 
 function _rtEditableFromNode(node) {
   const el = node?.nodeType === 1 ? node : node?.parentElement;
-  const editable = el?.closest?.('#page-content, #entity-freetext, #dp-editable, .meldex-entity-detail-editor') || null;
+  const editable = el?.closest?.('#page-content, #entity-freetext, #dp-editable, [data-editor-local-id="page-content"], .meldex-entity-detail-editor') || null;
   if (!editable || editable.contentEditable !== 'true') return null;
   return editable;
 }
@@ -120776,12 +120882,13 @@ function rtCmd(cmd, value, historyEditor) {
     if (historyEditor) editable.focus({ preventScroll: true });
   }
   const blockType = cmd === 'insertUnorderedList' ? 'ul' : cmd === 'insertOrderedList' ? 'ol'
+    : cmd === 'insertCodeBlock' ? 'code'
     : cmd === 'formatBlock' ? (/^h[1-6]$/i.test(value || '') ? String(value).toLowerCase() : /^(p|div)$/i.test(value || '') ? 'body' : String(value || '').toLowerCase() === 'blockquote' ? 'quote' : '') : '';
   if (blockType && window.MeldexNoteBlockTypes) {
     const types = window.MeldexNoteBlockTypes;
     const selection = window.getSelection();
     const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-    return types.convertSelectionTo(blockType, { editable, range, toggle: cmd.startsWith('insert') });
+    return types.convertSelectionTo(blockType, { editable, range, toggle: blockType !== 'body' });
   }
   document.execCommand(cmd, false, value || null);
   if (cmd === 'formatBlock') _rtClearNoteTitleAtSelection(editable);
@@ -121032,8 +121139,15 @@ function insertNoteTable(rows = 3, cols = 3) {
 }
 
 function insertCallout() {
+  const types = window.MeldexNoteBlockTypes;
+  const current = _rtEnsureEditableSelection();
+  const range = window.getSelection()?.rangeCount ? window.getSelection().getRangeAt(0) : null;
+  const info = current && range && types?.resolveCurrentBlock(current, range);
+  if (info) {
+    return types.convertSelectionTo('callout', { editable: current, range, toggle: true });
+  }
   // パネル内のツールバーへフォーカスが移った場合も、本文の選択位置へ戻す。
-  const hosts = '#page-content, #entity-freetext, #dp-editable';
+  const hosts = '#page-content, #entity-freetext, #dp-editable, [data-editor-local-id="page-content"], .meldex-entity-detail-editor';
   const editable = document.activeElement?.closest(hosts) || _rtEnsureEditableSelection()?.closest(hosts);
   if (!editable) return;
   const originalPath = editable.dataset.path || editable.dataset.entityPath;
@@ -122588,7 +122702,7 @@ function _resolveAutoLinkPath(filePath) {
   if (/^(?:javascript|vbscript|data):/i.test(String(filePath).trim())) return '';
   if (/^(https?:|mailto:)/i.test(filePath)) return filePath;
   // Windowsの絶対パス（D:/ 等）またはUnix絶対パス（/で始まる）
-  if (/^[A-Za-z]:[\\/]/.test(filePath) || filePath.startsWith('/')) return filePath;
+  if (/^[A-Za-z]:[\\/]/.test(filePath) || filePath.startsWith('/') || filePath.startsWith('\\\\')) return filePath;
   // ソースフォルダの印つきパスは既に保存先を指定している。vaultを重ねない。
   const source = window.MeldexSourceFolderRegistry?.parseSourcePath?.(filePath);
   if (source) return source.virtualPath;
@@ -122741,6 +122855,11 @@ async function _openLinkInCurrentTab(filePath, name) {
 
 // 旧API互換: onAutoLinkClick → サブパネルオープンに委譲
 function onAutoLinkClick(el, e) {
+  const address = String(el.dataset.path || '');
+  if (/^https?:\/\//i.test(address)) {
+    if (typeof openExternalBrowserUrl === 'function') return openExternalBrowserUrl(address);
+    return window.open(address, '_blank', 'noopener,noreferrer');
+  }
   const filePath = _resolveAutoLinkPath(el.dataset.path);
   if (!filePath) return;
   if (filePath.replace(/\\/g, '/').includes('_chat/llm/') && filePath.includes('#')) {
@@ -124117,7 +124236,8 @@ function _noteCtxMenuHandler(e, contextOverride) {
   const sel = window.getSelection();
   const selectionRange = sel && !sel.isCollapsed && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
   const hasSelection = !!(selectionRange && _rangeBelongsToEditable(editable, selectionRange));
-  const savedRange = hasSelection ? selectionRange.cloneRange() : null;
+  const liveRange = sel?.rangeCount ? sel.getRangeAt(0) : null;
+  const savedRange = liveRange && _rangeBelongsToEditable(editable, liveRange) ? liveRange.cloneRange() : null;
   const anchorSourceRect = e.target?.getBoundingClientRect?.() || editable.getBoundingClientRect();
   const anchorX = Number.isFinite(e.clientX) && e.clientX > 0 ? e.clientX : anchorSourceRect.left;
   const anchorY = Number.isFinite(e.clientY) && e.clientY > 0 ? e.clientY : anchorSourceRect.top;
@@ -124138,18 +124258,20 @@ function _noteCtxMenuHandler(e, contextOverride) {
 
   const menu = document.createElement('div');
   menu.className = 'gb-context-menu';
+  menu._noteCtxMenuEditable = editable;
   menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', 'ノート本文メニュー');
   // mousedownで選択が消えないようにpreventDefault
   menu.addEventListener('mousedown', (ev) => ev.preventDefault());
 
   // 選択範囲を復元してから execCommand を実行するヘルパー（書式ポップアップ用）
+  let formatRange = savedRange;
   const applyFormat = (cmd, value) => {
     editable.focus();
-    if (savedRange) {
+    if (formatRange) {
       const s = window.getSelection();
       s.removeAllRanges();
-      s.addRange(savedRange.cloneRange());
+      s.addRange(formatRange.cloneRange());
     }
     document.execCommand(cmd, false, value);
   };
@@ -124168,6 +124290,11 @@ function _noteCtxMenuHandler(e, contextOverride) {
       ? MeldexNoteBlockContextMenu.resolveBlockInfoForEvent(editable, e, _ctxTargetEl)
       : null);
   const _blockIsHeading = !!(_blockInfo && _blockInfo.kind === 'heading');
+  if (!hasSelection && _blockInfo?.block && _blockInfo.block !== editable) {
+    const block = _blockInfo.block;
+    formatRange = document.createRange();
+    formatRange.selectNodeContents(block.querySelector('.callout-body,.quote-body,code') || block);
+  }
   const items = [
     { label: 'コメントを追加', enabled: true, action: () => restoreAndExec(() => {
       if (typeof addCommentHere !== 'function') return;
@@ -124202,7 +124329,7 @@ function _noteCtxMenuHandler(e, contextOverride) {
       },
     }] : []),
     { type: 'sep' },
-    { type: 'format', label: '書式…', enabled: hasSelection },
+    { type: 'format', label: '書式…', enabled: !!formatRange },
     { type: 'sep' },
     { label: 'Googleで検索', enabled: hasSelection, action: () => {
       const query = (savedRange ? savedRange.toString() : (sel ? sel.toString() : '')).trim();
@@ -124219,7 +124346,7 @@ function _noteCtxMenuHandler(e, contextOverride) {
     }},
     { label: 'リンクを挿入...', enabled: true, action: () => {
       restoreAndExec(() => {});
-      showLinkInsertModal(savedRange);
+      showLinkInsertModal(hasSelection ? savedRange : formatRange || savedRange);
     }},
     { label: 'リンクを解除', enabled: !!_ctxTargetEl?.closest('a'), action: () => restoreAndExec(() => document.execCommand('unlink')) },
   ];
@@ -124313,10 +124440,10 @@ function _noteCtxMenuHandler(e, contextOverride) {
         closeNoteContextMenu(false);
         // 選択を復元しないと queryCommandState / queryCommandValue が誤った結果を返す
         editable.focus();
-        if (savedRange) {
+        if (formatRange) {
           const s = window.getSelection();
           s.removeAllRanges();
-          s.addRange(savedRange.cloneRange());
+          s.addRange(formatRange.cloneRange());
         }
         const curColor = document.queryCommandValue('foreColor') || '';
         const values = {
@@ -124356,6 +124483,7 @@ function _noteCtxMenuHandler(e, contextOverride) {
         ? MeldexNoteBlockContextMenu.buildBlockTypeMenuTrigger({
             editable,
             blockInfo: item.blockInfo,
+            selectionRange: hasSelection ? savedRange : null,
             onAfterAction: () => closeNoteContextMenu(false),
           })
         : _editorMenuButton('行種変更', false, () => {});
@@ -124370,6 +124498,7 @@ function _noteCtxMenuHandler(e, contextOverride) {
   document.body.appendChild(menu);
   _positionEditorPopup(menu, _editorEventAnchorRect(e, editable));
   setTimeout(() => {
+    if (!menu.isConnected || !editable.isConnected) return;
     menuPointerCloser = (ev) => {
       if (menu.contains(ev.target) || window.MeldexContextMenuUI?.contains?.(ev.target)) return;
       // 修正2: 「行種変更」サブメニュー(gb-note-block-menu.js の #note-block-menu)は
@@ -124396,14 +124525,28 @@ function _noteCtxMenuHandler(e, contextOverride) {
 
 // editable コンテナ（#page-content / #entity-freetext / #dp-editable）にノート編集メニューを付ける
 function bindNoteEditorContextMenu(el) {
-  if (!el || el._noteCtxMenuAttached) return;
+  if (!el) return;
+  if (el._noteCtxMenuAttached) return el._noteCtxMenuCleanup;
   el._noteCtxMenuAttached = true;
   el.addEventListener('contextmenu', _noteCtxMenuHandler);
   // タッチ/ペンの長押しでも同じハンドラを発火
-  if (typeof addLongPressHandler === 'function') addLongPressHandler(el, _noteCtxMenuHandler, {
+  const releaseLongPress = typeof addLongPressHandler === 'function' ? addLongPressHandler(el, _noteCtxMenuHandler, {
     shouldStart: () => !el._noteMobileRows || !window.MeldexMobileRowSelection?.isPhone(),
-  });
+  }) : null;
   window.MeldexNoteBlockReorder?.bindMobileSelection(el);
+  const cleanup = () => {
+    if (el._noteCtxMenuCleanup !== cleanup) return;
+    releaseLongPress?.();
+    el._noteMobileRows?.finish?.(true);
+    el.removeEventListener('contextmenu', _noteCtxMenuHandler);
+    document.querySelectorAll('.gb-context-menu').forEach(menu => {
+      if (menu._noteCtxMenuEditable === el) { menu._meldexContextMenuCleanup?.(); menu.remove(); }
+    });
+    delete el._noteCtxMenuAttached;
+    delete el._noteCtxMenuCleanup;
+  };
+  el._noteCtxMenuCleanup = cleanup;
+  return cleanup;
 }
 
 // 静的要素に初期バインド（#dp-editable は gb-detail-panel.part02.js の _dpBindAutoSave で動的バインド）
@@ -125148,7 +125291,7 @@ document.addEventListener('click', (e) => {
   function rerenderHost(pc, path) {
     if (!pc || typeof MeldexAutoLink === 'undefined') return;
     var scroll = global.MeldexNoteRuby?.captureScroll?.(pc);
-    MeldexAutoLink.applyToDom(pc, path);
+    MeldexAutoLink.applyToDom(pc, path, { addresses: true });
     refreshRubyNodes(pc);
     global.MeldexNoteEmptyPrompt?.sync?.(pc);
     global.MeldexNoteRuby?.restoreScroll?.(scroll);
@@ -128233,16 +128376,20 @@ function _initCopyButton() {
     btn.dataset.e2eId = codeBlock ? 'note-copy-button-code' : 'note-copy-button-callout';
     btn.contentEditable = 'false';
     _noteEnhanceSetCopyButtonIcon(btn, 'copy', 'コピー');
-    btn.addEventListener('click', (ev) => {
+    btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       ev.preventDefault();
       const text = codeBlock
         ? (codeBlock.querySelector('code')?.textContent || codeBlock.textContent)
         : (callout.querySelector('.callout-body')?.textContent || callout.textContent);
-      navigator.clipboard.writeText(text).then(() => {
+      try {
+        await navigator.clipboard.writeText(text);
         _noteEnhanceSetCopyButtonIcon(btn, 'check', 'コピーしました');
         setTimeout(() => { _noteEnhanceSetCopyButtonIcon(btn, 'copy', 'コピー'); }, 1500);
-      });
+      } catch {
+        _noteEnhanceSetCopyButtonIcon(btn, 'copy', 'コピー');
+        showStatus('コピーできませんでした。もう一度お試しください。', true);
+      }
     });
 
     target.style.position = 'relative';
@@ -128874,6 +129021,7 @@ function _showNoteTableCellMenu(cell, x, y, options = {}) {
   document.querySelectorAll('.table-cell-menu, .gb-context-menu').forEach(m => m.remove());
   const menu = document.createElement('div');
   menu.className = 'table-cell-menu gb-context-menu';
+  menu._noteTableEditable = editable;
   menu.dataset.e2eId = 'note-table-cell-menu';
   menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', '表の操作メニュー');
@@ -129030,11 +129178,23 @@ function _tableCellCtxMenuHandler(e) {
 
 // editable コンテナにテーブルセルメニューを付ける
 function bindTableCellContextMenu(el) {
-  if (!el || el._tableCellCtxMenuAttached) return;
+  if (!el) return;
+  if (el._tableCellCtxMenuAttached) return el._tableCellCtxMenuCleanup;
   el._tableCellCtxMenuAttached = true;
   el.addEventListener('contextmenu', _tableCellCtxMenuHandler);
-  // タッチ/ペンの長押しでも同じハンドラを発火
-  if (typeof addLongPressHandler === 'function') addLongPressHandler(el, _tableCellCtxMenuHandler);
+  const releaseLongPress = typeof addLongPressHandler === 'function' ? addLongPressHandler(el, _tableCellCtxMenuHandler) : null;
+  const cleanup = () => {
+    if (el._tableCellCtxMenuCleanup !== cleanup) return;
+    releaseLongPress?.();
+    el.removeEventListener('contextmenu', _tableCellCtxMenuHandler);
+    document.querySelectorAll('.table-cell-menu').forEach(menu => {
+      if (menu._noteTableEditable === el) { menu._meldexContextMenuCleanup?.(); menu.remove(); }
+    });
+    delete el._tableCellCtxMenuAttached;
+    delete el._tableCellCtxMenuCleanup;
+  };
+  el._tableCellCtxMenuCleanup = cleanup;
+  return cleanup;
 }
 
 // 静的要素に初期バインド（#dp-editable は gb-detail-panel.part02.js の _dpBindAutoSave で動的バインド）
@@ -129154,7 +129314,7 @@ document.addEventListener('input', _onSlashInput);
   // note.* ショートカット（gb-shortcuts.part01.js の _activeNoteEditable）と同じ
   // 3ホストに揃える。board-note-editable はボードレーンの管轄のため対象外
   // （§5工程7以降でホスト一般化する際に再検討する）。
-  const EDITABLE_SELECTOR = '#page-content, #entity-freetext, #dp-editable';
+  const EDITABLE_SELECTOR = '#page-content, #entity-freetext, #dp-editable, [data-editor-local-id="page-content"], .meldex-entity-detail-editor';
 
   function resolveEditableHost(nodeOrRange) {
     if (!nodeOrRange) return null;
@@ -130098,6 +130258,18 @@ document.addEventListener('input', _onSlashInput);
     if (typeof _pushCustomUndo === 'function') _pushCustomUndo(editable);
     const refs = _captureCaretRefs(range);
     const converted = rows.map(info => _performConvert(next, info, {})).filter(Boolean);
+    if (next === 'quote' || next === 'callout' || next === 'code' || /^h[1-6]$/.test(next)) {
+      const bodyOf = root => root.querySelector(':scope > .quote-body, :scope > .callout-body, :scope > code') || root;
+      const first = converted[0]?.newRoot;
+      const body = first && bodyOf(first);
+      for (const { newRoot } of converted.slice(1)) {
+        if (!body || newRoot.parentNode !== first.parentNode || first.nextElementSibling !== newRoot) break;
+        const following = bodyOf(newRoot);
+        body.appendChild(next === 'code' ? document.createTextNode('\n') : document.createElement('br'));
+        while (following.firstChild) body.appendChild(following.firstChild);
+        newRoot.remove();
+      }
+    }
     if (['ul', 'ol'].includes(next)) {
       converted.forEach(({ newRoot }) => {
         const previous = newRoot.previousElementSibling;
@@ -130255,6 +130427,28 @@ document.addEventListener('input', _onSlashInput);
 
   document.addEventListener('keydown', handleQuoteKeydown, true);
 
+  const trackedCodeEditors = new WeakSet();
+  function trackCodeCounts(editor) {
+    if (trackedCodeEditors.has(editor)) return;
+    trackedCodeEditors.add(editor);
+    const update = pre => {
+      if (!pre || !editor.contains(pre)) return;
+      pre.dataset.noteCodeCount = String(Array.from((pre.querySelector('code') || pre).textContent || '').length);
+    };
+    editor.querySelectorAll('pre').forEach(update);
+    new MutationObserver(records => {
+      for (const record of records) {
+        const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+        update(target?.closest('pre'));
+        for (const node of record.addedNodes) {
+          if (node.nodeType !== 1) continue;
+          if (node.tagName === 'PRE') update(node);
+          else node.querySelectorAll('pre').forEach(update);
+        }
+      }
+    }).observe(editor, { childList: true, subtree: true, characterData: true });
+  }
+
   // ============================================================
   // 10. 行種レジストリ本体（正本）
   // ============================================================
@@ -130343,6 +130537,7 @@ document.addEventListener('input', _onSlashInput);
     canConvert,
     convertCurrentLineTo,
     convertSelectionTo,
+    trackCodeCounts,
     changeParagraphLevel,
     insertLineAfter,
     isBlockTextEmpty: _isBlockTextEmpty,
@@ -132291,7 +132486,12 @@ document.addEventListener('input', _onSlashInput);
           // 選択までの間にDOMが変化している可能性があるため、対象ブロックから
           // 改めてRangeを作り直す(gb-note-block-reorder.js の _openBlockMenuFor と同じ方針)。
           const r = _rangeAtBlockStart(blockInfo.block.isConnected ? blockInfo.block : editable);
-          nbt.convertCurrentLineTo(typeId, { editable, range: r });
+          const selected = opts.selectionRange;
+          if (selected && editable.contains(selected.startContainer) && editable.contains(selected.endContainer)) {
+            nbt.convertSelectionTo(typeId, { editable, range: selected, toggle: typeId !== 'body' });
+          } else {
+            nbt.convertCurrentLineTo(typeId, { editable, range: r });
+          }
           setExpanded(false);
           _clearHighlight();
           if (typeof opts.onAfterAction === 'function') opts.onAfterAction();
@@ -132413,7 +132613,7 @@ document.addEventListener('input', _onSlashInput);
   var TOOLBAR_HOST_ID = 'page-content';
   var MENU_ID = 'note-heading-toolbar-menu';
   var MENU_CLASS = 'gb-context-menu note-block-menu note-heading-toolbar-menu';
-  var TOOLBAR_TYPE_IDS = ['title', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'body'];
+  var TOOLBAR_TYPE_IDS = ['title', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'body', 'quote', 'callout', 'code'];
   var NEUTRAL_LABEL = '行の種類';
   var READONLY_REASON = '読み取り専用のため変更できません';
 
@@ -132478,7 +132678,6 @@ document.addEventListener('input', _onSlashInput);
 
   function _syncTriggerLabel() {
     var trigger = _trigger();
-    if (!trigger) return;
     var NBT = _NBT();
     var pageContent = _pageContent();
     var typeId = null;
@@ -132489,6 +132688,14 @@ document.addEventListener('input', _onSlashInput);
         typeId = _resolveCurrentTypeId(pageContent, range);
       }
     }
+    var toolbar = pageContent?.closest('#page-view, [data-editor-local-id="page-view"], .gb-subpanel-note-view')
+      ?.querySelector('#page-rt-toolbar, [data-editor-local-id="page-rt-toolbar"]') || document.getElementById('page-rt-toolbar');
+    toolbar?.querySelectorAll('[data-e2e-id$="-blockquote"], [data-e2e-id$="-callout"]').forEach(function (control) {
+      var pressed = typeId === (control.dataset.e2eId.endsWith('-callout') ? 'callout' : 'quote');
+      if (control.getAttribute('aria-pressed') !== String(pressed)) control.setAttribute('aria-pressed', String(pressed));
+      control.classList.toggle('active', pressed);
+    });
+    if (!trigger) return;
     var labelEl = trigger.querySelector('[data-role="label"]');
     var text = typeId ? _labelFor(typeId) : NEUTRAL_LABEL;
     // 文字入力・キャレット移動のたびに呼ばれる。同じ値の書き直しもツールバーの
@@ -132524,7 +132731,7 @@ document.addEventListener('input', _onSlashInput);
   }
 
   // ============================================================
-  // 変換の実行（要件8: convertCurrentLineTo を呼ぶ。独自変換を書かない）
+  // 選択範囲の変換は本文と共通の行種レジストリに委譲する。
   // ============================================================
   function _applyType(typeId, editable, range) {
     if (!editable) return { ok: false, reason: 'no-editable-host' };
@@ -132538,10 +132745,10 @@ document.addEventListener('input', _onSlashInput);
       return { ok: false, reason: 'rtHeading-not-available' };
     }
     var NBT = _NBT();
-    if (!NBT || typeof NBT.convertCurrentLineTo !== 'function') {
+    if (!NBT || typeof NBT.convertSelectionTo !== 'function') {
       return { ok: false, reason: 'registry-not-available' };
     }
-    var result = NBT.convertCurrentLineTo(typeId, { editable: editable, range: range || undefined });
+    var result = NBT.convertSelectionTo(typeId, { editable: editable, range: range || undefined, toggle: typeId !== 'body' });
     if (result && !result.ok && !result.unchanged) {
       if (typeof global.showStatus === 'function') {
         global.showStatus(result.reason || '変換できませんでした', true);
@@ -132668,7 +132875,7 @@ document.addEventListener('input', _onSlashInput);
     closeMenu();
     _applyType(typeId, editable, range);
     if (typeof global.focusMeldexDropdownTrigger === 'function') global.focusMeldexDropdownTrigger(trigger);
-    else if (trigger && typeof trigger.focus === 'function') trigger.focus();
+    if (trigger && document.activeElement !== trigger) trigger.focus({ preventScroll: true });
   }
 
   function _onMenuKeydown(e) {
@@ -167195,7 +167402,7 @@ async function _dbOpenConfiguredTarget(path, label, options = {}) {
     ? _dbPaneContextFromEvent(options.sourceEl, { dbPath: options.dbPath }) : null);
   const dbPath = options.dbPath || ctx?.dbPath || state.currentDbPath || '';
   const cfg = typeof getDbViewConfig === 'function' ? getDbViewConfig(dbPath) : {};
-  const target = cfg.defaultPanel === 'main' ? 'main' : 'right-sidebar';
+  const target = !options.state?.selectedAttachmentId && cfg.defaultPanel === 'main' ? 'main' : 'right-sidebar';
   if (target === 'main' && options.linkType === 'entity') {
     if (_dbEntityHasPendingEditorFlush(path)) {
       // A previous gesture may still have left a fulfilled read in the short
@@ -167234,11 +167441,13 @@ async function _dbOpenConfiguredTarget(path, label, options = {}) {
   }
 }
 
-async function _dbOpenConfiguredEntity(path, label, ctx, sourceEl) {
+async function _dbOpenConfiguredEntity(path, label, ctx, sourceEl, selectedAttachmentId) {
   try {
     const dbPath = ctx?.dbPath || _dbPathFromEntityPath(path);
     const resolvedPath = await _dbResolveEntityPathForOpen(dbPath, label, path);
-    return await _dbOpenConfiguredTarget(resolvedPath, label, { ctx, sourceEl, linkType: 'entity' });
+    const displayName = _dbTopicDisplayName(label, ctx?.pivotData?.entities?.[label]);
+    return await _dbOpenConfiguredTarget(resolvedPath, displayName, { ctx, sourceEl, linkType: 'entity',
+      state: selectedAttachmentId ? { selectedAttachmentId } : undefined });
   } catch (error) {
     if (typeof showStatus === 'function') showStatus(error?.message || 'トピックの作成完了を確認できませんでした', true);
     return false;
@@ -167250,6 +167459,12 @@ async function _dbOpenConfiguredEntity(path, label, ctx, sourceEl) {
 // 表示側が後者まで entityData._<source> と解釈すると、通常の列値を読めず空表示になるため、
 // エントリメタデータを参照する予約値だけをここで明示的に判定する。
 const DB_ENTITY_METADATA_PROPERTY_SOURCES = new Set(['created', 'modified', 'modified_by']);
+
+function _dbTopicDisplayName(name, row) {
+  if (typeof row?._quick_memo_title !== 'string') return name;
+  const legacyTitle = String(name).match(/^\d{4}-?\d{2}-?\d{2}(?:_\d{6})?_(.+?)_(?:memo[\w-]*|[a-z0-9]{1,8})(?:_\d+)?$/i)?.[1];
+  return row._quick_memo_title || legacyTitle || name;
+}
 
 function _dbPropertyMetadataSource(ptc) {
   const source = String(ptc?.source || '').trim();
@@ -168395,7 +168610,7 @@ function _dbFindPaneContextForPath(dbPath) {
 function _dbFindActiveTabPaneForPath(dbPath) {
   const target = _dbNormalizePath(dbPath);
   if (!target || typeof GBLayout === 'undefined' || !GBLayout.root || typeof GBLayout.getAllPanes !== 'function') return null;
-  const sheetTabTypes = new Set(['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
+  const sheetTabTypes = new Set(['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
   const panes = GBLayout.getAllPanes(GBLayout.root) || [];
   for (const pane of panes) {
     const tab = pane.tabs?.[pane.activeTabIndex];
@@ -168458,7 +168673,7 @@ function _dbCurrentViewModeForContext(ctx, dbPath) {
 function _renderCurrentDbView(ctx, dbPath) {
   const mode = _dbCurrentViewModeForContext(ctx, dbPath);
   if (mode === 'tree' && typeof renderDbTreeView === 'function') renderDbTreeView(ctx);
-  else if (mode === 'gallery' && typeof renderGallery === 'function') renderGallery(ctx);
+  else if (['gallery', 'blog'].includes(mode) && typeof renderGallery === 'function') renderGallery(ctx);
   else if (mode === 'kanban' && typeof renderKanban === 'function') renderKanban(ctx);
   else if (mode === 'timeline' && typeof renderTimeline === 'function') renderTimeline(ctx);
   else if (mode === 'chart' && typeof renderChart === 'function') renderChart(ctx);
@@ -170687,6 +170902,12 @@ function _makeDbGlobalSortMenuItems(dbPath, ctx) {
     { label: (sc.key === 'name' && sc.dir === 'desc' ? radioMark(true) : '　') + '名前 降順', action: () => _applyDbSortConfigForView(dbPath, { key: 'name', dir: 'desc' }, '名前 降順', ctx) },
     { label: (sc.key === 'manual' ? radioMark(true) : '　') + 'マニュアル', action: () => _applyDbSortConfigForView(dbPath, { key: 'manual', dir: 'asc' }, 'マニュアル', ctx) },
   ];
+  if (ctx?.viewMode === 'blog') for (const [dir, label] of [['desc', '作成日時 新しい順'], ['asc', '作成日時 古い順']]) {
+    items.push({
+      label: (sc.key === '_created' && sc.dir === dir ? radioMark(true) : '　') + label,
+      action: () => _applyDbSortConfigForView(dbPath, { key: '_created', dir }, label, ctx),
+    });
+  }
   if (pivotData?.properties?.length) {
     items.push({ type: 'sep' });
     pivotData.properties.forEach(p => {
@@ -190057,13 +190278,11 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
 
     if (type === 'rollup' && (!propTypeConfig.relationProp || typeof calcRollupValue !== 'function')) {
       span.classList.add('db-cell-unconfigured');
-      span.textContent = '未設定';
       span.title = '列タイプの設定でリレーション列と参照先の列を指定してください';
       return row;
     }
     if (type === 'formula' && !propTypeConfig.formula) {
       span.classList.add('db-cell-unconfigured');
-      span.textContent = '未設定';
       span.title = '列タイプの設定で数式を入力してください';
       return row;
     }
@@ -190501,7 +190720,6 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
       }
       tagContainer.appendChild(tag);
       });
-      if (!tagContainer.childElementCount) tagContainer.textContent = '選択...';
     };
     renderTags(v);
     tagContainer.addEventListener('click', (e) => {
@@ -190576,7 +190794,7 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
   if (type === 'relation') {
     const span = document.createElement('span');
     span.className = 'relation-link';
-    span.textContent = v || '(未選択)';
+    span.textContent = v || '';
     span.style.cursor = 'pointer';
     // 自己参照対応: relationDb === '' なら現在のDBを使う
     const _relDb = typeof _dbResolveRelationDbPath === 'function'
@@ -190674,7 +190892,6 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
     const sources = propTypeConfig.sources || [];
 
     if (entries.length === 0 && propTypeConfig.mode !== 'auto') {
-      tagContainer.textContent = '—';
       tagContainer.style.cssText = 'color:var(--fg2);font-size:12px;padding:2px;cursor:pointer;';
     }
 
@@ -191294,7 +191511,7 @@ function _renderUserValueControl(control, value, multi) {
     control.style.fontSize = names.length ? '' : '12px';
     control.style.padding = names.length ? '' : '2px';
   }
-  if (!names.length) { control.textContent = '—'; return; }
+  if (!names.length) return;
   if (!multi) { control.innerHTML = _userAvatarSmall(String(value)) + ' ' + esc(String(value)); return; }
   names.forEach(name => {
     const tag = document.createElement('span'); tag.className = 'multi-user-tag';
@@ -205993,23 +206210,19 @@ function renderEntityCell(entityName, propName, ctx, options) {
         : metaVal.replace('T', ' ').substring(0, 16);
     } else if (metadataSource === 'modified_by' && metaVal) {
       span.innerHTML = (typeof _userAvatarSmall === 'function' ? _userAvatarSmall(metaVal) + ' ' : '') + esc(metaVal);
-    } else {
-      span.textContent = '—';
     }
     container.appendChild(span);
   }
   // ロールアップ型: リレーション先の集計値を非同期表示
   // 設定が未完了（リレーション列が未選択）のままここで値の表示へ落とすと、
   // 元のテキスト値がそのまま出てテキスト列と見分けが付かなくなるため、
-  // 「まだ集計していない列」だと分かる表示にして値編集の見た目にはしない。
-  // 件数以外の集計で参照先の列が未選択の時も、値が出ないまま「—」にせず未設定と示す。
+  // 変換前の値は出さず、設定方法は補足だけに残す。
   else if (ptc && ptc.type === 'rollup' && (!ptc.relationProp || typeof calcRollupValue !== 'function'
       || (!ptc.targetProp && (ptc.aggregation || 'values') !== 'count'))) {
     const span = document.createElement('span');
     span.className = 'db-cell-display-text db-cell-unconfigured';
     span.style.cssText = 'font-size:13px;color:var(--fg2);';
-    span.textContent = '未設定';
-    span.title = '列タイプの設定でリレーション列と参照先の列を指定してください';
+    td.title = '列タイプの設定でリレーション列と参照先の列を指定してください';
     container.appendChild(span);
     colorValues = [];
   }
@@ -206041,7 +206254,7 @@ function renderEntityCell(entityName, propName, ctx, options) {
         if (cc) { td.style.background = cc.bg; td.style.color = cc.fg; }
         return;
       }
-      const displayValue = val === '-' ? '-' : String(val);
+      const displayValue = val === '-' || val == null ? '' : String(val);
       let rollupValues = [{ value: displayValue, status: '採用' }];
       if (advFilters.length > 0) rollupValues = applyAdvancedFilters(rollupValues, propName, advFilters);
       if (rollupValues.length === 0) {
@@ -206102,13 +206315,12 @@ function renderEntityCell(entityName, propName, ctx, options) {
     colorValues = values.length > 0 ? values : [val];
     container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter }));
   }
-  // 数式型: 数式が未入力のうちはロールアップと同じく「未設定」を出す（下のコメント参照）
+  // 数式型: 数式が未入力のうちは空欄にする。
   else if (ptc && ptc.type === 'formula' && !ptc.formula) {
     const span = document.createElement('span');
     span.className = 'db-cell-display-text db-cell-unconfigured';
     span.style.cssText = 'font-size:13px;color:var(--fg2);';
-    span.textContent = '未設定';
-    span.title = '列タイプの設定で数式を入力してください';
+    td.title = '列タイプの設定で数式を入力してください';
     container.appendChild(span);
     colorValues = [];
   }
@@ -206276,7 +206488,7 @@ function renderEntityRow(entityName, ctx, options) {
 
   const nameSpan = document.createElement('span');
   nameSpan.className = 'entity-name-label';
-  nameSpan.textContent = entityName;
+  nameSpan.textContent = _dbTopicDisplayName(entityName, entityData);
   nameSpan.style.paddingLeft = '4px';
   nameSpan.draggable = true;
   // nameSpan dragstart / dragend は tbody 委譲で処理
@@ -206336,6 +206548,27 @@ function renderEntityRow(entityName, ctx, options) {
     if (typeof showDbCardContextMenu === 'function') showDbCardContextMenu(e, dbPath, entityName, undefined, { rowBatch: true });
   });
   nameMain.appendChild(nameSpan);
+  for (const attachment of Array.isArray(entityData?._entry_attachments) ? entityData._entry_attachments : []) {
+    if (!attachment?.id || !attachment.path) continue;
+    const canOpenAttachmentTab = typeof window.GBSubPanel?.open === 'function';
+    const attachmentButton = document.createElement(canOpenAttachmentTab ? 'button' : 'span');
+    const attachmentLabel = attachment.name || attachment.path.split(/[/\\]/).pop();
+    attachmentButton.className = canOpenAttachmentTab ? 'tb-icon-btn db-topic-attachment-btn' : 'ico';
+    attachmentButton.title = attachmentLabel;
+    const icon = window.MeldexSheetEntryAttachments?.getAttachmentIcon?.(attachment.kind, attachmentLabel) || 'file';
+    attachmentButton.innerHTML = lucide(icon, 14);
+    nameMain.appendChild(attachmentButton);
+    if (!canOpenAttachmentTab) continue;
+    attachmentButton.type = 'button';
+    attachmentButton.setAttribute('aria-label', attachmentLabel + ' のタブを開く');
+    attachmentButton.addEventListener('pointerdown', event => event.stopPropagation());
+    attachmentButton.addEventListener('dblclick', event => event.stopPropagation());
+    attachmentButton.addEventListener('click', event => {
+      event.stopPropagation();
+      const entryPath = _entityPath(dbPath, entityName, ctx?.pivotData);
+      if (entryPath) void _dbOpenConfiguredEntity(entryPath, entityName, ctx, attachmentButton, attachment.id);
+    });
+  }
   nameMain.appendChild(openBtn);
   nameMain.appendChild(moreBtn);
   tdName.appendChild(nameMain);
@@ -206832,7 +207065,15 @@ function _dbSortedEntityNames(data, dbPath, ctx, options = {}) {
       filterMode,
     ));
   }
-  if (sortCfg.key === 'manual') {
+  if (sortCfg.key === '_created') {
+    const time = name => Date.parse(entitiesMap[name]?._created || '');
+    entityNames.sort((a, b) => {
+      const left = time(a), right = time(b);
+      if (!Number.isFinite(left)) return Number.isFinite(right) ? 1 : 0;
+      if (!Number.isFinite(right)) return -1;
+      return sortCfg.dir === 'desc' ? right - left : left - right;
+    });
+  } else if (sortCfg.key === 'manual') {
     const order = Array.isArray(manualOrder)
       ? manualOrder
       : (typeof _getEntityOrderSnapshot === 'function'
@@ -208454,7 +208695,7 @@ async function _migrateDbViewConfigToBackend(dbPath, options = {}) {
 async function selectDatabase(dbPath, ctx, opts) {
   const historyProjection = window.MeldexChatManagementSheet?.isPath?.(dbPath) === true;
   const openOpts = historyProjection ? { ...opts, readOnly:true, skipAutoVersion:true, skipRecent:true } : (opts || {});
-  const requestedViewMode = ['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']
+  const requestedViewMode = ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']
     .includes(String(openOpts.requestedViewMode || '').trim())
     ? String(openOpts.requestedViewMode).trim()
     : '';
@@ -208513,7 +208754,7 @@ async function selectDatabase(dbPath, ctx, opts) {
       dbLoadController.signal.addEventListener('abort', endLoading, { once: true });
     }
     const _isDbSwitch = (syncGlobalState ? state.currentDbPath : ctx.dbPath) !== dbPath;
-    const _returningToSheet = !['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'calendar', 'tasks', 'shifts']
+    const _returningToSheet = !['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'calendar', 'tasks', 'shifts']
       .includes(String(syncGlobalState ? state.view : ctx.viewMode || ''));
     if ((_isDbSwitch || _returningToSheet || !ctx.pivotData || openOpts.forceReload)
         && typeof _dbBeginSheetTransition === 'function') {
@@ -208868,7 +209109,7 @@ async function selectDatabase(dbPath, ctx, opts) {
     let renderedViewMode = dbViewMode;
     if (!hasDbViews && typeof renderDbNoViewsGuide === 'function') renderDbNoViewsGuide(ctx);
     else if (dbViewMode === 'tree' && typeof renderDbTreeView === 'function') renderDbTreeView(ctx);
-    else if (dbViewMode === 'gallery') renderGallery(ctx);
+    else if (dbViewMode === 'gallery' || dbViewMode === 'blog') renderGallery(ctx);
     else if (dbViewMode === 'kanban') renderKanban(ctx);
     else if (dbViewMode === 'timeline' || dbViewMode === 'calendar' || dbViewMode === 'tasks' || dbViewMode === 'shifts') renderTimeline(ctx);
     else if (dbViewMode === 'gantt' && typeof renderGantt === 'function') renderGantt(ctx);
@@ -215706,6 +215947,7 @@ const VIEW_TYPES = [
   {mode:'pivot', icon:'table', label:'テーブル'},
   {mode:'tree', icon:'listTree', label:'ツリー'},
   {mode:'gallery', icon:'layoutGrid', label:'ギャラリー'},
+  {mode:'blog', icon:'fileText', label:'ブログ'},
   {mode:'kanban', icon:'columns', label:'カンバン'},
   {mode:'calendar', icon:'calendar', label:'カレンダー'},
   {mode:'timeline', icon:'clock', label:'タイムライン'},
@@ -215751,7 +215993,7 @@ function startSavedViewInlineRename(tab, idx, ctx) {
 
 function _getViewAddMenuGroups(isCalendarCapable) {
   const groupModes = [
-    ['pivot', 'tree', 'gallery', 'kanban'],
+    ['pivot', 'tree', 'gallery', 'blog', 'kanban'],
     ['calendar', 'timeline', 'gantt'],
     ['chart', 'graph'],
     ['form'],
@@ -216702,7 +216944,8 @@ function _makeDbViewStateFromCurrent(dbPath, viewMode, name, ctx) {
     conditionalFormat: !!activeView?.conditionalFormat,
     conditionalColors: _cloneDbViewObject(activeView?.conditionalColors),
     filter: ctx?.filter ?? state.filter,
-    sortConfig: activeView?.sortConfig == null ? null : _cloneDbViewValue(activeView.sortConfig, null),
+    sortConfig: viewMode === 'blog' ? { key: '_created', dir: 'desc' }
+      : activeView?.sortConfig == null ? null : _cloneDbViewValue(activeView.sortConfig, null),
     manualOrder: activeView?.manualOrder == null ? null : _cloneDbViewValue(activeView.manualOrder, null),
     showFooter: activeView?.showFooter === true,
     entityColumnPinned: activeView?.entityColumnPinned !== false,
@@ -216799,6 +217042,7 @@ function changeViewType(idx, newType, ctx) {
   }
   const prevType = view.viewMode || 'pivot';
   view.viewMode = nextType;
+  if (nextType === 'blog') view.sortConfig = { key: '_created', dir: 'desc' };
   cfg.savedViews = views;
   cfg.currentViewIdx = idx;
   saveDbViewConfig(dbPath, cfg, { skipHistory: true });
@@ -216971,7 +217215,7 @@ function loadSavedView(idx, ctx, options = {}) {
   showView(targetView, ctx);
   if (typeof _renderDbViewTabsSafely === 'function') _renderDbViewTabsSafely(ctx);
   else renderDbViewTabs(ctx);
-  if (targetView === 'gallery') renderGallery(ctx);
+  if (targetView === 'gallery' || targetView === 'blog') renderGallery(ctx);
   else if (targetView === 'tree' && typeof renderDbTreeView === 'function') renderDbTreeView(ctx);
   else if (targetView === 'kanban') renderKanban(ctx);
   else if (targetView === 'timeline') renderTimeline(ctx);
@@ -217686,6 +217930,40 @@ function _buildGalleryToolbar(dbPath, galleryCfg, visibleProps, activeCardProps,
   return toolbar;
 }
 
+function _renderDbBlog(container, ctx, dbPath, entities, names) {
+  const creationTime = name => Date.parse(entities[name]?._created || '') || 0;
+  const sorted = getDbSortConfig(dbPath, { ctx })?.key
+    ? names : names.slice().sort((a, b) => creationTime(b) - creationTime(a));
+  ctx._lastEntityNames = sorted;
+  if (!sorted.length) {
+    renderEmptyState(container, 'fileText', 'トピックがありません', 'トピックを追加して開始してください');
+    return;
+  }
+  const feed = document.createElement('div');
+  feed.className = 'db-blog-feed';
+  for (const name of sorted) {
+    const path = _entityPath(dbPath, name, ctx.pivotData);
+    const article = document.createElement('article');
+    const heading = document.createElement('h2');
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'gb-btn';
+    open.textContent = _dbTopicDisplayName(name, entities[name]);
+    open.onclick = () => _dbOpenConfiguredEntity(path, name, ctx, open);
+    heading.appendChild(open);
+    article.appendChild(heading);
+    if (creationTime(name)) {
+      const time = document.createElement('time');
+      time.dateTime = new Date(creationTime(name)).toISOString();
+      time.textContent = new Date(creationTime(name)).toLocaleString('ja-JP');
+      article.appendChild(time);
+    }
+    window.MeldexDbBodyExcerpt?.append(article, path);
+    feed.appendChild(article);
+  }
+  container.replaceChildren(feed);
+}
+
 function renderGallery(ctx) {
   ctx = ctx || _currentPaneState();
   const data = ctx.pivotData || state.pivotData;
@@ -217712,6 +217990,10 @@ function renderGallery(ctx) {
           || _dbEntityPassesColumnValueFilters(name, entitiesMap[name], columnValueFilters, dbPath, ctx, ctx?.filter)))
       .sort();
   ctx._lastEntityNames = [...entityNames];
+  if (ctx.viewMode === 'blog') {
+    _renderDbBlog(container, ctx, dbPath, entitiesMap, entityNames);
+    return;
+  }
   if (entityNames.length === 0) {
     if (typeof _dbRenderEmptyStateWithCreate === 'function') {
       _dbRenderEmptyStateWithCreate(container, 'layoutGrid', 'トピックがありません', 'トピックを追加して開始してください', ctx);
@@ -217783,7 +218065,7 @@ function renderGallery(ctx) {
     if (galleryCfg.showEntryName !== false) {
       title = document.createElement('div');
       title.className = 'gallery-card-title';
-      title.textContent = entityName;
+      title.textContent = _dbTopicDisplayName(entityName, entityData);
       card.appendChild(title);
     }
 
@@ -217954,6 +218236,7 @@ function _getKanbanConfig(dbPath, ctx) {
     : { cardImageThumbCount: 3, cardPropLineCount: 1 };
   return {
     groupBy: cfg.groupBy || '_status',
+    visibleGroup: cfg.visibleGroup || null,
     groupOrders: cfg.groupOrders || {},
     showEntryName: cfg.showEntryName !== false,
     showBodyExcerpt: cfg.showBodyExcerpt === true,
@@ -218182,7 +218465,32 @@ function renderKanban(ctx) {
   const statusColors = new Map(_kanbanStatusDefs(dbPath).map(st => [st.name, st.color]));
 
   const groupKeys = _dbOrderedGroupKeys([...columns.keys()], kanbanCfg.groupOrders[groupByProp] || propTypes[groupByProp]?.tagOrder);
-  groupKeys.forEach(colKey => {
+  const groupFilter = document.createElement('select');
+  groupFilter.className = 'chart-select';
+  groupFilter.dataset.e2eId = 'kanban-group-filter';
+  groupFilter.setAttribute('aria-label', '表示するグループ');
+  groupFilter.add(new Option('すべてのグループ', ''));
+  groupKeys.forEach((key, index) => groupFilter.add(new Option(String(key), String(index))));
+  toolbar.insertBefore(groupFilter, toolbar.querySelector('[data-e2e-id="kanban-display-props"]'));
+  const selectedGroup = kanbanCfg.visibleGroup;
+  const savedIndex = selectedGroup?.by === groupByProp ? groupKeys.indexOf(selectedGroup.key) : -1;
+  groupFilter.value = savedIndex < 0 ? '' : String(savedIndex);
+  groupFilter.onchange = () => {
+    const restoreFocus = document.activeElement === groupFilter;
+    const key = groupFilter.value === '' ? undefined : groupKeys[Number(groupFilter.value)];
+    const current = getCurrentDbViewTypeSpecific(dbPath, 'kanban', { ctx }) || {};
+    const next = { ...current };
+    if (key === undefined) delete next.visibleGroup;
+    else next.visibleGroup = { by: groupByProp, key };
+    setCurrentDbViewTypeSpecific(dbPath, 'kanban', next, {
+      ctx, historyLabel: 'シート表示: カンバンの表示グループ',
+      detail: key === undefined ? 'すべてのグループ' : String(key),
+    });
+    renderKanban(ctx);
+    if (restoreFocus) container.querySelector('[data-e2e-id="kanban-group-filter"]')?.focus({ preventScroll: true });
+  };
+  const visibleGroupKeys = savedIndex < 0 ? groupKeys : [groupKeys[savedIndex]];
+  visibleGroupKeys.forEach(colKey => {
     const cards = columns.get(colKey);
     const col = document.createElement('div');
     col.className = 'kanban-column';
@@ -218193,7 +218501,7 @@ function renderKanban(ctx) {
     colHeader.className = 'kanban-column-header';
     _dbBindReorderHandle(colHeader, {
       label: colKey, key: colKey, root: board, selector: '.kanban-column', axis: 'x', keys: () => groupKeys,
-      disabled: () => board.dataset.reorderSaving === '1',
+      disabled: () => savedIndex >= 0 || board.dataset.reorderSaving === '1',
       commit: async next => {
         if (board.dataset.reorderSaving === '1') return;
         board.dataset.reorderSaving = '1';
@@ -218427,7 +218735,7 @@ function renderKanban(ctx) {
       if (kanbanCfg.showEntryName !== false) {
         const title = document.createElement('div');
         title.className = 'kanban-card-title';
-        title.textContent = card.name;
+        title.textContent = _dbTopicDisplayName(card.name, card.data);
         cardEl.appendChild(title);
       }
 
@@ -219486,7 +219794,7 @@ function _dbTemplateViewLabel(mode) {
 function _dbTemplateNormalizeViewMode(mode) {
   if (typeof _normalizeDbViewModeValue === 'function') return _normalizeDbViewModeValue(mode);
   const value = String(mode || '').trim();
-  return ['pivot', 'tree', 'gallery', 'kanban', 'calendar', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(value)
+  return ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'calendar', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(value)
     ? value
     : 'pivot';
 }
@@ -220462,7 +220770,7 @@ function _buildDbTemplatePropTable(tmpl) {
 
 /* --- ビュー一覧（プレビューペイン・重ねモーダルで共用） --- */
 
-const DB_TEMPLATE_VIEW_MODE_LABELS = { pivot: 'テーブル', tree: 'ツリー', gallery: 'ギャラリー', kanban: 'カンバン', timeline: 'タイムライン', gantt: 'ガント', chart: 'チャート' };
+const DB_TEMPLATE_VIEW_MODE_LABELS = { pivot: 'テーブル', tree: 'ツリー', gallery: 'ギャラリー', blog: 'ブログ', kanban: 'カンバン', timeline: 'タイムライン', gantt: 'ガント', chart: 'チャート' };
 
 function _dbTemplateViewIcon(mode) {
   const found = (typeof VIEW_TYPES !== 'undefined' ? VIEW_TYPES : []).find(vt => vt.mode === mode);
@@ -259488,17 +259796,20 @@ function _updateFolderDisplayFilterButton(cfg) {
 
 const _folderPreviewCache = new Map();
 const _folderPreviewInflight = new Map();
+const _folderPreviewObserved = new Set();
 const _folderPreviewObserver = typeof IntersectionObserver === 'function'
   ? new IntersectionObserver(entries => entries.forEach(entry => {
     if (!entry.isIntersecting) return;
     const target = entry.target;
+    _folderPreviewObserver.unobserve(target);
+    _folderPreviewObserved.delete(target);
     const request = target._folderPreviewRequest;
     if (typeof request === 'function') request();
   }), { rootMargin: '240px' })
   : null;
 
 function _folderCreateItemCard(item, idx, context) {
-  const { container, filteredItems, preserveSelectedPaths, showThumbForLayout, isListLayout, compactList, showName, showSize, showDate, showType, showDimensions, showRating, showTags } = context;
+  const { container, filteredItems, preserveSelectedPaths, showThumbForLayout, showDocumentThumb, isListLayout, compactList, showName, showSize, showDate, showType, showDimensions, showRating, showTags } = context;
     const el = document.createElement('div');
     el.className = 'fv-item';
     if (item.type === 'folder' || item.type === 'database') el.classList.add('fv-folder-list-item');
@@ -259629,7 +259940,7 @@ function _folderCreateItemCard(item, idx, context) {
       }
       const THUMB_TYPES = new Set(['image','video']);
       const attachFolderPreview = (targetThumb) => {
-        if (!isFolderItem || isListLayout || compactList || !item.path || typeof apiFetch !== 'function' || !showThumbForLayout) return;
+        if (!item.path || typeof apiFetch !== 'function') return;
         const rawSort = typeof getSortForFolder === 'function'
           ? getSortForFolder(item.path)
           : (typeof _folderReadListSort === 'function' ? _folderReadListSort() : null);
@@ -259657,15 +259968,13 @@ function _folderCreateItemCard(item, idx, context) {
           // lazy を重ねると、実ブラウザで自然幅が確定しないままカード検査が
           // 終わるため、フォルダ先頭画像はここから通常ロードにする。
           image.loading = 'eager';
-          image.onerror = () => {
-            image.remove();
-            targetThumb.classList.remove('fv-folder-thumb-with-preview');
+          image.onload = () => {
+            if (!el.isConnected) return;
+            el.classList.add('fv-folder-card-with-preview');
+            targetThumb.classList.add('fv-folder-thumb-with-preview');
+            targetThumb.appendChild(image);
           };
-          el.classList.add('fv-folder-card-with-preview');
-          targetThumb.classList.add('fv-folder-thumb-with-preview');
           image.src = _folderItemThumbnailUrl(first, 256);
-          targetThumb.appendChild(image);
-          targetThumb.classList.add('fv-folder-thumb-with-preview');
         };
         const consume = result => {
           if (!result || result.pending || !Array.isArray(result.items)) return;
@@ -259746,13 +260055,20 @@ function _folderCreateItemCard(item, idx, context) {
           : fileTypeIcon(item.type);
         thumb.appendChild(icon);
         if (!item.display_icon) window.GBOutlinerThumbnails?.attachFormatIcon?.(icon, item);
+        return icon;
       };
+      const documents = window.MeldexFolderDocumentThumbnails;
       if (compactList) {
         appendIconThumb();
+      } else if (showDocumentThumb && documents?.supports(item)) {
+        const icon = appendIconThumb();
+        thumb.classList.add('fv-document-thumb');
+        thumb._folderPreviewRequest = () => documents.request(thumb, item, icon);
       } else if (isFolderItem) {
         appendIconThumb();
-        thumb.classList.add('fv-folder-thumb-with-preview');
-        thumb._folderPreviewRequest = () => attachFolderPreview(thumb);
+        if (folderCardTile && item.type === 'folder' && showThumbForLayout) {
+          thumb._folderPreviewRequest = () => attachFolderPreview(thumb);
+        }
       } else if (window.GBOutlinerThumbnails?.canLoadThumbnail?.(item) && !item.display_icon) {
         appendIconThumb();
         window.GBOutlinerThumbnails.attachToElement(thumb, item, thumb.firstElementChild, 256);
@@ -259813,7 +260129,10 @@ function _folderCreateItemCard(item, idx, context) {
           const rect = thumb.getBoundingClientRect();
           const visible = rect.bottom >= 0 && rect.top <= (window.innerHeight || document.documentElement.clientHeight);
           if (visible || !_folderPreviewObserver) thumb._folderPreviewRequest();
-          else _folderPreviewObserver.observe(thumb);
+          else {
+            _folderPreviewObserved.add(thumb);
+            _folderPreviewObserver.observe(thumb);
+          }
         };
         setTimeout(schedulePreview, 0);
       }
@@ -260098,6 +260417,7 @@ function _folderApplyCreatedItems(items, options = {}) {
   const isListLayout = _folderIsListLayout();
   const context = { container, filteredItems, preserveSelectedPaths: new Set(), isListLayout,
     compactList: _folderLayout === 'list-small',
+    showDocumentThumb: dcfg.showThumb !== false,
     showThumbForLayout: isListLayout || dcfg.showThumb !== false,
     showName: dcfg.showName !== false, showSize: dcfg.showSize !== false, showDate: dcfg.showDate !== false,
     showType: dcfg.showType !== false, showDimensions: dcfg.showDimensions !== false,
@@ -260192,6 +260512,71 @@ function _folderIsListLayout(mode) {
   return value === 'list' || value === 'list-small';
 }
 
+function _folderObserveGridRows(container) {
+  const cards = Array.from(container.querySelectorAll(':scope > .fv-item[data-path]'));
+  if (!cards.length) return;
+  const rowHeightProperty = '--fv-grid-row-height';
+  const contentSelector = '.fv-thumb,.fv-name,.fv-meta';
+  const dirtyCards = new Set(cards);
+  const heights = new Map();
+  let frame = null;
+  let previousWidth = -1;
+  let previousHeight = 0;
+  const update = () => {
+    frame = null;
+    const width = container.clientWidth;
+    if (!container.isConnected || !width || !container.classList.contains('grid-layout')) return;
+    if (width !== previousWidth) {
+      cards.forEach(card => dirtyCards.add(card));
+      previousWidth = width;
+    }
+    if (!dirtyCards.size) return;
+    // Only measure the content. The uniform track may already make the card itself taller.
+    for (const card of dirtyCards) {
+      if (!card.isConnected || !card.getClientRects().length) {
+        heights.delete(card);
+        continue;
+      }
+      const bounds = card.getBoundingClientRect();
+      const scale = card.offsetWidth ? bounds.width / card.offsetWidth : 1;
+      const style = getComputedStyle(card);
+      let contentBottom = bounds.top;
+      for (const child of card.children) {
+        if (!child.matches(contentSelector)) continue;
+        const rect = child.getBoundingClientRect();
+        if (rect.height) contentBottom = Math.max(contentBottom, rect.bottom + (parseFloat(getComputedStyle(child).marginBottom) || 0) * scale);
+      }
+      const inset = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+      heights.set(card, (contentBottom - bounds.top) / (scale || 1) + inset);
+    }
+    dirtyCards.clear();
+    let maxHeight = 0;
+    for (const height of heights.values()) maxHeight = Math.max(maxHeight, height);
+    const rowHeight = Math.ceil(maxHeight);
+    if (rowHeight === previousHeight) return;
+    previousHeight = rowHeight;
+    if (rowHeight) container.style.setProperty(rowHeightProperty, rowHeight + 'px');
+    else container.style.removeProperty(rowHeightProperty);
+  };
+  const schedule = () => { if (frame === null) frame = requestAnimationFrame(update); };
+  const observer = new ResizeObserver(entries => {
+    for (const { target } of entries) {
+      if (target !== container && target.parentElement?.parentElement === container) dirtyCards.add(target.parentElement);
+    }
+    schedule();
+  });
+  observer.observe(container);
+  cards.forEach(card => {
+    for (const child of card.children) if (child.matches(contentSelector)) observer.observe(child);
+  });
+  container._folderGridRowsCleanup = () => {
+    observer.disconnect();
+    if (frame !== null) cancelAnimationFrame(frame);
+    container.style.removeProperty(rowHeightProperty);
+  };
+  schedule();
+}
+
 function renderFolderGrid(opts) {
   if (_folderDragInProgress) {
     const deferSurface = _folderResolveRenderOverride() || null;
@@ -260216,6 +260601,13 @@ function renderFolderGrid(opts) {
   const renderSeq = ++_folderRenderSeq;
   container._folderRenderedPath = null;
   window.GBOutlinerThumbnails?.detachWithin?.(container);
+  for (const thumb of _folderPreviewObserved) {
+    if (thumb.isConnected && !container.contains(thumb)) continue;
+    _folderPreviewObserver.unobserve(thumb);
+    _folderPreviewObserved.delete(thumb);
+  }
+  container._folderGridRowsCleanup?.();
+  container._folderGridRowsCleanup = null;
   container.innerHTML = '';
   if (resetScrollTop) container.scrollTop = 0;
   const layoutClass = FOLDER_LAYOUT_CLASSES[_folderLayout] || 'grid-layout';
@@ -260364,7 +260756,7 @@ function renderFolderGrid(opts) {
     if (_folderLayout === 'waterfall') {
       _scheduleWaterfallLayout();
       _ensureWaterfallResizeObserver();
-    }
+    } else if (_folderLayout === 'grid') _folderObserveGridRows(container);
     tagLoadPromise?.then(() => {
       if (!renderStillCurrent()) return;
       window.MeldexEmbeddedMetadata?.refreshFolderTags?.(container);
@@ -260380,7 +260772,7 @@ function renderFolderGrid(opts) {
     for (; nextRenderIndex < endIndex; nextRenderIndex++) {
       const item = filteredItems[nextRenderIndex];
       const idx = nextRenderIndex;
-    const el = _folderCreateItemCard(item, idx, { container, filteredItems, preserveSelectedPaths, showThumbForLayout, isListLayout, compactList, showName, showSize, showDate, showType, showDimensions, showRating, showTags });
+    const el = _folderCreateItemCard(item, idx, { container, filteredItems, preserveSelectedPaths, showThumbForLayout, showDocumentThumb: showThumb, isListLayout, compactList, showName, showSize, showDate, showType, showDimensions, showRating, showTags });
     fragment.appendChild(el);
     }
     (stagedCards && !firstChunk ? stagedCards : container).appendChild(fragment);
@@ -262842,7 +263234,7 @@ function _gbPrewarmMainViewerIframe() {
   const paneId = typeof GBLayout !== 'undefined' ? GBLayout.activePane : '';
   const paneContent = paneId ? GBLayout?.paneMap?.[paneId]?.contentEl : null;
   const activeTab = paneId && typeof GBTabs !== 'undefined' ? GBTabs.getActiveTab?.(paneId) : null;
-  const sheetTypes = new Set(['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
+  const sheetTypes = new Set(['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
   // Put the hidden shell beside the active Sheet once. Keeping the same parent
   // is what prevents Chromium from reloading the iframe when the image opens.
   if (htmlView && paneContent && sheetTypes.has(activeTab?.type) && htmlView.parentNode !== paneContent) {
@@ -266959,6 +267351,220 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     resetStats() { stats.requests = 0; stats.slowest = 0; stats.longestSync = 0; stats.samples = []; },
   };
 })(typeof window !== 'undefined' ? window : globalThis);
+/* Read-only previews for Meldex documents in the folder panel. */
+(function () {
+  'use strict';
+
+  const types = new Set(['page', 'entity', 'database', 'pivot', 'board', 'calendar',
+    'scriptnote', 'scenario', 'form-app', 'map', 'chat', 'timer', 'csv']);
+  const maxBytes = 8 * 1024 * 1024;
+  let queue;
+
+  function documentType(item) {
+    if (/\.(?:mel-timer|timer\.json)$/i.test(item?.path || '')) return 'timer';
+    return item?.type;
+  }
+
+  function supports(item) {
+    return types.has(documentType(item)) && !!item.path && !item.archive_path && !item.external_reference;
+  }
+
+  function element(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function excerpt(value) {
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+      return String(value).trim().replace(/\s+/g, ' ').slice(0, 100);
+    }
+    if (Array.isArray(value)) return value.slice(0, 4).map(excerpt).filter(Boolean).join('、');
+    if (value && typeof value === 'object' && 'value' in value) return excerpt(value.value);
+    return '';
+  }
+
+  function entries(value) {
+    return Array.isArray(value) ? value : Object.values(value || {});
+  }
+
+  function bodyLines(raw) {
+    return raw.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '')
+      .slice(0, 12000).split(/\r?\n/).map(line => line.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+)/, ''))
+      .map(excerpt).filter(Boolean).slice(0, 6);
+  }
+
+  function jsonDocument(raw) {
+    raw = raw.trimStart();
+    if (!raw.startsWith('{')) return null;
+    try { return JSON.parse(raw); } catch { return null; }
+  }
+
+  function tableRows(doc) {
+    const rows = entries(doc.rows || doc.entities || doc.records);
+    const columns = Array.isArray(doc.columns) ? doc.columns.map(column =>
+      typeof column === 'string' ? [column, column] :
+        [column.id || column.name || column.key, column.label || column.name || column.id])
+      : Object.keys(doc.property_types || {}).map(key => [key, key]);
+    if (columns.length) return [columns.map(([, label]) => label), ...rows.slice(0, 5).map(row => {
+      const values = row?.properties || row?.values || row?.cells || row;
+      return columns.map(([key], index) => Array.isArray(values) ? values[index] : values?.[key]);
+    })];
+    return rows.slice(0, 6).map(row => Array.isArray(row) ? row :
+      [row?.title || row?.name || row?.label, ...Object.values(row?.properties || row?.values || {})]);
+  }
+
+  function appendTable(host, rows) {
+    const table = element('table', 'fv-document-table');
+    rows.slice(0, 6).forEach(row => {
+      const tr = table.insertRow();
+      row.slice(0, 3).forEach(value => { tr.insertCell().textContent = excerpt(value); });
+    });
+    if (table.rows.length) host.append(table);
+  }
+
+  function appendLines(host, lines, className) {
+    lines.slice(0, 6).forEach(line => {
+      const text = excerpt(line);
+      if (text) host.append(element('div', className, text));
+    });
+  }
+
+  function boardLines(raw, doc) {
+    const nodes = doc ? entries(doc.nodes) : (typeof bdParseMd === 'function' ? bdParseMd(raw).nodes : []);
+    const lines = nodes.slice(0, 6).map(node => node.title || node.label || node.text || node.content || node.body).filter(Boolean);
+    return lines.length ? lines : bodyLines(raw);
+  }
+
+  function appendMap(host, doc) {
+    const features = entries(doc.features).slice(0, 40);
+    const paths = features.map(feature => {
+      const source = feature.points || feature.geometry?.coordinates || [feature.point || feature.position];
+      const points = (Array.isArray(source?.[0]?.[0]) ? source[0] : source).slice(0, 160)
+        .filter(point => Array.isArray(point) && Number.isFinite(point[0]) && Number.isFinite(point[1]));
+      return { points, closed: /polygon|area|region/i.test(feature.kind || feature.type || feature.geometry?.type || '') };
+    }).filter(path => path.points.length);
+    if (!paths.length) {
+      appendLines(host, features.map(feature => feature.name || feature.label), 'fv-document-line');
+      return;
+    }
+    const points = paths.flatMap(path => path.points);
+    const xs = points.map(point => point[0]), ys = points.map(point => point[1]);
+    const minX = Math.min(...xs), minY = Math.min(...ys);
+    const spanX = Math.max(Math.max(...xs) - minX, 1), spanY = Math.max(Math.max(...ys) - minY, 1);
+    const scale = Math.min(194 / spanX, 118 / spanY);
+    const canvas = element('canvas', 'fv-document-map');
+    canvas.width = 220;
+    canvas.height = 144;
+    const ctx = canvas.getContext('2d');
+    const world = doc.coordinate_system === 'world';
+    for (const path of paths) {
+      ctx.beginPath();
+      path.points.forEach(([x, y], index) => {
+        const px = 110 + (x - minX - spanX / 2) * scale;
+        const py = 72 + (y - minY - spanY / 2) * scale * (world ? -1 : 1);
+        if (path.points.length === 1) ctx.arc(px, py, 4, 0, Math.PI * 2);
+        else if (index === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      if (path.closed) ctx.closePath();
+      ctx.fillStyle = path.points.length === 1 ? '#a64c30' : '#a7c6a5';
+      ctx.strokeStyle = '#466b63';
+      ctx.lineWidth = 2;
+      if (path.closed || path.points.length === 1) ctx.fill();
+      ctx.stroke();
+    }
+    host.append(canvas);
+  }
+
+  function fill(host, item, raw, source) {
+    const doc = jsonDocument(raw);
+    switch (documentType(item)) {
+      case 'database':
+      case 'pivot':
+        appendTable(host, source?.items ? [['トピック'], ...source.items.map(row => [row.name])] : tableRows(doc || source || {}));
+        break;
+      case 'csv':
+        if (typeof parseCsv === 'function') appendTable(host, parseCsv(raw.slice(0, 24000)));
+        break;
+      case 'map':
+        if (doc) appendMap(host, doc);
+        break;
+      case 'board':
+        appendLines(host, boardLines(raw, doc), 'fv-document-board-card');
+        break;
+      case 'calendar':
+        appendLines(host, entries(source?.events || doc?.events || source).slice(0, 6).map(event =>
+          [excerpt(event.start_date || event.date || event.start).slice(0, 10), event.title || event.name || event.summary]
+            .map(excerpt).filter(Boolean).join('  ')), 'fv-document-event');
+        break;
+      case 'form-app':
+        appendLines(host, entries(doc?.fields || doc?.questions || doc?.form?.fields || doc?.layout?.cells).slice(0, 6)
+          .map(field => typeof field === 'string' ? field : field.label || field.title || field.name || field.question || field.prop), 'fv-document-field');
+        break;
+      case 'scriptnote':
+      case 'scenario':
+        appendLines(host, doc ? entries(doc.rows || doc.scenes).slice(0, 6).map(row =>
+          [row.character || row.speaker || row.role, row.text || row.content || row.title]
+            .map(excerpt).filter(Boolean).join('  ')) : bodyLines(raw), 'fv-document-script-line');
+        break;
+      case 'chat':
+        appendLines(host, doc ? entries(doc.messages).slice(-6).map(message => message.text || message.content)
+          : bodyLines(raw), 'fv-document-message');
+        break;
+      case 'timer':
+        appendLines(host, entries(doc?.timers || doc?.presets || [doc]).filter(Boolean).slice(0, 6)
+          .map(timer => [timer.title || timer.name, timer.timer?.totalSeconds != null
+            ? timer.timer.totalSeconds + ' 秒' : timer.durationSec || timer.duration || timer.seconds]
+            .map(excerpt).filter(Boolean).join('  ')), 'fv-document-event');
+        break;
+      default:
+        appendLines(host, bodyLines(raw), 'fv-document-line');
+    }
+  }
+
+  async function read(item) {
+    const path = encodeURIComponent(item.path);
+    const opts = { silentError: true };
+    if (item.type === 'calendar' && !/\.json$/i.test(item.path)) {
+      return apiFetch('/calendar-db/events?path=' + path, opts);
+    }
+    if (['database', 'pivot'].includes(item.type) && !/\.mel-sheet$/i.test(item.path)) {
+      return apiFetch('/browse-page?path=' + path + '&limit=5&at=0', opts);
+    }
+    const excerptQuery = ['page', 'entity', 'chat'].includes(item.type) ? '&preview_chars=12000' : '';
+    if (!excerptQuery && Number(item.size) > maxBytes) return null;
+    return apiFetch('/file?path=' + path + excerptQuery, opts);
+  }
+
+  function request(thumb, item, icon) {
+    queue ||= window.GBOutlinerThumbnails?.createRequestQueue?.(4);
+    const load = async () => {
+      if (!thumb.isConnected) return;
+      const source = await read(item);
+      if (!source || !thumb.isConnected) return;
+      const raw = typeof source.content === 'string' ? source.content : '';
+      if (raw.length > maxBytes) return;
+      const preview = element('div', 'fv-document-preview');
+      preview.setAttribute('aria-hidden', 'true');
+      fill(preview, item, raw, source);
+      const name = element('strong', 'fv-document-title', excerpt(item.name));
+      preview.prepend(name);
+      const badge = element('span', 'fv-document-format');
+      badge.setAttribute('aria-hidden', 'true');
+      const type = documentType(item);
+      badge.innerHTML = lucide(type === 'timer' ? 'timer' : _outlinerIconName(type, item.path, false), 16);
+      thumb.prepend(preview);
+      thumb.append(badge);
+      icon.hidden = true;
+    };
+    const pending = queue ? queue.request(thumb, load) : load();
+    pending.catch(() => {}); // A missing or unreadable document keeps its regular icon.
+  }
+
+  window.MeldexFolderDocumentThumbnails = { supports, request };
+})();
 ;
 
 ;
@@ -286456,7 +287062,7 @@ const MeldexStartupTabGuard = (() => {
     if (viewName === 'folder') return false;
     if (viewName === 'html' && tab?.state?.urlExternal) return false;
     return [
-      'database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form',
+      'database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form',
       'entity', 'page', 'media', 'html', 'csv', 'board', 'scriptnote',
       'calendar', 'compare',
     ].includes(viewName);
@@ -286466,7 +287072,7 @@ const MeldexStartupTabGuard = (() => {
     const path = tab?.path || '';
     if (!path) return { state: 'available' };
     const base = (typeof API_BASE !== 'undefined') ? API_BASE : '/api';
-    const dbViewTypes = new Set(['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'calendar']);
+    const dbViewTypes = new Set(['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'calendar']);
     const endpoint = viewName === 'entity'
       ? (base + '/entity?path=' + encodeURIComponent(path))
       : dbViewTypes.has(viewName)
@@ -286907,7 +287513,7 @@ const GBPaneBridge = (() => {
   }
 
   function _isPathScopedLegacyType(type) {
-    return ['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'entity', 'page', 'media', 'html', 'folder', 'board'].includes(type);
+    return ['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'entity', 'page', 'media', 'html', 'folder', 'board'].includes(type);
   }
 
   function _legacySnapshotKey(tab) {
@@ -287632,7 +288238,7 @@ const GBPaneBridge = (() => {
     let currentPath = '';
     if (viewName === 'page' || viewName === 'media' || viewName === 'html') currentPath = state.currentPagePath;
     else if (viewName === 'entity') currentPath = state.currentEntityPath;
-    else if (['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName)) currentPath = state.currentDbPath;
+    else if (['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName)) currentPath = state.currentDbPath;
     // メインのペインの照合なので、メインの面のフォルダを見る（サブパネルの面をつないでいる間も）
     else if (viewName === 'folder' && typeof _folderPath !== 'undefined') currentPath = typeof _folderMainPath === 'function' ? _folderMainPath() : _folderPath;
     // CSVも面ごとの状態。メインのペインの照合なので、メインの面のCSVを見る
@@ -287653,7 +288259,7 @@ const GBPaneBridge = (() => {
     const paneRenderCtx = paneCtx || (pane?.id ? { paneId: pane.id, containerEl: paneContentEl, tableId: 'pivot-table' } : null);
     if (paneRenderCtx) {
       paneRenderCtx.containerEl = paneContentEl || paneRenderCtx.containerEl;
-      if (['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName)) {
+      if (['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName)) {
         paneRenderCtx.dbPath = path || paneRenderCtx.dbPath;
       }
     }
@@ -287676,7 +288282,7 @@ const GBPaneBridge = (() => {
     const resolvedViewName = typeof _resolveDbPaneDisplayView === 'function'
       ? _resolveDbPaneDisplayView(viewName, tab)
       : viewName;
-    const sheetView = ['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName);
+    const sheetView = ['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName);
     const renderedSheet = sheetView ? viewEl?.querySelector?.('#' + _normalizeDbPaneView(resolvedViewName) + '-view') : null;
     const needsLiveReload = (!adoptsUnmarkedLiveContent
       && (_normalizeDbPaneView(liveView) !== _normalizeDbPaneView(viewName) || livePath !== path))
@@ -287688,7 +288294,7 @@ const GBPaneBridge = (() => {
     const token = {};
     const isCurrentLoadJob = () => _legacyLoadJobs.get(containerId)?.token === token;
     const scopedBridgeOpts = { ...bridgeOpts, isLegacyLoadCurrent: isCurrentLoadJob };
-    if (['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName)) {
+    if (['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName)) {
       const requestedViewMode = tab.state?.viewMode || resolvedViewName || viewName;
       scopedBridgeOpts.requestedViewMode = ['calendar', 'tasks', 'shifts'].includes(requestedViewMode)
         ? 'timeline'
@@ -288047,7 +288653,7 @@ const GBPaneBridge = (() => {
   // サイドバー・詳細・ビューワー・右パネルツール等のユーティリティペインは同期対象外
   const _DETAIL_SYNC_SKIP_TYPES = new Set(Object.keys(PANEL_CONTAINERS).concat(Object.keys(RP_CONTAINERS)));
   const _DETAIL_SYNC_SKIP_COMPONENT_TYPES = new Set(['version', 'search']);
-  const _DETAIL_DB_VIEW_TYPES = new Set(['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
+  const _DETAIL_DB_VIEW_TYPES = new Set(['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
   const _DETAIL_FILE_INFO_TYPES = new Set(['media', 'html', 'csv']);
   const _DETAIL_GLOBAL_TYPES = new Set(['page', 'entity', 'folder', 'board']);
   let _lastDetailContentPaneId = null;
@@ -288757,12 +289363,12 @@ const GBPaneBridge = (() => {
   // 担う _ANNOTATION_TARGET_VIEW_TYPES（gb-annotations.js）には元々 'chat' が
   // 含まれておらず、ボタンを押しても機能しない状態だった。両者を合わせて撤去する。
   const _ANNOTATION_HOST_TYPES = new Set([
-    'database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form',
+    'database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form',
     'compare', 'entity', 'page', 'folder', 'media', 'html', 'csv',
     'board', 'scriptnote', 'calendar', 'form-app', 'map',
   ]);
   const _ANNOTATION_DB_HOST_TYPES = new Set([
-    'database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form',
+    'database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form',
   ]);
   let _lastAnnotationPaneId = '';
 
@@ -289248,7 +289854,7 @@ const GBPaneBridge = (() => {
     'version',
   ]);
   const FILE_SHOW_VIEW_TYPES = new Set(Object.keys(LEGACY_CONTAINERS).filter(type => type !== 'welcome'));
-  const TOOLBAR_DB_VIEW_TYPES = new Set(['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
+  const TOOLBAR_DB_VIEW_TYPES = new Set(['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
   const TOOLBAR_UTILITY_VIEW_TYPES = new Set([
     ...Object.keys(PANEL_CONTAINERS),
     ...Object.keys(RP_CONTAINERS),
@@ -291490,7 +292096,7 @@ const GBSubPanel = (() => {
   const CONTENT_ID = 'gb-subpanel-content';
   const INNER_PANE_ID = 'gb-subpanel-inner-pane';
   const EMPTY_MESSAGE = 'リンクのメニューから「サブパネルで開く」を選ぶと、ここに表示されます。';
-  const DB_VIEW_TYPES = new Set(['database', 'db', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
+  const DB_VIEW_TYPES = new Set(['database', 'db', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
   const MAX_HISTORY = 50;
 
   let _root = null;
@@ -292263,6 +292869,7 @@ const GBSubPanel = (() => {
       // （メインパネルのトピックと同じ）。スマホのドロワーだけは見出しに出す。
       const inDrawer = _isMobileDrawerEnabled();
       window.MeldexEntityDetail.mount({ root, path: entry.path, surface: 'subpanel',
+        selectedAttachmentId: entry.state?.selectedAttachmentId,
         titleEl: inDrawer ? _titleTextEl : null, parentHost: inDrawer ? _parentLinkHost : null, onTitleChange: name => {
           entry.label = name;
           _navHistory.forEach(item => { if (item.path === entry.path) item.label = name; });
@@ -292886,6 +293493,12 @@ const GBSubPanel = (() => {
     else _ensureRoot();
     // 同じファイルのタブがあればそれを表示する（同じファイルを2つのタブで開かない）。
     let tab = _tabs.find(item => _sameTarget(item.history[item.index], entry));
+    const sheetPath = entry.type === 'entity' && typeof _dbPathFromEntityPath === 'function'
+      ? _dbPathFromEntityPath(entry.path) : '';
+    const sheetTabs = sheetPath ? _tabs.filter(item => item.history.slice(0, item.index + 1)
+      .some(current => DB_VIEW_TYPES.has(current.type) && _sheetPathsRefEqual(current.path, sheetPath))) : [];
+    const reuseSheetTab = !tab && sheetTabs.length === 1;
+    if (reuseSheetTab) tab = sheetTabs[0];
     let added = false;
     if (!tab) {
       tab = { id: _newTabId(), entry, history: [entry], index: 0 };
@@ -292895,7 +293508,10 @@ const GBSubPanel = (() => {
       added = true;
     }
     const transitioned = await _guardedTransition(seq, () => {
-      if (!added) {
+      if (reuseSheetTab) {
+        tab.history.splice(tab.index + 1, Infinity, entry);
+        tab.index++;
+      } else if (!added) {
         // 古い面の位置をguardが記録した後で、今回の明示的な選択を反映する。
         const state = { ...(tab.history[tab.index].state || {}), ...(entry.state || {}) };
         if (entry.state?.viewerUrl && !entry.state?._viewerState) delete state._viewerState;
@@ -295824,7 +296440,7 @@ const RECENT_MAX = 8;
 const RECENT_KEY = 'meldex-recent';
 
 function _railAppType(type) {
-  if (['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'database'].includes(type)) return 'database';
+  if (['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'database'].includes(type)) return 'database';
   if (type === 'scenario') return 'scriptnote';
   return ['page', 'scriptnote', 'board', 'form-app', 'map'].includes(type) ? type : '';
 }
@@ -296117,7 +296733,7 @@ function _purgePublishStorageForDeletedPaths(deletedPaths) {
 
 function _refreshRenamedCurrentDatabase(previousDbPath, nextDbPath) {
   if (!previousDbPath || previousDbPath === nextDbPath || typeof selectDatabase !== 'function') return;
-  const dbViews = new Set(['pivot', 'database', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'calendar', 'tasks', 'shifts', 'chart', 'graph', 'form']);
+  const dbViews = new Set(['pivot', 'database', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'calendar', 'tasks', 'shifts', 'chart', 'graph', 'form']);
   if (!dbViews.has(state.view)) return;
   const ctx = typeof _currentPaneState === 'function' ? _currentPaneState() : undefined;
   Promise.resolve(selectDatabase(nextDbPath, ctx, {
@@ -296133,7 +296749,7 @@ function _renameRuntimePathReferences(oldPath, newPath, exactLabel) {
   // Title-only renames keep the mounted editor and its unsaved input intact.
   // Refresh the visible title at the same boundary as the tab label.
   if (exactLabel != null) {
-    const dbViews = new Set(['pivot', 'database', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'calendar', 'tasks', 'shifts', 'chart', 'graph', 'form']);
+    const dbViews = new Set(['pivot', 'database', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'calendar', 'tasks', 'shifts', 'chart', 'graph', 'form']);
     if (state.currentDbPath === newPath && dbViews.has(state.view)) {
       for (const id of ['toolbar-category', 'current-title']) {
         const el = document.getElementById(id);
@@ -296779,6 +297395,7 @@ function _getDbViewScrollContainer(ctx, viewMode) {
     pivot: 'pivot-view',
     tree: 'tree-view',
     gallery: 'gallery-view',
+    blog: 'gallery-view',
     kanban: 'kanban-view',
     timeline: 'timeline-view',
     chart: 'chart-view',
@@ -296829,7 +297446,7 @@ function _navPushWithViewState(ctx, entityName) {
   };
   const navState = _getNavState(ctx?.paneId);
   const current = navState.history[navState.index];
-  if (current && current.path === dbPath && ['pivot', 'database', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(current.type)) {
+  if (current && current.path === dbPath && ['pivot', 'database', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(current.type)) {
     navState.history[navState.index] = snapshot;
     _refreshPaneNavUi(navState.paneId);
     _persistPaneNavState(navState);
@@ -296843,13 +297460,13 @@ function _captureDbNavigationBeforeLeave(paneId) {
   if (navNavigating) return;
   const nav = _getNavState(paneId);
   const entry = nav.history[nav.index];
-  if (!entry?.path || entry.calendarFile || !['pivot', 'database', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(entry.type)) return;
+  if (!entry?.path || entry.calendarFile || !['pivot', 'database', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(entry.type)) return;
   const root = typeof GBLayout !== 'undefined' && nav.paneId
     ? GBLayout.paneMap?.[nav.paneId]?.contentEl : document;
   if (!root) return;
   const live = typeof getPaneContext === 'function' ? getPaneContext(nav.paneId) : null;
   // Focus can expose a stale shared root; the pane's current view owns its scroll.
-  const modes = ['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph', 'form'];
+  const modes = ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'form'];
   const liveMode = ['calendar', 'tasks', 'shifts', 'gantt'].includes(live?.viewMode) ? 'timeline' : live?.viewMode;
   const orderedModes = live?.dbPath === entry.path && modes.includes(liveMode)
     ? [liveMode, ...modes.filter(mode => mode !== liveMode)] : modes;
@@ -296874,7 +297491,7 @@ function navOpen(entry, opts) {
   if (entry.type === 'map') return openMapApp(entry.path, entry.label, o);
   if (entry.type === 'board') return openBoard(entry.label, entry.path, o);
   if (entry.type === 'entity') return selectEntity(entry.path, o);
-  if (entry.type === 'pivot' || entry.type === 'database' || ['tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(entry.type)) {
+  if (entry.type === 'pivot' || entry.type === 'database' || ['tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(entry.type)) {
     if (entry.calendarFile && entry.type === 'timeline' && typeof openCalendarFile === 'function') return openCalendarFile(entry.label, entry.path, o);
     return selectDatabase(entry.path, null, {
       ...(o || {}),
@@ -296937,7 +297554,7 @@ function _tabIcon(type) {
     const shared = uiTypeIconName(type);
     if (shared) return shared;
   }
-  const icons = {pivot:'db',tree:'listTree',gallery:'db',kanban:'db',timeline:'db',media:'galleryThumbnails',html:'globe'};
+  const icons = {pivot:'db',tree:'listTree',gallery:'db',blog:'db',kanban:'db',timeline:'db',media:'galleryThumbnails',html:'globe'};
   return icons[type] || 'page';
 }
 
@@ -299330,7 +299947,7 @@ async function init() {
 function showView(viewName, ctx) {
   if (!ctx?.embedded && typeof _captureDbNavigationBeforeLeave === 'function') _captureDbNavigationBeforeLeave(ctx?.paneId);
   const resolvedViewName = ['calendar', 'tasks', 'shifts', 'gantt'].includes(viewName) ? 'timeline' : viewName;
-  const isDbViewName = (name) => ['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'calendar', 'tasks', 'shifts'].includes(name);
+  const isDbViewName = (name) => ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'calendar', 'tasks', 'shifts'].includes(name);
   // スプリットペイン内のビュー切替（ctxにcontainerElがある場合）
   if (ctx && ctx.containerEl) {
     const isDbView = isDbViewName(viewName);
@@ -299341,7 +299958,7 @@ function showView(viewName, ctx) {
       _sv('#db-view-container, .db-view-container', isDbView ? 'flex' : 'none');
       _sv('#pivot-view, .pivot-view', resolvedViewName === 'pivot' ? '' : 'none');
       _sv('#tree-view, .tree-view', resolvedViewName === 'tree' ? 'flex' : 'none');
-      _sv('#gallery-view, .gallery-view', resolvedViewName === 'gallery' ? 'flex' : 'none');
+      _sv('#gallery-view, .gallery-view', ['gallery', 'blog'].includes(resolvedViewName) ? 'flex' : 'none');
       _sv('#kanban-view, .kanban-view', resolvedViewName === 'kanban' ? 'flex' : 'none');
       _sv('#timeline-view, .timeline-view', resolvedViewName === 'timeline' ? '' : 'none');
       _sv('#chart-view, .chart-view', resolvedViewName === 'chart' ? 'flex' : 'none');
@@ -299376,7 +299993,7 @@ function showView(viewName, ctx) {
   _setDisplay('db-view-container', isDbView ? 'flex' : 'none');
   _setDisplay('pivot-view', resolvedViewName === 'pivot' ? '' : 'none');
   _setDisplay('tree-view', resolvedViewName === 'tree' ? 'flex' : 'none');
-  _setDisplay('gallery-view', resolvedViewName === 'gallery' ? 'flex' : 'none');
+  _setDisplay('gallery-view', ['gallery', 'blog'].includes(resolvedViewName) ? 'flex' : 'none');
   _setDisplay('kanban-view', resolvedViewName === 'kanban' ? 'flex' : 'none');
   _setDisplay('timeline-view', resolvedViewName === 'timeline' ? '' : 'none');
   _setDisplay('chart-view', resolvedViewName === 'chart' ? 'flex' : 'none');
@@ -304435,7 +305052,7 @@ function _toolMenuFileTarget(toolType, component) {
   const tab = component
     ? (component.paneId && component.tabId ? tabs?.getTabs?.(component.paneId)?.find(item => item.id === component.tabId) : null)
     : tabs?.getActiveTab?.(typeof GBLayout !== 'undefined' ? GBLayout.activePane : undefined);
-  const tabType = ['db', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(tab?.type) ? 'database' : tab?.type;
+  const tabType = ['db', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(tab?.type) ? 'database' : tab?.type;
   if (!component && tabType === toolType && typeof getComponentInstance === 'function') component = getComponentInstance(tab.id);
   const stateKey = { page: 'pagePath', database: 'dbPath', board: 'boardPath', csv: 'csvPath',
     calendar: 'calendarPath', scriptnote: 'scenarioPath', 'form-app': 'formPath', map: 'mapPath', folder: 'folderPath' }[toolType];
@@ -308647,7 +309264,7 @@ if (typeof window !== 'undefined' && window.MeldexShortcutRegistry) {
 function _viewToScope(view) {
   const map = {
     'page': 'note', 'entity': 'note',
-    'pivot': 'database', 'tree': 'database', 'gallery': 'database', 'kanban': 'database',
+    'pivot': 'database', 'tree': 'database', 'gallery': 'database', 'blog': 'database', 'kanban': 'database',
     'timeline': 'database', 'gantt': 'database', 'chart': 'database', 'graph': 'database',
     'board': 'board',
     'calendar': 'calendar',
@@ -308899,7 +309516,7 @@ function getDatabaseShortcutStatusText() {
 function updateDatabaseShortcutStatusbar(targetEl) {
   const sc = targetEl || document.getElementById('sb-shortcuts');
   if (!sc) return;
-  const databaseViews = ['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'];
+  const databaseViews = ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'];
   if (!targetEl && typeof state !== 'undefined' && !databaseViews.includes(state.view)) return;
   sc.textContent = getDatabaseShortcutStatusText();
 }
@@ -308965,7 +309582,7 @@ function _currentMainPanelSearchTool() {
     folder: 'folder',
     board: 'board',
     database: 'database', db: 'database', sheet: 'database', pivot: 'database',
-    tree: 'database', gallery: 'database', kanban: 'database', timeline: 'database', gantt: 'database',
+    tree: 'database', gallery: 'database', blog: 'database', kanban: 'database', timeline: 'database', gantt: 'database',
     chart: 'database', graph: 'database',
     scriptnote: 'scenario', scenario: 'scenario',
   };
@@ -309239,7 +309856,7 @@ const _shortcutHandlers = {
     }
   },
   'global.new': () => {
-    const typeMap = { page: 'page', entity: 'page', pivot: 'database', tree: 'database', gallery: 'database', kanban: 'database', board: 'board', 'form-app': 'form-app', calendar: 'calendar', csv: 'page', folder: 'page' };
+    const typeMap = { page: 'page', entity: 'page', pivot: 'database', tree: 'database', gallery: 'database', blog: 'database', kanban: 'database', board: 'board', 'form-app': 'form-app', calendar: 'calendar', csv: 'page', folder: 'page' };
     const type = typeMap[state.view] || 'page';
     if (typeof showAddOutlinerItem === 'function') showAddOutlinerItem(type);
   },

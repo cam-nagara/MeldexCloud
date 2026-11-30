@@ -260,7 +260,7 @@ if (typeof window !== 'undefined' && window.MeldexShortcutRegistry) {
 function _viewToScope(view) {
   const map = {
     'page': 'note', 'entity': 'note',
-    'pivot': 'database', 'tree': 'database', 'gallery': 'database', 'kanban': 'database',
+    'pivot': 'database', 'tree': 'database', 'gallery': 'database', 'blog': 'database', 'kanban': 'database',
     'timeline': 'database', 'gantt': 'database', 'chart': 'database', 'graph': 'database',
     'board': 'board',
     'calendar': 'calendar',
@@ -512,7 +512,7 @@ function getDatabaseShortcutStatusText() {
 function updateDatabaseShortcutStatusbar(targetEl) {
   const sc = targetEl || document.getElementById('sb-shortcuts');
   if (!sc) return;
-  const databaseViews = ['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'];
+  const databaseViews = ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'];
   if (!targetEl && typeof state !== 'undefined' && !databaseViews.includes(state.view)) return;
   sc.textContent = getDatabaseShortcutStatusText();
 }
@@ -578,7 +578,7 @@ function _currentMainPanelSearchTool() {
     folder: 'folder',
     board: 'board',
     database: 'database', db: 'database', sheet: 'database', pivot: 'database',
-    tree: 'database', gallery: 'database', kanban: 'database', timeline: 'database', gantt: 'database',
+    tree: 'database', gallery: 'database', blog: 'database', kanban: 'database', timeline: 'database', gantt: 'database',
     chart: 'database', graph: 'database',
     scriptnote: 'scenario', scenario: 'scenario',
   };
@@ -852,7 +852,7 @@ const _shortcutHandlers = {
     }
   },
   'global.new': () => {
-    const typeMap = { page: 'page', entity: 'page', pivot: 'database', tree: 'database', gallery: 'database', kanban: 'database', board: 'board', 'form-app': 'form-app', calendar: 'calendar', csv: 'page', folder: 'page' };
+    const typeMap = { page: 'page', entity: 'page', pivot: 'database', tree: 'database', gallery: 'database', blog: 'database', kanban: 'database', board: 'board', 'form-app': 'form-app', calendar: 'calendar', csv: 'page', folder: 'page' };
     const type = typeMap[state.view] || 'page';
     if (typeof showAddOutlinerItem === 'function') showAddOutlinerItem(type);
   },

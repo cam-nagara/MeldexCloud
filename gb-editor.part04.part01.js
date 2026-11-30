@@ -503,7 +503,8 @@ function _noteCtxMenuHandler(e, contextOverride) {
   const sel = window.getSelection();
   const selectionRange = sel && !sel.isCollapsed && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
   const hasSelection = !!(selectionRange && _rangeBelongsToEditable(editable, selectionRange));
-  const savedRange = hasSelection ? selectionRange.cloneRange() : null;
+  const liveRange = sel?.rangeCount ? sel.getRangeAt(0) : null;
+  const savedRange = liveRange && _rangeBelongsToEditable(editable, liveRange) ? liveRange.cloneRange() : null;
   const anchorSourceRect = e.target?.getBoundingClientRect?.() || editable.getBoundingClientRect();
   const anchorX = Number.isFinite(e.clientX) && e.clientX > 0 ? e.clientX : anchorSourceRect.left;
   const anchorY = Number.isFinite(e.clientY) && e.clientY > 0 ? e.clientY : anchorSourceRect.top;
@@ -524,18 +525,20 @@ function _noteCtxMenuHandler(e, contextOverride) {
 
   const menu = document.createElement('div');
   menu.className = 'gb-context-menu';
+  menu._noteCtxMenuEditable = editable;
   menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', 'ノート本文メニュー');
   // mousedownで選択が消えないようにpreventDefault
   menu.addEventListener('mousedown', (ev) => ev.preventDefault());
 
   // 選択範囲を復元してから execCommand を実行するヘルパー（書式ポップアップ用）
+  let formatRange = savedRange;
   const applyFormat = (cmd, value) => {
     editable.focus();
-    if (savedRange) {
+    if (formatRange) {
       const s = window.getSelection();
       s.removeAllRanges();
-      s.addRange(savedRange.cloneRange());
+      s.addRange(formatRange.cloneRange());
     }
     document.execCommand(cmd, false, value);
   };
@@ -554,6 +557,11 @@ function _noteCtxMenuHandler(e, contextOverride) {
       ? MeldexNoteBlockContextMenu.resolveBlockInfoForEvent(editable, e, _ctxTargetEl)
       : null);
   const _blockIsHeading = !!(_blockInfo && _blockInfo.kind === 'heading');
+  if (!hasSelection && _blockInfo?.block && _blockInfo.block !== editable) {
+    const block = _blockInfo.block;
+    formatRange = document.createRange();
+    formatRange.selectNodeContents(block.querySelector('.callout-body,.quote-body,code') || block);
+  }
   const items = [
     { label: 'コメントを追加', enabled: true, action: () => restoreAndExec(() => {
       if (typeof addCommentHere !== 'function') return;
@@ -588,7 +596,7 @@ function _noteCtxMenuHandler(e, contextOverride) {
       },
     }] : []),
     { type: 'sep' },
-    { type: 'format', label: '書式…', enabled: hasSelection },
+    { type: 'format', label: '書式…', enabled: !!formatRange },
     { type: 'sep' },
     { label: 'Googleで検索', enabled: hasSelection, action: () => {
       const query = (savedRange ? savedRange.toString() : (sel ? sel.toString() : '')).trim();
@@ -605,7 +613,7 @@ function _noteCtxMenuHandler(e, contextOverride) {
     }},
     { label: 'リンクを挿入...', enabled: true, action: () => {
       restoreAndExec(() => {});
-      showLinkInsertModal(savedRange);
+      showLinkInsertModal(hasSelection ? savedRange : formatRange || savedRange);
     }},
     { label: 'リンクを解除', enabled: !!_ctxTargetEl?.closest('a'), action: () => restoreAndExec(() => document.execCommand('unlink')) },
   ];
@@ -699,10 +707,10 @@ function _noteCtxMenuHandler(e, contextOverride) {
         closeNoteContextMenu(false);
         // 選択を復元しないと queryCommandState / queryCommandValue が誤った結果を返す
         editable.focus();
-        if (savedRange) {
+        if (formatRange) {
           const s = window.getSelection();
           s.removeAllRanges();
-          s.addRange(savedRange.cloneRange());
+          s.addRange(formatRange.cloneRange());
         }
         const curColor = document.queryCommandValue('foreColor') || '';
         const values = {
@@ -742,6 +750,7 @@ function _noteCtxMenuHandler(e, contextOverride) {
         ? MeldexNoteBlockContextMenu.buildBlockTypeMenuTrigger({
             editable,
             blockInfo: item.blockInfo,
+            selectionRange: hasSelection ? savedRange : null,
             onAfterAction: () => closeNoteContextMenu(false),
           })
         : _editorMenuButton('行種変更', false, () => {});
@@ -756,6 +765,7 @@ function _noteCtxMenuHandler(e, contextOverride) {
   document.body.appendChild(menu);
   _positionEditorPopup(menu, _editorEventAnchorRect(e, editable));
   setTimeout(() => {
+    if (!menu.isConnected || !editable.isConnected) return;
     menuPointerCloser = (ev) => {
       if (menu.contains(ev.target) || window.MeldexContextMenuUI?.contains?.(ev.target)) return;
       // 修正2: 「行種変更」サブメニュー(gb-note-block-menu.js の #note-block-menu)は
@@ -782,14 +792,28 @@ function _noteCtxMenuHandler(e, contextOverride) {
 
 // editable コンテナ（#page-content / #entity-freetext / #dp-editable）にノート編集メニューを付ける
 function bindNoteEditorContextMenu(el) {
-  if (!el || el._noteCtxMenuAttached) return;
+  if (!el) return;
+  if (el._noteCtxMenuAttached) return el._noteCtxMenuCleanup;
   el._noteCtxMenuAttached = true;
   el.addEventListener('contextmenu', _noteCtxMenuHandler);
   // タッチ/ペンの長押しでも同じハンドラを発火
-  if (typeof addLongPressHandler === 'function') addLongPressHandler(el, _noteCtxMenuHandler, {
+  const releaseLongPress = typeof addLongPressHandler === 'function' ? addLongPressHandler(el, _noteCtxMenuHandler, {
     shouldStart: () => !el._noteMobileRows || !window.MeldexMobileRowSelection?.isPhone(),
-  });
+  }) : null;
   window.MeldexNoteBlockReorder?.bindMobileSelection(el);
+  const cleanup = () => {
+    if (el._noteCtxMenuCleanup !== cleanup) return;
+    releaseLongPress?.();
+    el._noteMobileRows?.finish?.(true);
+    el.removeEventListener('contextmenu', _noteCtxMenuHandler);
+    document.querySelectorAll('.gb-context-menu').forEach(menu => {
+      if (menu._noteCtxMenuEditable === el) { menu._meldexContextMenuCleanup?.(); menu.remove(); }
+    });
+    delete el._noteCtxMenuAttached;
+    delete el._noteCtxMenuCleanup;
+  };
+  el._noteCtxMenuCleanup = cleanup;
+  return cleanup;
 }
 
 // 静的要素に初期バインド（#dp-editable は gb-detail-panel.part02.js の _dpBindAutoSave で動的バインド）

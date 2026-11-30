@@ -327,7 +327,7 @@ function _toolMenuFileTarget(toolType, component) {
   const tab = component
     ? (component.paneId && component.tabId ? tabs?.getTabs?.(component.paneId)?.find(item => item.id === component.tabId) : null)
     : tabs?.getActiveTab?.(typeof GBLayout !== 'undefined' ? GBLayout.activePane : undefined);
-  const tabType = ['db', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(tab?.type) ? 'database' : tab?.type;
+  const tabType = ['db', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(tab?.type) ? 'database' : tab?.type;
   if (!component && tabType === toolType && typeof getComponentInstance === 'function') component = getComponentInstance(tab.id);
   const stateKey = { page: 'pagePath', database: 'dbPath', board: 'boardPath', csv: 'csvPath',
     calendar: 'calendarPath', scriptnote: 'scenarioPath', 'form-app': 'formPath', map: 'mapPath', folder: 'folderPath' }[toolType];

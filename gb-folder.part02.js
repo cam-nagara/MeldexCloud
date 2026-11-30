@@ -856,7 +856,7 @@ function _gbPrewarmMainViewerIframe() {
   const paneId = typeof GBLayout !== 'undefined' ? GBLayout.activePane : '';
   const paneContent = paneId ? GBLayout?.paneMap?.[paneId]?.contentEl : null;
   const activeTab = paneId && typeof GBTabs !== 'undefined' ? GBTabs.getActiveTab?.(paneId) : null;
-  const sheetTypes = new Set(['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
+  const sheetTypes = new Set(['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
   // Put the hidden shell beside the active Sheet once. Keeping the same parent
   // is what prevents Chromium from reloading the iframe when the image opens.
   if (htmlView && paneContent && sheetTypes.has(activeTab?.type) && htmlView.parentNode !== paneContent) {

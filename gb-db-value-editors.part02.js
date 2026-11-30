@@ -300,13 +300,11 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
 
     if (type === 'rollup' && (!propTypeConfig.relationProp || typeof calcRollupValue !== 'function')) {
       span.classList.add('db-cell-unconfigured');
-      span.textContent = '未設定';
       span.title = '列タイプの設定でリレーション列と参照先の列を指定してください';
       return row;
     }
     if (type === 'formula' && !propTypeConfig.formula) {
       span.classList.add('db-cell-unconfigured');
-      span.textContent = '未設定';
       span.title = '列タイプの設定で数式を入力してください';
       return row;
     }
@@ -744,7 +742,6 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
       }
       tagContainer.appendChild(tag);
       });
-      if (!tagContainer.childElementCount) tagContainer.textContent = '選択...';
     };
     renderTags(v);
     tagContainer.addEventListener('click', (e) => {
@@ -819,7 +816,7 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
   if (type === 'relation') {
     const span = document.createElement('span');
     span.className = 'relation-link';
-    span.textContent = v || '(未選択)';
+    span.textContent = v || '';
     span.style.cursor = 'pointer';
     // 自己参照対応: relationDb === '' なら現在のDBを使う
     const _relDb = typeof _dbResolveRelationDbPath === 'function'
@@ -917,7 +914,6 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
     const sources = propTypeConfig.sources || [];
 
     if (entries.length === 0 && propTypeConfig.mode !== 'auto') {
-      tagContainer.textContent = '—';
       tagContainer.style.cssText = 'color:var(--fg2);font-size:12px;padding:2px;cursor:pointer;';
     }
 
@@ -1537,7 +1533,7 @@ function _renderUserValueControl(control, value, multi) {
     control.style.fontSize = names.length ? '' : '12px';
     control.style.padding = names.length ? '' : '2px';
   }
-  if (!names.length) { control.textContent = '—'; return; }
+  if (!names.length) return;
   if (!multi) { control.innerHTML = _userAvatarSmall(String(value)) + ' ' + esc(String(value)); return; }
   names.forEach(name => {
     const tag = document.createElement('span'); tag.className = 'multi-user-tag';

@@ -33,7 +33,7 @@
   var TOOLBAR_HOST_ID = 'page-content';
   var MENU_ID = 'note-heading-toolbar-menu';
   var MENU_CLASS = 'gb-context-menu note-block-menu note-heading-toolbar-menu';
-  var TOOLBAR_TYPE_IDS = ['title', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'body'];
+  var TOOLBAR_TYPE_IDS = ['title', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'body', 'quote', 'callout', 'code'];
   var NEUTRAL_LABEL = '行の種類';
   var READONLY_REASON = '読み取り専用のため変更できません';
 
@@ -98,7 +98,6 @@
 
   function _syncTriggerLabel() {
     var trigger = _trigger();
-    if (!trigger) return;
     var NBT = _NBT();
     var pageContent = _pageContent();
     var typeId = null;
@@ -109,6 +108,14 @@
         typeId = _resolveCurrentTypeId(pageContent, range);
       }
     }
+    var toolbar = pageContent?.closest('#page-view, [data-editor-local-id="page-view"], .gb-subpanel-note-view')
+      ?.querySelector('#page-rt-toolbar, [data-editor-local-id="page-rt-toolbar"]') || document.getElementById('page-rt-toolbar');
+    toolbar?.querySelectorAll('[data-e2e-id$="-blockquote"], [data-e2e-id$="-callout"]').forEach(function (control) {
+      var pressed = typeId === (control.dataset.e2eId.endsWith('-callout') ? 'callout' : 'quote');
+      if (control.getAttribute('aria-pressed') !== String(pressed)) control.setAttribute('aria-pressed', String(pressed));
+      control.classList.toggle('active', pressed);
+    });
+    if (!trigger) return;
     var labelEl = trigger.querySelector('[data-role="label"]');
     var text = typeId ? _labelFor(typeId) : NEUTRAL_LABEL;
     // 文字入力・キャレット移動のたびに呼ばれる。同じ値の書き直しもツールバーの
@@ -144,7 +151,7 @@
   }
 
   // ============================================================
-  // 変換の実行（要件8: convertCurrentLineTo を呼ぶ。独自変換を書かない）
+  // 選択範囲の変換は本文と共通の行種レジストリに委譲する。
   // ============================================================
   function _applyType(typeId, editable, range) {
     if (!editable) return { ok: false, reason: 'no-editable-host' };
@@ -158,10 +165,10 @@
       return { ok: false, reason: 'rtHeading-not-available' };
     }
     var NBT = _NBT();
-    if (!NBT || typeof NBT.convertCurrentLineTo !== 'function') {
+    if (!NBT || typeof NBT.convertSelectionTo !== 'function') {
       return { ok: false, reason: 'registry-not-available' };
     }
-    var result = NBT.convertCurrentLineTo(typeId, { editable: editable, range: range || undefined });
+    var result = NBT.convertSelectionTo(typeId, { editable: editable, range: range || undefined, toggle: typeId !== 'body' });
     if (result && !result.ok && !result.unchanged) {
       if (typeof global.showStatus === 'function') {
         global.showStatus(result.reason || '変換できませんでした', true);
@@ -288,7 +295,7 @@
     closeMenu();
     _applyType(typeId, editable, range);
     if (typeof global.focusMeldexDropdownTrigger === 'function') global.focusMeldexDropdownTrigger(trigger);
-    else if (trigger && typeof trigger.focus === 'function') trigger.focus();
+    if (trigger && document.activeElement !== trigger) trigger.focus({ preventScroll: true });
   }
 
   function _onMenuKeydown(e) {

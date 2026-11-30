@@ -24,7 +24,7 @@
   // note.* ショートカット（gb-shortcuts.part01.js の _activeNoteEditable）と同じ
   // 3ホストに揃える。board-note-editable はボードレーンの管轄のため対象外
   // （§5工程7以降でホスト一般化する際に再検討する）。
-  const EDITABLE_SELECTOR = '#page-content, #entity-freetext, #dp-editable';
+  const EDITABLE_SELECTOR = '#page-content, #entity-freetext, #dp-editable, [data-editor-local-id="page-content"], .meldex-entity-detail-editor';
 
   function resolveEditableHost(nodeOrRange) {
     if (!nodeOrRange) return null;
@@ -968,6 +968,18 @@
     if (typeof _pushCustomUndo === 'function') _pushCustomUndo(editable);
     const refs = _captureCaretRefs(range);
     const converted = rows.map(info => _performConvert(next, info, {})).filter(Boolean);
+    if (next === 'quote' || next === 'callout' || next === 'code' || /^h[1-6]$/.test(next)) {
+      const bodyOf = root => root.querySelector(':scope > .quote-body, :scope > .callout-body, :scope > code') || root;
+      const first = converted[0]?.newRoot;
+      const body = first && bodyOf(first);
+      for (const { newRoot } of converted.slice(1)) {
+        if (!body || newRoot.parentNode !== first.parentNode || first.nextElementSibling !== newRoot) break;
+        const following = bodyOf(newRoot);
+        body.appendChild(next === 'code' ? document.createTextNode('\n') : document.createElement('br'));
+        while (following.firstChild) body.appendChild(following.firstChild);
+        newRoot.remove();
+      }
+    }
     if (['ul', 'ol'].includes(next)) {
       converted.forEach(({ newRoot }) => {
         const previous = newRoot.previousElementSibling;
@@ -1125,6 +1137,28 @@
 
   document.addEventListener('keydown', handleQuoteKeydown, true);
 
+  const trackedCodeEditors = new WeakSet();
+  function trackCodeCounts(editor) {
+    if (trackedCodeEditors.has(editor)) return;
+    trackedCodeEditors.add(editor);
+    const update = pre => {
+      if (!pre || !editor.contains(pre)) return;
+      pre.dataset.noteCodeCount = String(Array.from((pre.querySelector('code') || pre).textContent || '').length);
+    };
+    editor.querySelectorAll('pre').forEach(update);
+    new MutationObserver(records => {
+      for (const record of records) {
+        const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+        update(target?.closest('pre'));
+        for (const node of record.addedNodes) {
+          if (node.nodeType !== 1) continue;
+          if (node.tagName === 'PRE') update(node);
+          else node.querySelectorAll('pre').forEach(update);
+        }
+      }
+    }).observe(editor, { childList: true, subtree: true, characterData: true });
+  }
+
   // ============================================================
   // 10. 行種レジストリ本体（正本）
   // ============================================================
@@ -1213,6 +1247,7 @@
     canConvert,
     convertCurrentLineTo,
     convertSelectionTo,
+    trackCodeCounts,
     changeParagraphLevel,
     insertLineAfter,
     isBlockTextEmpty: _isBlockTextEmpty,

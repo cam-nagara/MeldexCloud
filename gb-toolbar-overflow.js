@@ -83,6 +83,15 @@
     }
   }
 
+  function syncButtonState(row, source) {
+    const aria = source.getAttribute('aria-pressed') ?? source.getAttribute('aria-checked');
+    const pressed = aria === 'true' || (aria == null && source.classList.contains('active'));
+    if (aria != null || pressed || row.hasAttribute('aria-pressed')) {
+      row.setAttribute('aria-pressed', String(pressed));
+    }
+    row.classList.toggle('active', pressed);
+  }
+
   function open(entry) {
     if (active === entry) { close(true); return; }
     close();
@@ -112,8 +121,7 @@
       if (source.tagName === 'BUTTON') {
         row.type = 'button';
         row.disabled = source.disabled;
-        row.classList.toggle('active', source.classList.contains('active') || source.getAttribute('aria-pressed') === 'true');
-        row.setAttribute('aria-pressed', String(row.classList.contains('active')));
+        syncButtonState(row, source);
         const icon = source.querySelector('svg, .ico');
         if (icon) { const copy = icon.cloneNode(true); copy.removeAttribute('id'); row.appendChild(copy); }
         row.appendChild(text);
@@ -279,9 +287,7 @@
       if (text && text.textContent !== caption) { text.textContent = caption; text.title = caption; }
       if (row.tagName === 'BUTTON') {
         row.disabled = source.disabled;
-        const pressed = source.classList.contains('active') || source.getAttribute('aria-pressed') === 'true';
-        row.classList.toggle('active', pressed);
-        row.setAttribute('aria-pressed', String(pressed));
+        syncButtonState(row, source);
       } else {
         const copy = row.querySelector('input,select');
         if (copy && copy !== document.activeElement) { copy.value = source.value; copy.checked = source.checked; copy.disabled = source.disabled; }
@@ -403,7 +409,7 @@
       }
       changed.forEach(scheduleMutation);
     }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeOldValue: true,
-      attributeFilter: ['hidden', 'style', 'class', 'disabled', 'width', 'height', 'size', 'data-cal-surface'] });
+      attributeFilter: ['hidden', 'style', 'class', 'disabled', 'aria-pressed', 'aria-checked', 'width', 'height', 'size', 'data-cal-surface'] });
     document.addEventListener('pointerdown', event => { if (active && !active.popup.contains(event.target) && !active.more.contains(event.target)) close(); });
     document.addEventListener('keydown', event => {
       if (!active) return;

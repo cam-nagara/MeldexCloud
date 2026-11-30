@@ -29652,6 +29652,8 @@
       page_content: String(parsed.body || ''),
       quick_memo: parsed.frontmatter.quick_memo === true,
       quick_memo_legacy_title: parsed.frontmatter.quick_memo === true && !Object.hasOwn(parsed.frontmatter, 'quick_memo_title'),
+      _quick_memo_title: parsed.frontmatter.quick_memo === true && !parsed.frontmatter.display_title
+        ? String(parsed.frontmatter.quick_memo_title || '') : null,
       id: parsed.frontmatter.id || '',
       entry_attachments: Array.isArray(parsed.frontmatter.entry_attachments) ? parsed.frontmatter.entry_attachments : [],
       revision: Number(parsed.frontmatter.meldex_revision || 0),
@@ -29693,6 +29695,9 @@
 
   function _entityRowFromEntry(entryPath, entityName, frontmatter, filters) {
     const entity = Object.assign(Object.create(null), { _entry_path: entryPath, _revision: Number(frontmatter.meldex_revision || 0) });
+    if (frontmatter.created) entity._created = String(frontmatter.created);
+    if (frontmatter.quick_memo === true && !frontmatter.display_title) entity._quick_memo_title = String(frontmatter.quick_memo_title || '');
+    if (Array.isArray(frontmatter.entry_attachments)) entity._entry_attachments = frontmatter.entry_attachments;
     if (frontmatter.display_icon) entity._display_icon = String(frontmatter.display_icon);
     if (frontmatter.id) entity._id = frontmatter.id;
     if (frontmatter.modified) entity._modified = String(frontmatter.modified);
@@ -59391,6 +59396,15 @@ if (typeof window !== 'undefined') {
     }
   }
 
+  function syncButtonState(row, source) {
+    const aria = source.getAttribute('aria-pressed') ?? source.getAttribute('aria-checked');
+    const pressed = aria === 'true' || (aria == null && source.classList.contains('active'));
+    if (aria != null || pressed || row.hasAttribute('aria-pressed')) {
+      row.setAttribute('aria-pressed', String(pressed));
+    }
+    row.classList.toggle('active', pressed);
+  }
+
   function open(entry) {
     if (active === entry) { close(true); return; }
     close();
@@ -59420,8 +59434,7 @@ if (typeof window !== 'undefined') {
       if (source.tagName === 'BUTTON') {
         row.type = 'button';
         row.disabled = source.disabled;
-        row.classList.toggle('active', source.classList.contains('active') || source.getAttribute('aria-pressed') === 'true');
-        row.setAttribute('aria-pressed', String(row.classList.contains('active')));
+        syncButtonState(row, source);
         const icon = source.querySelector('svg, .ico');
         if (icon) { const copy = icon.cloneNode(true); copy.removeAttribute('id'); row.appendChild(copy); }
         row.appendChild(text);
@@ -59587,9 +59600,7 @@ if (typeof window !== 'undefined') {
       if (text && text.textContent !== caption) { text.textContent = caption; text.title = caption; }
       if (row.tagName === 'BUTTON') {
         row.disabled = source.disabled;
-        const pressed = source.classList.contains('active') || source.getAttribute('aria-pressed') === 'true';
-        row.classList.toggle('active', pressed);
-        row.setAttribute('aria-pressed', String(pressed));
+        syncButtonState(row, source);
       } else {
         const copy = row.querySelector('input,select');
         if (copy && copy !== document.activeElement) { copy.value = source.value; copy.checked = source.checked; copy.disabled = source.disabled; }
@@ -59711,7 +59722,7 @@ if (typeof window !== 'undefined') {
       }
       changed.forEach(scheduleMutation);
     }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeOldValue: true,
-      attributeFilter: ['hidden', 'style', 'class', 'disabled', 'width', 'height', 'size', 'data-cal-surface'] });
+      attributeFilter: ['hidden', 'style', 'class', 'disabled', 'aria-pressed', 'aria-checked', 'width', 'height', 'size', 'data-cal-surface'] });
     document.addEventListener('pointerdown', event => { if (active && !active.popup.contains(event.target) && !active.more.contains(event.target)) close(); });
     document.addEventListener('keydown', event => {
       if (!active) return;
@@ -64515,7 +64526,7 @@ if (typeof window !== 'undefined') {
 /* Document icons share the callout picker and its image registration UI. */
 (function (global) {
   'use strict';
-  const supported = new Set(['folder', 'page', 'database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph', 'board', 'calendar', 'scenario', 'scriptnote', 'timer', 'form-app', 'map', 'chat']);
+  const supported = new Set(['folder', 'page', 'database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'board', 'calendar', 'scenario', 'scriptnote', 'timer', 'form-app', 'map', 'chat']);
   const cache = new Map();
   const pending = new Set();
   const providers = new WeakMap();

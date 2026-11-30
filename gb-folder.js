@@ -11,4 +11,5 @@ __loadSplitScript('gb-folder.js', [
   'gb-folder-link-actions.js',
   'gb-folder-display-settings.js',
   'gb-folder-large.js',
+  'gb-folder-document-thumbnails.js',
 ]);

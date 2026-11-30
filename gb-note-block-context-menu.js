@@ -132,7 +132,12 @@
           // 選択までの間にDOMが変化している可能性があるため、対象ブロックから
           // 改めてRangeを作り直す(gb-note-block-reorder.js の _openBlockMenuFor と同じ方針)。
           const r = _rangeAtBlockStart(blockInfo.block.isConnected ? blockInfo.block : editable);
-          nbt.convertCurrentLineTo(typeId, { editable, range: r });
+          const selected = opts.selectionRange;
+          if (selected && editable.contains(selected.startContainer) && editable.contains(selected.endContainer)) {
+            nbt.convertSelectionTo(typeId, { editable, range: selected, toggle: typeId !== 'body' });
+          } else {
+            nbt.convertCurrentLineTo(typeId, { editable, range: r });
+          }
           setExpanded(false);
           _clearHighlight();
           if (typeof opts.onAfterAction === 'function') opts.onAfterAction();

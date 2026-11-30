@@ -230,16 +230,20 @@ function _initCopyButton() {
     btn.dataset.e2eId = codeBlock ? 'note-copy-button-code' : 'note-copy-button-callout';
     btn.contentEditable = 'false';
     _noteEnhanceSetCopyButtonIcon(btn, 'copy', 'コピー');
-    btn.addEventListener('click', (ev) => {
+    btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       ev.preventDefault();
       const text = codeBlock
         ? (codeBlock.querySelector('code')?.textContent || codeBlock.textContent)
         : (callout.querySelector('.callout-body')?.textContent || callout.textContent);
-      navigator.clipboard.writeText(text).then(() => {
+      try {
+        await navigator.clipboard.writeText(text);
         _noteEnhanceSetCopyButtonIcon(btn, 'check', 'コピーしました');
         setTimeout(() => { _noteEnhanceSetCopyButtonIcon(btn, 'copy', 'コピー'); }, 1500);
-      });
+      } catch {
+        _noteEnhanceSetCopyButtonIcon(btn, 'copy', 'コピー');
+        showStatus('コピーできませんでした。もう一度お試しください。', true);
+      }
     });
 
     target.style.position = 'relative';
@@ -871,6 +875,7 @@ function _showNoteTableCellMenu(cell, x, y, options = {}) {
   document.querySelectorAll('.table-cell-menu, .gb-context-menu').forEach(m => m.remove());
   const menu = document.createElement('div');
   menu.className = 'table-cell-menu gb-context-menu';
+  menu._noteTableEditable = editable;
   menu.dataset.e2eId = 'note-table-cell-menu';
   menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', '表の操作メニュー');

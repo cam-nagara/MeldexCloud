@@ -1,3 +1,4 @@
+        tabEl.classList.add('drag-over-left');
         return;
       } else if (e.clientX < rect.right) {
         tabEl.classList.add('drag-over-right');
@@ -897,4 +898,3 @@ async function _gbAppApiFetchDoFetch(url, requestOpts, timeoutMs, consumeRespons
   } finally {
     clearTimeout(timeoutId);
     if (externalSignal && onExternalAbort) externalSignal.removeEventListener('abort', onExternalAbort);
-  }

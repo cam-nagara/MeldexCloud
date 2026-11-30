@@ -3,7 +3,7 @@
   'use strict';
 
   const DB_VIEW_TYPES = new Set([
-    'database', 'db', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt',
+    'database', 'db', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt',
     'calendar', 'tasks', 'shifts', 'chart', 'graph', 'form',
   ]);
   const manualReloads = new Map();

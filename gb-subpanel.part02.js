@@ -603,6 +603,12 @@
     else _ensureRoot();
     // 同じファイルのタブがあればそれを表示する（同じファイルを2つのタブで開かない）。
     let tab = _tabs.find(item => _sameTarget(item.history[item.index], entry));
+    const sheetPath = entry.type === 'entity' && typeof _dbPathFromEntityPath === 'function'
+      ? _dbPathFromEntityPath(entry.path) : '';
+    const sheetTabs = sheetPath ? _tabs.filter(item => item.history.slice(0, item.index + 1)
+      .some(current => DB_VIEW_TYPES.has(current.type) && _sheetPathsRefEqual(current.path, sheetPath))) : [];
+    const reuseSheetTab = !tab && sheetTabs.length === 1;
+    if (reuseSheetTab) tab = sheetTabs[0];
     let added = false;
     if (!tab) {
       tab = { id: _newTabId(), entry, history: [entry], index: 0 };
@@ -612,7 +618,10 @@
       added = true;
     }
     const transitioned = await _guardedTransition(seq, () => {
-      if (!added) {
+      if (reuseSheetTab) {
+        tab.history.splice(tab.index + 1, Infinity, entry);
+        tab.index++;
+      } else if (!added) {
         // 古い面の位置をguardが記録した後で、今回の明示的な選択を反映する。
         const state = { ...(tab.history[tab.index].state || {}), ...(entry.state || {}) };
         if (entry.state?.viewerUrl && !entry.state?._viewerState) delete state._viewerState;

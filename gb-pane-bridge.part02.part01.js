@@ -395,12 +395,12 @@
   // 担う _ANNOTATION_TARGET_VIEW_TYPES（gb-annotations.js）には元々 'chat' が
   // 含まれておらず、ボタンを押しても機能しない状態だった。両者を合わせて撤去する。
   const _ANNOTATION_HOST_TYPES = new Set([
-    'database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form',
+    'database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form',
     'compare', 'entity', 'page', 'folder', 'media', 'html', 'csv',
     'board', 'scriptnote', 'calendar', 'form-app', 'map',
   ]);
   const _ANNOTATION_DB_HOST_TYPES = new Set([
-    'database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form',
+    'database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form',
   ]);
   let _lastAnnotationPaneId = '';
 
@@ -886,7 +886,7 @@
     'version',
   ]);
   const FILE_SHOW_VIEW_TYPES = new Set(Object.keys(LEGACY_CONTAINERS).filter(type => type !== 'welcome'));
-  const TOOLBAR_DB_VIEW_TYPES = new Set(['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
+  const TOOLBAR_DB_VIEW_TYPES = new Set(['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
   const TOOLBAR_UTILITY_VIEW_TYPES = new Set([
     ...Object.keys(PANEL_CONTAINERS),
     ...Object.keys(RP_CONTAINERS),

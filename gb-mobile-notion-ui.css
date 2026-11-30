@@ -1536,11 +1536,11 @@ body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-item:active {
 }
 
 /* Horizontal folder/sheet cards inside grid-layout: reserve right space for '...' button */
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-folder-list-item {
+body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-folder-list-item:not(.fv-folder-card-tile) {
   padding-right: 42px !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-folder-list-item > .fv-more-btn {
+body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-folder-list-item:not(.fv-folder-card-tile) > .fv-more-btn {
   top: 50% !important;
   transform: translateY(-50%) !important;
   right: 6px !important;
@@ -1578,7 +1578,11 @@ body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-thumb {
   justify-content: center !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-thumb img {
+body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-folder-card-tile[data-item-type="folder"] .fv-thumb {
+  aspect-ratio: 1 !important;
+}
+
+body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-thumb > img:not(.fv-folder-preview-image) {
   width: 100% !important;
   height: 100% !important;
   object-fit: cover !important;

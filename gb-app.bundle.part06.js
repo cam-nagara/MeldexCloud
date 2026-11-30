@@ -1,3 +1,4 @@
+      geometryKey: 'screenshot-region-selector',
       minWidth: '0',
       initialFocus: stage,
       returnFocus: restoreFocusTo || undefined,
@@ -897,4 +898,3 @@ window.addEventListener('message', (e) => {
         ann.color = prevColor;
         ann.opacity = prevOpacity;
       });
-      return;

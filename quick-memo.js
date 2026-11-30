@@ -1521,7 +1521,7 @@
   }
 
   const CLOUD_MEMO_TOP_KEYS = new Set([
-    'type', 'id', 'category', 'quick_memo', 'quick_memo_id', 'created', 'modified', 'properties',
+    'type', 'id', 'category', 'quick_memo', 'quick_memo_id', 'quick_memo_title', 'created', 'modified', 'properties',
   ]);
   const CLOUD_MEMO_PROPERTY_KEYS = new Set([
     '種別', 'タグ', '追加日時', '更新日時', '保存先', 'URL', '共有タイトル', '共有元',

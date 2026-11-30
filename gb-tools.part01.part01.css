@@ -955,7 +955,7 @@ html.thumb-fit-contain .gb-image-gallery-card img {
 #folder-grid.grid-layout,
 .gb-subpanel-folder-root.grid-layout {
   display: grid; grid-template-columns: repeat(auto-fill, var(--fv-card-w, 120px)); gap: 3px;
-  justify-content: start; align-content: start; grid-auto-rows: 1fr;
+  justify-content: start; align-content: start; grid-auto-rows: var(--fv-grid-row-height, min-content);
 }
 #folder-grid > .fv-empty-state {
   grid-column: 1 / -1;
@@ -983,7 +983,7 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   position: absolute; width: var(--fv-card-w, 120px);
 }
 #folder-grid.waterfall-layout .fv-thumb { width: 100%; height: auto; }
-#folder-grid.waterfall-layout .fv-thumb img { width: 100%; height: auto; max-height: none; }
+#folder-grid.waterfall-layout .fv-thumb > img { width: 100%; height: auto; max-height: none; }
 #folder-grid.hflow-layout {
   display: flex; flex-wrap: wrap; gap: 3px; align-items: flex-start; align-content: flex-start;
 }
@@ -1007,7 +1007,7 @@ html.thumb-fit-contain .gb-image-gallery-card img {
 /* 横並び: 高さ揃え（カード幅は画像の縦横比に依存） */
 #folder-grid.hflow-layout .fv-item { width: auto; }
 #folder-grid.hflow-layout .fv-thumb { width: auto; height: var(--fv-card-h, 120px); }
-#folder-grid.hflow-layout .fv-thumb img { height: 100%; width: auto; max-width: none; }
+#folder-grid.hflow-layout .fv-thumb > img { height: 100%; width: auto; max-width: none; }
 .fv-item {
   position: relative;
   background: var(--fv-item-bg, var(--bg2)); color: var(--fv-item-fg, var(--fg));
@@ -1270,7 +1270,7 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   width: 100%; display: flex; align-items: center; justify-content: center;
   overflow: hidden; border-radius: 4px; margin-bottom: 2px; background: var(--fv-panel-bg, var(--content-bg, var(--bg)));
 }
-.grid-layout .fv-thumb img { width: 100%; height: auto; display: block; }
+.grid-layout .fv-thumb > img { width: 100%; height: auto; display: block; }
 .grid-layout .fv-icon { font-size: 36px; color: var(--fv-icon-fg, var(--fg2)); padding: 16px 0; }
 .fv-icon .fv-format-icon-img {
   width: 36px;
@@ -1296,6 +1296,14 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   padding: 3px; text-align: center;
   /* 再配置中にtop/left/幅を補間すると、文字が下のカードを横切る。色だけを変化させる。 */
   transition-property: color, background-color, border-color, box-shadow;
+}
+.waterfall-layout .fv-thumb > .fv-icon {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 1;
+  color: var(--fv-icon-fg, var(--fg2));
+  line-height: 0;
 }
 .waterfall-layout .fv-name { font-size: 12px; white-space: normal; overflow-wrap: anywhere; line-height: 1.35; }
 .waterfall-layout .fv-meta {
@@ -1386,32 +1394,128 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   height: auto;
   aspect-ratio: 1;
 }
-#folder-grid :is(.fv-folder-thumb-with-preview),
-.gb-subpanel-folder-root :is(.fv-folder-thumb-with-preview) {
-  position: relative;
-  aspect-ratio: 1;
+#folder-grid.hflow-layout .fv-item.fv-folder-card-tile .fv-thumb,
+.gb-subpanel-folder-root.hflow-layout .fv-item.fv-folder-card-tile .fv-thumb {
+  width: var(--fv-card-h, 120px);
 }
-#folder-grid .fv-folder-thumb-with-preview > .fv-icon,
-.gb-subpanel-folder-root .fv-folder-thumb-with-preview > .fv-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+:is(#folder-grid, .gb-subpanel-folder-root) .fv-folder-card-tile .fv-thumb {
+  position: relative;
+  overflow: hidden;
+}
+:is(#folder-grid, .gb-subpanel-folder-root) .fv-folder-card-tile .fv-thumb > .fv-icon {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  color: var(--fv-icon-fg, var(--fg2));
+  line-height: 0;
+}
+:is(#folder-grid, .gb-subpanel-folder-root) .fv-folder-card-tile[data-item-type="folder"] .fv-icon :is(svg, img, [data-file-icon-type]) {
+  display: block;
   width: 100%;
   height: 100%;
-  padding: 0;
-  font-size: 72px;
+  object-fit: contain;
 }
-#folder-grid .fv-folder-thumb-with-preview > .fv-folder-preview-image,
-.gb-subpanel-folder-root .fv-folder-thumb-with-preview > .fv-folder-preview-image {
+:is(#folder-grid, .gb-subpanel-folder-root) .fv-folder-card-tile[data-item-type="folder"] .fv-icon svg[data-icon] > * {
+  /* 36px のファイルアイコンと同じ表示線幅（24px の viewBox で 2px）。 */
+  stroke-width: 3px;
+  vector-effect: non-scaling-stroke;
+}
+:is(#folder-grid, .gb-subpanel-folder-root) .fv-folder-card-tile .fv-thumb > .fv-folder-preview-image {
   position: absolute;
-  inset: 22% 17% 17%;
+  /* Lucide の 24×24 座標で、タブと外周を除いたフォルダ本体に収める。 */
+  top: 34%;
+  left: 17%;
   width: 66%;
-  height: 61%;
+  height: 42%;
   object-fit: contain;
   display: block;
-  border-radius: 2px;
   background: var(--fv-panel-bg, var(--content-bg, var(--bg)));
+  pointer-events: none;
 }
+.fv-thumb.fv-document-thumb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  overflow: hidden;
+  container-type: inline-size;
+}
+:is(#folder-grid, .gb-subpanel-folder-root).hflow-layout .fv-thumb.fv-document-thumb {
+  width: var(--fv-card-h, 120px);
+}
+:is(#folder-grid, .gb-subpanel-folder-root) .fv-document-thumb > .fv-icon[hidden] { display: none; }
+.fv-document-preview {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 9cqw;
+  background: #f7f6f0;
+  color: #202a35;
+  text-align: left;
+  font-size: clamp(5px, 7cqw, 13px);
+  line-height: 1.35;
+}
+.fv-document-title {
+  display: block;
+  overflow: hidden;
+  margin-bottom: 6cqw;
+  font-size: 1.28em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fv-document-line,
+.fv-document-event,
+.fv-document-field,
+.fv-document-script-line,
+.fv-document-message,
+.fv-document-board-card {
+  overflow: hidden;
+  margin-bottom: 0.42em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fv-document-board-card,
+.fv-document-field,
+.fv-document-event,
+.fv-document-message {
+  padding: 0.28em 0.48em;
+  border-radius: 0.32em;
+  background: #e2eae8;
+}
+.fv-document-board-card { display: inline-block; max-width: 100%; margin-right: 0.3em; background: #e9dfbd; }
+.fv-document-field { border: 1px solid #bdcad1; background: #fff; }
+.fv-document-event { border-inline-start: 0.25em solid #528384; }
+.fv-document-message { width: max-content; max-width: 93%; }
+.fv-document-message:nth-child(odd) { margin-left: auto; background: #dfe7f2; }
+.fv-document-script-line { padding-left: 0.6em; border-inline-start: 1px solid #c5b294; }
+.fv-document-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.fv-document-table td {
+  overflow: hidden;
+  padding: 0.2em;
+  border: 1px solid #c5d2c4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fv-document-table tr:first-child td { background: #d8e8dc; font-weight: 700; }
+.fv-document-map { display: block; width: 100%; background: #e2ebe8; }
+.fv-document-format {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  display: grid;
+  place-items: center;
+  width: clamp(13px, 20cqw, 25px);
+  aspect-ratio: 1;
+  border: 1px solid var(--border, #b7bdc2);
+  border-radius: 4px;
+  background: var(--bg2, #f2f5f8);
+  color: var(--fg, #273947);
+  pointer-events: none;
+}
+.fv-document-format svg { display: block; width: 70%; height: 70%; }
 .list-layout .fv-name { flex: 1; min-width: 0; font-size: 13px; line-height: 18px; }
 .list-layout .fv-list-cell { min-width: 0; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fv-meta-fg, var(--fg2)); }
 .list-layout .fv-list-name {
@@ -1952,6 +2056,17 @@ body.ann-toolbar-active .ann-note-resize-handle { pointer-events: auto; }
 .view-tab-add:hover { color: var(--accent); }
 
 /* ギャラリービュー */
+.db-blog-feed {
+  width: min(100%, 48rem);
+  margin-inline: auto;
+  padding: 16px;
+  box-sizing: border-box;
+}
+.db-blog-feed article { padding: 16px 0; border-bottom: 1px solid var(--border); }
+.db-blog-feed h2 { margin: 0 0 6px; }
+.db-blog-feed h2 button { font: inherit; text-align: start; white-space: normal; }
+.db-blog-feed time { color: var(--fg2); }
+.db-blog-feed .db-body-excerpt-value { display: block; white-space: normal; }
 #gallery-view, .gallery-view {
   flex: 1; display: flex; overflow: hidden; padding: 0; flex-direction: column; min-height: 0;
 }

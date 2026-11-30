@@ -156,7 +156,7 @@ const GBLinkRouter = (() => {
     else if (explicitType === 'csv') entry = { type: 'csv', label: nextLabel, path: nextPath };
     else if (explicitType === 'html') entry = { type: 'html', label: nextLabel, path: nextPath };
     else if (explicitType === 'entity') entry = { type: 'entity', label: nextLabel, path: nextPath };
-    else if (['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph', 'form'].includes(explicitType)) entry = { type: explicitType, label: nextLabel, path: nextPath };
+    else if (['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'form'].includes(explicitType)) entry = { type: explicitType, label: nextLabel, path: nextPath };
     else if (explicitType === 'folder') entry = { type: 'folder', label: nextLabel, path: nextPath };
     else if (explicitType === 'calendar') entry = { type: 'timeline', label: nextLabel, path: nextPath, calendarFile: true };
     else if (explicitType === 'pdf' || (explicitType === 'document' && (extension === 'pdf' || extension === 'epub'))) {

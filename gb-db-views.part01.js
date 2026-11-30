@@ -37,6 +37,7 @@ const VIEW_TYPES = [
   {mode:'pivot', icon:'table', label:'テーブル'},
   {mode:'tree', icon:'listTree', label:'ツリー'},
   {mode:'gallery', icon:'layoutGrid', label:'ギャラリー'},
+  {mode:'blog', icon:'fileText', label:'ブログ'},
   {mode:'kanban', icon:'columns', label:'カンバン'},
   {mode:'calendar', icon:'calendar', label:'カレンダー'},
   {mode:'timeline', icon:'clock', label:'タイムライン'},
@@ -82,7 +83,7 @@ function startSavedViewInlineRename(tab, idx, ctx) {
 
 function _getViewAddMenuGroups(isCalendarCapable) {
   const groupModes = [
-    ['pivot', 'tree', 'gallery', 'kanban'],
+    ['pivot', 'tree', 'gallery', 'blog', 'kanban'],
     ['calendar', 'timeline', 'gantt'],
     ['chart', 'graph'],
     ['form'],
@@ -1033,7 +1034,8 @@ function _makeDbViewStateFromCurrent(dbPath, viewMode, name, ctx) {
     conditionalFormat: !!activeView?.conditionalFormat,
     conditionalColors: _cloneDbViewObject(activeView?.conditionalColors),
     filter: ctx?.filter ?? state.filter,
-    sortConfig: activeView?.sortConfig == null ? null : _cloneDbViewValue(activeView.sortConfig, null),
+    sortConfig: viewMode === 'blog' ? { key: '_created', dir: 'desc' }
+      : activeView?.sortConfig == null ? null : _cloneDbViewValue(activeView.sortConfig, null),
     manualOrder: activeView?.manualOrder == null ? null : _cloneDbViewValue(activeView.manualOrder, null),
     showFooter: activeView?.showFooter === true,
     entityColumnPinned: activeView?.entityColumnPinned !== false,
@@ -1130,6 +1132,7 @@ function changeViewType(idx, newType, ctx) {
   }
   const prevType = view.viewMode || 'pivot';
   view.viewMode = nextType;
+  if (nextType === 'blog') view.sortConfig = { key: '_created', dir: 'desc' };
   cfg.savedViews = views;
   cfg.currentViewIdx = idx;
   saveDbViewConfig(dbPath, cfg, { skipHistory: true });
@@ -1302,7 +1305,7 @@ function loadSavedView(idx, ctx, options = {}) {
   showView(targetView, ctx);
   if (typeof _renderDbViewTabsSafely === 'function') _renderDbViewTabsSafely(ctx);
   else renderDbViewTabs(ctx);
-  if (targetView === 'gallery') renderGallery(ctx);
+  if (targetView === 'gallery' || targetView === 'blog') renderGallery(ctx);
   else if (targetView === 'tree' && typeof renderDbTreeView === 'function') renderDbTreeView(ctx);
   else if (targetView === 'kanban') renderKanban(ctx);
   else if (targetView === 'timeline') renderTimeline(ctx);

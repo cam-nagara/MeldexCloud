@@ -549,7 +549,7 @@ async function _refreshRestoredVersionTarget(path, type) {
     await Promise.resolve(openBoard(label, path));
   } else if (state.view === 'entity' && state.currentEntityPath && typeof selectEntity === 'function') {
     await Promise.resolve(selectEntity(state.currentEntityPath));
-  } else if (['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'calendar', 'tasks', 'shifts'].includes(state.view) && state.currentDbPath && typeof selectDatabase === 'function') {
+  } else if (['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'calendar', 'tasks', 'shifts'].includes(state.view) && state.currentDbPath && typeof selectDatabase === 'function') {
     await Promise.resolve(selectDatabase(state.currentDbPath));
   } else if (state.view === 'csv' && typeof _csvPath !== 'undefined' && _sameVersionTargetPath(_csvPath, path) && typeof openCsvFile === 'function') {
     await Promise.resolve(openCsvFile(path.split('/').pop() || '', path));
@@ -1091,7 +1091,7 @@ function _getCurrentVersionTarget() {
   if (state.view === 'page') { const pc = document.getElementById('page-content'); path = pc?.dataset?.path || ''; }
   else if (state.view === 'entity') { const ep = state.currentEntityPath; path = ep ? (ep.endsWith('.md') ? ep : ep + '/_freetext.md') : ''; }
   else if (state.view === 'board') { path = bd.path || ''; }
-  else if ((state.view === 'pivot' || state.view === 'tree' || state.view === 'gallery' || state.view === 'kanban' || state.view === 'timeline') && state.currentDbPath) { path = state.currentDbPath; type = 'db'; }
+  else if ((state.view === 'pivot' || state.view === 'tree' || state.view === 'gallery' || state.view === 'blog' || state.view === 'kanban' || state.view === 'timeline') && state.currentDbPath) { path = state.currentDbPath; type = 'db'; }
   else if (state.view === 'csv') { path = (typeof _csvPath !== 'undefined') ? _csvPath : ''; }
   else if (state.view === 'scriptnote') {
     const comp = activeTab?.type === 'scriptnote' && typeof getComponentInstance === 'function'

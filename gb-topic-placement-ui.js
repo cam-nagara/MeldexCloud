@@ -1419,7 +1419,7 @@
     const subpanel = element?.closest?.('.gb-subpanel');
     if (subpanel) {
       const current = global.GBSubPanel?.getCurrentTarget?.();
-      const sheetTypes = new Set(['database', 'pivot', 'gallery', 'kanban', 'timeline',
+      const sheetTypes = new Set(['database', 'pivot', 'gallery', 'blog', 'kanban', 'timeline',
         'calendar', 'tasks', 'shifts', 'chart', 'graph']);
       const type = current?.type === 'board' ? 'board'
         : (sheetTypes.has(current?.type) ? 'database' : '');

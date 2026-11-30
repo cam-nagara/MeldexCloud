@@ -498,7 +498,7 @@ async function init() {
 function showView(viewName, ctx) {
   if (!ctx?.embedded && typeof _captureDbNavigationBeforeLeave === 'function') _captureDbNavigationBeforeLeave(ctx?.paneId);
   const resolvedViewName = ['calendar', 'tasks', 'shifts', 'gantt'].includes(viewName) ? 'timeline' : viewName;
-  const isDbViewName = (name) => ['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'calendar', 'tasks', 'shifts'].includes(name);
+  const isDbViewName = (name) => ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'calendar', 'tasks', 'shifts'].includes(name);
   // スプリットペイン内のビュー切替（ctxにcontainerElがある場合）
   if (ctx && ctx.containerEl) {
     const isDbView = isDbViewName(viewName);
@@ -509,7 +509,7 @@ function showView(viewName, ctx) {
       _sv('#db-view-container, .db-view-container', isDbView ? 'flex' : 'none');
       _sv('#pivot-view, .pivot-view', resolvedViewName === 'pivot' ? '' : 'none');
       _sv('#tree-view, .tree-view', resolvedViewName === 'tree' ? 'flex' : 'none');
-      _sv('#gallery-view, .gallery-view', resolvedViewName === 'gallery' ? 'flex' : 'none');
+      _sv('#gallery-view, .gallery-view', ['gallery', 'blog'].includes(resolvedViewName) ? 'flex' : 'none');
       _sv('#kanban-view, .kanban-view', resolvedViewName === 'kanban' ? 'flex' : 'none');
       _sv('#timeline-view, .timeline-view', resolvedViewName === 'timeline' ? '' : 'none');
       _sv('#chart-view, .chart-view', resolvedViewName === 'chart' ? 'flex' : 'none');
@@ -544,7 +544,7 @@ function showView(viewName, ctx) {
   _setDisplay('db-view-container', isDbView ? 'flex' : 'none');
   _setDisplay('pivot-view', resolvedViewName === 'pivot' ? '' : 'none');
   _setDisplay('tree-view', resolvedViewName === 'tree' ? 'flex' : 'none');
-  _setDisplay('gallery-view', resolvedViewName === 'gallery' ? 'flex' : 'none');
+  _setDisplay('gallery-view', ['gallery', 'blog'].includes(resolvedViewName) ? 'flex' : 'none');
   _setDisplay('kanban-view', resolvedViewName === 'kanban' ? 'flex' : 'none');
   _setDisplay('timeline-view', resolvedViewName === 'timeline' ? '' : 'none');
   _setDisplay('chart-view', resolvedViewName === 'chart' ? 'flex' : 'none');

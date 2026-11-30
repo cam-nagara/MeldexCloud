@@ -40,7 +40,8 @@
   }
 
   function entityName(data, path) {
-    return data?.entity || String(path || '').split(/[\\/]/).pop()?.replace(/\.md$/i, '') || '';
+    const name = data?.entity || String(path || '').split(/[\\/]/).pop()?.replace(/\.md$/i, '') || '';
+    return typeof _dbTopicDisplayName === 'function' ? _dbTopicDisplayName(name, data) : name;
   }
 
   function xPostId(data) {
@@ -121,7 +122,10 @@
     root.dataset.readOnly = readOnly ? '1' : '0';
     root.setAttribute('aria-readonly', readOnly ? 'true' : 'false');
     // トピック名のように書式なしの入力欄は、編集できる状態へ戻す時も書式なし（plaintext-only）のまま戻す。
-    root.querySelectorAll('[contenteditable]').forEach(el => el.setAttribute('contenteditable', readOnly ? 'false' : (el.dataset.editableMode || 'true')));
+    root.querySelectorAll('[contenteditable]').forEach(el => {
+      const mode = el.dataset.editableMode || (el.matches('.callout-block,.callout-icon,.quote-cite,._nl-id') ? 'false' : 'true');
+      el.setAttribute('contenteditable', readOnly ? 'false' : mode);
+    });
     root.querySelectorAll('input, textarea, select').forEach(el => {
       if ('readOnly' in el) el.readOnly = readOnly;
       if (el.tagName === 'SELECT') el.disabled = readOnly;
@@ -197,7 +201,39 @@
       }
     }, true);
     toolbar.appendChild(link);
-    toolbar.addEventListener('pointerdown', () => editor.focus(), true);
+    const types = window.MeldexNoteBlockTypes;
+    if (types) {
+      const blockButtons = new Map();
+      for (const id of ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'quote', 'callout', 'code']) {
+        const definition = types.getType(id);
+        const control = button(definition.label, definition.icon, () => {
+          const selection = window.getSelection();
+          if (!selection?.rangeCount) return;
+          const range = selection.getRangeAt(0).cloneRange();
+          types.convertSelectionTo(id, { editable: editor, range, toggle: true });
+        });
+        control.classList.add('tb-icon-btn');
+        control.dataset.meldexEditAction = '1';
+        control.addEventListener('mousedown', event => event.preventDefault());
+        toolbar.appendChild(control);
+        blockButtons.set(id, control);
+      }
+      const sync = () => {
+        const selection = window.getSelection();
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        const id = range && editor.contains(range.startContainer)
+          ? types.getBlockTypeId(types.resolveCurrentBlock(editor, range)) : '';
+        blockButtons.forEach((control, key) => {
+          control.setAttribute('aria-pressed', String(key === id));
+          control.classList.toggle('active', key === id);
+        });
+      };
+      editor.addEventListener('keyup', sync);
+      editor.addEventListener('pointerup', sync);
+      editor.addEventListener('focusin', sync);
+      editor.addEventListener('input', sync);
+      sync();
+    }
     return toolbar;
   }
 
@@ -331,7 +367,7 @@
     async function flush() {
       clearTimeout(state.timer);
       state.timer = 0;
-      if (state.saving) await state.saving.catch(() => {});
+      if (state.saving && !await state.saving.catch(() => false)) return false;
       if (state.titleSaving && !await state.titleSaving) return false;
       if (state.titleFailed) return false;
       const links = root.querySelector('.meldex-entity-attachments-section');
@@ -345,6 +381,8 @@
       if (!await flush().catch(() => false)) return false;
       if (await root.querySelector('.meldex-entity-attachments-section')?._linkedFiles?.dispose?.() === false) return false;
       state.disposed = true;
+      state.editorCleanup?.();
+      state.editorCleanup = null;
       state.valuesCleanup?.();
       state.titleCleanup?.();
       if (options.parentHost) options.parentHost.replaceChildren();
@@ -451,6 +489,8 @@
       root.dataset.meldexEntityDetail = id;
       root.dataset.surface = state.surface;
       root.dataset.path = state.path;
+      state.editorCleanup?.();
+      state.editorCleanup = null;
       state.titleCleanup?.();
       state.titleCleanup = null;
       state.valuesCleanup?.();
@@ -935,6 +975,7 @@
           inlineNotePanel: state.inlineNotePanel,
           htmlPanel: state.htmlPanel,
           htmlSnapshotPath: snapshotPath,
+          selectedId: options.selectedAttachmentId,
           saveInlineNote: save,
           onReload: refreshAttachmentsOnly,
           beforeMutation: flush,
@@ -973,7 +1014,7 @@
       editor.dataset.lastSavedEtag = data?.freetext_etag || '';
       editor.dataset.lastSavedTransportRevision = '';
       editor.innerHTML = raw.trim() && typeof mdToHtml === 'function'
-        ? (typeof applyAutoLinks === 'function' ? applyAutoLinks(mdToHtml(raw, { basePath: state.path }), state.path) : mdToHtml(raw))
+        ? (typeof applyAutoLinks === 'function' ? applyAutoLinks(mdToHtml(raw, { basePath: state.path }), state.path, { addresses: true }) : mdToHtml(raw))
         : '';
       // 旧クイックメモの自動見出しは表示だけ隠す。保存原文は保持する。
       if (data.quick_memo_legacy_title === true && /^# [^\r\n]+(?:\r?\n|$)/.test(raw)) {
@@ -988,6 +1029,11 @@
       if (state.surface === 'main') toolbar.id = 'entity-rt-toolbar';
       (inlineNotePanel || columnsPane).appendChild(toolbar);
       (inlineNotePanel || columnsPane).appendChild(editor);
+      const releaseNote = typeof bindNoteEditorContextMenu === 'function' ? bindNoteEditorContextMenu(editor) : null;
+      const releaseTable = typeof bindTableCellContextMenu === 'function' ? bindTableCellContextMenu(editor) : null;
+      state.editorCleanup = () => { releaseNote?.(); releaseTable?.(); };
+      if (typeof _wireNotePasteHandler === 'function') _wireNotePasteHandler(editor);
+      window.MeldexNoteBlockReorder?.initHandle?.();
 
       // 新規ファイル作成は「ファイルを追加」メニューへ集約する。
 
@@ -1007,7 +1053,8 @@
           });
         }, 2000);
       });
-      editor.addEventListener('blur', () => {
+      editor.addEventListener('focusout', event => {
+        if (editor.contains(event.relatedTarget)) return;
         flush().then(saved => {
           if (saved && typeof showStatus === 'function') showStatus('トピック本文を保存しました', false, { passiveSave: true });
         }).catch(() => {

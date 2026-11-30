@@ -8089,7 +8089,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
 /* Document icons share the callout picker and its image registration UI. */
 (function (global) {
   'use strict';
-  const supported = new Set(['folder', 'page', 'database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph', 'board', 'calendar', 'scenario', 'scriptnote', 'timer', 'form-app', 'map', 'chat']);
+  const supported = new Set(['folder', 'page', 'database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'board', 'calendar', 'scenario', 'scriptnote', 'timer', 'form-app', 'map', 'chat']);
   const cache = new Map();
   const pending = new Set();
   const providers = new WeakMap();

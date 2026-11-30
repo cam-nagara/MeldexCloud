@@ -514,13 +514,11 @@ const MeldexAutoLink = (() => {
     const st = _effectiveState(filePath, options);
     if (!st.autoLinks && !st.autoRuby) return html;
     _ensureActiveWorkFolderScope(filePath);
-    if (!html || _linkDict.length === 0) return html;
-
-    if (!_isInWorkFolderScope(filePath)) return html;
+    if (!html) return html;
 
     const div = document.createElement('div');
     div.innerHTML = html;
-    _applyToDomInternal(div, st);
+    _applyToDomInternal(div, st, _isInWorkFolderScope(filePath), options.addresses === true);
     return div.innerHTML;
   }
 
@@ -532,16 +530,14 @@ const MeldexAutoLink = (() => {
     strip(el);
     if (!st.autoLinks && !st.autoRuby) return;
     _ensureActiveWorkFolderScope(filePath);
-    if (_linkDict.length === 0) return;
-    if (!_isInWorkFolderScope(filePath)) return;
-    _applyToDomInternal(el, st);
+    _applyToDomInternal(el, st, _isInWorkFolderScope(filePath), options.addresses === true);
   }
 
   // ── 内部: DOM要素内のテキストノードにリンク・ルビを適用 ──
-  function _applyToDomInternal(el, st) {
+  function _applyToDomInternal(el, st, useDictionary, detectAddresses) {
     // 自動リンクがオフの時は、ルビのある語だけが対象（ルビの無い語は本文のまま）。
-    const sorted = _sortedDict().filter(entry => st.autoLinks || (st.autoRuby && entry.ruby));
-    if (sorted.length === 0) return;
+    const sorted = useDictionary ? _sortedDict().filter(entry => st.autoLinks || (st.autoRuby && entry.ruby)) : [];
+    if (!sorted.length && !(detectAddresses && st.autoLinks)) return;
     const textNodes = _collectTextNodes(el);
     for (const tNode of textNodes) {
       const content = tNode.textContent;
@@ -549,8 +545,12 @@ const MeldexAutoLink = (() => {
       let matched = false;
       const frag = document.createDocumentFragment();
       let lastIdx = 0;
+      const addresses = detectAddresses && st.autoLinks ? [...content.matchAll(/(?:https?:\/\/|[a-z]:[\\/]|\\\\|(?<![\w/])(?:\.{1,2}\/|\/(?!\/)))[^\s<>"「」]+/gi)].map(match => {
+        const text = match[0].replace(/[。、，．,;!?)}\]]+$/u, '');
+        return { pos: match.index, entry: { text, path: text } };
+      }).filter(match => match.entry.text) : [];
       while (lastIdx < content.length) {
-        let earliest = null;
+        let earliest = addresses.find(match => match.pos >= lastIdx) || null;
         for (const entry of sorted) {
           if (!entry.text || entry.text.length < 2) continue;
           const pos = content.indexOf(entry.text, lastIdx);

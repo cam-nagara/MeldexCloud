@@ -68,6 +68,7 @@ function _getDbViewScrollContainer(ctx, viewMode) {
     pivot: 'pivot-view',
     tree: 'tree-view',
     gallery: 'gallery-view',
+    blog: 'gallery-view',
     kanban: 'kanban-view',
     timeline: 'timeline-view',
     chart: 'chart-view',
@@ -118,7 +119,7 @@ function _navPushWithViewState(ctx, entityName) {
   };
   const navState = _getNavState(ctx?.paneId);
   const current = navState.history[navState.index];
-  if (current && current.path === dbPath && ['pivot', 'database', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(current.type)) {
+  if (current && current.path === dbPath && ['pivot', 'database', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(current.type)) {
     navState.history[navState.index] = snapshot;
     _refreshPaneNavUi(navState.paneId);
     _persistPaneNavState(navState);
@@ -132,13 +133,13 @@ function _captureDbNavigationBeforeLeave(paneId) {
   if (navNavigating) return;
   const nav = _getNavState(paneId);
   const entry = nav.history[nav.index];
-  if (!entry?.path || entry.calendarFile || !['pivot', 'database', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(entry.type)) return;
+  if (!entry?.path || entry.calendarFile || !['pivot', 'database', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(entry.type)) return;
   const root = typeof GBLayout !== 'undefined' && nav.paneId
     ? GBLayout.paneMap?.[nav.paneId]?.contentEl : document;
   if (!root) return;
   const live = typeof getPaneContext === 'function' ? getPaneContext(nav.paneId) : null;
   // Focus can expose a stale shared root; the pane's current view owns its scroll.
-  const modes = ['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph', 'form'];
+  const modes = ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'form'];
   const liveMode = ['calendar', 'tasks', 'shifts', 'gantt'].includes(live?.viewMode) ? 'timeline' : live?.viewMode;
   const orderedModes = live?.dbPath === entry.path && modes.includes(liveMode)
     ? [liveMode, ...modes.filter(mode => mode !== liveMode)] : modes;
@@ -163,7 +164,7 @@ function navOpen(entry, opts) {
   if (entry.type === 'map') return openMapApp(entry.path, entry.label, o);
   if (entry.type === 'board') return openBoard(entry.label, entry.path, o);
   if (entry.type === 'entity') return selectEntity(entry.path, o);
-  if (entry.type === 'pivot' || entry.type === 'database' || ['tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(entry.type)) {
+  if (entry.type === 'pivot' || entry.type === 'database' || ['tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(entry.type)) {
     if (entry.calendarFile && entry.type === 'timeline' && typeof openCalendarFile === 'function') return openCalendarFile(entry.label, entry.path, o);
     return selectDatabase(entry.path, null, {
       ...(o || {}),
@@ -226,7 +227,7 @@ function _tabIcon(type) {
     const shared = uiTypeIconName(type);
     if (shared) return shared;
   }
-  const icons = {pivot:'db',tree:'listTree',gallery:'db',kanban:'db',timeline:'db',media:'galleryThumbnails',html:'globe'};
+  const icons = {pivot:'db',tree:'listTree',gallery:'db',blog:'db',kanban:'db',timeline:'db',media:'galleryThumbnails',html:'globe'};
   return icons[type] || 'page';
 }
 

@@ -728,17 +728,20 @@ function _updateFolderDisplayFilterButton(cfg) {
 
 const _folderPreviewCache = new Map();
 const _folderPreviewInflight = new Map();
+const _folderPreviewObserved = new Set();
 const _folderPreviewObserver = typeof IntersectionObserver === 'function'
   ? new IntersectionObserver(entries => entries.forEach(entry => {
     if (!entry.isIntersecting) return;
     const target = entry.target;
+    _folderPreviewObserver.unobserve(target);
+    _folderPreviewObserved.delete(target);
     const request = target._folderPreviewRequest;
     if (typeof request === 'function') request();
   }), { rootMargin: '240px' })
   : null;
 
 function _folderCreateItemCard(item, idx, context) {
-  const { container, filteredItems, preserveSelectedPaths, showThumbForLayout, isListLayout, compactList, showName, showSize, showDate, showType, showDimensions, showRating, showTags } = context;
+  const { container, filteredItems, preserveSelectedPaths, showThumbForLayout, showDocumentThumb, isListLayout, compactList, showName, showSize, showDate, showType, showDimensions, showRating, showTags } = context;
     const el = document.createElement('div');
     el.className = 'fv-item';
     if (item.type === 'folder' || item.type === 'database') el.classList.add('fv-folder-list-item');
@@ -869,7 +872,7 @@ function _folderCreateItemCard(item, idx, context) {
       }
       const THUMB_TYPES = new Set(['image','video']);
       const attachFolderPreview = (targetThumb) => {
-        if (!isFolderItem || isListLayout || compactList || !item.path || typeof apiFetch !== 'function' || !showThumbForLayout) return;
+        if (!item.path || typeof apiFetch !== 'function') return;
         const rawSort = typeof getSortForFolder === 'function'
           ? getSortForFolder(item.path)
           : (typeof _folderReadListSort === 'function' ? _folderReadListSort() : null);
@@ -897,15 +900,13 @@ function _folderCreateItemCard(item, idx, context) {
           // lazy を重ねると、実ブラウザで自然幅が確定しないままカード検査が
           // 終わるため、フォルダ先頭画像はここから通常ロードにする。
           image.loading = 'eager';
-          image.onerror = () => {
-            image.remove();
-            targetThumb.classList.remove('fv-folder-thumb-with-preview');
+          image.onload = () => {
+            if (!el.isConnected) return;
+            el.classList.add('fv-folder-card-with-preview');
+            targetThumb.classList.add('fv-folder-thumb-with-preview');
+            targetThumb.appendChild(image);
           };
-          el.classList.add('fv-folder-card-with-preview');
-          targetThumb.classList.add('fv-folder-thumb-with-preview');
           image.src = _folderItemThumbnailUrl(first, 256);
-          targetThumb.appendChild(image);
-          targetThumb.classList.add('fv-folder-thumb-with-preview');
         };
         const consume = result => {
           if (!result || result.pending || !Array.isArray(result.items)) return;
@@ -986,13 +987,20 @@ function _folderCreateItemCard(item, idx, context) {
           : fileTypeIcon(item.type);
         thumb.appendChild(icon);
         if (!item.display_icon) window.GBOutlinerThumbnails?.attachFormatIcon?.(icon, item);
+        return icon;
       };
+      const documents = window.MeldexFolderDocumentThumbnails;
       if (compactList) {
         appendIconThumb();
+      } else if (showDocumentThumb && documents?.supports(item)) {
+        const icon = appendIconThumb();
+        thumb.classList.add('fv-document-thumb');
+        thumb._folderPreviewRequest = () => documents.request(thumb, item, icon);
       } else if (isFolderItem) {
         appendIconThumb();
-        thumb.classList.add('fv-folder-thumb-with-preview');
-        thumb._folderPreviewRequest = () => attachFolderPreview(thumb);
+        if (folderCardTile && item.type === 'folder' && showThumbForLayout) {
+          thumb._folderPreviewRequest = () => attachFolderPreview(thumb);
+        }
       } else if (window.GBOutlinerThumbnails?.canLoadThumbnail?.(item) && !item.display_icon) {
         appendIconThumb();
         window.GBOutlinerThumbnails.attachToElement(thumb, item, thumb.firstElementChild, 256);
@@ -1053,7 +1061,10 @@ function _folderCreateItemCard(item, idx, context) {
           const rect = thumb.getBoundingClientRect();
           const visible = rect.bottom >= 0 && rect.top <= (window.innerHeight || document.documentElement.clientHeight);
           if (visible || !_folderPreviewObserver) thumb._folderPreviewRequest();
-          else _folderPreviewObserver.observe(thumb);
+          else {
+            _folderPreviewObserved.add(thumb);
+            _folderPreviewObserver.observe(thumb);
+          }
         };
         setTimeout(schedulePreview, 0);
       }
@@ -1338,6 +1349,7 @@ function _folderApplyCreatedItems(items, options = {}) {
   const isListLayout = _folderIsListLayout();
   const context = { container, filteredItems, preserveSelectedPaths: new Set(), isListLayout,
     compactList: _folderLayout === 'list-small',
+    showDocumentThumb: dcfg.showThumb !== false,
     showThumbForLayout: isListLayout || dcfg.showThumb !== false,
     showName: dcfg.showName !== false, showSize: dcfg.showSize !== false, showDate: dcfg.showDate !== false,
     showType: dcfg.showType !== false, showDimensions: dcfg.showDimensions !== false,
@@ -1432,6 +1444,71 @@ function _folderIsListLayout(mode) {
   return value === 'list' || value === 'list-small';
 }
 
+function _folderObserveGridRows(container) {
+  const cards = Array.from(container.querySelectorAll(':scope > .fv-item[data-path]'));
+  if (!cards.length) return;
+  const rowHeightProperty = '--fv-grid-row-height';
+  const contentSelector = '.fv-thumb,.fv-name,.fv-meta';
+  const dirtyCards = new Set(cards);
+  const heights = new Map();
+  let frame = null;
+  let previousWidth = -1;
+  let previousHeight = 0;
+  const update = () => {
+    frame = null;
+    const width = container.clientWidth;
+    if (!container.isConnected || !width || !container.classList.contains('grid-layout')) return;
+    if (width !== previousWidth) {
+      cards.forEach(card => dirtyCards.add(card));
+      previousWidth = width;
+    }
+    if (!dirtyCards.size) return;
+    // Only measure the content. The uniform track may already make the card itself taller.
+    for (const card of dirtyCards) {
+      if (!card.isConnected || !card.getClientRects().length) {
+        heights.delete(card);
+        continue;
+      }
+      const bounds = card.getBoundingClientRect();
+      const scale = card.offsetWidth ? bounds.width / card.offsetWidth : 1;
+      const style = getComputedStyle(card);
+      let contentBottom = bounds.top;
+      for (const child of card.children) {
+        if (!child.matches(contentSelector)) continue;
+        const rect = child.getBoundingClientRect();
+        if (rect.height) contentBottom = Math.max(contentBottom, rect.bottom + (parseFloat(getComputedStyle(child).marginBottom) || 0) * scale);
+      }
+      const inset = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+      heights.set(card, (contentBottom - bounds.top) / (scale || 1) + inset);
+    }
+    dirtyCards.clear();
+    let maxHeight = 0;
+    for (const height of heights.values()) maxHeight = Math.max(maxHeight, height);
+    const rowHeight = Math.ceil(maxHeight);
+    if (rowHeight === previousHeight) return;
+    previousHeight = rowHeight;
+    if (rowHeight) container.style.setProperty(rowHeightProperty, rowHeight + 'px');
+    else container.style.removeProperty(rowHeightProperty);
+  };
+  const schedule = () => { if (frame === null) frame = requestAnimationFrame(update); };
+  const observer = new ResizeObserver(entries => {
+    for (const { target } of entries) {
+      if (target !== container && target.parentElement?.parentElement === container) dirtyCards.add(target.parentElement);
+    }
+    schedule();
+  });
+  observer.observe(container);
+  cards.forEach(card => {
+    for (const child of card.children) if (child.matches(contentSelector)) observer.observe(child);
+  });
+  container._folderGridRowsCleanup = () => {
+    observer.disconnect();
+    if (frame !== null) cancelAnimationFrame(frame);
+    container.style.removeProperty(rowHeightProperty);
+  };
+  schedule();
+}
+
 function renderFolderGrid(opts) {
   if (_folderDragInProgress) {
     const deferSurface = _folderResolveRenderOverride() || null;
@@ -1456,6 +1533,13 @@ function renderFolderGrid(opts) {
   const renderSeq = ++_folderRenderSeq;
   container._folderRenderedPath = null;
   window.GBOutlinerThumbnails?.detachWithin?.(container);
+  for (const thumb of _folderPreviewObserved) {
+    if (thumb.isConnected && !container.contains(thumb)) continue;
+    _folderPreviewObserver.unobserve(thumb);
+    _folderPreviewObserved.delete(thumb);
+  }
+  container._folderGridRowsCleanup?.();
+  container._folderGridRowsCleanup = null;
   container.innerHTML = '';
   if (resetScrollTop) container.scrollTop = 0;
   const layoutClass = FOLDER_LAYOUT_CLASSES[_folderLayout] || 'grid-layout';
@@ -1604,7 +1688,7 @@ function renderFolderGrid(opts) {
     if (_folderLayout === 'waterfall') {
       _scheduleWaterfallLayout();
       _ensureWaterfallResizeObserver();
-    }
+    } else if (_folderLayout === 'grid') _folderObserveGridRows(container);
     tagLoadPromise?.then(() => {
       if (!renderStillCurrent()) return;
       window.MeldexEmbeddedMetadata?.refreshFolderTags?.(container);
@@ -1620,7 +1704,7 @@ function renderFolderGrid(opts) {
     for (; nextRenderIndex < endIndex; nextRenderIndex++) {
       const item = filteredItems[nextRenderIndex];
       const idx = nextRenderIndex;
-    const el = _folderCreateItemCard(item, idx, { container, filteredItems, preserveSelectedPaths, showThumbForLayout, isListLayout, compactList, showName, showSize, showDate, showType, showDimensions, showRating, showTags });
+    const el = _folderCreateItemCard(item, idx, { container, filteredItems, preserveSelectedPaths, showThumbForLayout, showDocumentThumb: showThumb, isListLayout, compactList, showName, showSize, showDate, showType, showDimensions, showRating, showTags });
     fragment.appendChild(el);
     }
     (stagedCards && !firstChunk ? stagedCards : container).appendChild(fragment);
