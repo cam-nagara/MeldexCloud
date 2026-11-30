@@ -37,6 +37,15 @@ html[data-single-window="1"] .gb-column-handle,
 html[data-single-window="1"] .gb-split-handle {
   display: none !important;
 }
+html[data-standalone-app="chat"] #main-area,
+html[data-standalone-app="chat"] #activity-bar-right,
+html[data-standalone-app="chat"] #right-resize-handle { display: none !important; }
+html[data-standalone-app="chat"] #center-area { min-width: 0; width: 100%; }
+html[data-standalone-app="chat"] #right-panel,
+html[data-standalone-app="chat"] #right-panel.open { display: flex !important; width: 100% !important; border-left: 0; }
+html[data-standalone-app="chat"] #rp-chat.active { display: flex !important; }
+html[data-standalone-app="chat"] #right-panel-tabs { flex: 0 0 auto; }
+html[data-standalone-app="chat"] #right-panel-tabs .rp-tab:not([data-rp-tab="chat"]) { display: none !important; }
 /* .visible 等の状態変化で再表示されないよう #app-toolbar の
    visible ステートも明示的に打ち消す。 */
 html[data-single-window="1"] #app-toolbar.visible {

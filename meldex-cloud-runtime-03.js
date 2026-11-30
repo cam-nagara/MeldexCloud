@@ -25,7 +25,7 @@
   });
   const PREBUILT_SPLIT_BUNDLES = {
     'meldex-core.js': { file: 'meldex-core.bundle.js', hash: 'ce62de4978ca', parts: { 'meldex-core.bundle.part01.js': 'b5e9308e8ef0', 'meldex-core.bundle.part02.js': '540d0c692f69', 'meldex-core.bundle.part03.js': '12fb4a0b8b7a', 'meldex-core.bundle.part04.js': 'ba20b69497e1', 'meldex-core.bundle.part05.js': '5496e4591447', 'meldex-core.bundle.part06.js': 'c15c816348d2' } },
-    'gb-app.js': { file: 'gb-app.bundle.js', hash: '813856b9653d', parts: { 'gb-app.bundle.part01.js': 'ba84d8ad5abb', 'gb-app.bundle.part02.js': '3c600e293fe9', 'gb-app.bundle.part03.js': '8017f3b46982', 'gb-app.bundle.part04.js': '8f2dd270f11a', 'gb-app.bundle.part05.js': '276d7b7f3223', 'gb-app.bundle.part06.js': '6ba6b9e399a4', 'gb-app.bundle.part07.js': 'a1c7df0913eb', 'gb-app.bundle.part08.js': '746e1e80f383' } },
+    'gb-app.js': { file: 'gb-app.bundle.js', hash: 'e63c86d9787a', parts: { 'gb-app.bundle.part01.js': 'ba84d8ad5abb', 'gb-app.bundle.part02.js': '3c600e293fe9', 'gb-app.bundle.part03.js': '8017f3b46982', 'gb-app.bundle.part04.js': '80fbaa13977c', 'gb-app.bundle.part05.js': '80abc9774114', 'gb-app.bundle.part06.js': '2483c4f19f04', 'gb-app.bundle.part07.js': 'b5f71c741f88', 'gb-app.bundle.part08.js': '2cc002094717' } },
     'gb-theme-manager.js': { file: 'gb-theme-manager.bundle.js', hash: 'f4198275db7b', parts: { 'gb-theme-manager.bundle.part01.js': '7035c2a02c41', 'gb-theme-manager.bundle.part02.js': 'd149cbe8b78d', 'gb-theme-manager.bundle.part03.js': '26694ab11826', 'gb-theme-manager.bundle.part04.js': '7c4746716d40' } },
     'gb-outliner.js': { file: 'gb-outliner.bundle.js', hash: 'e11fa061b9c2', parts: { 'gb-outliner.bundle.part01.js': '18fd5c1e9d54', 'gb-outliner.bundle.part02.js': 'c79410b1e436', 'gb-outliner.bundle.part03.js': '64d44ef60a96', 'gb-outliner.bundle.part04.js': '481ca2870d83', 'gb-outliner.bundle.part05.js': '6fe8436aeb45', 'gb-outliner.bundle.part06.js': '55844a995ac1', 'gb-outliner.bundle.part07.js': 'b6adcac94b39', 'gb-outliner.bundle.part08.js': '55ad5cef88d0', 'gb-outliner.bundle.part09.js': '1b9c225d8a1b' } },
     'gb-data-access-dropbox-fileops.js': { file: 'gb-data-access-dropbox-fileops.bundle.js', hash: 'f50a3c0015ce', parts: { 'gb-data-access-dropbox-fileops.bundle.part01.js': 'da568a657592', 'gb-data-access-dropbox-fileops.bundle.part02.js': 'ae8d1a879144', 'gb-data-access-dropbox-fileops.bundle.part03.js': '590c85fc0d8d', 'gb-data-access-dropbox-fileops.bundle.part04.js': 'b5ab165b3b59', 'gb-data-access-dropbox-fileops.bundle.part05.js': '6378d922e9b2', 'gb-data-access-dropbox-fileops.bundle.part06.js': '7af553cce13e', 'gb-data-access-dropbox-fileops.bundle.part07.js': '788b93f5b620' } },
@@ -176,6 +176,143 @@
     _executeClassicScript(entryName, source);
   };
 })(window);
+
+;
+
+/* === standalone-entry-mode.js === */
+;
+/* Open one Meldex surface when a native standalone host starts Meldex.html.
+ *
+ * The native shell keeps the authenticated local service and the normal app
+ * data contract. This small entry module only selects the first tool pane.
+ * It intentionally does not load folders, history, tags, or other shared
+ * stores. Those services stay owned by the normal lazy panel lifecycle.
+ */
+(function () {
+  'use strict';
+
+  const params = new URLSearchParams(window.location.search || '');
+  const requested = String(params.get('standaloneApp') || '').trim().toLowerCase();
+  if (!requested) return;
+  if (requested === 'chat') {
+    document.documentElement.dataset.standaloneApp = 'chat';
+    window._gbStandaloneApp = 'chat';
+    document.title = 'Meldex チャット';
+    function openChatSurface() {
+      if (typeof window.openRightPanelTab === 'function') {
+        try { window.openRightPanelTab('chat', document.body); } catch (_) {}
+      }
+      const panel = document.getElementById('right-panel');
+      const chat = document.getElementById('rp-chat');
+      panel?.classList.add('open');
+      chat?.classList.add('active');
+      if (panel) panel.style.display = 'flex';
+      if (chat) chat.style.display = 'flex';
+      if (typeof window.switchChatMode === 'function') {
+        try { window.switchChatMode('llm', { skipModePersist: true }); } catch (_) {}
+      }
+    }
+    window.addEventListener('meldex-startup-ready', openChatSurface, { once: true });
+    if (window._meldexStartupReady) openChatSurface();
+    return;
+  }
+  // A native --file launch is translated by the host to the normal `open`
+  // and `path` query contract. gb-app owns that path open and creates the
+  // correct document tab, so this selector must not add a second blank tab.
+  if (params.has('open') && params.get('open')) return;
+
+  const TOOL_BY_APP = Object.freeze({
+    note: 'page',
+    scenario: 'scriptnote',
+    board: 'board',
+    sheet: 'database',
+    map: 'map',
+    form: 'form-app',
+    'form-app': 'form-app',
+    calendar: 'calendar',
+    schedule: 'calendar',
+    folder: 'folder',
+    outliner: 'outliner',
+    viewer: 'preview',
+  });
+  const TITLE_BY_APP = Object.freeze({
+    note: 'Meldex ノート', scenario: 'Meldex シナリオ', board: 'Meldex ボード',
+    sheet: 'Meldex シート', map: 'Meldex マップ', form: 'Meldex フォーム',
+    'form-app': 'Meldex フォーム', calendar: 'Meldex スケジュール',
+    schedule: 'Meldex スケジュール', folder: 'Meldex フォルダ',
+    outliner: 'Meldex フォルダツリー', viewer: 'Meldex ビューワー',
+  });
+  const tool = TOOL_BY_APP[requested];
+  if (!tool) return;
+
+  document.documentElement.dataset.standaloneApp = requested;
+  window._gbStandaloneApp = requested;
+  document.title = TITLE_BY_APP[requested] || document.title;
+  window._gbSingleWindow = true;
+  document.documentElement.dataset.singleWindow = '1';
+  window._skipLastViewSave = true;
+
+  function connectStandaloneFolderPicker() {
+    if (requested !== 'folder') return;
+    const grid = document.getElementById('folder-grid');
+    const empty = grid?.querySelector('.gb-empty-state');
+    if (!empty || empty.querySelector('[data-e2e-id="standalone-folder-open"]')) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'gb-btn gb-btn-sm';
+    button.dataset.e2eId = 'standalone-folder-open';
+    button.textContent = 'フォルダを開く';
+    button.addEventListener('click', async () => {
+      if (typeof window.GBFolderPicker?.pickFolder !== 'function') {
+        if (typeof window.showStatus === 'function') window.showStatus('フォルダ選択を利用できません', true);
+        return;
+      }
+      const selected = await window.GBFolderPicker.pickFolder({ title: 'フォルダを開く', dialogVariant: 'standard' });
+      const path = selected?.path || selected?.relativePath || '';
+      if (!path || typeof window.openFolder !== 'function') return;
+      const label = String(path).split(/[\\/]/).pop() || 'フォルダ';
+      await window.openFolder(label, path, { skipSaveLastView: true });
+    });
+    empty.appendChild(button);
+  }
+
+  let opened = false;
+  function open() {
+    if (opened) return true;
+    try {
+      let result;
+      if (['calendar', 'schedule'].includes(requested)) {
+        const mainCalId = localStorage.getItem('main-calendar-id');
+        const mainCalPath = (mainCalId && typeof window._fileIdToPath === 'function' ? window._fileIdToPath(mainCalId) : '')
+          || localStorage.getItem('main-calendar-path') || '';
+        if (mainCalPath && typeof window.openCalendarFile === 'function') {
+          const label = String(mainCalPath).split(/[\\/]/).pop()?.replace(/\.json$/i, '') || 'スケジュール';
+          result = window.openCalendarFile(label, mainCalPath, { preferTargetPane: true, standaloneEntry: true });
+        }
+      }
+      if (result === undefined) {
+        if (typeof window.openToolTab !== 'function') return false;
+        result = window.openToolTab(tool, { preferTargetPane: true, standaloneEntry: true });
+      }
+      if (result === false) return false;
+      opened = true;
+      if (requested === 'folder') connectStandaloneFolderPicker();
+      window.dispatchEvent(new CustomEvent('meldex-standalone-entry-opened', {
+        detail: { app: requested, tool },
+      }));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // gb-app emits this after its normal startup/initial URL handling. This is
+  // one bounded entry point, so a surface never races shared pane restoration.
+  window.addEventListener('meldex-startup-ready', open, { once: true });
+  if (window._meldexStartupReady) open();
+
+  window.MeldexStandaloneEntry = Object.freeze({ app: requested, tool, open });
+}());
 
 ;
 

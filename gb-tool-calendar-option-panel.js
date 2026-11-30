@@ -76,11 +76,12 @@
   }
 
   function _calOpenDetailPanel() {
+    const source = window._gbSingleWindow ? { surface: 'main' } : undefined;
     if (typeof _openDetailRightPanel === 'function') {
-      return _openDetailRightPanel();
+      return _openDetailRightPanel(source);
     }
     if (typeof openRightPanelTab === 'function') {
-      openRightPanelTab('detail');
+      openRightPanelTab('detail', source);
       return true;
     }
     if (typeof switchRightTab === 'function') {

@@ -919,6 +919,7 @@
     { type: 'form-app', label: 'フォーム', icon: 'clipboardList' },
     { type: 'map', label: 'マップ', icon: 'map' },
     { type: 'calendar', label: 'スケジュール', icon: 'calendar' },
+    { type: 'chat', label: 'チャット', icon: 'messagesSquare', standalone: 'Meldex.html?single=1&standaloneApp=chat' },
     { type: 'preview', label: 'ビューワー', icon: 'panelTop', standalone: 'viewer.html' },
   ]);
 
@@ -1041,6 +1042,7 @@
   function _rightRailStandaloneUrl(tab) {
     const type = tab?.type || '';
     if (type === 'preview') return 'viewer.html';
+    if (type === 'chat') return 'Meldex.html?single=1&standaloneApp=chat';
     return '';
   }
 

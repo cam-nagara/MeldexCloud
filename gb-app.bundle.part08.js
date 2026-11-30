@@ -1,3 +1,27 @@
+    if (done) return;
+    done = true;
+    if (timer) clearTimeout(timer);
+    iframe.removeEventListener('load', finish);
+    iframe.removeEventListener('error', finish);
+    if (_iframeLoadingTrackers.get(key) === finish) _iframeLoadingTrackers.delete(key);
+    hideLoading(loading);
+  };
+  _iframeLoadingTrackers.set(key, finish);
+  iframe.addEventListener('load', finish);
+  iframe.addEventListener('error', finish);
+  timer = setTimeout(finish, Number.isFinite(options.timeoutMs) ? options.timeoutMs : 15000);
+}
+
+// サーバーへの定期ハートビート（exe版: ブラウザ閉じたらサーバー自動終了用）
+let _heartbeatTimer = null;
+let _heartbeatInFlight = null;
+let _webclipDirectoryRevision = null;
+
+function _isHeartbeatCloudMode() {
+  return window.MeldexRuntimeAdapter?.isBrowserDataMode?.()
+    || document.body?.dataset?.cloudMode === 'dropbox'
+    || document.body?.dataset?.cloudMode === 'browser';
+}
 
 // クイックメモ・Xブックマーク・Xアカウントの保存先シートへ、選んだシートテンプレートを
 // 適用する（保存の完了は本体の定期確認で受け取る）。適用済みのシートは記録で飛ばされる。

@@ -40,6 +40,7 @@
       link.hidden = code.hidden = instructions.hidden = retry.hidden = true;
       body.append(status, instructions, code, link, finish, retry, local);
       let modal, nativeDialog, timer = 0, busy = false;
+      let expiresAt = 0;
       function close(result) {
         clearTimeout(timer);
         document.removeEventListener('visibilitychange', onVisible);
@@ -105,6 +106,7 @@
             ? window.MeldexDropboxAuth.getValidSession() : window.MeldexDropboxAuth.getSession());
           if (window.MeldexDropboxAuth.hasConnection(session)) { close(); return; }
           const pending = await broker.createHandoff();
+          expiresAt = pending.expiresAt;
           const url = new URL(pending.bridgeUrl);
           link.href = 'googlechromes://' + url.host + url.pathname + url.search + url.hash;
           code.textContent = pending.userCode;
@@ -120,7 +122,10 @@
         finally { busy = false; }
       }
       function onVisible() {
-        if (broker.manualCompletion) return;
+        if (broker.manualCompletion) {
+          if (document.visibilityState === 'visible' && expiresAt && Date.now() >= expiresAt) refresh();
+          return;
+        }
         if (document.visibilityState === 'visible') { clearTimeout(timer); if (link.hidden) refresh(); else poll(); }
         else clearTimeout(timer);
       }

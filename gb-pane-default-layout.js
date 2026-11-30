@@ -157,14 +157,17 @@
     if (typeof GBLayout === 'undefined' || typeof GBTabs === 'undefined') return null;
     const mainPane = options?.mainPane || GBLayout.createPaneNode('pane-main', [], -1);
     const ratios = _dockRatios();
+    const standalone = !!document.documentElement?.dataset?.standaloneApp;
 
     mainPane.meldexRole = 'main';
     mainPane.tabs = [_tab('フォルダ', 'folder')];
     mainPane.activeTabIndex = 0;
 
-    const leftPane = _pane([_tab('フォルダツリー', 'outliner')]);
+    // 単独アプリでは左の共有フォルダツリーを初期化しない。
+    // 明示的に outliner を開いた場合は openToolTab がメインペインへ載せる。
+    const leftPane = _pane(standalone ? [] : [_tab('フォルダツリー', 'outliner')]);
     leftPane.meldexRole = 'left-sidebar';
-    const leftDock = _dock(leftPane, { collapsed: false, popupWidth: ratios.leftWidth });
+    const leftDock = _dock(leftPane, { collapsed: standalone, popupWidth: ratios.leftWidth });
     leftDock.meldexRole = 'left-sidebar';
 
     const rightDefaults = window.GBRailContract?.defaults?.() || [

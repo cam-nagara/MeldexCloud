@@ -2238,6 +2238,7 @@
       link.hidden = code.hidden = instructions.hidden = retry.hidden = true;
       body.append(status, instructions, code, link, finish, retry, local);
       let modal, nativeDialog, timer = 0, busy = false;
+      let expiresAt = 0;
       function close(result) {
         clearTimeout(timer);
         document.removeEventListener('visibilitychange', onVisible);
@@ -2303,6 +2304,7 @@
             ? window.MeldexDropboxAuth.getValidSession() : window.MeldexDropboxAuth.getSession());
           if (window.MeldexDropboxAuth.hasConnection(session)) { close(); return; }
           const pending = await broker.createHandoff();
+          expiresAt = pending.expiresAt;
           const url = new URL(pending.bridgeUrl);
           link.href = 'googlechromes://' + url.host + url.pathname + url.search + url.hash;
           code.textContent = pending.userCode;
@@ -2318,7 +2320,10 @@
         finally { busy = false; }
       }
       function onVisible() {
-        if (broker.manualCompletion) return;
+        if (broker.manualCompletion) {
+          if (document.visibilityState === 'visible' && expiresAt && Date.now() >= expiresAt) refresh();
+          return;
+        }
         if (document.visibilityState === 'visible') { clearTimeout(timer); if (link.hidden) refresh(); else poll(); }
         else clearTimeout(timer);
       }
@@ -52436,7 +52441,14 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
   async function _enterLegacyMode() {
     document.body.dataset.cloudMode = 'legacy';
     delete document.body.dataset.cloudReadonly;
-    await window.MeldexStorageAdapter?.describeWorkspace?.().catch(() => null);
+    // 単独アプリは明示された機能入口が共有データを要求するまで、
+    // 初回ワークスペース情報（home-folder）を読み込まない。
+    // Cloud/通常起動では従来どおり認証済みワークスペースを準備する。
+    const standaloneLocal = !!document.documentElement?.dataset?.standaloneApp
+      && _isLocalAppHost();
+    if (!standaloneLocal) {
+      await window.MeldexStorageAdapter?.describeWorkspace?.().catch(() => null);
+    }
     if (_isLocalConflictMonitorHost()) _startCloudHealthMonitor();
     return true;
   }
@@ -52488,12 +52500,25 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
 
   async function prepareLaunch() {
     if (_completeAuthPopup({ handled: false })) return false;
+    // The reconnect tab uses the normal Dropbox redirect URI. Keep the launch
+    // choice in this tab across the OAuth round trip, without changing PWA preferences.
+    let reconnect = location.hash === '#dropbox-handoff-reconnect';
+    const reconnectKey = 'meldex-dropbox-handoff-reconnect';
+    function clearReconnect() {
+      if (reconnect) try { sessionStorage.removeItem(reconnectKey); } catch {}
+    }
+    try {
+      if (reconnect) {
+        sessionStorage.setItem(reconnectKey, '1');
+        history.replaceState(history.state, '', location.pathname + location.search);
+      } else reconnect = sessionStorage.getItem(reconnectKey) === '1';
+    } catch {}
     const callback = await _auth().handleRedirectCallback();
     if (_completeAuthPopup(callback)) return false;
     await window.MeldexDropboxHomeHandoff?.prepareLaunch?.({ onOpen: _hideStartupSplashForBlockingCloudUi });
     await window.MeldexDropboxSessionBroker?.prepareLaunch?.({ onOpen: _hideStartupSplashForBlockingCloudUi });
     let migrationMode = null;
-    if (callback.handled && !callback.ok) {
+    if (callback.handled && !callback.ok && !reconnect) {
       await _showDropboxSetupModal(callback.error || 'Dropboxへの接続に失敗しました');
     } else if (callback.handled && callback.ok) {
       if (_runtime().hasRetiredServerConfig?.()) migrationMode = 'dropbox';
@@ -52506,7 +52531,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         return _enterLegacyMode();
       }
     } catch {}
-    const cloudHomeReady = await window.MeldexBetaRelease?.prepareCloudHomeLaunch?.();
+    const cloudHomeReady = reconnect || await window.MeldexBetaRelease?.prepareCloudHomeLaunch?.();
     if (cloudHomeReady === false) return false;
     if (_runtime().hasRetiredServerConfig?.() && !migrationMode) {
       const migration = await _showRetiredServerMigrationNotice();
@@ -52514,7 +52539,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       if (migration.switchToLegacy) return _enterLocalModeForPage();
       migrationMode = migration.mode;
     }
-    let mode = migrationMode || _runtime().getMode();
+    let mode = migrationMode || (reconnect ? 'dropbox' : _runtime().getMode());
     let hasExplicitMode = false;
     try {
       const params = new URLSearchParams(window.location.search);
@@ -52526,7 +52551,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         _runtime().setMode('browser');
         mode = 'browser';
       }
-    } else if (!migrationMode && !hasStoredMode && !hasExplicitMode) {
+    } else if (!reconnect && !migrationMode && !hasStoredMode && !hasExplicitMode) {
       const localMode = _localDataModeForPage();
       _runtime().setMode(localMode);
       mode = localMode;
@@ -52538,10 +52563,16 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       return _enterLegacyMode();
     }
 
+    let confirmReconnectFolder = reconnect;
     while (true) {
       const session = await _auth().getSession();
-      if (!_auth().getAppKey() || !_auth().getVaultPath() || !_sessionConnected(session)) {
-        const result = await _showDropboxSetupModal(callback.handled && callback.ok ? 'Dropboxへの接続が完了しました。使うフォルダを確認して「この設定で開始」を押してください。' : '');
+      if (confirmReconnectFolder || !_auth().getAppKey() || !_auth().getVaultPath() || !_sessionConnected(session)) {
+        confirmReconnectFolder = false;
+        const setupMessage = callback.handled && callback.ok
+          ? 'Dropboxへの接続が完了しました。使うフォルダを確認して「この設定で開始」を押してください。'
+          : reconnect && callback.handled ? callback.error : '';
+        const result = await _showDropboxSetupModal(setupMessage);
+        if (!result?.ok || result.switchToLegacy) clearReconnect();
         if (result?.switchToLegacy) return _enterLocalModeForPage();
         if (!result?.ok) return false;
         continue;
@@ -52552,6 +52583,8 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       if (_runtime().hasRetiredServerConfig?.()) {
         _runtime().completeRetiredServerMigration?.('dropbox');
       }
+      if (reconnect && _runtime().getMode() !== 'dropbox') _runtime().setMode('dropbox');
+      clearReconnect();
 
       try {
         const provider = window.MeldexStorageAdapter?.getProvider?.();
@@ -71775,7 +71808,8 @@ if (typeof window !== 'undefined') {
 
   async function refreshReleaseTitle() {
     const info = await getVersionInfo();
-    const title = _releaseTitle(info);
+    const title = document.documentElement?.dataset?.standaloneApp === 'chat'
+      ? 'Meldex チャット' : _releaseTitle(info);
     document.title = title;
     _setMetaName('application-name', title);
     _setMetaName('apple-mobile-web-app-title', title);

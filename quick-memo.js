@@ -477,7 +477,7 @@
     els.createMemoMenu.querySelector('button:not([hidden]):not([disabled])')?.focus();
   }
 
-  function switchMode(mode) {
+  function switchMode(mode, { focusText = true } = {}) {
     const speechAvailable = voiceAvailable();
     const nextMode = ['text', 'pen', 'voice', 'image', 'video'].includes(mode)
       && !(mode === 'voice' && isCloudMode() && !speechAvailable && !state.audioClips.length)
@@ -507,7 +507,7 @@
     els.redoBtn.style.display = '';
     updateHistoryButtons();
     renderAttachmentPreview();
-    if (state.currentMode === 'text') focusEditorSoon();
+    if (focusText && state.currentMode === 'text') focusEditorSoon();
   }
 
   function activeHistoryKind() {
@@ -849,7 +849,7 @@
     });
     state.dirty = false;
     libraryController.hide();
-    switchMode(memo.input_mode || (memo.drawing_png ? 'pen' : state.audioClips.length ? 'voice' : 'text'));
+    switchMode(memo.input_mode || (memo.drawing_png ? 'pen' : state.audioClips.length ? 'voice' : 'text'), { focusText: false });
     setStatus('過去のメモを開きました');
     loadTags();
     return true;

@@ -819,6 +819,7 @@ let _myTeamRole = 'editor';  // デフォルト（ソースフォルダ未設定
 const _myTeamRoles = {};     // { folderPath: role }
 
 async function _syncMyTeamProfile() {
+  if (document.documentElement?.dataset?.standaloneApp === 'chat' || window._gbStandaloneApp === 'chat') return;
   try { await window.MeldexDropboxProfileSync?.resolveStartupProfile?.(); } catch {}
   const name = getUsername();
   if (!name || name === 'anonymous') return;
@@ -889,12 +890,11 @@ function _hideStartupSplash() {
   if (_startupSplashHidden) return;
   _startupSplashHidden = true;
   _notifyStartupReady();
+  window._meldexStartupReady = true;
   const splash = document.getElementById('gb-splash');
-  if (!splash) return;
-  splash.style.pointerEvents = 'none';
-  splash.style.transition = 'opacity 0.3s';
-  splash.style.opacity = '0';
-  setTimeout(() => splash.remove(), 300);
-}
-
-function _withStartupTimeout(label, promise, timeoutMs, fallbackValue) {
+  if (splash) {
+    splash.style.pointerEvents = 'none';
+    splash.style.transition = 'opacity 0.3s';
+    splash.style.opacity = '0';
+    setTimeout(() => splash.remove(), 300);
+  }

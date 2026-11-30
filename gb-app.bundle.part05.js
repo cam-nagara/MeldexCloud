@@ -1,3 +1,7 @@
+  window.dispatchEvent(new CustomEvent('meldex-startup-ready'));
+}
+
+function _withStartupTimeout(label, promise, timeoutMs, fallbackValue) {
   const timeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0;
   if (!timeout) return Promise.resolve(promise);
   const startedAt = typeof _perfNowMs === 'function' ? _perfNowMs() : Date.now();
@@ -207,6 +211,7 @@ function getMyRoleForPath(filePath) {
 // 正本シート自体が未設定の場合はここで無ダイアログ自動作成される
 // （計画書§5.1「起動時同期」が自動作成のトリガーの一つ）。
 async function _primeStaffRegistrySelfUpsert() {
+  if (document.documentElement?.dataset?.standaloneApp === 'chat' || window._gbStandaloneApp === 'chat') return;
   if (!window.MeldexUserRegistry) return;
   const me = typeof getUsername === 'function' ? String(getUsername() || '').trim() : '';
   if (!me || me === 'anonymous') return;
@@ -220,16 +225,27 @@ async function _primeStaffRegistrySelfUpsert() {
 
 async function init() {
   const initStartedAt = typeof _perfNowMs === 'function' ? _perfNowMs() : Date.now();
+  const startupUrlParams = new URLSearchParams(window.location.search);
+  const standaloneApp = String(startupUrlParams.get('standaloneApp') || '').trim().toLowerCase();
+  // A surface window uses the same authenticated local service, but must not
+  // eagerly rebuild the shared folder tree, workspace roots, or history. The
+  // selected tool opens lazily through standalone-entry-mode.js.
+  const isStandaloneSurface = new Set([
+    'chat', 'note', 'scenario', 'board', 'sheet', 'map', 'form', 'form-app',
+    'calendar', 'schedule', 'folder', 'outliner', 'viewer',
+  ]).has(standaloneApp);
   // チームプロフィール同期は権限情報の更新用途。起動表示は待たず、裏で完了させる。
-  _runStartupBackground('team-profile-sync', _syncMyTeamProfile());
-  _runStartupBackground('staff-registry-self-upsert', _primeStaffRegistrySelfUpsert());
+  if (!isStandaloneSurface) {
+    _runStartupBackground('team-profile-sync', _syncMyTeamProfile());
+    _runStartupBackground('staff-registry-self-upsert', _primeStaffRegistrySelfUpsert());
+  }
 
   try {
     const initialFetchStartedAt = typeof _perfNowMs === 'function' ? _perfNowMs() : Date.now();
     const [vault, roots, homeRes] = await Promise.all([
       _withStartupTimeout('vault', apiFetch('/vault'), 5000, { path: '', name: '' }),
-      _withStartupTimeout('outliner-roots', apiFetch('/outliner-roots').catch(() => []), 5000, []),
-      _withStartupTimeout('home-folder', apiFetch('/home-folder').catch(() => ({ exists: false })), 5000, { exists: false }),
+      isStandaloneSurface ? Promise.resolve([]) : _withStartupTimeout('outliner-roots', apiFetch('/outliner-roots').catch(() => []), 5000, []),
+      isStandaloneSurface ? Promise.resolve({ exists: false }) : _withStartupTimeout('home-folder', apiFetch('/home-folder').catch(() => ({ exists: false })), 5000, { exists: false }),
     ]);
     if (typeof _logPerfEvent === 'function') {
       _logPerfEvent('startup.initial-fetches', initialFetchStartedAt, {
@@ -253,7 +269,7 @@ async function init() {
       hasHome,
       homePath: homeRes?.path || '',
     });
-    if (!vault.path && !hasRoots && !hasHome) {
+    if (!isStandaloneSurface && !vault.path && !hasRoots && !hasHome) {
       // ソースフォルダもルートもホームもない場合はウェルカム画面
       // ただしサイドバーは表示したまま（設定ボタンにアクセスできるように）
       showView('welcome');
@@ -262,7 +278,7 @@ async function init() {
     // ホームフォルダの版間共有: 起動時の共有警告・引き継ぎ提案チェック。
     // オンボーディングウィザードが出る場合はダイアログの重なりを避けて後回しにする
     // （設定画面を開いた時に loadHomeFolderSharingStatusForSettings() 経由で再チェックされる）。
-    if (!onboardingShown && window.MeldexHomeFolderSharing?.loadHomeFolderSharingStatusForSettings) {
+    if (!isStandaloneSurface && !onboardingShown && window.MeldexHomeFolderSharing?.loadHomeFolderSharingStatusForSettings) {
       _runStartupBackground(
         'home-folder-sharing-check',
         window.MeldexHomeFolderSharing.loadHomeFolderSharingStatusForSettings()
@@ -273,7 +289,7 @@ async function init() {
     document.getElementById('current-title').textContent = '';
 
     // file_id マイグレーションは初回のみだが、起動表示を止めないよう背景化する。
-    const rawMigrationPromise = _migratePathsToFileIds();
+    const rawMigrationPromise = isStandaloneSurface ? Promise.resolve(null) : _migratePathsToFileIds();
     const migrationPromise = _withStartupTimeout('file-id-migration', rawMigrationPromise, 5000, null);
 
     // 廃止された非表示機能の localStorage を一度だけ除去
@@ -284,16 +300,16 @@ async function init() {
 
     // フォルダツリーとビュー復元を並行実行
     const outlinerStartedAt = typeof _perfNowMs === 'function' ? _perfNowMs() : Date.now();
-    const outlinerPromise = Promise.resolve(loadOutliner()).finally(() => {
+    const outlinerPromise = isStandaloneSurface ? Promise.resolve(null) : Promise.resolve(loadOutliner()).finally(() => {
       if (typeof _logPerfEvent === 'function') _logPerfEvent('startup.loadOutliner.promise', outlinerStartedAt);
     });
-    const linkDictPromise = loadLinkDict();
+    const linkDictPromise = isStandaloneSurface ? Promise.resolve(null) : loadLinkDict();
 
     // URLパラメータによる初期表示（新しいタブ/ウィンドウで開く用）
-    let restored = onboardingShown;
+    let restored = isStandaloneSurface || onboardingShown;
     let openedCloudStartupHome = false;
     const restoredByPaneLayout = _paneLayoutRestoredFromStorage();
-    const urlParams = new URLSearchParams(window.location.search);
+    const urlParams = startupUrlParams;
     const openType = urlParams.get('open');
     const openPath = urlParams.get('path');
     const openLabel = urlParams.get('label') || (openPath ? openPath.split('/').pop() : '');
@@ -406,17 +422,25 @@ async function init() {
     }
 
     // 起動後の重い補助処理は背景で継続し、表示を先に返す。
-    _scheduleStartupDatabaseViewTabsRepair();
+    if (!isChatStandalone) _scheduleStartupDatabaseViewTabsRepair();
     _hideStartupSplash();
+    if (isChatStandalone) {
+      if (typeof openRightPanelTab === 'function') openRightPanelTab('chat');
+      if (typeof switchChatMode === 'function') switchChatMode('llm', { skipModePersist: true });
+    }
     if (typeof _logPerfEvent === 'function') {
       _logPerfEvent('startup.visible', initStartedAt, { restored });
     }
-    _runStartupBackground('file-id-migration-finalize', rawMigrationPromise.then(() => _migratePathsToFileIds()), () => {
+    _runStartupBackground('file-id-migration-finalize', isChatStandalone ? Promise.resolve(null) : rawMigrationPromise.then(() => _migratePathsToFileIds()), () => {
       if (state.currentDbPath && typeof _refreshDbViewConfigAfterHistory === 'function') {
         _refreshDbViewConfigAfterHistory(state.currentDbPath);
       }
     });
     _runStartupBackground('post-init-ready', Promise.allSettled([migrationPromise, outlinerPromise, linkDictPromise]), () => {
+      if (isChatStandalone) {
+        showStatus('チャット準備完了');
+        return;
+      }
       initGlobalFilterBar();
       _runStartupBackground('outliner-startup-refresh', _refreshOutlinerAfterStartupReady(), () => {
         if (openedCloudStartupHome) highlightOutlinerNode(homeRes.path);
@@ -874,27 +898,3 @@ function _selectScreenshotRegionFromCanvas(canvas) {
       extraClass: 'screenshot-region-shell',
       geometryKey: 'screenshot-region-selector',
       minWidth: '0',
-      initialFocus: stage,
-      returnFocus: restoreFocusTo || undefined,
-      closeLabel: '範囲選択を閉じる',
-      closeOnEsc: true,
-      closeOnOverlay: true,
-      onClose: () => {
-        if (cleaned) return;
-        cleaned = true;
-        document.removeEventListener('keydown', onKeyDown);
-        resolve(result);
-      },
-    });
-    const overlay = modalApi.overlay;
-    overlay.classList.add('modal-overlay', 'screenshot-region-overlay');
-    overlay.dataset.e2eId = 'screenshot-region-overlay';
-    overlay.style.zIndex = '5000';
-    overlay._screenshotRegionModalApi = modalApi;
-    modalApi.modal.dataset.e2eId = 'screenshot-region-shell';
-    modalApi.footer.classList.add('screenshot-region-actions');
-    modalApi.open();
-  });
-}
-
-async function captureScreenshot(mode) {

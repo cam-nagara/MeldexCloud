@@ -43,6 +43,7 @@
     const activeTab = pane.tabs[pane.activeTabIndex];
     const contentEl = paneInfo.contentEl;
     const tabType = activeTab.type;
+    if (window._gbStandaloneApp && pane.meldexRole === 'left-sidebar' && tabType === 'outliner') return;
     contentEl.querySelectorAll(':scope > .gb-pending-create-view').forEach(el => el.remove());
 
     if (window.MeldexStartupTabGuard?.deferMount?.(pane, contentEl, activeTab, tabType, currentPane => _mountPaneContent(currentPane))) return;
@@ -111,7 +112,8 @@
     if (rpContainerId) {
       const mountedLive = _mountLegacyLikeTab(pane, contentEl, activeTab, tabType, rpContainerId, options);
       // 初回マウント時の初期化
-      if (mountedLive) _initRpTool(tabType, options);
+      if (mountedLive && !(window._gbStandaloneApp && tabType === 'annotation'
+        && !_isPaneActuallyVisible(pane.id))) _initRpTool(tabType, options);
       return;
     }
 
@@ -229,6 +231,19 @@
   }
 
   function _mountLegacyLikeTab(pane, contentEl, tab, tabType, containerId, options) {
+    if (window._gbStandaloneApp === 'chat' && tabType === 'chat') {
+      const chat = document.getElementById(containerId);
+      const panel = document.getElementById('right-panel');
+      if (chat && panel) {
+        if (chat.parentNode !== panel) panel.appendChild(chat);
+        panel.classList.add('open');
+        chat.classList.add('active');
+        chat.style.setProperty('display', 'flex', 'important');
+        _containerPane[containerId] = pane.id;
+        _initRpTool(tabType, options);
+        return true;
+      }
+    }
     // これから載せる containerId は退避対象から外す（同一コンテンツのまま active 切替時に
     // detach→reattach が発生して click 配信を阻害するのを防ぐ）。
     _retractLegacyFromPane(contentEl, containerId);

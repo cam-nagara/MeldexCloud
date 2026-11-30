@@ -1606,6 +1606,7 @@ let _myTeamRole = 'editor';  // デフォルト（ソースフォルダ未設定
 const _myTeamRoles = {};     // { folderPath: role }
 
 async function _syncMyTeamProfile() {
+  if (document.documentElement?.dataset?.standaloneApp === 'chat' || window._gbStandaloneApp === 'chat') return;
   try { await window.MeldexDropboxProfileSync?.resolveStartupProfile?.(); } catch {}
   const name = getUsername();
   if (!name || name === 'anonymous') return;

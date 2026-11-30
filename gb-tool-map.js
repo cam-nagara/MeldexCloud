@@ -34,7 +34,20 @@ class MapAppComponent extends ToolComponent {
       this.el.replaceChildren();
       const message = document.createElement('p'); message.textContent = this._tab()?.state?.pendingCreate ? 'マップを作成しています…' : 'マップを作成するか、フォルダツリーから開いてください。';
       this.el.append(message);
-      if (!this._tab()?.state?.pendingCreate) this.el.append(this._button('マップを作成', () => addPanelMenuTool('map', { paneId: this.paneId })));
+      if (!this._tab()?.state?.pendingCreate) {
+        this.el.append(this._button('マップを作成', () => addPanelMenuTool('map', { paneId: this.paneId })));
+        this.el.append(this._button('既存のマップを開く', async () => {
+          const selected = await apiPost('/open-file-dialog', {
+            title: 'マップファイルを開く',
+            filetypes: [['Meldexマップ', '*.mel-map'], ['すべてのファイル', '*.*']],
+          }, { silentError: true });
+          const path = selected?.path || '';
+          if (!path) return;
+          const label = String(path).split(/[\\/]/).pop() || 'マップ';
+          const opened = await openMapApp(path, label, { paneId: this.paneId, skipNavPush: true });
+          if (opened !== false) GBTabs.closeTab(this.paneId, this.tabId, { skipHistory: true });
+        }));
+      }
     }
     this.view?._resize();
     this._syncDetailPanel();

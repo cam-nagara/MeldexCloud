@@ -1,7 +1,9 @@
 }
 
-try { renderFavorites(); } catch (e) { console.warn('renderFavorites failed during startup', e); }
-try { updateRecentItems(); } catch (e) { console.warn('updateRecentItems failed during startup', e); }
+if (!document.documentElement?.dataset?.standaloneApp) {
+  try { renderFavorites(); } catch (e) { console.warn('renderFavorites failed during startup', e); }
+  try { updateRecentItems(); } catch (e) { console.warn('updateRecentItems failed during startup', e); }
+}
 
 // ==============================
 // スマートDB
@@ -196,7 +198,9 @@ async function renderHomeFolderTree(options = {}) {
 
 // デスクトップ付箋の小窓にはフォルダツリーが無い。ホームフォルダの一覧取得は本体側だけで行う
 // （付箋の枚数だけ保存フォルダ全体の走査が並走し、本体の起動が待たされる）。
-if (!((typeof _isTrayAnnotationHost === 'function' && _isTrayAnnotationHost()) || (typeof _isTrayAnnotationBarHost === 'function' && _isTrayAnnotationBarHost()))) loadHomeFolder();
+if (!((typeof _isTrayAnnotationHost === 'function' && _isTrayAnnotationHost())
+  || (typeof _isTrayAnnotationBarHost === 'function' && _isTrayAnnotationBarHost())
+  || !!document.documentElement?.dataset?.standaloneApp)) loadHomeFolder();
 
 // ホームフォルダへのドロップ対応
 (function() {

@@ -3,8 +3,7 @@
   const $ = id => document.getElementById(id);
   const broker = window.MeldexDropboxSessionBroker;
   let exportRevision = 0;
-  async function localTransfer() {
-    const revision = exportRevision;
+  async function localTransfer(revision) {
     const handoff = window.MeldexDropboxHomeHandoff;
     const exported = await handoff.prepareExport(handoff.requestFromUrl());
     if (revision !== exportRevision) return;
@@ -35,20 +34,26 @@
     };
   }
   async function start() {
-    exportRevision += 1;
+    const revision = ++exportRevision;
     $('session-bridge-retry').hidden = true;
+    $('session-bridge-reconnect').hidden = true;
     $('session-bridge-confirm').hidden = true;
     if (window.top !== window.self) {
       $('session-bridge-status').textContent = '接続済みChromeの通常の画面で、引継ぎページを開いてください。';
       return;
     }
     if (new URLSearchParams(location.hash.slice(1)).has('handoff') && window.MeldexDropboxHomeHandoff?.isEnabled?.()) {
-      try { await localTransfer(); }
+      try { await localTransfer(revision); }
       catch (error) {
-        $('session-bridge-status').textContent = error.code === 'handoff_source_disconnected'
-          ? 'Meldexに接続済みのChromeで、このページを開いてください。元の接続と下書きは保持しています。'
-          : '引継ぎ情報を確認できませんでした。ホーム画面のMeldexから、もう一度開いてください。';
-        $('session-bridge-retry').hidden = false;
+        if (revision !== exportRevision) return;
+        const disconnected = error.code === 'handoff_source_disconnected';
+        const expired = error.code === 'handoff_expired';
+        $('session-bridge-status').textContent = disconnected
+          ? 'このChromeにMeldexのDropbox接続情報がありません。別のタブで再接続し、使うフォルダの設定を終えてから、このタブに戻って「もう一度確認」を押してください。'
+          : expired ? '引継ぎの有効時間が過ぎました。ホーム画面のMeldexへ戻り、「Chromeの接続を引き継ぐ」をもう一度押してください。'
+            : '引継ぎ情報を確認できませんでした。ホーム画面のMeldexから、もう一度開いてください。';
+        $('session-bridge-reconnect').hidden = !disconnected;
+        $('session-bridge-retry').hidden = expired;
       }
       return;
     }
@@ -93,8 +98,10 @@
     }
   }
   $('session-bridge-retry').addEventListener('click', start);
-  window.addEventListener('meldex:dropbox-auth-session-changed', () => {
+  window.addEventListener('meldex:dropbox-auth-session-changed', event => {
     if (new URLSearchParams(location.hash.slice(1)).has('handoff')) {
+      // Wait for the explicit retry after the user finishes choosing the source folder.
+      if (event.detail?.connected && !$('session-bridge-reconnect').hidden) return;
       $('session-bridge-approve').disabled = true;
       start();
     }

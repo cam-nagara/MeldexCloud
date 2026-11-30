@@ -253,9 +253,14 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
       document.documentElement.dataset.singleWindow = '1';
       window._skipLastViewSave = true;
     }
+    if (sp.get('standaloneApp') === 'chat') {
+      document.documentElement.dataset.standaloneApp = 'chat';
+      window._gbStandaloneApp = 'chat';
+      document.title = 'Meldex チャット';
+    }
   } catch (e) {}
 })();
-</script><script src="meldex-cloud-runtime-03.js?v=eaa2c1095bcd6284"></script><script src="gb-cloud-runtime-config.js?v=e271432e40ed0e72"></script><script src="meldex-cloud-runtime-04.js?v=040816d0960f89a8"></script>
+</script><script src="meldex-cloud-runtime-03.js?v=0d7956b4454f115b"></script><script src="gb-cloud-runtime-config.js?v=d38d62f13867663f"></script><script src="meldex-cloud-runtime-04.js?v=43c56c4e3f70a16a"></script>
 
 
 
@@ -339,7 +344,7 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
 
 
 
-<link rel="stylesheet" href="meldex-cloud-core.css?v=7c9f3bf1661c49c7">
+<link rel="stylesheet" href="meldex-cloud-core.css?v=13de12e46b34385f">
 </head>
 <body>
 <div id="gb-splash" style="position:fixed;inset:0;z-index:9999;background:var(--bg,#1e1e1e);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;">
@@ -904,7 +909,7 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
   <div class="ab-sep"></div>
   <button id="rab-history" type="button" title="履歴" aria-label="履歴" aria-pressed="false" data-action="toggleRightPanelTab('history')"><span class="ico ico-history"></span></button>
 </div>
-<script src="meldex-cloud-runtime-06.js?v=74b5dd9509b7ff5f"></script>
+<script src="meldex-cloud-runtime-06.js?v=b383eb4c4eb2bf93"></script>
 
 
 
@@ -1035,7 +1040,7 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
   }
 })();
 </script>
-<script src="meldex-cloud-runtime-07.js?v=e2ea1e38608051d3"></script>
+<script src="meldex-cloud-runtime-07.js?v=b4afd44016c3aed3"></script>
 
 
 

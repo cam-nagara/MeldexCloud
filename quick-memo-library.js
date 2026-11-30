@@ -395,7 +395,7 @@
       await options.beforeNavigate?.();
       options.editorView.style.display = 'none';
       options.listView.style.display = '';
-      options.search.focus();
+      options.backButton.focus({ preventScroll: true });
       await load(true);
     }
 

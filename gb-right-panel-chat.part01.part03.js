@@ -424,6 +424,7 @@ async function _setChatSourceFolder(sourceFolder, options = {}) {
   const run = () => {
     // デスクトップ付箋の小窓にはチャットが無い。対象フォルダ候補の収集を走らせない。
     if ((typeof _isTrayAnnotationHost === 'function' && _isTrayAnnotationHost()) || (typeof _isTrayAnnotationBarHost === 'function' && _isTrayAnnotationBarHost())) return;
+    if (document.documentElement?.dataset?.standaloneApp === 'chat') return;
     _initChatSourceFolderSelector();
     const select = document.getElementById('chat-source-folder');
     if (!select || select._chatSourceFolderBound) return;

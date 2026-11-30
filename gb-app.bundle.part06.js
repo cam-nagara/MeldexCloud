@@ -1,3 +1,27 @@
+      initialFocus: stage,
+      returnFocus: restoreFocusTo || undefined,
+      closeLabel: '範囲選択を閉じる',
+      closeOnEsc: true,
+      closeOnOverlay: true,
+      onClose: () => {
+        if (cleaned) return;
+        cleaned = true;
+        document.removeEventListener('keydown', onKeyDown);
+        resolve(result);
+      },
+    });
+    const overlay = modalApi.overlay;
+    overlay.classList.add('modal-overlay', 'screenshot-region-overlay');
+    overlay.dataset.e2eId = 'screenshot-region-overlay';
+    overlay.style.zIndex = '5000';
+    overlay._screenshotRegionModalApi = modalApi;
+    modalApi.modal.dataset.e2eId = 'screenshot-region-shell';
+    modalApi.footer.classList.add('screenshot-region-actions');
+    modalApi.open();
+  });
+}
+
+async function captureScreenshot(mode) {
   let stream = null;
   let hideState = null;
   try {
@@ -874,27 +898,3 @@ window.addEventListener('message', (e) => {
       });
       return;
     }
-    const annClientId = msg.annClientId || ('pending-note-' + Date.now().toString(36));
-    const noteData = { x: msg.x, y: msg.y, width: 180, height: 100, text: '', html: '', user: getUsername() };
-    if (embedded && typeof _dispatchEmbeddedAnnotationMessage === 'function') {
-      _dispatchEmbeddedAnnotationMessage({
-        type: 'ann-add-note',
-        item: {
-          id: annClientId,
-          type: 'comment',
-          shape: 'sticky',
-          data: noteData,
-          color: msg.color || ann.color,
-          opacity: 1,
-          user: getUsername(),
-          created: new Date().toISOString(),
-        },
-      });
-    }
-    apiPost('/annotations', {
-      target_path: msg.targetPath || ann.targetPath,
-      type: 'comment', shape: 'sticky',
-      data: noteData, color: msg.color || ann.color, opacity: 1, user: getUsername(),
-    }).then(res => {
-      if (res?.id && typeof _pushAnnotationCreateHistory === 'function') {
-        _pushAnnotationCreateHistory(res.id, 'アノテート: 付箋追加', msg.targetPath || ann.targetPath).catch(() => {});

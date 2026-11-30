@@ -413,23 +413,24 @@
         : null;
       if (existingGlobal) {
         _activateToolPaneMatch(existingGlobal);
-        return;
+        return true;
       }
       const paneId = openOpts.paneId || _getContentPane(GBLayout.activePane);
-      if (!paneId) return;
+      if (!paneId) return false;
       // アクティブパネル内に同じタイプのタブがあれば切り替え
       const paneInfo = GBLayout.findNode(GBLayout.root, paneId);
       if (paneInfo) {
         const existing = paneInfo.node.tabs.find(t => t.type === toolType);
         if (existing) {
           GBTabs.activateTab(paneId, existing.id);
-          return;
+          return true;
         }
       }
       const tabId = GBTabs.addTab(paneId, labels[toolType] || toolType, toolType, '', null, {
         preferTargetPane: !!openOpts.preferTargetPane,
       });
       if (tabId) _showEmptyToolView(toolType);
+      return !!tabId;
     };
 
     // パネルメニュー経由の「常に新規タブとして追加」動作（C案 — 他のパネルセットに同種のタブがあっても新規追加する）

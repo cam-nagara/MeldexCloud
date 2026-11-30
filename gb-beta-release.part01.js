@@ -169,7 +169,8 @@
 
   async function refreshReleaseTitle() {
     const info = await getVersionInfo();
-    const title = _releaseTitle(info);
+    const title = document.documentElement?.dataset?.standaloneApp === 'chat'
+      ? 'Meldex チャット' : _releaseTitle(info);
     document.title = title;
     _setMetaName('application-name', title);
     _setMetaName('apple-mobile-web-app-title', title);

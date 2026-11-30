@@ -1,3 +1,27 @@
+    const annClientId = msg.annClientId || ('pending-note-' + Date.now().toString(36));
+    const noteData = { x: msg.x, y: msg.y, width: 180, height: 100, text: '', html: '', user: getUsername() };
+    if (embedded && typeof _dispatchEmbeddedAnnotationMessage === 'function') {
+      _dispatchEmbeddedAnnotationMessage({
+        type: 'ann-add-note',
+        item: {
+          id: annClientId,
+          type: 'comment',
+          shape: 'sticky',
+          data: noteData,
+          color: msg.color || ann.color,
+          opacity: 1,
+          user: getUsername(),
+          created: new Date().toISOString(),
+        },
+      });
+    }
+    apiPost('/annotations', {
+      target_path: msg.targetPath || ann.targetPath,
+      type: 'comment', shape: 'sticky',
+      data: noteData, color: msg.color || ann.color, opacity: 1, user: getUsername(),
+    }).then(res => {
+      if (res?.id && typeof _pushAnnotationCreateHistory === 'function') {
+        _pushAnnotationCreateHistory(res.id, 'アノテート: 付箋追加', msg.targetPath || ann.targetPath).catch(() => {});
       }
       if (embedded) reloadEmbeddedAnnotations();
       else renderNote(res.id, 'sticky', noteData, msg.color || ann.color, 1, getUsername(), res.created);
@@ -874,27 +898,3 @@ function trackIframeLoading(iframe, msg, opts) {
   let done = false;
   let timer = null;
   const finish = () => {
-    if (done) return;
-    done = true;
-    if (timer) clearTimeout(timer);
-    iframe.removeEventListener('load', finish);
-    iframe.removeEventListener('error', finish);
-    if (_iframeLoadingTrackers.get(key) === finish) _iframeLoadingTrackers.delete(key);
-    hideLoading(loading);
-  };
-  _iframeLoadingTrackers.set(key, finish);
-  iframe.addEventListener('load', finish);
-  iframe.addEventListener('error', finish);
-  timer = setTimeout(finish, Number.isFinite(options.timeoutMs) ? options.timeoutMs : 15000);
-}
-
-// サーバーへの定期ハートビート（exe版: ブラウザ閉じたらサーバー自動終了用）
-let _heartbeatTimer = null;
-let _heartbeatInFlight = null;
-let _webclipDirectoryRevision = null;
-
-function _isHeartbeatCloudMode() {
-  return window.MeldexRuntimeAdapter?.isBrowserDataMode?.()
-    || document.body?.dataset?.cloudMode === 'dropbox'
-    || document.body?.dataset?.cloudMode === 'browser';
-}
