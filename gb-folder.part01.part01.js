@@ -67,53 +67,45 @@ let _folderCheckboxDragOwner = null;
 function _folderHandleCheckboxDragMove(event) {
   const chk = _folderCheckboxDragOwner;
   const drag = chk?._folderCheckboxDrag;
-  if (!drag || drag.pointerId !== event.pointerId) return;
-  // pointerdown直後に始点上のpointermoveが届かないブラウザ経路があるため、
-  // 最初の実移動時に始点行を取り込む。クリックだけならmoved=falseのままで
-  // 通常のclickによるチェック反転を変更しない。
-  if (!drag.moved) {
-    const origin = chk.closest?.('.fv-item');
-    const originItem = origin?._folderItem;
-    if (origin && originItem && !origin.inert && originItem.path && !originItem.contained_reference
-        && !(typeof isItemLocked === 'function' && isItemLocked(originItem.path))) {
-      origin.classList.add('selected');
-      if (globalThis.MeldexFolderLarge?.active?.()) {
-        const check = origin.querySelector('.fv-check');
-        if (check && !check.checked) {
-          check.checked = true;
-          globalThis.MeldexFolderLarge.cardCheck(originItem, origin, true);
-        }
+  if (!drag || drag.pointerId !== event.pointerId || !chk.isConnected) return;
+  if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 4) return;
+  const row = document.elementFromPoint(event.clientX, event.clientY)?.closest?.('.fv-item');
+  const update = targetRow => {
+    const item = targetRow?._folderItem;
+    const check = targetRow?.querySelector('.fv-check');
+    if (!item?.path || !check || check.disabled || check.checked === drag.checked
+        || targetRow.inert || item.contained_reference || !drag.grid?.contains(targetRow)
+        || (typeof isItemLocked === 'function' && isItemLocked(item.path))) return false;
+    if (globalThis.MeldexFolderLarge?.active?.()) {
+      globalThis.MeldexFolderLarge.cardCheck(item, targetRow, drag.checked);
+    } else {
+      targetRow.classList.toggle('selected', drag.checked);
+      if (drag.checked) {
+        if (!_folderSelectedItems.some(selected => selected?.path === item.path)) _folderSelectedItems.push(item);
       } else {
-        if (!_folderSelectedItems.some(selected => selected?.path === originItem.path)) _folderSelectedItems.push(originItem);
-        _folderSelected = originItem;
+        _folderSelectedItems = _folderSelectedItems.filter(selected => selected?.path !== item.path);
       }
     }
-  }
-  const row = document.elementFromPoint(event.clientX, event.clientY)?.closest?.('.fv-item');
-  const target = row?._folderItem;
-  if (!row || !target || row.inert || !target.path || target.contained_reference
-      || (typeof isItemLocked === 'function' && isItemLocked(target.path))) return;
-  drag.moved = true;
-  row.classList.add('selected');
-  if (globalThis.MeldexFolderLarge?.active?.()) {
-    const check = row.querySelector('.fv-check');
-    if (check && !check.checked) {
-      check.checked = true;
-      globalThis.MeldexFolderLarge.cardCheck(target, row, true);
+    return true;
+  };
+  _folderOnSurface(drag.surface, () => {
+    const first = !drag.moved && update(drag.card);
+    drag.moved = true;
+    const changed = row !== drag.card && update(row);
+    if ((first || changed) && !globalThis.MeldexFolderLarge?.active?.()) {
+      _folderSelected = _folderSelectedItems.at(-1) || null;
+      _syncFolderCheckboxes();
+      _updateFolderBulkBar();
     }
-  } else {
-    if (!_folderSelectedItems.some(selected => selected?.path === target.path)) _folderSelectedItems.push(target);
-    _folderSelected = target;
-    _syncFolderCheckboxes();
-    _updateFolderBulkBar();
-  }
+  });
   event.preventDefault();
   event.stopPropagation();
 }
 document.addEventListener('pointermove', _folderHandleCheckboxDragMove, true);
 document.addEventListener('pointerup', event => {
-  if (_folderCheckboxDragOwner?._folderCheckboxDrag?.pointerId === event.pointerId) {
-    setTimeout(() => { _folderCheckboxDragOwner = null; }, 0);
+  const owner = _folderCheckboxDragOwner;
+  if (owner?._folderCheckboxDrag?.pointerId === event.pointerId) {
+    setTimeout(() => { if (_folderCheckboxDragOwner === owner) _folderCheckboxDragOwner = null; }, 0);
   }
 }, true);
 
@@ -199,10 +191,15 @@ async function openFolder(label, path, opts) {
     }
     if (!openOpts.skipShowView) showView('folder');
     if (!openOpts.skipGlobalUi && typeof applyFolderFileStyle === 'function') applyFolderFileStyle(path);
-    if (!openOpts.skipGlobalUi) {
-      const folderTitleEl = document.getElementById('folder-title');
+    if (!openOpts.skipGlobalUi || _folderIsIndependentSurface()) {
+      const folderTitleEl = folderToolbarElement('folder-title');
       if (folderTitleEl) folderTitleEl.textContent = displayLabel;
       window.MeldexFileLockBadge?.apply?.(folderTitleEl, path);
+      if (_folderIsIndependentSurface()) {
+        const icon = folderToolbarElement('toolbar-file-icon-folder');
+        if (icon) icon.dataset.fileIconPath = path;
+        window.MeldexFileIcons?.scheduleToolbarSync?.();
+      }
     }
     const currentTitleEl = document.getElementById('current-title');
     if (currentTitleEl && !openOpts.skipGlobalUi) currentTitleEl.textContent = displayLabel;
@@ -232,7 +229,7 @@ async function openFolder(label, path, opts) {
     let fetchedItems = Array.isArray(openOpts.items)
       ? openOpts.items.slice()
       : (typeof _folderFetchBrowseItems === 'function'
-        ? await _folderFetchBrowseItems(path, { isCurrent: () => !isStaleFolderLoad() })
+        ? await _folderFetchBrowseItems(path, { isCurrent: () => !isStaleFolderLoad(), forceRefresh: openOpts.forceRefresh })
         : await apiFetch('/browse?path=' + encodeURIComponent(path) + '&detail=true&all_files=true&form_hierarchy=true'));
     const browseIncomplete = fetchedItems._folderBrowseIncomplete || null;
     if (typeof isOutlinerDeletePendingPath === 'function') {
@@ -285,10 +282,8 @@ async function openFolder(label, path, opts) {
     _folderSelectedItems = [];
     const folderGridEl = _folderGridEl();
     if (folderGridEl) folderGridEl.innerHTML = '<div style="padding:24px;color:var(--fg2);">読み込みに失敗しました</div>';
-    if (!_folderIsIndependentSurface()) {
-      const folderCountEl = document.getElementById('folder-item-count');
-      if (folderCountEl) folderCountEl.textContent = '0 項目';
-    }
+    const folderCountEl = folderToolbarElement('folder-item-count');
+    if (folderCountEl) folderCountEl.textContent = '0 項目';
     if ((!openOpts.skipGlobalUi || openOpts.reportError) && typeof showStatus === 'function') {
       showStatus('フォルダ読み込みエラー: ' + (e?.message || e), true);
     }
@@ -366,9 +361,9 @@ function setFolderLayout(mode) {
   _folderLayout = mode;
   // 表示形式は開いているフォルダに保存する。フォルダを開いていない時だけ全体の初期値を変える。
   if (!window.MeldexFolderDisplaySettings?.update?.({ layout: mode })) localStorage.setItem('folder-layout', mode);
-  const select = document.getElementById('folder-layout-select');
+  const select = folderToolbarElement('folder-layout-select');
   if (select) select.value = mode;
-  window.MeldexCloudMobileExplorer?.syncLayoutFromFolder?.(mode);
+  if (!_folderIsIndependentSurface()) window.MeldexCloudMobileExplorer?.syncLayoutFromFolder?.(mode);
   // 表示形式を変えても選択は残す（以前は描き直しで選択が消えていた: 2026-11-22 M-014 フォルダパネル網羅テスト）
   const keepSelected = (Array.isArray(_folderSelectedItems) ? _folderSelectedItems : []).map(item => item?.path).filter(Boolean);
   renderFolderGrid(keepSelected.length ? { preserveSelectedPaths: keepSelected } : undefined);
@@ -690,19 +685,18 @@ function applyFolderTagFilter(tag) {
 }
 
 function _updateFolderDisplayFilterButton(cfg) {
-  // メイン画面専用のツールバー（#folder-display-btn・#folder-filter-btn等）。
-  // 独立した描画先（サブパネル等）はこのツールバーを持たないため触らない。
-  if (_folderIsIndependentSurface()) return;
   const current = cfg || (typeof getFolderDisplayConfig === 'function' ? getFolderDisplayConfig() : {});
-  const displayBtn = document.getElementById('folder-display-btn');
-  const displayIcon = document.getElementById('folder-display-icon');
-  const filterBtn = document.getElementById('folder-filter-btn');
-  const filterCount = document.getElementById('folder-filter-count');
+  const displayBtn = folderToolbarElement('folder-display-btn');
+  const displayIcon = folderToolbarElement('folder-display-icon');
+  const filterBtn = folderToolbarElement('folder-filter-btn');
+  const filterCount = folderToolbarElement('folder-filter-count');
   const icon = FOLDER_LAYOUT_ICONS[_folderLayout] || 'layoutGrid';
   if (displayIcon) {
     displayIcon.className = 'ico';
     displayIcon.innerHTML = lucide(icon, 16);
   }
+  const select = folderToolbarElement('folder-layout-select');
+  if (select) select.value = _folderLayout;
   window.syncFolderLayoutControl?.();
   if (displayBtn) {
     displayBtn.dataset.layout = _folderLayout || 'grid';
@@ -778,7 +772,7 @@ function _folderCreateItemCard(item, idx, context) {
     chk.className = 'fv-check';
     chk.dataset.e2eId = `folder-item-select-${item.path || idx}`;
     chk.setAttribute('aria-label', `フォルダ項目を選択: ${item.name || item.path || idx + 1}`);
-    // チェック欄上のドラッグはカードの移動 D&D に昇格させず、通過した行を選択する。
+    // チェック欄上のドラッグは、始点が未選択なら選択、選択済みなら解除する。
     // これにより選択操作だけで「移動できる項目がありません」を出さない。
     chk.draggable = false;
     chk.addEventListener('dragstart', (e) => { e.preventDefault(); e.stopPropagation(); });
@@ -787,9 +781,15 @@ function _folderCreateItemCard(item, idx, context) {
       e.stopPropagation();
       chk.setPointerCapture?.(e.pointerId);
       const card = chk.closest?.('.fv-item');
+      chk._folderSuppressClickAfterDrag = false;
       _folderCheckboxDragOwner = chk;
       chk._folderCheckboxDrag = {
         pointerId: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        checked: !chk.checked,
+        surface: _folderResolveRenderOverride(),
+        grid: _folderGridEl(),
         moved: false,
         card,
         cardDraggable: card ? card.draggable : null,
@@ -1378,7 +1378,7 @@ function _folderApplyCreatedItems(items, options = {}) {
   if (scroll[0] !== 0) container.scrollLeft = scroll[0];
   if (scroll[1] !== 0) container.scrollTop = scroll[1];
   _folderUpdateStatusCounts(_folderItems);
-  const count = document.getElementById('folder-item-count');
+  const count = folderToolbarElement('folder-item-count');
   if (count) count.textContent = filteredItems.length + (_folderItems.length !== filteredItems.length ? ' / ' + _folderItems.length : '') + ' 項目';
   if (typeof registerFileTypes === 'function') registerFileTypes(added);
   _syncFolderCheckboxes(); _updateFolderBulkBar();
@@ -1559,10 +1559,6 @@ function renderFolderGrid(opts) {
     ? ('gb-subpanel-folder-root ' + layoutClass)
     : layoutClass;
   _installFolderGridInteractions(container);
-  if (!_folderIsIndependentSurface()) {
-    const layoutSelect = document.getElementById('folder-layout-select');
-    if (layoutSelect) layoutSelect.value = _folderLayout;
-  }
   applyFolderZoom();
 
   _folderSelectedItems = [];
@@ -1598,10 +1594,8 @@ function renderFolderGrid(opts) {
   if (renameItem && !filteredItems.includes(renameItem)) filteredItems.unshift(renameItem);
   _folderVisibleItems = filteredItems;
   _updateFolderDisplayFilterButton(dcfg);
-  if (!_folderIsIndependentSurface()) {
-    const folderCountEl = document.getElementById('folder-item-count');
-    if (folderCountEl) folderCountEl.textContent = filteredItems.length + (_folderItems.length !== filteredItems.length ? ' / ' + _folderItems.length : '') + ' 項目';
-  }
+  const folderCountEl = folderToolbarElement('folder-item-count');
+  if (folderCountEl) folderCountEl.textContent = filteredItems.length + (_folderItems.length !== filteredItems.length ? ' / ' + _folderItems.length : '') + ' 項目';
   const isListLayout = _folderIsListLayout();
   // リスト・小はサムネイルを出さずアイコンだけ（フォルダツリーと同じ大きさ）
   const compactList = _folderLayout === 'list-small';

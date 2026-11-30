@@ -213,10 +213,8 @@
       }
       state.textContent = '読み込み中（' + (Number(listed) || 0) + '件）';
     }
-    if (!(typeof _folderIsIndependentSurface === 'function' && _folderIsIndependentSurface())) {
-      const count = document.getElementById('folder-item-count');
-      if (count) count.textContent = '読み込み中（' + (Number(listed) || 0) + '件）';
-    }
+    const count = window.folderToolbarElement?.('folder-item-count');
+    if (count) count.textContent = '読み込み中（' + (Number(listed) || 0) + '件）';
   }
 
   function newState(path) {
@@ -419,8 +417,8 @@
   }
 
   function updateCount(st) {
-    if (typeof _folderIsIndependentSurface === 'function' && _folderIsIndependentSurface()) return;
-    const el = document.getElementById('folder-item-count');
+    const grid = st.container?.classList.contains('gb-subpanel-folder-root') ? st.container : null;
+    const el = window.folderToolbarElement?.('folder-item-count', grid);
     if (st.container && st.m && !st.loadedOnce) showLoading(st);
     if (el) {
       if (st.listing || !st.loadedOnce) el.textContent = '読み込み中（' + (st.listed || 0) + '件）';
@@ -736,10 +734,6 @@
     container.className = (independent ? 'gb-subpanel-folder-root ' : '') + layoutClass + ' fv-large';
     container.style.position = 'relative';
     if (typeof _installFolderGridInteractions === 'function') _installFolderGridInteractions(container);
-    if (!independent) {
-      const select = document.getElementById('folder-layout-select');
-      if (select && typeof _folderLayout !== 'undefined') select.value = _folderLayout;
-    }
     st.inRender = true;
     try {
       if (typeof applyFolderZoom === 'function') applyFolderZoom();

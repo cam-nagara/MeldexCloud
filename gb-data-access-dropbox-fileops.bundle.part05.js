@@ -1,3 +1,5 @@
+    for (const file of files) {
+      if (file.entry_type === 'directory') continue;
       const relPath = _safeRelativeFile(file.rel_path, 'rel_path');
       // Older snapshots may contain a prepared receipt. Never roll operation
       // completion back together with user contents, or a replay could resurrect data.
@@ -896,5 +898,3 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       for (let counter = 1; await _pathExists(provider, targetPath); counter += 1) {
         targetName = `${split.stem}_${counter}${split.ext}`;
         targetPath = _joinPath(targetDir, targetName);
-      }
-      if (_isProductionFolderNotePath(targetPath)) {

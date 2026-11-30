@@ -1,3 +1,4 @@
+
 async function _deleteOutlinerTargetsSequentially(targets, options = {}) {
   const batchTargets = (Array.isArray(targets) ? targets : []).filter(item => item && item.path);
   const confirmationPayload = typeof MeldexDeleteImpactWarning !== 'undefined'
@@ -897,4 +898,3 @@ function _outlinerFolderPanelShows(folderPaths) {
   if (typeof state === 'undefined' || state.view !== 'folder' || typeof _folderPath === 'undefined' || !_folderPath) return false;
   const current = String(_folderPath).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
   return (folderPaths || []).some(path => {
-    const p = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();

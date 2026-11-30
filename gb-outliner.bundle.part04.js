@@ -1,3 +1,4 @@
+
     // Alt+D&D: フォルダリンク登録（移動ではなくリンク）
     if (e.altKey && (isFolder || isDB)) {
       const linkItems = nodes.map(n => n._nodeData).filter(d => d?.path);

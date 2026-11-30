@@ -1,3 +1,4 @@
+      if (e.clientX < rect.left + rect.width / 2) {
         tabEl.classList.add('drag-over-left');
         return;
       } else if (e.clientX < rect.right) {
@@ -897,4 +898,3 @@ async function _gbAppApiFetchDoFetch(url, requestOpts, timeoutMs, consumeRespons
     throw e;
   } finally {
     clearTimeout(timeoutId);
-    if (externalSignal && onExternalAbort) externalSignal.removeEventListener('abort', onExternalAbort);

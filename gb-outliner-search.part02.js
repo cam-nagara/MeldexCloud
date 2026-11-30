@@ -872,7 +872,7 @@ function _openMainVaultSearchPanel(panel, options) {
   const alreadyMain = panel.dataset.searchSurface === 'main';
   if (!alreadyMain) _snapshotVaultSearchSidebarOptions();
   _vaultSearchPanelUi.anchor = options.anchor;
-  if (!alreadyMain || !_vaultSearchPanelUi.trigger) _vaultSearchPanelUi.trigger = options.trigger || null;
+  if (!alreadyMain || options.trigger) _vaultSearchPanelUi.trigger = options.trigger || null;
   document.body.appendChild(panel);
   panel.dataset.searchSurface = 'main';
   panel.classList.add('search-panel-main-popup', 'open');
@@ -938,7 +938,7 @@ function openVaultSearchReplacePanel(scopePath, options = {}) {
 }
 
 function _visibleFolderSearchToolbar() {
-  const candidates = Array.from(document.querySelectorAll('#folder-toolbar, .folder-toolbar'));
+  const candidates = Array.from(document.querySelectorAll('#folder-toolbar, .folder-toolbar:not(.gb-subpanel-folder-toolbar)'));
   return candidates.find(toolbar => {
     const rect = toolbar.getBoundingClientRect();
     return toolbar.isConnected && rect.width > 0 && rect.height > 0 && getComputedStyle(toolbar).display !== 'none';

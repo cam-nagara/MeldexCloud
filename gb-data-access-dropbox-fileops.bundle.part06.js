@@ -1,3 +1,5 @@
+      }
+      if (_isProductionFolderNotePath(targetPath)) {
         throw new Error('制作管理の列定義ファイルは汎用アップロードから変更できません');
       }
       const uploadBytes = _decodeUploadData(body?.data || '');
@@ -855,46 +857,44 @@
 
 /* === gb-data-access-dropbox-fileops-copy-routes.js === */
 /* Dropbox Cloud duplicate/save-as route orchestration continuation. */
-    async function runCloudIdentityCopyOperation(provider, operation, operationId, payload, source, chooseDestination, options = {}) {
-      if (!operationId) throw Object.assign(new Error('operation_id は必須です'), { status: 400 });
-      const journal = window.MeldexCloudCopyOperationJournal;
-      if (!journal) throw Object.assign(new Error('Cloudファイル操作履歴を利用できません'), { status: 503 });
-      let formContent = null;
-      const savedResult = await journal.withFlight(provider, operationId, operation, payload, async identity => {
+    async function runBrowserCopyOperation(journal, provider, operation, operationId, payload, source, chooseDestination, options) {
+      const result = await journal.withFlight(provider, operationId, operation, payload, async identity => {
         let record = await journal.load(provider, operationId, operation, payload, identity);
-        if (record?.state === 'completed') return record.result;
-        const resuming = !!record;
-        let destPath = String(record?.intent?.destination || '');
-        let destName = _basename(destPath);
         if (!record) {
-          ({ destPath, destName } = await chooseDestination());
+          const { destPath } = await chooseDestination();
           record = await journal.prepare(provider, operationId, operation, payload, {
-            source: payload.path, destination: destPath, kind: source.kind,
-            provider_id: '', provider_rev: '', manifest_digest: '', aftercare_completed: [],
+            source: payload.path, destination: destPath, kind: source.kind, aftercare_completed: [],
           }, identity);
-          // Another screen can prepare or complete the same operation between
-          // load and prepare. Its durable destination/result owns the retry.
-          if (record?.state === 'completed') return record.result;
-          destPath = String(record?.intent?.destination || '');
-          destName = _basename(destPath);
         }
-        if (!destPath) throw new Error('prepared Cloudファイル操作の保存先が不正です');
-        const proof = record.intent.publish_proof || null;
-        const stagingPrefix = `.${_basename(destPath)}.meldex-copy-`;
-        const stagingCandidates = proof ? (await _freshDirectEntries(provider, _dirname(destPath)))
-          .map(entry => _joinPath(_dirname(destPath), entry.name))
-          .filter(path => _basename(path).startsWith(stagingPrefix) && _basename(path).endsWith('.tmp')
-            && path === proof.staging_path) : [];
-        if (stagingCandidates.length > 1) {
-          throw Object.assign(new Error('prepared Cloud複製の一時候補が複数あるため自動再開できません'), { status: 409 });
+        if (record.state === 'completed') return record.result;
+        const destPath = String(record.intent?.destination || '');
+        if (!destPath) throw new Error('コピー先を確認できません');
+        if (!record.intent.browser_published) {
+          // copyPath checks for a pre-existing destination under the OPFS write lock.
+          // An interrupted copy that already reached disk must never overwrite it on retry.
+          await provider.copyPath(payload.path, destPath);
+          record = { ...record, intent: { ...record.intent, browser_published: true } };
+          await journal.updateIntent(provider, operationId, operation, payload, record.intent);
+        } else if ((await provider.statPathFresh(destPath))?.kind !== source.kind) {
+          throw Object.assign(new Error('保存済みのコピー先を確認できません'), { status: 409 });
         }
-        // A new destination was freshly checked by chooseDestination. Atomic
-        // no-replace publication still rejects arrivals after that check. A
-        // recovered record (including one returned by a racing prepare) keeps
-        // the fresh ownership check before it can adopt any existing file.
-        const needsRecoveryCheck = resuming || !!proof || !!record.intent.provider_id;
-        const destinationExists = needsRecoveryCheck ? await _freshPathExists(provider, destPath) : false;
-        if (destinationExists && stagingCandidates.length) {
-          throw Object.assign(new Error('prepared Cloud複製のfinalとstagingが同時に存在します'), { status: 409 });
-        }
-        if (!destinationExists && stagingCandidates.length === 1) {
+        const destName = _basename(destPath);
+        await journal.runAftercare(provider, operationId, operation, payload, record, [
+          { name: 'csv-sidecars', noop: source.kind !== 'directory' && !/\.csv$/i.test(payload.path), run: () => _relocateCsvSidecars(
+            provider, payload.path, destPath, source.kind === 'directory', true,
+          ) },
+          { name: 'path-mutation-hooks', run: () => _runPathMutationHooks({
+            action: 'copy', oldPath: payload.path, newPath: destPath, isFolder: source.kind === 'directory', operationId,
+          }) },
+        ]);
+        return journal.complete(provider, operationId, operation, payload, {
+          ok: true, operation_id: operationId, new_path: destPath,
+          new_name: source.kind === 'file' ? _splitNameAndExt(destName).stem : destName,
+        });
+      });
+      if (options.includeFormContent === true && source.kind === 'file' && /\.mel-form$/i.test(result.new_path)) {
+        const file = await provider.downloadAsFile(result.new_path);
+        if (file.size <= 2 * 1024 * 1024) return { ...result, form_content: { path: result.new_path, content: await file.text() } };
+      }
+      return result;
+    }

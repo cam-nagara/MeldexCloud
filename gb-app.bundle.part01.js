@@ -575,6 +575,7 @@ function addRecent(label, path, type) {
   recent.unshift({label, path, type, time: Date.now(), ...(fid ? { file_id: fid } : {})});
   if (recent.length > RECENT_MAX) recent.length = RECENT_MAX;
   localStorage.setItem(RECENT_KEY, JSON.stringify(recent));
+  window.MeldexFolderNavigationSync?.schedule();
   rememberRailAppFile(recent[0]);
   if (typeof updateRecentItems === 'function') updateRecentItems({ reuseUnchanged: true });
 }
@@ -897,4 +898,3 @@ function _renameRuntimePathReferences(oldPath, newPath, exactLabel) {
     _folderPath = _mapRenamedPath(_folderPath, oldPath, newPath);
     const mainSurface = !(typeof _folderIsIndependentSurface === 'function' && _folderIsIndependentSurface());
     if (mainSurface && _folderPath !== previousFolderPath && previousFolderPath === oldPath && exactLabel != null) {
-      const folderTitle = document.getElementById('folder-title');

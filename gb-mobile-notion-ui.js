@@ -1299,7 +1299,7 @@
           addBtn.type = 'button';
           addBtn.className = 'mn-tree-add-btn';
           addBtn.dataset.e2eId = `mn-home-tree-add-${idx}`;
-          addBtn.setAttribute('aria-label', `${item.title} に追加`);
+          addBtn.setAttribute('aria-label', `${item.title} に新規作成`);
           addBtn.innerHTML = _icon('plus', 16, '+');
           addBtn.addEventListener('click', (e) => {
             e.stopPropagation();

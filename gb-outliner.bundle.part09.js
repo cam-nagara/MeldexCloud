@@ -1,3 +1,4 @@
+  let recoveringUnmounted = false;
   if (current) {
     childrenDiv = _outlinerKeyboardVirtualContainerFor(current);
     if (!childrenDiv) return false; // 非仮想化行の通常移動は既存経路(_getVisibleTreeNodes)に委ねる

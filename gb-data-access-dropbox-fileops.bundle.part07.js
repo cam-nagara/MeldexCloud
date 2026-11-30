@@ -1,3 +1,51 @@
+
+    async function runCloudIdentityCopyOperation(provider, operation, operationId, payload, source, chooseDestination, options = {}) {
+      if (!operationId) throw Object.assign(new Error('operation_id は必須です'), { status: 400 });
+      const journal = window.MeldexCloudCopyOperationJournal;
+      if (!journal) throw Object.assign(new Error('Cloudファイル操作履歴を利用できません'), { status: 503 });
+      const BrowserStorageProvider = window.MeldexStorageAdapter?.BrowserStorageProvider;
+      if (BrowserStorageProvider && provider instanceof BrowserStorageProvider) {
+        return runBrowserCopyOperation(journal, provider, operation, operationId, payload, source, chooseDestination, options);
+      }
+      let formContent = null;
+      const savedResult = await journal.withFlight(provider, operationId, operation, payload, async identity => {
+        let record = await journal.load(provider, operationId, operation, payload, identity);
+        if (record?.state === 'completed') return record.result;
+        const resuming = !!record;
+        let destPath = String(record?.intent?.destination || '');
+        let destName = _basename(destPath);
+        if (!record) {
+          ({ destPath, destName } = await chooseDestination());
+          record = await journal.prepare(provider, operationId, operation, payload, {
+            source: payload.path, destination: destPath, kind: source.kind,
+            provider_id: '', provider_rev: '', manifest_digest: '', aftercare_completed: [],
+          }, identity);
+          // Another screen can prepare or complete the same operation between
+          // load and prepare. Its durable destination/result owns the retry.
+          if (record?.state === 'completed') return record.result;
+          destPath = String(record?.intent?.destination || '');
+          destName = _basename(destPath);
+        }
+        if (!destPath) throw new Error('prepared Cloudファイル操作の保存先が不正です');
+        const proof = record.intent.publish_proof || null;
+        const stagingPrefix = `.${_basename(destPath)}.meldex-copy-`;
+        const stagingCandidates = proof ? (await _freshDirectEntries(provider, _dirname(destPath)))
+          .map(entry => _joinPath(_dirname(destPath), entry.name))
+          .filter(path => _basename(path).startsWith(stagingPrefix) && _basename(path).endsWith('.tmp')
+            && path === proof.staging_path) : [];
+        if (stagingCandidates.length > 1) {
+          throw Object.assign(new Error('prepared Cloud複製の一時候補が複数あるため自動再開できません'), { status: 409 });
+        }
+        // A new destination was freshly checked by chooseDestination. Atomic
+        // no-replace publication still rejects arrivals after that check. A
+        // recovered record (including one returned by a racing prepare) keeps
+        // the fresh ownership check before it can adopt any existing file.
+        const needsRecoveryCheck = resuming || !!proof || !!record.intent.provider_id;
+        const destinationExists = needsRecoveryCheck ? await _freshPathExists(provider, destPath) : false;
+        if (destinationExists && stagingCandidates.length) {
+          throw Object.assign(new Error('prepared Cloud複製のfinalとstagingが同時に存在します'), { status: 409 });
+        }
+        if (!destinationExists && stagingCandidates.length === 1) {
           const stagingPath = stagingCandidates[0];
           const stagingProof = source.kind === 'directory'
             ? await _cloudFolderIdentityProof(provider, stagingPath)
@@ -172,63 +220,108 @@
 
 /* === gb-data-access-dropbox-fileops-move-route.js === */
 /* gb-data-access-dropbox-fileops move-route continuation. */
-    if (pathname === '/outliner/move' && method === 'POST') {
+    if (method === 'POST' && ['/outliner/move', '/outliner/move-batch'].includes(pathname)) {
+      signal?.throwIfAborted();
       const provider = await _requirePwaProvider('readwrite');
-      const sourcePath = _normalizeFolderPath(body?.path || '');
       const destFolder = _normalizeFolderPath(body?.dest_folder || '');
-      _rejectProductionStructureMutation(sourcePath, '移動');
-      if (window.MeldexProductionSchemaMigration?.isManagedEntryPath?.(sourcePath)) {
-        throw new Error('制作管理の管理リストトピックの配置は変更できません');
-      }
-      const source = await _resolveEntryHandle(provider, sourcePath);
       const destEntry = await _resolveEntryHandle(provider, destFolder);
-      if (!source) throw new Error('見つかりません');
-      if (!destEntry || destEntry.kind !== 'directory') throw new Error(`移動先フォルダが見つかりません: ${destFolder}`);
-      if (source.kind === 'directory' && (destFolder === sourcePath || destFolder.startsWith(sourcePath + '/'))) throw new Error('フォルダ自身の中には移動できません');
-      await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
-      if (destFolder === _dirname(sourcePath)) {
+      if (!destEntry || destEntry.kind !== 'directory') {
+        throw Object.assign(new Error(`移動先フォルダが見つかりません: ${destFolder}`), { status: 404 });
+      }
+      const moveOne = async (path, mappings) => {
+        signal?.throwIfAborted();
+        const sourcePath = _normalizeFolderPath(path || '');
+        _rejectProductionStructureMutation(sourcePath, '移動');
+        if (window.MeldexProductionSchemaMigration?.isManagedEntryPath?.(sourcePath)) {
+          throw new Error('制作管理の管理リストトピックの配置は変更できません');
+        }
+        const source = await _resolveEntryHandle(provider, sourcePath);
+        if (!source) throw new Error('見つかりません');
+        if (source.kind === 'directory' && (destFolder === sourcePath || destFolder.startsWith(sourcePath + '/'))) throw new Error('フォルダ自身の中には移動できません');
+        await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
+        if (destFolder === _dirname(sourcePath)) {
+          return {
+            ok: true,
+            unchanged: true,
+            new_path: sourcePath,
+            new_name: source.kind === 'file' ? _splitNameAndExt(_basename(sourcePath)).stem : _basename(sourcePath),
+            file_id: _fnvFileId(sourcePath),
+            relocate: { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false },
+          };
+        }
+        const conflict = await _moveConflictName(provider, destFolder, _basename(sourcePath), source.kind === 'file');
+        const annotationPlan = await _prepareAnnotationsForPathMutation(provider, {
+          action: 'move', oldPath: sourcePath, newPath: conflict.path,
+          isFolder: source.kind === 'directory',
+        });
+        signal?.throwIfAborted();
+        await _moveEntry(provider, sourcePath, conflict.path);
+        const mapping = { oldPath: sourcePath, newPath: conflict.path, isFolder: source.kind === 'directory' };
+        const warnings = [];
+        await _runPostMutationStep(warnings, 'version-history', () => _relocateVersionHistory(provider, sourcePath, conflict.path, source.kind === 'directory'));
+        await _runPostMutationStep(warnings, 'csv-sidecars', () => (
+          _relocateCsvSidecars(provider, sourcePath, conflict.path, source.kind === 'directory', false)
+        ));
+        await _runPostMutationStep(warnings, 'stored-paths', () => (
+          typeof _rewriteStoredPathsForProvider === 'function'
+            ? _rewriteStoredPathsForProvider(provider, sourcePath, conflict.path, source.kind === 'directory')
+            : Promise.resolve(_rewriteStoredPaths(sourcePath, conflict.path, source.kind === 'directory'))
+        ));
+        await _runPathMutationHooksSafe({ action: 'move', oldPath: sourcePath, newPath: conflict.path, isFolder: source.kind === 'directory' }, warnings);
+        await _runPostMutationStep(warnings, 'annotations', () => _updateAnnotationsForPathMutation(provider, {
+          action: 'move', oldPath: sourcePath, newPath: conflict.path,
+          isFolder: source.kind === 'directory', annotationPlan,
+        }));
+        let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
+        if (mappings) mappings.push(mapping);
+        else await _runPostMutationStep(warnings, 'references', async () => {
+          relocate = await _relocateReferences(provider, sourcePath, conflict.path, source.kind === 'directory', { pathAliases: true });
+        });
         return {
           ok: true,
-          unchanged: true,
-          new_path: sourcePath,
-          new_name: source.kind === 'file' ? _splitNameAndExt(_basename(sourcePath)).stem : _basename(sourcePath),
-          file_id: _fnvFileId(sourcePath),
-          relocate: { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false },
+          new_path: conflict.path,
+          new_name: source.kind === 'file' ? _splitNameAndExt(_basename(conflict.path)).stem : _basename(conflict.path),
+          file_id: _fnvFileId(conflict.path),
+          relocate,
+          ..._resultWarnings(warnings),
         };
-      }
-      const conflict = await _moveConflictName(provider, destFolder, _basename(sourcePath), source.kind === 'file');
-      const annotationPlan = await _prepareAnnotationsForPathMutation(provider, {
-        action: 'move', oldPath: sourcePath, newPath: conflict.path,
-        isFolder: source.kind === 'directory',
-      });
-      await _moveEntry(provider, sourcePath, conflict.path);
-      const warnings = [];
-      await _runPostMutationStep(warnings, 'version-history', () => _relocateVersionHistory(provider, sourcePath, conflict.path, source.kind === 'directory'));
-      await _runPostMutationStep(warnings, 'csv-sidecars', () => (
-        _relocateCsvSidecars(provider, sourcePath, conflict.path, source.kind === 'directory', false)
-      ));
-      await _runPostMutationStep(warnings, 'stored-paths', () => (
-        typeof _rewriteStoredPathsForProvider === 'function'
-          ? _rewriteStoredPathsForProvider(provider, sourcePath, conflict.path, source.kind === 'directory')
-          : Promise.resolve(_rewriteStoredPaths(sourcePath, conflict.path, source.kind === 'directory'))
-      ));
-      await _runPathMutationHooksSafe({ action: 'move', oldPath: sourcePath, newPath: conflict.path, isFolder: source.kind === 'directory' }, warnings);
-      await _runPostMutationStep(warnings, 'annotations', () => _updateAnnotationsForPathMutation(provider, {
-        action: 'move', oldPath: sourcePath, newPath: conflict.path,
-        isFolder: source.kind === 'directory', annotationPlan,
-      }));
-      let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
-      await _runPostMutationStep(warnings, 'references', async () => {
-        relocate = await _relocateReferences(provider, sourcePath, conflict.path, source.kind === 'directory', { pathAliases: true });
-      });
-      return {
-        ok: true,
-        new_path: conflict.path,
-        new_name: source.kind === 'file' ? _splitNameAndExt(_basename(conflict.path)).stem : _basename(conflict.path),
-        file_id: _fnvFileId(conflict.path),
-        relocate,
-        ..._resultWarnings(warnings),
       };
+      if (pathname === '/outliner/move') return moveOne(body?.path);
+      const items = body?.items;
+      if (!Array.isArray(items) || !items.length || items.length > 100) {
+        throw Object.assign(new Error('移動する項目は1〜100件まで指定できます'), { status: 400 });
+      }
+      const results = [];
+      const mappings = [];
+      for (const item of items) {
+        const path = item?.path;
+        try {
+          if (typeof path !== 'string' || !path.trim()) {
+            throw Object.assign(new Error('移動元が指定されていません'), { status: 400 });
+          }
+          const value = await moveOne(path, mappings);
+          results.push({ ok: true, path, value });
+        } catch (error) {
+          const cancelled = error?.name === 'AbortError';
+          results.push({
+            ok: false, path, status: cancelled ? 499 : Number(error?.status) || 500,
+            detail: cancelled ? '時間内に移動を開始できませんでした' : error?.message || '移動できませんでした',
+          });
+        }
+      }
+      if (mappings.length) {
+        const warnings = [];
+        await _runPostMutationStep(warnings, 'references', async () => {
+          const relocate = await _relocateReferencesBatch(provider, mappings, { pathAliases: true });
+          results.find(row => row.value && !row.value.unchanged).value.relocate = relocate;
+        });
+        if (warnings.length) {
+          const value = results.find(row => row.value && !row.value.unchanged).value;
+          value.warnings = [...(value.warnings || []), ...warnings];
+        }
+      }
+      const failed = results.filter(row => !row.ok);
+      return { ok: !failed.length, results, failed };
     }
 
     // 一括改名の物理移動はproviderがまとめて行い、副作用はこの同一操作IDの
@@ -805,77 +898,3 @@
           const entries = [];
           for (const trashRoot of roots) {
             const trash = await _resolveEntryHandle(provider, trashRoot.path);
-            if (!trash || trash.kind !== 'directory') continue;
-            for (const entry of await _listDirectoryEntries(provider, trashRoot.path)) {
-              if (entry.name.endsWith('._trash_meta.json')) continue;
-              const itemPath = _joinPath(trashRoot.path, entry.name);
-              const metaPath = itemPath + '._trash_meta.json';
-              const meta = await _readJsonSafe(provider, metaPath, null);
-              const originalPath = _normalizeFolderPath(meta?.original_path || '');
-              if (!originalPath) throw new Error('削除元情報を確認できない項目があるためゴミ箱を空にできません');
-              confirmationItems.push({ path: originalPath,
-                kind: entry.handle.kind === 'directory' ? 'folder' : 'file', physicalPath: itemPath });
-              const collected = await _collectCloudIdentityCandidates(
-                provider, itemPath, entry.handle.kind, originalPath,
-                { includeCompletedImageClaims: true },
-              );
-              entries.push({ trash_path: itemPath, meta_path: metaPath,
-                identity_claims: { boundary: collected.boundary,
-                  target_path: collected.target_path, items: collected.items } });
-            }
-          }
-          const consumed = confirmationItems.length
-            ? await _consumeCloudDeleteConfirmation(provider, body, confirmationItems, 'permanent') : null;
-          return { confirmation_items: confirmationItems, receipt: consumed?.receipt || null, entries };
-        },
-        steps: intent => intent.entries.flatMap((entry, index) => [{
-          name: `${index}:physical-delete`, run: async () => {
-            if (!(await _pathExists(provider, entry.trash_path))) return { ok: true, already_missing: true };
-            if (!intent.receipt) throw new Error('削除直前の確認情報がありません');
-            await window.MeldexCloudDeleteConfirmation.revalidateProviderDelete({
-              provider, receipt: intent.receipt,
-              items: intent.confirmation_items.filter(item => item.physicalPath === entry.trash_path),
-            });
-            await _removeEntry(provider, entry.trash_path);
-            return { ok: true };
-          },
-        }, { name: `${index}:identity-claims`, run: () => (
-          _tombstoneCollectedCloudIdentities(entry.identity_claims, provider)
-        ) }, { name: `${index}:trash-metadata`, run: async () => {
-          if (await _pathExists(provider, entry.meta_path)) await _removeEntry(provider, entry.meta_path);
-          return { ok: true };
-        } }]),
-        result: intent => ({ ok: true, removed: intent.entries.length,
-          trash_roots: roots.map(root => root.path) }),
-      }); } catch (cause) {
-        const error = new Error('ゴミ箱を完全に空にできませんでした（1件）');
-        error.code = 'trash_empty_partial_failure';
-        error.failures = [{ trash_root: '', name: '', error: cause?.message || String(cause) }];
-        throw error;
-      }
-    }
-
-    if (pathname === '/server-info' && method === 'GET') return { local_ip: 'ブラウザ版ではローカルIPは利用しません' };
-    if (pathname === '/autostart' && method === 'GET') return { supported: false, enabled: false };
-    if (pathname === '/autostart' && method === 'POST') return { ok: false, supported: false };
-    if (pathname === '/chat/config' && method === 'GET') return _llmConfigShape();
-    if (pathname === '/chat/config' && (method === 'PUT' || method === 'POST')) return { ok: false, unsupported: true };
-    if (pathname === '/extensions/status' && method === 'GET') return { pillow: false, clip: false, caldav: false };
-    if (pathname === '/extensions/install' && method === 'POST') return { ok: false, error: 'ブラウザ版では拡張インストールに対応していません' };
-    if (pathname === '/caldav/info' && method === 'GET') return { url: '', instructions: { iphone: '', thunderbird: '', google: '' } };
-    if (pathname === '/caldav/sync-to-ics' && method === 'POST') return { ok: false, synced: 0 };
-    if (pathname === '/caldav/sync-from-ics' && method === 'POST') return { ok: false, imported: 0, updated: 0 };
-    if (pathname === '/auth/users' && method === 'GET') return [];
-    if (pathname === '/auth/me' && method === 'GET') {
-      const username = url.searchParams.get('username') || 'anonymous';
-      const state = window.MeldexRuntimeAdapter?.getWorkspaceState?.() || {};
-      return { user: username, username, role: state.isOwner ? 'owner' : state.access === 'viewer' ? 'viewer' : 'editor' };
-    }
-    if (pathname === '/pick-folder' && method === 'GET') return { ok: false, needManualInput: true };
-
-    return NOT_HANDLED;
-  });
-  window.MeldexCloudIdentityCopyTransaction = Object.freeze({
-    copyPath: _copyPathWithIdentityTransaction,
-  });
-})();

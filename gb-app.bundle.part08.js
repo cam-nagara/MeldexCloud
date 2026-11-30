@@ -1,3 +1,4 @@
+  const loading = showLoading(msg || 'ビューアを読み込み中...', { key });
   let done = false;
   let timer = null;
   const finish = () => {

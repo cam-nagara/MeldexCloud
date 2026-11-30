@@ -571,6 +571,7 @@ function addRecent(label, path, type) {
   recent.unshift({label, path, type, time: Date.now(), ...(fid ? { file_id: fid } : {})});
   if (recent.length > RECENT_MAX) recent.length = RECENT_MAX;
   localStorage.setItem(RECENT_KEY, JSON.stringify(recent));
+  window.MeldexFolderNavigationSync?.schedule();
   rememberRailAppFile(recent[0]);
   if (typeof updateRecentItems === 'function') updateRecentItems({ reuseUnchanged: true });
 }

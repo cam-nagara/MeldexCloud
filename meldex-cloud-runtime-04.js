@@ -3012,7 +3012,7 @@
     return resolveDropboxLocation(path, fallbackVaultPath).path;
   }
 
-  function virtualPathFromDropboxPath(dropboxPath, sourceId) {
+  function virtualPathFromDropboxPath(dropboxPath, sourceId, namespaceKind) {
     const normalized = normalizeDropboxPath(dropboxPath);
     const registry = _lastRegistry || _registryFromCache();
     const roots = registry.roots.filter((root) => !root.deleted);
@@ -3029,7 +3029,8 @@
         }
       }
     }
-    const candidates = (sourceId ? roots.filter((root) => root.id === sourceId) : roots)
+    const candidates = roots.filter(root => (!sourceId || root.id === sourceId)
+      && (!namespaceKind || normalizeNamespaceKind(root.namespaceKind) === namespaceKind))
       .sort((left, right) => normalizeDropboxPath(right.dropboxPath).length - normalizeDropboxPath(left.dropboxPath).length);
     for (const root of candidates) {
       const lower = normalized.toLowerCase();
@@ -10622,28 +10623,36 @@
     if (typeof checker === 'function') await checker(provider, path, options || {});
   }
 
-  async function _relocateReferences(provider, oldPath, newPath, isFolder, options) {
-    const normalizedOld = _normalizeFolderPath(oldPath);
-    const normalizedNew = _normalizeFolderPath(newPath);
-    const mappings = [{ oldPath: normalizedOld, newPath: normalizedNew }];
+  function _moveReferenceMappings(provider, normalizedOld, normalizedNew, isFolder, roots) {
+    const mappings = [{ oldPath: normalizedOld, newPath: normalizedNew, isFolder }];
     // A folder move may use registered-root paths while stored references use
     // the workspace alias. Map both ends through the same verified root.
-    if (options?.pathAliases && typeof provider?._dropboxLocation === 'function') {
+    if (roots.length && typeof provider?._dropboxLocation === 'function') {
       const before = provider._dropboxLocation(normalizedOld), after = provider._dropboxLocation(normalizedNew);
       const physical = value => String(value?.path || '').replace(/\\/g, '/').replace(/\/+$/, '') || '/';
       if (before?.namespaceKind && before.namespaceKind === after?.namespaceKind) {
         const from = physical(before), to = physical(after);
-        for (const root of await _workspaceScanRoots()) {
+        for (const root of roots) {
           const base = provider._dropboxLocation(root), prefix = physical(base);
           if (base?.namespaceKind !== before.namespaceKind) continue;
           const within = path => path.toLowerCase() === prefix.toLowerCase() || path.toLowerCase().startsWith(prefix === '/' ? '/' : prefix.toLowerCase() + '/');
           if (!within(from) || !within(to)) continue;
           const alias = path => _normalizeFolderPath([root, path.slice(prefix === '/' ? 1 : prefix.length).replace(/^\/+/, '')].filter(Boolean).join('/'));
           const oldAlias = alias(from), newAlias = alias(to);
-          if (oldAlias && newAlias && !mappings.some(row => row.oldPath === oldAlias)) mappings.push({ oldPath: oldAlias, newPath: newAlias });
+          if (oldAlias && newAlias && !mappings.some(row => row.oldPath === oldAlias)) {
+            mappings.push({ oldPath: oldAlias, newPath: newAlias, isFolder });
+          }
         }
       }
     }
+    return mappings;
+  }
+
+  async function _relocateReferences(provider, oldPath, newPath, isFolder, options) {
+    const normalizedOld = _normalizeFolderPath(oldPath);
+    const normalizedNew = _normalizeFolderPath(newPath);
+    const mappings = _moveReferenceMappings(provider, normalizedOld, normalizedNew, isFolder,
+      options?.pathAliases ? await _workspaceScanRoots() : []);
     // Same-parent renames may arrive through a registered Dropbox root while
     // a form or sheet stores the workspace-relative alias of the same location.
     if (options?.sameParentAliases && typeof provider?._dropboxLocation === 'function') {
@@ -10720,8 +10729,11 @@
     };
   }
 
-  async function _relocateReferencesBatch(provider, mappings) {
-    const normalized = (mappings || []).map(row => ({ oldPath: _normalizeFolderPath(row.oldPath), newPath: _normalizeFolderPath(row.newPath), isFolder: !!row.isFolder }));
+  async function _relocateReferencesBatch(provider, mappings, options = {}) {
+    const roots = options.pathAliases ? await _workspaceScanRoots() : [];
+    const normalized = (mappings || []).flatMap(row => _moveReferenceMappings(
+      provider, _normalizeFolderPath(row.oldPath), _normalizeFolderPath(row.newPath), !!row.isFolder, roots,
+    ));
     const isReferenceKey = window.MeldexReferenceCodecs?.isJsonReferencePathKey || (() => false);
     const quotedKeyPattern = /((["'])([A-Za-z_][A-Za-z0-9_]*)\2\s*:\s*)(["'])([^"'\r\n]*)\4/g;
     const looseKeyPattern = /(\b([A-Za-z_][A-Za-z0-9_]*)\s*:\s*)(["']?)([^"'\n\r,}\]]+)\3/g;
@@ -11698,7 +11710,8 @@
   // --- 個人設定（テーマなどの見た目）の保存先 ---------------------------------
   // デスクトップ版と同じ「その人自身のDropbox個人管理領域」を読み書きする。
   // どちらの環境から開いても同じ実体を見るため、片方で整えた見た目がもう片方にも届く。
-  const PERSONAL_PREFERENCE_DOCUMENTS = new Set(['icon-packs', 'theme-settings', 'shortcut-settings', 'topic-layout-templates', 'note-templates', 'board-templates', 'restore-point-policy', 'x-bookmarks-settings', 'quick-memo-tags']);
+  const PERSONAL_PREFERENCE_DOCUMENTS = new Set(['icon-packs', 'theme-settings', 'shortcut-settings', 'topic-layout-templates', 'note-templates', 'board-templates', 'restore-point-policy', 'x-bookmarks-settings', 'quick-memo-tags', 'folder-navigation']);
+  const SCOPED_PERSONAL_PREFERENCES = new Set(['quick-memo-tags', 'folder-navigation']);
   const WORKSPACE_PREFERENCE_DOCUMENTS = new Set(['restore-point-policy']);
 
   function _personalPreferenceKind() {
@@ -11725,23 +11738,24 @@
     return doc;
   }
 
-  async function _quickMemoPreferenceScope(doc) {
-    if (doc !== 'quick-memo-tags') return {};
+  async function _personalPreferenceScope(doc) {
+    if (!SCOPED_PERSONAL_PREFERENCES.has(doc)) return {};
+    if (doc === 'folder-navigation' && !_runtime()?.isDropboxMode?.()) return null;
     const session = await window.MeldexDropboxAuth?.getSession?.();
     const accountId = String(session?.accountId || session?.account?.account_id || '').trim();
     return accountId ? { scopeId: `dropbox-account:${accountId}` } : null;
   }
 
-  async function _checkQuickMemoPreferenceScope(doc, scope) {
-    if (doc !== 'quick-memo-tags') return;
-    if ((await _quickMemoPreferenceScope(doc))?.scopeId !== scope?.scopeId) {
+  async function _checkPersonalPreferenceScope(doc, scope) {
+    if (!SCOPED_PERSONAL_PREFERENCES.has(doc)) return;
+    if ((await _personalPreferenceScope(doc))?.scopeId !== scope?.scopeId) {
       throw _httpError(409, 'Dropboxアカウントが変わりました。読み直してください');
     }
   }
 
   async function _readPersonalPreference(name) {
     const doc = _assertPersonalPreferenceName(name);
-    const scope = await _quickMemoPreferenceScope(doc);
+    const scope = await _personalPreferenceScope(doc);
     if (!scope) return { available: false, exists: false, payload: null, revision: null };
     let adapter = null;
     try {
@@ -11750,8 +11764,10 @@
       adapter = null;
     }
     if (!adapter) return { available: false, exists: false, payload: null, revision: null };
-    const record = await adapter.load(_personalPreferenceKind(), doc);
-    await _checkQuickMemoPreferenceScope(doc, scope);
+    const readOptions = SCOPED_PERSONAL_PREFERENCES.has(doc)
+      ? { expectedAccountId: scope.scopeId.slice('dropbox-account:'.length), fresh: true } : undefined;
+    const record = await adapter.load(_personalPreferenceKind(), doc, readOptions);
+    await _checkPersonalPreferenceScope(doc, scope);
     if (!record) return { available: true, exists: false, payload: null, revision: null, ...scope };
     return { available: true, exists: true, payload: record.payload, revision: record.revision, ...scope };
   }
@@ -11760,7 +11776,10 @@
     const doc = _assertPersonalPreferenceName(name);
     const payload = body?.payload;
     if (!payload || typeof payload !== 'object') throw _httpError(400, 'payload はオブジェクトである必要があります');
-    const scope = await _quickMemoPreferenceScope(doc);
+    if (doc === 'folder-navigation' && (payload.version !== 1 || !Array.isArray(payload.favorites) || !Array.isArray(payload.recent))) {
+      throw _httpError(400, 'お気に入り・最近使ったファイルの保存形式が不正です');
+    }
+    const scope = await _personalPreferenceScope(doc);
     if (!scope) return { available: false, ok: false, revision: null };
     let adapter = null;
     try {
@@ -11769,14 +11788,14 @@
       adapter = null;
     }
     if (!adapter) return { available: false, ok: false, revision: null };
-    if (doc === 'quick-memo-tags' && body?.expectedScopeId !== scope.scopeId) {
+    if (SCOPED_PERSONAL_PREFERENCES.has(doc) && body?.expectedScopeId !== scope.scopeId) {
       throw _httpError(409, 'Dropboxアカウントが変わりました。読み直してください');
     }
-    if (doc === 'quick-memo-tags' && !Object.prototype.hasOwnProperty.call(body || {}, 'expectedRevision')) {
+    if (SCOPED_PERSONAL_PREFERENCES.has(doc) && !Object.prototype.hasOwnProperty.call(body || {}, 'expectedRevision')) {
       throw _httpError(400, 'expectedRevision が必要です');
     }
     const options = {};
-    if (doc === 'quick-memo-tags') options.expectedAccountId = scope.scopeId.slice('dropbox-account:'.length);
+    if (SCOPED_PERSONAL_PREFERENCES.has(doc)) options.expectedAccountId = scope.scopeId.slice('dropbox-account:'.length);
     if (body?.initialSnapshot === true) {
       if (body.expectedRevision !== null || !['theme-settings', 'restore-point-policy'].includes(doc)
           || payload.updatedAt !== '1970-01-01T00:00:00.000Z') {
@@ -11787,9 +11806,9 @@
     if (Object.prototype.hasOwnProperty.call(body || {}, 'expectedRevision')) {
       options.expectedRevision = body.expectedRevision || null;
     }
-    await _checkQuickMemoPreferenceScope(doc, scope);
+    await _checkPersonalPreferenceScope(doc, scope);
     const record = await adapter.save(_personalPreferenceKind(), doc, payload, options);
-    await _checkQuickMemoPreferenceScope(doc, scope);
+    await _checkPersonalPreferenceScope(doc, scope);
     return { available: true, ok: true, revision: record?.revision || null, ...scope };
   }
 
@@ -19471,7 +19490,7 @@
   }
 
   // options.partial === true: 取れなかった対象があっても投げず、戻り値の failed（[{ path, error }]）で知らせる
-  // （まとめての移動・削除が、取れなかった対象だけを操作から外すため）。まとめて取る時だけ有効。
+  // （まとめての移動・削除が、取れなかった対象だけを操作から外すため）。
   const mutationAcquireBarriers = new Map();
   function acquireMutationLocks(candidates, options) {
     const specs = _candidateSpecs(candidates);
@@ -19503,6 +19522,7 @@
       }
     }
     const acquired = [];
+    const failed = [];
     try {
       for (const candidate of _candidateSpecs(candidates)) {
         if (_isLockExemptPath(candidate.path)) continue;
@@ -19513,7 +19533,13 @@
           continue;
         }
         const preexisting = localLocks.has(candidate.path);
-        await ensureLock(candidate.path, candidate);
+        try {
+          await ensureLock(candidate.path, candidate);
+        } catch (error) {
+          if (!options?.partial) throw error;
+          failed.push({ path: candidate.path, error });
+          continue;
+        }
         mutationLockRefs.set(candidate.path, { count: 1, owned: !preexisting });
         acquired.push(candidate.path);
       }
@@ -19523,6 +19549,7 @@
     }
     return {
       paths: acquired.slice(),
+      failed,
       release: () => releaseMutationLocks(acquired),
     };
   }
@@ -40998,63 +41025,108 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       });
     }
 /* gb-data-access-dropbox-fileops move-route continuation. */
-    if (pathname === '/outliner/move' && method === 'POST') {
+    if (method === 'POST' && ['/outliner/move', '/outliner/move-batch'].includes(pathname)) {
+      signal?.throwIfAborted();
       const provider = await _requirePwaProvider('readwrite');
-      const sourcePath = _normalizeFolderPath(body?.path || '');
       const destFolder = _normalizeFolderPath(body?.dest_folder || '');
-      _rejectProductionStructureMutation(sourcePath, '移動');
-      if (window.MeldexProductionSchemaMigration?.isManagedEntryPath?.(sourcePath)) {
-        throw new Error('制作管理の管理リストトピックの配置は変更できません');
-      }
-      const source = await _resolveEntryHandle(provider, sourcePath);
       const destEntry = await _resolveEntryHandle(provider, destFolder);
-      if (!source) throw new Error('見つかりません');
-      if (!destEntry || destEntry.kind !== 'directory') throw new Error(`移動先フォルダが見つかりません: ${destFolder}`);
-      if (source.kind === 'directory' && (destFolder === sourcePath || destFolder.startsWith(sourcePath + '/'))) throw new Error('フォルダ自身の中には移動できません');
-      await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
-      if (destFolder === _dirname(sourcePath)) {
+      if (!destEntry || destEntry.kind !== 'directory') {
+        throw Object.assign(new Error(`移動先フォルダが見つかりません: ${destFolder}`), { status: 404 });
+      }
+      const moveOne = async (path, mappings) => {
+        signal?.throwIfAborted();
+        const sourcePath = _normalizeFolderPath(path || '');
+        _rejectProductionStructureMutation(sourcePath, '移動');
+        if (window.MeldexProductionSchemaMigration?.isManagedEntryPath?.(sourcePath)) {
+          throw new Error('制作管理の管理リストトピックの配置は変更できません');
+        }
+        const source = await _resolveEntryHandle(provider, sourcePath);
+        if (!source) throw new Error('見つかりません');
+        if (source.kind === 'directory' && (destFolder === sourcePath || destFolder.startsWith(sourcePath + '/'))) throw new Error('フォルダ自身の中には移動できません');
+        await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
+        if (destFolder === _dirname(sourcePath)) {
+          return {
+            ok: true,
+            unchanged: true,
+            new_path: sourcePath,
+            new_name: source.kind === 'file' ? _splitNameAndExt(_basename(sourcePath)).stem : _basename(sourcePath),
+            file_id: _fnvFileId(sourcePath),
+            relocate: { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false },
+          };
+        }
+        const conflict = await _moveConflictName(provider, destFolder, _basename(sourcePath), source.kind === 'file');
+        const annotationPlan = await _prepareAnnotationsForPathMutation(provider, {
+          action: 'move', oldPath: sourcePath, newPath: conflict.path,
+          isFolder: source.kind === 'directory',
+        });
+        signal?.throwIfAborted();
+        await _moveEntry(provider, sourcePath, conflict.path);
+        const mapping = { oldPath: sourcePath, newPath: conflict.path, isFolder: source.kind === 'directory' };
+        const warnings = [];
+        await _runPostMutationStep(warnings, 'version-history', () => _relocateVersionHistory(provider, sourcePath, conflict.path, source.kind === 'directory'));
+        await _runPostMutationStep(warnings, 'csv-sidecars', () => (
+          _relocateCsvSidecars(provider, sourcePath, conflict.path, source.kind === 'directory', false)
+        ));
+        await _runPostMutationStep(warnings, 'stored-paths', () => (
+          typeof _rewriteStoredPathsForProvider === 'function'
+            ? _rewriteStoredPathsForProvider(provider, sourcePath, conflict.path, source.kind === 'directory')
+            : Promise.resolve(_rewriteStoredPaths(sourcePath, conflict.path, source.kind === 'directory'))
+        ));
+        await _runPathMutationHooksSafe({ action: 'move', oldPath: sourcePath, newPath: conflict.path, isFolder: source.kind === 'directory' }, warnings);
+        await _runPostMutationStep(warnings, 'annotations', () => _updateAnnotationsForPathMutation(provider, {
+          action: 'move', oldPath: sourcePath, newPath: conflict.path,
+          isFolder: source.kind === 'directory', annotationPlan,
+        }));
+        let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
+        if (mappings) mappings.push(mapping);
+        else await _runPostMutationStep(warnings, 'references', async () => {
+          relocate = await _relocateReferences(provider, sourcePath, conflict.path, source.kind === 'directory', { pathAliases: true });
+        });
         return {
           ok: true,
-          unchanged: true,
-          new_path: sourcePath,
-          new_name: source.kind === 'file' ? _splitNameAndExt(_basename(sourcePath)).stem : _basename(sourcePath),
-          file_id: _fnvFileId(sourcePath),
-          relocate: { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false },
+          new_path: conflict.path,
+          new_name: source.kind === 'file' ? _splitNameAndExt(_basename(conflict.path)).stem : _basename(conflict.path),
+          file_id: _fnvFileId(conflict.path),
+          relocate,
+          ..._resultWarnings(warnings),
         };
-      }
-      const conflict = await _moveConflictName(provider, destFolder, _basename(sourcePath), source.kind === 'file');
-      const annotationPlan = await _prepareAnnotationsForPathMutation(provider, {
-        action: 'move', oldPath: sourcePath, newPath: conflict.path,
-        isFolder: source.kind === 'directory',
-      });
-      await _moveEntry(provider, sourcePath, conflict.path);
-      const warnings = [];
-      await _runPostMutationStep(warnings, 'version-history', () => _relocateVersionHistory(provider, sourcePath, conflict.path, source.kind === 'directory'));
-      await _runPostMutationStep(warnings, 'csv-sidecars', () => (
-        _relocateCsvSidecars(provider, sourcePath, conflict.path, source.kind === 'directory', false)
-      ));
-      await _runPostMutationStep(warnings, 'stored-paths', () => (
-        typeof _rewriteStoredPathsForProvider === 'function'
-          ? _rewriteStoredPathsForProvider(provider, sourcePath, conflict.path, source.kind === 'directory')
-          : Promise.resolve(_rewriteStoredPaths(sourcePath, conflict.path, source.kind === 'directory'))
-      ));
-      await _runPathMutationHooksSafe({ action: 'move', oldPath: sourcePath, newPath: conflict.path, isFolder: source.kind === 'directory' }, warnings);
-      await _runPostMutationStep(warnings, 'annotations', () => _updateAnnotationsForPathMutation(provider, {
-        action: 'move', oldPath: sourcePath, newPath: conflict.path,
-        isFolder: source.kind === 'directory', annotationPlan,
-      }));
-      let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
-      await _runPostMutationStep(warnings, 'references', async () => {
-        relocate = await _relocateReferences(provider, sourcePath, conflict.path, source.kind === 'directory', { pathAliases: true });
-      });
-      return {
-        ok: true,
-        new_path: conflict.path,
-        new_name: source.kind === 'file' ? _splitNameAndExt(_basename(conflict.path)).stem : _basename(conflict.path),
-        file_id: _fnvFileId(conflict.path),
-        relocate,
-        ..._resultWarnings(warnings),
       };
+      if (pathname === '/outliner/move') return moveOne(body?.path);
+      const items = body?.items;
+      if (!Array.isArray(items) || !items.length || items.length > 100) {
+        throw Object.assign(new Error('移動する項目は1〜100件まで指定できます'), { status: 400 });
+      }
+      const results = [];
+      const mappings = [];
+      for (const item of items) {
+        const path = item?.path;
+        try {
+          if (typeof path !== 'string' || !path.trim()) {
+            throw Object.assign(new Error('移動元が指定されていません'), { status: 400 });
+          }
+          const value = await moveOne(path, mappings);
+          results.push({ ok: true, path, value });
+        } catch (error) {
+          const cancelled = error?.name === 'AbortError';
+          results.push({
+            ok: false, path, status: cancelled ? 499 : Number(error?.status) || 500,
+            detail: cancelled ? '時間内に移動を開始できませんでした' : error?.message || '移動できませんでした',
+          });
+        }
+      }
+      if (mappings.length) {
+        const warnings = [];
+        await _runPostMutationStep(warnings, 'references', async () => {
+          const relocate = await _relocateReferencesBatch(provider, mappings, { pathAliases: true });
+          results.find(row => row.value && !row.value.unchanged).value.relocate = relocate;
+        });
+        if (warnings.length) {
+          const value = results.find(row => row.value && !row.value.unchanged).value;
+          value.warnings = [...(value.warnings || []), ...warnings];
+        }
+      }
+      const failed = results.filter(row => !row.ok);
+      return { ok: !failed.length, results, failed };
     }
 
     // 一括改名の物理移動はproviderがまとめて行い、副作用はこの同一操作IDの
@@ -50542,7 +50614,11 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         const payload = typeof body === 'string' ? JSON.parse(body || '{}') : (body || {});
         return await window.MeldexLlmClient.streamChatAsResponse(payload, { signal: init?.signal });
       }
-      const data = await awaitCloudOperationWithSignal(window.MeldexDataAccess.requestJson(
+      const isDropboxMove = window.MeldexRuntimeAdapter?.isDropboxMode?.()
+        && String(method).toUpperCase() === 'POST'
+        && ['/outliner/move', '/outliner/move-batch'].includes(apiUrl.pathname);
+      if (isDropboxMove) init?.signal?.throwIfAborted();
+      const operation = window.MeldexDataAccess.requestJson(
         apiPath,
         {
           method,
@@ -50550,7 +50626,10 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           headers: init?.headers || (input instanceof Request ? input.headers : undefined),
           signal: init?.signal,
         }
-      ), init?.signal);
+      );
+      // The move handler can stop before the next write. Wait for any
+      // already-started write and its receipt before releasing mutation locks.
+      const data = await (isDropboxMove ? operation : awaitCloudOperationWithSignal(operation, init?.signal));
       const calendarTextExport = apiUrl.pathname === '/cal/sync/ical/export'
         || apiUrl.pathname === '/calendar-db/ical/export'
         || apiUrl.pathname === '/cal/export/attendance-csv';
@@ -64931,7 +65010,7 @@ if (typeof window !== 'undefined') {
     page: {type: 'page', keys: ['pagePath'], current: () => stateValue('currentPagePath')},
     database: {type: 'database', keys: ['dbPath'], current: () => stateValue('currentDbPath')},
     csv: {type: 'csv', keys: ['csvPath'], current: () => (typeof _csvPath !== 'undefined' ? _csvPath : '')},
-    folder: {type: 'folder', keys: ['folderPath'], current: () => (typeof _folderPath !== 'undefined' ? _folderPath : '')},
+    folder: {type: 'folder', keys: ['folderPath'], current: () => (typeof _folderMainPath === 'function' ? _folderMainPath() : '')},
     scriptnote: {type: 'scriptnote', keys: ['scenarioPath', 'scriptnotePath']},
     board: {type: 'board', keys: ['boardPath']},
     'form-app': {type: 'form-app', keys: ['formPath']},

@@ -788,7 +788,8 @@
   // --- 個人設定（テーマなどの見た目）の保存先 ---------------------------------
   // デスクトップ版と同じ「その人自身のDropbox個人管理領域」を読み書きする。
   // どちらの環境から開いても同じ実体を見るため、片方で整えた見た目がもう片方にも届く。
-  const PERSONAL_PREFERENCE_DOCUMENTS = new Set(['icon-packs', 'theme-settings', 'shortcut-settings', 'topic-layout-templates', 'note-templates', 'board-templates', 'restore-point-policy', 'x-bookmarks-settings', 'quick-memo-tags']);
+  const PERSONAL_PREFERENCE_DOCUMENTS = new Set(['icon-packs', 'theme-settings', 'shortcut-settings', 'topic-layout-templates', 'note-templates', 'board-templates', 'restore-point-policy', 'x-bookmarks-settings', 'quick-memo-tags', 'folder-navigation']);
+  const SCOPED_PERSONAL_PREFERENCES = new Set(['quick-memo-tags', 'folder-navigation']);
   const WORKSPACE_PREFERENCE_DOCUMENTS = new Set(['restore-point-policy']);
 
   function _personalPreferenceKind() {
@@ -815,23 +816,24 @@
     return doc;
   }
 
-  async function _quickMemoPreferenceScope(doc) {
-    if (doc !== 'quick-memo-tags') return {};
+  async function _personalPreferenceScope(doc) {
+    if (!SCOPED_PERSONAL_PREFERENCES.has(doc)) return {};
+    if (doc === 'folder-navigation' && !_runtime()?.isDropboxMode?.()) return null;
     const session = await window.MeldexDropboxAuth?.getSession?.();
     const accountId = String(session?.accountId || session?.account?.account_id || '').trim();
     return accountId ? { scopeId: `dropbox-account:${accountId}` } : null;
   }
 
-  async function _checkQuickMemoPreferenceScope(doc, scope) {
-    if (doc !== 'quick-memo-tags') return;
-    if ((await _quickMemoPreferenceScope(doc))?.scopeId !== scope?.scopeId) {
+  async function _checkPersonalPreferenceScope(doc, scope) {
+    if (!SCOPED_PERSONAL_PREFERENCES.has(doc)) return;
+    if ((await _personalPreferenceScope(doc))?.scopeId !== scope?.scopeId) {
       throw _httpError(409, 'Dropboxアカウントが変わりました。読み直してください');
     }
   }
 
   async function _readPersonalPreference(name) {
     const doc = _assertPersonalPreferenceName(name);
-    const scope = await _quickMemoPreferenceScope(doc);
+    const scope = await _personalPreferenceScope(doc);
     if (!scope) return { available: false, exists: false, payload: null, revision: null };
     let adapter = null;
     try {
@@ -840,8 +842,10 @@
       adapter = null;
     }
     if (!adapter) return { available: false, exists: false, payload: null, revision: null };
-    const record = await adapter.load(_personalPreferenceKind(), doc);
-    await _checkQuickMemoPreferenceScope(doc, scope);
+    const readOptions = SCOPED_PERSONAL_PREFERENCES.has(doc)
+      ? { expectedAccountId: scope.scopeId.slice('dropbox-account:'.length), fresh: true } : undefined;
+    const record = await adapter.load(_personalPreferenceKind(), doc, readOptions);
+    await _checkPersonalPreferenceScope(doc, scope);
     if (!record) return { available: true, exists: false, payload: null, revision: null, ...scope };
     return { available: true, exists: true, payload: record.payload, revision: record.revision, ...scope };
   }
@@ -850,7 +854,10 @@
     const doc = _assertPersonalPreferenceName(name);
     const payload = body?.payload;
     if (!payload || typeof payload !== 'object') throw _httpError(400, 'payload はオブジェクトである必要があります');
-    const scope = await _quickMemoPreferenceScope(doc);
+    if (doc === 'folder-navigation' && (payload.version !== 1 || !Array.isArray(payload.favorites) || !Array.isArray(payload.recent))) {
+      throw _httpError(400, 'お気に入り・最近使ったファイルの保存形式が不正です');
+    }
+    const scope = await _personalPreferenceScope(doc);
     if (!scope) return { available: false, ok: false, revision: null };
     let adapter = null;
     try {
@@ -859,14 +866,14 @@
       adapter = null;
     }
     if (!adapter) return { available: false, ok: false, revision: null };
-    if (doc === 'quick-memo-tags' && body?.expectedScopeId !== scope.scopeId) {
+    if (SCOPED_PERSONAL_PREFERENCES.has(doc) && body?.expectedScopeId !== scope.scopeId) {
       throw _httpError(409, 'Dropboxアカウントが変わりました。読み直してください');
     }
-    if (doc === 'quick-memo-tags' && !Object.prototype.hasOwnProperty.call(body || {}, 'expectedRevision')) {
+    if (SCOPED_PERSONAL_PREFERENCES.has(doc) && !Object.prototype.hasOwnProperty.call(body || {}, 'expectedRevision')) {
       throw _httpError(400, 'expectedRevision が必要です');
     }
     const options = {};
-    if (doc === 'quick-memo-tags') options.expectedAccountId = scope.scopeId.slice('dropbox-account:'.length);
+    if (SCOPED_PERSONAL_PREFERENCES.has(doc)) options.expectedAccountId = scope.scopeId.slice('dropbox-account:'.length);
     if (body?.initialSnapshot === true) {
       if (body.expectedRevision !== null || !['theme-settings', 'restore-point-policy'].includes(doc)
           || payload.updatedAt !== '1970-01-01T00:00:00.000Z') {
@@ -877,9 +884,9 @@
     if (Object.prototype.hasOwnProperty.call(body || {}, 'expectedRevision')) {
       options.expectedRevision = body.expectedRevision || null;
     }
-    await _checkQuickMemoPreferenceScope(doc, scope);
+    await _checkPersonalPreferenceScope(doc, scope);
     const record = await adapter.save(_personalPreferenceKind(), doc, payload, options);
-    await _checkQuickMemoPreferenceScope(doc, scope);
+    await _checkPersonalPreferenceScope(doc, scope);
     return { available: true, ok: true, revision: record?.revision || null, ...scope };
   }
 

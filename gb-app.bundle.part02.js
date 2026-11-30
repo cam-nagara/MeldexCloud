@@ -1,3 +1,4 @@
+      const folderTitle = document.getElementById('folder-title');
       if (folderTitle && !folderTitle.querySelector('input')) folderTitle.textContent = exactLabel;
     }
   };
@@ -897,4 +898,3 @@ function _openInNewTab(label, path, type) {
     const tabEls = [...bar.querySelectorAll('.tab-item')];
     for (const tabEl of tabEls) {
       const rect = tabEl.getBoundingClientRect();
-      if (e.clientX < rect.left + rect.width / 2) {

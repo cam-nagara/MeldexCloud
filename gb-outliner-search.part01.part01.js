@@ -1228,7 +1228,10 @@ function updateRecentItems(options = {}) {
 // お気に入り（ツリー構造）
 // データ形式: [{name, path, type, children:[...]}] — type:'fav-folder'はお気に入りフォルダ
 function getFavorites() { return _outlinerReadStorageArray('meldex-favorites').filter(item => item && typeof item === 'object'); }
-function saveFavorites(favs) { localStorage.setItem('meldex-favorites', JSON.stringify(Array.isArray(favs) ? favs : [])); }
+function saveFavorites(favs) {
+  localStorage.setItem('meldex-favorites', JSON.stringify(Array.isArray(favs) ? favs : []));
+  window.MeldexFolderNavigationSync?.schedule();
+}
 
 function _favFindAndRemove(tree, path) {
   for (let i = 0; i < tree.length; i++) {
@@ -1382,6 +1385,7 @@ function _showRecentItemMenu(event, entry) {
       item => item && typeof item === 'object' && item.path !== path
     );
     localStorage.setItem('meldex-recent', JSON.stringify(arr));
+    window.MeldexFolderNavigationSync?.schedule();
     updateRecentItems();
   }, 'x', true);
 

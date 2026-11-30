@@ -1806,8 +1806,9 @@ function _createOutlinerAddHoverButton(nodeEl, item) {
   const addBtn = document.createElement('span');
   addBtn.className = 'tree-hover-btn';
   addBtn.innerHTML = lucide('plus', 14);
-  addBtn.title = '追加';
-  addBtn.dataset.gbTooltip = 'このフォルダ内に項目を追加します';
+  addBtn.title = '新規作成';
+  addBtn.dataset.treeCreate = 'true';
+  addBtn.dataset.gbTooltip = 'このフォルダ内に項目を新規作成します';
   addBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     const r = addBtn.getBoundingClientRect();
@@ -1821,7 +1822,7 @@ function _syncOutlinerAddHoverButton(nodeEl, item, locked) {
   const row = nodeEl?.querySelector?.(':scope > .tree-node-row');
   const hoverBtns = row?.querySelector?.('.tree-hover-btns');
   if (!hoverBtns || item?.type === 'entity') return;
-  const addButton = hoverBtns.querySelector('.tree-hover-btn[title="追加"]');
+  const addButton = hoverBtns.querySelector('[data-tree-create]');
   if (locked) {
     addButton?.remove();
     return;

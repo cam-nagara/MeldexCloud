@@ -1,3 +1,4 @@
+    addSep();
   }
 
   // --- 編集ロック ---
@@ -897,4 +898,3 @@ async function addItemAt(parentPath, type, options = {}) {
         scope: createHistoryScope,
       });
     }
-    await saveCreateOrder(res.node);

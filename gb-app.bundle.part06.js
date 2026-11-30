@@ -1,3 +1,4 @@
+      variant: 'full-bleed',
       extraClass: 'screenshot-region-shell',
       geometryKey: 'screenshot-region-selector',
       minWidth: '0',
@@ -897,4 +898,3 @@ window.addEventListener('message', (e) => {
       ann.opacity = 1;
       Promise.resolve(createNote(msg.x, msg.y, 'sticky')).finally(() => {
         ann.color = prevColor;
-        ann.opacity = prevOpacity;

@@ -438,11 +438,12 @@ async function showSettingsModal(opts) {
       <div id="settings-quick-memo-install-container" class="settings-section-wide" data-settings-view="quick-memo-setup"></div>
       <section class="gb-section gb-section--boxed settings-section-wide" data-settings-view="quick-memo-setup" data-import-sheet-template="quick-memo"></section>
       <section class="gb-section gb-section--boxed settings-section-wide" data-settings-view="transfer">
-        <div class="gb-section-title">${lucide('archive',14)} 設定の引き継ぎ ${fieldHelp('このPCのMeldex設定保存先を確認し、別PCへ移す設定ZIPを作成・取り込みできます。LLM APIキーは含まれません', { e2eId: 'settings-transfer-help' })}</div>
+        <div class="gb-section-title">${lucide('archive',14)} 設定の引き継ぎ ${fieldHelp('同じDropboxアカウントで接続すると、Dropbox内のお気に入りと最近使ったファイルは自動で共有されます。設定ZIPはバックアップや端末間の引き継ぎに使えます。LLM APIキーは含まれません', { e2eId: 'settings-transfer-help' })}</div>
         <div id="settings-transfer-location" class="gb-section-desc">読み込み中...</div>
         <div class="gb-field-row" style="justify-content:flex-start;flex-wrap:wrap;">
           <button id="settings-transfer-open-location" type="button" class="gb-btn gb-btn-sm" data-action="openSettingsTransferLocation()"${typeof _settingsDesktopFeaturesAvailable === 'function' && !_settingsDesktopFeaturesAvailable() ? ' hidden' : ''}>${lucide('folderOpen',14)} 設定保存先を開く</button>
           <button type="button" class="gb-btn gb-btn-sm" data-action="exportSettingsTransferBundle()">${uiTransferIcon('export',14) || lucide('upload',14)} 設定をエクスポート</button>
+          <button type="button" class="gb-btn gb-btn-sm" data-action="exportSettingsTransferBundle('favorites')">${lucide('star',14)} お気に入りだけをエクスポート</button>
           <button type="button" class="gb-btn gb-btn-sm" data-action="document.getElementById('settings-transfer-import-input')?.click()">${uiTransferIcon('import',14) || lucide('download',14)} 設定をインポート</button>
           <input id="settings-transfer-import-input" type="file" accept=".zip,application/zip" hidden data-onchange="importSettingsTransferBundleFromFile(this)">
         </div>
@@ -1468,19 +1469,21 @@ function _settingsTransferTimestampForFilename() {
   return new Date().toISOString().replace(/[:.]/g, '-');
 }
 
-async function _exportBrowserSettingsTransferBundle() {
+async function _exportBrowserSettingsTransferBundle(favoritesOnly = false) {
   const engine = window.MeldexArchiveZipEngine;
   const saver = window.MeldexExportSave;
   if (!engine?.buildZip || !saver?.saveBlob) {
     throw new Error('設定ZIPの作成機能を読み込めませんでした');
   }
-  const uiConfig = _collectSettingsTransferUiConfig();
+  const uiConfig = favoritesOnly
+    ? { 'meldex-favorites': localStorage.getItem('meldex-favorites') || '[]' }
+    : _collectSettingsTransferUiConfig();
   const uiBytes = _settingsTransferTextBytes(JSON.stringify(uiConfig, null, 2));
   const manifest = {
     type: 'meldex-settings-transfer',
     format_version: 1,
     created_at: new Date().toISOString(),
-    source: 'meldex-cloud-browser',
+    source: favoritesOnly ? 'meldex-folder-favorites' : 'meldex-cloud-browser',
     excludes: ['LLM API keys', 'service tokens', '作品・ワークスペースデータ'],
     files: [{ name: 'client-ui-config.json', size: uiBytes.byteLength }],
   };
@@ -1488,7 +1491,7 @@ async function _exportBrowserSettingsTransferBundle() {
     { name: 'client-ui-config.json', data: uiBytes },
     { name: 'manifest.json', data: _settingsTransferTextBytes(JSON.stringify(manifest, null, 2)) },
   ]);
-  const filename = `meldex-settings-${_settingsTransferTimestampForFilename()}.zip`;
+  const filename = `meldex-${favoritesOnly ? 'favorites' : 'settings'}-${_settingsTransferTimestampForFilename()}.zip`;
   const result = await saver.saveBlob(new Blob([zipBytes], { type: 'application/zip' }), { filename });
   return { cancelled: Boolean(result?.cancelled), path: result?.path || result?.filename || filename };
 }
@@ -1655,11 +1658,12 @@ async function openSettingsTransferLocation() {
   }
 }
 
-async function exportSettingsTransferBundle() {
+async function exportSettingsTransferBundle(kind) {
   _settingsTransferSetStatus('エクスポート準備中...', false);
   try {
-    const res = _settingsTransferIsBrowserDataMode()
-      ? await _exportBrowserSettingsTransferBundle()
+    const favoritesOnly = kind === 'favorites';
+    const res = favoritesOnly || _settingsTransferIsBrowserDataMode()
+      ? await _exportBrowserSettingsTransferBundle(favoritesOnly)
       : await apiPost('/settings-transfer/export', { ui_config: _collectSettingsTransferUiConfig() });
     if (res.cancelled) {
       _settingsTransferSetStatus('エクスポートをキャンセルしました', false);
@@ -1697,16 +1701,22 @@ function _settingsTransferAllowedUiConfigKey(key) {
 function _applyImportedSettingsTransferUiConfig(uiConfig) {
   if (!uiConfig || typeof uiConfig !== 'object') return 0;
   let count = 0;
+  let favoritesImported = false;
   Object.entries(uiConfig).forEach(([key, value]) => {
     const normalizedKey = String(key || '').trim();
     if (!_settingsTransferAllowedUiConfigKey(normalizedKey)) return;
     if (value == null) localStorage.removeItem(normalizedKey);
     else localStorage.setItem(normalizedKey, String(value));
+    if (normalizedKey === 'meldex-favorites') favoritesImported = true;
     count += 1;
   });
   if (typeof loadColorSettings === 'function') loadColorSettings();
   const scale = localStorage.getItem('ui-scale');
   if (scale && typeof applyUIScale === 'function') applyUIScale(parseInt(scale, 10) || 100);
+  if (favoritesImported) {
+    if (typeof renderFavorites === 'function') renderFavorites();
+    window.MeldexFolderNavigationSync?.schedule();
+  }
   return count;
 }
 

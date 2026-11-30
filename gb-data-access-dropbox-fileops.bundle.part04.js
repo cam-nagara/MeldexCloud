@@ -1,3 +1,5 @@
+  const payload = {
+    object_type: 'edit-record', original_relative_path: normalized, event_id: eventId,
     timestamp: _nowIso(), ...actor, action: exists ? 'update_body' : 'create_file',
     file_kind: String(options.fileKind || _historyFileKind(normalized, nextContent)),
     entity_name: _splitNameAndExt(_basename(normalized)).stem,
@@ -896,5 +898,3 @@ async function _undeleteFileVersion(provider, path, token) {
   async function _folderRestoreBaseline(provider, folderPath, files) {
     const plans = [];
     const seen = new Set();
-    for (const file of files) {
-      if (file.entry_type === 'directory') continue;

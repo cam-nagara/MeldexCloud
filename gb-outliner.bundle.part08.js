@@ -1,3 +1,4 @@
+    await saveCreateOrder(res.node);
     if (needsReload) {
       // 遅延読込または仮想化モデルで反映し、DOMだけの挿入を避ける。
       const createdNode = _findTreeNodeByPath(res.node.path);
@@ -897,4 +898,3 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
 
   let childrenDiv = null;
   let path = null;
-  let recoveringUnmounted = false;

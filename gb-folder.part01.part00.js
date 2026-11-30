@@ -1507,7 +1507,6 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
 // 1件ごとに確定し、結果を項目ごとに返す（ある項目の失敗は他へ影響しない）。
 // 呼び出し側の「1件ずつ結果を受け取って履歴・表示へ反映する」流れは変えない。post(項目, 移動先) が返す結果は
 // 1件の移動と同じ形で、まとめて送った分は届いた結果から1件ずつ返す。
-// Cloud（Dropbox）にはまとめての移動が無いので、従来どおり1件ずつ送る。
 const FOLDER_MOVE_BATCH_MIN = 20;
 const FOLDER_MOVE_BATCH_CHUNK = 100;
 let _folderMoveBatchUnsupported = false;
@@ -1532,9 +1531,11 @@ function _folderCreateMover(sources, destFolder, options = {}) {
     return apiPost('/outliner/move', { path: source.path, dest_folder: dest, conflict_policy: 'error' });
   };
   const eligible = (Array.isArray(sources) ? sources : []).filter(source => source?.path && !(options.skip && options.skip(source)));
-  const minimum = Number.isInteger(options.minimum) && options.minimum >= 2 ? options.minimum : FOLDER_MOVE_BATCH_MIN;
-  const batched = eligible.length >= minimum && !_folderMoveBatchUnsupported
-    && !window.MeldexRuntimeAdapter?.isDropboxMode?.() && typeof apiPost === 'function';
+  const dropbox = window.MeldexRuntimeAdapter?.isDropboxMode?.() === true;
+  const minimum = Number.isInteger(options.minimum) && options.minimum >= 2
+    ? options.minimum : dropbox ? 2 : FOLDER_MOVE_BATCH_MIN;
+  const batched = eligible.length >= minimum && (dropbox || !_folderMoveBatchUnsupported)
+    && typeof apiPost === 'function';
   if (!batched) {
     return { batched: false, uncertain: false, post: single, isChunkEnd: () => true, unclaimed: () => [] };
   }
@@ -1570,7 +1571,7 @@ function _folderCreateMover(sources, destFolder, options = {}) {
         items: sendable.map(source => ({ path: source.path })), dest_folder: destFolder, conflict_policy: 'error',
       }, { silentError: true });
     } catch (error) {
-      if ([404, 405].includes(Number(error?.status))) {
+      if (!dropbox && [404, 405].includes(Number(error?.status))) {
         // まとめての移動が無い本体（古い版）: 1件ずつ送る
         _folderMoveBatchUnsupported = true;
         for (const source of sendable) {
@@ -1840,7 +1841,10 @@ async function showContainedFiles(item) {
 }
 
 async function _folderFetchBrowseItems(path, options = {}) {
-  const direct = await apiFetch('/browse?path=' + encodeURIComponent(path) + '&detail=true&all_files=true&form_hierarchy=true');
+  const requestOptions = options.forceRefresh ? { skipBrowseCache: true, cache: 'reload' } : undefined;
+  const browse = folderPath => apiFetch('/browse?path=' + encodeURIComponent(folderPath)
+    + '&detail=true&all_files=true&form_hierarchy=true', requestOptions);
+  const direct = await browse(path);
   if (options.isCurrent?.() === false) return [];
   if (!isFolderSubfolderContentsEnabled()) return direct;
   const result = [...direct];
@@ -1855,7 +1859,7 @@ async function _folderFetchBrowseItems(path, options = {}) {
     if (!key || visited.has(key)) continue;
     visited.add(key);
     try {
-      const children = await apiFetch('/browse?path=' + encodeURIComponent(folderPath) + '&detail=true&all_files=true&form_hierarchy=true');
+      const children = await browse(folderPath);
       if (options.isCurrent?.() === false) return [];
       children.forEach(child => {
         if (child?.type === 'folder' && child.path) queue.push(child.path);

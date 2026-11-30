@@ -923,7 +923,11 @@
         const payload = typeof body === 'string' ? JSON.parse(body || '{}') : (body || {});
         return await window.MeldexLlmClient.streamChatAsResponse(payload, { signal: init?.signal });
       }
-      const data = await awaitCloudOperationWithSignal(window.MeldexDataAccess.requestJson(
+      const isDropboxMove = window.MeldexRuntimeAdapter?.isDropboxMode?.()
+        && String(method).toUpperCase() === 'POST'
+        && ['/outliner/move', '/outliner/move-batch'].includes(apiUrl.pathname);
+      if (isDropboxMove) init?.signal?.throwIfAborted();
+      const operation = window.MeldexDataAccess.requestJson(
         apiPath,
         {
           method,
@@ -931,7 +935,10 @@
           headers: init?.headers || (input instanceof Request ? input.headers : undefined),
           signal: init?.signal,
         }
-      ), init?.signal);
+      );
+      // The move handler can stop before the next write. Wait for any
+      // already-started write and its receipt before releasing mutation locks.
+      const data = await (isDropboxMove ? operation : awaitCloudOperationWithSignal(operation, init?.signal));
       const calendarTextExport = apiUrl.pathname === '/cal/sync/ical/export'
         || apiUrl.pathname === '/calendar-db/ical/export'
         || apiUrl.pathname === '/cal/export/attendance-csv';

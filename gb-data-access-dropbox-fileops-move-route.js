@@ -1,61 +1,106 @@
 /* gb-data-access-dropbox-fileops move-route continuation. */
-    if (pathname === '/outliner/move' && method === 'POST') {
+    if (method === 'POST' && ['/outliner/move', '/outliner/move-batch'].includes(pathname)) {
+      signal?.throwIfAborted();
       const provider = await _requirePwaProvider('readwrite');
-      const sourcePath = _normalizeFolderPath(body?.path || '');
       const destFolder = _normalizeFolderPath(body?.dest_folder || '');
-      _rejectProductionStructureMutation(sourcePath, '移動');
-      if (window.MeldexProductionSchemaMigration?.isManagedEntryPath?.(sourcePath)) {
-        throw new Error('制作管理の管理リストトピックの配置は変更できません');
-      }
-      const source = await _resolveEntryHandle(provider, sourcePath);
       const destEntry = await _resolveEntryHandle(provider, destFolder);
-      if (!source) throw new Error('見つかりません');
-      if (!destEntry || destEntry.kind !== 'directory') throw new Error(`移動先フォルダが見つかりません: ${destFolder}`);
-      if (source.kind === 'directory' && (destFolder === sourcePath || destFolder.startsWith(sourcePath + '/'))) throw new Error('フォルダ自身の中には移動できません');
-      await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
-      if (destFolder === _dirname(sourcePath)) {
+      if (!destEntry || destEntry.kind !== 'directory') {
+        throw Object.assign(new Error(`移動先フォルダが見つかりません: ${destFolder}`), { status: 404 });
+      }
+      const moveOne = async (path, mappings) => {
+        signal?.throwIfAborted();
+        const sourcePath = _normalizeFolderPath(path || '');
+        _rejectProductionStructureMutation(sourcePath, '移動');
+        if (window.MeldexProductionSchemaMigration?.isManagedEntryPath?.(sourcePath)) {
+          throw new Error('制作管理の管理リストトピックの配置は変更できません');
+        }
+        const source = await _resolveEntryHandle(provider, sourcePath);
+        if (!source) throw new Error('見つかりません');
+        if (source.kind === 'directory' && (destFolder === sourcePath || destFolder.startsWith(sourcePath + '/'))) throw new Error('フォルダ自身の中には移動できません');
+        await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
+        if (destFolder === _dirname(sourcePath)) {
+          return {
+            ok: true,
+            unchanged: true,
+            new_path: sourcePath,
+            new_name: source.kind === 'file' ? _splitNameAndExt(_basename(sourcePath)).stem : _basename(sourcePath),
+            file_id: _fnvFileId(sourcePath),
+            relocate: { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false },
+          };
+        }
+        const conflict = await _moveConflictName(provider, destFolder, _basename(sourcePath), source.kind === 'file');
+        const annotationPlan = await _prepareAnnotationsForPathMutation(provider, {
+          action: 'move', oldPath: sourcePath, newPath: conflict.path,
+          isFolder: source.kind === 'directory',
+        });
+        signal?.throwIfAborted();
+        await _moveEntry(provider, sourcePath, conflict.path);
+        const mapping = { oldPath: sourcePath, newPath: conflict.path, isFolder: source.kind === 'directory' };
+        const warnings = [];
+        await _runPostMutationStep(warnings, 'version-history', () => _relocateVersionHistory(provider, sourcePath, conflict.path, source.kind === 'directory'));
+        await _runPostMutationStep(warnings, 'csv-sidecars', () => (
+          _relocateCsvSidecars(provider, sourcePath, conflict.path, source.kind === 'directory', false)
+        ));
+        await _runPostMutationStep(warnings, 'stored-paths', () => (
+          typeof _rewriteStoredPathsForProvider === 'function'
+            ? _rewriteStoredPathsForProvider(provider, sourcePath, conflict.path, source.kind === 'directory')
+            : Promise.resolve(_rewriteStoredPaths(sourcePath, conflict.path, source.kind === 'directory'))
+        ));
+        await _runPathMutationHooksSafe({ action: 'move', oldPath: sourcePath, newPath: conflict.path, isFolder: source.kind === 'directory' }, warnings);
+        await _runPostMutationStep(warnings, 'annotations', () => _updateAnnotationsForPathMutation(provider, {
+          action: 'move', oldPath: sourcePath, newPath: conflict.path,
+          isFolder: source.kind === 'directory', annotationPlan,
+        }));
+        let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
+        if (mappings) mappings.push(mapping);
+        else await _runPostMutationStep(warnings, 'references', async () => {
+          relocate = await _relocateReferences(provider, sourcePath, conflict.path, source.kind === 'directory', { pathAliases: true });
+        });
         return {
           ok: true,
-          unchanged: true,
-          new_path: sourcePath,
-          new_name: source.kind === 'file' ? _splitNameAndExt(_basename(sourcePath)).stem : _basename(sourcePath),
-          file_id: _fnvFileId(sourcePath),
-          relocate: { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false },
+          new_path: conflict.path,
+          new_name: source.kind === 'file' ? _splitNameAndExt(_basename(conflict.path)).stem : _basename(conflict.path),
+          file_id: _fnvFileId(conflict.path),
+          relocate,
+          ..._resultWarnings(warnings),
         };
-      }
-      const conflict = await _moveConflictName(provider, destFolder, _basename(sourcePath), source.kind === 'file');
-      const annotationPlan = await _prepareAnnotationsForPathMutation(provider, {
-        action: 'move', oldPath: sourcePath, newPath: conflict.path,
-        isFolder: source.kind === 'directory',
-      });
-      await _moveEntry(provider, sourcePath, conflict.path);
-      const warnings = [];
-      await _runPostMutationStep(warnings, 'version-history', () => _relocateVersionHistory(provider, sourcePath, conflict.path, source.kind === 'directory'));
-      await _runPostMutationStep(warnings, 'csv-sidecars', () => (
-        _relocateCsvSidecars(provider, sourcePath, conflict.path, source.kind === 'directory', false)
-      ));
-      await _runPostMutationStep(warnings, 'stored-paths', () => (
-        typeof _rewriteStoredPathsForProvider === 'function'
-          ? _rewriteStoredPathsForProvider(provider, sourcePath, conflict.path, source.kind === 'directory')
-          : Promise.resolve(_rewriteStoredPaths(sourcePath, conflict.path, source.kind === 'directory'))
-      ));
-      await _runPathMutationHooksSafe({ action: 'move', oldPath: sourcePath, newPath: conflict.path, isFolder: source.kind === 'directory' }, warnings);
-      await _runPostMutationStep(warnings, 'annotations', () => _updateAnnotationsForPathMutation(provider, {
-        action: 'move', oldPath: sourcePath, newPath: conflict.path,
-        isFolder: source.kind === 'directory', annotationPlan,
-      }));
-      let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
-      await _runPostMutationStep(warnings, 'references', async () => {
-        relocate = await _relocateReferences(provider, sourcePath, conflict.path, source.kind === 'directory', { pathAliases: true });
-      });
-      return {
-        ok: true,
-        new_path: conflict.path,
-        new_name: source.kind === 'file' ? _splitNameAndExt(_basename(conflict.path)).stem : _basename(conflict.path),
-        file_id: _fnvFileId(conflict.path),
-        relocate,
-        ..._resultWarnings(warnings),
       };
+      if (pathname === '/outliner/move') return moveOne(body?.path);
+      const items = body?.items;
+      if (!Array.isArray(items) || !items.length || items.length > 100) {
+        throw Object.assign(new Error('移動する項目は1〜100件まで指定できます'), { status: 400 });
+      }
+      const results = [];
+      const mappings = [];
+      for (const item of items) {
+        const path = item?.path;
+        try {
+          if (typeof path !== 'string' || !path.trim()) {
+            throw Object.assign(new Error('移動元が指定されていません'), { status: 400 });
+          }
+          const value = await moveOne(path, mappings);
+          results.push({ ok: true, path, value });
+        } catch (error) {
+          const cancelled = error?.name === 'AbortError';
+          results.push({
+            ok: false, path, status: cancelled ? 499 : Number(error?.status) || 500,
+            detail: cancelled ? '時間内に移動を開始できませんでした' : error?.message || '移動できませんでした',
+          });
+        }
+      }
+      if (mappings.length) {
+        const warnings = [];
+        await _runPostMutationStep(warnings, 'references', async () => {
+          const relocate = await _relocateReferencesBatch(provider, mappings, { pathAliases: true });
+          results.find(row => row.value && !row.value.unchanged).value.relocate = relocate;
+        });
+        if (warnings.length) {
+          const value = results.find(row => row.value && !row.value.unchanged).value;
+          value.warnings = [...(value.warnings || []), ...warnings];
+        }
+      }
+      const failed = results.filter(row => !row.ok);
+      return { ok: !failed.length, results, failed };
     }
 
     // 一括改名の物理移動はproviderがまとめて行い、副作用はこの同一操作IDの

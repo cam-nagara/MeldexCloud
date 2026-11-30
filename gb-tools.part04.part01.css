@@ -22,7 +22,7 @@
    あふれの判定が追いつくまでの間、右端のボタン（検索と置換）がはみ出していた（UI共通ルール §10・2026-11-22 M-014） */
 .folder-layout-trigger .folder-layout-label { display:inline-block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:0 0 9em; width:9em; text-align:left; }
 .folder-layout-trigger svg { flex-shrink:0; }
-#folder-toolbar #folder-layout-select.gb-folder-layout-native { display:none !important; }
+.folder-toolbar .gb-folder-layout-native { display:none !important; }
 .folder-toolbar-menu-check { display:inline-flex; margin-left:auto; }
 .gb-select-sm { font-size: 11px; padding: 1px 4px; }
 

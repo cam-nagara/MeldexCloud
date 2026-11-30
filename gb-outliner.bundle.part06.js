@@ -1,3 +1,4 @@
+    const p = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
     return !!p && (p === current || current.endsWith('/' + p) || p.endsWith('/' + current));
   });
 }
@@ -897,4 +898,3 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
       closeTreeContextMenu();
       showContainedFiles(nodeData);
     }, null, 'files');
-    addSep();

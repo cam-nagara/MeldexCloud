@@ -1,3 +1,5 @@
+    const record = { fingerprint: identity.fingerprint, promise, writeSession, provider, scope: identity.scope, journalDocument };
+    _cloudCopyFlights.set(identity.key, record);
     try { return await promise; }
     finally { if (_cloudCopyFlights.get(identity.key) === record) _cloudCopyFlights.delete(identity.key); }
   }
@@ -896,5 +898,3 @@ function _annotationRow(record) {
 
 function _mergeAnnotationRecord(existing, body, options) {
   const now = options?.now || _nowIso();
-  const record = { ...(existing || {}) };
-  if (!record.id) record.id = options?.id || _randomId('ann');

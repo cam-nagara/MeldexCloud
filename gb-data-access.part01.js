@@ -1302,28 +1302,36 @@
     if (typeof checker === 'function') await checker(provider, path, options || {});
   }
 
-  async function _relocateReferences(provider, oldPath, newPath, isFolder, options) {
-    const normalizedOld = _normalizeFolderPath(oldPath);
-    const normalizedNew = _normalizeFolderPath(newPath);
-    const mappings = [{ oldPath: normalizedOld, newPath: normalizedNew }];
+  function _moveReferenceMappings(provider, normalizedOld, normalizedNew, isFolder, roots) {
+    const mappings = [{ oldPath: normalizedOld, newPath: normalizedNew, isFolder }];
     // A folder move may use registered-root paths while stored references use
     // the workspace alias. Map both ends through the same verified root.
-    if (options?.pathAliases && typeof provider?._dropboxLocation === 'function') {
+    if (roots.length && typeof provider?._dropboxLocation === 'function') {
       const before = provider._dropboxLocation(normalizedOld), after = provider._dropboxLocation(normalizedNew);
       const physical = value => String(value?.path || '').replace(/\\/g, '/').replace(/\/+$/, '') || '/';
       if (before?.namespaceKind && before.namespaceKind === after?.namespaceKind) {
         const from = physical(before), to = physical(after);
-        for (const root of await _workspaceScanRoots()) {
+        for (const root of roots) {
           const base = provider._dropboxLocation(root), prefix = physical(base);
           if (base?.namespaceKind !== before.namespaceKind) continue;
           const within = path => path.toLowerCase() === prefix.toLowerCase() || path.toLowerCase().startsWith(prefix === '/' ? '/' : prefix.toLowerCase() + '/');
           if (!within(from) || !within(to)) continue;
           const alias = path => _normalizeFolderPath([root, path.slice(prefix === '/' ? 1 : prefix.length).replace(/^\/+/, '')].filter(Boolean).join('/'));
           const oldAlias = alias(from), newAlias = alias(to);
-          if (oldAlias && newAlias && !mappings.some(row => row.oldPath === oldAlias)) mappings.push({ oldPath: oldAlias, newPath: newAlias });
+          if (oldAlias && newAlias && !mappings.some(row => row.oldPath === oldAlias)) {
+            mappings.push({ oldPath: oldAlias, newPath: newAlias, isFolder });
+          }
         }
       }
     }
+    return mappings;
+  }
+
+  async function _relocateReferences(provider, oldPath, newPath, isFolder, options) {
+    const normalizedOld = _normalizeFolderPath(oldPath);
+    const normalizedNew = _normalizeFolderPath(newPath);
+    const mappings = _moveReferenceMappings(provider, normalizedOld, normalizedNew, isFolder,
+      options?.pathAliases ? await _workspaceScanRoots() : []);
     // Same-parent renames may arrive through a registered Dropbox root while
     // a form or sheet stores the workspace-relative alias of the same location.
     if (options?.sameParentAliases && typeof provider?._dropboxLocation === 'function') {
@@ -1400,8 +1408,11 @@
     };
   }
 
-  async function _relocateReferencesBatch(provider, mappings) {
-    const normalized = (mappings || []).map(row => ({ oldPath: _normalizeFolderPath(row.oldPath), newPath: _normalizeFolderPath(row.newPath), isFolder: !!row.isFolder }));
+  async function _relocateReferencesBatch(provider, mappings, options = {}) {
+    const roots = options.pathAliases ? await _workspaceScanRoots() : [];
+    const normalized = (mappings || []).flatMap(row => _moveReferenceMappings(
+      provider, _normalizeFolderPath(row.oldPath), _normalizeFolderPath(row.newPath), !!row.isFolder, roots,
+    ));
     const isReferenceKey = window.MeldexReferenceCodecs?.isJsonReferencePathKey || (() => false);
     const quotedKeyPattern = /((["'])([A-Za-z_][A-Za-z0-9_]*)\2\s*:\s*)(["'])([^"'\r\n]*)\4/g;
     const looseKeyPattern = /(\b([A-Za-z_][A-Za-z0-9_]*)\s*:\s*)(["']?)([^"'\n\r,}\]]+)\3/g;

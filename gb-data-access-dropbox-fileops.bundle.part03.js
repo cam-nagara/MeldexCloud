@@ -1,3 +1,5 @@
+  const record = { ...(existing || {}) };
+  if (!record.id) record.id = options?.id || _randomId('ann');
   if (!record.created) record.created = now;
   if (!record.created_at) record.created_at = record.created;
   record.modified = now;
@@ -896,5 +898,3 @@ async function _prepareCloudFileEdit(provider, path, currentContent, nextContent
   const transition = !!(latest.actor_id && actor.actor_id && latest.actor_id !== actor.actor_id);
   const eventId = `edit-${_versionTimestamp()}-${_randomId('e').slice(-8)}`;
   const documentId = _editDocumentId(normalized, eventId);
-  const payload = {
-    object_type: 'edit-record', original_relative_path: normalized, event_id: eventId,

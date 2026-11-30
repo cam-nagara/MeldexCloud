@@ -893,8 +893,8 @@
     const journalDocument = _cloudCopyJournalDocumentId(operation) || '';
     const peer = [..._cloudCopyFlights.values()].find(flight => flight.provider === provider
       && flight.scope === identity.scope && flight.journalDocument === journalDocument);
-    const writeSession = peer?.writeSession || {};
+    const BrowserStorageProvider = window.MeldexStorageAdapter?.BrowserStorageProvider;
+    const browserStorage = BrowserStorageProvider && provider instanceof BrowserStorageProvider;
+    const writeSession = browserStorage ? null : (peer?.writeSession || {});
     identity.writeSession = writeSession;
     const promise = Promise.resolve().then(() => task(identity));
-    const record = { fingerprint: identity.fingerprint, promise, writeSession, provider, scope: identity.scope, journalDocument };
-    _cloudCopyFlights.set(identity.key, record);

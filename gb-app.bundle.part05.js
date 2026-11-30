@@ -1,3 +1,4 @@
+    splash.style.opacity = '0';
     setTimeout(() => splash.remove(), 300);
   }
   window.dispatchEvent(new CustomEvent('meldex-startup-ready'));
@@ -897,4 +898,3 @@ function _selectScreenshotRegionFromCanvas(canvas) {
       title: 'スクリーンショット撮影対象を選択',
       body: stage,
       footer: actions,
-      variant: 'full-bleed',

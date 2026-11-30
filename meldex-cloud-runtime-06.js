@@ -91113,11 +91113,12 @@ async function showSettingsModal(opts) {
       <div id="settings-quick-memo-install-container" class="settings-section-wide" data-settings-view="quick-memo-setup"></div>
       <section class="gb-section gb-section--boxed settings-section-wide" data-settings-view="quick-memo-setup" data-import-sheet-template="quick-memo"></section>
       <section class="gb-section gb-section--boxed settings-section-wide" data-settings-view="transfer">
-        <div class="gb-section-title">${lucide('archive',14)} 設定の引き継ぎ ${fieldHelp('このPCのMeldex設定保存先を確認し、別PCへ移す設定ZIPを作成・取り込みできます。LLM APIキーは含まれません', { e2eId: 'settings-transfer-help' })}</div>
+        <div class="gb-section-title">${lucide('archive',14)} 設定の引き継ぎ ${fieldHelp('同じDropboxアカウントで接続すると、Dropbox内のお気に入りと最近使ったファイルは自動で共有されます。設定ZIPはバックアップや端末間の引き継ぎに使えます。LLM APIキーは含まれません', { e2eId: 'settings-transfer-help' })}</div>
         <div id="settings-transfer-location" class="gb-section-desc">読み込み中...</div>
         <div class="gb-field-row" style="justify-content:flex-start;flex-wrap:wrap;">
           <button id="settings-transfer-open-location" type="button" class="gb-btn gb-btn-sm" data-action="openSettingsTransferLocation()"${typeof _settingsDesktopFeaturesAvailable === 'function' && !_settingsDesktopFeaturesAvailable() ? ' hidden' : ''}>${lucide('folderOpen',14)} 設定保存先を開く</button>
           <button type="button" class="gb-btn gb-btn-sm" data-action="exportSettingsTransferBundle()">${uiTransferIcon('export',14) || lucide('upload',14)} 設定をエクスポート</button>
+          <button type="button" class="gb-btn gb-btn-sm" data-action="exportSettingsTransferBundle('favorites')">${lucide('star',14)} お気に入りだけをエクスポート</button>
           <button type="button" class="gb-btn gb-btn-sm" data-action="document.getElementById('settings-transfer-import-input')?.click()">${uiTransferIcon('import',14) || lucide('download',14)} 設定をインポート</button>
           <input id="settings-transfer-import-input" type="file" accept=".zip,application/zip" hidden data-onchange="importSettingsTransferBundleFromFile(this)">
         </div>
@@ -92143,19 +92144,21 @@ function _settingsTransferTimestampForFilename() {
   return new Date().toISOString().replace(/[:.]/g, '-');
 }
 
-async function _exportBrowserSettingsTransferBundle() {
+async function _exportBrowserSettingsTransferBundle(favoritesOnly = false) {
   const engine = window.MeldexArchiveZipEngine;
   const saver = window.MeldexExportSave;
   if (!engine?.buildZip || !saver?.saveBlob) {
     throw new Error('設定ZIPの作成機能を読み込めませんでした');
   }
-  const uiConfig = _collectSettingsTransferUiConfig();
+  const uiConfig = favoritesOnly
+    ? { 'meldex-favorites': localStorage.getItem('meldex-favorites') || '[]' }
+    : _collectSettingsTransferUiConfig();
   const uiBytes = _settingsTransferTextBytes(JSON.stringify(uiConfig, null, 2));
   const manifest = {
     type: 'meldex-settings-transfer',
     format_version: 1,
     created_at: new Date().toISOString(),
-    source: 'meldex-cloud-browser',
+    source: favoritesOnly ? 'meldex-folder-favorites' : 'meldex-cloud-browser',
     excludes: ['LLM API keys', 'service tokens', '作品・ワークスペースデータ'],
     files: [{ name: 'client-ui-config.json', size: uiBytes.byteLength }],
   };
@@ -92163,7 +92166,7 @@ async function _exportBrowserSettingsTransferBundle() {
     { name: 'client-ui-config.json', data: uiBytes },
     { name: 'manifest.json', data: _settingsTransferTextBytes(JSON.stringify(manifest, null, 2)) },
   ]);
-  const filename = `meldex-settings-${_settingsTransferTimestampForFilename()}.zip`;
+  const filename = `meldex-${favoritesOnly ? 'favorites' : 'settings'}-${_settingsTransferTimestampForFilename()}.zip`;
   const result = await saver.saveBlob(new Blob([zipBytes], { type: 'application/zip' }), { filename });
   return { cancelled: Boolean(result?.cancelled), path: result?.path || result?.filename || filename };
 }
@@ -92330,11 +92333,12 @@ async function openSettingsTransferLocation() {
   }
 }
 
-async function exportSettingsTransferBundle() {
+async function exportSettingsTransferBundle(kind) {
   _settingsTransferSetStatus('エクスポート準備中...', false);
   try {
-    const res = _settingsTransferIsBrowserDataMode()
-      ? await _exportBrowserSettingsTransferBundle()
+    const favoritesOnly = kind === 'favorites';
+    const res = favoritesOnly || _settingsTransferIsBrowserDataMode()
+      ? await _exportBrowserSettingsTransferBundle(favoritesOnly)
       : await apiPost('/settings-transfer/export', { ui_config: _collectSettingsTransferUiConfig() });
     if (res.cancelled) {
       _settingsTransferSetStatus('エクスポートをキャンセルしました', false);
@@ -92372,16 +92376,22 @@ function _settingsTransferAllowedUiConfigKey(key) {
 function _applyImportedSettingsTransferUiConfig(uiConfig) {
   if (!uiConfig || typeof uiConfig !== 'object') return 0;
   let count = 0;
+  let favoritesImported = false;
   Object.entries(uiConfig).forEach(([key, value]) => {
     const normalizedKey = String(key || '').trim();
     if (!_settingsTransferAllowedUiConfigKey(normalizedKey)) return;
     if (value == null) localStorage.removeItem(normalizedKey);
     else localStorage.setItem(normalizedKey, String(value));
+    if (normalizedKey === 'meldex-favorites') favoritesImported = true;
     count += 1;
   });
   if (typeof loadColorSettings === 'function') loadColorSettings();
   const scale = localStorage.getItem('ui-scale');
   if (scale && typeof applyUIScale === 'function') applyUIScale(parseInt(scale, 10) || 100);
+  if (favoritesImported) {
+    if (typeof renderFavorites === 'function') renderFavorites();
+    window.MeldexFolderNavigationSync?.schedule();
+  }
   return count;
 }
 
@@ -258954,7 +258964,6 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
 // 1件ごとに確定し、結果を項目ごとに返す（ある項目の失敗は他へ影響しない）。
 // 呼び出し側の「1件ずつ結果を受け取って履歴・表示へ反映する」流れは変えない。post(項目, 移動先) が返す結果は
 // 1件の移動と同じ形で、まとめて送った分は届いた結果から1件ずつ返す。
-// Cloud（Dropbox）にはまとめての移動が無いので、従来どおり1件ずつ送る。
 const FOLDER_MOVE_BATCH_MIN = 20;
 const FOLDER_MOVE_BATCH_CHUNK = 100;
 let _folderMoveBatchUnsupported = false;
@@ -258979,9 +258988,11 @@ function _folderCreateMover(sources, destFolder, options = {}) {
     return apiPost('/outliner/move', { path: source.path, dest_folder: dest, conflict_policy: 'error' });
   };
   const eligible = (Array.isArray(sources) ? sources : []).filter(source => source?.path && !(options.skip && options.skip(source)));
-  const minimum = Number.isInteger(options.minimum) && options.minimum >= 2 ? options.minimum : FOLDER_MOVE_BATCH_MIN;
-  const batched = eligible.length >= minimum && !_folderMoveBatchUnsupported
-    && !window.MeldexRuntimeAdapter?.isDropboxMode?.() && typeof apiPost === 'function';
+  const dropbox = window.MeldexRuntimeAdapter?.isDropboxMode?.() === true;
+  const minimum = Number.isInteger(options.minimum) && options.minimum >= 2
+    ? options.minimum : dropbox ? 2 : FOLDER_MOVE_BATCH_MIN;
+  const batched = eligible.length >= minimum && (dropbox || !_folderMoveBatchUnsupported)
+    && typeof apiPost === 'function';
   if (!batched) {
     return { batched: false, uncertain: false, post: single, isChunkEnd: () => true, unclaimed: () => [] };
   }
@@ -259017,7 +259028,7 @@ function _folderCreateMover(sources, destFolder, options = {}) {
         items: sendable.map(source => ({ path: source.path })), dest_folder: destFolder, conflict_policy: 'error',
       }, { silentError: true });
     } catch (error) {
-      if ([404, 405].includes(Number(error?.status))) {
+      if (!dropbox && [404, 405].includes(Number(error?.status))) {
         // まとめての移動が無い本体（古い版）: 1件ずつ送る
         _folderMoveBatchUnsupported = true;
         for (const source of sendable) {
@@ -259287,7 +259298,10 @@ async function showContainedFiles(item) {
 }
 
 async function _folderFetchBrowseItems(path, options = {}) {
-  const direct = await apiFetch('/browse?path=' + encodeURIComponent(path) + '&detail=true&all_files=true&form_hierarchy=true');
+  const requestOptions = options.forceRefresh ? { skipBrowseCache: true, cache: 'reload' } : undefined;
+  const browse = folderPath => apiFetch('/browse?path=' + encodeURIComponent(folderPath)
+    + '&detail=true&all_files=true&form_hierarchy=true', requestOptions);
+  const direct = await browse(path);
   if (options.isCurrent?.() === false) return [];
   if (!isFolderSubfolderContentsEnabled()) return direct;
   const result = [...direct];
@@ -259302,7 +259316,7 @@ async function _folderFetchBrowseItems(path, options = {}) {
     if (!key || visited.has(key)) continue;
     visited.add(key);
     try {
-      const children = await apiFetch('/browse?path=' + encodeURIComponent(folderPath) + '&detail=true&all_files=true&form_hierarchy=true');
+      const children = await browse(folderPath);
       if (options.isCurrent?.() === false) return [];
       children.forEach(child => {
         if (child?.type === 'folder' && child.path) queue.push(child.path);
@@ -259422,53 +259436,45 @@ let _folderCheckboxDragOwner = null;
 function _folderHandleCheckboxDragMove(event) {
   const chk = _folderCheckboxDragOwner;
   const drag = chk?._folderCheckboxDrag;
-  if (!drag || drag.pointerId !== event.pointerId) return;
-  // pointerdown直後に始点上のpointermoveが届かないブラウザ経路があるため、
-  // 最初の実移動時に始点行を取り込む。クリックだけならmoved=falseのままで
-  // 通常のclickによるチェック反転を変更しない。
-  if (!drag.moved) {
-    const origin = chk.closest?.('.fv-item');
-    const originItem = origin?._folderItem;
-    if (origin && originItem && !origin.inert && originItem.path && !originItem.contained_reference
-        && !(typeof isItemLocked === 'function' && isItemLocked(originItem.path))) {
-      origin.classList.add('selected');
-      if (globalThis.MeldexFolderLarge?.active?.()) {
-        const check = origin.querySelector('.fv-check');
-        if (check && !check.checked) {
-          check.checked = true;
-          globalThis.MeldexFolderLarge.cardCheck(originItem, origin, true);
-        }
+  if (!drag || drag.pointerId !== event.pointerId || !chk.isConnected) return;
+  if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 4) return;
+  const row = document.elementFromPoint(event.clientX, event.clientY)?.closest?.('.fv-item');
+  const update = targetRow => {
+    const item = targetRow?._folderItem;
+    const check = targetRow?.querySelector('.fv-check');
+    if (!item?.path || !check || check.disabled || check.checked === drag.checked
+        || targetRow.inert || item.contained_reference || !drag.grid?.contains(targetRow)
+        || (typeof isItemLocked === 'function' && isItemLocked(item.path))) return false;
+    if (globalThis.MeldexFolderLarge?.active?.()) {
+      globalThis.MeldexFolderLarge.cardCheck(item, targetRow, drag.checked);
+    } else {
+      targetRow.classList.toggle('selected', drag.checked);
+      if (drag.checked) {
+        if (!_folderSelectedItems.some(selected => selected?.path === item.path)) _folderSelectedItems.push(item);
       } else {
-        if (!_folderSelectedItems.some(selected => selected?.path === originItem.path)) _folderSelectedItems.push(originItem);
-        _folderSelected = originItem;
+        _folderSelectedItems = _folderSelectedItems.filter(selected => selected?.path !== item.path);
       }
     }
-  }
-  const row = document.elementFromPoint(event.clientX, event.clientY)?.closest?.('.fv-item');
-  const target = row?._folderItem;
-  if (!row || !target || row.inert || !target.path || target.contained_reference
-      || (typeof isItemLocked === 'function' && isItemLocked(target.path))) return;
-  drag.moved = true;
-  row.classList.add('selected');
-  if (globalThis.MeldexFolderLarge?.active?.()) {
-    const check = row.querySelector('.fv-check');
-    if (check && !check.checked) {
-      check.checked = true;
-      globalThis.MeldexFolderLarge.cardCheck(target, row, true);
+    return true;
+  };
+  _folderOnSurface(drag.surface, () => {
+    const first = !drag.moved && update(drag.card);
+    drag.moved = true;
+    const changed = row !== drag.card && update(row);
+    if ((first || changed) && !globalThis.MeldexFolderLarge?.active?.()) {
+      _folderSelected = _folderSelectedItems.at(-1) || null;
+      _syncFolderCheckboxes();
+      _updateFolderBulkBar();
     }
-  } else {
-    if (!_folderSelectedItems.some(selected => selected?.path === target.path)) _folderSelectedItems.push(target);
-    _folderSelected = target;
-    _syncFolderCheckboxes();
-    _updateFolderBulkBar();
-  }
+  });
   event.preventDefault();
   event.stopPropagation();
 }
 document.addEventListener('pointermove', _folderHandleCheckboxDragMove, true);
 document.addEventListener('pointerup', event => {
-  if (_folderCheckboxDragOwner?._folderCheckboxDrag?.pointerId === event.pointerId) {
-    setTimeout(() => { _folderCheckboxDragOwner = null; }, 0);
+  const owner = _folderCheckboxDragOwner;
+  if (owner?._folderCheckboxDrag?.pointerId === event.pointerId) {
+    setTimeout(() => { if (_folderCheckboxDragOwner === owner) _folderCheckboxDragOwner = null; }, 0);
   }
 }, true);
 
@@ -259554,10 +259560,15 @@ async function openFolder(label, path, opts) {
     }
     if (!openOpts.skipShowView) showView('folder');
     if (!openOpts.skipGlobalUi && typeof applyFolderFileStyle === 'function') applyFolderFileStyle(path);
-    if (!openOpts.skipGlobalUi) {
-      const folderTitleEl = document.getElementById('folder-title');
+    if (!openOpts.skipGlobalUi || _folderIsIndependentSurface()) {
+      const folderTitleEl = folderToolbarElement('folder-title');
       if (folderTitleEl) folderTitleEl.textContent = displayLabel;
       window.MeldexFileLockBadge?.apply?.(folderTitleEl, path);
+      if (_folderIsIndependentSurface()) {
+        const icon = folderToolbarElement('toolbar-file-icon-folder');
+        if (icon) icon.dataset.fileIconPath = path;
+        window.MeldexFileIcons?.scheduleToolbarSync?.();
+      }
     }
     const currentTitleEl = document.getElementById('current-title');
     if (currentTitleEl && !openOpts.skipGlobalUi) currentTitleEl.textContent = displayLabel;
@@ -259587,7 +259598,7 @@ async function openFolder(label, path, opts) {
     let fetchedItems = Array.isArray(openOpts.items)
       ? openOpts.items.slice()
       : (typeof _folderFetchBrowseItems === 'function'
-        ? await _folderFetchBrowseItems(path, { isCurrent: () => !isStaleFolderLoad() })
+        ? await _folderFetchBrowseItems(path, { isCurrent: () => !isStaleFolderLoad(), forceRefresh: openOpts.forceRefresh })
         : await apiFetch('/browse?path=' + encodeURIComponent(path) + '&detail=true&all_files=true&form_hierarchy=true'));
     const browseIncomplete = fetchedItems._folderBrowseIncomplete || null;
     if (typeof isOutlinerDeletePendingPath === 'function') {
@@ -259640,10 +259651,8 @@ async function openFolder(label, path, opts) {
     _folderSelectedItems = [];
     const folderGridEl = _folderGridEl();
     if (folderGridEl) folderGridEl.innerHTML = '<div style="padding:24px;color:var(--fg2);">読み込みに失敗しました</div>';
-    if (!_folderIsIndependentSurface()) {
-      const folderCountEl = document.getElementById('folder-item-count');
-      if (folderCountEl) folderCountEl.textContent = '0 項目';
-    }
+    const folderCountEl = folderToolbarElement('folder-item-count');
+    if (folderCountEl) folderCountEl.textContent = '0 項目';
     if ((!openOpts.skipGlobalUi || openOpts.reportError) && typeof showStatus === 'function') {
       showStatus('フォルダ読み込みエラー: ' + (e?.message || e), true);
     }
@@ -259721,9 +259730,9 @@ function setFolderLayout(mode) {
   _folderLayout = mode;
   // 表示形式は開いているフォルダに保存する。フォルダを開いていない時だけ全体の初期値を変える。
   if (!window.MeldexFolderDisplaySettings?.update?.({ layout: mode })) localStorage.setItem('folder-layout', mode);
-  const select = document.getElementById('folder-layout-select');
+  const select = folderToolbarElement('folder-layout-select');
   if (select) select.value = mode;
-  window.MeldexCloudMobileExplorer?.syncLayoutFromFolder?.(mode);
+  if (!_folderIsIndependentSurface()) window.MeldexCloudMobileExplorer?.syncLayoutFromFolder?.(mode);
   // 表示形式を変えても選択は残す（以前は描き直しで選択が消えていた: 2026-11-22 M-014 フォルダパネル網羅テスト）
   const keepSelected = (Array.isArray(_folderSelectedItems) ? _folderSelectedItems : []).map(item => item?.path).filter(Boolean);
   renderFolderGrid(keepSelected.length ? { preserveSelectedPaths: keepSelected } : undefined);
@@ -260045,19 +260054,18 @@ function applyFolderTagFilter(tag) {
 }
 
 function _updateFolderDisplayFilterButton(cfg) {
-  // メイン画面専用のツールバー（#folder-display-btn・#folder-filter-btn等）。
-  // 独立した描画先（サブパネル等）はこのツールバーを持たないため触らない。
-  if (_folderIsIndependentSurface()) return;
   const current = cfg || (typeof getFolderDisplayConfig === 'function' ? getFolderDisplayConfig() : {});
-  const displayBtn = document.getElementById('folder-display-btn');
-  const displayIcon = document.getElementById('folder-display-icon');
-  const filterBtn = document.getElementById('folder-filter-btn');
-  const filterCount = document.getElementById('folder-filter-count');
+  const displayBtn = folderToolbarElement('folder-display-btn');
+  const displayIcon = folderToolbarElement('folder-display-icon');
+  const filterBtn = folderToolbarElement('folder-filter-btn');
+  const filterCount = folderToolbarElement('folder-filter-count');
   const icon = FOLDER_LAYOUT_ICONS[_folderLayout] || 'layoutGrid';
   if (displayIcon) {
     displayIcon.className = 'ico';
     displayIcon.innerHTML = lucide(icon, 16);
   }
+  const select = folderToolbarElement('folder-layout-select');
+  if (select) select.value = _folderLayout;
   window.syncFolderLayoutControl?.();
   if (displayBtn) {
     displayBtn.dataset.layout = _folderLayout || 'grid';
@@ -260133,7 +260141,7 @@ function _folderCreateItemCard(item, idx, context) {
     chk.className = 'fv-check';
     chk.dataset.e2eId = `folder-item-select-${item.path || idx}`;
     chk.setAttribute('aria-label', `フォルダ項目を選択: ${item.name || item.path || idx + 1}`);
-    // チェック欄上のドラッグはカードの移動 D&D に昇格させず、通過した行を選択する。
+    // チェック欄上のドラッグは、始点が未選択なら選択、選択済みなら解除する。
     // これにより選択操作だけで「移動できる項目がありません」を出さない。
     chk.draggable = false;
     chk.addEventListener('dragstart', (e) => { e.preventDefault(); e.stopPropagation(); });
@@ -260142,9 +260150,15 @@ function _folderCreateItemCard(item, idx, context) {
       e.stopPropagation();
       chk.setPointerCapture?.(e.pointerId);
       const card = chk.closest?.('.fv-item');
+      chk._folderSuppressClickAfterDrag = false;
       _folderCheckboxDragOwner = chk;
       chk._folderCheckboxDrag = {
         pointerId: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        checked: !chk.checked,
+        surface: _folderResolveRenderOverride(),
+        grid: _folderGridEl(),
         moved: false,
         card,
         cardDraggable: card ? card.draggable : null,
@@ -260733,7 +260747,7 @@ function _folderApplyCreatedItems(items, options = {}) {
   if (scroll[0] !== 0) container.scrollLeft = scroll[0];
   if (scroll[1] !== 0) container.scrollTop = scroll[1];
   _folderUpdateStatusCounts(_folderItems);
-  const count = document.getElementById('folder-item-count');
+  const count = folderToolbarElement('folder-item-count');
   if (count) count.textContent = filteredItems.length + (_folderItems.length !== filteredItems.length ? ' / ' + _folderItems.length : '') + ' 項目';
   if (typeof registerFileTypes === 'function') registerFileTypes(added);
   _syncFolderCheckboxes(); _updateFolderBulkBar();
@@ -260914,10 +260928,6 @@ function renderFolderGrid(opts) {
     ? ('gb-subpanel-folder-root ' + layoutClass)
     : layoutClass;
   _installFolderGridInteractions(container);
-  if (!_folderIsIndependentSurface()) {
-    const layoutSelect = document.getElementById('folder-layout-select');
-    if (layoutSelect) layoutSelect.value = _folderLayout;
-  }
   applyFolderZoom();
 
   _folderSelectedItems = [];
@@ -260953,10 +260963,8 @@ function renderFolderGrid(opts) {
   if (renameItem && !filteredItems.includes(renameItem)) filteredItems.unshift(renameItem);
   _folderVisibleItems = filteredItems;
   _updateFolderDisplayFilterButton(dcfg);
-  if (!_folderIsIndependentSurface()) {
-    const folderCountEl = document.getElementById('folder-item-count');
-    if (folderCountEl) folderCountEl.textContent = filteredItems.length + (_folderItems.length !== filteredItems.length ? ' / ' + _folderItems.length : '') + ' 項目';
-  }
+  const folderCountEl = folderToolbarElement('folder-item-count');
+  if (folderCountEl) folderCountEl.textContent = filteredItems.length + (_folderItems.length !== filteredItems.length ? ' / ' + _folderItems.length : '') + ' 項目';
   const isListLayout = _folderIsListLayout();
   // リスト・小はサムネイルを出さずアイコンだけ（フォルダツリーと同じ大きさ）
   const compactList = _folderLayout === 'list-small';
@@ -266159,10 +266167,8 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       }
       state.textContent = '読み込み中（' + (Number(listed) || 0) + '件）';
     }
-    if (!(typeof _folderIsIndependentSurface === 'function' && _folderIsIndependentSurface())) {
-      const count = document.getElementById('folder-item-count');
-      if (count) count.textContent = '読み込み中（' + (Number(listed) || 0) + '件）';
-    }
+    const count = window.folderToolbarElement?.('folder-item-count');
+    if (count) count.textContent = '読み込み中（' + (Number(listed) || 0) + '件）';
   }
 
   function newState(path) {
@@ -266365,8 +266371,8 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   }
 
   function updateCount(st) {
-    if (typeof _folderIsIndependentSurface === 'function' && _folderIsIndependentSurface()) return;
-    const el = document.getElementById('folder-item-count');
+    const grid = st.container?.classList.contains('gb-subpanel-folder-root') ? st.container : null;
+    const el = window.folderToolbarElement?.('folder-item-count', grid);
     if (st.container && st.m && !st.loadedOnce) showLoading(st);
     if (el) {
       if (st.listing || !st.loadedOnce) el.textContent = '読み込み中（' + (st.listed || 0) + '件）';
@@ -266682,10 +266688,6 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     container.className = (independent ? 'gb-subpanel-folder-root ' : '') + layoutClass + ' fv-large';
     container.style.position = 'relative';
     if (typeof _installFolderGridInteractions === 'function') _installFolderGridInteractions(container);
-    if (!independent) {
-      const select = document.getElementById('folder-layout-select');
-      if (select && typeof _folderLayout !== 'undefined') select.value = _folderLayout;
-    }
     st.inRender = true;
     try {
       if (typeof applyFolderZoom === 'function') applyFolderZoom();
@@ -267972,7 +267974,8 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   let _folderToolbarClipboard = null;
   let _folderToolbarMenuCleanup = null;
   let _folderToolbarCreateTrigger = null;
-  const subpanelToolbarButtons = new WeakMap();
+  const subpanelToolbars = new WeakMap();
+  let toolbarTemplate;
   let _folderToolbarUpdateRaf = 0;
   let _folderToolbarWrappedBulkBar = false;
   let _folderToolbarSortCleanup = null;
@@ -268120,18 +268123,9 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     return topLevel;
   }
 
-  function _folderToolbarButtons() {
-    return {
-      add: document.getElementById('folder-toolbar-add'),
-      addFolder: document.getElementById('folder-toolbar-add-folder'),
-      copy: document.getElementById('folder-toolbar-copy'),
-      cut: document.getElementById('folder-toolbar-cut'),
-      paste: document.getElementById('folder-toolbar-paste'),
-      delete: document.getElementById('folder-toolbar-delete'),
-      up: document.getElementById('folder-toolbar-up'),
-      undo: document.getElementById('folder-toolbar-undo'),
-      redo: document.getElementById('folder-toolbar-redo'),
-    };
+  function folderToolbarElement(id, grid = _folderResolveRenderOverride()) {
+    if (grid) return subpanelToolbars.get(grid)?.querySelector(`[data-folder-toolbar-id="${id}"]`) || null;
+    return document.getElementById(id);
   }
 
   // フォルダ操作はグローバルスコープの共通履歴を使う（meldexUndo/meldexRedoに委譲）
@@ -268164,8 +268158,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     return matches.size === 1 ? Array.from(matches)[0] : path;
   }
 
-  function _folderToolbarStartTitleRename() {
-    const title = document.getElementById('folder-title');
+  function _folderToolbarStartTitleRename(title) {
     const path = _folderToolbarCurrentPath();
     if (!title || !path || title.querySelector('input') || typeof startTreeLabelEdit !== 'function') return false;
     const renamePath = _folderToolbarResolveRenamePath(path);
@@ -268184,8 +268177,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     return true;
   }
 
-  function _folderToolbarBindEditableTitle() {
-    const title = document.getElementById('folder-title');
+  function _folderToolbarBindEditableTitle(title, grid) {
     if (!title || title.dataset.inlineRenameBound === '1') return;
     title.dataset.inlineRenameBound = '1';
     title.tabIndex = 0;
@@ -268194,25 +268186,27 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     title.addEventListener('dblclick', event => {
       event.preventDefault();
       event.stopPropagation();
-      _folderToolbarStartTitleRename();
+      _folderActivateSurface(grid);
+      _folderToolbarStartTitleRename(title);
     });
     title.addEventListener('keydown', event => {
       if (event.key !== 'F2' && event.key !== 'Enter') return;
       event.preventDefault();
       event.stopPropagation();
-      _folderToolbarStartTitleRename();
+      _folderActivateSurface(grid);
+      _folderToolbarStartTitleRename(title);
     });
   }
 
   function updateFolderToolbarActions() {
-    _folderOnSurface(null, () => syncFolderToolbarActions(_folderToolbarButtons()));
+    _folderOnSurface(null, syncFolderToolbarActions);
     const grid = document.querySelector('#gb-subpanel-content .gb-subpanel-folder-root');
-    const subpanelButtons = grid && subpanelToolbarButtons.get(grid);
-    if (subpanelButtons) _folderOnSurface(grid, () => syncFolderToolbarActions(subpanelButtons));
+    if (grid && subpanelToolbars.has(grid)) _folderOnSurface(grid, syncFolderToolbarActions);
     if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
   }
 
-  function syncFolderToolbarActions(buttons) {
+  function syncFolderToolbarActions() {
+    const buttons = Object.fromEntries(folderToolbarCommands.map(([name, id]) => [name, folderToolbarElement(id)]));
     if (!buttons.add) return;
     const selection = _folderToolbarSelectionItems();
     const hasSelection = selection.length > 0;
@@ -268820,7 +268814,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   function _folderToolbarBindButton(button, iconName, handler) {
     if (!button || button.dataset.folderToolbarBound === '1') return;
     button.dataset.folderToolbarBound = '1';
-    button.innerHTML = _folderToolbarIcon(iconName, 16);
+    if (iconName) button.innerHTML = _folderToolbarIcon(iconName, 16);
     button.addEventListener('click', function(event) {
       const report = error => _folderReportFailure(button.title || 'フォルダ操作', error);
       try {
@@ -268862,7 +268856,10 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     button.addEventListener('click', async event => {
       event.preventDefault();
       event.stopPropagation();
+      const surface = _folderSurfaceOfTarget(button);
       _folderToolbarCloseExtraMenu();
+      if (surface === undefined) return;
+      _folderActivateSurface(surface);
       await action();
     });
     menu.appendChild(button);
@@ -268952,8 +268949,8 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   }
 
   function syncFolderLayoutControl() {
-    const select = document.getElementById('folder-layout-select');
-    const trigger = document.getElementById('folder-layout-menu-btn');
+    const select = folderToolbarElement('folder-layout-select');
+    const trigger = folderToolbarElement('folder-layout-menu-btn');
     const label = trigger?.querySelector('.folder-layout-label');
     if (label && select) {
       label.textContent = select.selectedOptions[0]?.textContent || '表示形式';
@@ -268968,7 +268965,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     const wasOpen = !!document.querySelector('.folder-toolbar-layout-menu');
     _folderToolbarCloseExtraMenu();
     if (wasOpen) return;
-    const select = document.getElementById('folder-layout-select');
+    const select = folderToolbarElement('folder-layout-select');
     const menu = document.createElement('div');
     menu.className = 'gb-context-menu folder-toolbar-layout-menu';
     menu.setAttribute('role', 'menu');
@@ -269026,7 +269023,6 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       sortButton.setAttribute('aria-haspopup', 'menu');
       sortButton.dataset.e2eId = 'folder-toolbar-sort';
       sortButton.innerHTML = _folderToolbarIcon('arrowUpDown', 16);
-      sortButton.addEventListener('click', showFolderToolbarSortMenu);
       layout.parentElement.insertBefore(sortButton, layout);
     }
     if (layout && !document.getElementById('folder-layout-menu-btn')) {
@@ -269039,7 +269035,6 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       trigger.setAttribute('aria-haspopup', 'menu');
       trigger.setAttribute('aria-expanded', 'false');
       trigger.innerHTML = '<span class="folder-layout-label"></span>' + _folderToolbarIcon('chevronDown', 14);
-      trigger.addEventListener('click', showFolderToolbarLayoutMenu);
       layout.insertAdjacentElement('afterend', trigger);
       layout.classList.add('gb-folder-layout-native');
       layout.tabIndex = -1;
@@ -269067,20 +269062,38 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     if (key === 'v') void folderToolbarPasteSelection().catch(error => _folderReportFailure('貼り付け', error));
   }, true);
 
+  const folderToolbarCommands = [
+    ['up', 'folder-toolbar-up', 'arrowUp', folderToolbarGoUp],
+    ['addFolder', 'folder-toolbar-add-folder', 'folderPlus', () => _folderToolbarCreate('folder')],
+    ['add', 'folder-toolbar-add', 'plus', showFolderToolbarAddMenu],
+    ['copy', 'folder-toolbar-copy', 'copy', folderToolbarCopySelection],
+    ['cut', 'folder-toolbar-cut', 'scissors', folderToolbarCutSelection],
+    ['paste', 'folder-toolbar-paste', 'clipboardPaste', folderToolbarPasteSelection],
+    ['delete', 'folder-toolbar-delete', 'trash2', folderToolbarDeleteSelection],
+    ['undo', 'folder-toolbar-undo', 'undo2', folderToolbarUndo],
+    ['redo', 'folder-toolbar-redo', 'redo2', folderToolbarRedo],
+    ['sort', 'folder-toolbar-sort', null, showFolderToolbarSortMenu],
+    ['layout', 'folder-layout-menu-btn', null, showFolderToolbarLayoutMenu],
+  ];
+
+  function bindFolderToolbar(toolbar, grid) {
+    if (toolbar.dataset.folderSurfaceBound) return;
+    toolbar.dataset.folderSurfaceBound = '1';
+    toolbar.addEventListener('click', event => {
+      if (event.target.closest('button')) _folderActivateSurface(grid);
+    }, true);
+    for (const [, id, icon, action] of folderToolbarCommands) {
+      _folderToolbarBindButton(folderToolbarElement(id, grid), icon, action);
+    }
+    _folderToolbarBindEditableTitle(folderToolbarElement('folder-title', grid), grid);
+  }
+
   function initFolderToolbarActions() {
-    const buttons = _folderToolbarButtons();
-    if (!buttons.add) return;
-    _folderToolbarBindButton(buttons.up, 'arrowUp', folderToolbarGoUp);
-    _folderToolbarBindButton(buttons.addFolder, 'folderPlus', () => _folderToolbarCreate('folder'));
-    _folderToolbarBindButton(buttons.add, 'plus', showFolderToolbarAddMenu);
-    _folderToolbarBindButton(buttons.copy, 'copy', folderToolbarCopySelection);
-    _folderToolbarBindButton(buttons.cut, 'scissors', folderToolbarCutSelection);
-    _folderToolbarBindButton(buttons.paste, 'clipboardPaste', folderToolbarPasteSelection);
-    _folderToolbarBindButton(buttons.delete, 'trash2', folderToolbarDeleteSelection);
-    _folderToolbarBindButton(buttons.undo, 'undo2', folderToolbarUndo);
-    _folderToolbarBindButton(buttons.redo, 'redo2', folderToolbarRedo);
+    const toolbar = document.getElementById('folder-toolbar');
+    if (!toolbar) return;
     _folderToolbarInstallExtraControls();
-    _folderToolbarBindEditableTitle();
+    toolbarTemplate ||= toolbar.cloneNode(true);
+    bindFolderToolbar(toolbar, null);
     _folderToolbarWrapBulkBarUpdate();
     const grid = document.getElementById('folder-grid');
     if (grid && grid.dataset.folderToolbarSelectionBound !== '1') {
@@ -269094,46 +269107,57 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   }
 
   global.mountSubpanelFolderToolbar = function(grid) {
-    const toolbar = document.createElement('div');
-    toolbar.className = 'gb-subpanel-folder-toolbar';
+    if (!toolbarTemplate) initFolderToolbarActions();
+    if (!toolbarTemplate) return;
+    const toolbar = toolbarTemplate.cloneNode(true);
+    toolbar.classList.add('gb-subpanel-folder-toolbar');
+    toolbar.classList.remove('gb-toolbar-overflow-host');
+    toolbar.removeAttribute('id');
     toolbar.setAttribute('role', 'toolbar');
     toolbar.setAttribute('aria-label', 'サブパネルのフォルダ操作');
-    const buttons = {};
-    const actions = [
-      ['up', '上のフォルダへ', 'arrowUp', folderToolbarGoUp],
-      ['addFolder', 'フォルダを追加', 'folderPlus', () => _folderToolbarCreate('folder')],
-      ['add', '追加', 'plus', showFolderToolbarAddMenu, true],
-      ['copy', 'コピー', 'copy', folderToolbarCopySelection],
-      ['cut', '切り取り', 'scissors', folderToolbarCutSelection],
-      ['paste', '貼り付け', 'clipboardPaste', folderToolbarPasteSelection],
-      ['delete', '削除', 'trash2', folderToolbarDeleteSelection],
-      ['undo', '元に戻す', 'undo2', folderToolbarUndo],
-      ['redo', 'やり直し', 'redo2', folderToolbarRedo],
-      ['sort', '並び替え', 'arrowUpDown', showFolderToolbarSortMenu, true],
-      ['layout', '表示形式', 'layoutGrid', showFolderToolbarLayoutMenu, true],
-      ['display', '表示設定', 'slidersHorizontal', event => showFolderDisplaySettings({ triggerEl: event.currentTarget }), true],
-      ['filter', 'フィルタ設定', 'filter', event => showFolderDisplaySettings({ triggerEl: event.currentTarget, filterOnly: true }), true],
-    ];
-    for (const [name, label, icon, handler, menu] of actions) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'tb-icon-btn' + (name === 'delete' ? ' folder-toolbar-danger' : '');
-      button.title = label;
-      button.setAttribute('aria-label', label);
-      if (menu) button.setAttribute('aria-haspopup', 'menu');
-      if (name === 'undo') button.setAttribute('data-undo-button', '');
-      if (name === 'redo') button.setAttribute('data-redo-button', '');
-      buttons[name] = button;
-      _folderToolbarBindButton(button, icon, event => {
-        _folderActivateSurface(grid);
-        return handler(event);
-      });
-      toolbar.appendChild(button);
+    toolbar.querySelector('.gb-toolbar-overflow-button')?.remove();
+    toolbar.querySelectorAll('.gb-tbo-hidden, .gb-tbo-title-compact').forEach(el => {
+      el.classList.remove('gb-tbo-hidden', 'gb-tbo-title-compact');
+    });
+    toolbar.querySelectorAll('[id]').forEach(el => {
+      el.dataset.folderToolbarId = el.id;
+      el.removeAttribute('id');
+    });
+    const fileIcon = toolbar.querySelector('.tb-file-icon');
+    if (fileIcon) fileIcon.dataset.folderToolbarId = 'toolbar-file-icon-folder';
+    subpanelToolbars.set(grid, toolbar);
+    bindFolderToolbar(toolbar, grid);
+    // 共通のボタンのうち、シェルの命令がメイン固定のものにフォルダと起点を渡す。
+    const overrides = new Map([
+      ['reloadCurrentOpenFile()', async () => {
+        const path = _folderToolbarCurrentPath();
+        if (!path) return;
+        const label = folderToolbarElement('folder-title', grid)?.textContent || path;
+        const ok = await openFolder(label, path, {
+          ..._folderSurfaceOpts(), forceRefresh: true, reportError: true, keepInteractionSurface: true,
+        });
+        if (ok && grid.isConnected && typeof _folderRefreshTags === 'function') {
+          await _folderOnSurface(grid, () => _folderRefreshTags(_folderItems, { rerender: true, all: true }));
+        }
+      }],
+      ["openCurrentToolbarSearchReplace('folder')", event => openVaultSearchReplacePanel(_folderToolbarCurrentPath(), {
+        surface: 'main', anchor: toolbar, trigger: event.currentTarget,
+      })],
+      ['showFolderDisplaySettings()', event => showFolderDisplaySettings({ triggerEl: event.currentTarget })],
+      ['showFolderFilterSettings()', event => showFolderDisplaySettings({ triggerEl: event.currentTarget, filterOnly: true })],
+      ['showFolderPanelSettings()', event => showFolderDisplaySettings({ triggerEl: event.currentTarget })],
+    ]);
+    for (const button of toolbar.querySelectorAll('button[data-action]')) {
+      const action = overrides.get(button.dataset.action);
+      if (!action) continue;
+      button.removeAttribute('data-action');
+      _folderToolbarBindButton(button, null, action);
     }
-    subpanelToolbarButtons.set(grid, buttons);
     grid.before(toolbar);
     _folderToolbarScheduleUpdate();
   };
+
+  global.folderToolbarElement = folderToolbarElement;
 
   global.initFolderToolbarActions = initFolderToolbarActions;
   global.updateFolderToolbarActions = updateFolderToolbarActions;
@@ -273680,8 +273704,9 @@ function _createOutlinerAddHoverButton(nodeEl, item) {
   const addBtn = document.createElement('span');
   addBtn.className = 'tree-hover-btn';
   addBtn.innerHTML = lucide('plus', 14);
-  addBtn.title = '追加';
-  addBtn.dataset.gbTooltip = 'このフォルダ内に項目を追加します';
+  addBtn.title = '新規作成';
+  addBtn.dataset.treeCreate = 'true';
+  addBtn.dataset.gbTooltip = 'このフォルダ内に項目を新規作成します';
   addBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     const r = addBtn.getBoundingClientRect();
@@ -273695,7 +273720,7 @@ function _syncOutlinerAddHoverButton(nodeEl, item, locked) {
   const row = nodeEl?.querySelector?.(':scope > .tree-node-row');
   const hoverBtns = row?.querySelector?.('.tree-hover-btns');
   if (!hoverBtns || item?.type === 'entity') return;
-  const addButton = hoverBtns.querySelector('.tree-hover-btn[title="追加"]');
+  const addButton = hoverBtns.querySelector('[data-tree-create]');
   if (locked) {
     addButton?.remove();
     return;
@@ -280591,7 +280616,10 @@ function updateRecentItems(options = {}) {
 // お気に入り（ツリー構造）
 // データ形式: [{name, path, type, children:[...]}] — type:'fav-folder'はお気に入りフォルダ
 function getFavorites() { return _outlinerReadStorageArray('meldex-favorites').filter(item => item && typeof item === 'object'); }
-function saveFavorites(favs) { localStorage.setItem('meldex-favorites', JSON.stringify(Array.isArray(favs) ? favs : [])); }
+function saveFavorites(favs) {
+  localStorage.setItem('meldex-favorites', JSON.stringify(Array.isArray(favs) ? favs : []));
+  window.MeldexFolderNavigationSync?.schedule();
+}
 
 function _favFindAndRemove(tree, path) {
   for (let i = 0; i < tree.length; i++) {
@@ -280745,6 +280773,7 @@ function _showRecentItemMenu(event, entry) {
       item => item && typeof item === 'object' && item.path !== path
     );
     localStorage.setItem('meldex-recent', JSON.stringify(arr));
+    window.MeldexFolderNavigationSync?.schedule();
     updateRecentItems();
   }, 'x', true);
 
@@ -282336,7 +282365,7 @@ function _openMainVaultSearchPanel(panel, options) {
   const alreadyMain = panel.dataset.searchSurface === 'main';
   if (!alreadyMain) _snapshotVaultSearchSidebarOptions();
   _vaultSearchPanelUi.anchor = options.anchor;
-  if (!alreadyMain || !_vaultSearchPanelUi.trigger) _vaultSearchPanelUi.trigger = options.trigger || null;
+  if (!alreadyMain || options.trigger) _vaultSearchPanelUi.trigger = options.trigger || null;
   document.body.appendChild(panel);
   panel.dataset.searchSurface = 'main';
   panel.classList.add('search-panel-main-popup', 'open');
@@ -282402,7 +282431,7 @@ function openVaultSearchReplacePanel(scopePath, options = {}) {
 }
 
 function _visibleFolderSearchToolbar() {
-  const candidates = Array.from(document.querySelectorAll('#folder-toolbar, .folder-toolbar'));
+  const candidates = Array.from(document.querySelectorAll('#folder-toolbar, .folder-toolbar:not(.gb-subpanel-folder-toolbar)'));
   return candidates.find(toolbar => {
     const rect = toolbar.getBoundingClientRect();
     return toolbar.isConnected && rect.width > 0 && rect.height > 0 && getComputedStyle(toolbar).display !== 'none';
@@ -296997,6 +297026,7 @@ function addRecent(label, path, type) {
   recent.unshift({label, path, type, time: Date.now(), ...(fid ? { file_id: fid } : {})});
   if (recent.length > RECENT_MAX) recent.length = RECENT_MAX;
   localStorage.setItem(RECENT_KEY, JSON.stringify(recent));
+  window.MeldexFolderNavigationSync?.schedule();
   rememberRailAppFile(recent[0]);
   if (typeof updateRecentItems === 'function') updateRecentItems({ reuseUnchanged: true });
 }

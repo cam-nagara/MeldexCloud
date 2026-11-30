@@ -463,7 +463,7 @@
   }
 
   // options.partial === true: 取れなかった対象があっても投げず、戻り値の failed（[{ path, error }]）で知らせる
-  // （まとめての移動・削除が、取れなかった対象だけを操作から外すため）。まとめて取る時だけ有効。
+  // （まとめての移動・削除が、取れなかった対象だけを操作から外すため）。
   const mutationAcquireBarriers = new Map();
   function acquireMutationLocks(candidates, options) {
     const specs = _candidateSpecs(candidates);
@@ -495,6 +495,7 @@
       }
     }
     const acquired = [];
+    const failed = [];
     try {
       for (const candidate of _candidateSpecs(candidates)) {
         if (_isLockExemptPath(candidate.path)) continue;
@@ -505,7 +506,13 @@
           continue;
         }
         const preexisting = localLocks.has(candidate.path);
-        await ensureLock(candidate.path, candidate);
+        try {
+          await ensureLock(candidate.path, candidate);
+        } catch (error) {
+          if (!options?.partial) throw error;
+          failed.push({ path: candidate.path, error });
+          continue;
+        }
         mutationLockRefs.set(candidate.path, { count: 1, owned: !preexisting });
         acquired.push(candidate.path);
       }
@@ -515,6 +522,7 @@
     }
     return {
       paths: acquired.slice(),
+      failed,
       release: () => releaseMutationLocks(acquired),
     };
   }

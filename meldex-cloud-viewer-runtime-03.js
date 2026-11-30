@@ -8444,7 +8444,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     page: {type: 'page', keys: ['pagePath'], current: () => stateValue('currentPagePath')},
     database: {type: 'database', keys: ['dbPath'], current: () => stateValue('currentDbPath')},
     csv: {type: 'csv', keys: ['csvPath'], current: () => (typeof _csvPath !== 'undefined' ? _csvPath : '')},
-    folder: {type: 'folder', keys: ['folderPath'], current: () => (typeof _folderPath !== 'undefined' ? _folderPath : '')},
+    folder: {type: 'folder', keys: ['folderPath'], current: () => (typeof _folderMainPath === 'function' ? _folderMainPath() : '')},
     scriptnote: {type: 'scriptnote', keys: ['scenarioPath', 'scriptnotePath']},
     board: {type: 'board', keys: ['boardPath']},
     'form-app': {type: 'form-app', keys: ['formPath']},

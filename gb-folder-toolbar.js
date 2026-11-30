@@ -14,7 +14,8 @@
   let _folderToolbarClipboard = null;
   let _folderToolbarMenuCleanup = null;
   let _folderToolbarCreateTrigger = null;
-  const subpanelToolbarButtons = new WeakMap();
+  const subpanelToolbars = new WeakMap();
+  let toolbarTemplate;
   let _folderToolbarUpdateRaf = 0;
   let _folderToolbarWrappedBulkBar = false;
   let _folderToolbarSortCleanup = null;
@@ -162,18 +163,9 @@
     return topLevel;
   }
 
-  function _folderToolbarButtons() {
-    return {
-      add: document.getElementById('folder-toolbar-add'),
-      addFolder: document.getElementById('folder-toolbar-add-folder'),
-      copy: document.getElementById('folder-toolbar-copy'),
-      cut: document.getElementById('folder-toolbar-cut'),
-      paste: document.getElementById('folder-toolbar-paste'),
-      delete: document.getElementById('folder-toolbar-delete'),
-      up: document.getElementById('folder-toolbar-up'),
-      undo: document.getElementById('folder-toolbar-undo'),
-      redo: document.getElementById('folder-toolbar-redo'),
-    };
+  function folderToolbarElement(id, grid = _folderResolveRenderOverride()) {
+    if (grid) return subpanelToolbars.get(grid)?.querySelector(`[data-folder-toolbar-id="${id}"]`) || null;
+    return document.getElementById(id);
   }
 
   // フォルダ操作はグローバルスコープの共通履歴を使う（meldexUndo/meldexRedoに委譲）
@@ -206,8 +198,7 @@
     return matches.size === 1 ? Array.from(matches)[0] : path;
   }
 
-  function _folderToolbarStartTitleRename() {
-    const title = document.getElementById('folder-title');
+  function _folderToolbarStartTitleRename(title) {
     const path = _folderToolbarCurrentPath();
     if (!title || !path || title.querySelector('input') || typeof startTreeLabelEdit !== 'function') return false;
     const renamePath = _folderToolbarResolveRenamePath(path);
@@ -226,8 +217,7 @@
     return true;
   }
 
-  function _folderToolbarBindEditableTitle() {
-    const title = document.getElementById('folder-title');
+  function _folderToolbarBindEditableTitle(title, grid) {
     if (!title || title.dataset.inlineRenameBound === '1') return;
     title.dataset.inlineRenameBound = '1';
     title.tabIndex = 0;
@@ -236,25 +226,27 @@
     title.addEventListener('dblclick', event => {
       event.preventDefault();
       event.stopPropagation();
-      _folderToolbarStartTitleRename();
+      _folderActivateSurface(grid);
+      _folderToolbarStartTitleRename(title);
     });
     title.addEventListener('keydown', event => {
       if (event.key !== 'F2' && event.key !== 'Enter') return;
       event.preventDefault();
       event.stopPropagation();
-      _folderToolbarStartTitleRename();
+      _folderActivateSurface(grid);
+      _folderToolbarStartTitleRename(title);
     });
   }
 
   function updateFolderToolbarActions() {
-    _folderOnSurface(null, () => syncFolderToolbarActions(_folderToolbarButtons()));
+    _folderOnSurface(null, syncFolderToolbarActions);
     const grid = document.querySelector('#gb-subpanel-content .gb-subpanel-folder-root');
-    const subpanelButtons = grid && subpanelToolbarButtons.get(grid);
-    if (subpanelButtons) _folderOnSurface(grid, () => syncFolderToolbarActions(subpanelButtons));
+    if (grid && subpanelToolbars.has(grid)) _folderOnSurface(grid, syncFolderToolbarActions);
     if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
   }
 
-  function syncFolderToolbarActions(buttons) {
+  function syncFolderToolbarActions() {
+    const buttons = Object.fromEntries(folderToolbarCommands.map(([name, id]) => [name, folderToolbarElement(id)]));
     if (!buttons.add) return;
     const selection = _folderToolbarSelectionItems();
     const hasSelection = selection.length > 0;
@@ -862,7 +854,7 @@
   function _folderToolbarBindButton(button, iconName, handler) {
     if (!button || button.dataset.folderToolbarBound === '1') return;
     button.dataset.folderToolbarBound = '1';
-    button.innerHTML = _folderToolbarIcon(iconName, 16);
+    if (iconName) button.innerHTML = _folderToolbarIcon(iconName, 16);
     button.addEventListener('click', function(event) {
       const report = error => _folderReportFailure(button.title || 'フォルダ操作', error);
       try {
@@ -904,7 +896,10 @@
     button.addEventListener('click', async event => {
       event.preventDefault();
       event.stopPropagation();
+      const surface = _folderSurfaceOfTarget(button);
       _folderToolbarCloseExtraMenu();
+      if (surface === undefined) return;
+      _folderActivateSurface(surface);
       await action();
     });
     menu.appendChild(button);
@@ -994,8 +989,8 @@
   }
 
   function syncFolderLayoutControl() {
-    const select = document.getElementById('folder-layout-select');
-    const trigger = document.getElementById('folder-layout-menu-btn');
+    const select = folderToolbarElement('folder-layout-select');
+    const trigger = folderToolbarElement('folder-layout-menu-btn');
     const label = trigger?.querySelector('.folder-layout-label');
     if (label && select) {
       label.textContent = select.selectedOptions[0]?.textContent || '表示形式';
@@ -1010,7 +1005,7 @@
     const wasOpen = !!document.querySelector('.folder-toolbar-layout-menu');
     _folderToolbarCloseExtraMenu();
     if (wasOpen) return;
-    const select = document.getElementById('folder-layout-select');
+    const select = folderToolbarElement('folder-layout-select');
     const menu = document.createElement('div');
     menu.className = 'gb-context-menu folder-toolbar-layout-menu';
     menu.setAttribute('role', 'menu');
@@ -1068,7 +1063,6 @@
       sortButton.setAttribute('aria-haspopup', 'menu');
       sortButton.dataset.e2eId = 'folder-toolbar-sort';
       sortButton.innerHTML = _folderToolbarIcon('arrowUpDown', 16);
-      sortButton.addEventListener('click', showFolderToolbarSortMenu);
       layout.parentElement.insertBefore(sortButton, layout);
     }
     if (layout && !document.getElementById('folder-layout-menu-btn')) {
@@ -1081,7 +1075,6 @@
       trigger.setAttribute('aria-haspopup', 'menu');
       trigger.setAttribute('aria-expanded', 'false');
       trigger.innerHTML = '<span class="folder-layout-label"></span>' + _folderToolbarIcon('chevronDown', 14);
-      trigger.addEventListener('click', showFolderToolbarLayoutMenu);
       layout.insertAdjacentElement('afterend', trigger);
       layout.classList.add('gb-folder-layout-native');
       layout.tabIndex = -1;
@@ -1109,20 +1102,38 @@
     if (key === 'v') void folderToolbarPasteSelection().catch(error => _folderReportFailure('貼り付け', error));
   }, true);
 
+  const folderToolbarCommands = [
+    ['up', 'folder-toolbar-up', 'arrowUp', folderToolbarGoUp],
+    ['addFolder', 'folder-toolbar-add-folder', 'folderPlus', () => _folderToolbarCreate('folder')],
+    ['add', 'folder-toolbar-add', 'plus', showFolderToolbarAddMenu],
+    ['copy', 'folder-toolbar-copy', 'copy', folderToolbarCopySelection],
+    ['cut', 'folder-toolbar-cut', 'scissors', folderToolbarCutSelection],
+    ['paste', 'folder-toolbar-paste', 'clipboardPaste', folderToolbarPasteSelection],
+    ['delete', 'folder-toolbar-delete', 'trash2', folderToolbarDeleteSelection],
+    ['undo', 'folder-toolbar-undo', 'undo2', folderToolbarUndo],
+    ['redo', 'folder-toolbar-redo', 'redo2', folderToolbarRedo],
+    ['sort', 'folder-toolbar-sort', null, showFolderToolbarSortMenu],
+    ['layout', 'folder-layout-menu-btn', null, showFolderToolbarLayoutMenu],
+  ];
+
+  function bindFolderToolbar(toolbar, grid) {
+    if (toolbar.dataset.folderSurfaceBound) return;
+    toolbar.dataset.folderSurfaceBound = '1';
+    toolbar.addEventListener('click', event => {
+      if (event.target.closest('button')) _folderActivateSurface(grid);
+    }, true);
+    for (const [, id, icon, action] of folderToolbarCommands) {
+      _folderToolbarBindButton(folderToolbarElement(id, grid), icon, action);
+    }
+    _folderToolbarBindEditableTitle(folderToolbarElement('folder-title', grid), grid);
+  }
+
   function initFolderToolbarActions() {
-    const buttons = _folderToolbarButtons();
-    if (!buttons.add) return;
-    _folderToolbarBindButton(buttons.up, 'arrowUp', folderToolbarGoUp);
-    _folderToolbarBindButton(buttons.addFolder, 'folderPlus', () => _folderToolbarCreate('folder'));
-    _folderToolbarBindButton(buttons.add, 'plus', showFolderToolbarAddMenu);
-    _folderToolbarBindButton(buttons.copy, 'copy', folderToolbarCopySelection);
-    _folderToolbarBindButton(buttons.cut, 'scissors', folderToolbarCutSelection);
-    _folderToolbarBindButton(buttons.paste, 'clipboardPaste', folderToolbarPasteSelection);
-    _folderToolbarBindButton(buttons.delete, 'trash2', folderToolbarDeleteSelection);
-    _folderToolbarBindButton(buttons.undo, 'undo2', folderToolbarUndo);
-    _folderToolbarBindButton(buttons.redo, 'redo2', folderToolbarRedo);
+    const toolbar = document.getElementById('folder-toolbar');
+    if (!toolbar) return;
     _folderToolbarInstallExtraControls();
-    _folderToolbarBindEditableTitle();
+    toolbarTemplate ||= toolbar.cloneNode(true);
+    bindFolderToolbar(toolbar, null);
     _folderToolbarWrapBulkBarUpdate();
     const grid = document.getElementById('folder-grid');
     if (grid && grid.dataset.folderToolbarSelectionBound !== '1') {
@@ -1136,46 +1147,57 @@
   }
 
   global.mountSubpanelFolderToolbar = function(grid) {
-    const toolbar = document.createElement('div');
-    toolbar.className = 'gb-subpanel-folder-toolbar';
+    if (!toolbarTemplate) initFolderToolbarActions();
+    if (!toolbarTemplate) return;
+    const toolbar = toolbarTemplate.cloneNode(true);
+    toolbar.classList.add('gb-subpanel-folder-toolbar');
+    toolbar.classList.remove('gb-toolbar-overflow-host');
+    toolbar.removeAttribute('id');
     toolbar.setAttribute('role', 'toolbar');
     toolbar.setAttribute('aria-label', 'サブパネルのフォルダ操作');
-    const buttons = {};
-    const actions = [
-      ['up', '上のフォルダへ', 'arrowUp', folderToolbarGoUp],
-      ['addFolder', 'フォルダを追加', 'folderPlus', () => _folderToolbarCreate('folder')],
-      ['add', '追加', 'plus', showFolderToolbarAddMenu, true],
-      ['copy', 'コピー', 'copy', folderToolbarCopySelection],
-      ['cut', '切り取り', 'scissors', folderToolbarCutSelection],
-      ['paste', '貼り付け', 'clipboardPaste', folderToolbarPasteSelection],
-      ['delete', '削除', 'trash2', folderToolbarDeleteSelection],
-      ['undo', '元に戻す', 'undo2', folderToolbarUndo],
-      ['redo', 'やり直し', 'redo2', folderToolbarRedo],
-      ['sort', '並び替え', 'arrowUpDown', showFolderToolbarSortMenu, true],
-      ['layout', '表示形式', 'layoutGrid', showFolderToolbarLayoutMenu, true],
-      ['display', '表示設定', 'slidersHorizontal', event => showFolderDisplaySettings({ triggerEl: event.currentTarget }), true],
-      ['filter', 'フィルタ設定', 'filter', event => showFolderDisplaySettings({ triggerEl: event.currentTarget, filterOnly: true }), true],
-    ];
-    for (const [name, label, icon, handler, menu] of actions) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'tb-icon-btn' + (name === 'delete' ? ' folder-toolbar-danger' : '');
-      button.title = label;
-      button.setAttribute('aria-label', label);
-      if (menu) button.setAttribute('aria-haspopup', 'menu');
-      if (name === 'undo') button.setAttribute('data-undo-button', '');
-      if (name === 'redo') button.setAttribute('data-redo-button', '');
-      buttons[name] = button;
-      _folderToolbarBindButton(button, icon, event => {
-        _folderActivateSurface(grid);
-        return handler(event);
-      });
-      toolbar.appendChild(button);
+    toolbar.querySelector('.gb-toolbar-overflow-button')?.remove();
+    toolbar.querySelectorAll('.gb-tbo-hidden, .gb-tbo-title-compact').forEach(el => {
+      el.classList.remove('gb-tbo-hidden', 'gb-tbo-title-compact');
+    });
+    toolbar.querySelectorAll('[id]').forEach(el => {
+      el.dataset.folderToolbarId = el.id;
+      el.removeAttribute('id');
+    });
+    const fileIcon = toolbar.querySelector('.tb-file-icon');
+    if (fileIcon) fileIcon.dataset.folderToolbarId = 'toolbar-file-icon-folder';
+    subpanelToolbars.set(grid, toolbar);
+    bindFolderToolbar(toolbar, grid);
+    // 共通のボタンのうち、シェルの命令がメイン固定のものにフォルダと起点を渡す。
+    const overrides = new Map([
+      ['reloadCurrentOpenFile()', async () => {
+        const path = _folderToolbarCurrentPath();
+        if (!path) return;
+        const label = folderToolbarElement('folder-title', grid)?.textContent || path;
+        const ok = await openFolder(label, path, {
+          ..._folderSurfaceOpts(), forceRefresh: true, reportError: true, keepInteractionSurface: true,
+        });
+        if (ok && grid.isConnected && typeof _folderRefreshTags === 'function') {
+          await _folderOnSurface(grid, () => _folderRefreshTags(_folderItems, { rerender: true, all: true }));
+        }
+      }],
+      ["openCurrentToolbarSearchReplace('folder')", event => openVaultSearchReplacePanel(_folderToolbarCurrentPath(), {
+        surface: 'main', anchor: toolbar, trigger: event.currentTarget,
+      })],
+      ['showFolderDisplaySettings()', event => showFolderDisplaySettings({ triggerEl: event.currentTarget })],
+      ['showFolderFilterSettings()', event => showFolderDisplaySettings({ triggerEl: event.currentTarget, filterOnly: true })],
+      ['showFolderPanelSettings()', event => showFolderDisplaySettings({ triggerEl: event.currentTarget })],
+    ]);
+    for (const button of toolbar.querySelectorAll('button[data-action]')) {
+      const action = overrides.get(button.dataset.action);
+      if (!action) continue;
+      button.removeAttribute('data-action');
+      _folderToolbarBindButton(button, null, action);
     }
-    subpanelToolbarButtons.set(grid, buttons);
     grid.before(toolbar);
     _folderToolbarScheduleUpdate();
   };
+
+  global.folderToolbarElement = folderToolbarElement;
 
   global.initFolderToolbarActions = initFolderToolbarActions;
   global.updateFolderToolbarActions = updateFolderToolbarActions;

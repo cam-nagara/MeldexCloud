@@ -661,7 +661,7 @@
     return resolveDropboxLocation(path, fallbackVaultPath).path;
   }
 
-  function virtualPathFromDropboxPath(dropboxPath, sourceId) {
+  function virtualPathFromDropboxPath(dropboxPath, sourceId, namespaceKind) {
     const normalized = normalizeDropboxPath(dropboxPath);
     const registry = _lastRegistry || _registryFromCache();
     const roots = registry.roots.filter((root) => !root.deleted);
@@ -678,7 +678,8 @@
         }
       }
     }
-    const candidates = (sourceId ? roots.filter((root) => root.id === sourceId) : roots)
+    const candidates = roots.filter(root => (!sourceId || root.id === sourceId)
+      && (!namespaceKind || normalizeNamespaceKind(root.namespaceKind) === namespaceKind))
       .sort((left, right) => normalizeDropboxPath(right.dropboxPath).length - normalizeDropboxPath(left.dropboxPath).length);
     for (const root of candidates) {
       const lower = normalized.toLowerCase();

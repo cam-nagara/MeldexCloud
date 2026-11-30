@@ -1,3 +1,4 @@
+    if (externalSignal && onExternalAbort) externalSignal.removeEventListener('abort', onExternalAbort);
   }
 }
 
@@ -897,4 +898,3 @@ function _hideStartupSplash() {
   if (splash) {
     splash.style.pointerEvents = 'none';
     splash.style.transition = 'opacity 0.3s';
-    splash.style.opacity = '0';

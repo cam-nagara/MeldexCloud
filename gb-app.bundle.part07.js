@@ -1,3 +1,4 @@
+        ann.opacity = prevOpacity;
       });
       return;
     }
@@ -897,4 +898,3 @@ function trackIframeLoading(iframe, msg, opts) {
   const key = iframe.id || iframe;
   _iframeLoadingTrackers.get(key)?.();
   if (options.silent || options.skipGlobalUi) return;
-  const loading = showLoading(msg || 'ビューアを読み込み中...', { key });
