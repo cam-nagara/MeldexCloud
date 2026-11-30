@@ -1996,7 +1996,7 @@
     return out;
   }
 
-  async function _readSheetStoreMaybe(provider, dbPath, signal) {
+  async function _readSheetStoreMaybe(provider, dbPath, signal, knownManifest) {
     // マニフェスト（分割方式）の存在確認・「存在するのに読めない」場合の
     // 安全策は _readSheetManifest 側に一元化済み（読み側・書き込み側
     // `_writeSheetStore` の両方がここを通るため）。ここを _readJsonSafe
@@ -2004,7 +2004,7 @@
     // 互換性ミラー（旧単一JSON、現在は全行スナップショットを保つが
     // マニフェストより古い可能性がある）へ静かにフォールスルーしてしまう
     // （物理.mdが覆い隠された既知の事故と同じ形）。
-    const manifest = await _readSheetManifest(provider, dbPath);
+    const manifest = knownManifest === undefined ? await _readSheetManifest(provider, dbPath) : knownManifest;
     if (manifest) {
       return _normalizeSheetStore(await _readShardedRawStore(provider, dbPath, manifest, signal), dbPath);
     }
@@ -2271,7 +2271,7 @@
   }
 
   async function _sheetStoreMode(provider, dbPath, signal, options = {}) {
-    const store = await _readSheetStoreMaybe(provider, dbPath, signal);
+    const store = await _readSheetStoreMaybe(provider, dbPath, signal, options.manifest);
     // A canonical store already determines the storage format. Value-write
     // guards still read the current column settings separately before writing.
     if (options.existingStoreOnly && store) return { enabled: true, store };
@@ -2327,13 +2327,26 @@
     if (!/\.md$/i.test(path)) path += '.md';
     const dbPath = _dirname(path);
     const fileName = _sheetStoreFileName(path);
-    const mode = await _sheetStoreMode(provider, dbPath, undefined, { existingStoreOnly: true });
-    // A known canonical row (including a tombstone) needs no folder-wide
-    // Markdown migration. Unknown rows still use the legacy migration path.
-    const store = mode.store?.rows?.[fileName] ? mode.store
-      : await _sheetStoreForRead(provider, dbPath, mode);
-    if (!store) return null;
-    const row = store.rows[fileName];
+    const manifest = await _readSheetManifest(provider, dbPath);
+    let row;
+    const shardFileName = manifest?.row_shard?.[fileName];
+    if (typeof shardFileName === 'string' && manifest.shards.includes(shardFileName)) {
+      const shard = await _readSheetShard(provider, dbPath, shardFileName);
+      if (!shard && typeof provider?.statPath === 'function' && await provider.statPath(_sheetShardPath(dbPath, shardFileName))) {
+        throw new Error(`シートの保管ファイル（シャード ${shardFileName}）を読み取れませんでした。時間をおいてもう一度お試しください`);
+      }
+      if (shard?.rows?.[fileName]) {
+        row = _normalizeSheetStore({ rows: { [fileName]: shard.rows[fileName] } }, dbPath).rows[fileName];
+      }
+    }
+    if (!row) {
+      // Missing/stale index entries still require the full legacy-compatible
+      // reader. Reuse only the manifest from this read, never across requests.
+      const mode = await _sheetStoreMode(provider, dbPath, undefined, { existingStoreOnly: true, manifest });
+      const store = mode.store?.rows?.[fileName] ? mode.store : await _sheetStoreForRead(provider, dbPath, mode);
+      if (!store) return null;
+      row = store.rows[fileName];
+    }
     // tombstone行（deleted:true）はfrontmatterを持たないため「無い」として扱う。
     // ここを素通りさせると空のfrontmatterを持つ生存エントリとして読めてしまい、
     // 直リンク経由の閲覧・編集で削除済み項目を誤って復活させてしまう。
@@ -3207,7 +3220,8 @@
 
   async function _readEntity(provider, rawPath) {
     let path = _normalizeFolderPath(rawPath);
-    const storeEntry = await _readSheetStoreEntry(provider, path);
+    const storeEntry = await _readSheetStoreEntry(provider, path, { includeDeleted: true });
+    if (storeEntry?.deleted) throw Object.assign(new Error(`トピックが見つかりません: ${rawPath}`), { status: 404 });
     if (storeEntry) {
       return _entityPayloadFromParsed(storeEntry.path, {
         frontmatter: storeEntry.frontmatter,
@@ -3240,6 +3254,32 @@
     await _upsertSheetStoreEntry(provider, path, fm, body || '');
   }
 
+  function _editCloudCellCandidates(list, body) {
+    const conflict = () => Object.assign(new Error('別の画面または端末でセルが変更されています'), { status: 409, code: 'cell_history_conflict' });
+    if (Object.hasOwn(body, '_restore_cell_candidates')) {
+      const desired = body._restore_cell_candidates;
+      if (!Array.isArray(desired) || !Array.isArray(body.expected_cell_candidates)
+          || desired.some(candidate => !candidate || typeof candidate.value !== 'string')) {
+        throw Object.assign(new Error('セル履歴の形式が不正です'), { status: 400 });
+      }
+      if (JSON.stringify(list) !== JSON.stringify(body.expected_cell_candidates)) throw conflict();
+      return _normalizeCandidates(desired);
+    }
+    const refs = body._clear_cell_candidates;
+    if (!Array.isArray(refs) || !refs.length) {
+      throw Object.assign(new Error('消去する候補が指定されていません'), { status: 400 });
+    }
+    const indexes = new Set();
+    for (const ref of refs) {
+      const index = ref?.candidate_index;
+      const candidate = Number.isInteger(index) ? list[index] : null;
+      if (!candidate || indexes.has(index) || String(candidate.candidate_id || '') !== String(ref.candidate_id || '')
+          || candidate.value !== ref.value || candidate.status !== ref.status) throw conflict();
+      indexes.add(index);
+    }
+    return list.filter((_, index) => !indexes.has(index));
+  }
+
   function _applySettingsEntryValueUpdate(parsed, path, body) {
     if (body?.expected_entry_id && String(parsed.frontmatter.id || '') !== String(body.expected_entry_id)) {
       throw Object.assign(new Error('回答トピックが置き換わっています。入力を保持しています'), { status: 409, code: 'entry_identity_conflict' });
@@ -3261,6 +3301,32 @@
     const rawCandidates = Object.prototype.hasOwnProperty.call(props, prop) ? props[prop] : undefined;
     const cellUnchanged = _cellBaseMatches(rawCandidates, body);
     const list = _normalizeCandidates(rawCandidates);
+    if (Object.hasOwn(body, '_clear_cell_candidates') || Object.hasOwn(body, '_restore_cell_candidates')) {
+      if (!body.expected_entry_id || newProp !== prop) {
+        throw Object.assign(new Error('セル履歴の対象が不正です'), { status: 400 });
+      }
+      const candidates = _editCloudCellCandidates(list, body);
+      if (Object.hasOwn(body, '_restore_cell_candidates')) {
+        const ids = new Set(Object.entries(props).filter(([name]) => name !== prop)
+          .flatMap(([, values]) => _normalizeCandidates(values).map(candidate => candidate.candidate_id)).filter(Boolean));
+        for (const candidate of candidates) {
+          if (!candidate.candidate_id) continue;
+          if (ids.has(candidate.candidate_id)) {
+            throw Object.assign(new Error('候補IDが重複するため復元を中止しました'), { status: 409, code: 'candidate_identity_conflict' });
+          }
+          ids.add(candidate.candidate_id);
+        }
+      }
+      const result = _finishValueWrite(parsed.frontmatter, body, {
+        ok: true, path, property: prop, previous_candidates: list, candidates,
+      }, { cellUnchanged: Object.hasOwn(body, '_restore_cell_candidates') || cellUnchanged });
+      const updated = { ...props };
+      if (candidates.length) Object.defineProperty(updated, prop, { value: candidates, enumerable: true, writable: true, configurable: true });
+      else delete updated[prop];
+      parsed.frontmatter.properties = updated;
+      return { body: parsed.body || '', result };
+    }
+    const previous = body._return_cell_history === true ? _normalizeCandidates(list) : null;
     let index = Number.isInteger(body?.candidate_index) ? body.candidate_index : Number(body?.candidate_index);
     if (body?.candidate_id) {
       const matches = list.flatMap((candidate, position) => candidate.candidate_id === String(body.candidate_id) ? [position] : []);
@@ -3305,7 +3371,9 @@
     parsed.frontmatter.properties = props;
     return {
       body: parsed.body || '',
-      result: _finishValueWrite(parsed.frontmatter, body, { ok: true, path, property: body?._delete ? prop : newProp, candidate_index: resultIndex }, { cellUnchanged }),
+      result: _finishValueWrite(parsed.frontmatter, body, { ok: true, path, property: body?._delete ? prop : newProp, candidate_index: resultIndex,
+        ...(previous && newProp === prop ? { previous_candidates: previous, candidates: list } : {}),
+      }, { cellUnchanged }),
     };
   }
 
@@ -3366,8 +3434,8 @@
       if (body?.skip_if_missing || body?.skipIfMissing) return { ok: true, skipped: true, missing: true };
       throw new Error(`トピックが見つかりません: ${path}`);
     }
-    await _requireUnlocked(provider, stored.dbPath, { action: 'update-value' });
     await Promise.all([
+      _requireUnlocked(provider, stored.dbPath, { action: 'update-value' }),
       _rejectComputedPropertyEdit(provider, stored.dbPath, [body?.property, body?.new_property]),
       _rejectImportLockedPropertyEdit(provider, stored.dbPath, [body?.property, body?.new_property]),
     ]);
@@ -3440,8 +3508,9 @@
     if (candidateIntent) candidate.candidate_id = candidateIntent.candidate_id;
     if (body?.rich_html != null) candidate.rich_html = String(body.rich_html || '');
     if (body?.link && typeof body.link === 'object') candidate.link = { ...body.link };
+    const previous = body._return_cell_history === true ? list.slice() : null;
     list.push(candidate);
-    const savedResult = _finishValueWrite(stored.frontmatter, body, { ok: true, path: stored.path, property: prop, candidate_index: list.length - 1, ...(candidateIntent ? {candidate_id:candidateIntent.candidate_id,entry_id:stored.frontmatter.id} : {}) }, { cellUnchanged });
+    const savedResult = _finishValueWrite(stored.frontmatter, body, { ok: true, path: stored.path, property: prop, candidate_index: list.length - 1, ...(previous ? { previous_candidates: previous, candidates: list } : {}), ...(candidateIntent ? {candidate_id:candidateIntent.candidate_id,entry_id:stored.frontmatter.id} : {}) }, { cellUnchanged });
     Object.defineProperty(props, prop, { value: list, enumerable: true, writable: true, configurable: true });
     stored.frontmatter.properties = props;
     await _pmSafeApplyDurationRecalcHook(
@@ -3593,8 +3662,9 @@
     };
     if (candidateIntent) candidate.candidate_id = candidateIntent.candidate_id;
     if (body?.rich_html != null) candidate.rich_html = String(body.rich_html || '');
+    const previous = body._return_cell_history === true ? list.slice() : null;
     list.push(candidate);
-    const savedResult = _finishValueWrite(parsed.frontmatter, body, { ok: true, path: entryPath, property: prop, candidate_index: list.length - 1, ...(candidateIntent ? {candidate_id:candidateIntent.candidate_id,entry_id:parsed.frontmatter.id} : {}) }, { cellUnchanged });
+    const savedResult = _finishValueWrite(parsed.frontmatter, body, { ok: true, path: entryPath, property: prop, candidate_index: list.length - 1, ...(previous ? { previous_candidates: previous, candidates: list } : {}), ...(candidateIntent ? {candidate_id:candidateIntent.candidate_id,entry_id:parsed.frontmatter.id} : {}) }, { cellUnchanged });
     Object.defineProperty(props, prop, { value: list, enumerable: true, writable: true, configurable: true });
     parsed.frontmatter.properties = props;
     await _pmSafeApplyDurationRecalcHook(

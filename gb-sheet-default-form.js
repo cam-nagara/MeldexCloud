@@ -5,7 +5,7 @@
   const normal = path => String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
   const comparablePath = path => normal(window.GBPathUtils?.resolveForClipboard?.(
     path, typeof state !== 'undefined' ? state.vaultPath : '') ?? path);
-  async function mount(grid, data, path, metadata, options) {
+  function mount(grid, data, path, metadata, options) {
     if (!metadata?.default_form_path) return null;
     const wrapper = document.createElement('section'); wrapper.className = 'meldex-sheet-topic-form';
     grid.before(wrapper); wrapper.appendChild(grid);
@@ -92,8 +92,8 @@
         retry.addEventListener('click', () => render(true)); panel.appendChild(retry);
       }
     };
-    await render();
-    return { flush: () => MeldexDbFormRuntime.confirmLeave(panel), showColumns, getView: () => panel.hidden ? 'columns' : 'form' };
+    const ready = render();
+    return { ready, flush: () => MeldexDbFormRuntime.confirmLeave(panel), showColumns, getView: () => panel.hidden ? 'columns' : 'form' };
   }
   window.MeldexSheetDefaultForm = Object.freeze({ mount });
 })();

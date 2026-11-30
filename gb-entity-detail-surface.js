@@ -298,7 +298,9 @@
 
     async function save() {
       if (state.disposed) return false;
-      if (state.saving && !await state.saving.catch(() => false)) return false;
+      while (state.saving) {
+        if (!await state.saving.catch(() => false)) return false;
+      }
       if (state.staticContent || !state.dirty) return true;
       if (!state.editor || state.root.dataset.readOnly === '1') return state.root.dataset.readOnly === '1';
       clearTimeout(state.timer);
@@ -868,7 +870,7 @@
         const owner = typeof options.historyScope === 'function' ? options.historyScope() : options.historyScope;
         return typeof owner === 'string' ? owner : titleScope;
       };
-      state.defaultForm = await window.MeldexSheetDefaultForm?.mount(grid, data, state.path, meta, {
+      state.defaultForm = window.MeldexSheetDefaultForm?.mount(grid, data, state.path, meta, {
         ...entityGridOptions, historyScope: formHistoryScope, beforeWrite: save, onRevision: revision => {
           if (state.editor && !state.dirty && !state.saving
             && String(data.page_content || '') === (state.editor.dataset.lastSavedMd || '')) {

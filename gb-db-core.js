@@ -709,7 +709,8 @@ const _dbEntryRevisionIdentityCache = new Map();
 function _dbTrackValueMutation(dbPath, promise) {
   const tracked = Promise.resolve(promise);
   // 30秒以上終わらない保存を自己記録へ残し、状態表示で知らせる（gb-log-export.js の watchSheetTask）。
-  try { window.MeldexDiagnostics?.watchSheetTask?.('value-save', dbPath, tracked); } catch {}
+  const pendingNotice = window.MeldexRuntimeAdapter?.isDropboxMode?.() ? 'Dropboxに保存中です' : '';
+  try { window.MeldexDiagnostics?.watchSheetTask?.('value-save', dbPath, tracked, { pendingNotice }); } catch {}
   _dbPendingValueMutations.set(tracked, _dbNormalizePath(dbPath || ''));
   tracked.finally(() => { _dbPendingValueMutations.delete(tracked); }).catch(() => {});
   return tracked;
@@ -1017,6 +1018,7 @@ async function _apiPostValue(entityPath, propName, value, status, note, richHtml
       if (extra.link && typeof extra.link === 'object') body.link = { ...extra.link };
       if (extra.created) body.created = extra.created;
       if (extra._return_entity === true) body._return_entity = true;
+      if (extra._return_cell_history === true) body._return_cell_history = true;
       const baseRevision = Number(extra.baseRevision ?? extra.base_revision ?? extra.entryRevision ?? extra.revision);
       if (Number.isInteger(baseRevision) && baseRevision >= 0) body.baseRevision = baseRevision;
     }
@@ -1058,7 +1060,7 @@ async function _apiPostValue(entityPath, propName, value, status, note, richHtml
       try {
         // 追加は保存先のセルの末尾へ1件足す。画面の一覧は追加中の印が付いたままのことがあるので使わず、
         // 「送る前の中身＋追加した値」をそのまま記録する（記録がずれると次の取り消しが拒否されていた）。
-        const snapshot = [...cellBase, { value: value == null ? '' : String(value), status: status || '採用' }];
+        const snapshot = res?.candidates || [...cellBase, { value: value == null ? '' : String(value), status: status || '採用' }];
         _dbUpdateCellBaseAfterSave(res?.new_path || writeEntityPath, propName, snapshot);
       } catch (_) {}
     }

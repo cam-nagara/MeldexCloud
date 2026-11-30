@@ -899,9 +899,10 @@
     Promise.resolve(promise).then(() => { done = true; }, () => { done = true; });
     const timer = setTimeout(() => {
       if (done) return;
-      recordSheetIncident('stalled', { op, sheet, ms: Date.now() - startedAt, errorType: 'stalled' });
-      const label = options.label || 'シートの保存';
-      try { if (typeof showStatus === 'function') showStatus(label + 'が終わっていません（' + Math.round((Date.now() - startedAt) / 1000) + '秒）', true); } catch {}
+      const elapsed = Date.now() - startedAt;
+      recordSheetIncident('stalled', { op, sheet, ms: elapsed, errorType: 'stalled' });
+      const message = options.pendingNotice || ((options.label || 'シートの保存') + 'が終わっていません');
+      try { if (typeof showStatus === 'function') showStatus(message + '（' + Math.round(elapsed / 1000) + '秒）', !options.pendingNotice); } catch {}
     }, thresholdMs);
     Promise.resolve(promise).finally(() => clearTimeout(timer)).catch(() => {});
     return promise;

@@ -301,7 +301,7 @@ async function _dbRunWithConcurrencyLimit(items, limit, worker) {
   return results;
 }
 
-async function _dbRunCellMutationsByEntity(targets, ctx, mutate) {
+async function _dbRunCellMutationsByEntity(targets, ctx, mutate, concurrency = DB_CELL_SAVE_CONCURRENCY) {
   const groups = new Map();
   (targets || []).forEach(item => {
     const key = _dbCellMutationGroupKey(item, ctx);
@@ -312,7 +312,7 @@ async function _dbRunCellMutationsByEntity(targets, ctx, mutate) {
   // 群（同一エントリ）内は従来どおり直列。群どうしは並列だが同時実行数を上限で平準化する。
   const groupedResults = await _dbRunWithConcurrencyLimit(
     Array.from(groups.values()),
-    DB_CELL_SAVE_CONCURRENCY,
+    concurrency,
     async group => {
       const results = [];
       for (const item of group) {
@@ -352,21 +352,39 @@ async function _dbPersistAtomicCellCandidates(entityPath, propName, candidates, 
   });
 }
 
+function _dbSaveClipboardHistoryRecord(record, result) {
+  if (!record) return;
+  record.before = result?.previous_candidates;
+  record.after = result?.candidates;
+  record.entityPath = result?.new_path || record.entityPath;
+}
+
+function _dbRestoreClipboardHistory(record, desired, expected, ctx) {
+  if (!record.cloud) {
+    return _dbPersistAtomicCellCandidates(record.entityPath, record.propName, desired, ctx, record.entryId, true);
+  }
+  return _apiPutValue({ file: record.entityPath, entry_path: record.entityPath, entry_id: record.entryId, property: record.propName }, {
+    _restore_cell_candidates: desired, expected_cell_candidates: expected, property: record.propName,
+    operation_id: globalThis.crypto.randomUUID(),
+  });
+}
+
 function _dbPushAtomicCellHistory(ops, ctx) {
-  const records = ops.map(op => op.atomic).filter(value => Array.isArray(value?.before) && Array.isArray(value?.after));
+  const records = ops.map(op => op.cloudHistory || op.atomic).filter(value => Array.isArray(value?.before) && Array.isArray(value?.after));
   if (!records.length || typeof historyPush !== 'function') return;
   const dbPath = ctx?.dbPath || state.currentDbPath || '';
   const apply = async before => {
     const applied = [];
     try {
       for (const record of (before ? [...records].reverse() : records)) {
-        const result = await _dbPersistAtomicCellCandidates(record.entityPath, record.propName,
-          before ? record.before : record.after, ctx, record.entryId, true);
-        applied.push({ record, previous: result.previous_candidates });
+        const result = await _dbRestoreClipboardHistory(record,
+          before ? record.before : record.after, before ? record.after : record.before, ctx);
+        record.entityPath = result.new_path || record.entityPath;
+        applied.push({ record, previous: result.previous_candidates, current: result.candidates });
       }
     } catch (error) {
-      for (const { record, previous } of applied.reverse()) {
-        await _dbPersistAtomicCellCandidates(record.entityPath, record.propName, previous, ctx, record.entryId, true);
+      for (const { record, previous, current } of applied.reverse()) {
+        await _dbRestoreClipboardHistory(record, previous, current, ctx);
       }
       throw error;
     } finally {
@@ -387,6 +405,8 @@ function _dbPrepareClearCellValues(td, ctx) {
   const snapshot = _dbSnapshotCellValues(entityData, propName);
   const atomic = ctx?.pivotData?.atomic_candidate_replace && entityData._id
     ? { entityPath, propName, entryId: entityData._id, label: 'セル消去' } : null;
+  const cloudHistory = data?.cloud_sheet_store && entityData._id
+    ? { entityPath, propName, entryId: entityData._id, label: 'セル消去', cloud: true } : null;
   const mutationSession = {};
   td._dbInlineEditorSession = mutationSession;
   entityData[propName] = [];
@@ -394,6 +414,7 @@ function _dbPrepareClearCellValues(td, ctx) {
   if (!refreshed && ctx) ctx._clipboardPasteNeedsRefresh = true;
   return {
     atomic,
+    cloudHistory,
     target: td,
     entityPath,
     propName,
@@ -412,6 +433,17 @@ function _dbPrepareClearCellValues(td, ctx) {
         return { ...value, file: saved?.path || saved?.file || value.file,
           candidate_id: saved?.candidate_id, entry_id: saved?.entry_id, candidate_index: saved?.candidate_index ?? value.candidate_index };
       }));
+      if (cloudHistory) {
+        const result = await _apiPutValue({ file: entityPath, entry_path: entityPath, entry_id: cloudHistory.entryId, property: propName }, {
+          property: propName,
+          _clear_cell_candidates: savedSnapshot.map(value => ({
+            candidate_id: value.candidate_id, candidate_index: value.candidate_index, value: value.value, status: value.status,
+          })),
+          operation_id: globalThis.crypto.randomUUID(),
+        });
+        _dbSaveClipboardHistoryRecord(cloudHistory, result);
+        return;
+      }
       for (const valueRef of _dbDeleteOrderForCellSnapshot(savedSnapshot)) {
         await _dbDeleteValueRef(valueRef, propName);
       }
@@ -483,6 +515,8 @@ function _dbPrepareWriteClipboardCellValue(td, value, ctx, meta = {}) {
   if (!refreshed && ctx) ctx._clipboardPasteNeedsRefresh = true;
   const atomic = ctx?.pivotData?.atomic_candidate_replace && entityData._id
     ? { entityPath, propName, entryId: entityData._id, label: 'セル貼り付け' } : null;
+  const cloudHistory = data?.cloud_sheet_store && entityData._id
+    ? { entityPath, propName, entryId: entityData._id, label: 'セル貼り付け', cloud: true } : null;
   const atomicDesired = atomic ? entityData[propName].map(candidate => ({ ...candidate, _dbAtomicEdited: candidate === localValue }))
     .sort((a, b) => (a.candidate_index ?? Number.MAX_SAFE_INTEGER) - (b.candidate_index ?? Number.MAX_SAFE_INTEGER))
     .map(candidate => {
@@ -491,6 +525,7 @@ function _dbPrepareWriteClipboardCellValue(td, value, ctx, meta = {}) {
     }) : null;
   return {
     atomic,
+    cloudHistory,
     target: td,
     entityPath,
     propName,
@@ -516,7 +551,10 @@ function _dbPrepareWriteClipboardCellValue(td, value, ctx, meta = {}) {
         }
       }
       if (existing && _dbCanPersistCellValueRef(existingRef)) {
-        await _apiPutValue(existingRef, { new_value: value });
+        const result = await _apiPutValue(existingRef, { new_value: value,
+          ...(cloudHistory ? { _return_cell_history: true } : {}),
+        });
+        _dbSaveClipboardHistoryRecord(cloudHistory, result);
         existing.property = propName;
         if (existingRef?.file) existing.file = existingRef.file;
         if (existingRef?.candidate_index !== undefined) existing.candidate_index = existingRef.candidate_index;
@@ -528,7 +566,9 @@ function _dbPrepareWriteClipboardCellValue(td, value, ctx, meta = {}) {
         return;
       }
       try {
-        const result = await _apiPostValue(entityPath, propName, value, status, note);
+        const result = await _apiPostValue(entityPath, propName, value, status, note, undefined,
+          cloudHistory ? { entry_id: cloudHistory.entryId, _return_cell_history: true } : undefined);
+        _dbSaveClipboardHistoryRecord(cloudHistory, result);
         if (localValue) {
           localValue.file = result?.path || entityPath;
           localValue.candidate_index = result?.candidate_index;
@@ -564,8 +604,13 @@ async function _dbWriteClipboardCellValue(td, value, ctx, meta = {}) {
   }
 }
 
-async function _dbPersistPreparedCellMutations(ops, ctx, debug) {
-  const work = (async () => {
+const _dbDropboxClipboardSaves = new Map();
+
+function _dbPersistPreparedCellMutations(ops, ctx, debug) {
+  const dbPath = ctx?.dbPath || state.currentDbPath || '';
+  const cloud = window.MeldexRuntimeAdapter?.isDropboxMode?.();
+  const save = async () => {
+    await _dbYieldCellBatchPaint();
     const results = await _dbRunCellMutationsByEntity(ops, ctx, async op => {
       try {
         await op.persist();
@@ -580,11 +625,21 @@ async function _dbPersistPreparedCellMutations(ops, ctx, debug) {
         }
         return -1;
       }
-    });
+    }, cloud ? 1 : DB_CELL_SAVE_CONCURRENCY);
     _dbPushAtomicCellHistory(ops, ctx);
     return results;
-  })();
-  return _dbTrackValueMutation(ctx?.dbPath || state.currentDbPath || '', work);
+  };
+  if (!cloud) return _dbTrackValueMutation(dbPath, save());
+  // Dropbox writes share a sheet store. Paint each paste immediately and
+  // register its write in order before yielding the browser frame.
+  const key = _dbNormalizePath(dbPath);
+  const previous = _dbDropboxClipboardSaves.get(key);
+  const work = _dbTrackValueMutation(dbPath, Promise.resolve(previous).catch(() => {}).then(save));
+  _dbDropboxClipboardSaves.set(key, work);
+  work.finally(() => {
+    if (_dbDropboxClipboardSaves.get(key) === work) _dbDropboxClipboardSaves.delete(key);
+  }).catch(() => {});
+  return work;
 }
 
 function _dbPasteTargetsFromClipboard(table, startCell, clipboard) {
@@ -631,7 +686,8 @@ async function _dbPasteClipboardCells(table, startCellOverride = null) {
   if (!pasteStartCell?.dataset?.propName || !table) return false;
   if (pasteStartCell !== activeCell) setActiveCell(pasteStartCell, { preserveRange: true, scroll: false });
   const ctx = _dbContextForCell(pasteStartCell);
-  const activePos = _dbCellEntityAndProp(pasteStartCell);
+  const selected = _dbSelectedDataCells(table, false);
+  const pivotAtPaste = ctx?.pivotData || state.pivotData;
   let clipboard = dbCellClipboard;
   let systemText = '';
   const preferInternalClipboard = _dbHasInternalCellClipboard();
@@ -645,7 +701,6 @@ async function _dbPasteClipboardCells(table, startCellOverride = null) {
   if (!clipboard) {
     clipboard = _dbClipboardFromText(systemText, pasteStartCell.dataset.propName);
   }
-  const selected = _dbSelectedDataCells(table, false);
   let targets = [];
   if (clipboard?.cells?.length === 1 && selected.length > 1) {
     targets = selected.map(target => ({
@@ -682,6 +737,7 @@ async function _dbPasteClipboardCells(table, startCellOverride = null) {
   }
   const preload = _dbPreloadClipboardTargetMaps(targets, ctx);
   if (preload) await preload;
+  if (!table.isConnected || (ctx?.pivotData || state.pivotData) !== pivotAtPaste) return false;
   targets.forEach(item => { item.value = _dbClipboardValueForTarget(item.source || item, item.target, ctx); });
   const ops = [];
   for (const item of targets) {
@@ -700,18 +756,11 @@ async function _dbPasteClipboardCells(table, startCellOverride = null) {
   const dbPath = (ctx && ctx.dbPath) || state.currentDbPath || '';
   const needsRefresh = !!ctx?._clipboardPasteNeedsRefresh;
   if (ctx) delete ctx._clipboardPasteNeedsRefresh;
-  if (!needsRefresh) {
-    setActiveCell(pasteStartCell, { preserveRange: true, scroll: false });
-  }
-  await _dbYieldCellBatchPaint();
   const saveResults = await _dbPersistPreparedCellMutations(ops, ctx, pasteDebug);
   const failed = saveResults.filter(value => value < 0).length;
-  if (needsRefresh && dbPath && typeof selectDatabase === 'function') {
-    selectDatabase(dbPath, ctx, { silent: true })
-      .then(() => {
-        if (typeof _restoreCellPos === 'function') _restoreCellPos(activePos, null);
-      })
-      .catch(() => {});
+  if (needsRefresh && dbPath && table.isConnected && activeCell === pasteStartCell
+      && !_dbIsNativeEditingElement(document.activeElement) && typeof selectDatabase === 'function') {
+    selectDatabase(dbPath, ctx, { silent: true }).catch(() => {});
   }
   if (typeof showStatus === 'function') {
     showStatus(`${written - failed} 件のセルに貼り付けました${failed > 0 ? '（失敗 ' + failed + ' 件）' : ''}`, failed > 0);
@@ -741,7 +790,6 @@ async function _dbClearSelectedCells(table) {
   const dbPath = (ctx && ctx.dbPath) || state.currentDbPath || '';
   const needsRefresh = !!ctx?._clipboardPasteNeedsRefresh;
   if (ctx) delete ctx._clipboardPasteNeedsRefresh;
-  await _dbYieldCellBatchPaint();
   const clearResults = await _dbPersistPreparedCellMutations(ops, ctx, null);
   const failed = clearResults.filter(value => value < 0).length;
   if (needsRefresh && dbPath && typeof selectDatabase === 'function') {
