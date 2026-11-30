@@ -1,8 +1,54 @@
 /* Dropbox Cloud duplicate/save-as route orchestration continuation. */
+    async function runBrowserCopyOperation(journal, provider, operation, operationId, payload, source, chooseDestination, options) {
+      const result = await journal.withFlight(provider, operationId, operation, payload, async identity => {
+        let record = await journal.load(provider, operationId, operation, payload, identity);
+        if (!record) {
+          const { destPath } = await chooseDestination();
+          record = await journal.prepare(provider, operationId, operation, payload, {
+            source: payload.path, destination: destPath, kind: source.kind, aftercare_completed: [],
+          }, identity);
+        }
+        if (record.state === 'completed') return record.result;
+        const destPath = String(record.intent?.destination || '');
+        if (!destPath) throw new Error('コピー先を確認できません');
+        if (!record.intent.browser_published) {
+          // copyPath checks for a pre-existing destination under the OPFS write lock.
+          // An interrupted copy that already reached disk must never overwrite it on retry.
+          await provider.copyPath(payload.path, destPath);
+          record = { ...record, intent: { ...record.intent, browser_published: true } };
+          await journal.updateIntent(provider, operationId, operation, payload, record.intent);
+        } else if ((await provider.statPathFresh(destPath))?.kind !== source.kind) {
+          throw Object.assign(new Error('保存済みのコピー先を確認できません'), { status: 409 });
+        }
+        const destName = _basename(destPath);
+        await journal.runAftercare(provider, operationId, operation, payload, record, [
+          { name: 'csv-sidecars', noop: source.kind !== 'directory' && !/\.csv$/i.test(payload.path), run: () => _relocateCsvSidecars(
+            provider, payload.path, destPath, source.kind === 'directory', true,
+          ) },
+          { name: 'path-mutation-hooks', run: () => _runPathMutationHooks({
+            action: 'copy', oldPath: payload.path, newPath: destPath, isFolder: source.kind === 'directory', operationId,
+          }) },
+        ]);
+        return journal.complete(provider, operationId, operation, payload, {
+          ok: true, operation_id: operationId, new_path: destPath,
+          new_name: source.kind === 'file' ? _splitNameAndExt(destName).stem : destName,
+        });
+      });
+      if (options.includeFormContent === true && source.kind === 'file' && /\.mel-form$/i.test(result.new_path)) {
+        const file = await provider.downloadAsFile(result.new_path);
+        if (file.size <= 2 * 1024 * 1024) return { ...result, form_content: { path: result.new_path, content: await file.text() } };
+      }
+      return result;
+    }
+
     async function runCloudIdentityCopyOperation(provider, operation, operationId, payload, source, chooseDestination, options = {}) {
       if (!operationId) throw Object.assign(new Error('operation_id は必須です'), { status: 400 });
       const journal = window.MeldexCloudCopyOperationJournal;
       if (!journal) throw Object.assign(new Error('Cloudファイル操作履歴を利用できません'), { status: 503 });
+      const BrowserStorageProvider = window.MeldexStorageAdapter?.BrowserStorageProvider;
+      if (BrowserStorageProvider && provider instanceof BrowserStorageProvider) {
+        return runBrowserCopyOperation(journal, provider, operation, operationId, payload, source, chooseDestination, options);
+      }
       let formContent = null;
       const savedResult = await journal.withFlight(provider, operationId, operation, payload, async identity => {
         let record = await journal.load(provider, operationId, operation, payload, identity);

@@ -315,7 +315,8 @@
   let batchLockApiUnsupported = false;
 
   function _batchLockApiUsable() {
-    return !batchLockApiUnsupported && !window.MeldexRuntimeAdapter?.isDropboxMode?.();
+    const runtime = window.MeldexRuntimeAdapter;
+    return !batchLockApiUnsupported && !runtime?.isBrowserDataMode?.() && !runtime?.isDropboxMode?.();
   }
 
   async function _waitPendingReleases() {

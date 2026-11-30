@@ -843,7 +843,7 @@
       const stat = await this.statPath(sourcePath);
       if (!stat) throw new Error(`見つかりません: ${sourcePath}`);
       if (stat.kind === 'directory') {
-        await this.ensureDirectory(targetPath);
+        await this._ensureDirectoryUnlocked(targetPath);
         for (const child of await this.listEntries(sourcePath)) {
           await this._copyRecursive(_joinPath(sourcePath, child.name), _joinPath(targetPath, child.name));
         }
@@ -855,7 +855,7 @@
         const regenerated = window.MeldexDocumentIdentity.regenerateDocumentId(new TextDecoder().decode(bytes), format);
         if (regenerated?.changed) bytes = new TextEncoder().encode(regenerated.text);
       }
-      await this.uploadBytes(targetPath, bytes);
+      await this._uploadBytesUnlocked(targetPath, bytes);
     }
 
     async copyPath(oldRelativePath, newRelativePath) {
@@ -863,9 +863,18 @@
       const target = _normalizeRelativePath(newRelativePath);
       if (!source || !target) throw new Error('コピー元またはコピー先が不正です');
       if (target.startsWith(`${source}/`)) throw new Error('フォルダをそのフォルダ自身の配下へコピーできません');
-      if (await this.statPath(target)) throw new Error(`コピー先に既に存在します: ${target}`);
-      await this._copyRecursive(source, target);
-      return { ok: true, new_path: target };
+      return this._withWriteLock(target, async () => {
+        if (await this.statPath(target)) {
+          throw Object.assign(new Error(`コピー先に既に存在します: ${target}`), { status: 409 });
+        }
+        try {
+          await this._copyRecursive(source, target);
+        } catch (error) {
+          if (await this.statPath(target)) await this._deletePathUnlocked(target);
+          throw error;
+        }
+        return { ok: true, new_path: target };
+      });
     }
 
     async movePath(oldRelativePath, newRelativePath) {
