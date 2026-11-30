@@ -314,7 +314,13 @@ function _folderSurfaceOpts() {
 function _folderSurfaceOfTarget(target) {
   const element = target && target.nodeType === 1 ? target : target?.parentElement;
   if (!element || typeof element.closest !== 'function') return undefined;
-  const independent = element.closest('.gb-subpanel-folder-root');
+  const popup = element.closest('.gb-context-menu');
+  if (popup && '_meldexFolderSurface' in popup) {
+    const surface = popup._meldexFolderSurface;
+    return surface && !surface.isConnected ? undefined : surface;
+  }
+  const independent = element.closest('.gb-subpanel-folder-root')
+    || element.closest('.gb-subpanel-folder-toolbar')?.nextElementSibling;
   if (independent) {
     return independent === _folderRenderContainerOverride || _folderSurfaceStates.has(independent) ? independent : undefined;
   }
@@ -1448,7 +1454,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
   // パネルは確定した移動を上で1件ずつ反映済み。ここで一覧を全部読み直すと、移動の途中の古い一覧で
   // 移動したはずの項目が元の場所に戻って見えたり、次のドラッグの最中に行の並びが変わったりしていた
   // （2026-11-24 利用者の報告）。読み直しはしない。
-  try { await treeSync; } catch (error) { console.warn('[folder move] ツリーの反映に失敗しました', error); }
+  void Promise.resolve(treeSync).catch(error => console.warn('[folder move] ツリーの反映に失敗しました', error));
   if (failures.length) {
     const first = failures[0];
     const reason = String(first.error?.userMessage || first.error?.message || '');
@@ -1601,6 +1607,33 @@ function _folderCreateMover(sources, destFolder, options = {}) {
   mover.unclaimed = () => [...entries.values()].filter(entry => entry.sent && !entry.claimed && entry.result?.ok)
     .map(entry => ({ source: entry.source, res: entry.result.value }));
   return mover;
+}
+
+function _folderApplyMoveToListing(moves, destination, options = {}) {
+  if (typeof _folderItems === 'undefined' || !Array.isArray(_folderItems)
+      || !_folderPath || isFolderSubfolderContentsEnabled() || _folderBrowseIncomplete
+      || typeof renderFolderGrid !== 'function' || !moves.length
+      || moves.some(move => move.type !== 'folder')) return false;
+  const parent = _normalizeFolderPathForCompare(_folderPath);
+  const showDestination = parent === _normalizeFolderPathForCompare(destination);
+  const changed = moves.filter(move => move.oldPath !== move.newPath);
+  const removed = new Set(changed.map(move => _normalizeFolderPathForCompare(move.oldPath)));
+  const byOldPath = new Map(_folderItems.map(item => [_normalizeFolderPathForCompare(item.path), item]));
+  const added = showDestination ? changed.map(move => {
+    const old = byOldPath.get(_normalizeFolderPathForCompare(move.oldPath));
+    return {
+      ...old, ...move.item, path: move.newPath, name: move.name, type: move.type,
+      file_id: move.fileId || old?.file_id || move.item?.file_id,
+    };
+  }) : [];
+  const addedPaths = new Set(added.map(item => _normalizeFolderPathForCompare(item.path)));
+  if (!added.length && !_folderItems.some(item => !item.linked && removed.has(_normalizeFolderPathForCompare(item.path)))) return true;
+  _folderItems = _folderItems.filter(item => {
+    const key = _normalizeFolderPathForCompare(item.path);
+    return (item.linked || !removed.has(key)) && !addedPaths.has(key);
+  }).concat(added);
+  renderFolderGrid({ preserveSelectedPaths: options.selectDestination ? added.map(item => item.path) : [] });
+  return true;
 }
 
 function _folderDirectParentKey(path) {

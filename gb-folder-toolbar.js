@@ -2,7 +2,6 @@
   'use strict';
 
   const CREATE_ITEMS = Object.freeze([
-    ['フォルダ', 'folder', 'folder'],
     ['ノート', 'page', 'page'],
     ['シナリオ', 'scriptnote', 'bookOpenText'],
     ['シート', 'database', 'db'],
@@ -14,6 +13,8 @@
 
   let _folderToolbarClipboard = null;
   let _folderToolbarMenuCleanup = null;
+  let _folderToolbarCreateTrigger = null;
+  const subpanelToolbarButtons = new WeakMap();
   let _folderToolbarUpdateRaf = 0;
   let _folderToolbarWrappedBulkBar = false;
   let _folderToolbarSortCleanup = null;
@@ -109,8 +110,10 @@
   async function folderToolbarGoUp() {
     const target = _folderToolbarUpTarget();
     if (!target || typeof openFolder !== 'function') return false;
-    await openFolder(target.name, target.path);
-    return true;
+    if (_folderIsIndependentSurface()) {
+      return await global.GBSubPanel?.open({ type: 'folder', path: target.path, label: target.name });
+    }
+    return (await openFolder(target.name, target.path)) !== false;
   }
 
   function _folderToolbarSelectionItems() {
@@ -162,6 +165,7 @@
   function _folderToolbarButtons() {
     return {
       add: document.getElementById('folder-toolbar-add'),
+      addFolder: document.getElementById('folder-toolbar-add-folder'),
       copy: document.getElementById('folder-toolbar-copy'),
       cut: document.getElementById('folder-toolbar-cut'),
       paste: document.getElementById('folder-toolbar-paste'),
@@ -243,7 +247,14 @@
   }
 
   function updateFolderToolbarActions() {
-    const buttons = _folderToolbarButtons();
+    _folderOnSurface(null, () => syncFolderToolbarActions(_folderToolbarButtons()));
+    const grid = document.querySelector('#gb-subpanel-content .gb-subpanel-folder-root');
+    const subpanelButtons = grid && subpanelToolbarButtons.get(grid);
+    if (subpanelButtons) _folderOnSurface(grid, () => syncFolderToolbarActions(subpanelButtons));
+    if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
+  }
+
+  function syncFolderToolbarActions(buttons) {
     if (!buttons.add) return;
     const selection = _folderToolbarSelectionItems();
     const hasSelection = selection.length > 0;
@@ -259,12 +270,11 @@
     setDisabled(buttons.delete, !hasSelection || (!manySelected && selection.every(_folderToolbarIsLockedItem)));
     setDisabled(buttons.paste, (! _folderToolbarClipboard?.items?.length && !window.MeldexOsFileIntake?.isSupported?.()) || !currentPath || targetLocked);
     setDisabled(buttons.add, !currentPath || targetLocked);
+    setDisabled(buttons.addFolder, !currentPath || targetLocked);
     setDisabled(buttons.up, !_folderToolbarUpTarget());
-    const expanded = document.querySelector('.folder-toolbar-create-menu') ? 'true' : 'false';
+    const expanded = _folderToolbarCreateTrigger === buttons.add ? 'true' : 'false';
     if (buttons.add.getAttribute('aria-expanded') !== expanded) buttons.add.setAttribute('aria-expanded', expanded);
-    // 取り消し・やり直しボタン展開: フォルダ操作はグローバルスコープの共通履歴を使うため、
-    // ここでも一緒に有効/無効を更新する（data-undo-button/data-redo-button経由の一括更新と重複してもよい）
-    if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
+
   }
 
   // ツリーの指定したフォルダの子だけを差分で反映する。差分にできない時（仮想化・未読込以外の失敗）は全体を読み直す。
@@ -359,7 +369,8 @@
       }
       if (scroll) { scroller.scrollLeft = scroll[0]; scroller.scrollTop = scroll[1]; }
     }
-    if (options.backgroundTrees) void refreshTrees();
+    if (options.backgroundTrees) void Promise.resolve().then(refreshTrees)
+      .catch(error => console.warn('[Meldex] フォルダツリーの更新に失敗しました', error));
     _folderToolbarScheduleUpdate();
     return folderOk && !(treeResults || []).some(result => result?.status === 'rejected');
   }
@@ -369,13 +380,82 @@
     _folderToolbarMenuCleanup = null;
     if (typeof cleanup === 'function') cleanup();
     document.querySelectorAll('.folder-toolbar-create-menu').forEach(menu => menu.remove());
-    const trigger = document.getElementById('folder-toolbar-add');
+    const trigger = _folderToolbarCreateTrigger;
+    _folderToolbarCreateTrigger = null;
     trigger?.setAttribute('aria-expanded', 'false');
     if (options.restoreFocus) trigger?.focus?.();
     updateFolderToolbarActions();
   }
 
-  function _folderToolbarCreateMenuItem(label, type, icon, menu) {
+  async function _folderToolbarCreate(type, requestedParent = _folderToolbarCurrentPath()) {
+    const parent = typeof _outlinerCreateParentPath === 'function' ? _outlinerCreateParentPath(requestedParent, type) : requestedParent;
+    const grid = _folderGridEl();
+    const surface = _folderResolveRenderOverride();
+    const loadSeq = _folderSurfaceLoadSeq.get(surface || 'main');
+    if (!parent) return;
+    if (_folderToolbarIsLockedPath(parent)) {
+      showStatus('編集ロック中のフォルダには作成できません', true);
+      return;
+    }
+    // 作成を取り消せるようにする（右クリックの新規作成と同じ。2026-11-21 ユーザー決定）。枠は確定の時点で取る。
+    // 作成の記録は共通の履歴に積む（フォルダツリーの新規作成と同じ。開いている画面の履歴に紛れ込ませない）
+    const historyScope = '';
+    const reservation = typeof historyReserve === 'function' ? historyReserve('新規作成: 無題', historyScope) : null;
+    try {
+      const finishPreview = typeof _folderStageCreateTreePreview === 'function' ? _folderStageCreateTreePreview(parent, type, '無題') : () => {};
+      let res;
+      try { res = await apiPost('/outliner/add', { type, label: '無題', parent }); }
+      finally { finishPreview(); }
+      const node = res?.node || {};
+      const name = node.name || node.label || '無題';
+      const sameSurface = () => grid?.isConnected && _folderSurfaceLoadSeq.get(surface || 'main') === loadSeq;
+      const startRename = () => {
+        if (!node.path || !sameSurface() || _folderToolbarCurrentPath() !== parent) return false;
+        if (typeof _folderApplySavedDropResults === 'function') {
+          _folderApplySavedDropResults(parent, [{ item: { ...node, name } }], []);
+        }
+        const item = _folderItems.find(item => item.path === node.path);
+        if (!item) return false;
+        if (_folderStartRename(item)) return true;
+        renderFolderGrid({ preserveSelectedPaths: [node.path], renamePath: node.path });
+        return true;
+      };
+      // フォームは入力先のシートも一緒に作る。取り消しで両方をゴミ箱へ移す（フォルダツリーの新規作成と同じ）。
+      const companions = Array.isArray(node.companion_paths) ? node.companion_paths.filter(Boolean) : [];
+      const pushHistory = () => {
+        if (!node.path) return null;
+        if (companions.length && typeof _pushCreatedOutlinerItemsHistory === 'function') {
+          return _pushCreatedOutlinerItemsHistory([
+            { path: node.path, type: node.type || type, kind: (node.type || type) === 'folder' ? 'folder' : 'file' },
+            ...companions.map(path => ({ path, type: 'database', kind: 'folder' })),
+          ], '新規作成: ' + name, historyScope, type === 'form-app' ? { companionOwner: node.path } : {});
+        }
+        return typeof pushCreatedOutlinerItemHistory === 'function'
+          ? pushCreatedOutlinerItemHistory({ path: node.path, type: node.type || type }, '新規作成: ' + name, {
+            scope: historyScope, refresh: () => _folderToolbarRefresh([], { backgroundTrees: true }),
+          })
+          : null;
+      };
+      try {
+        const renameStarted = sameSurface() && _folderOnSurface(surface, startRename);
+        if (sameSurface() && !renameStarted && parent !== requestedParent) {
+          const label = parent.split(/[\\/]/).pop() || parent;
+          if (surface) await window.GBSubPanel?.open({ type: 'folder', path: parent, label, state: { renamePath: node.path } });
+          else await openFolder(label, parent, { renamePath: node.path });
+        }
+        void _folderToolbarSyncTree([parent]).catch(error => console.warn('[Meldex] 作成後のツリー更新に失敗しました', error));
+      } finally {
+        // 一覧更新に失敗しても、実際に作れた項目を取り消せるようにする。
+        if (reservation) reservation.capture(pushHistory); else pushHistory();
+      }
+      showStatus((node.type === 'folder' ? 'フォルダ' : 'ファイル') + 'を作成しました: ' + name);
+    } catch (e) {
+      reservation?.cancel();
+      showStatus('作成に失敗しました: ' + (e?.message || e || ''), true);
+    }
+  }
+
+  function _folderToolbarCreateMenuItem(label, type, icon) {
     const item = document.createElement('button');
     item.type = 'button';
     item.className = 'gb-context-menu-item folder-toolbar-create-menu-item';
@@ -386,60 +466,9 @@
     const labelEl = document.createElement('span');
     labelEl.textContent = label;
     item.append(iconEl, labelEl);
-    item.addEventListener('click', async () => {
-      const requestedParent = _folderToolbarCurrentPath();
-      const parent = typeof _outlinerCreateParentPath === 'function' ? _outlinerCreateParentPath(requestedParent, type) : requestedParent;
+    item.addEventListener('click', () => {
       _folderToolbarCloseMenus({ restoreFocus: true });
-      if (!parent) return;
-      if (_folderToolbarIsLockedPath(parent)) {
-        showStatus('編集ロック中のフォルダには作成できません', true);
-        return;
-      }
-      // 作成を取り消せるようにする（右クリックの新規作成と同じ。2026-11-21 ユーザー決定）。枠は確定の時点で取る。
-      // 作成の記録は共通の履歴に積む（フォルダツリーの新規作成と同じ。開いている画面の履歴に紛れ込ませない）
-      const historyScope = '';
-      const reservation = typeof historyReserve === 'function' ? historyReserve('新規作成: 無題', historyScope) : null;
-      try {
-        const finishPreview = typeof _folderStageCreateTreePreview === 'function' ? _folderStageCreateTreePreview(parent, type, '無題') : () => {};
-        let res;
-        try { res = await apiPost('/outliner/add', { type, label: '無題', parent }); }
-        finally { finishPreview(); }
-        const node = res?.node || {};
-        const name = node.name || node.label || '無題';
-        if (node.path && typeof _folderApplySavedDropResults === 'function') {
-          _folderApplySavedDropResults(parent, [{ item: { ...node, name } }], []);
-        }
-        // フォームは入力先のシートも一緒に作る。取り消しで両方をゴミ箱へ移す（フォルダツリーの新規作成と同じ）。
-        const companions = Array.isArray(node.companion_paths) ? node.companion_paths.filter(Boolean) : [];
-        const pushHistory = () => {
-          if (!node.path) return null;
-          if (companions.length && typeof _pushCreatedOutlinerItemsHistory === 'function') {
-            return _pushCreatedOutlinerItemsHistory([
-              { path: node.path, type: node.type || type, kind: (node.type || type) === 'folder' ? 'folder' : 'file' },
-              ...companions.map(path => ({ path, type: 'database', kind: 'folder' })),
-            ], '新規作成: ' + name, historyScope, type === 'form-app' ? { companionOwner: node.path } : {});
-          }
-          return typeof pushCreatedOutlinerItemHistory === 'function'
-            ? pushCreatedOutlinerItemHistory({ path: node.path, type: node.type || type }, '新規作成: ' + name, {
-              scope: historyScope, refresh: () => _folderToolbarRefresh([], { backgroundTrees: true }),
-            })
-            : null;
-        };
-        try {
-          // 保存済みの行を一度描いてから一覧を照合する。ホームの再読込で、
-          // 確定した行まで描画前に「読み込み中」へ置き換えない。
-          const schedulePaint = typeof _folderScheduleRenderFrame === 'function' ? _folderScheduleRenderFrame : callback => setTimeout(callback, 0);
-          await new Promise(resolve => schedulePaint(() => schedulePaint(() => setTimeout(resolve, 0))));
-          await _folderToolbarRefresh(node.path ? [node.path] : [], { treeFolders: [parent] });
-        } finally {
-          // 一覧更新に失敗しても、実際に作れた項目を取り消せるようにする。
-          if (reservation) reservation.capture(pushHistory); else pushHistory();
-        }
-        showStatus((node.type === 'folder' ? 'フォルダ' : 'ファイル') + 'を作成しました: ' + name);
-      } catch (e) {
-        reservation?.cancel();
-        showStatus('作成に失敗しました: ' + (e?.message || e || ''), true);
-      }
+      void _folderToolbarCreate(type);
     });
     return item;
   }
@@ -460,13 +489,14 @@
     const button = event?.currentTarget || document.getElementById('folder-toolbar-add');
     const menu = document.createElement('div');
     menu.className = 'gb-context-menu folder-toolbar-create-menu';
+    menu._meldexFolderSurface = _folderResolveRenderOverride() || null;
     menu.setAttribute('role', 'menu');
     menu.style.zIndex = '10000';
     const items = typeof _cloudPhase1CreateItems === 'function'
       ? _cloudPhase1CreateItems(CREATE_ITEMS.slice())
       : CREATE_ITEMS;
     items.forEach(([label, type, icon]) => {
-      menu.appendChild(_folderToolbarCreateMenuItem(label, type, icon, menu));
+      menu.appendChild(_folderToolbarCreateMenuItem(label, type, icon));
     });
     document.body.appendChild(menu);
     const rect = button?.getBoundingClientRect?.() || { left: 12, top: 40, bottom: 40, right: 12 };
@@ -478,6 +508,7 @@
       menu.style.top = ((rect.bottom + 6) / z) + 'px';
       if (typeof clampPopupToViewport === 'function') clampPopupToViewport(menu);
     }
+    _folderToolbarCreateTrigger = button;
     button?.setAttribute?.('aria-expanded', 'true');
     const closeFromOutside = (ev) => {
       if (!menu.contains(ev.target) && ev.target !== button) {
@@ -565,6 +596,12 @@
   }
 
   async function folderToolbarPasteToFolder(destFolder, options = {}) {
+    const grid = typeof _folderGridEl === 'function' ? _folderGridEl() : null;
+    const loadSeq = window._openFolderLoadSeq;
+    const sameGrid = () => loadSeq === window._openFolderLoadSeq
+      && (!grid || (grid.isConnected && grid === _folderGridEl()));
+    const reflectMoves = moves => sameGrid() && typeof _folderApplyMoveToListing === 'function'
+      && _folderApplyMoveToListing(moves, destFolder, { selectDestination: true });
     const clip = _folderToolbarClipboard;
     if (!destFolder) return;
     if (window.MeldexOsFileIntake?.isSupported?.()) {
@@ -657,7 +694,8 @@
           catch (error) { console.warn('[Meldex] 移動後の表示更新に失敗しました', error); }
           const newPath = res?.new_path || item.path;
           pastedPaths.push(newPath);
-          movedItems.push({ oldPath, newPath, currentPath: newPath, name: res?.new_name || item.name, type: item.type, fileId: res?.file_id || item.file_id });
+          movedItems.push({ oldPath, newPath, currentPath: newPath, name: res?.new_name || item.name,
+            type: item.type, fileId: res?.file_id || item.file_id, item });
         } else {
           const res = await apiPost('/outliner/save-as', { path: item.path, dest_folder: destFolder });
           pastedPaths.push(res?.new_path || '');
@@ -677,13 +715,22 @@
       _folderToolbarClipboard = failed.length ? { mode: 'cut', items: failed } : null;
     }
     const refresh = typeof options.refresh === 'function' ? options.refresh : _folderToolbarRefresh;
-    await refresh(pastedPaths.filter(Boolean));
     if (clip.mode === 'cut') {
       window.MeldexFileMoveHistory?.register?.(movedItems, {
         label: 'フォルダ: 切り取り貼り付け',
         detail: `${movedItems.length} 件 → ${destFolder}`,
         refresh,
       });
+    }
+    if (typeof options.refresh === 'function') {
+      await refresh(pastedPaths.filter(Boolean));
+    } else {
+      const reflected = clip.mode === 'cut' && reflectMoves(movedItems);
+      if (pastedPaths.length) {
+        await _folderToolbarRefresh(pastedPaths.filter(Boolean), {
+          backgroundTrees: true, refreshFolder: sameGrid() && !reflected,
+        });
+      }
     }
     if (failed.length) {
       showStatus((pastedPaths.length || 0) + ' 件を貼り付け、' + failed.length + ' 件は失敗しました', true);
@@ -893,6 +940,7 @@
   }
 
   function _folderToolbarMountChoiceMenu(menu, trigger) {
+    menu._meldexFolderSurface = _folderResolveRenderOverride() || null;
     _folderToolbarChoiceTrigger = trigger;
     menu._requestClose = _folderToolbarCloseExtraMenu;
     trigger.setAttribute('aria-expanded', 'true');
@@ -964,7 +1012,7 @@
         setFolderLayout(option.value);
         syncFolderLayoutControl();
         trigger.focus({preventScroll:true});
-      }, select.value === option.value);
+      }, _folderLayout === option.value);
     });
     _folderToolbarMountChoiceMenu(menu, trigger);
   }
@@ -1037,7 +1085,8 @@
   function initFolderToolbarActions() {
     const buttons = _folderToolbarButtons();
     if (!buttons.add) return;
-    _folderToolbarBindButton(buttons.up, 'folderUp', folderToolbarGoUp);
+    _folderToolbarBindButton(buttons.up, 'arrowUp', folderToolbarGoUp);
+    _folderToolbarBindButton(buttons.addFolder, 'folderPlus', () => _folderToolbarCreate('folder'));
     _folderToolbarBindButton(buttons.add, 'plus', showFolderToolbarAddMenu);
     _folderToolbarBindButton(buttons.copy, 'copy', folderToolbarCopySelection);
     _folderToolbarBindButton(buttons.cut, 'scissors', folderToolbarCutSelection);
@@ -1058,6 +1107,48 @@
     }
     updateFolderToolbarActions();
   }
+
+  global.mountSubpanelFolderToolbar = function(grid) {
+    const toolbar = document.createElement('div');
+    toolbar.className = 'gb-subpanel-folder-toolbar';
+    toolbar.setAttribute('role', 'toolbar');
+    toolbar.setAttribute('aria-label', 'サブパネルのフォルダ操作');
+    const buttons = {};
+    const actions = [
+      ['up', '上のフォルダへ', 'arrowUp', folderToolbarGoUp],
+      ['addFolder', 'フォルダを追加', 'folderPlus', () => _folderToolbarCreate('folder')],
+      ['add', '追加', 'plus', showFolderToolbarAddMenu, true],
+      ['copy', 'コピー', 'copy', folderToolbarCopySelection],
+      ['cut', '切り取り', 'scissors', folderToolbarCutSelection],
+      ['paste', '貼り付け', 'clipboardPaste', folderToolbarPasteSelection],
+      ['delete', '削除', 'trash2', folderToolbarDeleteSelection],
+      ['undo', '元に戻す', 'undo2', folderToolbarUndo],
+      ['redo', 'やり直し', 'redo2', folderToolbarRedo],
+      ['sort', '並び替え', 'arrowUpDown', showFolderToolbarSortMenu, true],
+      ['layout', '表示形式', 'layoutGrid', showFolderToolbarLayoutMenu, true],
+      ['display', '表示設定', 'slidersHorizontal', event => showFolderDisplaySettings({ triggerEl: event.currentTarget }), true],
+      ['filter', 'フィルタ設定', 'filter', event => showFolderDisplaySettings({ triggerEl: event.currentTarget, filterOnly: true }), true],
+    ];
+    for (const [name, label, icon, handler, menu] of actions) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'tb-icon-btn' + (name === 'delete' ? ' folder-toolbar-danger' : '');
+      button.title = label;
+      button.setAttribute('aria-label', label);
+      if (menu) button.setAttribute('aria-haspopup', 'menu');
+      if (name === 'undo') button.setAttribute('data-undo-button', '');
+      if (name === 'redo') button.setAttribute('data-redo-button', '');
+      buttons[name] = button;
+      _folderToolbarBindButton(button, icon, event => {
+        _folderActivateSurface(grid);
+        return handler(event);
+      });
+      toolbar.appendChild(button);
+    }
+    subpanelToolbarButtons.set(grid, buttons);
+    grid.before(toolbar);
+    _folderToolbarScheduleUpdate();
+  };
 
   global.initFolderToolbarActions = initFolderToolbarActions;
   global.updateFolderToolbarActions = updateFolderToolbarActions;
@@ -1088,6 +1179,7 @@
     });
   };
   global.showFolderToolbarAddMenu = showFolderToolbarAddMenu;
+  global.folderToolbarCreate = _folderToolbarCreate;
   global.folderToolbarGoUp = folderToolbarGoUp;
   global.folderToolbarSyncTree = _folderToolbarSyncTree;
   global.folderToolbarCopySelection = folderToolbarCopySelection;

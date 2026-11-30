@@ -511,6 +511,7 @@
     '#csv-table-container select',
     '#csv-table-container button',
     '#folder-toolbar-add',
+    '#folder-toolbar-add-folder',
     '#folder-toolbar-cut',
     '#folder-toolbar-paste',
     '#folder-toolbar-delete',

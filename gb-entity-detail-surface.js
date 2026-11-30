@@ -548,7 +548,8 @@
         parentButton.title = parent;
         parentButton.setAttribute('aria-label', '親シートを開く');
         parentButton.addEventListener('click', () => {
-          if (typeof selectDatabase === 'function') selectDatabase(parent);
+          if (typeof options.onOpenParent === 'function') options.onOpenParent(parent);
+          else openParentInMain(parent);
         });
         if (state.surface === 'main') parentButton.id = 'entity-parent-link';
         (options.parentHost || root).appendChild(parentButton);
@@ -1126,7 +1127,45 @@
     return controller;
   }
 
+  function sameSheetPath(a, b) {
+    const base = typeof state !== 'undefined' ? state.vaultPath : '';
+    const normalize = path => {
+      let value = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
+      if (value && base && window.GBPathUtils && !window.GBPathUtils.isAbsolute(value)) {
+        value = window.GBPathUtils.join(base, value).replace(/\\/g, '/');
+      }
+      return /^(?:[a-z]:\/|\/\/)/i.test(value) ? value.toLowerCase() : value;
+    };
+    const path = normalize(a);
+    return !!path && path === normalize(b);
+  }
+
+  async function openParentInMain(path, origin) {
+    if (typeof GBTabs !== 'undefined') {
+      const isParentSheet = tab => ['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']
+        .includes(tab.type) && sameSheetPath(tab.path, path);
+      const paneId = origin?.tabId ? GBTabs.findPaneIdForTab?.(origin.tabId) : '';
+      const original = paneId && GBTabs.getTabs(paneId).find(tab => tab.id === origin.tabId && isParentSheet(tab));
+      const destination = original ? paneId : window.GBPaneDefaultLayout?.resolveMainPaneId?.({ contentOnly: true });
+      const existing = original || (destination && GBTabs.getTabs(destination).find(isParentSheet));
+      if (existing) {
+        const activated = await GBTabs.activateTab(destination, existing.id);
+        if (activated !== false) {
+          window.GBEditorHost?.returnToMain?.();
+          const content = typeof GBLayout !== 'undefined' ? GBLayout.paneMap?.[destination]?.contentEl : null;
+          if (content) {
+            content.tabIndex = -1;
+            content.focus({ preventScroll: true });
+          }
+        }
+        return activated;
+      }
+    }
+    if (typeof selectDatabase === 'function') return selectDatabase(path);
+    return false;
+  }
+
   // 直接エントリを描画するCloudモバイル経路も、同じ閲覧専用・編集ロック判定を
   // 再利用できるよう公開する。判定の二重実装を作らない。
-  window.MeldexEntityDetail = { mount, resolveReadOnly, refreshViewConfigHistory, refreshAttachmentsHistory };
+  window.MeldexEntityDetail = { mount, resolveReadOnly, refreshViewConfigHistory, refreshAttachmentsHistory, sameSheetPath, openParentInMain };
 })();

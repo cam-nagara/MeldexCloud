@@ -216,6 +216,18 @@
    （.gb-subpanel-folder-root）向けに同じルールを複製する。2つ目の実装を作るのではなく、
    既存のレイアウトmode class（grid-layout/list-layout/waterfall-layout/hflow-layout。
    renderFolderGrid()がcontainer.classNameへ付与する）をこのセレクタでも有効化するだけ。 */
+.gb-subpanel-folder-toolbar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 6px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+.gb-subpanel-folder-toolbar > .tb-icon-btn { flex: 0 0 auto; }
+
 .gb-subpanel-folder-root.grid-layout {
   display: grid;
   grid-template-columns: repeat(auto-fill, var(--fv-card-w, 120px));

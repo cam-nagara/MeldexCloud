@@ -646,7 +646,6 @@ function _showValueContextMenu(e, val, entityPath, propName, options = {}) {
   const menu = document.createElement('div');
   menu.className = 'gb-context-menu';
   menu.setAttribute('role', 'menu');
-  const sourcePaneId = e?.target?.closest?.('.gb-pane')?.dataset?.paneId || '';
   const currentDbPath = options.dbPath || _cellUiDbPathForEntity(entityPath) || state.currentDbPath || '';
   const currentCtx = options.ctx || (typeof _dbPaneContextFromEvent === 'function'
     ? _dbPaneContextFromEvent(e?.target || null, { dbPath: currentDbPath })
@@ -809,7 +808,9 @@ function _showValueContextMenu(e, val, entityPath, propName, options = {}) {
         rightItem.addEventListener('click', async () => {
           menu.remove();
           const { name, path } = await resolveRelationTarget();
-          if (path && typeof openLinkInRightSidebar === 'function') openLinkInRightSidebar(path, name || idOrName, { linkType: 'entity', sourcePaneId });
+          if (path) return _dbOpenConfiguredTarget(path, name || idOrName, {
+            ctx: currentCtx, sourceEl: e?.target, linkType: 'entity', targetPanel: 'right-sidebar',
+          });
           else navigateToEntity(name || idOrName, relDb, currentCtx);
         });
         sub.appendChild(rightItem);

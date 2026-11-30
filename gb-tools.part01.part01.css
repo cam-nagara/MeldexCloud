@@ -750,6 +750,9 @@ td.active-cell .cell-value > .cell-value-more {
 .db-link-editor-body { display: grid; gap: 12px; }
 .db-link-editor-body label { display: grid; gap: 5px; color: var(--fg2); font-size: 12px; }
 .db-link-editor-body .gb-input, .db-link-editor-body .gb-select { width: 100%; box-sizing: border-box; }
+.db-link-target-row { display: flex; align-items: end; gap: 8px; }
+.db-link-target-row label { flex: 1; min-width: 0; }
+.db-link-target-row [data-link-browse][hidden] { display: none; }
 .db-link-editor-status { min-height: 18px; color: var(--fg2); font-size: 12px; }
 @media (pointer: coarse), (max-width: 640px) {
   .db-link-editor-body .gb-input, .db-link-editor-body .gb-select,

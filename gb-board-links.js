@@ -473,6 +473,7 @@ function _bdResolveLinkedEntry(path, label, linkType) {
 function _bdTabStateForLinkedEntry(entry) {
   const state = {};
   if (!entry || typeof entry !== 'object') return state;
+  if (entry.type === 'entity') state.parentSheetOrigin = entry.state?.parentSheetOrigin || null;
   if (entry.mediaType) state.mediaType = entry.mediaType;
   if (entry.viewerUrl) state.viewerUrl = entry.viewerUrl;
   if (entry.calendarFile) state.calendarFile = true;
@@ -791,7 +792,8 @@ function _bdMainPaneIdForLinkedOpen() {
 async function openLinkedPathInMainPane(path, label, options) {
   const opts = options || {};
   if (!path) return false;
-  const entry = opts.entry || await _bdResolveLinkedEntryAsync(path, label, opts.linkType);
+  const resolved = opts.entry || await _bdResolveLinkedEntryAsync(path, label, opts.linkType);
+  const entry = opts.state ? { ...resolved, state: { ...resolved.state, ...opts.state } } : resolved;
   if (entry.urlExternal && _bdOpenExternalActionUrl(entry.path)) return true;
   if (entry.urlExternal && _bdIsExternalBrowserUrl(entry.path)) return _bdOpenExternalBrowserUrl(entry.path);
   // Standalone Board has its own viewer, not the main application's pane layout.

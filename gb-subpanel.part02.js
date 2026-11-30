@@ -571,6 +571,44 @@
     return _showTab(tab);
   }
 
+  async function openParentSheet(path, origin) {
+    _restoreTabsFromLayout();
+    const matches = target => DB_VIEW_TYPES.has(target?.type)
+      && (window.MeldexEntityDetail?.sameSheetPath?.(target.path, path) ?? target.path === path);
+    const original = _tabs.find(tab => tab.id === origin?.tabId);
+    const active = _activeTab();
+    const existing = [original, active].find(tab => tab?.history.some(matches))
+      || _tabs.find(tab => matches(tab.history[tab.index]));
+    const mobile = _isMobileDrawerEnabled();
+    if (existing && !mobile) _revealRightSidebar();
+    let opened;
+    if (!existing) {
+      opened = await open({ type: 'pivot', path, label: _basename(path) });
+    } else if (matches(existing.history[existing.index])) {
+      opened = await activateTab(existing.id);
+    } else {
+      const index = existing.history.findLastIndex(matches);
+      opened = await _guardedTransition(++_opSeq, () => {
+        existing.index = index;
+        _activeId = existing.id;
+        _useTabHistory(existing);
+        _renderTarget(existing.history[index]);
+        _updateNavUi();
+        _renderStrip();
+        _persistTabs();
+        return true;
+      });
+    }
+    if (!opened) return false;
+    if (existing && mobile && !_subpanelIsVisible() && !await _openMobileDrawer(_current)) return false;
+    _editorOwnership?.activate();
+    if (_contentEl) {
+      _contentEl.tabIndex = -1;
+      _contentEl.focus({ preventScroll: true });
+    }
+    return true;
+  }
+
   async function open(target, options) {
     const opts = options || {};
     const seq = ++_opSeq;
@@ -1070,6 +1108,8 @@
 
   return {
     open,
+    openParentSheet,
+    getActiveTabId: () => _activeId,
     flush: async () => (await _flushBeforeTransition(_current)).ok,
     close: closeContent,
     navBack,

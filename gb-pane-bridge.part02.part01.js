@@ -739,9 +739,10 @@
     }
   }
 
-  function _scheduleToolbarRecheck(viewName) {
+  function _scheduleToolbarRecheck() {
     const run = () => {
-      if (typeof _updateToolbars === 'function') _updateToolbars(viewName || state.view || '');
+      const current = _getToolbarContentContext('');
+      _updateToolbars(current?.viewName || state.view || '');
     };
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
     setTimeout(run, 0);
@@ -793,7 +794,7 @@
     try { if (viewEl.inert) viewEl.inert = false; } catch (e) {}
 
     if (tab) _bindLiveLegacyContainer(containerId, paneId, tab, viewName, viewEl);
-    if (containerId === 'db-view-container') _scheduleToolbarRecheck(viewName);
+    if (containerId === 'db-view-container') _scheduleToolbarRecheck();
   }
 
   // media-view（#media-content）が退避される際、中の動画/音声を一旦停止する。
@@ -1129,7 +1130,7 @@
   function _visibleDbToolbarContextForPane(paneId) {
     const info = _getPaneInfoById(paneId);
     if (!info || !_isPaneActuallyVisible(info.paneId)) return null;
-    const viewEl = info.contentEl.querySelector?.('#db-view-container, .db-view-container') || null;
+    const viewEl = info.contentEl.querySelector?.(':scope > #db-view-container, :scope > .db-view-container') || null;
     if (!viewEl) return null;
     const style = typeof getComputedStyle === 'function' ? getComputedStyle(viewEl) : null;
     if (style && (style.display === 'none' || style.visibility === 'hidden')) return null;
@@ -1309,7 +1310,7 @@
         const toolbarViewForPaneRender = ['calendar', 'tasks', 'shifts'].includes(viewName) ? 'timeline' : _normalizeDbPaneView(viewName);
         if (TOOLBAR_DB_VIEW_TYPES.has(toolbarViewForPaneRender)) {
           _updateToolbars(toolbarViewForPaneRender);
-          _scheduleToolbarRecheck(toolbarViewForPaneRender);
+          _scheduleToolbarRecheck();
         }
         return result;
       }

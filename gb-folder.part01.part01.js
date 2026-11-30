@@ -130,6 +130,8 @@ function _folderUpdateStatusCounts(items) {
 
 async function openFolder(label, path, opts) {
   const openOpts = opts || {};
+  // レイアウトの描画し直しで、サブパネルが明示的に開いたフォルダから共有状態を奪わない。
+  if (openOpts.isLegacyLoadCurrent && !openOpts.containerEl && _folderResolveRenderOverride()) return true;
   if (window.MeldexArchiveBrowser) window.MeldexArchiveBrowser.clear();
   if (_openFolderInMobileExplorer(label, path, openOpts)) return true;
   const showOpenLoading = !openOpts.silent
@@ -256,7 +258,7 @@ async function openFolder(label, path, opts) {
     ].filter(Boolean);
     const openSelectedPaths = Array.isArray(openOpts.selectedPaths) || openOpts.selectedPath !== undefined
       ? requestedSelectedPaths : switchingFolder ? [] : (_folderSelectedItems || []).map(item => item?.path).filter(Boolean);
-    await renderFolderGrid({ preserveSelectedPaths: openSelectedPaths });
+    await renderFolderGrid({ preserveSelectedPaths: openOpts.renamePath ? [openOpts.renamePath] : openSelectedPaths, renamePath: openOpts.renamePath });
     }
     if (isStaleFolderLoad()) return;
     // 直接フォルダを開いた経路も、実際に描画済みの対象を記録する。
@@ -1171,7 +1173,7 @@ function _folderCreateItemCard(item, idx, context) {
       }
     });
 
-    el.ondblclick = (e) => { e.stopPropagation(); openFolderItem(item); };
+    el.ondblclick = (e) => { e.stopPropagation(); openFolderItem(item, { sourceEl: el }); };
 
     // D&D開始対応（エクスプローラからキャンバス・ノート等へドラッグ）
     el.addEventListener('dragstart', (e) => {
@@ -1319,7 +1321,10 @@ function _folderCreateItemCard(item, idx, context) {
         open.style.cssText = 'display:block;max-width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
         open.dataset.gbTooltip = sheet.name || sheet.path;
         open.textContent = '↳ ' + (sheet.name || sheet.path); open.setAttribute('aria-label', 'シートを開く: ' + (sheet.name || sheet.path));
-        open.addEventListener('click', event => { event.stopPropagation(); selectDatabase(sheet.path); });
+        open.addEventListener('click', event => {
+          event.stopPropagation();
+          openFolderItem({ ...sheet, type: 'database' }, { sourceEl: open });
+        });
         open.addEventListener('dblclick', event => event.stopPropagation()); children.appendChild(open);
       }
       el.appendChild(children);
@@ -1586,6 +1591,8 @@ function renderFolderGrid(opts) {
     : null;
   const filteredItems = _folderSortVisibleItems(_getFolderFilteredItems())
     .filter(item => !_folderPendingMovePaths.has(_folderMembershipKey(item.path)));
+  const renameItem = renderOpts.renamePath && _folderItems.find(item => item.path === renderOpts.renamePath);
+  if (renameItem && !filteredItems.includes(renameItem)) filteredItems.unshift(renameItem);
   _folderVisibleItems = filteredItems;
   _updateFolderDisplayFilterButton(dcfg);
   if (!_folderIsIndependentSurface()) {
@@ -1689,6 +1696,9 @@ function renderFolderGrid(opts) {
       _scheduleWaterfallLayout();
       _ensureWaterfallResizeObserver();
     } else if (_folderLayout === 'grid') _folderObserveGridRows(container);
+    if (renameItem && _folderStartRename(renameItem)) {
+      container.querySelector('.fv-item input:focus')?.scrollIntoView?.({ block: 'nearest' });
+    }
     tagLoadPromise?.then(() => {
       if (!renderStillCurrent()) return;
       window.MeldexEmbeddedMetadata?.refreshFolderTags?.(container);
@@ -2012,10 +2022,7 @@ async function showFolderItemContextMenu(e, item, options = {}) {
     const createSub = addSub('新規作成', 'plus');
     [['フォルダ','folder','folder'],['ノート','page','page'],['シナリオ','scriptnote','bookOpenText'],['シート','database','db'],['ボード','board','presentation'],['フォーム','form-app','clipboardList']].forEach(([label,type,icon]) => {
       createSub.item(label, async () => {
-        if (typeof addItemAt === 'function') {
-          await addItemAt(createParent, type);
-          if (type !== 'form-app') await _folderRefreshCurrentFolder();
-        }
+        await folderToolbarCreate(type, createParent);
       }, null, icon);
     });
     addSep();
@@ -2028,7 +2035,7 @@ async function showFolderItemContextMenu(e, item, options = {}) {
   // --- 開く ---
   if (!blankTarget && !isMulti && item.path) {
     const openSub = addSub('開く', 'folderOpen');
-    openSub.item('メインパネルで開く', () => openFolderItem(item), null, 'panelTop');
+    openSub.item('メインパネルで開く', () => openFolderItem(item, { surface: 'main' }), null, 'panelTop');
     openSub.item('新しいタブで開く', () => _folderOpenItemInNewTab(item), null, 'externalLink');
     if (_canUseRightSidebar && typeof openLinkedPathInRightSidebar === 'function') {
       openSub.item('サブパネルで開く', () => openLinkedPathInRightSidebar(item.path, item.name, { linkType: item.type, sourceEl: itemEl || e?.target || null }), null, 'panelRight');

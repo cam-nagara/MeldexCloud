@@ -48535,6 +48535,7 @@ function _bdResolveLinkedEntry(path, label, linkType) {
 function _bdTabStateForLinkedEntry(entry) {
   const state = {};
   if (!entry || typeof entry !== 'object') return state;
+  if (entry.type === 'entity') state.parentSheetOrigin = entry.state?.parentSheetOrigin || null;
   if (entry.mediaType) state.mediaType = entry.mediaType;
   if (entry.viewerUrl) state.viewerUrl = entry.viewerUrl;
   if (entry.calendarFile) state.calendarFile = true;
@@ -48853,7 +48854,8 @@ function _bdMainPaneIdForLinkedOpen() {
 async function openLinkedPathInMainPane(path, label, options) {
   const opts = options || {};
   if (!path) return false;
-  const entry = opts.entry || await _bdResolveLinkedEntryAsync(path, label, opts.linkType);
+  const resolved = opts.entry || await _bdResolveLinkedEntryAsync(path, label, opts.linkType);
+  const entry = opts.state ? { ...resolved, state: { ...resolved.state, ...opts.state } } : resolved;
   if (entry.urlExternal && _bdOpenExternalActionUrl(entry.path)) return true;
   if (entry.urlExternal && _bdIsExternalBrowserUrl(entry.path)) return _bdOpenExternalBrowserUrl(entry.path);
   // Standalone Board has its own viewer, not the main application's pane layout.
@@ -66959,7 +66961,8 @@ function _sn2StopSep() {
         parentButton.title = parent;
         parentButton.setAttribute('aria-label', '親シートを開く');
         parentButton.addEventListener('click', () => {
-          if (typeof selectDatabase === 'function') selectDatabase(parent);
+          if (typeof options.onOpenParent === 'function') options.onOpenParent(parent);
+          else openParentInMain(parent);
         });
         if (state.surface === 'main') parentButton.id = 'entity-parent-link';
         (options.parentHost || root).appendChild(parentButton);
@@ -67537,9 +67540,47 @@ function _sn2StopSep() {
     return controller;
   }
 
+  function sameSheetPath(a, b) {
+    const base = typeof state !== 'undefined' ? state.vaultPath : '';
+    const normalize = path => {
+      let value = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
+      if (value && base && window.GBPathUtils && !window.GBPathUtils.isAbsolute(value)) {
+        value = window.GBPathUtils.join(base, value).replace(/\\/g, '/');
+      }
+      return /^(?:[a-z]:\/|\/\/)/i.test(value) ? value.toLowerCase() : value;
+    };
+    const path = normalize(a);
+    return !!path && path === normalize(b);
+  }
+
+  async function openParentInMain(path, origin) {
+    if (typeof GBTabs !== 'undefined') {
+      const isParentSheet = tab => ['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']
+        .includes(tab.type) && sameSheetPath(tab.path, path);
+      const paneId = origin?.tabId ? GBTabs.findPaneIdForTab?.(origin.tabId) : '';
+      const original = paneId && GBTabs.getTabs(paneId).find(tab => tab.id === origin.tabId && isParentSheet(tab));
+      const destination = original ? paneId : window.GBPaneDefaultLayout?.resolveMainPaneId?.({ contentOnly: true });
+      const existing = original || (destination && GBTabs.getTabs(destination).find(isParentSheet));
+      if (existing) {
+        const activated = await GBTabs.activateTab(destination, existing.id);
+        if (activated !== false) {
+          window.GBEditorHost?.returnToMain?.();
+          const content = typeof GBLayout !== 'undefined' ? GBLayout.paneMap?.[destination]?.contentEl : null;
+          if (content) {
+            content.tabIndex = -1;
+            content.focus({ preventScroll: true });
+          }
+        }
+        return activated;
+      }
+    }
+    if (typeof selectDatabase === 'function') return selectDatabase(path);
+    return false;
+  }
+
   // 直接エントリを描画するCloudモバイル経路も、同じ閲覧専用・編集ロック判定を
   // 再利用できるよう公開する。判定の二重実装を作らない。
-  window.MeldexEntityDetail = { mount, resolveReadOnly, refreshViewConfigHistory, refreshAttachmentsHistory };
+  window.MeldexEntityDetail = { mount, resolveReadOnly, refreshViewConfigHistory, refreshAttachmentsHistory, sameSheetPath, openParentInMain };
 })();
 
 ;
@@ -91472,10 +91513,14 @@ async function showSettingsModal(opts) {
     </div>
     <!-- 拡張機能 -->
     <div class="settings-panel" data-panel="拡張機能" hidden>
+      ${_webClipperDesktopSetupAvailable ? '' : `
+      <section class="gb-section gb-section--boxed" data-settings-view="web-clipper" data-e2e-id="settings-webclip-desktop-repair-guide">
+        <div class="gb-section-title">${lucide('blocks',14)} PCブラウザーのWeb Clipperを修復する</div>
+        <div class="gb-section-desc">Windowsのデスクトップ版Meldexを起動し、「設定 → Webクリップ → Web Clipper」で「Web Clipperを準備」を押します。準備が終わったら、ブラウザーのWeb Clipperで再試行してください。</div>
+      </section>`}
       ${window.MeldexMobileWebClipSettings?.render?.() || ''}
       <section class="gb-section gb-section--boxed" data-settings-view="${_webClipperDesktopSetupAvailable ? 'web-clipper' : 'desktop-web-clipper'}" data-settings-webclip-desktop="1">
         <div class="gb-section-title">${lucide('blocks',14)} Web Clipper ${fieldHelp('Webページ・画像・選択テキストをブラウザから直接Meldexに保存できます。初期保存先はホームフォルダ内の「Web Clipper」フォルダです')}</div>
-        ${_webClipperDesktopSetupAvailable ? '' : '<div class="gb-section-desc" style="color:var(--fg2);">この設定はデスクトップ版用です。クラウド版では、デスクトップ版を起動してから設定してください。</div>'}
         <div id="settings-webclip-status" class="gb-section-desc">表示時に確認します...</div>
         <div id="webclip-inbox-schedule-container"></div>
         <div class="gb-section gb-section--boxed" style="margin-top:8px;" data-import-sheet-template="web-clipper"></div>
@@ -104905,6 +104950,7 @@ async function resetLayoutToDefault() {
   }
 
   function _rootSectionLabel(kind) {
+    if (kind === 'recent') return '最近使用したファイル';
     if (kind === 'home') return 'ホームフォルダ';
     if (kind === 'workspace') return 'ワークスペース';
     return 'ソースフォルダ';
@@ -105042,6 +105088,48 @@ async function resetLayoutToDefault() {
     return '/browse?' + params.toString();
   }
 
+  function _pickerMatchingRoot(roots, path) {
+    const target = _normalizePath(path);
+    let best = null;
+    for (const root of roots || []) {
+      const prefix = _normalizePath(root.rootPath || root.path);
+      if (prefix && (target === prefix || target.startsWith(prefix + '/'))
+          && (!best || prefix.length > _normalizePath(best.rootPath || best.path).length)) best = root;
+    }
+    return best;
+  }
+
+  function _canPickItem(item, state) {
+    if (!item?.path) return false;
+    return item.type === 'folder' ? state.selectFolders
+      : state.selectFiles && (!state.fileTypes || state.fileTypes.includes(item.type))
+        && (!state.fileFilter || state.fileFilter(item));
+  }
+
+  function _recentPickerItems(roots, picker) {
+    if (!picker.selectFiles) return [];
+    let recent;
+    try { recent = JSON.parse(localStorage.getItem('meldex-recent') || '[]'); }
+    catch (_) { return []; }
+    if (!Array.isArray(recent)) return [];
+    const vault = typeof state !== 'undefined' ? _normalizePath(state.vaultPath) : '';
+    const sheetViews = ['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'graph', 'chart', 'form'];
+    return recent.slice(0, 5).flatMap(entry => {
+      let path = _normalizePath(entry?.path);
+      if (!path || path.split('/').includes('..') || /^(https?:|file:)/i.test(path)) return [];
+      let root = _pickerMatchingRoot(roots, path);
+      if (!root && vault && !/^(?:[a-z]:\/|\/)/i.test(path)) {
+        path = vault + '/' + path;
+        root = _pickerMatchingRoot(roots, path);
+      }
+      const aliases = { media: entry.mediaType || 'image', scenario: 'scriptnote', db: 'database' };
+      const type = sheetViews.includes(entry.type) ? 'database' : (aliases[entry.type] || entry.type);
+      const item = { path, type, name: entry.label || entry.name || _leafName(path), recent: true };
+      if (!root || !type || ['folder', 'compare', 'entity', 'welcome'].includes(type) || !_canPickItem(item, picker)) return [];
+      return [{ root, item }];
+    });
+  }
+
   function _clearSelection(tree) {
     tree.querySelectorAll('[data-gb-folder-picker-selected="1"]').forEach(row => {
       delete row.dataset.gbFolderPickerSelected;
@@ -105101,7 +105189,7 @@ async function resetLayoutToDefault() {
     row.dataset.gbPickerPath = String(path || '').toLocaleLowerCase('ja');
     row.dataset.path = path;
     // 自動操作・検査用の安定ID。同じ画面に行が複数あるので行ごとにパスを入れる（M-014 S31）
-    row.dataset.e2eId = `gb-folder-picker-row:${path}`;
+    row.dataset.e2eId = `gb-folder-picker-${folder.recent ? 'recent-' : ''}row:${path}`;
     row.setAttribute('role', 'treeitem');
     row.setAttribute('aria-level', String(depth + 1));
     row.setAttribute('aria-selected', 'false');
@@ -105154,7 +105242,7 @@ async function resetLayoutToDefault() {
     };
     const activate = () => { state.onActivate?.(state.selected); };
 
-    if (state.nodeByPath) state.nodeByPath.set(path, { row, selectRow, isFile, expand: null });
+    if (!folder.recent && state.nodeByPath) state.nodeByPath.set(path, { row, selectRow, isFile, expand: null });
 
     if (isFile && state.selectSheetTopics && folder.type === 'database') {
       return _attachSheetTopics(node, row, toggle, root, { path, name }, depth, state, selectRow, activate);
@@ -105201,8 +105289,7 @@ async function resetLayoutToDefault() {
       loading.style.setProperty('--gb-picker-depth', String(depth + 1));
       children.appendChild(loading);
       try {
-        const payload = await apiFetch(_browseUrl(root, path, { selectFiles: state.selectFiles }), { skipBrowseCache: true });
-        const rows = (Array.isArray(payload) ? payload : (payload.items || []))
+        const rows = (await state.browse(root, path))
           .filter(item => item?.path && (item?.type === 'folder' || (state.selectFiles
             && (!state.fileTypes || state.fileTypes.includes(item.type))
             && (typeof state.fileFilter !== 'function' || state.fileFilter(item)))));
@@ -105226,6 +105313,7 @@ async function resetLayoutToDefault() {
         rows.forEach(item => children.appendChild(_createFolderNode(root, item, depth + 1, state)));
         state.applyTreeView?.();
       } catch (error) {
+        children.dataset.loaded = '0';
         children.innerHTML = '';
         const failed = document.createElement('div');
         failed.textContent = 'フォルダ一覧を読み込めませんでした。';
@@ -105274,7 +105362,7 @@ async function resetLayoutToDefault() {
 
     node.appendChild(row);
     node.appendChild(children);
-    if (!state.userSelected && _normalizePath(state.initialPath) === path) selectRow(true);
+    if (foldersSelectable && !state.userSelected && _normalizePath(state.initialPath) === path) selectRow(true);
     return node;
   }
 
@@ -105518,14 +105606,11 @@ async function resetLayoutToDefault() {
     tree.style.cssText = 'flex:1;min-height:0;overflow:auto;border:1px solid var(--border);border-radius:4px;background:var(--bg);padding:4px;';
     body.appendChild(tree);
 
-    let searchResults = null;
-    if (typeof options.searchProvider === 'function') {
-      searchResults = document.createElement('div');
-      searchResults.className = 'gb-folder-picker-search-results';
-      searchResults.style.cssText = tree.style.cssText;
-      searchResults.style.display = 'none';
-      body.appendChild(searchResults);
-    }
+    const searchResults = document.createElement('div');
+    searchResults.className = 'gb-folder-picker-search-results';
+    searchResults.style.cssText = tree.style.cssText;
+    searchResults.style.display = 'none';
+    body.appendChild(searchResults);
 
     const status = document.createElement('div');
     status.className = 'gb-folder-picker-status';
@@ -105557,22 +105642,98 @@ async function resetLayoutToDefault() {
       onActivate: typeof options.onActivate === 'function' ? options.onActivate : null,
     };
 
-    let searchItemsCache = null;
-    async function _ensureSearchItems() {
-      if (searchItemsCache) return searchItemsCache;
+    const listings = new Map();
+    state.browse = (root, path) => {
+      const url = _browseUrl(root, path, state);
+      if (listings.has(url)) return listings.get(url);
+      const pending = apiFetch(url, { silentError: true })
+        .then(payload => {
+          if (payload?.complete === false || payload?.incomplete) throw new Error('一覧が不完全です');
+          return Array.isArray(payload) ? payload : (payload?.items || []);
+        })
+        .catch(error => {
+          if (listings.get(url) === pending) listings.delete(url);
+          throw error;
+        });
+      listings.set(url, pending);
+      return pending;
+    };
+
+    let searchSeq = 0;
+    let searchTimer = 0;
+    let providerItems;
+    let rootsReady;
+    async function _runSearch(seq) {
+      const query = searchInput.value.trim().replace(/\\/g, '/').toLocaleLowerCase('ja');
+      const current = () => seq === searchSeq && body.isConnected;
+      const errors = [];
+      searchResults.textContent = '検索中…';
       try {
-        const list = await options.searchProvider();
-        searchItemsCache = Array.isArray(list) ? list : [];
+        await rootsReady;
+        if (!current()) return;
+        if (typeof options.searchProvider === 'function') {
+          providerItems ||= Promise.resolve().then(() => options.searchProvider()).catch(error => {
+            providerItems = null;
+            throw error;
+          });
+          const items = await providerItems;
+          if (current()) _renderSearchResults(Array.isArray(items)
+            ? items.map(item => ({ ...item, type: item.type || state.fileTypes?.[0] || 'file' })) : [], query);
+          return;
+        }
+        const found = new Map();
+        const visited = new Set();
+        const queue = (state.roots || []).map(root => ({
+          root, item: { path: root.path, name: root.name, type: 'folder' },
+        }));
+        const consider = (root, item, matches) => {
+          if (!_canPickItem(item, state)) return;
+          const relative = toSourceRelativePath(_selectionFor(root, item.path, item.name, item.type));
+          if (![item.name, item.path, relative].some(value => String(value || '').toLocaleLowerCase('ja').includes(query))) return;
+          const key = _normalizePath(item.path);
+          if (found.has(key)) return;
+          const match = { ...item, pickerRoot: root, searchPath: relative };
+          found.set(key, match);
+          matches.push(match);
+        };
+        for (let offset = 0; offset < queue.length && current();) {
+          const batch = queue.slice(offset, offset + 4);
+          offset += batch.length;
+          const matches = [];
+          await Promise.all(batch.map(async ({ root, item }) => {
+            const key = _rootKey(root) + ':' + _normalizePath(item.path);
+            if (visited.has(key)) return;
+            visited.add(key);
+            consider(root, item, matches);
+            try {
+              const rows = await state.browse(root, item.path);
+              if (!current()) return;
+              for (const child of rows) {
+                if (!child?.path) continue;
+                consider(root, child, matches);
+                if (child.type === 'folder' && !child.linked && !child.is_symlink) queue.push({ root, item: child });
+              }
+            } catch (error) { errors.push(error); }
+          }));
+          if (current() && matches.length) _renderSearchResults(matches, query, { append: true });
+        }
+        if (current()) {
+          _renderSearchResults([...found.values()], query);
+          if (errors.length) status.textContent = '一部のフォルダを検索できませんでした。';
+        }
       } catch (_) {
-        searchItemsCache = [];
+        if (current()) searchResults.textContent = '検索結果を読み込めませんでした。';
       }
-      return searchItemsCache;
     }
 
-    function _renderSearchResults(items, query) {
-      searchResults.innerHTML = '';
+    function _renderSearchResults(items, query, { append = false } = {}) {
       const q = String(query || '').toLowerCase().trim();
-      const filtered = items.filter(d => !q || String(d.name || '').toLowerCase().includes(q) || String(d.path || '').toLowerCase().includes(q));
+      const activePath = searchResults.querySelector(':focus')?.dataset.path;
+      const filtered = items.filter(d => _canPickItem(d, state)
+        && (state.filterKind === 'all' || (d.type === 'folder' ? 'folder' : 'file') === state.filterKind)
+        && [d.name, d.path, d.searchPath].some(value => String(value || '').toLowerCase().includes(q)));
+      if (append && !filtered.length) return;
+      if (!append || !searchResults.firstElementChild) searchResults.replaceChildren();
       if (!filtered.length) {
         const empty = document.createElement('div');
         empty.textContent = '該当なし';
@@ -105580,33 +105741,35 @@ async function resetLayoutToDefault() {
         searchResults.appendChild(empty);
         return;
       }
-      filtered.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ja'));
+      const direction = state.sortDirection === 'desc' ? -1 : 1;
+      filtered.sort((a, b) => direction * String(a.name || '').localeCompare(String(b.name || ''), 'ja'));
       filtered.forEach(d => {
         const row = document.createElement('div');
         row.className = 'gb-folder-picker-row';
+        row.tabIndex = 0;
+        row.dataset.path = d.path;
         row.style.setProperty('--gb-picker-depth', '0');
         const icon = document.createElement('span');
         icon.style.cssText = 'width:16px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;';
-        icon.innerHTML = _icon('database', 14);
+        icon.innerHTML = _icon(_fileIconForType(d.type), 14);
         row.appendChild(icon);
         const label = document.createElement('span');
         label.style.cssText = 'min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;';
         label.textContent = d.name || _leafName(d.path);
         row.appendChild(label);
-        if (d.rootName || d.relPath) {
+        if (d.searchPath || d.rootName || d.relPath) {
           const sub = document.createElement('span');
           sub.style.cssText = 'font-size:11px;color:var(--fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40%;';
-          sub.textContent = d.rootName ? (d.rootName + (d.relPath ? ' / ' + d.relPath : '')) : (d.relPath || '');
+          sub.textContent = d.searchPath || [d.rootName, d.relPath].filter(Boolean).join(' / ');
           row.appendChild(sub);
         }
         row.title = d.path || '';
         const selectThis = () => {
-          const matchedRoot = Array.isArray(state.roots) ? state.roots.find(r => {
-            const rp = _normalizePath(r.rootPath || r.path);
-            return rp && (_normalizePath(d.path) === rp || _normalizePath(d.path).startsWith(rp + '/'));
-          }) : null;
+          const matchedRoot = d.pickerRoot || _pickerMatchingRoot(state.roots, d.path);
+          const itemKind = d.type === 'folder' ? 'folder' : 'file';
+          state.userSelected = true;
           state.selected = matchedRoot
-            ? _selectionFor(matchedRoot, d.path, d.name, 'file', d.type)
+            ? _selectionFor(matchedRoot, d.path, d.name, itemKind, d.type)
             : { path: _normalizePath(d.path), name: d.name || _leafName(d.path), rootPath: '', rootName: d.rootName || '', rootKind: 'source', sourceId: '', workspaceId: '', kind: 'file', type: d.type || '' };
           _markSelectedAcross(state, row);
           _setCurrentPathText(state.current, matchedRoot ? _rowLabelText(state.selected) : (d.path || d.name || ''));
@@ -105614,13 +105777,19 @@ async function resetLayoutToDefault() {
         };
         row.addEventListener('click', selectThis);
         row.addEventListener('dblclick', () => { selectThis(); state.onActivate?.(state.selected); });
+        row.addEventListener('keydown', event => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          event.preventDefault();
+          selectThis();
+          if (event.key === 'Enter') state.onActivate?.(state.selected);
+        });
         searchResults.appendChild(row);
+        if (d.path === state.selected?.path) row.dataset.gbFolderPickerSelected = '1';
+        if (!append && d.path === activePath) row.focus({ preventScroll: true });
       });
     }
 
     function _applyLocalTreeView() {
-      if (typeof options.searchProvider === 'function') return;
-      const query = searchInput.value.toLocaleLowerCase('ja').trim();
       const visit = node => {
         const row = node.querySelector(':scope > .gb-folder-picker-row');
         const children = node.querySelector(':scope > .gb-folder-picker-children');
@@ -105629,8 +105798,7 @@ async function resetLayoutToDefault() {
         const descendantVisible = childNodes.map(visit).some(Boolean);
         const kind = row?.dataset.gbPickerKind || 'folder';
         const kindVisible = state.filterKind === 'all' || kind === state.filterKind || (state.filterKind === 'file' && kind === 'folder');
-        const matches = !query || row?.dataset.gbPickerName?.includes(query) || row?.dataset.gbPickerPath?.includes(query);
-        const visible = !!row && kindVisible && (matches || descendantVisible || (!query && state.filterKind === 'file' && kind === 'folder'));
+        const visible = !!row && (kindVisible || descendantVisible);
         node.hidden = !visible;
         return visible;
       };
@@ -105638,47 +105806,43 @@ async function resetLayoutToDefault() {
     }
     state.applyTreeView = _applyLocalTreeView;
 
-    searchInput.addEventListener('input', async () => {
-      if (typeof options.searchProvider !== 'function') {
-        _applyLocalTreeView();
-        return;
+    function _scheduleSearch(event) {
+      if (event?.isComposing) return;
+      clearTimeout(searchTimer);
+      const seq = ++searchSeq;
+      const searching = !!searchInput.value.trim();
+      tree.style.display = searching ? 'none' : '';
+      searchResults.style.display = searching ? '' : 'none';
+      status.textContent = '';
+      if (searching) {
+        searchResults.textContent = '検索中…';
+        searchTimer = setTimeout(() => { void _runSearch(seq); }, 180);
       }
-        const query = searchInput.value;
-        if (!query.trim()) {
-          searchResults.style.display = 'none';
-          tree.style.display = '';
-          return;
-        }
-        tree.style.display = 'none';
-        searchResults.style.display = '';
-        searchResults.textContent = '読み込み中...';
-        const items = await _ensureSearchItems();
-        if (searchInput.value !== query) return;
-        _renderSearchResults(items, query);
-    });
+    }
+    searchInput.addEventListener('input', _scheduleSearch);
+    searchInput.addEventListener('compositionend', _scheduleSearch);
     filterSelect.addEventListener('change', () => {
       state.filterKind = filterSelect.value;
-      if (typeof options.searchProvider === 'function' && searchInput.value.trim()) {
-        _ensureSearchItems().then(items => _renderSearchResults(items, searchInput.value));
-      } else _applyLocalTreeView();
+      _applyLocalTreeView();
+      _scheduleSearch();
     });
     sortSelect.addEventListener('change', () => {
       state.sortDirection = sortSelect.value;
       state.nodeByPath.clear();
-      searchItemsCache = null;
-      searchInput.value = '';
-      searchResults && (searchResults.style.display = 'none');
-      tree.style.display = '';
-      renderRoots();
+      rootsReady = renderRoots();
+      _scheduleSearch();
     });
 
     let loadedRoots = null;
+    let rootsSeq = 0;
     async function renderRoots() {
+      const seq = ++rootsSeq;
       tree.textContent = 'フォルダを読み込み中...';
       status.textContent = '';
       status.style.color = '';
       try {
       const roots = loadedRoots || await loadRoots(options);
+      if (seq !== rootsSeq) return;
       loadedRoots = roots;
       state.roots = roots;
       tree.innerHTML = '';
@@ -105692,14 +105856,14 @@ async function resetLayoutToDefault() {
       if (options.includeWorkspaces !== false) sectionKinds.push('workspace');
       if (options.includeSources !== false) sectionKinds.push('source');
       if (options.includeHome !== false) sectionKinds.push('home');
-      const entries = [];
+      const entries = _recentPickerItems(roots, state).map(({ root, item }) => ({ kind: 'recent', root, item }));
       sectionKinds.forEach(kind => {
         const inKind = roots.filter(root => _rootKind(root) === kind);
         if (!inKind.length) entries.push({ kind, root: null });
         inKind.forEach(root => entries.push({ kind, root }));
       });
       let lastSection = '';
-      entries.forEach(({ kind, root }) => {
+      entries.forEach(({ kind, root, item }) => {
         const section = _rootSectionLabel(kind);
         if (section !== lastSection) {
           // パネルの区分見出しと同じ形（開閉の三角＋区分名）。押すとその区分のルートを畳む
@@ -105728,13 +105892,16 @@ async function resetLayoutToDefault() {
           tree.appendChild(heading);
           lastSection = section;
         }
-        if (root) tree.appendChild(_createFolderNode(root, { name: root.name, path: root.path }, 0, state));
+        if (item) tree.appendChild(_createFolderNode(root, item, 1, state));
+        else if (root) tree.appendChild(_createFolderNode(root, { name: root.name, path: root.path }, 0, state));
       });
+      _applyLocalTreeView();
       if (typeof replaceIcons === 'function') replaceIcons(tree);
       if (options.revealPath) {
         try { await _revealPath(state, options.revealPath); } catch (_) {}
       }
     } catch (error) {
+      if (seq !== rootsSeq) return;
       tree.textContent = '';
       status.textContent = 'フォルダ一覧を読み込めませんでした。';
       status.style.color = 'var(--red)';
@@ -105749,12 +105916,17 @@ async function resetLayoutToDefault() {
       // DOM接続後に呼ぶ。中略表示は実効幅が必要なため接続前には行わない
       start() {
         _setCurrentPathText(current, options.initialPath || '未選択');
-        return renderRoots().then(() => state.roots || []);
+        rootsReady = renderRoots();
+        return rootsReady.then(() => state.roots || []);
       },
       reload() {
         loadedRoots = null;
+        listings.clear();
+        providerItems = null;
         state.nodeByPath.clear();
-        return renderRoots().then(() => state.roots || []);
+        rootsReady = renderRoots();
+        _scheduleSearch();
+        return rootsReady.then(() => state.roots || []);
       },
       getSelection: () => state.selected,
     };
@@ -105793,7 +105965,7 @@ async function resetLayoutToDefault() {
       };
       const onKeyDown = event => {
         // ツリー行のEnterは行側で選択してから確定するため、ここでは古い選択で閉じない
-        if (event.target?.closest?.('.gb-folder-picker-tree, .gb-folder-picker-search-results')) return;
+        if (event.target === searchInput || event.target?.closest?.('.gb-folder-picker-tree, .gb-folder-picker-search-results')) return;
         if (event.key === 'Enter' && state?.selected) close(state.selected);
       };
       modalApi = window.GBUI.createModal({
@@ -120401,11 +120573,23 @@ function renderEntityPage(data) {
   // data = {entity, properties: {propName: [{value, status, note, file, ...}]}, page_content}
   if (window.MeldexEntityDetail?.mount) {
     const entityPath = state.currentEntityPath;
+    const mainPaneId = window.GBPaneDefaultLayout?.resolveMainPaneId?.({ contentOnly: true });
+    const entityTab = typeof GBTabs !== 'undefined' ? GBTabs.getActiveTab(mainPaneId) : null;
+    const origin = entityTab?.type === 'entity' && entityTab.path === entityPath
+      ? entityTab.state?.parentSheetOrigin : null;
     const controller = window.MeldexEntityDetail.mount({
       root: document.getElementById('entity-view'),
       path: entityPath,
       surface: 'main',
       data,
+      onOpenParent: async parent => {
+        if (origin?.surface === 'subpanel' && window.GBSubPanel?.openParentSheet) {
+          const saved = await controller.flush();
+          if (saved === false || saved?.ok === false || state.currentEntityPath !== entityPath) return false;
+          return window.GBSubPanel.openParentSheet(parent, origin);
+        }
+        return window.MeldexEntityDetail.openParentInMain(parent, origin);
+      },
     });
     controller.ready.then((mounted) => {
       if (!mounted || state.currentEntityPath !== entityPath) return;
@@ -167419,7 +167603,16 @@ async function _dbOpenConfiguredTarget(path, label, options = {}) {
     ? _dbPaneContextFromEvent(options.sourceEl, { dbPath: options.dbPath }) : null);
   const dbPath = options.dbPath || ctx?.dbPath || state.currentDbPath || '';
   const cfg = typeof getDbViewConfig === 'function' ? getDbViewConfig(dbPath) : {};
-  const target = !options.state?.selectedAttachmentId && cfg.defaultPanel === 'main' ? 'main' : 'right-sidebar';
+  const panel = options.targetPanel || cfg.defaultPanel;
+  const target = !options.state?.selectedAttachmentId && panel === 'main' ? 'main' : 'right-sidebar';
+  const source = options.sourceEl || ctx?.containerEl;
+  const fromSubpanel = !!source?.closest?.('.gb-subpanel');
+  const paneId = source?.closest?.('.gb-pane')?.dataset?.paneId || ctx?.paneId;
+  const pane = paneId && typeof GBLayout !== 'undefined' ? GBLayout.findNode?.(GBLayout.root, paneId)?.node : null;
+  const parentSheetOrigin = {
+    surface: fromSubpanel ? 'subpanel' : 'main',
+    tabId: fromSubpanel ? window.GBSubPanel?.getActiveTabId?.() : pane?.tabs?.[pane.activeTabIndex]?.id,
+  };
   if (target === 'main' && options.linkType === 'entity') {
     if (_dbEntityHasPendingEditorFlush(path)) {
       // A previous gesture may still have left a fulfilled read in the short
@@ -167440,18 +167633,24 @@ async function _dbOpenConfiguredTarget(path, label, options = {}) {
     }
     if (target === 'main') {
       if (typeof openLinkInMainPane !== 'function') return false;
-      const source = options.sourceEl || ctx?.containerEl;
-      if (source?.closest?.('.gb-subpanel') && typeof GBSubPanel !== 'undefined' && !await GBSubPanel.flush()) return false;
+      if (fromSubpanel && typeof GBSubPanel !== 'undefined' && !await GBSubPanel.flush()) return false;
       if (typeof _captureDbNavigationBeforeLeave === 'function') _captureDbNavigationBeforeLeave(ctx?.paneId);
-      return await openLinkInMainPane(path, label, options);
+      return await openLinkInMainPane(path, label, {
+        ...options,
+        ...(options.linkType === 'entity' ? { state: { ...options.state, parentSheetOrigin } } : {}),
+      });
     }
-    if (typeof GBSubPanel === 'undefined' || typeof GBSubPanel.open !== 'function') return false;
+    if (typeof GBSubPanel === 'undefined' || typeof GBSubPanel.open !== 'function') {
+      if (options.targetPanel && typeof openLinkInRightPane === 'function') return openLinkInRightPane(path, label, options);
+      return false;
+    }
     const entry = options.entry || await _bdResolveLinkedEntryAsync(path, label, options.linkType);
     // Reuse the same subpanel when the source sheet itself is in it. Its own
     // transition guard flushes pending edits before replacing the content.
     return await GBSubPanel.open({ type: entry.type, path: entry.path, label: entry.label,
       state: { ...(typeof GBLinkRouter !== 'undefined' ? GBLinkRouter.stateForEntry(entry) : {}),
-        ...(entry.state || {}), ...(options.state || {}) } });
+        ...(entry.state || {}), ...(options.state || {}),
+        ...(entry.type === 'entity' ? { parentSheetOrigin } : {}) } });
   } catch (error) {
     if (typeof showStatus === 'function') showStatus(error?.message || '開くことができませんでした', true);
     return false;
@@ -171464,7 +171663,6 @@ function showDbCardContextMenu(e, dbPath, entityName, propName, menuOptions = {}
   const sourceRow = e?.target?.closest?.('tr[data-entity-name], .db-tree-row[data-entity-name]');
   const rowPath = sourceRow?.dataset?.entityName === entityName ? sourceRow.dataset.meldexEntityPath : '';
   const ep = rowPath || _entityPath(targetDbPath, entityName, pivotData);
-  const sourcePaneId = e?.target?.closest?.('.gb-pane')?.dataset?.paneId || '';
   // サブパネル内では、サブパネルで開く・チャットを開く等の
   // 右サイドバー補助操作のUIを表示しない（計画書「右サイドバー操作の制限」節）。
   const canUseRightSidebar = typeof GBPaneBridge === 'undefined' || typeof GBPaneBridge.canUseRightSidebarTools !== 'function'
@@ -171546,12 +171744,14 @@ function showDbCardContextMenu(e, dbPath, entityName, propName, menuOptions = {}
     } }] : []),
     { type: 'sep' },
     { icon: 'panelLeft', label: 'メインパネルで開く', action: () => {
-      if (typeof openLinkInMainPane === 'function') openLinkInMainPane(ep, entityName, { linkType: 'entity' });
-      else selectEntity(ep);
+      return _dbOpenConfiguredTarget(ep, entityName, {
+        ctx, dbPath: targetDbPath, sourceEl: e?.target, linkType: 'entity', targetPanel: 'main',
+      });
     } },
     ...(canUseRightSidebar ? [{ icon: 'panelRight', label: 'サブパネルで開く', action: () => {
-      if (typeof openLinkInRightPane === 'function') openLinkInRightPane(ep, entityName, { linkType: 'entity', sourcePaneId, sourceEl: e?.target || null });
-      else selectEntity(ep);
+      return _dbOpenConfiguredTarget(ep, entityName, {
+        ctx, dbPath: targetDbPath, sourceEl: e?.target, linkType: 'entity', targetPanel: 'right-sidebar',
+      });
     } }] : []),
     ...(canUseRightSidebar ? [{ icon: 'messagesSquare', label: 'チャットを開く', action: () => {
       if (typeof openEntityChatForPath === 'function') return openEntityChatForPath(ep);
@@ -181129,7 +181329,8 @@ function renderDbColumnChipStyleField(optDiv, scope, type) {
 */
 
 function _dbLinkNormalizeSlashes(path) {
-  return String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const normalized = String(path || '').replace(/\\/g, '/');
+  return /^(?:[a-z]:)?\/$/i.test(normalized) ? normalized : normalized.replace(/\/+$/, '');
 }
 
 function _dbLinkBaseName(path) {
@@ -181593,9 +181794,11 @@ function _dbLinkShowEditor(initial, anchorEl, options = {}) {
         <option value="web">Web</option><option value="meldex">Meldex内</option>
         <option value="local-file">PC内ファイル</option><option value="local-folder">PC内フォルダ</option>
       </select></label>
-      <label>リンク先<input class="gb-input" data-link-target autocomplete="off" spellcheck="false"></label>
+      <div class="db-link-target-row">
+        <label>リンク先<input class="gb-input" data-link-target autocomplete="off" spellcheck="false"></label>
+        <button type="button" class="gb-btn" data-link-browse aria-label="リンク先を選択" title="リンク先を選択">${lucide('folderOpen', 16)}</button>
+      </div>
       <label>表示名<input class="gb-input" data-link-label autocomplete="off"></label>
-      <button type="button" class="gb-btn" data-link-browse>${lucide('folderOpen', 14)} PCから選択</button>
       <div class="db-link-editor-status" data-link-status role="status" aria-live="polite"></div>`;
     const cancelButton = document.createElement('button');
     cancelButton.type = 'button';
@@ -181641,8 +181844,16 @@ function _dbLinkShowEditor(initial, anchorEl, options = {}) {
     let labelWasAutomatic = !current.label || current.label === _dbLinkFallbackLabel(current.kind, current.target);
     let submitting = false;
     const syncKindUi = () => {
-      browse.hidden = kind.value === 'web';
-      target.placeholder = kind.value === 'web' ? 'https://example.com' : 'リンク先を入力または選択';
+      const browserMode = window.MeldexRuntimeAdapter?.isPwaMode?.()
+        || ['browser', 'dropbox', 'server'].includes(document.body?.dataset.cloudMode);
+      browse.hidden = kind.value === 'web'
+        || (kind.value === 'meldex' ? !window.GBFolderPicker?.pickFolder
+          : browserMode || !!document.querySelector('.sa-shell.sheet-app'));
+      const browseLabel = ({ meldex: 'フォルダツリーから選択', 'local-file': 'PC内ファイルを選択', 'local-folder': 'PC内フォルダを選択' })[kind.value];
+      browse.title = browseLabel || '';
+      browse.setAttribute('aria-label', browseLabel || 'リンク先を選択');
+      target.placeholder = kind.value === 'web' ? 'https://example.com'
+        : (browse.hidden ? 'リンク先を入力' : 'リンク先を入力または選択');
     };
     const finish = (value, reason) => {
       result = value;
@@ -181674,19 +181885,32 @@ function _dbLinkShowEditor(initial, anchorEl, options = {}) {
     target.addEventListener('change', refreshWebLabel);
     label.addEventListener('input', () => { labelWasAutomatic = !label.value.trim(); });
     browse.addEventListener('click', async () => {
-      if (!window.GBFolderPicker?.pickFolder) return;
-      const selection = await window.GBFolderPicker.pickFolder({
-        selectFiles: kind.value !== 'local-folder', title: 'リンク先を選択',
-      });
-      if (!selection) return;
-      const picked = kind.value.startsWith('local-')
-        ? _dbLinkNormalizeSlashes(selection.path || '')
-        : _dbLinkPathFromPickerSelection(selection);
-      if (!picked) return;
-      target.value = picked;
-      if (kind.value.startsWith('local-')) kind.value = selection.isFile === false ? 'local-folder' : _dbLinkInferKind(picked);
-      if (labelWasAutomatic) label.value = _dbLinkFallbackLabel(kind.value, picked);
-      syncKindUi();
+      if (browse.hidden || browse.disabled) return;
+      const selectedKind = kind.value;
+      const initialTarget = target.value;
+      browse.disabled = true;
+      status.textContent = '';
+      try {
+        let picked;
+        if (selectedKind === 'meldex') {
+          const selection = await window.GBFolderPicker.pickFolder({
+            selectFiles: true, title: 'リンク先を選択',
+          });
+          picked = _dbLinkPathFromPickerSelection(selection);
+        } else {
+          const result = selectedKind === 'local-folder'
+            ? await apiFetch('/pick-folder?' + new URLSearchParams({ title: 'リンク先のフォルダを選択' }), { silentError: true })
+            : await apiPost('/open-file-dialog', { title: 'リンク先のファイルを選択' }, { silentError: true });
+          picked = _dbLinkNormalizeSlashes(result?.path || '');
+        }
+        if (!picked || resolved || kind.value !== selectedKind || target.value !== initialTarget) return;
+        target.value = picked;
+        if (labelWasAutomatic) label.value = _dbLinkFallbackLabel(selectedKind, picked);
+      } catch (error) {
+        if (!resolved && kind.value === selectedKind) status.textContent = error?.message || 'リンク先を選択できませんでした';
+      } finally {
+        browse.disabled = false;
+      }
     });
     const submit = async event => {
       if (event?.isComposing || submitting) return;
@@ -181723,7 +181947,7 @@ function _dbLinkShowEditor(initial, anchorEl, options = {}) {
     saveButton.addEventListener('click', submit);
     cancelButton.addEventListener('click', () => finish(null, 'cancel'));
     body.addEventListener('keydown', event => {
-      if (event.key === 'Enter' && event.target !== kind && !event.isComposing) {
+      if (event.key === 'Enter' && event.target !== kind && event.target !== browse && !event.isComposing) {
         event.preventDefault();
         submit(event);
       }
@@ -188679,7 +188903,6 @@ function _showValueContextMenu(e, val, entityPath, propName, options = {}) {
   const menu = document.createElement('div');
   menu.className = 'gb-context-menu';
   menu.setAttribute('role', 'menu');
-  const sourcePaneId = e?.target?.closest?.('.gb-pane')?.dataset?.paneId || '';
   const currentDbPath = options.dbPath || _cellUiDbPathForEntity(entityPath) || state.currentDbPath || '';
   const currentCtx = options.ctx || (typeof _dbPaneContextFromEvent === 'function'
     ? _dbPaneContextFromEvent(e?.target || null, { dbPath: currentDbPath })
@@ -188842,7 +189065,9 @@ function _showValueContextMenu(e, val, entityPath, propName, options = {}) {
         rightItem.addEventListener('click', async () => {
           menu.remove();
           const { name, path } = await resolveRelationTarget();
-          if (path && typeof openLinkInRightSidebar === 'function') openLinkInRightSidebar(path, name || idOrName, { linkType: 'entity', sourcePaneId });
+          if (path) return _dbOpenConfiguredTarget(path, name || idOrName, {
+            ctx: currentCtx, sourceEl: e?.target, linkType: 'entity', targetPanel: 'right-sidebar',
+          });
           else navigateToEntity(name || idOrName, relDb, currentCtx);
         });
         sub.appendChild(rightItem);
@@ -257536,7 +257761,13 @@ function _folderSurfaceOpts() {
 function _folderSurfaceOfTarget(target) {
   const element = target && target.nodeType === 1 ? target : target?.parentElement;
   if (!element || typeof element.closest !== 'function') return undefined;
-  const independent = element.closest('.gb-subpanel-folder-root');
+  const popup = element.closest('.gb-context-menu');
+  if (popup && '_meldexFolderSurface' in popup) {
+    const surface = popup._meldexFolderSurface;
+    return surface && !surface.isConnected ? undefined : surface;
+  }
+  const independent = element.closest('.gb-subpanel-folder-root')
+    || element.closest('.gb-subpanel-folder-toolbar')?.nextElementSibling;
   if (independent) {
     return independent === _folderRenderContainerOverride || _folderSurfaceStates.has(independent) ? independent : undefined;
   }
@@ -258670,7 +258901,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
   // パネルは確定した移動を上で1件ずつ反映済み。ここで一覧を全部読み直すと、移動の途中の古い一覧で
   // 移動したはずの項目が元の場所に戻って見えたり、次のドラッグの最中に行の並びが変わったりしていた
   // （2026-11-24 利用者の報告）。読み直しはしない。
-  try { await treeSync; } catch (error) { console.warn('[folder move] ツリーの反映に失敗しました', error); }
+  void Promise.resolve(treeSync).catch(error => console.warn('[folder move] ツリーの反映に失敗しました', error));
   if (failures.length) {
     const first = failures[0];
     const reason = String(first.error?.userMessage || first.error?.message || '');
@@ -258823,6 +259054,33 @@ function _folderCreateMover(sources, destFolder, options = {}) {
   mover.unclaimed = () => [...entries.values()].filter(entry => entry.sent && !entry.claimed && entry.result?.ok)
     .map(entry => ({ source: entry.source, res: entry.result.value }));
   return mover;
+}
+
+function _folderApplyMoveToListing(moves, destination, options = {}) {
+  if (typeof _folderItems === 'undefined' || !Array.isArray(_folderItems)
+      || !_folderPath || isFolderSubfolderContentsEnabled() || _folderBrowseIncomplete
+      || typeof renderFolderGrid !== 'function' || !moves.length
+      || moves.some(move => move.type !== 'folder')) return false;
+  const parent = _normalizeFolderPathForCompare(_folderPath);
+  const showDestination = parent === _normalizeFolderPathForCompare(destination);
+  const changed = moves.filter(move => move.oldPath !== move.newPath);
+  const removed = new Set(changed.map(move => _normalizeFolderPathForCompare(move.oldPath)));
+  const byOldPath = new Map(_folderItems.map(item => [_normalizeFolderPathForCompare(item.path), item]));
+  const added = showDestination ? changed.map(move => {
+    const old = byOldPath.get(_normalizeFolderPathForCompare(move.oldPath));
+    return {
+      ...old, ...move.item, path: move.newPath, name: move.name, type: move.type,
+      file_id: move.fileId || old?.file_id || move.item?.file_id,
+    };
+  }) : [];
+  const addedPaths = new Set(added.map(item => _normalizeFolderPathForCompare(item.path)));
+  if (!added.length && !_folderItems.some(item => !item.linked && removed.has(_normalizeFolderPathForCompare(item.path)))) return true;
+  _folderItems = _folderItems.filter(item => {
+    const key = _normalizeFolderPathForCompare(item.path);
+    return (item.linked || !removed.has(key)) && !addedPaths.has(key);
+  }).concat(added);
+  renderFolderGrid({ preserveSelectedPaths: options.selectDestination ? added.map(item => item.path) : [] });
+  return true;
 }
 
 function _folderDirectParentKey(path) {
@@ -259215,6 +259473,8 @@ function _folderUpdateStatusCounts(items) {
 
 async function openFolder(label, path, opts) {
   const openOpts = opts || {};
+  // レイアウトの描画し直しで、サブパネルが明示的に開いたフォルダから共有状態を奪わない。
+  if (openOpts.isLegacyLoadCurrent && !openOpts.containerEl && _folderResolveRenderOverride()) return true;
   if (window.MeldexArchiveBrowser) window.MeldexArchiveBrowser.clear();
   if (_openFolderInMobileExplorer(label, path, openOpts)) return true;
   const showOpenLoading = !openOpts.silent
@@ -259341,7 +259601,7 @@ async function openFolder(label, path, opts) {
     ].filter(Boolean);
     const openSelectedPaths = Array.isArray(openOpts.selectedPaths) || openOpts.selectedPath !== undefined
       ? requestedSelectedPaths : switchingFolder ? [] : (_folderSelectedItems || []).map(item => item?.path).filter(Boolean);
-    await renderFolderGrid({ preserveSelectedPaths: openSelectedPaths });
+    await renderFolderGrid({ preserveSelectedPaths: openOpts.renamePath ? [openOpts.renamePath] : openSelectedPaths, renamePath: openOpts.renamePath });
     }
     if (isStaleFolderLoad()) return;
     // 直接フォルダを開いた経路も、実際に描画済みの対象を記録する。
@@ -260256,7 +260516,7 @@ function _folderCreateItemCard(item, idx, context) {
       }
     });
 
-    el.ondblclick = (e) => { e.stopPropagation(); openFolderItem(item); };
+    el.ondblclick = (e) => { e.stopPropagation(); openFolderItem(item, { sourceEl: el }); };
 
     // D&D開始対応（エクスプローラからキャンバス・ノート等へドラッグ）
     el.addEventListener('dragstart', (e) => {
@@ -260404,7 +260664,10 @@ function _folderCreateItemCard(item, idx, context) {
         open.style.cssText = 'display:block;max-width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
         open.dataset.gbTooltip = sheet.name || sheet.path;
         open.textContent = '↳ ' + (sheet.name || sheet.path); open.setAttribute('aria-label', 'シートを開く: ' + (sheet.name || sheet.path));
-        open.addEventListener('click', event => { event.stopPropagation(); selectDatabase(sheet.path); });
+        open.addEventListener('click', event => {
+          event.stopPropagation();
+          openFolderItem({ ...sheet, type: 'database' }, { sourceEl: open });
+        });
         open.addEventListener('dblclick', event => event.stopPropagation()); children.appendChild(open);
       }
       el.appendChild(children);
@@ -260671,6 +260934,8 @@ function renderFolderGrid(opts) {
     : null;
   const filteredItems = _folderSortVisibleItems(_getFolderFilteredItems())
     .filter(item => !_folderPendingMovePaths.has(_folderMembershipKey(item.path)));
+  const renameItem = renderOpts.renamePath && _folderItems.find(item => item.path === renderOpts.renamePath);
+  if (renameItem && !filteredItems.includes(renameItem)) filteredItems.unshift(renameItem);
   _folderVisibleItems = filteredItems;
   _updateFolderDisplayFilterButton(dcfg);
   if (!_folderIsIndependentSurface()) {
@@ -260774,6 +261039,9 @@ function renderFolderGrid(opts) {
       _scheduleWaterfallLayout();
       _ensureWaterfallResizeObserver();
     } else if (_folderLayout === 'grid') _folderObserveGridRows(container);
+    if (renameItem && _folderStartRename(renameItem)) {
+      container.querySelector('.fv-item input:focus')?.scrollIntoView?.({ block: 'nearest' });
+    }
     tagLoadPromise?.then(() => {
       if (!renderStillCurrent()) return;
       window.MeldexEmbeddedMetadata?.refreshFolderTags?.(container);
@@ -261097,10 +261365,7 @@ async function showFolderItemContextMenu(e, item, options = {}) {
     const createSub = addSub('新規作成', 'plus');
     [['フォルダ','folder','folder'],['ノート','page','page'],['シナリオ','scriptnote','bookOpenText'],['シート','database','db'],['ボード','board','presentation'],['フォーム','form-app','clipboardList']].forEach(([label,type,icon]) => {
       createSub.item(label, async () => {
-        if (typeof addItemAt === 'function') {
-          await addItemAt(createParent, type);
-          if (type !== 'form-app') await _folderRefreshCurrentFolder();
-        }
+        await folderToolbarCreate(type, createParent);
       }, null, icon);
     });
     addSep();
@@ -261113,7 +261378,7 @@ async function showFolderItemContextMenu(e, item, options = {}) {
   // --- 開く ---
   if (!blankTarget && !isMulti && item.path) {
     const openSub = addSub('開く', 'folderOpen');
-    openSub.item('メインパネルで開く', () => openFolderItem(item), null, 'panelTop');
+    openSub.item('メインパネルで開く', () => openFolderItem(item, { surface: 'main' }), null, 'panelTop');
     openSub.item('新しいタブで開く', () => _folderOpenItemInNewTab(item), null, 'externalLink');
     if (_canUseRightSidebar && typeof openLinkedPathInRightSidebar === 'function') {
       openSub.item('サブパネルで開く', () => openLinkedPathInRightSidebar(item.path, item.name, { linkType: item.type, sourceEl: itemEl || e?.target || null }), null, 'panelRight');
@@ -262241,10 +262506,16 @@ document.getElementById('folder-grid').addEventListener('wheel', function(e) {
   applyFolderZoom();
 }, {passive: false});
 
-async function openFolderItem(item) {
+async function openFolderItem(item, options = {}) {
   _folderSelectedItems = [];
   _folderSelected = null;
   _updateFolderBulkBar();
+  if (options.surface !== 'main' && (options.sourceEl?.closest?.('.gb-subpanel')
+      || (!options.sourceEl && _folderIsIndependentSurface()))) {
+    const sdk = window.GBLinkRouter || (typeof GBLinkRouter !== 'undefined' ? GBLinkRouter : null);
+    const entry = await sdk?.resolveAsync?.({ ...item, linkType: item.type, label: item.name });
+    return entry && window.GBSubPanel?.open(entry);
+  }
   let _expOpts = { fromExplorer: true };
   const activation = window.GBOutlinerActivation;
   const generation = activation?.nextGeneration();
@@ -263509,6 +263780,7 @@ function showFolderDisplaySettings(options) {
 
   const menu = document.createElement('div');
   menu.className = 'fd-dropdown gb-context-menu';
+  if (!isTreeSurface) menu._meldexFolderSurface = _folderResolveRenderOverride() || null;
   menu.style.minWidth = '300px';
   menu.style.maxWidth = '360px';
   menu.style.maxHeight = 'min(78vh, 680px)';
@@ -263590,7 +263862,7 @@ function showFolderDisplaySettings(options) {
   _fdSection(menu, 'サムネイルサイズ');
   const thumbControls = document.createElement('div');
   thumbControls.className = 'fd-thumbnail-size-controls';
-  thumbControls.style.cssText = 'display:grid;grid-template-columns:1fr auto;gap:6px 10px;align-items:center;padding:7px 14px;min-width:260px;';
+  thumbControls.style.cssText = 'display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;align-items:center;padding:7px 14px;min-width:260px;';
   const showThumbLabel = document.createElement('label');
   showThumbLabel.style.cssText = 'grid-column:1 / -1;display:flex;align-items:center;gap:8px;cursor:pointer;';
   const showThumbInput = document.createElement('input');
@@ -263600,6 +263872,7 @@ function showFolderDisplaySettings(options) {
   showThumbInput.addEventListener('change', () => {
     cfg.showThumb = showThumbInput.checked;
     thumbRange.disabled = !showThumbInput.checked;
+    thumbNumber.disabled = !showThumbInput.checked;
     saveFolderDisplayConfig(cfg);
     renderFolderGrid();
   });
@@ -263609,15 +263882,28 @@ function showFolderDisplaySettings(options) {
   thumbRange.min = '48';
   thumbRange.max = '1000';
   thumbRange.step = '1';
+  thumbRange.style.width = '100%';
   thumbRange.value = String(Math.max(48, Math.min(1000, Math.round(120 * _folderZoom))));
   thumbRange.dataset.e2eId = 'folder-thumbnail-size-slider';
   thumbRange.setAttribute('aria-label', 'サムネイルサイズ');
   thumbRange.disabled = !showThumbInput.checked;
-  const thumbValue = document.createElement('output');
-  thumbValue.style.cssText = 'min-width:74px;text-align:right;font-variant-numeric:tabular-nums;';
+  const thumbNumber = document.createElement('input');
+  thumbNumber.type = 'number';
+  thumbNumber.className = 'gb-input';
+  thumbNumber.min = thumbRange.min;
+  thumbNumber.max = thumbRange.max;
+  thumbNumber.step = thumbRange.step;
+  thumbNumber.value = thumbRange.value;
+  thumbNumber.disabled = thumbRange.disabled;
+  thumbNumber.dataset.e2eId = 'folder-thumbnail-size-input';
+  thumbNumber.setAttribute('aria-label', 'サムネイルサイズ（px）');
+  thumbNumber.style.width = '5.5em';
+  const thumbValue = document.createElement('span');
+  thumbValue.style.cssText = 'display:flex;align-items:center;gap:4px;white-space:nowrap;';
+  thumbValue.append(thumbNumber, document.createTextNode('px'));
   const applyThumbSize = (persist) => {
     const px = Math.max(48, Math.min(1000, parseInt(thumbRange.value, 10) || 120));
-    thumbValue.textContent = `${px} × ${px}px`;
+    thumbNumber.value = String(px);
     _folderZoom = px / 120;
     if (!window.MeldexFolderDisplaySettings?.update?.({ thumbnailPx: px })) {
       localStorage.setItem('folder-zoom', String(_folderZoom));
@@ -263627,6 +263913,7 @@ function showFolderDisplaySettings(options) {
       cfg.showThumb = true;
       showThumbInput.checked = true;
       thumbRange.disabled = false;
+      thumbNumber.disabled = false;
       saveFolderDisplayConfig(cfg);
       renderFolderGrid();
     } else {
@@ -263636,9 +263923,21 @@ function showFolderDisplaySettings(options) {
   };
   thumbRange.addEventListener('input', () => applyThumbSize(false));
   thumbRange.addEventListener('change', () => applyThumbSize(true));
+  const commitThumbNumber = () => {
+    if (Number.isFinite(thumbNumber.valueAsNumber)) {
+      thumbRange.value = String(Math.round(thumbNumber.valueAsNumber));
+    }
+    applyThumbSize(true);
+  };
+  thumbNumber.addEventListener('change', commitThumbNumber);
+  thumbNumber.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    commitThumbNumber();
+  });
   thumbControls.append(showThumbLabel, thumbRange, thumbValue);
   menu.appendChild(thumbControls);
-  thumbValue.textContent = `${thumbRange.value} × ${thumbRange.value}px`;
 
   _fdSep(menu);
 
@@ -264340,7 +264639,7 @@ function _folderRefreshCurrentFolder() {
   }
   if (_folderPath) return openFolder(_folderPath.split(/[\\/]/).pop() || _folderPath, _folderPath, {
     ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}),
-    keepInteractionSurface: true, skipShowView: true, skipNavPush: true,
+    keepInteractionSurface: true, silent: true, skipShowView: true, skipNavPush: true,
     skipSaveLastView: true, skipGlobalUi: true, reportError: true,
   });
   return Promise.resolve();
@@ -265021,7 +265320,8 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
           catch (error) { console.warn('[Meldex] 移動後の表示更新に失敗しました', error); }
           const newPath = res?.new_path || item.path;
           pastedPaths.push(newPath);
-          executedMoves.push({ oldPath, newPath, currentPath: newPath, applied: true, item, oldParent: itemParent, fileId: res?.file_id || item.file_id });
+          executedMoves.push({ oldPath, newPath, currentPath: newPath, applied: true, item, oldParent: itemParent,
+            name: res?.new_name || item.name, type: item.type, fileId: res?.file_id || item.file_id });
           unappliedMoves.push(executedMoves[executedMoves.length - 1]);
           applyMovesToView(item);
           // ツリーは、まとめて送った時は最後に移動元・移動先のフォルダを差分で読み直す（下の refresh）
@@ -267592,7 +267892,6 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   'use strict';
 
   const CREATE_ITEMS = Object.freeze([
-    ['フォルダ', 'folder', 'folder'],
     ['ノート', 'page', 'page'],
     ['シナリオ', 'scriptnote', 'bookOpenText'],
     ['シート', 'database', 'db'],
@@ -267604,6 +267903,8 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
 
   let _folderToolbarClipboard = null;
   let _folderToolbarMenuCleanup = null;
+  let _folderToolbarCreateTrigger = null;
+  const subpanelToolbarButtons = new WeakMap();
   let _folderToolbarUpdateRaf = 0;
   let _folderToolbarWrappedBulkBar = false;
   let _folderToolbarSortCleanup = null;
@@ -267699,8 +268000,10 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   async function folderToolbarGoUp() {
     const target = _folderToolbarUpTarget();
     if (!target || typeof openFolder !== 'function') return false;
-    await openFolder(target.name, target.path);
-    return true;
+    if (_folderIsIndependentSurface()) {
+      return await global.GBSubPanel?.open({ type: 'folder', path: target.path, label: target.name });
+    }
+    return (await openFolder(target.name, target.path)) !== false;
   }
 
   function _folderToolbarSelectionItems() {
@@ -267752,6 +268055,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   function _folderToolbarButtons() {
     return {
       add: document.getElementById('folder-toolbar-add'),
+      addFolder: document.getElementById('folder-toolbar-add-folder'),
       copy: document.getElementById('folder-toolbar-copy'),
       cut: document.getElementById('folder-toolbar-cut'),
       paste: document.getElementById('folder-toolbar-paste'),
@@ -267833,7 +268137,14 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   }
 
   function updateFolderToolbarActions() {
-    const buttons = _folderToolbarButtons();
+    _folderOnSurface(null, () => syncFolderToolbarActions(_folderToolbarButtons()));
+    const grid = document.querySelector('#gb-subpanel-content .gb-subpanel-folder-root');
+    const subpanelButtons = grid && subpanelToolbarButtons.get(grid);
+    if (subpanelButtons) _folderOnSurface(grid, () => syncFolderToolbarActions(subpanelButtons));
+    if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
+  }
+
+  function syncFolderToolbarActions(buttons) {
     if (!buttons.add) return;
     const selection = _folderToolbarSelectionItems();
     const hasSelection = selection.length > 0;
@@ -267849,12 +268160,11 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     setDisabled(buttons.delete, !hasSelection || (!manySelected && selection.every(_folderToolbarIsLockedItem)));
     setDisabled(buttons.paste, (! _folderToolbarClipboard?.items?.length && !window.MeldexOsFileIntake?.isSupported?.()) || !currentPath || targetLocked);
     setDisabled(buttons.add, !currentPath || targetLocked);
+    setDisabled(buttons.addFolder, !currentPath || targetLocked);
     setDisabled(buttons.up, !_folderToolbarUpTarget());
-    const expanded = document.querySelector('.folder-toolbar-create-menu') ? 'true' : 'false';
+    const expanded = _folderToolbarCreateTrigger === buttons.add ? 'true' : 'false';
     if (buttons.add.getAttribute('aria-expanded') !== expanded) buttons.add.setAttribute('aria-expanded', expanded);
-    // 取り消し・やり直しボタン展開: フォルダ操作はグローバルスコープの共通履歴を使うため、
-    // ここでも一緒に有効/無効を更新する（data-undo-button/data-redo-button経由の一括更新と重複してもよい）
-    if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
+
   }
 
   // ツリーの指定したフォルダの子だけを差分で反映する。差分にできない時（仮想化・未読込以外の失敗）は全体を読み直す。
@@ -267949,7 +268259,8 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       }
       if (scroll) { scroller.scrollLeft = scroll[0]; scroller.scrollTop = scroll[1]; }
     }
-    if (options.backgroundTrees) void refreshTrees();
+    if (options.backgroundTrees) void Promise.resolve().then(refreshTrees)
+      .catch(error => console.warn('[Meldex] フォルダツリーの更新に失敗しました', error));
     _folderToolbarScheduleUpdate();
     return folderOk && !(treeResults || []).some(result => result?.status === 'rejected');
   }
@@ -267959,13 +268270,82 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     _folderToolbarMenuCleanup = null;
     if (typeof cleanup === 'function') cleanup();
     document.querySelectorAll('.folder-toolbar-create-menu').forEach(menu => menu.remove());
-    const trigger = document.getElementById('folder-toolbar-add');
+    const trigger = _folderToolbarCreateTrigger;
+    _folderToolbarCreateTrigger = null;
     trigger?.setAttribute('aria-expanded', 'false');
     if (options.restoreFocus) trigger?.focus?.();
     updateFolderToolbarActions();
   }
 
-  function _folderToolbarCreateMenuItem(label, type, icon, menu) {
+  async function _folderToolbarCreate(type, requestedParent = _folderToolbarCurrentPath()) {
+    const parent = typeof _outlinerCreateParentPath === 'function' ? _outlinerCreateParentPath(requestedParent, type) : requestedParent;
+    const grid = _folderGridEl();
+    const surface = _folderResolveRenderOverride();
+    const loadSeq = _folderSurfaceLoadSeq.get(surface || 'main');
+    if (!parent) return;
+    if (_folderToolbarIsLockedPath(parent)) {
+      showStatus('編集ロック中のフォルダには作成できません', true);
+      return;
+    }
+    // 作成を取り消せるようにする（右クリックの新規作成と同じ。2026-11-21 ユーザー決定）。枠は確定の時点で取る。
+    // 作成の記録は共通の履歴に積む（フォルダツリーの新規作成と同じ。開いている画面の履歴に紛れ込ませない）
+    const historyScope = '';
+    const reservation = typeof historyReserve === 'function' ? historyReserve('新規作成: 無題', historyScope) : null;
+    try {
+      const finishPreview = typeof _folderStageCreateTreePreview === 'function' ? _folderStageCreateTreePreview(parent, type, '無題') : () => {};
+      let res;
+      try { res = await apiPost('/outliner/add', { type, label: '無題', parent }); }
+      finally { finishPreview(); }
+      const node = res?.node || {};
+      const name = node.name || node.label || '無題';
+      const sameSurface = () => grid?.isConnected && _folderSurfaceLoadSeq.get(surface || 'main') === loadSeq;
+      const startRename = () => {
+        if (!node.path || !sameSurface() || _folderToolbarCurrentPath() !== parent) return false;
+        if (typeof _folderApplySavedDropResults === 'function') {
+          _folderApplySavedDropResults(parent, [{ item: { ...node, name } }], []);
+        }
+        const item = _folderItems.find(item => item.path === node.path);
+        if (!item) return false;
+        if (_folderStartRename(item)) return true;
+        renderFolderGrid({ preserveSelectedPaths: [node.path], renamePath: node.path });
+        return true;
+      };
+      // フォームは入力先のシートも一緒に作る。取り消しで両方をゴミ箱へ移す（フォルダツリーの新規作成と同じ）。
+      const companions = Array.isArray(node.companion_paths) ? node.companion_paths.filter(Boolean) : [];
+      const pushHistory = () => {
+        if (!node.path) return null;
+        if (companions.length && typeof _pushCreatedOutlinerItemsHistory === 'function') {
+          return _pushCreatedOutlinerItemsHistory([
+            { path: node.path, type: node.type || type, kind: (node.type || type) === 'folder' ? 'folder' : 'file' },
+            ...companions.map(path => ({ path, type: 'database', kind: 'folder' })),
+          ], '新規作成: ' + name, historyScope, type === 'form-app' ? { companionOwner: node.path } : {});
+        }
+        return typeof pushCreatedOutlinerItemHistory === 'function'
+          ? pushCreatedOutlinerItemHistory({ path: node.path, type: node.type || type }, '新規作成: ' + name, {
+            scope: historyScope, refresh: () => _folderToolbarRefresh([], { backgroundTrees: true }),
+          })
+          : null;
+      };
+      try {
+        const renameStarted = sameSurface() && _folderOnSurface(surface, startRename);
+        if (sameSurface() && !renameStarted && parent !== requestedParent) {
+          const label = parent.split(/[\\/]/).pop() || parent;
+          if (surface) await window.GBSubPanel?.open({ type: 'folder', path: parent, label, state: { renamePath: node.path } });
+          else await openFolder(label, parent, { renamePath: node.path });
+        }
+        void _folderToolbarSyncTree([parent]).catch(error => console.warn('[Meldex] 作成後のツリー更新に失敗しました', error));
+      } finally {
+        // 一覧更新に失敗しても、実際に作れた項目を取り消せるようにする。
+        if (reservation) reservation.capture(pushHistory); else pushHistory();
+      }
+      showStatus((node.type === 'folder' ? 'フォルダ' : 'ファイル') + 'を作成しました: ' + name);
+    } catch (e) {
+      reservation?.cancel();
+      showStatus('作成に失敗しました: ' + (e?.message || e || ''), true);
+    }
+  }
+
+  function _folderToolbarCreateMenuItem(label, type, icon) {
     const item = document.createElement('button');
     item.type = 'button';
     item.className = 'gb-context-menu-item folder-toolbar-create-menu-item';
@@ -267976,60 +268356,9 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     const labelEl = document.createElement('span');
     labelEl.textContent = label;
     item.append(iconEl, labelEl);
-    item.addEventListener('click', async () => {
-      const requestedParent = _folderToolbarCurrentPath();
-      const parent = typeof _outlinerCreateParentPath === 'function' ? _outlinerCreateParentPath(requestedParent, type) : requestedParent;
+    item.addEventListener('click', () => {
       _folderToolbarCloseMenus({ restoreFocus: true });
-      if (!parent) return;
-      if (_folderToolbarIsLockedPath(parent)) {
-        showStatus('編集ロック中のフォルダには作成できません', true);
-        return;
-      }
-      // 作成を取り消せるようにする（右クリックの新規作成と同じ。2026-11-21 ユーザー決定）。枠は確定の時点で取る。
-      // 作成の記録は共通の履歴に積む（フォルダツリーの新規作成と同じ。開いている画面の履歴に紛れ込ませない）
-      const historyScope = '';
-      const reservation = typeof historyReserve === 'function' ? historyReserve('新規作成: 無題', historyScope) : null;
-      try {
-        const finishPreview = typeof _folderStageCreateTreePreview === 'function' ? _folderStageCreateTreePreview(parent, type, '無題') : () => {};
-        let res;
-        try { res = await apiPost('/outliner/add', { type, label: '無題', parent }); }
-        finally { finishPreview(); }
-        const node = res?.node || {};
-        const name = node.name || node.label || '無題';
-        if (node.path && typeof _folderApplySavedDropResults === 'function') {
-          _folderApplySavedDropResults(parent, [{ item: { ...node, name } }], []);
-        }
-        // フォームは入力先のシートも一緒に作る。取り消しで両方をゴミ箱へ移す（フォルダツリーの新規作成と同じ）。
-        const companions = Array.isArray(node.companion_paths) ? node.companion_paths.filter(Boolean) : [];
-        const pushHistory = () => {
-          if (!node.path) return null;
-          if (companions.length && typeof _pushCreatedOutlinerItemsHistory === 'function') {
-            return _pushCreatedOutlinerItemsHistory([
-              { path: node.path, type: node.type || type, kind: (node.type || type) === 'folder' ? 'folder' : 'file' },
-              ...companions.map(path => ({ path, type: 'database', kind: 'folder' })),
-            ], '新規作成: ' + name, historyScope, type === 'form-app' ? { companionOwner: node.path } : {});
-          }
-          return typeof pushCreatedOutlinerItemHistory === 'function'
-            ? pushCreatedOutlinerItemHistory({ path: node.path, type: node.type || type }, '新規作成: ' + name, {
-              scope: historyScope, refresh: () => _folderToolbarRefresh([], { backgroundTrees: true }),
-            })
-            : null;
-        };
-        try {
-          // 保存済みの行を一度描いてから一覧を照合する。ホームの再読込で、
-          // 確定した行まで描画前に「読み込み中」へ置き換えない。
-          const schedulePaint = typeof _folderScheduleRenderFrame === 'function' ? _folderScheduleRenderFrame : callback => setTimeout(callback, 0);
-          await new Promise(resolve => schedulePaint(() => schedulePaint(() => setTimeout(resolve, 0))));
-          await _folderToolbarRefresh(node.path ? [node.path] : [], { treeFolders: [parent] });
-        } finally {
-          // 一覧更新に失敗しても、実際に作れた項目を取り消せるようにする。
-          if (reservation) reservation.capture(pushHistory); else pushHistory();
-        }
-        showStatus((node.type === 'folder' ? 'フォルダ' : 'ファイル') + 'を作成しました: ' + name);
-      } catch (e) {
-        reservation?.cancel();
-        showStatus('作成に失敗しました: ' + (e?.message || e || ''), true);
-      }
+      void _folderToolbarCreate(type);
     });
     return item;
   }
@@ -268050,13 +268379,14 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     const button = event?.currentTarget || document.getElementById('folder-toolbar-add');
     const menu = document.createElement('div');
     menu.className = 'gb-context-menu folder-toolbar-create-menu';
+    menu._meldexFolderSurface = _folderResolveRenderOverride() || null;
     menu.setAttribute('role', 'menu');
     menu.style.zIndex = '10000';
     const items = typeof _cloudPhase1CreateItems === 'function'
       ? _cloudPhase1CreateItems(CREATE_ITEMS.slice())
       : CREATE_ITEMS;
     items.forEach(([label, type, icon]) => {
-      menu.appendChild(_folderToolbarCreateMenuItem(label, type, icon, menu));
+      menu.appendChild(_folderToolbarCreateMenuItem(label, type, icon));
     });
     document.body.appendChild(menu);
     const rect = button?.getBoundingClientRect?.() || { left: 12, top: 40, bottom: 40, right: 12 };
@@ -268068,6 +268398,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       menu.style.top = ((rect.bottom + 6) / z) + 'px';
       if (typeof clampPopupToViewport === 'function') clampPopupToViewport(menu);
     }
+    _folderToolbarCreateTrigger = button;
     button?.setAttribute?.('aria-expanded', 'true');
     const closeFromOutside = (ev) => {
       if (!menu.contains(ev.target) && ev.target !== button) {
@@ -268155,6 +268486,12 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   }
 
   async function folderToolbarPasteToFolder(destFolder, options = {}) {
+    const grid = typeof _folderGridEl === 'function' ? _folderGridEl() : null;
+    const loadSeq = window._openFolderLoadSeq;
+    const sameGrid = () => loadSeq === window._openFolderLoadSeq
+      && (!grid || (grid.isConnected && grid === _folderGridEl()));
+    const reflectMoves = moves => sameGrid() && typeof _folderApplyMoveToListing === 'function'
+      && _folderApplyMoveToListing(moves, destFolder, { selectDestination: true });
     const clip = _folderToolbarClipboard;
     if (!destFolder) return;
     if (window.MeldexOsFileIntake?.isSupported?.()) {
@@ -268247,7 +268584,8 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
           catch (error) { console.warn('[Meldex] 移動後の表示更新に失敗しました', error); }
           const newPath = res?.new_path || item.path;
           pastedPaths.push(newPath);
-          movedItems.push({ oldPath, newPath, currentPath: newPath, name: res?.new_name || item.name, type: item.type, fileId: res?.file_id || item.file_id });
+          movedItems.push({ oldPath, newPath, currentPath: newPath, name: res?.new_name || item.name,
+            type: item.type, fileId: res?.file_id || item.file_id, item });
         } else {
           const res = await apiPost('/outliner/save-as', { path: item.path, dest_folder: destFolder });
           pastedPaths.push(res?.new_path || '');
@@ -268267,13 +268605,22 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       _folderToolbarClipboard = failed.length ? { mode: 'cut', items: failed } : null;
     }
     const refresh = typeof options.refresh === 'function' ? options.refresh : _folderToolbarRefresh;
-    await refresh(pastedPaths.filter(Boolean));
     if (clip.mode === 'cut') {
       window.MeldexFileMoveHistory?.register?.(movedItems, {
         label: 'フォルダ: 切り取り貼り付け',
         detail: `${movedItems.length} 件 → ${destFolder}`,
         refresh,
       });
+    }
+    if (typeof options.refresh === 'function') {
+      await refresh(pastedPaths.filter(Boolean));
+    } else {
+      const reflected = clip.mode === 'cut' && reflectMoves(movedItems);
+      if (pastedPaths.length) {
+        await _folderToolbarRefresh(pastedPaths.filter(Boolean), {
+          backgroundTrees: true, refreshFolder: sameGrid() && !reflected,
+        });
+      }
     }
     if (failed.length) {
       showStatus((pastedPaths.length || 0) + ' 件を貼り付け、' + failed.length + ' 件は失敗しました', true);
@@ -268483,6 +268830,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   }
 
   function _folderToolbarMountChoiceMenu(menu, trigger) {
+    menu._meldexFolderSurface = _folderResolveRenderOverride() || null;
     _folderToolbarChoiceTrigger = trigger;
     menu._requestClose = _folderToolbarCloseExtraMenu;
     trigger.setAttribute('aria-expanded', 'true');
@@ -268554,7 +268902,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
         setFolderLayout(option.value);
         syncFolderLayoutControl();
         trigger.focus({preventScroll:true});
-      }, select.value === option.value);
+      }, _folderLayout === option.value);
     });
     _folderToolbarMountChoiceMenu(menu, trigger);
   }
@@ -268627,7 +268975,8 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   function initFolderToolbarActions() {
     const buttons = _folderToolbarButtons();
     if (!buttons.add) return;
-    _folderToolbarBindButton(buttons.up, 'folderUp', folderToolbarGoUp);
+    _folderToolbarBindButton(buttons.up, 'arrowUp', folderToolbarGoUp);
+    _folderToolbarBindButton(buttons.addFolder, 'folderPlus', () => _folderToolbarCreate('folder'));
     _folderToolbarBindButton(buttons.add, 'plus', showFolderToolbarAddMenu);
     _folderToolbarBindButton(buttons.copy, 'copy', folderToolbarCopySelection);
     _folderToolbarBindButton(buttons.cut, 'scissors', folderToolbarCutSelection);
@@ -268648,6 +268997,48 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     }
     updateFolderToolbarActions();
   }
+
+  global.mountSubpanelFolderToolbar = function(grid) {
+    const toolbar = document.createElement('div');
+    toolbar.className = 'gb-subpanel-folder-toolbar';
+    toolbar.setAttribute('role', 'toolbar');
+    toolbar.setAttribute('aria-label', 'サブパネルのフォルダ操作');
+    const buttons = {};
+    const actions = [
+      ['up', '上のフォルダへ', 'arrowUp', folderToolbarGoUp],
+      ['addFolder', 'フォルダを追加', 'folderPlus', () => _folderToolbarCreate('folder')],
+      ['add', '追加', 'plus', showFolderToolbarAddMenu, true],
+      ['copy', 'コピー', 'copy', folderToolbarCopySelection],
+      ['cut', '切り取り', 'scissors', folderToolbarCutSelection],
+      ['paste', '貼り付け', 'clipboardPaste', folderToolbarPasteSelection],
+      ['delete', '削除', 'trash2', folderToolbarDeleteSelection],
+      ['undo', '元に戻す', 'undo2', folderToolbarUndo],
+      ['redo', 'やり直し', 'redo2', folderToolbarRedo],
+      ['sort', '並び替え', 'arrowUpDown', showFolderToolbarSortMenu, true],
+      ['layout', '表示形式', 'layoutGrid', showFolderToolbarLayoutMenu, true],
+      ['display', '表示設定', 'slidersHorizontal', event => showFolderDisplaySettings({ triggerEl: event.currentTarget }), true],
+      ['filter', 'フィルタ設定', 'filter', event => showFolderDisplaySettings({ triggerEl: event.currentTarget, filterOnly: true }), true],
+    ];
+    for (const [name, label, icon, handler, menu] of actions) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'tb-icon-btn' + (name === 'delete' ? ' folder-toolbar-danger' : '');
+      button.title = label;
+      button.setAttribute('aria-label', label);
+      if (menu) button.setAttribute('aria-haspopup', 'menu');
+      if (name === 'undo') button.setAttribute('data-undo-button', '');
+      if (name === 'redo') button.setAttribute('data-redo-button', '');
+      buttons[name] = button;
+      _folderToolbarBindButton(button, icon, event => {
+        _folderActivateSurface(grid);
+        return handler(event);
+      });
+      toolbar.appendChild(button);
+    }
+    subpanelToolbarButtons.set(grid, buttons);
+    grid.before(toolbar);
+    _folderToolbarScheduleUpdate();
+  };
 
   global.initFolderToolbarActions = initFolderToolbarActions;
   global.updateFolderToolbarActions = updateFolderToolbarActions;
@@ -268678,6 +269069,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     });
   };
   global.showFolderToolbarAddMenu = showFolderToolbarAddMenu;
+  global.folderToolbarCreate = _folderToolbarCreate;
   global.folderToolbarGoUp = folderToolbarGoUp;
   global.folderToolbarSyncTree = _folderToolbarSyncTree;
   global.folderToolbarCopySelection = folderToolbarCopySelection;
@@ -289724,9 +290116,10 @@ const GBPaneBridge = (() => {
     }
   }
 
-  function _scheduleToolbarRecheck(viewName) {
+  function _scheduleToolbarRecheck() {
     const run = () => {
-      if (typeof _updateToolbars === 'function') _updateToolbars(viewName || state.view || '');
+      const current = _getToolbarContentContext('');
+      _updateToolbars(current?.viewName || state.view || '');
     };
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
     setTimeout(run, 0);
@@ -289778,7 +290171,7 @@ const GBPaneBridge = (() => {
     try { if (viewEl.inert) viewEl.inert = false; } catch (e) {}
 
     if (tab) _bindLiveLegacyContainer(containerId, paneId, tab, viewName, viewEl);
-    if (containerId === 'db-view-container') _scheduleToolbarRecheck(viewName);
+    if (containerId === 'db-view-container') _scheduleToolbarRecheck();
   }
 
   // media-view（#media-content）が退避される際、中の動画/音声を一旦停止する。
@@ -290114,7 +290507,7 @@ const GBPaneBridge = (() => {
   function _visibleDbToolbarContextForPane(paneId) {
     const info = _getPaneInfoById(paneId);
     if (!info || !_isPaneActuallyVisible(info.paneId)) return null;
-    const viewEl = info.contentEl.querySelector?.('#db-view-container, .db-view-container') || null;
+    const viewEl = info.contentEl.querySelector?.(':scope > #db-view-container, :scope > .db-view-container') || null;
     if (!viewEl) return null;
     const style = typeof getComputedStyle === 'function' ? getComputedStyle(viewEl) : null;
     if (style && (style.display === 'none' || style.visibility === 'hidden')) return null;
@@ -290294,7 +290687,7 @@ const GBPaneBridge = (() => {
         const toolbarViewForPaneRender = ['calendar', 'tasks', 'shifts'].includes(viewName) ? 'timeline' : _normalizeDbPaneView(viewName);
         if (TOOLBAR_DB_VIEW_TYPES.has(toolbarViewForPaneRender)) {
           _updateToolbars(toolbarViewForPaneRender);
-          _scheduleToolbarRecheck(toolbarViewForPaneRender);
+          _scheduleToolbarRecheck();
         }
         return result;
       }
@@ -290376,34 +290769,15 @@ const GBPaneBridge = (() => {
   }
 
   // ツールバー更新（v5.0: ツールバーをペインのcontentEl先頭に動的配置）
-  // そのパネルが今ツール本体（スケジュール・ボード・シナリオ・タイマー等）を表示しているか。
-  // 表示中ならシート用ツールバーを差し込まない。_scheduleToolbarRecheck() は古いビュー名を
-  // 抱えたまま遅延実行されるため、タブを切り替えた後に「シート表示中」として再挿入され、
-  // ツール本体の上にシートのツールバーが重なる（二重表示）ことがある。
-  function _paneShowsComponentTool(paneInfo) {
-    const node = paneInfo?.node;
-    const tabs = node?.tabs;
-    if (!Array.isArray(tabs)) return false;
-    const idx = node.activeTabIndex;
-    if (!(idx >= 0 && idx < tabs.length)) return false;
-    return COMPONENT_TYPES.has(tabs[idx]?.type);
-  }
-
   function _updateToolbars(viewName) {
     const toolbarContext = _resolveToolbarContext(viewName);
     const toolbarViewName = toolbarContext.viewName;
-    const isDbView = TOOLBAR_DB_VIEW_TYPES.has(toolbarViewName);
-    const shouldUseVisibleDbFallback = !isDbView && (!toolbarViewName || _isToolbarUtilityView(toolbarViewName) || _isToolbarUtilityView(viewName));
-    const visibleDbToolbarContext = shouldUseVisibleDbFallback ? _findVisibleDbToolbarContext() : null;
-    const effectiveToolbarContext = visibleDbToolbarContext || toolbarContext;
+    // 共有ツールバーは、現在シート本体を表示しているペインだけが所有する。
+    const visibleDbToolbarContext = _findVisibleDbToolbarContext();
     const effectiveToolbarViewName = visibleDbToolbarContext?.viewName || toolbarViewName;
-    const effectiveIsDbView = isDbView || !!visibleDbToolbarContext;
-    const showRt = (toolbarViewName === 'page');
-    const showToolbar = isDbView || showRt;
-    const effectiveShowRt = (effectiveToolbarViewName === 'page');
-    const effectiveShowToolbar = effectiveIsDbView || effectiveShowRt || showToolbar;
+    const effectiveIsDbView = !!visibleDbToolbarContext;
 
-    const appTb = effectiveShowToolbar ? _ensureAppToolbarElement() : document.getElementById('app-toolbar');
+    const appTb = effectiveIsDbView ? _ensureAppToolbarElement() : document.getElementById('app-toolbar');
     const tbDb = appTb?.querySelector?.('#tb-db') || document.getElementById('tb-db');
     if (tbDb) tbDb.style.display = effectiveIsDbView ? 'contents' : 'none';
     // 見た目の規則はこの目印で見分ける（style属性を :has() で見ると全体の再計算が起きる。2026-11-27）。
@@ -290421,16 +290795,9 @@ const GBPaneBridge = (() => {
     }
 
     // ツールバーをアクティブペインのcontentElの先頭に移動
-    if (appTb && effectiveShowToolbar) {
-      const paneId = toolbarContext.paneId || _getFileOpenPane(GBLayout.activePane) || _getContentPane(GBLayout.activePane);
-      const mountPaneId = effectiveToolbarContext.paneId || paneId;
-      if (mountPaneId) {
-        const paneInfo = GBLayout.paneMap[mountPaneId];
-        if (paneInfo && paneInfo.contentEl && appTb.parentNode !== paneInfo.contentEl
-            && !_paneShowsComponentTool(paneInfo)) {
-          paneInfo.contentEl.insertBefore(appTb, paneInfo.contentEl.firstChild);
-        }
-      }
+    const toolbarHost = visibleDbToolbarContext?.contentEl;
+    if (appTb && toolbarHost && appTb.parentNode !== toolbarHost) {
+      toolbarHost.prepend(appTb);
     }
 
     const entityRt = document.getElementById('entity-rt-toolbar');
@@ -290474,6 +290841,7 @@ const GBPaneBridge = (() => {
   // （不具合B関連の取りこぼし。共有コンテナの実内容検証は _gbMediaTabExpectedSignature /
   // _gbVerifyAndFixMediaContainer 参照）。
   function _gbNavPushMediaTabState(entry) {
+    if (entry.type === 'entity') return { parentSheetOrigin: entry.parentSheetOrigin || null };
     if (entry.type === 'compare') {
       return { pathA: entry.pathA || '', pathB: entry.pathB || '' };
     }
@@ -292738,6 +293106,8 @@ const GBSubPanel = (() => {
   // 保留編集が存在しない）。内容を片付ける時（_retractCurrentContent）に面の状態を手放す。
   function _mountFolder(entry) {
     if (typeof openFolder !== 'function') return false;
+    const renamePath = entry.state?.renamePath;
+    if (renamePath) delete entry.state.renamePath;
     const root = document.createElement('div');
     root.className = 'gb-subpanel-folder-root';
     root.dataset.testid = 'gb-subpanel-folder-root';
@@ -292747,8 +293117,10 @@ const GBSubPanel = (() => {
     // 決める。ここでinline displayを設定すると常勝してしまい、モード切替が効かなくなる。
     root.style.cssText = 'flex:1 1 auto;overflow:auto;min-height:0;';
     _contentEl.appendChild(root);
+    window.mountSubpanelFolderToolbar?.(root);
     openFolder(entry.label || _basename(entry.path), entry.path, {
       containerEl: root,
+      renamePath,
       skipShowView: true,
       skipGlobalUi: true,
       skipNavPush: true,
@@ -292887,7 +293259,17 @@ const GBSubPanel = (() => {
       const inDrawer = _isMobileDrawerEnabled();
       window.MeldexEntityDetail.mount({ root, path: entry.path, surface: 'subpanel',
         selectedAttachmentId: entry.state?.selectedAttachmentId,
-        titleEl: inDrawer ? _titleTextEl : null, parentHost: inDrawer ? _parentLinkHost : null, onTitleChange: name => {
+        titleEl: inDrawer ? _titleTextEl : null, parentHost: inDrawer ? _parentLinkHost : null,
+        onOpenParent: async parent => {
+          const source = entry.state?.parentSheetOrigin;
+          if (source?.surface === 'main') {
+            if (!(await _flushBeforeTransition(entry)).ok || _current !== entry) return;
+            await window.MeldexEntityDetail.openParentInMain(parent, source);
+            return;
+          }
+          await openParentSheet(parent, source);
+        },
+        onTitleChange: name => {
           entry.label = name;
           _navHistory.forEach(item => { if (item.path === entry.path) item.label = name; });
           _onEntryLabelChanged?.();
@@ -293478,6 +293860,44 @@ const GBSubPanel = (() => {
     return _showTab(tab);
   }
 
+  async function openParentSheet(path, origin) {
+    _restoreTabsFromLayout();
+    const matches = target => DB_VIEW_TYPES.has(target?.type)
+      && (window.MeldexEntityDetail?.sameSheetPath?.(target.path, path) ?? target.path === path);
+    const original = _tabs.find(tab => tab.id === origin?.tabId);
+    const active = _activeTab();
+    const existing = [original, active].find(tab => tab?.history.some(matches))
+      || _tabs.find(tab => matches(tab.history[tab.index]));
+    const mobile = _isMobileDrawerEnabled();
+    if (existing && !mobile) _revealRightSidebar();
+    let opened;
+    if (!existing) {
+      opened = await open({ type: 'pivot', path, label: _basename(path) });
+    } else if (matches(existing.history[existing.index])) {
+      opened = await activateTab(existing.id);
+    } else {
+      const index = existing.history.findLastIndex(matches);
+      opened = await _guardedTransition(++_opSeq, () => {
+        existing.index = index;
+        _activeId = existing.id;
+        _useTabHistory(existing);
+        _renderTarget(existing.history[index]);
+        _updateNavUi();
+        _renderStrip();
+        _persistTabs();
+        return true;
+      });
+    }
+    if (!opened) return false;
+    if (existing && mobile && !_subpanelIsVisible() && !await _openMobileDrawer(_current)) return false;
+    _editorOwnership?.activate();
+    if (_contentEl) {
+      _contentEl.tabIndex = -1;
+      _contentEl.focus({ preventScroll: true });
+    }
+    return true;
+  }
+
   async function open(target, options) {
     const opts = options || {};
     const seq = ++_opSeq;
@@ -293977,6 +294397,8 @@ const GBSubPanel = (() => {
 
   return {
     open,
+    openParentSheet,
+    getActiveTabId: () => _activeId,
     flush: async () => (await _flushBeforeTransition(_current)).ok,
     close: closeContent,
     navBack,
@@ -305600,23 +306022,16 @@ async function _createFolderViewItem(type) {
     window.MeldexCloudBootstrap.showPhase1Unsupported?.(type);
     return;
   }
+  if (typeof _folderIsIndependentSurface === 'function' && _folderIsIndependentSurface()) {
+    showStatus('作成先フォルダをこのパネルで開いてください', true);
+    return;
+  }
   const parent = (typeof _folderPath !== 'undefined' && _folderPath) ? _folderPath : getCurrentFilePath();
   if (!parent) {
     if (typeof showAddOutlinerItem === 'function') showAddOutlinerItem(type);
     return;
   }
-  try {
-    const res = await apiPost('/outliner/add', { type, label: '無題', parent });
-    const node = res?.node || {};
-    const name = node.name || node.label || '無題';
-    await _refreshWorkspaceAfterFileMutation();
-    if (node.path && node.type !== 'folder' && typeof navOpen === 'function') {
-      navOpen({ type: _toolMenuNavType(node.type || type), label: name, path: node.path });
-    }
-    if (typeof showStatus === 'function') showStatus((node.type === 'folder' ? 'フォルダ' : 'ファイル') + 'を作成しました: ' + name);
-  } catch (e) {
-    if (typeof showStatus === 'function') showStatus('作成に失敗しました: ' + (e?.message || e || ''), true);
-  }
+  return folderToolbarCreate(type, parent);
 }
 
 async function _deleteCurrentFile(toolType) {

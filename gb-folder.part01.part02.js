@@ -962,10 +962,16 @@ document.getElementById('folder-grid').addEventListener('wheel', function(e) {
   applyFolderZoom();
 }, {passive: false});
 
-async function openFolderItem(item) {
+async function openFolderItem(item, options = {}) {
   _folderSelectedItems = [];
   _folderSelected = null;
   _updateFolderBulkBar();
+  if (options.surface !== 'main' && (options.sourceEl?.closest?.('.gb-subpanel')
+      || (!options.sourceEl && _folderIsIndependentSurface()))) {
+    const sdk = window.GBLinkRouter || (typeof GBLinkRouter !== 'undefined' ? GBLinkRouter : null);
+    const entry = await sdk?.resolveAsync?.({ ...item, linkType: item.type, label: item.name });
+    return entry && window.GBSubPanel?.open(entry);
+  }
   let _expOpts = { fromExplorer: true };
   const activation = window.GBOutlinerActivation;
   const generation = activation?.nextGeneration();

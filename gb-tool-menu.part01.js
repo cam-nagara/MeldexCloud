@@ -857,23 +857,16 @@ async function _createFolderViewItem(type) {
     window.MeldexCloudBootstrap.showPhase1Unsupported?.(type);
     return;
   }
+  if (typeof _folderIsIndependentSurface === 'function' && _folderIsIndependentSurface()) {
+    showStatus('作成先フォルダをこのパネルで開いてください', true);
+    return;
+  }
   const parent = (typeof _folderPath !== 'undefined' && _folderPath) ? _folderPath : getCurrentFilePath();
   if (!parent) {
     if (typeof showAddOutlinerItem === 'function') showAddOutlinerItem(type);
     return;
   }
-  try {
-    const res = await apiPost('/outliner/add', { type, label: '無題', parent });
-    const node = res?.node || {};
-    const name = node.name || node.label || '無題';
-    await _refreshWorkspaceAfterFileMutation();
-    if (node.path && node.type !== 'folder' && typeof navOpen === 'function') {
-      navOpen({ type: _toolMenuNavType(node.type || type), label: name, path: node.path });
-    }
-    if (typeof showStatus === 'function') showStatus((node.type === 'folder' ? 'フォルダ' : 'ファイル') + 'を作成しました: ' + name);
-  } catch (e) {
-    if (typeof showStatus === 'function') showStatus('作成に失敗しました: ' + (e?.message || e || ''), true);
-  }
+  return folderToolbarCreate(type, parent);
 }
 
 async function _deleteCurrentFile(toolType) {

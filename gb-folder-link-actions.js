@@ -434,7 +434,8 @@
           catch (error) { console.warn('[Meldex] 移動後の表示更新に失敗しました', error); }
           const newPath = res?.new_path || item.path;
           pastedPaths.push(newPath);
-          executedMoves.push({ oldPath, newPath, currentPath: newPath, applied: true, item, oldParent: itemParent, fileId: res?.file_id || item.file_id });
+          executedMoves.push({ oldPath, newPath, currentPath: newPath, applied: true, item, oldParent: itemParent,
+            name: res?.new_name || item.name, type: item.type, fileId: res?.file_id || item.file_id });
           unappliedMoves.push(executedMoves[executedMoves.length - 1]);
           applyMovesToView(item);
           // ツリーは、まとめて送った時は最後に移動元・移動先のフォルダを差分で読み直す（下の refresh）

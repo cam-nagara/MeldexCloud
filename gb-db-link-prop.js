@@ -11,7 +11,8 @@
 */
 
 function _dbLinkNormalizeSlashes(path) {
-  return String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const normalized = String(path || '').replace(/\\/g, '/');
+  return /^(?:[a-z]:)?\/$/i.test(normalized) ? normalized : normalized.replace(/\/+$/, '');
 }
 
 function _dbLinkBaseName(path) {
@@ -475,9 +476,11 @@ function _dbLinkShowEditor(initial, anchorEl, options = {}) {
         <option value="web">Web</option><option value="meldex">Meldex内</option>
         <option value="local-file">PC内ファイル</option><option value="local-folder">PC内フォルダ</option>
       </select></label>
-      <label>リンク先<input class="gb-input" data-link-target autocomplete="off" spellcheck="false"></label>
+      <div class="db-link-target-row">
+        <label>リンク先<input class="gb-input" data-link-target autocomplete="off" spellcheck="false"></label>
+        <button type="button" class="gb-btn" data-link-browse aria-label="リンク先を選択" title="リンク先を選択">${lucide('folderOpen', 16)}</button>
+      </div>
       <label>表示名<input class="gb-input" data-link-label autocomplete="off"></label>
-      <button type="button" class="gb-btn" data-link-browse>${lucide('folderOpen', 14)} PCから選択</button>
       <div class="db-link-editor-status" data-link-status role="status" aria-live="polite"></div>`;
     const cancelButton = document.createElement('button');
     cancelButton.type = 'button';
@@ -523,8 +526,16 @@ function _dbLinkShowEditor(initial, anchorEl, options = {}) {
     let labelWasAutomatic = !current.label || current.label === _dbLinkFallbackLabel(current.kind, current.target);
     let submitting = false;
     const syncKindUi = () => {
-      browse.hidden = kind.value === 'web';
-      target.placeholder = kind.value === 'web' ? 'https://example.com' : 'リンク先を入力または選択';
+      const browserMode = window.MeldexRuntimeAdapter?.isPwaMode?.()
+        || ['browser', 'dropbox', 'server'].includes(document.body?.dataset.cloudMode);
+      browse.hidden = kind.value === 'web'
+        || (kind.value === 'meldex' ? !window.GBFolderPicker?.pickFolder
+          : browserMode || !!document.querySelector('.sa-shell.sheet-app'));
+      const browseLabel = ({ meldex: 'フォルダツリーから選択', 'local-file': 'PC内ファイルを選択', 'local-folder': 'PC内フォルダを選択' })[kind.value];
+      browse.title = browseLabel || '';
+      browse.setAttribute('aria-label', browseLabel || 'リンク先を選択');
+      target.placeholder = kind.value === 'web' ? 'https://example.com'
+        : (browse.hidden ? 'リンク先を入力' : 'リンク先を入力または選択');
     };
     const finish = (value, reason) => {
       result = value;
@@ -556,19 +567,32 @@ function _dbLinkShowEditor(initial, anchorEl, options = {}) {
     target.addEventListener('change', refreshWebLabel);
     label.addEventListener('input', () => { labelWasAutomatic = !label.value.trim(); });
     browse.addEventListener('click', async () => {
-      if (!window.GBFolderPicker?.pickFolder) return;
-      const selection = await window.GBFolderPicker.pickFolder({
-        selectFiles: kind.value !== 'local-folder', title: 'リンク先を選択',
-      });
-      if (!selection) return;
-      const picked = kind.value.startsWith('local-')
-        ? _dbLinkNormalizeSlashes(selection.path || '')
-        : _dbLinkPathFromPickerSelection(selection);
-      if (!picked) return;
-      target.value = picked;
-      if (kind.value.startsWith('local-')) kind.value = selection.isFile === false ? 'local-folder' : _dbLinkInferKind(picked);
-      if (labelWasAutomatic) label.value = _dbLinkFallbackLabel(kind.value, picked);
-      syncKindUi();
+      if (browse.hidden || browse.disabled) return;
+      const selectedKind = kind.value;
+      const initialTarget = target.value;
+      browse.disabled = true;
+      status.textContent = '';
+      try {
+        let picked;
+        if (selectedKind === 'meldex') {
+          const selection = await window.GBFolderPicker.pickFolder({
+            selectFiles: true, title: 'リンク先を選択',
+          });
+          picked = _dbLinkPathFromPickerSelection(selection);
+        } else {
+          const result = selectedKind === 'local-folder'
+            ? await apiFetch('/pick-folder?' + new URLSearchParams({ title: 'リンク先のフォルダを選択' }), { silentError: true })
+            : await apiPost('/open-file-dialog', { title: 'リンク先のファイルを選択' }, { silentError: true });
+          picked = _dbLinkNormalizeSlashes(result?.path || '');
+        }
+        if (!picked || resolved || kind.value !== selectedKind || target.value !== initialTarget) return;
+        target.value = picked;
+        if (labelWasAutomatic) label.value = _dbLinkFallbackLabel(selectedKind, picked);
+      } catch (error) {
+        if (!resolved && kind.value === selectedKind) status.textContent = error?.message || 'リンク先を選択できませんでした';
+      } finally {
+        browse.disabled = false;
+      }
     });
     const submit = async event => {
       if (event?.isComposing || submitting) return;
@@ -605,7 +629,7 @@ function _dbLinkShowEditor(initial, anchorEl, options = {}) {
     saveButton.addEventListener('click', submit);
     cancelButton.addEventListener('click', () => finish(null, 'cancel'));
     body.addEventListener('keydown', event => {
-      if (event.key === 'Enter' && event.target !== kind && !event.isComposing) {
+      if (event.key === 'Enter' && event.target !== kind && event.target !== browse && !event.isComposing) {
         event.preventDefault();
         submit(event);
       }

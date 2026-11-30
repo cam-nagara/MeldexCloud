@@ -646,6 +646,8 @@ const GBSubPanel = (() => {
   // 保留編集が存在しない）。内容を片付ける時（_retractCurrentContent）に面の状態を手放す。
   function _mountFolder(entry) {
     if (typeof openFolder !== 'function') return false;
+    const renamePath = entry.state?.renamePath;
+    if (renamePath) delete entry.state.renamePath;
     const root = document.createElement('div');
     root.className = 'gb-subpanel-folder-root';
     root.dataset.testid = 'gb-subpanel-folder-root';
@@ -655,8 +657,10 @@ const GBSubPanel = (() => {
     // 決める。ここでinline displayを設定すると常勝してしまい、モード切替が効かなくなる。
     root.style.cssText = 'flex:1 1 auto;overflow:auto;min-height:0;';
     _contentEl.appendChild(root);
+    window.mountSubpanelFolderToolbar?.(root);
     openFolder(entry.label || _basename(entry.path), entry.path, {
       containerEl: root,
+      renamePath,
       skipShowView: true,
       skipGlobalUi: true,
       skipNavPush: true,
@@ -795,7 +799,17 @@ const GBSubPanel = (() => {
       const inDrawer = _isMobileDrawerEnabled();
       window.MeldexEntityDetail.mount({ root, path: entry.path, surface: 'subpanel',
         selectedAttachmentId: entry.state?.selectedAttachmentId,
-        titleEl: inDrawer ? _titleTextEl : null, parentHost: inDrawer ? _parentLinkHost : null, onTitleChange: name => {
+        titleEl: inDrawer ? _titleTextEl : null, parentHost: inDrawer ? _parentLinkHost : null,
+        onOpenParent: async parent => {
+          const source = entry.state?.parentSheetOrigin;
+          if (source?.surface === 'main') {
+            if (!(await _flushBeforeTransition(entry)).ok || _current !== entry) return;
+            await window.MeldexEntityDetail.openParentInMain(parent, source);
+            return;
+          }
+          await openParentSheet(parent, source);
+        },
+        onTitleChange: name => {
           entry.label = name;
           _navHistory.forEach(item => { if (item.path === entry.path) item.label = name; });
           _onEntryLabelChanged?.();

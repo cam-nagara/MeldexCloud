@@ -216,7 +216,6 @@ function showDbCardContextMenu(e, dbPath, entityName, propName, menuOptions = {}
   const sourceRow = e?.target?.closest?.('tr[data-entity-name], .db-tree-row[data-entity-name]');
   const rowPath = sourceRow?.dataset?.entityName === entityName ? sourceRow.dataset.meldexEntityPath : '';
   const ep = rowPath || _entityPath(targetDbPath, entityName, pivotData);
-  const sourcePaneId = e?.target?.closest?.('.gb-pane')?.dataset?.paneId || '';
   // サブパネル内では、サブパネルで開く・チャットを開く等の
   // 右サイドバー補助操作のUIを表示しない（計画書「右サイドバー操作の制限」節）。
   const canUseRightSidebar = typeof GBPaneBridge === 'undefined' || typeof GBPaneBridge.canUseRightSidebarTools !== 'function'
@@ -298,12 +297,14 @@ function showDbCardContextMenu(e, dbPath, entityName, propName, menuOptions = {}
     } }] : []),
     { type: 'sep' },
     { icon: 'panelLeft', label: 'メインパネルで開く', action: () => {
-      if (typeof openLinkInMainPane === 'function') openLinkInMainPane(ep, entityName, { linkType: 'entity' });
-      else selectEntity(ep);
+      return _dbOpenConfiguredTarget(ep, entityName, {
+        ctx, dbPath: targetDbPath, sourceEl: e?.target, linkType: 'entity', targetPanel: 'main',
+      });
     } },
     ...(canUseRightSidebar ? [{ icon: 'panelRight', label: 'サブパネルで開く', action: () => {
-      if (typeof openLinkInRightPane === 'function') openLinkInRightPane(ep, entityName, { linkType: 'entity', sourcePaneId, sourceEl: e?.target || null });
-      else selectEntity(ep);
+      return _dbOpenConfiguredTarget(ep, entityName, {
+        ctx, dbPath: targetDbPath, sourceEl: e?.target, linkType: 'entity', targetPanel: 'right-sidebar',
+      });
     } }] : []),
     ...(canUseRightSidebar ? [{ icon: 'messagesSquare', label: 'チャットを開く', action: () => {
       if (typeof openEntityChatForPath === 'function') return openEntityChatForPath(ep);

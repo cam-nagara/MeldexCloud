@@ -51890,6 +51890,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     '#csv-table-container select',
     '#csv-table-container button',
     '#folder-toolbar-add',
+    '#folder-toolbar-add-folder',
     '#folder-toolbar-cut',
     '#folder-toolbar-paste',
     '#folder-toolbar-delete',
@@ -66335,7 +66336,7 @@ const MeldexDnD = (() => {
     const editable = element?.closest?.('input, textarea, [contenteditable="true"]');
     const own = element?.closest?.('.gb-image-cell, #page-content, #entity-freetext, #chat-rich-input, #chat-input, #team-input, input[type="file"]');
     if (editable && !own) return null;
-    return own || element?.closest?.('#bd-canvas, #folder-view, #outliner-tree');
+    return own || element?.closest?.('#bd-canvas, #folder-view, .gb-subpanel-folder-root, #outliner-tree');
   }
   function targetFor(element) {
     return surface(element) || ((element === document.body || element === document.documentElement)
@@ -66347,7 +66348,9 @@ const MeldexDnD = (() => {
       if (row?.path) return row.type === 'folder' || row.type === 'database' ? row.path : row.path.replace(/[/\\][^/\\]+$/, '');
       return typeof state !== 'undefined' ? state.vaultPath : '';
     }
-    return element?.closest?.('#folder-view') && typeof _folderPath !== 'undefined' ? _folderPath : '';
+    if (typeof _folderPath === 'undefined') return '';
+    if (element?.closest?.('.gb-subpanel-folder-root')) return _folderGridEl() === element ? _folderPath : '';
+    return element?.closest?.('#folder-view') && !_folderIsIndependentSurface() ? _folderPath : '';
   }
   function dispatchFiles(target, files) {
     if (!target?.isConnected || !files.length) return false;
@@ -66379,10 +66382,11 @@ const MeldexDnD = (() => {
       showInTray: true,
     });
     if (!result?.ok) throw new Error(result?.error || '貼り付け処理の完了を確認できませんでした');
-    if (typeof loadOutliner === 'function') await loadOutliner({ force: true, reason: 'os-clipboard' });
-    if (typeof openFolder === 'function' && typeof _folderPath !== 'undefined' && _folderPath === path) {
-      await openFolder(document.getElementById('folder-title')?.textContent || path, path, { ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}), silent: true, skipNavPush: true });
+    if (typeof _folderRefreshCurrentFolder === 'function' && typeof _folderPath !== 'undefined' && _folderPath === path) {
+      await _folderRefreshCurrentFolder();
     }
+    if (typeof loadOutliner === 'function') void Promise.resolve().then(() => loadOutliner({ force: true, reason: 'os-clipboard' }))
+      .catch(error => console.warn('[Meldex] 貼り付け後のツリー更新に失敗しました', error));
     showStatus(`${result.paths.length}件を${data.cut ? '移動' : '貼り付け'}しました`);
     return true;
   }

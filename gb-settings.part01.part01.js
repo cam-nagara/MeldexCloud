@@ -838,10 +838,14 @@ async function showSettingsModal(opts) {
     </div>
     <!-- 拡張機能 -->
     <div class="settings-panel" data-panel="拡張機能" hidden>
+      ${_webClipperDesktopSetupAvailable ? '' : `
+      <section class="gb-section gb-section--boxed" data-settings-view="web-clipper" data-e2e-id="settings-webclip-desktop-repair-guide">
+        <div class="gb-section-title">${lucide('blocks',14)} PCブラウザーのWeb Clipperを修復する</div>
+        <div class="gb-section-desc">Windowsのデスクトップ版Meldexを起動し、「設定 → Webクリップ → Web Clipper」で「Web Clipperを準備」を押します。準備が終わったら、ブラウザーのWeb Clipperで再試行してください。</div>
+      </section>`}
       ${window.MeldexMobileWebClipSettings?.render?.() || ''}
       <section class="gb-section gb-section--boxed" data-settings-view="${_webClipperDesktopSetupAvailable ? 'web-clipper' : 'desktop-web-clipper'}" data-settings-webclip-desktop="1">
         <div class="gb-section-title">${lucide('blocks',14)} Web Clipper ${fieldHelp('Webページ・画像・選択テキストをブラウザから直接Meldexに保存できます。初期保存先はホームフォルダ内の「Web Clipper」フォルダです')}</div>
-        ${_webClipperDesktopSetupAvailable ? '' : '<div class="gb-section-desc" style="color:var(--fg2);">この設定はデスクトップ版用です。クラウド版では、デスクトップ版を起動してから設定してください。</div>'}
         <div id="settings-webclip-status" class="gb-section-desc">表示時に確認します...</div>
         <div id="webclip-inbox-schedule-container"></div>
         <div class="gb-section gb-section--boxed" style="margin-top:8px;" data-import-sheet-template="web-clipper"></div>

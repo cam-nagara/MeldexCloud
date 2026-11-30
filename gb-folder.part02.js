@@ -1114,6 +1114,7 @@ function showFolderDisplaySettings(options) {
 
   const menu = document.createElement('div');
   menu.className = 'fd-dropdown gb-context-menu';
+  if (!isTreeSurface) menu._meldexFolderSurface = _folderResolveRenderOverride() || null;
   menu.style.minWidth = '300px';
   menu.style.maxWidth = '360px';
   menu.style.maxHeight = 'min(78vh, 680px)';
@@ -1195,7 +1196,7 @@ function showFolderDisplaySettings(options) {
   _fdSection(menu, 'サムネイルサイズ');
   const thumbControls = document.createElement('div');
   thumbControls.className = 'fd-thumbnail-size-controls';
-  thumbControls.style.cssText = 'display:grid;grid-template-columns:1fr auto;gap:6px 10px;align-items:center;padding:7px 14px;min-width:260px;';
+  thumbControls.style.cssText = 'display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;align-items:center;padding:7px 14px;min-width:260px;';
   const showThumbLabel = document.createElement('label');
   showThumbLabel.style.cssText = 'grid-column:1 / -1;display:flex;align-items:center;gap:8px;cursor:pointer;';
   const showThumbInput = document.createElement('input');
@@ -1205,6 +1206,7 @@ function showFolderDisplaySettings(options) {
   showThumbInput.addEventListener('change', () => {
     cfg.showThumb = showThumbInput.checked;
     thumbRange.disabled = !showThumbInput.checked;
+    thumbNumber.disabled = !showThumbInput.checked;
     saveFolderDisplayConfig(cfg);
     renderFolderGrid();
   });
@@ -1214,15 +1216,28 @@ function showFolderDisplaySettings(options) {
   thumbRange.min = '48';
   thumbRange.max = '1000';
   thumbRange.step = '1';
+  thumbRange.style.width = '100%';
   thumbRange.value = String(Math.max(48, Math.min(1000, Math.round(120 * _folderZoom))));
   thumbRange.dataset.e2eId = 'folder-thumbnail-size-slider';
   thumbRange.setAttribute('aria-label', 'サムネイルサイズ');
   thumbRange.disabled = !showThumbInput.checked;
-  const thumbValue = document.createElement('output');
-  thumbValue.style.cssText = 'min-width:74px;text-align:right;font-variant-numeric:tabular-nums;';
+  const thumbNumber = document.createElement('input');
+  thumbNumber.type = 'number';
+  thumbNumber.className = 'gb-input';
+  thumbNumber.min = thumbRange.min;
+  thumbNumber.max = thumbRange.max;
+  thumbNumber.step = thumbRange.step;
+  thumbNumber.value = thumbRange.value;
+  thumbNumber.disabled = thumbRange.disabled;
+  thumbNumber.dataset.e2eId = 'folder-thumbnail-size-input';
+  thumbNumber.setAttribute('aria-label', 'サムネイルサイズ（px）');
+  thumbNumber.style.width = '5.5em';
+  const thumbValue = document.createElement('span');
+  thumbValue.style.cssText = 'display:flex;align-items:center;gap:4px;white-space:nowrap;';
+  thumbValue.append(thumbNumber, document.createTextNode('px'));
   const applyThumbSize = (persist) => {
     const px = Math.max(48, Math.min(1000, parseInt(thumbRange.value, 10) || 120));
-    thumbValue.textContent = `${px} × ${px}px`;
+    thumbNumber.value = String(px);
     _folderZoom = px / 120;
     if (!window.MeldexFolderDisplaySettings?.update?.({ thumbnailPx: px })) {
       localStorage.setItem('folder-zoom', String(_folderZoom));
@@ -1232,6 +1247,7 @@ function showFolderDisplaySettings(options) {
       cfg.showThumb = true;
       showThumbInput.checked = true;
       thumbRange.disabled = false;
+      thumbNumber.disabled = false;
       saveFolderDisplayConfig(cfg);
       renderFolderGrid();
     } else {
@@ -1241,9 +1257,21 @@ function showFolderDisplaySettings(options) {
   };
   thumbRange.addEventListener('input', () => applyThumbSize(false));
   thumbRange.addEventListener('change', () => applyThumbSize(true));
+  const commitThumbNumber = () => {
+    if (Number.isFinite(thumbNumber.valueAsNumber)) {
+      thumbRange.value = String(Math.round(thumbNumber.valueAsNumber));
+    }
+    applyThumbSize(true);
+  };
+  thumbNumber.addEventListener('change', commitThumbNumber);
+  thumbNumber.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    commitThumbNumber();
+  });
   thumbControls.append(showThumbLabel, thumbRange, thumbValue);
   menu.appendChild(thumbControls);
-  thumbValue.textContent = `${thumbRange.value} × ${thumbRange.value}px`;
 
   _fdSep(menu);
 

@@ -881,11 +881,23 @@ function renderEntityPage(data) {
   // data = {entity, properties: {propName: [{value, status, note, file, ...}]}, page_content}
   if (window.MeldexEntityDetail?.mount) {
     const entityPath = state.currentEntityPath;
+    const mainPaneId = window.GBPaneDefaultLayout?.resolveMainPaneId?.({ contentOnly: true });
+    const entityTab = typeof GBTabs !== 'undefined' ? GBTabs.getActiveTab(mainPaneId) : null;
+    const origin = entityTab?.type === 'entity' && entityTab.path === entityPath
+      ? entityTab.state?.parentSheetOrigin : null;
     const controller = window.MeldexEntityDetail.mount({
       root: document.getElementById('entity-view'),
       path: entityPath,
       surface: 'main',
       data,
+      onOpenParent: async parent => {
+        if (origin?.surface === 'subpanel' && window.GBSubPanel?.openParentSheet) {
+          const saved = await controller.flush();
+          if (saved === false || saved?.ok === false || state.currentEntityPath !== entityPath) return false;
+          return window.GBSubPanel.openParentSheet(parent, origin);
+        }
+        return window.MeldexEntityDetail.openParentInMain(parent, origin);
+      },
     });
     controller.ready.then((mounted) => {
       if (!mounted || state.currentEntityPath !== entityPath) return;

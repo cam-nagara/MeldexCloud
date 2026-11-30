@@ -43,34 +43,15 @@
   }
 
   // ツールバー更新（v5.0: ツールバーをペインのcontentEl先頭に動的配置）
-  // そのパネルが今ツール本体（スケジュール・ボード・シナリオ・タイマー等）を表示しているか。
-  // 表示中ならシート用ツールバーを差し込まない。_scheduleToolbarRecheck() は古いビュー名を
-  // 抱えたまま遅延実行されるため、タブを切り替えた後に「シート表示中」として再挿入され、
-  // ツール本体の上にシートのツールバーが重なる（二重表示）ことがある。
-  function _paneShowsComponentTool(paneInfo) {
-    const node = paneInfo?.node;
-    const tabs = node?.tabs;
-    if (!Array.isArray(tabs)) return false;
-    const idx = node.activeTabIndex;
-    if (!(idx >= 0 && idx < tabs.length)) return false;
-    return COMPONENT_TYPES.has(tabs[idx]?.type);
-  }
-
   function _updateToolbars(viewName) {
     const toolbarContext = _resolveToolbarContext(viewName);
     const toolbarViewName = toolbarContext.viewName;
-    const isDbView = TOOLBAR_DB_VIEW_TYPES.has(toolbarViewName);
-    const shouldUseVisibleDbFallback = !isDbView && (!toolbarViewName || _isToolbarUtilityView(toolbarViewName) || _isToolbarUtilityView(viewName));
-    const visibleDbToolbarContext = shouldUseVisibleDbFallback ? _findVisibleDbToolbarContext() : null;
-    const effectiveToolbarContext = visibleDbToolbarContext || toolbarContext;
+    // 共有ツールバーは、現在シート本体を表示しているペインだけが所有する。
+    const visibleDbToolbarContext = _findVisibleDbToolbarContext();
     const effectiveToolbarViewName = visibleDbToolbarContext?.viewName || toolbarViewName;
-    const effectiveIsDbView = isDbView || !!visibleDbToolbarContext;
-    const showRt = (toolbarViewName === 'page');
-    const showToolbar = isDbView || showRt;
-    const effectiveShowRt = (effectiveToolbarViewName === 'page');
-    const effectiveShowToolbar = effectiveIsDbView || effectiveShowRt || showToolbar;
+    const effectiveIsDbView = !!visibleDbToolbarContext;
 
-    const appTb = effectiveShowToolbar ? _ensureAppToolbarElement() : document.getElementById('app-toolbar');
+    const appTb = effectiveIsDbView ? _ensureAppToolbarElement() : document.getElementById('app-toolbar');
     const tbDb = appTb?.querySelector?.('#tb-db') || document.getElementById('tb-db');
     if (tbDb) tbDb.style.display = effectiveIsDbView ? 'contents' : 'none';
     // 見た目の規則はこの目印で見分ける（style属性を :has() で見ると全体の再計算が起きる。2026-11-27）。
@@ -88,16 +69,9 @@
     }
 
     // ツールバーをアクティブペインのcontentElの先頭に移動
-    if (appTb && effectiveShowToolbar) {
-      const paneId = toolbarContext.paneId || _getFileOpenPane(GBLayout.activePane) || _getContentPane(GBLayout.activePane);
-      const mountPaneId = effectiveToolbarContext.paneId || paneId;
-      if (mountPaneId) {
-        const paneInfo = GBLayout.paneMap[mountPaneId];
-        if (paneInfo && paneInfo.contentEl && appTb.parentNode !== paneInfo.contentEl
-            && !_paneShowsComponentTool(paneInfo)) {
-          paneInfo.contentEl.insertBefore(appTb, paneInfo.contentEl.firstChild);
-        }
-      }
+    const toolbarHost = visibleDbToolbarContext?.contentEl;
+    if (appTb && toolbarHost && appTb.parentNode !== toolbarHost) {
+      toolbarHost.prepend(appTb);
     }
 
     const entityRt = document.getElementById('entity-rt-toolbar');
@@ -141,6 +115,7 @@
   // （不具合B関連の取りこぼし。共有コンテナの実内容検証は _gbMediaTabExpectedSignature /
   // _gbVerifyAndFixMediaContainer 参照）。
   function _gbNavPushMediaTabState(entry) {
+    if (entry.type === 'entity') return { parentSheetOrigin: entry.parentSheetOrigin || null };
     if (entry.type === 'compare') {
       return { pathA: entry.pathA || '', pathB: entry.pathB || '' };
     }

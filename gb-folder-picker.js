@@ -22,6 +22,7 @@
   }
 
   function _rootSectionLabel(kind) {
+    if (kind === 'recent') return '最近使用したファイル';
     if (kind === 'home') return 'ホームフォルダ';
     if (kind === 'workspace') return 'ワークスペース';
     return 'ソースフォルダ';
@@ -159,6 +160,48 @@
     return '/browse?' + params.toString();
   }
 
+  function _pickerMatchingRoot(roots, path) {
+    const target = _normalizePath(path);
+    let best = null;
+    for (const root of roots || []) {
+      const prefix = _normalizePath(root.rootPath || root.path);
+      if (prefix && (target === prefix || target.startsWith(prefix + '/'))
+          && (!best || prefix.length > _normalizePath(best.rootPath || best.path).length)) best = root;
+    }
+    return best;
+  }
+
+  function _canPickItem(item, state) {
+    if (!item?.path) return false;
+    return item.type === 'folder' ? state.selectFolders
+      : state.selectFiles && (!state.fileTypes || state.fileTypes.includes(item.type))
+        && (!state.fileFilter || state.fileFilter(item));
+  }
+
+  function _recentPickerItems(roots, picker) {
+    if (!picker.selectFiles) return [];
+    let recent;
+    try { recent = JSON.parse(localStorage.getItem('meldex-recent') || '[]'); }
+    catch (_) { return []; }
+    if (!Array.isArray(recent)) return [];
+    const vault = typeof state !== 'undefined' ? _normalizePath(state.vaultPath) : '';
+    const sheetViews = ['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'graph', 'chart', 'form'];
+    return recent.slice(0, 5).flatMap(entry => {
+      let path = _normalizePath(entry?.path);
+      if (!path || path.split('/').includes('..') || /^(https?:|file:)/i.test(path)) return [];
+      let root = _pickerMatchingRoot(roots, path);
+      if (!root && vault && !/^(?:[a-z]:\/|\/)/i.test(path)) {
+        path = vault + '/' + path;
+        root = _pickerMatchingRoot(roots, path);
+      }
+      const aliases = { media: entry.mediaType || 'image', scenario: 'scriptnote', db: 'database' };
+      const type = sheetViews.includes(entry.type) ? 'database' : (aliases[entry.type] || entry.type);
+      const item = { path, type, name: entry.label || entry.name || _leafName(path), recent: true };
+      if (!root || !type || ['folder', 'compare', 'entity', 'welcome'].includes(type) || !_canPickItem(item, picker)) return [];
+      return [{ root, item }];
+    });
+  }
+
   function _clearSelection(tree) {
     tree.querySelectorAll('[data-gb-folder-picker-selected="1"]').forEach(row => {
       delete row.dataset.gbFolderPickerSelected;
@@ -218,7 +261,7 @@
     row.dataset.gbPickerPath = String(path || '').toLocaleLowerCase('ja');
     row.dataset.path = path;
     // 自動操作・検査用の安定ID。同じ画面に行が複数あるので行ごとにパスを入れる（M-014 S31）
-    row.dataset.e2eId = `gb-folder-picker-row:${path}`;
+    row.dataset.e2eId = `gb-folder-picker-${folder.recent ? 'recent-' : ''}row:${path}`;
     row.setAttribute('role', 'treeitem');
     row.setAttribute('aria-level', String(depth + 1));
     row.setAttribute('aria-selected', 'false');
@@ -271,7 +314,7 @@
     };
     const activate = () => { state.onActivate?.(state.selected); };
 
-    if (state.nodeByPath) state.nodeByPath.set(path, { row, selectRow, isFile, expand: null });
+    if (!folder.recent && state.nodeByPath) state.nodeByPath.set(path, { row, selectRow, isFile, expand: null });
 
     if (isFile && state.selectSheetTopics && folder.type === 'database') {
       return _attachSheetTopics(node, row, toggle, root, { path, name }, depth, state, selectRow, activate);
@@ -318,8 +361,7 @@
       loading.style.setProperty('--gb-picker-depth', String(depth + 1));
       children.appendChild(loading);
       try {
-        const payload = await apiFetch(_browseUrl(root, path, { selectFiles: state.selectFiles }), { skipBrowseCache: true });
-        const rows = (Array.isArray(payload) ? payload : (payload.items || []))
+        const rows = (await state.browse(root, path))
           .filter(item => item?.path && (item?.type === 'folder' || (state.selectFiles
             && (!state.fileTypes || state.fileTypes.includes(item.type))
             && (typeof state.fileFilter !== 'function' || state.fileFilter(item)))));
@@ -343,6 +385,7 @@
         rows.forEach(item => children.appendChild(_createFolderNode(root, item, depth + 1, state)));
         state.applyTreeView?.();
       } catch (error) {
+        children.dataset.loaded = '0';
         children.innerHTML = '';
         const failed = document.createElement('div');
         failed.textContent = 'フォルダ一覧を読み込めませんでした。';
@@ -391,7 +434,7 @@
 
     node.appendChild(row);
     node.appendChild(children);
-    if (!state.userSelected && _normalizePath(state.initialPath) === path) selectRow(true);
+    if (foldersSelectable && !state.userSelected && _normalizePath(state.initialPath) === path) selectRow(true);
     return node;
   }
 
@@ -635,14 +678,11 @@
     tree.style.cssText = 'flex:1;min-height:0;overflow:auto;border:1px solid var(--border);border-radius:4px;background:var(--bg);padding:4px;';
     body.appendChild(tree);
 
-    let searchResults = null;
-    if (typeof options.searchProvider === 'function') {
-      searchResults = document.createElement('div');
-      searchResults.className = 'gb-folder-picker-search-results';
-      searchResults.style.cssText = tree.style.cssText;
-      searchResults.style.display = 'none';
-      body.appendChild(searchResults);
-    }
+    const searchResults = document.createElement('div');
+    searchResults.className = 'gb-folder-picker-search-results';
+    searchResults.style.cssText = tree.style.cssText;
+    searchResults.style.display = 'none';
+    body.appendChild(searchResults);
 
     const status = document.createElement('div');
     status.className = 'gb-folder-picker-status';
@@ -674,22 +714,98 @@
       onActivate: typeof options.onActivate === 'function' ? options.onActivate : null,
     };
 
-    let searchItemsCache = null;
-    async function _ensureSearchItems() {
-      if (searchItemsCache) return searchItemsCache;
+    const listings = new Map();
+    state.browse = (root, path) => {
+      const url = _browseUrl(root, path, state);
+      if (listings.has(url)) return listings.get(url);
+      const pending = apiFetch(url, { silentError: true })
+        .then(payload => {
+          if (payload?.complete === false || payload?.incomplete) throw new Error('一覧が不完全です');
+          return Array.isArray(payload) ? payload : (payload?.items || []);
+        })
+        .catch(error => {
+          if (listings.get(url) === pending) listings.delete(url);
+          throw error;
+        });
+      listings.set(url, pending);
+      return pending;
+    };
+
+    let searchSeq = 0;
+    let searchTimer = 0;
+    let providerItems;
+    let rootsReady;
+    async function _runSearch(seq) {
+      const query = searchInput.value.trim().replace(/\\/g, '/').toLocaleLowerCase('ja');
+      const current = () => seq === searchSeq && body.isConnected;
+      const errors = [];
+      searchResults.textContent = '検索中…';
       try {
-        const list = await options.searchProvider();
-        searchItemsCache = Array.isArray(list) ? list : [];
+        await rootsReady;
+        if (!current()) return;
+        if (typeof options.searchProvider === 'function') {
+          providerItems ||= Promise.resolve().then(() => options.searchProvider()).catch(error => {
+            providerItems = null;
+            throw error;
+          });
+          const items = await providerItems;
+          if (current()) _renderSearchResults(Array.isArray(items)
+            ? items.map(item => ({ ...item, type: item.type || state.fileTypes?.[0] || 'file' })) : [], query);
+          return;
+        }
+        const found = new Map();
+        const visited = new Set();
+        const queue = (state.roots || []).map(root => ({
+          root, item: { path: root.path, name: root.name, type: 'folder' },
+        }));
+        const consider = (root, item, matches) => {
+          if (!_canPickItem(item, state)) return;
+          const relative = toSourceRelativePath(_selectionFor(root, item.path, item.name, item.type));
+          if (![item.name, item.path, relative].some(value => String(value || '').toLocaleLowerCase('ja').includes(query))) return;
+          const key = _normalizePath(item.path);
+          if (found.has(key)) return;
+          const match = { ...item, pickerRoot: root, searchPath: relative };
+          found.set(key, match);
+          matches.push(match);
+        };
+        for (let offset = 0; offset < queue.length && current();) {
+          const batch = queue.slice(offset, offset + 4);
+          offset += batch.length;
+          const matches = [];
+          await Promise.all(batch.map(async ({ root, item }) => {
+            const key = _rootKey(root) + ':' + _normalizePath(item.path);
+            if (visited.has(key)) return;
+            visited.add(key);
+            consider(root, item, matches);
+            try {
+              const rows = await state.browse(root, item.path);
+              if (!current()) return;
+              for (const child of rows) {
+                if (!child?.path) continue;
+                consider(root, child, matches);
+                if (child.type === 'folder' && !child.linked && !child.is_symlink) queue.push({ root, item: child });
+              }
+            } catch (error) { errors.push(error); }
+          }));
+          if (current() && matches.length) _renderSearchResults(matches, query, { append: true });
+        }
+        if (current()) {
+          _renderSearchResults([...found.values()], query);
+          if (errors.length) status.textContent = '一部のフォルダを検索できませんでした。';
+        }
       } catch (_) {
-        searchItemsCache = [];
+        if (current()) searchResults.textContent = '検索結果を読み込めませんでした。';
       }
-      return searchItemsCache;
     }
 
-    function _renderSearchResults(items, query) {
-      searchResults.innerHTML = '';
+    function _renderSearchResults(items, query, { append = false } = {}) {
       const q = String(query || '').toLowerCase().trim();
-      const filtered = items.filter(d => !q || String(d.name || '').toLowerCase().includes(q) || String(d.path || '').toLowerCase().includes(q));
+      const activePath = searchResults.querySelector(':focus')?.dataset.path;
+      const filtered = items.filter(d => _canPickItem(d, state)
+        && (state.filterKind === 'all' || (d.type === 'folder' ? 'folder' : 'file') === state.filterKind)
+        && [d.name, d.path, d.searchPath].some(value => String(value || '').toLowerCase().includes(q)));
+      if (append && !filtered.length) return;
+      if (!append || !searchResults.firstElementChild) searchResults.replaceChildren();
       if (!filtered.length) {
         const empty = document.createElement('div');
         empty.textContent = '該当なし';
@@ -697,33 +813,35 @@
         searchResults.appendChild(empty);
         return;
       }
-      filtered.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ja'));
+      const direction = state.sortDirection === 'desc' ? -1 : 1;
+      filtered.sort((a, b) => direction * String(a.name || '').localeCompare(String(b.name || ''), 'ja'));
       filtered.forEach(d => {
         const row = document.createElement('div');
         row.className = 'gb-folder-picker-row';
+        row.tabIndex = 0;
+        row.dataset.path = d.path;
         row.style.setProperty('--gb-picker-depth', '0');
         const icon = document.createElement('span');
         icon.style.cssText = 'width:16px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;';
-        icon.innerHTML = _icon('database', 14);
+        icon.innerHTML = _icon(_fileIconForType(d.type), 14);
         row.appendChild(icon);
         const label = document.createElement('span');
         label.style.cssText = 'min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;';
         label.textContent = d.name || _leafName(d.path);
         row.appendChild(label);
-        if (d.rootName || d.relPath) {
+        if (d.searchPath || d.rootName || d.relPath) {
           const sub = document.createElement('span');
           sub.style.cssText = 'font-size:11px;color:var(--fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40%;';
-          sub.textContent = d.rootName ? (d.rootName + (d.relPath ? ' / ' + d.relPath : '')) : (d.relPath || '');
+          sub.textContent = d.searchPath || [d.rootName, d.relPath].filter(Boolean).join(' / ');
           row.appendChild(sub);
         }
         row.title = d.path || '';
         const selectThis = () => {
-          const matchedRoot = Array.isArray(state.roots) ? state.roots.find(r => {
-            const rp = _normalizePath(r.rootPath || r.path);
-            return rp && (_normalizePath(d.path) === rp || _normalizePath(d.path).startsWith(rp + '/'));
-          }) : null;
+          const matchedRoot = d.pickerRoot || _pickerMatchingRoot(state.roots, d.path);
+          const itemKind = d.type === 'folder' ? 'folder' : 'file';
+          state.userSelected = true;
           state.selected = matchedRoot
-            ? _selectionFor(matchedRoot, d.path, d.name, 'file', d.type)
+            ? _selectionFor(matchedRoot, d.path, d.name, itemKind, d.type)
             : { path: _normalizePath(d.path), name: d.name || _leafName(d.path), rootPath: '', rootName: d.rootName || '', rootKind: 'source', sourceId: '', workspaceId: '', kind: 'file', type: d.type || '' };
           _markSelectedAcross(state, row);
           _setCurrentPathText(state.current, matchedRoot ? _rowLabelText(state.selected) : (d.path || d.name || ''));
@@ -731,13 +849,19 @@
         };
         row.addEventListener('click', selectThis);
         row.addEventListener('dblclick', () => { selectThis(); state.onActivate?.(state.selected); });
+        row.addEventListener('keydown', event => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          event.preventDefault();
+          selectThis();
+          if (event.key === 'Enter') state.onActivate?.(state.selected);
+        });
         searchResults.appendChild(row);
+        if (d.path === state.selected?.path) row.dataset.gbFolderPickerSelected = '1';
+        if (!append && d.path === activePath) row.focus({ preventScroll: true });
       });
     }
 
     function _applyLocalTreeView() {
-      if (typeof options.searchProvider === 'function') return;
-      const query = searchInput.value.toLocaleLowerCase('ja').trim();
       const visit = node => {
         const row = node.querySelector(':scope > .gb-folder-picker-row');
         const children = node.querySelector(':scope > .gb-folder-picker-children');
@@ -746,8 +870,7 @@
         const descendantVisible = childNodes.map(visit).some(Boolean);
         const kind = row?.dataset.gbPickerKind || 'folder';
         const kindVisible = state.filterKind === 'all' || kind === state.filterKind || (state.filterKind === 'file' && kind === 'folder');
-        const matches = !query || row?.dataset.gbPickerName?.includes(query) || row?.dataset.gbPickerPath?.includes(query);
-        const visible = !!row && kindVisible && (matches || descendantVisible || (!query && state.filterKind === 'file' && kind === 'folder'));
+        const visible = !!row && (kindVisible || descendantVisible);
         node.hidden = !visible;
         return visible;
       };
@@ -755,47 +878,43 @@
     }
     state.applyTreeView = _applyLocalTreeView;
 
-    searchInput.addEventListener('input', async () => {
-      if (typeof options.searchProvider !== 'function') {
-        _applyLocalTreeView();
-        return;
+    function _scheduleSearch(event) {
+      if (event?.isComposing) return;
+      clearTimeout(searchTimer);
+      const seq = ++searchSeq;
+      const searching = !!searchInput.value.trim();
+      tree.style.display = searching ? 'none' : '';
+      searchResults.style.display = searching ? '' : 'none';
+      status.textContent = '';
+      if (searching) {
+        searchResults.textContent = '検索中…';
+        searchTimer = setTimeout(() => { void _runSearch(seq); }, 180);
       }
-        const query = searchInput.value;
-        if (!query.trim()) {
-          searchResults.style.display = 'none';
-          tree.style.display = '';
-          return;
-        }
-        tree.style.display = 'none';
-        searchResults.style.display = '';
-        searchResults.textContent = '読み込み中...';
-        const items = await _ensureSearchItems();
-        if (searchInput.value !== query) return;
-        _renderSearchResults(items, query);
-    });
+    }
+    searchInput.addEventListener('input', _scheduleSearch);
+    searchInput.addEventListener('compositionend', _scheduleSearch);
     filterSelect.addEventListener('change', () => {
       state.filterKind = filterSelect.value;
-      if (typeof options.searchProvider === 'function' && searchInput.value.trim()) {
-        _ensureSearchItems().then(items => _renderSearchResults(items, searchInput.value));
-      } else _applyLocalTreeView();
+      _applyLocalTreeView();
+      _scheduleSearch();
     });
     sortSelect.addEventListener('change', () => {
       state.sortDirection = sortSelect.value;
       state.nodeByPath.clear();
-      searchItemsCache = null;
-      searchInput.value = '';
-      searchResults && (searchResults.style.display = 'none');
-      tree.style.display = '';
-      renderRoots();
+      rootsReady = renderRoots();
+      _scheduleSearch();
     });
 
     let loadedRoots = null;
+    let rootsSeq = 0;
     async function renderRoots() {
+      const seq = ++rootsSeq;
       tree.textContent = 'フォルダを読み込み中...';
       status.textContent = '';
       status.style.color = '';
       try {
       const roots = loadedRoots || await loadRoots(options);
+      if (seq !== rootsSeq) return;
       loadedRoots = roots;
       state.roots = roots;
       tree.innerHTML = '';
@@ -809,14 +928,14 @@
       if (options.includeWorkspaces !== false) sectionKinds.push('workspace');
       if (options.includeSources !== false) sectionKinds.push('source');
       if (options.includeHome !== false) sectionKinds.push('home');
-      const entries = [];
+      const entries = _recentPickerItems(roots, state).map(({ root, item }) => ({ kind: 'recent', root, item }));
       sectionKinds.forEach(kind => {
         const inKind = roots.filter(root => _rootKind(root) === kind);
         if (!inKind.length) entries.push({ kind, root: null });
         inKind.forEach(root => entries.push({ kind, root }));
       });
       let lastSection = '';
-      entries.forEach(({ kind, root }) => {
+      entries.forEach(({ kind, root, item }) => {
         const section = _rootSectionLabel(kind);
         if (section !== lastSection) {
           // パネルの区分見出しと同じ形（開閉の三角＋区分名）。押すとその区分のルートを畳む
@@ -845,13 +964,16 @@
           tree.appendChild(heading);
           lastSection = section;
         }
-        if (root) tree.appendChild(_createFolderNode(root, { name: root.name, path: root.path }, 0, state));
+        if (item) tree.appendChild(_createFolderNode(root, item, 1, state));
+        else if (root) tree.appendChild(_createFolderNode(root, { name: root.name, path: root.path }, 0, state));
       });
+      _applyLocalTreeView();
       if (typeof replaceIcons === 'function') replaceIcons(tree);
       if (options.revealPath) {
         try { await _revealPath(state, options.revealPath); } catch (_) {}
       }
     } catch (error) {
+      if (seq !== rootsSeq) return;
       tree.textContent = '';
       status.textContent = 'フォルダ一覧を読み込めませんでした。';
       status.style.color = 'var(--red)';
@@ -866,12 +988,17 @@
       // DOM接続後に呼ぶ。中略表示は実効幅が必要なため接続前には行わない
       start() {
         _setCurrentPathText(current, options.initialPath || '未選択');
-        return renderRoots().then(() => state.roots || []);
+        rootsReady = renderRoots();
+        return rootsReady.then(() => state.roots || []);
       },
       reload() {
         loadedRoots = null;
+        listings.clear();
+        providerItems = null;
         state.nodeByPath.clear();
-        return renderRoots().then(() => state.roots || []);
+        rootsReady = renderRoots();
+        _scheduleSearch();
+        return rootsReady.then(() => state.roots || []);
       },
       getSelection: () => state.selected,
     };
@@ -910,7 +1037,7 @@
       };
       const onKeyDown = event => {
         // ツリー行のEnterは行側で選択してから確定するため、ここでは古い選択で閉じない
-        if (event.target?.closest?.('.gb-folder-picker-tree, .gb-folder-picker-search-results')) return;
+        if (event.target === searchInput || event.target?.closest?.('.gb-folder-picker-tree, .gb-folder-picker-search-results')) return;
         if (event.key === 'Enter' && state?.selected) close(state.selected);
       };
       modalApi = window.GBUI.createModal({

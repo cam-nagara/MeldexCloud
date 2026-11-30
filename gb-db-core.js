@@ -147,7 +147,16 @@ async function _dbOpenConfiguredTarget(path, label, options = {}) {
     ? _dbPaneContextFromEvent(options.sourceEl, { dbPath: options.dbPath }) : null);
   const dbPath = options.dbPath || ctx?.dbPath || state.currentDbPath || '';
   const cfg = typeof getDbViewConfig === 'function' ? getDbViewConfig(dbPath) : {};
-  const target = !options.state?.selectedAttachmentId && cfg.defaultPanel === 'main' ? 'main' : 'right-sidebar';
+  const panel = options.targetPanel || cfg.defaultPanel;
+  const target = !options.state?.selectedAttachmentId && panel === 'main' ? 'main' : 'right-sidebar';
+  const source = options.sourceEl || ctx?.containerEl;
+  const fromSubpanel = !!source?.closest?.('.gb-subpanel');
+  const paneId = source?.closest?.('.gb-pane')?.dataset?.paneId || ctx?.paneId;
+  const pane = paneId && typeof GBLayout !== 'undefined' ? GBLayout.findNode?.(GBLayout.root, paneId)?.node : null;
+  const parentSheetOrigin = {
+    surface: fromSubpanel ? 'subpanel' : 'main',
+    tabId: fromSubpanel ? window.GBSubPanel?.getActiveTabId?.() : pane?.tabs?.[pane.activeTabIndex]?.id,
+  };
   if (target === 'main' && options.linkType === 'entity') {
     if (_dbEntityHasPendingEditorFlush(path)) {
       // A previous gesture may still have left a fulfilled read in the short
@@ -168,18 +177,24 @@ async function _dbOpenConfiguredTarget(path, label, options = {}) {
     }
     if (target === 'main') {
       if (typeof openLinkInMainPane !== 'function') return false;
-      const source = options.sourceEl || ctx?.containerEl;
-      if (source?.closest?.('.gb-subpanel') && typeof GBSubPanel !== 'undefined' && !await GBSubPanel.flush()) return false;
+      if (fromSubpanel && typeof GBSubPanel !== 'undefined' && !await GBSubPanel.flush()) return false;
       if (typeof _captureDbNavigationBeforeLeave === 'function') _captureDbNavigationBeforeLeave(ctx?.paneId);
-      return await openLinkInMainPane(path, label, options);
+      return await openLinkInMainPane(path, label, {
+        ...options,
+        ...(options.linkType === 'entity' ? { state: { ...options.state, parentSheetOrigin } } : {}),
+      });
     }
-    if (typeof GBSubPanel === 'undefined' || typeof GBSubPanel.open !== 'function') return false;
+    if (typeof GBSubPanel === 'undefined' || typeof GBSubPanel.open !== 'function') {
+      if (options.targetPanel && typeof openLinkInRightPane === 'function') return openLinkInRightPane(path, label, options);
+      return false;
+    }
     const entry = options.entry || await _bdResolveLinkedEntryAsync(path, label, options.linkType);
     // Reuse the same subpanel when the source sheet itself is in it. Its own
     // transition guard flushes pending edits before replacing the content.
     return await GBSubPanel.open({ type: entry.type, path: entry.path, label: entry.label,
       state: { ...(typeof GBLinkRouter !== 'undefined' ? GBLinkRouter.stateForEntry(entry) : {}),
-        ...(entry.state || {}), ...(options.state || {}) } });
+        ...(entry.state || {}), ...(options.state || {}),
+        ...(entry.type === 'entity' ? { parentSheetOrigin } : {}) } });
   } catch (error) {
     if (typeof showStatus === 'function') showStatus(error?.message || '開くことができませんでした', true);
     return false;
