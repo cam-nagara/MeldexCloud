@@ -1370,11 +1370,13 @@ function _rtApplyNoteTitle() {
   _rtDispatchEditableInput(editable);
 }
 
-function rtCmd(cmd, value) {
-  const editable = _rtEnsureEditableSelection();
+function rtCmd(cmd, value, historyEditor) {
+  const historyCommand = cmd === 'undo' || cmd === 'redo';
+  const editable = historyCommand && historyEditor ? _customUndoHost(historyEditor) : _rtEnsureEditableSelection();
   if (!editable) return;
-  if (cmd === 'undo' || cmd === 'redo') {
+  if (historyCommand) {
     if (_applyCustomUndo(editable, cmd === 'redo') || _scopedNoteUndoState(editable)) return;
+    if (historyEditor) editable.focus({ preventScroll: true });
   }
   const blockType = cmd === 'insertUnorderedList' ? 'ul' : cmd === 'insertOrderedList' ? 'ol'
     : cmd === 'formatBlock' ? (/^h[1-6]$/i.test(value || '') ? String(value).toLowerCase() : /^(p|div)$/i.test(value || '') ? 'body' : String(value || '').toLowerCase() === 'blockquote' ? 'quote' : '') : '';

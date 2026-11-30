@@ -284,7 +284,7 @@ function _fsThemeOptionsHtml(currentId, ctx) {
 }
 
 function _fsThemeMenuButton(ctx) {
-  const icon = typeof lucide === 'function' ? lucide('moreHorizontal', 16) : '…';
+  const icon = typeof lucide === 'function' ? lucide('settings', 16) : '操作';
   return `<button type="button" class="bd-detail-style-action fs-theme-menu-button" data-fs-theme-menu data-e2e-id="file-style-theme-menu-${esc(ctx)}" title="テーマプリセットの操作" aria-label="テーマプリセットの操作" aria-haspopup="menu" aria-expanded="false">${icon}</button>`;
 }
 

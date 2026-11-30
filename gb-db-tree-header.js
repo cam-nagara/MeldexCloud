@@ -222,7 +222,7 @@ function _dbTreeCreateColumnHeader({
   more.type = 'button';
   more.className = 'db-tree-header-more';
   more.dataset.e2eId = _dbE2eId(ctx, 'tree-column-menu', propName);
-  more.innerHTML = lucide('moreHorizontal', 14);
+  more.innerHTML = lucide('chevronDown', 14);
   more.title = '列メニュー';
   more.setAttribute('aria-label', `${label.textContent}列メニュー`);
   more.addEventListener('click', event => {

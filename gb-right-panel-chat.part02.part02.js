@@ -372,7 +372,7 @@ async function renderChatHistory(options = {}) {
         more.className = 'tb-icon-btn';
         more.dataset.chatHistoryMore = '';
         more.setAttribute('aria-label', '会話の操作');
-        more.innerHTML = lucide('ellipsis', 14);
+        more.innerHTML = lucide('list', 14);
         more.addEventListener('click', event => _chatHistoryItemMenu(event, item, div));
         div.querySelector('[data-chat-state-host]').appendChild(more);
       }

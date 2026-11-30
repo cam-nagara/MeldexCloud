@@ -987,7 +987,7 @@
     menuBtn.setAttribute('aria-label', 'カレンダー操作: ' + calendarLabel);
     menuBtn.dataset.e2eId = 'calendar-row-menu-' + _calAttCalendarE2eKey(this, cal);
     menuBtn.dataset.calCalendarAction = 'menu:' + (cal.id || '');
-    menuBtn.innerHTML = _calAttIcon('moreHorizontal', 14);
+    menuBtn.innerHTML = _calAttIcon('list', 14);
     menuBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();

@@ -1,3 +1,4 @@
+  const finish = () => {
     if (done) return;
     done = true;
     if (timer) clearTimeout(timer);

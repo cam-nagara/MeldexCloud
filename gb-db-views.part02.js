@@ -610,7 +610,7 @@ function renderGallery(ctx) {
     // タッチ用メニューボタン
     const moreBtn = document.createElement('span');
     moreBtn.className = 'card-more-btn';
-    moreBtn.innerHTML = lucide('moreHorizontal', 12);
+    moreBtn.innerHTML = lucide('list', 12);
     moreBtn.title = 'メニュー';
     moreBtn.style.cssText = 'position:absolute;top:4px;right:4px;cursor:pointer;font-size:14px;color:var(--fg2);padding:2px 4px;border-radius:3px;z-index:5;';
     moreBtn.addEventListener('click', (e) => { e.stopPropagation(); showDbCardContextMenu(e, dbPath, entityName); });
@@ -1255,7 +1255,7 @@ function renderKanban(ctx) {
       // タッチ用メニューボタン
       const moreBtn = document.createElement('span');
       moreBtn.className = 'card-more-btn';
-      moreBtn.innerHTML = lucide('moreHorizontal', 12);
+      moreBtn.innerHTML = lucide('list', 12);
       moreBtn.title = 'メニュー';
       moreBtn.style.cssText = 'position:absolute;top:4px;right:4px;cursor:pointer;font-size:14px;color:var(--fg2);padding:2px 4px;border-radius:3px;z-index:5;';
       moreBtn.addEventListener('click', (e) => { e.stopPropagation(); showDbCardContextMenu(e, dbPath, card.name); });

@@ -351,7 +351,7 @@
         summary.className = 'gb-view-tab-more';
         summary.dataset.e2eId = `${prefix}-menu-trigger-${refToken}`;
         summary.setAttribute('aria-label', `${view.name || 'ビュー'}のビュー操作`);
-        summary.innerHTML = icon('moreHorizontal', 14) || '…';
+        summary.innerHTML = icon('chevronDown', 14) || '⌄';
         const panel = document.createElement('div');
         panel.className = 'gb-view-tab-menu-panel';
         panel.setAttribute('role', 'menu');

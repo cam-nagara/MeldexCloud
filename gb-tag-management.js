@@ -801,7 +801,7 @@
         'tag-management-group-visibility-' + safeKeyPart(group.id),
       ),
       iconButton('plus', 'タグまたはサブグループを追加', event => openAddMenu(event.currentTarget, group.id), '', 'tag-management-group-add-' + safeKeyPart(group.id), { menu: true }),
-      iconButton('ellipsis', 'グループの操作', event => openGroupMenu(event.currentTarget, group), '', 'tag-management-group-menu-' + safeKeyPart(group.id), { menu: true }),
+      iconButton('list', 'グループの操作', event => openGroupMenu(event.currentTarget, group), '', 'tag-management-group-menu-' + safeKeyPart(group.id), { menu: true }),
     );
     head.appendChild(actions);
     head.addEventListener('click', event => {
@@ -873,7 +873,7 @@
     }) || rowLabel(tag.name || '', false, effectiveTagColor(tag, groupsById)));
     const sourceCount = typeof tag.source_count === 'number' && tag.source_count > 0 ? tag.source_count : 0;
     if (sourceCount) row.appendChild(rowCount(sourceCount));
-    row.appendChild(iconButton('ellipsis', 'タグの操作', event => openTagMenu(event.currentTarget, tag), '', 'tag-management-tag-menu-' + safeKeyPart(tag.id), { menu: true }));
+    row.appendChild(iconButton('list', 'タグの操作', event => openTagMenu(event.currentTarget, tag), '', 'tag-management-tag-menu-' + safeKeyPart(tag.id), { menu: true }));
     row.addEventListener('click', event => {
       if (event.target.closest('button')) return;
       if (event.ctrlKey || event.metaKey || event.shiftKey) {

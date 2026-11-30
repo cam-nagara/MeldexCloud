@@ -1035,7 +1035,7 @@ function renderNote(id, shape, data, color, opacity, user, created, options = {}
   moreBtn.dataset.e2eId = `annotation-note-${noteId}-menu`;
   moreBtn.setAttribute('aria-label', 'アノテートメニュー');
   moreBtn.title = 'メニュー';
-  moreBtn.innerHTML = lucide('moreHorizontal', 16);
+  moreBtn.innerHTML = lucide('list', 16);
   moreBtn.addEventListener('click', (ev) => { ev.stopPropagation(); _showAnnotationNoteContextMenu(ev, note); });
   actions.appendChild(moreBtn);
   if (isTrayHostNote) {

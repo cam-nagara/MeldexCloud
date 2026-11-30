@@ -23688,7 +23688,7 @@ function initIframeMarkup(scrollContainer, options = {}) {
     moreBtn.dataset.e2eId = `embedded-annotation-note-${item.id || 'pending'}-menu`;
     moreBtn.setAttribute('aria-label', 'アノテートメニュー');
     moreBtn.title = 'メニュー';
-    moreBtn.innerHTML = lucide('moreHorizontal', 16);
+    moreBtn.innerHTML = lucide('settings', 16);
     _normalizeEmbeddedNoteIcon(moreBtn, 16);
     moreBtn.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
     moreBtn.addEventListener('click', (e) => {

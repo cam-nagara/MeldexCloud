@@ -1,3 +1,4 @@
+    }
     const annClientId = msg.annClientId || ('pending-note-' + Date.now().toString(36));
     const noteData = { x: msg.x, y: msg.y, width: 180, height: 100, text: '', html: '', user: getUsername() };
     if (embedded && typeof _dispatchEmbeddedAnnotationMessage === 'function') {
@@ -897,4 +898,3 @@ function trackIframeLoading(iframe, msg, opts) {
   const loading = showLoading(msg || 'ビューアを読み込み中...', { key });
   let done = false;
   let timer = null;
-  const finish = () => {

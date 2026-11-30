@@ -685,7 +685,14 @@
     global.openMedia = function (label, path, mediaType) {
       return showOpenTargetDialog(resolveTarget(path, { label, linkType: mediaType }));
     };
-    global._showFileInfoInDetailPanel = function (_label, path) {
+    global._showFileInfoInDetailPanel = function (pathOrLabel, legacyPathOrMeta, options) {
+      if (options?.contextOnly) {
+        if (options.updateTargetContext !== false) {
+          global.GBOptionTargetContext?.set({ path: pathOrLabel, kind: options.kind || 'page' }, 'standalone-file-info');
+        }
+        return;
+      }
+      const path = typeof legacyPathOrMeta === 'string' ? legacyPathOrMeta : pathOrLabel;
       return openOptionFeature('file_info', path);
     };
     global.addCommentHere = function (override) {

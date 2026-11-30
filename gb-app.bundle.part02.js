@@ -1,3 +1,4 @@
+      if (folderTitle && !folderTitle.querySelector('input')) folderTitle.textContent = exactLabel;
     }
   };
   if (typeof _folderForEachSurface === 'function') _folderForEachSurface(renameFolderSurfacePath);
@@ -897,4 +898,3 @@ function _openInNewTab(label, path, type) {
       const rect = tabEl.getBoundingClientRect();
       if (e.clientX < rect.left + rect.width / 2) {
         tabEl.classList.add('drag-over-left');
-        return;

@@ -1160,7 +1160,7 @@ Object.assign(ScriptNoteEditor.prototype, {
         { label: '', tooltip: '選択と並べ替え', key: 'control' },
         {
           label: 'キャラ名',
-          tooltip: 'キャラ名の書式。見出しで選択中キャラ（未選択なら全キャラ）を一括設定、セルの「…」で個別設定します',
+          tooltip: 'キャラ名の書式。見出しで選択中キャラ（未選択なら全キャラ）を一括設定、セルの書式ボタンで個別設定します',
           key: 'name',
           column: { id: '_character', label: 'キャラ名' },
         },
@@ -1733,7 +1733,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const format = document.createElement('button');
     format.type = 'button';
     format.className = 'sn2-role-style-trigger';
-    format.textContent = '…';
+    format.textContent = '書式';
     format.title = `${editable ? type.name || 'タイプ' : '（なし）'}のタイプ列書式を設定`;
     format.setAttribute('aria-label', format.title);
     format.dataset.e2eId = `scriptnote-type-style-preview-${itemIndex}`;
@@ -1998,7 +1998,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const format = document.createElement('button');
     format.type = 'button';
     format.className = 'sn2-role-style-trigger';
-    format.textContent = '…';
+    format.textContent = '書式';
     format.title = '（なし）の背景色と文字色を設定';
     format.setAttribute('aria-label', format.title);
     format.dataset.e2eId = 'scriptnote-character-style-preview-none';
@@ -2148,7 +2148,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const format = document.createElement('button');
     format.type = 'button';
     format.className = 'sn2-role-style-trigger';
-    format.textContent = '…';
+    format.textContent = '書式';
     format.title = `${character.name || 'キャラ'}の背景色と文字色を設定`;
     format.setAttribute('aria-label', format.title);
     format.dataset.e2eId = `scriptnote-character-style-preview-${index}`;

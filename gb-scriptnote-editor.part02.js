@@ -166,10 +166,11 @@
     };
 
     // 行コントロール（ドラッグハンドル、チェックボックス）。行の追加はハンドルの行メニューから行う。
-    if (visCols._handle !== false) {
+    if (visCols._handle !== false || globalThis.MeldexMobileRowSelection?.isPhone()) {
       const rowId = row.id;
       const handle = document.createElement('div');
       handle.className = 'sn2-handle';
+      if (visCols._handle === false) handle.classList.add('gb-mobile-row-only');
       // 注意: HTML5 draggable は使わない (ドラッグ中 wheel がブロックされるため)。
       // pointer events ベースの自前ドラッグ (_bind 内) で移動を実装する。
       // シナリオ上ではツールチップを出さない（title属性は付けない）
@@ -766,6 +767,33 @@
     if (this._bound) return;
     this._bound = true;
     const host = this.host;
+    this._mobileRows = globalThis.MeldexMobileRowSelection?.bind(host, {
+      surface: 'scenario',
+      tapGutter: true,
+      anchor: () => host.closest('.sn2-main') || host.querySelector('.sn2-scroll'),
+      rows: () => [...host.querySelectorAll('.sn2-row[data-row-id]')].filter(row => row.querySelector('.sn2-row-check')),
+      checked: row => !!this._rowSelection?.has(row.dataset.rowId),
+      scope: () => this.doc,
+      hit: event => {
+        const handle = event.target.closest?.('.sn2-handle');
+        return handle && !event.target.closest('input') ? handle.closest('.sn2-row') : null;
+      },
+      setChecked: (row, selected) => {
+        const id = row.dataset.rowId;
+        const index = this.doc.rows.findIndex(item => item.id === id);
+        if (index >= 0) this._setRowSelectionState(id, index, selected);
+      },
+      clear: sameScope => { if (sameScope) this._clearRowSelection(); },
+      open: (row, anchorRect, event) => {
+        return globalThis.MeldexContextMenuUI?.openAt({
+          items: this._rowHandleMenuItems(row.dataset.rowId),
+          anchorRect,
+          ariaLabel: '行の操作',
+          e2eId: 'sn-row-handle-menu',
+          focusFirst: event.detail === 0,
+        });
+      },
+    });
 
     const blockReadOnlyMutation = (event) => {
       if (!this._readOnly) return;
@@ -777,6 +805,7 @@
     });
     host.addEventListener('pointerdown', (event) => {
       if (!this._readOnly) return;
+      if (event.target.closest?.('.gb-mobile-row-toolbar, .sn2-row-check')) return;
       if (!event.target.closest?.('.sn2-handle, .sn2-col-resizer, button, input, select, [contenteditable="true"]')) return;
       blockReadOnlyMutation(event);
     }, true);

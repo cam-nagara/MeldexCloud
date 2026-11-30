@@ -244,7 +244,7 @@ function _renderTimelineHeaderContent(el, label, options = {}) {
   const e2eKey = encodeURIComponent(String(options.value ?? label ?? 'root')).replace(/%/g, '').slice(0, 64) || 'root';
   btn.setAttribute('data-e2e-id', 'timeline-header-menu-' + (options.kind || 'corner') + '-' + e2eKey);
   btn.draggable = false;
-  btn.innerHTML = typeof lucide === 'function' ? lucide('ellipsis', 12) : '...';
+  btn.innerHTML = typeof lucide === 'function' ? lucide('settings', 12) : '操作';
   btn.addEventListener('pointerdown', ev => ev.stopPropagation());
   btn.addEventListener('click', ev => {
     ev.preventDefault();

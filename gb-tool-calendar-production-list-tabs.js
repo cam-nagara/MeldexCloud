@@ -258,7 +258,7 @@
     moreBtn.className = 'gb-production-list-tab-more';
     moreBtn.dataset.e2eId = 'gb-production-list-tab-more-' + _sanitizeIdPart(opts.sheetName);
     moreBtn.title = 'タブ操作';
-    if (typeof lucide === 'function') moreBtn.innerHTML = lucide('moreHorizontal', 12);
+    if (typeof lucide === 'function') moreBtn.innerHTML = lucide('chevronDown', 12);
     moreBtn.addEventListener('click', event => {
       event.stopPropagation();
       _openMenu(event, _tabMenuItems(opts));

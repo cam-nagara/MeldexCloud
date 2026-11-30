@@ -1,3 +1,4 @@
+  }
   window.dispatchEvent(new CustomEvent('meldex-startup-ready'));
 }
 
@@ -897,4 +898,3 @@ function _selectScreenshotRegionFromCanvas(canvas) {
       variant: 'full-bleed',
       extraClass: 'screenshot-region-shell',
       geometryKey: 'screenshot-region-selector',
-      minWidth: '0',

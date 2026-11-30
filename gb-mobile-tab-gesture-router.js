@@ -97,7 +97,7 @@
         const label = `${tabTitle(tab)}のタブ操作`;
         more.setAttribute('aria-label', label); more.title = label;
         more.setAttribute('aria-haspopup', 'menu'); more.disabled = item.disabled;
-        more.innerHTML = typeof global.lucide === 'function' ? global.lucide('ellipsis', 16) : '…';
+        more.innerHTML = typeof global.lucide === 'function' ? global.lucide('list', 16) : '操作';
         more.addEventListener('click', event => {
           event.preventDefault(); event.stopPropagation();
           closeMenu(menu, trigger, false);

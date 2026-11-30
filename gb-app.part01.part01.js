@@ -336,6 +336,7 @@ function addLongPressHandler(element, handler, options = {}) {
     if (event.button != null && event.button !== 0) return;
     clear();
     clearSuppression();
+    if (options.shouldStart?.(event) === false) return;
     pointerId = event.pointerId;
     startX = event.clientX;
     startY = event.clientY;

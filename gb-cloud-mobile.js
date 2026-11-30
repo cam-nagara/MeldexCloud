@@ -473,7 +473,7 @@
             moreBtn.type = 'button';
             moreBtn.className = 'gb-pane-btn gb-pane-more';
             moreBtn.dataset.e2eId = `pane-${paneId}-actions`;
-            moreBtn.innerHTML = typeof lucide === 'function' ? lucide('moreHorizontal', 12) : '…';
+            moreBtn.innerHTML = typeof lucide === 'function' ? lucide('list', 12) : '操作';
             moreBtn.addEventListener('pointerdown', (e) => {
               e.stopPropagation();
               e.preventDefault();

@@ -81,7 +81,7 @@
     // メニューボタン
     const menuBtn = document.createElement('span');
     menuBtn.className = 'tree-hover-btn';
-    menuBtn.innerHTML = lucide('ellipsis', 14);
+    menuBtn.innerHTML = lucide('list', 14);
     menuBtn.title = 'メニュー';
     menuBtn.dataset.gbTooltip = 'この項目のメニューを開きます';
     // クリック前のホバー中にOS項目を先読みし、開いた時点で揃っている状態にする。

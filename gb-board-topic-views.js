@@ -539,7 +539,7 @@
         const menu = document.createElement('details'); menu.className = 'bd-topic-view-overflow bd-common-view-menu';
         menu.dataset.e2eId = `board-common-view-menu-${refToken}`;
         const summary = document.createElement('summary'); summary.className = 'view-tab-more';
-        summary.innerHTML = typeof global.lucide === 'function' ? global.lucide('moreHorizontal', 14) : '…';
+        summary.innerHTML = typeof global.lucide === 'function' ? global.lucide('chevronDown', 14) : '⌄';
         summary.dataset.e2eId = `board-common-view-menu-trigger-${refToken}`;
         summary.setAttribute('aria-label', `${entry.name}のビュー操作`); menu.appendChild(summary);
         const panel = document.createElement('div'); panel.className = 'bd-topic-view-overflow-menu bd-view-tab-menu';

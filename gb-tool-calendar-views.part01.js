@@ -355,7 +355,7 @@ CalendarComponent.prototype._eventCardMenuHtml = function(ev, context) {
     ev?.id || ev?.external_id || ev?.title || 'event',
   ].join('|');
   const e2eId = `calendar-event-more-${_calEventStableSlug(base)}`;
-  return `<button type="button" class="gb-cal-event-more" data-cal-event-more data-e2e-id="${esc(e2eId)}" draggable="false" title="イベントメニュー" aria-label="イベントメニュー">${lucide('moreHorizontal', 10)}</button>`;
+  return `<button type="button" class="gb-cal-event-more" data-cal-event-more data-e2e-id="${esc(e2eId)}" draggable="false" title="イベントメニュー" aria-label="イベントメニュー">${lucide('list', 10)}</button>`;
 };
 
 CalendarComponent.prototype._monthDayCell = function(dateStr, dayNum, isToday, isOther) {

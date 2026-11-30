@@ -809,7 +809,7 @@ function renderPivot(ctx) {
       const th0MoreBtn = document.createElement('span');
       th0MoreBtn.className = 'th-more-btn entity-th-more-btn';
       th0MoreBtn.dataset.e2eId = _dbE2eId(ctx, 'column-menu', 'entity');
-      th0MoreBtn.innerHTML = lucide('moreHorizontal', 14);
+      th0MoreBtn.innerHTML = lucide('chevronDown', 14);
       th0MoreBtn.title = '列メニュー';
       th0MoreBtn.setAttribute('aria-label', entityColumnLabel + '列メニュー');
       th0MoreBtn.style.cssText = 'position:absolute;right:14px;top:50%;transform:translateY(-50%);opacity:0;padding:2px 3px;border-radius:3px;cursor:pointer;background:var(--bg2);display:inline-flex;align-items:center;transition:opacity 0.1s;z-index:2;';
@@ -950,7 +950,7 @@ function renderPivot(ctx) {
     const moreBtn = document.createElement('span');
     moreBtn.className = 'th-more-btn';
     moreBtn.dataset.e2eId = _dbE2eId(ctx, 'column-menu', p);
-    moreBtn.innerHTML = lucide('moreHorizontal', 14);
+    moreBtn.innerHTML = lucide('chevronDown', 14);
     moreBtn.title = '列メニュー';
     moreBtn.tabIndex = 0;
     moreBtn.setAttribute('role', 'button');

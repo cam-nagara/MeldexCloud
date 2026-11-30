@@ -2072,10 +2072,10 @@ html body[data-mobile-notion-ui="1"] #block-drag-handle,
 html body[data-mobile-notion-ui="1"] #note-block-add,
 html body[data-mobile-notion-ui="1"] #table-row-drag-handle,
 html body[data-mobile-notion-ui="1"] .row-drag-handle,
-html body[data-mobile-notion-ui="1"] .row-select-cb,
+html body[data-mobile-notion-ui="1"] .row-select-cb:not([data-mobile-row-selection] .row-select-cb),
 html body[data-mobile-notion-ui="1"] .row-select-all-cb,
-html body[data-mobile-notion-ui="1"] :is(#pivot-table, .pivot-table, .gb-production-all-flat-table) :is(.col-row-controls, .col-row-controls-header),
-html body[data-mobile-notion-ui="1"] .sn2-row-check,
+html body[data-mobile-notion-ui="1"] :is(#pivot-table, .pivot-table, .gb-production-all-flat-table):not(:has(> tbody[data-mobile-row-surface="sheet"])) :is(.col-row-controls, .col-row-controls-header),
+html body[data-mobile-notion-ui="1"] .sn2-row-check:not([data-mobile-row-selection] .sn2-row-check),
 html body[data-mobile-notion-ui="1"] .sn2-row-handle,
 html body[data-mobile-notion-ui="1"] .sn2-row-add,
 html body[data-mobile-notion-ui="1"] .sn2-drag-handle {
@@ -2083,7 +2083,7 @@ html body[data-mobile-notion-ui="1"] .sn2-drag-handle {
   pointer-events: none !important;
 }
 
-html body[data-mobile-notion-ui="1"] :is(#pivot-table, .pivot-table) {
+html body[data-mobile-notion-ui="1"] :is(#pivot-table, .pivot-table):not(:has(> tbody[data-mobile-row-surface="sheet"])) {
   --db-row-controls-w: 0px !important;
 }
 

@@ -104,6 +104,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       const checkbox = el.querySelector('.sn2-row-check');
       if (checkbox) checkbox.checked = selected;
     });
+    this._mobileRows?.refresh();
   },
 
   // ---------------------------------------------------------------------------
@@ -307,6 +308,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     host.addEventListener('pointerdown', (e) => {
       const cb = e.target.closest?.('.sn2-row-check');
       if (!cb || e.button !== 0) return;
+      if (e.pointerType !== 'mouse' && globalThis.MeldexMobileRowSelection?.isPhone()) return;
       // Shift+クリックはclick側の範囲選択へ渡す。ここでドラッグ選択を開始すると
       // clickを抑止してしまい、折り返し段や縦書きでも複数選択できなくなる。
       if (e.shiftKey) return;

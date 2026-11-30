@@ -340,6 +340,7 @@ function addLongPressHandler(element, handler, options = {}) {
     if (event.button != null && event.button !== 0) return;
     clear();
     clearSuppression();
+    if (options.shouldStart?.(event) === false) return;
     pointerId = event.pointerId;
     startX = event.clientX;
     startY = event.clientY;
@@ -897,4 +898,3 @@ function _renameRuntimePathReferences(oldPath, newPath, exactLabel) {
     const mainSurface = !(typeof _folderIsIndependentSurface === 'function' && _folderIsIndependentSurface());
     if (mainSurface && _folderPath !== previousFolderPath && previousFolderPath === oldPath && exactLabel != null) {
       const folderTitle = document.getElementById('folder-title');
-      if (folderTitle && !folderTitle.querySelector('input')) folderTitle.textContent = exactLabel;

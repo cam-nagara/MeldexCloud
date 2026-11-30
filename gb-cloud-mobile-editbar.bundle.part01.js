@@ -84,7 +84,7 @@
     { id: 'list', label: '箇条書き', icon: 'list', action: () => _execTextCommand('insertUnorderedList') },
     { id: 'text-color', label: '文字色', icon: 'palette', action: (event) => _openColor(event.currentTarget, 'foreColor') },
     { id: 'background-color', label: '背景色', icon: 'highlighter', action: (event) => _openColor(event.currentTarget, 'hiliteColor') },
-    { id: 'more', label: 'その他', icon: 'moreHorizontal', action: _openOverflowSheet },
+    { id: 'more', label: 'その他', icon: 'menu', action: _openOverflowSheet },
   ];
   const INPUTBAR_ITEMS = [
     { id: 'previous', label: '前', icon: 'chevronUp', action: () => _focusPlainInput(-1) },
@@ -107,7 +107,7 @@
     { id: 'sibling', label: '兄弟', icon: 'listPlus', action: () => _boardAddSibling() },
     { id: 'undo', label: '戻す', icon: 'undo2', action: () => _callGlobal('bdUndo') },
     { id: 'fit-all', label: '全体', icon: 'scan', action: () => _callGlobal('bdFitAll') },
-    { id: 'more', label: 'その他', icon: 'moreHorizontal', action: () => _openBoardOverflowSheet() },
+    { id: 'more', label: 'その他', icon: 'menu', action: () => _openBoardOverflowSheet() },
     { id: 'menu', label: 'メニュー', icon: 'menu', action: () => _openMenuSheet() },
   ];
   const BOARD_OVERFLOW_ITEMS = [

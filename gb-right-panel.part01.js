@@ -1484,7 +1484,7 @@ function _jumpToFirstAnnotationLink(a) {
 
 function _appendRpAnnotationActions(container, a) {
   if (!container) return;
-  const more = _rpAnnotationActionButton('ellipsis', 'アノテートの操作');
+  const more = _rpAnnotationActionButton('list', 'アノテートの操作');
   more.dataset.e2eId = 'rp-ann-more-' + (a.id || 'unknown');
   more.dataset.rpAnnAction = 'more';
   more.setAttribute('aria-haspopup', 'menu');

@@ -27,6 +27,7 @@
   let _treeClickBridgeInstalled = false;
   let _createOverlay = null;
   let _itemMenuOverlay = null;
+  const _itemByAction = new WeakMap();
 
   function _isEnabled() {
     return !!window.MeldexCloudMobile?.shouldUseSidebarDrawer?.()
@@ -253,6 +254,12 @@
     upButton.innerHTML = _iconHtml('chevronLeft', 20, '<');
     refreshButton.innerHTML = _iconHtml('refreshCw', 18, '↻');
     _fillLayoutSwitch(pane.querySelector('.cloud-mobile-explorer-layout-switch'));
+    const list = pane.querySelector('.cloud-mobile-explorer-list');
+    const actionFor = event => event.target.closest?.('[role="listitem"]')?.querySelector('.cloud-mobile-explorer-row-menu');
+    window.addLongPressHandler?.(list, event => {
+      const item = _itemByAction.get(actionFor(event));
+      if (item) _openItemMenu(item);
+    }, { shouldStart: event => !event.target.closest?.('.cloud-mobile-explorer-row-menu') && _itemByAction.has(actionFor(event)) });
     upButton.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -630,12 +637,17 @@
     if (_canMutateItem(item)) {
       action.dataset.e2eId = `cloud-mobile-explorer-menu-${itemE2EId}`;
       action.setAttribute('aria-label', (item?.name || item?.label || '無題') + 'の操作');
-      action.innerHTML = _iconHtml('moreHorizontal', 20, '…');
+      action.innerHTML = _iconHtml('list', 20, '操作');
       action.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
         _openItemMenu(item);
       });
+      row.addEventListener('contextmenu', event => {
+        event.preventDefault();
+        _openItemMenu(item);
+      });
+      _itemByAction.set(action, item);
     } else {
       action.dataset.e2eId = `cloud-mobile-explorer-placeholder-${itemE2EId}`;
       action.classList.add('cloud-mobile-explorer-row-menu-placeholder');

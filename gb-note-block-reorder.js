@@ -448,6 +448,7 @@
 
   function _onDocumentTouchStart(e) {
     _lastTouchTs = Date.now();
+    if (global.MeldexMobileRowSelection?.isPhone()) return;
     const nbt = NBT();
     const lr = LR();
     if (!nbt) return;
@@ -523,36 +524,40 @@
     _headingHandleMenuEl = null;
   }
 
-  function _rowActions(editable, block) {
+  function _rowActions(editable, block, targets = [block]) {
     return [['duplicate-row', '複製', 'copy'], ['delete-row', '削除', 'trash-2']].map(([id, label, icon]) => ({
       id, label, icon,
       action: () => {
-        if (!block.isConnected || !editable.contains(block)) return;
+        const live = targets.filter(target => target.isConnected && editable.contains(target));
+        if (!live.length) return;
         const result = _commitRowOperation(editable, () => {
           const wrapped = editable.id === 'page-content' && !!editable.querySelector('section.heading-section');
           if (wrapped) global.unwrapHeadingSections?.(editable);
           let next;
-          if (id === 'duplicate-row') {
-            next = block.cloneNode(true);
-            next.removeAttribute('id');
-            next.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
-            next.querySelectorAll('._nl-id,.cmt-badge').forEach(el => el.remove());
-            next.querySelectorAll('mark.cmt-highlight').forEach(mark => mark.replaceWith(...mark.childNodes));
-            for (const el of [next, ...next.querySelectorAll('.cmt-line-highlight')]) {
-              if (el.classList.contains('cmt-line-highlight')) {
-                el.removeAttribute('title'); delete el.dataset.gbTooltip; delete el.dataset.gbNativeTitle;
+          for (const target of live) {
+            if (!editable.contains(target)) continue;
+            if (id === 'duplicate-row') {
+              next = target.cloneNode(true);
+              next.removeAttribute('id');
+              next.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
+              next.querySelectorAll('._nl-id,.cmt-badge').forEach(el => el.remove());
+              next.querySelectorAll('mark.cmt-highlight').forEach(mark => mark.replaceWith(...mark.childNodes));
+              for (const el of [next, ...next.querySelectorAll('.cmt-line-highlight')]) {
+                if (el.classList.contains('cmt-line-highlight')) {
+                  el.removeAttribute('title'); delete el.dataset.gbTooltip; delete el.dataset.gbNativeTitle;
+                }
+                el.classList.remove('cmt-line-highlight');
+                for (const key of Object.keys(el.dataset)) if (key.startsWith('cmt')) delete el.dataset[key];
               }
-              el.classList.remove('cmt-line-highlight');
-              for (const key of Object.keys(el.dataset)) if (key.startsWith('cmt')) delete el.dataset[key];
+              target.after(next);
+            } else {
+              next = target.nextElementSibling || target.previousElementSibling;
+              const parent = target.parentElement;
+              target.remove();
+              if (parent !== editable && /^(UL|OL)$/.test(parent.tagName) && !parent.children.length) parent.remove();
             }
-            block.after(next);
-          } else {
-            next = block.nextElementSibling || block.previousElementSibling;
-            const parent = block.parentElement;
-            block.remove();
-            if (parent !== editable && /^(UL|OL)$/.test(parent.tagName) && !parent.children.length) parent.remove();
-            if (!editable.firstChild) { next = document.createElement('p'); next.appendChild(document.createElement('br')); editable.appendChild(next); }
           }
+          if (!editable.firstChild) { next = document.createElement('p'); next.appendChild(document.createElement('br')); editable.appendChild(next); }
           if (wrapped) global.wrapHeadingSections?.(editable);
           return { ok: true, block: next || editable };
         });
@@ -913,6 +918,138 @@
   // レベルの委譲で横断的にカバーするため、ホストごとの個別バインドは不要。
   // 旧実装は #page-content にのみ pc._blockDragInit フラグでバインドしており、
   // 詳細パネル内ノート・エンティティ自由記述ではハンドル自体が出なかった。
+  function bindMobileSelection(editable) {
+    const selection = global.MeldexMobileRowSelection;
+    if (!editable || !selection || editable._noteMobileRows) return;
+    const controls = new Map();
+    const rows = () => (LR()?.listRows(editable) || []).filter(row => row.getClientRects().length);
+    const isSelected = row => _selectedBlocks.has(row);
+    const setSelected = (row, value) => {
+      if (value) _selectedBlocks.add(row);
+      else _selectedBlocks.delete(row);
+    };
+    const clearControls = () => {
+      for (const control of controls.values()) control.remove();
+      controls.clear();
+    };
+    const render = () => {
+      const bounds = editable.getBoundingClientRect();
+      const vertical = _axis(editable).vertical;
+      const top = Math.max(0, bounds.top);
+      const left = Math.max(0, bounds.left);
+      const bottom = Math.min(innerHeight, bounds.bottom);
+      const right = Math.min(innerWidth, bounds.right);
+      const intersects = rect => rect && rect.bottom > top && rect.top < bottom
+        && rect.right > left && rect.left < right && rect.width > 0 && rect.height > 0;
+      const shown = new Map();
+      // Read geometry before inserting or moving the fixed controls.
+      for (const row of LR()?.listRows(editable) || []) {
+        if (!intersects(row.getBoundingClientRect())) continue;
+        const rect = LR().rowOwnRect(row, editable);
+        if (intersects(rect)) shown.set(row, rect);
+      }
+      for (const [row, rect] of shown) {
+        let label = controls.get(row);
+        if (!label) {
+          label = document.createElement('label');
+          label.className = 'gb-note-row-checkbox';
+          const input = document.createElement('input');
+          input.type = 'checkbox';
+          input.className = 'gb-check';
+          input.addEventListener('change', () => {
+            setSelected(row, input.checked);
+            editable._noteMobileRows.refresh();
+          });
+          label.append(input);
+          controls.set(row, label);
+          document.body.append(label);
+        }
+        const input = label.firstElementChild;
+        input.checked = isSelected(row);
+        input.setAttribute('aria-label', `行を選択: ${row.textContent.trim().slice(0, 40) || '空行'}`);
+        label.style.left = `${Math.max(bounds.left, vertical ? rect.left : rect.left - 44)}px`;
+        label.style.top = `${Math.max(bounds.top, vertical ? rect.top - 44 : rect.top)}px`;
+        label.style.width = vertical ? `${rect.width}px` : '44px';
+        label.style.height = vertical ? '44px' : `${rect.height}px`;
+      }
+      for (const [row, control] of controls) {
+        if (shown.has(row)) continue;
+        control.remove();
+        controls.delete(row);
+        if (!row.isConnected) _selectedBlocks.delete(row);
+      }
+    };
+    editable._noteMobileRows = selection.bind(editable, {
+      surface: 'note',
+      anchor: () => editable.closest('.note-editor-body') || editable,
+      rows,
+      checked: isSelected,
+      selectedCount: () => {
+        let count = 0;
+        for (const row of _selectedBlocks) {
+          if (editable.contains(row) && row.getClientRects().length) count++;
+        }
+        return count;
+      },
+      scope: () => editable.dataset.path || editable.dataset.filePath || '',
+      hit: event => {
+        if (event.target.closest?.('input, button, a, img, table')) return null;
+        const row = LR()?.rowAtPoint(editable, event);
+        if (!row) return null;
+        const rect = LR().rowOwnRect(row, editable);
+        return (_axis(editable).vertical ? event.clientY < rect.top : event.clientX < rect.left) ? row : null;
+      },
+      rect: row => LR().rowOwnRect(row, editable),
+      setChecked: setSelected,
+      clear: () => {
+        for (const row of _selectedBlocks) {
+          if (editable.contains(row) || !row.isConnected) _selectedBlocks.delete(row);
+        }
+      },
+      hide: clearControls,
+      render,
+      open: (row, anchorRect, event) => {
+        const allRows = rows();
+        const checked = isSelected(row) ? allRows.filter(isSelected) : [row];
+        const targets = checked.filter(target => !checked.some(other => other !== target && other.contains(target)));
+        const writable = NBT()?.isEditableWritable(editable);
+        const moving = new Set(targets);
+        const moveItems = ['up', 'down'].map(direction => ({
+          icon: direction === 'up' ? 'arrowUp' : 'arrowDown',
+          label: direction === 'up' ? '上へ移動' : '下へ移動',
+          e2eId: direction === 'up' ? 'note-row-action-move-up' : 'note-row-action-move-down',
+          disabled: !writable,
+          action: () => _commitRowOperation(editable, () => {
+            const inOrder = direction === 'up' ? targets : targets.slice().reverse();
+            let result = null;
+            for (const target of inOrder) {
+              const order = LR().listRows(editable);
+              const index = order.indexOf(target);
+              const neighbor = order[index + (direction === 'up' ? -1 : 1)];
+              if (index < 0 || !neighbor || moving.has(neighbor)) continue;
+              const next = LR().moveRow(editable, target, direction);
+              if (next.ok) result = next;
+            }
+            return result;
+          }),
+        }));
+        const items = _rowActions(editable, row, targets).map(item => ({
+          ...item,
+          label: targets.length > 1 ? `${targets.length}行を${item.label}` : item.label,
+          danger: item.id === 'delete-row',
+          disabled: !writable,
+        }));
+        return global.MeldexContextMenuUI?.openAt({
+          items: [...moveItems, { type: 'separator' }, ...items],
+          anchorRect,
+          ariaLabel: '行の操作',
+          e2eId: 'note-row-actions',
+          focusFirst: event.detail === 0,
+        });
+      },
+    });
+  }
+
   let _initialized = false;
   function initHandle() {
     if (_initialized) return;
@@ -920,6 +1057,7 @@
     _ensureHandle();
     document.addEventListener('mousemove', _onDocumentMouseMove);
     document.addEventListener('touchstart', _onDocumentTouchStart, { passive: true });
+    document.querySelectorAll(NBT()?.EDITABLE_SELECTOR || '#page-content').forEach(bindMobileSelection);
   }
 
   if (document.readyState === 'loading') {
@@ -933,6 +1071,7 @@
     resolveBlockAt,
     adjacentBlock,
     initHandle,
+    bindMobileSelection,
     _debug: {
       get activeDrag() { return _activeDrag; },
       get hoverTarget() { return _hoverTargetBlock; },

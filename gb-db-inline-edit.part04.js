@@ -969,14 +969,14 @@ function _dbSelectRowRangeByKeyboard(table, keyCell, targetIndex) {
   setActiveCell(rows[targetIndex].querySelector('td.col-row-controls'), { preserveRange: true });
 }
 
-function _dbMoveRowsByKeyboard(table, keyCell, direction) {
+function _dbMoveRowsByKeyboard(table, keyCell, direction, targetIds) {
   const ctx = typeof _dbPaneContextFromEvent === 'function' ? _dbPaneContextFromEvent(table, { dbPath: state.currentDbPath }) : _currentPaneState();
   const dbPath = ctx?.dbPath || state.currentDbPath;
   if (!ctx || !dbPath) return;
   const rows = _dbVisibleDataRows(table);
   const currentName = keyCell.closest('tr')?.dataset?.entityName;
   const selected = ctx._selectedEntities;
-  const moving = new Set(selected?.has?.(currentName) ? [...selected] : [currentName]);
+  const moving = new Set(targetIds || (selected?.has?.(currentName) ? [...selected] : [currentName]));
   const cfg = getDbViewConfig(dbPath);
   const view = typeof _getCurrentDbViewConfigEntryFromConfig === 'function' ? _getCurrentDbViewConfigEntryFromConfig(cfg, { ctx }) : null;
   const target = view || cfg;
@@ -997,6 +997,7 @@ function _dbMoveRowsByKeyboard(table, keyCell, direction) {
   saveDbViewConfig(dbPath, cfg);
   renderPivot(ctx);
   if (typeof _dbUndoManualOrder === 'function') _dbUndoManualOrder(dbPath, [...moving], oldOrder, oldSortConfig, order, ctx);
+  if (targetIds) return;
   setTimeout(() => {
     const nextRow = [...(_paneEl(ctx, '#' + (ctx.tableId || 'pivot-table'))?.querySelectorAll('tr[data-entity-name]') || [])]
       .find(row => row.dataset.entityName === currentName);

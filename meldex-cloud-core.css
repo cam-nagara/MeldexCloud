@@ -40473,10 +40473,10 @@ html body[data-mobile-notion-ui="1"] #block-drag-handle,
 html body[data-mobile-notion-ui="1"] #note-block-add,
 html body[data-mobile-notion-ui="1"] #table-row-drag-handle,
 html body[data-mobile-notion-ui="1"] .row-drag-handle,
-html body[data-mobile-notion-ui="1"] .row-select-cb,
+html body[data-mobile-notion-ui="1"] .row-select-cb:not([data-mobile-row-selection] .row-select-cb),
 html body[data-mobile-notion-ui="1"] .row-select-all-cb,
-html body[data-mobile-notion-ui="1"] :is(#pivot-table, .pivot-table, .gb-production-all-flat-table) :is(.col-row-controls, .col-row-controls-header),
-html body[data-mobile-notion-ui="1"] .sn2-row-check,
+html body[data-mobile-notion-ui="1"] :is(#pivot-table, .pivot-table, .gb-production-all-flat-table):not(:has(> tbody[data-mobile-row-surface="sheet"])) :is(.col-row-controls, .col-row-controls-header),
+html body[data-mobile-notion-ui="1"] .sn2-row-check:not([data-mobile-row-selection] .sn2-row-check),
 html body[data-mobile-notion-ui="1"] .sn2-row-handle,
 html body[data-mobile-notion-ui="1"] .sn2-row-add,
 html body[data-mobile-notion-ui="1"] .sn2-drag-handle {
@@ -40484,7 +40484,7 @@ html body[data-mobile-notion-ui="1"] .sn2-drag-handle {
   pointer-events: none !important;
 }
 
-html body[data-mobile-notion-ui="1"] :is(#pivot-table, .pivot-table) {
+html body[data-mobile-notion-ui="1"] :is(#pivot-table, .pivot-table):not(:has(> tbody[data-mobile-row-surface="sheet"])) {
   --db-row-controls-w: 0px !important;
 }
 
@@ -41711,6 +41711,114 @@ body[data-mobile-notion-ui="1"][data-mn-layout="fold"] #ann-toolbar.visible {
   z-index: calc(var(--mn-z-chrome) + 15) !important;
   border-radius: 12px !important;
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45) !important;
+}
+
+.gb-mobile-row-toolbar {
+  display: none;
+}
+
+.gb-mobile-row-only {
+  display: none !important;
+}
+
+@media (max-width: 640px), (pointer: coarse) and (max-width: 960px) {
+  .gb-mobile-row-toolbar {
+    position: sticky;
+    inset-inline-start: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--ui-space-3);
+    inline-size: fit-content;
+    max-inline-size: 100%;
+    flex: none;
+    flex-wrap: wrap;
+    background: var(--bg);
+    z-index: 2;
+  }
+
+  .gb-mobile-row-toolbar > .gb-btn {
+    min-block-size: var(--ui-h-touch, 44px);
+    min-inline-size: var(--ui-h-touch, 44px);
+    padding-inline: var(--ui-space-4);
+    touch-action: manipulation;
+  }
+
+  .gb-mobile-row-toolbar:has(+ [style*='display: none']),
+  .gb-mobile-row-toolbar[hidden],
+  .gb-mobile-row-toolbar > [hidden] {
+    display: none !important;
+  }
+
+  table:has(> tbody[data-mobile-row-surface="sheet"]) > thead .row-select-all-cb,
+  [data-mobile-row-surface="sheet"] .row-drag-handle,
+  [data-mobile-row-surface="sheet"]:not([data-mobile-row-selection]) .row-select-cb,
+  [data-mobile-row-surface="sheet-tree"] :is(.db-tree-grip, .row-select-all-cb),
+  [data-mobile-row-surface="sheet-tree"]:not([data-mobile-row-selection]) .row-select-cb,
+  [data-mobile-row-surface="scenario"] .sn2-row-grip,
+  [data-mobile-row-surface="scenario"]:not([data-mobile-row-selection]) .sn2-row-check,
+  #block-drag-handle,
+  .note-row-control-handle,
+  .note-row-select-cb {
+    display: none !important;
+  }
+
+  [data-mobile-row-surface] :is(.col-row-controls, .sn2-handle, .db-tree-name-cell) {
+    touch-action: manipulation;
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+
+  [data-mobile-row-selection] :is(.row-select-cb, .sn2-row-check) {
+    position: relative;
+    inset: auto;
+    display: block !important;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+    flex: 0 0 auto;
+    margin: 0 auto;
+  }
+
+  [data-mobile-row-surface="sheet-tree"]:not([data-mobile-row-selection]) .db-tree-name-cell::before {
+    content: "";
+    flex: 0 0 var(--ui-space-5);
+  }
+
+  [data-mobile-row-surface="scenario"]:not([data-mobile-row-selection]) [data-e2e-id^="sn2-header-select-menu-trigger"] {
+    visibility: hidden;
+  }
+
+  [data-mobile-row-selection] :is(.col-row-controls, .sn2-handle) {
+    min-inline-size: var(--ui-h-touch, 44px);
+  }
+
+  table:has(> tbody[data-mobile-row-surface="sheet"]) {
+    --db-row-controls-w: 22px !important;
+  }
+
+  table:has(> tbody[data-mobile-row-selection]) {
+    --db-row-controls-w: var(--ui-h-touch, 44px) !important;
+  }
+
+  [data-mobile-row-surface="scenario"] .gb-mobile-row-only {
+    display: flex !important;
+  }
+
+  [data-mobile-row-surface="note"] {
+    padding-inline-start: max(22px, var(--note-padding-left, 0px)) !important;
+  }
+}
+
+.gb-note-row-checkbox {
+  position: fixed;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  inline-size: var(--ui-h-touch, 44px);
+  touch-action: manipulation;
+}
+
+[data-mobile-row-surface="note"][data-mobile-row-selection] {
+  padding-inline-start: max(48px, var(--note-padding-left, 0px)) !important;
 }
 
 /* gb-view-tabs.css: ツールバー下のビュータブ（共通部品 MeldexViewTabs）

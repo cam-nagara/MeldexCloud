@@ -644,7 +644,9 @@
     };
     host.addEventListener('contextmenu', _onScriptnoteTextCtx);
     if (typeof addLongPressHandler === 'function') {
-      addLongPressHandler(host, _onScriptnoteTextCtx);
+      addLongPressHandler(host, _onScriptnoteTextCtx, {
+        shouldStart: event => !globalThis.MeldexMobileRowSelection?.isPhone() || !event.target.closest?.('.sn2-text, .sn2-handle'),
+      });
     }
 
     host.addEventListener('focusout', (e) => {
@@ -725,6 +727,7 @@
 
     host.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
+      if (globalThis.MeldexMobileRowSelection?.isPhone()) return;
       const handle = e.target.closest?.('.sn2-handle');
       if (!handle) return;
       // チェックボックスはドラッグ対象外

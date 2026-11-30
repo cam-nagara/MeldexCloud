@@ -2551,10 +2551,11 @@ class ScriptNoteEditor {
     };
 
     // 行コントロール（ドラッグハンドル、チェックボックス）。行の追加はハンドルの行メニューから行う。
-    if (visCols._handle !== false) {
+    if (visCols._handle !== false || globalThis.MeldexMobileRowSelection?.isPhone()) {
       const rowId = row.id;
       const handle = document.createElement('div');
       handle.className = 'sn2-handle';
+      if (visCols._handle === false) handle.classList.add('gb-mobile-row-only');
       // 注意: HTML5 draggable は使わない (ドラッグ中 wheel がブロックされるため)。
       // pointer events ベースの自前ドラッグ (_bind 内) で移動を実装する。
       // シナリオ上ではツールチップを出さない（title属性は付けない）
@@ -3151,6 +3152,33 @@ class ScriptNoteEditor {
     if (this._bound) return;
     this._bound = true;
     const host = this.host;
+    this._mobileRows = globalThis.MeldexMobileRowSelection?.bind(host, {
+      surface: 'scenario',
+      tapGutter: true,
+      anchor: () => host.closest('.sn2-main') || host.querySelector('.sn2-scroll'),
+      rows: () => [...host.querySelectorAll('.sn2-row[data-row-id]')].filter(row => row.querySelector('.sn2-row-check')),
+      checked: row => !!this._rowSelection?.has(row.dataset.rowId),
+      scope: () => this.doc,
+      hit: event => {
+        const handle = event.target.closest?.('.sn2-handle');
+        return handle && !event.target.closest('input') ? handle.closest('.sn2-row') : null;
+      },
+      setChecked: (row, selected) => {
+        const id = row.dataset.rowId;
+        const index = this.doc.rows.findIndex(item => item.id === id);
+        if (index >= 0) this._setRowSelectionState(id, index, selected);
+      },
+      clear: sameScope => { if (sameScope) this._clearRowSelection(); },
+      open: (row, anchorRect, event) => {
+        return globalThis.MeldexContextMenuUI?.openAt({
+          items: this._rowHandleMenuItems(row.dataset.rowId),
+          anchorRect,
+          ariaLabel: '行の操作',
+          e2eId: 'sn-row-handle-menu',
+          focusFirst: event.detail === 0,
+        });
+      },
+    });
 
     const blockReadOnlyMutation = (event) => {
       if (!this._readOnly) return;
@@ -3162,6 +3190,7 @@ class ScriptNoteEditor {
     });
     host.addEventListener('pointerdown', (event) => {
       if (!this._readOnly) return;
+      if (event.target.closest?.('.gb-mobile-row-toolbar, .sn2-row-check')) return;
       if (!event.target.closest?.('.sn2-handle, .sn2-col-resizer, button, input, select, [contenteditable="true"]')) return;
       blockReadOnlyMutation(event);
     }, true);
@@ -4267,7 +4296,9 @@ class ScriptNoteEditor {
     };
     host.addEventListener('contextmenu', _onScriptnoteTextCtx);
     if (typeof addLongPressHandler === 'function') {
-      addLongPressHandler(host, _onScriptnoteTextCtx);
+      addLongPressHandler(host, _onScriptnoteTextCtx, {
+        shouldStart: event => !globalThis.MeldexMobileRowSelection?.isPhone() || !event.target.closest?.('.sn2-text, .sn2-handle'),
+      });
     }
 
     host.addEventListener('focusout', (e) => {
@@ -4348,6 +4379,7 @@ class ScriptNoteEditor {
 
     host.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
+      if (globalThis.MeldexMobileRowSelection?.isPhone()) return;
       const handle = e.target.closest?.('.sn2-handle');
       if (!handle) return;
       // チェックボックスはドラッグ対象外
@@ -7130,6 +7162,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       const checkbox = el.querySelector('.sn2-row-check');
       if (checkbox) checkbox.checked = selected;
     });
+    this._mobileRows?.refresh();
   },
 
   // ---------------------------------------------------------------------------
@@ -7333,6 +7366,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     host.addEventListener('pointerdown', (e) => {
       const cb = e.target.closest?.('.sn2-row-check');
       if (!cb || e.button !== 0) return;
+      if (e.pointerType !== 'mouse' && globalThis.MeldexMobileRowSelection?.isPhone()) return;
       // Shift+クリックはclick側の範囲選択へ渡す。ここでドラッグ選択を開始すると
       // clickを抑止してしまい、折り返し段や縦書きでも複数選択できなくなる。
       if (e.shiftKey) return;
@@ -12489,7 +12523,7 @@ Object.assign(ScriptNoteEditor.prototype, {
         { label: '', tooltip: '選択と並べ替え', key: 'control' },
         {
           label: 'キャラ名',
-          tooltip: 'キャラ名の書式。見出しで選択中キャラ（未選択なら全キャラ）を一括設定、セルの「…」で個別設定します',
+          tooltip: 'キャラ名の書式。見出しで選択中キャラ（未選択なら全キャラ）を一括設定、セルの書式ボタンで個別設定します',
           key: 'name',
           column: { id: '_character', label: 'キャラ名' },
         },
@@ -13062,7 +13096,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const format = document.createElement('button');
     format.type = 'button';
     format.className = 'sn2-role-style-trigger';
-    format.textContent = '…';
+    format.textContent = '書式';
     format.title = `${editable ? type.name || 'タイプ' : '（なし）'}のタイプ列書式を設定`;
     format.setAttribute('aria-label', format.title);
     format.dataset.e2eId = `scriptnote-type-style-preview-${itemIndex}`;
@@ -13327,7 +13361,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const format = document.createElement('button');
     format.type = 'button';
     format.className = 'sn2-role-style-trigger';
-    format.textContent = '…';
+    format.textContent = '書式';
     format.title = '（なし）の背景色と文字色を設定';
     format.setAttribute('aria-label', format.title);
     format.dataset.e2eId = 'scriptnote-character-style-preview-none';
@@ -13477,7 +13511,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const format = document.createElement('button');
     format.type = 'button';
     format.className = 'sn2-role-style-trigger';
-    format.textContent = '…';
+    format.textContent = '書式';
     format.title = `${character.name || 'キャラ'}の背景色と文字色を設定`;
     format.setAttribute('aria-label', format.title);
     format.dataset.e2eId = `scriptnote-character-style-preview-${index}`;
@@ -14431,7 +14465,7 @@ Object.assign(ScriptNoteEditor.prototype, {
           applyDynStyle(labelDiv, dynStyle);
           td.appendChild(labelDiv);
           const fmtBtn = document.createElement('button');
-          fmtBtn.type = 'button'; fmtBtn.textContent = '…'; fmtBtn.title = '書式設定';
+          fmtBtn.type = 'button'; fmtBtn.textContent = '書式'; fmtBtn.title = '書式設定';
           fmtBtn.className = 'sn2-detail-cell-fmt-btn';
           fmtBtn.addEventListener('click', (e) => { e.stopPropagation(); this._showCellStylePopup(td, chara, col.id, panelContainer); });
           td.appendChild(fmtBtn);
@@ -14474,7 +14508,7 @@ Object.assign(ScriptNoteEditor.prototype, {
           td.appendChild(nameInput);
           // ホバー時に表示する「…」ボタン
           const fmtBtn = document.createElement('button');
-          fmtBtn.type = 'button'; fmtBtn.textContent = '…'; fmtBtn.title = '書式設定';
+          fmtBtn.type = 'button'; fmtBtn.textContent = '書式'; fmtBtn.title = '書式設定';
           fmtBtn.className = 'sn2-detail-cell-fmt-btn';
           fmtBtn.addEventListener('click', (e) => { e.stopPropagation(); this._showCellStylePopup(td, chara, col.id, panelContainer); });
           td.appendChild(fmtBtn);

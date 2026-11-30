@@ -494,6 +494,8 @@ async function confirmNoteTableDelete(message, editable) {
 function _noteCtxMenuHandler(e, contextOverride) {
   const editable = (contextOverride && contextOverride.editable) || e.currentTarget;
   if (!editable || editable.contentEditable !== 'true') return;
+  if (!contextOverride && editable._noteMobileRows && window.MeldexMobileRowSelection?.isPhone()
+      && (e.pointerType === 'touch' || e.sourceCapabilities?.firesTouchEvents)) return;
   e.preventDefault();
   closeColHeaderMenu();
   document.querySelectorAll('.gb-context-menu').forEach(m => m.remove());
@@ -784,7 +786,10 @@ function bindNoteEditorContextMenu(el) {
   el._noteCtxMenuAttached = true;
   el.addEventListener('contextmenu', _noteCtxMenuHandler);
   // タッチ/ペンの長押しでも同じハンドラを発火
-  if (typeof addLongPressHandler === 'function') addLongPressHandler(el, _noteCtxMenuHandler);
+  if (typeof addLongPressHandler === 'function') addLongPressHandler(el, _noteCtxMenuHandler, {
+    shouldStart: () => !el._noteMobileRows || !window.MeldexMobileRowSelection?.isPhone(),
+  });
+  window.MeldexNoteBlockReorder?.bindMobileSelection(el);
 }
 
 // 静的要素に初期バインド（#dp-editable は gb-detail-panel.part02.js の _dpBindAutoSave で動的バインド）

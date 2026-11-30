@@ -361,7 +361,7 @@ Object.assign(ScriptNoteEditor.prototype, {
           applyDynStyle(labelDiv, dynStyle);
           td.appendChild(labelDiv);
           const fmtBtn = document.createElement('button');
-          fmtBtn.type = 'button'; fmtBtn.textContent = '…'; fmtBtn.title = '書式設定';
+          fmtBtn.type = 'button'; fmtBtn.textContent = '書式'; fmtBtn.title = '書式設定';
           fmtBtn.className = 'sn2-detail-cell-fmt-btn';
           fmtBtn.addEventListener('click', (e) => { e.stopPropagation(); this._showCellStylePopup(td, chara, col.id, panelContainer); });
           td.appendChild(fmtBtn);
@@ -404,7 +404,7 @@ Object.assign(ScriptNoteEditor.prototype, {
           td.appendChild(nameInput);
           // ホバー時に表示する「…」ボタン
           const fmtBtn = document.createElement('button');
-          fmtBtn.type = 'button'; fmtBtn.textContent = '…'; fmtBtn.title = '書式設定';
+          fmtBtn.type = 'button'; fmtBtn.textContent = '書式'; fmtBtn.title = '書式設定';
           fmtBtn.className = 'sn2-detail-cell-fmt-btn';
           fmtBtn.addEventListener('click', (e) => { e.stopPropagation(); this._showCellStylePopup(td, chara, col.id, panelContainer); });
           td.appendChild(fmtBtn);

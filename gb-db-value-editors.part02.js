@@ -385,7 +385,7 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
   moreBtn.type = 'button';
   moreBtn.className = 'cell-value-more';
   moreBtn.style.cssText = 'position:absolute;right:2px;top:50%;transform:translateY(-50%);display:none;cursor:pointer;padding:0 2px;color:var(--fg2);background:var(--bg3);border:0;border-radius:3px;z-index:2;';
-  moreBtn.innerHTML = lucide('ellipsis', 12);
+  moreBtn.innerHTML = lucide('chevronDown', 12);
   moreBtn.title = 'メニュー';
   moreBtn.setAttribute('aria-label', '候補値のメニュー');
   moreBtn.dataset.e2eId = _typedCellControlE2eId('value-more', entityPath, propName)

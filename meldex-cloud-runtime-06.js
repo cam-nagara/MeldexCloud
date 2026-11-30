@@ -7034,7 +7034,7 @@
         const menu = document.createElement('details'); menu.className = 'bd-topic-view-overflow bd-common-view-menu';
         menu.dataset.e2eId = `board-common-view-menu-${refToken}`;
         const summary = document.createElement('summary'); summary.className = 'view-tab-more';
-        summary.innerHTML = typeof global.lucide === 'function' ? global.lucide('moreHorizontal', 14) : '…';
+        summary.innerHTML = typeof global.lucide === 'function' ? global.lucide('chevronDown', 14) : '⌄';
         summary.dataset.e2eId = `board-common-view-menu-trigger-${refToken}`;
         summary.setAttribute('aria-label', `${entry.name}のビュー操作`); menu.appendChild(summary);
         const panel = document.createElement('div'); panel.className = 'bd-topic-view-overflow-menu bd-view-tab-menu';
@@ -16107,7 +16107,7 @@ const GBLayout = (() => {
       tabMoreBtn.setAttribute('aria-haspopup', 'menu');
       tabMoreBtn.setAttribute('aria-expanded', 'false');
       tabMoreBtn.draggable = false;
-      tabMoreBtn.innerHTML = lucide('moreHorizontal', 14);
+      tabMoreBtn.innerHTML = lucide('list', 14);
       tabMoreBtn.addEventListener('pointerdown', (e) => {
         e.stopPropagation();
       });
@@ -16252,7 +16252,7 @@ const GBLayout = (() => {
     moreBtn.setAttribute('aria-label', mobileMainTabActions ? `${activeTabTitle}のタブ操作` : moreBtn.title);
     moreBtn.setAttribute('aria-haspopup', 'menu');
     moreBtn.setAttribute('aria-expanded', 'false');
-    moreBtn.innerHTML = lucide('moreHorizontal', 12);
+    moreBtn.innerHTML = lucide('list', 12);
     // pointerdown で即反応（span だと click が拾われないケースがあったため button に変更）
     moreBtn.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
@@ -26421,7 +26421,7 @@ CalendarComponent.prototype._eventCardMenuHtml = function(ev, context) {
     ev?.id || ev?.external_id || ev?.title || 'event',
   ].join('|');
   const e2eId = `calendar-event-more-${_calEventStableSlug(base)}`;
-  return `<button type="button" class="gb-cal-event-more" data-cal-event-more data-e2e-id="${esc(e2eId)}" draggable="false" title="イベントメニュー" aria-label="イベントメニュー">${lucide('moreHorizontal', 10)}</button>`;
+  return `<button type="button" class="gb-cal-event-more" data-cal-event-more data-e2e-id="${esc(e2eId)}" draggable="false" title="イベントメニュー" aria-label="イベントメニュー">${lucide('list', 10)}</button>`;
 };
 
 CalendarComponent.prototype._monthDayCell = function(dateStr, dayNum, isToday, isOther) {
@@ -65263,7 +65263,7 @@ function createScriptNoteRowIdSet(doc) {
         summary.className = 'gb-view-tab-more';
         summary.dataset.e2eId = `${prefix}-menu-trigger-${refToken}`;
         summary.setAttribute('aria-label', `${view.name || 'ビュー'}のビュー操作`);
-        summary.innerHTML = icon('moreHorizontal', 14) || '…';
+        summary.innerHTML = icon('chevronDown', 14) || '⌄';
         const panel = document.createElement('div');
         panel.className = 'gb-view-tab-menu-panel';
         panel.setAttribute('role', 'menu');
@@ -100150,7 +100150,7 @@ async function renderChatCostSettings(root) {
 /* gb-settings.part05.js: appearance tab theme editor integration */
 
 function _settingsThemeMenuButton() {
-  const icon = typeof lucide === 'function' ? lucide('moreHorizontal', 16) : '…';
+  const icon = typeof lucide === 'function' ? lucide('settings', 16) : '操作';
   return `<button type="button" class="bd-detail-style-action settings-theme-preset-menu-button" data-action="openSettingsThemeMenu(this)" data-e2e-id="settings-theme-preset-menu" title="テーマプリセットの操作" aria-label="テーマプリセットの操作" aria-haspopup="menu" aria-expanded="false">${icon}</button>`;
 }
 
@@ -107726,7 +107726,7 @@ async function resetLayoutToDefault() {
       </div>
       <div class="gb-field-row" style="justify-content:flex-start;flex-wrap:wrap;">
         <button type="button" id="x-bookmarks-sync" class="gb-btn gb-btn-sm gb-btn-primary">${icon('download', 14)} 差分を保存（有料）</button>
-        <button type="button" id="x-bookmarks-maintenance" class="gb-btn gb-btn-sm gb-btn-quiet" aria-haspopup="menu" aria-expanded="false">${icon('ellipsis', 14)} メンテナンス</button>
+        <button type="button" id="x-bookmarks-maintenance" class="gb-btn gb-btn-sm gb-btn-quiet" aria-haspopup="menu" aria-expanded="false">${icon('settings', 14)} メンテナンス</button>
       </div>
       <div id="x-bookmarks-last-sync" class="gb-section-desc">前回保存: なし</div>
       <div id="x-bookmarks-status-message" class="gb-section-desc" role="status" aria-live="polite"></div>
@@ -113837,7 +113837,7 @@ async function resetLayoutToDefault() {
         'tag-management-group-visibility-' + safeKeyPart(group.id),
       ),
       iconButton('plus', 'タグまたはサブグループを追加', event => openAddMenu(event.currentTarget, group.id), '', 'tag-management-group-add-' + safeKeyPart(group.id), { menu: true }),
-      iconButton('ellipsis', 'グループの操作', event => openGroupMenu(event.currentTarget, group), '', 'tag-management-group-menu-' + safeKeyPart(group.id), { menu: true }),
+      iconButton('list', 'グループの操作', event => openGroupMenu(event.currentTarget, group), '', 'tag-management-group-menu-' + safeKeyPart(group.id), { menu: true }),
     );
     head.appendChild(actions);
     head.addEventListener('click', event => {
@@ -113909,7 +113909,7 @@ async function resetLayoutToDefault() {
     }) || rowLabel(tag.name || '', false, effectiveTagColor(tag, groupsById)));
     const sourceCount = typeof tag.source_count === 'number' && tag.source_count > 0 ? tag.source_count : 0;
     if (sourceCount) row.appendChild(rowCount(sourceCount));
-    row.appendChild(iconButton('ellipsis', 'タグの操作', event => openTagMenu(event.currentTarget, tag), '', 'tag-management-tag-menu-' + safeKeyPart(tag.id), { menu: true }));
+    row.appendChild(iconButton('list', 'タグの操作', event => openTagMenu(event.currentTarget, tag), '', 'tag-management-tag-menu-' + safeKeyPart(tag.id), { menu: true }));
     row.addEventListener('click', event => {
       if (event.target.closest('button')) return;
       if (event.ctrlKey || event.metaKey || event.shiftKey) {
@@ -120765,11 +120765,13 @@ function _rtApplyNoteTitle() {
   _rtDispatchEditableInput(editable);
 }
 
-function rtCmd(cmd, value) {
-  const editable = _rtEnsureEditableSelection();
+function rtCmd(cmd, value, historyEditor) {
+  const historyCommand = cmd === 'undo' || cmd === 'redo';
+  const editable = historyCommand && historyEditor ? _customUndoHost(historyEditor) : _rtEnsureEditableSelection();
   if (!editable) return;
-  if (cmd === 'undo' || cmd === 'redo') {
+  if (historyCommand) {
     if (_applyCustomUndo(editable, cmd === 'redo') || _scopedNoteUndoState(editable)) return;
+    if (historyEditor) editable.focus({ preventScroll: true });
   }
   const blockType = cmd === 'insertUnorderedList' ? 'ul' : cmd === 'insertOrderedList' ? 'ol'
     : cmd === 'formatBlock' ? (/^h[1-6]$/i.test(value || '') ? String(value).toLowerCase() : /^(p|div)$/i.test(value || '') ? 'body' : String(value || '').toLowerCase() === 'blockquote' ? 'quote' : '') : '';
@@ -124104,6 +124106,8 @@ async function confirmNoteTableDelete(message, editable) {
 function _noteCtxMenuHandler(e, contextOverride) {
   const editable = (contextOverride && contextOverride.editable) || e.currentTarget;
   if (!editable || editable.contentEditable !== 'true') return;
+  if (!contextOverride && editable._noteMobileRows && window.MeldexMobileRowSelection?.isPhone()
+      && (e.pointerType === 'touch' || e.sourceCapabilities?.firesTouchEvents)) return;
   e.preventDefault();
   closeColHeaderMenu();
   document.querySelectorAll('.gb-context-menu').forEach(m => m.remove());
@@ -124394,7 +124398,10 @@ function bindNoteEditorContextMenu(el) {
   el._noteCtxMenuAttached = true;
   el.addEventListener('contextmenu', _noteCtxMenuHandler);
   // タッチ/ペンの長押しでも同じハンドラを発火
-  if (typeof addLongPressHandler === 'function') addLongPressHandler(el, _noteCtxMenuHandler);
+  if (typeof addLongPressHandler === 'function') addLongPressHandler(el, _noteCtxMenuHandler, {
+    shouldStart: () => !el._noteMobileRows || !window.MeldexMobileRowSelection?.isPhone(),
+  });
+  window.MeldexNoteBlockReorder?.bindMobileSelection(el);
 }
 
 // 静的要素に初期バインド（#dp-editable は gb-detail-panel.part02.js の _dpBindAutoSave で動的バインド）
@@ -128182,7 +128189,7 @@ function _saveFileThemeToDbFolderNote(theme, options = {}) {
     } catch (e) {
       if (options.rollbackOnFailure && write.generation === generation) _syncDbMetadataFileStyle(before, dbPath);
       showStatus(options.optimistic && !options.rollbackOnFailure
-        ? 'テーマ保存に失敗しました。未保存の設定を保持しています。「…」→「保存」で再試行できます'
+        ? 'テーマ保存に失敗しました。未保存の設定を保持しています。テーマの操作メニューから「保存」で再試行できます'
         : 'テーマ保存に失敗しました', true);
       throw e;
     } finally {
@@ -128763,7 +128770,7 @@ function _noteTableControlButton(action, label, title) {
   if (action === 'menu') btn.dataset.e2eId = 'note-table-cell-menu-trigger';
   btn.title = title;
   btn.setAttribute('aria-label', title);
-  btn.innerHTML = _noteEnhanceRenderIcon(action === 'menu' ? 'moreHorizontal' : 'plus', 14, label);
+  btn.innerHTML = _noteEnhanceRenderIcon(action === 'menu' ? 'table' : 'plus', 14, label);
   btn.contentEditable = 'false';
   btn.addEventListener('mousedown', (ev) => ev.preventDefault());
   return btn;
@@ -128779,7 +128786,7 @@ function _ensureNoteTableCellControls() {
   controls.appendChild(_noteTableControlButton('insert-row-after', '+', '行を下に追加'));
   controls.appendChild(_noteTableControlButton('insert-column-before', '+', '列を左に追加'));
   controls.appendChild(_noteTableControlButton('insert-column-after', '+', '列を右に追加'));
-  controls.appendChild(_noteTableControlButton('menu', '…', '表の操作メニュー'));
+  controls.appendChild(_noteTableControlButton('menu', '操作', '表の操作'));
   controls.addEventListener('click', async (ev) => {
     const action = ev.target?.dataset?.noteTableAction || '';
     if (!action) return;
@@ -131512,6 +131519,7 @@ document.addEventListener('input', _onSlashInput);
 
   function _onDocumentTouchStart(e) {
     _lastTouchTs = Date.now();
+    if (global.MeldexMobileRowSelection?.isPhone()) return;
     const nbt = NBT();
     const lr = LR();
     if (!nbt) return;
@@ -131587,36 +131595,40 @@ document.addEventListener('input', _onSlashInput);
     _headingHandleMenuEl = null;
   }
 
-  function _rowActions(editable, block) {
+  function _rowActions(editable, block, targets = [block]) {
     return [['duplicate-row', '複製', 'copy'], ['delete-row', '削除', 'trash-2']].map(([id, label, icon]) => ({
       id, label, icon,
       action: () => {
-        if (!block.isConnected || !editable.contains(block)) return;
+        const live = targets.filter(target => target.isConnected && editable.contains(target));
+        if (!live.length) return;
         const result = _commitRowOperation(editable, () => {
           const wrapped = editable.id === 'page-content' && !!editable.querySelector('section.heading-section');
           if (wrapped) global.unwrapHeadingSections?.(editable);
           let next;
-          if (id === 'duplicate-row') {
-            next = block.cloneNode(true);
-            next.removeAttribute('id');
-            next.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
-            next.querySelectorAll('._nl-id,.cmt-badge').forEach(el => el.remove());
-            next.querySelectorAll('mark.cmt-highlight').forEach(mark => mark.replaceWith(...mark.childNodes));
-            for (const el of [next, ...next.querySelectorAll('.cmt-line-highlight')]) {
-              if (el.classList.contains('cmt-line-highlight')) {
-                el.removeAttribute('title'); delete el.dataset.gbTooltip; delete el.dataset.gbNativeTitle;
+          for (const target of live) {
+            if (!editable.contains(target)) continue;
+            if (id === 'duplicate-row') {
+              next = target.cloneNode(true);
+              next.removeAttribute('id');
+              next.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
+              next.querySelectorAll('._nl-id,.cmt-badge').forEach(el => el.remove());
+              next.querySelectorAll('mark.cmt-highlight').forEach(mark => mark.replaceWith(...mark.childNodes));
+              for (const el of [next, ...next.querySelectorAll('.cmt-line-highlight')]) {
+                if (el.classList.contains('cmt-line-highlight')) {
+                  el.removeAttribute('title'); delete el.dataset.gbTooltip; delete el.dataset.gbNativeTitle;
+                }
+                el.classList.remove('cmt-line-highlight');
+                for (const key of Object.keys(el.dataset)) if (key.startsWith('cmt')) delete el.dataset[key];
               }
-              el.classList.remove('cmt-line-highlight');
-              for (const key of Object.keys(el.dataset)) if (key.startsWith('cmt')) delete el.dataset[key];
+              target.after(next);
+            } else {
+              next = target.nextElementSibling || target.previousElementSibling;
+              const parent = target.parentElement;
+              target.remove();
+              if (parent !== editable && /^(UL|OL)$/.test(parent.tagName) && !parent.children.length) parent.remove();
             }
-            block.after(next);
-          } else {
-            next = block.nextElementSibling || block.previousElementSibling;
-            const parent = block.parentElement;
-            block.remove();
-            if (parent !== editable && /^(UL|OL)$/.test(parent.tagName) && !parent.children.length) parent.remove();
-            if (!editable.firstChild) { next = document.createElement('p'); next.appendChild(document.createElement('br')); editable.appendChild(next); }
           }
+          if (!editable.firstChild) { next = document.createElement('p'); next.appendChild(document.createElement('br')); editable.appendChild(next); }
           if (wrapped) global.wrapHeadingSections?.(editable);
           return { ok: true, block: next || editable };
         });
@@ -131977,6 +131989,138 @@ document.addEventListener('input', _onSlashInput);
   // レベルの委譲で横断的にカバーするため、ホストごとの個別バインドは不要。
   // 旧実装は #page-content にのみ pc._blockDragInit フラグでバインドしており、
   // 詳細パネル内ノート・エンティティ自由記述ではハンドル自体が出なかった。
+  function bindMobileSelection(editable) {
+    const selection = global.MeldexMobileRowSelection;
+    if (!editable || !selection || editable._noteMobileRows) return;
+    const controls = new Map();
+    const rows = () => (LR()?.listRows(editable) || []).filter(row => row.getClientRects().length);
+    const isSelected = row => _selectedBlocks.has(row);
+    const setSelected = (row, value) => {
+      if (value) _selectedBlocks.add(row);
+      else _selectedBlocks.delete(row);
+    };
+    const clearControls = () => {
+      for (const control of controls.values()) control.remove();
+      controls.clear();
+    };
+    const render = () => {
+      const bounds = editable.getBoundingClientRect();
+      const vertical = _axis(editable).vertical;
+      const top = Math.max(0, bounds.top);
+      const left = Math.max(0, bounds.left);
+      const bottom = Math.min(innerHeight, bounds.bottom);
+      const right = Math.min(innerWidth, bounds.right);
+      const intersects = rect => rect && rect.bottom > top && rect.top < bottom
+        && rect.right > left && rect.left < right && rect.width > 0 && rect.height > 0;
+      const shown = new Map();
+      // Read geometry before inserting or moving the fixed controls.
+      for (const row of LR()?.listRows(editable) || []) {
+        if (!intersects(row.getBoundingClientRect())) continue;
+        const rect = LR().rowOwnRect(row, editable);
+        if (intersects(rect)) shown.set(row, rect);
+      }
+      for (const [row, rect] of shown) {
+        let label = controls.get(row);
+        if (!label) {
+          label = document.createElement('label');
+          label.className = 'gb-note-row-checkbox';
+          const input = document.createElement('input');
+          input.type = 'checkbox';
+          input.className = 'gb-check';
+          input.addEventListener('change', () => {
+            setSelected(row, input.checked);
+            editable._noteMobileRows.refresh();
+          });
+          label.append(input);
+          controls.set(row, label);
+          document.body.append(label);
+        }
+        const input = label.firstElementChild;
+        input.checked = isSelected(row);
+        input.setAttribute('aria-label', `行を選択: ${row.textContent.trim().slice(0, 40) || '空行'}`);
+        label.style.left = `${Math.max(bounds.left, vertical ? rect.left : rect.left - 44)}px`;
+        label.style.top = `${Math.max(bounds.top, vertical ? rect.top - 44 : rect.top)}px`;
+        label.style.width = vertical ? `${rect.width}px` : '44px';
+        label.style.height = vertical ? '44px' : `${rect.height}px`;
+      }
+      for (const [row, control] of controls) {
+        if (shown.has(row)) continue;
+        control.remove();
+        controls.delete(row);
+        if (!row.isConnected) _selectedBlocks.delete(row);
+      }
+    };
+    editable._noteMobileRows = selection.bind(editable, {
+      surface: 'note',
+      anchor: () => editable.closest('.note-editor-body') || editable,
+      rows,
+      checked: isSelected,
+      selectedCount: () => {
+        let count = 0;
+        for (const row of _selectedBlocks) {
+          if (editable.contains(row) && row.getClientRects().length) count++;
+        }
+        return count;
+      },
+      scope: () => editable.dataset.path || editable.dataset.filePath || '',
+      hit: event => {
+        if (event.target.closest?.('input, button, a, img, table')) return null;
+        const row = LR()?.rowAtPoint(editable, event);
+        if (!row) return null;
+        const rect = LR().rowOwnRect(row, editable);
+        return (_axis(editable).vertical ? event.clientY < rect.top : event.clientX < rect.left) ? row : null;
+      },
+      rect: row => LR().rowOwnRect(row, editable),
+      setChecked: setSelected,
+      clear: () => {
+        for (const row of _selectedBlocks) {
+          if (editable.contains(row) || !row.isConnected) _selectedBlocks.delete(row);
+        }
+      },
+      hide: clearControls,
+      render,
+      open: (row, anchorRect, event) => {
+        const allRows = rows();
+        const checked = isSelected(row) ? allRows.filter(isSelected) : [row];
+        const targets = checked.filter(target => !checked.some(other => other !== target && other.contains(target)));
+        const writable = NBT()?.isEditableWritable(editable);
+        const moving = new Set(targets);
+        const moveItems = ['up', 'down'].map(direction => ({
+          icon: direction === 'up' ? 'arrowUp' : 'arrowDown',
+          label: direction === 'up' ? '上へ移動' : '下へ移動',
+          e2eId: direction === 'up' ? 'note-row-action-move-up' : 'note-row-action-move-down',
+          disabled: !writable,
+          action: () => _commitRowOperation(editable, () => {
+            const inOrder = direction === 'up' ? targets : targets.slice().reverse();
+            let result = null;
+            for (const target of inOrder) {
+              const order = LR().listRows(editable);
+              const index = order.indexOf(target);
+              const neighbor = order[index + (direction === 'up' ? -1 : 1)];
+              if (index < 0 || !neighbor || moving.has(neighbor)) continue;
+              const next = LR().moveRow(editable, target, direction);
+              if (next.ok) result = next;
+            }
+            return result;
+          }),
+        }));
+        const items = _rowActions(editable, row, targets).map(item => ({
+          ...item,
+          label: targets.length > 1 ? `${targets.length}行を${item.label}` : item.label,
+          danger: item.id === 'delete-row',
+          disabled: !writable,
+        }));
+        return global.MeldexContextMenuUI?.openAt({
+          items: [...moveItems, { type: 'separator' }, ...items],
+          anchorRect,
+          ariaLabel: '行の操作',
+          e2eId: 'note-row-actions',
+          focusFirst: event.detail === 0,
+        });
+      },
+    });
+  }
+
   let _initialized = false;
   function initHandle() {
     if (_initialized) return;
@@ -131984,6 +132128,7 @@ document.addEventListener('input', _onSlashInput);
     _ensureHandle();
     document.addEventListener('mousemove', _onDocumentMouseMove);
     document.addEventListener('touchstart', _onDocumentTouchStart, { passive: true });
+    document.querySelectorAll(NBT()?.EDITABLE_SELECTOR || '#page-content').forEach(bindMobileSelection);
   }
 
   if (document.readyState === 'loading') {
@@ -131997,6 +132142,7 @@ document.addEventListener('input', _onSlashInput);
     resolveBlockAt,
     adjacentBlock,
     initHandle,
+    bindMobileSelection,
     _debug: {
       get activeDrag() { return _activeDrag; },
       get hoverTarget() { return _hoverTargetBlock; },
@@ -138299,7 +138445,7 @@ function renderNote(id, shape, data, color, opacity, user, created, options = {}
   moreBtn.dataset.e2eId = `annotation-note-${noteId}-menu`;
   moreBtn.setAttribute('aria-label', 'アノテートメニュー');
   moreBtn.title = 'メニュー';
-  moreBtn.innerHTML = lucide('moreHorizontal', 16);
+  moreBtn.innerHTML = lucide('list', 16);
   moreBtn.addEventListener('click', (ev) => { ev.stopPropagation(); _showAnnotationNoteContextMenu(ev, note); });
   actions.appendChild(moreBtn);
   if (isTrayHostNote) {
@@ -140910,7 +141056,7 @@ function _fsThemeOptionsHtml(currentId, ctx) {
 }
 
 function _fsThemeMenuButton(ctx) {
-  const icon = typeof lucide === 'function' ? lucide('moreHorizontal', 16) : '…';
+  const icon = typeof lucide === 'function' ? lucide('settings', 16) : '操作';
   return `<button type="button" class="bd-detail-style-action fs-theme-menu-button" data-fs-theme-menu data-e2e-id="file-style-theme-menu-${esc(ctx)}" title="テーマプリセットの操作" aria-label="テーマプリセットの操作" aria-haspopup="menu" aria-expanded="false">${icon}</button>`;
 }
 
@@ -146324,7 +146470,7 @@ function hideBoardNoteTab() {
     menuBtn.setAttribute('aria-label', 'カレンダー操作: ' + calendarLabel);
     menuBtn.dataset.e2eId = 'calendar-row-menu-' + _calAttCalendarE2eKey(this, cal);
     menuBtn.dataset.calCalendarAction = 'menu:' + (cal.id || '');
-    menuBtn.innerHTML = _calAttIcon('moreHorizontal', 14);
+    menuBtn.innerHTML = _calAttIcon('list', 14);
     menuBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -161422,7 +161568,7 @@ function hideBoardNoteTab() {
     { id: 'list', label: '箇条書き', icon: 'list', action: () => _execTextCommand('insertUnorderedList') },
     { id: 'text-color', label: '文字色', icon: 'palette', action: (event) => _openColor(event.currentTarget, 'foreColor') },
     { id: 'background-color', label: '背景色', icon: 'highlighter', action: (event) => _openColor(event.currentTarget, 'hiliteColor') },
-    { id: 'more', label: 'その他', icon: 'moreHorizontal', action: _openOverflowSheet },
+    { id: 'more', label: 'その他', icon: 'menu', action: _openOverflowSheet },
   ];
   const INPUTBAR_ITEMS = [
     { id: 'previous', label: '前', icon: 'chevronUp', action: () => _focusPlainInput(-1) },
@@ -161445,7 +161591,7 @@ function hideBoardNoteTab() {
     { id: 'sibling', label: '兄弟', icon: 'listPlus', action: () => _boardAddSibling() },
     { id: 'undo', label: '戻す', icon: 'undo2', action: () => _callGlobal('bdUndo') },
     { id: 'fit-all', label: '全体', icon: 'scan', action: () => _callGlobal('bdFitAll') },
-    { id: 'more', label: 'その他', icon: 'moreHorizontal', action: () => _openBoardOverflowSheet() },
+    { id: 'more', label: 'その他', icon: 'menu', action: () => _openBoardOverflowSheet() },
     { id: 'menu', label: 'メニュー', icon: 'menu', action: () => _openMenuSheet() },
   ];
   const BOARD_OVERFLOW_ITEMS = [
@@ -171059,7 +171205,7 @@ function _showEntryNameAutoGeneratePopup({ dbPath, ctx, entityName = '', entryPa
 // ギャラリー/カンバンカード右クリックメニュー
 function showDbCardContextMenu(e, dbPath, entityName, propName, menuOptions = {}) {
   closeColHeaderMenu();
-  const tableCtx = e?.target?.closest?.('tbody')?._meldexCtx;
+  const tableCtx = menuOptions?.paneContext || e?.target?.closest?.('tbody')?._meldexCtx;
   const ctx = tableCtx && !tableCtx.destroyed ? tableCtx : typeof _dbPaneContextFromEvent === 'function'
     ? _dbPaneContextFromEvent(e?.target || e?.currentTarget, { dbPath })
     : null;
@@ -171073,7 +171219,7 @@ function showDbCardContextMenu(e, dbPath, entityName, propName, menuOptions = {}
   ) || null;
   const menu = document.createElement('div');
   menu.className = 'gb-context-menu';
-  const sourceRow = e?.target?.closest?.('tr[data-entity-name]');
+  const sourceRow = e?.target?.closest?.('tr[data-entity-name], .db-tree-row[data-entity-name]');
   const rowPath = sourceRow?.dataset?.entityName === entityName ? sourceRow.dataset.meldexEntityPath : '';
   const ep = rowPath || _entityPath(targetDbPath, entityName, pivotData);
   const sourcePaneId = e?.target?.closest?.('.gb-pane')?.dataset?.paneId || '';
@@ -171086,7 +171232,7 @@ function showDbCardContextMenu(e, dbPath, entityName, propName, menuOptions = {}
   // 押した行が選択中で選択が2行以上なら、選択中のすべての行が対象。選択外なら押した1行だけ（選択は変えない）。
   // 右クリック（カード・ギャラリー・ツリー等）からは従来どおり単独のメニュー。
   const rowMenu = window.MeldexRowHandleMenu;
-  const targets = (menuOptions?.anchorRect || menuOptions?.rowBatch) && ctx && sourceRow && typeof rowMenu?.resolveTargets === 'function'
+  const targets = (menuOptions?.anchorRect || menuOptions?.rowBatch) && ctx && typeof rowMenu?.resolveTargets === 'function'
     ? _dbRowHandleMenuTargets(ctx, sourceRow, entityName)
     : { batch: false, ids: [entityName], runs: [[entityName]], count: 1, rowId: entityName };
   const batch = !!targets.batch;
@@ -171117,6 +171263,10 @@ function showDbCardContextMenu(e, dbPath, entityName, propName, menuOptions = {}
   const pts = getPropertyTypes(targetDbPath);
   const hasDeps = _hasDependencyPairProps(pts);
   const isXBookmarkEntry = !!pts?.['ポストID'];
+  const rowTable = e?.target?.closest?.('table');
+  const showManualMove = rowTable && ctx && menuOptions?.rowBatch && !productionSchemaLocked
+    && typeof _dbTableUsesManualSort === 'function' && _dbTableUsesManualSort(ctx)
+    && typeof _dbMoveRowsByKeyboard === 'function';
   const items = [
     ...(ctx && !productionSchemaLocked && typeof _handleInsertRowRelative === 'function' ? [
       { icon: 'arrowUp', label: '上にトピックを追加', e2eId: 'db-entry-row-add-above',
@@ -171126,6 +171276,17 @@ function showDbCardContextMenu(e, dbPath, entityName, propName, menuOptions = {}
         batch: true, batchLabel: count => `下に${count}件のトピックを追加`,
         action: () => (batch ? _dbInsertRowsForTargets(ctx, targets, 'below') : _handleInsertRowRelative(ctx, entityName, 'below')) },
     ] : []),
+    ...(showManualMove ? [-1, 1].map(direction => ({
+      icon: direction < 0 ? 'arrowUp' : 'arrowDown',
+      label: direction < 0 ? '上へ移動' : '下へ移動',
+      e2eId: direction < 0 ? 'db-entry-row-move-up' : 'db-entry-row-move-down',
+      batch: true,
+      action: () => {
+        if (rowTable.isConnected && !ctx.destroyed && _dbTableUsesManualSort(ctx)) {
+          _dbMoveRowsByKeyboard(rowTable, sourceRow || rowTable, direction, targets.ids);
+        }
+      },
+    })) : []),
     ...(ctx && rowSelected && typeof _showBulkEditModal === 'function' ? [
       { icon: 'pencil', label: '一括編集...', e2eId: 'db-entry-row-bulk-edit', batch: true,
         // 対象は旧一括操作バーと同じく選択した順（逆リレーションの値の並びが選択順で決まるため）。
@@ -171281,6 +171442,7 @@ function showDbCardContextMenu(e, dbPath, entityName, propName, menuOptions = {}
     const first = menu.querySelector('.gb-context-menu-item');
     if (first) { first.tabIndex = -1; first.focus({ preventScroll: true }); }
   }
+  return menu;
 }
 
 // 行ハンドルメニューの対象（表示順は表の tbody の行順、選択は ctx._selectedEntities）。
@@ -186496,14 +186658,14 @@ function _dbSelectRowRangeByKeyboard(table, keyCell, targetIndex) {
   setActiveCell(rows[targetIndex].querySelector('td.col-row-controls'), { preserveRange: true });
 }
 
-function _dbMoveRowsByKeyboard(table, keyCell, direction) {
+function _dbMoveRowsByKeyboard(table, keyCell, direction, targetIds) {
   const ctx = typeof _dbPaneContextFromEvent === 'function' ? _dbPaneContextFromEvent(table, { dbPath: state.currentDbPath }) : _currentPaneState();
   const dbPath = ctx?.dbPath || state.currentDbPath;
   if (!ctx || !dbPath) return;
   const rows = _dbVisibleDataRows(table);
   const currentName = keyCell.closest('tr')?.dataset?.entityName;
   const selected = ctx._selectedEntities;
-  const moving = new Set(selected?.has?.(currentName) ? [...selected] : [currentName]);
+  const moving = new Set(targetIds || (selected?.has?.(currentName) ? [...selected] : [currentName]));
   const cfg = getDbViewConfig(dbPath);
   const view = typeof _getCurrentDbViewConfigEntryFromConfig === 'function' ? _getCurrentDbViewConfigEntryFromConfig(cfg, { ctx }) : null;
   const target = view || cfg;
@@ -186524,6 +186686,7 @@ function _dbMoveRowsByKeyboard(table, keyCell, direction) {
   saveDbViewConfig(dbPath, cfg);
   renderPivot(ctx);
   if (typeof _dbUndoManualOrder === 'function') _dbUndoManualOrder(dbPath, [...moving], oldOrder, oldSortConfig, order, ctx);
+  if (targetIds) return;
   setTimeout(() => {
     const nextRow = [...(_paneEl(ctx, '#' + (ctx.tableId || 'pivot-table'))?.querySelectorAll('tr[data-entity-name]') || [])]
       .find(row => row.dataset.entityName === currentName);
@@ -188077,7 +188240,7 @@ function createValueElement(val, entityPath, propName, thumbSize, options = {}) 
   moreBtn.type = 'button';
   moreBtn.className = 'cell-value-more';
   moreBtn.style.cssText = 'position:absolute;right:2px;top:50%;transform:translateY(-50%);display:none;cursor:pointer;padding:0 2px;color:var(--fg2);font-size:11px;background:var(--bg3);border:0;border-radius:3px;z-index:2;';
-  moreBtn.innerHTML = lucide('ellipsis', 12);
+  moreBtn.innerHTML = lucide('chevronDown', 12);
   moreBtn.title = 'メニュー';
   moreBtn.setAttribute('aria-label', '候補値のメニュー');
   moreBtn.dataset.e2eId = _dbCellInteractiveE2eId(
@@ -189927,7 +190090,7 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
   moreBtn.type = 'button';
   moreBtn.className = 'cell-value-more';
   moreBtn.style.cssText = 'position:absolute;right:2px;top:50%;transform:translateY(-50%);display:none;cursor:pointer;padding:0 2px;color:var(--fg2);background:var(--bg3);border:0;border-radius:3px;z-index:2;';
-  moreBtn.innerHTML = lucide('ellipsis', 12);
+  moreBtn.innerHTML = lucide('chevronDown', 12);
   moreBtn.title = 'メニュー';
   moreBtn.setAttribute('aria-label', '候補値のメニュー');
   moreBtn.dataset.e2eId = _typedCellControlE2eId('value-more', entityPath, propName)
@@ -193085,7 +193248,7 @@ if (typeof window !== 'undefined') {
         const label = `${tabTitle(tab)}のタブ操作`;
         more.setAttribute('aria-label', label); more.title = label;
         more.setAttribute('aria-haspopup', 'menu'); more.disabled = item.disabled;
-        more.innerHTML = typeof global.lucide === 'function' ? global.lucide('ellipsis', 16) : '…';
+        more.innerHTML = typeof global.lucide === 'function' ? global.lucide('list', 16) : '操作';
         more.addEventListener('click', event => {
           event.preventDefault(); event.stopPropagation();
           closeMenu(menu, trigger, false);
@@ -205360,6 +205523,56 @@ function _installTbodyDelegation(tbody, ctx) {
   if (!tbody) return;
   tbody._meldexCtx = ctx;
   if (tbody._delegationInstalled) return;
+  const mobileRows = window.MeldexMobileRowSelection;
+  const check = row => row.querySelector('.row-select-cb');
+  const selectedNames = () => {
+    const current = tbody._meldexCtx;
+    const selected = _ensureSelectedEntities(current);
+    return (current?._lastEntityNames || []).filter(name => selected?.has(name));
+  };
+  const openRowMenu = (target, name, anchorRect, event) => {
+    const current = tbody._meldexCtx;
+    if (!current || current.destroyed || !tbody.contains(target)) return;
+    return showDbCardContextMenu({ target, clientX: event.clientX, clientY: event.clientY },
+      current.dbPath, name, undefined, { anchorRect, rowBatch: true, focusFirst: event.detail === 0 });
+  };
+  mobileRows?.bind(tbody, {
+    surface: 'sheet',
+    tapGutter: true,
+    anchor: () => tbody.closest('table')?.parentElement,
+    rows: () => [...tbody.querySelectorAll('tr[data-entity-name]:not([hidden])')].filter(row => check(row) && !check(row).disabled),
+    checked: row => check(row)?.checked === true,
+    selectedCount: () => selectedNames().length,
+    scope: () => {
+      const current = tbody._meldexCtx;
+      const view = typeof _getCurrentDbViewConfigEntryFromConfig === 'function' && current?.dbPath
+        ? _getCurrentDbViewConfigEntryFromConfig(getDbViewConfig(current.dbPath), { ctx: current }) : null;
+      return `${current?.dbPath || ''}\u001f${view?.id || view?.name || ''}`;
+    },
+    hit: event => {
+      const gutter = event.target.closest?.('.col-row-controls');
+      if (!gutter || event.target.closest('input, button, [role="button"]')) return null;
+      const row = gutter.closest('tr');
+      const input = row && check(row);
+      return input && !input.disabled ? row : null;
+    },
+    setChecked: (row, value) => {
+      const input = check(row);
+      if (!input || input.checked === value) return;
+      input.checked = value;
+      _syncRowSelectCheckboxState(input, tbody._meldexCtx);
+      _emitRowSelectCheckboxChange(input);
+    },
+    clear: sameScope => { if (sameScope) _clearPaneRowSelection(tbody._meldexCtx); },
+    closeMenu: closeColHeaderMenu,
+    open: (row, anchorRect, event) => openRowMenu(row, row.dataset.entityName, anchorRect, event),
+    openSelected: (anchorRect, event) => {
+      const name = selectedNames()[0];
+      if (!name) return null;
+      const row = [...tbody.rows].find(candidate => candidate.dataset.entityName === name);
+      return openRowMenu(row || tbody, name, anchorRect, event);
+    },
+  });
   tbody.addEventListener('click', _handleTbodyClick);
   tbody.addEventListener('dblclick', _handleTbodyDblclick);
   tbody.addEventListener('change', _handleTbodyChange);
@@ -205376,6 +205589,9 @@ function _installTbodyDelegation(tbody, ctx) {
       if (!c) return;
       const td = ev.target?.closest?.('td[data-prop-name]');
       showDbCardContextMenu(ev, c.dbPath, entityName, td?.dataset?.propName);
+    }, {
+      shouldStart: event => !event.target.closest?.('input, textarea, select, button, [contenteditable="true"], .cell-inline-dd')
+        && !(mobileRows?.isPhone() && event.target.closest?.('.col-row-controls')),
     });
   }
   tbody.addEventListener('dragstart', _handleTbodyDragstart);
@@ -206034,7 +206250,7 @@ function renderEntityRow(entityName, ctx, options) {
     if (!ep) return;
     _dbOpenConfiguredEntity(ep, entityName, ctx, e.currentTarget);
   });
-  // スマホでは「...」を行並べ替えハンドルと兼用し、左端を選択だけにする。
+  // 行の操作。タッチでの並べ替えにも使える。
   const moreBtn = document.createElement('span');
   moreBtn.className = 'entity-row-more-btn';
   moreBtn.title = 'メニュー';
@@ -206054,7 +206270,7 @@ function renderEntityRow(entityName, ctx, options) {
     moreBtn.title = 'タップでメニュー / ドラッグで行を並べ替え';
     moreBtn.setAttribute('aria-description', moreBtn.title);
   }
-  moreBtn.innerHTML = lucide('moreHorizontal', 12);
+  moreBtn.innerHTML = lucide('list', 12);
   moreBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
   moreBtn.addEventListener('mousedown', (e) => e.stopPropagation());
   moreBtn.addEventListener('dragstart', (e) => {
@@ -206968,7 +207184,7 @@ function renderPivot(ctx) {
       const th0MoreBtn = document.createElement('span');
       th0MoreBtn.className = 'th-more-btn entity-th-more-btn';
       th0MoreBtn.dataset.e2eId = _dbE2eId(ctx, 'column-menu', 'entity');
-      th0MoreBtn.innerHTML = lucide('moreHorizontal', 14);
+      th0MoreBtn.innerHTML = lucide('chevronDown', 14);
       th0MoreBtn.title = '列メニュー';
       th0MoreBtn.setAttribute('aria-label', entityColumnLabel + '列メニュー');
       th0MoreBtn.style.cssText = 'position:absolute;right:14px;top:50%;transform:translateY(-50%);opacity:0;padding:2px 3px;border-radius:3px;cursor:pointer;background:var(--bg2);display:inline-flex;align-items:center;transition:opacity 0.1s;z-index:2;';
@@ -207109,7 +207325,7 @@ function renderPivot(ctx) {
     const moreBtn = document.createElement('span');
     moreBtn.className = 'th-more-btn';
     moreBtn.dataset.e2eId = _dbE2eId(ctx, 'column-menu', p);
-    moreBtn.innerHTML = lucide('moreHorizontal', 14);
+    moreBtn.innerHTML = lucide('chevronDown', 14);
     moreBtn.title = '列メニュー';
     moreBtn.tabIndex = 0;
     moreBtn.setAttribute('role', 'button');
@@ -209512,7 +209728,8 @@ function _updateBulkEditBar(ctx) {
   _syncPaneRowSelectHeader(c);
   let bar = document.querySelector(`.db-bulk-edit-bar[data-pane-id="${paneId}"]`);
   const treeView = !!(c && typeof _dbTreeIsCurrentView === 'function' && _dbTreeIsCurrentView(c, c.dbPath));
-  if (selected.length === 0 || !treeView) {
+  if (selected.length === 0 || !treeView
+      || (window.MeldexMobileRowSelection?.isPhone() && _dbRowSelectionSurface(c)?.closest('[data-mobile-row-surface="sheet-tree"]'))) {
     if (bar) bar.remove();
     return;
   }
@@ -213936,7 +214153,7 @@ function _renderTimelineHeaderContent(el, label, options = {}) {
   const e2eKey = encodeURIComponent(String(options.value ?? label ?? 'root')).replace(/%/g, '').slice(0, 64) || 'root';
   btn.setAttribute('data-e2e-id', 'timeline-header-menu-' + (options.kind || 'corner') + '-' + e2eKey);
   btn.draggable = false;
-  btn.innerHTML = typeof lucide === 'function' ? lucide('ellipsis', 12) : '...';
+  btn.innerHTML = typeof lucide === 'function' ? lucide('settings', 12) : '操作';
   btn.addEventListener('pointerdown', ev => ev.stopPropagation());
   btn.addEventListener('click', ev => {
     ev.preventDefault();
@@ -215681,7 +215898,7 @@ function renderDbViewTabs(ctx) {
     const moreBtn = document.createElement('span');
     moreBtn.className = 'view-tab-more';
     moreBtn.dataset.e2eId = `db-saved-view-more-${e2eScope}-${i}`;
-    moreBtn.innerHTML = lucide('moreHorizontal', 14);
+    moreBtn.innerHTML = lucide('chevronDown', 14);
     moreBtn.style.cssText = 'margin-left:4px;opacity:0;padding:0 2px;border-radius:2px;cursor:pointer;display:inline-flex;align-items:center;transition:opacity 0.1s;';
     moreBtn.title = 'ビュー操作';
     moreBtn.addEventListener('mouseenter', () => { moreBtn.style.background = 'var(--bg4)'; });
@@ -217498,7 +217715,7 @@ function renderGallery(ctx) {
     // タッチ用メニューボタン
     const moreBtn = document.createElement('span');
     moreBtn.className = 'card-more-btn';
-    moreBtn.innerHTML = lucide('moreHorizontal', 12);
+    moreBtn.innerHTML = lucide('list', 12);
     moreBtn.title = 'メニュー';
     moreBtn.style.cssText = 'position:absolute;top:4px;right:4px;cursor:pointer;font-size:14px;color:var(--fg2);padding:2px 4px;border-radius:3px;z-index:5;';
     moreBtn.addEventListener('click', (e) => { e.stopPropagation(); showDbCardContextMenu(e, dbPath, entityName); });
@@ -218143,7 +218360,7 @@ function renderKanban(ctx) {
       // タッチ用メニューボタン
       const moreBtn = document.createElement('span');
       moreBtn.className = 'card-more-btn';
-      moreBtn.innerHTML = lucide('moreHorizontal', 12);
+      moreBtn.innerHTML = lucide('list', 12);
       moreBtn.title = 'メニュー';
       moreBtn.style.cssText = 'position:absolute;top:4px;right:4px;cursor:pointer;font-size:14px;color:var(--fg2);padding:2px 4px;border-radius:3px;z-index:5;';
       moreBtn.addEventListener('click', (e) => { e.stopPropagation(); showDbCardContextMenu(e, dbPath, card.name); });
@@ -223277,7 +223494,7 @@ function _elBuildTabBar(grid, data, entityPath, options, dbPath, rerender) {
     menuBtn.title = 'レイアウトの操作';
     menuBtn.setAttribute('aria-label', 'レイアウトの操作');
     menuBtn.setAttribute('aria-haspopup', 'menu');
-    menuBtn.innerHTML = typeof lucide === 'function' ? lucide('moreHorizontal', 14) : '…';
+    menuBtn.innerHTML = typeof lucide === 'function' ? lucide('settings', 14) : '操作';
     menuBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       _elShowTabMenu(menuBtn, grid, entityPath, dbPath, activeTab, rerender);
@@ -236787,7 +237004,7 @@ function _jumpToFirstAnnotationLink(a) {
 
 function _appendRpAnnotationActions(container, a) {
   if (!container) return;
-  const more = _rpAnnotationActionButton('ellipsis', 'アノテートの操作');
+  const more = _rpAnnotationActionButton('list', 'アノテートの操作');
   more.dataset.e2eId = 'rp-ann-more-' + (a.id || 'unknown');
   more.dataset.rpAnnAction = 'more';
   more.setAttribute('aria-haspopup', 'menu');
@@ -246891,7 +247108,7 @@ async function renderChatHistory(options = {}) {
         more.className = 'tb-icon-btn';
         more.dataset.chatHistoryMore = '';
         more.setAttribute('aria-label', '会話の操作');
-        more.innerHTML = lucide('ellipsis', 14);
+        more.innerHTML = lucide('list', 14);
         more.addEventListener('click', event => _chatHistoryItemMenu(event, item, div));
         div.querySelector('[data-chat-state-host]').appendChild(more);
       }
@@ -259328,7 +259545,7 @@ function _folderCreateItemCard(item, idx, context) {
     moreBtn.title = 'メニュー';
     moreBtn.dataset.e2eId = 'folder-item-menu-' + idx + '-' + (item.path || item.name || idx).replace(/[^a-zA-Z0-9_-]+/g, '-');
     moreBtn.dataset.gbTooltip = 'この項目のメニューを開きます';
-    moreBtn.innerHTML = lucide('ellipsis', 14);
+    moreBtn.innerHTML = lucide('list', 14);
     moreBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -272600,7 +272817,7 @@ function createTreeNodeFromBrowse(item, rootPath) {
     // メニューボタン
     const menuBtn = document.createElement('span');
     menuBtn.className = 'tree-hover-btn';
-    menuBtn.innerHTML = lucide('ellipsis', 14);
+    menuBtn.innerHTML = lucide('list', 14);
     menuBtn.title = 'メニュー';
     menuBtn.dataset.gbTooltip = 'この項目のメニューを開きます';
     // クリック前のホバー中にOS項目を先読みし、開いた時点で揃っている状態にする。
@@ -279199,7 +279416,7 @@ function updateRecentItems(options = {}) {
     const recentE2eKey = encodeURIComponent(String(r.path || r.label || r.name || 'item')).replace(/%/g, '_');
     moreBtn.setAttribute('data-e2e-id', `recent-item-menu-${recentE2eKey}`);
     moreBtn.draggable = false;
-    moreBtn.innerHTML = typeof lucide === 'function' ? lucide('ellipsis', 14) : '...';
+    moreBtn.innerHTML = typeof lucide === 'function' ? lucide('list', 14) : '操作';
     moreBtn.addEventListener('click', (e) => { e.stopPropagation(); _showRecentItemMenu(e, r); });
     moreBtn.addEventListener('dragstart', (e) => e.preventDefault());
     item.appendChild(moreBtn);
@@ -279446,7 +279663,7 @@ function _createFavoriteMoreButton(node, isFavFolder) {
   const favoriteE2eKey = encodeURIComponent(String(node?.path || node?.name || 'item')).replace(/%/g, '_');
   button.setAttribute('data-e2e-id', `favorite-item-menu-${favoriteE2eKey}`);
   button.draggable = false;
-  button.innerHTML = typeof lucide === 'function' ? lucide('ellipsis', 14) : '...';
+  button.innerHTML = typeof lucide === 'function' ? lucide('list', 14) : '操作';
   button.addEventListener('click', (event) => _showFavoriteItemMenu(event, node, isFavFolder));
   button.addEventListener('dragstart', (event) => event.preventDefault());
   return button;
@@ -295343,6 +295560,7 @@ function addLongPressHandler(element, handler, options = {}) {
     if (event.button != null && event.button !== 0) return;
     clear();
     clearSuppression();
+    if (options.shouldStart?.(event) === false) return;
     pointerId = event.pointerId;
     startX = event.clientX;
     startY = event.clientY;
@@ -310794,7 +311012,7 @@ function _dbTreeCreateColumnHeader({
   more.type = 'button';
   more.className = 'db-tree-header-more';
   more.dataset.e2eId = _dbE2eId(ctx, 'tree-column-menu', propName);
-  more.innerHTML = lucide('moreHorizontal', 14);
+  more.innerHTML = lucide('chevronDown', 14);
   more.title = '列メニュー';
   more.setAttribute('aria-label', `${label.textContent}列メニュー`);
   more.addEventListener('click', event => {
@@ -311773,7 +311991,7 @@ function _dbTreeRenderRow(node, depth, parentEl, renderCtx) {
   action('entity-row-open-btn', 'externalLink', '既定パネルで開く', event => {
     return _dbOpenConfiguredEntity(row.dataset.meldexEntityPath, node.entityName, ctx, event.currentTarget);
   });
-  action('entity-row-more-btn', 'moreHorizontal', `トピックのメニュー: ${node.entityName}`,
+  action('entity-row-more-btn', 'list', `トピックのメニュー: ${node.entityName}`,
     event => showDbCardContextMenu(event, dbPath, node.entityName));
   nameCell.appendChild(actions);
   row.appendChild(nameCell);
@@ -311927,6 +312145,47 @@ function _dbTreeGridLayout(currentView, config, extraProps) {
     template: parts.join(' '),
     totalWidth: labelWidth + columnWidths.reduce((sum, width) => sum + width, 0) + actionWidth,
   };
+}
+
+function _dbTreeBindMobileRows(container, ctx) {
+  if (_dbTreeIsTagDictionary(ctx)) return;
+  container._mobileRowTreeContext = ctx;
+  const current = () => container._mobileRowTreeContext;
+  const rows = () => [...container.querySelectorAll('.db-tree-row[data-entity-name]')];
+  const input = row => row.querySelector('.row-select-cb');
+  const selected = () => {
+    const owner = current();
+    const names = _ensureSelectedEntities(owner);
+    return (owner._lastEntityNames || []).filter(name => names?.has(name));
+  };
+  const open = (target, name, anchorRect, event) => showDbCardContextMenu(
+    { target, clientX: event.clientX, clientY: event.clientY }, current().dbPath, name, undefined,
+    { anchorRect, rowBatch: true, focusFirst: event.detail === 0, paneContext: current() });
+  window.MeldexMobileRowSelection?.bind(container, {
+    surface: 'sheet-tree',
+    tapGutter: true,
+    anchor: () => container.querySelector('.db-tree-content'),
+    rows,
+    checked: row => input(row)?.checked === true,
+    selectedCount: () => selected().length,
+    scope: () => current().dbPath,
+    hit: event => {
+      const cell = event.target.closest?.('.db-tree-name-cell');
+      if (!cell || event.target.closest('input, button, a, [contenteditable="true"]')) return null;
+      return event.clientX < cell.getBoundingClientRect().left + 22 ? cell.closest('.db-tree-row') : null;
+    },
+    setChecked: (row, checked) => {
+      const checkbox = input(row);
+      if (checkbox && checkbox.checked !== checked) checkbox.click();
+    },
+    clear: sameScope => { if (sameScope) _clearPaneRowSelection(current()); },
+    closeMenu: closeColHeaderMenu,
+    open: (row, anchorRect, event) => open(row, row.dataset.entityName, anchorRect, event),
+    openSelected: (anchorRect, event) => {
+      const name = selected()[0];
+      return name ? open(rows().find(row => row.dataset.entityName === name) || container, name, anchorRect, event) : null;
+    },
+  })?.refresh();
 }
 
 function renderDbTreeView(ctx) {
@@ -312119,6 +312378,7 @@ function renderDbTreeView(ctx) {
   list.append(header, rowsHost);
   content.appendChild(list);
   container.appendChild(content);
+  _dbTreeBindMobileRows(container, ctx);
 
   let visibleRows = [];
   let lastWindow = '';

@@ -811,7 +811,7 @@ function _dbTreeRenderRow(node, depth, parentEl, renderCtx) {
   action('entity-row-open-btn', 'externalLink', '既定パネルで開く', event => {
     return _dbOpenConfiguredEntity(row.dataset.meldexEntityPath, node.entityName, ctx, event.currentTarget);
   });
-  action('entity-row-more-btn', 'moreHorizontal', `トピックのメニュー: ${node.entityName}`,
+  action('entity-row-more-btn', 'list', `トピックのメニュー: ${node.entityName}`,
     event => showDbCardContextMenu(event, dbPath, node.entityName));
   nameCell.appendChild(actions);
   row.appendChild(nameCell);
@@ -965,6 +965,47 @@ function _dbTreeGridLayout(currentView, config, extraProps) {
     template: parts.join(' '),
     totalWidth: labelWidth + columnWidths.reduce((sum, width) => sum + width, 0) + actionWidth,
   };
+}
+
+function _dbTreeBindMobileRows(container, ctx) {
+  if (_dbTreeIsTagDictionary(ctx)) return;
+  container._mobileRowTreeContext = ctx;
+  const current = () => container._mobileRowTreeContext;
+  const rows = () => [...container.querySelectorAll('.db-tree-row[data-entity-name]')];
+  const input = row => row.querySelector('.row-select-cb');
+  const selected = () => {
+    const owner = current();
+    const names = _ensureSelectedEntities(owner);
+    return (owner._lastEntityNames || []).filter(name => names?.has(name));
+  };
+  const open = (target, name, anchorRect, event) => showDbCardContextMenu(
+    { target, clientX: event.clientX, clientY: event.clientY }, current().dbPath, name, undefined,
+    { anchorRect, rowBatch: true, focusFirst: event.detail === 0, paneContext: current() });
+  window.MeldexMobileRowSelection?.bind(container, {
+    surface: 'sheet-tree',
+    tapGutter: true,
+    anchor: () => container.querySelector('.db-tree-content'),
+    rows,
+    checked: row => input(row)?.checked === true,
+    selectedCount: () => selected().length,
+    scope: () => current().dbPath,
+    hit: event => {
+      const cell = event.target.closest?.('.db-tree-name-cell');
+      if (!cell || event.target.closest('input, button, a, [contenteditable="true"]')) return null;
+      return event.clientX < cell.getBoundingClientRect().left + 22 ? cell.closest('.db-tree-row') : null;
+    },
+    setChecked: (row, checked) => {
+      const checkbox = input(row);
+      if (checkbox && checkbox.checked !== checked) checkbox.click();
+    },
+    clear: sameScope => { if (sameScope) _clearPaneRowSelection(current()); },
+    closeMenu: closeColHeaderMenu,
+    open: (row, anchorRect, event) => open(row, row.dataset.entityName, anchorRect, event),
+    openSelected: (anchorRect, event) => {
+      const name = selected()[0];
+      return name ? open(rows().find(row => row.dataset.entityName === name) || container, name, anchorRect, event) : null;
+    },
+  })?.refresh();
 }
 
 function renderDbTreeView(ctx) {
@@ -1157,6 +1198,7 @@ function renderDbTreeView(ctx) {
   list.append(header, rowsHost);
   content.appendChild(list);
   container.appendChild(content);
+  _dbTreeBindMobileRows(container, ctx);
 
   let visibleRows = [];
   let lastWindow = '';

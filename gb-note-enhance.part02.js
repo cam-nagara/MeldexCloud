@@ -188,7 +188,7 @@ function _saveFileThemeToDbFolderNote(theme, options = {}) {
     } catch (e) {
       if (options.rollbackOnFailure && write.generation === generation) _syncDbMetadataFileStyle(before, dbPath);
       showStatus(options.optimistic && !options.rollbackOnFailure
-        ? 'テーマ保存に失敗しました。未保存の設定を保持しています。「…」→「保存」で再試行できます'
+        ? 'テーマ保存に失敗しました。未保存の設定を保持しています。テーマの操作メニューから「保存」で再試行できます'
         : 'テーマ保存に失敗しました', true);
       throw e;
     } finally {
@@ -769,7 +769,7 @@ function _noteTableControlButton(action, label, title) {
   if (action === 'menu') btn.dataset.e2eId = 'note-table-cell-menu-trigger';
   btn.title = title;
   btn.setAttribute('aria-label', title);
-  btn.innerHTML = _noteEnhanceRenderIcon(action === 'menu' ? 'moreHorizontal' : 'plus', 14, label);
+  btn.innerHTML = _noteEnhanceRenderIcon(action === 'menu' ? 'table' : 'plus', 14, label);
   btn.contentEditable = 'false';
   btn.addEventListener('mousedown', (ev) => ev.preventDefault());
   return btn;
@@ -785,7 +785,7 @@ function _ensureNoteTableCellControls() {
   controls.appendChild(_noteTableControlButton('insert-row-after', '+', '行を下に追加'));
   controls.appendChild(_noteTableControlButton('insert-column-before', '+', '列を左に追加'));
   controls.appendChild(_noteTableControlButton('insert-column-after', '+', '列を右に追加'));
-  controls.appendChild(_noteTableControlButton('menu', '…', '表の操作メニュー'));
+  controls.appendChild(_noteTableControlButton('menu', '操作', '表の操作'));
   controls.addEventListener('click', async (ev) => {
     const action = ev.target?.dataset?.noteTableAction || '';
     if (!action) return;

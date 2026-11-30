@@ -1,7 +1,7 @@
 /* gb-settings.part05.js: appearance tab theme editor integration */
 
 function _settingsThemeMenuButton() {
-  const icon = typeof lucide === 'function' ? lucide('moreHorizontal', 16) : '…';
+  const icon = typeof lucide === 'function' ? lucide('settings', 16) : '操作';
   return `<button type="button" class="bd-detail-style-action settings-theme-preset-menu-button" data-action="openSettingsThemeMenu(this)" data-e2e-id="settings-theme-preset-menu" title="テーマプリセットの操作" aria-label="テーマプリセットの操作" aria-haspopup="menu" aria-expanded="false">${icon}</button>`;
 }
 

@@ -625,6 +625,56 @@ function _installTbodyDelegation(tbody, ctx) {
   if (!tbody) return;
   tbody._meldexCtx = ctx;
   if (tbody._delegationInstalled) return;
+  const mobileRows = window.MeldexMobileRowSelection;
+  const check = row => row.querySelector('.row-select-cb');
+  const selectedNames = () => {
+    const current = tbody._meldexCtx;
+    const selected = _ensureSelectedEntities(current);
+    return (current?._lastEntityNames || []).filter(name => selected?.has(name));
+  };
+  const openRowMenu = (target, name, anchorRect, event) => {
+    const current = tbody._meldexCtx;
+    if (!current || current.destroyed || !tbody.contains(target)) return;
+    return showDbCardContextMenu({ target, clientX: event.clientX, clientY: event.clientY },
+      current.dbPath, name, undefined, { anchorRect, rowBatch: true, focusFirst: event.detail === 0 });
+  };
+  mobileRows?.bind(tbody, {
+    surface: 'sheet',
+    tapGutter: true,
+    anchor: () => tbody.closest('table')?.parentElement,
+    rows: () => [...tbody.querySelectorAll('tr[data-entity-name]:not([hidden])')].filter(row => check(row) && !check(row).disabled),
+    checked: row => check(row)?.checked === true,
+    selectedCount: () => selectedNames().length,
+    scope: () => {
+      const current = tbody._meldexCtx;
+      const view = typeof _getCurrentDbViewConfigEntryFromConfig === 'function' && current?.dbPath
+        ? _getCurrentDbViewConfigEntryFromConfig(getDbViewConfig(current.dbPath), { ctx: current }) : null;
+      return `${current?.dbPath || ''}\u001f${view?.id || view?.name || ''}`;
+    },
+    hit: event => {
+      const gutter = event.target.closest?.('.col-row-controls');
+      if (!gutter || event.target.closest('input, button, [role="button"]')) return null;
+      const row = gutter.closest('tr');
+      const input = row && check(row);
+      return input && !input.disabled ? row : null;
+    },
+    setChecked: (row, value) => {
+      const input = check(row);
+      if (!input || input.checked === value) return;
+      input.checked = value;
+      _syncRowSelectCheckboxState(input, tbody._meldexCtx);
+      _emitRowSelectCheckboxChange(input);
+    },
+    clear: sameScope => { if (sameScope) _clearPaneRowSelection(tbody._meldexCtx); },
+    closeMenu: closeColHeaderMenu,
+    open: (row, anchorRect, event) => openRowMenu(row, row.dataset.entityName, anchorRect, event),
+    openSelected: (anchorRect, event) => {
+      const name = selectedNames()[0];
+      if (!name) return null;
+      const row = [...tbody.rows].find(candidate => candidate.dataset.entityName === name);
+      return openRowMenu(row || tbody, name, anchorRect, event);
+    },
+  });
   tbody.addEventListener('click', _handleTbodyClick);
   tbody.addEventListener('dblclick', _handleTbodyDblclick);
   tbody.addEventListener('change', _handleTbodyChange);
@@ -641,6 +691,9 @@ function _installTbodyDelegation(tbody, ctx) {
       if (!c) return;
       const td = ev.target?.closest?.('td[data-prop-name]');
       showDbCardContextMenu(ev, c.dbPath, entityName, td?.dataset?.propName);
+    }, {
+      shouldStart: event => !event.target.closest?.('input, textarea, select, button, [contenteditable="true"], .cell-inline-dd')
+        && !(mobileRows?.isPhone() && event.target.closest?.('.col-row-controls')),
     });
   }
   tbody.addEventListener('dragstart', _handleTbodyDragstart);
@@ -1299,7 +1352,7 @@ function renderEntityRow(entityName, ctx, options) {
     if (!ep) return;
     _dbOpenConfiguredEntity(ep, entityName, ctx, e.currentTarget);
   });
-  // スマホでは「...」を行並べ替えハンドルと兼用し、左端を選択だけにする。
+  // 行の操作。タッチでの並べ替えにも使える。
   const moreBtn = document.createElement('span');
   moreBtn.className = 'entity-row-more-btn';
   moreBtn.title = 'メニュー';
@@ -1319,7 +1372,7 @@ function renderEntityRow(entityName, ctx, options) {
     moreBtn.title = 'タップでメニュー / ドラッグで行を並べ替え';
     moreBtn.setAttribute('aria-description', moreBtn.title);
   }
-  moreBtn.innerHTML = lucide('moreHorizontal', 12);
+  moreBtn.innerHTML = lucide('list', 12);
   moreBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
   moreBtn.addEventListener('mousedown', (e) => e.stopPropagation());
   moreBtn.addEventListener('dragstart', (e) => {

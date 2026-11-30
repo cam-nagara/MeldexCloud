@@ -1114,7 +1114,7 @@ function _elBuildTabBar(grid, data, entityPath, options, dbPath, rerender) {
     menuBtn.title = 'レイアウトの操作';
     menuBtn.setAttribute('aria-label', 'レイアウトの操作');
     menuBtn.setAttribute('aria-haspopup', 'menu');
-    menuBtn.innerHTML = typeof lucide === 'function' ? lucide('moreHorizontal', 14) : '…';
+    menuBtn.innerHTML = typeof lucide === 'function' ? lucide('settings', 14) : '操作';
     menuBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       _elShowTabMenu(menuBtn, grid, entityPath, dbPath, activeTab, rerender);

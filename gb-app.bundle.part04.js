@@ -1,3 +1,4 @@
+}
 
 // Leave HTTP/1 connection slots for saves and the newly opened document.
 // Startup/background reads must not queue a user mutation behind all six
@@ -897,4 +898,3 @@ function _hideStartupSplash() {
     splash.style.transition = 'opacity 0.3s';
     splash.style.opacity = '0';
     setTimeout(() => splash.remove(), 300);
-  }

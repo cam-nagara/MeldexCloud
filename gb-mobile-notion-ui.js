@@ -886,7 +886,7 @@
         '  <span class="mn-header-tab-pill" hidden>0</span>',
         '</button>',
         '<div class="mn-header-actions">',
-        `  <button type="button" class="mn-icon-btn" data-e2e-id="mn-header-more" data-mn-action="more" aria-label="その他メニュー">${_icon('moreHorizontal', 20, '…')}</button>`,
+        `  <button type="button" class="mn-icon-btn" data-e2e-id="mn-header-more" data-mn-action="more" aria-label="その他メニュー">${_icon('menu', 20, '操作')}</button>`,
         '</div>',
       ].join('');
       header.addEventListener('click', _onHeaderClick);
@@ -978,7 +978,7 @@
           '</button>',
         ].join('')),
         '<button type="button" class="mn-nav-item mn-land-only-btn" data-e2e-id="mn-land-more" data-mn-land-action="more" aria-label="その他メニュー">',
-        `  <span class="mn-nav-icon">${_icon('moreHorizontal', 20, '…')}</span>`,
+        `  <span class="mn-nav-icon">${_icon('menu', 20, '操作')}</span>`,
         '  <span class="mn-nav-label">その他</span>',
         '</button>',
       ].join('');

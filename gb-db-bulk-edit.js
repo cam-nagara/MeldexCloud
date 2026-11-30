@@ -170,7 +170,8 @@ function _updateBulkEditBar(ctx) {
   _syncPaneRowSelectHeader(c);
   let bar = document.querySelector(`.db-bulk-edit-bar[data-pane-id="${paneId}"]`);
   const treeView = !!(c && typeof _dbTreeIsCurrentView === 'function' && _dbTreeIsCurrentView(c, c.dbPath));
-  if (selected.length === 0 || !treeView) {
+  if (selected.length === 0 || !treeView
+      || (window.MeldexMobileRowSelection?.isPhone() && _dbRowSelectionSurface(c)?.closest('[data-mobile-row-surface="sheet-tree"]'))) {
     if (bar) bar.remove();
     return;
   }

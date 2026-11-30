@@ -810,7 +810,7 @@
       </div>
       <div class="gb-field-row" style="justify-content:flex-start;flex-wrap:wrap;">
         <button type="button" id="x-bookmarks-sync" class="gb-btn gb-btn-sm gb-btn-primary">${icon('download', 14)} 差分を保存（有料）</button>
-        <button type="button" id="x-bookmarks-maintenance" class="gb-btn gb-btn-sm gb-btn-quiet" aria-haspopup="menu" aria-expanded="false">${icon('ellipsis', 14)} メンテナンス</button>
+        <button type="button" id="x-bookmarks-maintenance" class="gb-btn gb-btn-sm gb-btn-quiet" aria-haspopup="menu" aria-expanded="false">${icon('settings', 14)} メンテナンス</button>
       </div>
       <div id="x-bookmarks-last-sync" class="gb-section-desc">前回保存: なし</div>
       <div id="x-bookmarks-status-message" class="gb-section-desc" role="status" aria-live="polite"></div>

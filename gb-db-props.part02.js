@@ -199,7 +199,7 @@ function _showEntryNameAutoGeneratePopup({ dbPath, ctx, entityName = '', entryPa
 // ギャラリー/カンバンカード右クリックメニュー
 function showDbCardContextMenu(e, dbPath, entityName, propName, menuOptions = {}) {
   closeColHeaderMenu();
-  const tableCtx = e?.target?.closest?.('tbody')?._meldexCtx;
+  const tableCtx = menuOptions?.paneContext || e?.target?.closest?.('tbody')?._meldexCtx;
   const ctx = tableCtx && !tableCtx.destroyed ? tableCtx : typeof _dbPaneContextFromEvent === 'function'
     ? _dbPaneContextFromEvent(e?.target || e?.currentTarget, { dbPath })
     : null;
@@ -213,7 +213,7 @@ function showDbCardContextMenu(e, dbPath, entityName, propName, menuOptions = {}
   ) || null;
   const menu = document.createElement('div');
   menu.className = 'gb-context-menu';
-  const sourceRow = e?.target?.closest?.('tr[data-entity-name]');
+  const sourceRow = e?.target?.closest?.('tr[data-entity-name], .db-tree-row[data-entity-name]');
   const rowPath = sourceRow?.dataset?.entityName === entityName ? sourceRow.dataset.meldexEntityPath : '';
   const ep = rowPath || _entityPath(targetDbPath, entityName, pivotData);
   const sourcePaneId = e?.target?.closest?.('.gb-pane')?.dataset?.paneId || '';
@@ -226,7 +226,7 @@ function showDbCardContextMenu(e, dbPath, entityName, propName, menuOptions = {}
   // 押した行が選択中で選択が2行以上なら、選択中のすべての行が対象。選択外なら押した1行だけ（選択は変えない）。
   // 右クリック（カード・ギャラリー・ツリー等）からは従来どおり単独のメニュー。
   const rowMenu = window.MeldexRowHandleMenu;
-  const targets = (menuOptions?.anchorRect || menuOptions?.rowBatch) && ctx && sourceRow && typeof rowMenu?.resolveTargets === 'function'
+  const targets = (menuOptions?.anchorRect || menuOptions?.rowBatch) && ctx && typeof rowMenu?.resolveTargets === 'function'
     ? _dbRowHandleMenuTargets(ctx, sourceRow, entityName)
     : { batch: false, ids: [entityName], runs: [[entityName]], count: 1, rowId: entityName };
   const batch = !!targets.batch;
@@ -257,6 +257,10 @@ function showDbCardContextMenu(e, dbPath, entityName, propName, menuOptions = {}
   const pts = getPropertyTypes(targetDbPath);
   const hasDeps = _hasDependencyPairProps(pts);
   const isXBookmarkEntry = !!pts?.['ポストID'];
+  const rowTable = e?.target?.closest?.('table');
+  const showManualMove = rowTable && ctx && menuOptions?.rowBatch && !productionSchemaLocked
+    && typeof _dbTableUsesManualSort === 'function' && _dbTableUsesManualSort(ctx)
+    && typeof _dbMoveRowsByKeyboard === 'function';
   const items = [
     ...(ctx && !productionSchemaLocked && typeof _handleInsertRowRelative === 'function' ? [
       { icon: 'arrowUp', label: '上にトピックを追加', e2eId: 'db-entry-row-add-above',
@@ -266,6 +270,17 @@ function showDbCardContextMenu(e, dbPath, entityName, propName, menuOptions = {}
         batch: true, batchLabel: count => `下に${count}件のトピックを追加`,
         action: () => (batch ? _dbInsertRowsForTargets(ctx, targets, 'below') : _handleInsertRowRelative(ctx, entityName, 'below')) },
     ] : []),
+    ...(showManualMove ? [-1, 1].map(direction => ({
+      icon: direction < 0 ? 'arrowUp' : 'arrowDown',
+      label: direction < 0 ? '上へ移動' : '下へ移動',
+      e2eId: direction < 0 ? 'db-entry-row-move-up' : 'db-entry-row-move-down',
+      batch: true,
+      action: () => {
+        if (rowTable.isConnected && !ctx.destroyed && _dbTableUsesManualSort(ctx)) {
+          _dbMoveRowsByKeyboard(rowTable, sourceRow || rowTable, direction, targets.ids);
+        }
+      },
+    })) : []),
     ...(ctx && rowSelected && typeof _showBulkEditModal === 'function' ? [
       { icon: 'pencil', label: '一括編集...', e2eId: 'db-entry-row-bulk-edit', batch: true,
         // 対象は旧一括操作バーと同じく選択した順（逆リレーションの値の並びが選択順で決まるため）。
@@ -421,6 +436,7 @@ function showDbCardContextMenu(e, dbPath, entityName, propName, menuOptions = {}
     const first = menu.querySelector('.gb-context-menu-item');
     if (first) { first.tabIndex = -1; first.focus({ preventScroll: true }); }
   }
+  return menu;
 }
 
 // 行ハンドルメニューの対象（表示順は表の tbody の行順、選択は ctx._selectedEntities）。

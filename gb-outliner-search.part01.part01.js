@@ -1215,7 +1215,7 @@ function updateRecentItems(options = {}) {
     const recentE2eKey = encodeURIComponent(String(r.path || r.label || r.name || 'item')).replace(/%/g, '_');
     moreBtn.setAttribute('data-e2e-id', `recent-item-menu-${recentE2eKey}`);
     moreBtn.draggable = false;
-    moreBtn.innerHTML = typeof lucide === 'function' ? lucide('ellipsis', 14) : '...';
+    moreBtn.innerHTML = typeof lucide === 'function' ? lucide('list', 14) : '操作';
     moreBtn.addEventListener('click', (e) => { e.stopPropagation(); _showRecentItemMenu(e, r); });
     moreBtn.addEventListener('dragstart', (e) => e.preventDefault());
     item.appendChild(moreBtn);
@@ -1462,7 +1462,7 @@ function _createFavoriteMoreButton(node, isFavFolder) {
   const favoriteE2eKey = encodeURIComponent(String(node?.path || node?.name || 'item')).replace(/%/g, '_');
   button.setAttribute('data-e2e-id', `favorite-item-menu-${favoriteE2eKey}`);
   button.draggable = false;
-  button.innerHTML = typeof lucide === 'function' ? lucide('ellipsis', 14) : '...';
+  button.innerHTML = typeof lucide === 'function' ? lucide('list', 14) : '操作';
   button.addEventListener('click', (event) => _showFavoriteItemMenu(event, node, isFavFolder));
   button.addEventListener('dragstart', (event) => event.preventDefault());
   return button;

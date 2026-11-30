@@ -281,7 +281,7 @@ function renderDbViewTabs(ctx) {
     const moreBtn = document.createElement('span');
     moreBtn.className = 'view-tab-more';
     moreBtn.dataset.e2eId = `db-saved-view-more-${e2eScope}-${i}`;
-    moreBtn.innerHTML = lucide('moreHorizontal', 14);
+    moreBtn.innerHTML = lucide('chevronDown', 14);
     moreBtn.style.cssText = 'margin-left:4px;opacity:0;padding:0 2px;border-radius:2px;cursor:pointer;display:inline-flex;align-items:center;transition:opacity 0.1s;';
     moreBtn.title = 'ビュー操作';
     moreBtn.addEventListener('mouseenter', () => { moreBtn.style.background = 'var(--bg4)'; });

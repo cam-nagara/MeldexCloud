@@ -837,7 +837,7 @@ function _folderCreateItemCard(item, idx, context) {
     moreBtn.title = 'メニュー';
     moreBtn.dataset.e2eId = 'folder-item-menu-' + idx + '-' + (item.path || item.name || idx).replace(/[^a-zA-Z0-9_-]+/g, '-');
     moreBtn.dataset.gbTooltip = 'この項目のメニューを開きます';
-    moreBtn.innerHTML = lucide('ellipsis', 14);
+    moreBtn.innerHTML = lucide('list', 14);
     moreBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();

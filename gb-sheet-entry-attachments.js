@@ -1146,7 +1146,7 @@
       more.dataset.allowReadonly = '1'; more.dataset.e2eId = `entity-attachment-menu-${desc.id}`;
       more.setAttribute('aria-label', desc.label + 'のタブ操作');
       more.setAttribute('aria-haspopup', 'menu'); more.setAttribute('aria-expanded', 'false');
-      more.innerHTML = _icon('ellipsis', 14);
+      more.innerHTML = _icon('list', 14);
       more.addEventListener('pointerdown', event => event.stopPropagation());
       more.addEventListener('click', event => showTabMenu(event, desc, more));
       tab._meldexOpenTabMenu = anchor => showTabMenu(null, desc, anchor || more);

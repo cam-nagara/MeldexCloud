@@ -1,3 +1,4 @@
+      minWidth: '0',
       initialFocus: stage,
       returnFocus: restoreFocusTo || undefined,
       closeLabel: '範囲選択を閉じる',
@@ -897,4 +898,3 @@ window.addEventListener('message', (e) => {
         ann.opacity = prevOpacity;
       });
       return;
-    }

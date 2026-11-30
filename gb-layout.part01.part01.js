@@ -1550,7 +1550,7 @@ const GBLayout = (() => {
       tabMoreBtn.setAttribute('aria-haspopup', 'menu');
       tabMoreBtn.setAttribute('aria-expanded', 'false');
       tabMoreBtn.draggable = false;
-      tabMoreBtn.innerHTML = lucide('moreHorizontal', 14);
+      tabMoreBtn.innerHTML = lucide('list', 14);
       tabMoreBtn.addEventListener('pointerdown', (e) => {
         e.stopPropagation();
       });
@@ -1695,7 +1695,7 @@ const GBLayout = (() => {
     moreBtn.setAttribute('aria-label', mobileMainTabActions ? `${activeTabTitle}のタブ操作` : moreBtn.title);
     moreBtn.setAttribute('aria-haspopup', 'menu');
     moreBtn.setAttribute('aria-expanded', 'false');
-    moreBtn.innerHTML = lucide('moreHorizontal', 12);
+    moreBtn.innerHTML = lucide('list', 12);
     // pointerdown で即反応（span だと click が拾われないケースがあったため button に変更）
     moreBtn.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
