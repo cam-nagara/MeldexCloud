@@ -693,6 +693,38 @@
     return matched;
   }
 
+  let quickMemoTagRetry = null;
+  let quickMemoTagRetryRequested = false;
+
+  function retryQuickMemoAssignments(readQueue, writeQueue, onResult) {
+    if (quickMemoTagRetry) {
+      quickMemoTagRetryRequested = true;
+      return quickMemoTagRetry;
+    }
+    const run = async lock => {
+      if (lock === null) return;
+      do {
+        quickMemoTagRetryRequested = false;
+        for (const item of readQueue().filter(entry => entry.tag_sync_pending)) {
+          const signature = JSON.stringify(item);
+          try {
+            await mergeExistingTagNames(item.server_path, item.tags, { createMissing: true });
+            // The editor can enqueue a newer body while the tag request is in flight.
+            const latest = readQueue();
+            const remaining = latest.filter(entry => entry.memo_id !== item.memo_id || JSON.stringify(entry) !== signature);
+            if (remaining.length !== latest.length && writeQueue(remaining)) onResult?.(item);
+          } catch (error) {
+            onResult?.(item, error);
+          }
+        }
+      } while (quickMemoTagRetryRequested);
+    };
+    const operation = navigator.locks?.request
+      ? navigator.locks.request('meldex:quick-memo:tags', { ifAvailable: true }, run) : run();
+    quickMemoTagRetry = operation.finally(() => { quickMemoTagRetry = null; });
+    return quickMemoTagRetry;
+  }
+
   async function searchByTag(tag, sourceFolder) {
     const name = tag?.name || tag || '';
     if (!name) return { results: [] };
@@ -1233,6 +1265,7 @@
     removeTargetTag,
     updateTargetTags,
     mergeExistingTagNames,
+    retryQuickMemoAssignments,
     searchByTag,
     openTaggedTarget,
     // コンパクト表示

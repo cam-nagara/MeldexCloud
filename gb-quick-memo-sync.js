@@ -3,6 +3,7 @@
 
   const QUEUE_KEY = 'meldex:quick-memo:queue:v1';
   const CURRENT_KEY = 'meldex:quick-memo:current:v1';
+  const SAVED_KEY = 'meldex:quick-memo:saved:v1';
   let syncing = false;
 
   function readJson(key, fallback) {
@@ -260,24 +261,29 @@
   }
 
   async function syncQueue() {
-    if (navigator.locks?.request) return navigator.locks.request('meldex:quick-memo:sync', syncQueueUnlocked);
-    return syncQueueUnlocked();
+    const ok = await (navigator.locks?.request
+      ? navigator.locks.request('meldex:quick-memo:sync', syncQueueUnlocked) : syncQueueUnlocked());
+    window.MeldexGlobalTags?.retryQuickMemoAssignments?.(
+      () => readJson(QUEUE_KEY, []), queue => writeJson(QUEUE_KEY, queue),
+    )?.catch(error => console.warn('[quick-memo] tag retry failed', error));
+    return ok;
   }
 
   async function syncQueueUnlocked() {
     if (syncing || typeof apiFetch !== 'function') return false;
-    const queue = readJson(QUEUE_KEY, []);
-    if (!Array.isArray(queue) || !queue.length) return true;
+    const stored = readJson(QUEUE_KEY, []);
+    const queue = Array.isArray(stored) ? stored.filter(item => !item?.tag_sync_pending) : [];
+    if (!queue.length) return true;
     syncing = true;
     const sent = new Map();
-    const receipts = new Map();
+    const savedSheets = new Map();
     try {
       for (const raw of queue) {
         const item = raw && typeof raw === 'object' ? { ...raw } : null;
         if (!item) continue;
         try {
           const result = await saveItem(item);
-          receipts.set(item.memo_id, result);
+          sent.set(item.memo_id, { signature: signature(raw), result });
           const current = readJson(CURRENT_KEY, {});
           if (current?.memo_id === item.memo_id) {
             current.server_path = result.path || item.server_path || current.server_path || '';
@@ -289,46 +295,79 @@
             delete current.auto_tag;
             writeJson(CURRENT_KEY, current);
           }
-          if (Array.isArray(item.tags) && item.tags.length) {
-            if (typeof window.MeldexGlobalTags?.mergeExistingTagNames !== 'function') {
-              throw new Error('共通タグとの統合機能を読み込めませんでした');
-            }
-            await window.MeldexGlobalTags.mergeExistingTagNames(result.path || item.server_path, item.tags, { createMissing: true });
-          }
-          const templateTarget = String(result.target_sheet || item.target_sheet || '').trim()
-            || String(result.path || item.server_path || '').replace(/\\/g, '/').split('/').slice(0, -1).join('/');
-          try {
-            await window.MeldexImportSheetTemplates?.apply?.('quick-memo', templateTarget);
-          } catch (templateError) {
-            // メモ本体は保存済みなのでキューへ戻さず、テンプレートだけ設定画面から再試行可能にする。
-            console.warn('クイックメモ保存先へのテンプレート適用に失敗しました', templateError);
-          }
-          sent.set(item.memo_id, { signature: signature(raw), result });
+          const path = result.path || item.server_path || '';
+          const folder = memoFolder(path);
+          if (folder) savedSheets.set(folder, String(result.target_sheet || item.target_sheet || folder));
         } catch {}
       }
       const latest = readJson(QUEUE_KEY, []);
-      const remaining = (Array.isArray(latest) ? latest : []).filter(item => {
+      const remaining = (Array.isArray(latest) ? latest : []).flatMap(item => {
         const saved = sent.get(item?.memo_id);
-        return !saved || signature(item) !== saved.signature;
+        if (!saved) return [item];
+        const same = signature(item) === saved.signature;
+        if (same && !item.tags?.length) return [];
+        const receipt = saved.result;
+        return [{ ...item, server_path: receipt.path || item.server_path || '',
+          ...(receipt.memo_revision ? { memo_revision: receipt.memo_revision } : {}),
+          ...(receipt.cloud_etag ? { cloud_etag: receipt.cloud_etag } : {}), tag_sync_pending: same }];
       });
-      remaining.forEach(item => {
-        const receipt = receipts.get(item.memo_id);
-        if (receipt) {
-          item.server_path = receipt.path || item.server_path || '';
-          if (receipt.memo_revision) item.memo_revision = receipt.memo_revision;
-          if (receipt.cloud_etag) item.cloud_etag = receipt.cloud_etag;
-        }
-      });
-      return writeJson(QUEUE_KEY, remaining) && remaining.length === 0;
+      if (!writeJson(QUEUE_KEY, remaining)) return false;
+      for (const [folder, templateTarget] of savedSheets) {
+        refreshSavedSheet(folder);
+        Promise.resolve().then(() => window.MeldexImportSheetTemplates?.apply?.('quick-memo', templateTarget))
+          .catch(error => console.warn('クイックメモ保存先へのテンプレート適用に失敗しました', error));
+      }
+      return remaining.every(item => item.tag_sync_pending);
     } finally {
       syncing = false;
     }
   }
 
+  function memoFolder(path) {
+    return String(path || '').replace(/\\/g, '/').split('/').slice(0, -1).join('/');
+  }
+
+  const refreshingSheets = new Set();
+  const changedSheets = new Set();
+  function refreshSavedSheet(folder) {
+    if (!folder || typeof _dbPaneContextsForPath !== 'function') return;
+    const contexts = _dbPaneContextsForPath(folder).filter(ctx => !ctx.destroyed && ctx.pivotData);
+    if (!contexts.length) { changedSheets.delete(folder); return; }
+    changedSheets.add(folder);
+    if (refreshingSheets.has(folder) || document.visibilityState === 'hidden') return;
+    if (typeof _dbReloadAfterEntityCreate !== 'function') return;
+    refreshingSheets.add(folder);
+    changedSheets.delete(folder);
+    window.MeldexStorageAdapter?.getProvider?.()?.invalidateReadCache?.(folder);
+    Promise.all(contexts.map(ctx => _dbReloadAfterEntityCreate(ctx, folder)))
+      .catch(error => console.warn('クイックメモシートの更新に失敗しました', error))
+      .finally(() => {
+        refreshingSheets.delete(folder);
+        if (changedSheets.has(folder)) refreshSavedSheet(folder);
+      });
+  }
+
+  function refreshChangedSheets() {
+    for (const folder of changedSheets) refreshSavedSheet(folder);
+  }
+
   window.MeldexQuickMemoSync = Object.freeze({ syncQueue });
   window.addEventListener('online', () => syncQueue());
+  window.addEventListener('storage', event => {
+    if (event.key !== SAVED_KEY || !event.newValue) return;
+    try { refreshSavedSheet(memoFolder(JSON.parse(event.newValue).path)); } catch {}
+  });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') syncQueue();
+    if (document.visibilityState === 'visible') {
+      // A different Home Screen app or device cannot send a browser storage event.
+      if (typeof _dbPaneContextsForPath === 'function') {
+        for (const ctx of _dbPaneContextsForPath('')) {
+          if (String(ctx.dbPath || '').split('/').at(-1) === 'クイックメモ') refreshSavedSheet(ctx.dbPath);
+        }
+      }
+      refreshChangedSheets();
+      syncQueue();
+    }
   });
   setTimeout(() => syncQueue(), 2500);
 })();

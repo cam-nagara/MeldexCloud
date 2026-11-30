@@ -153,6 +153,7 @@
       connectionRequired: false,
     };
     let loadEpoch = 0;
+    const recentSaves = new Map();
 
     function pendingItems() {
       const queue = options.readQueue?.();
@@ -160,9 +161,14 @@
     }
 
     function mergeItems() {
-      const byId = new Map();
+      const byId = new Map(recentSaves);
       state.saved.map(normalizedSaved).forEach((item) => {
-        byId.set(String(item.memo_id || item.path), item);
+        const id = String(item.memo_id || item.path);
+        const receipt = recentSaves.get(id);
+        if (!receipt || String(item.updated_at) >= String(receipt.updated_at)) {
+          byId.set(id, item);
+          recentSaves.delete(id);
+        }
       });
       pendingItems().forEach((item) => {
         byId.set(String(item.memo_id || item.path), item);
@@ -208,7 +214,7 @@
       if (item.pending) {
         const status = document.createElement('span');
         status.className = 'qm-list-state';
-        status.textContent = '送信待ち';
+        status.textContent = item.tag_sync_pending ? 'タグ同期待ち' : '送信待ち';
         meta.appendChild(status);
       }
       button.append(title, preview, meta);
@@ -218,7 +224,7 @@
         card.className = 'qm-list-card';
         const info = document.createElement('button');
         info.type = 'button'; info.className = 'qm-list-info qm-icon'; info.textContent = 'ⓘ';
-        info.setAttribute('aria-label', '送信待ちの詳細');
+        info.setAttribute('aria-label', item.tag_sync_pending ? 'タグ同期の詳細' : '送信待ちの詳細');
         info.addEventListener('click', () => options.onPendingInfo(item));
         card.append(button, info);
         return card;
@@ -411,7 +417,17 @@
     options.tagFilter.addEventListener('change', filter);
     options.moreButton.addEventListener('click', () => load(state.loadFailed));
     options.backButton.addEventListener('click', hide);
-    return { show, hide, refresh: () => load(true), parseMemoText };
+    function queueChanged(saved = []) {
+      for (const item of saved) {
+        const id = String(item.memo_id || item.path);
+        recentSaves.delete(id);
+        recentSaves.set(id, normalizedSaved(item));
+        if (recentSaves.size > PAGE_SIZE) recentSaves.delete(recentSaves.keys().next().value);
+      }
+      if (options.listView.style.display !== 'none') mergeItems();
+    }
+
+    return { show, hide, refresh: () => load(true), queueChanged, parseMemoText };
   }
 
   window.MeldexQuickMemoLibrary = { create, parseMemoText, splitFrontmatter, readWithTimeout };

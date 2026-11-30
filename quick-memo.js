@@ -443,6 +443,7 @@
       }));
     window.addEventListener('meldex:tag-dictionary-changed', () => loadTags());
     window.addEventListener('storage', (event) => {
+      if (event.key === QUEUE_KEY) libraryController.queueChanged?.();
       if (event.key !== QUICK_MEMO_TAG_SYNC_KEY && event.key !== quickMemoTagStorageKey()) return;
       failedLocalWrites.delete(event.key);
       renderTagChips();
@@ -638,6 +639,7 @@
       updated_at: now,
       source: (state.share?.source_url || state.share?.share_title || state.share?.source_label) ? 'mobile-share' : 'quick-memo',
     });
+    delete memo.tag_sync_pending;
     return memo;
   }
 
@@ -661,7 +663,7 @@
       if (!await finalizeVoiceForClose()) return false;
       await drawingController.flush?.();
       const current = collectMemo();
-      if (!options.alreadySaved && (current.server_path || draftHasContent(current)) && (!persistDraft(current) || !enqueueMemo(current))) {
+      if (!options.alreadySaved && needsMemoSend(current) && (!persistDraft(current) || !enqueueMemo(current))) {
         setStatus('メモを端末内へ保存できませんでした', true);
         return false;
       }
@@ -807,7 +809,7 @@
     if (!await finalizeVoiceForClose()) throw new Error('音声入力を確定できませんでした');
     await drawingController.flush?.();
     const current = collectMemo();
-    if (!state.dirty && !draftHasContent(current)) return true;
+    if (!needsMemoSend(current)) return true;
     const stored = persistDraft(current);
     const queued = enqueueMemo(current);
     if (!stored || !queued) throw new Error('メモを端末内へ保存できませんでした');
@@ -1001,6 +1003,10 @@
     setStatus('保存待ち');
   }
 
+  function needsMemoSend(memo) {
+    return (state.dirty || !memo.server_path) && (memo.server_path || draftHasContent(memo));
+  }
+
   async function saveNow(opts) {
     if ((await state.attachmentPromise) === false) return false;
     clearTimeout(state.saveTimer);
@@ -1008,7 +1014,7 @@
     if (opts?.manual && (state.recording || state.speech) && !await finalizeVoiceForClose()) return false;
     await drawingController.flush?.();
     const memo = collectMemo();
-    if (!memo.server_path && !draftHasContent(memo)) return opts?.localOnly ? ensureDurableRecords() : flushPendingQueue();
+    if (!needsMemoSend(memo)) return opts?.localOnly ? ensureDurableRecords() : flushPendingQueue();
     const storedDraft = persistDraft(memo);
     const queued = enqueueMemo(memo);
     if (!storedDraft || !queued) {
@@ -1078,7 +1084,7 @@
         clearTimeout(state.saveTimer);
         state.saveTimer = 0;
         const memo = collectMemo();
-        if (!persistDraft(memo) || ((memo.server_path || draftHasContent(memo)) && !enqueueMemo(memo))) {
+        if (!persistDraft(memo) || (needsMemoSend(memo) && !enqueueMemo(memo))) {
           state.localSaveFailed = true;
           return false;
         }
@@ -1137,8 +1143,30 @@
   async function flushPendingQueue() {
     const queue = readJson(QUEUE_KEY, []);
     if (!Array.isArray(queue) || !queue.length) return true;
+    if (queue.every(item => item.tag_sync_pending)) {
+      retryMemoTagAssignments();
+      return true;
+    }
     state.flushRequested = true;
     return drainQueue({ manual: false, pending: true });
+  }
+
+  function retryMemoTagAssignments() {
+    const tagErrorPrefix = 'メモは保存済みです。共通タグの同期: ';
+    return window.MeldexGlobalTags?.retryQuickMemoAssignments?.(
+      () => readJson(QUEUE_KEY, []), queue => writeJson(QUEUE_KEY, queue), (item, error) => {
+        const queue = readJson(QUEUE_KEY, []);
+        libraryController.queueChanged?.();
+        if (queue.some(entry => entry.memo_id === item.memo_id && !entry.tag_sync_pending)) return;
+        recordDelivery(item, { state: error ? 'tags_pending' : 'sent',
+          reason: error ? tagErrorPrefix + syncFailureDetail(error) : '保存済みです' });
+        if (error && !queue.some(entry => !entry.tag_sync_pending) && !state.dirty) {
+          setStatus(tagErrorPrefix + syncFailureDetail(error), true);
+        } else if (!error && !queue.length && els.syncStatus?.textContent.startsWith(tagErrorPrefix)) {
+          setStatus(isCloudMode() ? 'Dropboxに保存済み' : 'Meldexに保存済み');
+        }
+      },
+    )?.catch(error => console.warn('[quick-memo] tag retry failed', error));
   }
 
   function drainQueue(opts) {
@@ -1157,7 +1185,8 @@
         // 保存中に入った新しい編集は、先行要求が旧スナップショットとして
         // remaining を残した場合（ok=false）でも、同じ flush 呼び出し内で送る。
         } while (state.flushRequested);
-        state.dirty = !ok;
+        const currentId = readJson(CURRENT_KEY, {}).memo_id;
+        state.dirty = readJson(QUEUE_KEY, []).some(item => item.memo_id === currentId && !item.tag_sync_pending);
         const pendingMessage = isCloudMode() ? 'Dropbox接続後に自動送信' : 'Meldex起動後に自動送信';
         setStatus(ok ? (isCloudMode() ? 'Dropboxに保存済み' : 'Meldexに保存済み')
           : state.lastSaveError ? `保存できませんでした: ${state.lastSaveError}。入力を保持しています` : pendingMessage, !ok && !!state.lastSaveError);
@@ -1165,6 +1194,7 @@
       } finally {
         state.saving = false;
         state.savePromise = null;
+        retryMemoTagAssignments();
       }
     })();
     return state.savePromise;
@@ -1174,7 +1204,7 @@
     const run = async lock => {
       if (lock === null) {
         state.lastSaveError = '別の画面がメモを送信中です。そちらの画面を開くか閉じてから、今すぐ再送してください';
-        for (const item of readJson(QUEUE_KEY, [])) recordDelivery(item, {
+        for (const item of readJson(QUEUE_KEY, []).filter(entry => !entry.tag_sync_pending)) recordDelivery(item, {
           state: 'failed', reason: state.lastSaveError, code: 'send_lock_busy', blocker: '送信担当の確保',
         });
         return false;
@@ -1191,11 +1221,11 @@
 
   async function flushQueueUnlocked() {
     state.lastSaveError = '';
-    const snapshot = readJson(QUEUE_KEY, []);
-    if (!Array.isArray(snapshot) || !snapshot.length) return true;
+    const stored = readJson(QUEUE_KEY, []);
+    const snapshot = Array.isArray(stored) ? stored.filter(item => item && !item.tag_sync_pending) : [];
+    if (!snapshot.length) return true;
     const cloud = isCloudMode();
     const sent = new Set();
-    const failed = new Set();
     const results = new Map();
     const signatures = new Map(snapshot.map((item) => [item.memo_id, queueItemSignature(item)]));
     let batch = null;
@@ -1244,39 +1274,44 @@
           }
           writeJson(CURRENT_KEY, current);
         }
-        if (Array.isArray(item.tags) && item.tags.length) {
-          if (typeof window.MeldexGlobalTags?.mergeExistingTagNames !== 'function') {
-            throw new Error('共通タグとの統合機能を読み込めませんでした');
-          }
-          await window.MeldexGlobalTags.mergeExistingTagNames(result.path || item.server_path, item.tags, { createMissing: true });
-        }
         sent.add(item.memo_id);
-        recordDelivery(item, { state: 'sent', reason: '保存済みです', blocker: '' });
+        const tagPending = Array.isArray(item.tags) && item.tags.length > 0;
+        recordDelivery(item, { state: tagPending ? 'tags_pending' : 'sent',
+          reason: tagPending ? '保存済みです。共通タグを同期します' : '保存済みです', blocker: '' });
       } catch (error) {
         state.lastSaveError = syncFailureDetail(error);
         recordDelivery(item, { state: 'failed', reason: state.lastSaveError,
           status: Number(error?.httpStatus || error?.status || 0), code: String(error?.code || 'save_failed'),
           failure_path: error?.dropboxPath || '', namespace: error?.namespaceKind || (readJson(DELIVERY_KEY, {}) || {})[item.memo_id]?.namespace || '' });
-        failed.add(item.memo_id);
       }
     }
     deliveryPosition = '';
     const latest = readJson(QUEUE_KEY, []);
-    const remaining = (Array.isArray(latest) ? latest : []).filter((item) => {
-      if (!sent.has(item.memo_id) && !failed.has(item.memo_id)) return true;
-      if (failed.has(item.memo_id)) return true;
-      return queueItemSignature(item) !== signatures.get(item.memo_id);
-    });
-    remaining.forEach(item => {
+    const remaining = (Array.isArray(latest) ? latest : []).flatMap(item => {
       const result = results.get(item.memo_id);
-      if (result) {
-        item.server_path = result.path || item.server_path || '';
-        if (result.memo_revision) item.memo_revision = result.memo_revision;
-        if (result.cloud_etag) item.cloud_etag = result.cloud_etag;
-      }
+      if (!result) return [item];
+      const same = sent.has(item.memo_id) && queueItemSignature(item) === signatures.get(item.memo_id);
+      if (same && !item.tags?.length) return [];
+      return [{ ...item, server_path: result.path || item.server_path || '',
+        ...(result.memo_revision ? { memo_revision: result.memo_revision } : {}),
+        ...(result.cloud_etag ? { cloud_etag: result.cloud_etag } : {}), tag_sync_pending: same }];
     });
     if (!writeJson(QUEUE_KEY, remaining)) return false;
-    return remaining.length === 0;
+    const saved = snapshot.filter(item => sent.has(item.memo_id)).map(item => ({
+      ...item, path: results.get(item.memo_id).path || item.server_path,
+      server_path: results.get(item.memo_id).path || item.server_path,
+    }));
+    libraryController.queueChanged?.(saved);
+    const sheets = new Map();
+    for (const { path } of saved) {
+      if (path) sheets.set(path.replace(/\\/g, '/').split('/').slice(0, -1).join('/'), path);
+    }
+    for (const path of sheets.values()) notifyMemoSaved(path);
+    return remaining.every(item => item.tag_sync_pending);
+  }
+
+  function notifyMemoSaved(path) {
+    try { localStorage.setItem('meldex:quick-memo:saved:v1', JSON.stringify({ path, at: performance.now() + performance.timeOrigin })); } catch {}
   }
 
   function recordDelivery(item, update) {
@@ -1324,6 +1359,7 @@
     body.setAttribute('aria-live', 'polite');
     function render() {
       const entry = (readJson(DELIVERY_KEY, {}) || {})[item.memo_id] || {};
+      const bodySaved = entry.state === 'sent' || entry.state === 'tags_pending' || item.tag_sync_pending;
       body.replaceChildren();
       const rows = [
         ['アプリの版', appVersion()],
@@ -1340,14 +1376,14 @@
       const cloud = window.MeldexStandaloneCloud?.getStatus?.() || {};
       if (cloud.initializationStage) rows.push(['Cloudの確認中の場所', cloud.initializationStage]);
       const checks = [
-        ['メモの保持', entry.state === 'sent' || readJson(QUEUE_KEY, []).some(memo => memo.memo_id === item.memo_id)],
+        ['メモの保持', bodySaved || readJson(QUEUE_KEY, []).some(memo => memo.memo_id === item.memo_id)],
         ['Dropbox接続', !isCloudMode() || cloud.connected === true],
         ['アカウント・設定の読込', !isCloudMode() || cloud.initialized === true],
         ['保存機能の読込', !isCloudMode() || typeof window.apiFetch === 'function'],
-        ['送信担当の確保', sendLease || entry.state === 'sent'],
+        ['送信担当の確保', sendLease || bodySaved],
         ['保存先の確認', !!(entry.target_path || resolvedDeliveryTarget?.path)],
         ['Dropbox領域の確認', !!(entry.namespace || resolvedDeliveryTarget?.namespace)],
-        ['編集ロック・権限の確認と保存', entry.state === 'sent'],
+        ['編集ロック・権限の確認と保存', bodySaved],
       ];
       rows.push(...checks.map(([label, ok]) => ['準備 ' + label, (ok ? '✓' : '×') + (ok ? ' 確認済み' : ' 未確認・未完了')]));
       for (const [label, value] of rows) {
@@ -1358,10 +1394,15 @@
     }
     render();
     const retry = document.createElement('button');
-    retry.type = 'button'; retry.className = 'gb-btn'; retry.textContent = '今すぐ再送';
+    retry.type = 'button'; retry.className = 'gb-btn';
+    retry.textContent = item.tag_sync_pending ? 'タグの同期を再試行' : '今すぐ再送';
     retry.addEventListener('click', async () => {
       retry.setAttribute('aria-busy', 'true');
-      try { await flushPendingQueue(); render(); } finally { retry.removeAttribute('aria-busy'); }
+      try {
+        if (item.tag_sync_pending) await retryMemoTagAssignments();
+        else await flushPendingQueue();
+        render();
+      } finally { retry.removeAttribute('aria-busy'); }
     });
     const footer = [retry];
     let dialog;
@@ -1645,6 +1686,7 @@
     return {
       frontmatter: match && typeof parser === 'function' ? parser(match[1]) : {},
       rawFrontmatter: match ? match[1] : null,
+      body: match ? content.slice(match[0].length).trim() : '',
       etag: String(data?.etag || ''),
     };
   }
@@ -1685,16 +1727,7 @@
       || /^(not_found|path\/not_found)$/.test(String(error?.message || ''));
   }
 
-  async function cloudWriteFile(path, content, existingData) {
-    let current = existingData || null;
-    try {
-      if (!current) current = await window.apiFetch('/quick-memo/file?path=' + encodeURIComponent(path));
-    } catch (error) {
-      if (!cloudNotFound(error)) {
-        throw error;
-      }
-      current = null;
-    }
+  async function cloudWriteFile(path, content, current) {
     if (current && !String(current.etag || '').trim()) {
       throw new Error('既存メモの更新情報を確認できないため、上書きを中止しました');
     }
@@ -1737,15 +1770,24 @@
     if (existingData && (existing.frontmatter.quick_memo !== true || existing.frontmatter.quick_memo_id !== item.memo_id)) {
       throw new Error('保存先は別のメモです。入力を保持しています');
     }
-    if (item.cloud_etag && item.cloud_etag !== existing.etag && item.cloud_etag !== existingData?.legacy_etag) {
-      throw new Error('クイックメモが別の画面で変更されています。入力を保持して再読み込みしてください');
-    }
     if (!Object.hasOwn(item, 'audio_clips') && existingData) {
       item = { ...item, audio_clips: window.MeldexQuickMemoLibrary.parseMemoText(existingData.content, path).audio_clips };
     }
     const tags = cloudMemoTags(item);
+    const body = cloudMemoBody(item);
+    if (existing.etag && body.trim() === existing.body) {
+      const saved = window.MeldexQuickMemoLibrary.parseMemoText(existingData.content, path);
+      if (saved.title === String(item.title || '').trim() && saved.input_mode === String(item.input_mode || 'text')
+        && saved.source_url === (item.source_url || '') && saved.share_title === (item.share_title || '')
+        && saved.source_label === (item.source_label || '') && JSON.stringify(saved.tags) === JSON.stringify(tags)) {
+        return { tags, alreadySaved: true };
+      }
+    }
+    if (item.cloud_etag && item.cloud_etag !== existing.etag && item.cloud_etag !== existingData?.legacy_etag) {
+      throw new Error('クイックメモが別の画面で変更されています。入力を保持して再読み込みしてください');
+    }
     const frontmatter = cloudMemoFrontmatter(item, path, tags, existing.frontmatter);
-    return { tags, content: cloudFrontmatterText(frontmatter, cloudMemoBody(item), existing.rawFrontmatter) };
+    return { tags, content: cloudFrontmatterText(frontmatter, body, existing.rawFrontmatter) };
   }
 
   function cloudLocation(path) {
@@ -1774,6 +1816,7 @@
       }
     }
     const plan = planCloudMemoWrite(item, path, existingData);
+    if (plan.alreadySaved) return { ok: true, path, target_sheet: folder, tags: plan.tags, cloud_etag: existingData.etag };
     recordDelivery(item, { blocker: '編集ロック・権限の確認と保存', reason: 'Dropboxへ保存しています' });
     const written = await withSaveStallTimeout(() => cloudWriteFile(path, plan.content, existingData),
       location?.path || path, location?.namespaceKind || '');
@@ -1818,6 +1861,10 @@
         const existingData = row.missing ? null : row;
         if (existingData && !String(existingData.etag || '').trim()) throw new Error('既存メモの更新情報を確認できないため、上書きを中止しました');
         const plan = planCloudMemoWrite(entry.item, entry.path, existingData);
+        if (plan.alreadySaved) {
+          outcomes.set(entry.item.memo_id, { result: { ok: true, path: entry.path, target_sheet: folder, tags: plan.tags, cloud_etag: existingData.etag } });
+          continue;
+        }
         writes.push({ ...entry, plan, body: existingData
           ? { path: entry.path, content: plan.content, if_match_etag: String(existingData.etag) }
           : { path: entry.path, content: plan.content, create_only: true } });
