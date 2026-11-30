@@ -4275,7 +4275,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           size: Number(stats.size || 0),
         };
       }
-      const snapshot = await _readFileSnapshot(provider, filePath, entry);
+      const snapshot = await _readFileSnapshot(provider, filePath, entry, {
+        revisit: _boolParam(url.searchParams.get('note_revisit')),
+      });
       if (_boolParam(url.searchParams.get('raw_text'))) {
         const content = new TextDecoder('utf-8', { fatal:true, ignoreBOM:true }).decode(snapshot.bytes);
         return {path:filePath,content,...await _fileIdentityAndRevision(provider,filePath,entry,snapshot.etag,null,content)};
@@ -5312,10 +5314,10 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       return token;
     }
 
-    async function _readFileSnapshot(provider, filePath, entry) {
+    async function _readFileSnapshot(provider, filePath, entry, options) {
       try {
         if (typeof provider.readBytesSnapshot === 'function') {
-          const snapshot = await provider.readBytesSnapshot(filePath);
+          const snapshot = await provider.readBytesSnapshot(filePath, options);
           return { bytes: snapshot.bytes, etag: String(snapshot.revision || '') };
         }
         if (typeof provider.readBytesFresh === 'function') {
@@ -5330,7 +5332,8 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       } catch (error) {
         // 古い一覧に項目が残っていても、実際の読み取りで無ければ同じ404契約へそろえる。
         if (error?.status === 404 || error?.code === 'path_not_found'
-          || (error?.status === 409 && /^path\/not_found(?:\/|$)/i.test(String(error?.message || '')))) {
+          || ((error?.status ?? error?.httpStatus) === 409
+            && /^path\/not_found(?:\/|$)/i.test(String(error?.message || '')))) {
           throw Object.assign(new Error(`ファイルが見つかりません: ${filePath}`), {
             status: 404, httpStatus: 404, code: 'file_missing', meldexCode: 'file_missing', cause: error,
           });

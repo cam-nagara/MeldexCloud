@@ -1045,6 +1045,8 @@ async function openPage(label, path, opts) {
   let loadingShown = false;
   let loading = null;
   let preloadedFileData = openOpts.prefetchedFileData || null;
+  const noteReadPath = '/file?path=' + encodeURIComponent(path)
+    + (window.MeldexRuntimeAdapter?.isDropboxMode?.() ? '&note_revisit=1' : '');
   let pageLoadSucceeded = false;
   const pc = openOpts.containerEl || document.getElementById('page-content');
   if (!pc) return;
@@ -1065,7 +1067,7 @@ async function openPage(label, path, opts) {
     }
     if (!openOpts.allowBoardAsPage && typeof openBoard === 'function' && /\.md$/i.test(String(path || ''))) {
       try {
-        preloadedFileData = preloadedFileData || await apiFetch('/file?path=' + encodeURIComponent(path));
+        preloadedFileData = preloadedFileData || await apiFetch(noteReadPath);
         if (isStaleInvocation()) return false;
         if (_noteMarkdownIsBoard(preloadedFileData?.content || '')) {
           delete pc.dataset.loadPending;
@@ -1171,7 +1173,7 @@ async function openPage(label, path, opts) {
 
   let _openPageFileData = null;
   try {
-    const data = preloadedFileData || await apiFetch('/file?path=' + encodeURIComponent(path));
+    const data = preloadedFileData || await apiFetch(noteReadPath);
     _openPageFileData = data;
     if (isStalePageLoad()) return;
     if (data.display_title) {

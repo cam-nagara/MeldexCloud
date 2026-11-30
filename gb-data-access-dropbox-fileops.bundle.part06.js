@@ -1,3 +1,5 @@
+        targetName = `${split.stem}_${counter}${split.ext}`;
+        targetPath = _joinPath(targetDir, targetName);
       }
       if (_isProductionFolderNotePath(targetPath)) {
         throw new Error('制作管理の列定義ファイルは汎用アップロードから変更できません');
@@ -822,10 +824,10 @@
       return token;
     }
 
-    async function _readFileSnapshot(provider, filePath, entry) {
+    async function _readFileSnapshot(provider, filePath, entry, options) {
       try {
         if (typeof provider.readBytesSnapshot === 'function') {
-          const snapshot = await provider.readBytesSnapshot(filePath);
+          const snapshot = await provider.readBytesSnapshot(filePath, options);
           return { bytes: snapshot.bytes, etag: String(snapshot.revision || '') };
         }
         if (typeof provider.readBytesFresh === 'function') {
@@ -840,7 +842,8 @@
       } catch (error) {
         // 古い一覧に項目が残っていても、実際の読み取りで無ければ同じ404契約へそろえる。
         if (error?.status === 404 || error?.code === 'path_not_found'
-          || (error?.status === 409 && /^path\/not_found(?:\/|$)/i.test(String(error?.message || '')))) {
+          || ((error?.status ?? error?.httpStatus) === 409
+            && /^path\/not_found(?:\/|$)/i.test(String(error?.message || '')))) {
           throw Object.assign(new Error(`ファイルが見つかりません: ${filePath}`), {
             status: 404, httpStatus: 404, code: 'file_missing', meldexCode: 'file_missing', cause: error,
           });
@@ -895,6 +898,3 @@
       if (options.includeFormContent === true && source.kind === 'file' && /\.mel-form$/i.test(result.new_path)) {
         const file = await provider.downloadAsFile(result.new_path);
         if (file.size <= 2 * 1024 * 1024) return { ...result, form_content: { path: result.new_path, content: await file.text() } };
-      }
-      return result;
-    }

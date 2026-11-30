@@ -132,10 +132,10 @@
       return token;
     }
 
-    async function _readFileSnapshot(provider, filePath, entry) {
+    async function _readFileSnapshot(provider, filePath, entry, options) {
       try {
         if (typeof provider.readBytesSnapshot === 'function') {
-          const snapshot = await provider.readBytesSnapshot(filePath);
+          const snapshot = await provider.readBytesSnapshot(filePath, options);
           return { bytes: snapshot.bytes, etag: String(snapshot.revision || '') };
         }
         if (typeof provider.readBytesFresh === 'function') {
@@ -150,7 +150,8 @@
       } catch (error) {
         // 古い一覧に項目が残っていても、実際の読み取りで無ければ同じ404契約へそろえる。
         if (error?.status === 404 || error?.code === 'path_not_found'
-          || (error?.status === 409 && /^path\/not_found(?:\/|$)/i.test(String(error?.message || '')))) {
+          || ((error?.status ?? error?.httpStatus) === 409
+            && /^path\/not_found(?:\/|$)/i.test(String(error?.message || '')))) {
           throw Object.assign(new Error(`ファイルが見つかりません: ${filePath}`), {
             status: 404, httpStatus: 404, code: 'file_missing', meldexCode: 'file_missing', cause: error,
           });

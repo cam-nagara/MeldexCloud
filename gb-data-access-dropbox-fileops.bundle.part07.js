@@ -1,3 +1,6 @@
+      }
+      return result;
+    }
 
     async function runCloudIdentityCopyOperation(provider, operation, operationId, payload, source, chooseDestination, options = {}) {
       if (!operationId) throw Object.assign(new Error('operation_id は必須です'), { status: 400 });
@@ -895,6 +898,3 @@
         operation: 'empty-trash', payload: { trash_roots: roots.map(root => root.path) },
         prepare: async () => {
           const confirmationItems = [];
-          const entries = [];
-          for (const trashRoot of roots) {
-            const trash = await _resolveEntryHandle(provider, trashRoot.path);

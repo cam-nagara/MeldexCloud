@@ -683,7 +683,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           size: Number(stats.size || 0),
         };
       }
-      const snapshot = await _readFileSnapshot(provider, filePath, entry);
+      const snapshot = await _readFileSnapshot(provider, filePath, entry, {
+        revisit: _boolParam(url.searchParams.get('note_revisit')),
+      });
       if (_boolParam(url.searchParams.get('raw_text'))) {
         const content = new TextDecoder('utf-8', { fatal:true, ignoreBOM:true }).decode(snapshot.bytes);
         return {path:filePath,content,...await _fileIdentityAndRevision(provider,filePath,entry,snapshot.etag,null,content)};
@@ -896,5 +898,3 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       let targetName = fileName;
       let targetPath = _joinPath(targetDir, targetName);
       for (let counter = 1; await _pathExists(provider, targetPath); counter += 1) {
-        targetName = `${split.stem}_${counter}${split.ext}`;
-        targetPath = _joinPath(targetDir, targetName);

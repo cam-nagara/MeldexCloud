@@ -1034,7 +1034,8 @@
     if (ext === '.mel-timer') return 'unsupported';
     if (ext === '.md' || ext === '.board.md') {
       if (lowerName.endsWith('.board.md')) return _phase1SurfaceType('board', 'file');
-      const frontmatterType = _extractFrontmatterType(await _readTextSafe(provider, relativePath, ''));
+      const content = safeOptions.readText ? await safeOptions.readText() : await _readTextSafe(provider, relativePath, '');
+      const frontmatterType = _extractFrontmatterType(content);
       if (frontmatterType === 'board') return _phase1SurfaceType('board', 'file');
       if (frontmatterType === 'chat') return _phase1SurfaceType('chat', 'file');
       return 'page';
@@ -1043,7 +1044,10 @@
       if (lowerName.endsWith('.scriptnote.json')) return 'scriptnote';
       if (lowerName.endsWith('.scenario.json')) return 'scenario';
       if (lowerName.endsWith('.timer.json')) return 'unsupported';
-      const parsed = await _readJsonSafe(provider, relativePath, null);
+      let parsed;
+      if (safeOptions.readText) {
+        try { parsed = JSON.parse(await safeOptions.readText()); } catch { parsed = null; }
+      } else parsed = await _readJsonSafe(provider, relativePath, null);
       if (parsed && typeof parsed === 'object') {
         if (parsed.fileType === 'meldex-scriptnote') return 'scriptnote';
         if (parsed.fileType === 'meldex-scenario' || parsed.type === 'scenario') return 'scenario';
@@ -1085,7 +1089,9 @@
       if (safeOptions.detail) folderItem.os_type = _fallbackOsTypeLabel(name, type, true);
       return folderItem;
     }
-    const fileType = await _classifyFileType(provider, relativePath, { forBrowse: true, allFiles: !!safeOptions.allFiles });
+    let textPromise;
+    const readText = () => textPromise ||= _readTextSafe(provider, relativePath, '');
+    const fileType = await _classifyFileType(provider, relativePath, { forBrowse: true, allFiles: !!safeOptions.allFiles, readText });
     if (!fileType) return null;
     const item = {
       name: _displayLabelForPath(relativePath, fileType),
@@ -1095,7 +1101,7 @@
       file_id: _fnvFileId(_normalizeFolderPath(relativePath)),
     };
     if (['page','board','database','scenario','scriptnote','timer','calendar','form-app','map','chat'].includes(fileType) && window.GBPathUtils?.displayTitle) {
-      try { const text = await provider.readText(relativePath);
+      try { const text = await readText();
         const title=window.GBPathUtils.displayTitle.read(text,relativePath);
         if (title) item.name=title;
         const fields = window.MeldexFileIcons?.readFields(text,relativePath);

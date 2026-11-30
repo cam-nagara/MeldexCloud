@@ -107,7 +107,9 @@
           size: Number(stats.size || 0),
         };
       }
-      const snapshot = await _readFileSnapshot(provider, filePath, entry);
+      const snapshot = await _readFileSnapshot(provider, filePath, entry, {
+        revisit: _boolParam(url.searchParams.get('note_revisit')),
+      });
       if (_boolParam(url.searchParams.get('raw_text'))) {
         const content = new TextDecoder('utf-8', { fatal:true, ignoreBOM:true }).decode(snapshot.bytes);
         return {path:filePath,content,...await _fileIdentityAndRevision(provider,filePath,entry,snapshot.etag,null,content)};

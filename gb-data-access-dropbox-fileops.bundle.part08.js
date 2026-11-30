@@ -1,3 +1,6 @@
+          const entries = [];
+          for (const trashRoot of roots) {
+            const trash = await _resolveEntryHandle(provider, trashRoot.path);
             if (!trash || trash.kind !== 'directory') continue;
             for (const entry of await _listDirectoryEntries(provider, trashRoot.path)) {
               if (entry.name.endsWith('._trash_meta.json')) continue;

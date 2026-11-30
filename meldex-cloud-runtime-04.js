@@ -4244,6 +4244,76 @@
   let mediaTrimRunning = false;
   let mediaTrimDirty = false;
   const documentTrims = new Map();
+  const folderSnapshotLimit = 24;
+  const folderSnapshotEntryLimit = 5000;
+  let folderSnapshotDatabase;
+
+  function openFolderSnapshots() {
+    if (!globalThis.indexedDB) return Promise.resolve(null);
+    if (!folderSnapshotDatabase) {
+      folderSnapshotDatabase = new Promise(resolve => {
+        const request = indexedDB.open('meldex-dropbox-folder-snapshots', 1);
+        request.onupgradeneeded = () => {
+          request.result.createObjectStore('folders').createIndex('touched', 'touched');
+        };
+        request.onsuccess = () => {
+          const database = request.result;
+          database.onversionchange = () => { database.close(); folderSnapshotDatabase = null; };
+          resolve(database);
+        };
+        request.onerror = request.onblocked = () => resolve(null);
+      }).catch(() => null);
+    }
+    return folderSnapshotDatabase;
+  }
+
+  async function folderSnapshotTransaction(mode, operation) {
+    try {
+      const database = await openFolderSnapshots();
+      if (!database) return null;
+      return await new Promise((resolve, reject) => {
+        const transaction = database.transaction('folders', mode);
+        const getResult = operation(transaction.objectStore('folders'));
+        transaction.oncomplete = () => resolve(getResult?.() ?? null);
+        transaction.onabort = () => reject(transaction.error);
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function readFolderSnapshot(key) {
+    return folderSnapshotTransaction('readonly', store => {
+      const request = store.get(key);
+      return () => request.result;
+    });
+  }
+
+  function writeFolderSnapshot(key, before, next, isCurrent) {
+    return folderSnapshotTransaction('readwrite', store => {
+      const current = store.get(key);
+      current.onsuccess = () => {
+        // Another tab may have advanced this cursor while the network was pending.
+        if (!isCurrent() || (current.result?.cursor || '') !== (before?.cursor || '')) return;
+        if (!next) { store.delete(key); return; }
+        store.put(next, key);
+        const count = store.count();
+        count.onsuccess = () => {
+          let remaining = count.result - folderSnapshotLimit;
+          if (remaining <= 0) return;
+          const oldest = store.index('touched').openKeyCursor();
+          oldest.onsuccess = () => {
+            const row = oldest.result;
+            if (!row || remaining <= 0) return;
+            store.delete(row.primaryKey);
+            remaining -= 1;
+            row.continue();
+          };
+        };
+      };
+    });
+  }
+
   function _scheduleDocumentTrim(cache, maxEntries) {
     if (documentTrims.has(maxEntries)) { documentTrims.get(maxEntries).dirty = true; return; }
     const job = { dirty: false };
@@ -4690,6 +4760,21 @@
       this._listCache = new Map();
       this._listInFlight = new Map();
       this._listCacheGeneration = 0;
+      this._folderSnapshotGeneration = 0;
+      this._folderListingScope = '';
+      window.addEventListener?.('meldex:dropbox-auth-session-changed', event => {
+        const previousAccount = _safeJsonParse(this._folderListingScope, [])?.[0];
+        this._folderSnapshotGeneration += 1;
+        this._folderListingScope = '';
+        this._mediaScope = '';
+        this._forgetListCache('');
+        this._metaCache.clear();
+        this._metaCheckedAt.clear();
+        this._forgetFileCache('');
+        if (!event.detail?.connected || (previousAccount && event.detail.accountId !== previousAccount)) {
+          void folderSnapshotTransaction('readwrite', store => { store.clear(); });
+        }
+      });
       this._recentConflictCopies = new Map();
     }
 
@@ -5402,44 +5487,131 @@
       return this.getMetadata('');
     }
 
+    async _folderSnapshotScope() {
+      const auth = _auth();
+      if (!auth?.getSession || !auth.hasConnection) return '';
+      const session = await auth.getSession();
+      if (!auth.hasConnection(session)) throw new Error('Dropboxへもう一度接続してください');
+      const account = session.account || await auth.getCurrentAccount(false);
+      const accountId = account?.account_id || session.accountId;
+      if (!accountId) return '';
+      const root = account?.root_info;
+      return JSON.stringify([accountId, root?.root_namespace_id || '', root?.home_namespace_id || '',
+        this.getVaultPath(), auth.getVaultNamespaceKind?.() || 'home']);
+    }
+
+    async _readFolderEntries(location, before) {
+      const entries = new Map((before?.entries || []).map(entry => [entry.path_lower, entry]));
+      const start = () => this._rpc('files/list_folder', {
+        path: location.path,
+        recursive: false,
+        include_deleted: true,
+        include_has_explicit_shared_members: false,
+        include_mounted_folders: true,
+      }, location);
+      const next = cursor => this._rpc('files/list_folder/continue', { cursor }, location);
+      let payload;
+      try {
+        payload = before ? await next(before.cursor) : await start();
+      } catch (error) {
+        if (!before || error.httpStatus !== 409 || !/^reset(?:\/|$)/i.test(error.message)) throw error;
+        entries.clear();
+        payload = await start();
+      }
+      const cursors = new Set();
+      while (true) {
+        if (!Array.isArray(payload?.entries)) throw new Error('Dropboxの一覧応答が不完全です');
+        for (const entry of payload.entries) {
+          const key = entry.path_lower || String(entry.path_display || '').toLowerCase();
+          if (!key) continue;
+          if (entry['.tag'] === 'deleted') entries.delete(key);
+          if (entry['.tag'] === 'file' || entry['.tag'] === 'folder') entries.set(key, { ...entry, path_lower: key });
+        }
+        if (!payload.has_more) break;
+        if (!payload.cursor || cursors.has(payload.cursor)) throw new Error('Dropboxの一覧カーソルが進みません');
+        cursors.add(payload.cursor);
+        payload = await next(payload.cursor);
+      }
+      return { cursor: payload.cursor, entries: [...entries.values()], touched: Date.now() };
+    }
+
     async listEntries(relativePath) {
       const normalized = _normalizeRelativePath(relativePath);
+      const location = this._dropboxLocation(normalized);
+      const scopeGeneration = this._folderSnapshotGeneration;
+      const scope = await this._folderSnapshotScope();
+      const isCurrent = () => scopeGeneration === this._folderSnapshotGeneration
+        && JSON.stringify(location) === JSON.stringify(this._dropboxLocation(normalized));
+      if (!isCurrent()) throw new Error('一覧の取得中にDropboxの保存先が変更されました');
+      if (scope !== this._folderListingScope) {
+        if (this._folderListingScope) {
+          this._folderSnapshotGeneration += 1;
+          this._metaCache.clear();
+          this._metaCheckedAt.clear();
+          this._forgetFileCache('');
+        }
+        this._folderListingScope = scope;
+        this._forgetListCache('');
+        if (!isCurrent()) return this.listEntries(normalized);
+      }
       const cached = this._cachedListEntries(normalized);
       if (cached) return cached;
       const inFlight = this._listInFlight.get(normalized);
       if (inFlight) return this._cloneListEntries(await inFlight);
       const sourceId = _sourceRegistry()?.parseSourcePath?.(normalized)?.sourceId || '';
-      const location = this._dropboxLocation(normalized);
       const cacheGeneration = this._listCacheGeneration;
+      const snapshotKey = scope && JSON.stringify([scope, location.namespaceKind, String(location.path).toLowerCase()]);
       const promise = (async () => {
-        const entries = [];
-        let payload = await this._rpc('files/list_folder', {
-          path: location.path,
-          recursive: false,
-          include_deleted: false,
-          include_has_explicit_shared_members: false,
-          include_mounted_folders: true,
-        }, location);
-        while (true) {
-          (payload.entries || []).forEach((entry) => {
-            if (entry['.tag'] !== 'file' && entry['.tag'] !== 'folder') return;
-            const rel = this._relativeFromDropboxPath(entry.path_display || entry.path_lower || '', sourceId);
-            this._rememberMeta(rel, entry);
-            entries.push({
-              name: entry.name,
-              path: rel,
-              sourceId: sourceId || undefined,
-              kind: entry['.tag'] === 'folder' ? 'directory' : 'file',
-              size: Number(entry.size || 0),
-              modified: entry.server_modified || entry.client_modified || '',
-            });
-          });
-          if (!payload.has_more || !payload.cursor) break;
-          payload = await this._rpc('files/list_folder/continue', { cursor: payload.cursor }, location);
+        const stored = snapshotKey ? await readFolderSnapshot(snapshotKey) : null;
+        const before = typeof stored?.cursor === 'string' && stored.cursor
+          && Array.isArray(stored.entries) && stored.entries.length <= folderSnapshotEntryLimit
+          && stored.entries.every(entry => typeof entry?.path_lower === 'string') ? stored : null;
+        if (!isCurrent()) throw new Error('一覧の取得中にDropboxの保存先が変更されました');
+        let snapshot;
+        try {
+          snapshot = await this._readFolderEntries(location, before);
+        } catch (error) {
+          if (snapshotKey && stored && [401, 403, 409].includes(error.httpStatus)) {
+            await writeFolderSnapshot(snapshotKey, stored, null, isCurrent);
+          }
+          throw error;
         }
+        if (!isCurrent()) throw new Error('一覧の取得中にDropboxの保存先が変更されました');
+        if (cacheGeneration !== this._listCacheGeneration && this._listInFlight.get(normalized) !== promise) {
+          // A local rename/write invalidated this exact route while it was loading.
+          return this.listEntries(normalized);
+        }
+        const entries = snapshot.entries.map(entry => {
+          const rel = this._relativeFromDropboxPath(entry.path_display || entry.path_lower, sourceId);
+          return {
+            name: entry.name,
+            path: rel,
+            sourceId: sourceId || undefined,
+            kind: entry['.tag'] === 'folder' ? 'directory' : 'file',
+            size: Number(entry.size || 0),
+            modified: entry.server_modified || entry.client_modified || '',
+          };
+        });
         entries.sort((a, b) => a.name.localeCompare(b.name, 'ja', { sensitivity: 'base' }));
         if (cacheGeneration === this._listCacheGeneration) {
+          const remaining = new Map(snapshot.entries.map(entry => [entry.path_lower, entry.path_display]));
+          for (const entry of before?.entries || []) {
+            if (remaining.has(entry.path_lower) && remaining.get(entry.path_lower) === entry.path_display) continue;
+            const removed = this._relativeFromDropboxPath(entry.path_display || entry.path_lower, sourceId);
+            this._metaCache.delete(removed);
+            this._metaCheckedAt.delete(removed);
+            this._forgetFileCache(removed);
+          }
+          for (const entry of snapshot.entries) {
+            const path = this._relativeFromDropboxPath(entry.path_display || entry.path_lower, sourceId);
+            this._rememberMeta(path, entry);
+          }
           this._rememberListEntries(normalized, entries);
+          if (snapshotKey && snapshot.cursor) {
+            void writeFolderSnapshot(snapshotKey, stored,
+              snapshot.entries.length <= folderSnapshotEntryLimit ? snapshot : null,
+              () => isCurrent() && cacheGeneration === this._listCacheGeneration);
+          }
         }
         return entries;
       })();
@@ -5672,7 +5844,7 @@
       } catch (_) { /* Quota/private browsing must not break display. */ }
     }
 
-    async _mediaCacheRecord(normalized, documentFile = false) {
+    async _mediaCacheRecord(normalized, documentFile = false, observedMeta = null) {
       const auth = _auth();
       if (!auth?.getCurrentAccount) return null;
       const account = await auth.getCurrentAccount(false);
@@ -5694,20 +5866,20 @@
       const checked = this._mediaChecks.get(identity);
       // Coalesce validation as well as downloads; failures are not retained.
       const known = this._metaCache.get(normalized);
-      if (checked && Date.now() - checked.at < 30 * 1000
+      if (!observedMeta && checked && Date.now() - checked.at < 30 * 1000
         && (!this._metaCache.has(normalized) || known?.rev && ((!documentFile && !checked.rev) || known.rev === checked.rev))) return checked.promise;
       const promise = (async () => {
         // A recent directory listing already validated every row's revision.
         // Reuse that evidence instead of adding a metadata request per row.
         const listed = documentFile && this._metaCache.get(normalized);
-        const meta = listed && this._metaCheckedAt.get(normalized)?.location === JSON.stringify(location)
+        const meta = observedMeta || (listed && this._metaCheckedAt.get(normalized)?.location === JSON.stringify(location)
           && Date.now() - (this._metaCheckedAt.get(normalized)?.at || 0) < 30000
           ? listed : await this._rpc('files/get_metadata', {
             path: location.path, include_deleted: false, include_has_explicit_shared_members: false,
-          }, { ...location, freshMissingCheck: true });
+          }, { ...location, freshMissingCheck: true }));
         if (this._mediaScope !== scope) throw new Error('画像の取得中にDropboxの保存先が変更されました');
-        if (meta !== listed) this._rememberMeta(normalized, meta);
-        if (!meta || meta['.tag'] !== 'file') throw new Error(`ファイルが見つかりません: ${normalized}`);
+        if (!observedMeta && meta !== listed) this._rememberMeta(normalized, meta);
+        if (!meta || (!observedMeta && meta['.tag'] !== 'file')) throw new Error(`ファイルが見つかりません: ${normalized}`);
         if (!meta.rev || !globalThis.crypto?.subtle || !globalThis.caches) return null;
         const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity + '\n' + meta.rev));
         const hash = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
@@ -5722,6 +5894,7 @@
         if (this._mediaScope !== scope) throw new Error('画像の取得中にDropboxの保存先が変更されました');
         return { key, cache, meta, scope, documentFile, maxBytes, maxEntries };
       })();
+      if (observedMeta) return promise;
       // Pin pending document validation to its observed revision as well.
       const record = { path: normalized, at: Date.now(), promise, rev: documentFile && known?.rev || '' };
       this._mediaChecks.set(identity, record);
@@ -5736,21 +5909,59 @@
       }
     }
 
-    async readBytesSnapshot(relativePath) {
+    async readBytesSnapshot(relativePath, { revisit = false } = {}) {
       const normalized = _normalizeRelativePath(relativePath);
       const location = this._dropboxLocation(normalized);
+      const generation = this._folderSnapshotGeneration;
+      const isCurrent = () => generation === this._folderSnapshotGeneration
+        && JSON.stringify(location) === JSON.stringify(this._dropboxLocation(normalized));
+      // Re-use the exact bytes for an authorized revision. The note keeps the
+      // corresponding CAS token, including when it is opened from disk cache.
+      const cacheable = revisit && /\.md$/i.test(normalized) && _cacheableDocumentPath(normalized);
+      const known = cacheable && this._metaCache.get(normalized);
+      if (known?.id && known.rev) {
+        let localBytes;
+        try {
+          const cachedFile = this._fileCache.get(normalized);
+          const remembered = cachedFile?.verifiedSnapshot && cachedFile.location === JSON.stringify(location)
+            && cachedFile.providerId === known.id && cachedFile.revision === known.rev ? cachedFile.file : null;
+          const candidate = !remembered && globalThis.caches ? await this._mediaCacheRecord(normalized, true, known) : null;
+          const saved = remembered || await candidate?.cache?.match(candidate.key);
+          if (saved) localBytes = new Uint8Array(await saved.arrayBuffer());
+        } catch (_) { /* The cache is optional. */ }
+        if (!isCurrent()) throw new Error('ノートの取得中にDropboxの保存先が変更されました');
+        if (localBytes) {
+          const current = await this._rpc('files/get_metadata', {
+            path: location.path, include_deleted: false, include_has_explicit_shared_members: false,
+          }, { ...location, skipMissingGuard: true });
+          if (!isCurrent()) throw new Error('ノートの取得中にDropboxの保存先が変更されました');
+          if (current?.id === known.id && current.rev === known.rev) {
+            this._rememberMeta(normalized, current);
+            return { bytes: localBytes, revision: current.rev };
+          }
+        }
+      }
+      if (!isCurrent()) throw new Error('ノートの取得中にDropboxの保存先が変更されました');
       const response = await this._content('files/download', { path: location.path }, undefined, location);
       const meta = _safeJsonParse(response.headers.get('dropbox-api-result'), null) || {};
       const bytes = new Uint8Array(await response.arrayBuffer());
+      if (!isCurrent()) throw new Error('ファイルの取得中にDropboxの保存先が変更されました');
       if (!meta.rev) throw Object.assign(new Error('Dropboxの読込revisionを確認できません'), {
         status: 503, code: 'strict_cas_unavailable',
       });
       this._rememberMeta(normalized, meta);
-      if (meta.id && meta.rev) this._rememberDownloadedFile(normalized,
-        _createFile(bytes, meta.name || _basename(normalized), {
+      if (meta.id && meta.rev) {
+        const saved = _createFile(bytes, meta.name || _basename(normalized), {
           type: response.headers.get('content-type') || _mimeFromPath(normalized),
           lastModified: _jsonDate(meta.server_modified || meta.client_modified || ''),
-        }), meta, { verifiedSnapshot: true, sourceOnly: true });
+        });
+        this._rememberDownloadedFile(normalized, saved, meta, { verifiedSnapshot: true, sourceOnly: true });
+        if (cacheable && globalThis.caches) {
+          void this._mediaCacheRecord(normalized, true, meta).then(record => {
+            if (record && isCurrent()) return this._persistCachedFile(record, saved);
+          }).catch(() => {});
+        }
+      }
       return { bytes, revision: meta.rev };
     }
 
@@ -10355,7 +10566,8 @@
     if (ext === '.mel-timer') return 'unsupported';
     if (ext === '.md' || ext === '.board.md') {
       if (lowerName.endsWith('.board.md')) return _phase1SurfaceType('board', 'file');
-      const frontmatterType = _extractFrontmatterType(await _readTextSafe(provider, relativePath, ''));
+      const content = safeOptions.readText ? await safeOptions.readText() : await _readTextSafe(provider, relativePath, '');
+      const frontmatterType = _extractFrontmatterType(content);
       if (frontmatterType === 'board') return _phase1SurfaceType('board', 'file');
       if (frontmatterType === 'chat') return _phase1SurfaceType('chat', 'file');
       return 'page';
@@ -10364,7 +10576,10 @@
       if (lowerName.endsWith('.scriptnote.json')) return 'scriptnote';
       if (lowerName.endsWith('.scenario.json')) return 'scenario';
       if (lowerName.endsWith('.timer.json')) return 'unsupported';
-      const parsed = await _readJsonSafe(provider, relativePath, null);
+      let parsed;
+      if (safeOptions.readText) {
+        try { parsed = JSON.parse(await safeOptions.readText()); } catch { parsed = null; }
+      } else parsed = await _readJsonSafe(provider, relativePath, null);
       if (parsed && typeof parsed === 'object') {
         if (parsed.fileType === 'meldex-scriptnote') return 'scriptnote';
         if (parsed.fileType === 'meldex-scenario' || parsed.type === 'scenario') return 'scenario';
@@ -10406,7 +10621,9 @@
       if (safeOptions.detail) folderItem.os_type = _fallbackOsTypeLabel(name, type, true);
       return folderItem;
     }
-    const fileType = await _classifyFileType(provider, relativePath, { forBrowse: true, allFiles: !!safeOptions.allFiles });
+    let textPromise;
+    const readText = () => textPromise ||= _readTextSafe(provider, relativePath, '');
+    const fileType = await _classifyFileType(provider, relativePath, { forBrowse: true, allFiles: !!safeOptions.allFiles, readText });
     if (!fileType) return null;
     const item = {
       name: _displayLabelForPath(relativePath, fileType),
@@ -10416,7 +10633,7 @@
       file_id: _fnvFileId(_normalizeFolderPath(relativePath)),
     };
     if (['page','board','database','scenario','scriptnote','timer','calendar','form-app','map','chat'].includes(fileType) && window.GBPathUtils?.displayTitle) {
-      try { const text = await provider.readText(relativePath);
+      try { const text = await readText();
         const title=window.GBPathUtils.displayTitle.read(text,relativePath);
         if (title) item.name=title;
         const fields = window.MeldexFileIcons?.readFields(text,relativePath);
@@ -39694,7 +39911,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           size: Number(stats.size || 0),
         };
       }
-      const snapshot = await _readFileSnapshot(provider, filePath, entry);
+      const snapshot = await _readFileSnapshot(provider, filePath, entry, {
+        revisit: _boolParam(url.searchParams.get('note_revisit')),
+      });
       if (_boolParam(url.searchParams.get('raw_text'))) {
         const content = new TextDecoder('utf-8', { fatal:true, ignoreBOM:true }).decode(snapshot.bytes);
         return {path:filePath,content,...await _fileIdentityAndRevision(provider,filePath,entry,snapshot.etag,null,content)};
@@ -40731,10 +40950,10 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       return token;
     }
 
-    async function _readFileSnapshot(provider, filePath, entry) {
+    async function _readFileSnapshot(provider, filePath, entry, options) {
       try {
         if (typeof provider.readBytesSnapshot === 'function') {
-          const snapshot = await provider.readBytesSnapshot(filePath);
+          const snapshot = await provider.readBytesSnapshot(filePath, options);
           return { bytes: snapshot.bytes, etag: String(snapshot.revision || '') };
         }
         if (typeof provider.readBytesFresh === 'function') {
@@ -40749,7 +40968,8 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       } catch (error) {
         // 古い一覧に項目が残っていても、実際の読み取りで無ければ同じ404契約へそろえる。
         if (error?.status === 404 || error?.code === 'path_not_found'
-          || (error?.status === 409 && /^path\/not_found(?:\/|$)/i.test(String(error?.message || '')))) {
+          || ((error?.status ?? error?.httpStatus) === 409
+            && /^path\/not_found(?:\/|$)/i.test(String(error?.message || '')))) {
           throw Object.assign(new Error(`ファイルが見つかりません: ${filePath}`), {
             status: 404, httpStatus: 404, code: 'file_missing', meldexCode: 'file_missing', cause: error,
           });
