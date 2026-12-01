@@ -1097,6 +1097,10 @@ const _shortcutHandlers = {
   // ============ データベース ============
 
   'db.newEntry': () => {
+    // ギャラリー・フィードは、最後に触ったトピックの下（無ければ末尾）に追加する
+    if (state.view === 'gallery' || state.view === 'blog') {
+      return typeof _dbCardViewAddEntryFromShortcut === 'function' ? _dbCardViewAddEntryFromShortcut() : false;
+    }
     if (state.view !== 'pivot') return false;
     const table = activeCell?.closest?.('table') || document.getElementById('pivot-table');
     if (!table) return false;

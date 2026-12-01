@@ -205,7 +205,7 @@ function startHeaderInlineRename(th, oldName, dbPath, ctxOverride) {
         try {
           const cfg = getDbViewConfig(targetDbPath);
           const idx = typeof _getCurrentDbViewIndexFromConfig === 'function' ? _getCurrentDbViewIndexFromConfig(cfg, { ctx }) : (cfg.currentViewIdx || 0);
-          const anchor = (ctx?.containerEl || document).querySelector?.(`thead th[data-prop="${CSS.escape(oldName)}"]`) || null;
+          const anchor = (ctx?.containerEl || document).querySelector?.(`thead th[data-prop="${MeldexEscape.cssIdent(oldName)}"]`) || null;
           openDbViewColumnManager(idx, ctx, anchor, { initialQuery: newName });
         } catch (_) { /* 文言だけで知らせる */ }
       }

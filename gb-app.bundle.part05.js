@@ -1,3 +1,51 @@
+      for (const workspace of workspaces || []) {
+        if (!workspace?.id) continue;
+        try {
+          await apiPost('/workspaces/' + encodeURIComponent(workspace.id) + '/sync-profile', teamPayload({ workspace_id: workspace.id }), { silentError: true });
+        } catch (error) {
+          console.warn('[team-profile] ワークスペースのプロフィール同期を保留しました:', error);
+        }
+      }
+      await window.MeldexWorkspaces?.load?.({ force: true });
+    } catch {}
+  };
+  // 全ソースフォルダに対応する管理レコードへ同期
+  try {
+    const roots = await apiFetch('/outliner-roots').catch(() => []);
+    const visibleRoots = roots.filter(r => r.visible && r.path);
+    if (visibleRoots.length === 0) {
+      // ソースフォルダなし → デフォルトvaultに対応する管理レコードへ同期
+      const role = await syncFolderProfile();
+      if (role) _myTeamRole = role;
+      await syncWorkspaceProfiles();
+      return;
+    }
+    for (const root of visibleRoots) {
+      const role = await syncFolderProfile(root.path);
+      if (role) _myTeamRoles[root.path] = role;
+    }
+    // デフォルトロール = 最初の可視ソースフォルダのロール
+    const firstRole = _myTeamRoles[visibleRoots[0].path];
+    if (firstRole) _myTeamRole = firstRole;
+    await syncWorkspaceProfiles();
+  } catch {}
+}
+
+let _startupSplashHidden = false;
+function _notifyStartupReady() {
+  if (typeof apiPost !== 'function') return;
+  void apiPost('/startup-ready', {}, { silentError: true }).catch(() => {});
+}
+
+function _hideStartupSplash() {
+  if (_startupSplashHidden) return;
+  _startupSplashHidden = true;
+  _notifyStartupReady();
+  window._meldexStartupReady = true;
+  const splash = document.getElementById('gb-splash');
+  if (splash) {
+    splash.style.pointerEvents = 'none';
+    splash.style.transition = 'opacity 0.3s';
     splash.style.opacity = '0';
     setTimeout(() => splash.remove(), 300);
   }
@@ -850,51 +898,3 @@ function _selectScreenshotRegionFromCanvas(canvas) {
         y,
         width: Math.max(1, Math.min(canvas.width - x, rect.width * scaleX)),
         height: Math.max(1, Math.min(canvas.height - y, rect.height * scaleY)),
-      };
-    };
-    function onKeyDown(ev) {
-      if (ev.key === 'Enter') {
-        const region = canvasRegion();
-        if (region) cleanup(region, 'submit');
-      }
-    }
-    stage.addEventListener('pointerdown', (ev) => {
-      if (ev.button !== 0) return;
-      ev.preventDefault();
-      stage.focus?.();
-      activePointerId = ev.pointerId;
-      try { stage.setPointerCapture?.(ev.pointerId); } catch {}
-      start = pointFromEvent(ev);
-      current = start;
-      updateSelection();
-    });
-    stage.addEventListener('pointermove', (ev) => {
-      if (activePointerId == null || ev.pointerId !== activePointerId) return;
-      current = pointFromEvent(ev);
-      updateSelection();
-    });
-    stage.addEventListener('pointerup', (ev) => {
-      if (activePointerId == null || ev.pointerId !== activePointerId) return;
-      current = pointFromEvent(ev);
-      try { stage.releasePointerCapture?.(ev.pointerId); } catch {}
-      activePointerId = null;
-      updateSelection();
-    });
-    stage.addEventListener('pointercancel', (ev) => {
-      if (activePointerId != null && ev.pointerId === activePointerId) activePointerId = null;
-    });
-    cancel.addEventListener('click', () => cleanup(null, 'cancel'));
-    ok.addEventListener('click', () => {
-      const region = canvasRegion();
-      if (!region) {
-        showStatus('範囲を選択してください', true);
-        return;
-      }
-      cleanup(region, 'submit');
-    });
-    document.addEventListener('keydown', onKeyDown);
-    modalApi = window.GBUI.createModal({
-      id: 'screenshot-region-selector',
-      title: 'スクリーンショット撮影対象を選択',
-      body: stage,
-      footer: actions,

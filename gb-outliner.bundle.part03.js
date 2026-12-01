@@ -1,3 +1,39 @@
+  const item = nodeEl._nodeData;
+  const row = nodeEl.querySelector(':scope > .tree-node-row');
+  const label = row?.querySelector('.tree-label');
+  if (!row || !label || !item.path) return;
+  row.querySelector('.tree-lock-badge')?.remove();
+  const locked = isItemLocked(item.path);
+  row.draggable = !locked && !item._isRoot;
+  label.style.fontStyle = locked ? 'italic' : '';
+  _syncOutlinerAddHoverButton(nodeEl, item, locked);
+  if (!locked) {
+    row.removeAttribute('title');
+    delete row.dataset.gbTooltip;
+    return;
+  }
+  const lockBadge = document.createElement('span');
+  lockBadge.className = 'tree-lock-badge';
+  lockBadge.innerHTML = lucide('lock', 12);
+  const lockReason = typeof getItemLockReason === 'function' ? getItemLockReason(item.path) : '';
+  lockBadge.title = isSystemLockedItem(item.path) ? 'システム保護中です' : ('編集ロック中' + (lockReason ? ': ' + lockReason : ''));
+  lockBadge.dataset.gbTooltip = lockBadge.title;
+  lockBadge.style.cssText = 'display:inline-flex;align-items:center;opacity:0.65;margin-left:4px;flex-shrink:0;';
+  row.title = lockBadge.title;
+  row.dataset.gbTooltip = lockBadge.title;
+  row.appendChild(lockBadge);
+}
+
+const OUTLINER_CONFLICT_PATHS = new Set();
+
+function _normalizeOutlinerConflictPath(path) {
+  return String(path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+}
+
+function _outlinerConflictBasename(path) {
+  const normalized = _normalizeOutlinerConflictPath(path).replace(/\/+$/, '');
+  const index = normalized.lastIndexOf('/');
+  return index >= 0 ? normalized.slice(index + 1) : normalized;
 }
 
 function _isOutlinerDropboxConflictName(name) {
@@ -862,39 +898,3 @@ function createTreeNodeFromBrowse(item, rootPath) {
           && sourcePath !== targetPath && !targetPath.startsWith(sourcePath + '/');
       });
       clearDragIndicators();
-      if (externalItems.length === 0) {
-        if (resolved) MeldexDnD.failDrop(resolved);
-        return;
-      }
-      const completed = e.altKey
-        ? (position === 'inside' ? await _linkExternalItemsIntoOutlinerFolder(externalItems, item) : 0)
-        : await _moveExternalItemsIntoOutlinerFolder(externalItems, target);
-      if (resolved && completed > 0) MeldexDnD.completeDrop(resolved);
-      else if (resolved) MeldexDnD.failDrop(resolved);
-      return;
-    }
-    if ((draggedNodes || [draggedNode]).some(node => node?._nodeData?.type === 'entity')) {
-      clearDragIndicators();
-      showStatus('シートのトピックはフォルダツリー内へ移動できません');
-      return;
-    }
-    // Ctrl+ドロップ: ツリー内移動を行わない（ペインで開く操作に委ねる）
-    if (e.ctrlKey) { clearDragIndicators(); return; }
-    if (!draggedNode || draggedNode === div) return;
-    const nodes = (draggedNodes || [draggedNode])
-      .filter(n => n !== div && !_treeNodeIsAncestor(n, div) && !n._nodeData?._isRoot && !(n._nodeData?.path && isItemLocked(n._nodeData.path)));
-    if (nodes.length === 0) {
-      // 断った理由を出す（マニュアル: ドロップできない時は理由がステータス表示される。以前は何も出なかった: 2026-11-22 M-014）
-      clearDragIndicators();
-      const all = draggedNodes || [draggedNode];
-      const reason = all.some(n => n === div || _treeNodeIsAncestor(n, div)) ? 'フォルダをそれ自身の中へは移動できません'
-        : all.some(n => n._nodeData?._isRoot) ? 'ソースフォルダそのものは移動できません'
-          : all.some(n => n._nodeData?.path && isItemLocked(n._nodeData.path)) ? '編集ロック中の項目は移動できません'
-            : '移動できる項目がありません';
-      showStatus(reason, true);
-      return;
-    }
-    const orderBefore = captureOutlinerSettingsHistory([SORT_SETTINGS_KEY, MANUAL_ORDER_KEY]);
-    // 移動元コンテナが仮想化されていた場合、DOM移動だけでは配列側に残留するため
-    // 事前に元の親コンテナを記録しておき、移動完了後に配列からも取り除く。
-    const _dragSourceParents = new Map(nodes.map(n => [n, n.parentElement]));

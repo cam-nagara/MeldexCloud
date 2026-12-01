@@ -9,7 +9,7 @@
    - フィルタ・検索の条件はフォルダごとにしない（従来どおり端末内の全体の値）。 */
 (function (global) {
   'use strict';
-  const LAYOUTS = ['grid', 'waterfall', 'hflow', 'list', 'list-small'];
+  const LAYOUTS = ['grid', 'waterfall', 'hflow', 'vflow', 'list', 'list-small'];
   const BOOL_KEYS = ['showThumb', 'showName', 'showSize', 'showDate', 'showType', 'showDimensions', 'showRating', 'showTags'];
   const DISPLAY_KEYS = BOOL_KEYS.concat(['tagDisplayLimit']);
   const DISPLAY_DEFAULTS = { showName: true, showDate: true, showType: true, showSize: false,
@@ -268,7 +268,7 @@
     return writeField(source, previous, false);
   }
   global.MeldexFolderDisplaySettings.preserve = preserve;
-  const UNSUPPORTED = new Set(['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph',
+  const UNSUPPORTED = new Set(['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph',
     'board', 'calendar', 'scenario', 'scriptnote', 'timer', 'form-app', 'map', 'chat']);
   const extensions = global.__MeldexPwaDataAccessExtensions;
   if (Array.isArray(extensions)) extensions.push(async ({ pathname, method, url, body }) => {

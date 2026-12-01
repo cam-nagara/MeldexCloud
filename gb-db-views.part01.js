@@ -37,7 +37,7 @@ const VIEW_TYPES = [
   {mode:'pivot', icon:'table', label:'テーブル'},
   {mode:'tree', icon:'listTree', label:'ツリー'},
   {mode:'gallery', icon:'layoutGrid', label:'ギャラリー'},
-  {mode:'blog', icon:'fileText', label:'ブログ'},
+  {mode:'blog', icon:'fileText', label:'フィード'},
   {mode:'kanban', icon:'columns', label:'カンバン'},
   {mode:'calendar', icon:'calendar', label:'カレンダー'},
   {mode:'timeline', icon:'clock', label:'タイムライン'},
@@ -139,10 +139,42 @@ function _dbViewToolbarActionHost(tabs, ctx) {
     || null;
 }
 
+// タブ行を描き直すたびに右側の操作ボタンを作り直すと、押した瞬間（別のパネルから押して操作対象が
+// 切り替わる時）にボタンが差し替わり、クリックが届かなかった（サブパネルのシート、2026-12-01）。
+// 同じ表示先・同じシートの同じボタンは作り直さずに使い回し、押した時の処理だけ最新にする。
 function _prepareDbViewToolbarActions(tabs, ctx) {
-  document.querySelectorAll('.db-toolbar-actions-right [data-db-view-toolbar-action="1"]')
-    .forEach(el => el.remove());
-  return _dbViewToolbarActionHost(tabs, ctx);
+  const host = _dbViewToolbarActionHost(tabs, ctx);
+  document.querySelectorAll('.db-toolbar-actions-right [data-db-view-toolbar-action="1"]').forEach(el => {
+    if (el.parentElement !== host) el.remove();
+  });
+  if (host) host._dbViewToolbarKeep = new Set();
+  return host;
+}
+
+// 既に同じ鍵のボタンがあればそれを返す（無ければ作って末尾へ置く）。押した時の処理は onPress を差し替える。
+function _dbViewToolbarActionButton(host, key, build, onPress) {
+  let btn = Array.from(host.querySelectorAll(':scope > [data-db-view-toolbar-action="1"]'))
+    .find(el => el.dataset.dbViewToolbarKey === key);
+  if (!btn) {
+    btn = build();
+    _markDbViewToolbarAction(btn);
+    btn.dataset.dbViewToolbarKey = key;
+    btn.addEventListener('click', event => btn._dbViewToolbarPress?.(event));
+    host.appendChild(btn);
+  }
+  btn._dbViewToolbarPress = onPress;
+  host._dbViewToolbarKeep?.add(btn);
+  return btn;
+}
+
+// 今回の描画で使わなかった古いボタンだけを外す。
+function _finishDbViewToolbarActions(host) {
+  if (!host) return;
+  const keep = host._dbViewToolbarKeep || new Set();
+  host.querySelectorAll(':scope > [data-db-view-toolbar-action="1"]').forEach(el => {
+    if (!keep.has(el)) el.remove();
+  });
+  host._dbViewToolbarKeep = null;
 }
 
 function _markDbViewToolbarAction(btn) {
@@ -375,46 +407,51 @@ function renderDbViewTabs(ctx) {
   // 配置する。ツールバーを持たない埋め込み表示（actionHost が null）では、タブ行への
   // 代替配置をせずどちらも表示しない。
   if (actionHost) {
+    const keyBase = `${e2eScope}:${String(dbPath || '')}`;
     if (typeof _isMobileSheetViewport === 'function' && _isMobileSheetViewport()) {
-      const stickyBtn = document.createElement('button');
-      stickyBtn.type = 'button';
-      stickyBtn.className = 'tb-icon-btn';
-      _markDbViewToolbarAction(stickyBtn);
-      stickyBtn.dataset.e2eId = `db-mobile-header-sticky-${e2eScope}`;
-      stickyBtn.dataset.mobileSheetHeaderSticky = '1';
-      stickyBtn.dataset.dbPath = String(dbPath || '');
       const stickyOn = typeof _getMobileSheetHeaderSticky === 'function' && _getMobileSheetHeaderSticky(dbPath);
-      stickyBtn.innerHTML = lucide('pin', 16);
-      stickyBtn.setAttribute('aria-pressed', String(stickyOn));
-      stickyBtn.setAttribute('aria-label', 'スマホで見出し行を固定');
-      stickyBtn.title = stickyOn ? '見出し行の固定を解除（スマホ）' : '見出し行を固定（スマホ）';
-      stickyBtn.addEventListener('click', () => toggleMobileSheetHeaderSticky(dbPath, ctx));
-      actionHost.appendChild(stickyBtn);
+      const stickyBtn = _dbViewToolbarActionButton(actionHost, `sticky:${keyBase}`, () => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'tb-icon-btn';
+        btn.dataset.e2eId = `db-mobile-header-sticky-${e2eScope}`;
+        btn.dataset.mobileSheetHeaderSticky = '1';
+        btn.dataset.dbPath = String(dbPath || '');
+        btn.innerHTML = lucide('pin', 16);
+        btn.setAttribute('aria-label', 'スマホで見出し行を固定');
+        return btn;
+      }, () => toggleMobileSheetHeaderSticky(dbPath, ctx));
+      if (stickyBtn.getAttribute('aria-pressed') !== String(stickyOn)) stickyBtn.setAttribute('aria-pressed', String(stickyOn));
+      const stickyTitle = stickyOn ? '見出し行の固定を解除（スマホ）' : '見出し行を固定（スマホ）';
+      if (stickyBtn.title !== stickyTitle) stickyBtn.title = stickyTitle;
     }
     // テンプレートボタン
     if (typeof showTemplateGalleryModal === 'function') {
-      const tmplBtn = document.createElement('button');
-      tmplBtn.className = 'tb-icon-btn';
-      _markDbViewToolbarAction(tmplBtn);
-      tmplBtn.dataset.e2eId = `db-template-${e2eScope}`;
-      tmplBtn.innerHTML = lucide('layoutTemplate', 16);
-      tmplBtn.title = 'シートテンプレート';
-      tmplBtn.setAttribute('aria-label', 'シートテンプレート');
-      tmplBtn.addEventListener('click', () => showTemplateGalleryModal(dbPath));
-      actionHost.appendChild(tmplBtn);
+      _dbViewToolbarActionButton(actionHost, `template:${keyBase}`, () => {
+        const tmplBtn = document.createElement('button');
+        tmplBtn.className = 'tb-icon-btn';
+        _markDbViewToolbarAction(tmplBtn);
+        tmplBtn.dataset.e2eId = `db-template-${e2eScope}`;
+        tmplBtn.innerHTML = lucide('layoutTemplate', 16);
+        tmplBtn.title = 'シートテンプレート';
+        tmplBtn.setAttribute('aria-label', 'シートテンプレート');
+        return tmplBtn;
+      }, () => showTemplateGalleryModal(dbPath));
     }
 
     // DB設定ボタン（ギアアイコン）
-    const gearBtn = document.createElement('button');
-    gearBtn.className = 'tb-icon-btn';
-    _markDbViewToolbarAction(gearBtn);
-    gearBtn.dataset.e2eId = `db-settings-${e2eScope}`;
-    gearBtn.innerHTML = lucide('settings', 16);
-    gearBtn.title = 'シート設定';
-    gearBtn.setAttribute('aria-label', 'シート設定');
-    gearBtn.addEventListener('click', () => _showDbConfigModal(dbPath, ctx));
-    actionHost.appendChild(gearBtn);
+    _dbViewToolbarActionButton(actionHost, `settings:${keyBase}`, () => {
+      const gearBtn = document.createElement('button');
+      gearBtn.className = 'tb-icon-btn';
+      _markDbViewToolbarAction(gearBtn);
+      gearBtn.dataset.e2eId = `db-settings-${e2eScope}`;
+      gearBtn.innerHTML = lucide('settings', 16);
+      gearBtn.title = 'シート設定';
+      gearBtn.setAttribute('aria-label', 'シート設定');
+      return gearBtn;
+    }, () => _showDbConfigModal(dbPath, ctx));
   }
+  _finishDbViewToolbarActions(actionHost);
 }
 
 function renderDbNoViewsGuide(ctx) {
@@ -1084,6 +1121,7 @@ function _initDbViewTypeSpecific(viewMode, dbPath, pivotData) {
     case 'pivot':
       return { groupBy: null };
     case 'gallery':
+    case 'blog':
       return {};
     case 'kanban':
       return { groupBy: '_status' };

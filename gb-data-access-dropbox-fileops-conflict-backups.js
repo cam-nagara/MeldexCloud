@@ -113,7 +113,8 @@ async function _readConflictSnapshot(provider, path) {
     error.code = 'strict_cas_unavailable';
     throw error;
   }
-  return { path, bytes, revision, sha256: await _conflictSnapshotSha256(bytes) };
+  return { path, bytes, revision, sha256: await _conflictSnapshotSha256(bytes),
+    ...(read?.metadata?.id ? { providerId: read.metadata.id } : {}) };
 }
 
 function _resolvedConflictTombstone(bytes) {

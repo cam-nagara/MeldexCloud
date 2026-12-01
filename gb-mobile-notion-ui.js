@@ -26,7 +26,8 @@
     { id: 'list', label: 'リスト', shortLabel: 'リスト', icon: 'list' },
     { id: 'grid', label: 'ギャラリー', shortLabel: 'ギャラリー', icon: 'layoutGrid' },
     { id: 'waterfall', label: 'ウォーターフォール', shortLabel: '段組', icon: 'columns3' },
-    { id: 'hflow', label: '横並び', shortLabel: '横並び', icon: 'galleryHorizontal' },
+    { id: 'hflow', label: '高さ揃え', shortLabel: '高さ揃え', icon: 'galleryHorizontal' },
+    { id: 'vflow', label: '幅揃え', shortLabel: '幅揃え', icon: 'galleryVertical' },
   ];
   const NOTE_BLOCKS = [
     { label: '見出し 1', icon: 'heading1', run: () => _execHeading('H1') },
@@ -1362,6 +1363,7 @@
     if (sel?.value) return sel.value;
     const grid = document.getElementById('folder-grid');
     if (grid?.classList.contains('list-layout')) return 'list';
+    if (grid?.classList.contains('vflow-layout')) return 'vflow';
     if (grid?.classList.contains('waterfall-layout')) return 'waterfall';
     if (grid?.classList.contains('hflow-layout')) return 'hflow';
     return 'grid';
@@ -1502,7 +1504,7 @@
       fullBtn.innerHTML = [
         `<span class="mn-list-row-icon">${_icon('search', 18, '🔍')}</span>`,
         '<span class="mn-list-row-body">',
-        `  <span class="mn-list-row-title">「${query.replace(/[<>&"]/g, '')}」で全文検索する</span>`,
+        `  <span class="mn-list-row-title">「${window.MeldexEscape.html(query)}」で全文検索する</span>`,
         '  <span class="mn-list-row-sub">ソースフォルダ内の本文を検索</span>',
         '</span>',
       ].join('');

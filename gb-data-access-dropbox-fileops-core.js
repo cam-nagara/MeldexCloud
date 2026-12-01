@@ -57,6 +57,9 @@
     _updateFolderLinksManaged,
     _normalizeOutlinerOperations,
     _managementScopeIdentity,
+    _readManagementPayload,
+    _writeManagementPayload,
+    _recordReferenceRead,
     _requirePwaProvider,
     _directoryHandle,
     _resolveEntryHandle,
@@ -135,7 +138,9 @@
   // gb-sheet-attachments.js の MeldexSheetAttachments.itemFitsInSheet に
   // 一本化されているので再実装しない。
   async function _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, isDirectory) {
-    if (typeof _databaseKind !== 'function') return;
+    const checker = window.MeldexSheetAttachments?.itemFitsInSheet;
+    if (typeof checker !== 'function' || typeof _databaseKind !== 'function'
+        || checker({ path: sourcePath, type: isDirectory ? 'folder' : '' })) return;
     let kind = '';
     try {
       kind = await _databaseKind(provider, destFolder);
@@ -143,11 +148,6 @@
       return;
     }
     if (kind !== 'settings-db') return;
-    const checker = window.MeldexSheetAttachments?.itemFitsInSheet;
-    const fits = typeof checker === 'function'
-      ? checker({ path: sourcePath, type: isDirectory ? 'folder' : '' })
-      : true;
-    if (fits) return;
     throw new Error(`シートの中にはトピックだけを置けます。「${_basename(sourcePath)}」はシートの外へ移動してください`);
   }
 
@@ -390,37 +390,94 @@
     return (parent ? `${parent}/` : '') + `.meldex/csv/${leaf}`;
   }
 
-  async function _rewriteCsvSidecarSource(provider, path, sourcePath) {
+  async function _rewriteCsvSidecarSource(provider, path, sourcePath, providerId = '', expectedSourcePath = '') {
+    if (typeof provider.readBytesSnapshot === 'function' && typeof provider.uploadBytesConditional === 'function') {
+      const snapshot = await provider.readBytesSnapshot(path, { includeIdentity: true });
+      if (!snapshot.revision || (providerId && snapshot.providerId !== providerId)) {
+        throw Object.assign(new Error('CSV列設定の実体または版が変わりました'), { status: 409 });
+      }
+      const payload = JSON.parse(new TextDecoder().decode(snapshot.bytes));
+      if (expectedSourcePath && _normalizeFolderPath(payload?.sourcePath || '') !== _normalizeFolderPath(expectedSourcePath)) {
+        throw Object.assign(new Error('CSV列設定の所有sourcePathが移動中に変わりました'), { status: 409 });
+      }
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload) || payload.sourcePath === sourcePath) return;
+      const content = new TextEncoder().encode(JSON.stringify({ ...payload, sourcePath }, null, 2));
+      await provider.uploadBytesConditional(path, content, snapshot.revision);
+      return;
+    }
     const payload = await _readJsonSafe(provider, path, null);
-    if (!payload || typeof payload !== 'object') return;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || payload.sourcePath === sourcePath) return;
     payload.sourcePath = sourcePath;
     await provider.writeJson(path, payload);
   }
 
-  async function _relocateCsvSidecars(provider, oldPath, newPath, isFolder, copied) {
+  async function _relocateCsvSidecars(provider, oldPath, newPath, isFolder, copied, { recovering = false, destinationProviderId = '' } = {}) {
     const oldNormalized = _normalizeFolderPath(oldPath);
     const newNormalized = _normalizeFolderPath(newPath);
     async function moveOne(sourcePath, targetPath, sourceCsvPath, copyFile) {
-      if (!await _pathExists(provider, sourcePath)) return;
-      await _directoryHandle(provider, _dirname(targetPath), true);
+      const sourceExists = await _pathExists(provider, sourcePath);
+      if (!sourceExists) {
+        // Only a journaled recovery can re-enter after Dropbox moved the
+        // sidecar and before its JSON was updated. Require a conditional write
+        // so the sidecar's source and revision are checked together.
+        if (!recovering || copyFile || sourcePath === targetPath
+            || typeof provider.readBytesSnapshot !== 'function' || typeof provider.uploadBytesConditional !== 'function'
+            || !await _pathExists(provider, targetPath)) return;
+        const existing = await _readJsonSafe(provider, targetPath, null);
+        const claimedSource = _normalizeFolderPath(existing?.sourcePath || '');
+        if (claimedSource === sourceCsvPath) return;
+        const oldCsvPath = oldNormalized + sourceCsvPath.slice(newNormalized.length);
+        if (claimedSource === oldCsvPath) {
+          await _rewriteCsvSidecarSource(provider, targetPath, sourceCsvPath, '', claimedSource);
+          return;
+        }
+        throw Object.assign(new Error('CSV列設定の移動先は別のsourcePathを所有しています'), { status: 409 });
+      }
+      let movedId = '';
       if (sourcePath !== targetPath) {
         if (copyFile) {
           const sourcePayload = await _readJsonSafe(provider, sourcePath, null);
           if (!sourcePayload || typeof sourcePayload !== 'object') throw new Error('CSV列設定を読み込めません');
+          const oldCsvPath = oldNormalized + sourceCsvPath.slice(newNormalized.length);
+          if (sourcePayload.sourcePath && _normalizeFolderPath(sourcePayload.sourcePath) !== oldCsvPath) return;
+          const claimedSourceId = String(sourcePayload.sourceProviderId || sourcePayload.provider_id || '');
+          if (claimedSourceId && typeof provider.statPathFresh === 'function') {
+            const current = await provider.statPathFresh(oldCsvPath);
+            if (String(current?.meta?.id || current?.meta?.provider_id || '') !== claimedSourceId) return;
+          }
+          let targetProviderId = String(destinationProviderId || '');
+          if (!targetProviderId && typeof provider.statPathFresh === 'function') {
+            const targetCsv = await provider.statPathFresh(sourceCsvPath);
+            targetProviderId = String(targetCsv?.meta?.id || targetCsv?.meta?.provider_id || '');
+          }
           const expected = { ...sourcePayload, sourcePath: sourceCsvPath };
+          delete expected.provider_id;
+          if (targetProviderId) expected.sourceProviderId = targetProviderId;
+          else delete expected.sourceProviderId;
           if (await _pathExists(provider, targetPath)) {
             const current = await _readJsonSafe(provider, targetPath, null);
             if (JSON.stringify(_canonicalCloudCopyValue(current)) === JSON.stringify(_canonicalCloudCopyValue(expected))) return;
             throw Object.assign(new Error('CSV列設定の複製先が既存データと競合しています'), { status: 409 });
           }
           if (typeof provider.uploadBytesConditional !== 'function') throw new Error('CSV列設定のcreate-only保存を利用できません');
+          await _directoryHandle(provider, _dirname(targetPath), true);
           await provider.uploadBytesConditional(targetPath, new TextEncoder().encode(JSON.stringify(expected)), null);
           return;
         }
-        if (await _pathExists(provider, targetPath)) await _removeEntry(provider, targetPath);
-        await _moveEntry(provider, sourcePath, targetPath);
+        await _directoryHandle(provider, _dirname(targetPath), true);
+        // The CSV may have moved while an independent sidecar already exists
+        // at the destination. Keep both records when that happens.
+        if (typeof provider.movePathNoReplace === 'function') {
+          const receipt = await provider.movePathNoReplace(sourcePath, targetPath);
+          movedId = String(receipt?.metadata?.id || '');
+        } else {
+          if (await _pathExists(provider, targetPath)) {
+            throw Object.assign(new Error('CSV列設定の移動先が既存データと競合しています'), { status: 409 });
+          }
+          await _moveEntry(provider, sourcePath, targetPath);
+        }
       }
-      await _rewriteCsvSidecarSource(provider, targetPath, sourceCsvPath);
+      await _rewriteCsvSidecarSource(provider, targetPath, sourceCsvPath, movedId);
     }
     if (!isFolder) {
       if (!/\.csv$/i.test(oldNormalized) || !/\.csv$/i.test(newNormalized)) return;
@@ -430,6 +487,31 @@
         newNormalized,
         !!copied,
       );
+      return;
+    }
+    const listingRoot = copied ? oldNormalized : newNormalized;
+    const prefix = listingRoot + '/';
+    if (typeof provider.listReferenceFiles === 'function') {
+      const records = await provider.listReferenceFiles(listingRoot, {
+        maxEntries: 100000, maxPathBytes: 8 * 1024 * 1024,
+      });
+      const knownPaths = new Set(records.map(record => _normalizeFolderPath(record.path).toLowerCase()));
+      const prefixKey = prefix.toLowerCase();
+      for (const record of records) {
+        const childPath = _normalizeFolderPath(record.path);
+        if (!childPath.toLowerCase().startsWith(prefixKey) || !/\.csv$/i.test(childPath)
+            || childPath.toLowerCase().slice(prefix.length).split('/').slice(0, -1).includes('.meldex')) continue;
+        const relativeCsv = childPath.slice(prefix.length);
+        const sourceCsvPath = copied ? _joinPath(newNormalized, relativeCsv) : childPath;
+        const legacyMetadata = _csvMetadataPath(_joinPath(oldNormalized, relativeCsv));
+        const oldMetadata = copied
+          ? _csvMetadataPath(childPath)
+          : _joinPath(newNormalized, legacyMetadata.slice(oldNormalized.length).replace(/^\/+/, ''));
+        const targetMetadata = _csvMetadataPath(sourceCsvPath);
+        if (!knownPaths.has(oldMetadata.toLowerCase()) && !(recovering && knownPaths.has(targetMetadata.toLowerCase()))) continue;
+        if (record.isCurrent?.() === false) throw new Error('CSV列設定の確認中にDropboxの保存先が変更されました');
+        await moveOne(oldMetadata, targetMetadata, sourceCsvPath, !!copied);
+      }
       return;
     }
     async function walk(folderPath) {
@@ -442,19 +524,20 @@
           continue;
         }
         if (!/\.csv$/i.test(entry.name)) continue;
-        const relativeCsv = childPath.slice(newNormalized.length).replace(/^\/+/, '');
-        const oldCsv = _joinPath(oldNormalized, relativeCsv);
-        const oldMetadata = _csvMetadataPath(oldCsv);
-        const relativeMetadata = oldMetadata.slice(oldNormalized.length).replace(/^\/+/, '');
+        const relativeCsv = childPath.slice(prefix.length);
+        const sourceCsvPath = copied ? _joinPath(newNormalized, relativeCsv) : childPath;
+        const legacyMetadata = _csvMetadataPath(_joinPath(oldNormalized, relativeCsv));
         await moveOne(
-          _joinPath(newNormalized, relativeMetadata),
-          _csvMetadataPath(childPath),
-          childPath,
-          false,
+          copied
+            ? _csvMetadataPath(childPath)
+            : _joinPath(newNormalized, legacyMetadata.slice(oldNormalized.length).replace(/^\/+/, '')),
+          _csvMetadataPath(sourceCsvPath),
+          sourceCsvPath,
+          !!copied,
         );
       }
     }
-    await walk(newNormalized);
+    await walk(listingRoot);
   }
 
   async function _deleteOutlinerPathToTrash(provider, rawPath, confirmation = {}) {
@@ -778,7 +861,7 @@
   // シナリオ改名の保存処理ここまで
 
   // 注意: このIIFEはここでは閉じない。gb-data-access-dropbox-fileops-conflict-backups.js /
-  // gb-data-access-dropbox-fileops-annotations.js / gb-data-access-dropbox-fileops-versions.js /
+  // gb-data-access-dropbox-fileops-annotations.js / -edit-history.js / -versions.js /
   // gb-data-access-dropbox-fileops-folder-versions.js / .part01.part02.js / .part02.js が
   // 同じ関数スコープの続きとして連結され、最後に .part02.js が `})();` で閉じる
   // (ファイル冒頭のコメント参照。既存の -folder-versions.js と同じ「継続ファイル」方式)。

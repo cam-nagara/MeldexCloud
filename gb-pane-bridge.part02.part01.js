@@ -35,6 +35,26 @@
     if (statusEl) statusEl.textContent = '作成しています...';
   }
 
+  // タブの部品が今のタブの種類で作られたものか。種類が変わった後の古い部品は false。
+  function _componentMatchesTab(comp, tab) {
+    if (!comp || !tab) return true;
+    if (!COMPONENT_TYPES.has(tab.type)) return false;
+    const reg = TOOL_REGISTRY[tab.type];
+    return !reg?.cls || comp instanceof reg.cls;
+  }
+
+  function _discardMismatchedComponent(tab) {
+    const comp = getComponentInstance(tab?.id);
+    if (!comp || _componentMatchesTab(comp, tab)) return;
+    if (removeComponentInstance(tab.id) !== false) return;
+    // 確認なしで破棄できない部品（未保存あり）は、画面から外したうえで保存を待って破棄する。
+    // 登録は先に外し、同じタブIDで作る新しい部品と取り違えないようにする。
+    const detached = detachComponentInstance(tab.id);
+    if (!detached) return;
+    try { detached.deactivate(); detached.unmount(); } catch (_) {}
+    void flushDetachedComponentInstance(detached);
+  }
+
   function _mountPaneContent(pane, options) {
     const paneInfo = GBLayout.paneMap[pane.id];
     if (!paneInfo || !paneInfo.contentEl) return;
@@ -55,6 +75,10 @@
       _showPendingCreatePane(contentEl, activeTab);
       return;
     }
+
+    // アクティブなタブの部品が今のタブの種類と合わない時は、前のアプリの画面なので外す。
+    // 開き替えの片付けは GBTabs.updateTab が行うが、どの経路から来ても残さない（M-018）。
+    _discardMismatchedComponent(activeTab);
 
     // 非アクティブタブのコンポーネントをdeactivate
     pane.tabs.forEach((tab, i) => {
@@ -887,7 +911,8 @@
     'version',
   ]);
   const FILE_SHOW_VIEW_TYPES = new Set(Object.keys(LEGACY_CONTAINERS).filter(type => type !== 'welcome'));
-  const TOOLBAR_DB_VIEW_TYPES = new Set(['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
+  // CSVはv0.7.620からシートの表示面に載り、行・列の追加と自動リンクの切り替えをシートのツールバーへ載せる。
+  const TOOLBAR_DB_VIEW_TYPES = new Set(['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'csv']);
   const TOOLBAR_UTILITY_VIEW_TYPES = new Set([
     ...Object.keys(PANEL_CONTAINERS),
     ...Object.keys(RP_CONTAINERS),
@@ -1130,11 +1155,18 @@
   function _visibleDbToolbarContextForPane(paneId) {
     const info = _getPaneInfoById(paneId);
     if (!info || !_isPaneActuallyVisible(info.paneId)) return null;
+    // サブパネルのシートは自前のツールバー（本体の複製）を持つ。共有の #app-toolbar まで
+    // サブパネルへ移すと、見出し行が2段重なる（v0.7.1153 で利用者が確認、2026-12-01）。
+    if (info.contentEl?.closest?.('#gb-subpanel-root, .gb-subpanel')) return null;
     const viewEl = info.contentEl.querySelector?.(':scope > #db-view-container, :scope > .db-view-container') || null;
     if (!viewEl) return null;
     const style = typeof getComputedStyle === 'function' ? getComputedStyle(viewEl) : null;
     if (style && (style.display === 'none' || style.visibility === 'hidden')) return null;
-    const toolbarView = _toolbarViewForTab(info.activeTab);
+    let toolbarView = _toolbarViewForTab(info.activeTab);
+    // 履歴の復元などタブを書き換えずにCSVを表示した時も、表示中のCSVに合わせる。
+    if (!TOOLBAR_DB_VIEW_TYPES.has(_normalizeDbPaneView(toolbarView || info.activeTab?.type || ''))
+      && typeof state !== 'undefined' && state?.view === 'csv'
+      && typeof isCsvSheetModeActive === 'function' && isCsvSheetModeActive()) toolbarView = 'csv';
     const normalizedView = _normalizeDbPaneView(toolbarView || info.activeTab?.type || '');
     if (!TOOLBAR_DB_VIEW_TYPES.has(normalizedView)) return null;
     return { ...info, viewName: _resolveDbPaneDisplayView(normalizedView, info.activeTab) };

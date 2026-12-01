@@ -45,6 +45,7 @@
   const SystemStorageKind = Object.freeze({
     ANNOTATIONS: 'annotations',
     TAGS: 'tags',
+    TAG_ASSIGNMENTS: 'tag-assignments',
     // 共有ワークスペースごとの管理者タグ辞書。個人TAGSとは保存境界を分け、
     // owner/adminだけが書ける（Dropboxアダプターでも強制する）。
     ADMIN_TAG_DICTIONARY: 'admin-tag-dictionary',
@@ -228,6 +229,7 @@
   const DEFAULT_RETENTION_POLICIES = Object.freeze({
     [SystemStorageKind.ANNOTATIONS]: { maxDocumentBytes: 2_000_000, maxTotalBytes: 200_000_000, maxGenerations: null, retentionDays: null },
     [SystemStorageKind.TAGS]: { maxDocumentBytes: 2_000_000, maxTotalBytes: 200_000_000, maxGenerations: null, retentionDays: null },
+    [SystemStorageKind.TAG_ASSIGNMENTS]: { maxDocumentBytes: 2_000_000, maxTotalBytes: null, maxGenerations: null, retentionDays: null },
     [SystemStorageKind.ADMIN_TAG_DICTIONARY]: { maxDocumentBytes: 5_000_000, maxTotalBytes: 50_000_000, maxGenerations: null, retentionDays: null },
     [SystemStorageKind.EDIT_LOCKS]: { maxDocumentBytes: 200_000, maxTotalBytes: 20_000_000, maxGenerations: null, retentionDays: 1 },
     [SystemStorageKind.VIEW_LOCKS]: { maxDocumentBytes: 200_000, maxTotalBytes: 20_000_000, maxGenerations: null, retentionDays: 1 },
@@ -648,6 +650,121 @@
   // 読めば足りる。指定しないと全件（実データで3,199件・307MB）を読み、スマホの送信が
   // 終わらなかった（2026-11-26）。
   const _listedRevisionCache = new Map();
+
+  function createIndexedDbKeyValueStore({ dbName, storeName, timeoutMs = 1500 } = {}) {
+    let dbPromise = null;
+    const open = () => {
+      if (dbPromise) return dbPromise;
+      dbPromise = new Promise(resolve => {
+        try {
+          const idb = globalThis.window?.indexedDB;
+          if (!idb?.open) { resolve(null); return; }
+          const request = idb.open(String(dbName), 1);
+          const timer = setTimeout(() => resolve(null), timeoutMs);
+          request.onupgradeneeded = () => {
+            if (!request.result.objectStoreNames.contains(storeName)) request.result.createObjectStore(storeName);
+          };
+          request.onsuccess = () => { clearTimeout(timer); resolve(request.result); };
+          request.onerror = request.onblocked = () => { clearTimeout(timer); resolve(null); };
+        } catch { resolve(null); }
+      });
+      return dbPromise;
+    };
+    const run = (mode, action) => open().then(db => {
+      if (!db) return null;
+      try { return action(db.transaction(storeName, mode).objectStore(storeName)); } catch { return null; }
+    }).catch(() => null);
+    const transaction = (mode, action) => open().then(db => {
+      if (!db) return null;
+      return new Promise(resolve => {
+        let value = null; let settled = false; let tx = null;
+        const finish = result => { if (!settled) { settled = true; resolve(result); } };
+        const abort = () => { try { tx?.abort?.(); } catch {} finish(null); };
+        try {
+          tx = db.transaction(storeName, mode);
+          tx.oncomplete = () => finish(value); tx.onerror = tx.onabort = () => finish(null);
+          let actionResult; try { actionResult = action(tx.objectStore(storeName)); } catch { abort(); return; }
+          Promise.resolve(actionResult).then(result => { value = result; }, abort);
+        } catch { finish(null); }
+      });
+    }).catch(() => null);
+    return { run, transaction };
+  }
+
+  const VERSION_PROJECTION_MAX_ENTRIES = 10000;
+  const VERSION_PROJECTION_MAX_BYTES = 4 * 1024 * 1024;
+  const VERSION_PROJECTION_MAX_SCOPES = 16;
+
+  function versionProjectionScope(scopeKey, expectedAccountId, currentAccountId) {
+    let parsed;
+    try { parsed = JSON.parse(String(scopeKey || '')); } catch { return null; }
+    const expected = String(expectedAccountId || '').trim();
+    const current = String(currentAccountId || '').trim();
+    if (!Array.isArray(parsed) || parsed.length !== 5 || parsed.some(value => typeof value !== 'string' || !value.trim())
+        || !expected || expected !== current || String(parsed[0]).trim() !== expected) return null;
+    return {
+      accountId: expected, environment: String(parsed[1]).trim(), boundary: String(parsed[2]).trim(),
+      managementRoot: String(parsed[3]).trim(), namespaceKind: String(parsed[4]).trim(),
+    };
+  }
+
+  function normalizeVersionProjectionEntries(entries) {
+    if (!Array.isArray(entries) || entries.length > VERSION_PROJECTION_MAX_ENTRIES) return null;
+    const byId = new Map();
+    for (const row of entries) {
+      if (!Array.isArray(row) || row.length < 3) return null;
+      if (typeof row[0] !== 'string' || typeof row[1] !== 'string' || typeof row[2] !== 'string') return null;
+      const documentId = row[0].trim();
+      const revision = row[1].trim();
+      const path = row[2];
+      if (!documentId || !revision || documentId.length > 512 || revision.length > 512 || path.length > 4096) return null;
+      byId.set(documentId, [documentId, revision, path]);
+    }
+    const normalized = [...byId.values()];
+    const text = JSON.stringify(normalized);
+    const bytes = typeof TextEncoder === 'function' ? new TextEncoder().encode(text).byteLength : unescape(encodeURIComponent(text)).length;
+    return bytes <= VERSION_PROJECTION_MAX_BYTES ? normalized : null;
+  }
+
+  function createVersionPathProjectionAdapter({ read, write, currentAccount } = {}) {
+    return {
+      async read(scopeKey, expectedAccountId) {
+        const expected = String(expectedAccountId || '').trim();
+        const account = await currentAccount?.();
+        if (!versionProjectionScope(scopeKey, expected, account)) return [];
+        const cached = await read(scopeKey);
+        const after = await currentAccount?.();
+        if (!versionProjectionScope(scopeKey, expected, after) || !cached
+            || cached.version !== 1 || cached.scopeKey !== scopeKey || cached.accountId !== expected) return [];
+        return normalizeVersionProjectionEntries(cached.entries) || [];
+      },
+      async write(scopeKey, expectedAccountId, entries) {
+        const normalized = normalizeVersionProjectionEntries(entries);
+        const expected = String(expectedAccountId || '').trim();
+        if (!normalized || !versionProjectionScope(scopeKey, expected, await currentAccount?.())) return false;
+        if (!versionProjectionScope(scopeKey, expected, await currentAccount?.())) return false;
+        return (await write(scopeKey, { version: 1, scopeKey, accountId: expected,
+          entries: normalized, updatedAt: new Date().toISOString() })) === true;
+      },
+    };
+  }
+
+  function createDirectRecordLoader(read) {
+    const pendingReads = new Map();
+    return async (kind, documentId, account) => {
+      if (!account) return read(kind, documentId, account);
+      const key = JSON.stringify([account, kind, documentId]);
+      const pending = pendingReads.get(key);
+      if (pending) {
+        const record = await pending;
+        return record && JSON.parse(JSON.stringify(record));
+      }
+      const request = read(kind, documentId, account).finally(() => pendingReads.delete(key));
+      pendingReads.set(key, request);
+      return request;
+    };
+  }
+
   async function readAtListedRevision(cacheKey, listedRev, download) {
     const cached = listedRev ? _listedRevisionCache.get(cacheKey) : null;
     if (cached && cached.rev === listedRev) {
@@ -701,5 +818,13 @@
     detectStorageEnvironment,
     resolveSystemStorageAdapter,
     readAtListedRevision,
+    createDirectRecordLoader,
+    createIndexedDbKeyValueStore,
+    VERSION_PROJECTION_MAX_ENTRIES,
+    VERSION_PROJECTION_MAX_BYTES,
+    VERSION_PROJECTION_MAX_SCOPES,
+    versionProjectionScope,
+    normalizeVersionProjectionEntries,
+    createVersionPathProjectionAdapter,
   };
 })();

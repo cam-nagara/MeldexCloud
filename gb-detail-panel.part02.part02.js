@@ -92,7 +92,7 @@ async function _syncDetailPanel(label, path, type, opts) {
     shouldOpenDetailPanel = !!(rpDetail && typeof _openDetailRightPanel === 'function');
   }
   if (!await _dpSavePendingBeforeDetailSwitch()) return false;
-  if (seq !== _detailSyncSeq) return false;
+  if (seq !== _detailSyncSeq || opts?.isCurrent?.() === false) return false;
   if (shouldOpenDetailPanel) _openDetailRightPanel();
   // タブシェルを確保（初回起動時の保険）
   if (rpDetail) _ensureDetailTabShell(rpDetail);
@@ -130,7 +130,7 @@ async function _syncDetailPanel(label, path, type, opts) {
       updateTargetContext: false,
       contextOnly: true,
     });
-    if (seq !== _detailSyncSeq) return false;
+    if (seq !== _detailSyncSeq || opts?.isCurrent?.() === false) return false;
     if (typeof hydrateGlobalTagTargetEditors === 'function') hydrateGlobalTagTargetEditors(document.getElementById('rp-detail') || document);
     window.MeldexDuplicateMonitor?.renderFolderTargetControls?.(document.getElementById('rp-detail') || document);
   } else if (type === 'database') {

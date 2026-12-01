@@ -7,6 +7,7 @@
   const VIRTUAL_BUFFER = 35;
   const model = {
     path: '',
+    providerId: '',
     dialect: null,
     columns: [],
     filters: {},
@@ -16,6 +17,9 @@
     metadataTimer: 0,
     metadataRevision: '',
     metadataExists: false,
+    metadataPath: '',
+    metadataScope: '',
+    metadataGeneration: 0,
     metadataSavePromise: Promise.resolve(),
     scrollBound: null,
     dragSelecting: false,
@@ -108,6 +112,7 @@
     return {
       schemaVersion: 1,
       sourcePath: model.path,
+      ...(model.providerId ? { sourceProviderId: model.providerId } : {}),
       dialect: root.MeldexCsv.normalizeDialect(model.dialect),
       columns: model.columns.map(column => ({ ...column })),
       filters: { ...model.filters },
@@ -116,24 +121,152 @@
     };
   }
 
+  function metadataLocationKey(providerId, scope) {
+    const id = String(providerId || '').trim();
+    const boundary = String(scope || '').trim();
+    return id && boundary ? `meldex-csv-metadata-location:${boundary}:${id}` : '';
+  }
+
+  function readRememberedMetadataPath(providerId, scope) {
+    const key = metadataLocationKey(providerId, scope);
+    if (!key) return '';
+    try { return String(localStorage.getItem(key) || '').trim(); } catch { return ''; }
+  }
+
+  function rememberMetadataPath(providerId, scope, path) {
+    const key = metadataLocationKey(providerId, scope);
+    if (!key || !path) return;
+    try { localStorage.setItem(key, String(path)); } catch { /* private browsing */ }
+  }
+
+  async function metadataScope(provider, path) {
+    if (!provider || typeof provider._dropboxLocation !== 'function') return null;
+    const auth = root.MeldexDropboxAuth;
+    const session = await Promise.resolve().then(() => auth?.getSession?.()).catch(() => null);
+    const account = String(session?.account_id || session?.accountId || session?.account?.account_id || '').trim();
+    const rootInfo = session?.root_info || session?.rootInfo || session?.account?.root_info || session?.account?.rootInfo || {};
+    const namespaceKind = String(auth?.getVaultNamespaceKind?.() || provider._dropboxLocation(path)?.namespaceKind || 'home');
+    const namespaceId = namespaceKind === 'team_root'
+      ? String(rootInfo.root_namespace_id || rootInfo.rootNamespaceId || '')
+      : String(rootInfo.home_namespace_id || rootInfo.homeNamespaceId || rootInfo.root_namespace_id || rootInfo.rootNamespaceId || '');
+    const resolver = root.MeldexDropboxManagementRootResolver;
+    const managementScope = resolver?.resolveManagementScopeForPath
+      ? await resolver.resolveManagementScopeForPath(provider, path)
+      : null;
+    const boundary = String(managementScope?.scopeKey || '');
+    const vaultPath = String(provider.getVaultPath?.() || auth?.getVaultPath?.() || '');
+    const location = provider._dropboxLocation(path);
+    if (!account || !boundary || !namespaceId || !vaultPath || location?.namespaceKind !== namespaceKind) return null;
+    return JSON.stringify({ account, namespaceKind, namespaceId, boundary, vaultPath });
+  }
+
+  async function rememberVerifiedMetadataPath(provider, csvPath, providerId, metadataPath) {
+    if (!provider || !providerId) return;
+    const generation = provider._folderSnapshotGeneration;
+    const scope = await metadataScope(provider, csvPath);
+    if (scope && generation === provider._folderSnapshotGeneration) {
+      rememberMetadataPath(providerId, scope, metadataPath);
+    }
+  }
+
+  function isNotFoundError(error) {
+    const status = Number(error?.status || error?.status_code || error?.httpStatus || error?.response?.status || 0);
+    const code = String(error?.code || error?.meldexCode || '').toLowerCase();
+    return status ? status === 404 : code === 'not_found' || code === 'path/not_found';
+  }
+
+  function isCanonicalRememberedMetadataPath(path) {
+    const normalized = String(path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (normalized.split('/').some(part => part === '' || part === '.' || part === '..')) return false;
+    return /^.+\/\.meldex\/csv\/[^/]+-[0-9a-f]{8}\.json$/i.test(normalized)
+      || /^\.meldex\/csv\/[^/]+-[0-9a-f]{8}\.json$/i.test(normalized);
+  }
+
   async function loadMetadata() {
     if (!model.path || typeof apiFetch !== 'function') return false;
-    const metadataPath = root.MeldexCsv.metadataPath(model.path);
+    const { path, providerId, metadataGeneration } = model;
+    const currentMetadataPath = root.MeldexCsv.metadataPath(path);
+    const provider = root.MeldexStorageAdapter?.getProvider?.();
+    const generation = provider?._folderSnapshotGeneration;
+    const isCurrent = () => model.metadataGeneration === metadataGeneration && provider?._folderSnapshotGeneration === generation;
+    let scope = '';
+    let rememberedMetadataPath = '';
+    const metadataCandidates = [currentMetadataPath];
+    let rememberedPrepared = false;
+    const prepareRememberedCandidate = async () => {
+      if (rememberedPrepared) return;
+      rememberedPrepared = true;
+      scope = await metadataScope(provider, path) || '';
+      const remembered = readRememberedMetadataPath(providerId, scope);
+      if (!remembered || remembered === currentMetadataPath || !isCanonicalRememberedMetadataPath(remembered)
+          || !provider?._dropboxLocation) return;
+      const rememberedLocation = provider._dropboxLocation(remembered);
+      const vaultLocation = provider._dropboxLocation('');
+      const vaultPrefix = String(vaultLocation?.path || '').replace(/\/+$/, '').toLowerCase() + '/';
+      const sameManagementScope = scope === await metadataScope(provider, remembered);
+      if (sameManagementScope && rememberedLocation?.namespaceKind === vaultLocation?.namespaceKind
+          && String(rememberedLocation.path || '').toLowerCase().startsWith(vaultPrefix)) rememberedMetadataPath = remembered;
+      if (rememberedMetadataPath) metadataCandidates.push(rememberedMetadataPath);
+    };
     model.metadataRevision = '';
     model.metadataExists = false;
+    model.metadataPath = '';
+    model.metadataScope = scope;
     try {
-      const result = await apiFetch('/file?path=' + encodeURIComponent(metadataPath), { silentError: true });
-      model.metadataExists = true;
-      model.metadataRevision = result?.transport_revision || result?.etag || '';
-      const parsed = JSON.parse(result?.content || '{}');
-      if (parsed?.schemaVersion !== 1 || !Array.isArray(parsed.columns)) return false;
-      model.dialect = root.MeldexCsv.normalizeDialect({ ...model.dialect, ...(parsed.dialect || {}) });
-      model.columns = parsed.columns;
-      model.filters = parsed.filters && typeof parsed.filters === 'object' ? parsed.filters : {};
-      model.sortKeys = Array.isArray(parsed.sortKeys) ? parsed.sortKeys : [];
-      reconcileColumns();
-      return true;
+      for (let candidateIndex = 0; candidateIndex < metadataCandidates.length; candidateIndex += 1) {
+        if (!isCurrent()) return false;
+        const candidatePath = metadataCandidates[candidateIndex];
+        let result;
+        try {
+          result = await apiFetch('/file?path=' + encodeURIComponent(candidatePath), { silentError: true });
+        } catch (error) {
+          if (isNotFoundError(error)) {
+            if (candidateIndex === 0) await prepareRememberedCandidate();
+            continue;
+          }
+          throw error;
+        }
+        if (!isCurrent()) return false;
+        let parsed;
+        try { parsed = JSON.parse(result?.content || '{}'); } catch { parsed = null; }
+        if (parsed?.schemaVersion !== 1 || !Array.isArray(parsed.columns)) {
+          if (candidateIndex === 0) await prepareRememberedCandidate();
+          continue;
+        }
+        const storedProviderId = String(parsed.sourceProviderId || parsed.provider_id || '').trim();
+        if (storedProviderId && providerId && storedProviderId !== providerId) {
+          if (candidateIndex === 0) await prepareRememberedCandidate();
+          continue;
+        }
+        const isRememberedCandidate = candidatePath === rememberedMetadataPath && candidatePath !== currentMetadataPath;
+        if (isRememberedCandidate && !storedProviderId) continue;
+        if (!storedProviderId && providerId) {
+          const hasDifferentIdentity = root.MeldexCloudPathAlias?.hasDifferentIdentity;
+          if (provider && typeof hasDifferentIdentity === 'function'
+              && await hasDifferentIdentity(provider, path, providerId)) {
+            if (candidateIndex === 0) await prepareRememberedCandidate();
+            continue;
+          }
+        }
+        if (!isCurrent()) return false;
+        model.metadataExists = true;
+        model.metadataPath = candidatePath;
+        model.metadataScope = scope;
+        if (providerId && storedProviderId === providerId) {
+          if (scope) rememberMetadataPath(providerId, scope, candidatePath);
+          else void rememberVerifiedMetadataPath(provider, path, providerId, candidatePath).catch(() => {});
+        }
+        model.metadataRevision = result?.transport_revision || result?.etag || '';
+        model.dialect = root.MeldexCsv.normalizeDialect({ ...model.dialect, ...(parsed.dialect || {}) });
+        model.columns = parsed.columns;
+        model.filters = parsed.filters && typeof parsed.filters === 'object' ? parsed.filters : {};
+        model.sortKeys = Array.isArray(parsed.sortKeys) ? parsed.sortKeys : [];
+        reconcileColumns();
+        return true;
+      }
+      return false;
     } catch {
+      // An unreadable sidecar cannot supply a revision for an overwrite.
       return false;
     }
   }
@@ -143,15 +276,36 @@
     model.metadataTimer = 0;
     if (!model.path || typeof apiPut !== 'function') return false;
     const pathAtRequest = model.path;
+    const generationAtRequest = model.metadataGeneration;
     const payloadAtRequest = metadataPayload();
     const revisionAtRequest = model.metadataRevision;
+    const metadataPathAtRequest = model.metadataPath || root.MeldexCsv.metadataPath(pathAtRequest);
+    const metadataScopeAtRequest = model.metadataScope;
+    const providerIdAtRequest = model.providerId;
+    const providerAtRequest = root.MeldexStorageAdapter?.getProvider?.();
+    const providerGeneration = providerAtRequest?._folderSnapshotGeneration;
+    const isCurrent = () => model.metadataGeneration === generationAtRequest && model.path === pathAtRequest
+      && root.MeldexStorageAdapter?.getProvider?.() === providerAtRequest
+      && providerAtRequest?._folderSnapshotGeneration === providerGeneration;
     const run = async (previousSave) => {
       try {
+        if (!isCurrent()) {
+          return { ok: false, path: pathAtRequest, generation: generationAtRequest, revision: revisionAtRequest };
+        }
         const coordinator = root.MeldexDocumentSaveCoordinator;
         const revision = previousSave?.ok && previousSave.path === pathAtRequest
+          && previousSave.generation === generationAtRequest
           ? previousSave.revision
           : revisionAtRequest;
-        const result = await apiPut('/file?path=' + encodeURIComponent(root.MeldexCsv.metadataPath(pathAtRequest)), {
+        if (metadataPathAtRequest !== root.MeldexCsv.metadataPath(pathAtRequest)) {
+          const scopes = await Promise.all([pathAtRequest, metadataPathAtRequest]
+            .map(path => metadataScope(providerAtRequest, path)));
+          if (!isCurrent() || !metadataScopeAtRequest || scopes.some(scope => scope !== metadataScopeAtRequest)
+              || model.providerId !== providerIdAtRequest) {
+            throw Object.assign(new Error('CSV列設定の保存範囲が変わりました'), { status: 409 });
+          }
+        }
+        const result = await apiPut('/file?path=' + encodeURIComponent(metadataPathAtRequest), {
           content: JSON.stringify(payloadAtRequest, null, 2) + '\n',
           ...(revision ? {
             if_match_etag: coordinator?.revisionTokenForWrite
@@ -160,18 +314,21 @@
             transport_revision: revision,
           } : { create_only: true }),
         });
-        if (model.path === pathAtRequest) {
+        if (isCurrent()) {
           model.metadataExists = true;
+          model.metadataPath = metadataPathAtRequest;
+          void rememberVerifiedMetadataPath(providerAtRequest, pathAtRequest, providerIdAtRequest, metadataPathAtRequest).catch(() => {});
           model.metadataRevision = result?.transport_revision || result?.etag || revision;
         }
         return {
           ok: true,
           path: pathAtRequest,
+          generation: generationAtRequest,
           revision: result?.transport_revision || result?.etag || revision,
         };
       } catch {
-        showMessage('CSVの列設定を保存できませんでした', true);
-        return { ok: false, path: pathAtRequest, revision: revisionAtRequest };
+        if (model.metadataGeneration === generationAtRequest) showMessage('CSVの列設定を保存できませんでした', true);
+        return { ok: false, path: pathAtRequest, generation: generationAtRequest, revision: revisionAtRequest };
       }
     };
     model.metadataSavePromise = model.metadataSavePromise.catch(() => null).then(run);
@@ -186,10 +343,15 @@
   async function open(options) {
     if (model.metadataTimer) await saveMetadata();
     else await model.metadataSavePromise.catch(() => null);
+    const metadataGeneration = ++model.metadataGeneration;
+    model.metadataSavePromise = Promise.resolve();
     const value = options || {};
     model.path = String(value.path || '');
+    model.providerId = String(value.providerId || value.provider_id || '').trim();
     model.metadataRevision = '';
     model.metadataExists = false;
+    model.metadataPath = '';
+    model.metadataScope = '';
     model.dialect = root.MeldexCsv.normalizeDialect(value.dialect);
     model.columns = root.MeldexCsv.inferColumns(value.rows || data(), true);
     model.filters = {};
@@ -197,6 +359,7 @@
     model.selection = null;
     model.matchIndex = -1;
     await loadMetadata();
+    if (model.metadataGeneration !== metadataGeneration) return;
     reconcileColumns();
     render(true);
     const encoding = String(model.dialect.encoding || 'utf-8').toUpperCase();

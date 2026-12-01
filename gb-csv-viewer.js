@@ -391,7 +391,23 @@ function _csvToolbarTextButton(label, handler, e2eId) {
   return button;
 }
 
+// シートのツールバーの自動リンクの切り替えを、CSVを表示している間はCSVのファイルへ向ける。
+function _csvSetSheetToolbarLayerApp(csvMode) {
+  document.querySelectorAll('#tb-db [data-display-layer][data-display-layer-app]').forEach(btn => {
+    const current = btn.dataset.displayLayerApp;
+    if (csvMode && current === 'database') {
+      btn.dataset.displayLayerApp = 'csv';
+      btn.dataset.csvSheetModeApp = 'database';
+    } else if (!csvMode && btn.dataset.csvSheetModeApp) {
+      btn.dataset.displayLayerApp = btn.dataset.csvSheetModeApp;
+      delete btn.dataset.csvSheetModeApp;
+    }
+  });
+  globalThis.MeldexDisplayLayers?.refreshControls?.();
+}
+
 function _csvClearSheetToolbar() {
+  _csvSetSheetToolbarLayerApp(false);
   const actions = document.querySelector('#tb-db .db-toolbar-actions-right');
   if (actions?.dataset?.csvSheetMode === '1') {
     actions.textContent = '';
@@ -472,6 +488,7 @@ function _csvSyncSheetToolbar(label, path, openOpts) {
   }
   const currentTitleEl = document.getElementById('current-title');
   if (currentTitleEl && !openOpts?.skipGlobalUi) currentTitleEl.textContent = displayLabel;
+  _csvSetSheetToolbarLayerApp(true);
   const actions = document.querySelector('#tb-db .db-toolbar-actions-right');
   if (!actions) return;
   actions.dataset.csvSheetMode = '1';
@@ -491,6 +508,11 @@ function _csvPrepareVisibleSurface(label, path, openOpts) {
     // Select the same renderer as that container, including first startup.
     if (openOpts.bridgeLoad && !_csvRenderContainerOverride) {
       _csvSheetModeActive = _csvCanUseSheetSurface();
+      // 復元・タブの開き替えでもシートのツールバーへCSVの操作（行・列の追加、自動リンク）を載せる。
+      if (_csvSheetModeActive) {
+        _csvSyncSheetToolbar(label, path, openOpts);
+        if (typeof updateCsvShortcutStatusbar === 'function') updateCsvShortcutStatusbar();
+      }
     }
     return;
   }
@@ -647,6 +669,7 @@ async function openCsvFile(label, path, opts) {
     if (_csvSheetModeActive && globalThis.MeldexCsvWorkbench) {
       await globalThis.MeldexCsvWorkbench.open({
         path,
+        providerId: data.provider_id || data.providerId,
         rows: _csvData,
         dialect: parsedResult.dialect,
       });
@@ -1218,6 +1241,7 @@ async function _csvReloadAfterConflict() {
     lastSavedTransportRevision: _csvLastSavedTransportRevision,
     saveVersion: _csvSaveVersion,
     dialect: globalThis.MeldexCsvWorkbench?.getMetadata?.().dialect || null,
+    providerId: globalThis.MeldexCsvWorkbench?.getMetadata?.().sourceProviderId || '',
   };
   await window.MeldexDraftRecovery?.saveDraft?.(path, _csvSavePayload(), _csvLastSavedEtag || '');
   _csvEnterSurface(surface);
@@ -1262,6 +1286,7 @@ async function _csvReloadAfterConflict() {
         try {
           await globalThis.MeldexCsvWorkbench.open({
             path: localSnapshot.path,
+            providerId: localSnapshot.providerId,
             rows: _csvData,
             dialect: localSnapshot.dialect,
           });
@@ -1460,8 +1485,9 @@ function addCsvColumn() {
   const name = _csvUniqueHeader('新規列');
   // 空CSVの場合、ヘッダー行を作成
   if (_csvData.length === 0) _csvData.push([]);
-  _csvHeaders.push(name);
+  // 見出しは1行目そのもの（_csvHeaders は _csvData[0] と同じ配列）。両方へ足すと見出しが2つ増える。
   _csvData[0].push(name);
+  _csvHeaders = _csvData[0];
   for (let i = 1; i < _csvData.length; i++) _csvData[i].push('');
   renderCsvTable();
   _csvRegisterHistory('CSV列追加', before);

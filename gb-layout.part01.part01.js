@@ -1296,7 +1296,10 @@ const GBLayout = (() => {
     if (!main) return;
     const docks = _FIXED_DOCK_ROLES
       .map(role => _findFixedRailPanelset(_root, role)).filter(dock => dock && !dock.collapsed);
-    if (!docks.length) return;
+    if (!docks.length) {
+      _ensureMainSheetBesideSubpanel(main);
+      return;
+    }
     // 極端に狭いまま開いているもの（古い保存値など）は、文書の幅を削らない範囲で最低幅へ戻す。
     // 読み込み直後の1回だけ行う。毎回行うと、利用者が境界線のドラッグで細くした幅まで戻してしまう。
     const normalizeNarrow = !_fixedDockWidthsNormalized;
@@ -1327,6 +1330,51 @@ const GBLayout = (() => {
       if (room <= 1) continue;
       _setFixedDockPx(dock, dockWidth - Math.min(room, minimum - mainWidth), allocation);
     }
+    _ensureMainSheetBesideSubpanel(main);
+  }
+
+  // ==== サブパネルを開いた時のメインのシートの幅（2026-12-01 利用者判断） ====
+  // メインがシートを表示している時、サブパネルを開いてもメインを「固定列＋1列分」より狭くしない。
+  // 足りない分はサブパネル側を狭める（サブパネルにも最低幅を残す）。それでも足りない狭い画面では、
+  // シート側が固定を一時的に外す（gb-db-table.part03.js の _dbUpdatePinnedOverflow）。
+  // 左右の固定サイドバーの記憶幅（userWidth）には触れない。比率だけを書き換える。
+  const _SUBPANEL_MIN_PX = 240;
+  const _SHEET_MIN_EXTRA_COLUMN_PX = 150;
+
+  // メインのシートに必要な幅（ペイン全体の幅）。シートを表示していない・未描画なら 0。
+  function _mainSheetMinimumPx(main) {
+    const contentEl = _paneMap[main?.id]?.contentEl;
+    const table = contentEl?.querySelector?.('#pivot-table, .pivot-table');
+    if (!table || !table.getClientRects().length) return 0;
+    const headers = Array.from(table.querySelectorAll('thead th'));
+    const pinned = headers.filter(th => th.classList.contains('col-row-controls-header')
+      || th.classList.contains('col-pinned')
+      || (th.classList.contains('col-entity-header') && th.style.position === 'sticky'));
+    if (!pinned.length) return 0;
+    const pinnedWidth = pinned.reduce((sum, th) => sum + (th.offsetWidth || 0), 0);
+    const firstFree = headers.find(th => !pinned.includes(th) && th.dataset.prop);
+    const column = Math.max(60, Math.min(_SHEET_MIN_EXTRA_COLUMN_PX, firstFree?.offsetWidth || _SHEET_MIN_EXTRA_COLUMN_PX));
+    // ペインの枠・スクロールバーの分（ペインの幅と表の表示幅の差）を足す。
+    const zoom = (typeof _getZoom === 'function' ? Number(_getZoom()) : 1) || 1;
+    const paneWidth = (_paneMap[main.id]?.el?.getBoundingClientRect?.().width || 0) / zoom;
+    let host = table.parentElement;
+    while (host && host !== contentEl.parentElement && !/(auto|scroll)/.test(getComputedStyle(host).overflowX)) host = host.parentElement;
+    const chrome = paneWidth > 0 && host?.clientWidth > 0 ? Math.max(0, paneWidth - host.clientWidth) : 0;
+    return Math.ceil(pinnedWidth + column + chrome);
+  }
+
+  function _ensureMainSheetBesideSubpanel(main) {
+    const dock = _findFixedRailPanelset(_root, 'subpanel-workspace');
+    if (!dock || dock.collapsed) return;
+    const required = _mainSheetMinimumPx(main);
+    if (!(required > 0)) return;
+    const allocation = _allocatedWidths();
+    const mainWidth = Number(allocation.widths.get(main.id) || 0);
+    if (!(mainWidth > 0) || mainWidth >= required - 0.5) return;
+    const subWidth = Number(allocation.widths.get(dock.id) || 0);
+    const room = subWidth - _SUBPANEL_MIN_PX;
+    if (room <= 1) return;
+    _setFixedDockPx(dock, subWidth - Math.min(room, required - mainWidth), allocation);
   }
 
   // 左右レール導入後、内側の水平split（作業領域 | 右サイドバー）は panelset で

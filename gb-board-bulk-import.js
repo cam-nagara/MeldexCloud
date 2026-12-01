@@ -13,7 +13,7 @@
 
   // 対象候補として扱う通常シートのタブ型。
   const SUPPORTED_TAB_TYPES = new Set([
-    'database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph', 'form',
+    'database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'form',
   ]);
   let _activeBulkImportModal = null;
 

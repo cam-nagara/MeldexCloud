@@ -288,7 +288,7 @@
       // 保存の反映だけでセル・範囲選択や編集中のDOMを破棄しない。
       if (visibleBefore === visibleAfter) return;
       const mode = ctx.viewMode || 'pivot';
-      if (mode === 'gallery') global.renderGallery?.(ctx);
+      if (mode === 'gallery' || mode === 'blog') global.renderGallery?.(ctx);
       else if (mode === 'kanban') global.renderKanban?.(ctx);
       else if (mode === 'gantt') global.renderGantt?.(ctx);
       else if (['timeline', 'calendar', 'tasks', 'shifts'].includes(mode)) global.renderTimeline?.(ctx);

@@ -1,5 +1,5 @@
 /* Chat target resolution: reference target is optional and independent from chat storage. */
-const _CHAT_TARGET_DB_VIEW_TYPES = new Set(['database', 'db', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'tasks', 'shifts', 'chart', 'graph', 'form']);
+const _CHAT_TARGET_DB_VIEW_TYPES = new Set(['database', 'db', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'tasks', 'shifts', 'chart', 'graph', 'form']);
 const _CHAT_TARGET_MODES = new Set(['follow-main', 'manual', 'detached']);
 
 // Capture at creation time. Existing/manual room titles never follow tab changes.

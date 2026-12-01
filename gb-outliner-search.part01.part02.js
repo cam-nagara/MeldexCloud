@@ -272,6 +272,7 @@ if (!((typeof _isTrayAnnotationHost === 'function' && _isTrayAnnotationHost())
           path: oldPath,
           dest_folder: _homeFolderPath,
           conflict_policy: 'error',
+          ...(dragData.provider_id ? { expected_provider_id: dragData.provider_id } : {}),
         });
         finishPending(false);
         movedCount++;
@@ -282,6 +283,7 @@ if (!((typeof _isTrayAnnotationHost === 'function' && _isTrayAnnotationHost())
           name: _res?.new_name || dragData.name,
           type: dragData.type,
           fileId: _res?.file_id || dragData.file_id,
+          providerId: _res?.provider_id || dragData.provider_id,
         });
         try {
           if (_res?.new_path && typeof renameAppPathReferences === 'function') renameAppPathReferences(oldPath, _res.new_path, { label: _res.new_name || dragData.name, fileId: _res.file_id, type: dragData.type || 'page' });
@@ -298,6 +300,7 @@ if (!((typeof _isTrayAnnotationHost === 'function' && _isTrayAnnotationHost())
     const registerMove = () => window.MeldexFileMoveHistory?.register?.(movedItems, {
       label: `ホームフォルダへ ${movedItems.length} 件を移動`,
       detail: `→ ${_homeFolderPath}`,
+      refreshMoveFolders: true,
       refresh: async () => {
         await renderHomeFolderTree({ force: true, reason: 'home-drop-history' });
         await loadOutliner();

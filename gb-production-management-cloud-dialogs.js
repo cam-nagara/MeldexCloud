@@ -116,7 +116,10 @@
     try {
       const result = await _pmRequest('/production-management/external-sync', { method: 'POST', body: { automatic: !!options.silent } });
       if (result?.unsupported) {
-        if (!options.silent) _pmShowStatus(result.message || '外部カレンダー送信はこの環境では使えません', true);
+        if (!options.silent) {
+          if (typeof window.showSurfaceUnavailable === 'function') window.showSurfaceUnavailable('外部カレンダーへの送信', 'desktop');
+          else _pmShowStatus(result.message || '外部カレンダーへの送信はデスクトップ版で利用できます', true);
+        }
         return result;
       }
       // Cloud（Dropboxモード）でGoogleカレンダー未接続の場合、result.ok は true のまま

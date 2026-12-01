@@ -316,7 +316,17 @@
 
   function _batchLockApiUsable() {
     const runtime = window.MeldexRuntimeAdapter;
-    return !batchLockApiUnsupported && !runtime?.isBrowserDataMode?.() && !runtime?.isDropboxMode?.();
+    // Cloud now exposes the same scope-grouped CAS endpoints as the local
+    // server. Keep browser-data mode on the conservative single-item path.
+    return !batchLockApiUnsupported
+      && (!runtime?.isBrowserDataMode?.() || runtime?.isDropboxMode?.());
+  }
+
+  function _batchLockMinimum() {
+    // A Cloud move commonly protects source and destination with two paths;
+    // batching those two avoids two round trips without changing browser-data
+    // mode's conservative threshold.
+    return window.MeldexRuntimeAdapter?.isDropboxMode?.() ? 2 : BATCH_LOCK_MIN;
   }
 
   async function _waitPendingReleases() {
@@ -486,7 +496,7 @@
 
   async function _acquireMutationLocksNow(candidates, options) {
     const batchSpecs = _candidateSpecs(candidates).filter(candidate => !_isLockExemptPath(candidate.path));
-    const minimum = Number.isInteger(options?.minimum) && options.minimum >= 2 ? options.minimum : BATCH_LOCK_MIN;
+    const minimum = Number.isInteger(options?.minimum) && options.minimum >= 2 ? options.minimum : _batchLockMinimum();
     if (batchSpecs.length >= minimum && _batchLockApiUsable()) {
       try {
         return await _acquireMutationLocksBatch(batchSpecs, options);
@@ -538,7 +548,7 @@
       mutationLockRefs.delete(path);
       if (current.owned) owned.push(path);
     }
-    if (owned.length >= BATCH_LOCK_MIN && owned.length <= BATCH_LOCK_REQUEST_MAX && _batchLockApiUsable()) {
+    if (owned.length >= _batchLockMinimum() && owned.length <= BATCH_LOCK_REQUEST_MAX && _batchLockApiUsable()) {
       await _releaseLocksBatch(owned);
       return;
     }

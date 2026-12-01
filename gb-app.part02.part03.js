@@ -68,7 +68,7 @@ function cfPrompt(message, defaultValue, options) {
 // xlsx取込: ファイル選択 → 新規台本作成 → 台本エディタで開く
 function importXlsxToOutliner() {
   if (window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) {
-    showStatus('Excelからのシナリオ作成はデスクトップ版で利用できます', true);
+    showSurfaceUnavailable('Excelからのシナリオ作成', 'desktop');
     return;
   }
   document.getElementById('xlsx-import-input').click();

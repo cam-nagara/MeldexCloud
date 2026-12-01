@@ -311,7 +311,21 @@
     }
     const provider = await _provider();
     if (!provider) return { path: normalized, url: _fallbackRawUrl(normalized) };
-    const file = await _getFileWithMediaFallback(provider, normalized);
+    let readPath = normalized;
+    let file;
+    try {
+      file = await _getFileWithMediaFallback(provider, normalized);
+    } catch (error) {
+      if (!/path\/not_found|path_not_found|ファイルが見つかりません|not found/i.test(String(error?.message || error))) throw error;
+      try {
+        const aliased = await window.MeldexCloudPathAlias?.resolve?.(provider, normalized);
+        if (aliased) { readPath = aliased; file = await _getFileWithMediaFallback(provider, readPath); }
+      } catch (_) {
+        // Alias resolution is a compatibility enhancement. A missing or
+        // inaccessible alias store must never redirect a path speculatively.
+      }
+      if (!file) throw error;
+    }
     const fileSize = Number(file.size || 0);
     const modified = String(file.lastModified || 0);
     const cached = CACHE[normalized];

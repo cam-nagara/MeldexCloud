@@ -58,7 +58,7 @@ async function _elRefreshFormValueHistory(ctx, propName, snapshot) {
     Object.defineProperty(live.data.properties, propName, { value: Array.isArray(ownValues(fresh)) ? ownValues(fresh) : [], enumerable: true, writable: true, configurable: true });
     if (fresh.revision != null && Number(fresh.revision) >= Number(live.data.revision || 0)) { live.data.revision = fresh.revision; live.options?.onRevision?.(fresh.revision); }
     for (const cell of live.layout.cells.filter(cell => cell.type === 'field' && cell.prop === propName)) {
-      const body = canvas.querySelector('.el-cell[data-cell-id="' + CSS.escape(cell.id) + '"] .el-cell-body');
+      const body = canvas.querySelector('.el-cell[data-cell-id="' + MeldexEscape.cssIdent(cell.id) + '"] .el-cell-body');
       if (!body || body.querySelector('[data-form-dirty="true"],.value-input,.cell-inline-input,.cell-inline-select,.cell-date-editor,[contenteditable="true"]')) continue;
       const replacement = _elBuildFieldCellContent(cell, live).querySelector('.el-cell-body');
       if (replacement) {
@@ -197,7 +197,7 @@ async function _elRefreshFormColumnSchema(ownerCtx, metadata, name, snapshot, sn
       live.data.revision = fresh.revision; live.options?.onRevision?.(fresh.revision);
     }
     for (const cell of live.layout.cells.filter(cell => cell.type === 'field' && cell.prop === name)) {
-      const element = canvas.querySelector('.el-cell[data-cell-id="' + CSS.escape(cell.id) + '"]');
+      const element = canvas.querySelector('.el-cell[data-cell-id="' + MeldexEscape.cssIdent(cell.id) + '"]');
       if (!element || element.querySelector('[data-form-dirty="true"],.value-input,.cell-inline-input,.cell-inline-select,.cell-date-editor,[contenteditable="true"]')) continue;
       const previous = element.querySelector(':scope > .el-cell-content');
       if (previous) previous.replaceWith(_elBuildFieldCellContent(cell, live));

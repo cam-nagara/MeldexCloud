@@ -307,7 +307,7 @@ function getCurrentFilePath() {
     const pc = document.getElementById('page-content');
     if (pc?.dataset.path) return pc.dataset.path;
   }
-  if (state?.view === 'pivot' || state?.view === 'tree' || state?.view === 'timeline' || state?.view === 'gallery'
+  if (state?.view === 'pivot' || state?.view === 'tree' || state?.view === 'timeline' || state?.view === 'gallery' || state?.view === 'blog'
       || state?.view === 'kanban' || state?.view === 'chart' || state?.view === 'graph' || state?.view === 'form') {
     return state.currentDbPath || null;
   }

@@ -516,6 +516,72 @@
     }
   }
 
+  // ファイル移動の進捗に、いま送っている移動の「どこから → どこへ」を出す（2026-12-01 利用者の依頼）。
+  // 移動の入口（切り取り貼り付け・D&D・ツリー・取り消し/やり直し・別ウィンドウ）はすべて
+  // /outliner/move と /outliner/move-batch を通るので、送る直前に1か所で更新する。
+  // 長いパスは共通の中略（先頭…ファイル名）で縮め、全文はツールチップに出す。
+  const MOVE_TARGET_SOURCE_CHARS = 26;
+  const MOVE_TARGET_DESTINATION_CHARS = 20;
+
+  // Desktopの絶対パスは、登録済みのソースフォルダからの相対パスで見せる（Cloudは元から相対）。
+  function _displayMovePath(path) {
+    const value = String(path == null ? '' : path).replace(/\\/g, '/').replace(/\/+$/g, '');
+    const roots = Array.isArray(window.MeldexRegisteredSourceRoots) ? window.MeldexRegisteredSourceRoots : [];
+    let best = null;
+    for (const root of roots) {
+      const base = String(root?.path || '').replace(/\\/g, '/').replace(/\/+$/g, '');
+      if (!base || base === '.') continue;
+      const lower = value.toLowerCase();
+      const baseLower = base.toLowerCase();
+      if ((lower === baseLower || lower.startsWith(baseLower + '/')) && (!best || base.length > best.base.length)) {
+        best = { base, name: String(root.name || '') };
+      }
+    }
+    if (best) {
+      const rest = value.slice(best.base.length).replace(/^\/+/, '');
+      return rest || best.name || value.split('/').pop() || value;
+    }
+    return value.replace(/^\/+/, '');
+  }
+
+  function _shortMovePath(path, max) {
+    const ellipsize = window.GBPathUtils?.ellipsizePath;
+    return typeof ellipsize === 'function' ? ellipsize(path, max)
+      : (path.length > max ? '…' + path.slice(path.length - max + 1) : path);
+  }
+
+  function moveTarget(sources, destination) {
+    const paths = (Array.isArray(sources) ? sources : [sources]).map(_displayMovePath).filter(Boolean);
+    if (!paths.length) return null;
+    const others = paths.length - 1;
+    const rest = others > 0 ? ' ほか' + others + '件' : '';
+    const to = _displayMovePath(destination) || '最上位のフォルダ';
+    return {
+      text: _shortMovePath(paths[0], MOVE_TARGET_SOURCE_CHARS) + rest + ' → ' + _shortMovePath(to, MOVE_TARGET_DESTINATION_CHARS),
+      title: paths[0] + rest + ' → ' + to,
+    };
+  }
+
+  function _activeMoveOperation() {
+    for (let index = foregroundStack.length - 1; index >= 0; index -= 1) {
+      const handle = foregroundStack[index];
+      const state = handle?.getState?.();
+      if (state && /^file-move/.test(String(state.kind || '')) && state.status === 'running') return handle;
+    }
+    return null;
+  }
+
+  // 移動の要求を送る直前に呼ぶ。進行中のファイル移動が無い時は何もしない。
+  function noteMoveRequest(route, body) {
+    const handle = _activeMoveOperation();
+    if (!handle || !body || typeof body !== 'object') return;
+    const sources = route === '/outliner/move-batch'
+      ? (Array.isArray(body.items) ? body.items.map(item => item?.path) : [])
+      : [body.path];
+    const target = moveTarget(sources, body.dest_folder);
+    if (target) handle.update({ target: target.text, targetTitle: target.title });
+  }
+
   function finishOperation(token, options) {
     const handle = _resolveForeground(token);
     if (!handle) return;
@@ -554,5 +620,7 @@
     updateOperation: updateOperation,
     finishOperation: finishOperation,
     failOperation: failOperation,
+    moveTarget: moveTarget,
+    noteMoveRequest: noteMoveRequest,
   };
 })();

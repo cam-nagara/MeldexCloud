@@ -820,7 +820,7 @@ function _showNoteConflictDialog(path, md, pc) {
         await window.MeldexDraftRecovery?.markSynced?.(path);
         showStatus('自分の編集で上書き保存しました');
       } else if (action === 'reload') {
-        await window.MeldexDraftRecovery?.saveDraft?.(path, md, pc?.dataset?.lastSavedMd || '');
+        const discardedDraft = await window.MeldexDraftRecovery?.saveDraft?.(path, md, pc?.dataset?.lastSavedMd || '');
         const reloadSnapshot = _captureNoteReloadSnapshot(pc, path);
         const latest = await apiFetch('/file?path=' + encodeURIComponent(path));
         if (window.MeldexNoteSaveAdapter?.getConflictGeneration?.(path) !== conflictGeneration) {
@@ -853,7 +853,7 @@ function _showNoteConflictDialog(path, md, pc) {
         // 「未保存の編集があります」から、既に破棄したはずの古い内容を復元でき
         // てしまい、そこで「上書き保存」を選ぶと今読み込んだ最新版の上へ
         // force_overwriteされ得た。
-        await window.MeldexDraftRecovery?.markSynced?.(path);
+        await window.MeldexDraftRecovery?.markSynced?.(path, md, discardedDraft?.storageKey);
         showStatus('相手の変更を読み込みました');
       } else if (action === 'save-as') {
         const fallback = _noteDir(path) + path.split('/').pop().replace(/(\.[^/.]+)?$/, '_copy$1');
@@ -1035,9 +1035,37 @@ function _schedulePageDisplayLayers(path, pc, html, isStalePageLoad) {
 }
 
 
+async function _readCloudNavigationNote(path, noteReadUrl) {
+  try {
+    return { path, data: await apiFetch(noteReadUrl(path)) };
+  } catch (error) {
+    if (Number(error?.status || error?.response?.status) !== 404) throw error;
+    const storage = window.MeldexStorageAdapter;
+    const provider = storage?.getProvider?.();
+    const alias = window.MeldexCloudPathAlias;
+    if (!provider || !alias?.resolveTarget) throw error;
+    const generation = provider._folderSnapshotGeneration;
+    const target = await alias.resolveTarget(provider, path);
+    if (!target?.path || target.path === path || target.kind !== 'file' || !target.providerId) throw error;
+    const url = noteReadUrl(target.path) + '&expected_provider_id=' + encodeURIComponent(target.providerId);
+    const data = await apiFetch(url);
+    if (data?.provider_id !== target.providerId || storage.getProvider?.() !== provider
+        || provider._folderSnapshotGeneration !== generation) {
+      throw Object.assign(new Error('移動先の実体を確認できません'), {
+        status: 409, meldexCode: 'cloud_alias_identity_unproven',
+      });
+    }
+    return { path: target.path, data };
+  }
+}
+
 // ページ表示
 async function openPage(label, path, opts) {
   const openOpts = opts || {};
+  const isDropbox = window.MeldexRuntimeAdapter?.isDropboxMode?.() === true;
+  const noteReadUrl = value => '/file?path=' + encodeURIComponent(value) + (isDropbox ? '&note_revisit=1' : '');
+  const readAlias = isDropbox && !!window.MeldexCloudPathAlias?.resolveTarget
+    && openOpts.allowCloudPathAlias !== false && !openOpts.skipDirtySave;
   const showOpenLoading = !openOpts.silent
     && !openOpts.skipGlobalUi
     && typeof showLoading === 'function'
@@ -1045,8 +1073,6 @@ async function openPage(label, path, opts) {
   let loadingShown = false;
   let loading = null;
   let preloadedFileData = openOpts.prefetchedFileData || null;
-  const noteReadPath = '/file?path=' + encodeURIComponent(path)
-    + (window.MeldexRuntimeAdapter?.isDropboxMode?.() ? '&note_revisit=1' : '');
   let pageLoadSucceeded = false;
   const pc = openOpts.containerEl || document.getElementById('page-content');
   if (!pc) return;
@@ -1065,9 +1091,23 @@ async function openPage(label, path, opts) {
       await openBoard(label, path, openOpts);
       return;
     }
+    if (readAlias && !preloadedFileData) {
+      try {
+        const loaded = await _readCloudNavigationNote(path, noteReadUrl);
+        if (isStaleInvocation()) return false;
+        // Bind editing, history and tabs only after the canonical path is known.
+        path = loaded.path;
+        preloadedFileData = loaded.data;
+      } catch (error) {
+        if (!isStaleInvocation() && typeof showStatus === 'function') {
+          showStatus('ノートを開けませんでした: ' + (error?.userMessage || error?.message || String(error)), true);
+        }
+        return false;
+      }
+    }
     if (!openOpts.allowBoardAsPage && typeof openBoard === 'function' && /\.md$/i.test(String(path || ''))) {
       try {
-        preloadedFileData = preloadedFileData || await apiFetch(noteReadPath);
+        preloadedFileData = preloadedFileData || await apiFetch(noteReadUrl(path));
         if (isStaleInvocation()) return false;
         if (_noteMarkdownIsBoard(preloadedFileData?.content || '')) {
           delete pc.dataset.loadPending;
@@ -1173,7 +1213,7 @@ async function openPage(label, path, opts) {
 
   let _openPageFileData = null;
   try {
-    const data = preloadedFileData || await apiFetch(noteReadPath);
+    const data = preloadedFileData || await apiFetch(noteReadUrl(path));
     _openPageFileData = data;
     if (isStalePageLoad()) return;
     if (data.display_title) {

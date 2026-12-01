@@ -181,6 +181,7 @@ function _outlinerExternalDragItems(event, payloadOverride) {
     path: row?.path || '',
     type: row?.type || 'file',
     linked: !!row?.linked,
+    provider_id: row?.provider_id || '',
     sourceSurface: row?.sourceSurface || sourceSurface || 'main',
   })).filter(row => {
     const key = String(row.path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
@@ -340,7 +341,9 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
     ? _folderCreateMover(items, targetPath, {
       skip: source => targetLocked || source.sourceSurface === 'sheet-image' || source.linked || isItemLocked(source.path) || sameParentOf(source),
     })
-    : { batched: false, uncertain: false, post: source => apiPost('/outliner/move', { path: source.path, dest_folder: targetPath, conflict_policy: 'error' }), isChunkEnd: () => true, unclaimed: () => [] };
+    : { batched: false, uncertain: false, post: source => apiPost('/outliner/move', { path: source.path, dest_folder: targetPath,
+      conflict_policy: 'error', ...(source.provider_id ? { expected_provider_id: source.provider_id } : {}) }),
+      isChunkEnd: () => true, unclaimed: () => [] };
   // 表示への反映は、まとめて送った分は塊ごとに1回
   let unappliedMoves = [];
   const applyMovesToView = source => {
@@ -364,11 +367,13 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
           dest_folder: dest,
         }) : mover.post(source, dest));
         const res = sameParent && !copySource ? { new_path: source.path, new_name: source.name } : await post(targetPath);
-        movedItems.push({ ...source, oldPath: copySource ? '' : source.path, path: res.new_path || source.path, name: res.new_name || source.name });
+        movedItems.push({ ...source, oldPath: copySource ? '' : source.path, path: res.new_path || source.path,
+          name: res.new_name || source.name, provider_id: copySource ? res.provider_id : res.provider_id || source.provider_id });
         succeeded += 1;
         if (!copySource && typeof _folderApplyCommittedMoves === 'function') {
           _folderPendingMovePaths.delete(_folderMembershipKey(sourcePath));
-          unappliedMoves.push({ oldPath: source.path, newPath: res.new_path || source.path, name: res.new_name || source.name, item: source });
+          unappliedMoves.push({ oldPath: source.path, newPath: res.new_path || source.path,
+            name: res.new_name || source.name, item: source, providerId: res.provider_id || source.provider_id });
           applyMovesToView(source);
         }
         try {
@@ -400,9 +405,11 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
     }
     // 送ったのに結果を受け取っていない項目（通常は無い）も、移動済みなら履歴と表示へ入れる
     mover.unclaimed().forEach(({ source, res }) => {
-      movedItems.push({ ...source, oldPath: source.path, path: res?.new_path || source.path, name: res?.new_name || source.name });
+      movedItems.push({ ...source, oldPath: source.path, path: res?.new_path || source.path,
+        name: res?.new_name || source.name, provider_id: res?.provider_id || source.provider_id });
       succeeded += 1;
-      unappliedMoves.push({ oldPath: source.path, newPath: res?.new_path || source.path, name: res?.new_name || source.name, item: source });
+      unappliedMoves.push({ oldPath: source.path, newPath: res?.new_path || source.path,
+        name: res?.new_name || source.name, item: source, providerId: res?.provider_id || source.provider_id });
     });
     if (unappliedMoves.length && typeof _folderApplyCommittedMoves === 'function') { const moves = unappliedMoves; unappliedMoves = []; _folderApplyCommittedMoves(moves); }
   } finally {
@@ -414,23 +421,48 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
     _saveOutlinerDropPlacement(placement, siblings, movedItems);
     if (succeeded && placement.position === 'inside' && targetPath) saveExpandedState(targetPath, true);
   } catch (error) { refreshError = error; }
-  await refreshOutliner({ force: true, reason: 'external-drop-move' });
-  if (typeof _folderPath !== 'undefined' && _folderPath && typeof openFolder === 'function') {
-    const label = document.getElementById('folder-title')?.textContent || _folderPath;
-    await openFolder(label, _folderPath, { ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}),
-      silent: true,
-      skipShowView: true,
-      skipNavPush: true,
-      skipSaveLastView: true,
-      skipHighlight: true,
-      skipGlobalUi: true,
+  let viewRefreshFailed = false;
+  try {
+    const sourceParents = [...new Set(items.map(source => _outlinerParentPath(source.path)))];
+    const destinationNode = typeof _findTreeNodeByPath === 'function' ? _findTreeNodeByPath(targetPath) : null;
+    const needsReveal = succeeded && placement.position === 'inside' && destinationNode
+      && (destinationNode.querySelector(':scope > .tree-node-row .tree-toggle')?.dataset.expanded !== 'true'
+        || destinationNode.querySelector(':scope > .tree-children')?.dataset.loaded !== 'true');
+    const virtualDestination = !!destinationNode?.closest('.tree-children[data-virtual="true"]');
+    const virtualSource = typeof _findTreeNodeByPath === 'function' && sourceParents.some(path => {
+      const node = _findTreeNodeByPath(path);
+      return !!node?.closest('.tree-children[data-virtual="true"]')
+        || !!node?.querySelector(':scope > .tree-children[data-virtual="true"]');
     });
+    if (!mover.uncertain && !refreshError && !needsReveal && !virtualDestination && !virtualSource
+        && movedItems.every(item => item.oldPath)
+        && typeof _outlinerSyncFoldersOrReload === 'function') {
+      await _outlinerSyncFoldersOrReload([targetPath, ...sourceParents]);
+    } else {
+      await refreshOutliner({ force: true, reason: 'external-drop-move' });
+      if (typeof _folderPath !== 'undefined' && _folderPath && typeof openFolder === 'function') {
+        const label = document.getElementById('folder-title')?.textContent || _folderPath;
+        await openFolder(label, _folderPath, { ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}),
+          silent: true,
+          skipShowView: true,
+          skipNavPush: true,
+          skipSaveLastView: true,
+          skipHighlight: true,
+          skipGlobalUi: true,
+        });
+      }
+    }
+  } catch (error) {
+    console.warn('[Meldex] 移動後のフォルダ一覧を更新できませんでした', error);
+    viewRefreshFailed = true;
   }
   if (refreshError) {
     showStatus(`${succeeded}件は移動しましたが、挿入位置を保存できませんでした: ${refreshError.message}`, true);
   } else if (failures.length) {
     const reason = String(failures[0].error?.userMessage || failures[0].error?.message || '');
     showStatus(`${succeeded}件を移動、${failures.length}件は失敗しました${reason ? `（${reason}）` : ''}`, true);
+  } else if (viewRefreshFailed) {
+    showStatus(`${succeeded}件を移動しました。一覧を再読み込みしてください`, true);
   } else {
     showStatus(`${succeeded}件を「${targetItem.name || targetPath}」へ移動しました`);
   }
@@ -442,10 +474,12 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
       name: item.name,
       type: item.type,
       fileId: item.file_id || item.fileId,
+      providerId: item.provider_id,
     })),
     {
       label: `フォルダツリー: ${succeeded} 件を移動`,
       detail: `→ ${targetPath}`,
+      refreshMoveFolders: true,
       refresh: () => refreshOutliner({ force: true, reason: 'outliner-move-history' }),
     },
   );
@@ -462,9 +496,11 @@ function _treeDragPayload(primaryItem, actualNodes) {
     : treeSelection.getNodeData();
   const items = sourceItems
     .filter(item => item && item.path && !item._isRoot)
-    .map(item => ({ name: item.name || '', path: item.path || '', type: item.type || '', sourceSurface: 'folder-tree' }));
+    .map(item => ({ name: item.name || '', path: item.path || '', type: item.type || '',
+      provider_id: item.provider_id || '', sourceSurface: 'folder-tree' }));
   const fallback = primaryItem && primaryItem.path && !primaryItem._isRoot
-    ? [{ name: primaryItem.name || '', path: primaryItem.path || '', type: primaryItem.type || '', sourceSurface: 'folder-tree' }]
+    ? [{ name: primaryItem.name || '', path: primaryItem.path || '', type: primaryItem.type || '',
+        provider_id: primaryItem.provider_id || '', sourceSurface: 'folder-tree' }]
     : [];
   const normalizedItems = items.length ? items : fallback;
   const primary = normalizedItems[0] || { name: primaryItem?.name || '', path: primaryItem?.path || '', type: primaryItem?.type || '' };
@@ -862,39 +898,3 @@ async function toggleItemLock(path) {
 
 function _applyOutlinerLockStateToNode(nodeEl) {
   if (!nodeEl || !nodeEl._nodeData) return;
-  const item = nodeEl._nodeData;
-  const row = nodeEl.querySelector(':scope > .tree-node-row');
-  const label = row?.querySelector('.tree-label');
-  if (!row || !label || !item.path) return;
-  row.querySelector('.tree-lock-badge')?.remove();
-  const locked = isItemLocked(item.path);
-  row.draggable = !locked && !item._isRoot;
-  label.style.fontStyle = locked ? 'italic' : '';
-  _syncOutlinerAddHoverButton(nodeEl, item, locked);
-  if (!locked) {
-    row.removeAttribute('title');
-    delete row.dataset.gbTooltip;
-    return;
-  }
-  const lockBadge = document.createElement('span');
-  lockBadge.className = 'tree-lock-badge';
-  lockBadge.innerHTML = lucide('lock', 12);
-  const lockReason = typeof getItemLockReason === 'function' ? getItemLockReason(item.path) : '';
-  lockBadge.title = isSystemLockedItem(item.path) ? 'システム保護中です' : ('編集ロック中' + (lockReason ? ': ' + lockReason : ''));
-  lockBadge.dataset.gbTooltip = lockBadge.title;
-  lockBadge.style.cssText = 'display:inline-flex;align-items:center;opacity:0.65;margin-left:4px;flex-shrink:0;';
-  row.title = lockBadge.title;
-  row.dataset.gbTooltip = lockBadge.title;
-  row.appendChild(lockBadge);
-}
-
-const OUTLINER_CONFLICT_PATHS = new Set();
-
-function _normalizeOutlinerConflictPath(path) {
-  return String(path || '').replace(/\\/g, '/').replace(/^\/+/, '');
-}
-
-function _outlinerConflictBasename(path) {
-  const normalized = _normalizeOutlinerConflictPath(path).replace(/\/+$/, '');
-  const index = normalized.lastIndexOf('/');
-  return index >= 0 ? normalized.slice(index + 1) : normalized;

@@ -1482,7 +1482,10 @@
     }
 
     for (const handler of window.__MeldexPwaDataAccessExtensions || []) {
-      const result = await handler({ method, body, url, pathname, headers: opts?.headers, signal: opts?.signal });
+      const result = await handler({
+        method, body, url, pathname, headers: opts?.headers, signal: opts?.signal,
+        onBrowsePreview: pathname === '/browse' && method === 'GET' ? opts?.onBrowsePreview : undefined,
+      });
       if (result !== NOT_HANDLED) return result;
     }
     return NOT_HANDLED;
@@ -1501,8 +1504,12 @@
     if (_runtime()?.isBrowserDataMode?.()) {
       const endpoint = String(path || '').split('?')[0].replace(/^\/api/, '');
       // 背景同期の結果を待つ検索・チャット等を、この待機へ巻き込まない。
-      const prioritizesCopy = ['/outliner/duplicate', '/outliner/save-as', '/active-lock', '/active-lock/acquire-batch'].includes(endpoint);
-      const finishForeground = prioritizesCopy && !['GET', 'HEAD', 'OPTIONS'].includes(_requestMethod(requestOpts)) && requestOpts.background !== true
+      const quickRead = endpoint === '/browse' && typeof requestOpts.onBrowsePreview === 'function'
+        || endpoint === '/file' && new URLSearchParams(String(path || '').split('?')[1]).get('note_revisit') === '1';
+      const mutation = !['GET', 'HEAD', 'OPTIONS'].includes(_requestMethod(requestOpts))
+        && ['/outliner/duplicate', '/outliner/save-as', '/outliner/move', '/outliner/move-batch',
+          '/active-lock', '/active-lock/acquire-batch'].includes(endpoint);
+      const finishForeground = (quickRead || mutation) && requestOpts.background !== true
         ? window.MeldexPortableKnowledge?.beginForegroundWork?.() : null;
       try {
         const changesUiConfig = _requestMethod(requestOpts) !== 'GET'

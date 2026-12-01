@@ -248,6 +248,30 @@ function _dbSetPinnedColumnShift(table, entry, shiftPx) {
 // 固定列の合計幅が狭いパネルを超えると、Chrome は末尾の sticky セルを
 // スクロール領域の右端へ押し戻し、直前の固定列へ重ねてしまう。実際の描画座標を基準に
 // 各固定列を順番に継ぎ目へ戻し、固定列の間から通常列が見える隙間・重なりを防ぐ。
+// 固定列の合計が表示幅を超える狭い画面では固定を外す（_dbUpdatePinnedOverflow）。
+const DB_PINNED_MIN_FREE_PX = 64;
+const DB_PINNED_RELEASE_MARGIN_PX = 24;
+
+// 固定列が表示幅のほとんどを覆う時は、通常の列へ横スクロールでも届かなくなる。その間だけ
+// 表へ db-pinned-overflow を付けて固定を外す（位置だけで寸法は変えない。2026-12-01 利用者判断）。
+// 外す・戻すの境目で行き来しないよう、戻す時は余白を足した幅を求める。変化が無い時はクラスを書かない。
+function _dbUpdatePinnedOverflow(table, entries, controlsHeader) {
+  const host = _dbPinnedColumnScrollHost(table);
+  const available = host?.clientWidth || 0;
+  const pinnedWidth = (controlsHeader?.offsetWidth || 0)
+    + entries.reduce((sum, entry) => sum + (entry.header.offsetWidth || 0), 0);
+  const current = table.classList.contains('db-pinned-overflow');
+  let overflow = current;
+  if (!pinnedWidth) overflow = false;
+  else if (available > 0) {
+    overflow = current
+      ? pinnedWidth + DB_PINNED_MIN_FREE_PX + DB_PINNED_RELEASE_MARGIN_PX > available
+      : pinnedWidth + DB_PINNED_MIN_FREE_PX > available;
+  }
+  if (overflow !== current) table.classList.toggle('db-pinned-overflow', overflow);
+  return overflow;
+}
+
 function _dbAlignPinnedColumnSeams(table) {
   if (!table?.isConnected) return;
   const headers = Array.from(table.querySelectorAll('thead th'));
@@ -259,8 +283,12 @@ function _dbAlignPinnedColumnSeams(table) {
       ? { header, colIndex, isEntityPinned }
       : null;
   }).filter(Boolean);
-  if (!entries.length) return;
   const controlsHeader = headers.find(header => header.classList.contains('col-row-controls-header'));
+  if (_dbUpdatePinnedOverflow(table, entries, controlsHeader)) {
+    entries.forEach(entry => _dbSetPinnedColumnShift(table, entry, 0));
+    return;
+  }
+  if (!entries.length) return;
 
   // 前回の補正を外した同一レイアウトから再計測する。ここから補正の再適用までは
   // 同じフレーム内なので、中間状態が画面へ描画されることはない。

@@ -308,7 +308,7 @@ async function applyPropertyType(propName, root, options = {}) {
       max_count: maxCount,
       accept: accept.length ? accept.filter(ext => ext !== 'svg') : ['png', 'jpg', 'jpeg', 'gif', 'webp'],
       cell_height: cellHeight,
-      view_thumbnail_sizes: { ...(prev.options?.view_thumbnail_sizes || {}), ...Object.fromEntries(['gallery', 'kanban', 'tree', 'timeline', 'gantt', 'form'].map(view => [view,
+      view_thumbnail_sizes: { ...(prev.options?.view_thumbnail_sizes || {}), ...Object.fromEntries(['gallery', 'blog', 'kanban', 'tree', 'timeline', 'gantt', 'form'].map(view => [view,
         Math.max(32, Math.min(320, parseInt(_ptGet('pt-image-' + view + '-height', scope)?.value, 10) || cellHeight))])) },
       thumbnail_size: thumbSize,
     };
@@ -1300,8 +1300,9 @@ function _ptImageOptionsHtml(options) {
     </div>
     <fieldset class="gb-field-pair-group"><legend>画像の高さ</legend>
       ${row('pt-image-cell-height', 'テーブル', '表の画像高さ(px)', cellHeight, 32, 320)}
-      ${[['gallery', 'ギャラリー'], ['kanban', 'カンバン'], ['tree', 'ツリー'], ['timeline', 'タイムライン'], ['gantt', 'ガント'], ['form', 'フォーム']]
-        .map(([view, label]) => row('pt-image-' + view + '-height', label, label + 'の画像高さ(px)', options.view_thumbnail_sizes?.[view] || cellHeight, 32, 320)).join('')}
+      ${[['gallery', 'ギャラリー'], ['blog', 'フィード'], ['kanban', 'カンバン'], ['tree', 'ツリー'], ['timeline', 'タイムライン'], ['gantt', 'ガント'], ['form', 'フォーム']]
+        .map(([view, label]) => row('pt-image-' + view + '-height', label, label + 'の画像高さ(px)',
+          (typeof _imagePropViewHeightRaw === 'function' ? _imagePropViewHeightRaw(options, view) : options.view_thumbnail_sizes?.[view]) || cellHeight, 32, 320)).join('')}
     </fieldset>
     <fieldset class="gb-field-pair-group"><legend>保存用画像</legend>
       ${row('pt-image-thumb-size', 'サムネイルサイズ', '保存サムネイルサイズ(px)', uploadThumbSize, 64, 1024)}

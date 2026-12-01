@@ -1042,7 +1042,7 @@ function _settingsOnlyThemeControlsDirty(overlay) {
   const dirty = overlay?.__settingsDirtyControlIds;
   if (!(dirty instanceof Set)) return false;
   return [...dirty].every(id => {
-    const el = document.getElementById(id) || overlay.querySelector(`[data-e2e-id="${CSS.escape(id)}"]`);
+    const el = document.getElementById(id) || overlay.querySelector(`[data-e2e-id="${MeldexEscape.cssIdent(id)}"]`);
     return !!el?.closest?.('[data-settings-view="theme"]');
   });
 }

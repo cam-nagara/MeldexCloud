@@ -85,7 +85,7 @@ function _getDbViewScrollContainer(ctx, viewMode) {
     ? (_paneEl(ctx, '#' + name) || _paneEl(ctx, '.' + name))
     : null;
   const view = scoped || document.getElementById(name) || document.querySelector('.' + name);
-  const inner = { gallery: '.gallery-grid', kanban: '.kanban-board' }[mode];
+  const inner = { gallery: '.gallery-grid', blog: '.db-blog-feed', kanban: '.kanban-board' }[mode];
   return (inner && view?.querySelector?.(inner)) || view;
 }
 

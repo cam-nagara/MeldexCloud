@@ -497,7 +497,7 @@ async function showTrashModal(options = {}) {
     let html = partialHtml;
     items.forEach((it, i) => {
       const icon = it.type === 'folder' ? lucide('folder', 18) : lucide('page', 18);
-      const info = it.type === 'folder' ? `（${it.size}件）` : '';
+      const info = it.type === 'folder' ? `（${Number(it.size) || 0}件）` : '';
       const delDate = it.deleted_at ? new Date(it.deleted_at).toLocaleString('ja-JP') : '';
       const origPath = it.original_path || '';
       const rootName = it.trash_root_name || '';

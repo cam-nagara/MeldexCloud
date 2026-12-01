@@ -261,6 +261,32 @@ const GBTabs = (() => {
     return tab.id;
   }
 
+  function _retargetChangesContent(tab, patch) {
+    const p = patch || {};
+    const has = key => Object.prototype.hasOwnProperty.call(p, key);
+    const nextType = has('type') ? (p.type || 'page') : tab.type;
+    const nextPath = has('path') ? (p.path || '') : (tab.path || '');
+    // 作成直後の空のタブへファイルを割り当てるだけの更新は開き替えではない。
+    return nextType !== tab.type || (!!tab.path && nextPath !== tab.path);
+  }
+
+  function _releaseComponentForRetarget(tab, patch, opts) {
+    if (opts.keepComponent === true || !_retargetChangesContent(tab, patch)) return true;
+    if (typeof getComponentInstance !== 'function' || !getComponentInstance(tab.id)) return true;
+    if (typeof removeComponentInstance !== 'function') return true;
+    return removeComponentInstance(tab.id, { skipFlush: opts.componentFlushed === true }) !== false;
+  }
+
+  // 開き替えの前に前の部品の未保存分を保存する。保存できなければ false（タブは元のまま）。
+  async function flushTabBeforeRetarget(paneId, tabId, patch) {
+    const pane = GBLayout.findNode(GBLayout.root, paneId)?.node;
+    const tab = (pane?.tabs || []).find(t => t.id === tabId);
+    if (!tab || !_retargetChangesContent(tab, patch)) return true;
+    if (typeof getComponentInstance !== 'function' || !getComponentInstance(tabId)) return true;
+    if (typeof flushComponentInstancesBeforeRemoval !== 'function') return true;
+    return await flushComponentInstancesBeforeRemoval([tabId]);
+  }
+
   function updateTab(paneId, tabId, patch, options) {
     const opts = options || {};
     const paneInfo = GBLayout.findNode(GBLayout.root, paneId);
@@ -268,6 +294,12 @@ const GBTabs = (() => {
     const pane = paneInfo.node;
     const tab = (pane.tabs || []).find(t => t.id === tabId);
     if (!tab) return false;
+    // 同じタブで別の種類・別のファイルへ開き替える時は、前の画面部品をここで片付ける。
+    // 部品はタブIDごとに1つ保持されるため、残すと前のアプリの画面・ツールバーが重なり、
+    // 同じ種類なら前のファイルを持ったまま再利用される（M-018）。保存の確認が要る部品は
+    // 呼出元が flushTabBeforeRetarget を待ってから componentFlushed で渡す。
+    // 確認なしで破棄できない部品（未保存あり等）が残る時は、タブを切り替えない。
+    if (!_releaseComponentForRetarget(tab, patch, opts)) return false;
 
     if (Object.prototype.hasOwnProperty.call(patch || {}, 'label')) tab.label = patch.label || '(無題)';
     if (Object.prototype.hasOwnProperty.call(patch || {}, 'type')) {
@@ -629,6 +661,7 @@ const GBTabs = (() => {
     createTab,
     addTab,
     updateTab,
+    flushTabBeforeRetarget,
     activateTab,
     closeTab,
     moveTab,

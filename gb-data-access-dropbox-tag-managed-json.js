@@ -13,6 +13,7 @@
   const internals = window.__MeldexPwaDataAccessInternals;
   if (!internals) return;
   const { _readJsonSafe, _listDirectoryEntries } = internals;
+  const ASSIGNMENTS_PATH = '.meldex/global-tags.json';
 
   // タグ台帳(auto-tag-dictionary)・割当ストア(global-tags)・その復旧データは、
   // 常に「接続中ルート」の管理スコープへ置く(2026-08-04 完成監査の設計判断)。
@@ -53,7 +54,7 @@
     }
     return resolver.resolveAdapterForProvider(provider);
   }
-  async function readManagedJson(provider, path, fallbackValue) {
+  async function readLegacyManagedJson(provider, path, fallbackValue) {
     const adapter = await managedAdapter(provider, path);
     const record = await adapter.load(managedKindForPath(path), managedDocumentId(path));
     if (record) {
@@ -68,12 +69,14 @@
     // 旧付随物は移行期間中の読取専用フォールバック。
     return _readJsonSafe(provider, path, fallbackValue);
   }
-  async function writeManagedJsonMerged(provider, path, updater, fallbackValue) {
+  async function writeLegacyManagedJsonMerged(provider, path, updater, fallbackValue, {
+    skipUnchanged = false, expectedAccountId,
+  } = {}) {
     const adapter = await managedAdapter(provider, path);
     const kind = managedKindForPath(path);
     const documentId = managedDocumentId(path);
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      const current = await adapter.load(kind, documentId);
+      const current = await adapter.load(kind, documentId, { expectedAccountId });
       if (current && (current.payload?.legacy_path !== String(path)
         || !Object.prototype.hasOwnProperty.call(current.payload || {}, 'value'))) {
         throw new Error(`管理データが破損しています: ${String(path)}`);
@@ -82,11 +85,15 @@
         ? structuredClone(current.payload.value)
         : await _readJsonSafe(provider, path, structuredClone(fallbackValue));
       const next = await updater(base);
+      if (skipUnchanged && next === base) return structuredClone(base);
       try {
         const saved = await adapter.save(kind, documentId, {
           legacy_path: String(path),
           value: next,
-        }, { expectedRevision: current ? current.revision : null, baseRecord: current });
+        }, {
+          expectedRevision: current ? current.revision : null, baseRecord: current,
+          expectedAccountId, reuseLoadedBaseWithExpectedAccount: Boolean(expectedAccountId),
+        });
         return structuredClone(saved.payload.value);
       } catch (error) {
         if (error?.name !== 'SystemStorageConflictError'
@@ -94,6 +101,212 @@
       }
     }
     throw new Error(`管理データの同時更新を解決できませんでした: ${String(path)}`);
+  }
+
+  async function assignmentLedgerFor(provider) {
+    const Ledger = window.MeldexDropboxTagAssignmentLedger?.AssignmentLedger;
+    const kind = window.MeldexSystemStorage?.SystemStorageKind.TAG_ASSIGNMENTS;
+    if (!Ledger || !kind || !globalThis.crypto?.subtle || typeof provider.statPathFresh !== 'function') return null;
+    const currentAccount = async () => String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
+    const accountId = await currentAccount();
+    if (!accountId) return null;
+    const adapter = await managedAdapter(provider, ASSIGNMENTS_PATH);
+    if (typeof adapter.listDocumentHeaders !== 'function') return null;
+    const readLegacyRevision = async () => {
+      const documentId = managedDocumentId(ASSIGNMENTS_PATH);
+      let cursor;
+      for (;;) {
+        const page = await adapter.listDocumentHeaders(managedKindForPath(ASSIGNMENTS_PATH), { cursor, limit: 100 });
+        const match = page.entries.find(entry => entry.documentId === documentId);
+        if (match?.revision) return 'managed:' + match.revision;
+        if (match || (!page.complete && (!page.cursor || page.cursor === cursor))) {
+          throw new Error('旧版のタグ割り当ての版を確認できません');
+        }
+        if (page.complete) break;
+        cursor = page.cursor;
+      }
+      const external = await provider.statPathFresh(ASSIGNMENTS_PATH);
+      if (!external) return 'absent';
+      const fallbackRevision = external.meta?.rev;
+      if (external.kind !== 'file' || !fallbackRevision) throw new Error('旧版のタグ割り当ての版を確認できません');
+      return 'legacy:' + fallbackRevision;
+    };
+    const legacyRevision = async () => {
+      const revision = await readLegacyRevision();
+      if (accountId !== await currentAccount()) {
+        throw Object.assign(new Error('タグ割り当ての確認中にDropboxアカウントが変わりました'), { status: 409 });
+      }
+      return revision;
+    };
+    return { ledger: new Ledger(adapter, kind, legacyRevision, accountId), adapter, legacyRevision, accountId };
+  }
+
+  async function activeAssignmentLedger(provider) {
+    const scope = await assignmentLedgerFor(provider);
+    const record = await scope?.ledger.open();
+    return record ? { ...scope, record } : null;
+  }
+
+  async function readManagedJson(provider, path, fallbackValue) {
+    const scoped = path === ASSIGNMENTS_PATH && await activeAssignmentLedger(provider);
+    if (scoped) return scoped.ledger.slice(scoped.record, null);
+    return readLegacyManagedJson(provider, path, fallbackValue);
+  }
+
+  async function writeManagedJsonMerged(provider, path, updater, fallbackValue, options) {
+    const scoped = path === ASSIGNMENTS_PATH && await activeAssignmentLedger(provider);
+    if (scoped) return scoped.ledger.update(() => null, updater);
+    return writeLegacyManagedJsonMerged(provider, path, updater, fallbackValue, options);
+  }
+
+  async function assignmentSelection(ledger, record, path, providerId) {
+    const identity = window.MeldexDropboxAssetIdentity;
+    const normalized = identity.normalizePath(path);
+    const base = {
+      assignments: [normalized], auto_assignments: [normalized],
+      legacy_migrations: [normalized], asset_provider_ids: [providerId],
+    };
+    const seed = await ledger.slice(record, base);
+    const asset = identity.resolveFromStore(seed, normalized, providerId).asset;
+    const ids = [asset.asset_id];
+    const keys = { ...base, asset_locators: ids, asset_assignments: ids, asset_auto_assignments: ids };
+    const previousAsset = seed.legacy_migrations[normalized]?.asset_id;
+    return { asset, keys, replaced: Boolean(previousAsset && previousAsset !== asset.asset_id) };
+  }
+
+  function projectTargetPath(store, selection) {
+    const { path, asset_id: assetId } = selection.asset;
+    if (selection.replaced) {
+      delete store.assignments[path];
+      delete store.auto_assignments[path];
+    }
+    if (Object.hasOwn(store.asset_assignments, assetId)) {
+      store.assignments[path] = [...store.asset_assignments[assetId]];
+      store.auto_assignments[path] = [...(store.asset_auto_assignments[assetId] || [])];
+    }
+    return store;
+  }
+
+  async function readTargetAssignment(provider, path) {
+    const scoped = await activeAssignmentLedger(provider);
+    if (!scoped) return null;
+    const providerId = await targetProviderId(provider, path);
+    const selection = await assignmentSelection(scoped.ledger, scoped.record, path, providerId);
+    const store = projectTargetPath(await scoped.ledger.slice(scoped.record, selection.keys), selection);
+    return { asset: selection.asset, store };
+  }
+
+  async function readTaggedAssignments(provider, tagIds, matchMode) {
+    const scoped = await activeAssignmentLedger(provider);
+    if (!scoped) return null;
+    return scoped.ledger.assignmentsForTags(scoped.record, tagIds, matchMode);
+  }
+
+  async function targetProviderId(provider, path) {
+    const target = await provider.statPathFresh(path);
+    const providerId = String(target?.meta?.id || '');
+    if (!/^id:[A-Za-z0-9_-]+$/.test(providerId)) {
+      throw Object.assign(new Error('タグ付けする項目のDropbox IDを確認できません'), { status: 409 });
+    }
+    return providerId;
+  }
+
+  async function writeTargetAssignment(provider, path, updater) {
+    const scoped = await activeAssignmentLedger(provider);
+    if (!scoped) return null;
+    const providerId = await targetProviderId(provider, path);
+    let selection;
+    const store = await scoped.ledger.update(async record => {
+      selection = await assignmentSelection(scoped.ledger, record, path, providerId);
+      return selection.keys;
+    }, async current => {
+      if (providerId !== await targetProviderId(provider, path)) {
+        throw Object.assign(new Error('タグ付けする項目が置き換わりました'), { status: 409 });
+      }
+      return updater(projectTargetPath(current, selection), selection.asset);
+    });
+    return { asset: selection.asset, store };
+  }
+
+  async function writeMovedAssignments(provider, events, updater) {
+    if (!events.length || events.some(event => event.action !== 'move' || event.isFolder
+        || !/^id:[A-Za-z0-9_-]+$/.test(String(event.providerId || '')))) return false;
+    const scoped = await activeAssignmentLedger(provider);
+    if (!scoped) return false;
+    const identity = window.MeldexDropboxAssetIdentity;
+    const paths = [...new Set(events.flatMap(event => [event.oldPath, event.newPath].map(identity.normalizePath)))];
+    const providers = [...new Set(events.map(event => event.providerId))];
+    const requested = {
+      assignments: paths, auto_assignments: paths, legacy_migrations: paths,
+      asset_provider_ids: providers, asset_recovery_operations: events.map(event => event.operationId),
+    };
+    let created;
+    await scoped.ledger.update(async record => {
+      created = [];
+      const seed = await scoped.ledger.slice(record, requested);
+      const ids = [];
+      for (const event of events) {
+        const oldPath = identity.normalizePath(event.oldPath);
+        let assetId = seed.asset_provider_ids[event.providerId];
+        const legacy = seed.legacy_migrations[oldPath]?.asset_id;
+        // Use all identity metadata when the old projection may belong to
+        // another provider ID. Do not guess from the old string alone.
+        if (legacy && legacy !== assetId) return null;
+        if (!assetId && (Object.hasOwn(seed.assignments, oldPath) || Object.hasOwn(seed.auto_assignments, oldPath))) {
+          assetId = identity.resolveFromStore(seed, oldPath, event.providerId).asset.asset_id;
+          created.push([event.providerId, assetId]);
+        }
+        if (assetId) ids.push(assetId);
+      }
+      return { ...requested, asset_locators: ids, asset_assignments: ids, asset_auto_assignments: ids };
+    }, current => {
+      for (const [providerId, assetId] of created) current.asset_provider_ids[providerId] = assetId;
+      return updater(current);
+    });
+    return true;
+  }
+
+  async function requireAssignmentMigrationAccess(provider) {
+    const scoped = await assignmentLedgerFor(provider);
+    if (!scoped) throw new Error('この接続先はタグ割り当ての移行に対応していません');
+    if (scoped.adapter.environment === 'dropbox-shared-workspace') {
+      const state = window.MeldexRuntimeAdapter?.getWorkspaceState?.() || {};
+      const role = String(state.access?.role || state.role || '').toLowerCase();
+      if (state.isOwner !== true && !['owner', 'admin'].includes(role)) {
+        throw Object.assign(new Error('共有タグ割り当てを移行できるのは所有者と管理者です'), { status: 403 });
+      }
+    }
+    return scoped;
+  }
+
+  async function stageAssignmentMigration(provider) {
+    const scoped = await requireAssignmentMigrationAccess(provider);
+    if (await scoped.ledger.open()) return { alreadyMigrated: true };
+    const revision = await scoped.legacyRevision();
+    const legacy = await readLegacyManagedJson(provider, ASSIGNMENTS_PATH, { version: 5 });
+    await scoped.ledger.migrate(legacy, revision);
+    return { alreadyMigrated: false };
+  }
+
+  async function rollbackAssignmentMigration(provider) {
+    const scoped = await requireAssignmentMigrationAccess(provider);
+    const stringify = window.MeldexSystemStorage.canonicalJsonStringify;
+    return scoped.ledger.rollback(async ({ store, id, expected }) => {
+      const projection = { ...store, assignment_ledger_rollback_id: id };
+      await writeLegacyManagedJsonMerged(provider, ASSIGNMENTS_PATH, async current => {
+        if (current?.assignment_ledger_rollback_id === id
+            && stringify(current) === stringify(projection)) return current;
+        await scoped.ledger.assertLegacyRevision(expected);
+        return projection;
+      }, { version: 5 }, { skipUnchanged: true, expectedAccountId: scoped.accountId });
+      if (expected.startsWith('legacy:')) {
+        const old = await provider.statPathFresh(ASSIGNMENTS_PATH);
+        if (old?.meta?.rev !== expected.slice('legacy:'.length)) {
+          throw Object.assign(new Error('切り戻し中に旧版のタグ割り当てが更新されました'), { status: 409 });
+        }
+      }
+      return scoped.legacyRevision();
+    });
   }
   async function writeManagedJson(provider, path, value) {
     return writeManagedJsonMerged(provider, path, () => value, {});
@@ -148,5 +361,7 @@
   window.MeldexDropboxManagedJson = {
     read: readManagedJson, write: writeManagedJson, writeMerged: writeManagedJsonMerged,
     list: listManagedEntries, remove: removeManagedEntry, provider: managedProvider,
+    readTargetAssignment, readTaggedAssignments, writeTargetAssignment, writeMovedAssignments,
+    stageAssignmentMigration, rollbackAssignmentMigration,
   };
 })();

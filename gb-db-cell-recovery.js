@@ -205,7 +205,8 @@
         const panel = document.createElement('div');
         panel.className = 'db-cell-unsaved';
         panel.setAttribute('role', 'status');
-        panel.style.cssText = 'padding:4px;border:1px solid var(--warning,#d6a100);white-space:normal;';
+        // 枠（セル）の幅の中に収め、再保存ボタンがセルの外へはみ出して押せなくならないようにする（2026-12-01）。
+        panel.style.cssText = 'padding:4px;border:1px solid var(--warning,#d6a100);white-space:normal;box-sizing:border-box;max-width:100%;overflow-wrap:anywhere;';
         const label = document.createElement('div');
         label.textContent = '未保存の入力';
         const input = document.createElement('textarea');
@@ -220,6 +221,7 @@
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = '再保存';
+        button.style.maxWidth = '100%';
         button.dataset.e2eId = `db-cell-unsaved-resave-${idPart}`;
         button.addEventListener('click', async event => {
           event.stopPropagation();

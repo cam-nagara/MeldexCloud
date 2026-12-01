@@ -8,7 +8,8 @@
     && (typeof _settingsDesktopFeaturesAvailable !== 'function' || _settingsDesktopFeaturesAvailable())
     && !['browser', 'dropbox'].includes(document.body?.dataset?.cloudMode || '')
     && /Windows/i.test(navigator.userAgent);
-  const esc = value => String(value || '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+  // 共通のHTMLエスケープ（gb-escape.js）を使う。空の値は従来どおり空文字にする。
+  const esc = value => global.MeldexEscape.html(value || '');
   const help = text => typeof fieldHelp === 'function' ? fieldHelp(text) : '';
   async function load(refresh = false) {
     if (!desktop()) return null;

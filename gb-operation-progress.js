@@ -54,6 +54,8 @@
       label: state.label,
       phase: state.phase,
       currentItem: state.currentItem,
+      target: state.target,
+      targetTitle: state.targetTitle,
       status: state.status,
       mode: state.mode,
       processed: state.processed,
@@ -150,6 +152,9 @@
     if (next.label !== undefined) record.state.label = String(next.label || '処理中');
     if (next.phase !== undefined) record.state.phase = String(next.phase || '');
     if (next.currentItem !== undefined) record.state.currentItem = String(next.currentItem || '');
+    // 処理中の対象（ファイル移動では「移動元 → 移動先」）。全文はツールチップに使う。
+    if (next.target !== undefined) record.state.target = String(next.target || '');
+    if (next.targetTitle !== undefined) record.state.targetTitle = String(next.targetTitle || '');
     if (next.message !== undefined) record.state.message = String(next.message || '');
     if (next.details !== undefined) record.state.details = _details(next.details);
     if (next.links !== undefined) record.state.links = _links(next.links);
@@ -298,6 +303,8 @@
         label: String(opts.label || '処理中'),
         phase: String(opts.phase || ''),
         currentItem: String(opts.currentItem || ''),
+        target: String(opts.target || ''),
+        targetTitle: String(opts.targetTitle || opts.target || ''),
         status: String(opts.status || 'running'),
         mode: mode,
         processed: Math.max(0, _number(opts.processed, 0)),

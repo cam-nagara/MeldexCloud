@@ -80,45 +80,20 @@
       .replace(/^\.\//, '')
       .replace(/\/$/, '');
   }
-
   // 一覧読み込み用：ファイルの版番号（rev）ごとに読んだ内容を覚えておく。revが同じなら
   // Dropbox上の内容は同一なので、読み直しを省いても結果は変わらない。
   const _ENVELOPE_REV_CACHE = new Map();
   const ENVELOPE_REV_CACHE_LIMIT = 4000;
   const ENVELOPE_CACHE_MAX_TEXT_LENGTH = 16 * 1024;
-
   // 同じ控えを端末内（IndexedDB）にも置く。使えない時は通常のダウンロードに戻る。接続解除で消す。
   const ENVELOPE_STORE_DB = 'meldex-system-storage-envelopes';
   const ENVELOPE_STORE_NAME = 'by-revision';
-  let _envelopeStoreDb = null;
-
-  function _envelopeStoreOpen() {
-    if (_envelopeStoreDb) return _envelopeStoreDb;
-    _envelopeStoreDb = new Promise((resolve) => {
-      try {
-        if (typeof indexedDB === 'undefined') { resolve(null); return; }
-        // 開けないまま応答が返らない環境でも、保存を止めない。
-        setTimeout(() => resolve(null), 1500);
-        const request = indexedDB.open(ENVELOPE_STORE_DB, 1);
-        request.onupgradeneeded = () => {
-          if (!request.result.objectStoreNames.contains(ENVELOPE_STORE_NAME)) request.result.createObjectStore(ENVELOPE_STORE_NAME);
-        };
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => resolve(null);
-        request.onblocked = () => resolve(null);
-      } catch { resolve(null); }
-    });
-    return _envelopeStoreDb;
-  }
-
-  // 端末内の控えに対する操作を1回行う。使えない・失敗した時は何もしない。
-  function _envelopeStoreRun(mode, action) {
-    return _envelopeStoreOpen().then((db) => {
-      if (!db) return null;
-      try { return action(db.transaction(ENVELOPE_STORE_NAME, mode).objectStore(ENVELOPE_STORE_NAME)); } catch { return null; }
-    }).catch(() => null);
-  }
-
+  const VERSION_PROJECTION_KEY_PREFIX = 'meldex-version-path-projection-v1|';
+  const _indexedDb = window.MeldexSystemStorage?.createIndexedDbKeyValueStore?.({ dbName: ENVELOPE_STORE_DB, storeName: ENVELOPE_STORE_NAME });
+  const _noLocalStorage = () => Promise.resolve(null);
+  const _envelopeStoreRun = _indexedDb?.run || _noLocalStorage;
+  const _envelopeStoreTransaction = _indexedDb?.transaction || _noLocalStorage;
+  const _envelopeStorePut = (key, entry) => { _envelopeStoreRun('readwrite', store => store.put(entry, key)); };
   function _envelopeStoreGet(key) {
     return _envelopeStoreRun('readonly', store => new Promise((resolve) => {
       setTimeout(() => resolve(null), 1500);
@@ -127,9 +102,6 @@
       request.onerror = () => resolve(null);
     }));
   }
-
-  function _envelopeStorePut(key, entry) { _envelopeStoreRun('readwrite', store => { store.put(entry, key); }); }
-
   const _envelopePrunedAt = new Map();
   function _envelopeStorePrune(prefix, keepNames) {
     if (Date.now() - (_envelopePrunedAt.get(prefix) || 0) < 10 * 60 * 1000 || typeof IDBKeyRange === 'undefined') return;
@@ -161,7 +133,31 @@
       return String(account?.account_id || '');
     } catch { return ''; }
   }
-
+  const _versionProjection = window.MeldexSystemStorage?.createVersionPathProjectionAdapter?.({
+    currentAccount: _envelopeCacheAccount,
+    read: scopeKey => _envelopeStoreGet(VERSION_PROJECTION_KEY_PREFIX + scopeKey),
+    write: (scopeKey, value) => _envelopeStoreTransaction('readwrite', store => new Promise((resolve, reject) => {
+      const projectionKey = VERSION_PROJECTION_KEY_PREFIX + scopeKey;
+      try {
+        const indexKey = VERSION_PROJECTION_KEY_PREFIX + '__index__';
+        const request = store.get(indexKey);
+        request.onerror = () => reject(request.error || Error('projection index read failed'));
+        request.onsuccess = () => {
+          const rows = Array.isArray(request.result?.scopes) ? request.result.scopes.filter(row => row?.key !== projectionKey) : [];
+          rows.push({ key: projectionKey, updatedAt: value.updatedAt });
+          rows.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+          const keep = rows.slice(0, _contract().VERSION_PROJECTION_MAX_SCOPES);
+          const keepKeys = new Set(keep.map(row => row.key));
+          store.put(value, projectionKey);
+          rows.slice(_contract().VERSION_PROJECTION_MAX_SCOPES).forEach(row => { if (!keepKeys.has(row.key)) store.delete(row.key); });
+          store.put({ version: 1, scopes: keep }, indexKey);
+          resolve(true);
+        };
+      } catch (error) { reject(error); }
+    })),
+  });
+  const readVersionPathProjection = async (...args) => _versionProjection?.read(...args) ?? [];
+  const writeVersionPathProjection = async (...args) => _versionProjection?.write(...args) ?? false;
   try {
     window.addEventListener?.('meldex:dropbox-auth-session-changed', (event) => {
       _VERIFIED_FOLDERS.clear(); // 接続先が変わったら、フォルダの確認もやり直す
@@ -213,8 +209,6 @@
     return _joinDropboxPath(workspaceDropboxPath, `${shareDir}/${MANAGEMENT_SUBPATH}`);
   }
 
-  // --- Dropbox API呼び出し(既存の gb-dropbox-auth.js をそのまま使う) -----------
-
   async function _resolveApiLocation(path, namespaceKind) {
     const auth = window.MeldexDropboxAuth;
     if (path && typeof auth?.resolveFileLocation === 'function') {
@@ -232,25 +226,26 @@
     const location = await _resolveApiLocation(body?.path || contextPath, namespaceKind);
     return auth.apiRpc(route, body?.path ? { ...body, path: location.path } : body, {
       namespaceKind: location.namespaceKind,
-      checkMissing: route === 'files/get_metadata' || route === 'files/list_folder',
     });
   }
 
-  async function _content(route, arg, init, namespaceKind, freshMissingCheck = false, expectedAccountId) {
+  async function _content(route, arg, init, namespaceKind, expectedAccountId) {
     const auth = window.MeldexDropboxAuth;
     if (!auth || typeof auth.apiContent !== 'function') {
       throw new (_contract().SystemStorageError)('Dropboxへ接続してください');
     }
     const location = await _resolveApiLocation(arg?.path, namespaceKind);
     return auth.apiContent(route, arg?.path ? { ...arg, path: location.path } : arg, init, {
-      namespaceKind: location.namespaceKind, checkMissing: route === 'files/download', freshMissingCheck, expectedAccountId,
+      namespaceKind: location.namespaceKind, expectedAccountId,
     });
   }
 
-  // gb-storage-adapter.part01.js / gb-workspace-ledger-io.js と同じ正規表現による分類
-  // (apiRpc/apiContent は Dropbox の error_summary テキストを message に持つ Error を投げる)。
+  // Except for an explicit Dropbox not_found, preserve lookup failures so
+  // ownership, permission and transport errors cannot become an empty store.
   function _isNotFoundError(err) {
-    return /not_found|path_lookup|path\/not_found/i.test((err && err.message) || '');
+    const status = Number(err?.httpStatus || err?.status || 0);
+    return (!status || status === 409)
+      && /^(?:path(?:_lookup)?\/)?not_found(?:\/|$)/i.test(String(err?.message || ''));
   }
 
   function _isConflictError(err) {
@@ -306,10 +301,10 @@
     }
   }
 
-  async function _downloadEnvelope(fullPath, namespaceKind, freshMissingCheck = false, expectedAccountId) {
+  async function _downloadEnvelope(fullPath, namespaceKind, expectedAccountId) {
     let response;
     try {
-      response = await _content('files/download', { path: fullPath }, undefined, namespaceKind, freshMissingCheck, expectedAccountId);
+      response = await _content('files/download', { path: fullPath }, undefined, namespaceKind, expectedAccountId);
     } catch (err) {
       if (_isNotFoundError(err)) return null;
       throw err;
@@ -400,6 +395,7 @@
       this._auditSink = typeof auditSink === 'function' ? auditSink : null;
       this._compatibilityLockProvider = compatibilityLockProvider || null;
       this._loadedWriteBases = new WeakMap();
+      this._loadDirect = _contract().createDirectRecordLoader((...args) => this._readExisting(...args));
     }
     get boundary() { return this._boundary; }
     get environment() { return this._environment; }
@@ -451,9 +447,9 @@
         detail: extra && extra.detail,
       });
     }
-    async _readExisting(kind, documentId, freshMissingCheck = false, expectedAccountId) {
+    async _readExisting(kind, documentId, expectedAccountId) {
       const path = this._pathFor(kind, documentId);
-      const result = await _downloadEnvelope(path, this._namespaceKind, freshMissingCheck, expectedAccountId);
+      const result = await _downloadEnvelope(path, this._namespaceKind, expectedAccountId);
       if (!result) return null;
       const contract = _contract();
       try {
@@ -517,30 +513,30 @@
     async load(kind, documentId, options) {
       const contract = _contract();
       const docId = contract.sanitizeDocumentId(documentId);
-      const record = await this._readExisting(kind, docId, options?.fresh === true, options?.expectedAccountId);
+      const account = options?.expectedAccountId || await _envelopeCacheAccount();
+      const record = await (options?.fresh
+        ? this._readExisting(kind, docId, account)
+        : this._loadDirect(kind, docId, account));
       if (record) {
         this._loadedWriteBases.set(record, {
-          kind, documentId: docId, account: await _envelopeCacheAccount(),
+          kind, documentId: docId, account,
           record: JSON.parse(JSON.stringify(record)),
         });
       }
       return record;
     }
     async _listFolderEntries(folderPath, { reuseRecent = false } = {}) {
-      // 認証側の共有一覧を通して取得する。直後に続く「このファイルは在るか」の確認が
-      // 同じ一覧を使えるので、同じフォルダを続けて2回一覧する通信が1回で済む。
+      // A direct, authorized listing supplies both contents and existence.
+      // Only the quota estimate may reuse a recent listing.
       const auth = window.MeldexDropboxAuth;
-      if (typeof auth?.readFolderEntries === 'function' && typeof auth?.isMissingReadPath === 'function') {
+      if (typeof auth?.readFolderEntries === 'function') {
         const location = await _resolveApiLocation(folderPath, this._namespaceKind);
-        const options = { namespaceKind: location.namespaceKind };
-        try {
-          if (await auth.isMissingReadPath(location.path, options)) return [];
-        } catch (err) {
-          // 親フォルダが外部で消されていた場合も、従来どおり「空」として扱う。
+        const opts = { namespaceKind: location.namespaceKind, freshMissingCheck: !reuseRecent, directFolderRead: true };
+        try { return [...(await auth.readFolderEntries(location.path, opts)).values()]; }
+        catch (err) {
           if (_isNotFoundError(err)) return [];
           throw err;
         }
-        return [...(await auth.readFolderEntries(location.path, { ...options, freshMissingCheck: !reuseRecent })).values()];
       }
       const entries = [];
       let payload;
@@ -611,7 +607,7 @@
       // 編集中ロックの確認は書き込み操作のたびに走る。読み取りだけなので並行して取得する
       // （1件でも読めなければ全体を失敗にする点は従来どおり）。
       return _mapInOrder(names, async (name) => {
-        const downloaded = await contract.readAtListedRevision(`${await _envelopeCacheAccount()}|${this._namespaceKind}|${folder}/${name}`, String(files.find(file => file.name === name)?.rev || ''), () => _downloadEnvelope(_joinDropboxPath(folder, name), this._namespaceKind, false)); // listed just above (fresh); a vanished file still fails the null check below
+        const downloaded = await contract.readAtListedRevision(`${await _envelopeCacheAccount()}|${this._namespaceKind}|${folder}/${name}`, String(files.find(file => file.name === name)?.rev || ''), () => _downloadEnvelope(_joinDropboxPath(folder, name), this._namespaceKind)); // listed just above (fresh); a vanished file still fails the null check below
         if (!downloaded) throw new contract.SystemStorageError('編集中ロックの読込中に同期状態が変わりました');
         const record = contract.recordFromEnvelope(downloaded.data, { revisionOverride: downloaded.rev });
         if (record.kind !== kind || !(record.documentId === 'active-lock-store'
@@ -730,7 +726,7 @@
           && opts.expectedAccountId === loadedBase.account)) && expectedRevision === loadedBase.record.revision
         && loadedBase.account === await _envelopeCacheAccount()
         && contract.canonicalJsonStringify(loadedBase.record.payload) !== contract.canonicalJsonStringify(payload);
-      const existing = canReuseBase ? loadedBase.record : await this._readExisting(kind, docId, true);
+      const existing = canReuseBase ? loadedBase.record : await this._readExisting(kind, docId, opts.expectedAccountId);
       const currentRevision = existing ? existing.revision : null;
       const sameInitial = record => initialSnapshot && !opts.expectedAccountId && record
         && record.boundary === initialBoundary && record.createdAt === initialEpoch
@@ -786,17 +782,17 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/octet-stream' },
           body: bytes,
-        }, this._namespaceKind, false, opts.expectedAccountId);
+        }, this._namespaceKind, opts.expectedAccountId);
         uploadResponse = response;
         uploadMeta = await response.json();
       } catch (error) {
         if (_isConflictError(error)) {
           if (initialSnapshot && !opts.expectedAccountId) {
-            const winner = await this._readExisting(kind, docId, true);
+            const winner = await this._readExisting(kind, docId);
             if (sameInitial(winner)) return winner;
           }
           // 事前確認とアップロードの間にDropbox側で更新された(実レース)。
-          const refreshed = await _downloadEnvelope(path, this._namespaceKind, true).catch(() => null);
+          const refreshed = await _downloadEnvelope(path, this._namespaceKind, opts.expectedAccountId).catch(() => null);
           const conflictBackupDocumentId = await this._preserveConflictBackup(kind, docId, payload, existing, opts);
           const refreshedRevision = refreshed ? refreshed.rev : currentRevision;
           this._audit('warning', 'save_conflict', kind, docId, {
@@ -991,6 +987,8 @@
     DropboxSystemStorageAdapter,
     personalManagementRoot,
     sharedWorkspaceManagementRoot,
+    readVersionPathProjection,
+    writeVersionPathProjection,
     runMigrationWriteScope,
     createPersonalAdapter,
     createSharedWorkspaceAdapter,

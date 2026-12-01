@@ -844,7 +844,24 @@ document.addEventListener('keydown', function(e) {
       if (cols === 1 && items.length > 1 && items[1].getBoundingClientRect().top <= firstTop + 5) cols = items.length;
     }
     let nextIdx = curIdx;
-    if (e.key === 'ArrowRight') nextIdx = Math.min(items.length - 1, curIdx + 1);
+    if (grid.classList.contains('vflow-layout') && curIdx >= 0) {
+      // 幅揃えは段の上から下へ並ぶ。上下は前後の項目、左右は隣の段で高さの近い項目へ移る
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') nextIdx = Math.max(0, Math.min(items.length - 1, curIdx + (e.key === 'ArrowDown' ? 1 : -1)));
+      else {
+        const from = items[curIdx].getBoundingClientRect();
+        const step = e.key === 'ArrowRight' ? 1 : -1;
+        let best = -1;
+        let bestScore = Infinity;
+        items.forEach((el, index) => {
+          const rect = el.getBoundingClientRect();
+          const dx = (rect.left - from.left) * step;
+          if (dx < from.width / 2) return;
+          const score = dx * 1000 + Math.abs((rect.top + rect.height / 2) - (from.top + from.height / 2));
+          if (score < bestScore) { bestScore = score; best = index; }
+        });
+        if (best >= 0) nextIdx = best;
+      }
+    } else if (e.key === 'ArrowRight') nextIdx = Math.min(items.length - 1, curIdx + 1);
     else if (e.key === 'ArrowLeft') nextIdx = Math.max(0, curIdx - 1);
     else if (e.key === 'ArrowDown') nextIdx = Math.min(items.length - 1, curIdx + cols);
     else if (e.key === 'ArrowUp') nextIdx = Math.max(0, curIdx - cols);

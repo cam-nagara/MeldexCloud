@@ -89,7 +89,7 @@
   }
   function locate(host, anchor) {
     if (!anchor) return null;
-    const escape = CSS.escape;
+    const escape = MeldexEscape.cssIdent;
     if (anchor.kind === 'scenario') return host.querySelector(`.sn2-row[data-row-id="${escape(anchor.row)}"] .sn2-text`);
     if (anchor.kind === 'cell') return host.querySelector(`tr[data-entity-name="${escape(anchor.entry)}"] td[data-prop-name="${escape(anchor.column)}"]`);
     const editor = host.querySelector('[data-editor-local-id=page-content],#page-content');

@@ -826,11 +826,13 @@
             path: dragData.path,
             dest_folder: destFolder,
             conflict_policy: 'error',
+            ...(dragData.provider_id ? { expected_provider_id: dragData.provider_id } : {}),
           });
           moveCommitted = true;
           finishPendingMove(n, false);
           moved.push(n);
-          movedItems.push({ ...dragData, oldPath, path: res.new_path || oldPath, name: res.new_name || dragData.name });
+          movedItems.push({ ...dragData, oldPath, path: res.new_path || oldPath,
+            name: res.new_name || dragData.name, provider_id: res.provider_id || dragData.provider_id });
           if (res.new_path) {
             // Rebind save targets before any fallible DOM/view callbacks.
             if (typeof renameAppPathReferences === 'function') {
@@ -890,10 +892,12 @@
             name: movedItem.name,
             type: movedItem.type,
             fileId: movedItem.file_id || movedItem.fileId,
+            providerId: movedItem.provider_id,
           })),
           {
             label: `フォルダツリー: ${movedItems.length} 件を移動`,
             detail: `→ ${destFolder}`,
+            refreshMoveFolders: true,
             refresh: () => refreshOutliner({ force: true, reason: 'outliner-tree-move-history' }),
           },
         );

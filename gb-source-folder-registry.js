@@ -439,14 +439,14 @@
         _writeJson(CACHE_KEY, remote);
         return remote;
       }
-      const migrated = await _migrateLegacyTeamRegistry();
+      const migrated = await _migrateLegacyTeamRegistry(options?.readOnly !== true);
       if (migrated) return migrated;
       const seeded = normalizeRegistryPayload({ roots: _legacyRoots() });
       if (options?.writeIfMissing !== false) return await writeRegistry(seeded, {initialSnapshot: true});
       return seeded;
     } catch (err) {
       if (_isRegistryNotFoundError(err)) {
-        const migrated = await _migrateLegacyTeamRegistry();
+        const migrated = await _migrateLegacyTeamRegistry(options?.readOnly !== true);
         if (migrated) return migrated;
         const seeded = normalizeRegistryPayload({ roots: _legacyRoots() });
         if (options?.writeIfMissing !== false) {
@@ -465,7 +465,7 @@
     }
   }
 
-  async function _migrateLegacyTeamRegistry() {
+  async function _migrateLegacyTeamRegistry(write) {
     let context = null;
     try {
       context = await _auth()?.getNamespaceContext?.(false);
@@ -479,6 +479,7 @@
       throw err;
     }
     if (!legacy?.registry?.roots?.length) return null;
+    if (!write) return legacy.registry;
     const migrated = await writeRegistry(legacy.registry, { mergeRemote: false });
     _dispatchRegistryMigration(migrated);
     return migrated;
@@ -505,8 +506,12 @@
   // toOutlinerRoot() と完全に同じ7キー構成で返す。これにより参加中
   // ワークスペースが0件のユーザーは、この変更の前後で戻り値が完全に同一
   // になる（回帰防止の最優先要件）。
-  async function loadOutlinerRoots() {
-    const registry = await loadRegistry({ writeIfMissing: true });
+  async function loadOutlinerRoots({ readOnly = false } = {}) {
+    const registry = await loadRegistry({ writeIfMissing: !readOnly, readOnly });
+    if (readOnly) {
+      _lastRegistry = registry;
+      _writeJson(CACHE_KEY, registry);
+    }
 
     const joined = window.MeldexWorkspaceLedgerIO?.listJoinedWorkspaces?.() || [];
     const workspacesForMerge = [];

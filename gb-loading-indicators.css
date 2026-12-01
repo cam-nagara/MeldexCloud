@@ -308,6 +308,17 @@ img.meldex-image-load-error {
   min-height: 3lh;
 }
 
+.meldex-operation-target {
+  /* 移動元 → 移動先。件数の次の行から2行までに収める（パスは共通の中略で縮め、全文はツールチップ）。
+     説明全体は3行分の高さのまま変えない。 */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
 .meldex-operation-details {
   color: var(--fg2, #b8bec7);
   font-size: 11px;

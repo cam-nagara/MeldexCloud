@@ -1,3 +1,51 @@
+      };
+    };
+    function onKeyDown(ev) {
+      if (ev.key === 'Enter') {
+        const region = canvasRegion();
+        if (region) cleanup(region, 'submit');
+      }
+    }
+    stage.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      stage.focus?.();
+      activePointerId = ev.pointerId;
+      try { stage.setPointerCapture?.(ev.pointerId); } catch {}
+      start = pointFromEvent(ev);
+      current = start;
+      updateSelection();
+    });
+    stage.addEventListener('pointermove', (ev) => {
+      if (activePointerId == null || ev.pointerId !== activePointerId) return;
+      current = pointFromEvent(ev);
+      updateSelection();
+    });
+    stage.addEventListener('pointerup', (ev) => {
+      if (activePointerId == null || ev.pointerId !== activePointerId) return;
+      current = pointFromEvent(ev);
+      try { stage.releasePointerCapture?.(ev.pointerId); } catch {}
+      activePointerId = null;
+      updateSelection();
+    });
+    stage.addEventListener('pointercancel', (ev) => {
+      if (activePointerId != null && ev.pointerId === activePointerId) activePointerId = null;
+    });
+    cancel.addEventListener('click', () => cleanup(null, 'cancel'));
+    ok.addEventListener('click', () => {
+      const region = canvasRegion();
+      if (!region) {
+        showStatus('範囲を選択してください', true);
+        return;
+      }
+      cleanup(region, 'submit');
+    });
+    document.addEventListener('keydown', onKeyDown);
+    modalApi = window.GBUI.createModal({
+      id: 'screenshot-region-selector',
+      title: 'スクリーンショット撮影対象を選択',
+      body: stage,
+      footer: actions,
       variant: 'full-bleed',
       extraClass: 'screenshot-region-shell',
       geometryKey: 'screenshot-region-selector',
@@ -255,6 +303,16 @@ function cfAlert(message, options) {
   });
 }
 
+// デスクトップ版／クラウド版の片方でしか使えない機能を、もう片方で実行しようとした時の
+// 共通のお知らせ。ステータスバーではなく cfAlert で、機能名と使える版だけを1行で示す。
+// availableOn: 'desktop'（既定）| 'cloud'
+function showSurfaceUnavailable(featureName, availableOn) {
+  const where = availableOn === 'cloud' ? 'クラウド版' : 'デスクトップ版';
+  const feature = String(featureName ?? '').trim() || 'この機能';
+  return cfAlert(`${feature}は${where}で利用できます`, { support: false });
+}
+window.showSurfaceUnavailable = showSurfaceUnavailable;
+
 // カスタムconfirmダイアログ（confirm()の代替、画面中央モーダル）
 // options: { danger?: boolean, okLabel?: string, cancelLabel?: string, extraNode?: Node }
 // extraNode: メッセージ本文とボタン列の間に挿入する追加DOM要素（呼び出し元が
@@ -408,7 +466,7 @@ function cfPrompt(message, defaultValue, options) {
 // xlsx取込: ファイル選択 → 新規台本作成 → 台本エディタで開く
 function importXlsxToOutliner() {
   if (window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) {
-    showStatus('Excelからのシナリオ作成はデスクトップ版で利用できます', true);
+    showSurfaceUnavailable('Excelからのシナリオ作成', 'desktop');
     return;
   }
   document.getElementById('xlsx-import-input').click();
@@ -840,61 +898,3 @@ window.addEventListener('message', (e) => {
   // HTMLビューワーiframe内メモからの保存依頼
   if (msg.type === 'ann-save-stroke') {
     apiPost('/annotations', {
-      target_path: msg.targetPath || ann.targetPath, type: msg.annType,
-      data: msg.data, color: msg.color, opacity: msg.opacity, user: getUsername(),
-    }).then(res => {
-      if (res?.id && typeof _pushAnnotationCreateHistory === 'function') {
-        _pushAnnotationCreateHistory(res.id, 'アノテート: 描画追加', msg.targetPath || ann.targetPath).catch(() => {});
-      }
-      if (typeof _dispatchEmbeddedAnnotationMessage === 'function') _dispatchEmbeddedAnnotationMessage({ type: 'ann-stroke-saved', annId: res.id, annClientId: msg.annClientId });
-    }).catch((err) => {
-      if (typeof _dispatchEmbeddedAnnotationMessage === 'function') {
-        _dispatchEmbeddedAnnotationMessage({ type: 'ann-stroke-save-failed', annClientId: msg.annClientId });
-      }
-      if (typeof showStatus === 'function') showStatus('アノテートの保存に失敗しました: ' + (err?.message || err || ''), true);
-    });
-  }
-  if (msg.type === 'ann-delete') {
-    if (msg.annId) {
-      (async () => {
-        const before = typeof _fetchAnnotationHistoryRow === 'function'
-          ? await _fetchAnnotationHistoryRow(msg.annId).catch(() => null)
-          : null;
-        await apiDelete('/annotations/' + encodeURIComponent(msg.annId));
-        if (typeof _pushAnnotationHistory === 'function') _pushAnnotationHistory('アノテート: 削除', before, null, msg.annId);
-        reloadEmbeddedAnnotations();
-      })().catch(() => {});
-    }
-  }
-  if (msg.type === 'ann-delete-note') {
-    if (msg.annId && msg.data) {
-      if (typeof _putAnnotationWithHistory === 'function') {
-        _putAnnotationWithHistory(msg.annId, { data: msg.data }, 'アノテート: 削除', msg.annId)
-          .then(reloadEmbeddedAnnotations)
-          .catch(() => {});
-      } else {
-        apiPut('/annotations/' + encodeURIComponent(msg.annId), { data: msg.data }).then(reloadEmbeddedAnnotations).catch(() => {});
-      }
-    }
-  }
-  if (msg.type === 'ann-update-note') {
-    if (msg.annId && (msg.data || msg.color)) {
-      const body = msg.color ? { color: msg.color } : { data: msg.data };
-      const label = msg.color ? 'アノテート: 色変更' : 'アノテート: 付箋更新';
-      if (typeof _putAnnotationWithHistory === 'function') {
-        _putAnnotationWithHistory(msg.annId, body, label, msg.annId).catch(() => {});
-      } else {
-        apiPut('/annotations/' + encodeURIComponent(msg.annId), body).catch(() => {});
-      }
-    }
-  }
-  if (msg.type === 'ann-create-note') {
-    const annotationView = (typeof _getAnnotationViewName === 'function') ? _getAnnotationViewName() : state.view;
-    const embedded = typeof _usesEmbeddedAnnotationSurface === 'function' && _usesEmbeddedAnnotationSurface(annotationView);
-    if (!embedded && !msg.targetPath && typeof createNote === 'function') {
-      const prevColor = ann.color;
-      const prevOpacity = ann.opacity;
-      if (msg.color) ann.color = msg.color;
-      ann.opacity = 1;
-      Promise.resolve(createNote(msg.x, msg.y, 'sticky')).finally(() => {
-        ann.color = prevColor;

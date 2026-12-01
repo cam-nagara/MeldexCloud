@@ -696,6 +696,19 @@ function _gbAppApiFetchBrowseCacheKey(path, opts) {
   }
 }
 
+const GB_APP_API_FETCH_POST_READS = new Set(['/contained-files/batch', '/file-ids', '/paths/exist']);
+
+function _gbAppApiFetchMutatesBrowse(path, method) {
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return false;
+  if (method !== 'POST') return true;
+  try {
+    const endpoint = new URL(String(path || ''), 'http://meldex.local').pathname;
+    return !GB_APP_API_FETCH_POST_READS.has(endpoint);
+  } catch {
+    return true;
+  }
+}
+
 function _gbAppApiFetchInvalidateReadCaches() {
   _gbAppApiFetchCacheGeneration += 1;
   _gbAppApiFetchBrowseCache.clear();
@@ -921,6 +934,14 @@ async function apiFetch(path, opts) {
     try {
       releaseLane = await _gbAppApiFetchAcquireLane(path, opts);
       let requestOpts = opts;
+      if (method === 'GET' && typeof opts?.onBrowsePreview === 'function') {
+        requestOpts = {
+          ...opts,
+          onBrowsePreview: items => {
+            if (cacheGeneration === _gbAppApiFetchCacheGeneration) opts.onBrowsePreview(items);
+          },
+        };
+      }
       let retriedAfterMutation = false;
       while (true) {
         const requestedTimeout = Number(requestOpts?.timeoutMs);
@@ -971,7 +992,7 @@ async function apiFetch(path, opts) {
         // 呼び出し元へ返さない。アプリ内キャッシュを迂回して1回だけ取り直す。
         if (browseCacheKey && !retriedAfterMutation && cacheGeneration !== _gbAppApiFetchCacheGeneration) {
           retriedAfterMutation = true;
-          requestOpts = { ...(opts || {}), skipBrowseCache: true, cache: 'reload' };
+          requestOpts = { ...(opts || {}), onBrowsePreview: undefined, skipBrowseCache: true, cache: 'reload' };
           continue;
         }
         if (backendPerf && data && typeof data === 'object') {
@@ -983,7 +1004,7 @@ async function apiFetch(path, opts) {
           } catch {}
         }
         window.MeldexSaveSafety?.reportApiSuccess?.(path, requestOpts, data);
-        if (method !== 'GET') {
+        if (_gbAppApiFetchMutatesBrowse(path, method)) {
           _gbAppApiFetchInvalidateReadCaches();
         } else if (browseCacheKey && cacheGeneration === _gbAppApiFetchCacheGeneration) {
           _gbAppApiFetchRememberBrowse(browseCacheKey, data);
@@ -1513,6 +1534,14 @@ function _apiMergeLockRejectedResults(result, order) {
 
 apiFetch = async function(path, opts) {
   opts = opts || {};
+  // ファイル移動の進捗に、送る直前の移動元と移動先を出す（全ての移動の入口が通る）。
+  if (String(opts.method || 'GET').toUpperCase() === 'POST') {
+    const moveRoute = String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '');
+    if (moveRoute === '/outliner/move' || moveRoute === '/outliner/move-batch') {
+      try { window.MeldexImportProgress?.noteMoveRequest?.(moveRoute, _apiLockJsonBody(opts)); }
+      catch (error) { console.warn('[Meldex] 移動の進捗表示を更新できませんでした', error); }
+    }
+  }
   const lockCandidatePaths = _apiLockWriteCandidatePaths(path, opts);
   // まとめての移動・削除で、ロックを取れなかった項目を外した後の対象（外していなければ上と同じ）
   let sentLockCandidatePaths = lockCandidatePaths;
@@ -1553,7 +1582,7 @@ apiFetch = async function(path, opts) {
     && String(opts.method || 'GET').toUpperCase() === 'PUT'
     && String(path).split('?')[0].replace(/^\/api(?=\/|$)/, '') === '/db-metadata' ? _apiLockJsonBody(opts) : null;
   const deferredCommittedUnlock = !!schemaBody || entityCreate || (String(opts.method || 'GET').toUpperCase() === 'POST'
-    && ['/outliner/add', '/outliner/duplicate', '/outliner/save-as'].includes(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '')));
+    && ['/outliner/add', '/outliner/duplicate', '/outliner/save-as', '/outliner/move', '/outliner/move-batch'].includes(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '')));
   let mutationSucceeded = false;
   try {
     if (activeLocks?.beforeApiFetch) {
@@ -1575,7 +1604,13 @@ apiFetch = async function(path, opts) {
       && result.operation_id === schemaBody.operation_id
       && Number.isSafeInteger(schemaBody.expected_schema_revision) && Number.isSafeInteger(result.schema_revision)
       && result.schema_revision === schemaBody.expected_schema_revision + 1
-      : !entityCreate || !!(result?.entry_id && result?.path);
+      : entityCreate ? !!(result?.entry_id && result?.path)
+      // A move returns after its physical commit and durable record. Its
+      // short lease is released afterwards; a following Undo waits for it.
+      : String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '') === '/outliner/move' ? result?.ok === true
+      : String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '') === '/outliner/move-batch'
+        ? Array.isArray(result?.results) && result.results.some(row => row?.ok)
+      : true;
     if (lockRejectedOrder) result = _apiMergeLockRejectedResults(result, lockRejectedOrder);
     if (result?.history_sync_pending) {
       if (typeof showStatus === 'function') showStatus('本文は保存しました。変更履歴は接続回復後に同期します', true);

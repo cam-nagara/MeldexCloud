@@ -1,3 +1,43 @@
+  if (!normalizedPath || !_outlinerPendingDeletePaths.size) return false;
+  for (const pendingPath of _outlinerPendingDeletePaths) {
+    if (_isOutlinerPathWithin(normalizedPath, pendingPath)) return true;
+  }
+  return false;
+}
+
+function _setOutlinerDeletePending(paths, pending) {
+  const normalizedPaths = (paths || []).map(_normalizeOutlinerPathForCompare).filter(Boolean);
+  normalizedPaths.forEach(path => {
+    if (pending) _outlinerPendingDeletePaths.add(path);
+    else _outlinerPendingDeletePaths.delete(path);
+  });
+  return normalizedPaths;
+}
+
+function _prepareOutlinerDeleteTargets(items) {
+  const seen = new Set();
+  const unique = (Array.isArray(items) ? items : [])
+    .filter(item => item && item.path)
+    .map(item => ({
+      name: item.name || item.label || String(item.path).split('/').pop() || '',
+      path: item.path,
+      type: item.type || 'page',
+      ...((item.assetId || item.asset_id) ? { assetId: String(item.assetId || item.asset_id) } : {}),
+      _comparePath: _normalizeOutlinerPathForCompare(item.path),
+    }))
+    .filter(item => {
+      if (!item._comparePath || seen.has(item._comparePath)) return false;
+      seen.add(item._comparePath);
+      return true;
+    })
+    .sort((a, b) => a._comparePath.split('/').length - b._comparePath.split('/').length);
+  const roots = [];
+  unique.forEach(item => {
+    if (roots.some(root => _isOutlinerPathWithin(item._comparePath, root._comparePath))) return;
+    roots.push(item);
+  });
+  return roots.map(({ _comparePath, ...item }) => item);
+}
 
 async function _deleteOutlinerTargetsSequentially(targets, options = {}) {
   const batchTargets = (Array.isArray(targets) ? targets : []).filter(item => item && item.path);
@@ -858,43 +898,3 @@ function _outlinerAppendMenuItem(menu, options) {
 }
 
 // 失敗の理由を、利用者向けの短い文に整える（通信の状態コードや内部の例外名は出さない）。
-function _outlinerFailureReason(error) {
-  if (!error) return '';
-  if (error.name === 'AbortError') return '中断されました';
-  const raw = String(error?.userMessage || error?.message || (typeof error === 'string' ? error : '') || '').trim();
-  if (/failed to fetch|networkerror|load failed/i.test(raw)) return 'サーバーに接続できませんでした';
-  if (error instanceof TypeError || error instanceof ReferenceError || error instanceof SyntaxError || error instanceof RangeError) {
-    return '予期しないエラーが発生しました';
-  }
-  let text = raw
-    .replace(/^HTTP\s*\d+\s*:\s*/i, '')
-    .replace(/\(\d+秒\)\s*:\s*\S+$/, '')
-    .replace(/https?:\/\/\S+/g, '')
-    .trim();
-  if (text.length > 120) text = text.slice(0, 120) + '…';
-  return text;
-}
-
-function _outlinerReportFailure(message, error) {
-  const reason = _outlinerFailureReason(error);
-  if (typeof showStatus === 'function') showStatus(reason ? `${message}：${reason}` : message, true);
-}
-
-// 右クリックメニューの実行。非同期の処理も待ち、失敗を握り潰さずに原因つきで表示する。
-async function _outlinerRunMenuAction(action, event, label) {
-  try {
-    return await action(event);
-  } catch (error) {
-    if (typeof console !== 'undefined') console.error('[outliner menu] 実行に失敗', error);
-    _outlinerReportFailure(label ? `「${label}」を実行できませんでした` : '操作を実行できませんでした', error);
-    return undefined;
-  }
-}
-
-// 複数項目の複製。部分失敗も件数と最初の原因を返し、表示で握り潰さない。
-// フォルダパネルが同じフォルダを開いていれば、そのフォルダを読み直す（ツリーでの作成・改名・削除・複製・移動を
-// フォルダパネルにもすぐ出す。以前は次の読み直しまで出ず、改名・削除は出ないままだった: 2026-11-22 M-014 横断の検査）。
-function _outlinerFolderPanelShows(folderPaths) {
-  if (typeof state === 'undefined' || state.view !== 'folder' || typeof _folderPath === 'undefined' || !_folderPath) return false;
-  const current = String(_folderPath).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-  return (folderPaths || []).some(path => {

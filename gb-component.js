@@ -230,6 +230,31 @@ async function flushComponentInstancesBeforeRemoval(tabIds) {
   return true;
 }
 
+// 登録だけを外して部品を返す。破棄は呼出元が保存を確認してから行う。
+function detachComponentInstance(tabId) {
+  const inst = _componentInstances[tabId] || null;
+  if (inst) delete _componentInstances[tabId];
+  return inst;
+}
+
+// 登録から外した部品の未保存分を保存してから破棄する。保存できない時は破棄せず知らせる。
+async function flushDetachedComponentInstance(inst) {
+  if (!inst) return true;
+  let flushed = true;
+  if (typeof inst.flush === 'function') {
+    try {
+      const prepare = typeof inst.prepareForClose === 'function' ? inst.prepareForClose : inst.flush;
+      flushed = (await prepare.call(inst)) !== false;
+    } catch (_) { flushed = false; }
+  }
+  if (!flushed) {
+    if (typeof showStatus === 'function') showStatus('前に開いていた画面の保存を確認できませんでした', true);
+    return false;
+  }
+  try { inst.destroy({ skipFlush: true }); } catch (err) { console.warn('[component] destroy failed', err); }
+  return true;
+}
+
 async function removeComponentInstanceSafely(tabId) {
   if (!await flushComponentInstancesBeforeRemoval([tabId])) return false;
   return removeComponentInstance(tabId, { skipFlush: true });

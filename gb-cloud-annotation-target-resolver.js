@@ -18,6 +18,7 @@
 
   function text(value) { return String(value == null ? '' : value).normalize('NFC').trim(); }
   function path(value) { return text(value).replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/'); }
+  function sourcePath(value) { return path(value).replace(/(\.pdf)#page=[1-9]\d*$/i, '$1'); }
   function clone(value) { return value == null ? value : JSON.parse(JSON.stringify(value)); }
   function equal(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
   function identity(value) {
@@ -34,18 +35,22 @@
       || error instanceof (window.MeldexSystemStorage?.SystemStorageConflictError || Function);
   }
   async function freshStat(provider, targetPath) {
-    if (typeof provider?.refreshMetadata === 'function') return provider.refreshMetadata(targetPath);
-    if (typeof provider?.statPathFresh === 'function') return provider.statPathFresh(targetPath);
+    // A stale parent listing cannot prove a newly renamed path is absent.
+    // Use the exact metadata endpoint without clearing the folder list cache.
+    const options = { skipMissingGuard: true };
+    if (typeof provider?.statPathFresh === 'function') return provider.statPathFresh(targetPath, options);
+    if (typeof provider?.refreshMetadata === 'function') return provider.refreshMetadata(targetPath, options);
     throw new AnnotationTargetError('fresh Dropbox metadata契約を利用できません', 503, 'fresh_metadata_unavailable');
   }
   function providerIdentity(meta) {
+    meta = meta?.meta || meta;
     return {
       id: text(meta?.id || meta?.providerId || meta?.provider_id || meta?.handle?.id),
       rev: text(meta?.rev || meta?.revision || meta?.handle?.rev),
     };
   }
   async function freshProviderIdentity(provider, targetPath) {
-    const result = providerIdentity(await freshStat(provider, path(targetPath)));
+    const result = providerIdentity(await freshStat(provider, sourcePath(targetPath)));
     if (!result.id || !result.rev) {
       throw new AnnotationTargetError('fresh Dropbox provider identityが欠損しています', 503, 'fresh_metadata_unavailable');
     }
@@ -78,8 +83,8 @@
   async function discoverIdentity(provider, record, revisionRetry = 0) {
     const direct = explicitIdentity(record);
     if (direct) return direct;
-    const targetPath = path(record?.target_path);
-    if (!targetPath) return null;
+    const targetPath = sourcePath(record?.target_path);
+    if (!targetPath || /\.pdf$/i.test(targetPath)) return null;
     const missing = missingLegacyTargets.get(provider);
     if (Number(missing?.get(targetPath) || 0) > Date.now()) return null;
     const reader = typeof provider?.readBytesIdentityFresh === 'function'
@@ -151,7 +156,7 @@
     if (resolved.count !== 1 || !resolved.canonical) {
       return { count: 0, mode: 'legacy', identity: targetIdentity, canonical: null };
     }
-    const currentPath = path(record?.target_path || resolved.canonical.source_locator);
+    const currentPath = sourcePath(record?.target_path || resolved.canonical.source_locator);
     const meta = providerIdentity(await freshStat(provider, currentPath));
     if (!meta.id || meta.id !== text(resolved.canonical.provider_id)) {
       throw new AnnotationTargetError('アノテート対象のDropbox identityがclaimと一致しません', 409, 'annotation_target_provider_mismatch');
@@ -209,7 +214,7 @@
   async function rebindClaimAfterMove({ provider, adapter, boundary, targetIdentity, oldPath, newPath, oldProviderIdentity }) {
     const claims = window.MeldexIdentityClaims;
     const kind = window.MeldexSystemStorage.SystemStorageKind.IDENTITY_CLAIMS;
-    const oldLocator = path(oldPath); const newLocator = path(newPath);
+    const oldLocator = sourcePath(oldPath); const newLocator = sourcePath(newPath);
     const oldProvider = providerIdentity(oldProviderIdentity);
     const freshNew = await freshProviderIdentity(provider, newLocator);
     if (!oldProvider.id || !oldProvider.rev || freshNew.id !== oldProvider.id) {
@@ -309,8 +314,12 @@
   }
 
   function indexRow(record) {
+    const canonicalProviderId = text(record?.target_provider_id || record?.target_canonical?.provider_id);
+    const canonicalProviderRev = text(record?.target_provider_rev || record?.target_canonical?.provider_rev);
     return {
       id: text(record?.id), target_path: path(record?.target_path), target_id: text(record?.target_id),
+      ...(canonicalProviderId ? { target_provider_id: canonicalProviderId } : {}),
+      ...(canonicalProviderRev ? { target_provider_rev: canonicalProviderRev } : {}),
       target_identity: identity(record?.target_identity), target_kind: text(record?.target_kind),
       target_ref: record?.target_ref && typeof record.target_ref === 'object' ? clone(record.target_ref) : null,
       user: text(record?.user), type: text(record?.type), created: text(record?.created), modified: text(record?.modified),
@@ -351,19 +360,29 @@
   function selectIndex(current, query = {}) {
     const entries = current?.payload?.schema_version === INDEX_SCHEMA ? current.payload.entries || {} : {};
     const targetPath = path(query.targetPath); const targetId = text(query.targetId); const annId = text(query.annId);
+    const providerId = text(query.providerId || query.targetProviderId);
+    const includeLegacyPath = query.includeLegacyPath === true;
+    const pageMatch = targetPath.match(/#page=([1-9]\d*)$/i);
+    const pageSuffix = pageMatch ? `#page=${pageMatch[1]}` : '';
     const user = text(query.user); const annotationType = text(query.annType);
     const folderPrefix = !!query.folderPrefix;
     const rows = Object.values(entries).filter(row => {
       if (row.tombstone === true) return false;
       if (annId) return row.id === annId;
+      if (providerId && text(row.target_provider_id) !== providerId
+          && !(includeLegacyPath && !text(row.target_provider_id) && row.target_path === targetPath)) return false;
       if (targetId && row.target_id !== targetId) return false;
-      if (targetPath && row.target_path !== targetPath && !(folderPrefix && row.target_path.startsWith(targetPath + '/'))
+      // A verified provider id is stronger than a path.  The path may still be
+      // the pre-move locator while aftercare is replaying, so do not discard a
+      // stable row merely because the caller has already opened the new path.
+      if (providerId && pageSuffix && !row.target_path.toLowerCase().endsWith(pageSuffix.toLowerCase())) return false;
+      if (!providerId && targetPath && row.target_path !== targetPath && !(folderPrefix && row.target_path.startsWith(targetPath + '/'))
         && !(query.includePdfPages && row.target_path.startsWith(targetPath + '#page='))) return false;
       if (user && row.user !== user) return false;
       if (annotationType && row.type !== annotationType) return false;
       return true;
     }).sort((a, b) => text(b.created).localeCompare(text(a.created)));
-    const limit = Math.max(1, Math.min(200, Number(query.limit || 200)));
+    const limit = query.allMatches ? rows.length : Math.max(1, Math.min(200, Number(query.limit || 200)));
     return { ids: rows.slice(0, limit).map(row => row.id), knownIds: Object.keys(entries) };
   }
 
@@ -384,7 +403,9 @@
 
   async function indexCoverage(adapter, kind) {
     const current = await adapter.load(kind, INDEX_ID);
-    if (current?.payload?.schema_version !== INDEX_SCHEMA) return { cursor: '', revision: '', complete: false };
+    if (current?.payload?.schema_version !== INDEX_SCHEMA) {
+      return { cursor: '', revision: '', complete: false, indexAbsent: !current };
+    }
     const coverage = current.payload.coverage || {};
     return { cursor: text(coverage.cursor), revision: text(coverage.revision), complete: coverage.complete === true };
   }
@@ -410,11 +431,20 @@
 
   function rewriteRefPaths(record, oldPath, newPath) {
     const next = clone(record);
-    const ref = next.target_ref && typeof next.target_ref === 'object' ? next.target_ref : null;
-    if (!ref) return next;
-    for (const key of ['file', 'path', 'targetPath', 'target_path']) {
-      if (path(ref[key]) === path(oldPath)) ref[key] = path(newPath);
+    const oldSource = sourcePath(oldPath);
+    const newSource = sourcePath(newPath);
+    if (next.target_file_name) next.target_file_name = newSource.split('/').pop();
+    const jsonRef = typeof next.target_ref === 'string';
+    let ref = next.target_ref;
+    if (jsonRef) {
+      try { ref = JSON.parse(ref); } catch { return next; }
     }
+    if (!ref || typeof ref !== 'object') return next;
+    for (const key of ['file', 'path', 'targetPath', 'target_path']) {
+      const value = path(ref[key]);
+      if (value && sourcePath(value) === oldSource) ref[key] = newSource + value.slice(oldSource.length);
+    }
+    if (jsonRef) next.target_ref = JSON.stringify(ref);
     return next;
   }
 
@@ -423,6 +453,10 @@
       const current = await adapter.load(kind, documentId);
       if (!current?.payload) throw new AnnotationTargetError('移動対象のアノテートrecordが見つかりません', 409, 'annotation_record_missing');
       if (migrationBlocked(current.payload)) throw new AnnotationTargetError('削除済みアノテートrecordは移動できません', 410, 'annotation_record_deleted');
+      if (path(current.payload.target_path) !== path(oldPath)) {
+        if (path(current.payload.target_path) === path(newPath)) return current;
+        throw new AnnotationTargetError('移動対象のアノテートが別の場所へ変更されました', 409, 'annotation_move_target_changed');
+      }
       let next = rewritePath(current.payload, oldPath, newPath, targetId, operationId);
       next = rewriteRefPaths(next, oldPath, newPath);
       next.modified = new Date().toISOString(); next.modified_at = next.modified;
@@ -489,6 +523,9 @@
       const current = await adapter.load(kind, documentId);
       if (!current?.payload) throw new AnnotationTargetError('孤児化対象のアノテートrecordが見つかりません', 409);
       if (migrationBlocked(current.payload)) return current;
+      if (path(current.payload.target_path) !== path(oldPath)) {
+        throw new AnnotationTargetError('削除前にアノテートの対象が変更されました', 409, 'annotation_move_target_changed');
+      }
       const now = new Date().toISOString();
       const next = Object.assign({}, current.payload, {
         orphan: 1, orphaned_at: now,
@@ -507,7 +544,7 @@
   }
 
   window.MeldexCloudAnnotationTargetResolver = Object.freeze({
-    INDEX_ID, AnnotationTargetError, freshProviderIdentity, resolveTarget, prepareWrite, migrateRecord,
+    INDEX_ID, AnnotationTargetError, sourcePath, freshProviderIdentity, resolveTarget, prepareWrite, migrateRecord,
     rebindClaimAfterMove, indexUpsert, indexDelete, indexTombstone, indexedIds, indexedKnownIds, indexSelection,
     indexCoverage, indexCoverBatch, prepareLegacyRecordForMove,
     rewritePath, rewriteStoredRecordAfterMove, tombstoneStoredRecord, markStoredRecordOrphan,

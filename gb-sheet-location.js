@@ -45,7 +45,7 @@ const MeldexSheetLocation = (() => {
     const focusOwner = anchor.closest?.('.entry-prop-card, .el-cell');
     const focusKey = anchor.dataset?.e2eId;
     const returnFocus = () => focusOwner?.isConnected && focusKey
-      ? focusOwner.querySelector('[data-e2e-id="' + CSS.escape(focusKey) + '"]') || anchor : anchor;
+      ? focusOwner.querySelector('[data-e2e-id="' + MeldexEscape.cssIdent(focusKey) + '"]') || anchor : anchor;
     const entityName = anchor.closest?.('tr[data-entity-name]')?.dataset.entityName;
     const entity = ctx?.pivotData?.entities?.[entityName];
     let projected = null;

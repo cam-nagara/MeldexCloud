@@ -30,6 +30,22 @@
     return isSystemStorageConflict(err) ? 409 : 501;
   }
 
+  // 旧入口（共通 journal 未ロード）では安全側に倒し、IDを再利用しない。
+  // 通常の全HTML入口は gb-data-access-dropbox-operation-journal.js を先にロードする。
+  const moveOperationId = () => (globalThis.crypto?.randomUUID?.() || `${Date.now()}${Math.random()}`)
+    .replace(/-/g, '').replace(/[^a-f0-9]/gi, '').toLowerCase().padEnd(32, '0').slice(0, 32);
+  async function prepareMoveOperation(_path, body) {
+    const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+    if (payload.operation_id) return { body: payload, key: '' };
+    return { body: { ...payload, operation_id: moveOperationId() }, key: '' };
+  }
+  function completeMoveOperation() {}
+  function definitiveMoveStatus(status) {
+    const code = Number(status) || 0;
+    return code >= 400 && code < 500 && ![408, 429, 499].includes(code);
+  }
+  function completeMoveResponse() {}
+
   async function readRequestBody(input, init) {
     if (init?.body != null) return init.body;
     if (input instanceof Request) {
@@ -670,15 +686,25 @@
     const byPath = new Map();
     const add = async (candidate, reference, group = '') => {
       for (const resolved of _cloudContainedReferencePath(candidate, path)) {
+        let readPath = resolved;
         let stat;
         try { stat = await provider.statPath(resolved); } catch (_) { stat = null; }
+        if (!stat) {
+          try {
+            const aliased = await window.MeldexCloudPathAlias?.resolve?.(provider, resolved);
+            if (aliased) {
+              readPath = aliased;
+              stat = await provider.statPath(readPath);
+            }
+          } catch (_) {}
+        }
         if (!stat || stat.kind === 'directory') continue;
-        const existing = byPath.get(resolved);
+        const existing = byPath.get(readPath);
         if (existing && (!existing.contained_reference || reference)) return;
-        byPath.set(resolved, {
-          name: resolved.split('/').pop() || resolved,
+        byPath.set(readPath, {
+          name: readPath.split('/').pop() || readPath,
           type: _cloudContainedType(resolved),
-          path: resolved,
+          path: readPath,
           size: stat.size ?? null,
           modified: stat.modified || stat.server_modified || stat.client_modified || '',
           linked: !!reference,
@@ -886,6 +912,8 @@
       return nativeFetch(input, init);
     }
 
+    let moveOperationKeys = [];
+    let moveRequests = null;
     try {
       if (isCanvasExport) {
         const method = init?.method || (input instanceof Request ? input.method : 'GET');
@@ -927,18 +955,54 @@
         && String(method).toUpperCase() === 'POST'
         && ['/outliner/move', '/outliner/move-batch'].includes(apiUrl.pathname);
       if (isDropboxMove) init?.signal?.throwIfAborted();
+      let moveBody = body;
+      moveOperationKeys = [];
+      moveRequests = window.MeldexCloudMoveOperationRequests || null;
+      const moveSnapshot = isDropboxMove && moveRequests?.snapshot
+        ? await moveRequests.snapshot()
+        : null;
+      if (isDropboxMove && body && typeof body === 'object' && !Array.isArray(body)) {
+        moveBody = { ...body };
+        if (apiUrl.pathname === '/outliner/move') {
+          const context = moveRequests ? moveRequests.context(moveSnapshot, body) : null;
+          const prepared = moveRequests?.prepare
+            ? moveRequests.prepare(apiUrl.pathname, body, context)
+            : await prepareMoveOperation(apiUrl.pathname, body, context);
+          moveBody = prepared.body;
+          if (prepared.key) moveOperationKeys.push({ key: prepared.key, operationId: prepared.operationId, index: 0 });
+        } else if (Array.isArray(body.items)) {
+          moveBody.items = [];
+          for (let index = 0; index < body.items.length; index += 1) {
+            const item = body.items[index] || {};
+            if (item.operation_id) {
+              moveBody.items.push({ ...item, operation_id: String(item.operation_id) });
+              continue;
+            }
+            const itemBody = { ...body, expected_provider_id: item.expected_provider_id, items: [item] };
+            const context = moveRequests ? moveRequests.context(moveSnapshot, body, item) : null;
+            const prepared = moveRequests?.prepare
+              ? moveRequests.prepare(apiUrl.pathname, itemBody, context, index, body.items.length)
+              : await prepareMoveOperation(apiUrl.pathname, itemBody, context, index, body.items.length);
+            moveBody.items.push({ ...item, operation_id: String(prepared.body.operation_id) });
+            if (prepared.key) moveOperationKeys.push({ key: prepared.key, operationId: prepared.operationId, index });
+          }
+        }
+      }
       const operation = window.MeldexDataAccess.requestJson(
         apiPath,
         {
           method,
-          body,
+          body: moveBody,
           headers: init?.headers || (input instanceof Request ? input.headers : undefined),
           signal: init?.signal,
+          onBrowsePreview: init?.onBrowsePreview,
         }
       );
       // The move handler can stop before the next write. Wait for any
       // already-started write and its receipt before releasing mutation locks.
       const data = await (isDropboxMove ? operation : awaitCloudOperationWithSignal(operation, init?.signal));
+      if (moveRequests?.finishResponse) moveRequests.finishResponse(data, moveOperationKeys, apiUrl.pathname === '/outliner/move-batch');
+      else completeMoveResponse(data, moveOperationKeys, apiUrl.pathname === '/outliner/move-batch');
       const calendarTextExport = apiUrl.pathname === '/cal/sync/ical/export'
         || apiUrl.pathname === '/calendar-db/ical/export'
         || apiUrl.pathname === '/cal/export/attendance-csv';
@@ -961,6 +1025,11 @@
       // 本物の fetch と同じく reject させ、中断は中断として扱わせる。
       if (err?.name === 'AbortError' || err?.code === 20) throw err;
       const status = cloudErrorStatus(err);
+      // 4xx はサーバーが要求を受理していないことが確定しているため、次回は新規ID。
+      // 応答喪失・5xx・接続失敗は操作の準備状態が残っている可能性があるため保持する。
+      if (moveRequests?.definitiveStatus ? moveRequests.definitiveStatus(status) : definitiveMoveStatus(status)) {
+        moveOperationKeys.forEach(entry => moveRequests?.finish ? moveRequests.finish(entry) : completeMoveOperation(entry));
+      }
       const detail = cloudErrorDetail(err);
       return jsonResponse({ error: detail.message, detail }, status);
     }

@@ -685,7 +685,7 @@ body:has(#editorView[style*="display: none"]) .qm-save-wrap { display: none; }
 
 @media (max-width: 620px), (pointer: coarse) {
   /* Keep text inputs above the iOS focus zoom threshold. */
-  .qm-meta input, .qm-list-filter input, .qm-list-filter select { font-size: 16px; }
+  .qm-meta input, .qm-list-filter input, .qm-list-filter select { font-size: var(--ui-font-16, 16px); }
 }
 
 @media (max-width: 620px), (pointer: coarse) and (max-height: 620px) {

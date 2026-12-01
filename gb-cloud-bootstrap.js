@@ -13,6 +13,10 @@
   const CLOUD_SPACE_WARNING_RATIO = 0.8;
   const CLOUD_SPACE_BLOCK_RATIO = 0.95;
   const CLOUD_HEALTH_INTERVAL_MS = 5 * 60 * 1000;
+  // 競合コピーの検出はDropbox全体の逐次走査になるため、起動直後の
+  // フォルダ表示と同じ時間帯に開始しない。ユーザーが競合解消を開いた
+  // 場合は resolver が明示的に即時走査する契約を維持する。
+  const CLOUD_CONFLICT_HEALTH_DELAY_MS = 30 * 1000;
   const CLOUD_CONFLICT_REPORT_KEY = 'meldex-cloud-conflict-report-signature';
   const AUTH_POPUP_KEY = 'meldex:dropbox:auth-popup:v1';
   const AUTH_POPUP_RESULT_KEY = 'meldex:dropbox:auth-popup-result:v1';
@@ -63,6 +67,11 @@
   }
 
   function showPhase1Unsupported(type) {
+    // 共通の「この版では使えない」お知らせへ寄せる（機能名と使える版だけを示す）。
+    if (typeof window.showSurfaceUnavailable === 'function') {
+      window.showSurfaceUnavailable(_phase1FeatureLabel(type), 'desktop');
+      return false;
+    }
     const message = _phase1UnsupportedMessage(type);
     if (typeof showStatus === 'function') showStatus(message, true);
     else _showBanner(message, true);
@@ -253,9 +262,10 @@
     }
   }
 
-  async function _refreshCloudHealthOnce() {
+  async function _refreshCloudHealthOnce(options = {}) {
     const dropboxMode = _isDropboxMode();
     if (!dropboxMode && !_isLocalConflictMonitorHost()) return;
+    const includeConflicts = options.includeConflicts !== false;
     const provider = dropboxMode ? window.MeldexStorageAdapter?.getProvider?.() : null;
     let spaceUsage = null;
     let conflicts = null;
@@ -264,9 +274,11 @@
     } catch (err) {
       _showBanner(`Dropbox 容量確認に失敗しました: ${err?.message || String(err)}`, 'warning', { kind: 'health-space-error' });
     }
-    try {
-      conflicts = await window.MeldexDataAccess?.requestJson?.('/cloud/conflicts?limit=20');
-    } catch {}
+    if (includeConflicts) {
+      try {
+        conflicts = await window.MeldexDataAccess?.requestJson?.('/cloud/conflicts?limit=20');
+      } catch {}
+    }
     if (dropboxMode && provider && window.MeldexCloudConflictResolver?.hydrateAcknowledgement) {
       await window.MeldexCloudConflictResolver.hydrateAcknowledgement(provider).catch(() => {});
     }
@@ -388,9 +400,12 @@
 
   function _startCloudHealthMonitor() {
     if (_cloudHealthTimer) clearInterval(_cloudHealthTimer);
-    setTimeout(() => _refreshCloudHealthOnce().catch(() => {}), 1200);
+    // 容量表示だけは早く更新する。競合コピーの全体走査は、初回の画面操作と
+    // Dropboxの階層列挙を競合させないよう、起動完了後へ分離する。
+    setTimeout(() => _refreshCloudHealthOnce({ includeConflicts: false }).catch(() => {}), 1200);
+    setTimeout(() => _refreshCloudHealthOnce({ includeConflicts: true }).catch(() => {}), CLOUD_CONFLICT_HEALTH_DELAY_MS);
     _cloudHealthTimer = setInterval(() => {
-      _refreshCloudHealthOnce().catch(() => {});
+      _refreshCloudHealthOnce({ includeConflicts: true }).catch(() => {});
     }, CLOUD_HEALTH_INTERVAL_MS);
   }
 

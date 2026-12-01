@@ -608,6 +608,14 @@
     }
     const provider = await _requirePwaProvider(method === 'GET' ? 'read' : 'readwrite');
     const query = url?.searchParams || new URL('http://local' + pathname).searchParams;
+    if (pathname === '/tag-maintenance/assignment-ledger' && method === 'POST') {
+      if (body?.confirmed_all_cloud_clients_updated !== true) {
+        throw Object.assign(new Error('接続しているCloud版を全て更新してからタグ割り当てを切り替えてください'), { status: 409 });
+      }
+      if (body.action === 'migrate') return { ok: true, ...await managedJson.stageAssignmentMigration(provider) };
+      if (body.action === 'rollback') return { ok: true, rolledBack: await managedJson.rollbackAssignmentMigration(provider) };
+      throw Object.assign(new Error('タグ割り当ての切替操作が不正です'), { status: 400 });
+    }
     if (pathname === '/tag-maintenance/status' && method === 'GET') return status(provider);
     if (pathname === '/tag-maintenance/candidates' && method === 'GET') {
       const state = await readCandidates(provider);

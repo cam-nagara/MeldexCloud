@@ -42,7 +42,7 @@ function bdApplyDisplayFilterChange(key) {
       ? bdCreateRenderContext().parentChildGroupColors : null;
     const geometryIds = [];
     for (const node of bd.nodes || []) {
-      const div = root?.querySelector?.('#bdn-' + CSS.escape(node.id));
+      const div = root?.querySelector?.('#bdn-' + MeldexEscape.cssIdent(node.id));
       if (!div) continue;
       const enabled = bd.displayFilters?.[key] !== false;
       const remove = selector => div.querySelectorAll(':scope > ' + selector).forEach(el => el.remove());

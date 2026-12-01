@@ -1,3 +1,61 @@
+      target_path: msg.targetPath || ann.targetPath, type: msg.annType,
+      data: msg.data, color: msg.color, opacity: msg.opacity, user: getUsername(),
+    }).then(res => {
+      if (res?.id && typeof _pushAnnotationCreateHistory === 'function') {
+        _pushAnnotationCreateHistory(res.id, 'アノテート: 描画追加', msg.targetPath || ann.targetPath).catch(() => {});
+      }
+      if (typeof _dispatchEmbeddedAnnotationMessage === 'function') _dispatchEmbeddedAnnotationMessage({ type: 'ann-stroke-saved', annId: res.id, annClientId: msg.annClientId });
+    }).catch((err) => {
+      if (typeof _dispatchEmbeddedAnnotationMessage === 'function') {
+        _dispatchEmbeddedAnnotationMessage({ type: 'ann-stroke-save-failed', annClientId: msg.annClientId });
+      }
+      if (typeof showStatus === 'function') showStatus('アノテートの保存に失敗しました: ' + (err?.message || err || ''), true);
+    });
+  }
+  if (msg.type === 'ann-delete') {
+    if (msg.annId) {
+      (async () => {
+        const before = typeof _fetchAnnotationHistoryRow === 'function'
+          ? await _fetchAnnotationHistoryRow(msg.annId).catch(() => null)
+          : null;
+        await apiDelete('/annotations/' + encodeURIComponent(msg.annId));
+        if (typeof _pushAnnotationHistory === 'function') _pushAnnotationHistory('アノテート: 削除', before, null, msg.annId);
+        reloadEmbeddedAnnotations();
+      })().catch(() => {});
+    }
+  }
+  if (msg.type === 'ann-delete-note') {
+    if (msg.annId && msg.data) {
+      if (typeof _putAnnotationWithHistory === 'function') {
+        _putAnnotationWithHistory(msg.annId, { data: msg.data }, 'アノテート: 削除', msg.annId)
+          .then(reloadEmbeddedAnnotations)
+          .catch(() => {});
+      } else {
+        apiPut('/annotations/' + encodeURIComponent(msg.annId), { data: msg.data }).then(reloadEmbeddedAnnotations).catch(() => {});
+      }
+    }
+  }
+  if (msg.type === 'ann-update-note') {
+    if (msg.annId && (msg.data || msg.color)) {
+      const body = msg.color ? { color: msg.color } : { data: msg.data };
+      const label = msg.color ? 'アノテート: 色変更' : 'アノテート: 付箋更新';
+      if (typeof _putAnnotationWithHistory === 'function') {
+        _putAnnotationWithHistory(msg.annId, body, label, msg.annId).catch(() => {});
+      } else {
+        apiPut('/annotations/' + encodeURIComponent(msg.annId), body).catch(() => {});
+      }
+    }
+  }
+  if (msg.type === 'ann-create-note') {
+    const annotationView = (typeof _getAnnotationViewName === 'function') ? _getAnnotationViewName() : state.view;
+    const embedded = typeof _usesEmbeddedAnnotationSurface === 'function' && _usesEmbeddedAnnotationSurface(annotationView);
+    if (!embedded && !msg.targetPath && typeof createNote === 'function') {
+      const prevColor = ann.color;
+      const prevOpacity = ann.opacity;
+      if (msg.color) ann.color = msg.color;
+      ann.opacity = 1;
+      Promise.resolve(createNote(msg.x, msg.y, 'sticky')).finally(() => {
+        ann.color = prevColor;
         ann.opacity = prevOpacity;
       });
       return;
@@ -840,61 +898,3 @@ function showLoading(msg, opts) {
     }) || null };
     _loadingGroups.set(key, group);
   }
-  group.refs++;
-  const lease = {
-    active: true, group,
-    getState: () => group.operation?.getState() || { label: group.label },
-    update: patch => { if (lease.active) { group.label = patch.label || group.label; group.operation?.update(patch); } },
-    showNow: () => { if (lease.active) group.operation?.showNow(); },
-  };
-  _loadingOperations.push(lease);
-  _loadingCount = _loadingOperations.length;
-  _loadingMessage = group.label;
-  if (!group.operation) {
-    if (_loadingVisible) _renderLoadingUi(_loadingMessage);
-    else if (!_loadingTimer) _loadingTimer = setTimeout(() => {
-      _loadingTimer = null;
-      if (_loadingCount > 0) _renderLoadingUi(_loadingMessage);
-    }, 300);
-  }
-  return lease;
-}
-
-function hideLoading(lease) {
-  // No-argument calls retain legacy stack semantics. An explicit missing or
-  // already completed lease must never dismiss another invocation's task.
-  const current = arguments.length ? lease : _loadingOperations[_loadingOperations.length - 1];
-  if (!current?.active) return;
-  const index = _loadingOperations.indexOf(current);
-  if (index < 0) return;
-  _loadingOperations.splice(index, 1);
-  current.active = false;
-  const group = current.group;
-  if (--group.refs === 0) {
-    _loadingGroups.delete(group.key);
-    group.operation?.succeed({ dismissMs: 0 });
-  }
-  _loadingCount = _loadingOperations.length;
-  _loadingMessage = _loadingOperations[_loadingCount - 1]?.group.label || '';
-  if (_loadingCount === 0) {
-    clearTimeout(_loadingTimer);
-    _loadingTimer = null;
-    if (_loadingVisible) _hideLoadingUi();
-  } else if (_loadingVisible) _renderLoadingUi(_loadingMessage);
-}
-
-function hideLoadingMessage(msg) {
-  const expected = _loadingText(msg);
-  const current = [..._loadingOperations].reverse().find(lease => lease.getState()?.label === expected);
-  if (!current) return false;
-  hideLoading(current);
-  return true;
-}
-
-function trackIframeLoading(iframe, msg, opts) {
-  const options = opts || {};
-  if (!iframe) return;
-  // A replaced iframe with the same id is still the same visible loading slot.
-  const key = iframe.id || iframe;
-  _iframeLoadingTrackers.get(key)?.();
-  if (options.silent || options.skipGlobalUi) return;

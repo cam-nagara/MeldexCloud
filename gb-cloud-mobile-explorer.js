@@ -17,7 +17,8 @@
     ['リスト', 'list', 'list'],
     ['グリッド', 'grid', 'grid3x3'],
     ['ウォーターフォール', 'waterfall', 'layoutGrid'],
-    ['横並び', 'hflow', 'galleryHorizontal'],
+    ['高さ揃え', 'hflow', 'galleryHorizontal'],
+    ['幅揃え', 'vflow', 'galleryVertical'],
   ];
   let _mode = 'tree';
   let _layout = _normalizeLayout(_readLayoutStorage());

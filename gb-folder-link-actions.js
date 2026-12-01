@@ -42,6 +42,15 @@
     return slash >= 0 ? normalized.slice(0, slash) : '';
   }
 
+  function movePayload(item, destination) {
+    return {
+      path: item.path,
+      ...(item.provider_id ? { expected_provider_id: item.provider_id } : {}),
+      dest_folder: destination,
+      conflict_policy: 'error',
+    };
+  }
+
   function registerFileMoveHistory(records, options = {}) {
     const moves = (records || []).filter(item => item?.oldPath && item?.newPath && item.oldPath !== item.newPath)
       .map(item => ({
@@ -49,6 +58,7 @@
         oldParent: item.oldParent != null ? _normalizePath(item.oldParent) : _parentPath(item.oldPath),
         newParent: item.newParent != null ? _normalizePath(item.newParent) : _parentPath(item.newPath),
         currentPath: item.currentPath || item.newPath,
+        providerId: item.providerId || item.item?.provider_id,
         applied: item.applied !== false,
       }));
     if (!moves.length || typeof historyPush !== 'function') return false;
@@ -60,6 +70,8 @@
         { delayMs: 0, kind: 'file-move-history' },
       );
       const failures = [];
+      const touchedFolders = new Set();
+      let panelRefreshRequired = false;
       let processed = 0;
       // 件数が多い時は、戻し先のフォルダごとに、まとめての移動（/outliner/move-batch）へ分けて送る
       // （結果は1件ずつ受け取る。成功した分だけ状態を進めるのは従来と同じ）。
@@ -70,6 +82,7 @@
         const destination = destinationOf(move);
         if (!pendingByDestination.has(destination)) pendingByDestination.set(destination, []);
         const source = { path: move.currentPath };
+        if (move.providerId) source.provider_id = move.providerId;
         move._historySource = source;
         pendingByDestination.get(destination).push(source);
       });
@@ -93,18 +106,18 @@
         }
         const from = move.currentPath;
         const destination = destinationOf(move);
+        touchedFolders.add(_parentPath(from));
+        touchedFolders.add(destination);
         const mover = movers.get(destination) || null;
         const historySource = move._historySource;
         delete move._historySource;
         try {
           const response = mover && historySource
             ? await mover.post(historySource, destination)
-            : await apiPost('/outliner/move', {
-              path: from,
-              dest_folder: destination,
-              conflict_policy: 'error',
-            });
+            : await apiPost('/outliner/move', movePayload(historySource, destination));
           move.currentPath = response?.new_path || ((destination ? destination + '/' : '') + from.split('/').pop());
+          touchedFolders.add(_parentPath(move.currentPath));
+          if (response?.provider_id) move.providerId = response.provider_id;
           move.applied = !undo;
           try {
             if (typeof renameAppPathReferences === 'function') {
@@ -117,15 +130,20 @@
             if (typeof handleRelocateResponse === 'function') handleRelocateResponse(response);
             // 1件戻すごとに、開いているパネルとツリーへすぐ反映する（全部の後の読み直しまで待たせない。
             // 待たせると、取り消しの途中ではファイルが消えたままに見えていた: 2026-11-24 利用者の報告）。
-            const label = response?.new_name || move.name || move.item?.name || '';
+            const sameFilename = from.split(/[\\/]/).pop() === move.currentPath.split(/[\\/]/).pop();
+            const label = (sameFilename && move.item?.name) || response?.new_name || move.name || '';
             // まとめて送った分は、塊ごとに1回だけ表示へ反映する（ツリーは最後に戻し先・戻し元のフォルダを読み直す）
             unappliedMoves.push({ oldPath: from, newPath: move.currentPath, name: label,
-              item: { ...(move.item || {}), name: label, type: move.type || move.item?.type || 'file', path: move.currentPath } });
+              item: { ...(move.item || {}), name: label, type: move.type || move.item?.type || 'file',
+                path: move.currentPath, provider_id: move.providerId } });
             applyMovesToView(mover, historySource);
             if (!mover?.batched && typeof _outlinerApplyCommittedMove === 'function') {
               _outlinerApplyCommittedMove(from, move.currentPath, label, response?.file_id || move.fileId || move.item?.file_id);
             }
-          } catch (error) { console.warn('[Meldex] 履歴操作後のパス更新に失敗しました', error); }
+          } catch (error) {
+            panelRefreshRequired = true;
+            console.warn('[Meldex] 履歴操作後のパス更新に失敗しました', error);
+          }
         } catch (error) {
           failures.push({ path: from, error });
           if (mover?.batched && mover.isChunkEnd(historySource)) applyMovesToView(null, null);
@@ -142,7 +160,31 @@
           : `${processed - failures.length}件をもう一度移動しました` + (failures.length ? `・${failures.length}件は移動できませんでした` : ''),
         details: failures,
       });
-      const refreshOutcome = await refreshHistoryView(options);
+      const uncertain = [...movers.values()].some(mover => mover.uncertain)
+        || failures.some(item => !Number(item.error?.status || item.error?.httpStatus));
+      const panelUpdated = !panelRefreshRequired && failures.length === 0 && typeof _folderApplyCommittedMoves === 'function'
+        && (typeof _folderBrowseIncomplete === 'undefined' || !_folderBrowseIncomplete)
+        && !global._archiveBrowseContext
+        && (typeof isFolderSubfolderContentsEnabled !== 'function' || !isFolderSubfolderContentsEnabled());
+      const reconcile = async () => {
+        let refreshed = false;
+        if (options.refreshMoveFolders && !uncertain && typeof _outlinerTrySyncMoveFolders === 'function') {
+          try { refreshed = await _outlinerTrySyncMoveFolders([...touchedFolders], { panelUpdated }); }
+          catch (error) { console.warn('[Meldex] 履歴後の一覧差分を反映できませんでした', error); }
+        }
+        return refreshed || await refreshHistoryView(options);
+      };
+      // The panel already shows every committed move. Confirming the listings
+      // reads each touched folder again (a Dropbox round trip each in Cloud,
+      // once its short listing cache has expired), so it follows the result
+      // instead of holding the Undo/Redo and the history buttons.
+      if (panelUpdated && !uncertain) {
+        void reconcile().then(outcome => {
+          if (outcome?.historyWarning && typeof showStatus === 'function') showStatus(outcome.historyWarning, true);
+        }, error => console.warn('[Meldex] 履歴後の一覧の照合に失敗しました', error));
+        return true;
+      }
+      const refreshOutcome = await reconcile();
       if (refreshOutcome?.historyWarning && typeof showStatus === 'function') showStatus(refreshOutcome.historyWarning, true);
       if (failures.length) throw new Error(`${failures.length}件の移動に失敗しました。成功分は保持し、残りを再試行できます`);
       // 共通履歴は戻り値の historyWarning を最後の表示に使う。返さないと「↩ 操作名」で
@@ -378,7 +420,7 @@
     };
     const mover = mode === 'cut' && typeof _folderCreateMover === 'function'
       ? _folderCreateMover(items, destFolder, { skip: cutSkip })
-      : { batched: false, uncertain: false, post: item => apiPost('/outliner/move', { path: item.path, dest_folder: destFolder, conflict_policy: 'error' }), isChunkEnd: () => true, unclaimed: () => [] };
+      : { batched: false, uncertain: false, post: item => apiPost('/outliner/move', movePayload(item, destFolder)), isChunkEnd: () => true, unclaimed: () => [] };
     // 表示への反映は、まとめて送った分は塊ごとに1回
     let unappliedMoves = [];
     const applyMovesToView = item => {
@@ -440,7 +482,8 @@
           const newPath = res?.new_path || item.path;
           pastedPaths.push(newPath);
           executedMoves.push({ oldPath, newPath, currentPath: newPath, applied: true, item, oldParent: itemParent,
-            name: res?.new_name || item.name, type: item.type, fileId: res?.file_id || item.file_id });
+            name: res?.new_name || item.name, type: item.type, fileId: res?.file_id || item.file_id,
+            providerId: res?.provider_id || item.provider_id });
           unappliedMoves.push(executedMoves[executedMoves.length - 1]);
           applyMovesToView(item);
           // ツリーは、まとめて送った時は最後に移動元・移動先のフォルダを差分で読み直す（下の refresh）
@@ -479,7 +522,7 @@
       const newPath = res?.new_path || source.path;
       pastedPaths.push(newPath);
       executedMoves.push({ oldPath: source.path, newPath, currentPath: newPath, applied: true, item: source,
-        oldParent: source.parent || '', fileId: res?.file_id || source.file_id });
+        oldParent: source.parent || '', fileId: res?.file_id || source.file_id, providerId: res?.provider_id || source.provider_id });
       unappliedMoves.push(executedMoves[executedMoves.length - 1]);
     });
     if (unappliedMoves.length) onSurface(() => {
@@ -527,9 +570,34 @@
     const panelReflected = mode === 'copy' && executedCopies.length > 0 && executedCopies.every(copy => copy.panelReflected)
       && onSurface(() => typeof _folderPath !== 'undefined' && typeof _folderDropPathsEqual === 'function' && _folderDropPathsEqual(_folderPath, destFolder)
         && executedCopies.every(copy => _folderItems.some(item => _folderDropPathsEqual(item.path, copy.newPath))));
+    let moveSynced = false;
+    if (mode === 'cut' && options.refreshMoveFolders && executedMoves.length && !failed.length && !mover.uncertain
+        && typeof _outlinerTrySyncMoveFolders === 'function') {
+      const movePanelReflected = onSurface(() => typeof _folderPath !== 'undefined'
+        && typeof _folderDropPathsEqual === 'function' && _folderDropPathsEqual(_folderPath, destFolder)
+        && (typeof _folderBrowseIncomplete === 'undefined' || !_folderBrowseIncomplete)
+        && !global._archiveBrowseContext && !global.MeldexFolderLarge?.active?.()
+        && (typeof isFolderSubfolderContentsEnabled !== 'function' || !isFolderSubfolderContentsEnabled())
+        && executedMoves.every(move => _folderItems.some(item => _folderDropPathsEqual(item.path, move.newPath)
+          && (!move.providerId || move.providerId === item.provider_id))));
+      if (movePanelReflected) {
+        const touched = new Set([destFolder, ...executedMoves.map(move => _parentPath(move.oldPath))]);
+        try {
+          moveSynced = await _outlinerTrySyncMoveFolders([...touched], { panelUpdated: true });
+          if (moveSynced) onSurface(() => {
+            if (typeof renderFolderGrid === 'function' && _folderDropPathsEqual(_folderPath, destFolder)) {
+              renderFolderGrid({ preserveSelectedPaths: pastedPaths.filter(Boolean) });
+            }
+          });
+        } catch (error) {
+          moveSynced = false;
+          console.warn('[Meldex] 移動後の一覧差分を反映できませんでした', error);
+        }
+      }
+    }
     // 確定したコピーは追加時に選択まで描く。選択だけのために全カードを作り直さない。
     // 履歴のrefreshは従来通り。保存直後だけ、確定したカードを保持したままツリーを照合する。
-    if (refresh) await refresh(pastedPaths.filter(Boolean), panelReflected ? { refreshFolder: false, treeFolders: [destFolder] } : undefined);
+    if (refresh && !moveSynced) await refresh(pastedPaths.filter(Boolean), panelReflected ? { refreshFolder: false, treeFolders: [destFolder] } : undefined);
 
     if (failed.length) {
       if (typeof showStatus === 'function') showStatus((pastedPaths.length || 0) + ' 件を貼り付け、' + failed.length + ' 件は失敗しました', true);

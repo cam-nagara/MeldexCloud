@@ -568,7 +568,7 @@ function _bdAddLinkedTabToExactPane(targetPaneId, entry, tabState) {
 
 // 表示中のタブそのものを開き先へ切り替える。切り替えられた場合はそのタブIDを返す。
 // ロック中のパネル、タブが1つも無いパネル、固定タブは対象外（従来どおり新しいタブを足す）。
-function _bdRetargetActiveTabInPane(targetPaneId, targetPane, entry, tabState) {
+function _bdRetargetActiveTabInPane(targetPaneId, targetPane, entry, tabState, options) {
   if (typeof GBTabs === 'undefined' || typeof GBTabs.updateTab !== 'function') return '';
   if (typeof GBLayout?.isPaneLocked === 'function' && GBLayout.isPaneLocked(targetPaneId)) return '';
   const tabs = targetPane?.tabs || [];
@@ -594,7 +594,8 @@ function _bdRetargetActiveTabInPane(targetPaneId, targetPane, entry, tabState) {
     targetPaneId,
     activeTab.id,
     { label: entry.label, type: entry.type, path: entry.path, state: tabState },
-    { activate: true },
+    // 前の部品の保存は呼出元（openLinkedPathInMainPane）が確認済み。片付けは updateTab が行う。
+    { activate: true, componentFlushed: options?.componentFlushed === true },
   );
   if (!updated) return '';
   if (typeof _forcedNavPush === 'function') {
@@ -605,9 +606,7 @@ function _bdRetargetActiveTabInPane(targetPaneId, targetPane, entry, tabState) {
       ...(tabState || {}),
     }, targetPaneId);
   }
-  if (typeof GBPaneBridge !== 'undefined' && typeof GBPaneBridge.refreshPaneAfterTabSwitch === 'function') {
-    GBPaneBridge.refreshPaneAfterTabSwitch(targetPaneId);
-  }
+  // パネルの描き直しは updateTab が1回だけ行う（ここで重ねるとツールバーが二重に組まれ得る）。
   return activeTab.id;
 }
 
@@ -644,7 +643,7 @@ function _bdActivateNavEntryInPane(targetPaneId, entry, options) {
   // 開いているタブを開き先へ切り替える（新しいタブを増やさない）。
   // 同じシートを何度も開くとタブが際限なく増えるため、メインパネルで開く経路で使う。
   if (!existingTab && options?.reuseActiveTab === true) {
-    const reusedTabId = _bdRetargetActiveTabInPane(targetPaneId, targetPane, entry, tabState);
+    const reusedTabId = _bdRetargetActiveTabInPane(targetPaneId, targetPane, entry, tabState, options);
     if (reusedTabId) {
       if (!preserveActivePane && typeof GBLayout.setActivePane === 'function') GBLayout.setActivePane(targetPaneId, { sync: true });
       return true;
@@ -789,6 +788,19 @@ function _bdMainPaneIdForLinkedOpen() {
   return (typeof GBLayout !== 'undefined' ? GBLayout.activePane : '') || '';
 }
 
+// 表示中のタブを開き替える場合だけ、その画面部品の未保存分を保存する。
+// 戻り値: true=保存を確認した / false=保存できなかった / null=開き替えではない。
+async function _bdFlushMainTabBeforeRetarget(paneId, entry) {
+  if (typeof GBTabs === 'undefined' || typeof GBTabs.flushTabBeforeRetarget !== 'function') return null;
+  const pane = GBLayout?.findNode?.(GBLayout.root, paneId)?.node;
+  const tabs = pane?.tabs || [];
+  if (!tabs.length || tabs.some(tab => tab.type === entry.type && tab.path === entry.path)) return null;
+  if (typeof GBLayout.isPaneLocked === 'function' && GBLayout.isPaneLocked(paneId)) return null;
+  const activeTab = tabs[Math.min(Math.max(pane.activeTabIndex || 0, 0), tabs.length - 1)];
+  if (!activeTab || activeTab.pinned) return null;
+  return await GBTabs.flushTabBeforeRetarget(paneId, activeTab.id, { type: entry.type, path: entry.path });
+}
+
 async function openLinkedPathInMainPane(path, label, options) {
   const opts = options || {};
   if (!path) return false;
@@ -808,11 +820,15 @@ async function openLinkedPathInMainPane(path, label, options) {
     }
     return false;
   }
-  // メインパネルで開くときは、表示中のタブをそのまま開き先へ切り替える（タブを増やさない）
+  // メインパネルで開くときは、表示中のタブをそのまま開き先へ切り替える（タブを増やさない）。
+  // 開き替える前の画面の未保存分を先に保存し、保存できなければタブを切り替えない。
+  const flushed = await _bdFlushMainTabBeforeRetarget(paneId, entry);
+  if (flushed === false) return false;
   return _bdActivateNavEntryInPane(paneId, entry, {
     forceTargetPane: true,
     preserveActivePane: false,
     reuseActiveTab: true,
+    componentFlushed: flushed === true,
   });
 }
 

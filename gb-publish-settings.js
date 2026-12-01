@@ -16,7 +16,7 @@ function getCurrentPublishContext() {
   // シートは「今シートを表示している時」だけ公開対象にする。以前は、一度ギャラリー等のビューで開いた
   // シートがあると、ノートを表示していてもシートを公開対象と判定し、ノートの公開が
   // 「表示中の対象と公開種別が一致しません」で止まっていた。
-  const sheetViews = ['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph', 'form'];
+  const sheetViews = ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'form'];
   if (state.currentDbPath && sheetViews.includes(state?.view)) {
     return { kind: 'database', label: state.currentDbPath.split('/').pop() || 'シート', path: state.currentDbPath };
   }

@@ -197,6 +197,22 @@
     padding: 10px max(12px, env(safe-area-inset-right)) calc(118px + var(--cloud-mobile-safe-bottom, 0px)) max(12px, env(safe-area-inset-left));
   }
 
+  /* 幅揃え: 2段の段組みに上から下へ積み、サムネイルの高さは画像の縦横比なり */
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] .cloud-mobile-explorer-list[data-layout="vflow"] {
+    column-count: 2;
+    column-gap: 8px;
+    padding: 10px max(12px, env(safe-area-inset-right)) calc(118px + var(--cloud-mobile-safe-bottom, 0px)) max(12px, env(safe-area-inset-left));
+  }
+
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] .cloud-mobile-explorer-list[data-layout="vflow"] .cloud-mobile-explorer-row-icon:has(img) {
+    aspect-ratio: auto;
+  }
+
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] .cloud-mobile-explorer-list[data-layout="vflow"] .cloud-mobile-explorer-row-icon img {
+    height: auto;
+    object-fit: contain;
+  }
+
   body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] .cloud-mobile-explorer-list[data-layout="hflow"] {
     display: flex;
     align-items: stretch;
@@ -359,6 +375,15 @@
     height: 100%;
     display: block;
     object-fit: cover;
+  }
+
+  /* グリッドの枠はファイルの種類によらず正方形（M-025）。画像は切らずに収める */
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] .cloud-mobile-explorer-list[data-layout="grid"] .cloud-mobile-explorer-row-icon {
+    aspect-ratio: 1 / 1;
+  }
+
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] .cloud-mobile-explorer-list[data-layout="grid"] .cloud-mobile-explorer-row-icon img {
+    object-fit: contain;
   }
 
   body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] .cloud-mobile-explorer-list:not([data-layout="list"]) .cloud-mobile-explorer-row-main {

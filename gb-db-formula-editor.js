@@ -52,8 +52,8 @@
   const HELP = '列の値を使って計算します。列は prop("列名") で書き、「列」「関数」から選んで入れられます。入力中も候補が出ます（↑↓で選んでEnter）。';
 
   function escHtml(value) {
-    if (typeof global.esc === 'function') return global.esc(value);
-    return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    // 共通のHTMLエスケープ（gb-escape.js）を使う。
+    return global.MeldexEscape.html(value ?? '');
   }
 
   function icon(name, size) {

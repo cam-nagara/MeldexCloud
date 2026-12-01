@@ -322,6 +322,8 @@
   }
 
   async function _scan(provider, remoteManifests) {
+    const generation = _runtimeMode() === 'dropbox' ? publicationGeneration : null;
+    if (generation !== null && foregroundWork) await _publicationTurn(provider, generation);
     const listing = await _listFiles(provider);
     const files = listing.files;
     const existing = new Map((await store().list()).map(row => [row.document_id, row]));
@@ -346,6 +348,9 @@
         && Number(current?.metadata?.source_modified_ms || 0) === modifiedMs;
       let artifact = current;
       if (!unchanged) {
+        if (generation !== null && (foregroundWork || generation !== publicationGeneration)) {
+          await _publicationTurn(provider, generation);
+        }
         let text = '';
         if (contract().kindForPath(file.path) !== 'image' && Number(file.size || 0) <= MAX_TEXT_BYTES) {
           try { text = await provider.readText(file.path); } catch (error) {
@@ -378,6 +383,9 @@
       if (index % 20 === 0) await _yield();
     }
     const eventMs = Date.now();
+    if (generation !== null && (foregroundWork || generation !== publicationGeneration)) {
+      await _publicationTurn(provider, generation);
+    }
     if (listing.complete) {
       Object.entries(manifest.documents).forEach(([docId, record]) => {
         if (portableSeen.has(docId) || record.deleted) return;

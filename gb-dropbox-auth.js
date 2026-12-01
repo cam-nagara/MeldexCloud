@@ -1076,7 +1076,8 @@
     const key = await _readFolderKey(path, options);
     const cached = _readFolderCache.get(key);
     if (!options?.freshMissingCheck && cached?.until > Date.now()) return cached.entries;
-    const pending = _readFolderPending.get(key);
+    const pendingKey = options?.directFolderRead ? JSON.stringify([...JSON.parse(key), 'direct']) : key;
+    const pending = _readFolderPending.get(pendingKey);
     if (pending) return pending;
     const generation = _readFolderGeneration;
     const promise = (async () => {
@@ -1084,14 +1085,16 @@
       // Recursively forcing fresh checks of every ancestor turns each history,
       // signature and lease read into a chain back to the account root. It also
       // prevents a remotely created parent from overriding cached absence.
-      if (path && !options?.freshMissingCheck && await _isMissingReadPath(path, options)) return new Map();
+      if (path && !options?.directFolderRead && !options?.freshMissingCheck
+          && await _isMissingReadPath(path, options)) return new Map();
       let payload;
       try {
         payload = await apiRpc('files/list_folder', { path, recursive: false, include_deleted: false }, { namespaceKind });
       } catch (error) {
         // Only an actual missing parent proves absence. Permission, transport
         // and authentication failures must still reach the save caller.
-        if (options?.freshMissingCheck && /^path\/not_found(?:\/|$)/i.test(String(error?.message || ''))) return new Map();
+        if ((options?.directFolderRead || options?.freshMissingCheck) && error?.httpStatus === 409
+            && /^path\/not_found(?:\/|$)/i.test(String(error?.message || ''))) return new Map();
         throw error;
       }
       const entries = new Map();
@@ -1103,15 +1106,15 @@
         if (!payload.cursor) throw new Error('Dropboxのフォルダ一覧に継続カーソルがありません');
         payload = await apiRpc('files/list_folder/continue', { cursor: payload.cursor }, { namespaceKind });
       }
-      if (generation === _readFolderGeneration && _readFolderPending.get(key) === promise && entries.size <= 4096) {
+      if (generation === _readFolderGeneration && _readFolderPending.get(pendingKey) === promise && entries.size <= 4096) {
         if (_readFolderCache.size >= 128) _readFolderCache.delete(_readFolderCache.keys().next().value);
         _readFolderCache.set(key, { entries, until: Date.now() + 30000, at: Date.now() });
       }
       return entries;
     })();
-    _readFolderPending.set(key, promise);
+    _readFolderPending.set(pendingKey, promise);
     try { return await promise; }
-    finally { if (_readFolderPending.get(key) === promise) _readFolderPending.delete(key); }
+    finally { if (_readFolderPending.get(pendingKey) === promise) _readFolderPending.delete(pendingKey); }
   }
 
   async function _isMissingReadPath(path, options) {
@@ -1173,6 +1176,24 @@
       });
     }
     throw new Error('Dropboxへもう一度接続してください');
+  }
+
+  async function waitForFilesChange(cursor, signal) {
+    // Dropbox's notify host accepts the authorized list cursor without OAuth
+    // headers. The subsequent list_folder/continue still requires a session.
+    const response = await fetch('https://notify.dropboxapi.com/2/files/list_folder/longpoll', {
+      method: 'POST',
+      credentials: 'omit',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cursor, timeout: 30 }),
+      signal,
+    });
+    if (response.ok) return response.json();
+    const detail = await _readDropboxError(response);
+    throw Object.assign(new Error(String(detail)), {
+      httpStatus: response.status,
+      retryAfterSeconds: Number(response.headers.get('Retry-After')) || 0,
+    });
   }
 
   // 画像の縮小表示をまとめて取る（1回で最大25件）。1枚ごとに「親フォルダの一覧・ファイルの確認・縮小表示」の
@@ -1337,6 +1358,7 @@
     getPathRootHeader,
     resolveFileLocation,
     apiRpc,
+    waitForFilesChange,
     apiContent,
     apiThumbnailBatch,
     readFolderEntries: _readFolderEntries,

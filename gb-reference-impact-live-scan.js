@@ -3,6 +3,7 @@
   'use strict';
   const MAX_FILES = 20000;
   const MAX_BYTES = 256 * 1024 * 1024;
+  const lastRevisionScan = new WeakMap();
 
   function isTextLikePath(path) {
     const lower = String(path || '').toLowerCase();
@@ -44,6 +45,43 @@
     return offsets.size;
   }
 
+  function gramHash(text, offset) {
+    let hash = 0x811c9dc5;
+    for (let index = offset; index < offset + 4; index++) {
+      hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193);
+    }
+    return (hash ^ hash >>> 16) >>> 0;
+  }
+
+  function referenceFilter(body, encodedBody) {
+    if (body.length > 128 * 1024) return null;
+    const size = Math.min(8192, Math.max(32, 2 ** Math.ceil(Math.log2(body.length || 1))));
+    const bytes = new Uint8Array(size);
+    const mask = size * 8 - 1;
+    for (const text of (body === encodedBody ? [body] : [body, encodedBody])) {
+      for (let offset = 0; offset + 4 <= text.length; offset++) {
+        const bit = gramHash(text, offset) & mask;
+        bytes[bit >>> 3] |= 1 << (bit & 7);
+      }
+    }
+    return bytes;
+  }
+
+  // The filter can prove absence. Presence always goes through the original
+  // exact matcher, including encoded paths and conservative plain-text hits.
+  function mayContainReference(bytes, terms) {
+    if (!(bytes instanceof Uint8Array) || bytes.length < 32 || bytes.length > 8192
+        || (bytes.length & (bytes.length - 1))) return true;
+    const mask = bytes.length * 8 - 1;
+    return terms.some(term => {
+      for (let offset = 0; offset + 4 <= term.length; offset++) {
+        const bit = gramHash(term, offset) & mask;
+        if (!(bytes[bit >>> 3] & (1 << (bit & 7)))) return false;
+      }
+      return true;
+    });
+  }
+
   async function query(options) {
     if (typeof options?.listFiles !== 'function' || typeof options?.readTextBounded !== 'function'
         || typeof options?.statSize !== 'function' || typeof options?.isTextLike !== 'function') {
@@ -70,7 +108,7 @@
       if (folderPrefixes.some(prefix => path.startsWith(prefix))) targets.add(path);
     }
     const sources = [];
-    let bytes = 0;
+    let bytes = 0, reusedFiles = 0;
     const maxBytes = Number(options.maxBytes || MAX_BYTES);
     const candidates = [];
     let declaredBytes = 0;
@@ -86,30 +124,78 @@
     }
     // 読取上限を各ファイルへ配分してから最大4件を並行する。合計のメモリ上限を4倍にしない。
     const slack = candidates.length ? Math.floor((maxBytes - declaredBytes) / candidates.length) : 0;
-    const targetRecords = [...targets].map(target => ({ target, assetId: requested.find(row => row.path === target)?.assetId || '' }));
+    const assetIds = new Map();
+    for (const row of requested) if (!assetIds.has(row.path)) assetIds.set(row.path, row.assetId);
+    const targetRecords = [...targets].sort().map(target => ({
+      target, assetId: assetIds.get(target) || '',
+      encoded: [...new Set([encodeURIComponent(target), encodeURI(target)]
+        .map(_canonicalQueryEncoding).filter(value => value && value !== target))],
+    }));
+    // Retain only the last query's occurrence counts. A fresh enumeration of
+    // Dropbox versions is still required on each confirmation.
+    const scope = options.revisionCache?.scope;
+    const owner = scope && options.revisionCache?.owner;
+    const cached = owner && lastRevisionScan.get(owner);
+    const queryHash = owner && targetRecords.length <= 500
+      ? await _sha256(JSON.stringify([scope, targetRecords.map(({ target, assetId }) => [target, assetId])]))
+      : '';
+    const persistent = queryHash && cached?.scope !== scope && options.revisionCache?.loadSummaries
+      ? await options.revisionCache.loadSummaries() : null;
+    const previous = queryHash && cached?.scope === scope
+      ? cached.records : (persistent instanceof Map ? persistent : null);
+    const terms = [...new Set(targetRecords.flatMap(({ target, assetId, encoded }) =>
+      [target, assetId, ...encoded]).filter(Boolean))];
+    const nextRecords = new Map();
+    const newSummaries = new Map();
+    let retainedCounts = 0;
+    let retainedFilterBytes = 0;
+    const encoder = new TextEncoder();
+
     const scanFile = async ({ path, size }) => {
       const budget = size + slack;
-      const content = String(await options.readTextBounded(path, budget) || '');
-      const canonicalQueryContent = _canonicalQueryEncoding(content);
-      const actualBytes = new TextEncoder().encode(content).byteLength;
-      bytes += actualBytes;
-      if (actualBytes > budget || bytes > maxBytes) {
+      const revision = queryHash && options.revisionCache.getRevision(path);
+      let summary = revision && previous?.get(path);
+      let retained = summary;
+      const verified = summary?.format === 1 && summary.scope === scope && summary.revision === revision
+        && Number.isSafeInteger(summary.bytes) && summary.bytes >= 0
+        && Number.isSafeInteger(summary.count) && summary.count >= 0 && Array.isArray(summary.targetCounts);
+      if (verified && summary.queryHash === queryHash) {
+        reusedFiles += 1;
+      } else if (verified && !mayContainReference(summary.filter, terms)) {
+        summary = { ...summary, queryHash, count: 0, targetCounts: [] };
+        reusedFiles += 1;
+      } else {
+        const content = String(await options.readTextBounded(path, budget) || '');
+        const canonicalQueryContent = _canonicalQueryEncoding(content);
+        const targetCounts = [];
+        let count = 0;
+        for (const { target, assetId, encoded } of targetRecords) {
+          const targetCount = _countOffsets(content, [target, assetId]) + _countOffsets(canonicalQueryContent, encoded);
+          if (targetCount) targetCounts.push([target, targetCount]);
+          count += targetCount;
+        }
+        summary = { format: 1, scope, queryHash, revision, bytes: encoder.encode(content).byteLength,
+          count, targetCounts, filter: revision ? referenceFilter(content, canonicalQueryContent) : null };
+        retained = summary;
+        if (revision) newSummaries.set(path, summary);
+      }
+      bytes += summary.bytes;
+      if (summary.bytes > budget || bytes > maxBytes) {
         throw Object.assign(new Error('参照影響の読取上限を超えました'), { status: 503 });
       }
-      let count = 0;
-      const targetCounts = [];
-      for (const { target, assetId } of targetRecords) {
-        const rawCount = _countOffsets(content, [target, assetId]);
-        const encoded = [...new Set([encodeURIComponent(target), encodeURI(target)]
-          .map(_canonicalQueryEncoding).filter(value => value && value !== target))];
-        const targetCount = rawCount + _countOffsets(canonicalQueryContent, encoded);
-        if (targetCount) targetCounts.push([target, targetCount]);
-        count += targetCount;
+      const footprint = retained?.filter?.byteLength || 0;
+      if (revision && retainedCounts + retained.targetCounts.length <= 30000
+          && retainedFilterBytes + footprint <= 16 * 1024 * 1024) {
+        nextRecords.set(path, retained);
+        retainedCounts += retained.targetCounts.length;
+        retainedFilterBytes += footprint;
+      } else {
+        newSummaries.delete(path);
       }
-      if (count) sources.push({
+      if (summary.count) sources.push({
         source_path: path, source_asset_id: '',
         display_name: options.displayName ? options.displayName(path) : path.split('/').pop(),
-        exists: true, entry_type: '', occurrence_count: count, target_counts: targetCounts,
+        exists: true, entry_type: '', occurrence_count: summary.count, target_counts: summary.targetCounts,
       });
     };
     let cursor = 0, failure = null;
@@ -120,6 +206,15 @@
       }
     }));
     if (failure) throw failure;
+    if (queryHash) {
+      if (await options.revisionCache.isCurrent?.() === false) {
+        throw Object.assign(new Error('参照影響の確認中に接続先が変わりました'), { status: 409 });
+      }
+      lastRevisionScan.set(owner, { scope, records: nextRecords });
+      if (newSummaries.size && options.revisionCache?.saveSummaries) {
+        await options.revisionCache.saveSummaries(newSummaries);
+      }
+    }
     sources.sort((a, b) => a.source_path.localeCompare(b.source_path, 'ja', { sensitivity: 'base' }));
     const graphRevision = await _sha256(JSON.stringify({
       targets: [...targets].sort(),
@@ -130,7 +225,7 @@
       occurrenceCount: sources.reduce((sum, row) => sum + row.occurrence_count, 0),
       sources: sources.slice(0, 50), truncatedSources: sources.length > 50, unchecked: [],
       graphRevision,
-      coverage: { status: 'complete', mode: 'live-scan', scannedFiles: files.length, scannedBytes: bytes },
+      coverage: { status: 'complete', mode: 'live-scan', scannedFiles: files.length, scannedBytes: bytes, reusedFiles },
     };
   }
   window.MeldexReferenceImpactLiveScan = Object.freeze({ query, isTextLikePath, MAX_FILES, MAX_BYTES });

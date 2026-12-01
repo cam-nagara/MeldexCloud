@@ -1515,7 +1515,7 @@ function _appendRpAnnotationActionItems(container, a) {
     color.dataset.rpAnnAction = 'highlight-color';
     color.addEventListener('click', event => {
       event.stopPropagation();
-      const card = document.querySelector(`[data-ann-card-id="${CSS.escape(String(a.id || ''))}"]`);
+      const card = document.querySelector(`[data-ann-card-id="${MeldexEscape.cssIdent(String(a.id || ''))}"]`);
       const rect = (card || document.querySelector('[data-annotation-toolbar]'))?.getBoundingClientRect();
       if (!window.GBAnnotationRecolor) return;
       void window.GBAnnotationRecolor.open({ id: a.id, targetPath: a.target_path, label: 'アノテート: ハイライトの色',
@@ -1539,7 +1539,7 @@ function _appendRpAnnotationActionItems(container, a) {
     colorBtn.dataset.testid = `rp-ann-recolor-${a.id || 'unknown'}`;
     colorBtn.addEventListener('click', event => {
       event.stopPropagation();
-      const card = document.querySelector(`[data-ann-card-id="${CSS.escape(String(a.id || ''))}"]`);
+      const card = document.querySelector(`[data-ann-card-id="${MeldexEscape.cssIdent(String(a.id || ''))}"]`);
       const rect = (card || document.getElementById('rp-ann-list'))?.getBoundingClientRect();
       const surfaces = window.GBAnnotationSurfaces;
       void window.GBAnnotationRecolor.open({ id: a.id, targetPath: a.target_path,

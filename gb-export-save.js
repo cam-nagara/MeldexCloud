@@ -508,8 +508,10 @@ const MeldexExportSave = (() => {
     // Cloud版: Meldexの保存先（Dropbox）へ直接書く。50MBを超える画像は別ファイルの
     // 資産フォルダが要るが、Cloud版はまだ資産フォルダを書けないため止める。
     if (checked.assets.length) {
-      if (typeof showStatus === 'function') {
-        showStatus('50MBを超える画像を含むため、Cloud版では公開できません。デスクトップ版で公開してください', true);
+      if (typeof window.showSurfaceUnavailable === 'function') {
+        window.showSurfaceUnavailable('50MBを超える画像を含む公開', 'desktop');
+      } else if (typeof showStatus === 'function') {
+        showStatus('50MBを超える画像を含む公開はデスクトップ版で利用できます', true);
       }
       return false;
     }

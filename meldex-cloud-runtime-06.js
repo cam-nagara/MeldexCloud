@@ -5023,7 +5023,7 @@
       // 保存の反映だけでセル・範囲選択や編集中のDOMを破棄しない。
       if (visibleBefore === visibleAfter) return;
       const mode = ctx.viewMode || 'pivot';
-      if (mode === 'gallery') global.renderGallery?.(ctx);
+      if (mode === 'gallery' || mode === 'blog') global.renderGallery?.(ctx);
       else if (mode === 'kanban') global.renderKanban?.(ctx);
       else if (mode === 'gantt') global.renderGantt?.(ctx);
       else if (['timeline', 'calendar', 'tasks', 'shifts'].includes(mode)) global.renderTimeline?.(ctx);
@@ -11768,7 +11768,8 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
     if (!root) return [];
     let source = root;
     if (typeof html === 'string' && html !== root.innerHTML) {
-      source = document.createElement('div'); source.innerHTML = html;
+      // 取り消し用の写しは画面に出さない。画像の読み込みや属性の処理を起こさない別文書で読む。
+      source = new DOMParser().parseFromString(String(html), 'text/html').body;
     }
     return Array.from(source.querySelectorAll('.meldex-note-embed')).flatMap(element => {
       const runtimeId = _runtimeIdForElement(element), block = models.get(runtimeId);
@@ -15853,7 +15854,10 @@ const GBLayout = (() => {
     if (!main) return;
     const docks = _FIXED_DOCK_ROLES
       .map(role => _findFixedRailPanelset(_root, role)).filter(dock => dock && !dock.collapsed);
-    if (!docks.length) return;
+    if (!docks.length) {
+      _ensureMainSheetBesideSubpanel(main);
+      return;
+    }
     // 極端に狭いまま開いているもの（古い保存値など）は、文書の幅を削らない範囲で最低幅へ戻す。
     // 読み込み直後の1回だけ行う。毎回行うと、利用者が境界線のドラッグで細くした幅まで戻してしまう。
     const normalizeNarrow = !_fixedDockWidthsNormalized;
@@ -15884,6 +15888,51 @@ const GBLayout = (() => {
       if (room <= 1) continue;
       _setFixedDockPx(dock, dockWidth - Math.min(room, minimum - mainWidth), allocation);
     }
+    _ensureMainSheetBesideSubpanel(main);
+  }
+
+  // ==== サブパネルを開いた時のメインのシートの幅（2026-12-01 利用者判断） ====
+  // メインがシートを表示している時、サブパネルを開いてもメインを「固定列＋1列分」より狭くしない。
+  // 足りない分はサブパネル側を狭める（サブパネルにも最低幅を残す）。それでも足りない狭い画面では、
+  // シート側が固定を一時的に外す（gb-db-table.part03.js の _dbUpdatePinnedOverflow）。
+  // 左右の固定サイドバーの記憶幅（userWidth）には触れない。比率だけを書き換える。
+  const _SUBPANEL_MIN_PX = 240;
+  const _SHEET_MIN_EXTRA_COLUMN_PX = 150;
+
+  // メインのシートに必要な幅（ペイン全体の幅）。シートを表示していない・未描画なら 0。
+  function _mainSheetMinimumPx(main) {
+    const contentEl = _paneMap[main?.id]?.contentEl;
+    const table = contentEl?.querySelector?.('#pivot-table, .pivot-table');
+    if (!table || !table.getClientRects().length) return 0;
+    const headers = Array.from(table.querySelectorAll('thead th'));
+    const pinned = headers.filter(th => th.classList.contains('col-row-controls-header')
+      || th.classList.contains('col-pinned')
+      || (th.classList.contains('col-entity-header') && th.style.position === 'sticky'));
+    if (!pinned.length) return 0;
+    const pinnedWidth = pinned.reduce((sum, th) => sum + (th.offsetWidth || 0), 0);
+    const firstFree = headers.find(th => !pinned.includes(th) && th.dataset.prop);
+    const column = Math.max(60, Math.min(_SHEET_MIN_EXTRA_COLUMN_PX, firstFree?.offsetWidth || _SHEET_MIN_EXTRA_COLUMN_PX));
+    // ペインの枠・スクロールバーの分（ペインの幅と表の表示幅の差）を足す。
+    const zoom = (typeof _getZoom === 'function' ? Number(_getZoom()) : 1) || 1;
+    const paneWidth = (_paneMap[main.id]?.el?.getBoundingClientRect?.().width || 0) / zoom;
+    let host = table.parentElement;
+    while (host && host !== contentEl.parentElement && !/(auto|scroll)/.test(getComputedStyle(host).overflowX)) host = host.parentElement;
+    const chrome = paneWidth > 0 && host?.clientWidth > 0 ? Math.max(0, paneWidth - host.clientWidth) : 0;
+    return Math.ceil(pinnedWidth + column + chrome);
+  }
+
+  function _ensureMainSheetBesideSubpanel(main) {
+    const dock = _findFixedRailPanelset(_root, 'subpanel-workspace');
+    if (!dock || dock.collapsed) return;
+    const required = _mainSheetMinimumPx(main);
+    if (!(required > 0)) return;
+    const allocation = _allocatedWidths();
+    const mainWidth = Number(allocation.widths.get(main.id) || 0);
+    if (!(mainWidth > 0) || mainWidth >= required - 0.5) return;
+    const subWidth = Number(allocation.widths.get(dock.id) || 0);
+    const room = subWidth - _SUBPANEL_MIN_PX;
+    if (room <= 1) return;
+    _setFixedDockPx(dock, subWidth - Math.min(room, required - mainWidth), allocation);
   }
 
   // 左右レール導入後、内側の水平split（作業領域 | 右サイドバー）は panelset で
@@ -21312,6 +21361,32 @@ const GBTabs = (() => {
     return tab.id;
   }
 
+  function _retargetChangesContent(tab, patch) {
+    const p = patch || {};
+    const has = key => Object.prototype.hasOwnProperty.call(p, key);
+    const nextType = has('type') ? (p.type || 'page') : tab.type;
+    const nextPath = has('path') ? (p.path || '') : (tab.path || '');
+    // 作成直後の空のタブへファイルを割り当てるだけの更新は開き替えではない。
+    return nextType !== tab.type || (!!tab.path && nextPath !== tab.path);
+  }
+
+  function _releaseComponentForRetarget(tab, patch, opts) {
+    if (opts.keepComponent === true || !_retargetChangesContent(tab, patch)) return true;
+    if (typeof getComponentInstance !== 'function' || !getComponentInstance(tab.id)) return true;
+    if (typeof removeComponentInstance !== 'function') return true;
+    return removeComponentInstance(tab.id, { skipFlush: opts.componentFlushed === true }) !== false;
+  }
+
+  // 開き替えの前に前の部品の未保存分を保存する。保存できなければ false（タブは元のまま）。
+  async function flushTabBeforeRetarget(paneId, tabId, patch) {
+    const pane = GBLayout.findNode(GBLayout.root, paneId)?.node;
+    const tab = (pane?.tabs || []).find(t => t.id === tabId);
+    if (!tab || !_retargetChangesContent(tab, patch)) return true;
+    if (typeof getComponentInstance !== 'function' || !getComponentInstance(tabId)) return true;
+    if (typeof flushComponentInstancesBeforeRemoval !== 'function') return true;
+    return await flushComponentInstancesBeforeRemoval([tabId]);
+  }
+
   function updateTab(paneId, tabId, patch, options) {
     const opts = options || {};
     const paneInfo = GBLayout.findNode(GBLayout.root, paneId);
@@ -21319,6 +21394,12 @@ const GBTabs = (() => {
     const pane = paneInfo.node;
     const tab = (pane.tabs || []).find(t => t.id === tabId);
     if (!tab) return false;
+    // 同じタブで別の種類・別のファイルへ開き替える時は、前の画面部品をここで片付ける。
+    // 部品はタブIDごとに1つ保持されるため、残すと前のアプリの画面・ツールバーが重なり、
+    // 同じ種類なら前のファイルを持ったまま再利用される（M-018）。保存の確認が要る部品は
+    // 呼出元が flushTabBeforeRetarget を待ってから componentFlushed で渡す。
+    // 確認なしで破棄できない部品（未保存あり等）が残る時は、タブを切り替えない。
+    if (!_releaseComponentForRetarget(tab, patch, opts)) return false;
 
     if (Object.prototype.hasOwnProperty.call(patch || {}, 'label')) tab.label = patch.label || '(無題)';
     if (Object.prototype.hasOwnProperty.call(patch || {}, 'type')) {
@@ -21680,6 +21761,7 @@ const GBTabs = (() => {
     createTab,
     addTab,
     updateTab,
+    flushTabBeforeRetarget,
     activateTab,
     closeTab,
     moveTab,
@@ -23612,6 +23694,31 @@ async function flushComponentInstancesBeforeRemoval(tabIds) {
   return true;
 }
 
+// 登録だけを外して部品を返す。破棄は呼出元が保存を確認してから行う。
+function detachComponentInstance(tabId) {
+  const inst = _componentInstances[tabId] || null;
+  if (inst) delete _componentInstances[tabId];
+  return inst;
+}
+
+// 登録から外した部品の未保存分を保存してから破棄する。保存できない時は破棄せず知らせる。
+async function flushDetachedComponentInstance(inst) {
+  if (!inst) return true;
+  let flushed = true;
+  if (typeof inst.flush === 'function') {
+    try {
+      const prepare = typeof inst.prepareForClose === 'function' ? inst.prepareForClose : inst.flush;
+      flushed = (await prepare.call(inst)) !== false;
+    } catch (_) { flushed = false; }
+  }
+  if (!flushed) {
+    if (typeof showStatus === 'function') showStatus('前に開いていた画面の保存を確認できませんでした', true);
+    return false;
+  }
+  try { inst.destroy({ skipFlush: true }); } catch (err) { console.warn('[component] destroy failed', err); }
+  return true;
+}
+
 async function removeComponentInstanceSafely(tabId) {
   if (!await flushComponentInstancesBeforeRemoval([tabId])) return false;
   return removeComponentInstance(tabId, { skipFlush: true });
@@ -24744,7 +24851,7 @@ class VersionComponent extends ToolComponent {
     const rows = entries.length ? entries.map((entry, index) => {
       const time = this._formatTimelineDate(entry);
       const actorBadge = entry.actor_kind === 'llm'
-        ? `<span class="gb-badge gb-badge-auto">${typeof lucide === 'function' ? lucide('bot', 11) : ''}${esc(entry.actor_model || 'LLM')}</span>`
+        ? `<span class="gb-badge gb-badge-auto">${typeof lucide === 'function' ? lucide('bot', 11) : ''}${esc(entry.actor_model || 'AI')}</span>`
         : entry.actor_kind ? `<span class="gb-badge gb-badge-manual">${esc(entry.user || entry.actor_kind)}</span>` : '';
       const typeBadge = entry.type === 'named'
         ? '<span class="gb-badge gb-badge-manual">手動復元ポイント</span>'
@@ -24772,7 +24879,7 @@ class VersionComponent extends ToolComponent {
         <select data-e2e-id="version-timeline-actor-filter" data-version-filter="actor" style="font-size:12px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:4px;padding:2px 4px;">
           ${this._versionSelectOption('', '全主体', actor)}
           ${this._versionSelectOption('human', '人間', actor)}
-          ${this._versionSelectOption('llm', 'LLM', actor)}
+          ${this._versionSelectOption('llm', 'AI', actor)}
         </select>
       </div>
       <div class="gb-history-list">${rows}</div>
@@ -48630,7 +48737,7 @@ function _bdAddLinkedTabToExactPane(targetPaneId, entry, tabState) {
 
 // 表示中のタブそのものを開き先へ切り替える。切り替えられた場合はそのタブIDを返す。
 // ロック中のパネル、タブが1つも無いパネル、固定タブは対象外（従来どおり新しいタブを足す）。
-function _bdRetargetActiveTabInPane(targetPaneId, targetPane, entry, tabState) {
+function _bdRetargetActiveTabInPane(targetPaneId, targetPane, entry, tabState, options) {
   if (typeof GBTabs === 'undefined' || typeof GBTabs.updateTab !== 'function') return '';
   if (typeof GBLayout?.isPaneLocked === 'function' && GBLayout.isPaneLocked(targetPaneId)) return '';
   const tabs = targetPane?.tabs || [];
@@ -48656,7 +48763,8 @@ function _bdRetargetActiveTabInPane(targetPaneId, targetPane, entry, tabState) {
     targetPaneId,
     activeTab.id,
     { label: entry.label, type: entry.type, path: entry.path, state: tabState },
-    { activate: true },
+    // 前の部品の保存は呼出元（openLinkedPathInMainPane）が確認済み。片付けは updateTab が行う。
+    { activate: true, componentFlushed: options?.componentFlushed === true },
   );
   if (!updated) return '';
   if (typeof _forcedNavPush === 'function') {
@@ -48667,9 +48775,7 @@ function _bdRetargetActiveTabInPane(targetPaneId, targetPane, entry, tabState) {
       ...(tabState || {}),
     }, targetPaneId);
   }
-  if (typeof GBPaneBridge !== 'undefined' && typeof GBPaneBridge.refreshPaneAfterTabSwitch === 'function') {
-    GBPaneBridge.refreshPaneAfterTabSwitch(targetPaneId);
-  }
+  // パネルの描き直しは updateTab が1回だけ行う（ここで重ねるとツールバーが二重に組まれ得る）。
   return activeTab.id;
 }
 
@@ -48706,7 +48812,7 @@ function _bdActivateNavEntryInPane(targetPaneId, entry, options) {
   // 開いているタブを開き先へ切り替える（新しいタブを増やさない）。
   // 同じシートを何度も開くとタブが際限なく増えるため、メインパネルで開く経路で使う。
   if (!existingTab && options?.reuseActiveTab === true) {
-    const reusedTabId = _bdRetargetActiveTabInPane(targetPaneId, targetPane, entry, tabState);
+    const reusedTabId = _bdRetargetActiveTabInPane(targetPaneId, targetPane, entry, tabState, options);
     if (reusedTabId) {
       if (!preserveActivePane && typeof GBLayout.setActivePane === 'function') GBLayout.setActivePane(targetPaneId, { sync: true });
       return true;
@@ -48851,6 +48957,19 @@ function _bdMainPaneIdForLinkedOpen() {
   return (typeof GBLayout !== 'undefined' ? GBLayout.activePane : '') || '';
 }
 
+// 表示中のタブを開き替える場合だけ、その画面部品の未保存分を保存する。
+// 戻り値: true=保存を確認した / false=保存できなかった / null=開き替えではない。
+async function _bdFlushMainTabBeforeRetarget(paneId, entry) {
+  if (typeof GBTabs === 'undefined' || typeof GBTabs.flushTabBeforeRetarget !== 'function') return null;
+  const pane = GBLayout?.findNode?.(GBLayout.root, paneId)?.node;
+  const tabs = pane?.tabs || [];
+  if (!tabs.length || tabs.some(tab => tab.type === entry.type && tab.path === entry.path)) return null;
+  if (typeof GBLayout.isPaneLocked === 'function' && GBLayout.isPaneLocked(paneId)) return null;
+  const activeTab = tabs[Math.min(Math.max(pane.activeTabIndex || 0, 0), tabs.length - 1)];
+  if (!activeTab || activeTab.pinned) return null;
+  return await GBTabs.flushTabBeforeRetarget(paneId, activeTab.id, { type: entry.type, path: entry.path });
+}
+
 async function openLinkedPathInMainPane(path, label, options) {
   const opts = options || {};
   if (!path) return false;
@@ -48870,11 +48989,15 @@ async function openLinkedPathInMainPane(path, label, options) {
     }
     return false;
   }
-  // メインパネルで開くときは、表示中のタブをそのまま開き先へ切り替える（タブを増やさない）
+  // メインパネルで開くときは、表示中のタブをそのまま開き先へ切り替える（タブを増やさない）。
+  // 開き替える前の画面の未保存分を先に保存し、保存できなければタブを切り替えない。
+  const flushed = await _bdFlushMainTabBeforeRetarget(paneId, entry);
+  if (flushed === false) return false;
   return _bdActivateNavEntryInPane(paneId, entry, {
     forceTargetPane: true,
     preserveActivePane: false,
     reuseActiveTab: true,
+    componentFlushed: flushed === true,
   });
 }
 
@@ -49529,7 +49652,7 @@ async function bdShowLinkedSelectionPreview(path, linkType) {
 
   // 対象候補として扱う通常シートのタブ型。
   const SUPPORTED_TAB_TYPES = new Set([
-    'database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph', 'form',
+    'database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'form',
   ]);
   let _activeBulkImportModal = null;
 
@@ -58442,7 +58565,7 @@ function bdApplyDisplayFilterChange(key) {
       ? bdCreateRenderContext().parentChildGroupColors : null;
     const geometryIds = [];
     for (const node of bd.nodes || []) {
-      const div = root?.querySelector?.('#bdn-' + CSS.escape(node.id));
+      const div = root?.querySelector?.('#bdn-' + MeldexEscape.cssIdent(node.id));
       if (!div) continue;
       const enabled = bd.displayFilters?.[key] !== false;
       const remove = selector => div.querySelectorAll(':scope > ' + selector).forEach(el => el.remove());
@@ -61451,8 +61574,10 @@ const MeldexExportSave = (() => {
     // Cloud版: Meldexの保存先（Dropbox）へ直接書く。50MBを超える画像は別ファイルの
     // 資産フォルダが要るが、Cloud版はまだ資産フォルダを書けないため止める。
     if (checked.assets.length) {
-      if (typeof showStatus === 'function') {
-        showStatus('50MBを超える画像を含むため、Cloud版では公開できません。デスクトップ版で公開してください', true);
+      if (typeof window.showSurfaceUnavailable === 'function') {
+        window.showSurfaceUnavailable('50MBを超える画像を含む公開', 'desktop');
+      } else if (typeof showStatus === 'function') {
+        showStatus('50MBを超える画像を含む公開はデスクトップ版で利用できます', true);
       }
       return false;
     }
@@ -67555,7 +67680,7 @@ function _sn2StopSep() {
 
   async function openParentInMain(path, origin) {
     if (typeof GBTabs !== 'undefined') {
-      const isParentSheet = tab => ['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']
+      const isParentSheet = tab => ['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']
         .includes(tab.type) && sameSheetPath(tab.path, path);
       const paneId = origin?.tabId ? GBTabs.findPaneIdForTab?.(origin.tabId) : '';
       const original = paneId && GBTabs.getTabs(paneId).find(tab => tab.id === origin.tabId && isParentSheet(tab));
@@ -73257,6 +73382,7 @@ function _sn2StopSep() {
   const VIRTUAL_BUFFER = 35;
   const model = {
     path: '',
+    providerId: '',
     dialect: null,
     columns: [],
     filters: {},
@@ -73266,6 +73392,9 @@ function _sn2StopSep() {
     metadataTimer: 0,
     metadataRevision: '',
     metadataExists: false,
+    metadataPath: '',
+    metadataScope: '',
+    metadataGeneration: 0,
     metadataSavePromise: Promise.resolve(),
     scrollBound: null,
     dragSelecting: false,
@@ -73358,6 +73487,7 @@ function _sn2StopSep() {
     return {
       schemaVersion: 1,
       sourcePath: model.path,
+      ...(model.providerId ? { sourceProviderId: model.providerId } : {}),
       dialect: root.MeldexCsv.normalizeDialect(model.dialect),
       columns: model.columns.map(column => ({ ...column })),
       filters: { ...model.filters },
@@ -73366,24 +73496,152 @@ function _sn2StopSep() {
     };
   }
 
+  function metadataLocationKey(providerId, scope) {
+    const id = String(providerId || '').trim();
+    const boundary = String(scope || '').trim();
+    return id && boundary ? `meldex-csv-metadata-location:${boundary}:${id}` : '';
+  }
+
+  function readRememberedMetadataPath(providerId, scope) {
+    const key = metadataLocationKey(providerId, scope);
+    if (!key) return '';
+    try { return String(localStorage.getItem(key) || '').trim(); } catch { return ''; }
+  }
+
+  function rememberMetadataPath(providerId, scope, path) {
+    const key = metadataLocationKey(providerId, scope);
+    if (!key || !path) return;
+    try { localStorage.setItem(key, String(path)); } catch { /* private browsing */ }
+  }
+
+  async function metadataScope(provider, path) {
+    if (!provider || typeof provider._dropboxLocation !== 'function') return null;
+    const auth = root.MeldexDropboxAuth;
+    const session = await Promise.resolve().then(() => auth?.getSession?.()).catch(() => null);
+    const account = String(session?.account_id || session?.accountId || session?.account?.account_id || '').trim();
+    const rootInfo = session?.root_info || session?.rootInfo || session?.account?.root_info || session?.account?.rootInfo || {};
+    const namespaceKind = String(auth?.getVaultNamespaceKind?.() || provider._dropboxLocation(path)?.namespaceKind || 'home');
+    const namespaceId = namespaceKind === 'team_root'
+      ? String(rootInfo.root_namespace_id || rootInfo.rootNamespaceId || '')
+      : String(rootInfo.home_namespace_id || rootInfo.homeNamespaceId || rootInfo.root_namespace_id || rootInfo.rootNamespaceId || '');
+    const resolver = root.MeldexDropboxManagementRootResolver;
+    const managementScope = resolver?.resolveManagementScopeForPath
+      ? await resolver.resolveManagementScopeForPath(provider, path)
+      : null;
+    const boundary = String(managementScope?.scopeKey || '');
+    const vaultPath = String(provider.getVaultPath?.() || auth?.getVaultPath?.() || '');
+    const location = provider._dropboxLocation(path);
+    if (!account || !boundary || !namespaceId || !vaultPath || location?.namespaceKind !== namespaceKind) return null;
+    return JSON.stringify({ account, namespaceKind, namespaceId, boundary, vaultPath });
+  }
+
+  async function rememberVerifiedMetadataPath(provider, csvPath, providerId, metadataPath) {
+    if (!provider || !providerId) return;
+    const generation = provider._folderSnapshotGeneration;
+    const scope = await metadataScope(provider, csvPath);
+    if (scope && generation === provider._folderSnapshotGeneration) {
+      rememberMetadataPath(providerId, scope, metadataPath);
+    }
+  }
+
+  function isNotFoundError(error) {
+    const status = Number(error?.status || error?.status_code || error?.httpStatus || error?.response?.status || 0);
+    const code = String(error?.code || error?.meldexCode || '').toLowerCase();
+    return status ? status === 404 : code === 'not_found' || code === 'path/not_found';
+  }
+
+  function isCanonicalRememberedMetadataPath(path) {
+    const normalized = String(path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (normalized.split('/').some(part => part === '' || part === '.' || part === '..')) return false;
+    return /^.+\/\.meldex\/csv\/[^/]+-[0-9a-f]{8}\.json$/i.test(normalized)
+      || /^\.meldex\/csv\/[^/]+-[0-9a-f]{8}\.json$/i.test(normalized);
+  }
+
   async function loadMetadata() {
     if (!model.path || typeof apiFetch !== 'function') return false;
-    const metadataPath = root.MeldexCsv.metadataPath(model.path);
+    const { path, providerId, metadataGeneration } = model;
+    const currentMetadataPath = root.MeldexCsv.metadataPath(path);
+    const provider = root.MeldexStorageAdapter?.getProvider?.();
+    const generation = provider?._folderSnapshotGeneration;
+    const isCurrent = () => model.metadataGeneration === metadataGeneration && provider?._folderSnapshotGeneration === generation;
+    let scope = '';
+    let rememberedMetadataPath = '';
+    const metadataCandidates = [currentMetadataPath];
+    let rememberedPrepared = false;
+    const prepareRememberedCandidate = async () => {
+      if (rememberedPrepared) return;
+      rememberedPrepared = true;
+      scope = await metadataScope(provider, path) || '';
+      const remembered = readRememberedMetadataPath(providerId, scope);
+      if (!remembered || remembered === currentMetadataPath || !isCanonicalRememberedMetadataPath(remembered)
+          || !provider?._dropboxLocation) return;
+      const rememberedLocation = provider._dropboxLocation(remembered);
+      const vaultLocation = provider._dropboxLocation('');
+      const vaultPrefix = String(vaultLocation?.path || '').replace(/\/+$/, '').toLowerCase() + '/';
+      const sameManagementScope = scope === await metadataScope(provider, remembered);
+      if (sameManagementScope && rememberedLocation?.namespaceKind === vaultLocation?.namespaceKind
+          && String(rememberedLocation.path || '').toLowerCase().startsWith(vaultPrefix)) rememberedMetadataPath = remembered;
+      if (rememberedMetadataPath) metadataCandidates.push(rememberedMetadataPath);
+    };
     model.metadataRevision = '';
     model.metadataExists = false;
+    model.metadataPath = '';
+    model.metadataScope = scope;
     try {
-      const result = await apiFetch('/file?path=' + encodeURIComponent(metadataPath), { silentError: true });
-      model.metadataExists = true;
-      model.metadataRevision = result?.transport_revision || result?.etag || '';
-      const parsed = JSON.parse(result?.content || '{}');
-      if (parsed?.schemaVersion !== 1 || !Array.isArray(parsed.columns)) return false;
-      model.dialect = root.MeldexCsv.normalizeDialect({ ...model.dialect, ...(parsed.dialect || {}) });
-      model.columns = parsed.columns;
-      model.filters = parsed.filters && typeof parsed.filters === 'object' ? parsed.filters : {};
-      model.sortKeys = Array.isArray(parsed.sortKeys) ? parsed.sortKeys : [];
-      reconcileColumns();
-      return true;
+      for (let candidateIndex = 0; candidateIndex < metadataCandidates.length; candidateIndex += 1) {
+        if (!isCurrent()) return false;
+        const candidatePath = metadataCandidates[candidateIndex];
+        let result;
+        try {
+          result = await apiFetch('/file?path=' + encodeURIComponent(candidatePath), { silentError: true });
+        } catch (error) {
+          if (isNotFoundError(error)) {
+            if (candidateIndex === 0) await prepareRememberedCandidate();
+            continue;
+          }
+          throw error;
+        }
+        if (!isCurrent()) return false;
+        let parsed;
+        try { parsed = JSON.parse(result?.content || '{}'); } catch { parsed = null; }
+        if (parsed?.schemaVersion !== 1 || !Array.isArray(parsed.columns)) {
+          if (candidateIndex === 0) await prepareRememberedCandidate();
+          continue;
+        }
+        const storedProviderId = String(parsed.sourceProviderId || parsed.provider_id || '').trim();
+        if (storedProviderId && providerId && storedProviderId !== providerId) {
+          if (candidateIndex === 0) await prepareRememberedCandidate();
+          continue;
+        }
+        const isRememberedCandidate = candidatePath === rememberedMetadataPath && candidatePath !== currentMetadataPath;
+        if (isRememberedCandidate && !storedProviderId) continue;
+        if (!storedProviderId && providerId) {
+          const hasDifferentIdentity = root.MeldexCloudPathAlias?.hasDifferentIdentity;
+          if (provider && typeof hasDifferentIdentity === 'function'
+              && await hasDifferentIdentity(provider, path, providerId)) {
+            if (candidateIndex === 0) await prepareRememberedCandidate();
+            continue;
+          }
+        }
+        if (!isCurrent()) return false;
+        model.metadataExists = true;
+        model.metadataPath = candidatePath;
+        model.metadataScope = scope;
+        if (providerId && storedProviderId === providerId) {
+          if (scope) rememberMetadataPath(providerId, scope, candidatePath);
+          else void rememberVerifiedMetadataPath(provider, path, providerId, candidatePath).catch(() => {});
+        }
+        model.metadataRevision = result?.transport_revision || result?.etag || '';
+        model.dialect = root.MeldexCsv.normalizeDialect({ ...model.dialect, ...(parsed.dialect || {}) });
+        model.columns = parsed.columns;
+        model.filters = parsed.filters && typeof parsed.filters === 'object' ? parsed.filters : {};
+        model.sortKeys = Array.isArray(parsed.sortKeys) ? parsed.sortKeys : [];
+        reconcileColumns();
+        return true;
+      }
+      return false;
     } catch {
+      // An unreadable sidecar cannot supply a revision for an overwrite.
       return false;
     }
   }
@@ -73393,15 +73651,36 @@ function _sn2StopSep() {
     model.metadataTimer = 0;
     if (!model.path || typeof apiPut !== 'function') return false;
     const pathAtRequest = model.path;
+    const generationAtRequest = model.metadataGeneration;
     const payloadAtRequest = metadataPayload();
     const revisionAtRequest = model.metadataRevision;
+    const metadataPathAtRequest = model.metadataPath || root.MeldexCsv.metadataPath(pathAtRequest);
+    const metadataScopeAtRequest = model.metadataScope;
+    const providerIdAtRequest = model.providerId;
+    const providerAtRequest = root.MeldexStorageAdapter?.getProvider?.();
+    const providerGeneration = providerAtRequest?._folderSnapshotGeneration;
+    const isCurrent = () => model.metadataGeneration === generationAtRequest && model.path === pathAtRequest
+      && root.MeldexStorageAdapter?.getProvider?.() === providerAtRequest
+      && providerAtRequest?._folderSnapshotGeneration === providerGeneration;
     const run = async (previousSave) => {
       try {
+        if (!isCurrent()) {
+          return { ok: false, path: pathAtRequest, generation: generationAtRequest, revision: revisionAtRequest };
+        }
         const coordinator = root.MeldexDocumentSaveCoordinator;
         const revision = previousSave?.ok && previousSave.path === pathAtRequest
+          && previousSave.generation === generationAtRequest
           ? previousSave.revision
           : revisionAtRequest;
-        const result = await apiPut('/file?path=' + encodeURIComponent(root.MeldexCsv.metadataPath(pathAtRequest)), {
+        if (metadataPathAtRequest !== root.MeldexCsv.metadataPath(pathAtRequest)) {
+          const scopes = await Promise.all([pathAtRequest, metadataPathAtRequest]
+            .map(path => metadataScope(providerAtRequest, path)));
+          if (!isCurrent() || !metadataScopeAtRequest || scopes.some(scope => scope !== metadataScopeAtRequest)
+              || model.providerId !== providerIdAtRequest) {
+            throw Object.assign(new Error('CSV列設定の保存範囲が変わりました'), { status: 409 });
+          }
+        }
+        const result = await apiPut('/file?path=' + encodeURIComponent(metadataPathAtRequest), {
           content: JSON.stringify(payloadAtRequest, null, 2) + '\n',
           ...(revision ? {
             if_match_etag: coordinator?.revisionTokenForWrite
@@ -73410,18 +73689,21 @@ function _sn2StopSep() {
             transport_revision: revision,
           } : { create_only: true }),
         });
-        if (model.path === pathAtRequest) {
+        if (isCurrent()) {
           model.metadataExists = true;
+          model.metadataPath = metadataPathAtRequest;
+          void rememberVerifiedMetadataPath(providerAtRequest, pathAtRequest, providerIdAtRequest, metadataPathAtRequest).catch(() => {});
           model.metadataRevision = result?.transport_revision || result?.etag || revision;
         }
         return {
           ok: true,
           path: pathAtRequest,
+          generation: generationAtRequest,
           revision: result?.transport_revision || result?.etag || revision,
         };
       } catch {
-        showMessage('CSVの列設定を保存できませんでした', true);
-        return { ok: false, path: pathAtRequest, revision: revisionAtRequest };
+        if (model.metadataGeneration === generationAtRequest) showMessage('CSVの列設定を保存できませんでした', true);
+        return { ok: false, path: pathAtRequest, generation: generationAtRequest, revision: revisionAtRequest };
       }
     };
     model.metadataSavePromise = model.metadataSavePromise.catch(() => null).then(run);
@@ -73436,10 +73718,15 @@ function _sn2StopSep() {
   async function open(options) {
     if (model.metadataTimer) await saveMetadata();
     else await model.metadataSavePromise.catch(() => null);
+    const metadataGeneration = ++model.metadataGeneration;
+    model.metadataSavePromise = Promise.resolve();
     const value = options || {};
     model.path = String(value.path || '');
+    model.providerId = String(value.providerId || value.provider_id || '').trim();
     model.metadataRevision = '';
     model.metadataExists = false;
+    model.metadataPath = '';
+    model.metadataScope = '';
     model.dialect = root.MeldexCsv.normalizeDialect(value.dialect);
     model.columns = root.MeldexCsv.inferColumns(value.rows || data(), true);
     model.filters = {};
@@ -73447,6 +73734,7 @@ function _sn2StopSep() {
     model.selection = null;
     model.matchIndex = -1;
     await loadMetadata();
+    if (model.metadataGeneration !== metadataGeneration) return;
     reconcileColumns();
     render(true);
     const encoding = String(model.dialect.encoding || 'utf-8').toUpperCase();
@@ -79639,12 +79927,12 @@ if (typeof window !== 'undefined') {
   function surfaceElement(id) {
     const host = get();
     if (host && id === 'pivot-table' && host.ctx?.tableId) {
-      const table = host.root.querySelector('#' + CSS.escape(host.ctx.tableId));
+      const table = host.root.querySelector('#' + MeldexEscape.cssIdent(host.ctx.tableId));
       if (table) return table;
     }
     if (host) {
       const local = host.root.dataset.editorLocalId === id ? host.root
-        : host.root.querySelector('[data-editor-local-id="' + id + '"], #' + CSS.escape(id));
+        : host.root.querySelector('[data-editor-local-id="' + id + '"], #' + MeldexEscape.cssIdent(id));
       if (local) return local;
     }
     return document.getElementById(id);
@@ -98085,7 +98373,7 @@ function _settingsOnlyThemeControlsDirty(overlay) {
   const dirty = overlay?.__settingsDirtyControlIds;
   if (!(dirty instanceof Set)) return false;
   return [...dirty].every(id => {
-    const el = document.getElementById(id) || overlay.querySelector(`[data-e2e-id="${CSS.escape(id)}"]`);
+    const el = document.getElementById(id) || overlay.querySelector(`[data-e2e-id="${MeldexEscape.cssIdent(id)}"]`);
     return !!el?.closest?.('[data-settings-view="theme"]');
   });
 }
@@ -98695,7 +98983,7 @@ async function showTrashModal(options = {}) {
     let html = partialHtml;
     items.forEach((it, i) => {
       const icon = it.type === 'folder' ? lucide('folder', 18) : lucide('page', 18);
-      const info = it.type === 'folder' ? `（${it.size}件）` : '';
+      const info = it.type === 'folder' ? `（${Number(it.size) || 0}件）` : '';
       const delDate = it.deleted_at ? new Date(it.deleted_at).toLocaleString('ja-JP') : '';
       const origPath = it.original_path || '';
       const rootName = it.trash_root_name || '';
@@ -102760,7 +103048,7 @@ function getCurrentPublishContext() {
   // シートは「今シートを表示している時」だけ公開対象にする。以前は、一度ギャラリー等のビューで開いた
   // シートがあると、ノートを表示していてもシートを公開対象と判定し、ノートの公開が
   // 「表示中の対象と公開種別が一致しません」で止まっていた。
-  const sheetViews = ['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph', 'form'];
+  const sheetViews = ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'form'];
   if (state.currentDbPath && sheetViews.includes(state?.view)) {
     return { kind: 'database', label: state.currentDbPath.split('/').pop() || 'シート', path: state.currentDbPath };
   }
@@ -104308,7 +104596,7 @@ async function resetLayoutToDefault() {
   // シートのセルや名前を入力中のパネルは、入力を終えるまで読み直さない（2026-11-21 報告: AIが同じシートを
   // 書き換えた後の読み直しで、表が描き直されて入力中の文字が消えていた）。入力欄から焦点が外れたら読み直す。
   function _paneHasOpenSheetEditor(paneId) {
-    const pane = document.querySelector(`.gb-pane[data-pane-id="${CSS.escape(String(paneId || ''))}"]`);
+    const pane = document.querySelector(`.gb-pane[data-pane-id="${MeldexEscape.cssIdent(String(paneId || ''))}"]`);
     const active = document.activeElement;
     if (!pane || !active || !pane.contains(active)) return false;
     const editing = active.isContentEditable || active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT';
@@ -104319,7 +104607,7 @@ async function resetLayoutToDefault() {
   function _deferReloadUntilEditorCloses(target) {
     const key = target.paneId + '|' + _tabPath(target.tab);
     if (deferredExternalReloads.has(key)) return;
-    const pane = document.querySelector(`.gb-pane[data-pane-id="${CSS.escape(String(target.paneId || ''))}"]`);
+    const pane = document.querySelector(`.gb-pane[data-pane-id="${MeldexEscape.cssIdent(String(target.paneId || ''))}"]`);
     if (!pane) return;
     let timer = null;
     const check = () => {
@@ -105123,7 +105411,7 @@ async function resetLayoutToDefault() {
     catch (_) { return []; }
     if (!Array.isArray(recent)) return [];
     const vault = typeof state !== 'undefined' ? _normalizePath(state.vaultPath) : '';
-    const sheetViews = ['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'graph', 'chart', 'form'];
+    const sheetViews = ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'graph', 'chart', 'form'];
     return recent.slice(0, 5).flatMap(entry => {
       let path = _normalizePath(entry?.path);
       if (!path || path.split('/').includes('..') || /^(https?:|file:)/i.test(path)) return [];
@@ -108018,7 +108306,8 @@ async function resetLayoutToDefault() {
   const ENDPOINT = '/sheet-entry/intake-recovery';
 
   function esc(value) {
-    return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    // 共通のHTMLエスケープ（gb-escape.js）を使う。
+    return global.MeldexEscape.html(value ?? '');
   }
 
   function help(text, e2eId) {
@@ -111415,6 +111704,72 @@ async function resetLayoutToDefault() {
     }
   }
 
+  // ファイル移動の進捗に、いま送っている移動の「どこから → どこへ」を出す（2026-12-01 利用者の依頼）。
+  // 移動の入口（切り取り貼り付け・D&D・ツリー・取り消し/やり直し・別ウィンドウ）はすべて
+  // /outliner/move と /outliner/move-batch を通るので、送る直前に1か所で更新する。
+  // 長いパスは共通の中略（先頭…ファイル名）で縮め、全文はツールチップに出す。
+  const MOVE_TARGET_SOURCE_CHARS = 26;
+  const MOVE_TARGET_DESTINATION_CHARS = 20;
+
+  // Desktopの絶対パスは、登録済みのソースフォルダからの相対パスで見せる（Cloudは元から相対）。
+  function _displayMovePath(path) {
+    const value = String(path == null ? '' : path).replace(/\\/g, '/').replace(/\/+$/g, '');
+    const roots = Array.isArray(window.MeldexRegisteredSourceRoots) ? window.MeldexRegisteredSourceRoots : [];
+    let best = null;
+    for (const root of roots) {
+      const base = String(root?.path || '').replace(/\\/g, '/').replace(/\/+$/g, '');
+      if (!base || base === '.') continue;
+      const lower = value.toLowerCase();
+      const baseLower = base.toLowerCase();
+      if ((lower === baseLower || lower.startsWith(baseLower + '/')) && (!best || base.length > best.base.length)) {
+        best = { base, name: String(root.name || '') };
+      }
+    }
+    if (best) {
+      const rest = value.slice(best.base.length).replace(/^\/+/, '');
+      return rest || best.name || value.split('/').pop() || value;
+    }
+    return value.replace(/^\/+/, '');
+  }
+
+  function _shortMovePath(path, max) {
+    const ellipsize = window.GBPathUtils?.ellipsizePath;
+    return typeof ellipsize === 'function' ? ellipsize(path, max)
+      : (path.length > max ? '…' + path.slice(path.length - max + 1) : path);
+  }
+
+  function moveTarget(sources, destination) {
+    const paths = (Array.isArray(sources) ? sources : [sources]).map(_displayMovePath).filter(Boolean);
+    if (!paths.length) return null;
+    const others = paths.length - 1;
+    const rest = others > 0 ? ' ほか' + others + '件' : '';
+    const to = _displayMovePath(destination) || '最上位のフォルダ';
+    return {
+      text: _shortMovePath(paths[0], MOVE_TARGET_SOURCE_CHARS) + rest + ' → ' + _shortMovePath(to, MOVE_TARGET_DESTINATION_CHARS),
+      title: paths[0] + rest + ' → ' + to,
+    };
+  }
+
+  function _activeMoveOperation() {
+    for (let index = foregroundStack.length - 1; index >= 0; index -= 1) {
+      const handle = foregroundStack[index];
+      const state = handle?.getState?.();
+      if (state && /^file-move/.test(String(state.kind || '')) && state.status === 'running') return handle;
+    }
+    return null;
+  }
+
+  // 移動の要求を送る直前に呼ぶ。進行中のファイル移動が無い時は何もしない。
+  function noteMoveRequest(route, body) {
+    const handle = _activeMoveOperation();
+    if (!handle || !body || typeof body !== 'object') return;
+    const sources = route === '/outliner/move-batch'
+      ? (Array.isArray(body.items) ? body.items.map(item => item?.path) : [])
+      : [body.path];
+    const target = moveTarget(sources, body.dest_folder);
+    if (target) handle.update({ target: target.text, targetTitle: target.title });
+  }
+
   function finishOperation(token, options) {
     const handle = _resolveForeground(token);
     if (!handle) return;
@@ -111453,6 +111808,8 @@ async function resetLayoutToDefault() {
     updateOperation: updateOperation,
     finishOperation: finishOperation,
     failOperation: failOperation,
+    moveTarget: moveTarget,
+    noteMoveRequest: noteMoveRequest,
   };
 })();
 
@@ -117784,7 +118141,7 @@ function _showNoteConflictDialog(path, md, pc) {
         await window.MeldexDraftRecovery?.markSynced?.(path);
         showStatus('自分の編集で上書き保存しました');
       } else if (action === 'reload') {
-        await window.MeldexDraftRecovery?.saveDraft?.(path, md, pc?.dataset?.lastSavedMd || '');
+        const discardedDraft = await window.MeldexDraftRecovery?.saveDraft?.(path, md, pc?.dataset?.lastSavedMd || '');
         const reloadSnapshot = _captureNoteReloadSnapshot(pc, path);
         const latest = await apiFetch('/file?path=' + encodeURIComponent(path));
         if (window.MeldexNoteSaveAdapter?.getConflictGeneration?.(path) !== conflictGeneration) {
@@ -117817,7 +118174,7 @@ function _showNoteConflictDialog(path, md, pc) {
         // 「未保存の編集があります」から、既に破棄したはずの古い内容を復元でき
         // てしまい、そこで「上書き保存」を選ぶと今読み込んだ最新版の上へ
         // force_overwriteされ得た。
-        await window.MeldexDraftRecovery?.markSynced?.(path);
+        await window.MeldexDraftRecovery?.markSynced?.(path, md, discardedDraft?.storageKey);
         showStatus('相手の変更を読み込みました');
       } else if (action === 'save-as') {
         const fallback = _noteDir(path) + path.split('/').pop().replace(/(\.[^/.]+)?$/, '_copy$1');
@@ -117999,9 +118356,37 @@ function _schedulePageDisplayLayers(path, pc, html, isStalePageLoad) {
 }
 
 
+async function _readCloudNavigationNote(path, noteReadUrl) {
+  try {
+    return { path, data: await apiFetch(noteReadUrl(path)) };
+  } catch (error) {
+    if (Number(error?.status || error?.response?.status) !== 404) throw error;
+    const storage = window.MeldexStorageAdapter;
+    const provider = storage?.getProvider?.();
+    const alias = window.MeldexCloudPathAlias;
+    if (!provider || !alias?.resolveTarget) throw error;
+    const generation = provider._folderSnapshotGeneration;
+    const target = await alias.resolveTarget(provider, path);
+    if (!target?.path || target.path === path || target.kind !== 'file' || !target.providerId) throw error;
+    const url = noteReadUrl(target.path) + '&expected_provider_id=' + encodeURIComponent(target.providerId);
+    const data = await apiFetch(url);
+    if (data?.provider_id !== target.providerId || storage.getProvider?.() !== provider
+        || provider._folderSnapshotGeneration !== generation) {
+      throw Object.assign(new Error('移動先の実体を確認できません'), {
+        status: 409, meldexCode: 'cloud_alias_identity_unproven',
+      });
+    }
+    return { path: target.path, data };
+  }
+}
+
 // ページ表示
 async function openPage(label, path, opts) {
   const openOpts = opts || {};
+  const isDropbox = window.MeldexRuntimeAdapter?.isDropboxMode?.() === true;
+  const noteReadUrl = value => '/file?path=' + encodeURIComponent(value) + (isDropbox ? '&note_revisit=1' : '');
+  const readAlias = isDropbox && !!window.MeldexCloudPathAlias?.resolveTarget
+    && openOpts.allowCloudPathAlias !== false && !openOpts.skipDirtySave;
   const showOpenLoading = !openOpts.silent
     && !openOpts.skipGlobalUi
     && typeof showLoading === 'function'
@@ -118009,8 +118394,6 @@ async function openPage(label, path, opts) {
   let loadingShown = false;
   let loading = null;
   let preloadedFileData = openOpts.prefetchedFileData || null;
-  const noteReadPath = '/file?path=' + encodeURIComponent(path)
-    + (window.MeldexRuntimeAdapter?.isDropboxMode?.() ? '&note_revisit=1' : '');
   let pageLoadSucceeded = false;
   const pc = openOpts.containerEl || document.getElementById('page-content');
   if (!pc) return;
@@ -118029,9 +118412,23 @@ async function openPage(label, path, opts) {
       await openBoard(label, path, openOpts);
       return;
     }
+    if (readAlias && !preloadedFileData) {
+      try {
+        const loaded = await _readCloudNavigationNote(path, noteReadUrl);
+        if (isStaleInvocation()) return false;
+        // Bind editing, history and tabs only after the canonical path is known.
+        path = loaded.path;
+        preloadedFileData = loaded.data;
+      } catch (error) {
+        if (!isStaleInvocation() && typeof showStatus === 'function') {
+          showStatus('ノートを開けませんでした: ' + (error?.userMessage || error?.message || String(error)), true);
+        }
+        return false;
+      }
+    }
     if (!openOpts.allowBoardAsPage && typeof openBoard === 'function' && /\.md$/i.test(String(path || ''))) {
       try {
-        preloadedFileData = preloadedFileData || await apiFetch(noteReadPath);
+        preloadedFileData = preloadedFileData || await apiFetch(noteReadUrl(path));
         if (isStaleInvocation()) return false;
         if (_noteMarkdownIsBoard(preloadedFileData?.content || '')) {
           delete pc.dataset.loadPending;
@@ -118137,7 +118534,7 @@ async function openPage(label, path, opts) {
 
   let _openPageFileData = null;
   try {
-    const data = preloadedFileData || await apiFetch(noteReadPath);
+    const data = preloadedFileData || await apiFetch(noteReadUrl(path));
     _openPageFileData = data;
     if (isStalePageLoad()) return;
     if (data.display_title) {
@@ -127368,7 +127765,7 @@ const _FILE_STYLE_LOCAL_CUSTOM_THEME_NAME_KEY = '__themeName';
 const _FILE_STYLE_LOCAL_CUSTOM_THEME_SOURCE_KEY = '__themeSourceId';
 const _FOLDER_FILE_STYLE_KEY = 'file-style-folder-overrides';
 const _FILE_STYLE_CONTEXTS = ['folder', 'page', 'db', 'board', 'scriptnote'];
-const _DB_FILE_STYLE_VIEWS = new Set(['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'calendar', 'tasks', 'shifts', 'entity']);
+const _DB_FILE_STYLE_VIEWS = new Set(['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'calendar', 'tasks', 'shifts', 'entity']);
 const _SCRIPTNOTE_BUILTIN_STYLE_PRESETS = [
   { name: 'デフォルト', style: {}, context: 'scriptnote' },
 ];
@@ -135139,7 +135536,7 @@ function bdRemoveCardTail(cardEl, node) {
   }
   function locate(host, anchor) {
     if (!anchor) return null;
-    const escape = CSS.escape;
+    const escape = MeldexEscape.cssIdent;
     if (anchor.kind === 'scenario') return host.querySelector(`.sn2-row[data-row-id="${escape(anchor.row)}"] .sn2-text`);
     if (anchor.kind === 'cell') return host.querySelector(`tr[data-entity-name="${escape(anchor.entry)}"] td[data-prop-name="${escape(anchor.column)}"]`);
     const editor = host.querySelector('[data-editor-local-id=page-content],#page-content');
@@ -135530,12 +135927,12 @@ window.addEventListener('resize', () => {
 // オーバーレイの表示/非表示トグル（メモ+付箋の描画を見せる/隠す）
 let _overlayVisible = true;
 const _ANNOTATION_TARGET_VIEW_TYPES = new Set([
-  'entity', 'page', 'database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline',
+  'entity', 'page', 'database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline',
   'chart', 'graph', 'form', 'compare', 'board', 'folder',
   'media', 'html', 'csv', 'scriptnote', 'calendar', 'form-app', 'map',
 ]);
 const _ANNOTATION_DB_VIEW_TYPES = new Set([
-  'database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph', 'form',
+  'database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'form',
 ]);
 // ビューワー安定化計画(app/docs/viewer-stability-common-ui-plan-2026-07-31.md「実装変更 > 3」):
 // #html-iframe が信頼済みの内部ビューワー(viewer.html。画像/PDF)を表示している場合、
@@ -135890,7 +136287,7 @@ function _getScrollContainerForView(viewName) {
   if (viewName === 'database') return document.getElementById('pivot-view');
   if (viewName === 'pivot') return document.getElementById('pivot-view');
   if (viewName === 'tree') return document.getElementById('tree-view');
-  if (viewName === 'gallery') return document.getElementById('gallery-view');
+  if (viewName === 'gallery' || viewName === 'blog') return document.getElementById('gallery-view');
   if (viewName === 'form') return document.getElementById('form-view');
   if (viewName === 'kanban') return document.getElementById('kanban-view');
   if (viewName === 'timeline') return document.getElementById('timeline-view');
@@ -137755,7 +138152,7 @@ window.GBAnnotationSurfaces = (() => {
         if (!window.GBAnnotationHighlights?.reveal(s, item)) showStatus('ハイライトの位置が見つかりませんでした', true);
         return true;
       }
-      const ref = item.target_ref || {}, cont = ref.container || {}, esc = CSS.escape;
+      const ref = item.target_ref || {}, cont = ref.container || {}, esc = MeldexEscape.cssIdent;
       const line = ref.lineId || cont.id;
       let target = s.host.querySelector(`[data-ann-id="${esc(String(item.id || ''))}"],[data-cmt-id="${esc(String(item.id || ''))}"]`);
       if (!target && line) target = s.host.querySelector(`._nl-id[data-line-id="${esc(line)}"]`)?.parentElement || s.host.querySelector(`.sn2-row[data-row-id="${esc(line)}"]`);
@@ -142473,7 +142870,7 @@ async function _syncDetailPanel(label, path, type, opts) {
     shouldOpenDetailPanel = !!(rpDetail && typeof _openDetailRightPanel === 'function');
   }
   if (!await _dpSavePendingBeforeDetailSwitch()) return false;
-  if (seq !== _detailSyncSeq) return false;
+  if (seq !== _detailSyncSeq || opts?.isCurrent?.() === false) return false;
   if (shouldOpenDetailPanel) _openDetailRightPanel();
   // タブシェルを確保（初回起動時の保険）
   if (rpDetail) _ensureDetailTabShell(rpDetail);
@@ -142511,7 +142908,7 @@ async function _syncDetailPanel(label, path, type, opts) {
       updateTargetContext: false,
       contextOnly: true,
     });
-    if (seq !== _detailSyncSeq) return false;
+    if (seq !== _detailSyncSeq || opts?.isCurrent?.() === false) return false;
     if (typeof hydrateGlobalTagTargetEditors === 'function') hydrateGlobalTagTargetEditors(document.getElementById('rp-detail') || document);
     window.MeldexDuplicateMonitor?.renderFolderTargetControls?.(document.getElementById('rp-detail') || document);
   } else if (type === 'database') {
@@ -154426,7 +154823,10 @@ function hideBoardNoteTab() {
     try {
       const result = await _pmRequest('/production-management/external-sync', { method: 'POST', body: { automatic: !!options.silent } });
       if (result?.unsupported) {
-        if (!options.silent) _pmShowStatus(result.message || '外部カレンダー送信はこの環境では使えません', true);
+        if (!options.silent) {
+          if (typeof window.showSurfaceUnavailable === 'function') window.showSurfaceUnavailable('外部カレンダーへの送信', 'desktop');
+          else _pmShowStatus(result.message || '外部カレンダーへの送信はデスクトップ版で利用できます', true);
+        }
         return result;
       }
       // Cloud（Dropboxモード）でGoogleカレンダー未接続の場合、result.ok は true のまま
@@ -176688,7 +177088,7 @@ async function applyPropertyType(propName, root, options = {}) {
       max_count: maxCount,
       accept: accept.length ? accept.filter(ext => ext !== 'svg') : ['png', 'jpg', 'jpeg', 'gif', 'webp'],
       cell_height: cellHeight,
-      view_thumbnail_sizes: { ...(prev.options?.view_thumbnail_sizes || {}), ...Object.fromEntries(['gallery', 'kanban', 'tree', 'timeline', 'gantt', 'form'].map(view => [view,
+      view_thumbnail_sizes: { ...(prev.options?.view_thumbnail_sizes || {}), ...Object.fromEntries(['gallery', 'blog', 'kanban', 'tree', 'timeline', 'gantt', 'form'].map(view => [view,
         Math.max(32, Math.min(320, parseInt(_ptGet('pt-image-' + view + '-height', scope)?.value, 10) || cellHeight))])) },
       thumbnail_size: thumbSize,
     };
@@ -177680,8 +178080,9 @@ function _ptImageOptionsHtml(options) {
     </div>
     <fieldset class="gb-field-pair-group"><legend>画像の高さ</legend>
       ${row('pt-image-cell-height', 'テーブル', '表の画像高さ(px)', cellHeight, 32, 320)}
-      ${[['gallery', 'ギャラリー'], ['kanban', 'カンバン'], ['tree', 'ツリー'], ['timeline', 'タイムライン'], ['gantt', 'ガント'], ['form', 'フォーム']]
-        .map(([view, label]) => row('pt-image-' + view + '-height', label, label + 'の画像高さ(px)', options.view_thumbnail_sizes?.[view] || cellHeight, 32, 320)).join('')}
+      ${[['gallery', 'ギャラリー'], ['blog', 'フィード'], ['kanban', 'カンバン'], ['tree', 'ツリー'], ['timeline', 'タイムライン'], ['gantt', 'ガント'], ['form', 'フォーム']]
+        .map(([view, label]) => row('pt-image-' + view + '-height', label, label + 'の画像高さ(px)',
+          (typeof _imagePropViewHeightRaw === 'function' ? _imagePropViewHeightRaw(options, view) : options.view_thumbnail_sizes?.[view]) || cellHeight, 32, 320)).join('')}
     </fieldset>
     <fieldset class="gb-field-pair-group"><legend>保存用画像</legend>
       ${row('pt-image-thumb-size', 'サムネイルサイズ', '保存サムネイルサイズ(px)', uploadThumbSize, 64, 1024)}
@@ -177909,11 +178310,11 @@ function _ptViewSettingsTargets(dbPath, ctx) {
     add('親を表す列', cfg.parentProp);
     add('表示名', cfg.labelProp);
     add('並び順', cfg.orderProp);
-  } else if (viewMode === 'gallery') {
+  } else if (viewMode === 'gallery' || viewMode === 'blog') {
     const types = safe(() => getPropertyTypes(dbPath, ctx)) || {};
     const imageProp = Object.keys(types).find(name => types[name]?.type === 'image');
     add('画像', imageProp);
-    const cfg = safe(() => _getGalleryConfig(dbPath, ctx)) || {};
+    const cfg = safe(() => (viewMode === 'blog' ? _getFeedConfig : _getGalleryConfig)(dbPath, ctx)) || {};
     (cfg.cardProps || []).slice(0, 3).forEach(prop => add('カードに表示', prop));
   } else if (viewMode === 'form') {
     const data = ctx?.pivotData || (typeof state !== 'undefined' ? state.pivotData : null) || {};
@@ -178564,8 +178965,8 @@ function _ptFuriganaLeftColumn(scope, propName) {
   const HELP = '列の値を使って計算します。列は prop("列名") で書き、「列」「関数」から選んで入れられます。入力中も候補が出ます（↑↓で選んでEnter）。';
 
   function escHtml(value) {
-    if (typeof global.esc === 'function') return global.esc(value);
-    return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    // 共通のHTMLエスケープ（gb-escape.js）を使う。
+    return global.MeldexEscape.html(value ?? '');
   }
 
   function icon(name, size) {
@@ -182556,7 +182957,7 @@ function startHeaderInlineRename(th, oldName, dbPath, ctxOverride) {
         try {
           const cfg = getDbViewConfig(targetDbPath);
           const idx = typeof _getCurrentDbViewIndexFromConfig === 'function' ? _getCurrentDbViewIndexFromConfig(cfg, { ctx }) : (cfg.currentViewIdx || 0);
-          const anchor = (ctx?.containerEl || document).querySelector?.(`thead th[data-prop="${CSS.escape(oldName)}"]`) || null;
+          const anchor = (ctx?.containerEl || document).querySelector?.(`thead th[data-prop="${MeldexEscape.cssIdent(oldName)}"]`) || null;
           openDbViewColumnManager(idx, ctx, anchor, { initialQuery: newName });
         } catch (_) { /* 文言だけで知らせる */ }
       }
@@ -188128,7 +188529,8 @@ function _showBulkColumnWidthModal(propName, ctxOrDbPath) {
         const panel = document.createElement('div');
         panel.className = 'db-cell-unsaved';
         panel.setAttribute('role', 'status');
-        panel.style.cssText = 'padding:4px;border:1px solid var(--warning,#d6a100);white-space:normal;';
+        // 枠（セル）の幅の中に収め、再保存ボタンがセルの外へはみ出して押せなくならないようにする（2026-12-01）。
+        panel.style.cssText = 'padding:4px;border:1px solid var(--warning,#d6a100);white-space:normal;box-sizing:border-box;max-width:100%;overflow-wrap:anywhere;';
         const label = document.createElement('div');
         label.textContent = '未保存の入力';
         const input = document.createElement('textarea');
@@ -188143,6 +188545,7 @@ function _showBulkColumnWidthModal(propName, ctxOrDbPath) {
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = '再保存';
+        button.style.maxWidth = '100%';
         button.dataset.e2eId = `db-cell-unsaved-resave-${idPart}`;
         button.addEventListener('click', async event => {
           event.stopPropagation();
@@ -192697,10 +193100,16 @@ function _imagePropOptions(ptc) {
   };
 }
 
+// フィード（内部名 blog）の欄が無い旧データは、フィードがギャラリーの値を使っていた頃と同じ大きさにする
+function _imagePropViewHeightRaw(opts, viewType) {
+  const sizes = opts?.view_thumbnail_sizes || {};
+  return sizes[viewType] ?? (viewType === 'blog' ? sizes.gallery : undefined);
+}
+
 function _imagePropCellSize(ptc, viewType) {
   const opts = ptc?.options || {};
   const thumbSize = Math.max(64, Math.min(1024, parseInt(opts.thumbnail_size, 10) || 256));
-  const raw = opts.view_thumbnail_sizes?.[viewType] ?? opts.cell_height ?? opts.cell_thumbnail_size;
+  const raw = _imagePropViewHeightRaw(opts, viewType) ?? opts.cell_height ?? opts.cell_thumbnail_size;
   return Math.max(32, Math.min(320, parseInt(raw, 10) || Math.min(96, thumbSize)));
 }
 
@@ -195402,7 +195811,7 @@ const MeldexSheetLocation = (() => {
     const focusOwner = anchor.closest?.('.entry-prop-card, .el-cell');
     const focusKey = anchor.dataset?.e2eId;
     const returnFocus = () => focusOwner?.isConnected && focusKey
-      ? focusOwner.querySelector('[data-e2e-id="' + CSS.escape(focusKey) + '"]') || anchor : anchor;
+      ? focusOwner.querySelector('[data-e2e-id="' + MeldexEscape.cssIdent(focusKey) + '"]') || anchor : anchor;
     const entityName = anchor.closest?.('tr[data-entity-name]')?.dataset.entityName;
     const entity = ctx?.pivotData?.entities?.[entityName];
     let projected = null;
@@ -207162,6 +207571,30 @@ function _dbSetPinnedColumnShift(table, entry, shiftPx) {
 // 固定列の合計幅が狭いパネルを超えると、Chrome は末尾の sticky セルを
 // スクロール領域の右端へ押し戻し、直前の固定列へ重ねてしまう。実際の描画座標を基準に
 // 各固定列を順番に継ぎ目へ戻し、固定列の間から通常列が見える隙間・重なりを防ぐ。
+// 固定列の合計が表示幅を超える狭い画面では固定を外す（_dbUpdatePinnedOverflow）。
+const DB_PINNED_MIN_FREE_PX = 64;
+const DB_PINNED_RELEASE_MARGIN_PX = 24;
+
+// 固定列が表示幅のほとんどを覆う時は、通常の列へ横スクロールでも届かなくなる。その間だけ
+// 表へ db-pinned-overflow を付けて固定を外す（位置だけで寸法は変えない。2026-12-01 利用者判断）。
+// 外す・戻すの境目で行き来しないよう、戻す時は余白を足した幅を求める。変化が無い時はクラスを書かない。
+function _dbUpdatePinnedOverflow(table, entries, controlsHeader) {
+  const host = _dbPinnedColumnScrollHost(table);
+  const available = host?.clientWidth || 0;
+  const pinnedWidth = (controlsHeader?.offsetWidth || 0)
+    + entries.reduce((sum, entry) => sum + (entry.header.offsetWidth || 0), 0);
+  const current = table.classList.contains('db-pinned-overflow');
+  let overflow = current;
+  if (!pinnedWidth) overflow = false;
+  else if (available > 0) {
+    overflow = current
+      ? pinnedWidth + DB_PINNED_MIN_FREE_PX + DB_PINNED_RELEASE_MARGIN_PX > available
+      : pinnedWidth + DB_PINNED_MIN_FREE_PX > available;
+  }
+  if (overflow !== current) table.classList.toggle('db-pinned-overflow', overflow);
+  return overflow;
+}
+
 function _dbAlignPinnedColumnSeams(table) {
   if (!table?.isConnected) return;
   const headers = Array.from(table.querySelectorAll('thead th'));
@@ -207173,8 +207606,12 @@ function _dbAlignPinnedColumnSeams(table) {
       ? { header, colIndex, isEntityPinned }
       : null;
   }).filter(Boolean);
-  if (!entries.length) return;
   const controlsHeader = headers.find(header => header.classList.contains('col-row-controls-header'));
+  if (_dbUpdatePinnedOverflow(table, entries, controlsHeader)) {
+    entries.forEach(entry => _dbSetPinnedColumnShift(table, entry, 0));
+    return;
+  }
+  if (!entries.length) return;
 
   // 前回の補正を外した同一レイアウトから再計測する。ここから補正の再適用までは
   // 同じフレーム内なので、中間状態が画面へ描画されることはない。
@@ -216201,7 +216638,7 @@ const VIEW_TYPES = [
   {mode:'pivot', icon:'table', label:'テーブル'},
   {mode:'tree', icon:'listTree', label:'ツリー'},
   {mode:'gallery', icon:'layoutGrid', label:'ギャラリー'},
-  {mode:'blog', icon:'fileText', label:'ブログ'},
+  {mode:'blog', icon:'fileText', label:'フィード'},
   {mode:'kanban', icon:'columns', label:'カンバン'},
   {mode:'calendar', icon:'calendar', label:'カレンダー'},
   {mode:'timeline', icon:'clock', label:'タイムライン'},
@@ -216303,10 +216740,42 @@ function _dbViewToolbarActionHost(tabs, ctx) {
     || null;
 }
 
+// タブ行を描き直すたびに右側の操作ボタンを作り直すと、押した瞬間（別のパネルから押して操作対象が
+// 切り替わる時）にボタンが差し替わり、クリックが届かなかった（サブパネルのシート、2026-12-01）。
+// 同じ表示先・同じシートの同じボタンは作り直さずに使い回し、押した時の処理だけ最新にする。
 function _prepareDbViewToolbarActions(tabs, ctx) {
-  document.querySelectorAll('.db-toolbar-actions-right [data-db-view-toolbar-action="1"]')
-    .forEach(el => el.remove());
-  return _dbViewToolbarActionHost(tabs, ctx);
+  const host = _dbViewToolbarActionHost(tabs, ctx);
+  document.querySelectorAll('.db-toolbar-actions-right [data-db-view-toolbar-action="1"]').forEach(el => {
+    if (el.parentElement !== host) el.remove();
+  });
+  if (host) host._dbViewToolbarKeep = new Set();
+  return host;
+}
+
+// 既に同じ鍵のボタンがあればそれを返す（無ければ作って末尾へ置く）。押した時の処理は onPress を差し替える。
+function _dbViewToolbarActionButton(host, key, build, onPress) {
+  let btn = Array.from(host.querySelectorAll(':scope > [data-db-view-toolbar-action="1"]'))
+    .find(el => el.dataset.dbViewToolbarKey === key);
+  if (!btn) {
+    btn = build();
+    _markDbViewToolbarAction(btn);
+    btn.dataset.dbViewToolbarKey = key;
+    btn.addEventListener('click', event => btn._dbViewToolbarPress?.(event));
+    host.appendChild(btn);
+  }
+  btn._dbViewToolbarPress = onPress;
+  host._dbViewToolbarKeep?.add(btn);
+  return btn;
+}
+
+// 今回の描画で使わなかった古いボタンだけを外す。
+function _finishDbViewToolbarActions(host) {
+  if (!host) return;
+  const keep = host._dbViewToolbarKeep || new Set();
+  host.querySelectorAll(':scope > [data-db-view-toolbar-action="1"]').forEach(el => {
+    if (!keep.has(el)) el.remove();
+  });
+  host._dbViewToolbarKeep = null;
 }
 
 function _markDbViewToolbarAction(btn) {
@@ -216539,46 +217008,51 @@ function renderDbViewTabs(ctx) {
   // 配置する。ツールバーを持たない埋め込み表示（actionHost が null）では、タブ行への
   // 代替配置をせずどちらも表示しない。
   if (actionHost) {
+    const keyBase = `${e2eScope}:${String(dbPath || '')}`;
     if (typeof _isMobileSheetViewport === 'function' && _isMobileSheetViewport()) {
-      const stickyBtn = document.createElement('button');
-      stickyBtn.type = 'button';
-      stickyBtn.className = 'tb-icon-btn';
-      _markDbViewToolbarAction(stickyBtn);
-      stickyBtn.dataset.e2eId = `db-mobile-header-sticky-${e2eScope}`;
-      stickyBtn.dataset.mobileSheetHeaderSticky = '1';
-      stickyBtn.dataset.dbPath = String(dbPath || '');
       const stickyOn = typeof _getMobileSheetHeaderSticky === 'function' && _getMobileSheetHeaderSticky(dbPath);
-      stickyBtn.innerHTML = lucide('pin', 16);
-      stickyBtn.setAttribute('aria-pressed', String(stickyOn));
-      stickyBtn.setAttribute('aria-label', 'スマホで見出し行を固定');
-      stickyBtn.title = stickyOn ? '見出し行の固定を解除（スマホ）' : '見出し行を固定（スマホ）';
-      stickyBtn.addEventListener('click', () => toggleMobileSheetHeaderSticky(dbPath, ctx));
-      actionHost.appendChild(stickyBtn);
+      const stickyBtn = _dbViewToolbarActionButton(actionHost, `sticky:${keyBase}`, () => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'tb-icon-btn';
+        btn.dataset.e2eId = `db-mobile-header-sticky-${e2eScope}`;
+        btn.dataset.mobileSheetHeaderSticky = '1';
+        btn.dataset.dbPath = String(dbPath || '');
+        btn.innerHTML = lucide('pin', 16);
+        btn.setAttribute('aria-label', 'スマホで見出し行を固定');
+        return btn;
+      }, () => toggleMobileSheetHeaderSticky(dbPath, ctx));
+      if (stickyBtn.getAttribute('aria-pressed') !== String(stickyOn)) stickyBtn.setAttribute('aria-pressed', String(stickyOn));
+      const stickyTitle = stickyOn ? '見出し行の固定を解除（スマホ）' : '見出し行を固定（スマホ）';
+      if (stickyBtn.title !== stickyTitle) stickyBtn.title = stickyTitle;
     }
     // テンプレートボタン
     if (typeof showTemplateGalleryModal === 'function') {
-      const tmplBtn = document.createElement('button');
-      tmplBtn.className = 'tb-icon-btn';
-      _markDbViewToolbarAction(tmplBtn);
-      tmplBtn.dataset.e2eId = `db-template-${e2eScope}`;
-      tmplBtn.innerHTML = lucide('layoutTemplate', 16);
-      tmplBtn.title = 'シートテンプレート';
-      tmplBtn.setAttribute('aria-label', 'シートテンプレート');
-      tmplBtn.addEventListener('click', () => showTemplateGalleryModal(dbPath));
-      actionHost.appendChild(tmplBtn);
+      _dbViewToolbarActionButton(actionHost, `template:${keyBase}`, () => {
+        const tmplBtn = document.createElement('button');
+        tmplBtn.className = 'tb-icon-btn';
+        _markDbViewToolbarAction(tmplBtn);
+        tmplBtn.dataset.e2eId = `db-template-${e2eScope}`;
+        tmplBtn.innerHTML = lucide('layoutTemplate', 16);
+        tmplBtn.title = 'シートテンプレート';
+        tmplBtn.setAttribute('aria-label', 'シートテンプレート');
+        return tmplBtn;
+      }, () => showTemplateGalleryModal(dbPath));
     }
 
     // DB設定ボタン（ギアアイコン）
-    const gearBtn = document.createElement('button');
-    gearBtn.className = 'tb-icon-btn';
-    _markDbViewToolbarAction(gearBtn);
-    gearBtn.dataset.e2eId = `db-settings-${e2eScope}`;
-    gearBtn.innerHTML = lucide('settings', 16);
-    gearBtn.title = 'シート設定';
-    gearBtn.setAttribute('aria-label', 'シート設定');
-    gearBtn.addEventListener('click', () => _showDbConfigModal(dbPath, ctx));
-    actionHost.appendChild(gearBtn);
+    _dbViewToolbarActionButton(actionHost, `settings:${keyBase}`, () => {
+      const gearBtn = document.createElement('button');
+      gearBtn.className = 'tb-icon-btn';
+      _markDbViewToolbarAction(gearBtn);
+      gearBtn.dataset.e2eId = `db-settings-${e2eScope}`;
+      gearBtn.innerHTML = lucide('settings', 16);
+      gearBtn.title = 'シート設定';
+      gearBtn.setAttribute('aria-label', 'シート設定');
+      return gearBtn;
+    }, () => _showDbConfigModal(dbPath, ctx));
   }
+  _finishDbViewToolbarActions(actionHost);
 }
 
 function renderDbNoViewsGuide(ctx) {
@@ -217248,6 +217722,7 @@ function _initDbViewTypeSpecific(viewMode, dbPath, pivotData) {
     case 'pivot':
       return { groupBy: null };
     case 'gallery':
+    case 'blog':
       return {};
     case 'kanban':
       return { groupBy: '_status' };
@@ -218184,38 +218659,252 @@ function _buildGalleryToolbar(dbPath, galleryCfg, visibleProps, activeCardProps,
   return toolbar;
 }
 
-function _renderDbBlog(container, ctx, dbPath, entities, names) {
+// カード系ビュー（ギャラリー・フィード）の「列名: 値」の1行。画像以外の列を表示し、値はその場で編集できる。
+function _dbCardPropRow(dbPath, entityName, entityData, propName, ptcG, ctx, options = {}) {
+  const classPrefix = options.classPrefix || 'gallery-card';
+  const e2ePrefix = options.e2ePrefix || 'gallery-card-property';
+  let displayVal = '';
+  const metadataSource = typeof _dbPropertyMetadataSource === 'function'
+    ? _dbPropertyMetadataSource(ptcG)
+    : (['created', 'modified', 'modified_by'].includes(ptcG?.source) ? ptcG.source : '');
+  if (metadataSource) {
+    const metaKey = '_' + metadataSource;
+    const mv = entityData[metaKey] || '';
+    if ((metadataSource === 'created' || metadataSource === 'modified') && mv) displayVal = mv.replace('T', ' ').substring(0, 16);
+    else displayVal = mv || '';
+  } else {
+    const vals = filterValues(entityData[propName] || [], undefined, ctx?.filter);
+    displayVal = vals.map(v => v.value).join(', ');
+  }
+  if (!displayVal && metadataSource) return null;
+  const propRow = document.createElement('div');
+  propRow.className = classPrefix + '-prop';
+  const nameSpan = document.createElement('span');
+  nameSpan.className = classPrefix + '-prop-name';
+  nameSpan.textContent = propName + ':';
+  propRow.appendChild(nameSpan);
+  const valSpan = document.createElement('span');
+  valSpan.className = classPrefix + '-prop-val';
+  valSpan.dataset.e2eId = [e2ePrefix, dbPath, entityName, propName]
+    .map(value => encodeURIComponent(String(value || ''))).join(':');
+  valSpan.dataset.entityName = String(entityName || '');
+  valSpan.dataset.propertyName = String(propName || '');
+  // リレーション・共通タグは内部の識別番号ではなく名前で出す（表と同じ。2026-11-21 探索: カードに ent_… が並んでいた）。
+  const cardIdType = String(ptcG?.type || '').replace(/_/g, '-');
+  const cardNameText = (() => {
+    if (!['relation', 'multi-relation', 'common-tags'].includes(cardIdType)) return null;
+    const raws = filterValues(entityData[propName] || [], undefined, ctx?.filter).map(v => String(v?.value ?? '')).filter(Boolean);
+    if (cardIdType === 'common-tags') {
+      return typeof _dbClipboardCommonTagsText === 'function' ? raws.map(raw => _dbClipboardCommonTagsText(raw, dbPath)).join(', ') : null;
+    }
+    const relDb = typeof _dbResolveRelationDbPath === 'function' ? _dbResolveRelationDbPath(dbPath, ptcG) : '';
+    return raws.map(raw => raw.split(',').map(t => t.trim()).filter(Boolean)
+      .map(t => (typeof _resolveRelationNameSync === 'function' ? _resolveRelationNameSync(t, relDb) : t)).join(', ')).join(', ');
+  })();
+  if (cardNameText !== null) {
+    valSpan.textContent = cardNameText;
+  } else if (!ptcG?.source && typeof _dbRichAppendValuePreview === 'function') {
+    // 互換テスト用: _dbRichAppendValuePreview(valSpan, filterValues(entityData[propName] || []));
+    _dbRichAppendValuePreview(valSpan, filterValues(entityData[propName] || [], undefined, ctx?.filter));
+  } else {
+    valSpan.textContent = displayVal;
+  }
+  if (!valSpan.textContent && !valSpan.children.length) valSpan.textContent = '—';
+  propRow.appendChild(valSpan);
+  _attachDbCardInlineEditor(valSpan, {
+    dbPath, entityName, propName, propertyConfig: ptcG, values: entityData[propName] || [],
+    entityData, ctx, readOnly: !!metadataSource,
+  });
+  return propRow;
+}
+// ギャラリー・フィードで最後に触ったトピック（Ctrl+Enter の追加位置。表の選択行に当たる）
+function _dbMarkCardViewActiveEntity(ctx, entityName) {
+  if (ctx && entityName) ctx._dbCardActiveEntity = { name: entityName, viewIdx: ctx.currentViewIdx, mode: ctx.viewMode };
+}
+
+// Ctrl+Enter（トピック追加）をギャラリー・フィードでも使う。最後に触ったトピックの下、
+// 触っていなければ末尾に追加する。追加の処理・取り消し履歴はカードの「下にトピックを追加」と同じ。
+function _dbCardViewAddEntryFromShortcut(ctx) {
+  ctx = ctx || (typeof _currentPaneState === 'function' ? _currentPaneState() : null);
+  const dbPath = ctx?.dbPath || '';
+  if (!ctx || !dbPath || !['gallery', 'blog'].includes(ctx.viewMode)) return false;
+  if (typeof isProductionManagementSheetPath === 'function' && isProductionManagementSheetPath(dbPath)) return false;
+  const names = Array.isArray(ctx._lastEntityNames) ? ctx._lastEntityNames : [];
+  if (!names.length) {
+    const surface = _dbViewSurfaceEl(ctx, '.gallery-view', 'gallery-view');
+    const create = surface?.querySelector?.('.db-empty-create-entry-btn');
+    if (!create) return false;
+    create.click();
+    return true;
+  }
+  if (typeof _handleInsertRowRelative !== 'function') return false;
+  // 別のビューで触ったトピックは使わない（ビューを切り替えた後は末尾へ）
+  const active = ctx._dbCardActiveEntity;
+  const activeName = active && active.viewIdx === ctx.currentViewIdx && active.mode === ctx.viewMode ? active.name : '';
+  const anchor = names.includes(activeName) ? activeName : names[names.length - 1];
+  _handleInsertRowRelative(ctx, anchor, 'below');
+  return true;
+}
+
+// フィード（内部のビュータイプ名は旧名の blog のまま。保存済みビューの互換のため変えない）
+function _getFeedConfig(dbPath, ctx) {
+  const cfg = getCurrentDbViewTypeSpecific(dbPath, 'blog', { ctx }) || {};
+  const displayCfg = typeof _dbCardViewDisplayConfig === 'function'
+    ? _dbCardViewDisplayConfig(cfg)
+    : { cardImageThumbCount: 3, cardPropLineCount: 1 };
+  return {
+    showEntryName: cfg.showEntryName !== false,
+    cardProps: Object.prototype.hasOwnProperty.call(cfg, 'cardProps') && Array.isArray(cfg.cardProps) ? cfg.cardProps : null,
+    ...displayCfg,
+    // フィードは読むためのビューなので、本文冒頭は未設定なら表示する
+    showBodyExcerpt: cfg.showBodyExcerpt !== false,
+  };
+}
+
+function _setFeedDisplayProps(dbPath, cfg, options = {}) {
+  const next = {
+    ...cfg,
+    cardProps: Array.isArray(cfg.cardProps) ? cfg.cardProps : [],
+    showEntryName: cfg.showEntryName !== false,
+    ...(typeof _dbCardViewDisplayConfig === 'function' ? _dbCardViewDisplayConfig(cfg) : {}),
+    showBodyExcerpt: cfg.showBodyExcerpt !== false,
+  };
+  setCurrentDbViewTypeSpecific(dbPath, 'blog', next, {
+    ctx: options.ctx || null,
+    historyLabel: options.label || 'シート表示: フィード表示列',
+    detail: options.detail || '',
+    skipHistory: options.skipHistory === true,
+  });
+}
+
+function _buildFeedToolbar(dbPath, feedCfg, visibleProps, activeCardProps, ctx) {
+  const toolbar = document.createElement('div');
+  toolbar.className = 'db-card-view-toolbar db-blog-feed-toolbar';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'tl-nav-btn db-card-view-toolbar-btn';
+  btn.title = 'フィードに表示する列';
+  btn.dataset.e2eId = 'feed-display-props';
+  btn.innerHTML = (typeof lucide === 'function' ? lucide('listPlus', 12) + ' ' : '') + '表示列' + (activeCardProps.length ? ' (' + activeCardProps.length + ')' : '');
+  btn.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    _showDbCardPropsManager(ev.currentTarget, {
+      cfg: { ...feedCfg, cardProps: activeCardProps },
+      props: visibleProps,
+      defaultCardProps: activeCardProps,
+      className: 'feed-card-props-menu',
+      e2eId: 'feed-card-props-manager',
+      save(next, detail) {
+        _setFeedDisplayProps(dbPath, { ...feedCfg, ...next }, { ctx, detail });
+        renderGallery(ctx);
+      },
+    });
+  });
+  toolbar.appendChild(btn);
+  return toolbar;
+}
+
+function _renderDbBlog(container, ctx, dbPath, entities, names, visibleProps, propTypes) {
   const creationTime = name => Date.parse(entities[name]?._created || '') || 0;
   const sorted = getDbSortConfig(dbPath, { ctx })?.key
     ? names : names.slice().sort((a, b) => creationTime(b) - creationTime(a));
   ctx._lastEntityNames = sorted;
   if (!sorted.length) {
-    renderEmptyState(container, 'fileText', 'トピックがありません', 'トピックを追加して開始してください');
+    if (typeof _dbRenderEmptyStateWithCreate === 'function') {
+      _dbRenderEmptyStateWithCreate(container, 'fileText', 'トピックがありません', 'トピックを追加して開始してください', ctx);
+    } else {
+      renderEmptyState(container, 'fileText', 'トピックがありません', 'トピックを追加して開始してください');
+    }
     return;
   }
+  visibleProps = Array.isArray(visibleProps) ? visibleProps : [];
+  propTypes = propTypes || {};
+  const feedCfg = _getFeedConfig(dbPath, ctx);
+  const activeCardProps = (Array.isArray(feedCfg.cardProps) ? feedCfg.cardProps : _galleryDefaultCardProps(visibleProps))
+    .filter(propName => visibleProps.includes(propName));
   const feed = document.createElement('div');
   feed.className = 'db-blog-feed';
+  feed.dataset.e2eId = 'sheet-feed';
   for (const name of sorted) {
+    const entityData = entities[name] || {};
     const path = _entityPath(dbPath, name, ctx.pivotData);
     const article = document.createElement('article');
+    article.className = 'db-blog-feed-item';
+    article.dataset.entity = name;
+    article.dataset.entityName = name;
+    article.dataset.meldexEntityPath = path;
+    article.style.setProperty('--db-card-prop-lines', String(feedCfg.cardPropLineCount));
+    article.draggable = true;
+    article.addEventListener('dragstart', (event) => {
+      window.MeldexBoardTransfer?.setEntityDragData?.(event.dataTransfer, dbPath, name, path);
+      if (event.dataTransfer) event.dataTransfer.effectAllowed = 'copy';
+    });
+    article.addEventListener('pointerdown', () => _dbMarkCardViewActiveEntity(ctx, name));
+    article.addEventListener('focusin', () => _dbMarkCardViewActiveEntity(ctx, name));
+    article.addEventListener('contextmenu', (e) => { e.preventDefault(); showDbCardContextMenu(e, dbPath, name); });
+    if (typeof addLongPressHandler === 'function') addLongPressHandler(article, (e) => showDbCardContextMenu(e, dbPath, name));
+    const header = document.createElement('div');
+    header.className = 'db-blog-feed-header';
     const heading = document.createElement('h2');
+    heading.className = 'db-blog-feed-heading';
     const open = document.createElement('button');
     open.type = 'button';
-    open.className = 'gb-btn';
-    open.textContent = _dbTopicDisplayName(name, entities[name]);
-    open.onclick = () => _dbOpenConfiguredEntity(path, name, ctx, open);
+    open.className = 'db-blog-feed-title';
+    open.textContent = _dbTopicDisplayName(name, entityData);
+    open.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      _dbOpenConfiguredEntity(path, name, ctx, open);
+    });
     heading.appendChild(open);
-    article.appendChild(heading);
+    if (feedCfg.showEntryName) header.appendChild(heading);
+    else header.classList.add('is-title-hidden');
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'db-blog-feed-more';
+    more.title = 'メニュー';
+    more.setAttribute('aria-label', 'メニュー');
+    more.innerHTML = typeof lucide === 'function' ? lucide('moreHorizontal', 14) : '…';
+    more.addEventListener('click', (e) => { e.stopPropagation(); showDbCardContextMenu(e, dbPath, name); });
+    header.appendChild(more);
+    article.appendChild(header);
     if (creationTime(name)) {
       const time = document.createElement('time');
+      time.className = 'db-blog-feed-time';
       time.dateTime = new Date(creationTime(name)).toISOString();
       time.textContent = new Date(creationTime(name)).toLocaleString('ja-JP');
       article.appendChild(time);
     }
-    window.MeldexDbBodyExcerpt?.append(article, path);
+    let propsDiv = null;
+    for (const propName of activeCardProps) {
+      const ptc = propTypes[propName];
+      if (ptc?.type === 'image') {
+        propsDiv = null;
+        const imageItems = _dbCardImageItemsFromValues(filterValues(entityData[propName] || [], undefined, ctx?.filter));
+        if (imageItems.length) {
+          _appendDbCardImagePreview(article, imageItems, {
+            className: 'gallery-card-image-preview db-blog-feed-images',
+            entityPath: path, ctx, ptc, viewType: 'blog',
+            thumbCount: feedCfg.cardImageThumbCount,
+            columns: feedCfg.cardImageThumbCount,
+            propName,
+          });
+        }
+        continue;
+      }
+      const row = _dbCardPropRow(dbPath, name, entityData, propName, ptc, ctx, { classPrefix: 'db-blog-feed', e2ePrefix: 'feed-property' });
+      if (!row) continue;
+      if (!propsDiv) {
+        propsDiv = document.createElement('div');
+        propsDiv.className = 'db-blog-feed-props';
+        article.appendChild(propsDiv);
+      }
+      propsDiv.appendChild(row);
+    }
+    if (feedCfg.showBodyExcerpt) window.MeldexDbBodyExcerpt?.append(article, path);
     feed.appendChild(article);
   }
-  container.replaceChildren(feed);
+  container.replaceChildren(_buildFeedToolbar(dbPath, feedCfg, visibleProps, activeCardProps, ctx), feed);
 }
 
 function renderGallery(ctx) {
@@ -218245,7 +218934,10 @@ function renderGallery(ctx) {
       .sort();
   ctx._lastEntityNames = [...entityNames];
   if (ctx.viewMode === 'blog') {
-    _renderDbBlog(container, ctx, dbPath, entitiesMap, entityNames);
+    let feedProps = colOrder ? colOrder.filter(p => data.properties.includes(p)) : [...data.properties];
+    data.properties.forEach(p => { if (!feedProps.includes(p)) feedProps.push(p); });
+    if (typeof filterDeletedDbProperties === 'function') feedProps = filterDeletedDbProperties(dbPath, feedProps);
+    _renderDbBlog(container, ctx, dbPath, entitiesMap, entityNames, feedProps.filter(p => !hiddenCols.includes(p)), propTypes);
     return;
   }
   if (entityNames.length === 0) {
@@ -218289,6 +218981,7 @@ function renderGallery(ctx) {
       );
       if (event.dataTransfer) event.dataTransfer.effectAllowed = 'copy';
     });
+    card.addEventListener('pointerdown', () => _dbMarkCardViewActiveEntity(ctx, entityName));
     card.addEventListener('click', () => _dbOpenConfiguredEntity(_entityPath(dbPath, entityName), entityName, ctx));
     card.addEventListener('dblclick', (ev) => {
       ev.stopPropagation();
@@ -218377,58 +219070,8 @@ function renderGallery(ctx) {
       // sourceプロパティ: メタデータから表示
       const ptcG = propTypes[propName];
       if (ptcG?.type === 'image') { appendImageColumn(propName); continue; }
-      let displayVal = '';
-      const metadataSource = typeof _dbPropertyMetadataSource === 'function'
-        ? _dbPropertyMetadataSource(ptcG)
-        : (['created', 'modified', 'modified_by'].includes(ptcG?.source) ? ptcG.source : '');
-      if (metadataSource) {
-        const metaKey = '_' + metadataSource;
-        const mv = entityData[metaKey] || '';
-        if ((metadataSource === 'created' || metadataSource === 'modified') && mv) displayVal = mv.replace('T', ' ').substring(0, 16);
-        else displayVal = mv || '';
-      } else {
-        const vals = filterValues(entityData[propName] || [], undefined, ctx?.filter);
-        displayVal = vals.map(v => v.value).join(', ');
-      }
-      if (!displayVal && metadataSource) continue;
-      const propRow = document.createElement('div');
-      propRow.className = 'gallery-card-prop';
-      const nameSpan = document.createElement('span');
-      nameSpan.className = 'gallery-card-prop-name';
-      nameSpan.textContent = propName + ':';
-      propRow.appendChild(nameSpan);
-      const valSpan = document.createElement('span');
-      valSpan.className = 'gallery-card-prop-val';
-      valSpan.dataset.e2eId = ['gallery-card-property', dbPath, entityName, propName]
-        .map(value => encodeURIComponent(String(value || ''))).join(':');
-      valSpan.dataset.entityName = String(entityName || '');
-      valSpan.dataset.propertyName = String(propName || '');
-      // リレーション・共通タグは内部の識別番号ではなく名前で出す（表と同じ。2026-11-21 探索: カードに ent_… が並んでいた）。
-      const cardIdType = String(ptcG?.type || '').replace(/_/g, '-');
-      const cardNameText = (() => {
-        if (!['relation', 'multi-relation', 'common-tags'].includes(cardIdType)) return null;
-        const raws = filterValues(entityData[propName] || [], undefined, ctx?.filter).map(v => String(v?.value ?? '')).filter(Boolean);
-        if (cardIdType === 'common-tags') {
-          return typeof _dbClipboardCommonTagsText === 'function' ? raws.map(raw => _dbClipboardCommonTagsText(raw, dbPath)).join(', ') : null;
-        }
-        const relDb = typeof _dbResolveRelationDbPath === 'function' ? _dbResolveRelationDbPath(dbPath, ptcG) : '';
-        return raws.map(raw => raw.split(',').map(t => t.trim()).filter(Boolean)
-          .map(t => (typeof _resolveRelationNameSync === 'function' ? _resolveRelationNameSync(t, relDb) : t)).join(', ')).join(', ');
-      })();
-      if (cardNameText !== null) {
-        valSpan.textContent = cardNameText;
-      } else if (!ptcG?.source && typeof _dbRichAppendValuePreview === 'function') {
-        // 互換テスト用: _dbRichAppendValuePreview(valSpan, filterValues(entityData[propName] || []));
-        _dbRichAppendValuePreview(valSpan, filterValues(entityData[propName] || [], undefined, ctx?.filter));
-      } else {
-        valSpan.textContent = displayVal;
-      }
-      if (!valSpan.textContent && !valSpan.children.length) valSpan.textContent = '—';
-      propRow.appendChild(valSpan);
-      _attachDbCardInlineEditor(valSpan, {
-        dbPath, entityName, propName, propertyConfig: ptcG, values: entityData[propName] || [],
-        entityData, ctx, readOnly: !!metadataSource,
-      });
+      const propRow = _dbCardPropRow(dbPath, entityName, entityData, propName, ptcG, ctx);
+      if (!propRow) continue;
       currentPropsDiv().appendChild(propRow);
       shown++;
     }
@@ -221024,7 +221667,7 @@ function _buildDbTemplatePropTable(tmpl) {
 
 /* --- ビュー一覧（プレビューペイン・重ねモーダルで共用） --- */
 
-const DB_TEMPLATE_VIEW_MODE_LABELS = { pivot: 'テーブル', tree: 'ツリー', gallery: 'ギャラリー', blog: 'ブログ', kanban: 'カンバン', timeline: 'タイムライン', gantt: 'ガント', chart: 'チャート' };
+const DB_TEMPLATE_VIEW_MODE_LABELS = { pivot: 'テーブル', tree: 'ツリー', gallery: 'ギャラリー', blog: 'フィード', kanban: 'カンバン', timeline: 'タイムライン', gantt: 'ガント', chart: 'チャート' };
 
 function _dbTemplateViewIcon(mode) {
   const found = (typeof VIEW_TYPES !== 'undefined' ? VIEW_TYPES : []).find(vt => vt.mode === mode);
@@ -224840,7 +225483,7 @@ async function _elRefreshFormValueHistory(ctx, propName, snapshot) {
     Object.defineProperty(live.data.properties, propName, { value: Array.isArray(ownValues(fresh)) ? ownValues(fresh) : [], enumerable: true, writable: true, configurable: true });
     if (fresh.revision != null && Number(fresh.revision) >= Number(live.data.revision || 0)) { live.data.revision = fresh.revision; live.options?.onRevision?.(fresh.revision); }
     for (const cell of live.layout.cells.filter(cell => cell.type === 'field' && cell.prop === propName)) {
-      const body = canvas.querySelector('.el-cell[data-cell-id="' + CSS.escape(cell.id) + '"] .el-cell-body');
+      const body = canvas.querySelector('.el-cell[data-cell-id="' + MeldexEscape.cssIdent(cell.id) + '"] .el-cell-body');
       if (!body || body.querySelector('[data-form-dirty="true"],.value-input,.cell-inline-input,.cell-inline-select,.cell-date-editor,[contenteditable="true"]')) continue;
       const replacement = _elBuildFieldCellContent(cell, live).querySelector('.el-cell-body');
       if (replacement) {
@@ -224979,7 +225622,7 @@ async function _elRefreshFormColumnSchema(ownerCtx, metadata, name, snapshot, sn
       live.data.revision = fresh.revision; live.options?.onRevision?.(fresh.revision);
     }
     for (const cell of live.layout.cells.filter(cell => cell.type === 'field' && cell.prop === name)) {
-      const element = canvas.querySelector('.el-cell[data-cell-id="' + CSS.escape(cell.id) + '"]');
+      const element = canvas.querySelector('.el-cell[data-cell-id="' + MeldexEscape.cssIdent(cell.id) + '"]');
       if (!element || element.querySelector('[data-form-dirty="true"],.value-input,.cell-inline-input,.cell-inline-select,.cell-date-editor,[contenteditable="true"]')) continue;
       const previous = element.querySelector(':scope > .el-cell-content');
       if (previous) previous.replaceWith(_elBuildFieldCellContent(cell, live));
@@ -237649,7 +238292,7 @@ function _appendRpAnnotationActionItems(container, a) {
     color.dataset.rpAnnAction = 'highlight-color';
     color.addEventListener('click', event => {
       event.stopPropagation();
-      const card = document.querySelector(`[data-ann-card-id="${CSS.escape(String(a.id || ''))}"]`);
+      const card = document.querySelector(`[data-ann-card-id="${MeldexEscape.cssIdent(String(a.id || ''))}"]`);
       const rect = (card || document.querySelector('[data-annotation-toolbar]'))?.getBoundingClientRect();
       if (!window.GBAnnotationRecolor) return;
       void window.GBAnnotationRecolor.open({ id: a.id, targetPath: a.target_path, label: 'アノテート: ハイライトの色',
@@ -237673,7 +238316,7 @@ function _appendRpAnnotationActionItems(container, a) {
     colorBtn.dataset.testid = `rp-ann-recolor-${a.id || 'unknown'}`;
     colorBtn.addEventListener('click', event => {
       event.stopPropagation();
-      const card = document.querySelector(`[data-ann-card-id="${CSS.escape(String(a.id || ''))}"]`);
+      const card = document.querySelector(`[data-ann-card-id="${MeldexEscape.cssIdent(String(a.id || ''))}"]`);
       const rect = (card || document.getElementById('rp-ann-list'))?.getBoundingClientRect();
       const surfaces = window.GBAnnotationSurfaces;
       void window.GBAnnotationRecolor.open({ id: a.id, targetPath: a.target_path,
@@ -248590,7 +249233,7 @@ window._chatClearPendingAttachments = _chatClearPendingAttachments;
 /* === gb-chat-current-target.js === */
 ;
 /* Chat target resolution: reference target is optional and independent from chat storage. */
-const _CHAT_TARGET_DB_VIEW_TYPES = new Set(['database', 'db', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'tasks', 'shifts', 'chart', 'graph', 'form']);
+const _CHAT_TARGET_DB_VIEW_TYPES = new Set(['database', 'db', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'tasks', 'shifts', 'chart', 'graph', 'form']);
 const _CHAT_TARGET_MODES = new Set(['follow-main', 'manual', 'detached']);
 
 // Capture at creation time. Existing/manual room titles never follow tab changes.
@@ -251729,7 +252372,7 @@ if (typeof document !== 'undefined') {
     const raw = String(type || '').trim().toLowerCase();
     const lowerPath = String(path || '').trim().toLowerCase();
     if (['note', 'page', 'editor', 'markdown'].includes(raw)) return 'note';
-    if (['sheet', 'database', 'db', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'table', 'form'].includes(raw)) return 'sheet';
+    if (['sheet', 'database', 'db', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'table', 'form'].includes(raw)) return 'sheet';
     if (['board', 'canvas'].includes(raw)) return 'board';
     if (['scriptnote', 'scenario'].includes(raw)) return 'scriptnote';
     if (lowerPath.endsWith('.mel-scenario') || lowerPath.endsWith('.scriptnote.json')) return 'scriptnote';
@@ -257608,6 +258251,14 @@ function _folderSurfaceKey(override) { return override || 'main'; }
 
 function _folderCurrentSurface() { return _folderRenderContainerOverride || null; }
 
+function _folderSameDesktopWatchItem(previous, current) {
+  return !!previous?.created && !!current?.created && previous.path === current.path
+    && previous.type === current.type && previous.file_id === current.file_id
+    && previous.desktop_entry_identity === current.desktop_entry_identity
+    && previous.created === current.created && previous.modified === current.modified
+    && previous.size === current.size;
+}
+
 function _folderCaptureSurfaceState() {
   return {
     path: _folderPath, items: _folderItems, selected: _folderSelected, selectedItems: _folderSelectedItems,
@@ -258324,6 +258975,7 @@ function _folderDragPayloadItemsFromEvent(event, payloadOverride) {
     path: row?.path || '',
     type: row?.type || 'file',
     file_id: row?.file_id || '',
+    provider_id: row?.provider_id || '',
     sourceSurface: row?.sourceSurface || sourceSurface || 'main',
   })).filter(row => {
     const key = _folderMembershipKey(row.path);
@@ -258866,6 +259518,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
           type: source.type,
           item: source,
           fileId: res?.file_id || source.file_id,
+          providerId: res?.provider_id || source.provider_id,
         });
         if (!copySource) {
           _folderPendingMovePaths.delete(_folderMembershipKey(oldPath));
@@ -258898,7 +259551,8 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     mover.unclaimed().forEach(({ source, res }) => {
       ok += 1;
       movedItems.push({ oldPath: source.path, newPath: res?.new_path || source.path, currentPath: res?.new_path || source.path,
-        name: res?.new_name || source.name, type: source.type, item: source, fileId: res?.file_id || source.file_id });
+        name: res?.new_name || source.name, type: source.type, item: source, fileId: res?.file_id || source.file_id,
+        providerId: res?.provider_id || source.provider_id });
       unappliedMoves.push(movedItems[movedItems.length - 1]);
     });
     if (unappliedMoves.length) reflectMoves(unappliedMoves);
@@ -258937,6 +259591,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     batchMinimum: 2,
     label: `フォルダパネル: ${movedItems.length} 件を移動`,
     detail: `→ ${targetPath}`,
+    refreshMoveFolders: true,
     refresh: async () => {
       // 取り消し・やり直しの後も、ツリーは移動元と移動先のフォルダだけを差分で直す（全体の読み直しは
       // 保存先が多いと数秒かかり、その間「取り消しています」のまま止まって見えていた: 2026-11-24 利用者の報告）。
@@ -258944,9 +259599,9 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
       if (typeof folderToolbarSyncTree === 'function') await folderToolbarSyncTree(historyFolders);
       else if (typeof refreshOutliner === 'function') await refreshOutliner({ force: true, reason: 'folder-panel-move-history' });
       if (_folderPath && typeof openFolder === 'function') {
-        await openFolder(document.getElementById('folder-title')?.textContent || _folderPath, _folderPath, { ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}),
-          silent: true, skipNavPush: true, skipShowView: true, skipSaveLastView: true, skipHighlight: true, skipGlobalUi: true,
-        });
+        await openFolder(document.getElementById('folder-title')?.textContent || _folderPath, _folderPath,
+          { ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}), silent: true,
+            skipNavPush: true, skipSaveLastView: true, skipHighlight: true, skipGlobalUi: true });
       }
     },
   });
@@ -258982,12 +259637,18 @@ function _folderMoveBatchError(entry) {
   return error;
 }
 
+function _folderMoveSourcePayload(source) {
+  const payload = { path: source.path };
+  if (source.provider_id) payload.expected_provider_id = source.provider_id;
+  return payload;
+}
+
 // sources: 移動する項目（path を持つ。順番に post する）。destFolder: 移動先。
 // options.skip(source): true の項目はまとめて送らない（呼び出し側が自分で断る・別の処理をする項目）。
 function _folderCreateMover(sources, destFolder, options = {}) {
   const single = (source, dest) => {
     _folderMoveBatchStats.singleRequests += 1;
-    return apiPost('/outliner/move', { path: source.path, dest_folder: dest, conflict_policy: 'error' });
+    return apiPost('/outliner/move', { ..._folderMoveSourcePayload(source), dest_folder: dest, conflict_policy: 'error' });
   };
   const eligible = (Array.isArray(sources) ? sources : []).filter(source => source?.path && !(options.skip && options.skip(source)));
   const dropbox = window.MeldexRuntimeAdapter?.isDropboxMode?.() === true;
@@ -259027,7 +259688,7 @@ function _folderCreateMover(sources, destFolder, options = {}) {
     try {
       _folderMoveBatchStats.batchRequests += 1;
       payload = await apiPost('/outliner/move-batch', {
-        items: sendable.map(source => ({ path: source.path })), dest_folder: destFolder, conflict_policy: 'error',
+        items: sendable.map(_folderMoveSourcePayload), dest_folder: destFolder, conflict_policy: 'error',
       }, { silentError: true });
     } catch (error) {
       if (!dropbox && [404, 405].includes(Number(error?.status))) {
@@ -259058,7 +259719,8 @@ function _folderCreateMover(sources, destFolder, options = {}) {
     }
     sendable.forEach((source, index) => {
       const result = results[index];
-      if (result?.ok) entries.get(source).resolve(result.value || { ok: true, new_path: result.new_path, new_name: result.new_name, file_id: result.file_id });
+      if (result?.ok) entries.get(source).resolve(result.value || { ok: true, new_path: result.new_path, new_name: result.new_name,
+        file_id: result.file_id, provider_id: result.provider_id });
       else entries.get(source).reject(_folderMoveBatchError(result));
     });
   };
@@ -259081,6 +259743,13 @@ function _folderCreateMover(sources, destFolder, options = {}) {
   return mover;
 }
 
+function _folderMovedItemName(move, original) {
+  const before = String(move.oldPath || '').split(/[\\/]/).pop();
+  const after = String(move.newPath || '').split(/[\\/]/).pop();
+  const originalName = original?.name || move.item?.name;
+  return (before === after && originalName) || move.name || originalName;
+}
+
 function _folderApplyMoveToListing(moves, destination, options = {}) {
   if (typeof _folderItems === 'undefined' || !Array.isArray(_folderItems)
       || !_folderPath || isFolderSubfolderContentsEnabled() || _folderBrowseIncomplete
@@ -259094,8 +259763,9 @@ function _folderApplyMoveToListing(moves, destination, options = {}) {
   const added = showDestination ? changed.map(move => {
     const old = byOldPath.get(_normalizeFolderPathForCompare(move.oldPath));
     return {
-      ...old, ...move.item, path: move.newPath, name: move.name, type: move.type,
+      ...old, ...move.item, path: move.newPath, name: _folderMovedItemName(move, old), type: move.type,
       file_id: move.fileId || old?.file_id || move.item?.file_id,
+      provider_id: move.providerId || move.item?.provider_id || old?.provider_id,
     };
   }) : [];
   const addedPaths = new Set(added.map(item => _normalizeFolderPathForCompare(item.path)));
@@ -259165,7 +259835,8 @@ function _folderApplyCommittedMoves(moves) {
     const index = itemKeys.findIndex(itemKey => matches(itemKey, oldKey) || matches(itemKey, newKey));
     if (index < 0) {
       if (move.item && _folderIsDirectChildOfCurrent(move.newPath)) {
-        _folderItems.push({ ...move.item, path: move.newPath, name: move.name || move.item.name });
+        _folderItems.push({ ...move.item, path: move.newPath, name: _folderMovedItemName(move),
+          provider_id: move.providerId || move.item.provider_id });
         itemKeys.push(newKey);
         changed = true;
       }
@@ -259173,7 +259844,8 @@ function _folderApplyCommittedMoves(moves) {
     }
     const original = _folderItems[index];
     if (_folderIsDirectChildOfCurrent(move.newPath)) {
-      _folderItems[index] = { ...original, path: move.newPath, name: move.name || original.name };
+      _folderItems[index] = { ...original, path: move.newPath, name: _folderMovedItemName(move, original),
+        provider_id: move.providerId || move.item?.provider_id || original.provider_id };
       itemKeys[index] = newKey;
     } else {
       _folderItems.splice(index, 1);
@@ -259299,11 +259971,93 @@ async function showContainedFiles(item) {
   }
 }
 
+// Desktopの小さなフォルダの一覧（/browse の応答）を、件数確認で返った一覧の世代と組で持っておく。
+// 再訪時に件数確認の世代（サーバーの一覧の生成番号・フォルダの署名・件数）が同じなら、/browse を待たずに
+// この写しで描く（M-025: 500項目のフォルダを開き直すと /browse の取り直しに30〜160msかかっていた）。
+// 世代はアプリ内の書き込み・OS監視の変更で変わるので、変わった時は従来どおり取り直す。大きなフォルダの
+// 先頭ページの再利用（gb-folder-large.js の reusableFirstPage）と同じ条件にそろえる。
+const _folderSmallListingSnapshots = new Map();
+const FOLDER_SMALL_LISTING_SNAPSHOT_LIMIT = 8;
+
+function _folderSmallListingKey(path) {
+  const vault = typeof state !== 'undefined' ? String(state.vaultPath || '') : '';
+  return vault + '\n' + String(path || '');
+}
+
+function _folderSmallListingIdentity(probe) {
+  if (!probe || probe.pending === true || !probe.signature || !probe.listing_token) return '';
+  return [probe.listing_token, probe.signature, probe.total_unfiltered ?? probe.total].map(String).join('\n');
+}
+
+function _folderHasSmallListing(path) {
+  return _folderSmallListingSnapshots.has(_folderSmallListingKey(path));
+}
+
+function _folderReuseSmallListing(path, probe) {
+  const identity = _folderSmallListingIdentity(probe);
+  const snapshot = identity && _folderSmallListingSnapshots.get(_folderSmallListingKey(path));
+  if (!snapshot || snapshot.identity !== identity) return null;
+  const items = snapshot.items.map(item => ({ ...item }));
+  // 表示後の確かめ直し（_folderRevalidateSmallListing）で、描いた写しと最新の一覧を比べるために持たせる
+  Object.defineProperty(items, '_folderSnapshotItems', { value: snapshot.items });
+  return items;
+}
+
+function _folderRememberSmallListing(path, probe, items) {
+  const key = _folderSmallListingKey(path);
+  _folderSmallListingSnapshots.delete(key);
+  const identity = _folderSmallListingIdentity(probe);
+  if (!identity || !Array.isArray(items) || items._folderBrowseIncomplete) return;
+  _folderSmallListingSnapshots.set(key, { identity, items: items.map(item => ({ ...item })) });
+  while (_folderSmallListingSnapshots.size > FOLDER_SMALL_LISTING_SNAPSHOT_LIMIT) {
+    _folderSmallListingSnapshots.delete(_folderSmallListingSnapshots.keys().next().value);
+  }
+}
+
+// 写しで描いた後に最新の一覧を取り、違っていた時だけ描き直す。一覧の世代はフォルダ直下の増減・改名、アプリ内の
+// 書き込み、OS監視の変更で変わるが、監視が効かない保存先で中身だけ書き換わった時（大きさ・更新日時）も
+// 古い表示のまま残さない。先頭を選べるまでの時間には含めない（M-025）。
+async function _folderRevalidateSmallListing(path, probe, snapshotItems, isCurrent, listingStartedAt) {
+  let fresh;
+  try {
+    fresh = await apiFetch('/browse?path=' + encodeURIComponent(path) + '&detail=true&all_files=true&form_hierarchy=true',
+      { silentError: true });
+  } catch {
+    _folderSmallListingSnapshots.delete(_folderSmallListingKey(path));
+    return false;
+  }
+  if (!Array.isArray(fresh)) return false;
+  // 実体の識別子は件数確認の応答（ファイルごとに読み直す）にだけ付くことがあるので比べない（中身の変化は大きさ・日時で分かる）
+  const comparable = items => JSON.stringify(items.map(({ desktop_entry_identity: _identity, ...rest }) => rest));
+  const changed = comparable(fresh) !== comparable(snapshotItems);
+  _folderRememberSmallListing(path, probe, fresh);
+  if (!changed || !isCurrent()) return false;
+  const grid = _folderGridEl();
+  const focused = document.activeElement;
+  // 名前の入力中・ドラッグ中は描き直さない（次に開いた時は上で覚え直した最新の一覧で描く）
+  if (!grid || grid.getAttribute('aria-busy') === 'true' || _folderDragInProgress
+      || (grid.contains(focused) && (focused.isContentEditable || focused.matches?.('textarea, input:not([type="checkbox"]):not([type="radio"])')))) return false;
+  let items = _folderApplyPathChangesSince(fresh, listingStartedAt);
+  if (typeof isOutlinerDeletePendingPath === 'function') items = items.filter(item => !isOutlinerDeletePendingPath(item?.path));
+  const selectedPaths = (_folderSelectedItems || []).map(item => item?.path).filter(Boolean);
+  _folderItems = items;
+  _folderUpdateStatusCounts(_folderItems);
+  if (typeof _registerFileIds === 'function') _registerFileIds(_folderItems);
+  registerFileTypes(_folderItems);
+  await renderFolderGrid({ preserveSelectedPaths: selectedPaths });
+  return true;
+}
+
 async function _folderFetchBrowseItems(path, options = {}) {
   const requestOptions = options.forceRefresh ? { skipBrowseCache: true, cache: 'reload' } : undefined;
-  const browse = folderPath => apiFetch('/browse?path=' + encodeURIComponent(folderPath)
-    + '&detail=true&all_files=true&form_hierarchy=true', requestOptions);
-  const direct = await browse(path);
+  const browse = (folderPath, opts = requestOptions) => apiFetch('/browse?path=' + encodeURIComponent(folderPath)
+    + '&detail=true&all_files=true&form_hierarchy=true', opts);
+  const reused = options.initialItems || options.forceRefresh || isFolderSubfolderContentsEnabled() ? null : _folderReuseSmallListing(path, options.listingProbe);
+  const direct = options.initialItems ?? reused ?? await browse(path, options.onBrowsePreview && !isFolderSubfolderContentsEnabled()
+    ? { ...requestOptions, onBrowsePreview: options.onBrowsePreview } : requestOptions);
+  if (options.listingProbe && !reused && options.isCurrent?.() !== false) {
+    _folderRememberSmallListing(path, options.listingProbe, direct);
+  }
   if (options.isCurrent?.() === false) return [];
   if (!isFolderSubfolderContentsEnabled()) return direct;
   const result = [...direct];
@@ -259587,22 +260341,51 @@ async function openFolder(label, path, opts) {
     const folderDisplayReady = window.MeldexFolderDisplaySettings?.activate?.(path, { isCurrent: () => !isStaleFolderLoad() });
     const listingStartedAt = Date.now();
     // 大きなフォルダ（項目数がしきい値を超える）は、一覧をページごとに取り、見えている範囲だけ描く（gb-folder-large.js）。
-    // 小さなフォルダ・確認できない時は false が返り、従来どおり全件を取って描く。
+    // 小さなフォルダは同じ応答の一覧で描く。
+    let initialItems, folderWatchToken, listingProbe;
     const openedLarge = !Array.isArray(openOpts.items) && globalThis.MeldexFolderLarge
       ? await globalThis.MeldexFolderLarge.open(path, {
         isCurrent: () => !isStaleFolderLoad(), displayReady: folderDisplayReady, resetScroll: switchingFolder,
+        forceRefresh: openOpts.forceRefresh, onSmallFolder: items => { initialItems = items; },
+        onWatchToken: token => { folderWatchToken = token; },
+        onSmallProbe: probe => { listingProbe = probe; },
+        // 手元に写しが無い時だけ、小さなフォルダの詳細つき一覧を件数確認と同じ要求で受け取る
+        wantSmallFolderItems: !openOpts.forceRefresh && !isFolderSubfolderContentsEnabled() && !_folderHasSmallListing(path),
         selectedPaths: Array.isArray(openOpts.selectedPaths) || openOpts.selectedPath !== undefined
           ? [...(Array.isArray(openOpts.selectedPaths) ? openOpts.selectedPaths : []), openOpts.selectedPath].filter(Boolean) : undefined,
       })
       : (globalThis.MeldexFolderLarge?.deactivate?.(), false);
     if (isStaleFolderLoad()) return;
     if (!openedLarge) {
-    let fetchedItems = Array.isArray(openOpts.items)
-      ? openOpts.items.slice()
-      : (typeof _folderFetchBrowseItems === 'function'
-        ? await _folderFetchBrowseItems(path, { isCurrent: () => !isStaleFolderLoad(), forceRefresh: openOpts.forceRefresh })
-        : await apiFetch('/browse?path=' + encodeURIComponent(path) + '&detail=true&all_files=true&form_hierarchy=true'));
+    let previewing = false;
+    let listingPending = true;
+    const canPreview = switchingFolder && !openOpts.renamePath && !openOpts.selectedPath
+      && !Array.isArray(openOpts.selectedPaths) && window.MeldexRuntimeAdapter?.isDropboxMode?.();
+    const onBrowsePreview = canPreview
+      ? items => {
+        if (!listingPending || isStaleFolderLoad()) return;
+        const config = getFolderDisplayConfig();
+        if (config.filterText || _folderSearchRowHasTagCondition()) return;
+        const visible = _folderApplyPathChangesSince(items, listingStartedAt)
+          .filter(item => typeof isOutlinerDeletePendingPath !== 'function' || !isOutlinerDeletePendingPath(item.path));
+        if (!visible.length) return;
+        previewing = true;
+        _folderItems = visible;
+        _folderBrowseIncomplete = { loading: true };
+        renderFolderGrid({ preserveSelectedPaths: [] });
+      } : undefined;
+    let fetchedItems;
+    try {
+      fetchedItems = Array.isArray(openOpts.items)
+        ? openOpts.items.slice()
+        : (typeof _folderFetchBrowseItems === 'function'
+          ? await _folderFetchBrowseItems(path, { isCurrent: () => !isStaleFolderLoad(), forceRefresh: openOpts.forceRefresh, onBrowsePreview, initialItems, listingProbe })
+          : await apiFetch('/browse?path=' + encodeURIComponent(path) + '&detail=true&all_files=true&form_hierarchy=true'));
+    } finally {
+      listingPending = false;
+    }
     const browseIncomplete = fetchedItems._folderBrowseIncomplete || null;
+    const reusedSnapshotItems = fetchedItems._folderSnapshotItems || null;
     if (typeof isOutlinerDeletePendingPath === 'function') {
       fetchedItems = fetchedItems.filter(item => !isOutlinerDeletePendingPath(item?.path));
     }
@@ -259611,24 +260394,33 @@ async function openFolder(label, path, opts) {
     // 一覧の取得中に名前の変更・移動が確定していたら、届いた一覧は古い。古い名前のまま描くと、
     // そのカードへのドロップが存在しない場所への移動になる（2026-11-24 利用者の報告）。
     if (!Array.isArray(openOpts.items)) fetchedItems = _folderApplyPathChangesSince(fetchedItems, listingStartedAt);
+    const verifiedDesktopSelection = openOpts.reconcileDesktopSelection
+      ? new Map((_folderSelectedItems || []).map(item => [item.path, item])) : null;
     _folderItems = fetchedItems;
     _folderBrowseIncomplete = browseIncomplete;
     _folderUpdateStatusCounts(_folderItems);
     if (typeof _registerFileIds === 'function') _registerFileIds(_folderItems);
-    if (showOpenLoading && typeof showLoadingBeforeHeavyWork === 'function') {
-      await showLoadingBeforeHeavyWork(_folderItems.length, '大きいフォルダを描画中...', { threshold: 80, loading });
-      if (isStaleFolderLoad()) return;
-    }
+    // 描画の前に「大きいフォルダを描画中...」を出して2フレーム待つ処理は置かない。この描き方は先頭の80件だけを
+    // すぐ置き、残りは画面外で組み立てるので、待つと先頭を選べるまでが毎回約40ms遅れるだけだった（M-025）。
+    // 読み込み中の表示（フォルダを読み込み中...）は描画が終わるまで残る。
     registerFileTypes(_folderItems);
     const requestedSelectedPaths = [
       ...(Array.isArray(openOpts.selectedPaths) ? openOpts.selectedPaths : []),
       openOpts.selectedPath,
     ].filter(Boolean);
-    const openSelectedPaths = Array.isArray(openOpts.selectedPaths) || openOpts.selectedPath !== undefined
-      ? requestedSelectedPaths : switchingFolder ? [] : (_folderSelectedItems || []).map(item => item?.path).filter(Boolean);
+    let openSelectedPaths = Array.isArray(openOpts.selectedPaths) || openOpts.selectedPath !== undefined
+      ? requestedSelectedPaths : switchingFolder && !previewing ? [] : (_folderSelectedItems || []).map(item => item?.path).filter(Boolean);
+    if (verifiedDesktopSelection) {
+      openSelectedPaths = fetchedItems.filter(item => _folderSameDesktopWatchItem(verifiedDesktopSelection.get(item.path), item)).map(item => item.path);
+    }
     await renderFolderGrid({ preserveSelectedPaths: openOpts.renamePath ? [openOpts.renamePath] : openSelectedPaths, renamePath: openOpts.renamePath });
+    // 手元の写しで描いた時は、裏で最新の一覧と比べ、違えば描き直す（先頭を選べるまでを待たせない）
+    if (reusedSnapshotItems && !isStaleFolderLoad()) {
+      void _folderRevalidateSmallListing(path, listingProbe, reusedSnapshotItems, () => !isStaleFolderLoad(), listingStartedAt);
+    }
     }
     if (isStaleFolderLoad()) return;
+    if (folderWatchToken) window.watchDesktopFolderChanges?.(path, folderWatchToken, _folderGridEl(), nextRenderOverride);
     // 直接フォルダを開いた経路も、実際に描画済みの対象を記録する。
     // 他の面の開閉でpane-bridgeが未描画と誤認し、一覧を作り直さないため。
     const liveFolderView = _folderGridEl()?.closest('#folder-view');
@@ -259647,7 +260439,9 @@ async function openFolder(label, path, opts) {
     if (isStaleFolderLoad()) return;
     hadError = true;
     globalThis.MeldexFolderLarge?.deactivate?.();
+    ++_folderRenderSeq;
     _folderItems = [];
+    _folderBrowseIncomplete = null;
     _folderUpdateStatusCounts(_folderItems);
     _folderSelected = null;
     _folderSelectedItems = [];
@@ -259834,7 +260628,23 @@ function applyWaterfallLayout() {
   // 高さを読み、カードの数だけ配置の計算をやり直していた（三千件で約9秒: 2026-11-22 M-014 フォルダパネル網羅テスト）。
   items.forEach(el => _setStyleIfChanged(el, 'width', colW + 'px'));
   const heights = items.map(el => el.offsetHeight);
-  items.forEach((el, index) => {
+  if (grid.classList.contains('vflow-layout')) {
+    // 幅揃え: 先頭の段から上から下へ順に積み、各段の高さがそろうところで次の段へ移る（縦方向の段組み）
+    const start = colHeights[0];
+    const total = heights.reduce((sum, height) => sum + height + gap, 0);
+    const target = total / cols;
+    let column = 0;
+    let stacked = 0;
+    items.forEach((el, index) => {
+      const size = heights[index] + gap;
+      // 半分以上が今の段の目安を超えるなら次の段へ（最後の段は残りをすべて受け持つ）
+      if (column < cols - 1 && stacked > 0 && stacked + size / 2 > target) { column += 1; stacked = 0; }
+      _setStyleIfChanged(el, 'left', (column * (colW + gap)) + 'px');
+      _setStyleIfChanged(el, 'top', (start + stacked) + 'px');
+      stacked += size;
+      colHeights[column] = start + stacked;
+    });
+  } else items.forEach((el, index) => {
     const minH = Math.min(...colHeights);
     const colIdx = colHeights.indexOf(minH);
     _setStyleIfChanged(el, 'left', (colIdx * (colW + gap)) + 'px');
@@ -259861,7 +260671,7 @@ function applyFolderZoom() {
   grid.style.setProperty('--fv-card-w', size + 'px');
   grid.style.setProperty('--fv-card-h', size + 'px');
   if (globalThis.MeldexFolderLarge?.active?.()) { globalThis.MeldexFolderLarge.relayout(); return; }
-  if (_folderLayout === 'waterfall') _scheduleWaterfallLayout();
+  if (_folderIsColumnLayout()) _scheduleWaterfallLayout();
 }
 
 function _folderFilterArray(value) {
@@ -260583,6 +261393,7 @@ function _folderCreateItemCard(item, idx, context) {
           type: selected.type || 'file',
           linked: !!selected.linked,
           file_id: selected.file_id || '',
+          provider_id: selected.provider_id || '',
           sourceSurface: 'folder-panel',
         }));
       const primary = dragItems.find(selected => selected.path === item.path) || dragItems[0];
@@ -260679,12 +261490,6 @@ function _folderCreateItemCard(item, idx, context) {
         showFolderItemContextMenu(e, item);
       });
     }
-    if (typeof addLongPressHandler === 'function') {
-      addLongPressHandler(el, (e) => {
-        e.preventDefault?.();
-        showFolderItemContextMenu(e, item);
-      });
-    }
 
     if (item.type === 'form-app' && Array.isArray(item.children)) {
       const children = document.createElement('div'); children.className = 'fv-form-sheets';
@@ -260742,7 +261547,7 @@ function _folderApplyCreatedItems(items, options = {}) {
     const created = _folderCreateItemCard(item, index, context);
     const next = filteredItems.slice(index + 1).map(nextItem => existing.get(normalize(nextItem.path))).find(Boolean);
     container.insertBefore(created, next || null);
-    if (_folderLayout === 'waterfall') _waterfallResizeOb?.observe(created);
+    if (_folderIsColumnLayout()) _waterfallResizeOb?.observe(created);
     existing.set(key, created);
   });
   // 先頭位置は追加後も0のまま。不要な書戻しでカード追加直後の配置計算を強制しない。
@@ -260753,7 +261558,7 @@ function _folderApplyCreatedItems(items, options = {}) {
   if (count) count.textContent = filteredItems.length + (_folderItems.length !== filteredItems.length ? ' / ' + _folderItems.length : '') + ' 項目';
   if (typeof registerFileTypes === 'function') registerFileTypes(added);
   _syncFolderCheckboxes(); _updateFolderBulkBar();
-  if (_folderLayout === 'waterfall') _scheduleWaterfallLayout();
+  if (_folderIsColumnLayout()) _scheduleWaterfallLayout();
   return added.length;
 }
 
@@ -260814,9 +261619,15 @@ if (typeof document !== 'undefined' && !window.__gbFolderDragRenderGuard) {
 // 表示形式ごとの描画先のclass。「リスト・小」はリストの仕組みをそのまま使い、行の寸法だけフォルダツリーと同じにする
 // （list-small-layout が付いている時だけ gb-tools.part01.part01.css の寸法の上書きが効く）。
 const FOLDER_LAYOUT_CLASSES = { grid: 'grid-layout', list: 'list-layout', 'list-small': 'list-layout list-small-layout',
-  waterfall: 'waterfall-layout', hflow: 'hflow-layout' };
-const FOLDER_LAYOUT_LABELS = { grid: 'グリッド', waterfall: 'ウォーターフォール', hflow: '横並び', list: 'リスト', 'list-small': 'リスト・小' };
-const FOLDER_LAYOUT_ICONS = { grid: 'layoutGrid', waterfall: 'layoutDashboard', hflow: 'columns', list: 'list', 'list-small': 'listCompact' };
+  waterfall: 'waterfall-layout', hflow: 'hflow-layout', vflow: 'waterfall-layout vflow-layout' };
+const FOLDER_LAYOUT_LABELS = { grid: 'グリッド', waterfall: 'ウォーターフォール', hflow: '高さ揃え', vflow: '幅揃え', list: 'リスト', 'list-small': 'リスト・小' };
+const FOLDER_LAYOUT_ICONS = { grid: 'layoutGrid', waterfall: 'layoutDashboard', hflow: 'columns', vflow: 'gallery-vertical', list: 'list', 'list-small': 'listCompact' };
+// 段（列）に積む表示形式。ウォーターフォールは一番低い段へ順に、幅揃えは先頭の段から上から下へ順に積む。
+// 幅揃え（vflow）はウォーターフォールと同じ仕組み（位置の計算・寸法の監視）を使い、積む順だけを変える。
+function _folderIsColumnLayout(mode) {
+  const value = mode === undefined ? _folderLayout : mode;
+  return value === 'waterfall' || value === 'vflow';
+}
 // リストの行の形で描く表示形式（リスト・リスト・小）
 function _folderIsListLayout(mode) {
   const value = mode === undefined ? _folderLayout : mode;
@@ -260899,6 +261710,7 @@ function renderFolderGrid(opts) {
   // 従来の描き方で描く時は、前に開いていた大きなフォルダの表示の後始末をする
   globalThis.MeldexFolderLarge?.deactivate?.();
   const renderOpts = opts || {};
+  const selectedBeforeRender = _folderSelected;
   const preserveSelectedPaths = new Set((renderOpts.preserveSelectedPaths
     ?? (_folderSelectedItems || []).map(item => item?.path)).filter(Boolean));
   const resetScrollTop = !!renderOpts.resetScrollTop;
@@ -260938,7 +261750,7 @@ function renderFolderGrid(opts) {
   // パネルレイアウトを適用
   applyFvPanelLayout();
   // ウォーターフォール以外: 高さリセット
-  if (_folderLayout !== 'waterfall') {
+  if (!_folderIsColumnLayout()) {
     _disconnectWaterfallResizeObserver();
     container.style.height = '';
     const oldSpacer = container.querySelector('.wf-spacer');
@@ -260964,6 +261776,10 @@ function renderFolderGrid(opts) {
   const renameItem = renderOpts.renamePath && _folderItems.find(item => item.path === renderOpts.renamePath);
   if (renameItem && !filteredItems.includes(renameItem)) filteredItems.unshift(renameItem);
   _folderVisibleItems = filteredItems;
+  if (selectedBeforeRender?.path && !filteredItems.some(item =>
+    item.path === selectedBeforeRender.path || preserveSelectedPaths.has(item.path))) {
+    _clearRemovedFolderItemPreview(selectedBeforeRender);
+  }
   _updateFolderDisplayFilterButton(dcfg);
   const folderCountEl = folderToolbarElement('folder-item-count');
   if (folderCountEl) folderCountEl.textContent = filteredItems.length + (_folderItems.length !== filteredItems.length ? ' / ' + _folderItems.length : '') + ' 項目';
@@ -260979,29 +261795,33 @@ function renderFolderGrid(opts) {
     warning.className = 'fv-browse-warning';
     warning.setAttribute('role', 'status');
     warning.style.cssText = 'grid-column:1 / -1;width:100%;box-sizing:border-box;flex:none;padding:8px 12px;color:var(--fg2);';
-    if (_folderLayout === 'waterfall') {
+    if (_folderIsColumnLayout()) {
       warning.style.position = 'absolute';
       warning.style.top = '0';
       warning.style.left = '0';
     }
     warning.textContent = _folderBrowseIncomplete.truncated
       ? 'サブフォルダーの表示上限に達しました。一部は未確認です。'
-      : '一部のサブフォルダーを読み込めませんでした。';
-    const retry = document.createElement('button');
-    retry.type = 'button';
-    retry.className = 'gb-btn gb-btn-sm';
-    retry.dataset.e2eId = 'folder-browse-retry';
-    retry.textContent = '再読み込み';
-    const retryPath = _folderPath;
-    retry.addEventListener('click', () => {
-      if (_folderPath !== retryPath) return;
-      openFolder(retryPath.split(/[\\/]/).pop(), retryPath, {
-        silent: true, skipNavPush: true, skipSaveLastView: true,
-        selectedPaths: _folderSelectedItems.map(item => item.path),
-        containerEl: _folderResolveRenderOverride(),
+      : _folderBrowseIncomplete.loading
+        ? '残りの項目を読み込み中…'
+        : '一部のサブフォルダーを読み込めませんでした。';
+    if (!_folderBrowseIncomplete.loading) {
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'gb-btn gb-btn-sm';
+      retry.dataset.e2eId = 'folder-browse-retry';
+      retry.textContent = '再読み込み';
+      const retryPath = _folderPath;
+      retry.addEventListener('click', () => {
+        if (_folderPath !== retryPath) return;
+        openFolder(retryPath.split(/[\\/]/).pop(), retryPath, {
+          silent: true, skipNavPush: true, skipSaveLastView: true,
+          selectedPaths: _folderSelectedItems.map(item => item.path),
+          containerEl: _folderResolveRenderOverride(),
+        });
       });
-    });
-    warning.appendChild(retry);
+      warning.appendChild(retry);
+    }
     container.appendChild(warning);
   }
 
@@ -261060,7 +261880,7 @@ function renderFolderGrid(opts) {
     }
 
     // 後から挿入される画像も含め、カード全体の寸法を監視する。
-    if (_folderLayout === 'waterfall') {
+    if (_folderIsColumnLayout()) {
       _scheduleWaterfallLayout();
       _ensureWaterfallResizeObserver();
     } else if (_folderLayout === 'grid') _folderObserveGridRows(container);
@@ -261070,7 +261890,7 @@ function renderFolderGrid(opts) {
     tagLoadPromise?.then(() => {
       if (!renderStillCurrent()) return;
       window.MeldexEmbeddedMetadata?.refreshFolderTags?.(container);
-      if (_folderLayout === 'waterfall') _scheduleWaterfallLayout();
+      if (_folderIsColumnLayout()) _scheduleWaterfallLayout();
     });
     resolveRender(true);
   };
@@ -261086,7 +261906,7 @@ function renderFolderGrid(opts) {
     fragment.appendChild(el);
     }
     (stagedCards && !firstChunk ? stagedCards : container).appendChild(fragment);
-    if (firstChunk && _folderLayout === 'waterfall') _scheduleWaterfallLayout();
+    if (firstChunk && _folderIsColumnLayout()) _scheduleWaterfallLayout();
     if (nextRenderIndex < filteredItems.length) {
       if (stagedCards) setTimeout(renderFolderGridChunk, 0);
       else _folderScheduleRenderFrame(renderFolderGridChunk);
@@ -262413,7 +263233,24 @@ document.addEventListener('keydown', function(e) {
       if (cols === 1 && items.length > 1 && items[1].getBoundingClientRect().top <= firstTop + 5) cols = items.length;
     }
     let nextIdx = curIdx;
-    if (e.key === 'ArrowRight') nextIdx = Math.min(items.length - 1, curIdx + 1);
+    if (grid.classList.contains('vflow-layout') && curIdx >= 0) {
+      // 幅揃えは段の上から下へ並ぶ。上下は前後の項目、左右は隣の段で高さの近い項目へ移る
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') nextIdx = Math.max(0, Math.min(items.length - 1, curIdx + (e.key === 'ArrowDown' ? 1 : -1)));
+      else {
+        const from = items[curIdx].getBoundingClientRect();
+        const step = e.key === 'ArrowRight' ? 1 : -1;
+        let best = -1;
+        let bestScore = Infinity;
+        items.forEach((el, index) => {
+          const rect = el.getBoundingClientRect();
+          const dx = (rect.left - from.left) * step;
+          if (dx < from.width / 2) return;
+          const score = dx * 1000 + Math.abs((rect.top + rect.height / 2) - (from.top + from.height / 2));
+          if (score < bestScore) { bestScore = score; best = index; }
+        });
+        if (best >= 0) nextIdx = best;
+      }
+    } else if (e.key === 'ArrowRight') nextIdx = Math.min(items.length - 1, curIdx + 1);
     else if (e.key === 'ArrowLeft') nextIdx = Math.max(0, curIdx - 1);
     else if (e.key === 'ArrowDown') nextIdx = Math.min(items.length - 1, curIdx + cols);
     else if (e.key === 'ArrowUp') nextIdx = Math.max(0, curIdx - cols);
@@ -262870,6 +263707,28 @@ function _renderDetailContent(item) {
 }
 
 let _folderPreviewSeq = 0;
+
+function _clearRemovedFolderItemPreview(item) {
+  if (!item?.path || state.view !== 'folder' || _folderIsIndependentSurface()) return;
+  const current = window.GBOptionTargetContext?.get?.();
+  const itemKey = _normalizeFolderPathForCompare(item.path);
+  if (current?.targets?.length && !current.targets.some(target =>
+    _normalizeFolderPathForCompare(target.contextPath || target.path) === itemKey)) return;
+  const previewSeq = ++_folderPreviewSeq;
+  const preview = document.getElementById('gb-preview-pane');
+  const frame = preview?.querySelector('iframe');
+  if (frame && frame === window._meldexEmbeddedViewerFrame) {
+    window._meldexEmbeddedViewerFrame = null;
+    window._meldexEmbeddedViewerFilePath = '';
+    window._meldexEmbeddedViewerPaneId = '';
+  }
+  preview?.replaceChildren();
+  const path = _folderPath;
+  void _syncDetailPanel(_folderDisplayLabel('', path), path, 'folder', {
+    isCurrent: () => previewSeq === _folderPreviewSeq && _folderPath === path
+      && state.view === 'folder' && !_folderIsIndependentSurface(),
+  });
+}
 
 function showFolderPreview(item) {
   const previewSeq = ++_folderPreviewSeq;
@@ -264998,6 +265857,15 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     return slash >= 0 ? normalized.slice(0, slash) : '';
   }
 
+  function movePayload(item, destination) {
+    return {
+      path: item.path,
+      ...(item.provider_id ? { expected_provider_id: item.provider_id } : {}),
+      dest_folder: destination,
+      conflict_policy: 'error',
+    };
+  }
+
   function registerFileMoveHistory(records, options = {}) {
     const moves = (records || []).filter(item => item?.oldPath && item?.newPath && item.oldPath !== item.newPath)
       .map(item => ({
@@ -265005,6 +265873,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
         oldParent: item.oldParent != null ? _normalizePath(item.oldParent) : _parentPath(item.oldPath),
         newParent: item.newParent != null ? _normalizePath(item.newParent) : _parentPath(item.newPath),
         currentPath: item.currentPath || item.newPath,
+        providerId: item.providerId || item.item?.provider_id,
         applied: item.applied !== false,
       }));
     if (!moves.length || typeof historyPush !== 'function') return false;
@@ -265016,6 +265885,8 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
         { delayMs: 0, kind: 'file-move-history' },
       );
       const failures = [];
+      const touchedFolders = new Set();
+      let panelRefreshRequired = false;
       let processed = 0;
       // 件数が多い時は、戻し先のフォルダごとに、まとめての移動（/outliner/move-batch）へ分けて送る
       // （結果は1件ずつ受け取る。成功した分だけ状態を進めるのは従来と同じ）。
@@ -265026,6 +265897,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
         const destination = destinationOf(move);
         if (!pendingByDestination.has(destination)) pendingByDestination.set(destination, []);
         const source = { path: move.currentPath };
+        if (move.providerId) source.provider_id = move.providerId;
         move._historySource = source;
         pendingByDestination.get(destination).push(source);
       });
@@ -265049,18 +265921,18 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
         }
         const from = move.currentPath;
         const destination = destinationOf(move);
+        touchedFolders.add(_parentPath(from));
+        touchedFolders.add(destination);
         const mover = movers.get(destination) || null;
         const historySource = move._historySource;
         delete move._historySource;
         try {
           const response = mover && historySource
             ? await mover.post(historySource, destination)
-            : await apiPost('/outliner/move', {
-              path: from,
-              dest_folder: destination,
-              conflict_policy: 'error',
-            });
+            : await apiPost('/outliner/move', movePayload(historySource, destination));
           move.currentPath = response?.new_path || ((destination ? destination + '/' : '') + from.split('/').pop());
+          touchedFolders.add(_parentPath(move.currentPath));
+          if (response?.provider_id) move.providerId = response.provider_id;
           move.applied = !undo;
           try {
             if (typeof renameAppPathReferences === 'function') {
@@ -265073,15 +265945,20 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
             if (typeof handleRelocateResponse === 'function') handleRelocateResponse(response);
             // 1件戻すごとに、開いているパネルとツリーへすぐ反映する（全部の後の読み直しまで待たせない。
             // 待たせると、取り消しの途中ではファイルが消えたままに見えていた: 2026-11-24 利用者の報告）。
-            const label = response?.new_name || move.name || move.item?.name || '';
+            const sameFilename = from.split(/[\\/]/).pop() === move.currentPath.split(/[\\/]/).pop();
+            const label = (sameFilename && move.item?.name) || response?.new_name || move.name || '';
             // まとめて送った分は、塊ごとに1回だけ表示へ反映する（ツリーは最後に戻し先・戻し元のフォルダを読み直す）
             unappliedMoves.push({ oldPath: from, newPath: move.currentPath, name: label,
-              item: { ...(move.item || {}), name: label, type: move.type || move.item?.type || 'file', path: move.currentPath } });
+              item: { ...(move.item || {}), name: label, type: move.type || move.item?.type || 'file',
+                path: move.currentPath, provider_id: move.providerId } });
             applyMovesToView(mover, historySource);
             if (!mover?.batched && typeof _outlinerApplyCommittedMove === 'function') {
               _outlinerApplyCommittedMove(from, move.currentPath, label, response?.file_id || move.fileId || move.item?.file_id);
             }
-          } catch (error) { console.warn('[Meldex] 履歴操作後のパス更新に失敗しました', error); }
+          } catch (error) {
+            panelRefreshRequired = true;
+            console.warn('[Meldex] 履歴操作後のパス更新に失敗しました', error);
+          }
         } catch (error) {
           failures.push({ path: from, error });
           if (mover?.batched && mover.isChunkEnd(historySource)) applyMovesToView(null, null);
@@ -265098,7 +265975,31 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
           : `${processed - failures.length}件をもう一度移動しました` + (failures.length ? `・${failures.length}件は移動できませんでした` : ''),
         details: failures,
       });
-      const refreshOutcome = await refreshHistoryView(options);
+      const uncertain = [...movers.values()].some(mover => mover.uncertain)
+        || failures.some(item => !Number(item.error?.status || item.error?.httpStatus));
+      const panelUpdated = !panelRefreshRequired && failures.length === 0 && typeof _folderApplyCommittedMoves === 'function'
+        && (typeof _folderBrowseIncomplete === 'undefined' || !_folderBrowseIncomplete)
+        && !global._archiveBrowseContext
+        && (typeof isFolderSubfolderContentsEnabled !== 'function' || !isFolderSubfolderContentsEnabled());
+      const reconcile = async () => {
+        let refreshed = false;
+        if (options.refreshMoveFolders && !uncertain && typeof _outlinerTrySyncMoveFolders === 'function') {
+          try { refreshed = await _outlinerTrySyncMoveFolders([...touchedFolders], { panelUpdated }); }
+          catch (error) { console.warn('[Meldex] 履歴後の一覧差分を反映できませんでした', error); }
+        }
+        return refreshed || await refreshHistoryView(options);
+      };
+      // The panel already shows every committed move. Confirming the listings
+      // reads each touched folder again (a Dropbox round trip each in Cloud,
+      // once its short listing cache has expired), so it follows the result
+      // instead of holding the Undo/Redo and the history buttons.
+      if (panelUpdated && !uncertain) {
+        void reconcile().then(outcome => {
+          if (outcome?.historyWarning && typeof showStatus === 'function') showStatus(outcome.historyWarning, true);
+        }, error => console.warn('[Meldex] 履歴後の一覧の照合に失敗しました', error));
+        return true;
+      }
+      const refreshOutcome = await reconcile();
       if (refreshOutcome?.historyWarning && typeof showStatus === 'function') showStatus(refreshOutcome.historyWarning, true);
       if (failures.length) throw new Error(`${failures.length}件の移動に失敗しました。成功分は保持し、残りを再試行できます`);
       // 共通履歴は戻り値の historyWarning を最後の表示に使う。返さないと「↩ 操作名」で
@@ -265334,7 +266235,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     };
     const mover = mode === 'cut' && typeof _folderCreateMover === 'function'
       ? _folderCreateMover(items, destFolder, { skip: cutSkip })
-      : { batched: false, uncertain: false, post: item => apiPost('/outliner/move', { path: item.path, dest_folder: destFolder, conflict_policy: 'error' }), isChunkEnd: () => true, unclaimed: () => [] };
+      : { batched: false, uncertain: false, post: item => apiPost('/outliner/move', movePayload(item, destFolder)), isChunkEnd: () => true, unclaimed: () => [] };
     // 表示への反映は、まとめて送った分は塊ごとに1回
     let unappliedMoves = [];
     const applyMovesToView = item => {
@@ -265396,7 +266297,8 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
           const newPath = res?.new_path || item.path;
           pastedPaths.push(newPath);
           executedMoves.push({ oldPath, newPath, currentPath: newPath, applied: true, item, oldParent: itemParent,
-            name: res?.new_name || item.name, type: item.type, fileId: res?.file_id || item.file_id });
+            name: res?.new_name || item.name, type: item.type, fileId: res?.file_id || item.file_id,
+            providerId: res?.provider_id || item.provider_id });
           unappliedMoves.push(executedMoves[executedMoves.length - 1]);
           applyMovesToView(item);
           // ツリーは、まとめて送った時は最後に移動元・移動先のフォルダを差分で読み直す（下の refresh）
@@ -265435,7 +266337,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       const newPath = res?.new_path || source.path;
       pastedPaths.push(newPath);
       executedMoves.push({ oldPath: source.path, newPath, currentPath: newPath, applied: true, item: source,
-        oldParent: source.parent || '', fileId: res?.file_id || source.file_id });
+        oldParent: source.parent || '', fileId: res?.file_id || source.file_id, providerId: res?.provider_id || source.provider_id });
       unappliedMoves.push(executedMoves[executedMoves.length - 1]);
     });
     if (unappliedMoves.length) onSurface(() => {
@@ -265483,9 +266385,34 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     const panelReflected = mode === 'copy' && executedCopies.length > 0 && executedCopies.every(copy => copy.panelReflected)
       && onSurface(() => typeof _folderPath !== 'undefined' && typeof _folderDropPathsEqual === 'function' && _folderDropPathsEqual(_folderPath, destFolder)
         && executedCopies.every(copy => _folderItems.some(item => _folderDropPathsEqual(item.path, copy.newPath))));
+    let moveSynced = false;
+    if (mode === 'cut' && options.refreshMoveFolders && executedMoves.length && !failed.length && !mover.uncertain
+        && typeof _outlinerTrySyncMoveFolders === 'function') {
+      const movePanelReflected = onSurface(() => typeof _folderPath !== 'undefined'
+        && typeof _folderDropPathsEqual === 'function' && _folderDropPathsEqual(_folderPath, destFolder)
+        && (typeof _folderBrowseIncomplete === 'undefined' || !_folderBrowseIncomplete)
+        && !global._archiveBrowseContext && !global.MeldexFolderLarge?.active?.()
+        && (typeof isFolderSubfolderContentsEnabled !== 'function' || !isFolderSubfolderContentsEnabled())
+        && executedMoves.every(move => _folderItems.some(item => _folderDropPathsEqual(item.path, move.newPath)
+          && (!move.providerId || move.providerId === item.provider_id))));
+      if (movePanelReflected) {
+        const touched = new Set([destFolder, ...executedMoves.map(move => _parentPath(move.oldPath))]);
+        try {
+          moveSynced = await _outlinerTrySyncMoveFolders([...touched], { panelUpdated: true });
+          if (moveSynced) onSurface(() => {
+            if (typeof renderFolderGrid === 'function' && _folderDropPathsEqual(_folderPath, destFolder)) {
+              renderFolderGrid({ preserveSelectedPaths: pastedPaths.filter(Boolean) });
+            }
+          });
+        } catch (error) {
+          moveSynced = false;
+          console.warn('[Meldex] 移動後の一覧差分を反映できませんでした', error);
+        }
+      }
+    }
     // 確定したコピーは追加時に選択まで描く。選択だけのために全カードを作り直さない。
     // 履歴のrefreshは従来通り。保存直後だけ、確定したカードを保持したままツリーを照合する。
-    if (refresh) await refresh(pastedPaths.filter(Boolean), panelReflected ? { refreshFolder: false, treeFolders: [destFolder] } : undefined);
+    if (refresh && !moveSynced) await refresh(pastedPaths.filter(Boolean), panelReflected ? { refreshFolder: false, treeFolders: [destFolder] } : undefined);
 
     if (failed.length) {
       if (typeof showStatus === 'function') showStatus((pastedPaths.length || 0) + ' 件を貼り付け、' + failed.length + ' 件は失敗しました', true);
@@ -265648,7 +266575,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
    - フィルタ・検索の条件はフォルダごとにしない（従来どおり端末内の全体の値）。 */
 (function (global) {
   'use strict';
-  const LAYOUTS = ['grid', 'waterfall', 'hflow', 'list', 'list-small'];
+  const LAYOUTS = ['grid', 'waterfall', 'hflow', 'vflow', 'list', 'list-small'];
   const BOOL_KEYS = ['showThumb', 'showName', 'showSize', 'showDate', 'showType', 'showDimensions', 'showRating', 'showTags'];
   const DISPLAY_KEYS = BOOL_KEYS.concat(['tagDisplayLimit']);
   const DISPLAY_DEFAULTS = { showName: true, showDate: true, showType: true, showSize: false,
@@ -265907,7 +266834,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     return writeField(source, previous, false);
   }
   global.MeldexFolderDisplaySettings.preserve = preserve;
-  const UNSUPPORTED = new Set(['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph',
+  const UNSUPPORTED = new Set(['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph',
     'board', 'calendar', 'scenario', 'scriptnote', 'timer', 'form-app', 'map', 'chat']);
   const extensions = global.__MeldexPwaDataAccessExtensions;
   if (Array.isArray(extensions)) extensions.push(async ({ pathname, method, url, body }) => {
@@ -265992,6 +266919,8 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
 
   let threshold = DEFAULT_THRESHOLD;
   let S = null;
+  const firstPageSnapshots = new Map();
+  const FIRST_PAGE_SNAPSHOT_LIMIT = 8;
   const boundContainers = new WeakSet();
   const stateByContainer = new WeakMap(); // 描画先 → その面の状態（メインとサブパネルが別々に持つ）
   const stats = { requests: 0, slowest: 0, longestSync: 0, samples: [] };
@@ -266024,6 +266953,8 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       '.fv-large:is(.grid-layout,.waterfall-layout) .fv-thumb{height:var(--fv-large-thumb-h,110px);margin-bottom:2px;display:flex;align-items:center;justify-content:center;overflow:hidden;}',
       '.fv-large:is(.grid-layout,.waterfall-layout) .fv-thumb img{width:100%;height:100%;max-height:none;object-fit:contain;display:block;}',
       '.fv-large:is(.grid-layout,.waterfall-layout) .fv-icon{padding:0;}',
+      // 文字を出さない時はカードを正方形にする（通常の描き方のグリッドと同じ: M-025 グリッドの正方形化）
+      '.fv-large:is(.grid-layout,.waterfall-layout) .fv-thumb:last-child{margin-bottom:0;}',
       '.fv-large:is(.grid-layout,.waterfall-layout) .fv-name{height:17px;line-height:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
       '.fv-large:is(.grid-layout,.waterfall-layout) .fv-meta{height:14px;line-height:14px;flex-wrap:nowrap;overflow:hidden;margin-top:2px;}',
       '.fv-large [aria-disabled="true"].fv-list-header-cell{opacity:.5;cursor:default;}',
@@ -266091,6 +267022,34 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       + (st.kinds ? '&kinds=' + encodeURIComponent(st.kinds) : '');
   }
 
+  function snapshotKey(path, queryKey) { return String(path || '') + '\n' + String(queryKey || ''); }
+
+  function rememberFirstPage(st, items) {
+    if (!st || !st.signature || !Array.isArray(items) || !items.length) return;
+    const key = snapshotKey(st.path, st.queryKey);
+    firstPageSnapshots.delete(key);
+    firstPageSnapshots.set(key, {
+      signature: st.signature,
+      listingToken: st.listingToken,
+      total: st.total,
+      totalUnfiltered: st.totalUnfiltered,
+      detail: items.some(item => item && (item.modified != null || item.size != null || item.os_type != null)),
+      items: items.map(item => ({ ...item })),
+    });
+    while (firstPageSnapshots.size > FIRST_PAGE_SNAPSHOT_LIMIT) {
+      firstPageSnapshots.delete(firstPageSnapshots.keys().next().value);
+    }
+  }
+
+  function reusableFirstPage(path, queryKey, probe) {
+    if (!probe || probe.pending === true || !probe.signature) return null;
+    const snapshot = firstPageSnapshots.get(snapshotKey(path, queryKey));
+    if (!snapshot || !snapshot.listingToken || snapshot.listingToken !== String(probe.listing_token || '')
+        || snapshot.signature !== String(probe.signature || '')
+        || Number(snapshot.totalUnfiltered) !== Number(probe.total_unfiltered ?? probe.total)) return null;
+    return { ...snapshot, items: snapshot.items.map(item => ({ ...item })) };
+  }
+
   async function timedFetch(path, opts) {
     const started = now();
     try {
@@ -266121,11 +267080,22 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     // 別のフォルダ・別の描画先へ切り替わる時は、件数の確認を待たずに前の表示の状態を手放す（確認を待つ間、
     // 消えた一覧の状態のままキー操作や選択を受け付けない。すぐ元のフォルダへ戻った時も作り直す）。
     if (S && (S.path !== path || S.container !== gridEl())) deactivate();
-    if (!path || global.MeldexRuntimeAdapter?.isDropboxMode?.() || typeof apiFetch !== 'function') { deactivate(); return false; }
+    if (!path || global.MeldexRuntimeAdapter?.isBrowserDataMode?.()
+        || global.MeldexRuntimeAdapter?.isDropboxMode?.() || typeof apiFetch !== 'function') { deactivate(); return false; }
     const same = S && S.path === path && S.container === gridEl();
     let probe = null;
     try {
-      probe = await timedFetch('/browse-page?path=' + encodeURIComponent(path) + '&limit=1&at=0&all_files=true', { silentError: true });
+      // 件数判定だけの最初の要求では、大きなフォルダの本文・フォーム階層を作らない。手元に一覧の写しが無い
+      // 小さなフォルダ（初訪問）だけは、件数がしきい値以下だった場合に限り同じ要求で詳細つきの全項目を受け取り、
+      // /browse を直列に待たない（サーバーは件数を数えてから詳細を作るので、大きなフォルダの負担は変わらない）。
+      const smallDetail = typeof context.onSmallFolder === 'function' && threshold > 0 && context.wantSmallFolderItems === true
+        ? '&small_folder_limit=' + Math.min(3000, Math.trunc(threshold)) + '&small_folder_detail=true' : '';
+      const probePath = '/browse-page?path=' + encodeURIComponent(path) + '&limit=1&at=0&all_files=true' + smallDetail;
+      // 件数判定だけの最初の要求では本文・フォーム階層を作らない。大きなフォルダでは
+      // この結果を使ってすぐページ取得へ進み、小さなフォルダは従来の /browse 経路へ
+      // 戻る。認証・一覧順序は既存の入口で維持する。
+      probe = await timedFetch(probePath,
+        { silentError: true, ...(context.forceRefresh ? { skipBrowseCache: true, cache: 'reload' } : {}) });
     } catch (error) {
       if (stale()) return false;
       deactivate();
@@ -266136,7 +267106,14 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     // しきい値より小さければ従来の描き方へ戻す）。
     const stillListing = !!probe && probe.pending === true;
     const totalAll = stillListing ? 0 : Number(probe?.total_unfiltered ?? probe?.total);
-    if (!stillListing && (!Number.isFinite(totalAll) || totalAll <= threshold)) { deactivate(); return false; }
+    if (!stillListing && (!Number.isFinite(totalAll) || totalAll <= threshold)) {
+      if (probe?.complete_small_folder === true && Array.isArray(probe.items)) context.onSmallFolder?.(probe.items);
+      // 一覧の世代を渡し、同じ世代の一覧を手元に持っていれば取り直さずに描けるようにする（gb-folder.part01.part00.js）
+      context.onSmallProbe?.(probe);
+      if (typeof probe?.watch_token === 'string') context.onWatchToken?.(probe.watch_token);
+      deactivate();
+      return false;
+    }
     if (stillListing) showPending(probe.listed);
     if (context.displayReady) { try { await context.displayReady; } catch {} }
     if (stale()) return false;
@@ -266147,11 +267124,17 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     S.unconfirmed = stillListing;
     if (stillListing) { S.listing = true; S.listed = Number(probe.listed) || 0; S.loadedOnce = false; }
     S.totalUnfiltered = totalAll;
+    if (typeof probe?.watch_token === 'string') S.watchToken = probe.watch_token;
     const opts = { reload: true };
+    if (!context.forceRefresh) {
+      const query = readQuery();
+      opts.initialSnapshot = reusableFirstPage(path, [query.sort, query.order, query.q, query.kinds].join('\n'), probe);
+    }
     if (context.resetScroll) opts.resetScrollTop = true;
     if (Array.isArray(context.selectedPaths)) opts.preserveSelectedPaths = context.selectedPaths;
     render(opts);
     await whenWindowLoaded();
+    if (!stale() && S?.path === path && active()) context.onWatchToken?.(S.watchToken);
     return true;
   }
 
@@ -266181,7 +267164,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       pages: new Map(), inFlight: new Map(), wanted: [], linked: [],
       view: [], cards: new Map(), slots: new Map(), mode: 'grid', m: null,
       header: null, top: null, bottom: null, wfSpacer: null,
-      ratios: new Map(), wfLayouts: new Map(), wfTops: null,
+      ratios: new Map(), wfLayouts: new Map(), wfTops: null, listingToken: '', firstPageStarted: false,
       sel: newSelection(), focusWant: -1,
       syncQueued: false, pendingTimer: 0, ratioTimer: 0, generation: 0, waiters: [],
     };
@@ -266210,6 +267193,16 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   }
 
   function pump(st) {
+    // 初回は先頭ページを操作可能にするまで、画面外ページを同時発行しない。
+    // 近傍ページは先頭ページ適用後に再開するため、背景走査・分類がGILや索引
+    // ロックを持っていても最初のカードが競合で遅れない。スクロール後や再読込
+    // では従来どおり最大3本を使う。
+    if (!st.loadedOnce) {
+      if (st.firstPageStarted || st.inFlight.size || !st.wanted.length) return;
+      st.firstPageStarted = true;
+      fetchPage(st, st.wanted.shift());
+      return;
+    }
     while (st.wanted.length && st.inFlight.size < MAX_IN_FLIGHT) fetchPage(st, st.wanted.shift());
   }
 
@@ -266217,30 +267210,61 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     const force = options && options.force;
     if (st.inFlight.has(page) || (!force && st.pages.has(page))) return st.inFlight.get(page) || Promise.resolve();
     const key = st.queryKey;
-    const promise = timedFetch('/browse-page?' + queryOf(st) + '&all_files=true&detail=true&limit=' + PAGE + '&at=' + (page * PAGE), { silentError: true })
+    const generation = st.generation;
+    // 初回の先頭ページはカードの位置・名前・種類だけで描画できる。統計情報
+    // （サイズ・日時・OS種別）は表示後に同じページを詳細化し、最初の実項目を
+    // 重いstat処理で塞がない。2回目以降と明示更新は従来どおり詳細を返す。
+    const paintOnly = page === 0 && !st.loadedOnce && !(options && options.detail === true);
+    const detail = !paintOnly;
+    const request = force ? { silentError: true, skipBrowseCache: true, cache: 'reload' } : { silentError: true };
+    const promise = timedFetch('/browse-page?' + queryOf(st) + '&all_files=true&detail=' + (detail ? 'true' : 'false') + '&limit=' + PAGE + '&at=' + (page * PAGE), request)
       .then(result => {
-        st.inFlight.delete(page);
-        if (!live(st) || st.queryKey !== key) return;
+        if (st.inFlight.get(page) === promise) st.inFlight.delete(page);
+        if (!live(st) || st.queryKey !== key || st.generation !== generation) return;
         if (result && result.pending === true) {
           st.listing = true;
           st.listed = Number(result.listed) || 0;
           updateCount(st);
           clearTimeout(st.pendingTimer);
           st.pendingTries = (st.pendingTries || 0) + 1;
-          st.pendingTimer = setTimeout(() => { if (live(st) && st.queryKey === key) { fetchPage(st, page, options); } }, pendingDelay(st.pendingTries - 1));
+          st.pendingTimer = setTimeout(() => {
+            if (live(st) && st.queryKey === key && st.generation === generation) fetchPage(st, page, options);
+          }, pendingDelay(st.pendingTries - 1));
           return;
         }
+        if (!st.loadedOnce && Number(result?.total) > 0 && Number(result.start) !== page * PAGE) {
+          throw new Error('返された先頭ページが要求と一致しません');
+        }
         applyPage(st, page, result || {});
+        if (paintOnly) {
+          setTimeout(() => {
+            if (live(st) && st.queryKey === key && st.generation === generation && st.pages.has(page)) {
+              fetchPage(st, page, { force: true, detail: true });
+            }
+          }, 0);
+        }
       })
       .catch(error => {
-        st.inFlight.delete(page);
-        if (!live(st) || st.queryKey !== key) return;
+        if (st.inFlight.get(page) === promise) st.inFlight.delete(page);
+        if (!live(st) || st.queryKey !== key || st.generation !== generation) return;
+        // 初回先頭ページの失敗後は、次の明示再読込／同一条件のrenderで
+        // もう一度先頭ページを発行できるようにする。自動再試行は行わず、
+        // 既存のエラー表示・ユーザー操作を維持する。
+        if (!st.loadedOnce) {
+          st.firstPageStarted = false;
+          st.wanted = [];
+        }
         st.failed = true;
         console.warn('[フォルダ] 一覧の読み込みに失敗しました', error);
         if (typeof showStatus === 'function') showStatus('フォルダの一覧を読み込めませんでした', true);
         settle(st);
       })
-      .finally(() => { if (live(st)) pump(st); });
+      .finally(() => {
+        if (!live(st)) return;
+        if (st.queryKey === key && st.generation !== generation && !st.pages.has(page)
+            && page >= pageOf(st, st.winA) && page <= pageOf(st, st.winB)) st.wanted.push(page);
+        pump(st);
+      });
     st.inFlight.set(page, promise);
     return promise;
   }
@@ -266287,8 +267311,28 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
         st.pages.set(pageKey, pageItems);
         st.wfLayouts.delete(pageKey);
       }
+      if (pageKey === 0) {
+        st.listingToken = String(result.listing_token || st.listingToken || '');
+        rememberFirstPage(st, pageItems);
+      }
       if (typeof _registerFileIds === 'function') _registerFileIds(pageItems);
       if (typeof registerFileTypes === 'function') registerFileTypes(pageItems);
+      if (typeof result.watch_token === 'string' && result.watch_token) {
+        st.watchToken = result.watch_token;
+        global.watchDesktopFolderChanges?.(st.path, st.watchToken, st.container, st.surface);
+      }
+    }
+    if (st.desktopWatchSelection) {
+      const { picked, untouched, version } = st.desktopWatchSelection;
+      st.desktopWatchSelection = null;
+      if (st.sel === untouched && st.sel.version === version) {
+        for (const item of items) {
+          if (_folderSameDesktopWatchItem(picked.get(item.path), item)) st.sel.picked.set(item.path, item);
+        }
+        if (st.sel.picked.size) {
+          selectionChanged(st, st.sel.picked.values().next().value);
+        }
+      }
     }
     evict(st);
     publishItems(st);
@@ -266321,6 +267365,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     for (let i = 0; i < a.length; i += 1) {
       const x = a[i], y = b[i];
       if (!x || !y || x.path !== y.path || x.name !== y.name || x.type !== y.type || x.modified !== y.modified || x.size !== y.size
+          || x.desktop_entry_identity !== y.desktop_entry_identity
           || !!x._folderLargeHidden !== !!y._folderLargeHidden) return false;
     }
     return true;
@@ -266416,14 +267461,23 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     return false;
   }
 
+  // 初回の操作可能性だけを開く処理の完了条件にする。同期中の全ページを待つと、
+  // 画面外ページ・タグ・サムネイルの取得までフォルダを開く操作を塞いでしまう。
+  // 残りのページは sync/pump がそのままバックグラウンドで取り込む。
   function whenWindowLoaded() {
     const st = S;
     if (!st) return Promise.resolve();
     return new Promise(resolve => {
-      st.waiters.push(resolve);
-      setTimeout(() => settle(st), 0);
-      // 読み込みが長引いても、開く処理は待たせ続けない（表示は続きを取り次第出る）
-      setTimeout(resolve, 4000);
+      const started = now();
+      const check = () => {
+        if (!live(st) || now() - started >= 4000) { resolve(); return; }
+        const firstPage = pageOf(st, Math.max(0, st.winA || 0));
+        // loadedOnce は件数・シグネチャ確定、pages は先頭ページの本文、cards は
+        // 実項目のDOM生成までを表す。これ以外の inFlight/wanted は待たない。
+        if (st.loadedOnce && st.pages.has(firstPage) && st.cards.size > 0) { resolve(); return; }
+        setTimeout(check, 16);
+      };
+      check();
     });
   }
 
@@ -266432,7 +267486,8 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   function layoutMode() {
     const layout = typeof _folderLayout === 'undefined' ? 'grid' : _folderLayout;
     if (layout === 'list' || layout === 'list-small') return 'list';
-    if (layout === 'waterfall') return 'waterfall';
+    // 幅揃えは大きなフォルダではウォーターフォールと同じ配置で出す（ページごとに積むため、段の上から下への順にはしない）
+    if (layout === 'waterfall' || layout === 'vflow') return 'waterfall';
     return 'grid';
   }
 
@@ -266471,7 +267526,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       const hasMeta = flags.showSize || flags.showDate || flags.showType || flags.showTags || flags.showDimensions || flags.showRating;
       m.thumbH = flags.showThumbForLayout ? Math.max(24, cardW - 10) : 0;
       m.textH = (flags.showName ? 17 : 0) + (hasMeta ? 16 : 0);
-      m.cardH = 10 + (m.thumbH ? m.thumbH + 2 : 0) + m.textH;
+      m.cardH = 10 + (m.thumbH ? m.thumbH + (m.textH ? 2 : 0) : 0) + m.textH;
       m.gap = GAP;
       m.pitch = m.cardH + GAP;
       const inner = Math.max(cardW, container.clientWidth - padLeft - padRight);
@@ -266658,12 +267713,21 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       Object.assign(st, query);
       st.queryKey = queryKey;
       st.pages.clear(); st.inFlight = new Map(); st.wanted = []; st.linked = [];
-      st.wfLayouts.clear(); st.signature = ''; st.loadedOnce = false; st.total = 0; st.folderCount = null;
+      st.wfLayouts.clear(); st.signature = ''; st.loadedOnce = false; st.total = 0; st.folderCount = null; st.firstPageStarted = false;
       st.generation += 1;
       clearTimeout(st.pendingTimer);
       st.listing = false;
       if (st.sel.all) resolveAll(st);
       st.sel.anchor = -1; st.sel.focus = -1; st.sel.ranges = [];
+    }
+    const initialSnapshot = options.initialSnapshot;
+    if (initialSnapshot && st.queryKey === queryKey && initialSnapshot.signature) {
+      st.signature = initialSnapshot.signature;
+      st.listingToken = String(initialSnapshot.listingToken || '');
+      st.total = Number(initialSnapshot.total) || 0;
+      st.totalUnfiltered = Number(initialSnapshot.totalUnfiltered) || st.total;
+      st.loadedOnce = true;
+      st.pages.set(0, initialSnapshot.items.map(item => ({ ...item })));
     }
 
     if (Array.isArray(options.preserveSelectedPaths) && !st.sel.all && !st.sel.resolving) {
@@ -266725,6 +267789,11 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     else { sizeSpacers(st); container.scrollTop = previousScroll; }
     updateCount(st);
     sync(st, { hydrate: true });
+    if (initialSnapshot && !initialSnapshot.detail) {
+      setTimeout(() => {
+        if (live(st) && st.queryKey === queryKey && st.pages.has(0)) fetchPage(st, 0, { force: true, detail: true });
+      }, 0);
+    }
     // 取ってある一覧が古くないか、見えているページで確かめる（項目の追加・削除・改名の後）
     if (!queryChanged && st.loadedOnce) fetchPage(st, pageOf(st, Math.min(count(st) - 1, Math.max(0, firstVisibleIndex(st)))), { force: true });
     if (typeof _updateFolderBulkBar === 'function') _updateFolderBulkBar();
@@ -267697,8 +268766,31 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       st.cards.forEach((el, index) => { if (el.parentNode !== st.container) st.cards.delete(index); });
       st.winA = -1;
       sync(st, { hydrate: true, reposition: true });
-      if (st.loadedOnce && count(st)) fetchPage(st, pageOf(st, Math.min(count(st) - 1, firstVisibleIndex(st))), { force: true });
+      if (st.loadedOnce) fetchPage(st, pageOf(st, Math.max(0, Math.min(count(st) - 1, firstVisibleIndex(st)))), { force: true });
     }, 0);
+  }
+
+  // Dropboxのカーソル差分を受けた時は、表示中ページだけを捨てて取り直す。
+  // フォルダ全体を開き直さないため、選択・スクロール・面の状態は維持される。
+  function applyExternalDelta(delta) {
+    const st = S;
+    if (!st || !active() || !delta || delta.path !== st.path) return false;
+    if (delta.reconcileDesktopSelection && !st.desktopWatchSelection) {
+      const picked = st.sel.picked;
+      st.sel = newSelection();
+      selectionChanged(st, null);
+      st.desktopWatchSelection = { picked, untouched: st.sel, version: st.sel.version };
+    }
+    // A changed sort key can shift pages that did not contain that item.
+    // Keep the current scroll and selection while the visible range reloads.
+    st.generation += 1;
+    st.firstPageStarted = false;
+    clearTimeout(st.pendingTimer);
+    st.pages.clear();
+    st.wfLayouts.clear();
+    st.folderCount = null;
+    refresh();
+    return true;
   }
 
   function debugState() {
@@ -267718,7 +268810,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
 
   global.MeldexFolderLarge = {
     PAGE,
-    open, active, deactivate, render, relayout, refresh, swapState, disposeState,
+    open, active, deactivate, render, relayout, refresh, applyExternalDelta, swapState, disposeState,
     normalizeSelection, clearSelection, selectAll, selectionCount: () => selectionCount(S),
     selectionPending: () => !!(S && S.sel.resolving > 0),
     // 多数を選んでいる時に、選択が前回から変わったかだけを答える（変わっていなければ重い後処理を省ける）
@@ -267963,6 +269055,153 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
 (function(global) {
   'use strict';
 
+  let _folderDropboxExternalPollTimer = 0;
+  let _folderDropboxExternalPoll = null;
+  let _folderDropboxNextPollAt = 0;
+  let _folderDropboxPollBound = false;
+  const desktopFolderWatches = new Map();
+  const DESKTOP_WATCH_DELAY = 2000;
+  let desktopFolderWatchTimer = 0;
+  let desktopFolderWatchBusy = false;
+
+  function desktopFolderWatchEnabled() {
+    return document.visibilityState !== 'hidden' && !global.MeldexRuntimeAdapter?.isBrowserDataMode?.();
+  }
+
+  function desktopFolderWatchCurrent(watch) {
+    if (!desktopFolderWatchEnabled() || !watch.grid.isConnected || !watch.grid.getClientRects().length
+        || watch.vault !== state.vaultPath) return false;
+    return _folderOnSurface(watch.surface, () =>
+      _folderToolbarCurrentPath() === watch.path && _folderGridEl() === watch.grid);
+  }
+
+  function scheduleDesktopFolderWatch() {
+    if (desktopFolderWatchTimer || desktopFolderWatchBusy) return;
+    if (![...desktopFolderWatches.values()].some(desktopFolderWatchCurrent)) return;
+    desktopFolderWatchTimer = setTimeout(pollDesktopFolderWatches, DESKTOP_WATCH_DELAY);
+  }
+
+  function watchDesktopFolderChanges(path, token, grid, surface) {
+    if (!grid || !path || typeof token !== 'string' || !token || global.MeldexRuntimeAdapter?.isBrowserDataMode?.()) return;
+    const previous = desktopFolderWatches.get(grid);
+    if (previous?.path !== path || previous.token !== token || previous.vault !== state.vaultPath) {
+      desktopFolderWatches.set(grid, { path, token, grid, surface, vault: state.vaultPath });
+    }
+    scheduleDesktopFolderWatch();
+  }
+
+  async function applyWatchedDesktopFolder(watch, { deny = false } = {}) {
+    const { grid, path, surface } = watch;
+    const isCurrent = () => desktopFolderWatchCurrent(watch);
+    if (!isCurrent() || desktopFolderWatches.get(grid) !== watch || grid.getAttribute('aria-busy') === 'true') return;
+    const focused = document.activeElement;
+    if (!deny && grid.contains(focused) && (focused.isContentEditable
+        || focused.matches('textarea, input:not([type="checkbox"]):not([type="radio"])'))) return;
+    const viaVisiblePage = !deny && _folderOnSurface(surface, () =>
+      global.MeldexFolderLarge?.applyExternalDelta?.({ path, reconcileDesktopSelection: true }));
+    if (!viaVisiblePage) {
+      const [left, top] = [grid.scrollLeft, grid.scrollTop];
+      const label = folderToolbarElement('folder-title', grid)?.textContent || path;
+      if (deny) desktopFolderWatches.delete(grid);
+      await _folderOnSurface(surface, () => openFolder(label, path, {
+        containerEl: surface, keepInteractionSurface: true, silent: true, forceRefresh: true,
+        skipShowView: true, skipSaveLastView: true, skipNavPush: true, skipHighlight: true, skipGlobalUi: true,
+        isLegacyLoadCurrent: isCurrent, reconcileDesktopSelection: true,
+      }));
+      if (isCurrent()) { grid.scrollLeft = left; grid.scrollTop = top; }
+    }
+    if (!deny && isCurrent()) void _folderToolbarSyncTree([path], () => false);
+  }
+
+  async function pollDesktopFolderWatches() {
+    desktopFolderWatchTimer = 0;
+    desktopFolderWatchBusy = true;
+    const requests = new Map();
+    try {
+      for (const [grid, watch] of desktopFolderWatches) {
+        if (!grid.isConnected || watch.vault !== state.vaultPath) {
+          desktopFolderWatches.delete(grid);
+          continue;
+        }
+        if (!desktopFolderWatchCurrent(watch)) continue;
+        const query = new URLSearchParams({ path: watch.path, token: watch.token }).toString();
+        try {
+          if (!requests.has(query)) requests.set(query, apiFetch('/browse-state?' + query, { silentError: true, cache: 'no-store' }));
+          const result = await requests.get(query);
+          if (result?.changed) await applyWatchedDesktopFolder(watch);
+        } catch (error) {
+          if ([401, 403, 404].includes(Number(error?.status))) await applyWatchedDesktopFolder(watch, { deny: true });
+        }
+      }
+    } finally {
+      desktopFolderWatchBusy = false;
+      scheduleDesktopFolderWatch();
+    }
+  }
+
+  document.addEventListener('visibilitychange', scheduleDesktopFolderWatch);
+
+  function _folderDropboxWatchable() {
+    return document.visibilityState !== 'hidden' && global.navigator?.onLine !== false
+      && global.MeldexRuntimeAdapter?.isDropboxMode?.()
+      && typeof _folderGridEl === 'function' && !!_folderGridEl()?.getClientRects?.().length;
+  }
+
+  function _folderScheduleDropboxPoll(reset = false) {
+    if (!_folderDropboxPollBound) return;
+    const path = _folderDropboxWatchable() ? _folderToolbarCurrentPath() : '';
+    const provider = path && global.MeldexStorageAdapter?.getProvider?.();
+    if (_folderDropboxExternalPoll && (reset || provider !== _folderDropboxExternalPoll.provider
+        || path !== _folderDropboxExternalPoll.path)) {
+      _folderDropboxExternalPoll.controller.abort();
+    }
+    if (!path || !provider?.waitForEntriesChange || reset) {
+      clearTimeout(_folderDropboxExternalPollTimer);
+      _folderDropboxExternalPollTimer = 0;
+    }
+    if (!path || !provider?.waitForEntriesChange || _folderDropboxExternalPoll || _folderDropboxExternalPollTimer) return;
+    _folderDropboxExternalPollTimer = setTimeout(_folderRunDropboxPoll, Math.max(0, _folderDropboxNextPollAt - Date.now()));
+  }
+
+  async function _folderRunDropboxPoll() {
+    _folderDropboxExternalPollTimer = 0;
+    if (!_folderDropboxWatchable()) return;
+    const path = _folderToolbarCurrentPath();
+    const provider = global.MeldexStorageAdapter?.getProvider?.();
+    if (!path || !provider?.waitForEntriesChange) return;
+    const controller = new AbortController();
+    _folderDropboxExternalPoll = { path, provider, controller };
+    const isCurrent = () => !controller.signal.aborted && _folderDropboxWatchable()
+      && provider === global.MeldexStorageAdapter?.getProvider?.() && _folderToolbarCurrentPath() === path;
+    let delay = 1000;
+    try {
+      const waited = await provider.waitForEntriesChange(path, { signal: controller.signal });
+      delay = waited?.baselineAvailable ? Math.max(1000, (waited.backoff || 0) * 1000) : 10000;
+      if (waited?.changes && isCurrent()) await global.refreshFolderAfterExternalChange({
+        reason: 'external-dropbox', isCurrent,
+      });
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        delay = Math.max(30000, (error?.retryAfterSeconds || 0) * 1000);
+        console.warn('[Meldex] Dropbox外部変更の自動確認に失敗しました', error);
+      }
+    } finally {
+      _folderDropboxExternalPoll = null;
+      _folderDropboxNextPollAt = Date.now() + (controller.signal.aborted ? 0 : delay);
+      _folderScheduleDropboxPoll();
+    }
+  }
+
+  function _folderStartDropboxExternalPoll() {
+    if (_folderDropboxPollBound) return;
+    _folderDropboxPollBound = true;
+    const reset = () => _folderScheduleDropboxPoll(true);
+    for (const event of ['online', 'offline', 'meldex:mode-changed', 'meldex:workspaces-changed',
+      'meldex:dropbox-auth-session-changed']) global.addEventListener?.(event, reset);
+    document.addEventListener?.('visibilitychange', reset);
+    _folderScheduleDropboxPoll();
+  }
+
   const CREATE_ITEMS = Object.freeze([
     ['ノート', 'page', 'page'],
     ['シナリオ', 'scriptnote', 'bookOpenText'],
@@ -268205,6 +269444,8 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     const grid = document.querySelector('#gb-subpanel-content .gb-subpanel-folder-root');
     if (grid && subpanelToolbars.has(grid)) _folderOnSurface(grid, syncFolderToolbarActions);
     if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
+    _folderScheduleDropboxPoll();
+    scheduleDesktopFolderWatch();
   }
 
   function syncFolderToolbarActions() {
@@ -268274,6 +269515,26 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
         && (!surface || surface.isConnected !== false)
         && (typeof _folderGridEl === 'function' ? _folderGridEl() : null) === surface))
       && (!options.isCurrent || options.isCurrent());
+    // Dropboxは保存カーソルを進めた結果だけを反映し、表示中の大きなフォルダを
+    // openFolderで再構築しない。認証・namespace・cursorの検証はprovider側に委ねる。
+    if (options.reason === 'external-dropbox' && options.refreshFolder !== false
+        && folderPath && provider?.refreshEntriesWithDelta && isCurrent()) {
+      try {
+        const delta = await provider.refreshEntriesWithDelta(folderPath);
+        if (!isCurrent()) return false;
+        if (delta?.baselineAvailable) {
+          if (!delta.changed) return true;
+          if (global.MeldexFolderLarge?.applyExternalDelta?.(delta)) {
+            if (typeof _folderNotifyFoldersChanged === 'function') _folderNotifyFoldersChanged([folderPath]);
+            void _folderToolbarSyncTree([folderPath], () => false);
+            return true;
+          }
+        }
+      } catch (error) {
+        if (Number(error?.status || error?.httpStatus) === 429) throw error;
+        console.warn('[Meldex] Dropbox外部変更の差分取得に失敗しました', error);
+      }
+    }
     // 他の面（メイン／サブパネル）が同じフォルダ・変わったフォルダを表示していれば、そちらも読み直す
     if (typeof _folderNotifyFoldersChanged === 'function') {
       _folderNotifyFoldersChanged([folderPath, ...(Array.isArray(options.treeFolders) ? options.treeFolders : [])].filter(Boolean));
@@ -268532,6 +269793,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
         parent: _folderToolbarParentPath(item.path),
         linked: false,
         file_id: item.file_id || '',
+        provider_id: item.provider_id || '',
         link_folder_path: item.link_folder_path || '',
       })),
     };
@@ -268602,6 +269864,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
           },
           // 貼り付けたフォルダの中身を先に描き、ツリーの読み直しは後で行う（全体の読み直しを待つと 1〜2 秒かかっていた）
           folderSurface: surface,
+          refreshMoveFolders: typeof options.refresh !== 'function',
           refresh: typeof options.refresh === 'function' ? options.refresh : ((paths, refreshOptions = {}) => {
             const folders = [destFolder, ...(clip.mode === 'cut' ? clip.items.map(item => _folderToolbarParentPath(item.path)) : [])];
             const refresh = _folderOnSurface(surface, () => _folderToolbarRefresh(paths || [], {
@@ -268650,7 +269913,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
           }
           const oldPath = item.path;
           const res = await apiPost('/outliner/move', {
-            path: item.path,
+            ..._folderMoveSourcePayload(item),
             dest_folder: destFolder,
             conflict_policy: 'error',
           });
@@ -268662,7 +269925,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
           const newPath = res?.new_path || item.path;
           pastedPaths.push(newPath);
           movedItems.push({ oldPath, newPath, currentPath: newPath, name: res?.new_name || item.name,
-            type: item.type, fileId: res?.file_id || item.file_id, item });
+            type: item.type, fileId: res?.file_id || item.file_id, providerId: res?.provider_id || item.provider_id, item });
         } else {
           const res = await apiPost('/outliner/save-as', { path: item.path, dest_folder: destFolder });
           pastedPaths.push(res?.new_path || '');
@@ -268686,6 +269949,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       window.MeldexFileMoveHistory?.register?.(movedItems, {
         label: 'フォルダ: 切り取り貼り付け',
         detail: `${movedItems.length} 件 → ${destFolder}`,
+        refreshMoveFolders: typeof options.refresh !== 'function',
         refresh,
       });
     }
@@ -268976,7 +270240,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', 'フォルダの表示形式');
     const icons = typeof FOLDER_LAYOUT_ICONS === 'object' ? FOLDER_LAYOUT_ICONS
-      : {grid:'layoutGrid', waterfall:'layoutDashboard', hflow:'columns', list:'list', 'list-small':'listCompact'};
+      : {grid:'layoutGrid', waterfall:'layoutDashboard', hflow:'columns', vflow:'gallery-vertical', list:'list', 'list-small':'listCompact'};
     Array.from(select.options).forEach(option => {
       _folderToolbarMenuItem(menu, option.textContent, icons[option.value], () => {
         setFolderLayout(option.value);
@@ -269109,6 +270373,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       grid.addEventListener('keyup', _folderToolbarScheduleUpdate);
     }
     updateFolderToolbarActions();
+    _folderStartDropboxExternalPoll();
   }
 
   global.mountSubpanelFolderToolbar = function(grid) {
@@ -269166,6 +270431,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
 
   global.initFolderToolbarActions = initFolderToolbarActions;
   global.updateFolderToolbarActions = updateFolderToolbarActions;
+  global.watchDesktopFolderChanges = watchDesktopFolderChanges;
   global.refreshFolderAfterExternalChange = (options = {}) => {
     const path = _folderToolbarCurrentPath();
     const scroller = typeof _folderGridEl === 'function' ? _folderGridEl() : null;
@@ -269181,12 +270447,13 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       });
       return _folderToolbarRefresh(_folderToolbarSelectionItems().map(item => item.path), {
         treeFolders: parents, refreshFolder: visible && sameFolder,
-        preserveScroll: true, isCurrent: options.isCurrent,
+        preserveScroll: true, reason: options.reason, isCurrent: options.isCurrent,
       });
     }
     return _folderToolbarRefresh(_folderToolbarSelectionItems().map(item => item.path), {
       preserveScroll: true,
       refreshFolder: visible,
+      reason: options.reason,
       isCurrent: () => _folderToolbarCurrentPath() === path
         && (!visible || _folderGridEl() === scroller && !!scroller.getClientRects().length)
         && (!options.isCurrent || options.isCurrent()),
@@ -269615,7 +270882,23 @@ function _csvToolbarTextButton(label, handler, e2eId) {
   return button;
 }
 
+// シートのツールバーの自動リンクの切り替えを、CSVを表示している間はCSVのファイルへ向ける。
+function _csvSetSheetToolbarLayerApp(csvMode) {
+  document.querySelectorAll('#tb-db [data-display-layer][data-display-layer-app]').forEach(btn => {
+    const current = btn.dataset.displayLayerApp;
+    if (csvMode && current === 'database') {
+      btn.dataset.displayLayerApp = 'csv';
+      btn.dataset.csvSheetModeApp = 'database';
+    } else if (!csvMode && btn.dataset.csvSheetModeApp) {
+      btn.dataset.displayLayerApp = btn.dataset.csvSheetModeApp;
+      delete btn.dataset.csvSheetModeApp;
+    }
+  });
+  globalThis.MeldexDisplayLayers?.refreshControls?.();
+}
+
 function _csvClearSheetToolbar() {
+  _csvSetSheetToolbarLayerApp(false);
   const actions = document.querySelector('#tb-db .db-toolbar-actions-right');
   if (actions?.dataset?.csvSheetMode === '1') {
     actions.textContent = '';
@@ -269696,6 +270979,7 @@ function _csvSyncSheetToolbar(label, path, openOpts) {
   }
   const currentTitleEl = document.getElementById('current-title');
   if (currentTitleEl && !openOpts?.skipGlobalUi) currentTitleEl.textContent = displayLabel;
+  _csvSetSheetToolbarLayerApp(true);
   const actions = document.querySelector('#tb-db .db-toolbar-actions-right');
   if (!actions) return;
   actions.dataset.csvSheetMode = '1';
@@ -269715,6 +270999,11 @@ function _csvPrepareVisibleSurface(label, path, openOpts) {
     // Select the same renderer as that container, including first startup.
     if (openOpts.bridgeLoad && !_csvRenderContainerOverride) {
       _csvSheetModeActive = _csvCanUseSheetSurface();
+      // 復元・タブの開き替えでもシートのツールバーへCSVの操作（行・列の追加、自動リンク）を載せる。
+      if (_csvSheetModeActive) {
+        _csvSyncSheetToolbar(label, path, openOpts);
+        if (typeof updateCsvShortcutStatusbar === 'function') updateCsvShortcutStatusbar();
+      }
     }
     return;
   }
@@ -269871,6 +271160,7 @@ async function openCsvFile(label, path, opts) {
     if (_csvSheetModeActive && globalThis.MeldexCsvWorkbench) {
       await globalThis.MeldexCsvWorkbench.open({
         path,
+        providerId: data.provider_id || data.providerId,
         rows: _csvData,
         dialect: parsedResult.dialect,
       });
@@ -270442,6 +271732,7 @@ async function _csvReloadAfterConflict() {
     lastSavedTransportRevision: _csvLastSavedTransportRevision,
     saveVersion: _csvSaveVersion,
     dialect: globalThis.MeldexCsvWorkbench?.getMetadata?.().dialect || null,
+    providerId: globalThis.MeldexCsvWorkbench?.getMetadata?.().sourceProviderId || '',
   };
   await window.MeldexDraftRecovery?.saveDraft?.(path, _csvSavePayload(), _csvLastSavedEtag || '');
   _csvEnterSurface(surface);
@@ -270486,6 +271777,7 @@ async function _csvReloadAfterConflict() {
         try {
           await globalThis.MeldexCsvWorkbench.open({
             path: localSnapshot.path,
+            providerId: localSnapshot.providerId,
             rows: _csvData,
             dialect: localSnapshot.dialect,
           });
@@ -270684,8 +271976,9 @@ function addCsvColumn() {
   const name = _csvUniqueHeader('新規列');
   // 空CSVの場合、ヘッダー行を作成
   if (_csvData.length === 0) _csvData.push([]);
-  _csvHeaders.push(name);
+  // 見出しは1行目そのもの（_csvHeaders は _csvData[0] と同じ配列）。両方へ足すと見出しが2つ増える。
   _csvData[0].push(name);
+  _csvHeaders = _csvData[0];
   for (let i = 1; i < _csvData.length; i++) _csvData[i].push('');
   renderCsvTable();
   _csvRegisterHistory('CSV列追加', before);
@@ -272923,6 +274216,7 @@ function _outlinerExternalDragItems(event, payloadOverride) {
     path: row?.path || '',
     type: row?.type || 'file',
     linked: !!row?.linked,
+    provider_id: row?.provider_id || '',
     sourceSurface: row?.sourceSurface || sourceSurface || 'main',
   })).filter(row => {
     const key = String(row.path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
@@ -273082,7 +274376,9 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
     ? _folderCreateMover(items, targetPath, {
       skip: source => targetLocked || source.sourceSurface === 'sheet-image' || source.linked || isItemLocked(source.path) || sameParentOf(source),
     })
-    : { batched: false, uncertain: false, post: source => apiPost('/outliner/move', { path: source.path, dest_folder: targetPath, conflict_policy: 'error' }), isChunkEnd: () => true, unclaimed: () => [] };
+    : { batched: false, uncertain: false, post: source => apiPost('/outliner/move', { path: source.path, dest_folder: targetPath,
+      conflict_policy: 'error', ...(source.provider_id ? { expected_provider_id: source.provider_id } : {}) }),
+      isChunkEnd: () => true, unclaimed: () => [] };
   // 表示への反映は、まとめて送った分は塊ごとに1回
   let unappliedMoves = [];
   const applyMovesToView = source => {
@@ -273106,11 +274402,13 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
           dest_folder: dest,
         }) : mover.post(source, dest));
         const res = sameParent && !copySource ? { new_path: source.path, new_name: source.name } : await post(targetPath);
-        movedItems.push({ ...source, oldPath: copySource ? '' : source.path, path: res.new_path || source.path, name: res.new_name || source.name });
+        movedItems.push({ ...source, oldPath: copySource ? '' : source.path, path: res.new_path || source.path,
+          name: res.new_name || source.name, provider_id: copySource ? res.provider_id : res.provider_id || source.provider_id });
         succeeded += 1;
         if (!copySource && typeof _folderApplyCommittedMoves === 'function') {
           _folderPendingMovePaths.delete(_folderMembershipKey(sourcePath));
-          unappliedMoves.push({ oldPath: source.path, newPath: res.new_path || source.path, name: res.new_name || source.name, item: source });
+          unappliedMoves.push({ oldPath: source.path, newPath: res.new_path || source.path,
+            name: res.new_name || source.name, item: source, providerId: res.provider_id || source.provider_id });
           applyMovesToView(source);
         }
         try {
@@ -273142,9 +274440,11 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
     }
     // 送ったのに結果を受け取っていない項目（通常は無い）も、移動済みなら履歴と表示へ入れる
     mover.unclaimed().forEach(({ source, res }) => {
-      movedItems.push({ ...source, oldPath: source.path, path: res?.new_path || source.path, name: res?.new_name || source.name });
+      movedItems.push({ ...source, oldPath: source.path, path: res?.new_path || source.path,
+        name: res?.new_name || source.name, provider_id: res?.provider_id || source.provider_id });
       succeeded += 1;
-      unappliedMoves.push({ oldPath: source.path, newPath: res?.new_path || source.path, name: res?.new_name || source.name, item: source });
+      unappliedMoves.push({ oldPath: source.path, newPath: res?.new_path || source.path,
+        name: res?.new_name || source.name, item: source, providerId: res?.provider_id || source.provider_id });
     });
     if (unappliedMoves.length && typeof _folderApplyCommittedMoves === 'function') { const moves = unappliedMoves; unappliedMoves = []; _folderApplyCommittedMoves(moves); }
   } finally {
@@ -273156,23 +274456,48 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
     _saveOutlinerDropPlacement(placement, siblings, movedItems);
     if (succeeded && placement.position === 'inside' && targetPath) saveExpandedState(targetPath, true);
   } catch (error) { refreshError = error; }
-  await refreshOutliner({ force: true, reason: 'external-drop-move' });
-  if (typeof _folderPath !== 'undefined' && _folderPath && typeof openFolder === 'function') {
-    const label = document.getElementById('folder-title')?.textContent || _folderPath;
-    await openFolder(label, _folderPath, { ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}),
-      silent: true,
-      skipShowView: true,
-      skipNavPush: true,
-      skipSaveLastView: true,
-      skipHighlight: true,
-      skipGlobalUi: true,
+  let viewRefreshFailed = false;
+  try {
+    const sourceParents = [...new Set(items.map(source => _outlinerParentPath(source.path)))];
+    const destinationNode = typeof _findTreeNodeByPath === 'function' ? _findTreeNodeByPath(targetPath) : null;
+    const needsReveal = succeeded && placement.position === 'inside' && destinationNode
+      && (destinationNode.querySelector(':scope > .tree-node-row .tree-toggle')?.dataset.expanded !== 'true'
+        || destinationNode.querySelector(':scope > .tree-children')?.dataset.loaded !== 'true');
+    const virtualDestination = !!destinationNode?.closest('.tree-children[data-virtual="true"]');
+    const virtualSource = typeof _findTreeNodeByPath === 'function' && sourceParents.some(path => {
+      const node = _findTreeNodeByPath(path);
+      return !!node?.closest('.tree-children[data-virtual="true"]')
+        || !!node?.querySelector(':scope > .tree-children[data-virtual="true"]');
     });
+    if (!mover.uncertain && !refreshError && !needsReveal && !virtualDestination && !virtualSource
+        && movedItems.every(item => item.oldPath)
+        && typeof _outlinerSyncFoldersOrReload === 'function') {
+      await _outlinerSyncFoldersOrReload([targetPath, ...sourceParents]);
+    } else {
+      await refreshOutliner({ force: true, reason: 'external-drop-move' });
+      if (typeof _folderPath !== 'undefined' && _folderPath && typeof openFolder === 'function') {
+        const label = document.getElementById('folder-title')?.textContent || _folderPath;
+        await openFolder(label, _folderPath, { ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}),
+          silent: true,
+          skipShowView: true,
+          skipNavPush: true,
+          skipSaveLastView: true,
+          skipHighlight: true,
+          skipGlobalUi: true,
+        });
+      }
+    }
+  } catch (error) {
+    console.warn('[Meldex] 移動後のフォルダ一覧を更新できませんでした', error);
+    viewRefreshFailed = true;
   }
   if (refreshError) {
     showStatus(`${succeeded}件は移動しましたが、挿入位置を保存できませんでした: ${refreshError.message}`, true);
   } else if (failures.length) {
     const reason = String(failures[0].error?.userMessage || failures[0].error?.message || '');
     showStatus(`${succeeded}件を移動、${failures.length}件は失敗しました${reason ? `（${reason}）` : ''}`, true);
+  } else if (viewRefreshFailed) {
+    showStatus(`${succeeded}件を移動しました。一覧を再読み込みしてください`, true);
   } else {
     showStatus(`${succeeded}件を「${targetItem.name || targetPath}」へ移動しました`);
   }
@@ -273184,10 +274509,12 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
       name: item.name,
       type: item.type,
       fileId: item.file_id || item.fileId,
+      providerId: item.provider_id,
     })),
     {
       label: `フォルダツリー: ${succeeded} 件を移動`,
       detail: `→ ${targetPath}`,
+      refreshMoveFolders: true,
       refresh: () => refreshOutliner({ force: true, reason: 'outliner-move-history' }),
     },
   );
@@ -273204,9 +274531,11 @@ function _treeDragPayload(primaryItem, actualNodes) {
     : treeSelection.getNodeData();
   const items = sourceItems
     .filter(item => item && item.path && !item._isRoot)
-    .map(item => ({ name: item.name || '', path: item.path || '', type: item.type || '', sourceSurface: 'folder-tree' }));
+    .map(item => ({ name: item.name || '', path: item.path || '', type: item.type || '',
+      provider_id: item.provider_id || '', sourceSurface: 'folder-tree' }));
   const fallback = primaryItem && primaryItem.path && !primaryItem._isRoot
-    ? [{ name: primaryItem.name || '', path: primaryItem.path || '', type: primaryItem.type || '', sourceSurface: 'folder-tree' }]
+    ? [{ name: primaryItem.name || '', path: primaryItem.path || '', type: primaryItem.type || '',
+        provider_id: primaryItem.provider_id || '', sourceSurface: 'folder-tree' }]
     : [];
   const normalizedItems = items.length ? items : fallback;
   const primary = normalizedItems[0] || { name: primaryItem?.name || '', path: primaryItem?.path || '', type: primaryItem?.type || '' };
@@ -274754,11 +276083,13 @@ function createTreeNodeFromBrowse(item, rootPath) {
             path: dragData.path,
             dest_folder: destFolder,
             conflict_policy: 'error',
+            ...(dragData.provider_id ? { expected_provider_id: dragData.provider_id } : {}),
           });
           moveCommitted = true;
           finishPendingMove(n, false);
           moved.push(n);
-          movedItems.push({ ...dragData, oldPath, path: res.new_path || oldPath, name: res.new_name || dragData.name });
+          movedItems.push({ ...dragData, oldPath, path: res.new_path || oldPath,
+            name: res.new_name || dragData.name, provider_id: res.provider_id || dragData.provider_id });
           if (res.new_path) {
             // Rebind save targets before any fallible DOM/view callbacks.
             if (typeof renameAppPathReferences === 'function') {
@@ -274818,10 +276149,12 @@ function createTreeNodeFromBrowse(item, rootPath) {
             name: movedItem.name,
             type: movedItem.type,
             fileId: movedItem.file_id || movedItem.fileId,
+            providerId: movedItem.provider_id,
           })),
           {
             label: `フォルダツリー: ${movedItems.length} 件を移動`,
             detail: `→ ${destFolder}`,
+            refreshMoveFolders: true,
             refresh: () => refreshOutliner({ force: true, reason: 'outliner-tree-move-history' }),
           },
         );
@@ -276389,7 +277722,9 @@ async function _outlinerSyncFolderChildren(folderPath) {
   for (const item of ordered) {
     if (!item?.path) continue;
     let node = existing.get(item.path);
+    if (node?._nodeData?.provider_id && item.provider_id && node._nodeData.provider_id !== item.provider_id) node = null;
     if (!node) node = createTreeNodeFromBrowse(item);
+    else if (item.provider_id) node._nodeData.provider_id = item.provider_id;
     keep.add(node);
     const next = previous ? previous.nextSibling : container.firstChild;
     if (node !== next) container.insertBefore(node, next);
@@ -276411,9 +277746,21 @@ async function _outlinerSyncFoldersOrReload(folderPaths, options = {}) {
     try { if (!(await _outlinerSyncFolderChildren(path))) ok = false; }
     catch (error) { console.warn('[outliner] 差分の反映に失敗しました', error); ok = false; }
   }
+  if (!ok && options.reload === false) return false;
   if (!ok && typeof loadOutliner === 'function') await loadOutliner();
   if (options.panelAlreadyReflected?.() !== true) await _outlinerRefreshFolderPanelFor(unique);
   return ok;
+}
+
+async function _outlinerTrySyncMoveFolders(folderPaths, { panelUpdated } = {}) {
+  if (!folderPaths.length || folderPaths.some(path => !path)) return false;
+  const hasVirtualFolder = folderPaths.some(path => {
+    const node = _findTreeNodeByPath(path);
+    return node?.closest('.tree-children[data-virtual="true"]')
+      || node?.querySelector(':scope > .tree-children[data-virtual="true"]');
+  });
+  if (hasVirtualFolder) return false;
+  return _outlinerSyncFoldersOrReload(folderPaths, { reload: false, panelAlreadyReflected: () => panelUpdated === true });
 }
 
 function _outlinerParentPath(path) {
@@ -281321,6 +282668,7 @@ if (!((typeof _isTrayAnnotationHost === 'function' && _isTrayAnnotationHost())
           path: oldPath,
           dest_folder: _homeFolderPath,
           conflict_policy: 'error',
+          ...(dragData.provider_id ? { expected_provider_id: dragData.provider_id } : {}),
         });
         finishPending(false);
         movedCount++;
@@ -281331,6 +282679,7 @@ if (!((typeof _isTrayAnnotationHost === 'function' && _isTrayAnnotationHost())
           name: _res?.new_name || dragData.name,
           type: dragData.type,
           fileId: _res?.file_id || dragData.file_id,
+          providerId: _res?.provider_id || dragData.provider_id,
         });
         try {
           if (_res?.new_path && typeof renameAppPathReferences === 'function') renameAppPathReferences(oldPath, _res.new_path, { label: _res.new_name || dragData.name, fileId: _res.file_id, type: dragData.type || 'page' });
@@ -281347,6 +282696,7 @@ if (!((typeof _isTrayAnnotationHost === 'function' && _isTrayAnnotationHost())
     const registerMove = () => window.MeldexFileMoveHistory?.register?.(movedItems, {
       label: `ホームフォルダへ ${movedItems.length} 件を移動`,
       detail: `→ ${_homeFolderPath}`,
+      refreshMoveFolders: true,
       refresh: async () => {
         await renderHomeFolderTree({ force: true, reason: 'home-drop-history' });
         await loadOutliner();
@@ -286970,7 +288320,7 @@ _bindClipSearchResultDelegation();
 
   async function openManualScan(folderPath) {
     if (!isLocalDuplicateMode()) {
-      showStatus('重複検出はデスクトップ版のローカルフォルダで利用できます', true);
+      if (window.showSurfaceUnavailable) window.showSurfaceUnavailable('重複検出', 'desktop'); else showStatus('重複検出はデスクトップ版で利用できます', true);
       return null;
     }
     const controller = new AbortController();
@@ -287875,6 +289225,7 @@ const GBPaneBridge = (() => {
     pivot:      'db-view-container',
     tree:       'db-view-container',
     gallery:    'db-view-container',
+    blog:       'db-view-container',
     kanban:     'db-view-container',
     timeline:   'db-view-container',
     gantt:      'db-view-container',
@@ -287896,6 +289247,8 @@ const GBPaneBridge = (() => {
     csv:        'pivot-view',
     tree:       'tree-view',
     gallery:    'gallery-view',
+    // フィード（内部名 blog）はギャラリーと同じ表示領域を使う
+    blog:       'gallery-view',
     kanban:     'kanban-view',
     timeline:   'timeline-view',
     gantt:      'timeline-view',
@@ -288888,7 +290241,7 @@ const GBPaneBridge = (() => {
         else if (viewName === 'timeline' && tab.state?.calendarFile && typeof openCalendarFile === 'function' && (needsLiveReload || state.currentDbPath !== path || prevView !== 'timeline')) openCalendarFile(label, path, scopedBridgeOpts);
         // A linked editor also changes the shared view/path. Returning to this
         // already rendered sheet must preserve the first click and its input.
-        else if (['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName) && typeof selectDatabase === 'function' && needsLiveReload) await selectDatabase(path, paneRenderCtx || null, scopedBridgeOpts);
+        else if (['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName) && typeof selectDatabase === 'function' && needsLiveReload) await selectDatabase(path, paneRenderCtx || null, scopedBridgeOpts);
         else if (viewName === 'html' && (needsLiveReload || prevPagePath !== path || prevView !== 'html')) {
           if (tab.state?.urlExternal && typeof openViewer === 'function') openViewer(path, scopedBridgeOpts);
           else if (typeof openHtmlFile === 'function') openHtmlFile(label, path, scopedBridgeOpts);
@@ -289381,7 +290734,9 @@ const GBPaneBridge = (() => {
       if (typeof _syncDetailPanel === 'function') _syncDetailPanel(label, path, type);
     } else if (_DETAIL_FILE_INFO_TYPES.has(type) && path && typeof _showFileInfoInDetailPanel === 'function') {
       // 保存失敗・拒否で clearNow が走らなかった場合でも file-info は必ず描画する
-      const cleared = _clearDetailPaneShellAfterSave(() => _showFileInfoInDetailPanel(path));
+      // オプションの対象の種類はタブの種類に合わせる（CSVを「ファイル」とすると公開が対象の不一致で止まる）。
+      const fileInfoOpts = type === 'csv' ? { kind: 'csv' } : undefined;
+      const cleared = _clearDetailPaneShellAfterSave(() => _showFileInfoInDetailPanel(path, undefined, fileInfoOpts));
       if (cleared === false) {
         // save の Promise が解決して afterClear が走るのを待つ余地を与えてから、
         // それでも描画されていない場合のみフォールバック描画する（二重 fetch 防止）
@@ -289391,7 +290746,7 @@ const GBPaneBridge = (() => {
           // file-info が描画済みかどうかは hydrate ターゲット属性で判定
           const already = detailPane.querySelector('[data-global-tags-target-path]');
           if (already) return;
-          try { _showFileInfoInDetailPanel(path); } catch {}
+          try { _showFileInfoInDetailPanel(path, undefined, fileInfoOpts); } catch {}
         }, 150);
       }
     } else {
@@ -289541,6 +290896,26 @@ const GBPaneBridge = (() => {
     if (statusEl) statusEl.textContent = '作成しています...';
   }
 
+  // タブの部品が今のタブの種類で作られたものか。種類が変わった後の古い部品は false。
+  function _componentMatchesTab(comp, tab) {
+    if (!comp || !tab) return true;
+    if (!COMPONENT_TYPES.has(tab.type)) return false;
+    const reg = TOOL_REGISTRY[tab.type];
+    return !reg?.cls || comp instanceof reg.cls;
+  }
+
+  function _discardMismatchedComponent(tab) {
+    const comp = getComponentInstance(tab?.id);
+    if (!comp || _componentMatchesTab(comp, tab)) return;
+    if (removeComponentInstance(tab.id) !== false) return;
+    // 確認なしで破棄できない部品（未保存あり）は、画面から外したうえで保存を待って破棄する。
+    // 登録は先に外し、同じタブIDで作る新しい部品と取り違えないようにする。
+    const detached = detachComponentInstance(tab.id);
+    if (!detached) return;
+    try { detached.deactivate(); detached.unmount(); } catch (_) {}
+    void flushDetachedComponentInstance(detached);
+  }
+
   function _mountPaneContent(pane, options) {
     const paneInfo = GBLayout.paneMap[pane.id];
     if (!paneInfo || !paneInfo.contentEl) return;
@@ -289561,6 +290936,10 @@ const GBPaneBridge = (() => {
       _showPendingCreatePane(contentEl, activeTab);
       return;
     }
+
+    // アクティブなタブの部品が今のタブの種類と合わない時は、前のアプリの画面なので外す。
+    // 開き替えの片付けは GBTabs.updateTab が行うが、どの経路から来ても残さない（M-018）。
+    _discardMismatchedComponent(activeTab);
 
     // 非アクティブタブのコンポーネントをdeactivate
     pane.tabs.forEach((tab, i) => {
@@ -290393,7 +291772,8 @@ const GBPaneBridge = (() => {
     'version',
   ]);
   const FILE_SHOW_VIEW_TYPES = new Set(Object.keys(LEGACY_CONTAINERS).filter(type => type !== 'welcome'));
-  const TOOLBAR_DB_VIEW_TYPES = new Set(['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']);
+  // CSVはv0.7.620からシートの表示面に載り、行・列の追加と自動リンクの切り替えをシートのツールバーへ載せる。
+  const TOOLBAR_DB_VIEW_TYPES = new Set(['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'csv']);
   const TOOLBAR_UTILITY_VIEW_TYPES = new Set([
     ...Object.keys(PANEL_CONTAINERS),
     ...Object.keys(RP_CONTAINERS),
@@ -290636,11 +292016,18 @@ const GBPaneBridge = (() => {
   function _visibleDbToolbarContextForPane(paneId) {
     const info = _getPaneInfoById(paneId);
     if (!info || !_isPaneActuallyVisible(info.paneId)) return null;
+    // サブパネルのシートは自前のツールバー（本体の複製）を持つ。共有の #app-toolbar まで
+    // サブパネルへ移すと、見出し行が2段重なる（v0.7.1153 で利用者が確認、2026-12-01）。
+    if (info.contentEl?.closest?.('#gb-subpanel-root, .gb-subpanel')) return null;
     const viewEl = info.contentEl.querySelector?.(':scope > #db-view-container, :scope > .db-view-container') || null;
     if (!viewEl) return null;
     const style = typeof getComputedStyle === 'function' ? getComputedStyle(viewEl) : null;
     if (style && (style.display === 'none' || style.visibility === 'hidden')) return null;
-    const toolbarView = _toolbarViewForTab(info.activeTab);
+    let toolbarView = _toolbarViewForTab(info.activeTab);
+    // 履歴の復元などタブを書き換えずにCSVを表示した時も、表示中のCSVに合わせる。
+    if (!TOOLBAR_DB_VIEW_TYPES.has(_normalizeDbPaneView(toolbarView || info.activeTab?.type || ''))
+      && typeof state !== 'undefined' && state?.view === 'csv'
+      && typeof isCsvSheetModeActive === 'function' && isCsvSheetModeActive()) toolbarView = 'csv';
     const normalizedView = _normalizeDbPaneView(toolbarView || info.activeTab?.type || '');
     if (!TOOLBAR_DB_VIEW_TYPES.has(normalizedView)) return null;
     return { ...info, viewName: _resolveDbPaneDisplayView(normalizedView, info.activeTab) };
@@ -290941,7 +292328,11 @@ const GBPaneBridge = (() => {
     const sc = document.getElementById('sb-shortcuts');
     if (sc) {
       if (effectiveIsDbView) {
-        const csvSheetActive = typeof isCsvSheetModeActive === 'function' && isCsvSheetModeActive();
+        // CSVのタブはシートのツールバーを使うが、ショートカットの案内はCSV用にする
+        // （CSVモードの記録は表示の切り替えより後に書かれるため、表示中の種類でも判定する）。
+        const csvSheetActive = effectiveToolbarViewName === 'csv'
+          || (typeof state !== 'undefined' && state?.view === 'csv')
+          || (typeof isCsvSheetModeActive === 'function' && isCsvSheetModeActive());
         if (csvSheetActive && typeof updateCsvShortcutStatusbar === 'function') updateCsvShortcutStatusbar(sc);
         else if (typeof updateDatabaseShortcutStatusbar === 'function') updateDatabaseShortcutStatusbar(sc);
         else sc.textContent = '';
@@ -292351,6 +293742,8 @@ const GBPaneBridge = (() => {
     for (const tab of (pane?.tabs || [])) {
       const comp = getComponentInstance(tab.id);
       if (!comp || typeof comp.getState !== 'function') continue;
+      // 種類が変わった後の古い部品の状態を、開き替え先のタブへ書き戻さない。
+      if (!_componentMatchesTab(comp, tab)) continue;
       try {
         tab.state = comp.getState();
       } catch (e) {
@@ -296726,6 +298119,15 @@ function _writeStorageJson(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
 }
 
+// 長押しの判定中だけ、ページのスクロールで取り消す。以前は呼び出しごとに window へスクロールの監視を足し、
+// 外さないまま要素を捨てていた（フォルダのカードは開くたびに千件単位で増え、追加のたびの重複確認で
+// 500項目のフォルダを開く時間が30回で0.2秒→1.2秒へ伸びた: M-025 2026-12-01）。監視は1つだけ置く。
+const _longPressPendingClears = new Set();
+let _longPressScrollBound = false;
+function _longPressCancelPendingOnScroll() {
+  for (const clear of Array.from(_longPressPendingClears)) clear();
+}
+
 function addLongPressHandler(element, handler, options = {}) {
   if (!element || typeof handler !== 'function') return () => {};
   const requestedDelayMs = Number.isFinite(options.duration) ? options.duration : options.delayMs;
@@ -296745,6 +298147,7 @@ function addLongPressHandler(element, handler, options = {}) {
     timer = null;
     pointerId = null;
     fired = false;
+    _longPressPendingClears.delete(clear);
   };
   const clearSuppression = () => {
     if (suppressTimer) clearTimeout(suppressTimer);
@@ -296800,6 +298203,11 @@ function addLongPressHandler(element, handler, options = {}) {
     pointerId = event.pointerId;
     startX = event.clientX;
     startY = event.clientY;
+    _longPressPendingClears.add(clear);
+    if (!_longPressScrollBound) {
+      _longPressScrollBound = true;
+      window.addEventListener('scroll', _longPressCancelPendingOnScroll, true);
+    }
     timer = setTimeout(() => {
       timer = null;
       fired = true;
@@ -296839,7 +298247,6 @@ function addLongPressHandler(element, handler, options = {}) {
   element.addEventListener('lostpointercapture', clear);
   element.addEventListener('click', onClick, true);
   element.addEventListener('contextmenu', onContextMenu, true);
-  window.addEventListener('scroll', clear, true);
 
   return () => {
     clear();
@@ -296852,7 +298259,6 @@ function addLongPressHandler(element, handler, options = {}) {
     element.removeEventListener('lostpointercapture', clear);
     element.removeEventListener('click', onClick, true);
     element.removeEventListener('contextmenu', onContextMenu, true);
-    window.removeEventListener('scroll', clear, true);
   };
 }
 window.addLongPressHandler = addLongPressHandler;
@@ -297981,7 +299387,7 @@ function _getDbViewScrollContainer(ctx, viewMode) {
     ? (_paneEl(ctx, '#' + name) || _paneEl(ctx, '.' + name))
     : null;
   const view = scoped || document.getElementById(name) || document.querySelector('.' + name);
-  const inner = { gallery: '.gallery-grid', kanban: '.kanban-board' }[mode];
+  const inner = { gallery: '.gallery-grid', blog: '.db-blog-feed', kanban: '.kanban-board' }[mode];
   return (inner && view?.querySelector?.(inner)) || view;
 }
 
@@ -299066,6 +300472,19 @@ function _gbAppApiFetchBrowseCacheKey(path, opts) {
   }
 }
 
+const GB_APP_API_FETCH_POST_READS = new Set(['/contained-files/batch', '/file-ids', '/paths/exist']);
+
+function _gbAppApiFetchMutatesBrowse(path, method) {
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return false;
+  if (method !== 'POST') return true;
+  try {
+    const endpoint = new URL(String(path || ''), 'http://meldex.local').pathname;
+    return !GB_APP_API_FETCH_POST_READS.has(endpoint);
+  } catch {
+    return true;
+  }
+}
+
 function _gbAppApiFetchInvalidateReadCaches() {
   _gbAppApiFetchCacheGeneration += 1;
   _gbAppApiFetchBrowseCache.clear();
@@ -299291,6 +300710,14 @@ async function apiFetch(path, opts) {
     try {
       releaseLane = await _gbAppApiFetchAcquireLane(path, opts);
       let requestOpts = opts;
+      if (method === 'GET' && typeof opts?.onBrowsePreview === 'function') {
+        requestOpts = {
+          ...opts,
+          onBrowsePreview: items => {
+            if (cacheGeneration === _gbAppApiFetchCacheGeneration) opts.onBrowsePreview(items);
+          },
+        };
+      }
       let retriedAfterMutation = false;
       while (true) {
         const requestedTimeout = Number(requestOpts?.timeoutMs);
@@ -299341,7 +300768,7 @@ async function apiFetch(path, opts) {
         // 呼び出し元へ返さない。アプリ内キャッシュを迂回して1回だけ取り直す。
         if (browseCacheKey && !retriedAfterMutation && cacheGeneration !== _gbAppApiFetchCacheGeneration) {
           retriedAfterMutation = true;
-          requestOpts = { ...(opts || {}), skipBrowseCache: true, cache: 'reload' };
+          requestOpts = { ...(opts || {}), onBrowsePreview: undefined, skipBrowseCache: true, cache: 'reload' };
           continue;
         }
         if (backendPerf && data && typeof data === 'object') {
@@ -299353,7 +300780,7 @@ async function apiFetch(path, opts) {
           } catch {}
         }
         window.MeldexSaveSafety?.reportApiSuccess?.(path, requestOpts, data);
-        if (method !== 'GET') {
+        if (_gbAppApiFetchMutatesBrowse(path, method)) {
           _gbAppApiFetchInvalidateReadCaches();
         } else if (browseCacheKey && cacheGeneration === _gbAppApiFetchCacheGeneration) {
           _gbAppApiFetchRememberBrowse(browseCacheKey, data);
@@ -299883,6 +301310,14 @@ function _apiMergeLockRejectedResults(result, order) {
 
 apiFetch = async function(path, opts) {
   opts = opts || {};
+  // ファイル移動の進捗に、送る直前の移動元と移動先を出す（全ての移動の入口が通る）。
+  if (String(opts.method || 'GET').toUpperCase() === 'POST') {
+    const moveRoute = String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '');
+    if (moveRoute === '/outliner/move' || moveRoute === '/outliner/move-batch') {
+      try { window.MeldexImportProgress?.noteMoveRequest?.(moveRoute, _apiLockJsonBody(opts)); }
+      catch (error) { console.warn('[Meldex] 移動の進捗表示を更新できませんでした', error); }
+    }
+  }
   const lockCandidatePaths = _apiLockWriteCandidatePaths(path, opts);
   // まとめての移動・削除で、ロックを取れなかった項目を外した後の対象（外していなければ上と同じ）
   let sentLockCandidatePaths = lockCandidatePaths;
@@ -299923,7 +301358,7 @@ apiFetch = async function(path, opts) {
     && String(opts.method || 'GET').toUpperCase() === 'PUT'
     && String(path).split('?')[0].replace(/^\/api(?=\/|$)/, '') === '/db-metadata' ? _apiLockJsonBody(opts) : null;
   const deferredCommittedUnlock = !!schemaBody || entityCreate || (String(opts.method || 'GET').toUpperCase() === 'POST'
-    && ['/outliner/add', '/outliner/duplicate', '/outliner/save-as'].includes(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '')));
+    && ['/outliner/add', '/outliner/duplicate', '/outliner/save-as', '/outliner/move', '/outliner/move-batch'].includes(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '')));
   let mutationSucceeded = false;
   try {
     if (activeLocks?.beforeApiFetch) {
@@ -299945,7 +301380,13 @@ apiFetch = async function(path, opts) {
       && result.operation_id === schemaBody.operation_id
       && Number.isSafeInteger(schemaBody.expected_schema_revision) && Number.isSafeInteger(result.schema_revision)
       && result.schema_revision === schemaBody.expected_schema_revision + 1
-      : !entityCreate || !!(result?.entry_id && result?.path);
+      : entityCreate ? !!(result?.entry_id && result?.path)
+      // A move returns after its physical commit and durable record. Its
+      // short lease is released afterwards; a following Undo waits for it.
+      : String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '') === '/outliner/move' ? result?.ok === true
+      : String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '') === '/outliner/move-batch'
+        ? Array.isArray(result?.results) && result.results.some(row => row?.ok)
+      : true;
     if (lockRejectedOrder) result = _apiMergeLockRejectedResults(result, lockRejectedOrder);
     if (result?.history_sync_pending) {
       if (typeof showStatus === 'function') showStatus('本文は保存しました。変更履歴は接続回復後に同期します', true);
@@ -301209,6 +302650,16 @@ function cfAlert(message, options) {
   });
 }
 
+// デスクトップ版／クラウド版の片方でしか使えない機能を、もう片方で実行しようとした時の
+// 共通のお知らせ。ステータスバーではなく cfAlert で、機能名と使える版だけを1行で示す。
+// availableOn: 'desktop'（既定）| 'cloud'
+function showSurfaceUnavailable(featureName, availableOn) {
+  const where = availableOn === 'cloud' ? 'クラウド版' : 'デスクトップ版';
+  const feature = String(featureName ?? '').trim() || 'この機能';
+  return cfAlert(`${feature}は${where}で利用できます`, { support: false });
+}
+window.showSurfaceUnavailable = showSurfaceUnavailable;
+
 // カスタムconfirmダイアログ（confirm()の代替、画面中央モーダル）
 // options: { danger?: boolean, okLabel?: string, cancelLabel?: string, extraNode?: Node }
 // extraNode: メッセージ本文とボタン列の間に挿入する追加DOM要素（呼び出し元が
@@ -301362,7 +302813,7 @@ function cfPrompt(message, defaultValue, options) {
 // xlsx取込: ファイル選択 → 新規台本作成 → 台本エディタで開く
 function importXlsxToOutliner() {
   if (window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) {
-    showStatus('Excelからのシナリオ作成はデスクトップ版で利用できます', true);
+    showSurfaceUnavailable('Excelからのシナリオ作成', 'desktop');
     return;
   }
   document.getElementById('xlsx-import-input').click();
@@ -305602,7 +307053,7 @@ function getCurrentFilePath() {
     const pc = document.getElementById('page-content');
     if (pc?.dataset.path) return pc.dataset.path;
   }
-  if (state?.view === 'pivot' || state?.view === 'tree' || state?.view === 'timeline' || state?.view === 'gallery'
+  if (state?.view === 'pivot' || state?.view === 'tree' || state?.view === 'timeline' || state?.view === 'gallery' || state?.view === 'blog'
       || state?.view === 'kanban' || state?.view === 'chart' || state?.view === 'graph' || state?.view === 'form') {
     return state.currentDbPath || null;
   }
@@ -307208,6 +308659,8 @@ function _createFolderRow(name, path, isSelected, onSelect, depth, icon) {
   });
   return row;
 }
+/* gb-tool-menu.part03.js: 辞書ファイルの出力の補助（読みの状態の判定・出力対象の絞り込み・状態選択ダイアログ）。
+ * part02.js が1000行を超えたため分けた（2026-12-01。動作は変えない）。出力の入口は part01.js の辞書出力。 */
 
 function _dictReadingStatus(status) {
   const normalized = String(status || '').trim();
@@ -307494,7 +308947,7 @@ function _showDictStatusDialog(statuses, summary, options = {}) {
   // navOpen（gb-app.part01.part03.js）が開ける種類。ここに無い種類は理由を表示する。
   const NAV_OPENABLE_TYPES = new Set([
     'page', 'csv', 'form-app', 'map', 'board', 'entity', 'pivot', 'database',
-    'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form',
+    'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form',
     'scriptnote', 'media', 'image', 'video', 'audio', 'html', 'folder', 'archive', 'calendar',
   ]);
 
@@ -310664,6 +312117,10 @@ const _shortcutHandlers = {
   // ============ データベース ============
 
   'db.newEntry': () => {
+    // ギャラリー・フィードは、最後に触ったトピックの下（無ければ末尾）に追加する
+    if (state.view === 'gallery' || state.view === 'blog') {
+      return typeof _dbCardViewAddEntryFromShortcut === 'function' ? _dbCardViewAddEntryFromShortcut() : false;
+    }
     if (state.view !== 'pivot') return false;
     const table = activeCell?.closest?.('table') || document.getElementById('pivot-table');
     if (!table) return false;

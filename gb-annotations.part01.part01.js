@@ -203,12 +203,12 @@ window.addEventListener('resize', () => {
 // オーバーレイの表示/非表示トグル（メモ+付箋の描画を見せる/隠す）
 let _overlayVisible = true;
 const _ANNOTATION_TARGET_VIEW_TYPES = new Set([
-  'entity', 'page', 'database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline',
+  'entity', 'page', 'database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline',
   'chart', 'graph', 'form', 'compare', 'board', 'folder',
   'media', 'html', 'csv', 'scriptnote', 'calendar', 'form-app', 'map',
 ]);
 const _ANNOTATION_DB_VIEW_TYPES = new Set([
-  'database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'chart', 'graph', 'form',
+  'database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'form',
 ]);
 // ビューワー安定化計画(app/docs/viewer-stability-common-ui-plan-2026-07-31.md「実装変更 > 3」):
 // #html-iframe が信頼済みの内部ビューワー(viewer.html。画像/PDF)を表示している場合、
@@ -563,7 +563,7 @@ function _getScrollContainerForView(viewName) {
   if (viewName === 'database') return document.getElementById('pivot-view');
   if (viewName === 'pivot') return document.getElementById('pivot-view');
   if (viewName === 'tree') return document.getElementById('tree-view');
-  if (viewName === 'gallery') return document.getElementById('gallery-view');
+  if (viewName === 'gallery' || viewName === 'blog') return document.getElementById('gallery-view');
   if (viewName === 'form') return document.getElementById('form-view');
   if (viewName === 'kanban') return document.getElementById('kanban-view');
   if (viewName === 'timeline') return document.getElementById('timeline-view');

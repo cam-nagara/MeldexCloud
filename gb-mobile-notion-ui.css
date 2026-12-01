@@ -4,6 +4,23 @@
  */
 
 :root {
+  /* 公式変種（UI共通ルール 11節 2026-12-01）: Notion風スマホUIの操作部品の寸法の段。
+     共通の段（--ui-h-* / --ui-font-* / --ui-radius-* / --ui-space-*）に無い値だけをここで名前付きにする。
+     上端ツールバーのボタンは --mn-h-30（30px角、利用者判断「30pxのまま」）。値を変える時は台帳も直す。 */
+  --mn-font-10-5: 10.5px;
+  --mn-font-11-5: 11.5px;
+  --mn-font-13-5: 13.5px;
+  --mn-h-24: 24px;
+  --mn-h-30: 30px;
+  --mn-h-31: 31px;
+  --mn-h-34: 34px;
+  --mn-h-38: 38px;
+  --mn-radius-7: 7px;
+  --mn-radius-9: 9px;
+  --mn-radius-10: 10px;
+  --mn-space-3: 3px;
+  --mn-space-9: 9px;
+  --mn-space-10: 10px;
   --mn-header-h: 48px;
   --mn-bottom-h: 54px;
   --mn-left-rail-w: 46px;
@@ -198,16 +215,16 @@ body[data-mobile-notion-ui="1"] #mn-top-header {
 
 .mn-header-left-btn {
   min-width: 38px;
-  height: 38px;
-  padding: 0 8px;
+  height: var(--mn-h-38);
+  padding: 0 var(--ui-space-4);
   border: none;
-  border-radius: 10px;
+  border-radius: var(--mn-radius-10);
   background: transparent;
   color: var(--mn-fg);
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 14px;
+  font-size: var(--ui-font-14);
   font-weight: 500;
   cursor: pointer;
   touch-action: manipulation;
@@ -234,13 +251,13 @@ body[data-mobile-notion-ui="1"] #mn-top-header {
 
 .mn-icon-btn {
   width: 38px;
-  height: 38px;
+  height: var(--mn-h-38);
   min-width: 38px;
-  min-height: 38px;
+  min-height: var(--mn-h-38);
   padding: 0;
   margin: 0;
   border: none;
-  border-radius: 10px;
+  border-radius: var(--mn-radius-10);
   background: transparent;
   color: var(--mn-fg);
   display: inline-flex;
@@ -258,10 +275,10 @@ body[data-mobile-notion-ui="1"] #mn-top-header {
 
 .mn-header-title-btn {
   min-width: 0;
-  height: 36px;
-  padding: 0 6px;
+  height: var(--ui-h-lg);
+  padding: 0 var(--ui-space-3);
   border: none;
-  border-radius: 8px;
+  border-radius: var(--ui-radius-lg);
   background: transparent;
   color: var(--mn-fg);
   display: inline-flex;
@@ -629,9 +646,9 @@ body[data-mobile-notion-ui="1"] #mn-home-overlay.open {
 .mn-tree-add-btn {
   flex: 0 0 34px;
   width: 34px;
-  height: 34px;
+  height: var(--mn-h-34);
   border: none;
-  border-radius: 7px;
+  border-radius: var(--mn-radius-7);
   background: transparent;
   color: var(--mn-fg-muted);
   display: inline-flex;
@@ -776,8 +793,8 @@ html body[data-mobile-notion-ui="1"] .cloud-mobile-annotationbar-row::after {
 html body[data-mobile-notion-ui="1"] .cloud-mobile-boardbar-btn,
 html body[data-mobile-notion-ui="1"] .cloud-mobile-annotationbar-btn {
   min-width: 48px !important;
-  padding: 4px 6px !important;
-  font-size: 10.5px !important;
+  padding: var(--ui-space-2) var(--ui-space-3) !important;
+  font-size: var(--mn-font-10-5) !important;
   flex: 0 0 auto !important;
 }
 
@@ -938,10 +955,10 @@ html body[data-mobile-notion-ui="1"] .note-block-menu {
   z-index: 24 !important;
   flex: 0 0 26px !important;
   width: 26px !important;
-  height: 30px !important;
+  height: var(--mn-h-30) !important;
   padding: 0 !important;
   border: 1px solid var(--mn-border) !important;
-  border-radius: 7px !important;
+  border-radius: var(--mn-radius-7) !important;
   background: var(--mn-surface, #16181c) !important;
   color: var(--mn-fg) !important;
   opacity: 1 !important;
@@ -952,7 +969,7 @@ html body[data-mobile-notion-ui="1"] .note-block-menu {
 }
 
 body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .mn-tb-scroll-btn {
-  height: 28px !important;
+  height: var(--ui-h-sm) !important;
 }
 
 .mn-tb-scroll-btn.left {
@@ -980,12 +997,12 @@ body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .mn-tb-scroll-btn {
   z-index: 6 !important;
   flex: 0 0 22px !important;
   width: 100% !important;
-  height: 22px !important;
-  min-height: 22px !important;
+  height: var(--ui-h-xs) !important;
+  min-height: var(--ui-h-xs) !important;
   padding: 0 !important;
   margin: 0 !important;
   border: none !important;
-  border-radius: 4px !important;
+  border-radius: var(--ui-radius-sm) !important;
   align-items: center !important;
   justify-content: center !important;
   color: var(--mn-fg) !important;
@@ -1227,10 +1244,10 @@ body[data-mobile-notion-ui="1"].cloud-mobile-tree-screen-active #mn-left-rail {
 
 .mn-rail-btn {
   width: 36px;
-  height: 36px;
+  height: var(--ui-h-lg);
   flex: 0 0 auto;
   border: none;
-  border-radius: 9px;
+  border-radius: var(--mn-radius-9);
   background: transparent;
   color: var(--mn-fg-muted);
   display: inline-flex;
@@ -1273,11 +1290,11 @@ body[data-mobile-notion-ui="1"] #rp-chat #mn-chat-close-btn {
   align-items: center;
   justify-content: center;
   width: 34px;
-  height: 34px;
+  height: var(--mn-h-34);
   margin-left: auto;
   margin-right: 4px;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--ui-radius-lg);
   background: transparent;
   color: var(--mn-fg-muted);
   cursor: pointer;
@@ -1465,13 +1482,13 @@ body[data-mobile-notion-ui="1"] #mn-folder-bar {
 
 .mn-pill-btn {
   flex: 0 0 auto;
-  height: 31px;
-  padding: 0 10px;
+  height: var(--mn-h-31);
+  padding: 0 var(--mn-space-10);
   border: 1px solid var(--mn-border);
-  border-radius: 999px;
+  border-radius: var(--ui-radius-pill);
   background: var(--mn-surface);
   color: var(--mn-fg);
-  font-size: 12px;
+  font-size: var(--ui-font-12);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -1530,6 +1547,12 @@ body[data-mobile-notion-ui="1"] #folder-grid.hflow-layout .fv-item {
   -webkit-user-select: none;
 }
 
+/* 段に積む表示形式（ウォーターフォール・幅揃え）は、カードの位置を段ごとに計算して置く。上の共通指定の
+   relative のままだと計算した位置が通常の並びに足され、カードの間が大きく空いていた（M-025） */
+body[data-mobile-notion-ui="1"] #folder-grid.waterfall-layout .fv-item {
+  position: absolute !important;
+}
+
 body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-item:active {
   transform: scale(0.97) !important;
   background: var(--mn-elevated) !important;
@@ -1556,8 +1579,8 @@ body[data-mobile-notion-ui="1"] #folder-grid:not(.list-layout) .fv-item > .fv-mo
   left: auto !important;
   z-index: 3 !important;
   width: 30px !important;
-  height: 30px !important;
-  border-radius: 999px !important;
+  height: var(--mn-h-30) !important;
+  border-radius: var(--ui-radius-pill) !important;
   background: rgba(20, 20, 22, 0.62) !important;
   color: #fff !important;
   backdrop-filter: blur(6px);
@@ -1566,7 +1589,8 @@ body[data-mobile-notion-ui="1"] #folder-grid:not(.list-layout) .fv-item > .fv-mo
 
 body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-thumb {
   width: 100% !important;
-  aspect-ratio: 4 / 3 !important;
+  /* グリッドの枠はファイルの種類によらず正方形（M-025）。画像は切らずに収める */
+  aspect-ratio: 1 / 1 !important;
   height: auto !important;
   min-height: 0 !important;
   max-height: none !important;
@@ -1582,10 +1606,10 @@ body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-folder-card-tile[da
   aspect-ratio: 1 !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-thumb > img:not(.fv-folder-preview-image) {
+body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-thumb > img:not(.fv-folder-preview-image):not(.fv-format-icon-img) {
   width: 100% !important;
   height: 100% !important;
-  object-fit: cover !important;
+  object-fit: contain !important;
   display: block !important;
 }
 
@@ -1680,11 +1704,11 @@ body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-more-btn {
   position: static !important;
   flex: 0 0 34px !important;
   width: 34px !important;
-  height: 34px !important;
+  height: var(--mn-h-34) !important;
   margin-left: auto !important;
   order: 99 !important;
   opacity: 0.72 !important;
-  border-radius: 8px !important;
+  border-radius: var(--ui-radius-lg) !important;
   background: transparent !important;
 }
 
@@ -1730,7 +1754,7 @@ body[data-mobile-notion-ui="1"] #mn-search-overlay.open {
   border: none;
   background: transparent;
   color: var(--mn-fg);
-  font-size: 16px;
+  font-size: var(--ui-font-16);
   outline: none;
 }
 
@@ -1995,9 +2019,9 @@ body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open #sidebar-
 body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open #sidebar-search-input {
   flex: 1 1 auto !important;
   min-width: 0 !important;
-  height: 36px !important;
-  border-radius: 9px !important;
-  padding: 0 10px !important;
+  height: var(--ui-h-lg) !important;
+  border-radius: var(--mn-radius-9) !important;
+  padding: 0 var(--mn-space-10) !important;
   font-size: 15px !important;
   background: var(--mn-surface) !important;
 }
@@ -2015,10 +2039,10 @@ body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open #mn-tree-
   align-items: center;
   justify-content: center;
   width: 32px;
-  height: 32px;
+  height: var(--ui-h-md);
   flex: 0 0 32px;
   border: 1px solid var(--mn-border);
-  border-radius: 8px;
+  border-radius: var(--ui-radius-lg);
   background: var(--mn-surface);
   color: var(--mn-fg);
   cursor: pointer;
@@ -2232,14 +2256,14 @@ html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #mai
 
 /* Keep all toolbar buttons & controls vertically centered within the 42px bar so active highlight borders never clip top/bottom */
 html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area :is(#page-rt-toolbar, [data-editor-local-id="page-rt-toolbar"], #app-toolbar > #tb-db, #folder-toolbar, #se-toolbar, .bd-toolbar, .gb-form-app-toolbar, .gb-toolbar-map) :is(button:not(.mn-tb-scroll-btn), .tb-icon-btn, .note-heading-toolbar-btn, select) {
-  height: 30px !important;
-  min-height: 30px !important;
+  height: var(--mn-h-30) !important;
+  min-height: var(--mn-h-30) !important;
   max-height: 30px !important;
   margin-top: 0 !important;
   margin-bottom: 0 !important;
   padding-top: 0 !important;
   padding-bottom: 0 !important;
-  border-radius: 6px !important;
+  border-radius: var(--ui-radius-md) !important;
   box-sizing: border-box !important;
 }
 
@@ -2375,13 +2399,13 @@ body[data-mobile-notion-ui="1"] #mn-format-bar.visible {
 .mn-fmt-btn {
   flex: 0 0 auto;
   min-width: 36px;
-  height: 36px;
-  padding: 0 8px;
+  height: var(--ui-h-lg);
+  padding: 0 var(--ui-space-4);
   border: none;
-  border-radius: 8px;
+  border-radius: var(--ui-radius-lg);
   background: transparent;
   color: var(--mn-fg);
-  font-size: 14px;
+  font-size: var(--ui-font-14);
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -2393,8 +2417,8 @@ body[data-mobile-notion-ui="1"] #mn-format-bar.visible {
 
 .mn-fmt-btn.done {
   color: var(--mn-accent);
-  font-size: 13.5px;
-  padding: 0 10px;
+  font-size: var(--mn-font-13-5);
+  padding: 0 var(--mn-space-10);
 }
 
 .mn-fmt-btn:active {
@@ -2654,13 +2678,13 @@ body[data-mobile-notion-ui="1"][data-mn-layout="landscape"][data-cloud-mobile-ke
   flex: 1 1 auto;
   width: 100%;
   min-height: 0;
-  padding: 8px 10px;
+  padding: var(--ui-space-4) var(--mn-space-10);
   border: none;
   outline: none;
   resize: none;
   background: var(--mn-surface);
   color: var(--mn-fg);
-  font-size: 14px;
+  font-size: var(--ui-font-14);
   line-height: 1.55;
   font-family: inherit;
   box-sizing: border-box;
@@ -2830,8 +2854,8 @@ html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"][data-mn-show-to
 }
 
 html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"][data-mn-show-toolbar="1"] #center-area :is(#page-rt-toolbar, [data-editor-local-id="page-rt-toolbar"], #app-toolbar > #tb-db, #folder-toolbar, #se-toolbar, .bd-toolbar, .gb-form-app-toolbar, .gb-toolbar-map) :is(button:not(.mn-tb-scroll-btn), .tb-icon-btn, .note-heading-toolbar-btn, select) {
-  height: 28px !important;
-  min-height: 28px !important;
+  height: var(--ui-h-sm) !important;
+  min-height: var(--ui-h-sm) !important;
   max-height: 28px !important;
 }
 
@@ -2968,8 +2992,8 @@ body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .chat-session-toolba
 
 body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-room-select {
   min-width: 72px !important;
-  height: 24px !important;
-  font-size: 11.5px !important;
+  height: var(--mn-h-24) !important;
+  font-size: var(--mn-font-11-5) !important;
 }
 
 body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-messages,
@@ -3001,7 +3025,7 @@ html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-composer 
   align-items: center !important;
   gap: 4px !important;
   width: 100% !important;
-  height: 32px !important;
+  height: var(--ui-h-md) !important;
 }
 
 html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-target-badge,
@@ -3012,11 +3036,11 @@ html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .team-composer-
 
 html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-input,
 html body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-input {
-  height: 30px !important;
-  min-height: 30px !important;
+  height: var(--mn-h-30) !important;
+  min-height: var(--mn-h-30) !important;
   max-height: 30px !important;
-  padding: 4px 8px !important;
-  font-size: 12px !important;
+  padding: var(--ui-space-2) var(--ui-space-4) !important;
+  font-size: var(--ui-font-12) !important;
   line-height: 20px !important;
   overflow-y: auto !important;
   box-sizing: border-box !important;
@@ -3075,18 +3099,18 @@ body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-composer > div
 
 body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-send-btn,
 body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-send-btn {
-  padding: 4px 9px !important;
+  padding: var(--ui-space-2) var(--mn-space-9) !important;
   min-width: 42px !important;
-  height: 30px !important;
-  font-size: 12px !important;
+  height: var(--mn-h-30) !important;
+  font-size: var(--ui-font-12) !important;
 }
 
 body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-voice-btn,
 body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-composer .stamp-btn,
 body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-composer .stamp-btn {
-  padding: 3px !important;
+  padding: var(--mn-space-3) !important;
   width: 28px !important;
-  height: 30px !important;
+  height: var(--mn-h-30) !important;
 }
 
 body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .chat-composer-controls,
@@ -3143,8 +3167,8 @@ html body[data-mobile-notion-ui="1"] :is(.db-view-tabs, .gb-view-tabs, .bd-view-
 }
 
 html body[data-mobile-notion-ui="1"] :is(.db-view-tabs, .gb-view-tabs, .bd-view-tabs-row, .sn2-view-tabs, .gb-form-tabs) :is(button:not(.mn-tb-scroll-btn), .db-view-tab, .gb-view-tab, select) {
-  height: 28px !important;
-  min-height: 28px !important;
+  height: var(--ui-h-sm) !important;
+  min-height: var(--ui-h-sm) !important;
   max-height: 28px !important;
   padding-top: 0 !important;
   padding-bottom: 0 !important;

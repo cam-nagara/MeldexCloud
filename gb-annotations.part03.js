@@ -632,7 +632,7 @@ window.GBAnnotationSurfaces = (() => {
         if (!window.GBAnnotationHighlights?.reveal(s, item)) showStatus('ハイライトの位置が見つかりませんでした', true);
         return true;
       }
-      const ref = item.target_ref || {}, cont = ref.container || {}, esc = CSS.escape;
+      const ref = item.target_ref || {}, cont = ref.container || {}, esc = MeldexEscape.cssIdent;
       const line = ref.lineId || cont.id;
       let target = s.host.querySelector(`[data-ann-id="${esc(String(item.id || ''))}"],[data-cmt-id="${esc(String(item.id || ''))}"]`);
       if (!target && line) target = s.host.querySelector(`._nl-id[data-line-id="${esc(line)}"]`)?.parentElement || s.host.querySelector(`.sn2-row[data-row-id="${esc(line)}"]`);

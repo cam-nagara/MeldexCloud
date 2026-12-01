@@ -1,3 +1,57 @@
+      ? -1 : names.indexOf(anchorNode._nodeData?.path);
+    names.splice(anchorIndex + 1, 0, node.path);
+    setManualOrder(parentPath || '_root', names);
+    setSortSetting(parentPath || '_root', 'manual', 'asc');
+    if (needsReload) {
+      if (virtualTarget) {
+        const vr = window.GBOutlinerVirtualRender;
+        const inside = anchorNode._nodeData?.path === parentPath;
+        const referencePath = inside ? siblingNames[0] : anchorNode._nodeData?.path;
+        vr.dropInto(target.container, [node]);
+        if (referencePath) vr.reorderAround(target.container, [node.path], referencePath, inside ? 'above' : 'below');
+      }
+      _resolveOutlinerCreateInsertTarget(parentPath, { expandUnloaded: true });
+    }
+  };
+  try {
+    if (needsReload) {
+      const sortCfg = getSortForFolder(parentPath);
+      const virtualItems = window.GBOutlinerVirtualRender?.stateChildItemsFor(target.container, parentPath);
+      const items = virtualItems || await _outlinerFetchFolderListingForConfirm(parentPath, anchorNode, {
+        detail: !['manual', 'name'].includes(sortCfg.sort),
+      });
+      if (!Array.isArray(items)) throw new Error('追加先の並び順を取得できませんでした。もう一度お試しください');
+      existingNames = new Set(items.map(item => _outlinerCreateItemIdentity(item.type, item.name)).filter(Boolean));
+      const ordered = virtualItems || (sortCfg.sort === 'manual' ? _sortItemsByManualOrder(items, parentPath)
+        : [...items].sort((a, b) => compareItemsForFolderSort(a, b, sortCfg.sort, sortCfg.order)));
+      siblingNames = ordered.map(item => item.path).filter(Boolean);
+    }
+    // 取り消しの記録は、操作を始めた画面の履歴に積む（2026-11-21 ユーザー決定。取り消しは作ったものをゴミ箱へ移す）。
+    // フォルダツリー・フォルダパネル・コマンドパレットからの新規作成は、操作を始めた画面が「共通」の画面なので
+    // 共通の履歴へ積む。以前は、たまたま開いていたエディタ（前に作ったシナリオ等）の履歴に積んでいたため、
+    // 作ったファイルが新しいタブで開いた後は Ctrl+Z が届かず、元のエディタからの Ctrl+Z が別のファイルを
+    // ゴミ箱へ移していた（2026-11-22 M-014 フォルダツリー網羅テスト）。別の画面からの共通履歴への落ち込みは
+    // 履歴の守り（作ったファイル以外を消す記録へは落ちない）が止める。
+    const createHistoryScope = '';
+    const res = await apiPost('/outliner/add', { type, label, parent: parentPath, ...(type === 'form-app' ? { include_form_content: true } : {}) });
+    const formOpenOptions = type === 'form-app' && res.form_content?.path === res.node?.path
+      ? { formCopyOpen: { file: res.form_content } } : undefined;
+    // サーバーはlabelを返すが、createTreeNodeFromBrowseはnameを使う
+    if (!res.node.name) res.node.name = res.node.label;
+    const companions = Array.isArray(res.node.companion_paths) ? res.node.companion_paths.filter(Boolean) : [];
+    if (res.node.path && companions.length && typeof _pushCreatedOutlinerItemsHistory === 'function') {
+      // フォームは入力先のシートも一緒に作る。取り消しで両方をゴミ箱へ移す（以前はフォームだけが消え、
+      // シートが残っていた: 2026-11-22 M-014 フォルダツリー網羅テスト）。
+      _pushCreatedOutlinerItemsHistory([
+        { path: res.node.path, type: res.node.type || type, kind: 'file' },
+        ...companions.map(path => ({ path, type: 'database', kind: 'folder' })),
+      ], '新規作成: ' + (res.node.name || label), createHistoryScope,
+      type === 'form-app' ? { companionOwner: res.node.path } : {});
+    } else if (res.node.path && typeof pushCreatedOutlinerItemHistory === 'function') {
+      pushCreatedOutlinerItemHistory({ path: res.node.path, type: res.node.type || type }, '新規作成: ' + (res.node.name || label), {
+        scope: createHistoryScope,
+      });
+    }
     await saveCreateOrder(res.node);
     if (needsReload) {
       // 遅延読込または仮想化モデルで反映し、DOMだけの挿入を避ける。
@@ -844,57 +898,3 @@ function _handleOutlinerTreeKeydown(event) {
     }
     return;
   }
-  if (event.key === 'Enter') {
-    if (current) _outlinerKeyboardActivateNode(current);
-    return;
-  }
-  if (event.key === 'F2') {
-    if (current) _outlinerKeyboardStartRename(current);
-    return;
-  }
-  // Delete: ツリーにフォーカスがある時はツリーの選択を削除する（マニュアルのショートカット）。
-  // 以前はツリーで扱わず、全体のショートカットがフォルダパネルの選択を削除していた（2026-11-22 M-014）。
-  if (event.key === 'Delete') {
-    if (current && !treeSelection.has(current)) {
-      treeSelection.clear();
-      treeSelection.add(current);
-      treeSelection.lastClicked = current;
-    }
-    if (typeof deleteOutlinerTreeSelection === 'function') deleteOutlinerTreeSelection();
-    return;
-  }
-  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-    if (_outlinerKeyboardTryVirtualStep(current, event.key)) return;
-  }
-  const nodes = _getVisibleTreeNodes(scopeSelector);
-  if (!nodes.length) return;
-  const rawIndex = nodes.indexOf(current);
-  const currentIndex = rawIndex >= 0 ? rawIndex : (event.key === 'ArrowUp' ? 0 : -1);
-  const nextIndex = event.key === 'ArrowUp'
-    ? Math.max(0, currentIndex - 1)
-    : Math.min(nodes.length - 1, currentIndex + 1);
-  _outlinerKeyboardSelectNode(nodes[nextIndex]);
-}
-
-// 仮想化フォルダ(150件超)の直下の子は、表示範囲＋オーバースキャン分しか実DOM化されない
-// （gb-outliner-virtual-render.js）。_getVisibleTreeNodes()はDOM実体限定のため、
-// マウント範囲の境界（例: 220件中30件目で止まる）に達すると↓を押し続けても進めなくなり、
-// 選択行がスクロールでアンマウント済みだとcurrent===nullになってnodes[0]（無関係な行）へ
-// 飛んでしまう。この関数はUp/Downで「現在の選択が仮想化コンテナの内側にある」場合に、
-// GBOutlinerVirtualの論理モデルを直接参照して次の論理行を求め、必要なら
-// GBOutlinerVirtualRender.ensureLogicalIndexMounted()でスクロール補正+即時再マウントしてから
-// 選択する。処理した場合はtrueを返し、呼び出し元はDOM実体限定のフォールバックへ進まない。
-// 非仮想化フォルダ、または現在の選択が仮想化コンテナに属さない場合はfalseを返し、
-// 既存の_getVisibleTreeNodes経路（親/兄弟への移動を含む）へそのまま委ねる
-// （非仮想化フォルダの既存挙動は変更しない）。
-function _outlinerKeyboardVirtualContainerFor(nodeEl) {
-  const childrenDiv = nodeEl && nodeEl.parentElement;
-  return (childrenDiv && childrenDiv.dataset && childrenDiv.dataset.virtual === 'true') ? childrenDiv : null;
-}
-
-function _outlinerKeyboardTryVirtualStep(current, key) {
-  const vr = window.GBOutlinerVirtualRender;
-  if (!vr || typeof vr.ensureLogicalIndexMounted !== 'function') return false;
-
-  let childrenDiv = null;
-  let path = null;

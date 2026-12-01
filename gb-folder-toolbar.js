@@ -1,6 +1,153 @@
 (function(global) {
   'use strict';
 
+  let _folderDropboxExternalPollTimer = 0;
+  let _folderDropboxExternalPoll = null;
+  let _folderDropboxNextPollAt = 0;
+  let _folderDropboxPollBound = false;
+  const desktopFolderWatches = new Map();
+  const DESKTOP_WATCH_DELAY = 2000;
+  let desktopFolderWatchTimer = 0;
+  let desktopFolderWatchBusy = false;
+
+  function desktopFolderWatchEnabled() {
+    return document.visibilityState !== 'hidden' && !global.MeldexRuntimeAdapter?.isBrowserDataMode?.();
+  }
+
+  function desktopFolderWatchCurrent(watch) {
+    if (!desktopFolderWatchEnabled() || !watch.grid.isConnected || !watch.grid.getClientRects().length
+        || watch.vault !== state.vaultPath) return false;
+    return _folderOnSurface(watch.surface, () =>
+      _folderToolbarCurrentPath() === watch.path && _folderGridEl() === watch.grid);
+  }
+
+  function scheduleDesktopFolderWatch() {
+    if (desktopFolderWatchTimer || desktopFolderWatchBusy) return;
+    if (![...desktopFolderWatches.values()].some(desktopFolderWatchCurrent)) return;
+    desktopFolderWatchTimer = setTimeout(pollDesktopFolderWatches, DESKTOP_WATCH_DELAY);
+  }
+
+  function watchDesktopFolderChanges(path, token, grid, surface) {
+    if (!grid || !path || typeof token !== 'string' || !token || global.MeldexRuntimeAdapter?.isBrowserDataMode?.()) return;
+    const previous = desktopFolderWatches.get(grid);
+    if (previous?.path !== path || previous.token !== token || previous.vault !== state.vaultPath) {
+      desktopFolderWatches.set(grid, { path, token, grid, surface, vault: state.vaultPath });
+    }
+    scheduleDesktopFolderWatch();
+  }
+
+  async function applyWatchedDesktopFolder(watch, { deny = false } = {}) {
+    const { grid, path, surface } = watch;
+    const isCurrent = () => desktopFolderWatchCurrent(watch);
+    if (!isCurrent() || desktopFolderWatches.get(grid) !== watch || grid.getAttribute('aria-busy') === 'true') return;
+    const focused = document.activeElement;
+    if (!deny && grid.contains(focused) && (focused.isContentEditable
+        || focused.matches('textarea, input:not([type="checkbox"]):not([type="radio"])'))) return;
+    const viaVisiblePage = !deny && _folderOnSurface(surface, () =>
+      global.MeldexFolderLarge?.applyExternalDelta?.({ path, reconcileDesktopSelection: true }));
+    if (!viaVisiblePage) {
+      const [left, top] = [grid.scrollLeft, grid.scrollTop];
+      const label = folderToolbarElement('folder-title', grid)?.textContent || path;
+      if (deny) desktopFolderWatches.delete(grid);
+      await _folderOnSurface(surface, () => openFolder(label, path, {
+        containerEl: surface, keepInteractionSurface: true, silent: true, forceRefresh: true,
+        skipShowView: true, skipSaveLastView: true, skipNavPush: true, skipHighlight: true, skipGlobalUi: true,
+        isLegacyLoadCurrent: isCurrent, reconcileDesktopSelection: true,
+      }));
+      if (isCurrent()) { grid.scrollLeft = left; grid.scrollTop = top; }
+    }
+    if (!deny && isCurrent()) void _folderToolbarSyncTree([path], () => false);
+  }
+
+  async function pollDesktopFolderWatches() {
+    desktopFolderWatchTimer = 0;
+    desktopFolderWatchBusy = true;
+    const requests = new Map();
+    try {
+      for (const [grid, watch] of desktopFolderWatches) {
+        if (!grid.isConnected || watch.vault !== state.vaultPath) {
+          desktopFolderWatches.delete(grid);
+          continue;
+        }
+        if (!desktopFolderWatchCurrent(watch)) continue;
+        const query = new URLSearchParams({ path: watch.path, token: watch.token }).toString();
+        try {
+          if (!requests.has(query)) requests.set(query, apiFetch('/browse-state?' + query, { silentError: true, cache: 'no-store' }));
+          const result = await requests.get(query);
+          if (result?.changed) await applyWatchedDesktopFolder(watch);
+        } catch (error) {
+          if ([401, 403, 404].includes(Number(error?.status))) await applyWatchedDesktopFolder(watch, { deny: true });
+        }
+      }
+    } finally {
+      desktopFolderWatchBusy = false;
+      scheduleDesktopFolderWatch();
+    }
+  }
+
+  document.addEventListener('visibilitychange', scheduleDesktopFolderWatch);
+
+  function _folderDropboxWatchable() {
+    return document.visibilityState !== 'hidden' && global.navigator?.onLine !== false
+      && global.MeldexRuntimeAdapter?.isDropboxMode?.()
+      && typeof _folderGridEl === 'function' && !!_folderGridEl()?.getClientRects?.().length;
+  }
+
+  function _folderScheduleDropboxPoll(reset = false) {
+    if (!_folderDropboxPollBound) return;
+    const path = _folderDropboxWatchable() ? _folderToolbarCurrentPath() : '';
+    const provider = path && global.MeldexStorageAdapter?.getProvider?.();
+    if (_folderDropboxExternalPoll && (reset || provider !== _folderDropboxExternalPoll.provider
+        || path !== _folderDropboxExternalPoll.path)) {
+      _folderDropboxExternalPoll.controller.abort();
+    }
+    if (!path || !provider?.waitForEntriesChange || reset) {
+      clearTimeout(_folderDropboxExternalPollTimer);
+      _folderDropboxExternalPollTimer = 0;
+    }
+    if (!path || !provider?.waitForEntriesChange || _folderDropboxExternalPoll || _folderDropboxExternalPollTimer) return;
+    _folderDropboxExternalPollTimer = setTimeout(_folderRunDropboxPoll, Math.max(0, _folderDropboxNextPollAt - Date.now()));
+  }
+
+  async function _folderRunDropboxPoll() {
+    _folderDropboxExternalPollTimer = 0;
+    if (!_folderDropboxWatchable()) return;
+    const path = _folderToolbarCurrentPath();
+    const provider = global.MeldexStorageAdapter?.getProvider?.();
+    if (!path || !provider?.waitForEntriesChange) return;
+    const controller = new AbortController();
+    _folderDropboxExternalPoll = { path, provider, controller };
+    const isCurrent = () => !controller.signal.aborted && _folderDropboxWatchable()
+      && provider === global.MeldexStorageAdapter?.getProvider?.() && _folderToolbarCurrentPath() === path;
+    let delay = 1000;
+    try {
+      const waited = await provider.waitForEntriesChange(path, { signal: controller.signal });
+      delay = waited?.baselineAvailable ? Math.max(1000, (waited.backoff || 0) * 1000) : 10000;
+      if (waited?.changes && isCurrent()) await global.refreshFolderAfterExternalChange({
+        reason: 'external-dropbox', isCurrent,
+      });
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        delay = Math.max(30000, (error?.retryAfterSeconds || 0) * 1000);
+        console.warn('[Meldex] Dropbox外部変更の自動確認に失敗しました', error);
+      }
+    } finally {
+      _folderDropboxExternalPoll = null;
+      _folderDropboxNextPollAt = Date.now() + (controller.signal.aborted ? 0 : delay);
+      _folderScheduleDropboxPoll();
+    }
+  }
+
+  function _folderStartDropboxExternalPoll() {
+    if (_folderDropboxPollBound) return;
+    _folderDropboxPollBound = true;
+    const reset = () => _folderScheduleDropboxPoll(true);
+    for (const event of ['online', 'offline', 'meldex:mode-changed', 'meldex:workspaces-changed',
+      'meldex:dropbox-auth-session-changed']) global.addEventListener?.(event, reset);
+    document.addEventListener?.('visibilitychange', reset);
+    _folderScheduleDropboxPoll();
+  }
+
   const CREATE_ITEMS = Object.freeze([
     ['ノート', 'page', 'page'],
     ['シナリオ', 'scriptnote', 'bookOpenText'],
@@ -243,6 +390,8 @@
     const grid = document.querySelector('#gb-subpanel-content .gb-subpanel-folder-root');
     if (grid && subpanelToolbars.has(grid)) _folderOnSurface(grid, syncFolderToolbarActions);
     if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
+    _folderScheduleDropboxPoll();
+    scheduleDesktopFolderWatch();
   }
 
   function syncFolderToolbarActions() {
@@ -312,6 +461,26 @@
         && (!surface || surface.isConnected !== false)
         && (typeof _folderGridEl === 'function' ? _folderGridEl() : null) === surface))
       && (!options.isCurrent || options.isCurrent());
+    // Dropboxは保存カーソルを進めた結果だけを反映し、表示中の大きなフォルダを
+    // openFolderで再構築しない。認証・namespace・cursorの検証はprovider側に委ねる。
+    if (options.reason === 'external-dropbox' && options.refreshFolder !== false
+        && folderPath && provider?.refreshEntriesWithDelta && isCurrent()) {
+      try {
+        const delta = await provider.refreshEntriesWithDelta(folderPath);
+        if (!isCurrent()) return false;
+        if (delta?.baselineAvailable) {
+          if (!delta.changed) return true;
+          if (global.MeldexFolderLarge?.applyExternalDelta?.(delta)) {
+            if (typeof _folderNotifyFoldersChanged === 'function') _folderNotifyFoldersChanged([folderPath]);
+            void _folderToolbarSyncTree([folderPath], () => false);
+            return true;
+          }
+        }
+      } catch (error) {
+        if (Number(error?.status || error?.httpStatus) === 429) throw error;
+        console.warn('[Meldex] Dropbox外部変更の差分取得に失敗しました', error);
+      }
+    }
     // 他の面（メイン／サブパネル）が同じフォルダ・変わったフォルダを表示していれば、そちらも読み直す
     if (typeof _folderNotifyFoldersChanged === 'function') {
       _folderNotifyFoldersChanged([folderPath, ...(Array.isArray(options.treeFolders) ? options.treeFolders : [])].filter(Boolean));
@@ -570,6 +739,7 @@
         parent: _folderToolbarParentPath(item.path),
         linked: false,
         file_id: item.file_id || '',
+        provider_id: item.provider_id || '',
         link_folder_path: item.link_folder_path || '',
       })),
     };
@@ -640,6 +810,7 @@
           },
           // 貼り付けたフォルダの中身を先に描き、ツリーの読み直しは後で行う（全体の読み直しを待つと 1〜2 秒かかっていた）
           folderSurface: surface,
+          refreshMoveFolders: typeof options.refresh !== 'function',
           refresh: typeof options.refresh === 'function' ? options.refresh : ((paths, refreshOptions = {}) => {
             const folders = [destFolder, ...(clip.mode === 'cut' ? clip.items.map(item => _folderToolbarParentPath(item.path)) : [])];
             const refresh = _folderOnSurface(surface, () => _folderToolbarRefresh(paths || [], {
@@ -688,7 +859,7 @@
           }
           const oldPath = item.path;
           const res = await apiPost('/outliner/move', {
-            path: item.path,
+            ..._folderMoveSourcePayload(item),
             dest_folder: destFolder,
             conflict_policy: 'error',
           });
@@ -700,7 +871,7 @@
           const newPath = res?.new_path || item.path;
           pastedPaths.push(newPath);
           movedItems.push({ oldPath, newPath, currentPath: newPath, name: res?.new_name || item.name,
-            type: item.type, fileId: res?.file_id || item.file_id, item });
+            type: item.type, fileId: res?.file_id || item.file_id, providerId: res?.provider_id || item.provider_id, item });
         } else {
           const res = await apiPost('/outliner/save-as', { path: item.path, dest_folder: destFolder });
           pastedPaths.push(res?.new_path || '');
@@ -724,6 +895,7 @@
       window.MeldexFileMoveHistory?.register?.(movedItems, {
         label: 'フォルダ: 切り取り貼り付け',
         detail: `${movedItems.length} 件 → ${destFolder}`,
+        refreshMoveFolders: typeof options.refresh !== 'function',
         refresh,
       });
     }
@@ -1014,7 +1186,7 @@
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', 'フォルダの表示形式');
     const icons = typeof FOLDER_LAYOUT_ICONS === 'object' ? FOLDER_LAYOUT_ICONS
-      : {grid:'layoutGrid', waterfall:'layoutDashboard', hflow:'columns', list:'list', 'list-small':'listCompact'};
+      : {grid:'layoutGrid', waterfall:'layoutDashboard', hflow:'columns', vflow:'gallery-vertical', list:'list', 'list-small':'listCompact'};
     Array.from(select.options).forEach(option => {
       _folderToolbarMenuItem(menu, option.textContent, icons[option.value], () => {
         setFolderLayout(option.value);
@@ -1147,6 +1319,7 @@
       grid.addEventListener('keyup', _folderToolbarScheduleUpdate);
     }
     updateFolderToolbarActions();
+    _folderStartDropboxExternalPoll();
   }
 
   global.mountSubpanelFolderToolbar = function(grid) {
@@ -1204,6 +1377,7 @@
 
   global.initFolderToolbarActions = initFolderToolbarActions;
   global.updateFolderToolbarActions = updateFolderToolbarActions;
+  global.watchDesktopFolderChanges = watchDesktopFolderChanges;
   global.refreshFolderAfterExternalChange = (options = {}) => {
     const path = _folderToolbarCurrentPath();
     const scroller = typeof _folderGridEl === 'function' ? _folderGridEl() : null;
@@ -1219,12 +1393,13 @@
       });
       return _folderToolbarRefresh(_folderToolbarSelectionItems().map(item => item.path), {
         treeFolders: parents, refreshFolder: visible && sameFolder,
-        preserveScroll: true, isCurrent: options.isCurrent,
+        preserveScroll: true, reason: options.reason, isCurrent: options.isCurrent,
       });
     }
     return _folderToolbarRefresh(_folderToolbarSelectionItems().map(item => item.path), {
       preserveScroll: true,
       refreshFolder: visible,
+      reason: options.reason,
       isCurrent: () => _folderToolbarCurrentPath() === path
         && (!visible || _folderGridEl() === scroller && !!scroller.getClientRects().length)
         && (!options.isCurrent || options.isCurrent()),

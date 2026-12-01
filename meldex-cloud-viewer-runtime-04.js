@@ -4971,6 +4971,8 @@ async function _applyImportedCustomColors(rawColors, mode) {
       if (reuse && reuse.mediaEl.isConnected) {
         entry = reuse;
         entry.path = path;
+        entry.provider_id = String(item?.provider_id || item?.providerId || item?.meta?.id || entry.provider_id || '');
+        entry.provider_rev = String(item?.provider_rev || item?.providerRev || item?.meta?.rev || entry.provider_rev || '');
         entry.strokesG.replaceChildren();
         entry.notesG.replaceChildren();
         (entry.notes || []).forEach(n => n.resizeObserver?.disconnect());
@@ -4982,6 +4984,8 @@ async function _applyImportedCustomColors(rawColors, mode) {
         wrap.appendChild(built.svg);
         entry = {
           path,
+          provider_id: String(item?.provider_id || item?.providerId || item?.meta?.id || ''),
+          provider_rev: String(item?.provider_rev || item?.providerRev || item?.meta?.rev || ''),
           mediaEl,
           wrap,
           svg: built.svg,
@@ -5201,6 +5205,7 @@ async function _applyImportedCustomColors(rawColors, mode) {
       try {
         const row = {
           target_path: scene.path, type, data, color: _ann.color, opacity: _ann.opacity, user: viewerAnnotationUser(),
+          ...(scene.provider_id ? { provider_id: scene.provider_id, provider_rev: scene.provider_rev } : {}),
         };
         const res = await window.apiPost('/annotations', row);
         // 保存完了までにページ送り等でシーンが差し替わっていても、要素自体への id 付与は無害
@@ -5316,7 +5321,12 @@ async function _applyImportedCustomColors(rawColors, mode) {
         window.MeldexViewerAnnotationLegacy?.setItemsForPath?.(sceneEntry.path, []);
         return;
       }
-      const items = await window.apiFetch('/annotations?target=' + encodeURIComponent(sceneEntry.path));
+      let items = await window.apiFetch('/annotations?target=' + encodeURIComponent(sceneEntry.path));
+      if (sceneEntry.provider_id) {
+        items = await window.apiFetch('/annotations?target=' + encodeURIComponent(sceneEntry.path)
+          + '&provider_id=' + encodeURIComponent(sceneEntry.provider_id)
+          + '&include_legacy_path=1');
+      }
       if (token !== _rebuildToken) return;
       const legacyItems = [];
       (items || []).forEach(item => {
@@ -5811,7 +5821,7 @@ async function _applyImportedCustomColors(rawColors, mode) {
       let scene = engine()?.getScenes().find(s => normalize(s.path) === normalize(item.target_path) && (data.pageIndex == null || s.pageIndex === data.pageIndex));
       if (!scene && data.pageIndex != null && window.MeldexViewerScene.getIndex() !== data.pageIndex) { window.MeldexViewerScene.goToIndex(data.pageIndex); return false; }
       if (!scene) return false;
-      const target = scene.strokesG.querySelector(`[data-ann-id="${CSS.escape(item.id)}"]`) || scene.notesG?.querySelector(`[data-ann-id="${CSS.escape(item.id)}"]`);
+      const target = scene.strokesG.querySelector(`[data-ann-id="${MeldexEscape.cssIdent(item.id)}"]`) || scene.notesG?.querySelector(`[data-ann-id="${MeldexEscape.cssIdent(item.id)}"]`);
       if (!target) return false;
       const viewer=window.MeldexViewerScene,rect=target.getBoundingClientRect();
       const dx=innerWidth/2-(rect.left+rect.width/2),dy=innerHeight/2-(rect.top+rect.height/2);
@@ -6157,6 +6167,7 @@ async function _applyImportedCustomColors(rawColors, mode) {
     try {
       const row = {
         target_path: scene.path, type: 'comment', shape: 'sticky', data, color, opacity: SceneEngine().ann().opacity, user: _user(),
+        ...(scene.provider_id ? { provider_id: scene.provider_id, provider_rev: scene.provider_rev } : {}),
       };
       const res = await window.apiPost('/annotations', row);
       const after = {

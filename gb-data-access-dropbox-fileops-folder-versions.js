@@ -26,13 +26,19 @@ async function _deleteFileVersion(provider, path, version) {
 }
 
 async function _undeleteFileVersion(provider, path, token) {
-  const normalized = _normalizeFolderPath(path);
+  const target = await _resolveCloudVersionTarget(provider, _normalizeFolderPath(path), 'file');
+  const normalized = target.effectivePath;
   const safeToken = _safeVersionName(token);
   const adapter = await _managementAdapterForProvider(provider, window.MeldexSystemStorage.SystemStorageKind.VERSIONS, normalized);
   await _awaitPendingEditFinalizations();
   const records = await adapter.listDocuments(window.MeldexSystemStorage.SystemStorageKind.VERSIONS);
-  const record = records.find(row => row.payload?.original_relative_path === normalized && row.payload?.deleted_token === safeToken);
-  if (!record) throw new Error('削除済みバージョンが見つかりません');
+  const subject = target.providerId || await _fileVersionSubject(provider, normalized);
+  const matching = records.filter(row => _matchesFileVersionSubject(row.payload, normalized, subject)
+    && row.payload.deleted_at && row.payload.deleted_token === safeToken);
+  const record = matching.find(row => row.payload.target_provider_id) || matching[0];
+  if (!record || (!record.payload.target_provider_id && await _legacyVersionPathIsReused(provider, normalized, subject))) {
+    throw new Error('削除済みバージョンが見つかりません');
+  }
   await adapter.save(
     window.MeldexSystemStorage.SystemStorageKind.VERSIONS,
     record.documentId,
@@ -61,7 +67,10 @@ async function _undeleteFileVersion(provider, path, token) {
 
   async function _versionFileBase64(provider, path) {
     const source = await provider.downloadAsFile(path);
-    const bytes = new Uint8Array(await source.arrayBuffer());
+    return _versionBytesBase64(new Uint8Array(await source.arrayBuffer()));
+  }
+
+  function _versionBytesBase64(bytes) {
     let binary = '';
     for (let offset = 0; offset < bytes.length; offset += 0x8000) {
       binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
@@ -109,6 +118,7 @@ async function _undeleteFileVersion(provider, path, token) {
     }
     const folder = await _resolveEntryHandle(provider, normalized);
     if (!folder || folder.kind !== 'directory') throw new Error(`フォルダが見つかりません: ${normalized}`);
+    const folderIdentity = await _resolveCloudVersionTarget(provider, normalized, 'directory');
     const label = _safeNamePart(options?.label || '', '').replace(/^_+|_+$/g, '');
     const kind = options?.auto ? 'auto' : 'manual';
     const versionName = `v_${_versionTimestamp()}_${kind}${label ? '_' + label : ''}`;
@@ -120,6 +130,7 @@ async function _undeleteFileVersion(provider, path, token) {
     await adapter.save(storageKind, documentId, {
       object_type: 'folder',
       original_relative_path: normalized,
+      ...(folderIdentity.providerId ? { target_provider_id: folderIdentity.providerId } : {}),
       version_name: versionName,
       created_at: _nowIso(),
       label: options?.label || '',
@@ -166,15 +177,18 @@ async function _undeleteFileVersion(provider, path, token) {
     };
   }
 
-  async function _listFolderVersions(provider, folderPath) {
-    const normalized = _normalizeFolderPath(folderPath);
+async function _listFolderVersions(provider, folderPath) {
+    const target = await _resolveCloudVersionTarget(provider, _normalizeFolderPath(folderPath), 'directory');
+    const normalized = target.effectivePath;
+    const subject = target.providerId;
     const storageKind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
     const adapter = await _managementAdapterForProvider(provider, storageKind, normalized);
     const entries = await adapter.listDocuments(storageKind);
     const versions = [];
     for (const entry of entries) {
       const meta = entry?.payload || {};
-      if (meta.object_type !== 'folder' || meta.original_relative_path !== normalized || meta.deleted_at) continue;
+      if (meta.object_type !== 'folder' || meta.deleted_at) continue;
+      if (meta.target_provider_id ? meta.target_provider_id !== subject : meta.original_relative_path !== normalized) continue;
       const files = Array.isArray(meta.files) ? meta.files : [];
       versions.push({
         name: meta.version_name,
@@ -209,7 +223,9 @@ async function _undeleteFileVersion(provider, path, token) {
   }
 
   async function _findFolderVersionRecord(provider, folderPath, version, includeDeleted, migrateLegacy) {
-    const normalized = _normalizeFolderPath(folderPath);
+    const target = await _resolveCloudVersionTarget(provider, _normalizeFolderPath(folderPath), 'directory');
+    const normalized = target.effectivePath;
+    const subject = target.providerId;
     const safeVersion = _safeVersionName(version);
     const storageKind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
     const adapter = await _managementAdapterForProvider(provider, storageKind, normalized);
@@ -217,7 +233,7 @@ async function _undeleteFileVersion(provider, path, token) {
     let record = records.find(row => {
       const payload = row?.payload || {};
       return payload.object_type === 'folder'
-        && payload.original_relative_path === normalized
+        && (payload.target_provider_id ? payload.target_provider_id === subject : payload.original_relative_path === normalized)
         && payload.version_name === safeVersion
         && (includeDeleted || !payload.deleted_at);
     });
@@ -257,9 +273,10 @@ async function _undeleteFileVersion(provider, path, token) {
   async function _readFolderVersion(provider, folderPath, version, includeRevision = false) {
     const { record } = await _findFolderVersionRecord(provider, folderPath, version, false);
     if (!record) throw new Error('フォルダバージョンが見つかりません');
-    const payload={...record.payload,annotation_snapshot:_rebindVersionAnnotations(record.payload.annotation_snapshot,_normalizeFolderPath(folderPath))};
+    const effectivePath = _normalizeFolderPath(record.payload.original_relative_path || folderPath);
+    const payload={...record.payload,annotation_snapshot:_rebindVersionAnnotations(record.payload.annotation_snapshot,effectivePath)};
     if (!includeRevision) return payload;
-    const baseline = await _folderRestoreBaseline(provider, _normalizeFolderPath(folderPath), record.payload.files || []);
+    const baseline = await _folderRestoreBaseline(provider, effectivePath, record.payload.files || []);
     return { ...payload, restore_revision: baseline.token };
   }
 
@@ -274,7 +291,7 @@ async function _undeleteFileVersion(provider, path, token) {
   }
 
   async function _restoreFolderVersion(provider, folderPath, version, options = {}) {
-    const normalized = _normalizeFolderPath(folderPath);
+    const normalized = (await _resolveCloudVersionTarget(provider, _normalizeFolderPath(folderPath), 'directory')).effectivePath;
     const folder = await _resolveEntryHandle(provider, normalized);
     if (!folder || folder.kind !== 'directory') throw new Error(`フォルダが見つかりません: ${normalized}`);
     const safeVersion = _safeVersionName(version);
@@ -349,7 +366,8 @@ async function _undeleteFileVersion(provider, path, token) {
   }
 
   async function _undeleteFolderVersion(provider, folderPath, token) {
-    const normalized = _normalizeFolderPath(folderPath);
+    const target = await _resolveCloudVersionTarget(provider, _normalizeFolderPath(folderPath), 'directory');
+    const normalized = target.effectivePath;
     const safeToken = _safeVersionName(token);
     const storageKind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
     const adapter = await _managementAdapterForProvider(provider, storageKind, normalized);
@@ -357,7 +375,7 @@ async function _undeleteFileVersion(provider, path, token) {
     const record = records.find(row => {
       const payload = row?.payload || {};
       return payload.object_type === 'folder'
-        && payload.original_relative_path === normalized
+        && (payload.target_provider_id ? payload.target_provider_id === target.providerId : payload.original_relative_path === normalized)
         && payload.deleted_token === safeToken;
     });
     if (!record) throw new Error('削除済みバージョンが見つかりません');

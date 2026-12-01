@@ -104,7 +104,7 @@
   // navOpen（gb-app.part01.part03.js）が開ける種類。ここに無い種類は理由を表示する。
   const NAV_OPENABLE_TYPES = new Set([
     'page', 'csv', 'form-app', 'map', 'board', 'entity', 'pivot', 'database',
-    'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form',
+    'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form',
     'scriptnote', 'media', 'image', 'video', 'audio', 'html', 'folder', 'archive', 'calendar',
   ]);
 

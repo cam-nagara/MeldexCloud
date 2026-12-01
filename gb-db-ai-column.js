@@ -220,11 +220,11 @@ function _ptViewSettingsTargets(dbPath, ctx) {
     add('親を表す列', cfg.parentProp);
     add('表示名', cfg.labelProp);
     add('並び順', cfg.orderProp);
-  } else if (viewMode === 'gallery') {
+  } else if (viewMode === 'gallery' || viewMode === 'blog') {
     const types = safe(() => getPropertyTypes(dbPath, ctx)) || {};
     const imageProp = Object.keys(types).find(name => types[name]?.type === 'image');
     add('画像', imageProp);
-    const cfg = safe(() => _getGalleryConfig(dbPath, ctx)) || {};
+    const cfg = safe(() => (viewMode === 'blog' ? _getFeedConfig : _getGalleryConfig)(dbPath, ctx)) || {};
     (cfg.cardProps || []).slice(0, 3).forEach(prop => add('カードに表示', prop));
   } else if (viewMode === 'form') {
     const data = ctx?.pivotData || (typeof state !== 'undefined' ? state.pivotData : null) || {};

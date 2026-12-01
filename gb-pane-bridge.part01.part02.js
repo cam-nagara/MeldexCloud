@@ -273,7 +273,9 @@
       if (typeof _syncDetailPanel === 'function') _syncDetailPanel(label, path, type);
     } else if (_DETAIL_FILE_INFO_TYPES.has(type) && path && typeof _showFileInfoInDetailPanel === 'function') {
       // 保存失敗・拒否で clearNow が走らなかった場合でも file-info は必ず描画する
-      const cleared = _clearDetailPaneShellAfterSave(() => _showFileInfoInDetailPanel(path));
+      // オプションの対象の種類はタブの種類に合わせる（CSVを「ファイル」とすると公開が対象の不一致で止まる）。
+      const fileInfoOpts = type === 'csv' ? { kind: 'csv' } : undefined;
+      const cleared = _clearDetailPaneShellAfterSave(() => _showFileInfoInDetailPanel(path, undefined, fileInfoOpts));
       if (cleared === false) {
         // save の Promise が解決して afterClear が走るのを待つ余地を与えてから、
         // それでも描画されていない場合のみフォールバック描画する（二重 fetch 防止）
@@ -283,7 +285,7 @@
           // file-info が描画済みかどうかは hydrate ターゲット属性で判定
           const already = detailPane.querySelector('[data-global-tags-target-path]');
           if (already) return;
-          try { _showFileInfoInDetailPanel(path); } catch {}
+          try { _showFileInfoInDetailPanel(path, undefined, fileInfoOpts); } catch {}
         }, 150);
       }
     } else {

@@ -514,6 +514,9 @@
     if (endpoint === '/outliner/move' && method === 'POST') {
       const source = normalizePath(body?.path || '');
       const destination = normalizePath(body?.dest_folder || '');
+      if (body?.expected_provider_id || body?.conflict_policy === 'error') {
+        throw Object.assign(new Error('実体と履歴を確認するCloud移動を利用できません'), { status: 503 });
+      }
       let target = { path: joinPath(destination, basename(source)), name: basename(source) };
       if (await provider.statPath(target.path)) target = await _uniqueProviderPath(provider, destination, basename(source), '-');
       await requireUnlocked(target.path, { action: 'move-destination' });
@@ -651,6 +654,27 @@
     let opts = { ...(options || {}), method };
     const originalBody = _bodyObject(opts.body);
     let stableCopyKey = '';
+    const moveRequests = window.MeldexCloudMoveOperationRequests || null;
+    const isMoveEndpoint = method === 'POST' && ['/outliner/move', '/outliner/move-batch'].includes(endpoint);
+    const moveEntries = [];
+    const moveSnapshot = isMoveEndpoint && moveRequests?.snapshot ? await moveRequests.snapshot() : null;
+    if (isMoveEndpoint && moveRequests?.prepare && moveRequests?.context) {
+      if (endpoint === '/outliner/move') {
+        const context = moveRequests.context(moveSnapshot, originalBody);
+        const prepared = moveRequests.prepare(endpoint, originalBody, context);
+        Object.assign(originalBody, prepared.body);
+        if (prepared.key) moveEntries.push({ key: prepared.key, operationId: prepared.operationId, index: 0 });
+      } else if (Array.isArray(originalBody.items)) {
+        originalBody.items = originalBody.items.map((item, index) => {
+          if (item?.operation_id) return { ...item, operation_id: String(item.operation_id) };
+          const itemBody = { ...originalBody, expected_provider_id: item?.expected_provider_id, items: [item] };
+          const context = moveRequests.context(moveSnapshot, originalBody, item);
+          const prepared = moveRequests.prepare(endpoint, itemBody, context, index, originalBody.items.length);
+          if (prepared.key) moveEntries.push({ key: prepared.key, operationId: prepared.operationId, index });
+          return { ...item, operation_id: String(prepared.body.operation_id || '') };
+        });
+      }
+    }
     if (method === 'POST' && ['/outliner/duplicate', '/outliner/save-as'].includes(endpoint) && !String(originalBody.operation_id || '').trim()) {
       const prepared = window.MeldexStableCopyOperationIds?.prepare?.(endpoint, originalBody) || { body: { ...originalBody, operation_id: crypto.randomUUID() }, key: '' };
       Object.assign(originalBody, prepared.body); stableCopyKey = prepared.key; }
@@ -700,6 +724,9 @@
         opts.body = body;
       }
       let result = await _callDataOrProvider(path, opts);
+      if (moveRequests?.finishResponse && moveEntries.length) {
+        moveRequests.finishResponse(result, moveEntries, endpoint === '/outliner/move-batch');
+      }
       if (method === 'GET' && (endpoint === '/browse' || endpoint === '/search')) result = _filterPathResults(result);
       if (endpoint === '/file' && method === 'GET') {
         trackedPath = normalizePath(result?.path || trackedPath);
@@ -722,6 +749,10 @@
       window.MeldexStableCopyOperationIds?.complete(stableCopyKey);
       return result;
     } catch (error) {
+      const status = Number(error?.status || error?.httpStatus || error?.response?.status);
+      if (moveRequests?.definitiveStatus(status)) {
+        moveEntries.forEach(entry => moveRequests.finish(entry));
+      }
       throw _asConflictError(error);
     } finally {
       if (transientActiveLocks && activeLockAttempted) {
@@ -859,6 +890,7 @@
         path: source,
         dest_folder: normalizePath(destinationFolder),
         ...(options.conflictPolicy ? { conflict_policy: String(options.conflictPolicy) } : {}),
+        ...(options.expectedProviderId ? { expected_provider_id: String(options.expectedProviderId) } : {}),
       },
     });
     if (result?.new_path) {

@@ -292,7 +292,7 @@
       let scene = engine()?.getScenes().find(s => normalize(s.path) === normalize(item.target_path) && (data.pageIndex == null || s.pageIndex === data.pageIndex));
       if (!scene && data.pageIndex != null && window.MeldexViewerScene.getIndex() !== data.pageIndex) { window.MeldexViewerScene.goToIndex(data.pageIndex); return false; }
       if (!scene) return false;
-      const target = scene.strokesG.querySelector(`[data-ann-id="${CSS.escape(item.id)}"]`) || scene.notesG?.querySelector(`[data-ann-id="${CSS.escape(item.id)}"]`);
+      const target = scene.strokesG.querySelector(`[data-ann-id="${MeldexEscape.cssIdent(item.id)}"]`) || scene.notesG?.querySelector(`[data-ann-id="${MeldexEscape.cssIdent(item.id)}"]`);
       if (!target) return false;
       const viewer=window.MeldexViewerScene,rect=target.getBoundingClientRect();
       const dx=innerWidth/2-(rect.left+rect.width/2),dy=innerHeight/2-(rect.top+rect.height/2);

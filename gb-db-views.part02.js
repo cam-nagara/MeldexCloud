@@ -529,38 +529,252 @@ function _buildGalleryToolbar(dbPath, galleryCfg, visibleProps, activeCardProps,
   return toolbar;
 }
 
-function _renderDbBlog(container, ctx, dbPath, entities, names) {
+// カード系ビュー（ギャラリー・フィード）の「列名: 値」の1行。画像以外の列を表示し、値はその場で編集できる。
+function _dbCardPropRow(dbPath, entityName, entityData, propName, ptcG, ctx, options = {}) {
+  const classPrefix = options.classPrefix || 'gallery-card';
+  const e2ePrefix = options.e2ePrefix || 'gallery-card-property';
+  let displayVal = '';
+  const metadataSource = typeof _dbPropertyMetadataSource === 'function'
+    ? _dbPropertyMetadataSource(ptcG)
+    : (['created', 'modified', 'modified_by'].includes(ptcG?.source) ? ptcG.source : '');
+  if (metadataSource) {
+    const metaKey = '_' + metadataSource;
+    const mv = entityData[metaKey] || '';
+    if ((metadataSource === 'created' || metadataSource === 'modified') && mv) displayVal = mv.replace('T', ' ').substring(0, 16);
+    else displayVal = mv || '';
+  } else {
+    const vals = filterValues(entityData[propName] || [], undefined, ctx?.filter);
+    displayVal = vals.map(v => v.value).join(', ');
+  }
+  if (!displayVal && metadataSource) return null;
+  const propRow = document.createElement('div');
+  propRow.className = classPrefix + '-prop';
+  const nameSpan = document.createElement('span');
+  nameSpan.className = classPrefix + '-prop-name';
+  nameSpan.textContent = propName + ':';
+  propRow.appendChild(nameSpan);
+  const valSpan = document.createElement('span');
+  valSpan.className = classPrefix + '-prop-val';
+  valSpan.dataset.e2eId = [e2ePrefix, dbPath, entityName, propName]
+    .map(value => encodeURIComponent(String(value || ''))).join(':');
+  valSpan.dataset.entityName = String(entityName || '');
+  valSpan.dataset.propertyName = String(propName || '');
+  // リレーション・共通タグは内部の識別番号ではなく名前で出す（表と同じ。2026-11-21 探索: カードに ent_… が並んでいた）。
+  const cardIdType = String(ptcG?.type || '').replace(/_/g, '-');
+  const cardNameText = (() => {
+    if (!['relation', 'multi-relation', 'common-tags'].includes(cardIdType)) return null;
+    const raws = filterValues(entityData[propName] || [], undefined, ctx?.filter).map(v => String(v?.value ?? '')).filter(Boolean);
+    if (cardIdType === 'common-tags') {
+      return typeof _dbClipboardCommonTagsText === 'function' ? raws.map(raw => _dbClipboardCommonTagsText(raw, dbPath)).join(', ') : null;
+    }
+    const relDb = typeof _dbResolveRelationDbPath === 'function' ? _dbResolveRelationDbPath(dbPath, ptcG) : '';
+    return raws.map(raw => raw.split(',').map(t => t.trim()).filter(Boolean)
+      .map(t => (typeof _resolveRelationNameSync === 'function' ? _resolveRelationNameSync(t, relDb) : t)).join(', ')).join(', ');
+  })();
+  if (cardNameText !== null) {
+    valSpan.textContent = cardNameText;
+  } else if (!ptcG?.source && typeof _dbRichAppendValuePreview === 'function') {
+    // 互換テスト用: _dbRichAppendValuePreview(valSpan, filterValues(entityData[propName] || []));
+    _dbRichAppendValuePreview(valSpan, filterValues(entityData[propName] || [], undefined, ctx?.filter));
+  } else {
+    valSpan.textContent = displayVal;
+  }
+  if (!valSpan.textContent && !valSpan.children.length) valSpan.textContent = '—';
+  propRow.appendChild(valSpan);
+  _attachDbCardInlineEditor(valSpan, {
+    dbPath, entityName, propName, propertyConfig: ptcG, values: entityData[propName] || [],
+    entityData, ctx, readOnly: !!metadataSource,
+  });
+  return propRow;
+}
+// ギャラリー・フィードで最後に触ったトピック（Ctrl+Enter の追加位置。表の選択行に当たる）
+function _dbMarkCardViewActiveEntity(ctx, entityName) {
+  if (ctx && entityName) ctx._dbCardActiveEntity = { name: entityName, viewIdx: ctx.currentViewIdx, mode: ctx.viewMode };
+}
+
+// Ctrl+Enter（トピック追加）をギャラリー・フィードでも使う。最後に触ったトピックの下、
+// 触っていなければ末尾に追加する。追加の処理・取り消し履歴はカードの「下にトピックを追加」と同じ。
+function _dbCardViewAddEntryFromShortcut(ctx) {
+  ctx = ctx || (typeof _currentPaneState === 'function' ? _currentPaneState() : null);
+  const dbPath = ctx?.dbPath || '';
+  if (!ctx || !dbPath || !['gallery', 'blog'].includes(ctx.viewMode)) return false;
+  if (typeof isProductionManagementSheetPath === 'function' && isProductionManagementSheetPath(dbPath)) return false;
+  const names = Array.isArray(ctx._lastEntityNames) ? ctx._lastEntityNames : [];
+  if (!names.length) {
+    const surface = _dbViewSurfaceEl(ctx, '.gallery-view', 'gallery-view');
+    const create = surface?.querySelector?.('.db-empty-create-entry-btn');
+    if (!create) return false;
+    create.click();
+    return true;
+  }
+  if (typeof _handleInsertRowRelative !== 'function') return false;
+  // 別のビューで触ったトピックは使わない（ビューを切り替えた後は末尾へ）
+  const active = ctx._dbCardActiveEntity;
+  const activeName = active && active.viewIdx === ctx.currentViewIdx && active.mode === ctx.viewMode ? active.name : '';
+  const anchor = names.includes(activeName) ? activeName : names[names.length - 1];
+  _handleInsertRowRelative(ctx, anchor, 'below');
+  return true;
+}
+
+// フィード（内部のビュータイプ名は旧名の blog のまま。保存済みビューの互換のため変えない）
+function _getFeedConfig(dbPath, ctx) {
+  const cfg = getCurrentDbViewTypeSpecific(dbPath, 'blog', { ctx }) || {};
+  const displayCfg = typeof _dbCardViewDisplayConfig === 'function'
+    ? _dbCardViewDisplayConfig(cfg)
+    : { cardImageThumbCount: 3, cardPropLineCount: 1 };
+  return {
+    showEntryName: cfg.showEntryName !== false,
+    cardProps: Object.prototype.hasOwnProperty.call(cfg, 'cardProps') && Array.isArray(cfg.cardProps) ? cfg.cardProps : null,
+    ...displayCfg,
+    // フィードは読むためのビューなので、本文冒頭は未設定なら表示する
+    showBodyExcerpt: cfg.showBodyExcerpt !== false,
+  };
+}
+
+function _setFeedDisplayProps(dbPath, cfg, options = {}) {
+  const next = {
+    ...cfg,
+    cardProps: Array.isArray(cfg.cardProps) ? cfg.cardProps : [],
+    showEntryName: cfg.showEntryName !== false,
+    ...(typeof _dbCardViewDisplayConfig === 'function' ? _dbCardViewDisplayConfig(cfg) : {}),
+    showBodyExcerpt: cfg.showBodyExcerpt !== false,
+  };
+  setCurrentDbViewTypeSpecific(dbPath, 'blog', next, {
+    ctx: options.ctx || null,
+    historyLabel: options.label || 'シート表示: フィード表示列',
+    detail: options.detail || '',
+    skipHistory: options.skipHistory === true,
+  });
+}
+
+function _buildFeedToolbar(dbPath, feedCfg, visibleProps, activeCardProps, ctx) {
+  const toolbar = document.createElement('div');
+  toolbar.className = 'db-card-view-toolbar db-blog-feed-toolbar';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'tl-nav-btn db-card-view-toolbar-btn';
+  btn.title = 'フィードに表示する列';
+  btn.dataset.e2eId = 'feed-display-props';
+  btn.innerHTML = (typeof lucide === 'function' ? lucide('listPlus', 12) + ' ' : '') + '表示列' + (activeCardProps.length ? ' (' + activeCardProps.length + ')' : '');
+  btn.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    _showDbCardPropsManager(ev.currentTarget, {
+      cfg: { ...feedCfg, cardProps: activeCardProps },
+      props: visibleProps,
+      defaultCardProps: activeCardProps,
+      className: 'feed-card-props-menu',
+      e2eId: 'feed-card-props-manager',
+      save(next, detail) {
+        _setFeedDisplayProps(dbPath, { ...feedCfg, ...next }, { ctx, detail });
+        renderGallery(ctx);
+      },
+    });
+  });
+  toolbar.appendChild(btn);
+  return toolbar;
+}
+
+function _renderDbBlog(container, ctx, dbPath, entities, names, visibleProps, propTypes) {
   const creationTime = name => Date.parse(entities[name]?._created || '') || 0;
   const sorted = getDbSortConfig(dbPath, { ctx })?.key
     ? names : names.slice().sort((a, b) => creationTime(b) - creationTime(a));
   ctx._lastEntityNames = sorted;
   if (!sorted.length) {
-    renderEmptyState(container, 'fileText', 'トピックがありません', 'トピックを追加して開始してください');
+    if (typeof _dbRenderEmptyStateWithCreate === 'function') {
+      _dbRenderEmptyStateWithCreate(container, 'fileText', 'トピックがありません', 'トピックを追加して開始してください', ctx);
+    } else {
+      renderEmptyState(container, 'fileText', 'トピックがありません', 'トピックを追加して開始してください');
+    }
     return;
   }
+  visibleProps = Array.isArray(visibleProps) ? visibleProps : [];
+  propTypes = propTypes || {};
+  const feedCfg = _getFeedConfig(dbPath, ctx);
+  const activeCardProps = (Array.isArray(feedCfg.cardProps) ? feedCfg.cardProps : _galleryDefaultCardProps(visibleProps))
+    .filter(propName => visibleProps.includes(propName));
   const feed = document.createElement('div');
   feed.className = 'db-blog-feed';
+  feed.dataset.e2eId = 'sheet-feed';
   for (const name of sorted) {
+    const entityData = entities[name] || {};
     const path = _entityPath(dbPath, name, ctx.pivotData);
     const article = document.createElement('article');
+    article.className = 'db-blog-feed-item';
+    article.dataset.entity = name;
+    article.dataset.entityName = name;
+    article.dataset.meldexEntityPath = path;
+    article.style.setProperty('--db-card-prop-lines', String(feedCfg.cardPropLineCount));
+    article.draggable = true;
+    article.addEventListener('dragstart', (event) => {
+      window.MeldexBoardTransfer?.setEntityDragData?.(event.dataTransfer, dbPath, name, path);
+      if (event.dataTransfer) event.dataTransfer.effectAllowed = 'copy';
+    });
+    article.addEventListener('pointerdown', () => _dbMarkCardViewActiveEntity(ctx, name));
+    article.addEventListener('focusin', () => _dbMarkCardViewActiveEntity(ctx, name));
+    article.addEventListener('contextmenu', (e) => { e.preventDefault(); showDbCardContextMenu(e, dbPath, name); });
+    if (typeof addLongPressHandler === 'function') addLongPressHandler(article, (e) => showDbCardContextMenu(e, dbPath, name));
+    const header = document.createElement('div');
+    header.className = 'db-blog-feed-header';
     const heading = document.createElement('h2');
+    heading.className = 'db-blog-feed-heading';
     const open = document.createElement('button');
     open.type = 'button';
-    open.className = 'gb-btn';
-    open.textContent = _dbTopicDisplayName(name, entities[name]);
-    open.onclick = () => _dbOpenConfiguredEntity(path, name, ctx, open);
+    open.className = 'db-blog-feed-title';
+    open.textContent = _dbTopicDisplayName(name, entityData);
+    open.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      _dbOpenConfiguredEntity(path, name, ctx, open);
+    });
     heading.appendChild(open);
-    article.appendChild(heading);
+    if (feedCfg.showEntryName) header.appendChild(heading);
+    else header.classList.add('is-title-hidden');
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'db-blog-feed-more';
+    more.title = 'メニュー';
+    more.setAttribute('aria-label', 'メニュー');
+    more.innerHTML = typeof lucide === 'function' ? lucide('moreHorizontal', 14) : '…';
+    more.addEventListener('click', (e) => { e.stopPropagation(); showDbCardContextMenu(e, dbPath, name); });
+    header.appendChild(more);
+    article.appendChild(header);
     if (creationTime(name)) {
       const time = document.createElement('time');
+      time.className = 'db-blog-feed-time';
       time.dateTime = new Date(creationTime(name)).toISOString();
       time.textContent = new Date(creationTime(name)).toLocaleString('ja-JP');
       article.appendChild(time);
     }
-    window.MeldexDbBodyExcerpt?.append(article, path);
+    let propsDiv = null;
+    for (const propName of activeCardProps) {
+      const ptc = propTypes[propName];
+      if (ptc?.type === 'image') {
+        propsDiv = null;
+        const imageItems = _dbCardImageItemsFromValues(filterValues(entityData[propName] || [], undefined, ctx?.filter));
+        if (imageItems.length) {
+          _appendDbCardImagePreview(article, imageItems, {
+            className: 'gallery-card-image-preview db-blog-feed-images',
+            entityPath: path, ctx, ptc, viewType: 'blog',
+            thumbCount: feedCfg.cardImageThumbCount,
+            columns: feedCfg.cardImageThumbCount,
+            propName,
+          });
+        }
+        continue;
+      }
+      const row = _dbCardPropRow(dbPath, name, entityData, propName, ptc, ctx, { classPrefix: 'db-blog-feed', e2ePrefix: 'feed-property' });
+      if (!row) continue;
+      if (!propsDiv) {
+        propsDiv = document.createElement('div');
+        propsDiv.className = 'db-blog-feed-props';
+        article.appendChild(propsDiv);
+      }
+      propsDiv.appendChild(row);
+    }
+    if (feedCfg.showBodyExcerpt) window.MeldexDbBodyExcerpt?.append(article, path);
     feed.appendChild(article);
   }
-  container.replaceChildren(feed);
+  container.replaceChildren(_buildFeedToolbar(dbPath, feedCfg, visibleProps, activeCardProps, ctx), feed);
 }
 
 function renderGallery(ctx) {
@@ -590,7 +804,10 @@ function renderGallery(ctx) {
       .sort();
   ctx._lastEntityNames = [...entityNames];
   if (ctx.viewMode === 'blog') {
-    _renderDbBlog(container, ctx, dbPath, entitiesMap, entityNames);
+    let feedProps = colOrder ? colOrder.filter(p => data.properties.includes(p)) : [...data.properties];
+    data.properties.forEach(p => { if (!feedProps.includes(p)) feedProps.push(p); });
+    if (typeof filterDeletedDbProperties === 'function') feedProps = filterDeletedDbProperties(dbPath, feedProps);
+    _renderDbBlog(container, ctx, dbPath, entitiesMap, entityNames, feedProps.filter(p => !hiddenCols.includes(p)), propTypes);
     return;
   }
   if (entityNames.length === 0) {
@@ -634,6 +851,7 @@ function renderGallery(ctx) {
       );
       if (event.dataTransfer) event.dataTransfer.effectAllowed = 'copy';
     });
+    card.addEventListener('pointerdown', () => _dbMarkCardViewActiveEntity(ctx, entityName));
     card.addEventListener('click', () => _dbOpenConfiguredEntity(_entityPath(dbPath, entityName), entityName, ctx));
     card.addEventListener('dblclick', (ev) => {
       ev.stopPropagation();
@@ -722,58 +940,8 @@ function renderGallery(ctx) {
       // sourceプロパティ: メタデータから表示
       const ptcG = propTypes[propName];
       if (ptcG?.type === 'image') { appendImageColumn(propName); continue; }
-      let displayVal = '';
-      const metadataSource = typeof _dbPropertyMetadataSource === 'function'
-        ? _dbPropertyMetadataSource(ptcG)
-        : (['created', 'modified', 'modified_by'].includes(ptcG?.source) ? ptcG.source : '');
-      if (metadataSource) {
-        const metaKey = '_' + metadataSource;
-        const mv = entityData[metaKey] || '';
-        if ((metadataSource === 'created' || metadataSource === 'modified') && mv) displayVal = mv.replace('T', ' ').substring(0, 16);
-        else displayVal = mv || '';
-      } else {
-        const vals = filterValues(entityData[propName] || [], undefined, ctx?.filter);
-        displayVal = vals.map(v => v.value).join(', ');
-      }
-      if (!displayVal && metadataSource) continue;
-      const propRow = document.createElement('div');
-      propRow.className = 'gallery-card-prop';
-      const nameSpan = document.createElement('span');
-      nameSpan.className = 'gallery-card-prop-name';
-      nameSpan.textContent = propName + ':';
-      propRow.appendChild(nameSpan);
-      const valSpan = document.createElement('span');
-      valSpan.className = 'gallery-card-prop-val';
-      valSpan.dataset.e2eId = ['gallery-card-property', dbPath, entityName, propName]
-        .map(value => encodeURIComponent(String(value || ''))).join(':');
-      valSpan.dataset.entityName = String(entityName || '');
-      valSpan.dataset.propertyName = String(propName || '');
-      // リレーション・共通タグは内部の識別番号ではなく名前で出す（表と同じ。2026-11-21 探索: カードに ent_… が並んでいた）。
-      const cardIdType = String(ptcG?.type || '').replace(/_/g, '-');
-      const cardNameText = (() => {
-        if (!['relation', 'multi-relation', 'common-tags'].includes(cardIdType)) return null;
-        const raws = filterValues(entityData[propName] || [], undefined, ctx?.filter).map(v => String(v?.value ?? '')).filter(Boolean);
-        if (cardIdType === 'common-tags') {
-          return typeof _dbClipboardCommonTagsText === 'function' ? raws.map(raw => _dbClipboardCommonTagsText(raw, dbPath)).join(', ') : null;
-        }
-        const relDb = typeof _dbResolveRelationDbPath === 'function' ? _dbResolveRelationDbPath(dbPath, ptcG) : '';
-        return raws.map(raw => raw.split(',').map(t => t.trim()).filter(Boolean)
-          .map(t => (typeof _resolveRelationNameSync === 'function' ? _resolveRelationNameSync(t, relDb) : t)).join(', ')).join(', ');
-      })();
-      if (cardNameText !== null) {
-        valSpan.textContent = cardNameText;
-      } else if (!ptcG?.source && typeof _dbRichAppendValuePreview === 'function') {
-        // 互換テスト用: _dbRichAppendValuePreview(valSpan, filterValues(entityData[propName] || []));
-        _dbRichAppendValuePreview(valSpan, filterValues(entityData[propName] || [], undefined, ctx?.filter));
-      } else {
-        valSpan.textContent = displayVal;
-      }
-      if (!valSpan.textContent && !valSpan.children.length) valSpan.textContent = '—';
-      propRow.appendChild(valSpan);
-      _attachDbCardInlineEditor(valSpan, {
-        dbPath, entityName, propName, propertyConfig: ptcG, values: entityData[propName] || [],
-        entityData, ctx, readOnly: !!metadataSource,
-      });
+      const propRow = _dbCardPropRow(dbPath, entityName, entityData, propName, ptcG, ctx);
+      if (!propRow) continue;
       currentPropsDiv().appendChild(propRow);
       shown++;
     }

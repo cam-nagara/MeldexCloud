@@ -1,3 +1,16 @@
+// タブバーへのフォルダツリーD&Dドロップ
+(function() {
+  const bar = document.getElementById('tab-bar');
+  if (!bar) return;
+  bar.addEventListener('dragover', (e) => {
+    // Meldexノードまたはタブ移動のみ受け入れ
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'link';
+    // ドロップ位置のインジケーター表示
+    _clearTabDragIndicators();
+    const tabEls = [...bar.querySelectorAll('.tab-item')];
+    for (const tabEl of tabEls) {
+      const rect = tabEl.getBoundingClientRect();
       if (e.clientX < rect.left + rect.width / 2) {
         tabEl.classList.add('drag-over-left');
         return;
@@ -812,6 +825,19 @@ function _gbAppApiFetchBrowseCacheKey(path, opts) {
   }
 }
 
+const GB_APP_API_FETCH_POST_READS = new Set(['/contained-files/batch', '/file-ids', '/paths/exist']);
+
+function _gbAppApiFetchMutatesBrowse(path, method) {
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return false;
+  if (method !== 'POST') return true;
+  try {
+    const endpoint = new URL(String(path || ''), 'http://meldex.local').pathname;
+    return !GB_APP_API_FETCH_POST_READS.has(endpoint);
+  } catch {
+    return true;
+  }
+}
+
 function _gbAppApiFetchInvalidateReadCaches() {
   _gbAppApiFetchCacheGeneration += 1;
   _gbAppApiFetchBrowseCache.clear();
@@ -872,29 +898,3 @@ async function _gbAppApiFetchDoFetch(url, requestOpts, timeoutMs, consumeRespons
   const externalSignal = requestOpts?.signal || null;
   const fetchOpts = { ...(requestOpts || {}) };
   delete fetchOpts.timeoutMs;
-  let timedOut = false;
-  let onExternalAbort = null;
-  if (externalSignal) {
-    if (externalSignal.aborted) {
-      // 理由付きabortはfetchが通常Errorを投げるため、呼び出し元キャンセルを
-      // 通信障害と誤判定しないよう内部signalは標準AbortErrorへ正規化する。
-      controller.abort();
-    } else {
-      onExternalAbort = () => controller.abort();
-      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-    }
-  }
-  const timeoutId = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
-  try {
-    const response = await fetch(url, { ...fetchOpts, signal: controller.signal });
-    return consumeResponse ? await consumeResponse(response) : response;
-  } catch (e) {
-    if (_gbAppApiFetchIsAbortError(e) && timedOut) {
-      const timeoutErr = new Error(`HTTPリクエストがタイムアウトしました(${Math.round(timeoutMs / 1000)}秒): ${url}`);
-      timeoutErr.name = 'AbortError';
-      timeoutErr.isTimeout = true;
-      throw timeoutErr;
-    }
-    throw e;
-  } finally {
-    clearTimeout(timeoutId);

@@ -328,6 +328,7 @@
     try {
       const row = {
         target_path: scene.path, type: 'comment', shape: 'sticky', data, color, opacity: SceneEngine().ann().opacity, user: _user(),
+        ...(scene.provider_id ? { provider_id: scene.provider_id, provider_rev: scene.provider_rev } : {}),
       };
       const res = await window.apiPost('/annotations', row);
       const after = {

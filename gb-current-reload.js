@@ -247,7 +247,7 @@
   // シートのセルや名前を入力中のパネルは、入力を終えるまで読み直さない（2026-11-21 報告: AIが同じシートを
   // 書き換えた後の読み直しで、表が描き直されて入力中の文字が消えていた）。入力欄から焦点が外れたら読み直す。
   function _paneHasOpenSheetEditor(paneId) {
-    const pane = document.querySelector(`.gb-pane[data-pane-id="${CSS.escape(String(paneId || ''))}"]`);
+    const pane = document.querySelector(`.gb-pane[data-pane-id="${MeldexEscape.cssIdent(String(paneId || ''))}"]`);
     const active = document.activeElement;
     if (!pane || !active || !pane.contains(active)) return false;
     const editing = active.isContentEditable || active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT';
@@ -258,7 +258,7 @@
   function _deferReloadUntilEditorCloses(target) {
     const key = target.paneId + '|' + _tabPath(target.tab);
     if (deferredExternalReloads.has(key)) return;
-    const pane = document.querySelector(`.gb-pane[data-pane-id="${CSS.escape(String(target.paneId || ''))}"]`);
+    const pane = document.querySelector(`.gb-pane[data-pane-id="${MeldexEscape.cssIdent(String(target.paneId || ''))}"]`);
     if (!pane) return;
     let timer = null;
     const check = () => {

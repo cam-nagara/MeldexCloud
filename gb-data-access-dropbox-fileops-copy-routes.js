@@ -22,9 +22,12 @@
         }
         const destName = _basename(destPath);
         await journal.runAftercare(provider, operationId, operation, payload, record, [
-          { name: 'csv-sidecars', noop: source.kind !== 'directory' && !/\.csv$/i.test(payload.path), run: () => _relocateCsvSidecars(
-            provider, payload.path, destPath, source.kind === 'directory', true,
-          ) },
+          { name: 'csv-sidecars', noop: source.kind !== 'directory' && !/\.csv$/i.test(payload.path), run: async () => {
+            const destination = source.kind === 'file' ? await provider.statPathFresh?.(destPath) : null;
+            return _relocateCsvSidecars(provider, payload.path, destPath, source.kind === 'directory', true, {
+              destinationProviderId: String(destination?.meta?.id || destination?.meta?.provider_id || ''),
+            });
+          } },
           { name: 'path-mutation-hooks', run: () => _runPathMutationHooks({
             action: 'copy', oldPath: payload.path, newPath: destPath, isFolder: source.kind === 'directory', operationId,
           }) },
@@ -198,8 +201,9 @@
           } }));
         } catch (error) { console.warn('[copy] 公開済みの表示通知に失敗', error); }
         record = await journal.runAftercare(provider, operationId, operation, payload, record, [
-          { name: 'csv-sidecars', noop: source.kind !== 'directory' && !/\.csv$/i.test(payload.path), run: () => _relocateCsvSidecars(
+          { name: 'csv-sidecars', noop: source.kind !== 'directory' && !/\.csv$/i.test(payload.path), run: async () => _relocateCsvSidecars(
             provider, payload.path, destPath, source.kind === 'directory', true,
+            { destinationProviderId: source.kind === 'file' ? String(ownership?.id || '') : '' },
           ) },
           { name: 'path-mutation-hooks', run: () => _runPathMutationHooks({
             action: 'copy', oldPath: payload.path, newPath: destPath,

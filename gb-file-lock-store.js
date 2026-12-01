@@ -304,14 +304,20 @@
   // スコープを解決できない場合(台帳破損等)も読取は継続する(旧パスのみ)。
   // 書込側は _assertStoreVerifiedForWrite / スコープ解決の例外で従来どおり
   // 安全側(拒否)に倒れる。
-  async function _readStoreForTarget(provider, path) {
+  async function _readStoreForTarget(provider, path, storeReads = null) {
     let scope = null;
     try {
       scope = await _scopeForPath(provider, path);
     } catch {
       scope = null;
     }
-    return { scope, store: await _readStore(provider, scope) };
+    // One guarded mutation may check several paths in the same scope against
+    // one fresh read. The map never outlives that single guard call.
+    if (!storeReads) return { scope, store: await _readStore(provider, scope) };
+    const key = scope ? String(scope.scopeKey || '') : '';
+    if (!key && scope) return { scope, store: await _readStore(provider, scope) };
+    if (!storeReads.has(key)) storeReads.set(key, _readStore(provider, scope));
+    return { scope, store: await storeReads.get(key) };
   }
 
   function _assertStoreVerifiedForWrite(store) {
@@ -417,7 +423,7 @@
   async function requireUnlocked(provider, path, options = {}) {
     const localTarget = _normalizeFolderPath(path || options.path || '');
     if (!localTarget || _isSystemExcluded(localTarget)) return { ok: true, locked: false };
-    const { scope, store } = await _readStoreForTarget(provider, localTarget);
+    const { scope, store } = await _readStoreForTarget(provider, localTarget, options.storeReads || null);
     if (store.loadFailed) {
       // ロック台帳を読めない間は「ロックなし」と断定できない(特に共有スコープ
       // では他メンバーの編集ロックを素通りさせない)。安全側で変更を拒否する。
@@ -555,13 +561,19 @@
   async function _guardMove(provider, body) {
     const sourcePath = _normalizeFolderPath(body?.path || '');
     const destFolder = _normalizeFolderPath(body?.dest_folder || '');
-    const source = await _resolveEntryHandle(provider, sourcePath);
+    // Both listings are independent reads; the checks below keep their order.
+    const [source, destEntry] = await Promise.all([
+      _resolveEntryHandle(provider, sourcePath), _resolveEntryHandle(provider, destFolder),
+    ]);
     if (!source) return;
-    await requireUnlocked(provider, sourcePath, { action: 'move-source', includeDescendants: source.kind === 'directory' });
-    const destEntry = await _resolveEntryHandle(provider, destFolder);
+    const storeReads = new Map();
+    await requireUnlocked(provider, sourcePath, { action: 'move-source', includeDescendants: source.kind === 'directory', storeReads });
     if (!destEntry || destEntry.kind !== 'directory') return;
-    const conflict = await _moveConflictName(provider, destFolder, _basename(sourcePath), source.kind === 'file');
-    await requireUnlocked(provider, conflict.path, { action: 'move-destination', includeDescendants: source.kind === 'directory' });
+    // The move route uses this exact name when a conflict must fail.
+    const conflict = body?.conflict_policy === 'error'
+      ? { path: _joinPath(destFolder, _basename(sourcePath)) }
+      : await _moveConflictName(provider, destFolder, _basename(sourcePath), source.kind === 'file');
+    await requireUnlocked(provider, conflict.path, { action: 'move-destination', includeDescendants: source.kind === 'directory', storeReads });
   }
 
   async function _guardConflictResolve(provider, body) {

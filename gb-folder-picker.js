@@ -185,7 +185,7 @@
     catch (_) { return []; }
     if (!Array.isArray(recent)) return [];
     const vault = typeof state !== 'undefined' ? _normalizePath(state.vaultPath) : '';
-    const sheetViews = ['pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'graph', 'chart', 'form'];
+    const sheetViews = ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'graph', 'chart', 'form'];
     return recent.slice(0, 5).flatMap(entry => {
       let path = _normalizePath(entry?.path);
       if (!path || path.split('/').includes('..') || /^(https?:|file:)/i.test(path)) return [];

@@ -33,12 +33,12 @@
   function surfaceElement(id) {
     const host = get();
     if (host && id === 'pivot-table' && host.ctx?.tableId) {
-      const table = host.root.querySelector('#' + CSS.escape(host.ctx.tableId));
+      const table = host.root.querySelector('#' + MeldexEscape.cssIdent(host.ctx.tableId));
       if (table) return table;
     }
     if (host) {
       const local = host.root.dataset.editorLocalId === id ? host.root
-        : host.root.querySelector('[data-editor-local-id="' + id + '"], #' + CSS.escape(id));
+        : host.root.querySelector('[data-editor-local-id="' + id + '"], #' + MeldexEscape.cssIdent(id));
       if (local) return local;
     }
     return document.getElementById(id);

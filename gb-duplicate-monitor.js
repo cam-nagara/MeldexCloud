@@ -431,7 +431,7 @@
 
   async function openManualScan(folderPath) {
     if (!isLocalDuplicateMode()) {
-      showStatus('重複検出はデスクトップ版のローカルフォルダで利用できます', true);
+      if (window.showSurfaceUnavailable) window.showSurfaceUnavailable('重複検出', 'desktop'); else showStatus('重複検出はデスクトップ版で利用できます', true);
       return null;
     }
     const controller = new AbortController();

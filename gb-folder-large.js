@@ -36,6 +36,8 @@
 
   let threshold = DEFAULT_THRESHOLD;
   let S = null;
+  const firstPageSnapshots = new Map();
+  const FIRST_PAGE_SNAPSHOT_LIMIT = 8;
   const boundContainers = new WeakSet();
   const stateByContainer = new WeakMap(); // 描画先 → その面の状態（メインとサブパネルが別々に持つ）
   const stats = { requests: 0, slowest: 0, longestSync: 0, samples: [] };
@@ -68,6 +70,8 @@
       '.fv-large:is(.grid-layout,.waterfall-layout) .fv-thumb{height:var(--fv-large-thumb-h,110px);margin-bottom:2px;display:flex;align-items:center;justify-content:center;overflow:hidden;}',
       '.fv-large:is(.grid-layout,.waterfall-layout) .fv-thumb img{width:100%;height:100%;max-height:none;object-fit:contain;display:block;}',
       '.fv-large:is(.grid-layout,.waterfall-layout) .fv-icon{padding:0;}',
+      // 文字を出さない時はカードを正方形にする（通常の描き方のグリッドと同じ: M-025 グリッドの正方形化）
+      '.fv-large:is(.grid-layout,.waterfall-layout) .fv-thumb:last-child{margin-bottom:0;}',
       '.fv-large:is(.grid-layout,.waterfall-layout) .fv-name{height:17px;line-height:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
       '.fv-large:is(.grid-layout,.waterfall-layout) .fv-meta{height:14px;line-height:14px;flex-wrap:nowrap;overflow:hidden;margin-top:2px;}',
       '.fv-large [aria-disabled="true"].fv-list-header-cell{opacity:.5;cursor:default;}',
@@ -135,6 +139,34 @@
       + (st.kinds ? '&kinds=' + encodeURIComponent(st.kinds) : '');
   }
 
+  function snapshotKey(path, queryKey) { return String(path || '') + '\n' + String(queryKey || ''); }
+
+  function rememberFirstPage(st, items) {
+    if (!st || !st.signature || !Array.isArray(items) || !items.length) return;
+    const key = snapshotKey(st.path, st.queryKey);
+    firstPageSnapshots.delete(key);
+    firstPageSnapshots.set(key, {
+      signature: st.signature,
+      listingToken: st.listingToken,
+      total: st.total,
+      totalUnfiltered: st.totalUnfiltered,
+      detail: items.some(item => item && (item.modified != null || item.size != null || item.os_type != null)),
+      items: items.map(item => ({ ...item })),
+    });
+    while (firstPageSnapshots.size > FIRST_PAGE_SNAPSHOT_LIMIT) {
+      firstPageSnapshots.delete(firstPageSnapshots.keys().next().value);
+    }
+  }
+
+  function reusableFirstPage(path, queryKey, probe) {
+    if (!probe || probe.pending === true || !probe.signature) return null;
+    const snapshot = firstPageSnapshots.get(snapshotKey(path, queryKey));
+    if (!snapshot || !snapshot.listingToken || snapshot.listingToken !== String(probe.listing_token || '')
+        || snapshot.signature !== String(probe.signature || '')
+        || Number(snapshot.totalUnfiltered) !== Number(probe.total_unfiltered ?? probe.total)) return null;
+    return { ...snapshot, items: snapshot.items.map(item => ({ ...item })) };
+  }
+
   async function timedFetch(path, opts) {
     const started = now();
     try {
@@ -165,11 +197,22 @@
     // 別のフォルダ・別の描画先へ切り替わる時は、件数の確認を待たずに前の表示の状態を手放す（確認を待つ間、
     // 消えた一覧の状態のままキー操作や選択を受け付けない。すぐ元のフォルダへ戻った時も作り直す）。
     if (S && (S.path !== path || S.container !== gridEl())) deactivate();
-    if (!path || global.MeldexRuntimeAdapter?.isDropboxMode?.() || typeof apiFetch !== 'function') { deactivate(); return false; }
+    if (!path || global.MeldexRuntimeAdapter?.isBrowserDataMode?.()
+        || global.MeldexRuntimeAdapter?.isDropboxMode?.() || typeof apiFetch !== 'function') { deactivate(); return false; }
     const same = S && S.path === path && S.container === gridEl();
     let probe = null;
     try {
-      probe = await timedFetch('/browse-page?path=' + encodeURIComponent(path) + '&limit=1&at=0&all_files=true', { silentError: true });
+      // 件数判定だけの最初の要求では、大きなフォルダの本文・フォーム階層を作らない。手元に一覧の写しが無い
+      // 小さなフォルダ（初訪問）だけは、件数がしきい値以下だった場合に限り同じ要求で詳細つきの全項目を受け取り、
+      // /browse を直列に待たない（サーバーは件数を数えてから詳細を作るので、大きなフォルダの負担は変わらない）。
+      const smallDetail = typeof context.onSmallFolder === 'function' && threshold > 0 && context.wantSmallFolderItems === true
+        ? '&small_folder_limit=' + Math.min(3000, Math.trunc(threshold)) + '&small_folder_detail=true' : '';
+      const probePath = '/browse-page?path=' + encodeURIComponent(path) + '&limit=1&at=0&all_files=true' + smallDetail;
+      // 件数判定だけの最初の要求では本文・フォーム階層を作らない。大きなフォルダでは
+      // この結果を使ってすぐページ取得へ進み、小さなフォルダは従来の /browse 経路へ
+      // 戻る。認証・一覧順序は既存の入口で維持する。
+      probe = await timedFetch(probePath,
+        { silentError: true, ...(context.forceRefresh ? { skipBrowseCache: true, cache: 'reload' } : {}) });
     } catch (error) {
       if (stale()) return false;
       deactivate();
@@ -180,7 +223,14 @@
     // しきい値より小さければ従来の描き方へ戻す）。
     const stillListing = !!probe && probe.pending === true;
     const totalAll = stillListing ? 0 : Number(probe?.total_unfiltered ?? probe?.total);
-    if (!stillListing && (!Number.isFinite(totalAll) || totalAll <= threshold)) { deactivate(); return false; }
+    if (!stillListing && (!Number.isFinite(totalAll) || totalAll <= threshold)) {
+      if (probe?.complete_small_folder === true && Array.isArray(probe.items)) context.onSmallFolder?.(probe.items);
+      // 一覧の世代を渡し、同じ世代の一覧を手元に持っていれば取り直さずに描けるようにする（gb-folder.part01.part00.js）
+      context.onSmallProbe?.(probe);
+      if (typeof probe?.watch_token === 'string') context.onWatchToken?.(probe.watch_token);
+      deactivate();
+      return false;
+    }
     if (stillListing) showPending(probe.listed);
     if (context.displayReady) { try { await context.displayReady; } catch {} }
     if (stale()) return false;
@@ -191,11 +241,17 @@
     S.unconfirmed = stillListing;
     if (stillListing) { S.listing = true; S.listed = Number(probe.listed) || 0; S.loadedOnce = false; }
     S.totalUnfiltered = totalAll;
+    if (typeof probe?.watch_token === 'string') S.watchToken = probe.watch_token;
     const opts = { reload: true };
+    if (!context.forceRefresh) {
+      const query = readQuery();
+      opts.initialSnapshot = reusableFirstPage(path, [query.sort, query.order, query.q, query.kinds].join('\n'), probe);
+    }
     if (context.resetScroll) opts.resetScrollTop = true;
     if (Array.isArray(context.selectedPaths)) opts.preserveSelectedPaths = context.selectedPaths;
     render(opts);
     await whenWindowLoaded();
+    if (!stale() && S?.path === path && active()) context.onWatchToken?.(S.watchToken);
     return true;
   }
 
@@ -225,7 +281,7 @@
       pages: new Map(), inFlight: new Map(), wanted: [], linked: [],
       view: [], cards: new Map(), slots: new Map(), mode: 'grid', m: null,
       header: null, top: null, bottom: null, wfSpacer: null,
-      ratios: new Map(), wfLayouts: new Map(), wfTops: null,
+      ratios: new Map(), wfLayouts: new Map(), wfTops: null, listingToken: '', firstPageStarted: false,
       sel: newSelection(), focusWant: -1,
       syncQueued: false, pendingTimer: 0, ratioTimer: 0, generation: 0, waiters: [],
     };
@@ -254,6 +310,16 @@
   }
 
   function pump(st) {
+    // 初回は先頭ページを操作可能にするまで、画面外ページを同時発行しない。
+    // 近傍ページは先頭ページ適用後に再開するため、背景走査・分類がGILや索引
+    // ロックを持っていても最初のカードが競合で遅れない。スクロール後や再読込
+    // では従来どおり最大3本を使う。
+    if (!st.loadedOnce) {
+      if (st.firstPageStarted || st.inFlight.size || !st.wanted.length) return;
+      st.firstPageStarted = true;
+      fetchPage(st, st.wanted.shift());
+      return;
+    }
     while (st.wanted.length && st.inFlight.size < MAX_IN_FLIGHT) fetchPage(st, st.wanted.shift());
   }
 
@@ -261,30 +327,61 @@
     const force = options && options.force;
     if (st.inFlight.has(page) || (!force && st.pages.has(page))) return st.inFlight.get(page) || Promise.resolve();
     const key = st.queryKey;
-    const promise = timedFetch('/browse-page?' + queryOf(st) + '&all_files=true&detail=true&limit=' + PAGE + '&at=' + (page * PAGE), { silentError: true })
+    const generation = st.generation;
+    // 初回の先頭ページはカードの位置・名前・種類だけで描画できる。統計情報
+    // （サイズ・日時・OS種別）は表示後に同じページを詳細化し、最初の実項目を
+    // 重いstat処理で塞がない。2回目以降と明示更新は従来どおり詳細を返す。
+    const paintOnly = page === 0 && !st.loadedOnce && !(options && options.detail === true);
+    const detail = !paintOnly;
+    const request = force ? { silentError: true, skipBrowseCache: true, cache: 'reload' } : { silentError: true };
+    const promise = timedFetch('/browse-page?' + queryOf(st) + '&all_files=true&detail=' + (detail ? 'true' : 'false') + '&limit=' + PAGE + '&at=' + (page * PAGE), request)
       .then(result => {
-        st.inFlight.delete(page);
-        if (!live(st) || st.queryKey !== key) return;
+        if (st.inFlight.get(page) === promise) st.inFlight.delete(page);
+        if (!live(st) || st.queryKey !== key || st.generation !== generation) return;
         if (result && result.pending === true) {
           st.listing = true;
           st.listed = Number(result.listed) || 0;
           updateCount(st);
           clearTimeout(st.pendingTimer);
           st.pendingTries = (st.pendingTries || 0) + 1;
-          st.pendingTimer = setTimeout(() => { if (live(st) && st.queryKey === key) { fetchPage(st, page, options); } }, pendingDelay(st.pendingTries - 1));
+          st.pendingTimer = setTimeout(() => {
+            if (live(st) && st.queryKey === key && st.generation === generation) fetchPage(st, page, options);
+          }, pendingDelay(st.pendingTries - 1));
           return;
         }
+        if (!st.loadedOnce && Number(result?.total) > 0 && Number(result.start) !== page * PAGE) {
+          throw new Error('返された先頭ページが要求と一致しません');
+        }
         applyPage(st, page, result || {});
+        if (paintOnly) {
+          setTimeout(() => {
+            if (live(st) && st.queryKey === key && st.generation === generation && st.pages.has(page)) {
+              fetchPage(st, page, { force: true, detail: true });
+            }
+          }, 0);
+        }
       })
       .catch(error => {
-        st.inFlight.delete(page);
-        if (!live(st) || st.queryKey !== key) return;
+        if (st.inFlight.get(page) === promise) st.inFlight.delete(page);
+        if (!live(st) || st.queryKey !== key || st.generation !== generation) return;
+        // 初回先頭ページの失敗後は、次の明示再読込／同一条件のrenderで
+        // もう一度先頭ページを発行できるようにする。自動再試行は行わず、
+        // 既存のエラー表示・ユーザー操作を維持する。
+        if (!st.loadedOnce) {
+          st.firstPageStarted = false;
+          st.wanted = [];
+        }
         st.failed = true;
         console.warn('[フォルダ] 一覧の読み込みに失敗しました', error);
         if (typeof showStatus === 'function') showStatus('フォルダの一覧を読み込めませんでした', true);
         settle(st);
       })
-      .finally(() => { if (live(st)) pump(st); });
+      .finally(() => {
+        if (!live(st)) return;
+        if (st.queryKey === key && st.generation !== generation && !st.pages.has(page)
+            && page >= pageOf(st, st.winA) && page <= pageOf(st, st.winB)) st.wanted.push(page);
+        pump(st);
+      });
     st.inFlight.set(page, promise);
     return promise;
   }
@@ -331,8 +428,28 @@
         st.pages.set(pageKey, pageItems);
         st.wfLayouts.delete(pageKey);
       }
+      if (pageKey === 0) {
+        st.listingToken = String(result.listing_token || st.listingToken || '');
+        rememberFirstPage(st, pageItems);
+      }
       if (typeof _registerFileIds === 'function') _registerFileIds(pageItems);
       if (typeof registerFileTypes === 'function') registerFileTypes(pageItems);
+      if (typeof result.watch_token === 'string' && result.watch_token) {
+        st.watchToken = result.watch_token;
+        global.watchDesktopFolderChanges?.(st.path, st.watchToken, st.container, st.surface);
+      }
+    }
+    if (st.desktopWatchSelection) {
+      const { picked, untouched, version } = st.desktopWatchSelection;
+      st.desktopWatchSelection = null;
+      if (st.sel === untouched && st.sel.version === version) {
+        for (const item of items) {
+          if (_folderSameDesktopWatchItem(picked.get(item.path), item)) st.sel.picked.set(item.path, item);
+        }
+        if (st.sel.picked.size) {
+          selectionChanged(st, st.sel.picked.values().next().value);
+        }
+      }
     }
     evict(st);
     publishItems(st);
@@ -365,6 +482,7 @@
     for (let i = 0; i < a.length; i += 1) {
       const x = a[i], y = b[i];
       if (!x || !y || x.path !== y.path || x.name !== y.name || x.type !== y.type || x.modified !== y.modified || x.size !== y.size
+          || x.desktop_entry_identity !== y.desktop_entry_identity
           || !!x._folderLargeHidden !== !!y._folderLargeHidden) return false;
     }
     return true;
@@ -460,14 +578,23 @@
     return false;
   }
 
+  // 初回の操作可能性だけを開く処理の完了条件にする。同期中の全ページを待つと、
+  // 画面外ページ・タグ・サムネイルの取得までフォルダを開く操作を塞いでしまう。
+  // 残りのページは sync/pump がそのままバックグラウンドで取り込む。
   function whenWindowLoaded() {
     const st = S;
     if (!st) return Promise.resolve();
     return new Promise(resolve => {
-      st.waiters.push(resolve);
-      setTimeout(() => settle(st), 0);
-      // 読み込みが長引いても、開く処理は待たせ続けない（表示は続きを取り次第出る）
-      setTimeout(resolve, 4000);
+      const started = now();
+      const check = () => {
+        if (!live(st) || now() - started >= 4000) { resolve(); return; }
+        const firstPage = pageOf(st, Math.max(0, st.winA || 0));
+        // loadedOnce は件数・シグネチャ確定、pages は先頭ページの本文、cards は
+        // 実項目のDOM生成までを表す。これ以外の inFlight/wanted は待たない。
+        if (st.loadedOnce && st.pages.has(firstPage) && st.cards.size > 0) { resolve(); return; }
+        setTimeout(check, 16);
+      };
+      check();
     });
   }
 
@@ -476,7 +603,8 @@
   function layoutMode() {
     const layout = typeof _folderLayout === 'undefined' ? 'grid' : _folderLayout;
     if (layout === 'list' || layout === 'list-small') return 'list';
-    if (layout === 'waterfall') return 'waterfall';
+    // 幅揃えは大きなフォルダではウォーターフォールと同じ配置で出す（ページごとに積むため、段の上から下への順にはしない）
+    if (layout === 'waterfall' || layout === 'vflow') return 'waterfall';
     return 'grid';
   }
 
@@ -515,7 +643,7 @@
       const hasMeta = flags.showSize || flags.showDate || flags.showType || flags.showTags || flags.showDimensions || flags.showRating;
       m.thumbH = flags.showThumbForLayout ? Math.max(24, cardW - 10) : 0;
       m.textH = (flags.showName ? 17 : 0) + (hasMeta ? 16 : 0);
-      m.cardH = 10 + (m.thumbH ? m.thumbH + 2 : 0) + m.textH;
+      m.cardH = 10 + (m.thumbH ? m.thumbH + (m.textH ? 2 : 0) : 0) + m.textH;
       m.gap = GAP;
       m.pitch = m.cardH + GAP;
       const inner = Math.max(cardW, container.clientWidth - padLeft - padRight);
@@ -702,12 +830,21 @@
       Object.assign(st, query);
       st.queryKey = queryKey;
       st.pages.clear(); st.inFlight = new Map(); st.wanted = []; st.linked = [];
-      st.wfLayouts.clear(); st.signature = ''; st.loadedOnce = false; st.total = 0; st.folderCount = null;
+      st.wfLayouts.clear(); st.signature = ''; st.loadedOnce = false; st.total = 0; st.folderCount = null; st.firstPageStarted = false;
       st.generation += 1;
       clearTimeout(st.pendingTimer);
       st.listing = false;
       if (st.sel.all) resolveAll(st);
       st.sel.anchor = -1; st.sel.focus = -1; st.sel.ranges = [];
+    }
+    const initialSnapshot = options.initialSnapshot;
+    if (initialSnapshot && st.queryKey === queryKey && initialSnapshot.signature) {
+      st.signature = initialSnapshot.signature;
+      st.listingToken = String(initialSnapshot.listingToken || '');
+      st.total = Number(initialSnapshot.total) || 0;
+      st.totalUnfiltered = Number(initialSnapshot.totalUnfiltered) || st.total;
+      st.loadedOnce = true;
+      st.pages.set(0, initialSnapshot.items.map(item => ({ ...item })));
     }
 
     if (Array.isArray(options.preserveSelectedPaths) && !st.sel.all && !st.sel.resolving) {
@@ -769,6 +906,11 @@
     else { sizeSpacers(st); container.scrollTop = previousScroll; }
     updateCount(st);
     sync(st, { hydrate: true });
+    if (initialSnapshot && !initialSnapshot.detail) {
+      setTimeout(() => {
+        if (live(st) && st.queryKey === queryKey && st.pages.has(0)) fetchPage(st, 0, { force: true, detail: true });
+      }, 0);
+    }
     // 取ってある一覧が古くないか、見えているページで確かめる（項目の追加・削除・改名の後）
     if (!queryChanged && st.loadedOnce) fetchPage(st, pageOf(st, Math.min(count(st) - 1, Math.max(0, firstVisibleIndex(st)))), { force: true });
     if (typeof _updateFolderBulkBar === 'function') _updateFolderBulkBar();
@@ -1741,8 +1883,31 @@
       st.cards.forEach((el, index) => { if (el.parentNode !== st.container) st.cards.delete(index); });
       st.winA = -1;
       sync(st, { hydrate: true, reposition: true });
-      if (st.loadedOnce && count(st)) fetchPage(st, pageOf(st, Math.min(count(st) - 1, firstVisibleIndex(st))), { force: true });
+      if (st.loadedOnce) fetchPage(st, pageOf(st, Math.max(0, Math.min(count(st) - 1, firstVisibleIndex(st)))), { force: true });
     }, 0);
+  }
+
+  // Dropboxのカーソル差分を受けた時は、表示中ページだけを捨てて取り直す。
+  // フォルダ全体を開き直さないため、選択・スクロール・面の状態は維持される。
+  function applyExternalDelta(delta) {
+    const st = S;
+    if (!st || !active() || !delta || delta.path !== st.path) return false;
+    if (delta.reconcileDesktopSelection && !st.desktopWatchSelection) {
+      const picked = st.sel.picked;
+      st.sel = newSelection();
+      selectionChanged(st, null);
+      st.desktopWatchSelection = { picked, untouched: st.sel, version: st.sel.version };
+    }
+    // A changed sort key can shift pages that did not contain that item.
+    // Keep the current scroll and selection while the visible range reloads.
+    st.generation += 1;
+    st.firstPageStarted = false;
+    clearTimeout(st.pendingTimer);
+    st.pages.clear();
+    st.wfLayouts.clear();
+    st.folderCount = null;
+    refresh();
+    return true;
   }
 
   function debugState() {
@@ -1762,7 +1927,7 @@
 
   global.MeldexFolderLarge = {
     PAGE,
-    open, active, deactivate, render, relayout, refresh, swapState, disposeState,
+    open, active, deactivate, render, relayout, refresh, applyExternalDelta, swapState, disposeState,
     normalizeSelection, clearSelection, selectAll, selectionCount: () => selectionCount(S),
     selectionPending: () => !!(S && S.sel.resolving > 0),
     // 多数を選んでいる時に、選択が前回から変わったかだけを答える（変わっていなければ重い後処理を省ける）

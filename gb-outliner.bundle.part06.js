@@ -1,3 +1,43 @@
+function _outlinerFailureReason(error) {
+  if (!error) return '';
+  if (error.name === 'AbortError') return '中断されました';
+  const raw = String(error?.userMessage || error?.message || (typeof error === 'string' ? error : '') || '').trim();
+  if (/failed to fetch|networkerror|load failed/i.test(raw)) return 'サーバーに接続できませんでした';
+  if (error instanceof TypeError || error instanceof ReferenceError || error instanceof SyntaxError || error instanceof RangeError) {
+    return '予期しないエラーが発生しました';
+  }
+  let text = raw
+    .replace(/^HTTP\s*\d+\s*:\s*/i, '')
+    .replace(/\(\d+秒\)\s*:\s*\S+$/, '')
+    .replace(/https?:\/\/\S+/g, '')
+    .trim();
+  if (text.length > 120) text = text.slice(0, 120) + '…';
+  return text;
+}
+
+function _outlinerReportFailure(message, error) {
+  const reason = _outlinerFailureReason(error);
+  if (typeof showStatus === 'function') showStatus(reason ? `${message}：${reason}` : message, true);
+}
+
+// 右クリックメニューの実行。非同期の処理も待ち、失敗を握り潰さずに原因つきで表示する。
+async function _outlinerRunMenuAction(action, event, label) {
+  try {
+    return await action(event);
+  } catch (error) {
+    if (typeof console !== 'undefined') console.error('[outliner menu] 実行に失敗', error);
+    _outlinerReportFailure(label ? `「${label}」を実行できませんでした` : '操作を実行できませんでした', error);
+    return undefined;
+  }
+}
+
+// 複数項目の複製。部分失敗も件数と最初の原因を返し、表示で握り潰さない。
+// フォルダパネルが同じフォルダを開いていれば、そのフォルダを読み直す（ツリーでの作成・改名・削除・複製・移動を
+// フォルダパネルにもすぐ出す。以前は次の読み直しまで出ず、改名・削除は出ないままだった: 2026-11-22 M-014 横断の検査）。
+function _outlinerFolderPanelShows(folderPaths) {
+  if (typeof state === 'undefined' || state.view !== 'folder' || typeof _folderPath === 'undefined' || !_folderPath) return false;
+  const current = String(_folderPath).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  return (folderPaths || []).some(path => {
     const p = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
     return !!p && (p === current || current.endsWith('/' + p) || p.endsWith('/' + current));
   });
@@ -49,7 +89,9 @@ async function _outlinerSyncFolderChildren(folderPath) {
   for (const item of ordered) {
     if (!item?.path) continue;
     let node = existing.get(item.path);
+    if (node?._nodeData?.provider_id && item.provider_id && node._nodeData.provider_id !== item.provider_id) node = null;
     if (!node) node = createTreeNodeFromBrowse(item);
+    else if (item.provider_id) node._nodeData.provider_id = item.provider_id;
     keep.add(node);
     const next = previous ? previous.nextSibling : container.firstChild;
     if (node !== next) container.insertBefore(node, next);
@@ -71,9 +113,21 @@ async function _outlinerSyncFoldersOrReload(folderPaths, options = {}) {
     try { if (!(await _outlinerSyncFolderChildren(path))) ok = false; }
     catch (error) { console.warn('[outliner] 差分の反映に失敗しました', error); ok = false; }
   }
+  if (!ok && options.reload === false) return false;
   if (!ok && typeof loadOutliner === 'function') await loadOutliner();
   if (options.panelAlreadyReflected?.() !== true) await _outlinerRefreshFolderPanelFor(unique);
   return ok;
+}
+
+async function _outlinerTrySyncMoveFolders(folderPaths, { panelUpdated } = {}) {
+  if (!folderPaths.length || folderPaths.some(path => !path)) return false;
+  const hasVirtualFolder = folderPaths.some(path => {
+    const node = _findTreeNodeByPath(path);
+    return node?.closest('.tree-children[data-virtual="true"]')
+      || node?.querySelector(':scope > .tree-children[data-virtual="true"]');
+  });
+  if (hasVirtualFolder) return false;
+  return _outlinerSyncFoldersOrReload(folderPaths, { reload: false, panelAlreadyReflected: () => panelUpdated === true });
 }
 
 function _outlinerParentPath(path) {
@@ -844,57 +898,3 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
     }
     _outlinerAppendMenuItem(openPanel, {
       label: '新しいウィンドウで開く', icon: 'monitor', action: () => {
-        closeTreeContextMenu();
-        if (typeof _open_app_window_js === 'function') _open_app_window_js(openUrl);
-        else window.open(openUrl, '_blank', 'width=1200,height=800,menubar=no,toolbar=no,location=no');
-      },
-    });
-    if (!isFolder && typeof openNative === 'function') {
-      const needsExternalApp = !(typeof NATIVE_TYPES !== 'undefined' && NATIVE_TYPES.has(nodeData.type));
-      addMenuItem('アプリで開く', () => {
-          closeTreeContextMenu();
-          openNative(nodeData.path);
-        }, null, needsExternalApp ? 'externalLink' : 'appWindow', openPanel);
-    }
-    if (nodeData.type === 'image') {
-      _outlinerAppendMenuItem(openPanel, {
-        label: 'ビューワーで開く', icon: 'image', action: () => {
-          closeTreeContextMenu();
-          if (typeof openViewer === 'function') openViewer('/viewer?file=' + encodeURIComponent(nodeData.path));
-        },
-      });
-      if (typeof openImageInCanvas === 'function') {
-        _outlinerAppendMenuItem(openPanel, {
-          label: 'ボードで開く', icon: 'presentation', action: () => {
-            closeTreeContextMenu();
-            openImageInCanvas(nodeData);
-          },
-        });
-      }
-    }
-    if ((nodeData.type === 'scriptnote') || (typeof isScriptNotePath === 'function' && isScriptNotePath(nodeData.path))) {
-      _outlinerAppendMenuItem(openPanel, {
-        label: 'シナリオで開く', icon: 'fileText', action: () => {
-          closeTreeContextMenu();
-          if (typeof openScenarioInScriptNote === 'function' && openScenarioInScriptNote(nodeData.path, nodeData.name || '', { fromExplorer: true })) return;
-          showStatus('シナリオエディタを開けませんでした', true);
-        },
-      });
-    } else if (nodeData.type === 'scenario') {
-      _outlinerAppendMenuItem(openPanel, {
-        label: 'シナリオへ取り込んで開く', icon: 'fileText', action: () => {
-          closeTreeContextMenu();
-          if (typeof openScenarioInScriptNote === 'function' && openScenarioInScriptNote(nodeData.path, nodeData.name || '', { fromExplorer: true })) return;
-          showStatus('シナリオエディタを開けませんでした', true);
-        },
-      });
-    }
-    addSep();
-  }
-
-  if (!isMulti && nodeData.path && !nodeData._isRoot
-      && typeof canShowContainedFiles === 'function' && canShowContainedFiles(nodeData)) {
-    addMenuItem('ファイル内のファイルを表示', () => {
-      closeTreeContextMenu();
-      showContainedFiles(nodeData);
-    }, null, 'files');

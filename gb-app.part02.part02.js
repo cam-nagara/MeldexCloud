@@ -1191,6 +1191,16 @@ function cfAlert(message, options) {
   });
 }
 
+// デスクトップ版／クラウド版の片方でしか使えない機能を、もう片方で実行しようとした時の
+// 共通のお知らせ。ステータスバーではなく cfAlert で、機能名と使える版だけを1行で示す。
+// availableOn: 'desktop'（既定）| 'cloud'
+function showSurfaceUnavailable(featureName, availableOn) {
+  const where = availableOn === 'cloud' ? 'クラウド版' : 'デスクトップ版';
+  const feature = String(featureName ?? '').trim() || 'この機能';
+  return cfAlert(`${feature}は${where}で利用できます`, { support: false });
+}
+window.showSurfaceUnavailable = showSurfaceUnavailable;
+
 // カスタムconfirmダイアログ（confirm()の代替、画面中央モーダル）
 // options: { danger?: boolean, okLabel?: string, cancelLabel?: string, extraNode?: Node }
 // extraNode: メッセージ本文とボタン列の間に挿入する追加DOM要素（呼び出し元が

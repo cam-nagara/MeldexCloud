@@ -65,7 +65,7 @@
     return phase;
   }
 
-  function _detailText(operation) {
+  function _detailText(operation, options) {
     const state = _statusLabel(operation);
     const outcome = operation.error || operation.summary;
     if (outcome) return state && !_text(outcome).includes(state) ? state + ' · ' + outcome : outcome;
@@ -83,6 +83,11 @@
     } else if (operation.processed > 0) {
       parts.push(operation.processed + '件確認済み');
     }
+    // 処理中の対象（ファイル移動の「移動元 → 移動先」）は件数のすぐ後ろへ続ける。
+    if (operation.target && !options?.withoutTarget) {
+      if (parts.length) parts[parts.length - 1] += ' — ' + operation.target;
+      else parts.push(operation.target);
+    } else if (operation.target && parts.length) parts[parts.length - 1] += ' — ';
     if (operation.currentItem) parts.push(operation.currentItem);
     if (operation.message) {
       const prefix = messageHasPhase ? _text(operation.phase).match(/^(?:停滞|外部待機):\s*/) : null;
@@ -410,7 +415,19 @@
     if (detailText) {
       const detail = document.createElement('div');
       detail.className = 'meldex-operation-detail';
-      detail.textContent = detailText;
+      if (operation.target && !(operation.error || operation.summary)) {
+        // 移動元・移動先は件数の後ろに続け、2行までに収める。長いパスは共通の中略
+        // （先頭…ファイル名）で縮めてあり、全文は共通のツールチップに出す。説明の高さは変えない。
+        const rest = _detailText(operation, { withoutTarget: true });
+        const target = document.createElement('span');
+        target.className = 'meldex-operation-target';
+        target.textContent = operation.target;
+        if (operation.targetTitle) target.setAttribute('data-gb-tooltip', operation.targetTitle);
+        if (rest) detail.append(document.createTextNode(rest));
+        detail.appendChild(target);
+      } else {
+        detail.textContent = detailText;
+      }
       row.appendChild(detail);
     }
 

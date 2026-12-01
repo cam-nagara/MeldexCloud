@@ -161,7 +161,7 @@
       if ((generations.get(key) || 0) !== generation) return { ok: false, skipped: true };
       store.put({ path: key, filePath: safePath, scope, content: String(content || ''), savedAt, lastSyncedAt: String(lastSyncedAt || '') });
       _prune(store, scope).catch(() => {});
-      return { ok: true, path: safePath, savedAt };
+      return { ok: true, path: safePath, savedAt, storageKey: key };
     }).then(result => {
       if (result?.ok) sessionDraftKeys.add(key);
       return result;
@@ -283,8 +283,11 @@
     });
   }
 
-  async function markSynced(path, expectedContent) {
-    const key = _draftStorageKey(path);
+  async function markSynced(path, expectedContent, storageKey) {
+    // 競合ダイアログの再読込では、保存前のworkspace/scopeを持つ下書きを
+    // openPage()後の現在scopeからは再構成できない。saveDraft()が返した
+    // storageKeyを渡された場合は、その実キーだけを本文照合つきで消す。
+    const key = String(storageKey || _draftStorageKey(path));
     // 保存完了より遅い退避タイマーが、保存済み本文を下書きへ戻さない。
     // 新しい入力の予約は下の内容照合で保持する。
     if (expectedContent !== undefined && timers.has(key)) {

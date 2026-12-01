@@ -136,7 +136,7 @@
       try {
         if (typeof provider.readBytesSnapshot === 'function') {
           const snapshot = await provider.readBytesSnapshot(filePath, options);
-          return { bytes: snapshot.bytes, etag: String(snapshot.revision || '') };
+          return { bytes: snapshot.bytes, etag: String(snapshot.revision || ''), providerId: snapshot.providerId };
         }
         if (typeof provider.readBytesFresh === 'function') {
           const snapshot = await provider.readBytesFresh(filePath);

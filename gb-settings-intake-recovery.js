@@ -10,7 +10,8 @@
   const ENDPOINT = '/sheet-entry/intake-recovery';
 
   function esc(value) {
-    return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    // 共通のHTMLエスケープ（gb-escape.js）を使う。
+    return global.MeldexEscape.html(value ?? '');
   }
 
   function help(text, e2eId) {

@@ -29,6 +29,7 @@ const ANNOTATION_EXT_KEYS = [
 ];
 const ANNOTATION_UPDATE_KEYS = [
   'data', 'color', 'opacity', 'shape', 'type',
+  'target_provider_id', 'target_provider_rev', 'provider_id', 'provider_rev',
   ...ANNOTATION_EXT_KEYS,
 ];
 
@@ -108,6 +109,14 @@ function _mergeAnnotationRecord(existing, body, options) {
     record.target_id = body.target_id || (record.target_path ? _fnvFileId(record.target_path) : '');
   }
   if (body && Object.prototype.hasOwnProperty.call(body, 'target_id')) record.target_id = String(body.target_id || '');
+  if (body && (Object.prototype.hasOwnProperty.call(body, 'target_provider_id')
+      || Object.prototype.hasOwnProperty.call(body, 'provider_id'))) {
+    record.target_provider_id = String(body.target_provider_id || body.provider_id || '').trim();
+  }
+  if (body && (Object.prototype.hasOwnProperty.call(body, 'target_provider_rev')
+      || Object.prototype.hasOwnProperty.call(body, 'provider_rev'))) {
+    record.target_provider_rev = String(body.target_provider_rev || body.provider_rev || '').trim();
+  }
   if (body && Object.prototype.hasOwnProperty.call(body, 'type')) record.type = String(body.type || 'stroke');
   if (body && Object.prototype.hasOwnProperty.call(body, 'shape')) record.shape = String(body.shape || '');
   if (body && Object.prototype.hasOwnProperty.call(body, 'data')) record.data = _annotationJsonField(body.data, {});
@@ -207,6 +216,19 @@ async function _writeAnnotationRecord(provider, record, options = {}) {
     record.target_path || record.path || '',
   );
   const kind = window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS;
+  // provider id is an optimization only when it was proven at the write
+  // boundary.  Never let a caller bind an annotation to a reused path by
+  // trusting an arbitrary id/revision pair.
+  if (options.verifyProviderIdentity === true && record.target_provider_id) {
+    const verified = await _annotationTargetResolver().freshProviderIdentity(provider, record.target_path || record.path || '');
+    if (verified.id !== String(record.target_provider_id).trim()
+        || (record.target_provider_rev && verified.rev !== String(record.target_provider_rev).trim())) {
+      const error = new Error('アノテート対象のprovider identityが現在のファイルと一致しません');
+      error.status = 409; error.code = 'annotation_target_provider_mismatch'; throw error;
+    }
+    record.target_provider_id = verified.id;
+    record.target_provider_rev = verified.rev;
+  }
   let saveOptions;
   if (options.expectedModified) {
     let current = await adapter.load(kind, docId);
@@ -335,6 +357,13 @@ async function _coverAnnotationIndexBatch(provider, scope, kind) {
     complete = readbackGeneration === generation;
   }
   const next = { cursor: page.cursor || '', revision: generation, complete };
+  // A generation-confirmed, genuinely empty first page is a complete empty
+  // scope.  Do not create an index document just to record that there are no
+  // annotation documents; legacy event records are still scanned by the
+  // caller below.  The marker also lets the caller avoid a second index read.
+  if (complete && coverage.indexAbsent && !coverage.cursor && Array.isArray(page.entries) && page.entries.length === 0) {
+    return { ...next, empty: true };
+  }
   await resolver.indexCoverBatch(scope.adapter, kind, rows, next);
   return next;
 }
@@ -362,19 +391,33 @@ async function _listAnnotationRecords(provider, query) {
   const seenIds = new Set();
   const scopeOwnersById = new Map();
   let scopes;
-  try { scopes = await _annotationScopes(provider); } catch (error) { throw _annotationUnavailable(error, 'scope解決'); }
+  try {
+    // Always enumerate the complete authorized scope set. Nested/shared
+    // management roots may contain typed tombstones or duplicate IDs, so a
+    // path-derived single-scope shortcut is not safe for reads or mutations.
+    scopes = await _annotationScopes(provider);
+  } catch (error) { throw _annotationUnavailable(error, 'scope解決'); }
   for (const scope of scopes) {
+    if (query?.scopeDescriptor && typeof scope.adapter?.describe === 'function') {
+      const actual = await scope.adapter.describe();
+      const expected = query.scopeDescriptor;
+      if (String(actual?.boundary || '') !== String(expected?.boundary || '')
+          || String(actual?.namespace_kind || '') !== String(expected?.namespace_kind || '')
+          || String(actual?.management_root || '') !== String(expected?.management_root || '')) continue;
+    }
     let stored = [];
     let knownIds = null;
     try {
       const kind = contract.SystemStorageKind.ANNOTATIONS;
-      if (query && (query.bulk || query.annId || query.targetId || query.targetPath)) {
+      if (query && (query.bulk || query.annId || query.targetId || query.targetPath || query.providerId)) {
         const coverage = await _ensureAnnotationIndexCoverage(provider, scope, kind);
         if (!coverage.complete) {
           const error = new Error('アノテートmetadata indexを構築中です。再試行してください');
           error.status = 503; error.code = 'annotation_index_incomplete'; throw error;
         }
-        const selection = await _annotationTargetResolver().indexSelection(scope.adapter, kind, query);
+        const selection = coverage.empty
+          ? { ids: [], knownIds: [] }
+          : await _annotationTargetResolver().indexSelection(scope.adapter, kind, query);
         const ids = selection.ids;
         knownIds = selection.knownIds;
         for (const id of ids) {
@@ -431,6 +474,17 @@ async function _listAnnotationRecords(provider, query) {
           const error = new Error('同じアノテートIDが複数の管理スコープに存在します');
           error.status = 409; error.code = 'annotation_scope_ambiguous'; throw error;
         }
+        if (query?.providerId && query.includeLegacyPath
+            && !payload.target_provider_id && !payload.target_canonical?.provider_id
+            && _normalizeFolderPath(payload.target_path || '') === _normalizeFolderPath(query.targetPath || '')) {
+          const alias = window.MeldexCloudPathAlias;
+          if (typeof alias?.hasDifferentIdentity === 'function') {
+            const different = await alias.hasDifferentIdentity(
+              provider, _annotationTargetResolver().sourcePath(payload.target_path), query.providerId,
+            );
+            if (different) continue;
+          }
+        }
         records.push(payload); seenIds.add(id);
       }
     }
@@ -448,7 +502,19 @@ async function _listAnnotationRecords(provider, query) {
     const id = entry.name.slice(0, -5);
     if (seenIds.has(id)) continue;
     const record = await _readJsonSafe(provider, _annotationPath(id), null);
-    if (record?.id) records.push(record);
+    if (!record?.id) continue;
+    if (query?.providerId) {
+      if (!query.includeLegacyPath
+          || _normalizeFolderPath(record.target_path || '') !== _normalizeFolderPath(query.targetPath || '')) continue;
+      const alias = window.MeldexCloudPathAlias;
+      if (typeof alias?.hasDifferentIdentity === 'function') {
+        const different = await alias.hasDifferentIdentity(
+          provider, _annotationTargetResolver().sourcePath(record.target_path), query.providerId,
+        );
+        if (different) continue;
+      }
+    }
+    records.push(record);
   }
   return records;
 }
@@ -503,7 +569,7 @@ function _annotationMatchesOrphan(record, body, cascade) {
 }
 
 function _annotationPathMatches(path, targetPath, isFolder) {
-  const normalized = _normalizeFolderPath(path);
+  const normalized = _annotationTargetResolver().sourcePath(path);
   const target = _normalizeFolderPath(targetPath);
   if (!normalized || !target) return false;
   return normalized === target || (!!isFolder && normalized.startsWith(target + '/'));
@@ -514,7 +580,8 @@ function _rewriteAnnotationPath(path, oldPath, newPath, isFolder) {
   const oldNormalized = _normalizeFolderPath(oldPath);
   const newNormalized = _normalizeFolderPath(newPath);
   if (!normalized || !oldNormalized) return normalized;
-  if (normalized === oldNormalized) return newNormalized;
+  const source = _annotationTargetResolver().sourcePath(normalized);
+  if (source === oldNormalized) return newNormalized + normalized.slice(source.length);
   if (isFolder && normalized.startsWith(oldNormalized + '/')) return newNormalized + normalized.slice(oldNormalized.length);
   return normalized;
 }
@@ -530,6 +597,7 @@ async function _updateAnnotationsForPathMutation(provider, event) {
   const plan = Array.isArray(event?.annotationPlan)
     ? event.annotationPlan
     : await _prepareAnnotationsForPathMutation(provider, { oldPath, newPath, isFolder, action });
+  const rebound = new Set();
   for (const prepared of plan) {
     const record = prepared.record;
     let changed = false;
@@ -548,7 +616,7 @@ async function _updateAnnotationsForPathMutation(provider, event) {
       const saved = await _annotationTargetResolver().markStoredRecordOrphan({
         adapter: prepared.scope.adapter,
         kind: window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS,
-        documentId: String(record.id), oldPath,
+        documentId: String(record.id), oldPath: record.target_path,
       });
       await _annotationTargetResolver().indexUpsert(
         prepared.scope.adapter, window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS, saved.payload,
@@ -560,11 +628,17 @@ async function _updateAnnotationsForPathMutation(provider, event) {
         const nextTargetPath = _rewriteAnnotationPath(record.target_path, oldPath, newPath, isFolder);
         if (nextTargetPath !== _normalizeFolderPath(record.target_path)) {
           if (record.target_identity) {
-            await _annotationTargetResolver().rebindClaimAfterMove({
-              provider, adapter: prepared.scope.adapter, boundary: prepared.boundary,
-              targetIdentity: record.target_identity, oldPath: record.target_path,
-              newPath: nextTargetPath, oldProviderIdentity: prepared.oldProviderIdentity,
-            });
+            const resolver = _annotationTargetResolver();
+            const key = JSON.stringify([prepared.boundary, record.target_identity, resolver.sourcePath(record.target_path),
+              resolver.sourcePath(nextTargetPath), prepared.oldProviderIdentity]);
+            if (!rebound.has(key)) {
+              await resolver.rebindClaimAfterMove({
+                provider, adapter: prepared.scope.adapter, boundary: prepared.boundary,
+                targetIdentity: record.target_identity, oldPath: record.target_path,
+                newPath: nextTargetPath, oldProviderIdentity: prepared.oldProviderIdentity,
+              });
+              rebound.add(key);
+            }
           }
           const saved = await _annotationTargetResolver().rewriteStoredRecordAfterMove({
             adapter: prepared.scope.adapter,
@@ -604,13 +678,23 @@ async function _prepareAnnotationsForPathMutation(provider, event) {
   const action = String(event?.action || 'move');
   const isFolder = !!event?.isFolder;
   if (!oldPath) return [];
-  const records = await _listAnnotationRecords(provider, { targetPath: oldPath, folderPrefix: isFolder });
+  const records = await _listAnnotationRecords(provider, {
+    targetPath: oldPath, folderPrefix: isFolder, includePdfPages: true, allMatches: true,
+  });
   const plan = [];
+  const scopesBySource = new Map(), proofsBySource = new Map();
   for (const record of records) {
     if (!_annotationPathMatches(record.target_path, oldPath, isFolder)) continue;
+    const resolver = _annotationTargetResolver();
+    const source = resolver.sourcePath(record.target_path);
     let scope;
-    try { scope = await window.MeldexDropboxManagementRootResolver.resolveManagementScopeForPath(provider, record.target_path); }
-    catch (error) { throw _annotationUnavailable(error, '移動scope解決'); }
+    try {
+      scope = scopesBySource.get(source);
+      if (!scope) {
+        scope = await window.MeldexDropboxManagementRootResolver.resolveManagementScopeForPath(provider, source);
+        scopesBySource.set(source, scope);
+      }
+    } catch (error) { throw _annotationUnavailable(error, '移動scope解決'); }
     const boundary = scope.adapter?.describe?.().boundary;
     if (!boundary) throw _annotationUnavailable(new Error('adapter boundary missing'), '移動scope解決');
     const kind = window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS;
@@ -628,7 +712,10 @@ async function _prepareAnnotationsForPathMutation(provider, event) {
       await _annotationTargetResolver().indexUpsert(scope.adapter, kind, stored.payload);
       Object.assign(record, stored.payload);
     }
-    const oldProviderIdentity = await _annotationTargetResolver().freshProviderIdentity(provider, record.target_path);
+    if (!proofsBySource.has(source)) {
+      proofsBySource.set(source, await resolver.freshProviderIdentity(provider, source));
+    }
+    const oldProviderIdentity = proofsBySource.get(source);
     plan.push({ record, scope, boundary, oldProviderIdentity });
   }
   return plan;

@@ -1,3 +1,29 @@
+  let timedOut = false;
+  let onExternalAbort = null;
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      // 理由付きabortはfetchが通常Errorを投げるため、呼び出し元キャンセルを
+      // 通信障害と誤判定しないよう内部signalは標準AbortErrorへ正規化する。
+      controller.abort();
+    } else {
+      onExternalAbort = () => controller.abort();
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timeoutId = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+  try {
+    const response = await fetch(url, { ...fetchOpts, signal: controller.signal });
+    return consumeResponse ? await consumeResponse(response) : response;
+  } catch (e) {
+    if (_gbAppApiFetchIsAbortError(e) && timedOut) {
+      const timeoutErr = new Error(`HTTPリクエストがタイムアウトしました(${Math.round(timeoutMs / 1000)}秒): ${url}`);
+      timeoutErr.name = 'AbortError';
+      timeoutErr.isTimeout = true;
+      throw timeoutErr;
+    }
+    throw e;
+  } finally {
+    clearTimeout(timeoutId);
     if (externalSignal && onExternalAbort) externalSignal.removeEventListener('abort', onExternalAbort);
   }
 }
@@ -137,6 +163,14 @@ async function apiFetch(path, opts) {
     try {
       releaseLane = await _gbAppApiFetchAcquireLane(path, opts);
       let requestOpts = opts;
+      if (method === 'GET' && typeof opts?.onBrowsePreview === 'function') {
+        requestOpts = {
+          ...opts,
+          onBrowsePreview: items => {
+            if (cacheGeneration === _gbAppApiFetchCacheGeneration) opts.onBrowsePreview(items);
+          },
+        };
+      }
       let retriedAfterMutation = false;
       while (true) {
         const requestedTimeout = Number(requestOpts?.timeoutMs);
@@ -187,7 +221,7 @@ async function apiFetch(path, opts) {
         // 呼び出し元へ返さない。アプリ内キャッシュを迂回して1回だけ取り直す。
         if (browseCacheKey && !retriedAfterMutation && cacheGeneration !== _gbAppApiFetchCacheGeneration) {
           retriedAfterMutation = true;
-          requestOpts = { ...(opts || {}), skipBrowseCache: true, cache: 'reload' };
+          requestOpts = { ...(opts || {}), onBrowsePreview: undefined, skipBrowseCache: true, cache: 'reload' };
           continue;
         }
         if (backendPerf && data && typeof data === 'object') {
@@ -199,7 +233,7 @@ async function apiFetch(path, opts) {
           } catch {}
         }
         window.MeldexSaveSafety?.reportApiSuccess?.(path, requestOpts, data);
-        if (method !== 'GET') {
+        if (_gbAppApiFetchMutatesBrowse(path, method)) {
           _gbAppApiFetchInvalidateReadCaches();
         } else if (browseCacheKey && cacheGeneration === _gbAppApiFetchCacheGeneration) {
           _gbAppApiFetchRememberBrowse(browseCacheKey, data);
@@ -729,6 +763,14 @@ function _apiMergeLockRejectedResults(result, order) {
 
 apiFetch = async function(path, opts) {
   opts = opts || {};
+  // ファイル移動の進捗に、送る直前の移動元と移動先を出す（全ての移動の入口が通る）。
+  if (String(opts.method || 'GET').toUpperCase() === 'POST') {
+    const moveRoute = String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '');
+    if (moveRoute === '/outliner/move' || moveRoute === '/outliner/move-batch') {
+      try { window.MeldexImportProgress?.noteMoveRequest?.(moveRoute, _apiLockJsonBody(opts)); }
+      catch (error) { console.warn('[Meldex] 移動の進捗表示を更新できませんでした', error); }
+    }
+  }
   const lockCandidatePaths = _apiLockWriteCandidatePaths(path, opts);
   // まとめての移動・削除で、ロックを取れなかった項目を外した後の対象（外していなければ上と同じ）
   let sentLockCandidatePaths = lockCandidatePaths;
@@ -769,7 +811,7 @@ apiFetch = async function(path, opts) {
     && String(opts.method || 'GET').toUpperCase() === 'PUT'
     && String(path).split('?')[0].replace(/^\/api(?=\/|$)/, '') === '/db-metadata' ? _apiLockJsonBody(opts) : null;
   const deferredCommittedUnlock = !!schemaBody || entityCreate || (String(opts.method || 'GET').toUpperCase() === 'POST'
-    && ['/outliner/add', '/outliner/duplicate', '/outliner/save-as'].includes(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '')));
+    && ['/outliner/add', '/outliner/duplicate', '/outliner/save-as', '/outliner/move', '/outliner/move-batch'].includes(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '')));
   let mutationSucceeded = false;
   try {
     if (activeLocks?.beforeApiFetch) {
@@ -791,7 +833,13 @@ apiFetch = async function(path, opts) {
       && result.operation_id === schemaBody.operation_id
       && Number.isSafeInteger(schemaBody.expected_schema_revision) && Number.isSafeInteger(result.schema_revision)
       && result.schema_revision === schemaBody.expected_schema_revision + 1
-      : !entityCreate || !!(result?.entry_id && result?.path);
+      : entityCreate ? !!(result?.entry_id && result?.path)
+      // A move returns after its physical commit and durable record. Its
+      // short lease is released afterwards; a following Undo waits for it.
+      : String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '') === '/outliner/move' ? result?.ok === true
+      : String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '') === '/outliner/move-batch'
+        ? Array.isArray(result?.results) && result.results.some(row => row?.ok)
+      : true;
     if (lockRejectedOrder) result = _apiMergeLockRejectedResults(result, lockRejectedOrder);
     if (result?.history_sync_pending) {
       if (typeof showStatus === 'function') showStatus('本文は保存しました。変更履歴は接続回復後に同期します', true);
@@ -850,51 +898,3 @@ async function _syncMyTeamProfile() {
       const workspaces = typeof window.MeldexWorkspaces?.load === 'function'
         ? await window.MeldexWorkspaces.load({ force: true })
         : [];
-      for (const workspace of workspaces || []) {
-        if (!workspace?.id) continue;
-        try {
-          await apiPost('/workspaces/' + encodeURIComponent(workspace.id) + '/sync-profile', teamPayload({ workspace_id: workspace.id }), { silentError: true });
-        } catch (error) {
-          console.warn('[team-profile] ワークスペースのプロフィール同期を保留しました:', error);
-        }
-      }
-      await window.MeldexWorkspaces?.load?.({ force: true });
-    } catch {}
-  };
-  // 全ソースフォルダに対応する管理レコードへ同期
-  try {
-    const roots = await apiFetch('/outliner-roots').catch(() => []);
-    const visibleRoots = roots.filter(r => r.visible && r.path);
-    if (visibleRoots.length === 0) {
-      // ソースフォルダなし → デフォルトvaultに対応する管理レコードへ同期
-      const role = await syncFolderProfile();
-      if (role) _myTeamRole = role;
-      await syncWorkspaceProfiles();
-      return;
-    }
-    for (const root of visibleRoots) {
-      const role = await syncFolderProfile(root.path);
-      if (role) _myTeamRoles[root.path] = role;
-    }
-    // デフォルトロール = 最初の可視ソースフォルダのロール
-    const firstRole = _myTeamRoles[visibleRoots[0].path];
-    if (firstRole) _myTeamRole = firstRole;
-    await syncWorkspaceProfiles();
-  } catch {}
-}
-
-let _startupSplashHidden = false;
-function _notifyStartupReady() {
-  if (typeof apiPost !== 'function') return;
-  void apiPost('/startup-ready', {}, { silentError: true }).catch(() => {});
-}
-
-function _hideStartupSplash() {
-  if (_startupSplashHidden) return;
-  _startupSplashHidden = true;
-  _notifyStartupReady();
-  window._meldexStartupReady = true;
-  const splash = document.getElementById('gb-splash');
-  if (splash) {
-    splash.style.pointerEvents = 'none';
-    splash.style.transition = 'opacity 0.3s';

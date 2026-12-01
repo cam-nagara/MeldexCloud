@@ -2,16 +2,113 @@
   const _CLOUD_COPY_COMPLETED_LIMIT = 512;
   const _cloudCopyFlights = new Map();
   const _cloudImageJournalDocumentId = 'cloud-created-image-identities';
+  const _cloudMoveJournalDocumentId = 'cloud-file-moves';
+  const _CLOUD_MOVE_OPERATION = 'cloud-file-move';
+
+  // Moves whose path updates wait for the recovery worker, as seen by this tab
+  // (its own deferred responses and the worker's pending listing). Readers use
+  // it to include the not-yet-relocated path of a moved file without reading
+  // the journal while nothing is pending.
+  const _pendingDeferredMoves = new Map();
+
+  function _rememberPendingMove(operationId, scope, intent) {
+    const source = _normalizeMovePath(intent?.source);
+    const destination = _normalizeMovePath(intent?.destination);
+    if (!operationId || !intent?.provider_id || !source || !destination) return;
+    let boundary = '';
+    try { boundary = String(JSON.parse(intent.alias_scope || '[]')[1] || ''); } catch (_) { boundary = ''; }
+    _pendingDeferredMoves.set(operationId, { scope: String(scope || ''), providerId: String(intent.provider_id),
+      isFolder: intent.kind === 'directory', source, destination, boundary });
+  }
+
+  function _notePendingDeferredMoves(records, scope = '') {
+    for (const record of records || []) {
+      const intent = record?.intent;
+      if (record?.operation !== _CLOUD_MOVE_OPERATION || intent?.aftercare_deferred !== true
+          || !['prepared', 'awaiting_proof'].includes(record.state) || !intent.provider_id) continue;
+      _rememberPendingMove(record.operation_id, scope || record.scope_id, intent);
+    }
+  }
+
+  // The move route records a physically committed move whose related
+  // updates continue after the response (in this tab or the worker).
+  function _notePendingMove(operationId, scope, intent) {
+    _rememberPendingMove(String(operationId || ''), scope, intent);
+  }
+
+  function _normalizeMovePath(path) { return String(path || '').replace(/^\/+|\/+$/g, ''); }
+
+  // Previous locations of the file `providerId` (now at `path`) whose
+  // path-bound records may not be relocated yet: its own pending moves, and
+  // pending moves of a folder containing it.
+  async function _pendingDeferredMovePaths(provider, providerId, path = '') {
+    const current = _normalizeMovePath(path);
+    const rows = [..._pendingDeferredMoves.values()].filter(row => (!row.isFolder && row.providerId === String(providerId || ''))
+      || (row.isFolder && current && [row.source, row.destination].some(base => current.startsWith(base + '/'))));
+    if (!rows.length) return [];
+    const scope = await _cloudJournalScope(provider, _CLOUD_MOVE_OPERATION);
+    const paths = [];
+    for (const row of rows.filter(entry => entry.scope === scope)) {
+      if (!row.isFolder) { paths.push(row.source, row.destination); continue; }
+      for (const [from, to] of [[row.source, row.destination], [row.destination, row.source]]) {
+        if (current.startsWith(from + '/')) paths.push(to + current.slice(from.length));
+      }
+    }
+    return [...new Set(paths)];
+  }
+
+  // Folder moves whose compatibility alias is not published yet, as alias
+  // rows bound to the storage boundary recorded before the physical move.
+  function _pendingFolderAliasRows() {
+    return [..._pendingDeferredMoves.values()].filter(row => row.isFolder && row.boundary).map(row => ({
+      old_path: row.source, new_path: row.destination, provider_id: row.providerId,
+      boundary: row.boundary, is_folder: true, pending: true,
+    }));
+  }
 
   function _cloudCopyJournalDocumentId(operation) {
+    if (operation === _CLOUD_MOVE_OPERATION) return _cloudMoveJournalDocumentId;
     return operation === 'created-cloud-image-identity' ? _cloudImageJournalDocumentId : undefined;
   }
 
+  function _cloudMoveJournalKind() {
+    const kind = window.MeldexSystemStorage?.SystemStorageKind?.BATCH_FILE_OPERATIONS;
+    if (!kind) throw new Error('Cloud移動の保存種別を利用できません');
+    return kind;
+  }
+
+  function _cloudJournalScope(provider, operation) {
+    return operation === _CLOUD_MOVE_OPERATION
+      ? _managementScopeIdentity(provider, _cloudMoveJournalKind())
+      : _folderLinksManagementScope(provider);
+  }
+
+  function _normalizeCloudJournalOperations(raw, operation) {
+    return _normalizeOutlinerOperations(raw, operation === _CLOUD_MOVE_OPERATION);
+  }
+
   async function _readCloudCopyJournal(provider, operation, writeSession = null) {
+    if (operation === _CLOUD_MOVE_OPERATION) {
+      const { payload } = await _readManagementPayload(provider, _cloudMoveJournalKind(), _cloudMoveJournalDocumentId, writeSession || {});
+      return { outliner_operations: _normalizeCloudJournalOperations(payload?.outliner_operations, operation) };
+    }
     return _folderLinksStateForProvider(provider, _cloudCopyJournalDocumentId(operation), writeSession);
   }
 
-  async function _updateCloudCopyJournal(provider, operation, updater, writeSession = null) {
+  async function _updateCloudCopyJournal(provider, operation, updater, writeSession = null, expectedScope = null) {
+    if (operation === _CLOUD_MOVE_OPERATION) {
+      // Batch callers resolve the management boundary once before hashing all
+      // entries. Reuse that snapshot here, but keep the CAS callback check
+      // below: an account/workspace switch during hashing must still abort.
+      const scope = expectedScope || await _cloudJournalScope(provider, operation);
+      return _writeManagementPayload(provider, _cloudMoveJournalKind(), _cloudMoveJournalDocumentId, async current => {
+        if (scope !== await _cloudJournalScope(provider, operation)) throw new Error('Cloud移動の保存先が変わりました');
+        const state = { outliner_operations: _normalizeCloudJournalOperations(current?.outliner_operations, operation) };
+        const records = _normalizeCloudJournalOperations(updater(state).outliner_operations, operation);
+        if (records.some(record => record.scope_id !== scope)) throw new Error('Cloud移動の記録が管理範囲と一致しません');
+        return { version: 1, outliner_operations: records };
+      }, 5, writeSession || {});
+    }
     if (!writeSession) return _updateFolderLinksStateForProvider(provider, updater, _cloudCopyJournalDocumentId(operation));
     // Only live copies of the same provider/scope/document share this session.
     // Collect updates that are already waiting when the fresh base arrives;
@@ -67,11 +164,17 @@
   }
 
   async function _cloudCopyIdentity(provider, operationId, operation, payload) {
-    const scope = await _folderLinksManagementScope(provider);
+    const scope = await _cloudJournalScope(provider, operation);
+    if (!scope) throw new Error('Cloudファイル操作の保存境界を識別できません');
+    return _cloudCopyIdentityForScope(operationId, operation, payload, scope,
+      _cloudCopyFlights.get(`${scope}\u0000${operationId}`)?.writeSession || null);
+  }
+
+  async function _cloudCopyIdentityForScope(operationId, operation, payload, scope, writeSession = null) {
     if (!scope) throw new Error('Cloudファイル操作の保存境界を識別できません');
     const key = `${scope}\u0000${operationId}`;
-    return { scope, fingerprint: await _cloudCopyDigest(scope, operation, payload), key,
-      writeSession: _cloudCopyFlights.get(key)?.writeSession || null };
+    const session = writeSession || _cloudCopyFlights.get(key)?.writeSession || null;
+    return { scope, fingerprint: await _cloudCopyDigest(scope, operation, payload), key, writeSession: session };
   }
 
   function _assertCloudCopyRecord(record, operationId, operation, identity) {
@@ -119,31 +222,73 @@
   async function _loadCloudCopyOperation(provider, operationId, operation, payload, identity = null) {
     const resolved = identity || await _cloudCopyIdentity(provider, operationId, operation, payload);
     const state = await _readCloudCopyJournal(provider, operation, resolved.writeSession);
-    const record = _normalizeOutlinerOperations(state.outliner_operations)
+    const record = _normalizeCloudJournalOperations(state.outliner_operations, operation)
       .find(row => row.operation_id === operationId) || null;
     _assertCloudCopyRecord(record, operationId, operation, resolved);
     return record;
   }
 
-  async function _listPreparedCloudCopyOperations(provider, operation, limit = 50) {
-    const bounded = Math.max(1, Math.min(50, Number(limit) || 50));
-    const scope = await _folderLinksManagementScope(provider);
+  async function _findCloudCopyOperation(provider, operationId, operation) {
+    const scope = await _cloudJournalScope(provider, operation);
     if (!scope) throw new Error('Cloudファイル操作の保存境界を識別できません');
     const state = await _readCloudCopyJournal(provider, operation);
-    return _normalizeOutlinerOperations(state.outliner_operations)
+    const record = _normalizeCloudJournalOperations(state.outliner_operations, operation)
+      .find(row => row.operation_id === operationId && row.operation === operation && row.scope_id === scope);
+    return record ? structuredClone(record) : null;
+  }
+
+  async function _findCloudMoveAliasIntents(provider, sourcePath, aliasScope) {
+    const operation = _CLOUD_MOVE_OPERATION;
+    const scope = await _cloudJournalScope(provider, operation);
+    if (!scope) throw new Error('Cloud移動の保存境界を識別できません');
+    const state = await _readCloudCopyJournal(provider, operation);
+    if (scope !== await _cloudJournalScope(provider, operation)) {
+      throw new Error('旧パスの照合中にCloud移動の保存先が変わりました');
+    }
+    return state.outliner_operations
+      .filter(row => row.scope_id === scope && row.intent.source === sourcePath
+        && row.intent.kind === 'file' && row.intent.alias_scope === aliasScope)
+      .map(row => ({ destination: row.intent.destination, providerId: row.intent.provider_id,
+        completed: row.state === 'completed' || row.intent.reference_rewrite_pending === true }));
+  }
+
+  async function _listPreparedCloudCopyOperations(provider, operation, limit = 50, afterOperationId) {
+    const bounded = Math.max(1, Math.min(50, Number(limit) || 50));
+    const scope = await _cloudJournalScope(provider, operation);
+    if (!scope) throw new Error('Cloudファイル操作の保存境界を識別できません');
+    const state = await _readCloudCopyJournal(provider, operation);
+    const prepared = _normalizeCloudJournalOperations(state.outliner_operations, operation)
       .filter(record => (record.state === 'prepared' || record.state === 'awaiting_proof')
         && (!operation || record.operation === operation)
-        && record.scope_id === scope)
-      .slice(0, bounded)
-      .map(record => structuredClone(record));
+        && record.scope_id === scope);
+    const page = typeof afterOperationId === 'string'
+      ? prepared.filter(row => row.operation_id > afterOperationId).sort((a, b) => a.operation_id.localeCompare(b.operation_id))
+      : prepared;
+    const selected = page.slice(0, bounded).map(record => structuredClone(record));
+    _notePendingDeferredMoves(selected, scope);
+    return selected;
+  }
+
+  async function _listCloudMoveReferenceBatch(provider, batchId) {
+    if (!/^[a-f0-9]{32}$/.test(String(batchId || ''))) throw new Error('一括参照更新のIDが不正です');
+    const operation = _CLOUD_MOVE_OPERATION;
+    const scope = await _cloudJournalScope(provider, operation);
+    if (!scope) throw new Error('Cloud移動の保存境界を識別できません');
+    const state = await _readCloudCopyJournal(provider, operation);
+    if (scope !== await _cloudJournalScope(provider, operation)) throw new Error('Cloudの保存先が変わりました');
+    const rows = _normalizeCloudJournalOperations(state.outliner_operations, operation).filter(record =>
+      record.operation === operation && record.scope_id === scope && record.state === 'prepared'
+      && record.intent?.reference_rewrite_pending === true && record.intent.reference_batch_id === batchId);
+    if (rows.length > 100) throw new Error('一括参照更新の記録件数が不正です');
+    return rows.map(record => structuredClone(record));
   }
 
   async function _listCompletedCloudCopyOperations(provider, operation, limit = 512) {
     const bounded = Math.max(1, Math.min(_CLOUD_COPY_COMPLETED_LIMIT, Number(limit) || 512));
-    const scope = await _folderLinksManagementScope(provider);
+    const scope = await _cloudJournalScope(provider, operation);
     if (!scope) throw new Error('Cloudファイル操作の保存境界を識別できません');
     const state = await _readCloudCopyJournal(provider, operation);
-    return _normalizeOutlinerOperations(state.outliner_operations)
+    return _normalizeCloudJournalOperations(state.outliner_operations, operation)
       .filter(record => record.state === 'completed'
         && (!operation || record.operation === operation)
         && record.scope_id === scope)
@@ -151,11 +296,26 @@
       .map(record => structuredClone(record));
   }
 
-  async function _prepareCloudCopyOperation(provider, operationId, operation, payload, intent, identity = null) {
+  async function _listCloudCopyOperationsSnapshot(provider, operation, limit = 512, writeSession = null) {
+    const bounded = Math.max(1, Math.min(_CLOUD_COPY_COMPLETED_LIMIT, Number(limit) || 512));
+    const scope = await _cloudJournalScope(provider, operation);
+    if (!scope) throw new Error('Cloudファイル操作の保存境界を識別できません');
+    const state = await _readCloudCopyJournal(provider, operation, writeSession);
+    const rows = _normalizeCloudJournalOperations(state.outliner_operations, operation).filter(row =>
+      (!operation || row.operation === operation) && row.scope_id === scope);
+    return {
+      prepared: rows.filter(row => row.state === 'prepared' || row.state === 'awaiting_proof').slice(0, bounded).map(row => structuredClone(row)),
+      completed: rows.filter(row => row.state === 'completed').slice(-bounded).map(row => structuredClone(row)),
+    };
+  }
+
+  // writeSession: a caller-owned CAS session reused by the following
+  // updateIntent of the same operation (one conditional write, no re-read).
+  async function _prepareCloudCopyOperation(provider, operationId, operation, payload, intent, identity = null, writeSession = null) {
     const resolved = identity || await _cloudCopyIdentity(provider, operationId, operation, payload);
     let selected = null;
     await _updateCloudCopyJournal(provider, operation, state => {
-      const operations = _normalizeOutlinerOperations(state.outliner_operations);
+      const operations = _normalizeCloudJournalOperations(state.outliner_operations, operation);
       const previous = operations.find(row => row.operation_id === operationId) || null;
       _assertCloudCopyRecord(previous, operationId, operation, resolved);
       selected = previous || {
@@ -167,14 +327,14 @@
       };
       return { ...state, outliner_operations: previous ? operations
         : _pruneCloudCopyOperations([...operations, selected]) };
-    }, resolved.writeSession);
+    }, resolved.writeSession || writeSession);
     return selected;
   }
 
-  async function _updateCloudCopyIntent(provider, operationId, operation, payload, intent) {
+  async function _updateCloudCopyIntent(provider, operationId, operation, payload, intent, writeSession = null) {
     const identity = await _cloudCopyIdentity(provider, operationId, operation, payload);
     await _updateCloudCopyJournal(provider, operation, state => {
-      const operations = _normalizeOutlinerOperations(state.outliner_operations);
+      const operations = _normalizeCloudJournalOperations(state.outliner_operations, operation);
       const index = operations.findIndex(row => row.operation_id === operationId);
       const previous = index < 0 ? null : operations[index];
       _assertCloudCopyRecord(previous, operationId, operation, identity);
@@ -186,13 +346,66 @@
         ...previous, state: nextState, intent: structuredClone(intent), saved_at: new Date().toISOString(),
       };
       return { ...state, outliner_operations: operations };
-    }, identity.writeSession);
+    }, identity.writeSession || writeSession);
+    _notePendingDeferredMoves([{ operation_id: operationId, operation, state: 'prepared', intent }], identity.scope);
+  }
+
+  async function _updateCloudCopyIntentsBatch(provider, operation, entries) {
+    if (!Array.isArray(entries) || !entries.length) throw new Error('Cloud batch intent is required');
+    const scope = await _cloudJournalScope(provider, operation);
+    if (!scope) throw new Error('Cloudファイル操作の保存境界を識別できません');
+    const seen = new Set();
+    const resolvedEntries = [];
+    for (const entry of entries) {
+      const operationId = String(entry?.operationId || '');
+      if (!operationId || seen.has(operationId)) {
+        const error = new Error('Cloud batch intent operation_id is duplicated or missing');
+        error.status = 409; error.meldexCode = 'journal_operation_id_duplicate';
+        throw error;
+      }
+      seen.add(operationId);
+      const resolved = await _cloudCopyIdentityForScope(operationId, operation, entry.payload, scope);
+      resolvedEntries.push({ operationId, payload: entry.payload, intent: entry.intent, resolved });
+    }
+    const scopes = new Set(resolvedEntries.map(entry => entry.resolved.scope));
+    if (scopes.size !== 1) {
+      const error = new Error('Cloud batch journal mixes management scopes');
+      error.status = 409; error.meldexCode = 'journal_scope_mixed';
+      throw error;
+    }
+    const selected = new Map();
+    await _updateCloudCopyJournal(provider, operation, state => {
+      const operations = _normalizeCloudJournalOperations(state.outliner_operations, operation);
+      const next = [...operations];
+      for (const entry of resolvedEntries) {
+        const index = next.findIndex(row => row.operation_id === entry.operationId);
+        const previous = index < 0 ? null : next[index];
+        _assertCloudCopyRecord(previous, entry.operationId, operation, entry.resolved);
+        if (!previous || (previous.state !== 'prepared' && previous.state !== 'awaiting_proof')) {
+          const error = new Error(previous?.state === 'completed'
+            ? '完了済みのCloudファイル操作履歴は更新できません'
+            : '再開可能なCloudファイル操作履歴がありません');
+          error.status = 409; error.meldexCode = previous?.state === 'completed'
+            ? 'journal_operation_completed' : 'journal_operation_not_prepared';
+          throw error;
+        }
+        const updated = {
+          ...previous,
+          intent: structuredClone(entry.intent),
+          saved_at: new Date().toISOString(),
+        };
+        next[index] = updated;
+        selected.set(entry.operationId, structuredClone(updated));
+      }
+      return { ...state, outliner_operations: next };
+    }, resolvedEntries[0].resolved.writeSession, scope);
+    return [...selected.values()];
   }
 
   async function _failCloudCopyOperation(provider, operationId, operation, payload, reason) {
     const identity = await _cloudCopyIdentity(provider, operationId, operation, payload);
     await _updateCloudCopyJournal(provider, operation, state => {
-      const operations = _normalizeOutlinerOperations(state.outliner_operations);
+      const operations = _normalizeCloudJournalOperations(state.outliner_operations, operation);
       const index = operations.findIndex(row => row.operation_id === operationId);
       const previous = index < 0 ? null : operations[index];
       _assertCloudCopyRecord(previous, operationId, operation, identity);
@@ -210,7 +423,7 @@
     const identity = await _cloudCopyIdentity(provider, operationId, operation, payload);
     let selected = null;
     await _updateCloudCopyJournal(provider, operation, state => {
-      const operations = _normalizeOutlinerOperations(state.outliner_operations);
+      const operations = _normalizeCloudJournalOperations(state.outliner_operations, operation);
       const index = operations.findIndex(row => row.operation_id === operationId);
       const previous = index < 0 ? null : operations[index];
       _assertCloudCopyRecord(previous, operationId, operation, identity);
@@ -243,7 +456,7 @@
     const identity = await _cloudCopyIdentity(provider, operationId, operation, payload);
     let selected = result;
     await _updateCloudCopyJournal(provider, operation, state => {
-      const operations = _normalizeOutlinerOperations(state.outliner_operations);
+      const operations = _normalizeCloudJournalOperations(state.outliner_operations, operation);
       const index = operations.findIndex(row => row.operation_id === operationId);
       const previous = index < 0 ? null : operations[index];
       _assertCloudCopyRecord(previous, operationId, operation, identity);
@@ -256,6 +469,90 @@
       }
       return { ...state, outliner_operations: _pruneCloudCopyOperations(operations) };
     }, identity.writeSession);
+    _pendingDeferredMoves.delete(operationId);
+    return selected;
+  }
+
+  // Batch callers prepare and complete many independent operations under one
+  // management-document CAS. Each item still keeps its own fingerprint and
+  // operation ID, so replay/Undo semantics remain per-item.
+  async function _prepareCloudCopyOperationsBatch(provider, operation, entries, writeSession = null) {
+    const prepared = new Map();
+    const completed = new Map();
+    const scope = await _cloudJournalScope(provider, operation);
+    if (!scope) throw new Error('Cloudファイル操作の保存境界を識別できません');
+    const resolvedEntries = [];
+    for (const entry of entries || []) {
+      const operationId = String(entry?.operationId || '');
+      if (!operationId) throw new Error('Cloud batch operation_id is required');
+      const resolved = await _cloudCopyIdentityForScope(operationId, operation, entry.payload, scope);
+      resolvedEntries.push({ ...entry, operationId, resolved });
+    }
+    const scopes = new Set(resolvedEntries.map(entry => entry.resolved.scope));
+    if (scopes.size > 1) {
+      const error = new Error('Cloud batch journal mixes management scopes');
+      error.status = 409; error.meldexCode = 'journal_scope_mixed';
+      throw error;
+    }
+    await _updateCloudCopyJournal(provider, operation, state => {
+      const operations = _normalizeCloudJournalOperations(state.outliner_operations, operation);
+      const next = [...operations];
+      for (const entry of resolvedEntries) {
+        const previous = next.find(row => row.operation_id === entry.operationId) || null;
+        _assertCloudCopyRecord(previous, entry.operationId, operation, entry.resolved);
+        if (previous) {
+          if (previous.state === 'completed') completed.set(entry.operationId, structuredClone(previous.result));
+          else prepared.set(entry.operationId, structuredClone(previous));
+          continue;
+        }
+        const selected = {
+          operation_id: entry.operationId, operation, fingerprint: entry.resolved.fingerprint,
+          scope_id: entry.resolved.scope, state: entry.intent?.operation_state === 'awaiting_proof' ? 'awaiting_proof' : 'prepared',
+          intent: structuredClone(entry.intent), saved_at: new Date().toISOString(),
+        };
+        next.push(selected);
+        prepared.set(entry.operationId, structuredClone(selected));
+      }
+      return { ...state, outliner_operations: _pruneCloudCopyOperations(next) };
+    }, writeSession, scope);
+    return { prepared, completed };
+  }
+
+  async function _completeCloudCopyOperationsBatch(provider, operation, entries) {
+    const selected = new Map();
+    if (!entries?.length) return selected;
+    const scope = await _cloudJournalScope(provider, operation);
+    if (!scope) throw new Error('Cloudファイル操作の保存境界を識別できません');
+    const resolvedEntries = [];
+    for (const entry of entries || []) {
+      const operationId = String(entry?.operationId || '');
+      const resolved = await _cloudCopyIdentityForScope(operationId, operation, entry.payload, scope);
+      resolvedEntries.push({ ...entry, operationId, resolved });
+    }
+    const scopes = new Set(resolvedEntries.map(entry => entry.resolved.scope));
+    if (scopes.size > 1) {
+      const error = new Error('Cloud batch journal mixes management scopes');
+      error.status = 409; error.meldexCode = 'journal_scope_mixed';
+      throw error;
+    }
+    await _updateCloudCopyJournal(provider, operation, state => {
+      const operations = _normalizeCloudJournalOperations(state.outliner_operations, operation);
+      for (const entry of resolvedEntries) {
+        const index = operations.findIndex(row => row.operation_id === entry.operationId);
+        const previous = index < 0 ? null : operations[index];
+        _assertCloudCopyRecord(previous, entry.operationId, operation, entry.resolved);
+        if (!previous) throw new Error('prepared Cloud batch operation history is missing');
+        if (previous.state === 'completed') selected.set(entry.operationId, structuredClone(previous.result));
+        else {
+          if (entry.result?.ok !== true || entry.result.operation_id !== entry.operationId) throw new Error('Cloud batch result is invalid');
+          const result = structuredClone(entry.result);
+          operations[index] = { ...previous, state: 'completed', result, saved_at: new Date().toISOString() };
+          selected.set(entry.operationId, result);
+        }
+      }
+      return { ...state, outliner_operations: _pruneCloudCopyOperations(operations) };
+    }, null, scope);
+    for (const entry of resolvedEntries) _pendingDeferredMoves.delete(entry.operationId);
     return selected;
   }
 
@@ -326,14 +623,129 @@
     return { ...record, intent };
   }
 
+  // Move transport retry state is intentionally separate from the durable copy journal.
+  // It only reuses an operation when the caller supplied a provider identity and the
+  // current authenticated storage boundary can be proven again.
+  const _moveTransportPending = new Map();
+  const _MOVE_TRANSPORT_TTL_MS = 10 * 60 * 1000;
+  const _moveTransportNow = () => Date.now();
+  const _moveTransportId = () => {
+    if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID().replace(/-/g, '').toLowerCase();
+    return `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`.replace(/[^a-f0-9]/gi, '').toLowerCase().padEnd(32, '0').slice(0, 32);
+  };
+  const _moveTransportIdentity = value => /^id:.+$/i.test(String(value || ''));
+  async function _moveTransportSnapshot() {
+    const auth = window.MeldexDropboxAuth;
+    const provider = window.MeldexStorageAdapter?.getProvider?.() || window.MeldexDropboxProvider;
+    if (!auth?.getSession || !provider?._dropboxLocation) return null;
+    const session = await Promise.resolve().then(() => auth.getSession()).catch(() => null);
+    if (!session) return null;
+    const describe = await Promise.resolve().then(() => provider.describe?.()).catch(() => null);
+    const vaultPath = await Promise.resolve(auth.getVaultPath?.() ?? provider.getVaultPath?.()).catch(() => null);
+    const rootInfo = session.root_info || session.rootInfo || session.account?.root_info || session.account?.rootInfo || null;
+    const accountId = String(session.accountId || session.account?.account_id || session.account_id || '');
+    const namespaceKind = String(auth.getVaultNamespaceKind?.() || 'home');
+    const namespaceId = namespaceKind === 'team_root'
+      ? String(rootInfo?.root_namespace_id || rootInfo?.rootNamespaceId || '')
+      : String(rootInfo?.home_namespace_id || rootInfo?.homeNamespaceId || rootInfo?.root_namespace_id || rootInfo?.rootNamespaceId || '');
+    const rootLocation = await Promise.resolve().then(() => provider._dropboxLocation('')).catch(() => null);
+    const resolvedKind = String(rootLocation?.namespaceKind || namespaceKind);
+    const boundary = String(describe?.boundary || describe?.namespace_kind || describe?.namespaceKind || resolvedKind);
+    if (!accountId || !namespaceId || !boundary || !String(vaultPath || '') || resolvedKind !== namespaceKind) return null;
+    return { accountId, namespace: `${namespaceKind}:${namespaceId}`, namespaceKind, boundary, vaultPath: String(vaultPath), provider };
+  }
+  function _moveTransportContext(snapshot, body, item = null) {
+    const value = item ? { ...(body || {}), ...item } : (body || {});
+    const expected = value.expected_provider_id;
+    if (!snapshot || !_moveTransportIdentity(expected)) return null;
+    const source = String(value.path || value.source || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const destination = String(value.dest_folder ?? value.destination_folder ?? value.destination ?? '')
+      .replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!source) return null;
+    let sourceLocation, destinationLocation;
+    try {
+      sourceLocation = snapshot.provider._dropboxLocation(source);
+      const leaf = source.replace(/\/+$/, '').split('/').pop() || '';
+      destinationLocation = snapshot.provider._dropboxLocation([destination, leaf].filter(Boolean).join('/'));
+    } catch (_) { return null; }
+    if (!sourceLocation || !destinationLocation) return null;
+    const sourceNamespace = String(sourceLocation.namespaceKind || '');
+    const destinationNamespace = String(destinationLocation.namespaceKind || '');
+    if (sourceNamespace !== snapshot.namespaceKind || destinationNamespace !== snapshot.namespaceKind) return null;
+    return { accountId: snapshot.accountId, namespace: snapshot.namespace, boundary: snapshot.boundary,
+      vaultPath: snapshot.vaultPath, source: sourceLocation.path || source, destination: destinationLocation.path || destination,
+      expectedProviderId: String(expected) };
+  }
+  function _moveTransportPrepare(endpoint, body, context, batchIndex = null, batchSize = null) {
+    if (body?.operation_id) return { body, key: null, operationId: String(body.operation_id) };
+    if (!context) {
+      return { body: { ...(body || {}), operation_id: _moveTransportId() }, key: null, operationId: null };
+    }
+    const key = JSON.stringify({ endpoint, accountId: context.accountId, namespace: context.namespace,
+      boundary: context.boundary, vaultPath: context.vaultPath, source: context.source, destination: context.destination,
+      expectedProviderId: context.expectedProviderId, batchIndex, batchSize, body: _canonicalCloudCopyValue(body) });
+    const current = _moveTransportPending.get(key);
+    const now = _moveTransportNow();
+    const operationId = current && current.expiresAt > now ? current.operationId : _moveTransportId();
+    _moveTransportPending.set(key, { operationId, expiresAt: now + _MOVE_TRANSPORT_TTL_MS });
+    while (_moveTransportPending.size > 256) _moveTransportPending.delete(_moveTransportPending.keys().next().value);
+    return { body: { ...body, operation_id: operationId }, key, operationId };
+  }
+  function _moveTransportFinish(entry) {
+    if (!entry?.key) return;
+    const current = _moveTransportPending.get(entry.key);
+    if (current?.operationId === entry.operationId) _moveTransportPending.delete(entry.key);
+  }
+  function _moveTransportDefinitiveStatus(status) {
+    const code = Number(status);
+    return Number.isFinite(code) && code >= 400 && code < 500 && ![408, 429, 499].includes(code);
+  }
+  function _moveTransportFinishResponse(data, entries, isBatch = false) {
+    if (!Array.isArray(entries)) return;
+    if (!isBatch) { if (data?.ok === true) entries.forEach(_moveTransportFinish); return; }
+    const results = Array.isArray(data?.results) ? data.results : [];
+    entries.forEach(entry => {
+      const result = results[entry.index];
+      if (result?.ok === true || _moveTransportDefinitiveStatus(result?.status)) _moveTransportFinish(entry);
+    });
+  }
+  const _moveTransportClear = () => _moveTransportPending.clear();
+  for (const name of ['meldex:dropbox-auth-session-changed', 'meldex:workspaces-changed',
+    'meldex:batch-paths-renamed', 'meldex:file-path-renamed', 'meldex:mode-changed']) {
+    window.addEventListener?.(name, _moveTransportClear);
+  }
+  window.MeldexCloudMoveOperationRequests = Object.freeze({
+    snapshot: _moveTransportSnapshot,
+    context: _moveTransportContext,
+    prepare: _moveTransportPrepare,
+    finish: _moveTransportFinish,
+    finishResponse: _moveTransportFinishResponse,
+    definitiveStatus: _moveTransportDefinitiveStatus,
+    clear: _moveTransportClear,
+  });
+
   window.MeldexCloudCopyOperationJournal = Object.freeze({
     withFlight: _withCloudCopyFlight,
+    scope: _cloudJournalScope,
     load: _loadCloudCopyOperation,
+    find: _findCloudCopyOperation,
+    findMoveAliasIntents: _findCloudMoveAliasIntents,
     listPrepared: _listPreparedCloudCopyOperations,
+    listMoveReferenceBatch: _listCloudMoveReferenceBatch,
     listCompleted: _listCompletedCloudCopyOperations,
+    snapshot: _listCloudCopyOperationsSnapshot,
     prepare: _prepareCloudCopyOperation,
     updateIntent: _updateCloudCopyIntent,
+    pendingDeferredMovePaths: _pendingDeferredMovePaths,
+    pendingFolderAliasRows: _pendingFolderAliasRows,
+    notePendingMove: _notePendingMove,
+    // Read the move journal into a caller-owned CAS session while other
+    // pre-move checks run; the following prepare writes without a re-read.
+    prefetch: (provider, operation, writeSession) => _readCloudCopyJournal(provider, operation, writeSession),
+    updateIntentsBatch: _updateCloudCopyIntentsBatch,
     complete: _completeCloudCopyOperation,
+    prepareBatch: _prepareCloudCopyOperationsBatch,
+    completeBatch: _completeCloudCopyOperationsBatch,
     fail: _failCloudCopyOperation,
     rearm: _rearmCloudCopyOperation,
     runAftercare: _runCloudCopyAftercare,

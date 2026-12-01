@@ -159,6 +159,8 @@
       if (reuse && reuse.mediaEl.isConnected) {
         entry = reuse;
         entry.path = path;
+        entry.provider_id = String(item?.provider_id || item?.providerId || item?.meta?.id || entry.provider_id || '');
+        entry.provider_rev = String(item?.provider_rev || item?.providerRev || item?.meta?.rev || entry.provider_rev || '');
         entry.strokesG.replaceChildren();
         entry.notesG.replaceChildren();
         (entry.notes || []).forEach(n => n.resizeObserver?.disconnect());
@@ -170,6 +172,8 @@
         wrap.appendChild(built.svg);
         entry = {
           path,
+          provider_id: String(item?.provider_id || item?.providerId || item?.meta?.id || ''),
+          provider_rev: String(item?.provider_rev || item?.providerRev || item?.meta?.rev || ''),
           mediaEl,
           wrap,
           svg: built.svg,
@@ -389,6 +393,7 @@
       try {
         const row = {
           target_path: scene.path, type, data, color: _ann.color, opacity: _ann.opacity, user: viewerAnnotationUser(),
+          ...(scene.provider_id ? { provider_id: scene.provider_id, provider_rev: scene.provider_rev } : {}),
         };
         const res = await window.apiPost('/annotations', row);
         // 保存完了までにページ送り等でシーンが差し替わっていても、要素自体への id 付与は無害
@@ -504,7 +509,12 @@
         window.MeldexViewerAnnotationLegacy?.setItemsForPath?.(sceneEntry.path, []);
         return;
       }
-      const items = await window.apiFetch('/annotations?target=' + encodeURIComponent(sceneEntry.path));
+      let items = await window.apiFetch('/annotations?target=' + encodeURIComponent(sceneEntry.path));
+      if (sceneEntry.provider_id) {
+        items = await window.apiFetch('/annotations?target=' + encodeURIComponent(sceneEntry.path)
+          + '&provider_id=' + encodeURIComponent(sceneEntry.provider_id)
+          + '&include_legacy_path=1');
+      }
       if (token !== _rebuildToken) return;
       const legacyItems = [];
       (items || []).forEach(item => {

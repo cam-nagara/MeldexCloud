@@ -266,6 +266,15 @@ function _writeStorageJson(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
 }
 
+// 長押しの判定中だけ、ページのスクロールで取り消す。以前は呼び出しごとに window へスクロールの監視を足し、
+// 外さないまま要素を捨てていた（フォルダのカードは開くたびに千件単位で増え、追加のたびの重複確認で
+// 500項目のフォルダを開く時間が30回で0.2秒→1.2秒へ伸びた: M-025 2026-12-01）。監視は1つだけ置く。
+const _longPressPendingClears = new Set();
+let _longPressScrollBound = false;
+function _longPressCancelPendingOnScroll() {
+  for (const clear of Array.from(_longPressPendingClears)) clear();
+}
+
 function addLongPressHandler(element, handler, options = {}) {
   if (!element || typeof handler !== 'function') return () => {};
   const requestedDelayMs = Number.isFinite(options.duration) ? options.duration : options.delayMs;
@@ -285,6 +294,7 @@ function addLongPressHandler(element, handler, options = {}) {
     timer = null;
     pointerId = null;
     fired = false;
+    _longPressPendingClears.delete(clear);
   };
   const clearSuppression = () => {
     if (suppressTimer) clearTimeout(suppressTimer);
@@ -340,6 +350,11 @@ function addLongPressHandler(element, handler, options = {}) {
     pointerId = event.pointerId;
     startX = event.clientX;
     startY = event.clientY;
+    _longPressPendingClears.add(clear);
+    if (!_longPressScrollBound) {
+      _longPressScrollBound = true;
+      window.addEventListener('scroll', _longPressCancelPendingOnScroll, true);
+    }
     timer = setTimeout(() => {
       timer = null;
       fired = true;
@@ -379,7 +394,6 @@ function addLongPressHandler(element, handler, options = {}) {
   element.addEventListener('lostpointercapture', clear);
   element.addEventListener('click', onClick, true);
   element.addEventListener('contextmenu', onContextMenu, true);
-  window.addEventListener('scroll', clear, true);
 
   return () => {
     clear();
@@ -392,7 +406,6 @@ function addLongPressHandler(element, handler, options = {}) {
     element.removeEventListener('lostpointercapture', clear);
     element.removeEventListener('click', onClick, true);
     element.removeEventListener('contextmenu', onContextMenu, true);
-    window.removeEventListener('scroll', clear, true);
   };
 }
 window.addLongPressHandler = addLongPressHandler;

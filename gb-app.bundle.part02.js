@@ -1,3 +1,16 @@
+      if (title && document.activeElement !== title) title.textContent = exactLabel;
+    }
+  }
+  if (typeof _csvPath !== 'undefined' && _csvPath) {
+    _csvPath = _mapRenamedPath(_csvPath, oldPath, newPath);
+  }
+  // フォルダの表示は面（メイン／サブパネル）ごとに状態を持つ。開いているフォルダの場所は、すべての面で付け替える。
+  const renameFolderSurfacePath = () => {
+    if (typeof _folderPath === 'undefined' || !_folderPath) return;
+    const previousFolderPath = _folderPath;
+    _folderPath = _mapRenamedPath(_folderPath, oldPath, newPath);
+    const mainSurface = !(typeof _folderIsIndependentSurface === 'function' && _folderIsIndependentSurface());
+    if (mainSurface && _folderPath !== previousFolderPath && previousFolderPath === oldPath && exactLabel != null) {
       const folderTitle = document.getElementById('folder-title');
       if (folderTitle && !folderTitle.querySelector('input')) folderTitle.textContent = exactLabel;
     }
@@ -625,7 +638,7 @@ function _getDbViewScrollContainer(ctx, viewMode) {
     ? (_paneEl(ctx, '#' + name) || _paneEl(ctx, '.' + name))
     : null;
   const view = scoped || document.getElementById(name) || document.querySelector('.' + name);
-  const inner = { gallery: '.gallery-grid', kanban: '.kanban-board' }[mode];
+  const inner = { gallery: '.gallery-grid', blog: '.db-blog-feed', kanban: '.kanban-board' }[mode];
   return (inner && view?.querySelector?.(inner)) || view;
 }
 
@@ -884,17 +897,3 @@ function _openInNewTab(label, path, type) {
     _addingTab = false;
   }
 }
-
-// タブバーへのフォルダツリーD&Dドロップ
-(function() {
-  const bar = document.getElementById('tab-bar');
-  if (!bar) return;
-  bar.addEventListener('dragover', (e) => {
-    // Meldexノードまたはタブ移動のみ受け入れ
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'link';
-    // ドロップ位置のインジケーター表示
-    _clearTabDragIndicators();
-    const tabEls = [...bar.querySelectorAll('.tab-item')];
-    for (const tabEl of tabEls) {
-      const rect = tabEl.getBoundingClientRect();

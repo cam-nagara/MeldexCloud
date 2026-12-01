@@ -7,6 +7,30 @@
     let scannedFiles = 0;
     let scannedDirs = 0;
     let scanTruncated = false;
+    let entriesByFolder = null;
+    const generation = provider._folderSnapshotGeneration;
+    const assertCurrent = () => {
+      if (generation !== provider._folderSnapshotGeneration) {
+        throw Object.assign(new Error('競合コピーの確認中にDropboxの保存先が変更されました'), { status: 409 });
+      }
+    };
+
+    if (typeof provider.walkEntriesFresh === 'function') {
+      try {
+        const rows = await provider.walkEntriesFresh('', { maxEntries: 20000, maxPathBytes: 4 * 1024 * 1024 });
+        entriesByFolder = new Map();
+        for (const row of rows) {
+          const path = _normalizeFolderPath(row.path);
+          if (!path) continue;
+          const folder = _dirname(path);
+          if (!entriesByFolder.has(folder)) entriesByFolder.set(folder, []);
+          entriesByFolder.get(folder).push({ path, name: _basename(path), kind: row.kind, stats: row });
+        }
+      } catch (error) {
+        // Very large vaults still get the bounded conflict scan.
+        if (error?.code !== 'dropbox_walk_budget_exceeded') throw error;
+      }
+    }
 
     async function walk(relativePath) {
       if (scanTruncated) return;
@@ -15,11 +39,14 @@
         scanTruncated = true;
         return;
       }
-      const entries = await _listDirectoryEntries(provider, relativePath);
+      const entries = entriesByFolder
+        ? (entriesByFolder.get(relativePath) || []).sort((a, b) => a.name.localeCompare(b.name, 'ja', { sensitivity: 'base' }))
+        : await _listDirectoryEntries(provider, relativePath);
+      assertCurrent();
       for (const entry of entries) {
         const nextPath = entry.path || _joinPath(relativePath, entry.name);
         if (!entry.name || entry.name.startsWith('.')) continue;
-        if (entry.handle.kind === 'directory') {
+        if ((entry.kind || entry.handle.kind) === 'directory') {
           if (entry.name === '_meldex' || entry.name === '_trash' || entry.name === 'node_modules') continue;
           await walk(nextPath);
           if (scanTruncated) return;
@@ -33,11 +60,13 @@
         if (!_isDropboxConflictName(entry.name)) continue;
         try {
           const snapshot = await _readConflictSnapshot(provider, nextPath);
+          assertCurrent();
           if (_resolvedConflictTombstone(snapshot.bytes)) continue;
         } catch {}
+        assertCurrent();
         total += 1;
         if (items.length >= maxItems) continue;
-        const stats = await _fileStats(entry.handle).catch(() => ({ size: 0, modified: '' }));
+        const stats = entry.stats || await _fileStats(entry.handle).catch(() => ({ size: 0, modified: '' }));
         const originalPath = _originalPathForConflict(nextPath);
         items.push({
           path: nextPath,
@@ -54,7 +83,7 @@
     return { items, total, truncated: total > items.length || scanTruncated, scannedFiles, scannedDirs };
   }
 
-  handlers.push(async ({ method, body, url, pathname, signal, headers }) => {
+  handlers.push(async ({ method, body, url, pathname, signal, headers, onBrowsePreview }) => {
     if (pathname === '/cloud/space-usage' && method === 'GET') {
       const provider = await _requirePwaProvider('read');
       if (typeof provider.refreshSharedSpaceUsage !== 'function') return { ok: false, error: 'Dropbox 容量確認に未対応です' };

@@ -149,6 +149,14 @@ function _folderSurfaceKey(override) { return override || 'main'; }
 
 function _folderCurrentSurface() { return _folderRenderContainerOverride || null; }
 
+function _folderSameDesktopWatchItem(previous, current) {
+  return !!previous?.created && !!current?.created && previous.path === current.path
+    && previous.type === current.type && previous.file_id === current.file_id
+    && previous.desktop_entry_identity === current.desktop_entry_identity
+    && previous.created === current.created && previous.modified === current.modified
+    && previous.size === current.size;
+}
+
 function _folderCaptureSurfaceState() {
   return {
     path: _folderPath, items: _folderItems, selected: _folderSelected, selectedItems: _folderSelectedItems,
@@ -865,6 +873,7 @@ function _folderDragPayloadItemsFromEvent(event, payloadOverride) {
     path: row?.path || '',
     type: row?.type || 'file',
     file_id: row?.file_id || '',
+    provider_id: row?.provider_id || '',
     sourceSurface: row?.sourceSurface || sourceSurface || 'main',
   })).filter(row => {
     const key = _folderMembershipKey(row.path);
@@ -1407,6 +1416,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
           type: source.type,
           item: source,
           fileId: res?.file_id || source.file_id,
+          providerId: res?.provider_id || source.provider_id,
         });
         if (!copySource) {
           _folderPendingMovePaths.delete(_folderMembershipKey(oldPath));
@@ -1439,7 +1449,8 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     mover.unclaimed().forEach(({ source, res }) => {
       ok += 1;
       movedItems.push({ oldPath: source.path, newPath: res?.new_path || source.path, currentPath: res?.new_path || source.path,
-        name: res?.new_name || source.name, type: source.type, item: source, fileId: res?.file_id || source.file_id });
+        name: res?.new_name || source.name, type: source.type, item: source, fileId: res?.file_id || source.file_id,
+        providerId: res?.provider_id || source.provider_id });
       unappliedMoves.push(movedItems[movedItems.length - 1]);
     });
     if (unappliedMoves.length) reflectMoves(unappliedMoves);
@@ -1478,6 +1489,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     batchMinimum: 2,
     label: `フォルダパネル: ${movedItems.length} 件を移動`,
     detail: `→ ${targetPath}`,
+    refreshMoveFolders: true,
     refresh: async () => {
       // 取り消し・やり直しの後も、ツリーは移動元と移動先のフォルダだけを差分で直す（全体の読み直しは
       // 保存先が多いと数秒かかり、その間「取り消しています」のまま止まって見えていた: 2026-11-24 利用者の報告）。
@@ -1485,9 +1497,9 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
       if (typeof folderToolbarSyncTree === 'function') await folderToolbarSyncTree(historyFolders);
       else if (typeof refreshOutliner === 'function') await refreshOutliner({ force: true, reason: 'folder-panel-move-history' });
       if (_folderPath && typeof openFolder === 'function') {
-        await openFolder(document.getElementById('folder-title')?.textContent || _folderPath, _folderPath, { ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}),
-          silent: true, skipNavPush: true, skipShowView: true, skipSaveLastView: true, skipHighlight: true, skipGlobalUi: true,
-        });
+        await openFolder(document.getElementById('folder-title')?.textContent || _folderPath, _folderPath,
+          { ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}), silent: true,
+            skipNavPush: true, skipSaveLastView: true, skipHighlight: true, skipGlobalUi: true });
       }
     },
   });
@@ -1523,12 +1535,18 @@ function _folderMoveBatchError(entry) {
   return error;
 }
 
+function _folderMoveSourcePayload(source) {
+  const payload = { path: source.path };
+  if (source.provider_id) payload.expected_provider_id = source.provider_id;
+  return payload;
+}
+
 // sources: 移動する項目（path を持つ。順番に post する）。destFolder: 移動先。
 // options.skip(source): true の項目はまとめて送らない（呼び出し側が自分で断る・別の処理をする項目）。
 function _folderCreateMover(sources, destFolder, options = {}) {
   const single = (source, dest) => {
     _folderMoveBatchStats.singleRequests += 1;
-    return apiPost('/outliner/move', { path: source.path, dest_folder: dest, conflict_policy: 'error' });
+    return apiPost('/outliner/move', { ..._folderMoveSourcePayload(source), dest_folder: dest, conflict_policy: 'error' });
   };
   const eligible = (Array.isArray(sources) ? sources : []).filter(source => source?.path && !(options.skip && options.skip(source)));
   const dropbox = window.MeldexRuntimeAdapter?.isDropboxMode?.() === true;
@@ -1568,7 +1586,7 @@ function _folderCreateMover(sources, destFolder, options = {}) {
     try {
       _folderMoveBatchStats.batchRequests += 1;
       payload = await apiPost('/outliner/move-batch', {
-        items: sendable.map(source => ({ path: source.path })), dest_folder: destFolder, conflict_policy: 'error',
+        items: sendable.map(_folderMoveSourcePayload), dest_folder: destFolder, conflict_policy: 'error',
       }, { silentError: true });
     } catch (error) {
       if (!dropbox && [404, 405].includes(Number(error?.status))) {
@@ -1599,7 +1617,8 @@ function _folderCreateMover(sources, destFolder, options = {}) {
     }
     sendable.forEach((source, index) => {
       const result = results[index];
-      if (result?.ok) entries.get(source).resolve(result.value || { ok: true, new_path: result.new_path, new_name: result.new_name, file_id: result.file_id });
+      if (result?.ok) entries.get(source).resolve(result.value || { ok: true, new_path: result.new_path, new_name: result.new_name,
+        file_id: result.file_id, provider_id: result.provider_id });
       else entries.get(source).reject(_folderMoveBatchError(result));
     });
   };
@@ -1622,6 +1641,13 @@ function _folderCreateMover(sources, destFolder, options = {}) {
   return mover;
 }
 
+function _folderMovedItemName(move, original) {
+  const before = String(move.oldPath || '').split(/[\\/]/).pop();
+  const after = String(move.newPath || '').split(/[\\/]/).pop();
+  const originalName = original?.name || move.item?.name;
+  return (before === after && originalName) || move.name || originalName;
+}
+
 function _folderApplyMoveToListing(moves, destination, options = {}) {
   if (typeof _folderItems === 'undefined' || !Array.isArray(_folderItems)
       || !_folderPath || isFolderSubfolderContentsEnabled() || _folderBrowseIncomplete
@@ -1635,8 +1661,9 @@ function _folderApplyMoveToListing(moves, destination, options = {}) {
   const added = showDestination ? changed.map(move => {
     const old = byOldPath.get(_normalizeFolderPathForCompare(move.oldPath));
     return {
-      ...old, ...move.item, path: move.newPath, name: move.name, type: move.type,
+      ...old, ...move.item, path: move.newPath, name: _folderMovedItemName(move, old), type: move.type,
       file_id: move.fileId || old?.file_id || move.item?.file_id,
+      provider_id: move.providerId || move.item?.provider_id || old?.provider_id,
     };
   }) : [];
   const addedPaths = new Set(added.map(item => _normalizeFolderPathForCompare(item.path)));
@@ -1706,7 +1733,8 @@ function _folderApplyCommittedMoves(moves) {
     const index = itemKeys.findIndex(itemKey => matches(itemKey, oldKey) || matches(itemKey, newKey));
     if (index < 0) {
       if (move.item && _folderIsDirectChildOfCurrent(move.newPath)) {
-        _folderItems.push({ ...move.item, path: move.newPath, name: move.name || move.item.name });
+        _folderItems.push({ ...move.item, path: move.newPath, name: _folderMovedItemName(move),
+          provider_id: move.providerId || move.item.provider_id });
         itemKeys.push(newKey);
         changed = true;
       }
@@ -1714,7 +1742,8 @@ function _folderApplyCommittedMoves(moves) {
     }
     const original = _folderItems[index];
     if (_folderIsDirectChildOfCurrent(move.newPath)) {
-      _folderItems[index] = { ...original, path: move.newPath, name: move.name || original.name };
+      _folderItems[index] = { ...original, path: move.newPath, name: _folderMovedItemName(move, original),
+        provider_id: move.providerId || move.item?.provider_id || original.provider_id };
       itemKeys[index] = newKey;
     } else {
       _folderItems.splice(index, 1);
@@ -1840,11 +1869,93 @@ async function showContainedFiles(item) {
   }
 }
 
+// Desktopの小さなフォルダの一覧（/browse の応答）を、件数確認で返った一覧の世代と組で持っておく。
+// 再訪時に件数確認の世代（サーバーの一覧の生成番号・フォルダの署名・件数）が同じなら、/browse を待たずに
+// この写しで描く（M-025: 500項目のフォルダを開き直すと /browse の取り直しに30〜160msかかっていた）。
+// 世代はアプリ内の書き込み・OS監視の変更で変わるので、変わった時は従来どおり取り直す。大きなフォルダの
+// 先頭ページの再利用（gb-folder-large.js の reusableFirstPage）と同じ条件にそろえる。
+const _folderSmallListingSnapshots = new Map();
+const FOLDER_SMALL_LISTING_SNAPSHOT_LIMIT = 8;
+
+function _folderSmallListingKey(path) {
+  const vault = typeof state !== 'undefined' ? String(state.vaultPath || '') : '';
+  return vault + '\n' + String(path || '');
+}
+
+function _folderSmallListingIdentity(probe) {
+  if (!probe || probe.pending === true || !probe.signature || !probe.listing_token) return '';
+  return [probe.listing_token, probe.signature, probe.total_unfiltered ?? probe.total].map(String).join('\n');
+}
+
+function _folderHasSmallListing(path) {
+  return _folderSmallListingSnapshots.has(_folderSmallListingKey(path));
+}
+
+function _folderReuseSmallListing(path, probe) {
+  const identity = _folderSmallListingIdentity(probe);
+  const snapshot = identity && _folderSmallListingSnapshots.get(_folderSmallListingKey(path));
+  if (!snapshot || snapshot.identity !== identity) return null;
+  const items = snapshot.items.map(item => ({ ...item }));
+  // 表示後の確かめ直し（_folderRevalidateSmallListing）で、描いた写しと最新の一覧を比べるために持たせる
+  Object.defineProperty(items, '_folderSnapshotItems', { value: snapshot.items });
+  return items;
+}
+
+function _folderRememberSmallListing(path, probe, items) {
+  const key = _folderSmallListingKey(path);
+  _folderSmallListingSnapshots.delete(key);
+  const identity = _folderSmallListingIdentity(probe);
+  if (!identity || !Array.isArray(items) || items._folderBrowseIncomplete) return;
+  _folderSmallListingSnapshots.set(key, { identity, items: items.map(item => ({ ...item })) });
+  while (_folderSmallListingSnapshots.size > FOLDER_SMALL_LISTING_SNAPSHOT_LIMIT) {
+    _folderSmallListingSnapshots.delete(_folderSmallListingSnapshots.keys().next().value);
+  }
+}
+
+// 写しで描いた後に最新の一覧を取り、違っていた時だけ描き直す。一覧の世代はフォルダ直下の増減・改名、アプリ内の
+// 書き込み、OS監視の変更で変わるが、監視が効かない保存先で中身だけ書き換わった時（大きさ・更新日時）も
+// 古い表示のまま残さない。先頭を選べるまでの時間には含めない（M-025）。
+async function _folderRevalidateSmallListing(path, probe, snapshotItems, isCurrent, listingStartedAt) {
+  let fresh;
+  try {
+    fresh = await apiFetch('/browse?path=' + encodeURIComponent(path) + '&detail=true&all_files=true&form_hierarchy=true',
+      { silentError: true });
+  } catch {
+    _folderSmallListingSnapshots.delete(_folderSmallListingKey(path));
+    return false;
+  }
+  if (!Array.isArray(fresh)) return false;
+  // 実体の識別子は件数確認の応答（ファイルごとに読み直す）にだけ付くことがあるので比べない（中身の変化は大きさ・日時で分かる）
+  const comparable = items => JSON.stringify(items.map(({ desktop_entry_identity: _identity, ...rest }) => rest));
+  const changed = comparable(fresh) !== comparable(snapshotItems);
+  _folderRememberSmallListing(path, probe, fresh);
+  if (!changed || !isCurrent()) return false;
+  const grid = _folderGridEl();
+  const focused = document.activeElement;
+  // 名前の入力中・ドラッグ中は描き直さない（次に開いた時は上で覚え直した最新の一覧で描く）
+  if (!grid || grid.getAttribute('aria-busy') === 'true' || _folderDragInProgress
+      || (grid.contains(focused) && (focused.isContentEditable || focused.matches?.('textarea, input:not([type="checkbox"]):not([type="radio"])')))) return false;
+  let items = _folderApplyPathChangesSince(fresh, listingStartedAt);
+  if (typeof isOutlinerDeletePendingPath === 'function') items = items.filter(item => !isOutlinerDeletePendingPath(item?.path));
+  const selectedPaths = (_folderSelectedItems || []).map(item => item?.path).filter(Boolean);
+  _folderItems = items;
+  _folderUpdateStatusCounts(_folderItems);
+  if (typeof _registerFileIds === 'function') _registerFileIds(_folderItems);
+  registerFileTypes(_folderItems);
+  await renderFolderGrid({ preserveSelectedPaths: selectedPaths });
+  return true;
+}
+
 async function _folderFetchBrowseItems(path, options = {}) {
   const requestOptions = options.forceRefresh ? { skipBrowseCache: true, cache: 'reload' } : undefined;
-  const browse = folderPath => apiFetch('/browse?path=' + encodeURIComponent(folderPath)
-    + '&detail=true&all_files=true&form_hierarchy=true', requestOptions);
-  const direct = await browse(path);
+  const browse = (folderPath, opts = requestOptions) => apiFetch('/browse?path=' + encodeURIComponent(folderPath)
+    + '&detail=true&all_files=true&form_hierarchy=true', opts);
+  const reused = options.initialItems || options.forceRefresh || isFolderSubfolderContentsEnabled() ? null : _folderReuseSmallListing(path, options.listingProbe);
+  const direct = options.initialItems ?? reused ?? await browse(path, options.onBrowsePreview && !isFolderSubfolderContentsEnabled()
+    ? { ...requestOptions, onBrowsePreview: options.onBrowsePreview } : requestOptions);
+  if (options.listingProbe && !reused && options.isCurrent?.() !== false) {
+    _folderRememberSmallListing(path, options.listingProbe, direct);
+  }
   if (options.isCurrent?.() === false) return [];
   if (!isFolderSubfolderContentsEnabled()) return direct;
   const result = [...direct];

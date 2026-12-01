@@ -1050,7 +1050,9 @@ async function _outlinerSyncFolderChildren(folderPath) {
   for (const item of ordered) {
     if (!item?.path) continue;
     let node = existing.get(item.path);
+    if (node?._nodeData?.provider_id && item.provider_id && node._nodeData.provider_id !== item.provider_id) node = null;
     if (!node) node = createTreeNodeFromBrowse(item);
+    else if (item.provider_id) node._nodeData.provider_id = item.provider_id;
     keep.add(node);
     const next = previous ? previous.nextSibling : container.firstChild;
     if (node !== next) container.insertBefore(node, next);
@@ -1072,9 +1074,21 @@ async function _outlinerSyncFoldersOrReload(folderPaths, options = {}) {
     try { if (!(await _outlinerSyncFolderChildren(path))) ok = false; }
     catch (error) { console.warn('[outliner] 差分の反映に失敗しました', error); ok = false; }
   }
+  if (!ok && options.reload === false) return false;
   if (!ok && typeof loadOutliner === 'function') await loadOutliner();
   if (options.panelAlreadyReflected?.() !== true) await _outlinerRefreshFolderPanelFor(unique);
   return ok;
+}
+
+async function _outlinerTrySyncMoveFolders(folderPaths, { panelUpdated } = {}) {
+  if (!folderPaths.length || folderPaths.some(path => !path)) return false;
+  const hasVirtualFolder = folderPaths.some(path => {
+    const node = _findTreeNodeByPath(path);
+    return node?.closest('.tree-children[data-virtual="true"]')
+      || node?.querySelector(':scope > .tree-children[data-virtual="true"]');
+  });
+  if (hasVirtualFolder) return false;
+  return _outlinerSyncFoldersOrReload(folderPaths, { reload: false, panelAlreadyReflected: () => panelUpdated === true });
 }
 
 function _outlinerParentPath(path) {

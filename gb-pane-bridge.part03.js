@@ -602,6 +602,8 @@
     for (const tab of (pane?.tabs || [])) {
       const comp = getComponentInstance(tab.id);
       if (!comp || typeof comp.getState !== 'function') continue;
+      // 種類が変わった後の古い部品の状態を、開き替え先のタブへ書き戻さない。
+      if (!_componentMatchesTab(comp, tab)) continue;
       try {
         tab.state = comp.getState();
       } catch (e) {

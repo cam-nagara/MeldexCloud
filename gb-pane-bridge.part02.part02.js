@@ -86,7 +86,11 @@
     const sc = document.getElementById('sb-shortcuts');
     if (sc) {
       if (effectiveIsDbView) {
-        const csvSheetActive = typeof isCsvSheetModeActive === 'function' && isCsvSheetModeActive();
+        // CSVのタブはシートのツールバーを使うが、ショートカットの案内はCSV用にする
+        // （CSVモードの記録は表示の切り替えより後に書かれるため、表示中の種類でも判定する）。
+        const csvSheetActive = effectiveToolbarViewName === 'csv'
+          || (typeof state !== 'undefined' && state?.view === 'csv')
+          || (typeof isCsvSheetModeActive === 'function' && isCsvSheetModeActive());
         if (csvSheetActive && typeof updateCsvShortcutStatusbar === 'function') updateCsvShortcutStatusbar(sc);
         else if (typeof updateDatabaseShortcutStatusbar === 'function') updateDatabaseShortcutStatusbar(sc);
         else sc.textContent = '';

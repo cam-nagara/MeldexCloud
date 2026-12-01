@@ -97,7 +97,7 @@
     const raw = String(type || '').trim().toLowerCase();
     const lowerPath = String(path || '').trim().toLowerCase();
     if (['note', 'page', 'editor', 'markdown'].includes(raw)) return 'note';
-    if (['sheet', 'database', 'db', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'table', 'form'].includes(raw)) return 'sheet';
+    if (['sheet', 'database', 'db', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'table', 'form'].includes(raw)) return 'sheet';
     if (['board', 'canvas'].includes(raw)) return 'board';
     if (['scriptnote', 'scenario'].includes(raw)) return 'scriptnote';
     if (lowerPath.endsWith('.mel-scenario') || lowerPath.endsWith('.scriptnote.json')) return 'scriptnote';

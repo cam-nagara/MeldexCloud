@@ -1,3 +1,57 @@
+        closeTreeContextMenu();
+        if (typeof _open_app_window_js === 'function') _open_app_window_js(openUrl);
+        else window.open(openUrl, '_blank', 'width=1200,height=800,menubar=no,toolbar=no,location=no');
+      },
+    });
+    if (!isFolder && typeof openNative === 'function') {
+      const needsExternalApp = !(typeof NATIVE_TYPES !== 'undefined' && NATIVE_TYPES.has(nodeData.type));
+      addMenuItem('アプリで開く', () => {
+          closeTreeContextMenu();
+          openNative(nodeData.path);
+        }, null, needsExternalApp ? 'externalLink' : 'appWindow', openPanel);
+    }
+    if (nodeData.type === 'image') {
+      _outlinerAppendMenuItem(openPanel, {
+        label: 'ビューワーで開く', icon: 'image', action: () => {
+          closeTreeContextMenu();
+          if (typeof openViewer === 'function') openViewer('/viewer?file=' + encodeURIComponent(nodeData.path));
+        },
+      });
+      if (typeof openImageInCanvas === 'function') {
+        _outlinerAppendMenuItem(openPanel, {
+          label: 'ボードで開く', icon: 'presentation', action: () => {
+            closeTreeContextMenu();
+            openImageInCanvas(nodeData);
+          },
+        });
+      }
+    }
+    if ((nodeData.type === 'scriptnote') || (typeof isScriptNotePath === 'function' && isScriptNotePath(nodeData.path))) {
+      _outlinerAppendMenuItem(openPanel, {
+        label: 'シナリオで開く', icon: 'fileText', action: () => {
+          closeTreeContextMenu();
+          if (typeof openScenarioInScriptNote === 'function' && openScenarioInScriptNote(nodeData.path, nodeData.name || '', { fromExplorer: true })) return;
+          showStatus('シナリオエディタを開けませんでした', true);
+        },
+      });
+    } else if (nodeData.type === 'scenario') {
+      _outlinerAppendMenuItem(openPanel, {
+        label: 'シナリオへ取り込んで開く', icon: 'fileText', action: () => {
+          closeTreeContextMenu();
+          if (typeof openScenarioInScriptNote === 'function' && openScenarioInScriptNote(nodeData.path, nodeData.name || '', { fromExplorer: true })) return;
+          showStatus('シナリオエディタを開けませんでした', true);
+        },
+      });
+    }
+    addSep();
+  }
+
+  if (!isMulti && nodeData.path && !nodeData._isRoot
+      && typeof canShowContainedFiles === 'function' && canShowContainedFiles(nodeData)) {
+    addMenuItem('ファイル内のファイルを表示', () => {
+      closeTreeContextMenu();
+      showContainedFiles(nodeData);
+    }, null, 'files');
     addSep();
   }
 
@@ -844,57 +898,3 @@ async function addItemAt(parentPath, type, options = {}) {
     if (!anchorNode || !siblingNames) return;
     const names = siblingNames.slice();
     const anchorIndex = anchorNode._nodeData?.path === parentPath
-      ? -1 : names.indexOf(anchorNode._nodeData?.path);
-    names.splice(anchorIndex + 1, 0, node.path);
-    setManualOrder(parentPath || '_root', names);
-    setSortSetting(parentPath || '_root', 'manual', 'asc');
-    if (needsReload) {
-      if (virtualTarget) {
-        const vr = window.GBOutlinerVirtualRender;
-        const inside = anchorNode._nodeData?.path === parentPath;
-        const referencePath = inside ? siblingNames[0] : anchorNode._nodeData?.path;
-        vr.dropInto(target.container, [node]);
-        if (referencePath) vr.reorderAround(target.container, [node.path], referencePath, inside ? 'above' : 'below');
-      }
-      _resolveOutlinerCreateInsertTarget(parentPath, { expandUnloaded: true });
-    }
-  };
-  try {
-    if (needsReload) {
-      const sortCfg = getSortForFolder(parentPath);
-      const virtualItems = window.GBOutlinerVirtualRender?.stateChildItemsFor(target.container, parentPath);
-      const items = virtualItems || await _outlinerFetchFolderListingForConfirm(parentPath, anchorNode, {
-        detail: !['manual', 'name'].includes(sortCfg.sort),
-      });
-      if (!Array.isArray(items)) throw new Error('追加先の並び順を取得できませんでした。もう一度お試しください');
-      existingNames = new Set(items.map(item => _outlinerCreateItemIdentity(item.type, item.name)).filter(Boolean));
-      const ordered = virtualItems || (sortCfg.sort === 'manual' ? _sortItemsByManualOrder(items, parentPath)
-        : [...items].sort((a, b) => compareItemsForFolderSort(a, b, sortCfg.sort, sortCfg.order)));
-      siblingNames = ordered.map(item => item.path).filter(Boolean);
-    }
-    // 取り消しの記録は、操作を始めた画面の履歴に積む（2026-11-21 ユーザー決定。取り消しは作ったものをゴミ箱へ移す）。
-    // フォルダツリー・フォルダパネル・コマンドパレットからの新規作成は、操作を始めた画面が「共通」の画面なので
-    // 共通の履歴へ積む。以前は、たまたま開いていたエディタ（前に作ったシナリオ等）の履歴に積んでいたため、
-    // 作ったファイルが新しいタブで開いた後は Ctrl+Z が届かず、元のエディタからの Ctrl+Z が別のファイルを
-    // ゴミ箱へ移していた（2026-11-22 M-014 フォルダツリー網羅テスト）。別の画面からの共通履歴への落ち込みは
-    // 履歴の守り（作ったファイル以外を消す記録へは落ちない）が止める。
-    const createHistoryScope = '';
-    const res = await apiPost('/outliner/add', { type, label, parent: parentPath, ...(type === 'form-app' ? { include_form_content: true } : {}) });
-    const formOpenOptions = type === 'form-app' && res.form_content?.path === res.node?.path
-      ? { formCopyOpen: { file: res.form_content } } : undefined;
-    // サーバーはlabelを返すが、createTreeNodeFromBrowseはnameを使う
-    if (!res.node.name) res.node.name = res.node.label;
-    const companions = Array.isArray(res.node.companion_paths) ? res.node.companion_paths.filter(Boolean) : [];
-    if (res.node.path && companions.length && typeof _pushCreatedOutlinerItemsHistory === 'function') {
-      // フォームは入力先のシートも一緒に作る。取り消しで両方をゴミ箱へ移す（以前はフォームだけが消え、
-      // シートが残っていた: 2026-11-22 M-014 フォルダツリー網羅テスト）。
-      _pushCreatedOutlinerItemsHistory([
-        { path: res.node.path, type: res.node.type || type, kind: 'file' },
-        ...companions.map(path => ({ path, type: 'database', kind: 'folder' })),
-      ], '新規作成: ' + (res.node.name || label), createHistoryScope,
-      type === 'form-app' ? { companionOwner: res.node.path } : {});
-    } else if (res.node.path && typeof pushCreatedOutlinerItemHistory === 'function') {
-      pushCreatedOutlinerItemHistory({ path: res.node.path, type: res.node.type || type }, '新規作成: ' + (res.node.name || label), {
-        scope: createHistoryScope,
-      });
-    }

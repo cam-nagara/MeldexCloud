@@ -803,7 +803,8 @@
     && (typeof _settingsDesktopFeaturesAvailable !== 'function' || _settingsDesktopFeaturesAvailable())
     && !['browser', 'dropbox'].includes(document.body?.dataset?.cloudMode || '')
     && /Windows/i.test(navigator.userAgent);
-  const esc = value => String(value || '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+  // 共通のHTMLエスケープ（gb-escape.js）を使う。空の値は従来どおり空文字にする。
+  const esc = value => global.MeldexEscape.html(value || '');
   const help = text => typeof fieldHelp === 'function' ? fieldHelp(text) : '';
   async function load(refresh = false) {
     if (!desktop()) return null;
@@ -16694,6 +16695,8 @@
   }
 
   async function _scan(provider, remoteManifests) {
+    const generation = _runtimeMode() === 'dropbox' ? publicationGeneration : null;
+    if (generation !== null && foregroundWork) await _publicationTurn(provider, generation);
     const listing = await _listFiles(provider);
     const files = listing.files;
     const existing = new Map((await store().list()).map(row => [row.document_id, row]));
@@ -16718,6 +16721,9 @@
         && Number(current?.metadata?.source_modified_ms || 0) === modifiedMs;
       let artifact = current;
       if (!unchanged) {
+        if (generation !== null && (foregroundWork || generation !== publicationGeneration)) {
+          await _publicationTurn(provider, generation);
+        }
         let text = '';
         if (contract().kindForPath(file.path) !== 'image' && Number(file.size || 0) <= MAX_TEXT_BYTES) {
           try { text = await provider.readText(file.path); } catch (error) {
@@ -16750,6 +16756,9 @@
       if (index % 20 === 0) await _yield();
     }
     const eventMs = Date.now();
+    if (generation !== null && (foregroundWork || generation !== publicationGeneration)) {
+      await _publicationTurn(provider, generation);
+    }
     if (listing.complete) {
       Object.entries(manifest.documents).forEach(([docId, record]) => {
         if (portableSeen.has(docId) || record.deleted) return;
@@ -17835,7 +17844,8 @@
     { id: 'list', label: 'リスト', shortLabel: 'リスト', icon: 'list' },
     { id: 'grid', label: 'ギャラリー', shortLabel: 'ギャラリー', icon: 'layoutGrid' },
     { id: 'waterfall', label: 'ウォーターフォール', shortLabel: '段組', icon: 'columns3' },
-    { id: 'hflow', label: '横並び', shortLabel: '横並び', icon: 'galleryHorizontal' },
+    { id: 'hflow', label: '高さ揃え', shortLabel: '高さ揃え', icon: 'galleryHorizontal' },
+    { id: 'vflow', label: '幅揃え', shortLabel: '幅揃え', icon: 'galleryVertical' },
   ];
   const NOTE_BLOCKS = [
     { label: '見出し 1', icon: 'heading1', run: () => _execHeading('H1') },
@@ -19171,6 +19181,7 @@
     if (sel?.value) return sel.value;
     const grid = document.getElementById('folder-grid');
     if (grid?.classList.contains('list-layout')) return 'list';
+    if (grid?.classList.contains('vflow-layout')) return 'vflow';
     if (grid?.classList.contains('waterfall-layout')) return 'waterfall';
     if (grid?.classList.contains('hflow-layout')) return 'hflow';
     return 'grid';
@@ -19311,7 +19322,7 @@
       fullBtn.innerHTML = [
         `<span class="mn-list-row-icon">${_icon('search', 18, '🔍')}</span>`,
         '<span class="mn-list-row-body">',
-        `  <span class="mn-list-row-title">「${query.replace(/[<>&"]/g, '')}」で全文検索する</span>`,
+        `  <span class="mn-list-row-title">「${window.MeldexEscape.html(query)}」で全文検索する</span>`,
         '  <span class="mn-list-row-sub">ソースフォルダ内の本文を検索</span>',
         '</span>',
       ].join('');

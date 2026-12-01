@@ -289,7 +289,8 @@
     if (!root) return [];
     let source = root;
     if (typeof html === 'string' && html !== root.innerHTML) {
-      source = document.createElement('div'); source.innerHTML = html;
+      // 取り消し用の写しは画面に出さない。画像の読み込みや属性の処理を起こさない別文書で読む。
+      source = new DOMParser().parseFromString(String(html), 'text/html').body;
     }
     return Array.from(source.querySelectorAll('.meldex-note-embed')).flatMap(element => {
       const runtimeId = _runtimeIdForElement(element), block = models.get(runtimeId);

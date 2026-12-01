@@ -1114,7 +1114,7 @@ class VersionComponent extends ToolComponent {
     const rows = entries.length ? entries.map((entry, index) => {
       const time = this._formatTimelineDate(entry);
       const actorBadge = entry.actor_kind === 'llm'
-        ? `<span class="gb-badge gb-badge-auto">${typeof lucide === 'function' ? lucide('bot', 11) : ''}${esc(entry.actor_model || 'LLM')}</span>`
+        ? `<span class="gb-badge gb-badge-auto">${typeof lucide === 'function' ? lucide('bot', 11) : ''}${esc(entry.actor_model || 'AI')}</span>`
         : entry.actor_kind ? `<span class="gb-badge gb-badge-manual">${esc(entry.user || entry.actor_kind)}</span>` : '';
       const typeBadge = entry.type === 'named'
         ? '<span class="gb-badge gb-badge-manual">手動復元ポイント</span>'
@@ -1142,7 +1142,7 @@ class VersionComponent extends ToolComponent {
         <select data-e2e-id="version-timeline-actor-filter" data-version-filter="actor" style="font-size:12px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:4px;padding:2px 4px;">
           ${this._versionSelectOption('', '全主体', actor)}
           ${this._versionSelectOption('human', '人間', actor)}
-          ${this._versionSelectOption('llm', 'LLM', actor)}
+          ${this._versionSelectOption('llm', 'AI', actor)}
         </select>
       </div>
       <div class="gb-history-list">${rows}</div>

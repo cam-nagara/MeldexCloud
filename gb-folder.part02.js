@@ -180,6 +180,28 @@ function _renderDetailContent(item) {
 
 let _folderPreviewSeq = 0;
 
+function _clearRemovedFolderItemPreview(item) {
+  if (!item?.path || state.view !== 'folder' || _folderIsIndependentSurface()) return;
+  const current = window.GBOptionTargetContext?.get?.();
+  const itemKey = _normalizeFolderPathForCompare(item.path);
+  if (current?.targets?.length && !current.targets.some(target =>
+    _normalizeFolderPathForCompare(target.contextPath || target.path) === itemKey)) return;
+  const previewSeq = ++_folderPreviewSeq;
+  const preview = document.getElementById('gb-preview-pane');
+  const frame = preview?.querySelector('iframe');
+  if (frame && frame === window._meldexEmbeddedViewerFrame) {
+    window._meldexEmbeddedViewerFrame = null;
+    window._meldexEmbeddedViewerFilePath = '';
+    window._meldexEmbeddedViewerPaneId = '';
+  }
+  preview?.replaceChildren();
+  const path = _folderPath;
+  void _syncDetailPanel(_folderDisplayLabel('', path), path, 'folder', {
+    isCurrent: () => previewSeq === _folderPreviewSeq && _folderPath === path
+      && state.view === 'folder' && !_folderIsIndependentSurface(),
+  });
+}
+
 function showFolderPreview(item) {
   const previewSeq = ++_folderPreviewSeq;
   if (!item) return;

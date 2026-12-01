@@ -26,6 +26,7 @@ const GBPaneBridge = (() => {
     pivot:      'db-view-container',
     tree:       'db-view-container',
     gallery:    'db-view-container',
+    blog:       'db-view-container',
     kanban:     'db-view-container',
     timeline:   'db-view-container',
     gantt:      'db-view-container',
@@ -47,6 +48,8 @@ const GBPaneBridge = (() => {
     csv:        'pivot-view',
     tree:       'tree-view',
     gallery:    'gallery-view',
+    // フィード（内部名 blog）はギャラリーと同じ表示領域を使う
+    blog:       'gallery-view',
     kanban:     'kanban-view',
     timeline:   'timeline-view',
     gantt:      'timeline-view',
@@ -1039,7 +1042,7 @@ const GBPaneBridge = (() => {
         else if (viewName === 'timeline' && tab.state?.calendarFile && typeof openCalendarFile === 'function' && (needsLiveReload || state.currentDbPath !== path || prevView !== 'timeline')) openCalendarFile(label, path, scopedBridgeOpts);
         // A linked editor also changes the shared view/path. Returning to this
         // already rendered sheet must preserve the first click and its input.
-        else if (['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName) && typeof selectDatabase === 'function' && needsLiveReload) await selectDatabase(path, paneRenderCtx || null, scopedBridgeOpts);
+        else if (['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName) && typeof selectDatabase === 'function' && needsLiveReload) await selectDatabase(path, paneRenderCtx || null, scopedBridgeOpts);
         else if (viewName === 'html' && (needsLiveReload || prevPagePath !== path || prevView !== 'html')) {
           if (tab.state?.urlExternal && typeof openViewer === 'function') openViewer(path, scopedBridgeOpts);
           else if (typeof openHtmlFile === 'function') openHtmlFile(label, path, scopedBridgeOpts);

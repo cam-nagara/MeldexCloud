@@ -397,7 +397,15 @@
     return tagSafety.normalizeAssignmentStore(current);
   }
 
-  async function writeAssignments(provider, updater) {
+  async function readResolvedAssignment(provider, path) {
+    const scoped = await managedJson.readTargetAssignment?.(provider, path);
+    if (scoped) return scoped;
+    const store = await readAssignments(provider);
+    const resolved = await assetIdentity.resolveAsset(provider, store, path, { create: true });
+    return { store, asset: resolved.asset };
+  }
+
+  async function writeAssignments(provider, updater, target = null) {
     const conflict = await readManagedJson(provider, CATALOG_CONFLICT_FILE, null);
     if (conflict?.active) {
       throw new Error(
@@ -410,7 +418,7 @@
     }
     let latest = null;
     let previous = null;
-    const apply = async current => {
+    const apply = async (current, asset) => {
       const activeConflict = await readManagedJson(
         provider,
         CATALOG_CONFLICT_FILE,
@@ -424,17 +432,19 @@
       }
       const base = tagSafety.normalizeAssignmentStore(current);
       previous = structuredClone(base);
+      if (asset && target) target.asset = asset;
       latest = updater(base) || base;
       latest.updated_at = nowIso();
       latest.assignment_revision = randomId();
       return latest;
     };
-    await writeManagedJsonMerged(
-      provider,
-      ASSIGNMENTS_FILE,
-      apply,
-      { version: 5, assignments: {}, auto_assignments: {} },
-    );
+    const commit = async (update, version) => {
+      const scoped = target && await managedJson.writeTargetAssignment?.(provider, target.asset.path, update);
+      if (!scoped) await writeManagedJsonMerged(
+        provider, ASSIGNMENTS_FILE, update, { version, assignments: {}, auto_assignments: {} },
+      );
+    };
+    await commit(apply, 5);
     const conflictAfter = await readManagedJson(provider, CATALOG_CONFLICT_FILE, null);
     if (conflictAfter?.active) {
       let rollbackCurrent = null;
@@ -451,12 +461,7 @@
         };
       };
       try {
-        await writeManagedJsonMerged(
-          provider,
-          ASSIGNMENTS_FILE,
-          rollback,
-          { version: 4, assignments: {}, auto_assignments: {} },
-        );
+        await commit(rollback, 4);
       } catch (rollbackError) {
         let recoveryPath = '';
         try {
@@ -759,9 +764,8 @@
       const catalog = await readCatalog(provider);
       if (method === 'GET') {
         const path = safeTargetPath(query.get('path') || '');
-        const store = await readAssignments(provider);
-        const resolved = await assetIdentity.resolveAsset(provider, store, path, { create: true });
-        const assignment = assetIdentity.assignmentFor(store, path, resolved.asset.asset_id);
+        const resolved = await readResolvedAssignment(provider, path);
+        const assignment = assetIdentity.assignmentFor(resolved.store, path, resolved.asset.asset_id);
         const ids = assignment.ids;
         return {
           ok: true,
@@ -781,12 +785,7 @@
       if (method === 'POST') {
         requireCatalogMutable(catalog);
         const path = safeTargetPath(body?.path || '');
-        const resolved = await assetIdentity.resolveAsset(
-          provider,
-          await readAssignments(provider),
-          path,
-          { create: true },
-        );
+        const resolved = await readResolvedAssignment(provider, path);
         const ensured = await ensureTargetTags(provider, catalog, body?.tag || body?.name);
         const tag = ensured.tags[0];
         try {
@@ -799,7 +798,7 @@
               updated.assignments[path] || [],
               updated.auto_assignments[path] || [],
             );
-          });
+          }, resolved);
           return { ok: true, path, asset_id: resolved.asset.asset_id, source_folder: '', tags: store.assignments[path].map(id => ensured.catalog.tags.find(item => item.id === id)).filter(Boolean) };
         } catch (error) {
           await compensateTargetTagCreation(provider, ensured, error);
@@ -809,19 +808,14 @@
       if (method === 'PUT') {
         requireCatalogMutable(catalog);
         const path = safeTargetPath(body?.path || '');
-        const resolved = await assetIdentity.resolveAsset(
-          provider,
-          await readAssignments(provider),
-          path,
-          { create: true },
-        );
+        const resolved = await readResolvedAssignment(provider, path);
         const ensured = await ensureTargetTags(provider, catalog, Array.isArray(body?.tags) ? body.tags : []);
         const ids = ensured.tags.map(tag => tag.id);
         try {
           await writeAssignments(provider, current => {
             const updated = tagSafety.setManualTags(current, path, ids);
             return assetIdentity.projectAssignment(updated, path, resolved.asset, ids, []);
-          });
+          }, resolved);
           return { ok: true, path, asset_id: resolved.asset.asset_id, source_folder: '', tags: ids.map(id => ensured.catalog.tags.find(tag => tag.id === id)).filter(Boolean) };
         } catch (error) {
           await compensateTargetTagCreation(provider, ensured, error);
@@ -831,12 +825,7 @@
       if (method === 'PATCH') {
         requireCatalogMutable(catalog);
         const path = safeTargetPath(body?.path || '');
-        const resolved = await assetIdentity.resolveAsset(
-          provider,
-          await readAssignments(provider),
-          path,
-          { create: true },
-        );
+        const resolved = await readResolvedAssignment(provider, path);
         const ensured = await ensureTargetTags(
           provider,
           catalog,
@@ -861,7 +850,7 @@
               updated.assignments[path] || [],
               updated.auto_assignments[path] || [],
             );
-          });
+          }, resolved);
           const manualIds = store.assignments[path] || [];
           const autoIds = store.auto_assignments[path] || [];
           const visibleIds = [...new Set([...manualIds, ...autoIds])];
@@ -881,12 +870,7 @@
       if (method === 'DELETE') {
         requireCatalogMutable(catalog);
         const path = safeTargetPath(query.get('path') || '');
-        const resolved = await assetIdentity.resolveAsset(
-          provider,
-          await readAssignments(provider),
-          path,
-          { create: true },
-        );
+        const resolved = await readResolvedAssignment(provider, path);
         const tag = tagForValue(catalog, query.get('tag') || '');
         const store = await writeAssignments(provider, current => {
           const updated = tagSafety.removeTargetTag(current, path, tag?.id);
@@ -897,13 +881,12 @@
             updated.assignments[path] || [],
             updated.auto_assignments[path] || [],
           );
-        });
+        }, resolved);
         return { ok: true, path, asset_id: resolved.asset.asset_id, source_folder: '', tags: (store.assignments[path] || []).map(id => catalog.tags.find(tag => tag.id === id)).filter(Boolean) };
       }
     }
     if (pathname === '/global-tags/search' && method === 'GET') {
       const catalog = await readCatalog(provider);
-      const store = await readAssignments(provider);
       const tagsParam = String(query.get('tags') || '').trim();
       if (tagsParam) {
         // タグ選択フロートパネル向け: 複数タグ・厳密一致・すべて/どれか判定。
@@ -914,6 +897,12 @@
           return found ? new Set([found.id]) : new Set();
         });
         const matchMode = String(query.get('match_mode') || 'all').trim().toLowerCase() === 'any' ? 'any' : 'all';
+        if (matchMode === 'all' && resolvedIdSets.some(ids => !ids.size)) {
+          return { ok: true, tags: requested, match_mode: matchMode, source_folder: '', results: [], total: 0 };
+        }
+        const tagIds = resolvedIdSets.flatMap(ids => [...ids]);
+        const store = await managedJson.readTaggedAssignments?.(provider, tagIds, matchMode)
+          || await readAssignments(provider);
         const results = Object.entries(store.assignments)
           .filter(([, ids]) => {
             const idSet = new Set(Array.isArray(ids) ? ids : []);
@@ -933,6 +922,8 @@
       // 名前が似た隣接フォルダや別の保存先は含めず、割当や辞書を書き換えない。
       const folder = !String(query.get('tag') || '').trim() && query.get('path')
         ? safeTargetPath(query.get('path')).replace(/\/+$/, '') : '';
+      const store = (tag ? await managedJson.readTaggedAssignments?.(provider, [tag.id], 'all') : null)
+        || (folder || tag ? await readAssignments(provider) : { assignments: {} });
       const pathKey = path => typeof _folderLinkPathKey === 'function'
         ? _folderLinkPathKey(provider, path) : _normalizeFolderPath(path);
       const folderKey = folder ? pathKey(folder) : '';

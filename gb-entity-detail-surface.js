@@ -1142,7 +1142,7 @@
 
   async function openParentInMain(path, origin) {
     if (typeof GBTabs !== 'undefined') {
-      const isParentSheet = tab => ['database', 'pivot', 'tree', 'gallery', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']
+      const isParentSheet = tab => ['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']
         .includes(tab.type) && sameSheetPath(tab.path, path);
       const paneId = origin?.tabId ? GBTabs.findPaneIdForTab?.(origin.tabId) : '';
       const original = paneId && GBTabs.getTabs(paneId).find(tab => tab.id === origin.tabId && isParentSheet(tab));

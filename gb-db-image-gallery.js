@@ -34,10 +34,16 @@ function _imagePropOptions(ptc) {
   };
 }
 
+// フィード（内部名 blog）の欄が無い旧データは、フィードがギャラリーの値を使っていた頃と同じ大きさにする
+function _imagePropViewHeightRaw(opts, viewType) {
+  const sizes = opts?.view_thumbnail_sizes || {};
+  return sizes[viewType] ?? (viewType === 'blog' ? sizes.gallery : undefined);
+}
+
 function _imagePropCellSize(ptc, viewType) {
   const opts = ptc?.options || {};
   const thumbSize = Math.max(64, Math.min(1024, parseInt(opts.thumbnail_size, 10) || 256));
-  const raw = opts.view_thumbnail_sizes?.[viewType] ?? opts.cell_height ?? opts.cell_thumbnail_size;
+  const raw = _imagePropViewHeightRaw(opts, viewType) ?? opts.cell_height ?? opts.cell_thumbnail_size;
   return Math.max(32, Math.min(320, parseInt(raw, 10) || Math.min(96, thumbSize)));
 }
 

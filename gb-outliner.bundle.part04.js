@@ -1,3 +1,39 @@
+      if (externalItems.length === 0) {
+        if (resolved) MeldexDnD.failDrop(resolved);
+        return;
+      }
+      const completed = e.altKey
+        ? (position === 'inside' ? await _linkExternalItemsIntoOutlinerFolder(externalItems, item) : 0)
+        : await _moveExternalItemsIntoOutlinerFolder(externalItems, target);
+      if (resolved && completed > 0) MeldexDnD.completeDrop(resolved);
+      else if (resolved) MeldexDnD.failDrop(resolved);
+      return;
+    }
+    if ((draggedNodes || [draggedNode]).some(node => node?._nodeData?.type === 'entity')) {
+      clearDragIndicators();
+      showStatus('シートのトピックはフォルダツリー内へ移動できません');
+      return;
+    }
+    // Ctrl+ドロップ: ツリー内移動を行わない（ペインで開く操作に委ねる）
+    if (e.ctrlKey) { clearDragIndicators(); return; }
+    if (!draggedNode || draggedNode === div) return;
+    const nodes = (draggedNodes || [draggedNode])
+      .filter(n => n !== div && !_treeNodeIsAncestor(n, div) && !n._nodeData?._isRoot && !(n._nodeData?.path && isItemLocked(n._nodeData.path)));
+    if (nodes.length === 0) {
+      // 断った理由を出す（マニュアル: ドロップできない時は理由がステータス表示される。以前は何も出なかった: 2026-11-22 M-014）
+      clearDragIndicators();
+      const all = draggedNodes || [draggedNode];
+      const reason = all.some(n => n === div || _treeNodeIsAncestor(n, div)) ? 'フォルダをそれ自身の中へは移動できません'
+        : all.some(n => n._nodeData?._isRoot) ? 'ソースフォルダそのものは移動できません'
+          : all.some(n => n._nodeData?.path && isItemLocked(n._nodeData.path)) ? '編集ロック中の項目は移動できません'
+            : '移動できる項目がありません';
+      showStatus(reason, true);
+      return;
+    }
+    const orderBefore = captureOutlinerSettingsHistory([SORT_SETTINGS_KEY, MANUAL_ORDER_KEY]);
+    // 移動元コンテナが仮想化されていた場合、DOM移動だけでは配列側に残留するため
+    // 事前に元の親コンテナを記録しておき、移動完了後に配列からも取り除く。
+    const _dragSourceParents = new Map(nodes.map(n => [n, n.parentElement]));
 
     // Alt+D&D: フォルダリンク登録（移動ではなくリンク）
     if (e.altKey && (isFolder || isDB)) {
@@ -212,11 +248,13 @@
             path: dragData.path,
             dest_folder: destFolder,
             conflict_policy: 'error',
+            ...(dragData.provider_id ? { expected_provider_id: dragData.provider_id } : {}),
           });
           moveCommitted = true;
           finishPendingMove(n, false);
           moved.push(n);
-          movedItems.push({ ...dragData, oldPath, path: res.new_path || oldPath, name: res.new_name || dragData.name });
+          movedItems.push({ ...dragData, oldPath, path: res.new_path || oldPath,
+            name: res.new_name || dragData.name, provider_id: res.provider_id || dragData.provider_id });
           if (res.new_path) {
             // Rebind save targets before any fallible DOM/view callbacks.
             if (typeof renameAppPathReferences === 'function') {
@@ -276,10 +314,12 @@
             name: movedItem.name,
             type: movedItem.type,
             fileId: movedItem.file_id || movedItem.fileId,
+            providerId: movedItem.provider_id,
           })),
           {
             label: `フォルダツリー: ${movedItems.length} 件を移動`,
             detail: `→ ${destFolder}`,
+            refreshMoveFolders: true,
             refresh: () => refreshOutliner({ force: true, reason: 'outliner-tree-move-history' }),
           },
         );
@@ -858,43 +898,3 @@ function _isOutlinerFreeLayoutUiEnabled() {
 
 function isOutlinerDeletePendingPath(path) {
   const normalizedPath = _normalizeOutlinerPathForCompare(path);
-  if (!normalizedPath || !_outlinerPendingDeletePaths.size) return false;
-  for (const pendingPath of _outlinerPendingDeletePaths) {
-    if (_isOutlinerPathWithin(normalizedPath, pendingPath)) return true;
-  }
-  return false;
-}
-
-function _setOutlinerDeletePending(paths, pending) {
-  const normalizedPaths = (paths || []).map(_normalizeOutlinerPathForCompare).filter(Boolean);
-  normalizedPaths.forEach(path => {
-    if (pending) _outlinerPendingDeletePaths.add(path);
-    else _outlinerPendingDeletePaths.delete(path);
-  });
-  return normalizedPaths;
-}
-
-function _prepareOutlinerDeleteTargets(items) {
-  const seen = new Set();
-  const unique = (Array.isArray(items) ? items : [])
-    .filter(item => item && item.path)
-    .map(item => ({
-      name: item.name || item.label || String(item.path).split('/').pop() || '',
-      path: item.path,
-      type: item.type || 'page',
-      ...((item.assetId || item.asset_id) ? { assetId: String(item.assetId || item.asset_id) } : {}),
-      _comparePath: _normalizeOutlinerPathForCompare(item.path),
-    }))
-    .filter(item => {
-      if (!item._comparePath || seen.has(item._comparePath)) return false;
-      seen.add(item._comparePath);
-      return true;
-    })
-    .sort((a, b) => a._comparePath.split('/').length - b._comparePath.split('/').length);
-  const roots = [];
-  unique.forEach(item => {
-    if (roots.some(root => _isOutlinerPathWithin(item._comparePath, root._comparePath))) return;
-    roots.push(item);
-  });
-  return roots.map(({ _comparePath, ...item }) => item);
-}
