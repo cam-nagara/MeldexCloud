@@ -271,11 +271,32 @@
 
   // ゴミ箱とUndo/Redoで回復できる操作向け。参照グラフの整合性トークンは従来どおり
   // 取得するが、利用者を確認ダイアログで止めない。照会に失敗した場合は安全側で中止する。
+  // 削除の参照確認を始めた呼び出し元（関数名だけ。パスや名前は含めない）を、サポートへ送る
+  // 「直近の操作」に残す。どの操作から削除が始まったかを後から確かめられるようにする。
+  function _noteDeleteRequest(items) {
+    try {
+      const names = String(new Error().stack || '').split(String.fromCharCode(10)).slice(2)
+        .map(line => (line.match(/at (?:async )?([A-Za-z_$][\w$.]*)/) || [])[1] || '')
+        .filter(name => name && !/^(?:Object|Array|Promise|_noteDeleteRequest|authorizeReversibleDelete|confirmDeleteWithImpact)/.test(name))
+        .slice(0, 3);
+      const folders = items.filter(item => item.kind === 'folder').length;
+      window.MeldexDiagnostics?.recordOperation?.('削除の参照確認', {
+        origin: names.join(' < '), count: items.length, folders,
+      });
+    } catch (_) { /* 記録の失敗で削除の判断を変えない */ }
+  }
+
   async function authorizeReversibleDelete(targets, options) {
     const items = _toDeleteImpactItems(targets);
     const opts = Object.assign({}, options || {});
     if (!items.length) return { confirmed: true, operation: 'trash' };
-    const { impact, failed, reason } = await _fetchDeleteImpactWithStatus(items, 'trash', opts.signal || null);
+    _noteDeleteRequest(items);
+    let { impact, failed, reason } = await _fetchDeleteImpactWithStatus(items, 'trash', opts.signal || null);
+    if ((failed || !impact) && !opts.signal?.aborted) {
+      // 保存先の一覧の作り直しなどと重なった一時的な失敗は、1回だけ取り直す。
+      await new Promise(resolve => setTimeout(resolve, 300));
+      ({ impact, failed, reason } = await _fetchDeleteImpactWithStatus(items, 'trash', opts.signal || null));
+    }
     if (failed || !impact) {
       const message = _impactFailureMessage(reason);
       if (typeof cfAlert === 'function') await cfAlert(message);

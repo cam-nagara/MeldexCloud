@@ -395,6 +395,47 @@
     return _io;
   }
 
+  // フォルダパネルは先頭80件より後のカードを、画面外の断片（DocumentFragment）で組み立ててから
+  // まとめて置く。未接続の要素を監視に登録すると、初回通知が「未接続」で届いて監視を外していた。
+  // 外さなくても、未接続のまま登録した要素は画面に入っても通知が来ず、サムネイルを一度も
+  // 取りに行かなかった（2026-12-01 利用者報告: 242件のフォルダの下の方が画像アイコンのまま）。
+  // 接続されてから監視に登録し、接続されないまま残った要素は後で片付ける。
+  var DETACHED_GIVE_UP_MS = 30000;
+  var _awaitingConnection = new Map(); // host -> 待ち始めた時刻
+  var _connectionTimer = 0;
+
+  function _observeWhenConnected(host) {
+    var observer = _observer();
+    if (!observer) return false;
+    if (host.isConnected) { observer.observe(host); return true; }
+    _awaitingConnection.set(host, Date.now());
+    _scheduleConnectionCheck();
+    return true;
+  }
+
+  function _scheduleConnectionCheck() {
+    if (_connectionTimer || !_awaitingConnection.size) return;
+    _connectionTimer = setTimeout(_checkConnections, 50);
+  }
+
+  function _checkConnections() {
+    _connectionTimer = 0;
+    var now = Date.now();
+    _awaitingConnection.forEach(function (since, host) {
+      if (!_tracked.has(host)) { _awaitingConnection.delete(host); return; }
+      if (host.isConnected) {
+        _awaitingConnection.delete(host);
+        _io.observe(host);
+        return;
+      }
+      if (now - since >= DETACHED_GIVE_UP_MS) {
+        _awaitingConnection.delete(host);
+        detachRow(host);
+      }
+    });
+    _scheduleConnectionCheck();
+  }
+
   function _onIntersect(entries) {
     entries.forEach(function (entry) {
       var row = entry.target;
@@ -596,9 +637,8 @@
     }
 
     _tracked.set(row, rec);
-    var observer = _observer();
-    if (observer) observer.observe(row);
-    else _startForRow(row, rec); // IntersectionObserver未対応環境: 即時取得にフォールバック
+    // IntersectionObserver未対応環境: 即時取得にフォールバック
+    if (!_observeWhenConnected(row)) _startForRow(row, rec);
   }
 
   function canLoadThumbnail(item) {
@@ -615,9 +655,7 @@
     var rec = { item: item, iconEl: iconEl, wantThumb: true, wantIcon: false,
       size: Math.max(16, Math.min(256, Number(size) || 256)), card: true, started: false };
     _tracked.set(host, rec);
-    var observer = _observer();
-    if (observer) observer.observe(host);
-    else _startForRow(host, rec);
+    if (!_observeWhenConnected(host)) _startForRow(host, rec);
     return true;
   }
 
@@ -643,6 +681,7 @@
     var rec = _tracked.get(row);
     if (!rec) return;
     _tracked.delete(row);
+    _awaitingConnection.delete(row);
     if (_io) { try { _io.unobserve(row); } catch (e) {} }
     _leaveRow(rec);
     if (rec.imageLoading) rec.imageLoading.dispose();

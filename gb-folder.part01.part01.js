@@ -948,9 +948,14 @@ function _folderCreateItemCard(item, idx, context) {
           + (after ? '&after=' + encodeURIComponent(after) : '') + '&all_files=true'
           + (detail ? '&detail=true' : '');
         const cacheKey = [item.path, sort.key, sort.order].join('\n');
+        const cloudPreview = window.MeldexRuntimeAdapter?.isDropboxMode?.() === true
+          && typeof window.MeldexPwaFileUrl?.ensureDisplayUrl === 'function';
         const consumeFirst = first => {
-          if (!el.isConnected || !first) return;
-          _folderPreviewCache.set(cacheKey, first || null);
+          if (!first) return;
+          // 先に覚える。Cloudは先行表示の後に一覧を描き直すため、取得を始めたカードが
+          // 結果の届く前に置き換わる。覚えずに捨てると、新しいカードにも中身が出なかった。
+          _folderPreviewCache.set(cacheKey, first);
+          if (!el.isConnected) return;
           const image = document.createElement('img');
           image.className = 'fv-folder-preview-image';
           image.alt = '';
@@ -964,6 +969,13 @@ function _folderCreateItemCard(item, idx, context) {
             targetThumb.classList.add('fv-folder-thumb-with-preview');
             targetThumb.appendChild(image);
           };
+          // Cloud版には /api/thumbnail の応答元が無い。Dropboxの縮小表示を取り、得られた画像だけを置く。
+          if (cloudPreview) {
+            window.MeldexPwaFileUrl.ensureDisplayUrl(_folderItemThumbnailUrl(first, 256))
+              .then(info => { if (info?.url && el.isConnected) image.src = info.url; })
+              .catch(() => { _folderPreviewCache.delete(cacheKey); });
+            return;
+          }
           image.src = _folderItemThumbnailUrl(first, 256);
         };
         const consume = result => {
@@ -1000,6 +1012,24 @@ function _folderCreateItemCard(item, idx, context) {
             : String(candidate.name || '').localeCompare(String(best.name || ''), 'ja') < 0;
         };
         const load = async () => {
+          // Cloud版は /browse-page を持たず、毎回「見つからない」で終わっていたため、フォルダのカードに
+          // 中身が一度も出なかった（2026-12-01 利用者報告）。Cloudではフォルダの一覧（Dropbox 1回）から、
+          // Dropboxで縮小表示を作れる画像だけを候補にして先頭を選ぶ。
+          if (cloudPreview) {
+            const listed = await apiFetch('/browse?path=' + encodeURIComponent(item.path)
+              + '&sort=' + encodeURIComponent(apiSort) + '&order=' + encodeURIComponent(sort.order)
+              + '&all_files=true', { silentError: true });
+            const rows = Array.isArray(listed) ? listed : (Array.isArray(listed?.items) ? listed.items : []);
+            const images = rows.filter(candidate => candidate && candidate.type === 'image' && candidate.path
+              && !candidate.archive_path && !candidate.external_reference
+              && /\.(?:jpe?g|png|gif|webp|bmp|tiff?|ppm)$/i.test(String(candidate.path)));
+            let best = null;
+            if (['modified', 'created'].includes(sort.key)) best = images[0] || null;
+            else for (const candidate of images) if (better(candidate, best)) best = candidate;
+            if (best) consumeFirst(best);
+            else _folderPreviewCache.delete(cacheKey);
+            return;
+          }
           // name は /browse-page の辞書順と通常一覧の numeric Collator が異なるため、
           // 通常一覧と同じ比較関数で全ページから先頭を確定する。
           if (['modified', 'created'].includes(sort.key)) {
@@ -1032,7 +1062,14 @@ function _folderCreateItemCard(item, idx, context) {
           if (completed && best) consumeFirst(best);
           else _folderPreviewCache.delete(cacheKey);
         };
-        if (_folderPreviewInflight.has(cacheKey)) return;
+        if (_folderPreviewInflight.has(cacheKey)) {
+          // 同じフォルダの取得中に描き直されたカードは、その結果を待って自分にも出す。
+          _folderPreviewInflight.get(cacheKey).then(() => {
+            const cached = _folderPreviewCache.get(cacheKey);
+            if (cached) consumeFirst(cached);
+          });
+          return;
+        }
         _folderPreviewInflight.set(cacheKey, load().catch(() => {
           _folderPreviewCache.delete(cacheKey);
         }).finally(() => _folderPreviewInflight.delete(cacheKey)));
@@ -1114,6 +1151,11 @@ function _folderCreateItemCard(item, idx, context) {
         const schedulePreview = (attempt = 0) => {
           if (!thumb.isConnected) {
             if (attempt < 24) setTimeout(() => schedulePreview(attempt + 1), 25);
+            // 大きなフォルダでは画面外で組み立て中のまま待ちが尽きる。監視に任せ、画面に入った時に取る。
+            else if (_folderPreviewObserver) {
+              _folderPreviewObserved.add(thumb);
+              _folderPreviewObserver.observe(thumb);
+            }
             return;
           }
           const rect = thumb.getBoundingClientRect();

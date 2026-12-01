@@ -435,6 +435,8 @@
     if (detail?.endpoint) parts.push(`${detail.method || 'GET'} ${detail.endpoint}`);
     if (detail?.status) parts.push(`HTTP ${detail.status}`);
     if (detail?.controlId) parts.push('UI操作');
+    if (detail?.origin) parts.push(`呼出元=${detail.origin}`);
+    if (detail?.count) parts.push(`${detail.count}件${detail.folders ? `（フォルダ${detail.folders}）` : ''}`);
     return parts.join(' / ');
   }
 

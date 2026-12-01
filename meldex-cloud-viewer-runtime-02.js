@@ -5732,6 +5732,10 @@
       this._referenceMetadataSnapshots = new Map();
       window.addEventListener?.('meldex:dropbox-auth-session-changed', event => {
         const previousAccount = _safeJsonParse(this._folderListingScope, [])?.[0];
+        // 同じアカウントのトークン更新（他のタブからの知らせを含む）は保存先を変えない。
+        // ここで世代を進めると、実行中の一覧・参照の確認が「保存先が変更されました」で
+        // 失敗し、削除前の参照確認が「Meldex内部でエラー」で止まっていた（2026-12-01）。
+        if (event.detail?.connected && previousAccount && event.detail.accountId === previousAccount) return;
         this._folderSnapshotGeneration += 1;
         this._folderListingScope = '';
         this._folderViewSnapshots.clear();

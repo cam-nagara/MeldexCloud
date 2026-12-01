@@ -236741,11 +236741,32 @@ function _showSyncModal(dbPath) {
 
   // ゴミ箱とUndo/Redoで回復できる操作向け。参照グラフの整合性トークンは従来どおり
   // 取得するが、利用者を確認ダイアログで止めない。照会に失敗した場合は安全側で中止する。
+  // 削除の参照確認を始めた呼び出し元（関数名だけ。パスや名前は含めない）を、サポートへ送る
+  // 「直近の操作」に残す。どの操作から削除が始まったかを後から確かめられるようにする。
+  function _noteDeleteRequest(items) {
+    try {
+      const names = String(new Error().stack || '').split(String.fromCharCode(10)).slice(2)
+        .map(line => (line.match(/at (?:async )?([A-Za-z_$][\w$.]*)/) || [])[1] || '')
+        .filter(name => name && !/^(?:Object|Array|Promise|_noteDeleteRequest|authorizeReversibleDelete|confirmDeleteWithImpact)/.test(name))
+        .slice(0, 3);
+      const folders = items.filter(item => item.kind === 'folder').length;
+      window.MeldexDiagnostics?.recordOperation?.('削除の参照確認', {
+        origin: names.join(' < '), count: items.length, folders,
+      });
+    } catch (_) { /* 記録の失敗で削除の判断を変えない */ }
+  }
+
   async function authorizeReversibleDelete(targets, options) {
     const items = _toDeleteImpactItems(targets);
     const opts = Object.assign({}, options || {});
     if (!items.length) return { confirmed: true, operation: 'trash' };
-    const { impact, failed, reason } = await _fetchDeleteImpactWithStatus(items, 'trash', opts.signal || null);
+    _noteDeleteRequest(items);
+    let { impact, failed, reason } = await _fetchDeleteImpactWithStatus(items, 'trash', opts.signal || null);
+    if ((failed || !impact) && !opts.signal?.aborted) {
+      // 保存先の一覧の作り直しなどと重なった一時的な失敗は、1回だけ取り直す。
+      await new Promise(resolve => setTimeout(resolve, 300));
+      ({ impact, failed, reason } = await _fetchDeleteImpactWithStatus(items, 'trash', opts.signal || null));
+    }
     if (failed || !impact) {
       const message = _impactFailureMessage(reason);
       if (typeof cfAlert === 'function') await cfAlert(message);
@@ -261073,9 +261094,14 @@ function _folderCreateItemCard(item, idx, context) {
           + (after ? '&after=' + encodeURIComponent(after) : '') + '&all_files=true'
           + (detail ? '&detail=true' : '');
         const cacheKey = [item.path, sort.key, sort.order].join('\n');
+        const cloudPreview = window.MeldexRuntimeAdapter?.isDropboxMode?.() === true
+          && typeof window.MeldexPwaFileUrl?.ensureDisplayUrl === 'function';
         const consumeFirst = first => {
-          if (!el.isConnected || !first) return;
-          _folderPreviewCache.set(cacheKey, first || null);
+          if (!first) return;
+          // 先に覚える。Cloudは先行表示の後に一覧を描き直すため、取得を始めたカードが
+          // 結果の届く前に置き換わる。覚えずに捨てると、新しいカードにも中身が出なかった。
+          _folderPreviewCache.set(cacheKey, first);
+          if (!el.isConnected) return;
           const image = document.createElement('img');
           image.className = 'fv-folder-preview-image';
           image.alt = '';
@@ -261089,6 +261115,13 @@ function _folderCreateItemCard(item, idx, context) {
             targetThumb.classList.add('fv-folder-thumb-with-preview');
             targetThumb.appendChild(image);
           };
+          // Cloud版には /api/thumbnail の応答元が無い。Dropboxの縮小表示を取り、得られた画像だけを置く。
+          if (cloudPreview) {
+            window.MeldexPwaFileUrl.ensureDisplayUrl(_folderItemThumbnailUrl(first, 256))
+              .then(info => { if (info?.url && el.isConnected) image.src = info.url; })
+              .catch(() => { _folderPreviewCache.delete(cacheKey); });
+            return;
+          }
           image.src = _folderItemThumbnailUrl(first, 256);
         };
         const consume = result => {
@@ -261125,6 +261158,24 @@ function _folderCreateItemCard(item, idx, context) {
             : String(candidate.name || '').localeCompare(String(best.name || ''), 'ja') < 0;
         };
         const load = async () => {
+          // Cloud版は /browse-page を持たず、毎回「見つからない」で終わっていたため、フォルダのカードに
+          // 中身が一度も出なかった（2026-12-01 利用者報告）。Cloudではフォルダの一覧（Dropbox 1回）から、
+          // Dropboxで縮小表示を作れる画像だけを候補にして先頭を選ぶ。
+          if (cloudPreview) {
+            const listed = await apiFetch('/browse?path=' + encodeURIComponent(item.path)
+              + '&sort=' + encodeURIComponent(apiSort) + '&order=' + encodeURIComponent(sort.order)
+              + '&all_files=true', { silentError: true });
+            const rows = Array.isArray(listed) ? listed : (Array.isArray(listed?.items) ? listed.items : []);
+            const images = rows.filter(candidate => candidate && candidate.type === 'image' && candidate.path
+              && !candidate.archive_path && !candidate.external_reference
+              && /\.(?:jpe?g|png|gif|webp|bmp|tiff?|ppm)$/i.test(String(candidate.path)));
+            let best = null;
+            if (['modified', 'created'].includes(sort.key)) best = images[0] || null;
+            else for (const candidate of images) if (better(candidate, best)) best = candidate;
+            if (best) consumeFirst(best);
+            else _folderPreviewCache.delete(cacheKey);
+            return;
+          }
           // name は /browse-page の辞書順と通常一覧の numeric Collator が異なるため、
           // 通常一覧と同じ比較関数で全ページから先頭を確定する。
           if (['modified', 'created'].includes(sort.key)) {
@@ -261157,7 +261208,14 @@ function _folderCreateItemCard(item, idx, context) {
           if (completed && best) consumeFirst(best);
           else _folderPreviewCache.delete(cacheKey);
         };
-        if (_folderPreviewInflight.has(cacheKey)) return;
+        if (_folderPreviewInflight.has(cacheKey)) {
+          // 同じフォルダの取得中に描き直されたカードは、その結果を待って自分にも出す。
+          _folderPreviewInflight.get(cacheKey).then(() => {
+            const cached = _folderPreviewCache.get(cacheKey);
+            if (cached) consumeFirst(cached);
+          });
+          return;
+        }
         _folderPreviewInflight.set(cacheKey, load().catch(() => {
           _folderPreviewCache.delete(cacheKey);
         }).finally(() => _folderPreviewInflight.delete(cacheKey)));
@@ -261239,6 +261297,11 @@ function _folderCreateItemCard(item, idx, context) {
         const schedulePreview = (attempt = 0) => {
           if (!thumb.isConnected) {
             if (attempt < 24) setTimeout(() => schedulePreview(attempt + 1), 25);
+            // 大きなフォルダでは画面外で組み立て中のまま待ちが尽きる。監視に任せ、画面に入った時に取る。
+            else if (_folderPreviewObserver) {
+              _folderPreviewObserved.add(thumb);
+              _folderPreviewObserver.observe(thumb);
+            }
             return;
           }
           const rect = thumb.getBoundingClientRect();
@@ -286709,6 +286772,47 @@ async function doVaultReplace(all) {
     return _io;
   }
 
+  // フォルダパネルは先頭80件より後のカードを、画面外の断片（DocumentFragment）で組み立ててから
+  // まとめて置く。未接続の要素を監視に登録すると、初回通知が「未接続」で届いて監視を外していた。
+  // 外さなくても、未接続のまま登録した要素は画面に入っても通知が来ず、サムネイルを一度も
+  // 取りに行かなかった（2026-12-01 利用者報告: 242件のフォルダの下の方が画像アイコンのまま）。
+  // 接続されてから監視に登録し、接続されないまま残った要素は後で片付ける。
+  var DETACHED_GIVE_UP_MS = 30000;
+  var _awaitingConnection = new Map(); // host -> 待ち始めた時刻
+  var _connectionTimer = 0;
+
+  function _observeWhenConnected(host) {
+    var observer = _observer();
+    if (!observer) return false;
+    if (host.isConnected) { observer.observe(host); return true; }
+    _awaitingConnection.set(host, Date.now());
+    _scheduleConnectionCheck();
+    return true;
+  }
+
+  function _scheduleConnectionCheck() {
+    if (_connectionTimer || !_awaitingConnection.size) return;
+    _connectionTimer = setTimeout(_checkConnections, 50);
+  }
+
+  function _checkConnections() {
+    _connectionTimer = 0;
+    var now = Date.now();
+    _awaitingConnection.forEach(function (since, host) {
+      if (!_tracked.has(host)) { _awaitingConnection.delete(host); return; }
+      if (host.isConnected) {
+        _awaitingConnection.delete(host);
+        _io.observe(host);
+        return;
+      }
+      if (now - since >= DETACHED_GIVE_UP_MS) {
+        _awaitingConnection.delete(host);
+        detachRow(host);
+      }
+    });
+    _scheduleConnectionCheck();
+  }
+
   function _onIntersect(entries) {
     entries.forEach(function (entry) {
       var row = entry.target;
@@ -286910,9 +287014,8 @@ async function doVaultReplace(all) {
     }
 
     _tracked.set(row, rec);
-    var observer = _observer();
-    if (observer) observer.observe(row);
-    else _startForRow(row, rec); // IntersectionObserver未対応環境: 即時取得にフォールバック
+    // IntersectionObserver未対応環境: 即時取得にフォールバック
+    if (!_observeWhenConnected(row)) _startForRow(row, rec);
   }
 
   function canLoadThumbnail(item) {
@@ -286929,9 +287032,7 @@ async function doVaultReplace(all) {
     var rec = { item: item, iconEl: iconEl, wantThumb: true, wantIcon: false,
       size: Math.max(16, Math.min(256, Number(size) || 256)), card: true, started: false };
     _tracked.set(host, rec);
-    var observer = _observer();
-    if (observer) observer.observe(host);
-    else _startForRow(host, rec);
+    if (!_observeWhenConnected(host)) _startForRow(host, rec);
     return true;
   }
 
@@ -286957,6 +287058,7 @@ async function doVaultReplace(all) {
     var rec = _tracked.get(row);
     if (!rec) return;
     _tracked.delete(row);
+    _awaitingConnection.delete(row);
     if (_io) { try { _io.unobserve(row); } catch (e) {} }
     _leaveRow(rec);
     if (rec.imageLoading) rec.imageLoading.dispose();
