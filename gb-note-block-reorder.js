@@ -891,6 +891,8 @@
     const rowSelect = document.createElement('input');
     rowSelect.type = 'checkbox';
     rowSelect.className = 'note-row-select-cb';
+    // 1つだけの共有部品。UI部品検査・操作台帳が同じ部品として追える安定した識別子を持たせる。
+    rowSelect.dataset.e2eId = 'note-row-select';
     rowSelect.setAttribute('role', 'checkbox');
     rowSelect.setAttribute('aria-label', '行を選択');
     rowSelect.setAttribute('aria-checked', 'false');
@@ -901,9 +903,13 @@
     // ハンドル側へのドラッグ開始だけは伝播を止めて本文編集へ渡さない。
     rowSelect.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
     rowSelect.addEventListener('click', (e) => {
-      e.preventDefault();
       e.stopPropagation();
-      _toggleRowSelect(_hoverTargetBlock);
+      // 既定動作（チェックの切替）は止めない。止めるとブラウザーがクリックの後でチェックを元へ戻し、
+      // aria-checked（選択中）と実際のチェック状態が食い違って、input/change も発火しなかった
+      // （読み上げや自動操作が逆の状態を受け取る）。切替の後で、行の選択状態へそのまま合わせる。
+      const block = _hoverTargetBlock;
+      if (block) _toggleRowSelect(block);
+      else _syncRowSelect(null);
     });
     document.body.appendChild(rowSelect);
     _rowSelect = rowSelect;

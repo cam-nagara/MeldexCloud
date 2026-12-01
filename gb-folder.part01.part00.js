@@ -205,8 +205,8 @@ function _folderBindSurface(override) {
   const current = _folderRenderContainerOverride || null;
   if (next === current) return true;
   if (next && !next.isConnected) return false;
-  if (current && !current.isConnected) {
-    // 今の面の描画先は外された（サブパネルを閉じた等）。状態は捨てる。
+  if (current && !current.isConnected && !current._folderKeepAlive) {
+    // 今の面の描画先は外された（サブパネルを閉じた等）。状態は捨てる（取り外して保っている描画先は残す）。
     _folderDisposeSurfaceState(_folderCaptureSurfaceState());
     _folderSurfaceLoadSeq.delete(current);
     if (_folderInteractionSurface === current) _folderInteractionSurface = null;
@@ -224,7 +224,8 @@ function _folderBindSurface(override) {
 // 外された描画先の状態を捨てる。
 function _folderPruneSurfaces() {
   for (const [key, saved] of [..._folderSurfaceStates]) {
-    if (key === 'main' || key.isConnected) continue;
+    // サブパネルがタブ切替・戻るのために取り外して保っている描画先は捨てない（_folderKeepAlive）
+    if (key === 'main' || key.isConnected || key._folderKeepAlive) continue;
     _folderDisposeSurfaceState(saved);
     _folderSurfaceStates.delete(key);
     _folderSurfaceLoadSeq.delete(key);
@@ -874,6 +875,7 @@ function _folderDragPayloadItemsFromEvent(event, payloadOverride) {
     type: row?.type || 'file',
     file_id: row?.file_id || '',
     provider_id: row?.provider_id || '',
+    linked: !!row?.linked,
     sourceSurface: row?.sourceSurface || sourceSurface || 'main',
   })).filter(row => {
     const key = _folderMembershipKey(row.path);
@@ -1299,6 +1301,53 @@ function _folderCanAcceptMoveDrop(event, targetItem) {
     || (typeof MeldexDnD !== 'undefined' && MeldexDnD.hasDropKind(event, 'node'));
 }
 
+// ドロップ先の既定動作（M-024 段階2。計画書の表）。返り値 { operation, blocked, reason }。
+// - 実フォルダ・ソースフォルダ: 通常・Shift＝ファイルを移動、Alt＝リンクファイルを作成（R-014 と同じ）
+// - シート: 通常＝元ファイルを参照するトピックを追加、Shift＝ファイルを移動して取り込み、Alt＝リンクファイルを作成（R-014 互換）
+// 実行できない時は blocked と理由を返し、ほかの操作へ黙って切り替えない。
+function _folderDropDecision(event, targetItem, options = {}) {
+  if (!event || !targetItem?.path) return null;
+  const isSheet = targetItem.type === 'database';
+  if (!isSheet && targetItem.type !== 'folder') return null;
+  const shift = !!event.shiftKey;
+  const alt = !!event.altKey && !shift;
+  const blocked = reason => ({ operation: 'blocked', blocked: true, reason });
+  if (typeof isItemLocked === 'function' && isItemLocked(targetItem.path)) return blocked('編集ロック中のため、ここには置けません');
+  const sources = Array.isArray(options.sources) ? options.sources : _folderDragPayloadItemsFromEvent(event);
+  const targetKey = _folderMembershipKey(targetItem.path);
+  if (sources.some(source => {
+    const key = _folderMembershipKey(source?.path || '');
+    return key && (key === targetKey || targetKey.startsWith(key + '/'));
+  })) return blocked('フォルダをそれ自身の中へは置けません');
+  if (!isSheet && sources.some(source => source?.type === 'entity')) return blocked('シートのトピックはフォルダへ移動できません（シート・ボードへドロップすると配置できます）');
+  if (alt) return { operation: 'link' };
+  // シートへ置くフォルダ・シート・トピックは従来どおり移動（参照トピックにできるのはファイルだけ）
+  if (isSheet) return { operation: shift || _folderDropHasStructuralSource(sources) ? 'sheet-move' : 'sheet-reference' };
+  if (sources.some(source => source?.linked)) return blocked('リンクファイルは移動できません（Alt＋ドラッグで別のフォルダにもリンクファイルを作れます）');
+  if (sources.length && sources.every(source => _folderMembershipKey(_folderParentPath(source.path)) === targetKey)) {
+    return blocked('すでにこのフォルダにあります');
+  }
+  return { operation: 'move' };
+}
+
+// フォルダ・シート・カレンダー・トピックはシートの参照トピックにできない（従来どおり移動して置く）。
+function _folderDropHasStructuralSource(sources) {
+  return (sources || []).some(source => ['folder', 'database', 'calendar', 'entity'].includes(String(source?.type || '').toLowerCase()));
+}
+
+// 判定を画面へ出す（枠とカーソルの右下の表示）。実行できない時は dropEffect を none にする。
+function _folderShowDropDecision(event, element, decision) {
+  if (!decision || typeof MeldexDnD === 'undefined') return;
+  if (event.dataTransfer) {
+    event.dataTransfer.dropEffect = decision.blocked ? 'none'
+      : decision.operation === 'link' || decision.operation === 'sheet-reference' ? 'link'
+        : decision.operation === 'import' ? 'copy' : 'move';
+  }
+  const label = decision.blocked ? decision.reason : MeldexDnD.dropOperationLabel(decision.operation);
+  if (element) MeldexDnD.showDropIndicator(element, { label, blocked: !!decision.blocked });
+  MeldexDnD.showDropHint(event, decision);
+}
+
 async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
   // ドロップの内容はイベントが続いている間に読む（待った後では読めない）。
   const dropped = _folderDragPayloadItemsFromEvent(event, payloadOverride);
@@ -1321,7 +1370,9 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
   // シート全ファイル取込（MeldexSheetEntryAttachments）へルーティングしてエントリ化する。
   if (targetItem?.type === 'database') {
     const nonEntries = items.filter(source => !(window.MeldexSheetAttachments?.itemFitsInSheet?.(source) ?? false));
-    if (event?.altKey || nonEntries.length > 0) {
+    // 通常のドロップは元ファイルを参照するトピックを追加する（M-024）。Shift の時だけ従来の移動・移動取り込み。
+    const reference = !event?.shiftKey && !_folderDropHasStructuralSource(items);
+    if (event?.altKey || reference || nonEntries.length > 0) {
       if (typeof MeldexSheetEntryAttachments !== 'undefined') {
         return MeldexSheetEntryAttachments.intakeDropToSheet(targetPath, event, { payloadOverride });
       }

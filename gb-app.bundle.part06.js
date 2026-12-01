@@ -1,3 +1,4 @@
+        height: Math.max(1, Math.min(canvas.height - y, rect.height * scaleY)),
       };
     };
     function onKeyDown(ev) {
@@ -897,4 +898,3 @@ window.addEventListener('message', (e) => {
   if (msg.type === 'history-update') { renderHistoryList(); }
   // HTMLビューワーiframe内メモからの保存依頼
   if (msg.type === 'ann-save-stroke') {
-    apiPost('/annotations', {

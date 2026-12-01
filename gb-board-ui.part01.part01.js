@@ -1094,7 +1094,7 @@ function bdAddLinkCardAt(x, y, path, label, opts) {
   if (typeof bdMarkExtrasDirty === 'function') bdMarkExtrasDirty({ minimap: true, boardUi: true, comments: [node.id] }, 'add-link-card');
   bdSelect(node.id);
   bdDirty();
-  showStatus('リンクトピックを追加: ' + (label || node.text || path));
+  showStatus('リンク付きトピックを追加: ' + (label || node.text || path));
   return node;
 }
 
@@ -1111,7 +1111,7 @@ async function bdPromptAddLinkCardAt(x, y) {
     return;
   }
   // フォールバック: モーダルが未ロードの場合
-  const rawPath = await cfPrompt('リンクトピックのリンク先パス', '');
+  const rawPath = await cfPrompt('リンク付きトピックのリンク先パス', '');
   if (rawPath == null) return null;
   const path = rawPath.trim();
   if (!path) return null;

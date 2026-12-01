@@ -1,3 +1,4 @@
+    apiPost('/annotations', {
       target_path: msg.targetPath || ann.targetPath, type: msg.annType,
       data: msg.data, color: msg.color, opacity: msg.opacity, user: getUsername(),
     }).then(res => {
@@ -897,4 +898,3 @@ function showLoading(msg, opts) {
       delayMs: 300, showInTray: true, priority: 40,
     }) || null };
     _loadingGroups.set(key, group);
-  }

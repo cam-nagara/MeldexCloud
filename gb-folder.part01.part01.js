@@ -154,6 +154,32 @@ async function openFolder(label, path, opts) {
     return _folderSurfaceLoadSeq.get(surfaceKey) === folderLoadSeq && _folderEnterSurface(nextRenderOverride);
   }
   if (!enterFolderSurface()) return false;
+  // 戻る・進む等で、この面がすでに同じフォルダを描き終えて保っている時は、一覧を取り直さず・カードを
+  // 作り直さずに表示だけ戻す（M-025: ビューワーから戻るたびにフォルダパネルを読み直していた）。
+  // 離れている間の外部変更は、表示中フォルダの監視（約2秒ごと）が差分で反映する。
+  if (openOpts.reuseRendered && !openOpts.forceRefresh && !Array.isArray(openOpts.items) && _folderPath === path
+      && !_folderBrowseIncomplete && !openOpts.renamePath && !openOpts.selectedPath && !Array.isArray(openOpts.selectedPaths)) {
+    const shownGrid = _folderGridEl();
+    const large = globalThis.MeldexFolderLarge;
+    const shownLarge = large?.active?.() && large.state?.()?.path === path;
+    if (shownGrid && (shownLarge || (shownGrid._folderRenderedPath === path && shownGrid.querySelector('.fv-item, .fv-empty-state')))) {
+      if (!openOpts.skipShowView) showView('folder');
+      if (!openOpts.skipGlobalUi || _folderIsIndependentSurface()) {
+        const folderTitleEl = folderToolbarElement('folder-title');
+        if (folderTitleEl) folderTitleEl.textContent = displayLabel;
+      }
+      const currentTitleEl = document.getElementById('current-title');
+      if (currentTitleEl && !openOpts.skipGlobalUi) currentTitleEl.textContent = displayLabel;
+      if (!openOpts.skipSaveLastView) saveLastView({type:'folder', label: displayLabel, path});
+      if (!openOpts.skipNavPush) navPush({type:'folder', label: displayLabel, path});
+      if (shownGrid._folderWatchToken) window.watchDesktopFolderChanges?.(path, shownGrid._folderWatchToken, shownGrid, nextRenderOverride);
+      if (!openOpts.skipGlobalUi) {
+        showStatus('フォルダ: ' + displayLabel);
+        _syncDetailPanel(displayLabel, path, 'folder');
+      }
+      return true;
+    }
+  }
   const switchingFolder = _folderPath !== path;
   const folderLoadingGrid = _folderGridEl();
   if (folderLoadingGrid) folderLoadingGrid.setAttribute('aria-busy', 'true');
@@ -295,7 +321,11 @@ async function openFolder(label, path, opts) {
     }
     }
     if (isStaleFolderLoad()) return;
-    if (folderWatchToken) window.watchDesktopFolderChanges?.(path, folderWatchToken, _folderGridEl(), nextRenderOverride);
+    if (folderWatchToken) {
+      const watchedGrid = _folderGridEl();
+      if (watchedGrid) watchedGrid._folderWatchToken = folderWatchToken;
+      window.watchDesktopFolderChanges?.(path, folderWatchToken, watchedGrid, nextRenderOverride);
+    }
     // 直接フォルダを開いた経路も、実際に描画済みの対象を記録する。
     // 他の面の開閉でpane-bridgeが未描画と誤認し、一覧を作り直さないため。
     const liveFolderView = _folderGridEl()?.closest('#folder-view');
@@ -1133,16 +1163,11 @@ function _folderCreateItemCard(item, idx, context) {
       } else {
         appendIconThumb();
       }
-      // リンクファイルバッジ
-      if (item.linked) {
-        const badge = document.createElement('span');
-        badge.style.cssText = 'position:absolute;top:4px;right:4px;background:rgba(0,0,0,0.6);border-radius:50%;width:18px;height:18px;display:flex;align-items:center;justify-content:center;';
-        badge.innerHTML = lucide('externalLink', 10);
-        badge.style.color = 'var(--accent)';
-        badge.title = 'リンクファイル';
-        badge.dataset.gbTooltip = item.contained_reference
-          ? `${item.contained_by_name || '文書'} が参照しているリンクファイルです`
-          : '別のフォルダにも登録されているリンクファイルです';
+      // リンクファイル・添付ファイル（参照）の印（元ファイルの種類・サムネイルはそのまま、印だけ重ねる: M-024）
+      const linkMark = window.MeldexLinkMarks?.linkMarkFor?.(item);
+      if (linkMark) {
+        const badge = window.MeldexLinkMarks.createMarkElement(linkMark, { className: 'fv-link-badge', size: 10 });
+        badge.style.cssText = 'position:absolute;top:4px;right:4px;background:rgba(0,0,0,0.6);border-radius:50%;width:18px;height:18px;display:flex;align-items:center;justify-content:center;color:var(--accent);';
         thumb.style.position = 'relative';
         thumb.appendChild(badge);
       }
@@ -1173,14 +1198,8 @@ function _folderCreateItemCard(item, idx, context) {
     let folderMetaHost = null;
     if (isListLayout) {
       const nameCell = _folderAppendListCells(el, item);
-      if (nameCell && item.linked && !showThumbForLayout) {
-        const linkMark = document.createElement('span');
-        linkMark.className = 'fv-link-file-mark';
-        linkMark.innerHTML = lucide('externalLink', 11);
-        linkMark.title = item.contained_reference ? `${item.contained_by_name || '文書'} が参照しているリンクファイル` : 'リンクファイル';
-        linkMark.dataset.gbTooltip = linkMark.title;
-        nameCell.appendChild(linkMark);
-      }
+      const listMark = nameCell && !showThumbForLayout ? window.MeldexLinkMarks?.linkMarkFor?.(item) : null;
+      if (listMark) nameCell.appendChild(window.MeldexLinkMarks.createMarkElement(listMark, { className: 'fv-link-file-mark', size: 11 }));
       if (nameCell && ((item.type === 'image' && (showDimensions || showRating)) || showTags)) {
         folderMetaHost = document.createElement('div');
         folderMetaHost.className = 'fv-list-extra-meta';
@@ -1358,13 +1377,17 @@ function _folderCreateItemCard(item, idx, context) {
       if (routedNode && MeldexDnD.resolveTargetRoute?.(e)?.kind !== 'topic-placement') return;
       const osDrop = _folderCanAcceptOsDrop(e, item);
       const manualDrop = _folderManualDropIntent(e, el, item);
-      const linkDrop = _folderCanAcceptLinkDrop(e, item);
-      const moveDrop = _folderCanAcceptMoveDrop(e, item);
-      if (!osDrop && !manualDrop && !linkDrop && !moveDrop) return;
+      const nodeDrag = Array.from(e.dataTransfer?.types || []).includes('application/x-meldex-node')
+        || (typeof MeldexDnD !== 'undefined' && MeldexDnD.hasDropKind(e, 'node'));
+      // ドロップ前に実行する操作を出す（M-024 段階2）。実行できない時も理由を出し、背景（今のフォルダ）へ移らない
+      const decision = osDrop ? { operation: 'import' } : manualDrop ? { operation: 'reorder' }
+        : nodeDrag ? _folderDropDecision(e, item) : null;
+      if (!decision) return;
       e.preventDefault();
       e.stopPropagation();
-      e.dataTransfer.dropEffect = osDrop ? 'copy' : linkDrop ? 'link' : 'move';
       _folderClearManualDropIndicators();
+      _folderShowDropDecision(e, el, decision);
+      if (decision.blocked) return;
       if (manualDrop) el.classList.add(manualDrop.position === 'before' ? 'fv-manual-before' : 'fv-manual-after');
       else el.classList.add('fv-link-drop');
     });
@@ -1377,15 +1400,19 @@ function _folderCreateItemCard(item, idx, context) {
       if (routedNode && MeldexDnD.resolveTargetRoute?.(e)?.kind !== 'topic-placement') return;
       const osDrop = _folderCanAcceptOsDrop(e, item);
       const manualDrop = _folderManualDropIntent(e, el, item);
-      const linkDrop = _folderCanAcceptLinkDrop(e, item);
-      const moveDrop = _folderCanAcceptMoveDrop(e, item);
-      if (!osDrop && !manualDrop && !linkDrop && !moveDrop) return;
+      const nodeDrag = Array.from(e.dataTransfer?.types || []).includes('application/x-meldex-node')
+        || (typeof MeldexDnD !== 'undefined' && MeldexDnD.hasDropKind(e, 'node'));
+      const decision = osDrop || manualDrop ? null : nodeDrag ? _folderDropDecision(e, item) : null;
+      if (!osDrop && !manualDrop && !decision) return;
       e.preventDefault();
       e.stopPropagation();
       el.classList.remove('fv-link-drop');
       _folderClearManualDropIndicators();
+      if (typeof MeldexDnD !== 'undefined') MeldexDnD.hideDropIndicator();
       if (osDrop) { await _folderImportOsDrop(e, item); return; }
       if (manualDrop) { _folderApplyManualDrop(manualDrop, item); return; }
+      if (decision.blocked) { showStatus(decision.reason, true); return; }
+      const linkDrop = decision.operation === 'link';
       const surface = _folderResolveRenderOverride();
       const resolved = typeof MeldexDnD !== 'undefined' ? await MeldexDnD.resolveDropData(e, 'node') : null;
       if (routedNode && !resolved) return;
@@ -1549,6 +1576,49 @@ function _folderIsColumnLayout(mode) {
 function _folderIsListLayout(mode) {
   const value = mode === undefined ? _folderLayout : mode;
   return value === 'list' || value === 'list-small';
+}
+
+// 並べ替えの設定だけが変わった時、表示中のカードを作り直さずに並べ替える（M-025: フォルダツリーの並べ替えで
+// メイン・サブパネルのフォルダパネルまで一覧を作り直していた）。項目の顔ぶれが違う・まだ描き終えていない時だけ描き直す。
+function _folderResortInPlace() {
+  if (globalThis.MeldexFolderLarge?.active?.()) return globalThis.MeldexFolderLarge.render();
+  const container = _folderGridEl();
+  if (!container || !_folderPath) return null;
+  const keepSelected = (_folderSelectedItems || []).map(item => item?.path).filter(Boolean);
+  const cards = Array.from(container.querySelectorAll(':scope > .fv-item[data-path]'));
+  const filtered = _folderSortVisibleItems(_getFolderFilteredItems())
+    .filter(item => !_folderPendingMovePaths.has(_folderMembershipKey(item.path)));
+  const byPath = new Map(cards.map(card => [card.dataset.path, card]));
+  if (container._folderRenderedPath !== _folderPath || cards.length !== filtered.length
+      || filtered.some(item => !byPath.has(item.path))) {
+    return renderFolderGrid({ preserveSelectedPaths: keepSelected });
+  }
+  const unchanged = filtered.every((item, index) => cards[index].dataset.path === item.path);
+  if (!unchanged) {
+    const after = cards[cards.length - 1].nextSibling;
+    filtered.forEach((item, index) => {
+      const card = byPath.get(item.path);
+      card.dataset.idx = String(index);
+      container.insertBefore(card, after);
+    });
+  }
+  _folderVisibleItems = filtered;
+  // リストの見出しは並べ替えの印を持つので、見出しだけ作り直す
+  const header = container.querySelector(':scope > .fv-list-header');
+  if (header && typeof _folderRenderListHeader === 'function') {
+    _folderRenderListHeader(container);
+    const fresh = Array.from(container.querySelectorAll(':scope > .fv-list-header')).find(node => node !== header);
+    if (fresh) { container.insertBefore(fresh, header); header.remove(); }
+  }
+  if (!unchanged && _folderIsColumnLayout()) _scheduleWaterfallLayout();
+  return null;
+}
+
+// 開いているすべての面（メイン・サブパネル等）で、並べ替えだけをやり直す
+async function _folderResortAllSurfaces() {
+  const jobs = [];
+  _folderForEachSurface(() => { if (_folderPath) jobs.push(Promise.resolve(_folderResortInPlace())); });
+  await Promise.allSettled(jobs);
 }
 
 function _folderObserveGridRows(container) {
@@ -2121,6 +2191,35 @@ async function showFolderItemContextMenu(e, item, options = {}) {
     addSep();
   }
 
+  // --- 移動・リンクファイル・独立コピー（M-024 段階1）。「URLをコピー」は下の単独選択の項目 ---
+  const linkActions = window.MeldexFolderLinkActions;
+  if (!blankTarget && linkActions?.moveItemsToPickedFolder) {
+    const actionItems = (_folderSelectedItems.length > 1 ? _folderSelectedItems : [item]).filter(target => target?.path && !target.contained_reference);
+    const refresh = () => (_folderPath ? openFolder(_folderPath.split('/').pop(), _folderPath, { ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}), silent: true, skipNavPush: true, skipSaveLastView: true, forceRefresh: true }) : null);
+    if (actionItems.length) {
+      const movable = actionItems.filter(target => !target.linked && !_folderMenuItemLocked(target));
+      if (movable.length === actionItems.length) addItem('移動…', () => linkActions.moveItemsToPickedFolder(movable, { refresh }), null, 'folderInput');
+      const files = actionItems.filter(target => target.type !== 'folder');
+      if (files.length) addItem('リンクファイルを作成…', () => linkActions.createLinkFilesInPickedFolder(files, { refresh }), null, 'link');
+      addItem('独立コピーを作成…', () => linkActions.createIndependentCopiesInPickedFolder(actionItems, { refresh }), null, 'copyPlus');
+      const linkedItems = actionItems.filter(target => target.linked);
+      if (linkedItems.length && linkedItems.length === actionItems.length) {
+        if (!isMulti) addItem('元ファイルを表示', () => linkActions.revealLinkOriginal(item), null, 'fileSearch');
+        addItem('このリンクファイルを外す', () => linkActions.removeLinkFiles(linkedItems, _folderPath, { refresh }), null, 'unlink');
+      }
+    }
+  }
+  const copiedClip = typeof folderToolbarClipboardSnapshot === 'function' ? folderToolbarClipboardSnapshot() : null;
+  if (linkActions?.pasteClipboardAsLinkFiles && copiedClip?.mode === 'copy' && copiedClip.items?.some(entry => entry?.type !== 'folder')) {
+    const linkPasteTarget = blankTarget || item.type !== 'folder' ? _folderPath : item.path;
+    if (linkPasteTarget && !(typeof isItemLocked === 'function' && isItemLocked(linkPasteTarget))) {
+      addItem('リンクファイルとして貼り付け', () => linkActions.pasteClipboardAsLinkFiles(copiedClip, linkPasteTarget, {
+        refresh: () => (_folderPath ? openFolder(_folderPath.split('/').pop(), _folderPath, { ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}), silent: true, skipNavPush: true, skipSaveLastView: true, forceRefresh: true }) : null),
+      }), null, 'clipboardPaste');
+    }
+  }
+  if (!blankTarget) addSep();
+
   // --- 新規作成 ---（作成先が押した1項目で決まり、選択中のすべてへ働く操作ではないため複数選択時は出さない）
   const createParent = isMulti ? null : _folderContextCreateParent(item);
   if (createParent && !(typeof isItemLocked === 'function' && isItemLocked(createParent))) {
@@ -2297,7 +2396,7 @@ async function showFolderItemContextMenu(e, item, options = {}) {
 
   if (!blankTarget && !isMulti && item.path) {
     addSep();
-    addItem('リンクをコピー', () => _folderCopyMeldexLink(item), null, 'link');
+    addItem('URLをコピー', () => _folderCopyMeldexLink(item), null, 'link');
   }
 
   if (!blankTarget && !isMulti && item.path && typeof getFavorites === 'function') {

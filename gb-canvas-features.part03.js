@@ -1238,7 +1238,7 @@ async function bdLinkifyCardAs(nodeId, type) {
     if (typeof _bdOpenEntryInRightSidebar === 'function') _bdOpenEntryInRightSidebar(label, path, n.linkType);
     showStatus('リンクトピック化: ' + label);
   } catch {
-    showStatus('リンクトピック化に失敗しました', true);
+    showStatus('リンク付きトピックにできませんでした', true);
   }
 }
 

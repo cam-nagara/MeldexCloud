@@ -58,7 +58,7 @@ body[data-mobile-notion-ui="1"],
 body[data-mobile-notion-ui="1"] #mn-home-overlay,
 body[data-mobile-notion-ui="1"] #mn-search-body,
 body[data-mobile-notion-ui="1"] #tree-scroll-container,
-body[data-mobile-notion-ui="1"] #folder-grid,
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root),
 body[data-mobile-notion-ui="1"] #page-content,
 body[data-mobile-notion-ui="1"] .mn-sheet-scroll,
 body[data-mobile-notion-ui="1"] .gb-pane-body {
@@ -71,7 +71,7 @@ body[data-mobile-notion-ui="1"]::-webkit-scrollbar,
 body[data-mobile-notion-ui="1"] #mn-home-overlay::-webkit-scrollbar,
 body[data-mobile-notion-ui="1"] #mn-search-body::-webkit-scrollbar,
 body[data-mobile-notion-ui="1"] #tree-scroll-container::-webkit-scrollbar,
-body[data-mobile-notion-ui="1"] #folder-grid::-webkit-scrollbar,
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root)::-webkit-scrollbar,
 body[data-mobile-notion-ui="1"] #page-content::-webkit-scrollbar,
 body[data-mobile-notion-ui="1"] .mn-sheet-scroll::-webkit-scrollbar,
 body[data-mobile-notion-ui="1"] .gb-pane-body::-webkit-scrollbar {
@@ -1510,18 +1510,18 @@ body[data-mobile-notion-ui="1"] #mn-folder-bar {
 }
 
 /* Folder Grid & List Items — Strict layout class separation (grid-layout vs list-layout) */
-body[data-mobile-notion-ui="1"] #folder-grid {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root) {
   padding: 12px 12px 36px !important;
   background: var(--mn-bg) !important;
   box-sizing: border-box !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid .fv-check {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root) .fv-check {
   display: none !important;
 }
 
-/* 1) Gallery / Grid layout (.grid-layout) */
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout {
+/* 1) Gallery / Grid layout (.grid-layout) */ body[data-mobile-notion-ui="1"] :is(#folder-grid,
+:is(#folder-grid, .gb-subpanel-folder-root)).grid-layout {
   display: grid !important;
   grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   gap: 10px !important;
@@ -1529,9 +1529,9 @@ body[data-mobile-notion-ui="1"] #folder-grid.grid-layout {
   align-items: start !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-item,
-body[data-mobile-notion-ui="1"] #folder-grid.waterfall-layout .fv-item,
-body[data-mobile-notion-ui="1"] #folder-grid.hflow-layout .fv-item {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-item,
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).waterfall-layout .fv-item,
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).hflow-layout .fv-item {
   position: relative !important;
   border: 1px solid var(--mn-border) !important;
   border-radius: var(--mn-radius-md) !important;
@@ -1549,21 +1549,21 @@ body[data-mobile-notion-ui="1"] #folder-grid.hflow-layout .fv-item {
 
 /* 段に積む表示形式（ウォーターフォール・幅揃え）は、カードの位置を段ごとに計算して置く。上の共通指定の
    relative のままだと計算した位置が通常の並びに足され、カードの間が大きく空いていた（M-025） */
-body[data-mobile-notion-ui="1"] #folder-grid.waterfall-layout .fv-item {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).waterfall-layout .fv-item {
   position: absolute !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-item:active {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-item:active {
   transform: scale(0.97) !important;
   background: var(--mn-elevated) !important;
 }
 
 /* Horizontal folder/sheet cards inside grid-layout: reserve right space for '...' button */
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-folder-list-item:not(.fv-folder-card-tile) {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-folder-list-item:not(.fv-folder-card-tile) {
   padding-right: 42px !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-folder-list-item:not(.fv-folder-card-tile) > .fv-more-btn {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-folder-list-item:not(.fv-folder-card-tile) > .fv-more-btn {
   top: 50% !important;
   transform: translateY(-50%) !important;
   right: 6px !important;
@@ -1571,7 +1571,7 @@ body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-folder-list-item:no
 }
 
 /* Always pin card '...' menu to top-right so it NEVER collides with bottom type/date meta */
-body[data-mobile-notion-ui="1"] #folder-grid:not(.list-layout) .fv-item > .fv-more-btn {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.list-layout) .fv-item > .fv-more-btn {
   position: absolute !important;
   top: 6px !important;
   right: 6px !important;
@@ -1587,7 +1587,7 @@ body[data-mobile-notion-ui="1"] #folder-grid:not(.list-layout) .fv-item > .fv-mo
   opacity: 0.92 !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-thumb {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-thumb {
   width: 100% !important;
   /* グリッドの枠はファイルの種類によらず正方形（M-025）。画像は切らずに収める */
   aspect-ratio: 1 / 1 !important;
@@ -1602,18 +1602,18 @@ body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-thumb {
   justify-content: center !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-folder-card-tile[data-item-type="folder"] .fv-thumb {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-folder-card-tile[data-item-type="folder"] .fv-thumb {
   aspect-ratio: 1 !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-thumb > img:not(.fv-folder-preview-image):not(.fv-format-icon-img) {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-thumb > img:not(.fv-folder-preview-image):not(.fv-format-icon-img) {
   width: 100% !important;
   height: 100% !important;
   object-fit: contain !important;
   display: block !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid:not(.list-layout) .fv-name {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.list-layout) .fv-name {
   font-size: 13px !important;
   font-weight: 500 !important;
   color: var(--mn-fg) !important;
@@ -1621,26 +1621,26 @@ body[data-mobile-notion-ui="1"] #folder-grid:not(.list-layout) .fv-name {
   line-height: 1.3 !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid:not(.list-layout) .fv-meta,
-body[data-mobile-notion-ui="1"] #folder-grid:not(.list-layout) .fv-sub {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.list-layout) .fv-meta,
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.list-layout) .fv-sub {
   font-size: 11px !important;
   color: var(--mn-fg-muted) !important;
   padding: 0 10px 9px !important;
 }
 
-/* 2) List layout (.list-layout) — Single-column Notion page list (never 2-column) */
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout {
+/* 2) List layout (.list-layout) — Single-column Notion page list (never 2-column) */ body[data-mobile-notion-ui="1"] :is(#folder-grid,
+:is(#folder-grid, .gb-subpanel-folder-root)).list-layout {
   display: flex !important;
   flex-direction: column !important;
   gap: 2px !important;
   padding: 6px 10px 36px !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-list-header {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-list-header {
   display: none !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-item {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-item {
   width: 100% !important;
   min-height: 52px !important;
   padding: 6px 8px !important;
@@ -1659,11 +1659,11 @@ body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-item {
   user-select: none;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-item:active {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-item:active {
   background: var(--mn-elevated) !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-thumb {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-thumb {
   flex: 0 0 38px !important;
   width: 38px !important;
   height: 38px !important;
@@ -1676,14 +1676,14 @@ body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-thumb {
   justify-content: center !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-thumb img {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-thumb img {
   width: 100% !important;
   height: 100% !important;
   object-fit: cover !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-name,
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-list-name {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-name,
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-list-name {
   flex: 1 1 auto !important;
   min-width: 0 !important;
   font-size: 14.5px !important;
@@ -1695,12 +1695,12 @@ body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-list-name {
   padding: 0 !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-list-extra-meta,
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-meta {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-list-extra-meta,
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-meta {
   display: none !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-more-btn {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-more-btn {
   position: static !important;
   flex: 0 0 34px !important;
   width: 34px !important;

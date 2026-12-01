@@ -1,3 +1,58 @@
+    }
+  });
+  return tree;
+}
+
+async function saveOutlinerTree() {
+  // ルートフォルダベースではファイルシステムがツリー構造そのもの。
+  // D&Dによる並べ替えは localStorage のマニュアル順として永続化する。
+}
+
+function _normalizeOutlinerPathForCompare(path) {
+  return String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
+function _isOutlinerPathWithin(path, basePath) {
+  const normalizedPath = _normalizeOutlinerPathForCompare(path);
+  const normalizedBase = _normalizeOutlinerPathForCompare(basePath);
+  if (!normalizedPath || !normalizedBase) return false;
+  if (normalizedPath === normalizedBase || normalizedPath.startsWith(normalizedBase + '/')) return true;
+  return false;
+}
+
+// /outliner-roots のGET直後に呼び、以後の in-place 書き換え（名前変更・パス変更）に
+// 影響されないディープコピーの控えを作る。フォルダツリー右クリックの「名前を変更」
+// 「パスを変更」は取得した root オブジェクトを直接書き換えるため、浅いコピーでは
+// baseRoots が変更後の値と同じになってしまい、サーバー側の台帳削除印(tombstone)
+// 判定の基準として使えない。
+function _cloneOutlinerRootsForBase(roots) {
+  try {
+    return JSON.parse(JSON.stringify(Array.isArray(roots) ? roots : []));
+  } catch {
+    return [];
+  }
+}
+
+// フォルダツリー右クリック（名前を変更・このソースフォルダの登録を解除・パスを変更）から
+// /outliner-roots を保存する共通ヘルパー。baseRoots には直前のGETで実際に見ていた
+// 一覧のディープコピー（_cloneOutlinerRootsForBase の戻り値）を渡すこと。
+// これを送らないと、共有台帳合流分（他端末・クラウド版が追加したroot）の削除が
+// サーバー側で検出できず、次回のフォルダツリー読み込みで復活してしまう。
+async function _putOutlinerRootsWithBase(nextRoots, baseRoots) {
+  return apiPut('/outliner-roots', { roots: nextRoots, baseRoots });
+}
+
+const _outlinerPendingDeletePaths = new Set();
+
+function _isOutlinerFreeLayoutUiEnabled() {
+  if (typeof GBLayout === 'undefined') return true;
+  return typeof GBLayout.isFreeLayoutUiEnabled === 'function'
+    ? !!GBLayout.isFreeLayoutUiEnabled()
+    : true;
+}
+
+function isOutlinerDeletePendingPath(path) {
+  const normalizedPath = _normalizeOutlinerPathForCompare(path);
   if (!normalizedPath || !_outlinerPendingDeletePaths.size) return false;
   for (const pendingPath of _outlinerPendingDeletePaths) {
     if (_isOutlinerPathWithin(normalizedPath, pendingPath)) return true;
@@ -843,58 +898,3 @@ function _outlinerCreateContextMenu(label, x, y) {
   menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', label);
   menu.style.left = x + 'px';
-  menu.style.top = y + 'px';
-  return menu;
-}
-
-function _outlinerCreateSubmenu(label) {
-  const panel = document.createElement('div');
-  panel.className = 'gb-context-menu';
-  panel.setAttribute('role', 'menu');
-  panel.setAttribute('aria-label', label);
-  panel.style.cssText = 'display:none;min-width:140px;';
-  return panel;
-}
-
-function _outlinerAppendMenuItem(menu, options) {
-  const item = document.createElement('button');
-  item.type = 'button';
-  item.dataset.e2eId = options?.e2eId || ('outliner-menu-' + encodeURIComponent(String(options?.label || options?.title || options?.icon || 'item')));
-  item.className = 'gb-context-menu-item' + (options?.danger ? ' danger' : '') + (options?.className ? ' ' + options.className : '');
-  item.setAttribute('role', options?.role || 'menuitem');
-  if (options?.disabled) {
-    item.disabled = true;
-    item.classList.add('disabled');
-  }
-  if (options?.title) {
-    item.title = options.title;
-    item.dataset.gbTooltip = options.title;
-  }
-  if (options?.checked) {
-    item.classList.add('active');
-    item.setAttribute('aria-checked', 'true');
-  }
-  if (options?.html != null) {
-    item.innerHTML = options.html;
-  } else {
-    const iconName = options?.icon === false ? '' : (options?.icon || window.MeldexMenuIcons?.resolve?.(options?.label) || '');
-    item.innerHTML = _outlinerMenuIconHtml(iconName) + '<span>' + _outlinerEscHtml(options?.label || '') + '</span>';
-  }
-  if (options?.hasSubmenu) {
-    item.classList.add('has-submenu');
-    item.setAttribute('aria-haspopup', 'menu');
-    item.setAttribute('aria-expanded', 'false');
-  }
-  item.addEventListener('click', (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    if (item.disabled) return;
-    if (typeof options?.action === 'function') {
-      void _outlinerRunMenuAction(options.action, event, options?.label || options?.title || '');
-    }
-  });
-  menu.appendChild(item);
-  return item;
-}
-
-// 失敗の理由を、利用者向けの短い文に整える（通信の状態コードや内部の例外名は出さない）。

@@ -205,6 +205,19 @@ async function _appendOutlinerChildrenChunked(container, children, rootPath) {
 // 大量の子（既定150件以上）を持つフォルダ/シートは、フォルダツリー改修Phase3の仮想スクロール
 // （gb-outliner-virtual-render.js）へ委譲し、表示範囲+オーバースキャン分だけをDOM化する。
 // しきい値未満、またはモジュール未読込時は従来通り全件DOM化する。
+// リンクファイル・添付ファイル（参照）の印をアイコンに重ねる（M-024。gb-folder-link-actions.js の共通の印）
+function _outlinerAppendLinkMark(iconEl, item) {
+  if (!iconEl || !item || (!item.linked && !item.contained_reference)) return;
+  const mark = window.MeldexLinkMarks?.linkMarkFor?.(item);
+  const el = mark ? window.MeldexLinkMarks.createMarkElement(mark, { className: 'tree-link-mark', size: 8 }) : null;
+  if (el) {
+    el.style.cssText = 'position:relative;top:-4px;left:-2px;display:inline-flex;';
+    iconEl.appendChild(el);
+  } else if (typeof lucide === 'function') {
+    iconEl.insertAdjacentHTML('beforeend', '<span class="tree-link-mark" role="img" aria-label="リンクファイル" title="リンクファイル" style="position:relative;top:-4px;left:-2px;">' + lucide('link', 8) + '</span>');
+  }
+}
+
 async function _appendOrVirtualizeOutlinerChildren(container, children, rootPath, meta) {
   if (!container || !Array.isArray(children)) return;
   if (typeof _registerFileIds === 'function') _registerFileIds(children);
@@ -884,17 +897,3 @@ function renderOutlinerMultiRoot(roots) {
     nodes.forEach(node => el.appendChild(node));
   }
 }
-
-let draggedNode = null;
-let draggedNodes = null; // 複数選択D&D用
-let _treeClickScrollLock = 0; // ツリークリック中のスクロール復元抑止（参照カウント）
-// 旧・行クリック抑止のための暫定フラグはフォルダツリー改修Phase 2
-// （矩形選択が.tree-node-row内から開始されなくなった）で撤去済み。
-// 計画: app/docs/folder-tree-thumbnail-large-branch-interaction-plan-2026-07-31.md §2.5・§4.1-2
-
-// === ツリーノードクリック時のスクロール位置保護 ===
-// ツリークリックでフォルダツリーペインがアクティブ化されても、
-// navPush → render() でタイプ変更時にスクロールがリセットされる可能性がある。
-// render() 内の位置保護に加え、同じクリック処理内でだけ位置を復元する。
-function _treeScrollGuardRestore() {
-  const el = document.getElementById('tree-scroll-container');

@@ -1884,8 +1884,20 @@
     return results;
   }
 
+  function _shardRowStamp(row) {
+    const parsed = Date.parse(String(row?.deletedAt || row?.updated || ''));
+    return Number.isFinite(parsed) ? parsed : -Infinity;
+  }
+
+  function _preferShardCopy(manifest, key, shardFileName, row, previous, previousShard) {
+    const assigned = manifest?.row_shard?.[key];
+    if (assigned && (assigned === shardFileName || assigned === previousShard)) return assigned === shardFileName;
+    return _shardRowStamp(row) > _shardRowStamp(previous);
+  }
+
   async function _readShardedRawStore(provider, dbPath, manifest, signal) {
     const rows = {};
+    const sources = {};
     const names = [...new Set((manifest.shards || []).filter(name => typeof name === 'string'))];
     const shards = await _mapSheetReads(names, name => _readSheetShard(provider, dbPath, name), signal);
     for (let index = 0; index < names.length; index += 1) {
@@ -1901,7 +1913,11 @@
         continue;
       }
       Object.entries(shard.rows || {}).forEach(([key, row]) => {
-        if (row && typeof row === 'object' && !Array.isArray(row)) rows[key] = row;
+        if (!row || typeof row !== 'object' || Array.isArray(row)) return;
+        // 同じ行が2本のシャードにある時は、マニフェストが指す方を、どちらも指さなければ新しい方を採る。
+        if (rows[key] && !_preferShardCopy(manifest, key, shardFileName, row, rows[key], sources[key])) return;
+        rows[key] = row;
+        sources[key] = shardFileName;
       });
     }
     return {
@@ -2182,9 +2198,14 @@
     const rowShard = manifest.row_shard = manifest.row_shard || {};
     const shards = manifest.shards = manifest.shards || [];
     const counts = {};
+    // 割り当ての記録が無くても既にシャードに入っている行は、その場所を使い、他の写しを消す
+    // （新しいシャードへ足すと同じ行が2本に残り、読む順で古い方が勝つため）。
+    const locations = {};
     for (const shardFileName of shards) {
       const shard = await _readSheetShard(provider, dbPath, shardFileName);
-      counts[shardFileName] = shard ? Object.keys(shard.rows || {}).length : 0;
+      const shardRows = shard ? Object.keys(shard.rows || {}) : [];
+      counts[shardFileName] = shardRows.length;
+      shardRows.forEach((name) => { (locations[name] || (locations[name] = [])).push(shardFileName); });
     }
     const upsertsByShard = {};
     const removalsByShard = {};
@@ -2200,6 +2221,16 @@
         continue;
       }
       let shardFileName = hasAssignment ? existingAssignment : null;
+      if (!shardFileName) {
+        const existing = (locations[fileName] || []).filter(name => shards.includes(name));
+        if (existing.length) {
+          shardFileName = existing[0];
+          rowShard[fileName] = shardFileName;
+          existing.slice(1).forEach((other) => {
+            (removalsByShard[other] || (removalsByShard[other] = [])).push(fileName);
+          });
+        }
+      }
       if (!shardFileName) {
         shardFileName = shards.find(name => (counts[name] || 0) < SHEET_CLOUD_SHARD_MAX_ROWS) || null;
         if (!shardFileName) {

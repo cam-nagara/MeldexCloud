@@ -2483,7 +2483,8 @@ body[data-statusbar-hidden="1"] #status-bar { display: none !important; }
     height: 16px !important;
   }
   /* フォルダビュー */
-  #folder-grid { padding: 6px; }
+  /* 描画先の外側の余白はメイン（#folder-grid のインライン指定 12px）が常に勝っていたので、狭幅でもメインと
+     サブパネルとも 12px のまま（以前の 6px の指定はメインに効いていなかった: M-025 メインとサブの一致） */
   .grid-layout .fv-item {
     width: auto !important;
     min-width: 0;
@@ -6354,48 +6355,11 @@ body[data-cloud-mobile="1"] .el-preset-popup .el-preset-name-row input {
    （.gb-subpanel-folder-root）向けに同じルールを複製する。2つ目の実装を作るのではなく、
    既存のレイアウトmode class（grid-layout/list-layout/waterfall-layout/hflow-layout。
    renderFolderGrid()がcontainer.classNameへ付与する）をこのセレクタでも有効化するだけ。 */
-.gb-subpanel-folder-root.grid-layout {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, var(--fv-card-w, 120px));
-  gap: 3px;
-  justify-content: start;
-  align-content: start;
-  grid-auto-rows: var(--fv-grid-row-height, min-content);
-}
-.gb-subpanel-folder-root > .fv-empty-state {
-  grid-column: 1 / -1;
-  width: 100%;
-  min-width: 0;
-  min-height: 120px;
-  box-sizing: border-box;
-  padding: 40px 16px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--fg2);
-  text-align: center;
-  writing-mode: horizontal-tb;
-  white-space: normal;
-}
-.gb-subpanel-folder-root.list-layout {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  overflow-x: auto;
-  padding: 0 12px 12px 12px !important;
-}
-.gb-subpanel-folder-root.waterfall-layout { position: relative; }
-.gb-subpanel-folder-root.waterfall-layout .fv-item { position: absolute; width: var(--fv-card-w, 120px); }
-.gb-subpanel-folder-root.waterfall-layout .fv-thumb { width: 100%; height: auto; }
-.gb-subpanel-folder-root.waterfall-layout .fv-thumb > img { width: 100%; height: auto; max-height: none; }
-.gb-subpanel-folder-root.hflow-layout { display: flex; flex-wrap: wrap; gap: 3px; align-items: flex-start; align-content: flex-start; }
-.gb-subpanel-folder-root.hflow-layout .fv-item { width: auto; }
-.gb-subpanel-folder-root.hflow-layout .fv-thumb { width: auto; height: var(--fv-card-h, 120px); }
-.gb-subpanel-folder-root.hflow-layout .fv-thumb > img { height: 100%; width: auto; max-width: none; }
-.gb-subpanel-folder-root.list-layout .fv-item,
-.gb-subpanel-folder-root:not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-item {
-  overflow: visible;
-}
+/* 表示形式ごとの描画先の指定（grid/list/waterfall/hflow 等）は gb-tools.part01.part01.css の
+   :is(#folder-grid, .gb-subpanel-folder-root) でメインと共通にしている（以前はここへ複製しており、
+   チェックボックスの位置などメインだけの指定が漏れて食い違っていた: M-025 2026-12-01）。
+   描画先の外側の余白もメイン（#folder-grid の padding:12px）と同じにする。 */
+.gb-subpanel-folder-root { padding: 12px; box-sizing: border-box; }
 
 @media (max-width: 640px) {
   body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"]
@@ -7053,6 +7017,21 @@ button[data-search-tag-trigger][aria-pressed="true"] {
 .meldex-entity-attachment-icon {
   display: flex;
   align-items: center;
+  position: relative;
+}
+
+/* 添付ファイル（参照）の印（共通の印 MeldexLinkMarks のクリップ）。元の種類のアイコンの右下に重ねる（M-024） */
+.db-topic-attachment-btn { position: relative; }
+.meldex-entity-attachment-mark,
+.db-topic-attachment-mark {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  display: inline-flex;
+  line-height: 0;
+  color: var(--accent);
+  background: var(--bg, transparent);
+  border-radius: 50%;
 }
 
 .meldex-entity-attachment-name {
@@ -7977,6 +7956,12 @@ html[data-single-window="1"] .left-chrome-floating {
     gap: 4px;
   }
 
+  /* 行の操作ボタンは選択した行だけに出す（場所は取っておき、選択で行の寸法を変えない: 2026-12-01） */
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] .tree-node-row:not(.selected):not(.active) .tree-hover-btns {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
   body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] .tree-node-row .tree-hover-btn {
     width: var(--ui-h-touch, 44px);
     height: var(--ui-h-touch, 44px);
@@ -8356,8 +8341,8 @@ html[data-single-window="1"] .left-chrome-floating {
     content: none;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid.list-layout,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid:not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) {
     display: flex !important;
     flex-direction: column !important;
     align-content: stretch !important;
@@ -8368,8 +8353,8 @@ html[data-single-window="1"] .left-chrome-floating {
     position: relative !important;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid.list-layout .fv-item,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid:not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-item {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-item,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-item {
     position: relative !important;
     left: auto !important;
     top: auto !important;
@@ -8393,14 +8378,14 @@ html[data-single-window="1"] .left-chrome-floating {
     text-align: left !important;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid .fv-item:hover,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid .fv-item:focus-within,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid .fv-item.selected {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root) .fv-item:hover,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root) .fv-item:focus-within,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root) .fv-item.selected {
     background: var(--ui-hover-bg, #2a2a2a) !important;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid.list-layout .fv-thumb,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid:not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-thumb {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-thumb,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-thumb {
     grid-column: 2 !important;
     grid-row: 1 / 3 !important;
     width: 32px !important;
@@ -8414,8 +8399,8 @@ html[data-single-window="1"] .left-chrome-floating {
     justify-content: center;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid.list-layout .fv-thumb img,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid:not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-thumb img {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-thumb img,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-thumb img {
     width: 32px !important;
     height: 32px !important;
     max-width: 32px !important;
@@ -8424,15 +8409,15 @@ html[data-single-window="1"] .left-chrome-floating {
     border-radius: 6px;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid.list-layout .fv-icon,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid:not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-icon {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-icon,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-icon {
     font-size: 28px !important;
     padding: 0 !important;
     line-height: 1;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid.list-layout .fv-name,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid:not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-name {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-name,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-name {
     grid-column: 3;
     grid-row: 1;
     min-width: 0;
@@ -8443,8 +8428,8 @@ html[data-single-window="1"] .left-chrome-floating {
     overflow-wrap: anywhere;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid.list-layout .fv-meta,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid:not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-meta {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-meta,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-meta {
     grid-column: 3;
     grid-row: 2;
     min-width: 0;
@@ -8460,8 +8445,8 @@ html[data-single-window="1"] .left-chrome-floating {
     white-space: nowrap;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid.list-layout .fv-more-btn,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid:not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-more-btn {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-more-btn,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-more-btn {
     grid-column: 4;
     grid-row: 1 / 3;
     position: static !important;
@@ -8475,8 +8460,8 @@ html[data-single-window="1"] .left-chrome-floating {
     box-shadow: none !important;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid.list-layout .fv-item > .fv-check,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid:not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-item > .fv-check {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-item > .fv-check,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-item > .fv-check {
     position: static !important;
     grid-column: 1;
     grid-row: 1 / 3;
@@ -8492,14 +8477,14 @@ html[data-single-window="1"] .left-chrome-floating {
     z-index: 11;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid.list-layout .fv-list-header,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid:not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-list-header {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-list-header,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-list-header {
     display: none !important;
     min-width: 0 !important;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid.list-layout .fv-list-cell,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid:not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-list-cell {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-list-cell,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-list-cell {
     min-width: 0 !important;
     max-width: 100% !important;
     overflow: hidden !important;
@@ -8507,19 +8492,19 @@ html[data-single-window="1"] .left-chrome-floating {
     white-space: nowrap !important;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid.list-layout .fv-list-cell:not(.fv-list-name):not(.fv-list-type),
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid:not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-list-cell:not(.fv-list-name):not(.fv-list-type) {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-list-cell:not(.fv-list-name):not(.fv-list-type),
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-list-cell:not(.fv-list-name):not(.fv-list-type) {
     display: none !important;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid.list-layout .fv-list-name,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid:not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-list-name {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-list-name,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-list-name {
     grid-column: 3 !important;
     grid-row: 1 !important;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid.list-layout .fv-list-type,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #folder-grid:not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-list-type {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-list-type,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-list-type {
     grid-column: 3 !important;
     grid-row: 2 !important;
     margin-top: 1px;
@@ -11500,12 +11485,11 @@ html.thumb-fit-contain .gb-image-gallery-card img {
 .folder-context-file-actions .folder-toolbar-danger:not(:disabled) {
   color: var(--red);
 }
-#folder-grid.grid-layout,
-.gb-subpanel-folder-root.grid-layout {
+:is(#folder-grid, .gb-subpanel-folder-root).grid-layout {
   display: grid; grid-template-columns: repeat(auto-fill, var(--fv-card-w, 120px)); gap: 3px;
   justify-content: start; align-content: start; grid-auto-rows: var(--fv-grid-row-height, min-content);
 }
-#folder-grid > .fv-empty-state {
+:is(#folder-grid, .gb-subpanel-folder-root) > .fv-empty-state {
   grid-column: 1 / -1;
   width: 100%;
   min-width: 0;
@@ -11521,18 +11505,18 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   white-space: normal;
 }
 
-#folder-grid.list-layout {
+:is(#folder-grid, .gb-subpanel-folder-root).list-layout {
   display: flex; flex-direction: column; gap: 0; overflow-x: auto; padding: 0 12px 12px 12px !important;
 }
-#folder-grid.waterfall-layout {
+:is(#folder-grid, .gb-subpanel-folder-root).waterfall-layout {
   position: relative;
 }
-#folder-grid.waterfall-layout .fv-item {
+:is(#folder-grid, .gb-subpanel-folder-root).waterfall-layout .fv-item {
   position: absolute; width: var(--fv-card-w, 120px);
 }
-#folder-grid.waterfall-layout .fv-thumb { width: 100%; height: auto; }
-#folder-grid.waterfall-layout .fv-thumb > img { width: 100%; height: auto; max-height: none; }
-#folder-grid.hflow-layout {
+:is(#folder-grid, .gb-subpanel-folder-root).waterfall-layout .fv-thumb { width: 100%; height: auto; }
+:is(#folder-grid, .gb-subpanel-folder-root).waterfall-layout .fv-thumb > img { width: 100%; height: auto; max-height: none; }
+:is(#folder-grid, .gb-subpanel-folder-root).hflow-layout {
   display: flex; flex-wrap: wrap; gap: 3px; align-items: flex-start; align-content: flex-start;
 }
 /* 空のタブ・空フォルダはカード1枠に入れず、描画先の利用可能幅を使う。
@@ -11553,9 +11537,9 @@ html.thumb-fit-contain .gb-image-gallery-card img {
 }
 
 /* 横並び: 高さ揃え（カード幅は画像の縦横比に依存） */
-#folder-grid.hflow-layout .fv-item { width: auto; }
-#folder-grid.hflow-layout .fv-thumb { width: auto; height: var(--fv-card-h, 120px); }
-#folder-grid.hflow-layout .fv-thumb > img { height: 100%; width: auto; max-width: none; }
+:is(#folder-grid, .gb-subpanel-folder-root).hflow-layout .fv-item { width: auto; }
+:is(#folder-grid, .gb-subpanel-folder-root).hflow-layout .fv-thumb { width: auto; height: var(--fv-card-h, 120px); }
+:is(#folder-grid, .gb-subpanel-folder-root).hflow-layout .fv-thumb > img { height: 100%; width: auto; max-width: none; }
 .fv-item {
   position: relative;
   background: var(--fv-item-bg, var(--bg2)); color: var(--fv-item-fg, var(--fg));
@@ -11581,7 +11565,7 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   border-radius: 3px;
   box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgba(0,0,0,0.25);
 }
-#folder-grid .fv-item > .fv-check {
+:is(#folder-grid, .gb-subpanel-folder-root) .fv-item > .fv-check {
   position: absolute;
   top: 4px;
   left: 4px;
@@ -11592,7 +11576,13 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   min-width: 16px;
   min-height: 16px;
 }
-.fv-item:hover .fv-check, .fv-item.selected .fv-check { opacity: 1; }
+/* チェックボックスと「…」は、カーソルを重ねた時ではなく選択した時に出す（2026-12-01 利用者要望）。何かを選んでいる間は
+   すべての項目にチェックボックスを出し、追加で選ぶ入口にする。出していない時は押せない（見えない所を押して選択が
+   変わらないように）。寸法は変えず、見せ方だけを切り替える。 */
+.fv-item.selected .fv-check { opacity: 1; }
+:is(#folder-grid, .gb-subpanel-folder-root).fv-has-selection .fv-item > .fv-check { opacity: 1; }
+:is(#folder-grid, .gb-subpanel-folder-root):not(.fv-has-selection) .fv-item:not(.selected) > .fv-check { visibility: hidden !important; pointer-events: none !important; }
+:is(#folder-grid, .gb-subpanel-folder-root) .fv-item:not(.selected) .fv-more-btn { visibility: hidden !important; pointer-events: none !important; }
 .fv-more-btn {
   position: absolute;
   top: 4px;
@@ -11614,7 +11604,6 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   transition: opacity 0.15s, background 0.15s;
 }
 .fv-more-btn:hover { background: var(--fv-item-hover-bg, var(--bg3)); }
-.fv-item:hover .fv-more-btn,
 .fv-item.selected .fv-more-btn { opacity: 1 !important; }
 .fv-lock-badge {
   position: absolute;
@@ -11920,8 +11909,8 @@ html.thumb-fit-contain .gb-image-gallery-card img {
 .fv-list-select-all {
   width: 16px; height: 16px; margin: 0 auto; accent-color: var(--accent); cursor: pointer;
 }
-#folder-grid.list-layout .fv-item,
-#folder-grid:not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-item {
+:is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-item,
+:is(#folder-grid, .gb-subpanel-folder-root):not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-item {
   overflow: visible;
 }
 .fv-list-header-cell {
@@ -11943,26 +11932,21 @@ html.thumb-fit-contain .gb-image-gallery-card img {
 .list-layout .fv-thumb img { max-width: 32px; max-height: 32px; object-fit: contain; }
 .list-layout .fv-icon { font-size: 18px; color: var(--fv-icon-fg, var(--fg2)); }
 .list-layout .fv-icon svg { width: 32px; height: 32px; display: block; }
-#folder-grid.grid-layout .fv-item.fv-folder-card-tile,
-.gb-subpanel-folder-root.grid-layout .fv-item.fv-folder-card-tile {
+:is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-item.fv-folder-card-tile {
   grid-column: auto;
   width: var(--fv-card-w, 120px);
   min-height: 0;
   display: block;
   text-align: center;
 }
-#folder-grid.waterfall-layout .fv-item.fv-folder-card-tile .fv-thumb,
-.gb-subpanel-folder-root.waterfall-layout .fv-item.fv-folder-card-tile .fv-thumb,
-#folder-grid.hflow-layout .fv-item.fv-folder-card-tile .fv-thumb,
-.gb-subpanel-folder-root.hflow-layout .fv-item.fv-folder-card-tile .fv-thumb,
-#folder-grid.grid-layout .fv-item.fv-folder-card-tile .fv-thumb,
-.gb-subpanel-folder-root.grid-layout .fv-item.fv-folder-card-tile .fv-thumb {
+:is(#folder-grid, .gb-subpanel-folder-root).waterfall-layout .fv-item.fv-folder-card-tile .fv-thumb,
+:is(#folder-grid, .gb-subpanel-folder-root).hflow-layout .fv-item.fv-folder-card-tile .fv-thumb,
+:is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-item.fv-folder-card-tile .fv-thumb {
   width: 100%;
   height: auto;
   aspect-ratio: 1;
 }
-#folder-grid.hflow-layout .fv-item.fv-folder-card-tile .fv-thumb,
-.gb-subpanel-folder-root.hflow-layout .fv-item.fv-folder-card-tile .fv-thumb {
+:is(#folder-grid, .gb-subpanel-folder-root).hflow-layout .fv-item.fv-folder-card-tile .fv-thumb {
   width: var(--fv-card-h, 120px);
 }
 :is(#folder-grid, .gb-subpanel-folder-root) .fv-folder-card-tile .fv-thumb {
@@ -12275,8 +12259,7 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   color: var(--annotation-accent, var(--accent));
   border-color: var(--annotation-accent, var(--accent));
 }
-#folder-grid.grid-layout .fv-item.fv-folder-list-item:not(.fv-folder-card-tile),
-.gb-subpanel-folder-root.grid-layout .fv-item.fv-folder-list-item:not(.fv-folder-card-tile) {
+:is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-item.fv-folder-list-item:not(.fv-folder-card-tile) {
   grid-column: 1 / -1;
   width: 100%;
   min-height: 34px;
@@ -12285,22 +12268,16 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   align-items: center;
   text-align: left;
 }
-#folder-grid.grid-layout .fv-item.fv-folder-list-item:not(.fv-folder-card-tile) .fv-thumb,
-.gb-subpanel-folder-root.grid-layout .fv-item.fv-folder-list-item:not(.fv-folder-card-tile) .fv-thumb {
+:is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-item.fv-folder-list-item:not(.fv-folder-card-tile) .fv-thumb {
   width: 32px;
   height: 32px;
 }
-/* リストの行・グリッドのフォルダ行は、チェックボックスを左の余白に縦中央で置き、アイコンと重ねない。
-   行は常にパネルの幅に収める（右へはみ出すと選択の強調の右の辺が見えなくなる）。
-   余白は状態によらず一定（ホバー・選択で寸法を変えない: UI共通ルール §10。2026-11-22 M-014 フォルダの横断の検査）。 */
-#folder-grid.grid-layout .fv-item.fv-folder-list-item:not(.fv-folder-card-tile),
-.gb-subpanel-folder-root.grid-layout .fv-item.fv-folder-list-item:not(.fv-folder-card-tile) {
+/* リストの行・グリッドのフォルダ行は、チェックボックスを左の余白に縦中央で置き、アイコンと重ねない。 行は常にパネルの幅に収める（右へはみ出すと選択の強調の右の辺が見えなくなる）。 余白は状態によらず一定（ホバー・選択で寸法を変えない: UI共通ルール §10。2026-11-22 M-014 フォルダの横断の検査）。 */ :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-item.fv-folder-list-item:not(.fv-folder-card-tile),
+:is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-item.fv-folder-list-item:not(.fv-folder-card-tile) {
   padding-left: 28px;
 }
-#folder-grid.list-layout .fv-item > .fv-check,
-.gb-subpanel-folder-root.list-layout .fv-item > .fv-check,
-#folder-grid.grid-layout .fv-item.fv-folder-list-item:not(.fv-folder-card-tile) > .fv-check,
-.gb-subpanel-folder-root.grid-layout .fv-item.fv-folder-list-item:not(.fv-folder-card-tile) > .fv-check {
+:is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-item > .fv-check,
+:is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-item.fv-folder-list-item:not(.fv-folder-card-tile) > .fv-check {
   top: 50%;
   left: 7px;
   transform: translateY(-50%);
@@ -15199,9 +15176,10 @@ button.pt-chip-style-sample--relation,
 .tree-hover-btns {
   display: none; margin-left: auto; flex-shrink: 0; gap: 1px; align-items: center;
 }
-.tree-node-row:hover .tree-hover-btns { display: flex; }
-.tree-node-row:hover:has(.tree-hover-btns) :is(.tree-lock-badge, .tree-feature-badge) { visibility: hidden; }
-.tree-node-row:hover .tree-hover-btns {
+/* 行の操作ボタンは、カーソルを重ねた時ではなく選択した行（選択中・開いている行）に出す（2026-12-01 利用者要望） */
+.tree-node-row:is(.selected, .active) .tree-hover-btns { display: flex; }
+.tree-node-row:is(.selected, .active):has(.tree-hover-btns) :is(.tree-lock-badge, .tree-feature-badge) { visibility: hidden; }
+.tree-node-row:is(.selected, .active) .tree-hover-btns {
   background: var(--outliner-item-hover-bg, var(--outliner-item-bg));
   border-radius: 4px;
 }
@@ -18090,6 +18068,8 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
   .bd-node.bd-selected .bd-link-open-btn { opacity: 1; }
 }
 .bd-link-tooltip { position: fixed; z-index: 9999; background: var(--ui-popup-bg, var(--bg2)); color: var(--fg2); border: 1px solid var(--ui-popup-border, var(--ui-border-strong, var(--border))); border-radius: 4px; padding: 8px 12px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; max-height: 200px; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.3); pointer-events: none; }
+/* 先頭の種類の行（リンク付きトピック）。M-024 */
+.bd-link-tooltip-kind { color: var(--fg); font-weight: 600; margin-bottom: 2px; }
 .bd-node.bd-selected .bd-text, .bd-node.bd-editing .bd-text { pointer-events: auto; }
 .bd-node .bd-img { position: relative; z-index: 1; width: 100%; height: auto; max-width: 100%; border-radius: 3px; display: block; pointer-events: none; }
 .bd-node:has(.bd-img) .bd-text { padding: 2px 6px 4px; }
@@ -26843,6 +26823,31 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
     0 4px 18px color-mix(in srgb, var(--ui-accent) 22%, transparent);
 }
 .meldex-drop-indicator[data-kind="external"] { border-style: dashed; }
+/* 実行できないドロップ（M-024 段階2）。枠と理由の表示を危険色にする */
+.meldex-drop-indicator[data-blocked="1"] {
+  border-color: var(--ui-danger, var(--red, #e5484d));
+  background: color-mix(in srgb, var(--ui-danger, var(--red, #e5484d)) 10%, transparent);
+}
+.meldex-drop-indicator[data-blocked="1"] .meldex-drop-indicator-label { background: var(--ui-danger, var(--red, #e5484d)); }
+/* ドロップ前に実行する操作（カーソルの右下）。修飾キーで内容が変わる */
+.meldex-drop-hint {
+  position: fixed;
+  z-index: 2147483001;
+  pointer-events: none;
+  max-width: min(360px, calc(100vw - 8px));
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--ui-accent);
+  color: var(--ui-accent-contrast, #fff);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 25%);
+}
+.meldex-drop-hint[data-blocked="1"] { background: var(--ui-danger, var(--red, #e5484d)); }
 .meldex-drop-indicator-label {
   position: absolute;
   top: 6px;
@@ -38680,7 +38685,7 @@ body[data-mobile-notion-ui="1"],
 body[data-mobile-notion-ui="1"] #mn-home-overlay,
 body[data-mobile-notion-ui="1"] #mn-search-body,
 body[data-mobile-notion-ui="1"] #tree-scroll-container,
-body[data-mobile-notion-ui="1"] #folder-grid,
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root),
 body[data-mobile-notion-ui="1"] #page-content,
 body[data-mobile-notion-ui="1"] .mn-sheet-scroll,
 body[data-mobile-notion-ui="1"] .gb-pane-body {
@@ -38693,7 +38698,7 @@ body[data-mobile-notion-ui="1"]::-webkit-scrollbar,
 body[data-mobile-notion-ui="1"] #mn-home-overlay::-webkit-scrollbar,
 body[data-mobile-notion-ui="1"] #mn-search-body::-webkit-scrollbar,
 body[data-mobile-notion-ui="1"] #tree-scroll-container::-webkit-scrollbar,
-body[data-mobile-notion-ui="1"] #folder-grid::-webkit-scrollbar,
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root)::-webkit-scrollbar,
 body[data-mobile-notion-ui="1"] #page-content::-webkit-scrollbar,
 body[data-mobile-notion-ui="1"] .mn-sheet-scroll::-webkit-scrollbar,
 body[data-mobile-notion-ui="1"] .gb-pane-body::-webkit-scrollbar {
@@ -40132,18 +40137,18 @@ body[data-mobile-notion-ui="1"] #mn-folder-bar {
 }
 
 /* Folder Grid & List Items — Strict layout class separation (grid-layout vs list-layout) */
-body[data-mobile-notion-ui="1"] #folder-grid {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root) {
   padding: 12px 12px 36px !important;
   background: var(--mn-bg) !important;
   box-sizing: border-box !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid .fv-check {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root) .fv-check {
   display: none !important;
 }
 
-/* 1) Gallery / Grid layout (.grid-layout) */
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout {
+/* 1) Gallery / Grid layout (.grid-layout) */ body[data-mobile-notion-ui="1"] :is(#folder-grid,
+:is(#folder-grid, .gb-subpanel-folder-root)).grid-layout {
   display: grid !important;
   grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   gap: 10px !important;
@@ -40151,9 +40156,9 @@ body[data-mobile-notion-ui="1"] #folder-grid.grid-layout {
   align-items: start !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-item,
-body[data-mobile-notion-ui="1"] #folder-grid.waterfall-layout .fv-item,
-body[data-mobile-notion-ui="1"] #folder-grid.hflow-layout .fv-item {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-item,
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).waterfall-layout .fv-item,
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).hflow-layout .fv-item {
   position: relative !important;
   border: 1px solid var(--mn-border) !important;
   border-radius: var(--mn-radius-md) !important;
@@ -40171,21 +40176,21 @@ body[data-mobile-notion-ui="1"] #folder-grid.hflow-layout .fv-item {
 
 /* 段に積む表示形式（ウォーターフォール・幅揃え）は、カードの位置を段ごとに計算して置く。上の共通指定の
    relative のままだと計算した位置が通常の並びに足され、カードの間が大きく空いていた（M-025） */
-body[data-mobile-notion-ui="1"] #folder-grid.waterfall-layout .fv-item {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).waterfall-layout .fv-item {
   position: absolute !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-item:active {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-item:active {
   transform: scale(0.97) !important;
   background: var(--mn-elevated) !important;
 }
 
 /* Horizontal folder/sheet cards inside grid-layout: reserve right space for '...' button */
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-folder-list-item:not(.fv-folder-card-tile) {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-folder-list-item:not(.fv-folder-card-tile) {
   padding-right: 42px !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-folder-list-item:not(.fv-folder-card-tile) > .fv-more-btn {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-folder-list-item:not(.fv-folder-card-tile) > .fv-more-btn {
   top: 50% !important;
   transform: translateY(-50%) !important;
   right: 6px !important;
@@ -40193,7 +40198,7 @@ body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-folder-list-item:no
 }
 
 /* Always pin card '...' menu to top-right so it NEVER collides with bottom type/date meta */
-body[data-mobile-notion-ui="1"] #folder-grid:not(.list-layout) .fv-item > .fv-more-btn {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.list-layout) .fv-item > .fv-more-btn {
   position: absolute !important;
   top: 6px !important;
   right: 6px !important;
@@ -40209,7 +40214,7 @@ body[data-mobile-notion-ui="1"] #folder-grid:not(.list-layout) .fv-item > .fv-mo
   opacity: 0.92 !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-thumb {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-thumb {
   width: 100% !important;
   /* グリッドの枠はファイルの種類によらず正方形（M-025）。画像は切らずに収める */
   aspect-ratio: 1 / 1 !important;
@@ -40224,18 +40229,18 @@ body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-thumb {
   justify-content: center !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-folder-card-tile[data-item-type="folder"] .fv-thumb {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-folder-card-tile[data-item-type="folder"] .fv-thumb {
   aspect-ratio: 1 !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.grid-layout .fv-thumb > img:not(.fv-folder-preview-image):not(.fv-format-icon-img) {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-thumb > img:not(.fv-folder-preview-image):not(.fv-format-icon-img) {
   width: 100% !important;
   height: 100% !important;
   object-fit: contain !important;
   display: block !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid:not(.list-layout) .fv-name {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.list-layout) .fv-name {
   font-size: 13px !important;
   font-weight: 500 !important;
   color: var(--mn-fg) !important;
@@ -40243,26 +40248,26 @@ body[data-mobile-notion-ui="1"] #folder-grid:not(.list-layout) .fv-name {
   line-height: 1.3 !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid:not(.list-layout) .fv-meta,
-body[data-mobile-notion-ui="1"] #folder-grid:not(.list-layout) .fv-sub {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.list-layout) .fv-meta,
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root):not(.list-layout) .fv-sub {
   font-size: 11px !important;
   color: var(--mn-fg-muted) !important;
   padding: 0 10px 9px !important;
 }
 
-/* 2) List layout (.list-layout) — Single-column Notion page list (never 2-column) */
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout {
+/* 2) List layout (.list-layout) — Single-column Notion page list (never 2-column) */ body[data-mobile-notion-ui="1"] :is(#folder-grid,
+:is(#folder-grid, .gb-subpanel-folder-root)).list-layout {
   display: flex !important;
   flex-direction: column !important;
   gap: 2px !important;
   padding: 6px 10px 36px !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-list-header {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-list-header {
   display: none !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-item {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-item {
   width: 100% !important;
   min-height: 52px !important;
   padding: 6px 8px !important;
@@ -40281,11 +40286,11 @@ body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-item {
   user-select: none;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-item:active {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-item:active {
   background: var(--mn-elevated) !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-thumb {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-thumb {
   flex: 0 0 38px !important;
   width: 38px !important;
   height: 38px !important;
@@ -40298,14 +40303,14 @@ body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-thumb {
   justify-content: center !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-thumb img {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-thumb img {
   width: 100% !important;
   height: 100% !important;
   object-fit: cover !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-name,
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-list-name {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-name,
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-list-name {
   flex: 1 1 auto !important;
   min-width: 0 !important;
   font-size: 14.5px !important;
@@ -40317,12 +40322,12 @@ body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-list-name {
   padding: 0 !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-list-extra-meta,
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-meta {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-list-extra-meta,
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-meta {
   display: none !important;
 }
 
-body[data-mobile-notion-ui="1"] #folder-grid.list-layout .fv-more-btn {
+body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-more-btn {
   position: static !important;
   flex: 0 0 34px !important;
   width: 34px !important;

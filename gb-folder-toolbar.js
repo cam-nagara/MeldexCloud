@@ -36,7 +36,16 @@
     scheduleDesktopFolderWatch();
   }
 
-  async function applyWatchedDesktopFolder(watch, { deny = false } = {}) {
+  // 一覧に出る項目の同一性（並び・名前・種類・大きさ・日時・ID）。一覧に出ないファイル（フォルダの設定用ノート等）の
+  // 書き換えでフォルダの世代だけが変わった時に、カードを作り直さないための比較に使う。
+  function desktopFolderListingFingerprint(items) {
+    return JSON.stringify((Array.isArray(items) ? items : []).map(item => [
+      item?.path, item?.name, item?.type, item?.size, item?.modified, item?.created, item?.file_id,
+      item?.linked, item?.display_icon, item?.feature_labels, item?.desktop_entry_identity, item?.children?.length,
+    ]));
+  }
+
+  async function applyWatchedDesktopFolder(watch, { deny = false, token = '' } = {}) {
     const { grid, path, surface } = watch;
     const isCurrent = () => desktopFolderWatchCurrent(watch);
     if (!isCurrent() || desktopFolderWatches.get(grid) !== watch || grid.getAttribute('aria-busy') === 'true') return;
@@ -46,15 +55,40 @@
     const viaVisiblePage = !deny && _folderOnSurface(surface, () =>
       global.MeldexFolderLarge?.applyExternalDelta?.({ path, reconcileDesktopSelection: true }));
     if (!viaVisiblePage) {
+      // 小さなフォルダは最新の一覧を先に取り、表示中の一覧と同じなら描き直さない。フォルダの設定用ノート
+      // （表示形式の保存先）など一覧に出ないファイルだけが変わった時、自分の保存を外部変更として一覧全体を
+      // 作り直していた（M-025: 表示形式を変えるたびにカードが作り直された）。違う時は取った一覧で描く。
+      let fresh = null;
+      if (!deny && typeof _folderFetchBrowseItems === 'function' && !(typeof isFolderSubfolderContentsEnabled === 'function' && isFolderSubfolderContentsEnabled())) {
+        try {
+          fresh = await _folderOnSurface(surface, () => _folderFetchBrowseItems(path, { forceRefresh: true, isCurrent }));
+        } catch { fresh = null; }
+        if (!isCurrent()) return;
+        const shown = _folderOnSurface(surface, () => (typeof _folderItems !== 'undefined' ? _folderItems : null));
+        if (Array.isArray(fresh) && !fresh._folderBrowseIncomplete
+            && desktopFolderListingFingerprint(fresh) === desktopFolderListingFingerprint(shown)) {
+          if (token) { watch.token = token; grid._folderWatchToken = token; }
+          return;
+        }
+      }
+      // 大きなフォルダの件数を超えた時は、件数確認から開き直して分割読み込みへ切り替える
+      const largeLimit = Number(global.MeldexFolderLarge?.threshold?.());
+      const useFresh = Array.isArray(fresh) && !fresh._folderBrowseIncomplete
+        && !(Number.isFinite(largeLimit) && fresh.length > largeLimit);
       const [left, top] = [grid.scrollLeft, grid.scrollTop];
       const label = folderToolbarElement('folder-title', grid)?.textContent || path;
       if (deny) desktopFolderWatches.delete(grid);
       await _folderOnSurface(surface, () => openFolder(label, path, {
         containerEl: surface, keepInteractionSurface: true, silent: true, forceRefresh: true,
+        ...(useFresh ? { items: fresh } : {}),
         skipShowView: true, skipSaveLastView: true, skipNavPush: true, skipHighlight: true, skipGlobalUi: true,
         isLegacyLoadCurrent: isCurrent, reconcileDesktopSelection: true,
       }));
-      if (isCurrent()) { grid.scrollLeft = left; grid.scrollTop = top; }
+      if (isCurrent()) {
+        grid.scrollLeft = left; grid.scrollTop = top;
+        // 取った一覧で描いた時は件数確認を通らないので、確認済みの世代へ進めておく（進めないと毎回変化ありになる）
+        if (useFresh && token && desktopFolderWatches.get(grid) === watch) { watch.token = token; grid._folderWatchToken = token; }
+      }
     }
     if (!deny && isCurrent()) void _folderToolbarSyncTree([path], () => false);
   }
@@ -74,7 +108,7 @@
         try {
           if (!requests.has(query)) requests.set(query, apiFetch('/browse-state?' + query, { silentError: true, cache: 'no-store' }));
           const result = await requests.get(query);
-          if (result?.changed) await applyWatchedDesktopFolder(watch);
+          if (result?.changed) await applyWatchedDesktopFolder(watch, { token: typeof result.token === 'string' ? result.token : '' });
         } catch (error) {
           if ([401, 403, 404].includes(Number(error?.status))) await applyWatchedDesktopFolder(watch, { deny: true });
         }
@@ -1416,6 +1450,8 @@
   global.folderToolbarCopyItems = folderToolbarCopyItems;
   global.folderToolbarCutItems = folderToolbarCutItems;
   global.folderToolbarCanPasteTo = folderToolbarCanPasteTo;
+  // メニューの「リンクファイルとして貼り付け」が、コピーした項目を読むための入口（書き換えない）
+  global.folderToolbarClipboardSnapshot = () => (_folderToolbarClipboard ? { mode: _folderToolbarClipboard.mode, items: [...(_folderToolbarClipboard.items || [])] } : null);
   global.folderToolbarPasteToFolder = folderToolbarPasteToFolder;
   global.appendFolderOperationButtons = appendFolderOperationButtons;
   global.showFolderSelectionProperties = showFolderSelectionProperties;

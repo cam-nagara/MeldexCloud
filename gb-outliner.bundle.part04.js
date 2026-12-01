@@ -1,3 +1,56 @@
+    const rowHint = showRowDropHint(e, position, internalSources, true);
+    if (rowHint?.blocked) { e.dataTransfer.dropEffect = 'none'; _cancelOutlinerDragExpand(row); return; }
+    row.classList.add('drag-over-' + position);
+    _scheduleOutlinerDragExpand(row, toggle, position);
+  });
+
+  row.addEventListener('dragleave', (e) => {
+    if (e.relatedTarget && row.contains(e.relatedTarget)) return;
+    if (!e.relatedTarget?.closest?.('.tree-row')) (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.hideDropHint?.();
+    row.classList.remove('drag-over-above', 'drag-over-below', 'drag-over-inside');
+    _cancelOutlinerDragExpand(row);
+  });
+
+  row.addEventListener('drop', async (e) => {
+    _cancelOutlinerDragExpand();
+    (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.hideDropHint?.();
+    if (typeof _folderCanAcceptOsDrop === 'function' && _folderCanAcceptOsDrop(e, item)) {
+      e.preventDefault(); e.stopPropagation(); clearDragIndicators();
+      await _outlinerImportOsDropSafely(e, item);
+      return;
+    }
+    const topicMime = window.MeldexTopicPlacementUI?.MIME;
+    if (topicMime && e.dataTransfer?.types?.includes(topicMime)) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearDragIndicators();
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    if (!draggedNode) {
+      const dropTransfer = typeof MeldexDnD !== 'undefined' && MeldexDnD.snapshotDataTransfer
+        ? MeldexDnD.snapshotDataTransfer(e.dataTransfer)
+        : e.dataTransfer;
+      // Capture the indicated position before asynchronous payload resolution or
+      // dragend clears the marker. The same geometry drives dragover and drop.
+      const position = _outlinerRowDropPosition(e, row, item);
+      const target = _outlinerRowDropTarget(div, item, position, rootPath);
+      clearDragIndicators();
+      if (!target || isItemLocked(target.path)) return;
+      if (position === 'inside' && isDB && typeof MeldexSheetEntryAttachments !== 'undefined') {
+        clearDragIndicators();
+        const handled = await MeldexSheetEntryAttachments.intakeDropToSheet(item.path, e);
+        if (handled > 0) return;
+      }
+      const resolved = typeof MeldexDnD !== 'undefined' ? await MeldexDnD.resolveDropData(dropTransfer, 'node') : null;
+      const externalItems = _outlinerExternalDragItems({ dataTransfer: dropTransfer }, resolved?.payload).filter(source => {
+        const sourcePath = String(source.path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+        const targetPath = String(target.path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+        return source.type !== 'entity' && (!source.linked || (e.altKey && !e.shiftKey)) && sourcePath !== String(item.path || '').replace(/\\/g, '/').toLowerCase()
+          && sourcePath !== targetPath && !targetPath.startsWith(sourcePath + '/');
+      });
+      clearDragIndicators();
       if (externalItems.length === 0) {
         if (resolved) MeldexDnD.failDrop(resolved);
         return;
@@ -36,7 +89,7 @@
     const _dragSourceParents = new Map(nodes.map(n => [n, n.parentElement]));
 
     // Alt+D&D: フォルダリンク登録（移動ではなくリンク）
-    if (e.altKey && (isFolder || isDB)) {
+    if (e.altKey && !e.shiftKey && (isFolder || isDB)) {
       const linkItems = nodes.map(n => n._nodeData).filter(d => d?.path);
       try {
         const result = typeof addFolderLinksBatchWithHistory === 'function'
@@ -112,7 +165,9 @@
     // シート全ファイル取込（MeldexSheetEntryAttachments）へルーティングしてエントリ化する。
     if (position === 'inside' && isDB) {
       const nonEntries = nodes.filter(n => !_outlinerItemFitsInSheet(n._nodeData));
-      if (e.altKey || nonEntries.length > 0) {
+      const reference = !e.shiftKey && !(typeof _folderDropHasStructuralSource === 'function'
+        && _folderDropHasStructuralSource(nodes.map(n => n._nodeData)));
+      if (e.altKey || reference || nonEntries.length > 0) {
         if (typeof MeldexSheetEntryAttachments !== 'undefined') {
           await MeldexSheetEntryAttachments.intakeDropToSheet(item.path, e);
           return;
@@ -843,58 +898,3 @@ function domToTree(container) {
     }
     if (data.type !== 'entity') {
       tree.push(node);
-    }
-  });
-  return tree;
-}
-
-async function saveOutlinerTree() {
-  // ルートフォルダベースではファイルシステムがツリー構造そのもの。
-  // D&Dによる並べ替えは localStorage のマニュアル順として永続化する。
-}
-
-function _normalizeOutlinerPathForCompare(path) {
-  return String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
-}
-
-function _isOutlinerPathWithin(path, basePath) {
-  const normalizedPath = _normalizeOutlinerPathForCompare(path);
-  const normalizedBase = _normalizeOutlinerPathForCompare(basePath);
-  if (!normalizedPath || !normalizedBase) return false;
-  if (normalizedPath === normalizedBase || normalizedPath.startsWith(normalizedBase + '/')) return true;
-  return false;
-}
-
-// /outliner-roots のGET直後に呼び、以後の in-place 書き換え（名前変更・パス変更）に
-// 影響されないディープコピーの控えを作る。フォルダツリー右クリックの「名前を変更」
-// 「パスを変更」は取得した root オブジェクトを直接書き換えるため、浅いコピーでは
-// baseRoots が変更後の値と同じになってしまい、サーバー側の台帳削除印(tombstone)
-// 判定の基準として使えない。
-function _cloneOutlinerRootsForBase(roots) {
-  try {
-    return JSON.parse(JSON.stringify(Array.isArray(roots) ? roots : []));
-  } catch {
-    return [];
-  }
-}
-
-// フォルダツリー右クリック（名前を変更・このソースフォルダの登録を解除・パスを変更）から
-// /outliner-roots を保存する共通ヘルパー。baseRoots には直前のGETで実際に見ていた
-// 一覧のディープコピー（_cloneOutlinerRootsForBase の戻り値）を渡すこと。
-// これを送らないと、共有台帳合流分（他端末・クラウド版が追加したroot）の削除が
-// サーバー側で検出できず、次回のフォルダツリー読み込みで復活してしまう。
-async function _putOutlinerRootsWithBase(nextRoots, baseRoots) {
-  return apiPut('/outliner-roots', { roots: nextRoots, baseRoots });
-}
-
-const _outlinerPendingDeletePaths = new Set();
-
-function _isOutlinerFreeLayoutUiEnabled() {
-  if (typeof GBLayout === 'undefined') return true;
-  return typeof GBLayout.isFreeLayoutUiEnabled === 'function'
-    ? !!GBLayout.isFreeLayoutUiEnabled()
-    : true;
-}
-
-function isOutlinerDeletePendingPath(path) {
-  const normalizedPath = _normalizeOutlinerPathForCompare(path);

@@ -167,6 +167,62 @@
     </div>`;
   }
 
+  // 進捗の表示（走査中の数・割合・残り時間・処理中のファイル）。
+  function setProgress(overlay, progress) {
+    if (!overlay?.isConnected) return;
+    const status = overlay.querySelector('[data-dup-status]');
+    const count = overlay.querySelector('[data-dup-progress-count]');
+    const bar = overlay.querySelector('[data-dup-progress-bar]');
+    const percentText = overlay.querySelector('[data-dup-progress-percent]');
+    const etaText = overlay.querySelector('[data-dup-progress-eta]');
+    const currentText = overlay.querySelector('[data-dup-progress-current]');
+    const processed = Number(progress?.processed) || 0;
+    const total = Number(progress?.total) || 0;
+    const percent = total > 0 ? Math.max(0, Math.min(100, Math.round(processed * 100 / total))) : 0;
+    const rate = Number(progress?.rate) || 0;
+    const eta = Number(progress?.eta_seconds);
+    if (status) status.textContent = progress?.message || progress?.phase || '重複ファイルを確認中…';
+    if (count) {
+      count.textContent = total > 0
+        ? `${processed.toLocaleString('ja-JP')} / ${total.toLocaleString('ja-JP')}件`
+        : (processed > 0 ? `${processed.toLocaleString('ja-JP')}件` : '');
+    }
+    if (percentText) percentText.textContent = total > 0 ? `${percent}%` : '';
+    if (etaText) {
+      if (Number.isFinite(eta) && eta > 0) etaText.textContent = `残り約${window.formatJobEta(eta)}`;
+      else if (rate > 0) etaText.textContent = `${rate.toFixed(1)}件/秒`;
+      else etaText.textContent = '';
+    }
+    if (currentText) {
+      const current = displayPath(progress?.current);
+      currentText.textContent = current;
+      currentText.title = current;
+      currentText.hidden = !current;
+    }
+    if (bar) {
+      if (total > 0) {
+        bar.value = percent;
+        bar.removeAttribute('data-indeterminate');
+      } else {
+        bar.removeAttribute('value');
+        bar.dataset.indeterminate = '1';
+      }
+    }
+  }
+
+  // 走査が終わったら、途中経過の数字を残さない（結果の行だけを見せる）。
+  function clearProgressDetails(overlay) {
+    const progress = overlay?.querySelector('[data-dup-progress]');
+    if (progress) progress.classList.add('dup-progress-complete');
+    const count = overlay?.querySelector('[data-dup-progress-count]');
+    if (count) count.textContent = '';
+    const current = overlay?.querySelector('[data-dup-progress-current]');
+    if (current) {
+      current.textContent = '';
+      current.hidden = true;
+    }
+  }
+
   function groupHtml(group, groupIndex, automatic, options = {}) {
     const type = TYPE_LABELS[group.type] || TYPE_LABELS.exact_file;
     const initialIndex = options.selected ?? selectedIndex(group, automatic);
@@ -182,7 +238,17 @@
         <span class="gb-badge ${type[1]}">${type[0]}</span>
         <span class="dup-group-title">グループ ${groupIndex + 1}</span>
         <span class="dup-group-count">${group.files.length}件</span>
+        ${group.intentional ? `<span class="gb-badge" data-dup-intentional
+          title="今後この組み合わせを通知しないと記録しています">意図的に残す</span>` : ''}
         <span class="dup-group-spacer"></span>
+        ${group.intentional
+          ? `<button type="button" class="gb-btn gb-btn-xs" data-dup-unexclude data-group="${groupIndex}"
+              data-e2e-id="duplicate-unexclude-group-${groupIndex}" title="次の確認から、この組み合わせを重複として通知します"
+              aria-label="グループ ${groupIndex + 1} の意図的に残す記録を取り消す">除外を取り消す</button>`
+          : `<button type="button" class="gb-btn gb-btn-xs" data-dup-exclude data-group="${groupIndex}"
+              data-e2e-id="duplicate-exclude-group-${groupIndex}"
+              title="同じ組み合わせ・同じ内容のままなら通知しません（内容が変わったり3件目が加わったりした時は通知します）"
+              aria-label="グループ ${groupIndex + 1} を今後この組み合わせでは通知しない">今後通知しない</button>`}
         <button type="button" class="gb-btn gb-btn-xs gb-btn-primary" data-dup-resolve data-group="${groupIndex}"
           data-e2e-id="duplicate-resolve-group-${groupIndex}"
           aria-label="グループ ${groupIndex + 1} の選択したファイルを残す">選択したファイルを残す</button>
@@ -224,7 +290,8 @@
   function createResultView(overlay, groups, automatic, onRender) {
     const PAGE_SIZE = 10;
     const FILE_PAGE_SIZE = 12;
-    const states = groups.map(group => ({ selected: selectedIndex(group, automatic), included: true,
+    // 意図的に残す組み合わせは、一括整理の対象に含めない（残すと決めたファイルを消さない）。
+    const states = groups.map(group => ({ selected: selectedIndex(group, automatic), included: !group.intentional,
       resolved: false, failed: false, removed: new Set(), offset: 0 }));
     const results = overlay.querySelector('[data-dup-results]');
     const tools = overlay.querySelector('[data-dup-result-tools]');
@@ -301,6 +368,10 @@
         if (state.resolved) button.textContent = '整理済み';
         else if (state.failed) button.textContent = '失敗したファイルを再試行';
         element.querySelector('[data-dup-include]').disabled = view.busy || state.resolved;
+        element.classList.toggle('dup-group-intentional', !!groups[index].intentional);
+        element.querySelectorAll('[data-dup-exclude],[data-dup-unexclude]').forEach(control => {
+          control.disabled = view.busy || state.resolved || !!state.exclusionBusy;
+        });
         element.querySelectorAll('[data-dup-item]').forEach(item => {
           const disabled = view.busy || state.resolved || state.removed.has(filePath(groups[index].files[Number(item.dataset.index)]));
           item.setAttribute('aria-disabled', String(disabled));
@@ -369,5 +440,7 @@
     groupHtml,
     consolidateGroups,
     createResultView,
+    setProgress,
+    clearProgressDetails,
   };
 })(window);

@@ -284,7 +284,7 @@
       highlighted?.setAttribute('data-meldex-external-drop-active', '1');
     }
     if (typeof MeldexDnD !== 'undefined') {
-      MeldexDnD.showDropIndicator?.(target, { kind:'external', label:'ファイルをここにドロップ' });
+      MeldexDnD.showDropIndicator?.(target, { kind:'external', label: MeldexDnD.dropOperationLabel?.('import') || '取り込み（元のファイルは残ります）' });
     }
   }, true);
   document.addEventListener('dragleave', event => { if (!highlighted?.contains(event.relatedTarget)) clearHighlight(); }, true);

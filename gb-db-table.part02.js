@@ -1387,13 +1387,21 @@ function renderEntityRow(entityName, ctx, options) {
     const attachmentButton = document.createElement(canOpenAttachmentTab ? 'button' : 'span');
     const attachmentLabel = attachment.name || attachment.path.split(/[/\\]/).pop();
     attachmentButton.className = canOpenAttachmentTab ? 'tb-icon-btn db-topic-attachment-btn' : 'ico';
-    attachmentButton.title = attachmentLabel;
+    // 添付ファイル（参照）は、元の種類のアイコンにクリップの印を重ね、名前でも伝える（M-024 段階1）
+    const referenceMark = window.MeldexSheetEntryAttachments?.referenceMarkFor?.(attachment) || null;
+    const accessibleLabel = window.MeldexSheetEntryAttachments?.attachmentAccessibleName?.(attachment, attachmentLabel) || attachmentLabel;
+    attachmentButton.title = accessibleLabel;
     const icon = window.MeldexSheetEntryAttachments?.getAttachmentIcon?.(attachment.kind, attachmentLabel) || 'file';
     attachmentButton.innerHTML = lucide(icon, 14);
+    if (referenceMark) {
+      attachmentButton.dataset.attachmentReference = '1';
+      const markEl = window.MeldexLinkMarks?.createMarkElement?.(referenceMark, { className: 'meldex-link-mark db-topic-attachment-mark', size: 8 });
+      if (markEl) attachmentButton.appendChild(markEl);
+    }
     nameMain.appendChild(attachmentButton);
     if (!canOpenAttachmentTab) continue;
     attachmentButton.type = 'button';
-    attachmentButton.setAttribute('aria-label', attachmentLabel + ' のタブを開く');
+    attachmentButton.setAttribute('aria-label', accessibleLabel + ' のタブを開く');
     attachmentButton.addEventListener('pointerdown', event => event.stopPropagation());
     attachmentButton.addEventListener('dblclick', event => event.stopPropagation());
     attachmentButton.addEventListener('click', event => {

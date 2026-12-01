@@ -766,6 +766,8 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
       tagContainer.tabIndex = 0;
       tagContainer.setAttribute('role', 'button');
       tagContainer.setAttribute('aria-label', propName + 'の複数選択を編集');
+      // 押せる部品として出すため、他の型の値の部品と同じ規則の安定した識別子を持たせる。
+      tagContainer.dataset.e2eId = _typedCellControlE2eId('multi-select', entityPath, propName);
       tagContainer.addEventListener('keydown', event => {
         if (!tagContainer.closest('td') && !event.isComposing && (event.key === 'Enter' || event.key === ' ')) {
           event.preventDefault(); event.stopPropagation(); tagContainer.click();

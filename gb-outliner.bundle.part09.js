@@ -1,3 +1,136 @@
+
+// Enter／メニュー「開く」と同じ共通アクティベーション経路を使う
+function _outlinerKeyboardActivateNode(nodeEl) {
+  const row = _outlinerKeyboardRow(nodeEl);
+  if (!nodeEl || !row) return false;
+  const focusSeq = ++_outlinerKeyboardFocusSeq;
+  try {
+    const opened = window.GBOutlinerActivation?.activateNode(nodeEl);
+    Promise.resolve(opened).finally(() => _outlinerKeyboardRestoreFocus(row, focusSeq));
+  } catch (err) {
+    _outlinerKeyboardRestoreFocus(row, focusSeq);
+    throw err;
+  }
+  return true;
+}
+
+// F2: 名前変更開始（ダブルクリックの旧割当はここへ移動済み）
+function _outlinerKeyboardStartRename(nodeEl) {
+  const row = _outlinerKeyboardRow(nodeEl);
+  const label = row?.querySelector(':scope > .tree-label');
+  const item = nodeEl?._nodeData;
+  if (!row || !label || !item) return false;
+  return window.GBOutlinerActivation?.startRenameForNode(nodeEl, label, item) || false;
+}
+
+function _outlinerKeyboardScopeFromTarget(target) {
+  if (target?.closest?.('#body-home')) return '#body-home';
+  if (target?.closest?.('#body-workspaces')) return '#body-workspaces';
+  if (target?.closest?.('#outliner-tree')) return '#outliner-tree';
+  if (target?.id === 'tree-scroll-container') return '#outliner-tree';
+  return '';
+}
+
+function _outlinerKeyboardNodeFromTarget(target, scopeSelector) {
+  const direct = target?.closest?.('.tree-node') || null;
+  if (direct && (!scopeSelector || direct.closest(scopeSelector))) return direct;
+  if (treeSelection.lastClicked && (!scopeSelector || treeSelection.lastClicked.closest(scopeSelector))) return treeSelection.lastClicked;
+  const activeRow = document.querySelector(`${scopeSelector || '#outliner-tree'} .tree-node-row.active`);
+  return activeRow?.closest?.('.tree-node') || null;
+}
+
+function _outlinerKeyboardToggle(nodeEl, expand) {
+  const toggle = nodeEl?.querySelector?.(':scope > .tree-node-row .tree-toggle') || null;
+  if (!toggle || toggle.dataset.expanded === undefined) return false;
+  const expanded = toggle.dataset.expanded === 'true';
+  if (expand === true && !expanded) { toggle.click(); return true; }
+  if (expand === false && expanded) { toggle.click(); return true; }
+  return false;
+}
+
+function _outlinerKeyboardIsExpandable(nodeEl) {
+  const toggle = nodeEl?.querySelector?.(':scope > .tree-node-row .tree-toggle') || null;
+  return !!toggle && toggle.dataset.expanded !== undefined;
+}
+
+function _outlinerKeyboardIsExpanded(nodeEl) {
+  const toggle = nodeEl?.querySelector?.(':scope > .tree-node-row .tree-toggle') || null;
+  return !!toggle && toggle.dataset.expanded === 'true';
+}
+
+// 標準Tree View操作（§2.4）: 閉じている子項目なら親へ選択を移す
+function _outlinerKeyboardParentNode(nodeEl) {
+  const container = nodeEl?.parentElement || null;
+  return container?.closest?.('.tree-node') || null;
+}
+
+// 標準Tree View操作（§2.4）: 展開済みの親なら最初の子へ選択を移す
+function _outlinerKeyboardFirstChildNode(nodeEl) {
+  const childrenDiv = nodeEl?.querySelector?.(':scope > .tree-children') || null;
+  return childrenDiv?.querySelector?.(':scope > .tree-node') || null;
+}
+
+function _handleOutlinerTreeKeydown(event) {
+  // フォルダツリーにフォーカスがある時の Ctrl+Z / Ctrl+Y は、フォルダツリーの操作（作成・複製・移動・削除・
+  // 編集ロック）が入る共通の履歴を戻す・進める。以前は開いているエディタ（クリックで開いたノート等）の範囲になり、
+  // 作った・複製したものを消す記録へは安全のため落ちないので「元に戻す操作がありません」になっていた（2026-11-22 M-014）。
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.defaultPrevented) {
+    const key = String(event.key || '').toLowerCase();
+    const isUndo = key === 'z' && !event.shiftKey;
+    const isRedo = key === 'y' || (key === 'z' && event.shiftKey);
+    if ((isUndo || isRedo) && !event.target?.closest?.('input, textarea, select, [contenteditable="true"]')
+        && _outlinerKeyboardScopeFromTarget(event.target) && typeof historyUndo === 'function') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (isUndo) historyUndo(''); else historyRedo('');
+      return;
+    }
+  }
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'F2', 'Delete'].includes(event.key)) return;
+  const target = event.target;
+  if (target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+  const scopeSelector = _outlinerKeyboardScopeFromTarget(target);
+  if (!scopeSelector) return;
+  const current = _outlinerKeyboardNodeFromTarget(target, scopeSelector);
+  event.preventDefault();
+  event.stopPropagation();
+  _outlinerKeyboardMarkActive();
+  if (event.key === 'ArrowLeft') {
+    if (!current) return;
+    if (_outlinerKeyboardIsExpandable(current) && _outlinerKeyboardIsExpanded(current)) {
+      _outlinerKeyboardToggle(current, false);
+      return;
+    }
+    // 展開中でない（閉じた子項目・葉）場合は親へ選択を移す
+    const parent = _outlinerKeyboardParentNode(current);
+    if (parent) _outlinerKeyboardSelectNode(parent);
+    return;
+  }
+  if (event.key === 'ArrowRight') {
+    if (!current) return;
+    if (_outlinerKeyboardIsExpandable(current)) {
+      if (!_outlinerKeyboardIsExpanded(current)) {
+        _outlinerKeyboardToggle(current, true);
+        return;
+      }
+      // 展開済みなら最初の子へ選択を移す
+      const firstChild = _outlinerKeyboardFirstChildNode(current);
+      if (firstChild) {
+        _outlinerKeyboardSelectNode(firstChild);
+      } else {
+        // 展開直後（子の読み込み中）に2打目のArrowRightが押された場合、
+        // まだ子ノードがDOMに存在せずno-opになってしまう。読み込み完了後に
+        // 最初の子へフォーカス移動するデフォルト動作を予約しておく
+        // （gb-outliner.part01.part02.js の読み込み完了処理が消化する）。
+        const childrenDiv = current.querySelector?.(':scope > .tree-children') || null;
+        if (childrenDiv && childrenDiv.dataset.loading === 'true') {
+          childrenDiv._outlinerPendingArrowRightFocusNode = current;
+        }
+      }
+    }
+    return;
+  }
   if (event.key === 'Enter') {
     if (current) _outlinerKeyboardActivateNode(current);
     return;

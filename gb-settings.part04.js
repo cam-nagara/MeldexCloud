@@ -1186,6 +1186,7 @@ const _UI_CONFIG_KEYS = [
   'meldex-avatar', 'meldex-avatar-spec', 'meldex-avatar-bg',
   'note-vertical', 'note-heading-indent', 'note-toc-visible',
   'gb:thumbnail-fit', 'gb:tree-thumbnail-size', 'gb:tree-open-click-mode', 'gb:viewer-wheel-mode',
+  'meldex-tree-select-shows-main', 'meldex-folder-select-shows-subpanel',
   // カレンダー / チャット
   'gb-cal-start-day', 'gb:clock-enabled', 'gb:outliner-filter-shared', 'chat-provider', 'chat-model', 'chat-allow-web-search', 'chat-auto-compress', 'chat-allow-code-execution', 'chat-reasoning-level', 'chat-param-preset', 'chat-temperature', 'chat-max-tokens', 'chat-top-p', 'chat-custom-about', 'chat-custom-instructions', 'chat-local-llm-base-url', 'chat-local-llm-model', 'chat-local-llm-mcp-enabled', 'meldex-wheel-speed',
   'meldex-knowledge-automation-settings-v1',
@@ -1223,6 +1224,7 @@ const _SETTINGS_RESETTABLE_KEYS = [
   'meldex-statusbar-hidden', 'meldex-toolbar-autohide', 'meldex-a11y-high-contrast', 'meldex-a11y-reduced-motion',
   'meldex-a11y-colorblind-safe', 'note-vertical', 'note-heading-indent', 'note-toc-visible',
   'gb:thumbnail-fit', 'gb:tree-thumbnail-size', 'gb:tree-open-click-mode', 'gb:viewer-wheel-mode',
+  'meldex-tree-select-shows-main', 'meldex-folder-select-shows-subpanel',
   'gb-cal-start-day', 'gb:clock-enabled', 'gb:outliner-filter-shared', 'meldex-wheel-speed',
   'meldex-custom-colors', 'meldex-standard-palette-adjust', 'meldex-theme-color-set',
   'meldex-theme-color-slot-settings', 'meldex-theme-ui-applications', 'meldex-theme-ui-auto-tone',

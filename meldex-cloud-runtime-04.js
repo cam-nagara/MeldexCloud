@@ -30316,8 +30316,20 @@
     return results;
   }
 
+  function _shardRowStamp(row) {
+    const parsed = Date.parse(String(row?.deletedAt || row?.updated || ''));
+    return Number.isFinite(parsed) ? parsed : -Infinity;
+  }
+
+  function _preferShardCopy(manifest, key, shardFileName, row, previous, previousShard) {
+    const assigned = manifest?.row_shard?.[key];
+    if (assigned && (assigned === shardFileName || assigned === previousShard)) return assigned === shardFileName;
+    return _shardRowStamp(row) > _shardRowStamp(previous);
+  }
+
   async function _readShardedRawStore(provider, dbPath, manifest, signal) {
     const rows = {};
+    const sources = {};
     const names = [...new Set((manifest.shards || []).filter(name => typeof name === 'string'))];
     const shards = await _mapSheetReads(names, name => _readSheetShard(provider, dbPath, name), signal);
     for (let index = 0; index < names.length; index += 1) {
@@ -30333,7 +30345,11 @@
         continue;
       }
       Object.entries(shard.rows || {}).forEach(([key, row]) => {
-        if (row && typeof row === 'object' && !Array.isArray(row)) rows[key] = row;
+        if (!row || typeof row !== 'object' || Array.isArray(row)) return;
+        // 同じ行が2本のシャードにある時は、マニフェストが指す方を、どちらも指さなければ新しい方を採る。
+        if (rows[key] && !_preferShardCopy(manifest, key, shardFileName, row, rows[key], sources[key])) return;
+        rows[key] = row;
+        sources[key] = shardFileName;
       });
     }
     return {
@@ -30614,9 +30630,14 @@
     const rowShard = manifest.row_shard = manifest.row_shard || {};
     const shards = manifest.shards = manifest.shards || [];
     const counts = {};
+    // 割り当ての記録が無くても既にシャードに入っている行は、その場所を使い、他の写しを消す
+    // （新しいシャードへ足すと同じ行が2本に残り、読む順で古い方が勝つため）。
+    const locations = {};
     for (const shardFileName of shards) {
       const shard = await _readSheetShard(provider, dbPath, shardFileName);
-      counts[shardFileName] = shard ? Object.keys(shard.rows || {}).length : 0;
+      const shardRows = shard ? Object.keys(shard.rows || {}) : [];
+      counts[shardFileName] = shardRows.length;
+      shardRows.forEach((name) => { (locations[name] || (locations[name] = [])).push(shardFileName); });
     }
     const upsertsByShard = {};
     const removalsByShard = {};
@@ -30632,6 +30653,16 @@
         continue;
       }
       let shardFileName = hasAssignment ? existingAssignment : null;
+      if (!shardFileName) {
+        const existing = (locations[fileName] || []).filter(name => shards.includes(name));
+        if (existing.length) {
+          shardFileName = existing[0];
+          rowShard[fileName] = shardFileName;
+          existing.slice(1).forEach((other) => {
+            (removalsByShard[other] || (removalsByShard[other] = [])).push(fileName);
+          });
+        }
+      }
       if (!shardFileName) {
         shardFileName = shards.find(name => (counts[name] || 0) < SHEET_CLOUD_SHARD_MAX_ROWS) || null;
         if (!shardFileName) {
@@ -50799,14 +50830,20 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     const isAlt = !!event.altKey;
     const types = Array.from(event.dataTransfer?.types || []);
     const isOsDrop = types.includes('Files') && !types.includes('application/x-meldex-node');
-    event.dataTransfer.dropEffect = isAlt ? 'link' : (isOsDrop ? 'copy' : 'move');
+    const reference = !isOsDrop && !event.shiftKey;
+    event.dataTransfer.dropEffect = isOsDrop ? 'copy' : (isAlt || reference ? 'link' : 'move');
     if (element) {
       element.classList.add('gb-sheet-dropzone-active');
+    }
+    // ドロップ前に実行する操作を出す（M-024 段階2）。通常＝参照トピック、Shift＝移動して取り込み
+    if (typeof MeldexDnD !== 'undefined') {
+      MeldexDnD.showDropHint?.(event, { operation: isOsDrop ? 'import' : (isAlt || reference ? 'sheet-reference' : 'sheet-move') });
     }
     return true;
   }
 
   function handleSheetDragLeave(event, element) {
+    if (typeof MeldexDnD !== 'undefined' && !(element && event?.relatedTarget && element.contains(event.relatedTarget))) MeldexDnD.hideDropHint?.();
     if (element) {
       element.classList.remove('gb-sheet-dropzone-active');
     }
@@ -50865,9 +50902,11 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     event.preventDefault();
     event.stopPropagation();
     const isAlt = !!event.altKey;
-    const mode = isAlt ? 'link' : (options.mode || 'move');
     const types = Array.from(event.dataTransfer?.types || []);
     const isOsDrop = types.includes('Files') && !types.includes('application/x-meldex-node');
+    // Meldex内のドロップ: 通常（と Alt）は元ファイルを参照するトピックを追加し、Shift の時だけ移動して取り込む（M-024 段階2）。
+    // OS からのドロップは従来どおり取り込み（OS 側の元ファイルは残る）。
+    const mode = options.mode || (isOsDrop ? (isAlt ? 'link' : 'move') : (event.shiftKey ? 'move' : 'link'));
 
     const progress = window.MeldexImportProgress;
     let ok = 0;
@@ -50905,9 +50944,16 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       }
     } else {
       // Meldex内D&D
-      const resolved = typeof MeldexDnD !== 'undefined' ? await MeldexDnD.resolveDropData(event, 'node') : null;
+      // 呼び出し側（フォルダパネル）がドロップの内容を先に読んでいる時はそれを使う。待った後のイベントからは
+      // 内容を読み直せないため、以前はシートのカードへのドロップが「取り込める項目がありません」で止まっていた。
+      const override = options.payloadOverride || null;
+      const resolved = !override && typeof MeldexDnD !== 'undefined' ? await MeldexDnD.resolveDropData(event, 'node') : null;
       let items = [];
-      if (resolved?.payload?.items) {
+      if (Array.isArray(override?.items) && override.items.length) {
+        items = override.items;
+      } else if (override?.path) {
+        items = [override];
+      } else if (resolved?.payload?.items) {
         items = resolved.payload.items;
       } else if (typeof _folderDragPayloadItemsFromEvent === 'function') {
         items = _folderDragPayloadItemsFromEvent(event, resolved?.payload);
@@ -50928,14 +50974,16 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         return 0;
       }
 
-      const progressToken = progress?.beginOperation?.(isAlt ? 'リンクトピックを作成中' : 'トピックとして取り込み中', validItems.length);
+      const progressToken = progress?.beginOperation?.(mode === 'link' ? '元ファイルを参照するトピックを追加中' : 'トピックとして取り込み中', validItems.length);
       try {
         for (const item of validItems) {
           try {
+            const structural = ['folder', 'database', 'calendar', 'entity'].includes(String(item?.type || '').toLowerCase());
+            const itemMode = mode === 'link' && structural && !isAlt && !options.mode ? 'move' : mode;
             const res = await apiPost('/sheet-entry/intake', {
               sheet_path: normSheet,
               source_path: item.path,
-              mode: mode,
+              mode: itemMode,
               metadata_columns: options.metadataColumns || undefined,
               entry_name: item.name || undefined,
             });
@@ -50968,7 +51016,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
 
     const first = failures[0];
     const reason = String(first?.error?.userMessage || first?.error?.message || first?.error || '');
-    const actionLabel = isAlt ? 'リンク' : '取込';
+    const actionLabel = mode === 'link' ? '追加' : '取込';
     if (typeof showStatus === 'function') {
       showStatus(
         failed > 0
@@ -51098,6 +51146,30 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     return entry;
   }
 
+  // 添付ファイル（参照）: 元のファイルを移さず参照している添付（mode: link）。フォルダの表示と同じ
+  // 共通の印（MeldexLinkMarks、クリップ）を、元の種類のアイコンに重ねる（M-024 段階1）。
+  const REFERENCE_ATTACHMENT_MARK = Object.freeze({
+    kind: 'attachment-reference', icon: 'paperclip',
+    label: '添付ファイル（参照）: 元のファイルを参照しています。開いて編集すると元のファイルが変わります',
+  });
+  function referenceMarkFor(item) {
+    return item?.mode === 'link' ? REFERENCE_ATTACHMENT_MARK : null;
+  }
+  function attachmentAccessibleName(item, name) {
+    return referenceMarkFor(item) ? '添付ファイル（参照）: ' + name : name;
+  }
+  function syncReferenceMark(host, item, className) {
+    if (!host) return;
+    const mark = referenceMarkFor(item);
+    const current = host.querySelector(':scope > [data-link-mark="attachment-reference"]');
+    if (mark && !current) {
+      const el = global.MeldexLinkMarks?.createMarkElement?.(mark, { className, size: 9 });
+      if (el) host.appendChild(el);
+    } else if (!mark && current) {
+      current.remove();
+    }
+  }
+
   function renderEntryAttachmentsSection(container, data, entryPath, options = {}) {
     const section = document.createElement('section');
     section.className = 'meldex-entity-attachments-section';
@@ -51224,7 +51296,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         const requestedId = typeof nextOptions.selectedId === 'string' ? nextOptions.selectedId : selectedId;
         const nextItem = tabItems.get(requestedId) || tabItems.get(visibleTabRows()[0]?.dataset.attachmentId);
         if (!nextItem) { selectedId = ''; updateSelection(); return true; }
-        const selected = await selectAttachment(nextItem, { activate: typeof nextOptions.selectedId === 'string' });
+        const selected = await selectAttachment(nextItem, {
+          activate: typeof nextOptions.activate === 'boolean' ? nextOptions.activate : typeof nextOptions.selectedId === 'string',
+        });
         if (typeof nextOptions.selectedId !== 'string') list.scrollLeft = previousScroll;
         return selected;
       },
@@ -51543,8 +51617,18 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
 
     const historyScope = (typeof options.historyScope === 'function' ? options.historyScope() : options.historyScope) || '';
     const entryRef = { entry_id: String(data.entry_id || data._id || data.id || ''), entry_path: entryPath };
-    const reserveAttachment = (label = '添付ファイルの追加') => typeof historyReserve === 'function'
-      ? historyReserve(label, historyScope, entryPath, { preserveRedoOnCancel: true }) : null;
+    // 添付の追加・解除はトピックの範囲へ積むので、直後の Ctrl+Z・Ctrl+Y がそれに効くよう範囲もそこへ合わせる。
+    // 合わせないと、外した添付ノートの範囲（もう表示していない）や、取り消しで戻して開いた添付ノートの範囲が
+    // 残り、取り消し・やり直しが効かなかった。
+    const keepTopicHistoryScope = () => {
+      if (typeof historySetScope === 'function' && typeof _historyActiveScope !== 'undefined' && _historyActiveScope !== historyScope)
+        historySetScope(historyScope);
+    };
+    const reserveAttachment = (label = '添付ファイルの追加') => {
+      if (typeof historyReserve !== 'function') return null;
+      keepTopicHistoryScope();
+      return historyReserve(label, historyScope, entryPath, { preserveRedoOnCancel: true });
+    };
     const committedAppend = (current, result) => result?.attachment && result.revision === current?.revision + 1
       ? { ...current, entry_attachments: [...(current.entry_attachments || []), result.attachment], revision: result.revision } : undefined;
     const committedRemoval = (current, result, attachmentId) => {
@@ -51585,6 +51669,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         if (!result?.ok) throw new Error('添付の履歴を保存できませんでした');
         if (!restore && result.removed?.length) { items = result.removed; positions = result.positions || {}; }
         await window.MeldexEntityDetail?.refreshAttachmentsHistory(path, historyScope, restore ? items.at(-1)?.id : undefined);
+        keepTopicHistoryScope();
       };
       reservation?.fill(() => apply(restoreFirst), () => apply(!restoreFirst));
     }
@@ -51797,6 +51882,12 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         if (tab.getAttribute('aria-controls') !== desc.controls) tab.setAttribute('aria-controls', desc.controls);
         if (more.getAttribute('aria-label') !== desc.label + 'のタブ操作') more.setAttribute('aria-label', desc.label + 'のタブ操作');
         if (oldIcon !== newIcon) row.querySelector('.gb-tab-icon').innerHTML = _icon(newIcon, 14);
+        if (desc.attachment) {
+          syncReferenceMark(row.querySelector('.gb-tab-icon'), desc.attachment, 'meldex-link-mark meldex-entity-attachment-mark');
+          const accessible = attachmentAccessibleName(desc.attachment, desc.label);
+          if (tab.getAttribute('aria-label') !== accessible) tab.setAttribute('aria-label', accessible);
+          row.dataset.attachmentReference = referenceMarkFor(desc.attachment) ? '1' : '0';
+        }
         const pane = Array.from(content.children).find(item => item.dataset.attachmentId === desc.id);
         if (desc.attachment && pane && pane.getAttribute('aria-label') !== desc.label) pane.setAttribute('aria-label', desc.label);
         return row;
@@ -51808,6 +51899,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       const iconBox = document.createElement('span');
       iconBox.className = 'gb-tab-icon meldex-entity-attachment-icon';
       iconBox.innerHTML = _icon(getAttachmentIcon(item.kind, item.name), 14);
+      if (desc.attachment) syncReferenceMark(iconBox, desc.attachment, 'meldex-link-mark meldex-entity-attachment-mark');
       const tab = document.createElement('button'); tab.type = 'button';
       tab.className = 'meldex-entity-attachment-name'; tab.setAttribute('role', 'tab');
       const label = document.createElement('span'); label.className = 'gb-tab-label'; label.textContent = desc.label;
@@ -51816,6 +51908,10 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       tab.dataset.allowReadonly = '1'; tab.dataset.e2eId = desc.e2eId;
       if (desc.action) tab.dataset.action = desc.action;
       if (desc.title) tab.title = desc.title;
+      if (desc.attachment) {
+        tab.setAttribute('aria-label', attachmentAccessibleName(desc.attachment, desc.label));
+        row.dataset.attachmentReference = referenceMarkFor(desc.attachment) ? '1' : '0';
+      }
       tab.setAttribute('aria-controls', desc.controls); tab.setAttribute('aria-selected', 'false');
       tab.tabIndex = -1;
       tab.addEventListener('click', event => { event.stopPropagation(); selectAttachment(desc.selectable); });
@@ -52898,6 +52994,8 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     bindSheetContainer,
     openAttachment,
     getAttachmentIcon,
+    referenceMarkFor,
+    attachmentAccessibleName,
     apiPostForm,
     _handleSheetEntryCloudRequest,
   };
@@ -63768,6 +63866,13 @@ document.addEventListener('DOMContentLoaded', () => {
     'バージョンを保存': 'save',
     'パスをコピー': 'copy',
     'リンクをコピー': 'link',
+    'URLをコピー': 'link',
+    '移動…': 'folderInput',
+    'リンクファイルを作成…': 'link',
+    '独立コピーを作成…': 'copyPlus',
+    '元ファイルを表示': 'fileSearch',
+    'このリンクファイルを外す': 'unlink',
+    'リンクファイルとして貼り付け': 'clipboardPaste',
     'Markdownをコピー': 'copy',
     '最近使ったファイル': 'clock',
     '閉じる': 'x',
@@ -67486,6 +67591,7 @@ if (typeof window !== 'undefined') {
     dock: 'ドック 固定', ellipsis: '省略 三点', equal: '等しい 同じ', expand: '拡大 展開',
     external: '外部', file: 'ファイル 書類', filter: 'フィルター 絞り込み', flip: '反転',
     fold: '折り畳み', folder: 'フォルダ', format: '書式', frame: '枠 フレーム', fullscreen: '全画面',
+    furigana: 'ふりがな ルビ 読み仮名',
     gantt: 'ガント 工程', git: 'ギット 変更履歴 分岐', grip: 'ハンドル つかむ 移動', group: 'グループ',
     heading: '見出し', indent: 'インデント 字下げ', info: '情報 案内', inspection: '点検 検査',
     italic: '斜体', iteration: '反復 繰り返し', kanban: 'カンバン 看板', layers: 'レイヤー 階層',
@@ -69821,6 +69927,59 @@ const MeldexDnD = (() => {
   let bridgeTransport = null;
   let dropIndicator = null;
   let dropIndicatorTarget = null;
+  let dropHint = null;
+
+  // ドロップ前に「実行する操作」を出す（M-024 段階2）。名前は計画書の表と同じ。修飾キーを変えるたびに
+  // dragover で決め直して出し直す。実行できない時は理由を出し、別の操作へ黙って切り替えない。
+  const DROP_OPERATION_LABELS = Object.freeze({
+    move: 'ファイルを移動',
+    link: 'リンクファイルを作成',
+    reorder: '並べ替え',
+    'sheet-reference': '元ファイルを参照するトピックを追加',
+    'sheet-move': 'ファイルを移動して取り込み',
+    'topic-link': '同じトピックを配置',
+    'topic-move': 'トピックの配置を移動',
+    import: '取り込み（元のファイルは残ります）',
+  });
+  function dropOperationLabel(operation) {
+    return DROP_OPERATION_LABELS[operation] || '';
+  }
+  function _ensureDropHint() {
+    if (dropHint?.isConnected) return dropHint;
+    const hint = document.createElement('div');
+    hint.id = 'meldex-drop-hint';
+    hint.className = 'meldex-drop-hint';
+    hint.hidden = true;
+    hint.setAttribute('role', 'status');
+    hint.setAttribute('aria-live', 'polite');
+    (document.body || document.documentElement).appendChild(hint);
+    dropHint = hint;
+    return hint;
+  }
+  // decision: { operation, label?, blocked?, reason? }。カーソルの右下に小さく出す。
+  function showDropHint(event, decision) {
+    if (!decision || typeof document === 'undefined') { hideDropHint(); return null; }
+    const hint = _ensureDropHint();
+    const text = decision.blocked ? (decision.reason || 'ここには置けません') : (decision.label || dropOperationLabel(decision.operation));
+    if (!text) { hideDropHint(); return null; }
+    if (hint.textContent !== text) hint.textContent = text;
+    const blocked = decision.blocked ? '1' : '';
+    if ((hint.dataset.blocked || '') !== blocked) hint.dataset.blocked = blocked;
+    hint.dataset.operation = decision.blocked ? 'blocked' : (decision.operation || '');
+    const x = Number(event?.clientX) || 0;
+    const y = Number(event?.clientY) || 0;
+    hint.hidden = false;
+    const width = hint.offsetWidth || 160;
+    const height = hint.offsetHeight || 24;
+    const left = Math.max(4, Math.min(window.innerWidth - width - 4, x + 14));
+    const top = Math.max(4, Math.min(window.innerHeight - height - 4, y + 18));
+    hint.style.left = left + 'px';
+    hint.style.top = top + 'px';
+    return text;
+  }
+  function hideDropHint() {
+    if (dropHint) dropHint.hidden = true;
+  }
 
   function _ensureDropIndicator() {
     if (dropIndicator?.isConnected) return dropIndicator;
@@ -69873,7 +70032,8 @@ const MeldexDnD = (() => {
     indicator.classList.toggle('is-compact', right - left < 180 || bottom - top < 48);
     indicator.classList.toggle('is-label-hidden', right - left < 82 || bottom - top < 24);
     indicator.querySelector('.meldex-drop-indicator-label').textContent = options.label
-      || (kind === 'external' ? 'ファイルをここにドロップ' : 'ここにドロップ');
+      || (kind === 'external' ? dropOperationLabel('import') : 'ここにドロップ');
+    if ((indicator.dataset.blocked || '') !== (options.blocked ? '1' : '')) indicator.dataset.blocked = options.blocked ? '1' : '';
     Object.assign(indicator.style, {
       left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px`,
     });
@@ -69886,6 +70046,7 @@ const MeldexDnD = (() => {
     if (target && dropIndicatorTarget && target !== dropIndicatorTarget && !dropIndicatorTarget.contains(target)) return;
     if (dropIndicator) dropIndicator.hidden = true;
     dropIndicatorTarget = null;
+    hideDropHint();
   }
 
   function _internalDropKind(transfer) {
@@ -69925,6 +70086,10 @@ const MeldexDnD = (() => {
     }, true);
     document.addEventListener('drop', () => hideDropIndicator(), true);
     document.addEventListener('dragend', () => hideDropIndicator(), true);
+    document.addEventListener('dragleave', event => {
+      if (!event.relatedTarget && (event.clientX <= 0 || event.clientY <= 0
+          || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight)) hideDropHint();
+    }, true);
     document.addEventListener('keydown', event => { if (event.key === 'Escape') hideDropIndicator(); }, true);
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('blur', () => hideDropIndicator());
@@ -70974,6 +71139,9 @@ const MeldexDnD = (() => {
     installFileInputDropTarget,
     showDropIndicator,
     hideDropIndicator,
+    showDropHint,
+    hideDropHint,
+    dropOperationLabel,
     getMediaType,
     preserveMediaItem,
     resolveOpenType,
@@ -71418,7 +71586,7 @@ const MeldexDnD = (() => {
       highlighted?.setAttribute('data-meldex-external-drop-active', '1');
     }
     if (typeof MeldexDnD !== 'undefined') {
-      MeldexDnD.showDropIndicator?.(target, { kind:'external', label:'ファイルをここにドロップ' });
+      MeldexDnD.showDropIndicator?.(target, { kind:'external', label: MeldexDnD.dropOperationLabel?.('import') || '取り込み（元のファイルは残ります）' });
     }
   }, true);
   document.addEventListener('dragleave', event => { if (!highlighted?.contains(event.relatedTarget)) clearHighlight(); }, true);
@@ -101388,12 +101556,14 @@ async function _applyImportedCustomColors(rawColors, mode) {
     return phone.matches || document.body?.dataset.mobileNotionUi === '1';
   }
 
-  function button(label, action, role) {
+  function button(label, action, role, surface) {
     const el = document.createElement('button');
     el.type = 'button';
     el.className = 'gb-btn';
     el.textContent = label;
     el.dataset.rowSelectionAction = role;
+    // 画面ごとに一意の安定した識別子（UI部品検査・操作台帳が同じボタンとして追えるように）。
+    el.dataset.e2eId = 'mobile-row-' + (surface || 'rows') + '-' + role;
     el.addEventListener('click', action);
     return el;
   }
@@ -101413,7 +101583,7 @@ async function _applyImportedCustomColors(rawColors, mode) {
     const select = button('選択', () => {
       start();
       done.focus({ preventScroll: true });
-    }, 'start');
+    }, 'start', options.surface);
     const menu = button('行の操作', event => {
       const anchor = menu.getBoundingClientRect();
       if (options.openSelected) openedMenu = options.openSelected(anchor, event);
@@ -101421,9 +101591,9 @@ async function _applyImportedCustomColors(rawColors, mode) {
         const target = selectedRows()[0];
         if (target) openedMenu = options.open(target, anchor, event);
       }
-    }, 'menu');
+    }, 'menu', options.surface);
     menu.setAttribute('aria-haspopup', 'menu');
-    const done = button('完了', () => finish(true), 'done');
+    const done = button('完了', () => finish(true), 'done', options.surface);
     toolbar.append(select, status, menu, done);
 
     let active = false;

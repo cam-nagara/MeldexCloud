@@ -329,7 +329,14 @@ function _showLinkTooltip(nodeDiv, linkPath, linkType) {
       tip.id = 'bd-link-tooltip-' + token;
       tip.setAttribute('role', 'tooltip');
       tip.setAttribute('aria-hidden', 'false');
-      tip.textContent = text || '(\u7a7a)';
+      // 先頭に種類（リンク付きトピック）を出し、続けてリンク先の内容の抜粋を出す（M-024 段階1）
+      const kind = document.createElement('div');
+      kind.className = 'bd-link-tooltip-kind';
+      kind.textContent = 'リンク付きトピック';
+      const body = document.createElement('div');
+      body.className = 'bd-link-tooltip-body';
+      body.textContent = text || '(\u7a7a)';
+      tip.replaceChildren(kind, body);
       const rect = nodeDiv.getBoundingClientRect();
       const z = (typeof _getZoom === 'function') ? _getZoom() : (parseFloat(document.documentElement.style.zoom) || 1);
       tip.style.left = (rect.left / z) + 'px';

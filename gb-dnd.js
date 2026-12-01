@@ -24,6 +24,59 @@ const MeldexDnD = (() => {
   let bridgeTransport = null;
   let dropIndicator = null;
   let dropIndicatorTarget = null;
+  let dropHint = null;
+
+  // ドロップ前に「実行する操作」を出す（M-024 段階2）。名前は計画書の表と同じ。修飾キーを変えるたびに
+  // dragover で決め直して出し直す。実行できない時は理由を出し、別の操作へ黙って切り替えない。
+  const DROP_OPERATION_LABELS = Object.freeze({
+    move: 'ファイルを移動',
+    link: 'リンクファイルを作成',
+    reorder: '並べ替え',
+    'sheet-reference': '元ファイルを参照するトピックを追加',
+    'sheet-move': 'ファイルを移動して取り込み',
+    'topic-link': '同じトピックを配置',
+    'topic-move': 'トピックの配置を移動',
+    import: '取り込み（元のファイルは残ります）',
+  });
+  function dropOperationLabel(operation) {
+    return DROP_OPERATION_LABELS[operation] || '';
+  }
+  function _ensureDropHint() {
+    if (dropHint?.isConnected) return dropHint;
+    const hint = document.createElement('div');
+    hint.id = 'meldex-drop-hint';
+    hint.className = 'meldex-drop-hint';
+    hint.hidden = true;
+    hint.setAttribute('role', 'status');
+    hint.setAttribute('aria-live', 'polite');
+    (document.body || document.documentElement).appendChild(hint);
+    dropHint = hint;
+    return hint;
+  }
+  // decision: { operation, label?, blocked?, reason? }。カーソルの右下に小さく出す。
+  function showDropHint(event, decision) {
+    if (!decision || typeof document === 'undefined') { hideDropHint(); return null; }
+    const hint = _ensureDropHint();
+    const text = decision.blocked ? (decision.reason || 'ここには置けません') : (decision.label || dropOperationLabel(decision.operation));
+    if (!text) { hideDropHint(); return null; }
+    if (hint.textContent !== text) hint.textContent = text;
+    const blocked = decision.blocked ? '1' : '';
+    if ((hint.dataset.blocked || '') !== blocked) hint.dataset.blocked = blocked;
+    hint.dataset.operation = decision.blocked ? 'blocked' : (decision.operation || '');
+    const x = Number(event?.clientX) || 0;
+    const y = Number(event?.clientY) || 0;
+    hint.hidden = false;
+    const width = hint.offsetWidth || 160;
+    const height = hint.offsetHeight || 24;
+    const left = Math.max(4, Math.min(window.innerWidth - width - 4, x + 14));
+    const top = Math.max(4, Math.min(window.innerHeight - height - 4, y + 18));
+    hint.style.left = left + 'px';
+    hint.style.top = top + 'px';
+    return text;
+  }
+  function hideDropHint() {
+    if (dropHint) dropHint.hidden = true;
+  }
 
   function _ensureDropIndicator() {
     if (dropIndicator?.isConnected) return dropIndicator;
@@ -76,7 +129,8 @@ const MeldexDnD = (() => {
     indicator.classList.toggle('is-compact', right - left < 180 || bottom - top < 48);
     indicator.classList.toggle('is-label-hidden', right - left < 82 || bottom - top < 24);
     indicator.querySelector('.meldex-drop-indicator-label').textContent = options.label
-      || (kind === 'external' ? 'ファイルをここにドロップ' : 'ここにドロップ');
+      || (kind === 'external' ? dropOperationLabel('import') : 'ここにドロップ');
+    if ((indicator.dataset.blocked || '') !== (options.blocked ? '1' : '')) indicator.dataset.blocked = options.blocked ? '1' : '';
     Object.assign(indicator.style, {
       left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px`,
     });
@@ -89,6 +143,7 @@ const MeldexDnD = (() => {
     if (target && dropIndicatorTarget && target !== dropIndicatorTarget && !dropIndicatorTarget.contains(target)) return;
     if (dropIndicator) dropIndicator.hidden = true;
     dropIndicatorTarget = null;
+    hideDropHint();
   }
 
   function _internalDropKind(transfer) {
@@ -128,6 +183,10 @@ const MeldexDnD = (() => {
     }, true);
     document.addEventListener('drop', () => hideDropIndicator(), true);
     document.addEventListener('dragend', () => hideDropIndicator(), true);
+    document.addEventListener('dragleave', event => {
+      if (!event.relatedTarget && (event.clientX <= 0 || event.clientY <= 0
+          || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight)) hideDropHint();
+    }, true);
     document.addEventListener('keydown', event => { if (event.key === 'Escape') hideDropIndicator(); }, true);
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('blur', () => hideDropIndicator());
@@ -1177,6 +1236,9 @@ const MeldexDnD = (() => {
     installFileInputDropTarget,
     showDropIndicator,
     hideDropIndicator,
+    showDropHint,
+    hideDropHint,
+    dropOperationLabel,
     getMediaType,
     preserveMediaItem,
     resolveOpenType,

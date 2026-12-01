@@ -253,7 +253,10 @@
   let showGroupToken = 0;
   let collectionLoadToken = 0;
   let deferredSingleFileFolderRefresh = null;
+  let folderItemsPending = null;
   let viewerLoadingToken = 0;
+  const VIEWER_LOADING_DELAY_MS = 180;
+  let viewerLoadingDelayTimer = 0;
   let targetGeneration = 0;
   let sheetContextTimer = 0;
   let retryCurrentTarget = null;
@@ -296,7 +299,32 @@
   }
 
   function showViewerLoading(message = '読み込み中...') {
+    clearTimeout(viewerLoadingDelayTimer);
+    viewerLoadingDelayTimer = 0;
     const token = ++viewerLoadingToken;
+    revealViewerLoading(message);
+    return token;
+  }
+
+  // 表示中の内容があるうちの読み込み（前へ・次へ・開き直し）は、すぐ読めた時にちらつかないよう
+  // 少し待ってから標準の読み込み表示（分割リング）を出す（2026-12-01 利用者の依頼）。表示は重ねるだけで
+  // 寸法を変えない。何も表示していない時（最初の読み込み）はすぐに出す。
+  function showViewerLoadingSoon(message = '読み込み中...') {
+    if (!hasVisibleViewerContent()) return showViewerLoading(message);
+    clearTimeout(viewerLoadingDelayTimer);
+    const token = ++viewerLoadingToken;
+    viewerLoadingDelayTimer = setTimeout(() => {
+      viewerLoadingDelayTimer = 0;
+      if (token === viewerLoadingToken) revealViewerLoading(message);
+    }, VIEWER_LOADING_DELAY_MS);
+    return token;
+  }
+
+  function isViewerLoadingPending() {
+    return isViewerLoadingVisible() || !!viewerLoadingDelayTimer;
+  }
+
+  function revealViewerLoading(message) {
     const loading = document.getElementById('viewer-loading');
     const text = document.getElementById('viewer-loading-text');
     if (text) text.textContent = message;
@@ -308,13 +336,14 @@
     document.getElementById('viewer-retry')?.classList.add('hidden');
     const counter = document.getElementById('counter');
     if (counter && items.length === 0) counter.textContent = message;
-    return token;
   }
 
   function showViewerStableState(kind, message, retry = null) {
     const loading = document.getElementById('viewer-loading');
     const text = document.getElementById('viewer-loading-text');
     const retryButton = document.getElementById('viewer-retry');
+    clearTimeout(viewerLoadingDelayTimer);
+    viewerLoadingDelayTimer = 0;
     viewerLoadingToken++;
     if (text) text.textContent = message;
     if (loading) {
@@ -331,6 +360,8 @@
 
   function hideViewerLoading(token) {
     if (!token || token !== viewerLoadingToken) return;
+    clearTimeout(viewerLoadingDelayTimer);
+    viewerLoadingDelayTimer = 0;
     document.getElementById('viewer-loading')?.classList.add('hidden');
   }
 
@@ -543,15 +574,17 @@
     return Utils.waitForImageElement(img);
   }
 
-  async function refreshSingleFileFolderItems(parentFolder, fileName, filePath, loadToken) {
-    if (loadToken !== collectionLoadToken) return;
+  async function refreshSingleFileFolderItems(parentFolder, fileName, filePath, loadToken, listing, firstShown) {
     let data = [];
     try {
-      data = await Utils.fetchJsonChecked(API + '/images-in-folder?path=' + encodeURIComponent(parentFolder) + '&include_videos=1&include_audio=1');
+      data = await listing;
     } catch (e) {
       if (loadToken === collectionLoadToken) flashStatus('画像一覧読み込みエラー');
       return;
     }
+    // 表示中の1枚目の組み立てが終わってから一覧へ差し替える（組み立て中に items を入れ替えると
+    // 別のファイルを描いてしまう）。
+    await firstShown;
     if (loadToken !== collectionLoadToken || !Array.isArray(data) || data.length === 0) return;
     const folderItems = Utils.sortEntriesByName(data).map(it => makeImageItem(it.path, it.name));
     const startIdx = Utils.findImageItemIndex(folderItems, filePath, fileName);
@@ -577,12 +610,30 @@
     return !/^[a-z][a-z0-9+.-]*:/i.test(filePath);
   }
 
+  // 同じフォルダの一覧は、選んだ1枚と並行して取りに行き、1枚目を表示し終えたらすぐ差し替える。
+  // 以前は表示の後に手が空くまで（最大1.6秒余り）待ってから取りに行ったため、開いた直後は
+  // 前へ・次へ・矢印キーが効かず「単体としてしか開かない」状態になっていた（2026-12-01 利用者の報告）。
+  // 一覧を待っている間に押された前へ・次へは、一覧が届いてから実行する（whenFolderItemsReady）。
   function scheduleSingleFileFolderItemsRefresh(parentFolder, fileName, filePath, loadToken) {
-    deferredSingleFileFolderRefresh = () => {
-      const run = () => refreshSingleFileFolderItems(parentFolder, fileName, filePath, loadToken);
-      if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 1200 });
-      else setTimeout(run, 450);
-    };
+    deferredSingleFileFolderRefresh?.();
+    const listing = Utils.fetchJsonChecked(API + '/images-in-folder?path=' + encodeURIComponent(parentFolder) + '&include_videos=1&include_audio=1');
+    listing.catch(() => {});
+    let releaseFirstShown = null;
+    const firstShown = new Promise(resolve => { releaseFirstShown = resolve; });
+    deferredSingleFileFolderRefresh = releaseFirstShown;
+    const promise = refreshSingleFileFolderItems(parentFolder, fileName, filePath, loadToken, listing, firstShown);
+    const pending = { token: loadToken, promise };
+    folderItemsPending = pending;
+    promise.finally(() => { if (folderItemsPending === pending) folderItemsPending = null; });
+  }
+
+  // 一覧の到着を待っている間の操作を、届いた後に1回ずつ実行する。待つ必要がなければ false。
+  function whenFolderItemsReady(action) {
+    const pending = folderItemsPending;
+    if (!pending || pending.token !== collectionLoadToken || items.length > 1) return false;
+    const token = collectionLoadToken;
+    pending.promise.then(() => { if (token === collectionLoadToken) action(); });
+    return true;
   }
 
   function clearViewerContent() {
@@ -647,7 +698,7 @@
         return false;
       }
     } else if (isPdf) {
-      showViewerLoading('PDFを読み込み中...');
+      showViewerLoadingSoon('PDFを読み込み中...');
       try {
         const openedPdf = await PdfRenderer.openDocument(Utils.fileRawUrlForPath(pdfPath));
         if (generation !== targetGeneration) return false;
@@ -670,14 +721,14 @@
       }
     } else if (isMulti) {
       // 複数ファイル選択 → 選択されたファイルだけを再生
-      showViewerLoading('画像を読み込み中...');
+      showViewerLoadingSoon('画像を読み込み中...');
       collectionLoadToken++;
       items = multiFilePaths.map(p => makeImageItem(p));
       idx = 0;
       preloadNearbyImageMeta(0, items);
     } else if (singleFile) {
       // 単一ファイルは選択画像を先に表示し、フォルダ一覧は後から読み込む。
-      showViewerLoading('画像を読み込み中...');
+      showViewerLoadingSoon('画像を読み込み中...');
       const loadToken = ++collectionLoadToken;
       const { name: fileName, folder: parentFolder } = Utils.splitViewerPath(singleFile);
       items = [makeImageItem(singleFile, fileName)];
@@ -716,13 +767,12 @@
     }
     if (items.length > 0) {
       await showGroup(idx);
+      // 1枚目を表示し終えた。同じフォルダの一覧を差し替えてよい（古い読み込みは一覧側の照合で捨てる）。
+      const releaseFolderItems = deferredSingleFileFolderRefresh;
+      deferredSingleFileFolderRefresh = null;
+      releaseFolderItems?.();
       if (generation !== targetGeneration) return false;
       updateHud();
-      if (deferredSingleFileFolderRefresh) {
-        const runDeferredRefresh = deferredSingleFileFolderRefresh;
-        deferredSingleFileFolderRefresh = null;
-        setTimeout(runDeferredRefresh, 450);
-      }
       if (autoplay) play();
       else pause();
     }
@@ -757,6 +807,21 @@
   // 「実際に開き直す」状態変更だけを担当する。
   // ============================================================
 
+  // 別のファイル・フォルダへ切り替える時の表示の初期化。ズーム/パン/回転/反転は戻し、
+  // fitMode・表示モード(mode)は保つ。zoom は画像では「フィットに対する倍率」、PDFでは
+  // 「原寸に対する倍率」と意味が違うため、PDFから画像（またはその逆）へ移る時に前の値を
+  // 残すと、戻った画像まで拡大されて表示が崩れていた（2026-12-01 前後のフォルダの移動）。
+  function resetViewForNewTarget() {
+    window.MeldexViewerAnnotations?.resetPointerPath?.();
+    zoom = 1;
+    pdfAutoFit = true;
+    panX = 0; panY = 0;
+    flipH = false; flipV = false; rotateDeg = 0;
+    applyViewerTransform();
+    document.getElementById('btn-flip-h')?.classList.remove('active');
+    document.getElementById('btn-flip-v')?.classList.remove('active');
+  }
+
   // canReopenWithUrl()がtrueの場合のみ呼び出すこと。ズーム/パン/回転はリセットし、
   // fitMode・表示モード(mode)は維持する。ページ遷移は行わない。
   async function reopenWithUrl(urlString) {
@@ -766,14 +831,7 @@
     pause();
     showGroupToken++;
     collectionLoadToken++;
-    window.MeldexViewerAnnotations?.resetPointerPath?.();
-    zoom = 1;
-    pdfAutoFit = true;
-    panX = 0; panY = 0;
-    flipH = false; flipV = false; rotateDeg = 0;
-    applyViewerTransform();
-    document.getElementById('btn-flip-h')?.classList.remove('active');
-    document.getElementById('btn-flip-v')?.classList.remove('active');
+    resetViewForNewTarget();
     const target = Utils.deriveViewerTargetFromSearchParams(sp);
     folderPath = target.folderPath;
     pdfPath = target.pdfPath;
@@ -1200,9 +1258,9 @@
 
   async function showGroupNow(newIdx) {
     const token = ++showGroupToken;
-    const loadingToken = isViewerLoadingVisible()
+    const loadingToken = isViewerLoadingPending()
       ? viewerLoadingToken
-      : (hasVisibleViewerContent() ? 0 : showViewerLoading(isPdf ? 'PDFを読み込み中...' : '画像を読み込み中...'));
+      : showViewerLoadingSoon(isPdf ? 'PDFを読み込み中...' : '画像を読み込み中...');
     resetPan();
     if (newIdx < 0) newIdx = items.length - 1;
     if (newIdx >= items.length) newIdx = 0;
@@ -1396,6 +1454,7 @@
 
   function nextGroup() {
     if (isEpub) return window.MeldexViewerEpub?.next?.();
+    if (whenFolderItemsReady(nextGroup)) return;
     const group = getGroup(idx);
     const last = group.at(-1) ?? idx;
     showGroup(isPdf && visiblePdfPages && last === visiblePdfPages.at(-1) ? 0 : last + 1);
@@ -1405,9 +1464,42 @@
     return visiblePdfPages[visiblePdfIndex(index) - 1] ?? (wrap ? visiblePdfPages.at(-1) : -1);
   }
   function goToIndex(newIdx) { return showGroup(newIdx); } // シークバー等の直接ジャンプ用
+
+  // 本体のフォルダツリー・フォルダパネルで選択を矢印キーで動かした時に、表示をその選択へ合わせる
+  // （2026-12-01 利用者の依頼「選択の移動に表示先も追従」）。表示中の一覧にそのファイルがある時だけ
+  // 同じビューワーの中で移り（読み込み直さない）、無ければ false を返す。一覧は絶対パスと
+  // 保存先からの相対パスが混ざるため、片方が相対の時は末尾の一致で照合する。
+  function viewerItemPathKey(path) {
+    return String(path || '').replace(/\\/g, '/').replace(/\/+/g, '/').replace(/#page=\d+$/i, '').replace(/\/$/, '').toLowerCase();
+  }
+  function indexOfItemPath(path) {
+    const key = viewerItemPathKey(path);
+    if (!key) return -1;
+    return items.findIndex(item => {
+      const itemKey = viewerItemPathKey(item?.path);
+      return !!itemKey && (itemKey === key || itemKey.endsWith('/' + key) || key.endsWith('/' + itemKey));
+    });
+  }
+  async function goToPath(path) {
+    if (isPdf || isEpub || sheetContextId || !items.length) return false;
+    let index = indexOfItemPath(path);
+    const pending = folderItemsPending;
+    if (index < 0 && pending && pending.token === collectionLoadToken) {
+      await pending.promise;
+      if (pending.token !== collectionLoadToken) return false;
+      index = indexOfItemPath(path);
+    }
+    if (index < 0) return false;
+    if (!getGroup(idx).includes(index)) {
+      pause();
+      await showGroup(index);
+    }
+    return true;
+  }
   async function prevGroup() {
     if (isEpub) return window.MeldexViewerEpub?.prev?.();
     if (items.length === 0) return;
+    if (whenFolderItemsReady(prevGroup)) return;
     if (isPdf) { showGroup(previousVisiblePdfPage(idx)); return; }
     if (mode === 'single') { showGroup(idx <= 0 ? items.length - 1 : idx - 1); return; }
     if (!isPdf && idx <= 0) {
@@ -1580,11 +1672,17 @@
   }
 
   // PDFページのフィット倍率計算（副作用なし）。applyFit()とrefitPdfForResize()が使う。
+  // 表示先の大きさがまだ無い（隠れたパネル・作り直し中）時に計算した倍率は0以下になり、
+  // ページを描けなくなる。その時は今の倍率のままにし、大きさが決まった時の再フィットに任せる。
+  function usableFitZoom(value) {
+    return Number.isFinite(value) && value > 0 ? value : (zoom > 0 ? zoom : 1);
+  }
+
   function computeFitZoomForPdfPage(pageW, pageH) {
     const d = document.getElementById('display');
     const vw = mode === 'single' ? d.clientWidth - 16 : (d.clientWidth - 24) / 2;
     const vh = d.clientHeight - 16;
-    return PdfRenderer.computeFitZoom(fitMode, pageW, pageH, vw, vh);
+    return usableFitZoom(PdfRenderer.computeFitZoom(fitMode, pageW, pageH, vw, vh));
   }
 
   function computeFitZoomForPdfGroup(group = getGroup(idx)) {
@@ -1594,7 +1692,7 @@
     const d = document.getElementById('display');
     const width = pages.reduce((sum, page) => sum + page.w, 0);
     const height = Math.max(...pages.map(page => page.h));
-    return PdfRenderer.computeFitZoom(fitMode, width, height, d.clientWidth - 16, d.clientHeight - 16);
+    return usableFitZoom(PdfRenderer.computeFitZoom(fitMode, width, height, d.clientWidth - 16, d.clientHeight - 16));
   }
 
   function applyFit() {
@@ -2030,6 +2128,9 @@
       // pan用のpreventDefaultで直前のボタンにフォーカスが残ると、画像を
       // 選んだ後のSpaceがそのボタンを押してしまう。内容側へ操作を戻す。
       document.activeElement?.blur?.();
+      // 既定動作を止めるため、押しただけではビューワーへキーの受け手が移らない。本体のフォルダツリー等に
+      // 残ったままだと、画像を押した後の矢印キーがツリーへ届いていた（2026-12-01）。
+      if (!document.hasFocus()) { try { window.focus(); } catch {} }
       activePointerId = e.pointerId;
       startX = e.clientX; startY = e.clientY;
       panX0 = panX; panY0 = panY;
@@ -2276,7 +2377,7 @@
     pause();
     showGroupToken++;
     collectionLoadToken++;
-    window.MeldexViewerAnnotations?.resetPointerPath?.();
+    resetViewForNewTarget();
     if (payload?.root) nativeRoot = String(payload.root);
     folderPath = '';
     pdfPath = '';
@@ -2298,6 +2399,7 @@
     const generation = ++targetGeneration;
     showGroupToken++;
     const loadToken = ++collectionLoadToken;
+    resetViewForNewTarget();
     _currentFolderPath = nextFolderPath;
     // 表示先が変わった時点で既知の兄弟一覧の位置も進める。一覧の再取得を待つ間に
     // 逆方向を押しても、移動前の位置を参照して無反応にならないようにする。
@@ -2389,7 +2491,7 @@
     // 再生・ナビゲーション
     pause, play, togglePlay, toggleReversePlay, advanceSlideshow, rescheduleSlideshow: scheduleNext,
     isReversePlay: () => reversePlay,
-    prevGroup, nextGroup, shiftBackward, shiftForward, goToIndex, prevFolder, nextFolder,
+    prevGroup, nextGroup, shiftBackward, shiftForward, goToIndex, goToPath, prevFolder, nextFolder,
     // 表示状態の参照
     getGroup, currentDisplayOrder, itemAnnotationPath,
     // 単独ビューワーの右サイドバー「プロパティ」タブが、表示中のファイルを知るために使う

@@ -399,6 +399,8 @@
   .bd-node.bd-selected .bd-link-open-btn { opacity: 1; }
 }
 .bd-link-tooltip { position: fixed; z-index: 9999; background: var(--ui-popup-bg, var(--bg2)); color: var(--fg2); border: 1px solid var(--ui-popup-border, var(--ui-border-strong, var(--border))); border-radius: 4px; padding: 8px 12px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; max-height: 200px; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.3); pointer-events: none; }
+/* 先頭の種類の行（リンク付きトピック）。M-024 */
+.bd-link-tooltip-kind { color: var(--fg); font-weight: 600; margin-bottom: 2px; }
 .bd-node.bd-selected .bd-text, .bd-node.bd-editing .bd-text { pointer-events: auto; }
 .bd-node .bd-img { position: relative; z-index: 1; width: 100%; height: auto; max-width: 100%; border-radius: 3px; display: block; pointer-events: none; }
 .bd-node:has(.bd-img) .bd-text { padding: 2px 6px 4px; }

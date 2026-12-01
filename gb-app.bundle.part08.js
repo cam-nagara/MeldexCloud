@@ -1,3 +1,4 @@
+  }
   group.refs++;
   const lease = {
     active: true, group,

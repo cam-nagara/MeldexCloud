@@ -1086,6 +1086,31 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
     0 4px 18px color-mix(in srgb, var(--ui-accent) 22%, transparent);
 }
 .meldex-drop-indicator[data-kind="external"] { border-style: dashed; }
+/* 実行できないドロップ（M-024 段階2）。枠と理由の表示を危険色にする */
+.meldex-drop-indicator[data-blocked="1"] {
+  border-color: var(--ui-danger, var(--red, #e5484d));
+  background: color-mix(in srgb, var(--ui-danger, var(--red, #e5484d)) 10%, transparent);
+}
+.meldex-drop-indicator[data-blocked="1"] .meldex-drop-indicator-label { background: var(--ui-danger, var(--red, #e5484d)); }
+/* ドロップ前に実行する操作（カーソルの右下）。修飾キーで内容が変わる */
+.meldex-drop-hint {
+  position: fixed;
+  z-index: 2147483001;
+  pointer-events: none;
+  max-width: min(360px, calc(100vw - 8px));
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--ui-accent);
+  color: var(--ui-accent-contrast, #fff);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 25%);
+}
+.meldex-drop-hint[data-blocked="1"] { background: var(--ui-danger, var(--red, #e5484d)); }
 .meldex-drop-indicator-label {
   position: absolute;
   top: 6px;

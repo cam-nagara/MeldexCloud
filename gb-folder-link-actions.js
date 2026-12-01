@@ -354,7 +354,13 @@
 
   async function executeFolderPasteWithChoice(clip, destFolder, options = {}) {
     if (!clip?.items?.length || !destFolder) return;
-    if (typeof _folderToolbarIsLockedPath === 'function' && _folderToolbarIsLockedPath(destFolder)) {
+    // フォルダツールバーの判定は gb-folder-toolbar.js の内側にあり、ここからは見えない。メニューの
+    // 「移動…」「リンクファイルを作成…」「独立コピーを作成…」「リンクファイルとして貼り付け」でも
+    // 共通の編集ロックの判定で止める（M-024。止めないと本体に拒否され、理由が画面に出なかった）。
+    const destLocked = typeof _folderToolbarIsLockedPath === 'function'
+      ? _folderToolbarIsLockedPath(destFolder)
+      : (typeof isItemLocked === 'function' && isItemLocked(destFolder));
+    if (destLocked) {
       if (typeof showStatus === 'function') showStatus('編集ロック中のフォルダには貼り付けできません', true);
       return;
     }
@@ -365,9 +371,11 @@
       : (typeof _folderResolveRenderOverride === 'function' ? _folderResolveRenderOverride() : null);
     const onSurface = callback => typeof _folderOnSurface === 'function' ? _folderOnSurface(surface, callback) : callback();
 
-    // ダイアログ表示判定
-    if (shouldPromptFolderPasteChoice(items, destFolder, mode)) {
-      const { choice } = await showFolderPasteChoiceModal({ items, destFolder });
+    // ダイアログ表示判定。メニューで「リンクファイルとして貼り付け」「独立コピーを作成」等を選んだ時は、選んだ方法で
+    // そのまま実行する（options.choice。M-024 段階1）。
+    const forcedChoice = options.choice === 'link' || options.choice === 'copy' ? options.choice : '';
+    if (forcedChoice === 'link' || (!forcedChoice && shouldPromptFolderPasteChoice(items, destFolder, mode))) {
+      const { choice } = forcedChoice ? { choice: forcedChoice } : await showFolderPasteChoiceModal({ items, destFolder });
       if (choice === 'cancel') return;
       if (choice === 'link') {
         if (typeof addFolderLinksBatchWithHistory === 'function') {
@@ -731,7 +739,145 @@
     return res;
   }
 
+  // ---- M-024 段階1: リンクファイルの印と、メニューから使う操作 --------------------------------------
+  // 印の種類: リンクファイル（元ファイルを指すフォルダ内の項目）／添付ファイル（参照）（文書が参照するファイル）／
+  // Meldex連携（取り込み先・自動集計先など）。アイコン・ツールチップ・読み上げ名を同じ文言にそろえる。
+  function linkMarkFor(item) {
+    if (!item) return null;
+    if (item.contained_reference) {
+      const owner = item.contained_by_name || '文書';
+      return { kind: 'attachment-reference', icon: 'paperclip', label: `添付ファイル（参照）: ${owner} が参照しているファイル` };
+    }
+    if (item.linked) {
+      return { kind: 'link-file', icon: 'link', label: 'リンクファイル: 元ファイルを指しています。開いて編集すると元ファイルが変わります' };
+    }
+    return null;
+  }
+  function integrationMarkFor(item) {
+    const labels = Array.isArray(item?.feature_labels) ? item.feature_labels.filter(Boolean) : [];
+    return labels.length ? { kind: 'integration', icon: 'plug', label: 'Meldex連携: ' + labels.join('、') } : null;
+  }
+  function createMarkElement(mark, options = {}) {
+    if (!mark) return null;
+    const el = document.createElement('span');
+    el.className = (options.className || 'meldex-link-mark') + ' meldex-link-mark-' + mark.kind;
+    el.dataset.linkMark = mark.kind;
+    el.innerHTML = typeof lucide === 'function' ? lucide(mark.icon, options.size || 12) : '';
+    el.title = mark.label;
+    el.dataset.gbTooltip = mark.label;
+    el.setAttribute('role', 'img');
+    el.setAttribute('aria-label', mark.label);
+    return el;
+  }
+
+  function _linkActionParent(path) {
+    const normalized = _normalizePath(path);
+    const index = normalized.lastIndexOf('/');
+    return index >= 0 ? normalized.slice(0, index) : '';
+  }
+  function _linkActionClipItems(items) {
+    return (Array.isArray(items) ? items : []).filter(item => item?.path).map(item => ({
+      path: item.path,
+      name: item.name || String(item.path).split(/[\\/]/).pop() || '',
+      type: item.type || 'file',
+      parent: _linkActionParent(item.path),
+      linked: !!item.linked,
+      file_id: item.file_id || '',
+      ...(item.provider_id ? { provider_id: item.provider_id } : {}),
+    }));
+  }
+  async function _pickDestinationFolder(title, items) {
+    if (!global.GBFolderPicker?.pickFolder) {
+      if (typeof showStatus === 'function') showStatus('フォルダを選べませんでした', true);
+      return '';
+    }
+    const initial = _linkActionParent(items?.[0]?.path || '');
+    let selection = null;
+    try {
+      selection = await global.GBFolderPicker.pickFolder({
+        title, includeHome: true, includeSources: true, initialPath: initial, revealPath: initial,
+      });
+    } catch (error) {
+      if (typeof showStatus === 'function') showStatus('フォルダを選べませんでした: ' + (error?.message || error), true);
+      return '';
+    }
+    return selection?.path || '';
+  }
+  // 「移動…」: 移動先を選んで実ファイルを移動する（切り取り・貼り付けと同じ処理と履歴）
+  async function moveItemsToPickedFolder(items, options = {}) {
+    const targets = _linkActionClipItems(items);
+    if (!targets.length) return null;
+    if (targets.some(item => item.linked)) {
+      if (typeof showStatus === 'function') showStatus('リンクファイルは移動できません。「このリンクファイルを外す」か「元ファイルを表示」を使ってください', true);
+      return null;
+    }
+    const dest = options.destination || await _pickDestinationFolder('移動先のフォルダを選択', targets);
+    if (!dest) return null;
+    return executeFolderPasteWithChoice({ mode: 'cut', items: targets }, dest, { ...options, choice: 'copy' });
+  }
+  // メニューから実行したリンクファイルの作成は、権限なし・編集ロック・保存失敗の時に理由を出して止める
+  // （何も作らない。同じ操作で再試行できる）。executeFolderPasteWithChoice 自体は失敗を呼出元へ返す。
+  async function _linkActionReportingFailure(run) {
+    try {
+      return await run();
+    } catch (error) {
+      if (typeof showStatus === 'function') {
+        showStatus('リンクファイルを作成できませんでした: ' + (error?.userMessage || error?.message || error || ''), true);
+      }
+      return null;
+    }
+  }
+  // 「リンクファイルを作成…」: 作成先を選んで、元ファイルを指すリンクファイルを置く（元ファイルは動かさない）
+  async function createLinkFilesInPickedFolder(items, options = {}) {
+    const targets = _linkActionClipItems(items).filter(item => item.type !== 'folder');
+    if (!targets.length) {
+      if (typeof showStatus === 'function') showStatus('リンクファイルはファイルにだけ作成できます', true);
+      return null;
+    }
+    const dest = options.destination || await _pickDestinationFolder('リンクファイルの作成先を選択', targets);
+    if (!dest) return null;
+    return _linkActionReportingFailure(() => executeFolderPasteWithChoice({ mode: 'copy', items: targets }, dest, { ...options, choice: 'link' }));
+  }
+  // 「独立コピーを作成…」: 作成先を選んで、元とは別々に編集できるコピーを作る
+  async function createIndependentCopiesInPickedFolder(items, options = {}) {
+    const targets = _linkActionClipItems(items);
+    if (!targets.length) return null;
+    const dest = options.destination || await _pickDestinationFolder('独立コピーの作成先を選択', targets);
+    if (!dest) return null;
+    return executeFolderPasteWithChoice({ mode: 'copy', items: targets }, dest, { ...options, choice: 'copy' });
+  }
+  // 「リンクファイルとして貼り付け」: コピーした項目を、貼り付け先にリンクファイルとして置く
+  async function pasteClipboardAsLinkFiles(clip, destFolder, options = {}) {
+    const targets = (clip?.mode === 'copy' ? clip.items || [] : []).filter(item => item?.path && item.type !== 'folder');
+    if (!targets.length) {
+      if (typeof showStatus === 'function') showStatus('リンクファイルとして貼り付けられるファイルがありません（コピーしたファイルだけが対象です）', true);
+      return null;
+    }
+    return _linkActionReportingFailure(() => executeFolderPasteWithChoice({ mode: 'copy', items: targets }, destFolder, { ...options, choice: 'link' }));
+  }
+  // 「元ファイルを表示」: リンクファイルが指す元ファイルを、その場所のフォルダで選んで見せる
+  async function revealLinkOriginal(item) {
+    if (!item?.path || typeof openFolder !== 'function') return false;
+    const parent = _linkActionParent(item.path);
+    const label = parent.split('/').pop() || parent;
+    return openFolder(label, parent, { selectedPath: item.path, revealInTree: true });
+  }
+  // 「このリンクファイルを外す」: リンクだけを外す（元ファイルは残る）
+  async function removeLinkFiles(items, fallbackFolderPath, options = {}) {
+    const linked = (Array.isArray(items) ? items : []).filter(item => item?.linked && !item.contained_reference);
+    if (!linked.length || typeof handleDisplayedFolderLinkDelete !== 'function') return null;
+    return handleDisplayedFolderLinkDelete(linked, fallbackFolderPath, options);
+  }
+
+  global.MeldexLinkMarks = Object.freeze({ linkMarkFor, integrationMarkFor, createMarkElement });
+
   global.MeldexFolderLinkActions = {
+    moveItemsToPickedFolder,
+    createLinkFilesInPickedFolder,
+    createIndependentCopiesInPickedFolder,
+    pasteClipboardAsLinkFiles,
+    revealLinkOriginal,
+    removeLinkFiles,
     isFolderPasteLinkChoiceSuppressed,
     setFolderPasteLinkChoiceSuppressed,
     shouldPromptFolderPasteChoice,

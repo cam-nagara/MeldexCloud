@@ -1501,6 +1501,8 @@
       const check = el.querySelector('.fv-check');
       if (check && check.checked !== selected) check.checked = selected;
     });
+    // 何かを選んでいる間は、すべての項目にチェックボックスを出す（gb-folder.part01.part02.js）
+    if (typeof _folderSyncSelectionMark === 'function') _folderSyncSelectionMark(st.container);
   }
 
   // 既存の処理（範囲ドラッグ・チェックボックスなど）がカードの選択表示を直接変えた分を取り込む

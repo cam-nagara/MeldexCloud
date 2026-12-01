@@ -202,6 +202,16 @@ function _clearRemovedFolderItemPreview(item) {
   });
 }
 
+// 「選択対象をサブパネルに表示」（メインのフォルダパネルの表示設定。初期値はオン）。オフの時は、画像・動画等を
+// 選んでもサブパネルのビューワーに出さない（選択・オプションパネルの対象は従来どおり変える: 2026-12-01）。
+const FOLDER_SELECT_SHOWS_SUBPANEL_KEY = 'meldex-folder-select-shows-subpanel';
+function folderSelectionShowsInSubpanel() {
+  try { return localStorage.getItem(FOLDER_SELECT_SHOWS_SUBPANEL_KEY) !== '0'; } catch { return true; }
+}
+function setFolderSelectionShowsInSubpanel(enabled) {
+  try { localStorage.setItem(FOLDER_SELECT_SHOWS_SUBPANEL_KEY, enabled ? '1' : '0'); } catch {}
+}
+
 function showFolderPreview(item) {
   const previewSeq = ++_folderPreviewSeq;
   if (!item) return;
@@ -219,9 +229,9 @@ function showFolderPreview(item) {
     tagManagement?.setAutoTagTarget?.(item.path || '', item.type === 'folder');
   }
 
-  // v5.0: プレビュータブにプレビュー表示
+  // v5.0: プレビュータブにプレビュー表示（設定「選択対象をサブパネルに表示」がオフなら出さない）
   const previewPane = document.getElementById('gb-preview-pane');
-  if (previewPane && previewPane.closest('.gb-pane-content')) {
+  if (previewPane && previewPane.closest('.gb-pane-content') && folderSelectionShowsInSubpanel()) {
     // 白フラッシュ防止: 同種のコンテンツならsrc更新のみ
     // EPUB もPDFと同じ ?pdf= でビューワーへ渡す（ビューワーが拡張子でEPUBとして表示する）
     const isPdf = item.name && /\.(?:pdf|epub)$/i.test(item.name);
@@ -1196,6 +1206,10 @@ function showFolderDisplaySettings(options) {
       await _refreshTreeAfterDisplaySettingsChange('tree-subfolder-toggle');
     }, { dataset: { e2eId: 'tree-display-subfolder-contents-toggle' } });
     menu.appendChild(subfolderRow);
+    const showsMain = window.GBOutlinerActivation?.selectionShowsInMain?.() !== false;
+    menu.appendChild(_fdCheckboxRow('選択対象をメインパネルに表示', showsMain, (enabled) => {
+      window.GBOutlinerActivation?.setSelectionShowsInMain?.(enabled);
+    }, { dataset: { e2eId: 'tree-display-select-shows-main-toggle' } }));
 
     document.body.appendChild(menu);
     if (btn?.getBoundingClientRect && typeof positionPopup === 'function') {
@@ -1379,6 +1393,11 @@ function showFolderDisplaySettings(options) {
     }
   }, { dataset: { e2eId: 'folder-display-subfolder-contents-toggle' } });
   menu.appendChild(subfolderRow);
+  if (!menu._meldexFolderSurface) {
+    menu.appendChild(_fdCheckboxRow('選択対象をサブパネルに表示', folderSelectionShowsInSubpanel(), (enabled) => {
+      setFolderSelectionShowsInSubpanel(enabled);
+    }, { dataset: { e2eId: 'folder-display-select-shows-subpanel-toggle' } }));
+  }
 
   const filterStartIndex = menu.childNodes.length;
   _fdSep(menu);

@@ -369,10 +369,11 @@ const GBSubPanel = (() => {
       if (_sheetEmbed) { _sheetEmbed.destroy(); _sheetEmbed = null; }
       _stopSheetTheftObserver();
       _teardownVirtualPane();
-      // フォルダの面（専用の描画先）の状態を手放す（メインのフォルダパネルの状態はそのまま残る）
-      if (typeof _folderReleaseSurface === 'function') {
-        content.querySelectorAll('.gb-subpanel-folder-root').forEach(root => _folderReleaseSurface(root));
-      }
+      // フォルダの面（専用の描画先）は、タブ切替・戻るで同じフォルダへ戻った時に作り直さないよう、取り外して
+      // 保つ（直近の数件だけ。M-025: 戻るたびに一覧を取り直してカードを作り直していた）。保てない時は手放す。
+      content.querySelectorAll('.gb-subpanel-folder-root').forEach(root => {
+        if (!_keepFolderSurface(root)) _releaseKeptFolderRoot(root);
+      });
       // CSVの面（専用の描画先）の状態を手放す（保存は確認済み。メインパネルのCSVの状態はそのまま残る）
       if (typeof _csvReleaseSurface === 'function') {
         content.querySelectorAll('.gb-subpanel-csv-root').forEach(root => _csvReleaseSurface(root));
@@ -644,10 +645,56 @@ const GBSubPanel = (() => {
   // すべて即時のAPI呼び出しで完結し、保留中の自動保存やdirty状態を持たないため、
   // _flushBeforeTransition() にフォルダ用の分岐は追加していない（flushすべき
   // 保留編集が存在しない）。内容を片付ける時（_retractCurrentContent）に面の状態を手放す。
+  // 取り外して保っているフォルダの描画先（タブ切替・戻るで同じフォルダへ戻った時に使い回す）
+  const _keptFolderSurfaces = [];
+  const KEPT_FOLDER_SURFACE_LIMIT = 4;
+  function _releaseKeptFolderRoot(root) {
+    if (!root) return;
+    delete root._folderKeepAlive;
+    if (typeof _folderReleaseSurface === 'function') _folderReleaseSurface(root);
+  }
+  function _keepFolderSurface(root) {
+    // 描画先が今表示しているフォルダ（中でサブフォルダへ移っていれば移った先）
+    const path = typeof _folderOnSurface === 'function' && root?.isConnected
+      ? String(_folderOnSurface(root, () => (typeof _folderPath !== 'undefined' ? _folderPath : '')) || '') : '';
+    if (!path || typeof _folderReleaseSurface !== 'function') return false;
+    const toolbar = root.previousElementSibling?.classList?.contains('gb-subpanel-folder-toolbar') ? root.previousElementSibling : null;
+    root._folderKeepAlive = true;
+    // つないだままの面なら、取り外す前に状態を面ごとの控えへ移す（外した後につなぎ替えると状態を捨てるため）
+    if (typeof _folderBindSurface === 'function' && typeof _folderRenderContainerOverride !== 'undefined'
+        && _folderRenderContainerOverride === root) _folderBindSurface(null);
+    const index = _keptFolderSurfaces.findIndex(kept => kept.path === path);
+    if (index >= 0) _releaseKeptFolderRoot(_keptFolderSurfaces.splice(index, 1)[0].root);
+    _keptFolderSurfaces.push({ path, root, toolbar });
+    while (_keptFolderSurfaces.length > KEPT_FOLDER_SURFACE_LIMIT) _releaseKeptFolderRoot(_keptFolderSurfaces.shift().root);
+    return true;
+  }
+  function _takeKeptFolderSurface(path) {
+    const index = _keptFolderSurfaces.findIndex(kept => kept.path === path);
+    return index >= 0 ? _keptFolderSurfaces.splice(index, 1)[0] : null;
+  }
+
   function _mountFolder(entry) {
     if (typeof openFolder !== 'function') return false;
     const renamePath = entry.state?.renamePath;
     if (renamePath) delete entry.state.renamePath;
+    const kept = !renamePath && entry.path ? _takeKeptFolderSurface(entry.path) : null;
+    if (kept) {
+      // 保っていた描画先を戻し、描き終えた一覧をそのまま使う（取り直さない。外部変更は表示中フォルダの監視が反映）
+      delete kept.root._folderKeepAlive;
+      if (kept.toolbar) _contentEl.appendChild(kept.toolbar);
+      _contentEl.appendChild(kept.root);
+      openFolder(entry.label || _basename(entry.path), entry.path, {
+        containerEl: kept.root, reuseRendered: true,
+        skipShowView: true, skipGlobalUi: true, skipNavPush: true, skipSaveLastView: true, skipHighlight: true, silent: true,
+      }).then(ok => {
+        if (ok === false && _current === entry) _renderErrorState(entry, 'フォルダを読み込めませんでした');
+        else if (_current === entry) _applySurfaceScroll(kept.root, entry.state?._subpanelSurface?.scroll);
+      }).catch(() => {
+        if (_current === entry) _renderErrorState(entry, 'フォルダを読み込めませんでした');
+      });
+      return true;
+    }
     const root = document.createElement('div');
     root.className = 'gb-subpanel-folder-root';
     root.dataset.testid = 'gb-subpanel-folder-root';

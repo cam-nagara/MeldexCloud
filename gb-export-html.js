@@ -110,6 +110,20 @@ const MeldexExportHtml = (() => {
     'font-feature-settings', 'text-rendering', 'word-break', 'overflow-wrap', 'line-break',
   ];
   const CONTEXT_BOX_PROPS = ['padding-top', 'padding-right', 'padding-bottom', 'padding-left'];
+
+  // 計算済みの長さは小数第4位で丸めて返る（例: 86.03125px → "86.0312px"）。配置は1/64px単位で
+  // 決まるため、丸めた値を書くと1/64px手前へ切り捨てられ、行頭の記号などのにじみ方が画面と変わる。
+  // 丸めの誤差の範囲で1/64pxの倍数に戻せる値だけを元の値に戻す（それ以外の値はそのまま）。
+  const _PX_ROUNDED_RE = /(-?\d+\.\d{4})px/g;
+  function _exactComputedLength(value) {
+    if (typeof value !== 'string' || value.indexOf('px') < 0) return value;
+    return value.replace(_PX_ROUNDED_RE, (whole, digits) => {
+      const n = Number(digits);
+      const snapped = Math.round(n * 64) / 64;
+      return Math.abs(snapped - n) <= 0.000051 && snapped !== n ? snapped + 'px' : whole;
+    });
+  }
+
   function applyComputedContext(originalEl, clone) {
     if (!originalEl || !clone?.style) return;
     const cs = getComputedStyle(originalEl);
@@ -120,7 +134,7 @@ const MeldexExportHtml = (() => {
       if (value && !clone.style.getPropertyValue(name)) clone.style.setProperty(name, value);
     }
     [...CONTEXT_TEXT_PROPS, ...CONTEXT_BOX_PROPS].forEach(name => {
-      const value = cs.getPropertyValue(name);
+      const value = _exactComputedLength(cs.getPropertyValue(name));
       if (value) clone.style.setProperty(name, value);
     });
     // 行間は、画面側の指定のされ方（倍率か px か）が組方向や要素で異なり、出力用CSSの
@@ -130,11 +144,11 @@ const MeldexExportHtml = (() => {
     const cloneNodes = clone.querySelectorAll('*');
     if (sourceNodes.length === cloneNodes.length) {
       sourceNodes.forEach((node, index) => {
-        const value = getComputedStyle(node).lineHeight;
+        const value = _exactComputedLength(getComputedStyle(node).lineHeight);
         if (value && value !== 'normal') cloneNodes[index].style.setProperty('line-height', value);
       });
     }
-    const maxWidth = cs.getPropertyValue('max-width');
+    const maxWidth = _exactComputedLength(cs.getPropertyValue('max-width'));
     if (maxWidth && maxWidth !== 'none') clone.style.setProperty('max-width', maxWidth);
   }
 
@@ -252,7 +266,7 @@ const MeldexExportHtml = (() => {
     for (let i = 0; i < cs.length; i++) {
       const name = cs[i];
       if (!name || name.startsWith('--') || FREEZE_SKIP_PROPS.has(name) || FREEZE_LOGICAL_RE.test(name)) continue;
-      const value = cs.getPropertyValue(name);
+      const value = _exactComputedLength(cs.getPropertyValue(name));
       if (value === '' || value == null) continue;
       const side = /^border-(top|right|bottom|left)-(color|width|style)$/.exec(name);
       if (side) {
@@ -700,6 +714,36 @@ const MeldexExportHtml = (() => {
 
   const SUBSET_TEXT_ATTRIBUTES = ['data-ruby', 'data-ruby-rendered', 'data-before', 'data-after', 'data-export-text'];
 
+  // 箇条書きの記号は本文の文字ではないが、ブラウザは記号を文字（例: disc は U+2022）として
+  // 行頭の記号の書体で描く。使っている文字だけのフォントに入れないと別の書体で描かれ、
+  // 画面と形・にじみ方が変わる（2026-12-01 公開の画像比較で確認）。
+  const LIST_MARKER_SYMBOLS = {
+    disc: '\u2022', circle: '\u25E6', square: '\u25AA',
+    'disclosure-open': '\u25BE', 'disclosure-closed': '\u25B8',
+  };
+  const LIST_MARKER_DIGITS = '0123456789.-) ';
+
+  /** CSS の content / list-style-type に書かれた文字列（"…"）の文字を返す */
+  function _cssStringChars(value) {
+    const out = [];
+    String(value || '').replace(/"((?:[^"\\]|\\.)*)"/g, (_, inner) => {
+      out.push(inner.replace(/\\([0-9a-fA-F]{1,6})\s?/g, (m, hex) => String.fromCodePoint(parseInt(hex, 16)))
+        .replace(/\\(.)/g, '$1'));
+      return '';
+    });
+    return out.join('');
+  }
+
+  function _listMarkerChars(cs) {
+    if (!cs || cs.display !== 'list-item') return '';
+    const type = String(cs.listStyleType || '').trim();
+    if (!type || type === 'none') return '';
+    if (type.startsWith('"')) return _cssStringChars(type);
+    if (LIST_MARKER_SYMBOLS[type]) return LIST_MARKER_SYMBOLS[type] + ' ';
+    // 番号の付く種類（decimal 等）は数字・区切りを入れる（漢数字等は本文の文字に任せる）
+    return LIST_MARKER_DIGITS;
+  }
+
   /** 画面の要素の中で使っているフォントの指定（書体・太さ・斜体）と文字を集める */
   function collectFontUsage(rootEl) {
     const requests = new Map();
@@ -713,11 +757,21 @@ const MeldexExportHtml = (() => {
       const key = family + '|' + weight + '|' + italic;
       if (!requests.has(key)) requests.set(key, { family, weight, italic });
     };
+    const addChars = text => { for (const ch of text || '') chars.add(ch); };
     [rootEl, ...rootEl.querySelectorAll('*')].forEach(node => {
-      add(getComputedStyle(node));
+      const cs = getComputedStyle(node);
+      add(cs);
+      const markerChars = _listMarkerChars(cs);
+      if (markerChars) {
+        add(getComputedStyle(node, '::marker'));
+        addChars(markerChars);
+      }
       for (const pseudo of ['::before', '::after']) {
         const pcs = getComputedStyle(node, pseudo);
-        if (pcs.content && pcs.content !== 'none' && pcs.content !== 'normal') add(pcs);
+        if (pcs.content && pcs.content !== 'none' && pcs.content !== 'normal') {
+          add(pcs);
+          addChars(_cssStringChars(pcs.content));
+        }
       }
       SUBSET_TEXT_ATTRIBUTES.forEach(name => {
         const value = node.getAttribute?.(name);
@@ -747,6 +801,38 @@ const MeldexExportHtml = (() => {
     } catch {
       return null;
     }
+  }
+
+  // ---- 描き方（ラスタ化）の条件を画面とそろえる ----
+  // ブラウザは、1枚の描画面（レイヤー）に複雑な図形が一定数以上あると、その面全体を
+  // マルチサンプルのにじませ方で描く。画面ではスクロールしない本文がツールバー等のアイコン
+  // （複雑な図形）と同じ面に描かれるため、箇条書きの丸などの縁が公開HTMLと数画素違っていた
+  // （2026-12-01 確認。文字・画像は同じで、図形の縁だけが違う）。スクロールする本文は
+  // 自分の面を持つので画面もアイコンを含まない描き方になり、公開HTMLと一致する。
+  const RASTER_PARITY_PATH_COUNT = 12;
+
+  /** 書き出す要素が、画面でアプリの部品と同じ描画面に描かれているか（スクロールする祖先が無いか） */
+  function sharesAppRasterLayer(sourceEl) {
+    if (!sourceEl?.isConnected) return false;
+    for (let el = sourceEl; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      const cs = getComputedStyle(el);
+      const scrollsY = /(auto|scroll)/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 1;
+      const scrollsX = /(auto|scroll)/.test(cs.overflowX) && el.scrollWidth > el.clientWidth + 1;
+      if (scrollsY || scrollsX) return false;
+      if (cs.willChange.includes('transform') || (cs.transform && cs.transform !== 'none')) return false;
+    }
+    return true;
+  }
+
+  /** 画面と同じ描き方にするための、見えない図形（下地と同じ色・本文の外の余白に置く） */
+  function rasterParityHtml(sourceEl, color) {
+    const fill = String(color || '').trim();
+    if (!fill || !sharesAppRasterLayer(sourceEl)) return '';
+    const esc = MeldexEscape.html;
+    const path = '<path d="M1 1 L11 2 L6 11 L2 5 Z M4 4 L8 5 L6 8 Z" fill-rule="evenodd"/>';
+    const svgs = Array.from({ length: RASTER_PARITY_PATH_COUNT }, () =>
+      `<svg width="12" height="12" viewBox="0 0 12 12" style="position:absolute;left:0;top:0;fill:${esc(fill)}">${path}</svg>`).join('');
+    return `<div aria-hidden="true" data-mx-raster-parity="1" style="position:absolute;left:0;top:0;width:12px;height:12px;overflow:hidden;pointer-events:none">${svgs}</div>`;
   }
 
   async function embedFont(weights, assetCollector) {
@@ -1690,6 +1776,8 @@ ${bodyHtml}
     embedFont,
     collectFontUsage,
     subsetFontCss,
+    sharesAppRasterLayer,
+    rasterParityHtml,
     embedImages,
     saveWithDialog,
     buildHtml,

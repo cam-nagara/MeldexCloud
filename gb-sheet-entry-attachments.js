@@ -118,14 +118,20 @@
     const isAlt = !!event.altKey;
     const types = Array.from(event.dataTransfer?.types || []);
     const isOsDrop = types.includes('Files') && !types.includes('application/x-meldex-node');
-    event.dataTransfer.dropEffect = isAlt ? 'link' : (isOsDrop ? 'copy' : 'move');
+    const reference = !isOsDrop && !event.shiftKey;
+    event.dataTransfer.dropEffect = isOsDrop ? 'copy' : (isAlt || reference ? 'link' : 'move');
     if (element) {
       element.classList.add('gb-sheet-dropzone-active');
+    }
+    // ドロップ前に実行する操作を出す（M-024 段階2）。通常＝参照トピック、Shift＝移動して取り込み
+    if (typeof MeldexDnD !== 'undefined') {
+      MeldexDnD.showDropHint?.(event, { operation: isOsDrop ? 'import' : (isAlt || reference ? 'sheet-reference' : 'sheet-move') });
     }
     return true;
   }
 
   function handleSheetDragLeave(event, element) {
+    if (typeof MeldexDnD !== 'undefined' && !(element && event?.relatedTarget && element.contains(event.relatedTarget))) MeldexDnD.hideDropHint?.();
     if (element) {
       element.classList.remove('gb-sheet-dropzone-active');
     }
@@ -184,9 +190,11 @@
     event.preventDefault();
     event.stopPropagation();
     const isAlt = !!event.altKey;
-    const mode = isAlt ? 'link' : (options.mode || 'move');
     const types = Array.from(event.dataTransfer?.types || []);
     const isOsDrop = types.includes('Files') && !types.includes('application/x-meldex-node');
+    // Meldex内のドロップ: 通常（と Alt）は元ファイルを参照するトピックを追加し、Shift の時だけ移動して取り込む（M-024 段階2）。
+    // OS からのドロップは従来どおり取り込み（OS 側の元ファイルは残る）。
+    const mode = options.mode || (isOsDrop ? (isAlt ? 'link' : 'move') : (event.shiftKey ? 'move' : 'link'));
 
     const progress = window.MeldexImportProgress;
     let ok = 0;
@@ -224,9 +232,16 @@
       }
     } else {
       // Meldex内D&D
-      const resolved = typeof MeldexDnD !== 'undefined' ? await MeldexDnD.resolveDropData(event, 'node') : null;
+      // 呼び出し側（フォルダパネル）がドロップの内容を先に読んでいる時はそれを使う。待った後のイベントからは
+      // 内容を読み直せないため、以前はシートのカードへのドロップが「取り込める項目がありません」で止まっていた。
+      const override = options.payloadOverride || null;
+      const resolved = !override && typeof MeldexDnD !== 'undefined' ? await MeldexDnD.resolveDropData(event, 'node') : null;
       let items = [];
-      if (resolved?.payload?.items) {
+      if (Array.isArray(override?.items) && override.items.length) {
+        items = override.items;
+      } else if (override?.path) {
+        items = [override];
+      } else if (resolved?.payload?.items) {
         items = resolved.payload.items;
       } else if (typeof _folderDragPayloadItemsFromEvent === 'function') {
         items = _folderDragPayloadItemsFromEvent(event, resolved?.payload);
@@ -247,14 +262,16 @@
         return 0;
       }
 
-      const progressToken = progress?.beginOperation?.(isAlt ? 'リンクトピックを作成中' : 'トピックとして取り込み中', validItems.length);
+      const progressToken = progress?.beginOperation?.(mode === 'link' ? '元ファイルを参照するトピックを追加中' : 'トピックとして取り込み中', validItems.length);
       try {
         for (const item of validItems) {
           try {
+            const structural = ['folder', 'database', 'calendar', 'entity'].includes(String(item?.type || '').toLowerCase());
+            const itemMode = mode === 'link' && structural && !isAlt && !options.mode ? 'move' : mode;
             const res = await apiPost('/sheet-entry/intake', {
               sheet_path: normSheet,
               source_path: item.path,
-              mode: mode,
+              mode: itemMode,
               metadata_columns: options.metadataColumns || undefined,
               entry_name: item.name || undefined,
             });
@@ -287,7 +304,7 @@
 
     const first = failures[0];
     const reason = String(first?.error?.userMessage || first?.error?.message || first?.error || '');
-    const actionLabel = isAlt ? 'リンク' : '取込';
+    const actionLabel = mode === 'link' ? '追加' : '取込';
     if (typeof showStatus === 'function') {
       showStatus(
         failed > 0
@@ -417,6 +434,30 @@
     return entry;
   }
 
+  // 添付ファイル（参照）: 元のファイルを移さず参照している添付（mode: link）。フォルダの表示と同じ
+  // 共通の印（MeldexLinkMarks、クリップ）を、元の種類のアイコンに重ねる（M-024 段階1）。
+  const REFERENCE_ATTACHMENT_MARK = Object.freeze({
+    kind: 'attachment-reference', icon: 'paperclip',
+    label: '添付ファイル（参照）: 元のファイルを参照しています。開いて編集すると元のファイルが変わります',
+  });
+  function referenceMarkFor(item) {
+    return item?.mode === 'link' ? REFERENCE_ATTACHMENT_MARK : null;
+  }
+  function attachmentAccessibleName(item, name) {
+    return referenceMarkFor(item) ? '添付ファイル（参照）: ' + name : name;
+  }
+  function syncReferenceMark(host, item, className) {
+    if (!host) return;
+    const mark = referenceMarkFor(item);
+    const current = host.querySelector(':scope > [data-link-mark="attachment-reference"]');
+    if (mark && !current) {
+      const el = global.MeldexLinkMarks?.createMarkElement?.(mark, { className, size: 9 });
+      if (el) host.appendChild(el);
+    } else if (!mark && current) {
+      current.remove();
+    }
+  }
+
   function renderEntryAttachmentsSection(container, data, entryPath, options = {}) {
     const section = document.createElement('section');
     section.className = 'meldex-entity-attachments-section';
@@ -543,7 +584,9 @@
         const requestedId = typeof nextOptions.selectedId === 'string' ? nextOptions.selectedId : selectedId;
         const nextItem = tabItems.get(requestedId) || tabItems.get(visibleTabRows()[0]?.dataset.attachmentId);
         if (!nextItem) { selectedId = ''; updateSelection(); return true; }
-        const selected = await selectAttachment(nextItem, { activate: typeof nextOptions.selectedId === 'string' });
+        const selected = await selectAttachment(nextItem, {
+          activate: typeof nextOptions.activate === 'boolean' ? nextOptions.activate : typeof nextOptions.selectedId === 'string',
+        });
         if (typeof nextOptions.selectedId !== 'string') list.scrollLeft = previousScroll;
         return selected;
       },
@@ -862,8 +905,18 @@
 
     const historyScope = (typeof options.historyScope === 'function' ? options.historyScope() : options.historyScope) || '';
     const entryRef = { entry_id: String(data.entry_id || data._id || data.id || ''), entry_path: entryPath };
-    const reserveAttachment = (label = '添付ファイルの追加') => typeof historyReserve === 'function'
-      ? historyReserve(label, historyScope, entryPath, { preserveRedoOnCancel: true }) : null;
+    // 添付の追加・解除はトピックの範囲へ積むので、直後の Ctrl+Z・Ctrl+Y がそれに効くよう範囲もそこへ合わせる。
+    // 合わせないと、外した添付ノートの範囲（もう表示していない）や、取り消しで戻して開いた添付ノートの範囲が
+    // 残り、取り消し・やり直しが効かなかった。
+    const keepTopicHistoryScope = () => {
+      if (typeof historySetScope === 'function' && typeof _historyActiveScope !== 'undefined' && _historyActiveScope !== historyScope)
+        historySetScope(historyScope);
+    };
+    const reserveAttachment = (label = '添付ファイルの追加') => {
+      if (typeof historyReserve !== 'function') return null;
+      keepTopicHistoryScope();
+      return historyReserve(label, historyScope, entryPath, { preserveRedoOnCancel: true });
+    };
     const committedAppend = (current, result) => result?.attachment && result.revision === current?.revision + 1
       ? { ...current, entry_attachments: [...(current.entry_attachments || []), result.attachment], revision: result.revision } : undefined;
     const committedRemoval = (current, result, attachmentId) => {
@@ -904,6 +957,7 @@
         if (!result?.ok) throw new Error('添付の履歴を保存できませんでした');
         if (!restore && result.removed?.length) { items = result.removed; positions = result.positions || {}; }
         await window.MeldexEntityDetail?.refreshAttachmentsHistory(path, historyScope, restore ? items.at(-1)?.id : undefined);
+        keepTopicHistoryScope();
       };
       reservation?.fill(() => apply(restoreFirst), () => apply(!restoreFirst));
     }
@@ -1116,6 +1170,12 @@
         if (tab.getAttribute('aria-controls') !== desc.controls) tab.setAttribute('aria-controls', desc.controls);
         if (more.getAttribute('aria-label') !== desc.label + 'のタブ操作') more.setAttribute('aria-label', desc.label + 'のタブ操作');
         if (oldIcon !== newIcon) row.querySelector('.gb-tab-icon').innerHTML = _icon(newIcon, 14);
+        if (desc.attachment) {
+          syncReferenceMark(row.querySelector('.gb-tab-icon'), desc.attachment, 'meldex-link-mark meldex-entity-attachment-mark');
+          const accessible = attachmentAccessibleName(desc.attachment, desc.label);
+          if (tab.getAttribute('aria-label') !== accessible) tab.setAttribute('aria-label', accessible);
+          row.dataset.attachmentReference = referenceMarkFor(desc.attachment) ? '1' : '0';
+        }
         const pane = Array.from(content.children).find(item => item.dataset.attachmentId === desc.id);
         if (desc.attachment && pane && pane.getAttribute('aria-label') !== desc.label) pane.setAttribute('aria-label', desc.label);
         return row;
@@ -1127,6 +1187,7 @@
       const iconBox = document.createElement('span');
       iconBox.className = 'gb-tab-icon meldex-entity-attachment-icon';
       iconBox.innerHTML = _icon(getAttachmentIcon(item.kind, item.name), 14);
+      if (desc.attachment) syncReferenceMark(iconBox, desc.attachment, 'meldex-link-mark meldex-entity-attachment-mark');
       const tab = document.createElement('button'); tab.type = 'button';
       tab.className = 'meldex-entity-attachment-name'; tab.setAttribute('role', 'tab');
       const label = document.createElement('span'); label.className = 'gb-tab-label'; label.textContent = desc.label;
@@ -1135,6 +1196,10 @@
       tab.dataset.allowReadonly = '1'; tab.dataset.e2eId = desc.e2eId;
       if (desc.action) tab.dataset.action = desc.action;
       if (desc.title) tab.title = desc.title;
+      if (desc.attachment) {
+        tab.setAttribute('aria-label', attachmentAccessibleName(desc.attachment, desc.label));
+        row.dataset.attachmentReference = referenceMarkFor(desc.attachment) ? '1' : '0';
+      }
       tab.setAttribute('aria-controls', desc.controls); tab.setAttribute('aria-selected', 'false');
       tab.tabIndex = -1;
       tab.addEventListener('click', event => { event.stopPropagation(); selectAttachment(desc.selectable); });
@@ -2217,6 +2282,8 @@
     bindSheetContainer,
     openAttachment,
     getAttachmentIcon,
+    referenceMarkFor,
+    attachmentAccessibleName,
     apiPostForm,
     _handleSheetEntryCloudRequest,
   };

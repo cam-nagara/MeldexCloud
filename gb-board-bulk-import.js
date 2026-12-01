@@ -208,7 +208,7 @@
       busy = true;
       goBtn.disabled = true;
       cancelBtn.disabled = true;
-      setStatus(`${currentEntries.length} 件のリンクトピックを作成中…`);
+      setStatus(`${currentEntries.length} 件のリンク付きトピックを作成中…`);
       try {
         const created = await _executeImport(currentEntries);
         close({ force: true });

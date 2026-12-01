@@ -1207,7 +1207,7 @@
         sourceId: target.sourceId || source.topicRef.sourceId }] : []),
     ].filter((item, index, items) => item.documentId && item.path
       && items.findIndex(other => other.documentId === item.documentId) === index);
-    const label = ({ move: '移動', 'link-duplicate': 'リンク複製', duplicate: '複製', detach: 'この場所から外す' })[operation];
+    const label = ({ move: '移動', 'link-duplicate': '別の場所にも配置', duplicate: '複製', detach: 'この場所から外す' })[operation];
     const refresh = await refreshAffectedViews(refreshTargets, {
       reason: `topic-placement-${operation}`, saved: true,
     });
@@ -1302,7 +1302,7 @@
     });
     return [
       { icon: 'move', label: '移動...', action: () => invoke('move') },
-      { icon: 'copy', label: 'リンク複製...', action: () => invoke('link-duplicate') },
+      { icon: 'copy', label: '同じトピックを別の場所にも配置…', action: () => invoke('link-duplicate') },
       { icon: 'copyPlus', label: '複製', action: () => invoke('duplicate') },
       { icon: 'unlink', label: 'この場所から外す', action: () => invoke('detach') },
       { icon: 'list', label: 'トピック詳細', action: () => showDetail(source).catch(error => global.showStatus?.(String(error?.message || error), true)) },
@@ -1444,28 +1444,39 @@
     return null;
   }
 
+  // gb-dnd.js の MeldexDnD は window のプロパティではない（最上位の const）。以前は global.MeldexDnD を見ていたため
+  // トピックのドラッグが始まらず、シート・ボードへの配置ドロップが一度も動いていなかった（M-024 段階2で発見）。
+  function dndApi() {
+    return global.MeldexDnD || (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null);
+  }
+
   function installDragAndDrop() {
     document.addEventListener('dragstart', event => {
       const sources = sourcesFromElement(event.target);
       if (!sources.length || !event.dataTransfer) return;
       const payload = { sources: sources.map(transferSource) };
-      const nonce = global.MeldexDnD?.beginCrossWindowDrag?.(
+      const nonce = dndApi()?.beginCrossWindowDrag?.(
         event.dataTransfer, payload, 'topic',
       );
       if (!nonce) return;
       event.dataTransfer.effectAllowed = 'copyMove';
     }, true);
     document.addEventListener('dragover', event => {
-      if (!global.MeldexDnD?.hasDropKind?.(event, 'topic')) return;
-      const route = global.MeldexDnD?.resolveTargetRoute?.(event);
-      if (route?.kind === 'topic-placement') event.preventDefault();
+      if (!dndApi()?.hasDropKind?.(event, 'topic')) return;
+      const route = dndApi()?.resolveTargetRoute?.(event);
+      if (route?.kind !== 'topic-placement') return;
+      event.preventDefault();
+      // ドロップ前に実行する操作を出す（M-024 段階2）。Shift で「配置を移動」に切り替わる
+      const operation = event.shiftKey ? 'topic-move' : 'topic-link';
+      if (event.dataTransfer) event.dataTransfer.dropEffect = event.shiftKey ? 'move' : 'link';
+      dndApi().showDropHint?.(event, { operation });
     }, true);
     document.addEventListener('drop', async event => {
-      if (!global.MeldexDnD?.hasDropKind?.(event, 'topic')) return;
-      const route = global.MeldexDnD?.resolveTargetRoute?.(event);
+      if (!dndApi()?.hasDropKind?.(event, 'topic')) return;
+      const route = dndApi()?.resolveTargetRoute?.(event);
       // note編集領域・linkセル・panel chromeは既存node receiverへ渡す。
       if (route?.kind !== 'topic-placement') return;
-      const resolved = await global.MeldexDnD.resolveDropData(event, 'topic');
+      const resolved = await dndApi().resolveDropData(event, 'topic');
       if (!resolved) return;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1481,13 +1492,14 @@
           target.position = global.bdClientToCanvasLocal(event.clientX, event.clientY, target._dropCanvas);
         }
         delete target._dropCanvas;
-        // Altを利用者向けの共通「リンク複製」修飾キーとする。Ctrl/Cmdは既存互換。
-        const operation = event.altKey || event.ctrlKey || event.metaKey ? 'link-duplicate' : 'move';
+        // 通常のドロップは同じトピックを別の場所にも配置し、Shift の時だけ元の配置を移動する（M-024 段階2）。
+        // Alt・Ctrl/Cmd は従来どおり「同じトピックを配置」（R-014 互換）。
+        const operation = event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey ? 'move' : 'link-duplicate';
         const result = await execute(source, operation, target);
         if (!result?.ok) throw new Error(result?.message || '配置を保存できませんでした');
-        global.MeldexDnD.completeDrop(resolved);
+        dndApi().completeDrop(resolved);
       } catch (error) {
-        global.MeldexDnD.failDrop(resolved);
+        dndApi().failDrop(resolved);
         global.showStatus?.(`トピックの配置を変更できませんでした: ${error?.message || error}`, true);
       }
     }, true);

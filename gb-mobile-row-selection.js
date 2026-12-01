@@ -10,12 +10,14 @@
     return phone.matches || document.body?.dataset.mobileNotionUi === '1';
   }
 
-  function button(label, action, role) {
+  function button(label, action, role, surface) {
     const el = document.createElement('button');
     el.type = 'button';
     el.className = 'gb-btn';
     el.textContent = label;
     el.dataset.rowSelectionAction = role;
+    // 画面ごとに一意の安定した識別子（UI部品検査・操作台帳が同じボタンとして追えるように）。
+    el.dataset.e2eId = 'mobile-row-' + (surface || 'rows') + '-' + role;
     el.addEventListener('click', action);
     return el;
   }
@@ -35,7 +37,7 @@
     const select = button('選択', () => {
       start();
       done.focus({ preventScroll: true });
-    }, 'start');
+    }, 'start', options.surface);
     const menu = button('行の操作', event => {
       const anchor = menu.getBoundingClientRect();
       if (options.openSelected) openedMenu = options.openSelected(anchor, event);
@@ -43,9 +45,9 @@
         const target = selectedRows()[0];
         if (target) openedMenu = options.open(target, anchor, event);
       }
-    }, 'menu');
+    }, 'menu', options.surface);
     menu.setAttribute('aria-haspopup', 'menu');
-    const done = button('完了', () => finish(true), 'done');
+    const done = button('完了', () => finish(true), 'done', options.surface);
     toolbar.append(select, status, menu, done);
 
     let active = false;

@@ -36,14 +36,14 @@ function _folderRefreshCurrentFolder() {
 function _folderCopyMeldexLink(item) {
   if (!item?.path) return;
   if (typeof MeldexBroadcast === 'undefined') {
-    showStatus('リンクをコピーできませんでした', true);
+    showStatus('URLをコピーできませんでした', true);
     return;
   }
   const name = item.name || item.path.split(/[\\/]/).pop() || item.path;
   MeldexBroadcast.copyMeldexLink(name, item.path, item.type).then(ok => {
-    if (ok) showStatus('リンクをコピーしました');
-    else showStatus('リンクをコピーできませんでした', true);
-  }).catch(() => showStatus('リンクをコピーできませんでした', true));
+    if (ok) showStatus('URLをコピーしました');
+    else showStatus('URLをコピーできませんでした', true);
+  }).catch(() => showStatus('URLをコピーできませんでした', true));
 }
 
 function _folderOpenItemInNewTab(item) {
@@ -146,16 +146,16 @@ function _installFolderGridInteractions(container) {
     if (card && ['folder', 'database'].includes(card.dataset.itemType)) return null;
     if (typeof MeldexDnD === 'undefined' || MeldexDnD.resolveTargetRoute(event).kind !== 'topic-placement') return null;
     const target = _folderCurrentContextItem();
-    if (_folderCanAcceptMoveDrop(event, target)) return target;
-    return null;
+    const nodeDrag = Array.from(event.dataTransfer?.types || []).includes('application/x-meldex-node') || MeldexDnD.hasDropKind(event, 'node');
+    return nodeDrag && target?.path ? target : null;
   }
   container.addEventListener('dragover', event => {
     const target = folderDropTarget(event);
     if (!target) return;
     event.preventDefault();
     event.stopPropagation();
-    event.dataTransfer.dropEffect = 'move';
-    MeldexDnD.showDropIndicator(container, { label: `「${target.name}」にドロップ` });
+    // 今のフォルダへのドロップ。Alt はリンクファイルの作成、実行できない時は理由を出す（M-024 段階2）
+    _folderShowDropDecision(event, container, _folderDropDecision(event, target));
   });
   container.addEventListener('drop', async event => {
     const target = folderDropTarget(event);
@@ -163,12 +163,16 @@ function _installFolderGridInteractions(container) {
     event.preventDefault();
     event.stopPropagation();
     MeldexDnD.hideDropIndicator();
+    const decision = _folderDropDecision(event, target);
+    if (!decision || decision.blocked) { if (decision?.reason) showStatus(decision.reason, true); return; }
     const surface = _folderResolveRenderOverride();
     let resolved;
     try {
       resolved = await MeldexDnD.resolveDropData(event, 'node');
       if (!resolved) return;
-      const completed = await _folderOnSurface(surface, () => _folderMoveItemsFromDrop(event, target, resolved.payload));
+      const completed = await _folderOnSurface(surface, () => (decision.operation === 'link'
+        ? _folderCreateLinksFromDrop(event, target, resolved.payload)
+        : _folderMoveItemsFromDrop(event, target, resolved.payload)));
       if (completed > 0) MeldexDnD.completeDrop(resolved);
       else MeldexDnD.failDrop(resolved);
     } catch (error) {

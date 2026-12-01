@@ -1,3 +1,108 @@
+    await deleteOutlinerTreeSelection();
+  };
+
+  if (typeof appendFolderOperationButtons === 'function') {
+    appendFolderOperationButtons(menu, {
+      e2ePrefix: 'folder-tree-context',
+      closeMenu: closeTreeContextMenu,
+      onCopy: () => { _outlinerClipboardOrigin = { mode: 'copy', paths: contextOperationItems.map(item => item.path) }; folderToolbarCopyItems(contextOperationItems); },
+      onCut: () => { _outlinerClipboardOrigin = { mode: 'cut', paths: editableContextItems.map(item => item.path) }; folderToolbarCutItems(contextOperationItems); },
+      onPaste: () => folderToolbarPasteToFolder(addParent, { revealTreeDestination: true, refresh: pasted => _outlinerRefreshAfterTreePaste(addParent, pasted) }),
+      onDuplicate: () => _outlinerRunDuplicate(editableContextItems),
+      onDelete: deleteContextItems,
+      copyDisabled: contextOperationItems.length === 0,
+      cutDisabled: editableContextItems.length === 0,
+      pasteDisabled: !folderToolbarCanPasteTo(addParent),
+      duplicateDisabled: editableContextItems.length === 0,
+      deleteDisabled: editableContextItems.length === 0,
+    });
+    addSep();
+  }
+
+  if (!isMulti && isEntity && window.MeldexTopicPlacementUI) {
+    const topicSource = window.MeldexTopicPlacementUI.treeSource(nodeData);
+    if (topicSource) {
+      window.MeldexTopicPlacementUI.menuItems(topicSource).forEach(item => {
+        addMenuItem(item.label, () => {
+          closeTreeContextMenu();
+          item.action();
+        }, null, item.icon);
+      });
+      addSep();
+    }
+  }
+
+  if (isMulti) {
+    addMenuItem(`プロパティ（${selectedCount}件）`, () => {
+      closeTreeContextMenu();
+      return showFolderSelectionProperties(treeSelection.getNodeData(), nodeEl);
+    }, null, 'info');
+    if (window.isAutoTagRuntimeAvailable?.() === true && contextOperationItems.length) {
+      addMenuItem(`自動タグ付け（${selectedCount}件）`, () => {
+        closeTreeContextMenu();
+        fvBulkAutoTag(contextOperationItems);
+      }, null, 'tags');
+    }
+    addSep();
+  }
+
+  // --- 新規作成サブメニュー ---（作成先が押した1項目で決まるため、複数選択時は出さない）
+  if (!isMulti && !(addParent && isItemLocked(addParent))) {
+    const createPanel = _outlinerCreateSubmenu('フォルダツリー新規作成');
+    _outlinerAppendSubmenu(menu, '新規作成', 'plus', createPanel);
+    _cloudPhase1CreateItems([['フォルダ','folder','folder'],['ノート','page','page'],['シナリオ','scriptnote','bookOpenText'],['シート','database','db'],['ボード','board','presentation'],['フォーム','form-app','clipboardList'],['マップ','map','map']]).forEach(([label,type,icon]) => {
+      _outlinerAppendMenuItem(createPanel, {
+        label,
+        icon,
+        action: async () => { closeTreeContextMenu(); await addItemAt(addParent, type); },
+      });
+    });
+  }
+  addSep();
+
+  // --- 開く系は利用頻度が高いため、上部の1つのサブメニューへ集約する ---
+  if (!isMulti && nodeData.path && !nodeData._isRoot) {
+    const openType = typeof _normalizeOpenTypeForNav === 'function'
+      ? _normalizeOpenTypeForNav(nodeData.type)
+      : (nodeData.type === 'database' ? 'pivot' : (nodeData.type === 'scenario' ? 'scriptnote' : (nodeData.type || 'page')));
+    const openUrl = '/?open=' + encodeURIComponent(openType) + '&path=' + encodeURIComponent(nodeData.path) + '&label=' + encodeURIComponent(nodeData.name || '');
+    const canUseRightSidebar = typeof GBPaneBridge === 'undefined'
+      || typeof GBPaneBridge.canUseRightSidebarTools !== 'function'
+      || typeof GBPaneBridge.surfaceOf !== 'function'
+      || GBPaneBridge.canUseRightSidebarTools(GBPaneBridge.surfaceOf(nodeEl));
+    const openPanel = _outlinerCreateSubmenu('開く');
+    _outlinerAppendSubmenu(menu, '開く', 'folderOpen', openPanel);
+    _outlinerAppendMenuItem(openPanel, {
+      label: 'メインパネルで開く', icon: 'panelTop', action: () => {
+        closeTreeContextMenu();
+        window.GBOutlinerActivation?.activateNode(nodeEl);
+      },
+    });
+    _outlinerAppendMenuItem(openPanel, {
+      label: '新しいタブで開く', icon: 'externalLink', action: () => {
+        closeTreeContextMenu();
+        _openInNewTab(nodeData.name || '', nodeData.path, openType);
+      },
+    });
+    if (canUseRightSidebar && typeof openLinkedPathInRightSidebar === 'function') {
+      _outlinerAppendMenuItem(openPanel, {
+        label: 'サブパネルで開く', icon: 'panelRight', action: () => {
+          closeTreeContextMenu();
+          openLinkedPathInRightSidebar(nodeData.path, nodeData.name, { linkType: nodeData.type, sourceEl: nodeEl });
+        },
+      });
+    }
+    if (typeof openLinkedPathStandalone === 'function'
+        && (typeof canOpenLinkedPathStandalone !== 'function' || canOpenLinkedPathStandalone(nodeData.path, nodeData.type))) {
+      _outlinerAppendMenuItem(openPanel, {
+        label: '単独アプリで開く', icon: 'appWindow', action: () => {
+          closeTreeContextMenu();
+          openLinkedPathStandalone(nodeData.path, nodeData.name, { linkType: nodeData.type });
+        },
+      });
+    }
+    _outlinerAppendMenuItem(openPanel, {
+      label: '新しいウィンドウで開く', icon: 'monitor', action: () => {
         closeTreeContextMenu();
         if (typeof _open_app_window_js === 'function') _open_app_window_js(openUrl);
         else window.open(openUrl, '_blank', 'width=1200,height=800,menubar=no,toolbar=no,location=no');
@@ -214,9 +319,37 @@
     console.error('[showTreeContextMenu] この階層を閉じるメニューの構築に失敗', err);
   }
 
-  // --- リンクをコピー ---
+  // --- 移動・リンクファイル・独立コピー（M-024 段階1。フォルダパネルと同じ項目・同じ処理） ---
+  const linkActions = window.MeldexFolderLinkActions;
+  if (linkActions?.moveItemsToPickedFolder && !isEntity && !nodeData._isRoot) {
+    const selected = (isMulti ? treeSelection.getNodeData() : [nodeData])
+      .filter(target => target?.path && !target._isRoot && target.type !== 'entity' && !target.contained_reference);
+    if (selected.length) {
+      addSep();
+      const lockedTarget = target => typeof isItemLocked === 'function' && isItemLocked(target.path);
+      const movable = selected.filter(target => !target.linked && !lockedTarget(target));
+      if (movable.length === selected.length) addMenuItem('移動…', () => { closeTreeContextMenu(); return linkActions.moveItemsToPickedFolder(movable, { revealTreeDestination: true }); }, null, 'folderInput');
+      const files = selected.filter(target => target.type !== 'folder');
+      if (files.length) addMenuItem('リンクファイルを作成…', () => { closeTreeContextMenu(); return linkActions.createLinkFilesInPickedFolder(files, { revealTreeDestination: true }); }, null, 'link');
+      addMenuItem('独立コピーを作成…', () => { closeTreeContextMenu(); return linkActions.createIndependentCopiesInPickedFolder(selected, { revealTreeDestination: true }); }, null, 'copyPlus');
+      const linkedItems = selected.filter(target => target.linked);
+      if (linkedItems.length && linkedItems.length === selected.length) {
+        if (!isMulti) addMenuItem('元ファイルを表示', () => { closeTreeContextMenu(); return linkActions.revealLinkOriginal(nodeData); }, null, 'fileSearch');
+        const linkFolder = linkedItems[0].link_folder_path || nodeEl.parentElement?.closest?.('.tree-node')?._nodeData?.path || '';
+        addMenuItem('このリンクファイルを外す', () => { closeTreeContextMenu(); return linkActions.removeLinkFiles(linkedItems, linkFolder); }, null, 'unlink');
+      }
+    }
+    const copiedClip = typeof folderToolbarClipboardSnapshot === 'function' ? folderToolbarClipboardSnapshot() : null;
+    const pasteTarget = isFolder ? nodeData.path : (nodeEl.parentElement?.closest?.('.tree-node')?._nodeData?.path || '');
+    if (!isMulti && pasteTarget && copiedClip?.mode === 'copy' && copiedClip.items?.some(entry => entry?.type !== 'folder')
+        && !(typeof isItemLocked === 'function' && isItemLocked(pasteTarget))) {
+      addMenuItem('リンクファイルとして貼り付け', () => { closeTreeContextMenu(); return linkActions.pasteClipboardAsLinkFiles(copiedClip, pasteTarget, { revealTreeDestination: true }); }, null, 'clipboardPaste');
+    }
+  }
+
+  // --- URLをコピー ---
   if (!isMulti && nodeData.path) {
-    addMenuItem('リンクをコピー', () => {
+    addMenuItem('URLをコピー', () => {
       closeTreeContextMenu();
       return _outlinerCopyLink(nodeData);
     }, null, 'link');
@@ -764,137 +897,3 @@ function _outlinerCreateItemIdentity(type, name) {
   const normalizedName = String(name || '').trim();
   return normalizedType && normalizedName ? `${normalizedType}\n${normalizedName}` : '';
 }
-
-// 追加API呼び出し前の既存子ノード識別子（事後確認での新規判定に使用）。
-// 「無題」のような同名項目は種類をまたいで共存できるため、名前だけでは比較しない。
-function _outlinerSnapshotChildNames(container) {
-  const names = new Set();
-  container.querySelectorAll(':scope > .tree-node').forEach(node => {
-    const d = node._nodeData;
-    const identity = d && !d._pendingCreate
-      ? _outlinerCreateItemIdentity(d.type, d.name)
-      : '';
-    if (identity) names.add(identity);
-  });
-  return names;
-}
-
-// 一覧からタイプが一致し事前集合に無い項目を探す（作成の事後確認用）。
-// 事前集合が無い場合は新規判定ができないため常にnullを返す（誤検出防止）
-function _outlinerFindNewItemInListing(items, type, existingNames) {
-  if (!Array.isArray(items) || !(existingNames instanceof Set)) return null;
-  return items.find(it => {
-    if (!it || it.type !== type || !it.name) return false;
-    const identity = _outlinerCreateItemIdentity(it.type, it.name);
-    return identity && !existingNames.has(identity);
-  }) || null;
-}
-
-// 事後確認で成功が判明した場合の反映（仮ノードを本ノードに置換）
-function _outlinerApplyCreateSuccess(pendingNode, found, options) {
-  if (!options?.skipStatus) showStatus(`「${found.name}」を作成しました`);
-  if (!pendingNode || !pendingNode.parentNode) return;
-  const newNode = createTreeNodeFromBrowse(found);
-  pendingNode.replaceWith(newNode);
-  _selectOutlinerCreateNode(newNode);
-}
-
-// 挿入先が解決できない場合の後始末（誤挿入せず全体再読込に委ねる）
-async function _outlinerCreateFallbackToReload(pendingNode, nd, name, options) {
-  if (pendingNode && pendingNode.parentNode) pendingNode.remove();
-  await loadOutliner();
-  _openOutlinerCreatedNode(nd, name, options);
-}
-
-// 作成APIタイムアウト時の事後確認: 親フォルダを再取得し、事前集合に無い同タイプの新項目を探す
-async function _outlinerHandleCreateTimeout(pendingNode, parentPath, type, existingNames, onConfirmed) {
-  const confirmKey = 'create:' + (pendingNode?.dataset?.path || (parentPath + '|' + type + '|' + Date.now()));
-  if (_outlinerPostTimeoutConfirmInFlight.has(confirmKey)) return;
-  _outlinerPostTimeoutConfirmInFlight.add(confirmKey);
-  const progress = window.MeldexOperationProgress?.begin?.({
-    kind: 'create-confirmation',
-    label: '作成結果を確認しています',
-    mode: 'indeterminate',
-    origin: pendingNode,
-    showImmediately: true,
-    showInTray: true,
-    priority: 60,
-  });
-  try {
-    if (!progress) showStatus('作成に時間がかかっています。結果を確認中…');
-    const contextNodeEl = (typeof _findTreeNodeByPath === 'function' && _findTreeNodeByPath(parentPath)) || pendingNode;
-    for (const delay of _outlinerPostTimeoutConfirmDelays()) {
-      await new Promise(r => setTimeout(r, delay));
-      const items = await _outlinerFetchFolderListingForConfirm(parentPath, contextNodeEl);
-      const found = _outlinerFindNewItemInListing(items, type, existingNames);
-      if (found) {
-        if (onConfirmed) await onConfirmed(found);
-        _outlinerApplyCreateSuccess(pendingNode, found, { skipStatus: !!progress });
-        progress?.succeed?.({ summary: `「${found.name}」を作成しました` });
-        return;
-      }
-    }
-    const message = '作成結果を確認できませんでした。重複を避けるため、再作成する前にフォルダを再読込してください';
-    if (progress) progress.fail({ error: message });
-    else showStatus(message, true);
-  } finally {
-    if (pendingNode?.parentNode) pendingNode.remove();
-    if (progress && !window.MeldexOperationProgress?.isTerminalStatus?.(progress.getState()?.status)) {
-      progress.fail({ error: '作成結果の確認を完了できませんでした' });
-    }
-    _outlinerPostTimeoutConfirmInFlight.delete(confirmKey);
-  }
-}
-
-// フォームの原本と回答用シートは、サーバーと同じく個人ホームの中へ作る。
-function _outlinerCreateParentPath(parentPath, type) {
-  if (type !== 'form-app' || typeof _homeFolderPath === 'undefined' || !_homeFolderPath) return parentPath;
-  const key = path => {
-    let value = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
-    const vault = String(typeof state !== 'undefined' ? state.vaultPath || '' : '').replace(/\\/g, '/').replace(/\/+$/, '');
-    if (/^(?:[a-z]:\/|\/\/)/i.test(vault) && value && !/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(value)) value = vault + '/' + value;
-    return /^(?:[a-z]:\/|\/\/)/i.test(value) ? value.toLowerCase() : value;
-  };
-  const home = key(_homeFolderPath), parent = key(parentPath);
-  return parent === home || parent.startsWith(home + '/') ? parentPath : _homeFolderPath;
-}
-
-// アイテムを指定パス配下に追加（部分更新、チラつき防止）
-async function addItemAt(parentPath, type, options = {}) {
-  if (_isCloudPhase1BlockedCreateType(type)) {
-    _showCloudPhase1BlockedCreate(type);
-    return;
-  }
-  const createParent = _outlinerCreateParentPath(parentPath, type);
-  if (createParent !== parentPath) {
-    parentPath = createParent;
-    options = { ...options, anchorNode: null, preferHome: true };
-  }
-  // 改名で空いた旧名を次の作成が再利用する前に、改名の画面と保存先参照の更新まで終える。
-  // 順序が逆になると、遅れて届いた改名が新しく同じ旧名で作った行・タブまで変更してしまう。
-  const originVault = typeof state !== 'undefined' ? state.vaultPath : '';
-  if (typeof _outlinerPendingRenames !== 'undefined' && _outlinerPendingRenames.size) {
-    await Promise.all([..._outlinerPendingRenames.values()].map(pending => pending.promise));
-    if (originVault !== (typeof state !== 'undefined' ? state.vaultPath : '')) return;
-  }
-  const label = '無題';
-  // メニューを開いた行を固定し、API待機中の選択変更にも影響されないようにする。
-  const anchorNode = options.anchorNode;
-  // 閉じた作成先は、保存と並行して読み込む。行の＋は並び順を先に確かめる従来の経路を保つ。
-  const target = _resolveOutlinerCreateInsertTarget(parentPath, { expandUnloaded: !anchorNode, preferHome: options.preferHome });
-  const virtualTarget = !!window.GBOutlinerVirtualRender?.isVirtualContainer(target.container);
-  const needsReload = !!anchorNode && (target.deferTreeInsert || virtualTarget);
-  let pendingNode = null;
-  let existingNames = null;
-  let siblingNames = null;
-  if (!target.deferTreeInsert && target.container && !needsReload) {
-    existingNames = _outlinerSnapshotChildNames(target.container);
-    siblingNames = [...target.container.querySelectorAll(':scope > .tree-node')]
-      .map(node => node._nodeData?.path).filter(Boolean);
-    pendingNode = _createOutlinerPendingCreateNode(type, label);
-    _insertOutlinerCreateNode(target.container, pendingNode, anchorNode);
-  }
-  const saveCreateOrder = async (node) => {
-    if (!anchorNode || !siblingNames) return;
-    const names = siblingNames.slice();
-    const anchorIndex = anchorNode._nodeData?.path === parentPath

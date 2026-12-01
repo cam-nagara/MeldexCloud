@@ -187,7 +187,8 @@ function navOpen(entry, opts) {
     if (entry.urlExternal && typeof openViewer === 'function') return openViewer(entry.path);
     return openHtmlFile(entry.label, entry.path, o);
   }
-  if (entry.type === 'folder') return openFolder(entry.label, entry.path, o);
+  // 戻る・進むで同じフォルダへ戻る時は、描き終えた一覧をそのまま使う（読み直さない）
+  if (entry.type === 'folder') return openFolder(entry.label, entry.path, { ...(o || {}), reuseRendered: true });
   if (entry.type === 'archive' && typeof openArchiveFolder === 'function') {
     return openArchiveFolder(entry.archivePath, entry.member || '', o);
   }

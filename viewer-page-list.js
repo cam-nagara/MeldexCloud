@@ -440,7 +440,11 @@
           if (stamp !== version || !visible) continue;
           cache.set(index, canvas);
           if (cache.size > 64) cache.delete(cache.keys().next().value);
-          if (cell.isConnected) showThumbnail(cell.querySelector('.viewer-page-preview'), canvas);
+          if (cell.isConnected) {
+            // 描き終えたら「描画中」の印を外す（残すと、描き終えた行が描画中のままに見える）
+            delete cell.dataset.pending;
+            showThumbnail(cell.querySelector('.viewer-page-preview'), canvas);
+          }
           else {
             const current = rowsHost.querySelector('.viewer-page-item[data-index="' + index + '"] .viewer-page-preview');
             if (current) {

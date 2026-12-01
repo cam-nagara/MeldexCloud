@@ -182,7 +182,7 @@
     const targetLocation = detail.target ? locationOf(detail.target) : null;
     const originalOperationId = String(detail.result.operationId || detail.result.mutationId || 'placement');
     const stepId = prefix => historyMutationId(prefix, originalOperationId);
-    const label = ({ move: 'トピック移動', 'link-duplicate': 'トピックのリンク複製',
+    const label = ({ move: 'トピック移動', 'link-duplicate': 'トピックを別の場所にも配置',
       duplicate: 'トピック複製', detach: 'トピックをこの場所から外す' })[operation];
     if (!label) return false;
 

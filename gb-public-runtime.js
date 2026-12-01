@@ -467,6 +467,7 @@ const MeldexPublicRuntime = (() => {
         && typeof MeldexExportHtml.freezeComputedStyles === 'function';
       const frozen = freeze || !!def.preFrozen;
       const frozenCss = [];
+      let frozenBackdrop = '';
       // DOM クローン → 見た目の固定 → クリーンアップ → ルビ変換 → preTransform → 画像埋込
       const clone = MeldexExportHtml.cloneAndClean(def.el, {
         preserveFormControls: !!def.preserveFormControls,
@@ -503,6 +504,7 @@ const MeldexPublicRuntime = (() => {
       const backdrop = def.backdropColor || (freeze && typeof MeldexExportHtml.backdropColor === 'function'
         ? MeldexExportHtml.backdropColor(def.el) : '');
       if (backdrop) cssText += `html, body { background: ${backdrop}; }\n`;
+      frozenBackdrop = backdrop;
       cssText += await inlineCss(frozenCss.filter(Boolean).join('\n')) + '\n';
       if (typeof MeldexExportHtml.frozenPublishCss === 'function') cssText += MeldexExportHtml.frozenPublishCss() + '\n';
       if (def.frozenExtraCss) cssText += def.frozenExtraCss + '\n';
@@ -574,7 +576,11 @@ const MeldexPublicRuntime = (() => {
         : '');
 
     // body: クローン済み HTML + メッセージ領域
-    const bodyHtml = clone.outerHTML + (isFormPublication ? '\n<div id="meldex-publish-msg"></div>' : '');
+    // 画面でアプリの部品と同じ描画面に描かれる本文は、図形の縁のにじませ方を画面とそろえる
+    // （本文の外の余白に、下地と同じ色の見えない図形を置く。gb-export-html.js の説明参照）。
+    const rasterParity = freeze && typeof MeldexExportHtml.rasterParityHtml === 'function'
+      ? MeldexExportHtml.rasterParityHtml(def.el, frozenBackdrop) : '';
+    const bodyHtml = rasterParity + clone.outerHTML + (isFormPublication ? '\n<div id="meldex-publish-msg"></div>' : '');
 
     const title = publishCfg.title || (typeof _getViewTitle === 'function' ? _getViewTitle(viewType) : 'Meldex');
       return MeldexExportHtml.buildHtml(title, bodyHtml, cssText, fontCss, extraHeadHtml, { frozen });

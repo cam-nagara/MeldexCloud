@@ -1,3 +1,4 @@
+  delete fetchOpts.timeoutMs;
   let timedOut = false;
   let onExternalAbort = null;
   if (externalSignal) {
@@ -897,4 +898,3 @@ async function _syncMyTeamProfile() {
     try {
       const workspaces = typeof window.MeldexWorkspaces?.load === 'function'
         ? await window.MeldexWorkspaces.load({ force: true })
-        : [];

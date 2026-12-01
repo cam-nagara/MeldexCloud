@@ -69,6 +69,7 @@
     dock: 'ドック 固定', ellipsis: '省略 三点', equal: '等しい 同じ', expand: '拡大 展開',
     external: '外部', file: 'ファイル 書類', filter: 'フィルター 絞り込み', flip: '反転',
     fold: '折り畳み', folder: 'フォルダ', format: '書式', frame: '枠 フレーム', fullscreen: '全画面',
+    furigana: 'ふりがな ルビ 読み仮名',
     gantt: 'ガント 工程', git: 'ギット 変更履歴 分岐', grip: 'ハンドル つかむ 移動', group: 'グループ',
     heading: '見出し', indent: 'インデント 字下げ', info: '情報 案内', inspection: '点検 検査',
     italic: '斜体', iteration: '反復 繰り返し', kanban: 'カンバン 看板', layers: 'レイヤー 階層',

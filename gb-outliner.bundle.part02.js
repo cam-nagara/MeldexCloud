@@ -1,3 +1,16 @@
+let draggedNode = null;
+let draggedNodes = null; // 複数選択D&D用
+let _treeClickScrollLock = 0; // ツリークリック中のスクロール復元抑止（参照カウント）
+// 旧・行クリック抑止のための暫定フラグはフォルダツリー改修Phase 2
+// （矩形選択が.tree-node-row内から開始されなくなった）で撤去済み。
+// 計画: app/docs/folder-tree-thumbnail-large-branch-interaction-plan-2026-07-31.md §2.5・§4.1-2
+
+// === ツリーノードクリック時のスクロール位置保護 ===
+// ツリークリックでフォルダツリーペインがアクティブ化されても、
+// navPush → render() でタイプ変更時にスクロールがリセットされる可能性がある。
+// render() 内の位置保護に加え、同じクリック処理内でだけ位置を復元する。
+function _treeScrollGuardRestore() {
+  const el = document.getElementById('tree-scroll-container');
   if (!el) return;
   // 今回のpointerdownで採取した位置だけを使い、後続フレームへ復元を予約しない。
   const saved = el._savedScrollTop;
@@ -885,16 +898,3 @@ async function toggleItemLock(path) {
     pushOutlinerFileLockHistory(path, before, after);
     await refreshOutliner();
     window.MeldexFileLockBadge?.refreshAll?.();
-    return true;
-  } catch (error) {
-    const message = error?.message ? String(error.message) : '更新に失敗しました';
-    if (typeof showStatus === 'function') showStatus('編集ロックの更新に失敗しました: ' + message, true);
-    try { await _ensureLocksLoaded({ force: true }); } catch {}
-    if (typeof refreshVisibleOutlinerLockState === 'function') refreshVisibleOutlinerLockState();
-    if (typeof refreshVisibleFolderLockState === 'function') refreshVisibleFolderLockState();
-    return false;
-  }
-}
-
-function _applyOutlinerLockStateToNode(nodeEl) {
-  if (!nodeEl || !nodeEl._nodeData) return;

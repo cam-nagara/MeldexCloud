@@ -1,3 +1,4 @@
+        : [];
       for (const workspace of workspaces || []) {
         if (!workspace?.id) continue;
         try {
@@ -897,4 +898,3 @@ function _selectScreenshotRegionFromCanvas(canvas) {
         x,
         y,
         width: Math.max(1, Math.min(canvas.width - x, rect.width * scaleX)),
-        height: Math.max(1, Math.min(canvas.height - y, rect.height * scaleY)),

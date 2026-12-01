@@ -1,3 +1,58 @@
+  menu.style.top = y + 'px';
+  return menu;
+}
+
+function _outlinerCreateSubmenu(label) {
+  const panel = document.createElement('div');
+  panel.className = 'gb-context-menu';
+  panel.setAttribute('role', 'menu');
+  panel.setAttribute('aria-label', label);
+  panel.style.cssText = 'display:none;min-width:140px;';
+  return panel;
+}
+
+function _outlinerAppendMenuItem(menu, options) {
+  const item = document.createElement('button');
+  item.type = 'button';
+  item.dataset.e2eId = options?.e2eId || ('outliner-menu-' + encodeURIComponent(String(options?.label || options?.title || options?.icon || 'item')));
+  item.className = 'gb-context-menu-item' + (options?.danger ? ' danger' : '') + (options?.className ? ' ' + options.className : '');
+  item.setAttribute('role', options?.role || 'menuitem');
+  if (options?.disabled) {
+    item.disabled = true;
+    item.classList.add('disabled');
+  }
+  if (options?.title) {
+    item.title = options.title;
+    item.dataset.gbTooltip = options.title;
+  }
+  if (options?.checked) {
+    item.classList.add('active');
+    item.setAttribute('aria-checked', 'true');
+  }
+  if (options?.html != null) {
+    item.innerHTML = options.html;
+  } else {
+    const iconName = options?.icon === false ? '' : (options?.icon || window.MeldexMenuIcons?.resolve?.(options?.label) || '');
+    item.innerHTML = _outlinerMenuIconHtml(iconName) + '<span>' + _outlinerEscHtml(options?.label || '') + '</span>';
+  }
+  if (options?.hasSubmenu) {
+    item.classList.add('has-submenu');
+    item.setAttribute('aria-haspopup', 'menu');
+    item.setAttribute('aria-expanded', 'false');
+  }
+  item.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (item.disabled) return;
+    if (typeof options?.action === 'function') {
+      void _outlinerRunMenuAction(options.action, event, options?.label || options?.title || '');
+    }
+  });
+  menu.appendChild(item);
+  return item;
+}
+
+// 失敗の理由を、利用者向けの短い文に整える（通信の状態コードや内部の例外名は出さない）。
 function _outlinerFailureReason(error) {
   if (!error) return '';
   if (error.name === 'AbortError') return '中断されました';
@@ -462,16 +517,16 @@ async function _outlinerCopyLink(nodeData) {
   if (!linkPath) return false;
   const linkName = nodeData.name || linkPath.split(/[/\\]/).pop() || linkPath;
   if (typeof MeldexBroadcast === 'undefined' || typeof MeldexBroadcast.copyMeldexLink !== 'function') {
-    showStatus('リンクをコピーできませんでした：この画面ではコピー機能を使えません', true);
+    showStatus('URLをコピーできませんでした：この画面ではコピー機能を使えません', true);
     return false;
   }
   try {
     const ok = await MeldexBroadcast.copyMeldexLink(linkName, linkPath, nodeData.type);
-    if (ok) showStatus('リンクをコピーしました');
-    else showStatus('リンクをコピーできませんでした：クリップボードに書き込めませんでした', true);
+    if (ok) showStatus('URLをコピーしました');
+    else showStatus('URLをコピーできませんでした：クリップボードに書き込めませんでした', true);
     return !!ok;
   } catch (error) {
-    _outlinerReportFailure('リンクをコピーできませんでした', error);
+    _outlinerReportFailure('URLをコピーできませんでした', error);
     return false;
   }
 }
@@ -539,10 +594,60 @@ function _outlinerBindContextMenuClose(menu) {
   document.addEventListener('pointerdown', pointerHandler, true);
 }
 
+// 読み込み済みのツリーの子を、作り直さず・一覧を取り直さずに新しい並び順へ並べ替える（M-025: 並べ替えのたびに
+// ツリー全体を読み直し、開閉・スクロールが一度崩れていた）。並べ替えに必要な情報（更新日時・大きさ等）が
+// 手元に無い・仮想スクロールやページ送りで一部だけを持っている枝がある時は false を返し、従来どおり読み直す。
+function _outlinerResortLoadedInPlace() {
+  const containers = Array.from(document.querySelectorAll('#outliner-tree .tree-children, #body-home .tree-children'));
+  const virtual = window.GBOutlinerVirtualRender;
+  const plans = [];
+  const hasValue = (item, sort) => {
+    if (item?.type === 'folder' || item?.type === 'database') return true;
+    if (sort === 'modified' || sort === 'created') return !!(item?.modified || item?.mtime || item?.created || item?.created_at);
+    if (sort === 'size') return item?.size != null;
+    if (sort === 'createdBy') return item?.createdBy != null || item?.created_by != null;
+    if (sort === 'modifiedBy') return item?.modifiedBy != null || item?.modified_by != null;
+    return true;
+  };
+  for (const container of containers) {
+    const parent = container.parentElement?.closest?.('.tree-node');
+    const parentItem = parent?._nodeData;
+    if (!parentItem) continue;
+    if (!parentItem._isRoot && parentItem.type !== 'folder') continue; // シートの中のトピック等は対象外
+    const nodes = Array.from(container.children).filter(el => el.classList?.contains('tree-node') && el._nodeData);
+    if (nodes.length < 2) continue;
+    if (container.dataset.virtual === 'true' || container.dataset.pagedTotal || virtual?.isVirtualContainer?.(container)) return false;
+    const key = parentItem._isRoot ? '_root' : (parentItem.path || '_root');
+    const cfg = getSortForFolder(key);
+    const items = nodes.map(node => node._nodeData);
+    if (cfg.sort !== 'manual' && !items.every(item => hasValue(item, cfg.sort))) return false;
+    const sorted = cfg.sort === 'manual' && typeof _sortItemsByManualOrder === 'function'
+      ? _sortItemsByManualOrder([...items], key)
+      : [...items].sort((a, b) => compareItemsForFolderSort(a, b, cfg.sort, cfg.order));
+    const byItem = new Map(nodes.map(node => [node._nodeData, node]));
+    const order = sorted.map(item => byItem.get(item)).filter(Boolean);
+    if (order.length !== nodes.length) return false;
+    plans.push({ container, nodes, order });
+  }
+  const tree = document.getElementById('tree-scroll-container');
+  const scrollTop = tree ? tree.scrollTop : 0;
+  for (const { container, nodes, order } of plans) {
+    if (order.every((node, index) => node === nodes[index])) continue;
+    const after = nodes[nodes.length - 1].nextSibling;
+    order.forEach(node => container.insertBefore(node, after));
+  }
+  if (tree && tree.scrollTop !== scrollTop) tree.scrollTop = scrollTop;
+  return true;
+}
+
 async function _refreshOutlinerSort() {
-  const results = await refreshOutliner({ force: true, reason: 'outliner-sort' });
-  if (results?.some(result => result.status === 'rejected')) showStatus('並び順を保存しましたが、ツリーの一部を更新できませんでした', true);
-  if (typeof renderFolderGrid === 'function' && typeof _folderPath !== 'undefined' && _folderPath) {
+  if (!(typeof _outlinerResortLoadedInPlace === 'function' && _outlinerResortLoadedInPlace())) {
+    const results = await refreshOutliner({ force: true, reason: 'outliner-sort' });
+    if (results?.some(result => result.status === 'rejected')) showStatus('並び順を保存しましたが、ツリーの一部を更新できませんでした', true);
+  }
+  // フォルダパネル（メイン・サブパネル）は作り直さず、表示中のカードの並びだけを変える
+  if (typeof _folderResortAllSurfaces === 'function') await _folderResortAllSurfaces();
+  else if (typeof renderFolderGrid === 'function' && typeof _folderPath !== 'undefined' && _folderPath) {
     await renderFolderGrid({ preserveSelectedPaths: _folderSelectedItems.map(item => item?.path).filter(Boolean) });
   }
 }
@@ -793,108 +898,3 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
   const editableContextItems = contextOperationItems.filter(item => !isItemLocked(item.path));
   const deleteContextItems = async () => {
     closeTreeContextMenu();
-    await deleteOutlinerTreeSelection();
-  };
-
-  if (typeof appendFolderOperationButtons === 'function') {
-    appendFolderOperationButtons(menu, {
-      e2ePrefix: 'folder-tree-context',
-      closeMenu: closeTreeContextMenu,
-      onCopy: () => { _outlinerClipboardOrigin = { mode: 'copy', paths: contextOperationItems.map(item => item.path) }; folderToolbarCopyItems(contextOperationItems); },
-      onCut: () => { _outlinerClipboardOrigin = { mode: 'cut', paths: editableContextItems.map(item => item.path) }; folderToolbarCutItems(contextOperationItems); },
-      onPaste: () => folderToolbarPasteToFolder(addParent, { revealTreeDestination: true, refresh: pasted => _outlinerRefreshAfterTreePaste(addParent, pasted) }),
-      onDuplicate: () => _outlinerRunDuplicate(editableContextItems),
-      onDelete: deleteContextItems,
-      copyDisabled: contextOperationItems.length === 0,
-      cutDisabled: editableContextItems.length === 0,
-      pasteDisabled: !folderToolbarCanPasteTo(addParent),
-      duplicateDisabled: editableContextItems.length === 0,
-      deleteDisabled: editableContextItems.length === 0,
-    });
-    addSep();
-  }
-
-  if (!isMulti && isEntity && window.MeldexTopicPlacementUI) {
-    const topicSource = window.MeldexTopicPlacementUI.treeSource(nodeData);
-    if (topicSource) {
-      window.MeldexTopicPlacementUI.menuItems(topicSource).forEach(item => {
-        addMenuItem(item.label, () => {
-          closeTreeContextMenu();
-          item.action();
-        }, null, item.icon);
-      });
-      addSep();
-    }
-  }
-
-  if (isMulti) {
-    addMenuItem(`プロパティ（${selectedCount}件）`, () => {
-      closeTreeContextMenu();
-      return showFolderSelectionProperties(treeSelection.getNodeData(), nodeEl);
-    }, null, 'info');
-    if (window.isAutoTagRuntimeAvailable?.() === true && contextOperationItems.length) {
-      addMenuItem(`自動タグ付け（${selectedCount}件）`, () => {
-        closeTreeContextMenu();
-        fvBulkAutoTag(contextOperationItems);
-      }, null, 'tags');
-    }
-    addSep();
-  }
-
-  // --- 新規作成サブメニュー ---（作成先が押した1項目で決まるため、複数選択時は出さない）
-  if (!isMulti && !(addParent && isItemLocked(addParent))) {
-    const createPanel = _outlinerCreateSubmenu('フォルダツリー新規作成');
-    _outlinerAppendSubmenu(menu, '新規作成', 'plus', createPanel);
-    _cloudPhase1CreateItems([['フォルダ','folder','folder'],['ノート','page','page'],['シナリオ','scriptnote','bookOpenText'],['シート','database','db'],['ボード','board','presentation'],['フォーム','form-app','clipboardList'],['マップ','map','map']]).forEach(([label,type,icon]) => {
-      _outlinerAppendMenuItem(createPanel, {
-        label,
-        icon,
-        action: async () => { closeTreeContextMenu(); await addItemAt(addParent, type); },
-      });
-    });
-  }
-  addSep();
-
-  // --- 開く系は利用頻度が高いため、上部の1つのサブメニューへ集約する ---
-  if (!isMulti && nodeData.path && !nodeData._isRoot) {
-    const openType = typeof _normalizeOpenTypeForNav === 'function'
-      ? _normalizeOpenTypeForNav(nodeData.type)
-      : (nodeData.type === 'database' ? 'pivot' : (nodeData.type === 'scenario' ? 'scriptnote' : (nodeData.type || 'page')));
-    const openUrl = '/?open=' + encodeURIComponent(openType) + '&path=' + encodeURIComponent(nodeData.path) + '&label=' + encodeURIComponent(nodeData.name || '');
-    const canUseRightSidebar = typeof GBPaneBridge === 'undefined'
-      || typeof GBPaneBridge.canUseRightSidebarTools !== 'function'
-      || typeof GBPaneBridge.surfaceOf !== 'function'
-      || GBPaneBridge.canUseRightSidebarTools(GBPaneBridge.surfaceOf(nodeEl));
-    const openPanel = _outlinerCreateSubmenu('開く');
-    _outlinerAppendSubmenu(menu, '開く', 'folderOpen', openPanel);
-    _outlinerAppendMenuItem(openPanel, {
-      label: 'メインパネルで開く', icon: 'panelTop', action: () => {
-        closeTreeContextMenu();
-        window.GBOutlinerActivation?.activateNode(nodeEl);
-      },
-    });
-    _outlinerAppendMenuItem(openPanel, {
-      label: '新しいタブで開く', icon: 'externalLink', action: () => {
-        closeTreeContextMenu();
-        _openInNewTab(nodeData.name || '', nodeData.path, openType);
-      },
-    });
-    if (canUseRightSidebar && typeof openLinkedPathInRightSidebar === 'function') {
-      _outlinerAppendMenuItem(openPanel, {
-        label: 'サブパネルで開く', icon: 'panelRight', action: () => {
-          closeTreeContextMenu();
-          openLinkedPathInRightSidebar(nodeData.path, nodeData.name, { linkType: nodeData.type, sourceEl: nodeEl });
-        },
-      });
-    }
-    if (typeof openLinkedPathStandalone === 'function'
-        && (typeof canOpenLinkedPathStandalone !== 'function' || canOpenLinkedPathStandalone(nodeData.path, nodeData.type))) {
-      _outlinerAppendMenuItem(openPanel, {
-        label: '単独アプリで開く', icon: 'appWindow', action: () => {
-          closeTreeContextMenu();
-          openLinkedPathStandalone(nodeData.path, nodeData.name, { linkType: nodeData.type });
-        },
-      });
-    }
-    _outlinerAppendMenuItem(openPanel, {
-      label: '新しいウィンドウで開く', icon: 'monitor', action: () => {

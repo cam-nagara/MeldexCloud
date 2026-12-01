@@ -21,6 +21,7 @@
     safeText, filePath, fileName, fileLocation, pathParts, displayPath,
     targetHtml, isImage, isExisting, modifiedText, normalizeType, normalizeGroup,
     normalizeGroups, selectedIndex, itemVisual, itemHtml, groupHtml, consolidateGroups, createResultView,
+    setProgress, clearProgressDetails,
   } = window.MeldexDuplicateFormat;
 
   function createOverlay(options) {
@@ -88,61 +89,6 @@
     return overlay;
   }
 
-  function setProgress(overlay, progress) {
-    if (!overlay?.isConnected) return;
-    const status = overlay.querySelector('[data-dup-status]');
-    const count = overlay.querySelector('[data-dup-progress-count]');
-    const bar = overlay.querySelector('[data-dup-progress-bar]');
-    const percentText = overlay.querySelector('[data-dup-progress-percent]');
-    const etaText = overlay.querySelector('[data-dup-progress-eta]');
-    const currentText = overlay.querySelector('[data-dup-progress-current]');
-    const processed = Number(progress?.processed) || 0;
-    const total = Number(progress?.total) || 0;
-    const percent = total > 0 ? Math.max(0, Math.min(100, Math.round(processed * 100 / total))) : 0;
-    const rate = Number(progress?.rate) || 0;
-    const eta = Number(progress?.eta_seconds);
-    if (status) status.textContent = progress?.message || progress?.phase || '重複ファイルを確認中…';
-    if (count) {
-      count.textContent = total > 0
-        ? `${processed.toLocaleString('ja-JP')} / ${total.toLocaleString('ja-JP')}件`
-        : (processed > 0 ? `${processed.toLocaleString('ja-JP')}件` : '');
-    }
-    if (percentText) percentText.textContent = total > 0 ? `${percent}%` : '';
-    if (etaText) {
-      if (Number.isFinite(eta) && eta > 0) etaText.textContent = `残り約${window.formatJobEta(eta)}`;
-      else if (rate > 0) etaText.textContent = `${rate.toFixed(1)}件/秒`;
-      else etaText.textContent = '';
-    }
-    if (currentText) {
-      const current = displayPath(progress?.current);
-      currentText.textContent = current;
-      currentText.title = current;
-      currentText.hidden = !current;
-    }
-    if (bar) {
-      if (total > 0) {
-        bar.value = percent;
-        bar.removeAttribute('data-indeterminate');
-      } else {
-        bar.removeAttribute('value');
-        bar.dataset.indeterminate = '1';
-      }
-    }
-  }
-
-  // 走査が終わったら、途中経過の数字を残さない（結果の行だけを見せる）。
-  function clearProgressDetails(overlay) {
-    const progress = overlay?.querySelector('[data-dup-progress]');
-    if (progress) progress.classList.add('dup-progress-complete');
-    const count = overlay?.querySelector('[data-dup-progress-count]');
-    if (count) count.textContent = '';
-    const current = overlay?.querySelector('[data-dup-progress-current]');
-    if (current) {
-      current.textContent = '';
-      current.hidden = true;
-    }
-  }
-
   function renderResults(overlay, payload, automatic) {
     const groups = normalizeGroups(payload);
     overlay._dupGroups = groups;
@@ -162,7 +108,13 @@
     const duplicateCount = Number(payload?.total_duplicates)
       || groups.reduce((total, group) => total + Math.max(0, group.files.length - 1), 0);
     if (status) status.textContent = `${groups.length}グループ / ${duplicateCount}件の重複を検出`;
-    if (keepAll) keepAll.hidden = false;
+    if (keepAll) {
+      keepAll.hidden = false;
+      // 取り込み時の通知では、今回の確認だけ済ませる（同じ組み合わせが再び見つかれば通知する）。
+      // 恒久的に通知しない時は、各グループの「今後通知しない」を使う。
+      keepAll.textContent = automatic ? '今回だけ残す' : 'すべて残す';
+      keepAll.title = automatic ? '今回の通知だけ確認済みにします' : '';
+    }
     if (resolveAll) resolveAll.hidden = groups.length < 2;
     overlay._dupView = createResultView(overlay, groups, automatic, () => bindResultActions(overlay));
     return groups;
@@ -193,6 +145,38 @@
     });
   }
 
+  // 「今後この組み合わせを通知しない」と、その取り消し（M-024 段階3）。
+  async function setGroupExclusion(overlay, groupIndex, exclude) {
+    const view = overlay._dupView;
+    const group = overlay._dupGroups?.[groupIndex];
+    const state = view?.states?.[groupIndex];
+    if (!group || !state || state.exclusionBusy) return;
+    state.exclusionBusy = true;
+    view.render();
+    try {
+      if (exclude) {
+        const res = await apiPost('/duplicate-exclusions', {
+          paths: group.files.map(filePath), match_type: group.match_type || group.type || '',
+        });
+        group.intentional = true;
+        group.exclusion_id = res?.exclusion?.id;
+        state.included = false;
+        showStatus('この組み合わせは今後通知しません（内容が変わったり3件目が加わったりした時は通知します）');
+      } else {
+        await apiPost('/duplicate-exclusions/' + encodeURIComponent(group.exclusion_id) + '/revoke', {});
+        group.intentional = false;
+        delete group.exclusion_id;
+        state.included = true;
+        showStatus('意図的に残す記録を取り消しました。次の確認から通知します');
+      }
+    } catch (error) {
+      showStatus((exclude ? '通知しない設定を保存できませんでした: ' : '記録を取り消せませんでした: ') + userError(error), true);
+    } finally {
+      state.exclusionBusy = false;
+      if (overlay.isConnected) view.render();
+    }
+  }
+
   function bindResultActions(overlay) {
     overlay.querySelectorAll('[data-dup-image]:not([data-dup-image-bound])').forEach(image => {
       image.dataset.dupImageBound = '1';
@@ -214,6 +198,12 @@
       if (event.target.matches('[data-dup-radio]')) chooseItem(event.target.closest('[data-dup-item]'));
     });
     overlay.addEventListener('click', event => {
+      const exclusion = event.target.closest?.('[data-dup-exclude],[data-dup-unexclude]');
+      if (exclusion) {
+        event.stopPropagation();
+        void setGroupExclusion(overlay, Number(exclusion.dataset.group), exclusion.hasAttribute('data-dup-exclude'));
+        return;
+      }
       const radio = event.target.closest?.('[data-dup-radio]');
       if (radio) {
         event.stopPropagation();

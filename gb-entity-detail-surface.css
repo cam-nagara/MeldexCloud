@@ -153,6 +153,21 @@
 .meldex-entity-attachment-icon {
   display: flex;
   align-items: center;
+  position: relative;
+}
+
+/* 添付ファイル（参照）の印（共通の印 MeldexLinkMarks のクリップ）。元の種類のアイコンの右下に重ねる（M-024） */
+.db-topic-attachment-btn { position: relative; }
+.meldex-entity-attachment-mark,
+.db-topic-attachment-mark {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  display: inline-flex;
+  line-height: 0;
+  color: var(--accent);
+  background: var(--bg, transparent);
+  border-radius: 50%;
 }
 
 .meldex-entity-attachment-name {

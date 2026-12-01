@@ -41,6 +41,21 @@
   // ------------------------------------------------------------
   const TREE_OPEN_CLICK_MODE_KEY = 'gb:tree-open-click-mode';
 
+  // 「選択対象をメインパネルに表示」（フォルダツリーの表示設定。初期値はオン）。オフの時は、画像・動画等を
+  // クリックで選んでもメインパネルに開かず、選ぶだけにする（2026-12-01 利用者要望）。
+  const TREE_SELECT_SHOWS_MAIN_KEY = 'meldex-tree-select-shows-main';
+  function selectionShowsInMain() {
+    try { return localStorage.getItem(TREE_SELECT_SHOWS_MAIN_KEY) !== '0'; } catch (_) { return true; }
+  }
+  function setSelectionShowsInMain(enabled) {
+    try { localStorage.setItem(TREE_SELECT_SHOWS_MAIN_KEY, enabled ? '1' : '0'); } catch (_) {}
+  }
+  // ビューワーで表示する種類（画像・動画・音声・PDF等）か
+  function isViewerItem(item) {
+    if (!item || item.type === 'folder' || item.type === 'database') return false;
+    return item.type === 'media' || !!_mediaTypeFromItem(item);
+  }
+
   function singleClickOpensItems() {
     try { return localStorage.getItem(TREE_OPEN_CLICK_MODE_KEY) !== 'double'; } catch (_) { return true; }
   }
@@ -310,5 +325,8 @@
     activateStoredItem,
     startRenameForNode,
     singleClickOpensItems,
+    selectionShowsInMain,
+    setSelectionShowsInMain,
+    isViewerItem,
   };
 })();

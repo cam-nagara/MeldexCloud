@@ -705,6 +705,11 @@ function bdAppendLinkBadge(div, node, showLinkBadges = true) {
   div.classList.add('bd-link-node');
   div.dataset.linkPath = resolved.path;
   div.dataset.linkType = resolved.linkType;
+  // 開き先を持つトピックは「リンク付きトピック」（用語統一表）。読み上げでも種類を伝える（M-024 段階1）
+  if (resolved.path) {
+    div.dataset.topicKind = 'linked-topic';
+    div.setAttribute?.('aria-roledescription', 'リンク付きトピック');
+  }
   div.draggable = !!node.link;
   div.addEventListener('dragstart', ev => {
     if (!node.link || !ev.dataTransfer) return;

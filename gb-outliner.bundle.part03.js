@@ -1,3 +1,16 @@
+    return true;
+  } catch (error) {
+    const message = error?.message ? String(error.message) : '更新に失敗しました';
+    if (typeof showStatus === 'function') showStatus('編集ロックの更新に失敗しました: ' + message, true);
+    try { await _ensureLocksLoaded({ force: true }); } catch {}
+    if (typeof refreshVisibleOutlinerLockState === 'function') refreshVisibleOutlinerLockState();
+    if (typeof refreshVisibleFolderLockState === 'function') refreshVisibleFolderLockState();
+    return false;
+  }
+}
+
+function _applyOutlinerLockStateToNode(nodeEl) {
+  if (!nodeEl || !nodeEl._nodeData) return;
   const item = nodeEl._nodeData;
   const row = nodeEl.querySelector(':scope > .tree-node-row');
   const label = row?.querySelector('.tree-label');
@@ -342,10 +355,8 @@ function createTreeNodeFromBrowse(item, rootPath) {
     const icon = document.createElement('span');
     icon.className = 'tree-icon';
     icon.innerHTML = _outlinerIconMarkup(item, 18);
-    // リンクファイルマーク
-    if (item.linked) {
-      icon.innerHTML += '<span style="position:relative;top:-4px;left:-2px;">' + lucide('externalLink', 8) + '</span>';
-    }
+    // リンクファイル・添付ファイル（参照）の印（フォルダパネルと同じ印・読み上げ名: M-024）
+    _outlinerAppendLinkMark(icon, item);
     row.appendChild(icon);
     // フォルダツリー改修Phase4: 軽量サムネイル表示・OS登録形式アイコン（対象外/OFF時は何もしない）
     if (!item.display_icon) window.GBOutlinerThumbnails?.attachToRow(row, item, icon);
@@ -372,9 +383,11 @@ function createTreeNodeFromBrowse(item, rootPath) {
     row.appendChild(notice);
   }
   if (Array.isArray(item.feature_labels) && item.feature_labels.length) {
+    // 取り込み先・自動集計先など「Meldex連携」は、リンクファイルの鎖と分けてプラグの印にする（M-024）
     const badge = document.createElement('span');
     badge.className = 'tree-feature-badge';
-    badge.innerHTML = lucide('link', 12);
+    badge.dataset.linkMark = 'integration';
+    badge.innerHTML = lucide('plug', 12);
     badge.title = 'Meldex連携: ' + item.feature_labels.join('、');
     badge.dataset.gbTooltip = badge.title;
     badge.setAttribute('role', 'img');
@@ -480,7 +493,7 @@ function createTreeNodeFromBrowse(item, rootPath) {
         if (iconEl) {
           const isWork = isWorkFolder(item.path);
           iconEl.innerHTML = lucide(isWork ? 'folderOpenDot' : 'folderOpen', 18);
-          if (item.linked) iconEl.innerHTML += '<span style="position:relative;top:-4px;left:-2px;">' + lucide('externalLink', 8) + '</span>';
+          _outlinerAppendLinkMark(iconEl, item);
         }
       }
       // 展開前に既存子ノードにフィルタを適用（チラつき防止）
@@ -641,7 +654,7 @@ function createTreeNodeFromBrowse(item, rootPath) {
         if (iconEl) {
           const isWork = isWorkFolder(item.path);
           iconEl.innerHTML = lucide(isWork ? 'folderDot' : 'folder', 18);
-          if (item.linked) iconEl.innerHTML += '<span style="position:relative;top:-4px;left:-2px;">' + lucide('externalLink', 8) + '</span>';
+          _outlinerAppendLinkMark(iconEl, item);
         }
       }
     }
@@ -686,7 +699,9 @@ function createTreeNodeFromBrowse(item, rootPath) {
     // フォルダも含め全項目種別に一貫して適用する（フォルダだけ例外にすると
     // 「なぜこれだけ2回押さないと開かないのか」という不整合が生じるため）。
     // activateNode は対応するビューを開く。フォルダのツリー展開状態は変えない。
-    if (window.GBOutlinerActivation?.singleClickOpensItems?.()) {
+    if (window.GBOutlinerActivation?.singleClickOpensItems?.()
+        && (window.GBOutlinerActivation.selectionShowsInMain?.() !== false
+          || !window.GBOutlinerActivation.isViewerItem?.(item))) {
       window.GBOutlinerActivation.activateNode(div);
     }
   });
@@ -792,11 +807,33 @@ function createTreeNodeFromBrowse(item, rootPath) {
     window._gbOutlinerDragNonce = '';
   });
 
+  // ドロップ前に実行する操作を行の近くへ出す（M-024 段階2）。行の上下＝並べ替え／別のフォルダへの移動、
+  // 行の中＝フォルダパネルと同じ判定（通常・Shift＝移動、Alt＝リンクファイル、シートは参照トピック）。
+  const showRowDropHint = (event, position, sources, internal) => {
+    if (typeof MeldexDnD === 'undefined' || typeof MeldexDnD.showDropHint !== 'function') return null;
+    let decision;
+    if (position === 'inside' && (item.type === 'folder' || item.type === 'database') && typeof _folderDropDecision === 'function') {
+      decision = _folderDropDecision(event, item, { sources });
+    } else if (event.altKey && !event.shiftKey) {
+      decision = internal && (isFolder || isDB)
+        ? { operation: 'link' }
+        : { operation: 'blocked', blocked: true, reason: 'リンクファイルはフォルダの行の中へドロップして作ります' };
+    } else {
+      const parentKey = path => String(path || '').replace(/\\/g, '/').replace(/\/+$/, '').split('/').slice(0, -1).join('/').toLowerCase();
+      const targetParent = parentKey(item.path);
+      decision = sources.length && sources.every(source => parentKey(source?.path) === targetParent)
+        ? { operation: 'reorder' } : { operation: 'move' };
+    }
+    if (decision) MeldexDnD.showDropHint(event, decision);
+    return decision;
+  };
+
   row.addEventListener('dragover', (e) => {
     if (typeof _folderCanAcceptOsDrop === 'function' && _folderCanAcceptOsDrop(e, item)) {
       e.preventDefault(); e.stopPropagation();
       e.dataTransfer.dropEffect = 'copy';
       clearDragIndicators(); row.classList.add('drag-over-inside');
+      (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.showDropHint?.(e, { operation: 'import' });
       _scheduleOutlinerDragExpand(row, toggle, 'inside');
       return;
     }
@@ -818,14 +855,23 @@ function createTreeNodeFromBrowse(item, rootPath) {
       const position = _outlinerRowDropPosition(e, row, item);
       const target = _outlinerRowDropTarget(div, item, position, rootPath);
       clearDragIndicators();
+      const hint = (externalItems.length || bridgeCandidate) && target ? showRowDropHint(e, position, externalItems, false) : null;
       if ((!externalItems.length && !bridgeCandidate) || !target || (e.altKey && position !== 'inside') || isItemLocked(target.path)
-          || externalItems.some(source => source.type === 'entity' || source.linked || source.path === item.path
+          || hint?.blocked
+          || externalItems.some(source => (source.type === 'entity' && !(position === 'inside' && isDB)) || (source.linked && !e.altKey) || source.path === item.path
             || _treeNodeIsAncestor({ _nodeData: source }, { _nodeData: target }))) {
         e.dataTransfer.dropEffect = 'none';
+        if (!hint?.blocked && target && (externalItems.length || bridgeCandidate)) {
+          (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.showDropHint?.(e, { operation: 'blocked', blocked: true,
+            reason: isItemLocked(target.path) ? '編集ロック中のため、ここには置けません'
+              : externalItems.some(source => source.linked) ? 'リンクファイルは移動できません（Alt＋ドラッグで別のフォルダにもリンクファイルを作れます）'
+                : externalItems.some(source => source.type === 'entity') ? 'シートのトピックはフォルダへ移動できません（シート・ボードへドロップすると配置できます）'
+                  : 'ここには置けません' });
+        }
         _cancelOutlinerDragExpand(row);
         return;
       }
-      e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
+      e.dataTransfer.dropEffect = e.altKey ? 'link' : 'move';
       row.classList.add('drag-over-' + position);
       _scheduleOutlinerDragExpand(row, toggle, position);
       return;
@@ -833,68 +879,22 @@ function createTreeNodeFromBrowse(item, rootPath) {
     if ((draggedNodes || [draggedNode]).some(node => node?._nodeData?.type === 'entity')) {
       e.dataTransfer.dropEffect = 'none';
       clearDragIndicators();
+      (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.showDropHint?.(e, { operation: 'blocked', blocked: true, reason: 'シートのトピックはフォルダツリー内へ移動できません' });
       return;
     }
     // Ctrl+ドラッグ中はツリー内移動を行わない（ペインで開く操作に委ねる）
-    if (e.ctrlKey) { e.dataTransfer.dropEffect = 'copy'; return; }
+    if (e.ctrlKey) { e.dataTransfer.dropEffect = 'copy'; (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.hideDropHint?.(); return; }
     // ドラッグ中のノード自体（複数選択含む）へのドロップを防止
-    if (draggedNodes && draggedNodes.includes(div) || draggedNode === div) return;
-    e.dataTransfer.dropEffect = 'move';
+    if (draggedNodes && draggedNodes.includes(div) || draggedNode === div) { (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.hideDropHint?.(); return; }
+    e.dataTransfer.dropEffect = e.altKey && !e.shiftKey ? 'link' : 'move';
     clearDragIndicators();
+    const internalSources = (draggedNodes || [draggedNode]).map(node => node?._nodeData).filter(Boolean);
 
     if (item._form_parent_path) {
       row.classList.add('drag-over-inside');
+      showRowDropHint(e, 'inside', internalSources, true);
       _cancelOutlinerDragExpand(row);
       return;
     }
 
     const position = _outlinerRowDropPosition(e, row, item);
-    row.classList.add('drag-over-' + position);
-    _scheduleOutlinerDragExpand(row, toggle, position);
-  });
-
-  row.addEventListener('dragleave', (e) => {
-    if (e.relatedTarget && row.contains(e.relatedTarget)) return;
-    row.classList.remove('drag-over-above', 'drag-over-below', 'drag-over-inside');
-    _cancelOutlinerDragExpand(row);
-  });
-
-  row.addEventListener('drop', async (e) => {
-    _cancelOutlinerDragExpand();
-    if (typeof _folderCanAcceptOsDrop === 'function' && _folderCanAcceptOsDrop(e, item)) {
-      e.preventDefault(); e.stopPropagation(); clearDragIndicators();
-      await _outlinerImportOsDropSafely(e, item);
-      return;
-    }
-    const topicMime = window.MeldexTopicPlacementUI?.MIME;
-    if (topicMime && e.dataTransfer?.types?.includes(topicMime)) {
-      e.preventDefault();
-      e.stopPropagation();
-      clearDragIndicators();
-      return;
-    }
-    e.preventDefault();
-    e.stopPropagation();
-    if (!draggedNode) {
-      const dropTransfer = typeof MeldexDnD !== 'undefined' && MeldexDnD.snapshotDataTransfer
-        ? MeldexDnD.snapshotDataTransfer(e.dataTransfer)
-        : e.dataTransfer;
-      // Capture the indicated position before asynchronous payload resolution or
-      // dragend clears the marker. The same geometry drives dragover and drop.
-      const position = _outlinerRowDropPosition(e, row, item);
-      const target = _outlinerRowDropTarget(div, item, position, rootPath);
-      clearDragIndicators();
-      if (!target || isItemLocked(target.path)) return;
-      if (position === 'inside' && isDB && typeof MeldexSheetEntryAttachments !== 'undefined') {
-        clearDragIndicators();
-        const handled = await MeldexSheetEntryAttachments.intakeDropToSheet(item.path, e);
-        if (handled > 0) return;
-      }
-      const resolved = typeof MeldexDnD !== 'undefined' ? await MeldexDnD.resolveDropData(dropTransfer, 'node') : null;
-      const externalItems = _outlinerExternalDragItems({ dataTransfer: dropTransfer }, resolved?.payload).filter(source => {
-        const sourcePath = String(source.path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-        const targetPath = String(target.path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-        return source.type !== 'entity' && !source.linked && sourcePath !== String(item.path || '').replace(/\\/g, '/').toLowerCase()
-          && sourcePath !== targetPath && !targetPath.startsWith(sourcePath + '/');
-      });
-      clearDragIndicators();

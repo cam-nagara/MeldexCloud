@@ -1099,9 +1099,10 @@ button.pt-chip-style-sample--relation,
 .tree-hover-btns {
   display: none; margin-left: auto; flex-shrink: 0; gap: 1px; align-items: center;
 }
-.tree-node-row:hover .tree-hover-btns { display: flex; }
-.tree-node-row:hover:has(.tree-hover-btns) :is(.tree-lock-badge, .tree-feature-badge) { visibility: hidden; }
-.tree-node-row:hover .tree-hover-btns {
+/* 行の操作ボタンは、カーソルを重ねた時ではなく選択した行（選択中・開いている行）に出す（2026-12-01 利用者要望） */
+.tree-node-row:is(.selected, .active) .tree-hover-btns { display: flex; }
+.tree-node-row:is(.selected, .active):has(.tree-hover-btns) :is(.tree-lock-badge, .tree-feature-badge) { visibility: hidden; }
+.tree-node-row:is(.selected, .active) .tree-hover-btns {
   background: var(--outliner-item-hover-bg, var(--outliner-item-bg));
   border-radius: 4px;
 }

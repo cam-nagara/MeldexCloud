@@ -298,6 +298,19 @@
     scheduleFallback();
   }
 
+  // アクティブの青枠は現在のアクティブペイン1つだけに付ける。直前のペイン以外に残った印
+  // （revealPane が描き直さずにアクティブを切り替えた時など）も外す。以前は2つのペインが
+  // 同時にアクティブ表示になり、操作の対象と見た目が食い違っていた（2026-12-01）。
+  function _syncActivePaneClass() {
+    const activeEl = _activePane && _paneMap[_activePane] ? _paneMap[_activePane].el : null;
+    if (typeof document !== 'undefined') {
+      document.querySelectorAll('.gb-pane.gb-pane-active').forEach(el => {
+        if (el !== activeEl) el.classList.remove('gb-pane-active');
+      });
+    }
+    if (activeEl) activeEl.classList.add('gb-pane-active');
+  }
+
   function setActivePane(paneId, opts) {
     // unmount 済みペイン（他グループに属する等）への切替は無視する。
     // グループ切替直後の幽霊ID指し防止。
@@ -311,9 +324,7 @@
     if (prev && _paneMap[prev]) {
       _paneMap[prev].el.classList.remove('gb-pane-active');
     }
-    if (_paneMap[paneId]) {
-      _paneMap[paneId].el.classList.add('gb-pane-active');
-    }
+    _syncActivePaneClass();
     if (typeof GBPanelSet !== 'undefined') GBPanelSet.syncLeftRailActiveApp?.();
     if (opts && opts.skipCallback) return;
 

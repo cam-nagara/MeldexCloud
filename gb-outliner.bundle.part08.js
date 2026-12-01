@@ -1,3 +1,136 @@
+// 追加API呼び出し前の既存子ノード識別子（事後確認での新規判定に使用）。
+// 「無題」のような同名項目は種類をまたいで共存できるため、名前だけでは比較しない。
+function _outlinerSnapshotChildNames(container) {
+  const names = new Set();
+  container.querySelectorAll(':scope > .tree-node').forEach(node => {
+    const d = node._nodeData;
+    const identity = d && !d._pendingCreate
+      ? _outlinerCreateItemIdentity(d.type, d.name)
+      : '';
+    if (identity) names.add(identity);
+  });
+  return names;
+}
+
+// 一覧からタイプが一致し事前集合に無い項目を探す（作成の事後確認用）。
+// 事前集合が無い場合は新規判定ができないため常にnullを返す（誤検出防止）
+function _outlinerFindNewItemInListing(items, type, existingNames) {
+  if (!Array.isArray(items) || !(existingNames instanceof Set)) return null;
+  return items.find(it => {
+    if (!it || it.type !== type || !it.name) return false;
+    const identity = _outlinerCreateItemIdentity(it.type, it.name);
+    return identity && !existingNames.has(identity);
+  }) || null;
+}
+
+// 事後確認で成功が判明した場合の反映（仮ノードを本ノードに置換）
+function _outlinerApplyCreateSuccess(pendingNode, found, options) {
+  if (!options?.skipStatus) showStatus(`「${found.name}」を作成しました`);
+  if (!pendingNode || !pendingNode.parentNode) return;
+  const newNode = createTreeNodeFromBrowse(found);
+  pendingNode.replaceWith(newNode);
+  _selectOutlinerCreateNode(newNode);
+}
+
+// 挿入先が解決できない場合の後始末（誤挿入せず全体再読込に委ねる）
+async function _outlinerCreateFallbackToReload(pendingNode, nd, name, options) {
+  if (pendingNode && pendingNode.parentNode) pendingNode.remove();
+  await loadOutliner();
+  _openOutlinerCreatedNode(nd, name, options);
+}
+
+// 作成APIタイムアウト時の事後確認: 親フォルダを再取得し、事前集合に無い同タイプの新項目を探す
+async function _outlinerHandleCreateTimeout(pendingNode, parentPath, type, existingNames, onConfirmed) {
+  const confirmKey = 'create:' + (pendingNode?.dataset?.path || (parentPath + '|' + type + '|' + Date.now()));
+  if (_outlinerPostTimeoutConfirmInFlight.has(confirmKey)) return;
+  _outlinerPostTimeoutConfirmInFlight.add(confirmKey);
+  const progress = window.MeldexOperationProgress?.begin?.({
+    kind: 'create-confirmation',
+    label: '作成結果を確認しています',
+    mode: 'indeterminate',
+    origin: pendingNode,
+    showImmediately: true,
+    showInTray: true,
+    priority: 60,
+  });
+  try {
+    if (!progress) showStatus('作成に時間がかかっています。結果を確認中…');
+    const contextNodeEl = (typeof _findTreeNodeByPath === 'function' && _findTreeNodeByPath(parentPath)) || pendingNode;
+    for (const delay of _outlinerPostTimeoutConfirmDelays()) {
+      await new Promise(r => setTimeout(r, delay));
+      const items = await _outlinerFetchFolderListingForConfirm(parentPath, contextNodeEl);
+      const found = _outlinerFindNewItemInListing(items, type, existingNames);
+      if (found) {
+        if (onConfirmed) await onConfirmed(found);
+        _outlinerApplyCreateSuccess(pendingNode, found, { skipStatus: !!progress });
+        progress?.succeed?.({ summary: `「${found.name}」を作成しました` });
+        return;
+      }
+    }
+    const message = '作成結果を確認できませんでした。重複を避けるため、再作成する前にフォルダを再読込してください';
+    if (progress) progress.fail({ error: message });
+    else showStatus(message, true);
+  } finally {
+    if (pendingNode?.parentNode) pendingNode.remove();
+    if (progress && !window.MeldexOperationProgress?.isTerminalStatus?.(progress.getState()?.status)) {
+      progress.fail({ error: '作成結果の確認を完了できませんでした' });
+    }
+    _outlinerPostTimeoutConfirmInFlight.delete(confirmKey);
+  }
+}
+
+// フォームの原本と回答用シートは、サーバーと同じく個人ホームの中へ作る。
+function _outlinerCreateParentPath(parentPath, type) {
+  if (type !== 'form-app' || typeof _homeFolderPath === 'undefined' || !_homeFolderPath) return parentPath;
+  const key = path => {
+    let value = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    const vault = String(typeof state !== 'undefined' ? state.vaultPath || '' : '').replace(/\\/g, '/').replace(/\/+$/, '');
+    if (/^(?:[a-z]:\/|\/\/)/i.test(vault) && value && !/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(value)) value = vault + '/' + value;
+    return /^(?:[a-z]:\/|\/\/)/i.test(value) ? value.toLowerCase() : value;
+  };
+  const home = key(_homeFolderPath), parent = key(parentPath);
+  return parent === home || parent.startsWith(home + '/') ? parentPath : _homeFolderPath;
+}
+
+// アイテムを指定パス配下に追加（部分更新、チラつき防止）
+async function addItemAt(parentPath, type, options = {}) {
+  if (_isCloudPhase1BlockedCreateType(type)) {
+    _showCloudPhase1BlockedCreate(type);
+    return;
+  }
+  const createParent = _outlinerCreateParentPath(parentPath, type);
+  if (createParent !== parentPath) {
+    parentPath = createParent;
+    options = { ...options, anchorNode: null, preferHome: true };
+  }
+  // 改名で空いた旧名を次の作成が再利用する前に、改名の画面と保存先参照の更新まで終える。
+  // 順序が逆になると、遅れて届いた改名が新しく同じ旧名で作った行・タブまで変更してしまう。
+  const originVault = typeof state !== 'undefined' ? state.vaultPath : '';
+  if (typeof _outlinerPendingRenames !== 'undefined' && _outlinerPendingRenames.size) {
+    await Promise.all([..._outlinerPendingRenames.values()].map(pending => pending.promise));
+    if (originVault !== (typeof state !== 'undefined' ? state.vaultPath : '')) return;
+  }
+  const label = '無題';
+  // メニューを開いた行を固定し、API待機中の選択変更にも影響されないようにする。
+  const anchorNode = options.anchorNode;
+  // 閉じた作成先は、保存と並行して読み込む。行の＋は並び順を先に確かめる従来の経路を保つ。
+  const target = _resolveOutlinerCreateInsertTarget(parentPath, { expandUnloaded: !anchorNode, preferHome: options.preferHome });
+  const virtualTarget = !!window.GBOutlinerVirtualRender?.isVirtualContainer(target.container);
+  const needsReload = !!anchorNode && (target.deferTreeInsert || virtualTarget);
+  let pendingNode = null;
+  let existingNames = null;
+  let siblingNames = null;
+  if (!target.deferTreeInsert && target.container && !needsReload) {
+    existingNames = _outlinerSnapshotChildNames(target.container);
+    siblingNames = [...target.container.querySelectorAll(':scope > .tree-node')]
+      .map(node => node._nodeData?.path).filter(Boolean);
+    pendingNode = _createOutlinerPendingCreateNode(type, label);
+    _insertOutlinerCreateNode(target.container, pendingNode, anchorNode);
+  }
+  const saveCreateOrder = async (node) => {
+    if (!anchorNode || !siblingNames) return;
+    const names = siblingNames.slice();
+    const anchorIndex = anchorNode._nodeData?.path === parentPath
       ? -1 : names.indexOf(anchorNode._nodeData?.path);
     names.splice(anchorIndex + 1, 0, node.path);
     setManualOrder(parentPath || '_root', names);
@@ -765,136 +898,3 @@ function _outlinerKeyboardSelectNode(nodeEl) {
   row.scrollIntoView({ block: 'nearest' });
   return true;
 }
-
-// Enter／メニュー「開く」と同じ共通アクティベーション経路を使う
-function _outlinerKeyboardActivateNode(nodeEl) {
-  const row = _outlinerKeyboardRow(nodeEl);
-  if (!nodeEl || !row) return false;
-  const focusSeq = ++_outlinerKeyboardFocusSeq;
-  try {
-    const opened = window.GBOutlinerActivation?.activateNode(nodeEl);
-    Promise.resolve(opened).finally(() => _outlinerKeyboardRestoreFocus(row, focusSeq));
-  } catch (err) {
-    _outlinerKeyboardRestoreFocus(row, focusSeq);
-    throw err;
-  }
-  return true;
-}
-
-// F2: 名前変更開始（ダブルクリックの旧割当はここへ移動済み）
-function _outlinerKeyboardStartRename(nodeEl) {
-  const row = _outlinerKeyboardRow(nodeEl);
-  const label = row?.querySelector(':scope > .tree-label');
-  const item = nodeEl?._nodeData;
-  if (!row || !label || !item) return false;
-  return window.GBOutlinerActivation?.startRenameForNode(nodeEl, label, item) || false;
-}
-
-function _outlinerKeyboardScopeFromTarget(target) {
-  if (target?.closest?.('#body-home')) return '#body-home';
-  if (target?.closest?.('#body-workspaces')) return '#body-workspaces';
-  if (target?.closest?.('#outliner-tree')) return '#outliner-tree';
-  if (target?.id === 'tree-scroll-container') return '#outliner-tree';
-  return '';
-}
-
-function _outlinerKeyboardNodeFromTarget(target, scopeSelector) {
-  const direct = target?.closest?.('.tree-node') || null;
-  if (direct && (!scopeSelector || direct.closest(scopeSelector))) return direct;
-  if (treeSelection.lastClicked && (!scopeSelector || treeSelection.lastClicked.closest(scopeSelector))) return treeSelection.lastClicked;
-  const activeRow = document.querySelector(`${scopeSelector || '#outliner-tree'} .tree-node-row.active`);
-  return activeRow?.closest?.('.tree-node') || null;
-}
-
-function _outlinerKeyboardToggle(nodeEl, expand) {
-  const toggle = nodeEl?.querySelector?.(':scope > .tree-node-row .tree-toggle') || null;
-  if (!toggle || toggle.dataset.expanded === undefined) return false;
-  const expanded = toggle.dataset.expanded === 'true';
-  if (expand === true && !expanded) { toggle.click(); return true; }
-  if (expand === false && expanded) { toggle.click(); return true; }
-  return false;
-}
-
-function _outlinerKeyboardIsExpandable(nodeEl) {
-  const toggle = nodeEl?.querySelector?.(':scope > .tree-node-row .tree-toggle') || null;
-  return !!toggle && toggle.dataset.expanded !== undefined;
-}
-
-function _outlinerKeyboardIsExpanded(nodeEl) {
-  const toggle = nodeEl?.querySelector?.(':scope > .tree-node-row .tree-toggle') || null;
-  return !!toggle && toggle.dataset.expanded === 'true';
-}
-
-// 標準Tree View操作（§2.4）: 閉じている子項目なら親へ選択を移す
-function _outlinerKeyboardParentNode(nodeEl) {
-  const container = nodeEl?.parentElement || null;
-  return container?.closest?.('.tree-node') || null;
-}
-
-// 標準Tree View操作（§2.4）: 展開済みの親なら最初の子へ選択を移す
-function _outlinerKeyboardFirstChildNode(nodeEl) {
-  const childrenDiv = nodeEl?.querySelector?.(':scope > .tree-children') || null;
-  return childrenDiv?.querySelector?.(':scope > .tree-node') || null;
-}
-
-function _handleOutlinerTreeKeydown(event) {
-  // フォルダツリーにフォーカスがある時の Ctrl+Z / Ctrl+Y は、フォルダツリーの操作（作成・複製・移動・削除・
-  // 編集ロック）が入る共通の履歴を戻す・進める。以前は開いているエディタ（クリックで開いたノート等）の範囲になり、
-  // 作った・複製したものを消す記録へは安全のため落ちないので「元に戻す操作がありません」になっていた（2026-11-22 M-014）。
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.defaultPrevented) {
-    const key = String(event.key || '').toLowerCase();
-    const isUndo = key === 'z' && !event.shiftKey;
-    const isRedo = key === 'y' || (key === 'z' && event.shiftKey);
-    if ((isUndo || isRedo) && !event.target?.closest?.('input, textarea, select, [contenteditable="true"]')
-        && _outlinerKeyboardScopeFromTarget(event.target) && typeof historyUndo === 'function') {
-      event.preventDefault();
-      event.stopPropagation();
-      if (isUndo) historyUndo(''); else historyRedo('');
-      return;
-    }
-  }
-  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
-  if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'F2', 'Delete'].includes(event.key)) return;
-  const target = event.target;
-  if (target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
-  const scopeSelector = _outlinerKeyboardScopeFromTarget(target);
-  if (!scopeSelector) return;
-  const current = _outlinerKeyboardNodeFromTarget(target, scopeSelector);
-  event.preventDefault();
-  event.stopPropagation();
-  _outlinerKeyboardMarkActive();
-  if (event.key === 'ArrowLeft') {
-    if (!current) return;
-    if (_outlinerKeyboardIsExpandable(current) && _outlinerKeyboardIsExpanded(current)) {
-      _outlinerKeyboardToggle(current, false);
-      return;
-    }
-    // 展開中でない（閉じた子項目・葉）場合は親へ選択を移す
-    const parent = _outlinerKeyboardParentNode(current);
-    if (parent) _outlinerKeyboardSelectNode(parent);
-    return;
-  }
-  if (event.key === 'ArrowRight') {
-    if (!current) return;
-    if (_outlinerKeyboardIsExpandable(current)) {
-      if (!_outlinerKeyboardIsExpanded(current)) {
-        _outlinerKeyboardToggle(current, true);
-        return;
-      }
-      // 展開済みなら最初の子へ選択を移す
-      const firstChild = _outlinerKeyboardFirstChildNode(current);
-      if (firstChild) {
-        _outlinerKeyboardSelectNode(firstChild);
-      } else {
-        // 展開直後（子の読み込み中）に2打目のArrowRightが押された場合、
-        // まだ子ノードがDOMに存在せずno-opになってしまう。読み込み完了後に
-        // 最初の子へフォーカス移動するデフォルト動作を予約しておく
-        // （gb-outliner.part01.part02.js の読み込み完了処理が消化する）。
-        const childrenDiv = current.querySelector?.(':scope > .tree-children') || null;
-        if (childrenDiv && childrenDiv.dataset.loading === 'true') {
-          childrenDiv._outlinerPendingArrowRightFocusNode = current;
-        }
-      }
-    }
-    return;
-  }

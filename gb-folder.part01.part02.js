@@ -656,6 +656,14 @@ async function openImagesInCanvas(items) {
 }
 
 // チェックボックスの状態を選択状態と同期
+function _folderSyncSelectionMark(grid) {
+  if (!grid) return;
+  const large = globalThis.MeldexFolderLarge;
+  const any = large?.active?.() ? large.selectionCount() > 0
+    : ((_folderSelectedItems || []).length > 0 || !!grid.querySelector('.fv-item.selected'));
+  if (grid.classList.contains('fv-has-selection') !== any) grid.classList.toggle('fv-has-selection', any);
+}
+
 function _syncFolderCheckboxes() {
   const grid = _folderGridEl();
   if (!grid) return;
@@ -663,6 +671,7 @@ function _syncFolderCheckboxes() {
     const chk = el.querySelector('.fv-check');
     if (chk) chk.checked = el.classList.contains('selected');
   });
+  _folderSyncSelectionMark(grid);
   document.querySelectorAll('.fv-list-select-all').forEach(selectAll => selectAll._syncFolderSelectAll?.());
 }
 

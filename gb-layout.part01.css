@@ -1554,7 +1554,8 @@ body[data-statusbar-hidden="1"] #status-bar { display: none !important; }
     height: 16px !important;
   }
   /* フォルダビュー */
-  #folder-grid { padding: 6px; }
+  /* 描画先の外側の余白はメイン（#folder-grid のインライン指定 12px）が常に勝っていたので、狭幅でもメインと
+     サブパネルとも 12px のまま（以前の 6px の指定はメインに効いていなかった: M-025 メインとサブの一致） */
   .grid-layout .fv-item {
     width: auto !important;
     min-width: 0;

@@ -280,15 +280,22 @@
   }
 
   async function refreshAttachmentsHistory(path, scope, selectedId, flushOnly = false) {
+    // 添付の履歴は添付の欄と同じ範囲（シートの横ではシートの範囲）に積まれるので、その範囲で照合する。
+    // 回答の値の範囲で照合すると、シートの横のトピックで取り消し・やり直しの後に添付の欄が描き直されなかった（2026-11-21 から）。
     const matches = target => target?.connected && target.path === path && (target.scope || '') === (scope || '');
+    const targetOf = controller => controller?.attachmentHistoryTarget?.() || controller?.valueHistoryTarget?.();
     for (const root of document.querySelectorAll('[data-meldex-entity-detail]')) {
       const controller = root._meldexEntityDetailController;
-      if (!matches(controller?.valueHistoryTarget?.())) continue;
+      if (!matches(targetOf(controller))) continue;
       await controller.ready;
-      if (root._meldexEntityDetailController !== controller || !matches(controller.valueHistoryTarget())) continue;
+      if (root._meldexEntityDetailController !== controller || !matches(targetOf(controller))) continue;
       if (flushOnly) {
         if (await controller.flush() === false) throw new Error('回答の編集を保存できませんでした');
-      } else await controller.refreshAttachments(selectedId);
+      } else {
+        // 取り消し・やり直しで戻した添付は表示するが、その編集画面へは入らない（入るとその画面の履歴の範囲になり、
+        // 続く Ctrl+Y・Ctrl+Z がトピックの操作に効かなかった）。
+        await controller.refreshAttachments(selectedId, { activate: false });
+      }
     }
   }
 
@@ -425,6 +432,7 @@
         if (canRefreshInPlace) {
           if (!await currentSection._linkedFiles.refresh(nextSectionData, {
             selectedId,
+            ...(typeof refreshOptions.activate === 'boolean' ? { activate: refreshOptions.activate } : {}),
             htmlSnapshotPath: htmlSnapshotPath(nextSectionData),
           })) return false;
         } else {
@@ -1091,6 +1099,8 @@
       get editor() { return state.editor; },
       valueHistoryTarget() { return { path: state.path, entryId: state.valueHistoryEntryId || '', connected: root.isConnected && !state.disposed,
         scope: typeof options.historyScope === 'function' ? options.historyScope() : options.historyScope }; },
+      attachmentHistoryTarget() { return { path: state.path, connected: root.isConnected && !state.disposed,
+        scope: state.topicHistoryScope?.() || '' }; },
       viewConfigHistoryTarget() { return { path: state.parentDb, connected: root.isConnected && !state.disposed,
         scope: state.topicHistoryScope?.() || '' }; },
       refreshViewConfig() {

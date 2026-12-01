@@ -1194,7 +1194,7 @@ async function bdCreateLinkedFileCardAt(x, y, type) {
     return node;
   } catch (error) {
     const detail = error?.message ? ': ' + error.message : '';
-    showStatus('リンクトピック作成に失敗しました' + detail, true);
+    showStatus('リンク付きトピックの作成に失敗しました' + detail, true);
     return null;
   }
 }

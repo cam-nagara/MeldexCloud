@@ -858,7 +858,16 @@ function _showNoteConflictDialog(path, md, pc) {
       } else if (action === 'save-as') {
         const fallback = _noteDir(path) + path.split('/').pop().replace(/(\.[^/.]+)?$/, '_copy$1');
         const promptPromise = cfPrompt('別名で保存', fallback);
-        document.querySelector('[data-e2e-id="cf-prompt-overlay"]')?.style?.setProperty('z-index', '10100');
+        // 入力欄は共通の重なり順の処理（開いた時に見えている最上位の面より上へ !important で上げる）が
+        // 競合ダイアログより前に出す。以前はここで固定値10100を（!importantなしで）書き直しており、
+        // 上げた値を消したうえ、スマホでは画面の規則（!important）に負けて競合ダイアログの下に隠れ、
+        // 名前を入力できなかった（2026-12-01）。念のため、まだ下にある時だけ競合ダイアログの上へ上げる。
+        const promptOverlay = document.querySelector('[data-e2e-id="cf-prompt-overlay"]');
+        if (promptOverlay) {
+          const promptZ = Number.parseInt(getComputedStyle(promptOverlay).zIndex, 10) || 0;
+          const conflictZ = Number.parseInt(getComputedStyle(overlay).zIndex, 10) || 0;
+          if (promptZ <= conflictZ) promptOverlay.style.setProperty('z-index', String(conflictZ + 2), 'important');
+        }
         const nextPath = await promptPromise;
         if (!nextPath) return;
         let targetExists = false;

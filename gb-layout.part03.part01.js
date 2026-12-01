@@ -246,6 +246,8 @@
     if (options?.activate && findNode(_root, paneId)?.node?.type === 'pane' && _activePane !== paneId) {
       _activePane = paneId;
       activated = true;
+      // 描き直さずに終わる時（折り畳まれていない時）も、アクティブの青枠を新しいペインへ移す。
+      _syncActivePaneClass();
     }
     let changed = false;
     path.forEach((node) => {
