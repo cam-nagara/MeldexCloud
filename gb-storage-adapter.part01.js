@@ -121,6 +121,21 @@
     return window.MeldexRuntimeAdapter;
   }
 
+  // M-028: Dropboxの縮小版の形式。写真（JPEG等の透明部分を持たない形式）はJPEG、透明部分を持ち得る形式はPNG。
+  function _thumbnailFormatForPath(path) {
+    return /\.(?:jpe?g|jpe|jfif|ppm)$/i.test(String(path || '')) ? 'jpeg' : 'png';
+  }
+  window.MeldexThumbnailFormatForPath = _thumbnailFormatForPath;
+
+  // M-028: 通信の待ち列の優先度と取り消し（gb-dropbox-auth.js の API_PRIORITY）を、読み取りの呼び出し元から渡す。
+  function _queueOptions(options) {
+    const out = {};
+    if (options?.queueControl) out.queueControl = options.queueControl;
+    if (Number.isFinite(Number(options?.priority)) && options?.priority !== null && options?.priority !== undefined) out.priority = Number(options.priority);
+    if (options?.signal) out.signal = options.signal;
+    return out;
+  }
+
   function _auth() {
     return window.MeldexDropboxAuth;
   }
@@ -620,6 +635,7 @@
       // Skip only the parent-list cache hint for strict reads. Server access
       // and the caller's identity/revision checks still run on the real reply.
       const skipMissingGuard = !!location?.skipMissingGuard;
+      const queue = _queueOptions(location);
       if (location && _auth()?.resolveFileLocation) {
         await _auth().getCurrentAccount(false);
         const resolved = _auth().resolveFileLocation(location.path, location.namespaceKind);
@@ -637,11 +653,13 @@
         namespaceKind: location?.namespaceKind || 'home',
         checkMissing: !skipMissingGuard && (route === 'files/list_folder' || route === 'files/get_metadata'),
         freshMissingCheck,
+        ...queue,
       });
     }
 
     async _content(route, arg, init, location) {
       const skipMissingGuard = !!location?.skipMissingGuard;
+      const queue = _queueOptions(location);
       if (location && _auth()?.resolveFileLocation) {
         await _auth().getCurrentAccount(false);
         const resolved = _auth().resolveFileLocation(location.path, location.namespaceKind);
@@ -651,6 +669,7 @@
       return _auth().apiContent(route, arg, init, {
         namespaceKind: location?.namespaceKind || 'home',
         checkMissing: route === 'files/download' && !skipMissingGuard,
+        ...queue,
       });
     }
 
@@ -1409,7 +1428,8 @@
           deletedPaths.push(path);
           return [];
         }
-        return [{ path, size: entry.size, providerId: entry.id, revision: entry.rev, cacheScope: key, isCurrent }];
+        return [{ path, size: entry.size, providerId: entry.id, revision: entry.rev,
+          modified: entry.server_modified || entry.client_modified || '', cacheScope: key, isCurrent }];
       });
       if (fromCursor === undefined) return rows;
       return { rows, deletedPaths, scope: key, cursor: snapshot.cursor, isCurrent, continued: entries === snapshot.delta };
@@ -1455,6 +1475,45 @@
         });
       }
       return { complete: payload.has_more !== true, entries };
+    }
+
+    // Files with the given extensions under a folder, from Dropbox's search
+    // index: one request per 1,000 matches instead of one list_folder per
+    // folder (M-030). The index can lag behind very recent writes, so callers
+    // must merge in the writes this page made itself. `complete` is false when
+    // the page limit stopped the search early.
+    async searchFilesByExtension(relativePath, extensions, { maxPages = 5 } = {}) {
+      const normalized = _normalizeRelativePath(relativePath);
+      const exts = [...new Set((Array.isArray(extensions) ? extensions : [extensions])
+        .map(ext => String(ext || '').replace(/^\.+/, '').toLowerCase()).filter(Boolean))];
+      if (!exts.length) return { complete: true, files: [] };
+      const location = this._dropboxLocation(normalized);
+      const sourceId = _sourceRegistry()?.parseSourcePath?.(normalized)?.sourceId || '';
+      const base = String(location.path || '').replace(/\/+$/, '');
+      const baseLower = base.toLowerCase();
+      const files = [];
+      let payload = await this._rpc('files/search_v2', {
+        query: exts[0],
+        options: { path: base, max_results: 1000, file_status: 'active', filename_only: true, file_extensions: exts },
+      }, { ...location, skipMissingGuard: true });
+      for (let page = 1; payload; page += 1) {
+        for (const match of Array.isArray(payload.matches) ? payload.matches : []) {
+          const meta = match?.metadata?.metadata || match?.metadata;
+          if (meta?.['.tag'] !== 'file') continue;
+          const lower = String(meta.path_lower || meta.path_display || '').toLowerCase();
+          if (baseLower && !lower.startsWith(baseLower + '/')) continue;
+          const ext = lower.slice(lower.lastIndexOf('.') + 1);
+          if (!exts.includes(ext)) continue;
+          files.push({
+            path: this._relativeFromDropboxPath(meta.path_display || meta.path_lower, sourceId),
+            providerId: String(meta.id || ''), revision: String(meta.rev || ''),
+          });
+        }
+        if (!payload.has_more || !payload.cursor) return { complete: true, files };
+        if (page >= maxPages) return { complete: false, files };
+        payload = await this._rpc('files/search/continue_v2', { cursor: payload.cursor }, { ...location, skipMissingGuard: true });
+      }
+      return { complete: true, files };
     }
 
     _rememberFolderViewSnapshot(key, snapshot) {
@@ -1868,20 +1927,22 @@
     }
 
     // Only preview callers use this path. Original-file reads remain lossless.
-    async _downloadThumbnail(relativePath, size, media) {
+    async _downloadThumbnail(relativePath, size, media, options = {}) {
       if (!media?.meta?.rev || Number(media.meta.size) > 20 * 1024 * 1024
           || !/\.(?:jpe?g|png|tiff?|gif|webp|ppm|bmp)$/i.test(relativePath)) return null;
       const pixels = Math.max(64, Math.min(1024, Number(size) || 256));
       const dimensions = pixels <= 64 ? 'w64h64' : pixels <= 128 ? 'w128h128'
         : pixels <= 256 ? 'w256h256' : pixels <= 480 ? 'w640h480'
           : pixels <= 768 ? 'w1024h768' : 'w2048h1536';
+      // M-028: 写真はJPEGで取る（PNGは約7.6倍の大きさになる）。透明部分を持ち得る形式だけPNG。
+      const format = _thumbnailFormatForPath(relativePath);
       let response;
       try {
         response = await this._content('files/get_thumbnail_v2', {
           // Pin the response to the revision used for the cache key.
           resource: { '.tag': 'path', path: 'rev:' + media.meta.rev },
-          format: 'png', size: dimensions, mode: 'strict',
-        }, undefined, this._dropboxLocation(relativePath));
+          format, size: dimensions, mode: 'strict',
+        }, undefined, { ...this._dropboxLocation(relativePath), ..._queueOptions(options) });
       } catch (error) {
         // Conversion failures can use the original. Auth, permission and
         // network failures must keep their normal error/retry behavior.
@@ -1894,16 +1955,19 @@
       }
       const blob = await response.blob();
       if (!blob.size) throw new Error('Dropboxのサムネイルが空です');
-      return blob.type === 'image/png' ? blob : blob.slice(0, blob.size, 'image/png');
+      const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
+      return blob.type === mime ? blob : blob.slice(0, blob.size, mime);
     }
 
-    async downloadAsFile(relativePath) {
+    async downloadAsFile(relativePath, options = {}) {
       const normalized = _normalizeRelativePath(relativePath);
+      // M-028: 表示中・先読み・裏の処理の順位と取り消し（待ち列に渡す）。
+      const queue = _queueOptions(options);
       // Documents use revision-keyed local copies too. Management/security
       // records and explicit fresh reads keep their existing download path.
       const documentFile = _cacheableDocumentPath(normalized);
       const media = /\.(png|jpe?g|jpe|jfif|gif|webp|svg|bmp|avif|ico|apng|tiff?|heic|heif|pdf|mp[34]|webm|mov|avi|mkv|ogg|wav|m4a|aac|flac)$/i.test(normalized)
-        ? await this._mediaCacheRecord(normalized)
+        ? await this._mediaCacheRecord(normalized, false, null, queue)
         : documentFile ? await this._mediaCacheRecord(normalized, true) : null;
       const cached = this._cachedDownloadedFile(normalized, !!media);
       const remembered = this._fileCache.get(normalized);
@@ -1918,7 +1982,22 @@
       }
       const flightKey = media?.key || normalized;
       const inFlight = this._fileDownloadInFlight.get(flightKey);
-      if (inFlight) return inFlight;
+      if (inFlight && !inFlight.control.dropped) {
+        // 先読み中の同じ画像を開いた時は、待ち列の順位を上げ、先読みの取り消しに巻き込まない。
+        if (!queue.signal) inFlight.control.keep = true;
+        else inFlight.control.signals.push(queue.signal);
+        _auth()?.promoteQueued?.(inFlight.control, queue.priority);
+        return inFlight.promise;
+      }
+      const priorityValue = Number.isFinite(queue.priority) ? queue.priority : undefined;
+      const control = {
+        priority: priorityValue ?? 1, keep: !queue.signal, signals: queue.signal ? [queue.signal] : [], dropped: false,
+        cancelled() {
+          if (this.keep || !this.signals.length || !this.signals.every(signal => signal.aborted)) return false;
+          this.dropped = true;
+          return true;
+        },
+      };
       const promise = (async () => {
         if (media && this._mediaScope !== media.scope) throw new Error('画像の取得中にDropboxの保存先が変更されました');
         let savedFile = null;
@@ -1943,7 +2022,11 @@
           return savedFile;
         }
         const location = this._dropboxLocation(normalized);
-        const response = await this._content('files/download', { path: location.path }, undefined, location);
+        // M-028: 版を確認済みの画像・動画（一覧または get_metadata で存在と版が分かっている）は、
+        // ダウンロード前の親フォルダの再一覧を省く。消えていた時は本来の要求が「見つからない」を返す。
+        const mediaRead = !!(media && !media.documentFile);
+        const response = await this._content('files/download', { path: location.path }, undefined,
+          { ...location, ...(mediaRead ? { skipMissingGuard: true } : {}), queueControl: control });
         const resultHeader = response.headers.get('dropbox-api-result');
         const meta = _safeJsonParse(resultHeader, null) || {};
         if (media && this._mediaScope !== media.scope) throw new Error('画像の取得中にDropboxの保存先が変更されました');
@@ -1966,11 +2049,12 @@
         if (remember) this._rememberDownloadedFile(normalized, file, meta, { verifiedSnapshot: true });
         return file;
       })();
-      this._fileDownloadInFlight.set(flightKey, promise);
+      const flight = { promise, control };
+      this._fileDownloadInFlight.set(flightKey, flight);
       try {
         return await promise;
       } finally {
-        if (this._fileDownloadInFlight.get(flightKey) === promise) this._fileDownloadInFlight.delete(flightKey);
+        if (this._fileDownloadInFlight.get(flightKey) === flight) this._fileDownloadInFlight.delete(flightKey);
       }
     }
 
@@ -1978,6 +2062,7 @@
       if (!media?.cache || file.size > (media.documentFile ? media.maxBytes : 24 * 1024 * 1024)) return false;
       try {
         await media.cache.put(media.key, new Response(file, { headers: {
+          ...(media.headers || {}),
           'content-type': file.type, 'content-length': String(file.size),
         } }));
         if (media.documentFile) {
@@ -1990,7 +2075,7 @@
       } catch (_) { return false; /* Quota/private browsing must not break display. */ }
     }
 
-    async _mediaCacheRecord(normalized, documentFile = false, observedMeta = null) {
+    async _mediaCacheRecord(normalized, documentFile = false, observedMeta = null, queueOptions = null) {
       const auth = _auth();
       if (!auth?.getCurrentAccount) return null;
       const account = await auth.getCurrentAccount(false);
@@ -2017,12 +2102,16 @@
       const promise = (async () => {
         // A recent directory listing already validated every row's revision.
         // Reuse that evidence instead of adding a metadata request per row.
-        const listed = documentFile && this._metaCache.get(normalized);
+        // M-028: 画像・動画も同じく、直近30秒の一覧で版が分かっていれば get_metadata と親フォルダの再一覧を省く
+        // （以前は1枚ごとに親フォルダの一覧 → get_metadata の2往復を待ってから、端末保存分を出すか取りに行っていた）。
+        const listedMeta = this._metaCache.get(normalized);
+        const listed = (documentFile || (listedMeta?.['.tag'] === 'file' && listedMeta.rev)) && listedMeta;
         const meta = observedMeta || (listed && this._metaCheckedAt.get(normalized)?.location === JSON.stringify(location)
           && Date.now() - (this._metaCheckedAt.get(normalized)?.at || 0) < 30000
           ? listed : await this._rpc('files/get_metadata', {
             path: location.path, include_deleted: false, include_has_explicit_shared_members: false,
-          }, { ...location, freshMissingCheck: true }));
+          // 画像・動画の get_metadata は応答そのものが存在・権限・版を示すので、先に親フォルダを一覧し直さない。
+          }, documentFile ? { ...location, freshMissingCheck: true } : { ...location, skipMissingGuard: true, ..._queueOptions(queueOptions) }));
         if (this._mediaScope !== scope) throw new Error('画像の取得中にDropboxの保存先が変更されました');
         if (!observedMeta && meta !== listed) this._rememberMeta(normalized, meta);
         if (!meta || (!observedMeta && meta['.tag'] !== 'file')) throw new Error(`ファイルが見つかりません: ${normalized}`);

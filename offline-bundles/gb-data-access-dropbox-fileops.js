@@ -5292,7 +5292,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         const ext = _splitNameAndExt(entry.name).ext.toLowerCase();
         if (!IMAGE_EXTS.has(ext) && !(includeVideos && videoExts.has(ext)) && !(includeAudio && audioExts.has(ext))) continue;
         const itemPath = entry.path || _joinPath(targetPath, entry.name);
-        const stats = await _fileStats(entry.handle);
+        // M-028: Dropboxでは一覧で分かった大きさ・更新日時を使う。以前は寸法も要らないのに
+        // フォルダ内の全画像・動画の原寸を順にダウンロードしていた（ビューワーを開くたび）。
+        const stats = entry.handle.listedStats || await _fileStats(entry.handle);
         items.push({ name: entry.name, path: itemPath, size: stats.size, modified: stats.modified });
       }
       return items;

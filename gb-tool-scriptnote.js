@@ -349,6 +349,7 @@ class ScriptNoteComponent extends ToolComponent {
   <button type="button" class="tb-icon-btn" data-sn-action="mergeDisplay" id="btn-merge-display" title="前行と同じタイプ/ガター値を省略表示（まとめて表示）" aria-label="まとめ表示" aria-pressed="false"><span class="ico ico-rows3"></span></button>
   <div class="sep"></div>
   <button type="button" class="tb-text-btn" data-sn-action="addColumn" title="列を追加"><span class="ico ico-plus"></span>列</button>
+  ${window.MeldexBManga?.isAvailable?.() ? '<div class="sep"></div><button type="button" class="tb-text-btn" data-sn-action="sendBmanga" data-e2e-id="scriptnote-toolbar-bmanga-send" title="B-MANGAへ送信..." aria-label="B-MANGAへ送信..."><span class="ico ico-upload"></span>B-MANGAへ送信</button>' : ''}
   <div class="tb-spacer"></div>
   ${typeof globalThis.MeldexDisplayLayers?.registerApp === 'function' ? MeldexDisplayLayers.toolbarButtonsHtml('scriptnote', { autoRuby: true }) : ''}
   <button type="button" class="tb-icon-btn" data-sn-action="filter" id="btn-filter" title="タイプ/採用状況でフィルタ" aria-label="タイプ/採用状況でフィルタ"><span class="ico ico-funnel"></span></button>
@@ -928,6 +929,10 @@ class ScriptNoteComponent extends ToolComponent {
       if (action === 'addColumn') {
         if (!this._editor) return;
         this._editor._addCustomColumn();
+        return;
+      }
+      if (action === 'sendBmanga') {
+        window.MeldexBManga?.sendActiveScenario?.();
         return;
       }
       if (action === 'filter') {

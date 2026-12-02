@@ -104,7 +104,14 @@
     const clampedY = Math.max(0, Math.min(window.innerHeight - 1, s.y));
     let under = null;
     try { under = document.elementFromPoint(clampedX, clampedY); } catch {}
-    const hovered = _scrollableFrom(under);
+    // 直下の要素が前回と同じ間（300 ms まで）は、祖先のスクロール可否を調べ直さない
+    let hovered;
+    const memo = s.hoverMemo;
+    if (memo && memo.under === under && Date.now() - memo.at < 300) hovered = memo.hovered;
+    else {
+      hovered = _scrollableFrom(under);
+      s.hoverMemo = { under, hovered, at: Date.now() };
+    }
     let lock = s.container?.isConnected ? s.container : null;
     if (lock && !_pointInside(lock.getBoundingClientRect(), s.x, s.y, KEEP_LOCK_HALO)) lock = null;
     if (!lock) lock = hovered;
@@ -117,9 +124,15 @@
     }
   }
 
+  // HTML5のドラッグで、前の dragover から rAF が一度も動かず、この時間を過ぎていたら dragover の中でも1ステップ適用する
+  // （フレームが長いだけの時は rAF が動くので dragover では適用しない）
+  const HTML5_STEP_STALL_MS = 500;
+
   function _step() {
     const s = _session;
     if (!s) return;
+    s.lastStepAt = Date.now();
+    s.stepsSinceEvent = (s.stepsSinceEvent || 0) + 1;
     _evaluate(s);
     // アイドル判定は「適用の後」に行う。rAFが間引かれる環境（非表示ウィンドウ等）でも
     // イベント到着分のスクロールを最低1回は反映してから終了する
@@ -136,15 +149,22 @@
       _session.x = x;
       _session.y = y;
       _session.lastEventAt = Date.now();
-      // イベント到着時にも1ステップ適用する（rAFが間引かれる非表示ウィンドウ等でも
-      // 追従を保証し、通常時も応答を良くする）。連続スクロール自体は rAF ループが担う
-      _evaluate(_session);
+      // HTML5のドラッグでは、適用は rAF ループ（次のフレーム）に任せ、dragover の中では位置を覚えるだけにする
+      // （M-027: dragover のたびに直下の要素・スクロール可否・矩形を調べると、他の処理の書き込みの後で
+      // レイアウトの強制計算になっていた）。rAF が間引かれる非表示ウィンドウ等で止まっている時だけ、
+      // 追従を保証するためにイベント到着時にも1ステップ適用する。pointer のセッションは従来どおり毎回適用する。
+      const stalled = !_session.stepsSinceEvent && _session.lastEventAt - (_session.lastStepAt || 0) > HTML5_STEP_STALL_MS;
+      _session.stepsSinceEvent = 0;
+      if (_session.kind !== 'html5' || stalled) {
+        _session.lastStepAt = _session.lastEventAt;
+        _evaluate(_session);
+      }
       return;
     }
     const resumed = (_lastContainer?.isConnected && Date.now() - _lastContainerAt <= RESUME_CONTAINER_MS)
       ? _lastContainer
       : null;
-    _session = { kind, x, y, lastEventAt: Date.now(), container: resumed, raf: 0 };
+    _session = { kind, x, y, lastEventAt: Date.now(), lastStepAt: Date.now(), container: resumed, raf: 0 };
     _evaluate(_session);
     _session.raf = requestAnimationFrame(_step);
   }

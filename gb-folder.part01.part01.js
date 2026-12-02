@@ -918,7 +918,7 @@ function _folderCreateItemCard(item, idx, context) {
       _folderSelected = _folderSelectedItems.length > 0 ? _folderSelectedItems[_folderSelectedItems.length - 1] : null;
       _updateFolderBulkBar();
       _syncFolderCheckboxes();
-      if (_folderSelectedItems.length > 1) showStatus(_folderSelectedItems.length + ' 件選択中');
+      if (_folderSelectedItems.length > 1) showStatus(_folderSelectedItems.length + ' 件選択中', false, { progress: false, keepProgress: true });
     });
     el.appendChild(chk);
 
@@ -1132,7 +1132,11 @@ function _folderCreateItemCard(item, idx, context) {
       } else if (THUMB_TYPES.has(item.type) && !item.display_icon) {
         const img = document.createElement('img');
         const generatedThumbnail = item.type === 'video';
-        const cloudThumbnail = item.type === 'image' && window.MeldexRuntimeAdapter?.isDropboxMode?.()
+        // M-028 段階2: Cloudの動画も、場所を img に入れず（届かない /api/thumbnail の要求が先に失敗してアイコンへ
+        // 置き換わるため）、先頭付近から作ったサムネイルを直接入れる。
+        const cloudThumbnail = (item.type === 'image'
+          || (generatedThumbnail && window.MeldexRuntimeAdapter?.isBrowserDataMode?.()))
+          && window.MeldexRuntimeAdapter?.isDropboxMode?.()
           && window.MeldexPwaFileUrl?.applyToElement
           && !item.archive_path && !item.external_reference;
         folderPreviewImage = img;
@@ -1142,7 +1146,8 @@ function _folderCreateItemCard(item, idx, context) {
         });
         img.loading = 'lazy';
         img.onerror = () => {
-          if (cloudThumbnail && img.getAttribute('src')?.startsWith('blob:') && !img.dataset.rawFallback) {
+          // 動画の本体は img に入れない（全体を取得するうえ表示できない）。アイコンのままにする。
+          if (cloudThumbnail && !generatedThumbnail && img.getAttribute('src')?.startsWith('blob:') && !img.dataset.rawFallback) {
             img.dataset.rawFallback = '1';
             loadCloudImage(_folderItemRawUrl(item));
             return;
@@ -1243,13 +1248,24 @@ function _folderCreateItemCard(item, idx, context) {
     }
 
     // クリック: 選択（Ctrl=トグル追加、Shift=範囲選択）
+    // 押し始めの時点で「この項目だけを選んでいた」かを控える。再クリックで選択を外すのはこの時だけ
+    // （パネルの切り替えなどで、1回の押下の中で選択処理が続けて走っても、選んだ直後に外さない）
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) { el._fvSoleSelectedAtDown = false; return; }
+      const large = globalThis.MeldexFolderLarge;
+      el._fvSoleSelectedAtDown = large?.active?.()
+        ? !!large.isSoleSelected?.(item.path)
+        : (el.classList.contains('selected') && _folderSelectedItems.length === 1 && _folderSelectedItems[0]?.path === item.path);
+    }, true);
     el.addEventListener('click', (e) => {
       e.stopPropagation();
+      const soleSelectedAtDown = el._fvSoleSelectedAtDown === true;
+      el._fvSoleSelectedAtDown = false;
       if (!e.ctrlKey && !e.metaKey && !e.shiftKey && e.detail < 2
           && e.target.closest('.fv-name') && el.classList.contains('selected')
           && _folderStartRename(item, el)) return;
       // 大きなフォルダの表示では、選択を位置とパスで持つ（まだ取っていないページをまたぐ範囲も選べる）
-      if (globalThis.MeldexFolderLarge?.active?.()) { globalThis.MeldexFolderLarge.cardClick(e, item, el); return; }
+      if (globalThis.MeldexFolderLarge?.active?.()) { globalThis.MeldexFolderLarge.cardClick(e, item, el, { soleSelectedAtDown }); return; }
       if (e.ctrlKey || e.metaKey) {
         // Ctrl+クリック: トグル
         el.classList.toggle('selected');
@@ -1274,6 +1290,16 @@ function _folderCreateItemCard(item, idx, context) {
             }
           });
         }
+      } else if (soleSelectedAtDown && e.detail < 2 && el.classList.contains('selected') && _folderSelectedItems.length === 1
+          && _folderSelectedItems[0]?.path === item.path) {
+        // 1件だけ選んでいる項目をもう一度押すと、選択を外す（2026-12-02 利用者要望）。
+        // ダブルクリックの2回目（detail=2）は外さない（開いた項目の選択が消えないように）
+        el.classList.remove('selected');
+        _folderSelectedItems = [];
+        _folderSelected = null;
+        _syncFolderCheckboxes();
+        _updateFolderBulkBar();
+        return;
       } else {
         // 通常クリック: 単一選択
         (_folderGridEl() || document).querySelectorAll('.fv-item.selected').forEach(s => s.classList.remove('selected'));
@@ -1286,7 +1312,7 @@ function _folderCreateItemCard(item, idx, context) {
       { const _pc = _getFvPanelCfg(); if ((_pc.previewVisible ?? true) || (_pc.detailVisible ?? true)) showFolderPreview(item); }
       // 選択件数表示
       if (_folderSelectedItems.length > 1) {
-        showStatus(_folderSelectedItems.length + ' 件選択中');
+        showStatus(_folderSelectedItems.length + ' 件選択中', false, { progress: false, keepProgress: true });
       }
     });
 
@@ -1385,15 +1411,15 @@ function _folderCreateItemCard(item, idx, context) {
       if (!decision) return;
       e.preventDefault();
       e.stopPropagation();
-      _folderClearManualDropIndicators();
       _folderShowDropDecision(e, el, decision);
-      if (decision.blocked) return;
-      if (manualDrop) el.classList.add(manualDrop.position === 'before' ? 'fv-manual-before' : 'fv-manual-after');
-      else el.classList.add('fv-link-drop');
+      // 印は今付けているカードだけを付け替える。同じなら何も書かない（M-027）
+      _folderSetCardDropMark(el, decision.blocked ? ''
+        : manualDrop ? (manualDrop.position === 'before' ? 'fv-manual-before' : 'fv-manual-after') : 'fv-link-drop');
     });
-    el.addEventListener('dragleave', () => {
-      el.classList.remove('fv-link-drop');
-      el.classList.remove('fv-manual-before', 'fv-manual-after');
+    el.addEventListener('dragleave', (e) => {
+      // カードの中の画像・名前へ移っただけなら外さない（外して次の dragover で付け直すと書き込みが増える）
+      if (e.relatedTarget && el.contains(e.relatedTarget)) return;
+      _folderClearCardDropMark(el);
     });
     el.addEventListener('drop', async (e) => {
       const routedNode = typeof MeldexDnD !== 'undefined' && MeldexDnD.hasDropKind(e, 'node');
@@ -1431,7 +1457,7 @@ function _folderCreateItemCard(item, idx, context) {
     if (typeof addLongPressHandler === 'function') {
       addLongPressHandler(el, (e) => {
         e.preventDefault?.();
-        showFolderItemContextMenu(e, item);
+        showFolderItemContextMenu(e, item, { selectTarget: true });
       });
     }
 
@@ -1565,7 +1591,7 @@ if (typeof document !== 'undefined' && !window.__gbFolderDragRenderGuard) {
 const FOLDER_LAYOUT_CLASSES = { grid: 'grid-layout', list: 'list-layout', 'list-small': 'list-layout list-small-layout',
   waterfall: 'waterfall-layout', hflow: 'hflow-layout', vflow: 'waterfall-layout vflow-layout' };
 const FOLDER_LAYOUT_LABELS = { grid: 'グリッド', waterfall: 'ウォーターフォール', hflow: '高さ揃え', vflow: '幅揃え', list: 'リスト', 'list-small': 'リスト・小' };
-const FOLDER_LAYOUT_ICONS = { grid: 'layoutGrid', waterfall: 'layoutDashboard', hflow: 'columns', vflow: 'gallery-vertical', list: 'list', 'list-small': 'listCompact' };
+const FOLDER_LAYOUT_ICONS = { grid: 'layoutGrid', waterfall: 'layoutDashboard', hflow: 'layoutMatchHeight', vflow: 'layoutMatchWidth', list: 'list', 'list-small': 'listCompact' };
 // 段（列）に積む表示形式。ウォーターフォールは一番低い段へ順に、幅揃えは先頭の段から上から下へ順に積む。
 // 幅揃え（vflow）はウォーターフォールと同じ仕組み（位置の計算・寸法の監視）を使い、積む順だけを変える。
 function _folderIsColumnLayout(mode) {
@@ -2064,7 +2090,11 @@ async function showFolderItemContextMenu(e, item, options = {}) {
     || GBPaneBridge.canUseRightSidebarTools(GBPaneBridge.surfaceOf(itemEl || e?.target || null));
   const blankTarget = !!options.blankTarget;
   const alreadySelected = !blankTarget && _folderSelectedItems.some(selected => selected?.path === item.path);
-  if (!blankTarget && !alreadySelected) {
+  // 右クリックはメニューを出すだけで、選択（チェックボックス・「…」の表示）を変えない（2026-12-02 利用者要望）。
+  // 選んでいない項目のメニューは、その項目だけを対象にする（選択中の別の項目へ操作が及ばないよう、
+  // ツールバー共通の対象取得 _folderToolbarSelectionItems へ、メニューの項目を実行する瞬間だけ対象を渡す）。
+  // タッチの長押し（selectTarget）は、スマホでチェックボックスを出さない画面の唯一の選択の入口なので、従来どおり選ぶ。
+  if (!blankTarget && !alreadySelected && options.selectTarget) {
     (_folderGridEl() || document).querySelectorAll('.fv-item.selected').forEach(s => s.classList.remove('selected'));
     if (itemEl) itemEl.classList.add('selected');
     _folderSelectedItems = [item];
@@ -2073,15 +2103,18 @@ async function showFolderItemContextMenu(e, item, options = {}) {
     _updateFolderBulkBar();
     const panelCfg = _getFvPanelCfg();
     if ((panelCfg.previewVisible ?? true) || (panelCfg.detailVisible ?? true)) showFolderPreview(item);
-  } else if (!blankTarget) {
+  } else if (!blankTarget && alreadySelected) {
     _folderSelected = item;
   }
+  const selectedNow = alreadySelected || (!blankTarget && !!options.selectTarget);
   // 複数選択中の項目でメニューを開いた時は、選んだ操作を選択中のすべての項目へ一括実行する。
   // 1項目にしか効かない操作（開く、アイコン変更、バージョン、リンクをコピー等）は出さない
   // （フォルダツリーの複数選択メニューと同じ基準）。旧「一括操作バー」の機能もここへ集約した。
-  const multiItems = !blankTarget && _folderSelectedItems.length > 1 ? _folderSelectedItems.slice() : null;
+  const multiItems = !blankTarget && selectedNow && _folderSelectedItems.length > 1 ? _folderSelectedItems.slice() : null;
   const isMulti = !!multiItems;
+  const menuTargets = blankTarget ? [] : (multiItems || [item]);
   const menu = document.createElement('div');
+  globalThis._folderContextMenuTargets = (!blankTarget && !selectedNow) ? { items: [item], menu, closing: false } : null;
   menu.className = 'gb-context-menu';
   menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', blankTarget
@@ -2097,6 +2130,12 @@ async function showFolderItemContextMenu(e, item, options = {}) {
   }
   const closeMenu = () => {
     _folderContextMenuOpenSeq += 1;
+    // 押した項目の処理は同じ流れの中で対象を読む。それが済んだら、メニュー用の対象を外す
+    const targetOverride = globalThis._folderContextMenuTargets;
+    if (targetOverride && targetOverride.menu === menu) {
+      targetOverride.closing = true;
+      setTimeout(() => { if (globalThis._folderContextMenuTargets === targetOverride) globalThis._folderContextMenuTargets = null; }, 0);
+    }
     document.querySelectorAll('.gb-context-menu').forEach(m => {
       if (!m.parentElement?.closest?.('.gb-context-menu')) m.remove();
     });
@@ -2167,9 +2206,7 @@ async function showFolderItemContextMenu(e, item, options = {}) {
 
   // ツールバーと同じ基本操作を、右クリック位置からもすぐ実行できるようにする。
   if (typeof appendFolderOperationButtons === 'function') {
-    const operationItems = blankTarget
-      ? []
-      : (_folderSelectedItems.length > 1 ? _folderSelectedItems : [item]);
+    const operationItems = menuTargets;
     const pasteTarget = blankTarget || item.type !== 'folder' ? _folderPath : item.path;
     const editableItems = operationItems.filter(target => !_folderMenuItemLocked(target));
     appendFolderOperationButtons(menu, {
@@ -2194,7 +2231,7 @@ async function showFolderItemContextMenu(e, item, options = {}) {
   // --- 移動・リンクファイル・独立コピー（M-024 段階1）。「URLをコピー」は下の単独選択の項目 ---
   const linkActions = window.MeldexFolderLinkActions;
   if (!blankTarget && linkActions?.moveItemsToPickedFolder) {
-    const actionItems = (_folderSelectedItems.length > 1 ? _folderSelectedItems : [item]).filter(target => target?.path && !target.contained_reference);
+    const actionItems = menuTargets.filter(target => target?.path && !target.contained_reference);
     const refresh = () => (_folderPath ? openFolder(_folderPath.split('/').pop(), _folderPath, { ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}), silent: true, skipNavPush: true, skipSaveLastView: true, forceRefresh: true }) : null);
     if (actionItems.length) {
       const movable = actionItems.filter(target => !target.linked && !_folderMenuItemLocked(target));
@@ -2296,10 +2333,10 @@ async function showFolderItemContextMenu(e, item, options = {}) {
     }, null, 'tags');
   }
   if (!blankTarget && item.path && window.MeldexArchiveTools?.desktop()) {
-    window.MeldexArchiveTools.appendMenu(menu, _folderSelectedItems.length > 1 ? _folderSelectedItems.slice() : [item], closeMenu);
+    window.MeldexArchiveTools.appendMenu(menu, menuTargets.slice(), closeMenu);
   } else if (!blankTarget && item.path) {
     const canCompress = typeof _folderCanCompress === 'function' ? _folderCanCompress() : !window.MeldexRuntimeAdapter?.isBrowserDataMode?.();
-    const archiveTargets = _folderSelectedItems.length > 1 ? _folderSelectedItems : [item];
+    const archiveTargets = menuTargets;
     const extractTargets = archiveTargets.filter(target => (
       typeof _folderCanExtractArchive === 'function' && _folderCanExtractArchive(target)
     ));

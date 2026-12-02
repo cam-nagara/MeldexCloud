@@ -557,6 +557,9 @@ async function _showDbConfigModal(dbPath, ctx) {
   const defaultPanel = cfg.defaultPanel === 'float' || cfg.defaultPanel === 'sidebar'
       ? 'right-sidebar'
       : (cfg.defaultPanel || 'right-sidebar');
+  // リンク列のリンクを押した時の開き先。未設定のシートはトピックの開き方に従う（2026-12-02）
+  // ''（トピックの開き方と同じ）は値を保存せず、後でトピックの開き方を変えてもリンクが追従する
+  const linkOpenPanel = cfg.linkOpenPanel === 'main' || cfg.linkOpenPanel === 'right-sidebar' ? cfg.linkOpenPanel : '';
 
   if (!globalThis.GBUI?.createModal) throw new Error('シート設定を初期化できませんでした');
   const existingDialog = document.querySelector('[data-e2e-id="db-config-dialog"]');
@@ -588,10 +591,18 @@ async function _showDbConfigModal(dbPath, ctx) {
             </select>
           </div>
           <div class="dbcfg-inline-field gb-field-select-row">
-            <label for="dbcfg-default-panel">トピックの開き方 ${fieldHelp('このシートからトピック・画像・添付ファイル・リンクを開く先を指定します', { e2eId: 'db-entry-open-mode-help' })}</label>
+            <label for="dbcfg-default-panel">トピックの開き方 ${fieldHelp('このシートからトピック・画像・添付ファイルを開く先を指定します', { e2eId: 'db-entry-open-mode-help' })}</label>
             <select id="dbcfg-default-panel" class="gb-select">
               <option value="main"${defaultPanel === 'main' ? ' selected' : ''}>メインパネル</option>
               <option value="right-sidebar"${defaultPanel === 'right-sidebar' ? ' selected' : ''}>サブパネル</option>
+            </select>
+          </div>
+          <div class="dbcfg-inline-field gb-field-select-row">
+            <label for="dbcfg-link-open-panel">リンクの開き方 ${fieldHelp('リンク列のリンクを押した時に、Meldex内のファイル・フォルダを開く先を指定します。Webページはブラウザで開きます。右クリックで開く先を選べます', { e2eId: 'db-link-open-mode-help' })}</label>
+            <select id="dbcfg-link-open-panel" class="gb-select" data-e2e-id="db-config-link-open-panel">
+              <option value=""${linkOpenPanel === '' ? ' selected' : ''}>トピックの開き方と同じ</option>
+              <option value="main"${linkOpenPanel === 'main' ? ' selected' : ''}>メインパネル</option>
+              <option value="right-sidebar"${linkOpenPanel === 'right-sidebar' ? ' selected' : ''}>サブパネル</option>
             </select>
           </div>
         </div>
@@ -893,6 +904,9 @@ async function _showDbConfigModal(dbPath, ctx) {
     viewSettingsTarget.thumbnailSize = o.querySelector('#dbcfg-thumbnail-size')?.value || 'small';
     c.statusEnabled = !!o.querySelector('#dbcfg-status-enabled')?.checked;
     c.defaultPanel = o.querySelector('#dbcfg-default-panel')?.value || 'right-sidebar';
+    const linkOpenValue = o.querySelector('#dbcfg-link-open-panel')?.value || '';
+    if (linkOpenValue === 'main' || linkOpenValue === 'right-sidebar') c.linkOpenPanel = linkOpenValue;
+    else delete c.linkOpenPanel;
     // ステータス一覧の保存
     const statusList = [];
     const statusRenameMap = new Map();

@@ -1518,7 +1518,7 @@ function _xPostCardHtml(iconRaw, headerText, bodyLines, rawMarkdown, lineIndex) 
     const src = '/api/media/file?path=' + encodeURIComponent(item.path).replace(/%2F/g, '/');
     return item.isVideo
       ? `<div class="x-post-media-item is-video"><video src="${esc(src)}" controls preload="metadata" playsinline></video></div>`
-      : `<div class="x-post-media-item" data-meldex-image-host><img data-meldex-content-image src="${esc(src)}" alt="${esc(item.label)}" loading="lazy"></div>`;
+      : `<div class="x-post-media-item" data-meldex-image-host data-path="${esc(item.path)}"><img data-meldex-content-image src="${esc(src)}" alt="${esc(item.label)}" loading="lazy"></div>`;
   }).join('')}</div>` : '';
   return `<div class="callout-block callout-x-post x-post-card" contenteditable="false" data-x-post-md="${esc(encodeURIComponent(rawMarkdown))}" data-e2e-id="note-x-post:${lineIndex}">`
     + `<span class="x-post-avatar" data-icon="${esc(iconSpec)}">${iconHtml}</span>`

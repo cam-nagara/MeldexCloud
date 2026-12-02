@@ -17,10 +17,18 @@ function _folderLinkBatchItems(items) {
 function _refreshFolderLinkBatch(items, folderPath, tagsContainer, options = {}) {
   items.forEach(item => {
     if (typeof _folderInvalidateMembershipsForPath === 'function') _folderInvalidateMembershipsForPath(item.file_path);
-    if (options.deferViewRefresh) {
-      if (tagsContainer && typeof loadFileFolderTags === 'function') loadFileFolderTags(item.file_path, tagsContainer);
-    } else if (typeof _refreshFolderLinkUi === 'function') _refreshFolderLinkUi(item.file_path, folderPath, tagsContainer);
   });
+  // 情報欄の「所属フォルダ」は表示中の1件だけを読み直し、ツリー・一覧の読み直しも一括で1回にする（M-029 方針9。
+  // 以前は一括の件数ぶん、同じ欄の /file-folders とツリー・一覧の読み直しを繰り返していた）。
+  // 欄が何を表示中か分からない時は、以前の最後の状態（最後の項目）に合わせる。
+  const shown = tagsContainer?.dataset?.fileFoldersPath;
+  const shownItem = !tagsContainer ? null
+    : shown ? items.find(item => item.file_path === shown) || null : items[items.length - 1] || null;
+  if (options.deferViewRefresh) {
+    if (shownItem && typeof loadFileFolderTags === 'function') loadFileFolderTags(shownItem.file_path, tagsContainer);
+  } else if (typeof _refreshFolderLinkUi === 'function' && items.length) {
+    _refreshFolderLinkUi((shownItem || items[0]).file_path, folderPath, shownItem ? tagsContainer : null);
+  }
 }
 
 function _pushFolderLinkBatchHistory(label, undoPath, redoPath, items, folderPath, folderId, tagsContainer, options = {}) {

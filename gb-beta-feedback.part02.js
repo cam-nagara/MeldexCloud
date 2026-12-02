@@ -22,7 +22,7 @@
     const diagnostics = makeSection('diagnostics', '診断・更新');
     const diagnosticsActions = document.createElement('div');
     diagnosticsActions.className = 'gb-field-row settings-feedback-actions';
-    diagnosticsActions.append(diagnosticsButton, updateButton);
+    diagnosticsActions.append(diagnosticsButton, responsivenessButton, updateButton);
     diagnostics.append(diagnosticsActions);
     // Keep ordinary transmission controls on their own page.
     actions.append(flushButton);
@@ -174,6 +174,19 @@
         status.textContent = '診断情報の作成に失敗しました: ' + (error?.message || error);
       } finally {
         diagnosticsButton.disabled = false;
+      }
+    });
+    responsivenessButton.addEventListener('click', async () => {
+      responsivenessButton.disabled = true;
+      status.textContent = '操作の重さの記録を作成中...';
+      try {
+        if (!window.MeldexUiResponsiveness?.download) throw new Error('このブラウザでは記録できません');
+        await window.MeldexUiResponsiveness.download();
+        status.textContent = '操作の重さの記録を保存しました';
+      } catch (error) {
+        status.textContent = '操作の重さの記録の作成に失敗しました: ' + (error?.message || error);
+      } finally {
+        responsivenessButton.disabled = false;
       }
     });
     updateButton.addEventListener('click', async () => {

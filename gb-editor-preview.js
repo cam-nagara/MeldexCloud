@@ -72,6 +72,116 @@ function _updateLinkedPreview(filePath, preloadedData) {
   }
 }
 
+// ノートの画像は押すとその場で拡大表示する（ビューワーは右クリックメニューのメインパネル・サブパネルから）。
+// 同じノートの本文にある画像を ← → で切り替える（2026-12-02）。動画・音声・ファイルの埋め込みは従来どおり。
+const _NOTE_IMAGE_BODY_ROOTS = '#entity-freetext, #page-content, #dp-editable, #board-note-editable, .gb-subpanel-entity-note, .gb-preview-entity-note, .cloud-mobile-side-drawer-editable';
+const _NOTE_IMAGE_SELECTOR = '.embed-media img, .meldex-content-image-host img, .x-post-media-item img';
+// ![[画像]] の埋め込み（gb-note-file-embed.js）は画像をシャドウDOMの中に描く
+const _NOTE_FILE_EMBED_IMAGE = '.meldex-file-embed[data-embed-kind="image"]';
+
+function _noteFileEmbedImage(host) {
+  return host?.shadowRoot?.querySelector?.('img.mfe-media') || null;
+}
+
+// 押した要素（シャドウDOMの中は composedPath の先頭）から、拡大表示の対象の画像を求める
+function _noteImageTarget(event) {
+  const inner = event?.composedPath?.()[0] || event?.target;
+  const outer = event?.target;
+  let img = null;
+  let host = null;
+  if (inner?.tagName === 'IMG' && inner.matches?.(_NOTE_IMAGE_SELECTOR)) img = inner;
+  else if (outer?.closest?.(_NOTE_FILE_EMBED_IMAGE) && inner?.tagName === 'IMG' && inner.classList?.contains('mfe-media')) {
+    host = outer.closest(_NOTE_FILE_EMBED_IMAGE);
+    img = inner;
+  }
+  if (!img) return null;
+  // リンクを付けた画像（[![](画像)](URL) 等）は、押した時にリンクを開く従来の動きを残す
+  if (!host && img.closest('a[href], .auto-link')) return null;
+  const anchor = host || img;
+  const media = host ? null : img.closest('.embed-media');
+  if (media && media.querySelector('video,audio')) return null;
+  const root = anchor.closest(_NOTE_IMAGE_BODY_ROOTS);
+  // ノートの本文の外（シート・ボード等の別部品の中）にある画像は対象にしない
+  if (!root || anchor.closest('.meldex-media-lightbox')) return null;
+  // 保存先のパス: 埋め込み・画像の埋め込み・Xのポストの画像（data-path）。外部URLの画像は持たない
+  const path = host ? (host.dataset.embedResolved || host.dataset.embedPath || '')
+    : (media?.dataset?.path || img.closest('.x-post-media-item')?.dataset?.path || '');
+  return { img, host, media, root, path };
+}
+
+function _noteImageLabel(img, host) {
+  if (host) return String(host.dataset.embedResolved || host.dataset.embedPath || '').split('/').pop() || img.getAttribute('alt') || '';
+  const media = img.closest('.embed-media');
+  return media?.dataset?.name || img.getAttribute('alt') || '';
+}
+
+function _openNoteImageLightbox(target) {
+  if (!window.MeldexMediaLightbox?.open) return false;
+  const entries = [];
+  target.root.querySelectorAll(_NOTE_IMAGE_SELECTOR + ', ' + _NOTE_FILE_EMBED_IMAGE).forEach(el => {
+    if (el.tagName === 'IMG') {
+      const media = el.closest('.embed-media');
+      if (el.closest('a[href], .auto-link')) return;
+      if (!(media && media.querySelector('video,audio')) && (el.currentSrc || el.src)) entries.push({ img: el, host: null });
+      return;
+    }
+    const img = _noteFileEmbedImage(el);
+    if (img && (img.currentSrc || img.src)) entries.push({ img, host: el });
+  });
+  const index = Math.max(0, entries.findIndex(entry => entry.img === target.img));
+  return window.MeldexMediaLightbox.open({
+    index,
+    returnFocus: target.host || target.img,
+    items: entries.map(({ img, host }) => ({ kind: 'image', src: img.currentSrc || img.src, label: _noteImageLabel(img, host) })),
+  });
+}
+
+document.addEventListener('click', (e) => {
+  if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  const target = _noteImageTarget(e);
+  if (!target) return;
+  if (!_openNoteImageLightbox(target)) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
+
+// 画像の右クリック: メインパネル・サブパネル（ビューワー）で開く。保存先のパスを持たない画像（外部URL）は
+// 拡大表示だけ。本文の右クリックメニュー（コピー等）は画像の外で開く。
+document.addEventListener('contextmenu', (e) => {
+  const target = _noteImageTarget(e);
+  if (!target) return;
+  const path = target.path || '';
+  const label = _noteImageLabel(target.img, target.host) || path.split('/').pop();
+  if (!window.MeldexContextMenuUI?.openAt) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  const source = target.host || target.img;
+  const canUseRightSidebar = typeof GBPaneBridge === 'undefined' || typeof GBPaneBridge.canUseRightSidebarTools !== 'function'
+    || typeof GBPaneBridge.surfaceOf !== 'function'
+    || GBPaneBridge.canUseRightSidebarTools(GBPaneBridge.surfaceOf(source));
+  const items = [{ label: '拡大表示', icon: 'maximize2', e2eId: 'note-image-context-lightbox', action: () => _openNoteImageLightbox(target) }];
+  if (path && typeof openLinkedPathInMainPane === 'function') {
+    items.push({ label: 'メインパネルで開く', icon: 'panelTop', e2eId: 'note-image-context-open-main',
+      action: () => openLinkedPathInMainPane(path, label, { linkType: 'image' }) });
+    if (canUseRightSidebar && typeof openLinkedPathInRightSidebar === 'function') {
+      items.push({ label: 'サブパネルで開く', icon: 'panelRight', e2eId: 'note-image-context-open-subpanel',
+        action: () => openLinkedPathInRightSidebar(path, label, { linkType: 'image', sourceEl: source }) });
+    }
+    if (typeof window.revealPathInFolderTree === 'function') {
+      items.push({ label: 'フォルダツリーに表示', icon: 'folderTree', e2eId: 'note-image-context-reveal-tree',
+        action: () => window.revealPathInFolderTree(path) });
+    }
+  }
+  // 本文の右クリックにあった「Googleで画像検索」は画像のメニューにも残す
+  const imageUrl = (() => { try { return new URL(target.img.currentSrc || target.img.src, location.href).href; } catch { return ''; } })();
+  if (imageUrl) {
+    items.push({ type: 'separator' });
+    items.push({ label: 'Googleで画像検索', icon: 'scanSearch', e2eId: 'note-image-context-google',
+      action: () => { const win = window.open('https://www.google.com/searchbyimage?image_url=' + encodeURIComponent(imageUrl), '_blank', 'noopener'); if (win) win.opener = null; } });
+  }
+  window.MeldexContextMenuUI.openAt({ x: e.clientX, y: e.clientY, ariaLabel: '画像のメニュー', e2eId: 'note-image-context-menu', items });
+}, true);
+
 document.addEventListener('click', async (e) => {
   const media = e.target.closest('.embed-media');
   if (!media) return;

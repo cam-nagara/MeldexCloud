@@ -1466,7 +1466,7 @@
     sel.version += 1;
     paintSelection(st);
     const total = selectionCount(st);
-    if (total > 1 && typeof showStatus === 'function') showStatus(total + ' 件選択中');
+    if (total > 1 && typeof showStatus === 'function') showStatus(total + ' 件選択中', false, { progress: false, keepProgress: true });
   }
 
   function lassoStop(commit) {
@@ -1575,7 +1575,7 @@
     if (primary) _folderSelected = primary;
     if (typeof _updateFolderBulkBar === 'function') _updateFolderBulkBar();
     const total = selectionCount(st);
-    if (total > 1 && typeof showStatus === 'function') showStatus(total + ' 件選択中');
+    if (total > 1 && typeof showStatus === 'function') showStatus(total + ' 件選択中', false, { progress: false, keepProgress: true });
     if (primary && total <= 200 && typeof _getFvPanelCfg === 'function' && typeof showFolderPreview === 'function') {
       const cfg = _getFvPanelCfg();
       if ((cfg.previewVisible ?? true) || (cfg.detailVisible ?? true)) showFolderPreview(primary);
@@ -1599,7 +1599,13 @@
 
   function indexOfCard(el) { return parseInt(el?.dataset?.idx, 10); }
 
-  function cardClick(event, item, el) {
+  // 1件だけ選んでいて、それがこの項目か（押し始めの時点で確かめ、選択を外すかどうかの判定に使う）
+  function isSoleSelected(path) {
+    const sel = S?.sel;
+    return !!sel && !sel.all && !sel.ranges.length && sel.picked.size === 1 && sel.picked.has(path);
+  }
+
+  function cardClick(event, item, el, options) {
     const st = S;
     if (!st) return;
     const index = indexOfCard(el);
@@ -1612,6 +1618,12 @@
     } else if (event.shiftKey && sel.anchor >= 0) {
       selectRange(st, sel.anchor, index);
       sel.focus = index;
+    } else if (options?.soleSelectedAtDown && (event.detail || 0) < 2 && isSoleSelected(item.path)) {
+      // 1件だけ選んでいる項目をもう一度押すと選択を外す（本体の描き方と同じ。ダブルクリックの2回目は外さない）。
+      // 押し始めの時点で選んでいた時だけ（パネルを切り替える最初のクリック等で選択処理が続けて走っても外さない）
+      clearSelection();
+      if (typeof _updateFolderBulkBar === 'function') _updateFolderBulkBar();
+      return;
     } else {
       sel.token += 1;
       sel.all = false; sel.excluded = new Set(); sel.allItems = null; sel.ranges = []; sel.shape = null; sel.resolving = 0;
@@ -1930,7 +1942,7 @@
   global.MeldexFolderLarge = {
     PAGE,
     open, active, deactivate, render, relayout, refresh, applyExternalDelta, swapState, disposeState,
-    normalizeSelection, clearSelection, selectAll, selectionCount: () => selectionCount(S),
+    normalizeSelection, clearSelection, selectAll, isSoleSelected, selectionCount: () => selectionCount(S),
     selectionPending: () => !!(S && S.sel.resolving > 0),
     // 多数を選んでいる時に、選択が前回から変わったかだけを答える（変わっていなければ重い後処理を省ける）
     selectionVersionChanged(key) {

@@ -43,7 +43,6 @@
       event.preventDefault(); const target = event.key === 'Home' ? formTab : event.key === 'End' ? columnsTab : event.target === formTab ? columnsTab : formTab;
       target.click(); target.focus();
     });
-    show(true);
     let renderGeneration = 0;
     const render = async (refreshRecord = false) => {
       const generation = ++renderGeneration;
@@ -92,7 +91,11 @@
         retry.addEventListener('click', () => render(true)); panel.appendChild(retry);
       }
     };
-    const ready = render();
+    // A form that arrives after the columns were shown opens beside them
+    // (`initialView: 'columns'`) and loads when its tab is chosen.
+    const startOnColumns = options.initialView === 'columns';
+    show(!startOnColumns);
+    const ready = startOnColumns ? Promise.resolve() : render();
     return { ready, flush: () => MeldexDbFormRuntime.confirmLeave(panel), showColumns, getView: () => panel.hidden ? 'columns' : 'form' };
   }
   window.MeldexSheetDefaultForm = Object.freeze({ mount });

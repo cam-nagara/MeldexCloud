@@ -51,6 +51,17 @@
     };
   }
 
+  // 表示中のフォルダパネルが、今の件数に合わない描き方のままか。分割表示は件数がしきい値を超えるフォルダだけで使う
+  // （gb-folder-large.js の open）。分割表示中は表示件数が分からないので、開き直して件数で決め直す。
+  function folderViewModeStaleAfterMoves() {
+    const large = global.MeldexFolderLarge;
+    if (!large) return false;
+    if (large.active?.()) return true;
+    const limit = Number(large.threshold?.());
+    return Number.isFinite(limit) && limit > 0 && typeof _folderItems !== 'undefined'
+      && Array.isArray(_folderItems) && _folderItems.length > limit;
+  }
+
   function registerFileMoveHistory(records, options = {}) {
     const moves = (records || []).filter(item => item?.oldPath && item?.newPath && item.oldPath !== item.newPath)
       .map(item => ({
@@ -162,9 +173,15 @@
       });
       const uncertain = [...movers.values()].some(mover => mover.uncertain)
         || failures.some(item => !Number(item.error?.status || item.error?.httpStatus));
+      // 表示中のフォルダの描き方（大きなフォルダの分割表示／従来の描き方）が、移動の後の件数と合わなくなった時は、
+      // 差分の反映で済ませずフォルダを開き直す（件数で描き方を決め直す）。貼り付け・ドロップと同じ扱い。
+      // 以前は数百件の取り消しで移動先が1件になっても分割表示のまま残り、やり直しでしきい値を超えても
+      // 従来の描き方のままだった（M-032 段階1）。
+      const panelModeStale = folderViewModeStaleAfterMoves();
       const panelUpdated = !panelRefreshRequired && failures.length === 0 && typeof _folderApplyCommittedMoves === 'function'
         && (typeof _folderBrowseIncomplete === 'undefined' || !_folderBrowseIncomplete)
         && !global._archiveBrowseContext
+        && !panelModeStale
         && (typeof isFolderSubfolderContentsEnabled !== 'function' || !isFolderSubfolderContentsEnabled());
       const reconcile = async () => {
         let refreshed = false;
@@ -419,15 +436,17 @@
     );
     let processed = 0;
 
-    // 件数が多い切り取り貼り付けは、まとめての移動（/outliner/move-batch）へ分けて送る（結果は1件ずつ受け取る）。
-    // まとめて送らない項目（同じフォルダ・自分の中・編集ロック中）は、下の1件ずつの処理が従来どおり断る。
+    // 2件以上の切り取り貼り付けは、まとめての移動（/outliner/move-batch）へ分けて送る（結果は1件ずつ受け取る）。
+    // フォルダパネルへのドロップと同じ。以前は20件未満を1件ずつ送り、移動ごとに保管庫全体の後追い走査が
+    // 1本ずつ走っていた（M-029 方針9）。まとめて送らない項目（同じフォルダ・自分の中・編集ロック中）は、
+    // 下の1件ずつの処理が従来どおり断る。
     const cutSkip = item => {
       const parent = item.parent || (typeof _folderToolbarParentPath === 'function' ? _folderToolbarParentPath(item.path) : '');
       const destination = typeof _folderToolbarNormalizePath === 'function' ? _folderToolbarNormalizePath(destFolder) : destFolder;
       return parent === destination || (typeof _folderToolbarPathWithin === 'function' && _folderToolbarPathWithin(destFolder, item.path));
     };
     const mover = mode === 'cut' && typeof _folderCreateMover === 'function'
-      ? _folderCreateMover(items, destFolder, { skip: cutSkip })
+      ? _folderCreateMover(items, destFolder, { skip: cutSkip, minimum: 2 })
       : { batched: false, uncertain: false, post: item => apiPost('/outliner/move', movePayload(item, destFolder)), isChunkEnd: () => true, unclaimed: () => [] };
     // 表示への反映は、まとめて送った分は塊ごとに1回
     let unappliedMoves = [];
@@ -459,6 +478,15 @@
       });
     }
 
+    // 2件以上のコピー貼り付けは、まとめてのコピー（/outliner/copy-batch）1回で送る（M-029 方針9。以前は1件ずつ
+    // /outliner/save-as を送り、1件ごとに編集ロックの取得・解除と表示の更新が走っていた）。結果は下で1件ずつ受け取り、
+    // 表示へは最後に1回で反映する。自分の中へのフォルダのコピーは下の処理が従来どおり断る。
+    const copyBatch = mode === 'copy' && typeof _outlinerPostCopyBatch === 'function'
+      ? await _outlinerPostCopyBatch('save-as', items.filter(item => !(item.type === 'folder'
+        && typeof _folderToolbarPathWithin === 'function' && _folderToolbarPathWithin(destFolder, item.path))), destFolder)
+      : null;
+    const copyOutcomes = new Map((copyBatch || []).map(outcome => [outcome.target, outcome]));
+    const batchedCopyRows = [];
     for (const item of items) {
       try {
         if (item.type === 'folder' && typeof _folderToolbarPathWithin === 'function' && _folderToolbarPathWithin(destFolder, item.path)) {
@@ -497,11 +525,18 @@
           // ツリーは、まとめて送った時は最後に移動元・移動先のフォルダを差分で読み直す（下の refresh）
           if (!mover.batched && typeof _outlinerApplyCommittedMove === 'function') _outlinerApplyCommittedMove(oldPath, newPath, res?.new_name || item.name, res?.file_id);
         } else {
-          const res = typeof _outlinerPostCopyWithPreview === 'function'
+          const outcome = copyOutcomes.get(item);
+          if (outcome?.error) throw outcome.error;
+          const res = outcome ? outcome.res : typeof _outlinerPostCopyWithPreview === 'function'
             ? await _outlinerPostCopyWithPreview('/outliner/save-as', { path: item.path, dest_folder: destFolder }, item, options)
             : await apiPost('/outliner/save-as', { path: item.path, dest_folder: destFolder });
           const newPath = res?.new_path || '';
-          if (newPath) {
+          if (newPath && outcome) {
+            pastedPaths.push(newPath);
+            executedCopies.push({ origPath: item.path, newPath, applied: true, item });
+            batchedCopyRows.push({ copy: executedCopies[executedCopies.length - 1], item: {
+              path: newPath, name: res?.new_name || item.name, type: item.type } });
+          } else if (newPath) {
             pastedPaths.push(newPath);
             executedCopies.push({ origPath: item.path, newPath, applied: true, item });
             try {
@@ -524,6 +559,18 @@
         processed += 1;
         global.MeldexImportProgress?.updateOperation?.(processed, null, progress);
       }
+    }
+    // まとめて送ったコピーは、表示へ1回で反映する
+    if (batchedCopyRows.length) {
+      try {
+        onSurface(() => {
+          if (typeof _folderApplySavedDropResults !== 'function') return;
+          const reflected = _folderApplySavedDropResults(destFolder, batchedCopyRows.map(row => ({ item: row.item })), [],
+            { selectPaths: pastedPaths });
+          if (reflected && typeof _folderPath !== 'undefined' && typeof _folderDropPathsEqual === 'function'
+              && _folderDropPathsEqual(_folderPath, destFolder)) batchedCopyRows.forEach(row => { row.copy.panelReflected = true; });
+        });
+      } catch (error) { console.warn('[paste] 保存済みの表示反映に失敗', error); }
     }
     // 送ったのに結果を受け取っていない項目（通常は無い）も、移動済みなら履歴と表示へ入れる
     mover.unclaimed().forEach(({ source, res }) => {
@@ -552,6 +599,9 @@
       }
       const registerMoves = () => registerFileMoveHistory(executedMoves, {
         ...options,
+        // 取り消し・やり直しも、貼り付けと同じく2件以上はまとめての移動で送る（フォルダパネルへのドロップと同じ。
+        // 以前は1件ずつ順に送り、取り消し・やり直しだけ件数に比例して遅かった: M-029 方針9）
+        batchMinimum: Number.isInteger(options.batchMinimum) ? options.batchMinimum : 2,
         label: 'フォルダ: 切り取り貼り付け',
         detail: `${executedMoves.length} 件 → ${destFolder}`,
       });

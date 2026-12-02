@@ -1332,6 +1332,87 @@
     return [...new Set(roots)];
   }
 
+  // Every file under the given roots, for whole-vault features (the global
+  // index, search, backlinks, knowledge usage). Dropbox answers with one
+  // recursive listing per root (2,000 entries a page, continued from the
+  // saved cursor) instead of one request per folder (M-031). The callback
+  // receives the listed size, modified time, and revision, so no per-file
+  // metadata request is needed. A local folder opened in the browser is
+  // listed on the device as before. Paths come in the same order as the
+  // folder-by-folder walk (by name within each folder).
+  // The bytes of a listed file are kept per file ID and revision: the same
+  // revision always has the same contents, so the next search or backlink
+  // query downloads only the files that changed (M-031). Memory only, bounded.
+  const LISTED_BYTES_CACHE_LIMIT = 32 * 1024 * 1024;
+  const LISTED_BYTES_FILE_LIMIT = 1024 * 1024;
+  const _listedBytesCache = new Map();
+  let _listedBytesCacheSize = 0;
+
+  async function _readListedBytes(provider, row) {
+    const key = row.providerId && row.revision
+      ? JSON.stringify([row.cacheScope || provider._mediaScope || '', row.path, row.providerId, row.revision]) : '';
+    const cached = key ? _listedBytesCache.get(key) : null;
+    if (cached) {
+      _listedBytesCache.delete(key);
+      _listedBytesCache.set(key, cached);
+      return { bytes: cached, revision: row.revision, providerId: row.providerId };
+    }
+    const read = await provider.readBytesSnapshot(row.path, { skipMissingGuard: true, includeIdentity: true });
+    const bytes = read?.bytes instanceof Uint8Array ? read.bytes : new Uint8Array(read?.bytes || []);
+    if (key && read?.revision === row.revision && (!read.providerId || read.providerId === row.providerId)
+        && bytes.byteLength <= LISTED_BYTES_FILE_LIMIT) {
+      _listedBytesCache.set(key, bytes);
+      _listedBytesCacheSize += bytes.byteLength;
+      while (_listedBytesCacheSize > LISTED_BYTES_CACHE_LIMIT && _listedBytesCache.size) {
+        const [oldest, value] = _listedBytesCache.entries().next().value;
+        _listedBytesCache.delete(oldest);
+        _listedBytesCacheSize -= value.byteLength;
+      }
+    }
+    return { ...read, bytes };
+  }
+
+  async function _forEachWorkspaceFile(provider, callback, roots) {
+    const rootList = (roots ?? await _workspaceScanRoots()).map(root => _normalizeFolderPath(root));
+    if (typeof provider?.listReferenceFiles !== 'function') {
+      return _iterateAllWorkspaceFiles(provider, (path, handle) => callback(path, { handle }), rootList);
+    }
+    const seen = new Set();
+    const collator = new Intl.Collator('ja', { sensitivity: 'base' });
+    const compare = (a, b) => {
+      const left = a.path.split('/'), right = b.path.split('/');
+      for (let i = 0; i < Math.min(left.length, right.length); i += 1) {
+        const order = collator.compare(left[i], right[i]);
+        if (order) return order;
+      }
+      return left.length - right.length;
+    };
+    for (const root of rootList) {
+      const rows = [];
+      for (const row of await provider.listReferenceFiles(root)) {
+        const path = _referenceSourcePath(root, row.path);
+        if (!path || seen.has(path)) continue;
+        seen.add(path);
+        rows.push({ ...row, path });
+      }
+      rows.sort(compare);
+      for (const row of rows) {
+        // The listing just proved the file exists. Reading it must not list
+        // its parent folder again to check for a missing path (one extra
+        // request per file).
+        const readBytes = typeof provider.readBytesSnapshot === 'function'
+          ? () => _readListedBytes(provider, row)
+          : null;
+        const readText = readBytes
+          ? async () => new TextDecoder('utf-8').decode((await readBytes()).bytes).replace(/^﻿/, '')
+          : null;
+        await callback(row.path, {
+          size: row.size, modified: row.modified || '', providerId: row.providerId, revision: row.revision, readBytes, readText,
+        });
+      }
+    }
+  }
+
   async function _iterateAllWorkspaceFiles(provider, callback, roots) {
     const seen = new Set();
     for (const rootPath of roots ?? await _workspaceScanRoots()) {
@@ -1772,9 +1853,14 @@
   async function _queryBacklinks(provider, targetPath) {
     const normalizedTarget = _normalizeFolderPath(targetPath);
     const items = [];
-    await _iterateAllWorkspaceFiles(provider, async (filePath) => {
-      if (!_isTextLikePath(filePath) || filePath === normalizedTarget) return;
-      const content = await _readTextSafe(provider, filePath, '');
+    // One recursive Dropbox listing per root, not one request per folder (M-031).
+    const listed = [];
+    await _forEachWorkspaceFile(provider, async (filePath, meta) => {
+      if (_isTextLikePath(filePath) && filePath !== normalizedTarget) listed.push([filePath, meta || {}]);
+    });
+    const visit = async (filePath, meta) => {
+      // A file just seen in the recursive listing is read without listing its folder again.
+      const content = meta.readText ? await meta.readText().catch(() => '') : await _readTextSafe(provider, filePath, '');
       if (!content) return;
       if (/\.(?:mel-scenario|scriptnote\.json)$/i.test(filePath)) {
         // シナリオの説明文や台詞に書いた裸のパスを参照と取り違えない。
@@ -1800,7 +1886,15 @@
         link_type: 'body',
         link_location: '',
       });
-    });
+    };
+    let next = 0;
+    const worker = async () => {
+      while (next < listed.length) {
+        const [filePath, meta] = listed[next++];
+        await visit(filePath, meta);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, listed.length) }, worker));
     items.sort((a, b) => String(a.display_name || '').localeCompare(String(b.display_name || ''), 'ja', { sensitivity: 'base' }));
     return { ok: true, target: normalizedTarget, items };
   }
@@ -1999,6 +2093,8 @@
     _removeStoredPathEntries,
     _removeStoredPathEntriesForProvider,
     _iterateWorkspaceFiles,
+    _forEachWorkspaceFile,
+    _isExcludedWorkspacePath,
     _requireUnlockedPath,
     _relocateReferences,
     _relocateReferencesBatch,
@@ -3468,9 +3564,22 @@
         method, body, url, pathname, headers: opts?.headers, signal: opts?.signal,
         onBrowsePreview: pathname === '/browse' && method === 'GET' ? opts?.onBrowsePreview : undefined,
       });
-      if (result !== NOT_HANDLED) return result;
+      if (result !== NOT_HANDLED) {
+        if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) _notifyRequestCompleted({ pathname, method, url, body, result });
+        return result;
+      }
     }
     return NOT_HANDLED;
+  }
+
+  // Observers of a completed Cloud write (M-030: the sheet-to-form catalog
+  // drops what a form write or move changed). An observer only reads the
+  // request and its result; its failure never fails the write.
+  const _requestCompletedHooks = window.__MeldexPwaRequestCompletedHooks = window.__MeldexPwaRequestCompletedHooks || [];
+  function _notifyRequestCompleted(event) {
+    for (const hook of _requestCompletedHooks) {
+      try { hook(event); } catch (error) { console.warn('[Meldex] 書き込み後の通知に失敗しました', error); }
+    }
   }
 
   let _pwaUiConfigWriteTail = Promise.resolve();

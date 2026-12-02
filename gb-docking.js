@@ -141,7 +141,8 @@ const GBDocking = (() => {
   }
 
   function hideIndicator() {
-    if (_indicator) _indicator.style.display = 'none';
+    // タブ行の dragover から毎回呼ばれる。隠れている時は書かない（同じ値でも書くと再計算の対象になる）
+    if (_indicator && _indicator.style.display !== 'none') _indicator.style.display = 'none';
     _currentZone = null;
     _currentTarget = null;
     _rootZone = null;

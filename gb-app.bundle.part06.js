@@ -1,3 +1,22 @@
+      }
+      selection.style.display = 'block';
+      selection.style.left = rect.left + 'px';
+      selection.style.top = rect.top + 'px';
+      selection.style.width = rect.width + 'px';
+      selection.style.height = rect.height + 'px';
+    };
+    const canvasRegion = () => {
+      const rect = visibleRect();
+      if (!rect || rect.width < 4 || rect.height < 4) return null;
+      const bounds = preview.getBoundingClientRect();
+      const scaleX = canvas.width / bounds.width;
+      const scaleY = canvas.height / bounds.height;
+      const x = Math.max(0, Math.min(canvas.width - 1, rect.left * scaleX));
+      const y = Math.max(0, Math.min(canvas.height - 1, rect.top * scaleY));
+      return {
+        x,
+        y,
+        width: Math.max(1, Math.min(canvas.width - x, rect.width * scaleX)),
         height: Math.max(1, Math.min(canvas.height - y, rect.height * scaleY)),
       };
     };
@@ -879,22 +898,3 @@ window.addEventListener('message', (e) => {
     return;
   }
   if (msg.type === 'viewer-sheet-row-nav-request' && window.MeldexViewerSheetContext) {
-    window.MeldexViewerSheetContext.handleRowNavigation(msg, e.source);
-    return;
-  }
-  if (msg.type === 'viewer-folder-nav-request') {
-    _handleViewerFolderNavRequest(msg, fromSubpanelViewer ? sourceIframe : null);
-    return;
-  }
-  const reloadEmbeddedAnnotations = () => {
-    const annotationView = (typeof _getAnnotationViewName === 'function') ? _getAnnotationViewName() : state.view;
-    if (typeof _usesEmbeddedAnnotationSurface === 'function' && _usesEmbeddedAnnotationSurface(annotationView) && typeof _loadAnnotationsToIframe === 'function') {
-      _loadAnnotationsToIframe();
-    }
-  };
-  // HTMLビューワーiframeからのステータス通知
-  if (msg.type === 'board-status') { showStatus(msg.message, msg.isError); }
-  // ヒストリー更新通知
-  if (msg.type === 'history-update') { renderHistoryList(); }
-  // HTMLビューワーiframe内メモからの保存依頼
-  if (msg.type === 'ann-save-stroke') {

@@ -497,7 +497,7 @@
     if (typeof _folderCanAcceptOsDrop === 'function' && _folderCanAcceptOsDrop(e, item)) {
       e.preventDefault(); e.stopPropagation();
       e.dataTransfer.dropEffect = 'copy';
-      clearDragIndicators(); row.classList.add('drag-over-inside');
+      _outlinerMarkDropRow(row, 'inside');
       (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.showDropHint?.(e, { operation: 'import' });
       _scheduleOutlinerDragExpand(row, toggle, 'inside');
       return;
@@ -507,25 +507,25 @@
       if (item.type === 'database' || item.type === 'board') {
         e.preventDefault();
         e.dataTransfer.dropEffect = e.ctrlKey || e.metaKey ? 'copy' : 'move';
-        clearDragIndicators();
-        row.classList.add('drag-over-inside');
+        _outlinerMarkDropRow(row, 'inside');
       }
       return;
     }
     e.preventDefault();
     e.stopPropagation();
+    // 印は今付けている行だけを付け替える。同じ行・同じ位置なら何も書かない（M-027。文書全体を探して外さない）
     if (!draggedNode) {
-      const externalItems = _outlinerExternalDragItems(e);
+      const externalItems = _outlinerExternalDragItemsForOver(e);
       const bridgeCandidate = typeof MeldexDnD !== 'undefined' && MeldexDnD.hasDropKind(e, 'node');
       const position = _outlinerRowDropPosition(e, row, item);
       const target = _outlinerRowDropTarget(div, item, position, rootPath);
-      clearDragIndicators();
       const hint = (externalItems.length || bridgeCandidate) && target ? showRowDropHint(e, position, externalItems, false) : null;
       if ((!externalItems.length && !bridgeCandidate) || !target || (e.altKey && position !== 'inside') || isItemLocked(target.path)
           || hint?.blocked
           || externalItems.some(source => (source.type === 'entity' && !(position === 'inside' && isDB)) || (source.linked && !e.altKey) || source.path === item.path
             || _treeNodeIsAncestor({ _nodeData: source }, { _nodeData: target }))) {
         e.dataTransfer.dropEffect = 'none';
+        _outlinerMarkDropRow(row, '');
         if (!hint?.blocked && target && (externalItems.length || bridgeCandidate)) {
           (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.showDropHint?.(e, { operation: 'blocked', blocked: true,
             reason: isItemLocked(target.path) ? '編集ロック中のため、ここには置けません'
@@ -537,13 +537,13 @@
         return;
       }
       e.dataTransfer.dropEffect = e.altKey ? 'link' : 'move';
-      row.classList.add('drag-over-' + position);
+      _outlinerMarkDropRow(row, position);
       _scheduleOutlinerDragExpand(row, toggle, position);
       return;
     }
     if ((draggedNodes || [draggedNode]).some(node => node?._nodeData?.type === 'entity')) {
       e.dataTransfer.dropEffect = 'none';
-      clearDragIndicators();
+      _outlinerMarkDropRow(row, '');
       (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.showDropHint?.(e, { operation: 'blocked', blocked: true, reason: 'シートのトピックはフォルダツリー内へ移動できません' });
       return;
     }
@@ -552,11 +552,11 @@
     // ドラッグ中のノード自体（複数選択含む）へのドロップを防止
     if (draggedNodes && draggedNodes.includes(div) || draggedNode === div) { (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.hideDropHint?.(); return; }
     e.dataTransfer.dropEffect = e.altKey && !e.shiftKey ? 'link' : 'move';
-    clearDragIndicators();
-    const internalSources = (draggedNodes || [draggedNode]).map(node => node?._nodeData).filter(Boolean);
+    // ドラッグ中の項目は開始時と同じ配列を使い回す（判定の使い回しが効くように）
+    const internalSources = _outlinerInternalSourcesForOver();
 
     if (item._form_parent_path) {
-      row.classList.add('drag-over-inside');
+      _outlinerMarkDropRow(row, 'inside');
       showRowDropHint(e, 'inside', internalSources, true);
       _cancelOutlinerDragExpand(row);
       return;
@@ -564,15 +564,15 @@
 
     const position = _outlinerRowDropPosition(e, row, item);
     const rowHint = showRowDropHint(e, position, internalSources, true);
-    if (rowHint?.blocked) { e.dataTransfer.dropEffect = 'none'; _cancelOutlinerDragExpand(row); return; }
-    row.classList.add('drag-over-' + position);
+    if (rowHint?.blocked) { e.dataTransfer.dropEffect = 'none'; _outlinerMarkDropRow(row, ''); _cancelOutlinerDragExpand(row); return; }
+    _outlinerMarkDropRow(row, position);
     _scheduleOutlinerDragExpand(row, toggle, position);
   });
 
   row.addEventListener('dragleave', (e) => {
     if (e.relatedTarget && row.contains(e.relatedTarget)) return;
     if (!e.relatedTarget?.closest?.('.tree-row')) (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.hideDropHint?.();
-    row.classList.remove('drag-over-above', 'drag-over-below', 'drag-over-inside');
+    _outlinerClearDropRow(row);
     _cancelOutlinerDragExpand(row);
   });
 
@@ -1054,6 +1054,7 @@
 }
 
 function clearDragIndicators() {
+  _outlinerDropRowMark?.clear();
   const home = document.getElementById('body-home');
   if (home) home.style.outline = '';
   document.querySelectorAll('.drag-over-above,.drag-over-below,.drag-over-inside').forEach(el => {

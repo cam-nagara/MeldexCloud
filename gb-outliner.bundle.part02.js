@@ -205,6 +205,61 @@ function _outlinerExternalDragItems(event, payloadOverride) {
     && _treeNodeIsAncestor({ _nodeData: parent }, { _nodeData: row })));
 }
 
+// dragover 用のドラッグ内容（M-027）。同じ文字列・同じ保持オブジェクトなら、読み直さずに前回の結果を使う。
+const _outlinerOverItemsMemo = { raw: null, payload: null, items: null };
+const _outlinerInternalSourcesMemo = { nodes: null, node: null, sources: null };
+function _outlinerExternalDragItemsForOver(event) {
+  let raw = '';
+  try { raw = event?.dataTransfer?.getData?.('application/x-meldex-node') || ''; } catch { raw = ''; }
+  const payload = raw ? null : (window._gbFolderViewDragPayload || null);
+  const memo = _outlinerOverItemsMemo;
+  if (memo.items && memo.raw === raw && memo.payload === payload) return memo.items;
+  let parsed = null;
+  if (raw) { try { parsed = JSON.parse(raw); } catch { parsed = null; } }
+  const items = Object.freeze(_outlinerExternalDragItems(event, parsed || payload));
+  memo.raw = raw; memo.payload = payload; memo.items = items;
+  return items;
+}
+function _outlinerInternalSourcesForOver() {
+  const memo = _outlinerInternalSourcesMemo;
+  const nodes = typeof draggedNodes !== 'undefined' ? draggedNodes : null;
+  const node = typeof draggedNode !== 'undefined' ? draggedNode : null;
+  if (memo.sources && memo.nodes === nodes && memo.node === node && (!nodes || memo.length === nodes.length)) return memo.sources;
+  memo.nodes = nodes; memo.node = node; memo.length = nodes ? nodes.length : 0;
+  memo.sources = Object.freeze((nodes || [node]).map(entry => entry?._nodeData).filter(Boolean));
+  return memo.sources;
+}
+function _outlinerForgetOverItems() {
+  _outlinerOverItemsMemo.raw = null; _outlinerOverItemsMemo.payload = null; _outlinerOverItemsMemo.items = null;
+  _outlinerInternalSourcesMemo.nodes = null; _outlinerInternalSourcesMemo.node = null; _outlinerInternalSourcesMemo.sources = null;
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  ['dragstart', 'dragend', 'drop'].forEach(type => document.addEventListener(type, _outlinerForgetOverItems, true));
+}
+
+// ツリーの行のドロップ先の印（上の線・下の線・枠）。今付けている行だけを外して付け替える（M-027）。
+// position が空なら外す。他の処理が clearDragIndicators で外した時も、次の dragover で付け直す。
+let _outlinerDropRowMark = null;
+function _outlinerMarkDropRow(row, position) {
+  if (!_outlinerDropRowMark && typeof MeldexDnD !== 'undefined' && MeldexDnD.createDropMark) {
+    _outlinerDropRowMark = MeldexDnD.createDropMark();
+  }
+  const className = position ? 'drag-over-' + position : '';
+  if (_outlinerDropRowMark) {
+    // 家フォルダの枠（clearDragIndicators と同じ後始末）。インラインの値を読むだけなのでレイアウトは起きない
+    const home = document.getElementById('body-home');
+    if (home && home.style.outline) home.style.outline = '';
+    _outlinerDropRowMark.set(row, className);
+    return;
+  }
+  clearDragIndicators();
+  if (row && className) row.classList.add(className);
+}
+function _outlinerClearDropRow(row) {
+  if (_outlinerDropRowMark && (!row || _outlinerDropRowMark.element === row)) _outlinerDropRowMark.clear();
+  row?.classList.remove('drag-over-above', 'drag-over-below', 'drag-over-inside');
+}
+
 // ドロップ位置の判定（UI共通ルール §19 ツリーD&D）:
 // - フォルダ・シート（中へ入れられる行）だけが 'inside'（行を囲む枠）になる。
 //   上25%=上の線 / 中央=枠 / 下25%=下の線。展開中は下側も枠にする
@@ -213,7 +268,8 @@ function _outlinerExternalDragItems(event, payloadOverride) {
 function _outlinerRowDropPosition(event, row, item) {
   const container = item.type === 'folder' || item.type === 'database';
   if (item._isRoot || item._form_parent_path || (event.altKey && container)) return 'inside';
-  const rect = row.getBoundingClientRect();
+  // 行の矩形はドロップ先に入った時とスクロール・寸法変更の後だけ読む（M-027）
+  const rect = typeof MeldexDnD !== 'undefined' && MeldexDnD.cachedRect ? MeldexDnD.cachedRect(row) : row.getBoundingClientRect();
   const fraction = (event.clientY - rect.top) / Math.max(1, rect.height);
   if (container) {
     const expanded = row.querySelector(':scope > .tree-toggle')?.dataset?.expanded === 'true';
@@ -842,59 +898,3 @@ async function _restoreFileLockHistorySnapshot(path, snapshot) {
         reason: snapshot.lock_reason || '',
       }),
     });
-  } else {
-    await _fileLockApi('/file-lock?path=' + encodeURIComponent(path), { method: 'DELETE' });
-  }
-  await _ensureLocksLoaded({ force: true });
-  await refreshOutliner();
-  if (typeof refreshVisibleFolderLockState === 'function') refreshVisibleFolderLockState();
-  return true;
-}
-
-function pushOutlinerFileLockHistory(path, beforeSnapshot, afterSnapshot) {
-  if (typeof historyPush !== 'function') return false;
-  if (_sameFileLockHistorySnapshot(beforeSnapshot, afterSnapshot)) return false;
-  const label = afterSnapshot ? 'フォルダツリー: 編集ロック' : 'フォルダツリー: 編集ロック解除';
-  historyPush(
-    label,
-    () => _restoreFileLockHistorySnapshot(path, beforeSnapshot),
-    () => _restoreFileLockHistorySnapshot(path, afterSnapshot),
-    // 共通の履歴に積む（フォルダツリーの移動・削除と同じ）。以前の専用の範囲はどの画面の Ctrl+Z からも届かず、
-    // 編集ロックを取り消せなかった（2026-11-22 M-014 フォルダツリー網羅テスト）。
-    '',
-    path || ''
-  );
-  return true;
-}
-
-async function toggleItemLock(path) {
-  try {
-    if (isSystemLockedItem(path)) return false;
-    if (_isFileLockSystemExcluded(path)) {
-      if (typeof showStatus === 'function') showStatus('システムフォルダは編集ロックできません', true);
-      return false;
-    }
-    await _ensureRoleLoaded();
-    if (!isFileLockOwner()) {
-      if (typeof showStatus === 'function') showStatus('編集ロックの設定は管理者のみ可能です', true);
-      return false;
-    }
-    await _ensureLocksLoaded();
-    const locked = isItemLocked(path);
-    const before = _fileLockHistorySnapshot(path);
-    if (locked) {
-      await _fileLockApi('/file-lock?path=' + encodeURIComponent(path), { method: 'DELETE' });
-    } else {
-      // ダイアログ禁止原則: window.prompt は使わない。
-      // 編集ロックの理由は任意であり、後から付箋アノテート・履歴ノートで補足できるため、
-      // ロック取得時点では空でセットし、必要なら後段で編集する運用にする。
-      await _fileLockApi('/file-lock', {
-        method: 'PUT',
-        body: JSON.stringify({ path, file_id: (typeof _pathToFileId === 'function' && _pathToFileId(path)) || '', reason: '' }),
-      });
-    }
-    await _ensureLocksLoaded({ force: true });
-    const after = _fileLockHistorySnapshot(path);
-    pushOutlinerFileLockHistory(path, before, after);
-    await refreshOutliner();
-    window.MeldexFileLockBadge?.refreshAll?.();

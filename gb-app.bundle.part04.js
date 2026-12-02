@@ -205,6 +205,11 @@ async function apiFetch(path, opts) {
             error.userMessage = window.MeldexErrorMessages?.toStatusText?.(error, { path }) || error.message;
             throw (window.MeldexSaveSafety?.enrichError?.(error, payload, res.status) || error);
           }
+          // 自分の移動・削除の後のフォルダの世代を、フォルダパネルの監視へ渡す（M-029 方針8）
+          try {
+            const watchTokens = res.headers?.get?.('x-meldex-folder-watch-tokens');
+            if (watchTokens) window.MeldexFolderWatchSelfChanges?.adopt?.(watchTokens);
+          } catch (error) { console.warn('[folder watch] 世代を受け取れませんでした', error); }
           const jsonStartedAt = perfInfo ? _perfNowMs() : 0;
           const data = requestOpts?.copyPublishStream && (res.headers?.get?.('content-type') || '').includes('application/x-ndjson')
             ? await _gbAppReadNativeCopyStream(res, requestOpts.copyPublishStream)
@@ -620,6 +625,11 @@ function _apiLockWriteCandidatePaths(path, opts) {
   } else if (route === '/outliner/save-as') {
     addBody('path');
     addBody('dest_folder');
+  } else if (route === '/outliner/copy-batch') {
+    // まとめての複製は1件の複製と同じく元のフォルダ、まとめての貼り付けのコピーは元の項目と貼り付け先（M-029）
+    const copyItems = Array.isArray(body?.items) ? body.items : [];
+    if (body?.operation === 'duplicate') copyItems.forEach(item => _apiLockAddPath(paths, _apiLockPathDir(String(item?.path || '').trim())));
+    else { copyItems.forEach(item => _apiLockAddPath(paths, item?.path)); addBody('dest_folder'); }
   } else if (route === '/outliner/delete-batch') {
     (Array.isArray(body?.items) ? body.items : []).forEach(item => _apiLockAddPath(paths, item?.path));
   } else if (route === '/outliner/move') {
@@ -707,7 +717,7 @@ function _apiUsesTransientActiveLock(path) {
   return new Set([
     '/upload-file', '/upload-files', '/outliner/add', '/outliner/rename', '/outliner/delete',
     '/outliner/delete-batch', '/outliner/restore', '/outliner/duplicate',
-    '/outliner/save-as', '/outliner/move', '/outliner/move-batch', '/trash/restore', '/replace', '/replace-batch',
+    '/outliner/save-as', '/outliner/copy-batch', '/outliner/move', '/outliner/move-batch', '/trash/restore', '/replace', '/replace-batch',
     // シートの行の追加・名前の自動生成・取り込みは、その間だけシートを取り、終わったら放す（シートのロックを残すと、
     // ほかの端末・裏の取り込みがどの行へも書けなくなる。セルの入力中のロックは行だけ。2026-11-25）。
     '/entity/create', '/entity/auto-name', '/import-csv', '/import-xlsx', '/import-kindle',
@@ -723,12 +733,12 @@ function _apiLockBatchRoute(path, opts) {
   let route = '';
   try { route = new URL(String(path || ''), window.location.origin).pathname.replace(/^\/api(?=\/|$)/, '') || '/'; }
   catch { return ''; }
-  return route === '/outliner/move-batch' || route === '/outliner/delete-batch' ? route : '';
+  return route === '/outliner/move-batch' || route === '/outliner/delete-batch' || route === '/outliner/copy-batch' ? route : '';
 }
 
 // 編集中ロックを取れなかった項目を要求から外す。外した項目は、サーバーの項目ごとの失敗と同じ形で返す。
 // 移動先フォルダのロックが取れない時は全体を止める（fatal）。
-function _apiSplitLockRejectedItems(opts, failedLocks) {
+function _apiSplitLockRejectedItems(opts, failedLocks, route = '') {
   const normalize = window.MeldexActiveLocks?.normalizePath || (value => String(value || ''));
   const body = _apiLockJsonBody(opts) || {};
   const items = Array.isArray(body.items) ? body.items : [];
@@ -739,7 +749,9 @@ function _apiSplitLockRejectedItems(opts, failedLocks) {
   const order = [];
   for (const item of items) {
     const rawPath = item && typeof item === 'object' ? item.path : item;
-    const error = failedByPath.get(normalize(rawPath));
+    // まとめての複製は元のフォルダをロックするので、取れなかったフォルダの中の項目を外す
+    const error = failedByPath.get(normalize(rawPath))
+      || (route === '/outliner/copy-batch' && body.operation === 'duplicate' ? failedByPath.get(normalize(_apiLockPathDir(rawPath))) : undefined);
     if (!error) {
       kept.push(item);
       order.push(null);
@@ -794,7 +806,7 @@ apiFetch = async function(path, opts) {
     : await activeLocks.acquireMutationLocks(lockSpecs);
   let lockRejectedOrder = null;
   if (lockBatchRoute && transientLease?.failed?.length) {
-    const split = _apiSplitLockRejectedItems(opts, transientLease.failed);
+    const split = _apiSplitLockRejectedItems(opts, transientLease.failed, lockBatchRoute);
     if (split.fatal || (split.order && !split.keptCount)) {
       await transientLease.release();
       if (split.fatal) throw split.fatal;
@@ -812,11 +824,18 @@ apiFetch = async function(path, opts) {
     && String(opts.method || 'GET').toUpperCase() === 'PUT'
     && String(path).split('?')[0].replace(/^\/api(?=\/|$)/, '') === '/db-metadata' ? _apiLockJsonBody(opts) : null;
   const deferredCommittedUnlock = !!schemaBody || entityCreate || (String(opts.method || 'GET').toUpperCase() === 'POST'
-    && ['/outliner/add', '/outliner/duplicate', '/outliner/save-as', '/outliner/move', '/outliner/move-batch'].includes(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '')));
+    && ['/outliner/add', '/outliner/duplicate', '/outliner/save-as', '/outliner/copy-batch', '/outliner/move', '/outliner/move-batch'].includes(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '')));
   let mutationSucceeded = false;
   try {
     if (activeLocks?.beforeApiFetch) {
       opts = await activeLocks.beforeApiFetch(path, opts, { candidatePaths: sheetWide === 'schema' ? lockSpecs : sentLockCandidatePaths });
+    }
+    // 移動・削除の後に、フォルダパネルの監視が自分の変更で一覧を読み直さないよう、表示中のフォルダの世代を付ける（M-029 方針8）
+    const folderWatchHeader = window.MeldexFolderWatchSelfChanges?.header?.(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, ''));
+    if (folderWatchHeader) {
+      const headers = new Headers(opts.headers || undefined);
+      headers.set('X-Meldex-Folder-Watch', folderWatchHeader);
+      opts = { ...opts, headers };
     }
     // 表示名と安定IDを自動付与（監査ログ・版履歴の編集者帰属用）
     const user = getUsername();
@@ -838,7 +857,7 @@ apiFetch = async function(path, opts) {
       // A move returns after its physical commit and durable record. Its
       // short lease is released afterwards; a following Undo waits for it.
       : String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '') === '/outliner/move' ? result?.ok === true
-      : String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '') === '/outliner/move-batch'
+      : ['/outliner/move-batch', '/outliner/copy-batch'].includes(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, ''))
         ? Array.isArray(result?.results) && result.results.some(row => row?.ok)
       : true;
     if (lockRejectedOrder) result = _apiMergeLockRejectedResults(result, lockRejectedOrder);
@@ -879,22 +898,3 @@ async function _syncMyTeamProfile() {
   const teamPayload = (extra) => window.MeldexDropboxProfileSync?.teamSyncPayload?.({ name, avatar, ...(extra || {}) }) || { name, avatar, ...(extra || {}) };
   const syncFolderProfile = async (folder) => {
     // Profile registration is best effort at startup. A read-only/virtual root
-    // must not interrupt startup or prevent reading its existing role.
-    try {
-      await apiPost('/team/sync', teamPayload(folder ? { folder } : undefined), { silentError: true });
-    } catch (error) {
-      console.warn('[team-profile] 起動時のプロフィール同期を保留しました:', error);
-    }
-    try {
-      const members = await apiFetch('/team' + (folder ? '?folder=' + encodeURIComponent(folder) : ''), { silentError: true });
-      const me = members.find(member => member.name === name);
-      return me ? me.role || 'editor' : undefined;
-    } catch (error) {
-      console.warn('[team-profile] チーム情報を読み込めませんでした:', error);
-      return undefined;
-    }
-  };
-  const syncWorkspaceProfiles = async () => {
-    try {
-      const workspaces = typeof window.MeldexWorkspaces?.load === 'function'
-        ? await window.MeldexWorkspaces.load({ force: true })

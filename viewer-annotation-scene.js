@@ -108,6 +108,9 @@
       const h = Number(item?.h) || mediaEl.height || 1;
       return { w, h };
     }
+    // M-028: Cloudで縮小版を表示中の画像は、原寸の寸法を座標系にする（保存する座標は常に原寸の値）。
+    const original = mediaEl._viewerOriginalSize;
+    if (original?.w > 0 && original?.h > 0) return { w: original.w, h: original.h };
     const w = mediaEl.naturalWidth || Number(item?.w) || mediaEl.width || 1;
     const h = mediaEl.naturalHeight || Number(item?.h) || mediaEl.height || 1;
     return { w, h };
@@ -154,6 +157,12 @@
       if (!item) continue;
       const path = scene.itemAnnotationPath(item);
       if (!path) continue;
+      // 縮小版を表示中で原寸の寸法がまだ分からない画像は、座標がずれるためシーンを作らない。
+      // 原寸を表示中の順位で取り、差し替え後に作り直す（viewer-scene.js の upgradeDisplayedItem）。
+      if (!isPdf && mediaEl._viewerScenePending) {
+        if (_ann.active) scene.ensureItemOriginalForEdit?.(item);
+        continue;
+      }
       const reuse = prevByEl.get(mediaEl);
       let entry;
       if (reuse && reuse.mediaEl.isConnected) {

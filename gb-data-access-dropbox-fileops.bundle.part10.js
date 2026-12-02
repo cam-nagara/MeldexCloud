@@ -1,3 +1,5 @@
+      const provider = await _requirePwaProvider('read');
+      const items = [];
       const warnings = [];
       let allowedRoots;
       try {

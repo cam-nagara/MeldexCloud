@@ -176,7 +176,7 @@ html[data-desktop-launch="1"] #gb-layout-root{
       return Promise.all(keys
         .filter(shouldClearMeldexCache)
         .filter(function (key) {
-          return !preserveUserFiles || !['meldex-media-files-v1', 'meldex-document-files-v1', 'meldex-large-document-files-v1', 'meldex-image-thumbnails-v1'].includes(key);
+          return !preserveUserFiles || !['meldex-media-files-v1', 'meldex-document-files-v1', 'meldex-large-document-files-v1', 'meldex-image-thumbnails-v1', 'meldex-image-thumbnails-rev-v1', 'meldex-image-previews-v1'].includes(key);
         })
         .map(function (key) { return caches.delete(key); }));
     });
@@ -260,7 +260,7 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
     }
   } catch (e) {}
 })();
-</script><script src="meldex-cloud-runtime-03.js?v=242d0eca3a17d302"></script><script src="gb-cloud-runtime-config.js?v=9abe5716457bf635"></script><script src="meldex-cloud-runtime-04.js?v=6841efd6d603c256"></script>
+</script><script src="meldex-cloud-runtime-03.js?v=f4efe9e7b0bb78c6"></script><script src="gb-cloud-runtime-config.js?v=507513ef13eb624c"></script><script src="meldex-cloud-runtime-04.js?v=1e8f3e07dcf6374f"></script>
 
 
 
@@ -346,7 +346,8 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
 
 
 
-<link rel="stylesheet" href="meldex-cloud-core.css?v=0fb6148c9b66e0e8">
+
+<link rel="stylesheet" href="meldex-cloud-core.css?v=430fd661910ff791">
 </head>
 <body>
 <div id="gb-splash" style="position:fixed;inset:0;z-index:9999;background:var(--bg,#1e1e1e);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;">
@@ -355,7 +356,19 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
   <div style="width:120px;height:2px;background:var(--border,#333);border-radius:1px;overflow:hidden;">
     <div style="width:40%;height:100%;background:var(--fg2,#666);border-radius:1px;animation:gb-splash-bar 1.2s ease-in-out infinite;"></div>
   </div>
+  <div id="gb-splash-version" data-e2e-id="startup-splash-version" style="color:var(--fg2,#888);font-size:11px;font-family:system-ui,sans-serif;opacity:0.75;min-height:14px;"></div>
   <style>@keyframes gb-splash-bar{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}</style>
+  <script>
+  /* 起動中の版を表示する（version.json は本体・Cloud とも静的に配信される）。取れない時は空のまま。 */
+  (function () {
+    var el = document.getElementById('gb-splash-version');
+    if (!el || typeof fetch !== 'function') return;
+    fetch('version.json', { cache: 'no-store' }).then(function (res) { return res.ok ? res.json() : null; }).then(function (info) {
+      var semver = info && String(info.semver || info.version || '').replace(/^v/, '').trim();
+      if (semver && /^[0-9][0-9A-Za-z.+-]{0,40}$/.test(semver)) el.textContent = 'v' + semver;
+    }).catch(function () {});
+  })();
+  </script>
 </div>
 <script src="meldex-cloud-runtime-05.js?v=f9cbd0d28d1fd2b9"></script>
 <div id="activity-bar" style="display:none !important;"></div>
@@ -913,7 +926,8 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
   <div class="ab-sep"></div>
   <button id="rab-history" type="button" title="履歴" aria-label="履歴" aria-pressed="false" data-action="toggleRightPanelTab('history')"><span class="ico ico-history"></span></button>
 </div>
-<script src="meldex-cloud-runtime-06.js?v=31355d29ce9a8a5e"></script>
+<script src="meldex-cloud-runtime-06.js?v=0b2ff94920d62be4"></script>
+
 
 
 
@@ -1044,7 +1058,7 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
   }
 })();
 </script>
-<script src="meldex-cloud-runtime-07.js?v=111259a1e89c7cb3"></script>
+<script src="meldex-cloud-runtime-07.js?v=a140ca04e5c5acab"></script>
 
 
 

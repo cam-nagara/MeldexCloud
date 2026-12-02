@@ -42,26 +42,85 @@
       || /^(files\/download|files\/get_metadata)$/.test(route)
       && /\.(png|jpe?g|gif|webp|svg|bmp|avif|pdf|mp[34]|webm|mov|ogg|wav)$/i.test(String(path || ''));
   }
+  // M-028: 待ち列の優先度。小さいほど先に送る。表示中の画像・動画 > 表示範囲のサムネイル > 先読み > 裏の処理。
+  // 指定のない要求は従来どおり THUMBNAIL と同じ順位で、その中では画像以外（管理用ファイル・シート）を先にする。
+  const API_PRIORITY = Object.freeze({ VISIBLE: 0, THUMBNAIL: 1, PREFETCH: 2, BACKGROUND: 3 });
+  // 表示中の要求だけは、他の要求が枠を埋めていても1本ぶん追加の枠で送る（大きいダウンロードに塞がれない）。
+  const API_SLOTS = 4;
+  const API_MEDIA_SLOTS = 2;
+  const LARGE_DOWNLOAD_BYTES = 8 * 1024 * 1024;
+  let _apiSeq = 0;
+  function _queuePriority(item) {
+    const value = Number(item.control?.priority ?? item.priority);
+    return Number.isFinite(value) ? value : API_PRIORITY.THUMBNAIL;
+  }
+  function _queueBefore(left, right) {
+    const lp = _queuePriority(left), rp = _queuePriority(right);
+    if (lp !== rp) return lp < rp;
+    if (left.media !== right.media) return !left.media;
+    return left.seq < right.seq;
+  }
   function _drainApiQueue() {
-    while (_apiActive < 4) {
-      let index = _apiQueue.findIndex(item => !item.media);
-      if (index < 0 && _mediaActive < 2) index = _apiQueue.findIndex(item => item.media);
-      if (index < 0) break;
-      const item = _apiQueue.splice(index, 1)[0];
+    for (;;) {
+      // 画面を移って不要になった先読み・裏の要求は、送る前に待ち列から外す。
+      for (let index = _apiQueue.length - 1; index >= 0; index -= 1) {
+        const queued = _apiQueue[index];
+        if (!queued.control?.cancelled?.()) continue;
+        _apiQueue.splice(index, 1);
+        queued.reject(new DOMException('Dropboxの要求を取り消しました', 'AbortError'));
+      }
+      let best = null;
+      for (const item of _apiQueue) {
+        const urgent = _queuePriority(item) <= API_PRIORITY.VISIBLE;
+        if (_apiActive >= API_SLOTS + (urgent ? 1 : 0)) continue;
+        if (item.media && _mediaActive >= API_MEDIA_SLOTS + (urgent ? 1 : 0)) continue;
+        if (!best || _queueBefore(item, best)) best = item;
+      }
+      if (!best) break;
+      const item = best;
+      _apiQueue.splice(_apiQueue.indexOf(item), 1);
       _apiActive += 1;
       if (item.media) _mediaActive += 1;
-      Promise.resolve().then(item.run).then(item.resolve, item.reject).finally(() => {
+      let released = false;
+      // 大きい本文は、ヘッダーが届いた時点で枠を返す（本文の受信中に他の要求を止めない）。
+      const release = () => {
+        if (released) return;
+        released = true;
         _apiActive -= 1;
         if (item.media) _mediaActive -= 1;
         _drainApiQueue();
-      });
+      };
+      Promise.resolve().then(() => item.run(release)).then(item.resolve, item.reject).finally(release);
     }
   }
-  function _queueApi(run, media) {
+  function _queueApi(run, media, control) {
     return new Promise((resolve, reject) => {
-      _apiQueue.push({ run, media, resolve, reject });
+      if (control?.cancelled?.()) {
+        reject(new DOMException('Dropboxの要求を取り消しました', 'AbortError'));
+        return;
+      }
+      _apiQueue.push({ run, media, resolve, reject, control: control || null, seq: ++_apiSeq });
       _drainApiQueue();
     });
+  }
+  // 待ち列の制御: priority（API_PRIORITY）と、送る前の取り消し判定（signal または cancelled）。
+  // 実行中の要求は取り消さない（結果は記憶・端末保存で再利用される）。
+  function _queueControl(options) {
+    if (options?.queueControl) return options.queueControl;
+    const priority = Number(options?.priority);
+    const signal = options?.signal;
+    if (!Number.isFinite(priority) && !signal) return null;
+    return {
+      priority: Number.isFinite(priority) ? priority : API_PRIORITY.THUMBNAIL,
+      cancelled: () => !!signal?.aborted,
+    };
+  }
+  // 待っている要求の順位を上げる（先読み中の画像を開いた時など）。
+  function promoteQueued(control, priority) {
+    if (!control) return;
+    const value = Number(priority);
+    if (Number.isFinite(value) && value < _queuePriority({ control })) control.priority = value;
+    _drainApiQueue();
   }
 
 
@@ -992,14 +1051,14 @@
     return Math.min(500 * (2 ** attempt), 4000);
   }
 
-  async function _fetchDropboxWithRetry(label, fetcher, media) {
+  async function _fetchDropboxWithRetry(label, fetcher, media, control) {
     const generation = _apiSessionGeneration;
-    return _queueApi(() => _fetchDropboxAttempts(label, async () => {
+    return _queueApi(release => _fetchDropboxAttempts(label, async () => {
       if (generation !== _apiSessionGeneration) throw new DOMException('Dropboxの接続先が変更されました', 'AbortError');
-      const response = await fetcher();
+      const response = await fetcher(release);
       if (generation !== _apiSessionGeneration) throw new DOMException('Dropboxの接続先が変更されました', 'AbortError');
       return response;
-    }), !!media);
+    }), !!media, control);
   }
 
   async function _fetchDropboxAttempts(label, fetcher) {
@@ -1155,7 +1214,7 @@
           'Content-Type': 'application/json',
         }, options, session),
         body: body == null ? 'null' : JSON.stringify(body),
-      }), _isMediaRead(route, body?.path));
+      }), _isMediaRead(route, body?.path), _queueControl(options));
       if (response.ok) {
         if (/^files\/(?:create_folder|delete|move|copy|restore)/.test(route)) _invalidateReadFolders([body?.path, body?.from_path, body?.to_path], options);
         let payload = null;
@@ -1211,7 +1270,7 @@
           'Content-Type': 'application/json',
         }, options, session),
         body: JSON.stringify({ entries: entries || [] }),
-      }), true);
+      }), true, _queueControl(options));
       if (response.ok) {
         let payload = null;
         try { payload = await response.json(); } catch {}
@@ -1240,8 +1299,18 @@
         'Dropbox-API-Arg': _jsonHeaderValue(arg || {}),
         ...(requestInit.headers || {}),
       }, options, session);
-      const response = await _fetchDropboxWithRetry(route, async () => {
+      const response = await _fetchDropboxWithRetry(route, async release => {
         const result = await fetch('https://content.dropboxapi.com/2/' + String(route || '').replace(/^\/+/, ''), requestInit);
+        // M-028: 大きい本文（動画・大きい画像）は、ヘッダーが届いたら枠を返し、本文は枠の外で受け取る。
+        // 以前は30MBの動画1本が本文を受け取り終えるまで画像の枠の半分を占め、サムネイルや表示中の画像が後ろに並んだ。
+        if (result.ok && route === 'files/download' && typeof release === 'function') {
+          let size = 0;
+          try { size = Number(JSON.parse(result.headers.get('dropbox-api-result') || '{}')?.size) || 0; } catch (_) {}
+          if (size >= LARGE_DOWNLOAD_BYTES) {
+            release();
+            return result;
+          }
+        }
         // Keep the slot until the download body finishes, not just its headers.
         if (result.ok && (route === 'files/download' || route === 'files/get_thumbnail_v2')) {
           // A Response backed by a Blob asks WebKit to read an internal blob
@@ -1269,7 +1338,7 @@
           return new Response(new Blob(chunks), { status: result.status, statusText: result.statusText, headers: result.headers });
         }
         return result;
-      }, _isMediaRead(route, arg?.path));
+      }, _isMediaRead(route, arg?.path), _queueControl(options));
       if (response.ok) {
         if (/^files\/(?:upload|upload_session\/finish)/.test(route)) _invalidateReadFolders(arg?.path || arg?.commit?.path, options);
         return _rememberResponseAccount(response, session);
@@ -1286,6 +1355,24 @@
       });
     }
     throw new Error('Dropboxへもう一度接続してください');
+  }
+
+  // M-028: 同じオリジンの中継（sw.js）が、範囲指定（Range）を付けて files/download を読むための要求の中身。
+  // 一時リンク（get_temporary_link）は公開されるリンクで、仕様上ブラウザでの直接表示に使うべきでないため使わない。
+  // 接続の鍵は同じオリジンの中継にだけ渡し、URLには入れない。401の後は refresh を付けて呼ばれ、鍵を取り直す。
+  async function contentDownloadRequest(arg, options) {
+    if (options?.refresh) {
+      const current = await getSession();
+      if (hasConnection(current)) await refreshSession(current.appKey);
+    }
+    const session = await getValidSession();
+    const token = _accessTokenForSession(session, options?.expectedAccountId);
+    if (!token) throw new Error('Dropboxへもう一度接続してください');
+    const headers = await _fileApiHeaders('files/download', {
+      Authorization: 'Bearer ' + token,
+      'Dropbox-API-Arg': _jsonHeaderValue(arg || {}),
+    }, options, session);
+    return { url: 'https://content.dropboxapi.com/2/files/download', headers };
   }
 
   async function getCurrentAccount(refresh) {
@@ -1349,6 +1436,7 @@
     hasConnection,
     getValidSession,
     getValidAccessToken,
+    contentDownloadRequest,
     getResponseAccountId,
     clearSession,
     clearPending,
@@ -1361,6 +1449,8 @@
     waitForFilesChange,
     apiContent,
     apiThumbnailBatch,
+    API_PRIORITY,
+    promoteQueued,
     readFolderEntries: _readFolderEntries,
     isMissingReadPath: _isMissingReadPath,
     getCurrentAccount,

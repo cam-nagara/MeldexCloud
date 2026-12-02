@@ -781,7 +781,26 @@
   }
 
   function _clearStripMarkers(strip) {
+    strip._meldexDropMark?.clear();
     strip.querySelectorAll('.gb-tab-drop-before,.gb-tab-drop-after').forEach(el => el.classList.remove('gb-tab-drop-before', 'gb-tab-drop-after'));
+  }
+
+  // dragover 用: 挿入位置の前のタブ。タブの矩形はドロップ先に入った時とスクロール・寸法変更の後だけ読む（M-027）
+  function _stripTabBefore(strip, clientX) {
+    const els = [...strip.querySelectorAll(':scope > .gb-tab')];
+    const rectOf = el => (typeof MeldexDnD !== 'undefined' && MeldexDnD.cachedRect ? MeldexDnD.cachedRect(el) : el.getBoundingClientRect());
+    const before = els.find(el => { const r = rectOf(el); return clientX < r.left + r.width / 2; }) || null;
+    return { before, last: els.at(-1) || null };
+  }
+
+  // 挿入位置の印。今付けているタブだけを外して付け替え、同じなら何も書かない（文書・タブ行全体を探して外さない）
+  function _setStripMarker(strip, element, className) {
+    if (!strip._meldexDropMark && typeof MeldexDnD !== 'undefined' && MeldexDnD.createDropMark) {
+      strip._meldexDropMark = MeldexDnD.createDropMark();
+    }
+    if (strip._meldexDropMark) { strip._meldexDropMark.set(element, className); return; }
+    _clearStripMarkers(strip);
+    if (element && className) element.classList.add(className);
   }
 
   function _insertIndexAt(strip, clientX) {
@@ -857,10 +876,8 @@
       if (!kinds.own && !kinds.main && !kinds.node) return;
       event.preventDefault(); event.stopPropagation();
       event.dataTransfer.dropEffect = kinds.own || kinds.main ? 'move' : 'copy';
-      _clearStripMarkers(strip);
-      const els = [...strip.querySelectorAll(':scope > .gb-tab')];
-      const before = els.find(el => { const r = el.getBoundingClientRect(); return event.clientX < r.left + r.width / 2; });
-      if (before) before.classList.add('gb-tab-drop-before'); else els.at(-1)?.classList.add('gb-tab-drop-after');
+      const { before, last } = _stripTabBefore(strip, event.clientX);
+      _setStripMarker(strip, before || last, before ? 'gb-tab-drop-before' : last ? 'gb-tab-drop-after' : '');
     });
     strip.addEventListener('dragleave', event => {
       if (strip.contains(event.relatedTarget)) return;

@@ -1,3 +1,59 @@
+  } else {
+    await _fileLockApi('/file-lock?path=' + encodeURIComponent(path), { method: 'DELETE' });
+  }
+  await _ensureLocksLoaded({ force: true });
+  await refreshOutliner();
+  if (typeof refreshVisibleFolderLockState === 'function') refreshVisibleFolderLockState();
+  return true;
+}
+
+function pushOutlinerFileLockHistory(path, beforeSnapshot, afterSnapshot) {
+  if (typeof historyPush !== 'function') return false;
+  if (_sameFileLockHistorySnapshot(beforeSnapshot, afterSnapshot)) return false;
+  const label = afterSnapshot ? 'フォルダツリー: 編集ロック' : 'フォルダツリー: 編集ロック解除';
+  historyPush(
+    label,
+    () => _restoreFileLockHistorySnapshot(path, beforeSnapshot),
+    () => _restoreFileLockHistorySnapshot(path, afterSnapshot),
+    // 共通の履歴に積む（フォルダツリーの移動・削除と同じ）。以前の専用の範囲はどの画面の Ctrl+Z からも届かず、
+    // 編集ロックを取り消せなかった（2026-11-22 M-014 フォルダツリー網羅テスト）。
+    '',
+    path || ''
+  );
+  return true;
+}
+
+async function toggleItemLock(path) {
+  try {
+    if (isSystemLockedItem(path)) return false;
+    if (_isFileLockSystemExcluded(path)) {
+      if (typeof showStatus === 'function') showStatus('システムフォルダは編集ロックできません', true);
+      return false;
+    }
+    await _ensureRoleLoaded();
+    if (!isFileLockOwner()) {
+      if (typeof showStatus === 'function') showStatus('編集ロックの設定は管理者のみ可能です', true);
+      return false;
+    }
+    await _ensureLocksLoaded();
+    const locked = isItemLocked(path);
+    const before = _fileLockHistorySnapshot(path);
+    if (locked) {
+      await _fileLockApi('/file-lock?path=' + encodeURIComponent(path), { method: 'DELETE' });
+    } else {
+      // ダイアログ禁止原則: window.prompt は使わない。
+      // 編集ロックの理由は任意であり、後から付箋アノテート・履歴ノートで補足できるため、
+      // ロック取得時点では空でセットし、必要なら後段で編集する運用にする。
+      await _fileLockApi('/file-lock', {
+        method: 'PUT',
+        body: JSON.stringify({ path, file_id: (typeof _pathToFileId === 'function' && _pathToFileId(path)) || '', reason: '' }),
+      });
+    }
+    await _ensureLocksLoaded({ force: true });
+    const after = _fileLockHistorySnapshot(path);
+    pushOutlinerFileLockHistory(path, before, after);
+    await refreshOutliner();
+    window.MeldexFileLockBadge?.refreshAll?.();
     return true;
   } catch (error) {
     const message = error?.message ? String(error.message) : '更新に失敗しました';
@@ -832,7 +888,7 @@ function createTreeNodeFromBrowse(item, rootPath) {
     if (typeof _folderCanAcceptOsDrop === 'function' && _folderCanAcceptOsDrop(e, item)) {
       e.preventDefault(); e.stopPropagation();
       e.dataTransfer.dropEffect = 'copy';
-      clearDragIndicators(); row.classList.add('drag-over-inside');
+      _outlinerMarkDropRow(row, 'inside');
       (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.showDropHint?.(e, { operation: 'import' });
       _scheduleOutlinerDragExpand(row, toggle, 'inside');
       return;
@@ -842,59 +898,3 @@ function createTreeNodeFromBrowse(item, rootPath) {
       if (item.type === 'database' || item.type === 'board') {
         e.preventDefault();
         e.dataTransfer.dropEffect = e.ctrlKey || e.metaKey ? 'copy' : 'move';
-        clearDragIndicators();
-        row.classList.add('drag-over-inside');
-      }
-      return;
-    }
-    e.preventDefault();
-    e.stopPropagation();
-    if (!draggedNode) {
-      const externalItems = _outlinerExternalDragItems(e);
-      const bridgeCandidate = typeof MeldexDnD !== 'undefined' && MeldexDnD.hasDropKind(e, 'node');
-      const position = _outlinerRowDropPosition(e, row, item);
-      const target = _outlinerRowDropTarget(div, item, position, rootPath);
-      clearDragIndicators();
-      const hint = (externalItems.length || bridgeCandidate) && target ? showRowDropHint(e, position, externalItems, false) : null;
-      if ((!externalItems.length && !bridgeCandidate) || !target || (e.altKey && position !== 'inside') || isItemLocked(target.path)
-          || hint?.blocked
-          || externalItems.some(source => (source.type === 'entity' && !(position === 'inside' && isDB)) || (source.linked && !e.altKey) || source.path === item.path
-            || _treeNodeIsAncestor({ _nodeData: source }, { _nodeData: target }))) {
-        e.dataTransfer.dropEffect = 'none';
-        if (!hint?.blocked && target && (externalItems.length || bridgeCandidate)) {
-          (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.showDropHint?.(e, { operation: 'blocked', blocked: true,
-            reason: isItemLocked(target.path) ? '編集ロック中のため、ここには置けません'
-              : externalItems.some(source => source.linked) ? 'リンクファイルは移動できません（Alt＋ドラッグで別のフォルダにもリンクファイルを作れます）'
-                : externalItems.some(source => source.type === 'entity') ? 'シートのトピックはフォルダへ移動できません（シート・ボードへドロップすると配置できます）'
-                  : 'ここには置けません' });
-        }
-        _cancelOutlinerDragExpand(row);
-        return;
-      }
-      e.dataTransfer.dropEffect = e.altKey ? 'link' : 'move';
-      row.classList.add('drag-over-' + position);
-      _scheduleOutlinerDragExpand(row, toggle, position);
-      return;
-    }
-    if ((draggedNodes || [draggedNode]).some(node => node?._nodeData?.type === 'entity')) {
-      e.dataTransfer.dropEffect = 'none';
-      clearDragIndicators();
-      (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.showDropHint?.(e, { operation: 'blocked', blocked: true, reason: 'シートのトピックはフォルダツリー内へ移動できません' });
-      return;
-    }
-    // Ctrl+ドラッグ中はツリー内移動を行わない（ペインで開く操作に委ねる）
-    if (e.ctrlKey) { e.dataTransfer.dropEffect = 'copy'; (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.hideDropHint?.(); return; }
-    // ドラッグ中のノード自体（複数選択含む）へのドロップを防止
-    if (draggedNodes && draggedNodes.includes(div) || draggedNode === div) { (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.hideDropHint?.(); return; }
-    e.dataTransfer.dropEffect = e.altKey && !e.shiftKey ? 'link' : 'move';
-    clearDragIndicators();
-    const internalSources = (draggedNodes || [draggedNode]).map(node => node?._nodeData).filter(Boolean);
-
-    if (item._form_parent_path) {
-      row.classList.add('drag-over-inside');
-      showRowDropHint(e, 'inside', internalSources, true);
-      _cancelOutlinerDragExpand(row);
-      return;
-    }
-
-    const position = _outlinerRowDropPosition(e, row, item);

@@ -586,7 +586,12 @@ function createValueElement(val, entityPath, propName, thumbSize, options = {}) 
     };
     img.addEventListener('click', (e) => {
       e.stopPropagation();
-      openImagePropertyItemInViewer({ path: imagePath, filename: v }, { entityPath, propName });
+      const fileItem = [{ path: imagePath, filename: v }];
+      if (typeof openImagePropertyItemFromClick === 'function') openImagePropertyItemFromClick(fileItem, 0, { entityPath, propName, sourceEl: img });
+      else openImagePropertyItemInViewer(fileItem[0], { entityPath, propName });
+    });
+    img.addEventListener('contextmenu', (e) => {
+      if (typeof showImagePropertyOpenMenu === 'function') showImagePropertyOpenMenu(e, [{ path: imagePath, filename: v }], 0, { entityPath, propName, sourceEl: img });
     });
     const imageHost = window.MeldexImageLoading?.createHost?.(img, {
       className: 'cell-thumbnail-host' + (thumbSize === 'large' ? ' large' : ''),

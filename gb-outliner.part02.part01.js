@@ -1219,6 +1219,82 @@ async function _outlinerPostCopyWithPreview(route, body, item, options = {}) {
   }
 }
 
+// ---- 複数の複製・貼り付けのコピーをまとめて送る（M-029 方針9。移動の move-batch と同じ考え方） ----
+// 以前は複製を2件ずつ /outliner/duplicate、貼り付けのコピーを1件ずつ /outliner/save-as で送り、
+// 1件ごとに編集ロックの取得・解除と表示の更新が走っていた（複製20件で約60回の要求・4.4秒）。
+// 2件以上は /outliner/copy-batch へまとめる。サーバーは1件の要求と同じ処理を項目ごとに通し、結果を項目ごとに返す
+// （ある項目の失敗は他へ影響しない）。項目ごとの operation_id は1件の要求と同じ作り方なので、応答を受け取れな
+// かった項目の再試行は同じ記録を引き継ぐ。Cloud・ブラウザ内保存・まとめての経路が無い古い本体は従来どおり。
+const OUTLINER_COPY_BATCH_CHUNK = 100;
+let _outlinerCopyBatchUnsupported = false;
+
+function _outlinerCopyBatchUsable() {
+  const runtime = window.MeldexRuntimeAdapter;
+  return !_outlinerCopyBatchUnsupported && typeof apiPost === 'function'
+    && runtime?.isDropboxMode?.() !== true && runtime?.isBrowserDataMode?.() !== true && runtime?.isPwaMode?.() !== true;
+}
+
+function _outlinerCopyBatchError(entry) {
+  const detail = entry?.detail;
+  const text = typeof detail === 'string' ? detail
+    : String(detail?.message || detail?.detail || (detail ? JSON.stringify(detail) : '') || 'コピーできませんでした');
+  const error = new Error(text);
+  error.status = Number(entry?.status) || 500;
+  error.userMessage = text;
+  error.payload = { detail };
+  return error;
+}
+
+// operation: 'duplicate'（同じフォルダへ複製）か 'save-as'（destFolder へ貼り付けのコピー）。
+// 戻り値: targets と同じ順の [{ target, res } | { target, error }]。まとめて送れない時は null（呼び出し側が1件ずつ送る）。
+async function _outlinerPostCopyBatch(operation, targets, destFolder) {
+  const list = Array.from(targets || []);
+  if (list.length < 2 || !_outlinerCopyBatchUsable()) return null;
+  const route = operation === 'save-as' ? '/outliner/save-as' : '/outliner/duplicate';
+  const outcomes = [];
+  for (let start = 0; start < list.length; start += OUTLINER_COPY_BATCH_CHUNK) {
+    const chunk = list.slice(start, start + OUTLINER_COPY_BATCH_CHUNK);
+    const prepared = chunk.map(target => {
+      const body = operation === 'save-as' ? { path: target.path, dest_folder: destFolder } : { path: target.path };
+      return window.MeldexStableCopyOperationIds?.prepare?.(route, body)
+        || { body: { ...body, operation_id: crypto.randomUUID() }, key: '' };
+    });
+    let payload;
+    try {
+      payload = await apiPost('/outliner/copy-batch', {
+        operation, ...(operation === 'save-as' ? { dest_folder: destFolder } : {}),
+        items: prepared.map(entry => ({ path: entry.body.path, operation_id: entry.body.operation_id })),
+      }, { silentError: true });
+    } catch (error) {
+      if (!outcomes.length && [404, 405].includes(Number(error?.status))) {
+        // まとめての経路が無い本体（古い版・単独アプリ）: 1件ずつ送る
+        _outlinerCopyBatchUnsupported = true;
+        return null;
+      }
+      // 応答を受け取れなかった（通信の中断・時間切れ）。一部は作られたかもしれない。operation_id は残すので、
+      // 同じ項目の再試行は同じ記録を引き継ぐ（二重に作らない）。
+      const uncertain = new Error('コピーの結果を確認できませんでした。一覧を読み直して状態を確認してください'
+        + (error?.message ? `（${error.message}）` : ''));
+      uncertain.status = Number(error?.status) || 0;
+      uncertain.userMessage = uncertain.message;
+      chunk.forEach(target => outcomes.push({ target, error: uncertain }));
+      continue;
+    }
+    const results = Array.isArray(payload?.results) ? payload.results : [];
+    chunk.forEach((target, index) => {
+      const row = results.length === chunk.length ? results[index] : null;
+      if (row?.ok) {
+        window.MeldexStableCopyOperationIds?.complete?.(prepared[index].key);
+        outcomes.push({ target, res: row.value || { ok: true, new_path: row.new_path, new_name: row.new_name } });
+      } else {
+        outcomes.push({ target, error: row ? _outlinerCopyBatchError(row)
+          : Object.assign(new Error('コピーの結果を確認できませんでした。一覧を読み直して状態を確認してください'), { status: 0 }) });
+      }
+    });
+  }
+  return outcomes;
+}
+
 async function _outlinerDuplicateItems(items, options = {}) {
   const result = { ok: 0, failed: 0, error: null, created: [] };
   // 複製を取り消せるようにする（作ったものをゴミ箱へ移す。2026-11-21 ユーザー決定の「作る操作は取り消せる」。
@@ -1229,10 +1305,12 @@ async function _outlinerDuplicateItems(items, options = {}) {
   const reservation = typeof historyReserve === 'function' ? historyReserve('複製', historyScope) : null;
   try {
   const targets = Array.from(items || []);
-  for (let offset = 0; offset < targets.length; offset += 2) {
+  // 2件以上はまとめて1回で送る（M-029 方針9）。まとめて送れない時は従来どおり2件ずつ。
+  const batched = typeof _outlinerPostCopyBatch === 'function' ? await _outlinerPostCopyBatch('duplicate', targets) : null;
+  for (let offset = 0; offset < targets.length; offset += batched ? targets.length : 2) {
     const copyOptions = targets.length - offset > 1 && window.MeldexOsFileIntake?.isSupported?.() === true
       ? { ...options, nativeCopySnapshotGroup: crypto.randomUUID() } : options;
-    const outcomes = await Promise.all(targets.slice(offset, offset + 2).map(async target => {
+    const outcomes = batched || await Promise.all(targets.slice(offset, offset + 2).map(async target => {
       try { return { target, res: await _outlinerPostCopyWithPreview('/outliner/duplicate', { path: target.path }, target, copyOptions) }; }
       catch (error) { return { target, error }; }
     }));
@@ -1757,7 +1835,7 @@ async function deleteOutlinerTreeSelection() {
         showStatus('削除対象が見つからなかったため、表示を更新しました', true);
         loadOutliner();
       }
-  
+
   } catch (error) {
     if (typeof console !== 'undefined') console.error('[outliner] 削除に失敗', error);
     _outlinerReportFailure('削除に失敗しました', error);

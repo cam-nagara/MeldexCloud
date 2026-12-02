@@ -350,6 +350,7 @@
   flex: 1 1 auto;
   min-width: 0;
 }
+.db-card-props-avatar-select { width: 120px; min-width: 0; max-width: 50%; }
 .db-card-props-number-input {
   width: 64px;
   min-width: 64px;

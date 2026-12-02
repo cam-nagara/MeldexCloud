@@ -1044,6 +1044,61 @@ function _outlinerExternalDragItems(event, payloadOverride) {
     && _treeNodeIsAncestor({ _nodeData: parent }, { _nodeData: row })));
 }
 
+// dragover 用のドラッグ内容（M-027）。同じ文字列・同じ保持オブジェクトなら、読み直さずに前回の結果を使う。
+const _outlinerOverItemsMemo = { raw: null, payload: null, items: null };
+const _outlinerInternalSourcesMemo = { nodes: null, node: null, sources: null };
+function _outlinerExternalDragItemsForOver(event) {
+  let raw = '';
+  try { raw = event?.dataTransfer?.getData?.('application/x-meldex-node') || ''; } catch { raw = ''; }
+  const payload = raw ? null : (window._gbFolderViewDragPayload || null);
+  const memo = _outlinerOverItemsMemo;
+  if (memo.items && memo.raw === raw && memo.payload === payload) return memo.items;
+  let parsed = null;
+  if (raw) { try { parsed = JSON.parse(raw); } catch { parsed = null; } }
+  const items = Object.freeze(_outlinerExternalDragItems(event, parsed || payload));
+  memo.raw = raw; memo.payload = payload; memo.items = items;
+  return items;
+}
+function _outlinerInternalSourcesForOver() {
+  const memo = _outlinerInternalSourcesMemo;
+  const nodes = typeof draggedNodes !== 'undefined' ? draggedNodes : null;
+  const node = typeof draggedNode !== 'undefined' ? draggedNode : null;
+  if (memo.sources && memo.nodes === nodes && memo.node === node && (!nodes || memo.length === nodes.length)) return memo.sources;
+  memo.nodes = nodes; memo.node = node; memo.length = nodes ? nodes.length : 0;
+  memo.sources = Object.freeze((nodes || [node]).map(entry => entry?._nodeData).filter(Boolean));
+  return memo.sources;
+}
+function _outlinerForgetOverItems() {
+  _outlinerOverItemsMemo.raw = null; _outlinerOverItemsMemo.payload = null; _outlinerOverItemsMemo.items = null;
+  _outlinerInternalSourcesMemo.nodes = null; _outlinerInternalSourcesMemo.node = null; _outlinerInternalSourcesMemo.sources = null;
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  ['dragstart', 'dragend', 'drop'].forEach(type => document.addEventListener(type, _outlinerForgetOverItems, true));
+}
+
+// ツリーの行のドロップ先の印（上の線・下の線・枠）。今付けている行だけを外して付け替える（M-027）。
+// position が空なら外す。他の処理が clearDragIndicators で外した時も、次の dragover で付け直す。
+let _outlinerDropRowMark = null;
+function _outlinerMarkDropRow(row, position) {
+  if (!_outlinerDropRowMark && typeof MeldexDnD !== 'undefined' && MeldexDnD.createDropMark) {
+    _outlinerDropRowMark = MeldexDnD.createDropMark();
+  }
+  const className = position ? 'drag-over-' + position : '';
+  if (_outlinerDropRowMark) {
+    // 家フォルダの枠（clearDragIndicators と同じ後始末）。インラインの値を読むだけなのでレイアウトは起きない
+    const home = document.getElementById('body-home');
+    if (home && home.style.outline) home.style.outline = '';
+    _outlinerDropRowMark.set(row, className);
+    return;
+  }
+  clearDragIndicators();
+  if (row && className) row.classList.add(className);
+}
+function _outlinerClearDropRow(row) {
+  if (_outlinerDropRowMark && (!row || _outlinerDropRowMark.element === row)) _outlinerDropRowMark.clear();
+  row?.classList.remove('drag-over-above', 'drag-over-below', 'drag-over-inside');
+}
+
 // ドロップ位置の判定（UI共通ルール §19 ツリーD&D）:
 // - フォルダ・シート（中へ入れられる行）だけが 'inside'（行を囲む枠）になる。
 //   上25%=上の線 / 中央=枠 / 下25%=下の線。展開中は下側も枠にする
@@ -1052,7 +1107,8 @@ function _outlinerExternalDragItems(event, payloadOverride) {
 function _outlinerRowDropPosition(event, row, item) {
   const container = item.type === 'folder' || item.type === 'database';
   if (item._isRoot || item._form_parent_path || (event.altKey && container)) return 'inside';
-  const rect = row.getBoundingClientRect();
+  // 行の矩形はドロップ先に入った時とスクロール・寸法変更の後だけ読む（M-027）
+  const rect = typeof MeldexDnD !== 'undefined' && MeldexDnD.cachedRect ? MeldexDnD.cachedRect(row) : row.getBoundingClientRect();
   const fraction = (event.clientY - rect.top) / Math.max(1, rect.height);
   if (container) {
     const expanded = row.querySelector(':scope > .tree-toggle')?.dataset?.expanded === 'true';

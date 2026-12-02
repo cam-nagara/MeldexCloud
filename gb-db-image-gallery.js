@@ -534,6 +534,100 @@ function _imagePropOpenPath(item) {
   return '';
 }
 
+// 画像列の画像・動画を押した時は、ビューワーを開かずにその場で拡大表示する（2026-12-02）。
+// 同じ値の画像・動画は ← → で切り替える。PDF・その他のファイルは従来どおりビューワー（開き先の設定どおり）で開く。
+// ブラウザがそのまま表示できない画像（PSD・TIFF・HEIC・CLIP等）は、変換して表示できるビューワーで開く
+const _IMAGE_PROP_NON_BROWSER_EXTS = new Set(['psd', 'psb', 'tif', 'tiff', 'heic', 'heif', 'clip', 'kra', 'xcf', 'ai', 'eps',
+  'raw', 'cr2', 'cr3', 'nef', 'arw', 'dng', 'orf', 'rw2', 'tga', 'dds', 'exr', 'hdr', 'jxl']);
+
+function _imagePropLightboxKind(item) {
+  const kind = _attachmentKind(item);
+  if (kind === 'video') return kind;
+  if (kind !== 'image') return '';
+  const source = String(item?.path || item?.filename || item?.src || item?.url || '').split(/[?#]/)[0];
+  const name = source.split(/[\\/]/).pop() || '';
+  const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+  return _IMAGE_PROP_NON_BROWSER_EXTS.has(ext) ? '' : 'image';
+}
+
+function _imagePropLightboxEntries(items) {
+  return (Array.isArray(items) ? items : []).map(item => ({ item, kind: _imagePropLightboxKind(item) }))
+    .filter(entry => entry.kind === 'image' || entry.kind === 'video');
+}
+
+function openImagePropertyItemsInLightbox(items, index, options = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const target = list[index] || list[0];
+  if (!target || !window.MeldexMediaLightbox?.open) return false;
+  const targetKind = _imagePropLightboxKind(target);
+  if (targetKind !== 'image' && targetKind !== 'video') return false;
+  const entries = _imagePropLightboxEntries(list);
+  const at = Math.max(0, entries.findIndex(entry => entry.item === target));
+  return window.MeldexMediaLightbox.open({
+    index: at,
+    returnFocus: options.sourceEl || null,
+    items: entries.map(({ item, kind }) => kind === 'video' ? {
+      kind,
+      src: _imageSrc({ ...item, thumb_url: '', thumb: '', preview_url: '', preview_src: '' }, false),
+      poster: _imageSrc(item, true) || '',
+      label: item.caption || item.filename || '',
+    } : {
+      kind,
+      src: _imageSrc(item, false),
+      fallbackSrc: _imageSrc(item, true),
+      label: item.caption || item.filename || '',
+    }),
+  });
+}
+
+function openImagePropertyItemFromClick(items, index, options = {}) {
+  const list = Array.isArray(items) ? items : [];
+  if (openImagePropertyItemsInLightbox(list, index, options)) return true;
+  return openImagePropertyItemInViewer(list[index] || list[0], options);
+}
+
+// 画像列の画像の右クリック: 拡大表示、メインパネル・サブパネルのビューワーで開く
+function showImagePropertyOpenMenu(event, items, index, options = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const item = list[index] || list[0];
+  if (!item || !window.MeldexContextMenuUI?.openAt) return false;
+  event?.preventDefault?.();
+  event?.stopPropagation?.();
+  const kind = _imagePropLightboxKind(item);
+  const source = options.sourceEl || event?.target || null;
+  const canUseRightSidebar = typeof GBPaneBridge === 'undefined' || typeof GBPaneBridge.canUseRightSidebarTools !== 'function'
+    || typeof GBPaneBridge.surfaceOf !== 'function'
+    || GBPaneBridge.canUseRightSidebarTools(GBPaneBridge.surfaceOf(source));
+  const openOptions = { ...options };
+  delete openOptions.sourceEl;
+  const menuItems = [];
+  if (kind === 'image' || kind === 'video') {
+    menuItems.push({ label: '拡大表示', icon: 'maximize2', e2eId: 'image-prop-context-lightbox',
+      action: () => openImagePropertyItemsInLightbox(list, index, options) });
+  }
+  menuItems.push({ label: 'メインパネルで開く', icon: 'panelTop', e2eId: 'image-prop-context-open-main',
+    action: () => openImagePropertyItemInViewer(item, { ...openOptions, targetPanel: 'main' }) });
+  if (canUseRightSidebar) {
+    menuItems.push({ label: 'サブパネルで開く', icon: 'panelRight', e2eId: 'image-prop-context-open-subpanel',
+      action: () => openImagePropertyItemInViewer(item, { ...openOptions, targetPanel: 'right-sidebar' }) });
+  }
+  // 以前の行メニューの末尾にあった「Googleで画像検索」も残す（画像のみ）
+  const shownImg = event?.target?.closest?.('img') || source?.querySelector?.('img');
+  const imageUrl = kind === 'image' && shownImg ? (() => {
+    try { return new URL(shownImg.currentSrc || shownImg.src, location.href).href; } catch { return ''; }
+  })() : '';
+  if (imageUrl) {
+    menuItems.push({ type: 'separator' });
+    menuItems.push({ label: 'Googleで画像検索', icon: 'scanSearch', e2eId: 'image-prop-context-google', action: () => {
+      const win = window.open('https://www.google.com/searchbyimage?image_url=' + encodeURIComponent(imageUrl), '_blank', 'noopener');
+      if (win) win.opener = null;
+    } });
+  }
+  window.MeldexContextMenuUI.openAt({ x: event?.clientX || 0, y: event?.clientY || 0, ariaLabel: '画像の開き方',
+    e2eId: 'image-prop-context-menu', items: menuItems });
+  return true;
+}
+
 function openImagePropertyItemInViewer(item, options = {}) {
   const sheetContext = options.entityPath && options.propName ? window.MeldexViewerSheetContext?.create?.({
     item,
@@ -651,15 +745,22 @@ function createImagePropertyValueElement(val, entityPath, propName, thumbSize, p
       showStatus(err?.message || '画像追加に失敗しました', true);
     }
   });
+  const thumbIndexOf = (e) => {
+    const thumb = e.target?.closest?.('.gb-image-thumb');
+    const idx = thumb && wrap.contains(thumb) ? parseInt(thumb.dataset.imageIndex || '0', 10) : 0;
+    return Number.isFinite(idx) && items[idx] ? idx : 0;
+  };
   wrap.addEventListener('click', (e) => {
     e.stopPropagation();
     if (!items.length) return;
-    const thumb = e.target?.closest?.('.gb-image-thumb');
-    const idx = thumb && wrap.contains(thumb) ? parseInt(thumb.dataset.imageIndex || '0', 10) : 0;
-    const item = items[Number.isFinite(idx) ? idx : 0] || items[0];
-    if (!openImagePropertyItemInViewer(item, { entityPath, propName, ctx: options.ctx })) {
+    if (!openImagePropertyItemFromClick(items, thumbIndexOf(e), { entityPath, propName, ctx: options.ctx, sourceEl: wrap })) {
       showStatus('画像を開けませんでした', true);
     }
+  });
+  // 右クリックは行のメニューではなく、画像の開き方（拡大表示・メインパネル・サブパネル）を選ぶメニュー
+  wrap.addEventListener('contextmenu', (e) => {
+    if (!items.length || !e.target?.closest?.('.gb-image-thumb')) return;
+    showImagePropertyOpenMenu(e, items, thumbIndexOf(e), { entityPath, propName, ctx: options.ctx, sourceEl: wrap });
   });
   return wrap;
 }

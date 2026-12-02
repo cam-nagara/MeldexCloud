@@ -9,7 +9,10 @@
   const shown = element => element?.isConnected && element.getClientRects().length > 0;
   let highlighted = null;
   function clearHighlight() {
-    highlighted?.removeAttribute('data-meldex-external-drop-active');
+    // 外部ファイルの枠を出していない時は何もしない。以前は Meldex 内のドラッグでも dragleave のたびに
+    // 共通の枠を隠し、次の dragover で出し直していた（M-027。要素の境界を越えるたびに枠が点滅し書き込みが増える）
+    if (!highlighted) return;
+    highlighted.removeAttribute('data-meldex-external-drop-active');
     if (typeof MeldexDnD !== 'undefined') MeldexDnD.hideDropIndicator?.(highlighted);
     highlighted = null;
   }

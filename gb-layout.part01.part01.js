@@ -1962,10 +1962,20 @@ const GBLayout = (() => {
     // 別ペインからのタブ移動は docking システム側が処理する
     // インジケータは DOM 要素ではなく target タブ自身の box-shadow inset で描く
     // (DOM 挿入だと bar のレイアウトが変動するため)
+    // 挿入位置の印は今付けているタブだけを付け替える。同じなら何も書かない（M-027。dragover のたびにタブ行全体を探して外さない）
+    const _dropMark = typeof MeldexDnD !== 'undefined' && MeldexDnD.createDropMark ? MeldexDnD.createDropMark() : null;
     const _clearDropMarkers = () => {
+      _dropMark?.clear();
       tabBar.querySelectorAll('.gb-tab.gb-tab-drop-before, .gb-tab.gb-tab-drop-after')
         .forEach(t => t.classList.remove('gb-tab-drop-before', 'gb-tab-drop-after'));
     };
+    const _setDropMarker = (element, className) => {
+      if (_dropMark) { _dropMark.set(element, className); return; }
+      _clearDropMarkers();
+      if (element && className) element.classList.add(className);
+    };
+    // タブの矩形はドロップ先に入った時とスクロール・寸法変更の後だけ読む
+    const _tabRect = el => (typeof MeldexDnD !== 'undefined' && MeldexDnD.cachedRect ? MeldexDnD.cachedRect(el) : el.getBoundingClientRect());
     tabBar.addEventListener('dragover', (e) => {
       if (subpanelTabStrip) return; // サブパネルのタブ列が自前で受け付ける
       const types = e.dataTransfer.types;
@@ -1990,20 +2000,16 @@ const GBLayout = (() => {
       e.dataTransfer.dropEffect = isNode && !isMainReorder ? 'copy' : 'move';
       // ペイン分割インジケータが表示中なら消す
       if (typeof GBDocking !== 'undefined') GBDocking.hideIndicator();
-      _clearDropMarkers();
       const tabEls = Array.from(tabsScroll.querySelectorAll(':scope > .gb-tab'));
-      if (!tabEls.length) return; // 空ペインは drop ハンドラ側で末尾挿入
+      if (!tabEls.length) { _setDropMarker(null, ''); return; } // 空ペインは drop ハンドラ側で末尾挿入
       // カーソル位置から挿入位置を決定
       let insertBeforeEl = null;
       for (const el of tabEls) {
-        const r = el.getBoundingClientRect();
+        const r = _tabRect(el);
         if (e.clientX < r.left + r.width / 2) { insertBeforeEl = el; break; }
       }
-      if (insertBeforeEl) {
-        insertBeforeEl.classList.add('gb-tab-drop-before');
-      } else {
-        tabEls[tabEls.length - 1].classList.add('gb-tab-drop-after');
-      }
+      if (insertBeforeEl) _setDropMarker(insertBeforeEl, 'gb-tab-drop-before');
+      else _setDropMarker(tabEls[tabEls.length - 1], 'gb-tab-drop-after');
     });
     tabBar.addEventListener('dragleave', (e) => {
       // 子要素間の dragleave で消さないように、related target が tabBar 内かチェック

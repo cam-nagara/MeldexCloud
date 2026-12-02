@@ -1,13 +1,69 @@
+        _outlinerMarkDropRow(row, 'inside');
+      }
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    // 印は今付けている行だけを付け替える。同じ行・同じ位置なら何も書かない（M-027。文書全体を探して外さない）
+    if (!draggedNode) {
+      const externalItems = _outlinerExternalDragItemsForOver(e);
+      const bridgeCandidate = typeof MeldexDnD !== 'undefined' && MeldexDnD.hasDropKind(e, 'node');
+      const position = _outlinerRowDropPosition(e, row, item);
+      const target = _outlinerRowDropTarget(div, item, position, rootPath);
+      const hint = (externalItems.length || bridgeCandidate) && target ? showRowDropHint(e, position, externalItems, false) : null;
+      if ((!externalItems.length && !bridgeCandidate) || !target || (e.altKey && position !== 'inside') || isItemLocked(target.path)
+          || hint?.blocked
+          || externalItems.some(source => (source.type === 'entity' && !(position === 'inside' && isDB)) || (source.linked && !e.altKey) || source.path === item.path
+            || _treeNodeIsAncestor({ _nodeData: source }, { _nodeData: target }))) {
+        e.dataTransfer.dropEffect = 'none';
+        _outlinerMarkDropRow(row, '');
+        if (!hint?.blocked && target && (externalItems.length || bridgeCandidate)) {
+          (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.showDropHint?.(e, { operation: 'blocked', blocked: true,
+            reason: isItemLocked(target.path) ? '編集ロック中のため、ここには置けません'
+              : externalItems.some(source => source.linked) ? 'リンクファイルは移動できません（Alt＋ドラッグで別のフォルダにもリンクファイルを作れます）'
+                : externalItems.some(source => source.type === 'entity') ? 'シートのトピックはフォルダへ移動できません（シート・ボードへドロップすると配置できます）'
+                  : 'ここには置けません' });
+        }
+        _cancelOutlinerDragExpand(row);
+        return;
+      }
+      e.dataTransfer.dropEffect = e.altKey ? 'link' : 'move';
+      _outlinerMarkDropRow(row, position);
+      _scheduleOutlinerDragExpand(row, toggle, position);
+      return;
+    }
+    if ((draggedNodes || [draggedNode]).some(node => node?._nodeData?.type === 'entity')) {
+      e.dataTransfer.dropEffect = 'none';
+      _outlinerMarkDropRow(row, '');
+      (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.showDropHint?.(e, { operation: 'blocked', blocked: true, reason: 'シートのトピックはフォルダツリー内へ移動できません' });
+      return;
+    }
+    // Ctrl+ドラッグ中はツリー内移動を行わない（ペインで開く操作に委ねる）
+    if (e.ctrlKey) { e.dataTransfer.dropEffect = 'copy'; (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.hideDropHint?.(); return; }
+    // ドラッグ中のノード自体（複数選択含む）へのドロップを防止
+    if (draggedNodes && draggedNodes.includes(div) || draggedNode === div) { (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.hideDropHint?.(); return; }
+    e.dataTransfer.dropEffect = e.altKey && !e.shiftKey ? 'link' : 'move';
+    // ドラッグ中の項目は開始時と同じ配列を使い回す（判定の使い回しが効くように）
+    const internalSources = _outlinerInternalSourcesForOver();
+
+    if (item._form_parent_path) {
+      _outlinerMarkDropRow(row, 'inside');
+      showRowDropHint(e, 'inside', internalSources, true);
+      _cancelOutlinerDragExpand(row);
+      return;
+    }
+
+    const position = _outlinerRowDropPosition(e, row, item);
     const rowHint = showRowDropHint(e, position, internalSources, true);
-    if (rowHint?.blocked) { e.dataTransfer.dropEffect = 'none'; _cancelOutlinerDragExpand(row); return; }
-    row.classList.add('drag-over-' + position);
+    if (rowHint?.blocked) { e.dataTransfer.dropEffect = 'none'; _outlinerMarkDropRow(row, ''); _cancelOutlinerDragExpand(row); return; }
+    _outlinerMarkDropRow(row, position);
     _scheduleOutlinerDragExpand(row, toggle, position);
   });
 
   row.addEventListener('dragleave', (e) => {
     if (e.relatedTarget && row.contains(e.relatedTarget)) return;
     if (!e.relatedTarget?.closest?.('.tree-row')) (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.hideDropHint?.();
-    row.classList.remove('drag-over-above', 'drag-over-below', 'drag-over-inside');
+    _outlinerClearDropRow(row);
     _cancelOutlinerDragExpand(row);
   });
 
@@ -489,6 +545,7 @@
 }
 
 function clearDragIndicators() {
+  _outlinerDropRowMark?.clear();
   const home = document.getElementById('body-home');
   if (home) home.style.outline = '';
   document.querySelectorAll('.drag-over-above,.drag-over-below,.drag-over-inside').forEach(el => {
@@ -841,60 +898,3 @@ function _scheduleOutlinerSheetProjection(container, item, pivotData, rootPath, 
         });
         vr.dropInto(container, merged);
       } else {
-        const nodes = new Map(Array.from(container.querySelectorAll(':scope > .tree-node'), node => [node._nodeData?.path, node]));
-        nodes.forEach((node, path) => {
-          if (nextPaths.has(path)) return;
-          treeSelection.remove(node);
-          if (treeSelection.lastClicked === node) treeSelection.lastClicked = container.parentElement;
-          _unregisterTreeSubtree(node);
-          node.remove();
-        });
-        // Moving an existing row to the same parent still detaches it. Keep
-        // unchanged rows in place so read-time projection preserves focus.
-        let nextNode = container.querySelector(':scope > .tree-node');
-        merged.forEach(child => {
-          const node = nodes.get(child.path) || createTreeNodeFromBrowse(child, rootPath);
-          if (node === nextNode) {
-            nextNode = node.nextElementSibling;
-            while (nextNode && !nextNode.matches('.tree-node')) nextNode = nextNode.nextElementSibling;
-          } else {
-            container.insertBefore(node, nextNode);
-          }
-        });
-      }
-      applyGlobalFilter();
-      _snapshotBaseTreeVisibility();
-      if (typeof applyTreeNameSearch === 'function') applyTreeNameSearch();
-      const selectedNode = Array.from(container.querySelectorAll(':scope > .tree-node')).find(node => node._nodeData?.path === lastClickedPath);
-      if (selectedNode) {
-        treeSelection.lastClicked = selectedNode;
-        if (restoreFocus) selectedNode.querySelector(':scope > .tree-node-row')?.focus({ preventScroll: true });
-      }
-      };
-      refresh();
-    } catch (error) {
-      console.warn('[フォルダツリー] トピック情報の後追い読込に失敗:', item.path, error);
-    }
-  }, 0);
-}
-
-// DOMからツリー構造をJSON化
-function domToTree(container) {
-  const tree = [];
-  container.querySelectorAll(':scope > .tree-node').forEach(nodeEl => {
-    const data = nodeEl._nodeData;
-    if (!data) return;
-    const childrenContainer = nodeEl.querySelector(':scope > .tree-children');
-    const node = { ...data };
-    if (childrenContainer && childrenContainer.children.length > 0) {
-      const childNodes = domToTree(childrenContainer).filter(c => c.type !== 'entity');
-      if (data.type === 'folder' || data.type === 'database') {
-        node.children = childNodes;
-
-/* === gb-outliner.part02.js === */
-      }
-    } else if (data.children) {
-      node.children = data.children;
-    }
-    if (data.type !== 'entity') {
-      tree.push(node);

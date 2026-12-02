@@ -1,3 +1,5 @@
+      const bom = original.startsWith('\uFEFF') ? '\uFEFF' : '';
+      original = original.replace(/^\uFEFF/, '');
       text = String(text).replace(/^\uFEFF/, '');
       const endings = original.match(/\r\n|\r|\n/g) || [];
       if (!endings.length) return bom + text;
@@ -896,5 +898,3 @@
             new_name: source.kind === 'file' ? _splitNameAndExt(_basename(sourcePath)).stem : _basename(sourcePath),
             file_id: _fnvFileId(sourcePath),
             relocate: { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false },
-          };
-        }

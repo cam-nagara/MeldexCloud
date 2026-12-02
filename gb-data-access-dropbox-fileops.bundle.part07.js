@@ -1,3 +1,5 @@
+      const forceOverwrite = !!(body?.force_overwrite || body?.forceOverwrite);
+      const createOnly = !!(body?.create_only || body?.createOnly);
       const explicitEtag = String(body?.if_match_etag || body?.ifMatchEtag || '').trim();
       const transportEtag = _dropboxTransportRevisionToken(body);
       if (explicitEtag && transportEtag && explicitEtag !== transportEtag) {
@@ -896,5 +898,3 @@
 /* === gb-data-access-dropbox-fileops-file-revision.js === */
 /* Dropbox Cloud file identity/revision helpers continuation (hoisted declarations used by the /file routes in part02). */
     function _preserveNoteTextFormat(text, original) {
-      const bom = original.startsWith('\uFEFF') ? '\uFEFF' : '';
-      original = original.replace(/^\uFEFF/, '');

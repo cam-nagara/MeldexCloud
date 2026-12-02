@@ -1386,6 +1386,14 @@ html.thumb-fit-contain .gb-image-gallery-card img {
 .fv-list-select-all {
   width: 16px; height: 16px; margin: 0 auto; accent-color: var(--accent); cursor: pointer;
 }
+/* 見出しの全選択は、行のチェックボックス（左の余白・行の内側 7px）と左右の位置をそろえる（2026-12-02）。
+   リストの行は2pxの境界線の内側から 7px、見出しは境界線を持たないのでその分を足す。リスト・小の行は境界線なし。 */
+:is(#folder-grid, .gb-subpanel-folder-root) .fv-list-header > .fv-list-select-all {
+  position: absolute; top: 50%; left: calc(7px + var(--fv-list-row-border-width, 2px)); transform: translateY(-50%); margin: 0;
+  /* 大きさも行のチェックボックス（16px）と同じにする（汎用の指定で14pxに縮み、中心が1pxずれていた） */
+  width: 16px; height: 16px; min-width: 16px; min-height: 16px; max-width: none; max-height: none; box-sizing: border-box;
+}
+:is(#folder-grid, .gb-subpanel-folder-root).list-layout.list-small-layout { --fv-list-row-border-width: 0px; }
 :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-item,
 :is(#folder-grid, .gb-subpanel-folder-root):not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-item {
   overflow: visible;
@@ -2125,6 +2133,12 @@ body.ann-toolbar-active .ann-note-resize-handle { pointer-events: auto; }
   padding: 12px 8px; font-size: 15px; line-height: 1.5; cursor: pointer;
 }
 .db-blog-feed-item.db-feed-post:hover { background: var(--ui-hover-bg, var(--bg2)); }
+/* アイコンを出さない設定（表示列ポップアップの「アイコン: なし」）では本文を左端から */
+.db-blog-feed-item.db-feed-post.is-no-avatar { grid-template-columns: minmax(0, 1fr); }
+/* 表示列ポップアップの「値の行数」をポストの本文・訳にも効かせる */
+.db-feed-post-text.is-line-clamped {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--db-card-prop-lines, 1); overflow: hidden;
+}
 .db-feed-post-avatar {
   width: 40px; height: 40px; border-radius: 50%; overflow: hidden; background: var(--bg3);
   display: flex; align-items: center; justify-content: center;

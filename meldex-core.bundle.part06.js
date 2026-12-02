@@ -1,3 +1,58 @@
+    };
+    document.addEventListener('click', suppressClick, true);
+    const onUp = () => {
+      delete container._cbDragState;
+      document.removeEventListener('pointerup', onUp, true);
+      document.removeEventListener('pointercancel', onUp, true);
+      // click は pointerup の後・同一タスク内で配送されるため、打ち消しは次のタスクで解除する
+      setTimeout(() => document.removeEventListener('click', suppressClick, true), 0);
+    };
+    document.addEventListener('pointerup', onUp, true);
+    document.addEventListener('pointercancel', onUp, true);
+  });
+  container.addEventListener('pointerover', (e) => {
+    if (!container._cbDragState) return;
+    const cb = e.target.closest('input[type="checkbox"]');
+    if (!cb || cb.disabled) return;
+    if (scopeSelector && !cb.closest(scopeSelector)) return;
+    if (cb.checked === container._cbDragState.checked) return;
+    cb.checked = container._cbDragState.checked;
+    cb.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+document.addEventListener('DOMContentLoaded', () => {
+  enableCheckboxDragToggle(document.body, '.modal-overlay');
+}, { once: true });
+
+// ================================================================
+// メニュー項目の共通アイコン対応表（2026-11-24）
+// メインメニュー・右クリックメニューで、同じ操作には同じアイコンを出すための単一正本。
+// 項目側でアイコンを指定していない時だけ、表示名（末尾の「...」「（N件）」等を除いた形）で引く。
+// 表にない名前（ファイル名・タグ名など利用者のデータ）には何も足さない。
+// ICONLESS は「意図してアイコンを付けない」項目（状態の選択肢・空の印）。
+// 対応表は app/tests/test_meldex_menu_icons.py が全メニュー定義と突き合わせる。
+// ================================================================
+(function () {
+  const ICONS = Object.freeze({
+    '新規作成': 'plus',
+    '検索・置換': 'replace',
+    '検索': 'search',
+    '開く': 'folderOpen',
+    '現在のフォルダを開く': 'folderOpen',
+    'Markdownファイルを開く': 'fileText',
+    'スライドショー': 'image',
+    '表示設定': 'eye',
+    'オプションを表示': 'slidersHorizontal',
+    'フォルダツリーで表示': 'folderTree',
+    'バージョン管理': 'gitBranch',
+    'バージョンを保存': 'save',
+    'パスをコピー': 'copy',
+    'リンクをコピー': 'link',
+    'URLをコピー': 'link',
+    '移動…': 'folderInput',
+    'リンクファイルを作成…': 'link',
+    '独立コピーを作成…': 'copyPlus',
+    '元ファイルを表示': 'fileSearch',
     'このリンクファイルを外す': 'unlink',
     'リンクファイルとして貼り付け': 'clipboardPaste',
     'Markdownをコピー': 'copy',

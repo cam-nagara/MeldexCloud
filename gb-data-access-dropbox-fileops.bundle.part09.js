@@ -1,3 +1,5 @@
+          };
+        }
         if (source.kind === 'directory') await flushAssetMoves();
         const entryName = _basename(sourcePath);
         // Dropbox's move_v2 with autorename:false performs the conflict check
@@ -896,5 +898,3 @@
     }
 
     if (pathname === '/trash' && method === 'GET') {
-      const provider = await _requirePwaProvider('read');
-      const items = [];

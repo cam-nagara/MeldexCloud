@@ -1084,6 +1084,9 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
   background: color-mix(in srgb, var(--ui-accent) 12%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, white 30%, transparent),
     0 4px 18px color-mix(in srgb, var(--ui-accent) 22%, transparent);
+  /* M-027: 枠は専用の層に置き、寸法を変えるのはドロップ先が変わる時だけ（見た目は変えない） */
+  will-change: transform;
+  contain: layout style;
 }
 .meldex-drop-indicator[data-kind="external"] { border-style: dashed; }
 /* 実行できないドロップ（M-024 段階2）。枠と理由の表示を危険色にする */
@@ -1093,8 +1096,12 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
 }
 .meldex-drop-indicator[data-blocked="1"] .meldex-drop-indicator-label { background: var(--ui-danger, var(--red, #e5484d)); }
 /* ドロップ前に実行する操作（カーソルの右下）。修飾キーで内容が変わる */
+/* 位置は移動の変形（transform）で書く。left/top は書き換えない（M-027） */
 .meldex-drop-hint {
   position: fixed;
+  left: 0;
+  top: 0;
+  will-change: transform;
   z-index: 2147483001;
   pointer-events: none;
   max-width: min(360px, calc(100vw - 8px));
@@ -1135,8 +1142,41 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
   font-size: 10px;
 }
 .meldex-drop-indicator.is-label-hidden .meldex-drop-indicator-label { display: none; }
+/* ドラッグ中のゴースト（M-027）。カードの複製ではなく、縮小画像またはアイコン・名前・件数だけの小さい表示。
+   不透明度とカーソルからの離隔はラッパー側（setLowOpacityDragImage）で従来どおり付ける */
+.meldex-drag-ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  max-width: 240px;
+  max-height: 64px;
+  padding: 4px 8px;
+  border: 1px solid var(--ui-border, rgb(0 0 0 / 15%));
+  border-radius: 6px;
+  background: var(--ui-popup-bg, var(--ui-bg-panel, #fff));
+  color: var(--ui-fg-default, #222);
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.meldex-drag-ghost-thumb { flex: 0 0 auto; width: 48px; height: 48px; object-fit: cover; border-radius: 4px; }
+.meldex-drag-ghost-icon { flex: 0 0 auto; width: 16px; height: 16px; }
+.meldex-drag-ghost-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.meldex-drag-ghost-count {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--ui-accent);
+  color: var(--ui-accent-contrast, #fff);
+  font-size: 11px;
+  font-weight: 700;
+}
 @media (prefers-reduced-motion: no-preference) {
   .meldex-drop-indicator:not([hidden]) { animation: meldex-drop-indicator-in 90ms ease-out; }
+  /* 同じドラッグの中で出し直す時は、出現アニメーションを再生し直さない */
+  .meldex-drop-indicator[data-settled="1"]:not([hidden]) { animation: none; }
   @keyframes meldex-drop-indicator-in {
     from { opacity: 0.35; transform: scale(0.995); }
     to { opacity: 1; transform: scale(1); }

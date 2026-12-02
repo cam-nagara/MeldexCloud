@@ -1,3 +1,54 @@
+    return;
+  }
+  _saveDialogActive = true;
+  _saveDialogQueue.shift();
+  Promise.resolve(cfAlert(item.message, { okLabel: item.options?.okLabel || 'OK' }))
+    .catch(() => {})
+    .finally(() => {
+      _saveDialogActive = false;
+      _drainSaveDialogQueue();
+      item.resolve(true);
+    });
+}
+
+function _queueSaveDialog(message, options = {}) {
+  const text = String(message || '保存しました');
+  return new Promise(resolve => {
+    _saveDialogQueue.push({ message: text, options, resolve, retries: 0 });
+    _drainSaveDialogQueue();
+  });
+}
+
+function showSaveDialog(message, options = {}) {
+  const text = String(message || '保存しました');
+  if (options.status !== false) showStatus(text, false, { skipSaveDialog: true });
+  return _queueSaveDialog(text, options);
+}
+
+let _mobileStatusToastTimer = 0;
+let _mobileStatusToastFrame = 0;
+let _mobileStatusToastPending = null;
+function _isMobileStatusToastNeeded() {
+  const status = document.getElementById('status-bar');
+  if (!status) return false;
+  // CSSと同じ幅条件を使う。全選択直後のclientWidth読取は大量カードの配置を同期確定させる。
+  const mobile = typeof window.matchMedia === 'function'
+    ? window.matchMedia('(max-width: 768px)').matches
+    : window.innerWidth > 0 && window.innerWidth <= 768;
+  if (mobile) return true;
+  try {
+    return getComputedStyle(status).display === 'none';
+  } catch {
+    return false;
+  }
+}
+
+function _showMobileStatusToast(text, isError, atPaint = false) {
+  if (!document.body) return;
+  // デスクトップでは表示判定のスタイル読取を描画後の1回へまとめる。
+  // 通知本文（ステータスバー）は呼出元ですでに更新済み。電話幅は即時表示する。
+  const phoneWidth = typeof window !== 'undefined' && (typeof window.matchMedia === 'function'
+    ? window.matchMedia('(max-width: 768px)').matches : window.innerWidth > 0 && window.innerWidth <= 768);
   if (text && !atPaint && !phoneWidth && typeof requestAnimationFrame === 'function') {
     _mobileStatusToastPending = { text, isError };
     if (!_mobileStatusToastFrame) {
@@ -113,7 +164,8 @@ function showStatus(msg, isError, options) {
   if (_isStatusProgressMessage(text, isError, options)) {
     const api = _statusProgressApi();
     if (api) { _beginStatusProgress(api, text); return; }
-  } else if (text || isError) {
+  } else if ((text || isError) && options?.keepProgress !== true) {
+    // 選択件数などの状態の知らせ（keepProgress）は、進行中の処理の表示を終わらせない（M-027）。
     _endStatusProgress(text, isError);
   }
   if (!el) {
@@ -250,6 +302,9 @@ const LUCIDE = {
   play: '<polygon points="6 3 20 12 6 21 6 3"/>',
   pause: '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
   columns: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/>',
+  // フォルダパネルの表示形式「高さ揃え」「幅揃え」（同系統: □の上下に横線／□の左右に縦線。2026-12-02）
+  layoutMatchHeight: '<rect width="12" height="10" x="6" y="7" rx="1.5"/><path d="M3 3h18"/><path d="M3 21h18"/>',
+  layoutMatchWidth: '<rect width="10" height="12" x="7" y="6" rx="1.5"/><path d="M3 3v18"/><path d="M21 3v18"/>',
   clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
   history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
   refreshCw: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
@@ -843,58 +898,3 @@ function initIframeMarkup(scrollContainer, options = {}) {
     try {
       const saved = JSON.parse(localStorage.getItem('meldex-ann-tool-widths') || '{}');
       return {
-        pen: Math.max(1, Math.min(16, Number(saved.pen) || _widthDefaults.pen)),
-        marker: Math.max(4, Math.min(40, Number(saved.marker) || _widthDefaults.marker)),
-        eraser: Math.max(4, Math.min(48, Number(saved.eraser) || _widthDefaults.eraser)),
-      };
-    } catch { return { ..._widthDefaults }; }
-  }
-  let _ann = { active: false, tool: 'pen', color: '#c48080', opacity: 1, widths: _loadToolWidths(), drawing: false, path: [], pressures: [], targetPath: '', anchor: null };
-
-  // オーバーレイSVG作成
-  const host = scrollContainer || document.body;
-  const boardWorld = (host?.id === 'bd-canvas' || host?.dataset?.bdRole === 'canvas')
-    ? (host.querySelector('[data-bd-role="world"]') || host.querySelector('#bd-world'))
-    : null;
-  const wrapper = boardWorld || host;
-  const boardMode = !!boardWorld || wrapper?.id === 'bd-world' || wrapper?.dataset?.bdRole === 'world';
-  if (host._annBridge) { Object.assign(host._annBridge.options || {}, options); return host._annBridge; }
-  if (wrapper._annBridge) {
-    Object.assign(wrapper._annBridge.options || {}, options);
-    if (host !== wrapper) host._annBridge = wrapper._annBridge;
-    return wrapper._annBridge;
-  }
-  wrapper.style.position = wrapper.style.position || 'relative';
-  const svg = document.createElementNS(_svgNS, 'svg');
-  svg.id = 'iframe-ann-overlay';
-  svg.style.touchAction = 'none';
-  svg.setAttribute('style', 'position:absolute;left:0;top:0;width:100%;height:100%;z-index:9999;pointer-events:none;overflow:visible;touch-action:none;');
-  const hitRect = document.createElementNS(_svgNS, 'rect');
-  hitRect.setAttribute('width', '100%'); hitRect.setAttribute('height', '100%');
-  hitRect.setAttribute('fill', 'transparent');
-  svg.appendChild(hitRect);
-  const layer = document.createElementNS(_svgNS, 'g');
-  layer.id = 'iframe-ann-layer';
-  svg.appendChild(layer);
-  const notesLayer = document.createElement('div');
-  notesLayer.className = 'ann-note-layer';
-  notesLayer.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;overflow:visible;z-index:10000;';
-  wrapper.appendChild(svg);
-  wrapper.appendChild(notesLayer);
-
-  // SVGサイズ更新
-  let _surfaceBounds = { left: 0, top: 0, width: 1, height: 1 };
-  function _computeSurfaceBounds() {
-    if (!boardMode) {
-      return {
-        left: 0,
-        top: 0,
-        width: Math.max(wrapper.scrollWidth || 0, wrapper.clientWidth || 0, 1),
-        height: Math.max(wrapper.scrollHeight || 0, wrapper.clientHeight || 0, 1),
-      };
-    }
-    const viewportW = Math.max(host.clientWidth || 0, host.offsetWidth || 0, 1);
-    const viewportH = Math.max(host.clientHeight || 0, host.offsetHeight || 0, 1);
-    const zoom = (typeof bd !== 'undefined') ? Math.max(0.1, bd.zoom || 1) : 1;
-    const panX = (typeof bd !== 'undefined') ? (Number(bd.panX) || 0) : 0;
-    const panY = (typeof bd !== 'undefined') ? (Number(bd.panY) || 0) : 0;

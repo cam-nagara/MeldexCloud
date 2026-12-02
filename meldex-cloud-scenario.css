@@ -2377,6 +2377,34 @@
   gap: var(--ui-space-4);
   margin: var(--ui-space-2) 0;
 }
+/* B-MANGA送信: 失敗の原因と受信の始め方（長文）で、ダイアログの幅を広げずに折り返し、見切れを防ぐ */
+.sn2-bmanga-send-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-2);
+}
+.sn2-bmanga-send-body > .field {
+  margin-bottom: 0;
+}
+.sn2-bmanga-send-body > p {
+  margin: var(--ui-space-1) 0;
+}
+.sn2-bmanga-token-row {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  min-width: 0;
+}
+.sn2-bmanga-token-row > .gb-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sn2-bmanga-send-body > .gb-inline-error {
+  box-sizing: border-box;
+  width: 0;
+  min-width: 100%;
+  flex-shrink: 0;
+}
 .sn2-sep-choice {
   display: inline-flex;
   align-items: center;

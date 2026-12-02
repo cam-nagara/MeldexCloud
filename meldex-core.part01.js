@@ -469,37 +469,88 @@ function clampPopupToViewport(el) {
 // D&D 時のカーソル追従プレビュー（ドラッグ画像）を低不透明度にするヘルパー。
 // 既定のドラッグ画像は半透明でドロップインジケータを隠しやすく、
 // さらに OS カーソル（特に窓外ドロップ時の禁止マーク）と重なって見づらいため、
-// クローンをラッパー div で包み、カーソル位置から padding ぶんオフセットして配置する。
+// 小さいゴースト（縮小画像またはアイコン・名前・件数）をラッパー div で包み、カーソル位置から padding ぶんオフセットして配置する。
+// 以前はカード・行・タブを中身ごと複製していた。画像を含むカードの複製と画像化で dragstart の1フレームが
+// 数百 ms になっていたため、必要な要素だけを作る（M-027 段階2）。不透明度とカーソルからの離隔は従来どおり。
+function _dragGhostLabel(sourceEl) {
+  const named = sourceEl.dataset?.name || sourceEl.getAttribute?.('data-label') || '';
+  if (named) return named;
+  const labelEl = sourceEl.querySelector?.('.fv-name,.fv-item-name,.tree-label,.tree-node-label,.gb-tab-label,[data-role="label"]');
+  const text = (labelEl || sourceEl).textContent || sourceEl.getAttribute?.('title') || sourceEl.getAttribute?.('alt') || '';
+  return text.replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+function _dragGhostCount(e) {
+  const fromWindow = window._gbFolderViewDragPayload || window._gbOutlinerDragPayload || null;
+  if (Array.isArray(fromWindow?.items)) return fromWindow.items.length;
+  try {
+    const raw = e.dataTransfer.getData('application/x-meldex-node') || '';
+    const payload = raw ? JSON.parse(raw) : null;
+    return Array.isArray(payload?.items) ? payload.items.length : 0;
+  } catch { return 0; }
+}
+function _buildLightDragGhost(e, sourceEl) {
+  const ghost = document.createElement('div');
+  ghost.className = 'meldex-drag-ghost';
+  const media = sourceEl.tagName === 'IMG' ? sourceEl : sourceEl.querySelector('img');
+  const src = media && media.complete && media.naturalWidth ? (media.currentSrc || media.src || '') : '';
+  if (src) {
+    const thumb = document.createElement('img');
+    thumb.className = 'meldex-drag-ghost-thumb';
+    thumb.alt = '';
+    thumb.decoding = 'sync';
+    // 共通CSSが無い画面でも大きくならないよう、属性でも寸法を与える
+    thumb.width = 48;
+    thumb.height = 48;
+    thumb.src = src;
+    ghost.appendChild(thumb);
+  } else {
+    const icon = sourceEl.querySelector('svg');
+    if (icon) {
+      const copy = icon.cloneNode(true);
+      copy.classList.add('meldex-drag-ghost-icon');
+      ghost.appendChild(copy);
+    }
+  }
+  const label = _dragGhostLabel(sourceEl);
+  if (label) {
+    const name = document.createElement('span');
+    name.className = 'meldex-drag-ghost-name';
+    name.textContent = label;
+    ghost.appendChild(name);
+  }
+  const count = _dragGhostCount(e);
+  if (count > 1) {
+    const badge = document.createElement('span');
+    badge.className = 'meldex-drag-ghost-count';
+    badge.textContent = count + ' 件';
+    ghost.appendChild(badge);
+  }
+  return ghost;
+}
 function setLowOpacityDragImage(e, sourceEl, opacity) {
   if (!e || !e.dataTransfer || typeof e.dataTransfer.setDragImage !== 'function') return;
   if (!sourceEl || !(sourceEl instanceof HTMLElement)) return;
   try {
-    const rect = sourceEl.getBoundingClientRect();
     const pad = 18; // カーソルと可視プレビューの離隔（px）
-    const clone = sourceEl.cloneNode(true);
-    clone.classList.remove('dragging');
-    clone.style.margin = '0';
-    clone.style.boxShadow = 'none';
-    clone.style.position = 'absolute';
-    clone.style.left = pad + 'px';
-    clone.style.top = pad + 'px';
-    clone.style.width = rect.width + 'px';
-    clone.style.height = rect.height + 'px';
-    // ラッパーの opacity を効かせて clone 側の background/color-mix に干渉されずに透過
+    const ghost = _buildLightDragGhost(e, sourceEl);
+    ghost.style.position = 'absolute';
+    ghost.style.left = pad + 'px';
+    ghost.style.top = pad + 'px';
+    // ラッパーの opacity を効かせてゴースト側の background/color-mix に干渉されずに透過
     const wrap = document.createElement('div');
     wrap.setAttribute('aria-hidden', 'true');
     wrap.style.cssText = [
       'position:fixed',
       'top:-10000px',
       'left:-10000px',
-      'width:' + (rect.width + pad) + 'px',
-      'height:' + (rect.height + pad) + 'px',
+      'width:' + (240 + pad) + 'px',
+      'height:' + (64 + pad) + 'px',
       'opacity:' + (opacity != null ? opacity : 0.35) + ' !important',
       'pointer-events:none',
       'background:transparent',
       'overflow:visible',
     ].join(';');
-    wrap.appendChild(clone);
+    wrap.appendChild(ghost);
     document.body.appendChild(wrap);
     // カーソルホットポイントをラッパーの (0,0) に指定 → 可視部分は pad だけオフセット
     e.dataTransfer.setDragImage(wrap, 0, 0);
@@ -1009,7 +1060,8 @@ function showStatus(msg, isError, options) {
   if (_isStatusProgressMessage(text, isError, options)) {
     const api = _statusProgressApi();
     if (api) { _beginStatusProgress(api, text); return; }
-  } else if (text || isError) {
+  } else if ((text || isError) && options?.keepProgress !== true) {
+    // 選択件数などの状態の知らせ（keepProgress）は、進行中の処理の表示を終わらせない（M-027）。
     _endStatusProgress(text, isError);
   }
   if (!el) {
@@ -1146,6 +1198,9 @@ const LUCIDE = {
   play: '<polygon points="6 3 20 12 6 21 6 3"/>',
   pause: '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
   columns: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/>',
+  // フォルダパネルの表示形式「高さ揃え」「幅揃え」（同系統: □の上下に横線／□の左右に縦線。2026-12-02）
+  layoutMatchHeight: '<rect width="12" height="10" x="6" y="7" rx="1.5"/><path d="M3 3h18"/><path d="M3 21h18"/>',
+  layoutMatchWidth: '<rect width="10" height="12" x="7" y="6" rx="1.5"/><path d="M3 3v18"/><path d="M21 3v18"/>',
   clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
   history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
   refreshCw: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',

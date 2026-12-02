@@ -1,4 +1,23 @@
   }
+  _renderLoadingUi(_loadingMessage);
+  await _loadingPaintDelay();
+}
+
+// A lease belongs to one invocation; a keyed group is the one visible task.
+// Repeated starts for the same target share its bar until every lease ends.
+function showLoading(msg, opts) {
+  const options = opts || {};
+  const key = options.key ?? Symbol('loading');
+  let group = _loadingGroups.get(key);
+  if (!group) {
+    const label = _loadingText(msg);
+    const common = _commonLoadingProgress();
+    group = { key, label, refs: 0, operation: common?.begin({
+      kind: 'loading', label, mode: 'indeterminate', background: false,
+      delayMs: 300, showInTray: true, priority: 40,
+    }) || null };
+    _loadingGroups.set(key, group);
+  }
   group.refs++;
   const lease = {
     active: true, group,

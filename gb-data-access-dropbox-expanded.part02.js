@@ -990,29 +990,12 @@
   }
 
   async function _relocateWorkspaceReferences(provider, oldPath, newPath) {
-    if (typeof _relocateReferences === 'function') {
-      return _relocateReferences(provider, oldPath, newPath, false);
-    }
-    const rewritten = [];
-    let failed = 0;
-    await _iterateWorkspaceFiles(provider, async (path) => {
-      const normalized = _normalizeFolderPath(path);
-      if (_isWorkspaceScanExcluded(normalized)) return;
-      const lower = normalized.toLowerCase();
-      if (![...RELOCATE_TEXT_EXTS].some(ext => lower.endsWith(ext))) return;
-      try {
-        const text = await provider.readText(normalized);
-        const next = _relocateText(text, oldPath, newPath);
-        if (next !== text) {
-          await provider.writeText(normalized, next);
-          rewritten.push(normalized);
-        }
-      } catch {
-        failed += 1;
-      }
-    }, '');
-    return { rewritten_count: rewritten.length, failed_count: failed, rewritten_paths: rewritten.slice(0, 100), truncated: rewritten.length > 100 };
+    // The shared reference index rewrites only the files that refer to the
+    // moved path. There is no folder-by-folder fallback (M-031).
+    if (typeof _relocateReferences !== 'function') throw new Error('参照の書き換え機能を読み込めませんでした');
+    return _relocateReferences(provider, oldPath, newPath, false);
   }
+
 
   const SEARCH_TEXT_EXTS = new Set(['.md', '.json', '.mel-scenario', '.scriptnote.json', '.board.md', '.txt', '.csv']);
 
@@ -1026,10 +1009,15 @@
     return 'text';
   }
 
-  async function _readVerifiedSearchReplaceText(provider, path) {
+  async function _readVerifiedSearchReplaceText(provider, path, readBytes) {
     let bytes;
     let revision = '';
-    if (typeof provider?.readBytesFresh === 'function') {
+    if (typeof readBytes === 'function') {
+      // A file just seen in the recursive listing (M-031): no parent check.
+      const read = await readBytes();
+      bytes = read?.bytes;
+      revision = String(read?.revision || read?.rev || '').trim();
+    } else if (typeof provider?.readBytesFresh === 'function') {
       const read = await provider.readBytesFresh(path);
       bytes = read?.bytes;
       revision = String(read?.revision || read?.rev || '').trim();
@@ -1125,13 +1113,35 @@
     const root = _normalizeFolderPath(url.searchParams.get('path') || '');
     const results = [];
     const searchedSheetStores = new Set();
-    function searchSheetStoreOnce(dbPath, store) {
+    function searchSheetStoreOnce(dbPath, store, out) {
       const normalizedDbPath = _normalizeFolderPath(dbPath);
       if (searchedSheetStores.has(normalizedDbPath)) return;
       searchedSheetStores.add(normalizedDbPath);
-      _searchSheetStoreRows(store, pattern, results);
+      _searchSheetStoreRows(store, pattern, out);
     }
-    await _iterateWorkspaceFiles(provider, async (path) => {
+    // One recursive Dropbox listing of the search root, not one request per folder (M-031).
+    const listed = [];
+    await _forEachWorkspaceFile(provider, async (path, meta) => { listed.push({ path, meta: meta || {} }); }, [root]);
+    // A folder's sheet record is read once, not once per note in it.
+    // A folder with neither a sheet record nor a folder note is never a sheet,
+    // so the listing alone settles it without reading the folder again.
+    const listedNames = new Map();
+    for (const { path } of listed) {
+      const dir = _normalizeFolderPath(_dirname(path));
+      if (!listedNames.has(dir)) listedNames.set(dir, new Set());
+      listedNames.get(dir).add(_basename(path));
+    }
+    const sheetStores = new Map();
+    const sheetStoreFor = dbPath => {
+      const key = _normalizeFolderPath(dbPath);
+      const names = listedNames.get(key);
+      if (names && !names.has(SHEET_CLOUD_STORE_FILE) && !names.has(SHEET_CLOUD_MANIFEST_FILE)
+          && !names.has(_basename(key) + '.md')) return null;
+      if (!sheetStores.has(key)) sheetStores.set(key, _sheetStoreForRead(provider, key).catch(() => null));
+      return sheetStores.get(key);
+    };
+    const found = listed.map(() => []);
+    const visit = async (path, meta, out) => {
       const normalized = _normalizeFolderPath(path);
       if (_isWorkspaceScanExcluded(normalized)) return;
       const baseName = _basename(normalized);
@@ -1154,21 +1164,21 @@
         // する大規模シートでの無駄な二重読み込みを避ける）。
         if (searchedSheetStores.has(_normalizeFolderPath(_dirname(normalized)))) return;
         const store = await _readSheetStoreMaybe(provider, _dirname(normalized)).catch(() => null);
-        if (store) searchSheetStoreOnce(_dirname(normalized), store);
+        if (store) searchSheetStoreOnce(_dirname(normalized), store, out);
         return;
       }
       if (_isSheetCloudShardFileName(baseName)) return;
       const lower = normalized.toLowerCase();
       if (![...SEARCH_TEXT_EXTS].some(ext => lower.endsWith(ext))) return;
       if (lower.endsWith('.md')) {
-        const store = await _sheetStoreForRead(provider, _dirname(normalized)).catch(() => null);
+        const store = await sheetStoreFor(_dirname(normalized));
         if (store?.rows?.[_sheetStoreFileName(normalized)]) {
-          searchSheetStoreOnce(_dirname(normalized), store);
+          searchSheetStoreOnce(_dirname(normalized), store, out);
           return;
         }
       }
       try {
-        const { text: content, revision } = await _readVerifiedSearchReplaceText(provider, normalized);
+        const { text: content, revision } = await _readVerifiedSearchReplaceText(provider, normalized, meta.readBytes);
         let matches;
         if (lower.endsWith('.mel-scenario')) {
           const document = _scenarioSearchReplaceDocument(content, normalized);
@@ -1177,11 +1187,20 @@
           matches = _collectTextMatches(content, pattern, '');
         }
         if (matches.length) {
-          const type = await _classifyFileType(provider, normalized, { allFiles: true }).catch(() => 'page');
-          results.push({ path: normalized, name: _basename(normalized).replace(/\.[^.]+$/, ''), type: type || 'page', matches, etag: revision });
+          const type = await _classifyFileType(provider, normalized, { allFiles: true, readText: async () => content }).catch(() => 'page');
+          out.push({ path: normalized, name: _basename(normalized).replace(/\.[^.]+$/, ''), type: type || 'page', matches, etag: revision });
         }
       } catch {}
-    }, root);
+    };
+    let next = 0;
+    const worker = async () => {
+      while (next < listed.length) {
+        const index = next++;
+        await visit(listed[index].path, listed[index].meta, found[index]);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, listed.length) }, worker));
+    for (const rows of found) results.push(...rows);
     return { results, total: results.reduce((sum, item) => sum + (item.matches?.length || 0), 0) };
   }
 

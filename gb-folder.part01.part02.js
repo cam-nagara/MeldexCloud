@@ -461,8 +461,7 @@ function _folderRenderListHeader(container) {
   selectAll.className = 'fv-list-select-all';
   selectAll.dataset.e2eId = 'folder-list-select-all';
   selectAll.setAttribute('aria-label', '操作可能なフォルダ項目をすべて選択');
-  selectAll.style.gridColumn = '1';
-  selectAll.style.gridRow = '1';
+  // 位置は行のチェックボックスと同じ左の余白に重ねる（CSS の .fv-list-select-all。グリッドの列には置かない）
   const selectable = () => (_folderVisibleItems.length ? _folderVisibleItems : _getFolderFilteredItems())
     .filter(item => item?.path && !item?.contained_reference
       && !(typeof isItemLocked === 'function' && isItemLocked(item.path)));

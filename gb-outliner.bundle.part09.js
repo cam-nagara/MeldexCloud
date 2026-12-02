@@ -1,3 +1,138 @@
+    if (manualChanged) localStorage.setItem(MANUAL_ORDER_KEY, JSON.stringify(manual));
+  } catch {}
+}
+
+function _normalizeOutlinerHighlightPath(path) {
+  return String(path || '')
+    .trim()
+    .replace(/^file:\/+/i, '')
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '')
+    .replace(/\/+/g, '/')
+    .toLowerCase();
+}
+
+function _outlinerHighlightPathMatches(nodePath, targetPath) {
+  const nodeKey = _normalizeOutlinerHighlightPath(nodePath);
+  const targetKey = _normalizeOutlinerHighlightPath(targetPath);
+  if (!nodeKey || !targetKey) return false;
+  if (nodeKey === targetKey) return true;
+  const nodeName = nodeKey.split('/').pop();
+  const targetName = targetKey.split('/').pop();
+  if (!nodeName || nodeName !== targetName) return false;
+  return nodeKey.endsWith('/' + targetKey) || targetKey.endsWith('/' + nodeKey);
+}
+
+function _outlinerHighlightNodeCandidates() {
+  const preferred = [...document.querySelectorAll('#outliner-tree .tree-node, #body-home .tree-node')];
+  const fallback = [...document.querySelectorAll('#sidebar .tree-node')]
+    .filter(node => !preferred.includes(node));
+  return [...preferred, ...fallback];
+}
+
+// フォルダツリーで対応ノードをハイライト（auto-link遷移・ページ復元等で使用）
+function highlightOutlinerNode(targetPath, opts) {
+  const selectedShortcut = document.querySelector('#body-recent .fav-item.selected, #body-favorites .fav-item.selected');
+  const shortcutPath = String(window._meldexSidebarShortcutSelectionPath || '').replace(/\\/g, '/');
+  if (selectedShortcut && shortcutPath && _outlinerHighlightPathMatches(shortcutPath, targetPath)) {
+    // ショートカットから開いた直後の後追い表示更新で、同じ実体のツリー行へ色を移さない。
+    document.querySelectorAll('.tree-node-row.active').forEach(r => r.classList.remove('active'));
+    return;
+  }
+  document.querySelectorAll('.tree-node-row.active').forEach(r => r.classList.remove('active'));
+  if (!targetPath) return;
+  // 通常の「開いた項目の強調」は位置を動かさない。明示的な表示要求だけ移動できる。
+  const noScroll = opts?.noScroll !== false;
+  // まず既に表示されているノードを探す
+  let found = _findAndHighlight(targetPath, noScroll);
+  if (found) return;
+  // 見つからない場合、パスを分解して親フォルダを順に展開
+  if (!noScroll) _autoExpandToPath(targetPath, noScroll);
+}
+
+function _findAndHighlight(targetPath, noScroll) {
+  for (const node of _outlinerHighlightNodeCandidates()) {
+    const data = node._nodeData;
+    const nodePath = data?.path || node.dataset?.path || '';
+    if (_outlinerHighlightPathMatches(nodePath, targetPath)) {
+      const row = node.querySelector('.tree-node-row');
+      if (row) {
+        row.classList.add('active');
+        if (!noScroll) row.scrollIntoView({ block: 'nearest' });
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+async function _autoExpandToPath(targetPath, noScroll) {
+  // パスの各階層を上から順に展開
+  const parts = targetPath.replace(/\\/g, '/').split('/');
+  for (let i = 1; i <= parts.length; i++) {
+    const partial = parts.slice(0, i).join('/');
+    let expanded = false;
+    for (const node of _outlinerHighlightNodeCandidates()) {
+      const data = node._nodeData;
+      const nodePath = data?.path || node.dataset?.path || '';
+      if (nodePath && _outlinerHighlightPathMatches(nodePath, partial)) {
+        const toggle = node.querySelector('.tree-toggle');
+        if (toggle && toggle.dataset.expanded !== 'true') {
+          const childrenDiv = node.querySelector(':scope > .tree-children');
+          toggle.click();
+          // lazy load完了を待つ（子要素が追加されるか、最大2秒）
+          for (let w = 0; w < 20; w++) {
+            await new Promise(r => setTimeout(r, 100));
+            if (childrenDiv && childrenDiv.dataset.loaded === 'true') break;
+          }
+          expanded = true;
+        }
+        break;
+      }
+    }
+    // 展開したら次の階層でターゲットが見つかるかチェック
+    if (expanded && _findAndHighlight(targetPath, noScroll)) return;
+  }
+  _findAndHighlight(targetPath, noScroll);
+}
+
+/* ==============================
+   フォルダごとのファイル非表示
+   ============================== */
+/* フィルタ / 検索 / フォルダごとの非表示は gb-outliner-search.js に分離 */
+document.getElementById('outliner-tree')?.addEventListener('dragover', e => e.preventDefault());
+
+let _outlinerKeyboardFocusSeq = 0;
+
+function _outlinerKeyboardRow(nodeEl) {
+  return nodeEl?.querySelector?.(':scope > .tree-node-row') || null;
+}
+
+function _outlinerKeyboardMarkActive() {
+  window._outlinerKeyboardNavigationActiveUntil = Date.now() + 1500;
+}
+
+function _outlinerKeyboardRestoreFocus(row, focusSeq) {
+  if (focusSeq && focusSeq !== _outlinerKeyboardFocusSeq) return;
+  if (!row?.isConnected) return;
+  const active = document.activeElement;
+  if (active?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+  _outlinerKeyboardMarkActive();
+  try { row.focus({ preventScroll: true }); } catch {}
+}
+
+// ↑/↓/Home/Endなどの選択移動専用。開く処理は行わない（§2.4・§5 Phase1）。
+// 実際の選択・フォーカス・オプションパネル対象更新は gb-outliner-activation.js の
+// selectNodeOnly() へ委譲し、マウスクリックと同じ一経路にする。
+function _outlinerKeyboardSelectNode(nodeEl) {
+  const row = _outlinerKeyboardRow(nodeEl);
+  if (!nodeEl || !row) return false;
+  const focusSeq = ++_outlinerKeyboardFocusSeq;
+  window.GBOutlinerActivation?.selectNodeOnly(nodeEl, { focus: false });
+  _outlinerKeyboardRestoreFocus(row, focusSeq);
+  row.scrollIntoView({ block: 'nearest' });
+  return true;
+}
 
 // Enter／メニュー「開く」と同じ共通アクティベーション経路を使う
 function _outlinerKeyboardActivateNode(nodeEl) {

@@ -48,6 +48,8 @@
 }
 .viewer-page-preview { display: block; min-height: 22px; }
 .viewer-page-preview img, .viewer-page-preview canvas { display: block; width: 100%; height: auto; }
+/* 縦横比が分かる前（初めて読む画像）でも、サムネイルの高さを超えて伸ばさない */
+.viewer-page-preview img { max-height: var(--viewer-thumbnail-height, none); object-fit: contain; }
 .viewer-page-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 20px; }
 #viewer-pages-resize { position: absolute; z-index: 2; inset: 0 calc(var(--note-toc-resize-hit, 8px) / -2) 0 auto; width: var(--note-toc-resize-hit, 8px); cursor: col-resize; touch-action: none; }
 .viewer-pages-open #display { margin-left: var(--viewer-page-list-width, 200px); }

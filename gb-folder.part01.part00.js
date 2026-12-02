@@ -253,20 +253,35 @@ function _folderReleaseSurface(element) {
 }
 
 // 利用者が操作する面を切り替える。以後のキー操作・ツールバー・貼り付け・削除はこの面へ作用する。
-function _folderActivateSurface(override) {
+// options.deferUi: ドラッグ中（dragenter/dragover）の切替。面はすぐにつなぐが、ツールバーの表示形式・一括操作バーの
+// 書き直しはドロップかドラッグの終了まで後回しにする（M-027。境界を越えるたびに書き直すとドラッグ中のフレームが延びる）。
+let _folderSurfaceUiSyncDeferred = false;
+function _folderActivateSurface(override, options = {}) {
   const next = override && override.isConnected ? override : null;
   const changed = (_folderInteractionSurface || null) !== next || (_folderRenderContainerOverride || null) !== next;
   _folderInteractionSurface = next;
   _folderBindSurface(next);
   if (changed) {
-    if (!next && _folderPath) {
-      const select = document.getElementById('folder-layout-select');
-      if (select) select.value = _folderLayout;
-      if (typeof syncFolderLayoutControl === 'function') syncFolderLayoutControl();
-    }
-    if (typeof _updateFolderBulkBar === 'function') _updateFolderBulkBar();
+    if (options.deferUi) _folderSurfaceUiSyncDeferred = true;
+    else { _folderSurfaceUiSyncDeferred = false; _folderSyncSurfaceUi(next); }
   }
   return true;
+}
+
+function _folderSyncSurfaceUi(next) {
+  if (!next && _folderPath) {
+    const select = document.getElementById('folder-layout-select');
+    if (select) select.value = _folderLayout;
+    if (typeof syncFolderLayoutControl === 'function') syncFolderLayoutControl();
+  }
+  if (typeof _updateFolderBulkBar === 'function') _updateFolderBulkBar();
+}
+
+function _folderFlushDeferredSurfaceUi() {
+  if (!_folderSurfaceUiSyncDeferred) return;
+  _folderSurfaceUiSyncDeferred = false;
+  const current = _folderInteractionSurface && _folderInteractionSurface.isConnected ? _folderInteractionSurface : null;
+  _folderSyncSurfaceUi(current);
 }
 
 function _folderLeaveSurface() {
@@ -401,15 +416,31 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
     && typeof window !== 'undefined' && !window.__gbFolderSurfaceInteractionGuard) {
   window.__gbFolderSurfaceInteractionGuard = true;
   // 操作した面をつなぐ。カードやツールバーの処理より先に動くよう、キャプチャで受ける。
+  // dragover は同じ要素の上で毎フレーム届く。対象の要素と面の状態が前回と同じなら、祖先の探索をやり直さない（M-027）。
+  const overMemo = { target: null, interaction: undefined, override: undefined, size: -1 };
   const activate = event => {
     if (!_folderSurfaceStates.size && !_folderRenderContainerOverride) return; // 面が1つだけの間は何もしない
+    const dragging = event.type === 'dragover' || event.type === 'dragenter';
+    if (dragging && overMemo.target === event.target && overMemo.interaction === (_folderInteractionSurface || null)
+        && overMemo.override === (_folderRenderContainerOverride || null) && overMemo.size === _folderSurfaceStates.size) return;
     const surface = _folderSurfaceOfTarget(event.target);
-    if (surface === undefined) return;
-    if (surface === (_folderInteractionSurface || null) && surface === (_folderRenderContainerOverride || null)) return;
-    _folderActivateSurface(surface);
+    if (surface !== undefined
+        && !(surface === (_folderInteractionSurface || null) && surface === (_folderRenderContainerOverride || null))) {
+      _folderActivateSurface(surface, { deferUi: dragging });
+    }
+    if (dragging) {
+      overMemo.target = event.target;
+      overMemo.interaction = _folderInteractionSurface || null;
+      overMemo.override = _folderRenderContainerOverride || null;
+      overMemo.size = _folderSurfaceStates.size;
+    } else overMemo.target = null;
   };
   ['pointerdown', 'mousedown', 'click', 'dblclick', 'contextmenu', 'dragstart', 'dragenter', 'dragover', 'drop', 'focusin', 'touchstart']
     .forEach(type => document.addEventListener(type, activate, true));
+  // ドラッグ中に後回しにした表示の更新は、ドロップ・ドラッグの終了で行う
+  const endSurfaceDrag = () => { overMemo.target = null; _folderFlushDeferredSurfaceUi(); };
+  document.addEventListener('drop', endSurfaceDrag, true);
+  document.addEventListener('dragend', endSurfaceDrag, true);
 }
 const HOME_FOLDER_DISPLAY_LABEL = 'ホームフォルダ';
 
@@ -1305,6 +1336,33 @@ function _folderCanAcceptMoveDrop(event, targetItem) {
 // - 実フォルダ・ソースフォルダ: 通常・Shift＝ファイルを移動、Alt＝リンクファイルを作成（R-014 と同じ）
 // - シート: 通常＝元ファイルを参照するトピックを追加、Shift＝ファイルを移動して取り込み、Alt＝リンクファイルを作成（R-014 互換）
 // 実行できない時は blocked と理由を返し、ほかの操作へ黙って切り替えない。
+// dragover で使うドラッグ内容。ドラッグ開始時の内容（同じ文字列・同じ保持オブジェクト）なら、読み直さずに使い回す（M-027）。
+// ブラウザのドラッグでは dragover 中に getData が空になり、保持オブジェクトが使われる。drop では実データが読めるため読み直す。
+const _folderOverSourcesMemo = { raw: null, payload: null, sources: null };
+function _folderDragSourcesForOver(event) {
+  let raw = '';
+  try { raw = event?.dataTransfer?.getData?.('application/x-meldex-node') || ''; } catch { raw = ''; }
+  const payload = raw ? null : (window._gbOutlinerDragPayload || window._gbFolderViewDragPayload || null);
+  const memo = _folderOverSourcesMemo;
+  if (memo.sources && memo.raw === raw && memo.payload === payload) return memo.sources;
+  let parsed = null;
+  if (raw) { try { parsed = JSON.parse(raw); } catch { parsed = null; } }
+  const sources = Object.freeze(_folderDragPayloadItemsFromEvent(event, parsed || payload));
+  memo.raw = raw; memo.payload = payload; memo.sources = sources;
+  return sources;
+}
+function _folderForgetDragSources() {
+  _folderOverSourcesMemo.raw = null;
+  _folderOverSourcesMemo.payload = null;
+  _folderOverSourcesMemo.sources = null;
+  _folderDecisionMemo.key = '';
+  _folderDecisionMemo.sources = null;
+  _folderDecisionMemo.decision = null;
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  ['dragstart', 'dragend', 'drop'].forEach(type => document.addEventListener(type, _folderForgetDragSources, true));
+}
+
 function _folderDropDecision(event, targetItem, options = {}) {
   if (!event || !targetItem?.path) return null;
   const isSheet = targetItem.type === 'database';
@@ -1313,7 +1371,21 @@ function _folderDropDecision(event, targetItem, options = {}) {
   const alt = !!event.altKey && !shift;
   const blocked = reason => ({ operation: 'blocked', blocked: true, reason });
   if (typeof isItemLocked === 'function' && isItemLocked(targetItem.path)) return blocked('編集ロック中のため、ここには置けません');
-  const sources = Array.isArray(options.sources) ? options.sources : _folderDragPayloadItemsFromEvent(event);
+  const sources = Array.isArray(options.sources) ? options.sources : _folderDragSourcesForOver(event);
+  // 同じドロップ先・修飾キー・ドラッグ内容なら前回の判定を使う（dragover のたびに全件を調べ直さない）
+  const memoKey = `${targetItem.type}|${targetItem.path}|${shift ? 1 : 0}|${alt ? 1 : 0}`;
+  if (_folderDecisionMemo.key === memoKey && _folderDecisionMemo.sources === sources) return _folderDecisionMemo.decision;
+  const decision = _folderDropDecisionFor(targetItem, isSheet, shift, alt, sources, blocked);
+  _folderDecisionMemo.key = memoKey;
+  _folderDecisionMemo.sources = sources;
+  _folderDecisionMemo.decision = decision;
+  return decision;
+}
+
+// 直前の判定（_folderDropDecision の使い回し。ドラッグの開始・終了・ドロップで捨てる）
+const _folderDecisionMemo = { key: '', sources: null, decision: null };
+
+function _folderDropDecisionFor(targetItem, isSheet, shift, alt, sources, blocked) {
   const targetKey = _folderMembershipKey(targetItem.path);
   if (sources.some(source => {
     const key = _folderMembershipKey(source?.path || '');
@@ -1819,11 +1891,13 @@ function _folderIsDirectChildOfCurrent(path) {
 function _folderManualDropIntent(event, targetElement, targetItem) {
   if (!event || !targetElement || !targetItem?.path || event.altKey) return null;
   if (typeof getSortForFolder !== 'function' || getSortForFolder(_folderPath || '').sort !== 'manual') return null;
-  const sources = _folderDragPayloadItemsFromEvent(event).filter(source => (
+  const sources = _folderDragSourcesForOver(event).filter(source => (
     _folderIsDirectChildOfCurrent(source.path) && source.path !== targetItem.path
   ));
   if (!sources.length || !_folderIsDirectChildOfCurrent(targetItem.path)) return null;
-  const rect = targetElement.getBoundingClientRect();
+  // 矩形はドロップ先に入った時とスクロール・寸法変更の後だけ読む（M-027）
+  const rect = typeof MeldexDnD !== 'undefined' && MeldexDnD.cachedRect
+    ? MeldexDnD.cachedRect(targetElement) : targetElement.getBoundingClientRect();
   if (!rect.width || !rect.height) return null;
   let position;
   // フォルダ・シートは表示形式によらず横幅いっぱいの行で描く（.fv-folder-list-item）。行の形のものは上下で前後を決める
@@ -1841,9 +1915,27 @@ function _folderManualDropIntent(event, targetElement, targetItem) {
 }
 
 function _folderClearManualDropIndicators() {
+  _folderCardDropMarkState?.clear();
   document.querySelectorAll('.fv-item.fv-manual-before,.fv-item.fv-manual-after').forEach(element => {
     element.classList.remove('fv-manual-before', 'fv-manual-after');
   });
+}
+
+// カードのドロップ先の印（並べ替えの前後・リンクの枠）。今付けているカードだけを外して付け替える（M-027）。
+// dragover のたびに文書全体を探して外すと、そのたびにスタイルの再計算が起きていた。
+let _folderCardDropMarkState = null;
+function _folderSetCardDropMark(element, className) {
+  if (!_folderCardDropMarkState && typeof MeldexDnD !== 'undefined' && MeldexDnD.createDropMark) {
+    _folderCardDropMarkState = MeldexDnD.createDropMark();
+  }
+  if (_folderCardDropMarkState) { _folderCardDropMarkState.set(element, className); return; }
+  _folderClearManualDropIndicators();
+  element?.classList.remove('fv-link-drop');
+  if (element && className) element.classList.add(className);
+}
+function _folderClearCardDropMark(element) {
+  if (_folderCardDropMarkState && (!element || _folderCardDropMarkState.element === element)) _folderCardDropMarkState.clear();
+  element?.classList.remove('fv-link-drop', 'fv-manual-before', 'fv-manual-after');
 }
 
 function _folderApplyManualDrop(intent, targetItem) {

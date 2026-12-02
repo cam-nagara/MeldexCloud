@@ -176,27 +176,95 @@ function _dbLinkConfirm(message) {
   });
 }
 
-async function _dbLinkOpen(link, sourceEl, options = {}) {
-  if (!link?.target) return false;
-  if (options.dbPath && ['web', 'meldex'].includes(link.kind)) {
-    const entry = link.kind === 'web' ? { type: 'html', path: link.target, label: link.label, urlExternal: true } : undefined;
-    return _dbOpenConfiguredTarget(link.target, link.label, { ...options, sourceEl, entry, linkType: 'link' });
+// Meldex内のリンクを開く時の種類の指定。拡張子の無いパス（フォルダの可能性がある）と .md/.json は
+// 指定せず、保存先の実体から種類を決める（「リンク」と決め打ちするとフォルダがノートとして開いていた: 2026-12-02）。
+function _dbLinkOpenType(link) {
+  const ext = _dbLinkExt(link?.target || '');
+  return !ext || ext === 'md' || ext === 'json' ? '' : 'link';
+}
+
+// リンク列のリンクを押した時の開き先（シート設定の「リンクの開き方」。未設定ならトピックの開き方）
+function _dbLinkConfiguredPanel(dbPath) {
+  const cfg = dbPath && typeof getDbViewConfig === 'function' ? (getDbViewConfig(dbPath) || {}) : {};
+  if (cfg.linkOpenPanel === 'main' || cfg.linkOpenPanel === 'right-sidebar') return cfg.linkOpenPanel;
+  return cfg.defaultPanel === 'main' ? 'main' : 'right-sidebar';
+}
+
+async function _dbLinkOpenWebInBrowser(url) {
+  if (typeof openExternalBrowserUrl === 'function') return (await openExternalBrowserUrl(url)) !== false;
+  if (typeof apiPost === 'function') {
+    await apiPost('/open-external-url', { url }, { silentError: true })
+      .catch(() => window.open?.(url, '_blank', 'noopener'));
+    return true;
+  }
+  window.open?.(url, '_blank', 'noopener');
+  return true;
+}
+
+// エクスプローラーで開く。フォルダはそのフォルダ、ファイルは入っているフォルダを開く（PC版のみ）
+async function _dbLinkRevealInExplorer(link) {
+  if (!link?.target || link.kind === 'web' || _dbLinkIsCloudRuntime() || typeof apiPost !== 'function') return false;
+  const target = _dbLinkNormalizeSlashes(link.target);
+  const isFolder = link.kind === 'local-folder' || (link.kind === 'meldex' && _dbLinkIsFolder(target));
+  const parent = target.includes('/') ? target.slice(0, target.lastIndexOf('/')) : '';
+  try {
+    if (link.kind === 'local-file' || link.kind === 'local-folder') {
+      await apiPost('/open-local-path', { path: isFolder ? link.target : parent, kind: 'local-folder', confirmed_dangerous: false });
+    } else {
+      await apiPost('/open-native', { path: isFolder ? target : parent });
+    }
+    if (typeof showStatus === 'function') showStatus('エクスプローラーで開きました');
+    return true;
+  } catch (error) {
+    if (typeof showStatus === 'function') showStatus('エクスプローラーで開けませんでした: ' + (error?.message || error), true);
+    return false;
+  }
+}
+
+// リンクの右クリックメニュー: メインパネル・サブパネル・ブラウザ・エクスプローラーから開く先を選ぶ（2026-12-02）
+function _dbLinkShowContextMenu(event, link, sourceEl, options = {}) {
+  if (!link?.target || !window.MeldexContextMenuUI?.openAt) return false;
+  const items = [];
+  const inMeldex = link.kind === 'meldex';
+  const canUseRightSidebar = typeof GBPaneBridge === 'undefined' || typeof GBPaneBridge.canUseRightSidebarTools !== 'function'
+    || typeof GBPaneBridge.surfaceOf !== 'function'
+    || GBPaneBridge.canUseRightSidebarTools(GBPaneBridge.surfaceOf(sourceEl || null));
+  const openIn = (targetPanel) => _dbLinkOpen(link, sourceEl, { ...options, targetPanel });
+  if (inMeldex) {
+    items.push({ label: 'メインパネルで開く', icon: 'panelTop', e2eId: 'db-link-context-open-main', action: () => openIn('main') });
+    if (canUseRightSidebar) items.push({ label: 'サブパネルで開く', icon: 'panelRight', e2eId: 'db-link-context-open-subpanel', action: () => openIn('right-sidebar') });
   }
   if (link.kind === 'web') {
-    if (typeof openExternalBrowserUrl === 'function') {
-      await openExternalBrowserUrl(link.target);
-    } else if (typeof apiPost === 'function') {
-      await apiPost('/open-external-url', { url: link.target }, { silentError: true })
-        .catch(() => window.open?.(link.target, '_blank', 'noopener'));
-    } else {
-      window.open?.(link.target, '_blank', 'noopener');
-    }
-    return true;
+    items.push({ label: 'ブラウザで開く', icon: 'globe', e2eId: 'db-link-context-open-browser', action: () => _dbLinkOpenWebInBrowser(link.target) });
+  }
+  if (link.kind !== 'web' && !_dbLinkIsCloudRuntime()) {
+    items.push({ label: 'エクスプローラーで開く', icon: 'folderOpen', e2eId: 'db-link-context-open-explorer', action: () => _dbLinkRevealInExplorer(link) });
+  }
+  if (inMeldex && typeof window.revealPathInFolderTree === 'function') {
+    items.push({ type: 'separator' });
+    items.push({ label: 'フォルダツリーに表示', icon: 'folderTree', e2eId: 'db-link-context-reveal-tree', action: () => window.revealPathInFolderTree(link.target) });
+  }
+  if (!items.length) return false;
+  window.MeldexContextMenuUI.openAt({ x: event.clientX, y: event.clientY, ariaLabel: 'リンクの開き方', e2eId: 'db-link-context-menu', items });
+  return true;
+}
+
+async function _dbLinkOpen(link, sourceEl, options = {}) {
+  if (!link?.target) return false;
+  // Webページはメイン・サブパネルでも外部のブラウザへ渡す（本体共通の扱い）
+  if (link.kind === 'web') return _dbLinkOpenWebInBrowser(link.target);
+  if (options.dbPath && link.kind === 'meldex') {
+    const targetPanel = options.targetPanel || _dbLinkConfiguredPanel(options.dbPath);
+    return _dbOpenConfiguredTarget(link.target, link.label, { ...options, sourceEl, targetPanel, linkType: _dbLinkOpenType(link) });
   }
   if (link.kind === 'meldex') {
     const paneId = sourceEl?.closest?.('.gb-pane')?.dataset?.paneId || '';
+    if (options.targetPanel === 'main' && typeof openLinkInMainPane === 'function') {
+      openLinkInMainPane(link.target, link.label, { linkType: _dbLinkOpenType(link), sourcePaneId: paneId });
+      return true;
+    }
     if (typeof openLinkInRightSidebar === 'function') {
-      openLinkInRightSidebar(link.target, link.label, { linkType: 'link', sourcePaneId: paneId });
+      openLinkInRightSidebar(link.target, link.label, { linkType: _dbLinkOpenType(link), sourcePaneId: paneId });
       return true;
     }
     if (typeof openLink === 'function') {
@@ -298,6 +366,12 @@ function createDbLinkValueElement(val, entityPath, propName, thumbSize, propType
     e.preventDefault();
     e.stopPropagation();
     _dbLinkOpen(linkValue, wrap, { dbPath, ctx: options?.ctx });
+  });
+  // 右クリックは行のメニューではなく、リンクの開き先を選ぶメニューを出す
+  wrap.addEventListener('contextmenu', (e) => {
+    if (!_dbLinkShowContextMenu(e, linkValue, wrap, { dbPath, ctx: options?.ctx })) return;
+    e.preventDefault();
+    e.stopPropagation();
   });
 
   void dbPath;

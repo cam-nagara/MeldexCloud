@@ -238,6 +238,11 @@
     }
     if (url.pathname.endsWith('/thumbnail')) {
       try {
+        // M-028 段階2: Dropboxでは動画全体を取得せず、先頭付近だけで作った縮小画像（版で端末保存）を返す。
+        if (_isCloudVideoPath(relativePath) && window.MeldexRuntimeAdapter?.isDropboxMode?.() && window.MeldexPwaFileUrl?.ensureDisplayUrl) {
+          const info = await window.MeldexPwaFileUrl.ensureDisplayUrl(url.href);
+          return nativeFetch(info.url);
+        }
         if (_isCloudVideoPath(relativePath)) {
           const thumbnail = await _cloudVideoThumbnail(relativePath, provider, url.searchParams.get('size'));
           return new Response(thumbnail, {

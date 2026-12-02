@@ -1,3 +1,22 @@
+    // must not interrupt startup or prevent reading its existing role.
+    try {
+      await apiPost('/team/sync', teamPayload(folder ? { folder } : undefined), { silentError: true });
+    } catch (error) {
+      console.warn('[team-profile] 起動時のプロフィール同期を保留しました:', error);
+    }
+    try {
+      const members = await apiFetch('/team' + (folder ? '?folder=' + encodeURIComponent(folder) : ''), { silentError: true });
+      const me = members.find(member => member.name === name);
+      return me ? me.role || 'editor' : undefined;
+    } catch (error) {
+      console.warn('[team-profile] チーム情報を読み込めませんでした:', error);
+      return undefined;
+    }
+  };
+  const syncWorkspaceProfiles = async () => {
+    try {
+      const workspaces = typeof window.MeldexWorkspaces?.load === 'function'
+        ? await window.MeldexWorkspaces.load({ force: true })
         : [];
       for (const workspace of workspaces || []) {
         if (!workspace?.id) continue;
@@ -879,22 +898,3 @@ function _selectScreenshotRegionFromCanvas(canvas) {
       if (!rect || rect.width < 1 || rect.height < 1) {
         selection.style.display = 'none';
         return;
-      }
-      selection.style.display = 'block';
-      selection.style.left = rect.left + 'px';
-      selection.style.top = rect.top + 'px';
-      selection.style.width = rect.width + 'px';
-      selection.style.height = rect.height + 'px';
-    };
-    const canvasRegion = () => {
-      const rect = visibleRect();
-      if (!rect || rect.width < 4 || rect.height < 4) return null;
-      const bounds = preview.getBoundingClientRect();
-      const scaleX = canvas.width / bounds.width;
-      const scaleY = canvas.height / bounds.height;
-      const x = Math.max(0, Math.min(canvas.width - 1, rect.left * scaleX));
-      const y = Math.max(0, Math.min(canvas.height - 1, rect.top * scaleY));
-      return {
-        x,
-        y,
-        width: Math.max(1, Math.min(canvas.width - x, rect.width * scaleX)),

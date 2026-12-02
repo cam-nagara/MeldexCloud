@@ -473,37 +473,88 @@ function clampPopupToViewport(el) {
 // D&D 時のカーソル追従プレビュー（ドラッグ画像）を低不透明度にするヘルパー。
 // 既定のドラッグ画像は半透明でドロップインジケータを隠しやすく、
 // さらに OS カーソル（特に窓外ドロップ時の禁止マーク）と重なって見づらいため、
-// クローンをラッパー div で包み、カーソル位置から padding ぶんオフセットして配置する。
+// 小さいゴースト（縮小画像またはアイコン・名前・件数）をラッパー div で包み、カーソル位置から padding ぶんオフセットして配置する。
+// 以前はカード・行・タブを中身ごと複製していた。画像を含むカードの複製と画像化で dragstart の1フレームが
+// 数百 ms になっていたため、必要な要素だけを作る（M-027 段階2）。不透明度とカーソルからの離隔は従来どおり。
+function _dragGhostLabel(sourceEl) {
+  const named = sourceEl.dataset?.name || sourceEl.getAttribute?.('data-label') || '';
+  if (named) return named;
+  const labelEl = sourceEl.querySelector?.('.fv-name,.fv-item-name,.tree-label,.tree-node-label,.gb-tab-label,[data-role="label"]');
+  const text = (labelEl || sourceEl).textContent || sourceEl.getAttribute?.('title') || sourceEl.getAttribute?.('alt') || '';
+  return text.replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+function _dragGhostCount(e) {
+  const fromWindow = window._gbFolderViewDragPayload || window._gbOutlinerDragPayload || null;
+  if (Array.isArray(fromWindow?.items)) return fromWindow.items.length;
+  try {
+    const raw = e.dataTransfer.getData('application/x-meldex-node') || '';
+    const payload = raw ? JSON.parse(raw) : null;
+    return Array.isArray(payload?.items) ? payload.items.length : 0;
+  } catch { return 0; }
+}
+function _buildLightDragGhost(e, sourceEl) {
+  const ghost = document.createElement('div');
+  ghost.className = 'meldex-drag-ghost';
+  const media = sourceEl.tagName === 'IMG' ? sourceEl : sourceEl.querySelector('img');
+  const src = media && media.complete && media.naturalWidth ? (media.currentSrc || media.src || '') : '';
+  if (src) {
+    const thumb = document.createElement('img');
+    thumb.className = 'meldex-drag-ghost-thumb';
+    thumb.alt = '';
+    thumb.decoding = 'sync';
+    // 共通CSSが無い画面でも大きくならないよう、属性でも寸法を与える
+    thumb.width = 48;
+    thumb.height = 48;
+    thumb.src = src;
+    ghost.appendChild(thumb);
+  } else {
+    const icon = sourceEl.querySelector('svg');
+    if (icon) {
+      const copy = icon.cloneNode(true);
+      copy.classList.add('meldex-drag-ghost-icon');
+      ghost.appendChild(copy);
+    }
+  }
+  const label = _dragGhostLabel(sourceEl);
+  if (label) {
+    const name = document.createElement('span');
+    name.className = 'meldex-drag-ghost-name';
+    name.textContent = label;
+    ghost.appendChild(name);
+  }
+  const count = _dragGhostCount(e);
+  if (count > 1) {
+    const badge = document.createElement('span');
+    badge.className = 'meldex-drag-ghost-count';
+    badge.textContent = count + ' 件';
+    ghost.appendChild(badge);
+  }
+  return ghost;
+}
 function setLowOpacityDragImage(e, sourceEl, opacity) {
   if (!e || !e.dataTransfer || typeof e.dataTransfer.setDragImage !== 'function') return;
   if (!sourceEl || !(sourceEl instanceof HTMLElement)) return;
   try {
-    const rect = sourceEl.getBoundingClientRect();
     const pad = 18; // カーソルと可視プレビューの離隔（px）
-    const clone = sourceEl.cloneNode(true);
-    clone.classList.remove('dragging');
-    clone.style.margin = '0';
-    clone.style.boxShadow = 'none';
-    clone.style.position = 'absolute';
-    clone.style.left = pad + 'px';
-    clone.style.top = pad + 'px';
-    clone.style.width = rect.width + 'px';
-    clone.style.height = rect.height + 'px';
-    // ラッパーの opacity を効かせて clone 側の background/color-mix に干渉されずに透過
+    const ghost = _buildLightDragGhost(e, sourceEl);
+    ghost.style.position = 'absolute';
+    ghost.style.left = pad + 'px';
+    ghost.style.top = pad + 'px';
+    // ラッパーの opacity を効かせてゴースト側の background/color-mix に干渉されずに透過
     const wrap = document.createElement('div');
     wrap.setAttribute('aria-hidden', 'true');
     wrap.style.cssText = [
       'position:fixed',
       'top:-10000px',
       'left:-10000px',
-      'width:' + (rect.width + pad) + 'px',
-      'height:' + (rect.height + pad) + 'px',
+      'width:' + (240 + pad) + 'px',
+      'height:' + (64 + pad) + 'px',
       'opacity:' + (opacity != null ? opacity : 0.35) + ' !important',
       'pointer-events:none',
       'background:transparent',
       'overflow:visible',
     ].join(';');
-    wrap.appendChild(clone);
+    wrap.appendChild(ghost);
     document.body.appendChild(wrap);
     // カーソルホットポイントをラッパーの (0,0) に指定 → 可視部分は pad だけオフセット
     e.dataTransfer.setDragImage(wrap, 0, 0);
@@ -847,54 +898,3 @@ function _drainSaveDialogQueue() {
       item.resolve(false);
     }
     _drainSaveDialogQueue();
-    return;
-  }
-  _saveDialogActive = true;
-  _saveDialogQueue.shift();
-  Promise.resolve(cfAlert(item.message, { okLabel: item.options?.okLabel || 'OK' }))
-    .catch(() => {})
-    .finally(() => {
-      _saveDialogActive = false;
-      _drainSaveDialogQueue();
-      item.resolve(true);
-    });
-}
-
-function _queueSaveDialog(message, options = {}) {
-  const text = String(message || '保存しました');
-  return new Promise(resolve => {
-    _saveDialogQueue.push({ message: text, options, resolve, retries: 0 });
-    _drainSaveDialogQueue();
-  });
-}
-
-function showSaveDialog(message, options = {}) {
-  const text = String(message || '保存しました');
-  if (options.status !== false) showStatus(text, false, { skipSaveDialog: true });
-  return _queueSaveDialog(text, options);
-}
-
-let _mobileStatusToastTimer = 0;
-let _mobileStatusToastFrame = 0;
-let _mobileStatusToastPending = null;
-function _isMobileStatusToastNeeded() {
-  const status = document.getElementById('status-bar');
-  if (!status) return false;
-  // CSSと同じ幅条件を使う。全選択直後のclientWidth読取は大量カードの配置を同期確定させる。
-  const mobile = typeof window.matchMedia === 'function'
-    ? window.matchMedia('(max-width: 768px)').matches
-    : window.innerWidth > 0 && window.innerWidth <= 768;
-  if (mobile) return true;
-  try {
-    return getComputedStyle(status).display === 'none';
-  } catch {
-    return false;
-  }
-}
-
-function _showMobileStatusToast(text, isError, atPaint = false) {
-  if (!document.body) return;
-  // デスクトップでは表示判定のスタイル読取を描画後の1回へまとめる。
-  // 通知本文（ステータスバー）は呼出元ですでに更新済み。電話幅は即時表示する。
-  const phoneWidth = typeof window !== 'undefined' && (typeof window.matchMedia === 'function'
-    ? window.matchMedia('(max-width: 768px)').matches : window.innerWidth > 0 && window.innerWidth <= 768);

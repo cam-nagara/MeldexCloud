@@ -583,6 +583,15 @@
     }
   }
   const cache = new Map(); // At most 64 small previews; never full-size PDF pages.
+  // 画像・動画のサムネイルの縦横比と表示用URL。ページを移るたびに行を作り直しても、作った直後から
+  // 正しい寸法・同じ画像で出す（縦横比が未確定の正方形で一瞬はみ出してから縮む「ちらつき」を出さない）。
+  const thumbnailAspects = new Map();
+  const thumbnailUrls = new Map();
+  function rememberThumbnail(map, key, value) {
+    if (!key) return;
+    map.delete(key); map.set(key, value);
+    if (map.size > 512) map.delete(map.keys().next().value);
+  }
   function save(patch) {
     const ok = Scene.savePageSettings(patch);
     status.textContent = ok ? '' : '表示設定を保存できませんでした。もう一度操作してください';
@@ -801,10 +810,24 @@
         video.onerror = () => { cleanup(); if (image.isConnected) preview.textContent = '▶ 動画'; };
         video.src = item.url;
       };
-      Promise.resolve(window.MeldexPwaFileUrl?.ensureDisplayUrl?.(thumbnail)).then(info => {
-        if (image.isConnected) image.src = info?.url || thumbnail;
-      }).catch(startVideoPoster);
-      image.onload = () => setThumbnailAspect(preview, image.naturalWidth, image.naturalHeight);
+      const aspectKey = item.path || item.url || thumbnail;
+      const knownAspect = thumbnailAspects.get(aspectKey);
+      if (knownAspect) setThumbnailAspect(preview, knownAspect[0], knownAspect[1]);
+      else if (item.type === 'image' && item.w > 0 && item.h > 0) setThumbnailAspect(preview, item.w, item.h);
+      const knownUrl = thumbnailUrls.get(thumbnail);
+      if (knownUrl) image.src = knownUrl;
+      else {
+        Promise.resolve(window.MeldexPwaFileUrl?.ensureDisplayUrl?.(thumbnail)).then(info => {
+          const url = info?.url || thumbnail;
+          // 一時URL（blob:）は解放されることがあるので覚えない（縦横比は覚えるので寸法は変わらない）
+          if (!/^blob:/i.test(url)) rememberThumbnail(thumbnailUrls, thumbnail, url);
+          if (image.isConnected) image.src = url;
+        }).catch(startVideoPoster);
+      }
+      image.onload = () => {
+        if (image.naturalWidth > 0 && image.naturalHeight > 0) rememberThumbnail(thumbnailAspects, aspectKey, [image.naturalWidth, image.naturalHeight]);
+        setThumbnailAspect(preview, image.naturalWidth, image.naturalHeight);
+      };
       image.onerror = () => item.type === 'video' ? startVideoPoster() : (preview.textContent = '画像');
       preview.appendChild(image);
     } else preview.textContent = item.type === 'video' ? '▶ 動画' : item.type === 'audio' ? '♪ 音声' : /\.pdf$/i.test(item.name) ? 'PDF' : 'ファイル';
@@ -4924,6 +4947,9 @@ async function _applyImportedCustomColors(rawColors, mode) {
       const h = Number(item?.h) || mediaEl.height || 1;
       return { w, h };
     }
+    // M-028: Cloudで縮小版を表示中の画像は、原寸の寸法を座標系にする（保存する座標は常に原寸の値）。
+    const original = mediaEl._viewerOriginalSize;
+    if (original?.w > 0 && original?.h > 0) return { w: original.w, h: original.h };
     const w = mediaEl.naturalWidth || Number(item?.w) || mediaEl.width || 1;
     const h = mediaEl.naturalHeight || Number(item?.h) || mediaEl.height || 1;
     return { w, h };
@@ -4970,6 +4996,12 @@ async function _applyImportedCustomColors(rawColors, mode) {
       if (!item) continue;
       const path = scene.itemAnnotationPath(item);
       if (!path) continue;
+      // 縮小版を表示中で原寸の寸法がまだ分からない画像は、座標がずれるためシーンを作らない。
+      // 原寸を表示中の順位で取り、差し替え後に作り直す（viewer-scene.js の upgradeDisplayedItem）。
+      if (!isPdf && mediaEl._viewerScenePending) {
+        if (_ann.active) scene.ensureItemOriginalForEdit?.(item);
+        continue;
+      }
       const reuse = prevByEl.get(mediaEl);
       let entry;
       if (reuse && reuse.mediaEl.isConnected) {

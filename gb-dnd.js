@@ -26,6 +26,98 @@ const MeldexDnD = (() => {
   let dropIndicatorTarget = null;
   let dropHint = null;
 
+  // M-027 段階2: dragover では判定だけを行い、画面へは前回から変わった所だけを書く。
+  // 要素の矩形はドロップ先に入った時と、スクロール・寸法変更・文書の変化の後にだけ読み直す
+  // （書いた直後に読むとレイアウトの強制計算になり、1回の dragover が数十 ms かかっていた）。
+  let layoutEpoch = 0;
+  let dragActive = false;
+  let layoutObserver = null;
+  const rectCache = new WeakMap();
+  const indicatorState = { kind: '', label: '', blocked: '', compact: null, labelHidden: null, geometry: '' };
+  const hintState = { text: '', blocked: '', operation: '', x: 0, y: 0, width: 0, height: 0, sizeDirty: true, transform: '', frame: 0, event: null };
+  // 共通の dragover（キャプチャ）が決めた既定の枠。個別の処理が同じ dragover で枠を出す・隠すと取り消され、
+  // 取り消されなければ同じ dragover の最後（window の通知）か次のフレームで出す。
+  // こうしないと、画像カードの上で「カード大の既定の枠」→「一覧全体の枠」を毎回書き直していた。
+  let pendingDefault = null;
+  let pendingDefaultFrame = 0;
+  let currentDragEvent = null;
+  const surfaceMemo = { element: null, kind: '', epoch: -1, result: null };
+
+  function _isFeedbackNode(node) {
+    return !!node && ((dropIndicator && (node === dropIndicator || dropIndicator.contains(node)))
+      || (dropHint && (node === dropHint || dropHint.contains(node))));
+  }
+  function invalidateDropRects() { layoutEpoch += 1; }
+  function _observeLayoutDuringDrag() {
+    if (typeof MutationObserver !== 'function' || typeof document === 'undefined') return;
+    const root = document.body || document.documentElement;
+    if (!root) return;
+    if (!layoutObserver) {
+      layoutObserver = new MutationObserver(records => {
+        for (const record of records) {
+          if (_isFeedbackNode(record.target)) continue;
+          layoutEpoch += 1;
+          return;
+        }
+      });
+    }
+    layoutObserver.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
+  }
+  function _setDragActive(active) {
+    if (active === dragActive) return;
+    dragActive = active;
+    layoutEpoch += 1;
+    if (active) _observeLayoutDuringDrag();
+    else {
+      if (layoutObserver) layoutObserver.disconnect();
+      surfaceMemo.element = null;
+      surfaceMemo.result = null;
+      if (dropIndicator) delete dropIndicator.dataset.settled;
+    }
+  }
+  // ドラッグ中だけ矩形を使い回す。ドラッグ外は常に読み直す（変化を見張っていないため）。
+  function cachedRect(element) {
+    if (!element?.getBoundingClientRect) return null;
+    if (!dragActive) return element.getBoundingClientRect();
+    const hit = rectCache.get(element);
+    if (hit && hit.epoch === layoutEpoch) return hit.rect;
+    const rect = element.getBoundingClientRect();
+    rectCache.set(element, { epoch: layoutEpoch, rect });
+    return rect;
+  }
+  // 「今付けている印」だけを外して付け替える。dragover のたびに文書全体を探して外さない。
+  function createDropMark() {
+    let element = null;
+    let classes = [];
+    return {
+      set(next, className) {
+        const nextClasses = next && className ? String(className).split(/\s+/).filter(Boolean) : [];
+        // 他の処理が印を外していた時は付け直す（classList.contains は読み取りだけでレイアウトを起こさない）
+        if (next === element && nextClasses.join(' ') === classes.join(' ')
+            && (!element || classes.every(name => element.classList.contains(name)))) return false;
+        if (element && classes.length) {
+          const keep = next === element ? nextClasses : [];
+          const drop = classes.filter(name => !keep.includes(name));
+          if (drop.length) element.classList.remove(...drop);
+        }
+        const before = next === element ? classes : [];
+        element = nextClasses.length ? next : null;
+        classes = nextClasses;
+        const add = classes.filter(name => !before.includes(name));
+        if (element && add.length) element.classList.add(...add);
+        return true;
+      },
+      clear() { return this.set(null, ''); },
+      get element() { return element; },
+      get className() { return classes.join(' '); },
+    };
+  }
+  function _noteFeedback(targetChanged, event) {
+    const recorder = typeof window !== 'undefined' ? window.MeldexUiResponsiveness : null;
+    if (!recorder?.noteDropFeedback) return;
+    try { recorder.noteDropFeedback({ targetChanged, eventTime: Number(event?.timeStamp) || 0 }); } catch {}
+  }
+
   // ドロップ前に「実行する操作」を出す（M-024 段階2）。名前は計画書の表と同じ。修飾キーを変えるたびに
   // dragover で決め直して出し直す。実行できない時は理由を出し、別の操作へ黙って切り替えない。
   const DROP_OPERATION_LABELS = Object.freeze({
@@ -59,23 +151,50 @@ const MeldexDnD = (() => {
     const hint = _ensureDropHint();
     const text = decision.blocked ? (decision.reason || 'ここには置けません') : (decision.label || dropOperationLabel(decision.operation));
     if (!text) { hideDropHint(); return null; }
-    if (hint.textContent !== text) hint.textContent = text;
+    // 文言・危険色・表示は同期で書く（読み上げと、dispatch 直後に読む既存の検査のため）。変わった時だけ。
+    let changed = false;
+    if (hint.textContent !== text) { hint.textContent = text; hintState.sizeDirty = true; changed = true; }
     const blocked = decision.blocked ? '1' : '';
-    if ((hint.dataset.blocked || '') !== blocked) hint.dataset.blocked = blocked;
-    hint.dataset.operation = decision.blocked ? 'blocked' : (decision.operation || '');
-    const x = Number(event?.clientX) || 0;
-    const y = Number(event?.clientY) || 0;
-    hint.hidden = false;
-    const width = hint.offsetWidth || 160;
-    const height = hint.offsetHeight || 24;
-    const left = Math.max(4, Math.min(window.innerWidth - width - 4, x + 14));
-    const top = Math.max(4, Math.min(window.innerHeight - height - 4, y + 18));
-    hint.style.left = left + 'px';
-    hint.style.top = top + 'px';
+    if ((hint.dataset.blocked || '') !== blocked) { hint.dataset.blocked = blocked; changed = true; }
+    const operation = decision.blocked ? 'blocked' : (decision.operation || '');
+    if ((hint.dataset.operation || '') !== operation) hint.dataset.operation = operation;
+    hintState.event = event || null;
+    hintState.x = Number(event?.clientX) || 0;
+    hintState.y = Number(event?.clientY) || 0;
+    if (hint.hidden) {
+      // 出す瞬間だけは、前回の大きさ（無ければ目安）で同期に置く。左上に一瞬出さないため。
+      hint.hidden = false;
+      changed = true;
+      _writeHintTransform(hint, hintState.width || 160, hintState.height || 24);
+    }
+    // 位置（移動の変形）は1フレームに1回だけ書く。大きさは文言が変わった時だけ測る。
+    if (!hintState.frame && typeof requestAnimationFrame === 'function') {
+      hintState.frame = requestAnimationFrame(_flushDropHint);
+    } else if (typeof requestAnimationFrame !== 'function') _flushDropHint();
+    if (changed) _noteFeedback(false, event);
     return text;
   }
+  function _writeHintTransform(hint, width, height) {
+    const left = Math.max(4, Math.min(window.innerWidth - width - 4, hintState.x + 14));
+    const top = Math.max(4, Math.min(window.innerHeight - height - 4, hintState.y + 18));
+    const transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
+    if (hintState.transform === transform) return;
+    hintState.transform = transform;
+    hint.style.transform = transform;
+  }
+  function _flushDropHint() {
+    hintState.frame = 0;
+    const hint = dropHint;
+    if (!hint?.isConnected || hint.hidden) return;
+    if (hintState.sizeDirty) {
+      hintState.width = hint.offsetWidth || 160;
+      hintState.height = hint.offsetHeight || 24;
+      hintState.sizeDirty = false;
+    }
+    _writeHintTransform(hint, hintState.width, hintState.height);
+  }
   function hideDropHint() {
-    if (dropHint) dropHint.hidden = true;
+    if (dropHint && !dropHint.hidden) dropHint.hidden = true;
   }
 
   function _ensureDropIndicator() {
@@ -115,9 +234,11 @@ const MeldexDnD = (() => {
   }
 
   function showDropIndicator(element, options = {}) {
+    // 個別の処理が同じ dragover で枠を出したので、共通の既定の枠は出さない。
+    if (!options._default) pendingDefault = null;
     const target = _dropIndicatorSurface(element) || element;
     if (!target?.getBoundingClientRect || !target.isConnected) return false;
-    const rect = target.getBoundingClientRect();
+    const rect = cachedRect(target);
     const left = Math.max(0, rect.left);
     const top = Math.max(0, rect.top);
     const right = Math.min(window.innerWidth, rect.right);
@@ -125,25 +246,65 @@ const MeldexDnD = (() => {
     if (right - left < 2 || bottom - top < 2) return false;
     const indicator = _ensureDropIndicator();
     const kind = options.kind === 'external' ? 'external' : 'internal';
-    indicator.dataset.kind = kind;
-    indicator.classList.toggle('is-compact', right - left < 180 || bottom - top < 48);
-    indicator.classList.toggle('is-label-hidden', right - left < 82 || bottom - top < 24);
-    indicator.querySelector('.meldex-drop-indicator-label').textContent = options.label
-      || (kind === 'external' ? dropOperationLabel('import') : 'ここにドロップ');
-    if ((indicator.dataset.blocked || '') !== (options.blocked ? '1' : '')) indicator.dataset.blocked = options.blocked ? '1' : '';
-    Object.assign(indicator.style, {
-      left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px`,
-    });
-    indicator.hidden = false;
+    const label = options.label || (kind === 'external' ? dropOperationLabel('import') : 'ここにドロップ');
+    const blocked = options.blocked ? '1' : '';
+    const compact = right - left < 180 || bottom - top < 48;
+    const labelHidden = right - left < 82 || bottom - top < 24;
+    const geometry = `${left}|${top}|${right - left}|${bottom - top}`;
+    const targetChanged = dropIndicatorTarget !== target || indicator.hidden;
+    // 前回と同じ所は書かない（同じ値でも書くと再計算・描き直しの対象になる）
+    if (indicatorState.kind !== kind || indicator.dataset.kind !== kind) { indicator.dataset.kind = kind; indicatorState.kind = kind; }
+    if (indicatorState.compact !== compact) { indicator.classList.toggle('is-compact', compact); indicatorState.compact = compact; }
+    if (indicatorState.labelHidden !== labelHidden) { indicator.classList.toggle('is-label-hidden', labelHidden); indicatorState.labelHidden = labelHidden; }
+    const labelEl = indicator.firstElementChild;
+    if (labelEl && labelEl.textContent !== label) labelEl.textContent = label;
+    indicatorState.label = label;
+    if ((indicator.dataset.blocked || '') !== blocked) indicator.dataset.blocked = blocked;
+    indicatorState.blocked = blocked;
+    if (indicatorState.geometry !== geometry) {
+      // 枠は専用の層（CSS の will-change）にあり、寸法を変えるのはドロップ先が変わった時だけ
+      Object.assign(indicator.style, {
+        left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px`,
+      });
+      indicatorState.geometry = geometry;
+    }
+    if (indicator.hidden) indicator.hidden = false;
     dropIndicatorTarget = target;
+    if (targetChanged) _noteFeedback(true, options._event || currentDragEvent);
     return true;
   }
 
   function hideDropIndicator(target) {
     if (target && dropIndicatorTarget && target !== dropIndicatorTarget && !dropIndicatorTarget.contains(target)) return;
-    if (dropIndicator) dropIndicator.hidden = true;
+    pendingDefault = null;
+    if (dropIndicator && !dropIndicator.hidden) {
+      dropIndicator.hidden = true;
+      // ドラッグ中にもう一度出す時は、出現アニメーションを再生し直さない（ドラッグが終われば戻す）
+      if (dragActive) dropIndicator.dataset.settled = '1';
+    }
     dropIndicatorTarget = null;
     hideDropHint();
+  }
+
+  function _applyPendingDefault() {
+    if (pendingDefaultFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(pendingDefaultFrame);
+    pendingDefaultFrame = 0;
+    const pending = pendingDefault;
+    pendingDefault = null;
+    if (!pending) return;
+    if (pending.target) {
+      showDropIndicator(pending.target, { kind: 'internal', _default: true, _event: pending.event });
+      return;
+    }
+    // 既定では隠す。ただし同じ dragover で個別の処理が出した文字表示は残す（従来の順序と同じ結果）
+    const keepHint = !!pending.event && hintState.event === pending.event;
+    if (keepHint) {
+      if (dropIndicator && !dropIndicator.hidden) {
+        dropIndicator.hidden = true;
+        if (dragActive) dropIndicator.dataset.settled = '1';
+      }
+      dropIndicatorTarget = null;
+    } else hideDropIndicator();
   }
 
   function _internalDropKind(transfer) {
@@ -168,28 +329,51 @@ const MeldexDnD = (() => {
 
   function _installCommonDropIndicator() {
     if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    const endDrag = () => {
+      hideDropIndicator();
+      _setDragActive(false);
+      currentDragEvent = null;
+    };
+    document.addEventListener('dragstart', () => {
+      // 新しいドラッグ: 矩形の使い回しと「出現アニメーション済み」を捨てる
+      _setDragActive(false);
+      _setDragActive(true);
+      hintState.sizeDirty = true;
+    }, true);
+    // 共通の既定の枠は、ここでは決めるだけ。個別の処理が同じ dragover で枠を出す・隠すと取り消される。
     document.addEventListener('dragover', event => {
+      if (!dragActive) _setDragActive(true);
+      currentDragEvent = event;
       const kind = _internalDropKind(event.dataTransfer);
       if (!kind) return;
-      const target = _internalDropSurface(event.target, kind);
-      if (target) showDropIndicator(target, { kind: 'internal' });
-      else hideDropIndicator();
+      // 同じ要素の上で続く dragover では、祖先の探索をやり直さない
+      let target = surfaceMemo.result;
+      if (surfaceMemo.element !== event.target || surfaceMemo.kind !== kind || surfaceMemo.epoch !== layoutEpoch) {
+        target = _internalDropSurface(event.target, kind) || null;
+        surfaceMemo.element = event.target; surfaceMemo.kind = kind; surfaceMemo.epoch = layoutEpoch; surfaceMemo.result = target;
+      }
+      pendingDefault = { target, event };
+      if (!pendingDefaultFrame && typeof requestAnimationFrame === 'function') {
+        pendingDefaultFrame = requestAnimationFrame(() => { pendingDefaultFrame = 0; _applyPendingDefault(); });
+      }
     }, true);
+    document.addEventListener('scroll', invalidateDropRects, { capture: true, passive: true });
+    document.addEventListener('load', invalidateDropRects, true);
     document.addEventListener('dragleave', event => {
-      if (!dropIndicatorTarget) return;
-      if (event.relatedTarget && dropIndicatorTarget.contains(event.relatedTarget)) return;
       if (!event.relatedTarget && (event.clientX <= 0 || event.clientY <= 0
-          || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight)) hideDropIndicator();
+          || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight)) {
+        hideDropIndicator();
+        _setDragActive(false);
+      }
     }, true);
-    document.addEventListener('drop', () => hideDropIndicator(), true);
-    document.addEventListener('dragend', () => hideDropIndicator(), true);
-    document.addEventListener('dragleave', event => {
-      if (!event.relatedTarget && (event.clientX <= 0 || event.clientY <= 0
-          || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight)) hideDropHint();
-    }, true);
+    document.addEventListener('drop', endDrag, true);
+    document.addEventListener('dragend', endDrag, true);
     document.addEventListener('keydown', event => { if (event.key === 'Escape') hideDropIndicator(); }, true);
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      window.addEventListener('blur', () => hideDropIndicator());
+      // 同じ dragover の最後（取り消されなかった既定の枠）をここで出す
+      window.addEventListener('dragover', () => _applyPendingDefault());
+      window.addEventListener('resize', invalidateDropRects, { passive: true });
+      window.addEventListener('blur', () => { hideDropIndicator(); _setDragActive(false); });
     }
   }
 
@@ -1236,6 +1420,9 @@ const MeldexDnD = (() => {
     installFileInputDropTarget,
     showDropIndicator,
     hideDropIndicator,
+    cachedRect,
+    invalidateDropRects,
+    createDropMark,
     showDropHint,
     hideDropHint,
     dropOperationLabel,

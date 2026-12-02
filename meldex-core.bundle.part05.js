@@ -1,3 +1,58 @@
+  function _syncStandaloneNoteInteractivity() {
+    container.querySelectorAll('.sa-note').forEach(n => {
+      n.style.pointerEvents = _ann.active ? 'auto' : 'none';
+    });
+  }
+
+  function _saNotePayload(data, textarea, note) {
+    const width = Math.max(
+      120,
+      Math.round(Math.max(note.offsetWidth || 0, (textarea.offsetWidth || 0) + 16, Number(data.width) || 180))
+    );
+    const height = Math.max(
+      60,
+      Math.round(Math.max(note.offsetHeight || 0, (textarea.offsetHeight || 0) + 16, Number(data.height) || 100))
+    );
+    return { ...data, text: textarea.value, width, height };
+  }
+
+  function _saClampNotePosition(x, y, width, height) {
+    const scrollLeft = container.scrollLeft || 0;
+    const scrollTop = container.scrollTop || 0;
+    const viewportWidth = Math.max(0, container.clientWidth || 0);
+    const viewportHeight = Math.max(0, container.clientHeight || 0);
+    const maxX = scrollLeft + Math.max(0, viewportWidth - Math.max(0, width || 0));
+    const maxY = scrollTop + Math.max(0, viewportHeight - Math.max(0, height || 0));
+    return {
+      x: Math.min(Math.max(Number(x) || 0, scrollLeft), maxX),
+      y: Math.min(Math.max(Number(y) || 0, scrollTop), maxY),
+    };
+  }
+
+  function _saFitNoteData(data) {
+    const viewportWidth = Math.max(120, container.clientWidth || 180);
+    const viewportHeight = Math.max(60, container.clientHeight || 100);
+    data.width = Math.min(viewportWidth, Math.max(120, Number(data.width) || 180));
+    data.height = Math.min(viewportHeight, Math.max(60, Number(data.height) || 100));
+    Object.assign(data, _saClampNotePosition(data.x, data.y, data.width, data.height));
+    return data;
+  }
+
+  function _applyStandaloneNoteSize(note, textarea, data) {
+    _saFitNoteData(data);
+    const width = data.width;
+    const height = data.height;
+    note.style.width = width + 'px';
+    note.style.minHeight = height + 'px';
+    textarea.style.height = Math.max(40, height - 16) + 'px';
+  }
+
+  svg.addEventListener('pointerdown', async (e) => {
+    if (!_ann.active) return;
+    const pt = _toCoords(e.clientX, e.clientY);
+    if (_ann.tool === 'sticky') {
+      const targetPath = _saCurrentTargetPath();
+      if (!targetPath) {
         _saReportSaveFailure(new Error('missing target path'), 'アノテートの保存先を確認できませんでした');
         return;
       }
@@ -843,58 +898,3 @@ function enableCheckboxDragToggle(container, scopeSelector) {
       if (clickEv.target !== cb && !(label && label.contains(clickEv.target))) return;
       clickEv.preventDefault();
       clickEv.stopImmediatePropagation();
-    };
-    document.addEventListener('click', suppressClick, true);
-    const onUp = () => {
-      delete container._cbDragState;
-      document.removeEventListener('pointerup', onUp, true);
-      document.removeEventListener('pointercancel', onUp, true);
-      // click は pointerup の後・同一タスク内で配送されるため、打ち消しは次のタスクで解除する
-      setTimeout(() => document.removeEventListener('click', suppressClick, true), 0);
-    };
-    document.addEventListener('pointerup', onUp, true);
-    document.addEventListener('pointercancel', onUp, true);
-  });
-  container.addEventListener('pointerover', (e) => {
-    if (!container._cbDragState) return;
-    const cb = e.target.closest('input[type="checkbox"]');
-    if (!cb || cb.disabled) return;
-    if (scopeSelector && !cb.closest(scopeSelector)) return;
-    if (cb.checked === container._cbDragState.checked) return;
-    cb.checked = container._cbDragState.checked;
-    cb.dispatchEvent(new Event('change', { bubbles: true }));
-  });
-}
-document.addEventListener('DOMContentLoaded', () => {
-  enableCheckboxDragToggle(document.body, '.modal-overlay');
-}, { once: true });
-
-// ================================================================
-// メニュー項目の共通アイコン対応表（2026-11-24）
-// メインメニュー・右クリックメニューで、同じ操作には同じアイコンを出すための単一正本。
-// 項目側でアイコンを指定していない時だけ、表示名（末尾の「...」「（N件）」等を除いた形）で引く。
-// 表にない名前（ファイル名・タグ名など利用者のデータ）には何も足さない。
-// ICONLESS は「意図してアイコンを付けない」項目（状態の選択肢・空の印）。
-// 対応表は app/tests/test_meldex_menu_icons.py が全メニュー定義と突き合わせる。
-// ================================================================
-(function () {
-  const ICONS = Object.freeze({
-    '新規作成': 'plus',
-    '検索・置換': 'replace',
-    '検索': 'search',
-    '開く': 'folderOpen',
-    '現在のフォルダを開く': 'folderOpen',
-    'Markdownファイルを開く': 'fileText',
-    'スライドショー': 'image',
-    '表示設定': 'eye',
-    'オプションを表示': 'slidersHorizontal',
-    'フォルダツリーで表示': 'folderTree',
-    'バージョン管理': 'gitBranch',
-    'バージョンを保存': 'save',
-    'パスをコピー': 'copy',
-    'リンクをコピー': 'link',
-    'URLをコピー': 'link',
-    '移動…': 'folderInput',
-    'リンクファイルを作成…': 'link',
-    '独立コピーを作成…': 'copyPlus',
-    '元ファイルを表示': 'fileSearch',

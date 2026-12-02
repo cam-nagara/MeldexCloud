@@ -369,6 +369,29 @@ function _appendTimelineCardPropsOption(menu, text, checked, onChange) {
 //   options.cfg            現在の設定（cardProps / showEntryName / showBodyExcerpt ...）
 //   options.props          カードに出せる列（表で表示中の列）
 //   options.save(nextCfg, detail)  保存と再描画
+function _appendDbCardAvatarSelect(root, avatarOptions, onChange) {
+  const label = document.createElement('label');
+  label.className = 'db-card-props-number-option db-card-props-avatar-option';
+  const text = document.createElement('span');
+  text.textContent = 'アイコン';
+  const select = document.createElement('select');
+  select.className = 'gb-select gb-select-sm db-card-props-avatar-select';
+  select.dataset.e2eId = 'feed-card-avatar-prop';
+  select.setAttribute('aria-label', 'カードのアイコンに使う画像列');
+  const props = Array.isArray(avatarOptions.props) ? avatarOptions.props : [];
+  [['', 'なし'], ...props.map(prop => [prop, prop])].forEach(([value, caption]) => {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = caption;
+    select.appendChild(option);
+  });
+  select.value = props.includes(avatarOptions.value) ? avatarOptions.value : '';
+  select.addEventListener('change', () => onChange?.(select.value));
+  label.append(text, select);
+  root.appendChild(label);
+  return select;
+}
+
 function _showDbCardPropsManager(anchor, options) {
   let cfg = { ...(options.cfg || {}) };
   const props = Array.isArray(options.props) ? options.props : [];
@@ -387,6 +410,10 @@ function _showDbCardPropsManager(anchor, options) {
       _appendDbDisplayPropOption(container, 'トピック名', cfg.showEntryName !== false, {
         onToggle(checked) { save({ showEntryName: checked }, 'トピック名'); },
       });
+      // カード左上のアイコンに使う画像列（フィードのポストの形のシート）
+      if (options.avatarOptions && typeof _appendDbCardAvatarSelect === 'function') {
+        _appendDbCardAvatarSelect(container, options.avatarOptions, value => save({ avatarProp: value }, 'アイコン'));
+      }
       if (typeof _appendDbCardDisplayControls === 'function') {
         const display = typeof _dbCardViewDisplayConfig === 'function'
           ? _dbCardViewDisplayConfig(cfg)

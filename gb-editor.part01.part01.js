@@ -2510,7 +2510,8 @@ function _embeddedMediaType(media) {
 
 document.addEventListener('dblclick', (e) => {
   const media = e.target.closest('.embed-media');
-  if (media && media.dataset.path) {
+  // 画像は押した時点で拡大表示を開く（ビューワーは右クリックメニューから）。ダブルクリックで開くのは動画・音声だけ
+  if (media && media.dataset.path && _embeddedMediaType(media) !== 'image') {
     openMedia(media.dataset.name || '', media.dataset.path, _embeddedMediaType(media));
   }
 });

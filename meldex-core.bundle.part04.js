@@ -1,3 +1,58 @@
+      };
+      const closeMenu = (restoreFocus = false) => {
+        document.removeEventListener('pointerdown', onGlobalPointerDown, true);
+        document.removeEventListener('keydown', onGlobalKeyDown, true);
+        tailTrig?.setAttribute('aria-expanded', 'false');
+        removeMenus();
+        if (restoreFocus && restoreTarget?.isConnected) restoreTarget.focus?.();
+      };
+      const hideTailPanel = () => {
+        tailOpen = false;
+        tailTrig?.setAttribute('aria-expanded', 'false');
+        if (tailPanel) {
+          tailPanel.hidden = true;
+          tailPanel.style.display = 'none';
+        }
+      };
+      const showTailPanel = () => {
+        if (!tailPanel) return;
+        if (!tailPanel.isConnected) document.body.appendChild(tailPanel);
+        tailOpen = true;
+        tailTrig?.setAttribute('aria-expanded', 'true');
+        tailPanel.hidden = false;
+        tailPanel.style.display = 'block';
+        if (typeof window.positionPopup === 'function') {
+          const row = tailTrig.getBoundingClientRect();
+          const root = menu.getBoundingClientRect();
+          window.positionPopup(tailPanel, { left: root.left, right: root.right, top: row.top, bottom: row.bottom }, { prefer: 'right', gap: 2 });
+        } else {
+          const rect = tailTrig.getBoundingClientRect();
+          tailPanel.style.left = rect.right + 2 + 'px';
+          tailPanel.style.top = rect.top + 'px';
+          if (typeof window.clampPopupToViewport === 'function') window.clampPopupToViewport(tailPanel);
+        }
+      };
+      function onGlobalPointerDown(e2) {
+        const inAny = menu.contains(e2.target) || !!tailPanel?.contains(e2.target);
+        if (!inAny) closeMenu(false);
+      }
+      function onGlobalKeyDown(e2) {
+        if (e2.key === 'Escape') {
+          e2.preventDefault();
+          e2.stopPropagation();
+          closeMenu(true);
+        }
+      }
+      const handleMenuKeydown = (e2, root, onArrowLeft = null) => {
+        const items = menuItems(root);
+        const currentIndex = items.indexOf(document.activeElement);
+        if (e2.key === 'ArrowDown') {
+          e2.preventDefault();
+          focusMenuItem(items, currentIndex + 1);
+        } else if (e2.key === 'ArrowUp') {
+          e2.preventDefault();
+          focusMenuItem(items, currentIndex - 1);
+        } else if (e2.key === 'Home') {
           e2.preventDefault();
           focusMenuItem(items, 0);
         } else if (e2.key === 'End') {
@@ -842,59 +897,3 @@ function initStandaloneMarkup(container, getTargetPath) {
       return null;
     }
   }
-
-  function _syncStandaloneNoteInteractivity() {
-    container.querySelectorAll('.sa-note').forEach(n => {
-      n.style.pointerEvents = _ann.active ? 'auto' : 'none';
-    });
-  }
-
-  function _saNotePayload(data, textarea, note) {
-    const width = Math.max(
-      120,
-      Math.round(Math.max(note.offsetWidth || 0, (textarea.offsetWidth || 0) + 16, Number(data.width) || 180))
-    );
-    const height = Math.max(
-      60,
-      Math.round(Math.max(note.offsetHeight || 0, (textarea.offsetHeight || 0) + 16, Number(data.height) || 100))
-    );
-    return { ...data, text: textarea.value, width, height };
-  }
-
-  function _saClampNotePosition(x, y, width, height) {
-    const scrollLeft = container.scrollLeft || 0;
-    const scrollTop = container.scrollTop || 0;
-    const viewportWidth = Math.max(0, container.clientWidth || 0);
-    const viewportHeight = Math.max(0, container.clientHeight || 0);
-    const maxX = scrollLeft + Math.max(0, viewportWidth - Math.max(0, width || 0));
-    const maxY = scrollTop + Math.max(0, viewportHeight - Math.max(0, height || 0));
-    return {
-      x: Math.min(Math.max(Number(x) || 0, scrollLeft), maxX),
-      y: Math.min(Math.max(Number(y) || 0, scrollTop), maxY),
-    };
-  }
-
-  function _saFitNoteData(data) {
-    const viewportWidth = Math.max(120, container.clientWidth || 180);
-    const viewportHeight = Math.max(60, container.clientHeight || 100);
-    data.width = Math.min(viewportWidth, Math.max(120, Number(data.width) || 180));
-    data.height = Math.min(viewportHeight, Math.max(60, Number(data.height) || 100));
-    Object.assign(data, _saClampNotePosition(data.x, data.y, data.width, data.height));
-    return data;
-  }
-
-  function _applyStandaloneNoteSize(note, textarea, data) {
-    _saFitNoteData(data);
-    const width = data.width;
-    const height = data.height;
-    note.style.width = width + 'px';
-    note.style.minHeight = height + 'px';
-    textarea.style.height = Math.max(40, height - 16) + 'px';
-  }
-
-  svg.addEventListener('pointerdown', async (e) => {
-    if (!_ann.active) return;
-    const pt = _toCoords(e.clientX, e.clientY);
-    if (_ann.tool === 'sticky') {
-      const targetPath = _saCurrentTargetPath();
-      if (!targetPath) {

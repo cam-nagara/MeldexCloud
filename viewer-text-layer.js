@@ -108,9 +108,12 @@
     if (layers.get(media)?.ocrKey === ocrKey) return layers.get(media);
     // The existing annotation scene uses the displayed image's intrinsic size,
     // which may be a smaller preview. Keep cached source boxes unchanged.
-    if (media.tagName === 'IMG' && media.naturalWidth && media.naturalHeight) {
-      const sx = media.naturalWidth / result.width, sy = media.naturalHeight / result.height;
-      result = { ...result, width: media.naturalWidth, height: media.naturalHeight,
+    // M-028: Cloudで縮小版を表示中は、アノテートのシーンと同じ原寸の寸法を使う。
+    const sceneWidth = media._viewerOriginalSize?.w || media.naturalWidth;
+    const sceneHeight = media._viewerOriginalSize?.h || media.naturalHeight;
+    if (media.tagName === 'IMG' && sceneWidth && sceneHeight) {
+      const sx = sceneWidth / result.width, sy = sceneHeight / result.height;
+      result = { ...result, width: sceneWidth, height: sceneHeight,
         lines: result.lines.map(line => ({ ...line, box: [line.box[0] * sx, line.box[1] * sy, line.box[2] * sx, line.box[3] * sy] })) };
     }
     const entry = mount(media, { ...result, path });

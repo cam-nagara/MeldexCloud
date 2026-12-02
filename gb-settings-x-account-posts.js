@@ -365,11 +365,10 @@
     const button = document.createElement('button');
     button.type = 'button';
     button.className = `gb-btn gb-btn-sm ${extraClass || ''}`.trim();
-    const names = {up:'arrowUp', down:'arrowDown', sync:'download', enrich:'refreshCw', open:'externalLink', delete:'trash2'};
+    const names = {sync:'download', enrich:'refreshCw', open:'externalLink', delete:'trash2'};
     button.innerHTML = icon(names[action] || 'settings', 16);
     button.title = label;
     button.setAttribute('aria-label', label);
-    button.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;min-width:30px;min-height:30px;padding:4px;';
     button.dataset.action = action;
     button.dataset.username = username;
     return button;
@@ -387,44 +386,44 @@
       list.appendChild(empty);
       return;
     }
-    accounts.forEach((entry, index) => {
+    ensureAccountRowStyle();
+    accounts.forEach((entry) => {
       const username = accountUsername(entry);
+      // 1件を1行に収める: つまみ・アイコン・名前・状態・定期実行・操作ボタン（定期実行の編集欄だけ次の行に開く）
       const row = document.createElement('div');
-      row.className = 'gb-section gb-section--boxed';
-      row.style.cssText = 'margin-top:8px;padding:8px;';
+      row.className = 'x-account-posts-row';
+      row.dataset.username = username;
       row.dataset.e2eId = `x-account-posts-row-${username.toLowerCase()}`;
-      const title = document.createElement('div');
-      title.className = 'gb-section-title';
       const displayName = String(entry.target_ref?.display_name || '').trim();
-      title.textContent = displayName ? `${displayName} @${username}` : `@${username}`;
+      const handle = window.MeldexListReorder?.createHandle?.({
+        label: displayName ? `${displayName} @${username}` : `@${username}`,
+        e2eId: `x-account-posts-handle-${username.toLowerCase()}`,
+      });
+      const avatar = document.createElement('span');
+      avatar.className = 'x-account-posts-avatar';
       if (entry.target_ref?.icon && window.GBIconAssets) {
-        const avatar = document.createElement('span');
-        avatar.innerHTML = GBIconAssets.render(entry.target_ref.icon, 24, {className: 'gb-file-custom-icon'});
-        avatar.style.cssText = 'display:inline-flex;align-items:center;margin-right:6px;flex-shrink:0;';
-        title.prepend(avatar);
+        avatar.innerHTML = GBIconAssets.render(entry.target_ref.icon, 20, {className: 'gb-file-custom-icon'});
       }
+      const title = document.createElement('div');
+      title.className = 'x-account-posts-name';
+      title.textContent = displayName ? `${displayName} @${username}` : `@${username}`;
+      title.title = title.textContent;
       const status = document.createElement('div');
-      status.className = 'gb-section-desc';
+      status.className = 'x-account-posts-state';
       status.textContent = accountStatus(entry);
+      status.title = status.textContent;
       const actions = document.createElement('div');
-      actions.className = 'gb-field-row';
-      actions.style.cssText = 'justify-content:flex-start;flex-wrap:wrap;margin-top:6px;';
-      const up = actionButton('↑ 上へ', 'up', username);
-      const down = actionButton('↓ 下へ', 'down', username);
-      up.disabled = index === 0;
-      down.disabled = index === accounts.length - 1;
+      actions.className = 'x-account-posts-actions';
       actions.append(
-        up,
-        down,
         actionButton(entry.auto_retry_blocked ? '今すぐ取得して再開' : '今すぐ取得', 'sync', username),
         actionButton('後処理を再開', 'enrich', username),
         actionButton('ブラウザで開く', 'open', username),
         actionButton('削除', 'delete', username, 'gb-btn-danger'),
       );
       const scheduleHost = document.createElement('div');
+      scheduleHost.className = 'x-account-posts-schedule';
       scheduleHost.dataset.e2eId = `x-account-posts-schedule-${username.toLowerCase()}`;
-      scheduleHost.style.marginTop = '6px';
-      row.append(title, status, actions, scheduleHost);
+      row.append(...[handle, avatar, title, status, scheduleHost, actions].filter(Boolean));
       let scheduleSave = Promise.resolve();
       const widget = window.MeldexScheduler?.createWidget(scheduleHost, entry.period, cfg => {
         const save = async () => {
@@ -438,6 +437,7 @@
           }, {method:'PATCH', silentError:true});
           Object.assign(entry, result.schedule);
           status.textContent = accountStatus(entry);
+          status.title = status.textContent;
         };
         scheduleSave = scheduleSave.catch(() => {}).then(save);
         const pending = scheduleSave.finally(() => {
@@ -454,6 +454,64 @@
       if (syncButton) syncButton.disabled = syncInFlight || !connected;
       actions.querySelector('[data-action="enrich"]').disabled = syncInFlight;
       list.appendChild(row);
+    });
+  }
+
+  // 行の見た目（1行のグリッド）。定期実行の部品は display:contents で行の列に入り、編集欄と状態だけ次の行へ回す
+  function ensureAccountRowStyle() {
+    if (document.getElementById('x-account-posts-row-style')) return;
+    const style = document.createElement('style');
+    style.id = 'x-account-posts-row-style';
+    style.textContent = `
+#x-account-posts-list { display:flex; flex-direction:column; gap:4px; margin-top:8px; }
+.x-account-posts-row { display:grid; grid-template-columns:auto auto minmax(80px, max-content) minmax(0, 1fr) auto auto; align-items:center; column-gap:6px; row-gap:4px;
+  min-height:var(--ui-h-md, 32px); padding:2px 6px 2px 2px; border:1px solid var(--border); border-radius:var(--ui-radius-sm, 4px); background:var(--bg2); box-sizing:border-box; }
+.x-account-posts-avatar { display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; flex-shrink:0; }
+.x-account-posts-name { min-width:0; max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; font-size:var(--ui-font-13, 13px); }
+.x-account-posts-state { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--fg2); font-size:var(--ui-font-11, 11px); }
+.x-account-posts-schedule, .x-account-posts-schedule > .gb-scheduler-widget { display:contents; }
+.x-account-posts-schedule .gb-scheduler-widget > .gb-scheduler-row { display:flex; align-items:center; gap:4px; min-width:0; }
+.x-account-posts-schedule .gb-scheduler-summary { max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin:0; }
+.x-account-posts-schedule .gb-scheduler-editor, .x-account-posts-schedule .gb-scheduler-status { grid-column:1 / -1; }
+.x-account-posts-schedule .gb-scheduler-status:empty { display:none; }
+.x-account-posts-actions { display:flex; align-items:center; gap:2px; }
+.x-account-posts-actions .gb-btn { display:inline-flex; align-items:center; justify-content:center; min-width:28px; min-height:28px; padding:4px; }
+/* 狭い画面では1行に入りきらないので、状態の文と定期実行の編集欄を次の行へ回す（横にはみ出さない） */
+@media (max-width: 640px) {
+  .x-account-posts-row { display:flex; flex-wrap:wrap; align-items:center; column-gap:6px; }
+  .x-account-posts-name { flex:1 1 0; max-width:none; }
+  .x-account-posts-state { order:10; flex:1 1 100%; white-space:normal; padding-left:24px; }
+  .x-account-posts-schedule .gb-scheduler-editor, .x-account-posts-schedule .gb-scheduler-status { order:20; flex:1 1 100%; }
+}
+`;
+    document.head.appendChild(style);
+  }
+
+  // つまみのドラッグ（↑↓キー）で並べ替える。並びを先に描き直し、保存は裏で順に送る
+  let accountOrderSave = Promise.resolve();
+  let accountOrderQueued = false;
+  function bindAccountReorder(list) {
+    // 設定画面を開き直すと一覧の要素も作り直されるので、要素ごとに1回だけ付ける
+    if (!list || list.dataset.reorderBound === '1' || !window.MeldexListReorder?.bind) return;
+    list.dataset.reorderBound = '1';
+    window.MeldexListReorder.bind(list, {
+      rowSelector: '.x-account-posts-row',
+      handleSelector: '.meldex-list-reorder-handle',
+      onReorder: (from, to, info) => {
+        const moved = accountUsername(accounts[from]);
+        accounts = window.MeldexListReorder.move(accounts, from, to);
+        renderAccountList();
+        if (info?.keyboard) document.querySelector(`[data-e2e-id="x-account-posts-handle-${moved.toLowerCase()}"]`)?.focus?.();
+        // 続けて並べ替えた時は、保存中の分が終わってから最後の並びを1回だけ送る（件数×回数の送信にしない）
+        if (accountOrderQueued) return;
+        accountOrderQueued = true;
+        accountOrderSave = accountOrderSave.catch(() => {}).then(() => {
+          accountOrderQueued = false;
+          return persistOrder();
+        }).catch((error) => {
+          setStatus('並び順を保存できませんでした: ' + (error?.userMessage || error?.message || error), true);
+        });
+      },
     });
   }
 
@@ -510,12 +568,7 @@
     const username = accountUsername(entry);
     button.disabled = true;
     try {
-      if (button.dataset.action === 'up' || button.dataset.action === 'down') {
-        const target = index + (button.dataset.action === 'up' ? -1 : 1);
-        [accounts[index], accounts[target]] = [accounts[target], accounts[index]];
-        await persistOrder();
-        renderAccountList();
-      } else if (button.dataset.action === 'sync') {
+      if (button.dataset.action === 'sync') {
         if (entry.auto_retry_blocked) await restartBlockedSchedule(entry, username);
         else await syncAccountPosts(username);
       } else if (button.dataset.action === 'enrich') {
@@ -582,6 +635,7 @@
     });
     container.querySelector('#x-account-posts-add')?.addEventListener('click', addAccount);
     container.querySelector('#x-account-posts-list')?.addEventListener('click', handleAccountAction);
+    bindAccountReorder(container.querySelector('#x-account-posts-list'));
     container.querySelector('#x-account-posts-open-originals')?.addEventListener('click', async () => {
       if (savedOriginalPath && typeof selectDatabase === 'function') {
         try { await selectDatabase(savedOriginalPath); }

@@ -1696,6 +1696,14 @@
     diagnosticsButton.className = 'gb-btn gb-btn-sm';
     diagnosticsButton.dataset.e2eId = 'settings-feedback-export-diagnostics';
     diagnosticsButton.textContent = '診断情報をエクスポート';
+    // 操作の重さの記録（M-027）。端末内だけに残した長いフレーム・遅い操作の時間を書き出す。対応しないブラウザでは出さない
+    const responsivenessButton = document.createElement('button');
+    responsivenessButton.type = 'button';
+    responsivenessButton.className = 'gb-btn gb-btn-sm';
+    responsivenessButton.dataset.e2eId = 'settings-feedback-export-responsiveness';
+    responsivenessButton.textContent = '操作の重さの記録をエクスポート';
+    responsivenessButton.dataset.gbTooltip = 'ドラッグなどで画面の反応が遅れた時の時間を、この端末の中だけに記録しています。ファイル名・場所・本文は含みません。不具合の報告に添えてください';
+    responsivenessButton.hidden = !window.MeldexUiResponsiveness?.supported?.();
     const updateButton = document.createElement('button');
     updateButton.type = 'button';
     updateButton.className = 'gb-btn gb-btn-sm';

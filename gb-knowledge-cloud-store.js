@@ -12,7 +12,7 @@
     _readJsonSafe,
     _requirePwaProvider,
     _pathExists,
-    _iterateWorkspaceFiles,
+    _forEachWorkspaceFile,
   } = internals;
 
   const STORE_DIR = '_knowledge';
@@ -322,15 +322,25 @@
     const usage = { entry_count: 0, knowledge_item_count: 0, reclassify_count: 0 };
     const knowledge = await listKnowledgeItems(provider, { include_superseded: true, include_deleted: true }).catch(() => ({ items: [] }));
     usage.knowledge_item_count = (knowledge.items || []).filter(item => _statusText(item?.source_status) === targetStatus).length;
-    if (typeof _iterateWorkspaceFiles !== 'function') return usage;
-    await _iterateWorkspaceFiles(provider, async (filePath) => {
+    if (typeof _forEachWorkspaceFile !== 'function') return usage;
+    // One recursive Dropbox listing, not one request per folder (M-031).
+    const listed = [];
+    await _forEachWorkspaceFile(provider, async (filePath, meta) => {
       const path = _normalizeFolderPath(filePath || '');
-      if (!path || !/\.md$/i.test(path)) return;
-      try {
-        const raw = await provider.readText(path);
-        if (_frontmatterStatus(raw) === targetStatus) usage.entry_count += 1;
-      } catch {}
-    }, '').catch(() => {});
+      if (path && /\.md$/i.test(path)) listed.push([path, meta || {}]);
+    }, ['']).catch(() => {});
+    let next = 0;
+    const worker = async () => {
+      while (next < listed.length) {
+        const [path, meta] = listed[next++];
+        try {
+          // A file just seen in the recursive listing is read without listing its folder again.
+          const raw = meta.readText ? await meta.readText() : await provider.readText(path);
+          if (_frontmatterStatus(raw) === targetStatus) usage.entry_count += 1;
+        } catch {}
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, listed.length) }, worker));
     return usage;
   }
 

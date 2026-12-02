@@ -121,6 +121,31 @@
 
   document.addEventListener('visibilitychange', scheduleDesktopFolderWatch);
 
+  // アプリ内の変更（移動・削除・コピー等）の要求に、表示中のフォルダと手元の世代を付け、本体が返した変更後の世代を
+  // 監視へ渡す。自分の変更による世代の変化では読み直さず、外部の変更は今までどおり拾う（M-029 方針8。
+  // 本体側は meldex_folder_watch_self_changes.py）。
+  // 対象は、応答で画面が差分を全部反映できる移動・削除だけ。コピー・新規作成は、作った項目の大きさ・日時を
+  // 監視の読み直しで埋めているので、今までどおり読み直す。
+  const SELF_CHANGE_ROUTES = new Set(['/outliner/move', '/outliner/move-batch', '/outliner/delete', '/outliner/delete-batch']);
+  global.MeldexFolderWatchSelfChanges = Object.freeze({
+    header(route) {
+      if (!SELF_CHANGE_ROUTES.has(route)) return '';
+      const rows = [...desktopFolderWatches.values()].filter(watch => watch.vault === state.vaultPath && watch.grid.isConnected)
+        .slice(0, 8).map(watch => ({ path: watch.path, token: watch.token }));
+      // ヘッダーの値はASCIIだけ（日本語のパスは \\uXXXX にする）
+      return rows.length ? JSON.stringify(rows).replace(/[\u007f-￿]/g, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0')) : '';
+    },
+    adopt(value) {
+      let tokens;
+      try { tokens = JSON.parse(String(value || '')); } catch { return; }
+      if (!tokens || typeof tokens !== 'object') return;
+      for (const watch of desktopFolderWatches.values()) {
+        const token = tokens[watch.path];
+        if (typeof token === 'string' && token && watch.vault === state.vaultPath) { watch.token = token; watch.grid._folderWatchToken = token; }
+      }
+    },
+  });
+
   function _folderDropboxWatchable() {
     return document.visibilityState !== 'hidden' && global.navigator?.onLine !== false
       && global.MeldexRuntimeAdapter?.isDropboxMode?.()
@@ -299,6 +324,12 @@
   }
 
   function _folderToolbarSelectionItems() {
+    // 選んでいない項目の右クリックメニューから操作した時は、その項目だけを対象にする（選択は変えない）。
+    // 対象を渡すのはメニューの項目を押して処理を始める瞬間だけ（メニューを開いている間の再読込・キー操作には渡さない）
+    const contextTargets = global._folderContextMenuTargets;
+    if (contextTargets && Array.isArray(contextTargets.items) && contextTargets.closing === true) {
+      return contextTargets.items.filter(item => item?.path);
+    }
     try {
       if (typeof _normalizeFolderSelectionForVisibleItems === 'function') _normalizeFolderSelectionForVisibleItems();
     } catch {}
@@ -1012,6 +1043,8 @@
   }
 
   async function folderToolbarDeleteSelection() {
+    // 選んでいない項目の右クリックメニューからの削除か（その時は、選んでいた別の項目の選択を残す）
+    const fromContextMenu = global._folderContextMenuTargets?.closing === true;
     const targets = _folderToolbarSelectionItems()
       .filter(item => item?.path && !_folderToolbarIsLockedItem(item));
     if (!targets.length) {
@@ -1050,8 +1083,16 @@
         && (!selectedPaths || (typeof _folderSelectedItems !== 'undefined'
           && _folderSelectedItems.length === selectedPaths.length
           && _folderSelectedItems.every((item, index) => item.path === selectedPaths[index])))) {
-      if (typeof _folderSelectedItems !== 'undefined') _folderSelectedItems = [];
-      if (typeof _folderSelected !== 'undefined') _folderSelected = null;
+      if (fromContextMenu && typeof _folderSelectedItems !== 'undefined') {
+        const deleted = new Set(topLevelTargets.map(item => item.path));
+        _folderSelectedItems = _folderSelectedItems.filter(item => !deleted.has(item.path));
+        if (typeof _folderSelected !== 'undefined' && _folderSelected && deleted.has(_folderSelected.path)) {
+          _folderSelected = _folderSelectedItems[_folderSelectedItems.length - 1] || null;
+        }
+      } else {
+        if (typeof _folderSelectedItems !== 'undefined') _folderSelectedItems = [];
+        if (typeof _folderSelected !== 'undefined') _folderSelected = null;
+      }
     }
     await refresh();
     const deletedCount = result.deletedCount || result.succeeded.length;
@@ -1220,7 +1261,7 @@
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', 'フォルダの表示形式');
     const icons = typeof FOLDER_LAYOUT_ICONS === 'object' ? FOLDER_LAYOUT_ICONS
-      : {grid:'layoutGrid', waterfall:'layoutDashboard', hflow:'columns', vflow:'gallery-vertical', list:'list', 'list-small':'listCompact'};
+      : {grid:'layoutGrid', waterfall:'layoutDashboard', hflow:'layoutMatchHeight', vflow:'layoutMatchWidth', list:'list', 'list-small':'listCompact'};
     Array.from(select.options).forEach(option => {
       _folderToolbarMenuItem(menu, option.textContent, icons[option.value], () => {
         setFolderLayout(option.value);

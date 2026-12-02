@@ -1,0 +1,25 @@
+/* gb-list-reorder.css: 縦の一覧のつまみ・ドロップ位置の線（MeldexListReorder）。2026-12-02
+   つまみは列管理（.meldex-column-manager-handle）、線は列管理・フォルダツリーの行間の線と同じ
+   アクセント色2px。線は一覧の上に重ねて描き、行を押し下げない。 */
+:root {
+  --ui-list-reorder-handle-width: 18px;
+  --ui-list-reorder-handle-height: 20px;
+  --ui-list-reorder-line-thickness: 2px;
+  --ui-list-reorder-line-color: var(--accent);
+  --ui-list-reorder-dragging-opacity: 0.45;
+}
+.meldex-list-reorder { position: relative; }
+.meldex-list-reorder-handle {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  width: var(--ui-list-reorder-handle-width); height: var(--ui-list-reorder-handle-height);
+  color: var(--fg2); cursor: grab; touch-action: none; border-radius: var(--ui-radius-xs, 3px);
+}
+.meldex-list-reorder-handle:hover { color: var(--fg); }
+.meldex-list-reorder-handle:active { cursor: grabbing; }
+.meldex-list-reorder-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.meldex-list-reorder .is-dragging { opacity: var(--ui-list-reorder-dragging-opacity); }
+.meldex-list-reorder-drop-line {
+  position: absolute; left: 0; right: 0; z-index: 5; pointer-events: none;
+  height: var(--ui-list-reorder-line-thickness); margin-top: calc(var(--ui-list-reorder-line-thickness) / -2);
+  background: var(--ui-list-reorder-line-color); border-radius: 1px;
+}

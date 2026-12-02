@@ -1,0 +1,44 @@
+/* gb-media-lightbox.css: 画像・動画の拡大表示（MeldexMediaLightbox）。2026-12-02 */
+:root {
+  --ui-media-lightbox-backdrop: rgba(0, 0, 0, 0.86);
+  --ui-media-lightbox-fg: #f4f4f4;
+  --ui-media-lightbox-btn-size: 44px;
+  --ui-media-lightbox-btn-bg: rgba(0, 0, 0, 0.45);
+  --ui-media-lightbox-btn-hover-bg: rgba(255, 255, 255, 0.16);
+}
+.meldex-media-lightbox {
+  position: fixed; inset: 0; z-index: 10100;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--ui-media-lightbox-backdrop); color: var(--ui-media-lightbox-fg);
+}
+.meldex-media-lightbox-stage {
+  position: absolute; inset: 48px 64px 40px; display: flex; align-items: center; justify-content: center;
+}
+.meldex-media-lightbox-media {
+  display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain;
+  border-radius: var(--ui-radius-xs, 3px); box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5); background: transparent;
+}
+video.meldex-media-lightbox-media { background: #000; }
+.meldex-media-lightbox-btn {
+  position: absolute; display: inline-flex; align-items: center; justify-content: center;
+  width: var(--ui-media-lightbox-btn-size); height: var(--ui-media-lightbox-btn-size); padding: 0;
+  border: 0; border-radius: 50%; background: var(--ui-media-lightbox-btn-bg); color: var(--ui-media-lightbox-fg); cursor: pointer;
+}
+.meldex-media-lightbox-btn:hover { background: var(--ui-media-lightbox-btn-hover-bg); }
+.meldex-media-lightbox-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.meldex-media-lightbox-btn[hidden] { display: none; }
+.meldex-media-lightbox-close { top: 8px; right: 12px; }
+.meldex-media-lightbox-prev { left: 12px; top: 50%; transform: translateY(-50%); }
+.meldex-media-lightbox-next { right: 12px; top: 50%; transform: translateY(-50%); }
+.meldex-media-lightbox-footer {
+  position: absolute; left: 64px; right: 64px; bottom: 8px; display: flex; justify-content: center; gap: 12px;
+  font-size: var(--ui-font-12, 12px); line-height: 24px; pointer-events: none;
+}
+.meldex-media-lightbox-caption { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.9; }
+.meldex-media-lightbox-counter { flex-shrink: 0; opacity: 0.75; }
+.meldex-media-lightbox-caption[hidden], .meldex-media-lightbox-counter[hidden] { display: none; }
+@media (max-width: 600px) {
+  .meldex-media-lightbox-stage { inset: 52px 8px 40px; }
+  .meldex-media-lightbox-prev, .meldex-media-lightbox-next { top: auto; bottom: 4px; transform: none; }
+  .meldex-media-lightbox-footer { left: 60px; right: 60px; bottom: 14px; }
+}

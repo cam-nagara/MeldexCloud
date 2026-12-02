@@ -26,8 +26,8 @@
     { id: 'list', label: 'リスト', shortLabel: 'リスト', icon: 'list' },
     { id: 'grid', label: 'ギャラリー', shortLabel: 'ギャラリー', icon: 'layoutGrid' },
     { id: 'waterfall', label: 'ウォーターフォール', shortLabel: '段組', icon: 'columns3' },
-    { id: 'hflow', label: '高さ揃え', shortLabel: '高さ揃え', icon: 'galleryHorizontal' },
-    { id: 'vflow', label: '幅揃え', shortLabel: '幅揃え', icon: 'galleryVertical' },
+    { id: 'hflow', label: '高さ揃え', shortLabel: '高さ揃え', icon: 'layoutMatchHeight' },
+    { id: 'vflow', label: '幅揃え', shortLabel: '幅揃え', icon: 'layoutMatchWidth' },
   ];
   const NOTE_BLOCKS = [
     { label: '見出し 1', icon: 'heading1', run: () => _execHeading('H1') },
@@ -2064,6 +2064,17 @@
     bar.classList.toggle('visible', inNoteEditor);
   }
 
+  // 同じ内容なら書かない（M-027）。_syncAll は文書全体の class・style の変化のたびに呼ばれるため、毎回 innerHTML を
+  // 書き直すと要素の追加として他の監視（読み上げ・設定・選択など）が文書全体を調べ直し、ドラッグ中のフレームが延びていた。
+  function _setHtmlIfChanged(el, html) {
+    if (!el || el.__mnHtml === html) return;
+    el.__mnHtml = html;
+    el.innerHTML = html;
+  }
+  function _setTextIfChanged(el, text) {
+    if (el && el.textContent !== text) el.textContent = text;
+  }
+
   function _syncAll() {
     const header = document.getElementById('mn-top-header');
     const nav = document.getElementById('mn-bottom-nav');
@@ -2076,12 +2087,14 @@
     const leftLabel = header.querySelector('.mn-header-left-label');
     if (leftBtn && leftIcon && leftLabel) {
       const appIconHtml = _resolveMainMenuAppIconHtml(doc);
-      leftIcon.innerHTML = appIconHtml;
-      leftLabel.textContent = '';
-      leftBtn.dataset.appIcon = doc.kind || 'page';
-      leftBtn.setAttribute('aria-label', `${doc.title || 'アプリ'}のメインメニューを開く`);
+      _setHtmlIfChanged(leftIcon, appIconHtml);
+      _setTextIfChanged(leftLabel, '');
+      const appIcon = doc.kind || 'page';
+      if (leftBtn.dataset.appIcon !== appIcon) leftBtn.dataset.appIcon = appIcon;
+      const leftAria = `${doc.title || 'アプリ'}のメインメニューを開く`;
+      if (leftBtn.getAttribute('aria-label') !== leftAria) leftBtn.setAttribute('aria-label', leftAria);
       const landIcon = nav.querySelector('.mn-land-app-icon');
-      if (landIcon) landIcon.innerHTML = appIconHtml;
+      if (landIcon) _setHtmlIfChanged(landIcon, appIconHtml);
     }
 
     const iconEl = header.querySelector('.mn-header-title-icon');
@@ -2089,22 +2102,22 @@
     const pillEl = header.querySelector('.mn-header-tab-pill');
     if (iconEl) {
       if (_activePanel === 'subpanel') {
-        iconEl.innerHTML = _icon('panelRight', 16, '◫');
+        _setHtmlIfChanged(iconEl, _icon('panelRight', 16, '◫'));
       } else {
         const customIcon = doc.path && window.MeldexFileIcons?.render
           ? window.MeldexFileIcons.render({ path: doc.path, type: doc.kind, name: doc.title }, 16, _icon(doc.icon, 16, ''))
           : _icon(doc.icon, 16, '');
-        iconEl.innerHTML = customIcon || _icon(doc.icon, 16, '');
+        _setHtmlIfChanged(iconEl, customIcon || _icon(doc.icon, 16, ''));
       }
     }
-    if (textEl) textEl.textContent = _activePanel === 'subpanel' ? 'サブパネル' : doc.title;
+    if (textEl) _setTextIfChanged(textEl, _activePanel === 'subpanel' ? 'サブパネル' : String(doc.title ?? ''));
 
     const tabs = _getOpenTabs();
     if (pillEl) {
       if (tabs.length > 1) {
-        pillEl.textContent = String(tabs.length);
-        pillEl.hidden = false;
-      } else {
+        _setTextIfChanged(pillEl, String(tabs.length));
+        if (pillEl.hidden) pillEl.hidden = false;
+      } else if (!pillEl.hidden) {
         pillEl.hidden = true;
       }
     }
@@ -2118,13 +2131,13 @@
     );
     const layoutMode = _computeLayoutMode();
     if (document.body) {
-      document.body.dataset.mnLayout = layoutMode;
+      if (document.body.dataset.mnLayout !== layoutMode) document.body.dataset.mnLayout = layoutMode;
       if (layoutMode === 'fold') {
         const foldSplit = sidebarOpen
           ? 'left-tree'
           : (_rightOpen ? 'right-drawer' : (_activePanel === 'subpanel' ? 'right-subpanel' : 'none'));
-        document.body.dataset.mnFoldSplit = foldSplit;
-      } else {
+        if (document.body.dataset.mnFoldSplit !== foldSplit) document.body.dataset.mnFoldSplit = foldSplit;
+      } else if ('mnFoldSplit' in document.body.dataset) {
         delete document.body.dataset.mnFoldSplit;
       }
     }
@@ -2140,8 +2153,8 @@
     if (rightRailEl && rightDrawerEl && rightRailEl.parentNode !== rightDrawerEl) {
       rightDrawerEl.appendChild(rightRailEl);
     }
-    delete document.body.dataset.mnLandLeftRail;
-    delete document.body.dataset.mnLandRightRail;
+    if ('mnLandLeftRail' in document.body.dataset) delete document.body.dataset.mnLandLeftRail;
+    if ('mnLandRightRail' in document.body.dataset) delete document.body.dataset.mnLandRightRail;
     const panelVisible = layoutMode === 'fold'
       ? (_activePanel === 'subpanel' || (!sidebarOpen && !_rightOpen && !annotateOpen))
       : (!sidebarOpen && !_rightOpen && !annotateOpen);
@@ -2154,9 +2167,9 @@
         || (id === 'annotate' && annotateOpen);
       btn.classList.toggle('active', isActive);
       if (id === 'panel') {
-        btn.dataset.mnPanelState = _activePanel;
+        if (btn.dataset.mnPanelState !== _activePanel) btn.dataset.mnPanelState = _activePanel;
         const lbl = btn.querySelector('.mn-nav-label');
-        if (lbl) lbl.textContent = _activePanel === 'subpanel' ? (layoutMode === 'fold' ? '2画面' : 'サブ') : 'パネル';
+        if (lbl) _setTextIfChanged(lbl, _activePanel === 'subpanel' ? (layoutMode === 'fold' ? '2画面' : 'サブ') : 'パネル');
       }
     });
 
@@ -3121,7 +3134,9 @@
               preventDefault() {},
               stopPropagation() {},
             },
-            tapState.item
+            tapState.item,
+            // 長押しはスマホでの選択の入口（チェックボックスを出さない画面）。選んでからメニューを出す
+            { selectTarget: true }
           );
         }
       }, 460);
@@ -3439,7 +3454,11 @@
       }
     });
 
-    const mo = new MutationObserver(_scheduleSync);
+    // ドロップの枠・カーソル右下の表示の位置の書き換え（ドラッグ中は毎フレーム）では、ヘッダーを作り直さない（M-027）
+    const mo = new MutationObserver(records => {
+      if (records.every(record => record.target?.closest?.('#meldex-drop-indicator,#meldex-drop-hint'))) return;
+      _scheduleSync();
+    });
     mo.observe(document.body, {
       subtree: true,
       childList: false,

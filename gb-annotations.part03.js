@@ -375,7 +375,8 @@ window.GBAnnotationSurfaces = (() => {
     }
     if (!selected || surfaces.get(selected.id) !== selected) select(surfaces.values().next().value);
     if (selected && !surfaces.has(selected.id)) selected = null;
-    document.getElementById('btn-tb-annotation')?.setAttribute('hidden', '');
+    const legacyButton = document.getElementById('btn-tb-annotation');
+    if (legacyButton && !legacyButton.hasAttribute('hidden')) legacyButton.setAttribute('hidden', '');
     document.querySelectorAll('.annotation-fab-mirror').forEach(el => el.remove());
     const legacy = document.getElementById('ann-overlay');
     if (legacy) legacy.style.display = 'none';

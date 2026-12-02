@@ -26,6 +26,51 @@
   src: url("fonts/NotoSansJP-Bold.woff2") format('woff2');
 }
 
+/* gb-media-lightbox.css: 画像・動画の拡大表示（MeldexMediaLightbox）。2026-12-02 */
+:root {
+  --ui-media-lightbox-backdrop: rgba(0, 0, 0, 0.86);
+  --ui-media-lightbox-fg: #f4f4f4;
+  --ui-media-lightbox-btn-size: 44px;
+  --ui-media-lightbox-btn-bg: rgba(0, 0, 0, 0.45);
+  --ui-media-lightbox-btn-hover-bg: rgba(255, 255, 255, 0.16);
+}
+.meldex-media-lightbox {
+  position: fixed; inset: 0; z-index: 10100;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--ui-media-lightbox-backdrop); color: var(--ui-media-lightbox-fg);
+}
+.meldex-media-lightbox-stage {
+  position: absolute; inset: 48px 64px 40px; display: flex; align-items: center; justify-content: center;
+}
+.meldex-media-lightbox-media {
+  display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain;
+  border-radius: var(--ui-radius-xs, 3px); box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5); background: transparent;
+}
+video.meldex-media-lightbox-media { background: #000; }
+.meldex-media-lightbox-btn {
+  position: absolute; display: inline-flex; align-items: center; justify-content: center;
+  width: var(--ui-media-lightbox-btn-size); height: var(--ui-media-lightbox-btn-size); padding: 0;
+  border: 0; border-radius: 50%; background: var(--ui-media-lightbox-btn-bg); color: var(--ui-media-lightbox-fg); cursor: pointer;
+}
+.meldex-media-lightbox-btn:hover { background: var(--ui-media-lightbox-btn-hover-bg); }
+.meldex-media-lightbox-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.meldex-media-lightbox-btn[hidden] { display: none; }
+.meldex-media-lightbox-close { top: 8px; right: 12px; }
+.meldex-media-lightbox-prev { left: 12px; top: 50%; transform: translateY(-50%); }
+.meldex-media-lightbox-next { right: 12px; top: 50%; transform: translateY(-50%); }
+.meldex-media-lightbox-footer {
+  position: absolute; left: 64px; right: 64px; bottom: 8px; display: flex; justify-content: center; gap: 12px;
+  font-size: var(--ui-font-12, 12px); line-height: 24px; pointer-events: none;
+}
+.meldex-media-lightbox-caption { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.9; }
+.meldex-media-lightbox-counter { flex-shrink: 0; opacity: 0.75; }
+.meldex-media-lightbox-caption[hidden], .meldex-media-lightbox-counter[hidden] { display: none; }
+@media (max-width: 600px) {
+  .meldex-media-lightbox-stage { inset: 52px 8px 40px; }
+  .meldex-media-lightbox-prev, .meldex-media-lightbox-next { top: auto; bottom: 4px; transform: none; }
+  .meldex-media-lightbox-footer { left: 60px; right: 60px; bottom: 14px; }
+}
+
 /* gb-icon-assets.css - shared Lucide / Material Symbols / Noto Emoji picker */
 
 @font-face {
@@ -11909,6 +11954,14 @@ html.thumb-fit-contain .gb-image-gallery-card img {
 .fv-list-select-all {
   width: 16px; height: 16px; margin: 0 auto; accent-color: var(--accent); cursor: pointer;
 }
+/* 見出しの全選択は、行のチェックボックス（左の余白・行の内側 7px）と左右の位置をそろえる（2026-12-02）。
+   リストの行は2pxの境界線の内側から 7px、見出しは境界線を持たないのでその分を足す。リスト・小の行は境界線なし。 */
+:is(#folder-grid, .gb-subpanel-folder-root) .fv-list-header > .fv-list-select-all {
+  position: absolute; top: 50%; left: calc(7px + var(--fv-list-row-border-width, 2px)); transform: translateY(-50%); margin: 0;
+  /* 大きさも行のチェックボックス（16px）と同じにする（汎用の指定で14pxに縮み、中心が1pxずれていた） */
+  width: 16px; height: 16px; min-width: 16px; min-height: 16px; max-width: none; max-height: none; box-sizing: border-box;
+}
+:is(#folder-grid, .gb-subpanel-folder-root).list-layout.list-small-layout { --fv-list-row-border-width: 0px; }
 :is(#folder-grid, .gb-subpanel-folder-root).list-layout .fv-item,
 :is(#folder-grid, .gb-subpanel-folder-root):not(.grid-layout):not(.waterfall-layout):not(.hflow-layout) .fv-item {
   overflow: visible;
@@ -12648,6 +12701,12 @@ body.ann-toolbar-active .ann-note-resize-handle { pointer-events: auto; }
   padding: 12px 8px; font-size: 15px; line-height: 1.5; cursor: pointer;
 }
 .db-blog-feed-item.db-feed-post:hover { background: var(--ui-hover-bg, var(--bg2)); }
+/* アイコンを出さない設定（表示列ポップアップの「アイコン: なし」）では本文を左端から */
+.db-blog-feed-item.db-feed-post.is-no-avatar { grid-template-columns: minmax(0, 1fr); }
+/* 表示列ポップアップの「値の行数」をポストの本文・訳にも効かせる */
+.db-feed-post-text.is-line-clamped {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--db-card-prop-lines, 1); overflow: hidden;
+}
 .db-feed-post-avatar {
   width: 40px; height: 40px; border-radius: 50%; overflow: hidden; background: var(--bg3);
   display: flex; align-items: center; justify-content: center;
@@ -13301,6 +13360,7 @@ body.ann-toolbar-active .ann-note-resize-handle { pointer-events: auto; }
   flex: 1 1 auto;
   min-width: 0;
 }
+.db-card-props-avatar-select { width: 120px; min-width: 0; max-width: 50%; }
 .db-card-props-number-input {
   width: 64px;
   min-width: 64px;
@@ -15233,7 +15293,8 @@ button.pt-chip-style-sample--relation,
 .tree-hover-btns {
   display: none; margin-left: auto; flex-shrink: 0; gap: 1px; align-items: center;
 }
-/* 行の操作ボタンは、カーソルを重ねた時ではなく選択した行（選択中・開いている行）に出す（2026-12-01 利用者要望） */
+/* 行の操作ボタンは、選択した行（選択中・開いている行）に出す。マウスで重ねられる端末では、カーソルを重ねた行・
+   キーボードで入った行にも出す（2026-12-02 利用者要望）。タッチ端末は残った :hover で出さない（選んだ行だけ） */
 .tree-node-row:is(.selected, .active) .tree-hover-btns { display: flex; }
 .tree-node-row:is(.selected, .active):has(.tree-hover-btns) :is(.tree-lock-badge, .tree-feature-badge) { visibility: hidden; }
 .tree-node-row:is(.selected, .active) .tree-hover-btns {
@@ -15241,6 +15302,12 @@ button.pt-chip-style-sample--relation,
   border-radius: 4px;
 }
 @media (hover: hover) and (pointer: fine) {
+  .tree-node-row:is(:hover, :focus-within) .tree-hover-btns { display: flex; }
+  .tree-node-row:is(:hover, :focus-within):has(.tree-hover-btns) :is(.tree-lock-badge, .tree-feature-badge) { visibility: hidden; }
+  .tree-node-row:is(:hover, :focus-within) .tree-hover-btns {
+    background: var(--outliner-item-hover-bg, var(--outliner-item-bg));
+    border-radius: 4px;
+  }
   .tree-hover-btns { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); }
   .tree-node-row:has(.tree-hover-btns) .tree-label { padding-right: 40px; }
 }
@@ -26917,6 +26984,9 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
   background: color-mix(in srgb, var(--ui-accent) 12%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, white 30%, transparent),
     0 4px 18px color-mix(in srgb, var(--ui-accent) 22%, transparent);
+  /* M-027: 枠は専用の層に置き、寸法を変えるのはドロップ先が変わる時だけ（見た目は変えない） */
+  will-change: transform;
+  contain: layout style;
 }
 .meldex-drop-indicator[data-kind="external"] { border-style: dashed; }
 /* 実行できないドロップ（M-024 段階2）。枠と理由の表示を危険色にする */
@@ -26926,8 +26996,12 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
 }
 .meldex-drop-indicator[data-blocked="1"] .meldex-drop-indicator-label { background: var(--ui-danger, var(--red, #e5484d)); }
 /* ドロップ前に実行する操作（カーソルの右下）。修飾キーで内容が変わる */
+/* 位置は移動の変形（transform）で書く。left/top は書き換えない（M-027） */
 .meldex-drop-hint {
   position: fixed;
+  left: 0;
+  top: 0;
+  will-change: transform;
   z-index: 2147483001;
   pointer-events: none;
   max-width: min(360px, calc(100vw - 8px));
@@ -26968,8 +27042,41 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
   font-size: 10px;
 }
 .meldex-drop-indicator.is-label-hidden .meldex-drop-indicator-label { display: none; }
+/* ドラッグ中のゴースト（M-027）。カードの複製ではなく、縮小画像またはアイコン・名前・件数だけの小さい表示。
+   不透明度とカーソルからの離隔はラッパー側（setLowOpacityDragImage）で従来どおり付ける */
+.meldex-drag-ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  max-width: 240px;
+  max-height: 64px;
+  padding: 4px 8px;
+  border: 1px solid var(--ui-border, rgb(0 0 0 / 15%));
+  border-radius: 6px;
+  background: var(--ui-popup-bg, var(--ui-bg-panel, #fff));
+  color: var(--ui-fg-default, #222);
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.meldex-drag-ghost-thumb { flex: 0 0 auto; width: 48px; height: 48px; object-fit: cover; border-radius: 4px; }
+.meldex-drag-ghost-icon { flex: 0 0 auto; width: 16px; height: 16px; }
+.meldex-drag-ghost-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.meldex-drag-ghost-count {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--ui-accent);
+  color: var(--ui-accent-contrast, #fff);
+  font-size: 11px;
+  font-weight: 700;
+}
 @media (prefers-reduced-motion: no-preference) {
   .meldex-drop-indicator:not([hidden]) { animation: meldex-drop-indicator-in 90ms ease-out; }
+  /* 同じドラッグの中で出し直す時は、出現アニメーションを再生し直さない */
+  .meldex-drop-indicator[data-settled="1"]:not([hidden]) { animation: none; }
   @keyframes meldex-drop-indicator-in {
     from { opacity: 0.35; transform: scale(0.995); }
     to { opacity: 1; transform: scale(1); }
@@ -42373,6 +42480,32 @@ body[data-mobile-notion-ui="1"][data-mn-layout="fold"] #ann-toolbar.visible {
   .gb-view-tab.active > .gb-view-tab-label { display: none; }
   .gb-view-tab.active .gb-view-tab-more { opacity: 1; margin-left: 0; }
   .gb-view-tabs-list { flex: 0 0 auto; overflow: visible; }
+}
+
+/* gb-list-reorder.css: 縦の一覧のつまみ・ドロップ位置の線（MeldexListReorder）。2026-12-02
+   つまみは列管理（.meldex-column-manager-handle）、線は列管理・フォルダツリーの行間の線と同じ
+   アクセント色2px。線は一覧の上に重ねて描き、行を押し下げない。 */
+:root {
+  --ui-list-reorder-handle-width: 18px;
+  --ui-list-reorder-handle-height: 20px;
+  --ui-list-reorder-line-thickness: 2px;
+  --ui-list-reorder-line-color: var(--accent);
+  --ui-list-reorder-dragging-opacity: 0.45;
+}
+.meldex-list-reorder { position: relative; }
+.meldex-list-reorder-handle {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  width: var(--ui-list-reorder-handle-width); height: var(--ui-list-reorder-handle-height);
+  color: var(--fg2); cursor: grab; touch-action: none; border-radius: var(--ui-radius-xs, 3px);
+}
+.meldex-list-reorder-handle:hover { color: var(--fg); }
+.meldex-list-reorder-handle:active { cursor: grabbing; }
+.meldex-list-reorder-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.meldex-list-reorder .is-dragging { opacity: var(--ui-list-reorder-dragging-opacity); }
+.meldex-list-reorder-drop-line {
+  position: absolute; left: 0; right: 0; z-index: 5; pointer-events: none;
+  height: var(--ui-list-reorder-line-thickness); margin-top: calc(var(--ui-list-reorder-line-thickness) / -2);
+  background: var(--ui-list-reorder-line-color); border-radius: 1px;
 }
 
 /* required styles */

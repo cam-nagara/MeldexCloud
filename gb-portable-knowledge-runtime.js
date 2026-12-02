@@ -222,7 +222,36 @@
     const directories = await _scanRootDirectories(provider);
     const warnings = [];
     let complete = true;
-    while (directories.length && files.length < MAX_FILES) {
+    if (typeof provider?.listReferenceFiles === 'function') {
+      // Dropbox: one recursive listing per root (2,000 entries a page, continued
+      // from the saved cursor), not one request per folder (M-031).
+      const seen = new Set();
+      const skipped = path => {
+        const parts = path.split('/');
+        for (let i = 1; i <= parts.length; i += 1) {
+          if (contract().shouldSkipPath(_pathForExclusionCheck(parts.slice(0, i).join('/')))) return true;
+        }
+        return false;
+      };
+      for (const directory of directories) {
+        if (files.length >= MAX_FILES) break;
+        let rows = [];
+        try { rows = await provider.listReferenceFiles(directory); } catch (error) {
+          complete = false;
+          warnings.push(`${directory || '保存先'}: ${error?.message || error}`);
+          continue;
+        }
+        for (const row of rows) {
+          const path = contract().normalizePath(row.path || '');
+          if (!path || seen.has(path) || skipped(path) || !contract().isSupported(path)) continue;
+          seen.add(path);
+          files.push({ kind: 'file', name: path.split('/').pop(), path, size: row.size, modified: row.modified || '' });
+          if (files.length % 200 === 0) await _yield();
+          if (files.length >= MAX_FILES) break;
+        }
+      }
+    }
+    while (typeof provider?.listReferenceFiles !== 'function' && directories.length && files.length < MAX_FILES) {
       const directory = directories.shift();
       let entries = [];
       try { entries = await provider.listEntries(directory); } catch (error) {

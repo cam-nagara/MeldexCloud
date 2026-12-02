@@ -1,3 +1,60 @@
+  const snapshots = _normalizeLocalStorageSettingsSnapshots(
+    beforeSnapshot,
+    captureLocalStorageSettings(MAIN_CALENDAR_SETTINGS_KEYS)
+  );
+  let beforeKey = '';
+  let afterKey = '';
+  try {
+    beforeKey = JSON.stringify(snapshots.before);
+    afterKey = JSON.stringify(snapshots.after);
+  } catch {}
+  if (beforeKey && beforeKey === afterKey) return false;
+  historyPush(
+    label || 'カレンダー: メインカレンダー設定',
+    () => restoreLocalStorageSettings(snapshots.before, _refreshMainCalendarSettingAfterHistory),
+    () => restoreLocalStorageSettings(snapshots.after, _refreshMainCalendarSettingAfterHistory),
+    'calendar:settings',
+    detail || ''
+  );
+  return true;
+}
+
+// --- ホバー追加メニュー ---
+function _cloudPhase1CreateItems(items) {
+  items = (items || []).filter(item => (Array.isArray(item) ? item[1] : item?.type) !== 'map'
+    || typeof MeldexMapDocument !== 'undefined' && MeldexMapDocument.isAvailable());
+  return window.MeldexCloudBootstrap?.filterPhase1CreateItems?.(items) || items;
+}
+
+function _isCloudPhase1BlockedCreateType(type) {
+  if (type === 'map' && (typeof MeldexMapDocument === 'undefined' || !MeldexMapDocument.isAvailable())) return true;
+  return !!window.MeldexCloudBootstrap?.isPhase1UnsupportedCreateType?.(type);
+}
+
+function _showCloudPhase1BlockedCreate(type) {
+  if (window.MeldexCloudBootstrap?.showPhase1Unsupported) return window.MeldexCloudBootstrap.showPhase1Unsupported(type);
+  showStatus('ブラウザ版Meldexではまだ未対応の作成タイプです', true);
+  return false;
+}
+
+const _outlinerContextMenuCleanups = new Set();
+let _outlinerContextMenuOpenSeq = 0;
+
+function _outlinerEscHtml(value) {
+  return MeldexEscape.html(value);
+}
+
+function _outlinerMenuIconHtml(icon, size = 14) {
+  if (!icon || typeof lucide !== 'function') return '';
+  return '<span class="menu-icon">' + lucide(icon, size) + '</span>';
+}
+
+function _outlinerCreateContextMenu(label, x, y) {
+  const menu = document.createElement('div');
+  menu.className = 'gb-context-menu';
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', label);
+  menu.style.left = x + 'px';
   menu.style.top = y + 'px';
   return menu;
 }
@@ -313,6 +370,82 @@ async function _outlinerPostCopyWithPreview(route, body, item, options = {}) {
   }
 }
 
+// ---- 複数の複製・貼り付けのコピーをまとめて送る（M-029 方針9。移動の move-batch と同じ考え方） ----
+// 以前は複製を2件ずつ /outliner/duplicate、貼り付けのコピーを1件ずつ /outliner/save-as で送り、
+// 1件ごとに編集ロックの取得・解除と表示の更新が走っていた（複製20件で約60回の要求・4.4秒）。
+// 2件以上は /outliner/copy-batch へまとめる。サーバーは1件の要求と同じ処理を項目ごとに通し、結果を項目ごとに返す
+// （ある項目の失敗は他へ影響しない）。項目ごとの operation_id は1件の要求と同じ作り方なので、応答を受け取れな
+// かった項目の再試行は同じ記録を引き継ぐ。Cloud・ブラウザ内保存・まとめての経路が無い古い本体は従来どおり。
+const OUTLINER_COPY_BATCH_CHUNK = 100;
+let _outlinerCopyBatchUnsupported = false;
+
+function _outlinerCopyBatchUsable() {
+  const runtime = window.MeldexRuntimeAdapter;
+  return !_outlinerCopyBatchUnsupported && typeof apiPost === 'function'
+    && runtime?.isDropboxMode?.() !== true && runtime?.isBrowserDataMode?.() !== true && runtime?.isPwaMode?.() !== true;
+}
+
+function _outlinerCopyBatchError(entry) {
+  const detail = entry?.detail;
+  const text = typeof detail === 'string' ? detail
+    : String(detail?.message || detail?.detail || (detail ? JSON.stringify(detail) : '') || 'コピーできませんでした');
+  const error = new Error(text);
+  error.status = Number(entry?.status) || 500;
+  error.userMessage = text;
+  error.payload = { detail };
+  return error;
+}
+
+// operation: 'duplicate'（同じフォルダへ複製）か 'save-as'（destFolder へ貼り付けのコピー）。
+// 戻り値: targets と同じ順の [{ target, res } | { target, error }]。まとめて送れない時は null（呼び出し側が1件ずつ送る）。
+async function _outlinerPostCopyBatch(operation, targets, destFolder) {
+  const list = Array.from(targets || []);
+  if (list.length < 2 || !_outlinerCopyBatchUsable()) return null;
+  const route = operation === 'save-as' ? '/outliner/save-as' : '/outliner/duplicate';
+  const outcomes = [];
+  for (let start = 0; start < list.length; start += OUTLINER_COPY_BATCH_CHUNK) {
+    const chunk = list.slice(start, start + OUTLINER_COPY_BATCH_CHUNK);
+    const prepared = chunk.map(target => {
+      const body = operation === 'save-as' ? { path: target.path, dest_folder: destFolder } : { path: target.path };
+      return window.MeldexStableCopyOperationIds?.prepare?.(route, body)
+        || { body: { ...body, operation_id: crypto.randomUUID() }, key: '' };
+    });
+    let payload;
+    try {
+      payload = await apiPost('/outliner/copy-batch', {
+        operation, ...(operation === 'save-as' ? { dest_folder: destFolder } : {}),
+        items: prepared.map(entry => ({ path: entry.body.path, operation_id: entry.body.operation_id })),
+      }, { silentError: true });
+    } catch (error) {
+      if (!outcomes.length && [404, 405].includes(Number(error?.status))) {
+        // まとめての経路が無い本体（古い版・単独アプリ）: 1件ずつ送る
+        _outlinerCopyBatchUnsupported = true;
+        return null;
+      }
+      // 応答を受け取れなかった（通信の中断・時間切れ）。一部は作られたかもしれない。operation_id は残すので、
+      // 同じ項目の再試行は同じ記録を引き継ぐ（二重に作らない）。
+      const uncertain = new Error('コピーの結果を確認できませんでした。一覧を読み直して状態を確認してください'
+        + (error?.message ? `（${error.message}）` : ''));
+      uncertain.status = Number(error?.status) || 0;
+      uncertain.userMessage = uncertain.message;
+      chunk.forEach(target => outcomes.push({ target, error: uncertain }));
+      continue;
+    }
+    const results = Array.isArray(payload?.results) ? payload.results : [];
+    chunk.forEach((target, index) => {
+      const row = results.length === chunk.length ? results[index] : null;
+      if (row?.ok) {
+        window.MeldexStableCopyOperationIds?.complete?.(prepared[index].key);
+        outcomes.push({ target, res: row.value || { ok: true, new_path: row.new_path, new_name: row.new_name } });
+      } else {
+        outcomes.push({ target, error: row ? _outlinerCopyBatchError(row)
+          : Object.assign(new Error('コピーの結果を確認できませんでした。一覧を読み直して状態を確認してください'), { status: 0 }) });
+      }
+    });
+  }
+  return outcomes;
+}
+
 async function _outlinerDuplicateItems(items, options = {}) {
   const result = { ok: 0, failed: 0, error: null, created: [] };
   // 複製を取り消せるようにする（作ったものをゴミ箱へ移す。2026-11-21 ユーザー決定の「作る操作は取り消せる」。
@@ -323,10 +456,12 @@ async function _outlinerDuplicateItems(items, options = {}) {
   const reservation = typeof historyReserve === 'function' ? historyReserve('複製', historyScope) : null;
   try {
   const targets = Array.from(items || []);
-  for (let offset = 0; offset < targets.length; offset += 2) {
+  // 2件以上はまとめて1回で送る（M-029 方針9）。まとめて送れない時は従来どおり2件ずつ。
+  const batched = typeof _outlinerPostCopyBatch === 'function' ? await _outlinerPostCopyBatch('duplicate', targets) : null;
+  for (let offset = 0; offset < targets.length; offset += batched ? targets.length : 2) {
     const copyOptions = targets.length - offset > 1 && window.MeldexOsFileIntake?.isSupported?.() === true
       ? { ...options, nativeCopySnapshotGroup: crypto.randomUUID() } : options;
-    const outcomes = await Promise.all(targets.slice(offset, offset + 2).map(async target => {
+    const outcomes = batched || await Promise.all(targets.slice(offset, offset + 2).map(async target => {
       try { return { target, res: await _outlinerPostCopyWithPreview('/outliner/duplicate', { path: target.path }, target, copyOptions) }; }
       catch (error) { return { target, error }; }
     }));
@@ -763,138 +898,3 @@ function _outlinerLocalCopyPath(nodeEl, nodeData) {
     if (base && _outlinerPathIsAbsolute(base)) path = _outlinerJoinPath(base, path);
   }
   return _outlinerNativeClipboardPath(path);
-}
-
-// フォルダツリーの右クリックからのコピー・切り取りの元（貼り付けの後に差分で反映するフォルダを決める）
-let _outlinerClipboardOrigin = null;
-
-// フォルダツリーの右クリックの貼り付けの後の反映。貼り付け先（と切り取りの元）のフォルダだけを差分で反映し、
-// 全体の読み直しをしない（2026-11-22 M-014: 以前は2〜2.5秒）。フォルダパネルで開いているフォルダも読み直す。
-// コピー・切り取りの元がツリー以外（フォルダパネル等）で分からない時は、差分の反映の後にツリー全体を裏で読み直す。
-// 取り消し・やり直し（引数なし）の時は従来どおりツリー全体を読み直す。
-async function _outlinerRefreshAfterTreePaste(destFolder, pastedPaths) {
-  const panelRefresh = async () => {
-    if (typeof _folderRefreshCurrentFolder === 'function' && typeof state !== 'undefined' && state.view === 'folder') {
-      try { await _folderRefreshCurrentFolder(); } catch (error) { console.warn('[outliner paste] フォルダパネルの更新に失敗', error); }
-    }
-  };
-  if (!Array.isArray(pastedPaths)) {
-    if (typeof refreshOutliner === 'function') await refreshOutliner({ force: true, reason: 'outliner-paste-history' });
-    await panelRefresh();
-    return;
-  }
-  const origin = _outlinerClipboardOrigin;
-  const folders = [destFolder];
-  if (origin?.mode === 'cut') origin.paths.forEach(path => folders.push(_outlinerParentPath(path)));
-  await _outlinerSyncFoldersOrReload(folders);
-  // 次の貼り付けでは、その間にフォルダパネル等でコピー・切り取りされたかもしれないので、元が分からない扱いにする
-  _outlinerClipboardOrigin = null;
-  if (!origin && typeof refreshOutliner === 'function') {
-    setTimeout(() => { refreshOutliner({ force: true, reason: 'outliner-paste-unknown-origin' }).catch?.(() => {}); }, 0);
-  }
-}
-
-// フォルダツリーの選択中の項目を削除する（右クリックの削除・Delete キーの共通の入口）。
-// 途中の失敗は原因つきで表示する（以前は右クリックの削除ボタンが例外を受け止めず、失敗が画面に出なかった:
-// 2026-11-22 M-014 フォルダツリー網羅テスト）。削除済みと対象なしが混ざった時も表示を読み直す。
-async function deleteOutlinerTreeSelection() {
-  try {
-      const targets = treeSelection.getNodeData().filter(item => {
-        if (item.type === 'entity' || item._isRoot) return false;
-        return item.path && !isItemLocked(item.path);
-      });
-      if (!targets.length) {
-        showStatus('削除できる項目がありません', true);
-        return;
-      }
-      // handleDisplayedFolderLinkDelete は gb-folder-link-batch.js 側の定義。読み込み漏れ等で
-      // 未定義の場合にReferenceErrorで削除処理全体が止まらないよう、存在確認してから呼ぶ
-      // （2026-08-19 実UI検査: 同スクリプトがMeldex.htmlに読み込まれておらず、フォルダツリーの
-      // 削除ボタンがクリックしても無反応のまま静かに失敗していた）。
-      const linkedDelete = typeof handleDisplayedFolderLinkDelete === 'function'
-        ? await handleDisplayedFolderLinkDelete(targets, '', {
-          refresh: async () => {
-            const folders = [...new Set(targets.map(item => item.link_folder_path).filter(Boolean))];
-            await _outlinerSyncFoldersOrReload(folders);
-          },
-        })
-        : { handled: false, result: null };
-      if (linkedDelete.handled) {
-        if (linkedDelete.result) treeSelection.clear();
-        return;
-      }
-      const names = targets.map(item => item.name).join('、');
-      treeSelection.clear();
-      const result = await deleteOutlinerItemsWithHistory(targets, {
-        label: targets.length + ' 件を削除',
-        detail: names,
-        onItemDeleted: (item) => {
-          _removeOutlinerNodesForPaths([item.path]);
-        },
-        refresh: async (_phase, historyResult) => {
-          const paths = [...targets.map(item => item.path), ...(historyResult?.restoredPaths || [])];
-          await _outlinerSyncFoldersOrReload(paths.map(path => _outlinerParentPath(path)));
-        },
-      });
-      _removeOutlinerNodesForPaths(result.deletedPaths);
-      _outlinerRefreshFolderPanelFor((result.deletedPaths || []).map(path => _outlinerParentPath(path)));
-      if (result.failedCount) {
-        const reason = result.failed?.[0]?.error;
-        const detail = typeof reason === 'string' ? reason : reason?.message || reason?.detail?.message || reason?.detail || '';
-        showStatus(`${result.deletedCount || result.succeeded.length}件を削除、${result.failedCount}件は失敗しました${detail ? ': ' + detail : ''}`, true);
-        loadOutliner();
-      } else if (result.succeeded.length) {
-        showStatus(`${result.deletedCount || result.succeeded.length}件を削除しました（Undoで戻せます）`);
-        // 先に画面から消した中に「見つからなかった」項目が混ざっていたら、実際の状態へ読み直す
-        if (result.skipped.length) loadOutliner();
-      } else if (result.skipped.length) {
-        showStatus('削除対象が見つからなかったため、表示を更新しました', true);
-        loadOutliner();
-      }
-  
-  } catch (error) {
-    if (typeof console !== 'undefined') console.error('[outliner] 削除に失敗', error);
-    _outlinerReportFailure('削除に失敗しました', error);
-  }
-}
-
-async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
-  closeTreeContextMenu();
-  const openSeq = ++_outlinerContextMenuOpenSeq;
-  const menu = _outlinerCreateContextMenu('フォルダツリーメニュー', x, y);
-
-  const selectedCount = treeSelection.items.size;
-  const isMulti = selectedCount > 1;
-  const isFolder = nodeData.type === 'folder';
-  const isDB = nodeData.type === 'database';
-  const isEntity = nodeData.type === 'entity';
-
-  function addMenuItem(text, onclick, cls, icon, targetMenu = menu) {
-    return _outlinerAppendMenuItem(targetMenu, {
-      label: text,
-      icon,
-      danger: cls === 'danger',
-      className: cls && cls !== 'danger' ? cls : '',
-      action: onclick,
-    });
-  }
-  function addSep() {
-    _outlinerAppendMenuSeparator(menu);
-  }
-
-  // 複数選択時は先頭に件数見出しを置く（フォルダパネルの複数選択メニューと同じ）。
-  if (isMulti) {
-    menu.dataset.folderMultiSelection = String(selectedCount);
-    const heading = document.createElement('div');
-    heading.className = 'gb-context-menu-label';
-    heading.dataset.e2eId = 'folder-tree-context-selection-count';
-    heading.textContent = `${selectedCount}件を選択中`;
-    menu.appendChild(heading);
-  }
-
-  const addParent = getAddParentPath(nodeEl, nodeData, { insideTarget: true });
-  const contextOperationItems = (isMulti ? treeSelection.getNodeData() : [nodeData])
-    .filter(item => item?.path && item.type !== 'entity' && !item._isRoot);
-  const editableContextItems = contextOperationItems.filter(item => !isItemLocked(item.path));
-  const deleteContextItems = async () => {
-    closeTreeContextMenu();

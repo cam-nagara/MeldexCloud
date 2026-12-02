@@ -1,3 +1,60 @@
+        const nodes = new Map(Array.from(container.querySelectorAll(':scope > .tree-node'), node => [node._nodeData?.path, node]));
+        nodes.forEach((node, path) => {
+          if (nextPaths.has(path)) return;
+          treeSelection.remove(node);
+          if (treeSelection.lastClicked === node) treeSelection.lastClicked = container.parentElement;
+          _unregisterTreeSubtree(node);
+          node.remove();
+        });
+        // Moving an existing row to the same parent still detaches it. Keep
+        // unchanged rows in place so read-time projection preserves focus.
+        let nextNode = container.querySelector(':scope > .tree-node');
+        merged.forEach(child => {
+          const node = nodes.get(child.path) || createTreeNodeFromBrowse(child, rootPath);
+          if (node === nextNode) {
+            nextNode = node.nextElementSibling;
+            while (nextNode && !nextNode.matches('.tree-node')) nextNode = nextNode.nextElementSibling;
+          } else {
+            container.insertBefore(node, nextNode);
+          }
+        });
+      }
+      applyGlobalFilter();
+      _snapshotBaseTreeVisibility();
+      if (typeof applyTreeNameSearch === 'function') applyTreeNameSearch();
+      const selectedNode = Array.from(container.querySelectorAll(':scope > .tree-node')).find(node => node._nodeData?.path === lastClickedPath);
+      if (selectedNode) {
+        treeSelection.lastClicked = selectedNode;
+        if (restoreFocus) selectedNode.querySelector(':scope > .tree-node-row')?.focus({ preventScroll: true });
+      }
+      };
+      refresh();
+    } catch (error) {
+      console.warn('[フォルダツリー] トピック情報の後追い読込に失敗:', item.path, error);
+    }
+  }, 0);
+}
+
+// DOMからツリー構造をJSON化
+function domToTree(container) {
+  const tree = [];
+  container.querySelectorAll(':scope > .tree-node').forEach(nodeEl => {
+    const data = nodeEl._nodeData;
+    if (!data) return;
+    const childrenContainer = nodeEl.querySelector(':scope > .tree-children');
+    const node = { ...data };
+    if (childrenContainer && childrenContainer.children.length > 0) {
+      const childNodes = domToTree(childrenContainer).filter(c => c.type !== 'entity');
+      if (data.type === 'folder' || data.type === 'database') {
+        node.children = childNodes;
+
+/* === gb-outliner.part02.js === */
+      }
+    } else if (data.children) {
+      node.children = data.children;
+    }
+    if (data.type !== 'entity') {
+      tree.push(node);
     }
   });
   return tree;
@@ -841,60 +898,3 @@ function _pushMainCalendarSettingsHistory(label, beforeSnapshot, detail) {
     || typeof captureLocalStorageSettings !== 'function'
     || typeof restoreLocalStorageSettings !== 'function'
     || typeof _normalizeLocalStorageSettingsSnapshots !== 'function') return false;
-  const snapshots = _normalizeLocalStorageSettingsSnapshots(
-    beforeSnapshot,
-    captureLocalStorageSettings(MAIN_CALENDAR_SETTINGS_KEYS)
-  );
-  let beforeKey = '';
-  let afterKey = '';
-  try {
-    beforeKey = JSON.stringify(snapshots.before);
-    afterKey = JSON.stringify(snapshots.after);
-  } catch {}
-  if (beforeKey && beforeKey === afterKey) return false;
-  historyPush(
-    label || 'カレンダー: メインカレンダー設定',
-    () => restoreLocalStorageSettings(snapshots.before, _refreshMainCalendarSettingAfterHistory),
-    () => restoreLocalStorageSettings(snapshots.after, _refreshMainCalendarSettingAfterHistory),
-    'calendar:settings',
-    detail || ''
-  );
-  return true;
-}
-
-// --- ホバー追加メニュー ---
-function _cloudPhase1CreateItems(items) {
-  items = (items || []).filter(item => (Array.isArray(item) ? item[1] : item?.type) !== 'map'
-    || typeof MeldexMapDocument !== 'undefined' && MeldexMapDocument.isAvailable());
-  return window.MeldexCloudBootstrap?.filterPhase1CreateItems?.(items) || items;
-}
-
-function _isCloudPhase1BlockedCreateType(type) {
-  if (type === 'map' && (typeof MeldexMapDocument === 'undefined' || !MeldexMapDocument.isAvailable())) return true;
-  return !!window.MeldexCloudBootstrap?.isPhase1UnsupportedCreateType?.(type);
-}
-
-function _showCloudPhase1BlockedCreate(type) {
-  if (window.MeldexCloudBootstrap?.showPhase1Unsupported) return window.MeldexCloudBootstrap.showPhase1Unsupported(type);
-  showStatus('ブラウザ版Meldexではまだ未対応の作成タイプです', true);
-  return false;
-}
-
-const _outlinerContextMenuCleanups = new Set();
-let _outlinerContextMenuOpenSeq = 0;
-
-function _outlinerEscHtml(value) {
-  return MeldexEscape.html(value);
-}
-
-function _outlinerMenuIconHtml(icon, size = 14) {
-  if (!icon || typeof lucide !== 'function') return '';
-  return '<span class="menu-icon">' + lucide(icon, size) + '</span>';
-}
-
-function _outlinerCreateContextMenu(label, x, y) {
-  const menu = document.createElement('div');
-  menu.className = 'gb-context-menu';
-  menu.setAttribute('role', 'menu');
-  menu.setAttribute('aria-label', label);
-  menu.style.left = x + 'px';

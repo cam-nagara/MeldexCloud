@@ -6647,9 +6647,12 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     if (layers.get(media)?.ocrKey === ocrKey) return layers.get(media);
     // The existing annotation scene uses the displayed image's intrinsic size,
     // which may be a smaller preview. Keep cached source boxes unchanged.
-    if (media.tagName === 'IMG' && media.naturalWidth && media.naturalHeight) {
-      const sx = media.naturalWidth / result.width, sy = media.naturalHeight / result.height;
-      result = { ...result, width: media.naturalWidth, height: media.naturalHeight,
+    // M-028: Cloudで縮小版を表示中は、アノテートのシーンと同じ原寸の寸法を使う。
+    const sceneWidth = media._viewerOriginalSize?.w || media.naturalWidth;
+    const sceneHeight = media._viewerOriginalSize?.h || media.naturalHeight;
+    if (media.tagName === 'IMG' && sceneWidth && sceneHeight) {
+      const sx = sceneWidth / result.width, sy = sceneHeight / result.height;
+      result = { ...result, width: sceneWidth, height: sceneHeight,
         lines: result.lines.map(line => ({ ...line, box: [line.box[0] * sx, line.box[1] * sy, line.box[2] * sx, line.box[3] * sy] })) };
     }
     const entry = mount(media, { ...result, path });
@@ -12809,7 +12812,8 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     } else if (isPdf) {
       showViewerLoadingSoon('PDFを読み込み中...');
       try {
-        const openedPdf = await PdfRenderer.openDocument(Utils.fileRawUrlForPath(pdfPath));
+        // M-028 段階2: Cloudでは中継（範囲指定で読む）を通して読み込みながら開く（全体の取得を待たない）。使えない時は従来どおり全体を読む。
+        const openedPdf = (await openCloudStreamPdf(pdfPath)) || await PdfRenderer.openDocument(Utils.fileRawUrlForPath(pdfPath));
         if (generation !== targetGeneration) return false;
         pdfDoc = openedPdf;
         items = [];
@@ -13034,6 +13038,16 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
       return item.displayUrl;
     }
     if (!item) return '';
+    // M-028 段階2: Cloudの動画・音声は、全体を取得せず中継（範囲指定で読む）を通して再生する（失敗時は従来の全体取得）。
+    if (isCloudStreamItem(item)) {
+      const streamed = await ensureStreamItemUrl(item);
+      if (streamed) return streamed;
+    }
+    // M-028: Cloudの画像は、一覧の縮小版 → w2048h1536 の縮小版 → 原寸の順に出す（表示中の順位で取る）。
+    if (isCloudProgressiveItem(item) && item._viewerStage !== 'original') {
+      const shown = await ensureProgressiveItemUrl(item, VIEW_PRIORITY.VISIBLE);
+      if (shown) return shown;
+    }
     const requestedUrl = rawItemUrl(item);
     try {
       const info = await window.MeldexPwaFileUrl?.ensureDisplayUrl?.(requestedUrl, { allowLargeBlob: item.type === 'image' });
@@ -13042,8 +13056,283 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     return displayItemUrl(item);
   }
 
+  // ---- M-028 段階1: Cloudの画像の段階表示（Desktopは従来どおり原寸を直接読む） ----
+  // 寸法とアノテートの座標は常に原寸の値。縮小版を表示している間は <img> に原寸の寸法を持たせ、
+  // 寸法が分からない間はアノテートのシーンを作らず、原寸の読み込みを表示中の順位で待つ。
+  const VIEW_PRIORITY = Object.freeze({ VISIBLE: 0, THUMBNAIL: 1, PREFETCH: 2, BACKGROUND: 3 });
+  const VIEW_STAGE_RANK = { thumb: 1, preview: 2, original: 3 };
+  let viewerNavigation = null;
+  let viewerNavigationKey = '';
+  function viewerNavigationSignal() {
+    if (!viewerNavigation && typeof AbortController === 'function') viewerNavigation = new AbortController();
+    return viewerNavigation?.signal;
+  }
+  // 画面を移ったら、まだ送っていない先読み・裏の要求を取り消す。
+  function renewViewerNavigation(key) {
+    if (key === viewerNavigationKey) return;
+    const previous = viewerNavigationKey;
+    viewerNavigationKey = key;
+    // 開いた直後（まだ表示していない）の先読みは、最初の表示の分なので取り消さない。
+    if (!previous) return;
+    try { viewerNavigation?.abort(); } catch (_) {}
+    viewerNavigation = null;
+  }
+  function cloudProgressiveViewer() {
+    const runtime = window.MeldexRuntimeAdapter;
+    return !!(runtime?.isBrowserDataMode?.() && runtime?.isDropboxMode?.()
+      && typeof window.MeldexPwaFileUrl?.ensureViewerPreview === 'function');
+  }
+  function isCloudProgressiveItem(item) {
+    if (!item || item.type !== 'image' || !item.path || item._viewerOriginalOnly || !cloudProgressiveViewer()) return false;
+    if (archiveDisplayPath && item.path === archiveDisplayPath) return false;
+    return rawItemUrl(item) === item.rawUrl && item.rawUrl === Utils.fileRawUrlForPath(item.path);
+  }
+  function applyPreviewToItem(item, preview) {
+    if (!preview?.url) return;
+    item._viewerProgressive = true;
+    item._viewerPreviewUrl = preview.url;
+    if (preview.originalWidth > 0 && preview.originalHeight > 0) {
+      item._viewerOriginalSize = { w: preview.originalWidth, h: preview.originalHeight };
+      item.w = preview.originalWidth; item.h = preview.originalHeight;
+      item._viewerDimsProvisional = false;
+      item._viewerMetaDone = true;
+    } else if (!(item.w && item.h) && preview.previewWidth > 0 && preview.previewHeight > 0) {
+      // 縦横比だけ分かる（見開きの組み合わせ判定に使う）。アノテートは原寸を読み終えるまで待つ。
+      item.w = preview.previewWidth; item.h = preview.previewHeight;
+      item._viewerDimsProvisional = true;
+      item._viewerMetaDone = true;
+    }
+  }
+  async function loadItemPreview(item, priority, signal) {
+    try {
+      const preview = await window.MeldexPwaFileUrl.ensureViewerPreview(rawItemUrl(item), { priority, signal });
+      if (!preview?.url) {
+        // 縮小版を作れない画像（20MB超・変換不可など）は従来どおり原寸で表示する。
+        if (preview === null) item._viewerOriginalOnly = true;
+        return null;
+      }
+      applyPreviewToItem(item, preview);
+      return preview;
+    } catch (_) {
+      return null;
+    }
+  }
+  function prepareViewerImage(img, item) {
+    if (!img || !item?._viewerProgressive) return;
+    const reduced = item._viewerStage !== 'original';
+    img._viewerReduced = reduced;
+    img._viewerOriginalSize = item._viewerOriginalSize ? { ...item._viewerOriginalSize } : null;
+    img._viewerScenePending = reduced && !img._viewerOriginalSize;
+  }
+  function upgradeDisplayedItem(item, url, stage) {
+    if (!url || !item) return;
+    if (item.displayUrl && (VIEW_STAGE_RANK[item._viewerStage] || 0) >= VIEW_STAGE_RANK[stage]) return;
+    const previousStage = item._viewerStage;
+    item.displayUrl = url;
+    item._viewerStage = stage;
+    for (const img of document.querySelectorAll('.layer img')) {
+      if (img._viewerItem !== item || img.getAttribute('src') === url) continue;
+      const before = img.getAttribute('src');
+      const wasPending = !!img._viewerScenePending;
+      const onLoad = () => {
+        img.removeEventListener('error', onError);
+        if (stage === 'original' && img.naturalWidth && img.naturalHeight) {
+          item._viewerOriginalSize = { w: img.naturalWidth, h: img.naturalHeight };
+          item.w = img.naturalWidth; item.h = img.naturalHeight; item._viewerDimsProvisional = false;
+        }
+        prepareViewerImage(img, item);
+        applyImageFitStyle(img, !!img.closest('.spread'));
+        // 寸法が分からず作っていなかったアノテートのシーンを、原寸の寸法で作る。
+        if (wasPending && !img._viewerScenePending && img.closest('.layer.show')) window.MeldexViewerAnnotations?.onSceneChanged?.();
+      };
+      const onError = () => {
+        img.removeEventListener('load', onLoad);
+        // 差し替えに失敗しても、表示中の縮小版は残す。
+        item._viewerStage = previousStage;
+        if (before) img.src = before;
+      };
+      img.addEventListener('load', onLoad, { once: true });
+      img.addEventListener('error', onError, { once: true });
+      img.src = url;
+    }
+  }
+  // 原寸を取る。表示中の順位（拡大・アノテート）または裏の処理の順位（画面を移ったら取り消す）。
+  function requestItemOriginal(item, priority = VIEW_PRIORITY.BACKGROUND) {
+    if (!item?._viewerProgressive || item._viewerStage === 'original') return item?._viewerOriginalPromise || Promise.resolve(null);
+    const urgent = priority <= VIEW_PRIORITY.VISIBLE;
+    if (item._viewerOriginalPromise) {
+      if (urgent && !item._viewerOriginalUrgent) {
+        item._viewerOriginalUrgent = true;
+        // 同じ版のダウンロードに合流し、待ち列の順位を上げる（取り消しの対象から外す）。
+        void window.MeldexPwaFileUrl?.ensureDisplayUrl?.(rawItemUrl(item), { allowLargeBlob: true, priority }).catch(() => null);
+      }
+      return item._viewerOriginalPromise;
+    }
+    item._viewerOriginalUrgent = urgent;
+    const requestedUrl = rawItemUrl(item);
+    const options = { allowLargeBlob: true, priority };
+    if (!urgent) options.signal = viewerNavigationSignal();
+    const promise = Promise.resolve(window.MeldexPwaFileUrl?.ensureDisplayUrl?.(requestedUrl, options)).then(info => {
+      if (info?.url && rawItemUrl(item) === requestedUrl) upgradeDisplayedItem(item, info.url, 'original');
+      return info || null;
+    }).catch(() => {
+      if (item._viewerOriginalPromise === promise) item._viewerOriginalPromise = null;
+      return null;
+    });
+    item._viewerOriginalPromise = promise;
+    return promise;
+  }
+  async function ensureProgressiveItemUrl(item, priority) {
+    if (item._viewerPreviewUrl) {
+      if (!item.displayUrl || (VIEW_STAGE_RANK[item._viewerStage] || 0) < VIEW_STAGE_RANK.preview) {
+        item.displayUrl = item._viewerPreviewUrl;
+        item._viewerStage = 'preview';
+      }
+      requestItemOriginal(item);
+      return item.displayUrl;
+    }
+    if (!item.displayUrl) {
+      // 一覧で取得済みの縮小版があれば、通信なしで即座に出す。
+      let peek = '';
+      try { peek = await window.MeldexPwaFileUrl.peekThumbnailUrl?.(rawItemUrl(item)) || ''; } catch (_) {}
+      if (peek && !item.displayUrl) {
+        item.displayUrl = peek;
+        item._viewerStage = 'thumb';
+        item._viewerProgressive = true;
+      }
+    }
+    const previewPromise = loadItemPreview(item, priority);
+    if (item.displayUrl && item._viewerStage === 'thumb') {
+      void previewPromise.then(preview => {
+        if (preview?.url) {
+          upgradeDisplayedItem(item, preview.url, 'preview');
+          requestItemOriginal(item);
+        } else {
+          // 縮小版を取れなかった時は、一覧の縮小版のまま止めず原寸を表示中の順位で取る。
+          requestItemOriginal(item, VIEW_PRIORITY.VISIBLE);
+        }
+      });
+      return item.displayUrl;
+    }
+    const preview = await previewPromise;
+    if (!preview?.url) return '';
+    if (!item.displayUrl || (VIEW_STAGE_RANK[item._viewerStage] || 0) < VIEW_STAGE_RANK.preview) {
+      item.displayUrl = preview.url;
+      item._viewerStage = 'preview';
+    }
+    requestItemOriginal(item);
+    return item.displayUrl;
+  }
+  // 拡大で縮小版の解像度を超えた時、表示中の原寸を表示中の順位で取る。
+  function requestOriginalsForZoom() {
+    if (isPdf || isEpub || !cloudProgressiveViewer()) return;
+    const layer = document.getElementById('layer' + activeLayer);
+    // フィットより拡大した時と原寸表示の時だけ（フィットのままなら裏の空き時間の取得に任せる）。
+    if (!(zoom > 1.001) && fitMode !== 'none') return;
+    for (const img of layer ? layer.querySelectorAll('img') : []) {
+      const item = img._viewerItem;
+      if (!item?._viewerProgressive || item._viewerStage === 'original') continue;
+      const rendered = parseFloat(img.style.width || '') || img.clientWidth || 0;
+      if (!img.naturalWidth || rendered * (window.devicePixelRatio || 1) > img.naturalWidth) {
+        requestItemOriginal(item, VIEW_PRIORITY.VISIBLE);
+      }
+    }
+  }
+  // アノテートのシーンが寸法待ちの時に呼ばれる（viewer-annotation-scene.js）。
+  function ensureItemOriginalForEdit(item) {
+    if (!item?._viewerProgressive || item._viewerStage === 'original') return;
+    flashStatus('原寸の画像を読み込み中...', 2500);
+    requestItemOriginal(item, VIEW_PRIORITY.VISIBLE);
+  }
+  // 「今 → 次 → 前」の順で、縮小版だけを先読みする（原寸は取らない）。
+  function prefetchNearbyPreviews(centerIdx, sourceItems) {
+    const center = Math.max(0, centerIdx || 0);
+    const span = mode === 'single' ? 1 : 2;
+    const order = [center];
+    for (let step = 1; step <= span; step++) order.push(center + step);
+    for (let step = 1; step <= span; step++) order.push(center - step);
+    const signal = viewerNavigationSignal();
+    return Promise.all(order.filter(index => index >= 0 && index < sourceItems.length).map(index => {
+      const item = sourceItems[index];
+      if (!isCloudProgressiveItem(item) || item._viewerPreviewUrl) return null;
+      return loadItemPreview(item, index === center ? VIEW_PRIORITY.VISIBLE : VIEW_PRIORITY.PREFETCH, index === center ? undefined : signal);
+    }));
+  }
+
+  // ---- M-028 段階2: Cloudの動画・音声・PDFは、中継（範囲指定で読む）を通して読み込みながら表示する（Desktopは従来どおり） ----
+  function cloudStreamViewer() {
+    const runtime = window.MeldexRuntimeAdapter;
+    return !!(runtime?.isBrowserDataMode?.() && runtime?.isDropboxMode?.()
+      && typeof window.MeldexPwaFileUrl?.ensureStreamUrl === 'function');
+  }
+  function isCloudStreamItem(item) {
+    if (!item || (item.type !== 'video' && item.type !== 'audio') || !item.path || item._viewerStreamFailed || !cloudStreamViewer()) return false;
+    if (archiveDisplayPath && item.path === archiveDisplayPath) return false;
+    return rawItemUrl(item) === item.rawUrl && item.rawUrl === Utils.fileRawUrlForPath(item.path);
+  }
+  async function ensureStreamItemUrl(item) {
+    if (item._viewerStreamed && item.displayUrl) return item.displayUrl;
+    try {
+      const info = await window.MeldexPwaFileUrl.ensureStreamUrl(rawItemUrl(item), { priority: VIEW_PRIORITY.VISIBLE });
+      if (!info?.url) return '';
+      item.displayUrl = info.url;
+      item._viewerStreamed = true;
+      return info.url;
+    } catch (_) {
+      return '';
+    }
+  }
+  // 中継で読めなかった時（接続の失効・権限・範囲指定が使えない）は、中継の登録を1回取り直し、
+  // それでも読めなければ従来の全体取得へ戻す。再生位置は引き継ぐ。
+  function attachStreamFallback(media, item) {
+    if (!media || !item?._viewerStreamed) return;
+    let retried = false;
+    media.addEventListener('error', async () => {
+      if (!item._viewerStreamed || media._viewerItem !== item) return;
+      const position = Number(media.currentTime) || 0;
+      const resume = () => {
+        if (position > 0) media.addEventListener('loadedmetadata', () => { try { media.currentTime = position; } catch (_) {} }, { once: true });
+      };
+      window.MeldexPwaFileUrl?.invalidateStreamUrl?.(rawItemUrl(item));
+      item.displayUrl = '';
+      item._viewerStreamed = false;
+      if (!retried) {
+        retried = true;
+        const again = await ensureStreamItemUrl(item);
+        if (again && media._viewerItem === item) { resume(); media.src = again; return; }
+      }
+      item._viewerStreamFailed = true;
+      const url = await ensureItemUrl(item).catch(() => '');
+      if (url && media._viewerItem === item) { resume(); media.src = url; }
+    });
+  }
+  // PDFは、Cloudでは中継の住所をPDF.jsへ渡す。Desktopと同じく全体を順に読みながら、足りない部分を
+  // 範囲指定で取るので、1ページ目の表示は全体の取得を待たない。範囲指定だけで読む形（disableStream）は、
+  // ページの記述がファイル全体に散らばるPDFで往復がページ数だけ直列に並び、全体の取得より遅くなる
+  // （2026-12-02 計測: 50MB・300ms で9秒台に対し30秒超）。読めなければ従来の取得へ戻す。
+  async function openCloudStreamPdf(path) {
+    if (!cloudStreamViewer()) return null;
+    let info = null;
+    try {
+      info = await window.MeldexPwaFileUrl.ensureStreamUrl(Utils.fileRawUrlForPath(path), { priority: VIEW_PRIORITY.VISIBLE });
+    } catch (_) { return null; }
+    if (!info?.url) return null;
+    try {
+      return await PdfRenderer.openDocument(info.url);
+    } catch (_) {
+      window.MeldexPwaFileUrl?.invalidateStreamUrl?.(Utils.fileRawUrlForPath(path));
+      return null;
+    }
+  }
+
   async function loadImageMeta(img) {
     if ((img.w && img.h) || img._viewerMetaDone || img.type !== 'image') return;
+    if (isCloudProgressiveItem(img)) {
+      // Cloudでは原寸を読まずに寸法を得る（縮小版と get_metadata の写真の寸法）。
+      await loadItemPreview(img, VIEW_PRIORITY.VISIBLE);
+      if ((img.w && img.h) || img._viewerMetaDone) return;
+      if (!img._viewerOriginalOnly) return;
+    }
     for (let attempt = 0; attempt < 2; attempt++) {
       const src = await ensureItemUrl(img);
       const probe = new Image();
@@ -13069,6 +13358,8 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
   }
 
   function preloadNearbyImageMeta(centerIdx, sourceItems = items) {
+    // M-028: Cloudでは原寸の先読みをやめ、「今 → 次 → 前」の順で縮小版だけを先読みする。
+    if (cloudProgressiveViewer()) return prefetchNearbyPreviews(centerIdx, sourceItems);
     const start = Math.max(0, (centerIdx || 0) - 1);
     const end = Math.min(sourceItems.length, (centerIdx || 0) + 3);
     return preloadImageMeta(0, sourceItems.slice(start, end));
@@ -13392,7 +13683,13 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     notifyParentCurrentViewerFile();
     updateWindowTitle();
     if (!isPdf) {
-      await Promise.all(group.map(i => ensureItemUrl(items[i])));
+      const progressive = cloudProgressiveViewer();
+      // M-028: 別の画像へ移ったら、前の画像のための先読み・裏の要求（未送信分）を取り消す。
+      if (progressive) renewViewerNavigation(group.map(i => items[i]?.path || '').join('\n'));
+      const shown = Promise.all(group.map(i => ensureItemUrl(items[i])));
+      // 表示中の画像を先に待ち列へ入れてから、「今 → 次 → 前」の縮小版を先読みする。
+      if (progressive) void prefetchNearbyPreviews(idx, items);
+      await shown;
       if (token !== showGroupToken) return;
     }
     if (isPdf && fitMode !== 'none') {
@@ -13420,17 +13717,20 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
       } else if (items[group[0]].type === 'video') {
         const video = window.MeldexViewerVideo.buildVideoElement(items[group[0]], displayItemUrl(items[group[0]]), { className: 'img-single' });
         if (items[group[0]].posterUrl) video.poster = items[group[0]].posterUrl;
+        attachStreamFallback(video, items[group[0]]);
         applyImageFitStyle(video, false);
         layer.appendChild(video);
       } else if (items[group[0]].type === 'audio') {
         // 音声には寸法が無いため applyImageFitStyle は使わない（固定サイズのカード表示。
         // viewer.css の .viewer-audio-player）。
         const audioCard = window.MeldexViewerAudio.buildAudioElement(items[group[0]], displayItemUrl(items[group[0]]));
+        attachStreamFallback(audioCard.querySelector?.('audio'), items[group[0]]);
         layer.appendChild(audioCard);
       } else {
         const img = document.createElement('img');
         img.className = 'img-single'; img.src = displayItemUrl(items[group[0]]); img.draggable = false;
         img._viewerItem = items[group[0]];
+        prepareViewerImage(img, items[group[0]]);
         wireImageDragToggle(img, () => items[group[0]]);
         applyImageFitStyle(img, false);
         layer.appendChild(img);
@@ -13450,6 +13750,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
           const img = document.createElement('img');
           img.src = displayItemUrl(items[i]); img.draggable = false;
           img._viewerItem = items[i];
+          prepareViewerImage(img, items[i]);
           wireImageDragToggle(img, () => items[i]);
           applyImageFitStyle(img, true);
           spread.appendChild(img);
@@ -13523,6 +13824,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
       window.MeldexViewerVideo?.startActiveVideoPlayback?.();
       window.MeldexViewerAudio?.startActiveAudioPlayback?.();
       window.MeldexStandaloneNative?.markReady();
+      if (!isPdf) requestOriginalsForZoom();
     };
     if (media.length > 0) {
       await Promise.all([...media].map(el => {
@@ -13611,6 +13913,15 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     if (whenFolderItemsReady(prevGroup)) return;
     if (isPdf) { showGroup(previousVisiblePdfPage(idx)); return; }
     if (mode === 'single') { showGroup(idx <= 0 ? items.length - 1 : idx - 1); return; }
+    if (!isPdf && idx <= 0 && cloudProgressiveViewer()) {
+      // M-028: Cloudでは見開きの末尾へ戻る時にフォルダ内の全画像を取らない。末尾2枚の寸法（縮小版）だけで、
+      // 他の「前へ」と同じく縦長2枚なら見開きにする。
+      let last = items.length - 1;
+      await Promise.all([items[last], items[last - 1]].filter(Boolean).map(loadImageMeta));
+      if (last > 0 && items[last] && items[last - 1] && Utils.isPortrait(items[last]) && Utils.isPortrait(items[last - 1])) last--;
+      showGroup(last);
+      return;
+    }
     if (!isPdf && idx <= 0) {
       await preloadImageMeta(0);
       const starts = [];
@@ -13699,6 +14010,10 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
   function mediaNaturalSize(mediaEl) {
     if (!mediaEl) return null;
     const isVideo = mediaEl.tagName === 'VIDEO';
+    // M-028: 縮小版を表示中の画像は、原寸の寸法で倍率と配置を計算する（差し替えても位置・倍率が変わらない）。
+    if (!isVideo && mediaEl._viewerOriginalSize?.w && mediaEl._viewerOriginalSize?.h) {
+      return { w: mediaEl._viewerOriginalSize.w, h: mediaEl._viewerOriginalSize.h };
+    }
     const w = isVideo ? (mediaEl.videoWidth || 0) : (mediaEl.naturalWidth || mediaEl.width || 0);
     const h = isVideo ? (mediaEl.videoHeight || 0) : (mediaEl.naturalHeight || mediaEl.height || 0);
     return w && h ? { w, h } : null;
@@ -13997,6 +14312,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     if (!layer) return;
     const isSpread = !!layer.querySelector('.spread');
     layer.querySelectorAll('img, video').forEach(el => applyImageFitStyle(el, isSpread));
+    requestOriginalsForZoom();
   }
 
   // ズームを showGroup() の全再描画ではなくインプレース適用する（ビューワー残課題修正計画
@@ -14558,10 +14874,11 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
   function preserveDisplayScaleAcrossResize() {
     if (isPdf || Math.abs(zoom - 1) < 0.0005) return;
     const mediaEl = primaryMediaElement();
-    const naturalWidth = mediaEl?.tagName === 'VIDEO' ? mediaEl.videoWidth : mediaEl?.naturalWidth;
+    const size = mediaNaturalSize(mediaEl);
+    // 縮小版の表示中も原寸の寸法で比べる（mediaNaturalSize と同じ基準）。
+    const naturalWidth = size?.w || 0;
     const renderedWidth = parseFloat(mediaEl?.style.width || '');
     if (!(naturalWidth > 0) || !(renderedWidth > 0)) return;
-    const size = mediaNaturalSize(mediaEl);
     const base = size ? fitBaseScale(size.w, size.h, !!mediaEl.closest('.spread')) : 0;
     if (base > 0) zoom = (renderedWidth / naturalWidth) / base;
   }
@@ -14609,7 +14926,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     preferenceIdentity, savePageSettings, getFirstSide: () => firstSide, setFirstSide,
     getFolderPath: () => _currentFolderPath,
     canListFolder: () => !isPdf && !isEpub && !sheetContextId && !isMulti && !/^(?:blob:|data:|zip:)/i.test(singleFile),
-    ensureItemUrl,
+    ensureItemUrl, ensureItemOriginalForEdit,
     getItems: () => items, getIndex: () => idx, getMode: () => mode, getDirection: () => direction, goToVisiblePdfOrdinal, isPdf: () => isPdf,
     isEpub: () => isEpub, getEpubPath: () => epubPath,
     getPdfDocument: () => pdfDoc, isPdfBusy, whenPdfIdle, beginPdfWork, getPdfPath: () => pdfPath, getSingleFile: () => singleFile, getActiveLayerId: () => activeLayer,

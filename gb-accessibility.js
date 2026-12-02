@@ -176,8 +176,9 @@
 
   function disableSpellcheck(root) {
     const scope = root || document;
-    ROOT.setAttribute('spellcheck', 'false');
-    if (document.body) document.body.setAttribute('spellcheck', 'false');
+    // 同じ値でも書くと文書全体の変化の監視が反応する（要素が追加されるたびに呼ばれる）ため、違う時だけ書く
+    if (ROOT.getAttribute('spellcheck') !== 'false') ROOT.setAttribute('spellcheck', 'false');
+    if (document.body && document.body.getAttribute('spellcheck') !== 'false') document.body.setAttribute('spellcheck', 'false');
     _disableSpellcheckOn(scope);
     scope.querySelectorAll?.(SPELLCHECK_SELECTOR).forEach(_disableSpellcheckOn);
   }

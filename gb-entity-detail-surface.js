@@ -536,9 +536,17 @@
         if (state.disposed || root.dataset.meldexEntityDetail !== id) return false;
       }
       const parent = parentDir(state.path);
+      // The sheet's default form is looked up apart from the topic (M-030):
+      // name, body, and columns appear as soon as the topic and the sheet's
+      // columns arrive, and the form tab joins when its lookup finishes.
+      const renderToken = state.renderToken = {};
+      state.defaultForm = null;
+      const formLookup = parent
+        ? apiFetch('/db-metadata?include_form=true&path=' + encodeURIComponent(parent), { silentError: true }).catch(() => null)
+        : Promise.resolve(null);
       const [data, meta, access] = await Promise.all([
         state.data,
-        parent ? apiFetch('/db-metadata?include_form=true&path=' + encodeURIComponent(parent), { silentError: true }).catch(() => null) : null,
+        parent ? apiFetch('/db-metadata?path=' + encodeURIComponent(parent), { silentError: true }).catch(() => null) : null,
         resolveReadOnly(state.path, options.readOnly),
       ]);
       if (state.disposed || root.dataset.meldexEntityDetail !== id) return false;
@@ -919,13 +927,30 @@
         const owner = typeof options.historyScope === 'function' ? options.historyScope() : options.historyScope;
         return typeof owner === 'string' ? owner : titleScope;
       };
-      state.defaultForm = window.MeldexSheetDefaultForm?.mount(grid, data, state.path, meta, {
-        ...entityGridOptions, historyScope: formHistoryScope, beforeWrite: save, onRevision: revision => {
-          if (state.editor && !state.dirty && !state.saving
-            && String(data.page_content || '') === (state.editor.dataset.lastSavedMd || '')) {
-            state.editor.dataset.lastSavedRevision = String(revision);
-          }
-        },
+      const mountDefaultForm = formMeta => {
+        if (!formMeta?.default_form_path || state.defaultForm || state.renderToken !== renderToken
+            || state.disposed || root.dataset.meldexEntityDetail !== id) return;
+        // Someone already typing in the columns keeps them; the form tab waits beside it.
+        const editingColumns = grid.contains(document.activeElement) || state.dirty || state.preferredFormView === 'columns';
+        state.preferredFormView = '';
+        state.defaultForm = window.MeldexSheetDefaultForm?.mount(grid, data, state.path, {
+          ...(meta || {}), ...formMeta, property_types: formMeta.property_types || meta?.property_types || {},
+        }, {
+          ...entityGridOptions, initialView: editingColumns ? 'columns' : 'form',
+          historyScope: formHistoryScope, beforeWrite: save, onRevision: revision => {
+            if (state.editor && !state.dirty && !state.saving
+              && String(data.page_content || '') === (state.editor.dataset.lastSavedMd || '')) {
+              state.editor.dataset.lastSavedRevision = String(revision);
+            }
+          },
+        }) || null;
+        if (state.defaultForm) root.dataset.defaultFormState = 'mounted';
+      };
+      root.dataset.defaultFormState = 'pending';
+      void formLookup.then(formMeta => {
+        if (state.renderToken !== renderToken) return;
+        if (!formMeta?.default_form_path && root.dataset.defaultFormState === 'pending') root.dataset.defaultFormState = 'none';
+        mountDefaultForm(formMeta);
       });
       if (state.disposed || root.dataset.meldexEntityDetail !== id) return false;
 
@@ -1085,11 +1110,10 @@
         if (!await flush()) return false;
         const refreshed = await apiFetch('/entity?path=' + encodeURIComponent(state.path));
         if (await root.querySelector('.meldex-entity-attachments-section')?._linkedFiles?.dispose?.() === false) return false;
-        const defaultView = state.defaultForm?.getView?.();
+        // The form mounts after render() returns; it reopens on the view shown before.
+        state.preferredFormView = state.defaultForm?.getView?.() || '';
         state.data = refreshed;
-        const rendered = await render();
-        if (rendered && defaultView === 'columns') await state.defaultForm?.showColumns?.();
-        return rendered;
+        return await render();
       } catch (error) {
         if (typeof showStatus === 'function') showStatus('トピックを再表示できませんでした: ' + (error.userMessage || error.message || error), true);
         return false;

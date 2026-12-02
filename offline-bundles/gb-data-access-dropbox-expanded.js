@@ -1319,6 +1319,9 @@
     _removeEntry,
     _classifyFileType,
     _iterateWorkspaceFiles,
+    _forEachWorkspaceFile,
+    _extractFrontmatterType,
+    _isExcludedWorkspacePath,
     _requireUnlockedPath,
     _relocateReferences,
     _fnvFileId,
@@ -1758,7 +1761,85 @@
   // fileopsハンドラ側（別IIFE）から internals 経由で呼べるように公開する。
   internals._databaseKind = _databaseKind;
 
+  // A folder's kind found from the listing is kept with the revisions of its
+  // own files, so the next lookup reads only folders whose files changed.
+  const _databaseKindByListing = new Map();
+
+  async function _databaseKindFromListedFiles(provider, folder, files) {
+    const signature = files.map(file => file.name + '\u0000' + file.revision).sort().join('\u0001');
+    const key = JSON.stringify([provider._mediaScope || '', provider._dropboxLocation?.(folder) || folder]);
+    const known = _databaseKindByListing.get(key);
+    if (known && known.signature === signature) return known.kind;
+    const typeOf = async file => {
+      try {
+        const read = await provider.readBytesSnapshot(file.path, { skipMissingGuard: true });
+        return _extractFrontmatterType(new TextDecoder('utf-8').decode(read.bytes).replace(/^﻿/, ''));
+      } catch { return ''; }
+    };
+    let kind = '';
+    const note = files.find(file => file.name === _basename(folder) + '.md');
+    const noteType = note ? await typeOf(note) : '';
+    if (noteType === 'calendar-db' || noteType === 'settings-db') kind = noteType;
+    else if (files.some(file => file.name === SHEET_CLOUD_STORE_FILE)) kind = 'settings-db';
+    else {
+      for (const file of files) {
+        if (!file.name.endsWith('.md') || file.name.startsWith('_')) continue;
+        const type = file === note ? noteType : await typeOf(file);
+        if (type === 'settings-entry') { kind = 'settings-db'; break; }
+        if (type === 'calendar-event') { kind = 'calendar-db'; break; }
+      }
+    }
+    _databaseKindByListing.delete(key);
+    _databaseKindByListing.set(key, { signature, kind });
+    if (_databaseKindByListing.size > 5000) _databaseKindByListing.delete(_databaseKindByListing.keys().next().value);
+    return kind;
+  }
+
+  // Dropbox: one recursive listing of the root (M-031) instead of listing every
+  // folder and checking it one by one. Same result as the folder walk: hidden
+  // and underscore folders are skipped, at most maxDepth+1 levels below the
+  // root, and the folders inside a sheet or calendar are not reported.
+  async function _findDatabaseFoldersByListing(provider, rootPath, maxDepth) {
+    const root = _normalizeFolderPath(rootPath);
+    const prefix = root ? root + '/' : '';
+    const folders = new Map();
+    for (const row of await provider.listReferenceFiles(root)) {
+      const path = _normalizeFolderPath(row.path);
+      if (prefix && !path.toLowerCase().startsWith(prefix.toLowerCase())) continue;
+      const parts = path.slice(prefix.length).split('/');
+      const dirParts = parts.slice(0, -1);
+      if (!dirParts.length || dirParts.length > maxDepth + 1) continue;
+      if (dirParts.some(part => !part || part.startsWith('.') || part.startsWith('_'))) continue;
+      const folder = prefix + dirParts.join('/');
+      if (!folders.has(folder)) folders.set(folder, []);
+      folders.get(folder).push({ name: parts[parts.length - 1], path, revision: String(row.revision || '') });
+    }
+    const list = [...folders.keys()];
+    const kinds = new Map();
+    let next = 0;
+    const worker = async () => {
+      while (next < list.length) {
+        const folder = list[next++];
+        kinds.set(folder, await _databaseKindFromListedFiles(provider, folder, folders.get(folder)));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, list.length) }, worker));
+    const collator = new Intl.Collator('ja', { sensitivity: 'base' });
+    return list
+      .filter(folder => kinds.get(folder))
+      .filter(folder => {
+        const parts = folder.slice(prefix.length).split('/');
+        for (let i = 1; i < parts.length; i += 1) if (kinds.get(prefix + parts.slice(0, i).join('/'))) return false;
+        return true;
+      })
+      .sort((a, b) => collator.compare(a, b))
+      .map(path => ({ path, kind: kinds.get(path) }));
+  }
+
   async function _findDatabaseFolders(provider, rootPath, maxDepth) {
+    if (typeof provider?.listReferenceFiles === 'function' && typeof provider.readBytesSnapshot === 'function') {
+      return _findDatabaseFoldersByListing(provider, rootPath, maxDepth);
+    }
     const result = [];
     async function walk(current, depth) {
       if (depth > maxDepth) return;
@@ -4179,6 +4260,139 @@
     return result;
   }
 
+  // Which form belongs to which sheet (M-030). Opening a topic used to list
+  // every folder of the vault, one Dropbox request per folder, to find the
+  // sheet's form (60 s on a 300-row X account sheet). The catalog now comes
+  // from one search of `.mel-form` files per account and vault, reads only
+  // the forms whose revision changed, and remembers "no form" as well. A
+  // form write, move, rename, copy, or delete made on this page updates it
+  // at once (Dropbox's search index can lag behind such writes); other
+  // devices' changes arrive when the catalog expires.
+  const SHEET_FORM_CATALOG_TTL_MS = 5 * 60 * 1000;
+  const _sheetFormCatalog = {
+    scope: '', at: 0, flight: null, generation: 0,
+    forms: new Map(), // form path -> { revision, sheet } (sheet '' = not a sheet form)
+    local: new Map(), // form path -> true (written here, read directly) / false (removed here)
+  };
+
+  function _sheetFormPathsIn(value, out = new Set(), depth = 0) {
+    if (depth > 4 || value == null) return out;
+    if (typeof value === 'string') {
+      if (/\.mel-form$/i.test(value)) out.add(_normalizeFolderPath(value));
+    } else if (Array.isArray(value)) {
+      value.slice(0, 500).forEach(item => _sheetFormPathsIn(item, out, depth + 1));
+    } else if (typeof value === 'object') {
+      Object.values(value).slice(0, 100).forEach(item => _sheetFormPathsIn(item, out, depth + 1));
+    }
+    return out;
+  }
+
+  function _invalidateSheetFormCatalog() {
+    _sheetFormCatalog.at = 0;
+    _sheetFormCatalog.generation += 1;
+  }
+
+  function _remapSheetFormCatalog(oldPath, newPath) {
+    const from = _normalizeFolderPath(oldPath), to = _normalizeFolderPath(newPath);
+    if (!from) return;
+    const remap = value => value === from ? to : value.startsWith(from + '/') ? to + value.slice(from.length) : value;
+    for (const map of [_sheetFormCatalog.forms, _sheetFormCatalog.local]) {
+      for (const [key, value] of [...map]) {
+        const nextKey = remap(key);
+        const nextValue = map === _sheetFormCatalog.forms && value?.sheet ? { ...value, sheet: remap(value.sheet) } : value;
+        if (nextKey !== key) map.delete(key);
+        if (nextKey !== key || nextValue !== value) map.set(nextKey, nextValue);
+      }
+    }
+  }
+
+  const _pathMutationHooks = window.__MeldexPwaPathMutationHooks = window.__MeldexPwaPathMutationHooks || [];
+  _pathMutationHooks.push(event => {
+    const oldPath = _normalizeFolderPath(event?.oldPath || event?.path || '');
+    const newPath = _normalizeFolderPath(event?.newPath || '');
+    const touchesForm = /\.mel-form$/i.test(oldPath) || /\.mel-form$/i.test(newPath);
+    if (!touchesForm && event?.isFolder !== true) return;
+    if (event?.action === 'delete' || !newPath) {
+      if (touchesForm) _sheetFormCatalog.local.set(oldPath, false);
+      _sheetFormCatalog.forms.delete(oldPath);
+    } else {
+      // A moved folder can hold forms or the sheets they point to.
+      _remapSheetFormCatalog(oldPath, newPath);
+      if (touchesForm) { _sheetFormCatalog.local.set(oldPath, false); _sheetFormCatalog.local.set(newPath, true); }
+    }
+    _invalidateSheetFormCatalog();
+  });
+  const _requestCompletedHooks = window.__MeldexPwaRequestCompletedHooks = window.__MeldexPwaRequestCompletedHooks || [];
+  _requestCompletedHooks.push(({ pathname, url, body, result }) => {
+    const paths = _sheetFormPathsIn([url?.searchParams?.get?.('path') || '', body, result]);
+    const createsForm = pathname === '/outliner/add' && String(body?.type || '') === 'form-app';
+    if (!paths.size && !createsForm) return;
+    // A path deleted by this request is read once more and found missing.
+    paths.forEach(path => _sheetFormCatalog.local.set(path, true));
+    _invalidateSheetFormCatalog();
+  });
+
+  async function _sheetFormDocSheet(provider, candidate) {
+    try {
+      const doc = JSON.parse(await provider.readText(candidate));
+      if (doc.meldex?.topic_attachment === true) return '';
+      return doc.fileType === 'meldex-form' && doc.schema_version === 1 ? _normalizeFolderPath(doc.sheet?.path) : '';
+    } catch {
+      return '';
+    }
+  }
+
+  async function _sheetFormCatalogFor(provider) {
+    const scope = await provider._folderSnapshotScope?.().catch(() => '') || String(provider.getVaultPath?.() || '');
+    const catalog = _sheetFormCatalog;
+    if (catalog.scope !== scope) {
+      catalog.scope = scope; catalog.at = 0; catalog.flight = null;
+      catalog.forms = new Map(); catalog.local = new Map(); catalog.generation += 1;
+    }
+    if (catalog.at && Date.now() - catalog.at < SHEET_FORM_CATALOG_TTL_MS) return catalog.forms;
+    if (catalog.flight) return catalog.flight;
+    const generation = catalog.generation;
+    const flight = (async () => {
+      const searched = await provider.searchFilesByExtension('', ['mel-form']);
+      const found = new Map();
+      for (const file of searched.files || []) {
+        const path = _normalizeFolderPath(file.path);
+        if (!path || path.split('/').some(part => !part || part.startsWith('.')) || _isExcludedWorkspacePath(path)) continue;
+        found.set(path, String(file.revision || ''));
+      }
+      for (const [path, present] of catalog.local) {
+        if (present) found.set(path, found.get(path) || '');
+        else found.delete(path);
+      }
+      const next = new Map();
+      const pending = [...found];
+      const worker = async () => {
+        while (pending.length) {
+          const [path, revision] = pending.shift();
+          const known = catalog.forms.get(path);
+          const sheet = known && revision && known.revision === revision && !catalog.local.get(path)
+            ? known.sheet : await _sheetFormDocSheet(provider, path);
+          next.set(path, { revision, sheet });
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker));
+      if (catalog.scope !== scope) return next;
+      catalog.forms = next;
+      // Writes made while this search ran are read again next time.
+      if (catalog.generation === generation) {
+        catalog.at = searched.complete === false ? 0 : Date.now();
+        catalog.local = new Map([...catalog.local].filter(([, present]) => !present));
+      }
+      return next;
+    })();
+    catalog.flight = flight;
+    try {
+      return await flight;
+    } finally {
+      if (catalog.flight === flight) catalog.flight = null;
+    }
+  }
+
   async function _resolveSheetDefaultForm(provider, path, preferred) {
     const sheet = _normalizeFolderPath(path);
     let malformedPreferred = null, found = null;
@@ -4194,6 +4408,15 @@
       }
     };
     if (preferred && await matches(preferred)) return preferred;
+    if (typeof provider.searchFilesByExtension === 'function') {
+      // Dropbox: never list the vault folder by folder (M-030 / M-031).
+      const forms = await _sheetFormCatalogFor(provider);
+      const candidates = [...forms].filter(([, form]) => form.sheet === sheet).map(([candidate]) => candidate)
+        .sort((a, b) => a.localeCompare(b, 'ja', { sensitivity: 'base' }));
+      return candidates[0] || malformedPreferred;
+    }
+    // A local folder opened in the browser has no search index; listing it
+    // stays on this device.
     await _iterateWorkspaceFiles(provider, async candidate => {
       if (!found && candidate.endsWith('.mel-form') && await matches(candidate, true)) found = candidate;
     }, '');
@@ -4591,30 +4814,56 @@
     };
   }
 
+  // Kinds read from a file's contents (a note can be a board or a chat) are
+  // kept per revision, so the next index reads only the files that changed.
+  const _globalIndexKinds = new Map();
+
   async function _globalIndex(provider) {
-    const files = [];
-    await _iterateWorkspaceFiles(provider, async (path, handle) => {
+    const listed = [];
+    // One recursive Dropbox listing, not one request per folder (M-031).
+    await _forEachWorkspaceFile(provider, async (path, meta) => {
       const normalized = _normalizeFolderPath(path);
       if (_isWorkspaceScanExcluded(normalized)) return;
-      const stats = await _fileStats(handle).catch(() => ({ size: 0, modified: '' }));
-      const type = await _classifyFileType(provider, normalized, { allFiles: true }).catch(() => 'unknown');
-      const ext = _splitNameAndExt(_basename(normalized)).ext.toLowerCase();
-      files.push({
-        name: _basename(normalized),
-        category: type || 'other',
-        root_name: 'vault',
-        root_type: 'vault',
-        ext,
-        path: normalized,
-        abs_path: normalized,
-        size: stats.size || 0,
-        modified: stats.modified || '',
-        backlink_file_count: 0,
-        backlink_board_count: 0,
-        backlink_scriptnote_count: 0,
-        backlink_page_count: 0,
-      });
-    }, '');
+      listed.push({ path: normalized, meta: meta || {} });
+    }, ['']);
+    const files = new Array(listed.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < listed.length) {
+        const index = next++;
+        const { path: normalized, meta } = listed[index];
+        const stats = meta.handle
+          ? await _fileStats(meta.handle).catch(() => ({ size: 0, modified: '' }))
+          : { size: Number(meta.size || 0), modified: meta.modified || '' };
+        const kindKey = meta.providerId && meta.revision ? JSON.stringify([normalized, meta.providerId, meta.revision]) : '';
+        let type = kindKey ? _globalIndexKinds.get(kindKey) : undefined;
+        if (type === undefined) {
+          const readText = meta.readText ? () => meta.readText().catch(() => '') : undefined;
+          type = await _classifyFileType(provider, normalized, { allFiles: true, readText }).catch(() => 'unknown');
+          if (kindKey) {
+            _globalIndexKinds.set(kindKey, type);
+            if (_globalIndexKinds.size > 20000) _globalIndexKinds.delete(_globalIndexKinds.keys().next().value);
+          }
+        }
+        const ext = _splitNameAndExt(_basename(normalized)).ext.toLowerCase();
+        files[index] = {
+          name: _basename(normalized),
+          category: type || 'other',
+          root_name: 'vault',
+          root_type: 'vault',
+          ext,
+          path: normalized,
+          abs_path: normalized,
+          size: stats.size || 0,
+          modified: stats.modified || '',
+          backlink_file_count: 0,
+          backlink_board_count: 0,
+          backlink_scriptnote_count: 0,
+          backlink_page_count: 0,
+        };
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, listed.length) }, worker));
     files.sort((a, b) => String(b.modified || '').localeCompare(String(a.modified || '')));
     return { files, source_roots: [{ name: 'vault', type: 'vault' }], total: files.length };
   }
@@ -6804,29 +7053,12 @@
   }
 
   async function _relocateWorkspaceReferences(provider, oldPath, newPath) {
-    if (typeof _relocateReferences === 'function') {
-      return _relocateReferences(provider, oldPath, newPath, false);
-    }
-    const rewritten = [];
-    let failed = 0;
-    await _iterateWorkspaceFiles(provider, async (path) => {
-      const normalized = _normalizeFolderPath(path);
-      if (_isWorkspaceScanExcluded(normalized)) return;
-      const lower = normalized.toLowerCase();
-      if (![...RELOCATE_TEXT_EXTS].some(ext => lower.endsWith(ext))) return;
-      try {
-        const text = await provider.readText(normalized);
-        const next = _relocateText(text, oldPath, newPath);
-        if (next !== text) {
-          await provider.writeText(normalized, next);
-          rewritten.push(normalized);
-        }
-      } catch {
-        failed += 1;
-      }
-    }, '');
-    return { rewritten_count: rewritten.length, failed_count: failed, rewritten_paths: rewritten.slice(0, 100), truncated: rewritten.length > 100 };
+    // The shared reference index rewrites only the files that refer to the
+    // moved path. There is no folder-by-folder fallback (M-031).
+    if (typeof _relocateReferences !== 'function') throw new Error('参照の書き換え機能を読み込めませんでした');
+    return _relocateReferences(provider, oldPath, newPath, false);
   }
+
 
   const SEARCH_TEXT_EXTS = new Set(['.md', '.json', '.mel-scenario', '.scriptnote.json', '.board.md', '.txt', '.csv']);
 
@@ -6840,10 +7072,15 @@
     return 'text';
   }
 
-  async function _readVerifiedSearchReplaceText(provider, path) {
+  async function _readVerifiedSearchReplaceText(provider, path, readBytes) {
     let bytes;
     let revision = '';
-    if (typeof provider?.readBytesFresh === 'function') {
+    if (typeof readBytes === 'function') {
+      // A file just seen in the recursive listing (M-031): no parent check.
+      const read = await readBytes();
+      bytes = read?.bytes;
+      revision = String(read?.revision || read?.rev || '').trim();
+    } else if (typeof provider?.readBytesFresh === 'function') {
       const read = await provider.readBytesFresh(path);
       bytes = read?.bytes;
       revision = String(read?.revision || read?.rev || '').trim();
@@ -6939,13 +7176,35 @@
     const root = _normalizeFolderPath(url.searchParams.get('path') || '');
     const results = [];
     const searchedSheetStores = new Set();
-    function searchSheetStoreOnce(dbPath, store) {
+    function searchSheetStoreOnce(dbPath, store, out) {
       const normalizedDbPath = _normalizeFolderPath(dbPath);
       if (searchedSheetStores.has(normalizedDbPath)) return;
       searchedSheetStores.add(normalizedDbPath);
-      _searchSheetStoreRows(store, pattern, results);
+      _searchSheetStoreRows(store, pattern, out);
     }
-    await _iterateWorkspaceFiles(provider, async (path) => {
+    // One recursive Dropbox listing of the search root, not one request per folder (M-031).
+    const listed = [];
+    await _forEachWorkspaceFile(provider, async (path, meta) => { listed.push({ path, meta: meta || {} }); }, [root]);
+    // A folder's sheet record is read once, not once per note in it.
+    // A folder with neither a sheet record nor a folder note is never a sheet,
+    // so the listing alone settles it without reading the folder again.
+    const listedNames = new Map();
+    for (const { path } of listed) {
+      const dir = _normalizeFolderPath(_dirname(path));
+      if (!listedNames.has(dir)) listedNames.set(dir, new Set());
+      listedNames.get(dir).add(_basename(path));
+    }
+    const sheetStores = new Map();
+    const sheetStoreFor = dbPath => {
+      const key = _normalizeFolderPath(dbPath);
+      const names = listedNames.get(key);
+      if (names && !names.has(SHEET_CLOUD_STORE_FILE) && !names.has(SHEET_CLOUD_MANIFEST_FILE)
+          && !names.has(_basename(key) + '.md')) return null;
+      if (!sheetStores.has(key)) sheetStores.set(key, _sheetStoreForRead(provider, key).catch(() => null));
+      return sheetStores.get(key);
+    };
+    const found = listed.map(() => []);
+    const visit = async (path, meta, out) => {
       const normalized = _normalizeFolderPath(path);
       if (_isWorkspaceScanExcluded(normalized)) return;
       const baseName = _basename(normalized);
@@ -6968,21 +7227,21 @@
         // する大規模シートでの無駄な二重読み込みを避ける）。
         if (searchedSheetStores.has(_normalizeFolderPath(_dirname(normalized)))) return;
         const store = await _readSheetStoreMaybe(provider, _dirname(normalized)).catch(() => null);
-        if (store) searchSheetStoreOnce(_dirname(normalized), store);
+        if (store) searchSheetStoreOnce(_dirname(normalized), store, out);
         return;
       }
       if (_isSheetCloudShardFileName(baseName)) return;
       const lower = normalized.toLowerCase();
       if (![...SEARCH_TEXT_EXTS].some(ext => lower.endsWith(ext))) return;
       if (lower.endsWith('.md')) {
-        const store = await _sheetStoreForRead(provider, _dirname(normalized)).catch(() => null);
+        const store = await sheetStoreFor(_dirname(normalized));
         if (store?.rows?.[_sheetStoreFileName(normalized)]) {
-          searchSheetStoreOnce(_dirname(normalized), store);
+          searchSheetStoreOnce(_dirname(normalized), store, out);
           return;
         }
       }
       try {
-        const { text: content, revision } = await _readVerifiedSearchReplaceText(provider, normalized);
+        const { text: content, revision } = await _readVerifiedSearchReplaceText(provider, normalized, meta.readBytes);
         let matches;
         if (lower.endsWith('.mel-scenario')) {
           const document = _scenarioSearchReplaceDocument(content, normalized);
@@ -6991,11 +7250,20 @@
           matches = _collectTextMatches(content, pattern, '');
         }
         if (matches.length) {
-          const type = await _classifyFileType(provider, normalized, { allFiles: true }).catch(() => 'page');
-          results.push({ path: normalized, name: _basename(normalized).replace(/\.[^.]+$/, ''), type: type || 'page', matches, etag: revision });
+          const type = await _classifyFileType(provider, normalized, { allFiles: true, readText: async () => content }).catch(() => 'page');
+          out.push({ path: normalized, name: _basename(normalized).replace(/\.[^.]+$/, ''), type: type || 'page', matches, etag: revision });
         }
       } catch {}
-    }, root);
+    };
+    let next = 0;
+    const worker = async () => {
+      while (next < listed.length) {
+        const index = next++;
+        await visit(listed[index].path, listed[index].meta, found[index]);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, listed.length) }, worker));
+    for (const rows of found) results.push(...rows);
     return { results, total: results.reduce((sum, item) => sum + (item.matches?.length || 0), 0) };
   }
 

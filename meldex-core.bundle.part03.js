@@ -1,3 +1,58 @@
+        pen: Math.max(1, Math.min(16, Number(saved.pen) || _widthDefaults.pen)),
+        marker: Math.max(4, Math.min(40, Number(saved.marker) || _widthDefaults.marker)),
+        eraser: Math.max(4, Math.min(48, Number(saved.eraser) || _widthDefaults.eraser)),
+      };
+    } catch { return { ..._widthDefaults }; }
+  }
+  let _ann = { active: false, tool: 'pen', color: '#c48080', opacity: 1, widths: _loadToolWidths(), drawing: false, path: [], pressures: [], targetPath: '', anchor: null };
+
+  // オーバーレイSVG作成
+  const host = scrollContainer || document.body;
+  const boardWorld = (host?.id === 'bd-canvas' || host?.dataset?.bdRole === 'canvas')
+    ? (host.querySelector('[data-bd-role="world"]') || host.querySelector('#bd-world'))
+    : null;
+  const wrapper = boardWorld || host;
+  const boardMode = !!boardWorld || wrapper?.id === 'bd-world' || wrapper?.dataset?.bdRole === 'world';
+  if (host._annBridge) { Object.assign(host._annBridge.options || {}, options); return host._annBridge; }
+  if (wrapper._annBridge) {
+    Object.assign(wrapper._annBridge.options || {}, options);
+    if (host !== wrapper) host._annBridge = wrapper._annBridge;
+    return wrapper._annBridge;
+  }
+  wrapper.style.position = wrapper.style.position || 'relative';
+  const svg = document.createElementNS(_svgNS, 'svg');
+  svg.id = 'iframe-ann-overlay';
+  svg.style.touchAction = 'none';
+  svg.setAttribute('style', 'position:absolute;left:0;top:0;width:100%;height:100%;z-index:9999;pointer-events:none;overflow:visible;touch-action:none;');
+  const hitRect = document.createElementNS(_svgNS, 'rect');
+  hitRect.setAttribute('width', '100%'); hitRect.setAttribute('height', '100%');
+  hitRect.setAttribute('fill', 'transparent');
+  svg.appendChild(hitRect);
+  const layer = document.createElementNS(_svgNS, 'g');
+  layer.id = 'iframe-ann-layer';
+  svg.appendChild(layer);
+  const notesLayer = document.createElement('div');
+  notesLayer.className = 'ann-note-layer';
+  notesLayer.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;overflow:visible;z-index:10000;';
+  wrapper.appendChild(svg);
+  wrapper.appendChild(notesLayer);
+
+  // SVGサイズ更新
+  let _surfaceBounds = { left: 0, top: 0, width: 1, height: 1 };
+  function _computeSurfaceBounds() {
+    if (!boardMode) {
+      return {
+        left: 0,
+        top: 0,
+        width: Math.max(wrapper.scrollWidth || 0, wrapper.clientWidth || 0, 1),
+        height: Math.max(wrapper.scrollHeight || 0, wrapper.clientHeight || 0, 1),
+      };
+    }
+    const viewportW = Math.max(host.clientWidth || 0, host.offsetWidth || 0, 1);
+    const viewportH = Math.max(host.clientHeight || 0, host.offsetHeight || 0, 1);
+    const zoom = (typeof bd !== 'undefined') ? Math.max(0.1, bd.zoom || 1) : 1;
+    const panX = (typeof bd !== 'undefined') ? (Number(bd.panX) || 0) : 0;
+    const panY = (typeof bd !== 'undefined') ? (Number(bd.panY) || 0) : 0;
     let visibleLeft = -panX / zoom;
     let visibleTop = -panY / zoom;
     let visibleRight = visibleLeft + viewportW / zoom;
@@ -843,58 +898,3 @@
         if (!items.length) return;
         const next = ((index % items.length) + items.length) % items.length;
         items[next].focus();
-      };
-      const closeMenu = (restoreFocus = false) => {
-        document.removeEventListener('pointerdown', onGlobalPointerDown, true);
-        document.removeEventListener('keydown', onGlobalKeyDown, true);
-        tailTrig?.setAttribute('aria-expanded', 'false');
-        removeMenus();
-        if (restoreFocus && restoreTarget?.isConnected) restoreTarget.focus?.();
-      };
-      const hideTailPanel = () => {
-        tailOpen = false;
-        tailTrig?.setAttribute('aria-expanded', 'false');
-        if (tailPanel) {
-          tailPanel.hidden = true;
-          tailPanel.style.display = 'none';
-        }
-      };
-      const showTailPanel = () => {
-        if (!tailPanel) return;
-        if (!tailPanel.isConnected) document.body.appendChild(tailPanel);
-        tailOpen = true;
-        tailTrig?.setAttribute('aria-expanded', 'true');
-        tailPanel.hidden = false;
-        tailPanel.style.display = 'block';
-        if (typeof window.positionPopup === 'function') {
-          const row = tailTrig.getBoundingClientRect();
-          const root = menu.getBoundingClientRect();
-          window.positionPopup(tailPanel, { left: root.left, right: root.right, top: row.top, bottom: row.bottom }, { prefer: 'right', gap: 2 });
-        } else {
-          const rect = tailTrig.getBoundingClientRect();
-          tailPanel.style.left = rect.right + 2 + 'px';
-          tailPanel.style.top = rect.top + 'px';
-          if (typeof window.clampPopupToViewport === 'function') window.clampPopupToViewport(tailPanel);
-        }
-      };
-      function onGlobalPointerDown(e2) {
-        const inAny = menu.contains(e2.target) || !!tailPanel?.contains(e2.target);
-        if (!inAny) closeMenu(false);
-      }
-      function onGlobalKeyDown(e2) {
-        if (e2.key === 'Escape') {
-          e2.preventDefault();
-          e2.stopPropagation();
-          closeMenu(true);
-        }
-      }
-      const handleMenuKeydown = (e2, root, onArrowLeft = null) => {
-        const items = menuItems(root);
-        const currentIndex = items.indexOf(document.activeElement);
-        if (e2.key === 'ArrowDown') {
-          e2.preventDefault();
-          focusMenuItem(items, currentIndex + 1);
-        } else if (e2.key === 'ArrowUp') {
-          e2.preventDefault();
-          focusMenuItem(items, currentIndex - 1);
-        } else if (e2.key === 'Home') {

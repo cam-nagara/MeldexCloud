@@ -1,3 +1,138 @@
+  }
+  const rootParam = rootPath ? '&root=' + encodeURIComponent(rootPath) : '';
+  const sourceParam = sourceId ? '&sourceId=' + encodeURIComponent(sourceId) : '';
+  const controller = new AbortController();
+  let timer;
+  const timeout = new Promise(resolve => {
+    timer = setTimeout(() => { controller.abort(); resolve(null); }, options.timeoutMs || 5000);
+  });
+  try {
+    return await Promise.race([apiFetch('/browse?path=' + encodeURIComponent(parentPath || '') + rootParam + sourceParam + '&all_files=true&form_hierarchy=true' + (options.detail ? '&detail=true' : ''),
+      { skipBrowseCache: true, cache: 'reload', timeoutMs: options.timeoutMs || 5000, signal: controller.signal }), timeout]);
+  } catch {
+    return null;
+  } finally { clearTimeout(timer); }
+}
+
+// 一覧から旧名が消え新名が現れたことを確認する（リネームの事後確認用）。
+// oldDisplayName は拡張子を含まない表示名（/browse の name と同じ規約）を渡すこと
+function _outlinerFindRenamedItem(items, oldDisplayName, newName, originalPath) {
+  if (!Array.isArray(items)) return null;
+  // Title-only edits keep their path; another item may have the same display name.
+  if (originalPath) {
+    const original = items.find(it => it && it.path === originalPath);
+    if (original) return original.name === newName ? original : null;
+  }
+  if (oldDisplayName && oldDisplayName !== newName && items.some(it => it && it.name === oldDisplayName)) return null;
+  return items.find(it => it && it.name === newName) || null;
+}
+
+function _resolveOutlinerCreateInsertTarget(parentPath, options) {
+  const expandUnloaded = options?.expandUnloaded !== false;
+  if (options?.preferHome && parentPath === _homeFolderPath) {
+    const home = document.getElementById('body-home');
+    if (home) return { container: home, deferTreeInsert: false };
+  }
+  let container;
+  let deferTreeInsert = false;
+  if (parentPath) {
+    const parentNode = typeof _findTreeNodeByPath === 'function' ? _findTreeNodeByPath(parentPath) : null;
+    if (parentNode) {
+      const childrenDiv = parentNode.querySelector(':scope > .tree-children');
+      if (childrenDiv) {
+        const toggle = parentNode.querySelector('.tree-toggle');
+        if (childrenDiv.dataset.loaded === 'false') {
+          deferTreeInsert = true;
+          if (expandUnloaded && toggle && toggle.dataset.expanded !== 'true') toggle.click();
+        } else {
+          childrenDiv.classList.remove('collapsed');
+          if (toggle) { toggle.classList.add('expanded'); toggle.dataset.expanded = 'true'; }
+          container = childrenDiv;
+        }
+      }
+    }
+    if (!container && _homeFolderPath && parentPath === _homeFolderPath) {
+      container = document.getElementById('body-home');
+    }
+    // 親ノードがDOM上に見つからず、ホームフォルダにも該当しない場合はルートへ誤挿入せず
+    // 「挿入先不明」を返す。呼び出し元は誤挿入せず全体再読込に委ねる
+    if (!container && !deferTreeInsert) return { container: null, deferTreeInsert: false };
+  }
+  if (!container && !deferTreeInsert) container = document.getElementById('outliner-tree');
+  return { container, deferTreeInsert };
+}
+
+function _insertOutlinerCreateNode(container, newNode, anchorNode) {
+  if (!container || !newNode) return;
+  if (anchorNode && (container.parentElement === anchorNode
+      || anchorNode._nodeData?.path === container.closest('.tree-node')?._nodeData?.path)) {
+    container.insertBefore(newNode, container.firstChild);
+    return;
+  }
+  const sel = anchorNode || treeSelection.lastClicked;
+  if (sel && sel._nodeData && sel.parentElement === container) {
+    const selType = sel._nodeData.type;
+    if (anchorNode || (selType !== 'folder' && selType !== 'database')) {
+      container.insertBefore(newNode, sel.nextSibling);
+      return;
+    }
+  }
+  container.appendChild(newNode);
+}
+
+function _selectOutlinerCreateNode(newNode) {
+  if (!newNode) return;
+  treeSelection.clear();
+  treeSelection.add(newNode);
+  treeSelection.lastClicked = newNode;
+  document.querySelectorAll('.tree-node-row.active').forEach(r => r.classList.remove('active'));
+  newNode.querySelector('.tree-node-row')?.classList.add('active');
+}
+
+function _createOutlinerPendingCreateNode(type, label) {
+  const item = {
+    name: label || '無題',
+    type,
+    path: '__meldex_pending_create_' + Date.now() + '_' + Math.random().toString(36).slice(2),
+    _pendingCreate: true,
+  };
+  const node = createTreeNodeFromBrowse(item);
+  node.classList.add('tree-node-pending-create');
+  const row = node.querySelector(':scope > .tree-node-row');
+  const labelEl = node.querySelector(':scope > .tree-node-row .tree-label');
+  if (row) {
+    row.draggable = false;
+    row.style.opacity = '0.62';
+    row.style.fontStyle = 'italic';
+  }
+  if (labelEl) labelEl.textContent = (label || '無題') + '（作成中）';
+  const block = (e) => { e.preventDefault(); e.stopPropagation(); };
+  ['click', 'dblclick', 'contextmenu', 'dragstart'].forEach(eventName => {
+    node.addEventListener(eventName, block, true);
+  });
+  return node;
+}
+
+function _openOutlinerCreatedNode(nd, name, options = {}) {
+  const _expOpts = { fromExplorer: true };
+  if (nd.type === 'page') openPage(name, nd.path, _expOpts);
+  else if (nd.type === 'form-app') return openFormApp(nd.path, name, { ..._expOpts, ...options });
+  else if (nd.type === 'map') openMapApp(nd.path, name, _expOpts);
+  else if (nd.type === 'board') openBoard(name, nd.path, _expOpts);
+  else if (nd.type === 'scriptnote' || (typeof isScriptNotePath === 'function' && isScriptNotePath(nd.path))) {
+    if (typeof openScenarioInScriptNote === 'function') openScenarioInScriptNote(nd.path, name, _expOpts);
+  }
+  else if (nd.type === 'scenario') { if (typeof openScenarioInScriptNote === 'function') openScenarioInScriptNote(nd.path, name, _expOpts); }
+  else if (nd.type === 'database') selectDatabase(nd.path, null, _expOpts);
+  else if (nd.type === 'calendar') { if (typeof openCalendarFile === 'function') openCalendarFile(name, nd.path, _expOpts); }
+}
+
+function _outlinerCreateItemIdentity(type, name) {
+  const normalizedType = String(type || '').trim();
+  const normalizedName = String(name || '').trim();
+  return normalizedType && normalizedName ? `${normalizedType}\n${normalizedName}` : '';
+}
+
 // 追加API呼び出し前の既存子ノード識別子（事後確認での新規判定に使用）。
 // 「無題」のような同名項目は種類をまたいで共存できるため、名前だけでは比較しない。
 function _outlinerSnapshotChildNames(container) {
@@ -763,138 +898,3 @@ function _renameTreeNode(oldPath, newPath, newName, fileId) {
         }
       }
     });
-    if (manualChanged) localStorage.setItem(MANUAL_ORDER_KEY, JSON.stringify(manual));
-  } catch {}
-}
-
-function _normalizeOutlinerHighlightPath(path) {
-  return String(path || '')
-    .trim()
-    .replace(/^file:\/+/i, '')
-    .replace(/\\/g, '/')
-    .replace(/\/+$/, '')
-    .replace(/\/+/g, '/')
-    .toLowerCase();
-}
-
-function _outlinerHighlightPathMatches(nodePath, targetPath) {
-  const nodeKey = _normalizeOutlinerHighlightPath(nodePath);
-  const targetKey = _normalizeOutlinerHighlightPath(targetPath);
-  if (!nodeKey || !targetKey) return false;
-  if (nodeKey === targetKey) return true;
-  const nodeName = nodeKey.split('/').pop();
-  const targetName = targetKey.split('/').pop();
-  if (!nodeName || nodeName !== targetName) return false;
-  return nodeKey.endsWith('/' + targetKey) || targetKey.endsWith('/' + nodeKey);
-}
-
-function _outlinerHighlightNodeCandidates() {
-  const preferred = [...document.querySelectorAll('#outliner-tree .tree-node, #body-home .tree-node')];
-  const fallback = [...document.querySelectorAll('#sidebar .tree-node')]
-    .filter(node => !preferred.includes(node));
-  return [...preferred, ...fallback];
-}
-
-// フォルダツリーで対応ノードをハイライト（auto-link遷移・ページ復元等で使用）
-function highlightOutlinerNode(targetPath, opts) {
-  const selectedShortcut = document.querySelector('#body-recent .fav-item.selected, #body-favorites .fav-item.selected');
-  const shortcutPath = String(window._meldexSidebarShortcutSelectionPath || '').replace(/\\/g, '/');
-  if (selectedShortcut && shortcutPath && _outlinerHighlightPathMatches(shortcutPath, targetPath)) {
-    // ショートカットから開いた直後の後追い表示更新で、同じ実体のツリー行へ色を移さない。
-    document.querySelectorAll('.tree-node-row.active').forEach(r => r.classList.remove('active'));
-    return;
-  }
-  document.querySelectorAll('.tree-node-row.active').forEach(r => r.classList.remove('active'));
-  if (!targetPath) return;
-  // 通常の「開いた項目の強調」は位置を動かさない。明示的な表示要求だけ移動できる。
-  const noScroll = opts?.noScroll !== false;
-  // まず既に表示されているノードを探す
-  let found = _findAndHighlight(targetPath, noScroll);
-  if (found) return;
-  // 見つからない場合、パスを分解して親フォルダを順に展開
-  if (!noScroll) _autoExpandToPath(targetPath, noScroll);
-}
-
-function _findAndHighlight(targetPath, noScroll) {
-  for (const node of _outlinerHighlightNodeCandidates()) {
-    const data = node._nodeData;
-    const nodePath = data?.path || node.dataset?.path || '';
-    if (_outlinerHighlightPathMatches(nodePath, targetPath)) {
-      const row = node.querySelector('.tree-node-row');
-      if (row) {
-        row.classList.add('active');
-        if (!noScroll) row.scrollIntoView({ block: 'nearest' });
-      }
-      return true;
-    }
-  }
-  return false;
-}
-
-async function _autoExpandToPath(targetPath, noScroll) {
-  // パスの各階層を上から順に展開
-  const parts = targetPath.replace(/\\/g, '/').split('/');
-  for (let i = 1; i <= parts.length; i++) {
-    const partial = parts.slice(0, i).join('/');
-    let expanded = false;
-    for (const node of _outlinerHighlightNodeCandidates()) {
-      const data = node._nodeData;
-      const nodePath = data?.path || node.dataset?.path || '';
-      if (nodePath && _outlinerHighlightPathMatches(nodePath, partial)) {
-        const toggle = node.querySelector('.tree-toggle');
-        if (toggle && toggle.dataset.expanded !== 'true') {
-          const childrenDiv = node.querySelector(':scope > .tree-children');
-          toggle.click();
-          // lazy load完了を待つ（子要素が追加されるか、最大2秒）
-          for (let w = 0; w < 20; w++) {
-            await new Promise(r => setTimeout(r, 100));
-            if (childrenDiv && childrenDiv.dataset.loaded === 'true') break;
-          }
-          expanded = true;
-        }
-        break;
-      }
-    }
-    // 展開したら次の階層でターゲットが見つかるかチェック
-    if (expanded && _findAndHighlight(targetPath, noScroll)) return;
-  }
-  _findAndHighlight(targetPath, noScroll);
-}
-
-/* ==============================
-   フォルダごとのファイル非表示
-   ============================== */
-/* フィルタ / 検索 / フォルダごとの非表示は gb-outliner-search.js に分離 */
-document.getElementById('outliner-tree')?.addEventListener('dragover', e => e.preventDefault());
-
-let _outlinerKeyboardFocusSeq = 0;
-
-function _outlinerKeyboardRow(nodeEl) {
-  return nodeEl?.querySelector?.(':scope > .tree-node-row') || null;
-}
-
-function _outlinerKeyboardMarkActive() {
-  window._outlinerKeyboardNavigationActiveUntil = Date.now() + 1500;
-}
-
-function _outlinerKeyboardRestoreFocus(row, focusSeq) {
-  if (focusSeq && focusSeq !== _outlinerKeyboardFocusSeq) return;
-  if (!row?.isConnected) return;
-  const active = document.activeElement;
-  if (active?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
-  _outlinerKeyboardMarkActive();
-  try { row.focus({ preventScroll: true }); } catch {}
-}
-
-// ↑/↓/Home/Endなどの選択移動専用。開く処理は行わない（§2.4・§5 Phase1）。
-// 実際の選択・フォーカス・オプションパネル対象更新は gb-outliner-activation.js の
-// selectNodeOnly() へ委譲し、マウスクリックと同じ一経路にする。
-function _outlinerKeyboardSelectNode(nodeEl) {
-  const row = _outlinerKeyboardRow(nodeEl);
-  if (!nodeEl || !row) return false;
-  const focusSeq = ++_outlinerKeyboardFocusSeq;
-  window.GBOutlinerActivation?.selectNodeOnly(nodeEl, { focus: false });
-  _outlinerKeyboardRestoreFocus(row, focusSeq);
-  row.scrollIntoView({ block: 'nearest' });
-  return true;
-}

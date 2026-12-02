@@ -1,3 +1,138 @@
+}
+
+// フォルダツリーの右クリックからのコピー・切り取りの元（貼り付けの後に差分で反映するフォルダを決める）
+let _outlinerClipboardOrigin = null;
+
+// フォルダツリーの右クリックの貼り付けの後の反映。貼り付け先（と切り取りの元）のフォルダだけを差分で反映し、
+// 全体の読み直しをしない（2026-11-22 M-014: 以前は2〜2.5秒）。フォルダパネルで開いているフォルダも読み直す。
+// コピー・切り取りの元がツリー以外（フォルダパネル等）で分からない時は、差分の反映の後にツリー全体を裏で読み直す。
+// 取り消し・やり直し（引数なし）の時は従来どおりツリー全体を読み直す。
+async function _outlinerRefreshAfterTreePaste(destFolder, pastedPaths) {
+  const panelRefresh = async () => {
+    if (typeof _folderRefreshCurrentFolder === 'function' && typeof state !== 'undefined' && state.view === 'folder') {
+      try { await _folderRefreshCurrentFolder(); } catch (error) { console.warn('[outliner paste] フォルダパネルの更新に失敗', error); }
+    }
+  };
+  if (!Array.isArray(pastedPaths)) {
+    if (typeof refreshOutliner === 'function') await refreshOutliner({ force: true, reason: 'outliner-paste-history' });
+    await panelRefresh();
+    return;
+  }
+  const origin = _outlinerClipboardOrigin;
+  const folders = [destFolder];
+  if (origin?.mode === 'cut') origin.paths.forEach(path => folders.push(_outlinerParentPath(path)));
+  await _outlinerSyncFoldersOrReload(folders);
+  // 次の貼り付けでは、その間にフォルダパネル等でコピー・切り取りされたかもしれないので、元が分からない扱いにする
+  _outlinerClipboardOrigin = null;
+  if (!origin && typeof refreshOutliner === 'function') {
+    setTimeout(() => { refreshOutliner({ force: true, reason: 'outliner-paste-unknown-origin' }).catch?.(() => {}); }, 0);
+  }
+}
+
+// フォルダツリーの選択中の項目を削除する（右クリックの削除・Delete キーの共通の入口）。
+// 途中の失敗は原因つきで表示する（以前は右クリックの削除ボタンが例外を受け止めず、失敗が画面に出なかった:
+// 2026-11-22 M-014 フォルダツリー網羅テスト）。削除済みと対象なしが混ざった時も表示を読み直す。
+async function deleteOutlinerTreeSelection() {
+  try {
+      const targets = treeSelection.getNodeData().filter(item => {
+        if (item.type === 'entity' || item._isRoot) return false;
+        return item.path && !isItemLocked(item.path);
+      });
+      if (!targets.length) {
+        showStatus('削除できる項目がありません', true);
+        return;
+      }
+      // handleDisplayedFolderLinkDelete は gb-folder-link-batch.js 側の定義。読み込み漏れ等で
+      // 未定義の場合にReferenceErrorで削除処理全体が止まらないよう、存在確認してから呼ぶ
+      // （2026-08-19 実UI検査: 同スクリプトがMeldex.htmlに読み込まれておらず、フォルダツリーの
+      // 削除ボタンがクリックしても無反応のまま静かに失敗していた）。
+      const linkedDelete = typeof handleDisplayedFolderLinkDelete === 'function'
+        ? await handleDisplayedFolderLinkDelete(targets, '', {
+          refresh: async () => {
+            const folders = [...new Set(targets.map(item => item.link_folder_path).filter(Boolean))];
+            await _outlinerSyncFoldersOrReload(folders);
+          },
+        })
+        : { handled: false, result: null };
+      if (linkedDelete.handled) {
+        if (linkedDelete.result) treeSelection.clear();
+        return;
+      }
+      const names = targets.map(item => item.name).join('、');
+      treeSelection.clear();
+      const result = await deleteOutlinerItemsWithHistory(targets, {
+        label: targets.length + ' 件を削除',
+        detail: names,
+        onItemDeleted: (item) => {
+          _removeOutlinerNodesForPaths([item.path]);
+        },
+        refresh: async (_phase, historyResult) => {
+          const paths = [...targets.map(item => item.path), ...(historyResult?.restoredPaths || [])];
+          await _outlinerSyncFoldersOrReload(paths.map(path => _outlinerParentPath(path)));
+        },
+      });
+      _removeOutlinerNodesForPaths(result.deletedPaths);
+      _outlinerRefreshFolderPanelFor((result.deletedPaths || []).map(path => _outlinerParentPath(path)));
+      if (result.failedCount) {
+        const reason = result.failed?.[0]?.error;
+        const detail = typeof reason === 'string' ? reason : reason?.message || reason?.detail?.message || reason?.detail || '';
+        showStatus(`${result.deletedCount || result.succeeded.length}件を削除、${result.failedCount}件は失敗しました${detail ? ': ' + detail : ''}`, true);
+        loadOutliner();
+      } else if (result.succeeded.length) {
+        showStatus(`${result.deletedCount || result.succeeded.length}件を削除しました（Undoで戻せます）`);
+        // 先に画面から消した中に「見つからなかった」項目が混ざっていたら、実際の状態へ読み直す
+        if (result.skipped.length) loadOutliner();
+      } else if (result.skipped.length) {
+        showStatus('削除対象が見つからなかったため、表示を更新しました', true);
+        loadOutliner();
+      }
+
+  } catch (error) {
+    if (typeof console !== 'undefined') console.error('[outliner] 削除に失敗', error);
+    _outlinerReportFailure('削除に失敗しました', error);
+  }
+}
+
+async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
+  closeTreeContextMenu();
+  const openSeq = ++_outlinerContextMenuOpenSeq;
+  const menu = _outlinerCreateContextMenu('フォルダツリーメニュー', x, y);
+
+  const selectedCount = treeSelection.items.size;
+  const isMulti = selectedCount > 1;
+  const isFolder = nodeData.type === 'folder';
+  const isDB = nodeData.type === 'database';
+  const isEntity = nodeData.type === 'entity';
+
+  function addMenuItem(text, onclick, cls, icon, targetMenu = menu) {
+    return _outlinerAppendMenuItem(targetMenu, {
+      label: text,
+      icon,
+      danger: cls === 'danger',
+      className: cls && cls !== 'danger' ? cls : '',
+      action: onclick,
+    });
+  }
+  function addSep() {
+    _outlinerAppendMenuSeparator(menu);
+  }
+
+  // 複数選択時は先頭に件数見出しを置く（フォルダパネルの複数選択メニューと同じ）。
+  if (isMulti) {
+    menu.dataset.folderMultiSelection = String(selectedCount);
+    const heading = document.createElement('div');
+    heading.className = 'gb-context-menu-label';
+    heading.dataset.e2eId = 'folder-tree-context-selection-count';
+    heading.textContent = `${selectedCount}件を選択中`;
+    menu.appendChild(heading);
+  }
+
+  const addParent = getAddParentPath(nodeEl, nodeData, { insideTarget: true });
+  const contextOperationItems = (isMulti ? treeSelection.getNodeData() : [nodeData])
+    .filter(item => item?.path && item.type !== 'entity' && !item._isRoot);
+  const editableContextItems = contextOperationItems.filter(item => !isItemLocked(item.path));
+  const deleteContextItems = async () => {
+    closeTreeContextMenu();
     await deleteOutlinerTreeSelection();
   };
 
@@ -763,137 +898,3 @@ async function _outlinerFetchFolderListingForConfirm(parentPath, contextNodeEl, 
   while (cur) {
     if (cur._nodeData?._isRoot) { rootPath = cur._nodeData.path; break; }
     cur = cur.parentElement ? cur.parentElement.closest('.tree-node') : null;
-  }
-  const rootParam = rootPath ? '&root=' + encodeURIComponent(rootPath) : '';
-  const sourceParam = sourceId ? '&sourceId=' + encodeURIComponent(sourceId) : '';
-  const controller = new AbortController();
-  let timer;
-  const timeout = new Promise(resolve => {
-    timer = setTimeout(() => { controller.abort(); resolve(null); }, options.timeoutMs || 5000);
-  });
-  try {
-    return await Promise.race([apiFetch('/browse?path=' + encodeURIComponent(parentPath || '') + rootParam + sourceParam + '&all_files=true&form_hierarchy=true' + (options.detail ? '&detail=true' : ''),
-      { skipBrowseCache: true, cache: 'reload', timeoutMs: options.timeoutMs || 5000, signal: controller.signal }), timeout]);
-  } catch {
-    return null;
-  } finally { clearTimeout(timer); }
-}
-
-// 一覧から旧名が消え新名が現れたことを確認する（リネームの事後確認用）。
-// oldDisplayName は拡張子を含まない表示名（/browse の name と同じ規約）を渡すこと
-function _outlinerFindRenamedItem(items, oldDisplayName, newName, originalPath) {
-  if (!Array.isArray(items)) return null;
-  // Title-only edits keep their path; another item may have the same display name.
-  if (originalPath) {
-    const original = items.find(it => it && it.path === originalPath);
-    if (original) return original.name === newName ? original : null;
-  }
-  if (oldDisplayName && oldDisplayName !== newName && items.some(it => it && it.name === oldDisplayName)) return null;
-  return items.find(it => it && it.name === newName) || null;
-}
-
-function _resolveOutlinerCreateInsertTarget(parentPath, options) {
-  const expandUnloaded = options?.expandUnloaded !== false;
-  if (options?.preferHome && parentPath === _homeFolderPath) {
-    const home = document.getElementById('body-home');
-    if (home) return { container: home, deferTreeInsert: false };
-  }
-  let container;
-  let deferTreeInsert = false;
-  if (parentPath) {
-    const parentNode = typeof _findTreeNodeByPath === 'function' ? _findTreeNodeByPath(parentPath) : null;
-    if (parentNode) {
-      const childrenDiv = parentNode.querySelector(':scope > .tree-children');
-      if (childrenDiv) {
-        const toggle = parentNode.querySelector('.tree-toggle');
-        if (childrenDiv.dataset.loaded === 'false') {
-          deferTreeInsert = true;
-          if (expandUnloaded && toggle && toggle.dataset.expanded !== 'true') toggle.click();
-        } else {
-          childrenDiv.classList.remove('collapsed');
-          if (toggle) { toggle.classList.add('expanded'); toggle.dataset.expanded = 'true'; }
-          container = childrenDiv;
-        }
-      }
-    }
-    if (!container && _homeFolderPath && parentPath === _homeFolderPath) {
-      container = document.getElementById('body-home');
-    }
-    // 親ノードがDOM上に見つからず、ホームフォルダにも該当しない場合はルートへ誤挿入せず
-    // 「挿入先不明」を返す。呼び出し元は誤挿入せず全体再読込に委ねる
-    if (!container && !deferTreeInsert) return { container: null, deferTreeInsert: false };
-  }
-  if (!container && !deferTreeInsert) container = document.getElementById('outliner-tree');
-  return { container, deferTreeInsert };
-}
-
-function _insertOutlinerCreateNode(container, newNode, anchorNode) {
-  if (!container || !newNode) return;
-  if (anchorNode && (container.parentElement === anchorNode
-      || anchorNode._nodeData?.path === container.closest('.tree-node')?._nodeData?.path)) {
-    container.insertBefore(newNode, container.firstChild);
-    return;
-  }
-  const sel = anchorNode || treeSelection.lastClicked;
-  if (sel && sel._nodeData && sel.parentElement === container) {
-    const selType = sel._nodeData.type;
-    if (anchorNode || (selType !== 'folder' && selType !== 'database')) {
-      container.insertBefore(newNode, sel.nextSibling);
-      return;
-    }
-  }
-  container.appendChild(newNode);
-}
-
-function _selectOutlinerCreateNode(newNode) {
-  if (!newNode) return;
-  treeSelection.clear();
-  treeSelection.add(newNode);
-  treeSelection.lastClicked = newNode;
-  document.querySelectorAll('.tree-node-row.active').forEach(r => r.classList.remove('active'));
-  newNode.querySelector('.tree-node-row')?.classList.add('active');
-}
-
-function _createOutlinerPendingCreateNode(type, label) {
-  const item = {
-    name: label || '無題',
-    type,
-    path: '__meldex_pending_create_' + Date.now() + '_' + Math.random().toString(36).slice(2),
-    _pendingCreate: true,
-  };
-  const node = createTreeNodeFromBrowse(item);
-  node.classList.add('tree-node-pending-create');
-  const row = node.querySelector(':scope > .tree-node-row');
-  const labelEl = node.querySelector(':scope > .tree-node-row .tree-label');
-  if (row) {
-    row.draggable = false;
-    row.style.opacity = '0.62';
-    row.style.fontStyle = 'italic';
-  }
-  if (labelEl) labelEl.textContent = (label || '無題') + '（作成中）';
-  const block = (e) => { e.preventDefault(); e.stopPropagation(); };
-  ['click', 'dblclick', 'contextmenu', 'dragstart'].forEach(eventName => {
-    node.addEventListener(eventName, block, true);
-  });
-  return node;
-}
-
-function _openOutlinerCreatedNode(nd, name, options = {}) {
-  const _expOpts = { fromExplorer: true };
-  if (nd.type === 'page') openPage(name, nd.path, _expOpts);
-  else if (nd.type === 'form-app') return openFormApp(nd.path, name, { ..._expOpts, ...options });
-  else if (nd.type === 'map') openMapApp(nd.path, name, _expOpts);
-  else if (nd.type === 'board') openBoard(name, nd.path, _expOpts);
-  else if (nd.type === 'scriptnote' || (typeof isScriptNotePath === 'function' && isScriptNotePath(nd.path))) {
-    if (typeof openScenarioInScriptNote === 'function') openScenarioInScriptNote(nd.path, name, _expOpts);
-  }
-  else if (nd.type === 'scenario') { if (typeof openScenarioInScriptNote === 'function') openScenarioInScriptNote(nd.path, name, _expOpts); }
-  else if (nd.type === 'database') selectDatabase(nd.path, null, _expOpts);
-  else if (nd.type === 'calendar') { if (typeof openCalendarFile === 'function') openCalendarFile(name, nd.path, _expOpts); }
-}
-
-function _outlinerCreateItemIdentity(type, name) {
-  const normalizedType = String(type || '').trim();
-  const normalizedName = String(name || '').trim();
-  return normalizedType && normalizedName ? `${normalizedType}\n${normalizedName}` : '';
-}

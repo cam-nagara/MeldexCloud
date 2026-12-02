@@ -1,3 +1,22 @@
+    window.MeldexViewerSheetContext.handleRowNavigation(msg, e.source);
+    return;
+  }
+  if (msg.type === 'viewer-folder-nav-request') {
+    _handleViewerFolderNavRequest(msg, fromSubpanelViewer ? sourceIframe : null);
+    return;
+  }
+  const reloadEmbeddedAnnotations = () => {
+    const annotationView = (typeof _getAnnotationViewName === 'function') ? _getAnnotationViewName() : state.view;
+    if (typeof _usesEmbeddedAnnotationSurface === 'function' && _usesEmbeddedAnnotationSurface(annotationView) && typeof _loadAnnotationsToIframe === 'function') {
+      _loadAnnotationsToIframe();
+    }
+  };
+  // HTMLビューワーiframeからのステータス通知
+  if (msg.type === 'board-status') { showStatus(msg.message, msg.isError); }
+  // ヒストリー更新通知
+  if (msg.type === 'history-update') { renderHistoryList(); }
+  // HTMLビューワーiframe内メモからの保存依頼
+  if (msg.type === 'ann-save-stroke') {
     apiPost('/annotations', {
       target_path: msg.targetPath || ann.targetPath, type: msg.annType,
       data: msg.data, color: msg.color, opacity: msg.opacity, user: getUsername(),
@@ -879,22 +898,3 @@ async function showLoadingBeforeHeavyWork(sizeOrText, msg, opts) {
   if (_loadingTimer) {
     clearTimeout(_loadingTimer);
     _loadingTimer = null;
-  }
-  _renderLoadingUi(_loadingMessage);
-  await _loadingPaintDelay();
-}
-
-// A lease belongs to one invocation; a keyed group is the one visible task.
-// Repeated starts for the same target share its bar until every lease ends.
-function showLoading(msg, opts) {
-  const options = opts || {};
-  const key = options.key ?? Symbol('loading');
-  let group = _loadingGroups.get(key);
-  if (!group) {
-    const label = _loadingText(msg);
-    const common = _commonLoadingProgress();
-    group = { key, label, refs: 0, operation: common?.begin({
-      kind: 'loading', label, mode: 'indeterminate', background: false,
-      delayMs: 300, showInTray: true, priority: 40,
-    }) || null };
-    _loadingGroups.set(key, group);

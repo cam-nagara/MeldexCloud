@@ -346,7 +346,11 @@ function _appendDbCardImagePreview(root, items, options = {}) {
       placeholder.addEventListener('click', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        if (typeof openImagePropertyItemInViewer === 'function') openImagePropertyItemInViewer(item, options);
+        if (typeof openImagePropertyItemFromClick === 'function') openImagePropertyItemFromClick(items, idx, { ...options, sourceEl: placeholder });
+        else if (typeof openImagePropertyItemInViewer === 'function') openImagePropertyItemInViewer(item, options);
+      });
+      placeholder.addEventListener('contextmenu', (ev) => {
+        if (typeof showImagePropertyOpenMenu === 'function') showImagePropertyOpenMenu(ev, items, idx, { ...options, sourceEl: placeholder });
       });
       wrap.appendChild(typeof _setupAttachmentThumbDrag === 'function' ? _setupAttachmentThumbDrag(placeholder, item) : placeholder);
       appended += 1;
@@ -378,7 +382,11 @@ function _appendDbCardImagePreview(root, items, options = {}) {
     img.addEventListener('click', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      if (typeof openImagePropertyItemInViewer === 'function') openImagePropertyItemInViewer(item, options);
+      if (typeof openImagePropertyItemFromClick === 'function') openImagePropertyItemFromClick(items, idx, { ...options, sourceEl: img });
+      else if (typeof openImagePropertyItemInViewer === 'function') openImagePropertyItemInViewer(item, options);
+    });
+    img.addEventListener('contextmenu', (ev) => {
+      if (typeof showImagePropertyOpenMenu === 'function') showImagePropertyOpenMenu(ev, items, idx, { ...options, sourceEl: img });
     });
     const imageHost = window.MeldexImageLoading?.createHost?.(img, { className: 'db-card-image-host' });
     wrap.appendChild(typeof _setupAttachmentThumbDrag === 'function' ? _setupAttachmentThumbDrag(imageHost || img, item) : (imageHost || img));
@@ -628,7 +636,25 @@ function _getFeedConfig(dbPath, ctx) {
     ...displayCfg,
     // フィードは読むためのビューなので、本文冒頭は未設定なら表示する
     showBodyExcerpt: cfg.showBodyExcerpt !== false,
+    // カード左上のアイコンに使う画像列。null=既定（ポストの形のシートは「投稿者アイコン」列）、''=出さない
+    avatarProp: typeof cfg.avatarProp === 'string' ? cfg.avatarProp : null,
+    // 「値の行数」を表示列ポップアップで変えたか。変えていないフィードはポストの本文を全文出す
+    cardPropLineCountSet: cfg.cardPropLineCountSet === true,
+    // 2 = 表示列の並び順でカードの中身を並べる形で保存した（2026-12-02以降の表示列ポップアップ）
+    feedCardOrder: Number(cfg.feedCardOrder) === 2 ? 2 : 0,
   };
+}
+
+// アイコンの列を決める（設定が消えた列を指していたら既定へ戻す）
+function _dbFeedResolveAvatarProp(feedCfg, imageProps, postCols) {
+  if (feedCfg.avatarProp === '') return '';
+  if (feedCfg.avatarProp && imageProps.includes(feedCfg.avatarProp)) return feedCfg.avatarProp;
+  return postCols?.icon && imageProps.includes(postCols.icon) ? postCols.icon : (postCols?.icon || '');
+}
+
+// 値の行数をポストの本文・訳にも効かせるか（未設定の既定1行で全文が切れないよう、変えた時だけ）
+function _dbFeedTextLineClamped(feedCfg) {
+  return feedCfg.cardPropLineCountSet === true || Number(feedCfg.cardPropLineCount) !== 1;
 }
 
 function _setFeedDisplayProps(dbPath, cfg, options = {}) {
@@ -647,7 +673,7 @@ function _setFeedDisplayProps(dbPath, cfg, options = {}) {
   });
 }
 
-function _buildFeedToolbar(dbPath, feedCfg, visibleProps, activeCardProps, ctx) {
+function _buildFeedToolbar(dbPath, feedCfg, visibleProps, activeCardProps, ctx, avatarOptions) {
   const toolbar = document.createElement('div');
   toolbar.className = 'db-card-view-toolbar db-blog-feed-toolbar';
   const btn = document.createElement('button');
@@ -665,8 +691,13 @@ function _buildFeedToolbar(dbPath, feedCfg, visibleProps, activeCardProps, ctx) 
       defaultCardProps: activeCardProps,
       className: 'feed-card-props-menu',
       e2eId: 'feed-card-props-manager',
+      avatarOptions,
       save(next, detail) {
-        _setFeedDisplayProps(dbPath, { ...feedCfg, ...next }, { ctx, detail });
+        // 「値の行数を変えた」印は、ポップアップの中で後から別の項目を変えても消さない（保存済みの値も引き継ぐ）
+        const lineCountSet = detail === '値の行数' || next.cardPropLineCountSet === true
+          || _getFeedConfig(dbPath, ctx).cardPropLineCountSet === true;
+        const patch = { ...next, feedCardOrder: 2, ...(lineCountSet ? { cardPropLineCountSet: true } : {}) };
+        _setFeedDisplayProps(dbPath, { ...feedCfg, ...patch }, { ctx, detail });
         renderGallery(ctx);
       },
     });
@@ -811,7 +842,11 @@ function _dbFeedAppendPostMedia(root, items, options = {}) {
       img.addEventListener('click', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        if (typeof openImagePropertyItemInViewer === 'function') openImagePropertyItemInViewer(item, options);
+        if (typeof openImagePropertyItemFromClick === 'function') openImagePropertyItemFromClick(items, idx, { ...options, sourceEl: img });
+        else if (typeof openImagePropertyItemInViewer === 'function') openImagePropertyItemInViewer(item, options);
+      });
+      img.addEventListener('contextmenu', (ev) => {
+        if (typeof showImagePropertyOpenMenu === 'function') showImagePropertyOpenMenu(ev, items, idx, { ...options, sourceEl: img });
       });
       cell.appendChild(typeof _setupAttachmentThumbDrag === 'function' ? _setupAttachmentThumbDrag(img, item) : img);
     }
@@ -841,14 +876,24 @@ function _dbFeedAuthorIconIndex(entities, names, cols, ctx) {
   return index;
 }
 
-function _dbFeedRenderPostArticle(article, ctx, dbPath, name, entityData, path, cols, iconIndex, feedCfg, extraProps, propTypes) {
+function _dbFeedRenderPostArticle(article, ctx, dbPath, name, entityData, path, cols, iconIndex, feedCfg, cardProps, propTypes, avatarProp) {
   article.classList.add('db-feed-post');
-  const author = _dbFeedFirstText(entityData, cols.author, ctx).trim();
-  const username = _dbFeedFirstText(entityData, cols.username, ctx).trim();
+  // カードの中身は表示列ポップアップの並び・表示どおり。名前・@ユーザー名・時刻は見出しの行、
+  // 本文・訳・画像・その他の列はその並び順で下へ積む（2026-12-02）
+  const shown = new Set(cardProps);
+  const author = shown.has(cols.author) ? _dbFeedFirstText(entityData, cols.author, ctx).trim() : '';
+  const username = shown.has(cols.username) ? _dbFeedFirstText(entityData, cols.username, ctx).trim() : '';
   const handle = username ? (username.startsWith('@') ? username : '@' + username) : '';
-  let icons = _dbFeedPostImageItems(entityData, cols.icon, ctx);
-  if (!icons.length) icons = iconIndex.get(username) || iconIndex.get(author) || [];
-  article.appendChild(_dbFeedPostAvatar(icons, author || username));
+  if (avatarProp) {
+    let icons = _dbFeedPostImageItems(entityData, avatarProp, ctx);
+    if (!icons.length && avatarProp === cols.icon) {
+      const authorKey = _dbFeedFirstText(entityData, cols.username, ctx).trim() || _dbFeedFirstText(entityData, cols.author, ctx).trim();
+      icons = iconIndex.get(authorKey) || [];
+    }
+    article.appendChild(_dbFeedPostAvatar(icons, author || username || _dbTopicDisplayName(name, entityData)));
+  } else {
+    article.classList.add('is-no-avatar');
+  }
 
   const main = document.createElement('div');
   main.className = 'db-feed-post-main';
@@ -856,17 +901,17 @@ function _dbFeedRenderPostArticle(article, ctx, dbPath, name, entityData, path, 
   header.className = 'db-feed-post-header';
   const nameEl = document.createElement('span');
   nameEl.className = 'db-feed-post-name';
-  nameEl.textContent = author || username || _dbTopicDisplayName(name, entityData);
-  header.appendChild(nameEl);
+  nameEl.textContent = author || username || (feedCfg.showEntryName !== false ? _dbTopicDisplayName(name, entityData) : '');
+  if (nameEl.textContent) header.appendChild(nameEl);
   if (handle && handle !== nameEl.textContent) {
     const handleEl = document.createElement('span');
     handleEl.className = 'db-feed-post-handle';
     handleEl.textContent = handle;
     header.appendChild(handleEl);
   }
-  const postedRaw = _dbFeedFirstText(entityData, cols.time, ctx).trim();
-  const postedMs = Date.parse(postedRaw || '') || Date.parse(entityData?._created || '') || 0;
-  if (postedMs) {
+  const postedRaw = shown.has(cols.time) ? _dbFeedFirstText(entityData, cols.time, ctx).trim() : '';
+  const postedMs = shown.has(cols.time) ? (Date.parse(postedRaw || '') || Date.parse(entityData?._created || '') || 0) : 0;
+  if (postedMs && header.childElementCount) {
     const dot = document.createElement('span');
     dot.className = 'db-feed-post-dot';
     dot.textContent = '·';
@@ -894,31 +939,46 @@ function _dbFeedRenderPostArticle(article, ctx, dbPath, name, entityData, path, 
   header.appendChild(more);
   main.appendChild(header);
 
+  const clamp = _dbFeedTextLineClamped(feedCfg);
+  const headerProps = new Set([cols.author, cols.username, cols.time, avatarProp].filter(Boolean));
   const text = _dbFeedFirstText(entityData, cols.text, ctx);
-  if (text) {
-    const body = document.createElement('div');
-    body.className = 'db-feed-post-text';
-    _dbFeedAppendPostText(body, text.replace(/\r\n?/g, '\n').replace(/\s+$/, ''));
-    main.appendChild(body);
-  }
-  const translation = _dbFeedFirstText(entityData, cols.translation, ctx).trim();
-  if (translation && translation !== text.trim()) {
-    const tr = document.createElement('div');
-    tr.className = 'db-feed-post-translation';
-    const label = document.createElement('div');
-    label.className = 'db-feed-post-translation-label';
-    label.textContent = '日本語訳';
-    const trText = document.createElement('div');
-    trText.className = 'db-feed-post-text';
-    _dbFeedAppendPostText(trText, translation);
-    tr.append(label, trText);
-    main.appendChild(tr);
-  }
-  _dbFeedAppendPostMedia(main, _dbFeedPostImageItems(entityData, cols.media, ctx), {
-    entityPath: path, ctx, ptc: propTypes[cols.media], viewType: 'blog', propName: cols.media,
-  });
   let propsDiv = null;
-  for (const propName of extraProps) {
+  for (const propName of cardProps) {
+    if (headerProps.has(propName)) continue;
+    if (propName === cols.text) {
+      propsDiv = null;
+      if (!text) continue;
+      const body = document.createElement('div');
+      body.className = 'db-feed-post-text' + (clamp ? ' is-line-clamped' : '');
+      body.dataset.propName = propName;
+      _dbFeedAppendPostText(body, text.replace(/\r\n?/g, '\n').replace(/\s+$/, ''));
+      main.appendChild(body);
+      continue;
+    }
+    if (propName === cols.translation) {
+      propsDiv = null;
+      const translation = _dbFeedFirstText(entityData, cols.translation, ctx).trim();
+      if (!translation || (shown.has(cols.text) && translation === text.trim())) continue;
+      const tr = document.createElement('div');
+      tr.className = 'db-feed-post-translation';
+      tr.dataset.propName = propName;
+      const label = document.createElement('div');
+      label.className = 'db-feed-post-translation-label';
+      label.textContent = '日本語訳';
+      const trText = document.createElement('div');
+      trText.className = 'db-feed-post-text' + (clamp ? ' is-line-clamped' : '');
+      _dbFeedAppendPostText(trText, translation);
+      tr.append(label, trText);
+      main.appendChild(tr);
+      continue;
+    }
+    if (propName === cols.media) {
+      propsDiv = null;
+      _dbFeedAppendPostMedia(main, _dbFeedPostImageItems(entityData, cols.media, ctx), {
+        entityPath: path, ctx, ptc: propTypes[cols.media], viewType: 'blog', propName: cols.media,
+      });
+      continue;
+    }
     const ptc = propTypes[propName];
     if (ptc?.type === 'image') {
       const imageItems = _dbCardImageItemsFromValues(filterValues(entityData[propName] || [], undefined, ctx?.filter));
@@ -965,15 +1025,32 @@ function _renderDbBlog(container, ctx, dbPath, entities, names, visibleProps, pr
   visibleProps = Array.isArray(visibleProps) ? visibleProps : [];
   propTypes = propTypes || {};
   const feedCfg = _getFeedConfig(dbPath, ctx);
-  const activeCardProps = (Array.isArray(feedCfg.cardProps) ? feedCfg.cardProps : _galleryDefaultCardProps(visibleProps))
-    .filter(propName => visibleProps.includes(propName));
+  const postCols = _dbFeedPostColumns(Array.isArray(allProps) && allProps.length ? allProps : visibleProps);
+  // ポストの形のシートの中心の列（見出しの名前・@ユーザー名・時刻と、本文・訳・画像）
+  const postCore = postCols
+    ? [postCols.author, postCols.username, postCols.time, postCols.text, postCols.translation, postCols.media].filter(Boolean)
+    : [];
+  // 表示列をまだ選んでいない時は、中心の列の後に従来の既定の追加列（先頭の列のうち中心とアイコン以外）を出す
+  const defaultCardProps = postCols
+    ? [...postCore, ..._galleryDefaultCardProps(visibleProps).filter(propName => !postCore.includes(propName) && propName !== postCols.icon)]
+    : _galleryDefaultCardProps(visibleProps);
+  let savedCardProps = Array.isArray(feedCfg.cardProps) ? feedCfg.cardProps : null;
+  // 2026-12-02より前に保存した表示列は、中心の列を常に出す前提で追加の列だけを持つ。並び順を持つ形
+  // （feedCardOrder: 2）で保存し直すまでは中心の列を先頭に補い、本文が消えないよう旧版と同じ見た目を保つ
+  // （旧版は列を隠していても中心の列を出していたので、その間は隠した列でも中心の列は残す）
+  const legacyPostLayout = !!postCols && feedCfg.feedCardOrder !== 2;
+  if (legacyPostLayout && savedCardProps) {
+    savedCardProps = [...postCore, ...savedCardProps.filter(propName => !postCore.includes(propName))];
+  }
+  const activeCardProps = (savedCardProps || defaultCardProps)
+    .filter(propName => visibleProps.includes(propName) || (legacyPostLayout && postCore.includes(propName)));
+  const imageProps = (Array.isArray(allProps) && allProps.length ? allProps : visibleProps)
+    .filter(propName => propTypes[propName]?.type === 'image');
+  const avatarProp = _dbFeedResolveAvatarProp(feedCfg, imageProps, postCols);
   const feed = document.createElement('div');
   feed.className = 'db-blog-feed';
   feed.dataset.e2eId = 'sheet-feed';
-  const postCols = _dbFeedPostColumns(Array.isArray(allProps) && allProps.length ? allProps : visibleProps);
   if (postCols) feed.classList.add('is-post-feed');
-  const postCoreProps = new Set(postCols ? Object.values(postCols) : []);
-  const postExtraProps = activeCardProps.filter(propName => !postCoreProps.has(propName));
   const iconIndex = postCols ? _dbFeedAuthorIconIndex(entities, sorted, postCols, ctx) : new Map();
   for (const name of sorted) {
     const entityData = entities[name] || {};
@@ -994,7 +1071,7 @@ function _renderDbBlog(container, ctx, dbPath, entities, names, visibleProps, pr
     article.addEventListener('contextmenu', (e) => { e.preventDefault(); showDbCardContextMenu(e, dbPath, name); });
     if (typeof addLongPressHandler === 'function') addLongPressHandler(article, (e) => showDbCardContextMenu(e, dbPath, name));
     if (postCols) {
-      _dbFeedRenderPostArticle(article, ctx, dbPath, name, entityData, path, postCols, iconIndex, feedCfg, postExtraProps, propTypes);
+      _dbFeedRenderPostArticle(article, ctx, dbPath, name, entityData, path, postCols, iconIndex, feedCfg, activeCardProps, propTypes, avatarProp);
       feed.appendChild(article);
       continue;
     }
@@ -1058,7 +1135,8 @@ function _renderDbBlog(container, ctx, dbPath, entities, names, visibleProps, pr
     if (feedCfg.showBodyExcerpt) window.MeldexDbBodyExcerpt?.append(article, path);
     feed.appendChild(article);
   }
-  container.replaceChildren(_buildFeedToolbar(dbPath, feedCfg, visibleProps, activeCardProps, ctx), feed);
+  container.replaceChildren(_buildFeedToolbar(dbPath, feedCfg, visibleProps, activeCardProps, ctx,
+    postCols ? { props: imageProps, value: avatarProp } : null), feed);
 }
 
 function renderGallery(ctx) {

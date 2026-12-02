@@ -453,6 +453,8 @@ async function removeFolderLinkWithHistory(filePath, fileId, folderPath, options
 }
 
 async function loadFileFolderTags(filePath, container) {
+  // まとめてのリンク登録の後に、表示中の1件だけを読み直すための印（gb-folder-link-batch.js）
+  if (container?.dataset) container.dataset.fileFoldersPath = filePath;
   try {
     const folders = await apiFetch('/file-folders?path=' + encodeURIComponent(filePath));
     if (typeof _folderStoreMembershipsForPath === 'function') _folderStoreMembershipsForPath(filePath, folders);

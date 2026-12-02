@@ -17,6 +17,8 @@
     _removeStoredPathEntries,
     _removeStoredPathEntriesForProvider,
     _iterateWorkspaceFiles,
+    _forEachWorkspaceFile,
+    _isExcludedWorkspacePath,
     _requireUnlockedPath,
     _relocateReferences,
     _relocateReferencesBatch,
@@ -1486,9 +1488,22 @@
         method, body, url, pathname, headers: opts?.headers, signal: opts?.signal,
         onBrowsePreview: pathname === '/browse' && method === 'GET' ? opts?.onBrowsePreview : undefined,
       });
-      if (result !== NOT_HANDLED) return result;
+      if (result !== NOT_HANDLED) {
+        if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) _notifyRequestCompleted({ pathname, method, url, body, result });
+        return result;
+      }
     }
     return NOT_HANDLED;
+  }
+
+  // Observers of a completed Cloud write (M-030: the sheet-to-form catalog
+  // drops what a form write or move changed). An observer only reads the
+  // request and its result; its failure never fails the write.
+  const _requestCompletedHooks = window.__MeldexPwaRequestCompletedHooks = window.__MeldexPwaRequestCompletedHooks || [];
+  function _notifyRequestCompleted(event) {
+    for (const hook of _requestCompletedHooks) {
+      try { hook(event); } catch (error) { console.warn('[Meldex] 書き込み後の通知に失敗しました', error); }
+    }
   }
 
   let _pwaUiConfigWriteTail = Promise.resolve();
