@@ -121752,6 +121752,61 @@ function _calloutMetadata(value) {
   return meta;
 }
 
+// 取り込んだXのポスト（> [!アイコン x-post] 名前 (@id) · 日時）を、Xと同じ形のカードにする。
+// 画像・動画は取り込みが保存した _media の行だけを表示し、本文中のMarkdown風の文字は文字のまま出す。
+const X_POST_MEDIA_LINE_RE = /^!\[([^\]]*)\]\(\/api\/media\/file\?path=(_media\/(?:blobs|thumbs)\/[0-9a-f]{2}\/[0-9a-f]{64}\.[A-Za-z0-9]{2,5})\)$/;
+
+function _xPostFormatTime(raw) {
+  const ms = Date.parse(String(raw || ''));
+  if (!ms) return String(raw || '');
+  const d = new Date(ms);
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function _xPostCardHtml(iconRaw, headerText, bodyLines, rawMarkdown, lineIndex) {
+  const header = String(headerText || '').match(/^(.*) \(@([^)]*)\) · (.*)$/);
+  const name = header ? header[1] : String(headerText || '');
+  const handle = header ? header[2] : '';
+  const time = header ? header[3] : '';
+  const iconSpec = typeof GBIconAssets !== 'undefined' ? GBIconAssets.normalizeSpec(iconRaw) : iconRaw;
+  const iconHtml = typeof GBIconAssets !== 'undefined'
+    ? GBIconAssets.render(iconSpec, 40, { contextPath: _mdMediaBasePath })
+    : (typeof lucide === 'function' ? lucide('userRound', 24) : '');
+  const textParts = [];
+  const media = [];
+  for (const raw of bodyLines || []) {
+    const lineText = String(raw ?? '');
+    const m = lineText.match(X_POST_MEDIA_LINE_RE);
+    if (m) {
+      const isVideo = /\|type=video(?:\||$)/.test(m[1]);
+      const label = m[1].split('|')[0] || (isVideo ? '動画' : '画像');
+      media.push({ path: m[2], isVideo, label });
+      continue;
+    }
+    textParts.push(lineText);
+  }
+  while (textParts.length && !textParts[textParts.length - 1].trim()) textParts.pop();
+  const linkify = text => esc(text).replace(/https?:\/\/[^\s<>"'）」』】&]+/g,
+    url => `<a href="${url}" class="x-post-link" style="color:var(--accent2);">${url}</a>`);
+  const textHtml = textParts.map(t => t === '日本語訳'
+    ? '<span class="x-post-translation-label">日本語訳</span>' : linkify(t)).join('\n');
+  const shown = media.slice(0, 4);
+  const mediaHtml = shown.length ? `<div class="x-post-media" data-count="${shown.length}">${shown.map(item => {
+    const src = '/api/media/file?path=' + encodeURIComponent(item.path).replace(/%2F/g, '/');
+    return item.isVideo
+      ? `<div class="x-post-media-item is-video"><video src="${esc(src)}" controls preload="metadata" playsinline></video></div>`
+      : `<div class="x-post-media-item" data-meldex-image-host><img data-meldex-content-image src="${esc(src)}" alt="${esc(item.label)}" loading="lazy"></div>`;
+  }).join('')}</div>` : '';
+  return `<div class="callout-block callout-x-post x-post-card" contenteditable="false" data-x-post-md="${esc(encodeURIComponent(rawMarkdown))}" data-e2e-id="note-x-post:${lineIndex}">`
+    + `<span class="x-post-avatar" data-icon="${esc(iconSpec)}">${iconHtml}</span>`
+    + `<div class="callout-body x-post-main" contenteditable="false">`
+    + `<div class="x-post-header"><span class="x-post-name">${esc(name)}</span>`
+    + (handle ? `<span class="x-post-handle">@${esc(handle)}</span>` : '')
+    + (time ? `<span class="x-post-dot" aria-hidden="true">·</span><span class="x-post-time" title="${esc(time)}">${esc(_xPostFormatTime(time))}</span>` : '')
+    + `</div><div class="x-post-text">${textHtml}</div>${mediaHtml}</div></div>`;
+}
+
 function _calloutColorsLinked(value) {
   if (typeof value?.colorLinked === 'boolean') return value.colorLinked;
   // 旧ノートの個別指定は保持し、指定のないコールアウトは連動を既定にする。
@@ -122678,6 +122733,13 @@ function mdToHtml(md, options) {
         cTextParts.push(lines[i].slice(2));
       }
       const cls = cType ? ' callout-' + cType : '';
+      if (cType === 'x-post') {
+        // 取り込んだポストはXと同じ形のカードにする（アイコン・名前・本文・画像/動画）。
+        // 中身は取り込みが管理する範囲なので編集させず、保存時は元のMarkdownをそのまま戻す。
+        const rawLines = [line, ...cTextParts.slice(1).map(t => '> ' + t)];
+        html += _xPostCardHtml(calloutMatch[1], calloutMatch[4], cTextParts.slice(1), rawLines.join('\n'), i);
+        continue;
+      }
       // Imported post text is literal: Markdown-looking user content must not
       // create images, links or formatting when a saved conversation is opened.
       const cBody = cTextParts.map(t => cType === 'x-post' ? esc(t) : inlinemd(t)).join('<br>');
@@ -123359,6 +123421,14 @@ function htmlToMd(html) {
       case 'TR': case 'TH': case 'TD': return children;
       case 'DIV': case 'P': {
         // コールアウトブロック → Markdown変換
+        if (node.classList.contains('callout-block') && node.dataset.xPostMd) {
+          // Xのポストのカードは取り込み時のMarkdownをそのまま戻す（表示用の飾りを保存しない）
+          let raw = '';
+          try { raw = decodeURIComponent(node.dataset.xPostMd); } catch { raw = ''; }
+          if (/^>\s*\[![^\s\]]+\s*(?:#[0-9a-fA-F]{3,8})?\s*x-post\]/.test(raw)) {
+            return _noteStatusMarker(node) + _nlIdMarker(node) + raw + '\n\n';
+          }
+        }
         if (node.classList.contains('callout-block')) {
           // 行種変換（gb-note-block-types.js）で他行種からコールアウトへ変換した場合、
           // 保持対象の _nl-id マーカーは callout-block 自身の先頭子要素として置かれる
@@ -218998,7 +219068,281 @@ function _buildFeedToolbar(dbPath, feedCfg, visibleProps, activeCardProps, ctx) 
   return toolbar;
 }
 
-function _renderDbBlog(container, ctx, dbPath, entities, names, visibleProps, propTypes) {
+// ポストの形のシート（Xアカウント・Xブックマーク等）は、フィードをXのタイムラインと同じ
+// 形で出す: 左に投稿者アイコン、名前・@ユーザー名・時刻、改行を保った本文、画像・動画（2026-12-01）。
+// 列名で判定する（取り込みが作る列の名前。sheetの種類の印は持たないため）。
+const DB_FEED_POST_COLUMNS = Object.freeze({
+  text: 'ポスト', translation: 'ポスト（日本語訳）', author: '投稿者', username: 'ユーザー名',
+  time: '投稿日時', icon: '投稿者アイコン', media: '画像',
+});
+
+function _dbFeedPostColumns(allProps) {
+  const props = new Set(allProps || []);
+  const c = DB_FEED_POST_COLUMNS;
+  if (!props.has(c.text) || !(props.has(c.author) || props.has(c.username))) return null;
+  const found = {};
+  for (const [key, name] of Object.entries(c)) if (props.has(name)) found[key] = name;
+  return found;
+}
+
+function _dbFeedFirstText(entityData, propName, ctx) {
+  if (!propName) return '';
+  const vals = filterValues(entityData?.[propName] || [], undefined, ctx?.filter);
+  for (const v of vals) {
+    const text = String(v?.value ?? '');
+    if (text.trim()) return text;
+  }
+  return '';
+}
+
+function _dbFeedPostImageItems(entityData, propName, ctx) {
+  if (!propName) return [];
+  return _dbCardImageItemsFromValues(filterValues(entityData?.[propName] || [], undefined, ctx?.filter));
+}
+
+function _dbFeedRelativeTime(ms) {
+  if (!ms) return '';
+  const diff = Date.now() - ms;
+  if (diff >= 0 && diff < 60 * 1000) return Math.max(1, Math.floor(diff / 1000)) + '秒';
+  if (diff >= 0 && diff < 3600 * 1000) return Math.floor(diff / 60000) + '分';
+  if (diff >= 0 && diff < 24 * 3600 * 1000) return Math.floor(diff / 3600000) + '時間';
+  const d = new Date(ms);
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return (sameYear ? '' : d.getFullYear() + '年') + (d.getMonth() + 1) + '月' + d.getDate() + '日';
+}
+
+// 本文の改行はそのまま（white-space: pre-wrap）。URLだけリンクにし、外部ブラウザで開く。
+function _dbFeedAppendPostText(el, text) {
+  const re = /https?:\/\/[^\s<>"'）」』】]+/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) el.appendChild(document.createTextNode(text.slice(last, m.index)));
+    const a = document.createElement('a');
+    a.href = m[0];
+    a.className = 'db-feed-post-link';
+    a.textContent = m[0].length > 60 ? m[0].slice(0, 57) + '…' : m[0];
+    a.title = m[0];
+    a.addEventListener('click', (ev) => {
+      if (typeof openExternalBrowserUrl === 'function') openExternalBrowserUrl(m[0], ev);
+    });
+    el.appendChild(a);
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) el.appendChild(document.createTextNode(text.slice(last)));
+}
+
+function _dbFeedPostAvatar(iconItems, label) {
+  const box = document.createElement('div');
+  box.className = 'db-feed-post-avatar';
+  const item = (iconItems || []).find(it => (typeof _attachmentKind !== 'function') || _attachmentKind(it) === 'image');
+  const initial = () => {
+    box.replaceChildren();
+    box.classList.add('is-initial');
+    box.textContent = (String(label || '').replace(/^@/, '').trim()[0] || '?').toUpperCase();
+  };
+  const src = item && typeof _imageSrc === 'function' ? _imageSrc(item, false) : '';
+  if (!src) { initial(); return box; }
+  const img = document.createElement('img');
+  img.alt = '';
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  img.addEventListener('error', initial, { once: true });
+  if (window.MeldexRuntimeAdapter?.isBrowserDataMode?.() && window.MeldexPwaFileUrl?.applyToElement) {
+    window.MeldexPwaFileUrl.applyToElement(img, src);
+  } else {
+    img.src = src;
+  }
+  box.appendChild(img);
+  return box;
+}
+
+// 画像・動画はXと同じ並び: 1枚=全幅、2枚=左右、3枚=左1+右2、4枚=2×2。動画はその場で再生できる。
+function _dbFeedAppendPostMedia(root, items, options = {}) {
+  const shown = (items || []).slice(0, 4);
+  if (!shown.length || typeof _imageSrc !== 'function') return false;
+  const grid = document.createElement('div');
+  grid.className = 'db-feed-post-media';
+  grid.dataset.count = String(shown.length);
+  shown.forEach((item, idx) => {
+    const kind = typeof _attachmentKind === 'function' ? _attachmentKind(item) : 'image';
+    const cell = document.createElement('div');
+    cell.className = 'db-feed-post-media-item';
+    cell.dataset.imageIndex = String(idx);
+    if (kind === 'video') {
+      const video = document.createElement('video');
+      video.controls = true;
+      video.preload = 'metadata';
+      video.playsInline = true;
+      const poster = _imageSrc(item, true);
+      const src = _imageSrc({ ...item, thumb_url: '', thumb: '', preview_url: '', preview_src: '' }, false);
+      if (poster && poster !== src) video.poster = poster;
+      video.src = src;
+      video.addEventListener('click', ev => ev.stopPropagation());
+      cell.classList.add('is-video');
+      cell.appendChild(video);
+    } else {
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.alt = item.caption || item.filename || '画像';
+      const thumb = _imageSrc(item, true);
+      const original = _imageSrc(item, false);
+      // 1枚だけの時は大きく出るので原寸、複数の時は縮小画像から（失敗したら原寸へ）
+      const first = shown.length === 1 ? original : (thumb || original);
+      let triedOriginal = first === original;
+      img.addEventListener('error', () => {
+        if (triedOriginal || !original) return;
+        triedOriginal = true;
+        img.src = original;
+      });
+      if (window.MeldexRuntimeAdapter?.isBrowserDataMode?.() && window.MeldexPwaFileUrl?.applyToElement) {
+        window.MeldexPwaFileUrl.applyToElement(img, first);
+      } else {
+        img.src = first;
+      }
+      img.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (typeof openImagePropertyItemInViewer === 'function') openImagePropertyItemInViewer(item, options);
+      });
+      cell.appendChild(typeof _setupAttachmentThumbDrag === 'function' ? _setupAttachmentThumbDrag(img, item) : img);
+    }
+    grid.appendChild(cell);
+  });
+  if (items.length > shown.length) {
+    const more = document.createElement('span');
+    more.className = 'db-card-image-more';
+    more.textContent = '+' + (items.length - shown.length);
+    grid.lastChild.appendChild(more);
+  }
+  root.appendChild(grid);
+  return true;
+}
+
+// 同じ投稿者のアイコンは、取得に失敗した行でも別の行に保存済みならそれを使う
+function _dbFeedAuthorIconIndex(entities, names, cols, ctx) {
+  const index = new Map();
+  if (!cols?.icon) return index;
+  for (const name of names) {
+    const row = entities[name] || {};
+    const key = _dbFeedFirstText(row, cols.username, ctx).trim() || _dbFeedFirstText(row, cols.author, ctx).trim();
+    if (!key || index.has(key)) continue;
+    const items = _dbFeedPostImageItems(row, cols.icon, ctx);
+    if (items.length) index.set(key, items);
+  }
+  return index;
+}
+
+function _dbFeedRenderPostArticle(article, ctx, dbPath, name, entityData, path, cols, iconIndex, feedCfg, extraProps, propTypes) {
+  article.classList.add('db-feed-post');
+  const author = _dbFeedFirstText(entityData, cols.author, ctx).trim();
+  const username = _dbFeedFirstText(entityData, cols.username, ctx).trim();
+  const handle = username ? (username.startsWith('@') ? username : '@' + username) : '';
+  let icons = _dbFeedPostImageItems(entityData, cols.icon, ctx);
+  if (!icons.length) icons = iconIndex.get(username) || iconIndex.get(author) || [];
+  article.appendChild(_dbFeedPostAvatar(icons, author || username));
+
+  const main = document.createElement('div');
+  main.className = 'db-feed-post-main';
+  const header = document.createElement('div');
+  header.className = 'db-feed-post-header';
+  const nameEl = document.createElement('span');
+  nameEl.className = 'db-feed-post-name';
+  nameEl.textContent = author || username || _dbTopicDisplayName(name, entityData);
+  header.appendChild(nameEl);
+  if (handle && handle !== nameEl.textContent) {
+    const handleEl = document.createElement('span');
+    handleEl.className = 'db-feed-post-handle';
+    handleEl.textContent = handle;
+    header.appendChild(handleEl);
+  }
+  const postedRaw = _dbFeedFirstText(entityData, cols.time, ctx).trim();
+  const postedMs = Date.parse(postedRaw || '') || Date.parse(entityData?._created || '') || 0;
+  if (postedMs) {
+    const dot = document.createElement('span');
+    dot.className = 'db-feed-post-dot';
+    dot.textContent = '·';
+    dot.setAttribute('aria-hidden', 'true');
+    header.appendChild(dot);
+  }
+  const time = document.createElement('button');
+  time.type = 'button';
+  time.className = 'db-feed-post-time';
+  time.dataset.e2eId = 'feed-post-open';
+  time.title = (postedMs ? new Date(postedMs).toLocaleString('ja-JP') + ' — ' : '') + 'トピックを開く';
+  time.textContent = postedMs ? _dbFeedRelativeTime(postedMs) : '開く';
+  time.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    _dbOpenConfiguredEntity(path, name, ctx, time);
+  });
+  header.appendChild(time);
+  const more = document.createElement('button');
+  more.type = 'button';
+  more.className = 'db-blog-feed-more';
+  more.title = 'メニュー';
+  more.setAttribute('aria-label', 'メニュー');
+  more.innerHTML = typeof lucide === 'function' ? lucide('moreHorizontal', 14) : '…';
+  more.addEventListener('click', (e) => { e.stopPropagation(); showDbCardContextMenu(e, dbPath, name); });
+  header.appendChild(more);
+  main.appendChild(header);
+
+  const text = _dbFeedFirstText(entityData, cols.text, ctx);
+  if (text) {
+    const body = document.createElement('div');
+    body.className = 'db-feed-post-text';
+    _dbFeedAppendPostText(body, text.replace(/\r\n?/g, '\n').replace(/\s+$/, ''));
+    main.appendChild(body);
+  }
+  const translation = _dbFeedFirstText(entityData, cols.translation, ctx).trim();
+  if (translation && translation !== text.trim()) {
+    const tr = document.createElement('div');
+    tr.className = 'db-feed-post-translation';
+    const label = document.createElement('div');
+    label.className = 'db-feed-post-translation-label';
+    label.textContent = '日本語訳';
+    const trText = document.createElement('div');
+    trText.className = 'db-feed-post-text';
+    _dbFeedAppendPostText(trText, translation);
+    tr.append(label, trText);
+    main.appendChild(tr);
+  }
+  _dbFeedAppendPostMedia(main, _dbFeedPostImageItems(entityData, cols.media, ctx), {
+    entityPath: path, ctx, ptc: propTypes[cols.media], viewType: 'blog', propName: cols.media,
+  });
+  let propsDiv = null;
+  for (const propName of extraProps) {
+    const ptc = propTypes[propName];
+    if (ptc?.type === 'image') {
+      const imageItems = _dbCardImageItemsFromValues(filterValues(entityData[propName] || [], undefined, ctx?.filter));
+      if (imageItems.length) {
+        _appendDbCardImagePreview(main, imageItems, {
+          className: 'gallery-card-image-preview db-blog-feed-images', entityPath: path, ctx, ptc, viewType: 'blog',
+          thumbCount: feedCfg.cardImageThumbCount, columns: feedCfg.cardImageThumbCount, propName,
+        });
+      }
+      propsDiv = null;
+      continue;
+    }
+    const row = _dbCardPropRow(dbPath, name, entityData, propName, ptc, ctx, { classPrefix: 'db-blog-feed', e2ePrefix: 'feed-property' });
+    if (!row) continue;
+    if (!propsDiv) {
+      propsDiv = document.createElement('div');
+      propsDiv.className = 'db-blog-feed-props';
+      main.appendChild(propsDiv);
+    }
+    propsDiv.appendChild(row);
+  }
+  article.appendChild(main);
+  // Xと同じく、本文のどこを押してもトピックを開く（リンク・画像・動画・ボタン・文字の選択中は除く）
+  article.addEventListener('click', (ev) => {
+    if (ev.target.closest?.('a,button,img,video,input,textarea,select,[contenteditable="true"],.db-blog-feed-props')) return;
+    if (String(window.getSelection?.() || '').trim()) return;
+    _dbOpenConfiguredEntity(path, name, ctx, article);
+  });
+}
+
+function _renderDbBlog(container, ctx, dbPath, entities, names, visibleProps, propTypes, allProps) {
   const creationTime = name => Date.parse(entities[name]?._created || '') || 0;
   const sorted = getDbSortConfig(dbPath, { ctx })?.key
     ? names : names.slice().sort((a, b) => creationTime(b) - creationTime(a));
@@ -219019,6 +219363,11 @@ function _renderDbBlog(container, ctx, dbPath, entities, names, visibleProps, pr
   const feed = document.createElement('div');
   feed.className = 'db-blog-feed';
   feed.dataset.e2eId = 'sheet-feed';
+  const postCols = _dbFeedPostColumns(Array.isArray(allProps) && allProps.length ? allProps : visibleProps);
+  if (postCols) feed.classList.add('is-post-feed');
+  const postCoreProps = new Set(postCols ? Object.values(postCols) : []);
+  const postExtraProps = activeCardProps.filter(propName => !postCoreProps.has(propName));
+  const iconIndex = postCols ? _dbFeedAuthorIconIndex(entities, sorted, postCols, ctx) : new Map();
   for (const name of sorted) {
     const entityData = entities[name] || {};
     const path = _entityPath(dbPath, name, ctx.pivotData);
@@ -219037,6 +219386,11 @@ function _renderDbBlog(container, ctx, dbPath, entities, names, visibleProps, pr
     article.addEventListener('focusin', () => _dbMarkCardViewActiveEntity(ctx, name));
     article.addEventListener('contextmenu', (e) => { e.preventDefault(); showDbCardContextMenu(e, dbPath, name); });
     if (typeof addLongPressHandler === 'function') addLongPressHandler(article, (e) => showDbCardContextMenu(e, dbPath, name));
+    if (postCols) {
+      _dbFeedRenderPostArticle(article, ctx, dbPath, name, entityData, path, postCols, iconIndex, feedCfg, postExtraProps, propTypes);
+      feed.appendChild(article);
+      continue;
+    }
     const header = document.createElement('div');
     header.className = 'db-blog-feed-header';
     const heading = document.createElement('h2');
@@ -219130,7 +219484,7 @@ function renderGallery(ctx) {
     let feedProps = colOrder ? colOrder.filter(p => data.properties.includes(p)) : [...data.properties];
     data.properties.forEach(p => { if (!feedProps.includes(p)) feedProps.push(p); });
     if (typeof filterDeletedDbProperties === 'function') feedProps = filterDeletedDbProperties(dbPath, feedProps);
-    _renderDbBlog(container, ctx, dbPath, entitiesMap, entityNames, feedProps.filter(p => !hiddenCols.includes(p)), propTypes);
+    _renderDbBlog(container, ctx, dbPath, entitiesMap, entityNames, feedProps.filter(p => !hiddenCols.includes(p)), propTypes, feedProps);
     return;
   }
   if (entityNames.length === 0) {

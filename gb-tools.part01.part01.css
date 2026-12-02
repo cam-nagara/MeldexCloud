@@ -2118,6 +2118,63 @@ body.ann-toolbar-active .ann-note-resize-handle { pointer-events: auto; }
   overflow: hidden; white-space: normal; max-height: 100%;
 }
 .db-blog-feed .db-body-excerpt-value > img { display: block; max-height: calc(1.5em * var(--db-blog-feed-excerpt-lines)); max-width: 100%; object-fit: contain; }
+/* ポストの形のシート（Xアカウント等）: Xのタイムラインと同じ並び。左にアイコン、右に名前・本文・画像 */
+.db-blog-feed.is-post-feed { padding: 0 max(12px, calc((100% - 40rem) / 2)) 24px; }
+.db-blog-feed-item.db-feed-post {
+  display: grid; grid-template-columns: 40px minmax(0, 1fr); column-gap: 12px;
+  padding: 12px 8px; font-size: 15px; line-height: 1.5; cursor: pointer;
+}
+.db-blog-feed-item.db-feed-post:hover { background: var(--ui-hover-bg, var(--bg2)); }
+.db-feed-post-avatar {
+  width: 40px; height: 40px; border-radius: 50%; overflow: hidden; background: var(--bg3);
+  display: flex; align-items: center; justify-content: center;
+  color: var(--fg2); font-size: 17px; font-weight: 700; user-select: none;
+}
+.db-feed-post-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.db-feed-post-main { min-width: 0; }
+.db-feed-post-header { display: flex; align-items: center; gap: 4px; min-width: 0; line-height: 20px; }
+.db-feed-post-name {
+  font-weight: 700; color: var(--fg); min-width: 0; flex: 0 1 auto;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.db-feed-post-handle { color: var(--fg2); min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-feed-post-dot { color: var(--fg2); flex-shrink: 0; }
+.db-feed-post-time {
+  flex-shrink: 0; padding: 0; margin: 0; border: 0; background: none; color: var(--fg2);
+  font: inherit; white-space: nowrap; cursor: pointer;
+}
+.db-feed-post-time:hover { text-decoration: underline; }
+.db-feed-post-header .db-blog-feed-more { margin-left: auto; }
+.db-feed-post-text {
+  margin-top: 2px; color: var(--fg); font-size: 15px; line-height: 1.6;
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+}
+.db-feed-post-link { color: var(--accent); text-decoration: none; }
+.db-feed-post-link:hover { text-decoration: underline; }
+.db-feed-post-translation { margin-top: 8px; padding-left: 10px; border-left: 2px solid var(--border); }
+.db-feed-post-translation-label { font-size: 12px; color: var(--fg2); }
+.db-feed-post-media {
+  margin-top: 12px; display: grid; gap: 2px; border: 1px solid var(--border); border-radius: 16px;
+  overflow: hidden; background: var(--border); max-width: 100%;
+}
+.db-feed-post-media-item { position: relative; min-width: 0; min-height: 0; background: var(--bg3); overflow: hidden; }
+.db-feed-post-media-item img, .db-feed-post-media-item video {
+  display: block; width: 100%; height: 100%; object-fit: cover; cursor: zoom-in;
+}
+.db-feed-post-media-item video { cursor: default; background: #000; object-fit: contain; }
+.db-feed-post-media[data-count="1"] { grid-template-columns: 1fr; }
+.db-feed-post-media[data-count="1"] .db-feed-post-media-item img,
+.db-feed-post-media[data-count="1"] .db-feed-post-media-item video { height: auto; max-height: 510px; object-fit: contain; }
+.db-feed-post-media[data-count="2"],
+.db-feed-post-media[data-count="3"],
+.db-feed-post-media[data-count="4"] { grid-template-columns: 1fr 1fr; height: clamp(160px, 50vw, 290px); }
+.db-feed-post-media[data-count="2"] { grid-template-rows: 1fr; }
+.db-feed-post-media[data-count="3"],
+.db-feed-post-media[data-count="4"] { grid-template-rows: 1fr 1fr; }
+.db-feed-post-media[data-count="3"] > .db-feed-post-media-item:first-child { grid-row: 1 / 3; }
+.db-feed-post-media .db-card-image-more { position: absolute; right: 8px; bottom: 8px; }
+.db-feed-post .db-blog-feed-props { margin-top: 8px; }
+.db-feed-post .db-blog-feed-images { margin-top: 8px; }
 /* ギャラリービュー */
 #gallery-view, .gallery-view {
   flex: 1; display: flex; overflow: hidden; padding: 0; flex-direction: column; min-height: 0;

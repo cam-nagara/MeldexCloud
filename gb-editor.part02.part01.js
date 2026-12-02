@@ -1474,6 +1474,61 @@ function _calloutMetadata(value) {
   return meta;
 }
 
+// 取り込んだXのポスト（> [!アイコン x-post] 名前 (@id) · 日時）を、Xと同じ形のカードにする。
+// 画像・動画は取り込みが保存した _media の行だけを表示し、本文中のMarkdown風の文字は文字のまま出す。
+const X_POST_MEDIA_LINE_RE = /^!\[([^\]]*)\]\(\/api\/media\/file\?path=(_media\/(?:blobs|thumbs)\/[0-9a-f]{2}\/[0-9a-f]{64}\.[A-Za-z0-9]{2,5})\)$/;
+
+function _xPostFormatTime(raw) {
+  const ms = Date.parse(String(raw || ''));
+  if (!ms) return String(raw || '');
+  const d = new Date(ms);
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function _xPostCardHtml(iconRaw, headerText, bodyLines, rawMarkdown, lineIndex) {
+  const header = String(headerText || '').match(/^(.*) \(@([^)]*)\) · (.*)$/);
+  const name = header ? header[1] : String(headerText || '');
+  const handle = header ? header[2] : '';
+  const time = header ? header[3] : '';
+  const iconSpec = typeof GBIconAssets !== 'undefined' ? GBIconAssets.normalizeSpec(iconRaw) : iconRaw;
+  const iconHtml = typeof GBIconAssets !== 'undefined'
+    ? GBIconAssets.render(iconSpec, 40, { contextPath: _mdMediaBasePath })
+    : (typeof lucide === 'function' ? lucide('userRound', 24) : '');
+  const textParts = [];
+  const media = [];
+  for (const raw of bodyLines || []) {
+    const lineText = String(raw ?? '');
+    const m = lineText.match(X_POST_MEDIA_LINE_RE);
+    if (m) {
+      const isVideo = /\|type=video(?:\||$)/.test(m[1]);
+      const label = m[1].split('|')[0] || (isVideo ? '動画' : '画像');
+      media.push({ path: m[2], isVideo, label });
+      continue;
+    }
+    textParts.push(lineText);
+  }
+  while (textParts.length && !textParts[textParts.length - 1].trim()) textParts.pop();
+  const linkify = text => esc(text).replace(/https?:\/\/[^\s<>"'）」』】&]+/g,
+    url => `<a href="${url}" class="x-post-link" style="color:var(--accent2);">${url}</a>`);
+  const textHtml = textParts.map(t => t === '日本語訳'
+    ? '<span class="x-post-translation-label">日本語訳</span>' : linkify(t)).join('\n');
+  const shown = media.slice(0, 4);
+  const mediaHtml = shown.length ? `<div class="x-post-media" data-count="${shown.length}">${shown.map(item => {
+    const src = '/api/media/file?path=' + encodeURIComponent(item.path).replace(/%2F/g, '/');
+    return item.isVideo
+      ? `<div class="x-post-media-item is-video"><video src="${esc(src)}" controls preload="metadata" playsinline></video></div>`
+      : `<div class="x-post-media-item" data-meldex-image-host><img data-meldex-content-image src="${esc(src)}" alt="${esc(item.label)}" loading="lazy"></div>`;
+  }).join('')}</div>` : '';
+  return `<div class="callout-block callout-x-post x-post-card" contenteditable="false" data-x-post-md="${esc(encodeURIComponent(rawMarkdown))}" data-e2e-id="note-x-post:${lineIndex}">`
+    + `<span class="x-post-avatar" data-icon="${esc(iconSpec)}">${iconHtml}</span>`
+    + `<div class="callout-body x-post-main" contenteditable="false">`
+    + `<div class="x-post-header"><span class="x-post-name">${esc(name)}</span>`
+    + (handle ? `<span class="x-post-handle">@${esc(handle)}</span>` : '')
+    + (time ? `<span class="x-post-dot" aria-hidden="true">·</span><span class="x-post-time" title="${esc(time)}">${esc(_xPostFormatTime(time))}</span>` : '')
+    + `</div><div class="x-post-text">${textHtml}</div>${mediaHtml}</div></div>`;
+}
+
 function _calloutColorsLinked(value) {
   if (typeof value?.colorLinked === 'boolean') return value.colorLinked;
   // 旧ノートの個別指定は保持し、指定のないコールアウトは連動を既定にする。

@@ -49,6 +49,13 @@
         cTextParts.push(lines[i].slice(2));
       }
       const cls = cType ? ' callout-' + cType : '';
+      if (cType === 'x-post') {
+        // 取り込んだポストはXと同じ形のカードにする（アイコン・名前・本文・画像/動画）。
+        // 中身は取り込みが管理する範囲なので編集させず、保存時は元のMarkdownをそのまま戻す。
+        const rawLines = [line, ...cTextParts.slice(1).map(t => '> ' + t)];
+        html += _xPostCardHtml(calloutMatch[1], calloutMatch[4], cTextParts.slice(1), rawLines.join('\n'), i);
+        continue;
+      }
       // Imported post text is literal: Markdown-looking user content must not
       // create images, links or formatting when a saved conversation is opened.
       const cBody = cTextParts.map(t => cType === 'x-post' ? esc(t) : inlinemd(t)).join('<br>');
@@ -730,6 +737,14 @@ function htmlToMd(html) {
       case 'TR': case 'TH': case 'TD': return children;
       case 'DIV': case 'P': {
         // コールアウトブロック → Markdown変換
+        if (node.classList.contains('callout-block') && node.dataset.xPostMd) {
+          // Xのポストのカードは取り込み時のMarkdownをそのまま戻す（表示用の飾りを保存しない）
+          let raw = '';
+          try { raw = decodeURIComponent(node.dataset.xPostMd); } catch { raw = ''; }
+          if (/^>\s*\[![^\s\]]+\s*(?:#[0-9a-fA-F]{3,8})?\s*x-post\]/.test(raw)) {
+            return _noteStatusMarker(node) + _nlIdMarker(node) + raw + '\n\n';
+          }
+        }
         if (node.classList.contains('callout-block')) {
           // 行種変換（gb-note-block-types.js）で他行種からコールアウトへ変換した場合、
           // 保持対象の _nl-id マーカーは callout-block 自身の先頭子要素として置かれる
