@@ -433,7 +433,7 @@
         }
       }
       const identity = prepared ? await identityAftercare.record(
-        provider, path, bytes, { source: 'media-upload-attachment', prepared },
+        provider, path, bytes, { source: 'media-upload-attachment', prepared, backgroundAfterMs: 1500 },
       ) : null;
       await _registerCloudAttachmentFolder(target);
       const pixel = await _imagePixelSize(bytes, kind);
@@ -473,7 +473,7 @@
       }
     }
     const identity = await identityAftercare.record(
-      provider, src, bytes, { source: 'media-upload-blob', prepared },
+      provider, src, bytes, { source: 'media-upload-blob', prepared, backgroundAfterMs: 1500 },
     );
     return jsonResponse({
       ok: true,
@@ -564,7 +564,7 @@
       }
     }
     const identity = prepared && identityAftercare?.record
-      ? await identityAftercare.record(provider, path, bytes, { source: 'pasted-media', prepared })
+      ? await identityAftercare.record(provider, path, bytes, { source: 'pasted-media', prepared, backgroundAfterMs: 1500 })
       : null;
     return jsonResponse({
       ok: true,

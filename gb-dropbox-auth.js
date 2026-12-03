@@ -1521,6 +1521,8 @@
     apiThumbnailBatch,
     API_PRIORITY,
     promoteQueued,
+    // 調査用: いま送っている要求と待っている要求の数（処理が進まない時に、通信の順番待ちかを見分ける）
+    queueStats: () => ({ active: _apiActive, queued: _apiQueue.length }),
     readFolderEntries: _readFolderEntries,
     isMissingReadPath: _isMissingReadPath,
     getCurrentAccount,

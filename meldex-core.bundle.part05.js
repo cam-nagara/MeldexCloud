@@ -1,3 +1,5 @@
+  }
+
   function _syncStandaloneNoteInteractivity() {
     container.querySelectorAll('.sa-note').forEach(n => {
       n.style.pointerEvents = _ann.active ? 'auto' : 'none';
@@ -896,5 +898,3 @@ function enableCheckboxDragToggle(container, scopeSelector) {
       // （チェックボックスで押してラベル上で離した場合の二重トグル防止）
       const label = cb.closest('label');
       if (clickEv.target !== cb && !(label && label.contains(clickEv.target))) return;
-      clickEv.preventDefault();
-      clickEv.stopImmediatePropagation();

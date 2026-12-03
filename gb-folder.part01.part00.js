@@ -1490,6 +1490,11 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
   };
   const progress = window.MeldexImportProgress;
   const progressToken = progress?.beginOperation?.('ファイルを移動中', items.length, { delayMs: 0, kind: 'file-move' });
+  // 移動が進まない時に原因を探れるよう、通信の状況を処理パネルへ出し、遅かった時・失敗した時は
+  // 調査用の記録を詳しい結果に載せる（0/1件のまま何分も止まって見えた、2026-12-03）
+  const moveTrace = window.MeldexIntakeTrace?.begin?.('ファイルの移動', {
+    onLive: hint => progress?.updateOperation?.(ok + failures.length, `ファイルを移動中（${hint}）`, progressToken),
+  });
   const pendingPaths = items.filter(source => source.sourceSurface !== 'sheet-image' && _folderIsDirectChildOfCurrent(source.path))
     .map(source => _folderMembershipKey(source.path));
   const pendingSelection = _folderSelectedItems.map(item => item.path);
@@ -1610,11 +1615,14 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     if (unappliedMoves.length) reflectMoves(unappliedMoves);
   } finally {
     const destLabel = targetItem?.name || String(targetPath).split('/').pop() || targetPath;
+    const traced = moveTrace?.finish?.();
+    const keepTrace = !!traced && (failures.length > 0 || traced.slow);
     progress?.finishOperation?.(progressToken, {
       failed: failures.length,
       label: failures.length ? `「${destLabel}」への移動` : `${ok}件を「${destLabel}」へ移動しました`,
       summary: failures.length ? _folderMoveFailureSummary(ok, failures) : '',
-      details: failures,
+      details: keepTrace ? [...failures, ...moveTrace.details()] : failures,
+      ...(keepTrace && !failures.length ? { dismissMs: 120000 } : {}),
     });
   }
   // 応答を受け取れなかった塊があった時は、実際の状態が分からないので一覧を読み直す

@@ -1,3 +1,4 @@
+            const unchangedFresh = await statMovePath(provider, sourcePath);
             requireExpectedSource(expectedProviderId, String(unchangedFresh?.meta?.id || unchangedFresh?.meta?.provider_id || ''));
           }
           return {
@@ -897,4 +898,3 @@
         });
       }
       await _runPathMutationHooksSafe({
-        action: 'restore', oldPath: trashPath, newPath: originalPath,

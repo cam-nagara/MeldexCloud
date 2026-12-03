@@ -1,3 +1,4 @@
+      await _runPostMutationStep(warnings, 'references', async () => {
         relocate = await _relocateReferences(provider, oldPath, nextPath, false, { sameParentAliases: body?.type === 'form-app' });
       });
       return { ok: true, new_path: nextPath, file_id: _fnvFileId(nextPath), relocate,
@@ -897,4 +898,3 @@
         await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
         if (destFolder === _dirname(sourcePath)) {
           if (expectedProviderId) {
-            const unchangedFresh = await statMovePath(provider, sourcePath);

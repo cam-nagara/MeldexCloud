@@ -210,9 +210,55 @@ function folderSelectionShowsInSubpanel() {
 }
 function setFolderSelectionShowsInSubpanel(enabled) {
   try { localStorage.setItem(FOLDER_SELECT_SHOWS_SUBPANEL_KEY, enabled ? '1' : '0'); } catch {}
+  if (!enabled) _folderCancelSelectionSubpanel();
 }
 
-function showFolderPreview(item) {
+// メインのフォルダパネルで選んだファイルを、独立したサブパネルに表示する（フォルダツリーの
+// 「選択対象をメインパネルに表示」と同じく、選ぶだけで表示先に出す: 2026-12-03）。
+// 以前は旧プレビュータブ（#gb-preview-pane）だけを相手にしていて、今のサブパネルには何も出なかった。
+// - 矢印キーで続けて選んだ時に毎回開き直さないよう、ボードの選択連動と同じく少し待ってから1回だけ開く。
+// - フォルダは選択＝フォルダパネルの共有状態の切り替えになるため出さない（開くのはダブルクリック）。
+// - ボードは画面に1つの状態を共有するため、選ぶだけでは開かない（ボードの選択連動と同じ判断）。
+// - 待っている間に別の項目を選んだ・開いた・設定をオフにした時は出さない（番号で判定。共有の
+//   選択状態は、サブパネル側のフォルダの面へつなぎ替わっていることがあるため見ない）。
+const _FOLDER_SELECT_SUBPANEL_DELAY_MS = 250;
+let _folderSelectSubpanelSeq = 0;
+let _folderSelectSubpanelTimer = null;
+function _folderCancelSelectionSubpanel() {
+  _folderSelectSubpanelSeq++;
+  if (_folderSelectSubpanelTimer != null) {
+    clearTimeout(_folderSelectSubpanelTimer);
+    _folderSelectSubpanelTimer = null;
+  }
+}
+function _folderIsBoardItem(item) {
+  return String(item?.type || '').toLowerCase() === 'board'
+    || /\.(?:mel-board|board\.md|board\.json|canvas\.json)$/i.test(String(item?.path || ''));
+}
+function _folderRequestSelectionSubpanel(item) {
+  _folderCancelSelectionSubpanel();
+  const seq = _folderSelectSubpanelSeq;
+  if (!item?.path || item.type === 'folder' || item.external_reference || _folderIsBoardItem(item)) return;
+  if (!folderSelectionShowsInSubpanel()) return;
+  if (typeof GBSubPanel === 'undefined' || typeof GBSubPanel.open !== 'function') return;
+  if (typeof openLinkedPathInRightPane !== 'function') return;
+  // スマホは右サイドドロワーで全画面を覆うため、選ぶだけでは開かない
+  if (window.MeldexCloudMobileSideDrawer?.isEnabled?.()) return;
+  const target = { path: item.path, name: item.name || '', type: item.type || '' };
+  const sourceEl = document.getElementById('folder-grid') || null;
+  _folderSelectSubpanelTimer = setTimeout(() => {
+    _folderSelectSubpanelTimer = null;
+    if (seq !== _folderSelectSubpanelSeq || !folderSelectionShowsInSubpanel()) return;
+    const current = typeof GBSubPanel.getCurrentTarget === 'function' ? GBSubPanel.getCurrentTarget() : null;
+    if (current && current.path === target.path) return; // 同じ項目の再選択では読み直さない
+    Promise.resolve(openLinkedPathInRightPane(target.path, target.name, {
+      linkType: target.type,
+      sourceEl,
+    })).catch(() => {});
+  }, _FOLDER_SELECT_SUBPANEL_DELAY_MS);
+}
+
+function showFolderPreview(item, options) {
   const previewSeq = ++_folderPreviewSeq;
   if (!item) return;
   // プレビュー/詳細タブ（#gb-preview-pane・#rp-detail）はメイン画面専用UI。独立した
@@ -228,6 +274,8 @@ function showFolderPreview(item) {
   } else {
     tagManagement?.setAutoTagTarget?.(item.path || '', item.type === 'folder');
   }
+  // 利用者が選んだ時だけ（一覧の描き直しで選択を戻した時は出さない）。複数選択中は出さない。
+  if (!options?.restoreOnly && selectedItems.length <= 1) _folderRequestSelectionSubpanel(item);
 
   // v5.0: プレビュータブにプレビュー表示（設定「選択対象をサブパネルに表示」がオフなら出さない）
   const previewPane = document.getElementById('gb-preview-pane');

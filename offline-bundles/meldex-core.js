@@ -1000,6 +1000,8 @@ let _statusProgressIdleTimer = 0;
 function _isStatusProgressMessage(text, isError, options) {
   if (options?.progress === true) return true;
   if (options?.progress === false || isError || !text) return false;
+  // 「12 件選択中」などの状態の知らせは処理ではない（選択しただけで処理パネルに出ていた、2026-12-03）
+  if (/選択中$/.test(text.trim())) return false;
   const core = text.replace(_STATUS_PROGRESS_ELLIPSIS_RE, '');
   if (core !== text) return /中|して(?:い|お)|ています|ており|準備/.test(core);
   return /中(?:です)?$/.test(text);

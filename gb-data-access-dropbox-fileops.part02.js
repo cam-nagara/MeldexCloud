@@ -398,7 +398,7 @@
         }
         stages?.mark('ファイルの書き込み', `${Math.round(uploadBytes.length / 1024)}KB`);
         identity = await imageAftercare.record(
-          provider, targetPath, uploadBytes, { source: 'upload-file', prepared },
+          provider, targetPath, uploadBytes, { source: 'upload-file', prepared, backgroundAfterMs: 1500 },
         );
         stages?.mark('画像の記録', identity?.aftercare_pending ? `後片付けを保留: ${identity.pending_reason || ''}` : '');
       } else {
@@ -680,7 +680,7 @@
         }
       }
       const identity = await imageAftercare.record(
-        provider, targetPath, screenshotBytes, { source: 'annotation-screenshot', prepared },
+        provider, targetPath, screenshotBytes, { source: 'annotation-screenshot', prepared, backgroundAfterMs: 1500 },
       );
       return {
         ok: true, path: targetPath,

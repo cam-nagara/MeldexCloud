@@ -1,3 +1,5 @@
+      const saved = JSON.parse(localStorage.getItem('meldex-ann-tool-widths') || '{}');
+      return {
         pen: Math.max(1, Math.min(16, Number(saved.pen) || _widthDefaults.pen)),
         marker: Math.max(4, Math.min(40, Number(saved.marker) || _widthDefaults.marker)),
         eraser: Math.max(4, Math.min(48, Number(saved.eraser) || _widthDefaults.eraser)),
@@ -896,5 +898,3 @@
       const menuItems = (root) => [...root.querySelectorAll('button.gb-context-menu-item:not(.disabled)')];
       const focusMenuItem = (items, index) => {
         if (!items.length) return;
-        const next = ((index % items.length) + items.length) % items.length;
-        items[next].focus();

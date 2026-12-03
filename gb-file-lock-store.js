@@ -463,8 +463,16 @@
     return originalName ? _joinPath(_dirname(normalized), originalName) : '';
   }
 
+  // ボード・ノートへの貼り付けは保存側（/upload-file）で Meldexファイル へ置く。確認も同じ場所で行う
+  // （以前はボードのフォルダを一覧して、実際の保存先とは別の場所のロックを確かめていた、2026-12-03）。
+  const EMBEDDED_UPLOAD_SOURCES = new Set([
+    'note-drop', 'note-paste', 'note-standalone-drop',
+    'board-drop', 'board-background', 'board-image-link', 'callout-icon',
+  ]);
+
   async function _uploadTargetPath(provider, url, body) {
-    const targetDir = _normalizeFolderPath(url.searchParams.get('path') || body?.dir || '');
+    const targetDir = EMBEDDED_UPLOAD_SOURCES.has(String(body?.source || '')) ? 'Meldexファイル'
+      : _normalizeFolderPath(url.searchParams.get('path') || body?.dir || '');
     const rawName = String(body?.filename || body?.name || 'file').split(/[\\/]/).pop();
     const fileName = _validateItemName(rawName || 'file', 'filename');
     // 保存側と同じ決め方（一覧1回＋決めた名前だけ確認）。1件ずつの問い合わせで取り込みが終わらなかった（2026-12-03）。

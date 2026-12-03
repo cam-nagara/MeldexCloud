@@ -43,6 +43,10 @@
     }
   }
 
+  // 全階層の一覧を覚えておく上限。超えると毎回最初から読み直す（2万件だと21,000件のソースフォルダで
+  // 取り込み中に42ページを読み直していた、2026-12-03）。
+  const REFERENCE_SNAPSHOT_MAX_ENTRIES = 100000;
+
   function readFolderSnapshot(key) {
     return folderSnapshotTransaction('readonly', store => {
       const request = store.get(key);
@@ -1395,7 +1399,7 @@
       if (!isCurrent()) throw new Error('参照の照合中にDropboxの保存先が変更されました');
       if (key && snapshot.cursor) {
         const saved = { cursor: snapshot.cursor, entries: snapshot.entries, touched: snapshot.touched };
-        const canCache = fromCursor !== undefined && saved.entries.length <= 20000
+        const canCache = fromCursor !== undefined && saved.entries.length <= REFERENCE_SNAPSHOT_MAX_ENTRIES
           && (!cache.has(key) || cache.get(key) === inMemory);
         const next = canCache ? { snapshot: saved, persisted } : null;
         if (next) {
@@ -1406,7 +1410,7 @@
         // An empty continuation still authenticates the existing rows. Keep
         // its newer cursor without reserializing the full catalog to disk.
         if (!inMemory || snapshot.delta?.length !== 0) {
-          void writeFolderSnapshot(key, persisted, saved.entries.length <= 20000 ? saved : null, isCurrent).then(written => {
+          void writeFolderSnapshot(key, persisted, saved.entries.length <= REFERENCE_SNAPSHOT_MAX_ENTRIES ? saved : null, isCurrent).then(written => {
             if (written && next && cache.get(key) === next) next.persisted = saved;
           });
         }

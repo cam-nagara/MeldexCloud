@@ -988,6 +988,8 @@ document.getElementById('folder-grid').addEventListener('wheel', function(e) {
 }, {passive: false});
 
 async function openFolderItem(item, options = {}) {
+  // ダブルクリック等で開いた時は、直前の1回目のクリックで予約したサブパネル表示を取り消す
+  if (typeof _folderCancelSelectionSubpanel === 'function') _folderCancelSelectionSubpanel();
   _folderSelectedItems = [];
   _folderSelected = null;
   _updateFolderBulkBar();

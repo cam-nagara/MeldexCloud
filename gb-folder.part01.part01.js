@@ -446,7 +446,7 @@ function toggleFolderPreview() {
   cfg.previewVisible = !anyVisible;
   cfg.detailVisible = !anyVisible;
   _saveFvPanelCfg(cfg);
-  if (!anyVisible && _folderSelected) showFolderPreview(_folderSelected);
+  if (!anyVisible && _folderSelected) showFolderPreview(_folderSelected, { restoreOnly: true });
   else applyFvPanelLayout();
 }
 
@@ -1889,7 +1889,7 @@ function renderFolderGrid(opts) {
     _updateFolderBulkBar();
     if (preserveSelectedPaths.size > 0 && _folderSelected) {
       const panelCfg = _getFvPanelCfg();
-      if ((panelCfg.previewVisible ?? true) || (panelCfg.detailVisible ?? true)) showFolderPreview(_folderSelected);
+      if ((panelCfg.previewVisible ?? true) || (panelCfg.detailVisible ?? true)) showFolderPreview(_folderSelected, { restoreOnly: true });
     }
 
     // 後から挿入される画像も含め、カード全体の寸法を監視する。

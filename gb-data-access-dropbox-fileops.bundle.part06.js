@@ -1,3 +1,4 @@
+        && (includeDeleted || !payload.deleted_at);
     });
     if (!record) {
       const legacyPayload = await _readLegacyFolderVersion(provider, normalized, safeVersion);
@@ -897,4 +898,3 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         throw new Error('制作管理の列定義ファイルは汎用ファイル保存から変更できません');
       }
       let content = String(body?.content ?? '');
-      _rejectProductionLegacyEntryContent(filePath, content);

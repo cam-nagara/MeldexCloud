@@ -518,9 +518,21 @@
       // 取り込みを終え、記録は裏で続ける（後でも保留分として再開される）。以前は上限がなく、Dropboxが
       // 応答しない・待たされる間、取り込みが何分も「画像の記録」のまま終わらなかった（2026-12-03）。
       const running = resumePrepared(provider, operation);
+      // 裏で続く間に、次の取り込みの後片付けが同じ記録をもう一度進めないようにする
+      const runningKey = String(prepared.operation_id || '');
+      if (runningKey) {
+        resumingOperations.set(runningKey, running);
+        running.catch(() => {}).finally(() => {
+          if (resumingOperations.get(runningKey) === running) resumingOperations.delete(runningKey);
+        });
+      }
+      // 取り込み（ボード・ノート・フォルダへの貼り付け）は、画像の書き込みが済めば完了にする。記録は
+      // 完了を待たずに裏で続ける（記録を待つと1枚に十数秒かかっていた、2026-12-03 利用者の指摘）。
+      const requestedWait = Number(options?.backgroundAfterMs);
+      const deadlineMs = Number.isFinite(requestedWait) && requestedWait >= 0 ? requestedWait : RECORD_DEADLINE_MS;
       let timer = null;
       const deadline = new Promise(resolve => {
-        timer = setTimeout(() => resolve(DEADLINE_PENDING), RECORD_DEADLINE_MS);
+        timer = setTimeout(() => resolve(DEADLINE_PENDING), deadlineMs);
       });
       let outcome;
       try {
@@ -533,7 +545,8 @@
         return {
           ...completedResult(prepared.operation_id, operation.intent),
           aftercare_pending: true,
-          pending_reason: `画像の記録が${Math.round(RECORD_DEADLINE_MS / 1000)}秒で終わらないため裏で続行`,
+          pending_reason: deadlineMs < RECORD_DEADLINE_MS ? `画像の記録は${(deadlineMs / 1000).toFixed(1)}秒を過ぎたため裏で続行`
+            : `画像の記録が${Math.round(deadlineMs / 1000)}秒で終わらないため裏で続行`,
         };
       }
       return outcome;
@@ -602,6 +615,19 @@
         const lastBlocked = Number(blockedAt.get(key) || 0);
         if (key && lastBlocked && Date.now() - lastBlocked < BLOCKED_RETRY_MS) {
           result.blocked += 1;
+          continue;
+        }
+        // 直前の取り込みが裏で進めている記録は、二重に進めず、その終わりを待つ
+        // （同じ画像の再送が新しい名前で保存されないよう、後片付けの結果は従来どおり待って確かめる）
+        if (key && resumingOperations.has(key)) {
+          try {
+            await resumingOperations.get(key);
+            result.completed += 1;
+            blockedAt.delete(key);
+          } catch (error) {
+            result.blocked += 1;
+            blockedAt.set(key, Date.now());
+          }
           continue;
         }
         const resuming = resumePrepared(provider, operation, adapter, scope);

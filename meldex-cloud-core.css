@@ -11846,6 +11846,17 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   border-color: var(--fv-item-selected-border, var(--accent)); background: var(--fv-item-selected-bg, color-mix(in srgb, var(--ui-selection-bg) 35%, transparent));
   box-shadow: 0 0 0 2px var(--fv-item-selected-border, var(--accent)), inset 0 0 0 1px color-mix(in srgb, var(--ui-selection-bg) 55%, transparent);
 }
+/* カード表示（グリッド・ウォーターフォール・横並び）の選択は、ホバーと同じ文字色・背景にして
+   縁の線だけをアクセントカラーにする。強調枠は常にある2pxの境界線1本だけ（外側の影を重ねない）で、
+   状態によって寸法は変えない（UI共通ルール §10）。 */
+:is(.grid-layout, .waterfall-layout, .hflow-layout) .fv-item.selected {
+  --fv-icon-fg: inherit;
+  --fv-meta-fg: inherit;
+  color: var(--fv-item-hover-fg, var(--fv-item-fg, var(--fg)));
+  background: var(--fv-item-hover-bg, var(--bg3));
+  border-color: var(--fv-item-selected-border, var(--accent));
+  box-shadow: none;
+}
 /* グリッドモード */
 .grid-layout .fv-item { padding: 3px; text-align: center; width: var(--fv-card-w, 120px); }
 .grid-layout .fv-thumb {

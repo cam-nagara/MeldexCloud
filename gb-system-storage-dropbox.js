@@ -621,7 +621,7 @@
     async listDocumentHeaders(kind, options) {
       const contract = _contract();
       const opts = options || {};
-      const limit = Math.max(1, Math.min(200, Number(opts.limit || 50)));
+      const limit = Math.max(1, Math.min(2000, Number(opts.limit || 50)));
       let payload;
       if (opts.cursor) {
         payload = await _rpc('files/list_folder/continue', { cursor: String(opts.cursor) }, this._namespaceKind, this._folderFor(kind));

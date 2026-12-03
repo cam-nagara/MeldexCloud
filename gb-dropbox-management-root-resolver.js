@@ -99,6 +99,7 @@
       rootPath: resolvedPath,
       namespaceKind: location?.namespaceKind || connected.namespaceKind,
       connectedRootPath: connected.rootPath,
+      connectedNamespaceKind: connected.namespaceKind,
     };
   }
 
@@ -113,11 +114,15 @@
     }
     const dropboxAdapters = window.MeldexSystemStorageDropbox;
     if (!dropboxAdapters) throw new Error('gb-system-storage-dropbox.js が読み込まれていません');
-    const { rootPath, namespaceKind, connectedRootPath } = await _effectiveRootInfo(provider, options?.targetPath);
+    const { rootPath, namespaceKind, connectedRootPath, connectedNamespaceKind } = await _effectiveRootInfo(provider, options?.targetPath);
+    // 個人管理領域は常に接続中ルートの名前空間にある。対象がチームフォルダ側の
+    // ソースでも、個人領域へ書く時は対象側の名前空間を使わない（チームの最上位へ
+    // 管理フォルダを作ろうとして no_write_permission で断られていた）。
+    const personalNamespaceKind = connectedNamespaceKind || namespaceKind;
     if (options?.personalOnly) {
       return dropboxAdapters.createPersonalAdapter({
         accountBoundary: connectedRootPath || rootPath,
-        namespaceKind,
+        namespaceKind: personalNamespaceKind,
       });
     }
     const classification = _classifyRoot(rootPath);
@@ -133,7 +138,7 @@
     }
     return dropboxAdapters.createPersonalAdapter({
       accountBoundary: connectedRootPath || rootPath,
-      namespaceKind,
+      namespaceKind: personalNamespaceKind,
     });
   }
 

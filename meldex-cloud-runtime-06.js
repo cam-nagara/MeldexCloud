@@ -20410,7 +20410,6 @@ const GBLayout = (() => {
     { type: 'form-app', label: 'フォーム', icon: 'clipboardList' },
     { type: 'map', label: 'マップ', icon: 'map' },
     { type: 'calendar', label: 'スケジュール', icon: 'calendar' },
-    { type: 'chat', label: 'チャット', icon: 'messagesSquare', standalone: 'Meldex.html?single=1&standaloneApp=chat' },
     { type: 'preview', label: 'ビューワー', icon: 'panelTop', standalone: 'viewer.html' },
   ]);
 
@@ -260866,6 +260865,11 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
   };
   const progress = window.MeldexImportProgress;
   const progressToken = progress?.beginOperation?.('ファイルを移動中', items.length, { delayMs: 0, kind: 'file-move' });
+  // 移動が進まない時に原因を探れるよう、通信の状況を処理パネルへ出し、遅かった時・失敗した時は
+  // 調査用の記録を詳しい結果に載せる（0/1件のまま何分も止まって見えた、2026-12-03）
+  const moveTrace = window.MeldexIntakeTrace?.begin?.('ファイルの移動', {
+    onLive: hint => progress?.updateOperation?.(ok + failures.length, `ファイルを移動中（${hint}）`, progressToken),
+  });
   const pendingPaths = items.filter(source => source.sourceSurface !== 'sheet-image' && _folderIsDirectChildOfCurrent(source.path))
     .map(source => _folderMembershipKey(source.path));
   const pendingSelection = _folderSelectedItems.map(item => item.path);
@@ -260986,11 +260990,14 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     if (unappliedMoves.length) reflectMoves(unappliedMoves);
   } finally {
     const destLabel = targetItem?.name || String(targetPath).split('/').pop() || targetPath;
+    const traced = moveTrace?.finish?.();
+    const keepTrace = !!traced && (failures.length > 0 || traced.slow);
     progress?.finishOperation?.(progressToken, {
       failed: failures.length,
       label: failures.length ? `「${destLabel}」への移動` : `${ok}件を「${destLabel}」へ移動しました`,
       summary: failures.length ? _folderMoveFailureSummary(ok, failures) : '',
-      details: failures,
+      details: keepTrace ? [...failures, ...moveTrace.details()] : failures,
+      ...(keepTrace && !failures.length ? { dismissMs: 120000 } : {}),
     });
   }
   // 応答を受け取れなかった塊があった時は、実際の状態が分からないので一覧を読み直す
@@ -262064,7 +262071,7 @@ function toggleFolderPreview() {
   cfg.previewVisible = !anyVisible;
   cfg.detailVisible = !anyVisible;
   _saveFvPanelCfg(cfg);
-  if (!anyVisible && _folderSelected) showFolderPreview(_folderSelected);
+  if (!anyVisible && _folderSelected) showFolderPreview(_folderSelected, { restoreOnly: true });
   else applyFvPanelLayout();
 }
 
@@ -263507,7 +263514,7 @@ function renderFolderGrid(opts) {
     _updateFolderBulkBar();
     if (preserveSelectedPaths.size > 0 && _folderSelected) {
       const panelCfg = _getFvPanelCfg();
-      if ((panelCfg.previewVisible ?? true) || (panelCfg.detailVisible ?? true)) showFolderPreview(_folderSelected);
+      if ((panelCfg.previewVisible ?? true) || (panelCfg.detailVisible ?? true)) showFolderPreview(_folderSelected, { restoreOnly: true });
     }
 
     // 後から挿入される画像も含め、カード全体の寸法を監視する。
@@ -265048,6 +265055,8 @@ document.getElementById('folder-grid').addEventListener('wheel', function(e) {
 }, {passive: false});
 
 async function openFolderItem(item, options = {}) {
+  // ダブルクリック等で開いた時は、直前の1回目のクリックで予約したサブパネル表示を取り消す
+  if (typeof _folderCancelSelectionSubpanel === 'function') _folderCancelSelectionSubpanel();
   _folderSelectedItems = [];
   _folderSelected = null;
   _updateFolderBulkBar();
@@ -265417,9 +265426,55 @@ function folderSelectionShowsInSubpanel() {
 }
 function setFolderSelectionShowsInSubpanel(enabled) {
   try { localStorage.setItem(FOLDER_SELECT_SHOWS_SUBPANEL_KEY, enabled ? '1' : '0'); } catch {}
+  if (!enabled) _folderCancelSelectionSubpanel();
 }
 
-function showFolderPreview(item) {
+// メインのフォルダパネルで選んだファイルを、独立したサブパネルに表示する（フォルダツリーの
+// 「選択対象をメインパネルに表示」と同じく、選ぶだけで表示先に出す: 2026-12-03）。
+// 以前は旧プレビュータブ（#gb-preview-pane）だけを相手にしていて、今のサブパネルには何も出なかった。
+// - 矢印キーで続けて選んだ時に毎回開き直さないよう、ボードの選択連動と同じく少し待ってから1回だけ開く。
+// - フォルダは選択＝フォルダパネルの共有状態の切り替えになるため出さない（開くのはダブルクリック）。
+// - ボードは画面に1つの状態を共有するため、選ぶだけでは開かない（ボードの選択連動と同じ判断）。
+// - 待っている間に別の項目を選んだ・開いた・設定をオフにした時は出さない（番号で判定。共有の
+//   選択状態は、サブパネル側のフォルダの面へつなぎ替わっていることがあるため見ない）。
+const _FOLDER_SELECT_SUBPANEL_DELAY_MS = 250;
+let _folderSelectSubpanelSeq = 0;
+let _folderSelectSubpanelTimer = null;
+function _folderCancelSelectionSubpanel() {
+  _folderSelectSubpanelSeq++;
+  if (_folderSelectSubpanelTimer != null) {
+    clearTimeout(_folderSelectSubpanelTimer);
+    _folderSelectSubpanelTimer = null;
+  }
+}
+function _folderIsBoardItem(item) {
+  return String(item?.type || '').toLowerCase() === 'board'
+    || /\.(?:mel-board|board\.md|board\.json|canvas\.json)$/i.test(String(item?.path || ''));
+}
+function _folderRequestSelectionSubpanel(item) {
+  _folderCancelSelectionSubpanel();
+  const seq = _folderSelectSubpanelSeq;
+  if (!item?.path || item.type === 'folder' || item.external_reference || _folderIsBoardItem(item)) return;
+  if (!folderSelectionShowsInSubpanel()) return;
+  if (typeof GBSubPanel === 'undefined' || typeof GBSubPanel.open !== 'function') return;
+  if (typeof openLinkedPathInRightPane !== 'function') return;
+  // スマホは右サイドドロワーで全画面を覆うため、選ぶだけでは開かない
+  if (window.MeldexCloudMobileSideDrawer?.isEnabled?.()) return;
+  const target = { path: item.path, name: item.name || '', type: item.type || '' };
+  const sourceEl = document.getElementById('folder-grid') || null;
+  _folderSelectSubpanelTimer = setTimeout(() => {
+    _folderSelectSubpanelTimer = null;
+    if (seq !== _folderSelectSubpanelSeq || !folderSelectionShowsInSubpanel()) return;
+    const current = typeof GBSubPanel.getCurrentTarget === 'function' ? GBSubPanel.getCurrentTarget() : null;
+    if (current && current.path === target.path) return; // 同じ項目の再選択では読み直さない
+    Promise.resolve(openLinkedPathInRightPane(target.path, target.name, {
+      linkType: target.type,
+      sourceEl,
+    })).catch(() => {});
+  }, _FOLDER_SELECT_SUBPANEL_DELAY_MS);
+}
+
+function showFolderPreview(item, options) {
   const previewSeq = ++_folderPreviewSeq;
   if (!item) return;
   // プレビュー/詳細タブ（#gb-preview-pane・#rp-detail）はメイン画面専用UI。独立した
@@ -265435,6 +265490,8 @@ function showFolderPreview(item) {
   } else {
     tagManagement?.setAutoTagTarget?.(item.path || '', item.type === 'folder');
   }
+  // 利用者が選んだ時だけ（一覧の描き直しで選択を戻した時は出さない）。複数選択中は出さない。
+  if (!options?.restoreOnly && selectedItems.length <= 1) _folderRequestSelectionSubpanel(item);
 
   // v5.0: プレビュータブにプレビュー表示（設定「選択対象をサブパネルに表示」がオフなら出さない）
   const previewPane = document.getElementById('gb-preview-pane');

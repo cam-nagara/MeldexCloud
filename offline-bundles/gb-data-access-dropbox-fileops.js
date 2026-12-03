@@ -3667,7 +3667,8 @@ async function _relocationVersionCandidates(adapter, kind, scopeKey, accountId, 
   let cursor = '';
   const cursors = new Set();
   do {
-    const page = await adapter.listDocumentHeaders(kind, cursor ? { cursor, limit: 200 } : { limit: 200 });
+    // 移動のたびに読むので、1回で多く読む（200件ずつだと3,000件で約20回の通信になり移動が遅かった、2026-12-03）
+    const page = await adapter.listDocumentHeaders(kind, cursor ? { cursor, limit: 2000 } : { limit: 2000 });
     if (!page || !Array.isArray(page.entries) || (!page.complete && !page.cursor)) return null;
     headers.push(...page.entries);
     if (page.complete) break;
@@ -5579,7 +5580,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         }
         stages?.mark('ファイルの書き込み', `${Math.round(uploadBytes.length / 1024)}KB`);
         identity = await imageAftercare.record(
-          provider, targetPath, uploadBytes, { source: 'upload-file', prepared },
+          provider, targetPath, uploadBytes, { source: 'upload-file', prepared, backgroundAfterMs: 1500 },
         );
         stages?.mark('画像の記録', identity?.aftercare_pending ? `後片付けを保留: ${identity.pending_reason || ''}` : '');
       } else {
@@ -5861,7 +5862,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         }
       }
       const identity = await imageAftercare.record(
-        provider, targetPath, screenshotBytes, { source: 'annotation-screenshot', prepared },
+        provider, targetPath, screenshotBytes, { source: 'annotation-screenshot', prepared, backgroundAfterMs: 1500 },
       );
       return {
         ok: true, path: targetPath,

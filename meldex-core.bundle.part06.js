@@ -1,3 +1,5 @@
+      clickEv.preventDefault();
+      clickEv.stopImmediatePropagation();
     };
     document.addEventListener('click', suppressClick, true);
     const onUp = () => {

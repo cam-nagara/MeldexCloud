@@ -1621,6 +1621,8 @@
     apiThumbnailBatch,
     API_PRIORITY,
     promoteQueued,
+    // 調査用: いま送っている要求と待っている要求の数（処理が進まない時に、通信の順番待ちかを見分ける）
+    queueStats: () => ({ active: _apiActive, queued: _apiQueue.length }),
     readFolderEntries: _readFolderEntries,
     isMissingReadPath: _isMissingReadPath,
     getCurrentAccount,
@@ -3091,7 +3093,7 @@
     async listDocumentHeaders(kind, options) {
       const contract = _contract();
       const opts = options || {};
-      const limit = Math.max(1, Math.min(200, Number(opts.limit || 50)));
+      const limit = Math.max(1, Math.min(2000, Number(opts.limit || 50)));
       let payload;
       if (opts.cursor) {
         payload = await _rpc('files/list_folder/continue', { cursor: String(opts.cursor) }, this._namespaceKind, this._folderFor(kind));
@@ -3570,6 +3572,7 @@
       rootPath: resolvedPath,
       namespaceKind: location?.namespaceKind || connected.namespaceKind,
       connectedRootPath: connected.rootPath,
+      connectedNamespaceKind: connected.namespaceKind,
     };
   }
 
@@ -3584,11 +3587,15 @@
     }
     const dropboxAdapters = window.MeldexSystemStorageDropbox;
     if (!dropboxAdapters) throw new Error('gb-system-storage-dropbox.js が読み込まれていません');
-    const { rootPath, namespaceKind, connectedRootPath } = await _effectiveRootInfo(provider, options?.targetPath);
+    const { rootPath, namespaceKind, connectedRootPath, connectedNamespaceKind } = await _effectiveRootInfo(provider, options?.targetPath);
+    // 個人管理領域は常に接続中ルートの名前空間にある。対象がチームフォルダ側の
+    // ソースでも、個人領域へ書く時は対象側の名前空間を使わない（チームの最上位へ
+    // 管理フォルダを作ろうとして no_write_permission で断られていた）。
+    const personalNamespaceKind = connectedNamespaceKind || namespaceKind;
     if (options?.personalOnly) {
       return dropboxAdapters.createPersonalAdapter({
         accountBoundary: connectedRootPath || rootPath,
-        namespaceKind,
+        namespaceKind: personalNamespaceKind,
       });
     }
     const classification = _classifyRoot(rootPath);
@@ -3604,7 +3611,7 @@
     }
     return dropboxAdapters.createPersonalAdapter({
       accountBoundary: connectedRootPath || rootPath,
-      namespaceKind,
+      namespaceKind: personalNamespaceKind,
     });
   }
 
@@ -5396,6 +5403,10 @@
     }
   }
 
+  // 全階層の一覧を覚えておく上限。超えると毎回最初から読み直す（2万件だと21,000件のソースフォルダで
+  // 取り込み中に42ページを読み直していた、2026-12-03）。
+  const REFERENCE_SNAPSHOT_MAX_ENTRIES = 100000;
+
   function readFolderSnapshot(key) {
     return folderSnapshotTransaction('readonly', store => {
       const request = store.get(key);
@@ -6748,7 +6759,7 @@
       if (!isCurrent()) throw new Error('参照の照合中にDropboxの保存先が変更されました');
       if (key && snapshot.cursor) {
         const saved = { cursor: snapshot.cursor, entries: snapshot.entries, touched: snapshot.touched };
-        const canCache = fromCursor !== undefined && saved.entries.length <= 20000
+        const canCache = fromCursor !== undefined && saved.entries.length <= REFERENCE_SNAPSHOT_MAX_ENTRIES
           && (!cache.has(key) || cache.get(key) === inMemory);
         const next = canCache ? { snapshot: saved, persisted } : null;
         if (next) {
@@ -6759,7 +6770,7 @@
         // An empty continuation still authenticates the existing rows. Keep
         // its newer cursor without reserializing the full catalog to disk.
         if (!inMemory || snapshot.delta?.length !== 0) {
-          void writeFolderSnapshot(key, persisted, saved.entries.length <= 20000 ? saved : null, isCurrent).then(written => {
+          void writeFolderSnapshot(key, persisted, saved.entries.length <= REFERENCE_SNAPSHOT_MAX_ENTRIES ? saved : null, isCurrent).then(written => {
             if (written && next && cache.get(key) === next) next.persisted = saved;
           });
         }
@@ -17580,7 +17591,8 @@ async function _relocationVersionCandidates(adapter, kind, scopeKey, accountId, 
   let cursor = '';
   const cursors = new Set();
   do {
-    const page = await adapter.listDocumentHeaders(kind, cursor ? { cursor, limit: 200 } : { limit: 200 });
+    // 移動のたびに読むので、1回で多く読む（200件ずつだと3,000件で約20回の通信になり移動が遅かった、2026-12-03）
+    const page = await adapter.listDocumentHeaders(kind, cursor ? { cursor, limit: 2000 } : { limit: 2000 });
     if (!page || !Array.isArray(page.entries) || (!page.complete && !page.cursor)) return null;
     headers.push(...page.entries);
     if (page.complete) break;
@@ -19492,7 +19504,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         }
         stages?.mark('ファイルの書き込み', `${Math.round(uploadBytes.length / 1024)}KB`);
         identity = await imageAftercare.record(
-          provider, targetPath, uploadBytes, { source: 'upload-file', prepared },
+          provider, targetPath, uploadBytes, { source: 'upload-file', prepared, backgroundAfterMs: 1500 },
         );
         stages?.mark('画像の記録', identity?.aftercare_pending ? `後片付けを保留: ${identity.pending_reason || ''}` : '');
       } else {
@@ -19774,7 +19786,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         }
       }
       const identity = await imageAftercare.record(
-        provider, targetPath, screenshotBytes, { source: 'annotation-screenshot', prepared },
+        provider, targetPath, screenshotBytes, { source: 'annotation-screenshot', prepared, backgroundAfterMs: 1500 },
       );
       return {
         ok: true, path: targetPath,
@@ -23249,7 +23261,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         }
       }
       const identity = prepared ? await identityAftercare.record(
-        provider, path, bytes, { source: 'media-upload-attachment', prepared },
+        provider, path, bytes, { source: 'media-upload-attachment', prepared, backgroundAfterMs: 1500 },
       ) : null;
       await _registerCloudAttachmentFolder(target);
       const pixel = await _imagePixelSize(bytes, kind);
@@ -23289,7 +23301,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       }
     }
     const identity = await identityAftercare.record(
-      provider, src, bytes, { source: 'media-upload-blob', prepared },
+      provider, src, bytes, { source: 'media-upload-blob', prepared, backgroundAfterMs: 1500 },
     );
     return jsonResponse({
       ok: true,
@@ -23380,7 +23392,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       }
     }
     const identity = prepared && identityAftercare?.record
-      ? await identityAftercare.record(provider, path, bytes, { source: 'pasted-media', prepared })
+      ? await identityAftercare.record(provider, path, bytes, { source: 'pasted-media', prepared, backgroundAfterMs: 1500 })
       : null;
     return jsonResponse({
       ok: true,
@@ -26705,6 +26717,8 @@ let _statusProgressIdleTimer = 0;
 function _isStatusProgressMessage(text, isError, options) {
   if (options?.progress === true) return true;
   if (options?.progress === false || isError || !text) return false;
+  // 「12 件選択中」などの状態の知らせは処理ではない（選択しただけで処理パネルに出ていた、2026-12-03）
+  if (/選択中$/.test(text.trim())) return false;
   const core = text.replace(_STATUS_PROGRESS_ELLIPSIS_RE, '');
   if (core !== text) return /中|して(?:い|お)|ています|ており|準備/.test(core);
   return /中(?:です)?$/.test(text);
@@ -31687,6 +31701,16 @@ if (typeof window !== 'undefined') {
           trace.stage(current.name, current.stage, reason);
         }
       },
+      // 処理中に出す短い状況（経過秒数・通信の回数・Dropboxの順番待ち・一番多く読んでいるフォルダ）
+      liveHint: function () {
+        const parts = [`${Math.round((now() - startedAt) / 1000)}秒`, `通信${callCount}回`];
+        const queue = window.MeldexDropboxAuth?.queueStats?.();
+        if (queue && queue.queued > 0) parts.push(`Dropboxの順番待ち${queue.queued}件`);
+        let top = null;
+        listings.forEach(function (row, key) { if (!top || row.pages > top.pages) top = { key: key, pages: row.pages }; });
+        if (top && top.pages >= 3) parts.push(`一覧を読んでいるフォルダ ${String(top.key).split('/').slice(-2).join('/')} ${top.pages}ページ`);
+        return parts.join('・');
+      },
       details: function () {
         // 見出しは最初の行だけに付ける（コピーした時に同じ見出しが並ばないように）
         return trace.finish().lines.map(function (line, index) { return { stage: index ? '' : '調査用の記録', message: line }; });
@@ -31694,9 +31718,14 @@ if (typeof window !== 'undefined') {
     };
     active.add(trace);
     // 同じ段階が10秒を超えたら、経過秒数を5秒ごとに出す（止まっていないかが分かるように）
-    if (onStage) {
+    const onLive = options && typeof options.onLive === 'function' ? options.onLive : null;
+    if (onStage || onLive) {
       ticker = setInterval(function () {
-        if (finished || !current) return;
+        // 段階の印が無い処理（移動など）は、10秒を過ぎたら通信の状況を5秒ごとに出す
+        if (!finished && onLive && now() - startedAt >= 10000) {
+          try { onLive(trace.liveHint()); } catch (_) {}
+        }
+        if (finished || !current || !onStage) return;
         const elapsed = now() - current.at;
         if (elapsed >= 10000) {
           try { onStage(current.name, `${current.stage}・${Math.round(elapsed / 1000)}秒`); } catch (_) {}

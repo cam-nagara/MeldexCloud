@@ -1,3 +1,5 @@
+        const next = ((index % items.length) + items.length) % items.length;
+        items[next].focus();
       };
       const closeMenu = (restoreFocus = false) => {
         document.removeEventListener('pointerdown', onGlobalPointerDown, true);
@@ -896,4 +898,3 @@ function initStandaloneMarkup(container, getTargetPath) {
       _saReportSaveFailure(error, message);
       return null;
     }
-  }
