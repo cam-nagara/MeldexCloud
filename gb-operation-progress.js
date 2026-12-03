@@ -546,8 +546,11 @@
     }
   }
 
-  function begin(label) {
+  // options.onStage(ファイル名, 段階名): 段階が進むたびに呼ぶ（処理パネルへ今の段階を出すため。
+  // 0%のまま何分も何も表示されなかった、2026-12-03）。
+  function begin(label, options) {
     ensureObserver();
+    const onStage = options && typeof options.onStage === 'function' ? options.onStage : null;
     const startedAt = now();
     const files = [];
     const routes = new Map();
@@ -556,6 +559,10 @@
     let callMs = 0;
     let slowest = null;
     let finished = null;
+    let lastFileEnd = 0;
+    const failures = [];
+    const listings = new Map();
+    const notes = [];
     const trace = {
       label: String(label || '取り込み'),
       startedAt: startedAt,
@@ -574,8 +581,33 @@
         }
         if (!slowest || ms > slowest.ms) slowest = { route: route, ms: ms, status: status };
       },
+      // 断られた通信の行き先（どの場所への書き込みが拒否されたか）。「まだ無い」は通常の応答なので除く。
+      failure: function (route, path, status, detail) {
+        if (finished || failures.length >= 12) return;
+        failures.push({ route: String(route || ''), path: String(path || ''), status: status, detail: String(detail || '').slice(0, 160) });
+      },
+      note: function (line) { if (!finished && notes.length < 12) notes.push(String(line || '')); },
+      // デスクトップ版の本体が返した段階の時間を、そのファイルの行として足す
+      serverFile: function (name, stages) {
+        if (finished) return;
+        const row = trace.file(name);
+        row.stages = stages.slice(0, 20).map(function (stage) {
+          return { name: String(stage?.name || ''), ms: Math.max(0, Number(stage?.ms) || 0), note: String(stage?.note || '').slice(0, 160) };
+        });
+        row.done = true;
+      },
+      listing: function (path, recursive, entries, caller) {
+        if (finished) return;
+        const key = path + (recursive ? '（全階層）' : '');
+        const row = listings.get(key) || { pages: 0, entries: 0, callers: new Map() };
+        row.pages += 1;
+        row.entries += Math.max(0, Number(entries) || 0);
+        if (caller) row.callers.set(caller, (row.callers.get(caller) || 0) + 1);
+        listings.set(key, row);
+      },
       file: function (name) {
-        const row = { name: String(name || 'ファイル'), stages: [], last: now(), done: false };
+        // 最初の段階には、保存の処理へ届くまでの時間（保存前の確認など）も含める
+        const row = { name: String(name || 'ファイル'), stages: [], last: lastFileEnd || startedAt, done: false };
         files.push(row);
         return row;
       },
@@ -594,6 +626,7 @@
           if (!row.done) parts.push(`ここから先へ進まないまま ${seconds(now() - row.last)}`);
           lines.push(`${row.name}: ${parts.join(' → ')}`);
         });
+        notes.forEach(function (line) { lines.push(line); });
         const byTime = Array.from(routes.entries()).sort(function (a, b) { return b[1].ms - a[1].ms; }).slice(0, 8);
         if (byTime.length) {
           lines.push('通信の内訳: ' + byTime.map(function (pair) { return `${pair[0]} ${pair[1].count}回 ${seconds(pair[1].ms)}`; }).join('、'));
@@ -602,13 +635,30 @@
           lines.push('200以外の応答（409の多くは「まだ無い」等の通常の応答）: '
             + Array.from(statuses.entries()).map(function (pair) { return `${pair[0]}×${pair[1]}`; }).join('、'));
         }
+        Array.from(listings.entries()).sort(function (a, b) { return b[1].pages - a[1].pages; }).slice(0, 6).forEach(function (pair) {
+          const callers = Array.from(pair[1].callers.entries()).sort(function (a, b) { return b[1] - a[1]; }).slice(0, 2)
+            .map(function (item) { return `${item[0]}（${item[1]}回）`; }).join('、');
+          lines.push(`一覧を読んだフォルダ: ${pair[0]} ${pair[1].pages}ページ・${pair[1].entries}件${callers ? `・呼び出し元 ${callers}` : ''}`);
+        });
+        failures.forEach(function (item) {
+          lines.push(`断られた通信: ${item.route} ${item.path || '（場所なし）'}（${item.status || '応答なし'} ${item.detail}）`);
+        });
         if (slowest) {
           const answer = slowest.status === null ? '' : `（応答 ${slowest.status || 'なし'}）`;
           lines.push(`一番長い通信: ${slowest.route} ${seconds(slowest.ms)}${answer}`);
         }
-        // 「遅かった」は時間だけで決める（通常の409で毎回記録が残らないように）。Dropboxを使わない取り込みは対象外。
-        finished = { totalMs: total, callCount: callCount, slow: total >= 8000 && (files.length > 0 || callCount > 0), lines: lines };
+        // 記録を残すのは、遅かった時と、書き込みなどを断られた時（「まだ無い」等の通常の409は数えない）。
+        // 取り込み自体は成功しても、画像の記録が断られると後片付けが溜まり続けるので残す（2026-12-03）。
+        // Dropboxを使わない取り込みは対象外。
+        finished = { totalMs: total, callCount: callCount,
+          // Dropboxと通信しないデスクトップ版は3秒で「遅い」とする（通常は0.3秒以内で終わる）
+          slow: (total >= (callCount > 0 ? 8000 : 3000) && (files.length > 0 || callCount > 0)) || failures.length > 0, lines: lines };
         return finished;
+      },
+      fileDone: function () { lastFileEnd = now(); },
+      stage: function (name, stageName) {
+        if (!onStage || finished) return;
+        try { onStage(String(name || ''), String(stageName || '')); } catch (_) {}
       },
       details: function () {
         // 見出しは最初の行だけに付ける（コピーした時に同じ見出しが並ばないように）
@@ -619,9 +669,19 @@
     return trace;
   }
 
+  // 保存の処理が付ける段階の印（終わった段階）から、次に進む段階の表示名を引く。
+  const NEXT_STAGE = {
+    '受け付けと保存前の確認': '前の取り込みの後片付け',
+    '前の取り込みの後片付け': '保存先と名前の確認',
+    '保存先と名前の確認': 'ファイルの書き込みの準備',
+    '画像の記録の準備': 'ファイルの書き込み',
+    'ファイルの書き込み': '画像の記録',
+  };
+
   // Cloud版の保存処理が呼ぶ。取り込み中の記録（同時に複数あればすべて）へ、ファイルごとの段階の時間を足す。
   function fileStages(name) {
-    const rows = Array.from(active).map(function (trace) { return trace.file(name); });
+    const traces = Array.from(active);
+    const rows = traces.map(function (trace) { return trace.file(name); });
     return {
       mark: function (stage, note) {
         const at = now();
@@ -629,10 +689,55 @@
           row.stages.push({ name: String(stage || ''), ms: at - row.last, note: String(note || '') });
           row.last = at;
         });
+        // 終わった段階の次を知らせる（印は段階の終わりに付くので、次に進む段階を表示する）
+        const next = NEXT_STAGE[String(stage || '')];
+        if (next) traces.forEach(function (trace) { trace.stage(name, next); });
       },
-      done: function () { rows.forEach(function (row) { row.done = true; }); },
+      done: function () { rows.forEach(function (row) { row.done = true; }); active.forEach(function (trace) { trace.fileDone(); }); },
     };
   }
 
-  window.MeldexIntakeTrace = { begin: begin, fileStages: fileStages };
+  // 呼び出し元を、接続部品・記録部品の外の関数名3つまでで表す（ファイルの場所や中身は含めない）。
+  const OWN_FRAMES = /gb-dropbox-auth|gb-operation-progress|MeldexIntakeTrace|noteListing|_noteFolderListing|apiRpc|_rpc\b|Promise|new Promise/;
+  function callerOf(stack) {
+    const names = [];
+    String(stack || '').split(/\r?\n/).slice(1).forEach(function (line) {
+      if (names.length >= 3 || OWN_FRAMES.test(line)) return;
+      const match = line.match(/at (?:async )?([^\s(]+) \(/);
+      if (!match) return;
+      const name = match[1].replace(/^Object\./, '');
+      if (name && name.charAt(0) !== '<' && names[names.length - 1] !== name) names.push(name);
+    });
+    return names.join(' ← ');
+  }
+
+  // Dropboxの一覧（続きを含む）を読むたびに接続部品が呼ぶ（取り込み中だけ記録する）。
+  function noteListing(path, recursive, entries) {
+    if (!active.size) return;
+    const caller = callerOf(new Error().stack);
+    active.forEach(function (trace) { trace.listing(String(path || '/'), !!recursive, entries, caller); });
+  }
+
+  // Dropboxとの通信が断られた時に接続部品が呼ぶ（取り込み中だけ記録する）。
+  function noteFailure(route, path, status, detail) {
+    if (!active.size || /^(?:path(?:_lookup)?\/)?not_found(?:\/|$)/i.test(String(detail || ''))) return;
+    active.forEach(function (trace) { trace.failure(route, path, status, detail); });
+  }
+
+  // デスクトップ版の取り込みの応答（ファイルごとの段階・本体側の合計）を、取り込み中の記録へ足す。
+  function noteServerResults(files, results, server, roundTripMs) {
+    if (!active.size || !Array.isArray(results)) return;
+    active.forEach(function (trace) {
+      results.forEach(function (item, index) {
+        if (Array.isArray(item?.intake_stages)) trace.serverFile(files[index]?.name || item?.name || 'ファイル', item.intake_stages);
+      });
+      if (server && typeof server.total_ms === 'number') {
+        const waited = Math.max(0, (Number(roundTripMs) || 0) - server.total_ms);
+        trace.note(`本体側の処理 ${seconds(server.total_ms)}（取り込みの通知 ${seconds(server.notify_ms)}）・送信と順番待ち ${seconds(waited)}`);
+      }
+    });
+  }
+
+  window.MeldexIntakeTrace = { begin: begin, fileStages: fileStages, noteFailure: noteFailure, noteListing: noteListing, noteServerResults: noteServerResults,
+    isActive: function () { return active.size > 0; } };
 })();

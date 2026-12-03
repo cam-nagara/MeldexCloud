@@ -1,7 +1,3 @@
-        await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
-        if (destFolder === _dirname(sourcePath)) {
-          if (expectedProviderId) {
-            const unchangedFresh = await statMovePath(provider, sourcePath);
             requireExpectedSource(expectedProviderId, String(unchangedFresh?.meta?.id || unchangedFresh?.meta?.provider_id || ''));
           }
           return {
@@ -898,3 +894,7 @@
           await _directoryHandle(provider, _dirname(sidecarPath), true);
           await _moveEntry(provider, sidecarTrashPath, sidecarPath);
           await _rewriteCsvSidecarSource(provider, sidecarPath, originalPath);
+        });
+      }
+      await _runPathMutationHooksSafe({
+        action: 'restore', oldPath: trashPath, newPath: originalPath,

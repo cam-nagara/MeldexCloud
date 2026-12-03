@@ -1201,6 +1201,24 @@
     }
   }
 
+  // 一覧の続き（list_folder/continue）は場所を持たないので、応答の続き番号からどのフォルダの続きかを覚えておき、
+  // 取り込み中なら調査用の記録へ「どのフォルダを何ページ読んだか」を渡す（2026-12-03: 1回の取り込みで
+  // 続き読みが106回あり、どのフォルダかが分からなかった）。続き番号そのものは記録しない。
+  const _listingCursorFolders = new Map();
+  function _noteFolderListing(route, body, payload) {
+    if (route !== 'files/list_folder' && route !== 'files/list_folder/continue') return;
+    try {
+      const folder = route === 'files/list_folder'
+        ? { path: String(body?.path || '/') || '/', recursive: body?.recursive === true }
+        : (_listingCursorFolders.get(String(body?.cursor || '')) || { path: '（場所の分からない続き）', recursive: false });
+      if (payload?.cursor && payload.has_more) {
+        _listingCursorFolders.set(String(payload.cursor), folder);
+        while (_listingCursorFolders.size > 300) _listingCursorFolders.delete(_listingCursorFolders.keys().next().value);
+      }
+      window.MeldexIntakeTrace?.noteListing?.(folder.path, folder.recursive, Array.isArray(payload?.entries) ? payload.entries.length : 0);
+    } catch (_) {}
+  }
+
   async function apiRpc(route, body, options) {
     if (route === 'files/get_metadata' || route === 'files/list_folder') await _guardMissingRead(body?.path, options);
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -1221,6 +1239,7 @@
         try {
           payload = await response.json();
         } catch {}
+        _noteFolderListing(route, body, payload);
         return payload;
       }
       if (response.status === 401 && attempt === 0 && await _refreshAfterUnauthorized()) {
@@ -1229,6 +1248,8 @@
       const detail = await _readDropboxError(response);
       if (response.status === 401 && !_sessionBroker()?.isManaged?.(_sessionBroker()?.session?.())) await clearSession();
       if (response.status === 409 && /^path\/not_found(?:\/|$)/i.test(String(detail))) _invalidateReadFolders(body?.path, options);
+      // 取り込み中なら、断られた通信の行き先を調査用の記録へ残す（中身・鍵は渡さない）
+      try { window.MeldexIntakeTrace?.noteFailure?.(route, String(body?.path || body?.commit?.path || ''), response.status, detail); } catch (_) {}
       throw Object.assign(new Error(String(detail)), {
         httpStatus: response.status, dropboxRoute: route,
         dropboxPath: String(body?.path || ''), namespaceKind: options?.namespaceKind || 'home',
@@ -1349,6 +1370,8 @@
       const detail = await _readDropboxError(response);
       if (response.status === 401 && !_sessionBroker()?.isManaged?.(_sessionBroker()?.session?.())) await clearSession();
       if (response.status === 409 && /^path\/not_found(?:\/|$)/i.test(String(detail))) _invalidateReadFolders(arg?.path, options);
+      // 取り込み中なら、断られた通信の行き先を調査用の記録へ残す（中身・鍵は渡さない）
+      try { window.MeldexIntakeTrace?.noteFailure?.(route, String(arg?.path || arg?.commit?.path || ''), response.status, detail); } catch (_) {}
       throw Object.assign(new Error(String(detail)), {
         httpStatus: response.status, dropboxRoute: route,
         dropboxPath: String(arg?.path || ''), namespaceKind: options?.namespaceKind || 'home',

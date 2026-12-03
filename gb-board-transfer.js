@@ -511,7 +511,11 @@
         const progress = global.MeldexImportProgress;
         const progressToken = progress?.beginOperation?.('ボードへファイルを取り込み中', uploadQueue.length,
           { delayMs: 0, kind: 'external-file-intake' });
-        const trace = global.MeldexIntakeTrace?.begin?.('ボードへの取り込み');
+        // 今どの段階かを処理パネルへ出す（0%のまま何分も何も表示されなかった、2026-12-03）
+        const trace = global.MeldexIntakeTrace?.begin?.('ボードへの取り込み', {
+          onStage: (name, stage) => progress?.updateOperation?.(0,
+            `ボードへファイルを取り込み中（${name}: ${stage}）`, progressToken),
+        });
         const failures = [];
         try {
           uploaded = await dnd.uploadFiles(
@@ -530,6 +534,7 @@
           });
           const traced = trace?.finish?.();
           const keepTrace = !!traced && (failures.length > 0 || traced.slow);
+          progress?.updateOperation?.(uploadQueue.length - failures.length, 'ボードへファイルを取り込み中', progressToken);
           progress?.finishOperation?.(progressToken, {
             failed: failures.length,
             summary: `${uploadQueue.length - failures.length}件保存・${failures.length}件失敗`,

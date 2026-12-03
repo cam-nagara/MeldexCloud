@@ -1,7 +1,3 @@
-        });
-      }
-      await _runPathMutationHooksSafe({
-        action: 'restore', oldPath: trashPath, newPath: originalPath,
         isFolder: source.kind === 'directory',
       }, warnings);
       await _runPostMutationStep(warnings, 'trash-metadata', async () => {

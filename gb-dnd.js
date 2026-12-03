@@ -1337,6 +1337,7 @@ const MeldexDnD = (() => {
         import_batch_id: options?.batchId || '',
       }),
     });
+    window.MeldexIntakeTrace?.noteServerResults?.([file], [response || {}], null, 0);
     return response?.ok && response.path
       ? { ...response, ok: true }
       : { ok: false, name: file.name || 'file', error: 'ファイルを保存できませんでした' };
@@ -1344,9 +1345,48 @@ const MeldexDnD = (() => {
 
   // Local desktop sends raw multipart bytes.  The legacy data-URL transport is
   // retained only for Cloud/PWA adapters that do not expose the local endpoint.
+  // 取り込み元ごとの処理名（処理パネルと調査用の記録の見出し）
+  const INTAKE_LABELS = {
+    'note-drop': 'ノートへファイルを取り込み中', 'note-paste': 'ノートへ貼り付けたファイルを保存中',
+    'note-standalone-drop': 'ノートへファイルを取り込み中', 'outliner-drop': 'フォルダツリーへファイルを取り込み中',
+    'folder-drop': 'フォルダへファイルを取り込み中', 'chat-drop': 'チャットへファイルを取り込み中',
+    'chat-attachment': 'チャットの添付を保存中', 'team-chat-attachment': 'チャットの添付を保存中',
+  };
+
+  // 取り込み（ノート・フォルダツリー・チャット等）を調査用の記録で包む。ボードやフォルダのように呼び出し側が
+  // 記録を始めている時はそちらへ載るので、ここでは始めない。0.8秒以内に終われば処理パネルにも出さない。
+  // 失敗した時・遅かった時・Dropboxに断られた時だけ、詳しい結果に記録を残す（2026-12-03）。
   async function uploadFiles(rawFiles, parentPath, options = {}) {
     const files = Array.from(rawFiles || []).filter(Boolean);
     if (!files.length) return [];
+    const intake = window.MeldexIntakeTrace;
+    if (!intake?.begin || intake.isActive?.()) return uploadFilesTraced(files, parentPath, options);
+    const progress = window.MeldexImportProgress;
+    const title = INTAKE_LABELS[String(options.source || '')] || 'ファイルを取り込み中';
+    const token = progress?.beginOperation?.(title, files.length, { delayMs: 800, kind: 'external-file-intake' });
+    const trace = intake.begin(title, {
+      onStage: (name, stage) => progress?.updateOperation?.(0, `${title}（${name}: ${stage}）`, token),
+    });
+    let results = [];
+    try {
+      results = await uploadFilesTraced(files, parentPath, options);
+      return results;
+    } finally {
+      const failures = files.map((file, index) => (results[index]?.ok ? null
+        : { name: file.name || 'ファイル', error: String(results[index]?.error || '保存先の応答がありません') })).filter(Boolean);
+      const traced = trace.finish();
+      const keep = failures.length > 0 || traced.slow;
+      progress?.updateOperation?.(files.length - failures.length, title, token);
+      progress?.finishOperation?.(token, {
+        failed: failures.length,
+        summary: `${files.length - failures.length}件保存・${failures.length}件失敗`,
+        details: keep ? [...failures, ...trace.details()] : failures,
+        ...(keep && !failures.length ? { dismissMs: 120000 } : {}),
+      });
+    }
+  }
+
+  async function uploadFilesTraced(files, parentPath, options = {}) {
     const embeddedSources = new Set([
       'note-drop', 'note-paste', 'note-standalone-drop',
       'board-drop', 'board-background', 'board-image-link', 'callout-icon',
@@ -1374,6 +1414,7 @@ const MeldexDnD = (() => {
     body.append('import_batch_id', String(options.batchId || ''));
     files.forEach(file => body.append('files', file, file.name || 'file'));
     let response;
+    const sentAt = performance.now();
     try {
       response = await apiFetch('/upload-files', {
         method: 'POST',
@@ -1391,6 +1432,7 @@ const MeldexDnD = (() => {
       }));
     }
     const results = Array.isArray(response?.files) ? response.files : [];
+    window.MeldexIntakeTrace?.noteServerResults?.(files, results, response?.intake_server, performance.now() - sentAt);
     return files.map((file, index) => results[index] || {
       ok: false,
       index,

@@ -72,6 +72,7 @@
     _fileStats,
     _validateItemName,
     _pathExists,
+    _uniqueUploadName,
     _uniqueName,
     _moveConflictName,
     _writeBytes,
@@ -897,4 +898,3 @@
       const intent = record?.intent;
       if (record?.operation !== _CLOUD_MOVE_OPERATION || intent?.aftercare_deferred !== true
           || !['prepared', 'awaiting_proof'].includes(record.state) || !intent.provider_id) continue;
-      _rememberPendingMove(record.operation_id, scope || record.scope_id, intent);

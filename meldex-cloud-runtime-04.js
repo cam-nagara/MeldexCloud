@@ -2046,6 +2046,24 @@
     }
   }
 
+  // 一覧の続き（list_folder/continue）は場所を持たないので、応答の続き番号からどのフォルダの続きかを覚えておき、
+  // 取り込み中なら調査用の記録へ「どのフォルダを何ページ読んだか」を渡す（2026-12-03: 1回の取り込みで
+  // 続き読みが106回あり、どのフォルダかが分からなかった）。続き番号そのものは記録しない。
+  const _listingCursorFolders = new Map();
+  function _noteFolderListing(route, body, payload) {
+    if (route !== 'files/list_folder' && route !== 'files/list_folder/continue') return;
+    try {
+      const folder = route === 'files/list_folder'
+        ? { path: String(body?.path || '/') || '/', recursive: body?.recursive === true }
+        : (_listingCursorFolders.get(String(body?.cursor || '')) || { path: '（場所の分からない続き）', recursive: false });
+      if (payload?.cursor && payload.has_more) {
+        _listingCursorFolders.set(String(payload.cursor), folder);
+        while (_listingCursorFolders.size > 300) _listingCursorFolders.delete(_listingCursorFolders.keys().next().value);
+      }
+      window.MeldexIntakeTrace?.noteListing?.(folder.path, folder.recursive, Array.isArray(payload?.entries) ? payload.entries.length : 0);
+    } catch (_) {}
+  }
+
   async function apiRpc(route, body, options) {
     if (route === 'files/get_metadata' || route === 'files/list_folder') await _guardMissingRead(body?.path, options);
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -2066,6 +2084,7 @@
         try {
           payload = await response.json();
         } catch {}
+        _noteFolderListing(route, body, payload);
         return payload;
       }
       if (response.status === 401 && attempt === 0 && await _refreshAfterUnauthorized()) {
@@ -2074,6 +2093,8 @@
       const detail = await _readDropboxError(response);
       if (response.status === 401 && !_sessionBroker()?.isManaged?.(_sessionBroker()?.session?.())) await clearSession();
       if (response.status === 409 && /^path\/not_found(?:\/|$)/i.test(String(detail))) _invalidateReadFolders(body?.path, options);
+      // 取り込み中なら、断られた通信の行き先を調査用の記録へ残す（中身・鍵は渡さない）
+      try { window.MeldexIntakeTrace?.noteFailure?.(route, String(body?.path || body?.commit?.path || ''), response.status, detail); } catch (_) {}
       throw Object.assign(new Error(String(detail)), {
         httpStatus: response.status, dropboxRoute: route,
         dropboxPath: String(body?.path || ''), namespaceKind: options?.namespaceKind || 'home',
@@ -2194,6 +2215,8 @@
       const detail = await _readDropboxError(response);
       if (response.status === 401 && !_sessionBroker()?.isManaged?.(_sessionBroker()?.session?.())) await clearSession();
       if (response.status === 409 && /^path\/not_found(?:\/|$)/i.test(String(detail))) _invalidateReadFolders(arg?.path, options);
+      // 取り込み中なら、断られた通信の行き先を調査用の記録へ残す（中身・鍵は渡さない）
+      try { window.MeldexIntakeTrace?.noteFailure?.(route, String(arg?.path || arg?.commit?.path || ''), response.status, detail); } catch (_) {}
       throw Object.assign(new Error(String(detail)), {
         httpStatus: response.status, dropboxRoute: route,
         dropboxPath: String(arg?.path || ''), namespaceKind: options?.namespaceKind || 'home',
@@ -11151,6 +11174,33 @@
     return !!(await _resolveEntryHandle(provider, relativePath));
   }
 
+  // 取り込み（/upload-file）で、同名があれば「名前_1」「名前_2」…の空いている名前を返す。
+  // 空き番号はフォルダの一覧（1回）から手元で決め、決めた名前だけを確かめる。1件ずつ問い合わせると、
+  // ブラウザから保存した画像（たいてい images.png）をボードへ貼るほど通信が増え、Cloudで取り込みが
+  // 何分も終わらなかった（2026-12-03）。ロックの確認と保存の両方が同じ名前を求めるので共通にする。
+  async function _uniqueUploadName(provider, targetDir, fileName) {
+    if (!await _pathExists(provider, _joinPath(targetDir, fileName))) return fileName;
+    const split = _splitNameAndExt(fileName);
+    const taken = new Set([fileName.toLowerCase()]);
+    try {
+      for (const entry of await _listDirectoryEntries(provider, targetDir)) {
+        taken.add(String(entry?.name || '').toLowerCase());
+      }
+    } catch (error) {
+      console.warn('[upload-file] 同名確認の一覧を読めませんでした:', error);
+    }
+    let counter = 1;
+    for (let attempt = 0; attempt <= 12; attempt += 1) {
+      while (taken.has(`${split.stem}_${counter}${split.ext}`.toLowerCase())) counter += 1;
+      const candidate = `${split.stem}_${counter}${split.ext}`;
+      if (!await _pathExists(provider, _joinPath(targetDir, candidate))) return candidate;
+      taken.add(candidate.toLowerCase());
+      // 一覧が古い・読めなかった時も問い合わせを数回で打ち切り、重ならない番号へ飛ばす。
+      if (attempt === 4) counter = Date.now();
+    }
+    throw new Error('同じ名前のファイルが多く、保存する名前を決められませんでした');
+  }
+
   async function _uniqueName(provider, baseDirPath, name, ext) {
     const baseDir = _normalizeFolderPath(baseDirPath);
     const safeName = String(name || '');
@@ -12274,6 +12324,7 @@
     _fileStats,
     _validateItemName,
     _pathExists,
+    _uniqueUploadName,
     _uniqueName,
     _moveConflictName,
     _writeBytes,
@@ -19160,14 +19211,8 @@
     const targetDir = _normalizeFolderPath(url.searchParams.get('path') || body?.dir || '');
     const rawName = String(body?.filename || body?.name || 'file').split(/[\\/]/).pop();
     const fileName = _validateItemName(rawName || 'file', 'filename');
-    const split = _splitNameAndExt(fileName);
-    let targetName = fileName;
-    let targetPath = _joinPath(targetDir, targetName);
-    for (let counter = 1; await _pathExists(provider, targetPath); counter += 1) {
-      targetName = `${split.stem}_${counter}${split.ext}`;
-      targetPath = _joinPath(targetDir, targetName);
-    }
-    return targetPath;
+    // 保存側と同じ決め方（一覧1回＋決めた名前だけ確認）。1件ずつの問い合わせで取り込みが終わらなかった（2026-12-03）。
+    return _joinPath(targetDir, await internals._uniqueUploadName(provider, targetDir, fileName));
   }
 
   async function _guardRename(provider, body) {
@@ -37513,6 +37558,7 @@
     _fileStats,
     _validateItemName,
     _pathExists,
+    _uniqueUploadName,
     _uniqueName,
     _moveConflictName,
     _writeBytes,
@@ -42982,7 +43028,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       }
       // 調査用の記録（取り込み中だけ）。段階ごとの時間を処理パネルの詳しい結果へ載せる。
       const stages = window.MeldexIntakeTrace?.fileStages?.(String(body?.filename || body?.name || 'ファイル').split(/[\\/]/).pop());
-      stages?.mark('受け付け');
+      stages?.mark('受け付けと保存前の確認');
       const drainedIdentity = await imageAftercare.drainPrepared(provider, null, '', { waitMs: 3000 });
       stages?.mark('前の取り込みの後片付け',
         `溜まっていた${drainedIdentity.scanned || 0}件・進めた${drainedIdentity.completed || 0}件・進められなかった${drainedIdentity.blocked || 0}件`
@@ -42996,13 +43042,8 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       if (targetDir === 'Meldexファイル') await _directoryHandle(provider, targetDir, true);
       const rawName = String(body?.filename || body?.name || 'file').split(/[\\/]/).pop();
       const fileName = _validateItemName(rawName || 'file', 'filename');
-      const split = _splitNameAndExt(fileName);
-      let targetName = fileName;
-      let targetPath = _joinPath(targetDir, targetName);
-      for (let counter = 1; await _pathExists(provider, targetPath); counter += 1) {
-        targetName = `${split.stem}_${counter}${split.ext}`;
-        targetPath = _joinPath(targetDir, targetName);
-      }
+      const targetName = await _uniqueUploadName(provider, targetDir, fileName);
+      const targetPath = _joinPath(targetDir, targetName);
       stages?.mark('保存先と名前の確認', targetName !== fileName ? `同名があるため ${targetName}` : '');
       if (_isProductionFolderNotePath(targetPath)) {
         throw new Error('制作管理の列定義ファイルは汎用アップロードから変更できません');
@@ -66620,8 +66661,11 @@ if (typeof window !== 'undefined') {
     }
   }
 
-  function begin(label) {
+  // options.onStage(ファイル名, 段階名): 段階が進むたびに呼ぶ（処理パネルへ今の段階を出すため。
+  // 0%のまま何分も何も表示されなかった、2026-12-03）。
+  function begin(label, options) {
     ensureObserver();
+    const onStage = options && typeof options.onStage === 'function' ? options.onStage : null;
     const startedAt = now();
     const files = [];
     const routes = new Map();
@@ -66630,6 +66674,10 @@ if (typeof window !== 'undefined') {
     let callMs = 0;
     let slowest = null;
     let finished = null;
+    let lastFileEnd = 0;
+    const failures = [];
+    const listings = new Map();
+    const notes = [];
     const trace = {
       label: String(label || '取り込み'),
       startedAt: startedAt,
@@ -66648,8 +66696,33 @@ if (typeof window !== 'undefined') {
         }
         if (!slowest || ms > slowest.ms) slowest = { route: route, ms: ms, status: status };
       },
+      // 断られた通信の行き先（どの場所への書き込みが拒否されたか）。「まだ無い」は通常の応答なので除く。
+      failure: function (route, path, status, detail) {
+        if (finished || failures.length >= 12) return;
+        failures.push({ route: String(route || ''), path: String(path || ''), status: status, detail: String(detail || '').slice(0, 160) });
+      },
+      note: function (line) { if (!finished && notes.length < 12) notes.push(String(line || '')); },
+      // デスクトップ版の本体が返した段階の時間を、そのファイルの行として足す
+      serverFile: function (name, stages) {
+        if (finished) return;
+        const row = trace.file(name);
+        row.stages = stages.slice(0, 20).map(function (stage) {
+          return { name: String(stage?.name || ''), ms: Math.max(0, Number(stage?.ms) || 0), note: String(stage?.note || '').slice(0, 160) };
+        });
+        row.done = true;
+      },
+      listing: function (path, recursive, entries, caller) {
+        if (finished) return;
+        const key = path + (recursive ? '（全階層）' : '');
+        const row = listings.get(key) || { pages: 0, entries: 0, callers: new Map() };
+        row.pages += 1;
+        row.entries += Math.max(0, Number(entries) || 0);
+        if (caller) row.callers.set(caller, (row.callers.get(caller) || 0) + 1);
+        listings.set(key, row);
+      },
       file: function (name) {
-        const row = { name: String(name || 'ファイル'), stages: [], last: now(), done: false };
+        // 最初の段階には、保存の処理へ届くまでの時間（保存前の確認など）も含める
+        const row = { name: String(name || 'ファイル'), stages: [], last: lastFileEnd || startedAt, done: false };
         files.push(row);
         return row;
       },
@@ -66668,6 +66741,7 @@ if (typeof window !== 'undefined') {
           if (!row.done) parts.push(`ここから先へ進まないまま ${seconds(now() - row.last)}`);
           lines.push(`${row.name}: ${parts.join(' → ')}`);
         });
+        notes.forEach(function (line) { lines.push(line); });
         const byTime = Array.from(routes.entries()).sort(function (a, b) { return b[1].ms - a[1].ms; }).slice(0, 8);
         if (byTime.length) {
           lines.push('通信の内訳: ' + byTime.map(function (pair) { return `${pair[0]} ${pair[1].count}回 ${seconds(pair[1].ms)}`; }).join('、'));
@@ -66676,13 +66750,30 @@ if (typeof window !== 'undefined') {
           lines.push('200以外の応答（409の多くは「まだ無い」等の通常の応答）: '
             + Array.from(statuses.entries()).map(function (pair) { return `${pair[0]}×${pair[1]}`; }).join('、'));
         }
+        Array.from(listings.entries()).sort(function (a, b) { return b[1].pages - a[1].pages; }).slice(0, 6).forEach(function (pair) {
+          const callers = Array.from(pair[1].callers.entries()).sort(function (a, b) { return b[1] - a[1]; }).slice(0, 2)
+            .map(function (item) { return `${item[0]}（${item[1]}回）`; }).join('、');
+          lines.push(`一覧を読んだフォルダ: ${pair[0]} ${pair[1].pages}ページ・${pair[1].entries}件${callers ? `・呼び出し元 ${callers}` : ''}`);
+        });
+        failures.forEach(function (item) {
+          lines.push(`断られた通信: ${item.route} ${item.path || '（場所なし）'}（${item.status || '応答なし'} ${item.detail}）`);
+        });
         if (slowest) {
           const answer = slowest.status === null ? '' : `（応答 ${slowest.status || 'なし'}）`;
           lines.push(`一番長い通信: ${slowest.route} ${seconds(slowest.ms)}${answer}`);
         }
-        // 「遅かった」は時間だけで決める（通常の409で毎回記録が残らないように）。Dropboxを使わない取り込みは対象外。
-        finished = { totalMs: total, callCount: callCount, slow: total >= 8000 && (files.length > 0 || callCount > 0), lines: lines };
+        // 記録を残すのは、遅かった時と、書き込みなどを断られた時（「まだ無い」等の通常の409は数えない）。
+        // 取り込み自体は成功しても、画像の記録が断られると後片付けが溜まり続けるので残す（2026-12-03）。
+        // Dropboxを使わない取り込みは対象外。
+        finished = { totalMs: total, callCount: callCount,
+          // Dropboxと通信しないデスクトップ版は3秒で「遅い」とする（通常は0.3秒以内で終わる）
+          slow: (total >= (callCount > 0 ? 8000 : 3000) && (files.length > 0 || callCount > 0)) || failures.length > 0, lines: lines };
         return finished;
+      },
+      fileDone: function () { lastFileEnd = now(); },
+      stage: function (name, stageName) {
+        if (!onStage || finished) return;
+        try { onStage(String(name || ''), String(stageName || '')); } catch (_) {}
       },
       details: function () {
         // 見出しは最初の行だけに付ける（コピーした時に同じ見出しが並ばないように）
@@ -66693,9 +66784,19 @@ if (typeof window !== 'undefined') {
     return trace;
   }
 
+  // 保存の処理が付ける段階の印（終わった段階）から、次に進む段階の表示名を引く。
+  const NEXT_STAGE = {
+    '受け付けと保存前の確認': '前の取り込みの後片付け',
+    '前の取り込みの後片付け': '保存先と名前の確認',
+    '保存先と名前の確認': 'ファイルの書き込みの準備',
+    '画像の記録の準備': 'ファイルの書き込み',
+    'ファイルの書き込み': '画像の記録',
+  };
+
   // Cloud版の保存処理が呼ぶ。取り込み中の記録（同時に複数あればすべて）へ、ファイルごとの段階の時間を足す。
   function fileStages(name) {
-    const rows = Array.from(active).map(function (trace) { return trace.file(name); });
+    const traces = Array.from(active);
+    const rows = traces.map(function (trace) { return trace.file(name); });
     return {
       mark: function (stage, note) {
         const at = now();
@@ -66703,12 +66804,57 @@ if (typeof window !== 'undefined') {
           row.stages.push({ name: String(stage || ''), ms: at - row.last, note: String(note || '') });
           row.last = at;
         });
+        // 終わった段階の次を知らせる（印は段階の終わりに付くので、次に進む段階を表示する）
+        const next = NEXT_STAGE[String(stage || '')];
+        if (next) traces.forEach(function (trace) { trace.stage(name, next); });
       },
-      done: function () { rows.forEach(function (row) { row.done = true; }); },
+      done: function () { rows.forEach(function (row) { row.done = true; }); active.forEach(function (trace) { trace.fileDone(); }); },
     };
   }
 
-  window.MeldexIntakeTrace = { begin: begin, fileStages: fileStages };
+  // 呼び出し元を、接続部品・記録部品の外の関数名3つまでで表す（ファイルの場所や中身は含めない）。
+  const OWN_FRAMES = /gb-dropbox-auth|gb-operation-progress|MeldexIntakeTrace|noteListing|_noteFolderListing|apiRpc|_rpc\b|Promise|new Promise/;
+  function callerOf(stack) {
+    const names = [];
+    String(stack || '').split(/\r?\n/).slice(1).forEach(function (line) {
+      if (names.length >= 3 || OWN_FRAMES.test(line)) return;
+      const match = line.match(/at (?:async )?([^\s(]+) \(/);
+      if (!match) return;
+      const name = match[1].replace(/^Object\./, '');
+      if (name && name.charAt(0) !== '<' && names[names.length - 1] !== name) names.push(name);
+    });
+    return names.join(' ← ');
+  }
+
+  // Dropboxの一覧（続きを含む）を読むたびに接続部品が呼ぶ（取り込み中だけ記録する）。
+  function noteListing(path, recursive, entries) {
+    if (!active.size) return;
+    const caller = callerOf(new Error().stack);
+    active.forEach(function (trace) { trace.listing(String(path || '/'), !!recursive, entries, caller); });
+  }
+
+  // Dropboxとの通信が断られた時に接続部品が呼ぶ（取り込み中だけ記録する）。
+  function noteFailure(route, path, status, detail) {
+    if (!active.size || /^(?:path(?:_lookup)?\/)?not_found(?:\/|$)/i.test(String(detail || ''))) return;
+    active.forEach(function (trace) { trace.failure(route, path, status, detail); });
+  }
+
+  // デスクトップ版の取り込みの応答（ファイルごとの段階・本体側の合計）を、取り込み中の記録へ足す。
+  function noteServerResults(files, results, server, roundTripMs) {
+    if (!active.size || !Array.isArray(results)) return;
+    active.forEach(function (trace) {
+      results.forEach(function (item, index) {
+        if (Array.isArray(item?.intake_stages)) trace.serverFile(files[index]?.name || item?.name || 'ファイル', item.intake_stages);
+      });
+      if (server && typeof server.total_ms === 'number') {
+        const waited = Math.max(0, (Number(roundTripMs) || 0) - server.total_ms);
+        trace.note(`本体側の処理 ${seconds(server.total_ms)}（取り込みの通知 ${seconds(server.notify_ms)}）・送信と順番待ち ${seconds(waited)}`);
+      }
+    });
+  }
+
+  window.MeldexIntakeTrace = { begin: begin, fileStages: fileStages, noteFailure: noteFailure, noteListing: noteListing, noteServerResults: noteServerResults,
+    isActive: function () { return active.size > 0; } };
 })();
 
 ;
@@ -72959,6 +73105,7 @@ const MeldexDnD = (() => {
         import_batch_id: options?.batchId || '',
       }),
     });
+    window.MeldexIntakeTrace?.noteServerResults?.([file], [response || {}], null, 0);
     return response?.ok && response.path
       ? { ...response, ok: true }
       : { ok: false, name: file.name || 'file', error: 'ファイルを保存できませんでした' };
@@ -72966,9 +73113,48 @@ const MeldexDnD = (() => {
 
   // Local desktop sends raw multipart bytes.  The legacy data-URL transport is
   // retained only for Cloud/PWA adapters that do not expose the local endpoint.
+  // 取り込み元ごとの処理名（処理パネルと調査用の記録の見出し）
+  const INTAKE_LABELS = {
+    'note-drop': 'ノートへファイルを取り込み中', 'note-paste': 'ノートへ貼り付けたファイルを保存中',
+    'note-standalone-drop': 'ノートへファイルを取り込み中', 'outliner-drop': 'フォルダツリーへファイルを取り込み中',
+    'folder-drop': 'フォルダへファイルを取り込み中', 'chat-drop': 'チャットへファイルを取り込み中',
+    'chat-attachment': 'チャットの添付を保存中', 'team-chat-attachment': 'チャットの添付を保存中',
+  };
+
+  // 取り込み（ノート・フォルダツリー・チャット等）を調査用の記録で包む。ボードやフォルダのように呼び出し側が
+  // 記録を始めている時はそちらへ載るので、ここでは始めない。0.8秒以内に終われば処理パネルにも出さない。
+  // 失敗した時・遅かった時・Dropboxに断られた時だけ、詳しい結果に記録を残す（2026-12-03）。
   async function uploadFiles(rawFiles, parentPath, options = {}) {
     const files = Array.from(rawFiles || []).filter(Boolean);
     if (!files.length) return [];
+    const intake = window.MeldexIntakeTrace;
+    if (!intake?.begin || intake.isActive?.()) return uploadFilesTraced(files, parentPath, options);
+    const progress = window.MeldexImportProgress;
+    const title = INTAKE_LABELS[String(options.source || '')] || 'ファイルを取り込み中';
+    const token = progress?.beginOperation?.(title, files.length, { delayMs: 800, kind: 'external-file-intake' });
+    const trace = intake.begin(title, {
+      onStage: (name, stage) => progress?.updateOperation?.(0, `${title}（${name}: ${stage}）`, token),
+    });
+    let results = [];
+    try {
+      results = await uploadFilesTraced(files, parentPath, options);
+      return results;
+    } finally {
+      const failures = files.map((file, index) => (results[index]?.ok ? null
+        : { name: file.name || 'ファイル', error: String(results[index]?.error || '保存先の応答がありません') })).filter(Boolean);
+      const traced = trace.finish();
+      const keep = failures.length > 0 || traced.slow;
+      progress?.updateOperation?.(files.length - failures.length, title, token);
+      progress?.finishOperation?.(token, {
+        failed: failures.length,
+        summary: `${files.length - failures.length}件保存・${failures.length}件失敗`,
+        details: keep ? [...failures, ...trace.details()] : failures,
+        ...(keep && !failures.length ? { dismissMs: 120000 } : {}),
+      });
+    }
+  }
+
+  async function uploadFilesTraced(files, parentPath, options = {}) {
     const embeddedSources = new Set([
       'note-drop', 'note-paste', 'note-standalone-drop',
       'board-drop', 'board-background', 'board-image-link', 'callout-icon',
@@ -72996,6 +73182,7 @@ const MeldexDnD = (() => {
     body.append('import_batch_id', String(options.batchId || ''));
     files.forEach(file => body.append('files', file, file.name || 'file'));
     let response;
+    const sentAt = performance.now();
     try {
       response = await apiFetch('/upload-files', {
         method: 'POST',
@@ -73013,6 +73200,7 @@ const MeldexDnD = (() => {
       }));
     }
     const results = Array.isArray(response?.files) ? response.files : [];
+    window.MeldexIntakeTrace?.noteServerResults?.(files, results, response?.intake_server, performance.now() - sentAt);
     return files.map((file, index) => results[index] || {
       ok: false,
       index,

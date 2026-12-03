@@ -1,3 +1,4 @@
+    }
   }
 
   async function _boundedCloudFolderManifest(provider, sourcePath, limit = 1000) {
@@ -897,4 +898,3 @@ async function _listAnnotationRecords(provider, query) {
   } catch {
     legacyEntries = [];
   }
-  for (const entry of legacyEntries) {

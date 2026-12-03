@@ -1,3 +1,4 @@
+      _rememberPendingMove(record.operation_id, scope || record.scope_id, intent);
     }
   }
 
@@ -897,4 +898,3 @@
         await _rollbackOwnedCloudCopy(provider, published ? destPath : stagingPath, ownership);
       }
       throw err;
-    }

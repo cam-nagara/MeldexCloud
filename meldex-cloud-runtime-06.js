@@ -39923,7 +39923,11 @@ function _bdMinimapBounds() {
         const progress = global.MeldexImportProgress;
         const progressToken = progress?.beginOperation?.('ボードへファイルを取り込み中', uploadQueue.length,
           { delayMs: 0, kind: 'external-file-intake' });
-        const trace = global.MeldexIntakeTrace?.begin?.('ボードへの取り込み');
+        // 今どの段階かを処理パネルへ出す（0%のまま何分も何も表示されなかった、2026-12-03）
+        const trace = global.MeldexIntakeTrace?.begin?.('ボードへの取り込み', {
+          onStage: (name, stage) => progress?.updateOperation?.(0,
+            `ボードへファイルを取り込み中（${name}: ${stage}）`, progressToken),
+        });
         const failures = [];
         try {
           uploaded = await dnd.uploadFiles(
@@ -39942,6 +39946,7 @@ function _bdMinimapBounds() {
           });
           const traced = trace?.finish?.();
           const keepTrace = !!traced && (failures.length > 0 || traced.slow);
+          progress?.updateOperation?.(uploadQueue.length - failures.length, 'ボードへファイルを取り込み中', progressToken);
           progress?.finishOperation?.(progressToken, {
             failed: failures.length,
             summary: `${uploadQueue.length - failures.length}件保存・${failures.length}件失敗`,
@@ -260668,8 +260673,12 @@ async function _folderImportOsDrop(event, targetItem) {
   const result = { ok: 0, failed: 0, failures: [], savedGroups: [] };
   const progressToken = progress?.beginOperation?.('ファイルを取り込み中', total || null, { delayMs: 0, kind: 'external-file-intake' });
   // 調査用の記録（段階ごとの時間とDropboxとの通信）。失敗した時と、遅かった時だけ詳しい結果に載せる。
-  const trace = window.MeldexIntakeTrace?.begin?.('フォルダへの取り込み');
-  const boundProgress = { updateOperation: count => progress?.updateOperation?.(count, null, progressToken) };
+  // 今どの段階かを処理パネルへ出す（Cloudで0%のまま何も表示されないことがあった、2026-12-03）
+  let doneCount = 0;
+  const trace = window.MeldexIntakeTrace?.begin?.('フォルダへの取り込み', {
+    onStage: (name, stage) => progress?.updateOperation?.(doneCount, `ファイルを取り込み中（${name}: ${stage}）`, progressToken),
+  });
+  const boundProgress = { updateOperation: count => { doneCount = count; progress?.updateOperation?.(count, null, progressToken); } };
   const reservation = typeof historyReserve === 'function' ? historyReserve('フォルダ: ファイル取り込み', '') : null;
   try {
     await _folderImportOsFiles(nodes.filter(node => node.kind === 'file'), targetItem.path, result, boundProgress);
@@ -260688,6 +260697,7 @@ async function _folderImportOsDrop(event, targetItem) {
     reservation?.cancel();
     const traced = trace?.finish?.();
     const keepTrace = !!traced && (result.failed > 0 || traced.slow);
+    progress?.updateOperation?.(doneCount, 'ファイルを取り込み中', progressToken);
     progress?.finishOperation?.(progressToken, {
       failed: result.failed,
       summary: `${result.ok}件保存・${result.failed}件失敗`,

@@ -68,6 +68,7 @@
     _fileStats,
     _validateItemName,
     _pathExists,
+    _uniqueUploadName,
     _uniqueName,
     _moveConflictName,
     _writeBytes,
@@ -5537,7 +5538,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       }
       // 調査用の記録（取り込み中だけ）。段階ごとの時間を処理パネルの詳しい結果へ載せる。
       const stages = window.MeldexIntakeTrace?.fileStages?.(String(body?.filename || body?.name || 'ファイル').split(/[\\/]/).pop());
-      stages?.mark('受け付け');
+      stages?.mark('受け付けと保存前の確認');
       const drainedIdentity = await imageAftercare.drainPrepared(provider, null, '', { waitMs: 3000 });
       stages?.mark('前の取り込みの後片付け',
         `溜まっていた${drainedIdentity.scanned || 0}件・進めた${drainedIdentity.completed || 0}件・進められなかった${drainedIdentity.blocked || 0}件`
@@ -5551,13 +5552,8 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       if (targetDir === 'Meldexファイル') await _directoryHandle(provider, targetDir, true);
       const rawName = String(body?.filename || body?.name || 'file').split(/[\\/]/).pop();
       const fileName = _validateItemName(rawName || 'file', 'filename');
-      const split = _splitNameAndExt(fileName);
-      let targetName = fileName;
-      let targetPath = _joinPath(targetDir, targetName);
-      for (let counter = 1; await _pathExists(provider, targetPath); counter += 1) {
-        targetName = `${split.stem}_${counter}${split.ext}`;
-        targetPath = _joinPath(targetDir, targetName);
-      }
+      const targetName = await _uniqueUploadName(provider, targetDir, fileName);
+      const targetPath = _joinPath(targetDir, targetName);
       stages?.mark('保存先と名前の確認', targetName !== fileName ? `同名があるため ${targetName}` : '');
       if (_isProductionFolderNotePath(targetPath)) {
         throw new Error('制作管理の列定義ファイルは汎用アップロードから変更できません');

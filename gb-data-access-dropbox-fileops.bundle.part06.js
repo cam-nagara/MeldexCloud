@@ -1,3 +1,4 @@
+    });
     if (!record) {
       const legacyPayload = await _readLegacyFolderVersion(provider, normalized, safeVersion);
       if (legacyPayload && migrateLegacy) {
@@ -897,4 +898,3 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       }
       let content = String(body?.content ?? '');
       _rejectProductionLegacyEntryContent(filePath, content);
-      const skipIfMissing = !!(body?.skip_if_missing || body?.skipIfMissing);

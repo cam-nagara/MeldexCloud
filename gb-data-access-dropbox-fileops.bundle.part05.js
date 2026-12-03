@@ -1,3 +1,4 @@
+          affected.push(warnings);
         }
         if (next === current) continue;
         _relocationPathProjection.delete(scopeKey + '\0' + record.documentId);
@@ -897,4 +898,3 @@ async function _listFolderVersions(provider, folderPath) {
         && (payload.target_provider_id ? payload.target_provider_id === subject : payload.original_relative_path === normalized)
         && payload.version_name === safeVersion
         && (includeDeleted || !payload.deleted_at);
-    });

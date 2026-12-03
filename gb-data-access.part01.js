@@ -951,6 +951,33 @@
     return !!(await _resolveEntryHandle(provider, relativePath));
   }
 
+  // 取り込み（/upload-file）で、同名があれば「名前_1」「名前_2」…の空いている名前を返す。
+  // 空き番号はフォルダの一覧（1回）から手元で決め、決めた名前だけを確かめる。1件ずつ問い合わせると、
+  // ブラウザから保存した画像（たいてい images.png）をボードへ貼るほど通信が増え、Cloudで取り込みが
+  // 何分も終わらなかった（2026-12-03）。ロックの確認と保存の両方が同じ名前を求めるので共通にする。
+  async function _uniqueUploadName(provider, targetDir, fileName) {
+    if (!await _pathExists(provider, _joinPath(targetDir, fileName))) return fileName;
+    const split = _splitNameAndExt(fileName);
+    const taken = new Set([fileName.toLowerCase()]);
+    try {
+      for (const entry of await _listDirectoryEntries(provider, targetDir)) {
+        taken.add(String(entry?.name || '').toLowerCase());
+      }
+    } catch (error) {
+      console.warn('[upload-file] 同名確認の一覧を読めませんでした:', error);
+    }
+    let counter = 1;
+    for (let attempt = 0; attempt <= 12; attempt += 1) {
+      while (taken.has(`${split.stem}_${counter}${split.ext}`.toLowerCase())) counter += 1;
+      const candidate = `${split.stem}_${counter}${split.ext}`;
+      if (!await _pathExists(provider, _joinPath(targetDir, candidate))) return candidate;
+      taken.add(candidate.toLowerCase());
+      // 一覧が古い・読めなかった時も問い合わせを数回で打ち切り、重ならない番号へ飛ばす。
+      if (attempt === 4) counter = Date.now();
+    }
+    throw new Error('同じ名前のファイルが多く、保存する名前を決められませんでした');
+  }
+
   async function _uniqueName(provider, baseDirPath, name, ext) {
     const baseDir = _normalizeFolderPath(baseDirPath);
     const safeName = String(name || '');
@@ -2074,3 +2101,4 @@
     _fileStats,
     _validateItemName,
     _pathExists,
+    _uniqueUploadName,

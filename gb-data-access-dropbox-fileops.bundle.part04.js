@@ -1,3 +1,4 @@
+  for (const entry of legacyEntries) {
     if (entry.handle.kind !== 'file' || !entry.name.endsWith('.json')) continue;
     const id = entry.name.slice(0, -5);
     if (seenIds.has(id)) continue;
@@ -897,4 +898,3 @@ async function _relocateMovedVersionHistory(provider, moves) {
           if (next !== oldPath && !(isFolder && next.startsWith(oldPath + '/'))) continue;
           if (!isFolder && !await _canRelocateFileVersion(provider, payload, oldPath, value?.provider_id, legacyIdentityChecks)) continue;
           next = newPath + next.slice(oldPath.length);
-          affected.push(warnings);

@@ -467,14 +467,8 @@
     const targetDir = _normalizeFolderPath(url.searchParams.get('path') || body?.dir || '');
     const rawName = String(body?.filename || body?.name || 'file').split(/[\\/]/).pop();
     const fileName = _validateItemName(rawName || 'file', 'filename');
-    const split = _splitNameAndExt(fileName);
-    let targetName = fileName;
-    let targetPath = _joinPath(targetDir, targetName);
-    for (let counter = 1; await _pathExists(provider, targetPath); counter += 1) {
-      targetName = `${split.stem}_${counter}${split.ext}`;
-      targetPath = _joinPath(targetDir, targetName);
-    }
-    return targetPath;
+    // 保存側と同じ決め方（一覧1回＋決めた名前だけ確認）。1件ずつの問い合わせで取り込みが終わらなかった（2026-12-03）。
+    return _joinPath(targetDir, await internals._uniqueUploadName(provider, targetDir, fileName));
   }
 
   async function _guardRename(provider, body) {

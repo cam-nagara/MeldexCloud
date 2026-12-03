@@ -68,6 +68,7 @@
     _fileStats,
     _validateItemName,
     _pathExists,
+    _uniqueUploadName,
     _uniqueName,
     _moveConflictName,
     _writeBytes,
