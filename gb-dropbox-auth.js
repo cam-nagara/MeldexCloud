@@ -1051,6 +1051,27 @@
     return Math.min(500 * (2 ** attempt), 4000);
   }
 
+  // 1回の通信の待ち時間の上限。応答が返らない通信が同時に送れる枠を占め続け、後の取り込み・移動が
+  // すべて止まっていた（2026-12-03 利用者の報告: 何分待っても1件も終わらず、何も表示されない）。
+  // 超えたら通信の失敗としてやり直す（やり直しの回数は従来どおり）。
+  const DROPBOX_RPC_TIMEOUT_MS = 45000;
+  const DROPBOX_CONTENT_TIMEOUT_MS = 60000;
+  function _bodyBytes(body) {
+    if (!body) return 0;
+    if (typeof body === 'string') return body.length;
+    return Number(body.byteLength ?? body.size ?? 0) || 0;
+  }
+  function _withDeadline(init, ms, label) {
+    if (typeof AbortController !== 'function' || typeof setTimeout !== 'function') return { init: init || {}, clear() {} };
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort(Object.assign(new Error(`${label || 'Dropbox'} の応答が${Math.round(ms / 1000)}秒ありません`), { name: 'DropboxTimeoutError' }));
+    }, ms);
+    const signals = [controller.signal, init?.signal].filter(Boolean);
+    const signal = signals.length > 1 && typeof AbortSignal.any === 'function' ? AbortSignal.any(signals) : controller.signal;
+    return { init: { ...(init || {}), signal }, clear: () => clearTimeout(timer) };
+  }
+
   async function _fetchDropboxWithRetry(label, fetcher, media, control) {
     const generation = _apiSessionGeneration;
     return _queueApi(release => _fetchDropboxAttempts(label, async () => {
@@ -1061,14 +1082,22 @@
     }), !!media, control);
   }
 
+  // 待たされた・やり直した通信を、取り込み中なら調査用の記録と処理パネルへ知らせる
+  // （Dropboxが「待て」と返すと全部の通信が止まるのに、画面に何も出なかった。2026-12-03）。
+  function _noteDropboxWait(label, status, waitMs, detail) {
+    try { window.MeldexIntakeTrace?.noteWait?.(String(label || ''), status, Math.max(0, Number(waitMs) || 0), detail || ''); } catch (_) {}
+  }
+
   async function _fetchDropboxAttempts(label, fetcher) {
     let lastError = null;
     for (let attempt = 0; attempt <= DROPBOX_API_MAX_RETRIES; attempt += 1) {
       try {
+        if (_rateLimitUntil > Date.now()) _noteDropboxWait(label, 429, _rateLimitUntil - Date.now());
         while (_rateLimitUntil > Date.now()) await _sleep(Math.min(_rateLimitUntil - Date.now(), 60000));
         const response = await fetcher();
         if (response.status === 429) _rateLimitUntil = Math.max(_rateLimitUntil, Date.now() + _retryAfterMs(response, attempt));
         if (!response.ok && DROPBOX_RETRY_STATUSES.has(response.status) && attempt < DROPBOX_API_MAX_RETRIES) {
+          _noteDropboxWait(label, response.status, _retryAfterMs(response, attempt));
           await _sleep(_retryAfterMs(response, attempt));
           continue;
         }
@@ -1076,6 +1105,7 @@
       } catch (err) {
         if (err?.name === 'AbortError') throw err;
         lastError = err;
+        _noteDropboxWait(label, err?.name === 'DropboxTimeoutError' ? 'timeout' : 'network', 0, err?.message);
         if (attempt >= DROPBOX_API_MAX_RETRIES) break;
         await _sleep(Math.min(500 * (2 ** attempt), 4000));
       }
@@ -1225,14 +1255,24 @@
       const session = await getValidSession();
       const token = _accessTokenForSession(session);
       if (!token) throw new Error('Dropboxへもう一度接続してください');
-      const response = await _fetchDropboxWithRetry(route, async () => fetch('https://api.dropboxapi.com/2/' + String(route || '').replace(/^\/+/, ''), {
-        method: 'POST',
-        headers: await _fileApiHeaders(route, {
-          Authorization: 'Bearer ' + token,
-          'Content-Type': 'application/json',
-        }, options, session),
-        body: body == null ? 'null' : JSON.stringify(body),
-      }), _isMediaRead(route, body?.path), _queueControl(options));
+      const response = await _fetchDropboxWithRetry(route, async () => {
+        const deadline = _withDeadline({
+          method: 'POST',
+          headers: await _fileApiHeaders(route, {
+            Authorization: 'Bearer ' + token,
+            'Content-Type': 'application/json',
+          }, options, session),
+          body: body == null ? 'null' : JSON.stringify(body),
+        }, DROPBOX_RPC_TIMEOUT_MS, route);
+        try {
+          const result = await fetch('https://api.dropboxapi.com/2/' + String(route || '').replace(/^\/+/, ''), deadline.init);
+          // 本文も期限内に受け取る（受け取りの途中で止まった時も枠を返す）
+          if ([101, 204, 205, 304].includes(result.status) || typeof result.arrayBuffer !== 'function') return result;
+          return new Response(await result.arrayBuffer(), { status: result.status, statusText: result.statusText, headers: result.headers });
+        } finally {
+          deadline.clear();
+        }
+      }, _isMediaRead(route, body?.path), _queueControl(options));
       if (response.ok) {
         if (/^files\/(?:create_folder|delete|move|copy|restore)/.test(route)) _invalidateReadFolders([body?.path, body?.from_path, body?.to_path], options);
         let payload = null;
@@ -1321,7 +1361,11 @@
         ...(requestInit.headers || {}),
       }, options, session);
       const response = await _fetchDropboxWithRetry(route, async release => {
-        const result = await fetch('https://content.dropboxapi.com/2/' + String(route || '').replace(/^\/+/, ''), requestInit);
+        // 送る量に応じて上限を延ばす（最低でも毎秒64KB進めば打ち切らない）
+        const deadline = _withDeadline(requestInit,
+          DROPBOX_CONTENT_TIMEOUT_MS + Math.ceil(_bodyBytes(requestInit.body) / 64), route);
+        try {
+        const result = await fetch('https://content.dropboxapi.com/2/' + String(route || '').replace(/^\/+/, ''), deadline.init);
         // M-028: 大きい本文（動画・大きい画像）は、ヘッダーが届いたら枠を返し、本文は枠の外で受け取る。
         // 以前は30MBの動画1本が本文を受け取り終えるまで画像の枠の半分を占め、サムネイルや表示中の画像が後ろに並んだ。
         if (result.ok && route === 'files/download' && typeof release === 'function') {
@@ -1359,6 +1403,9 @@
           return new Response(new Blob(chunks), { status: result.status, statusText: result.statusText, headers: result.headers });
         }
         return result;
+        } finally {
+          deadline.clear();
+        }
       }, _isMediaRead(route, arg?.path), _queueControl(options));
       if (response.ok) {
         if (/^files\/(?:upload|upload_session\/finish)/.test(route)) _invalidateReadFolders(arg?.path || arg?.commit?.path, options);

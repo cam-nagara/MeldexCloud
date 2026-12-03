@@ -563,6 +563,9 @@
     const failures = [];
     const listings = new Map();
     const notes = [];
+    const waits = new Map();
+    let current = null;
+    let ticker = null;
     const trace = {
       label: String(label || '取り込み'),
       startedAt: startedAt,
@@ -613,6 +616,7 @@
       },
       finish: function () {
         if (finished) return finished;
+        if (ticker) clearInterval(ticker);
         if (observer && typeof observer.takeRecords === 'function') deliver(observer.takeRecords());
         active.delete(trace);
         const total = now() - startedAt;
@@ -627,6 +631,9 @@
           lines.push(`${row.name}: ${parts.join(' → ')}`);
         });
         notes.forEach(function (line) { lines.push(line); });
+        waits.forEach(function (row, key) {
+          lines.push(`待たされた・やり直した通信: ${key} ${row.count}回（最長の待ち ${seconds(row.maxMs)}）${row.detail ? ` ${row.detail}` : ''}`);
+        });
         const byTime = Array.from(routes.entries()).sort(function (a, b) { return b[1].ms - a[1].ms; }).slice(0, 8);
         if (byTime.length) {
           lines.push('通信の内訳: ' + byTime.map(function (pair) { return `${pair[0]} ${pair[1].count}回 ${seconds(pair[1].ms)}`; }).join('、'));
@@ -652,13 +659,30 @@
         // Dropboxを使わない取り込みは対象外。
         finished = { totalMs: total, callCount: callCount,
           // Dropboxと通信しないデスクトップ版は3秒で「遅い」とする（通常は0.3秒以内で終わる）
-          slow: (total >= (callCount > 0 ? 8000 : 3000) && (files.length > 0 || callCount > 0)) || failures.length > 0, lines: lines };
+          slow: (total >= (callCount > 0 ? 8000 : 3000) && (files.length > 0 || callCount > 0)) || failures.length > 0 || waits.size > 0, lines: lines };
         return finished;
       },
       fileDone: function () { lastFileEnd = now(); },
-      stage: function (name, stageName) {
-        if (!onStage || finished) return;
-        try { onStage(String(name || ''), String(stageName || '')); } catch (_) {}
+      stage: function (name, stageName, extra) {
+        if (finished) return;
+        if (!extra) current = { name: String(name || ''), stage: String(stageName || ''), at: now() };
+        if (!onStage) return;
+        try { onStage(String(name || ''), String(stageName || '') + (extra ? `・${extra}` : '')); } catch (_) {}
+      },
+      // Dropboxに待たされた・やり直した通信（種類ごとの回数と最長の待ち）
+      wait: function (route, status, waitMs, detail) {
+        if (finished) return;
+        const key = `${route} ${status}`;
+        const row = waits.get(key) || { count: 0, maxMs: 0, detail: '' };
+        row.count += 1;
+        row.maxMs = Math.max(row.maxMs, waitMs);
+        if (detail && !row.detail) row.detail = String(detail).slice(0, 120);
+        waits.set(key, row);
+        if (current) {
+          const reason = status === 429 ? `Dropboxの指示で${seconds(waitMs)}待機中`
+            : status === 'timeout' ? 'Dropboxの応答がないためやり直し中' : `Dropboxの応答 ${status} のためやり直し中`;
+          trace.stage(current.name, current.stage, reason);
+        }
       },
       details: function () {
         // 見出しは最初の行だけに付ける（コピーした時に同じ見出しが並ばないように）
@@ -666,6 +690,16 @@
       },
     };
     active.add(trace);
+    // 同じ段階が10秒を超えたら、経過秒数を5秒ごとに出す（止まっていないかが分かるように）
+    if (onStage) {
+      ticker = setInterval(function () {
+        if (finished || !current) return;
+        const elapsed = now() - current.at;
+        if (elapsed >= 10000) {
+          try { onStage(current.name, `${current.stage}・${Math.round(elapsed / 1000)}秒`); } catch (_) {}
+        }
+      }, 5000);
+    }
     return trace;
   }
 
@@ -718,6 +752,12 @@
     active.forEach(function (trace) { trace.listing(String(path || '/'), !!recursive, entries, caller); });
   }
 
+  // Dropboxに待たされた・やり直した時に接続部品が呼ぶ（取り込み中だけ記録する）。
+  function noteWait(route, status, waitMs, detail) {
+    if (!active.size) return;
+    active.forEach(function (trace) { trace.wait(route, status, waitMs, detail); });
+  }
+
   // Dropboxとの通信が断られた時に接続部品が呼ぶ（取り込み中だけ記録する）。
   function noteFailure(route, path, status, detail) {
     if (!active.size || /^(?:path(?:_lookup)?\/)?not_found(?:\/|$)/i.test(String(detail || ''))) return;
@@ -738,6 +778,6 @@
     });
   }
 
-  window.MeldexIntakeTrace = { begin: begin, fileStages: fileStages, noteFailure: noteFailure, noteListing: noteListing, noteServerResults: noteServerResults,
+  window.MeldexIntakeTrace = { begin: begin, fileStages: fileStages, noteFailure: noteFailure, noteListing: noteListing, noteServerResults: noteServerResults, noteWait: noteWait,
     isActive: function () { return active.size > 0; } };
 })();

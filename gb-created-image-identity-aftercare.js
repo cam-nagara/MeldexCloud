@@ -494,6 +494,9 @@
     return { ok: true, state: 'failed', operation_id: prepared.operation_id };
   }
 
+  const RECORD_DEADLINE_MS = 30000;
+  const DEADLINE_PENDING = Symbol('created-image-record-deadline');
+
   async function record(providerValue, pathValue, encodedBytes, options) {
     const provider = typedProvider(providerValue);
     const path = String(pathValue || '').trim().replace(/\\/g, '/');
@@ -511,7 +514,29 @@
       provider, prepared.operation_id, OPERATION, prepared.payload,
     );
     try {
-      return await resumePrepared(provider, operation);
+      // 画像の記録は保存の完了に必須ではない（画像自体は書き込み済み）。30秒で終わらない時は保留として
+      // 取り込みを終え、記録は裏で続ける（後でも保留分として再開される）。以前は上限がなく、Dropboxが
+      // 応答しない・待たされる間、取り込みが何分も「画像の記録」のまま終わらなかった（2026-12-03）。
+      const running = resumePrepared(provider, operation);
+      let timer = null;
+      const deadline = new Promise(resolve => {
+        timer = setTimeout(() => resolve(DEADLINE_PENDING), RECORD_DEADLINE_MS);
+      });
+      let outcome;
+      try {
+        outcome = await Promise.race([running, deadline]);
+      } finally {
+        clearTimeout(timer);
+      }
+      if (outcome === DEADLINE_PENDING) {
+        running.catch(error => console.warn('[created-image-identity] background record failed', error));
+        return {
+          ...completedResult(prepared.operation_id, operation.intent),
+          aftercare_pending: true,
+          pending_reason: `画像の記録が${Math.round(RECORD_DEADLINE_MS / 1000)}秒で終わらないため裏で続行`,
+        };
+      }
+      return outcome;
     } catch (error) {
       if (error?.meldexCode === 'created_image_publish_failed'
           || (!prepared.publish_required && operation.state === 'awaiting_proof')) {
