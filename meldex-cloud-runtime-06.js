@@ -39918,6 +39918,13 @@ function _bdMinimapBounds() {
         failed += uploadQueue.length;
       } else {
         let uploaded = [];
+        // 保存は時間がかかることがあるので処理パネルに出し、調査用の記録（段階ごとの時間とDropboxとの通信）を
+        // 失敗した時と遅かった時だけ詳しい結果に載せる（2026-12-03: Cloud版で外部からの貼り付けが失敗し続けた）。
+        const progress = global.MeldexImportProgress;
+        const progressToken = progress?.beginOperation?.('ボードへファイルを取り込み中', uploadQueue.length,
+          { delayMs: 0, kind: 'external-file-intake' });
+        const trace = global.MeldexIntakeTrace?.begin?.('ボードへの取り込み');
+        const failures = [];
         try {
           uploaded = await dnd.uploadFiles(
             uploadQueue.map(item => item.file),
@@ -39926,6 +39933,21 @@ function _bdMinimapBounds() {
           );
         } catch (error) {
           console.error('[board-transfer] file upload failed:', error);
+        } finally {
+          uploadQueue.forEach((item, resultIndex) => {
+            const response = uploaded[resultIndex];
+            if (!response?.ok || !response.path) {
+              failures.push({ name: item.file?.name || 'ファイル', error: String(response?.error || '保存先の応答がありません') });
+            }
+          });
+          const traced = trace?.finish?.();
+          const keepTrace = !!traced && (failures.length > 0 || traced.slow);
+          progress?.finishOperation?.(progressToken, {
+            failed: failures.length,
+            summary: `${uploadQueue.length - failures.length}件保存・${failures.length}件失敗`,
+            details: keepTrace ? [...failures, ...trace.details()] : failures,
+            ...(keepTrace && !failures.length ? { dismissMs: 120000 } : {}),
+          });
         }
         uploadQueue.forEach((item, resultIndex) => {
           const response = uploaded[resultIndex];
@@ -260645,6 +260667,8 @@ async function _folderImportOsDrop(event, targetItem) {
   const progress = window.MeldexImportProgress;
   const result = { ok: 0, failed: 0, failures: [], savedGroups: [] };
   const progressToken = progress?.beginOperation?.('ファイルを取り込み中', total || null, { delayMs: 0, kind: 'external-file-intake' });
+  // 調査用の記録（段階ごとの時間とDropboxとの通信）。失敗した時と、遅かった時だけ詳しい結果に載せる。
+  const trace = window.MeldexIntakeTrace?.begin?.('フォルダへの取り込み');
   const boundProgress = { updateOperation: count => progress?.updateOperation?.(count, null, progressToken) };
   const reservation = typeof historyReserve === 'function' ? historyReserve('フォルダ: ファイル取り込み', '') : null;
   try {
@@ -260662,7 +260686,15 @@ async function _folderImportOsDrop(event, targetItem) {
       if (reservation) reservation.capture(register); else register();
     }
     reservation?.cancel();
-    progress?.finishOperation?.(progressToken, { failed: result.failed, summary: `${result.ok}件保存・${result.failed}件失敗`, details: result.failures });
+    const traced = trace?.finish?.();
+    const keepTrace = !!traced && (result.failed > 0 || traced.slow);
+    progress?.finishOperation?.(progressToken, {
+      failed: result.failed,
+      summary: `${result.ok}件保存・${result.failed}件失敗`,
+      details: keepTrace ? [...result.failures, ...trace.details()] : result.failures,
+      // 遅かった成功も、記録を写せるよう2分間は処理パネルに残す
+      ...(keepTrace && !result.failed ? { dismissMs: 120000 } : {}),
+    });
   }
   result.savedGroups.forEach(group => _folderApplySavedDropResults(group.parentPath, group.saved, group.files));
   const first = result.failures[0];
@@ -260828,7 +260860,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     .map(source => _folderMembershipKey(source.path));
   const pendingSelection = _folderSelectedItems.map(item => item.path);
   let ok = 0;
-  const failures = [];
+  let failures = [];
   const movedItems = [];
   // 取り消しの枠はドロップの時点で取る（画面の読み直しの後に記録していたので、その間の Ctrl+Z が
   // 前の操作を取り消していた。フォルダツリーの削除・改名と同じ型: 2026-11-22 M-014 フォルダパネル網羅テスト）。
@@ -260913,10 +260945,26 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
           applyMovesToView(source);
           onDropSurface(() => renderFolderGrid({ preserveSelectedPaths: pendingSelection }));
         }
-        failures.push({ name: source.name || source.path, error });
+        failures.push({ name: source.name || source.path, error, source });
       }
       progress?.updateOperation?.(ok + failures.length, null, progressToken);
     }
+    // 応答を受け取れなかった項目（時間切れ・通信の中断）は、実際の置き場所を確かめる。サーバーの処理が遅れただけで
+    // 移動は済んでいることがあり、そのまま「元の場所に残っています」と出すと誤りになる（2026-12-03 利用者の報告）。
+    const reconciled = await _folderReconcileUncertainMoveFailures(failures, targetPath);
+    reconciled.moved.forEach(({ source, newPath }) => {
+      ok += 1;
+      movedItems.push({ oldPath: source.path, newPath, currentPath: newPath, name: source.name, type: source.type,
+        item: source, fileId: source.file_id, providerId: source.provider_id });
+      unappliedMoves.push(movedItems[movedItems.length - 1]);
+      // 開いている画面やタブが旧パスを指したままにならないよう、応答があった移動と同じく付け替える
+      if (typeof renameAppPathReferences === 'function') {
+        try { renameAppPathReferences(source.path, newPath, {
+          preserveMountedViews: true, label: source.name, fileId: source.file_id, type: source.type || 'file',
+        }); } catch (error) { console.warn('[Meldex] 移動後のパス更新に失敗しました', error); }
+      }
+    });
+    failures = reconciled.failures;
     // 送ったのに結果を受け取っていない項目（通常は無い）も、移動済みなら履歴と表示へ入れる
     mover.unclaimed().forEach(({ source, res }) => {
       ok += 1;
@@ -260931,7 +260979,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     progress?.finishOperation?.(progressToken, {
       failed: failures.length,
       label: failures.length ? `「${destLabel}」への移動` : `${ok}件を「${destLabel}」へ移動しました`,
-      summary: failures.length ? `${ok}件を移動・${failures.length}件は移動できませんでした（元の場所に残っています）` : '',
+      summary: failures.length ? _folderMoveFailureSummary(ok, failures) : '',
       details: failures,
     });
   }
@@ -261011,6 +261059,51 @@ function _folderMoveSourcePayload(source) {
   const payload = { path: source.path };
   if (source.provider_id) payload.expected_provider_id = source.provider_id;
   return payload;
+}
+
+// 応答の番号が無い失敗（時間切れ・通信の中断・まとめての移動の結果不明）は、移動が済んだかどうか分からない
+function _folderMoveFailureIsUncertain(error) {
+  return !(Number(error?.status) > 0);
+}
+
+// 結果が分からない失敗を、移動元と移動先の実在で確かめる。移動元が無く移動先にあれば移動済みとして返す。
+// それ以外は failures に残し、unverified を付ける（「元の場所に残っています」と言い切らない）。
+async function _folderReconcileUncertainMoveFailures(failures, targetPath) {
+  const list = Array.isArray(failures) ? failures : [];
+  const uncertain = list.filter(entry => entry?.source?.path && _folderMoveFailureIsUncertain(entry.error));
+  if (!uncertain.length || typeof apiPost !== 'function') return { moved: [], failures: list };
+  const destBase = String(targetPath || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const destOf = entry => `${destBase}/${String(entry.source.path).replace(/\\/g, '/').split('/').pop()}`;
+  const paths = [...new Set(uncertain.flatMap(entry => [entry.source.path, destOf(entry)]))];
+  let results = null;
+  try {
+    const res = await apiPost('/paths/exist', { paths }, { silentError: true });
+    results = res && typeof res.results === 'object' ? res.results : null;
+  } catch (error) {
+    console.warn('[folder move] 移動の結果の確認に失敗しました', error);
+  }
+  const moved = [];
+  const remaining = [];
+  list.forEach(entry => {
+    if (!uncertain.includes(entry)) { remaining.push(entry); return; }
+    const dest = destOf(entry);
+    if (results && results[entry.source.path] === false && results[dest] === true) {
+      moved.push({ source: entry.source, newPath: dest });
+      return;
+    }
+    // 移動元にまだあっても、応答の無い失敗はサーバーが処理を続けている可能性があるので言い切らない
+    remaining.push({ ...entry, unverified: true });
+  });
+  return { moved, failures: remaining };
+}
+
+function _folderMoveFailureSummary(ok, failures) {
+  const unverified = failures.filter(entry => entry?.unverified).length;
+  const remained = failures.length - unverified;
+  const parts = [`${ok}件を移動`];
+  if (remained) parts.push(`${remained}件は移動できませんでした（元の場所に残っています）`);
+  if (unverified) parts.push(`${unverified}件は結果を確認できませんでした（一覧を読み直して確かめてください）`);
+  return parts.join('・');
 }
 
 // sources: 移動する項目（path を持つ。順番に post する）。destFolder: 移動先。

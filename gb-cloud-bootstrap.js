@@ -95,16 +95,80 @@
     return MeldexEscape.html(text);
   }
 
+  // 上部のお知らせは画面の上に重ねず、表示中は画面全体をその高さだけ下げる（2026-12-03: 容量の警告が
+  // タブとツールバーを覆い、閉じることもできず操作できなくなっていた）。外した時は :has で自動的に戻る。
+  const BANNER_DISMISS_KEY = 'meldex-cloud-banner-dismissed-v1';
+  const BANNER_DISMISS_MS = 7 * 24 * 60 * 60 * 1000;
+  let _bannerResizeObserver = null;
+
+  function _ensureBannerLayoutStyle() {
+    if (document.getElementById('cloud-mode-banner-layout')) return;
+    const style = document.createElement('style');
+    style.id = 'cloud-mode-banner-layout';
+    style.textContent = 'body:has(> #cloud-mode-banner){box-sizing:border-box;padding-top:var(--cloud-mode-banner-height,0px);}'
+      // スマホの画面は上端を固定配置で並べ、上端の余白を --cloud-mobile-safe-top で揃えている。そこへお知らせの高さを足す。
+      + 'body[data-mobile-notion-ui="1"]:has(> #cloud-mode-banner){padding-top:0;'
+      + '--cloud-mobile-safe-top:calc(env(safe-area-inset-top, 0px) + var(--cloud-mode-banner-height, 0px));}'
+      + 'body[data-mobile-notion-ui="1"] > #cloud-mode-banner{top:env(safe-area-inset-top, 0px)!important;}'
+      + '#cloud-mode-banner .meldex-cloud-banner-close{background:transparent;border:0;color:inherit;cursor:pointer;'
+      + 'font:inherit;font-size:16px;line-height:1;padding:4px 8px;min-width:32px;min-height:32px;border-radius:5px;}'
+      + '@media (pointer: coarse){#cloud-mode-banner .meldex-cloud-banner-close{min-width:44px;min-height:44px;}}'
+      + '#cloud-mode-banner .meldex-cloud-banner-close:hover,#cloud-mode-banner .meldex-cloud-banner-close:focus-visible{background:rgba(255,255,255,.14);}';
+    document.head.appendChild(style);
+  }
+
+  function _syncBannerHeight(bar) {
+    const height = bar?.isConnected ? Math.ceil(bar.getBoundingClientRect().height) : 0;
+    document.documentElement.style.setProperty('--cloud-mode-banner-height', height + 'px');
+  }
+
+  function _readBannerDismissals() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(BANNER_DISMISS_KEY) || '{}');
+      return saved && typeof saved === 'object' ? saved : {};
+    } catch (_) { return {}; }
+  }
+
+  function _bannerDismissed(signature) {
+    const at = Number(_readBannerDismissals()[signature] || 0);
+    return at > 0 && Date.now() - at < BANNER_DISMISS_MS;
+  }
+
+  function _dismissBanner(bar, signature) {
+    const saved = _readBannerDismissals();
+    saved[signature] = Date.now();
+    try { localStorage.setItem(BANNER_DISMISS_KEY, JSON.stringify(saved)); } catch (_) {}
+    bar.remove();
+    _syncBannerHeight(null);
+  }
+
   function _showBanner(message, isError, options) {
+    const opts = options || {};
+    const level = isError === 'warning' ? 'warning' : (isError ? 'error' : 'ok');
+    // 閉じ方は opts.dismiss で決める: 'remember' = 同じ種類・同じ重さのまま7日間は出し直さない（容量の注意）、
+    // 関数 = 閉じた時の処理を任せる（競合の「後回し」と同じ扱い）、false = 閉じられない、未指定 = この画面の間だけ閉じる。
+    // 書き込み停止などの「エラー」は閉じられない（ただし画面は覆わない）。
+    const signature = `${opts.kind || 'status'}:${level}`;
+    const rememberDismiss = level === 'warning' && opts.kind && opts.dismiss === 'remember';
+    if (rememberDismiss && _bannerDismissed(signature)) {
+      const current = document.getElementById('cloud-mode-banner');
+      if (current && current.dataset.cloudBannerKind === opts.kind) { current.remove(); _syncBannerHeight(null); }
+      return;
+    }
+    _ensureBannerLayoutStyle();
     let bar = document.getElementById('cloud-mode-banner');
     if (!bar) {
       bar = document.createElement('div');
       bar.id = 'cloud-mode-banner';
-      bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:10050;padding:10px 14px;font-size:13px;font-family:system-ui,sans-serif;text-align:center;display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;';
+      bar.setAttribute('role', 'status');
+      bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:10050;padding:6px 14px;font-size:13px;font-family:system-ui,sans-serif;text-align:center;display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;box-sizing:border-box;';
       document.body.appendChild(bar);
     }
-    const opts = options || {};
-    const level = isError === 'warning' ? 'warning' : (isError ? 'error' : 'ok');
+    if (typeof ResizeObserver === 'function') {
+      _bannerResizeObserver ||= new ResizeObserver(() => _syncBannerHeight(document.getElementById('cloud-mode-banner')));
+      _bannerResizeObserver.disconnect();
+      _bannerResizeObserver.observe(bar);
+    }
     bar.style.background = level === 'error' ? '#7a2f2f' : (level === 'warning' ? '#6b4d1f' : '#234d2f');
     bar.style.color = 'var(--ui-accent-fg)';
     bar.dataset.cloudPersistent = level === 'ok' ? '0' : '1';
@@ -130,6 +194,24 @@
       });
       bar.appendChild(button);
     });
+    if (level !== 'error' && opts.dismiss !== false) {
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'meldex-cloud-banner-close';
+      close.dataset.e2eId = `cloud-banner-${opts.kind || 'status'}-close`;
+      close.setAttribute('aria-label', 'このお知らせを閉じる');
+      close.title = rememberDismiss ? '閉じる（同じお知らせは7日間出しません）' : '閉じる';
+      close.textContent = '×';
+      close.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (typeof opts.dismiss === 'function') { bar.remove(); _syncBannerHeight(null); opts.dismiss(); }
+        else if (rememberDismiss) _dismissBanner(bar, signature);
+        else { bar.remove(); _syncBannerHeight(null); }
+      });
+      bar.appendChild(close);
+    }
+    _syncBannerHeight(bar);
   }
 
   function _hideHealthBanner(kind) {
@@ -233,6 +315,11 @@
         const first = conflicts?.items?.[0]?.path ? `: ${conflicts.items[0].path}` : '';
         _showBanner(`Dropbox 競合コピーを ${conflictCount} 件検出しました。内容を確認して手動で統合してください${first}`, 'warning', {
           kind: 'health-conflict',
+          // ×は「後回し」と同じ（この競合だけを承認し、確認の入口は静かな表示で残す）
+          dismiss: () => {
+            window.MeldexCloudConflictResolver?.acknowledge?.(conflicts);
+            _showAcknowledgedConflictNotice(conflicts);
+          },
           actions: [
             {
               label: '競合を解消',
@@ -256,7 +343,7 @@
     if (conflicts) _hideHealthBanner('health-conflict');
 
     if (ratio >= CLOUD_SPACE_WARNING_RATIO) {
-      _showBanner(`Dropbox 容量が80%を超えています（${_formatBytes(spaceUsage.used)} / ${_formatBytes(spaceUsage.allocated)}）。不要ファイルの整理を検討してください。`, 'warning', { kind: 'health-quota' });
+      _showBanner(`Dropbox 容量が80%を超えています（${_formatBytes(spaceUsage.used)} / ${_formatBytes(spaceUsage.allocated)}）。不要ファイルの整理を検討してください。`, 'warning', { kind: 'health-quota', dismiss: 'remember' });
     } else if (spaceUsage?.allocated) {
       _hideHealthBanner('health-quota');
     }
@@ -322,7 +409,7 @@
     document.body.dataset.cloudReadonly = '1';
     document.body.dataset.cloudReadonlyReason = 'compatibility-lock';
     _applyPhase1UiGuards({ readonly: true });
-    _showBanner(COMPATIBILITY_LOCK_MESSAGE, 'warning', { kind: 'compatibility-lock' });
+    _showBanner(COMPATIBILITY_LOCK_MESSAGE, 'warning', { kind: 'compatibility-lock', dismiss: false });
   }
 
   async function _isCurrentWorkspaceOwner(provider) {

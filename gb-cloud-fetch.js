@@ -404,7 +404,7 @@
         || !identityAftercare?.cancel || !identityAftercare?.drainPrepared) {
       throw new Error('Cloud画像identity aftercareが読み込まれていません');
     }
-    const drainedIdentity = await identityAftercare.drainPrepared(provider);
+    const drainedIdentity = await identityAftercare.drainPrepared(provider, null, '', { waitMs: 3000 });
 
     const attachments = window.MeldexSheetAttachments;
     const sheetPath = String(body.get('sheet_path') || '').trim();
@@ -452,7 +452,7 @@
         width: pixel.width,
         height: pixel.height,
         size: bytes.length,
-        aftercare_pending: !!identity?.aftercare_pending || drainedIdentity.blocked > 0,
+        aftercare_pending: !!identity?.aftercare_pending || drainedIdentity.blocked > 0 || !!drainedIdentity.deferred,
       });
     }
 
@@ -487,7 +487,7 @@
       width: null,
       height: null,
       size: bytes.length,
-      aftercare_pending: !!identity.aftercare_pending || drainedIdentity.blocked > 0,
+      aftercare_pending: !!identity.aftercare_pending || drainedIdentity.blocked > 0 || !!drainedIdentity.deferred,
     });
   }
 

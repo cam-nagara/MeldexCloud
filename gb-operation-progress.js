@@ -501,3 +501,138 @@
     completedLabel: completedLabel,
   };
 })();
+
+// 外部からの取り込みの調査用の記録（2026-12-03: Cloud版でブラウザ等からのドロップが失敗し続けた原因を、
+// 利用者の環境で1回試すだけで切り分けられるようにする）。取り込み1回ごとに、ファイルごとの段階の時間と、
+// その間のDropboxとの通信（種類ごとの回数・待ち・エラーの応答）を集め、処理パネルの詳しい結果に載せる。
+// ファイルの中身・接続の鍵は記録しない。通信は画面の読み込み計測（PerformanceObserver）から受け身で数えるだけで、
+// 通信そのものには手を加えない。同じ時間に裏で動いた通信も含む。
+(function () {
+  'use strict';
+  const active = new Set();
+  let observer = null;
+
+  function now() {
+    return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  }
+
+  function seconds(ms) {
+    return (Math.max(0, Number(ms) || 0) / 1000).toFixed(1) + '秒';
+  }
+
+  function dropboxRoute(url) {
+    const match = String(url || '').match(/dropboxapi\.com\/2\/([^?#]+)/);
+    return match ? match[1] : '';
+  }
+
+  function deliver(entries) {
+    if (!active.size) return;
+    entries.forEach(function (entry) {
+      const route = dropboxRoute(entry.name);
+      if (!route) return;
+      // 応答の番号を出さないブラウザ（Safari等）では null にして、異常として数えない
+      const status = typeof entry.responseStatus === 'number' ? entry.responseStatus : null;
+      active.forEach(function (trace) { trace.call(route, status, entry.duration, entry.startTime); });
+    });
+  }
+
+  function ensureObserver() {
+    if (observer || typeof PerformanceObserver !== 'function') return;
+    try {
+      observer = new PerformanceObserver(function (list) { deliver(list.getEntries()); });
+      observer.observe({ type: 'resource' });
+    } catch (_) {
+      observer = null;
+    }
+  }
+
+  function begin(label) {
+    ensureObserver();
+    const startedAt = now();
+    const files = [];
+    const routes = new Map();
+    const statuses = new Map();
+    let callCount = 0;
+    let callMs = 0;
+    let slowest = null;
+    let finished = null;
+    const trace = {
+      label: String(label || '取り込み'),
+      startedAt: startedAt,
+      call: function (route, status, duration, start) {
+        if (finished || Number(start) < startedAt) return;
+        const ms = Math.max(0, Number(duration) || 0);
+        callCount += 1;
+        callMs += ms;
+        const row = routes.get(route) || { count: 0, ms: 0 };
+        row.count += 1;
+        row.ms += ms;
+        routes.set(route, row);
+        if (status !== null && status !== 200) {
+          const key = status ? String(status) : '応答なし（通信の失敗・中断）';
+          statuses.set(key, (statuses.get(key) || 0) + 1);
+        }
+        if (!slowest || ms > slowest.ms) slowest = { route: route, ms: ms, status: status };
+      },
+      file: function (name) {
+        const row = { name: String(name || 'ファイル'), stages: [], last: now(), done: false };
+        files.push(row);
+        return row;
+      },
+      finish: function () {
+        if (finished) return finished;
+        if (observer && typeof observer.takeRecords === 'function') deliver(observer.takeRecords());
+        active.delete(trace);
+        const total = now() - startedAt;
+        const lines = [];
+        lines.push(`合計 ${seconds(total)}・Dropboxとの通信 ${callCount}回（待ちの合計 ${seconds(callMs)}・裏の処理の通信を含む）`);
+        files.forEach(function (row) {
+          const parts = row.stages.map(function (stage) {
+            return `${stage.name} ${seconds(stage.ms)}${stage.note ? `（${stage.note}）` : ''}`;
+          });
+          // 保存の処理が終わらないまま記録を閉じた時（時間切れ・失敗）は、どこで止まったかを残す
+          if (!row.done) parts.push(`ここから先へ進まないまま ${seconds(now() - row.last)}`);
+          lines.push(`${row.name}: ${parts.join(' → ')}`);
+        });
+        const byTime = Array.from(routes.entries()).sort(function (a, b) { return b[1].ms - a[1].ms; }).slice(0, 8);
+        if (byTime.length) {
+          lines.push('通信の内訳: ' + byTime.map(function (pair) { return `${pair[0]} ${pair[1].count}回 ${seconds(pair[1].ms)}`; }).join('、'));
+        }
+        if (statuses.size) {
+          lines.push('200以外の応答（409の多くは「まだ無い」等の通常の応答）: '
+            + Array.from(statuses.entries()).map(function (pair) { return `${pair[0]}×${pair[1]}`; }).join('、'));
+        }
+        if (slowest) {
+          const answer = slowest.status === null ? '' : `（応答 ${slowest.status || 'なし'}）`;
+          lines.push(`一番長い通信: ${slowest.route} ${seconds(slowest.ms)}${answer}`);
+        }
+        // 「遅かった」は時間だけで決める（通常の409で毎回記録が残らないように）。Dropboxを使わない取り込みは対象外。
+        finished = { totalMs: total, callCount: callCount, slow: total >= 8000 && (files.length > 0 || callCount > 0), lines: lines };
+        return finished;
+      },
+      details: function () {
+        // 見出しは最初の行だけに付ける（コピーした時に同じ見出しが並ばないように）
+        return trace.finish().lines.map(function (line, index) { return { stage: index ? '' : '調査用の記録', message: line }; });
+      },
+    };
+    active.add(trace);
+    return trace;
+  }
+
+  // Cloud版の保存処理が呼ぶ。取り込み中の記録（同時に複数あればすべて）へ、ファイルごとの段階の時間を足す。
+  function fileStages(name) {
+    const rows = Array.from(active).map(function (trace) { return trace.file(name); });
+    return {
+      mark: function (stage, note) {
+        const at = now();
+        rows.forEach(function (row) {
+          row.stages.push({ name: String(stage || ''), ms: at - row.last, note: String(note || '') });
+          row.last = at;
+        });
+      },
+      done: function () { rows.forEach(function (row) { row.done = true; }); },
+    };
+  }
+
+  window.MeldexIntakeTrace = { begin: begin, fileStages: fileStages };
+})();

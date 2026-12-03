@@ -1,3 +1,16 @@
+        await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
+        if (destFolder === _dirname(sourcePath)) {
+          if (expectedProviderId) {
+            const unchangedFresh = await statMovePath(provider, sourcePath);
+            requireExpectedSource(expectedProviderId, String(unchangedFresh?.meta?.id || unchangedFresh?.meta?.provider_id || ''));
+          }
+          return {
+            ok: true,
+            unchanged: true,
+            new_path: sourcePath,
+            new_name: source.kind === 'file' ? _splitNameAndExt(_basename(sourcePath)).stem : _basename(sourcePath),
+            file_id: _fnvFileId(sourcePath),
+            relocate: { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false },
           };
         }
         if (source.kind === 'directory') await flushAssetMoves();
@@ -885,16 +898,3 @@
           await _directoryHandle(provider, _dirname(sidecarPath), true);
           await _moveEntry(provider, sidecarTrashPath, sidecarPath);
           await _rewriteCsvSidecarSource(provider, sidecarPath, originalPath);
-        });
-      }
-      await _runPathMutationHooksSafe({
-        action: 'restore', oldPath: trashPath, newPath: originalPath,
-        isFolder: source.kind === 'directory',
-      }, warnings);
-      await _runPostMutationStep(warnings, 'trash-metadata', async () => {
-        if (await _pathExists(provider, metaPath)) await _removeEntry(provider, metaPath);
-      });
-      return { ok: true, restored_path: originalPath, trash_root: trashRoot.path, ..._resultWarnings(warnings) };
-    }
-
-    if (pathname === '/trash' && method === 'GET') {

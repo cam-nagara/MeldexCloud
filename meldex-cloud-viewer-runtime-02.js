@@ -11433,6 +11433,56 @@
     };
   }
 
+  function _cloudWorkspacePathKey(path) {
+    // 参加記録の書き込み側（gb-workspace-ledger-io.js の normalizeDropboxPath）と同じ形にそろえて比べる
+    const raw = String(path || '').trim().replace(/\\/g, '/').replace(/\/+/g, '/');
+    if (!raw) return '';
+    const normalized = raw === '/' ? '/' : raw.replace(/\/$/, '');
+    return (normalized.startsWith('/') ? normalized : '/' + normalized).toLowerCase();
+  }
+
+  // 同じワークスペースが2行になるのを防ぐ（2026-12-03 Cloud版で「二軒茶屋」が2つ出て片方は開けなかった）。
+  // 1) 同じID 2) 同じ置き場（名前空間＋パス）は1行にする。3) この端末の参加記録だけから来て共有情報を
+  // 読めなかった行は、名前空間が違っても同じパスの行が他にあれば落とす（古い参加記録の名前空間の誤りで、
+  // チームのフォルダを個人の領域で探して開けない行になっていた）。同じIDでは共有情報を読めた行を優先する。
+  function _dedupeCloudWorkspaces(rows, { fromJoined = new Set(), metadataRead = new Set() } = {}) {
+    const items = (Array.isArray(rows) ? rows : []).filter(Boolean);
+    const rank = item => (metadataRead.has(item) ? 2 : 0) + (fromJoined.has(item) ? 0 : 1);
+    const byId = new Map();
+    items.forEach(item => {
+      const current = byId.get(item.id);
+      if (!current || rank(item) > rank(current)) byId.set(item.id, item);
+    });
+    const kept = [];
+    const seen = new Set();
+    items.forEach(item => {
+      if (byId.get(item.id) !== item) return;
+      const path = _cloudWorkspacePathKey(item.dropboxPath);
+      const key = path ? `${item.namespaceKind}:${path}` : `id:${item.id}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      kept.push(item);
+    });
+    const trustedPaths = new Set(kept
+      .filter(item => metadataRead.has(item) || !fromJoined.has(item))
+      .map(item => _cloudWorkspacePathKey(item.dropboxPath))
+      .filter(Boolean));
+    return kept.filter(item => {
+      if (!fromJoined.has(item) || metadataRead.has(item)) return true;
+      const path = _cloudWorkspacePathKey(item.dropboxPath);
+      if (!path) return true;
+      if (!trustedPaths.has(path)) return true;
+      // 同じパスでも別の保存先（個人とチーム）に別のワークスペースがあり得る。古い形式のIDか、
+      // 名前まで同じ行だけを「確かめられなかった写し」として外す。
+      const legacyId = String(item.id || '').startsWith('ws:');
+      const name = String(item.name || '').normalize('NFC').trim();
+      return !kept.some(other => other !== item
+        && _cloudWorkspacePathKey(other.dropboxPath) === path
+        && (metadataRead.has(other) || !fromJoined.has(other))
+        && (legacyId || String(other.name || '').normalize('NFC').trim() === name));
+    });
+  }
+
   async function _readCloudWorkspaceStore() {
     const provider = await _requirePwaProvider('read');
     const kind = window.MeldexSystemStorage?.SystemStorageKind?.PROFILES_WORKSPACE;
@@ -11443,17 +11493,25 @@
     const base = _normalizeWorkspaceStore(data);
     const joined = window.MeldexWorkspaceLedgerIO?.listJoinedWorkspaces?.() || [];
     const candidates = base.workspaces.slice();
+    // 個人の索引から来た行と、この端末の参加記録だけから来た行を区別する（重複の判定で索引の行を優先する）
+    const fromJoined = new Set();
     joined.forEach(entry => {
-      const path = String(entry?.dropboxPath || '').trim().toLowerCase();
+      const path = _cloudWorkspacePathKey(entry?.dropboxPath);
       const namespaceKind = entry?.namespaceKind === 'team_root' ? 'team_root' : 'home';
       if (!path) return;
+      const entryId = String(entry?.workspaceId || entry?.id || '').trim();
       const exists = candidates.some(item => (
-        item.namespaceKind === namespaceKind
-        && String(item.dropboxPath || '').trim().toLowerCase() === path
+        (entryId && item.id === entryId)
+        || (item.namespaceKind === namespaceKind && _cloudWorkspacePathKey(item.dropboxPath) === path)
       ));
-      if (!exists) candidates.push(_normalizeCloudWorkspace(entry));
+      if (exists) return;
+      const normalized = _normalizeCloudWorkspace(entry);
+      if (!normalized) return;
+      fromJoined.add(normalized);
+      candidates.push(normalized);
     });
 
+    const metadataRead = new Set();
     const resolved = await Promise.all(candidates.map(async cached => {
       const location = _cloudWorkspaceDropboxLocation(cached);
       if (!location.dropboxPath || !window.MeldexWorkspaceLedgerIO?.readWorkspaceMetadata) return cached;
@@ -11469,7 +11527,7 @@
           dropboxPath: location.dropboxPath,
           namespaceKind: location.namespaceKind,
         });
-        return _normalizeCloudWorkspace({
+        const item = _normalizeCloudWorkspace({
           ...cached,
           ...shared.payload,
           id: shared.payload.workspaceId || shared.payload.id || cached.id,
@@ -11478,22 +11536,15 @@
           namespaceKind: location.namespaceKind,
           _sharedRevision: shared.revision || '',
         });
+        if (item) metadataRead.add(item);
+        if (item && fromJoined.has(cached)) fromJoined.add(item);
+        return item;
       } catch (error) {
         console.warn('[MeldexWorkspaces] 共有ワークスペース情報を読み取れませんでした', error);
         return cached;
       }
     }));
-    const unique = [];
-    const seen = new Set();
-    resolved.forEach(item => {
-      if (!item) return;
-      const key = item.dropboxPath
-        ? `${item.namespaceKind}:${String(item.dropboxPath).toLowerCase()}`
-        : `id:${item.id}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      unique.push(item);
-    });
+    const unique = _dedupeCloudWorkspaces(resolved, { fromJoined, metadataRead });
     const personalIndexKeys = base.workspaces.map(item => item.dropboxPath
       ? `${item.namespaceKind}:${String(item.dropboxPath).toLowerCase()}`
       : `id:${item.id}`);
@@ -19299,7 +19350,13 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           || !imageAftercare?.cancel || !imageAftercare?.drainPrepared) {
         throw new Error('Cloud画像identity aftercareが読み込まれていません');
       }
-      const drainedIdentity = await imageAftercare.drainPrepared(provider);
+      // 調査用の記録（取り込み中だけ）。段階ごとの時間を処理パネルの詳しい結果へ載せる。
+      const stages = window.MeldexIntakeTrace?.fileStages?.(String(body?.filename || body?.name || 'ファイル').split(/[\\/]/).pop());
+      stages?.mark('受け付け');
+      const drainedIdentity = await imageAftercare.drainPrepared(provider, null, '', { waitMs: 3000 });
+      stages?.mark('前の取り込みの後片付け',
+        `溜まっていた${drainedIdentity.scanned || 0}件・進めた${drainedIdentity.completed || 0}件・進められなかった${drainedIdentity.blocked || 0}件`
+        + (drainedIdentity.deferred ? '・3秒で打ち切り残りは裏で続行' : ''));
       const embeddedSources = new Set([
         'note-drop', 'note-paste', 'note-standalone-drop',
         'board-drop', 'board-background', 'board-image-link', 'callout-icon',
@@ -19316,6 +19373,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         targetName = `${split.stem}_${counter}${split.ext}`;
         targetPath = _joinPath(targetDir, targetName);
       }
+      stages?.mark('保存先と名前の確認', targetName !== fileName ? `同名があるため ${targetName}` : '');
       if (_isProductionFolderNotePath(targetPath)) {
         throw new Error('制作管理の列定義ファイルは汎用アップロードから変更できません');
       }
@@ -19328,23 +19386,29 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         const prepared = await imageAftercare.prepare(provider, targetPath, uploadBytes, {
           source: 'upload-file', filename: targetName,
         });
+        stages?.mark('画像の記録の準備');
         if (prepared.publish_required) {
           try {
             await _writeBytes(provider, targetPath, uploadBytes);
           } catch (error) {
+            stages?.mark('ファイルの書き込み', `失敗: ${error?.status || ''} ${error?.message || error}`.trim());
             await imageAftercare.cancel(provider, prepared, error?.message).catch(console.warn);
             throw error;
           }
         }
+        stages?.mark('ファイルの書き込み', `${Math.round(uploadBytes.length / 1024)}KB`);
         identity = await imageAftercare.record(
           provider, targetPath, uploadBytes, { source: 'upload-file', prepared },
         );
+        stages?.mark('画像の記録', identity?.aftercare_pending ? `後片付けを保留: ${identity.pending_reason || ''}` : '');
       } else {
         await _writeBytes(provider, targetPath, uploadBytes);
+        stages?.mark('ファイルの書き込み', `${Math.round(uploadBytes.length / 1024)}KB`);
       }
+      stages?.done?.();
       return {
         ok: true, path: targetPath, name: targetName,
-        aftercare_pending: !!identity?.aftercare_pending || drainedIdentity.blocked > 0,
+        aftercare_pending: !!identity?.aftercare_pending || drainedIdentity.blocked > 0 || !!drainedIdentity.deferred,
       };
     }
 
@@ -19575,7 +19639,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           || !imageAftercare?.cancel || !imageAftercare?.drainPrepared) {
         throw new Error('Cloud画像identity aftercareが読み込まれていません');
       }
-      const drainedIdentity = await imageAftercare.drainPrepared(provider);
+      const drainedIdentity = await imageAftercare.drainPrepared(provider, null, '', { waitMs: 3000 });
       const dataUrl = String(body?.data || '');
       if (!dataUrl) throw new Error('data は必須です');
       const ts = _versionTimestamp();
@@ -19621,7 +19685,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       return {
         ok: true, path: targetPath,
         id: annRecord.id, annotation_id: annRecord.id,
-        aftercare_pending: !!identity.aftercare_pending || drainedIdentity.blocked > 0,
+        aftercare_pending: !!identity.aftercare_pending || drainedIdentity.blocked > 0 || !!drainedIdentity.deferred,
       };
     }
     if (/^\/annotations\/[^/]+$/.test(pathname) && method === 'PUT') {
@@ -23062,7 +23126,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         || !identityAftercare?.cancel || !identityAftercare?.drainPrepared) {
       throw new Error('Cloud画像identity aftercareが読み込まれていません');
     }
-    const drainedIdentity = await identityAftercare.drainPrepared(provider);
+    const drainedIdentity = await identityAftercare.drainPrepared(provider, null, '', { waitMs: 3000 });
 
     const attachments = window.MeldexSheetAttachments;
     const sheetPath = String(body.get('sheet_path') || '').trim();
@@ -23110,7 +23174,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         width: pixel.width,
         height: pixel.height,
         size: bytes.length,
-        aftercare_pending: !!identity?.aftercare_pending || drainedIdentity.blocked > 0,
+        aftercare_pending: !!identity?.aftercare_pending || drainedIdentity.blocked > 0 || !!drainedIdentity.deferred,
       });
     }
 
@@ -23145,7 +23209,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       width: null,
       height: null,
       size: bytes.length,
-      aftercare_pending: !!identity.aftercare_pending || drainedIdentity.blocked > 0,
+      aftercare_pending: !!identity.aftercare_pending || drainedIdentity.blocked > 0 || !!drainedIdentity.deferred,
     });
   }
 
@@ -31347,6 +31411,141 @@ if (typeof window !== 'undefined') {
   };
 })();
 
+// 外部からの取り込みの調査用の記録（2026-12-03: Cloud版でブラウザ等からのドロップが失敗し続けた原因を、
+// 利用者の環境で1回試すだけで切り分けられるようにする）。取り込み1回ごとに、ファイルごとの段階の時間と、
+// その間のDropboxとの通信（種類ごとの回数・待ち・エラーの応答）を集め、処理パネルの詳しい結果に載せる。
+// ファイルの中身・接続の鍵は記録しない。通信は画面の読み込み計測（PerformanceObserver）から受け身で数えるだけで、
+// 通信そのものには手を加えない。同じ時間に裏で動いた通信も含む。
+(function () {
+  'use strict';
+  const active = new Set();
+  let observer = null;
+
+  function now() {
+    return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  }
+
+  function seconds(ms) {
+    return (Math.max(0, Number(ms) || 0) / 1000).toFixed(1) + '秒';
+  }
+
+  function dropboxRoute(url) {
+    const match = String(url || '').match(/dropboxapi\.com\/2\/([^?#]+)/);
+    return match ? match[1] : '';
+  }
+
+  function deliver(entries) {
+    if (!active.size) return;
+    entries.forEach(function (entry) {
+      const route = dropboxRoute(entry.name);
+      if (!route) return;
+      // 応答の番号を出さないブラウザ（Safari等）では null にして、異常として数えない
+      const status = typeof entry.responseStatus === 'number' ? entry.responseStatus : null;
+      active.forEach(function (trace) { trace.call(route, status, entry.duration, entry.startTime); });
+    });
+  }
+
+  function ensureObserver() {
+    if (observer || typeof PerformanceObserver !== 'function') return;
+    try {
+      observer = new PerformanceObserver(function (list) { deliver(list.getEntries()); });
+      observer.observe({ type: 'resource' });
+    } catch (_) {
+      observer = null;
+    }
+  }
+
+  function begin(label) {
+    ensureObserver();
+    const startedAt = now();
+    const files = [];
+    const routes = new Map();
+    const statuses = new Map();
+    let callCount = 0;
+    let callMs = 0;
+    let slowest = null;
+    let finished = null;
+    const trace = {
+      label: String(label || '取り込み'),
+      startedAt: startedAt,
+      call: function (route, status, duration, start) {
+        if (finished || Number(start) < startedAt) return;
+        const ms = Math.max(0, Number(duration) || 0);
+        callCount += 1;
+        callMs += ms;
+        const row = routes.get(route) || { count: 0, ms: 0 };
+        row.count += 1;
+        row.ms += ms;
+        routes.set(route, row);
+        if (status !== null && status !== 200) {
+          const key = status ? String(status) : '応答なし（通信の失敗・中断）';
+          statuses.set(key, (statuses.get(key) || 0) + 1);
+        }
+        if (!slowest || ms > slowest.ms) slowest = { route: route, ms: ms, status: status };
+      },
+      file: function (name) {
+        const row = { name: String(name || 'ファイル'), stages: [], last: now(), done: false };
+        files.push(row);
+        return row;
+      },
+      finish: function () {
+        if (finished) return finished;
+        if (observer && typeof observer.takeRecords === 'function') deliver(observer.takeRecords());
+        active.delete(trace);
+        const total = now() - startedAt;
+        const lines = [];
+        lines.push(`合計 ${seconds(total)}・Dropboxとの通信 ${callCount}回（待ちの合計 ${seconds(callMs)}・裏の処理の通信を含む）`);
+        files.forEach(function (row) {
+          const parts = row.stages.map(function (stage) {
+            return `${stage.name} ${seconds(stage.ms)}${stage.note ? `（${stage.note}）` : ''}`;
+          });
+          // 保存の処理が終わらないまま記録を閉じた時（時間切れ・失敗）は、どこで止まったかを残す
+          if (!row.done) parts.push(`ここから先へ進まないまま ${seconds(now() - row.last)}`);
+          lines.push(`${row.name}: ${parts.join(' → ')}`);
+        });
+        const byTime = Array.from(routes.entries()).sort(function (a, b) { return b[1].ms - a[1].ms; }).slice(0, 8);
+        if (byTime.length) {
+          lines.push('通信の内訳: ' + byTime.map(function (pair) { return `${pair[0]} ${pair[1].count}回 ${seconds(pair[1].ms)}`; }).join('、'));
+        }
+        if (statuses.size) {
+          lines.push('200以外の応答（409の多くは「まだ無い」等の通常の応答）: '
+            + Array.from(statuses.entries()).map(function (pair) { return `${pair[0]}×${pair[1]}`; }).join('、'));
+        }
+        if (slowest) {
+          const answer = slowest.status === null ? '' : `（応答 ${slowest.status || 'なし'}）`;
+          lines.push(`一番長い通信: ${slowest.route} ${seconds(slowest.ms)}${answer}`);
+        }
+        // 「遅かった」は時間だけで決める（通常の409で毎回記録が残らないように）。Dropboxを使わない取り込みは対象外。
+        finished = { totalMs: total, callCount: callCount, slow: total >= 8000 && (files.length > 0 || callCount > 0), lines: lines };
+        return finished;
+      },
+      details: function () {
+        // 見出しは最初の行だけに付ける（コピーした時に同じ見出しが並ばないように）
+        return trace.finish().lines.map(function (line, index) { return { stage: index ? '' : '調査用の記録', message: line }; });
+      },
+    };
+    active.add(trace);
+    return trace;
+  }
+
+  // Cloud版の保存処理が呼ぶ。取り込み中の記録（同時に複数あればすべて）へ、ファイルごとの段階の時間を足す。
+  function fileStages(name) {
+    const rows = Array.from(active).map(function (trace) { return trace.file(name); });
+    return {
+      mark: function (stage, note) {
+        const at = now();
+        rows.forEach(function (row) {
+          row.stages.push({ name: String(stage || ''), ms: at - row.last, note: String(note || '') });
+          row.last = at;
+        });
+      },
+      done: function () { rows.forEach(function (row) { row.done = true; }); },
+    };
+  }
+
+  window.MeldexIntakeTrace = { begin: begin, fileStages: fileStages };
+})();
+
 ;
 
 /* === gb-operation-progress-view.js === */
@@ -31378,6 +31577,16 @@ if (typeof window !== 'undefined') {
     } catch (_) { return null; }
   })();
   let trayDragSuppressClick = false;
+  const TRAY_SIZE_KEY = 'meldex-operation-tray-size';
+  const TRAY_MIN_WIDTH = 260;
+  const TRAY_MIN_HEIGHT = 120;
+  // 境界のドラッグで決めた大きさ（CSS px）。未変更ならnull（既定の大きさ）。
+  let traySize = (function () {
+    try {
+      const saved = JSON.parse(localStorage.getItem(TRAY_SIZE_KEY) || 'null');
+      return saved && Number.isFinite(saved.width) && Number.isFinite(saved.height) ? saved : null;
+    } catch (_) { return null; }
+  })();
   const TRAY_AVOID_SELECTOR = [
     '.gb-context-menu',
     '[data-meldex-operation-avoid]',
@@ -31628,6 +31837,91 @@ if (typeof window !== 'undefined') {
     window.addEventListener('pointercancel', onEnd, true);
   }
 
+  // 利用者が決めた大きさを当てる。最小化中とスマホ幅では既定の大きさに戻す。
+  function _applyTraySize() {
+    if (!tray) return;
+    const active = !!traySize && !trayMinimized && !_trayDragDisabled();
+    tray.classList.toggle('has-user-size', active);
+    if (active) {
+      // 描き直しでは寸法を読まない。左端からのはみ出しは位置合わせの段階（_fitTrayUserWidth）で縮める
+      tray.style.setProperty('--meldex-operation-user-width', traySize.width + 'px');
+      tray.style.setProperty('--meldex-operation-user-height', traySize.height + 'px');
+    } else {
+      tray.style.removeProperty('--meldex-operation-user-width');
+      tray.style.removeProperty('--meldex-operation-user-height');
+    }
+  }
+
+  // 左端・上端・左上の角をつかんで大きさを変える。右下を基準に置いているので、右下の位置は動かない。
+  function _startTrayResize(event) {
+    if (event.button !== 0 || _trayDragDisabled()) return;
+    const edge = event.currentTarget.dataset.edge || 'corner';
+    event.preventDefault();
+    event.stopPropagation();
+    const zoom = _trayZoom();
+    const start = tray.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startW = start.width / zoom;
+    const startH = start.height / zoom;
+    tray.classList.add('is-resizing');
+    function onMove(ev) {
+      ev.preventDefault();
+      // 右下を基準にしているので、左端が画面の左端より外へ出ない幅までにする
+      const maxW = Math.max(TRAY_MIN_WIDTH, Math.min(window.innerWidth / zoom - 16, start.right / zoom - 8));
+      const maxH = Math.max(TRAY_MIN_HEIGHT, (tray.getBoundingClientRect().bottom) / zoom - 8);
+      const width = edge === 'top' ? startW : Math.min(maxW, Math.max(TRAY_MIN_WIDTH, startW - (ev.clientX - startX) / zoom));
+      const height = edge === 'left' ? startH : Math.min(maxH, Math.max(TRAY_MIN_HEIGHT, startH - (ev.clientY - startY) / zoom));
+      traySize = { width: Math.round(width), height: Math.round(height) };
+      _applyTraySize();
+    }
+    function onEnd() {
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onEnd, true);
+      window.removeEventListener('pointercancel', onEnd, true);
+      tray.classList.remove('is-resizing');
+      try { if (traySize) localStorage.setItem(TRAY_SIZE_KEY, JSON.stringify(traySize)); } catch (_) {}
+      _scheduleTrayPosition();
+    }
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onEnd, true);
+    window.addEventListener('pointercancel', onEnd, true);
+  }
+
+  // ダブルクリックで既定の大きさへ戻す。
+  function _resetTraySize(event) {
+    event.preventDefault();
+    traySize = null;
+    try { localStorage.removeItem(TRAY_SIZE_KEY); } catch (_) {}
+    _applyTraySize();
+    _scheduleTrayPosition();
+  }
+
+  function _trayResizeHandles() {
+    return ['left', 'top', 'corner'].map(function (edge) {
+      const handle = document.createElement('div');
+      handle.className = 'meldex-operation-tray-resize is-' + edge;
+      handle.dataset.edge = edge;
+      handle.dataset.e2eId = 'operation-progress-tray-resize-' + edge;
+      handle.setAttribute('aria-hidden', 'true');
+      handle.title = 'ドラッグで大きさを変更（ダブルクリックで元に戻す）';
+      handle.addEventListener('pointerdown', _startTrayResize);
+      handle.addEventListener('dblclick', _resetTraySize);
+      return handle;
+    });
+  }
+
+  // 保存した幅が、今の置き場所では画面の左端からはみ出す場合は縮めて表示する（保存値は変えない）。
+  // 位置合わせ（アニメーションの1コマ前）の中だけで呼び、寸法を読む回数を増やさない。
+  function _fitTrayUserWidth() {
+    if (!tray || !traySize || !tray.classList.contains('has-user-size')) return;
+    const zoom = _trayZoom();
+    const right = tray.getBoundingClientRect().right / zoom;
+    if (!(right > 0)) return;
+    const fitWidth = Math.max(TRAY_MIN_WIDTH, Math.min(traySize.width, right - 8));
+    tray.style.setProperty('--meldex-operation-user-width', Math.round(fitWidth) + 'px');
+  }
+
   function _applyTrayUserPosition() {
     if (!tray || !trayUserPosition) return false;
     const zoom = _trayZoom();
@@ -31649,6 +31943,7 @@ if (typeof window !== 'undefined') {
     if (!tray?.isConnected || tray.hidden) return;
     if (trayUserPosition && !_trayDragDisabled()) {
       _applyTrayUserPosition();
+      _fitTrayUserWidth();
       return;
     }
     tray.style.removeProperty('right');
@@ -31695,6 +31990,7 @@ if (typeof window !== 'undefined') {
         break;
       }
     }
+    _fitTrayUserWidth();
   }
 
   function _scheduleTrayPosition() {
@@ -31740,6 +32036,24 @@ if (typeof window !== 'undefined') {
     liveRegion.setAttribute('aria-atomic', 'true');
     document.body.appendChild(liveRegion);
     return liveRegion;
+  }
+
+  // 文言のコピー。Clipboard API が拒否される面（埋め込み等）では選択コピーへ切り替える。
+  async function _copyText(text) {
+    try {
+      if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; }
+    } catch (_) {}
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.setAttribute('aria-hidden', 'true');
+    area.style.cssText = 'position:fixed;left:-10000px;top:0;opacity:0;pointer-events:none';
+    document.body.appendChild(area);
+    area.select();
+    let copied = false;
+    try { copied = document.execCommand('copy') === true; } catch (_) { copied = false; }
+    area.remove();
+    return copied;
   }
 
   function _operationRow(operation, compact) {
@@ -31805,7 +32119,24 @@ if (typeof window !== 'undefined') {
         }
         list.appendChild(entry);
       });
-      disclosure.append(summary, list);
+      // 長い文言（エラーの全文など）をそのまま報告に使えるよう、まとめてコピーできるようにする。
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'meldex-operation-details-copy';
+      copy.dataset.action = 'copy-operation-details';
+      copy.textContent = 'コピー';
+      copy.title = '結果と対処方法の文言をすべてコピー';
+      copy.addEventListener('click', function () {
+        const text = [operation.label, operation.error || operation.summary].filter(Boolean).concat(operation.details.map(function (item) {
+          return [[item.stage, item.path].filter(Boolean).join(' · '), item.message].filter(Boolean).join('\n');
+        })).join('\n\n');
+        Promise.resolve().then(function () { return _copyText(text); }).then(function (copied) {
+          if (typeof showStatus === 'function') showStatus(copied === false ? 'コピーできませんでした' : '結果と対処方法をコピーしました', copied === false);
+        }).catch(function () {
+          if (typeof showStatus === 'function') showStatus('コピーできませんでした', true);
+        });
+      });
+      disclosure.append(summary, list, copy);
       row.appendChild(disclosure);
     }
 
@@ -31961,6 +32292,7 @@ if (typeof window !== 'undefined') {
         toggle.click();
       });
       el.replaceChildren(header);
+      _applyTraySize();
       el.hidden = false;
       _watchTrayLayout();
       _scheduleTrayPosition();
@@ -31979,7 +32311,8 @@ if (typeof window !== 'undefined') {
       if (details && expanded.has(operation.id)) details.open = true;
       list.appendChild(row);
     });
-    el.replaceChildren(header, list);
+    el.replaceChildren(header, list, ..._trayResizeHandles());
+    _applyTraySize();
     el.hidden = false;
     _watchTrayLayout();
     _scheduleTrayPosition();

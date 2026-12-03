@@ -443,6 +443,10 @@
     if (!journal?.withFlight || !journal?.prepare || !journal?.fail || !journal?.rearm) {
       throw new Error('Cloud画像identity journal契約を利用できません');
     }
+    // 裏で続く保留分の処理が同じ画像を進めている間は、終わるのを待ってから準備する
+    // （同じ処理の結果を取り違えないため）。
+    const resuming = resumingOperations.get(operationId);
+    if (resuming) await resuming.catch(() => {});
     const publisherToken = String(crypto.randomUUID()).toLowerCase();
     const operation = await journal.withFlight(provider, operationId, OPERATION, payload, async identity => {
       const existing = await journal.load(provider, operationId, OPERATION, payload, identity);
@@ -525,7 +529,31 @@
     }
   }
 
-  async function drainPrepared(providerValue, adapter = null, scope = '') {
+  // 進められなかった保留分は、しばらく再試行しない（毎回の保存の前に同じ失敗を繰り返し、
+  // 保留分が溜まると保存が5分の時間切れで必ず失敗していた: 2026-12-03 利用者の報告）。
+  const BLOCKED_RETRY_MS = 10 * 60 * 1000;
+  const blockedAt = new Map();
+  const resumingOperations = new Map();
+  let latestDrainResult = null;
+
+  // options.waitMs: 画面の保存はこの時間だけ保留分の処理を待ち、残りは裏で続ける（結果は deferred: true）。
+  async function drainPrepared(providerValue, adapter = null, scope = '', options = {}) {
+    const waitMs = Number(options?.waitMs);
+    if (Number.isFinite(waitMs) && waitMs >= 0) {
+      // 打ち切った時も、そこまでに分かった件数を返す（取り込みの調査用の記録に載せる）
+      const progress = { scanned: 0, completed: 0, blocked: 0 };
+      const running = drainPrepared(providerValue, adapter, scope, { progress });
+      running.catch(error => console.warn('[created-image-identity] pending drain failed', error));
+      let timer = null;
+      const timeout = new Promise(resolve => {
+        timer = setTimeout(() => resolve({ ...(latestDrainResult || progress), limit: DRAIN_LIMIT, deferred: true }), waitMs);
+      });
+      try {
+        return await Promise.race([running, timeout]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     const provider = typedProvider(providerValue);
     const journal = window.MeldexCloudCopyOperationJournal;
     if (!journal?.listPrepared) throw new Error('Cloud画像pending journalを列挙できません');
@@ -537,16 +565,32 @@
     }
     const flightKey = String(scope || adapter?.describe?.().boundary || 'auto');
     if (providerFlights.has(flightKey)) return providerFlights.get(flightKey);
+    latestDrainResult = null;
     const flight = (async () => {
       const pending = await journal.listPrepared(provider, OPERATION, DRAIN_LIMIT);
-      const result = { scanned: pending.length, completed: 0, blocked: 0, limit: DRAIN_LIMIT };
+      // 先に走っている同じ処理へ相乗りした呼び出しも、同じ件数を見られるよう progress を共有する
+      const result = options?.progress || {};
+      Object.assign(result, { scanned: pending.length, completed: 0, blocked: 0, limit: DRAIN_LIMIT });
+      latestDrainResult = result;
       for (const operation of pending) {
+        const key = String(operation?.operation_id || '');
+        const lastBlocked = Number(blockedAt.get(key) || 0);
+        if (key && lastBlocked && Date.now() - lastBlocked < BLOCKED_RETRY_MS) {
+          result.blocked += 1;
+          continue;
+        }
+        const resuming = resumePrepared(provider, operation, adapter, scope);
+        if (key) resumingOperations.set(key, resuming);
         try {
-          await resumePrepared(provider, operation, adapter, scope);
+          await resuming;
           result.completed += 1;
+          blockedAt.delete(key);
         } catch (error) {
           result.blocked += 1;
+          if (key) blockedAt.set(key, Date.now());
           console.warn('[created-image-identity] pending claim blocked', error);
+        } finally {
+          if (key && resumingOperations.get(key) === resuming) resumingOperations.delete(key);
         }
       }
       return result;
@@ -566,6 +610,8 @@
     const provider = window.MeldexStorageAdapter?.getProvider?.();
     if (!provider) return { scanned: 0, completed: 0, blocked: 0, limit: DRAIN_LIMIT };
     await provider.restoreWorkspace?.();
+    // 接続の回復・ログインやワークスペースの切替では、しばらく見送っていた保留分もすぐ試し直す。
+    blockedAt.clear();
     return drainPrepared(provider);
   }
 

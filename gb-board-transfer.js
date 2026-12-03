@@ -506,6 +506,13 @@
         failed += uploadQueue.length;
       } else {
         let uploaded = [];
+        // 保存は時間がかかることがあるので処理パネルに出し、調査用の記録（段階ごとの時間とDropboxとの通信）を
+        // 失敗した時と遅かった時だけ詳しい結果に載せる（2026-12-03: Cloud版で外部からの貼り付けが失敗し続けた）。
+        const progress = global.MeldexImportProgress;
+        const progressToken = progress?.beginOperation?.('ボードへファイルを取り込み中', uploadQueue.length,
+          { delayMs: 0, kind: 'external-file-intake' });
+        const trace = global.MeldexIntakeTrace?.begin?.('ボードへの取り込み');
+        const failures = [];
         try {
           uploaded = await dnd.uploadFiles(
             uploadQueue.map(item => item.file),
@@ -514,6 +521,21 @@
           );
         } catch (error) {
           console.error('[board-transfer] file upload failed:', error);
+        } finally {
+          uploadQueue.forEach((item, resultIndex) => {
+            const response = uploaded[resultIndex];
+            if (!response?.ok || !response.path) {
+              failures.push({ name: item.file?.name || 'ファイル', error: String(response?.error || '保存先の応答がありません') });
+            }
+          });
+          const traced = trace?.finish?.();
+          const keepTrace = !!traced && (failures.length > 0 || traced.slow);
+          progress?.finishOperation?.(progressToken, {
+            failed: failures.length,
+            summary: `${uploadQueue.length - failures.length}件保存・${failures.length}件失敗`,
+            details: keepTrace ? [...failures, ...trace.details()] : failures,
+            ...(keepTrace && !failures.length ? { dismissMs: 120000 } : {}),
+          });
         }
         uploadQueue.forEach((item, resultIndex) => {
           const response = uploaded[resultIndex];

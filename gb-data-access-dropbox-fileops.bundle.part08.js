@@ -1,3 +1,16 @@
+        action: 'rename', oldPath, newPath: nextPath, isFolder: false, annotationPlan,
+      }));
+      let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
+      await _runPostMutationStep(warnings, 'references', async () => {
+        relocate = await _relocateReferences(provider, oldPath, nextPath, false, { sameParentAliases: body?.type === 'form-app' });
+      });
+      return { ok: true, new_path: nextPath, file_id: _fnvFileId(nextPath), relocate,
+        ...(scenarioRename ? { etag: await _fileEtag(provider, nextPath) } : {}), ..._resultWarnings(warnings) };
+    }
+
+/* === gb-data-access-dropbox-fileops-file-revision.js === */
+/* Dropbox Cloud file identity/revision helpers continuation (hoisted declarations used by the /file routes in part02). */
+    function _preserveNoteTextFormat(text, original) {
       const bom = original.startsWith('\uFEFF') ? '\uFEFF' : '';
       original = original.replace(/^\uFEFF/, '');
       text = String(text).replace(/^\uFEFF/, '');
@@ -885,16 +898,3 @@
         }
         if (!source) throw new Error('見つかりません');
         if (source.kind === 'directory' && (destFolder === sourcePath || destFolder.startsWith(sourcePath + '/'))) throw new Error('フォルダ自身の中には移動できません');
-        await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
-        if (destFolder === _dirname(sourcePath)) {
-          if (expectedProviderId) {
-            const unchangedFresh = await statMovePath(provider, sourcePath);
-            requireExpectedSource(expectedProviderId, String(unchangedFresh?.meta?.id || unchangedFresh?.meta?.provider_id || ''));
-          }
-          return {
-            ok: true,
-            unchanged: true,
-            new_path: sourcePath,
-            new_name: source.kind === 'file' ? _splitNameAndExt(_basename(sourcePath)).stem : _basename(sourcePath),
-            file_id: _fnvFileId(sourcePath),
-            relocate: { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false },

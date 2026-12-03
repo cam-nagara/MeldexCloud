@@ -313,6 +313,56 @@
     };
   }
 
+  function _cloudWorkspacePathKey(path) {
+    // 参加記録の書き込み側（gb-workspace-ledger-io.js の normalizeDropboxPath）と同じ形にそろえて比べる
+    const raw = String(path || '').trim().replace(/\\/g, '/').replace(/\/+/g, '/');
+    if (!raw) return '';
+    const normalized = raw === '/' ? '/' : raw.replace(/\/$/, '');
+    return (normalized.startsWith('/') ? normalized : '/' + normalized).toLowerCase();
+  }
+
+  // 同じワークスペースが2行になるのを防ぐ（2026-12-03 Cloud版で「二軒茶屋」が2つ出て片方は開けなかった）。
+  // 1) 同じID 2) 同じ置き場（名前空間＋パス）は1行にする。3) この端末の参加記録だけから来て共有情報を
+  // 読めなかった行は、名前空間が違っても同じパスの行が他にあれば落とす（古い参加記録の名前空間の誤りで、
+  // チームのフォルダを個人の領域で探して開けない行になっていた）。同じIDでは共有情報を読めた行を優先する。
+  function _dedupeCloudWorkspaces(rows, { fromJoined = new Set(), metadataRead = new Set() } = {}) {
+    const items = (Array.isArray(rows) ? rows : []).filter(Boolean);
+    const rank = item => (metadataRead.has(item) ? 2 : 0) + (fromJoined.has(item) ? 0 : 1);
+    const byId = new Map();
+    items.forEach(item => {
+      const current = byId.get(item.id);
+      if (!current || rank(item) > rank(current)) byId.set(item.id, item);
+    });
+    const kept = [];
+    const seen = new Set();
+    items.forEach(item => {
+      if (byId.get(item.id) !== item) return;
+      const path = _cloudWorkspacePathKey(item.dropboxPath);
+      const key = path ? `${item.namespaceKind}:${path}` : `id:${item.id}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      kept.push(item);
+    });
+    const trustedPaths = new Set(kept
+      .filter(item => metadataRead.has(item) || !fromJoined.has(item))
+      .map(item => _cloudWorkspacePathKey(item.dropboxPath))
+      .filter(Boolean));
+    return kept.filter(item => {
+      if (!fromJoined.has(item) || metadataRead.has(item)) return true;
+      const path = _cloudWorkspacePathKey(item.dropboxPath);
+      if (!path) return true;
+      if (!trustedPaths.has(path)) return true;
+      // 同じパスでも別の保存先（個人とチーム）に別のワークスペースがあり得る。古い形式のIDか、
+      // 名前まで同じ行だけを「確かめられなかった写し」として外す。
+      const legacyId = String(item.id || '').startsWith('ws:');
+      const name = String(item.name || '').normalize('NFC').trim();
+      return !kept.some(other => other !== item
+        && _cloudWorkspacePathKey(other.dropboxPath) === path
+        && (metadataRead.has(other) || !fromJoined.has(other))
+        && (legacyId || String(other.name || '').normalize('NFC').trim() === name));
+    });
+  }
+
   async function _readCloudWorkspaceStore() {
     const provider = await _requirePwaProvider('read');
     const kind = window.MeldexSystemStorage?.SystemStorageKind?.PROFILES_WORKSPACE;
@@ -323,17 +373,25 @@
     const base = _normalizeWorkspaceStore(data);
     const joined = window.MeldexWorkspaceLedgerIO?.listJoinedWorkspaces?.() || [];
     const candidates = base.workspaces.slice();
+    // 個人の索引から来た行と、この端末の参加記録だけから来た行を区別する（重複の判定で索引の行を優先する）
+    const fromJoined = new Set();
     joined.forEach(entry => {
-      const path = String(entry?.dropboxPath || '').trim().toLowerCase();
+      const path = _cloudWorkspacePathKey(entry?.dropboxPath);
       const namespaceKind = entry?.namespaceKind === 'team_root' ? 'team_root' : 'home';
       if (!path) return;
+      const entryId = String(entry?.workspaceId || entry?.id || '').trim();
       const exists = candidates.some(item => (
-        item.namespaceKind === namespaceKind
-        && String(item.dropboxPath || '').trim().toLowerCase() === path
+        (entryId && item.id === entryId)
+        || (item.namespaceKind === namespaceKind && _cloudWorkspacePathKey(item.dropboxPath) === path)
       ));
-      if (!exists) candidates.push(_normalizeCloudWorkspace(entry));
+      if (exists) return;
+      const normalized = _normalizeCloudWorkspace(entry);
+      if (!normalized) return;
+      fromJoined.add(normalized);
+      candidates.push(normalized);
     });
 
+    const metadataRead = new Set();
     const resolved = await Promise.all(candidates.map(async cached => {
       const location = _cloudWorkspaceDropboxLocation(cached);
       if (!location.dropboxPath || !window.MeldexWorkspaceLedgerIO?.readWorkspaceMetadata) return cached;
@@ -349,7 +407,7 @@
           dropboxPath: location.dropboxPath,
           namespaceKind: location.namespaceKind,
         });
-        return _normalizeCloudWorkspace({
+        const item = _normalizeCloudWorkspace({
           ...cached,
           ...shared.payload,
           id: shared.payload.workspaceId || shared.payload.id || cached.id,
@@ -358,22 +416,15 @@
           namespaceKind: location.namespaceKind,
           _sharedRevision: shared.revision || '',
         });
+        if (item) metadataRead.add(item);
+        if (item && fromJoined.has(cached)) fromJoined.add(item);
+        return item;
       } catch (error) {
         console.warn('[MeldexWorkspaces] 共有ワークスペース情報を読み取れませんでした', error);
         return cached;
       }
     }));
-    const unique = [];
-    const seen = new Set();
-    resolved.forEach(item => {
-      if (!item) return;
-      const key = item.dropboxPath
-        ? `${item.namespaceKind}:${String(item.dropboxPath).toLowerCase()}`
-        : `id:${item.id}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      unique.push(item);
-    });
+    const unique = _dedupeCloudWorkspaces(resolved, { fromJoined, metadataRead });
     const personalIndexKeys = base.workspaces.map(item => item.dropboxPath
       ? `${item.namespaceKind}:${String(item.dropboxPath).toLowerCase()}`
       : `id:${item.id}`);

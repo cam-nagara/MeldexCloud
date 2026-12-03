@@ -355,7 +355,13 @@
           || !imageAftercare?.cancel || !imageAftercare?.drainPrepared) {
         throw new Error('Cloud画像identity aftercareが読み込まれていません');
       }
-      const drainedIdentity = await imageAftercare.drainPrepared(provider);
+      // 調査用の記録（取り込み中だけ）。段階ごとの時間を処理パネルの詳しい結果へ載せる。
+      const stages = window.MeldexIntakeTrace?.fileStages?.(String(body?.filename || body?.name || 'ファイル').split(/[\\/]/).pop());
+      stages?.mark('受け付け');
+      const drainedIdentity = await imageAftercare.drainPrepared(provider, null, '', { waitMs: 3000 });
+      stages?.mark('前の取り込みの後片付け',
+        `溜まっていた${drainedIdentity.scanned || 0}件・進めた${drainedIdentity.completed || 0}件・進められなかった${drainedIdentity.blocked || 0}件`
+        + (drainedIdentity.deferred ? '・3秒で打ち切り残りは裏で続行' : ''));
       const embeddedSources = new Set([
         'note-drop', 'note-paste', 'note-standalone-drop',
         'board-drop', 'board-background', 'board-image-link', 'callout-icon',
@@ -372,6 +378,7 @@
         targetName = `${split.stem}_${counter}${split.ext}`;
         targetPath = _joinPath(targetDir, targetName);
       }
+      stages?.mark('保存先と名前の確認', targetName !== fileName ? `同名があるため ${targetName}` : '');
       if (_isProductionFolderNotePath(targetPath)) {
         throw new Error('制作管理の列定義ファイルは汎用アップロードから変更できません');
       }
@@ -384,23 +391,29 @@
         const prepared = await imageAftercare.prepare(provider, targetPath, uploadBytes, {
           source: 'upload-file', filename: targetName,
         });
+        stages?.mark('画像の記録の準備');
         if (prepared.publish_required) {
           try {
             await _writeBytes(provider, targetPath, uploadBytes);
           } catch (error) {
+            stages?.mark('ファイルの書き込み', `失敗: ${error?.status || ''} ${error?.message || error}`.trim());
             await imageAftercare.cancel(provider, prepared, error?.message).catch(console.warn);
             throw error;
           }
         }
+        stages?.mark('ファイルの書き込み', `${Math.round(uploadBytes.length / 1024)}KB`);
         identity = await imageAftercare.record(
           provider, targetPath, uploadBytes, { source: 'upload-file', prepared },
         );
+        stages?.mark('画像の記録', identity?.aftercare_pending ? `後片付けを保留: ${identity.pending_reason || ''}` : '');
       } else {
         await _writeBytes(provider, targetPath, uploadBytes);
+        stages?.mark('ファイルの書き込み', `${Math.round(uploadBytes.length / 1024)}KB`);
       }
+      stages?.done?.();
       return {
         ok: true, path: targetPath, name: targetName,
-        aftercare_pending: !!identity?.aftercare_pending || drainedIdentity.blocked > 0,
+        aftercare_pending: !!identity?.aftercare_pending || drainedIdentity.blocked > 0 || !!drainedIdentity.deferred,
       };
     }
 
@@ -631,7 +644,7 @@
           || !imageAftercare?.cancel || !imageAftercare?.drainPrepared) {
         throw new Error('Cloud画像identity aftercareが読み込まれていません');
       }
-      const drainedIdentity = await imageAftercare.drainPrepared(provider);
+      const drainedIdentity = await imageAftercare.drainPrepared(provider, null, '', { waitMs: 3000 });
       const dataUrl = String(body?.data || '');
       if (!dataUrl) throw new Error('data は必須です');
       const ts = _versionTimestamp();
@@ -677,7 +690,7 @@
       return {
         ok: true, path: targetPath,
         id: annRecord.id, annotation_id: annRecord.id,
-        aftercare_pending: !!identity.aftercare_pending || drainedIdentity.blocked > 0,
+        aftercare_pending: !!identity.aftercare_pending || drainedIdentity.blocked > 0 || !!drainedIdentity.deferred,
       };
     }
     if (/^\/annotations\/[^/]+$/.test(pathname) && method === 'PUT') {

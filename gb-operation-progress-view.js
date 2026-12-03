@@ -25,6 +25,16 @@
     } catch (_) { return null; }
   })();
   let trayDragSuppressClick = false;
+  const TRAY_SIZE_KEY = 'meldex-operation-tray-size';
+  const TRAY_MIN_WIDTH = 260;
+  const TRAY_MIN_HEIGHT = 120;
+  // 境界のドラッグで決めた大きさ（CSS px）。未変更ならnull（既定の大きさ）。
+  let traySize = (function () {
+    try {
+      const saved = JSON.parse(localStorage.getItem(TRAY_SIZE_KEY) || 'null');
+      return saved && Number.isFinite(saved.width) && Number.isFinite(saved.height) ? saved : null;
+    } catch (_) { return null; }
+  })();
   const TRAY_AVOID_SELECTOR = [
     '.gb-context-menu',
     '[data-meldex-operation-avoid]',
@@ -275,6 +285,91 @@
     window.addEventListener('pointercancel', onEnd, true);
   }
 
+  // 利用者が決めた大きさを当てる。最小化中とスマホ幅では既定の大きさに戻す。
+  function _applyTraySize() {
+    if (!tray) return;
+    const active = !!traySize && !trayMinimized && !_trayDragDisabled();
+    tray.classList.toggle('has-user-size', active);
+    if (active) {
+      // 描き直しでは寸法を読まない。左端からのはみ出しは位置合わせの段階（_fitTrayUserWidth）で縮める
+      tray.style.setProperty('--meldex-operation-user-width', traySize.width + 'px');
+      tray.style.setProperty('--meldex-operation-user-height', traySize.height + 'px');
+    } else {
+      tray.style.removeProperty('--meldex-operation-user-width');
+      tray.style.removeProperty('--meldex-operation-user-height');
+    }
+  }
+
+  // 左端・上端・左上の角をつかんで大きさを変える。右下を基準に置いているので、右下の位置は動かない。
+  function _startTrayResize(event) {
+    if (event.button !== 0 || _trayDragDisabled()) return;
+    const edge = event.currentTarget.dataset.edge || 'corner';
+    event.preventDefault();
+    event.stopPropagation();
+    const zoom = _trayZoom();
+    const start = tray.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startW = start.width / zoom;
+    const startH = start.height / zoom;
+    tray.classList.add('is-resizing');
+    function onMove(ev) {
+      ev.preventDefault();
+      // 右下を基準にしているので、左端が画面の左端より外へ出ない幅までにする
+      const maxW = Math.max(TRAY_MIN_WIDTH, Math.min(window.innerWidth / zoom - 16, start.right / zoom - 8));
+      const maxH = Math.max(TRAY_MIN_HEIGHT, (tray.getBoundingClientRect().bottom) / zoom - 8);
+      const width = edge === 'top' ? startW : Math.min(maxW, Math.max(TRAY_MIN_WIDTH, startW - (ev.clientX - startX) / zoom));
+      const height = edge === 'left' ? startH : Math.min(maxH, Math.max(TRAY_MIN_HEIGHT, startH - (ev.clientY - startY) / zoom));
+      traySize = { width: Math.round(width), height: Math.round(height) };
+      _applyTraySize();
+    }
+    function onEnd() {
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onEnd, true);
+      window.removeEventListener('pointercancel', onEnd, true);
+      tray.classList.remove('is-resizing');
+      try { if (traySize) localStorage.setItem(TRAY_SIZE_KEY, JSON.stringify(traySize)); } catch (_) {}
+      _scheduleTrayPosition();
+    }
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onEnd, true);
+    window.addEventListener('pointercancel', onEnd, true);
+  }
+
+  // ダブルクリックで既定の大きさへ戻す。
+  function _resetTraySize(event) {
+    event.preventDefault();
+    traySize = null;
+    try { localStorage.removeItem(TRAY_SIZE_KEY); } catch (_) {}
+    _applyTraySize();
+    _scheduleTrayPosition();
+  }
+
+  function _trayResizeHandles() {
+    return ['left', 'top', 'corner'].map(function (edge) {
+      const handle = document.createElement('div');
+      handle.className = 'meldex-operation-tray-resize is-' + edge;
+      handle.dataset.edge = edge;
+      handle.dataset.e2eId = 'operation-progress-tray-resize-' + edge;
+      handle.setAttribute('aria-hidden', 'true');
+      handle.title = 'ドラッグで大きさを変更（ダブルクリックで元に戻す）';
+      handle.addEventListener('pointerdown', _startTrayResize);
+      handle.addEventListener('dblclick', _resetTraySize);
+      return handle;
+    });
+  }
+
+  // 保存した幅が、今の置き場所では画面の左端からはみ出す場合は縮めて表示する（保存値は変えない）。
+  // 位置合わせ（アニメーションの1コマ前）の中だけで呼び、寸法を読む回数を増やさない。
+  function _fitTrayUserWidth() {
+    if (!tray || !traySize || !tray.classList.contains('has-user-size')) return;
+    const zoom = _trayZoom();
+    const right = tray.getBoundingClientRect().right / zoom;
+    if (!(right > 0)) return;
+    const fitWidth = Math.max(TRAY_MIN_WIDTH, Math.min(traySize.width, right - 8));
+    tray.style.setProperty('--meldex-operation-user-width', Math.round(fitWidth) + 'px');
+  }
+
   function _applyTrayUserPosition() {
     if (!tray || !trayUserPosition) return false;
     const zoom = _trayZoom();
@@ -296,6 +391,7 @@
     if (!tray?.isConnected || tray.hidden) return;
     if (trayUserPosition && !_trayDragDisabled()) {
       _applyTrayUserPosition();
+      _fitTrayUserWidth();
       return;
     }
     tray.style.removeProperty('right');
@@ -342,6 +438,7 @@
         break;
       }
     }
+    _fitTrayUserWidth();
   }
 
   function _scheduleTrayPosition() {
@@ -387,6 +484,24 @@
     liveRegion.setAttribute('aria-atomic', 'true');
     document.body.appendChild(liveRegion);
     return liveRegion;
+  }
+
+  // 文言のコピー。Clipboard API が拒否される面（埋め込み等）では選択コピーへ切り替える。
+  async function _copyText(text) {
+    try {
+      if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; }
+    } catch (_) {}
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.setAttribute('aria-hidden', 'true');
+    area.style.cssText = 'position:fixed;left:-10000px;top:0;opacity:0;pointer-events:none';
+    document.body.appendChild(area);
+    area.select();
+    let copied = false;
+    try { copied = document.execCommand('copy') === true; } catch (_) { copied = false; }
+    area.remove();
+    return copied;
   }
 
   function _operationRow(operation, compact) {
@@ -452,7 +567,24 @@
         }
         list.appendChild(entry);
       });
-      disclosure.append(summary, list);
+      // 長い文言（エラーの全文など）をそのまま報告に使えるよう、まとめてコピーできるようにする。
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'meldex-operation-details-copy';
+      copy.dataset.action = 'copy-operation-details';
+      copy.textContent = 'コピー';
+      copy.title = '結果と対処方法の文言をすべてコピー';
+      copy.addEventListener('click', function () {
+        const text = [operation.label, operation.error || operation.summary].filter(Boolean).concat(operation.details.map(function (item) {
+          return [[item.stage, item.path].filter(Boolean).join(' · '), item.message].filter(Boolean).join('\n');
+        })).join('\n\n');
+        Promise.resolve().then(function () { return _copyText(text); }).then(function (copied) {
+          if (typeof showStatus === 'function') showStatus(copied === false ? 'コピーできませんでした' : '結果と対処方法をコピーしました', copied === false);
+        }).catch(function () {
+          if (typeof showStatus === 'function') showStatus('コピーできませんでした', true);
+        });
+      });
+      disclosure.append(summary, list, copy);
       row.appendChild(disclosure);
     }
 
@@ -608,6 +740,7 @@
         toggle.click();
       });
       el.replaceChildren(header);
+      _applyTraySize();
       el.hidden = false;
       _watchTrayLayout();
       _scheduleTrayPosition();
@@ -626,7 +759,8 @@
       if (details && expanded.has(operation.id)) details.open = true;
       list.appendChild(row);
     });
-    el.replaceChildren(header, list);
+    el.replaceChildren(header, list, ..._trayResizeHandles());
+    _applyTraySize();
     el.hidden = false;
     _watchTrayLayout();
     _scheduleTrayPosition();
