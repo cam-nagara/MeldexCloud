@@ -1,3 +1,42 @@
+    if (!parentItem) continue;
+    if (!parentItem._isRoot && parentItem.type !== 'folder') continue; // シートの中のトピック等は対象外
+    const nodes = Array.from(container.children).filter(el => el.classList?.contains('tree-node') && el._nodeData);
+    if (nodes.length < 2) continue;
+    if (container.dataset.virtual === 'true' || container.dataset.pagedTotal || virtual?.isVirtualContainer?.(container)) return false;
+    const key = parentItem._isRoot ? '_root' : (parentItem.path || '_root');
+    const cfg = getSortForFolder(key);
+    const items = nodes.map(node => node._nodeData);
+    if (cfg.sort !== 'manual' && !items.every(item => hasValue(item, cfg.sort))) return false;
+    const sorted = cfg.sort === 'manual' && typeof _sortItemsByManualOrder === 'function'
+      ? _sortItemsByManualOrder([...items], key)
+      : [...items].sort((a, b) => compareItemsForFolderSort(a, b, cfg.sort, cfg.order));
+    const byItem = new Map(nodes.map(node => [node._nodeData, node]));
+    const order = sorted.map(item => byItem.get(item)).filter(Boolean);
+    if (order.length !== nodes.length) return false;
+    plans.push({ container, nodes, order });
+  }
+  const tree = document.getElementById('tree-scroll-container');
+  const scrollTop = tree ? tree.scrollTop : 0;
+  for (const { container, nodes, order } of plans) {
+    if (order.every((node, index) => node === nodes[index])) continue;
+    const after = nodes[nodes.length - 1].nextSibling;
+    order.forEach(node => container.insertBefore(node, after));
+  }
+  if (tree && tree.scrollTop !== scrollTop) tree.scrollTop = scrollTop;
+  return true;
+}
+
+async function _refreshOutlinerSort() {
+  if (!(typeof _outlinerResortLoadedInPlace === 'function' && _outlinerResortLoadedInPlace())) {
+    const results = await refreshOutliner({ force: true, reason: 'outliner-sort' });
+    if (results?.some(result => result.status === 'rejected')) showStatus('並び順を保存しましたが、ツリーの一部を更新できませんでした', true);
+  }
+  // フォルダパネル（メイン・サブパネル）は作り直さず、表示中のカードの並びだけを変える
+  if (typeof _folderResortAllSurfaces === 'function') await _folderResortAllSurfaces();
+  else if (typeof renderFolderGrid === 'function' && typeof _folderPath !== 'undefined' && _folderPath) {
+    await renderFolderGrid({ preserveSelectedPaths: _folderSelectedItems.map(item => item?.path).filter(Boolean) });
+  }
+}
 
 function showOutlinerSortMenu(event) {
   event?.preventDefault();
@@ -859,42 +898,3 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
           'フォルダツリー: 並び替え設定',
           before,
           sortPath + ' / ' + o.label,
-          sortHistoryKeys
-        );
-        if (typeof _folderPath !== 'undefined' && _folderPath === sortPath && typeof renderFolderGrid === 'function') {
-          const selectedPaths = typeof _folderSelectedItems !== 'undefined'
-            ? _folderSelectedItems.map(item => item?.path).filter(Boolean) : [];
-          renderFolderGrid({ preserveSelectedPaths: selectedPaths, resetScrollTop: true });
-        }
-        const childrenDiv = nodeEl.querySelector(':scope > .tree-children');
-        if (childrenDiv) {
-          if (typeof _unregisterTreeSubtree === 'function') _unregisterTreeSubtree(childrenDiv);
-          childrenDiv.innerHTML = '';
-          childrenDiv.dataset.loaded = 'false';
-        }
-        const toggle = nodeEl.querySelector('.tree-toggle');
-        if (toggle && toggle.dataset.expanded === 'true') {
-          toggle.dataset.expanded = 'false'; toggle.click();
-        }
-        },
-      });
-    });
-    addSep();
-  }
-
-  // --- スプリットビュー ---
-  if (!isMulti && isDB && nodeData.path && typeof isSplitActive === 'function' && _isOutlinerFreeLayoutUiEnabled()) {
-    addSep();
-    if (isSplitActive()) {
-      addMenuItem('別の作業領域で開く', () => { closeTreeContextMenu(); openDbInOtherPane(nodeData.path); }, null, 'columns');
-    } else {
-      addMenuItem('スプリットで開く', () => { closeTreeContextMenu(); openInNewSplit(nodeData.path); }, null, 'columns');
-    }
-  }
-
-  if (!isMulti && nodeData.path && window.MeldexRuntimeAdapter?.isDropboxMode?.()
-      && window.MeldexDropboxSharingDialog?.open) {
-    addSep();
-    addMenuItem('Dropboxの共有・権限設定...', () => {
-      closeTreeContextMenu();
-      window.MeldexDropboxSharingDialog.open(nodeData.path);

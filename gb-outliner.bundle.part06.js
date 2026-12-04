@@ -1,3 +1,42 @@
+          const res = result?.status === 'fulfilled' ? result.value : null;
+          if (!res) redoFailures.push({ item, error: result?.reason || new Error('削除結果がありません') });
+          const ref = _outlinerTrashRefFromResponse(res);
+          if (ref) {
+            record.trashRef = ref;
+            record.deleted = true;
+          }
+          else if (res) redoFailures.push({ item, error: new Error('取り消しに必要なゴミ箱情報がありません') });
+        }
+        if (pendingPaths.length) _clearOutlinerDeletePending(pendingPaths);
+        trashRefs = deleteRecords.filter(record => record.deleted).map(record => record.trashRef).filter(Boolean);
+        trashNames = _outlinerTrashRefsToNames(trashRefs);
+        const redonePaths = pendingRecords.filter(record => record.deleted).map(record => record.currentPath);
+        if (redonePaths.length && typeof purgeAppPathReferences === 'function') {
+          purgeAppPathReferences(redonePaths);
+        }
+        await _runOutlinerDeleteHistoryRefresh(options.refresh, 'redo', { succeeded, deletedPaths: redonePaths, trashNames, failedCount: redoFailures.length, skippedCount: redoSkippedCount }, !!options.refreshSuccessfulRedo);
+        if (redoFailures.length) {
+          throw new Error(`${redoFailures.length} 件の削除をやり直せませんでした。成功した項目は再試行しません`);
+        }
+        if (typeof showStatus === 'function') showStatus(trashNames.length + ' 件を削除しました');
+      },
+      options.scope || '',
+      detail
+    );
+    const deleteEntry = historyReservation ? historyReservation.capture(pushDeleteEntry) : pushDeleteEntry();
+    // やり直すと同じファイルをもう一度消す（共通履歴の守りが使う）。
+    if (typeof historyMarkFileEffects === 'function') historyMarkFileEffects(deleteEntry, { redoDeletes: succeeded.map(item => item.path) });
+  } else {
+    historyReservation?.cancel();
+  }
+
+  return { targets, requestedTargets, succeeded, skipped, failed, failedCount, deletedCount, deletedPaths, trashNames, trashRefs };
+  } catch (error) {
+    _clearOutlinerDeletePending(targetPaths);
+    try { await _runOutlinerDeleteHistoryRefresh(options.refresh, 'failure', { failedPaths: targetPaths }); } catch {}
+    historyReservation?.cancel();
+    throw error;
+  }
 }
 
 const MAIN_CALENDAR_SETTINGS_KEYS = ['main-calendar-path', 'main-calendar-id'];
@@ -859,42 +898,3 @@ function _outlinerResortLoadedInPlace() {
   for (const container of containers) {
     const parent = container.parentElement?.closest?.('.tree-node');
     const parentItem = parent?._nodeData;
-    if (!parentItem) continue;
-    if (!parentItem._isRoot && parentItem.type !== 'folder') continue; // シートの中のトピック等は対象外
-    const nodes = Array.from(container.children).filter(el => el.classList?.contains('tree-node') && el._nodeData);
-    if (nodes.length < 2) continue;
-    if (container.dataset.virtual === 'true' || container.dataset.pagedTotal || virtual?.isVirtualContainer?.(container)) return false;
-    const key = parentItem._isRoot ? '_root' : (parentItem.path || '_root');
-    const cfg = getSortForFolder(key);
-    const items = nodes.map(node => node._nodeData);
-    if (cfg.sort !== 'manual' && !items.every(item => hasValue(item, cfg.sort))) return false;
-    const sorted = cfg.sort === 'manual' && typeof _sortItemsByManualOrder === 'function'
-      ? _sortItemsByManualOrder([...items], key)
-      : [...items].sort((a, b) => compareItemsForFolderSort(a, b, cfg.sort, cfg.order));
-    const byItem = new Map(nodes.map(node => [node._nodeData, node]));
-    const order = sorted.map(item => byItem.get(item)).filter(Boolean);
-    if (order.length !== nodes.length) return false;
-    plans.push({ container, nodes, order });
-  }
-  const tree = document.getElementById('tree-scroll-container');
-  const scrollTop = tree ? tree.scrollTop : 0;
-  for (const { container, nodes, order } of plans) {
-    if (order.every((node, index) => node === nodes[index])) continue;
-    const after = nodes[nodes.length - 1].nextSibling;
-    order.forEach(node => container.insertBefore(node, after));
-  }
-  if (tree && tree.scrollTop !== scrollTop) tree.scrollTop = scrollTop;
-  return true;
-}
-
-async function _refreshOutlinerSort() {
-  if (!(typeof _outlinerResortLoadedInPlace === 'function' && _outlinerResortLoadedInPlace())) {
-    const results = await refreshOutliner({ force: true, reason: 'outliner-sort' });
-    if (results?.some(result => result.status === 'rejected')) showStatus('並び順を保存しましたが、ツリーの一部を更新できませんでした', true);
-  }
-  // フォルダパネル（メイン・サブパネル）は作り直さず、表示中のカードの並びだけを変える
-  if (typeof _folderResortAllSurfaces === 'function') await _folderResortAllSurfaces();
-  else if (typeof renderFolderGrid === 'function' && typeof _folderPath !== 'undefined' && _folderPath) {
-    await renderFolderGrid({ preserveSelectedPaths: _folderSelectedItems.map(item => item?.path).filter(Boolean) });
-  }
-}

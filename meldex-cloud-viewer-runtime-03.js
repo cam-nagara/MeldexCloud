@@ -9180,11 +9180,11 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
           return ticket.commit(result) ? result : null;
         } finally { ticket.cancel(); }
       },
-      async exportOcrJob(body, label) {
+      async writeJob(job) {
         try {
           assertContext();
           const result = await transport.MeldexOperationProgress.runRemoteJob({
-            endpoint: '/api/viewer-ocr', body, label, kind: 'viewer-ocr', fastInitialPoll: true,
+            ...job,
             ownerFrame: main && viewAlive() ? view.frameElement : null,
             ownerDocument: main && viewAlive() ? view.document : null,
           });
@@ -10039,8 +10039,11 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     const destination = await dialog('新しいPDFの保存先を入力してください。既存のファイルは上書きしません。', 'input',
       { title: '検索可能なPDFを別名保存', value: target.item.path.replace(/\.pdf$/i, '-OCR.pdf') });
     if (!destination) return;
-    const result = await saveOutputWithHistory(target.item.path,
-      history => history.exportOcrJob({ action: 'export', path: target.item.path, destination, engine }, '検索可能なPDFを別名保存'));
+    const result = await saveOutputWithHistory(target.item.path, history => history.writeJob({
+      endpoint: '/api/viewer-ocr',
+      body: { action: 'export', path: target.item.path, destination, engine },
+      label: '検索可能なPDFを別名保存', kind: 'viewer-ocr', fastInitialPoll: true,
+    }));
     if (!result) return;
     await dialog(`保存しました：${result.path}${result.omittedVisibleLines ? '\n元の可視文字と重なる認識結果は重複を避けて除外しました。' : ''}`);
   }

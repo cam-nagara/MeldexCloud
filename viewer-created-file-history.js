@@ -57,11 +57,11 @@
           return ticket.commit(result) ? result : null;
         } finally { ticket.cancel(); }
       },
-      async exportOcrJob(body, label) {
+      async writeJob(job) {
         try {
           assertContext();
           const result = await transport.MeldexOperationProgress.runRemoteJob({
-            endpoint: '/api/viewer-ocr', body, label, kind: 'viewer-ocr', fastInitialPoll: true,
+            ...job,
             ownerFrame: main && viewAlive() ? view.frameElement : null,
             ownerDocument: main && viewAlive() ? view.document : null,
           });

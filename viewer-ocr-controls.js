@@ -436,8 +436,11 @@
     const destination = await dialog('新しいPDFの保存先を入力してください。既存のファイルは上書きしません。', 'input',
       { title: '検索可能なPDFを別名保存', value: target.item.path.replace(/\.pdf$/i, '-OCR.pdf') });
     if (!destination) return;
-    const result = await saveOutputWithHistory(target.item.path,
-      history => history.exportOcrJob({ action: 'export', path: target.item.path, destination, engine }, '検索可能なPDFを別名保存'));
+    const result = await saveOutputWithHistory(target.item.path, history => history.writeJob({
+      endpoint: '/api/viewer-ocr',
+      body: { action: 'export', path: target.item.path, destination, engine },
+      label: '検索可能なPDFを別名保存', kind: 'viewer-ocr', fastInitialPoll: true,
+    }));
     if (!result) return;
     await dialog(`保存しました：${result.path}${result.omittedVisibleLines ? '\n元の可視文字と重なる認識結果は重複を避けて除外しました。' : ''}`);
   }

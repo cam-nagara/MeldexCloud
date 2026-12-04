@@ -157,7 +157,10 @@
   function _queueBefore(left, right) {
     const lp = _queuePriority(left), rp = _queuePriority(right);
     if (lp !== rp) return lp < rp;
-    if (left.media !== right.media) return !left.media;
+    if (left.media !== right.media) {
+      if (_mediaActive === 0) return left.seq < right.seq;
+      return !left.media;
+    }
     return left.seq < right.seq;
   }
   function _drainApiQueue() {
@@ -5459,8 +5462,8 @@
   }
 
   // 全階層の一覧を覚えておく上限。超えると毎回最初から読み直す（2万件だと21,000件のソースフォルダで
-  // 取り込み中に42ページを読み直していた、2026-12-03）。
-  const REFERENCE_SNAPSHOT_MAX_ENTRIES = 100000;
+  // 取り込み中に42ページを読み直していた、2026-12-03。開発用ソースフォルダ等の80ページ・約16万件も保持できるよう25万件にする）。
+  const REFERENCE_SNAPSHOT_MAX_ENTRIES = 250000;
 
   function readFolderSnapshot(key) {
     return folderSnapshotTransaction('readonly', store => {
@@ -6142,7 +6145,7 @@
     async getFileHandle(name, options) {
       const targetPath = _joinPath(this.path, name);
       if (!options?.create) await this.provider.assertFile(targetPath);
-      return new DropboxFileHandle(this.provider, targetPath);
+      return this.provider._fileHandleFromCachedMeta(targetPath);
     }
 
     async *entries(options = {}) {
@@ -6539,6 +6542,20 @@
       return new DropboxDirectoryHandle(this, normalized);
     }
 
+    _fileHandleFromCachedMeta(relativePath) {
+      const normalized = _normalizeRelativePath(relativePath);
+      const meta = this._metaCache.get(normalized);
+      if (meta && meta['.tag'] === 'file' && Number.isFinite(Number(meta.size))) {
+        const modified = String(meta.server_modified || meta.client_modified || '');
+        return new DropboxFileHandle(this, normalized, {
+          size: Number(meta.size || 0),
+          modified,
+          modifiedMs: _jsonDate(modified),
+        }, meta.id, meta);
+      }
+      return new DropboxFileHandle(this, normalized);
+    }
+
     async getFileHandle(relativePath, options) {
       const handleOptions = _normalizeHandleOptions(options);
       const normalized = _normalizeRelativePath(relativePath);
@@ -6549,7 +6566,7 @@
         const parent = _dirname(normalized);
         if (parent) await this.ensureDirectory(parent);
       }
-      return new DropboxFileHandle(this, normalized);
+      return this._fileHandleFromCachedMeta(normalized);
     }
 
     async clearWorkspace() {
@@ -6967,7 +6984,9 @@
         this.getVaultPath(), auth.getVaultNamespaceKind?.() || 'home']);
     }
 
-    async _readFolderEntries(location, before, onFirstPage, recursive = false, maxEntries = Infinity, trackDelta = false) {
+    async _readFolderEntries(location, before, onFirstPage, recursive = false, maxEntries = Infinity, trackDelta = false, queueOptions = null) {
+      const queue = _queueOptions(queueOptions);
+      const rpcLocation = { ...location, ...queue };
       const baseline = () => new Map((before?.entries || []).map(entry => [entry.path_lower, entry]));
       let entries = before && trackDelta ? null : baseline();
       let delta = before && trackDelta ? new Map() : null;
@@ -6977,8 +6996,8 @@
         include_deleted: true,
         include_has_explicit_shared_members: false,
         include_mounted_folders: true,
-      }, recursive ? { ...location, skipMissingGuard: true } : location);
-      const next = cursor => this._rpc('files/list_folder/continue', { cursor }, location);
+      }, recursive ? { ...rpcLocation, skipMissingGuard: true } : rpcLocation);
+      const next = cursor => this._rpc('files/list_folder/continue', { cursor }, rpcLocation);
       let payload;
       try {
         payload = before ? await next(before.cursor) : await start();
@@ -6997,7 +7016,7 @@
         // Obtain a complete baseline before relying on the old descendants.
         if (recursive && before && payload.entries.some(entry => entry['.tag'] === 'folder'
             || (entry['.tag'] === 'deleted' && entries.get(entry.path_lower)?.['.tag'] !== 'file'))) {
-          return this._readFolderEntries(location, null, undefined, true, maxEntries);
+          return this._readFolderEntries(location, null, undefined, true, maxEntries, false, queueOptions);
         }
         for (const entry of payload.entries) {
           const key = entry.path_lower || String(entry.path_display || '').toLowerCase();
@@ -7028,7 +7047,7 @@
       return scope ? JSON.stringify(['references-v1', scope, location.namespaceKind, location.path.toLowerCase()]) : '';
     }
 
-    async listReferenceFiles(relativePath, { maxEntries, maxPathBytes, fromCursor } = {}) {
+    async listReferenceFiles(relativePath, { maxEntries, maxPathBytes, fromCursor, priority = 3, signal } = {}) {
       const normalized = _normalizeRelativePath(relativePath);
       const location = this._dropboxLocation(normalized);
       const generation = this._folderSnapshotGeneration;
@@ -7037,23 +7056,23 @@
         && JSON.stringify(location) === JSON.stringify(this._dropboxLocation(normalized));
       if (!isCurrent()) throw new Error('参照の照合中にDropboxの保存先が変更されました');
       const cache = this._referenceMetadataSnapshots;
-      const inMemory = key && fromCursor !== undefined ? cache.get(key) : null;
+      const inMemory = key ? cache.get(key) : null;
       const stored = inMemory ? inMemory.snapshot : key ? await readFolderSnapshot(key) : null;
       const persisted = inMemory ? inMemory.persisted : stored;
       const before = typeof stored?.cursor === 'string' && stored.cursor && Array.isArray(stored.entries)
         && (inMemory || stored.entries.every(entry => typeof entry?.path_lower === 'string')) ? stored : null;
       const snapshot = await this._readFolderEntries(location, before, undefined, true, maxEntries,
-        !!fromCursor && before?.cursor === fromCursor);
+        !!fromCursor && before?.cursor === fromCursor, { priority, signal });
       if (!isCurrent()) throw new Error('参照の照合中にDropboxの保存先が変更されました');
       if (key && snapshot.cursor) {
         const saved = { cursor: snapshot.cursor, entries: snapshot.entries, touched: snapshot.touched };
-        const canCache = fromCursor !== undefined && saved.entries.length <= REFERENCE_SNAPSHOT_MAX_ENTRIES
+        const canCache = saved.entries.length <= REFERENCE_SNAPSHOT_MAX_ENTRIES
           && (!cache.has(key) || cache.get(key) === inMemory);
         const next = canCache ? { snapshot: saved, persisted } : null;
         if (next) {
           cache.delete(key);
           cache.set(key, next);
-          if (cache.size > 4) cache.delete(cache.keys().next().value);
+          if (cache.size > 8) cache.delete(cache.keys().next().value);
         }
         // An empty continuation still authenticates the existing rows. Keep
         // its newer cursor without reserializing the full catalog to disk.
@@ -7087,8 +7106,8 @@
       return { rows, deletedPaths, scope: key, cursor: snapshot.cursor, isCurrent, continued: entries === snapshot.delta };
     }
 
-    referenceFileChanges(relativePath, fromCursor) {
-      return this.listReferenceFiles(relativePath, { fromCursor });
+    referenceFileChanges(relativePath, fromCursor, options = {}) {
+      return this.listReferenceFiles(relativePath, { ...options, fromCursor });
     }
 
     // Exactly one recursive Dropbox page under a folder. `complete` is true
@@ -7822,9 +7841,10 @@
       return { cache: await caches.open(noteRevisitCacheName), key };
     }
 
-    async readBytesSnapshot(relativePath, { revisit = false, includeIdentity = false, skipMissingGuard = false, listedRow = null } = {}) {
+    async readBytesSnapshot(relativePath, { revisit = false, includeIdentity = false, skipMissingGuard = false, listedRow = null, priority, signal } = {}) {
       const normalized = _normalizeRelativePath(relativePath);
       const location = this._dropboxLocation(normalized);
+      const queue = _queueOptions({ priority, signal });
       const generation = this._folderSnapshotGeneration;
       const isCurrent = () => generation === this._folderSnapshotGeneration
         && JSON.stringify(location) === JSON.stringify(this._dropboxLocation(normalized));
@@ -7874,7 +7894,7 @@
         if (localBytes) {
           const current = await this._rpc('files/get_metadata', {
             path: location.path, include_deleted: false, include_has_explicit_shared_members: false,
-          }, { ...location, skipMissingGuard: true });
+          }, { ...location, ...queue, skipMissingGuard: true });
           if (!isCurrent()) throw new Error('ノートの取得中にDropboxの保存先が変更されました');
           if (current?.id === known.id && current.rev === known.rev) {
             this._rememberMeta(normalized, current);
@@ -7888,7 +7908,7 @@
       }
       if (!isCurrent()) throw new Error('ノートの取得中にDropboxの保存先が変更されました');
       const response = await this._content('files/download', { path: location.path }, undefined,
-        skipMissingGuard ? { ...location, skipMissingGuard: true } : location);
+        skipMissingGuard ? { ...location, ...queue, skipMissingGuard: true } : { ...location, ...queue });
       const meta = _safeJsonParse(response.headers.get('dropbox-api-result'), null) || {};
       const bytes = new Uint8Array(await response.arrayBuffer());
       if (!isCurrent()) throw new Error('ファイルの取得中にDropboxの保存先が変更されました');
@@ -8002,8 +8022,8 @@
       return payload.link || '';
     }
 
-    async readText(relativePath) {
-      return (await this.downloadAsFile(relativePath)).text();
+    async readText(relativePath, options) {
+      return (await this.downloadAsFile(relativePath, options)).text();
     }
 
     async readJson(relativePath, fallbackValue) {
@@ -9708,6 +9728,10 @@
     '.exe': 'app', '.msi': 'app', '.bat': 'app', '.sh': 'app', '.py': 'app',
   };
   const WORKSPACE_SCAN_EXCLUDE_PREFIXES = ['.', '_chat/', '_backup/', '_trash/', '_versions/', '_meldex/', '_meldex_pwa/', 'node_modules/'];
+  const WORKSPACE_SCAN_EXCLUDE_DIRS = new Set([
+    '_chat', '_backup', '_trash', '_versions', '_meldex', '_meldex_pwa',
+    'node_modules', '__pycache__', 'venv', '.venv', 'dist', 'build', 'manual-versions',
+  ]);
 
   function _runtime() {
     return window.MeldexRuntimeAdapter;
@@ -9892,9 +9916,21 @@
     const normalized = _normalizeFolderPath(path);
     if (!normalized) return false;
     const parsedSource = window.MeldexSourceFolderRegistry?.parseSourcePath?.(normalized);
-    const relative = _normalizeFolderPath(parsedSource?.relativePath ?? normalized);
+    const stripped = parsedSource?.relativePath != null
+      ? parsedSource.relativePath
+      : normalized.replace(/^__dropbox_root__\/[^/]+(?:\/|$)/, '');
+    const relative = _normalizeFolderPath(stripped);
     if (!relative) return false;
-    return WORKSPACE_SCAN_EXCLUDE_PREFIXES.some((prefix) => relative === prefix.replace(/\/$/, '') || relative.startsWith(prefix));
+    if (WORKSPACE_SCAN_EXCLUDE_PREFIXES.some((prefix) => relative === prefix.replace(/\/$/, '') || relative.startsWith(prefix))) {
+      return true;
+    }
+    const parts = relative.split('/');
+    if (parts.some(part => !part || part.startsWith('.'))) return true;
+    for (let index = 0; index < parts.length - 1; index += 1) {
+      const dir = parts[index].toLowerCase();
+      if (dir.startsWith('_') || WORKSPACE_SCAN_EXCLUDE_DIRS.has(dir)) return true;
+    }
+    return WORKSPACE_SCAN_EXCLUDE_DIRS.has(parts[parts.length - 1].toLowerCase());
   }
 
   function _jsonHeaders(headers) {
@@ -11405,13 +11441,19 @@
       && Array.isArray(previous.paths) && previous.paths.every(value => typeof value === 'string') ? previous.paths : null;
   }
 
+  function _isReferenceRewriteSourcePath(path) {
+    const lower = String(path || '').toLowerCase();
+    return /\.(?:md|markdown|mel-board|mel-sheet|mel-scenario|mel-form|mel-map|mel-timer)$/.test(lower)
+      || /\.(?:scriptnote|smart|timer)\.json$/.test(lower);
+  }
+
   async function _listReferenceSources(provider, visit, roots) {
     if (typeof provider.listReferenceFiles !== 'function') {
       return _iterateAllWorkspaceFiles(provider, path => visit({ path }), roots);
     }
     const seen = new Set();
     for (const root of roots) {
-      const rows = await provider.listReferenceFiles(root);
+      const rows = await provider.listReferenceFiles(root, { priority: 3 });
       const scope = rows[0]?.cacheScope;
       const stored = scope ? await _readReferenceCatalog(scope) : null;
       const catalogWrites = [];
@@ -11420,7 +11462,7 @@
       const tasks = [];
       for (const row of rows) {
         const path = _referenceSourcePath(root, row.path);
-        if (!path || seen.has(path)) continue;
+        if (!path || seen.has(path) || !_isReferenceRewriteSourcePath(path)) continue;
         seen.add(path);
         const previous = stored?.get(path);
         const storedPaths = _referencePathsForListedRevision(row, previous);
@@ -11490,9 +11532,9 @@
       for (const root of roots) {
         const previous = current.roots.get(root);
         current.roots.delete(root);
-        let update = await provider.referenceFileChanges(root, previous?.cursor || '');
+        let update = await provider.referenceFileChanges(root, previous?.cursor || '', { priority: 3 });
         if (update.continued && (!previous || update.scope !== previous.scope)) {
-          update = await provider.referenceFileChanges(root, '');
+          update = await provider.referenceFileChanges(root, '', { priority: 3 });
         }
         if (update.continued && (!previous || update.scope !== previous.scope)) throw new Error('参照索引の範囲を照合できません');
         if (!update.isCurrent()) throw new Error('参照の照合中にDropboxの保存先が変更されました');
@@ -11503,7 +11545,7 @@
         for (const path of update.deletedPaths) _removeMoveReferenceSource(catalog, _normalizeFolderPath(path).toLowerCase());
         for (const entry of update.rows) {
           const path = _referenceSourcePath(root, entry.path);
-          if (!path || !_isTextLikePath(path)) continue;
+          if (!path || !_isReferenceRewriteSourcePath(path) || !_isTextLikePath(path)) continue;
           const paths = _referencePathsForListedRevision(entry, stored?.get(path));
           _indexMoveReferenceSource(catalog, path.toLowerCase(), { ...entry, path }, paths);
         }
@@ -11561,10 +11603,10 @@
         if (update.scope && update.cursor) {
           if (invalidated.length) await _saveReferenceCatalog(invalidated);
           if (writes.length) void _saveReferenceCatalog(writes);
-          if (catalog.sources.size <= 8192 && catalog.characters <= 2_000_000) {
+          if (catalog.sources.size <= 32768 && catalog.characters <= 8_000_000) {
             catalog.cursor = update.cursor;
             current.roots.set(root, catalog);
-            if (current.roots.size > 6) current.roots.delete(current.roots.keys().next().value);
+            if (current.roots.size > 8) current.roots.delete(current.roots.keys().next().value);
           }
         }
       }
@@ -11587,7 +11629,7 @@
       return true;
     });
     if (mappings.length) await _visitMoveReferenceSources(provider, scanRoots, mappings, async row => {
-      if (!_isTextLikePath(row.path)) return;
+      if (!_isReferenceRewriteSourcePath(row.path) || !_isTextLikePath(row.path)) return;
       try {
         if (row.isCurrent?.() === false) throw new Error('参照の照合中にDropboxの保存先が変更されました');
         const key = row.cacheScope && row.providerId && row.revision
@@ -11599,12 +11641,17 @@
           return;
         }
         // A separate folder view may omit a file supplied by the recursive catalog.
-        const snapshotOptions = { includeIdentity: !!row.providerId, skipMissingGuard: true };
-        const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+        const snapshotOptions = { includeIdentity: !!row.providerId, skipMissingGuard: true, priority: 3 };
         const readOriginal = async snapshot => {
           if (snapshot && row.providerId && snapshot.providerId !== row.providerId) throw new Error('参照元ファイルの実体が変わりました');
-          const text = snapshot ? decoder.decode(snapshot.bytes) : await _readTextSafe(provider, row.path, '');
-          if (text.startsWith('SQLite format 3\u0000')) throw new Error('SQLite形式の参照元には本文置換を実行できません');
+          if (snapshot) {
+            const ascii = new TextDecoder('ascii');
+            if (snapshot.bytes.length >= 15 && ascii.decode(snapshot.bytes.subarray(0, 15)) === 'SQLite format 3') return null;
+            try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(snapshot.bytes); }
+            catch { return null; }
+          }
+          const text = await _readTextSafe(provider, row.path, '');
+          if (text.startsWith('SQLite format 3\u0000')) return null;
           return text;
         };
         let snapshot = typeof provider.readBytesSnapshot === 'function'
@@ -11612,6 +11659,10 @@
             ...snapshotOptions, ...(row.requireReferenceRead ? {} : { listedRow: row }),
           }) : null;
         let original = await readOriginal(snapshot);
+        if (original === null) {
+          if (snapshot?.revision === row.revision) row.savePaths?.([]);
+          return;
+        }
         const proofPaths = verifyMoveLocation ? new Set() : null;
         const rewrite = proofPaths ? path => rewritePath(path, target => proofPaths.add(target)) : rewritePath;
         let next = _rewriteReferenceBody(row.path, original, rewrite);
@@ -11620,6 +11671,7 @@
           proofPaths?.clear();
           snapshot = await provider.readBytesSnapshot(row.path, snapshotOptions);
           original = await readOriginal(snapshot);
+          if (original === null) return;
           next = _rewriteReferenceBody(row.path, original, rewrite);
         }
         if (next === original) {
@@ -11664,7 +11716,9 @@
     // One recursive Dropbox listing per root, not one request per folder (M-031).
     const listed = [];
     await _forEachWorkspaceFile(provider, async (filePath, meta) => {
-      if (_isTextLikePath(filePath) && filePath !== normalizedTarget) listed.push([filePath, meta || {}]);
+      if (_isReferenceRewriteSourcePath(filePath) && _isTextLikePath(filePath) && filePath !== normalizedTarget) {
+        listed.push([filePath, meta || {}]);
+      }
     });
     const visit = async (filePath, meta) => {
       // A file just seen in the recursive listing is read without listing its folder again.
@@ -11773,7 +11827,7 @@
     for (const rootPath of roots) {
       const remaining = scanner.MAX_FILES - files.length;
       if (remaining <= 0) throw Object.assign(new Error('参照影響の走査件数上限を超えました'), { status: 503 });
-      const bounds = { maxEntries: remaining, maxPathBytes: 4 * 1024 * 1024 };
+      const bounds = { maxEntries: remaining, maxPathBytes: 4 * 1024 * 1024, priority: 0 };
       const rows = scope && typeof provider.listReferenceFiles === 'function'
         ? (await provider.listReferenceFiles(rootPath, bounds)).map(row => ({
           path: row.path, kind: 'file', size: row.size, meta: { id: row.providerId, rev: row.revision },
@@ -20908,7 +20962,41 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     if (pathname === '/file-meta' && method === 'GET') {
       const provider = await _requirePwaProvider('read');
       const targetPath = _normalizeFolderPath(url.searchParams.get('path') || '');
-      const entry = await _resolveEntryHandle(provider, targetPath);
+      if (typeof provider.statPath === 'function') {
+        const stat = await provider.statPath(targetPath);
+        if (!stat) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
+        const readOnly = Boolean(
+          stat.read_only
+          || (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(targetPath, provider))
+        );
+        const lockInfo = stat.file_lock_info !== undefined
+          ? stat.file_lock_info
+          : (typeof window.getItemDropboxLockInfo === 'function' ? window.getItemDropboxLockInfo(targetPath, provider) : null);
+        const dropboxLocked = Boolean(stat.dropbox_locked || (lockInfo?.is_locked && lockInfo?.is_lockholder === false));
+        const dropboxLockholder = String(stat.dropbox_lockholder || lockInfo?.lockholder_name || '');
+        if (stat.kind === 'directory' || stat.kind === 'folder' || stat.isDir) {
+          return {
+            created: stat.created || stat.modified || '',
+            modified: stat.modified || '',
+            kind: 'folder',
+            read_only: readOnly,
+            file_lock_info: lockInfo ?? null,
+            dropbox_locked: dropboxLocked,
+            dropbox_lockholder: dropboxLockholder,
+          };
+        }
+        return {
+          created: stat.created || stat.modified || '',
+          modified: stat.modified || '',
+          size: Number(stat.size || 0),
+          kind: 'file',
+          read_only: readOnly,
+          file_lock_info: lockInfo || null,
+          dropbox_locked: dropboxLocked,
+          dropbox_lockholder: dropboxLockholder,
+        };
+      }
+      const entry = await _resolveEntryHandle(provider, targetPath, { preferFile: true });
       if (!entry) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
       const readOnly = Boolean(
         entry.handle?.read_only
@@ -20920,17 +21008,14 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       const dropboxLocked = Boolean(entry.handle?.dropbox_locked || (lockInfo?.is_locked && lockInfo?.is_lockholder === false));
       const dropboxLockholder = String(entry.handle?.dropbox_lockholder || lockInfo?.lockholder_name || '');
       if (entry.kind === 'directory') {
-        const directoryStats = typeof provider.statPath === 'function'
-          ? await provider.statPath(targetPath).catch(() => null)
-          : null;
         return {
-          created: directoryStats?.created || directoryStats?.modified || '',
-          modified: directoryStats?.modified || '',
+          created: '',
+          modified: '',
           kind: 'folder',
-          read_only: Boolean(directoryStats?.read_only ?? readOnly),
-          file_lock_info: directoryStats?.file_lock_info ?? lockInfo ?? null,
-          dropbox_locked: Boolean(directoryStats?.dropbox_locked ?? dropboxLocked),
-          dropbox_lockholder: String(directoryStats?.dropbox_lockholder ?? dropboxLockholder),
+          read_only: readOnly,
+          file_lock_info: lockInfo ?? null,
+          dropbox_locked: dropboxLocked,
+          dropbox_lockholder: dropboxLockholder,
         };
       }
       const stats = entry.handle?.listedStats || await _fileStats(entry.handle);
@@ -22747,6 +22832,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       };
       if (pending?.intent?.reference_rewrite_pending === true) return scheduleReferenceRecovery();
       let hasDeferredReferenceWork = false;
+      let finishReferencesOutsideMoveLock = null;
       const runRecovery = async () => {
       const selected = globalThis.navigator?.locks?.request
         ? await journal.find(provider, operationId, 'cloud-file-move') : pending;
@@ -22784,7 +22870,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         action: 'move', oldPath: sourcePath, newPath: destPath, isFolder: kind === 'directory',
       });
       let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
-      const aftercare = [
+      const fastAftercare = [
         { name: 'version-history', run: () => _relocateVersionHistory(provider, sourcePath, destPath, kind === 'directory', { providerId: destinationId }) },
         { name: 'csv-sidecars', run: () => _relocateCsvSidecars(provider, sourcePath, destPath, kind === 'directory', false, { recovering: true }) },
         { name: 'stored-paths', run: () => (typeof _rewriteStoredPathsForProvider === 'function'
@@ -22799,42 +22885,67 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           action: 'move', oldPath: sourcePath, newPath: destPath, isFolder: kind === 'directory',
           annotationPlan,
         }) },
-        { name: 'references', run: async () => {
-          relocate = await _relocateReferences(provider, sourcePath, destPath, kind === 'directory', { pathAliases: true });
-          if (relocate.failed_count) throw Object.assign(new Error('移動後の参照更新が残っています'), { status: 409 });
-        } },
       ];
+      const allStepNames = [...fastAftercare.map(step => step.name), 'references'];
       const completed = new Set(record.intent.aftercare_completed || []);
       const previouslyCompleted = completed.size;
+      const saveCheckpoint = async () => {
+        if (completed.size <= previouslyCompleted) return;
+        const intent = { ...record.intent, aftercare_required: allStepNames,
+          aftercare_completed: [...completed] };
+        delete intent.aftercare_in_progress;
+        try { await journal.updateIntent(provider, operationId, 'cloud-file-move', payload, intent); }
+        catch (checkpointError) { console.warn('[cloud-move-aftercare] checkpoint failed', checkpointError); }
+      };
       try {
-        // These steps use matching source paths, revision checks or the same
-        // operation ID, so their effects can be retried after a lost response.
-        // The durable move intent already exists before any of them begins.
-        for (const step of aftercare) {
+        for (const step of fastAftercare) {
           if (completed.has(step.name)) continue;
           await step.run();
           completed.add(step.name);
         }
       } catch (error) {
-        if (completed.size > previouslyCompleted) {
-          const intent = { ...record.intent, aftercare_required: aftercare.map(step => step.name),
-            aftercare_completed: [...completed] };
-          delete intent.aftercare_in_progress;
-          try { await journal.updateIntent(provider, operationId, 'cloud-file-move', payload, intent); }
-          catch (checkpointError) { console.warn('[cloud-move-aftercare] checkpoint failed', checkpointError); }
-        }
+        await saveCheckpoint();
         throw error;
       }
-      return journal.complete(provider, operationId, 'cloud-file-move', payload, {
-        ok: true, operation_id: operationId, new_path: destPath, provider_id: destinationId, relocate,
-        recovered: true, aftercare_completed: [...completed],
-      });
+      if (completed.has('references')) {
+        return journal.complete(provider, operationId, 'cloud-file-move', payload, {
+          ok: true, operation_id: operationId, new_path: destPath, provider_id: destinationId, relocate,
+          recovered: true, aftercare_completed: [...completed],
+        });
+      }
+      finishReferencesOutsideMoveLock = async () => {
+        try {
+          const destCheck = await statMovePath(provider, destPath);
+          const destCheckId = String(destCheck?.meta?.id || destCheck?.meta?.provider_id || '');
+          if (!destCheck || destCheckId !== destinationId) {
+            throw Object.assign(new Error('参照更新中に移動先が変更されました'), { status: 409, meldexCode: 'move_reference_location_changed' });
+          }
+          relocate = await _relocateReferences(provider, sourcePath, destPath, kind === 'directory', { pathAliases: true });
+          if (relocate.failed_count) throw Object.assign(new Error('移動後の参照更新が残っています'), { status: 409 });
+          completed.add('references');
+          return journal.complete(provider, operationId, 'cloud-file-move', payload, {
+            ok: true, operation_id: operationId, new_path: destPath, provider_id: destinationId, relocate,
+            recovered: true, aftercare_completed: [...completed],
+          });
+        } catch (refError) {
+          await saveCheckpoint();
+          throw refError;
+        }
+      };
+      return null;
       };
       const lockName = `meldex:cloud-file-move:${recoveryLockScope || 'recovery'}`;
       const recovered = globalThis.navigator?.locks?.request
         ? await globalThis.navigator.locks.request(lockName, { mode: 'exclusive' }, runRecovery)
         : await runRecovery();
-      return hasDeferredReferenceWork ? scheduleReferenceRecovery() : recovered;
+      if (hasDeferredReferenceWork) return scheduleReferenceRecovery();
+      if (finishReferencesOutsideMoveLock) {
+        const referenceLock = `meldex:cloud-move-reference:${recoveryLockScope || 'recovery'}`;
+        return globalThis.navigator?.locks?.request
+          ? globalThis.navigator.locks.request(referenceLock, { mode: 'exclusive' }, finishReferencesOutsideMoveLock)
+          : finishReferencesOutsideMoveLock();
+      }
+      return recovered;
     }
     if (method === 'POST' && ['/outliner/move', '/outliner/move-batch'].includes(pathname)) {
       signal?.throwIfAborted();
@@ -23114,10 +23225,20 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         signal?.throwIfAborted();
         let effectiveDestPath = destPath;
         let receipt;
+        const markDefinitiveMoveFailure = async moveError => {
+          const code = Number(moveError?.status || moveError?.httpStatus);
+          if (!journalRecord || recoveredIntent || typeof moveJournal?.fail !== 'function') return;
+          if (!Number.isFinite(code) || code < 400 || code >= 500 || [408, 429, 499].includes(code)) return;
+          await moveJournal.fail(provider, operationId, 'cloud-file-move', journalPayload, moveError?.message || 'move-rejected').catch(() => {});
+        };
         const preBatchReceipt = batchJournalContext?.batchReceipts?.get(operationId);
         if (preBatchReceipt !== undefined) {
           batchJournalContext.batchReceipts.delete(operationId);
-          if (!preBatchReceipt.ok) throw preBatchReceipt.error || new Error('一括移動に失敗しました');
+          if (!preBatchReceipt.ok) {
+            const batchErr = preBatchReceipt.error || Object.assign(new Error('一括移動に失敗しました'), { status: preBatchReceipt.status || 500 });
+            await markDefinitiveMoveFailure(batchErr);
+            throw batchErr;
+          }
           if (preBatchReceipt.to_path && preBatchReceipt.to_path !== effectiveDestPath) {
             effectiveDestPath = _normalizeFolderPath(preBatchReceipt.to_path);
             journalPayload.destination = effectiveDestPath;
@@ -23140,7 +23261,12 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
             const sourceAfterError = await statMovePath(provider, sourcePath);
             const destinationAfterError = await statMovePath(provider, destPath);
             const destinationIdAfterError = String(destinationAfterError?.meta?.id || destinationAfterError?.meta?.provider_id || '');
-            if (sourceAfterError || !destinationAfterError || destinationIdAfterError !== sourceProviderId) throw moveError;
+            if (sourceAfterError || !destinationAfterError || destinationIdAfterError !== sourceProviderId) {
+              if (sourceAfterError && String(sourceAfterError?.meta?.id || sourceAfterError?.meta?.provider_id || '') === sourceProviderId) {
+                await markDefinitiveMoveFailure(moveError);
+              }
+              throw moveError;
+            }
             physicalAlreadyApplied = true;
             receipt = { metadata: { id: destinationIdAfterError } };
           }
@@ -23238,8 +23364,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           }
         }
         if (deferAliasPublication && !pendingFollowUp) await publishAlias();
+        const deferReferenceToRefLock = !mappings && !pendingFollowUp && Array.isArray(tailSink?.referenceTails);
         if (mappings) mappings.push(mapping);
-        else if (!pendingFollowUp) {
+        else if (!pendingFollowUp && !deferReferenceToRefLock) {
           await _runPostMutationStep(warnings, 'references', async () => {
             relocate = await _relocateReferences(provider, sourcePath, effectiveDestPath, source.kind === 'directory', { pathAliases: true });
           });
@@ -23256,7 +23383,22 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           ..._resultWarnings(warnings),
         };
         if (deferAssetTracking) assetMoves.push({ event: pathEvent, value });
-        if (!mappings && !pendingFollowUp && journalRecord && identityMatches && !warnings.length && !relocate.failed_count && moveJournal?.complete) {
+        if (deferReferenceToRefLock) {
+          tailSink.referenceTails.push(async () => {
+            const refWarnings = [];
+            await _runPostMutationStep(refWarnings, 'references', async () => {
+              const refRelocate = await _relocateReferences(provider, sourcePath, effectiveDestPath, source.kind === 'directory', { pathAliases: true });
+              value.relocate = refRelocate;
+            });
+            if (journalRecord && identityMatches && !warnings.length && !refWarnings.length && !value.relocate?.failed_count && moveJournal?.complete) {
+              await _runPostMutationStep(refWarnings, 'move-journal-complete', () => moveJournal.complete(
+                provider, operationId, 'cloud-file-move', journalPayload, value,
+              ));
+            }
+            if (refWarnings.length) Object.assign(value, _resultWarnings([...warnings, ...refWarnings]));
+            finishedTail(value, [...warnings, ...refWarnings]);
+          });
+        } else if (!mappings && !pendingFollowUp && journalRecord && identityMatches && !warnings.length && !relocate.failed_count && moveJournal?.complete) {
           await _runPostMutationStep(warnings, 'move-journal-complete', () => moveJournal.complete(
             provider, operationId, 'cloud-file-move', journalPayload, value,
           ));
@@ -23269,7 +23411,10 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           // Readers of history and of old folder paths see this move as
           // pending until its records are relocated.
           moveJournal.notePendingMove?.(operationId, moveLockScope, journalRecord.intent);
-          tailSink.push(async () => finishedTail(await finishMove(), []));
+          tailSink.push(async () => {
+            const committed = await finishMove();
+            if (!tailSink.referenceTails?.length) finishedTail(committed, []);
+          });
           return {
             ok: true, new_path: effectiveDestPath, new_name: movedEntryName(effectiveDestPath, source.kind),
             file_id: _fnvFileId(effectiveDestPath), provider_id: providerId, operation_id: operationId,
@@ -23633,7 +23778,14 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
             }
             return warnings;
           };
-          await finalizeBatchReferencesAndJournal();
+          if (Array.isArray(tails?.referenceTails)) {
+            tails.referenceTails.push(async () => {
+              await finalizeBatchReferencesAndJournal();
+              finishedTail(versionMoves[0]?.value, versionMoves.flatMap(row => row.value.warnings || []));
+            });
+          } else {
+            await finalizeBatchReferencesAndJournal();
+          }
         }
         };
         if (tails?.length) {
@@ -23641,7 +23793,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           // item updates inside the same move lock.
           tails.push(async () => {
             await finishBatch();
-            finishedTail(versionMoves[0]?.value, versionMoves.flatMap(row => row.value.warnings || []));
+            if (!tails.referenceTails?.length) {
+              finishedTail(versionMoves[0]?.value, versionMoves.flatMap(row => row.value.warnings || []));
+            }
           });
           return batchResult();
         }

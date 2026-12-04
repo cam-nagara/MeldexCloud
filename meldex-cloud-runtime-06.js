@@ -14081,6 +14081,7 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
     { type: 'history',     label: 'ヒストリー',       icon: 'history',           section: 'record' },
     { type: 'version',     label: 'バージョン管理',   icon: 'gitBranch',         section: 'record', separatorAfter: true },
     { type: 'chat',        label: 'チャット',         icon: 'messagesSquare',    section: 'bottom' },
+    { type: 'auto',        label: 'オート',           icon: 'clock',             section: 'bottom', external: true },
     { type: 'annotate-tool', label: 'アノテートツール', icon: 'pencil', section: 'bottom', external: true },
   ]);
   const RETIRED_TYPES = Object.freeze(['timer']);
@@ -20662,6 +20663,13 @@ const GBLayout = (() => {
     button.setAttribute('aria-expanded', String(open));
     button.setAttribute('aria-controls', 'rp-chat');
     dockBar.appendChild(button);
+    if (window.MeldexAutoPanel?.available()) {
+      const auto = _railButton('gb-dock-icon', 'clock', 'オートを開く', () => window.MeldexAutoPanel.open());
+      auto.dataset.e2eId = 'fixed-right-rail-auto';
+      auto.dataset.tabType = 'auto';
+      auto.setAttribute('aria-controls', 'gb-auto-panel');
+      dockBar.appendChild(auto);
+    }
     const annotate = _railButton('gb-dock-icon gb-dock-rail-annotate', 'pencil', 'アノテートツール', () => toggleAnnotationToolbar());
     annotate.dataset.tabType = 'annotate-tool';
     annotate.dataset.e2eId = 'fixed-right-rail-annotate';
@@ -70089,6 +70097,10 @@ function _sn2StopSep() {
     const hydrate = async () => {
       if (!metaHost.isConnected) return;
       updateDimensions(item.embedded);
+      if (!item.embedded && window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) {
+        if (ratingHost) ratingHost.replaceChildren(ratingControl(item.path, {}, { compact: true }));
+        return;
+      }
       const preloaded = item.embedded ? { embedded: item.embedded } : null;
       const meta = await load(item.path, preloaded);
       if (!meta || meta._metadataLoadError || !metaHost.isConnected) return;
@@ -204817,11 +204829,11 @@ async function openFormApp(path, label, options = {}) {
           return ticket.commit(result) ? result : null;
         } finally { ticket.cancel(); }
       },
-      async exportOcrJob(body, label) {
+      async writeJob(job) {
         try {
           assertContext();
           const result = await transport.MeldexOperationProgress.runRemoteJob({
-            endpoint: '/api/viewer-ocr', body, label, kind: 'viewer-ocr', fastInitialPoll: true,
+            ...job,
             ownerFrame: main && viewAlive() ? view.frameElement : null,
             ownerDocument: main && viewAlive() ? view.document : null,
           });
@@ -261460,6 +261472,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     .map(source => _folderMembershipKey(source.path));
   const pendingSelection = _folderSelectedItems.map(item => item.path);
   let ok = 0;
+  let skippedCount = 0;
   let failures = [];
   const movedItems = [];
   // 取り消しの枠はドロップの時点で取る（画面の読み直しの後に記録していたので、その間の Ctrl+Z が
@@ -261545,9 +261558,10 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
           applyMovesToView(source);
           onDropSurface(() => renderFolderGrid({ preserveSelectedPaths: pendingSelection }));
         }
-        failures.push({ name: source.name || source.path, error, source });
+        if (error?.userSkippedMoveConflict) skippedCount += 1;
+        else failures.push({ name: source.name || source.path, error, source });
       }
-      progress?.updateOperation?.(ok + failures.length, null, progressToken);
+      progress?.updateOperation?.(ok + skippedCount + failures.length, null, progressToken);
     }
     // 応答を受け取れなかった項目（時間切れ・通信の中断）は、実際の置き場所を確かめる。サーバーの処理が遅れただけで
     // 移動は済んでいることがあり、そのまま「元の場所に残っています」と出すと誤りになる（2026-12-03 利用者の報告）。
@@ -261578,9 +261592,14 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     const destLabel = targetItem?.name || String(targetPath).split('/').pop() || targetPath;
     const traced = moveTrace?.finish?.();
     const keepTrace = !!traced && (failures.length > 0 || traced.slow);
+    const skipNote = skippedCount ? `（${skippedCount}件スキップ）` : '';
     progress?.finishOperation?.(progressToken, {
       failed: failures.length,
-      label: failures.length ? `「${destLabel}」への移動` : `${ok}件を「${destLabel}」へ移動しました`,
+      label: failures.length
+        ? `「${destLabel}」への移動`
+        : ok > 0
+          ? `${ok}件を「${destLabel}」へ移動しました${skipNote}`
+          : `同名の項目をスキップしました（${skippedCount}件）`,
       summary: failures.length ? _folderMoveFailureSummary(ok, failures) : '',
       details: keepTrace ? [...failures, ...moveTrace.details()] : failures,
       ...(keepTrace && !failures.length ? { dismissMs: 120000 } : {}),
@@ -261605,8 +261624,10 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     const first = failures[0];
     const reason = String(first.error?.userMessage || first.error?.message || '');
     showStatus(`${ok}件を移動、${failures.length}件は失敗しました${reason ? `（${reason}）` : ''}`, true);
-  } else {
-    showStatus(`${ok}件を「${targetItem.name || targetPath}」へ移動しました`);
+  } else if (ok > 0) {
+    showStatus(`${ok}件を「${targetItem.name || targetPath}」へ移動しました` + (skippedCount ? `（${skippedCount}件スキップ）` : ''));
+  } else if (skippedCount > 0) {
+    showStatus(`同名の項目をスキップしました（${skippedCount}件）`);
   }
   const registerMoves = () => window.MeldexFileMoveHistory?.register?.(movedItems, {
     batchMinimum: 2,
@@ -261709,14 +261730,109 @@ function _folderMoveFailureSummary(ok, failures) {
   return parts.join('・');
 }
 
+function _folderIsSameNameMoveConflict(error) {
+  if (Number(error?.status) !== 409) return false;
+  const text = String(error?.meldexMessage || error?.userMessage || error?.message || '');
+  return /(?:同じ名前の項目があります|to\/conflict)/i.test(text);
+}
+
+function _folderAskMoveConflict(source, destFolder, allowApplyAll) {
+  if (typeof window === 'undefined' || typeof document === 'undefined' || typeof window.GBUI?.createModal !== 'function') {
+    return Promise.resolve(null);
+  }
+  return new Promise(resolve => {
+    const itemName = String(source?.path || source?.name || '').split(/[\\/]/).pop() || '項目';
+    const destLabel = String(destFolder || '').replace(/^__dropbox_root__\/[^/]+\/?/, '') || '移動先フォルダ';
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const body = document.createElement('div');
+    body.className = 'gb-confirm-body';
+    const lead = document.createElement('p');
+    lead.textContent = `移動先「${destLabel}」に同じ名前の項目「${itemName}」があります。`;
+    body.appendChild(lead);
+    let applyAll = null;
+    if (allowApplyAll) {
+      const label = document.createElement('label');
+      label.style.display = 'flex';
+      label.style.alignItems = 'center';
+      label.style.gap = '6px';
+      label.style.marginTop = '8px';
+      applyAll = document.createElement('input');
+      applyAll.type = 'checkbox';
+      applyAll.checked = true;
+      const span = document.createElement('span');
+      span.textContent = '残りの同名項目も同じ扱いにする';
+      label.append(applyAll, span);
+      body.appendChild(label);
+    }
+    let answer = null;
+    let modalApi = null;
+    const makeBtn = (policy, text, help, primary) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'gb-btn gb-btn-sm' + (primary ? ' gb-btn-primary primary' : '');
+      btn.textContent = text;
+      btn.dataset.e2eId = 'move-conflict-' + policy;
+      btn.setAttribute('data-gb-tooltip', help);
+      btn.setAttribute('aria-label', `${text}（${help}）`);
+      btn.addEventListener('click', () => {
+        answer = { policy, applyAll: !!applyAll?.checked };
+        modalApi.close(policy);
+      });
+      return btn;
+    };
+    const skipBtn = makeBtn('skip', 'スキップ', 'この項目は移動せず元の場所に残します', false);
+    const renameBtn = makeBtn('rename', '両方残す（別名で移動）', '連番付きの別の名前で移動します', true);
+    modalApi = window.GBUI.createModal({
+      id: 'gb-move-conflict',
+      title: '同じ名前の項目があります',
+      body,
+      footer: [skipBtn, renameBtn],
+      variant: 'standard',
+      extraClass: 'gb-confirm',
+      initialFocus: () => renameBtn,
+      returnFocus: () => opener,
+      closeLabel: 'スキップ',
+      closeOnEsc: true,
+      closeOnOverlay: false,
+      onClose: () => resolve(answer),
+    });
+    modalApi.modal?.setAttribute?.('role', 'alertdialog');
+    modalApi.open();
+  });
+}
+
 // sources: 移動する項目（path を持つ。順番に post する）。destFolder: 移動先。
 // options.skip(source): true の項目はまとめて送らない（呼び出し側が自分で断る・別の処理をする項目）。
 function _folderCreateMover(sources, destFolder, options = {}) {
+  let stickyConflictPolicy = '';
+  const eligible = (Array.isArray(sources) ? sources : []).filter(source => source?.path && !(options.skip && options.skip(source)));
+  const retryOnSameNameConflict = async (source, dest, error) => {
+    if (!_folderIsSameNameMoveConflict(error)
+        || typeof window === 'undefined' || typeof window.GBUI?.createModal !== 'function') {
+      throw error;
+    }
+    let policy = stickyConflictPolicy;
+    if (!policy) {
+      const decision = await _folderAskMoveConflict(source, dest, eligible.length > 1);
+      policy = decision?.policy || 'skip';
+      if (decision?.applyAll) stickyConflictPolicy = policy;
+    }
+    if (policy !== 'rename') {
+      if (error && typeof error === 'object') error.userSkippedMoveConflict = true;
+      throw error;
+    }
+    _folderMoveBatchStats.singleRequests += 1;
+    return apiPost('/outliner/move', {
+      ..._folderMoveSourcePayload(source),
+      dest_folder: dest,
+      conflict_policy: 'rename',
+    });
+  };
   const single = (source, dest) => {
     _folderMoveBatchStats.singleRequests += 1;
-    return apiPost('/outliner/move', { ..._folderMoveSourcePayload(source), dest_folder: dest, conflict_policy: 'error' });
+    return apiPost('/outliner/move', { ..._folderMoveSourcePayload(source), dest_folder: dest, conflict_policy: 'error' })
+      .catch(error => retryOnSameNameConflict(source, dest, error));
   };
-  const eligible = (Array.isArray(sources) ? sources : []).filter(source => source?.path && !(options.skip && options.skip(source)));
   const dropbox = window.MeldexRuntimeAdapter?.isDropboxMode?.() === true;
   const minimum = Number.isInteger(options.minimum) && options.minimum >= 2
     ? options.minimum : dropbox ? 2 : FOLDER_MOVE_BATCH_MIN;
@@ -261799,7 +261915,7 @@ function _folderCreateMover(sources, destFolder, options = {}) {
       const run = async () => { while (!entry.sent && cursor < eligible.length) await sendNextChunk(); };
       run().catch(error => entry.reject(error));
     }
-    return entry.promise;
+    return entry.promise.catch(error => retryOnSameNameConflict(source, dest, error));
   };
   // 塊の最後の項目か（表示への反映を塊ごとに1回にまとめる合図）
   mover.isChunkEnd = source => { const entry = entries.get(source); return !entry || entry.chunkEnd; };
@@ -268242,16 +268358,35 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       && Array.isArray(_folderItems) && _folderItems.length > limit;
   }
 
+  function _moveOriginalStem(leaf, type) {
+    const safe = String(leaf || '');
+    if (['folder', 'database', 'calendar'].includes(String(type || '').toLowerCase())) return safe;
+    const lower = safe.toLowerCase();
+    for (const suffix of ['.scriptnote.json', '.scenario.json', '.calendar.json', '.mel-scenario', '.canvas.json',
+      '.timer.json', '.board.json', '.mel-board', '.mel-sheet', '.mel-timer', '.mel-form', '.board.md']) {
+      if (lower.endsWith(suffix) && safe.length > suffix.length) return safe.slice(0, -suffix.length);
+    }
+    const dot = safe.lastIndexOf('.');
+    return dot > 0 ? safe.slice(0, dot) : safe;
+  }
+
   function registerFileMoveHistory(records, options = {}) {
     const moves = (records || []).filter(item => item?.oldPath && item?.newPath && item.oldPath !== item.newPath)
-      .map(item => ({
-        ...item,
-        oldParent: item.oldParent != null ? _normalizePath(item.oldParent) : _parentPath(item.oldPath),
-        newParent: item.newParent != null ? _normalizePath(item.newParent) : _parentPath(item.newPath),
-        currentPath: item.currentPath || item.newPath,
-        providerId: item.providerId || item.item?.provider_id,
-        applied: item.applied !== false,
-      }));
+      .map(item => {
+        const oldLeaf = _normalizePath(item.oldPath).split('/').pop() || '';
+        const newLeaf = _normalizePath(item.newPath).split('/').pop() || '';
+        return {
+          ...item,
+          oldLeaf,
+          renamedOnConflict: Boolean(oldLeaf && newLeaf && oldLeaf !== newLeaf),
+          originalStem: _moveOriginalStem(oldLeaf, item.type || item.item?.type),
+          oldParent: item.oldParent != null ? _normalizePath(item.oldParent) : _parentPath(item.oldPath),
+          newParent: item.newParent != null ? _normalizePath(item.newParent) : _parentPath(item.newPath),
+          currentPath: item.currentPath || item.newPath,
+          providerId: item.providerId || item.item?.provider_id,
+          applied: item.applied !== false,
+        };
+      });
     if (!moves.length || typeof historyPush !== 'function') return false;
     const replay = async undo => {
       const ordered = undo ? [...moves].reverse() : moves;
@@ -268271,10 +268406,11 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       ordered.forEach(move => {
         if (move.applied !== undo) return;
         const destination = destinationOf(move);
-        if (!pendingByDestination.has(destination)) pendingByDestination.set(destination, []);
         const source = { path: move.currentPath };
         if (move.providerId) source.provider_id = move.providerId;
         move._historySource = source;
+        if (!undo && move.renamedOnConflict) return;
+        if (!pendingByDestination.has(destination)) pendingByDestination.set(destination, []);
         pendingByDestination.get(destination).push(source);
       });
       const movers = new Map();
@@ -268299,14 +268435,33 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
         const destination = destinationOf(move);
         touchedFolders.add(_parentPath(from));
         touchedFolders.add(destination);
-        const mover = movers.get(destination) || null;
+        const useAutoRenameRedo = !undo && move.renamedOnConflict;
+        const mover = useAutoRenameRedo ? null : (movers.get(destination) || null);
         const historySource = move._historySource;
         delete move._historySource;
         try {
-          const response = mover && historySource
-            ? await mover.post(historySource, destination)
-            : await apiPost('/outliner/move', movePayload(historySource, destination));
-          move.currentPath = response?.new_path || ((destination ? destination + '/' : '') + from.split('/').pop());
+          let response = useAutoRenameRedo
+            ? await apiPost('/outliner/move', { ...movePayload(historySource, destination), conflict_policy: 'rename' })
+            : (mover && historySource
+              ? await mover.post(historySource, destination)
+              : await apiPost('/outliner/move', movePayload(historySource, destination)));
+          let landedPath = response?.new_path || ((destination ? destination + '/' : '') + from.split('/').pop());
+          if (undo && move.renamedOnConflict && move.originalStem
+              && landedPath.split(/[\\/]/).pop() !== move.oldLeaf) {
+            const rawKind = String(move.type || move.item?.type || '').toLowerCase();
+            const renameType = ['folder', 'database', 'calendar'].includes(rawKind) ? 'folder' : 'unknown';
+            const renamedBack = await apiPost('/outliner/rename', {
+              old_path: landedPath,
+              new_name: move.originalStem,
+              type: renameType,
+            }, { silentError: true }).catch(() => null);
+            if (renamedBack?.ok && renamedBack.new_path) {
+              if (typeof handleRelocateResponse === 'function') handleRelocateResponse(response);
+              response = renamedBack;
+              landedPath = renamedBack.new_path;
+            }
+          }
+          move.currentPath = landedPath;
           touchedFolders.add(_parentPath(move.currentPath));
           if (response?.provider_id) move.providerId = response.provider_id;
           move.applied = !undo;
@@ -268322,7 +268477,8 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
             // 1件戻すごとに、開いているパネルとツリーへすぐ反映する（全部の後の読み直しまで待たせない。
             // 待たせると、取り消しの途中ではファイルが消えたままに見えていた: 2026-11-24 利用者の報告）。
             const sameFilename = from.split(/[\\/]/).pop() === move.currentPath.split(/[\\/]/).pop();
-            const label = (sameFilename && move.item?.name) || response?.new_name || move.name || '';
+            const label = ((sameFilename || (undo && move.currentPath.split(/[\\/]/).pop() === move.oldLeaf)) && move.item?.name)
+              || response?.new_name || move.name || '';
             // まとめて送った分は、塊ごとに1回だけ表示へ反映する（ツリーは最後に戻し先・戻し元のフォルダを読み直す）
             unappliedMoves.push({ oldPath: from, newPath: move.currentPath, name: label,
               item: { ...(move.item || {}), name: label, type: move.type || move.item?.type || 'file',
@@ -268733,8 +268889,12 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
           }
         }
       } catch (error) {
-        item._pasteError = error;
-        failed.push(item);
+        if (error?.userSkippedMoveConflict) {
+          skipped += 1;
+        } else {
+          item._pasteError = error;
+          failed.push(item);
+        }
         if (mover.batched && mover.isChunkEnd(item)) applyMovesToView(item);
       } finally {
         processed += 1;
@@ -272582,6 +272742,11 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       clip.items.length,
       { delayMs: 0, kind: clip.mode === 'cut' ? 'file-move' : 'file-copy' },
     );
+    const toolbarMover = clip.mode === 'cut' && typeof _folderCreateMover === 'function'
+      ? _folderCreateMover(clip.items, destFolder, {
+        skip: item => item.parent === _folderToolbarNormalizePath(destFolder) || _folderToolbarPathWithin(destFolder, item.path),
+      })
+      : null;
     for (const item of clip.items) {
       try {
         if (item.type === 'folder' && _folderToolbarPathWithin(destFolder, item.path)) {
@@ -272598,11 +272763,13 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
             continue;
           }
           const oldPath = item.path;
-          const res = await apiPost('/outliner/move', {
-            ..._folderMoveSourcePayload(item),
-            dest_folder: destFolder,
-            conflict_policy: 'error',
-          });
+          const res = toolbarMover
+            ? await toolbarMover.post(item, destFolder)
+            : await apiPost('/outliner/move', {
+              ..._folderMoveSourcePayload(item),
+              dest_folder: destFolder,
+              conflict_policy: 'error',
+            });
           try {
             if (res?.new_path && typeof renameAppPathReferences === 'function') renameAppPathReferences(oldPath, res.new_path, { preserveMountedViews: true, label: res.new_name || item.name, fileId: res.file_id, type: item.type || 'page' });
           } catch (error) { console.warn('[Meldex] 移動後のパス更新に失敗しました', error); }
@@ -272616,8 +272783,9 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
           const res = await apiPost('/outliner/save-as', { path: item.path, dest_folder: destFolder });
           pastedPaths.push(res?.new_path || '');
         }
-      } catch {
-        failed.push(item);
+      } catch (error) {
+        if (error?.userSkippedMoveConflict) skipped++;
+        else failed.push(item);
       } finally {
         processed += 1;
         window.MeldexImportProgress?.updateOperation?.(processed, null, progress);
@@ -277350,7 +277518,7 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
             renderFolderGrid({ preserveSelectedPaths: selectedPaths });
           }
         }
-        failures.push({ source, error });
+        if (!error?.userSkippedMoveConflict) failures.push({ source, error });
       }
       processed += 1;
       progress?.updateOperation?.(processed, null, progressToken);
@@ -279013,6 +279181,14 @@ function createTreeNodeFromBrowse(item, rootPath) {
       let movedAcrossFolders = false;
       let processed = 0;
       const failures = [];
+      let skippedMoves = 0;
+      let stickyConflictPolicy = '';
+      const eligibleMoveCount = nodes.filter(node => {
+        const data = node?._nodeData;
+        if (!data?.path) return false;
+        const folder = data.path.includes('/') ? data.path.substring(0, data.path.lastIndexOf('/')) : '';
+        return folder !== destFolder;
+      }).length;
       const progressToken = window.MeldexImportProgress?.beginOperation?.('ファイルを移動中', nodes.length, { delayMs: 0, kind: 'file-move' });
       for (const n of nodes) {
         const dragData = n._nodeData;
@@ -279037,12 +279213,35 @@ function createTreeNodeFromBrowse(item, rootPath) {
         try {
           await _outlinerAwaitPendingRename(dragData);
           const oldPath = dragData.path;
-          const res = await apiPost('/outliner/move', {
+          const postMove = conflictPolicy => apiPost('/outliner/move', {
             path: dragData.path,
             dest_folder: destFolder,
-            conflict_policy: 'error',
+            conflict_policy: conflictPolicy,
             ...(dragData.provider_id ? { expected_provider_id: dragData.provider_id } : {}),
           });
+          let res;
+          try {
+            res = await postMove('error');
+          } catch (moveErr) {
+            if (typeof _folderIsSameNameMoveConflict !== 'function'
+                || typeof _folderAskMoveConflict !== 'function'
+                || !_folderIsSameNameMoveConflict(moveErr)
+                || typeof window === 'undefined'
+                || typeof window.GBUI?.createModal !== 'function') {
+              throw moveErr;
+            }
+            let policy = stickyConflictPolicy;
+            if (!policy) {
+              const decision = await _folderAskMoveConflict(dragData, destFolder, eligibleMoveCount > 1);
+              policy = decision?.policy || 'skip';
+              if (decision?.applyAll) stickyConflictPolicy = policy;
+            }
+            if (policy !== 'rename') {
+              if (moveErr && typeof moveErr === 'object') moveErr.userSkippedMoveConflict = true;
+              throw moveErr;
+            }
+            res = await postMove('rename');
+          }
           moveCommitted = true;
           finishPendingMove(n, false);
           moved.push(n);
@@ -279071,6 +279270,10 @@ function createTreeNodeFromBrowse(item, rootPath) {
             console.warn('[Meldex] 移動後の表示を再読み込みします', err);
             continue;
           }
+          if (err?.userSkippedMoveConflict) {
+            skippedMoves += 1;
+            continue;
+          }
           // 失敗理由（移動先が無い・使用中・ロック中等）を握りつぶさず表示する
           const reason = (err && (err.userMessage || err.message)) ? String(err.userMessage || err.message) : '';
           failures.push({ path: dragData.path, message: reason || '移動に失敗しました' });
@@ -279081,7 +279284,11 @@ function createTreeNodeFromBrowse(item, rootPath) {
           window.MeldexImportProgress?.updateOperation?.(processed, null, progressToken);
         }
       }
-      window.MeldexImportProgress?.finishOperation?.(progressToken, { failed: failures.length, summary: `${moved.length}件移動・${failures.length}件失敗`, details: failures });
+      const skipPart = skippedMoves ? `・${skippedMoves}件スキップ` : '';
+      window.MeldexImportProgress?.finishOperation?.(progressToken, { failed: failures.length, summary: `${moved.length}件移動${skipPart}・${failures.length}件失敗`, details: failures });
+      if (!failures.length && skippedMoves > 0 && moved.length === 0) {
+        showStatus(`同名の項目をスキップしました（${skippedMoves}件）`);
+      }
       // フォルダをまたぐ複数移動では、各API成功後のDOMを古い親要素へ順次
       // 付け替えると、途中の再描画や親フォルダ自身の移動で表示が欠落する。
       // サーバー上の確定状態を一度だけ読み直し、部分成功も含めてツリー全体を
@@ -299877,6 +300084,14 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
       progress.dataset.e2eId = 'auto-book-proof-progress';
       card.append(progress);
     }
+    for (const book of (entry.last_run?.summary?.book_results || []).slice(0, 20)) {
+      const pending = (book.pending_pages || []).map(page => 'p' + page).join('、');
+      const defects = (book.scan_failures || []).map(item => 'p' + item.page +
+        (item.printed_page ? '（ノンブル ' + item.printed_page + '）' : '') +
+        (item.rescan ? ' 差し替え' : ' 非表示')).join('、');
+      const outcome = book.error || (book.output ? '整理済み・本棚に登録' : '取り込み待ち');
+      card.append(element('p', book.source + ' — ' + [outcome, pending, defects].filter(Boolean).join(' / '), 'gb-section-desc'));
+    }
 
     const scheduleHost = element('div');
     card.append(scheduleHost);
@@ -300035,6 +300250,19 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
       const index = line.indexOf('='); return index > 0 ? { name: line.slice(0, index).trim(), pattern: line.slice(index + 1).trim(), required: true } : null;
     }).filter(Boolean);
     const kind = value('kind') || 'document';
+    if (kind === 'book-library') {
+      return { source: value('source'), workflow: {
+        name: value('name'), kind, destination_root: value('destination'),
+        book_rescan_folder: value('book-rescan-folder'),
+        book_cli_review: documentEditor.querySelector('[data-doc-field="book-cli-review"]').checked,
+        ocr_engine: value('ocr-engine'), ocr_device: value('ocr-device'),
+      } };
+    }
+    if (kind === 'meldex-commands') {
+      let steps;
+      try { steps = JSON.parse(value('command-steps')); } catch (_) { steps = null; }
+      return { source: value('source'), workflow: { name: value('name'), kind, command_steps: steps } };
+    }
     const bookOperations = (() => { try { return JSON.parse(documentEditor.dataset.bookOperations || '[]'); } catch (_) { return []; } })();
     return { source: value('source'), workflow: { name: value('name'), kind, destination_root: value('destination'), file_destination: value('file-destination'), output_folder: value('output-folder'), output_path: value('output-path'), rename_only: !!documentEditor.querySelector('[data-doc-field="rename-only"]')?.checked, rename_name: value('rename-name'), ocr_engine: value('ocr-engine'), ocr_device: value('ocr-device'), rules: [{ name: value('classification'), pattern: value('classification-pattern'), destination: value('destination'), fields }], book_operations: Array.isArray(bookOperations) ? bookOperations : [], book_plan_approved: !!documentEditor.querySelector('[data-doc-field="book-approved"]')?.checked, rescan_candidates: value('rescan-candidates').split('\n').filter(Boolean).map(path => ({ path })), rescan_page: Number(value('rescan-page') || 0) } };
   }
@@ -300042,7 +300270,21 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
   function refreshDocumentKindFields() {
     if (!documentEditor) return;
     const kind = documentEditor.querySelector('[data-doc-field="kind"]')?.value || 'document';
-    documentEditor.querySelectorAll('[data-doc-kind]').forEach(node => { node.hidden = node.dataset.docKind !== kind; });
+    documentEditor.querySelectorAll('[data-doc-kind]').forEach(node => {
+      node.hidden = !node.dataset.docKind.split(' ').includes(kind);
+    });
+    documentEditor.querySelector('[data-doc-action="document-run"]').hidden = ['book-library', 'meldex-commands'].includes(kind);
+  }
+
+  function changeDocumentKind() {
+    const kind = documentEditor.querySelector('[data-doc-field="kind"]').value;
+    if (kind === 'book-library' && !documentEditor.dataset.id) {
+      const field = name => documentEditor.querySelector('[data-doc-field="' + name + '"]');
+      if (field('name').value === '文書オート') field('name').value = '書籍整理';
+      if (!field('source').value) field('source').value = '\\\\NAS-Book\\Scan\\書籍';
+      if (!field('destination').value) field('destination').value = '本棚';
+    }
+    refreshDocumentKindFields();
   }
 
   function addBookOperation() {
@@ -300063,6 +300305,16 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
     const status = documentEditor.querySelector('[data-doc-field="status"]');
     try {
       const result = await apiPost('/document-workflows/plan', documentPayload(), { silentError: true });
+      if (result?.ok && result.book_library_preview) {
+        const plan = result.book_library_preview;
+        status.textContent = '既存PDF ' + plan.existing_pdf_count + '冊。分類先: ' + plan.categories.join('、') +
+          '。定期実行を初めて有効にした後に増えたPDFを処理します。';
+        return;
+      }
+      if (result?.ok && result.command_plan) {
+        status.textContent = '実行順: ' + result.command_plan.join(' → ');
+        return;
+      }
       status.textContent = result?.ok ? (result.rename_preview ? ('改名先: ' + result.rename_preview.target + (result.rename_preview.collision ? '（同名衝突）' : '（確認待ち）')) : (result.book_preview ? '書籍整理案を確認待ちで作成しました。未確定の変更はありません。' : '試し実行を確認しました。分類: ' + (result.classification?.classification || '確認待ち'))) : '試し実行できませんでした。' + (result?.error || result?.code || '');
     } catch (error) { status.textContent = '試し実行できませんでした。' + (error?.userMessage || error?.message || ''); }
   }
@@ -300077,6 +300329,7 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
       if (!result?.ok) throw new Error(result?.error || result?.code || '保存できません');
       documentEditor.dataset.id = result.document_workflow?.id || documentEditor.dataset.id || '';
       status.textContent = '文書オート設定を保存しました。';
+      return documentEditor.dataset.id;
     } catch (error) { status.textContent = '文書オート設定を保存できませんでした。' + (error?.userMessage || error?.message || ''); }
   }
 
@@ -300086,10 +300339,15 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
     const id = documentEditor.dataset.id || '';
     if (!id) { status.textContent = '先に文書オート設定を保存してください。'; return; }
     const schedulePayload = documentPayload();
+    const isDesktopAutomation = ['book-library', 'meldex-commands'].includes(schedulePayload.workflow.kind);
     if (schedulePayload.workflow.kind === 'book-pdf' && schedulePayload.workflow.book_operations.length && !schedulePayload.workflow.book_plan_approved) {
       status.textContent = '書籍整理案を確認してから定期実行を有効化してください。'; return;
     }
     try {
+      if (isDesktopAutomation) {
+        const savedId = await saveDocument();
+        if (!savedId) return;
+      }
       const name = documentEditor.querySelector('[data-doc-field="name"]').value.trim();
       const confirmed = await window.GBMeldexLlmOperations?.handleClientToolRequest?.({ name: 'auto_workflow_confirm', args: { workflow: { id, name } } });
       if (confirmed?.approved !== true) { status.textContent = '定期実行の有効化を取り消しました。'; return; }
@@ -300098,6 +300356,7 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
       const result = await apiPost('/document-workflows/' + encodeURIComponent(id) + '/schedule', { period: { type: 'interval', interval_minutes: 60 } }, { method: 'PATCH', silentError: true });
       if (!result?.ok) throw new Error(result?.error || '定期実行を有効化できません');
       status.textContent = '文書オートの定期実行を有効化しました（60分おき）。';
+      if (isDesktopAutomation) await refresh();
     } catch (error) { status.textContent = '定期実行を有効化できませんでした。' + (error?.userMessage || error?.message || ''); }
   }
 
@@ -300157,10 +300416,56 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
     } catch (error) { status.textContent = '文書処理に失敗しました。' + (error?.userMessage || error?.message || ''); }
   }
 
-  function openDocumentEditor() {
+  function openDocumentEditor(preset = '', saved = null) {
     if (!documentEditor) return;
     documentEditor.hidden = false;
+    const set = (field, value) => { documentEditor.querySelector('[data-doc-field="' + field + '"]').value = value; };
+    const kind = saved?.workflow?.kind || preset;
+    documentEditor.dataset.id = saved?.id || '';
+    if (kind) {
+      const workflow = saved?.workflow || {};
+      set('kind', kind);
+      set('name', workflow.name || ({'book-library': '書籍整理', 'meldex-commands': 'Meldexコマンド'}[kind] || '文書オート'));
+      set('source', saved?.source || (kind === 'book-library' ? '\\\\NAS-Book\\Scan\\書籍' : ''));
+      set('destination', workflow.destination_root || (kind === 'book-library' ? '本棚' : ''));
+      set('book-rescan-folder', workflow.book_rescan_folder || '');
+      set('ocr-engine', workflow.ocr_engine || '');
+      set('ocr-device', workflow.ocr_device || 'cpu');
+      set('command-steps', JSON.stringify(workflow.command_steps || [], null, 2));
+      documentEditor.querySelector('[data-doc-field="book-cli-review"]').checked = workflow.book_cli_review === true;
+      refreshDocumentKindFields();
+    }
     documentEditor.querySelector('[data-doc-field="status"]').textContent = '';
+  }
+
+  async function loadCommandCatalog() {
+    const select = documentEditor.querySelector('[data-doc-field="command-catalog"]');
+    const hint = documentEditor.querySelector('[data-doc-field="command-hint"]');
+    try {
+      const data = await apiFetch('/document-workflows/command-catalog', { silentError: true });
+      select.replaceChildren(...data.commands.map(command => {
+        const option = element('option', command.name);
+        option.value = command.name;
+        option.dataset.details = command.description + ' 必須の引数: ' + (command.inputSchema.required || []).join('、');
+        return option;
+      }));
+      hint.textContent = select.selectedOptions[0]?.dataset.details || '';
+    } catch (error) {
+      hint.textContent = 'コマンド一覧を取得できませんでした。';
+    }
+  }
+
+  function addScheduledCommand() {
+    const field = documentEditor.querySelector('[data-doc-field="command-steps"]');
+    const command = documentEditor.querySelector('[data-doc-field="command-catalog"]').value;
+    if (!command) return;
+    try {
+      const steps = JSON.parse(field.value || '[]');
+      steps.push({ command, arguments: {} });
+      field.value = JSON.stringify(steps, null, 2);
+    } catch (_) {
+      documentEditor.querySelector('[data-doc-field="command-hint"]').textContent = '実行順のJSONを確認してください。';
+    }
   }
 
   async function refresh() {
@@ -300189,6 +300494,13 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
           const items = Array.isArray(workflows?.workflows) ? workflows.workflows : [];
           workflowList.replaceChildren(...(items.length ? items.map(renderWorkflow)
             : [element('p', '新しいオートはまだありません。', 'gb-section-desc')]));
+          const documents = await apiFetch('/document-workflows', { silentError: true });
+          if (stamp !== request || target !== list) return;
+          for (const saved of documents?.document_workflows || []) {
+            if (['book-library', 'meldex-commands'].includes(saved.workflow?.kind)) {
+              workflowList.append(button(saved.workflow.name, () => openDocumentEditor('', saved)));
+            }
+          }
         } catch (_) {
           workflowList.textContent = 'オート設定を読み込めませんでした。';
         }
@@ -300214,7 +300526,8 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
       buildHeader(header, controller) {
         const title = element('strong', 'オート');
         refreshButton = button('更新', refresh);
-        header.append(title, refreshButton, button('新規オート', () => openEditor()), button('新規文書オート', openDocumentEditor), button('閉じる', () => controller.close()));
+        header.append(title, refreshButton, button('新規オート', () => openEditor()),
+          button('新規文書オート', () => openDocumentEditor('document')), button('閉じる', () => controller.close()));
       },
       buildBody(body) {
         list = element('div');
@@ -300238,26 +300551,36 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
         documentEditor.hidden = true;
         documentEditor.innerHTML = '<h3 class="gb-section-title">文書オート</h3>' +
           '<label>名前<input class="gb-input" data-doc-field="name" value="文書オート"></label>' +
-          '<label>処理の種類<select class="gb-input" data-doc-field="kind"><option value="document">文書の分類・保存</option><option value="book-pdf">書籍PDFの整理</option></select></label>' +
+          '<label>処理の種類<select class="gb-input" data-doc-field="kind"><option value="document">文書の分類・保存</option><option value="book-pdf">書籍PDFの整理</option><option value="book-library">新着書籍を整理・本棚へ登録</option><option value="meldex-commands">Meldexコマンドを実行</option></select></label>' +
           '<label>入力PDFまたは入力フォルダ<input class="gb-input" data-doc-field="source" placeholder="source:受信/請求書.pdf または source:受信"></label>' +
           '<label data-doc-kind="document">分類名<input class="gb-input" data-doc-field="classification" value="経理"></label>' +
           '<label data-doc-kind="document">分類条件（正規表現）<input class="gb-input" data-doc-field="classification-pattern" value="請求|領収"></label>' +
-          '<label data-doc-kind="document">保存先シート<input class="gb-input" data-doc-field="destination" placeholder="個人/経理"></label>' +
+          '<label data-doc-kind="document book-library">保存先シート<input class="gb-input" data-doc-field="destination" placeholder="本棚"></label>' +
           '<label data-doc-kind="document">原本移動先フォルダ<input class="gb-input" data-doc-field="file-destination" placeholder="個人/経理原本"></label>' +
           '<label data-doc-kind="document"><input type="checkbox" data-doc-field="rename-only"> 改名だけ（保存先や原本移動は行わない）</label>' +
           '<label data-doc-kind="document" data-doc-rename-only>改名後の書名<input class="gb-input" data-doc-field="rename-name" placeholder="書名（.pdfは省略可）"></label>' +
-          '<label>書籍PDFの出力先フォルダ<input class="gb-input" data-doc-field="output-folder" placeholder="個人/整理済み"></label>' +
-          '<label>書籍PDFの出力先（1冊指定時のみ）<input class="gb-input" data-doc-field="output-path" placeholder="個人/整理済み/書名.pdf"></label>' +
-          '<label data-doc-kind="book-pdf">書籍OCR方式<select class="gb-input" data-doc-field="ocr-engine"><option value="">既定（ローカル）</option><option value="windows">Windows OCR</option><option value="book">書籍OCR（未取得時は確認待ち）</option></select></label>' +
-          '<label data-doc-kind="book-pdf">処理装置<select class="gb-input" data-doc-field="ocr-device"><option value="cpu">CPU</option><option value="gpu">GPU</option></select></label>' +
+          '<label data-doc-kind="book-pdf">書籍PDFの出力先フォルダ<input class="gb-input" data-doc-field="output-folder" placeholder="個人/整理済み"></label>' +
+          '<label data-doc-kind="book-pdf">書籍PDFの出力先（1冊指定時のみ）<input class="gb-input" data-doc-field="output-path" placeholder="個人/整理済み/書名.pdf"></label>' +
+          '<label data-doc-kind="book-pdf book-library">書籍OCR方式<select class="gb-input" data-doc-field="ocr-engine"><option value="">既定（ローカル）</option><option value="windows">Windows OCR</option><option value="book">書籍OCR（未取得時は確認待ち）</option></select></label>' +
+          '<label data-doc-kind="book-pdf book-library">処理装置<select class="gb-input" data-doc-field="ocr-device"><option value="cpu">CPU</option><option value="gpu">GPU</option></select></label>' +
+          '<label data-doc-kind="book-library">再スキャンPDFのフォルダ<input class="gb-input" data-doc-field="book-rescan-folder" placeholder="空欄の場合は入力フォルダ内の「再スキャン」"></label>' +
+          '<label data-doc-kind="book-library"><input type="checkbox" data-doc-field="book-cli-review"> 要確認のOCR断片とページ画像を回答専用Codex CLIへ送る（1回の定期実行で最大4回）</label>' +
+          '<div data-doc-kind="meldex-commands"><label>コマンド<select class="gb-input" data-doc-field="command-catalog"></select></label><button type="button" data-doc-action="command-list">一覧を取得</button><button type="button" data-doc-action="command-add">実行順に追加</button><p data-doc-field="command-hint" role="status"></p><label>実行順と引数（JSON）<textarea class="gb-input" data-doc-field="command-steps" rows="5">[]</textarea></label></div>' +
           '<label data-doc-kind="book-pdf">書籍操作<select class="gb-input" data-doc-field="book-op-kind"><option value="duplicate">ページを複製</option><option value="crop">トリミング案</option><option value="rotate">90度回転案</option><option value="hide">ページを非表示</option></select> ページ<input class="gb-input" data-doc-field="book-op-page" value="0" inputmode="numeric"><button type="button" data-doc-action="book-op-add">操作を追加</button><span data-doc-field="book-operation-list"></span></label>' +
           '<label data-doc-kind="book-pdf">再スキャン候補PDF（1行1パス、確認待ち）<textarea class="gb-input" data-doc-field="rescan-candidates" rows="2"></textarea></label>' +
           '<label data-doc-kind="book-pdf">再スキャン対象ページ<input class="gb-input" data-doc-field="rescan-page" value="0" inputmode="numeric"></label>' +
           '<label data-doc-kind="book-pdf"><input type="checkbox" data-doc-field="book-approved"> 書籍整理案を確認済み（別ファイルへ反映）</label>' +
           '<label data-doc-kind="document">抽出項目（1行1項目: 項目名=正規表現）<textarea class="gb-input" data-doc-field="fields" rows="3"></textarea></label>' +
           '<p class="gb-section-desc" data-doc-field="status" role="status"></p>';
-        documentEditor.append(button('設定を保存', saveDocument), button('定期実行を有効化', enableDocumentSchedule), button('試し実行', previewDocument), button('確認して保存・移動', runDocument), button('キャンセル', () => { documentEditor.hidden = true; }));
-        documentEditor.querySelector('[data-doc-field="kind"]').addEventListener('change', refreshDocumentKindFields);
+        const runDocumentButton = button('確認して保存・移動', runDocument);
+        runDocumentButton.dataset.docAction = 'document-run';
+        documentEditor.append(button('設定を保存', saveDocument), button('定期実行を有効化', enableDocumentSchedule), button('試し実行', previewDocument), runDocumentButton, button('キャンセル', () => { documentEditor.hidden = true; }));
+        documentEditor.querySelector('[data-doc-field="kind"]').addEventListener('change', changeDocumentKind);
+        documentEditor.querySelector('[data-doc-action="command-list"]').addEventListener('click', loadCommandCatalog);
+        documentEditor.querySelector('[data-doc-action="command-add"]').addEventListener('click', addScheduledCommand);
+        documentEditor.querySelector('[data-doc-field="command-catalog"]').addEventListener('change', event => {
+          documentEditor.querySelector('[data-doc-field="command-hint"]').textContent = event.target.selectedOptions[0]?.dataset.details || '';
+        });
         documentEditor.querySelector('[data-doc-action="book-op-add"]').addEventListener('click', addBookOperation);
         refreshDocumentKindFields();
         body.append(element('h2', '登録済みの定期実行', 'gb-section-title'), list,

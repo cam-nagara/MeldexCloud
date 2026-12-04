@@ -44,8 +44,8 @@
   }
 
   // 全階層の一覧を覚えておく上限。超えると毎回最初から読み直す（2万件だと21,000件のソースフォルダで
-  // 取り込み中に42ページを読み直していた、2026-12-03）。
-  const REFERENCE_SNAPSHOT_MAX_ENTRIES = 100000;
+  // 取り込み中に42ページを読み直していた、2026-12-03。開発用ソースフォルダ等の80ページ・約16万件も保持できるよう25万件にする）。
+  const REFERENCE_SNAPSHOT_MAX_ENTRIES = 250000;
 
   function readFolderSnapshot(key) {
     return folderSnapshotTransaction('readonly', store => {
@@ -727,7 +727,7 @@
     async getFileHandle(name, options) {
       const targetPath = _joinPath(this.path, name);
       if (!options?.create) await this.provider.assertFile(targetPath);
-      return new DropboxFileHandle(this.provider, targetPath);
+      return this.provider._fileHandleFromCachedMeta(targetPath);
     }
 
     async *entries(options = {}) {
@@ -1124,6 +1124,20 @@
       return new DropboxDirectoryHandle(this, normalized);
     }
 
+    _fileHandleFromCachedMeta(relativePath) {
+      const normalized = _normalizeRelativePath(relativePath);
+      const meta = this._metaCache.get(normalized);
+      if (meta && meta['.tag'] === 'file' && Number.isFinite(Number(meta.size))) {
+        const modified = String(meta.server_modified || meta.client_modified || '');
+        return new DropboxFileHandle(this, normalized, {
+          size: Number(meta.size || 0),
+          modified,
+          modifiedMs: _jsonDate(modified),
+        }, meta.id, meta);
+      }
+      return new DropboxFileHandle(this, normalized);
+    }
+
     async getFileHandle(relativePath, options) {
       const handleOptions = _normalizeHandleOptions(options);
       const normalized = _normalizeRelativePath(relativePath);
@@ -1134,7 +1148,7 @@
         const parent = _dirname(normalized);
         if (parent) await this.ensureDirectory(parent);
       }
-      return new DropboxFileHandle(this, normalized);
+      return this._fileHandleFromCachedMeta(normalized);
     }
 
     async clearWorkspace() {
@@ -1552,7 +1566,9 @@
         this.getVaultPath(), auth.getVaultNamespaceKind?.() || 'home']);
     }
 
-    async _readFolderEntries(location, before, onFirstPage, recursive = false, maxEntries = Infinity, trackDelta = false) {
+    async _readFolderEntries(location, before, onFirstPage, recursive = false, maxEntries = Infinity, trackDelta = false, queueOptions = null) {
+      const queue = _queueOptions(queueOptions);
+      const rpcLocation = { ...location, ...queue };
       const baseline = () => new Map((before?.entries || []).map(entry => [entry.path_lower, entry]));
       let entries = before && trackDelta ? null : baseline();
       let delta = before && trackDelta ? new Map() : null;
@@ -1562,8 +1578,8 @@
         include_deleted: true,
         include_has_explicit_shared_members: false,
         include_mounted_folders: true,
-      }, recursive ? { ...location, skipMissingGuard: true } : location);
-      const next = cursor => this._rpc('files/list_folder/continue', { cursor }, location);
+      }, recursive ? { ...rpcLocation, skipMissingGuard: true } : rpcLocation);
+      const next = cursor => this._rpc('files/list_folder/continue', { cursor }, rpcLocation);
       let payload;
       try {
         payload = before ? await next(before.cursor) : await start();
@@ -1582,7 +1598,7 @@
         // Obtain a complete baseline before relying on the old descendants.
         if (recursive && before && payload.entries.some(entry => entry['.tag'] === 'folder'
             || (entry['.tag'] === 'deleted' && entries.get(entry.path_lower)?.['.tag'] !== 'file'))) {
-          return this._readFolderEntries(location, null, undefined, true, maxEntries);
+          return this._readFolderEntries(location, null, undefined, true, maxEntries, false, queueOptions);
         }
         for (const entry of payload.entries) {
           const key = entry.path_lower || String(entry.path_display || '').toLowerCase();
@@ -1613,7 +1629,7 @@
       return scope ? JSON.stringify(['references-v1', scope, location.namespaceKind, location.path.toLowerCase()]) : '';
     }
 
-    async listReferenceFiles(relativePath, { maxEntries, maxPathBytes, fromCursor } = {}) {
+    async listReferenceFiles(relativePath, { maxEntries, maxPathBytes, fromCursor, priority = 3, signal } = {}) {
       const normalized = _normalizeRelativePath(relativePath);
       const location = this._dropboxLocation(normalized);
       const generation = this._folderSnapshotGeneration;
@@ -1622,23 +1638,23 @@
         && JSON.stringify(location) === JSON.stringify(this._dropboxLocation(normalized));
       if (!isCurrent()) throw new Error('参照の照合中にDropboxの保存先が変更されました');
       const cache = this._referenceMetadataSnapshots;
-      const inMemory = key && fromCursor !== undefined ? cache.get(key) : null;
+      const inMemory = key ? cache.get(key) : null;
       const stored = inMemory ? inMemory.snapshot : key ? await readFolderSnapshot(key) : null;
       const persisted = inMemory ? inMemory.persisted : stored;
       const before = typeof stored?.cursor === 'string' && stored.cursor && Array.isArray(stored.entries)
         && (inMemory || stored.entries.every(entry => typeof entry?.path_lower === 'string')) ? stored : null;
       const snapshot = await this._readFolderEntries(location, before, undefined, true, maxEntries,
-        !!fromCursor && before?.cursor === fromCursor);
+        !!fromCursor && before?.cursor === fromCursor, { priority, signal });
       if (!isCurrent()) throw new Error('参照の照合中にDropboxの保存先が変更されました');
       if (key && snapshot.cursor) {
         const saved = { cursor: snapshot.cursor, entries: snapshot.entries, touched: snapshot.touched };
-        const canCache = fromCursor !== undefined && saved.entries.length <= REFERENCE_SNAPSHOT_MAX_ENTRIES
+        const canCache = saved.entries.length <= REFERENCE_SNAPSHOT_MAX_ENTRIES
           && (!cache.has(key) || cache.get(key) === inMemory);
         const next = canCache ? { snapshot: saved, persisted } : null;
         if (next) {
           cache.delete(key);
           cache.set(key, next);
-          if (cache.size > 4) cache.delete(cache.keys().next().value);
+          if (cache.size > 8) cache.delete(cache.keys().next().value);
         }
         // An empty continuation still authenticates the existing rows. Keep
         // its newer cursor without reserializing the full catalog to disk.
@@ -1672,8 +1688,8 @@
       return { rows, deletedPaths, scope: key, cursor: snapshot.cursor, isCurrent, continued: entries === snapshot.delta };
     }
 
-    referenceFileChanges(relativePath, fromCursor) {
-      return this.listReferenceFiles(relativePath, { fromCursor });
+    referenceFileChanges(relativePath, fromCursor, options = {}) {
+      return this.listReferenceFiles(relativePath, { ...options, fromCursor });
     }
 
     // Exactly one recursive Dropbox page under a folder. `complete` is true
@@ -2407,9 +2423,10 @@
       return { cache: await caches.open(noteRevisitCacheName), key };
     }
 
-    async readBytesSnapshot(relativePath, { revisit = false, includeIdentity = false, skipMissingGuard = false, listedRow = null } = {}) {
+    async readBytesSnapshot(relativePath, { revisit = false, includeIdentity = false, skipMissingGuard = false, listedRow = null, priority, signal } = {}) {
       const normalized = _normalizeRelativePath(relativePath);
       const location = this._dropboxLocation(normalized);
+      const queue = _queueOptions({ priority, signal });
       const generation = this._folderSnapshotGeneration;
       const isCurrent = () => generation === this._folderSnapshotGeneration
         && JSON.stringify(location) === JSON.stringify(this._dropboxLocation(normalized));
@@ -2459,7 +2476,7 @@
         if (localBytes) {
           const current = await this._rpc('files/get_metadata', {
             path: location.path, include_deleted: false, include_has_explicit_shared_members: false,
-          }, { ...location, skipMissingGuard: true });
+          }, { ...location, ...queue, skipMissingGuard: true });
           if (!isCurrent()) throw new Error('ノートの取得中にDropboxの保存先が変更されました');
           if (current?.id === known.id && current.rev === known.rev) {
             this._rememberMeta(normalized, current);
@@ -2473,7 +2490,7 @@
       }
       if (!isCurrent()) throw new Error('ノートの取得中にDropboxの保存先が変更されました');
       const response = await this._content('files/download', { path: location.path }, undefined,
-        skipMissingGuard ? { ...location, skipMissingGuard: true } : location);
+        skipMissingGuard ? { ...location, ...queue, skipMissingGuard: true } : { ...location, ...queue });
       const meta = _safeJsonParse(response.headers.get('dropbox-api-result'), null) || {};
       const bytes = new Uint8Array(await response.arrayBuffer());
       if (!isCurrent()) throw new Error('ファイルの取得中にDropboxの保存先が変更されました');
@@ -2587,8 +2604,8 @@
       return payload.link || '';
     }
 
-    async readText(relativePath) {
-      return (await this.downloadAsFile(relativePath)).text();
+    async readText(relativePath, options) {
+      return (await this.downloadAsFile(relativePath, options)).text();
     }
 
     async readJson(relativePath, fallbackValue) {

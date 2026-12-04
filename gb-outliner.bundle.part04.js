@@ -352,6 +352,14 @@
       let movedAcrossFolders = false;
       let processed = 0;
       const failures = [];
+      let skippedMoves = 0;
+      let stickyConflictPolicy = '';
+      const eligibleMoveCount = nodes.filter(node => {
+        const data = node?._nodeData;
+        if (!data?.path) return false;
+        const folder = data.path.includes('/') ? data.path.substring(0, data.path.lastIndexOf('/')) : '';
+        return folder !== destFolder;
+      }).length;
       const progressToken = window.MeldexImportProgress?.beginOperation?.('ファイルを移動中', nodes.length, { delayMs: 0, kind: 'file-move' });
       for (const n of nodes) {
         const dragData = n._nodeData;
@@ -376,12 +384,35 @@
         try {
           await _outlinerAwaitPendingRename(dragData);
           const oldPath = dragData.path;
-          const res = await apiPost('/outliner/move', {
+          const postMove = conflictPolicy => apiPost('/outliner/move', {
             path: dragData.path,
             dest_folder: destFolder,
-            conflict_policy: 'error',
+            conflict_policy: conflictPolicy,
             ...(dragData.provider_id ? { expected_provider_id: dragData.provider_id } : {}),
           });
+          let res;
+          try {
+            res = await postMove('error');
+          } catch (moveErr) {
+            if (typeof _folderIsSameNameMoveConflict !== 'function'
+                || typeof _folderAskMoveConflict !== 'function'
+                || !_folderIsSameNameMoveConflict(moveErr)
+                || typeof window === 'undefined'
+                || typeof window.GBUI?.createModal !== 'function') {
+              throw moveErr;
+            }
+            let policy = stickyConflictPolicy;
+            if (!policy) {
+              const decision = await _folderAskMoveConflict(dragData, destFolder, eligibleMoveCount > 1);
+              policy = decision?.policy || 'skip';
+              if (decision?.applyAll) stickyConflictPolicy = policy;
+            }
+            if (policy !== 'rename') {
+              if (moveErr && typeof moveErr === 'object') moveErr.userSkippedMoveConflict = true;
+              throw moveErr;
+            }
+            res = await postMove('rename');
+          }
           moveCommitted = true;
           finishPendingMove(n, false);
           moved.push(n);
@@ -410,6 +441,10 @@
             console.warn('[Meldex] 移動後の表示を再読み込みします', err);
             continue;
           }
+          if (err?.userSkippedMoveConflict) {
+            skippedMoves += 1;
+            continue;
+          }
           // 失敗理由（移動先が無い・使用中・ロック中等）を握りつぶさず表示する
           const reason = (err && (err.userMessage || err.message)) ? String(err.userMessage || err.message) : '';
           failures.push({ path: dragData.path, message: reason || '移動に失敗しました' });
@@ -420,7 +455,11 @@
           window.MeldexImportProgress?.updateOperation?.(processed, null, progressToken);
         }
       }
-      window.MeldexImportProgress?.finishOperation?.(progressToken, { failed: failures.length, summary: `${moved.length}件移動・${failures.length}件失敗`, details: failures });
+      const skipPart = skippedMoves ? `・${skippedMoves}件スキップ` : '';
+      window.MeldexImportProgress?.finishOperation?.(progressToken, { failed: failures.length, summary: `${moved.length}件移動${skipPart}・${failures.length}件失敗`, details: failures });
+      if (!failures.length && skippedMoves > 0 && moved.length === 0) {
+        showStatus(`同名の項目をスキップしました（${skippedMoves}件）`);
+      }
       // フォルダをまたぐ複数移動では、各API成功後のDOMを古い親要素へ順次
       // 付け替えると、途中の再描画や親フォルダ自身の移動で表示が欠落する。
       // サーバー上の確定状態を一度だけ読み直し、部分成功も含めてツリー全体を
@@ -859,42 +898,3 @@ function _scheduleOutlinerChildWarmup(container, items, rootPath) {
         try {
           // 子が多いフォルダは全件の読み取りを裏で始めない（開いた時にページごとに取る）
           if (next.path.startsWith('/browse?') && await _outlinerWarmTargetIsLarge(next.path)) continue;
-          if (next.node.isConnected && next.node.style.display !== 'none') await apiFetch(next.path, {
-            background: true, silentError: true,
-            ...(next.path.startsWith('/pivot?') ? { headers: { 'X-Meldex-Tree-Preload': 'true' } } : {}),
-          });
-        } catch (_) { /* A foreground click retries through the normal error path. */ }
-        finally { _outlinerWarmKeys.delete(next.path); }
-      }
-    } finally { _outlinerWarmRunning = false; }
-  }, 0);
-}
-
-async function _outlinerWarmTargetIsLarge(browsePath) {
-  try {
-    const query = new URLSearchParams(browsePath.slice(browsePath.indexOf('?') + 1));
-    const probe = await apiFetch('/browse-page?path=' + encodeURIComponent(query.get('path') || '')
-      + (query.get('root') ? '&root=' + encodeURIComponent(query.get('root')) : '')
-      + '&sort=' + (query.get('sort') || 'name') + '&order=' + (query.get('order') || 'asc') + '&limit=1&at=0&all_files=true',
-    { background: true, silentError: true });
-    return probe?.pending === true || Number(probe?.total) > _outlinerPagedChildrenThreshold;
-  } catch (_) { return false; }
-}
-
-function _scheduleOutlinerSheetProjection(container, item, pivotData, rootPath, loadToken) {
-  const signature = items => JSON.stringify(items.map(child => [child.path, child.type,
-    child.entityData?._id || child.entityData?.topicRef || null]).sort((a, b) => a[0].localeCompare(b[0])));
-  const initialSignature = signature(_outlinerSheetTreeItems(item, pivotData));
-  // Navigation must paint before a migration reads/writes the entire Topic store.
-  setTimeout(async () => {
-    if (!container.isConnected || container._outlinerLoadToken !== loadToken) return;
-    try {
-      const result = await window.GbTopicLiveBridge?.migrateOpenedSheet?.(item.path, { reason: 'outliner-expand' });
-      const refresh = () => {
-      if (result?.ok === false || !container.isConnected || container._outlinerLoadToken !== loadToken
-          || container.dataset.loaded !== 'true') return;
-      if (container.querySelector('input, [contenteditable="true"]')) {
-        container.addEventListener('focusout', () => setTimeout(refresh, 0), { once: true });
-        return;
-      }
-      const lastClickedPath = treeSelection.lastClicked?._nodeData?.path;

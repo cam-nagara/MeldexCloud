@@ -570,7 +570,41 @@
     if (pathname === '/file-meta' && method === 'GET') {
       const provider = await _requirePwaProvider('read');
       const targetPath = _normalizeFolderPath(url.searchParams.get('path') || '');
-      const entry = await _resolveEntryHandle(provider, targetPath);
+      if (typeof provider.statPath === 'function') {
+        const stat = await provider.statPath(targetPath);
+        if (!stat) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
+        const readOnly = Boolean(
+          stat.read_only
+          || (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(targetPath, provider))
+        );
+        const lockInfo = stat.file_lock_info !== undefined
+          ? stat.file_lock_info
+          : (typeof window.getItemDropboxLockInfo === 'function' ? window.getItemDropboxLockInfo(targetPath, provider) : null);
+        const dropboxLocked = Boolean(stat.dropbox_locked || (lockInfo?.is_locked && lockInfo?.is_lockholder === false));
+        const dropboxLockholder = String(stat.dropbox_lockholder || lockInfo?.lockholder_name || '');
+        if (stat.kind === 'directory' || stat.kind === 'folder' || stat.isDir) {
+          return {
+            created: stat.created || stat.modified || '',
+            modified: stat.modified || '',
+            kind: 'folder',
+            read_only: readOnly,
+            file_lock_info: lockInfo ?? null,
+            dropbox_locked: dropboxLocked,
+            dropbox_lockholder: dropboxLockholder,
+          };
+        }
+        return {
+          created: stat.created || stat.modified || '',
+          modified: stat.modified || '',
+          size: Number(stat.size || 0),
+          kind: 'file',
+          read_only: readOnly,
+          file_lock_info: lockInfo || null,
+          dropbox_locked: dropboxLocked,
+          dropbox_lockholder: dropboxLockholder,
+        };
+      }
+      const entry = await _resolveEntryHandle(provider, targetPath, { preferFile: true });
       if (!entry) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
       const readOnly = Boolean(
         entry.handle?.read_only
@@ -582,17 +616,14 @@
       const dropboxLocked = Boolean(entry.handle?.dropbox_locked || (lockInfo?.is_locked && lockInfo?.is_lockholder === false));
       const dropboxLockholder = String(entry.handle?.dropbox_lockholder || lockInfo?.lockholder_name || '');
       if (entry.kind === 'directory') {
-        const directoryStats = typeof provider.statPath === 'function'
-          ? await provider.statPath(targetPath).catch(() => null)
-          : null;
         return {
-          created: directoryStats?.created || directoryStats?.modified || '',
-          modified: directoryStats?.modified || '',
+          created: '',
+          modified: '',
           kind: 'folder',
-          read_only: Boolean(directoryStats?.read_only ?? readOnly),
-          file_lock_info: directoryStats?.file_lock_info ?? lockInfo ?? null,
-          dropbox_locked: Boolean(directoryStats?.dropbox_locked ?? dropboxLocked),
-          dropbox_lockholder: String(directoryStats?.dropbox_lockholder ?? dropboxLockholder),
+          read_only: readOnly,
+          file_lock_info: lockInfo ?? null,
+          dropbox_locked: dropboxLocked,
+          dropbox_lockholder: dropboxLockholder,
         };
       }
       const stats = entry.handle?.listedStats || await _fileStats(entry.handle);

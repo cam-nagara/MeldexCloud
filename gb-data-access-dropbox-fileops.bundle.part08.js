@@ -35,7 +35,41 @@
     if (pathname === '/file-meta' && method === 'GET') {
       const provider = await _requirePwaProvider('read');
       const targetPath = _normalizeFolderPath(url.searchParams.get('path') || '');
-      const entry = await _resolveEntryHandle(provider, targetPath);
+      if (typeof provider.statPath === 'function') {
+        const stat = await provider.statPath(targetPath);
+        if (!stat) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
+        const readOnly = Boolean(
+          stat.read_only
+          || (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(targetPath, provider))
+        );
+        const lockInfo = stat.file_lock_info !== undefined
+          ? stat.file_lock_info
+          : (typeof window.getItemDropboxLockInfo === 'function' ? window.getItemDropboxLockInfo(targetPath, provider) : null);
+        const dropboxLocked = Boolean(stat.dropbox_locked || (lockInfo?.is_locked && lockInfo?.is_lockholder === false));
+        const dropboxLockholder = String(stat.dropbox_lockholder || lockInfo?.lockholder_name || '');
+        if (stat.kind === 'directory' || stat.kind === 'folder' || stat.isDir) {
+          return {
+            created: stat.created || stat.modified || '',
+            modified: stat.modified || '',
+            kind: 'folder',
+            read_only: readOnly,
+            file_lock_info: lockInfo ?? null,
+            dropbox_locked: dropboxLocked,
+            dropbox_lockholder: dropboxLockholder,
+          };
+        }
+        return {
+          created: stat.created || stat.modified || '',
+          modified: stat.modified || '',
+          size: Number(stat.size || 0),
+          kind: 'file',
+          read_only: readOnly,
+          file_lock_info: lockInfo || null,
+          dropbox_locked: dropboxLocked,
+          dropbox_lockholder: dropboxLockholder,
+        };
+      }
+      const entry = await _resolveEntryHandle(provider, targetPath, { preferFile: true });
       if (!entry) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
       const readOnly = Boolean(
         entry.handle?.read_only
@@ -47,17 +81,14 @@
       const dropboxLocked = Boolean(entry.handle?.dropbox_locked || (lockInfo?.is_locked && lockInfo?.is_lockholder === false));
       const dropboxLockholder = String(entry.handle?.dropbox_lockholder || lockInfo?.lockholder_name || '');
       if (entry.kind === 'directory') {
-        const directoryStats = typeof provider.statPath === 'function'
-          ? await provider.statPath(targetPath).catch(() => null)
-          : null;
         return {
-          created: directoryStats?.created || directoryStats?.modified || '',
-          modified: directoryStats?.modified || '',
+          created: '',
+          modified: '',
           kind: 'folder',
-          read_only: Boolean(directoryStats?.read_only ?? readOnly),
-          file_lock_info: directoryStats?.file_lock_info ?? lockInfo ?? null,
-          dropbox_locked: Boolean(directoryStats?.dropbox_locked ?? dropboxLocked),
-          dropbox_lockholder: String(directoryStats?.dropbox_lockholder ?? dropboxLockholder),
+          read_only: readOnly,
+          file_lock_info: lockInfo ?? null,
+          dropbox_locked: dropboxLocked,
+          dropbox_lockholder: dropboxLockholder,
         };
       }
       const stats = entry.handle?.listedStats || await _fileStats(entry.handle);
@@ -867,34 +898,3 @@
       const normalized = text.replace(/\r\n?/g, '\n');
       if (counts.size === 1) return bom + normalized.replace(/\n/g, majority);
       const split = value => (value.match(/[^\r\n]*(?:\r\n|\r|\n|$)/g) || []).filter(Boolean)
-        .map(line => { const end = /(?:\r\n|\r|\n)$/.exec(line)?.[0] || ''; return [line.slice(0, line.length - end.length), end]; });
-      const old = split(original), next = split(normalized);
-      const result = next.map(line => line[1] ? majority : '');
-      const keep = (a, b) => { if (result[b]) result[b] = old[a][1] || majority; };
-      // Match unchanged edges and unique lines (patience anchors). Repeated-line
-      // gaps of equal size keep their positional endings; new lines use majority.
-      // Uniform files, including large notes, take the linear fast path above.
-      const segments = [[0, old.length, 0, next.length]];
-      while (segments.length) {
-        let [a, b, c, d] = segments.pop();
-        while (a < b && c < d && old[a][0] === next[c][0]) keep(a++, c++);
-        while (a < b && c < d && old[b-1][0] === next[d-1][0]) keep(--b, --d);
-        if (a === b || c === d) continue;
-        const indices = (rows, start, end) => {
-          const map = new Map();
-          for (let i = start; i < end; i++) map.set(rows[i][0], map.has(rows[i][0]) ? -1 : i);
-          return map;
-        };
-        const left = indices(old, a, b), right = indices(next, c, d), pairs = [];
-        for (const [line, i] of left) if (i >= 0 && right.get(line) >= 0) pairs.push([i, right.get(line)]);
-        const tails = [], previous = [];
-        for (let i = 0; i < pairs.length; i++) {
-          let lo = 0, hi = tails.length;
-          while (lo < hi) { const mid = (lo + hi) >>> 1; if (pairs[tails[mid]][1] < pairs[i][1]) lo = mid + 1; else hi = mid; }
-          previous[i] = lo ? tails[lo-1] : -1; tails[lo] = i;
-        }
-        if (!tails.length) { if (b-a === d-c) for (let i = 0; i < b-a; i++) keep(a+i, c+i); continue; }
-        const anchors = [];
-        for (let i = tails[tails.length-1]; i >= 0; i = previous[i]) anchors.push(pairs[i]);
-        for (const [i, j] of anchors.reverse()) { segments.push([a, i, c, j]); keep(i, j); a = i+1; c = j+1; }
-        segments.push([a, b, c, d]);

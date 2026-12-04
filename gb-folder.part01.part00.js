@@ -1502,6 +1502,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     .map(source => _folderMembershipKey(source.path));
   const pendingSelection = _folderSelectedItems.map(item => item.path);
   let ok = 0;
+  let skippedCount = 0;
   let failures = [];
   const movedItems = [];
   // 取り消しの枠はドロップの時点で取る（画面の読み直しの後に記録していたので、その間の Ctrl+Z が
@@ -1587,9 +1588,10 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
           applyMovesToView(source);
           onDropSurface(() => renderFolderGrid({ preserveSelectedPaths: pendingSelection }));
         }
-        failures.push({ name: source.name || source.path, error, source });
+        if (error?.userSkippedMoveConflict) skippedCount += 1;
+        else failures.push({ name: source.name || source.path, error, source });
       }
-      progress?.updateOperation?.(ok + failures.length, null, progressToken);
+      progress?.updateOperation?.(ok + skippedCount + failures.length, null, progressToken);
     }
     // 応答を受け取れなかった項目（時間切れ・通信の中断）は、実際の置き場所を確かめる。サーバーの処理が遅れただけで
     // 移動は済んでいることがあり、そのまま「元の場所に残っています」と出すと誤りになる（2026-12-03 利用者の報告）。
@@ -1620,9 +1622,14 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     const destLabel = targetItem?.name || String(targetPath).split('/').pop() || targetPath;
     const traced = moveTrace?.finish?.();
     const keepTrace = !!traced && (failures.length > 0 || traced.slow);
+    const skipNote = skippedCount ? `（${skippedCount}件スキップ）` : '';
     progress?.finishOperation?.(progressToken, {
       failed: failures.length,
-      label: failures.length ? `「${destLabel}」への移動` : `${ok}件を「${destLabel}」へ移動しました`,
+      label: failures.length
+        ? `「${destLabel}」への移動`
+        : ok > 0
+          ? `${ok}件を「${destLabel}」へ移動しました${skipNote}`
+          : `同名の項目をスキップしました（${skippedCount}件）`,
       summary: failures.length ? _folderMoveFailureSummary(ok, failures) : '',
       details: keepTrace ? [...failures, ...moveTrace.details()] : failures,
       ...(keepTrace && !failures.length ? { dismissMs: 120000 } : {}),
@@ -1647,8 +1654,10 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     const first = failures[0];
     const reason = String(first.error?.userMessage || first.error?.message || '');
     showStatus(`${ok}件を移動、${failures.length}件は失敗しました${reason ? `（${reason}）` : ''}`, true);
-  } else {
-    showStatus(`${ok}件を「${targetItem.name || targetPath}」へ移動しました`);
+  } else if (ok > 0) {
+    showStatus(`${ok}件を「${targetItem.name || targetPath}」へ移動しました` + (skippedCount ? `（${skippedCount}件スキップ）` : ''));
+  } else if (skippedCount > 0) {
+    showStatus(`同名の項目をスキップしました（${skippedCount}件）`);
   }
   const registerMoves = () => window.MeldexFileMoveHistory?.register?.(movedItems, {
     batchMinimum: 2,
@@ -1751,14 +1760,109 @@ function _folderMoveFailureSummary(ok, failures) {
   return parts.join('・');
 }
 
+function _folderIsSameNameMoveConflict(error) {
+  if (Number(error?.status) !== 409) return false;
+  const text = String(error?.meldexMessage || error?.userMessage || error?.message || '');
+  return /(?:同じ名前の項目があります|to\/conflict)/i.test(text);
+}
+
+function _folderAskMoveConflict(source, destFolder, allowApplyAll) {
+  if (typeof window === 'undefined' || typeof document === 'undefined' || typeof window.GBUI?.createModal !== 'function') {
+    return Promise.resolve(null);
+  }
+  return new Promise(resolve => {
+    const itemName = String(source?.path || source?.name || '').split(/[\\/]/).pop() || '項目';
+    const destLabel = String(destFolder || '').replace(/^__dropbox_root__\/[^/]+\/?/, '') || '移動先フォルダ';
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const body = document.createElement('div');
+    body.className = 'gb-confirm-body';
+    const lead = document.createElement('p');
+    lead.textContent = `移動先「${destLabel}」に同じ名前の項目「${itemName}」があります。`;
+    body.appendChild(lead);
+    let applyAll = null;
+    if (allowApplyAll) {
+      const label = document.createElement('label');
+      label.style.display = 'flex';
+      label.style.alignItems = 'center';
+      label.style.gap = '6px';
+      label.style.marginTop = '8px';
+      applyAll = document.createElement('input');
+      applyAll.type = 'checkbox';
+      applyAll.checked = true;
+      const span = document.createElement('span');
+      span.textContent = '残りの同名項目も同じ扱いにする';
+      label.append(applyAll, span);
+      body.appendChild(label);
+    }
+    let answer = null;
+    let modalApi = null;
+    const makeBtn = (policy, text, help, primary) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'gb-btn gb-btn-sm' + (primary ? ' gb-btn-primary primary' : '');
+      btn.textContent = text;
+      btn.dataset.e2eId = 'move-conflict-' + policy;
+      btn.setAttribute('data-gb-tooltip', help);
+      btn.setAttribute('aria-label', `${text}（${help}）`);
+      btn.addEventListener('click', () => {
+        answer = { policy, applyAll: !!applyAll?.checked };
+        modalApi.close(policy);
+      });
+      return btn;
+    };
+    const skipBtn = makeBtn('skip', 'スキップ', 'この項目は移動せず元の場所に残します', false);
+    const renameBtn = makeBtn('rename', '両方残す（別名で移動）', '連番付きの別の名前で移動します', true);
+    modalApi = window.GBUI.createModal({
+      id: 'gb-move-conflict',
+      title: '同じ名前の項目があります',
+      body,
+      footer: [skipBtn, renameBtn],
+      variant: 'standard',
+      extraClass: 'gb-confirm',
+      initialFocus: () => renameBtn,
+      returnFocus: () => opener,
+      closeLabel: 'スキップ',
+      closeOnEsc: true,
+      closeOnOverlay: false,
+      onClose: () => resolve(answer),
+    });
+    modalApi.modal?.setAttribute?.('role', 'alertdialog');
+    modalApi.open();
+  });
+}
+
 // sources: 移動する項目（path を持つ。順番に post する）。destFolder: 移動先。
 // options.skip(source): true の項目はまとめて送らない（呼び出し側が自分で断る・別の処理をする項目）。
 function _folderCreateMover(sources, destFolder, options = {}) {
+  let stickyConflictPolicy = '';
+  const eligible = (Array.isArray(sources) ? sources : []).filter(source => source?.path && !(options.skip && options.skip(source)));
+  const retryOnSameNameConflict = async (source, dest, error) => {
+    if (!_folderIsSameNameMoveConflict(error)
+        || typeof window === 'undefined' || typeof window.GBUI?.createModal !== 'function') {
+      throw error;
+    }
+    let policy = stickyConflictPolicy;
+    if (!policy) {
+      const decision = await _folderAskMoveConflict(source, dest, eligible.length > 1);
+      policy = decision?.policy || 'skip';
+      if (decision?.applyAll) stickyConflictPolicy = policy;
+    }
+    if (policy !== 'rename') {
+      if (error && typeof error === 'object') error.userSkippedMoveConflict = true;
+      throw error;
+    }
+    _folderMoveBatchStats.singleRequests += 1;
+    return apiPost('/outliner/move', {
+      ..._folderMoveSourcePayload(source),
+      dest_folder: dest,
+      conflict_policy: 'rename',
+    });
+  };
   const single = (source, dest) => {
     _folderMoveBatchStats.singleRequests += 1;
-    return apiPost('/outliner/move', { ..._folderMoveSourcePayload(source), dest_folder: dest, conflict_policy: 'error' });
+    return apiPost('/outliner/move', { ..._folderMoveSourcePayload(source), dest_folder: dest, conflict_policy: 'error' })
+      .catch(error => retryOnSameNameConflict(source, dest, error));
   };
-  const eligible = (Array.isArray(sources) ? sources : []).filter(source => source?.path && !(options.skip && options.skip(source)));
   const dropbox = window.MeldexRuntimeAdapter?.isDropboxMode?.() === true;
   const minimum = Number.isInteger(options.minimum) && options.minimum >= 2
     ? options.minimum : dropbox ? 2 : FOLDER_MOVE_BATCH_MIN;
@@ -1841,7 +1945,7 @@ function _folderCreateMover(sources, destFolder, options = {}) {
       const run = async () => { while (!entry.sent && cursor < eligible.length) await sendNextChunk(); };
       run().catch(error => entry.reject(error));
     }
-    return entry.promise;
+    return entry.promise.catch(error => retryOnSameNameConflict(source, dest, error));
   };
   // 塊の最後の項目か（表示への反映を塊ごとに1回にまとめる合図）
   mover.isChunkEnd = source => { const entry = entries.get(source); return !entry || entry.chunkEnd; };

@@ -1,3 +1,42 @@
+          if (next.node.isConnected && next.node.style.display !== 'none') await apiFetch(next.path, {
+            background: true, silentError: true,
+            ...(next.path.startsWith('/pivot?') ? { headers: { 'X-Meldex-Tree-Preload': 'true' } } : {}),
+          });
+        } catch (_) { /* A foreground click retries through the normal error path. */ }
+        finally { _outlinerWarmKeys.delete(next.path); }
+      }
+    } finally { _outlinerWarmRunning = false; }
+  }, 0);
+}
+
+async function _outlinerWarmTargetIsLarge(browsePath) {
+  try {
+    const query = new URLSearchParams(browsePath.slice(browsePath.indexOf('?') + 1));
+    const probe = await apiFetch('/browse-page?path=' + encodeURIComponent(query.get('path') || '')
+      + (query.get('root') ? '&root=' + encodeURIComponent(query.get('root')) : '')
+      + '&sort=' + (query.get('sort') || 'name') + '&order=' + (query.get('order') || 'asc') + '&limit=1&at=0&all_files=true',
+    { background: true, silentError: true });
+    return probe?.pending === true || Number(probe?.total) > _outlinerPagedChildrenThreshold;
+  } catch (_) { return false; }
+}
+
+function _scheduleOutlinerSheetProjection(container, item, pivotData, rootPath, loadToken) {
+  const signature = items => JSON.stringify(items.map(child => [child.path, child.type,
+    child.entityData?._id || child.entityData?.topicRef || null]).sort((a, b) => a[0].localeCompare(b[0])));
+  const initialSignature = signature(_outlinerSheetTreeItems(item, pivotData));
+  // Navigation must paint before a migration reads/writes the entire Topic store.
+  setTimeout(async () => {
+    if (!container.isConnected || container._outlinerLoadToken !== loadToken) return;
+    try {
+      const result = await window.GbTopicLiveBridge?.migrateOpenedSheet?.(item.path, { reason: 'outliner-expand' });
+      const refresh = () => {
+      if (result?.ok === false || !container.isConnected || container._outlinerLoadToken !== loadToken
+          || container.dataset.loaded !== 'true') return;
+      if (container.querySelector('input, [contenteditable="true"]')) {
+        container.addEventListener('focusout', () => setTimeout(refresh, 0), { once: true });
+        return;
+      }
+      const lastClickedPath = treeSelection.lastClicked?._nodeData?.path;
       const restoreFocus = container.contains(document.activeElement);
       const vr = window.GBOutlinerVirtualRender;
       const currentItems = vr?.stateChildItemsFor?.(container, item.path)
@@ -859,42 +898,3 @@ async function deleteOutlinerItemsWithHistory(items, options = {}) {
         for (const [index, record] of pendingRecords.entries()) {
           const item = record.item;
           const result = redoResults[index];
-          const res = result?.status === 'fulfilled' ? result.value : null;
-          if (!res) redoFailures.push({ item, error: result?.reason || new Error('削除結果がありません') });
-          const ref = _outlinerTrashRefFromResponse(res);
-          if (ref) {
-            record.trashRef = ref;
-            record.deleted = true;
-          }
-          else if (res) redoFailures.push({ item, error: new Error('取り消しに必要なゴミ箱情報がありません') });
-        }
-        if (pendingPaths.length) _clearOutlinerDeletePending(pendingPaths);
-        trashRefs = deleteRecords.filter(record => record.deleted).map(record => record.trashRef).filter(Boolean);
-        trashNames = _outlinerTrashRefsToNames(trashRefs);
-        const redonePaths = pendingRecords.filter(record => record.deleted).map(record => record.currentPath);
-        if (redonePaths.length && typeof purgeAppPathReferences === 'function') {
-          purgeAppPathReferences(redonePaths);
-        }
-        await _runOutlinerDeleteHistoryRefresh(options.refresh, 'redo', { succeeded, deletedPaths: redonePaths, trashNames, failedCount: redoFailures.length, skippedCount: redoSkippedCount }, !!options.refreshSuccessfulRedo);
-        if (redoFailures.length) {
-          throw new Error(`${redoFailures.length} 件の削除をやり直せませんでした。成功した項目は再試行しません`);
-        }
-        if (typeof showStatus === 'function') showStatus(trashNames.length + ' 件を削除しました');
-      },
-      options.scope || '',
-      detail
-    );
-    const deleteEntry = historyReservation ? historyReservation.capture(pushDeleteEntry) : pushDeleteEntry();
-    // やり直すと同じファイルをもう一度消す（共通履歴の守りが使う）。
-    if (typeof historyMarkFileEffects === 'function') historyMarkFileEffects(deleteEntry, { redoDeletes: succeeded.map(item => item.path) });
-  } else {
-    historyReservation?.cancel();
-  }
-
-  return { targets, requestedTargets, succeeded, skipped, failed, failedCount, deletedCount, deletedPaths, trashNames, trashRefs };
-  } catch (error) {
-    _clearOutlinerDeletePending(targetPaths);
-    try { await _runOutlinerDeleteHistoryRefresh(options.refresh, 'failure', { failedPaths: targetPaths }); } catch {}
-    historyReservation?.cancel();
-    throw error;
-  }

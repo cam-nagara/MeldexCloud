@@ -52,6 +52,10 @@
   }
 
   function _resolveDropboxLocation(itemPath, options = {}) {
+    if (itemPath && typeof itemPath === 'object') {
+      options = { ...itemPath, ...options };
+      itemPath = itemPath.path || itemPath.itemPath || '';
+    }
     const auth = _auth();
     const reg = _registry();
     const explicitNs = options.namespaceKind === 'team_root' ? 'team_root' : '';
@@ -142,12 +146,16 @@
     return first.lock || first.metadata?.file_lock_info || null;
   }
 
-  async function _rpc(route, body, location) {
+  async function _rpc(route, body, location, extraOptions = null) {
     const auth = _auth();
     if (typeof auth?.apiRpc !== 'function') {
       throw new Error('Dropboxへ接続してください');
     }
-    return auth.apiRpc(route, body, { namespaceKind: location?.namespaceKind || 'home' });
+    return auth.apiRpc(route, body, {
+      namespaceKind: location?.namespaceKind || 'home',
+      priority: auth.API_PRIORITY?.VISIBLE ?? 0,
+      ...(extraOptions?.signal ? { signal: extraOptions.signal } : {}),
+    });
   }
 
   async function lockFile(itemPath, options = {}) {
@@ -287,11 +295,11 @@
     return members;
   }
 
-  async function _loadAllFolderMembers(sharedFolderId, location) {
+  async function _loadAllFolderMembers(sharedFolderId, location, extraOptions = null) {
     let payload = await _rpc('sharing/list_folder_members', {
       shared_folder_id: sharedFolderId,
       limit: 100,
-    }, location);
+    }, location, extraOptions);
     const combined = {
       users: [...(payload?.users || [])],
       invitees: [...(payload?.invitees || [])],
@@ -300,7 +308,7 @@
     while (payload?.cursor) {
       payload = await _rpc('sharing/list_folder_members/continue', {
         cursor: payload.cursor,
-      }, location);
+      }, location, extraOptions);
       combined.users.push(...(payload?.users || []));
       combined.invitees.push(...(payload?.invitees || []));
       combined.groups.push(...(payload?.groups || []));
@@ -402,8 +410,10 @@
       });
 
       let busy = false;
+      let mutating = false;
       let settled = false;
       let currentIsFolder = true;
+      let refreshController = null;
 
       const dialog = window.GBUI.createModal({
         id: modalId,
@@ -417,8 +427,10 @@
         returnFocus: restoreFocusTo || undefined,
         closeOnEsc: true,
         closeOnOverlay: true,
-        onBeforeClose: () => !busy,
+        onBeforeClose: () => !mutating,
         onClose: () => {
+          refreshController?.abort?.();
+          refreshController = null;
           if (settled) return;
           settled = true;
           resolve({ closed: true });
@@ -442,10 +454,12 @@
         statusEl.dataset.error = isError ? '1' : '0';
       }
 
-      function setBusy(nextBusy) {
+      function setBusy(nextBusy, optionsBusy = null) {
+        const isWrite = optionsBusy?.mutating !== false;
         busy = !!nextBusy;
+        mutating = busy && isWrite;
         dialog.overlay.setAttribute('aria-busy', busy ? 'true' : 'false');
-        closeBtn.disabled = busy;
+        closeBtn.disabled = mutating;
       }
 
       function renderFileLockSection(meta) {
@@ -744,14 +758,19 @@
       }
 
       async function refreshState() {
-        setBusy(true);
+        refreshController?.abort?.();
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        refreshController = controller;
+        const rpcOpts = controller ? { signal: controller.signal } : null;
+        setBusy(true, { mutating: false });
         setStatus('読み込み中...');
         try {
           const meta = await _rpc('files/get_metadata', {
             path: location.path,
             include_deleted: false,
             include_has_explicit_shared_members: true,
-          }, location);
+          }, location, rpcOpts);
+          if (settled || controller?.signal?.aborted) return;
           currentIsFolder = meta?.['.tag'] === 'folder';
           const sharing = meta?.sharing_info || {};
           const readOnly = sharing.read_only === true;
@@ -804,9 +823,10 @@
           }
 
           const [folderMeta, members] = await Promise.all([
-            _rpc('sharing/get_folder_metadata', { shared_folder_id: sharedFolderId }, location).catch(() => null),
-            _loadAllFolderMembers(sharedFolderId, location),
+            _rpc('sharing/get_folder_metadata', { shared_folder_id: sharedFolderId }, location, rpcOpts).catch(() => null),
+            _loadAllFolderMembers(sharedFolderId, location, rpcOpts),
           ]);
+          if (settled || controller?.signal?.aborted) return;
           const accessType = _accessTag(folderMeta?.access_type || (readOnly ? 'viewer' : 'editor'));
           const aclPolicy = String(folderMeta?.policy?.acl_update_policy?.['.tag'] || 'editors');
           const canManageAcl = !readOnly && (accessType === 'owner' || (accessType === 'editor' && aclPolicy === 'editors'));
@@ -818,9 +838,11 @@
           renderMembersList(sharedFolderId, members, canManageAcl);
           setStatus('');
         } catch (err) {
+          if (settled || controller?.signal?.aborted || err?.name === 'AbortError') return;
           setStatus('共有情報の取得に失敗しました: ' + (err?.message || err), true);
         } finally {
-          setBusy(false);
+          if (refreshController === controller) refreshController = null;
+          if (!mutating) setBusy(false, { mutating: false });
         }
       }
 

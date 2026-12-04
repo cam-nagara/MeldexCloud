@@ -107,6 +107,14 @@
       progress.dataset.e2eId = 'auto-book-proof-progress';
       card.append(progress);
     }
+    for (const book of (entry.last_run?.summary?.book_results || []).slice(0, 20)) {
+      const pending = (book.pending_pages || []).map(page => 'p' + page).join('、');
+      const defects = (book.scan_failures || []).map(item => 'p' + item.page +
+        (item.printed_page ? '（ノンブル ' + item.printed_page + '）' : '') +
+        (item.rescan ? ' 差し替え' : ' 非表示')).join('、');
+      const outcome = book.error || (book.output ? '整理済み・本棚に登録' : '取り込み待ち');
+      card.append(element('p', book.source + ' — ' + [outcome, pending, defects].filter(Boolean).join(' / '), 'gb-section-desc'));
+    }
 
     const scheduleHost = element('div');
     card.append(scheduleHost);
@@ -265,6 +273,19 @@
       const index = line.indexOf('='); return index > 0 ? { name: line.slice(0, index).trim(), pattern: line.slice(index + 1).trim(), required: true } : null;
     }).filter(Boolean);
     const kind = value('kind') || 'document';
+    if (kind === 'book-library') {
+      return { source: value('source'), workflow: {
+        name: value('name'), kind, destination_root: value('destination'),
+        book_rescan_folder: value('book-rescan-folder'),
+        book_cli_review: documentEditor.querySelector('[data-doc-field="book-cli-review"]').checked,
+        ocr_engine: value('ocr-engine'), ocr_device: value('ocr-device'),
+      } };
+    }
+    if (kind === 'meldex-commands') {
+      let steps;
+      try { steps = JSON.parse(value('command-steps')); } catch (_) { steps = null; }
+      return { source: value('source'), workflow: { name: value('name'), kind, command_steps: steps } };
+    }
     const bookOperations = (() => { try { return JSON.parse(documentEditor.dataset.bookOperations || '[]'); } catch (_) { return []; } })();
     return { source: value('source'), workflow: { name: value('name'), kind, destination_root: value('destination'), file_destination: value('file-destination'), output_folder: value('output-folder'), output_path: value('output-path'), rename_only: !!documentEditor.querySelector('[data-doc-field="rename-only"]')?.checked, rename_name: value('rename-name'), ocr_engine: value('ocr-engine'), ocr_device: value('ocr-device'), rules: [{ name: value('classification'), pattern: value('classification-pattern'), destination: value('destination'), fields }], book_operations: Array.isArray(bookOperations) ? bookOperations : [], book_plan_approved: !!documentEditor.querySelector('[data-doc-field="book-approved"]')?.checked, rescan_candidates: value('rescan-candidates').split('\n').filter(Boolean).map(path => ({ path })), rescan_page: Number(value('rescan-page') || 0) } };
   }
@@ -272,7 +293,21 @@
   function refreshDocumentKindFields() {
     if (!documentEditor) return;
     const kind = documentEditor.querySelector('[data-doc-field="kind"]')?.value || 'document';
-    documentEditor.querySelectorAll('[data-doc-kind]').forEach(node => { node.hidden = node.dataset.docKind !== kind; });
+    documentEditor.querySelectorAll('[data-doc-kind]').forEach(node => {
+      node.hidden = !node.dataset.docKind.split(' ').includes(kind);
+    });
+    documentEditor.querySelector('[data-doc-action="document-run"]').hidden = ['book-library', 'meldex-commands'].includes(kind);
+  }
+
+  function changeDocumentKind() {
+    const kind = documentEditor.querySelector('[data-doc-field="kind"]').value;
+    if (kind === 'book-library' && !documentEditor.dataset.id) {
+      const field = name => documentEditor.querySelector('[data-doc-field="' + name + '"]');
+      if (field('name').value === '文書オート') field('name').value = '書籍整理';
+      if (!field('source').value) field('source').value = '\\\\NAS-Book\\Scan\\書籍';
+      if (!field('destination').value) field('destination').value = '本棚';
+    }
+    refreshDocumentKindFields();
   }
 
   function addBookOperation() {
@@ -293,6 +328,16 @@
     const status = documentEditor.querySelector('[data-doc-field="status"]');
     try {
       const result = await apiPost('/document-workflows/plan', documentPayload(), { silentError: true });
+      if (result?.ok && result.book_library_preview) {
+        const plan = result.book_library_preview;
+        status.textContent = '既存PDF ' + plan.existing_pdf_count + '冊。分類先: ' + plan.categories.join('、') +
+          '。定期実行を初めて有効にした後に増えたPDFを処理します。';
+        return;
+      }
+      if (result?.ok && result.command_plan) {
+        status.textContent = '実行順: ' + result.command_plan.join(' → ');
+        return;
+      }
       status.textContent = result?.ok ? (result.rename_preview ? ('改名先: ' + result.rename_preview.target + (result.rename_preview.collision ? '（同名衝突）' : '（確認待ち）')) : (result.book_preview ? '書籍整理案を確認待ちで作成しました。未確定の変更はありません。' : '試し実行を確認しました。分類: ' + (result.classification?.classification || '確認待ち'))) : '試し実行できませんでした。' + (result?.error || result?.code || '');
     } catch (error) { status.textContent = '試し実行できませんでした。' + (error?.userMessage || error?.message || ''); }
   }
@@ -307,6 +352,7 @@
       if (!result?.ok) throw new Error(result?.error || result?.code || '保存できません');
       documentEditor.dataset.id = result.document_workflow?.id || documentEditor.dataset.id || '';
       status.textContent = '文書オート設定を保存しました。';
+      return documentEditor.dataset.id;
     } catch (error) { status.textContent = '文書オート設定を保存できませんでした。' + (error?.userMessage || error?.message || ''); }
   }
 
@@ -316,10 +362,15 @@
     const id = documentEditor.dataset.id || '';
     if (!id) { status.textContent = '先に文書オート設定を保存してください。'; return; }
     const schedulePayload = documentPayload();
+    const isDesktopAutomation = ['book-library', 'meldex-commands'].includes(schedulePayload.workflow.kind);
     if (schedulePayload.workflow.kind === 'book-pdf' && schedulePayload.workflow.book_operations.length && !schedulePayload.workflow.book_plan_approved) {
       status.textContent = '書籍整理案を確認してから定期実行を有効化してください。'; return;
     }
     try {
+      if (isDesktopAutomation) {
+        const savedId = await saveDocument();
+        if (!savedId) return;
+      }
       const name = documentEditor.querySelector('[data-doc-field="name"]').value.trim();
       const confirmed = await window.GBMeldexLlmOperations?.handleClientToolRequest?.({ name: 'auto_workflow_confirm', args: { workflow: { id, name } } });
       if (confirmed?.approved !== true) { status.textContent = '定期実行の有効化を取り消しました。'; return; }
@@ -328,6 +379,7 @@
       const result = await apiPost('/document-workflows/' + encodeURIComponent(id) + '/schedule', { period: { type: 'interval', interval_minutes: 60 } }, { method: 'PATCH', silentError: true });
       if (!result?.ok) throw new Error(result?.error || '定期実行を有効化できません');
       status.textContent = '文書オートの定期実行を有効化しました（60分おき）。';
+      if (isDesktopAutomation) await refresh();
     } catch (error) { status.textContent = '定期実行を有効化できませんでした。' + (error?.userMessage || error?.message || ''); }
   }
 
@@ -387,10 +439,56 @@
     } catch (error) { status.textContent = '文書処理に失敗しました。' + (error?.userMessage || error?.message || ''); }
   }
 
-  function openDocumentEditor() {
+  function openDocumentEditor(preset = '', saved = null) {
     if (!documentEditor) return;
     documentEditor.hidden = false;
+    const set = (field, value) => { documentEditor.querySelector('[data-doc-field="' + field + '"]').value = value; };
+    const kind = saved?.workflow?.kind || preset;
+    documentEditor.dataset.id = saved?.id || '';
+    if (kind) {
+      const workflow = saved?.workflow || {};
+      set('kind', kind);
+      set('name', workflow.name || ({'book-library': '書籍整理', 'meldex-commands': 'Meldexコマンド'}[kind] || '文書オート'));
+      set('source', saved?.source || (kind === 'book-library' ? '\\\\NAS-Book\\Scan\\書籍' : ''));
+      set('destination', workflow.destination_root || (kind === 'book-library' ? '本棚' : ''));
+      set('book-rescan-folder', workflow.book_rescan_folder || '');
+      set('ocr-engine', workflow.ocr_engine || '');
+      set('ocr-device', workflow.ocr_device || 'cpu');
+      set('command-steps', JSON.stringify(workflow.command_steps || [], null, 2));
+      documentEditor.querySelector('[data-doc-field="book-cli-review"]').checked = workflow.book_cli_review === true;
+      refreshDocumentKindFields();
+    }
     documentEditor.querySelector('[data-doc-field="status"]').textContent = '';
+  }
+
+  async function loadCommandCatalog() {
+    const select = documentEditor.querySelector('[data-doc-field="command-catalog"]');
+    const hint = documentEditor.querySelector('[data-doc-field="command-hint"]');
+    try {
+      const data = await apiFetch('/document-workflows/command-catalog', { silentError: true });
+      select.replaceChildren(...data.commands.map(command => {
+        const option = element('option', command.name);
+        option.value = command.name;
+        option.dataset.details = command.description + ' 必須の引数: ' + (command.inputSchema.required || []).join('、');
+        return option;
+      }));
+      hint.textContent = select.selectedOptions[0]?.dataset.details || '';
+    } catch (error) {
+      hint.textContent = 'コマンド一覧を取得できませんでした。';
+    }
+  }
+
+  function addScheduledCommand() {
+    const field = documentEditor.querySelector('[data-doc-field="command-steps"]');
+    const command = documentEditor.querySelector('[data-doc-field="command-catalog"]').value;
+    if (!command) return;
+    try {
+      const steps = JSON.parse(field.value || '[]');
+      steps.push({ command, arguments: {} });
+      field.value = JSON.stringify(steps, null, 2);
+    } catch (_) {
+      documentEditor.querySelector('[data-doc-field="command-hint"]').textContent = '実行順のJSONを確認してください。';
+    }
   }
 
   async function refresh() {
@@ -419,6 +517,13 @@
           const items = Array.isArray(workflows?.workflows) ? workflows.workflows : [];
           workflowList.replaceChildren(...(items.length ? items.map(renderWorkflow)
             : [element('p', '新しいオートはまだありません。', 'gb-section-desc')]));
+          const documents = await apiFetch('/document-workflows', { silentError: true });
+          if (stamp !== request || target !== list) return;
+          for (const saved of documents?.document_workflows || []) {
+            if (['book-library', 'meldex-commands'].includes(saved.workflow?.kind)) {
+              workflowList.append(button(saved.workflow.name, () => openDocumentEditor('', saved)));
+            }
+          }
         } catch (_) {
           workflowList.textContent = 'オート設定を読み込めませんでした。';
         }
@@ -444,7 +549,8 @@
       buildHeader(header, controller) {
         const title = element('strong', 'オート');
         refreshButton = button('更新', refresh);
-        header.append(title, refreshButton, button('新規オート', () => openEditor()), button('新規文書オート', openDocumentEditor), button('閉じる', () => controller.close()));
+        header.append(title, refreshButton, button('新規オート', () => openEditor()),
+          button('新規文書オート', () => openDocumentEditor('document')), button('閉じる', () => controller.close()));
       },
       buildBody(body) {
         list = element('div');
@@ -468,26 +574,36 @@
         documentEditor.hidden = true;
         documentEditor.innerHTML = '<h3 class="gb-section-title">文書オート</h3>' +
           '<label>名前<input class="gb-input" data-doc-field="name" value="文書オート"></label>' +
-          '<label>処理の種類<select class="gb-input" data-doc-field="kind"><option value="document">文書の分類・保存</option><option value="book-pdf">書籍PDFの整理</option></select></label>' +
+          '<label>処理の種類<select class="gb-input" data-doc-field="kind"><option value="document">文書の分類・保存</option><option value="book-pdf">書籍PDFの整理</option><option value="book-library">新着書籍を整理・本棚へ登録</option><option value="meldex-commands">Meldexコマンドを実行</option></select></label>' +
           '<label>入力PDFまたは入力フォルダ<input class="gb-input" data-doc-field="source" placeholder="source:受信/請求書.pdf または source:受信"></label>' +
           '<label data-doc-kind="document">分類名<input class="gb-input" data-doc-field="classification" value="経理"></label>' +
           '<label data-doc-kind="document">分類条件（正規表現）<input class="gb-input" data-doc-field="classification-pattern" value="請求|領収"></label>' +
-          '<label data-doc-kind="document">保存先シート<input class="gb-input" data-doc-field="destination" placeholder="個人/経理"></label>' +
+          '<label data-doc-kind="document book-library">保存先シート<input class="gb-input" data-doc-field="destination" placeholder="本棚"></label>' +
           '<label data-doc-kind="document">原本移動先フォルダ<input class="gb-input" data-doc-field="file-destination" placeholder="個人/経理原本"></label>' +
           '<label data-doc-kind="document"><input type="checkbox" data-doc-field="rename-only"> 改名だけ（保存先や原本移動は行わない）</label>' +
           '<label data-doc-kind="document" data-doc-rename-only>改名後の書名<input class="gb-input" data-doc-field="rename-name" placeholder="書名（.pdfは省略可）"></label>' +
-          '<label>書籍PDFの出力先フォルダ<input class="gb-input" data-doc-field="output-folder" placeholder="個人/整理済み"></label>' +
-          '<label>書籍PDFの出力先（1冊指定時のみ）<input class="gb-input" data-doc-field="output-path" placeholder="個人/整理済み/書名.pdf"></label>' +
-          '<label data-doc-kind="book-pdf">書籍OCR方式<select class="gb-input" data-doc-field="ocr-engine"><option value="">既定（ローカル）</option><option value="windows">Windows OCR</option><option value="book">書籍OCR（未取得時は確認待ち）</option></select></label>' +
-          '<label data-doc-kind="book-pdf">処理装置<select class="gb-input" data-doc-field="ocr-device"><option value="cpu">CPU</option><option value="gpu">GPU</option></select></label>' +
+          '<label data-doc-kind="book-pdf">書籍PDFの出力先フォルダ<input class="gb-input" data-doc-field="output-folder" placeholder="個人/整理済み"></label>' +
+          '<label data-doc-kind="book-pdf">書籍PDFの出力先（1冊指定時のみ）<input class="gb-input" data-doc-field="output-path" placeholder="個人/整理済み/書名.pdf"></label>' +
+          '<label data-doc-kind="book-pdf book-library">書籍OCR方式<select class="gb-input" data-doc-field="ocr-engine"><option value="">既定（ローカル）</option><option value="windows">Windows OCR</option><option value="book">書籍OCR（未取得時は確認待ち）</option></select></label>' +
+          '<label data-doc-kind="book-pdf book-library">処理装置<select class="gb-input" data-doc-field="ocr-device"><option value="cpu">CPU</option><option value="gpu">GPU</option></select></label>' +
+          '<label data-doc-kind="book-library">再スキャンPDFのフォルダ<input class="gb-input" data-doc-field="book-rescan-folder" placeholder="空欄の場合は入力フォルダ内の「再スキャン」"></label>' +
+          '<label data-doc-kind="book-library"><input type="checkbox" data-doc-field="book-cli-review"> 要確認のOCR断片とページ画像を回答専用Codex CLIへ送る（1回の定期実行で最大4回）</label>' +
+          '<div data-doc-kind="meldex-commands"><label>コマンド<select class="gb-input" data-doc-field="command-catalog"></select></label><button type="button" data-doc-action="command-list">一覧を取得</button><button type="button" data-doc-action="command-add">実行順に追加</button><p data-doc-field="command-hint" role="status"></p><label>実行順と引数（JSON）<textarea class="gb-input" data-doc-field="command-steps" rows="5">[]</textarea></label></div>' +
           '<label data-doc-kind="book-pdf">書籍操作<select class="gb-input" data-doc-field="book-op-kind"><option value="duplicate">ページを複製</option><option value="crop">トリミング案</option><option value="rotate">90度回転案</option><option value="hide">ページを非表示</option></select> ページ<input class="gb-input" data-doc-field="book-op-page" value="0" inputmode="numeric"><button type="button" data-doc-action="book-op-add">操作を追加</button><span data-doc-field="book-operation-list"></span></label>' +
           '<label data-doc-kind="book-pdf">再スキャン候補PDF（1行1パス、確認待ち）<textarea class="gb-input" data-doc-field="rescan-candidates" rows="2"></textarea></label>' +
           '<label data-doc-kind="book-pdf">再スキャン対象ページ<input class="gb-input" data-doc-field="rescan-page" value="0" inputmode="numeric"></label>' +
           '<label data-doc-kind="book-pdf"><input type="checkbox" data-doc-field="book-approved"> 書籍整理案を確認済み（別ファイルへ反映）</label>' +
           '<label data-doc-kind="document">抽出項目（1行1項目: 項目名=正規表現）<textarea class="gb-input" data-doc-field="fields" rows="3"></textarea></label>' +
           '<p class="gb-section-desc" data-doc-field="status" role="status"></p>';
-        documentEditor.append(button('設定を保存', saveDocument), button('定期実行を有効化', enableDocumentSchedule), button('試し実行', previewDocument), button('確認して保存・移動', runDocument), button('キャンセル', () => { documentEditor.hidden = true; }));
-        documentEditor.querySelector('[data-doc-field="kind"]').addEventListener('change', refreshDocumentKindFields);
+        const runDocumentButton = button('確認して保存・移動', runDocument);
+        runDocumentButton.dataset.docAction = 'document-run';
+        documentEditor.append(button('設定を保存', saveDocument), button('定期実行を有効化', enableDocumentSchedule), button('試し実行', previewDocument), runDocumentButton, button('キャンセル', () => { documentEditor.hidden = true; }));
+        documentEditor.querySelector('[data-doc-field="kind"]').addEventListener('change', changeDocumentKind);
+        documentEditor.querySelector('[data-doc-action="command-list"]').addEventListener('click', loadCommandCatalog);
+        documentEditor.querySelector('[data-doc-action="command-add"]').addEventListener('click', addScheduledCommand);
+        documentEditor.querySelector('[data-doc-field="command-catalog"]').addEventListener('change', event => {
+          documentEditor.querySelector('[data-doc-field="command-hint"]').textContent = event.target.selectedOptions[0]?.dataset.details || '';
+        });
         documentEditor.querySelector('[data-doc-action="book-op-add"]').addEventListener('click', addBookOperation);
         refreshDocumentKindFields();
         body.append(element('h2', '登録済みの定期実行', 'gb-section-title'), list,

@@ -16585,9 +16585,10 @@
       global.MeldexSourceFolderRegistry?.SOURCE_PREFIX || '__dropbox_root__',
     );
     if (!sourcePrefix || normalized === sourcePrefix) return normalized === sourcePrefix ? '' : normalized;
-    return normalized.startsWith(`${sourcePrefix}/`)
-      ? normalized.slice(sourcePrefix.length + 1)
-      : normalized;
+    if (!normalized.startsWith(`${sourcePrefix}/`)) return normalized;
+    const rest = normalized.slice(sourcePrefix.length + 1);
+    const slash = rest.indexOf('/');
+    return slash >= 0 ? rest.slice(slash + 1) : '';
   }
 
   async function _listFiles(provider) {
@@ -16755,7 +16756,7 @@
         }
         let text = '';
         if (contract().kindForPath(file.path) !== 'image' && Number(file.size || 0) <= MAX_TEXT_BYTES) {
-          try { text = await provider.readText(file.path); } catch (error) {
+          try { text = await provider.readText(file.path, { priority: 3 }); } catch (error) {
             warnings.push(`${file.path}: ${error?.message || error}`);
             continue;
           }

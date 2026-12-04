@@ -1171,6 +1171,13 @@
     button.setAttribute('aria-expanded', String(open));
     button.setAttribute('aria-controls', 'rp-chat');
     dockBar.appendChild(button);
+    if (window.MeldexAutoPanel?.available()) {
+      const auto = _railButton('gb-dock-icon', 'clock', 'オートを開く', () => window.MeldexAutoPanel.open());
+      auto.dataset.e2eId = 'fixed-right-rail-auto';
+      auto.dataset.tabType = 'auto';
+      auto.setAttribute('aria-controls', 'gb-auto-panel');
+      dockBar.appendChild(auto);
+    }
     const annotate = _railButton('gb-dock-icon gb-dock-rail-annotate', 'pencil', 'アノテートツール', () => toggleAnnotationToolbar());
     annotate.dataset.tabType = 'annotate-tool';
     annotate.dataset.e2eId = 'fixed-right-rail-annotate';

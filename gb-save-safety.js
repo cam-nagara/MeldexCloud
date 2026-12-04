@@ -305,15 +305,22 @@
     if (_method(opts) === 'GET' || opts?.silentError || result?.ok !== true || !Array.isArray(result.warnings) || !result.warnings.length) return;
     const details = result.warnings.map(warning => typeof warning === 'string'
       ? { message: warning } : { stage: warning?.stage || '', message: warning?.message || warning?.warning || String(warning || '') });
+    const isAutoRetryingIndexNotice = item => !item.stage && (
+      item.message === 'ファイル索引の更新が遅延しています'
+      || item.message === '移動は完了しました。索引と関連情報をバックグラウンドで更新しています'
+    );
+    const actionableDetails = details.filter(item => !isAutoRetryingIndexNotice(item));
     try {
       if (result.aftercare_job_id) _trackAftercare(String(result.aftercare_job_id));
-      if (!result.aftercare_job_id && window.MeldexOperationProgress?.begin) {
+      if (!result.aftercare_job_id && actionableDetails.length && window.MeldexOperationProgress?.begin) {
         const operation = window.MeldexOperationProgress.begin({
           kind: 'mutation-warning', label: '関連情報の更新を確認', showImmediately: true,
         });
-        operation.partial({ summary: '操作は完了しましたが、関連情報の更新に確認が必要です。', details });
+        operation.partial({ summary: '操作は完了しましたが、関連情報の更新に確認が必要です。', details: actionableDetails });
       }
-      if (typeof showStatus === 'function') showStatus(details.map(item => item.message).join(' / '), !result.aftercare_job_id);
+      if (typeof showStatus === 'function') {
+        showStatus(details.map(item => item.message).join(' / '), !result.aftercare_job_id && actionableDetails.length > 0);
+      }
     } catch (error) {
       console.warn('操作後の警告を表示できませんでした', error);
     }

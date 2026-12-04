@@ -1328,7 +1328,7 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
             renderFolderGrid({ preserveSelectedPaths: selectedPaths });
           }
         }
-        failures.push({ source, error });
+        if (!error?.userSkippedMoveConflict) failures.push({ source, error });
       }
       processed += 1;
       progress?.updateOperation?.(processed, null, progressToken);

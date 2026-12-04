@@ -57,7 +57,10 @@
   function _queueBefore(left, right) {
     const lp = _queuePriority(left), rp = _queuePriority(right);
     if (lp !== rp) return lp < rp;
-    if (left.media !== right.media) return !left.media;
+    if (left.media !== right.media) {
+      if (_mediaActive === 0) return left.seq < right.seq;
+      return !left.media;
+    }
     return left.seq < right.seq;
   }
   function _drainApiQueue() {

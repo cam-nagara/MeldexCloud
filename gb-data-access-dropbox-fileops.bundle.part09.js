@@ -1,3 +1,34 @@
+        .map(line => { const end = /(?:\r\n|\r|\n)$/.exec(line)?.[0] || ''; return [line.slice(0, line.length - end.length), end]; });
+      const old = split(original), next = split(normalized);
+      const result = next.map(line => line[1] ? majority : '');
+      const keep = (a, b) => { if (result[b]) result[b] = old[a][1] || majority; };
+      // Match unchanged edges and unique lines (patience anchors). Repeated-line
+      // gaps of equal size keep their positional endings; new lines use majority.
+      // Uniform files, including large notes, take the linear fast path above.
+      const segments = [[0, old.length, 0, next.length]];
+      while (segments.length) {
+        let [a, b, c, d] = segments.pop();
+        while (a < b && c < d && old[a][0] === next[c][0]) keep(a++, c++);
+        while (a < b && c < d && old[b-1][0] === next[d-1][0]) keep(--b, --d);
+        if (a === b || c === d) continue;
+        const indices = (rows, start, end) => {
+          const map = new Map();
+          for (let i = start; i < end; i++) map.set(rows[i][0], map.has(rows[i][0]) ? -1 : i);
+          return map;
+        };
+        const left = indices(old, a, b), right = indices(next, c, d), pairs = [];
+        for (const [line, i] of left) if (i >= 0 && right.get(line) >= 0) pairs.push([i, right.get(line)]);
+        const tails = [], previous = [];
+        for (let i = 0; i < pairs.length; i++) {
+          let lo = 0, hi = tails.length;
+          while (lo < hi) { const mid = (lo + hi) >>> 1; if (pairs[tails[mid]][1] < pairs[i][1]) lo = mid + 1; else hi = mid; }
+          previous[i] = lo ? tails[lo-1] : -1; tails[lo] = i;
+        }
+        if (!tails.length) { if (b-a === d-c) for (let i = 0; i < b-a; i++) keep(a+i, c+i); continue; }
+        const anchors = [];
+        for (let i = tails[tails.length-1]; i >= 0; i = previous[i]) anchors.push(pairs[i]);
+        for (const [i, j] of anchors.reverse()) { segments.push([a, i, c, j]); keep(i, j); a = i+1; c = j+1; }
+        segments.push([a, b, c, d]);
       }
       return bom + next.map((line, i) => line[0] + result[i]).join('');
     }
@@ -867,34 +898,3 @@
           throw Object.assign(new Error('移動後の関連データを更新できませんでした'), {
             status: 409, meldexCode: 'move_aftercare_incomplete', warnings: failures,
           });
-        }
-      }
-      await plan.verify();
-    }
-
-    // Lock and protection hooks write independent management documents. On
-    // the response path of a deferred move they run side by side instead of
-    // one Dropbox round trip after another.
-    async function runPathHooksTogether(event, warnings) {
-      const hooks = window.__MeldexPwaPathMutationHooks;
-      if (!Array.isArray(hooks)) return _runPathMutationHooksSafe(event, warnings);
-      const settled = await Promise.allSettled([...hooks].map(hook => Promise.resolve().then(() => hook(event))));
-      const errors = settled.filter(row => row.status === 'rejected').map(row => row.reason);
-      if (errors.length) {
-        console.warn('[cloud-move] パス変更後の保護メタデータ更新に失敗しました', errors);
-        warnings.push({ stage: 'path-mutation-hooks', message: 'パス変更後の保護メタデータ更新に失敗しました', code: '' });
-      }
-    }
-
-    function moveCompletion(plan, relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false }) {
-      const { source, destination, provider_id: providerId, provider_rev: revision } = plan.selected.intent;
-      const kind = plan.selected.intent.kind === 'directory' ? 'directory' : 'file';
-      const operationId = plan.selected.operation_id;
-      return {
-        operationId,
-        payload: { path: source, destination, kind, provider_id: providerId,
-          provider_rev: revision, aftercare_completed: [] },
-        result: { ok: true, operation_id: operationId, new_path: destination, provider_id: providerId,
-          new_name: movedEntryName(destination, kind), file_id: _fnvFileId(destination), relocate },
-      };
-    }

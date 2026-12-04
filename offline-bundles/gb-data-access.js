@@ -66,6 +66,10 @@
     '.exe': 'app', '.msi': 'app', '.bat': 'app', '.sh': 'app', '.py': 'app',
   };
   const WORKSPACE_SCAN_EXCLUDE_PREFIXES = ['.', '_chat/', '_backup/', '_trash/', '_versions/', '_meldex/', '_meldex_pwa/', 'node_modules/'];
+  const WORKSPACE_SCAN_EXCLUDE_DIRS = new Set([
+    '_chat', '_backup', '_trash', '_versions', '_meldex', '_meldex_pwa',
+    'node_modules', '__pycache__', 'venv', '.venv', 'dist', 'build', 'manual-versions',
+  ]);
 
   function _runtime() {
     return window.MeldexRuntimeAdapter;
@@ -250,9 +254,21 @@
     const normalized = _normalizeFolderPath(path);
     if (!normalized) return false;
     const parsedSource = window.MeldexSourceFolderRegistry?.parseSourcePath?.(normalized);
-    const relative = _normalizeFolderPath(parsedSource?.relativePath ?? normalized);
+    const stripped = parsedSource?.relativePath != null
+      ? parsedSource.relativePath
+      : normalized.replace(/^__dropbox_root__\/[^/]+(?:\/|$)/, '');
+    const relative = _normalizeFolderPath(stripped);
     if (!relative) return false;
-    return WORKSPACE_SCAN_EXCLUDE_PREFIXES.some((prefix) => relative === prefix.replace(/\/$/, '') || relative.startsWith(prefix));
+    if (WORKSPACE_SCAN_EXCLUDE_PREFIXES.some((prefix) => relative === prefix.replace(/\/$/, '') || relative.startsWith(prefix))) {
+      return true;
+    }
+    const parts = relative.split('/');
+    if (parts.some(part => !part || part.startsWith('.'))) return true;
+    for (let index = 0; index < parts.length - 1; index += 1) {
+      const dir = parts[index].toLowerCase();
+      if (dir.startsWith('_') || WORKSPACE_SCAN_EXCLUDE_DIRS.has(dir)) return true;
+    }
+    return WORKSPACE_SCAN_EXCLUDE_DIRS.has(parts[parts.length - 1].toLowerCase());
   }
 
   function _jsonHeaders(headers) {
@@ -1763,13 +1779,19 @@
       && Array.isArray(previous.paths) && previous.paths.every(value => typeof value === 'string') ? previous.paths : null;
   }
 
+  function _isReferenceRewriteSourcePath(path) {
+    const lower = String(path || '').toLowerCase();
+    return /\.(?:md|markdown|mel-board|mel-sheet|mel-scenario|mel-form|mel-map|mel-timer)$/.test(lower)
+      || /\.(?:scriptnote|smart|timer)\.json$/.test(lower);
+  }
+
   async function _listReferenceSources(provider, visit, roots) {
     if (typeof provider.listReferenceFiles !== 'function') {
       return _iterateAllWorkspaceFiles(provider, path => visit({ path }), roots);
     }
     const seen = new Set();
     for (const root of roots) {
-      const rows = await provider.listReferenceFiles(root);
+      const rows = await provider.listReferenceFiles(root, { priority: 3 });
       const scope = rows[0]?.cacheScope;
       const stored = scope ? await _readReferenceCatalog(scope) : null;
       const catalogWrites = [];
@@ -1778,7 +1800,7 @@
       const tasks = [];
       for (const row of rows) {
         const path = _referenceSourcePath(root, row.path);
-        if (!path || seen.has(path)) continue;
+        if (!path || seen.has(path) || !_isReferenceRewriteSourcePath(path)) continue;
         seen.add(path);
         const previous = stored?.get(path);
         const storedPaths = _referencePathsForListedRevision(row, previous);
@@ -1848,9 +1870,9 @@
       for (const root of roots) {
         const previous = current.roots.get(root);
         current.roots.delete(root);
-        let update = await provider.referenceFileChanges(root, previous?.cursor || '');
+        let update = await provider.referenceFileChanges(root, previous?.cursor || '', { priority: 3 });
         if (update.continued && (!previous || update.scope !== previous.scope)) {
-          update = await provider.referenceFileChanges(root, '');
+          update = await provider.referenceFileChanges(root, '', { priority: 3 });
         }
         if (update.continued && (!previous || update.scope !== previous.scope)) throw new Error('参照索引の範囲を照合できません');
         if (!update.isCurrent()) throw new Error('参照の照合中にDropboxの保存先が変更されました');
@@ -1861,7 +1883,7 @@
         for (const path of update.deletedPaths) _removeMoveReferenceSource(catalog, _normalizeFolderPath(path).toLowerCase());
         for (const entry of update.rows) {
           const path = _referenceSourcePath(root, entry.path);
-          if (!path || !_isTextLikePath(path)) continue;
+          if (!path || !_isReferenceRewriteSourcePath(path) || !_isTextLikePath(path)) continue;
           const paths = _referencePathsForListedRevision(entry, stored?.get(path));
           _indexMoveReferenceSource(catalog, path.toLowerCase(), { ...entry, path }, paths);
         }
@@ -1919,10 +1941,10 @@
         if (update.scope && update.cursor) {
           if (invalidated.length) await _saveReferenceCatalog(invalidated);
           if (writes.length) void _saveReferenceCatalog(writes);
-          if (catalog.sources.size <= 8192 && catalog.characters <= 2_000_000) {
+          if (catalog.sources.size <= 32768 && catalog.characters <= 8_000_000) {
             catalog.cursor = update.cursor;
             current.roots.set(root, catalog);
-            if (current.roots.size > 6) current.roots.delete(current.roots.keys().next().value);
+            if (current.roots.size > 8) current.roots.delete(current.roots.keys().next().value);
           }
         }
       }
@@ -1945,7 +1967,7 @@
       return true;
     });
     if (mappings.length) await _visitMoveReferenceSources(provider, scanRoots, mappings, async row => {
-      if (!_isTextLikePath(row.path)) return;
+      if (!_isReferenceRewriteSourcePath(row.path) || !_isTextLikePath(row.path)) return;
       try {
         if (row.isCurrent?.() === false) throw new Error('参照の照合中にDropboxの保存先が変更されました');
         const key = row.cacheScope && row.providerId && row.revision
@@ -1957,12 +1979,17 @@
           return;
         }
         // A separate folder view may omit a file supplied by the recursive catalog.
-        const snapshotOptions = { includeIdentity: !!row.providerId, skipMissingGuard: true };
-        const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+        const snapshotOptions = { includeIdentity: !!row.providerId, skipMissingGuard: true, priority: 3 };
         const readOriginal = async snapshot => {
           if (snapshot && row.providerId && snapshot.providerId !== row.providerId) throw new Error('参照元ファイルの実体が変わりました');
-          const text = snapshot ? decoder.decode(snapshot.bytes) : await _readTextSafe(provider, row.path, '');
-          if (text.startsWith('SQLite format 3\u0000')) throw new Error('SQLite形式の参照元には本文置換を実行できません');
+          if (snapshot) {
+            const ascii = new TextDecoder('ascii');
+            if (snapshot.bytes.length >= 15 && ascii.decode(snapshot.bytes.subarray(0, 15)) === 'SQLite format 3') return null;
+            try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(snapshot.bytes); }
+            catch { return null; }
+          }
+          const text = await _readTextSafe(provider, row.path, '');
+          if (text.startsWith('SQLite format 3\u0000')) return null;
           return text;
         };
         let snapshot = typeof provider.readBytesSnapshot === 'function'
@@ -1970,6 +1997,10 @@
             ...snapshotOptions, ...(row.requireReferenceRead ? {} : { listedRow: row }),
           }) : null;
         let original = await readOriginal(snapshot);
+        if (original === null) {
+          if (snapshot?.revision === row.revision) row.savePaths?.([]);
+          return;
+        }
         const proofPaths = verifyMoveLocation ? new Set() : null;
         const rewrite = proofPaths ? path => rewritePath(path, target => proofPaths.add(target)) : rewritePath;
         let next = _rewriteReferenceBody(row.path, original, rewrite);
@@ -1978,6 +2009,7 @@
           proofPaths?.clear();
           snapshot = await provider.readBytesSnapshot(row.path, snapshotOptions);
           original = await readOriginal(snapshot);
+          if (original === null) return;
           next = _rewriteReferenceBody(row.path, original, rewrite);
         }
         if (next === original) {
@@ -2022,7 +2054,9 @@
     // One recursive Dropbox listing per root, not one request per folder (M-031).
     const listed = [];
     await _forEachWorkspaceFile(provider, async (filePath, meta) => {
-      if (_isTextLikePath(filePath) && filePath !== normalizedTarget) listed.push([filePath, meta || {}]);
+      if (_isReferenceRewriteSourcePath(filePath) && _isTextLikePath(filePath) && filePath !== normalizedTarget) {
+        listed.push([filePath, meta || {}]);
+      }
     });
     const visit = async (filePath, meta) => {
       // A file just seen in the recursive listing is read without listing its folder again.
@@ -2131,7 +2165,7 @@
     for (const rootPath of roots) {
       const remaining = scanner.MAX_FILES - files.length;
       if (remaining <= 0) throw Object.assign(new Error('参照影響の走査件数上限を超えました'), { status: 503 });
-      const bounds = { maxEntries: remaining, maxPathBytes: 4 * 1024 * 1024 };
+      const bounds = { maxEntries: remaining, maxPathBytes: 4 * 1024 * 1024, priority: 0 };
       const rows = scope && typeof provider.listReferenceFiles === 'function'
         ? (await provider.listReferenceFiles(rootPath, bounds)).map(row => ({
           path: row.path, kind: 'file', size: row.size, meta: { id: row.providerId, rev: row.revision },

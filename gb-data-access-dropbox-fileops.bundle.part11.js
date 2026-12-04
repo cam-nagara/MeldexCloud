@@ -1,3 +1,94 @@
+                if (!eligible) continue;
+                batchMoveCalls.push({
+                  operationId: entry.operationId,
+                  from_path: srcPath,
+                  to_path: dstPath,
+                  preparedSource: pid ? { id: pid, rev: prev, path: srcPath } : null,
+                });
+              }
+              if (batchMoveCalls.length >= 2) {
+                const batchRows = await provider.movePathsBatch(batchMoveCalls, {
+                  autorename: !rejectConflict,
+                  createParent: false,
+                  perEntryAccessErrors: true,
+                });
+                for (let idx = 0; idx < batchMoveCalls.length; idx += 1) {
+                  batchJournalContext.batchReceipts.set(batchMoveCalls[idx].operationId, batchRows[idx]);
+                }
+              }
+            }
+          } catch (error) {
+            // Preflight is an optimization. A failed preflight leaves the
+            // existing per-item journal path as the safe fallback.
+            batchJournalContext = null;
+          }
+        }
+        for (let itemIndex = 0; itemIndex < items.length; itemIndex += 1) {
+          const item = items[itemIndex];
+          const path = item?.path;
+          try {
+            if (typeof path !== 'string' || !path.trim()) {
+              throw Object.assign(new Error('移動元が指定されていません'), { status: 400 });
+            }
+            const preflightFailure = preflightFailures.get(itemIndex);
+            if (preflightFailure) {
+              results.push({ ok: false, path, status: preflightFailure.status, detail: preflightFailure.detail });
+              continue;
+            }
+            const executeItem = stageBatchTogether ? moveOneUnlocked : moveOne;
+            const value = await executeItem(path, mappings, versionMoves,
+              item?.operation_id || batchJournalContext?.itemOperationIds?.[itemIndex], batchJournalContext, item?.expected_provider_id,
+              stageBatchTogether && batchJournalContext ? tails : null);
+            results.push({ ok: true, path, value });
+          } catch (error) {
+            const cancelled = error?.name === 'AbortError';
+            results.push({
+              ok: false, path, status: cancelled ? 499 : Number(error?.status) || 500,
+              detail: cancelled ? '時間内に移動を開始できませんでした' : error?.message || '移動できませんでした',
+            });
+          }
+        }
+        const finishBatch = async () => {
+        if (mappings.length) {
+          let batchAftercareFailed = false;
+          await flushAssetMoves();
+          const versionWarnings = [];
+          await _runPostMutationStep(versionWarnings, 'version-history', () => _relocateMovedVersionHistory(provider, versionMoves));
+          batchAftercareFailed ||= versionWarnings.length > 0;
+          for (const { value, warnings } of versionMoves) {
+            if (warnings.length || versionWarnings.length) {
+              value.warnings = [...(value.warnings || []), ...new Set([...warnings, ...versionWarnings])];
+            }
+          }
+          if (typeof _rewriteStoredPathsBatchForProvider === 'function') {
+            const warnings = [];
+            await _runPostMutationStep(warnings, 'stored-paths', () => _rewriteStoredPathsBatchForProvider(provider, mappings));
+            batchAftercareFailed ||= warnings.length > 0;
+            if (warnings.length) {
+              for (const row of results) {
+                if (row.ok && !row.value.unchanged) row.value.warnings = [...(row.value.warnings || []), ...warnings];
+              }
+            }
+          }
+          if (batchJournalContext && stageBatchTogether && !batchAftercareFailed
+              && versionMoves.every(row => !row.value.warnings?.length && row.journalRecord?.state === 'prepared'
+                && row.journalRecord.intent?.alias_scope
+                && canDeferMoveReferences(row.mapping.oldPath, row.mapping.isFolder ? 'directory' : 'file'))
+              && await (async () => {
+                for (const row of versionMoves) {
+                  if (row.mapping.isFolder && !await folderAllowsDeferredReferences(provider, row.mapping.newPath)) return false;
+                }
+                return true;
+              })()) {
+            const group = newMoveOperationId();
+            const entries = versionMoves.map(({ operationId, journalPayload, journalRecord, mapping }) => ({
+              operationId, payload: journalPayload, intent: { ...journalRecord.intent, reference_rewrite_pending: true,
+                ...(mapping.isFolder ? {} : { alias_publication_pending: true }), reference_batch_id: group },
+            }));
+            let deferred = false;
+            try {
+              const folderAliases = versionMoves.filter(row => row.mapping.isFolder).map(({ mapping, value }) => ({
+                oldPath: mapping.oldPath, newPath: mapping.newPath, providerId: value.provider_id || '', isFolder: true,
               }));
               // Children of moved folders resolve only through a published
               // folder alias; publish it before references are deferred.
@@ -68,7 +159,14 @@
             }
             return warnings;
           };
-          await finalizeBatchReferencesAndJournal();
+          if (Array.isArray(tails?.referenceTails)) {
+            tails.referenceTails.push(async () => {
+              await finalizeBatchReferencesAndJournal();
+              finishedTail(versionMoves[0]?.value, versionMoves.flatMap(row => row.value.warnings || []));
+            });
+          } else {
+            await finalizeBatchReferencesAndJournal();
+          }
         }
         };
         if (tails?.length) {
@@ -76,7 +174,9 @@
           // item updates inside the same move lock.
           tails.push(async () => {
             await finishBatch();
-            finishedTail(versionMoves[0]?.value, versionMoves.flatMap(row => row.value.warnings || []));
+            if (!tails.referenceTails?.length) {
+              finishedTail(versionMoves[0]?.value, versionMoves.flatMap(row => row.value.warnings || []));
+            }
           });
           return batchResult();
         }
@@ -798,28 +898,3 @@
         throw error;
       }
     }
-
-    if (pathname === '/server-info' && method === 'GET') return { local_ip: 'ブラウザ版ではローカルIPは利用しません' };
-    if (pathname === '/autostart' && method === 'GET') return { supported: false, enabled: false };
-    if (pathname === '/autostart' && method === 'POST') return { ok: false, supported: false };
-    if (pathname === '/chat/config' && method === 'GET') return _llmConfigShape();
-    if (pathname === '/chat/config' && (method === 'PUT' || method === 'POST')) return { ok: false, unsupported: true };
-    if (pathname === '/extensions/status' && method === 'GET') return { pillow: false, clip: false, caldav: false };
-    if (pathname === '/extensions/install' && method === 'POST') return { ok: false, error: 'ブラウザ版では拡張インストールに対応していません' };
-    if (pathname === '/caldav/info' && method === 'GET') return { url: '', instructions: { iphone: '', thunderbird: '', google: '' } };
-    if (pathname === '/caldav/sync-to-ics' && method === 'POST') return { ok: false, synced: 0 };
-    if (pathname === '/caldav/sync-from-ics' && method === 'POST') return { ok: false, imported: 0, updated: 0 };
-    if (pathname === '/auth/users' && method === 'GET') return [];
-    if (pathname === '/auth/me' && method === 'GET') {
-      const username = url.searchParams.get('username') || 'anonymous';
-      const state = window.MeldexRuntimeAdapter?.getWorkspaceState?.() || {};
-      return { user: username, username, role: state.isOwner ? 'owner' : state.access === 'viewer' ? 'viewer' : 'editor' };
-    }
-    if (pathname === '/pick-folder' && method === 'GET') return { ok: false, needManualInput: true };
-
-    return NOT_HANDLED;
-  });
-  window.MeldexCloudIdentityCopyTransaction = Object.freeze({
-    copyPath: _copyPathWithIdentityTransaction,
-  });
-})();

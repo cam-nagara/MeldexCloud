@@ -714,6 +714,10 @@
     const hydrate = async () => {
       if (!metaHost.isConnected) return;
       updateDimensions(item.embedded);
+      if (!item.embedded && window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) {
+        if (ratingHost) ratingHost.replaceChildren(ratingControl(item.path, {}, { compact: true }));
+        return;
+      }
       const preloaded = item.embedded ? { embedded: item.embedded } : null;
       const meta = await load(item.path, preloaded);
       if (!meta || meta._metadataLoadError || !metaHost.isConnected) return;

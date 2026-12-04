@@ -48,16 +48,35 @@
       && Array.isArray(_folderItems) && _folderItems.length > limit;
   }
 
+  function _moveOriginalStem(leaf, type) {
+    const safe = String(leaf || '');
+    if (['folder', 'database', 'calendar'].includes(String(type || '').toLowerCase())) return safe;
+    const lower = safe.toLowerCase();
+    for (const suffix of ['.scriptnote.json', '.scenario.json', '.calendar.json', '.mel-scenario', '.canvas.json',
+      '.timer.json', '.board.json', '.mel-board', '.mel-sheet', '.mel-timer', '.mel-form', '.board.md']) {
+      if (lower.endsWith(suffix) && safe.length > suffix.length) return safe.slice(0, -suffix.length);
+    }
+    const dot = safe.lastIndexOf('.');
+    return dot > 0 ? safe.slice(0, dot) : safe;
+  }
+
   function registerFileMoveHistory(records, options = {}) {
     const moves = (records || []).filter(item => item?.oldPath && item?.newPath && item.oldPath !== item.newPath)
-      .map(item => ({
-        ...item,
-        oldParent: item.oldParent != null ? _normalizePath(item.oldParent) : _parentPath(item.oldPath),
-        newParent: item.newParent != null ? _normalizePath(item.newParent) : _parentPath(item.newPath),
-        currentPath: item.currentPath || item.newPath,
-        providerId: item.providerId || item.item?.provider_id,
-        applied: item.applied !== false,
-      }));
+      .map(item => {
+        const oldLeaf = _normalizePath(item.oldPath).split('/').pop() || '';
+        const newLeaf = _normalizePath(item.newPath).split('/').pop() || '';
+        return {
+          ...item,
+          oldLeaf,
+          renamedOnConflict: Boolean(oldLeaf && newLeaf && oldLeaf !== newLeaf),
+          originalStem: _moveOriginalStem(oldLeaf, item.type || item.item?.type),
+          oldParent: item.oldParent != null ? _normalizePath(item.oldParent) : _parentPath(item.oldPath),
+          newParent: item.newParent != null ? _normalizePath(item.newParent) : _parentPath(item.newPath),
+          currentPath: item.currentPath || item.newPath,
+          providerId: item.providerId || item.item?.provider_id,
+          applied: item.applied !== false,
+        };
+      });
     if (!moves.length || typeof historyPush !== 'function') return false;
     const replay = async undo => {
       const ordered = undo ? [...moves].reverse() : moves;
@@ -77,10 +96,11 @@
       ordered.forEach(move => {
         if (move.applied !== undo) return;
         const destination = destinationOf(move);
-        if (!pendingByDestination.has(destination)) pendingByDestination.set(destination, []);
         const source = { path: move.currentPath };
         if (move.providerId) source.provider_id = move.providerId;
         move._historySource = source;
+        if (!undo && move.renamedOnConflict) return;
+        if (!pendingByDestination.has(destination)) pendingByDestination.set(destination, []);
         pendingByDestination.get(destination).push(source);
       });
       const movers = new Map();
@@ -105,14 +125,33 @@
         const destination = destinationOf(move);
         touchedFolders.add(_parentPath(from));
         touchedFolders.add(destination);
-        const mover = movers.get(destination) || null;
+        const useAutoRenameRedo = !undo && move.renamedOnConflict;
+        const mover = useAutoRenameRedo ? null : (movers.get(destination) || null);
         const historySource = move._historySource;
         delete move._historySource;
         try {
-          const response = mover && historySource
-            ? await mover.post(historySource, destination)
-            : await apiPost('/outliner/move', movePayload(historySource, destination));
-          move.currentPath = response?.new_path || ((destination ? destination + '/' : '') + from.split('/').pop());
+          let response = useAutoRenameRedo
+            ? await apiPost('/outliner/move', { ...movePayload(historySource, destination), conflict_policy: 'rename' })
+            : (mover && historySource
+              ? await mover.post(historySource, destination)
+              : await apiPost('/outliner/move', movePayload(historySource, destination)));
+          let landedPath = response?.new_path || ((destination ? destination + '/' : '') + from.split('/').pop());
+          if (undo && move.renamedOnConflict && move.originalStem
+              && landedPath.split(/[\\/]/).pop() !== move.oldLeaf) {
+            const rawKind = String(move.type || move.item?.type || '').toLowerCase();
+            const renameType = ['folder', 'database', 'calendar'].includes(rawKind) ? 'folder' : 'unknown';
+            const renamedBack = await apiPost('/outliner/rename', {
+              old_path: landedPath,
+              new_name: move.originalStem,
+              type: renameType,
+            }, { silentError: true }).catch(() => null);
+            if (renamedBack?.ok && renamedBack.new_path) {
+              if (typeof handleRelocateResponse === 'function') handleRelocateResponse(response);
+              response = renamedBack;
+              landedPath = renamedBack.new_path;
+            }
+          }
+          move.currentPath = landedPath;
           touchedFolders.add(_parentPath(move.currentPath));
           if (response?.provider_id) move.providerId = response.provider_id;
           move.applied = !undo;
@@ -128,7 +167,8 @@
             // 1件戻すごとに、開いているパネルとツリーへすぐ反映する（全部の後の読み直しまで待たせない。
             // 待たせると、取り消しの途中ではファイルが消えたままに見えていた: 2026-11-24 利用者の報告）。
             const sameFilename = from.split(/[\\/]/).pop() === move.currentPath.split(/[\\/]/).pop();
-            const label = (sameFilename && move.item?.name) || response?.new_name || move.name || '';
+            const label = ((sameFilename || (undo && move.currentPath.split(/[\\/]/).pop() === move.oldLeaf)) && move.item?.name)
+              || response?.new_name || move.name || '';
             // まとめて送った分は、塊ごとに1回だけ表示へ反映する（ツリーは最後に戻し先・戻し元のフォルダを読み直す）
             unappliedMoves.push({ oldPath: from, newPath: move.currentPath, name: label,
               item: { ...(move.item || {}), name: label, type: move.type || move.item?.type || 'file',
@@ -539,8 +579,12 @@
           }
         }
       } catch (error) {
-        item._pasteError = error;
-        failed.push(item);
+        if (error?.userSkippedMoveConflict) {
+          skipped += 1;
+        } else {
+          item._pasteError = error;
+          failed.push(item);
+        }
         if (mover.batched && mover.isChunkEnd(item)) applyMovesToView(item);
       } finally {
         processed += 1;

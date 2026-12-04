@@ -911,6 +911,11 @@
       clip.items.length,
       { delayMs: 0, kind: clip.mode === 'cut' ? 'file-move' : 'file-copy' },
     );
+    const toolbarMover = clip.mode === 'cut' && typeof _folderCreateMover === 'function'
+      ? _folderCreateMover(clip.items, destFolder, {
+        skip: item => item.parent === _folderToolbarNormalizePath(destFolder) || _folderToolbarPathWithin(destFolder, item.path),
+      })
+      : null;
     for (const item of clip.items) {
       try {
         if (item.type === 'folder' && _folderToolbarPathWithin(destFolder, item.path)) {
@@ -927,11 +932,13 @@
             continue;
           }
           const oldPath = item.path;
-          const res = await apiPost('/outliner/move', {
-            ..._folderMoveSourcePayload(item),
-            dest_folder: destFolder,
-            conflict_policy: 'error',
-          });
+          const res = toolbarMover
+            ? await toolbarMover.post(item, destFolder)
+            : await apiPost('/outliner/move', {
+              ..._folderMoveSourcePayload(item),
+              dest_folder: destFolder,
+              conflict_policy: 'error',
+            });
           try {
             if (res?.new_path && typeof renameAppPathReferences === 'function') renameAppPathReferences(oldPath, res.new_path, { preserveMountedViews: true, label: res.new_name || item.name, fileId: res.file_id, type: item.type || 'page' });
           } catch (error) { console.warn('[Meldex] 移動後のパス更新に失敗しました', error); }
@@ -945,8 +952,9 @@
           const res = await apiPost('/outliner/save-as', { path: item.path, dest_folder: destFolder });
           pastedPaths.push(res?.new_path || '');
         }
-      } catch {
-        failed.push(item);
+      } catch (error) {
+        if (error?.userSkippedMoveConflict) skipped++;
+        else failed.push(item);
       } finally {
         processed += 1;
         window.MeldexImportProgress?.updateOperation?.(processed, null, progress);
