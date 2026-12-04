@@ -18,7 +18,11 @@
     async function _collectCloudIdentityCandidates(
       provider, path, sourceKind, sourceLocatorRoot = path, options = {},
     ) {
-      const stack = [{ path, kind: sourceKind }];
+      const stack = Array.isArray(options.manifestEntries) && sourceKind === 'directory'
+        ? options.manifestEntries
+            .filter(entry => entry && entry.kind !== 'directory' && entry.path)
+            .map(entry => ({ path: entry.path, kind: 'file' }))
+        : [{ path, kind: sourceKind }];
       let visited = 0;
       const items = [];
       const imageCopies = [];
@@ -51,16 +55,37 @@
               continue;
             }
           }
-          imageCopies.push({ path: item.path, source_locator: sourceLocator });
+          const publishedMeta = options.publishedImageMeta?.get?.(item.path) || null;
+          imageCopies.push({
+            path: item.path,
+            source_locator: sourceLocator,
+            ...(publishedMeta ? { meta: publishedMeta } : {}),
+          });
           continue;
         }
         if (!/\.(?:md|mel-board|mel-scenario|mel-timer|mel-sheet|mel-form)$/i.test(sourceLocator)) {
           continue;
         }
-        const verifiedRead = typeof provider.readBytesIdentityFresh === 'function';
-        if (!verifiedRead && typeof provider.readBytesFresh !== 'function') throw new Error('Dropbox bytes fresh read契約を利用できません');
-        const read = verifiedRead ? await provider.readBytesIdentityFresh(item.path) : await provider.readBytesFresh(item.path);
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(read.bytes);
+        const preverified = options.publishedSnapshots?.get?.(item.path) || null;
+        let text;
+        let meta;
+        if (preverified && typeof preverified.text === 'string' && preverified.id && preverified.rev) {
+          text = preverified.text;
+          meta = { id: preverified.id, rev: preverified.rev };
+        } else {
+          const verifiedRead = typeof provider.readBytesIdentityFresh === 'function';
+          if (!verifiedRead && typeof provider.readBytesFresh !== 'function') throw new Error('Dropbox bytes fresh read契約を利用できません');
+          const read = verifiedRead ? await provider.readBytesIdentityFresh(item.path) : await provider.readBytesFresh(item.path);
+          text = new TextDecoder('utf-8', { fatal: true }).decode(read.bytes);
+          // The strict snapshot binds bytes to the downloaded object and checks
+          // its current identity. Older providers retain their readback checks.
+          meta = verifiedRead ? { id: read.provider_id, rev: read.revision }
+            : read.metadata?.id && read.metadata?.rev === read.revision
+              ? read.metadata : await _providerObjectIdentity(provider, item.path, null);
+          if (!meta?.id || !meta?.rev || String(read.revision || '') !== String(meta.rev)) {
+            throw Object.assign(new Error('Dropbox bytes readback後にprovider identityが変更されました'), { status: 409 });
+          }
+        }
         const entryId = /\.md$/i.test(sourceLocator) ? _settingsEntryIdForClaim(text) : '';
         let kind = entryId ? 'entry' : '';
         let uid = entryId;
@@ -71,14 +96,6 @@
           kind = uid ? 'document' : '';
         }
         if (!uid) continue;
-        // The strict snapshot binds bytes to the downloaded object and checks
-        // its current identity. Older providers retain their readback checks.
-        const meta = verifiedRead ? { id: read.provider_id, rev: read.revision }
-          : read.metadata?.id && read.metadata?.rev === read.revision
-            ? read.metadata : await _providerObjectIdentity(provider, item.path, null);
-        if (!meta?.id || !meta?.rev || String(read.revision || '') !== String(meta.rev)) {
-          throw Object.assign(new Error('Dropbox bytes readback後にprovider identityが変更されました'), { status: 409 });
-        }
         items.push({ kind, uid, provider_revision: meta.rev, canonical: {
           provider: 'dropbox', provider_id: meta.id, source_locator: sourceLocator,
         } });
@@ -100,6 +117,28 @@
       const aftercare = window.MeldexCreatedImageIdentityAftercare;
       if (!aftercare?.prepare || !aftercare?.record) {
         throw Object.assign(new Error('Cloud画像identity aftercareを利用できません'), { status: 503 });
+      }
+      const preMeta = item.meta
+        || (provider?._metaCache instanceof Map ? provider._metaCache.get(_normalizeFolderPath(item.path)) : null);
+      if (preMeta?.id && preMeta?.rev && /^[a-f0-9]{64}$/i.test(String(preMeta.content_hash || ''))) {
+        const contentHash = String(preMeta.content_hash).toLowerCase();
+        const prepared = await aftercare.prepare(provider, item.path, null, {
+          filename: _basename(item.source_locator),
+          source: 'cloud-copy',
+          stableIntent: `cloud-copy-derivative:${preMeta.id}`,
+          contentHash,
+        });
+        const result = await aftercare.record(provider, item.path, null, {
+          prepared,
+          contentHash,
+          uploadMeta: preMeta,
+        });
+        if (result?.aftercare_pending) {
+          throw Object.assign(new Error('Cloud画像identity claimが再試行待ちです'), {
+            status: 503, meldexCode: 'cloud_image_copy_claim_pending',
+          });
+        }
+        return result;
       }
       if (typeof provider.readBytesFresh !== 'function') {
         throw new Error('Dropbox bytes fresh read契約を利用できません');
@@ -123,13 +162,18 @@
       return result;
     }
 
-    async function _claimPublishedCloudIdentities(provider, path, sourceKind) {
-      const collected = await _collectCloudIdentityCandidates(provider, path, sourceKind);
-      for (const item of collected.items) {
-        await window.MeldexIdentityClaims.claimIdentity(
-          collected.adapter, collected.boundary, item.kind, item.uid, item.canonical,
-        );
-      }
+    async function _claimPublishedCloudIdentities(provider, path, sourceKind, options = {}) {
+      const collected = await _collectCloudIdentityCandidates(provider, path, sourceKind, path, options);
+      let nextDoc = 0;
+      const docWorker = async () => {
+        while (nextDoc < collected.items.length) {
+          const item = collected.items[nextDoc++];
+          await window.MeldexIdentityClaims.claimIdentity(
+            collected.adapter, collected.boundary, item.kind, item.uid, item.canonical,
+          );
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(6, collected.items.length) }, docWorker));
       for (const item of collected.image_copies) {
         await _claimPublishedCloudImageCopy(provider, item);
       }

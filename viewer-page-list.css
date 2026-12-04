@@ -14,7 +14,13 @@
 #viewer-pages-thumbnail-size { flex: 1 1 80px; min-width: 0; max-width: 100%; }
 #viewer-pages-thumbnail-size:disabled { opacity: .5; }
 #viewer-pages-status, #viewer-pages-load-status { color: var(--fg2); }
-#viewer-pages-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
+#viewer-pages-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain;
+  /* 目次の背景とスクロールバーの溝・つまみが同じ暗さになり、つまみが見えなかった（2026-12-03 既定テーマで
+     背景 #111419・つまみ #242a32）。テーマのつまみの色にホバー時の色を混ぜ、背景と見分けられる濃さにする。 */
+  --viewer-pages-scroll-thumb: color-mix(in srgb, var(--ui-scrollbar-thumb-bg, var(--bg4)) 55%, var(--ui-scrollbar-thumb-hover-bg, var(--fg2)));
+  scrollbar-color: var(--viewer-pages-scroll-thumb) transparent; }
+#viewer-pages-scroll::-webkit-scrollbar-track { background: transparent; }
+#viewer-pages-scroll::-webkit-scrollbar-thumb { background: var(--viewer-pages-scroll-thumb); }
 #viewer-pages-rows { position: relative; width: var(--viewer-grid-width, 100%); margin-inline: auto; }
 .viewer-page-row { position: absolute; inset-inline: 0; height: var(--viewer-row-height); display: grid; padding-block: 4px; }
 .viewer-page-row.viewer-page-spread { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -327,15 +327,38 @@ async function _reconcileCloudEditIntents(provider, path, currentContent, option
 
 async function _prepareCloudFileEdit(provider, path, currentContent, nextContent, actor, sourceRevision, exists, options = {}) {
   const normalized = _normalizeFolderPath(path);
-  const { adapter, kind, records } = await _reconcileCloudEditIntents(provider, normalized, currentContent);
+  const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
+  const adapter = await _managementAdapterForProvider(provider, kind, normalized);
+  const actorScopeKey = await _editHistoryActorScopeKey(adapter, normalized);
   if (_stableHistoryContent(currentContent) === _stableHistoryContent(nextContent)) {
+    await _reconcileCloudEditIntents(provider, normalized, currentContent);
     return { adapter, kind, skipped: true, eventId: '', documentId: '', payload: null };
   }
+  const actorToken = _actorIdentityToken(actor);
+  const knownActor = exists && options.snapshotKind !== 'folder' && actorScopeKey
+    ? _lastKnownEditActors.get(actorScopeKey)
+    : null;
+  if (knownActor && actorToken && knownActor.token === actorToken) {
+    return {
+      deferredSameActor: true,
+      provider, adapter, kind, actorScopeKey,
+      path: normalized, currentContent, nextContent, actor, sourceRevision, options,
+    };
+  }
+  const reconciled = await _reconcileCloudEditIntents(provider, normalized, currentContent);
   const latest = (await _listSharedEditRecords(provider, normalized, false, {
-    skipIntegrity: true, records, documentIdPrefix: _editRecordPrefix(normalized),
+    skipIntegrity: true, records: reconciled.records, documentIdPrefix: _editRecordPrefix(normalized),
   }))[0]?.payload || {};
   const previous = latest.actor_id ? latest : actor;
   const transition = !!(latest.actor_id && actor.actor_id && latest.actor_id !== actor.actor_id);
+  if (exists && options.snapshotKind !== 'folder' && !transition && actorToken && actorScopeKey) {
+    _rememberLastKnownEditActor(actorScopeKey, actor);
+    return {
+      deferredSameActor: true,
+      provider, adapter, kind, actorScopeKey,
+      path: normalized, currentContent, nextContent, actor, sourceRevision, options,
+    };
+  }
   const eventId = `edit-${_versionTimestamp()}-${_randomId('e').slice(-8)}`;
   const documentId = _editDocumentId(normalized, eventId);
   const payload = {
@@ -349,7 +372,12 @@ async function _prepareCloudFileEdit(provider, path, currentContent, nextContent
     committed: false, committed_at: '', committed_revision: '', aborted: false,
     integrity_schema_version: 1,
   };
-  const intent = await adapter.save(kind, documentId, payload, { expectedRevision: null });
+  const accountOpts = await _editHistorySaveAccountOpts();
+  const intent = await adapter.save(kind, documentId, payload, {
+    expectedRevision: null,
+    baseRecordMissing: true,
+    ...accountOpts,
+  });
   if (_isSharedHistoryOwner()) {
     let protectedIntent = null;
     let protectionError = null;
@@ -361,7 +389,7 @@ async function _prepareCloudFileEdit(provider, path, currentContent, nextContent
     if ((!protectedIntent?.ok && !protectedIntent?.skipped) || protectionError) {
       await adapter.save(kind, documentId, {
         ...payload, aborted: true, aborted_at: _nowIso(), abort_reason: 'owner_signature_failed',
-      }, { expectedRevision: intent?.revision || undefined }).catch(() => null);
+      }, { expectedRevision: intent?.revision || undefined, baseRecord: intent, ...accountOpts }).catch(() => null);
       throw protectionError || new Error('変更レコードへ管理者署名を保存できませんでした');
     }
   } else {
@@ -387,11 +415,148 @@ async function _prepareCloudFileEdit(provider, path, currentContent, nextContent
     await _markSharedEditMutationPending(provider, adapter, intent).catch(() => null);
     const aborted = await adapter.save(kind, documentId, {
       ...payload, aborted: true, aborted_at: _nowIso(), abort_reason: 'snapshot_failed',
-    }, { expectedRevision: intent?.revision || undefined }).catch(() => null);
+    }, { expectedRevision: intent?.revision || undefined, baseRecord: intent, ...accountOpts }).catch(() => null);
     if (aborted) await _protectSharedEditRevision(provider, adapter, aborted).catch(() => null);
     throw error;
   }
-  return { provider, adapter, kind, documentId, intentRevision: intent?.revision || '', payload, eventId, intentRecord: intent };
+  return { provider, adapter, kind, documentId, intentRevision: intent?.revision || '', payload, eventId, intentRecord: intent, actorScopeKey, actor };
+}
+
+// 同一操作者の連続保存では、履歴レコード作成・署名を保存応答の後ろでファイル単位に集約する。
+const _lastKnownEditActors = new Map();
+const _coalescedEditHistoryQueues = new Map();
+
+try {
+  for (const eventName of ['meldex:dropbox-auth-session-changed', 'meldex:workspaces-changed']) {
+    window.addEventListener?.(eventName, () => {
+      _lastKnownEditActors.clear();
+      _coalescedEditHistoryQueues.clear();
+    });
+  }
+} catch {}
+
+async function _editHistoryActorScopeKey(adapter, normalizedPath) {
+  try {
+    const desc = await adapter?.describe?.();
+    const accountId = String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
+    return JSON.stringify([
+      accountId,
+      String(desc?.boundary || ''),
+      String(desc?.management_root || ''),
+      String(desc?.namespace_kind || ''),
+      normalizedPath,
+    ]);
+  } catch {
+    return normalizedPath ? `default:${normalizedPath}` : '';
+  }
+}
+
+function _actorIdentityToken(actor) {
+  const id = String(actor?.actor_id || '').trim();
+  if (id) return `id:${id}`;
+  const user = String(actor?.user || '').trim();
+  return `user:${user || 'anonymous'}`;
+}
+
+function _rememberLastKnownEditActor(actorScopeKey, actor) {
+  const token = _actorIdentityToken(actor);
+  if (!actorScopeKey || !token) return;
+  if (_lastKnownEditActors.size >= 1024) {
+    const oldest = _lastKnownEditActors.keys().next().value;
+    if (oldest) _lastKnownEditActors.delete(oldest);
+  }
+  _lastKnownEditActors.set(actorScopeKey, {
+    token,
+    actor_id: String(actor?.actor_id || ''),
+    user: String(actor?.user || 'anonymous'),
+  });
+}
+
+async function _editHistorySaveAccountOpts() {
+  const accountId = String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
+  return accountId ? { expectedAccountId: accountId, reuseLoadedBaseWithExpectedAccount: true } : {};
+}
+
+async function _writeCommittedSameActorEditRecord(item) {
+  const { provider, adapter, kind, path: normalized, currentContent, nextContent, actor, sourceRevision, committedRevision, options = {} } = item;
+  if (_stableHistoryContent(currentContent) === _stableHistoryContent(nextContent)) return false;
+  const eventId = `edit-${_versionTimestamp()}-${_randomId('e').slice(-8)}`;
+  const documentId = _editDocumentId(normalized, eventId);
+  const payload = {
+    object_type: 'edit-record', original_relative_path: normalized, event_id: eventId,
+    timestamp: _nowIso(), ...actor, action: 'update_body',
+    file_kind: String(options.fileKind || _historyFileKind(normalized, nextContent)),
+    entity_name: _splitNameAndExt(_basename(normalized)).stem,
+    property_name: String(options.propertyName || ''),
+    body_diff_summary: String(options.bodyDiffSummary || _historyDiffSummary(currentContent, nextContent)).slice(0, 1000),
+    planned_content_hash: _contentHistoryHash(nextContent), previous_revision: String(sourceRevision || ''),
+    committed: true, committed_at: _nowIso(), committed_revision: String(committedRevision || ''), aborted: false,
+    integrity_schema_version: 1,
+  };
+  const accountOpts = await _editHistorySaveAccountOpts();
+  const saved = await adapter.save(kind, documentId, payload, {
+    expectedRevision: null,
+    baseRecordMissing: true,
+    ...accountOpts,
+  });
+  await _protectSharedEditRevision(provider, adapter, saved);
+  return false;
+}
+
+function _enqueueCoalescedSameActorEdit(prepared, committedRevision) {
+  const key = prepared.actorScopeKey || `path:${prepared.path}`;
+  _rememberLastKnownEditActor(key, prepared.actor);
+  const incoming = {
+    provider: prepared.provider,
+    adapter: prepared.adapter,
+    kind: prepared.kind,
+    path: prepared.path,
+    currentContent: prepared.currentContent,
+    nextContent: prepared.nextContent,
+    actor: prepared.actor,
+    sourceRevision: prepared.sourceRevision,
+    committedRevision: String(committedRevision || ''),
+    options: prepared.options || {},
+  };
+  const existing = _coalescedEditHistoryQueues.get(key);
+  if (existing) {
+    if (existing.pending) {
+      existing.pending.nextContent = incoming.nextContent;
+      existing.pending.committedRevision = incoming.committedRevision;
+      existing.pending.actor = incoming.actor;
+      existing.pending.options = incoming.options;
+    } else {
+      existing.pending = incoming;
+    }
+    return Promise.resolve(false);
+  }
+  const state = { pending: incoming };
+  _coalescedEditHistoryQueues.set(key, state);
+  const runner = (async () => {
+    let anyFailed = false;
+    try {
+      while (state.pending) {
+        const nextItem = state.pending;
+        state.pending = null;
+        try {
+          await _writeCommittedSameActorEditRecord(nextItem);
+        } catch {
+          anyFailed = true;
+        }
+      }
+      if (anyFailed && typeof showStatus === 'function') {
+        showStatus('本文は保存しました。変更履歴は接続回復後に同期します', true);
+      }
+      return anyFailed;
+    } finally {
+      if (_coalescedEditHistoryQueues.get(key) === state) _coalescedEditHistoryQueues.delete(key);
+      _pendingEditFinalizations.delete(runner);
+      _pendingEditFinalizationScopes.delete(runner);
+    }
+  })();
+  _pendingEditFinalizationScopes.set(runner, { provider: prepared.provider, path: prepared.path });
+  _pendingEditFinalizations.add(runner);
+  return Promise.resolve(false);
 }
 
 // 本文の保存が終わった後の「履歴の確定」は、通信を10回以上（実測で約15秒）使う。
@@ -446,6 +611,8 @@ try {
 
 function _commitCloudFileEdit(prepared, committedRevision) {
   if (!prepared || prepared.skipped) return Promise.resolve(false);
+  if (prepared.deferredSameActor) return _enqueueCoalescedSameActorEdit(prepared, committedRevision);
+  if (prepared.actorScopeKey && prepared.actor) _rememberLastKnownEditActor(prepared.actorScopeKey, prepared.actor);
   const finalization = _finalizeCloudFileEdit(prepared, committedRevision).then((pending) => {
     if (pending && typeof showStatus === 'function') {
       showStatus('本文は保存しました。変更履歴は接続回復後に同期します', true);
@@ -464,11 +631,16 @@ function _commitCloudFileEdit(prepared, committedRevision) {
 async function _finalizeCloudFileEdit(prepared, committedRevision) {
   if (!prepared || prepared.skipped) return false;
   try {
+    const accountOpts = await _editHistorySaveAccountOpts();
     await _markSharedEditMutationPending(prepared.provider, prepared.adapter, prepared.intentRecord).catch(() => null);
     const saved = await prepared.adapter.save(prepared.kind, prepared.documentId, {
       ...prepared.payload, committed: true, committed_at: _nowIso(),
       committed_revision: String(committedRevision || ''),
-    }, { expectedRevision: prepared.intentRevision || undefined });
+    }, {
+      expectedRevision: prepared.intentRevision || undefined,
+      baseRecord: prepared.intentRecord,
+      ...accountOpts,
+    });
     await _protectSharedEditRevision(prepared.provider, prepared.adapter, saved);
     return false;
   } catch {
@@ -477,11 +649,16 @@ async function _finalizeCloudFileEdit(prepared, committedRevision) {
 }
 
 async function _abortCloudFileEdit(prepared) {
-  if (!prepared || prepared.skipped || !prepared.documentId) return;
+  if (!prepared || prepared.skipped || prepared.deferredSameActor || !prepared.documentId) return;
+  const accountOpts = await _editHistorySaveAccountOpts();
   await _markSharedEditMutationPending(prepared.provider, prepared.adapter, prepared.intentRecord).catch(() => null);
   const saved = await prepared.adapter.save(prepared.kind, prepared.documentId, {
     ...prepared.payload, aborted: true, aborted_at: _nowIso(), abort_reason: 'content_write_failed',
-  }, { expectedRevision: prepared.intentRevision || undefined }).catch(() => null);
+  }, {
+    expectedRevision: prepared.intentRevision || undefined,
+    baseRecord: prepared.intentRecord,
+    ...accountOpts,
+  }).catch(() => null);
   if (saved) await _protectSharedEditRevision(prepared.provider, prepared.adapter, saved).catch(() => null);
 }
 

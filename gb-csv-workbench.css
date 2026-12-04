@@ -1,8 +1,21 @@
 body[data-csv-sheet-mode="1"] #pivot-view {
   position: relative;
+  /* 検索・置換の帯を表の上の1行にする。シートの表示先（横並び）のままだと、帯が表の左に縦長に並び、
+     検索欄が画面の真ん中に浮いて表が右端へ押し込まれていた（2026-12-03。スマホは gb-mobile-notion-ui.css で対策済み）。 */
+  flex-direction: column;
+}
+body[data-csv-sheet-mode="1"] #pivot-view > * {
+  min-width: 0;
+}
+body[data-csv-sheet-mode="1"] #pivot-view > :not(.csv-workbench-bar) {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 body[data-csv-sheet-mode="1"] .csv-workbench-bar {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 6px;

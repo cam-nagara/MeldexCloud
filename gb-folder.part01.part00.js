@@ -1008,6 +1008,10 @@ async function _folderOsDropNodes(dataTransfer) {
     .map(item => item.webkitGetAsEntry?.())
     .filter(Boolean);
   if (entries.length) {
+    const files = Array.from(dataTransfer?.files || []);
+    if (entries.length === files.length && entries.every(entry => entry.isFile)) {
+      return files.map(file => ({ kind: 'file', name: file.name, file }));
+    }
     const nodes = [];
     for (const entry of entries) {
       const node = await _folderReadOsDropNode(entry);
@@ -1172,7 +1176,7 @@ function _folderDroppedFileFallbackItem(saved, file) {
   return { name, type, path, ext: suffix, size: file?.size, modified: new Date().toISOString(), type_resolved: type !== 'unknown' };
 }
 
-function _folderVisibleOutlinerChildren(parentPath) {
+function _folderVisibleOutlinerChildren(parentPath, { includeCollapsedTree = false } = {}) {
   if (typeof _homeFolderPath !== 'undefined' && _folderDropPathsEqual(parentPath, _homeFolderPath)) {
     const home = document.getElementById('body-home');
     if (home) return home;
@@ -1191,15 +1195,15 @@ function _folderVisibleOutlinerChildren(parentPath) {
   const children = parentNode.querySelector(':scope > .tree-children');
   if (!children || children.dataset.loaded === 'false') return null;
   const toggle = parentNode.querySelector(':scope > .tree-node-row > .tree-toggle');
-  if (children.classList.contains('collapsed') || (toggle && toggle.dataset.expanded !== 'true')) return null;
+  if (!includeCollapsedTree && (children.classList.contains('collapsed') || (toggle && toggle.dataset.expanded !== 'true'))) return null;
   return children;
 }
 
-function _folderInsertDroppedItemsIntoOutliner(parentPath, items) {
-  const container = _folderVisibleOutlinerChildren(parentPath);
+function _folderInsertDroppedItemsIntoOutliner(parentPath, items, options) {
+  const container = _folderVisibleOutlinerChildren(parentPath, options);
   if (!container || !items.length || typeof createTreeNodeFromBrowse !== 'function') return;
   const existing = container._virtualState?.allItems || Array.from(container.children || []).map(node => node._nodeData).filter(Boolean);
-  const fresh = items.filter(item => (typeof _findTreeNodeByPath !== 'function' || !_findTreeNodeByPath(item.path))
+  const fresh = items.filter(item => (item.linked || typeof _findTreeNodeByPath !== 'function' || !_findTreeNodeByPath(item.path))
     && !existing.some(current => _folderDropPathsEqual(current.path, item.path)));
   if (!fresh.length) return;
   const virtual = window.GBOutlinerVirtualRender;
@@ -1210,7 +1214,8 @@ function _folderInsertDroppedItemsIntoOutliner(parentPath, items) {
   fresh.forEach(item => {
     const node = createTreeNodeFromBrowse(item);
     const pendingCopy = typeof isOutlinerCopyPendingPath === 'function' && isOutlinerCopyPendingPath(item.path);
-    if (!pendingCopy && typeof _insertOutlinerCreateNode === 'function') _insertOutlinerCreateNode(container, node, null);
+    if (options?.insertNode) options.insertNode(container, node);
+    else if (!pendingCopy && typeof _insertOutlinerCreateNode === 'function') _insertOutlinerCreateNode(container, node, null);
     else container.appendChild(node);
     if (typeof _registerTreeNode === 'function') _registerTreeNode(node);
   });
@@ -1236,8 +1241,7 @@ function _folderApplySavedDropResults(parentPath, savedResults, files, options =
     // with the same fields must preserve them, their selection and layout.
     // Changed metadata or an unfinished/explicitly selected surface still uses
     // the normal render path below.
-    const unchangedPublication = window.MeldexOsFileIntake?.isSupported?.() === true
-      && !Array.isArray(options?.selectPaths)
+    const unchangedPublication = !Array.isArray(options?.selectPaths)
       && (typeof _folderDragInProgress === 'undefined' || !_folderDragInProgress)
       && !globalThis.MeldexFolderLarge?.active?.()
       && container?._folderRenderedPath != null && _folderDropPathsEqual(container._folderRenderedPath, parentPath)
@@ -1246,11 +1250,10 @@ function _folderApplySavedDropResults(parentPath, savedResults, files, options =
         return previous && Object.entries(item).every(([field, value]) => field === 'path' || previous[field] === value);
       });
     if (unchangedPublication) {
-      _folderInsertDroppedItemsIntoOutliner(parentPath, rows);
+        _folderInsertDroppedItemsIntoOutliner(parentPath, rows, options);
       return rows.length;
     }
     const canInsert = typeof _folderApplyCreatedItems === 'function'
-      && window.MeldexOsFileIntake?.isSupported?.() === true
       && !Array.isArray(options?.selectPaths)
       && (typeof _folderDragInProgress === 'undefined' || !_folderDragInProgress)
       && !globalThis.MeldexFolderLarge?.active?.()
@@ -1259,7 +1262,7 @@ function _folderApplySavedDropResults(parentPath, savedResults, files, options =
     if (canInsert) {
       try {
         if (_folderApplyCreatedItems(rows, { pathKey, skipNotify: true }) === rows.length) {
-          _folderInsertDroppedItemsIntoOutliner(parentPath, rows);
+          _folderInsertDroppedItemsIntoOutliner(parentPath, rows, options);
           return rows.length;
         }
       } catch (error) { console.warn('[saved result] 項目だけの表示反映に失敗', error); }
@@ -1278,7 +1281,7 @@ function _folderApplySavedDropResults(parentPath, savedResults, files, options =
       renderFolderGrid({ preserveSelectedPaths: selectedPaths });
     }
   }
-  _folderInsertDroppedItemsIntoOutliner(parentPath, rows);
+  _folderInsertDroppedItemsIntoOutliner(parentPath, rows, options);
   return rows.length;
 }
 

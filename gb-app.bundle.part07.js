@@ -1,3 +1,10 @@
+    return;
+  }
+  if (msg.type === 'viewer-sheet-context-request' && window.MeldexViewerSheetContext) {
+    window.MeldexViewerSheetContext.handleRequest(msg, e.source);
+    return;
+  }
+  if (msg.type === 'viewer-sheet-row-nav-request' && window.MeldexViewerSheetContext) {
     window.MeldexViewerSheetContext.handleRowNavigation(msg, e.source);
     return;
   }
@@ -891,10 +898,3 @@ async function showLoadingBeforeHeavyWork(sizeOrText, msg, opts) {
     current.update({ label: _loadingMessage });
     current.showNow();
     await _loadingPaintDelay();
-    return;
-  }
-  if (_loadingCount <= 0 && !_loadingVisible) return;
-  _loadingMessage = _loadingText(msg);
-  if (_loadingTimer) {
-    clearTimeout(_loadingTimer);
-    _loadingTimer = null;

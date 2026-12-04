@@ -102,15 +102,44 @@
     }
   }
 
+  function _supportsDirectContentHashCopy(provider) {
+    const Constructor = window.MeldexStorageAdapter?.DropboxStorageProvider;
+    return typeof Constructor === 'function'
+      && provider instanceof Constructor
+      && !Object.prototype.hasOwnProperty.call(provider, 'uploadBytesConditional')
+      && !Object.prototype.hasOwnProperty.call(provider, 'copyPath')
+      && typeof window.MeldexDropboxContentHash === 'function';
+  }
+
   // IDを先に生成し、providerのcreate-only CASで保存してreadbackする。
   async function _copyFileWithNewIdentityTransaction(provider, sourcePath, destPath, isFile, options = {}) {
     if (!isFile) return { handled: false };
     if (!_isIdentityTextPath(destPath)) return { handled: false };
     const docIdentity = window.MeldexDocumentIdentity;
-    const content = (await _readIdentityTextPreservingBytes(provider, sourcePath, {
-      skipMissingGuard: options.includeFormContent === true && /\.mel-form$/i.test(sourcePath),
-      identitySnapshot: options.includeFormContent === true && /\.mel-form$/i.test(sourcePath),
-    })).text;
+    const directMode = _supportsDirectContentHashCopy(provider) && typeof provider.readBytesSnapshot === 'function';
+    let content;
+    if (directMode) {
+      const formSnapshot = options.includeFormContent === true && /\.mel-form$/i.test(sourcePath);
+      const expected = formSnapshot && typeof provider.getMetadata === 'function'
+        ? _providerObjectRevision(await provider.getMetadata(sourcePath))
+        : null;
+      const snapshot = await provider.readBytesSnapshot(sourcePath, {
+        includeIdentity: true,
+        skipMissingGuard: formSnapshot || options.skipMissingGuard === true,
+      });
+      if (expected?.id && expected?.rev
+          && (snapshot.providerId !== expected.id || snapshot.revision !== expected.rev)) {
+        throw Object.assign(new Error('複製元が更新されたため、再読込してから複製してください'), {
+          status: 409, meldexCode: 'copy_source_changed',
+        });
+      }
+      content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(snapshot.bytes);
+    } else {
+      content = (await _readIdentityTextPreservingBytes(provider, sourcePath, {
+        skipMissingGuard: options.includeFormContent === true && /\.mel-form$/i.test(sourcePath),
+        identitySnapshot: options.includeFormContent === true && /\.mel-form$/i.test(sourcePath),
+      })).text;
+    }
     const fmt = docIdentity?.formatForPath?.(destPath, content);
     if (!fmt) return { handled: false };
     const result = docIdentity.regenerateDocumentId(content, fmt);
@@ -119,6 +148,41 @@
       const error = new Error('create-only保存を利用できないため複製を中止しました');
       error.status = 503; error.meldexCode = 'strict_create_cas_unavailable';
       throw error;
+    }
+    if (directMode) {
+      const nextBytes = new TextEncoder().encode(result.text);
+      const expectedHash = await window.MeldexDropboxContentHash(nextBytes);
+      let ownership = null;
+      try {
+        const written = await provider.uploadBytesConditional(destPath, nextBytes, null, { deferParentCreation: true });
+        ownership = _providerObjectRevision(written);
+        if (!ownership.id || !ownership.rev) throw new Error('複製先のprovider ID/revisionを確認できません');
+        const actualHash = String(written?.content_hash || '').toLowerCase();
+        if (actualHash && expectedHash && actualHash !== expectedHash) {
+          throw new Error('複製先のcontent_hashが一致しません');
+        }
+        if (typeof options.persistPublishProof === 'function') {
+          await options.persistPublishProof({
+            provider_id: ownership.id,
+            provider_rev: ownership.rev,
+            manifest_digest: '',
+            direct_publish: true,
+          });
+        }
+        return {
+          handled: true,
+          ownership,
+          publishedSnapshots: new Map([[destPath, { text: result.text, id: ownership.id, rev: ownership.rev }]]),
+          ...(options.includeFormContent === true && fmt === 'form' && nextBytes.byteLength <= 2 * 1024 * 1024
+            ? { form_content: { path: destPath, content: result.text, etag: ownership.rev } } : {}),
+          rollback: () => _rollbackOwnedCloudCopy(provider, destPath, ownership),
+        };
+      } catch (err) {
+        if (ownership?.id && ownership?.rev) {
+          await _rollbackOwnedCloudCopy(provider, destPath, ownership);
+        }
+        throw err;
+      }
     }
     if (typeof provider?.movePathNoReplace !== 'function') {
       const error = new Error('atomic no-replace publishを利用できないため複製を中止しました');
@@ -181,7 +245,10 @@
     const rows = await _freshWalkEntries(provider, sourcePath, limit + 1);
     if (rows.length > limit) throw new Error('フォルダ複製の上限件数を超えています');
     return rows.map(row => ({
-      path: row.path, kind: row.kind || row.handle?.kind || 'file', handle: row.handle || row,
+      path: row.path,
+      kind: row.kind || row.handle?.kind || 'file',
+      handle: row.handle || row,
+      meta: row.meta || row.handle?.meta || null,
     }));
   }
 
@@ -219,12 +286,19 @@
     return { path: destPath, ownership };
   }
 
-  async function _cloudFolderIdentityProof(provider, rootPath) {
-    const root = await _providerObjectIdentity(provider, rootPath, null);
+  async function _cloudFolderIdentityProof(provider, rootPath, prewalkedManifest = null, rootOwnershipHint = null) {
+    const useFreshListedMeta = _supportsDirectContentHashCopy(provider);
+    const root = (useFreshListedMeta && rootOwnershipHint?.id)
+      ? rootOwnershipHint
+      : await _providerObjectIdentity(provider, rootPath, null);
     if (!root.id) throw new Error('複製先folder IDを確認できません');
+    const manifest = prewalkedManifest || await _boundedCloudFolderManifest(provider, rootPath);
     const rows = [{ path: '', kind: 'directory', id: root.id, rev: '' }];
-    for (const row of await _boundedCloudFolderManifest(provider, rootPath)) {
-      const identity = await _providerObjectIdentity(provider, row.path, row.handle);
+    for (const row of manifest) {
+      const listedIdentity = useFreshListedMeta && row.meta ? _providerObjectRevision(row.meta) : null;
+      const identity = (listedIdentity?.id && (row.kind === 'directory' || listedIdentity.rev))
+        ? listedIdentity
+        : await _providerObjectIdentity(provider, row.path, row.handle);
       if (!identity.id || (row.kind !== 'directory' && !identity.rev)) {
         throw new Error('複製先folder manifest identityを確認できません');
       }
@@ -232,7 +306,8 @@
         id: identity.id, rev: row.kind === 'directory' ? '' : identity.rev });
     }
     return { provider_id: root.id, provider_rev: '',
-      manifest_digest: await _cloudCopyDigest('', 'manifest', rows) };
+      manifest_digest: await _cloudCopyDigest('', 'manifest', rows),
+      manifest };
   }
 
   async function _rollbackOwnedCloudFolder(provider, files, directories) {
@@ -284,6 +359,162 @@
       throw error;
     }
     const manifest = await _boundedCloudFolderManifest(provider, sourcePath);
+    if (_supportsDirectContentHashCopy(provider) && typeof provider.readBytesSnapshot === 'function') {
+      const hasIdentityText = manifest.some(row => row.kind !== 'directory' && _isIdentityTextPath(row.path));
+      const publishedSnapshots = new Map();
+      const publishedImageMeta = new Map();
+      if (!hasIdentityText) {
+        const copied = await provider.copyPath(sourcePath, destPath);
+        const rootOwnership = _providerObjectRevision(copied?.metadata || null);
+        if (!rootOwnership.id) throw new Error('複製先folder IDを確認できません');
+        const finalProof = await _cloudFolderIdentityProof(provider, destPath, null, rootOwnership);
+        const files = [];
+        const directories = [{ path: destPath, ownership: rootOwnership }];
+        for (const row of finalProof.manifest || []) {
+          const idRev = _providerObjectRevision(row.meta || row.handle);
+          if (row.kind === 'directory') {
+            directories.push({ path: row.path, ownership: idRev });
+          } else {
+            files.push({ path: row.path, ownership: idRev });
+            if (row.meta && /\.(?:apng|jpe?g|png|webp)$/i.test(row.path)) {
+              publishedImageMeta.set(row.path, row.meta);
+            }
+          }
+        }
+        if (typeof options.persistPublishProof === 'function') {
+          await options.persistPublishProof({
+            provider_id: finalProof.provider_id,
+            provider_rev: '',
+            manifest_digest: finalProof.manifest_digest,
+            direct_publish: true,
+          });
+        }
+        return {
+          handled: true,
+          ownership: rootOwnership,
+          manifest_digest: finalProof.manifest_digest,
+          publishedSnapshots,
+          publishedImageMeta,
+          manifestEntries: finalProof.manifest,
+          rollback: () => _rollbackOwnedCloudFolder(provider, files, directories),
+        };
+      }
+      let files = [];
+      let directories = [];
+      try {
+        if (await _freshPathExists(provider, destPath)) {
+          throw new Error('複製先が既に存在します');
+        }
+        await _directoryHandle(provider, destPath, true);
+        const cachedRoot = provider._metaCache instanceof Map ? provider._metaCache.get(_normalizeFolderPath(destPath)) : null;
+        const rootOwnership = cachedRoot?.id ? _providerObjectRevision(cachedRoot) : await _providerObjectIdentity(provider, destPath, null);
+        if (!rootOwnership.id) throw new Error('複製先folder IDを確認できません');
+        directories.push({ path: destPath, ownership: rootOwnership });
+        const dirRows = manifest.filter(row => row.kind === 'directory')
+          .sort((a, b) => a.path.split('/').length - b.path.split('/').length);
+        for (const row of dirRows) {
+          const relative = row.path.slice(sourcePath.length).replace(/^\/+/, '');
+          const target = _joinPath(destPath, relative);
+          await _directoryHandle(provider, target, true);
+          const cachedDir = provider._metaCache instanceof Map ? provider._metaCache.get(_normalizeFolderPath(target)) : null;
+          const dirOwnership = cachedDir?.id ? _providerObjectRevision(cachedDir) : await _providerObjectIdentity(provider, target, null);
+          if (!dirOwnership.id) throw new Error('複製先folder IDを確認できません');
+          directories.push({ path: target, ownership: dirOwnership });
+        }
+        const identityRows = [];
+        const binaryRows = [];
+        for (const row of manifest) {
+          if (row.kind === 'directory') continue;
+          const relative = row.path.slice(sourcePath.length).replace(/^\/+/, '');
+          const target = _joinPath(destPath, relative);
+          if (_isIdentityTextPath(target)) identityRows.push({ row, target });
+          else binaryRows.push({ row, target });
+        }
+        let nextTextIdx = 0;
+        const textWorker = async () => {
+          while (nextTextIdx < identityRows.length) {
+            const { row, target } = identityRows[nextTextIdx++];
+            const snap = await provider.readBytesSnapshot(row.path, { includeIdentity: true, skipMissingGuard: true });
+            const sourceText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(snap.bytes);
+            const fmt = window.MeldexDocumentIdentity?.formatForPath?.(target, sourceText);
+            if (!fmt) {
+              binaryRows.push({ row, target });
+              continue;
+            }
+            const regenerated = window.MeldexDocumentIdentity.regenerateDocumentId(sourceText, fmt);
+            if (!regenerated?.changed || !regenerated?.documentId) throw new Error('複製先のdocument_idを生成できません');
+            const nextBytes = new TextEncoder().encode(regenerated.text);
+            if (nextBytes.byteLength > 8 * 1024 * 1024) throw new Error('identity対象textの複製上限を超えています');
+            const expectedHash = await window.MeldexDropboxContentHash(nextBytes);
+            const written = await provider.uploadBytesConditional(target, nextBytes, null);
+            const fileOwnership = _providerObjectRevision(written);
+            if (!fileOwnership.id || !fileOwnership.rev) throw new Error('複製先のprovider ID/revisionを確認できません');
+            if (written?.content_hash && String(written.content_hash).toLowerCase() !== expectedHash) {
+              await _rollbackOwnedCloudCopy(provider, target, fileOwnership);
+              throw new Error('複製先のcontent_hashが一致しません');
+            }
+            files.push({ path: target, ownership: fileOwnership });
+            publishedSnapshots.set(target, { text: regenerated.text, id: fileOwnership.id, rev: fileOwnership.rev });
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(6, identityRows.length) }, textWorker));
+        if (binaryRows.length === 1) {
+          const { row, target } = binaryRows[0];
+          const copied = await provider.copyPath(row.path, target);
+          const meta = copied?.metadata || null;
+          const fileOwnership = meta ? _providerObjectRevision(meta) : await _providerObjectIdentity(provider, target, null);
+          if (!fileOwnership.id || !fileOwnership.rev) throw new Error('複製先のprovider ID/revisionを確認できません');
+          files.push({ path: target, ownership: fileOwnership });
+          if (meta && /\.(?:apng|jpe?g|png|webp)$/i.test(target)) publishedImageMeta.set(target, meta);
+        } else if (binaryRows.length >= 2 && typeof provider.copyPathsBatch === 'function') {
+          const batchResults = await provider.copyPathsBatch(
+            binaryRows.map(({ row, target }) => ({ from_path: row.path, to_path: target })),
+            { autorename: false, createParent: false },
+          );
+          for (let idx = 0; idx < binaryRows.length; idx += 1) {
+            const { target } = binaryRows[idx];
+            const res = batchResults[idx];
+            if (!res?.ok) throw res?.error || new Error(`バイナリ一括コピーに失敗しました: ${target}`);
+            const fileOwnership = _providerObjectRevision(res.metadata);
+            if (!fileOwnership.id || !fileOwnership.rev) throw new Error('複製先のprovider ID/revisionを確認できません');
+            files.push({ path: target, ownership: fileOwnership });
+            if (res.metadata && /\.(?:apng|jpe?g|png|webp)$/i.test(target)) {
+              publishedImageMeta.set(target, res.metadata);
+            }
+          }
+        }
+        const finalProof = await _cloudFolderIdentityProof(provider, destPath, null, rootOwnership);
+        if (typeof options.persistPublishProof === 'function') {
+          await options.persistPublishProof({
+            provider_id: finalProof.provider_id,
+            provider_rev: '',
+            manifest_digest: finalProof.manifest_digest,
+            direct_publish: true,
+          });
+        }
+        return {
+          handled: true,
+          ownership: rootOwnership,
+          manifest_digest: finalProof.manifest_digest,
+          publishedSnapshots,
+          publishedImageMeta,
+          manifestEntries: finalProof.manifest,
+          rollback: () => _rollbackOwnedCloudFolder(provider, files, directories),
+        };
+      } catch (error) {
+        try {
+          await _rollbackOwnedCloudFolder(provider, files, directories);
+        } catch (rollbackError) {
+          if (rollbackError?.meldexOrphanStaging) {
+            error.meldexOrphanStaging = rollbackError.meldexOrphanStaging;
+            error.meldexCode = error.meldexCode || rollbackError.meldexCode;
+          } else {
+            throw rollbackError;
+          }
+        }
+        throw error;
+      }
+    }
     const nonce = window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const stagingPath = _joinPath(_dirname(destPath), `.${_basename(destPath)}.meldex-copy-${nonce}.tmp`);
     let files = [];
@@ -311,7 +542,9 @@
       }
       const stagingProof = await _cloudFolderIdentityProof(provider, stagingPath);
       if (typeof options.persistPublishProof === 'function') {
-        await options.persistPublishProof({ ...stagingProof, staging_path: stagingPath });
+        await options.persistPublishProof({ provider_id: stagingProof.provider_id,
+          provider_rev: stagingProof.provider_rev, manifest_digest: stagingProof.manifest_digest,
+          staging_path: stagingPath });
       }
       if (typeof provider?.movePathNoReplace !== 'function') throw new Error('atomic no-replace folder publishを利用できません');
       if (await _freshPathExists(provider, destPath)) throw new Error('複製先が同時に作成されました');
@@ -365,6 +598,26 @@
       provider, sourcePath, destPath, true, options,
     );
     if (identityCopy.handled) return identityCopy;
+    if (_supportsDirectContentHashCopy(provider)) {
+      const copied = await provider.copyPath(sourcePath, destPath);
+      const meta = copied?.metadata || null;
+      const ownership = meta ? _providerObjectRevision(meta) : await _providerObjectIdentity(provider, destPath, null);
+      if (!ownership.id || !ownership.rev) throw new Error('binary copyのprovider ID/revisionを確認できません');
+      if (typeof options.persistPublishProof === 'function') {
+        await options.persistPublishProof({
+          provider_id: ownership.id,
+          provider_rev: ownership.rev,
+          manifest_digest: '',
+          direct_publish: true,
+        });
+      }
+      return {
+        handled: true,
+        ownership,
+        publishedImageMeta: meta ? new Map([[destPath, meta]]) : null,
+        rollback: () => _rollbackOwnedCloudCopy(provider, destPath, ownership),
+      };
+    }
     if (typeof provider?.copyPath !== 'function' || typeof provider?.movePathNoReplace !== 'function') {
       throw new Error('atomic binary copyを利用できません');
     }

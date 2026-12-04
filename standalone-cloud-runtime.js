@@ -694,17 +694,9 @@
         }, false, { endpoint, queryPath: _pathQuery(path) });
       }
     }
-    const activeLockPaths = write ? _uniqueLockPaths(_activeLockPaths(endpoint, path, originalBody)) : [];
-    const transientActiveLocks = write && TRANSIENT_ACTIVE_LOCK_ENDPOINTS.has(endpoint);
-    const heldBefore = new Set(activeLockPaths.filter((lockPath) => window.MeldexActiveLocks?._localLocks?.has?.(lockPath)));
-    let activeLockAttempted = false, transientLease = null;
+    // 2026-12-03 M-034決定: 通常ファイル操作での自動 active-lock 取得・解放は行わず、手動編集ロックと CAS に一本化する。
     let trackedPath = endpoint === '/file' ? _pathQuery(path) : '';
     try {
-      if (write && window.MeldexActiveLocks?.beforeApiFetch) {
-        activeLockAttempted = true;
-        if (transientActiveLocks && window.MeldexActiveLocks.acquireMutationLocks) transientLease = await window.MeldexActiveLocks.acquireMutationLocks(activeLockPaths);
-        opts = await window.MeldexActiveLocks.beforeApiFetch(path, opts, { candidatePaths: activeLockPaths });
-      }
       if (endpoint === '/file' && method !== 'GET') {
         const body = _bodyObject(opts.body);
         const forceOverwrite = !!(body.force_overwrite || body.forceOverwrite); delete body.force_overwrite; delete body.forceOverwrite;
@@ -754,10 +746,6 @@
         moveEntries.forEach(entry => moveRequests.finish(entry));
       }
       throw _asConflictError(error);
-    } finally {
-      if (transientActiveLocks && activeLockAttempted) {
-        await _releaseTransientActiveLocks(activeLockPaths, heldBefore, transientLease);
-      }
     }
   }
 

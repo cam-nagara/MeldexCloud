@@ -226,14 +226,9 @@
 .entity-props-grid-container .entry-prop-card .cell-value-more[hidden] { display: none !important; }
 @media (max-width: 700px), (pointer: coarse) {
   .entity-props-grid-container .entry-prop-card .cell-value:not([data-more-place="corner"]) { min-height: 44px; }
-  .entity-props-grid-container .entry-prop-card .cell-value:not([data-more-place="corner"]) > .cell-value-more:not([hidden]) {
-    flex-basis: var(--ui-h-touch, 44px);
-    width: var(--ui-h-touch, 44px);
-    height: var(--ui-h-touch, 44px);
-    min-width: var(--ui-h-touch, 44px);
-    min-height: var(--ui-h-touch, 44px);
-    visibility: visible;
-    pointer-events: auto;
+  .entity-props-grid-container .entry-prop-card .cell-value:not([data-more-place="corner"]) > .cell-value-more:not([hidden]),
+  .entity-props-grid-container .entry-prop-card .cell-value[data-more-place="corner"] > .cell-value-more {
+    display: none !important;
   }
 }
 /* 列タイプ選択のカスタムドロップダウン（アイコン付き） */

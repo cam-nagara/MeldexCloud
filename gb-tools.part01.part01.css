@@ -499,32 +499,14 @@ td.active-cell .cell-value > .cell-value-more {
 }
 @media (pointer: coarse), (max-width: 640px) {
   body #pivot-table td .cell-value,
-  body .pivot-table td .cell-value {
+  body .pivot-table td .cell-value,
+  body #pivot-table td .cell-value[data-more-place="reserve"],
+  body .pivot-table td .cell-value[data-more-place="reserve"] {
     padding-right: 0 !important;
   }
   body #pivot-table td .cell-value > .cell-value-more,
   body .pivot-table td .cell-value > .cell-value-more {
-    right: 2px !important;
-    /* タッチ操作の44pxボタンは従来どおり値の上下中央に置く。 */
-    top: 50% !important;
-    transform: translateY(-50%) !important;
-    display: inline-flex !important;
-    width: var(--sheet-cell-more-size, 44px);
-    min-width: var(--sheet-cell-more-size, 44px);
-    min-height: var(--sheet-cell-more-size, 44px);
-  }
-  body #pivot-table,
-  body .pivot-table {
-    --sheet-cell-more-size: var(--ui-h-touch, 44px);
-  }
-  body #pivot-table td .cell-value[data-more-place="corner"] > .cell-value-more,
-  body .pivot-table td .cell-value[data-more-place="corner"] > .cell-value-more {
-    top: 0 !important;
-    transform: none !important;
-  }
-  body #pivot-table td .cell-value[data-more-place="reserve"],
-  body .pivot-table td .cell-value[data-more-place="reserve"] {
-    padding-right: var(--sheet-cell-more-reserve) !important;
+    display: none !important;
   }
   .cell-add-btn {
     display: inline-flex;

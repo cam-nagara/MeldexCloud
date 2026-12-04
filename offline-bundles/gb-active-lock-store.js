@@ -331,8 +331,9 @@
   // 「ほかの変更とぶつかりました」で操作が失敗していた（2026-11-22 M-014 フォルダ網羅テスト、Cloud版）。
   // 別の端末との競合は、これまでどおり版の確認と再試行で扱う。
   const _ownerWriteQueues = new Map();
-  async function _mutateOwnerStore(provider, scope, updater, tokenHash) {
+  async function _mutateOwnerStore(provider, scope, updater, tokenHash, options = null) {
     if (!/^[0-9a-f]{64}$/.test(tokenHash)) throw new Error('編集リースの保持者を確認できません');
+    const hadQueued = _ownerWriteQueues.has(tokenHash);
     const previous = _ownerWriteQueues.get(tokenHash) || Promise.resolve();
     let release;
     const gate = new Promise(resolve => { release = resolve; });
@@ -340,17 +341,26 @@
     _ownerWriteQueues.set(tokenHash, tail);
     await previous.catch(() => {});
     try {
-      return await _mutateOwnerStoreNow(provider, scope, updater, tokenHash);
+      return await _mutateOwnerStoreNow(
+        provider,
+        scope,
+        updater,
+        tokenHash,
+        hadQueued ? null : (options?.initialOwnerState || null),
+      );
     } finally {
       release();
       if (_ownerWriteQueues.get(tokenHash) === tail) _ownerWriteQueues.delete(tokenHash);
     }
   }
 
-  async function _mutateOwnerStoreNow(provider, scope, updater, tokenHash) {
+  async function _mutateOwnerStoreNow(provider, scope, updater, tokenHash, initialOwnerState = null) {
     const contract = window.MeldexSystemStorage;
     for (let attempt = 0; attempt < 5; attempt++) {
-      const [state, legacy] = await Promise.all([_readOwnerRecords(scope, tokenHash), _readLegacyEntries(provider, scope)]);
+      const [state, legacy] = await Promise.all([
+        attempt === 0 && initialOwnerState ? Promise.resolve(initialOwnerState) : _readOwnerRecords(scope, tokenHash),
+        _readLegacyEntries(provider, scope),
+      ]);
       const current = _mergeEntryLists(state.entries, legacy.filter(row => !state.owners.has(row.token_hash)));
       const change = await updater(current, _entriesFromStore(state.record?.payload));
       if (change === false) return undefined;
@@ -360,6 +370,7 @@
         await scope.adapter.save(contract.SystemStorageKind.EDIT_LOCKS, OWNER_PREFIX + tokenHash, payload, {
           expectedRevision: state.record?.revision ?? null,
           baseRecord: state.record,
+          baseRecordMissing: state.record == null,
         });
         return change?.result;
       } catch (error) {
@@ -371,12 +382,14 @@
 
   // 複数ファイルを更新する操作は、保持者別ファイルでは排他できない。
   // 既存の共有ストア1件へCAS保存し、別画面の取得を同じ版で競合させる。
-  async function _mutateTransactionStore(provider, scope, updater, tokenHash) {
+  async function _mutateTransactionStore(provider, scope, updater, tokenHash, options = null) {
     const contract = window.MeldexSystemStorage;
+    const initialOwnerState = options?.initialOwnerState || null;
     for (let attempt = 0; attempt < 5; attempt++) {
       const [record, state, legacy] = await Promise.all([
         scope.adapter.load(contract.SystemStorageKind.EDIT_LOCKS, STORE_DOCUMENT_ID),
-        _readOwnerRecords(scope, tokenHash), _readLegacyEntries(provider, scope),
+        attempt === 0 && initialOwnerState ? Promise.resolve(initialOwnerState) : _readOwnerRecords(scope, tokenHash),
+        _readLegacyEntries(provider, scope),
       ]);
       const stored = _entriesFromStore(record?.payload);
       const current = _mergeEntryLists(state.entries, legacy, stored);
@@ -398,11 +411,11 @@
     }
   }
 
-  async function _mutateStore(provider, scope, updater, tokenHash = '', transaction = false) {
+  async function _mutateStore(provider, scope, updater, tokenHash = '', transaction = false, options = null) {
     if (_usesOwnerRecords(scope)) {
       const owner = tokenHash || await _tokenHash(window.MeldexActiveLocks?.token?.() || '');
-      return transaction ? _mutateTransactionStore(provider, scope, updater, owner)
-        : _mutateOwnerStore(provider, scope, updater, owner);
+      return transaction ? _mutateTransactionStore(provider, scope, updater, owner, options)
+        : _mutateOwnerStore(provider, scope, updater, owner, options);
     }
     const adapter = scope.adapter;
     const contract = window.MeldexSystemStorage;
@@ -676,8 +689,10 @@
           groupResults = pending;
           return { entries: next };
         };
-        await _mutateStore(provider, group.scope, update, tokenHash, transaction);
-        if (transaction && ownerState?.record) await _mutateStore(provider, group.scope, update, tokenHash);
+        await _mutateStore(provider, group.scope, update, tokenHash, transaction, { initialOwnerState: ownerState });
+        if (transaction && ownerState?.record) {
+          await _mutateStore(provider, group.scope, update, tokenHash, false, { initialOwnerState: ownerState });
+        }
         for (const [index, row] of groupResults || []) results[index] = row;
       } catch (error) {
         for (const target of group.items) results[target.index] = _batchError(target.path, error);
@@ -726,10 +741,10 @@
     const ownerState = _usesOwnerRecords(scope) ? await _readOwnerRecords(scope, tokenHash) : null;
     const transaction = _transactionHolder(holder) || ownerState?.entries.some(entry =>
       _transactionEntry(entry) && _entryMatchesToken(entry, tokenHash, canonicalLower, scope));
-    const result = await _mutateStore(provider, scope, update, tokenHash, transaction);
+    const result = await _mutateStore(provider, scope, update, tokenHash, transaction, { initialOwnerState: ownerState });
     // 旧版が保持者ファイルへ書いた更新ロックも、自分の記録がある時だけ清掃する。
     if (transaction && ownerState?.record) {
-      await _mutateStore(provider, scope, update, tokenHash);
+      await _mutateStore(provider, scope, update, tokenHash, false, { initialOwnerState: ownerState });
     }
     return result;
   }
@@ -1003,6 +1018,22 @@
     }
   }
 
+  async function _waitForProductionIdleIfNeeded({ method, body, url, pathname }) {
+    if (method === 'GET') return;
+    if (method === 'POST' && READ_POST_ENDPOINTS.has(pathname)) return;
+    if (!['/value', '/production-management/entries'].includes(pathname)) return;
+    const rawPaths = [
+      url?.searchParams?.get?.('path'),
+      body?.path,
+      body?.entry_path,
+      body?.folder_path,
+    ];
+    if (!rawPaths.some(item => /(^|\/)制作管理(?:\/|$)/.test(String(item || '').replace(/\\/g, '/')))) return;
+    if (typeof window.MeldexProductionManagement?.waitForCloudProductionIdle !== 'function') return;
+    const provider = await internals._requirePwaProvider('readwrite');
+    await window.MeldexProductionManagement.waitForCloudProductionIdle(provider);
+  }
+
   handlers.push(async function _dropboxActiveLockHandler({ method, body, url, pathname, headers }) {
     if (pathname === '/active-lock' && method === 'GET') {
       const provider = await internals._requirePwaProvider('read');
@@ -1044,77 +1075,10 @@
         url.searchParams.get('holder_id') || body?.holder_id || body?.holderId || '',
       );
     }
-    await guardMutationRequest({ method, body, url, pathname, headers });
+    // 2026-12-03 M-034決定: 通常ファイル操作での edit-locks/ 毎回一覧・パス書換は行わない。
+    // 制作管理のメモリ内操作完了待ち（通信0回）のみ維持する。
+    await _waitForProductionIdleIfNeeded({ method, body, url, pathname });
     return NOT_HANDLED;
-  });
-
-  window.__MeldexPwaPathMutationHooks = window.__MeldexPwaPathMutationHooks || [];
-  window.__MeldexPwaPathMutationHooks.push(async event => {
-    const provider = await internals._requirePwaProvider('readwrite').catch(() => null);
-    if (!provider) return;
-    const oldPath = _normalizeFolderPath(event?.oldPath || event?.path || '');
-    const newPath = _normalizeFolderPath(event?.newPath || '');
-    const isDelete = event?.action === 'delete';
-    const isMove = event?.action === 'rename' || event?.action === 'move';
-    if (!oldPath || (!isDelete && !isMove) || (isMove && !newPath)) return;
-    let oldScope = null;
-    let canonicalOld = '';
-    try {
-      oldScope = await _scopeForPath(provider, oldPath);
-      canonicalOld = _canonicalForScope(oldScope, oldPath);
-    } catch {
-      return; // スコープを判定できない場合はロック台帳を書き換えない。
-    }
-    let newScope = null;
-    let canonicalNew = '';
-    if (isMove) {
-      try {
-        newScope = await _scopeForPath(provider, newPath);
-        canonicalNew = _canonicalForScope(newScope, newPath);
-      } catch {
-        return;
-      }
-    }
-    const base = canonicalOld.toLowerCase();
-    const crossScope = !!newScope && newScope.scopeKey !== oldScope.scopeKey;
-    const moveResult = await _mutateStore(provider, oldScope, entries => {
-      const next = [];
-      const moved = [];
-      let changed = false;
-      for (const row of entries) {
-        const matchedForm = _entryCanonicalForms(row, oldScope).find((form) => {
-          const cur = form.toLowerCase();
-          return cur === base || (event?.isFolder && cur.startsWith(base + '/'));
-        });
-        if (!matchedForm) {
-          next.push(row);
-          continue;
-        }
-        changed = true;
-        if (isDelete) continue;
-        const nextPath = matchedForm.toLowerCase() === base
-          ? canonicalNew
-          : canonicalNew + matchedForm.slice(canonicalOld.length);
-        const rewritten = {
-          ...row,
-          path: _normalizeFolderPath(nextPath),
-          path_space: 'root',
-          normalized_path: _normalize(nextPath),
-        };
-        if (crossScope) moved.push(rewritten);
-        else next.push(rewritten);
-      }
-      return changed ? { entries: next, result: { ok: true, moved } } : false;
-    }).catch(() => null);
-    const moved = Array.isArray(moveResult?.moved) ? moveResult.moved : [];
-    if (!moved.length || !newScope) return;
-    // スコープをまたぐ移動: 移動先スコープのストアへ引き継ぐ(短期リースのため
-    // 途中失敗してもハートビートの再取得で自己回復する)。
-    await _mutateStore(provider, newScope, entries => {
-      const movedKeys = new Set(moved.map(row => `${row.token_hash}:${row.normalized_path}`));
-      const kept = entries.filter(row => !movedKeys.has(`${row.token_hash}:${row.normalized_path}`));
-      return { entries: [...kept, ...moved], result: { ok: true } };
-    }).catch(() => {});
   });
 
   window.MeldexActiveLockStore = {

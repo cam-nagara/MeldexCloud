@@ -9,12 +9,15 @@
   const CLOUD_KDF_ITERATIONS = 600000;
   const CLOUD_KEY_PATH = '/MeldexSettings/secrets/v1/llm-api-keys.v1.json';
   const KEY_NAMES = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY'];
+  const DEVICE_ONLY_KEYS = { openrouter: 'OPENROUTER_API_KEY', groq: 'GROQ_API_KEY' };
   const PROVIDER_KEY = {
     anthropic: 'ANTHROPIC_API_KEY',
     openai: 'OPENAI_API_KEY',
     gemini: 'GEMINI_API_KEY',
+    ...DEVICE_ONLY_KEYS,
   };
   let _dbPromise = null;
+  let openRouterTabKey = '';
 
   function _providerKey(provider) {
     const key = String(provider || '').trim().toLowerCase();
@@ -23,7 +26,7 @@
 
   function _normalizeKeyName(name) {
     const key = String(name || '').trim().toUpperCase();
-    return KEY_NAMES.includes(key) ? key : '';
+    return KEY_NAMES.includes(key) || Object.values(DEVICE_ONLY_KEYS).includes(key) ? key : '';
   }
 
   function _openDb() {
@@ -143,7 +146,7 @@
     Object.entries(keys || {}).forEach(([name, value]) => {
       const keyName = _normalizeKeyName(name);
       const text = String(value || '').trim();
-      if (keyName && text) result[keyName] = text;
+      if (KEY_NAMES.includes(keyName) && text) result[keyName] = text;
     });
     return result;
   }
@@ -335,7 +338,7 @@
           (req.result || []).forEach(row => {
             const name = _normalizeKeyName(row?.name);
             const value = String(row?.value || '').trim();
-            if (name && value) result[name] = value;
+            if (KEY_NAMES.includes(name) && value) result[name] = value;
           });
           resolve(result);
         };
@@ -352,6 +355,12 @@
       .map(([name, value]) => [_normalizeKeyName(name), String(value || '').trim()])
       .filter(([name, value]) => name && value);
     if (!entries.length) return { ok: true, saved: 0 };
+    const openRouterEntry = entries.find(([name]) => name === DEVICE_ONLY_KEYS.openrouter);
+    const durable = entries.filter(([name]) => name !== DEVICE_ONLY_KEYS.openrouter);
+    if (!durable.length) {
+      openRouterTabKey = openRouterEntry[1];
+      return { ok: true, saved: 1 };
+    }
     try {
       const db = await _openDb();
       await _migrateFallbackToDb(db);
@@ -359,7 +368,7 @@
         const tx = db.transaction(STORE_NAME, 'readwrite');
         const store = tx.objectStore(STORE_NAME);
         const updatedAt = new Date().toISOString();
-        entries.forEach(([name, value]) => store.put({ name, value, updatedAt }));
+        durable.forEach(([name, value]) => store.put({ name, value, updatedAt }));
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
         tx.onabort = () => reject(tx.error || new Error('IndexedDB write aborted'));
@@ -368,6 +377,7 @@
       _removeFallback();
       throw _storageUnavailableError(err);
     }
+    if (openRouterEntry) openRouterTabKey = openRouterEntry[1];
     return { ok: true, saved: entries.length };
   }
 
@@ -376,6 +386,12 @@
     const keyNames = [...new Set((Array.isArray(names) ? names : Object.keys(source))
       .map(_normalizeKeyName).filter(Boolean))];
     if (!keyNames.length) return { ok: true, restored: 0 };
+    const changesOpenRouter = keyNames.includes(DEVICE_ONLY_KEYS.openrouter);
+    const durable = keyNames.filter(name => name !== DEVICE_ONLY_KEYS.openrouter);
+    if (!durable.length) {
+      openRouterTabKey = String(source[DEVICE_ONLY_KEYS.openrouter] || '').trim();
+      return { ok: true, restored: 1 };
+    }
     try {
       const db = await _openDb();
       await _migrateFallbackToDb(db);
@@ -383,7 +399,7 @@
         const tx = db.transaction(STORE_NAME, 'readwrite');
         const store = tx.objectStore(STORE_NAME);
         const updatedAt = new Date().toISOString();
-        keyNames.forEach((name) => {
+        durable.forEach((name) => {
           const value = String(source[name] || '').trim();
           if (value) store.put({ name, value, updatedAt });
           else store.delete(name);
@@ -396,12 +412,14 @@
       _removeFallback();
       throw _storageUnavailableError(err);
     }
+    if (changesOpenRouter) openRouterTabKey = String(source[DEVICE_ONLY_KEYS.openrouter] || '').trim();
     return { ok: true, restored: keyNames.length };
   }
 
   async function deleteKey(name) {
     const keyName = _normalizeKeyName(name);
     if (!keyName) return { ok: true };
+    if (keyName === DEVICE_ONLY_KEYS.openrouter) openRouterTabKey = '';
     try {
       const db = await _openDb();
       await _migrateFallbackToDb(db);
@@ -426,12 +444,53 @@
   async function getForProvider(provider) {
     const keyName = _providerKey(provider);
     if (!keyName) return '';
+    if (keyName === DEVICE_ONLY_KEYS.openrouter) return openRouterTabKey;
+    if (Object.values(DEVICE_ONLY_KEYS).includes(keyName)) {
+      const db = await _openDb();
+      return new Promise((resolve, reject) => {
+        const request = _tx(db, 'readonly').get(keyName);
+        request.onsuccess = () => resolve(String(request.result?.value || '').trim());
+        request.onerror = () => reject(_storageUnavailableError(request.error));
+      });
+    }
     const keys = await getAll();
     return String(keys[keyName] || '').trim();
   }
 
   async function hasProvider(provider) {
     return !!(await getForProvider(provider));
+  }
+
+  async function refreshDeviceSettings(scope = document) {
+    await Promise.all(Array.from(scope.querySelectorAll('[data-device-ai-provider]'), async section => {
+      const provider = section.dataset.deviceAiProvider;
+      const status = section.querySelector('[data-device-ai-status]');
+      const remove = section.querySelector('[data-device-ai-remove]');
+      try {
+        const connected = await hasProvider(provider);
+        remove.hidden = !connected;
+        status.textContent = connected ? (provider === 'openrouter' ? 'このタブで接続済み' : 'この端末で登録済み') : '未登録';
+      } catch {
+        status.textContent = 'この端末の登録状態を確認できませんでした。';
+      }
+    }));
+  }
+
+  async function removeDeviceKey(button) {
+    const section = button.closest('[data-device-ai-provider]');
+    const provider = section?.dataset.deviceAiProvider;
+    if (!Object.hasOwn(DEVICE_ONLY_KEYS, provider) || button.disabled) return;
+    button.disabled = true;
+    try {
+      await deleteProvider(provider);
+      await refreshDeviceSettings();
+      window._chatRefreshApiKeyState?.().catch(() => {});
+      showStatus('この端末の接続を解除しました');
+    } catch {
+      showStatus('この端末の接続を解除できませんでした。もう一度お試しください。', true);
+    } finally {
+      button.disabled = false;
+    }
   }
 
   async function configuredProviders() {
@@ -471,6 +530,9 @@
   }
 
   window.MeldexLlmKeys = {
+    isDeviceOnlyProvider: provider => Object.hasOwn(DEVICE_ONLY_KEYS, provider),
+    refreshDeviceSettings,
+    removeDeviceKey,
     keyNames: KEY_NAMES.slice(),
     providerKey: _providerKey,
     getAll,

@@ -37,8 +37,7 @@
       return { ok: true, results };
     }
 
-    if (pathname === '/outliner/restore' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
+    async function restoreOutlinerItem(provider, body) {
       const trashName = _validateItemName(body?.trash_name || '', 'trash_name');
       const trashRoot = await _resolveAllowedTrashRoot(body?.trash_root);
       const trashPath = _joinPath(trashRoot.path, trashName);
@@ -46,6 +45,9 @@
       const source = await _resolveEntryHandle(provider, trashPath);
       const meta = await _readJsonSafe(provider, metaPath, {});
       let originalPath = await _resolveValidatedTrashRestorePath(trashRoot, meta?.original_path || '');
+      const requireUnlocked = path => window.MeldexFileLockStore?.requireUnlocked?.(provider, path,
+        { action: 'restore', includeDescendants: source?.kind === 'directory' });
+      await requireUnlocked(originalPath);
       if (meta.sheet_row_backup || meta.sheet_row_restored) {
         const receipt = await internals._restoreTrashedSheetStoreEntry(provider, originalPath, meta);
         await internals._completeSheetRowTrashRestore(provider, metaPath, meta, receipt);
@@ -73,6 +75,7 @@
           originalPath = _joinPath(baseDir, source.kind === 'directory'
             ? `${_basename(basePath)} (${counter})` : `${split.stem} (${counter})${split.ext}`);
         }
+        await requireUnlocked(originalPath);
       }
       await _moveEntry(provider, trashPath, originalPath);
       const warnings = [];
@@ -93,6 +96,31 @@
         if (await _pathExists(provider, metaPath)) await _removeEntry(provider, metaPath);
       });
       return { ok: true, restored_path: originalPath, trash_root: trashRoot.path, ..._resultWarnings(warnings) };
+    }
+
+    if (pathname === '/outliner/restore' && method === 'POST') {
+      return restoreOutlinerItem(await _requirePwaProvider('readwrite'), body);
+    }
+
+    if (pathname === '/outliner/restore-batch' && method === 'POST') {
+      const items = body?.items;
+      if (!Array.isArray(items) || !items.length || items.length > 100) {
+        throw Object.assign(new Error('復元対象は1件以上100件以下です'), { status: 400 });
+      }
+      const provider = await _requirePwaProvider('readwrite');
+      const results = [];
+      for (const item of items) {
+        try {
+          const value = await restoreOutlinerItem(provider, item);
+          results.push({ ok: true, value, skipped: !!value.skipped });
+        } catch (error) {
+          const detail = error?.code === 'RESTORE_CONFLICT'
+            ? { code: error.code, message: error.message, choices: ['skip', 'keep_both'] }
+            : error?.detail || error?.message || String(error);
+          results.push({ ok: false, status: Number(error?.status) || 500, detail });
+        }
+      }
+      return { ok: results.every(result => result.ok), results };
     }
 
     if (pathname === '/trash' && method === 'GET') {

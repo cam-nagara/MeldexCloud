@@ -419,6 +419,7 @@ async function selectTeamRoom(roomPath) {
   _chatSaveCurrentRoomModelSettings();
   window.GBTeamChatDrafts?.switchRoom?.(roomPath);
   _teamCurrentRoom = roomPath;
+  window.MeldexExternalResponderUi?.renderRequestCards();
   _chatApplyRoomModelSettings(roomPath);
   _teamLastTimestamp = '';
   _teamSessionGen++;
@@ -1900,6 +1901,7 @@ function _chatProviderStatusConfigured(status) {
 function _chatProviderUnavailableSuffix(provider, status) {
   if (_chatProviderStatusConfigured(status)) return '';
   const message = String(status?.message || '');
+  if (provider === 'openrouter') return '（未接続）';
   if (_chatIsCliProvider(provider)) {
     if (message.includes('コマンド')) return '（未検出）';
     if (message.includes('無効')) return '（無効）';
@@ -1918,7 +1920,7 @@ function _chatProviderUnavailableSuffix(provider, status) {
 function _chatApplyProviderOptionStatus(option, status) {
   if (!option) return;
   const provider = _chatProviderKey(option.value);
-  if (!option.dataset.baseLabel) option.dataset.baseLabel = option.textContent.replace(/（(?:APIキー未設定|未設定|無効|未検出|確認不可|接続先確認)）$/, '');
+  if (!option.dataset.baseLabel) option.dataset.baseLabel = option.textContent.replace(/（(?:APIキー未設定|未設定|未接続|無効|未検出|確認不可|接続先確認)）$/, '');
   const configured = _chatProviderStatusConfigured(status);
   // 一時的な取得失敗で選択まで塞ぐと、選び直して再確認できなくなる。
   // 送信可否は別途 _chatRefreshApiKeyState / 送信前確認で判定する。
@@ -1947,6 +1949,17 @@ async function _chatRefreshProviderAvailability(seedStatuses = {}) {
 
 async function _chatProviderReadyStatus(provider) {
   const key = _chatProviderKey(provider);
+  if (window.MeldexLlmKeys?.isDeviceOnlyProvider?.(key)) {
+    try {
+      const configured = await window.MeldexLlmKeys.hasProvider(key);
+      const action = key === 'openrouter' && window.MeldexOpenRouter?.available()
+        ? '「OpenRouterで接続」を選ぶか、OpenRouter APIキーを登録してください。'
+        : `${CHAT_PROVIDER_META[key].label}のAPIキーを登録してください。`;
+      return { configured, message: configured ? '' : '設定 → AI → AIキーで' + action };
+    } catch {
+      return { configured: false, message: 'この端末に保存したAPIキーを確認できません。' };
+    }
+  }
   if (_chatIsCliProvider(key)) return _chatCliProviderReadyStatus(key);
   if (_chatIsLocalLlmProvider(key)) return _chatLocalLlmReadyStatus();
   try {
@@ -1968,17 +1981,23 @@ async function _chatProviderReadyStatus(provider) {
   }
 }
 
-function _chatLocalLlmReadyStatus() {
+async function _chatLocalLlmReadyStatus() {
+  if (window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) {
+    return { configured: false, message: 'ローカルLLMはデスクトップ版Meldexから接続できます。' };
+  }
   const baseUrl = typeof chatLocalLlmBaseUrl === 'function' ? chatLocalLlmBaseUrl() : '';
   try {
     const parsed = new URL(baseUrl);
     const host = String(parsed.hostname || '').toLowerCase();
     const localHosts = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
-    if (!['http:', 'https:'].includes(parsed.protocol) || !localHosts.has(host)) {
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) {
       return {
         configured: false,
-        message: 'ローカルLLMの接続先URLは localhost / 127.0.0.1 / ::1 のOpenAI互換サーバーにしてください。',
+        message: 'ローカルLLMの接続先URLを確認してください。',
       };
+    }
+    if (!localHosts.has(host)) {
+      return await apiFetch('/chat/local-llm/connection?base_url=' + encodeURIComponent(baseUrl), { silentError: true });
     }
     return { configured: true, message: '' };
   } catch {

@@ -431,8 +431,8 @@ async function restoreTrashRefsWithConflicts(refs, options = {}) {
   };
   const send = async (indexes, policyFor) => {
     indexes.forEach(index => { attempts[index] += 1; });
-    const useBatch = () => !_outlinerRestoreBatchUnsupported && indexes.length >= OUTLINER_RESTORE_BATCH_MIN
-      && !window.MeldexRuntimeAdapter?.isDropboxMode?.();
+    const useBatch = () => !_outlinerRestoreBatchUnsupported
+      && indexes.length >= (options.batchMinimum || OUTLINER_RESTORE_BATCH_MIN);
     if (!useBatch()) { await sendSingles(indexes, policyFor); return; }
     for (let start = 0; start < indexes.length; start += OUTLINER_RESTORE_BATCH_CHUNK) {
       const chunk = indexes.slice(start, start + OUTLINER_RESTORE_BATCH_CHUNK);
@@ -1098,16 +1098,33 @@ function _outlinerParentPath(path) {
 }
 
 // 保存済みの移動を差分で反映する。失敗した項目の行は動かさず、残りの一覧は後で照合する。
-function _outlinerApplyCommittedMove(oldPath, newPath, name, fileId) {
+function _outlinerApplyCommittedMove(oldPath, newPath, name, fileId, item) {
   if (!newPath || oldPath === newPath || typeof _findTreeNodeByPath !== 'function') return;
   const node = _findTreeNodeByPath(oldPath);
-  if (!node) return;
-  const parent = _findTreeNodeByPath(_outlinerParentPath(newPath));
+  const parentPath = _outlinerParentPath(newPath);
+  const insert = (container, node) => {
+    const siblings = Array.from(container.children).filter(child => child !== node && child._nodeData);
+    const nodesByItem = new Map(siblings.map(child => [child._nodeData, child]));
+    const rows = [...nodesByItem.keys(), node._nodeData];
+    const cfg = getSortForFolder(parentPath);
+    const ordered = cfg.sort === 'manual' ? _sortItemsByManualOrder(rows, parentPath)
+      : rows.sort((a, b) => compareItemsForFolderSort(a, b, cfg.sort, cfg.order));
+    const next = ordered[ordered.indexOf(node._nodeData) + 1];
+    container.insertBefore(node, nodesByItem.get(next) || null);
+  };
+  if (!node) {
+    if (item && typeof _folderInsertDroppedItemsIntoOutliner === 'function') {
+      _folderInsertDroppedItemsIntoOutliner(parentPath, [{ ...item, path: newPath, name,
+        file_id: fileId || item.file_id }], { includeCollapsedTree: true, insertNode: insert });
+    }
+    return;
+  }
+  const parent = _findTreeNodeByPath(parentPath);
   const children = parent?.querySelector(':scope > .tree-children');
   if (node.parentElement?.dataset.virtual === 'true') return;
   if (children?.dataset.loaded === 'true' && children.dataset.virtual !== 'true') {
     if (typeof _renameTreeNode === 'function') _renameTreeNode(oldPath, newPath, name, fileId);
-    children.appendChild(node);
+    insert(children, node);
   } else {
     if (typeof _unregisterTreeSubtree === 'function') _unregisterTreeSubtree(node);
     node.remove();
@@ -1136,7 +1153,7 @@ function _outlinerSetCopyPendingNode(node, pending) {
   }
 }
 
-function _beginOutlinerPublishedCopyPreview(item, detail) {
+function _beginOutlinerPublishedCopyPreview(item, detail, queueRows) {
   const path = detail.new_path;
   const parent = _outlinerParentPath(path);
   const key = typeof _folderPathKeyer === 'function' ? _folderPathKeyer() : null;
@@ -1167,10 +1184,16 @@ function _beginOutlinerPublishedCopyPreview(item, detail) {
       renderFolderGrid({ preserveSelectedPaths: (typeof _folderSelectedItems !== 'undefined' ? _folderSelectedItems : []).map(row => row.path) });
     }
   };
+  const row = { item: { path, name: detail.new_name || item.name,
+    type: item.type || 'page', kind: item.type === 'folder' ? 'folder' : 'file' } };
+  const markPending = () => _outlinerSetCopyPendingNode(findNode(), true);
+  if (queueRows) {
+    queueRows(parent, row, markPending);
+    return finish;
+  }
   try {
-    _folderApplySavedDropResults(parent, [{ item: { path, name: detail.new_name || item.name,
-      type: item.type || 'page', kind: item.type === 'folder' ? 'folder' : 'file' } }], []);
-    _outlinerSetCopyPendingNode(findNode(), true);
+    _folderApplySavedDropResults(parent, [row], []);
+    markPending();
   } catch (error) { try { finish(false); } catch {} console.warn('[copy preview] 表示に失敗', error); }
   return finish;
 }
@@ -1180,6 +1203,11 @@ function _outlinerRevealCopyDestination(path) {
     || Array.from(document.querySelectorAll('.tree-node[data-path]')).find(node => _folderDropPathsEqual(node.dataset.path, path));
   const toggle = node?.querySelector(':scope > .tree-node-row > .tree-toggle');
   if (toggle && toggle.dataset.expanded !== 'true') toggle.click();
+}
+
+function _outlinerUsesDesktopCopyProgress() {
+  const runtime = window.MeldexRuntimeAdapter;
+  return runtime?.isPwaMode?.() !== true && runtime?.isBrowserDataMode?.() !== true;
 }
 
 async function _outlinerPostCopyWithPreview(route, body, item, options = {}) {
@@ -1204,7 +1232,7 @@ async function _outlinerPostCopyWithPreview(route, body, item, options = {}) {
   window.addEventListener('meldex:mode-changed', abandon);
   try {
     if (options.revealTreeDestination) _outlinerRevealCopyDestination(body.dest_folder || _outlinerParentPath(body.path));
-    const nativeProgress = window.MeldexOsFileIntake?.isSupported?.() === true;
+    const nativeProgress = _outlinerUsesDesktopCopyProgress();
     const result = await apiPost(route, nativeProgress ? { ...prepared.body, copy_publish_stream: true,
       ...(options.nativeCopySnapshotGroup ? { copy_snapshot_group: options.nativeCopySnapshotGroup } : {}) } : prepared.body,
       nativeProgress ? { priority: 'high', copyPublishStream: { operationId: prepared.body.operation_id, sourcePath: prepared.body.path } } : {});
@@ -1224,14 +1252,14 @@ async function _outlinerPostCopyWithPreview(route, body, item, options = {}) {
 // 1件ごとに編集ロックの取得・解除と表示の更新が走っていた（複製20件で約60回の要求・4.4秒）。
 // 2件以上は /outliner/copy-batch へまとめる。サーバーは1件の要求と同じ処理を項目ごとに通し、結果を項目ごとに返す
 // （ある項目の失敗は他へ影響しない）。項目ごとの operation_id は1件の要求と同じ作り方なので、応答を受け取れな
-// かった項目の再試行は同じ記録を引き継ぐ。Cloud・ブラウザ内保存・まとめての経路が無い古い本体は従来どおり。
+// かった項目の再試行は同じ記録を引き継ぐ。ブラウザ内保存とまとめての経路が無い古い本体は従来どおり。
 const OUTLINER_COPY_BATCH_CHUNK = 100;
 let _outlinerCopyBatchUnsupported = false;
 
 function _outlinerCopyBatchUsable() {
   const runtime = window.MeldexRuntimeAdapter;
   return !_outlinerCopyBatchUnsupported && typeof apiPost === 'function'
-    && runtime?.isDropboxMode?.() !== true && runtime?.isBrowserDataMode?.() !== true && runtime?.isPwaMode?.() !== true;
+    && (runtime?.isDropboxMode?.() === true || (runtime?.isBrowserDataMode?.() !== true && runtime?.isPwaMode?.() !== true));
 }
 
 function _outlinerCopyBatchError(entry) {
@@ -1247,7 +1275,7 @@ function _outlinerCopyBatchError(entry) {
 
 // operation: 'duplicate'（同じフォルダへ複製）か 'save-as'（destFolder へ貼り付けのコピー）。
 // 戻り値: targets と同じ順の [{ target, res } | { target, error }]。まとめて送れない時は null（呼び出し側が1件ずつ送る）。
-async function _outlinerPostCopyBatch(operation, targets, destFolder) {
+async function _outlinerPostCopyBatch(operation, targets, destFolder, options = {}) {
   const list = Array.from(targets || []);
   if (list.length < 2 || !_outlinerCopyBatchUsable()) return null;
   const route = operation === 'save-as' ? '/outliner/save-as' : '/outliner/duplicate';
@@ -1259,13 +1287,63 @@ async function _outlinerPostCopyBatch(operation, targets, destFolder) {
       return window.MeldexStableCopyOperationIds?.prepare?.(route, body)
         || { body: { ...body, operation_id: crypto.randomUUID() }, key: '' };
     });
+    const previews = new Map();
+    const originals = new Map(prepared.map((entry, index) => [entry.body.operation_id, chunk[index]]));
+    const previewOnSurface = options.onSurface || (fn => fn());
+    const previewGroups = new Map();
+    let previewFrame = 0;
+    let previewAbandoned = false;
+    const cancelPreviewFrame = () => {
+      if (previewFrame) cancelAnimationFrame(previewFrame);
+      previewFrame = 0;
+    };
+    const abandonPreview = () => {
+      previewAbandoned = true;
+      cancelPreviewFrame();
+      previewGroups.clear();
+      previews.forEach(finish => finish('abandon'));
+    };
+    const abandonedOutcomes = () => {
+      const error = new Error('接続先が変わったため、コピー結果は元の保存先で確認してください');
+      list.slice(start).forEach(target => outcomes.push({ target, error }));
+      return outcomes;
+    };
+    const queueRows = (parent, row, markPending) => {
+      if (!previewGroups.has(parent)) previewGroups.set(parent, []);
+      previewGroups.get(parent).push({ row, markPending });
+    };
+    const flushPreviews = () => {
+      previewFrame = 0;
+      previewOnSurface(() => {
+        for (const [parent, group] of previewGroups) {
+          try {
+            _folderApplySavedDropResults(parent, group.map(entry => entry.row), []);
+            group.forEach(entry => entry.markPending());
+          } catch (error) { console.warn('[copy preview] 表示に失敗', error); }
+        }
+      });
+      previewGroups.clear();
+    };
+    const published = ({ detail }) => {
+      const target = originals.get(detail?.operation_id);
+      if (previewAbandoned || !target || target.path !== detail.source_path || !detail.new_path || previews.has(target)) return;
+      previewOnSurface(() => previews.set(target, _beginOutlinerPublishedCopyPreview(target, detail, queueRows)));
+      if (!previewFrame && previewGroups.size) previewFrame = requestAnimationFrame(flushPreviews);
+    };
+    window.addEventListener?.('meldex:copy-published', published);
+    window.addEventListener?.('meldex:dropbox-auth-session-changed', abandonPreview);
+    window.addEventListener?.('meldex:mode-changed', abandonPreview);
     let payload;
     try {
+      const items = prepared.map(entry => ({ path: entry.body.path, operation_id: entry.body.operation_id }));
+      const nativeProgress = _outlinerUsesDesktopCopyProgress();
       payload = await apiPost('/outliner/copy-batch', {
         operation, ...(operation === 'save-as' ? { dest_folder: destFolder } : {}),
-        items: prepared.map(entry => ({ path: entry.body.path, operation_id: entry.body.operation_id })),
-      }, { silentError: true });
+        items, ...(nativeProgress ? { copy_publish_stream: true } : {}),
+      }, { silentError: true, ...(nativeProgress ? { priority: 'high', copyPublishStream: { items } } : {}) });
     } catch (error) {
+      if (previewAbandoned) return abandonedOutcomes();
+      previewOnSurface(() => previews.forEach(finish => finish(false)));
       if (!outcomes.length && [404, 405].includes(Number(error?.status))) {
         // まとめての経路が無い本体（古い版・単独アプリ）: 1件ずつ送る
         _outlinerCopyBatchUnsupported = true;
@@ -1279,10 +1357,18 @@ async function _outlinerPostCopyBatch(operation, targets, destFolder) {
       uncertain.userMessage = uncertain.message;
       chunk.forEach(target => outcomes.push({ target, error: uncertain }));
       continue;
+    } finally {
+      cancelPreviewFrame();
+      previewGroups.clear();
+      window.removeEventListener?.('meldex:copy-published', published);
+      window.removeEventListener?.('meldex:dropbox-auth-session-changed', abandonPreview);
+      window.removeEventListener?.('meldex:mode-changed', abandonPreview);
     }
+    if (previewAbandoned) return abandonedOutcomes();
     const results = Array.isArray(payload?.results) ? payload.results : [];
     chunk.forEach((target, index) => {
       const row = results.length === chunk.length ? results[index] : null;
+      previewOnSurface(() => previews.get(target)?.(row?.ok === true));
       if (row?.ok) {
         window.MeldexStableCopyOperationIds?.complete?.(prepared[index].key);
         outcomes.push({ target, res: row.value || { ok: true, new_path: row.new_path, new_name: row.new_name } });
@@ -1308,7 +1394,7 @@ async function _outlinerDuplicateItems(items, options = {}) {
   // 2件以上はまとめて1回で送る（M-029 方針9）。まとめて送れない時は従来どおり2件ずつ。
   const batched = typeof _outlinerPostCopyBatch === 'function' ? await _outlinerPostCopyBatch('duplicate', targets) : null;
   for (let offset = 0; offset < targets.length; offset += batched ? targets.length : 2) {
-    const copyOptions = targets.length - offset > 1 && window.MeldexOsFileIntake?.isSupported?.() === true
+    const copyOptions = targets.length - offset > 1 && _outlinerUsesDesktopCopyProgress()
       ? { ...options, nativeCopySnapshotGroup: crypto.randomUUID() } : options;
     const outcomes = batched || await Promise.all(targets.slice(offset, offset + 2).map(async target => {
       try { return { target, res: await _outlinerPostCopyWithPreview('/outliner/duplicate', { path: target.path }, target, copyOptions) }; }
@@ -1365,10 +1451,7 @@ function _pushCreatedOutlinerItemsHistory(createdItems, label, scope, options = 
       const pending = records.filter(record => !record.trashRef);
       if (!pending.length) { await refresh(); return; }
       const targets = pending.map(record => ({ path: record.path, kind: record.kind }));
-      const warning = typeof MeldexDeleteImpactWarning !== 'undefined' ? MeldexDeleteImpactWarning : null;
-      const confirmation = warning?.authorizeReversibleDelete ? await warning.authorizeReversibleDelete(targets) : { confirmed: true, operation: 'trash' };
-      if (!confirmation) throw new Error('参照の確認ができなかったため取り消しを中止しました');
-      const results = await _deleteOutlinerTargetsSequentially(targets, { confirmation, silentError: true });
+      const results = await _deleteCopiedOutlinerItems(targets);
       const failures = [];
       pending.forEach((record, index) => {
         const outcome = results[index];
@@ -1379,18 +1462,15 @@ function _pushCreatedOutlinerItemsHistory(createdItems, label, scope, options = 
       if (failures.length) throw new Error(`${failures.length} 件をゴミ箱へ移せませんでした`);
     },
     async () => {
-      const failures = [];
-      for (const record of records) {
-        if (!record.trashRef) continue;
-        try {
-          const restored = await apiPost('/outliner/restore', {
-            trash_name: record.trashRef.trash_name,
-            ...(record.trashRef.trash_root ? { trash_root: record.trashRef.trash_root } : {}),
-          }, { silentError: true });
-          record.path = restored?.restored_to || restored?.restored_path || record.path;
-          record.trashRef = null;
-        } catch (error) { failures.push(error); }
-      }
+      const pending = records.filter(record => record.trashRef);
+      const outcomes = await restoreTrashRefsWithConflicts(pending.map(record => record.trashRef), { batchMinimum: 2 });
+      const failures = pending.filter((record, index) => {
+        const result = outcomes[index];
+        if (!result?.ok || result.skipped) return true;
+        record.path = result.value?.restored_to || result.value?.restored_path || record.path;
+        record.trashRef = null;
+        return false;
+      });
       await refresh();
       if (failures.length) throw new Error(`${failures.length} 件をゴミ箱から戻せませんでした`);
     },
@@ -1400,6 +1480,17 @@ function _pushCreatedOutlinerItemsHistory(createdItems, label, scope, options = 
   if (typeof historyMarkFileEffects === 'function') historyMarkFileEffects(entry, { undoDeletes: records.map(record => record.path),
     ...(companionOwner ? { undoCompanionOwner: companionOwner } : {}) });
   return entry;
+}
+
+async function _deleteCopiedOutlinerItems(targets) {
+  const warning = typeof MeldexDeleteImpactWarning !== 'undefined' ? MeldexDeleteImpactWarning : null;
+  if (targets.length > OUTLINER_DELETE_BATCH_CHUNK && warning?.authorizeReversibleDelete) {
+    return _deleteOutlinerTargetsInChunks(targets, { silentError: true });
+  }
+  const confirmation = warning?.authorizeReversibleDelete
+    ? await warning.authorizeReversibleDelete(targets) : { confirmed: true, operation: 'trash' };
+  if (!confirmation) throw new Error('参照の確認ができなかったため取り消しを中止しました');
+  return _deleteOutlinerTargetsSequentially(targets, { confirmation, silentError: true });
 }
 
 function _outlinerReportBatchResult(result, verbDone, failMessage) {
@@ -2053,7 +2144,7 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
     addSep();
   }
   if (!isMulti && nodeData.path && !isEntity) {
-    const locked = isItemLocked(nodeData.path);
+    const locked = !!_fileLockEntryForPath(nodeData.path);
     const systemLocked = typeof isSystemLockedItem === 'function' && isSystemLockedItem(nodeData.path);
     const canEditLock = typeof isFileLockOwner === 'function' && isFileLockOwner();
     if (systemLocked) {

@@ -2,6 +2,10 @@
   display: none;
 }
 
+.gb-mobile-row-menu-icon {
+  display: none;
+}
+
 .gb-mobile-row-only {
   display: none !important;
 }
@@ -26,6 +30,35 @@
     min-inline-size: var(--ui-h-touch, 44px);
     padding-inline: var(--ui-space-4);
     touch-action: manipulation;
+  }
+
+  .gb-mobile-row-toolbar.gb-mobile-row-toolbar-inline {
+    position: static;
+    flex-wrap: nowrap;
+    gap: var(--ui-space-2);
+    background: transparent;
+    white-space: nowrap;
+  }
+
+  .gb-mobile-row-toolbar-inline .gb-mobile-row-menu-icon:not(:empty) {
+    display: inline-flex;
+    vertical-align: middle;
+  }
+
+  .gb-mobile-row-toolbar-inline .gb-mobile-row-menu-icon:not(:empty) + .gb-mobile-row-menu-label {
+    display: none;
+  }
+
+  @media (max-width: 360px) {
+    .db-view-switcher:has(> .gb-mobile-row-toolbar-inline > [data-row-selection-action="done"]:not([hidden]))
+      > .db-view-tabs {
+      display: none !important;
+    }
+  }
+
+  :is(.db-view-switcher, .sn2-view-tabs):has(> .gb-mobile-row-toolbar-inline:not([hidden]))
+    > :is(.db-view-select, .gb-view-tabs-select) {
+    min-inline-size: 0;
   }
 
   .gb-mobile-row-toolbar:has(+ [style*='display: none']),

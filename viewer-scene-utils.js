@@ -144,7 +144,12 @@
     }
   }
 
-  function isPortrait(it) { return it.h > it.w; }
+  // 寸法がまだ分からない画像は、目次の縮小画像で分かった縦横比（_viewerAspectHint = 高さ/幅）で判定する。
+  // 見開きの組み合わせ（縦長2枚）を、原寸を読む前から本文と目次で同じに決めるため（2026-12-03）。
+  function isPortrait(it) {
+    if (it && it.w > 0 && it.h > 0) return it.h > it.w;
+    return !!it && Number(it._viewerAspectHint) > 1;
+  }
 
   // ============================================================
   // iframe再利用（項目7: viewer-open-request.js + viewer-scene.js が使う純粋ヘルパー）。

@@ -374,6 +374,7 @@ function bdArrangeOptimal(padding) {
 // テキスト未指定時は階層別スタイル管理ダイアログで設定された深さ 0 の defaultText を使用する。
 // カード追加直後の自動インライン入力は行わない（ユーザー要望: ダブルクリックで編集に入る方式）。
 function bdAddAt(x, y, text, opts) {
+  if (bdDropboxReadOnly()) return null;
   const _bdAddAtPerf = typeof bdPerfStart === 'function' ? bdPerfStart('bdAddAt') : 0;
   if (typeof bdBeginFastBoardMutation === 'function') bdBeginFastBoardMutation();
   try {
@@ -511,10 +512,14 @@ function bdAutoSave() {
   return bdSave();
 }
 function bdDirty() {
+  if (bdDropboxReadOnly()) return;
   bd._topicMutationVersion = Number(bd._topicMutationVersion || 0) + 1;
   const _bdDirtyPerf = typeof bdPerfStart === 'function' ? bdPerfStart('bdDirty') : 0;
   bd.dirty=true; markAutoVersionDirty(bd.path, 'file'); clearTimeout(window._bdTimer); window._bdTimer=setTimeout(bdAutoSave,500);
   if (typeof bdPerfEnd === 'function') bdPerfEnd('bdDirty', _bdDirtyPerf);
+}
+function bdDropboxReadOnly() {
+  return !!(bd.path && typeof getItemDropboxProtectionLabel === 'function' && getItemDropboxProtectionLabel(bd.path));
 }
 // 工程2-C項目2: 保存応答/エラーが409（本物の競合）かどうかを判定する。
 // gb-document-save-coordinator.js の _looksLikeConflictError と同じ契約
@@ -602,6 +607,7 @@ async function _bdReviewConflict(path, documentKey) {
 }
 
 async function bdSave() {
+  if (bdDropboxReadOnly()) return false;
   const openSeqBeforeTitle = bd._openSeq;
   if (bd._titleMutation) {
     await bd._titleMutation.promise;
@@ -836,6 +842,7 @@ function bdCloneNodesWithOffset(sourceNodes, offset) {
 }
 
 function bdPaste() {
+  if (bdDropboxReadOnly()) return;
   if (!_bdClipboard.length) return;
   bdPushUndo();
   const offset = 30;

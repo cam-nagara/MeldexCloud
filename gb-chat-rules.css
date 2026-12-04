@@ -72,6 +72,57 @@
   overflow: auto;
 }
 
+.gb-skills-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.gb-skills-search > input {
+  min-width: 0;
+}
+
+.gb-skills-search > button {
+  height: 100%;
+  white-space: nowrap;
+}
+
+.gb-skills-filter-popup {
+  box-sizing: border-box;
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(280px, calc(100vw - 16px));
+  padding: 12px;
+  border: 1px solid var(--ui-popup-border);
+  border-radius: var(--ui-popup-radius);
+  color: var(--fg);
+  background: var(--ui-popup-bg);
+  box-shadow: var(--ui-popup-shadow);
+}
+
+.gb-skills-filter-popup:popover-open {
+  display: grid;
+  gap: 8px;
+}
+
+.gb-skills-filter-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.gb-skills-filter-popup select {
+  width: 100%;
+  min-width: 0;
+}
+
+.gb-skills-filter-popup > button {
+  justify-self: end;
+}
+
 @media (max-width: 600px) {
   .gb-modal.gb-chat-skills-modal {
     width: 100%;

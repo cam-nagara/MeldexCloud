@@ -771,6 +771,7 @@
       surface: 'scenario',
       tapGutter: true,
       anchor: () => host.closest('.sn2-main') || host.querySelector('.sn2-scroll'),
+      viewRow: () => this._viewTabs?.element,
       rows: () => [...host.querySelectorAll('.sn2-row[data-row-id]')].filter(row => row.querySelector('.sn2-row-check')),
       checked: row => !!this._rowSelection?.has(row.dataset.rowId),
       scope: () => this.doc,

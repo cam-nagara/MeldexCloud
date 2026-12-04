@@ -523,10 +523,17 @@ function applyWaterfallLayout() {
   const gridWidth = _waterfallElementWidth(grid);
   if (gridWidth <= 0) return;
   const gap = 3;
-  const colW = parseInt(getComputedStyle(grid).getPropertyValue('--fv-card-w')) || 120;
-  const containerW = gridWidth - 24; // padding考慮
+  const gridStyle = getComputedStyle(grid);
+  const colW = parseInt(gridStyle.getPropertyValue('--fv-card-w')) || 120;
+  // 位置で並べるカードも、他の表示形式（グリッド・高さ揃え）と同じ枠の内側余白の内側に置く。
+  // 以前は余白の分を列数の計算でだけ引き、位置は左上の角（0,0）から並べていたため、左右・上の余白が無かった（2026-12-03）。
+  const padLeft = parseFloat(gridStyle.paddingLeft) || 0;
+  const padTop = parseFloat(gridStyle.paddingTop) || 0;
+  const padRight = parseFloat(gridStyle.paddingRight) || 0;
+  const containerW = gridWidth - padLeft - padRight;
   const cols = Math.max(1, Math.floor((containerW + gap) / (colW + gap)));
   const warning = grid.querySelector('.fv-browse-warning');
+  if (warning) { _setStyleIfChanged(warning, 'left', padLeft + 'px'); _setStyleIfChanged(warning, 'top', padTop + 'px'); _setStyleIfChanged(warning, 'width', containerW + 'px'); }
   const colHeights = new Array(cols).fill(warning ? warning.offsetHeight + gap : 0);
 
   // 書き込みと読み取りを分ける（幅をすべて書く→高さをまとめて読む→位置を書く）。以前はカードごとに位置を書いた直後に
@@ -544,16 +551,16 @@ function applyWaterfallLayout() {
       const size = heights[index] + gap;
       // 半分以上が今の段の目安を超えるなら次の段へ（最後の段は残りをすべて受け持つ）
       if (column < cols - 1 && stacked > 0 && stacked + size / 2 > target) { column += 1; stacked = 0; }
-      _setStyleIfChanged(el, 'left', (column * (colW + gap)) + 'px');
-      _setStyleIfChanged(el, 'top', (start + stacked) + 'px');
+      _setStyleIfChanged(el, 'left', (padLeft + column * (colW + gap)) + 'px');
+      _setStyleIfChanged(el, 'top', (padTop + start + stacked) + 'px');
       stacked += size;
       colHeights[column] = start + stacked;
     });
   } else items.forEach((el, index) => {
     const minH = Math.min(...colHeights);
     const colIdx = colHeights.indexOf(minH);
-    _setStyleIfChanged(el, 'left', (colIdx * (colW + gap)) + 'px');
-    _setStyleIfChanged(el, 'top', minH + 'px');
+    _setStyleIfChanged(el, 'left', (padLeft + colIdx * (colW + gap)) + 'px');
+    _setStyleIfChanged(el, 'top', (padTop + minH) + 'px');
     colHeights[colIdx] = minH + heights[index] + gap;
   });
   // 内部の高さスペーサーでスクロール可能にする（grid自体のheightは変えない）
@@ -941,9 +948,9 @@ function _folderCreateItemCard(item, idx, context) {
       lockBadge.className = 'fv-lock-badge';
       lockBadge.innerHTML = lucide('lock', 12);
       const lockReason = typeof getItemLockReason === 'function' ? getItemLockReason(item.path) : '';
-      lockBadge.title = typeof isSystemLockedItem === 'function' && isSystemLockedItem(item.path)
+      lockBadge.title = getItemDropboxProtectionLabel(item.path) || (typeof isSystemLockedItem === 'function' && isSystemLockedItem(item.path)
         ? 'システム保護中です'
-        : ('編集ロック中' + (lockReason ? ': ' + lockReason : ''));
+        : ('編集ロック中' + (lockReason ? ': ' + lockReason : '')));
       lockBadge.dataset.gbTooltip = lockBadge.title;
       el.appendChild(lockBadge);
     }
@@ -1335,14 +1342,23 @@ function _folderCreateItemCard(item, idx, context) {
         showStatus('選択した項目を確認しています。少し待ってからドラッグしてください', true);
         return;
       }
-      if (!draggedIsSelected && largeFolder) largeFolder.selectOnly(item, el);
+      if (!draggedIsSelected && largeFolder) {
+        const sourceSurface = _folderSurfaceOfTarget(el);
+        largeFolder.selectOnly(item, el, {
+          deferDragEffects: true,
+          onSurface: callback => _folderOnSurface(sourceSurface, callback),
+        });
+      }
       else if (!draggedIsSelected) {
         _folderSelected = item;
         _folderSelectedItems = [item];
         (_folderGridEl() || document).querySelectorAll('.fv-item.selected').forEach(selected => selected.classList.remove('selected'));
         el.classList.add('selected');
-        _syncFolderCheckboxes();
-        _updateFolderBulkBar();
+        const sourceSurface = _folderSurfaceOfTarget(el);
+        MeldexDnD.afterDrag(() => _folderOnSurface(sourceSurface, () => {
+          _syncFolderCheckboxes();
+          _updateFolderBulkBar();
+        }));
       }
       // 大きなフォルダの選択は同じフォルダの直下だけなので、親子の重なりの確認（件数の2乗）は要らない
       const dragItems = (largeDragItems || _folderDragItemsForStart(
@@ -1377,23 +1393,15 @@ function _folderCreateItemCard(item, idx, context) {
       window._gbFolderViewDragNonce = typeof MeldexDnD !== 'undefined'
         ? MeldexDnD.beginCrossWindowDrag(e.dataTransfer, payload, 'node') : '';
       window._gbFolderViewDragPayload = payload;
+      MeldexDnD.setExternalFileTransfer?.(e, dragItems);
       // ドロップインジケータが隠れないよう、プレビュー画像を低不透明度 + カーソルから離す
-      if (typeof setLowOpacityDragImage === 'function') setLowOpacityDragImage(e, el, 0.35);
+      if (!e.defaultPrevented && typeof setLowOpacityDragImage === 'function') setLowOpacityDragImage(e, el, 0.35);
     });
-    el.addEventListener('dragend', async (e) => {
+    el.addEventListener('dragend', () => {
       el.classList.remove('dragging');
       if (typeof clearDragIndicators === 'function') clearDragIndicators();
-      // 窓外にドロップされた場合: 共通ヘルパーで単一窓として開く
-      const shouldPopout = typeof shouldOpenDragPopout === 'function'
-        ? await shouldOpenDragPopout(e, window._gbFolderViewDragNonce)
-        : (typeof isDragDroppedOutsideWindow === 'function' && isDragDroppedOutsideWindow(e));
-      if (shouldPopout) {
-        const payload = window._gbFolderViewDragPayload;
-        const items = payload && Array.isArray(payload.items) ? payload.items : [];
-        if (typeof openItemsAsSingleTabWindows === 'function') openItemsAsSingleTabWindows(items);
-      }
       if (window._gbFolderViewDragNonce && typeof MeldexDnD !== 'undefined') {
-        MeldexDnD.cancelCrossWindowDrag(window._gbFolderViewDragNonce);
+        MeldexDnD.finishNodeDrag(window._gbFolderViewDragNonce);
       }
       window._gbFolderViewDragPayload = null;
       window._gbFolderViewDragNonce = '';
@@ -1510,13 +1518,23 @@ function _folderApplyCreatedItems(items, options = {}) {
     showRating: dcfg.showRating !== false, showTags: dcfg.showTags !== false };
   const scroll = [container.scrollLeft, container.scrollTop];
   if (filteredItems.length) container.querySelectorAll('.fv-empty-state').forEach(node => node.remove());
+  // Existing cards stay in their current order. Find each insertion point in
+  // one reverse pass rather than searching the remaining rows for every copy.
+  const insertionPoints = new Array(filteredItems.length);
+  let nextExisting = null;
+  for (let index = filteredItems.length - 1; index >= 0; index -= 1) {
+    insertionPoints[index] = nextExisting;
+    nextExisting = existing.get(normalize(filteredItems[index].path)) || nextExisting;
+  }
   filteredItems.forEach((item, index) => {
     const key = normalize(item.path);
     const card = existing.get(key);
-    if (card) { card.dataset.idx = index; return; }
+    if (card) {
+      if (card.dataset.idx !== String(index)) card.dataset.idx = index;
+      return;
+    }
     const created = _folderCreateItemCard(item, index, context);
-    const next = filteredItems.slice(index + 1).map(nextItem => existing.get(normalize(nextItem.path))).find(Boolean);
-    container.insertBefore(created, next || null);
+    container.insertBefore(created, insertionPoints[index]);
     if (_folderIsColumnLayout()) _waterfallResizeOb?.observe(created);
     existing.set(key, created);
   });
@@ -1939,10 +1957,11 @@ function _folderMenuItemLocked(item) {
 
 function _folderMenuLockStatusLabel(item) {
   if (typeof isSystemLockedItem === 'function' && isSystemLockedItem(item?.path)) return 'システム保護';
+  const manuallyLocked = !!item?.contained_reference || !!_fileLockEntryForPath(item?.path);
   if (typeof isFileLockOwner === 'function' && !isFileLockOwner()) {
-    return _folderMenuItemLocked(item) ? '編集ロック中' : '編集ロック（管理者のみ）';
+    return manuallyLocked ? '編集ロック中' : '編集ロック（管理者のみ）';
   }
-  return _folderMenuItemLocked(item) ? '編集ロック解除' : '編集ロックする';
+  return manuallyLocked ? '編集ロック解除' : '編集ロックする';
 }
 
 async function _toggleFolderItemLock(item) {
@@ -1954,7 +1973,7 @@ async function _toggleFolderItemLock(item) {
     skipNavPush: true,
     skipHighlight: true,
   });
-  showStatus(_folderMenuItemLocked(item) ? '編集ロックしました' : '編集ロックを解除しました');
+  showStatus(_fileLockEntryForPath(item.path) ? '編集ロックしました' : '編集ロックを解除しました');
 }
 
 function _isPureRefFolderItem(item) {
@@ -2010,9 +2029,9 @@ function refreshVisibleFolderLockState() {
     const lockReason = typeof getItemLockReason === 'function' ? getItemLockReason(item.path) : '';
     lockBadge.title = item.contained_reference
       ? '参照元の文書で管理される読み取り専用リンクです'
-      : typeof isSystemLockedItem === 'function' && isSystemLockedItem(item.path)
+      : getItemDropboxProtectionLabel(item.path) || (typeof isSystemLockedItem === 'function' && isSystemLockedItem(item.path)
       ? 'システム保護中です'
-      : ('編集ロック中' + (lockReason ? ': ' + lockReason : ''));
+      : ('編集ロック中' + (lockReason ? ': ' + lockReason : '')));
     lockBadge.dataset.gbTooltip = lockBadge.title;
     el.appendChild(lockBadge);
   });

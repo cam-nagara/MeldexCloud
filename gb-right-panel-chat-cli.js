@@ -1369,6 +1369,8 @@
     const assistantMessageId = typeof _newChatMessageId === 'function' ? _newChatMessageId() : 'msg_' + Math.random().toString(16).slice(2, 10);
     let assistantTimestamp = '';
     let assistantDiv = null;
+    let cliFailureMessage = '';
+    const responseCitations = [];
     let fullText = '';
     let stderrText = '';
     let cliToolAuditWarning = '';
@@ -1645,6 +1647,14 @@
             fullText += chunk;
             if (!streamVisibleInCurrentChat()) assistantDiv = null;
             scheduleStreamPaint({ assistant: true, scroll: true });
+          } else if (data.type === 'citation') {
+            if (data.citation) responseCitations.push({
+              ...data.citation, workspace_id: data.citation.workspace_id
+                || (data.citation.source === 'skill' ? streamWorkspaceId : ''),
+            });
+          } else if (data.type === 'skill_changed') {
+            window.GBChatSkillPicker?.invalidate?.();
+            window.GBChatSkills?.refresh?.();
           } else if (data.type === 'text_replace') {
             // 途中送信で文字が壊れていた場合、CLIが最後に返す完成テキストで本文を差し替える。
             // reset: ツールを使う前の途中の文章を本文から外す（進捗の側へ移す）。返信本文は最後の文章だけにする。
@@ -1737,6 +1747,11 @@
           if (assistantDiv && typeof _chatRenderToolAuditWarning === 'function') _chatRenderToolAuditWarning(assistantDiv, cliToolAuditWarning);
         }
         if (cliThinkingText.trim()) assistantMessage.thinking = cliThinkingText;
+        if (responseCitations.length) {
+          assistantMessage.citations = responseCitations;
+          if (assistantDiv) window._chatRenderCitations?.(assistantDiv, responseCitations);
+        }
+        window.MeldexCliUsageUi?.refreshChatGauge?.();
         streamMessages.push(assistantMessage);
         sendOk = true;
         if (cliChatTextRequestsContinuation(fullText)) {
@@ -1774,6 +1789,7 @@
         saveStreamMessages().catch(() => {});
       } else {
         const label = cliChatMeta(provider)?.label || provider || 'CLI';
+        cliFailureMessage = String(error?.message || error);
         const recoverable = lastCliOutputAt > 0 && cliChatErrorAllowsContinuation(error);
         const autoContinuing = recoverable && prepareAutoContinue(error?.message || error);
         const actionText = String(error?.action || '').trim();
@@ -1821,7 +1837,7 @@
       if (_chatUnregisterExecution(streamController, {
         status: clientIdleAbortMessage ? 'failed'
           : (streamController.signal.aborted ? 'cancelled' : (cliCompleted ? 'succeeded' : 'failed')),
-        message: clientIdleAbortMessage || (streamController.signal.aborted ? '実行を停止しました' : ''),
+        message: clientIdleAbortMessage || (streamController.signal.aborted ? '実行を停止しました' : cliFailureMessage),
       })) {
         if (!_chatState.streaming) cliChatSetSendButtonStreaming(false);
         if (typeof _syncChatSourceFolderUi === 'function') _syncChatSourceFolderUi();
@@ -1903,6 +1919,7 @@
 
   function installCliChatPatches() {
     ensureCliChatProviderOptions();
+    window.MeldexCliUsageUi?.syncChatControls?.();
     try {
       if (typeof loadProviderModels === 'function' && !loadProviderModels._cliChatPatched) {
         const baseLoadProviderModels = loadProviderModels;

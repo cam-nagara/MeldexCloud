@@ -128,13 +128,23 @@ function _createWeekEventCard(dbPath, ev, startH, endH, segmentDate, overlapLayo
     : 'left:1px;right:1px;';
   const el=document.createElement('div');el.className='cal-day-event';
   el.style.cssText=`position:absolute;${laneCss}top:${(startH%1)*_HOUR_PX}px;height:${Math.max(10,(endH-startH)*_HOUR_PX)}px;background:${ev.color};z-index:3;overflow:hidden;`;
-  el.innerHTML=`<span class="cal-event-title">${esc(ev.name)}</span>${_calendarEventAvatarsHtml(ev, 14)}`;el.title=`${ev.name}\n${_calendarTimeLabel(ev.start)}–${_calendarTimeLabel(ev.end)}`;
+  el.innerHTML = `<span class="cal-event-title">${esc(ev.name)}</span>${_calendarEventAvatarsHtml(ev, 14)}`;
+  el.dataset.gbTooltip = `${ev.name}\n${_calendarTimeLabel(ev.start)}–${_calendarTimeLabel(ev.end)}`;
+  el.setAttribute('aria-label', el.dataset.gbTooltip);
   el.draggable=eventCanEditDates;
   if (eventCanEditDates) {
     el.addEventListener('dragstart',e=>{e.dataTransfer.setData('text/plain',JSON.stringify(_calendarDragPayloadForEvent(ev)));el.style.opacity='0.4';});
     el.addEventListener('dragend',()=>{el.style.opacity='';});
   }
-  el.addEventListener('click', e=>{e.stopPropagation();if(ev._mapped&&typeof _openMappedCalendarEventPanel==='function'){_openMappedCalendarEventPanel(dbPath,ev,el);return;}_showCalendarEventDetailPanel(dbPath,ev);});
+  el.addEventListener('click', e => {
+    e.stopPropagation();
+    if (e.target.closest('.cal-event-resize-handle')) return;
+    if (ev._mapped && typeof _openMappedCalendarEventPanel === 'function') {
+      _openMappedCalendarEventPanel(dbPath, ev, el);
+      return;
+    }
+    _showCalendarEventDetailPanel(dbPath, ev);
+  });
   if (!eventCanEditDates || (ev._mapped && !ev._mappedSupportsEnd)) return el;
   const commitResize = async (newStart, newEnd) => {
     if (ev._mapped && typeof _saveMappedCalendarDates === 'function') {

@@ -1,3 +1,123 @@
+    selectDatabase(state.currentDbPath);
+  } else {
+    showView('pivot');
+  }
+  document.querySelectorAll('.tree-node-row.active').forEach(el => el.classList.remove('active'));
+}
+
+// 名前の変更を確定した瞬間に、ツリー・タブ・ツールバーの表示名だけを先に変える。
+// 保存先（パス）の差し替えはサーバーの応答後に renameAppPathReferences が行う。
+// 改名の通信は環境によって数秒かかるため、待たずに名前が変わったことを見せる。
+// 失敗時は同じ関数を元の名前で呼び直して戻す。
+function applyOptimisticRenameLabel(path, label, type) {
+  if (!path || label == null || label === '') return;
+  const text = String(label);
+  document.querySelectorAll('#outliner-tree .tree-node, #body-home .tree-node, #body-workspaces .tree-node').forEach(node => {
+    if (node._nodeData?.path !== path) return;
+    const labelEl = node.querySelector(':scope > .tree-node-row .tree-label');
+    if (labelEl && !labelEl.querySelector('input')) labelEl.textContent = text;
+  });
+  try {
+    if (typeof renameAppPathReferences === 'function') {
+      renameAppPathReferences(path, path, { label: text, type: type || 'page', preserveMountedViews: true, skipDbReload: true });
+    }
+  } catch (error) {
+    console.warn('[Meldex] 名前の先行表示に失敗しました', error);
+  }
+}
+if (typeof window !== 'undefined') window.applyOptimisticRenameLabel = applyOptimisticRenameLabel;
+
+// ツリーノードのパス・名前をDOM上で直接更新（リネーム後の即時反映用）
+function _renameTreeNode(oldPath, newPath, newName, fileId) {
+  const resolvedOldPath = window.GBOutlinerVirtualRender?.resolveUniquePath?.(oldPath) || '';
+  if (resolvedOldPath) {
+    const normalizedNewPath = String(newPath || '').replace(/\\/g, '/');
+    const isAbsoluteNewPath = /^(?:[a-z]:\/|\/)/i.test(normalizedNewPath);
+    const cut = Math.max(resolvedOldPath.lastIndexOf('/'), resolvedOldPath.lastIndexOf('\\'));
+    oldPath = resolvedOldPath;
+    newPath = isAbsoluteNewPath
+      ? normalizedNewPath
+      : (cut >= 0 ? resolvedOldPath.slice(0, cut + 1) : '') + (newName || normalizedNewPath);
+  }
+  window.GBOutlinerVirtualRender?.renamePath?.(oldPath, newPath, newName, fileId);
+  const nodes = document.querySelectorAll('#outliner-tree .tree-node, #body-home .tree-node, #body-workspaces .tree-node');
+  const oldPrefix = oldPath + '/';
+  const expanded = getExpandedPaths();
+  const colors = getNodeColors();
+  let expandedChanged = false;
+  let colorsChanged = false;
+
+  // file_id キャッシュを更新
+  if (fileId) {
+    _registerFileId(newPath, fileId);
+  }
+
+  for (const node of nodes) {
+    const d = node._nodeData;
+    if (!d || !d.path) continue;
+
+    if (d.path === oldPath) {
+      // リネーム対象ノード自体
+      if (typeof _unregisterTreeNode === 'function') _unregisterTreeNode(node, d.path);
+      d.path = newPath;
+      d.name = newName;
+      if (fileId) d.file_id = fileId;
+      node.dataset.path = newPath;
+      const label = node.querySelector('.tree-label');
+      if (label) label.textContent = newName;
+      if (typeof _registerTreeNode === 'function') _registerTreeNode(node);
+    } else if (d.path.startsWith(oldPrefix)) {
+      // 子ノード: パスの接頭辞を書き換え
+      const childOldPath = d.path;
+      const childNewPath = newPath + d.path.substring(oldPath.length);
+      if (typeof _unregisterTreeNode === 'function') _unregisterTreeNode(node, childOldPath);
+      // 旧パスキーの色を新パスキーに移行（file_id キーがあればそちらは不変）
+      if (colors[d.path]) { colors[childNewPath] = colors[d.path]; delete colors[d.path]; colorsChanged = true; }
+      // 子ノードの file_id キャッシュも更新
+      if (d.file_id) _registerFileId(childNewPath, d.file_id);
+      d.path = childNewPath;
+      node.dataset.path = childNewPath;
+      if (typeof _registerTreeNode === 'function') _registerTreeNode(node);
+    } else {
+      continue;
+    }
+  }
+
+  if (typeof _folderApplyRename === 'function') _folderApplyRename(oldPath, newPath, newName, fileId);
+
+  // localStorage展開状態: 旧パスキーを新パスキーに変換（file_idキーは不変なのでスキップ）
+  let expChanged = false;
+  for (let i = 0; i < expanded.length; i++) {
+    if (expanded[i] === oldPath) { expanded[i] = newPath; expChanged = true; }
+    else if (expanded[i].startsWith(oldPrefix)) { expanded[i] = newPath + expanded[i].substring(oldPath.length); expChanged = true; }
+  }
+  if (expChanged) localStorage.setItem('outliner-expanded', JSON.stringify(expanded));
+
+  // ノード色: 旧パスキーを新パスキーに変換
+  if (colors[oldPath]) { colors[newPath] = colors[oldPath]; delete colors[oldPath]; colorsChanged = true; }
+  if (colorsChanged) localStorage.setItem(NODE_COLORS_KEY, JSON.stringify(colors));
+  try {
+    const manual = JSON.parse(localStorage.getItem(MANUAL_ORDER_KEY) || '{}');
+    let manualChanged = false;
+    const oldName = oldPath.split('/').pop() || oldPath;
+    const oldParent = oldPath.includes('/') ? oldPath.substring(0, oldPath.lastIndexOf('/')) : '_root';
+    const newParent = newPath.includes('/') ? newPath.substring(0, newPath.lastIndexOf('/')) : '_root';
+    const renameOrderKeys = new Set([oldParent, newParent, _pathToFileId(oldParent), _pathToFileId(newParent)].filter(Boolean));
+    Object.keys(manual).forEach(key => {
+      const mappedKey = key === oldPath ? newPath : (key.startsWith(oldPrefix) ? newPath + key.substring(oldPath.length) : key);
+      if (mappedKey !== key) {
+        manual[mappedKey] = manual[key];
+        delete manual[key];
+        manualChanged = true;
+      }
+      if (renameOrderKeys.has(mappedKey) && Array.isArray(manual[mappedKey])) {
+        const next = manual[mappedKey].map(name => name === oldName ? newName : name);
+        if (next.some((name, idx) => name !== manual[mappedKey][idx])) {
+          manual[mappedKey] = next;
+          manualChanged = true;
+        }
+      }
+    });
     if (manualChanged) localStorage.setItem(MANUAL_ORDER_KEY, JSON.stringify(manual));
   } catch {}
 }

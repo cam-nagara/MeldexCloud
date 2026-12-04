@@ -16,7 +16,7 @@
   }
   function windowLabel(info) {
     const minutes = Number(info?.window_minutes || 0);
-    if (minutes === 10080) return '7日間';
+    if (minutes === 10080) return ['7日間', info?.name].filter(Boolean).join(' · ');
     if (minutes === 300) return '5時間';
     if (minutes > 0 && minutes % 1440 === 0) return `${minutes / 1440}日間`;
     if (minutes > 0 && minutes % 60 === 0) return `${minutes / 60}時間`;
@@ -30,7 +30,6 @@
   function usageRowHtml(key, usage) {
     const label = PROVIDER_LABELS[key] || key;
     const windows = Array.isArray(usage?.windows) ? usage.windows : [];
-    if (!windows.length) return '';
     const bars = windows.length ? windows.map(item => {
       const remaining = Math.max(0, Math.min(100, Number(item?.remaining_percent || 0)));
       const reset = resetLabel(item?.resets_at);
@@ -40,7 +39,7 @@
     return `<section data-cli-usage-provider="${_settingsCliEsc(key)}" style="padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg2);"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center;"><strong style="font-size:12px;">${_settingsCliEsc(label)}</strong><span style="font-size:11px;color:var(--fg2);">プラン: ${_settingsCliEsc(planLabel(usage?.plan))}</span></div>${bars}${usage?.message ? `<div style="margin-top:6px;font-size:11px;color:var(--fg2);">${_settingsCliEsc(usage.message)}</div>` : ''}</section>`;
   }
   function selectedProvider() {
-    return String(window._chatState?.provider || document.getElementById('chat-provider')?.value || '').trim();
+    return String(document.getElementById('chat-provider')?.value || '').trim();
   }
   function usagePanelHtml(payload, compact = false, providerKey = selectedProvider()) {
     const providers = payload?.providers || {};
@@ -49,9 +48,9 @@
       : '';
     return body ? `<div class="meldex-cli-usage-list" style="display:grid;gap:${compact ? 6 : 8}px;">${body}</div>` : '';
   }
-  async function fetchUsage() {
+  async function fetchUsage(provider = selectedProvider()) {
     if (!isDesktopCliSurface()) throw new Error('CLIはデスクトップ版で設定してください。');
-    return apiFetch('/cli-chat/usage', { silentError: true });
+    return apiFetch('/cli-chat/usage?provider=' + encodeURIComponent(provider), { silentError: true });
   }
   async function renderSettingsUsage(root) {
     const scope = root?.querySelector ? root : document;
@@ -82,34 +81,79 @@
   }
 
   let popup = null;
+  let outsideListener = null;
+  let gaugeRequest = null;
+  function closeUsagePopup() {
+    popup?.remove();
+    popup = null;
+    outsideListener?.abort();
+    outsideListener = null;
+  }
+
+  function applyUsageGauge(button, provider, payload) {
+    const windows = payload?.providers?.[provider]?.windows || [];
+    const values = windows.map(item => item.remaining_percent)
+      .filter(value => typeof value === 'number' && Number.isFinite(value));
+    const active = windows.find(item => item.active && Number.isFinite(item.remaining_percent));
+    const remaining = values.length ? Math.max(0, Math.min(100, active?.remaining_percent ?? Math.min(...values))) : null;
+    const ring = button.querySelector('[data-cli-usage-ring]');
+    ring.style.background = remaining === null ? 'var(--border)'
+      : `conic-gradient(var(--accent) ${remaining}%, var(--border) ${remaining}%)`;
+    const label = remaining === null ? '残り使用量を取得できません' : `残り使用量 ${Math.round(remaining)}%`;
+    button.setAttribute('aria-label', label);
+    button.title = label;
+  }
+
+  function refreshChatGauge() {
+    const provider = selectedProvider();
+    const button = document.getElementById('chat-cli-usage-btn');
+    if (!button || !PROVIDER_LABELS[provider]) return Promise.resolve(null);
+    if (gaugeRequest?.provider === provider) return gaugeRequest.promise;
+    const request = { provider, promise: null };
+    request.promise = fetchUsage(provider).then(payload => {
+      if (button.isConnected && selectedProvider() === provider) applyUsageGauge(button, provider, payload);
+      return payload;
+    }).finally(() => { if (gaugeRequest === request) gaugeRequest = null; });
+    gaugeRequest = request;
+    return request.promise;
+  }
+
   async function showCliUsagePopup(event) {
-    event?.preventDefault?.(); event?.stopPropagation?.();
-    if (popup) { popup.remove(); popup = null; return; }
+    event?.preventDefault?.();
+    event?.stopPropagation?.();
+    if (popup) { closeUsagePopup(); return; }
     const button = event?.currentTarget || document.getElementById('chat-cli-usage-btn');
     if (!button) return;
-    popup = document.createElement('div');
-    popup.className = 'gb-context-menu chat-cli-usage-popup';
-    popup.setAttribute('role', 'dialog');
-    popup.setAttribute('aria-label', '残り使用量');
-    popup.style.cssText = 'position:fixed;z-index:10080;width:min(360px,calc(100vw - 16px));max-height:min(520px,calc(100vh - 16px));overflow:auto;padding:10px;box-sizing:border-box;';
-    popup.innerHTML = '<div class="gb-section-desc">プランと残り使用量を確認中...</div>';
-    document.body.appendChild(popup);
-    const rect = button.getBoundingClientRect();
-    if (typeof positionPopup === 'function') positionPopup(popup, rect, { prefer: 'top', gap: 4 });
-    else { popup.style.left = `${Math.max(8, rect.left)}px`; popup.style.bottom = `${Math.max(8, innerHeight - rect.top + 4)}px`; }
-    const close = pointerEvent => {
-      if (popup && !popup.contains(pointerEvent.target) && pointerEvent.target !== button) {
-        popup.remove(); popup = null; document.removeEventListener('pointerdown', close, true);
-      }
-    };
-    setTimeout(() => document.addEventListener('pointerdown', close, true), 0);
+    const provider = selectedProvider();
+    const panel = document.createElement('div');
+    popup = panel;
+    panel.className = 'chat-cli-usage-popup';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', '残り使用量');
+    panel.style.cssText = 'position:fixed;z-index:10080;width:min(360px,calc(100vw - 16px));max-height:min(520px,calc(100vh - 16px));overflow:auto;padding:10px;box-sizing:border-box;border:1px solid var(--border);border-radius:6px;background:var(--bg1);box-shadow:var(--ui-shadow-lg);';
+    panel.innerHTML = '<div class="gb-section-desc" role="status">プランと残り使用量を確認中...</div>';
+    document.body.appendChild(panel);
+    const position = () => positionPopup(panel, button.getBoundingClientRect(), { prefer: 'top', gap: 4 });
+    position();
+    outsideListener = new AbortController();
+    const options = { capture: true, signal: outsideListener.signal };
+    document.addEventListener('pointerdown', evt => {
+      if (!panel.contains(evt.target) && !button.contains(evt.target)) closeUsagePopup();
+    }, options);
+    document.addEventListener('keydown', evt => {
+      if (evt.key === 'Escape') { evt.stopPropagation(); closeUsagePopup(); button.focus(); }
+    }, options);
     try {
-      const body = usagePanelHtml(await fetchUsage(), true);
-      if (!body) { popup?.remove(); popup = null; return; }
-      if (popup) popup.innerHTML = body;
+      const payload = await refreshChatGauge();
+      if (popup !== panel) return;
+      panel.innerHTML = usagePanelHtml(payload, true, provider) || '<div>残り使用量を取得できません。</div>';
+    } catch {
+      if (popup !== panel) return;
+      panel.textContent = 'この環境ではCLIの利用量を確認できません。';
     }
-    catch (error) { if (popup) popup.textContent = `この環境ではCLIの利用量を確認できません。${error?.message || ''}`; }
+    position();
   }
+
   function installChatControls() {
     const provider = selectedProvider();
     const providerSelect = document.getElementById('chat-provider');
@@ -119,18 +163,31 @@
     }
     if (!isDesktopCliSurface() || !Object.prototype.hasOwnProperty.call(PROVIDER_LABELS, provider)) {
       document.getElementById('chat-cli-usage-btn')?.remove();
-      if (popup) { popup.remove(); popup = null; }
+      closeUsagePopup();
       return;
     }
     const controls = document.querySelector('#chat-composer .chat-composer-controls');
-    if (!controls || document.getElementById('chat-cli-usage-btn')) return;
+    if (!controls) return;
+    const existing = document.getElementById('chat-cli-usage-btn');
+    if (existing) {
+      if (existing.dataset.provider !== provider) {
+        existing.dataset.provider = provider;
+        closeUsagePopup();
+        applyUsageGauge(existing, provider, null);
+        refreshChatGauge().catch(() => {});
+      }
+      return;
+    }
     const button = document.createElement('button');
     button.id = 'chat-cli-usage-btn'; button.type = 'button'; button.title = '残り使用量';
     button.setAttribute('aria-label', '残り使用量');
     button.style.cssText = 'padding:2px 6px;background:var(--bg3);color:var(--fg2);border:1px solid var(--border);border-radius:3px;cursor:pointer;display:flex;align-items:center;justify-content:center;';
-    button.innerHTML = typeof lucide === 'function' ? lucide('chartNoAxesCombined', 14) : '残量';
+    button.dataset.provider = provider;
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.innerHTML = '<span data-cli-usage-ring aria-hidden="true" style="display:grid;place-items:center;width:14px;height:14px;border-radius:50%;background:var(--border);"><span style="width:9px;height:9px;border-radius:50%;background:var(--bg3);"></span></span>';
     button.addEventListener('click', showCliUsagePopup);
     controls.appendChild(button);
+    refreshChatGauge().catch(() => {});
   }
 
   extendSettingsRenderer(); installChatControls();
@@ -142,5 +199,6 @@
     });
   }
   window.showCliUsagePopup = showCliUsagePopup;
-  window.MeldexCliUsageUi = { fetchUsage, renderSettingsUsage, showCliUsagePopup, isDesktopCliSurface };
+  window.MeldexCliUsageUi = { fetchUsage, renderSettingsUsage, showCliUsagePopup, isDesktopCliSurface, refreshChatGauge,
+    syncChatControls: installChatControls };
 })();

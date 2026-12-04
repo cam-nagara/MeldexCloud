@@ -4343,7 +4343,10 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     try { onClose?.(); } catch (error) { console.warn('[MeldexContextMenuUI] onClose failed', error); }
   }
 
+  // 区切りは、先頭・連続・末尾には置かない（項目の組み立て側の都合で区切りが重なっても、線を2本以上並べない）。
+  function _isSeparatorEl(el) { return !!el?.classList?.contains('gb-context-menu-sep'); }
   function _appendSeparator(menu) {
+    if (!menu.lastElementChild || _isSeparatorEl(menu.lastElementChild)) return;
     const sep = document.createElement('div');
     sep.className = 'gb-context-menu-sep';
     sep.setAttribute('role', 'separator');
@@ -4491,6 +4494,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     menu.setAttribute('aria-label', ariaLabel || 'コンテキストメニュー');
     menu.tabIndex = -1;
     items.forEach(item => _appendItem(menu, item));
+    while (_isSeparatorEl(menu.lastElementChild)) menu.lastElementChild.remove();
     return menu;
   }
 
@@ -6238,7 +6242,12 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     }
   }
 
-  function isPortrait(it) { return it.h > it.w; }
+  // 寸法がまだ分からない画像は、目次の縮小画像で分かった縦横比（_viewerAspectHint = 高さ/幅）で判定する。
+  // 見開きの組み合わせ（縦長2枚）を、原寸を読む前から本文と目次で同じに決めるため（2026-12-03）。
+  function isPortrait(it) {
+    if (it && it.w > 0 && it.h > 0) return it.h > it.w;
+    return !!it && Number(it._viewerAspectHint) > 1;
+  }
 
   // ============================================================
   // iframe再利用（項目7: viewer-open-request.js + viewer-scene.js が使う純粋ヘルパー）。

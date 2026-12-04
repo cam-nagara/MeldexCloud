@@ -388,12 +388,12 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
   moreBtn.setAttribute('aria-label', '候補値のメニュー');
   moreBtn.dataset.e2eId = _typedCellControlE2eId('value-more', entityPath, propName)
     + '-' + String(val?.candidate_index ?? 0);
-  moreBtn.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
+  row._openCandidateMenu = (e) => {
     const imageReturnFocus = () => {
-      const target = document.querySelector(`[data-e2e-id="${MeldexEscape.cssIdent(moreBtn.dataset.e2eId || '')}"]`) || moreBtn;
-      if (target.isConnected) target.style.display = '';
+      const target = e.target === moreBtn || moreBtn.contains(e.target)
+        ? document.querySelector(`[data-e2e-id="${MeldexEscape.cssIdent(moreBtn.dataset.e2eId || '')}"]`) || moreBtn
+        : e.target.closest('button, [tabindex]') || row.closest('[tabindex]');
+      if (target === moreBtn || target?.matches('.cell-value-more')) target.style.display = '';
       return target;
     };
     const imageOptions = { ...options, dbPath, ctx: valueCtx, returnFocus: imageReturnFocus };
@@ -404,6 +404,11 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
       onAddCandidate: () => showImageGalleryModal(entityPath, propName, { value: '' }, propTypeConfig, imageOptions),
       onManageImage: imageManager,
     } : {}) });
+  };
+  moreBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    row._openCandidateMenu(e);
   });
   row.appendChild(moreBtn);
   row.addEventListener('mouseenter', () => { moreBtn.style.display = ''; });

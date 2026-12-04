@@ -65,6 +65,9 @@ function _renderToolMenuItems(container, items, isSubmenu, rootMenu) {
   };
   items.forEach(item => {
     if (item.separator) {
+      // 先頭・連続した区切りは置かない（末尾は描き終えてから除く）
+      const last = container.lastElementChild;
+      if (!last || last.classList.contains('gb-context-menu-sep')) return;
       const sep = document.createElement('div');
       sep.className = 'gb-context-menu-sep ab-dropdown-sep';
       sep.setAttribute('role', 'separator');
@@ -134,6 +137,7 @@ function _renderToolMenuItems(container, items, isSubmenu, rootMenu) {
     });
     container.appendChild(el);
   });
+  while (container.lastElementChild?.classList.contains('gb-context-menu-sep')) container.lastElementChild.remove();
 }
 
 // ツールメニューの項目の安定IDに使う、メニューの中の位置（例: エクスポート/印刷...）。
@@ -289,8 +293,35 @@ function _buildRecentSubmenuItems(toolType) {
   }));
 }
 
+// メインメニューを「メインパネルの現在のファイル」以外（サブパネルのビューワー等）から開いた時の対象。
+// 組み立て中と各項目の実行中だけ有効にし、getCurrentFilePath と「閉じる」をその対象へ向ける。
+// 以前はメインパネルで別のファイル（フォルダ等）を開いていると、サブパネルのビューワーのメインメニューが
+// 「フォルダツリーで表示」と「パスをコピー」だけになっていた（2026-12-03）。
+let _toolMenuTargetOverride = null;
+function _withToolMenuTarget(target, fn) {
+  const previous = _toolMenuTargetOverride;
+  _toolMenuTargetOverride = target;
+  try { return fn(); } finally { _toolMenuTargetOverride = previous; }
+}
+function _toolMenuCurrentTarget() { return _toolMenuTargetOverride; }
+function buildToolMenuItemsForTarget(toolType, target) {
+  const path = String(target?.path || '').trim();
+  if (!path) return [];
+  const scoped = { path, label: target.label || path.split(/[\\/]/).pop() || '', close: typeof target.close === 'function' ? target.close : null };
+  const wrap = entry => {
+    if (!entry || entry.separator) return entry;
+    const next = { ...entry };
+    if (Array.isArray(entry.submenu)) next.submenu = entry.submenu.map(wrap);
+    if (typeof entry.action === 'function') next.action = (...args) => _withToolMenuTarget(scoped, () => entry.action(...args));
+    return next;
+  };
+  return _withToolMenuTarget(scoped, () => buildToolMenuItems(toolType, { path, state: { label: scoped.label } })).map(wrap);
+}
+if (typeof window !== 'undefined') window.buildToolMenuItemsForTarget = buildToolMenuItemsForTarget;
+
 // 現在のファイルパス取得
 function getCurrentFilePath() {
+  if (_toolMenuTargetOverride?.path) return _toolMenuTargetOverride.path;
   const editor = window.GBEditorHost?.get();
   if (editor) return editor.path;
   const activeTab = (typeof GBTabs !== 'undefined' && typeof GBLayout !== 'undefined') ? GBTabs.getActiveTab(GBLayout.activePane) : null;
@@ -791,6 +822,7 @@ async function _exportFile(type, format) {
 
 // 現在のビューを閉じる
 function closeCurrentView(options) {
+  if (_toolMenuTargetOverride?.close) { _toolMenuTargetOverride.close(); return; }
   const activePaneId = typeof GBLayout !== 'undefined' ? GBLayout.activePane : null;
   const activeTab = (typeof GBTabs !== 'undefined' && typeof GBTabs.getActiveTab === 'function')
     ? GBTabs.getActiveTab(activePaneId)
@@ -872,6 +904,8 @@ async function _createFolderViewItem(type) {
 async function _deleteCurrentFile(toolType) {
   const path = getCurrentFilePath();
   if (!path) return;
+  // サブパネル等から開いたメニューの対象（削除後は、その面のタブを閉じる。メインのタブは閉じない）
+  const menuTarget = _toolMenuTargetOverride;
   const assetId = getCurrentFileAssetId(path);
   const name = _toolMenuDisplayName(path, toolType, '');
   const confirmed = typeof MeldexDeleteImpactWarning !== 'undefined'
@@ -896,7 +930,9 @@ async function _deleteCurrentFile(toolType) {
     const activeTab = (typeof GBTabs !== 'undefined' && typeof GBTabs.getActiveTab === 'function')
       ? GBTabs.getActiveTab(activePaneId)
       : null;
-    if (activePaneId && activeTab?.path === path && typeof GBTabs.closeTab === 'function') {
+    if (menuTarget?.close) {
+      menuTarget.close();
+    } else if (activePaneId && activeTab?.path === path && typeof GBTabs.closeTab === 'function') {
       // タブを閉じるのは削除の結果なので、取り消し履歴には積まない（積むと削除の直後の Ctrl+Z が
       // 削除の取り消しではなく「タブを閉じる」の取り消しになり、削除したファイルのタブだけが戻っていた）。
       GBTabs.closeTab(activePaneId, activeTab.id, { skipHistory: true });
@@ -911,82 +947,3 @@ async function _deleteCurrentFile(toolType) {
 }
 
 // 辞書ファイル出力（IME辞書形式）。ステータスで出力対象を絞り込める。
-let _dictExportInProgress = false;
-async function _exportDictFile(options = {}) {
-  if (_dictExportInProgress) {
-    showStatus('辞書を準備しています。しばらくお待ちください');
-    return;
-  }
-  _dictExportInProgress = true;
-  try {
-    const fetchProgress = window.MeldexOperationProgress?.begin?.({
-      kind: 'dictionary-export',
-      label: '辞書データを準備しています',
-      mode: 'indeterminate',
-      showInTray: true,
-      priority: 35,
-    });
-    if (!fetchProgress) showStatus('辞書を準備中…');
-    const work = typeof getWorkFolder === 'function' ? getWorkFolder() : '';
-    // 辞書ファイルは追加したばかりのふりがなも含めて書く（自動リンク用の速い経路は古い写しを返すことがある）。
-    const url = '/link-dict?fresh=1' + (work ? '&work=' + encodeURIComponent(work) : '');
-    let data;
-    try {
-      data = await apiFetch(url, { timeoutMs: 120000 });
-      fetchProgress?.succeed?.({ summary: '辞書データを準備しました' });
-    } catch (error) {
-      const message = `辞書データの取得に失敗しました: ${error?.message || '通信エラー'}`;
-      if (fetchProgress) fetchProgress.fail({ error: message });
-      else showStatus(message, true);
-      return;
-    }
-    const entries = Array.isArray(data?.entries) ? data.entries : [];
-    const prepared = _prepareDictExport(entries, new Set());
-    if (prepared.statuses.length === 0) {
-      showStatus('ルビ付きトピックがありません', true);
-      return;
-    }
-    const STATUS_ORDER = ['採用', '掲載済み', '連載中', '確定', '案', '草稿', '保留', 'ボツ', '(未設定)'];
-    const present = prepared.statuses.sort((a, b) => {
-      const ia = STATUS_ORDER.indexOf(a), ib = STATUS_ORDER.indexOf(b);
-      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
-    });
-    const allowed = await _showDictStatusDialog(present, prepared, options);
-    if (!allowed) {
-      showStatus('辞書出力をキャンセルしました');
-      return;
-    }
-    let output;
-    try {
-      output = _prepareDictExport(entries, allowed);
-    } catch (error) {
-      showStatus(`辞書データの生成に失敗しました: ${error?.message || 'データ形式エラー'}`, true);
-      return;
-    }
-    if (output.lines.length === 0) {
-      showStatus('選択したステータスの辞書項目がありません', true);
-      return;
-    }
-    if (typeof MeldexExportSave === 'undefined' || typeof MeldexExportSave.saveText !== 'function') {
-      showStatus('保存ダイアログを初期化できませんでした', true);
-      return;
-    }
-    const excluded = [];
-    if (output.withoutReading) excluded.push(`ルビなし${output.withoutReading}件`);
-    if (output.duplicateCount) excluded.push(`重複${output.duplicateCount}件`);
-    await MeldexExportSave.saveText(output.lines.join('\n'), {
-        filename: (work ? work.replace(/[\\/]/g, '_') + '_' : '') + 'dictionary.txt',
-        extension: '.txt',
-        dialogTitle: '辞書ファイルを書き出し',
-        filetypes: [['テキストファイル', '*.txt'], ['すべてのファイル', '*.*']],
-        bom: true,
-        okMessage: `${output.lines.length}件の辞書項目を出力しました${excluded.length ? `（${excluded.join('、')}を除外）` : ''}`,
-        cancelMessage: '辞書ファイルの保存をキャンセルしました',
-        errorMessage: '辞書ファイルの保存に失敗しました',
-    });
-  } catch (error) {
-    showStatus(`辞書ファイルの出力に失敗しました: ${error?.message || '不明なエラー'}`, true);
-  } finally {
-    _dictExportInProgress = false;
-  }
-}

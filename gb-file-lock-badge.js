@@ -45,7 +45,8 @@
       titleEl._fileLockBadgeEl = badge;
     }
     const reason = typeof getItemLockReason === 'function' ? String(getItemLockReason(path) || '').trim() : '';
-    const label = '編集ロック中' + (reason ? ': ' + reason : '');
+    const label = (typeof getItemDropboxProtectionLabel === 'function' && getItemDropboxProtectionLabel(path))
+      || '編集ロック中' + (reason ? ': ' + reason : '');
     badge.innerHTML = _lockIconMarkup();
     badge.title = label;
     badge.setAttribute('aria-label', label);

@@ -279,11 +279,112 @@
     return _readLegacyRawStoreData(provider);
   }
 
-  async function _readStore(provider, scope) {
+  // 検証済みの編集ロック台帳キャッシュ（2026-12-03 M-034 段階1: 操作ごとのDropbox問い合わせを0回化）。
+  // 署名検証失敗（owner-key-missing 等）や読取失敗（loadFailed）は絶対にキャッシュしない（fail-closed維持）。
+  const _verifiedStoreCache = new Map();
+  const _verifiedStoreInflight = new Map();
+  const _providerCacheIds = new WeakMap();
+  let _warmedProviders = new WeakMap();
+  let _nextProviderCacheId = 1;
+  let _lockStoreGeneration = 0;
+
+  function _providerCacheTag(provider) {
+    if (!provider || (typeof provider !== 'object' && typeof provider !== 'function')) return '0';
+    let id = _providerCacheIds.get(provider);
+    if (!id) {
+      id = _nextProviderCacheId++;
+      _providerCacheIds.set(provider, id);
+    }
+    return String(id);
+  }
+
+  function _currentAccountId() {
+    try {
+      const auth = window.MeldexDropboxAuth;
+      return String(
+        auth?.peekAccountId?.()
+        || auth?.getCachedSession?.()?.accountId
+        || auth?.getCachedSession?.()?.account_id
+        || ''
+      );
+    } catch {
+      return '';
+    }
+  }
+
+  function _storeCacheKey(provider, scope) {
+    const scopeKey = scope ? String(scope.scopeKey || '') : '__legacy__';
+    const rootTag = (!scope || scope.isConnectedRootScope) ? _providerCacheTag(provider) : 'shared';
+    return `${_currentAccountId()}|${scopeKey}|${rootTag}`;
+  }
+
+  function _isStoreCacheable(store) {
+    if (!store || store.loadFailed) return false;
+    const verification = store.verification;
+    if (verification && verification.ok === false && !verification.skipped) return false;
+    return true;
+  }
+
+  function invalidateCache(scopeKey) {
+    _lockStoreGeneration += 1;
+    if (scopeKey == null || scopeKey === '') {
+      _verifiedStoreCache.clear();
+      _verifiedStoreInflight.clear();
+      return;
+    }
+    const target = String(scopeKey);
+    for (const key of [..._verifiedStoreCache.keys()]) {
+      if (key.split('|')[1] === target) _verifiedStoreCache.delete(key);
+    }
+    for (const key of [..._verifiedStoreInflight.keys()]) {
+      if (key.split('|')[1] === target) _verifiedStoreInflight.delete(key);
+    }
+  }
+
+  function _rememberVerifiedStore(provider, scope, store) {
+    const key = _storeCacheKey(provider, scope);
+    if (!_isStoreCacheable(store)) {
+      _verifiedStoreCache.delete(key);
+      if (scope?.scopeKey) invalidateCache(scope.scopeKey);
+      return;
+    }
+    if (scope?.scopeKey) {
+      // 同一スコープの別providerエントリも最新状態へ揃えるため古い他エントリを消してから保存する。
+      for (const candidate of _verifiedStoreCache.keys()) {
+        if (candidate !== key && candidate.split('|')[1] === String(scope.scopeKey)) _verifiedStoreCache.delete(candidate);
+      }
+    }
+    _verifiedStoreCache.set(key, {
+      entries: (store.entries || []).map(entry => ({ ...entry })),
+      record: store.record || (store.revision != null ? { revision: store.revision } : null),
+      missing: !!(store.missing || store.verification?.reason === 'store-missing'),
+      updated_at: String(store.updated_at || ''),
+      revision: store.revision ?? null,
+      loadFailed: false,
+      verification: store.verification || { ok: true },
+      verifiedAt: Date.now(),
+    });
+  }
+
+  function _peekVerifiedStore(provider, scope) {
+    return _verifiedStoreCache.get(_storeCacheKey(provider, scope)) || null;
+  }
+
+  async function _readStore(provider, scope, { remember = true } = {}) {
+    const generation = _lockStoreGeneration;
+    const key = _storeCacheKey(provider, scope);
+    const publish = store => {
+      if (remember && generation === _lockStoreGeneration && key === _storeCacheKey(provider, scope)) {
+        _rememberVerifiedStore(provider, scope, store);
+      }
+      return store;
+    };
     const { data, found, revision, loadFailed } = await _readRawStoreData(provider, scope);
     if (!found) {
-      return {
+      const missingStore = {
         entries: [],
+        record: null,
+        missing: !loadFailed,
         updated_at: '',
         revision: revision ?? null,
         loadFailed: !!loadFailed,
@@ -291,6 +392,7 @@
           ? { ok: false, reason: 'store-unavailable' }
           : { ok: true, skipped: true, reason: 'store-missing' },
       };
+      return publish(missingStore);
     }
     const entries = (Array.isArray(data?.entries) ? data.entries : []).map(_cleanEntry).filter(Boolean);
     const payload = { entries, updated_at: String(data?.updated_at || '') };
@@ -298,7 +400,108 @@
       ? { managementAdapter: scope.adapter, skipLegacyFallback: !scope.isConnectedRootScope }
       : undefined;
     const verification = await window.MeldexKnowledgeSignature?.verify?.(provider, SIGNATURE_SCOPE, payload, verifyOptions).catch(err => ({ ok: false, error: err?.message || String(err) }));
-    return { ...payload, revision: revision ?? null, loadFailed: !!loadFailed, verification };
+    const loadedStore = {
+      ...payload,
+      record: revision != null ? { revision, payload } : { payload },
+      missing: false,
+      revision: revision ?? null,
+      loadFailed: !!loadFailed,
+      verification,
+    };
+    return publish(loadedStore);
+  }
+
+  async function _readVerifiedStore(provider, scope) {
+    const key = _storeCacheKey(provider, scope);
+    const cached = _verifiedStoreCache.get(key);
+    if (cached) return cached;
+    if (_verifiedStoreInflight.has(key)) return _verifiedStoreInflight.get(key);
+    const generation = _lockStoreGeneration;
+    const pending = _readStore(provider, scope, { remember: false }).then(store => {
+      if (key !== _storeCacheKey(provider, scope)) return { entries: [], loadFailed: true };
+      if (generation !== _lockStoreGeneration) {
+        if (_verifiedStoreInflight.get(key) === pending) _verifiedStoreInflight.delete(key);
+        return _readVerifiedStore(provider, scope);
+      }
+      _rememberVerifiedStore(provider, scope, store);
+      return store;
+    }).finally(() => {
+      if (_verifiedStoreInflight.get(key) === pending) _verifiedStoreInflight.delete(key);
+    });
+    _verifiedStoreInflight.set(key, pending);
+    return pending;
+  }
+
+  async function _readLockScopeDelta(scope, previousCursor) {
+    let cursor = previousCursor || '';
+    let changedHeader = null;
+    for (;;) {
+      const page = await scope.adapter.listDocumentHeaders(window.MeldexSystemStorage.SystemStorageKind.EDIT_LOCKS, {
+        ...(cursor ? { cursor } : {}), limit: 2000, includeRemoved: true,
+      });
+      for (const header of page?.entries || []) {
+        if (header.documentId === STORE_DOCUMENT_ID) changedHeader = header;
+      }
+      if (page?.complete) return { cursor: page.cursor, changedHeader };
+      if (!page?.cursor || page.cursor === cursor) throw new Error('編集ロック一覧のカーソルを更新できません');
+      cursor = page.cursor;
+    }
+  }
+
+  function _watchDropboxLockScopes(provider, scopes, warmup) {
+    const watched = scopes.filter(scope => typeof scope?.adapter?.listDocumentHeaders === 'function');
+    if (!watched.length || typeof window.setTimeout !== 'function') return;
+    const cursors = new Map();
+    const active = () => _warmedProviders.get(provider) === warmup;
+    const schedule = () => { if (active()) window.setTimeout(poll, 30000); };
+    async function poll() {
+      if (!active()) return;
+      if (window.document?.hidden || window.navigator?.onLine === false) { schedule(); return; }
+      let verifiedChange = false;
+      for (const scope of watched) {
+        if (!active()) return;
+        const key = scope.scopeKey;
+        const cursor = cursors.get(key) || '';
+        try {
+          const delta = await _readLockScopeDelta(scope, cursor);
+          if (!active()) return;
+          cursors.set(key, delta.cursor);
+          const cached = _peekVerifiedStore(provider, scope);
+          const header = delta.changedHeader;
+          if (!cached || (header && (header.deleted ? !cached.missing : header.revision !== cached.revision))
+              || (!cursor && !header && !cached.missing)) {
+            invalidateCache(key);
+            const store = await _readVerifiedStore(provider, scope);
+            verifiedChange ||= _isStoreCacheable(store);
+          }
+        } catch {
+          // An expired cursor restarts from a full list on the next tick.
+          cursors.delete(key);
+        }
+      }
+      if (active() && verifiedChange && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('meldex:verified-file-lock-store-changed'));
+      }
+      schedule();
+    }
+    schedule();
+  }
+
+  function warmDropboxWorkspace(provider) {
+    const key = JSON.stringify([_currentAccountId(), provider.getVaultPath()]);
+    if (_warmedProviders.get(provider)?.key === key) return;
+    const warmup = { key };
+    _warmedProviders.set(provider, warmup);
+    (async () => {
+      const scopes = (await _allScopes(provider)) || [null];
+      for (const scope of scopes) {
+        if (_warmedProviders.get(provider) !== warmup) return;
+        await _readVerifiedStore(provider, scope);
+      }
+      if (_warmedProviders.get(provider) === warmup) _watchDropboxLockScopes(provider, scopes, warmup);
+    })().catch(() => {
+      if (_warmedProviders.get(provider) === warmup) _warmedProviders.delete(provider);
+    });
   }
 
   // スコープを解決できない場合(台帳破損等)も読取は継続する(旧パスのみ)。
@@ -311,12 +514,10 @@
     } catch {
       scope = null;
     }
-    // One guarded mutation may check several paths in the same scope against
-    // one fresh read. The map never outlives that single guard call.
-    if (!storeReads) return { scope, store: await _readStore(provider, scope) };
+    if (!storeReads) return { scope, store: await _readVerifiedStore(provider, scope) };
     const key = scope ? String(scope.scopeKey || '') : '';
-    if (!key && scope) return { scope, store: await _readStore(provider, scope) };
-    if (!storeReads.has(key)) storeReads.set(key, _readStore(provider, scope));
+    if (!key && scope) return { scope, store: await _readVerifiedStore(provider, scope) };
+    if (!storeReads.has(key)) storeReads.set(key, _readVerifiedStore(provider, scope));
     return { scope, store: await storeReads.get(key) };
   }
 
@@ -358,10 +559,21 @@
     };
     // CAS付き全置換: 読取時のrevision(未作成ならnull=create-only)を期待値に
     // して保存し、読取と保存の間の他クライアント更新を黙って上書きしない。
-    await scope.adapter.save(window.MeldexSystemStorage.SystemStorageKind.EDIT_LOCKS, STORE_DOCUMENT_ID, payload, {
+    const saved = await scope.adapter.save(window.MeldexSystemStorage.SystemStorageKind.EDIT_LOCKS, STORE_DOCUMENT_ID, payload, {
       expectedRevision: expectedRevision === undefined ? null : expectedRevision,
     });
+    invalidateCache(scope.scopeKey);
+    const generation = _lockStoreGeneration;
+    const key = _storeCacheKey(provider, scope);
     const signature = await _signStorePayload(provider, payload, scope);
+    if (generation === _lockStoreGeneration && key === _storeCacheKey(provider, scope)) _rememberVerifiedStore(provider, scope, {
+      ...payload,
+      record: saved || { revision: saved?.revision ?? null, payload },
+      missing: false,
+      revision: saved?.revision ?? null,
+      loadFailed: false,
+      verification: { ok: true, hmac: signature.hmac },
+    });
     if (audit) await window.MeldexKnowledgeSignature?.recordAudit?.(provider, 'file_lock', audit).catch(() => {});
     return { ...payload, signature };
   }
@@ -387,7 +599,7 @@
     return undefined;
   }
 
-  async function list(provider, query = '') {
+  async function list(provider, query = '', { reuseVerified = false } = {}) {
     let scopes = null;
     try {
       scopes = await _allScopes(provider);
@@ -398,7 +610,7 @@
     let verification = null;
     let failedVerification = null;
     for (const scope of scopes || [null]) {
-      const store = await _readStore(provider, scope);
+      const store = reuseVerified ? await _readVerifiedStore(provider, scope) : await _readStore(provider, scope);
       entries.push(...store.entries.map(entry => _localizedEntry(entry, scope)));
       if (!verification) verification = store.verification;
       if (!failedVerification && store.verification && store.verification.ok === false && !store.verification.skipped) {
@@ -420,14 +632,11 @@
     return { locked: !!entry, entry: localized, lock_reason: entry?.lock_reason || '', verification: store.verification };
   }
 
-  async function requireUnlocked(provider, path, options = {}) {
-    const localTarget = _normalizeFolderPath(path || options.path || '');
-    if (!localTarget || _isSystemExcluded(localTarget)) return { ok: true, locked: false };
-    const { scope, store } = await _readStoreForTarget(provider, localTarget, options.storeReads || null);
+  function _assertStoreReadableAndVerified(store, targetLabel) {
     if (store.loadFailed) {
       // ロック台帳を読めない間は「ロックなし」と断定できない(特に共有スコープ
       // では他メンバーの編集ロックを素通りさせない)。安全側で変更を拒否する。
-      const err = new Error('編集ロック情報を確認できないため変更できません: ' + localTarget);
+      const err = new Error('編集ロック情報を確認できないため変更できません: ' + targetLabel);
       err.status = 503;
       err.code = 'lock_store_unavailable';
       throw err;
@@ -437,6 +646,22 @@
       err.lock_verification = store.verification;
       throw err;
     }
+  }
+
+  async function _scopeHasAnyLocks(provider, targetPath, storeReads = null) {
+    const localTarget = _normalizeFolderPath(targetPath || '');
+    if (localTarget && _isSystemExcluded(localTarget)) return false;
+    const { store } = await _readStoreForTarget(provider, localTarget, storeReads);
+    _assertStoreReadableAndVerified(store, localTarget || '/');
+    return Array.isArray(store.entries) && store.entries.length > 0;
+  }
+
+  async function requireUnlocked(provider, path, options = {}) {
+    const localTarget = _normalizeFolderPath(path || options.path || '');
+    if (!localTarget || _isSystemExcluded(localTarget)) return { ok: true, locked: false };
+    const { scope, store } = await _readStoreForTarget(provider, localTarget, options.storeReads || null);
+    _assertStoreReadableAndVerified(store, localTarget);
+    if (!store.entries.length) return { ok: true, locked: false };
     const target = scope ? _canonicalForScope(scope, localTarget) : localTarget;
     const entry = _pathOrAncestorEntry(store.entries, target, scope)
       || (options.includeDescendants ? _descendantEntry(store.entries, target, scope) : null);
@@ -560,7 +785,7 @@
     await requireUnlocked(provider, destPath, { action: 'save-as-destination', includeDescendants: source.kind === 'directory' });
   }
 
-  async function _guardMove(provider, body) {
+  async function _guardMove(provider, body, sharedStoreReads = null) {
     const sourcePath = _normalizeFolderPath(body?.path || '');
     const destFolder = _normalizeFolderPath(body?.dest_folder || '');
     // Both listings are independent reads; the checks below keep their order.
@@ -568,7 +793,7 @@
       _resolveEntryHandle(provider, sourcePath), _resolveEntryHandle(provider, destFolder),
     ]);
     if (!source) return;
-    const storeReads = new Map();
+    const storeReads = sharedStoreReads || new Map();
     await requireUnlocked(provider, sourcePath, { action: 'move-source', includeDescendants: source.kind === 'directory', storeReads });
     if (!destEntry || destEntry.kind !== 'directory') return;
     // The move route uses this exact name when a conflict must fail.
@@ -578,16 +803,16 @@
     await requireUnlocked(provider, conflict.path, { action: 'move-destination', includeDescendants: source.kind === 'directory', storeReads });
   }
 
-  async function _guardConflictResolve(provider, body) {
+  async function _guardConflictResolve(provider, body, storeReads = null) {
     const conflictPath = _normalizeFolderPath(body?.conflict_path || '');
     const action = String(body?.action || '');
     if (!conflictPath || !_isDropboxConflictName(_basename(conflictPath))) return;
     const originalPath = _originalPathForConflict(conflictPath);
     if (action === 'keep_original') {
-      await requireUnlocked(provider, conflictPath, { action: 'conflict-remove' });
+      await requireUnlocked(provider, conflictPath, { action: 'conflict-remove', storeReads });
     } else if (action === 'keep_conflict') {
-      if (originalPath) await requireUnlocked(provider, originalPath, { action: 'conflict-apply' });
-      await requireUnlocked(provider, conflictPath, { action: 'conflict-remove' });
+      if (originalPath) await requireUnlocked(provider, originalPath, { action: 'conflict-apply', storeReads });
+      await requireUnlocked(provider, conflictPath, { action: 'conflict-remove', storeReads });
     }
   }
 
@@ -612,45 +837,69 @@
     ]);
     if (!guardedPaths.has(pathname)) return;
     const provider = await internals._requirePwaProvider('readwrite');
+    const storeReads = new Map();
     if (pathname === '/file' && (method === 'PUT' || method === 'POST')) {
-      await requireUnlocked(provider, url.searchParams.get('path') || '', { action: 'write' });
+      await requireUnlocked(provider, url.searchParams.get('path') || '', { action: 'write', storeReads });
     } else if (pathname === '/upload-file' && method === 'POST') {
-      await requireUnlocked(provider, await _uploadTargetPath(provider, url, body || {}), { action: 'upload' });
+      const targetDir = EMBEDDED_UPLOAD_SOURCES.has(String(body?.source || ''))
+        ? 'Meldexファイル'
+        : _normalizeFolderPath(url.searchParams.get('path') || body?.dir || '');
+      if (!await _scopeHasAnyLocks(provider, targetDir, storeReads)) return;
+      await requireUnlocked(provider, await _uploadTargetPath(provider, url, body || {}), { action: 'upload', storeReads });
     } else if (pathname === '/cloud/conflict-resolve' && method === 'POST') {
-      await _guardConflictResolve(provider, body || {});
+      await _guardConflictResolve(provider, body || {}, storeReads);
     } else if (pathname === '/outliner/add' && method === 'POST') {
-      await requireUnlocked(provider, body?.parent || '', { action: 'create' });
+      await requireUnlocked(provider, body?.parent || '', { action: 'create', storeReads });
     } else if (pathname === '/outliner/rename' && method === 'POST') {
+      const oldPath = _normalizeFolderPath(body?.old_path || '');
+      if (!oldPath || !await _scopeHasAnyLocks(provider, oldPath, storeReads)) return;
       await _guardRename(provider, body || {});
     } else if (pathname === '/outliner/delete' && method === 'POST') {
       const targetPath = _normalizeFolderPath(body?.path || '');
+      if (!targetPath || !await _scopeHasAnyLocks(provider, targetPath, storeReads)) return;
       const source = await _resolveEntryHandle(provider, targetPath);
-      await requireUnlocked(provider, targetPath, { action: 'delete', includeDescendants: source?.kind === 'directory' });
+      await requireUnlocked(provider, targetPath, { action: 'delete', includeDescendants: source?.kind === 'directory', storeReads });
     } else if (pathname === '/outliner/delete-batch' && method === 'POST') {
       const items = Array.isArray(body?.items) ? body.items : [];
       for (const item of items) {
         const targetPath = _normalizeFolderPath(item?.path || '');
-        if (!targetPath) continue;
+        if (!targetPath || !await _scopeHasAnyLocks(provider, targetPath, storeReads)) continue;
         const source = await _resolveEntryHandle(provider, targetPath);
-        await requireUnlocked(provider, targetPath, { action: 'delete', includeDescendants: source?.kind === 'directory' });
+        await requireUnlocked(provider, targetPath, { action: 'delete', includeDescendants: source?.kind === 'directory', storeReads });
       }
     } else if (pathname === '/outliner/restore' && method === 'POST') {
       await _guardOutlinerRestore(provider, body || {});
     } else if (pathname === '/outliner/duplicate' && method === 'POST') {
+      const sourcePath = _normalizeFolderPath(body?.path || '');
+      if (!sourcePath || !await _scopeHasAnyLocks(provider, sourcePath, storeReads)) return;
       await _guardDuplicate(provider, body || {});
     } else if (pathname === '/outliner/save-as' && method === 'POST') {
+      const sourcePath = _normalizeFolderPath(body?.path || '');
+      const destFolder = _normalizeFolderPath(body?.dest_folder || _dirname(sourcePath));
+      if (!sourcePath || !await _scopeHasAnyLocks(provider, destFolder, storeReads)) return;
       await _guardSaveAs(provider, body || {});
     } else if (pathname === '/outliner/move' && method === 'POST') {
-      await _guardMove(provider, body || {});
+      const sourcePath = _normalizeFolderPath(body?.path || '');
+      const destFolder = _normalizeFolderPath(body?.dest_folder || '');
+      const sourceHasLocks = sourcePath ? await _scopeHasAnyLocks(provider, sourcePath, storeReads) : false;
+      const destHasLocks = await _scopeHasAnyLocks(provider, destFolder, storeReads);
+      if (!sourceHasLocks && !destHasLocks) return;
+      await _guardMove(provider, body || {}, storeReads);
     } else if (pathname === '/outliner/move-batch' && method === 'POST') {
-      // まとめての移動は、1件ずつ同じ確認を通す（1件でもロック中なら要求ごと断る）
+      // まとめての移動は同じ storeReads を共有し、ロック0件スコープでは項目ごとの確認通信も省く
+      const destFolder = _normalizeFolderPath(body?.dest_folder || '');
+      const destHasLocks = await _scopeHasAnyLocks(provider, destFolder, storeReads);
       for (const item of Array.isArray(body?.items) ? body.items : []) {
-        await _guardMove(provider, { path: item?.path || '', dest_folder: body?.dest_folder || '' });
+        const sourcePath = _normalizeFolderPath(item?.path || '');
+        if (!sourcePath) continue;
+        const sourceHasLocks = await _scopeHasAnyLocks(provider, sourcePath, storeReads);
+        if (!sourceHasLocks && !destHasLocks) continue;
+        await _guardMove(provider, { path: sourcePath, dest_folder: destFolder }, storeReads);
       }
     } else if (pathname === '/version/restore' && method === 'POST') {
-      await requireUnlocked(provider, body?.path || '', { action: 'version-restore' });
+      await requireUnlocked(provider, body?.path || '', { action: 'version-restore', storeReads });
     } else if (pathname === '/version/restore-folder' && method === 'POST') {
-      await requireUnlocked(provider, body?.path || '', { action: 'folder-version-restore', includeDescendants: true });
+      await requireUnlocked(provider, body?.path || '', { action: 'folder-version-restore', includeDescendants: true, storeReads });
     } else if (pathname === '/trash/restore' && method === 'POST') {
       await _guardTrashRestore(provider, body || {});
     }
@@ -695,6 +944,7 @@
     const result = await _mutateLockStore(provider, scope, (store) => {
       const before = store.entries.length;
       const next = store.entries.filter(row => !_entryCanonicalForms(row, scope).some(form => form.toLowerCase() === target));
+      if (before === 0 && store.revision == null) return false;
       return {
         entries: next,
         audit: { action: 'unlock', path: localPath, removed: before - next.length },
@@ -805,7 +1055,7 @@
   }
 
   async function rewriteForPathMutation(provider, event = {}) {
-    if (!provider || !event) return;
+    if (!provider || !event || event.action === 'copy') return;
     const oldPath = _normalizeFolderPath(event.oldPath || event.path || '');
     const newPath = _normalizeFolderPath(event.newPath || '');
     if (!oldPath || (event.action !== 'delete' && !newPath)) return;
@@ -826,6 +1076,11 @@
       } catch {
         return;
       }
+    }
+    const cachedOld = _peekVerifiedStore(provider, oldScope);
+    if (cachedOld) {
+      const cachedPreview = _rewriteEntriesForMutation(cachedOld.entries, oldScope, event, canonicalOld, canonicalNew);
+      if (!cachedPreview.changed) return;
     }
     const audit = { action: 'path-mutation', path: oldPath, new_path: newPath, mutation: event.action || '' };
     if (!newScope || newScope.scopeKey === oldScope.scopeKey) {
@@ -857,7 +1112,9 @@
   handlers.push(async function _dropboxFileLockHandler({ method, body, url, pathname }) {
     if (pathname === '/file-lock' && method === 'GET') {
       const provider = await internals._requirePwaProvider('read');
-      return list(provider, url.searchParams.get('q') || url.searchParams.get('search') || '');
+      return list(provider, url.searchParams.get('q') || url.searchParams.get('search') || '', {
+        reuseVerified: url.searchParams.get('verified') === '1',
+      });
     }
     if (pathname === '/file-lock/check' && method === 'GET') {
       const provider = await internals._requirePwaProvider('read');
@@ -883,9 +1140,27 @@
 
   window.__MeldexPwaPathMutationHooks = window.__MeldexPwaPathMutationHooks || [];
   window.__MeldexPwaPathMutationHooks.push(async event => {
+    if (event?.action === 'copy') return;
     const provider = await internals._requirePwaProvider('readwrite').catch(() => null);
     if (provider) await rewriteForPathMutation(provider, event);
   });
+
+  for (const eventName of [
+    'meldex:dropbox-auth-session-changed',
+    'meldex:workspaces-changed',
+    'meldex:dropbox-registry-migrated',
+    'meldex:mode-changed',
+  ]) {
+    try {
+      window.addEventListener?.(eventName, (event) => {
+        invalidateCache(event?.detail?.scopeKey || '');
+        _warmedProviders = new WeakMap();
+      });
+    } catch {}
+  }
+  for (const eventName of ['meldex:dropbox-cursor-changed', 'meldex:dropbox-external-change']) {
+    window.addEventListener?.(eventName, event => invalidateCache(event?.detail?.scopeKey || ''));
+  }
 
   window.MeldexFileLockStore = {
     list,
@@ -897,6 +1172,8 @@
     releaseSystemLock,
     rewriteForPathMutation,
     guardMutationRequest,
+    warmDropboxWorkspace,
+    invalidateCache,
     reasonTemplates: REASON_TEMPLATES.slice(),
   };
 })();

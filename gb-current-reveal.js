@@ -195,16 +195,6 @@
     return _ensureSidebarOutlinerVisible();
   }
 
-  function _findTreeNode(path) {
-    const target = _normalizePath(path);
-    if (!target) return null;
-    for (const candidate of _candidateRevealPaths(target)) {
-      const node = _findTreeNodeExact(candidate);
-      if (node) return node;
-    }
-    return null;
-  }
-
   function _findTreeNodeExact(path) {
     const target = _normalizePath(path);
     if (!target) return null;
@@ -212,10 +202,27 @@
       const node = _findTreeNodeByPath(target);
       if (node && _isTreeNodeVisible(node)) return node;
     }
-    const nodes = document.querySelectorAll('#outliner-tree .tree-node, #body-home .tree-node, #sidebar .tree-node');
+    const nodes = document.querySelectorAll('#outliner-tree .tree-node, #body-home .tree-node, #body-workspaces .tree-node');
     for (const node of nodes) {
-      const nodePath = _normalizePath(node._nodeData?.path || node.dataset?.path || '');
-      if (nodePath === target && _isTreeNodeVisible(node)) return node;
+      const nodePath = _revealPathKey(node._nodeData?.path || node.dataset?.path || '');
+      if (nodePath === _revealPathKey(target) && _isTreeNodeVisible(node)) return node;
+    }
+    return _mountVirtualTreeNode(target, path);
+  }
+
+  // 子が多いフォルダ（仮想表示）では、見えている範囲の行しか作られていない。
+  // 対象が仮想表示の一覧に含まれていれば、その行までスクロールして作らせる。
+  function _mountVirtualTreeNode(target, rawPath) {
+    const render = window.GBOutlinerVirtualRender;
+    if (!render || typeof render.containerForPath !== 'function' || typeof render.ensureLogicalIndexMounted !== 'function') return null;
+    for (const key of [rawPath, target]) {
+      const owner = key && render.containerForPath(key);
+      const state = owner && owner._virtualState;
+      if (!state || !Array.isArray(state.flat)) continue;
+      const index = state.flat.findIndex(entry => entry && _normalizePath(entry.id || '') === target);
+      if (index < 0) continue;
+      const node = render.ensureLogicalIndexMounted(owner, index) || state.mountedByIndex?.get?.(index);
+      if (node && _isTreeNodeVisible(node)) return node;
     }
     return null;
   }
@@ -232,48 +239,31 @@
     return true;
   }
 
-  function _isAbsoluteRevealPath(path) {
-    const text = _normalizePath(path);
-    return /^[A-Za-z]:\//.test(text) || text.startsWith('/') || text.startsWith('//');
+  function _revealPathKey(path) {
+    const value = _normalizePath(path);
+    return /^[A-Za-z]:\/|^\/\//.test(value) ? value.toLowerCase() : value;
   }
 
   function _visibleRootPaths() {
-    const roots = [];
-    document.querySelectorAll('#outliner-tree > .tree-node, #body-home > .tree-node').forEach(node => {
-      const path = _normalizePath(node._nodeData?.path || node.dataset?.path || '');
-      if (path && !roots.includes(path)) roots.push(path);
-    });
-    return roots;
+    const roots = [...document.querySelectorAll('#outliner-tree > .tree-node, #body-workspaces .tree-node[data-workspace-id]')]
+      .filter(node => node._nodeData?._isRoot)
+      .map(node => _normalizePath(node._nodeData.path));
+    if (typeof _homeFolderPath === 'string' && _homeFolderPath) roots.push(_normalizePath(_homeFolderPath));
+    return roots.filter(Boolean);
   }
 
   function _candidateRevealPaths(path) {
-    const raw = _normalizePath(path);
-    if (!raw) return [];
-    const variants = [raw];
-    if (/\.md$/i.test(raw)) variants.push(raw.replace(/\.md$/i, ''));
-    const roots = _visibleRootPaths();
-    const out = [];
-    const add = value => {
-      const normalized = _normalizePath(value);
-      if (normalized && !out.includes(normalized)) out.push(normalized);
-    };
-    variants.forEach(add);
-    roots.forEach(root => {
-      const rootName = root.split('/').filter(Boolean).pop() || '';
-      variants.forEach(variant => {
-        if (!_isAbsoluteRevealPath(variant)) add(root + '/' + variant);
-        if (_isAbsoluteRevealPath(variant) && variant.startsWith(root + '/')) add(variant.slice(root.length + 1));
-        if (rootName && variant === rootName) add(root);
-        if (rootName && variant.startsWith(rootName + '/')) add(root + variant.slice(rootName.length));
-      });
-    });
-    return out;
+    return /\.md$/i.test(path) ? [path] : [path, path + '.md'];
   }
 
   function _pathPrefixes(path) {
-    const parts = _normalizePath(path).split('/').filter(Boolean);
-    const prefixes = [];
-    for (let i = 1; i <= parts.length; i++) prefixes.push(parts.slice(0, i).join('/'));
+    const root = _visibleRootPaths()
+      .filter(value => _revealPathKey(path).startsWith(_revealPathKey(value) + '/'))
+      .sort((a, b) => b.length - a.length)[0];
+    if (!root) return [];
+    const parts = path.slice(root.length + 1).split('/');
+    const prefixes = [root];
+    for (let i = 1; i < parts.length; i++) prefixes.push(root + '/' + parts.slice(0, i).join('/'));
     return prefixes;
   }
 
@@ -326,21 +316,6 @@
     return false;
   }
 
-  async function _expandTreeNodeAncestors(node) {
-    const ancestors = [];
-    let parent = node?.parentElement || null;
-    while (parent) {
-      const ancestor = parent.closest?.('.tree-node') || null;
-      if (!ancestor) break;
-      ancestors.push(ancestor);
-      parent = ancestor.parentElement;
-    }
-    ancestors.reverse();
-    for (const ancestor of ancestors) {
-      await _expandTreeNode(ancestor);
-    }
-  }
-
   async function _ensureHomeFolderForReveal(path) {
     const home = typeof _homeFolderPath === 'string' ? _normalizePath(_homeFolderPath) : '';
     const target = _normalizePath(path);
@@ -360,38 +335,50 @@
     }
   }
 
-  async function _expandTreeToPath(path) {
-    for (const candidate of _candidateRevealPaths(path)) {
-      let exact = _findTreeNodeExact(candidate);
-      if (exact) {
-        await _expandTreeNodeAncestors(exact);
-        return exact;
-      }
-      const prefixes = _pathPrefixes(candidate);
-      let start = 0;
-      for (let index = prefixes.length - 1; index >= 0; index--) {
-        if (_findTreeNodeExact(prefixes[index])) {
-          start = index;
-          break;
-        }
-      }
-      for (const prefix of prefixes.slice(start)) {
-        const node = _findTreeNodeExact(prefix);
-        if (!node) continue;
-        await _expandTreeNode(node);
-        exact = _findTreeNodeExact(candidate);
-        if (exact) {
-          await _expandTreeNodeAncestors(exact);
-          return exact;
-        }
-      }
-      exact = _findTreeNodeExact(candidate);
-      if (exact) {
-        await _expandTreeNodeAncestors(exact);
-        return exact;
-      }
+  async function _expandTreeNodeAncestors(node) {
+    const ancestors = [];
+    for (let parent = node?.parentElement?.closest('.tree-node'); parent; parent = parent.parentElement?.closest('.tree-node')) {
+      ancestors.unshift(parent);
     }
-    return null;
+    for (const ancestor of ancestors) await _expandTreeNode(ancestor);
+  }
+
+  function _mountSkillRevealNode(path, container, root, target) {
+    if (!container || typeof createTreeNodeFromBrowse !== 'function' || !/(?:^|\/)_skills\//i.test(target)) return null;
+    const name = path.split('/').pop();
+    if (name !== '_skills' && !/(?:^|\/)_skills\//i.test(path)) return null;
+    const type = path === target ? 'page' : 'folder';
+    const node = createTreeNodeFromBrowse({ path, name, type }, root);
+    container.appendChild(node);
+    return node;
+  }
+
+  async function _expandTreeToPath(path) {
+    const findTarget = () => _findTreeNodeExact(path)
+      || (/\.md$/i.test(path) ? _findTreeNodeExact(path.slice(0, -3)) : null);
+    let target = findTarget();
+    const prefixes = _pathPrefixes(path);
+    const root = prefixes[0];
+    let start = prefixes.length - 1;
+    while (!target && start >= 0 && !_findTreeNodeExact(prefixes[start])) start--;
+    let container = start === -1 && typeof _homeFolderPath === 'string' && root === _homeFolderPath.replace(/\\/g, '/')
+      ? document.getElementById('body-home') : null;
+    let reachedParent = start === prefixes.length - 1 && start >= 0;
+    if (!target && (start >= 0 || container)) {
+      for (const prefix of prefixes.slice(Math.max(0, start))) {
+        if (container?.id === 'body-home' && prefix === root) continue;
+        const node = _findTreeNodeExact(prefix) || _mountSkillRevealNode(prefix, container, root, path);
+        if (!node) { reachedParent = false; break; }
+        reachedParent = prefix === prefixes.at(-1);
+        await _expandTreeNode(node);
+        container = /(?:^|\/)_skills\//i.test(path) ? _nodeChildrenContainer(node) : null;
+        target = findTarget();
+        if (target) break;
+      }
+      if (reachedParent && container) target ||= _mountSkillRevealNode(path, container, root, path);
+    }
+    if (target) await _expandTreeNodeAncestors(target);
+    return target;
   }
 
   async function _ensureOutlinerLoadedIfEmpty() {
@@ -430,31 +417,34 @@
       return false;
     }
     await _ensureOutlinerLoadedIfEmpty();
-    await _ensureHomeFolderForReveal(path);
-    let expandedNode = await _expandTreeToPath(path);
-    if (!expandedNode && typeof refreshOutliner === 'function') {
-      // 新規作成や改名の直後は、表示中の枝がまだ古い場合がある。
-      // 同じ古い枝を待ち続ける前に、一度だけ現在の一覧を取得する。
+    const candidates = _candidateRevealPaths(path);
+    let target = candidates.find(candidate => _findTreeNodeExact(candidate));
+    if (!target) {
       try {
-        await refreshOutliner({ reason: 'reveal-missing-target' });
-        expandedNode = await _expandTreeToPath(path);
-      } catch (_) {}
+        const result = await apiPost('/paths/exist', { paths: candidates, include_resolved: true }, { silentError: true });
+        const candidate = candidates.find(value => result?.results?.[value]);
+        target = candidate ? _normalizePath(result.resolved_paths?.[candidate] || candidate) : '';
+      } catch {}
     }
+    if (!target) {
+      showStatus('フォルダツリーで表示できませんでした', true);
+      return false;
+    }
+    if (!document.body?.dataset?.cloudMode || document.body.dataset.cloudMode === 'desktop') {
+      const rootPath = _pathPrefixes(target)[0] || target;
+      const workspaceTree = document.getElementById('body-workspaces');
+      if (workspaceTree?.classList.contains('collapsed') && [...workspaceTree.querySelectorAll('.tree-node[data-workspace-id]')]
+          .some(node => _revealPathKey(node._nodeData?.path) === _revealPathKey(rootPath))) {
+        toggleSidebarSection('workspaces');
+      }
+    }
+    await _ensureHomeFolderForReveal(target);
+    const expandedNode = await _expandTreeToPath(target);
     if (expandedNode && _selectTreeNode(expandedNode, { preserveFocus: true })) {
       if (activeSnapshot?.paneId && typeof GBLayout !== 'undefined' && GBLayout.activePane !== activeSnapshot.paneId) {
         _restoreActivePane(activeSnapshot);
       }
       return true;
-    }
-    for (let i = 0; i < 30; i++) {
-      const node = _findTreeNode(path);
-      if (node && _selectTreeNode(node, { preserveFocus: true })) {
-        if (activeSnapshot?.paneId && typeof GBLayout !== 'undefined' && GBLayout.activePane !== activeSnapshot.paneId) {
-          _restoreActivePane(activeSnapshot);
-        }
-        return true;
-      }
-      await _sleep(100);
     }
     if (typeof showStatus === 'function') showStatus('フォルダツリーで表示できませんでした', true);
     return false;

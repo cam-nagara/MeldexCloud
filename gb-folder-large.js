@@ -439,16 +439,21 @@
         global.watchDesktopFolderChanges?.(st.path, st.watchToken, st.container, st.surface);
       }
     }
-    if (st.desktopWatchSelection) {
-      const { picked, untouched, version } = st.desktopWatchSelection;
-      st.desktopWatchSelection = null;
-      if (st.sel === untouched && st.sel.version === version) {
-        for (const item of items) {
-          if (_folderSameDesktopWatchItem(picked.get(item.path), item)) st.sel.picked.set(item.path, item);
-        }
-        if (st.sel.picked.size) {
-          selectionChanged(st, st.sel.picked.values().next().value);
-        }
+    const watch = st.desktopWatchSelection;
+    if (watch && (st.sel !== watch.sel || st.sel.version !== watch.version)) st.desktopWatchSelection = null;
+    else if (watch) {
+      // 外部の変更の後に届いたページ: 選んでいた項目が同じ名前のまま入れ替わっていたら、選択から外す。
+      // パスだけで選んだ項目（範囲選択で取り寄せた分。日時などを持たない）は、まだあることだけで残す。
+      let dropped = false;
+      for (const item of items) {
+        const previous = watch.picked.get(item.path);
+        if (!previous || !st.sel.picked.has(item.path)) continue;
+        if (previous.created && !_folderSameDesktopWatchItem(previous, item)) { st.sel.picked.delete(item.path); dropped = true; }
+        else st.sel.picked.set(item.path, item);
+      }
+      if (dropped) {
+        selectionChanged(st, st.sel.picked.size ? st.sel.picked.values().next().value : null);
+        watch.version = st.sel.version;
       }
     }
     evict(st);
@@ -798,13 +803,17 @@
     st.ratios.set(item.path, ratio);
     st.wfDirty = true;
     clearTimeout(st.ratioTimer);
-    st.ratioTimer = setTimeout(() => {
+    const refreshRatios = () => {
       if (!live(st) || st.mode !== 'waterfall' || !st.wfDirty) return;
       st.wfDirty = false;
       st.wfLayouts.clear();
       wfRecompute(st, true);
       st.winA = -1;
       sync(st, { reposition: true });
+    };
+    st.ratioTimer = setTimeout(() => {
+      if (typeof MeldexDnD !== 'undefined') MeldexDnD.afterDrag(refreshRatios);
+      else refreshRatios();
     }, 120);
   }
 
@@ -1136,8 +1145,9 @@
         }
         if (opts.reposition || !el.dataset.largePlaced) {
           el.dataset.largePlaced = '1';
-          el.style.left = block.x[i] + 'px';
-          el.style.top = y + 'px';
+          // 枠の内側余白（他の表示形式と同じ左右・上の余白）の内側に置く。見える範囲の計算も padTop を足した位置で行っている。
+          el.style.left = (m.padLeft + block.x[i]) + 'px';
+          el.style.top = (m.padTop + y) + 'px';
           el.style.width = m.cardW + 'px';
           el.style.height = block.h[i] + 'px';
           const thumb = el.querySelector(':scope > .fv-thumb');
@@ -1494,15 +1504,17 @@
     if (typeof state.onDone === 'function') state.onDone(!!(commit && state.moved));
   }
 
-  function paintSelection(st) {
+  function paintSelection(st, updateChecks = true) {
     st.cards.forEach((el, index) => {
       const selected = !el.inert && isSelected(st, index, el._folderItem);
       if (el.classList.contains('selected') !== selected) el.classList.toggle('selected', selected);
-      const check = el.querySelector('.fv-check');
-      if (check && check.checked !== selected) check.checked = selected;
+      if (updateChecks) {
+        const check = el.querySelector('.fv-check');
+        if (check && check.checked !== selected) check.checked = selected;
+      }
     });
     // 何かを選んでいる間は、すべての項目にチェックボックスを出す（gb-folder.part01.part02.js）
-    if (typeof _folderSyncSelectionMark === 'function') _folderSyncSelectionMark(st.container);
+    if (updateChecks && typeof _folderSyncSelectionMark === 'function') _folderSyncSelectionMark(st.container);
   }
 
   // 既存の処理（範囲ドラッグ・チェックボックスなど）がカードの選択表示を直接変えた分を取り込む
@@ -1645,7 +1657,7 @@
     selectionChanged(st, checked ? item : null);
   }
 
-  function selectOnly(item, el) {
+  function selectOnly(item, el, options) {
     const st = S;
     if (!st) return;
     const index = el ? indexOfCard(el) : -1;
@@ -1654,6 +1666,17 @@
     sel.picked.set(item.path, item);
     sel.anchor = index; sel.focus = index;
     st.sel = sel;
+    if (options?.deferDragEffects && typeof MeldexDnD !== 'undefined') {
+      _folderSelected = item;
+      _folderSelectedItems = [item];
+      st.lastAssigned = _folderSelectedItems;
+      paintSelection(st, false);
+      const onSurface = options.onSurface || (callback => callback());
+      MeldexDnD.afterDrag(() => onSurface(() => {
+        if (live(st) && S === st && st.sel === sel) selectionChanged(st, item);
+      }));
+      return;
+    }
     selectionChanged(st, item);
   }
 
@@ -1906,12 +1929,6 @@
   function applyExternalDelta(delta) {
     const st = S;
     if (!st || !active() || !delta || delta.path !== st.path) return false;
-    if (delta.reconcileDesktopSelection && !st.desktopWatchSelection) {
-      const picked = st.sel.picked;
-      st.sel = newSelection();
-      selectionChanged(st, null);
-      st.desktopWatchSelection = { picked, untouched: st.sel, version: st.sel.version };
-    }
     // A changed sort key can shift pages that did not contain that item.
     // Keep the current scroll and selection while the visible range reloads.
     st.generation += 1;
@@ -1921,7 +1938,39 @@
     st.wfLayouts.clear();
     st.folderCount = null;
     refresh();
+    if (delta.reconcileDesktopSelection) checkDesktopWatchSelection(st);
     return true;
+  }
+
+  // 外部の変更を受けた後の選択の確かめ。選択は捨てない（以前は一度空にして、取り直した見えているページに
+  // 載っている項目だけを選び直したため、画面外のページで選んでいた項目が選択から消えていた）。
+  // - 届いたページの項目: 同じ名前のまま中身が入れ替わった項目だけを外す（receivePage）
+  // - 画面外の項目: フォルダにまだあるかをパスの一覧で確かめ、無くなった項目だけを外す
+  // 確かめている間に利用者が選択を変えたら、確かめをやめる（変えた後の選択を優先する）。
+  function checkDesktopWatchSelection(st) {
+    const sel = st.sel;
+    st.desktopWatchSelection = null;
+    if (sel.all) { resolveAll(st); return; }
+    if (!sel.picked.size) return;
+    const watch = { sel, version: sel.version, picked: new Map(sel.picked) };
+    st.desktopWatchSelection = watch;
+    const current = () => live(st) && st.desktopWatchSelection === watch && st.sel === sel && sel.version === watch.version;
+    const present = new Set();
+    let complete = false;
+    resolvePaths(st, 0, Number.MAX_SAFE_INTEGER, stubs => {
+      if (!current()) return false;
+      for (let i = 0; i < stubs.length; i += 1) present.add(stubs[i].path);
+      if (stubs.length < PATHS_CHUNK) { complete = true; return false; }
+      return true;
+    }).then(() => {
+      if (!complete || !current()) return;
+      st.linked.forEach(item => { if (item && item.path) present.add(item.path); });
+      let dropped = false;
+      watch.picked.forEach((item, path) => { if (!present.has(path) && sel.picked.delete(path)) dropped = true; });
+      if (!dropped) return;
+      selectionChanged(st, sel.picked.size ? sel.picked.values().next().value : null);
+      watch.version = sel.version;
+    });
   }
 
   function debugState() {

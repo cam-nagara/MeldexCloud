@@ -205,19 +205,19 @@ async function _orphanRemovedNoteLines(prevMd, currMd, filePath) {
           console.warn('[note] 削除した行のコメントを切り離せませんでした', filePath, id, error);
         })
       ));
-    }
-    // Audit-P1 H-1: 保存完了後にコメントバッジキャッシュを無効化し、
-    // 現在開いているノートのバッジを再描画する。自動保存の 2 秒タイマー後に
-    // 3 秒 TTL キャッシュが効いて古いバッジが残ることを防ぐ。
-    if (typeof CommentBadges !== 'undefined' && filePath) {
-      try {
-        CommentBadges.invalidate(filePath);
-        const pc = document.getElementById('page-content');
-        if (pc && pc.dataset.path === filePath) {
-          CommentBadges.refreshNote(filePath, pc);
+      // Audit-P1 H-1 / M-034: 行IDが実際に削除されて孤児化が発生した時だけ
+      // コメントバッジキャッシュを無効化して再描画する（通常保存のたびに
+      // アノテート一覧を再取得しない）。
+      if (typeof CommentBadges !== 'undefined' && filePath) {
+        try {
+          CommentBadges.invalidate(filePath);
+          const pc = document.getElementById('page-content');
+          if (pc && pc.dataset.path === filePath) {
+            CommentBadges.refreshNote(filePath, pc);
+          }
+        } catch (error) {
+          console.warn('[note] コメント表示を更新できませんでした', filePath, error);
         }
-      } catch (error) {
-        console.warn('[note] コメント表示を更新できませんでした', filePath, error);
       }
     }
   } catch (error) {

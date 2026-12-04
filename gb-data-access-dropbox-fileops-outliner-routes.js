@@ -136,9 +136,26 @@
       if (window.MeldexProductionSchemaMigration?.isManagedEntryPath?.(oldPath)) {
         throw new Error('制作管理の管理リスト名はシート上のトピック名から変更してください');
       }
+      if (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(oldPath, provider)) {
+        throw Object.assign(new Error(`Dropboxの閲覧専用フォルダのため変更できません: ${oldPath}`), {
+          status: 403, httpStatus: 403, code: 'dropbox_read_only', meldexCode: 'dropbox_read_only',
+        });
+      }
+      const renameDropboxLock = typeof window.getItemDropboxLockInfo === 'function'
+        ? window.getItemDropboxLockInfo(oldPath, provider) : null;
+      if (renameDropboxLock?.dropbox_locked) {
+        const holder = renameDropboxLock.dropbox_lockholder ? `（ロック中: ${renameDropboxLock.dropbox_lockholder}）` : '';
+        throw Object.assign(new Error(`Dropbox上で他のユーザーがファイルをロックしているため変更できません${holder}: ${oldPath}`), {
+          status: 423, httpStatus: 423, code: 'dropbox_file_locked', meldexCode: 'dropbox_file_locked',
+          lockholder: renameDropboxLock.dropbox_lockholder,
+        });
+      }
       const titleHelper = window.GBPathUtils?.displayTitle;
       const source = await _resolveEntryHandle(provider, oldPath);
       if (!source) throw new Error(`見つかりません: ${oldPath}`);
+      const scenarioRename = source.kind !== 'directory' && ['scenario', 'scriptnote', 'form-app'].includes(body?.type);
+      let titleSnapshot = null;
+      let cachedTitleSourceText = null;
       // タイトル＝ファイル名（デスクトップ版の /api/outliner/rename と同じ規則）。
       // 使えない文字は置き換えたファイル名にし、元の表記は表示タイトルに残す。
       let titleOnly = false;
@@ -154,8 +171,13 @@
         if (!titleOnly) {
           const existingTitlePath = source.kind === 'directory' ? _joinPath(oldPath,_basename(oldPath)+'.md') : oldPath;
           let hadDisplayTitle = false;
-          if (source.kind !== 'directory' || await _pathExists(provider,existingTitlePath)) {
-            hadDisplayTitle = !!titleHelper.read(await provider.readText(existingTitlePath),existingTitlePath);
+          if (source.kind !== 'directory') {
+            titleSnapshot = await _readFileSnapshot(provider, oldPath, source, { includeIdentity: true });
+            cachedTitleSourceText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(titleSnapshot.bytes);
+            hadDisplayTitle = !!titleHelper.read(cachedTitleSourceText.replace(/^\uFEFF/, ''), existingTitlePath);
+          } else if (await _pathExists(provider,existingTitlePath)) {
+            cachedTitleSourceText = await provider.readText(existingTitlePath);
+            hadDisplayTitle = !!titleHelper.read(cachedTitleSourceText,existingTitlePath);
           }
           keepDisplayTitle = hadDisplayTitle || displayName !== fileName;
         }
@@ -167,23 +189,58 @@
         const loaded = await window.MeldexDataAccess.requestJson('/file?path='+encodeURIComponent(titlePath),{method:'GET'});
         const content = titleHelper.write(loaded.content,newName,titlePath,body?.type);
         const saved = await window.MeldexDataAccess.requestJson('/file?path='+encodeURIComponent(titlePath),{
-          method:'PUT',headers,body:{content,display_title:newName,if_match_etag:loaded.etag,transport_revision:loaded.transport_revision},
+          method:'PUT',headers,body:{content,base_content:loaded.content,display_title:newName,if_match_etag:loaded.etag,transport_revision:loaded.transport_revision},
         });
         return {...saved,ok:true,new_path:oldPath,new_name:newName,title_only:true,file_id:_fnvFileId(oldPath)};
       }
+      const recordRenameAlias = async (fromPath, toPath, isFolder, providerIdVal) => {
+        const alias = window.MeldexCloudPathAlias;
+        if (fromPath === toPath || !providerIdVal || typeof alias?.record !== 'function') return false;
+        try {
+          const result = await alias.record(provider, { oldPath: fromPath, newPath: toPath, providerId: providerIdVal, isFolder });
+          return result?.ok === true && result.unchanged !== true;
+        } catch (err) {
+          console.warn('[cloud-rename] 旧パス互換の記録に失敗しました', err);
+          return false;
+        }
+      };
+      const scheduleDeferredRenameReferences = async (fromPath, toPath, isFolder, aliasRecorded, relocateOpts) => {
+        const canDefer = fromPath !== toPath && aliasRecorded && !!globalThis.navigator?.locks?.request
+          && (isFolder || /\.(?:md|txt|mel-board|mel-scenario|mel-sheet|mel-form|mel-map|mel-timer|pdf|csv|png|jpe?g|gif|webp|bmp|svg|avif|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|flac)$/i.test(fromPath));
+        if (!canDefer) return null;
+        const scope = await window.MeldexCloudCopyOperationJournal?.scope?.(provider, 'cloud-file-move').catch(() => '') || _dirname(toPath);
+        const refLockName = `meldex:cloud-move-reference:${scope}`;
+        const running = globalThis.navigator.locks.request(refLockName, { mode: 'exclusive' }, async () => {
+          try {
+            const tailRelocate = await _relocateReferences(provider, fromPath, toPath, isFolder, { ...relocateOpts, pathAliases: true });
+            if (tailRelocate?.rewritten_count > 0 && typeof window.handleRelocateResponse === 'function') {
+              try { window.handleRelocateResponse({ relocate: tailRelocate }); } catch (_) {}
+            }
+          } catch (err) {
+            console.warn('[cloud-rename] 名前変更後の参照更新に失敗しました', err);
+          }
+        });
+        const tracked = window.__MeldexCloudMoveTails || (window.__MeldexCloudMoveTails = new Set());
+        tracked.add(running);
+        running.finally(() => tracked.delete(running));
+        return { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
+      };
       const parentPath = _dirname(oldPath);
       const sourceName = _basename(oldPath);
       if (source.kind === 'directory') {
         const newPath = _joinPath(parentPath, newName);
         if (newPath !== oldPath && await _pathExists(provider, newPath)) throw new Error(`既に存在: ${newName}`);
-        const annotationPlan = newPath !== oldPath
+        const canDeferPrePlan = newPath !== oldPath && !!globalThis.navigator?.locks?.request && typeof window.MeldexCloudPathAlias?.record === 'function';
+        const annotationPlan = newPath !== oldPath && !canDeferPrePlan
           ? await _prepareAnnotationsForPathMutation(provider, {
             action: 'rename', oldPath, newPath, isFolder: true,
-          }) : [];
+          }) : null;
         const warnings = [];
+        let folderProviderId = '';
         if (newPath !== oldPath) {
-          await _moveEntry(provider, oldPath, newPath);
-          await _runPostMutationStep(warnings, 'version-history', () => _relocateVersionHistory(provider, oldPath, newPath, true));
+          const receipt = await _moveEntry(provider, oldPath, newPath, { returnReceipt: true });
+          folderProviderId = String(receipt?.metadata?.id || source.handle?.providerId || '');
+          await _runPostMutationStep(warnings, 'version-history', () => _relocateVersionHistory(provider, oldPath, newPath, true, { providerId: folderProviderId }));
           await _runPostMutationStep(warnings, 'csv-sidecars', () => (
             _relocateCsvSidecars(provider, oldPath, newPath, true, false)
           ));
@@ -191,12 +248,20 @@
         await _runPostMutationStep(warnings, 'folder-note', async () => {
           const oldNotePath = _joinPath(newPath, sourceName + '.md');
           const newNotePath = _joinPath(newPath, newName + '.md');
+          let movedFolderNote = false;
           if (await _pathExists(provider, oldNotePath) && !await _pathExists(provider, newNotePath)) {
             await _moveEntry(provider, oldNotePath, newNotePath);
+            movedFolderNote = true;
             await _runPostMutationStep(warnings, 'folder-note-version-history', () => _relocateVersionHistory(provider, _joinPath(oldPath, sourceName + '.md'), newNotePath, false));
           }
-          if (keepDisplayTitle && await _pathExists(provider, newNotePath)) {
-            await provider.writeText(newNotePath, titleHelper.write(await provider.readText(newNotePath), displayName, newNotePath, body?.type));
+          if (keepDisplayTitle && (movedFolderNote || await _pathExists(provider, newNotePath))) {
+            const snapshot = await _readFileSnapshot(provider, newNotePath);
+            const baseNoteText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(snapshot.bytes);
+            const nextNoteText = titleHelper.write(baseNoteText, displayName, newNotePath, body?.type);
+            if (nextNoteText !== baseNoteText) {
+              if (!snapshot.etag) throw new Error('題名の保存に必要な版の確認ができません');
+              await provider.uploadBytesConditional(newNotePath, new TextEncoder().encode(nextNoteText), snapshot.etag);
+            }
           }
         });
         await _runPostMutationStep(warnings, 'stored-paths', () => (
@@ -208,80 +273,115 @@
         await _runPostMutationStep(warnings, 'annotations', () => _updateAnnotationsForPathMutation(provider, {
           action: 'rename', oldPath, newPath, isFolder: true, annotationPlan,
         }));
-        let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
-        await _runPostMutationStep(warnings, 'references', async () => {
-          relocate = await _relocateReferences(provider, oldPath, newPath, true, { sameParentAliases: body?.type === 'database' });
-        });
-        return { ok: true, new_path: newPath, file_id: _fnvFileId(newPath), relocate, ..._resultWarnings(warnings) };
+        const deferredRelocate = !warnings.length
+          ? await scheduleDeferredRenameReferences(oldPath, newPath, true,
+            await recordRenameAlias(oldPath, newPath, true, folderProviderId), { sameParentAliases: body?.type === 'database' })
+          : null;
+        let relocate = deferredRelocate || { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
+        if (!deferredRelocate) {
+          await _runPostMutationStep(warnings, 'references', async () => {
+            relocate = await _relocateReferences(provider, oldPath, newPath, true, { sameParentAliases: body?.type === 'database' });
+          });
+        }
+        return {
+          ok: true, new_path: newPath, file_id: _fnvFileId(newPath), relocate,
+          ...(deferredRelocate ? { aftercare_pending: ['references'] } : {}),
+          ..._resultWarnings(warnings),
+        };
       }
       const split = _splitNameAndExt(sourceName);
       const nextPath = _joinPath(parentPath, newName + split.ext);
       if (nextPath !== oldPath && await _pathExists(provider, nextPath)) throw new Error(`既に存在: ${newName + split.ext}`);
-      const annotationPlan = nextPath !== oldPath
+      const canDeferPrePlan = nextPath !== oldPath && !!globalThis.navigator?.locks?.request && typeof window.MeldexCloudPathAlias?.record === 'function';
+      const annotationPlan = nextPath !== oldPath && !canDeferPrePlan
         ? await _prepareAnnotationsForPathMutation(provider, {
           action: 'rename', oldPath, newPath: nextPath, isFolder: false,
-        }) : [];
+        }) : null;
       // Forms also store their name inside JSON. Use the same conditional write
       // and rollback as scenarios, preserving the document ID and all other fields.
-      const scenarioRename = ['scenario', 'scriptnote', 'form-app'].includes(body?.type);
-      let scenarioSnapshot = null;
-      let scenarioContent = '';
+      let renamedContent = null;
       if (scenarioRename) {
-        scenarioSnapshot = await _readFileSnapshot(provider, oldPath, source);
-        const original = new TextDecoder('utf-8', { ignoreBOM: true }).decode(scenarioSnapshot.bytes);
+        if (!titleSnapshot) titleSnapshot = await _readFileSnapshot(provider, oldPath, source, { includeIdentity: true });
+        const original = cachedTitleSourceText !== null
+          ? cachedTitleSourceText
+          : new TextDecoder('utf-8', { ignoreBOM: true }).decode(titleSnapshot.bytes);
         const bom = original.startsWith('\uFEFF') ? '\uFEFF' : '';
         const doc = JSON.parse(original.replace(/^\uFEFF/, ''));
         if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new Error(body?.type === 'form-app' ? 'フォーム文書の形式が不正です' : 'シナリオ文書の形式が不正です');
         const hasDisplayTitle = !!titleHelper?.read(original.replace(/^\uFEFF/, ''), oldPath);
         const desiredTitle = displayName || newName;
         if (doc.title === desiredTitle && (!hasDisplayTitle || doc.display_title === desiredTitle)) {
-          scenarioContent = original;
+          renamedContent = original;
         } else {
           doc.title = desiredTitle;
           if (hasDisplayTitle || keepDisplayTitle) doc.display_title = desiredTitle;
-          scenarioContent = bom + JSON.stringify(doc, null, 2);
+          renamedContent = bom + JSON.stringify(doc, null, 2);
         }
       }
-      if (split.ext === '.md' && String(body?.type || '') === 'page') {
-        const original = await provider.readText(oldPath);
-        const heading = displayName || newName;
-        // デスクトップ版（meldex_api_outliner の re.sub(r"^# .+", count=1)）と同じく、
-        // ファイル先頭が見出しの時だけ書き換える。以前は m フラグで本文中の最初の
-        // 「# 見出し」を探していたため、frontmatter付きノートの本文見出しを名前で
-        // 上書きしていた（実データ388件が該当）。
-        await provider.writeText(oldPath, original.replace(/^# .+/, () => '# ' + heading));
-      }
-      if (keepDisplayTitle && !scenarioRename) {
-        await provider.writeText(oldPath, titleHelper.write(await provider.readText(oldPath), displayName, oldPath, body?.type));
+      const needsPageHeadingCheck = split.ext === '.md' && String(body?.type || '') === 'page';
+      const needsDisplayTitleWrite = keepDisplayTitle && !scenarioRename && !!titleHelper;
+      if (needsPageHeadingCheck || needsDisplayTitleWrite) {
+        if (!titleSnapshot) titleSnapshot = await _readFileSnapshot(provider, oldPath, source, { includeIdentity: true });
+        const original = cachedTitleSourceText ?? new TextDecoder('utf-8', { ignoreBOM: true }).decode(titleSnapshot.bytes);
+        let updatedContent = original;
+        if (needsPageHeadingCheck) {
+          const heading = displayName || newName;
+          // デスクトップ版（meldex_api_outliner の re.sub(r"^# .+", count=1)）と同じく、
+          // ファイル先頭が見出しの時だけ書き換える。以前は m フラグで本文中の最初の
+          // 「# 見出し」を探していたため、frontmatter付きノートの本文見出しを名前で
+          // 上書きしていた（実データ388件が該当）。
+          updatedContent = original.replace(/^# .+/, () => '# ' + heading);
+        }
+        if (needsDisplayTitleWrite) {
+          updatedContent = titleHelper.write(updatedContent, displayName, oldPath, body?.type);
+        }
+        if (updatedContent !== original) {
+          renamedContent = updatedContent;
+        }
       }
       let renamedProviderId = '';
-      if (scenarioRename) {
-        await _commitScenarioRenameTitle(provider, oldPath, nextPath, scenarioSnapshot, scenarioContent,
-          path => _readFileSnapshot(provider, path));
-        renamedProviderId = scenarioSnapshot?.providerId || '';
+      let confirmedProviderId = '';
+      let renameMeta = null;
+      if (renamedContent !== null) {
+        renameMeta = await _commitScenarioRenameTitle(provider, oldPath, nextPath, titleSnapshot, renamedContent,
+          path => _readFileSnapshot(provider, path, null, { includeIdentity: true }));
+        confirmedProviderId = String(renameMeta?.id || '');
+        renamedProviderId = confirmedProviderId || String(titleSnapshot?.providerId || source.handle?.providerId || '');
       } else if (nextPath !== oldPath) {
-        const receipt = await _moveEntry(provider, oldPath, nextPath, { returnReceipt: true });
-        renamedProviderId = String(receipt?.metadata?.id || '');
+        const receipt = await _moveEntry(provider, oldPath, nextPath, { returnReceipt: true, createParent: false });
+        confirmedProviderId = String(receipt?.metadata?.id || '');
+        renamedProviderId = confirmedProviderId || String(source.handle?.providerId || '');
       }
       const warnings = [];
-      await _runPostMutationStep(warnings, 'version-history', () =>
-        _relocateVersionHistory(provider, oldPath, nextPath, false, { providerId: renamedProviderId }));
-      await _runPostMutationStep(warnings, 'csv-sidecar', () => (
-        _relocateCsvSidecars(provider, oldPath, nextPath, false, false)
-      ));
-      await _runPostMutationStep(warnings, 'stored-paths', () => (
-        typeof _rewriteStoredPathsForProvider === 'function'
-          ? _rewriteStoredPathsForProvider(provider, oldPath, nextPath, false)
-          : Promise.resolve(_rewriteStoredPaths(oldPath, nextPath, false))
-      ));
-      await _runPathMutationHooksSafe({ action: 'rename', oldPath, newPath: nextPath, isFolder: false }, warnings);
-      await _runPostMutationStep(warnings, 'annotations', () => _updateAnnotationsForPathMutation(provider, {
-        action: 'rename', oldPath, newPath: nextPath, isFolder: false, annotationPlan,
-      }));
-      let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
-      await _runPostMutationStep(warnings, 'references', async () => {
-        relocate = await _relocateReferences(provider, oldPath, nextPath, false, { sameParentAliases: body?.type === 'form-app' });
-      });
-      return { ok: true, new_path: nextPath, file_id: _fnvFileId(nextPath), relocate,
-        ...(scenarioRename ? { etag: await _fileEtag(provider, nextPath) } : {}), ..._resultWarnings(warnings) };
+      const renameEvent = { action: 'rename', oldPath, newPath: nextPath, isFolder: false };
+      // ファイルの改名は同じ親フォルダ内。各処理は別々の管理データを条件付きで更新する。
+      const [aliasRecorded] = await Promise.all([
+        recordRenameAlias(oldPath, nextPath, false, renamedProviderId),
+        _runPostMutationStep(warnings, 'version-history', () =>
+          _relocateVersionHistory(provider, oldPath, nextPath, false, { providerId: renamedProviderId })),
+        _runPostMutationStep(warnings, 'csv-sidecar', () => _relocateCsvSidecars(provider, oldPath, nextPath, false, false)),
+        _runPostMutationStep(warnings, 'stored-paths', () => (
+          typeof _rewriteStoredPathsForProvider === 'function'
+            ? _rewriteStoredPathsForProvider(provider, oldPath, nextPath, false)
+            : Promise.resolve(_rewriteStoredPaths(oldPath, nextPath, false))
+        )),
+        _runPathMutationHooksSafe({ ...renameEvent, ...(confirmedProviderId ? { providerId: confirmedProviderId } : {}) }, warnings),
+        _runPostMutationStep(warnings, 'annotations', () =>
+          _updateAnnotationsForPathMutation(provider, { ...renameEvent, annotationPlan })),
+      ]);
+      const deferredRelocate = !warnings.length
+        ? await scheduleDeferredRenameReferences(oldPath, nextPath, false, aliasRecorded, { sameParentAliases: body?.type === 'form-app' })
+        : null;
+      let relocate = deferredRelocate || { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
+      if (!deferredRelocate) {
+        await _runPostMutationStep(warnings, 'references', async () => {
+          relocate = await _relocateReferences(provider, oldPath, nextPath, false, { sameParentAliases: body?.type === 'form-app' });
+        });
+      }
+      return {
+        ok: true, new_path: nextPath, file_id: _fnvFileId(nextPath), relocate,
+        ...(deferredRelocate ? { aftercare_pending: ['references'] } : {}),
+        ...(scenarioRename ? { etag: await _fileEtag(provider, nextPath, null, renameMeta) } : {}),
+        ..._resultWarnings(warnings),
+      };
     }

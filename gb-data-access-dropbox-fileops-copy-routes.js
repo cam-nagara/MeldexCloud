@@ -44,6 +44,47 @@
       return result;
     }
 
+    async function _allocateUniqueCopyDest(provider, destFolder, baseStem, ext, isFile, { alwaysSuffixCopy = false, takenSet = null, rejectConflict = false } = {}) {
+      const folder = _normalizeFolderPath(destFolder);
+      let taken = takenSet;
+      if (!taken && typeof provider?.listEntries === 'function' && _supportsDirectContentHashCopy(provider)) {
+        try {
+          const rows = await provider.listEntries(folder);
+          taken = new Set((Array.isArray(rows) ? rows : []).map(r => String(r?.name || '').toLowerCase()));
+        } catch (_) {
+          taken = null;
+        }
+      }
+      const makeName = counter => {
+        if (!alwaysSuffixCopy && counter === 1) return isFile ? `${baseStem}${ext}` : baseStem;
+        const suffix = alwaysSuffixCopy
+          ? (counter === 1 ? '_copy' : `_copy${counter}`)
+          : `_${counter}`;
+        return isFile ? `${baseStem}${suffix}${ext}` : `${baseStem}${suffix}`;
+      };
+      if (taken) {
+        let destName = makeName(1);
+        if (rejectConflict && taken.has(destName.toLowerCase())) {
+          throw Object.assign(new Error(`既に存在します: ${destName}`), { status: 409 });
+        }
+        for (let counter = 2; taken.has(destName.toLowerCase()); counter += 1) {
+          destName = makeName(counter);
+        }
+        taken.add(destName.toLowerCase());
+        return { destName, destPath: _joinPath(folder, destName) };
+      }
+      let destName = makeName(1);
+      let destPath = _joinPath(folder, destName);
+      if (rejectConflict && await _freshPathExists(provider, destPath)) {
+        throw Object.assign(new Error(`既に存在します: ${destName}`), { status: 409 });
+      }
+      for (let counter = 2; await _freshPathExists(provider, destPath); counter += 1) {
+        destName = makeName(counter);
+        destPath = _joinPath(folder, destName);
+      }
+      return { destName, destPath };
+    }
+
     async function runCloudIdentityCopyOperation(provider, operation, operationId, payload, source, chooseDestination, options = {}) {
       if (!operationId) throw Object.assign(new Error('operation_id は必須です'), { status: 400 });
       const journal = window.MeldexCloudCopyOperationJournal;
@@ -54,13 +95,23 @@
       }
       let formContent = null;
       const savedResult = await journal.withFlight(provider, operationId, operation, payload, async identity => {
+        // Direct file copies only read the destination listing at this point.
+        // A durable retry keeps its recorded path, even when this lookup fails.
+        const destinationLookup = source.kind === 'file' && _supportsDirectContentHashCopy(provider)
+          ? chooseDestination().then(destination => ({ destination }), error => ({ error })) : null;
         let record = await journal.load(provider, operationId, operation, payload, identity);
         if (record?.state === 'completed') return record.result;
         const resuming = !!record;
         let destPath = String(record?.intent?.destination || '');
         let destName = _basename(destPath);
         if (!record) {
-          ({ destPath, destName } = await chooseDestination());
+          if (destinationLookup) {
+            const lookup = await destinationLookup;
+            if (!lookup.destination) throw lookup.error;
+            ({ destPath, destName } = lookup.destination);
+          } else {
+            ({ destPath, destName } = await chooseDestination());
+          }
           record = await journal.prepare(provider, operationId, operation, payload, {
             source: payload.path, destination: destPath, kind: source.kind,
             provider_id: '', provider_rev: '', manifest_digest: '', aftercare_completed: [],
@@ -74,7 +125,7 @@
         if (!destPath) throw new Error('prepared Cloudファイル操作の保存先が不正です');
         const proof = record.intent.publish_proof || null;
         const stagingPrefix = `.${_basename(destPath)}.meldex-copy-`;
-        const stagingCandidates = proof ? (await _freshDirectEntries(provider, _dirname(destPath)))
+        const stagingCandidates = proof?.staging_path ? (await _freshDirectEntries(provider, _dirname(destPath)))
           .map(entry => _joinPath(_dirname(destPath), entry.name))
           .filter(path => _basename(path).startsWith(stagingPrefix) && _basename(path).endsWith('.tmp')
             && path === proof.staging_path) : [];
@@ -110,6 +161,9 @@
         let ownership = destinationExists || stagingCandidates.length === 1
           ? await _providerObjectIdentity(provider, destPath, null).catch(() => null) : null;
         const ownershipComplete = ownership?.id && (source.kind === 'directory' || ownership?.rev);
+        let claimPublishedSnapshots = null;
+        let claimPublishedImageMeta = null;
+        let claimManifestEntries = null;
         if (ownershipComplete && !record.intent.provider_id && proof) {
           const freshProof = source.kind === 'directory'
             ? await _cloudFolderIdentityProof(provider, destPath)
@@ -146,7 +200,15 @@
               provider, payload.path, destPath, source.kind, {
                 includeFormContent: options.includeFormContent === true,
                 persistPublishProof: async publishProof => {
-                  record.intent = { ...record.intent, publish_proof: publishProof };
+                  record.intent = {
+                    ...record.intent,
+                    publish_proof: publishProof,
+                    ...(publishProof?.direct_publish ? {
+                      provider_id: String(publishProof.provider_id || ''),
+                      provider_rev: String(publishProof.provider_rev || ''),
+                      manifest_digest: String(publishProof.manifest_digest || ''),
+                    } : {}),
+                  };
                   await journal.updateIntent(provider, operationId, operation, payload, record.intent);
                 },
               },
@@ -161,6 +223,9 @@
           }
           ownership = transaction.ownership;
           formContent = transaction.form_content || null;
+          claimPublishedSnapshots = transaction.publishedSnapshots || null;
+          claimPublishedImageMeta = transaction.publishedImageMeta || null;
+          claimManifestEntries = transaction.manifestEntries || null;
           if (!ownership?.id || (source.kind !== 'directory' && !ownership?.rev)) {
             throw new Error('Cloud複製先のprovider identityを確認できません');
           }
@@ -176,7 +241,7 @@
         const folderCheckpoint = source.kind === 'directory'
           ? () => _cloudFolderIdentityProof(provider, destPath) : null;
         if (folderCheckpoint && record.intent.manifest_digest
-            && !record.intent.aftercare_in_progress) {
+            && !record.intent.aftercare_in_progress && !claimManifestEntries) {
           const current = await folderCheckpoint();
           const expected = record.intent.aftercare_manifest_digest || record.intent.manifest_digest;
           if (current.manifest_digest !== expected) {
@@ -200,6 +265,9 @@
             ...(formContent ? { form_content: formContent } : {}),
           } }));
         } catch (error) { console.warn('[copy] 公開済みの表示通知に失敗', error); }
+        const coalesceAftercare = !folderCheckpoint
+          && typeof _supportsDirectContentHashCopy === 'function'
+          && _supportsDirectContentHashCopy(provider);
         record = await journal.runAftercare(provider, operationId, operation, payload, record, [
           { name: 'csv-sidecars', noop: source.kind !== 'directory' && !/\.csv$/i.test(payload.path), run: async () => _relocateCsvSidecars(
             provider, payload.path, destPath, source.kind === 'directory', true,
@@ -210,14 +278,21 @@
             isFolder: source.kind === 'directory', operationId,
           }) },
           { name: 'identity-claims', run: () => _claimPublishedCloudIdentities(
-            provider, destPath, source.kind,
+            provider, destPath, source.kind, {
+              publishedSnapshots: claimPublishedSnapshots,
+              publishedImageMeta: claimPublishedImageMeta,
+              manifestEntries: claimManifestEntries,
+            },
           ) },
-        ], folderCheckpoint);
+        ], folderCheckpoint, coalesceAftercare ? { coalesceCompletion: true } : null);
         const result = { ok: true, operation_id: operationId, new_path: destPath,
           new_name: source.kind === 'file' ? _splitNameAndExt(destName).stem : destName,
           provider_id: ownership.id, provider_rev: ownership.rev,
           manifest_digest: record.intent.manifest_digest || '' };
-        return journal.complete(provider, operationId, operation, payload, result);
+        return journal.complete(
+          provider, operationId, operation, payload, result,
+          ...(coalesceAftercare ? [record.intent] : []),
+        );
       });
       // Keep document bytes out of the durable journal; this is a transient response.
       return formContent ? { ...savedResult, form_content: formContent } : savedResult;
@@ -225,20 +300,25 @@
     if (pathname === '/outliner/duplicate' && method === 'POST') {
       const provider = await _requirePwaProvider('readwrite');
       const sourcePath = _normalizeFolderPath(body?.path || '');
+      const parentDir = _dirname(sourcePath);
+      if (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(parentDir, provider)) {
+        throw Object.assign(new Error(`Dropboxの閲覧専用フォルダのため複製を作成できません: ${parentDir || '/'}`), {
+          status: 403, httpStatus: 403, code: 'dropbox_read_only', meldexCode: 'dropbox_read_only',
+        });
+      }
       const source = await _resolveEntryHandle(provider, sourcePath);
       if (!source) throw new Error(`見つかりません: ${sourcePath}`);
       const operationId = String(body?.operation_id || '').trim();
       const payload = { path: sourcePath };
       return runCloudIdentityCopyOperation(provider, 'duplicate', operationId, payload, source, async () => {
         const sourceName = _basename(sourcePath); const sourceSplit = _splitNameAndExt(sourceName);
-        let destName = source.kind === 'file' ? `${sourceSplit.stem}_copy${sourceSplit.ext}` : `${sourceName}_copy`;
-        let destPath = _joinPath(_dirname(sourcePath), destName);
-        for (let counter = 2; await _freshPathExists(provider, destPath); counter += 1) {
-          destName = source.kind === 'file' ? `${sourceSplit.stem}_copy${counter}${sourceSplit.ext}` : `${sourceName}_copy${counter}`;
-          destPath = _joinPath(_dirname(sourcePath), destName);
-        }
-        await _directoryHandle(provider, _dirname(destPath), true);
-        return { destName, destPath };
+        const allocated = await _allocateUniqueCopyDest(
+          provider, parentDir, source.kind === 'file' ? sourceSplit.stem : sourceName,
+          source.kind === 'file' ? sourceSplit.ext : '', source.kind === 'file',
+          { alwaysSuffixCopy: true },
+        );
+        if (!_supportsDirectContentHashCopy(provider)) await _directoryHandle(provider, parentDir, true);
+        return allocated;
       }, { includeFormContent: body?.include_form_content === true });
     }
 
@@ -250,16 +330,316 @@
       const sourceName = _basename(sourcePath); const sourceSplit = _splitNameAndExt(sourceName);
       const newName = _validateItemName(String(body?.new_name || (source.kind === 'file' ? sourceSplit.stem : sourceName)).replace(/[\\/]/g, '').replace(/\.\./g, '').trim(), 'new_name');
       const destFolder = _normalizeFolderPath(body?.dest_folder || _dirname(sourcePath));
+      if (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(destFolder, provider)) {
+        throw Object.assign(new Error(`Dropboxの閲覧専用フォルダのため保存できません: ${destFolder || '/'}`), {
+          status: 403, httpStatus: 403, code: 'dropbox_read_only', meldexCode: 'dropbox_read_only',
+        });
+      }
       const operationId = String(body?.operation_id || '').trim();
       const payload = { path: sourcePath, new_name: newName, dest_folder: destFolder };
       return runCloudIdentityCopyOperation(provider, 'save-as', operationId, payload, source, async () => {
-        let destName = source.kind === 'file' ? newName + sourceSplit.ext : newName;
-        let destPath = _joinPath(destFolder, destName);
-        for (let counter = 2; await _freshPathExists(provider, destPath); counter += 1) {
-          destName = source.kind === 'file' ? `${newName}_${counter}${sourceSplit.ext}` : `${newName}_${counter}`;
-          destPath = _joinPath(destFolder, destName);
+        if (source.kind === 'directory' || !_supportsDirectContentHashCopy(provider)) {
+          await _directoryHandle(provider, destFolder, true);
         }
-        await _directoryHandle(provider, destFolder, true);
-        return { destName, destPath };
+        return _allocateUniqueCopyDest(
+          provider, destFolder, newName, source.kind === 'file' ? sourceSplit.ext : '',
+          source.kind === 'file', { alwaysSuffixCopy: false },
+        );
       });
+    }
+
+    if (pathname === '/outliner/copy-batch' && method === 'POST') {
+      signal?.throwIfAborted();
+      const provider = await _requirePwaProvider('readwrite');
+      const items = body?.items;
+      if (!Array.isArray(items) || !items.length || items.length > 100) {
+        throw Object.assign(new Error('複製する項目は1〜100件まで指定できます'), { status: 400 });
+      }
+      const hasExplicitDest = body?.dest_folder !== undefined && body?.dest_folder !== null;
+      const defaultDestFolder = hasExplicitDest ? _normalizeFolderPath(body.dest_folder) : null;
+      if (defaultDestFolder !== null && typeof window.isItemDropboxReadOnly === 'function'
+          && window.isItemDropboxReadOnly(defaultDestFolder, provider)) {
+        throw Object.assign(new Error(`Dropboxの閲覧専用フォルダのため複製できません: ${defaultDestFolder || '/'}`), {
+          status: 403, httpStatus: 403, code: 'dropbox_read_only', meldexCode: 'dropbox_read_only',
+        });
+      }
+      const rejectConflict = body?.conflict_policy === 'error';
+      const journal = window.MeldexCloudCopyOperationJournal;
+      if (!journal?.prepareBatch || !journal?.completeBatch) {
+        throw Object.assign(new Error('Cloud一括複製履歴を利用できません'), { status: 503 });
+      }
+      const newCopyOpId = () => (typeof globalThis.crypto?.randomUUID === 'function'
+        ? globalThis.crypto.randomUUID().replaceAll('-', '')
+        : `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`.padEnd(32, '0').slice(0, 32));
+      const results = new Array(items.length);
+      const takenByDestFolder = new Map();
+      const getTakenSet = async folder => {
+        const key = _normalizeFolderPath(folder);
+        if (takenByDestFolder.has(key)) return takenByDestFolder.get(key);
+        await _directoryHandle(provider, key, true);
+        let set = null;
+        if (typeof provider.listEntries === 'function') {
+          try {
+            const rows = await provider.listEntries(key);
+            set = new Set((Array.isArray(rows) ? rows : []).map(r => String(r?.name || '').toLowerCase()));
+          } catch (_) { set = null; }
+        }
+        takenByDestFolder.set(key, set);
+        return set;
+      };
+      // Warm source parent listings when >=2 items come from the same parent folder.
+      if (typeof provider.listEntries === 'function' && provider._metaCache instanceof Map) {
+        const missingSourceParents = new Map();
+        for (const item of items) {
+          const src = _normalizeFolderPath(item?.path || '');
+          if (src && !provider._metaCache.has(src)) {
+            const parent = _dirname(src);
+            missingSourceParents.set(parent, (missingSourceParents.get(parent) || 0) + 1);
+          }
+        }
+        await Promise.all(
+          [...missingSourceParents.entries()]
+            .filter(([, count]) => count >= 2)
+            .map(([parent]) => provider.listEntries(parent).catch(() => null)),
+        );
+      }
+      const resolvedItems = [];
+      const batchJournalEntries = [];
+      for (let index = 0; index < items.length; index += 1) {
+        const raw = items[index] || {};
+        const sourcePath = _normalizeFolderPath(raw.path || '');
+        if (!sourcePath) {
+          results[index] = { ok: false, path: raw.path || '', status: 400, detail: '複製元が指定されていません' };
+          continue;
+        }
+        const destFolder = raw.dest_folder !== undefined
+          ? _normalizeFolderPath(raw.dest_folder)
+          : (defaultDestFolder !== null ? defaultDestFolder : _dirname(sourcePath));
+        if (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(destFolder, provider)) {
+          results[index] = { ok: false, path: sourcePath, status: 403, detail: `Dropboxの閲覧専用フォルダのため複製できません: ${destFolder || '/'}` };
+          continue;
+        }
+        try {
+          const cachedMeta = provider._metaCache instanceof Map ? provider._metaCache.get(sourcePath) : null;
+          const source = cachedMeta
+            ? { kind: cachedMeta['.tag'] === 'folder' ? 'directory' : 'file', path: sourcePath }
+            : await _resolveEntryHandle(provider, sourcePath);
+          if (!source) throw Object.assign(new Error(`見つかりません: ${sourcePath}`), { status: 404 });
+          if (source.kind === 'directory' && (destFolder === sourcePath || destFolder.startsWith(sourcePath + '/'))) {
+            throw Object.assign(new Error('フォルダ自身の中には複製できません'), { status: 400 });
+          }
+          const operationId = String(raw.operation_id || newCopyOpId()).trim();
+          const sourceName = _basename(sourcePath);
+          const sourceSplit = _splitNameAndExt(sourceName);
+          const customStem = raw.new_name ? _validateItemName(String(raw.new_name).trim(), 'new_name') : '';
+          const sameFolder = destFolder === _dirname(sourcePath) && !customStem;
+          const takenSet = await getTakenSet(destFolder);
+          const { destName, destPath } = await _allocateUniqueCopyDest(
+            provider, destFolder,
+            customStem || (source.kind === 'file' ? sourceSplit.stem : sourceName),
+            source.kind === 'file' ? sourceSplit.ext : '',
+            source.kind === 'file',
+            { alwaysSuffixCopy: sameFolder, takenSet, rejectConflict },
+          );
+          const payload = { path: sourcePath, dest_folder: destFolder, ...(customStem ? { new_name: customStem } : {}) };
+          const intent = {
+            source: sourcePath, destination: destPath, kind: source.kind,
+            provider_id: '', provider_rev: '', manifest_digest: '', aftercare_completed: [],
+          };
+          batchJournalEntries.push({ operationId, payload, intent });
+          resolvedItems.push({ index, sourcePath, destFolder, destName, destPath, kind: source.kind, operationId, payload, intent });
+        } catch (prepErr) {
+          results[index] = {
+            ok: false, path: sourcePath, status: Number(prepErr?.status) || 500,
+            detail: prepErr?.message || '複製の準備に失敗しました',
+          };
+        }
+      }
+      if (!resolvedItems.length) {
+        const failed = results.filter(row => !row?.ok);
+        return { ok: false, results, failed };
+      }
+      const batchWriteSession = {};
+      const preparedBatch = await journal.prepareBatch(provider, 'copy-batch', batchJournalEntries, batchWriteSession);
+      const pendingItems = [];
+      const storeReads = new Map();
+      for (const item of resolvedItems) {
+        if (preparedBatch.completed.has(item.operationId)) {
+          results[item.index] = { ok: true, path: item.sourcePath, value: preparedBatch.completed.get(item.operationId) };
+          continue;
+        }
+        const stored = preparedBatch.prepared.get(item.operationId);
+        if (stored?.intent?.destination) {
+          item.destPath = String(stored.intent.destination);
+          item.destName = _basename(item.destPath);
+          item.intent = stored.intent;
+        }
+        try {
+          await window.MeldexFileLockStore?.requireUnlocked?.(provider, item.destPath, {
+            action: 'copy-destination', includeDescendants: item.kind === 'directory', storeReads,
+          });
+        } catch (error) {
+          results[item.index] = { ok: false, path: item.sourcePath, status: Number(error?.status) || 500,
+            detail: error?.message || '複製先の編集ロックを確認できません' };
+          continue;
+        }
+        pendingItems.push(item);
+      }
+      // Classify items into server-side batch copyable (binaries & plain folders) vs identity text/mixed folders.
+      const directBatchCalls = [];
+      const transactionItems = [];
+      const canBatchServerSide = _supportsDirectContentHashCopy(provider) && typeof provider.copyPathsBatch === 'function';
+      if (canBatchServerSide) {
+        await Promise.all(pendingItems.map(async item => {
+          if (item.kind === 'file') {
+            if (_isIdentityTextPath(item.destPath)) transactionItems.push(item);
+            else directBatchCalls.push(item);
+            return;
+          }
+          try {
+            const manifest = await _boundedCloudFolderManifest(provider, item.sourcePath);
+            if (manifest.some(row => row.kind !== 'directory' && _isIdentityTextPath(row.path))) {
+              transactionItems.push(item);
+            } else {
+              directBatchCalls.push(item);
+            }
+          } catch (manifestErr) {
+            item.earlyError = manifestErr;
+            transactionItems.push(item);
+          }
+        }));
+      } else {
+        transactionItems.push(...pendingItems);
+      }
+      const executed = new Map();
+      if (directBatchCalls.length === 1) {
+        transactionItems.push(directBatchCalls[0]);
+      } else if (directBatchCalls.length >= 2) {
+        const batchRows = await provider.copyPathsBatch(
+          directBatchCalls.map(item => ({ from_path: item.sourcePath, to_path: item.destPath })),
+          { autorename: false, createParent: false, perEntryAccessErrors: true },
+        );
+        await Promise.all(directBatchCalls.map(async (item, idx) => {
+          const row = batchRows[idx];
+          if (!row?.ok) {
+            executed.set(item.operationId, { ok: false, error: row?.error || new Error('一括コピーに失敗しました') });
+            return;
+          }
+          const ownership = _providerObjectRevision(row.metadata || null);
+          if (item.kind === 'directory') {
+            const proof = await _cloudFolderIdentityProof(provider, item.destPath, null, ownership);
+            const publishedImageMeta = new Map();
+            for (const entry of proof.manifest || []) {
+              if (entry.kind !== 'directory' && entry.meta && /\.(?:apng|jpe?g|png|webp)$/i.test(entry.path)) {
+                publishedImageMeta.set(entry.path, entry.meta);
+              }
+            }
+            executed.set(item.operationId, {
+              ok: true, ownership, manifest_digest: proof.manifest_digest,
+              publishedImageMeta, manifestEntries: proof.manifest,
+            });
+          } else {
+            executed.set(item.operationId, {
+              ok: true, ownership, manifest_digest: '',
+              publishedImageMeta: row.metadata ? new Map([[item.destPath, row.metadata]]) : null,
+            });
+          }
+        }));
+      }
+      let nextTx = 0;
+      const txWorker = async () => {
+        while (nextTx < transactionItems.length) {
+          const item = transactionItems[nextTx++];
+          if (item.earlyError) {
+            executed.set(item.operationId, { ok: false, error: item.earlyError });
+            continue;
+          }
+          try {
+            const tx = await _copyPathWithIdentityTransaction(provider, item.sourcePath, item.destPath, item.kind, {});
+            executed.set(item.operationId, {
+              ok: true,
+              ownership: tx.ownership,
+              manifest_digest: tx.manifest_digest || '',
+              publishedSnapshots: tx.publishedSnapshots || null,
+              publishedImageMeta: tx.publishedImageMeta || null,
+              manifestEntries: tx.manifestEntries || null,
+            });
+          } catch (txErr) {
+            executed.set(item.operationId, { ok: false, error: txErr });
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(6, transactionItems.length) }, txWorker));
+      const completionEntries = [];
+      let nextAftercare = 0;
+      const aftercareWorker = async () => {
+        while (nextAftercare < pendingItems.length) {
+          const item = pendingItems[nextAftercare++];
+          const outcome = executed.get(item.operationId);
+          if (!outcome?.ok) {
+            const err = outcome?.error;
+            results[item.index] = {
+              ok: false, path: item.sourcePath, status: Number(err?.status) || 500,
+              detail: err?.message || '複製に失敗しました',
+            };
+            continue;
+          }
+          window.dispatchEvent?.(new CustomEvent('meldex:copy-published', { detail: {
+            operation_id: item.operationId, source_path: item.sourcePath, new_path: item.destPath,
+            new_name: item.kind === 'file' ? _splitNameAndExt(item.destName).stem : item.destName,
+          } }));
+          try {
+            if (item.kind === 'directory' || /\.csv$/i.test(item.sourcePath)) {
+              await _relocateCsvSidecars(provider, item.sourcePath, item.destPath, item.kind === 'directory', true, {
+                destinationProviderId: item.kind === 'file' ? String(outcome.ownership?.id || '') : '',
+              });
+            }
+            await _runPathMutationHooks({
+              action: 'copy', oldPath: item.sourcePath, newPath: item.destPath,
+              isFolder: item.kind === 'directory', operationId: item.operationId,
+            });
+            await _claimPublishedCloudIdentities(provider, item.destPath, item.kind, {
+              publishedSnapshots: outcome.publishedSnapshots,
+              publishedImageMeta: outcome.publishedImageMeta,
+              manifestEntries: outcome.manifestEntries,
+            });
+            const value = {
+              ok: true,
+              operation_id: item.operationId,
+              new_path: item.destPath,
+              new_name: item.kind === 'file' ? _splitNameAndExt(item.destName).stem : item.destName,
+              provider_id: outcome.ownership.id,
+              provider_rev: outcome.ownership.rev,
+              manifest_digest: outcome.manifest_digest || '',
+            };
+            const finalIntent = {
+              ...item.intent,
+              provider_id: outcome.ownership.id,
+              provider_rev: outcome.ownership.rev,
+              manifest_digest: outcome.manifest_digest || '',
+              publish_proof: {
+                provider_id: outcome.ownership.id,
+                provider_rev: outcome.ownership.rev || '',
+                manifest_digest: outcome.manifest_digest || '',
+                direct_publish: true,
+              },
+              aftercare_required: ['csv-sidecars', 'path-mutation-hooks', 'identity-claims'],
+              aftercare_completed: ['csv-sidecars', 'path-mutation-hooks', 'identity-claims'],
+            };
+            completionEntries.push({ operationId: item.operationId, payload: item.payload, intent: finalIntent, result: value });
+            results[item.index] = { ok: true, path: item.sourcePath, value };
+          } catch (afterErr) {
+            results[item.index] = {
+              ok: false, path: item.sourcePath, status: Number(afterErr?.status) || 500,
+              detail: afterErr?.message || '複製後の関連データ更新に失敗しました',
+            };
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(6, pendingItems.length) }, aftercareWorker));
+      if (completionEntries.length) {
+        await journal.completeBatch(provider, 'copy-batch', completionEntries);
+      }
+      const failed = results.filter(row => !row?.ok);
+      return { ok: !failed.length, results, failed };
     }

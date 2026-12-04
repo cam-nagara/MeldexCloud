@@ -1,3 +1,115 @@
+
+function showOutlinerSortMenu(event) {
+  event?.preventDefault();
+  event?.stopPropagation();
+  closeTreeContextMenu();
+  const trigger = document.getElementById('btn-tree-sort');
+  if (!trigger) return;
+  const rect = trigger.getBoundingClientRect();
+  const zoom = parseFloat(document.documentElement.style.zoom) || 1;
+  const menu = _outlinerCreateContextMenu('フォルダツリーの並べ替え', rect.left / zoom, rect.bottom / zoom);
+  menu.dataset.e2eId = 'outliner-sort-menu';
+  const current = getSortSettings()._tree || { sort: 'manual', order: 'asc' };
+  getFolderSortOptions().forEach(option => {
+    const active = current.sort === option.sort && current.order === option.order;
+    const button = _outlinerAppendMenuItem(menu, {
+      label: option.label, checked: active, role: 'menuitemradio',
+      action: async () => {
+        closeTreeContextMenu();
+        const keys = [SORT_SETTINGS_KEY, MANUAL_ORDER_KEY];
+        const before = captureOutlinerSettingsHistory(keys);
+        const settings = getSortSettings();
+        Object.keys(settings).forEach(key => { settings[key] = { sort: option.sort, order: option.order }; });
+        settings._tree = { sort: option.sort, order: option.order };
+        localStorage.setItem(SORT_SETTINGS_KEY, JSON.stringify(settings));
+        if (typeof pushLocalStorageSettingsHistory === 'function') {
+          pushLocalStorageSettingsHistory('フォルダツリー: 並べ替え設定', before,
+            captureOutlinerSettingsHistory(keys), option.label, _refreshOutlinerSort);
+        }
+        await _refreshOutlinerSort();
+      },
+    });
+    button.dataset.sort = option.sort;
+    button.dataset.order = option.order;
+    button.setAttribute('aria-checked', active ? 'true' : 'false');
+  });
+  _outlinerPlaceContextMenu(menu);
+}
+
+function _showTreeAddMenu(x, y, nodeEl, nodeData) {
+  closeTreeContextMenu();
+  const menu = _outlinerCreateContextMenu('フォルダツリー新規作成', x, y);
+  // シートを選んでいるときは、シートの中に作れる「エントリ」を先頭に出す。
+  // ほかの項目はシートの中には作らず、シートと同じ階層に作る。
+  if (nodeData?.type === 'database' && nodeData.path) {
+    _outlinerAppendMenuItem(menu, {
+      label: 'トピック',
+      icon: 'plus',
+      action: async () => { closeTreeContextMenu(); await addSheetEntryAt(nodeData.path); },
+    });
+    _outlinerAppendMenuSeparator(menu);
+  }
+  _cloudPhase1CreateItems([['フォルダ','folder','folder'],['ノート','page','page'],['シナリオ','scriptnote','bookOpenText'],['シート','database','db'],['ボード','board','presentation'],['フォーム','form-app','clipboardList'],['マップ','map','map']]).forEach(([label,type,icon]) => {
+    _outlinerAppendMenuItem(menu, {
+      label,
+      icon,
+      action: async () => {
+        closeTreeContextMenu();
+        await addItemAt(getAddParentPath(nodeEl, nodeData, { insideTarget: true, itemType: type }), type, { anchorNode: nodeEl });
+      },
+    });
+  });
+  _outlinerPlaceContextMenu(menu);
+}
+
+// --- 右クリックメニュー ---
+function closeTreeContextMenu() {
+  _outlinerContextMenuOpenSeq += 1;
+  _outlinerContextMenuCleanups.forEach(cleanup => {
+    try { cleanup(); } catch {}
+  });
+  _outlinerContextMenuCleanups.clear();
+  document.querySelectorAll('.gb-context-menu').forEach(el => {
+    if (!el.parentElement?.closest?.('.gb-context-menu')) el.remove();
+  });
+}
+
+// gb-path-utils.js（window.GBPathUtils）へ委譲。未ロード時は同等ロジックへフォールバックする。
+function _outlinerPathIsAbsolute(path) {
+  if (window.GBPathUtils?.isAbsolute) return window.GBPathUtils.isAbsolute(path);
+  const value = String(path || '');
+  return /^[a-zA-Z]:[\\/]/.test(value) || /^[/\\]{2}/.test(value) || value.startsWith('/');
+}
+
+function _outlinerJoinPath(base, rel) {
+  if (window.GBPathUtils?.join) return window.GBPathUtils.join(base, rel);
+  const left = String(base || '').replace(/[\\/]+$/, '');
+  const right = String(rel || '').replace(/^[\\/]+/, '');
+  if (!left) return right;
+  if (!right) return left;
+  return left + '/' + right;
+}
+
+function _outlinerNativeClipboardPath(path) {
+  if (window.GBPathUtils?.toNativeClipboard) return window.GBPathUtils.toNativeClipboard(path);
+  const value = String(path || '');
+  if (/^[a-zA-Z]:[\\/]/.test(value)) return value.replace(/\//g, '\\');
+  if (/^[/\\]{2}/.test(value)) return '\\\\' + value.replace(/^[/\\]+/, '').replace(/\//g, '\\');
+  return value;
+}
+
+function _outlinerLocalCopyPath(nodeEl, nodeData) {
+  let path = String(nodeData?.path || '');
+  if (!path) return '';
+  if (!_outlinerPathIsAbsolute(path)) {
+    const rootNode = nodeEl?.closest?.('#outliner-tree > .tree-node');
+    const rootPath = rootNode?._nodeData?.path || '';
+    const base = nodeEl?.closest?.('#body-home') && _homeFolderPath
+      ? _homeFolderPath
+      : (rootPath || (typeof state !== 'undefined' ? state.vaultPath : ''));
+    if (base && _outlinerPathIsAbsolute(base)) path = _outlinerJoinPath(base, path);
+  }
+  return _outlinerNativeClipboardPath(path);
 }
 
 // フォルダツリーの右クリックからのコピー・切り取りの元（貼り付けの後に差分で反映するフォルダを決める）
@@ -304,7 +416,7 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
     addSep();
   }
   if (!isMulti && nodeData.path && !isEntity) {
-    const locked = isItemLocked(nodeData.path);
+    const locked = !!_fileLockEntryForPath(nodeData.path);
     const systemLocked = typeof isSystemLockedItem === 'function' && isSystemLockedItem(nodeData.path);
     const canEditLock = typeof isFileLockOwner === 'function' && isFileLockOwner();
     if (systemLocked) {
@@ -780,121 +892,9 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
     }
   }
 
-  // OSシェルメニューは取得済みなら表示前に組み込む。未取得（PowerShell起動で1秒前後）の
-  // 時はメニュー本体を待たせず即表示し、OS項目だけ表示後にメニュー下端へ追記する。
-  if (!_locked && nodeData.path && window.MeldexArchiveTools?.desktop()) {
-    const archiveItems = isMulti ? [...treeSelection.items].map(node => node._nodeData).filter(data => data?.path) : [nodeData];
-    window.MeldexArchiveTools.appendMenu(menu, archiveItems, closeTreeContextMenu);
-  }
-  const shellPath = !isMulti && nodeData.path && typeof appendShellVerbsToMenu === 'function' ? nodeData.path : '';
-  const shellReady = !!shellPath && typeof hasCachedShellVerbs === 'function' && hasCachedShellVerbs(shellPath);
-  if (shellReady) {
-    await appendShellVerbsToMenu(menu, shellPath, { editingLocked: _locked, beforeDisplay: true });
-  }
-  if (openSeq !== _outlinerContextMenuOpenSeq) return;
-  _outlinerPlaceContextMenu(menu);
-  if (shellPath && !shellReady) {
-    appendShellVerbsToMenu(menu, shellPath, { editingLocked: _locked }).catch(() => {});
-  }
-}
-
-// 追加先の親パスを決定
-// シートの中に入れてよいのはエントリだけ。ボードやノートの作成先としてシートが
-// 選ばれていた場合は、シート自身ではなくその親フォルダを作成先にする。
-function _outlinerContainerAcceptsItemType(nodeData, itemType) {
-  if (nodeData?.type !== 'database') return true;
-  return String(itemType || '') === 'entity';
-}
-
-// シートの中へ移動してよい項目か。規則の正本は gb-sheet-attachments.js
-// （デスクトップ版・クラウド版で共有するシートの共通規則）に置く。
-function _outlinerItemFitsInSheet(nodeData) {
-  return window.MeldexSheetAttachments?.itemFitsInSheet
-    ? window.MeldexSheetAttachments.itemFitsInSheet(nodeData)
-    : true;
-}
-
-function getAddParentPath(nodeEl, nodeData, options = {}) {
-  const isContainer = nodeData.type === 'folder'
-    || (nodeData.type === 'database' && _outlinerContainerAcceptsItemType(nodeData, options.itemType));
-  if (isContainer && options.insideTarget && nodeData.path) return nodeData.path;
-  if (nodeData._form_parent_path) {
-    const path = String(nodeData.path || '').replace(/\\/g, '/');
-    return path.slice(0, Math.max(0, path.lastIndexOf('/')));
-  }
-  if (nodeData._isRoot && nodeData.path) return nodeData.path;
-  if (isContainer) {
-    // フォルダ/DBが展開中ならその中、閉じているなら同階層
-    const toggle = nodeEl.querySelector('.tree-toggle');
-    if (toggle && toggle.dataset.expanded === 'true') return nodeData.path;
-  }
-  // ファイルやエントリ、閉じたフォルダ → 親フォルダのパス
-  const parentContainer = nodeEl.parentElement;
-  const parentNode = parentContainer?.closest('.tree-node');
-  if (parentNode && parentNode._nodeData) return parentNode._nodeData.path;
-  // ホーム内のルート直下ノード → ホームフォルダパスを返す
-  if (nodeEl.closest('#body-home') && _homeFolderPath) return _homeFolderPath;
-  return ''; // ソースフォルダルート
-}
-
-// 選択中の全ノードに色を適用
-function applyColorToSelection(color, targets = treeSelection.items) {
-  const before = captureOutlinerSettingsHistory([NODE_COLORS_KEY]);
-  const selected = [...targets].filter(node => node._nodeData);
-  if (!selected.length) return false;
-  const detail = selected
-    .map(nodeEl => nodeEl._nodeData?.path || nodeEl._nodeData?.name || '')
-    .filter(Boolean)
-    .join(', ');
-  const colors = getNodeColors();
-  selected.forEach(nodeEl => {
-    const path = nodeEl._nodeData.path;
-    if (!path) return;
-    const key = _pathToFileId(path) || path;
-    if (color) colors[key] = color;
-    else delete colors[key];
-  });
-  try {
-    if (selected.some(node => node._nodeData.path)) localStorage.setItem(NODE_COLORS_KEY, JSON.stringify(colors));
-  } catch (error) {
-    showStatus('色設定を保存できません。保存先を確認して再試行してください', true);
-    return false;
-  }
-  selected.forEach(nodeEl => {
-    const data = nodeEl._nodeData;
-    if (!data) return;
-    const row = nodeEl.querySelector('.tree-node-row');
-    if (row) applyNodeColor(row, color);
-  });
-  pushOutlinerSettingsHistory(
-    color ? 'フォルダツリー: 色設定' : 'フォルダツリー: 色リセット',
-    before,
-    detail,
-    [NODE_COLORS_KEY]
-  );
-  showStatus(color ? '色を設定しました' : '色をリセットしました');
-  return true;
-}
-
-/* ==============================
-   タイムアウト事後確認（作成・リネーム共通）
-   ============================== */
-// APIタイムアウト時のポーリング間隔。合計30秒で打ち切る
-const OUTLINER_POST_TIMEOUT_CONFIRM_DELAYS_MS = [2000, 4000, 8000, 16000];
-// 同一キーの事後確認ポーリングが二重に走らないようにする
-const _outlinerPostTimeoutConfirmInFlight = new Set();
-
-// E2Eから待機時間を短縮できるようにする（通常はundefinedで既定値）
-function _outlinerPostTimeoutConfirmDelays() {
-  const o = window.__outlinerPostTimeoutConfirmDelaysForE2E;
-  return (Array.isArray(o) && o.length) ? o : OUTLINER_POST_TIMEOUT_CONFIRM_DELAYS_MS;
-}
-
-// 親フォルダの一覧をフロントキャッシュを避けて取得する（root/sourceIdはcontextNodeElの祖先から推定）
-async function _outlinerFetchFolderListingForConfirm(parentPath, contextNodeEl, options = {}) {
-  const sourceId = contextNodeEl?._nodeData?.sourceId || '';
-  let rootPath = '';
-  let cur = contextNodeEl || null;
-  while (cur) {
-    if (cur._nodeData?._isRoot) { rootPath = cur._nodeData.path; break; }
-    cur = cur.parentElement ? cur.parentElement.closest('.tree-node') : null;
+  if (!isMulti && nodeData.path && window.MeldexRuntimeAdapter?.isDropboxMode?.()
+      && window.MeldexDropboxSharingDialog?.open) {
+    addSep();
+    addMenuItem('Dropboxの共有・権限設定...', () => {
+      closeTreeContextMenu();
+      window.MeldexDropboxSharingDialog.open(nodeData.path);

@@ -98,7 +98,15 @@
     }
   }
 
-  // OSシェルメニューは取得済みなら表示前に組み込む。未取得（PowerShell起動で1秒前後）の
+  if (!isMulti && nodeData.path && window.MeldexRuntimeAdapter?.isDropboxMode?.()
+      && window.MeldexDropboxSharingDialog?.open) {
+    addSep();
+    addMenuItem('Dropboxの共有・権限設定...', () => {
+      closeTreeContextMenu();
+      window.MeldexDropboxSharingDialog.open(nodeData.path);
+    }, null, 'share2');
+  }
+  // OSシェルメニューは取得済みなら表示前に組み込む。未取得の
   // 時はメニュー本体を待たせず即表示し、OS項目だけ表示後にメニュー下端へ追記する。
   if (!_locked && nodeData.path && window.MeldexArchiveTools?.desktop()) {
     const archiveItems = isMulti ? [...treeSelection.items].map(node => node._nodeData).filter(data => data?.path) : [nodeData];

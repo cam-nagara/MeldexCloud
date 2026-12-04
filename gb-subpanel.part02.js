@@ -647,6 +647,13 @@
       .some(current => DB_VIEW_TYPES.has(current.type) && _sheetPathsRefEqual(current.path, sheetPath))) : [];
     const reuseSheetTab = !tab && sheetTabs.length === 1;
     if (reuseSheetTab) tab = sheetTabs[0];
+    // 画像・動画・PDF等をビューワーで開く時、既にビューワーのタブがあれば新しいタブを増やさず、
+    // ビューワーのタブのうち一番右のタブで表示する。新しいタブを明示した時と、タブ列の位置を指定した時
+    // （タブ列へのD&D・メインのタブの移動）は、指定どおり新しいタブにする。
+    const reuseViewerTab = !tab && opts.newTab !== true && !Number.isInteger(opts.index) && _isIsolatedViewerEntry(entry)
+      ? [..._tabs].reverse().find(item => _isIsolatedViewerEntry(item.history[item.index])) || null : null;
+    if (reuseViewerTab) tab = reuseViewerTab;
+    const navigateInTab = reuseSheetTab || !!reuseViewerTab;
     let added = false;
     if (!tab) {
       tab = { id: _newTabId(), entry, history: [entry], index: 0 };
@@ -656,7 +663,7 @@
       added = true;
     }
     const transitioned = await _guardedTransition(seq, () => {
-      if (reuseSheetTab) {
+      if (navigateInTab) {
         tab.history.splice(tab.index + 1, Infinity, entry);
         tab.index++;
       } else if (!added) {

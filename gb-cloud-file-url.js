@@ -1022,6 +1022,15 @@
     const provider = await _provider();
     const auth = window.MeldexDropboxAuth;
     if (!provider || typeof auth?.contentDownloadRequest !== 'function') return { ok: false };
+    if (entry.download) {
+      if (provider !== entry.provider || provider.getVaultPath?.() !== entry.vaultPath || entry.expires <= Date.now()) {
+        _dropStreamLinks(item => item.id === entry.id);
+        return { ok: false, gone: true };
+      }
+      const request = await auth.contentDownloadRequest({ path: entry.dropboxPath },
+        { namespaceKind: entry.namespaceKind, refresh: !!refresh });
+      return { ok: true, url: request.url, headers: request.headers, mime: entry.mime, download: entry.download };
+    }
     if (await _thumbScope(provider) !== entry.scope) {
       _dropStreamLinks(item => item.id === entry.id);
       return { ok: false, gone: true };
@@ -1031,6 +1040,29 @@
     const request = await auth.contentDownloadRequest({ path: entry.rev ? 'rev:' + entry.rev : entry.dropboxPath },
       { namespaceKind: entry.namespaceKind, refresh: !!refresh });
     return { ok: true, url: request.url, headers: request.headers, size: entry.size, rev: entry.rev, mime: entry.mime };
+  }
+
+  function makeDownloadUrl(pathLike) {
+    const cached = getCachedRawUrl(pathLike);
+    if (cached) return cached;
+    const path = _extractRawPath(pathLike);
+    const provider = window.MeldexStorageAdapter?.getProvider?.();
+    if (!path || path.startsWith('zip:') || !provider?._dropboxLocation || !_streamRelayReady()) return '';
+    const location = provider._dropboxLocation(path);
+    const id = _streamRandomId();
+    const name = path.split('/').pop() || 'file';
+    const key = 'download:' + id;
+    const entry = { id, key, provider, path, vaultPath: provider.getVaultPath?.(), dropboxPath: location.path,
+      namespaceKind: location.namespaceKind || '', mime: _mimeFromPath(path), download: name, expires: Date.now() + 120000 };
+    _dropStreamLinks(item => item.download && item.expires <= Date.now());
+    STREAM_REGISTRY.set(id, entry);
+    STREAM_LINKS.set(key, entry);
+    while (STREAM_LINKS.size > 256) {
+      const [oldKey, oldEntry] = STREAM_LINKS.entries().next().value;
+      STREAM_LINKS.delete(oldKey);
+      STREAM_REGISTRY.delete(oldEntry.id);
+    }
+    return new URL('./' + STREAM_ROUTE + id + '/' + encodeURIComponent(name), document.baseURI).href;
   }
 
   try {
@@ -1456,12 +1488,13 @@
   }
 
   function _startObserver() {
-    const observer = new MutationObserver((records) => {
+    const onMutations = records => {
       records.forEach((record) => {
         if (record.type === 'attributes' && record.target instanceof HTMLElement) _processElement(record.target);
         record.addedNodes.forEach((node) => _processNode(node));
       });
-    });
+    };
+    const observer = new MutationObserver(window.GBMutationBus?.deferWhileDragging(onMutations) || onMutations);
     observer.observe(document.documentElement, {
       subtree: true,
       childList: true,
@@ -1503,6 +1536,7 @@
     ensureRawUrl,
     ensureDisplayUrl,
     getCachedRawUrl,
+    makeDownloadUrl,
     displayUrl,
     applyToElement,
     peekThumbnailUrl,

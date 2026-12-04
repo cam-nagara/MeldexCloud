@@ -134,6 +134,11 @@
     }
   }
   const menuAnchorRect = { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY };
+  if (!blankTarget && !isMulti && item.path && window.MeldexRuntimeAdapter?.isDropboxMode?.()
+      && window.MeldexDropboxSharingDialog?.open) {
+    addSep();
+    addItem('Dropboxの共有・権限設定...', () => window.MeldexDropboxSharingDialog.open(item.path), null, 'share2');
+  }
   // OS項目は取得済みの時だけ表示前に組み込み、未取得なら表示後に下端へ追記する。
   const shellPath = !isMulti && item.path && typeof appendShellVerbsToMenu === 'function' ? item.path : '';
   const shellReady = !!shellPath && typeof hasCachedShellVerbs === 'function' && hasCachedShellVerbs(shellPath);

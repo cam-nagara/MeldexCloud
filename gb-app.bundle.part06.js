@@ -1,3 +1,10 @@
+      return { left, top, width, height };
+    };
+    const updateSelection = () => {
+      const rect = visibleRect();
+      if (!rect || rect.width < 1 || rect.height < 1) {
+        selection.style.display = 'none';
+        return;
       }
       selection.style.display = 'block';
       selection.style.left = rect.left + 'px';
@@ -891,10 +898,3 @@ window.addEventListener('message', (e) => {
       window._meldexEmbeddedViewerPaneId = sourceIframe.closest?.('.gb-pane')?.dataset?.paneId || '';
       _syncViewerCurrentFileFromMessage(msg);
     }
-    return;
-  }
-  if (msg.type === 'viewer-sheet-context-request' && window.MeldexViewerSheetContext) {
-    window.MeldexViewerSheetContext.handleRequest(msg, e.source);
-    return;
-  }
-  if (msg.type === 'viewer-sheet-row-nav-request' && window.MeldexViewerSheetContext) {

@@ -414,13 +414,15 @@
     // 仮想化コンテナのスクロール自動アンマウントから、ドラッグ中の元行を除外する
     if (item.path) window.GBOutlinerVirtualRender?.setDragExempt(item.path);
     // DOM順でソート（上から下の順序を維持）
-    const allTreeNodes = [...document.querySelectorAll('#outliner-tree .tree-node, #body-home .tree-node, #body-workspaces .tree-node')];
-    const selectedNodes = [...treeSelection.items].sort((a, b) => allTreeNodes.indexOf(a) - allTreeNodes.indexOf(b));
+    const selectedNodes = [...treeSelection.items].sort((a, b) => {
+      const position = a.compareDocumentPosition(b);
+      if (position & Node.DOCUMENT_POSITION_DISCONNECTED) return 0;
+      return position & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : position & Node.DOCUMENT_POSITION_PRECEDING ? 1 : 0;
+    });
     // 開始行の祖先フォルダが古い選択に残っていても、画像等の子行を
     // ドラッグした操作で親フォルダごと昇格させない。その後、通常の
     // 親子de-dupを行い、同じ選択を2回移動しない。
-    const withoutDragAncestors = selectedNodes.filter(n => n === div || !_treeNodeIsAncestor(n, div));
-    draggedNodes = withoutDragAncestors.filter(n => !withoutDragAncestors.some(parent => _treeNodeIsAncestor(parent, n)));
+    draggedNodes = _treeWithoutSelectedDescendants(selectedNodes, node => node._nodeData?.path, item.path);
     draggedNodes.forEach(n => n.querySelector('.tree-node-row')?.classList.add('dragging'));
     const payload = _treeDragPayload(item, draggedNodes);
     e.dataTransfer.effectAllowed = 'copyMove';
@@ -437,15 +439,15 @@
     e.dataTransfer.setData('application/x-meldex-node', JSON.stringify(payload));
     window._gbOutlinerDragNonce = typeof MeldexDnD !== 'undefined'
       ? MeldexDnD.beginCrossWindowDrag(e.dataTransfer, payload, 'node') : '';
-    // 窓外ドロップ時の popout 用に payload を保持
     window._gbOutlinerDragPayload = payload;
+    MeldexDnD.setExternalFileTransfer?.(e, payload.items);
     // ドロップインジケータが隠れないよう、プレビュー画像を低不透明度にする
-    if (typeof setLowOpacityDragImage === 'function') {
+    if (!e.defaultPrevented && typeof setLowOpacityDragImage === 'function') {
       setLowOpacityDragImage(e, row, 0.35);
     }
   });
 
-  row.addEventListener('dragend', async (e) => {
+  row.addEventListener('dragend', () => {
     (draggedNodes || []).forEach(n => n.querySelector('.tree-node-row')?.classList.remove('dragging'));
     _cancelOutlinerDragExpand();
     clearDragIndicators();
@@ -456,17 +458,8 @@
     // （ESC キャンセル等でタブバー側の dragleave が発火しないケースの漏れ対策）
     document.querySelectorAll('.gb-tab.gb-tab-drop-before, .gb-tab.gb-tab-drop-after')
       .forEach(t => t.classList.remove('gb-tab-drop-before', 'gb-tab-drop-after'));
-    // 窓外にドロップされた場合: 共通ヘルパーで単一窓として開く
-    const shouldPopout = typeof shouldOpenDragPopout === 'function'
-      ? await shouldOpenDragPopout(e, window._gbOutlinerDragNonce)
-      : (typeof isDragDroppedOutsideWindow === 'function' && isDragDroppedOutsideWindow(e));
-    if (shouldPopout) {
-      const payload = window._gbOutlinerDragPayload;
-      const items = payload && Array.isArray(payload.items) ? payload.items : [];
-      if (typeof openItemsAsSingleTabWindows === 'function') openItemsAsSingleTabWindows(items);
-    }
     if (window._gbOutlinerDragNonce && typeof MeldexDnD !== 'undefined') {
-      MeldexDnD.cancelCrossWindowDrag(window._gbOutlinerDragNonce);
+      MeldexDnD.finishNodeDrag(window._gbOutlinerDragNonce);
     }
     window._gbOutlinerDragPayload = null;
     window._gbOutlinerDragNonce = '';

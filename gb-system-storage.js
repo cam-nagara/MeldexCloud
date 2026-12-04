@@ -276,6 +276,36 @@
     }
   }
 
+  // 管理フォルダの合計（上限の目安）の控え。保存のたびに一覧し直すと通信が1回増えるため、一覧の結果を
+  // 保存先ごとに持ち、この画面の保存・削除で差分だけ直す（2026-12-03）。上限を超えそうな時は保存側が数え直す。
+  const QUOTA_TOTALS_TTL_MS = 10 * 60 * 1000;
+  const _quotaTotals = new Map();
+  const quotaTotals = Object.freeze({
+    read(key) {
+      const cached = _quotaTotals.get(key);
+      return cached && Date.now() - cached.at < QUOTA_TOTALS_TTL_MS ? cached.sizes : null;
+    },
+    write(key, entries) {
+      const sizes = new Map((entries || []).filter(entry => entry?.['.tag'] === 'file')
+        .map(entry => [String(entry.name || '').toLowerCase(), Number(entry.size || 0)]));
+      if (_quotaTotals.size >= 64) _quotaTotals.delete(_quotaTotals.keys().next().value);
+      _quotaTotals.set(key, { sizes, at: Date.now() });
+      return sizes;
+    },
+    note(key, name, size) {
+      const sizes = _quotaTotals.get(key)?.sizes;
+      if (!sizes) return;
+      if (size == null) sizes.delete(String(name).toLowerCase());
+      else sizes.set(String(name).toLowerCase(), Number(size) || 0);
+    },
+    total(sizes, excludeName) {
+      const excluded = String(excludeName || '').toLowerCase();
+      let sum = 0;
+      for (const [name, size] of sizes) if (!excluded || name !== excluded) sum += size;
+      return sum;
+    },
+  });
+
   function checkTotalSizeQuota(kind, existingTotalBytes, incomingBytes, options) {
     const policy = (options && options.policy) || retentionPolicyFor(kind);
     if (policy.maxTotalBytes != null && (existingTotalBytes + incomingBytes) > policy.maxTotalBytes) {
@@ -802,6 +832,7 @@
     retentionPolicyFor,
     checkDocumentSizeQuota,
     checkTotalSizeQuota,
+    quotaTotals,
     selectDocumentsExceedingRetention,
     RETENTION_CLEANUP_KINDS,
     runRetentionCleanup,

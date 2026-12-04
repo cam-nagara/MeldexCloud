@@ -130,6 +130,7 @@ function _bdSelectedConnectionIdsForDelete() {
 }
 
 async function bdDeleteSelected(options = {}) {
+  if (bdDropboxReadOnly()) return false;
   if (!_bdSelectedConnectionIdsForDelete().length && bd.selected.size===0) return;
   const selectedConnIdsBeforeDelete = _bdSelectedConnectionIdsForDelete();
   if (!selectedConnIdsBeforeDelete.length && bd.selected.size===0) return;

@@ -354,6 +354,22 @@ function renderEntityPropsGridInto(grid, data, entityPath, options) {
   grid.innerHTML = '';
   // grid container にもクラスを付けて CSS が当たるように
   grid.classList.add('entity-props-grid-container');
+  if (!grid._candidateLongPressBound && typeof addLongPressHandler === 'function') {
+    grid._candidateLongPressBound = true;
+    addLongPressHandler(grid, event => event.target.closest('.cell-value')?._openCandidateMenu?.(event), {
+      shouldStart: event => !event.target.closest('input, textarea, select, [contenteditable="true"], .cell-value-more')
+        && !!event.target.closest('.cell-value')?._openCandidateMenu,
+    });
+    grid.addEventListener('contextmenu', event => {
+      if (event.defaultPrevented || event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      const value = event.target.closest('.cell-value');
+      const trigger = value?.querySelector(':scope > .cell-value-more:not([hidden])');
+      if (!trigger || !value._openCandidateMenu || getComputedStyle(trigger).display !== 'none') return;
+      event.preventDefault();
+      event.stopPropagation();
+      value._openCandidateMenu(event);
+    });
+  }
 
   // 開閉状態・列幅は dbPath (エントリの親フォルダ) 単位で view_config に保存する。
   // フルページ/サブパネル/モバイルドロワーいずれもこの共通関数を経由するため自動的に反映される。

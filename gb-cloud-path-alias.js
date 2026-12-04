@@ -96,9 +96,36 @@
       scope: JSON.stringify([boundary, newScope?.namespace_kind, newScope?.management_root]) };
   }
 
-  async function putRows({ adapter, kind, documentId }, rows) {
+  async function aliasWriteScope(provider) {
+    const generation = provider._folderSnapshotGeneration;
+    const auth = typeof provider._dropboxLocation === 'function' ? root.MeldexDropboxAuth : null;
+    const account = await auth?.getCurrentAccount?.(false);
+    const expectedAccountId = String(account?.account_id || '');
+    if (typeof auth?.getCurrentAccount === 'function' && !expectedAccountId) {
+      throw Object.assign(new Error('旧パスを記録するDropboxアカウントを確認できません'), {
+        status: 409, meldexCode: 'alias_account_unproven',
+      });
+    }
+    return {
+      expectedAccountId,
+      check() {
+        if (generation !== provider._folderSnapshotGeneration) {
+          throw Object.assign(new Error('旧パスの記録中にDropboxの保存先が変更されました'), {
+            status: 409, meldexCode: 'alias_workspace_changed',
+          });
+        }
+      },
+    };
+  }
+
+  async function putRows({ adapter, kind, documentId }, rows, writeScope) {
+    const { expectedAccountId } = writeScope;
+    const accountOptions = expectedAccountId
+      ? { expectedAccountId, reuseLoadedBaseWithExpectedAccount: true } : {};
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const current = await adapter.load(kind, documentId);
+      writeScope.check();
+      const current = await adapter.load(kind, documentId, expectedAccountId ? { expectedAccountId, fresh: true } : undefined);
+      writeScope.check();
       const aliases = Array.isArray(current?.payload?.aliases) ? current.payload.aliases : [];
       const key = row => JSON.stringify([row.old_path, row.provider_id]);
       const next = new Map(aliases.map(row => [key(row), row]));
@@ -114,8 +141,11 @@
       if (!changed) return;
       if (next.size > MAX_ALIASES) throw new Error('Cloud alias shard is full; refusing silent alias loss');
       try {
-        await adapter.save(kind, documentId, { schema_version: 1, aliases: [...next.values()] },
-          { expectedRevision: current?.revision || null });
+        await adapter.save(kind, documentId, { schema_version: 1, aliases: [...next.values()] }, {
+          expectedRevision: current?.revision ?? null,
+          ...(current ? { baseRecord: current } : { baseRecordMissing: !!expectedAccountId }),
+          ...accountOptions,
+        });
         return;
       } catch (error) {
         const retryable = Number(error?.status) === 409 || /conflict|cas/i.test(String(error?.name || '') + ' ' + String(error?.message || ''));
@@ -126,9 +156,10 @@
   }
 
   async function record(provider, alias) {
+    const writeScope = await aliasWriteScope(provider);
     const prepared = await verifiedRow(provider, alias);
     if (!prepared) return { ok: true, unchanged: true };
-    await putRows(prepared, [prepared.row]);
+    await putRows(prepared, [prepared.row], writeScope);
     const { old_path, new_path, provider_id } = prepared.row;
     return { ok: true, old_path, new_path, provider_id };
   }
@@ -136,6 +167,8 @@
   async function recordBatch(provider, aliases) {
     const grouped = new Map();
     const input = aliases || [];
+    if (!input.length) return { ok: true, count: 0 };
+    const writeScope = await aliasWriteScope(provider);
     let count = 0;
     let firstError = null;
     for (let start = 0; start < input.length; start += 4) {
@@ -151,7 +184,7 @@
       }
     }
     for (const group of grouped.values()) {
-      try { await putRows(group.destination, group.rows); }
+      try { await putRows(group.destination, group.rows, writeScope); }
       catch (error) { firstError ||= error; }
     }
     if (firstError) throw firstError;

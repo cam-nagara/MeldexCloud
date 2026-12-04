@@ -1,3 +1,24 @@
+      decision = sources.length && sources.every(source => parentKey(source?.path) === targetParent)
+        ? { operation: 'reorder' } : { operation: 'move' };
+    }
+    if (decision) MeldexDnD.showDropHint(event, decision);
+    return decision;
+  };
+
+  row.addEventListener('dragover', (e) => {
+    if (typeof _folderCanAcceptOsDrop === 'function' && _folderCanAcceptOsDrop(e, item)) {
+      e.preventDefault(); e.stopPropagation();
+      e.dataTransfer.dropEffect = 'copy';
+      _outlinerMarkDropRow(row, 'inside');
+      (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.showDropHint?.(e, { operation: 'import' });
+      _scheduleOutlinerDragExpand(row, toggle, 'inside');
+      return;
+    }
+    const topicMime = window.MeldexTopicPlacementUI?.MIME;
+    if (topicMime && e.dataTransfer?.types?.includes(topicMime)) {
+      if (item.type === 'database' || item.type === 'board') {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = e.ctrlKey || e.metaKey ? 'copy' : 'move';
         _outlinerMarkDropRow(row, 'inside');
       }
       return;
@@ -877,24 +898,3 @@ function _scheduleOutlinerSheetProjection(container, item, pivotData, rootPath, 
         return;
       }
       const lastClickedPath = treeSelection.lastClicked?._nodeData?.path;
-      const restoreFocus = container.contains(document.activeElement);
-      const vr = window.GBOutlinerVirtualRender;
-      const currentItems = vr?.stateChildItemsFor?.(container, item.path)
-        || Array.from(container.querySelectorAll(':scope > .tree-node'), node => node._nodeData).filter(Boolean);
-      // A user rename/add/delete while migration was pending takes precedence.
-      if (signature(currentItems) !== initialSignature) return;
-      window.MeldexTopicPlacementUI?.projectSheetPivot?.(item.path, pivotData);
-      const nextItems = _outlinerSheetTreeItems(item, pivotData);
-      const byPath = new Map(currentItems.map(child => [child.path, child]));
-      const nextPaths = new Set(nextItems.map(child => child.path));
-      const merged = nextItems.map(child => {
-        const existing = byPath.get(child.path);
-        if (existing) { Object.assign(existing, child); return existing; }
-        return child;
-      });
-      if (vr?.isVirtualContainer?.(container)) {
-        currentItems.forEach(child => {
-          if (!nextPaths.has(child.path)) vr.removeFromContainer(container, child.path);
-        });
-        vr.dropInto(container, merged);
-      } else {

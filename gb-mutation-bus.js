@@ -4,6 +4,15 @@
   let observer = null;
   let startPending = false;
 
+  function deferWhileDragging(callback) {
+    let deferred;
+    return records => {
+      if (typeof MeldexDnD === 'undefined') { callback(records); return; }
+      deferred ||= MeldexDnD.deferDragMutations(callback);
+      deferred(records);
+    };
+  }
+
   function _canObserve() {
     return typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && !!document.body;
   }
@@ -25,11 +34,12 @@
 
   function _start() {
     if (observer || !_canObserve()) return;
-    observer = new MutationObserver(_dispatch);
+    observer = new MutationObserver(deferWhileDragging(_dispatch));
     observer.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
+      attributeOldValue: true,
       characterData: true,
     });
   }
@@ -106,6 +116,7 @@
   }
 
   global.GBMutationBus = {
+    deferWhileDragging,
     subscribe,
     unsubscribe,
     getSubscriberCount: () => subscribers.size,

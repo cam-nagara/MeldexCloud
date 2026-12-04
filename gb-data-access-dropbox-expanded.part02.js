@@ -1553,21 +1553,16 @@
     return base && base !== name ? base : '';
   }
 
-  async function _cloudLinkDictFuriganaSpec(provider, dbPath) {
-    try {
-      const note = await _folderFrontmatter(provider, dbPath);
-      const propertyTypes = note?.frontmatter?.property_types;
-      if (!propertyTypes || typeof propertyTypes !== 'object' || Array.isArray(propertyTypes)) return { keys: [], pairs: [] };
-      const furigana = Object.entries(propertyTypes)
-        .filter(([, spec]) => spec && typeof spec === 'object' && spec.type === 'furigana');
-      return {
-        keys: furigana.filter(([name, spec]) => !_cloudRubyBaseOf(name, spec)).map(([name]) => name),
-        pairs: furigana.filter(([name, spec]) => _cloudRubyBaseOf(name, spec))
-          .map(([name, spec]) => [name, _cloudRubyBaseOf(name, spec)]),
-      };
-    } catch {
-      return { keys: [], pairs: [] };
-    }
+  function _cloudLinkDictFuriganaSpec(note) {
+    const propertyTypes = note?.frontmatter?.property_types;
+    if (!propertyTypes || typeof propertyTypes !== 'object' || Array.isArray(propertyTypes)) return { keys: [], pairs: [] };
+    const furigana = Object.entries(propertyTypes)
+      .filter(([, spec]) => spec && typeof spec === 'object' && spec.type === 'furigana');
+    return {
+      keys: furigana.filter(([name, spec]) => !_cloudRubyBaseOf(name, spec)).map(([name]) => name),
+      pairs: furigana.filter(([name, spec]) => _cloudRubyBaseOf(name, spec))
+        .map(([name, spec]) => [name, _cloudRubyBaseOf(name, spec)]),
+    };
   }
 
   function _cloudAdoptedValue(props, key) {
@@ -1594,9 +1589,12 @@
     return readings;
   }
 
-  async function _cloudLinkDictRows(provider, dbPath) {
+  async function _cloudLinkDictRows(provider, dbPath, folderNote) {
     const base = _normalizeFolderPath(dbPath);
-    const store = await _sheetStoreForRead(provider, base).catch(() => null);
+    const store = await (async () => {
+      const mode = folderNote ? await _sheetStoreMode(provider, base, undefined, { folderNote }) : undefined;
+      return _sheetStoreForRead(provider, base, mode);
+    })().catch(() => null);
     if (store) {
       // tombstone行（deleted:true）は削除済みのため、リンク辞書候補から除く。
       return Object.values(store.rows || {}).filter(row => !row?.deleted).map(row => ({
@@ -1644,10 +1642,11 @@
     const baseEntries = [];
     for (const db of dbs) {
       if (db.kind && db.kind !== 'settings-db') continue;
-      const furigana = await _cloudLinkDictFuriganaSpec(provider, db.path);
+      const folderNote = await _folderFrontmatter(provider, db.path, { forDisplay: true }).catch(() => null);
+      const furigana = _cloudLinkDictFuriganaSpec(folderNote);
       const based = new Set(furigana.pairs.map(([name]) => name));
       const rubyKeys = [...new Set([...furigana.keys, 'ふりがな', 'ルビ', 'フリガナ', 'ruby'])].filter(name => !based.has(name));
-      const rows = await _cloudLinkDictRows(provider, db.path).catch(() => []);
+      const rows = await _cloudLinkDictRows(provider, db.path, folderNote).catch(() => []);
       rows.forEach(row => {
         furigana.pairs.forEach(([furiganaProp, baseProp]) => {
           const text = _cloudAdoptedValue(row.properties, baseProp);

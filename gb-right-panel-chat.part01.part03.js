@@ -415,6 +415,7 @@ async function _setChatSourceFolder(sourceFolder, options = {}) {
   _clearTeamRoomSelection();
   _syncChatSourceFolderUi();
   _refreshChatDebugAvailability();
+  window.MeldexExternalResponderUi?.refresh();
   if (_chatMode === 'team') await loadTeamRooms();
   if (_chatMode === 'history') await renderChatHistory();
   return true;

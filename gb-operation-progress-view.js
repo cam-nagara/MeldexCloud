@@ -443,9 +443,13 @@
 
   function _scheduleTrayPosition() {
     if (!tray?.isConnected || tray.hidden || trayPositionFrame) return;
-    trayPositionFrame = requestAnimationFrame(function () {
+    const place = () => {
       trayPositionFrame = 0;
       _syncTrayPosition();
+    };
+    trayPositionFrame = requestAnimationFrame(function () {
+      if (typeof MeldexDnD !== 'undefined') MeldexDnD.afterDrag(place);
+      else place();
     });
   }
 

@@ -868,21 +868,30 @@ function _gbAppApiFetchAcquireLane(path, opts) {
 
 async function _gbAppReadNativeCopyStream(response, identity) {
   const reader = response.body?.getReader?.();
-  if (!reader || !identity?.operationId || !identity.sourcePath) throw new Error('コピーの通知を確認できません');
+  const batch = Array.isArray(identity?.items);
+  const sources = new Map(batch ? identity.items.map(item => [item.operation_id, item.path])
+    : [[identity?.operationId, identity?.sourcePath]]);
+  if (!reader || !sources.size || sources.has(undefined)) throw new Error('コピーの通知を確認できません');
   const decoder = new TextDecoder('utf-8', { fatal: true });
-  let buffer = '', result = null, finished = false, published = false, eof = false;
+  let buffer = '', result = null, finished = false, eof = false;
+  const published = new Set();
   const accept = line => {
     if (!line.trim()) return;
     if (finished) throw new Error('コピーの完了後に余分な通知があります');
     const event = JSON.parse(line);
     if (event?.type === 'published') {
       const detail = event.detail;
-      if (published || detail?.operation_id !== identity.operationId || detail.source_path !== identity.sourcePath
+      if (!sources.has(detail?.operation_id) || published.has(detail.operation_id) || detail.source_path !== sources.get(detail.operation_id)
           || typeof detail.new_path !== 'string' || !detail.new_path) throw new Error('コピーの公開通知が要求と一致しません');
-      published = true;
+      published.add(detail.operation_id);
       window.dispatchEvent(new CustomEvent('meldex:copy-published', { detail }));
     } else if (event?.type === 'result') {
-      if (event.result?.operation_id !== identity.operationId || event.result?.ok !== true) throw new Error('コピーの完了通知が要求と一致しません');
+      const valid = batch
+        ? Array.isArray(event.result?.results) && event.result.results.length === identity.items.length
+          && event.result.results.every((row, index) => row.path === identity.items[index].path
+            && (!row.ok || row.value?.operation_id === identity.items[index].operation_id))
+        : event.result?.operation_id === identity.operationId && event.result?.ok === true;
+      if (!valid) throw new Error('コピーの完了通知が要求と一致しません');
       result = event.result; finished = true;
     } else if (event?.type === 'error') {
       const message = typeof event.detail === 'string' ? event.detail : event.detail?.message;
@@ -1454,17 +1463,49 @@ function _apiLockWriteCandidatePaths(path, opts) {
 }
 
 function _apiLockBlockIfNeeded(path, opts) {
-  if (typeof isItemLocked !== 'function') return false;
-  const lockedPath = _apiLockWriteCandidatePaths(path, opts).find(p => {
-    try { return isItemLocked(p); } catch { return false; }
-  });
-  if (!lockedPath) return false;
-  const reason = typeof getItemLockReason === 'function' ? getItemLockReason(lockedPath) : '';
-  const message = reason
-    ? `編集ロック中のため編集できません（理由: ${reason}）`
-    : '編集ロック中のため編集できません';
-  if (typeof showStatus === 'function') showStatus(message, true);
-  throw new Error(message);
+  const candidates = _apiLockWriteCandidatePaths(path, opts);
+  if (!candidates.length) return false;
+  if (typeof isItemLocked === 'function') {
+    const lockedPath = candidates.find(p => {
+      try { return isItemLocked(p); } catch { return false; }
+    });
+    if (lockedPath) {
+      const reason = typeof getItemLockReason === 'function' ? getItemLockReason(lockedPath) : '';
+      const message = reason
+        ? `編集ロック中のため編集できません（理由: ${reason}）`
+        : '編集ロック中のため編集できません';
+      if (typeof showStatus === 'function') showStatus(message, true);
+      throw new Error(message);
+    }
+  }
+  if (typeof window?.isItemDropboxReadOnly === 'function') {
+    const readOnlyPath = candidates.find(p => {
+      try { return !!window.isItemDropboxReadOnly(p); } catch { return false; }
+    });
+    if (readOnlyPath) {
+      const message = 'Dropboxで閲覧専用のため編集できません';
+      if (typeof showStatus === 'function') showStatus(message, true);
+      throw Object.assign(new Error(message), { status: 403, code: 'dropbox_read_only', path: readOnlyPath });
+    }
+  }
+  if (typeof window?.getItemDropboxLockInfo === 'function') {
+    for (const candidate of candidates) {
+      let info = null;
+      try { info = window.getItemDropboxLockInfo(candidate); } catch { info = null; }
+      if (!info) continue;
+      const isLocked = info.is_locked === true || info.locked === true;
+      const isHolder = info.is_lockholder === true || info.isLockholder === true;
+      if (isLocked && !isHolder) {
+        const holder = String(info.lockholder_name || info.lockholderName || '').trim();
+        const message = holder
+          ? `Dropboxで${holder}がロック中のため編集できません`
+          : 'Dropboxで他のメンバーがロック中のため編集できません';
+        if (typeof showStatus === 'function') showStatus(message, true);
+        throw Object.assign(new Error(message), { status: 423, code: 'dropbox_file_locked', path: candidate, lock_info: info });
+      }
+    }
+  }
+  return false;
 }
 
 function _apiIsSheetWideWrite(path, opts) {
@@ -1480,18 +1521,9 @@ function _apiIsSheetWideWrite(path, opts) {
   return keys.length ? 'schema' : 'view';
 }
 
-function _apiUsesTransientActiveLock(path) {
-  let route = '';
-  try { route = new URL(String(path || ''), window.location.origin).pathname.replace(/^\/api(?=\/|$)/, '') || '/'; }
-  catch { return false; }
-  return new Set([
-    '/upload-file', '/upload-files', '/outliner/add', '/outliner/rename', '/outliner/delete',
-    '/outliner/delete-batch', '/outliner/restore', '/outliner/duplicate',
-    '/outliner/save-as', '/outliner/copy-batch', '/outliner/move', '/outliner/move-batch', '/trash/restore', '/replace', '/replace-batch',
-    // シートの行の追加・名前の自動生成・取り込みは、その間だけシートを取り、終わったら放す（シートのロックを残すと、
-    // ほかの端末・裏の取り込みがどの行へも書けなくなる。セルの入力中のロックは行だけ。2026-11-25）。
-    '/entity/create', '/entity/auto-name', '/import-csv', '/import-xlsx', '/import-kindle',
-  ]).has(route);
+function _apiUsesTransientActiveLock(_path) {
+  // 2026-12-03 M-034決定: ファイル操作ごとの自動編集中ロック（active-lock）は廃止し、CASと原子移動に一本化する。
+  return false;
 }
 
 // apiFetchをオーバーライドしてユーザー名を付加
@@ -1554,26 +1586,21 @@ apiFetch = async function(path, opts) {
       catch (error) { console.warn('[Meldex] 移動の進捗表示を更新できませんでした', error); }
     }
   }
-  const lockCandidatePaths = _apiLockWriteCandidatePaths(path, opts);
-  // まとめての移動・削除で、ロックを取れなかった項目を外した後の対象（外していなければ上と同じ）
-  let sentLockCandidatePaths = lockCandidatePaths;
+  // 2026-12-03 M-034決定: 通常操作では active-lock の事前取得・事後解放を行わず、
+  // 手動編集ロック・Dropbox閲覧専用・他者ファイルロックの同期ブロックと CAS のみを通す。
   _apiLockBlockIfNeeded(path, opts);
-  const activeLocks = window.MeldexActiveLocks;
-  const lockBatchRoute = _apiLockBatchRoute(path, opts);
-  // まとめての移動・削除は、取れなかった項目だけを外して残りを進める（1件ずつの時は従来どおり全体を止める）
-  // シート全体を変える保存（列・並べ替え・ビューの設定・列名の変更）は、その保存の間だけシート全体（中の行を含む）を
-  // ロックし、終わったら放す。セルの入力は行（トピック）のファイルだけをロックするので、ほかの行への書き込み
-  // （裏の取り込み・Web Clipper・ほかの端末）は通る（2026-11-25 利用者の判断「狭める」）。
-  const sheetWide = _apiIsSheetWideWrite(path, opts);
+  const useExplicitActiveLock = opts.useActiveLock === true;
+  const activeLocks = useExplicitActiveLock ? window.MeldexActiveLocks : null;
+  const lockCandidatePaths = useExplicitActiveLock ? _apiLockWriteCandidatePaths(path, opts) : [];
+  let sentLockCandidatePaths = lockCandidatePaths;
+  const lockBatchRoute = useExplicitActiveLock ? _apiLockBatchRoute(path, opts) : '';
+  const sheetWide = useExplicitActiveLock ? _apiIsSheetWideWrite(path, opts) : false;
   const lockSpecs = sheetWide === 'schema'
-    ? lockCandidatePaths.map(candidate => ({ path: candidate, includeDescendants: true }))
-    : lockCandidatePaths;
-  const compactCopyLocks = String(opts.method || 'GET').toUpperCase() === 'POST'
-    && String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '') === '/outliner/save-as';
-  const transientLease = !((_apiUsesTransientActiveLock(path) || sheetWide) && activeLocks?.acquireMutationLocks) ? null
-    : lockBatchRoute ? await activeLocks.acquireMutationLocks(lockCandidatePaths, { partial: true })
-    : compactCopyLocks ? await activeLocks.acquireMutationLocks(lockSpecs, { minimum: 2 })
-    : await activeLocks.acquireMutationLocks(lockSpecs);
+    ? lockCandidatePaths.map(candidate => ({ path: candidate, includeDescendants: true, transaction: true }))
+    : lockCandidatePaths.map(candidate => ({ path: candidate, transaction: true }));
+  const transientLease = !(useExplicitActiveLock && activeLocks?.acquireMutationLocks) ? null
+    : lockBatchRoute ? await activeLocks.acquireMutationLocks(lockSpecs, { partial: true, transaction: true })
+    : await activeLocks.acquireMutationLocks(lockSpecs, { transaction: true });
   let lockRejectedOrder = null;
   if (lockBatchRoute && transientLease?.failed?.length) {
     const split = _apiSplitLockRejectedItems(opts, transientLease.failed, lockBatchRoute);
@@ -1588,17 +1615,12 @@ apiFetch = async function(path, opts) {
       lockRejectedOrder = split.order;
     }
   }
-  const entityCreate = String(opts.method || 'GET').toUpperCase() === 'POST'
-    && String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '') === '/entity/create';
-  const schemaBody = opts.deferSchemaUnlock === true && sheetWide === 'schema'
-    && String(opts.method || 'GET').toUpperCase() === 'PUT'
-    && String(path).split('?')[0].replace(/^\/api(?=\/|$)/, '') === '/db-metadata' ? _apiLockJsonBody(opts) : null;
-  const deferredCommittedUnlock = !!schemaBody || entityCreate || (String(opts.method || 'GET').toUpperCase() === 'POST'
-    && ['/outliner/add', '/outliner/duplicate', '/outliner/save-as', '/outliner/copy-batch', '/outliner/move', '/outliner/move-batch'].includes(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '')));
-  let mutationSucceeded = false;
   try {
-    if (activeLocks?.beforeApiFetch) {
-      opts = await activeLocks.beforeApiFetch(path, opts, { candidatePaths: sheetWide === 'schema' ? lockSpecs : sentLockCandidatePaths });
+    if (useExplicitActiveLock && activeLocks?.beforeApiFetch) {
+      opts = await activeLocks.beforeApiFetch(path, opts, {
+        candidatePaths: sheetWide === 'schema' ? lockSpecs : sentLockCandidatePaths,
+        transaction: true,
+      });
     }
     // 移動・削除の後に、フォルダパネルの監視が自分の変更で一覧を読み直さないよう、表示中のフォルダの世代を付ける（M-029 方針8）
     const folderWatchHeader = window.MeldexFolderWatchSelfChanges?.header?.(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, ''));
@@ -1618,18 +1640,6 @@ apiFetch = async function(path, opts) {
     if (mutationRequest && !/[?&]_actor_kind=/.test(path)) identityParams.push('_actor_kind=human');
     if (identityParams.length) path += (path.includes('?') ? '&' : '?') + identityParams.join('&');
     let result = await _origApiFetch(path, opts);
-    mutationSucceeded = schemaBody ? result?.ok === true
-      && typeof schemaBody.operation_id === 'string' && !!schemaBody.operation_id.trim()
-      && result.operation_id === schemaBody.operation_id
-      && Number.isSafeInteger(schemaBody.expected_schema_revision) && Number.isSafeInteger(result.schema_revision)
-      && result.schema_revision === schemaBody.expected_schema_revision + 1
-      : entityCreate ? !!(result?.entry_id && result?.path)
-      // A move returns after its physical commit and durable record. Its
-      // short lease is released afterwards; a following Undo waits for it.
-      : String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '') === '/outliner/move' ? result?.ok === true
-      : ['/outliner/move-batch', '/outliner/copy-batch'].includes(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, ''))
-        ? Array.isArray(result?.results) && result.results.some(row => row?.ok)
-      : true;
     if (lockRejectedOrder) result = _apiMergeLockRejectedResults(result, lockRejectedOrder);
     if (result?.history_sync_pending) {
       if (typeof showStatus === 'function') showStatus('本文は保存しました。変更履歴は接続回復後に同期します', true);
@@ -1645,12 +1655,9 @@ apiFetch = async function(path, opts) {
     }
     throw error;
   } finally {
-    const release = transientLease?.release?.();
-    if (deferredCommittedUnlock && mutationSucceeded) {
-      // The item, copy aftercare or schema receipt is durable. Show it while the short-lived lease
-      // is released; the lock store waits for that release before reacquiring.
-      void Promise.resolve(release).catch(error => console.warn('保存後のロック解除に失敗:', error));
-    } else await release;
+    if (transientLease?.release) {
+      await transientLease.release();
+    }
   }
 };
 

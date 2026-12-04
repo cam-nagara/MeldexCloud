@@ -4,11 +4,14 @@
  */
 
 const _shellVerbCache = {}; // path key -> [{name, raw}]
+const _shellVerbLoadedAt = new Map();
 const _HIDDEN_VERBS_KEY = 'gb:hidden-shell-verbs';
 const _PINNED_VERBS_KEY = 'gb:pinned-shell-verbs';
 
 function _shellVerbCacheKey(path) {
-  return String(path || '').replace(/[\\/]+/g, '/').toLowerCase();
+  const normalize = value => String(value || '').replace(/[\\/]+/g, '/').toLowerCase();
+  const vault = typeof state !== 'undefined' ? state?.vaultPath : '';
+  return JSON.stringify([normalize(vault), normalize(path)]);
 }
 
 function _shellMenuEscHtml(value) {
@@ -86,7 +89,10 @@ function _shellMenuAppendSubmenu(menu, label, icon, panel, e2eId = '') {
 }
 
 function _shellVerbText(verb) {
-  return String((verb?.name || '') + ' ' + (verb?.raw || ''))
+  const childText = Array.isArray(verb?.children)
+    ? verb.children.map(child => _shellVerbText(child)).join(' ')
+    : '';
+  return String((verb?.name || '') + ' ' + (verb?.raw || '') + ' ' + (verb?.menu_path || '') + ' ' + childText)
     .replace(/[&…]/g, '')
     .toLowerCase();
 }
@@ -128,6 +134,14 @@ function _shellVerbEmptyFresh(cacheKey) {
   return false;
 }
 
+function _shellVerbCached(cacheKey) {
+  const at = _shellVerbLoadedAt.get(cacheKey);
+  if (at != null && Date.now() - at < _SHELL_VERB_EMPTY_TTL_MS) return _shellVerbCache[cacheKey];
+  _shellVerbLoadedAt.delete(cacheKey);
+  delete _shellVerbCache[cacheKey];
+  return null;
+}
+
 // Windows のエクスプローラーの操作は、デスクトップ版の本体だけが持つ。Cloud版（保存先がブラウザから直接の Dropbox）
 // では読みに行かない。読みに行くと、右クリックのたびに「操作を完了できませんでした」が出ていた
 // （2026-11-22 M-014 フォルダツリー網羅テスト、Cloud版の疑似Dropbox）。
@@ -140,7 +154,8 @@ function _shellVerbsAvailable() {
 async function fetchShellVerbs(path) {
   if (!_shellVerbsAvailable()) return [];
   const cacheKey = _shellVerbCacheKey(path);
-  if (_shellVerbCache[cacheKey]) return _shellVerbCache[cacheKey];
+  const cached = _shellVerbCached(cacheKey);
+  if (cached) return cached;
   if (_shellVerbEmptyFresh(cacheKey)) return [];
   // 「…」へのホバーで先読みした取得と、メニュー表示時の取得を1回にまとめる。
   if (_shellVerbInflight.has(cacheKey)) return _shellVerbInflight.get(cacheKey);
@@ -150,7 +165,10 @@ async function fetchShellVerbs(path) {
       const verbs = typeof runBackgroundQuery === 'function'
         ? await runBackgroundQuery(query, { label: 'メニューの準備', operationProgress: false, cancellable: false })
         : await apiFetch(query, { silentError: true });
-      if (Array.isArray(verbs) && verbs.length > 0) _shellVerbCache[cacheKey] = verbs;
+      if (Array.isArray(verbs) && verbs.length > 0) {
+        _shellVerbCache[cacheKey] = verbs;
+        _shellVerbLoadedAt.set(cacheKey, Date.now());
+      }
       else if (Array.isArray(verbs)) _shellVerbEmptyAt.set(cacheKey, Date.now());
       return Array.isArray(verbs) ? verbs : [];
     } catch {
@@ -162,12 +180,11 @@ async function fetchShellVerbs(path) {
   return request;
 }
 
-// OS項目の取得はPowerShell起動を伴い1秒前後かかる。メニュー本体は待たせず即表示し、
-// 取得済みの時だけ表示前に組み込む（未取得なら表示後にメニュー下端へ追記する）。
+// OS項目の取得は高速化後も非同期通信を伴うため、取得済みの時だけ表示前に組み込む。
 function hasCachedShellVerbs(path) {
   if (!_shellVerbsAvailable()) return true;
   const cacheKey = _shellVerbCacheKey(path);
-  return !!_shellVerbCache[cacheKey] || _shellVerbEmptyFresh(cacheKey);
+  return !!_shellVerbCached(cacheKey) || _shellVerbEmptyFresh(cacheKey);
 }
 
 function prefetchShellVerbs(path) {
@@ -236,9 +253,19 @@ function saveShellVerbPreferences(hiddenList, pinnedList) {
   }
 }
 
-function _isDefaultPinnedShellVerb(verb) {
+function _isDropboxShellVerb(verb) {
   const text = _shellVerbText(verb);
   return text.includes('dropbox')
+    || text.includes('共有')
+    || text.includes('編集をロック')
+    || text.includes('編集ロックを解除')
+    || text.includes('オンラインのみにする')
+    || text.includes('ローカルに保存')
+    || text.includes('アクセス権限を管理');
+}
+
+function _isDefaultPinnedShellVerb(verb) {
+  return _isDropboxShellVerb(verb)
     || _isArchiveShellVerb(verb);
 }
 
@@ -254,6 +281,89 @@ function _isArchiveShellVerb(verb) {
 function isPinnedShellVerb(verb) {
   const configured = getPinnedShellVerbs();
   return configured == null ? _isDefaultPinnedShellVerb(verb) : configured.includes(verb?.name);
+}
+
+function _normalizeHierarchicalShellVerbs(verbs) {
+  const grouped = new Map();
+  const normalized = [];
+  for (const verb of Array.isArray(verbs) ? verbs : []) {
+    if (!verb || typeof verb !== 'object') continue;
+    if (Array.isArray(verb.children) && verb.children.length > 0) {
+      normalized.push(verb);
+      continue;
+    }
+    const rawName = String(verb.name || '');
+    if (rawName.includes(' > ')) {
+      const [groupLabel, ...rest] = rawName.split(' > ').map(part => part.trim()).filter(Boolean);
+      const leafLabel = rest.join(' > ');
+      if (groupLabel && leafLabel) {
+        let group = grouped.get(groupLabel);
+        if (!group) {
+          group = { name: groupLabel, raw: groupLabel, children: [] };
+          grouped.set(groupLabel, group);
+          normalized.push(group);
+        }
+        group.children.push({
+          ...verb,
+          name: leafLabel,
+          raw: verb.raw || rawName,
+          menu_path: rawName,
+        });
+        continue;
+      }
+    }
+    normalized.push(verb);
+  }
+  return normalized;
+}
+
+function _filterVisibleShellVerbTree(verbs, hidden, editingLocked, stripDesktopArchive) {
+  const result = [];
+  for (const verb of verbs) {
+    if (!verb || hidden.includes(verb.name)) continue;
+    if (stripDesktopArchive && _isArchiveShellVerb(verb)) continue;
+    if (Array.isArray(verb.children) && verb.children.length > 0) {
+      const children = _filterVisibleShellVerbTree(verb.children, hidden, editingLocked, false);
+      if (children.length > 0) {
+        result.push({ ...verb, children });
+      }
+      continue;
+    }
+    if (editingLocked && _isEditMutationShellVerb(verb)) continue;
+    result.push(verb);
+  }
+  return result;
+}
+
+function _appendShellVerbNode(targetMenu, rootMenu, path, verb, options = {}) {
+  if (Array.isArray(verb?.children) && verb.children.length > 0) {
+    const childPanel = _shellMenuCreatePanel(verb.name);
+    const icon = _isDropboxShellVerb(verb) ? 'cloud' : (_isArchiveShellVerb(verb) ? 'archive' : (options.icon || ''));
+    const trigger = _shellMenuAppendSubmenu(targetMenu, verb.name, icon, childPanel);
+    if (options.promoted) trigger.classList.add('gb-shell-menu-promoted');
+    verb.children.forEach(child => {
+      _appendShellVerbNode(childPanel, rootMenu, path, child, { allowHideContext: options.allowHideContext });
+    });
+    return trigger;
+  }
+  const item = _shellMenuAppendItem(targetMenu, verb.name, () => {
+    if (typeof closeTreeContextMenu === 'function') closeTreeContextMenu();
+    executeShellVerb(path, verb.raw);
+  }, {
+    className: options.className || '',
+    icon: options.icon || '',
+  });
+  if (options.allowHideContext) {
+    item.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      _showHideVerbPopup(e.clientX, e.clientY, verb.name, rootMenu, path);
+    });
+    if (typeof addLongPressHandler === 'function') {
+      addLongPressHandler(item, (e) => _showHideVerbPopup(e.clientX, e.clientY, verb.name, rootMenu, path));
+    }
+  }
+  return item;
 }
 
 // --- メニューへの追加 ---
@@ -299,10 +409,13 @@ async function appendShellVerbsToMenu(menu, path, options = {}) {
   }
 
   const hidden = getHiddenShellVerbs();
-  const visibleVerbs = verbs.filter(v => (
-    !hidden.includes(v.name) && !(editingLocked && _isEditMutationShellVerb(v))
-      && !(window.MeldexArchiveTools?.desktop() && _isArchiveShellVerb(v))
-  ));
+  const hierarchical = _normalizeHierarchicalShellVerbs(verbs);
+  const visibleVerbs = _filterVisibleShellVerbTree(
+    hierarchical,
+    hidden,
+    editingLocked,
+    !!window.MeldexArchiveTools?.desktop(),
+  );
   const archiveVerbs = visibleVerbs.filter(_isArchiveShellVerb);
   if (archiveVerbs.length) {
     let archivePanel = menu.querySelector('[data-shell-archive-panel="1"]');
@@ -312,19 +425,16 @@ async function appendShellVerbsToMenu(menu, path, options = {}) {
       _shellMenuAppendSubmenu(menu, '圧縮/解凍', 'archive', archivePanel, 'tree-ctx-archive-menu');
     }
     archiveVerbs.forEach(v => {
-      _shellMenuAppendItem(archivePanel, v.name, () => {
-        if (typeof closeTreeContextMenu === 'function') closeTreeContextMenu();
-        executeShellVerb(path, v.raw);
-      });
+      _appendShellVerbNode(archivePanel, menu, path, v);
     });
   }
 
   const promotedVerbs = visibleVerbs.filter(v => isPinnedShellVerb(v) && !_isArchiveShellVerb(v));
   promotedVerbs.forEach(v => {
-    _shellMenuAppendItem(menu, v.name, () => {
-      if (typeof closeTreeContextMenu === 'function') closeTreeContextMenu();
-      executeShellVerb(path, v.raw);
-    }, { className: 'tree-ctx-item gb-shell-menu-promoted' });
+    _appendShellVerbNode(menu, menu, path, v, {
+      className: 'tree-ctx-item gb-shell-menu-promoted',
+      promoted: true,
+    });
   });
 
   // サブメニューとして表示
@@ -344,19 +454,7 @@ async function appendShellVerbsToMenu(menu, path, options = {}) {
   }
 
   submenuVerbs.forEach(v => {
-    const item = _shellMenuAppendItem(shellPanel, v.name, () => {
-      closeTreeContextMenu();
-      executeShellVerb(path, v.raw);
-    });
-    // 右クリック/長押しで非表示オプション
-    item.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      _showHideVerbPopup(e.clientX, e.clientY, v.name, menu, path);
-    });
-    if (typeof addLongPressHandler === 'function') {
-      addLongPressHandler(item, (e) => _showHideVerbPopup(e.clientX, e.clientY, v.name, menu, path));
-    }
+    _appendShellVerbNode(shellPanel, menu, path, v, { allowHideContext: true });
   });
 
   // カスタマイズボタン
@@ -416,12 +514,19 @@ function _showHideVerbPopup(x, y, verbName, parentMenu, path) {
 
 // --- カスタマイズモーダル ---
 
+function _collectCustomizableShellVerbs(verbs, targetMap) {
+  for (const verb of Array.isArray(verbs) ? verbs : []) {
+    if (!verb?.name) continue;
+    if (!targetMap.has(verb.name)) targetMap.set(verb.name, verb.raw || verb.name);
+  }
+}
+
 async function showShellVerbSettings() {
   const compactDialog = window.matchMedia?.('(max-width: 900px), (pointer: coarse)')?.matches === true;
   // 全キャッシュから動詞を集約
   const allVerbs = new Map(); // name -> raw
   for (const verbs of Object.values(_shellVerbCache)) {
-    verbs.forEach(v => { if (!allVerbs.has(v.name)) allVerbs.set(v.name, v.raw); });
+    _collectCustomizableShellVerbs(verbs, allVerbs);
   }
   const probePath = (typeof _folderPath !== 'undefined' && _folderPath)
     || (typeof _homeFolderPath !== 'undefined' && _homeFolderPath)
@@ -429,7 +534,7 @@ async function showShellVerbSettings() {
     || '';
   if (allVerbs.size === 0 && probePath) {
     const verbs = await fetchShellVerbs(probePath);
-    verbs.forEach(v => { if (!allVerbs.has(v.name)) allVerbs.set(v.name, v.raw); });
+    _collectCustomizableShellVerbs(verbs, allVerbs);
   }
   if (allVerbs.size === 0) {
     showStatus('まだシェルメニュー項目が読み込まれていません。ファイルメニューを開いてから再度お試しください。');
@@ -611,14 +716,19 @@ async function showShellVerbSettings() {
 if (typeof window !== 'undefined') {
   window.__MeldexShellMenuInternals = {
     setVerbCacheForTest(path, verbs) {
-      _shellVerbCache[_shellVerbCacheKey(path)] = Array.isArray(verbs) ? verbs : [];
+      const key = _shellVerbCacheKey(path);
+      _shellVerbCache[key] = Array.isArray(verbs) ? verbs : [];
+      _shellVerbLoadedAt.set(key, Date.now());
     },
     clearVerbCacheForTest(path) {
       if (path == null) {
         Object.keys(_shellVerbCache).forEach(key => delete _shellVerbCache[key]);
+        _shellVerbLoadedAt.clear();
         return;
       }
-      delete _shellVerbCache[_shellVerbCacheKey(path)];
+      const key = _shellVerbCacheKey(path);
+      delete _shellVerbCache[key];
+      _shellVerbLoadedAt.delete(key);
     },
     getHiddenShellVerbs,
     setHiddenShellVerbs,

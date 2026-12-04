@@ -336,6 +336,10 @@ async function chatSend(options = {}) {
     return false;
   }
   let _pendingAtts = usingDeferredMessages ? [] : (_chatState.pendingAttachments || []);
+  if (window.MeldexLlmKeys?.isDeviceOnlyProvider?.(effectiveProvider) && _pendingAtts.length) {
+    chatAddSystem(`${CHAT_PROVIDER_META[effectiveProvider].label}はテキスト専用です。添付を外してから送信してください。`);
+    return false;
+  }
   if (!usingDeferredMessages && !input) return false;
   // ＋メニューで選んだスキル（または「/スキル名」）を、目印付きの本文と skills にする。
   const skillSend = usingDeferredMessages ? null : (window.GBChatSkillPicker?.prepareSend?.(input.value.trim()) || null);

@@ -22,20 +22,6 @@
     return true;
   }
 
-  async function replayHistoryItems(items, applied, operation, options) {
-    const failures = [];
-    for (const item of items) {
-      if (item.applied === applied) continue;
-      try {
-        await operation(item);
-        item.applied = applied;
-      } catch (error) { failures.push(error?.message || String(error)); }
-    }
-    const outcome = await refreshHistoryView(options);
-    if (failures.length) throw new Error(`${failures.length}件の操作に失敗しました。成功分は保持し、残りを再試行できます: ${failures.join(' / ')}`);
-    return outcome;
-  }
-
   function _parentPath(path) {
     const normalized = _normalizePath(path);
     const slash = normalized.lastIndexOf('/');
@@ -149,7 +135,8 @@
                 path: move.currentPath, provider_id: move.providerId } });
             applyMovesToView(mover, historySource);
             if (!mover?.batched && typeof _outlinerApplyCommittedMove === 'function') {
-              _outlinerApplyCommittedMove(from, move.currentPath, label, response?.file_id || move.fileId || move.item?.file_id);
+              _outlinerApplyCommittedMove(from, move.currentPath, label, response?.file_id || move.fileId || move.item?.file_id,
+                { ...(move.item || {}), type: move.type || move.item?.type || 'file', provider_id: move.providerId });
             }
           } catch (error) {
             panelRefreshRequired = true;
@@ -483,7 +470,7 @@
     // 表示へは最後に1回で反映する。自分の中へのフォルダのコピーは下の処理が従来どおり断る。
     const copyBatch = mode === 'copy' && typeof _outlinerPostCopyBatch === 'function'
       ? await _outlinerPostCopyBatch('save-as', items.filter(item => !(item.type === 'folder'
-        && typeof _folderToolbarPathWithin === 'function' && _folderToolbarPathWithin(destFolder, item.path))), destFolder)
+        && typeof _folderToolbarPathWithin === 'function' && _folderToolbarPathWithin(destFolder, item.path))), destFolder, { onSurface })
       : null;
     const copyOutcomes = new Map((copyBatch || []).map(outcome => [outcome.target, outcome]));
     const batchedCopyRows = [];
@@ -608,18 +595,10 @@
       if (reservation) registerHistory = registerMoves; else registerMoves();
     } else {
       if (executedCopies.length && typeof historyPush === 'function') {
-        const copyUndo = () => replayHistoryItems(executedCopies, false, async c => {
-          const result = await apiPost('/outliner/delete', { path: c.newPath });
-          c.trash = result?.trash_name ? { trash_name: result.trash_name, ...(result.trash_root ? { trash_root: result.trash_root } : {}) } : null;
-        }, options);
-        const copyRedo = () => replayHistoryItems(executedCopies, true, async c => {
-          // 元ファイルの後続編集でコピーの内容が変わらないよう、削除した実体を復元する。
-          const result = c.trash
-            ? await apiPost('/outliner/restore', c.trash)
-            : await apiPost('/outliner/save-as', { path: c.origPath, dest_folder: destFolder });
-          c.newPath = result?.restored_path || result?.new_path || c.newPath;
-        }, options);
-        const registerCopies = () => historyPush('フォルダ: コピー貼り付け', copyUndo, copyRedo, '', `${executedCopies.length} 件 → ${destFolder}`);
+        const registerCopies = () => _pushCreatedOutlinerItemsHistory(
+          executedCopies.map(copy => ({ path: copy.newPath, type: copy.item?.type,
+            kind: copy.item?.type === 'folder' ? 'folder' : 'file' })),
+          'フォルダ: コピー貼り付け', '', options);
         if (reservation) registerHistory = registerCopies; else registerCopies();
       }
     }

@@ -3156,6 +3156,7 @@ class ScriptNoteEditor {
       surface: 'scenario',
       tapGutter: true,
       anchor: () => host.closest('.sn2-main') || host.querySelector('.sn2-scroll'),
+      viewRow: () => this._viewTabs?.element,
       rows: () => [...host.querySelectorAll('.sn2-row[data-row-id]')].filter(row => row.querySelector('.sn2-row-check')),
       checked: row => !!this._rowSelection?.has(row.dataset.rowId),
       scope: () => this.doc,
@@ -18840,9 +18841,9 @@ Object.assign(ScriptNoteEditor.prototype, {
     // 現在の行セット状態（セッション中保持）
     if (!this._rowsetRows) this._rowsetRows = [];
 
-    const roleChoices = globalThis.GBScriptNoteRoleModel?.buildRoleChoices?.(this.doc) || [];
-    const charaNames = roleChoices
-      .filter((choice) => choice && choice.kind !== 'none')
+    const typeChoices = globalThis.GBScriptNoteRoleModel?.buildTypeChoices?.(this.doc) || [];
+    const typeNames = typeChoices
+      .filter((choice) => choice.kind === 'type')
       .map((choice) => String(choice.name || choice.label || ''))
       .filter(Boolean);
 
@@ -19068,14 +19069,15 @@ Object.assign(ScriptNoteEditor.prototype, {
       emptyOpt.value = '';
       emptyOpt.textContent = '（なし）';
       sel.appendChild(emptyOpt);
-      if (entry.role && !charaNames.includes(entry.role)) {
+      if (entry.role && !typeNames.includes(entry.role)) {
         const retainedOpt = document.createElement('option');
         retainedOpt.value = entry.role;
-        retainedOpt.textContent = entry.role;
+        retainedOpt.textContent = entry.role + '（未登録）';
+        retainedOpt.disabled = true;
         retainedOpt.selected = true;
         sel.appendChild(retainedOpt);
       }
-      charaNames.forEach(name => {
+      typeNames.forEach(name => {
         const opt = document.createElement('option');
         opt.value = name;
         opt.textContent = name;
@@ -19180,7 +19182,6 @@ Object.assign(ScriptNoteEditor.prototype, {
       }
     }
 
-    this._pushUndo('行セット追加');
     const newRows = [];
     let newStatus = '';
     if (this._filterStatuses && this._filterStatuses.size === 1) {
@@ -19200,14 +19201,20 @@ Object.assign(ScriptNoteEditor.prototype, {
         });
       });
     }
-    if (globalThis.GBScriptNoteRoleModel?.assignRowType) {
-      newRows.forEach((row) => {
-        globalThis.GBScriptNoteRoleModel.assignRowType(this.doc, row, row.type);
-        globalThis.GBScriptNoteRoleModel.assignRowCharacter?.(this.doc, row, '');
-      });
-    } else if (globalThis.GBScriptNoteRoleModel?.assignRowRole) {
-      newRows.forEach((row) => globalThis.GBScriptNoteRoleModel.assignRowRole(this.doc, row, row.role));
+    try {
+      if (globalThis.GBScriptNoteRoleModel?.assignRowType) {
+        newRows.forEach((row) => {
+          globalThis.GBScriptNoteRoleModel.assignRowType(this.doc, row, row.type);
+          globalThis.GBScriptNoteRoleModel.assignRowCharacter?.(this.doc, row, '');
+        });
+      } else if (globalThis.GBScriptNoteRoleModel?.assignRowRole) {
+        newRows.forEach((row) => globalThis.GBScriptNoteRoleModel.assignRowRole(this.doc, row, row.role));
+      }
+    } catch (error) {
+      showStatus(error.message + '。行セットのタイプを選び直してください', true);
+      return;
     }
+    this._pushUndo('行セット追加');
     this.doc.rows.splice(insertIdx + 1, 0, ...newRows);
     this._calcCache = null;
     this._render();

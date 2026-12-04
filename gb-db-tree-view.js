@@ -985,6 +985,7 @@ function _dbTreeBindMobileRows(container, ctx) {
     surface: 'sheet-tree',
     tapGutter: true,
     anchor: () => container.querySelector('.db-tree-content'),
+    viewRow: () => _paneEl(current(), '.db-view-switcher'),
     rows,
     checked: row => input(row)?.checked === true,
     selectedCount: () => selected().length,

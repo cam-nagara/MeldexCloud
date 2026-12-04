@@ -1,3 +1,206 @@
+      if (expected.id && expected.rev) {
+        const snapshot = await provider.readBytesIdentityFresh(path), actual = _providerObjectRevision(snapshot);
+        if (actual.id !== expected.id || actual.rev !== expected.rev) {
+          throw Object.assign(new Error('複製元が更新されたため、再読込してから複製してください'), { status: 409, meldexCode: 'copy_source_changed' });
+        }
+        bytes = snapshot.bytes;
+        if (!bytes) throw new Error('複製元の本文を確認できません');
+      }
+    }
+    if (!bytes && typeof provider?.readBytesIdentityFresh === 'function') {
+      const snapshot = await provider.readBytesIdentityFresh(path);
+      const identity = _providerObjectRevision(snapshot);
+      if (!snapshot?.bytes || !identity.id || !identity.rev) {
+        throw Object.assign(new Error('本文とprovider identityの確認済み読込を利用できません'), {
+          status: 503, meldexCode: 'strict_identity_readback_unavailable',
+        });
+      }
+      bytes = snapshot.bytes;
+    } else if (!bytes && typeof provider?.readBytesFresh === 'function') {
+      bytes = (await provider.readBytesFresh(path, options))?.bytes || null;
+    } else if (!bytes && typeof provider?.downloadAsFile === 'function') {
+      bytes = new Uint8Array(await (await provider.downloadAsFile(path)).arrayBuffer());
+    }
+    if (bytes) return {
+      text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes), bytes,
+    };
+    return { text: await provider.readText(path), bytes: null };
+  }
+  function _isIdentityTextPath(path) {
+    return /\.(?:md|mel-board|mel-scenario|mel-timer|mel-sheet|mel-form)$/i.test(String(path || ''));
+  }
+  function _cloudOrphanPayload(path, ownership, reason) {
+    const providerId = ownership?.id || '';
+    const providerRev = ownership?.rev || '';
+    return {
+      path, provider_id: providerId, provider_rev: providerRev,
+      manifest_digest: '', proof: { provider_id: providerId, provider_rev: providerRev },
+      reason,
+    };
+  }
+  function _attachCloudOrphan(error, path, ownership, reason) {
+    error.meldexOrphanStaging = _cloudOrphanPayload(path, ownership, reason);
+    error.meldexCode = error.meldexCode || 'copy_staging_orphan_retained';
+    return error;
+  }
+  async function _rollbackOwnedCloudCopy(provider, destPath, ownership) {
+    const current = await _providerObjectIdentity(provider, destPath, null);
+    if (!ownership?.id || !ownership?.rev || current.id !== ownership.id || current.rev !== ownership.rev) {
+      const error = new Error('複製先が作成後に変更されたため自動補償を停止しました');
+      error.status = 409; error.meldexCode = 'copy_rollback_ownership_conflict';
+      throw error;
+    }
+    if (typeof provider.deletePathConditional !== 'function') {
+      const error = new Error('revision条件付き削除を利用できないため自動補償を停止しました');
+      error.status = 503; error.meldexCode = 'copy_rollback_strict_cas_unavailable';
+      throw _attachCloudOrphan(error, destPath, ownership, 'strict_conditional_delete_unavailable');
+    }
+    try {
+      await provider.deletePathConditional(destPath, ownership.rev);
+    } catch (error) {
+      if (Number(error?.status || 0) === 503) {
+        throw _attachCloudOrphan(error, destPath, ownership, 'strict_conditional_delete_failed');
+      }
+      throw error;
+    }
+  }
+
+  function _supportsDirectContentHashCopy(provider) {
+    const Constructor = window.MeldexStorageAdapter?.DropboxStorageProvider;
+    return typeof Constructor === 'function'
+      && provider instanceof Constructor
+      && !Object.prototype.hasOwnProperty.call(provider, 'uploadBytesConditional')
+      && !Object.prototype.hasOwnProperty.call(provider, 'copyPath')
+      && typeof window.MeldexDropboxContentHash === 'function';
+  }
+
+  // IDを先に生成し、providerのcreate-only CASで保存してreadbackする。
+  async function _copyFileWithNewIdentityTransaction(provider, sourcePath, destPath, isFile, options = {}) {
+    if (!isFile) return { handled: false };
+    if (!_isIdentityTextPath(destPath)) return { handled: false };
+    const docIdentity = window.MeldexDocumentIdentity;
+    const directMode = _supportsDirectContentHashCopy(provider) && typeof provider.readBytesSnapshot === 'function';
+    let content;
+    if (directMode) {
+      const formSnapshot = options.includeFormContent === true && /\.mel-form$/i.test(sourcePath);
+      const expected = formSnapshot && typeof provider.getMetadata === 'function'
+        ? _providerObjectRevision(await provider.getMetadata(sourcePath))
+        : null;
+      const snapshot = await provider.readBytesSnapshot(sourcePath, {
+        includeIdentity: true,
+        skipMissingGuard: formSnapshot || options.skipMissingGuard === true,
+      });
+      if (expected?.id && expected?.rev
+          && (snapshot.providerId !== expected.id || snapshot.revision !== expected.rev)) {
+        throw Object.assign(new Error('複製元が更新されたため、再読込してから複製してください'), {
+          status: 409, meldexCode: 'copy_source_changed',
+        });
+      }
+      content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(snapshot.bytes);
+    } else {
+      content = (await _readIdentityTextPreservingBytes(provider, sourcePath, {
+        skipMissingGuard: options.includeFormContent === true && /\.mel-form$/i.test(sourcePath),
+        identitySnapshot: options.includeFormContent === true && /\.mel-form$/i.test(sourcePath),
+      })).text;
+    }
+    const fmt = docIdentity?.formatForPath?.(destPath, content);
+    if (!fmt) return { handled: false };
+    const result = docIdentity.regenerateDocumentId(content, fmt);
+    if (!result?.changed || !result?.documentId) throw new Error('複製先のdocument_idを生成できません');
+    if (typeof provider?.uploadBytesConditional !== 'function') {
+      const error = new Error('create-only保存を利用できないため複製を中止しました');
+      error.status = 503; error.meldexCode = 'strict_create_cas_unavailable';
+      throw error;
+    }
+    if (directMode) {
+      const nextBytes = new TextEncoder().encode(result.text);
+      const expectedHash = await window.MeldexDropboxContentHash(nextBytes);
+      let ownership = null;
+      try {
+        const written = await provider.uploadBytesConditional(destPath, nextBytes, null, { deferParentCreation: true });
+        ownership = _providerObjectRevision(written);
+        if (!ownership.id || !ownership.rev) throw new Error('複製先のprovider ID/revisionを確認できません');
+        const actualHash = String(written?.content_hash || '').toLowerCase();
+        if (actualHash && expectedHash && actualHash !== expectedHash) {
+          throw new Error('複製先のcontent_hashが一致しません');
+        }
+        if (typeof options.persistPublishProof === 'function') {
+          await options.persistPublishProof({
+            provider_id: ownership.id,
+            provider_rev: ownership.rev,
+            manifest_digest: '',
+            direct_publish: true,
+          });
+        }
+        return {
+          handled: true,
+          ownership,
+          publishedSnapshots: new Map([[destPath, { text: result.text, id: ownership.id, rev: ownership.rev }]]),
+          ...(options.includeFormContent === true && fmt === 'form' && nextBytes.byteLength <= 2 * 1024 * 1024
+            ? { form_content: { path: destPath, content: result.text, etag: ownership.rev } } : {}),
+          rollback: () => _rollbackOwnedCloudCopy(provider, destPath, ownership),
+        };
+      } catch (err) {
+        if (ownership?.id && ownership?.rev) {
+          await _rollbackOwnedCloudCopy(provider, destPath, ownership);
+        }
+        throw err;
+      }
+    }
+    if (typeof provider?.movePathNoReplace !== 'function') {
+      const error = new Error('atomic no-replace publishを利用できないため複製を中止しました');
+      error.status = 503; error.meldexCode = 'strict_move_cas_unavailable';
+      throw error;
+    }
+    const nonce = window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const stagingPath = _joinPath(_dirname(destPath), `.${_basename(destPath)}.meldex-copy-${nonce}.tmp`);
+    let ownership = null;
+    let published = false;
+    try {
+      const written = await provider.uploadBytesConditional(
+        stagingPath, new TextEncoder().encode(result.text), null,
+      );
+      const uploaded = _providerObjectRevision(written);
+      const identityReadback = uploaded.id && uploaded.rev
+        && typeof provider.readBytesIdentityFresh === 'function';
+      ownership = identityReadback ? uploaded : await _providerObjectIdentity(provider, stagingPath, written);
+      if (!ownership.id || !ownership.rev) throw new Error('複製先のprovider ID/revisionを確認できません');
+      let readback, latest;
+      if (identityReadback) {
+        const snapshot = await provider.readBytesIdentityFresh(stagingPath);
+        readback = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(snapshot.bytes);
+        latest = _providerObjectRevision(snapshot);
+      } else {
+        readback = (await _readIdentityTextPreservingBytes(provider, stagingPath)).text;
+        latest = await _providerObjectIdentity(provider, stagingPath, null);
+      }
+      const readbackId = docIdentity.readDocumentId(readback, fmt);
+      if (readback !== result.text || readbackId !== result.documentId
+        || latest.id !== ownership.id || latest.rev !== ownership.rev) {
+        throw new Error('複製先のidentity/revision readbackが一致しません');
+      }
+      if (typeof options.persistPublishProof === 'function') {
+        await options.persistPublishProof({ provider_id: ownership.id,
+          provider_rev: ownership.rev, manifest_digest: '', staging_path: stagingPath });
+      }
+      await provider.movePathNoReplace(stagingPath, destPath);
+      published = true;
+      const finalOwnership = await _providerObjectIdentity(provider, destPath, null, { skipMissingGuard: !!identityReadback });
+      if (finalOwnership.id !== ownership.id || finalOwnership.rev !== ownership.rev) {
+        throw new Error('atomic publish後のprovider ID/revisionが一致しません');
+      }
+      return {
+        handled: true, ownership: finalOwnership,
+        ...(options.includeFormContent === true && fmt === 'form'
+          && new TextEncoder().encode(readback).byteLength <= 2 * 1024 * 1024
+          ? { form_content: { path: destPath, content: readback, etag: finalOwnership.rev } } : {}),
+        rollback: () => _rollbackOwnedCloudCopy(provider, destPath, ownership),
+      };
+    } catch (err) {
+      if (ownership?.id && ownership?.rev) {
+        await _rollbackOwnedCloudCopy(provider, published ? destPath : stagingPath, ownership);
+      }
+      throw err;
     }
   }
 
@@ -5,7 +208,10 @@
     const rows = await _freshWalkEntries(provider, sourcePath, limit + 1);
     if (rows.length > limit) throw new Error('フォルダ複製の上限件数を超えています');
     return rows.map(row => ({
-      path: row.path, kind: row.kind || row.handle?.kind || 'file', handle: row.handle || row,
+      path: row.path,
+      kind: row.kind || row.handle?.kind || 'file',
+      handle: row.handle || row,
+      meta: row.meta || row.handle?.meta || null,
     }));
   }
 
@@ -43,12 +249,19 @@
     return { path: destPath, ownership };
   }
 
-  async function _cloudFolderIdentityProof(provider, rootPath) {
-    const root = await _providerObjectIdentity(provider, rootPath, null);
+  async function _cloudFolderIdentityProof(provider, rootPath, prewalkedManifest = null, rootOwnershipHint = null) {
+    const useFreshListedMeta = _supportsDirectContentHashCopy(provider);
+    const root = (useFreshListedMeta && rootOwnershipHint?.id)
+      ? rootOwnershipHint
+      : await _providerObjectIdentity(provider, rootPath, null);
     if (!root.id) throw new Error('複製先folder IDを確認できません');
+    const manifest = prewalkedManifest || await _boundedCloudFolderManifest(provider, rootPath);
     const rows = [{ path: '', kind: 'directory', id: root.id, rev: '' }];
-    for (const row of await _boundedCloudFolderManifest(provider, rootPath)) {
-      const identity = await _providerObjectIdentity(provider, row.path, row.handle);
+    for (const row of manifest) {
+      const listedIdentity = useFreshListedMeta && row.meta ? _providerObjectRevision(row.meta) : null;
+      const identity = (listedIdentity?.id && (row.kind === 'directory' || listedIdentity.rev))
+        ? listedIdentity
+        : await _providerObjectIdentity(provider, row.path, row.handle);
       if (!identity.id || (row.kind !== 'directory' && !identity.rev)) {
         throw new Error('複製先folder manifest identityを確認できません');
       }
@@ -56,7 +269,8 @@
         id: identity.id, rev: row.kind === 'directory' ? '' : identity.rev });
     }
     return { provider_id: root.id, provider_rev: '',
-      manifest_digest: await _cloudCopyDigest('', 'manifest', rows) };
+      manifest_digest: await _cloudCopyDigest('', 'manifest', rows),
+      manifest };
   }
 
   async function _rollbackOwnedCloudFolder(provider, files, directories) {
@@ -108,6 +322,162 @@
       throw error;
     }
     const manifest = await _boundedCloudFolderManifest(provider, sourcePath);
+    if (_supportsDirectContentHashCopy(provider) && typeof provider.readBytesSnapshot === 'function') {
+      const hasIdentityText = manifest.some(row => row.kind !== 'directory' && _isIdentityTextPath(row.path));
+      const publishedSnapshots = new Map();
+      const publishedImageMeta = new Map();
+      if (!hasIdentityText) {
+        const copied = await provider.copyPath(sourcePath, destPath);
+        const rootOwnership = _providerObjectRevision(copied?.metadata || null);
+        if (!rootOwnership.id) throw new Error('複製先folder IDを確認できません');
+        const finalProof = await _cloudFolderIdentityProof(provider, destPath, null, rootOwnership);
+        const files = [];
+        const directories = [{ path: destPath, ownership: rootOwnership }];
+        for (const row of finalProof.manifest || []) {
+          const idRev = _providerObjectRevision(row.meta || row.handle);
+          if (row.kind === 'directory') {
+            directories.push({ path: row.path, ownership: idRev });
+          } else {
+            files.push({ path: row.path, ownership: idRev });
+            if (row.meta && /\.(?:apng|jpe?g|png|webp)$/i.test(row.path)) {
+              publishedImageMeta.set(row.path, row.meta);
+            }
+          }
+        }
+        if (typeof options.persistPublishProof === 'function') {
+          await options.persistPublishProof({
+            provider_id: finalProof.provider_id,
+            provider_rev: '',
+            manifest_digest: finalProof.manifest_digest,
+            direct_publish: true,
+          });
+        }
+        return {
+          handled: true,
+          ownership: rootOwnership,
+          manifest_digest: finalProof.manifest_digest,
+          publishedSnapshots,
+          publishedImageMeta,
+          manifestEntries: finalProof.manifest,
+          rollback: () => _rollbackOwnedCloudFolder(provider, files, directories),
+        };
+      }
+      let files = [];
+      let directories = [];
+      try {
+        if (await _freshPathExists(provider, destPath)) {
+          throw new Error('複製先が既に存在します');
+        }
+        await _directoryHandle(provider, destPath, true);
+        const cachedRoot = provider._metaCache instanceof Map ? provider._metaCache.get(_normalizeFolderPath(destPath)) : null;
+        const rootOwnership = cachedRoot?.id ? _providerObjectRevision(cachedRoot) : await _providerObjectIdentity(provider, destPath, null);
+        if (!rootOwnership.id) throw new Error('複製先folder IDを確認できません');
+        directories.push({ path: destPath, ownership: rootOwnership });
+        const dirRows = manifest.filter(row => row.kind === 'directory')
+          .sort((a, b) => a.path.split('/').length - b.path.split('/').length);
+        for (const row of dirRows) {
+          const relative = row.path.slice(sourcePath.length).replace(/^\/+/, '');
+          const target = _joinPath(destPath, relative);
+          await _directoryHandle(provider, target, true);
+          const cachedDir = provider._metaCache instanceof Map ? provider._metaCache.get(_normalizeFolderPath(target)) : null;
+          const dirOwnership = cachedDir?.id ? _providerObjectRevision(cachedDir) : await _providerObjectIdentity(provider, target, null);
+          if (!dirOwnership.id) throw new Error('複製先folder IDを確認できません');
+          directories.push({ path: target, ownership: dirOwnership });
+        }
+        const identityRows = [];
+        const binaryRows = [];
+        for (const row of manifest) {
+          if (row.kind === 'directory') continue;
+          const relative = row.path.slice(sourcePath.length).replace(/^\/+/, '');
+          const target = _joinPath(destPath, relative);
+          if (_isIdentityTextPath(target)) identityRows.push({ row, target });
+          else binaryRows.push({ row, target });
+        }
+        let nextTextIdx = 0;
+        const textWorker = async () => {
+          while (nextTextIdx < identityRows.length) {
+            const { row, target } = identityRows[nextTextIdx++];
+            const snap = await provider.readBytesSnapshot(row.path, { includeIdentity: true, skipMissingGuard: true });
+            const sourceText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(snap.bytes);
+            const fmt = window.MeldexDocumentIdentity?.formatForPath?.(target, sourceText);
+            if (!fmt) {
+              binaryRows.push({ row, target });
+              continue;
+            }
+            const regenerated = window.MeldexDocumentIdentity.regenerateDocumentId(sourceText, fmt);
+            if (!regenerated?.changed || !regenerated?.documentId) throw new Error('複製先のdocument_idを生成できません');
+            const nextBytes = new TextEncoder().encode(regenerated.text);
+            if (nextBytes.byteLength > 8 * 1024 * 1024) throw new Error('identity対象textの複製上限を超えています');
+            const expectedHash = await window.MeldexDropboxContentHash(nextBytes);
+            const written = await provider.uploadBytesConditional(target, nextBytes, null);
+            const fileOwnership = _providerObjectRevision(written);
+            if (!fileOwnership.id || !fileOwnership.rev) throw new Error('複製先のprovider ID/revisionを確認できません');
+            if (written?.content_hash && String(written.content_hash).toLowerCase() !== expectedHash) {
+              await _rollbackOwnedCloudCopy(provider, target, fileOwnership);
+              throw new Error('複製先のcontent_hashが一致しません');
+            }
+            files.push({ path: target, ownership: fileOwnership });
+            publishedSnapshots.set(target, { text: regenerated.text, id: fileOwnership.id, rev: fileOwnership.rev });
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(6, identityRows.length) }, textWorker));
+        if (binaryRows.length === 1) {
+          const { row, target } = binaryRows[0];
+          const copied = await provider.copyPath(row.path, target);
+          const meta = copied?.metadata || null;
+          const fileOwnership = meta ? _providerObjectRevision(meta) : await _providerObjectIdentity(provider, target, null);
+          if (!fileOwnership.id || !fileOwnership.rev) throw new Error('複製先のprovider ID/revisionを確認できません');
+          files.push({ path: target, ownership: fileOwnership });
+          if (meta && /\.(?:apng|jpe?g|png|webp)$/i.test(target)) publishedImageMeta.set(target, meta);
+        } else if (binaryRows.length >= 2 && typeof provider.copyPathsBatch === 'function') {
+          const batchResults = await provider.copyPathsBatch(
+            binaryRows.map(({ row, target }) => ({ from_path: row.path, to_path: target })),
+            { autorename: false, createParent: false },
+          );
+          for (let idx = 0; idx < binaryRows.length; idx += 1) {
+            const { target } = binaryRows[idx];
+            const res = batchResults[idx];
+            if (!res?.ok) throw res?.error || new Error(`バイナリ一括コピーに失敗しました: ${target}`);
+            const fileOwnership = _providerObjectRevision(res.metadata);
+            if (!fileOwnership.id || !fileOwnership.rev) throw new Error('複製先のprovider ID/revisionを確認できません');
+            files.push({ path: target, ownership: fileOwnership });
+            if (res.metadata && /\.(?:apng|jpe?g|png|webp)$/i.test(target)) {
+              publishedImageMeta.set(target, res.metadata);
+            }
+          }
+        }
+        const finalProof = await _cloudFolderIdentityProof(provider, destPath, null, rootOwnership);
+        if (typeof options.persistPublishProof === 'function') {
+          await options.persistPublishProof({
+            provider_id: finalProof.provider_id,
+            provider_rev: '',
+            manifest_digest: finalProof.manifest_digest,
+            direct_publish: true,
+          });
+        }
+        return {
+          handled: true,
+          ownership: rootOwnership,
+          manifest_digest: finalProof.manifest_digest,
+          publishedSnapshots,
+          publishedImageMeta,
+          manifestEntries: finalProof.manifest,
+          rollback: () => _rollbackOwnedCloudFolder(provider, files, directories),
+        };
+      } catch (error) {
+        try {
+          await _rollbackOwnedCloudFolder(provider, files, directories);
+        } catch (rollbackError) {
+          if (rollbackError?.meldexOrphanStaging) {
+            error.meldexOrphanStaging = rollbackError.meldexOrphanStaging;
+            error.meldexCode = error.meldexCode || rollbackError.meldexCode;
+          } else {
+            throw rollbackError;
+          }
+        }
+        throw error;
+      }
+    }
     const nonce = window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const stagingPath = _joinPath(_dirname(destPath), `.${_basename(destPath)}.meldex-copy-${nonce}.tmp`);
     let files = [];
@@ -135,7 +505,9 @@
       }
       const stagingProof = await _cloudFolderIdentityProof(provider, stagingPath);
       if (typeof options.persistPublishProof === 'function') {
-        await options.persistPublishProof({ ...stagingProof, staging_path: stagingPath });
+        await options.persistPublishProof({ provider_id: stagingProof.provider_id,
+          provider_rev: stagingProof.provider_rev, manifest_digest: stagingProof.manifest_digest,
+          staging_path: stagingPath });
       }
       if (typeof provider?.movePathNoReplace !== 'function') throw new Error('atomic no-replace folder publishを利用できません');
       if (await _freshPathExists(provider, destPath)) throw new Error('複製先が同時に作成されました');
@@ -189,6 +561,26 @@
       provider, sourcePath, destPath, true, options,
     );
     if (identityCopy.handled) return identityCopy;
+    if (_supportsDirectContentHashCopy(provider)) {
+      const copied = await provider.copyPath(sourcePath, destPath);
+      const meta = copied?.metadata || null;
+      const ownership = meta ? _providerObjectRevision(meta) : await _providerObjectIdentity(provider, destPath, null);
+      if (!ownership.id || !ownership.rev) throw new Error('binary copyのprovider ID/revisionを確認できません');
+      if (typeof options.persistPublishProof === 'function') {
+        await options.persistPublishProof({
+          provider_id: ownership.id,
+          provider_rev: ownership.rev,
+          manifest_digest: '',
+          direct_publish: true,
+        });
+      }
+      return {
+        handled: true,
+        ownership,
+        publishedImageMeta: meta ? new Map([[destPath, meta]]) : null,
+        rollback: () => _rollbackOwnedCloudCopy(provider, destPath, ownership),
+      };
+    }
     if (typeof provider?.copyPath !== 'function' || typeof provider?.movePathNoReplace !== 'function') {
       throw new Error('atomic binary copyを利用できません');
     }
@@ -506,395 +898,3 @@ function _mergeAnnotationRecord(existing, body, options) {
   if (!record.target_id && record.target_path) record.target_id = _fnvFileId(record.target_path);
   if (!record.user) record.user = _currentUserName(body);
   if (body && Object.prototype.hasOwnProperty.call(body, 'target_path')) {
-    record.target_path = _normalizeFolderPath(body.target_path || '');
-    record.target_id = body.target_id || (record.target_path ? _fnvFileId(record.target_path) : '');
-  }
-  if (body && Object.prototype.hasOwnProperty.call(body, 'target_id')) record.target_id = String(body.target_id || '');
-  if (body && (Object.prototype.hasOwnProperty.call(body, 'target_provider_id')
-      || Object.prototype.hasOwnProperty.call(body, 'provider_id'))) {
-    record.target_provider_id = String(body.target_provider_id || body.provider_id || '').trim();
-  }
-  if (body && (Object.prototype.hasOwnProperty.call(body, 'target_provider_rev')
-      || Object.prototype.hasOwnProperty.call(body, 'provider_rev'))) {
-    record.target_provider_rev = String(body.target_provider_rev || body.provider_rev || '').trim();
-  }
-  if (body && Object.prototype.hasOwnProperty.call(body, 'type')) record.type = String(body.type || 'stroke');
-  if (body && Object.prototype.hasOwnProperty.call(body, 'shape')) record.shape = String(body.shape || '');
-  if (body && Object.prototype.hasOwnProperty.call(body, 'data')) record.data = _annotationJsonField(body.data, {});
-  if (body && Object.prototype.hasOwnProperty.call(body, 'color')) record.color = String(body.color || '#ffeb3b');
-  if (body && Object.prototype.hasOwnProperty.call(body, 'opacity')) record.opacity = Number(body.opacity == null ? 1 : body.opacity);
-  if (body && Object.prototype.hasOwnProperty.call(body, 'user')) record.user = _currentUserName(body);
-  ANNOTATION_EXT_KEYS.forEach((key) => {
-    if (!body || !Object.prototype.hasOwnProperty.call(body, key)) return;
-    if (key === 'target_ref' || key === 'copied_to_refs') record[key] = _annotationJsonField(body[key], key === 'copied_to_refs' ? [] : null);
-    else if (key === 'orphan' || key === 'resolved') record[key] = _annotationFlag(body[key]);
-    else record[key] = body[key];
-  });
-  if (!record.type) record.type = 'stroke';
-  if (record.data == null) record.data = {};
-  if (!record.color) record.color = '#ffeb3b';
-  if (record.opacity == null || !Number.isFinite(Number(record.opacity))) record.opacity = 1;
-  return record;
-}
-
-// --- 保存(共通ストレージ層。固有形式付随物廃止・管理データ一元化計画 Phase 4) ---
-//
-// 書込は record.target_path から個人/共有ワークスペースの管理スコープを解決する。
-// 一方、idしか受け取らない読取・削除と全件一覧は書込先スコープを一意に特定
-// できないため、resolveManagementScopesForProvider が返す全スコープ(接続中
-// ルート + 登録ソース由来の共有ワークスペース)を集約して、書込先と読取・
-// 削除先が分裂しないようにする(個人Vault接続のまま共有ソースの文書へアノテートを
-// 付けた場合、共有管理領域に保存されたそのアノテートを同じセッションで読めること)。
-
-async function _annotationScopes(provider) {
-  const resolver = window.MeldexDropboxManagementRootResolver;
-  if (!resolver || typeof resolver.resolveManagementScopesForProvider !== 'function') {
-    throw new Error('gb-dropbox-management-root-resolver.js が読み込まれていません');
-  }
-  return resolver.resolveManagementScopesForProvider(provider);
-}
-
-function _annotationUnavailable(error, operation) {
-  if (error?.status === 409 || error?.status === 410 || error?.status === 503) return error;
-  const wrapped = new Error(`アノテートSystemStorageの${operation}に失敗しました`);
-  wrapped.status = 503; wrapped.code = 'annotation_storage_unavailable'; wrapped.cause = error;
-  return wrapped;
-}
-
-function _annotationDeleted(record) {
-  return record?.deleted === true || record?.tombstone === true
-    || String(record?.state || '') === 'deleted' || String(record?.status || '') === 'tombstoned';
-}
-
-async function _findAnnotationRecordsById(provider, docId) {
-  const kind = window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS;
-  let scopes;
-  try { scopes = await _annotationScopes(provider); } catch (error) { throw _annotationUnavailable(error, 'scope解決'); }
-  const matches = [];
-  for (const scope of scopes) {
-    let stored;
-    try { stored = await scope.adapter.load(kind, docId); } catch (error) { throw _annotationUnavailable(error, '読込'); }
-    if (stored) matches.push({ scope, stored });
-  }
-  if (matches.length > 1) {
-    const error = new Error('同じアノテートIDが複数の管理スコープに存在します');
-    error.status = 409; error.code = 'annotation_scope_ambiguous'; throw error;
-  }
-  return matches;
-}
-
-async function _readAnnotationRecord(provider, id, targetPathHint) {
-  const docId = _safeId(id, 'annotation id');
-  const contract = window.MeldexSystemStorage;
-  const hint = _normalizeFolderPath(targetPathHint || '');
-  if (hint) {
-    let scope; let stored;
-    try { scope = await window.MeldexDropboxManagementRootResolver.resolveManagementScopeForPath(provider, hint); }
-    catch (error) { throw _annotationUnavailable(error, 'scope解決'); }
-    try { stored = await scope.adapter.load(contract.SystemStorageKind.ANNOTATIONS, docId); }
-    catch (error) { throw _annotationUnavailable(error, '読込'); }
-    if (stored) {
-      const migrated = await _migrateAnnotationStoredRecord(provider, scope.adapter, docId);
-      return migrated.record?.payload && typeof migrated.record.payload === 'object' ? migrated.record.payload : null;
-    }
-    const legacy = await _readJsonSafe(provider, _annotationPath(docId), null);
-    return legacy && typeof legacy === 'object' ? legacy : null;
-  }
-  const matches = await _findAnnotationRecordsById(provider, docId);
-  if (matches.length === 1) {
-    const migrated = await _migrateAnnotationStoredRecord(provider, matches[0].scope.adapter, docId);
-    return migrated.record?.payload && typeof migrated.record.payload === 'object' ? migrated.record.payload : null;
-  }
-  const legacy = await _readJsonSafe(provider, _annotationPath(docId), null);
-  return legacy && typeof legacy === 'object' ? legacy : null;
-}
-
-async function _writeAnnotationRecord(provider, record, options = {}) {
-  const docId = _safeId(record.id, 'annotation id');
-  const adapter = await _managementAdapterForProvider(
-    provider,
-    window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS,
-    record.target_path || record.path || '',
-  );
-  const kind = window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS;
-  // provider id is an optimization only when it was proven at the write
-  // boundary.  Never let a caller bind an annotation to a reused path by
-  // trusting an arbitrary id/revision pair.
-  if (options.verifyProviderIdentity === true && record.target_provider_id) {
-    const verified = await _annotationTargetResolver().freshProviderIdentity(provider, record.target_path || record.path || '');
-    if (verified.id !== String(record.target_provider_id).trim()
-        || (record.target_provider_rev && verified.rev !== String(record.target_provider_rev).trim())) {
-      const error = new Error('アノテート対象のprovider identityが現在のファイルと一致しません');
-      error.status = 409; error.code = 'annotation_target_provider_mismatch'; throw error;
-    }
-    record.target_provider_id = verified.id;
-    record.target_provider_rev = verified.rev;
-  }
-  let saveOptions;
-  if (options.expectedModified) {
-    let current = await adapter.load(kind, docId);
-    if (!current) {
-      const legacy = await _readJsonSafe(provider, _annotationPath(docId), null);
-      if (legacy && _annotationRow(legacy).modified === options.expectedModified) {
-        // Retain the legacy source and claim an absent common-store slot first.
-        // A retry can then edit that same snapshot with the normal CAS guard.
-        await adapter.save(kind, docId, legacy, { expectedRevision: null });
-        current = await adapter.load(kind, docId);
-      }
-    }
-    if (!current || _annotationRow(current.payload || {}).modified !== options.expectedModified) {
-      const error = new Error('他の画面で更新されたためアノテートを変更できません');
-      error.status = 409; throw error;
-    }
-    saveOptions = { expectedRevision: current.revision };
-  }
-  if (!record.target_identity) {
-    record = await _annotationTargetResolver().prepareWrite({
-      provider, adapter, boundary: adapter.describe().boundary, record,
-      operationId: `annotation-write:${docId}`,
-    });
-  }
-  const resolver = _annotationTargetResolver();
-  const [written, indexBase] = await Promise.allSettled([
-    adapter.save(kind, docId, record, saveOptions),
-    adapter.load(kind, resolver.INDEX_ID),
-  ]);
-  // Both operations must finish even when one fails: a retry must not race
-  // a write still running from the previous request.
-  if (written.status === 'rejected') throw written.reason;
-  if (indexBase.status === 'rejected') throw indexBase.reason;
-  const migrated = await _migrateAnnotationStoredRecord(provider, adapter, docId);
-  await resolver.indexUpsert(adapter, kind, migrated.record?.payload || record, { baseRecord: indexBase.value });
-  return migrated.record?.payload || record;
-}
-
-// 履歴復元では、削除記録を通常の読込・移行へ渡さない。削除記録は残したまま
-// 読んだ版を条件に復元するので、取り消し後の他画面の更新を上書きしない。
-async function _restoreAnnotationRecord(provider, body) {
-  const id = _safeId(body.id, 'annotation id');
-  const kind = window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS;
-  const adapter = await _managementAdapterForProvider(provider, kind, body.target_path || '');
-  const matches = await _findAnnotationRecordsById(provider, id);
-  const match = matches[0];
-  const current = match?.stored || null;
-  const existing = current?.payload || null;
-  const reject = () => { const error = new Error('他の画面で更新されたためアノテートを復元できません'); error.status = 409; throw error; };
-  if (match && match.scope.adapter.describe().boundary !== adapter.describe().boundary) reject();
-  if (body.expected_absent && existing && !_annotationDeleted(existing)) reject();
-  if (body.expected_modified && (!existing || _annotationDeleted(existing) || existing.modified !== body.expected_modified)) reject();
-  const record = _mergeAnnotationRecord(existing, body, { id, now: _nowIso() });
-  if (body.created) { record.created = body.created; record.created_at = body.created_at || body.created; }
-  if (body.modified) { record.modified = body.modified; record.modified_at = body.modified_at || body.modified; }
-  delete record.tombstone; delete record.deleted; delete record.deleted_at;
-  if (record.state === 'deleted') delete record.state;
-  if (record.status === 'tombstoned') delete record.status;
-  await adapter.save(kind, id, record, { expectedRevision: current?.revision || null });
-  const migrated = await _migrateAnnotationStoredRecord(provider, adapter, id);
-  await _annotationTargetResolver().indexUpsert(adapter, kind, migrated.record?.payload || record);
-  return { ok: true, id };
-}
-
-// created-image-identity aftercare(gb-created-image-identity-aftercare.js)が
-// identity claimと同じ保留/復帰の対象へアノテート書込みを含められるようにする登録。
-// 素のオブジェクトへの代入のみで行い、2ファイル間の読込順に依存しない
-// (aftercare側は実行時にこのレジストリを参照するため、このファイルが
-// aftercare側より先に読み込まれても後に読み込まれても問題ない)。
-window.MeldexCreatedImageIdentityAftercarePendingWriters = window.MeldexCreatedImageIdentityAftercarePendingWriters || {};
-window.MeldexCreatedImageIdentityAftercarePendingWriters['annotation-record'] = (provider, payload) => _writeAnnotationRecord(provider, payload);
-
-async function _deleteAnnotationRecordFully(provider, id, options = {}) {
-  const docId = _safeId(id, 'annotation id');
-  const contract = window.MeldexSystemStorage;
-  const matches = await _findAnnotationRecordsById(provider, docId);
-  if (matches.length === 1) {
-    const match = matches[0];
-    if (options.expectedModified && _annotationRow(match.stored.payload || {}).modified !== options.expectedModified) {
-      const error = new Error('他の画面で更新されたためアノテートを削除できません');
-      error.status = 409; throw error;
-    }
-    const tombstoned = await _annotationTargetResolver().tombstoneStoredRecord({
-      adapter: match.scope.adapter, kind: contract.SystemStorageKind.ANNOTATIONS,
-      documentId: docId, expectedRevision: match.stored.revision,
-    });
-    await _annotationTargetResolver().indexTombstone(
-      match.scope.adapter, contract.SystemStorageKind.ANNOTATIONS, tombstoned.payload,
-    );
-    return;
-  }
-  const legacy = await _readJsonSafe(provider, _annotationPath(docId), null);
-  if (options.expectedModified && (!legacy || _annotationRow(legacy).modified !== options.expectedModified)) {
-    const error = new Error('他の画面で更新されたためアノテートを削除できません');
-    error.status = 409; throw error;
-  }
-  if (legacy) await provider.deletePath(_annotationPath(docId));
-}
-
-async function _coverAnnotationIndexBatch(provider, scope, kind) {
-  const resolver = _annotationTargetResolver();
-  const coverage = await resolver.indexCoverage(scope.adapter, kind);
-  if (typeof scope.adapter.listDocumentHeaders !== 'function'
-      || typeof scope.adapter.documentCollectionGeneration !== 'function') {
-    throw _annotationUnavailable(new Error('metadata generation API unavailable'), '索引coverage確認');
-  }
-  const generation = await scope.adapter.documentCollectionGeneration(kind, {
-    excludeDocumentIds: [resolver.INDEX_ID],
-  });
-  if (coverage.complete && coverage.revision === generation) return coverage;
-  const page = await scope.adapter.listDocumentHeaders(kind, { cursor: coverage.cursor, limit: 50 });
-  const rows = [];
-  for (const header of page.entries || []) {
-    if (header.documentId === resolver.INDEX_ID) continue;
-    const stored = await scope.adapter.load(kind, header.documentId);
-    if (!stored?.payload) continue;
-    if (_annotationDeleted(stored.payload)) { rows.push(stored.payload); continue; }
-    const migrated = await _migrateAnnotationStoredRecord(provider, scope.adapter, header.documentId);
-    if (migrated.record?.payload) rows.push(migrated.record.payload);
-  }
-  let complete = page.complete === true;
-  if (complete) {
-    const readbackGeneration = await scope.adapter.documentCollectionGeneration(kind, {
-      excludeDocumentIds: [resolver.INDEX_ID],
-    });
-    complete = readbackGeneration === generation;
-  }
-  const next = { cursor: page.cursor || '', revision: generation, complete };
-  // A generation-confirmed, genuinely empty first page is a complete empty
-  // scope.  Do not create an index document just to record that there are no
-  // annotation documents; legacy event records are still scanned by the
-  // caller below.  The marker also lets the caller avoid a second index read.
-  if (complete && coverage.indexAbsent && !coverage.cursor && Array.isArray(page.entries) && page.entries.length === 0) {
-    return { ...next, empty: true };
-  }
-  await resolver.indexCoverBatch(scope.adapter, kind, rows, next);
-  return next;
-}
-
-async function _ensureAnnotationIndexCoverage(provider, scope, kind) {
-  // A normal first read can require several 50-record pages, followed by a
-  // second pass after legacy migration changes the collection generation.
-  // Finish that work before reporting a startup failure. Bound the work and
-  // stop on stalled coverage; storage/CAS errors still propagate unchanged.
-  const seen = new Set();
-  let coverage;
-  for (let batch = 0; batch < 200; batch++) {
-    coverage = await _coverAnnotationIndexBatch(provider, scope, kind);
-    if (coverage.complete) return coverage;
-    const progress = JSON.stringify([coverage.cursor, coverage.revision]);
-    if (seen.has(progress)) break;
-    seen.add(progress);
-  }
-  return coverage;
-}
-
-async function _listAnnotationRecords(provider, query) {
-  const contract = window.MeldexSystemStorage;
-  const records = [];
-  const seenIds = new Set();
-  const scopeOwnersById = new Map();
-  let scopes;
-  try {
-    // Always enumerate the complete authorized scope set. Nested/shared
-    // management roots may contain typed tombstones or duplicate IDs, so a
-    // path-derived single-scope shortcut is not safe for reads or mutations.
-    scopes = await _annotationScopes(provider);
-  } catch (error) { throw _annotationUnavailable(error, 'scope解決'); }
-  for (const scope of scopes) {
-    if (query?.scopeDescriptor && typeof scope.adapter?.describe === 'function') {
-      const actual = await scope.adapter.describe();
-      const expected = query.scopeDescriptor;
-      if (String(actual?.boundary || '') !== String(expected?.boundary || '')
-          || String(actual?.namespace_kind || '') !== String(expected?.namespace_kind || '')
-          || String(actual?.management_root || '') !== String(expected?.management_root || '')) continue;
-    }
-    let stored = [];
-    let knownIds = null;
-    try {
-      const kind = contract.SystemStorageKind.ANNOTATIONS;
-      if (query && (query.bulk || query.annId || query.targetId || query.targetPath || query.providerId)) {
-        const coverage = await _ensureAnnotationIndexCoverage(provider, scope, kind);
-        if (!coverage.complete) {
-          const error = new Error('アノテートmetadata indexを構築中です。再試行してください');
-          error.status = 503; error.code = 'annotation_index_incomplete'; throw error;
-        }
-        const selection = coverage.empty
-          ? { ids: [], knownIds: [] }
-          : await _annotationTargetResolver().indexSelection(scope.adapter, kind, query);
-        const ids = selection.ids;
-        knownIds = selection.knownIds;
-        for (const id of ids) {
-          const item = await scope.adapter.load(kind, id);
-          if (item) stored.push(item);
-        }
-      } else {
-        let cursor = '';
-        do {
-          if (typeof scope.adapter.listDocumentHeaders !== 'function') throw new Error('metadata header API unavailable');
-          const page = await scope.adapter.listDocumentHeaders(kind, { cursor, limit: 100 });
-          for (const header of page.entries || []) {
-            if (header.documentId === _annotationTargetResolver().INDEX_ID) continue;
-            const item = await scope.adapter.load(kind, header.documentId);
-            if (item) stored.push(item);
-          }
-          cursor = page.complete ? '' : page.cursor;
-          if (!page.complete && !cursor) throw new Error('metadata cursor missing');
-        } while (cursor);
-      }
-    } catch (error) { throw _annotationUnavailable(error, '一覧読込'); }
-    for (const id of knownIds || await _annotationTargetResolver().indexedKnownIds(
-      scope.adapter, contract.SystemStorageKind.ANNOTATIONS,
-    )) {
-      const key = String(id);
-      const owners = scopeOwnersById.get(key) || new Set();
-      owners.add(String(scope.scopeKey || scope.adapter?.describe?.().boundary || 'unknown'));
-      scopeOwnersById.set(key, owners);
-      if (owners.size > 1) {
-        const error = new Error('同じアノテートIDが複数の管理スコープに存在します');
-        error.status = 409; error.code = 'annotation_scope_ambiguous'; throw error;
-      }
-      seenIds.add(key);
-    }
-    for (const item of stored) {
-      let payload = item?.payload;
-      // This typed record remains authoritative over its old path even if it
-      // is deleted between the index read and target resolution below.
-      if (payload && typeof payload === 'object' && payload.id) seenIds.add(String(payload.id));
-      if (_annotationDeleted(payload)) continue;
-      if (payload && typeof payload === 'object' && payload.id) {
-        let migrated;
-        try { migrated = await _migrateAnnotationStoredRecord(provider, scope.adapter, String(payload.id)); }
-        catch (error) {
-          if (error?.status === 410 && error?.meldexCode === 'annotation_record_deleted') continue;
-          throw error;
-        }
-        payload = migrated.record?.payload;
-        if (!payload || _annotationDeleted(payload)) continue;
-      }
-      if (payload && typeof payload === 'object' && payload.id) {
-        const id = String(payload.id);
-        if (records.some(existing => String(existing.id) === id)) {
-          const error = new Error('同じアノテートIDが複数の管理スコープに存在します');
-          error.status = 409; error.code = 'annotation_scope_ambiguous'; throw error;
-        }
-        if (query?.providerId && query.includeLegacyPath
-            && !payload.target_provider_id && !payload.target_canonical?.provider_id
-            && _normalizeFolderPath(payload.target_path || '') === _normalizeFolderPath(query.targetPath || '')) {
-          const alias = window.MeldexCloudPathAlias;
-          if (typeof alias?.hasDifferentIdentity === 'function') {
-            const different = await alias.hasDifferentIdentity(
-              provider, _annotationTargetResolver().sourcePath(payload.target_path), query.providerId,
-            );
-            if (different) continue;
-          }
-        }
-        records.push(payload); seenIds.add(id);
-      }
-    }
-  }
-  // 旧パス(_events/annotations)は読取フォールバック専用。新ストレージに
-  // 既にある同一idは、新ストレージ側の内容を優先する(移行はPhase 5)。
-  let legacyEntries = [];
-  try {
-    legacyEntries = await _listDirectoryEntries(provider, ANNOTATION_DIR);
-  } catch {
-    legacyEntries = [];
-  }

@@ -335,9 +335,15 @@ async function _coverAnnotationIndexBatch(provider, scope, kind) {
       || typeof scope.adapter.documentCollectionGeneration !== 'function') {
     throw _annotationUnavailable(new Error('metadata generation API unavailable'), '索引coverage確認');
   }
+  const reportMissing = coverage.indexAbsent && !coverage.cursor;
   const generation = await scope.adapter.documentCollectionGeneration(kind, {
-    excludeDocumentIds: [resolver.INDEX_ID],
+    excludeDocumentIds: [resolver.INDEX_ID], reportMissing,
   });
+  if (reportMissing && generation?.folderMissing === true) {
+    // A definite missing annotation directory contains neither typed rows nor
+    // tombstones. The caller still checks for records in the legacy location.
+    return { cursor: '', revision: generation.revision, complete: true, empty: true };
+  }
   if (coverage.complete && coverage.revision === generation) return coverage;
   const page = await scope.adapter.listDocumentHeaders(kind, { cursor: coverage.cursor, limit: 50 });
   const rows = [];

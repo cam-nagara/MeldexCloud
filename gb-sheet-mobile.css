@@ -206,7 +206,6 @@
     min-height: var(--ui-h-touch, 44px);
   }
 
-  .cell-value-more,
   .th-more-btn,
   .view-tab-more {
     display: inline-flex !important;
@@ -216,20 +215,11 @@
     align-items: center;
     justify-content: center;
   }
-  /* メニューを本文と同じflex行に置き、短い行への44pxボタンの重なりを防ぐ。 */
   body #pivot-table td .cell-value,
   body .pivot-table td .cell-value {
     padding-right: 0;
     min-height: 44px;
     gap: 2px;
-  }
-  body #pivot-table td .cell-value:has(> .value-text) > .cell-value-more,
-  body .pivot-table td .cell-value:has(> .value-text) > .cell-value-more {
-    position: static !important;
-    transform: none !important;
-    order: 10;
-    flex: 0 0 44px;
-    margin-left: auto;
   }
   body #pivot-table[data-cell-overflow="clip"] .cell-value .value-text,
   body .pivot-table[data-cell-overflow="clip"] .cell-value .value-text {

@@ -80,6 +80,7 @@
 
   function _citationKey(citation) {
     return JSON.stringify({
+      scope: citation?.source_folder || '',
       uri: citation?.uri || '',
       url: _citationUrl(citation),
       fileId: _citationFileId(citation),
@@ -111,7 +112,9 @@
     const row = document.createElement('div');
     row.className = 'chat-citations';
     row.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;margin-top:8px;white-space:normal;';
-    list.forEach((citation, index) => {
+    const regular = list.filter(citation => citation.source !== 'skill');
+    const skills = list.filter(citation => citation.source === 'skill');
+    const addButton = (host, citation, index) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'chat-citation-pill';
@@ -121,7 +124,7 @@
       icon.innerHTML = typeof lucide === 'function' ? lucide(citation?.source === 'web' ? 'globe' : 'link', 11) : '';
       const label = document.createElement('span');
       label.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;';
-      label.textContent = _citationLabel(citation, index);
+      label.textContent = citation.source === 'skill' ? citation.title : _citationLabel(citation, index);
       btn.title = [
         _citationPath(citation) || _citationUrl(citation),
         citation?.cited_text ? String(citation.cited_text).slice(0, 180) : '',
@@ -129,8 +132,19 @@
       btn.appendChild(icon);
       btn.appendChild(label);
       btn.addEventListener('click', () => _openChatCitation(citation));
-      row.appendChild(btn);
-    });
+      host.appendChild(btn);
+    };
+    regular.forEach((citation, index) => addButton(row, citation, index));
+    if (skills.length) {
+      const group = document.createElement('div');
+      group.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:4px;width:100%;';
+      const heading = document.createElement('span');
+      heading.className = 'gb-section-desc';
+      heading.textContent = '使用したスキル';
+      group.appendChild(heading);
+      skills.forEach((citation, index) => addButton(group, citation, index));
+      row.appendChild(group);
+    }
     container.appendChild(row);
   }
 
@@ -251,6 +265,12 @@
   }
 
   async function _openChatCitation(citation) {
+    if (citation?.source === 'skill') {
+      return window.GBChatSkills?.openDetail?.({
+        name: citation.title, path: citation.path,
+        source_folder: citation.source_folder, workspace_id: citation.workspace_id,
+      });
+    }
     const url = _citationUrl(citation);
     if (/^https?:\/\//i.test(url) && !_citationPath(citation) && !_citationFileId(citation)) {
       window.open(url, '_blank', 'noopener');

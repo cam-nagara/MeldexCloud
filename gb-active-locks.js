@@ -241,7 +241,18 @@
     return detail.message || error?.message || 'ほかの端末で編集中のため保存できません';
   }
 
+  function _isExplicitTransactionLease(options) {
+    if (!options || typeof options !== 'object') {
+      return typeof window !== 'undefined' && window.__MELDEX_ENABLE_LEGACY_ACTIVE_LOCKS === true;
+    }
+    return options.force === true
+      || options.transaction === true
+      || (typeof options.kind === 'string' && options.kind.trim() !== '' && options.kind !== 'edit')
+      || (typeof window !== 'undefined' && window.__MELDEX_ENABLE_LEGACY_ACTIVE_LOCKS === true);
+  }
+
   async function ensureLock(path, options) {
+    if (!_isExplicitTransactionLease(options)) return null;
     const normalized = _normalizePath(path);
     if (!normalized) return null;
     if (_isLockExemptPath(normalized)) return null;
@@ -288,14 +299,21 @@
 
   async function beforeApiFetch(path, opts, context) {
     if (!_isMutation(opts) || _isSelfRoute(path)) return opts || {};
+    if (!_isExplicitTransactionLease(opts) && !_isExplicitTransactionLease(context)) {
+      return opts || {};
+    }
     const candidates = _candidateSpecs(context?.candidatePaths || []);
     if (!candidates.length) return _withActiveLockHeader(opts);
     for (const candidate of candidates) {
       const candidatePath = candidate.path;
-      if (candidate.includeDescendants) await ensureLock(candidatePath, { includeDescendants: true });
-      else await ensureLock(candidatePath);
+      if (candidate.includeDescendants) await ensureLock(candidatePath, { includeDescendants: true, transaction: true });
+      else await ensureLock(candidatePath, { transaction: true });
     }
     return _withActiveLockHeader(opts);
+  }
+
+  async function afterApiFetch(_path, _opts, result) {
+    return result;
   }
 
   function _releaseLock(path, keepalive) {
@@ -476,6 +494,9 @@
   // （まとめての移動・削除が、取れなかった対象だけを操作から外すため）。
   const mutationAcquireBarriers = new Map();
   function acquireMutationLocks(candidates, options) {
+    if (!_isExplicitTransactionLease(options)) {
+      return Promise.resolve({ paths: [], failed: [], release: async () => {} });
+    }
     const specs = _candidateSpecs(candidates);
     const keys = specs.filter(spec => !_isLockExemptPath(spec.path)).map(spec => spec.path);
     // 同じ対象の確保だけを順序付ける。並行する複製が参照数を1へ上書きし、
@@ -517,7 +538,7 @@
         }
         const preexisting = localLocks.has(candidate.path);
         try {
-          await ensureLock(candidate.path, candidate);
+          await ensureLock(candidate.path, { ...candidate, transaction: true });
         } catch (error) {
           if (!options?.partial) throw error;
           failed.push({ path: candidate.path, error });
@@ -538,6 +559,7 @@
   }
 
   async function releaseMutationLocks(paths) {
+    if (!mutationLockRefs.size) return;
     const releases = [];
     const owned = [];
     for (const path of [...(paths || [])].reverse()) {
@@ -548,17 +570,18 @@
       mutationLockRefs.delete(path);
       if (current.owned) owned.push(path);
     }
+    if (!owned.length) return;
     if (owned.length >= _batchLockMinimum() && owned.length <= BATCH_LOCK_REQUEST_MAX && _batchLockApiUsable()) {
       await _releaseLocksBatch(owned);
       return;
     }
-    owned.forEach(path => releases.push(releaseLock(path)));
+    owned.forEach(path => releases.push(releaseLock(path, { force: true })));
     await Promise.all(releases);
   }
 
-  async function withMutationLocks(candidates, operation) {
+  async function withMutationLocks(candidates, operation, options) {
     if (typeof operation !== 'function') throw new TypeError('operation は関数で指定してください');
-    const lease = await acquireMutationLocks(candidates);
+    const lease = await acquireMutationLocks(candidates, { ...(options || {}), transaction: true });
     try {
       return await operation();
     } finally {
@@ -577,6 +600,7 @@
     const normalized = _normalizePath(path);
     if (!normalized) return { ok: true, removed: false };
     if (pendingReleases.has(normalized)) return pendingReleases.get(normalized);
+    if (!localLocks.has(normalized) && !options?.force) return { ok: true, removed: false };
     const removed = localLocks.delete(normalized);
     lastUsedAt.delete(normalized);
     mutationLockRefs.delete(normalized);
@@ -598,12 +622,11 @@
     const next = _normalizePath(newPath);
     if (!previous || !next || previous === next || !localLocks.has(previous)) return null;
     const previousEntry = localLocks.get(previous);
-    // 移動先を先に確保してから旧パスを解放する。逆順だとネットワーク往復の間、
-    // 別端末が移動先を取得できる短い競合窓が生じる。
     const entry = await ensureLock(next, {
       includeDescendants: previousEntry?.include_descendants === true,
+      transaction: true,
     });
-    await releaseLock(previous);
+    await releaseLock(previous, { force: true });
     return entry;
   }
 
@@ -698,6 +721,7 @@
     holderId,
     normalizePath: _normalizePath,
     beforeApiFetch,
+    afterApiFetch,
     ensureLock,
     touchLock,
     releaseLock,

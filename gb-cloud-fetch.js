@@ -404,7 +404,7 @@
         || !identityAftercare?.cancel || !identityAftercare?.drainPrepared) {
       throw new Error('Cloud画像identity aftercareが読み込まれていません');
     }
-    const drainedIdentity = await identityAftercare.drainPrepared(provider, null, '', { waitMs: 3000 });
+    const drainedIdentity = await identityAftercare.drainPrepared(provider, null, '', { waitMs: 3000, bytes });
 
     const attachments = window.MeldexSheetAttachments;
     const sheetPath = String(body.get('sheet_path') || '').trim();
@@ -433,7 +433,7 @@
         }
       }
       const identity = prepared ? await identityAftercare.record(
-        provider, path, bytes, { source: 'media-upload-attachment', prepared, backgroundAfterMs: 1500 },
+        provider, path, bytes, { source: 'media-upload-attachment', prepared, backgroundAfterMs: 300 },
       ) : null;
       await _registerCloudAttachmentFolder(target);
       const pixel = await _imagePixelSize(bytes, kind);

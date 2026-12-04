@@ -1073,6 +1073,9 @@ function renderDiff(modal = null) {
 
 // 現在のビューのパスとタイプを取得
 function _getCurrentVersionTarget() {
+  // サブパネルのビューワー等、メインパネル以外から開いたメインメニューの対象（gb-tool-menu.part01.js）
+  const menuTarget = typeof _toolMenuCurrentTarget === 'function' ? _toolMenuCurrentTarget() : null;
+  if (menuTarget?.path) return { path: menuTarget.path, type: 'file' };
   const editor = globalThis.GBEditorHost?.get();
   const entityTarget = globalThis._meldexEntityVersionTarget;
   const entityPath = editor?.kind === 'entity' ? editor.path : typeof state !== 'undefined' && state.view === 'entity' ? state.currentEntityPath : '';
@@ -1111,8 +1114,10 @@ function _getCurrentVersionTarget() {
 // 対象アプリが無くても空タブとして開く（対象ができたら追従で自動反映される）
 function openCurrentVersionsTab() {
   const { path, type } = _getCurrentVersionTarget();
+  // メインパネル以外のファイルを対象に開いた時は、メインの現在のファイルへ追従させない
+  const scoped = typeof _toolMenuCurrentTarget === 'function' && !!_toolMenuCurrentTarget()?.path;
   if (typeof openVersionTab === 'function') {
-    openVersionTab(path || '', type, { follow: true });
+    openVersionTab(path || '', type, { follow: !scoped });
   } else if (path) {
     _showVersionsInPanel(path, type);
   }

@@ -490,6 +490,7 @@ async function _runNoteAutoSave(pc, expectedPath) {
   let skipHistory = arguments[2]?.skipHistory === true;
   const currentPath = pc?.dataset?.path;
   if (!currentPath) return { outcome: 'skipped' };
+  if (typeof getItemDropboxProtectionLabel === 'function' && getItemDropboxProtectionLabel(currentPath)) return { outcome: 'skipped' };
   if (pc.dataset.loadFailed === '1') return { outcome: 'load-failed' };
   // 修正3（誤PUTの防止・二重防御）: 呼び出し元がタイマー設定時点のパスを
   // expectedPathとして渡している場合（2秒自動保存タイマーからの呼び出し）、
@@ -1202,6 +1203,8 @@ async function openPage(label, path, opts) {
   // 無関係のはずの読込が「追い越された」と誤判定され中断してしまう）。
   const isStalePageLoad = () => isStaleInvocation() || pc.dataset.path !== path;
   pc.dataset.path = path;
+  pc.dataset.meldexNoteEditor = '1';
+  delete pc.dataset.dropboxPreviousEditable;
   // 入力の最初の一文字まで表示ロック取得を遅らせない。読込・描画と
   // 並行して確認し、通常の編集可能状態になる前に同じガードのcacheを用意する。
   const initialViewLockInfo = !openOpts.skipGlobalUi && typeof _getActiveViewLockInfo === 'function'
@@ -1325,6 +1328,7 @@ async function openPage(label, path, opts) {
     clearTimeout(window._noteAutoSaveTimer); // onblur時もタイマーキャンセル
     const currentPath = this.dataset.path;
     if (!currentPath) return;
+    if (typeof getItemDropboxProtectionLabel === 'function' && getItemDropboxProtectionLabel(currentPath)) return;
     if (this.dataset.loadFailed === '1') return;
     // 保存用clone上で通常Markdownと埋め込みdirectiveを直列化する。
     const md = _noteMarkdownFromEditor(this);
@@ -1394,6 +1398,7 @@ async function openPage(label, path, opts) {
   // まとめて1回だけ実行する。
   pc.oninput = () => {
     if (pc.dataset.loadFailed === '1') return;
+    if (typeof getItemDropboxProtectionLabel === 'function' && getItemDropboxProtectionLabel(pc.dataset.path)) return;
     markAutoVersionDirty(pc.dataset.path, 'file');
     clearTimeout(window._noteAutoSaveTimer);
     _bumpNoteEditorRevision(pc);
@@ -1734,6 +1739,19 @@ function _wireNoteEditableElement(pc) {
 }
 
 _wireNoteEditableElement(document.getElementById('page-content'));
+window.addEventListener('meldex:file-locks-updated', () => {
+  document.querySelectorAll('[data-meldex-note-editor][data-path]').forEach(editor => {
+    if (editor.dataset.loadFailed === '1' || editor.dataset.loadPending === '1') return;
+    const blocked = typeof getItemDropboxProtectionLabel === 'function' && getItemDropboxProtectionLabel(editor.dataset.path);
+    if (blocked && editor.contentEditable === 'true') {
+      editor.dataset.dropboxPreviousEditable = editor.contentEditable;
+      editor.contentEditable = 'false';
+    } else if (!blocked && editor.dataset.dropboxPreviousEditable) {
+      editor.contentEditable = editor.dataset.dropboxPreviousEditable;
+      delete editor.dataset.dropboxPreviousEditable;
+    }
+  });
+});
 
 // 工程3項目4: 非表示化・終了前もドラフト退避を即時flushする（IndexedDBドラフト
 // だけを対象にした保険。ネットワーク自動保存の終了前flush＝

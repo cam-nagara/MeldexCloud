@@ -435,8 +435,14 @@ function _ensureTableRowDragHandle() {
   handle.innerHTML = '<span class="block-drag-handle-glyph">⠿</span>';
   handle.draggable = true;
   handle.setAttribute('contenteditable', 'false');
-  handle.style.cssText = 'position:fixed;left:0;top:0;width:18px;height:18px;cursor:grab;opacity:0;transition:opacity 0.15s;color:var(--page-table-control-fg,var(--fg2));font-size:15px;display:flex;align-items:center;justify-content:center;z-index:10000;user-select:none;pointer-events:auto;background:var(--page-table-control-bg,var(--bg2));border:var(--page-table-control-border-width,1px) solid var(--page-table-control-border,var(--border));border-radius:4px;';
+  handle.style.cssText = 'position:fixed;left:0;top:0;width:18px;height:18px;cursor:grab;opacity:0;transition:opacity 0.15s;color:var(--page-table-control-fg,var(--fg2));font-size:15px;display:flex;align-items:center;justify-content:center;z-index:10000;user-select:none;pointer-events:none;background:var(--page-table-control-bg,var(--bg2));border:var(--page-table-control-border-width,1px) solid var(--page-table-control-border,var(--border));border-radius:4px;';
   document.body.appendChild(handle);
+  // 見えていない間はクリックを受け取らない（2026-12-03）。以前は透明のまま左上（0,0）や最後の行の横に残って
+  // クリックを受け取り、単独のノートではツールバーのメインメニューボタンの左上が押せなかった。
+  const setHandleShown = (shown) => {
+    handle.style.opacity = shown ? '1' : '0';
+    handle.style.pointerEvents = shown ? 'auto' : 'none';
+  };
 
   const axisOf = (el) => {
     const wm = window.MeldexNoteWritingMode;
@@ -472,7 +478,7 @@ function _ensureTableRowDragHandle() {
       handle._dragRow = null;
     }
     dropBefore = false;
-    if (!handle.matches(':hover')) handle.style.opacity = '0';
+    if (!handle.matches(':hover')) setHandleShown(false);
   };
   const rowAtPoint = (point, table) => {
     if (!table) return null;
@@ -524,13 +530,13 @@ function _ensureTableRowDragHandle() {
     if (e.target === handle || handle.contains(e.target)) return;
     const row = e.target.closest(rowSelector);
     if (!row) {
-      handle.style.opacity = '0';
+      setHandleShown(false);
       handle._targetRow = null;
       return;
     }
     handle._targetRow = row;
     positionHandle(row);
-    handle.style.opacity = '1';
+    setHandleShown(true);
   });
 
   handle.addEventListener('dragstart', (e) => {
@@ -586,7 +592,7 @@ function _ensureTableRowDragHandle() {
   handle.addEventListener('mouseleave', (e) => {
     if (handle._dragRow) return;
     if (e.relatedTarget && (e.relatedTarget.closest?.('#page-content table, #entity-freetext table') || e.relatedTarget === handle)) return;
-    handle.style.opacity = '0';
+    setHandleShown(false);
   });
   return handle;
 }

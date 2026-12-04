@@ -389,6 +389,7 @@
 
   // --- drop on canvas ---
   async function onCanvasDrop(e) {
+    if (bdDropboxReadOnly()) { e.preventDefault(); return; }
     // パネル/タブ操作系の D&D はキャンバスではなくペイン側で処理させる
     if (typeof MeldexDnD !== 'undefined' && MeldexDnD.isPanelDnD(e.dataTransfer.types, e.ctrlKey)) return;
     if (!bdEnsureInteractiveCanvas(canvas)) return;
@@ -567,7 +568,6 @@
       const gapY = imageOnly ? 220 : 150;
       return { x: (index % cols) * gapX, y: Math.floor(index / cols) * gapY };
     };
-    const boardDir = bd.path ? bd.path.substring(0, bd.path.lastIndexOf('/')) : '';
     const dropBoardPath = bd.path;
     const dropOpenSeq = Number(bd._openSeq) || 0;
     const imageDropMode = typeof bdGetImageDropMode === 'function' ? bdGetImageDropMode() : 'link';
@@ -579,47 +579,34 @@
       if (!uploadedPaths.length || typeof apiPost !== 'function') return;
       Promise.allSettled(uploadedPaths.map(path => apiPost('/outliner/delete', { path }, { silentError: true }))).catch(() => {});
     };
-    const jobs = [];
     const droppedFiles = [...files];
     const imageOnlyDrop = droppedFiles.every(isImageFile);
-    droppedFiles.forEach((f, index) => {
-      const offset = gridOffsetFor(index, imageOnlyDrop);
-      const isImage = isImageFile(f);
-      jobs.push((async () => {
-        try {
-          const data = await readFileAsDataURL(f);
-          if (!dropStillTargetsCurrentBoard()) return null;
-          if (isImage && imageDropMode === 'embed') {
-            // 過大な画像はダイアログでユーザーに埋め込み/リンクを選ばせる（既定は埋め込み）
-            const choice = typeof bdResolveImageEmbedChoice === 'function'
-              ? await bdResolveImageEmbedChoice(f.size, f.name)
-              : 'embed';
-            if (!dropStillTargetsCurrentBoard()) return null;
-            if (choice === 'embed') {
-              return { name: f.name, path: '', isImage, dataUrl: data, offset, embedded: true };
-            }
-          }
-          try {
-            const res = await apiFetch('/upload-file?path=' + encodeURIComponent('Meldexファイル'), {
-              method: 'POST',
-              headers: {'Content-Type': 'application/json'},
-              silentError: isImage && !bd.path,
-              body: JSON.stringify({data, filename: f.name, source: 'board-drop'}),
-            });
-            if (res?.ok) return { name: f.name, path: res.path || '', isImage, dataUrl: '', offset };
-          } catch (uploadErr) {
-            if (!isImage) throw uploadErr;
-          }
-          if (isImage) return { name: f.name, path: '', isImage, dataUrl: data, offset, embedded: true, linkFallback: true };
-          return null;
-        } catch (err) {
-          showStatus('ファイルの保存に失敗しました', true);
-          return null;
-        }
-      })());
-    });
-    Promise.all(jobs).then(results => {
-      if (!dropStillTargetsCurrentBoard()) {
+    const storeFiles = async () => {
+      const items = [];
+      for (const [index, file] of droppedFiles.entries()) {
+        const isImage = isImageFile(file);
+        const choice = isImage && imageDropMode === 'embed'
+          ? await (typeof bdResolveImageEmbedChoice === 'function' ? bdResolveImageEmbedChoice(file.size, file.name) : 'embed')
+          : 'link';
+        if (!dropStillTargetsCurrentBoard() || bdDropboxReadOnly()) return [];
+        items.push({ file, name: file.name, isImage, offset: gridOffsetFor(index, imageOnlyDrop), choice });
+      }
+      const links = items.filter(item => item.choice === 'link');
+      const saved = await MeldexDnD.uploadFiles(links.map(item => item.file), 'Meldexファイル', {
+        source: 'board-drop', silentError: imageOnlyDrop && !dropBoardPath,
+      });
+      const byItem = new Map(links.map((item, index) => [item, saved[index]]));
+      return Promise.all(items.map(async ({ file, choice, ...item }, index) => {
+        const result = byItem.get(items[index]);
+        if (result?.ok) return { ...item, path: result.path };
+        if (item.isImage) return { ...item, path: '', dataUrl: await readFileAsDataURL(file),
+          embedded: true, linkFallback: choice === 'link' };
+        showStatus('ファイルの保存に失敗しました', true);
+        return null;
+      }));
+    };
+    storeFiles().then(results => {
+      if (!dropStillTargetsCurrentBoard() || bdDropboxReadOnly()) {
         cleanupAbandonedUploads(results);
         if (typeof showStatus === 'function') showStatus('別のボードに切り替わったため、ファイルトピックの追加を中止しました', true);
         return;

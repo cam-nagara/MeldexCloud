@@ -32,17 +32,23 @@
       }
       adapter = await resolver.resolveTypedAdapterForProvider(provider, kind);
     }
-    const record = await adapter.load(kind, documentId);
-    return { adapter, kind, record };
+    const expectedAccountId = String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
+    const record = await adapter.load(kind, documentId, expectedAccountId ? { expectedAccountId } : undefined);
+    return { adapter, kind, record, found: !!record, expectedAccountId };
   }
 
-  async function _saveManagementRecord(provider, documentId, payload, options = {}) {
+  async function _saveManagementRecord(provider, documentId, payload, options = {}, initial = null) {
     let lastError = null;
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      const current = await _managementRecord(provider, documentId, options);
+      const current = attempt === 0 && initial ? initial : await _managementRecord(provider, documentId, options);
+      const accountOpts = current.expectedAccountId
+        ? { expectedAccountId: current.expectedAccountId, reuseLoadedBaseWithExpectedAccount: true }
+        : {};
       try {
         return await current.adapter.save(current.kind, documentId, payload(current.record?.payload || null), {
           expectedRevision: current.record?.revision ?? null,
+          ...(current.found ? { baseRecord: current.record } : { baseRecordMissing: true }),
+          ...accountOpts,
         });
       } catch (error) {
         lastError = error;
@@ -234,13 +240,14 @@
   async function signRecord(provider, scope, record, meta = {}) {
     if (!record?.documentId) return { ok: false, skipped: true };
     const target = _recordSigningPayload(scope, record);
+    const signatureId = _recordSignatureDocumentId(scope, record.documentId);
+    const storageOptions = { managementAdapter: meta.managementAdapter || null };
+    let managed = null;
     let rawKey = meta.rawKey || await window.MeldexOwnerKeyStore?.getRawKey?.({ create: false });
     if (!rawKey && meta.createKey !== false) {
-      const managed = await _managementRecord(provider, _recordSignatureDocumentId(scope, record.documentId), {
-        managementAdapter: meta.managementAdapter || null,
-      });
+      managed = await _managementRecord(provider, signatureId, storageOptions);
       const existing = typeof managed.adapter?.listDocuments === 'function'
-        ? await managed.adapter.listDocuments(managed.kind)
+        ? await managed.adapter.listDocuments(managed.kind, { prepareWrite: true, expectedAccountId: managed.expectedAccountId })
         : null;
       // 既存署名がある状態で鍵だけ失われた場合、新しい鍵を黙って作ると過去の
       // 正常レコードまで改変扱いになる。復旧UIを優先し、初回署名時だけ生成する。
@@ -266,9 +273,7 @@
       signer: String(meta.signer || ''),
     };
     delete entry.payload;
-    await _saveManagementRecord(provider, _recordSignatureDocumentId(scope, record.documentId), () => entry, {
-      managementAdapter: meta.managementAdapter || null,
-    });
+    await _saveManagementRecord(provider, signatureId, () => entry, storageOptions, managed);
     return { ok: true, ...entry };
   }
 

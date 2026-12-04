@@ -391,7 +391,7 @@ async function selectDatabase(dbPath, ctx, opts) {
   // critical path. The unchanged legacy Sheet remains the fallback.
   void window.GbTopicLiveBridge?.migrateOpenedSheet?.(dbPath, {
     owner: ctx,
-    readOnly: openOpts.readOnly === true,
+    readOnly: openOpts.readOnly === true || !!(typeof getItemDropboxProtectionLabel === 'function' && getItemDropboxProtectionLabel(dbPath)),
     reason: 'open',
   });
   // グローバルstate同期（非スコープ化コードの互換性）

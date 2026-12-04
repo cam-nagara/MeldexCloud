@@ -46,6 +46,16 @@
         if (target) openedMenu = options.open(target, anchor, event);
       }
     }, 'menu', options.surface);
+    const menuLabel = document.createElement('span');
+    menuLabel.className = 'gb-mobile-row-menu-label';
+    menuLabel.textContent = menu.textContent;
+    const menuIcon = document.createElement('span');
+    menuIcon.className = 'gb-mobile-row-menu-icon';
+    menuIcon.setAttribute('aria-hidden', 'true');
+    menuIcon.innerHTML = global.lucide?.('list', 16) || '';
+    menu.replaceChildren(menuIcon, menuLabel);
+    menu.setAttribute('aria-label', menuLabel.textContent);
+    menu.title = menuLabel.textContent;
     menu.setAttribute('aria-haspopup', 'menu');
     const done = button('完了', () => finish(true), 'done', options.surface);
     toolbar.append(select, status, menu, done);
@@ -59,19 +69,41 @@
     let releaseTimer = 0;
     let frame = 0;
     const observer = new MutationObserver(schedule);
+    const viewVisibilityObserver = new MutationObserver(schedule);
+    let observedAnchor;
+    let observedViewRow;
 
     function selectedRows() {
       return options.rows().filter(options.checked);
     }
 
+    function observeViewVisibility(anchor, viewRow) {
+      if (anchor === observedAnchor && viewRow === observedViewRow) return;
+      observedAnchor = anchor;
+      observedViewRow = viewRow;
+      viewVisibilityObserver.disconnect();
+      if (!viewRow) return;
+      for (let node = anchor; node && !node.contains(viewRow); node = node.parentElement) {
+        viewVisibilityObserver.observe(node, { attributes: true, attributeFilter: ['hidden', 'class', 'style'] });
+      }
+    }
+
     function refresh() {
       frame = 0;
       const anchor = options.anchor();
-      toolbar.hidden = root.hidden || !!anchor?.hidden;
-      if (root.isConnected && anchor?.parentElement && toolbar.nextSibling !== anchor) {
+      // Keep the control in the view row while desktop CSS hides it.
+      const viewRow = options.viewRow?.();
+      observeViewVisibility(anchor, viewRow);
+      const inline = !!viewRow?.getClientRects().length;
+      const visible = root.isConnected && (inline ? !!anchor?.getClientRects().length : !root.hidden && !anchor?.hidden);
+      toolbar.hidden = !visible;
+      toolbar.classList.toggle('gb-mobile-row-toolbar-inline', inline);
+      if (inline && toolbar.parentElement !== viewRow) {
+        viewRow.append(toolbar);
+      } else if (!inline && root.isConnected && anchor?.parentElement && toolbar.nextSibling !== anchor) {
         anchor.before(toolbar);
       }
-      if (active && (!isPhone() || !root.getClientRects().length || scope !== options.scope?.())) {
+      if (active && (!toolbar.getClientRects().length || !root.getClientRects().length || scope !== options.scope?.())) {
         finish();
         return;
       }

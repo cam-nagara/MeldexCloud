@@ -223,6 +223,22 @@
     }
   }
 
+  async function _waitForProductionIdleIfNeeded({ method, body, url, pathname }) {
+    if (method === 'GET') return;
+    if (method === 'POST' && READ_POST_ENDPOINTS.has(pathname)) return;
+    if (!['/value', '/production-management/entries'].includes(pathname)) return;
+    const rawPaths = [
+      url?.searchParams?.get?.('path'),
+      body?.path,
+      body?.entry_path,
+      body?.folder_path,
+    ];
+    if (!rawPaths.some(item => /(^|\/)制作管理(?:\/|$)/.test(String(item || '').replace(/\\/g, '/')))) return;
+    if (typeof window.MeldexProductionManagement?.waitForCloudProductionIdle !== 'function') return;
+    const provider = await internals._requirePwaProvider('readwrite');
+    await window.MeldexProductionManagement.waitForCloudProductionIdle(provider);
+  }
+
   handlers.push(async function _dropboxActiveLockHandler({ method, body, url, pathname, headers }) {
     if (pathname === '/active-lock' && method === 'GET') {
       const provider = await internals._requirePwaProvider('read');
@@ -264,77 +280,10 @@
         url.searchParams.get('holder_id') || body?.holder_id || body?.holderId || '',
       );
     }
-    await guardMutationRequest({ method, body, url, pathname, headers });
+    // 2026-12-03 M-034決定: 通常ファイル操作での edit-locks/ 毎回一覧・パス書換は行わない。
+    // 制作管理のメモリ内操作完了待ち（通信0回）のみ維持する。
+    await _waitForProductionIdleIfNeeded({ method, body, url, pathname });
     return NOT_HANDLED;
-  });
-
-  window.__MeldexPwaPathMutationHooks = window.__MeldexPwaPathMutationHooks || [];
-  window.__MeldexPwaPathMutationHooks.push(async event => {
-    const provider = await internals._requirePwaProvider('readwrite').catch(() => null);
-    if (!provider) return;
-    const oldPath = _normalizeFolderPath(event?.oldPath || event?.path || '');
-    const newPath = _normalizeFolderPath(event?.newPath || '');
-    const isDelete = event?.action === 'delete';
-    const isMove = event?.action === 'rename' || event?.action === 'move';
-    if (!oldPath || (!isDelete && !isMove) || (isMove && !newPath)) return;
-    let oldScope = null;
-    let canonicalOld = '';
-    try {
-      oldScope = await _scopeForPath(provider, oldPath);
-      canonicalOld = _canonicalForScope(oldScope, oldPath);
-    } catch {
-      return; // スコープを判定できない場合はロック台帳を書き換えない。
-    }
-    let newScope = null;
-    let canonicalNew = '';
-    if (isMove) {
-      try {
-        newScope = await _scopeForPath(provider, newPath);
-        canonicalNew = _canonicalForScope(newScope, newPath);
-      } catch {
-        return;
-      }
-    }
-    const base = canonicalOld.toLowerCase();
-    const crossScope = !!newScope && newScope.scopeKey !== oldScope.scopeKey;
-    const moveResult = await _mutateStore(provider, oldScope, entries => {
-      const next = [];
-      const moved = [];
-      let changed = false;
-      for (const row of entries) {
-        const matchedForm = _entryCanonicalForms(row, oldScope).find((form) => {
-          const cur = form.toLowerCase();
-          return cur === base || (event?.isFolder && cur.startsWith(base + '/'));
-        });
-        if (!matchedForm) {
-          next.push(row);
-          continue;
-        }
-        changed = true;
-        if (isDelete) continue;
-        const nextPath = matchedForm.toLowerCase() === base
-          ? canonicalNew
-          : canonicalNew + matchedForm.slice(canonicalOld.length);
-        const rewritten = {
-          ...row,
-          path: _normalizeFolderPath(nextPath),
-          path_space: 'root',
-          normalized_path: _normalize(nextPath),
-        };
-        if (crossScope) moved.push(rewritten);
-        else next.push(rewritten);
-      }
-      return changed ? { entries: next, result: { ok: true, moved } } : false;
-    }).catch(() => null);
-    const moved = Array.isArray(moveResult?.moved) ? moveResult.moved : [];
-    if (!moved.length || !newScope) return;
-    // スコープをまたぐ移動: 移動先スコープのストアへ引き継ぐ(短期リースのため
-    // 途中失敗してもハートビートの再取得で自己回復する)。
-    await _mutateStore(provider, newScope, entries => {
-      const movedKeys = new Set(moved.map(row => `${row.token_hash}:${row.normalized_path}`));
-      const kept = entries.filter(row => !movedKeys.has(`${row.token_hash}:${row.normalized_path}`));
-      return { entries: [...kept, ...moved], result: { ok: true } };
-    }).catch(() => {});
   });
 
   window.MeldexActiveLockStore = {

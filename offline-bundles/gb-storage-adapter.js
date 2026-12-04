@@ -438,6 +438,201 @@
     return new TextEncoder().encode(String(data));
   }
 
+  const DROPBOX_HASH_BLOCK_BYTES = 4 * 1024 * 1024;
+  async function _dropboxContentHash(data) {
+    if (!globalThis.crypto?.subtle) return '';
+    const raw = await _toUint8Array(data);
+    const blockCount = Math.ceil(raw.byteLength / DROPBOX_HASH_BLOCK_BYTES);
+    const concat = new Uint8Array(blockCount * 32);
+    for (let index = 0; index < blockCount; index += 1) {
+      const start = index * DROPBOX_HASH_BLOCK_BYTES;
+      const slice = raw.subarray(start, Math.min(start + DROPBOX_HASH_BLOCK_BYTES, raw.byteLength));
+      const blockDigest = await globalThis.crypto.subtle.digest('SHA-256', slice);
+      concat.set(new Uint8Array(blockDigest), index * 32);
+    }
+    const overall = await globalThis.crypto.subtle.digest('SHA-256', concat);
+    return Array.from(new Uint8Array(overall), b => b.toString(16).padStart(2, '0')).join('');
+  }
+  window.MeldexDropboxContentHash = _dropboxContentHash;
+
+  // M-034: list_folder / get_metadata の応答に含まれる sharing_info.read_only と
+  // file_lock_info を追加RPCゼロで記憶し、同期参照と書き込み前の 403/423 検査に使う。
+  const _dropboxAccessMetaByRelPath = new Map();
+  let dropboxAccessRefreshScheduled = false;
+  function _queueDropboxAccessRefresh() {
+    if (dropboxAccessRefreshScheduled) return;
+    dropboxAccessRefreshScheduled = true;
+    setTimeout(() => {
+      dropboxAccessRefreshScheduled = false;
+      window.refreshVisibleOutlinerLockState?.();
+      window.refreshVisibleFolderLockState?.();
+      window.MeldexFileLockBadge?.refreshAll?.();
+    }, 0);
+  }
+  const _dropboxAccessMetaByRawPath = new Map();
+
+  function _extractDropboxAccessMeta(meta) {
+    const readOnly = Boolean(meta?.sharing_info?.read_only);
+    const lockInfo = meta?.file_lock_info && typeof meta.file_lock_info === 'object'
+      ? { ...meta.file_lock_info }
+      : null;
+    const dropboxLocked = Boolean(lockInfo?.is_locked && lockInfo?.is_lockholder === false);
+    const dropboxLockholder = String(lockInfo?.lockholder_name || '');
+    return {
+      read_only: readOnly,
+      file_lock_info: lockInfo,
+      dropbox_locked: dropboxLocked,
+      dropbox_lockholder: dropboxLockholder,
+    };
+  }
+
+  function _normalizeDropboxRawLookupPath(rawPath) {
+    const cleaned = String(rawPath || '').replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/+$/, '');
+    if (!cleaned) return '';
+    return (cleaned.startsWith('/') ? cleaned : '/' + cleaned).toLowerCase();
+  }
+
+  function _rememberDropboxAccessEntry(relativePath, meta) {
+    const relKey = _normalizeRelativePath(relativePath).toLowerCase();
+    const previous = _dropboxAccessMetaByRelPath.get(relKey);
+    if (!meta || meta['.tag'] === 'deleted') {
+      if (relKey) _dropboxAccessMetaByRelPath.delete(relKey);
+      if (previous?.read_only || previous?.dropbox_locked) _queueDropboxAccessRefresh();
+      return null;
+    }
+    const extracted = _extractDropboxAccessMeta(meta);
+    const record = {
+      ...extracted,
+      hasSharingInfo: Boolean(meta.sharing_info && typeof meta.sharing_info === 'object'),
+      isFolder: meta['.tag'] === 'folder',
+    };
+    if (!!previous?.read_only !== !!record.read_only || !!previous?.dropbox_locked !== !!record.dropbox_locked
+        || (record.dropbox_locked && previous?.dropbox_lockholder !== record.dropbox_lockholder)) _queueDropboxAccessRefresh();
+    if (_dropboxAccessMetaByRelPath.size >= 32768) _dropboxAccessMetaByRelPath.clear();
+    if (_dropboxAccessMetaByRawPath.size >= 32768) _dropboxAccessMetaByRawPath.clear();
+    if (relKey || relativePath === '') _dropboxAccessMetaByRelPath.set(relKey, record);
+    const rawKey = _normalizeDropboxRawLookupPath(meta.path_lower || meta.path_display || '');
+    if (rawKey) _dropboxAccessMetaByRawPath.set(rawKey, record);
+    return extracted;
+  }
+
+  function _forgetDropboxAccessEntry(relativePath) {
+    const relKey = _normalizeRelativePath(relativePath).toLowerCase();
+    if (!relKey) {
+      _dropboxAccessMetaByRelPath.clear();
+      _dropboxAccessMetaByRawPath.clear();
+      return;
+    }
+    _dropboxAccessMetaByRelPath.delete(relKey);
+    const prefix = relKey + '/';
+    for (const key of [..._dropboxAccessMetaByRelPath.keys()]) {
+      if (key.startsWith(prefix)) _dropboxAccessMetaByRelPath.delete(key);
+    }
+  }
+
+  function _lookupDropboxAccessExact(path, providerOverride = null) {
+    const raw = String(path ?? '').trim();
+    const relKey = _normalizeRelativePath(raw).toLowerCase();
+    if (_dropboxAccessMetaByRelPath.has(relKey)) return _dropboxAccessMetaByRelPath.get(relKey);
+    if (raw.startsWith('/')) {
+      const rawKey = _normalizeDropboxRawLookupPath(raw);
+      if (_dropboxAccessMetaByRawPath.has(rawKey)) return _dropboxAccessMetaByRawPath.get(rawKey);
+    }
+    const provider = providerOverride || window.MeldexStorageAdapter?.getProvider?.();
+    if (provider && typeof provider._dropboxLocation === 'function') {
+      try {
+        const loc = provider._dropboxLocation(raw);
+        const mappedRaw = _normalizeDropboxRawLookupPath(loc?.path || '');
+        if (mappedRaw && _dropboxAccessMetaByRawPath.has(mappedRaw)) return _dropboxAccessMetaByRawPath.get(mappedRaw);
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  function isItemDropboxReadOnly(path, providerOverride = null) {
+    if (!providerOverride && _runtime() && typeof _runtime().isDropboxMode === 'function' && !_runtime().isDropboxMode()) {
+      return false;
+    }
+    const raw = String(path ?? '').trim();
+    const exact = _lookupDropboxAccessExact(raw, providerOverride);
+    if (exact) {
+      if (exact.read_only) return true;
+      if (exact.hasSharingInfo) return false;
+    }
+    // 親フォルダが sharing_info.read_only の場合は、まだ個別に get_metadata していない子や新規作成予定パスも閲覧専用と判定する。
+    const rel = _normalizeRelativePath(raw);
+    if (rel) {
+      const parts = rel.split('/');
+      for (let idx = parts.length - 1; idx >= 1; idx -= 1) {
+        const ancestorRel = parts.slice(0, idx).join('/');
+        const anc = _lookupDropboxAccessExact(ancestorRel, providerOverride);
+        if (anc) {
+          if (anc.read_only) return true;
+          if (anc.hasSharingInfo) return false;
+        }
+      }
+    }
+    const ancRoot = _lookupDropboxAccessExact('', providerOverride);
+    if (ancRoot?.read_only) return true;
+    if (raw.startsWith('/')) {
+      const rawNorm = _normalizeDropboxRawLookupPath(raw);
+      const rawParts = rawNorm.split('/').filter(Boolean);
+      for (let idx = rawParts.length - 1; idx >= 1; idx -= 1) {
+        const ancRaw = '/' + rawParts.slice(0, idx).join('/');
+        const anc = _dropboxAccessMetaByRawPath.get(ancRaw);
+        if (anc) {
+          if (anc.read_only) return true;
+          if (anc.hasSharingInfo) return false;
+        }
+      }
+    }
+    return false;
+  }
+
+  function getItemDropboxLockInfo(path, providerOverride = null) {
+    if (!providerOverride && _runtime() && typeof _runtime().isDropboxMode === 'function' && !_runtime().isDropboxMode()) {
+      return null;
+    }
+    const exact = _lookupDropboxAccessExact(path, providerOverride);
+    if (!exact?.file_lock_info) return null;
+    return {
+      ...exact.file_lock_info,
+      is_locked: Boolean(exact.file_lock_info.is_locked),
+      is_lockholder: exact.file_lock_info.is_lockholder,
+      lockholder_name: exact.dropbox_lockholder,
+      dropbox_locked: exact.dropbox_locked,
+      dropbox_lockholder: exact.dropbox_lockholder,
+    };
+  }
+
+  window.isItemDropboxReadOnly = isItemDropboxReadOnly;
+  window.getItemDropboxLockInfo = getItemDropboxLockInfo;
+
+  function _assertDropboxPathMutable(provider, relativePath, { checkLock = true } = {}) {
+    if (isItemDropboxReadOnly(relativePath, provider)) {
+      throw Object.assign(new Error(`Dropboxの閲覧専用フォルダのため変更できません: ${relativePath || '/'}`), {
+        status: 403,
+        httpStatus: 403,
+        code: 'dropbox_read_only',
+        meldexCode: 'dropbox_read_only',
+      });
+    }
+    if (checkLock) {
+      const lock = getItemDropboxLockInfo(relativePath, provider);
+      if (lock?.dropbox_locked) {
+        const holder = lock.dropbox_lockholder ? `（ロック中: ${lock.dropbox_lockholder}）` : '';
+        throw Object.assign(new Error(`Dropbox上で他のユーザーがファイルをロックしているため変更できません${holder}: ${relativePath}`), {
+          status: 423,
+          httpStatus: 423,
+          code: 'dropbox_file_locked',
+          meldexCode: 'dropbox_file_locked',
+          lockholder: lock.dropbox_lockholder,
+          file_lock_info: lock,
+        });
+      }
+    }
+  }
+
   window.__MeldexStorageAdapterInternals = {
     _runtime,
     _resource,
@@ -455,6 +650,10 @@
     _legacyRenameExt,
     _createFile,
     _toUint8Array,
+    _dropboxContentHash,
+    _extractDropboxAccessMeta,
+    isItemDropboxReadOnly,
+    getItemDropboxLockInfo,
   };
 
   class DropboxWritable {
@@ -476,18 +675,23 @@
         bytes.set(chunk, offset);
         offset += chunk.length;
       });
-      await this.provider.uploadBytes(this.relativePath, bytes);
+      return this.provider.uploadBytes(this.relativePath, bytes);
     }
   }
 
   class DropboxFileHandle {
-    constructor(provider, relativePath, listedStats, providerId) {
+    constructor(provider, relativePath, listedStats, providerId, accessMeta) {
       this.provider = provider;
       this.path = _normalizeRelativePath(relativePath);
       this.name = _basename(this.path);
       this.kind = 'file';
       this.listedStats = listedStats;
       this.providerId = providerId;
+      const resolvedAccess = accessMeta || _extractDropboxAccessMeta(provider?._metaCache?.get?.(this.path));
+      this.read_only = resolvedAccess.read_only;
+      this.file_lock_info = resolvedAccess.file_lock_info;
+      this.dropbox_locked = resolvedAccess.dropbox_locked;
+      this.dropbox_lockholder = resolvedAccess.dropbox_lockholder;
     }
 
     async getFile() {
@@ -500,12 +704,17 @@
   }
 
   class DropboxDirectoryHandle {
-    constructor(provider, relativePath, providerId) {
+    constructor(provider, relativePath, providerId, accessMeta) {
       this.provider = provider;
       this.path = _normalizeRelativePath(relativePath);
       this.name = this.path ? _basename(this.path) : (provider.getVaultName() || 'vault');
       this.kind = 'directory';
       this.providerId = providerId;
+      const resolvedAccess = accessMeta || _extractDropboxAccessMeta(provider?._metaCache?.get?.(this.path));
+      this.read_only = resolvedAccess.read_only;
+      this.file_lock_info = resolvedAccess.file_lock_info;
+      this.dropbox_locked = resolvedAccess.dropbox_locked;
+      this.dropbox_lockholder = resolvedAccess.dropbox_lockholder;
     }
 
     async getDirectoryHandle(name, options) {
@@ -523,12 +732,12 @@
 
     async *entries(options = {}) {
       const toHandle = entry => entry.kind === 'directory'
-        ? new DropboxDirectoryHandle(this.provider, entry.path, entry.providerId)
+        ? new DropboxDirectoryHandle(this.provider, entry.path, entry.providerId, entry)
         : new DropboxFileHandle(this.provider, entry.path, {
           size: entry.size,
           modified: entry.modified,
           modifiedMs: _jsonDate(entry.modified),
-        }, entry.providerId);
+        }, entry.providerId, entry);
       const entries = await this.provider.listEntries(this.path, typeof options.onFirstPage === 'function' ? {
         onFirstPage: (rows, isCurrent) => options.onFirstPage(rows.map(entry => [entry.name, toHandle(entry)]), isCurrent),
       } : undefined);
@@ -570,6 +779,7 @@
         this._forgetListCache('');
         this._metaCache.clear();
         this._metaCheckedAt.clear();
+        _forgetDropboxAccessEntry('');
         this._forgetFileCache('');
         if (!event.detail?.connected || (previousAccount && event.detail.accountId !== previousAccount)) {
           void folderSnapshotTransaction('readwrite', store => { store.clear(); });
@@ -643,12 +853,26 @@
       if (location && _auth()?.resolveFileLocation) {
         await _auth().getCurrentAccount(false);
         const resolved = _auth().resolveFileLocation(location.path, location.namespaceKind);
+        const mapOne = rawValue => {
+          if (typeof rawValue !== 'string' || !rawValue || rawValue.startsWith('id:')) return rawValue;
+          const mapped = _auth().resolveFileLocation(rawValue, location.namespaceKind);
+          if (mapped.namespaceKind !== resolved.namespaceKind) throw new Error('異なるDropbox領域間のファイル操作には対応していません');
+          return mapped.path;
+        };
         const paths = {};
         for (const key of ['path', 'from_path', 'to_path']) {
           if (typeof body?.[key] !== 'string') continue;
-          const mapped = _auth().resolveFileLocation(body[key], location.namespaceKind);
-          if (mapped.namespaceKind !== resolved.namespaceKind) throw new Error('異なるDropbox領域間のファイル操作には対応していません');
-          paths[key] = mapped.path;
+          paths[key] = mapOne(body[key]);
+        }
+        if (Array.isArray(body?.entries)) {
+          paths.entries = body.entries.map(entry => {
+            if (!entry || typeof entry !== 'object') return entry;
+            const nextEntry = { ...entry };
+            for (const key of ['path', 'from_path', 'to_path']) {
+              if (typeof nextEntry[key] === 'string') nextEntry[key] = mapOne(nextEntry[key]);
+            }
+            return nextEntry;
+          });
         }
         body = body ? { ...body, ...paths } : body;
         location = resolved;
@@ -687,6 +911,7 @@
         ? { ...meta, '.tag': 'file' } : meta;
       this._metaCache.set(path, cached || null);
       this._metaCheckedAt.set(path, { at: Date.now(), location: JSON.stringify(this._dropboxLocation(path)) });
+      _rememberDropboxAccessEntry(path, cached);
     }
 
     _fileCacheMetaKey(meta) {
@@ -706,6 +931,8 @@
         providerId: String(meta?.id || ''),
         revision: String(meta?.rev || ''),
         verifiedSnapshot: options.verifiedSnapshot === true,
+        accountId: options.accountId || '',
+        metadata: options.accountId ? { ...meta } : null,
         sourceOnly: options.sourceOnly === true,
         size,
         location: JSON.stringify(this._dropboxLocation(normalized)),
@@ -851,6 +1078,7 @@
       const normalized = _normalizeRelativePath(relativePath);
       this._metaCache.delete(normalized);
       this._metaCheckedAt.delete(normalized);
+      _forgetDropboxAccessEntry(normalized);
       this._forgetFileCache(normalized);
       this._forgetListCache(normalized);
       const prefix = normalized ? (normalized + '/') : '';
@@ -883,6 +1111,7 @@
       const session = await _auth()?.getValidSession?.();
       if (!appKey || !vaultPath || !session?.accessToken) return null;
       this.rootHandle = new DropboxDirectoryHandle(this, '');
+      window.MeldexFileLockStore?.warmDropboxWorkspace?.(this);
       return this.rootHandle;
     }
 
@@ -914,6 +1143,7 @@
       this.rootHandle = null;
       this._metaCache.clear();
       this._metaCheckedAt.clear();
+      _forgetDropboxAccessEntry('');
       this._fileCache.clear();
       this._fileDownloadInFlight.clear();
       this._mediaChecks.clear();
@@ -1188,6 +1418,7 @@
       const meta = await this.getMetadata(relativePath);
       if (!meta) return null;
       const modified = meta.server_modified || meta.client_modified || '';
+      const accessMeta = _extractDropboxAccessMeta(meta);
       return {
         kind: meta['.tag'] === 'folder' ? 'directory' : 'file',
         name: meta.name || _basename(relativePath),
@@ -1195,6 +1426,7 @@
         size: Number(meta.size || 0),
         modified,
         modifiedMs: _jsonDate(modified),
+        ...accessMeta,
         meta,
       };
     }
@@ -1266,6 +1498,7 @@
         }
         if (meta?.['.tag'] === 'folder') continue;
         if (meta) throw new Error(`フォルダと同じパスにファイルがあります: ${current}`);
+        if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, current, { checkLock: false });
         let createdMeta = null;
         try {
           const location = this._dropboxLocation(current);
@@ -1593,15 +1826,22 @@
       const sourceId = _sourceRegistry()?.parseSourcePath?.(normalized)?.sourceId || '';
       const cacheGeneration = this._listCacheGeneration;
       const previewIsCurrent = () => isCurrent() && cacheGeneration === this._listCacheGeneration;
-      const projectEntries = rows => rows.map(entry => ({
-        name: entry.name,
-        path: this._relativeFromDropboxPath(entry.path_display || entry.path_lower, sourceId),
-        sourceId: sourceId || undefined,
-        kind: entry['.tag'] === 'folder' ? 'directory' : 'file',
-        size: Number(entry.size || 0),
-        modified: entry.server_modified || entry.client_modified || '',
-        providerId: entry.id || undefined,
-      })).sort((a, b) => a.name.localeCompare(b.name, 'ja', { sensitivity: 'base' }));
+      const projectEntries = rows => rows.map(entry => {
+        const path = this._relativeFromDropboxPath(entry.path_display || entry.path_lower, sourceId);
+        const accessMeta = _rememberDropboxAccessEntry(path, entry) || _extractDropboxAccessMeta(entry);
+        return {
+          name: entry.name,
+          path,
+          sourceId: sourceId || undefined,
+          kind: entry['.tag'] === 'folder' ? 'directory' : 'file',
+          size: Number(entry.size || 0),
+          modified: entry.server_modified || entry.client_modified || '',
+          providerId: entry.id || undefined,
+          revision: entry.rev || undefined,
+          content_hash: entry.content_hash || undefined,
+          ...accessMeta,
+        };
+      }).sort((a, b) => a.name.localeCompare(b.name, 'ja', { sensitivity: 'base' }));
       const snapshotKey = scope && JSON.stringify([scope, location.namespaceKind, String(location.path).toLowerCase()]);
       const listening = new Set();
       let preview = null;
@@ -1679,6 +1919,7 @@
             const removed = this._relativeFromDropboxPath(entry.path_display || entry.path_lower, sourceId);
             this._metaCache.delete(removed);
             this._metaCheckedAt.delete(removed);
+            _forgetDropboxAccessEntry(removed);
             this._forgetFileCache(removed);
           }
           for (const entry of snapshot.entries) {
@@ -1729,16 +1970,22 @@
       const displayed = previousView || before;
       const isViewCurrent = () => isCurrent() && this._folderViewSnapshots.get(snapshotKey) === previousView;
       const sourceId = _sourceRegistry()?.parseSourcePath?.(normalized)?.sourceId || '';
-      const projectEntries = rows => rows.map(entry => ({
-        name: entry.name,
-        path: this._relativeFromDropboxPath(entry.path_display || entry.path_lower, sourceId),
-        sourceId: sourceId || undefined,
-        kind: entry['.tag'] === 'folder' ? 'directory' : 'file',
-        size: Number(entry.size || 0),
-        modified: entry.server_modified || entry.client_modified || '',
-        providerId: entry.id || undefined,
-        revision: entry.rev || undefined,
-      })).sort((a, b) => a.name.localeCompare(b.name, 'ja', { sensitivity: 'base' }));
+      const projectEntries = rows => rows.map(entry => {
+        const path = this._relativeFromDropboxPath(entry.path_display || entry.path_lower, sourceId);
+        const accessMeta = _rememberDropboxAccessEntry(path, entry) || _extractDropboxAccessMeta(entry);
+        return {
+          name: entry.name,
+          path,
+          sourceId: sourceId || undefined,
+          kind: entry['.tag'] === 'folder' ? 'directory' : 'file',
+          size: Number(entry.size || 0),
+          modified: entry.server_modified || entry.client_modified || '',
+          providerId: entry.id || undefined,
+          revision: entry.rev || undefined,
+          content_hash: entry.content_hash || undefined,
+          ...accessMeta,
+        };
+      }).sort((a, b) => a.name.localeCompare(b.name, 'ja', { sensitivity: 'base' }));
       let snapshot = await this._readFolderEntries(location, before || displayed, undefined, false, Infinity, true);
       if (!isViewCurrent()) throw new Error('Dropboxの一覧更新対象が変更されました');
       if (snapshotKey && snapshot.cursor) {
@@ -2160,12 +2407,30 @@
       return { cache: await caches.open(noteRevisitCacheName), key };
     }
 
-    async readBytesSnapshot(relativePath, { revisit = false, includeIdentity = false, skipMissingGuard = false } = {}) {
+    async readBytesSnapshot(relativePath, { revisit = false, includeIdentity = false, skipMissingGuard = false, listedRow = null } = {}) {
       const normalized = _normalizeRelativePath(relativePath);
       const location = this._dropboxLocation(normalized);
       const generation = this._folderSnapshotGeneration;
       const isCurrent = () => generation === this._folderSnapshotGeneration
         && JSON.stringify(location) === JSON.stringify(this._dropboxLocation(normalized));
+      // 参照処理が列挙した同じ実体・版だけを再利用する。編集時はこの版でCASする。
+      const listed = listedRow?.isCurrent?.() === true && this._fileCache.get(normalized);
+      if (listed?.verifiedSnapshot && listed.accountId && listed.location === JSON.stringify(location)
+          && listed.providerId && listed.providerId === listedRow.providerId
+          && listed.revision && listed.revision === listedRow.revision) {
+        const scope = await this._folderSnapshotScope();
+        const accountId = _safeJsonParse(scope, [])?.[0];
+        if (accountId === listed.accountId) {
+          const bytes = new Uint8Array(await listed.file.arrayBuffer());
+          if (!isCurrent() || !listedRow.isCurrent()) throw new Error('ファイルの取得中にDropboxの保存先が変更されました');
+          return {
+            bytes, revision: listed.revision, reusedListedRevision: true,
+            ...(includeIdentity ? {
+              providerId: listed.providerId, contentHash: listed.metadata?.content_hash || '', metadata: { ...listed.metadata },
+            } : {}),
+          };
+        }
+      }
       // Re-use the exact bytes for an authorized revision. The note keeps the
       // corresponding CAS token, including when it is opened from disk cache.
       const cacheable = revisit && /\.md$/i.test(normalized) && _cacheableDocumentPath(normalized);
@@ -2198,7 +2463,11 @@
           if (!isCurrent()) throw new Error('ノートの取得中にDropboxの保存先が変更されました');
           if (current?.id === known.id && current.rev === known.rev) {
             this._rememberMeta(normalized, current);
-            return { bytes: localBytes, revision: current.rev, ...(includeIdentity ? { providerId: current.id } : {}) };
+            return {
+              bytes: localBytes,
+              revision: current.rev,
+              ...(includeIdentity ? { providerId: current.id, contentHash: current.content_hash || '', metadata: current } : {}),
+            };
           }
         }
       }
@@ -2217,7 +2486,9 @@
           type: response.headers.get('content-type') || _mimeFromPath(normalized),
           lastModified: _jsonDate(meta.server_modified || meta.client_modified || ''),
         });
-        this._rememberDownloadedFile(normalized, saved, meta, { verifiedSnapshot: true, sourceOnly: true });
+        this._rememberDownloadedFile(normalized, saved, meta, {
+          verifiedSnapshot: true, sourceOnly: true, accountId: _auth()?.getResponseAccountId?.(response),
+        });
         if (cacheable && globalThis.caches) {
           void this._mediaCacheRecord(normalized, true, meta).then(async record => {
             if (!record || !isCurrent() || !await this._persistCachedFile(record, saved)) return;
@@ -2230,7 +2501,11 @@
           }).catch(() => {});
         }
       }
-      return { bytes, revision: meta.rev, ...(includeIdentity ? { providerId: meta.id } : {}) };
+      return {
+        bytes,
+        revision: meta.rev,
+        ...(includeIdentity ? { providerId: meta.id, contentHash: meta.content_hash || '', metadata: meta } : {}),
+      };
     }
 
     async readBytesFresh(relativePath, options = {}) {
@@ -2325,13 +2600,19 @@
     }
 
     async _uploadBytesWithMode(relativePath, bytes, mode) {
+      const normalized = _normalizeRelativePath(relativePath);
+      if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, normalized);
       // Dropbox の単発アップロードは150MBまで。動画などはセッションへ切り替える
       // （切り替えないと大きいファイルの保存が必ず失敗する）。
       if (bytes && bytes.length > DROPBOX_SINGLE_UPLOAD_MAX_BYTES) {
-        return this._uploadLargeBytesWithMode(relativePath, bytes, mode);
+        return this._uploadLargeBytesWithMode(normalized, bytes, mode);
       }
-      const normalized = _normalizeRelativePath(relativePath);
+      // 小さい文書は応答待ちの間に呼び出し元が配列を書き換えても、送信内容と控えがずれないようにする。
+      const retained = _cacheableDocumentPath(normalized) && bytes instanceof Uint8Array
+        && bytes.byteLength <= DROPBOX_FILE_CACHE_MAX_BYTES ? new Uint8Array(bytes) : null;
+      const uploadBytes = retained || bytes;
       const location = this._dropboxLocation(normalized);
+      const generation = this._folderSnapshotGeneration;
       const response = await this._content('files/upload', {
         path: location.path,
         mode,
@@ -2341,20 +2622,23 @@
       }, {
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
-        body: bytes,
+        body: uploadBytes,
       }, location);
       const meta = await response.json();
       this._rememberMeta(normalized, meta);
-      const file = _createFile(bytes, meta.name || _basename(normalized), {
+      const file = _createFile(uploadBytes, meta.name || _basename(normalized), {
         type: _mimeFromPath(normalized),
         lastModified: _jsonDate(meta.server_modified || meta.client_modified || ''),
       });
-      this._rememberDownloadedFile(normalized, file, meta);
+      const accountId = _auth()?.getResponseAccountId?.(response);
+      const verifiedSnapshot = !!retained && !!accountId && generation === this._folderSnapshotGeneration
+        && JSON.stringify(location) === JSON.stringify(this._dropboxLocation(normalized));
+      this._rememberDownloadedFile(normalized, file, meta, { accountId, verifiedSnapshot });
       if (_cacheableDocumentPath(normalized)) {
         // Cache the exact bytes/revision returned by the successful CAS upload,
         // so a browser reload need not download its own saved document again.
         try {
-          const record = await this._mediaCacheRecord(normalized, true);
+          const record = await this._mediaCacheRecord(normalized, true, meta);
           if (record?.meta.rev === meta.rev) {
             file.__meldexMediaKey = record.key;
             await this._persistCachedFile(record, file);
@@ -2368,6 +2652,7 @@
     /** 150MBを超えるファイルを分割して送る（動画の添付などで使う）。 */
     async _uploadLargeBytesWithMode(relativePath, bytes, mode) {
       const normalized = _normalizeRelativePath(relativePath);
+      if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, normalized);
       const location = this._dropboxLocation(normalized);
       const octet = { 'Content-Type': 'application/octet-stream' };
       const total = bytes.length;
@@ -2508,6 +2793,7 @@
 
     async uploadBytes(relativePath, bytes) {
       const normalized = _normalizeRelativePath(relativePath);
+      if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, normalized);
       const parent = _dirname(normalized);
       if (parent) await this.ensureDirectory(parent);
       const cachedMeta = await this._resolveUploadMeta(normalized);
@@ -2552,13 +2838,23 @@
       }
     }
 
-    async uploadBytesConditional(relativePath, bytes, expectedRevision) {
+    async uploadBytesConditional(relativePath, bytes, expectedRevision, { deferParentCreation = false } = {}) {
       const normalized = _normalizeRelativePath(relativePath);
+      if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, normalized);
       const parent = _dirname(normalized);
-      if (parent) await this.ensureDirectory(parent);
+      const createParent = !!parent && expectedRevision == null;
+      if (createParent && !deferParentCreation) await this.ensureDirectory(parent);
       try {
         const mode = expectedRevision == null ? 'add' : { '.tag': 'update', update: String(expectedRevision) };
-        return await this._uploadBytesWithMode(normalized, bytes, mode);
+        const write = this._uploadBytesWithMode(normalized, bytes, mode);
+        if (!createParent || !deferParentCreation) return await write;
+        return await write.catch(async error => {
+          const missing = Number(error?.httpStatus ?? error?.status) === 409
+            && /^(?:path(?:_lookup)?\/)?not_found(?:\/|$)/i.test(String(error?.message || ''));
+          if (!missing) throw error;
+          await this.ensureDirectory(parent);
+          return this._uploadBytesWithMode(normalized, bytes, mode);
+        });
       } catch (error) {
         if (!_isDropboxConflictError(error)) throw error;
         this._forgetMeta(normalized);
@@ -2603,6 +2899,7 @@
 
     async overwriteBytes(relativePath, bytes) {
       const normalized = _normalizeRelativePath(relativePath);
+      if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, normalized);
       const parent = _dirname(normalized);
       if (parent) await this.ensureDirectory(parent);
       const result = await this._uploadBytesWithMode(normalized, bytes, 'overwrite');
@@ -2620,6 +2917,7 @@
 
     async writeJsonMerged(relativePath, updater, options) {
       const normalized = _normalizeRelativePath(relativePath);
+      if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, normalized);
       const parent = _dirname(normalized);
       if (parent) await this.ensureDirectory(parent);
       const fallbackValue = Object.prototype.hasOwnProperty.call(options || {}, 'fallbackValue')
@@ -2665,6 +2963,7 @@
 
     async deletePath(relativePath) {
       const normalized = _normalizeRelativePath(relativePath);
+      if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, normalized);
       const location = this._dropboxLocation(normalized);
       await this._rpc('files/delete_v2', { path: location.path }, location);
       this._forgetMeta(normalized);
@@ -2674,6 +2973,8 @@
     async movePath(oldRelativePath, newRelativePath, { createParent = true, preparedSource = null } = {}) {
       const source = _normalizeRelativePath(oldRelativePath);
       const target = _normalizeRelativePath(newRelativePath);
+      if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, source);
+      if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, target);
       const parent = _dirname(target);
       if (parent && createParent) await this.ensureDirectory(parent);
       const sourceLocation = this._dropboxLocation(source);
@@ -2719,6 +3020,7 @@
     async copyPath(oldRelativePath, newRelativePath) {
       const source = _normalizeRelativePath(oldRelativePath);
       const target = _normalizeRelativePath(newRelativePath);
+      if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, target);
       const parent = _dirname(target);
       if (parent) await this.ensureDirectory(parent);
       const sourceLocation = this._dropboxLocation(source);
@@ -2741,6 +3043,166 @@
       this._rememberMeta(target, payload.metadata || null);
       this._forgetListCache(_dirname(target));
       return payload;
+    }
+
+    async _relocatePathsBatch(operation, entries, options = {}) {
+      if (!Array.isArray(entries) || !entries.length) return [];
+      const isMove = operation === 'move';
+      const batchRoute = isMove ? 'files/move_batch_v2' : 'files/copy_batch_v2';
+      const checkRoute = isMove ? 'files/move_batch/check_v2' : 'files/copy_batch/check_v2';
+      const autorename = Boolean(options.autorename);
+      const createParent = options.createParent !== false;
+      const perEntryAccessErrors = options.perEntryAccessErrors === true;
+      const pollIntervalMs = Math.max(10, Number(options.pollIntervalMs ?? 80));
+      const maxPolls = Math.max(1, Number(options.maxPolls ?? 600));
+      const results = new Array(entries.length);
+      const activeItems = [];
+      for (let index = 0; index < entries.length; index += 1) {
+        const raw = entries[index] || {};
+        const source = _normalizeRelativePath(raw.from_path ?? raw.source ?? raw.oldPath ?? '');
+        const target = _normalizeRelativePath(raw.to_path ?? raw.target ?? raw.newPath ?? '');
+        if (!source || !target) {
+          const invalidErr = Object.assign(new Error('一括操作の移動元または移動先パスが不正です'), { status: 400 });
+          if (!perEntryAccessErrors) throw invalidErr;
+          results[index] = { ok: false, metadata: null, path: target, from_path: source, to_path: target, error: invalidErr };
+          continue;
+        }
+        try {
+          if (isMove) if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, source);
+          if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, target);
+        } catch (accessErr) {
+          if (!perEntryAccessErrors) throw accessErr;
+          results[index] = { ok: false, metadata: null, path: target, from_path: source, to_path: target, error: accessErr };
+          continue;
+        }
+        activeItems.push({ index, source, target, preparedSource: raw.preparedSource || null });
+      }
+      if (!activeItems.length) return results;
+      if (createParent) {
+        const uniqueParents = [...new Set(activeItems.map(item => _dirname(item.target)).filter(Boolean))];
+        for (const parent of uniqueParents) {
+          await this.ensureDirectory(parent);
+        }
+      }
+      const groups = new Map();
+      for (const item of activeItems) {
+        const sourceLocation = this._dropboxLocation(item.source);
+        const targetLocation = this._dropboxLocation(item.target);
+        let fromPath = sourceLocation.path;
+        if (sourceLocation.namespaceKind !== targetLocation.namespaceKind) {
+          const knownId = String(item.preparedSource?.id || '');
+          if (knownId) {
+            fromPath = knownId;
+          } else {
+            const sourceMeta = await this._rpc('files/get_metadata', {
+              path: sourceLocation.path, include_deleted: false,
+            }, sourceLocation);
+            fromPath = String(sourceMeta?.id || '');
+            if (!fromPath) throw new Error('Dropbox領域をまたぐ操作元を確認できませんでした');
+          }
+        } else if (isMove && item.preparedSource?.id
+            && _normalizeRelativePath(item.preparedSource.path) === item.source
+            && (_sourceRegistry()?.parseSourcePath?.(item.source)?.sourceId || '')
+              === (_sourceRegistry()?.parseSourcePath?.(item.target)?.sourceId || '')) {
+          fromPath = String(item.preparedSource.id);
+        }
+        const groupKey = String(targetLocation.namespaceKind || 'home');
+        if (!groups.has(groupKey)) groups.set(groupKey, { targetLocation, items: [] });
+        groups.get(groupKey).items.push({ ...item, fromPath, targetLocation });
+      }
+      const formatFailure = (failureObj, source, target) => {
+        const tag = String(failureObj?.['.tag'] || '');
+        const subTag = String(
+          failureObj?.[tag]?.['.tag']
+          || failureObj?.relocation_error?.['.tag']
+          || failureObj?.error_summary
+          || tag
+          || 'batch_entry_failed'
+        );
+        const summary = `${tag}${subTag && subTag !== tag ? '/' + subTag : ''}`;
+        const status = /not_found/i.test(summary) ? 404
+          : /conflict|duplicated|into_itself|too_many/i.test(summary) ? 409
+          : /read_only|shared_folder|access|permission|quota/i.test(summary) ? 403
+          : 400;
+        return Object.assign(new Error(`Dropbox一括操作に失敗しました (${summary}): ${source} -> ${target}`), {
+          status,
+          httpStatus: status,
+          code: summary,
+          meldexCode: status === 409 ? 'etag_conflict' : summary,
+          dropboxFailure: failureObj,
+        });
+      };
+      for (const group of groups.values()) {
+        for (let offset = 0; offset < group.items.length; offset += 1000) {
+          const chunk = group.items.slice(offset, offset + 1000);
+          const reqBody = {
+            entries: chunk.map(item => ({ from_path: item.fromPath, to_path: item.targetLocation.path })),
+            autorename,
+            ...(isMove ? { allow_ownership_transfer: Boolean(options.allowOwnershipTransfer) } : {}),
+          };
+          let payload = await this._rpc(batchRoute, reqBody, group.targetLocation);
+          let polls = 0;
+          while (payload?.['.tag'] === 'async_job_id' || (payload?.async_job_id && !Array.isArray(payload?.entries))) {
+            const jobId = String(payload.async_job_id || '');
+            if (!jobId) throw new Error(`${batchRoute} の非同期ジョブIDを取得できませんでした`);
+            if (polls >= maxPolls) throw new Error(`${batchRoute} の完了待機がタイムアウトしました`);
+            polls += 1;
+            await new Promise(resolve => setTimeout(resolve, pollIntervalMs));
+            payload = await this._rpc(checkRoute, { async_job_id: jobId }, group.targetLocation);
+            if (payload?.['.tag'] === 'in_progress') {
+              payload = { '.tag': 'async_job_id', async_job_id: jobId };
+            }
+          }
+          const returnedEntries = Array.isArray(payload?.entries) ? payload.entries : [];
+          for (let idx = 0; idx < chunk.length; idx += 1) {
+            const item = chunk[idx];
+            const row = returnedEntries[idx];
+            const rowTag = String(row?.['.tag'] || '');
+            const meta = rowTag === 'success' ? (row.success || row.metadata || null)
+              : (!rowTag && (row?.success || row?.metadata) ? (row.success || row.metadata) : null);
+            if (meta) {
+              const targetSourceId = _sourceRegistry()?.parseSourcePath?.(item.target)?.sourceId || '';
+              const remotePath = meta.path_display || meta.path_lower || '';
+              const actualTarget = remotePath
+                ? (_normalizeRelativePath(this._relativeFromDropboxPath(remotePath, targetSourceId)) || item.target)
+                : item.target;
+              if (isMove) {
+                this._forgetMeta(item.source);
+                this._forgetListCache(_dirname(item.source));
+              }
+              this._rememberMeta(actualTarget, meta);
+              this._forgetListCache(_dirname(actualTarget));
+              results[item.index] = {
+                ok: true,
+                metadata: meta,
+                path: actualTarget,
+                from_path: item.source,
+                to_path: actualTarget,
+                error: null,
+              };
+            } else {
+              const err = formatFailure(row?.failure || row?.error || row || {}, item.source, item.target);
+              results[item.index] = {
+                ok: false,
+                metadata: null,
+                path: item.target,
+                from_path: item.source,
+                to_path: item.target,
+                error: err,
+              };
+            }
+          }
+        }
+      }
+      return results;
+    }
+
+    async movePathsBatch(entries, options = {}) {
+      return this._relocatePathsBatch('move', entries, options);
+    }
+
+    async copyPathsBatch(entries, options = {}) {
+      return this._relocatePathsBatch('copy', entries, options);
     }
 
     async preflight() {

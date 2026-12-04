@@ -355,6 +355,24 @@ async function respondStream(request) {
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'no-store',
     };
+    if (described.download) {
+      const upstream = await fetch(described.url, { method: 'GET', headers: described.headers,
+        cache: 'no-store', credentials: 'omit', signal: request.signal });
+      if (!upstream.ok) {
+        await upstream.body?.cancel();
+        if (upstream.status === 401 && attempt === 0) continue;
+        return new Response(null, { status: upstream.status === 409 ? 404 : upstream.status, headers: base });
+      }
+      const length = upstream.headers.get('content-length');
+      const filename = encodeURIComponent(described.download).replace(/['()*]/g, char =>
+        '%' + char.charCodeAt(0).toString(16).toUpperCase());
+      if (request.method === 'HEAD') await upstream.body?.cancel();
+      return new Response(request.method === 'HEAD' ? null : upstream.body, {
+        headers: { 'Content-Type': base['Content-Type'], 'Cache-Control': 'no-store',
+          'Content-Disposition': "attachment; filename*=UTF-8''" + filename,
+          ...(length ? { 'Content-Length': length } : {}) },
+      });
+    }
     if (request.method === 'HEAD') {
       return new Response(null, { status: 200, headers: { ...base, 'Content-Length': String(size) } });
     }

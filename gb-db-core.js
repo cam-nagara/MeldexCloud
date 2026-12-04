@@ -276,6 +276,8 @@ function _isAdminUser(filePath) {
 }
 
 function checkColumnEditable(dbPath, propName, ctxOverride) {
+  const dropboxProtection = typeof getItemDropboxProtectionLabel === 'function' && getItemDropboxProtectionLabel(dbPath);
+  if (dropboxProtection) return dropboxProtection;
   const ptc = dbPath ? getPropertyTypes(dbPath, ctxOverride)[propName] : null;
   if (ptc && ptc.source) {
     return ptc.source === 'import'
@@ -380,6 +382,7 @@ function _dbDeleteCalendarSyncWarningMessage(responses) {
 // 制作管理の表示設定はローカルで変更できる一方、Cloud の閲覧専用・容量制限中、
 // または埋め込み先ファイルの編集ロック中はバックエンドへ書き込まない。
 function isProductionManagementWriteBlocked(dbPath, ctx) {
+  if (typeof getItemDropboxProtectionLabel === 'function' && getItemDropboxProtectionLabel(dbPath)) return true;
   if (window.MeldexChatManagementSheet?.isPath?.(dbPath)) return true;
   if (!isProductionManagementSheetPath(dbPath)) return false;
   const availability = typeof window !== 'undefined'

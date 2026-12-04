@@ -26,6 +26,7 @@
  * 旧パスは読取フォールバックとしてのみ残す(移行はPhase 5)。
  */
 (function () {
+  const uploadNameReservations = new WeakMap();
   'use strict';
 
   const internals = window.__MeldexPwaDataAccessInternals;
@@ -63,6 +64,7 @@
     _requirePwaProvider,
     _directoryHandle,
     _resolveEntryHandle,
+    _resolveFileEntryHandle,
     _listDirectoryEntries,
     _readJsonSafe,
     _fileStats,
@@ -138,13 +140,13 @@
   // このIIFE内で明示的に適用する必要がある。判定規則の正本は
   // gb-sheet-attachments.js の MeldexSheetAttachments.itemFitsInSheet に
   // 一本化されているので再実装しない。
-  async function _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, isDirectory) {
+  async function _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, isDirectory, readKind = _databaseKind) {
     const checker = window.MeldexSheetAttachments?.itemFitsInSheet;
-    if (typeof checker !== 'function' || typeof _databaseKind !== 'function'
+    if (typeof checker !== 'function' || typeof readKind !== 'function'
         || checker({ path: sourcePath, type: isDirectory ? 'folder' : '' })) return;
     let kind = '';
     try {
-      kind = await _databaseKind(provider, destFolder);
+      kind = await readKind(provider, destFolder);
     } catch {
       return;
     }
@@ -195,14 +197,12 @@
   }
 
   async function _runPathMutationHooks(event) {
-    const errors = [];
-    for (const hook of pathMutationHooks) {
-      try {
-        await hook(event);
-      } catch (error) {
-        errors.push(error);
-      }
-    }
+    const settled = await Promise.allSettled(
+      pathMutationHooks.map(hook => Promise.resolve().then(() => hook(event))),
+    );
+    const errors = settled
+      .filter(result => result.status === 'rejected')
+      .map(result => result.reason);
     if (errors.length) {
       const error = new Error('パス変更後の保護メタデータ更新に失敗しました');
       error.hookErrors = errors;
@@ -670,11 +670,15 @@
     return /\.board\.md$/i.test(String(path || ''));
   }
 
-  async function _assertNoBoardTypeDowngrade(provider, path, nextContent) {
+  async function _assertNoBoardTypeDowngrade(provider, path, nextContent, knownPreviousContent) {
     let previous = '';
-    try {
-      previous = await provider.readText(path);
-    } catch {}
+    if (knownPreviousContent !== undefined) {
+      previous = String(knownPreviousContent || '');
+    } else {
+      try {
+        previous = await provider.readText(path);
+      } catch {}
+    }
     const wasBoard = _pathLooksLikeBoardMarkdown(path) || _extractFrontmatterType(previous) === 'board';
     if (!wasBoard || _extractFrontmatterType(nextContent) === 'board') return;
     const error = new Error('既存のボードファイルをノート形式のMarkdownで上書きしようとしたため保存を中止しました');
@@ -825,29 +829,46 @@
     if (changesTitle && (!snapshot.etag || typeof provider.uploadBytesConditional !== 'function')) {
       throw new Error('題名の保存に必要な版の確認ができません');
     }
-    if (newPath !== oldPath) await _moveEntry(provider, oldPath, newPath);
-    if (!changesTitle) return null;
+    const sourceId = String(snapshot.providerId || '');
+    const receipt = newPath !== oldPath ? await _moveEntry(provider, oldPath, newPath, {
+      returnReceipt: true, createParent: false,
+      ...(sourceId ? { preparedSource: { id: sourceId, path: oldPath } } : {}),
+    }) : null;
+    const movedMeta = receipt?.metadata;
+    if (!changesTitle) return movedMeta || null;
     try {
-      const moved = await readSnapshot(newPath);
+      // Dropbox moves preserve the revision. A matching move receipt proves
+      // which bytes moved, and the conditional write detects subsequent edits.
+      const moved = movedMeta?.id && movedMeta.id === snapshot.providerId && movedMeta.rev === snapshot.etag
+        ? snapshot : await readSnapshot(newPath);
       if (!moved.etag) throw new Error('移動後の版を確認できないため題名を保存しません');
-      if (new TextDecoder('utf-8', { ignoreBOM: true }).decode(moved.bytes) !== original) {
+      if ((sourceId && moved.providerId !== sourceId)
+          || new TextDecoder('utf-8', { ignoreBOM: true }).decode(moved.bytes) !== original) {
         const conflict = new Error('改名の間に文書が更新されたため題名の保存を中止しました');
         conflict.status = 409;
         throw conflict;
       }
-      return await provider.uploadBytesConditional(newPath, new TextEncoder().encode(content), moved.etag);
+      const saved = await provider.uploadBytesConditional(newPath, new TextEncoder().encode(content), moved.etag);
+      return { ...movedMeta, ...saved };
     } catch (error) {
       let current;
       try { current = await readSnapshot(newPath); } catch (_) { /* 応答不明の時は保存済み内容を戻し書きしない。 */ }
+      if (sourceId && current && current.providerId !== sourceId) {
+        error.detail = { ...(error.detail || {}), source_path: oldPath, target_path: newPath, provider_id: sourceId };
+        error.message += '。改名先で元のファイルIDを確認できませんでした。フォルダを開き直してください';
+        throw error;
+      }
       if (current && new TextDecoder('utf-8', { ignoreBOM: true }).decode(current.bytes) === content) {
         // 保存できた後に応答だけが切れた。同じ内容と版を確認して完了にする。
-        return { rev: current.etag };
+        return { ...(current.providerId ? { id: current.providerId } : {}), rev: current.etag };
       }
       if (current && newPath !== oldPath) {
         let restored = false;
         try {
           // 内容は書き戻さない。保存拒否・競合時は同じファイルを元の名前へ戻し、他の人の編集を保つ。
-          await _moveEntry(provider, newPath, oldPath);
+          await _moveEntry(provider, newPath, oldPath, {
+            ...(sourceId ? { preparedSource: { id: sourceId, path: newPath } } : {}),
+          });
           restored = true;
         } catch (_) { /* 戻せなければ実在する保全先をエラーへ添える。 */ }
         if (restored) throw error;

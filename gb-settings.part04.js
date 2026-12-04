@@ -94,7 +94,7 @@
   const autostartCb = settingsControl('modal-autostart');
   const autostartSection = document.getElementById('settings-autostart-section');
   const autostartSupportedHere = !window.MeldexRuntimeAdapter?.isBrowserDataMode?.();
-  if (autostartCb && !autostartSection?.hidden && autostartSupportedHere) {
+  if (autostartCb?.dataset.autostartLoaded === '1' && !autostartSection?.hidden && autostartSupportedHere) {
     const autostartBefore = await apiFetch('/autostart', { silentError: true }).catch(() => null);
     if (!autostartBefore || typeof autostartBefore.enabled !== 'boolean') {
       throw _settingsSaveFailure('autostart', '自動起動の現在値を確認できませんでした');
@@ -183,35 +183,48 @@
   if (gk && !gk.startsWith('●')) chatKeys.GEMINI_API_KEY = gk;
   if (ak && !ak.startsWith('●')) chatKeys.ANTHROPIC_API_KEY = ak;
   if (ok && !ok.startsWith('●')) chatKeys.OPENAI_API_KEY = ok;
+  const routerKey = settingsControl('modal-openrouter-key')?.value?.trim();
+  const groqKey = settingsControl('modal-groq-key')?.value?.trim();
+  if (routerKey) chatKeys.OPENROUTER_API_KEY = routerKey;
+  if (groqKey) chatKeys.GROQ_API_KEY = groqKey;
   if (Object.keys(chatKeys).length > 0) {
     if (!window.MeldexLlmKeys?.setMany || !window.MeldexLlmKeys?.restoreMany) {
       throw new Error('APIキー保存ストアを初期化できませんでした');
     }
     const changedKeyNames = Object.keys(chatKeys);
     const previousKeys = await window.MeldexLlmKeys.getAll({ strict: true });
+    if (routerKey) previousKeys.OPENROUTER_API_KEY = await window.MeldexLlmKeys.getForProvider('openrouter');
+    if (groqKey) previousKeys.GROQ_API_KEY = await window.MeldexLlmKeys.getForProvider('groq');
     settingsExternalRollbacks.push(() => window.MeldexLlmKeys.restoreMany(previousKeys, changedKeyNames));
     await window.MeldexLlmKeys.setMany(chatKeys);
     llmKeysChanged = true;
   }
 
-  if (_settingsDomainIsDirty(settingsOverlay, 'modal-local-llm-')) {
-  const localLlmBaseUrl = document.getElementById('modal-local-llm-base-url')?.value?.trim() || '';
-  if (localLlmBaseUrl) localStorage.setItem('chat-local-llm-base-url', localLlmBaseUrl);
-  else localStorage.removeItem('chat-local-llm-base-url');
-  const localLlmModel = document.getElementById('modal-local-llm-model')?.value?.trim() || '';
-  if (localLlmModel) {
-    localStorage.setItem('chat-local-llm-model', localLlmModel);
-    localStorage.setItem('chat-model:local_llm', localLlmModel);
-  } else {
-    localStorage.removeItem('chat-local-llm-model');
-    localStorage.removeItem('chat-model:local_llm');
-  }
-  const localLlmMcpEnabled = document.getElementById('modal-local-llm-mcp-enabled');
-  if (localLlmMcpEnabled) localStorage.setItem('chat-local-llm-mcp-enabled', localLlmMcpEnabled.checked ? '1' : '0');
-  if (typeof loadProviderModels === 'function') {
-    loadProviderModels('local_llm', { force: true }).catch(() => {});
-  }
-  if (typeof _chatRefreshApiKeyState === 'function') _chatRefreshApiKeyState().catch(() => {});
+  let localLlmConnection = null;
+  const localLlmUrlInput = document.getElementById('modal-local-llm-base-url');
+  if (localLlmUrlInput && _settingsDomainIsDirty(settingsOverlay, 'modal-local-llm-')) {
+    const baseUrl = localLlmUrlInput.value.trim() || CHAT_LOCAL_LLM_DEFAULT_BASE_URL;
+    const parsed = new URL(baseUrl);
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) {
+      throw _settingsSaveFailure('local-llm', 'ローカルLLMの接続先URLを確認してください');
+    }
+    const token = document.getElementById('modal-local-llm-token').value.trim();
+    const model = document.getElementById('modal-local-llm-model').value.trim();
+    const mcp = document.getElementById('modal-local-llm-mcp-enabled').checked;
+    if (!token) {
+      const status = await apiFetch('/chat/local-llm/connection?base_url=' + encodeURIComponent(baseUrl), { silentError: true });
+      if (!status?.configured) throw _settingsSaveFailure('local-llm', status?.message || 'ローカルLLMの接続先を確認できません');
+    }
+    localStorage.setItem('chat-local-llm-base-url', baseUrl);
+    localStorage.setItem('chat-local-llm-known-urls', JSON.stringify(
+      [baseUrl, ...chatLocalLlmKnownUrls().filter(url => url !== baseUrl)].slice(0, 12)
+    ));
+    for (const key of ['chat-local-llm-model', 'chat-model:local_llm']) {
+      if (model) localStorage.setItem(key, model);
+      else localStorage.removeItem(key);
+    }
+    localStorage.setItem('chat-local-llm-mcp-enabled', mcp ? '1' : '0');
+    localLlmConnection = { baseUrl, token, model };
   }
 
   const allowWebSearchCb = settingsControl('modal-chat-allow-web-search');
@@ -298,6 +311,12 @@
       const externalSaveOk = await pendingTransactionalExternalSave.save();
       if (externalSaveOk === false) throw _settingsSaveFailure(pendingTransactionalExternalSave.domain);
     }
+    if (localLlmConnection?.token) {
+      const result = await apiPut('/chat/local-llm/connection', {
+        base_url: localLlmConnection.baseUrl, token: localLlmConnection.token,
+      }, { silentError: true });
+      if (!result?.ok) throw _settingsSaveFailure('local-llm', 'ローカルLLMのAPIキーを登録できませんでした');
+    }
 
     // 履歴は全domainのcommit成功後だけ追加する。履歴UIの失敗は確定済み設定を
     // 失敗扱いへ戻さず、保存本体とは分離して次回の履歴記録へ委ねる。
@@ -332,6 +351,15 @@
       });
     }
     if (llmKeysChanged && typeof _chatRefreshApiKeyState === 'function') {
+      _chatRefreshApiKeyState().catch(() => {});
+    }
+    if (localLlmConnection && typeof loadProviderModels === 'function') {
+      delete _chatState.modelsByProvider.local_llm;
+      loadProviderModels('local_llm', { force: true }).then(models => {
+        if (_chatState.provider === 'local_llm' && chatLocalLlmBaseUrl() === localLlmConnection.baseUrl) {
+          _renderChatModelOptions(models, { preferredModel: localLlmConnection.model, skipRoomPersist: true });
+        }
+      }).catch(error => showStatus(error.message, true));
       _chatRefreshApiKeyState().catch(() => {});
     }
 
@@ -1188,7 +1216,7 @@ const _UI_CONFIG_KEYS = [
   'gb:thumbnail-fit', 'gb:tree-thumbnail-size', 'gb:tree-open-click-mode', 'gb:viewer-wheel-mode',
   'meldex-tree-select-shows-main', 'meldex-folder-select-shows-subpanel',
   // カレンダー / チャット
-  'gb-cal-start-day', 'gb:clock-enabled', 'gb:outliner-filter-shared', 'chat-provider', 'chat-model', 'chat-allow-web-search', 'chat-auto-compress', 'chat-allow-code-execution', 'chat-reasoning-level', 'chat-param-preset', 'chat-temperature', 'chat-max-tokens', 'chat-top-p', 'chat-custom-about', 'chat-custom-instructions', 'chat-local-llm-base-url', 'chat-local-llm-model', 'chat-local-llm-mcp-enabled', 'meldex-wheel-speed',
+  'gb-cal-start-day', 'gb:clock-enabled', 'gb:outliner-filter-shared', 'chat-provider', 'chat-model', 'chat-allow-web-search', 'chat-auto-compress', 'chat-allow-code-execution', 'chat-reasoning-level', 'chat-param-preset', 'chat-temperature', 'chat-max-tokens', 'chat-top-p', 'chat-custom-about', 'chat-custom-instructions', 'chat-local-llm-base-url', 'chat-local-llm-known-urls', 'chat-local-llm-model', 'chat-local-llm-mcp-enabled', 'meldex-wheel-speed',
   'meldex-knowledge-automation-settings-v1',
   // カスタマイズ
   'meldex-custom-shortcuts', 'meldex-custom-colors', 'meldex-standard-palette-adjust', 'meldex-theme-color-set', 'meldex-theme-color-slot-settings', 'meldex-theme-ui-applications', 'meldex-theme-ui-auto-tone',

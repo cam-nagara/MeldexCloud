@@ -4,6 +4,16 @@
 
   const Scene = () => window.MeldexViewerScene;
   const sep = () => ({ type: 'separator' });
+  // 区切りの連続・先頭・末尾を除く（共通メニュー側でも除くが、項目の組み立て段階で揃えておく）
+  const normalizeSeparators = list => {
+    const out = [];
+    for (const item of list) {
+      if (item?.type === 'separator' && (!out.length || out.at(-1)?.type === 'separator')) continue;
+      out.push(item);
+    }
+    while (out.at(-1)?.type === 'separator') out.pop();
+    return out;
+  };
   const annotationsAvailable = () => document.documentElement.dataset.viewerAnnotationCapability !== 'disabled';
   const highlightItems = () => annotationsAvailable() ? (window.MeldexViewerHighlights?.menuItems() || []) : [];
   // アノテートのバージョン管理は単独ウィンドウのビューワーだけで開く（本体のパネル内では
@@ -186,15 +196,25 @@
     if (path && window.parent !== window) {
       const host = window.parent;
       const isActiveFile = () => normalize(host.getCurrentFilePath?.()) === normalize(path);
+      const convert = (entry, canRun) => entry.separator ? sep() : {
+        label: entry.label, icon: entry.icon, title: entry.title, disabled: entry.disabled,
+        items: entry.submenu?.map(child => convert(child, canRun)),
+        action: entry.action && (() => {
+          if (canRun()) return entry.action({ trigger: mainMenuButton });
+        }),
+      };
+      // サブパネル等、メインパネルの現在のファイルではない時も、メインパネルと同じ項目をこのファイルを対象に出す。
+      // 「閉じる」はこのビューワーを表示している面のタブを閉じる。
+      const frame = window.frameElement;
+      const subpanelFrame = frame?.closest?.('#gb-subpanel-root, .gb-subpanel') ? frame : null;
       if (isActiveFile() && typeof host.buildToolMenuItems === 'function') {
-        const convert = entry => entry.separator ? sep() : {
-          label: entry.label, icon: entry.icon, title: entry.title, disabled: entry.disabled,
-          items: entry.submenu?.map(convert),
-          action: entry.action && (() => {
-            if (isActiveFile()) return entry.action({ trigger: mainMenuButton });
-          }),
-        };
-        files = host.buildToolMenuItems('media', { path }).map(convert);
+        files = host.buildToolMenuItems('media', { path }).map(entry => convert(entry, isActiveFile));
+      } else if (subpanelFrame && typeof host.buildToolMenuItemsForTarget === 'function') {
+        const tabId = host.GBSubPanel?.getActiveTabId?.();
+        const close = () => { if (tabId) host.GBSubPanel?.closeTab?.(tabId); };
+        // 開いた時と同じファイルを表示している間だけ実行する（別の画像へ切り替えた後に古い対象を操作しない）
+        const stillShown = () => subpanelFrame.isConnected && normalize(Scene()?.getPdfPath?.() || Scene()?.getEpubPath?.() || Scene()?.currentPath?.()) === normalize(path);
+        files = host.buildToolMenuItemsForTarget('media', { path, label: path.split('/').pop(), close }).map(entry => convert(entry, stillShown));
       } else if (typeof host.revealPathInFolderTree === 'function') {
         files = [{ label: 'フォルダツリーで表示', icon: 'folderTree', action: () => host.revealPathInFolderTree(path) }];
       }
@@ -204,13 +224,14 @@
         .then(() => scene.flashStatus('パスをコピーしました'))
         .catch(() => scene.flashStatus('パスをコピーできませんでした')) });
     }
-    const close = files.at(-1)?.label === '閉じる' ? files.splice(-2) : [];
-    return [
-      ...files,
-      ...(files.length ? [sep()] : []),
-      sep(),
-      ...close,
-    ];
+    // 「パスをコピー」を足す前の末尾が「区切り＋閉じる」なら、閉じるを末尾へ戻す（区切りは1本だけ）。
+    const closeIndex = files.findIndex(item => item.label === '閉じる');
+    if (closeIndex >= 0 && closeIndex < files.length - 1) {
+      const [closeItem] = files.splice(closeIndex, 1);
+      if (files[closeIndex - 1]?.type === 'separator') files.splice(closeIndex - 1, 1);
+      files.push(sep(), closeItem);
+    }
+    return normalizeSeparators(files);
   }
 
   async function openMenuAt(clientX, clientY, target) {
@@ -250,6 +271,8 @@
       closedByButtonPress = false;
       if (closePressed) { window.MeldexContextMenuUI?.close?.(); return; }
       if (!window.MeldexContextMenuUI?.openAt) return;
+      // 開いたメニューの上にボタンの説明（ツールチップ）を残さない（目次の設定ボタンと同じ扱い）
+      try { window.GBTooltip?.hide?.({ suppressUntilLeave: true }); } catch (_) { /* optional */ }
       mainMenuButton.setAttribute('aria-expanded', 'true');
       window.MeldexContextMenuUI.openAt({
         anchorRect: mainMenuButton.getBoundingClientRect(), ariaLabel: 'ビューワーのメインメニュー', items: mainItems(),

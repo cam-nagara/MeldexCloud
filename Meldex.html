@@ -260,7 +260,7 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
     }
   } catch (e) {}
 })();
-</script><script src="meldex-cloud-runtime-03.js?v=eea21eb6c453652a"></script><script src="gb-cloud-runtime-config.js?v=d91b4c573f20f532"></script><script src="meldex-cloud-runtime-04.js?v=4848cea03f6c9fc0"></script>
+</script><script src="meldex-cloud-runtime-03.js?v=5822b566ba6833ad"></script><script src="gb-cloud-runtime-config.js?v=40df8f7f198697d3"></script><script src="meldex-cloud-runtime-04.js?v=914aa4270fc9d65e"></script>
 
 
 
@@ -347,7 +347,8 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
 
 
 
-<link rel="stylesheet" href="meldex-cloud-core.css?v=8562eac277373b40">
+
+<link rel="stylesheet" href="meldex-cloud-core.css?v=8517557f4d265d86">
 </head>
 <body>
 <div id="gb-splash" style="position:fixed;inset:0;z-index:9999;background:var(--bg,#1e1e1e);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;">
@@ -666,10 +667,10 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
     <div id="folder-view" style="display:none;flex-direction:column;flex:1;overflow:hidden;">
       <div id="folder-toolbar" class="folder-toolbar gb-toolbar gb-toolbar-main">
         <button type="button" class="tb-app-icon tb-main-menu-btn tool-menu-btn" data-app-icon="folder" data-gb-tooltip-key="toolbar.mainMenu" data-main-menu="folder" title="メインメニュー" aria-label="フォルダのメインメニュー" aria-haspopup="menu" aria-expanded="false" data-action="showToolMenu(event,'folder')"></button>
+        <button id="folder-toolbar-up" class="tb-icon-btn" type="button" title="上のフォルダへ" aria-label="上のフォルダへ" data-e2e-id="folder-toolbar-up"></button>
         <span class="tb-file-icon" data-e2e-id="toolbar-file-icon-folder" data-file-icon-app="folder" role="img" aria-label="ファイルアイコン"></span>
         <span id="folder-title" class="tb-title tb-file-title"></span>
         <div class="tb-sep folder-toolbar-sep" aria-hidden="true"></div>
-        <button id="folder-toolbar-up" class="tb-icon-btn" type="button" title="上のフォルダへ" aria-label="上のフォルダへ" data-e2e-id="folder-toolbar-up"></button>
         <button id="folder-toolbar-add-folder" class="tb-icon-btn" type="button" title="フォルダを追加" aria-label="フォルダを追加" data-e2e-id="folder-toolbar-add-folder"></button>
         <div class="tb-sep folder-toolbar-sep" aria-hidden="true"></div>
         <button id="folder-toolbar-add" class="tb-icon-btn" data-toolbar-overflow-priority type="button" title="新規作成" aria-label="新規作成" aria-haspopup="menu" aria-expanded="false" data-e2e-id="folder-toolbar-add"></button>
@@ -832,7 +833,7 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
           </div>
         </div>
         <div class="chat-composer-controls" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:6px;">
-          <button type="button" title="ファイルを添付・スキルを使う" aria-label="追加メニュー" aria-haspopup="menu" data-chat-composer-plus data-action="chatComposerPlusMenu(event)" style="padding:2px 6px;background:var(--bg3);color:var(--fg2);border:1px solid var(--border);border-radius:3px;cursor:pointer;display:flex;align-items:center;"><span class="ico ico-plus" style="width:14px;height:14px;"></span></button>
+          <button type="button" title="ファイルを添付・スキルを使う" aria-label="追加メニュー" aria-haspopup="menu" data-chat-composer-plus data-action="chatComposerPlusMenu(event)" style="padding:2px 6px;background:var(--bg3);color:var(--fg2);border:1px solid var(--border);border-radius:3px;cursor:pointer;display:flex;align-items:center;"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg></button>
           <select id="chat-provider" title="AIプロバイダ" aria-label="AIプロバイダ" style="font-size:12px;padding:2px 6px;background:var(--bg3);color:var(--fg);border:1px solid var(--border);border-radius:3px;"><option value="gemini">Gemini</option><option value="anthropic">Claude</option><option value="openai">ChatGPT</option><option value="local_llm">ローカルLLM</option><option value="codex">Codex CLI</option><option value="claude_code">Claude Code</option><option value="antigravity_cli">Antigravity CLI</option></select>
           <select id="chat-model" title="AIモデル" aria-label="AIモデル" style="font-size:12px;padding:2px 6px;background:var(--bg3);color:var(--fg);border:1px solid var(--border);border-radius:3px;max-width:200px;"></select>
           <select id="chat-reasoning-level" title="思考の深さ" aria-label="思考の深さ" hidden style="font-size:12px;padding:2px 6px;background:var(--bg3);color:var(--fg);border:1px solid var(--border);border-radius:3px;max-width:96px;"></select>
@@ -926,7 +927,7 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
   <div class="ab-sep"></div>
   <button id="rab-history" type="button" title="履歴" aria-label="履歴" aria-pressed="false" data-action="toggleRightPanelTab('history')"><span class="ico ico-history"></span></button>
 </div>
-<script src="meldex-cloud-runtime-06.js?v=2c7807f9f0ed56ac"></script>
+<script src="meldex-cloud-runtime-06.js?v=8725b9c91025a0a0"></script>
 
 
 

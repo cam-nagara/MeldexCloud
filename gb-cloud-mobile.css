@@ -1078,20 +1078,10 @@
     gap: 6px;
   }
 
-  /* 詳細列にも値メニューの場所を確保する。絶対配置のまま44pxへ広げると
-     短い値と列名の上へはみ出す。 */
   body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] .cloud-mobile-side-drawer .entry-prop-card .cell-value {
     min-height: 44px;
     padding-right: 0;
     gap: 4px;
-  }
-
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] .cloud-mobile-side-drawer .entry-prop-card .cell-value > .cell-value-more {
-    position: static !important;
-    transform: none !important;
-    order: 10;
-    flex: 0 0 44px;
-    margin-left: auto;
   }
 
   body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] .cloud-mobile-side-drawer .entry-prop-card .value-text {

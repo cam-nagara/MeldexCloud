@@ -159,20 +159,35 @@ const treeSelection = {
   getNodeData() { return [...this.items].filter(n => !n.inert && !n.classList.contains('tree-node-pending-create')).map(n => n._nodeData).filter(Boolean); },
 };
 
+function _treeAncestorPathKey(path) {
+  const segments = [];
+  for (const segment of String(path || '').replace(/\\/g, '/').split('/')) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') segments.pop();
+    else segments.push(segment);
+  }
+  return segments.join('/').toLowerCase();
+}
+
 function _treeNodeIsAncestor(parentNode, childNode) {
   if (!parentNode || !childNode || parentNode === childNode) return false;
-  const normalize = path => {
-    const segments = [];
-    String(path || '').replace(/\\/g, '/').replace(/\/+/g, '/').split('/').forEach(segment => {
-      if (!segment || segment === '.') return;
-      if (segment === '..') { if (segments.length) segments.pop(); return; }
-      segments.push(segment);
-    });
-    return segments.join('/').toLowerCase();
-  };
-  const parentKey = normalize(parentNode._nodeData?.path);
-  const childKey = normalize(childNode._nodeData?.path);
+  const parentKey = _treeAncestorPathKey(parentNode._nodeData?.path);
+  const childKey = _treeAncestorPathKey(childNode._nodeData?.path);
   return !!parentKey && !!childKey && childKey.startsWith(parentKey + '/');
+}
+
+function _treeWithoutSelectedDescendants(rows, pathOf, origin) {
+  if (rows.length < 2) return rows;
+  const originKey = _treeAncestorPathKey(origin);
+  const candidates = rows.map(row => [row, _treeAncestorPathKey(pathOf(row))])
+    .filter(([, key]) => !key || !originKey.startsWith(key + '/'));
+  const keys = new Set(candidates.map(([, key]) => key));
+  return candidates.filter(([, key]) => {
+    for (let slash = key.lastIndexOf('/'); slash > 0; slash = key.lastIndexOf('/', slash - 1)) {
+      if (keys.has(key.slice(0, slash))) return false;
+    }
+    return true;
+  }).map(([row]) => row);
 }
 
 function _outlinerExternalDragItems(event, payloadOverride) {
@@ -189,7 +204,7 @@ function _outlinerExternalDragItems(event, payloadOverride) {
   const rows = Array.isArray(payload?.items) ? payload.items : (payload?.path ? [payload] : []);
   const sourceSurface = payload?.sourceSurface || '';
   const seen = new Set();
-  return rows.map(row => ({
+  const distinct = rows.map(row => ({
     name: row?.name || '',
     path: row?.path || '',
     type: row?.type || 'file',
@@ -201,8 +216,8 @@ function _outlinerExternalDragItems(event, payloadOverride) {
     if (!key || seen.has(key)) return false;
     seen.add(key);
     return true;
-  }).filter((row, _index, all) => !all.some(parent => parent !== row
-    && _treeNodeIsAncestor({ _nodeData: parent }, { _nodeData: row })));
+  });
+  return _treeWithoutSelectedDescendants(distinct, row => row.path);
 }
 
 // dragover 用のドラッグ内容（M-027）。同じ文字列・同じ保持オブジェクトなら、読み直さずに前回の結果を使う。
@@ -355,7 +370,7 @@ function _saveOutlinerDropPlacement(target, siblings, movedItems) {
 async function _linkExternalItemsIntoOutlinerFolder(items, targetItem) {
   let result;
   try {
-    result = await addFolderLinksBatchWithHistory(items, targetItem.path);
+    result = await addFolderLinksBatchWithHistory(items, targetItem.path, { deferViewRefresh: true });
   } catch (error) {
     showStatus('リンク登録に失敗しました: ' + (error?.userMessage || error?.message || error), true);
     return 0;
@@ -363,7 +378,12 @@ async function _linkExternalItemsIntoOutlinerFolder(items, targetItem) {
   const failed = result?.failed_count || 0;
   const succeeded = (result?.results || []).filter(row => row.status !== 'failed').length;
   try {
-    await refreshOutliner({ force: true, reason: 'external-drop-link' });
+    const created = (result?.results || []).filter(row => row.status === 'created');
+    const linked = created.flatMap(row => {
+      const source = items.find(item => (row.file_id && item.file_id === row.file_id) || item.path === row.file_path);
+      return source ? [{ item: { ...source, linked: true, link_folder_path: targetItem.path } }] : [];
+    });
+    if (linked.length) _folderApplySavedDropResults(targetItem.path, linked, [], { includeCollapsedTree: true });
     showStatus(`${result?.created_count || 0} 件を「${targetItem.name || targetItem.path}」にも表示しました${failed ? `（${failed} 件失敗）` : ''}`, failed > 0 && succeeded === 0);
   } catch {
     showStatus('リンク登録後の表示を更新できませんでした。フォルダツリーを再読み込みしてください。', true);
@@ -381,12 +401,14 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
   const moveReservation = typeof historyReserve === 'function'
     ? historyReserve(`フォルダツリー: ${items.length} 件を移動`, '') : null;
   try {
-  let siblings;
-  try {
-    siblings = await _outlinerDropSiblings(placement);
-  } catch (error) {
-    showStatus('移動先を確認できませんでした: ' + (error?.userMessage || error?.message || error), true);
-    return 0;
+  let siblings = [];
+  if (placement.position !== 'inside') {
+    try {
+      siblings = await _outlinerDropSiblings(placement);
+    } catch (error) {
+      showStatus('移動先を確認できませんでした: ' + (error?.userMessage || error?.message || error), true);
+      return 0;
+    }
   }
   const progress = window.MeldexImportProgress;
   const progressToken = progress?.beginOperation?.('ファイルを移動中', items.length, { delayMs: 0, kind: 'file-move' });
@@ -487,38 +509,29 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
   }
   let refreshError = null;
   try {
-    _saveOutlinerDropPlacement(placement, siblings, movedItems);
-    if (succeeded && placement.position === 'inside' && targetPath) saveExpandedState(targetPath, true);
+    if (placement.position !== 'inside') _saveOutlinerDropPlacement(placement, siblings, movedItems);
   } catch (error) { refreshError = error; }
   let viewRefreshFailed = false;
   try {
-    const sourceParents = [...new Set(items.map(source => _outlinerParentPath(source.path)))];
-    const destinationNode = typeof _findTreeNodeByPath === 'function' ? _findTreeNodeByPath(targetPath) : null;
-    const needsReveal = succeeded && placement.position === 'inside' && destinationNode
-      && (destinationNode.querySelector(':scope > .tree-node-row .tree-toggle')?.dataset.expanded !== 'true'
-        || destinationNode.querySelector(':scope > .tree-children')?.dataset.loaded !== 'true');
-    const virtualDestination = !!destinationNode?.closest('.tree-children[data-virtual="true"]');
-    const virtualSource = typeof _findTreeNodeByPath === 'function' && sourceParents.some(path => {
-      const node = _findTreeNodeByPath(path);
-      return !!node?.closest('.tree-children[data-virtual="true"]')
-        || !!node?.querySelector(':scope > .tree-children[data-virtual="true"]');
-    });
-    if (!mover.uncertain && !refreshError && !needsReveal && !virtualDestination && !virtualSource
-        && movedItems.every(item => item.oldPath)
-        && typeof _outlinerSyncFoldersOrReload === 'function') {
-      await _outlinerSyncFoldersOrReload([targetPath, ...sourceParents]);
+    if (placement.position === 'inside') {
+      const changed = movedItems.filter(item => item.oldPath !== item.path);
+      _removeOutlinerNodesForPaths(changed.map(item => item.oldPath).filter(Boolean));
+      _folderApplySavedDropResults(targetPath, changed.map(item => ({ item })), [], { includeCollapsedTree: true });
+      if (changed.length) _outlinerRevealCopyDestination(targetPath);
+      if (mover.uncertain) viewRefreshFailed = true;
     } else {
-      await refreshOutliner({ force: true, reason: 'external-drop-move' });
-      if (typeof _folderPath !== 'undefined' && _folderPath && typeof openFolder === 'function') {
-        const label = document.getElementById('folder-title')?.textContent || _folderPath;
-        await openFolder(label, _folderPath, { ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}),
-          silent: true,
-          skipShowView: true,
-          skipNavPush: true,
-          skipSaveLastView: true,
-          skipHighlight: true,
-          skipGlobalUi: true,
-        });
+      const sourceParents = items.map(source => _outlinerParentPath(source.path));
+      const folders = [targetPath, ...sourceParents];
+      const virtual = folders.some(path => {
+        const node = _findTreeNodeByPath(path);
+        return node?.closest('.tree-children[data-virtual="true"]')
+          || node?.querySelector(':scope > .tree-children[data-virtual="true"]');
+      });
+      if (mover.uncertain || refreshError || virtual) {
+        await refreshOutliner({ force: true, reason: 'external-drop-move' });
+        await _outlinerRefreshFolderPanelFor(folders);
+      } else {
+        await _outlinerSyncFoldersOrReload(folders);
       }
     }
   } catch (error) {
@@ -829,14 +842,14 @@ async function _ensureLocksLoaded(options = {}) {
   const force = !!options.force;
   if (_fileLockLoaded && !force) return _fileLockEntries;
   if (_fileLockLoadPromise && !force) return _fileLockLoadPromise;
-  _fileLockLoadPromise = (async () => {
+  const pending = (async () => {
     await _ensureRoleLoaded();
     await _migrateLegacyLocksToServerIfOwner();
     try {
-      const data = await _fileLockApi('/file-lock');
-      _writeFileLockCache(data.entries || []);
+      const data = await _fileLockApi(options.reuseVerified ? '/file-lock?verified=1' : '/file-lock');
+      if (_fileLockLoadPromise === pending) _writeFileLockCache(data.entries || []);
     } catch {
-      _writeFileLockCache(_readCachedFileLocks());
+      if (_fileLockLoadPromise === pending) _writeFileLockCache(_readCachedFileLocks());
     }
     if (!_fileLockRefreshTimer) {
       _fileLockRefreshTimer = setInterval(() => {
@@ -847,8 +860,9 @@ async function _ensureLocksLoaded(options = {}) {
     }
     return _fileLockEntries;
   })();
-  try { return await _fileLockLoadPromise; }
-  finally { _fileLockLoadPromise = null; }
+  _fileLockLoadPromise = pending;
+  try { return await pending; }
+  finally { if (_fileLockLoadPromise === pending) _fileLockLoadPromise = null; }
 }
 function getLockedItems() { return { entries: _fileLockEntries.slice() }; }
 function _fileLockEntryForPath(path) {
@@ -860,8 +874,13 @@ function _fileLockEntryForPath(path) {
   return legacy[path] ? { path } : null;
 }
 function isItemLocked(path) {
-  if (isSystemLockedItem(path)) return true;
-  return !!_fileLockEntryForPath(path);
+  return !!getItemDropboxProtectionLabel(path) || !!_fileLockEntryForPath(path);
+}
+function getItemDropboxProtectionLabel(path) {
+  if (window.isItemDropboxReadOnly?.(path)) return 'Dropboxで閲覧専用';
+  const lock = window.getItemDropboxLockInfo?.(path);
+  if (!lock?.is_locked || lock.is_lockholder) return '';
+  return lock.lockholder_name ? 'Dropboxで編集中: ' + lock.lockholder_name : 'Dropboxで編集中';
 }
 function getItemLockReason(path) {
   const entry = _fileLockEntryForPath(path);
@@ -879,22 +898,3 @@ function _fileLockHistorySnapshot(path) {
 }
 
 function _sameFileLockHistorySnapshot(a, b) {
-  try { return JSON.stringify(a || null) === JSON.stringify(b || null); }
-  catch { return false; }
-}
-
-async function _restoreFileLockHistorySnapshot(path, snapshot) {
-  await _ensureRoleLoaded();
-  if (!isFileLockOwner()) {
-    if (typeof showStatus === 'function') showStatus('編集ロックの履歴復元は管理者のみ可能です', true);
-    return false;
-  }
-  if (snapshot) {
-    await _fileLockApi('/file-lock', {
-      method: 'PUT',
-      body: JSON.stringify({
-        path: snapshot.path || path,
-        file_id: snapshot.file_id || ((typeof _pathToFileId === 'function' && _pathToFileId(path)) || ''),
-        reason: snapshot.lock_reason || '',
-      }),
-    });

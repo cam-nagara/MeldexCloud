@@ -30,9 +30,33 @@
     return true;
   }
 
-  async function digest(value) {
+  const HASH_BLOCK_BYTES = 4 * 1024 * 1024;
+
+  async function rawSha256(value) {
     const result = await crypto.subtle.digest('SHA-256', value);
     return Array.from(new Uint8Array(result), item => item.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function dropboxContentHash(value) {
+    const raw = bytes(value);
+    const blockCount = Math.ceil(raw.byteLength / HASH_BLOCK_BYTES);
+    const concat = new Uint8Array(blockCount * 32);
+    for (let index = 0; index < blockCount; index += 1) {
+      const start = index * HASH_BLOCK_BYTES;
+      const slice = raw.subarray(start, Math.min(start + HASH_BLOCK_BYTES, raw.byteLength));
+      const blockDigest = await crypto.subtle.digest('SHA-256', slice);
+      concat.set(new Uint8Array(blockDigest), index * 32);
+    }
+    const overall = await crypto.subtle.digest('SHA-256', concat);
+    return Array.from(new Uint8Array(overall), item => item.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function digest(value) {
+    return rawSha256(value);
+  }
+
+  function normalizeRelativeLookupPath(path) {
+    return String(path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\/{2,}/g, '/');
   }
 
   function providerRevision(value) {
@@ -40,6 +64,25 @@
     return {
       id: String(meta.id || meta.provider_id || ''),
       rev: String(meta.rev || meta.revision || meta.etag || meta.content_hash || ''),
+      contentHash: String(meta.content_hash || '').toLowerCase(),
+    };
+  }
+
+  function extractContentHashProof(metaValue, expectedContentHash = '', resolvedSha256 = '') {
+    const identity = providerRevision(metaValue);
+    if (!identity.id || !identity.rev || !/^[a-f0-9]{64}$/.test(identity.contentHash)) return null;
+    if (expectedContentHash && identity.contentHash !== expectedContentHash) {
+      throw Object.assign(
+        new Error('Dropbox画像content_hashがprepared intentと一致しません'),
+        { status: 409, meldexCode: 'created_image_pending_blocked' },
+      );
+    }
+    return {
+      id: identity.id,
+      rev: identity.rev,
+      sha256: resolvedSha256 || identity.contentHash,
+      contentHash: identity.contentHash,
+      fromContentHash: true,
     };
   }
 
@@ -51,16 +94,21 @@
     return provider;
   }
 
-  async function freshObject(provider, path, expectedBytes = null, expectedSha256 = '') {
+  async function freshObject(provider, path, expectedBytes = null, expectedSha256 = '', { forceDownload = false, expectedContentHash = '' } = {}) {
+    const rawMeta = typeof provider.refreshMetadata === 'function'
+      ? await provider.refreshMetadata(path)
+      : (typeof provider.statPathFresh === 'function' ? await provider.statPathFresh(path) : null);
+    if (!forceDownload && !expectedBytes && (!expectedSha256 || expectedContentHash)) {
+      const hashProof = extractContentHashProof(rawMeta, expectedContentHash, expectedSha256);
+      if (hashProof) return hashProof;
+    }
     if (typeof provider.readBytesFresh !== 'function') {
       throw new Error('Dropbox bytes fresh read契約を利用できません');
     }
     const read = await provider.readBytesFresh(path);
     const actualBytes = bytes(read?.bytes);
-    const rawMeta = typeof provider.refreshMetadata === 'function'
-      ? await provider.refreshMetadata(path)
-      : (typeof provider.statPathFresh === 'function' ? await provider.statPathFresh(path) : null);
-    const identity = providerRevision(rawMeta);
+    const afterMeta = rawMeta || (typeof provider.statPathFresh === 'function' ? await provider.statPathFresh(path) : null);
+    const identity = providerRevision(afterMeta);
     if (!identity.id || !identity.rev || String(read?.revision || '') !== identity.rev) {
       throw Object.assign(new Error('Dropbox画像のprovider identityが安定していません'), { status: 409 });
     }
@@ -74,20 +122,42 @@
         { status: 409, meldexCode: 'created_image_pending_blocked' },
       );
     }
-    return { ...identity, sha256 };
+    return { id: identity.id, rev: identity.rev, sha256, contentHash: identity.contentHash, rawBytes: actualBytes };
   }
 
-  async function freshPreparedObject(provider, intent) {
+  async function freshPreparedObject(provider, intent, verifiedUploadProof = null) {
+    if (verifiedUploadProof
+        && verifiedUploadProof.id === intent.provider_id
+        && verifiedUploadProof.rev === intent.provider_rev
+        && verifiedUploadProof.sha256 === intent.sha256) {
+      return verifiedUploadProof;
+    }
+    const rawMeta = typeof provider.refreshMetadata === 'function'
+      ? await provider.refreshMetadata(intent.source_locator)
+      : (typeof provider.statPathFresh === 'function'
+        ? await provider.statPathFresh(intent.source_locator) : null);
+    const metaIdentity = providerRevision(rawMeta);
+    const wantedContentHash = String(intent.content_hash || intent.expected_content_hash || '').toLowerCase();
+    if (/^[a-f0-9]{64}$/.test(metaIdentity.contentHash) && /^[a-f0-9]{64}$/.test(wantedContentHash)) {
+      if (!metaIdentity.id || !metaIdentity.rev
+          || metaIdentity.id !== intent.provider_id
+          || metaIdentity.rev !== intent.provider_rev
+          || metaIdentity.contentHash !== wantedContentHash) {
+        throw Object.assign(
+          new Error('pending Cloud画像のprovider ID/rev/content_hashが一致しません'),
+          { status: 409, meldexCode: 'created_image_pending_blocked' },
+        );
+      }
+      return { id: metaIdentity.id, rev: metaIdentity.rev, sha256: intent.sha256, contentHash: metaIdentity.contentHash };
+    }
     if (typeof provider.readBytesFresh !== 'function') {
       throw new Error('Dropbox bytes fresh read契約を利用できません');
     }
     const read = await provider.readBytesFresh(intent.source_locator);
     const actualBytes = bytes(read?.bytes);
-    const rawMeta = typeof provider.refreshMetadata === 'function'
-      ? await provider.refreshMetadata(intent.source_locator)
-      : (typeof provider.statPathFresh === 'function'
-        ? await provider.statPathFresh(intent.source_locator) : null);
-    const identity = providerRevision(rawMeta);
+    const afterMeta = rawMeta || (typeof provider.statPathFresh === 'function'
+      ? await provider.statPathFresh(intent.source_locator) : null);
+    const identity = providerRevision(afterMeta);
     const sha256 = await digest(actualBytes);
     if (!identity.id || !identity.rev || String(read?.revision || '') !== identity.rev
         || identity.id !== intent.provider_id || identity.rev !== intent.provider_rev
@@ -97,7 +167,7 @@
         { status: 409, meldexCode: 'created_image_pending_blocked' },
       );
     }
-    return { ...identity, sha256 };
+    return { id: identity.id, rev: identity.rev, sha256 };
   }
 
   function assertTypedClaimAdapter(adapter, expectedBoundary = '') {
@@ -217,7 +287,7 @@
     if (!imagePath(path)) return null;
     const journal = window.MeldexCloudCopyOperationJournal;
     if (!journal?.listCompleted) throw new Error('Cloud画像completed journalを参照できません');
-    const fresh = await freshObject(provider, path);
+    let fresh = await freshObject(provider, path);
     const locator = idempotencyPath(sourceLocatorHint);
     const claims = window.MeldexIdentityClaims;
     if (!claims?.resolveProviderLocator || !claims?.resolveIdentity) {
@@ -228,10 +298,45 @@
     const wantedCanonical = {
       provider: 'dropbox', provider_id: fresh.id, source_locator: sourceLocatorHint || path,
     };
-    const freshProof = { provider_rev: fresh.rev, sha256: fresh.sha256 };
+    let effectiveSha = fresh.sha256;
+    if (fresh.fromContentHash && fresh.contentHash) {
+      const completedEntries = await journal.listCompleted(provider, OPERATION, DRAIN_LIMIT).catch(() => []);
+      const matchedCompleted = Array.isArray(completedEntries)
+        ? completedEntries.find(row => row?.intent?.provider_id === fresh.id
+            && String(row?.intent?.content_hash || row?.intent?.expected_content_hash || '').toLowerCase() === fresh.contentHash
+            && row?.intent?.sha256)
+        : null;
+      if (matchedCompleted?.intent?.sha256) effectiveSha = matchedCompleted.intent.sha256;
+    }
+    let legacyRawSha = '';
+    const ensureLegacySha = async () => {
+      if (legacyRawSha) return legacyRawSha;
+      let rawBytes = fresh.rawBytes;
+      if (!rawBytes && typeof provider.readBytesFresh === 'function') {
+        const downloaded = await provider.readBytesFresh(path);
+        if (String(downloaded?.revision || '') === fresh.rev) rawBytes = bytes(downloaded.bytes);
+      }
+      if (rawBytes) legacyRawSha = await rawSha256(rawBytes);
+      return legacyRawSha;
+    };
+    let freshProof = { provider_rev: fresh.rev, sha256: effectiveSha };
     let reverse = await claims.resolveProviderLocator(
       adapter, boundary, 'asset', wantedCanonical, freshProof,
     );
+    if (reverse.status !== 'active') {
+      const legacy = await ensureLegacySha();
+      if (legacy && legacy !== effectiveSha) {
+        const legacyProof = { provider_rev: fresh.rev, sha256: legacy };
+        const legacyReverse = await claims.resolveProviderLocator(
+          adapter, boundary, 'asset', wantedCanonical, legacyProof,
+        );
+        if (legacyReverse.status === 'active') {
+          reverse = legacyReverse;
+          effectiveSha = legacy;
+          freshProof = legacyProof;
+        }
+      }
+    }
     if (reverse.status === 'ambiguous' && claims.refreshProviderLocatorProof) {
       try {
         reverse = await claims.refreshProviderLocatorProof(
@@ -253,7 +358,7 @@
       return Object.freeze({
         kind: 'asset', uid: reverse.uid, boundary, provider_revision: fresh.rev,
         canonical: reverse.canonical,
-        provider_locator: { provider_rev: fresh.rev, sha256: fresh.sha256 },
+        provider_locator: { provider_rev: fresh.rev, sha256: effectiveSha },
       });
     }
     if (reverse.status === 'ambiguous') {
@@ -269,12 +374,23 @@
         || (locator && idempotencyPath(intent.source_locator) === locator);
     });
     if (!candidates.length) return null;
-    const matches = candidates.filter((record) => {
+    let matches = candidates.filter((record) => {
       const intent = record.intent || {};
       return String(intent.provider_id || '') === fresh.id
         && String(intent.provider_rev || '') === fresh.rev
         && String(intent.sha256 || '') === fresh.sha256;
     });
+    if (!matches.length) {
+      const legacy = await ensureLegacySha();
+      if (legacy) {
+        matches = candidates.filter((record) => {
+          const intent = record.intent || {};
+          return String(intent.provider_id || '') === fresh.id
+            && String(intent.provider_rev || '') === fresh.rev
+            && String(intent.sha256 || '') === legacy;
+        });
+      }
+    }
     if (matches.length !== 1) {
       throw Object.assign(
         new Error('削除対象Cloud画像のcompleted identityを一意に証明できません'),
@@ -307,12 +423,12 @@
     });
   }
 
-  async function claimPrepared(provider, intent, adapter, suppliedScope = '') {
+  async function claimPrepared(provider, intent, adapter, suppliedScope = '', verifiedUploadProof = null) {
     const claims = window.MeldexIdentityClaims;
     if (!claims?.claimIdentity || !claims?.claimProviderLocator) {
       throw new Error('Cloud画像identity claim契約を利用できません');
     }
-    const before = await freshPreparedObject(provider, intent);
+    const before = await freshPreparedObject(provider, intent, verifiedUploadProof);
     assertTypedClaimAdapter(adapter, intent.claim_boundary);
     const boundary = String(adapter.describe().boundary || '');
     if (suppliedScope && suppliedScope !== boundary) {
@@ -327,17 +443,21 @@
       provider: 'dropbox', provider_id: intent.provider_id,
       source_locator: intent.source_locator,
     }, { provider_rev: intent.provider_rev, sha256: intent.sha256 });
-    const after = await freshPreparedObject(provider, intent);
-    if (after.id !== before.id || after.rev !== before.rev || after.sha256 !== before.sha256) {
-      throw Object.assign(new Error('Cloud画像がclaim中に変更されています'), { status: 409 });
+    if (!verifiedUploadProof) {
+      const after = await freshPreparedObject(provider, intent);
+      if (after.id !== before.id || after.rev !== before.rev || after.sha256 !== before.sha256) {
+        throw Object.assign(new Error('Cloud画像がclaim中に変更されています'), { status: 409 });
+      }
     }
   }
 
-  async function captureProof(provider, operation, payload) {
+  async function captureProof(provider, operation, payload, verifiedProof, persistImmediately = true) {
     if (operation.state !== 'awaiting_proof'
-        && operation.intent?.operation_state !== 'awaiting_proof') return operation;
-    const proof = await freshObject(
+        && operation.intent?.operation_state !== 'awaiting_proof') return { operation, verifiedProof: null };
+    const expectedContentHash = String(operation.intent?.expected_content_hash || '').toLowerCase();
+    const proof = verifiedProof || await freshObject(
       provider, operation.intent.source_locator, null, operation.intent.expected_sha256,
+      { expectedContentHash },
     );
     const intent = {
       ...operation.intent,
@@ -345,14 +465,17 @@
       provider_id: proof.id,
       provider_rev: proof.rev,
       sha256: proof.sha256,
+      ...(proof.contentHash || expectedContentHash ? { content_hash: proof.contentHash || expectedContentHash } : {}),
     };
-    await window.MeldexCloudCopyOperationJournal.updateIntent(
-      provider, operation.operation_id, OPERATION, payload, intent,
-    );
-    return { ...operation, state: 'prepared', intent };
+    if (persistImmediately) {
+      await window.MeldexCloudCopyOperationJournal.updateIntent(
+        provider, operation.operation_id, OPERATION, payload, intent,
+      );
+    }
+    return { operation: { ...operation, state: 'prepared', intent }, verifiedProof };
   }
 
-  async function bindClaimBoundary(provider, operation, payload, suppliedAdapter, suppliedScope) {
+  async function bindClaimBoundary(provider, operation, payload, suppliedAdapter, suppliedScope, persistImmediately = true) {
     const expected = String(operation.intent.claim_boundary || operation.intent.expected_boundary_hint || '');
     const adapter = suppliedAdapter
       ? assertTypedClaimAdapter(suppliedAdapter, expected).adapter
@@ -363,13 +486,15 @@
     }
     if (operation.intent.claim_boundary === boundary) return { operation, adapter };
     const intent = { ...operation.intent, claim_boundary: boundary };
-    await window.MeldexCloudCopyOperationJournal.updateIntent(
-      provider, operation.operation_id, OPERATION, payload, intent,
-    );
+    if (persistImmediately) {
+      await window.MeldexCloudCopyOperationJournal.updateIntent(
+        provider, operation.operation_id, OPERATION, payload, intent,
+      );
+    }
     return { operation: { ...operation, intent }, adapter };
   }
 
-  async function resumePrepared(provider, operation, suppliedAdapter = null, suppliedScope = '') {
+  async function resumePrepared(provider, operation, suppliedAdapter = null, suppliedScope = '', uploadEvidence = null) {
     const journal = window.MeldexCloudCopyOperationJournal;
     const payload = operationPayload(operation.intent || {});
     return journal.withFlight(
@@ -384,22 +509,45 @@
             { status: 503, meldexCode: 'created_image_publish_failed' },
           );
         }
-        current = await captureProof(provider, current, payload);
+        const expectedContentHash = String(current.intent?.expected_content_hash || '').toLowerCase();
+        const expectedSha256 = current.intent?.expected_sha256;
+        const hashProof = uploadEvidence?.meta && expectedContentHash
+          ? extractContentHashProof(uploadEvidence.meta, expectedContentHash, expectedSha256) : null;
+        const receiptProof = uploadEvidence?.receipt && uploadEvidence.receipt.sha256 === expectedSha256
+          && current.intent?.publisher_token === operation.intent?.publisher_token
+          ? uploadEvidence.receipt : null;
+        const uploadProof = hashProof || receiptProof;
+        const canCoalesce = !!uploadProof;
+        const captured = await captureProof(provider, current, payload, uploadProof, !canCoalesce);
+        current = captured.operation;
+        const verifiedProof = captured.verifiedProof;
         const intent = { ...current.intent };
         if (intent.aftercare_in_progress) {
           delete intent.aftercare_in_progress;
-          await journal.updateIntent(
-            provider, operation.operation_id, OPERATION, payload, intent,
-          );
+          if (!canCoalesce) {
+            await journal.updateIntent(
+              provider, operation.operation_id, OPERATION, payload, intent,
+            );
+          }
           current = { ...current, intent };
         }
-        const bound = await bindClaimBoundary(
-          provider, current, payload, suppliedAdapter, suppliedScope,
-        );
+        let bound;
+        try {
+          bound = await bindClaimBoundary(
+            provider, current, payload, suppliedAdapter, suppliedScope, !canCoalesce,
+          );
+        } catch (bindError) {
+          if (canCoalesce) {
+            try {
+              await journal.updateIntent(provider, operation.operation_id, OPERATION, payload, current.intent);
+            } catch (checkpointError) { console.warn('[created-image-identity] proof checkpoint failed', checkpointError); }
+          }
+          throw bindError;
+        }
         current = bound.operation;
         const steps = [{
           name: 'claim-created-image',
-          run: () => claimPrepared(provider, current.intent, bound.adapter, suppliedScope),
+          run: () => claimPrepared(provider, current.intent, bound.adapter, suppliedScope, verifiedProof),
         }];
         const linkedWrite = current.intent.linked_write;
         if (linkedWrite?.kind) {
@@ -409,11 +557,13 @@
           });
         }
         current = await journal.runAftercare(
-          provider, operation.operation_id, OPERATION, payload, current, steps,
+          provider, operation.operation_id, OPERATION, payload, current, steps, null,
+          canCoalesce ? { coalesceCompletion: true } : null,
         );
         return journal.complete(
           provider, operation.operation_id, OPERATION, payload,
           completedResult(operation.operation_id, current.intent),
+          ...(canCoalesce ? [current.intent] : []),
         );
       },
     );
@@ -423,8 +573,14 @@
     const provider = typedProvider(providerValue);
     const path = String(pathValue || '').trim().replace(/\\/g, '/');
     if (!imagePath(path)) return { ok: true, mode: 'not-image', path };
-    const expectedBytes = bytes(encodedBytes).slice();
-    const expectedSha256 = await digest(expectedBytes);
+    const suppliedHash = String(options?.contentHash || '').trim().toLowerCase();
+    const rawSlice = encodedBytes == null ? null : bytes(encodedBytes).slice();
+    const expectedSha256 = rawSlice == null && /^[a-f0-9]{64}$/.test(suppliedHash)
+      ? suppliedHash
+      : await digest(rawSlice);
+    const expectedContentHash = rawSlice == null && /^[a-f0-9]{64}$/.test(suppliedHash)
+      ? suppliedHash
+      : await dropboxContentHash(rawSlice);
     const identityKind = 'asset';
     const stableIntent = String(options?.stableIntent || 'created-image').normalize('NFC').trim()
       || 'created-image';
@@ -432,7 +588,7 @@
       path: idempotencyPath(path), expected_sha256: expectedSha256,
       identity_kind: identityKind, stable_intent: stableIntent,
     });
-    const routeOperationId = await digest(new TextEncoder().encode(idempotencyValue));
+    const routeOperationId = await rawSha256(new TextEncoder().encode(idempotencyValue));
     const operationId = `created-image-${routeOperationId}`;
     const normalizedPath = idempotencyPath(path);
     const payload = {
@@ -465,6 +621,7 @@
         publisher_token: publisherToken,
         portable_uid: newPortableUid(),
         expected_sha256: expectedSha256,
+        expected_content_hash: expectedContentHash,
         expected_boundary_hint: String(options?.expectedBoundaryHint || ''),
         source_locator: path,
         filename: String(options?.filename || path.split('/').pop() || ''),
@@ -505,19 +662,34 @@
     if (!prepared?.operation_id || prepared.path !== path) {
       throw new Error('Cloud画像はbinary publish前にprepareする必要があります');
     }
-    const actualSha256 = await digest(bytes(encodedBytes));
+    const suppliedHash = String(options?.contentHash || '').trim().toLowerCase();
+    const uploadedBytes = encodedBytes == null ? null : bytes(encodedBytes);
+    const actualSha256 = uploadedBytes == null && /^[a-f0-9]{64}$/.test(suppliedHash)
+      ? suppliedHash
+      : await digest(uploadedBytes || bytes(encodedBytes));
     if (actualSha256 !== prepared.payload.expected_sha256) {
       throw new Error('publish bytesがprepared intentと一致しません');
     }
+    const normalizedRelPath = normalizeRelativeLookupPath(path);
+    const candidateUploadMeta = options?.uploadMeta
+      || (provider?._metaCache instanceof Map ? provider._metaCache.get(normalizedRelPath) : null);
+    const directMeta = options?.uploadMeta?.meta || options?.uploadMeta;
+    // The create-only upload receipt binds the sent bytes to this ID and revision.
+    // Only actual upload responses qualify when Dropbox omits content_hash.
+    const receipt = options?.createOnlyUpload && prepared.publish_required && uploadedBytes && directMeta?.id && directMeta?.rev
+        && (!directMeta.content_hash || /^[a-f0-9]{64}$/i.test(String(directMeta.content_hash)))
+        && Number.isSafeInteger(directMeta.size) && directMeta.size === uploadedBytes.byteLength
+      ? { id: String(directMeta.id), rev: String(directMeta.rev), sha256: actualSha256, contentHash: '' }
+      : null;
     const journal = window.MeldexCloudCopyOperationJournal;
-    const operation = await journal.load(
-      provider, prepared.operation_id, OPERATION, prepared.payload,
-    );
+    const operation = receipt
+      ? { operation_id: prepared.operation_id, state: 'awaiting_proof', intent: prepared.intent }
+      : await journal.load(provider, prepared.operation_id, OPERATION, prepared.payload);
     try {
       // 画像の記録は保存の完了に必須ではない（画像自体は書き込み済み）。30秒で終わらない時は保留として
       // 取り込みを終え、記録は裏で続ける（後でも保留分として再開される）。以前は上限がなく、Dropboxが
       // 応答しない・待たされる間、取り込みが何分も「画像の記録」のまま終わらなかった（2026-12-03）。
-      const running = resumePrepared(provider, operation);
+      const running = resumePrepared(provider, operation, null, '', { meta: candidateUploadMeta, receipt });
       // 裏で続く間に、次の取り込みの後片付けが同じ記録をもう一度進めないようにする
       const runningKey = String(prepared.operation_id || '');
       if (runningKey) {
@@ -577,6 +749,24 @@
   // options.waitMs: 画面の保存はこの時間だけ保留分の処理を待ち、残りは裏で続ける（結果は deferred: true）。
   async function drainPrepared(providerValue, adapter = null, scope = '', options = {}) {
     const waitMs = Number(options?.waitMs);
+    if (Number.isFinite(waitMs) && waitMs >= 0 && options?.bytes) {
+      // 取り込みが待つのは、同じ画像の送り直し（同じ中身）の後片付けだけ。同じ名前で保存し直すために
+      // 結果を確かめる必要がある。別の画像の後片付けは裏で続け、取り込みは待たせない（以前は前の取り込みの
+      // 記録が終わるまで最大3秒待っていた。2026-12-03 M-033）。
+      const sha256 = await digest(bytes(options.bytes));
+      const journal = window.MeldexCloudCopyOperationJournal;
+      const pending = journal?.listPrepared
+        ? await journal.listPrepared(typedProvider(providerValue), OPERATION, DRAIN_LIMIT) : null;
+      if (Array.isArray(pending) && !pending.some(row => row?.intent?.expected_sha256 === sha256)) {
+        if (pending.length) {
+          drainPrepared(providerValue, adapter, scope)
+            .catch(error => console.warn('[created-image-identity] pending drain failed', error));
+        }
+        return { scanned: pending.length, completed: 0, blocked: 0, limit: DRAIN_LIMIT, deferred: pending.length > 0 };
+      }
+      const { bytes: _omitted, ...rest } = options;
+      return drainPrepared(providerValue, adapter, scope, rest);
+    }
     if (Number.isFinite(waitMs) && waitMs >= 0) {
       // 打ち切った時も、そこまでに分かった件数を返す（取り込みの調査用の記録に載せる）
       const progress = { scanned: 0, completed: 0, blocked: 0 };

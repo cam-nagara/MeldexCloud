@@ -79,7 +79,10 @@
     try { onClose?.(); } catch (error) { console.warn('[MeldexContextMenuUI] onClose failed', error); }
   }
 
+  // 区切りは、先頭・連続・末尾には置かない（項目の組み立て側の都合で区切りが重なっても、線を2本以上並べない）。
+  function _isSeparatorEl(el) { return !!el?.classList?.contains('gb-context-menu-sep'); }
   function _appendSeparator(menu) {
+    if (!menu.lastElementChild || _isSeparatorEl(menu.lastElementChild)) return;
     const sep = document.createElement('div');
     sep.className = 'gb-context-menu-sep';
     sep.setAttribute('role', 'separator');
@@ -227,6 +230,7 @@
     menu.setAttribute('aria-label', ariaLabel || 'コンテキストメニュー');
     menu.tabIndex = -1;
     items.forEach(item => _appendItem(menu, item));
+    while (_isSeparatorEl(menu.lastElementChild)) menu.lastElementChild.remove();
     return menu;
   }
 

@@ -563,6 +563,11 @@ function _handleTbodyContextmenu(e) {
   if (!entityName) return;
   e.preventDefault();
   const td = e.target.closest('td[data-prop-name]');
+  const value = td && e.target.closest('.cell-value');
+  if (value?._openCandidateMenu && window.MeldexMobileRowSelection?.isPhone()) {
+    value._openCandidateMenu(e);
+    return;
+  }
   showDbCardContextMenu(e, ctx.dbPath, entityName, td?.dataset?.propName);
 }
 
@@ -642,6 +647,7 @@ function _installTbodyDelegation(tbody, ctx) {
     surface: 'sheet',
     tapGutter: true,
     anchor: () => tbody.closest('table')?.parentElement,
+    viewRow: () => _paneEl(tbody._meldexCtx, '.db-view-switcher'),
     rows: () => [...tbody.querySelectorAll('tr[data-entity-name]:not([hidden])')].filter(row => check(row) && !check(row).disabled),
     checked: row => check(row)?.checked === true,
     selectedCount: () => selectedNames().length,
@@ -690,9 +696,15 @@ function _installTbodyDelegation(tbody, ctx) {
       const c = tbody._meldexCtx;
       if (!c) return;
       const td = ev.target?.closest?.('td[data-prop-name]');
+      const value = td && ev.target.closest('.cell-value');
+      if (value?._openCandidateMenu) {
+        value._openCandidateMenu(ev);
+        return;
+      }
       showDbCardContextMenu(ev, c.dbPath, entityName, td?.dataset?.propName);
     }, {
-      shouldStart: event => !event.target.closest?.('input, textarea, select, button, [contenteditable="true"], .cell-inline-dd')
+      shouldStart: event => !event.target.closest?.('input, textarea, select, [contenteditable="true"], .cell-inline-dd, .cell-value-more')
+        && (!event.target.closest?.('button') || !!event.target.closest?.('.cell-value')?._openCandidateMenu)
         && !(mobileRows?.isPhone() && event.target.closest?.('.col-row-controls')),
     });
   }
@@ -852,6 +864,7 @@ function _dbRenderAlignedRelationCell(rowRecord, relationProp, groups, slotCount
   const originalMore = [...cellValues.querySelectorAll(':scope > .cell-value > .cell-value-more')][0] || null;
   let proxyMore = null;
   if (originalMore) {
+    valueRow._openCandidateMenu = event => originalMore.closest('.cell-value')?._openCandidateMenu?.(event);
     proxyMore = originalMore.cloneNode(true);
     proxyMore.dataset.e2eId = (originalMore.dataset.e2eId || 'db-value-more') + '-aligned';
     proxyMore.dataset.rollupAlignedProxy = '1';

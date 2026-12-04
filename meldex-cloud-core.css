@@ -8787,20 +8787,10 @@ html[data-single-window="1"] .left-chrome-floating {
     gap: 6px;
   }
 
-  /* 詳細列にも値メニューの場所を確保する。絶対配置のまま44pxへ広げると
-     短い値と列名の上へはみ出す。 */
   body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] .cloud-mobile-side-drawer .entry-prop-card .cell-value {
     min-height: 44px;
     padding-right: 0;
     gap: 4px;
-  }
-
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] .cloud-mobile-side-drawer .entry-prop-card .cell-value > .cell-value-more {
-    position: static !important;
-    transform: none !important;
-    order: 10;
-    flex: 0 0 44px;
-    margin-left: auto;
   }
 
   body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] .cloud-mobile-side-drawer .entry-prop-card .value-text {
@@ -11067,32 +11057,14 @@ td.active-cell .cell-value > .cell-value-more {
 }
 @media (pointer: coarse), (max-width: 640px) {
   body #pivot-table td .cell-value,
-  body .pivot-table td .cell-value {
+  body .pivot-table td .cell-value,
+  body #pivot-table td .cell-value[data-more-place="reserve"],
+  body .pivot-table td .cell-value[data-more-place="reserve"] {
     padding-right: 0 !important;
   }
   body #pivot-table td .cell-value > .cell-value-more,
   body .pivot-table td .cell-value > .cell-value-more {
-    right: 2px !important;
-    /* タッチ操作の44pxボタンは従来どおり値の上下中央に置く。 */
-    top: 50% !important;
-    transform: translateY(-50%) !important;
-    display: inline-flex !important;
-    width: var(--sheet-cell-more-size, 44px);
-    min-width: var(--sheet-cell-more-size, 44px);
-    min-height: var(--sheet-cell-more-size, 44px);
-  }
-  body #pivot-table,
-  body .pivot-table {
-    --sheet-cell-more-size: var(--ui-h-touch, 44px);
-  }
-  body #pivot-table td .cell-value[data-more-place="corner"] > .cell-value-more,
-  body .pivot-table td .cell-value[data-more-place="corner"] > .cell-value-more {
-    top: 0 !important;
-    transform: none !important;
-  }
-  body #pivot-table td .cell-value[data-more-place="reserve"],
-  body .pivot-table td .cell-value[data-more-place="reserve"] {
-    padding-right: var(--sheet-cell-more-reserve) !important;
+    display: none !important;
   }
   .cell-add-btn {
     display: inline-flex;
@@ -13247,14 +13219,9 @@ body.ann-toolbar-active .ann-note-resize-handle { pointer-events: auto; }
 .entity-props-grid-container .entry-prop-card .cell-value-more[hidden] { display: none !important; }
 @media (max-width: 700px), (pointer: coarse) {
   .entity-props-grid-container .entry-prop-card .cell-value:not([data-more-place="corner"]) { min-height: 44px; }
-  .entity-props-grid-container .entry-prop-card .cell-value:not([data-more-place="corner"]) > .cell-value-more:not([hidden]) {
-    flex-basis: var(--ui-h-touch, 44px);
-    width: var(--ui-h-touch, 44px);
-    height: var(--ui-h-touch, 44px);
-    min-width: var(--ui-h-touch, 44px);
-    min-height: var(--ui-h-touch, 44px);
-    visibility: visible;
-    pointer-events: auto;
+  .entity-props-grid-container .entry-prop-card .cell-value:not([data-more-place="corner"]) > .cell-value-more:not([hidden]),
+  .entity-props-grid-container .entry-prop-card .cell-value[data-more-place="corner"] > .cell-value-more {
+    display: none !important;
   }
 }
 /* 列タイプ選択のカスタムドロップダウン（アイコン付き） */
@@ -19405,6 +19372,14 @@ button.gb-context-menu-item {
   background: var(--ui-border-strong);
   margin: 3px var(--ui-space-4);
 }
+/* 区切り線は項目と項目の間に1本だけ（UI共通ルール §6）。メニューの組み立てで区切りが重なったり、
+   先頭・末尾に残ったりしても、線を2本以上並べない・端に置かない（2026-12-03 ビューワーの「閉じる」の上に3本）。 */
+.gb-context-menu-sep + .gb-context-menu-sep,
+.gb-context-menu > .gb-context-menu-sep:first-child,
+.gb-context-menu > .gb-context-menu-sep:last-child,
+.ab-dropdown-sep + .ab-dropdown-sep,
+.ab-dropdown > .ab-dropdown-sep:first-child,
+.ab-dropdown > .ab-dropdown-sep:last-child { display: none; }
 /* サブメニューを持つ項目の包み要素（項目＋サブメニュー）。包み要素は余白も背景も持たない。
    余白を持たせると、サブメニューを持つ項目だけ文字の開始位置が右へずれる（UI共通ルール §6
    「メニュー項目の左寄せ」、2026-11-20）。クラスの付け忘れや旧い組み立て（クラスなしの div で
@@ -19500,8 +19475,10 @@ button.gb-context-menu-item {
     overflow-y: auto;
     overscroll-behavior: contain;
   }
-  .gb-context-menu > .gb-context-menu-item,
-  .gb-context-menu-item {
+  /* タッチ用の44pxの行は、タッチ操作か、スマホの密度の時だけ。デスクトップ密度の狭いパネル（サブパネル内の
+     ビューワー等のiframe）では、メインパネルと同じ行にする（2026-12-03）。下の @media (pointer: coarse) も参照。 */
+  :root:not([data-toolbar-density="desktop"]) .gb-context-menu > .gb-context-menu-item,
+  :root:not([data-toolbar-density="desktop"]) .gb-context-menu-item {
     min-height: 44px;
     padding: 0 16px;
     box-sizing: border-box;
@@ -19534,6 +19511,14 @@ button.gb-context-menu-item {
   .copy-btn svg {
     width: 16px;
     height: 16px;
+  }
+}
+@media (pointer: coarse) {
+  .gb-context-menu > .gb-context-menu-item,
+  .gb-context-menu-item {
+    min-height: 44px;
+    padding: 0 16px;
+    box-sizing: border-box;
   }
 }
 
@@ -30221,9 +30206,12 @@ input[type="number"]:focus-visible::-webkit-inner-spin-button {
   border-radius: var(--ui-popup-radius, 6px);
   box-shadow: var(--ui-shadow-lg, 0 8px 24px #0008);
 }
-/* 共通メニューCSSが後から読まれても、既存の失敗通知の上で操作できる。 */
-.gb-context-menu.gb-toolbar-overflow-popup { z-index: 2147483647; }
-.gb-toolbar-overflow-popup .gb-tbo-row {
+/* 共通メニューCSSが後から読まれても、既存の失敗通知の上で操作できる。余白・影もポップアップの値を保つ
+   （ビューワー等、共通メニューCSSを後に読む画面では .gb-context-menu の余白4px・影が勝ち、メインパネルと違って見えた）。 */
+.gb-context-menu.gb-toolbar-overflow-popup { z-index: 2147483647; padding: 6px; box-shadow: var(--ui-shadow-lg, 0 8px 24px #0008); }
+/* 共通メニュー項目（.gb-context-menu > .gb-context-menu-item）のCSSを後に読む画面（ビューワー等）でも同じ寸法にする。 */
+.gb-toolbar-overflow-popup .gb-tbo-row,
+.gb-context-menu.gb-toolbar-overflow-popup > .gb-tbo-row {
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -30251,7 +30239,14 @@ input[type="number"]:focus-visible::-webkit-inner-spin-button {
   /* PCのツールバー用22px指定（.gb-toolbar-main …）より詳細度で勝たせ、スマホでは44pxの操作面にする。 */
   :root:not([data-toolbar-density="desktop"]) .gb-toolbar-overflow-button,
   :root:not([data-toolbar-density="desktop"]) .gb-toolbar-main.gb-toolbar-overflow-host > .gb-toolbar-overflow-button { flex-basis: 44px !important; width:44px !important; min-width: var(--ui-h-touch, 44px) !important; height: var(--ui-h-touch, 44px); min-height: var(--ui-h-touch, 44px); }
-  .gb-toolbar-overflow-popup .gb-tbo-row, .gb-tbo-close { min-height: 44px; }
+  /* タッチ用の44pxは、ツールバーがスマホの密度の時だけ。デスクトップ密度の狭いパネル（サブパネル内のビューワー等、
+     幅が640px以下のiframe）では、メインパネルと同じ32pxの行にする（2026-12-03 ビューワーのポップアップだけ行が太かった）。 */
+  :root:not([data-toolbar-density="desktop"]) .gb-context-menu.gb-toolbar-overflow-popup > .gb-tbo-row, :root:not([data-toolbar-density="desktop"]) .gb-toolbar-overflow-popup .gb-tbo-row, :root:not([data-toolbar-density="desktop"]) .gb-tbo-close { min-height: 44px; }
+  :root:not([data-toolbar-density="desktop"]) .gb-tbo-row > :is(input:not([type="checkbox"]):not([type="radio"]), select) { min-height: 44px; }
+}
+
+@media (pointer: coarse) {
+  .gb-context-menu.gb-toolbar-overflow-popup > .gb-tbo-row, .gb-toolbar-overflow-popup .gb-tbo-row, .gb-tbo-close { min-height: 44px; }
   .gb-tbo-row > :is(input:not([type="checkbox"]):not([type="radio"]), select) { min-height: 44px; }
 }
 
@@ -31323,7 +31318,6 @@ input.gb-fmt-num { min-width: 64px; }
     min-height: var(--ui-h-touch, 44px);
   }
 
-  .cell-value-more,
   .th-more-btn,
   .view-tab-more {
     display: inline-flex !important;
@@ -31333,20 +31327,11 @@ input.gb-fmt-num { min-width: 64px; }
     align-items: center;
     justify-content: center;
   }
-  /* メニューを本文と同じflex行に置き、短い行への44pxボタンの重なりを防ぐ。 */
   body #pivot-table td .cell-value,
   body .pivot-table td .cell-value {
     padding-right: 0;
     min-height: 44px;
     gap: 2px;
-  }
-  body #pivot-table td .cell-value:has(> .value-text) > .cell-value-more,
-  body .pivot-table td .cell-value:has(> .value-text) > .cell-value-more {
-    position: static !important;
-    transform: none !important;
-    order: 10;
-    flex: 0 0 44px;
-    margin-left: auto;
   }
   body #pivot-table[data-cell-overflow="clip"] .cell-value .value-text,
   body .pivot-table[data-cell-overflow="clip"] .cell-value .value-text {
@@ -32850,9 +32835,22 @@ input.gb-fmt-num { min-width: 64px; }
 
 body[data-csv-sheet-mode="1"] #pivot-view {
   position: relative;
+  /* 検索・置換の帯を表の上の1行にする。シートの表示先（横並び）のままだと、帯が表の左に縦長に並び、
+     検索欄が画面の真ん中に浮いて表が右端へ押し込まれていた（2026-12-03。スマホは gb-mobile-notion-ui.css で対策済み）。 */
+  flex-direction: column;
+}
+body[data-csv-sheet-mode="1"] #pivot-view > * {
+  min-width: 0;
+}
+body[data-csv-sheet-mode="1"] #pivot-view > :not(.csv-workbench-bar) {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 body[data-csv-sheet-mode="1"] .csv-workbench-bar {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -34104,6 +34102,57 @@ body[data-board-view-active="1"][data-board-right-pinned="1"] #right-panel {
   overflow: auto;
 }
 
+.gb-skills-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.gb-skills-search > input {
+  min-width: 0;
+}
+
+.gb-skills-search > button {
+  height: 100%;
+  white-space: nowrap;
+}
+
+.gb-skills-filter-popup {
+  box-sizing: border-box;
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(280px, calc(100vw - 16px));
+  padding: 12px;
+  border: 1px solid var(--ui-popup-border);
+  border-radius: var(--ui-popup-radius);
+  color: var(--fg);
+  background: var(--ui-popup-bg);
+  box-shadow: var(--ui-popup-shadow);
+}
+
+.gb-skills-filter-popup:popover-open {
+  display: grid;
+  gap: 8px;
+}
+
+.gb-skills-filter-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.gb-skills-filter-popup select {
+  width: 100%;
+  min-width: 0;
+}
+
+.gb-skills-filter-popup > button {
+  justify-self: end;
+}
+
 @media (max-width: 600px) {
   .gb-modal.gb-chat-skills-modal {
     width: 100%;
@@ -34494,6 +34543,10 @@ body[data-board-view-active="1"][data-board-right-pinned="1"] #right-panel {
 .external-responder-request-error { margin:5px 0 0; color:var(--red); font-size:11px; }
 .external-responder-request-actions { display:flex; justify-content:flex-end; margin-top:5px; }
 .external-responder-request-actions button { min-width:var(--ui-h-touch, 44px); min-height:var(--ui-h-touch, 44px); }
+.external-responder-send { min-height:var(--ui-h-touch, 44px); max-width:100%; white-space:normal; }
+.external-responder-composer { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; min-width:0; max-width:100%; }
+.external-responder-composer[hidden] { display:none; }
+.external-responder-sharing-copy { color:var(--fg2); font-size:12px; overflow-wrap:anywhere; }
 .external-responder-unread { display:inline-flex; align-items:center; justify-content:center; min-width:18px; height:18px; margin-left:4px; padding:0 4px; border-radius:9px; background:var(--red); color:var(--ui-accent-fg, var(--ui-selection-fg)); font-size:10px; }
 .external-responder-dialog-overlay { position:fixed; inset:0; z-index:10020; display:flex; align-items:center; justify-content:center; padding:16px; background:rgba(0,0,0,.44); }
 .external-responder-dialog { width:min(480px,100%); max-height:min(720px,calc(100vh - 32px)); overflow:auto; box-sizing:border-box; border:1px solid var(--border); border-radius: var(--ui-dialog-radius, 6px); padding:16px; background:var(--bg); color:var(--fg); box-shadow: var(--ui-dialog-shadow, 0 8px 24px rgba(0,0,0,0.45)); }
@@ -34503,6 +34556,8 @@ body[data-board-view-active="1"][data-board-right-pinned="1"] #right-panel {
 .external-responder-node-row { display:flex; flex-direction:column; gap:3px; padding:8px 0; border-top:1px solid var(--border); font-size:12px; overflow-wrap:anywhere; }
 .external-responder-dialog-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:8px; margin-top:12px; }
 .external-responder-dialog-actions button { min-width:var(--ui-h-touch, 44px); min-height:var(--ui-h-touch, 44px); }
+.external-responder-trust-input { display:grid; gap:4px; font-size:12px; }
+.external-responder-trust-input input { min-width:0; min-height:var(--ui-h-touch, 44px); }
 .external-responder-security-settings { margin-top:12px; padding-top:12px; border-top:1px solid var(--border); min-width:0; }
 .external-responder-security-settings h4 { margin:0 0 6px; }
 .external-responder-setting-row { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:5px 0; min-width:0; font-size:12px; }
@@ -42221,6 +42276,10 @@ body[data-mobile-notion-ui="1"][data-mn-layout="fold"] #ann-toolbar.visible {
   display: none;
 }
 
+.gb-mobile-row-menu-icon {
+  display: none;
+}
+
 .gb-mobile-row-only {
   display: none !important;
 }
@@ -42245,6 +42304,35 @@ body[data-mobile-notion-ui="1"][data-mn-layout="fold"] #ann-toolbar.visible {
     min-inline-size: var(--ui-h-touch, 44px);
     padding-inline: var(--ui-space-4);
     touch-action: manipulation;
+  }
+
+  .gb-mobile-row-toolbar.gb-mobile-row-toolbar-inline {
+    position: static;
+    flex-wrap: nowrap;
+    gap: var(--ui-space-2);
+    background: transparent;
+    white-space: nowrap;
+  }
+
+  .gb-mobile-row-toolbar-inline .gb-mobile-row-menu-icon:not(:empty) {
+    display: inline-flex;
+    vertical-align: middle;
+  }
+
+  .gb-mobile-row-toolbar-inline .gb-mobile-row-menu-icon:not(:empty) + .gb-mobile-row-menu-label {
+    display: none;
+  }
+
+  @media (max-width: 360px) {
+    .db-view-switcher:has(> .gb-mobile-row-toolbar-inline > [data-row-selection-action="done"]:not([hidden]))
+      > .db-view-tabs {
+      display: none !important;
+    }
+  }
+
+  :is(.db-view-switcher, .sn2-view-tabs):has(> .gb-mobile-row-toolbar-inline:not([hidden]))
+    > :is(.db-view-select, .gb-view-tabs-select) {
+    min-inline-size: 0;
   }
 
   .gb-mobile-row-toolbar:has(+ [style*='display: none']),

@@ -678,6 +678,8 @@ const CHAT_DEFAULT_MODELS = {
   gemini: ['gemini-3.8-flash', 'gemini-4-argon', 'gemini-4-carbon', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview', 'gemini-3.6-flash'],
   anthropic: ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-haiku-4-5-20251001'],
   openai: ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-5.4-mini', 'gpt-5.5'],
+  openrouter: ['openrouter/free'],
+  groq: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'],
   local_llm: ['llama3.1', 'qwen2.5', 'mistral', 'gemma3'],
   codex: CHAT_CLI_MODEL_CATALOG.codex.map(item => item.id),
   claude_code: CHAT_CLI_MODEL_CATALOG.claude_code.map(item => item.id),
@@ -687,6 +689,8 @@ const CHAT_PROVIDER_META = {
   gemini: { label: 'Gemini', iconColor: '#8ab4f8', iconBg: 'rgba(138,180,248,0.14)', iconBorder: 'rgba(138,180,248,0.48)' },
   anthropic: { label: 'Claude', iconColor: '#d97745', iconBg: 'rgba(217,119,69,0.14)', iconBorder: 'rgba(217,119,69,0.48)' },
   openai: { label: 'ChatGPT', iconColor: '#10a37f', iconBg: 'rgba(16,163,127,0.14)', iconBorder: 'rgba(16,163,127,0.48)' },
+  openrouter: { label: 'OpenRouter（無料）' },
+  groq: { label: 'Groq' },
   local_llm: { label: 'ローカルLLM', iconColor: '#23c55e', iconBg: 'rgba(35,197,94,0.14)', iconBorder: 'rgba(35,197,94,0.48)' },
   codex: { label: 'Codex CLI', iconColor: '#10a37f', iconBg: 'rgba(16,163,127,0.14)', iconBorder: 'rgba(16,163,127,0.48)' },
   claude_code: { label: 'Claude Code', iconColor: '#d97745', iconBg: 'rgba(217,119,69,0.14)', iconBorder: 'rgba(217,119,69,0.48)' },
@@ -701,6 +705,10 @@ const CHAT_CLI_PROVIDERS = {
 const CHAT_MODELS_CACHE_TTL = 24 * 60 * 60 * 1000;
 const CHAT_MODELS_CACHE_VERSION = 9;
 const CHAT_COST_TABLE_PER_MILLION = {
+  groq: {
+    'openai/gpt-oss-20b': { input: 0.17, output: 0.36, cache_read: 0.17, cache_write: 0.17 },
+    'openai/gpt-oss-120b': { input: 0.33, output: 0.71, cache_read: 0.33, cache_write: 0.33 },
+  },
   gemini: {
     'gemini-4-carbon': { input: 4, output: 20 },
     'gemini-4-argon': { input: 4, output: 20 },
@@ -753,6 +761,15 @@ function _chatIsLocalLlmProvider(provider) {
 
 function chatLocalLlmBaseUrl() {
   return String(localStorage.getItem('chat-local-llm-base-url') || CHAT_LOCAL_LLM_DEFAULT_BASE_URL).trim() || CHAT_LOCAL_LLM_DEFAULT_BASE_URL;
+}
+
+function chatLocalLlmKnownUrls() {
+  try {
+    const urls = JSON.parse(localStorage.getItem('chat-local-llm-known-urls') || '[]');
+    return Array.isArray(urls) ? urls.filter(url => typeof url === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
 function chatLocalLlmSettings() {
@@ -1269,6 +1286,11 @@ function chatHandleCodeExecutionEvent(data, blocks, parent = null) {
 
 async function loadProviderModels(provider, options = {}) {
   const key = _chatProviderKey(provider);
+  if (key === 'openrouter') return [{ id: CHAT_DEFAULT_MODELS.openrouter[0], name: '無料モデル（自動選択）' }];
+  if (key === 'groq') return [
+    { id: CHAT_DEFAULT_MODELS.groq[0], name: 'GPT-OSS 20B' },
+    { id: CHAT_DEFAULT_MODELS.groq[1], name: 'GPT-OSS 120B' },
+  ];
   const force = !!options.force;
   if (_chatIsCliProvider(key)) {
     // gb-right-panel-chat-cli.js が読み込まれていれば、設定済みモデルの候補追加込みの
@@ -1288,8 +1310,9 @@ async function loadProviderModels(provider, options = {}) {
       }
     } catch {}
   }
+  const localBaseUrl = key === 'local_llm' ? chatLocalLlmBaseUrl() : '';
   try {
-    const localQuery = key === 'local_llm' ? '&local_base_url=' + encodeURIComponent(chatLocalLlmBaseUrl()) : '';
+    const localQuery = localBaseUrl ? '&local_base_url=' + encodeURIComponent(localBaseUrl) : '';
     // デスクトップ版はAPIキーを端末内に保存するため、送信時と同じく一覧取得にもその鍵を渡す。
     const desktop = !window.MeldexRuntimeAdapter?.isBrowserDataMode?.();
     const clientKeys = desktop && key !== 'local_llm' && typeof _chatClientApiKeysForRequest === 'function'
@@ -1297,6 +1320,9 @@ async function loadProviderModels(provider, options = {}) {
     const data = desktop && Object.keys(clientKeys || {}).length
       ? await apiPost('/chat/models', { provider: key, refresh: force, client_api_keys: clientKeys })
       : await apiFetch('/chat/models?provider=' + encodeURIComponent(key) + '&refresh=' + (force ? 'true' : 'false') + localQuery);
+    if (localBaseUrl && localBaseUrl !== chatLocalLlmBaseUrl()) {
+      return loadProviderModels(key, options);
+    }
     // 明示の更新で接続先から取得できなかった時は、既定の一覧へ差し替えず失敗として返す。
     if (force && data?.fallback && data?.error) throw new Error(String(data.error));
     const models = _chatNormalizeModels(data?.models, key);
@@ -1431,6 +1457,7 @@ function _renderChatModelOptions(models, options = {}) {
   };
 })();
 function updateChatModels(options = {}) {
+  window.MeldexCliUsageUi?.syncChatControls?.();
   const provider = _chatProviderKey(_chatState.provider);
   _renderChatModelOptions(_chatState.modelsByProvider[provider] || _chatNormalizeModels([], provider), {
     ...options,
@@ -1464,10 +1491,12 @@ function updateChatModels(options = {}) {
 // Cloudではモデル一覧を接続先から取り直せないため、押しても変わらない更新ボタンは出さない。
 function _chatSyncModelRefreshButtons() {
   const cloud = !!window.MeldexRuntimeAdapter?.isBrowserDataMode?.();
+  const fixedCatalog = window.MeldexLlmKeys?.isDeviceOnlyProvider?.(_chatProviderKey(_chatState.provider));
+  const hidden = cloud || fixedCatalog;
   // ボタンには表示方法が直接書かれているため、hidden属性だけでは隠れない。表示指定ごと切り替える。
   document.querySelectorAll('button[data-action="chatRefreshModels()"]').forEach(button => {
-    button.hidden = cloud;
-    if (cloud) button.style.setProperty('display', 'none', 'important');
+    button.hidden = !!hidden;
+    if (hidden) button.style.setProperty('display', 'none', 'important');
     else button.style.setProperty('display', 'flex');
   });
 }
@@ -1494,7 +1523,14 @@ function chatRefreshModels() {
     _chatState.model = localStorage.getItem('chat-model:' + storedProvider) || localStorage.getItem('chat-model') || _chatDefaultModel(storedProvider);
     _chatState.pendingModel = _chatState.model;
     const providerEl = document.getElementById('chat-provider');
-    if (providerEl) providerEl.value = storedProvider;
+    if (providerEl) {
+      for (const provider of ['openrouter', 'groq']) {
+        if (!Array.from(providerEl.options).some(option => option.value === provider)) {
+          providerEl.add(new Option(CHAT_PROVIDER_META[provider].label, provider));
+        }
+      }
+      providerEl.value = storedProvider;
+    }
     updateChatModels();
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run);
@@ -1654,6 +1690,7 @@ function switchChatMode(mode, options = {}) {
     t.style.fontWeight = active ? 'bold' : 'normal';
   });
   if (typeof _syncChatWorkspaceTabs === 'function') _syncChatWorkspaceTabs();
+  if (mode === 'team' || mode === 'llm') window.MeldexExternalResponderUi?.refresh();
   if (mode === 'team') {
     loadTeamRooms().then(() => {
       if (_chatMode !== 'team' || !_teamCurrentRoom) return;
@@ -1734,6 +1771,7 @@ function _clearTeamRoomSelection() {
   _chatSaveCurrentRoomModelSettings();
   window.GBTeamChatDrafts?.switchRoom?.('');
   _teamCurrentRoom = '';
+  window.MeldexExternalResponderUi?.renderRequestCards();
   _teamLastTimestamp = '';
   _teamSessionGen++;
   _teamPendingAttachments = [];

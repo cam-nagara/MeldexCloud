@@ -1,3 +1,24 @@
+      const restoreFocus = container.contains(document.activeElement);
+      const vr = window.GBOutlinerVirtualRender;
+      const currentItems = vr?.stateChildItemsFor?.(container, item.path)
+        || Array.from(container.querySelectorAll(':scope > .tree-node'), node => node._nodeData).filter(Boolean);
+      // A user rename/add/delete while migration was pending takes precedence.
+      if (signature(currentItems) !== initialSignature) return;
+      window.MeldexTopicPlacementUI?.projectSheetPivot?.(item.path, pivotData);
+      const nextItems = _outlinerSheetTreeItems(item, pivotData);
+      const byPath = new Map(currentItems.map(child => [child.path, child]));
+      const nextPaths = new Set(nextItems.map(child => child.path));
+      const merged = nextItems.map(child => {
+        const existing = byPath.get(child.path);
+        if (existing) { Object.assign(existing, child); return existing; }
+        return child;
+      });
+      if (vr?.isVirtualContainer?.(container)) {
+        currentItems.forEach(child => {
+          if (!nextPaths.has(child.path)) vr.removeFromContainer(container, child.path);
+        });
+        vr.dropInto(container, merged);
+      } else {
         const nodes = new Map(Array.from(container.querySelectorAll(':scope > .tree-node'), node => [node._nodeData?.path, node]));
         nodes.forEach((node, path) => {
           if (nextPaths.has(path)) return;
@@ -482,8 +503,8 @@ async function restoreTrashRefsWithConflicts(refs, options = {}) {
   };
   const send = async (indexes, policyFor) => {
     indexes.forEach(index => { attempts[index] += 1; });
-    const useBatch = () => !_outlinerRestoreBatchUnsupported && indexes.length >= OUTLINER_RESTORE_BATCH_MIN
-      && !window.MeldexRuntimeAdapter?.isDropboxMode?.();
+    const useBatch = () => !_outlinerRestoreBatchUnsupported
+      && indexes.length >= (options.batchMinimum || OUTLINER_RESTORE_BATCH_MIN);
     if (!useBatch()) { await sendSingles(indexes, policyFor); return; }
     for (let start = 0; start < indexes.length; start += OUTLINER_RESTORE_BATCH_CHUNK) {
       const chunk = indexes.slice(start, start + OUTLINER_RESTORE_BATCH_CHUNK);
@@ -877,24 +898,3 @@ async function deleteOutlinerItemsWithHistory(items, options = {}) {
     historyReservation?.cancel();
     throw error;
   }
-}
-
-const MAIN_CALENDAR_SETTINGS_KEYS = ['main-calendar-path', 'main-calendar-id'];
-
-function _refreshMainCalendarSettingAfterHistory() {
-  if (typeof loadOutliner === 'function') loadOutliner();
-  if (typeof renderHomeFolderTree === 'function') renderHomeFolderTree();
-}
-
-function _captureMainCalendarSettingsHistory() {
-  if (typeof captureLocalStorageSettings !== 'function') return null;
-  if (typeof isLocalStorageSettingsHistorySuppressed === 'function'
-    && isLocalStorageSettingsHistorySuppressed()) return null;
-  return captureLocalStorageSettings(MAIN_CALENDAR_SETTINGS_KEYS);
-}
-
-function _pushMainCalendarSettingsHistory(label, beforeSnapshot, detail) {
-  if (!beforeSnapshot || typeof historyPush !== 'function'
-    || typeof captureLocalStorageSettings !== 'function'
-    || typeof restoreLocalStorageSettings !== 'function'
-    || typeof _normalizeLocalStorageSettingsSnapshots !== 'function') return false;

@@ -91,6 +91,14 @@ button.gb-context-menu-item {
   background: var(--ui-border-strong);
   margin: 3px var(--ui-space-4);
 }
+/* 区切り線は項目と項目の間に1本だけ（UI共通ルール §6）。メニューの組み立てで区切りが重なったり、
+   先頭・末尾に残ったりしても、線を2本以上並べない・端に置かない（2026-12-03 ビューワーの「閉じる」の上に3本）。 */
+.gb-context-menu-sep + .gb-context-menu-sep,
+.gb-context-menu > .gb-context-menu-sep:first-child,
+.gb-context-menu > .gb-context-menu-sep:last-child,
+.ab-dropdown-sep + .ab-dropdown-sep,
+.ab-dropdown > .ab-dropdown-sep:first-child,
+.ab-dropdown > .ab-dropdown-sep:last-child { display: none; }
 /* サブメニューを持つ項目の包み要素（項目＋サブメニュー）。包み要素は余白も背景も持たない。
    余白を持たせると、サブメニューを持つ項目だけ文字の開始位置が右へずれる（UI共通ルール §6
    「メニュー項目の左寄せ」、2026-11-20）。クラスの付け忘れや旧い組み立て（クラスなしの div で
@@ -186,8 +194,10 @@ button.gb-context-menu-item {
     overflow-y: auto;
     overscroll-behavior: contain;
   }
-  .gb-context-menu > .gb-context-menu-item,
-  .gb-context-menu-item {
+  /* タッチ用の44pxの行は、タッチ操作か、スマホの密度の時だけ。デスクトップ密度の狭いパネル（サブパネル内の
+     ビューワー等のiframe）では、メインパネルと同じ行にする（2026-12-03）。下の @media (pointer: coarse) も参照。 */
+  :root:not([data-toolbar-density="desktop"]) .gb-context-menu > .gb-context-menu-item,
+  :root:not([data-toolbar-density="desktop"]) .gb-context-menu-item {
     min-height: 44px;
     padding: 0 16px;
     box-sizing: border-box;
@@ -220,6 +230,14 @@ button.gb-context-menu-item {
   .copy-btn svg {
     width: 16px;
     height: 16px;
+  }
+}
+@media (pointer: coarse) {
+  .gb-context-menu > .gb-context-menu-item,
+  .gb-context-menu-item {
+    min-height: 44px;
+    padding: 0 16px;
+    box-sizing: border-box;
   }
 }
 

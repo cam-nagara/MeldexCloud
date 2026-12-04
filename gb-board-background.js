@@ -332,12 +332,8 @@ function _bdIsImageFile(file) {
   return /\.(png|jpe?g|gif|webp|bmp|svg|avif|ico)$/i.test(file.name || '');
 }
 
-async function _bdUploadBoardBackgroundImage(data, file) {
-  const res = await apiFetch('/upload-file?path=' + encodeURIComponent('Meldexファイル'), {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({ data, filename: file.name || 'background.png', source: 'board-background' }),
-  });
+async function _bdUploadBoardBackgroundImage(file) {
+  const [res] = await MeldexDnD.uploadFiles([file], 'Meldexファイル', { source: 'board-background' });
   if (!res?.ok || !res.path) throw new Error('upload failed');
   return API_BASE + '/file-raw?path=' + encodeURIComponent(res.path);
 }
@@ -355,8 +351,6 @@ async function bdSetBoardBackgroundImageFromFile(file) {
   const openSeq = bd._openSeq;
   const isCurrentBoard = () => bd.path === targetPath && bd._openSeq === openSeq;
   try {
-    const data = await _bdReadFileAsDataUrl(file);
-    if (!isCurrentBoard()) return false;
     // 2026-08-01: proprietary-format-sidecar-cleanup-plan-2026-07-31.md §5.1 により、
     // 背景画像は既定で .mel-board 本体へ埋め込む（アップロードによる隣接ファイル作成はしない）。
     // サイズが大きい場合だけ、埋め込み/リンクをユーザーに確認する。
@@ -365,8 +359,8 @@ async function bdSetBoardBackgroundImageFromFile(file) {
       : 'embed';
     if (!isCurrentBoard()) return false;
     const imageUrl = choice === 'link'
-      ? await _bdUploadBoardBackgroundImage(data, file)
-      : data;
+      ? await _bdUploadBoardBackgroundImage(file)
+      : await _bdReadFileAsDataUrl(file);
     if (!isCurrentBoard()) return false;
     bdSetBoardBackgroundImage(imageUrl, bd._bgImageFit || 'contain');
     if (typeof showStatus === 'function') showStatus('背景画像を設定しました');

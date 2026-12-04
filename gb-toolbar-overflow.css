@@ -107,9 +107,12 @@
   border-radius: var(--ui-popup-radius, 6px);
   box-shadow: var(--ui-shadow-lg, 0 8px 24px #0008);
 }
-/* 共通メニューCSSが後から読まれても、既存の失敗通知の上で操作できる。 */
-.gb-context-menu.gb-toolbar-overflow-popup { z-index: 2147483647; }
-.gb-toolbar-overflow-popup .gb-tbo-row {
+/* 共通メニューCSSが後から読まれても、既存の失敗通知の上で操作できる。余白・影もポップアップの値を保つ
+   （ビューワー等、共通メニューCSSを後に読む画面では .gb-context-menu の余白4px・影が勝ち、メインパネルと違って見えた）。 */
+.gb-context-menu.gb-toolbar-overflow-popup { z-index: 2147483647; padding: 6px; box-shadow: var(--ui-shadow-lg, 0 8px 24px #0008); }
+/* 共通メニュー項目（.gb-context-menu > .gb-context-menu-item）のCSSを後に読む画面（ビューワー等）でも同じ寸法にする。 */
+.gb-toolbar-overflow-popup .gb-tbo-row,
+.gb-context-menu.gb-toolbar-overflow-popup > .gb-tbo-row {
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -137,7 +140,14 @@
   /* PCのツールバー用22px指定（.gb-toolbar-main …）より詳細度で勝たせ、スマホでは44pxの操作面にする。 */
   :root:not([data-toolbar-density="desktop"]) .gb-toolbar-overflow-button,
   :root:not([data-toolbar-density="desktop"]) .gb-toolbar-main.gb-toolbar-overflow-host > .gb-toolbar-overflow-button { flex-basis: 44px !important; width:44px !important; min-width: var(--ui-h-touch, 44px) !important; height: var(--ui-h-touch, 44px); min-height: var(--ui-h-touch, 44px); }
-  .gb-toolbar-overflow-popup .gb-tbo-row, .gb-tbo-close { min-height: 44px; }
+  /* タッチ用の44pxは、ツールバーがスマホの密度の時だけ。デスクトップ密度の狭いパネル（サブパネル内のビューワー等、
+     幅が640px以下のiframe）では、メインパネルと同じ32pxの行にする（2026-12-03 ビューワーのポップアップだけ行が太かった）。 */
+  :root:not([data-toolbar-density="desktop"]) .gb-context-menu.gb-toolbar-overflow-popup > .gb-tbo-row, :root:not([data-toolbar-density="desktop"]) .gb-toolbar-overflow-popup .gb-tbo-row, :root:not([data-toolbar-density="desktop"]) .gb-tbo-close { min-height: 44px; }
+  :root:not([data-toolbar-density="desktop"]) .gb-tbo-row > :is(input:not([type="checkbox"]):not([type="radio"]), select) { min-height: 44px; }
+}
+
+@media (pointer: coarse) {
+  .gb-context-menu.gb-toolbar-overflow-popup > .gb-tbo-row, .gb-toolbar-overflow-popup .gb-tbo-row, .gb-tbo-close { min-height: 44px; }
   .gb-tbo-row > :is(input:not([type="checkbox"]):not([type="radio"]), select) { min-height: 44px; }
 }
 

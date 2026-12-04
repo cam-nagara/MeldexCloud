@@ -331,8 +331,9 @@
   // 「ほかの変更とぶつかりました」で操作が失敗していた（2026-11-22 M-014 フォルダ網羅テスト、Cloud版）。
   // 別の端末との競合は、これまでどおり版の確認と再試行で扱う。
   const _ownerWriteQueues = new Map();
-  async function _mutateOwnerStore(provider, scope, updater, tokenHash) {
+  async function _mutateOwnerStore(provider, scope, updater, tokenHash, options = null) {
     if (!/^[0-9a-f]{64}$/.test(tokenHash)) throw new Error('編集リースの保持者を確認できません');
+    const hadQueued = _ownerWriteQueues.has(tokenHash);
     const previous = _ownerWriteQueues.get(tokenHash) || Promise.resolve();
     let release;
     const gate = new Promise(resolve => { release = resolve; });
@@ -340,17 +341,26 @@
     _ownerWriteQueues.set(tokenHash, tail);
     await previous.catch(() => {});
     try {
-      return await _mutateOwnerStoreNow(provider, scope, updater, tokenHash);
+      return await _mutateOwnerStoreNow(
+        provider,
+        scope,
+        updater,
+        tokenHash,
+        hadQueued ? null : (options?.initialOwnerState || null),
+      );
     } finally {
       release();
       if (_ownerWriteQueues.get(tokenHash) === tail) _ownerWriteQueues.delete(tokenHash);
     }
   }
 
-  async function _mutateOwnerStoreNow(provider, scope, updater, tokenHash) {
+  async function _mutateOwnerStoreNow(provider, scope, updater, tokenHash, initialOwnerState = null) {
     const contract = window.MeldexSystemStorage;
     for (let attempt = 0; attempt < 5; attempt++) {
-      const [state, legacy] = await Promise.all([_readOwnerRecords(scope, tokenHash), _readLegacyEntries(provider, scope)]);
+      const [state, legacy] = await Promise.all([
+        attempt === 0 && initialOwnerState ? Promise.resolve(initialOwnerState) : _readOwnerRecords(scope, tokenHash),
+        _readLegacyEntries(provider, scope),
+      ]);
       const current = _mergeEntryLists(state.entries, legacy.filter(row => !state.owners.has(row.token_hash)));
       const change = await updater(current, _entriesFromStore(state.record?.payload));
       if (change === false) return undefined;
@@ -360,6 +370,7 @@
         await scope.adapter.save(contract.SystemStorageKind.EDIT_LOCKS, OWNER_PREFIX + tokenHash, payload, {
           expectedRevision: state.record?.revision ?? null,
           baseRecord: state.record,
+          baseRecordMissing: state.record == null,
         });
         return change?.result;
       } catch (error) {
@@ -371,12 +382,14 @@
 
   // 複数ファイルを更新する操作は、保持者別ファイルでは排他できない。
   // 既存の共有ストア1件へCAS保存し、別画面の取得を同じ版で競合させる。
-  async function _mutateTransactionStore(provider, scope, updater, tokenHash) {
+  async function _mutateTransactionStore(provider, scope, updater, tokenHash, options = null) {
     const contract = window.MeldexSystemStorage;
+    const initialOwnerState = options?.initialOwnerState || null;
     for (let attempt = 0; attempt < 5; attempt++) {
       const [record, state, legacy] = await Promise.all([
         scope.adapter.load(contract.SystemStorageKind.EDIT_LOCKS, STORE_DOCUMENT_ID),
-        _readOwnerRecords(scope, tokenHash), _readLegacyEntries(provider, scope),
+        attempt === 0 && initialOwnerState ? Promise.resolve(initialOwnerState) : _readOwnerRecords(scope, tokenHash),
+        _readLegacyEntries(provider, scope),
       ]);
       const stored = _entriesFromStore(record?.payload);
       const current = _mergeEntryLists(state.entries, legacy, stored);
@@ -398,11 +411,11 @@
     }
   }
 
-  async function _mutateStore(provider, scope, updater, tokenHash = '', transaction = false) {
+  async function _mutateStore(provider, scope, updater, tokenHash = '', transaction = false, options = null) {
     if (_usesOwnerRecords(scope)) {
       const owner = tokenHash || await _tokenHash(window.MeldexActiveLocks?.token?.() || '');
-      return transaction ? _mutateTransactionStore(provider, scope, updater, owner)
-        : _mutateOwnerStore(provider, scope, updater, owner);
+      return transaction ? _mutateTransactionStore(provider, scope, updater, owner, options)
+        : _mutateOwnerStore(provider, scope, updater, owner, options);
     }
     const adapter = scope.adapter;
     const contract = window.MeldexSystemStorage;
@@ -676,8 +689,10 @@
           groupResults = pending;
           return { entries: next };
         };
-        await _mutateStore(provider, group.scope, update, tokenHash, transaction);
-        if (transaction && ownerState?.record) await _mutateStore(provider, group.scope, update, tokenHash);
+        await _mutateStore(provider, group.scope, update, tokenHash, transaction, { initialOwnerState: ownerState });
+        if (transaction && ownerState?.record) {
+          await _mutateStore(provider, group.scope, update, tokenHash, false, { initialOwnerState: ownerState });
+        }
         for (const [index, row] of groupResults || []) results[index] = row;
       } catch (error) {
         for (const target of group.items) results[target.index] = _batchError(target.path, error);
@@ -726,10 +741,10 @@
     const ownerState = _usesOwnerRecords(scope) ? await _readOwnerRecords(scope, tokenHash) : null;
     const transaction = _transactionHolder(holder) || ownerState?.entries.some(entry =>
       _transactionEntry(entry) && _entryMatchesToken(entry, tokenHash, canonicalLower, scope));
-    const result = await _mutateStore(provider, scope, update, tokenHash, transaction);
+    const result = await _mutateStore(provider, scope, update, tokenHash, transaction, { initialOwnerState: ownerState });
     // 旧版が保持者ファイルへ書いた更新ロックも、自分の記録がある時だけ清掃する。
     if (transaction && ownerState?.record) {
-      await _mutateStore(provider, scope, update, tokenHash);
+      await _mutateStore(provider, scope, update, tokenHash, false, { initialOwnerState: ownerState });
     }
     return result;
   }

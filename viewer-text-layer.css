@@ -12,3 +12,6 @@
 #btn-text-layer[data-has-text="true"] { color: var(--accent); }
 body:has(.viewer-text-layer span) .nav-area { pointer-events: none; }
 body:has(#btn-annotation[aria-pressed="true"]) .viewer-text-layer span { pointer-events: none; }
+/* PDF.js の文字の層が文字幅の計測用に body の末尾へ足すキャンバス。PDF.js の画面用CSSは読み込まないので、
+   ここで消す。消さないと body の縦並びの中で高さを取り、ビューワーの表示領域が下から縮んでいた（2026-12-03）。 */
+canvas.hiddenCanvasElement { position: absolute; top: 0; left: 0; width: 0; height: 0; display: none; }

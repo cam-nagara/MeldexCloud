@@ -124,6 +124,15 @@
   }
 
 
+  function _isManagementSystemDropboxPath(lowerPath) {
+    if (/(?:^|\/)(?:meldexsettings|meldexshare)\/system\/v1\//.test(lowerPath)) return true;
+    try {
+      const settingsRoot = String(getSettingsPath() || '').replace(/\/+$/, '').toLowerCase();
+      if (settingsRoot && lowerPath.startsWith(settingsRoot + '/system/v1/')) return true;
+    } catch (_) {}
+    return false;
+  }
+
   function _invalidateReadFolders(paths, options) {
     const changed = (Array.isArray(paths) ? paths : [paths]).filter(Boolean);
     if (!changed.length || changed.some(path => typeof path !== 'string' || !path.startsWith('/'))) {
@@ -135,7 +144,11 @@
     const namespace = _normalizeNamespaceKind(options?.namespaceKind);
     const locations = changed.map(path => {
       const value = path.replace(/\/+$/, '').toLowerCase();
-      return { value, parent: value.slice(0, value.lastIndexOf('/')) };
+      return {
+        value,
+        parent: value.slice(0, value.lastIndexOf('/')),
+        managementOnlyParent: _isManagementSystemDropboxPath(value),
+      };
     });
     // Keep unrelated listings during background management/index writes. Drop
     // pending entries too so an older response cannot reinsert stale evidence.
@@ -143,7 +156,8 @@
       const [, kind, , folder] = JSON.parse(key);
       if (kind !== namespace) continue;
       const cached = _readFolderCache.get(key);
-      if (locations.some(({ value, parent }) => {
+      if (locations.some(({ value, parent, managementOnlyParent }) => {
+        if (managementOnlyParent) return folder === parent;
         if (folder === parent || folder === value || folder.startsWith(value + '/')) return true;
         // Dropbox can create missing parents along with a nested upload. Keep
         // positive ancestor evidence, but discard a previously absent child.
@@ -1250,10 +1264,12 @@
   }
 
   async function apiRpc(route, body, options) {
+    // 取り込み・移動の調査用の記録に、どの処理がどの場所へ通信したかを残す（記録中だけ）
+    window.MeldexIntakeTrace?.noteRequest?.(route, body?.path || body?.from_path || '');
     if (route === 'files/get_metadata' || route === 'files/list_folder') await _guardMissingRead(body?.path, options);
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const session = await getValidSession();
-      const token = _accessTokenForSession(session);
+      const token = _accessTokenForSession(session, options?.expectedAccountId);
       if (!token) throw new Error('Dropboxへもう一度接続してください');
       const response = await _fetchDropboxWithRetry(route, async () => {
         const deadline = _withDeadline({
@@ -1274,7 +1290,14 @@
         }
       }, _isMediaRead(route, body?.path), _queueControl(options));
       if (response.ok) {
-        if (/^files\/(?:create_folder|delete|move|copy|restore)/.test(route)) _invalidateReadFolders([body?.path, body?.from_path, body?.to_path], options);
+        if (/^files\/(?:create_folder|delete|move|copy|restore|lock_file_batch|unlock_file_batch)/.test(route)
+            && !/\/check(?:_v\d+)?$/.test(route)) {
+          const batchPaths = Array.isArray(body?.entries)
+            ? body.entries.flatMap(entry => [entry?.path, entry?.from_path, entry?.to_path])
+            : [];
+          const invalidated = [body?.path, body?.from_path, body?.to_path, ...batchPaths].filter(Boolean);
+          if (invalidated.length) _invalidateReadFolders(invalidated, options);
+        }
         let payload = null;
         try {
           payload = await response.json();
@@ -1348,6 +1371,7 @@
   }
 
   async function apiContent(route, arg, init, options) {
+    window.MeldexIntakeTrace?.noteRequest?.(route, arg?.path || '');
     if (route === 'files/download') await _guardMissingRead(arg?.path, options);
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const session = await getValidSession();
@@ -1408,7 +1432,7 @@
         }
       }, _isMediaRead(route, arg?.path), _queueControl(options));
       if (response.ok) {
-        if (/^files\/(?:upload|upload_session\/finish)/.test(route)) _invalidateReadFolders(arg?.path || arg?.commit?.path, options);
+        if (/^files\/(?:upload$|upload_session\/finish$)/.test(route)) _invalidateReadFolders(arg?.path || arg?.commit?.path, options);
         return _rememberResponseAccount(response, session);
       }
       if (response.status === 401 && attempt === 0 && await _refreshAfterUnauthorized()) {

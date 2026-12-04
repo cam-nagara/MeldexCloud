@@ -456,7 +456,7 @@
   function _startAutoBinding() {
     if (!document.body || _mutationObserver) return;
     autoBindMiddleEllipsis(document);
-    _mutationObserver = new MutationObserver(records => {
+    const onMutations = records => {
       records.forEach(record => {
         if (record.type === 'childList') {
           const target = record.target?.nodeType === 1 ? record.target : null;
@@ -474,7 +474,8 @@
           });
         }
       });
-    });
+    };
+    _mutationObserver = new MutationObserver(global.GBMutationBus?.deferWhileDragging(onMutations) || onMutations);
     _mutationObserver.observe(document.body, { childList: true, subtree: true });
   }
 

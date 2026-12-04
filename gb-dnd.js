@@ -32,6 +32,14 @@ const MeldexDnD = (() => {
   let layoutEpoch = 0;
   let dragActive = false;
   let layoutObserver = null;
+  const afterDragCallbacks = new Set();
+  let afterDragFlushScheduled = false;
+  const nativeFileGrants = new WeakMap();
+  const nativeFileDropRequests = new Map();
+  let nativeFileDropReady = false;
+  let nativeFileExportReady = false;
+  let nativeFileDrag = null;
+  const feedbackClasses = /^(?:dragging|dragover|drag-over-.+|fv-link-drop|fv-manual-before|fv-manual-after|gb-tab-drop-before|gb-tab-drop-after|meldex-surface-dragging)$/;
   const rectCache = new WeakMap();
   const indicatorState = { kind: '', label: '', blocked: '', compact: null, labelHidden: null, geometry: '' };
   const hintState = { text: '', blocked: '', operation: '', x: 0, y: 0, width: 0, height: 0, sizeDirty: true, transform: '', frame: 0, event: null };
@@ -47,6 +55,65 @@ const MeldexDnD = (() => {
     return !!node && ((dropIndicator && (node === dropIndicator || dropIndicator.contains(node)))
       || (dropHint && (node === dropHint || dropHint.contains(node))));
   }
+  function isDragFeedbackMutation(record) {
+    if (_isFeedbackNode(record.target)) return true;
+    if (record.type === 'childList') {
+      const nodes = [...record.addedNodes, ...record.removedNodes];
+      return nodes.length > 0 && nodes.every(_isFeedbackNode);
+    }
+    if (record.attributeName !== 'class') return false;
+    const layoutClasses = value => String(value || '').split(/\s+/).filter(name => name && !feedbackClasses.test(name)).join(' ');
+    return layoutClasses(record.oldValue) === layoutClasses(record.target.getAttribute('class'));
+  }
+
+  function afterDrag(callback) {
+    if (dragActive || afterDragFlushScheduled) afterDragCallbacks.add(callback);
+    else queueMicrotask(callback);
+  }
+
+  function _scheduleAfterDragFlush() {
+    if (!afterDragCallbacks.size || afterDragFlushScheduled) return;
+    afterDragFlushScheduled = true;
+    const flush = () => {
+      afterDragFlushScheduled = false;
+      if (dragActive) return;
+      const callbacks = [...afterDragCallbacks];
+      afterDragCallbacks.clear();
+      for (const callback of callbacks) queueMicrotask(callback);
+    };
+    if (document.visibilityState === 'hidden' || typeof requestAnimationFrame !== 'function') {
+      setTimeout(flush, 0);
+      return;
+    }
+    // ドロップ先の反映を描画してから、一覧・ツールバーの付随更新を再開する。
+    // フレーム待ちの途中でタブが非表示になっても、タイマーから再開する。
+    let timeout = setTimeout(() => {
+      timeout = 0;
+      flush();
+    }, 100);
+    requestAnimationFrame(() => {
+      if (!timeout) return;
+      clearTimeout(timeout);
+      timeout = 0;
+      setTimeout(flush, 0);
+    });
+  }
+
+  function deferDragMutations(callback) {
+    let pending = [];
+    const flush = () => {
+      const records = pending;
+      pending = [];
+      if (records.length) callback(records);
+    };
+    return records => {
+      if (!dragActive && !pending.length) { callback(records); return; }
+      for (const record of records) {
+        if (!isDragFeedbackMutation(record)) pending.push(record);
+      }
+      if (pending.length) afterDrag(flush);
+    };
+  }
   function invalidateDropRects() { layoutEpoch += 1; }
   function _observeLayoutDuringDrag() {
     if (typeof MutationObserver !== 'function' || typeof document === 'undefined') return;
@@ -55,17 +122,20 @@ const MeldexDnD = (() => {
     if (!layoutObserver) {
       layoutObserver = new MutationObserver(records => {
         for (const record of records) {
-          if (_isFeedbackNode(record.target)) continue;
+          if (isDragFeedbackMutation(record)) continue;
           layoutEpoch += 1;
           return;
         }
       });
     }
-    layoutObserver.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
+    layoutObserver.observe(root, { subtree: true, childList: true, attributes: true,
+      attributeOldValue: true, attributeFilter: ['class', 'style', 'hidden'] });
   }
   function _setDragActive(active) {
     if (active === dragActive) return;
     dragActive = active;
+    if (active) document.documentElement.dataset.meldexDragging = '1';
+    else delete document.documentElement.dataset.meldexDragging;
     layoutEpoch += 1;
     if (active) _observeLayoutDuringDrag();
     else {
@@ -73,6 +143,7 @@ const MeldexDnD = (() => {
       surfaceMemo.element = null;
       surfaceMemo.result = null;
       if (dropIndicator) delete dropIndicator.dataset.settled;
+      _scheduleAfterDragFlush();
     }
   }
   // ドラッグ中だけ矩形を使い回す。ドラッグ外は常に読み直す（変化を見張っていないため）。
@@ -334,11 +405,12 @@ const MeldexDnD = (() => {
       _setDragActive(false);
       currentDragEvent = null;
     };
-    document.addEventListener('dragstart', () => {
+    document.addEventListener('dragstart', event => {
       // 新しいドラッグ: 矩形の使い回しと「出現アニメーション済み」を捨てる
       _setDragActive(false);
       _setDragActive(true);
       hintState.sizeDirty = true;
+      queueMicrotask(() => { if (event.defaultPrevented) endDrag(); });
     }, true);
     // 共通の既定の枠は、ここでは決めるだけ。個別の処理が同じ dragover で枠を出す・隠すと取り消される。
     document.addEventListener('dragover', event => {
@@ -367,8 +439,9 @@ const MeldexDnD = (() => {
       }
     }, true);
     document.addEventListener('drop', endDrag, true);
+    document.addEventListener('drop', trackNativeFiles, true);
     document.addEventListener('dragend', endDrag, true);
-    document.addEventListener('keydown', event => { if (event.key === 'Escape') hideDropIndicator(); }, true);
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') endDrag(); }, true);
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       // 同じ dragover の最後（取り消されなかった既定の枠）をここで出す
       window.addEventListener('dragover', () => _applyPendingDefault());
@@ -378,6 +451,36 @@ const MeldexDnD = (() => {
   }
 
   _installCommonDropIndicator();
+
+  globalThis.chrome?.webview?.addEventListener?.('message', ({ data }) => {
+    if (data?.type === 'meldex:os-drop-ready') {
+      nativeFileDropReady = true;
+      nativeFileExportReady = data.export !== false;
+    }
+    if (data?.type === 'meldex:os-drop') nativeFileDropRequests.get(data.id)?.(data.grants);
+    if (data?.id && data.id === nativeFileDrag?.id) {
+      if (data.type === 'meldex:os-drag-started') clearTimeout(nativeFileDrag.timer);
+      if (data.type === 'meldex:os-drag-ended') nativeFileDrag.finish();
+    }
+  });
+
+  function trackNativeFiles(event) {
+    const bridge = globalThis.chrome?.webview;
+    if (!nativeFileDropReady || !event.isTrusted || !bridge?.postMessageWithAdditionalObjects) return;
+    if (_internalDropKind(event.dataTransfer)) return;
+    const files = Array.from(event.dataTransfer?.files || []);
+    if (!files.length || files.length > 512 || Array.from(event.dataTransfer.items || [])
+        .some(item => item.webkitGetAsEntry?.()?.isDirectory)) return;
+    const id = crypto.randomUUID();
+    const pending = new Promise(resolve => {
+      const finish = value => { clearTimeout(timer); nativeFileDropRequests.delete(id); resolve(value); };
+      const timer = setTimeout(() => finish(null), 600);
+      nativeFileDropRequests.set(id, finish);
+      try { bridge.postMessageWithAdditionalObjects(['console', '""', 'meldex-os-drop:' + id], files); }
+      catch { finish(null); }
+    });
+    files.forEach((file, index) => nativeFileGrants.set(file, pending.then(grants => grants?.[index] || null)));
+  }
 
   function _transport() {
     const candidate = globalThis.MeldexBroadcast || globalThis.GBBroadcast;
@@ -1307,35 +1410,63 @@ const MeldexDnD = (() => {
     }
   }
 
-  function directFileUploadSupported() {
+  function finishNodeDrag(nonce) {
+    if (nonce) void waitForDropDisposition(nonce).finally(() => cancelCrossWindowDrag(nonce));
+  }
+
+  function setExternalFileTransfer(event, items) {
+    const transfer = event.dataTransfer;
+    if (event.isTrusted && nativeFileExportReady && window.MeldexOsFileIntake?.isSupported?.()
+        && !nativeFileDrag && items?.length && items.length <= 512 && items.every(item => item.path)) {
+      const custom = Object.fromEntries(Array.from(transfer.types).filter(type => type.startsWith('application/x-meldex-'))
+        .map(type => [type, transfer.getData(type)]));
+      const label = transfer.getData('text/plain');
+      const id = crypto.randomUUID();
+      const source = event.target;
+      const finish = () => {
+        if (nativeFileDrag?.id !== id) return;
+        clearTimeout(nativeFileDrag.timer);
+        nativeFileDrag = null;
+        source.dispatchEvent(new DragEvent('dragend', { bubbles: true }));
+      };
+      nativeFileDrag = { id, finish, timer: setTimeout(finish, 2500) };
+      event.preventDefault();
+      void apiPost('/os-drop/export', { paths: items.map(item => item.path) }, { silentError: true, timeoutMs: 2000 })
+        .then(({ grant }) => {
+          if (nativeFileDrag?.id !== id) return;
+          globalThis.chrome.webview.postMessage(['console', JSON.stringify({ grant, custom, label }), 'meldex-os-drag:' + id]);
+        }).catch(error => {
+          window.showStatus?.(error?.userMessage || '書き出すファイルを確認できませんでした', true);
+          finish();
+        });
+      return;
+    }
+    if (items?.length !== 1 || !items[0]?.path || items[0].type === 'folder' || items[0].kind === 'folder') return;
+    const { path, name } = items[0];
+    const filename = String(name || path.split(/[\\/]/).pop()).replace(/[:\r\n]/g, '_');
+    const cloud = window.MeldexRuntimeAdapter?.isBrowserDataMode?.() || window.MeldexRuntimeAdapter?.isPwaMode?.();
+    const url = cloud ? window.MeldexPwaFileUrl?.makeDownloadUrl?.(path)
+      : window.MeldexResourceUrl?.fileRaw?.(path) || '/api/file-raw?path=' + encodeURIComponent(path);
+    if (url) transfer.setData('DownloadURL', 'application/octet-stream:' + filename + ':' + new URL(url, location.href).href);
+  }
+
+  function browserDataUpload() {
     const cloudMode = String(document.body?.dataset?.cloudMode || '');
-    return !['dropbox', 'browser', 'server'].includes(cloudMode)
-      && !window.MeldexRuntimeAdapter?.isPwaMode?.();
+    return window.MeldexRuntimeAdapter?.isBrowserDataMode?.() || ['dropbox', 'browser'].includes(cloudMode)
+      || window.BoardStandaloneFS?.isNativeMode?.() === false;
   }
 
-  function readFileAsDataUrl(file) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = event => resolve(String(event.target?.result || ''));
-      reader.onerror = () => reject(reader.error || new Error('ファイルを読み込めませんでした'));
-      reader.onabort = () => reject(new Error('ファイルの読み込みが中断されました'));
-      reader.readAsDataURL(file);
-    });
-  }
-
-  async function uploadFileLegacy(file, parentPath, options) {
-    const data = await readFileAsDataUrl(file);
+  async function uploadBrowserFile(file, parentPath, options) {
     const response = await apiFetch('/upload-file?path=' + encodeURIComponent(parentPath || ''), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       silentError: options?.silentError === true,
       timeoutMs: 300000,
-      body: JSON.stringify({
-        data,
+      body: {
+        binary: file,
         filename: file.name || 'file',
         source: options?.source || 'file-drop',
         import_batch_id: options?.batchId || '',
-      }),
+      },
     });
     window.MeldexIntakeTrace?.noteServerResults?.([file], [response || {}], null, 0);
     return response?.ok && response.path
@@ -1343,8 +1474,6 @@ const MeldexDnD = (() => {
       : { ok: false, name: file.name || 'file', error: 'ファイルを保存できませんでした' };
   }
 
-  // Local desktop sends raw multipart bytes.  The legacy data-URL transport is
-  // retained only for Cloud/PWA adapters that do not expose the local endpoint.
   // 取り込み元ごとの処理名（処理パネルと調査用の記録の見出し）
   const INTAKE_LABELS = {
     'note-drop': 'ノートへファイルを取り込み中', 'note-paste': 'ノートへ貼り付けたファイルを保存中',
@@ -1393,19 +1522,40 @@ const MeldexDnD = (() => {
     ]);
     const uploadParentPath = embeddedSources.has(String(options.source || ''))
       ? 'Meldexファイル' : parentPath;
-    if (!directFileUploadSupported()) {
-      const results = [];
-      for (const file of files) {
-        try {
-          results.push(await uploadFileLegacy(file, uploadParentPath, options));
-        } catch (error) {
-          results.push({
-            ok: false,
-            name: file.name || 'file',
-            error: error?.userMessage || error?.message || String(error),
-          });
-        }
+    if (files.every(file => nativeFileGrants.has(file))) {
+      const grants = await Promise.all(files.map(file => nativeFileGrants.get(file)));
+      files.forEach(file => nativeFileGrants.delete(file));
+      if (grants.every(Boolean)) {
+        const response = await apiPost('/os-drop/import', { grants, path: uploadParentPath || '',
+          source: options.source || 'file-drop', import_batch_id: options.batchId || '' },
+        { silentError: options.silentError === true, timeoutMs: 300000 });
+        window.MeldexIntakeTrace?.noteServerResults?.(files, response.files || [], null, 0);
+        return response.files || [];
       }
+    }
+    const standaloneBinary = !browserDataUpload() && ((nativeFileDropReady && !nativeFileExportReady)
+      || window.BoardStandaloneFS?.isNativeMode?.());
+    if (standaloneBinary || browserDataUpload()) {
+      const results = new Array(files.length);
+      let next = 0;
+      const worker = async () => {
+        while (next < files.length) {
+          const index = next++;
+          const file = files[index];
+          try {
+            results[index] = standaloneBinary
+              ? await apiFetch('/upload-binary?' + new URLSearchParams({ path: uploadParentPath || '', filename: file.name || 'file' }), {
+                method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
+              })
+              : await uploadBrowserFile(file, uploadParentPath, options);
+          }
+          catch (error) {
+            results[index] = { ok: false, name: file.name || 'file',
+              error: error?.userMessage || error?.message || String(error) };
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(3, files.length) }, worker));
       return results;
     }
     const body = new FormData();
@@ -1442,6 +1592,10 @@ const MeldexDnD = (() => {
   }
 
   return {
+    afterDrag,
+    finishNodeDrag,
+    deferDragMutations,
+    setExternalFileTransfer,
     isPanelDnD,
     beginCrossWindowDrag,
     hasDropKind,

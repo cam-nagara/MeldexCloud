@@ -1,3 +1,10 @@
+  try { await window.MeldexDropboxProfileSync?.resolveStartupProfile?.(); } catch {}
+  const name = getUsername();
+  if (!name || name === 'anonymous') return;
+  const avatar = localStorage.getItem('meldex-avatar') || '';
+  const teamPayload = (extra) => window.MeldexDropboxProfileSync?.teamSyncPayload?.({ name, avatar, ...(extra || {}) }) || { name, avatar, ...(extra || {}) };
+  const syncFolderProfile = async (folder) => {
+    // Profile registration is best effort at startup. A read-only/virtual root
     // must not interrupt startup or prevent reading its existing role.
     try {
       await apiPost('/team/sync', teamPayload(folder ? { folder } : undefined), { silentError: true });
@@ -891,10 +898,3 @@ function _selectScreenshotRegionFromCanvas(canvas) {
       const top = Math.min(start.y, current.y);
       const width = Math.abs(current.x - start.x);
       const height = Math.abs(current.y - start.y);
-      return { left, top, width, height };
-    };
-    const updateSelection = () => {
-      const rect = visibleRect();
-      if (!rect || rect.width < 1 || rect.height < 1) {
-        selection.style.display = 'none';
-        return;

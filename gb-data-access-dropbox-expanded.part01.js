@@ -474,13 +474,13 @@
   const _databaseKindByListing = new Map();
 
   async function _databaseKindFromListedFiles(provider, folder, files) {
-    const signature = files.map(file => file.name + '\u0000' + file.revision).sort().join('\u0001');
+    const signature = files.map(file => [file.name, file.providerId || '', file.revision].join('\u0000')).sort().join('\u0001');
     const key = JSON.stringify([provider._mediaScope || '', provider._dropboxLocation?.(folder) || folder]);
     const known = _databaseKindByListing.get(key);
     if (known && known.signature === signature) return known.kind;
     const typeOf = async file => {
       try {
-        const read = await provider.readBytesSnapshot(file.path, { skipMissingGuard: true });
+        const read = await provider.readBytesSnapshot(file.path, { skipMissingGuard: true, listedRow: file });
         return _extractFrontmatterType(new TextDecoder('utf-8').decode(read.bytes).replace(/^﻿/, ''));
       } catch { return ''; }
     };
@@ -520,7 +520,7 @@
       if (dirParts.some(part => !part || part.startsWith('.') || part.startsWith('_'))) continue;
       const folder = prefix + dirParts.join('/');
       if (!folders.has(folder)) folders.set(folder, []);
-      folders.get(folder).push({ name: parts[parts.length - 1], path, revision: String(row.revision || '') });
+      folders.get(folder).push({ ...row, name: parts[parts.length - 1], path, revision: String(row.revision || '') });
     }
     const list = [...folders.keys()];
     const kinds = new Map();

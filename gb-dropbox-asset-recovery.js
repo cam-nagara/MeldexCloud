@@ -221,7 +221,7 @@
     if (previous && Object.hasOwn(current.asset_recovery_operations, event.operationId)) {
       return { store: current, changes: Array.isArray(previous.changes) ? previous.changes : [], deduplicated: true };
     }
-    if (event.action === 'move' && !event.isFolder
+    if (['move', 'rename'].includes(event.action) && !event.isFolder
         && /^id:[A-Za-z0-9_-]+$/.test(String(event.providerId || ''))
         && !current?.asset_provider_ids?.[event.providerId]
         && !Object.hasOwn(current?.assignments || {}, oldPath)
@@ -231,7 +231,7 @@
       return { store: current, changes: [], noop: true };
     }
     const result = event.action === 'copy' ? await applyCopy(provider, current, event) : await applyMove(provider, current, event);
-    if (event.action === 'move' && !result.changes.length) return { store: current, changes: [], noop: true };
+    if (['move', 'rename'].includes(event.action) && !result.changes.length) return { store: current, changes: [], noop: true };
     return { ...result, store: rememberAppliedOperation(result.store, event.operationId, result.changes) };
   }
 

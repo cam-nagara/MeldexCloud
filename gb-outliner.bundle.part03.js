@@ -1,3 +1,22 @@
+  try { return JSON.stringify(a || null) === JSON.stringify(b || null); }
+  catch { return false; }
+}
+
+async function _restoreFileLockHistorySnapshot(path, snapshot) {
+  await _ensureRoleLoaded();
+  if (!isFileLockOwner()) {
+    if (typeof showStatus === 'function') showStatus('編集ロックの履歴復元は管理者のみ可能です', true);
+    return false;
+  }
+  if (snapshot) {
+    await _fileLockApi('/file-lock', {
+      method: 'PUT',
+      body: JSON.stringify({
+        path: snapshot.path || path,
+        file_id: snapshot.file_id || ((typeof _pathToFileId === 'function' && _pathToFileId(path)) || ''),
+        reason: snapshot.lock_reason || '',
+      }),
+    });
   } else {
     await _fileLockApi('/file-lock?path=' + encodeURIComponent(path), { method: 'DELETE' });
   }
@@ -36,7 +55,7 @@ async function toggleItemLock(path) {
       return false;
     }
     await _ensureLocksLoaded();
-    const locked = isItemLocked(path);
+    const locked = !!_fileLockEntryForPath(path);
     const before = _fileLockHistorySnapshot(path);
     if (locked) {
       await _fileLockApi('/file-lock?path=' + encodeURIComponent(path), { method: 'DELETE' });
@@ -85,7 +104,8 @@ function _applyOutlinerLockStateToNode(nodeEl) {
   lockBadge.className = 'tree-lock-badge';
   lockBadge.innerHTML = lucide('lock', 12);
   const lockReason = typeof getItemLockReason === 'function' ? getItemLockReason(item.path) : '';
-  lockBadge.title = isSystemLockedItem(item.path) ? 'システム保護中です' : ('編集ロック中' + (lockReason ? ': ' + lockReason : ''));
+  lockBadge.title = getItemDropboxProtectionLabel(item.path)
+    || (isSystemLockedItem(item.path) ? 'システム保護中です' : ('編集ロック中' + (lockReason ? ': ' + lockReason : '')));
   lockBadge.dataset.gbTooltip = lockBadge.title;
   lockBadge.style.cssText = 'display:inline-flex;align-items:center;opacity:0.65;margin-left:4px;flex-shrink:0;';
   row.title = lockBadge.title;
@@ -214,6 +234,14 @@ function _scheduleFileLockRefreshForOutliner() {
     .catch(() => {})
     .finally(() => { _fileLockOutlinerRefreshPending = false; });
 }
+
+window.addEventListener?.('meldex:verified-file-lock-store-changed', () => {
+  _ensureLocksLoaded({ force: true, reuseVerified: true }).then(() => {
+    refreshVisibleOutlinerLockState();
+    if (typeof refreshVisibleFolderLockState === 'function') refreshVisibleFolderLockState();
+    window.MeldexFileLockBadge?.refreshAll?.();
+  }).catch(() => {});
+});
 
 const NODE_COLORS_KEY = 'outliner-node-colors';
 function getNodeColors() {
@@ -805,13 +833,15 @@ function createTreeNodeFromBrowse(item, rootPath) {
     // 仮想化コンテナのスクロール自動アンマウントから、ドラッグ中の元行を除外する
     if (item.path) window.GBOutlinerVirtualRender?.setDragExempt(item.path);
     // DOM順でソート（上から下の順序を維持）
-    const allTreeNodes = [...document.querySelectorAll('#outliner-tree .tree-node, #body-home .tree-node, #body-workspaces .tree-node')];
-    const selectedNodes = [...treeSelection.items].sort((a, b) => allTreeNodes.indexOf(a) - allTreeNodes.indexOf(b));
+    const selectedNodes = [...treeSelection.items].sort((a, b) => {
+      const position = a.compareDocumentPosition(b);
+      if (position & Node.DOCUMENT_POSITION_DISCONNECTED) return 0;
+      return position & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : position & Node.DOCUMENT_POSITION_PRECEDING ? 1 : 0;
+    });
     // 開始行の祖先フォルダが古い選択に残っていても、画像等の子行を
     // ドラッグした操作で親フォルダごと昇格させない。その後、通常の
     // 親子de-dupを行い、同じ選択を2回移動しない。
-    const withoutDragAncestors = selectedNodes.filter(n => n === div || !_treeNodeIsAncestor(n, div));
-    draggedNodes = withoutDragAncestors.filter(n => !withoutDragAncestors.some(parent => _treeNodeIsAncestor(parent, n)));
+    draggedNodes = _treeWithoutSelectedDescendants(selectedNodes, node => node._nodeData?.path, item.path);
     draggedNodes.forEach(n => n.querySelector('.tree-node-row')?.classList.add('dragging'));
     const payload = _treeDragPayload(item, draggedNodes);
     e.dataTransfer.effectAllowed = 'copyMove';
@@ -828,15 +858,15 @@ function createTreeNodeFromBrowse(item, rootPath) {
     e.dataTransfer.setData('application/x-meldex-node', JSON.stringify(payload));
     window._gbOutlinerDragNonce = typeof MeldexDnD !== 'undefined'
       ? MeldexDnD.beginCrossWindowDrag(e.dataTransfer, payload, 'node') : '';
-    // 窓外ドロップ時の popout 用に payload を保持
     window._gbOutlinerDragPayload = payload;
+    MeldexDnD.setExternalFileTransfer?.(e, payload.items);
     // ドロップインジケータが隠れないよう、プレビュー画像を低不透明度にする
-    if (typeof setLowOpacityDragImage === 'function') {
+    if (!e.defaultPrevented && typeof setLowOpacityDragImage === 'function') {
       setLowOpacityDragImage(e, row, 0.35);
     }
   });
 
-  row.addEventListener('dragend', async (e) => {
+  row.addEventListener('dragend', () => {
     (draggedNodes || []).forEach(n => n.querySelector('.tree-node-row')?.classList.remove('dragging'));
     _cancelOutlinerDragExpand();
     clearDragIndicators();
@@ -847,17 +877,8 @@ function createTreeNodeFromBrowse(item, rootPath) {
     // （ESC キャンセル等でタブバー側の dragleave が発火しないケースの漏れ対策）
     document.querySelectorAll('.gb-tab.gb-tab-drop-before, .gb-tab.gb-tab-drop-after')
       .forEach(t => t.classList.remove('gb-tab-drop-before', 'gb-tab-drop-after'));
-    // 窓外にドロップされた場合: 共通ヘルパーで単一窓として開く
-    const shouldPopout = typeof shouldOpenDragPopout === 'function'
-      ? await shouldOpenDragPopout(e, window._gbOutlinerDragNonce)
-      : (typeof isDragDroppedOutsideWindow === 'function' && isDragDroppedOutsideWindow(e));
-    if (shouldPopout) {
-      const payload = window._gbOutlinerDragPayload;
-      const items = payload && Array.isArray(payload.items) ? payload.items : [];
-      if (typeof openItemsAsSingleTabWindows === 'function') openItemsAsSingleTabWindows(items);
-    }
     if (window._gbOutlinerDragNonce && typeof MeldexDnD !== 'undefined') {
-      MeldexDnD.cancelCrossWindowDrag(window._gbOutlinerDragNonce);
+      MeldexDnD.finishNodeDrag(window._gbOutlinerDragNonce);
     }
     window._gbOutlinerDragPayload = null;
     window._gbOutlinerDragNonce = '';
@@ -877,24 +898,3 @@ function createTreeNodeFromBrowse(item, rootPath) {
     } else {
       const parentKey = path => String(path || '').replace(/\\/g, '/').replace(/\/+$/, '').split('/').slice(0, -1).join('/').toLowerCase();
       const targetParent = parentKey(item.path);
-      decision = sources.length && sources.every(source => parentKey(source?.path) === targetParent)
-        ? { operation: 'reorder' } : { operation: 'move' };
-    }
-    if (decision) MeldexDnD.showDropHint(event, decision);
-    return decision;
-  };
-
-  row.addEventListener('dragover', (e) => {
-    if (typeof _folderCanAcceptOsDrop === 'function' && _folderCanAcceptOsDrop(e, item)) {
-      e.preventDefault(); e.stopPropagation();
-      e.dataTransfer.dropEffect = 'copy';
-      _outlinerMarkDropRow(row, 'inside');
-      (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.showDropHint?.(e, { operation: 'import' });
-      _scheduleOutlinerDragExpand(row, toggle, 'inside');
-      return;
-    }
-    const topicMime = window.MeldexTopicPlacementUI?.MIME;
-    if (topicMime && e.dataTransfer?.types?.includes(topicMime)) {
-      if (item.type === 'database' || item.type === 'board') {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = e.ctrlKey || e.metaKey ? 'copy' : 'move';

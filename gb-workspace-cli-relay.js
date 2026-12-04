@@ -17,6 +17,9 @@
   const CHAT_DIR = '_chat';
   const REQUEST_DIR = '_chat/workspace-cli/requests';
   const PRESENCE_DIR = '_chat/workspace-cli/presence';
+  const SECURITY_DIR = '_chat/workspace-cli/security';
+  const SAFE_RELAY_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+  const RELAY_KEY_ID = /^ed25519:[a-f0-9]{64}$/;
   const PROVIDER_LABELS = {
     codex: 'Codex CLI',
     claude_code: 'Claude Code',
@@ -341,8 +344,271 @@
     };
   }
 
+  function _signedTimeCurrent(value, maxLifetime = Infinity) {
+    const now = Date.now();
+    const issued = Date.parse(value?.issued_at);
+    const expires = Date.parse(value?.expires_at);
+    return issued <= now + 60000 && expires > now && expires > issued && expires - issued <= maxLifetime;
+  }
+
+  async function _cloudRelayWorkspace(url, body, access) {
+    const workspaceId = String(body?.workspace_id || url.searchParams.get('workspace_id') || '').trim();
+    if (!SAFE_RELAY_ID.test(workspaceId)) throw new Error('ワークスペースを選択してください');
+    const provider = await _requirePwaProvider(access);
+    const sourceFolder = await internals._resolveCloudWorkspaceFolder(workspaceId);
+    if (!sourceFolder || sourceFolder === '.') throw new Error('ワークスペースのDropboxフォルダが設定されていません');
+    const source = _requestSourceFolder(null, { source_folder: sourceFolder });
+    if (!source) throw new Error('ワークスペースのDropboxフォルダが設定されていません');
+    const user = _currentUser(null, {});
+    if (user === 'anonymous') throw new Error('ワークスペースにログインしてください');
+    const meta = await _readJsonSafe(provider, _joinPath(source, '_Meldex_workspace.json'), null);
+    const member = meta?.id === workspaceId && Array.isArray(meta.members)
+      ? meta.members.find(item => String(item?.name || item?.user || '').trim() === user) : null;
+    if (!member) throw new Error('ワークスペースのメンバーであることを確認できません');
+    return { provider, source, workspaceId, user, allowed: member.adminCliChatAllowed === true };
+  }
+
+  async function _readCloudOwnerPin(scope, keyId) {
+    if (!RELAY_KEY_ID.test(keyId)) throw new Error('所有者から受け取った公開鍵IDを入力してください');
+    const pin = await _readJsonSafe(scope.provider, _joinPath(scope.source, SECURITY_DIR, 'owner-pin.json'), null);
+    if (!_signedTimeCurrent(pin) || !await _verifyOwnerPin(pin, scope.workspaceId, keyId)) {
+      throw new Error('所有者公開鍵IDが一致しないか、期限切れです');
+    }
+    return pin;
+  }
+
+  async function _readCloudRelayLedger(scope, pin) {
+    const ledger = await _readJsonSafe(scope.provider, _joinPath(scope.source, SECURITY_DIR, 'key-ledger.json'), null);
+    if (ledger?.type !== 'workspace-cli-key-ledger' || ledger.version !== 1 || ledger.workspace_id !== scope.workspaceId
+      || ledger.owner_key_id !== pin.key_id || !Array.isArray(ledger.keys) || !await _verifySignedValue(ledger, pin.public_key)) {
+      throw new Error('所有者署名済み端末台帳を確認できません');
+    }
+    return ledger;
+  }
+
+  function _cloudRelayDevice(scope, ledger, deviceId, keyId) {
+    return ledger.keys.find(item => item?.kind === 'device' && !item.revoked_at
+      && item.admin_cli_chat_allowed === true && item.user_id === scope.user
+      && item.device_id === deviceId && (!keyId || item.key_id === keyId));
+  }
+
+  async function _cloudRelayNode(scope, entry) {
+    if (!entry || entry.kind !== 'node' || entry.revoked_at || !SAFE_RELAY_ID.test(entry.node_id || '')) return null;
+    const node = await _readJsonSafe(scope.provider, _joinPath(scope.source, PRESENCE_DIR, entry.node_id + '.json'), null);
+    if (node?.type !== 'workspace-cli-presence' || node.version !== 2 || node.workspace_id !== scope.workspaceId
+      || node.node_id !== entry.node_id || node.key_id !== entry.key_id || !_signedTimeCurrent(node)
+      || !await _verifySignedValue(node, entry.public_key)) return null;
+    return { ...node, online: _presenceIsOnline(node, Date.now()), signature_verified: true };
+  }
+
+  async function _writeCloudRelayNew(scope, path, value) {
+    if (typeof scope.provider.uploadBytesConditional !== 'function') throw new Error('依頼を安全に作成できるDropbox接続が必要です');
+    const bytes = new TextEncoder().encode(JSON.stringify(value));
+    await scope.provider.uploadBytesConditional(_joinPath(scope.source, path), bytes, null, { deferParentCreation: true });
+  }
+
+  async function _readCloudRelayAttempt(scope, pin, ledger, id, attempt) {
+    if (!SAFE_RELAY_ID.test(id || '') || !SAFE_RELAY_ID.test(attempt || '')) throw new Error('依頼IDが不正です');
+    const attemptKey = await _sha256Hex(id + '\0' + attempt);
+    const requestFile = _joinPath(scope.source, REQUEST_DIR, id + '--' + attemptKey.slice(0, 16) + '.json');
+    const request = await _readJsonSafe(scope.provider, requestFile, null);
+    const device = _cloudRelayDevice(scope, ledger, request?.device_id, request?.key_id);
+    if (!device || !RELAY_KEY_ID.test(request?.key_id || '') || request.type !== 'workspace-cli-request' || request.version !== 2
+      || request.workspace_id !== scope.workspaceId || request.user_id !== scope.user || request.id !== id
+      || request.attempt_id !== attempt || !await _verifySignedValue(request, device.public_key)) {
+      throw new Error('署名済み依頼を確認できません');
+    }
+    const room = await _assertRoomAccess(scope.provider, request.room, scope.user, scope.source);
+    if (room !== request.room) throw new Error('依頼のルームを確認できません');
+    const stateFile = _joinPath(scope.source, '_chat/workspace-cli/states', attemptKey + '.json');
+    const state = await _readJsonSafe(scope.provider, stateFile, null);
+    const model = { signature_verified: true, owner_key_id: pin.key_id };
+    if (!state) {
+      return { attemptKey, request, device, model: {
+        ...model, status: _signedTimeCurrent(request) ? 'queued' : 'expired', updated_at: request.issued_at,
+      } };
+    }
+    const node = ledger.keys.find(entry => entry?.kind === 'node' && !entry.revoked_at
+      && entry.node_id === request.target_node_id && entry.key_id === state.key_id);
+    if (!node || state.type !== 'workspace-cli-state' || state.version !== 1 || !_signedTimeCurrent(state)
+      || state.workspace_id !== scope.workspaceId || state.request_id !== id || state.attempt_id !== attempt
+      || state.request_nonce !== request.nonce || state.target_node_id !== node.node_id || state.node_id !== node.node_id
+      || !await _verifySignedValue(state, node.public_key)) throw new Error('署名済み依頼状態を確認できません');
+    if (state.state === 'done') {
+      const resultFile = _joinPath(scope.source, '_chat/workspace-cli/results', attemptKey + '.json');
+      const result = await _readJsonSafe(scope.provider, resultFile, null);
+      if (result?.type !== 'workspace-cli-result' || result.version !== 2 || result.status !== 'done'
+        || result.workspace_id !== scope.workspaceId || result.request_id !== id || result.attempt_id !== attempt
+        || result.request_nonce !== request.nonce || result.request_from !== scope.user
+        || result.node_id !== node.node_id || result.key_id !== node.key_id || !_signedTimeCurrent(result)
+        || !state.lease_id || result.lease_id !== state.lease_id || result.fencing_token !== state.fencing_token
+        || typeof result.display_markdown !== 'string' || await _sha256Hex(result.display_markdown) !== result.display_sha256
+        || !await _verifySignedValue(result, node.public_key)) throw new Error('署名済み返答を確認できません');
+    }
+    const status = ['blocked_unsafe', 'blocked_quota'].includes(state.state) ? 'rejected' : state.state;
+    return { attemptKey, request, device, model: { ...model, status, updated_at: state.issued_at, rejection_code: state.rejection_code } };
+  }
+
+  function _cloudRetryRequest(request, attemptKey, issued, expires, nonce) {
+    return {
+      ..._unsignedSigningPayload(request),
+      attempt_id: 'retry-' + attemptKey.slice(0, 32), nonce, status: 'queued',
+      requested_at: issued, issued_at: issued, created_at: issued, expires_at: expires,
+    };
+  }
+
+  async function _cloudRelayControl(scope, pin, ledger, route, body) {
+    const submitted = route === 'control-accept' ? body?.signed_control : body;
+    const { attemptKey, request, device, model } = await _readCloudRelayAttempt(
+      scope, pin, ledger, submitted?.request_id, submitted?.attempt_id,
+    );
+    if (device.device_id !== submitted.device_id) throw new Error('この依頼を送った端末の鍵が必要です');
+    const cancel = submitted.action === 'cancel';
+    const retry = submitted.action === 'retry';
+    if ((cancel && !['queued', 'assigned', 'validating', 'running', 'posting'].includes(model.status))
+      || (retry && !['failed', 'cancelled', 'expired', 'rejected'].includes(model.status))
+      || (!cancel && !retry)) throw new Error('現在の依頼状態ではこの操作を行えません');
+    if (route === 'control-prepare') {
+      const now = new Date();
+      const issued = now.toISOString();
+      return { unsigned_control: {
+        type: 'workspace-cli-control', version: 1, workspace_id: scope.workspaceId,
+        request_id: request.id, attempt_id: request.attempt_id, request_nonce: request.nonce,
+        user_id: scope.user, device_id: device.device_id, key_id: device.key_id,
+        action: submitted.action, nonce: crypto.randomUUID(), issued_at: issued,
+        expires_at: new Date(now.getTime() + 5 * 60 * 1000).toISOString(),
+      }, unsigned_retry_request: retry ? _cloudRetryRequest(
+        request, attemptKey, issued, new Date(now.getTime() + 30 * 60 * 1000).toISOString(), crypto.randomUUID(),
+      ) : null };
+    }
+    if (submitted.type !== 'workspace-cli-control' || submitted.version !== 1 || submitted.workspace_id !== scope.workspaceId
+      || submitted.user_id !== scope.user || submitted.key_id !== device.key_id || submitted.request_nonce !== request.nonce
+      || !_signedTimeCurrent(submitted, 5 * 60 * 1000) || !await _verifySignedValue(submitted, device.public_key)) {
+      throw new Error('署名済み依頼制御を確認できません');
+    }
+    if (cancel) {
+      await _writeCloudRelayNew(scope, '_chat/workspace-cli/controls/' + attemptKey + '.json', submitted);
+      return { ok: true, control_status: 'cancel_requested' };
+    }
+    const next = body.signed_retry_request;
+    await _validateSignedRequestV2(next, ledger, pin, scope.workspaceId, pin.key_id);
+    const expected = _cloudRetryRequest(request, attemptKey, next.issued_at, next.expires_at, next.nonce);
+    const canonical = value => JSON.stringify(_canonicalSigningValue(value));
+    if (canonical(expected) !== canonical(_unsignedSigningPayload(next))) throw new Error('再試行の依頼内容が元の依頼と一致しません');
+    // 旧試行が終了済みなので、新試行の一意なファイルだけを条件付きで作成する。
+    return _acceptCloudSignedRequest(scope, next);
+  }
+
+  async function _handleCloudRelayPhase4a({ method, body, url, pathname }) {
+    const action = {
+      'POST /workspace-cli/phase4a/owner-trust': 'trust',
+      'GET /workspace-cli/phase4a/presence': 'presence',
+      'POST /workspace-cli/phase4a/enrollments': 'enroll',
+      'POST /workspace-cli/phase4a/request-v2/prepare': 'prepare',
+      'POST /workspace-cli/phase4a/request-v2/accept': 'accept',
+      'GET /workspace-cli/phase4a/request-state': 'state',
+      'POST /workspace-cli/phase4a/control-v2/prepare': 'control-prepare',
+      'POST /workspace-cli/phase4a/control-v2/accept': 'control-accept',
+    }[method + ' ' + pathname];
+    if (!action) throw new Error('この管理者PCのCLI操作はCloudで利用できません');
+    const write = ['enroll', 'accept', 'control-accept'].includes(action);
+    const scope = await _cloudRelayWorkspace(url, body?.signed_request || body?.signed_control || body, write ? 'readwrite' : 'read');
+    if (!scope.allowed) {
+      if (action === 'presence') return { request_allowed: false };
+      throw new Error('このユーザーには管理者PCのCLI返答が許可されていません');
+    }
+    const trustKey = 'meldex-workspace-cli-owner-pin:' + scope.workspaceId;
+    if (action === 'trust') {
+      const pin = await _readCloudOwnerPin(scope, String(body?.owner_key_id || '').trim());
+      localStorage.setItem(trustKey, pin.key_id);
+      return { ok: true };
+    }
+    const trust = localStorage.getItem(trustKey);
+    if (!trust && action === 'presence') return { request_allowed: true, owner_trust_required: true };
+    let pin;
+    try { pin = await _readCloudOwnerPin(scope, trust); }
+    catch (error) {
+      if (action === 'presence') return { request_allowed: true, owner_trust_required: true };
+      throw error;
+    }
+    if (action === 'enroll') {
+      if (body?.type !== 'workspace-cli-enrollment-request' || body.version !== 1 || body.kind !== 'device'
+        || body.user_id !== scope.user || body.workspace_id !== scope.workspaceId || body.node_id !== ''
+        || !SAFE_RELAY_ID.test(body.device_id || '') || !RELAY_KEY_ID.test(body.key_id || '')
+        || !_signedTimeCurrent(body, 15 * 60 * 1000)
+        || await _sha256KeyId(_base64UrlBytes(body.public_key)) !== body.key_id
+        || !await _verifySignedValue(body, body.public_key)) throw new Error('端末登録申請の署名が不正です');
+      const enrollmentId = await _sha256Hex(JSON.stringify(_canonicalSigningValue(body)));
+      await _writeCloudRelayNew(scope, _joinPath(SECURITY_DIR, 'enrollments', enrollmentId + '.json'), body);
+      return { ok: true, enrollment_id: enrollmentId, status: 'pending-owner-approval' };
+    }
+    const ledger = await _readCloudRelayLedger(scope, pin);
+    if (action === 'presence') {
+      const deviceId = url.searchParams.get('device_id');
+      const keyId = url.searchParams.get('device_key_id');
+      const nodes = [];
+      for (const entry of ledger.keys) {
+        const node = await _cloudRelayNode(scope, entry);
+        if (node) nodes.push(node);
+      }
+      return {
+        nodes, owner_key_id: pin.key_id, signature_verified: true, request_allowed: true,
+        device_approved: Boolean(deviceId && keyId && _cloudRelayDevice(scope, ledger, deviceId, keyId)),
+      };
+    }
+    if (action === 'accept') {
+      const request = body?.signed_request;
+      await _validateSignedRequestV2(request, ledger, pin, scope.workspaceId, pin.key_id);
+      return _acceptCloudSignedRequest(scope, request);
+    }
+    if (action === 'state') {
+      const { model } = await _readCloudRelayAttempt(scope, pin, ledger, url.searchParams.get('request_id'), url.searchParams.get('attempt_id'));
+      return model;
+    }
+    if (action.startsWith('control-')) return _cloudRelayControl(scope, pin, ledger, action, body);
+    if (!_cloudRelayDevice(scope, ledger, body?.device_id)) throw new Error('この端末は所有者に承認されていません');
+    const target = ledger.keys.find(entry => entry?.kind === 'node' && entry.node_id === body?.target_node_id && !entry.revoked_at);
+    const node = await _cloudRelayNode(scope, target);
+    if (!node?.online || node.accepting !== true || node.capability_status !== 'ready' || node.provider_capability_status !== 'ready'
+      || node.responder_policy_version !== 'answer-only-v2' || !Object.hasOwn(PROVIDER_LABELS, node.assistant_provider)) {
+      throw new Error('管理者PCのCLIは現在依頼を受け付けていません');
+    }
+    const room = await _assertRoomAccess(scope.provider, body?.room, scope.user, scope.source);
+    if (room !== body?.room) throw new Error('依頼のルームを確認できません');
+    const text = String(body?.text || '').trim();
+    if (!text || Array.from(text).length > 200000) throw new Error('依頼内容が空または長すぎます');
+    const now = new Date();
+    const issued = now.toISOString();
+    const id = _requestId(now);
+    const emptyContextSha = await _sha256Hex('');
+    return { unsigned_request: {
+      type: 'workspace-cli-request', version: 2, id, attempt_id: id + '-attempt-1', nonce: crypto.randomUUID(),
+      status: 'queued', issued_at: issued, requested_at: issued, created_at: issued,
+      expires_at: new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
+      workspace_id: scope.workspaceId, source_folder: '', room,
+      user_id: scope.user, from: scope.user, device_id: body.device_id, target_node_id: node.node_id,
+      provider: node.assistant_provider, provider_label: node.assistant_provider,
+      responder_policy_version: 'answer-only-v2', read_only: true, requester_role: 'member',
+      text, text_sha256: await _sha256Hex(text), attachments_manifest: [],
+      attachments_manifest_sha256: await _sha256Hex('[]'),
+      context_snapshot: { version: 1, room, sources: [], sha256: emptyContextSha }, context_snapshot_sha256: emptyContextSha,
+    } };
+  }
+
+  async function _acceptCloudSignedRequest(scope, request) {
+    if (scope.user !== request.user_id) throw new Error('ログイン利用者と署名端末の利用者が一致しません');
+    const room = await _assertRoomAccess(scope.provider, request.room, scope.user, scope.source);
+    if (room !== request.room) throw new Error('署名依頼のルームが一致しません');
+    if (!SAFE_RELAY_ID.test(request.id || '') || !SAFE_RELAY_ID.test(request.attempt_id || '')) throw new Error('署名依頼のIDが不正です');
+    const attemptKey = await _sha256Hex(request.id + '\0' + request.attempt_id);
+    const requestPath = _joinPath(REQUEST_DIR, request.id + '--' + attemptKey.slice(0, 16) + '.json');
+    await _writeCloudRelayNew(scope, requestPath, request);
+    return { ok: true, request_id: request.id, attempt_id: request.attempt_id, status: 'queued', room };
+  }
+
   handlers.push(async function _dropboxWorkspaceCliHandler({ method, body, url, pathname }) {
     if (!/^\/workspace-cli(\/|$)/.test(pathname)) return NOT_HANDLED;
+    if (pathname.startsWith('/workspace-cli/phase4a/')) return _handleCloudRelayPhase4a({ method, body, url, pathname });
     if (pathname === '/workspace-cli/presence' && method === 'GET') {
       return _dropboxWorkspaceCliPresence(url);
     }
@@ -367,7 +633,7 @@
     const pinnedOwnerKeyId = String(localStorage.getItem(storageKey) || '');
     if (!pinnedOwnerKeyId) throw new Error('このワークスペースの所有者公開鍵を確認していません');
     await _validateSignedRequestV2(request, ledger, ownerPin, workspaceId, pinnedOwnerKeyId);
-    const user = _currentUser(url, {});
+    const user = _currentUser(null, {});
     if (user !== request.user_id) throw new Error('ログイン利用者と署名端末の利用者が一致しません');
     const member = Array.isArray(workspaceMeta?.members)
       ? workspaceMeta.members.find(item => item && String(item.name || item.user || '').trim() === user)
@@ -375,14 +641,7 @@
     if (workspaceMeta?.id !== workspaceId || member?.adminCliChatAllowed !== true) {
       throw new Error('このユーザーには管理者PCのCLI返答が許可されていません');
     }
-    const roomPath = await _assertRoomAccess(provider, request.room, user, sourceFolder);
-    if (roomPath !== request.room) throw new Error('署名依頼のルームが一致しません');
-    if (!/^[A-Za-z0-9_.-]{1,128}$/.test(request.id)) throw new Error('署名依頼IDが不正です');
-    const requestPath = _joinPath(sourceFolder, REQUEST_DIR, request.id + '.json');
-    if (await _readJsonSafe(provider, requestPath, null)) throw new Error('同じ署名依頼は既に存在します');
-    await _directoryHandle(provider, _joinPath(sourceFolder, REQUEST_DIR), true);
-    await provider.writeText(requestPath, JSON.stringify(request, null, 2));
-    return { ok: true, request_id: request.id, attempt_id: request.attempt_id, status: 'queued', room: roomPath };
+    return _acceptCloudSignedRequest({ provider, source: sourceFolder, user }, request);
   });
 })();
 
@@ -403,109 +662,16 @@
     return chatRoot?.querySelector?.(`[id="${id}"]`) || document.getElementById(id);
   }
 
-  function _teamInputPayload(input = document.getElementById('team-input')) {
-    const text = String(input?.value || '').trim();
-    const atts = Array.isArray(window._teamPendingAttachments) ? window._teamPendingAttachments : (typeof _teamPendingAttachments !== 'undefined' ? _teamPendingAttachments : []);
-    if (!text && atts.length === 0) return { text: '', originalText: text, attachments: [] };
-    let finalText = text;
-    if (atts.length > 0) {
-      const imageLines = atts.map(att => {
-        const alt = typeof _teamMarkdownImageAlt === 'function'
-          ? _teamMarkdownImageAlt(att.name)
-          : String(att.name || 'image').replace(/[\r\n]+/g, ' ').replace(/\\/g, '\\\\').replace(/\]/g, '\\]');
-        return `![${alt}](/api/file-raw?path=${encodeURIComponent(att.path)})`;
-      }).join('\n');
-      finalText = text ? text + '\n' + imageLines : imageLines;
-    }
-    return { text: finalText, originalText: text, attachments: atts.slice() };
-  }
-
   function _button(event) {
     return _workspaceCliChatElement(event, 'team-workspace-cli-btn')
       || document.querySelector('[data-action="sendWorkspaceCliRelayRequestClick(event)"]');
   }
 
-  // Phase 4: 提供元選択メニューを廃止し、押すとそのまま依頼が飛ぶ。どのCLI/モデルを使うかは
-  // 管理者が設定→AI→CLIチャット節の中継設定で選ぶ(既定 Codex CLI)。ここではproviderを
-  // 送らず、サーバー側(非管理者は常にCodex CLI読み取り専用、管理者は中継設定の選択)に委ねる。
-  async function _sendWorkspaceCliRelayRequest(event) {
-    if (typeof _chatRequireSourceFolder === 'function' && !_chatRequireSourceFolder()) return false;
-    if (!window._teamCurrentRoom && typeof _teamCurrentRoom === 'undefined') {
-      if (typeof showStatus === 'function') showStatus('ルームを選択してください', true);
-      return false;
-    }
-    const roomPath = typeof _teamCurrentRoom !== 'undefined' ? _teamCurrentRoom : window._teamCurrentRoom;
-    if (!roomPath) {
-      if (typeof showStatus === 'function') showStatus('ルームを選択してください', true);
-      return false;
-    }
-    const input = _workspaceCliChatElement(event, 'team-input');
-    const payload = _teamInputPayload(input);
-    if (!payload.text) {
-      if (typeof showStatus === 'function') showStatus('依頼内容を入力してください', true);
-      return false;
-    }
-    const sendBtn = _button(event);
-    const inputWasDisabled = !!input?.disabled;
-    const sendWasDisabled = !!sendBtn?.disabled;
-    if (input) input.disabled = true;
-    if (sendBtn) sendBtn.disabled = true;
-    try {
-      if (typeof _chatWithDraftUploadCleanupPaused === 'function') {
-        _chatWithDraftUploadCleanupPaused(() => { if (input) input.value = ''; });
-      } else if (input) {
-        input.value = '';
-      }
-      if (typeof _teamPendingAttachments !== 'undefined') _teamPendingAttachments = [];
-      if (typeof _autoGrowTextarea === 'function') _autoGrowTextarea(input, 2, 8);
-      if (typeof _renderTeamAttachments === 'function') _renderTeamAttachments();
-      const bodyBase = {
-        room: roomPath,
-        text: payload.text,
-        from: typeof getUsername === 'function' ? getUsername() : 'anonymous',
-      };
-      if (typeof _chatSourceFolderValue === 'function') {
-        const sourceFolder = _chatSourceFolderValue();
-        if (sourceFolder) bodyBase.source_folder = sourceFolder;
-      }
-      const body = typeof _chatPostPayload === 'function' ? _chatPostPayload(bodyBase) : bodyBase;
-      const path = typeof _chatApiPath === 'function' ? _chatApiPath('/workspace-cli/request') : '/workspace-cli/request';
-      await apiPost(path, body);
-      if (typeof _chatCommitDraftUploadsForText === 'function') _chatCommitDraftUploadsForText('team-input', payload.originalText);
-      if (typeof pollTeamMessages === 'function') await pollTeamMessages();
-      if (typeof showStatus === 'function') showStatus('管理者AIへ依頼しました');
-      _trackOwnCliRequestSubmission(roomPath);
-      return true;
-    } catch (e) {
-      if (input) {
-        input.value = payload.originalText;
-        if (typeof _autoGrowTextarea === 'function') _autoGrowTextarea(input, 2, 8);
-      }
-      if (typeof _teamPendingAttachments !== 'undefined') _teamPendingAttachments = payload.attachments;
-      if (typeof _renderTeamAttachments === 'function') _renderTeamAttachments();
-      if (typeof showStatus === 'function') showStatus('管理者AIへの依頼に失敗しました: ' + (e?.message || e), true);
-      return false;
-    } finally {
-      if (input?.isConnected) input.disabled = inputWasDisabled;
-      if (sendBtn?.isConnected) sendBtn.disabled = sendWasDisabled;
-    }
-  }
-
-  // Phase 4: 停止中に押しても送信自体は妨げない。事前に一言だけ知らせる(ブロックしない通知)。
-  function _workspaceCliPresenceOfflineNotice() {
-    const badge = document.getElementById('team-workspace-cli-presence');
-    if (!badge || badge.style.display === 'none') return;
-    if (!badge.classList.contains('is-offline')) return;
-    if (typeof showStatus === 'function') {
-      showStatus('管理者PCが停止中です。送信すると起動後に処理されます');
-    }
-  }
-
   function sendWorkspaceCliRelayRequestClick(event) {
     event?.preventDefault?.();
     event?.stopPropagation?.();
-    _workspaceCliPresenceOfflineNotice();
-    return _sendWorkspaceCliRelayRequest(event);
+    // 古い取得済みHTMLが残っていても、署名付きの入口だけに接続する。
+    return window.MeldexExternalResponderUi?.sendSignedRequest() ?? false;
   }
 
   function _workspaceRows(config) {
@@ -885,45 +1051,7 @@
     return apiFetch('/workspace-cli/presence?' + query, { silentError: true });
   }
 
-  // Phase 5: 期限切れ通知はサーバー処理(管理者PC起動時)に依存するため、メンバー側でも
-  // サーバー処理に依存しない表示を併用する。自分の依頼から既定30分経っても管理者からの
-  // 返答が(このタブで見えている範囲で)無ければ、一度だけ「まだ届いていません」を出す。
-  // (管理者が中継設定で期限を変更していても、メンバーの画面はその値を知らないため既定値を使う。)
-  const OWN_REQUEST_TIMEOUT_MS = 30 * 60 * 1000;
-  let _lastOwnCliRequest = null;
-
-  function _trackOwnCliRequestSubmission(roomPath) {
-    _lastOwnCliRequest = { room: roomPath, at: Date.now(), notified: false };
-  }
-
-  function _hasAdminReplySince(sinceMs) {
-    const rows = document.querySelectorAll('#team-messages .chat-message-row[data-msg-from]');
-    for (const row of rows) {
-      const from = String(row.dataset.msgFrom || '');
-      if (!from.includes('管理者')) continue;
-      const ts = Date.parse(row.dataset.msgTime || '');
-      if (!Number.isNaN(ts) && ts >= sinceMs) return true;
-    }
-    return false;
-  }
-
-  function _checkOwnCliRequestTimeout() {
-    if (!_lastOwnCliRequest || _lastOwnCliRequest.notified) return;
-    const currentRoom = typeof _teamCurrentRoom !== 'undefined' ? _teamCurrentRoom : window._teamCurrentRoom;
-    if (currentRoom !== _lastOwnCliRequest.room) return;
-    if (_hasAdminReplySince(_lastOwnCliRequest.at)) {
-      _lastOwnCliRequest = null;
-      return;
-    }
-    if (Date.now() - _lastOwnCliRequest.at < OWN_REQUEST_TIMEOUT_MS) return;
-    _lastOwnCliRequest.notified = true;
-    if (typeof showStatus === 'function') {
-      showStatus('依頼はまだ届いていません。管理者PCの起動状況をご確認ください', true);
-    }
-  }
-
   async function pollWorkspaceCliPresence() {
-    _checkOwnCliRequestTimeout();
     if (!_presenceShouldPoll()) {
       if (_presencePollTimer) { clearInterval(_presencePollTimer); _presencePollTimer = null; }
       _presenceConsecutiveFailures = 0;
@@ -997,7 +1125,7 @@
   }
 
   window.sendWorkspaceCliRelayRequestClick = sendWorkspaceCliRelayRequestClick;
-  window.sendWorkspaceCliRelayRequest = _sendWorkspaceCliRelayRequest;
+  window.sendWorkspaceCliRelayRequest = sendWorkspaceCliRelayRequestClick;
   window.renderWorkspaceCliRelaySettingsForSettings = renderWorkspaceCliRelaySettingsForSettings;
   window.saveWorkspaceCliRelaySettingsFromSettingsDialog = saveWorkspaceCliRelaySettingsFromSettingsDialog;
   window.pollWorkspaceCliPresence = pollWorkspaceCliPresence;

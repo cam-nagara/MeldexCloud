@@ -533,12 +533,145 @@
     items[next]?.focus?.();
   }
 
+  function _openSelectionAi(root, range, translate) {
+    const original = range.toString();
+    const snapshot = root.innerHTML;
+    const startNode = range.startContainer;
+    const endNode = range.endContainer;
+    const startOffset = range.startOffset;
+    const endOffset = range.endOffset;
+    const body = document.createElement('div');
+    body.style.cssText = 'display:grid;gap:8px;min-width:0;';
+    body.innerHTML = `
+      <label class="gb-label" for="selection-ai-cli">使用するCLI</label>
+      <select class="gb-input" id="selection-ai-cli">
+        <option value="codex">Codex CLI</option><option value="claude_code">Claude Code</option>
+        <option value="antigravity_cli">Antigravity CLI</option>
+      </select>
+      <label class="gb-label" for="selection-ai-instruction">指示</label>
+      <textarea class="gb-textarea" id="selection-ai-instruction" rows="2" maxlength="2000"></textarea>
+      <button type="button" class="gb-btn gb-btn-primary" data-ai-generate>案を生成</button>
+      <p data-ai-status role="status" aria-live="polite"></p>
+      <label class="gb-label" for="selection-ai-result" hidden>生成結果</label>
+      <textarea class="gb-textarea" id="selection-ai-result" rows="8" hidden></textarea>
+    `;
+    const select = body.querySelector('select');
+    const instruction = body.querySelector('#selection-ai-instruction');
+    const result = body.querySelector('#selection-ai-result');
+    const status = body.querySelector('[data-ai-status]');
+    const generate = body.querySelector('[data-ai-generate]');
+    generate.style.justifySelf = 'start';
+    const footer = document.createElement('div');
+    footer.className = 'gb-field-row';
+    footer.style.flexWrap = 'wrap';
+    const actions = ['選択範囲を置き換え', '選択範囲の下に追記'].map(label => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'gb-btn';
+      button.textContent = label;
+      button.disabled = true;
+      return button;
+    });
+    footer.append(...actions);
+    const controller = new AbortController();
+    const modal = window.GBUI.createModal({
+      id: 'selection-ai-edit', title: translate ? '日本語に翻訳' : 'AIで文章を編集',
+      body, footer, initialFocus: instruction, returnFocus: root,
+      onClose: () => controller.abort(),
+    });
+    const preferred = document.getElementById('chat-provider')?.value;
+    if ([...select.options].some(option => option.value === preferred)) select.value = preferred;
+    instruction.value = translate ? '日本語に翻訳してください。' : '';
+    const syncActions = () => actions.forEach(button => { button.disabled = !result.value.trim() || generate.disabled; });
+    function clearResult() {
+      result.value = '';
+      result.hidden = true;
+      body.querySelector('label[for="selection-ai-result"]').hidden = true;
+      status.textContent = '';
+      syncActions();
+    }
+    instruction.addEventListener('input', clearResult);
+    select.addEventListener('change', clearResult);
+    result.addEventListener('input', syncActions);
+    generate.addEventListener('click', async () => {
+      if (!instruction.value.trim()) { instruction.focus(); return; }
+      clearResult();
+      generate.disabled = true;
+      instruction.disabled = true;
+      select.disabled = true;
+      syncActions();
+      status.textContent = 'CLIで生成中…';
+      try {
+        const response = await apiPost('/cli-chat/edit-selection',
+          { provider: select.value, text: original, instruction: instruction.value },
+          { signal: controller.signal, silentError: true, timeoutMs: 130000 });
+        result.value = String(response?.text || '');
+        result.hidden = !result.value;
+        body.querySelector('label[for="selection-ai-result"]').hidden = result.hidden;
+        status.textContent = result.value ? '' : '生成結果を取得できませんでした。';
+      } catch (error) {
+        if (!controller.signal.aborted) status.textContent = error.message;
+      } finally {
+        generate.disabled = false;
+        instruction.disabled = false;
+        select.disabled = false;
+        syncActions();
+      }
+    });
+    actions.forEach((button, index) => button.addEventListener('click', () => {
+      if (!root.isConnected || !root.isContentEditable || root.innerHTML !== snapshot
+          || !root.contains(startNode) || !root.contains(endNode)
+          || range.startContainer !== startNode || range.endContainer !== endNode
+          || range.startOffset !== startOffset || range.endOffset !== endOffset || range.toString() !== original) {
+        status.textContent = '編集中の文章が変わりました。結果をコピーするか、範囲を選び直してください。';
+        return;
+      }
+      const insertion = range.cloneRange();
+      if (index) {
+        const block = _nodeElement(endNode)?.closest('p,div,li,blockquote,h1,h2,h3,h4,h5,h6');
+        if (block && block !== root && root.contains(block) && range.intersectsNode(block)) insertion.selectNodeContents(block);
+        insertion.collapse(false);
+      }
+      const fragment = document.createDocumentFragment();
+      const lines = ((index ? '\n' : '') + result.value).split(/\r?\n/);
+      lines.forEach((line, lineIndex) => {
+        if (lineIndex) fragment.appendChild(document.createElement('br'));
+        fragment.appendChild(document.createTextNode(line));
+      });
+      const end = fragment.lastChild;
+      modal.close('submit', { animate: false });
+      _captureUndoBeforeFormat(root);
+      insertion.deleteContents();
+      insertion.insertNode(fragment);
+      insertion.setStartAfter(end);
+      insertion.collapse(true);
+      root.focus({ preventScroll: true });
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(insertion);
+      root.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertReplacementText' }));
+    }));
+    _closeSelectionPopup();
+    modal.open();
+  }
+
   function _googleContextActions(ev) {
     const target = ev?.target;
     const text = _contextSelectionText(target);
     const imageUrl = _contextImageUrl(target);
     const actions = [];
     if (text) {
+      const selection = window.getSelection();
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+      const root = range && _allowedRootFromRange(range);
+      if (root?.isContentEditable && _rangeIntersectsNode(range, target)
+          && window.MeldexCliUsageUi?.isDesktopCliSurface?.()) {
+        const savedRange = range.cloneRange();
+        actions.push(
+          { type: 'ai', label: '日本語に翻訳…', icon: 'languages', run: () => _openSelectionAi(root, savedRange, true) },
+          { type: 'ai', label: 'AIで文章を編集…', icon: 'sparkles', run: () => _openSelectionAi(root, savedRange, false) },
+        );
+      }
       actions.push({
         label: 'Googleで検索',
         icon: 'search',
@@ -557,6 +690,10 @@
 
   function _appendGoogleContextItems(menu, actions) {
     if (!menu || menu.querySelector?.('[data-gb-google-context="1"]')) return;
+    const existing = new Set([...menu.querySelectorAll('[role="menuitem"], button')]
+      .map(item => (item.getAttribute('aria-label') || item.textContent || '').trim()));
+    actions = actions.filter(action => !existing.has(action.label));
+    if (!actions.length) return;
     if (menu.childElementCount) {
       const sep = document.createElement('div');
       sep.className = 'gb-context-menu-sep';
@@ -586,7 +723,10 @@
         clickEv.preventDefault();
         clickEv.stopPropagation();
         if (typeof menu._gbGoogleContextClose === 'function') menu._gbGoogleContextClose(false);
-        else document.querySelectorAll('.gb-context-menu').forEach(el => el.remove());
+        else document.querySelectorAll('.gb-context-menu').forEach(el => {
+          el._meldexContextMenuCleanup?.();
+          el.remove();
+        });
         action.run();
       });
       menu.appendChild(item);
@@ -604,7 +744,7 @@
     const menu = document.createElement('div');
     menu.className = 'gb-context-menu gb-google-context-menu';
     menu.setAttribute('role', 'menu');
-    menu.setAttribute('aria-label', 'Google検索メニュー');
+    menu.setAttribute('aria-label', '選択範囲の操作');
     _appendGoogleContextItems(menu, actions);
     const cleanup = { pointer: null, key: null };
     const close = (restoreFocus = true) => {
@@ -663,7 +803,8 @@
       setTimeout(() => {
         const menus = Array.from(document.querySelectorAll('.gb-context-menu'))
           .filter(menu => !menu.classList.contains('gb-google-context-menu') && menu.isConnected);
-        _appendGoogleContextItems(menus[menus.length - 1], actions);
+        if (menus.length) _appendGoogleContextItems(menus[menus.length - 1], actions);
+        else if (actions.some(action => action.type === 'ai')) _showGoogleContextMenu(ev, actions);
       }, 0);
       return;
     }

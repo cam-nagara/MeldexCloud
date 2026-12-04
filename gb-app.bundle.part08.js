@@ -1,3 +1,10 @@
+    return;
+  }
+  if (_loadingCount <= 0 && !_loadingVisible) return;
+  _loadingMessage = _loadingText(msg);
+  if (_loadingTimer) {
+    clearTimeout(_loadingTimer);
+    _loadingTimer = null;
   }
   _renderLoadingUi(_loadingMessage);
   await _loadingPaintDelay();

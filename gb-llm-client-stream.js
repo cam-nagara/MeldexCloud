@@ -255,6 +255,10 @@
   const CLIENT_USAGE_LOG_KEY = 'meldex-cloud-chat-usage-log';
   const CLIENT_BUDGET_KEY = 'meldex-cloud-chat-budget';
   const CLIENT_PRICE_PER_MILLION = {
+    groq: {
+      'openai/gpt-oss-20b': { input: 0.17, output: 0.36, cache_read: 0.17, cache_write: 0.17 },
+      'openai/gpt-oss-120b': { input: 0.33, output: 0.71, cache_read: 0.33, cache_write: 0.33 },
+    },
     gemini: {
       'gemini-4-carbon': { input: 4, output: 20, cache_read: 0.2, cache_write: 4 },
       'gemini-4-argon': { input: 4, output: 20, cache_read: 0.2, cache_write: 4 },
@@ -1208,9 +1212,62 @@
     if (lastError) throw lastError;
   }
 
+  async function _streamTextProvider(provider, model, body, apiKey, send, signal) {
+    const groq = provider === 'groq';
+    const label = groq ? 'Groq' : 'OpenRouter';
+    if ((body.messages || []).some(message => _messageParts(message?.content).some(part => part.type !== 'text'))) {
+      throw new Error(`${label}はテキスト専用です。添付のないチャットで送信してください。`);
+    }
+    const messages = _chatMessages(body);
+    const endpoint = groq ? 'https://api.groq.com/openai/v1/chat/completions'
+      : 'https://openrouter.ai/api/v1/chat/completions';
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: body.system_prompt },
+          ...messages.map(({ role, text }) => ({ role, content: text })),
+        ],
+        stream: true,
+        ...(groq ? { max_completion_tokens: Math.floor(_generationNumber(body, 'max_tokens', 8192, 1024, 32768)) } : {}),
+      }),
+      credentials: 'omit',
+      redirect: 'error',
+      signal,
+    });
+    if (response.status === 401 || response.status === 403) {
+      throw new Error(`${label}の接続が無効です。設定 → AI → AIキーを確認してください。`);
+    }
+    if (response.status === 429) {
+      throw new Error(`${label}の利用上限に達しました。時間をおいてお試しください。`);
+    }
+    if (!response.ok) throw new Error(`${label}の応答を取得できませんでした（HTTP ${response.status}）。`);
+    let finishReason;
+    try {
+      await _readSse(response, data => {
+        const choice = data.choices?.[0];
+        if (choice?.finish_reason) finishReason = choice.finish_reason;
+        if (choice?.delta?.content) send({ type: 'text_delta', content: choice.delta.content });
+        const usage = data.usage || data.x_groq?.usage;
+        if (usage) send({ type: 'usage', usage });
+      });
+    } catch (error) {
+      if (_isAbortError(error)) throw error;
+      throw new Error(`${label}からの応答を最後まで受信できませんでした。接続を確認して再送信してください。`);
+    }
+    if (!finishReason || finishReason === 'error') {
+      throw new Error(`${label}からの応答が完了前に終了しました。`);
+    }
+  }
+
   async function streamChatAsResponse(body, options = {}) {
     if(options.signal?.aborted)throw new DOMException('操作を中止しました','AbortError');
-    const augmentedBody = await window.MeldexKnowledgePromptBuilder?.augmentChatBody?.(body || {}).catch(() => body) || body;
+    const requestedProvider = _providerKey(body?.provider);
+    const isTextProvider = requestedProvider === 'openrouter' || requestedProvider === 'groq';
+    const augmentedBody = isTextProvider ? body
+      : await window.MeldexKnowledgePromptBuilder?.augmentChatBody?.(body || {}).catch(() => body) || body;
     const provider = _providerKey(augmentedBody?.provider);
     const apiKey = await window.MeldexLlmKeys?.getForProvider?.(provider);
     if (!apiKey) {
@@ -1221,9 +1278,12 @@
     }
     return _sseResponse(async send => {
       let requestBody = _prepareClientStreamBody(augmentedBody, send);
-      const model = _defaultModel(provider, requestBody.model);
+      const model = provider === 'openrouter' ? 'openrouter/free'
+        : provider === 'groq' ? (Object.hasOwn(CLIENT_PRICE_PER_MILLION.groq, requestBody.model)
+          ? requestBody.model : 'openai/gpt-oss-20b')
+          : _defaultModel(provider, requestBody.model);
       _assertClientBudget(requestBody, provider, model);
-      requestBody=await _hydrateClientAttachments(requestBody,options.signal);
+      if (!isTextProvider) requestBody=await _hydrateClientAttachments(requestBody,options.signal);
       let latestUsage = null;
       const trackedSend = payload => {
         if (payload?.type === 'usage' && payload.usage) latestUsage = {...latestUsage,...payload.usage};
@@ -1239,6 +1299,11 @@
         });
         if (record) trackedSend({ type: 'usage_recorded', usage: record });
       };
+      if (isTextProvider) {
+        try { await _streamTextProvider(provider, model, requestBody, apiKey, trackedSend, options.signal); }
+        finally { recordUsage(); }
+        return;
+      }
       const tools=window.MeldexLlmTools?.create(requestBody,trackedSend,options.signal);
       const turns=[];
       for(let iteration=0;iteration<16;iteration++){

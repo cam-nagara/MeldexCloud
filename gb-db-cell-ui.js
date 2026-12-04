@@ -508,8 +508,9 @@ function createValueElement(val, entityPath, propName, thumbSize, options = {}) 
   );
   moreBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    _showValueContextMenu(e, val, entityPath, propName);
+    row._openCandidateMenu(e);
   });
+  row._openCandidateMenu = (event) => _showValueContextMenu(event, val, entityPath, propName);
   row.appendChild(moreBtn);
   row.addEventListener('mouseenter', () => { moreBtn.style.display = ''; });
   row.addEventListener('mouseleave', () => { moreBtn.style.display = 'none'; });
@@ -657,6 +658,7 @@ function _showValueContextMenu(e, val, entityPath, propName, options = {}) {
     : null);
   const _ptc = currentDbPath ? getPropertyTypes(currentDbPath, currentCtx)[propName] : null;
   const lockMsg = _cellUiWriteBlockedMessage(currentCtx)
+    || (typeof getItemDropboxProtectionLabel === 'function' && getItemDropboxProtectionLabel(entityPath))
     || _cellUiColumnLockMessage(currentDbPath, propName, currentCtx);
   const addCandidate = document.createElement('div');
   addCandidate.className = 'gb-context-menu-item';
@@ -1099,6 +1101,11 @@ function _showValueContextMenu(e, val, entityPath, propName, options = {}) {
    インライン編集
    ============================== */
 function startInlineEdit(span, val, entityPath, propName, options = {}) {
+  const dropboxProtection = typeof getItemDropboxProtectionLabel === 'function' && getItemDropboxProtectionLabel(entityPath);
+  if (dropboxProtection) {
+    if (typeof showStatus === 'function') showStatus(dropboxProtection, true);
+    return;
+  }
   const dbPath = options.dbPath || _cellUiDbPathForEntity(entityPath) || state.currentDbPath || '';
   const ctx = options.ctx || (typeof _dbPaneContextFromEvent === 'function'
     ? _dbPaneContextFromEvent(span, { dbPath })

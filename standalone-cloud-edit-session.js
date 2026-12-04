@@ -22,7 +22,6 @@
 
     const normalizePath = options.normalizePath;
     const currentApp = () => options.getAppSpec();
-    const activeLocks = () => host.MeldexActiveLocks;
 
     function setCurrentPath(path) {
       const previous = session.currentPath;
@@ -32,9 +31,6 @@
         session.editLockPromise = null;
       }
       options.safeSet(options.lastPathKey + ':' + currentApp().id, session.currentPath);
-      if (previous && previous !== session.currentPath) {
-        activeLocks()?.releaseLock?.(previous).catch?.(() => {});
-      }
       return session.currentPath;
     }
 
@@ -51,63 +47,16 @@
       return true;
     }
 
-    async function ensureEditLock(path) {
-      return activeLocks()?.ensureLock?.(normalizePath(path)) || null;
+    // 2026-12-03 M-034決定: 入力中・改名時のファイル単位 active-lock 取得・延長・付け替えは廃止し、CAS で保護する。
+    async function ensureEditLock(_path) {
+      return null;
     }
 
-    async function releaseEditLock(path) {
-      return activeLocks()?.releaseLock?.(normalizePath(path)) || null;
-    }
-
-    function _isEditableTarget(target) {
-      if (typeof target?.matches !== 'function') return false;
-      if (target.closest?.('#sa-workspace-drawer, #sa-pwa-install-dialog')) return false;
-      return target.matches([
-        'textarea:not([readonly]):not([disabled])',
-        'select:not([disabled])',
-        '[contenteditable="true"]',
-        '[contenteditable="plaintext-only"]',
-        'input:not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not([type="search"]):not([readonly]):not([disabled])',
-      ].join(','));
-    }
-
-    function _acquireEditActivityLock(path) {
-      const locks = activeLocks();
-      if (!locks?.ensureLock) return;
-      session.editLockPath = path;
-      let acquisition;
-      try { acquisition = locks.ensureLock(path); }
-      catch { session.editLockPath = ''; return; }
-      const pending = Promise.resolve(acquisition)
-        .then(() => {
-          if (session.currentPath !== path) return releaseEditLock(path);
-          return null;
-        })
-        .catch(() => {
-          if (session.editLockPath === path) session.editLockPath = '';
-        })
-        .finally(() => {
-          if (session.editLockPromise === pending) session.editLockPromise = null;
-        });
-      session.editLockPromise = pending;
-    }
-
-    function _handleEditActivity(event) {
-      const path = session.currentPath;
-      if (!path || !_isEditableTarget(event?.target)) return;
-      const locks = activeLocks();
-      if (session.editLockPath !== path) {
-        _acquireEditActivityLock(path);
-        return;
-      }
-      const touched = locks?.touchLock?.(path) === true;
-      if (!touched && !session.editLockPromise) _acquireEditActivityLock(path);
+    async function releaseEditLock(_path) {
+      return null;
     }
 
     function _installEditActivity() {
-      if (session.editActivityInstalled) return;
-      host.addEventListener('input', _handleEditActivity, true);
-      host.addEventListener('change', _handleEditActivity, true);
       session.editActivityInstalled = true;
     }
 
@@ -151,7 +100,6 @@
         if (options.safeGet(key, '') === oldPath) options.safeSet(key, newPath);
       });
       if (shared.queuedOpenPath === oldPath) shared.queuedOpenPath = newPath;
-      activeLocks()?.relocateLock?.(oldPath, newPath).catch?.(() => {});
       if (session.currentPath === oldPath) session.currentPath = newPath;
       shared.config = options.makeConfig(shared.config?.initialPath === oldPath ? newPath : '');
     }

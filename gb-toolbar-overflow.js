@@ -302,8 +302,7 @@
     else registry.forEach((_, host) => dirtyToolbars.add(host));
     if (pending) return;
     pending = true;
-    // Timers also run in hidden embedded panels where animation frames may pause.
-    setTimeout(() => {
+    const flush = () => {
       pending = false;
       const changed = new Set(dirtyToolbars);
       dirtyToolbars.clear();
@@ -311,6 +310,12 @@
         if (!toolbar.isConnected) { if (active === entry) close(); entry.observer.disconnect(); registry.delete(toolbar); }
         else if (changed.has(toolbar)) recompute(entry);
       });
+    };
+    // Timers also run in hidden embedded panels where animation frames may pause.
+    setTimeout(() => {
+      if (document.documentElement.dataset.meldexDragging === '1' && typeof MeldexDnD !== 'undefined') {
+        MeldexDnD.afterDrag(flush);
+      } else flush();
     }, 0);
   }
 
@@ -384,7 +389,7 @@
   }
   function start() {
     scan(document.body);
-    new MutationObserver(records => {
+    const onMutations = records => {
       const changed = new Set();
       for (const record of records) {
         if (record.target.matches?.('.gb-toolbar-overflow-button')) continue;
@@ -408,7 +413,8 @@
         }
       }
       changed.forEach(scheduleMutation);
-    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeOldValue: true,
+    };
+    new MutationObserver(window.GBMutationBus?.deferWhileDragging(onMutations) || onMutations).observe(document.body, { subtree: true, childList: true, attributes: true, attributeOldValue: true,
       attributeFilter: ['hidden', 'style', 'class', 'disabled', 'aria-pressed', 'aria-checked', 'width', 'height', 'size', 'data-cal-surface'] });
     document.addEventListener('pointerdown', event => { if (active && !active.popup.contains(event.target) && !active.more.contains(event.target)) close(); });
     document.addEventListener('keydown', event => {

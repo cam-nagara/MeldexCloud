@@ -539,7 +539,7 @@ async function showSettingsModal(opts) {
       <section class="gb-section gb-section--boxed" id="settings-autostart-section" data-settings-view="display">
         <div class="gb-section-title">自動起動 ${fieldHelp('OSへのサインイン後、画面を開かず常駐アプリとバックグラウンド機能を開始します。いつでも解除できます。', { e2eId: 'settings-autostart-help' })}</div>
         <label class="gb-check">
-          <input type="checkbox" id="modal-autostart">
+          <input type="checkbox" id="modal-autostart" disabled>
           <span>OS起動時にMeldex常駐アプリを開始する</span>
         </label>
         <div id="modal-autostart-status" class="gb-section-desc" role="status" aria-live="polite" style="margin-top:6px;line-height:1.5;">自動起動の状態を確認しています</div>
@@ -687,6 +687,29 @@ async function showSettingsModal(opts) {
           <button type="button" class="gb-btn gb-btn-sm gb-btn-danger" data-action="MeldexLlmKeys.deleteCloudFromSettings()">${lucide('trash2',14)} Cloud保存を削除</button>
         </div>
         <div class="gb-section-desc">Cloud保存は暗号化して保存し、パスフレーズ自体は保存しません。</div>
+        <div data-device-ai-provider="openrouter">
+          <label class="gb-field-row">
+            <span class="gb-label">OpenRouter APIキー</span>
+            <input id="modal-openrouter-key" type="password" autocomplete="new-password" class="gb-input">
+          </label>
+          <div class="gb-field-row">
+            ${window.MeldexOpenRouter?.available() ? `<button type="button" class="gb-btn gb-btn-sm" data-openrouter-connect data-action="MeldexOpenRouter.connect(this)">OpenRouterで接続</button>` : ''}
+            <button type="button" class="gb-btn gb-btn-sm" data-device-ai-remove hidden data-action="MeldexLlmKeys.removeDeviceKey(this)">OpenRouterの接続を解除</button>
+            <span data-device-ai-status role="status"></span>
+          </div>
+          <div class="gb-section-desc">無料モデルでテキストチャットを使えます。接続はこのタブを開いている間だけ有効です。再読み込み後は再接続してください。送信内容はOpenRouterと応答するモデルの提供元へ送られます。</div>
+        </div>
+        <div data-device-ai-provider="groq">
+          <label class="gb-field-row">
+            <span class="gb-label">Groq APIキー</span>
+            <input id="modal-groq-key" type="password" autocomplete="new-password" class="gb-input">
+          </label>
+          <div class="gb-field-row">
+            <button type="button" class="gb-btn gb-btn-sm" data-device-ai-remove hidden data-action="MeldexLlmKeys.removeDeviceKey(this)">Groqの接続を解除</button>
+            <span data-device-ai-status role="status"></span>
+          </div>
+        </div>
+        <div class="gb-section-desc">Groqの利用枠と課金は、登録したAPIキーの契約に従います。Groqのキーはこの端末に保存されます。</div>
         <div class="gb-section-desc" style="margin-top:10px;">
           AIへの送信について: 返答を作るため、チャット本文や必要なMeldex内の情報を、選んだAI会社のサーバーへ送ることがあります。${fieldHelp('OpenAI/Claudeは、あなたが同意しない限りAIの学習に使いません。Geminiの無料枠では、Googleの改善や人による確認に使われる場合があります')}
         </div>
@@ -694,14 +717,27 @@ async function showSettingsModal(opts) {
           <button type="button" class="gb-btn gb-btn-sm" role="link" data-e2e-id="settings-llm-openai-api-key-link" data-action="openExternalBrowserUrl" data-args='["${MELDEX_LLM_API_KEY_URLS.openai}"]'>${lucide('externalLink',14)} OpenAI APIキーを取得</button>
           <button type="button" class="gb-btn gb-btn-sm" role="link" data-e2e-id="settings-llm-anthropic-api-key-link" data-action="openExternalBrowserUrl" data-args='["${MELDEX_LLM_API_KEY_URLS.anthropic}"]'>${lucide('externalLink',14)} Claude APIキーを取得</button>
           <button type="button" class="gb-btn gb-btn-sm" role="link" data-e2e-id="settings-llm-gemini-api-key-link" data-action="openExternalBrowserUrl" data-args='["${MELDEX_LLM_API_KEY_URLS.gemini}"]'>${lucide('externalLink',14)} Gemini APIキーを取得</button>
+          <button type="button" class="gb-btn gb-btn-sm" role="link" data-action="openExternalBrowserUrl" data-args='["https://console.groq.com/keys"]'>${lucide('externalLink',14)} Groq APIキーを取得</button>
+          <button type="button" class="gb-btn gb-btn-sm" role="link" data-action="openExternalBrowserUrl" data-args='["https://openrouter.ai/settings/keys"]'>${lucide('externalLink',14)} OpenRouter APIキーを取得</button>
         </div>
       </section>
-      <section class="gb-section gb-section--boxed">
-        <div class="gb-section-title">${lucide('server',14)} ローカルLLM ${fieldHelp('Ollama / LM Studio などのOpenAI互換ローカルサーバーを使います。APIキーは使わず、接続先はこのPC内だけに制限されます')}</div>
+      <section class="gb-section gb-section--boxed" data-settings-view="local-llm">
+        <div class="gb-section-title">${lucide('server',14)} ローカルLLM</div>
         <label class="gb-field-row">
           <span class="gb-label" style="min-width:140px;">接続先URL</span>
-          <input id="modal-local-llm-base-url" type="text" class="gb-input" style="flex:1;min-width:220px;" value="${esc(localStorage.getItem('chat-local-llm-base-url') || 'http://127.0.0.1:11434/v1')}" placeholder="http://127.0.0.1:11434/v1">
+          <input id="modal-local-llm-base-url" type="text" list="modal-local-llm-urls" autocomplete="off" class="gb-input" style="flex:1;min-width:220px;" value="${esc(chatLocalLlmBaseUrl())}" placeholder="http://127.0.0.1:11434/v1">
         </label>
+        <datalist id="modal-local-llm-urls">
+          <option value="http://127.0.0.1:1234/v1">LM Studio</option>
+          <option value="http://127.0.0.1:8080/v1">Strata</option>
+          <option value="http://127.0.0.1:11434/v1">Ollama</option>
+          ${chatLocalLlmKnownUrls().map(url => `<option value="${esc(url)}"></option>`).join('')}
+        </datalist>
+        <label class="gb-field-row">
+          <span class="gb-label" style="min-width:140px;">APIキー ${fieldHelp('接続先ごとにこのPCの資格情報ストアへ保存します。空欄なら保存済みのキーを使います。LAN上のサーバーにはプライベートIPv4とAPIキーを指定してください。')}</span>
+          <input id="modal-local-llm-token" type="password" autocomplete="new-password" maxlength="2048" class="gb-input" style="flex:1;min-width:220px;">
+        </label>
+        <div class="gb-section-desc">LM StudioまたはStrataが表示する接続先を /v1 付きで指定します。LAN接続は信頼できるネットワークで使ってください。</div>
         <label class="gb-field-row">
           <span class="gb-label" style="min-width:140px;">既定モデル</span>
           <input id="modal-local-llm-model" type="text" class="gb-input" style="flex:1;min-width:220px;" value="${esc(localStorage.getItem('chat-local-llm-model') || localStorage.getItem('chat-model:local_llm') || 'llama3.1')}" placeholder="llama3.1">
@@ -1342,6 +1378,7 @@ async function showSettingsModal(opts) {
     _openSettingsSection(defaultSettingsTab, o, { forcePage: true });
   }
   if (typeof _syncSettingsModalOverlayForPanel === 'function') _syncSettingsModalOverlayForPanel(o, requestedPanel || defaultSettingsTab);
+  window.MeldexLlmKeys?.refreshDeviceSettings?.(o);
 }
 
 async function loadStorageInfoForSettings() {
@@ -1763,7 +1800,11 @@ async function _loadAutostartStateForSettings() {
       if (section) section.hidden = true;
       return;
     }
-    if (cb) cb.checked = !!res.enabled || (!!res.setupRequired && !!res.recommendedEnabled);
+    if (cb) {
+      cb.checked = !!res.enabled || (!!res.setupRequired && !!res.recommendedEnabled);
+      cb.dataset.autostartLoaded = '1';
+      cb.disabled = false;
+    }
     if (status) {
       if (res.setupRequired) status.textContent = '初回設定です。オンのまま保存すると、次回のOS起動時から常駐を開始します。';
       else if (res.enabled && res.verified === false) status.textContent = '登録を確認できません。オンのまま保存して修復してください。';

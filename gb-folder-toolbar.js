@@ -391,9 +391,13 @@
 
   function _folderToolbarScheduleUpdate() {
     if (_folderToolbarUpdateRaf) return;
-    _folderToolbarUpdateRaf = requestAnimationFrame(() => {
+    const update = () => {
       _folderToolbarUpdateRaf = 0;
       updateFolderToolbarActions();
+    };
+    _folderToolbarUpdateRaf = requestAnimationFrame(() => {
+      if (typeof MeldexDnD !== 'undefined') MeldexDnD.afterDrag(update);
+      else update();
     });
   }
 

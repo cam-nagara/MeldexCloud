@@ -3,7 +3,11 @@
         model: streamModel || undefined,
         ...(_chatIsLocalLlmProvider(streamProvider)
           ? { local_llm: typeof chatLocalLlmSettings === 'function' ? chatLocalLlmSettings() : {} }
-          : { client_api_keys: typeof _chatClientApiKeysForRequest === 'function' ? await _chatClientApiKeysForRequest() : {} }),
+          : window.MeldexLlmKeys?.isDeviceOnlyProvider?.(streamProvider)
+            ? (window.MeldexRuntimeAdapter?.isBrowserDataMode?.() ? {} : {
+                external_api_key: await window.MeldexLlmKeys.getForProvider(streamProvider),
+              })
+            : { client_api_keys: typeof _chatClientApiKeysForRequest === 'function' ? await _chatClientApiKeysForRequest() : {} }),
         messages: _ensureChatMessageIds(streamMessages),
         system_prompt: streamSystemPrompt,
         session_id: streamSessionId,
@@ -124,6 +128,18 @@
               catch (error) { showStatus('AIの変更を画面へ反映できませんでした: ' + (error?.message || error), true); }
             }
           } else if (data.type === 'tool_result') {
+            if (data.name === 'load_skill') {
+              try {
+                const skill = typeof data.result === 'string' ? JSON.parse(data.result) : data.result;
+                if (skill?.ok && skill.content && skill.source_folder && skill.path) {
+                  responseCitations.push({ source: 'skill', title: skill.name, path: skill.path,
+                    source_folder: skill.source_folder, workspace_id: streamWorkspaceId });
+                }
+              } catch {}
+            } else if (['create_skill', 'update_skill'].includes(data.name)) {
+              window.GBChatSkillPicker?.invalidate?.();
+              window.GBChatSkills?.refresh?.();
+            }
             responseToolEvents.push({ name: String(data.name || ''), result: data.result == null ? '' : String(data.result) });
             const toolDivs = activityLog.querySelectorAll('.chat-tool-use');
             const last = toolDivs[toolDivs.length - 1];
@@ -177,7 +193,10 @@
       }
       if (assistantDiv && typeof _chatRenderThinking === 'function') _chatRenderThinking(assistantDiv, responseThinking);
       const assistantMessage = { role: 'assistant', content: fullText || '[コード実行結果]', msg_id: assistantMessageId, provider: streamProvider, model: streamModel, ...streamReasoningRecord, timestamp: assistantTimestamp || _chatLocalTimestamp() };
-      if (responseCitations.length > 0) assistantMessage.citations = responseCitations;
+      if (responseCitations.length > 0) {
+        assistantMessage.citations = responseCitations;
+        if (assistantDiv) window._chatRenderCitations?.(assistantDiv, responseCitations);
+      }
       if (responseUsage) assistantMessage.usage = responseUsage;
       if (responseCodeExecBlocks.length > 0) assistantMessage.code_exec_blocks = responseCodeExecBlocks;
       if (responseThinking.trim()) assistantMessage.thinking = responseThinking;
@@ -210,7 +229,10 @@
       else if (assistantDiv) assistantDiv.textContent = abortedText;
       if (assistantDiv && typeof _chatRenderThinking === 'function') _chatRenderThinking(assistantDiv, responseThinking);
       const assistantMessage = { role: 'assistant', content: abortedText, msg_id: assistantMessageId, provider: streamProvider, model: streamModel, ...streamReasoningRecord, timestamp: assistantTimestamp || _chatLocalTimestamp(), aborted: true };
-      if (responseCitations.length > 0) assistantMessage.citations = responseCitations;
+      if (responseCitations.length > 0) {
+        assistantMessage.citations = responseCitations;
+        if (assistantDiv) window._chatRenderCitations?.(assistantDiv, responseCitations);
+      }
       if (responseUsage) assistantMessage.usage = responseUsage;
       if (responseCodeExecBlocks.length > 0) assistantMessage.code_exec_blocks = responseCodeExecBlocks;
       if (responseThinking.trim()) assistantMessage.thinking = responseThinking;

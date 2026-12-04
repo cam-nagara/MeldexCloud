@@ -564,6 +564,7 @@
     const listings = new Map();
     const notes = [];
     const waits = new Map();
+    const requests = [];
     let current = null;
     let ticker = null;
     const trace = {
@@ -588,6 +589,11 @@
       failure: function (route, path, status, detail) {
         if (finished || failures.length >= 12) return;
         failures.push({ route: String(route || ''), path: String(path || ''), status: status, detail: String(detail || '').slice(0, 160) });
+      },
+      // 通信1回ごとの行き先と呼び出し元（多い順に記録へ載せる。経過時間つきの一覧は lastRequests() で読める）
+      request: function (route, path, caller) {
+        if (finished || requests.length >= 400) return;
+        requests.push({ at: Math.round(now() - startedAt), route: String(route || ''), path: String(path || ''), caller: String(caller || '') });
       },
       note: function (line) { if (!finished && notes.length < 12) notes.push(String(line || '')); },
       // デスクトップ版の本体が返した段階の時間を、そのファイルの行として足す
@@ -650,6 +656,18 @@
         failures.forEach(function (item) {
           lines.push(`断られた通信: ${item.route} ${item.path || '（場所なし）'}（${item.status || '応答なし'} ${item.detail}）`);
         });
+        const repeated = new Map();
+        requests.forEach(function (item) {
+          const key = `${item.route} ${item.path.split('/').slice(-2).join('/')}`;
+          const row = repeated.get(key) || { count: 0, caller: item.caller };
+          row.count += 1;
+          repeated.set(key, row);
+        });
+        Array.from(repeated.entries()).filter(function (pair) { return pair[1].count >= 2; })
+          .sort(function (a, b) { return b[1].count - a[1].count; }).slice(0, 5).forEach(function (pair) {
+            lines.push(`同じ通信を繰り返した: ${pair[0]} ${pair[1].count}回${pair[1].caller ? `・呼び出し元 ${pair[1].caller}` : ''}`);
+          });
+        lastRequests = requests.slice();
         if (slowest) {
           const answer = slowest.status === null ? '' : `（応答 ${slowest.status || 'なし'}）`;
           lines.push(`一番長い通信: ${slowest.route} ${seconds(slowest.ms)}${answer}`);
@@ -747,17 +765,25 @@
   }
 
   // 呼び出し元を、接続部品・記録部品の外の関数名3つまでで表す（ファイルの場所や中身は含めない）。
-  const OWN_FRAMES = /gb-dropbox-auth|gb-operation-progress|MeldexIntakeTrace|noteListing|_noteFolderListing|apiRpc|_rpc\b|Promise|new Promise/;
+  const OWN_FRAMES = /gb-dropbox-auth|gb-operation-progress|MeldexIntakeTrace|noteListing|noteRequest|_noteFolderListing|apiRpc|apiContent|_rpc\b|_content\b|Promise|new Promise/;
   function callerOf(stack) {
     const names = [];
     String(stack || '').split(/\r?\n/).slice(1).forEach(function (line) {
-      if (names.length >= 3 || OWN_FRAMES.test(line)) return;
+      if (names.length >= 5 || OWN_FRAMES.test(line)) return;
       const match = line.match(/at (?:async )?([^\s(]+) \(/);
       if (!match) return;
       const name = match[1].replace(/^Object\./, '');
       if (name && name.charAt(0) !== '<' && names[names.length - 1] !== name) names.push(name);
     });
     return names.join(' ← ');
+  }
+
+  let lastRequests = [];
+  // Dropboxへ通信するたびに接続部品が呼ぶ（記録中だけ。呼び出し元を残す）。
+  function noteRequest(route, path) {
+    if (!active.size) return;
+    const caller = callerOf(new Error().stack);
+    active.forEach(function (trace) { trace.request(route, path, caller); });
   }
 
   // Dropboxの一覧（続きを含む）を読むたびに接続部品が呼ぶ（取り込み中だけ記録する）。
@@ -794,5 +820,6 @@
   }
 
   window.MeldexIntakeTrace = { begin: begin, fileStages: fileStages, noteFailure: noteFailure, noteListing: noteListing, noteServerResults: noteServerResults, noteWait: noteWait,
+    noteRequest: noteRequest, lastRequests: function () { return lastRequests.slice(); },
     isActive: function () { return active.size > 0; } };
 })();

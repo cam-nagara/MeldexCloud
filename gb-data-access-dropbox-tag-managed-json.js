@@ -229,7 +229,7 @@
   }
 
   async function writeMovedAssignments(provider, events, updater) {
-    if (!events.length || events.some(event => event.action !== 'move' || event.isFolder
+    if (!events.length || events.some(event => !['move', 'rename'].includes(event.action) || event.isFolder
         || !/^id:[A-Za-z0-9_-]+$/.test(String(event.providerId || '')))) return false;
     const scoped = await activeAssignmentLedger(provider);
     if (!scoped) return false;

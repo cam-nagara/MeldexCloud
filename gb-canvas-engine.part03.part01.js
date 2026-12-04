@@ -903,6 +903,7 @@ function bdSelectConnection(connId) {
 
 // --- 編集 ---
 function bdEditNode(id) {
+  if (bdDropboxReadOnly()) return;
   const n = bd.nodes.find(v=>v.id===id); if (!n) return;
   bdSelect(id); bd.editing = id;
   const el = document.getElementById('bdn-'+id); if (!el) return;

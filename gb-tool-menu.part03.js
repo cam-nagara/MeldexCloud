@@ -1,5 +1,5 @@
-/* gb-tool-menu.part03.js: 辞書ファイルの出力の補助（読みの状態の判定・出力対象の絞り込み・状態選択ダイアログ）。
- * part02.js が1000行を超えたため分けた（2026-12-01。動作は変えない）。出力の入口は part01.js の辞書出力。 */
+/* gb-tool-menu.part03.js: 辞書ファイルの出力と状態選択ダイアログ。
+ * part02.js が1000行を超えたため分けた（2026-12-01。動作は変えない）。 */
 
 function _dictReadingStatus(status) {
   const normalized = String(status || '').trim();
@@ -174,4 +174,84 @@ function _showDictStatusDialog(statuses, summary, options = {}) {
   updateState();
   modalApi.open();
   });
+}
+
+let _dictExportInProgress = false;
+async function _exportDictFile(options = {}) {
+  if (_dictExportInProgress) {
+    showStatus('辞書を準備しています。しばらくお待ちください');
+    return;
+  }
+  _dictExportInProgress = true;
+  try {
+    const fetchProgress = window.MeldexOperationProgress?.begin?.({
+      kind: 'dictionary-export',
+      label: '辞書データを準備しています',
+      mode: 'indeterminate',
+      showInTray: true,
+      priority: 35,
+    });
+    if (!fetchProgress) showStatus('辞書を準備中…');
+    const work = typeof getWorkFolder === 'function' ? getWorkFolder() : '';
+    // 辞書ファイルは追加したばかりのふりがなも含めて書く（自動リンク用の速い経路は古い写しを返すことがある）。
+    const url = '/link-dict?fresh=1' + (work ? '&work=' + encodeURIComponent(work) : '');
+    let data;
+    try {
+      data = await apiFetch(url, { timeoutMs: 120000 });
+      fetchProgress?.succeed?.({ summary: '辞書データを準備しました' });
+    } catch (error) {
+      const message = `辞書データの取得に失敗しました: ${error?.message || '通信エラー'}`;
+      if (fetchProgress) fetchProgress.fail({ error: message });
+      else showStatus(message, true);
+      return;
+    }
+    const entries = Array.isArray(data?.entries) ? data.entries : [];
+    const prepared = _prepareDictExport(entries, new Set());
+    if (prepared.statuses.length === 0) {
+      showStatus('ルビ付きトピックがありません', true);
+      return;
+    }
+    const STATUS_ORDER = ['採用', '掲載済み', '連載中', '確定', '案', '草稿', '保留', 'ボツ', '(未設定)'];
+    const present = prepared.statuses.sort((a, b) => {
+      const ia = STATUS_ORDER.indexOf(a), ib = STATUS_ORDER.indexOf(b);
+      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+    });
+    const allowed = await _showDictStatusDialog(present, prepared, options);
+    if (!allowed) {
+      showStatus('辞書出力をキャンセルしました');
+      return;
+    }
+    let output;
+    try {
+      output = _prepareDictExport(entries, allowed);
+    } catch (error) {
+      showStatus(`辞書データの生成に失敗しました: ${error?.message || 'データ形式エラー'}`, true);
+      return;
+    }
+    if (output.lines.length === 0) {
+      showStatus('選択したステータスの辞書項目がありません', true);
+      return;
+    }
+    if (typeof MeldexExportSave === 'undefined' || typeof MeldexExportSave.saveText !== 'function') {
+      showStatus('保存ダイアログを初期化できませんでした', true);
+      return;
+    }
+    const excluded = [];
+    if (output.withoutReading) excluded.push(`ルビなし${output.withoutReading}件`);
+    if (output.duplicateCount) excluded.push(`重複${output.duplicateCount}件`);
+    await MeldexExportSave.saveText(output.lines.join('\n'), {
+        filename: (work ? work.replace(/[\\/]/g, '_') + '_' : '') + 'dictionary.txt',
+        extension: '.txt',
+        dialogTitle: '辞書ファイルを書き出し',
+        filetypes: [['テキストファイル', '*.txt'], ['すべてのファイル', '*.*']],
+        bom: true,
+        okMessage: `${output.lines.length}件の辞書項目を出力しました${excluded.length ? `（${excluded.join('、')}を除外）` : ''}`,
+        cancelMessage: '辞書ファイルの保存をキャンセルしました',
+        errorMessage: '辞書ファイルの保存に失敗しました',
+    });
+  } catch (error) {
+    showStatus(`辞書ファイルの出力に失敗しました: ${error?.message || '不明なエラー'}`, true);
+  } finally {
+    _dictExportInProgress = false;
+  }
 }

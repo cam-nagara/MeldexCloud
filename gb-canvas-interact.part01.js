@@ -606,6 +606,10 @@ function bdInitInteraction(root) {
     }
 
     const nodeEl = e.target.closest('.bd-node');
+    if (e.button === 0 && bdDropboxReadOnly()) {
+      if (nodeEl) bdSelect(nodeEl.id.replace('bdn-', ''));
+      return;
+    }
     const isResize = e.target.classList.contains('bd-resize');
     const resizeNodeId = isResize ? (e.target.dataset.nodeId || '') : '';
     const resizeNodeEl = (!nodeEl && resizeNodeId) ? document.getElementById('bdn-' + resizeNodeId) : nodeEl;

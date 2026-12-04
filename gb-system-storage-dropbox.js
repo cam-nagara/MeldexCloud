@@ -1,49 +1,11 @@
 /* gb-system-storage-dropbox.js
- *
- * Dropbox個人領域/共有ワークスペース向け管理領域アダプター(ブラウザ側。
- * 固有形式付随物廃止・管理データ一元化計画 Phase 1b)。
- *
- * 計画書: app/docs/proprietary-format-sidecar-cleanup-plan-2026-07-31.md (§4.1・§4.3)
- * 契約: gb-system-storage.js(window.MeldexSystemStorage)
- * 対応するPython側: meldex_system_storage_dropbox.py(サーバー経由。PC本体はDropbox
- * デスクトップアプリが同期済みのローカルフォルダをファイルシステム経由で読み書きする)
- *
- * ## 保存先
- *
- * - 個人: /MeldexSettings/system/v1 (Dropboxアカウントの home namespace 直下)
- * - 共有ワークスペース: <ワークスペース>/MeldexShare/system/v1
- *
- * Phase 1aと同じパス規約。ただし本モジュールは「ブラウザから直接Dropbox Web API
- * を呼ぶ」経路(Phase 0監査ノート§1.1 系統D)であり、Python版のような
- * 「ローカル同期フォルダ経由」ではない。
- *
- * ## 既存基盤の再利用（新しい認証経路を作らない）
- * - HTTP: MeldexDropboxAuth.apiRpc / apiContent（トークン・401再試行も委任）。
- * - 個人ルート: MeldexSourceFolderRegistry.getSettingsPath()（既定 /MeldexSettings）。
- * - 共有名: MeldexWorkspaceSharedLedger.WORKSPACE_SHARE_DIR（既定 MeldexShare）。
- * - パス整形: Registryの非公開実装へ依存せず、gb-workspace-ledger-io.jsと同じ方針で保持。
- *
- * ## revisionについて(重要)
- *
- * 真のDropbox rev(Web APIが発行する不透明文字列)をそのまま
- * expected_revision/revision として使う(meldex_system_storage_dropbox.py の
- * モジュールdocstringと同じ設計判断)。ただし「ファイルの中身に書き込む
- * revisionフィールド」と「実際にCAS判定へ使うrevision」は別の値になる
- * (鶏と卵の問題): Dropboxのrevはアップロードが成功して初めてサーバーから
- * 返るため、アップロードするJSON本文自身に「これからアップロードされる
- * rev」を事前に書き込むことはできない。そのため:
- *
- * - 書き込むJSON本文の meldex_system_storage.revision には
- *   「書込直前に確認した現在のrev(または空文字)」を参考情報として入れる。
- * - 実際のCAS判定・戻り値の revision は、常にDropbox APIのレスポンス
- *   メタデータ(get_metadata / upload / download の `.rev`)から取得し、
- *   JSON本文に書かれた値は信用しない。
- *
- * ## オフライン時の送信待ち
- *
- * save() は成功/失敗を返し、黙って保留しない。送信待ちは saveWithOfflineQueue() を明示する。
- * standalone-offline-outbox.js は apiPost/apiPut を横取りするため転用せず、
- * localStorageの上限付き再試行キューを使う。無制限の再試行はしない。
+ * gb-system-storage.js の管理データ契約を Dropbox Web API で実装する。
+ * 保存先は個人の /MeldexSettings/system/v1 と共有ワークスペースの MeldexShare/system/v1。
+ * 管理ルートは既存レジストリ、認証は MeldexDropboxAuth に委ねる。
+ * CAS と戻り値には Dropbox の応答メタデータの rev を使う。
+ * JSON 本文の revision は書込直前の参考値で、保存後の版の証明には使わない。
+ * オフラインでの保留は saveWithOfflineQueue() を明示した場合だけ行う。
+ * パス規約は meldex_system_storage_dropbox.py と共通。
  */
 (function () {
   'use strict';
@@ -218,14 +180,14 @@
     return { path, namespaceKind: _normalizeNamespaceKind(namespaceKind) };
   }
 
-  async function _rpc(route, body, namespaceKind, contextPath) {
+  async function _rpc(route, body, namespaceKind, contextPath, expectedAccountId) {
     const auth = window.MeldexDropboxAuth;
     if (!auth || typeof auth.apiRpc !== 'function') {
       throw new (_contract().SystemStorageError)('Dropboxへ接続してください');
     }
     const location = await _resolveApiLocation(body?.path || contextPath, namespaceKind);
     return auth.apiRpc(route, body?.path ? { ...body, path: location.path } : body, {
-      namespaceKind: location.namespaceKind,
+      namespaceKind: location.namespaceKind, expectedAccountId,
     });
   }
 
@@ -260,31 +222,27 @@
   }
 
   const _VERIFIED_FOLDERS = new Set();
+  const _verifiedFolderKey = (path, namespace, account) => `${account || ''}|${namespace || ''}|${path.toLowerCase()}`;
 
-  async function _ensureFolder(dropboxPath, namespaceKind) {
+  async function _ensureFolder(dropboxPath, namespaceKind, expectedAccountId) {
     const normalized = _normalizeDropboxPath(dropboxPath);
-    if (!normalized || normalized === '/') return true;
-    // 一度フォルダだと確認できた場所は、この画面を開いている間は確認し直さない。
-    // 管理データを1件保存するたびに2回ずつ確認の通信が走っていた。確認後に外部で
-    // 消されていても、Dropboxのアップロードは親フォルダを自動で作るので保存は成立する。
-    const verifiedKey = `${namespaceKind || ''}|${normalized.toLowerCase()}`;
-    if (_VERIFIED_FOLDERS.has(verifiedKey)) return true;
-    // Existing management folders are the normal case. Do not create them on
-    // every save: Dropbox reports an HTTP 409 even though nothing is wrong.
+    if (!normalized || normalized === '/') return false;
+    const verifiedKey = _verifiedFolderKey(normalized, namespaceKind, expectedAccountId);
+    if (_VERIFIED_FOLDERS.has(verifiedKey)) return false;
     try {
       const meta = await _rpc('files/get_metadata', {
         path: normalized, include_deleted: false, include_has_explicit_shared_members: false,
-      }, namespaceKind);
+      }, namespaceKind, null, expectedAccountId);
       if (meta?.['.tag'] === 'folder') {
         _VERIFIED_FOLDERS.add(verifiedKey);
-        return true;
+        return false;
       }
       throw new (_contract().SystemStorageError)(`${normalized} はDropbox上でフォルダではありません`);
     } catch (err) {
       if (!_isNotFoundError(err)) throw err;
     }
     try {
-      await _rpc('files/create_folder_v2', { path: normalized, autorename: false }, namespaceKind);
+      await _rpc('files/create_folder_v2', { path: normalized, autorename: false }, namespaceKind, null, expectedAccountId);
       _VERIFIED_FOLDERS.add(verifiedKey);
       return true;
     } catch (err) {
@@ -293,9 +251,9 @@
       try {
         meta = await _rpc('files/get_metadata', {
           path: normalized, include_deleted: false, include_has_explicit_shared_members: false,
-        }, namespaceKind);
+        }, namespaceKind, null, expectedAccountId);
       } catch { /* メタデータ取得も失敗した場合は直前の create_folder_v2 のエラーをそのまま投げる */ }
-      if (meta && meta['.tag'] === 'folder') return true;
+      if (meta?.['.tag'] === 'folder') { _VERIFIED_FOLDERS.add(verifiedKey); return false; }
       if (meta) throw new (_contract().SystemStorageError)(`${normalized} はDropbox上でフォルダではありません`);
       throw err;
     }
@@ -514,9 +472,12 @@
       const contract = _contract();
       const docId = contract.sanitizeDocumentId(documentId);
       const account = options?.expectedAccountId || await _envelopeCacheAccount();
-      const record = await (options?.fresh
+      const reading = options?.fresh
         ? this._readExisting(kind, docId, account)
-        : this._loadDirect(kind, docId, account));
+        : this._loadDirect(kind, docId, account);
+      const prepare = options?.prepareMoveJournal && options.expectedAccountId && docId === 'cloud-file-moves'
+        && kind === contract.SystemStorageKind.BATCH_FILE_OPERATIONS;
+      const [record] = await Promise.all([reading, prepare && this._prepareMoveJournalFolder(kind, account)]);
       if (record) {
         this._loadedWriteBases.set(record, {
           kind, documentId: docId, account,
@@ -525,11 +486,35 @@
       }
       return record;
     }
-    async _listFolderEntries(folderPath, { reuseRecent = false } = {}) {
-      // A direct, authorized listing supplies both contents and existence.
-      // Only the quota estimate may reuse a recent listing.
+    async _prepareMoveJournalFolder(kind, account) {
+      const folder = this._folderFor(kind);
+      const folderKey = _verifiedFolderKey(folder, this._namespaceKind, account);
+      if (_VERIFIED_FOLDERS.has(folderKey)) return;
+      const list = () => this._listFolderEntries(folder, { expectedAccountId: account });
+      let entries;
+      try { entries = await list(); }
+      catch (error) {
+        if (!_isNotFoundError(error)) throw error;
+        await this._assertCompatibilityWriteAllowed(kind);
+        try {
+          await _rpc('files/create_folder_v2', { path: folder, autorename: false }, this._namespaceKind, null, account);
+          entries = [];
+        } catch (createError) {
+          if (_isNotFoundError(createError)) {
+            await _ensureFolder(this._managementRoot, this._namespaceKind, account);
+            if (await _ensureFolder(folder, this._namespaceKind, account)) entries = [];
+          } else if (!_isConflictError(createError)) throw createError;
+          if (!entries) entries = await list();
+        }
+      }
+      _contract().quotaTotals.write(folderKey, entries);
+      _VERIFIED_FOLDERS.add(folderKey);
+      _VERIFIED_FOLDERS.add(_verifiedFolderKey(this._managementRoot, this._namespaceKind, account));
+    }
+    async _listFolderEntries(folderPath, { reuseRecent = false, expectedAccountId } = {}) {
+      // Only quota estimates may reuse a recent listing.
       const auth = window.MeldexDropboxAuth;
-      if (typeof auth?.readFolderEntries === 'function') {
+      if (!expectedAccountId && typeof auth?.readFolderEntries === 'function') {
         const location = await _resolveApiLocation(folderPath, this._namespaceKind);
         const opts = { namespaceKind: location.namespaceKind, freshMissingCheck: !reuseRecent, directFolderRead: true };
         try { return [...(await auth.readFolderEntries(location.path, opts)).values()]; }
@@ -541,21 +526,26 @@
       const entries = [];
       let payload;
       try {
-        payload = await _rpc('files/list_folder', { path: folderPath, recursive: false }, this._namespaceKind);
+        payload = await _rpc('files/list_folder', { path: folderPath, recursive: false }, this._namespaceKind, null, expectedAccountId);
       } catch (err) {
-        if (_isNotFoundError(err)) return [];
+        if (!expectedAccountId && _isNotFoundError(err)) return [];
         throw err;
       }
       entries.push(...(payload.entries || []));
       while (payload.has_more) {
-        payload = await _rpc('files/list_folder/continue', { cursor: payload.cursor }, this._namespaceKind, folderPath);
+        payload = await _rpc('files/list_folder/continue', { cursor: payload.cursor }, this._namespaceKind, folderPath, expectedAccountId);
         entries.push(...(payload.entries || []));
       }
       return entries;
     }
     async listDocuments(kind, options) {
       const contract = _contract(), prefix = String(options?.documentIdPrefix || ''); // 契約側の説明を参照
-      const entries = await this._listFolderEntries(this._folderFor(kind));
+      const quotaKey = contract.retentionPolicyFor(kind).maxTotalBytes != null ? await this._quotaTotalsKey(kind) : null;
+      const folder = this._folderFor(kind);
+      if (options?.prepareWrite) await _ensureFolder(this._managementRoot, this._namespaceKind, options.expectedAccountId);
+      const created = options?.prepareWrite && await _ensureFolder(folder, this._namespaceKind, options.expectedAccountId);
+      const entries = created ? [] : await this._listFolderEntries(folder);
+      if (quotaKey) contract.quotaTotals.write(quotaKey, entries);
       const documents = [];
       for (const entry of entries) {
         if (entry['.tag'] !== 'file' || !/\.json$/i.test(entry.name || '') || (prefix && !String(entry.name).startsWith(prefix))) continue;
@@ -567,8 +557,7 @@
         }
         documents.push({ documentId, rev: String(entry.rev || '') });
       }
-      // 1件ずつ順番に読むと件数ぶんの通信待ちが直列に積み上がる（保存のたびに呼ばれる）。
-      // 読み取りだけなので並行して取得し、結果は一覧の並び順のまま返す。
+      // 文書を並行して読み、結果は一覧順で返す。
       // さらに、一覧が返す版番号（rev）が前回読んだ時と同じファイルは内容も同じなので、
       // 読み直さずに覚えている内容から組み立てる。編集履歴のように増え続けるデータでも、
       // 保存のたびに全件を読み直さずに済む（新しく増えた・変わった分だけ通信する）。
@@ -627,7 +616,7 @@
         payload = await _rpc('files/list_folder/continue', { cursor: String(opts.cursor) }, this._namespaceKind, this._folderFor(kind));
       } else {
         payload = await _rpc('files/list_folder', {
-          path: this._folderFor(kind), recursive: false, limit,
+          path: this._folderFor(kind), recursive: false, limit, ...(opts.includeRemoved ? { include_deleted: true } : {}),
         }, this._namespaceKind).catch((error) => {
           if (_isNotFoundError(error)) return { entries: [], has_more: false, cursor: '' };
           throw error;
@@ -635,12 +624,12 @@
       }
       const entries = [];
       for (const entry of payload.entries || []) {
-        if (entry['.tag'] !== 'file' || !/\.json$/i.test(entry.name || '')) continue;
+        if ((entry['.tag'] !== 'file' && !(opts.includeRemoved && entry['.tag'] === 'deleted')) || !/\.json$/i.test(entry.name || '')) continue;
         const documentId = String(entry.name).slice(0, -5);
         try { contract.sanitizeDocumentId(documentId); } catch { continue; }
         entries.push({
           documentId, revision: String(entry.rev || ''), size: Number(entry.size || 0),
-          modified: String(entry.server_modified || entry.client_modified || ''),
+          modified: String(entry.server_modified || entry.client_modified || ''), ...(entry['.tag'] === 'deleted' ? { deleted: true } : {}),
         });
       }
       return {
@@ -651,8 +640,14 @@
     async documentCollectionGeneration(kind, options) {
       const contract = _contract();
       const excluded = new Set((options?.excludeDocumentIds || []).map(String));
+      const expectedAccountId = options?.reportMissing ? await _envelopeCacheAccount() : '';
+      const entries = await this._listFolderEntries(this._folderFor(kind), { expectedAccountId }).catch(error => {
+        if (expectedAccountId && _isNotFoundError(error)) return null;
+        throw error;
+      });
+      if (!entries) return { folderMissing: true, revision: await contract.computeRevision([]) };
       const headers = [];
-      for (const entry of await this._listFolderEntries(this._folderFor(kind))) {
+      for (const entry of entries) {
         if (entry['.tag'] !== 'file' || !/\.json$/i.test(entry.name || '')) continue;
         const documentId = String(entry.name).slice(0, -5);
         try { contract.sanitizeDocumentId(documentId); } catch { continue; }
@@ -661,20 +656,16 @@
       headers.sort((a, b) => a[0].localeCompare(b[0]));
       return contract.computeRevision(headers);
     }
-    async _totalBytesForKind(kind, excludeDocumentId) {
-      let entries;
-      try {
-        // The total is only a quota estimate: reuse the listing the save just fetched.
-        entries = await this._listFolderEntries(this._folderFor(kind), { reuseRecent: true });
-      } catch (err) {
-        if (_isNotFoundError(err)) return 0;
-        throw err;
-      }
-      const excludeName = excludeDocumentId ? `${excludeDocumentId}.json` : null;
-      return entries
-        .filter(entry => entry['.tag'] === 'file' && (!excludeName || entry.name !== excludeName))
-        .reduce((sum, entry) => sum + Number(entry.size || 0), 0);
+    async _quotaTotalsKey(kind) { return `${await _envelopeCacheAccount()}|${this._namespaceKind}|${this._folderFor(kind).toLowerCase()}`; }
+    async _totalBytesForKind(kind, excludeDocumentId, { fresh = false } = {}) {
+      const quota = _contract().quotaTotals, key = await this._quotaTotalsKey(kind);
+      let sizes = fresh ? null : quota.read(key);
+      if (!sizes) sizes = quota.write(key, await this._listFolderEntries(this._folderFor(kind), { reuseRecent: !fresh })
+        .catch(err => { if (_isNotFoundError(err)) return []; throw err; }));
+      return quota.total(sizes, excludeDocumentId ? `${excludeDocumentId}.json` : '');
     }
+    async _noteQuotaSize(kind, documentId, size) { // 目安の控えの失敗は保存結果を変えない
+      try { _contract().quotaTotals.note(await this._quotaTotalsKey(kind), `${documentId}.json`, size); } catch (_) {} }
     async _preserveConflictBackup(kind, documentId, attemptedPayload, existing, options) {
       const contract = _contract();
       const backupId = `${documentId}-conflict-${Math.random().toString(16).slice(2, 14)}${Date.now().toString(36)}`;
@@ -718,22 +709,21 @@
       await this._assertCompatibilityWriteAllowed(kind);
       const loadedBase = opts.baseRecord && this._loadedWriteBases.get(opts.baseRecord);
       if (opts.baseRecord) this._loadedWriteBases.delete(opts.baseRecord);
-      // load→更新→save の直列処理だけは、同じアダプタ・アカウントで取得した控えを再利用する。
-      // 外部更新は後段の Dropbox update(rev) が必ず検出し、競合時は従来の退避経路へ進む。
-      // 変更なし・初期設定は直前に読み直す。アカウント指定の控え利用は明示要求と同じ所有者に限定。
+      // 同じアダプタ・アカウントの控えを再利用し、Dropbox の版条件付き保存で外部更新を検出する。
       const canReuseBase = loadedBase?.account && loadedBase.kind === kind && loadedBase.documentId === docId
         && !initialSnapshot && (!opts.expectedAccountId || (opts.reuseLoadedBaseWithExpectedAccount === true
           && opts.expectedAccountId === loadedBase.account)) && expectedRevision === loadedBase.record.revision
         && loadedBase.account === await _envelopeCacheAccount()
         && contract.canonicalJsonStringify(loadedBase.record.payload) !== contract.canonicalJsonStringify(payload);
-      const existing = canReuseBase ? loadedBase.record : await this._readExisting(kind, docId, opts.expectedAccountId);
+      const missingKnown = !canReuseBase && !opts.baseRecord && opts.baseRecordMissing === true && expectedRevision === null && !initialSnapshot
+        && opts.reuseLoadedBaseWithExpectedAccount === true && !!opts.expectedAccountId && opts.expectedAccountId === await _envelopeCacheAccount();
+      const existing = canReuseBase ? loadedBase.record : (missingKnown ? null : await this._readExisting(kind, docId, opts.expectedAccountId));
       const currentRevision = existing ? existing.revision : null;
       const sameInitial = record => initialSnapshot && !opts.expectedAccountId && record
         && record.boundary === initialBoundary && record.createdAt === initialEpoch
         && contract.canonicalJsonStringify(record.payload) === contract.canonicalJsonStringify(payload);
       if (sameInitial(existing)) return existing;
-      // undefined は「CAS指定なし」。明示 null は「未作成を期待する
-      // create-only CAS」なので、既存レコードがあれば必ず競合にする。
+      // 明示した null は作成専用の条件で、既存の版とは一致しない。
       if (expectedRevision !== undefined && expectedRevision !== currentRevision) {
         const conflictBackupDocumentId = await this._preserveConflictBackup(kind, docId, payload, existing, opts);
         this._audit('warning', 'save_conflict', kind, docId, {
@@ -744,22 +734,16 @@
           kind, documentId: docId, expectedRevision, currentRevision, conflictBackupDocumentId,
         });
       }
-      // Account-bound writes retain the transport's explicit account check.
       if (!opts.expectedAccountId && existing
           && contract.canonicalJsonStringify(existing.payload) === contract.canonicalJsonStringify(payload)) {
         return existing;
       }
-      await _ensureFolder(this._managementRoot, this._namespaceKind);
-      await _ensureFolder(this._folderFor(kind), this._namespaceKind);
-
       const policy = contract.retentionPolicyFor(kind);
       const timestamp = initialSnapshot ? initialEpoch : contract.nowIso();
       const record = {
         kind,
         documentId: docId,
         schemaVersion: contract.CURRENT_SCHEMA_VERSION,
-        // 書込直前に確認できた現在のrev(参考情報。CAS判定・戻り値は常に
-        // Dropbox APIレスポンスの真のrevを使う。ファイル冒頭コメント参照)。
         revision: initialSnapshot ? await contract.computeRevision(payload) : (currentRevision || ''),
         payload,
         createdAt: existing ? existing.createdAt : timestamp,
@@ -770,19 +754,35 @@
       const bytes = new TextEncoder().encode(initialSnapshot
         ? contract.canonicalJsonStringify(envelope) : JSON.stringify(envelope, null, 2));
       contract.checkDocumentSizeQuota(kind, bytes.length, { policy });
-      const existingTotal = policy.maxTotalBytes == null ? 0 : await this._totalBytesForKind(kind, docId);
-      contract.checkTotalSizeQuota(kind, existingTotal, bytes.length, { policy });
-
+      const verifyQuota = async () => {
+        if (policy.maxTotalBytes == null) return;
+        try { contract.checkTotalSizeQuota(kind, await this._totalBytesForKind(kind, docId), bytes.length, { policy }); }
+        catch (_) { contract.checkTotalSizeQuota(kind, await this._totalBytesForKind(kind, docId, { fresh: true }), bytes.length, { policy }); }
+      };
+      const ensureFolders = () => _ensureFolder(this._managementRoot, this._namespaceKind, opts.expectedAccountId)
+        .then(() => _ensureFolder(this._folderFor(kind), this._namespaceKind, opts.expectedAccountId));
+      const deferFolderCreation = kind === contract.SystemStorageKind.FOLDER_ASSOCIATIONS
+        && opts.expectedAccountId && (missingKnown || canReuseBase);
+      await Promise.all([deferFolderCreation ? null : ensureFolders(), verifyQuota()]);
       const mode = currentRevision ? { '.tag': 'update', update: currentRevision } : 'add';
+      const upload = () => _content('files/upload', {
+        path, mode, autorename: false, mute: false, strict_conflict: true,
+      }, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: bytes,
+      }, this._namespaceKind, opts.expectedAccountId);
       let uploadMeta, uploadResponse;
       try {
-        const response = await _content('files/upload', {
-          path, mode, autorename: false, mute: false, strict_conflict: true,
-        }, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/octet-stream' },
-          body: bytes,
-        }, this._namespaceKind, opts.expectedAccountId);
+        const response = await upload().catch(async error => {
+          if (!deferFolderCreation || Number(error?.httpStatus ?? error?.status) !== 409
+              || !_isNotFoundError(error)) throw error;
+          await ensureFolders();
+          if (policy.maxTotalBytes != null) {
+            contract.checkTotalSizeQuota(kind, await this._totalBytesForKind(kind, docId, { fresh: true }), bytes.length, { policy });
+          }
+          return upload();
+        });
         uploadResponse = response;
         uploadMeta = await response.json();
       } catch (error) {
@@ -791,7 +791,6 @@
             const winner = await this._readExisting(kind, docId);
             if (sameInitial(winner)) return winner;
           }
-          // 事前確認とアップロードの間にDropbox側で更新された(実レース)。
           const refreshed = await _downloadEnvelope(path, this._namespaceKind, opts.expectedAccountId).catch(() => null);
           const conflictBackupDocumentId = await this._preserveConflictBackup(kind, docId, payload, existing, opts);
           const refreshedRevision = refreshed ? refreshed.rev : currentRevision;
@@ -808,10 +807,10 @@
           });
         }
         this._audit('error', 'save', kind, docId, { message: `書込に失敗しました: ${error && error.message}` });
-        // 失敗番号を保ち、権限不足や通信失敗を「未対応の操作」へ変換させない。
         throw Object.assign(new contract.SystemStorageWriteError(`管理データの書込に失敗しました: ${error && error.message}`), { status: error?.status || error?.status_code || error?.httpStatus });
       }
       record.revision = String((uploadMeta && uploadMeta.rev) || currentRevision || '');
+      await this._noteQuotaSize(kind, docId, Number(uploadMeta?.size) || bytes.length);
       if (kind === contract.SystemStorageKind.EDIT_LOCKS && uploadMeta?.rev) {
         // A later lease check still lists the directory afresh. It may reuse
         // these exact uploaded bytes only if that listing reports this rev.
@@ -834,6 +833,7 @@
       await this._assertCompatibilityWriteAllowed(kind);
       try {
         await _rpc('files/delete_v2', { path }, this._namespaceKind);
+        await this._noteQuotaSize(kind, docId, null);
         this._audit('info', 'delete', kind, docId, { message: '削除しました' });
         return true;
       } catch (error) {

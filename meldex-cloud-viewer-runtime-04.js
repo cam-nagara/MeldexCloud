@@ -682,7 +682,7 @@
     const items = Scene.getItems();
     const names = new Set(items.map(item => item.name));
     extraEntries = folderEntries.filter(entry => !names.has(entry.name));
-    const nextSignature = mode.value + ':' + (Scene.getDirection?.() || '') + ':' + first.value + ':' + Scene.getIndex() + ':' + items.map((item, index) => item.w + 'x' + item.h + (Scene.isPdfPageHidden(index) ? 'h' : '')).join(',') + ':' + extraEntries.length;
+    const nextSignature = mode.value + ':' + (Scene.getDirection?.() || '') + ':' + first.value + ':' + Scene.getIndex() + ':' + items.map((item, index) => item.w + 'x' + item.h + (item._viewerAspectHint > 1 ? 'p' : '') + (Scene.isPdfPageHidden(index) ? 'h' : '')).join(',') + ':' + extraEntries.length;
     if (source !== items || signature !== nextSignature) {
       source = items; signature = nextSignature;
       groups = []; indexRows = []; displayOrdinal = [];
@@ -743,6 +743,60 @@
     setThumbnailAspect(preview, canvas.width, canvas.height);
     preview.onclick = null;
     preview.replaceChildren(canvas);
+  }
+  // フォルダの画像の見開き: 寸法がまだ分からない画像は、縮小画像の縦横比を組み分けに使う（viewer-scene-utils の isPortrait）。
+  // 縦横比が新しく分かったら、少し待ってまとめて組み分けし直す（1枚ごとに並べ直さない）。
+  let regroupTimer = 0;
+  function noteAspectHint(item, width, height) {
+    if (!item || item.type !== 'image' || (item.w > 0 && item.h > 0) || !(width > 0 && height > 0)) return;
+    const hint = height / width;
+    if (item._viewerAspectHint === hint) return;
+    const changed = (item._viewerAspectHint > 1) !== (hint > 1);
+    item._viewerAspectHint = hint;
+    if (!changed || mode.value === 'single') return;
+    clearTimeout(regroupTimer);
+    regroupTimer = setTimeout(() => { regroupTimer = 0; if (visible) sync(); }, 120);
+  }
+  // 見開き表示では、見えている行の少し先まで縦横比だけを先に調べる（行が後から2枚組に変わって並びがずれるのを減らす）。
+  const hintQueue = new Set();
+  let hintWorkers = 0;
+  function prefetchAspectHints(fromRow, toRow) {
+    if (mode.value === 'single' || Scene.isPdf() || isEpub() || !source) return;
+    for (let row = Math.max(0, fromRow); row < Math.min(groups.length, toRow); row++) {
+      for (const n of groups[row] || []) {
+        const item = source[n];
+        if (item && item.type === 'image' && !(item.w > 0 && item.h > 0) && item._viewerAspectHint == null && item.path) hintQueue.add(item);
+      }
+    }
+    while (hintWorkers < 3 && hintQueue.size) {
+      hintWorkers++;
+      (async () => {
+        try {
+          while (hintQueue.size && visible) {
+            const item = hintQueue.values().next().value;
+            hintQueue.delete(item);
+            if (item._viewerAspectHint != null || (item.w > 0 && item.h > 0)) continue;
+            const thumbnail = window.MeldexStandaloneNative || /^(?:blob:|data:)/i.test(item.path || '') ? item.url
+              : '/api/thumbnail?path=' + encodeURIComponent(item.path) + '&size=160';
+            const known = thumbnailAspects.get(item.path || item.url || thumbnail);
+            if (known) { noteAspectHint(item, known[0], known[1]); continue; }
+            let url = thumbnailUrls.get(thumbnail);
+            if (!url) {
+              const info = await Promise.resolve(window.MeldexPwaFileUrl?.ensureDisplayUrl?.(thumbnail)).catch(() => null);
+              url = info?.url || thumbnail;
+              if (!/^blob:/i.test(url)) rememberThumbnail(thumbnailUrls, thumbnail, url);
+            }
+            const probe = new Image();
+            probe.decoding = 'async';
+            const ok = await new Promise(resolve => { probe.onload = () => resolve(true); probe.onerror = () => resolve(false); probe.src = url; });
+            if (ok && probe.naturalWidth > 0) {
+              rememberThumbnail(thumbnailAspects, item.path || item.url || thumbnail, [probe.naturalWidth, probe.naturalHeight]);
+              noteAspectHint(item, probe.naturalWidth, probe.naturalHeight);
+            } else item._viewerAspectHint = 0;
+          }
+        } finally { hintWorkers--; }
+      })();
+    }
   }
   function makeCell(index) {
     const item = source[index] || extraEntries[index - source.length];
@@ -812,7 +866,7 @@
       };
       const aspectKey = item.path || item.url || thumbnail;
       const knownAspect = thumbnailAspects.get(aspectKey);
-      if (knownAspect) setThumbnailAspect(preview, knownAspect[0], knownAspect[1]);
+      if (knownAspect) { setThumbnailAspect(preview, knownAspect[0], knownAspect[1]); if (!extra) noteAspectHint(item, knownAspect[0], knownAspect[1]); }
       else if (item.type === 'image' && item.w > 0 && item.h > 0) setThumbnailAspect(preview, item.w, item.h);
       const knownUrl = thumbnailUrls.get(thumbnail);
       if (knownUrl) image.src = knownUrl;
@@ -827,6 +881,7 @@
       image.onload = () => {
         if (image.naturalWidth > 0 && image.naturalHeight > 0) rememberThumbnail(thumbnailAspects, aspectKey, [image.naturalWidth, image.naturalHeight]);
         setThumbnailAspect(preview, image.naturalWidth, image.naturalHeight);
+        if (!extra) noteAspectHint(item, image.naturalWidth, image.naturalHeight);
       };
       image.onerror = () => item.type === 'video' ? startVideoPoster() : (preview.textContent = '画像');
       preview.appendChild(image);
@@ -874,31 +929,57 @@
     const begin = Math.max(0, Math.floor(scroll.scrollTop / rowHeight) - 1);
     const end = Math.min(groups.length, begin + Math.ceil(scroll.clientHeight / rowHeight) + 3);
     if (drawnVersion === version && drawnBegin === begin && drawnEnd === end) { pump(); return; }
+    // 内容が同じ（版が同じ）なら、描いてある行はそのまま使い、範囲から外れた行の削除と新しい行の追加だけを行う。
+    // 目次の幅を変える間（フィット時はサムネイルの高さも変わる）に全行を作り直すと、縮小画像が
+    // 読み込み直しになって点滅していた（2026-12-03）。行の位置は行の高さの変数で決まるので作り直しは要らない。
+    prefetchAspectHints(begin, end + 12);
+    const reuse = drawnVersion === version;
     drawnVersion = version; drawnBegin = begin; drawnEnd = end;
+    if (reuse) {
+      for (const [index, row] of drawnRows) {
+        if (index < begin || index >= end || !row.isConnected) { row.remove(); drawnRows.delete(index); }
+      }
+      for (let i = begin; i < end; i++) {
+        if (drawnRows.has(i)) continue;
+        const row = makeRow(i);
+        drawnRows.set(i, row);
+        let next = null;
+        for (let j = i + 1; j < end && !next; j++) next = drawnRows.get(j) || null;
+        rowsHost.insertBefore(row, next);
+      }
+      pump();
+      return;
+    }
+    drawnRows.clear();
     const fragment = document.createDocumentFragment();
     for (let i = begin; i < end; i++) {
-      const row = document.createElement('div'); row.className = 'viewer-page-row'; row.style.top = 'calc(var(--viewer-row-height) * ' + i + ')';
-      if (signature.startsWith('epub:')) {
-        row.classList.add('viewer-epub-toc-row');
-        row.appendChild(makeEpubCell(i));
-        fragment.appendChild(row);
-        continue;
-      }
-      const group = groups[i];
-      // 見開き＋左へ（右から左へめくる）は、本文と同じく最初のページを右に置く。
-      const rightToLeft = mode.value !== 'single' && Scene.getDirection?.() === 'left';
-      const order = rightToLeft ? [...group].reverse() : group;
-      if (mode.value !== 'single') {
-        row.classList.add('viewer-page-spread');
-        if (group.length === 1 && group[0] < source.length) row.dataset.firstSide = group[0] === 0 ? first.value : (rightToLeft ? 'right' : 'left');
-      }
-      order.forEach(n => row.appendChild(makeCell(n)));
+      const row = makeRow(i);
+      drawnRows.set(i, row);
       fragment.appendChild(row);
     }
     rowsHost.replaceChildren(fragment);
     // 現在の行や縮小画像の更新で、Deleteなどの入力先を失わない。外の操作面からは奪わない。
     if (focusedIndex != null) rowsHost.querySelector('.viewer-page-item[data-index="' + Number(focusedIndex) + '"]')?.focus({ preventScroll: true });
     pump();
+  }
+  const drawnRows = new Map();
+  function makeRow(i) {
+    const row = document.createElement('div'); row.className = 'viewer-page-row'; row.style.top = 'calc(var(--viewer-row-height) * ' + i + ')';
+    if (signature.startsWith('epub:')) {
+      row.classList.add('viewer-epub-toc-row');
+      row.appendChild(makeEpubCell(i));
+      return row;
+    }
+    const group = groups[i];
+    // 見開き＋左へ（右から左へめくる）は、本文と同じく最初のページを右に置く。
+    const rightToLeft = mode.value !== 'single' && Scene.getDirection?.() === 'left';
+    const order = rightToLeft ? [...group].reverse() : group;
+    if (mode.value !== 'single') {
+      row.classList.add('viewer-page-spread');
+      if (group.length === 1 && group[0] < source.length) row.dataset.firstSide = group[0] === 0 ? first.value : (rightToLeft ? 'right' : 'left');
+    }
+    order.forEach(n => row.appendChild(makeCell(n)));
+    return row;
   }
   // 本文のページを描き始めたら、描いている途中のサムネイルを止めて手を譲る（viewer-scene.js が知らせる）。
   let activeThumbnailTask = null;
@@ -7362,6 +7443,16 @@ function format(snapshot) {
 
   const Scene = () => window.MeldexViewerScene;
   const sep = () => ({ type: 'separator' });
+  // 区切りの連続・先頭・末尾を除く（共通メニュー側でも除くが、項目の組み立て段階で揃えておく）
+  const normalizeSeparators = list => {
+    const out = [];
+    for (const item of list) {
+      if (item?.type === 'separator' && (!out.length || out.at(-1)?.type === 'separator')) continue;
+      out.push(item);
+    }
+    while (out.at(-1)?.type === 'separator') out.pop();
+    return out;
+  };
   const annotationsAvailable = () => document.documentElement.dataset.viewerAnnotationCapability !== 'disabled';
   const highlightItems = () => annotationsAvailable() ? (window.MeldexViewerHighlights?.menuItems() || []) : [];
   // アノテートのバージョン管理は単独ウィンドウのビューワーだけで開く（本体のパネル内では
@@ -7544,15 +7635,25 @@ function format(snapshot) {
     if (path && window.parent !== window) {
       const host = window.parent;
       const isActiveFile = () => normalize(host.getCurrentFilePath?.()) === normalize(path);
+      const convert = (entry, canRun) => entry.separator ? sep() : {
+        label: entry.label, icon: entry.icon, title: entry.title, disabled: entry.disabled,
+        items: entry.submenu?.map(child => convert(child, canRun)),
+        action: entry.action && (() => {
+          if (canRun()) return entry.action({ trigger: mainMenuButton });
+        }),
+      };
+      // サブパネル等、メインパネルの現在のファイルではない時も、メインパネルと同じ項目をこのファイルを対象に出す。
+      // 「閉じる」はこのビューワーを表示している面のタブを閉じる。
+      const frame = window.frameElement;
+      const subpanelFrame = frame?.closest?.('#gb-subpanel-root, .gb-subpanel') ? frame : null;
       if (isActiveFile() && typeof host.buildToolMenuItems === 'function') {
-        const convert = entry => entry.separator ? sep() : {
-          label: entry.label, icon: entry.icon, title: entry.title, disabled: entry.disabled,
-          items: entry.submenu?.map(convert),
-          action: entry.action && (() => {
-            if (isActiveFile()) return entry.action({ trigger: mainMenuButton });
-          }),
-        };
-        files = host.buildToolMenuItems('media', { path }).map(convert);
+        files = host.buildToolMenuItems('media', { path }).map(entry => convert(entry, isActiveFile));
+      } else if (subpanelFrame && typeof host.buildToolMenuItemsForTarget === 'function') {
+        const tabId = host.GBSubPanel?.getActiveTabId?.();
+        const close = () => { if (tabId) host.GBSubPanel?.closeTab?.(tabId); };
+        // 開いた時と同じファイルを表示している間だけ実行する（別の画像へ切り替えた後に古い対象を操作しない）
+        const stillShown = () => subpanelFrame.isConnected && normalize(Scene()?.getPdfPath?.() || Scene()?.getEpubPath?.() || Scene()?.currentPath?.()) === normalize(path);
+        files = host.buildToolMenuItemsForTarget('media', { path, label: path.split('/').pop(), close }).map(entry => convert(entry, stillShown));
       } else if (typeof host.revealPathInFolderTree === 'function') {
         files = [{ label: 'フォルダツリーで表示', icon: 'folderTree', action: () => host.revealPathInFolderTree(path) }];
       }
@@ -7562,13 +7663,14 @@ function format(snapshot) {
         .then(() => scene.flashStatus('パスをコピーしました'))
         .catch(() => scene.flashStatus('パスをコピーできませんでした')) });
     }
-    const close = files.at(-1)?.label === '閉じる' ? files.splice(-2) : [];
-    return [
-      ...files,
-      ...(files.length ? [sep()] : []),
-      sep(),
-      ...close,
-    ];
+    // 「パスをコピー」を足す前の末尾が「区切り＋閉じる」なら、閉じるを末尾へ戻す（区切りは1本だけ）。
+    const closeIndex = files.findIndex(item => item.label === '閉じる');
+    if (closeIndex >= 0 && closeIndex < files.length - 1) {
+      const [closeItem] = files.splice(closeIndex, 1);
+      if (files[closeIndex - 1]?.type === 'separator') files.splice(closeIndex - 1, 1);
+      files.push(sep(), closeItem);
+    }
+    return normalizeSeparators(files);
   }
 
   async function openMenuAt(clientX, clientY, target) {
@@ -7608,6 +7710,8 @@ function format(snapshot) {
       closedByButtonPress = false;
       if (closePressed) { window.MeldexContextMenuUI?.close?.(); return; }
       if (!window.MeldexContextMenuUI?.openAt) return;
+      // 開いたメニューの上にボタンの説明（ツールチップ）を残さない（目次の設定ボタンと同じ扱い）
+      try { window.GBTooltip?.hide?.({ suppressUntilLeave: true }); } catch (_) { /* optional */ }
       mainMenuButton.setAttribute('aria-expanded', 'true');
       window.MeldexContextMenuUI.openAt({
         anchorRect: mainMenuButton.getBoundingClientRect(), ariaLabel: 'ビューワーのメインメニュー', items: mainItems(),
