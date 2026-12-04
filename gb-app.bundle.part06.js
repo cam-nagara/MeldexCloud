@@ -1,5 +1,3 @@
-      return { left, top, width, height };
-    };
     const updateSelection = () => {
       const rect = visibleRect();
       if (!rect || rect.width < 1 || rect.height < 1) {
@@ -898,3 +896,5 @@ window.addEventListener('message', (e) => {
       window._meldexEmbeddedViewerPaneId = sourceIframe.closest?.('.gb-pane')?.dataset?.paneId || '';
       _syncViewerCurrentFileFromMessage(msg);
     }
+    return;
+  }

@@ -1,3 +1,169 @@
+}
+
+async function _outlinerRenameRequest(body) {
+  if (!['page', 'scriptnote'].includes(body?.type) || body?.title_only === true || typeof runBackgroundJob !== 'function') {
+    return apiPost('/outliner/rename', body);
+  }
+  const requestOptions = { method: 'POST', body: JSON.stringify(body) };
+  try {
+    const result = await runBackgroundJob('/outliner/rename', { ...body, background: true }, {
+      operationLabel: '名前の変更', operationKind: 'file-rename', operationDelayMs: 0,
+      cancellable: false, pollIntervalMs: 50,
+    });
+    window.MeldexSaveSafety?.reportApiSuccess?.('/outliner/rename', requestOptions, result);
+    if (typeof _scheduleLinkDictionaryRefreshForMutation === 'function') _scheduleLinkDictionaryRefreshForMutation('/outliner/rename');
+    return result;
+  } catch (error) {
+    if (error?.errorStatus) {
+      if (window.MeldexSaveSafety?.enrichError) {
+        window.MeldexSaveSafety.enrichError(error, { detail: error.errorDetail || error.message }, Number(error.errorStatus));
+      } else {
+        error.status = Number(error.errorStatus);
+        error.meldexDetail = error.errorDetail;
+      }
+    }
+    // 完了を確認できない場合は既存の事後確認へ回し、未確認の保存を失敗として再送しない。
+    if (error?.jobId && !error?.jobStatus && !error?.jobError) error.isTimeout = true;
+    window.MeldexSaveSafety?.reportApiError?.('/outliner/rename', requestOptions, error);
+    throw error;
+  }
+}
+
+function _outlinerApplyRenameSuccess(oldPath, newPath, newName, fileId, nodeData, oldName, options) {
+  newPath = _outlinerTreeFormPath(oldPath, newPath);
+  const aliases = new Set(Array.isArray(nodeData?.pathAliases) ? nodeData.pathAliases : []);
+  // Native folder listings use vault-relative paths; an already open Form may use
+  // the absolute path returned by creation. Only derive this alias from the actual
+  // local vault root, never from a filename suffix or a Cloud namespace.
+  const root = String(typeof state !== 'undefined' ? state.vaultPath || '' : '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const from = String(oldPath).replace(/\\/g, '/');
+  if (nodeData?.type === 'form-app' && /^(?:[a-z]:\/|\/\/)/i.test(root)
+      && !(typeof window !== 'undefined' && window.MeldexRuntimeAdapter?.isBrowserDataMode?.())) {
+    if (from.startsWith(root + '/')) aliases.add(from.slice(root.length + 1));
+    else if (!/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(from)) aliases.add(root + '/' + from);
+  }
+  if (nodeData?.type === 'form-app' && typeof window !== 'undefined'
+      && window.MeldexRuntimeAdapter?.isBrowserDataMode?.() && typeof forEachComponent === 'function') {
+    const provider = window.MeldexStorageAdapter?.getProvider?.();
+    if (typeof provider?._dropboxLocation === 'function') {
+      const locationKey = path => {
+        const value = provider._dropboxLocation(path);
+        return typeof value?.path === 'string' && value.namespaceKind
+          ? JSON.stringify([value.namespaceKind, value.path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()]) : null;
+      };
+      try {
+        const target = locationKey(oldPath);
+        if (target) forEachComponent(component => {
+          if (component?.store?.doc?.fileType === 'meldex-form' && component.path && locationKey(component.path) === target) aliases.add(component.path);
+        });
+      } catch (error) { console.warn('[Meldex] フォームの改名先の別名を確認できませんでした', error); }
+    }
+  }
+  const targetBase = String(newPath).replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop();
+  const aliasPairs = [...aliases]
+    .filter(alias => alias && alias !== oldPath)
+    .map(alias => {
+      const normalized = String(alias).replace(/[\\/]+$/, '');
+      const cut = Math.max(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'));
+      return { oldPath: alias, newPath: (cut >= 0 ? normalized.slice(0, cut + 1) : '') + targetBase };
+    });
+  const applyPathReferences = (fromPath, toPath, label, response) => {
+    if (typeof renameAppPathReferences !== 'function') return;
+    renameAppPathReferences(fromPath, toPath, {
+      preserveMountedViews: true,
+      label,
+      fileId: response?.file_id,
+      etag: response?.etag,
+      titleOnly: response?.title_only,
+      type: nodeData.type || 'page',
+    });
+  };
+  if (!options?.historyOnly) {
+    _renameTreeNode(oldPath, newPath, newName, fileId);
+    aliasPairs.forEach(pair => _renameTreeNode(pair.oldPath, pair.newPath, newName, fileId));
+  }
+  // フォルダパネルが同じフォルダを開いていれば、新しい名前をすぐ出す
+  // （フォルダパネルでの名前の変更はパネル自身が表示を直すので、ツリーの行の名前の変更の時だけ）
+  const fromTree = Array.from(document.querySelectorAll('#sidebar .tree-node')).some(node => node._nodeData === nodeData);
+  if (!options?.historyOnly && fromTree && typeof _outlinerRefreshFolderPanelFor === 'function') _outlinerRefreshFolderPanelFor([_outlinerParentPath(newPath), _outlinerParentPath(oldPath)]);
+  nodeData.path = newPath;
+  nodeData.name = newName;
+  nodeData.pathAliases = aliasPairs.map(pair => pair.newPath);
+  // 取り消し・やり直し: 以前は表示名（oldName）をそのまま新しいファイル名として送り、
+  // 戻った先を oldPath と決め打ちしていた。「タイトル＝ファイル名」では、表示タイトルと
+  // ファイル名が違う項目（無題/ を「キャラ」と表示する等）が キャラ/ へ改名される一方、
+  // ツリーと参照は存在しない 無題/ を指してしまう。元のファイル名へ戻してから表示タイトルを
+  // 戻し、ツリーと参照はサーバーが実際に返したパスへ合わせる。
+  const titleOnlyRename = options?.titleOnly === true || oldPath === newPath;
+  const itemType = nodeData.type || 'page';
+  const baseNameOf = (path) => String(path || '').replace(/[\/]+$/, '').split(/[\/]/).pop() || '';
+  const storedStemOf = (fromPath, toPath) => {
+    const fromBase = baseNameOf(fromPath);
+    const toBase = baseNameOf(toPath);
+    for (let index = fromBase.indexOf('.'); index > 0; index = fromBase.indexOf('.', index + 1)) {
+      const ext = fromBase.slice(index);
+      if (toBase.toLowerCase().endsWith(ext.toLowerCase())) return fromBase.slice(0, index);
+    }
+    return fromBase;
+  };
+  const originalStem = storedStemOf(oldPath, newPath);
+  let currentPath = newPath;
+  const renameTo = async (fromPath, fileStem, displayTitle) => {
+    if (titleOnlyRename) {
+      const res = await _outlinerRenameRequest({ old_path: fromPath, new_name: displayTitle, type: itemType, title_only: true });
+      return { response: res, path: _outlinerTreeFormPath(fromPath, res?.new_path || fromPath) };
+    }
+    let res = await _outlinerRenameRequest({ old_path: fromPath, new_name: fileStem, type: itemType, title_only: false });
+    let path = _outlinerTreeFormPath(fromPath, res?.new_path || fromPath);
+    if (displayTitle && displayTitle !== fileStem) {
+      const titled = await _outlinerRenameRequest({ old_path: path, new_name: displayTitle, type: itemType, title_only: true });
+      res = { ...res, ...titled, new_path: path, file_id: titled?.file_id || res?.file_id };
+    }
+    return { response: res, path };
+  };
+  const moveTreeTo = (fromPath, toPath, label, response, aliasFrom, aliasTo) => {
+    _renameTreeNode(fromPath, toPath, label, response?.file_id);
+    aliasPairs.forEach(pair => _renameTreeNode(pair[aliasFrom], pair[aliasTo], label, response?.file_id));
+    applyPathReferences(fromPath, toPath, label, response);
+    aliasPairs.forEach(pair => applyPathReferences(pair[aliasFrom], pair[aliasTo], label, response));
+    nodeData.path = toPath;
+    nodeData.pathAliases = aliasPairs.map(pair => pair[aliasTo]);
+  };
+  const undoRename = async () => {
+      const { response, path } = await renameTo(currentPath, originalStem, oldName);
+      moveTreeTo(currentPath, path, oldName, response, 'newPath', 'oldPath');
+      nodeData.name = oldName;
+      currentPath = path;
+      options?.onHistoryApplied?.(oldName);
+      if (path !== oldPath) showStatus(`元のファイル名に戻せなかったため「${baseNameOf(path)}」になりました`, true);
+    };
+  const redoRename = async () => {
+      const { response, path } = await renameTo(currentPath, storedStemOf(newPath, oldPath), newName);
+      moveTreeTo(currentPath, path, newName, response, 'oldPath', 'newPath');
+      nodeData.name = newName;
+      currentPath = path;
+      options?.onHistoryApplied?.(newName);
+    };
+  if (options?.historyReservation) options.historyReservation.fill(undoRename, redoRename);
+  else historyPush(`リネーム: ${oldName} → ${newName}`, undoRename, redoRename, options?.historyScope);
+  const initialResponse = { file_id: fileId, etag: options?.etag, title_only: options?.titleOnly };
+  if (!options?.historyOnly) {
+    applyPathReferences(oldPath, newPath, newName, initialResponse);
+    aliasPairs.forEach(pair => applyPathReferences(pair.oldPath, pair.newPath, newName, initialResponse));
+  }
+  if (!options?.skipStatus) showStatus(`「${oldName}」→「${newName}」にリネームしました`);
+}
+
+// リネームAPIタイムアウト時の事後確認: 親フォルダを再取得し、旧名消滅・新名出現を確認する
+async function _outlinerHandleTreeRenameTimeout(labelEl, nodeData, oldName, newName, oldPath) {
+  const confirmKey = 'rename:' + oldPath;
+  if (_outlinerPostTimeoutConfirmInFlight.has(confirmKey)) return;
+  _outlinerPostTimeoutConfirmInFlight.add(confirmKey);
+  const progress = window.MeldexOperationProgress?.begin?.({
+    kind: 'rename-confirmation',
+    label: 'リネーム結果を確認しています',
+    mode: 'indeterminate',
+    origin: labelEl,
     showImmediately: true,
     showInTray: true,
     priority: 60,
@@ -731,101 +897,3 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
   scroller.addEventListener('pointerup', endLasso);
   scroller.addEventListener('pointercancel', endLasso);
 })();
-
-async function _uploadOutlinerDroppedFile(file, parentPath) {
-  try {
-    const [result] = await MeldexDnD.uploadFiles([file], parentPath, { source: 'outliner-drop' });
-    return result?.ok ? result : {
-      ok: false,
-      name: file?.name || 'ファイル',
-      error: result?.error || '取り込みに失敗しました',
-    };
-  } catch (error) {
-    return {
-      ok: false,
-      name: file?.name || 'ファイル',
-      error: error?.message ? String(error.message) : '取り込みに失敗しました',
-    };
-  }
-}
-
-// 行・ツリーへのOSドロップ取込。読み取りや取り込みの途中で失敗しても、原因つきで表示する。
-async function _outlinerImportOsDropSafely(event, targetItem) {
-  try {
-    return await _folderImportOsDrop(event, targetItem);
-  } catch (error) {
-    console.error('[outliner drop] 取り込みに失敗', error);
-    if (typeof _outlinerReportFailure === 'function') _outlinerReportFailure('ファイルを取り込めませんでした', error);
-    else showStatus('ファイルを取り込めませんでした', true);
-    return 0;
-  }
-}
-
-async function _outlinerHandleTreeOsDrop(e) {
-  e.preventDefault();
-  const files = Array.from(e.dataTransfer.files || []); if (!files.length) return;
-  let parentPath = '';
-  // ドロップ先のフォルダを検出
-  const nodeEl = e.target?.closest?.('.tree-node');
-  if (nodeEl && nodeEl._nodeData) {
-    const nd = nodeEl._nodeData;
-    if (nd.type === 'folder' || nd.type === 'database') parentPath = nd.path;
-    else parentPath = nd.path.substring(0, nd.path.lastIndexOf('/'));
-  }
-  if (typeof _folderImportOsDrop === 'function') {
-    await _outlinerImportOsDropSafely(e, { type: 'folder', path: parentPath || state.vaultPath });
-    return;
-  }
-  const progress = window.MeldexOperationProgress?.begin?.({
-    kind: 'file-import',
-    label: `${files.length}個のファイルをインポートしています`,
-    mode: 'determinate',
-    total: files.length,
-    processed: 0,
-    origin: document.getElementById('outliner-tree'),
-    showInTray: true,
-    priority: 40,
-  });
-  if (!progress) showStatus(`${files.length}個のファイルをインポート中...`);
-  let results;
-  try {
-    results = await MeldexDnD.uploadFiles(files, parentPath, { source: 'outliner-drop' });
-  } catch (error) {
-    console.error('[outliner drop] 取り込みに失敗', error);
-    progress?.fail?.({ error: error });
-    _outlinerReportFailure('ファイルを取り込めませんでした', error);
-    return;
-  }
-  results.forEach((result, index) => {
-    progress?.update?.({ processed: index + 1, currentItem: result.name || files[index]?.name || '' });
-  });
-  try {
-    progress?.update?.({ phase: '表示を更新しています', total: null, currentItem: '' });
-    await loadOutliner();
-  } catch (error) {
-    // 取り込み自体は済んでいる。表示の更新失敗を取り込み失敗と混同させない。
-    console.error('[outliner drop] 表示の更新に失敗', error);
-    progress?.fail?.({ error: error });
-    _outlinerReportFailure('ファイルは取り込みましたが、ツリーの表示を更新できませんでした', error);
-    return;
-  }
-  const succeeded = results.filter(result => result.ok);
-  const failed = results.filter(result => !result.ok);
-  if (failed.length) {
-    const names = failed.slice(0, 3).map(result => result.name).join('、');
-    const suffix = failed.length > 3 ? ` ほか${failed.length - 3}件` : '';
-    const summary = `${succeeded.length}個をインポート、${failed.length}個は失敗しました: ${names}${suffix}`;
-    if (progress) {
-      progress.partial({
-        summary: summary,
-        detailCount: failed.length,
-        details: failed.map(result => ({ path: result.name, message: result.error })),
-      });
-    } else showStatus(summary, true);
-  } else {
-    if (progress) progress.succeed({ summary: files.length + '個のファイルをインポートしました' });
-    else showStatus(files.length + '個のファイルをインポートしました');
-  }
-}
-
-document.getElementById('outliner-tree')?.addEventListener('drop', e => _outlinerHandleTreeOsDrop(e));

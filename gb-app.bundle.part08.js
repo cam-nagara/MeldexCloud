@@ -1,3 +1,9 @@
+        : _loadingOperations[_loadingOperations.length - 1];
+    if (!current?.active) return;
+    _loadingMessage = _loadingText(msg);
+    current.update({ label: _loadingMessage });
+    current.showNow();
+    await _loadingPaintDelay();
     return;
   }
   if (_loadingCount <= 0 && !_loadingVisible) return;

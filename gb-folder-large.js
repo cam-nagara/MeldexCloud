@@ -488,6 +488,7 @@
       const x = a[i], y = b[i];
       if (!x || !y || x.path !== y.path || x.name !== y.name || x.type !== y.type || x.modified !== y.modified || x.size !== y.size
           || x.desktop_entry_identity !== y.desktop_entry_identity
+          || x.dropbox_sync_status !== y.dropbox_sync_status
           || !!x._folderLargeHidden !== !!y._folderLargeHidden) return false;
     }
     return true;
@@ -1356,8 +1357,6 @@
     if (!st || !st.m || st.container !== grid || event.pointerType === 'touch') return false;
     lassoStop(false);
     const additive = event.ctrlKey || event.metaKey;
-    if (!additive) clearSelection();
-    else if (st.sel.shape) commitShape(st);
     const start = lassoPoint(grid, event.clientX, event.clientY);
     const rect = document.createElement('div');
     rect.className = 'fv-large-lasso';
@@ -1365,7 +1364,7 @@
     grid.appendChild(rect);
     const state = {
       st, grid, rect, onDone, pointerId: event.pointerId, startX: start.x, startY: start.y,
-      clientX: event.clientX, clientY: event.clientY, moved: false, sel: st.sel,
+      clientX: event.clientX, clientY: event.clientY, moved: false, sel: st.sel, additive,
       move: e => { state.clientX = e.clientX; state.clientY = e.clientY; lassoUpdate(); },
       end: () => lassoStop(true),
       scroll: () => lassoUpdate(),
@@ -1464,7 +1463,12 @@
     const point = lassoPoint(grid, state.clientX, state.clientY);
     const x = Math.min(state.startX, point.x), y = Math.min(state.startY, point.y);
     const w = Math.abs(point.x - state.startX), h = Math.abs(point.y - state.startY);
-    if (w > 2 || h > 2) state.moved = true;
+    if (!state.moved && (w > 2 || h > 2)) {
+      state.moved = true;
+      if (!state.additive) clearSelection();
+      else if (st.sel.shape) commitShape(st);
+      state.sel = st.sel;
+    }
     state.rect.style.left = x + 'px'; state.rect.style.top = y + 'px';
     state.rect.style.width = w + 'px'; state.rect.style.height = h + 'px';
     if (!state.moved) return;
@@ -1493,7 +1497,7 @@
     state.rect.remove();
     const st = state.st;
     const stillLive = live(st) && st.sel === state.sel;
-    if (stillLive) {
+    if (stillLive && state.moved) {
       const shape = st.sel.shape;
       const primary = shape ? itemAt(st, shape.lo) : null;
       if (shape && commit && state.moved) { st.sel.anchor = shape.lo; st.sel.focus = shape.hi; }
@@ -1607,6 +1611,32 @@
     _folderSelectedItems = [];
     st.lastAssigned = _folderSelectedItems;
     _folderSelected = null;
+  }
+
+  function captureSelection() {
+    const sel = S?.sel;
+    if (!sel || sel.resolving || sel.shape || sel.ranges.length) return null;
+    return {
+      paths: sel.all ? [...sel.excluded] : [...sel.picked.keys()],
+      all: sel.all, anchor: sel.anchor, focus: sel.focus,
+      items: sel.allItems || [...sel.picked.values()],
+    };
+  }
+
+  function restoreSelection(snapshot) {
+    const st = S;
+    if (!st) return;
+    clearSelection();
+    st.sel.anchor = snapshot.anchor;
+    st.sel.focus = snapshot.focus;
+    if (snapshot.all) {
+      st.sel.all = true;
+      st.sel.allItems = snapshot.items;
+      st.sel.excluded = new Set(snapshot.paths);
+    } else {
+      st.sel.picked = new Map(snapshot.items.map(item => [item.path, item]));
+    }
+    paintSelection(st);
   }
 
   function indexOfCard(el) { return parseInt(el?.dataset?.idx, 10); }
@@ -1991,7 +2021,7 @@
   global.MeldexFolderLarge = {
     PAGE,
     open, active, deactivate, render, relayout, refresh, applyExternalDelta, swapState, disposeState,
-    normalizeSelection, clearSelection, selectAll, isSoleSelected, selectionCount: () => selectionCount(S),
+    normalizeSelection, clearSelection, captureSelection, restoreSelection, selectAll, isSoleSelected, selectionCount: () => selectionCount(S),
     selectionPending: () => !!(S && S.sel.resolving > 0),
     // 多数を選んでいる時に、選択が前回から変わったかだけを答える（変わっていなければ重い後処理を省ける）
     selectionVersionChanged(key) {

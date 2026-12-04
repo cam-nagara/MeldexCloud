@@ -64,13 +64,20 @@ function _chatCurrentTargetFromTab(tab) {
     const path = _chatTabPath(tab, 'dbPath') || _chatStatePath('currentDbPath');
     return { path, kind: _chatTargetKind(path, 'folder') };
   }
-  if (type === 'media' || type === 'html') return { path: _chatTabPath(tab, 'mediaPath', 'pagePath') || _chatStatePath('currentPagePath'), kind: 'file' };
+  if (['media', 'html', 'viewer', 'document', 'pdf'].includes(type)) {
+    const viewerUrl = tab.viewerUrl || tab.state?.viewerUrl;
+    const viewerPath = viewerUrl && typeof _viewerPrimaryPathFromUrl === 'function' ? _viewerPrimaryPathFromUrl(viewerUrl) : '';
+    return { path: _chatTabPath(tab, 'mediaPath', 'filePath', 'pdfPath', 'pagePath') || viewerPath, kind: 'file' };
+  }
   if (type === 'csv') return { path: _chatTabPath(tab, 'csvPath') || (typeof _csvPath !== 'undefined' ? _csvPath : ''), kind: 'file' };
   if (type === 'calendar') {
     const calendarPath = _chatTabPath(tab, 'calendarPath', 'dbPath') || _chatStatePath('currentDbPath');
-    return { path: calendarPath || 'calendar:panel', kind: calendarPath ? 'folder' : 'panel' };
+    const file = tab.calendarFile || tab.state?.calendarFile || /\.(?:json|ics|mel-calendar)$/i.test(calendarPath);
+    return { path: calendarPath || 'calendar:panel', kind: calendarPath ? (file ? 'file' : 'folder') : 'panel' };
   }
-  return { path: '', kind: '' };
+  const path = _chatTabPath(tab, 'filePath', 'mediaPath', 'documentPath', 'viewerPath');
+  return path && !['chat', 'subpanel', 'settings', 'detail', 'history', 'outliner'].includes(type)
+    ? { path, kind: 'file' } : { path: '', kind: '' };
 }
 
 function _chatCurrentOpenTarget() {
@@ -112,7 +119,16 @@ function _chatCurrentOpenTarget() {
 }
 
 function _chatCurrentVisiblePanelTarget() {
-  // Explicit action: prefer the most recently active content pane, including subpanels.
+  // The subpanel is a tool tab containing its own file tabs.
+  const paneId = typeof GBLayout !== 'undefined' ? GBLayout.activePane : '';
+  const paneTab = typeof GBTabs !== 'undefined' ? GBTabs.getActiveTab?.(paneId) : null;
+  const lastSubpanelVisible = _chatLastSubpanel?.isConnected && _chatLastSubpanel.getClientRects().length > 0;
+  const activeTab = paneTab?.type === 'subpanel' || lastSubpanelVisible
+    ? window.GBSubPanel?.getCurrentTarget?.() : paneTab;
+  const directTarget = _chatCurrentTargetFromTab(activeTab);
+  if (directTarget.path && !_chatIsPseudoTargetPath(directTarget.path) && ['file', 'folder'].includes(directTarget.kind)) {
+    return { ...directTarget, path: _chatNormalizePath(directTarget.path), resolved: true };
+  }
   try {
     if (typeof GBPaneBridge !== 'undefined' && typeof GBPaneBridge.getCurrentOpenTargetInfo === 'function') {
       const info = GBPaneBridge.getCurrentOpenTargetInfo();
@@ -125,16 +141,29 @@ function _chatCurrentVisiblePanelTarget() {
       }
     }
   } catch {}
-  try {
-    if (typeof GBTabs !== 'undefined' && typeof GBTabs.getActiveTab === 'function' && typeof GBLayout !== 'undefined') {
-      const target = _chatCurrentTargetFromTab(GBTabs.getActiveTab(GBLayout.activePane));
-      const path = _chatNormalizePath(target.path);
-      if (path && (target.kind === 'file' || target.kind === 'folder')) {
-        return { path, kind: target.kind, resolved: true };
-      }
-    }
-  } catch {}
   return _chatCurrentOpenTarget();
+}
+
+let _chatLastSubpanel = null;
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  const rememberContentSurface = event => {
+    const target = event.target;
+    const subpanel = target?.closest?.('.gb-subpanel');
+    if (subpanel) {
+      _chatLastSubpanel = subpanel;
+      return;
+    }
+    const paneId = target?.closest?.('.gb-pane')?.dataset.paneId;
+    const tab = paneId && typeof GBTabs !== 'undefined' ? GBTabs.getActiveTab?.(paneId) : null;
+    if (tab?.path && tab.type !== 'chat') {
+      _chatLastSubpanel = null;
+    } else if (event.type === 'pointerdown' && target?.closest?.('[data-chat-target-current]')) {
+      const frame = document.activeElement;
+      if (frame?.tagName === 'IFRAME') _chatLastSubpanel = frame.closest('.gb-subpanel');
+    }
+  };
+  document.addEventListener('pointerdown', rememberContentSurface, true);
+  document.addEventListener('focusin', rememberContentSurface, true);
 }
 
 function _chatTargetFromViewObject(view) {

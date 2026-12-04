@@ -13,7 +13,8 @@
   }
 
   function supports(item) {
-    return types.has(documentType(item)) && !!item.path && !item.archive_path && !item.external_reference;
+    return types.has(documentType(item)) && !!item.path && !item.archive_path && !item.external_reference
+      && item.dropbox_sync_status !== 'online';
   }
 
   function element(tag, className, text) {
@@ -125,8 +126,7 @@
     host.append(canvas);
   }
 
-  function fill(host, item, raw, source) {
-    const doc = jsonDocument(raw);
+  function fill(host, item, raw, source, doc) {
     switch (documentType(item)) {
       case 'database':
       case 'pivot':
@@ -171,6 +171,34 @@
     }
   }
 
+  function applyDocumentStyle(host, item, doc, source, raw) {
+    const type = documentType(item);
+    const panels = {
+      page: ['page-content', '--page-text-bg', '--page-text-fg'],
+      entity: ['page-content', '--page-text-bg', '--page-text-fg'],
+      board: ['bd-canvas', '--bd-bg', '--bd-node-fg'],
+      database: ['db-view-container', '--db-row-bg', '--db-row-fg'],
+      pivot: ['db-view-container', '--db-row-bg', '--db-row-fg'],
+      scriptnote: ['scriptnote', '--sn2-page-bg', '--sn2-page-fg'],
+      scenario: ['scriptnote', '--sn2-page-bg', '--sn2-page-fg'],
+      calendar: ['calendar', '--cal-bg', '--cal-fg'],
+    };
+    const style = doc?.style || source?.style || doc?.theme || source?.theme
+      || (typeof _parseFileStyleFromFrontmatter === 'function' && _parseFileStyleFromFrontmatter(source.frontmatter || raw));
+    if (!style || typeof style !== 'object' || typeof _expandFileStyleVars !== 'function') return;
+    const [panel, bg, fg] = panels[type] || [type, '--content-bg', '--fg'];
+    const vars = _expandFileStyleVars(style, panel);
+    const background = style[bg] || vars[bg] || vars['--content-bg'] || vars['--bg'];
+    const foreground = style[fg] || vars[fg] || vars['--fg'];
+    if (!background && !foreground) return;
+    for (const [key, value] of Object.entries(vars)) host.style.setProperty(key, value);
+    if (background) host.style.setProperty('--fv-document-bg', background);
+    if (foreground) host.style.setProperty('--fv-document-fg', foreground);
+    host.style.setProperty('--fv-document-card-bg', vars['--bg2'] || 'color-mix(in srgb, var(--fv-document-bg, #f7f6f0) 88%, currentColor)');
+    host.style.setProperty('--fv-document-border', vars['--border'] || 'currentColor');
+    host.style.setProperty('--fv-document-accent', vars['--accent'] || 'currentColor');
+  }
+
   async function read(item) {
     const path = encodeURIComponent(item.path);
     const opts = { silentError: true };
@@ -178,7 +206,11 @@
       return apiFetch('/calendar-db/events?path=' + path, opts);
     }
     if (['database', 'pivot'].includes(item.type) && !/\.mel-sheet$/i.test(item.path)) {
-      return apiFetch('/browse-page?path=' + path + '&limit=5&at=0', opts);
+      const [rows, metadata] = await Promise.all([
+        apiFetch('/browse-page?path=' + path + '&limit=5&at=0', opts).catch(() => null),
+        apiFetch('/db-metadata?path=' + path, opts).catch(() => null),
+      ]);
+      return rows || metadata ? { ...rows, ...metadata } : null;
     }
     const excerptQuery = ['page', 'entity', 'chat'].includes(item.type) ? '&preview_chars=12000' : '';
     if (!excerptQuery && Number(item.size) > maxBytes) return null;
@@ -195,7 +227,9 @@
       if (raw.length > maxBytes) return;
       const preview = element('div', 'fv-document-preview');
       preview.setAttribute('aria-hidden', 'true');
-      fill(preview, item, raw, source);
+      const doc = jsonDocument(raw);
+      applyDocumentStyle(preview, item, doc, source, raw);
+      fill(preview, item, raw, source, doc);
       const name = element('strong', 'fv-document-title', excerpt(item.name));
       preview.prepend(name);
       const badge = element('span', 'fv-document-format');

@@ -22,6 +22,17 @@
   // 「直近の読み込み結果を同期的に参照するための思想」で、_findRoot /
   // virtualPathFromDropboxPath から使う。
   let _lastWorkspaceRootsById = new Map();
+  let _registryReadCache = null;
+  let _outlinerRootsReadCache = null;
+
+  function _clearRegistryReadCaches() {
+    _registryReadCache = null;
+    _outlinerRootsReadCache = null;
+  }
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('meldex:workspaces-changed', _clearRegistryReadCaches);
+    window.addEventListener('meldex:dropbox-auth-session-changed', _clearRegistryReadCaches);
+  }
 
   function _auth() {
     return window.MeldexDropboxAuth;
@@ -95,6 +106,7 @@
   }
 
   function setSettingsPath(path) {
+    _clearRegistryReadCaches();
     _writeStorage(SETTINGS_PATH_KEY, normalizeDropboxPath(path) || DEFAULT_SETTINGS_PATH);
   }
 
@@ -347,6 +359,7 @@
   }
 
   async function writeRegistry(registry, options = {}) {
+    _clearRegistryReadCaches();
     const incoming = normalizeRegistryPayload(registry || {});
     let lastError = null;
     for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -377,6 +390,7 @@
         });
         _lastRegistry = normalized;
         _writeJson(CACHE_KEY, normalized);
+        _clearRegistryReadCaches();
         return normalized;
       } catch (err) {
         lastError = err;
@@ -425,6 +439,7 @@
   async function refreshRegistry() {
     // Recovery reads must not seed/migrate a missing registry or silently reuse
     // a stale cache when Dropbox is unavailable.
+    _clearRegistryReadCaches();
     const remote = await _readRemoteRegistry();
     _lastRegistry = remote;
     _writeJson(CACHE_KEY, remote);
@@ -432,37 +447,65 @@
   }
 
   async function loadRegistry(options) {
-    try {
-      const remote = await _readRemoteRegistry();
-      if (remote.roots.length) {
-        _lastRegistry = remote;
-        _writeJson(CACHE_KEY, remote);
-        return remote;
+    const readOnlyLookup = options?.force !== true && (options?.writeIfMissing === false || options?.readOnly === true);
+    const scopeKey = `${getSettingsPath()}|${_auth()?.getVaultPath?.() || ''}|${_auth()?.getVaultNamespaceKind?.() || ''}`;
+    if (readOnlyLookup && _registryReadCache?.scopeKey === scopeKey) {
+      if (_registryReadCache.promise) {
+        const shared = await _registryReadCache.promise;
+        return normalizeRegistryPayload(shared);
       }
-      const migrated = await _migrateLegacyTeamRegistry(options?.readOnly !== true);
-      if (migrated) return migrated;
-      const seeded = normalizeRegistryPayload({ roots: _legacyRoots() });
-      if (options?.writeIfMissing !== false) return await writeRegistry(seeded, {initialSnapshot: true});
-      return seeded;
-    } catch (err) {
-      if (_isRegistryNotFoundError(err)) {
+      if (Date.now() - _registryReadCache.at < 2500) {
+        return normalizeRegistryPayload(_registryReadCache.value);
+      }
+    }
+    const run = (async () => {
+      try {
+        const remote = await _readRemoteRegistry();
+        if (remote.roots.length) {
+          _lastRegistry = remote;
+          _writeJson(CACHE_KEY, remote);
+          return remote;
+        }
         const migrated = await _migrateLegacyTeamRegistry(options?.readOnly !== true);
         if (migrated) return migrated;
         const seeded = normalizeRegistryPayload({ roots: _legacyRoots() });
-        if (options?.writeIfMissing !== false) {
-          try { return await writeRegistry(seeded, {initialSnapshot: true}); } catch {}
-        }
-        _lastRegistry = seeded;
-        _writeJson(CACHE_KEY, seeded);
+        if (options?.writeIfMissing !== false) return await writeRegistry(seeded, {initialSnapshot: true});
         return seeded;
+      } catch (err) {
+        if (_isRegistryNotFoundError(err)) {
+          const migrated = await _migrateLegacyTeamRegistry(options?.readOnly !== true);
+          if (migrated) return migrated;
+          const seeded = normalizeRegistryPayload({ roots: _legacyRoots() });
+          if (options?.writeIfMissing !== false) {
+            try { return await writeRegistry(seeded, {initialSnapshot: true}); } catch {}
+          }
+          _lastRegistry = seeded;
+          _writeJson(CACHE_KEY, seeded);
+          return seeded;
+        }
+        const cached = _registryFromCache();
+        if (cached.roots.length) {
+          _lastRegistry = cached;
+          return cached;
+        }
+        throw err;
       }
-      const cached = _registryFromCache();
-      if (cached.roots.length) {
-        _lastRegistry = cached;
-        return cached;
+    })();
+    if (readOnlyLookup) {
+      const entry = { scopeKey, promise: run };
+      _registryReadCache = entry;
+      try {
+        const value = await run;
+        if (_registryReadCache === entry) {
+          _registryReadCache = { scopeKey, at: Date.now(), value: normalizeRegistryPayload(value) };
+        }
+        return value;
+      } catch (err) {
+        if (_registryReadCache === entry) _registryReadCache = null;
+        throw err;
       }
-      throw err;
     }
+    return run;
   }
 
   async function _migrateLegacyTeamRegistry(write) {
@@ -506,81 +549,116 @@
   // toOutlinerRoot() と完全に同じ7キー構成で返す。これにより参加中
   // ワークスペースが0件のユーザーは、この変更の前後で戻り値が完全に同一
   // になる（回帰防止の最優先要件）。
-  async function loadOutlinerRoots({ readOnly = false } = {}) {
-    const registry = await loadRegistry({ writeIfMissing: !readOnly, readOnly });
-    if (readOnly) {
-      _lastRegistry = registry;
-      _writeJson(CACHE_KEY, registry);
-    }
-
-    const joined = window.MeldexWorkspaceLedgerIO?.listJoinedWorkspaces?.() || [];
-    const workspacesForMerge = [];
-    for (const ws of joined) {
-      if (!ws?.id || !ws?.dropboxPath) continue;
-      let wsRoots = [];
-      try {
-        wsRoots = await window.MeldexWorkspaceLedgerIO.readWorkspaceLedger(ws.dropboxPath, ws.namespaceKind);
-      } catch (err) {
-        // 1つのワークスペースの読み込み失敗が、フォルダツリー全体の読み込みを
-        // 止めてはならない（best-effort。他のアカウント/ワークスペースは正常に出す）。
-        console.warn('[MeldexSourceFolderRegistry] ワークスペース台帳の読み込みに失敗:', ws.dropboxPath, err);
-        continue;
+  async function loadOutlinerRoots({ readOnly = false, force = false } = {}) {
+    const joinedSnapshot = window.MeldexWorkspaceLedgerIO?.listJoinedWorkspaces?.() || [];
+    const cacheKey = JSON.stringify([
+      getSettingsPath(),
+      _auth()?.getVaultPath?.() || '',
+      _auth()?.getVaultNamespaceKind?.() || '',
+      joinedSnapshot.map(ws => [ws?.id || '', ws?.dropboxPath || '', ws?.namespaceKind || '']),
+    ]);
+    if (!force && _outlinerRootsReadCache?.key === cacheKey) {
+      if (_outlinerRootsReadCache.promise) {
+        const shared = await _outlinerRootsReadCache.promise;
+        return shared.map(item => ({ ...item }));
       }
-      workspacesForMerge.push({
-        id: ws.id,
-        dropboxPath: ws.dropboxPath,
-        namespaceKind: normalizeNamespaceKind(ws.namespaceKind),
-        roots: wsRoots,
-      });
-    }
-
-    const merged = window.MeldexWorkspaceSharedLedger?.mergeSourceRoots
-      ? window.MeldexWorkspaceSharedLedger.mergeSourceRoots(registry.roots, workspacesForMerge)
-      : registry.roots.filter((root) => !root.deleted); // フォールバック: モジュール未読込時は従来どおり
-
-    const workspaceRootsById = new Map();
-    const outlinerRoots = [];
-    for (const entry of merged) {
-      const origin = String(entry?.origin || '');
-      if (origin.startsWith('ws:')) {
-        const dropboxPath = normalizeDropboxPath(entry.resolvedDropboxPath || '');
-        const workspaceId = String(entry?.workspaceId || '').trim();
-        if (!dropboxPath || !entry?.id || !workspaceId) continue;
-        // フェーズ3c-hotfix: entry.id（wsrc:...）はワークスペースの
-        // フォルダ内台帳ごとに独立採番される（parseWsLedger内でワークス
-        // ペース単位に新規生成）ため、2つの異なる参加ワークスペースが
-        // 同名フォルダ（例: 両方とも relPath:"第1話"）を持つと entry.id が
-        // 衝突する。ここで workspaceId を名前空間として付与し、
-        // ws:<workspaceId>:<entry.id> の形で最終idを一意化する
-        // （デスクトップ側 meldex_workspace_service.py の
-        // _normalize_joined_workspace_source_root と同一方式）。
-        // これにより悪意ある entry.id によるアカウントroot（dropbox:xxx）への
-        // なりすましも、workspaceIdプレフィックスがある限り構造的に不可能になる。
-        const namespacedId = `ws:${workspaceId}:${entry.id}`;
-        outlinerRoots.push({
-          id: namespacedId,
-          sourceId: namespacedId,
-          provider: 'dropbox',
-          namespaceKind: normalizeNamespaceKind(entry.namespaceKind),
-          dropboxPath,
-          path: sourcePath(namespacedId, ''),
-          name: entry.name,
-          visible: entry.visible,
-          deleted: false, // mergeSourceRootsは既にdeleted除外済み
-          origin: entry.origin,
-          workspaceId: entry.workspaceId,
-        });
-        workspaceRootsById.set(namespacedId, {
-          dropboxPath,
-          namespaceKind: normalizeNamespaceKind(entry.namespaceKind),
-        });
-      } else {
-        const outlinerRoot = toOutlinerRoot(entry);
-        if (outlinerRoot) outlinerRoots.push(outlinerRoot);
+      if (Date.now() - _outlinerRootsReadCache.at < 2500 && (readOnly || _outlinerRootsReadCache.seeded)) {
+        return _outlinerRootsReadCache.roots.map(item => ({ ...item }));
       }
     }
-    _lastWorkspaceRootsById = workspaceRootsById;
-    return outlinerRoots;
+    const run = (async () => {
+      const registry = await loadRegistry({ writeIfMissing: !readOnly, readOnly });
+      if (readOnly) {
+        _lastRegistry = registry;
+        _writeJson(CACHE_KEY, registry);
+      }
+
+      const joined = window.MeldexWorkspaceLedgerIO?.listJoinedWorkspaces?.() || [];
+      const workspacesForMerge = [];
+      for (const ws of joined) {
+        if (!ws?.id || !ws?.dropboxPath) continue;
+        let wsRoots = [];
+        try {
+          wsRoots = await window.MeldexWorkspaceLedgerIO.readWorkspaceLedger(ws.dropboxPath, ws.namespaceKind);
+        } catch (err) {
+          // 1つのワークスペースの読み込み失敗が、フォルダツリー全体の読み込みを
+          // 止めてはならない（best-effort。他のアカウント/ワークスペースは正常に出す）。
+          console.warn('[MeldexSourceFolderRegistry] ワークスペース台帳の読み込みに失敗:', ws.dropboxPath, err);
+          continue;
+        }
+        workspacesForMerge.push({
+          id: ws.id,
+          dropboxPath: ws.dropboxPath,
+          namespaceKind: normalizeNamespaceKind(ws.namespaceKind),
+          roots: wsRoots,
+        });
+      }
+
+      const merged = window.MeldexWorkspaceSharedLedger?.mergeSourceRoots
+        ? window.MeldexWorkspaceSharedLedger.mergeSourceRoots(registry.roots, workspacesForMerge)
+        : registry.roots.filter((root) => !root.deleted); // フォールバック: モジュール未読込時は従来どおり
+
+      const workspaceRootsById = new Map();
+      const outlinerRoots = [];
+      for (const entry of merged) {
+        const origin = String(entry?.origin || '');
+        if (origin.startsWith('ws:')) {
+          const dropboxPath = normalizeDropboxPath(entry.resolvedDropboxPath || '');
+          const workspaceId = String(entry?.workspaceId || '').trim();
+          if (!dropboxPath || !entry?.id || !workspaceId) continue;
+          // フェーズ3c-hotfix: entry.id（wsrc:...）はワークスペースの
+          // フォルダ内台帳ごとに独立採番される（parseWsLedger内でワークス
+          // ペース単位に新規生成）ため、2つの異なる参加ワークスペースが
+          // 同名フォルダ（例: 両方とも relPath:"第1話"）を持つと entry.id が
+          // 衝突する。ここで workspaceId を名前空間として付与し、
+          // ws:<workspaceId>:<entry.id> の形で最終idを一意化する
+          // （デスクトップ側 meldex_workspace_service.py の
+          // _normalize_joined_workspace_source_root と同一方式）。
+          // これにより悪意ある entry.id によるアカウントroot（dropbox:xxx）への
+          // なりすましも、workspaceIdプレフィックスがある限り構造的に不可能になる。
+          const namespacedId = `ws:${workspaceId}:${entry.id}`;
+          outlinerRoots.push({
+            id: namespacedId,
+            sourceId: namespacedId,
+            provider: 'dropbox',
+            namespaceKind: normalizeNamespaceKind(entry.namespaceKind),
+            dropboxPath,
+            path: sourcePath(namespacedId, ''),
+            name: entry.name,
+            visible: entry.visible,
+            deleted: false, // mergeSourceRootsは既にdeleted除外済み
+            origin: entry.origin,
+            workspaceId: entry.workspaceId,
+          });
+          workspaceRootsById.set(namespacedId, {
+            dropboxPath,
+            namespaceKind: normalizeNamespaceKind(entry.namespaceKind),
+          });
+        } else {
+          const outlinerRoot = toOutlinerRoot(entry);
+          if (outlinerRoot) outlinerRoots.push(outlinerRoot);
+        }
+      }
+      _lastWorkspaceRootsById = workspaceRootsById;
+      return outlinerRoots;
+    })();
+    const cacheEntry = { key: cacheKey, promise: run };
+    _outlinerRootsReadCache = cacheEntry;
+    try {
+      const result = await run;
+      if (_outlinerRootsReadCache === cacheEntry) {
+        _outlinerRootsReadCache = {
+          key: cacheKey,
+          at: Date.now(),
+          seeded: !readOnly,
+          roots: result.map(item => ({ ...item })),
+        };
+      }
+      return result;
+    } catch (err) {
+      if (_outlinerRootsReadCache === cacheEntry) _outlinerRootsReadCache = null;
+      throw err;
+    }
   }
 
   async function saveOutlinerRoots(roots) {

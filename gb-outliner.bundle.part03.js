@@ -1,3 +1,48 @@
+        _ensureLocksLoaded({ force: true })
+          .then(() => window.MeldexFileLockBadge?.refreshAll?.())
+          .catch(() => {});
+      }, 5 * 60 * 1000);
+    }
+    return _fileLockEntries;
+  })();
+  _fileLockLoadPromise = pending;
+  try { return await pending; }
+  finally { if (_fileLockLoadPromise === pending) _fileLockLoadPromise = null; }
+}
+function getLockedItems() { return { entries: _fileLockEntries.slice() }; }
+function _fileLockEntryForPath(path) {
+  if (isSystemLockedItem(path)) return { system: true, path, lock_reason: 'システム保護' };
+  const fid = typeof _pathToFileId === 'function' ? _pathToFileId(path) : '';
+  if (_fileLockLoaded || _fileLockEntries.length) return _fileLockEntryFromEntries(_fileLockEntries, path);
+  const legacy = _legacyLockedItems();
+  if (fid && legacy[fid]) return { path, file_id: fid };
+  return legacy[path] ? { path } : null;
+}
+function isItemLocked(path) {
+  return !!getItemDropboxProtectionLabel(path) || !!_fileLockEntryForPath(path);
+}
+function getItemDropboxProtectionLabel(path) {
+  if (window.isItemDropboxReadOnly?.(path)) return 'Dropboxで閲覧専用';
+  const lock = window.getItemDropboxLockInfo?.(path);
+  if (!lock?.is_locked || lock.is_lockholder) return '';
+  return lock.lockholder_name ? 'Dropboxで編集中: ' + lock.lockholder_name : 'Dropboxで編集中';
+}
+function getItemLockReason(path) {
+  const entry = _fileLockEntryForPath(path);
+  return String(entry?.lock_reason || '').trim();
+}
+
+function _fileLockHistorySnapshot(path) {
+  const entry = _fileLockEntryForPath(path);
+  if (!entry || entry.system) return null;
+  return {
+    path: entry.path || path,
+    file_id: entry.file_id || ((typeof _pathToFileId === 'function' && _pathToFileId(path)) || ''),
+    lock_reason: entry.lock_reason || entry.reason || '',
+  };
+}
+
+function _sameFileLockHistorySnapshot(a, b) {
   try { return JSON.stringify(a || null) === JSON.stringify(b || null); }
   catch { return false; }
 }
@@ -451,6 +496,8 @@ function createTreeNodeFromBrowse(item, rootPath) {
   label.className = 'tree-label';
   label.textContent = item.name || '';
   if (item._isRoot) label.style.fontWeight = 'bold';
+  const syncIcon = window.GBOutlinerThumbnails?.createDropboxStatusIcon?.(item);
+  if (syncIcon) row.appendChild(syncIcon);
   row.appendChild(label);
   if (isUnavailableRoot) {
     const notice = document.createElement('span');
@@ -851,50 +898,3 @@ function createTreeNodeFromBrowse(item, rootPath) {
       const firstItem = (payload.items && payload.items[0]) || null;
       if (firstItem && firstItem.path && typeof buildSingleTabWindowUrl === 'function') {
         const uri = new URL(buildSingleTabWindowUrl(firstItem), location.origin).toString();
-        e.dataTransfer.setData('text/uri-list', uri);
-      }
-    } catch {}
-    e.dataTransfer.setData('text/plain', (payload.items || []).map(entry => entry.name).filter(Boolean).join(', ') || item.name || '');
-    e.dataTransfer.setData('application/x-meldex-node', JSON.stringify(payload));
-    window._gbOutlinerDragNonce = typeof MeldexDnD !== 'undefined'
-      ? MeldexDnD.beginCrossWindowDrag(e.dataTransfer, payload, 'node') : '';
-    window._gbOutlinerDragPayload = payload;
-    MeldexDnD.setExternalFileTransfer?.(e, payload.items);
-    // ドロップインジケータが隠れないよう、プレビュー画像を低不透明度にする
-    if (!e.defaultPrevented && typeof setLowOpacityDragImage === 'function') {
-      setLowOpacityDragImage(e, row, 0.35);
-    }
-  });
-
-  row.addEventListener('dragend', () => {
-    (draggedNodes || []).forEach(n => n.querySelector('.tree-node-row')?.classList.remove('dragging'));
-    _cancelOutlinerDragExpand();
-    clearDragIndicators();
-    window.GBOutlinerVirtualRender?.clearDragExempt();
-    draggedNode = null;
-    draggedNodes = null;
-    // ペインタブバーに表示されている挿入位置マーカーを確実にクリア
-    // （ESC キャンセル等でタブバー側の dragleave が発火しないケースの漏れ対策）
-    document.querySelectorAll('.gb-tab.gb-tab-drop-before, .gb-tab.gb-tab-drop-after')
-      .forEach(t => t.classList.remove('gb-tab-drop-before', 'gb-tab-drop-after'));
-    if (window._gbOutlinerDragNonce && typeof MeldexDnD !== 'undefined') {
-      MeldexDnD.finishNodeDrag(window._gbOutlinerDragNonce);
-    }
-    window._gbOutlinerDragPayload = null;
-    window._gbOutlinerDragNonce = '';
-  });
-
-  // ドロップ前に実行する操作を行の近くへ出す（M-024 段階2）。行の上下＝並べ替え／別のフォルダへの移動、
-  // 行の中＝フォルダパネルと同じ判定（通常・Shift＝移動、Alt＝リンクファイル、シートは参照トピック）。
-  const showRowDropHint = (event, position, sources, internal) => {
-    if (typeof MeldexDnD === 'undefined' || typeof MeldexDnD.showDropHint !== 'function') return null;
-    let decision;
-    if (position === 'inside' && (item.type === 'folder' || item.type === 'database') && typeof _folderDropDecision === 'function') {
-      decision = _folderDropDecision(event, item, { sources });
-    } else if (event.altKey && !event.shiftKey) {
-      decision = internal && (isFolder || isDB)
-        ? { operation: 'link' }
-        : { operation: 'blocked', blocked: true, reason: 'リンクファイルはフォルダの行の中へドロップして作ります' };
-    } else {
-      const parentKey = path => String(path || '').replace(/\\/g, '/').replace(/\/+$/, '').split('/').slice(0, -1).join('/').toLowerCase();
-      const targetParent = parentKey(item.path);

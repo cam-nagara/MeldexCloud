@@ -49082,6 +49082,7 @@ async function openLinkedPathInRightPane(path, label, options) {
   const opts = options || {};
   if (opts.reveal !== false) bdRequestLinkedSelectionAutoSubpanel(null);
   const entry = opts.entry || await _bdResolveLinkedEntryAsync(path, label, opts.linkType);
+  if (opts.selectionIsCurrent && !opts.selectionIsCurrent()) return false;
   if (opts.selectionPreviewSeq != null && opts.selectionPreviewSeq !== _bdSelectAutoSubpanelSeq) return false;
   if (entry.urlExternal && _bdOpenExternalActionUrl(entry.path)) return true;
   if (entry.urlExternal && _bdIsExternalBrowserUrl(entry.path)) return _bdOpenExternalBrowserUrl(entry.path);
@@ -49114,7 +49115,8 @@ async function openLinkedPathInRightPane(path, label, options) {
       path: targetPath,
       label: entry.label || label || '',
       state: { ..._bdTabStateForLinkedEntry(entry), ...(opts.state || {}) },
-    }, { reveal: opts.reveal !== false, ...(Number.isInteger(opts.subpanelIndex) ? { index: opts.subpanelIndex } : {}) });
+    }, { reveal: opts.reveal !== false, selectionIsCurrent: opts.selectionIsCurrent,
+      ...(Number.isInteger(opts.subpanelIndex) ? { index: opts.subpanelIndex } : {}) });
   }
   if (typeof navOpen === 'function') {
     navOpen(entry);
@@ -90274,8 +90276,8 @@ ${spEsc(actionText)}</pre>
     catch { status('端末に保留できません。画面を閉じずに送信してください', true); return false; }
   }
 
-  function textOf(value) { return typeof value === 'string' ? value : String(value?.content || ''); }
-  function missing(error) { return Number(error?.status || error?.status_code) === 404; }
+  function textOf(value) { return String(typeof value === 'string' ? value : (value?.content || '')).replace(/^\uFEFF/, ''); }
+  function missing(error) { return Number(error?.status || error?.status_code) === 404 || /(?:^|\b)(?:not[ _-]?found|missing)(?:\b|:)|見つかりません|存在しません/i.test(String(error?.code || '') + ' ' + String(error?.message || '')); }
   function cleanTitle(value) { return String(value || '').replace(/[\r\n\x00-\x1f]/g, ' ').slice(0, 300); }
 
   async function ensureFolder(cloud, parent, name) {
@@ -90391,15 +90393,24 @@ ${spEsc(actionText)}</pre>
       <details><summary>Androidの共有メニューに追加する</summary><p>Cloud版MeldexをChromeのメニューからアプリとしてインストールしてください。ページの共有先でMeldexを選び、ここで送信します。</p></details>
       <p>ログインが必要なページや分割配信・DRM動画などは取得できない場合があります。</p>`;
     ui = Object.fromEntries(['url', 'title', 'auth', 'connect', 'code', 'exchange', 'roots', 'send', 'result', 'status', 'shortcut', 'copy', 'settings'].map(name => [name, document.getElementById('clip-' + name)]));
-    document.title = 'Web受信箱 — Meldex';
-    ui.url.value = String(activeDraft.url || '');
-    ui.title.value = String(activeDraft.title || '');
+    const initialHashImported = consumeHashPayload();
+    mergeQueryTextIntoDraft(params);
+    const sheetUi = mountCloudSheetUi(host);
+    document.title = 'Web Clipper — Meldex';
+    syncInputsFromDraft(sheetUi);
     ui.shortcut.value = receiverUrl() + '&clip_url=';
+    refreshHelperSnippets(sheetUi);
     if (persist()) history.replaceState(null, '', location.pathname + '?webclip=1&draft=' + draftId);
+    setupOpenerHandshake(params, sheetUi);
     for (const input of [ui.url, ui.title]) input.addEventListener('input', () => {
-      if (activeDraft.sent) activeDraft = {};
+      resetCompletedFlagsOnEdit();
       activeDraft.url = ui.url.value;
       activeDraft.title = ui.title.value;
+      refreshActionVisibility(sheetUi);
+      persist();
+    });
+    ui.roots.addEventListener('change', () => {
+      populateSheetSelect(sheetUi);
       persist();
     });
     ui.send.addEventListener('click', async () => {
@@ -90441,10 +90452,1430 @@ ${spEsc(actionText)}</pre>
     for (const name of ['meldex:standalone-cloud-ready', 'meldex:standalone-auth-changed', 'meldex:standalone-root-changed']) global.addEventListener(name, refreshConnection);
     try { await global.MeldexStandaloneCloud?.init?.(); refreshConnection(); }
     catch (error) { status(error?.message || error, true); }
-    if (activeDraft.sent) status('受信箱に送信済みです。取得結果を確認できます');
+    if (activeDraft.savedEntryPath) {
+      status('保存済み: ' + (activeDraft.savedSheetLabel || 'Webクリップ') + ' / ' + (activeDraft.savedTitle || activeDraft.title || 'Webクリップ'));
+    } else if (initialHashImported) {
+      status('ページ内容を取り込みました。保存先シートを確認して「シートに保存」を押してください');
+    } else if (activeDraft.sent) {
+      status('受信箱に送信済みです。取得結果を確認できます');
+    }
   }
 
-  global.MeldexWebClipInbox = Object.freeze({ isReceiver, receiverUrl, normalizeUrl, keyForUrl, incoming, submit, open });
+  const RECENT_SHEETS_KEY = 'meldex:webclip-cloud:recent-sheets:v1';
+  const DEFAULT_SHEET_VALUE = '__default__';
+  const PICKED_SHEET_VALUE = '__picked__';
+  const NEW_SHEET_VALUE = '__new__';
+  const MAX_BODY_CHARS = 400_000;
+  const WEBCLIP_KIND_LABELS = Object.freeze({
+    article: 'Webクリップ',
+    simplified: 'Webクリップ',
+    full_page: 'Webクリップ',
+    selection: '選択テキスト',
+    bookmark: 'ブックマーク',
+  });
+  const WEBCLIP_COL_ORDER = Object.freeze([
+    '画像', '種別', 'タグ', 'URL', 'タイトル', '追加日時', '保存形式', '画像URL', '画像幅', '画像高さ', 'HTML',
+  ]);
+  let extraUi = null;
+  let sheetSaveFailed = false;
+  const discoveredSheetsByRoot = new Map();
+
+  function el(tag, attrs, text) {
+    const node = document.createElement(tag);
+    if (attrs) {
+      for (const [key, value] of Object.entries(attrs)) {
+        if (value == null) continue;
+        if (key === 'className') node.className = String(value);
+        else if (key === 'hidden') node.hidden = Boolean(value);
+        else if (key === 'disabled') node.disabled = Boolean(value);
+        else if (key === 'readOnly') node.readOnly = Boolean(value);
+        else node.setAttribute(key, String(value));
+      }
+    }
+    if (text != null) node.textContent = String(text);
+    return node;
+  }
+
+  function sanitizeBodyText(value, maxLen = MAX_BODY_CHARS) {
+    return String(value == null ? '' : value)
+      .replace(/\r\n?/g, '\n')
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+      .slice(0, maxLen);
+  }
+
+  function optionalHttpUrl(value, httpsOnly = false) {
+    const raw = String(value || '').trim();
+    if (!raw || raw.length > 8192 || /[\s\x00-\x1f\x7f]/.test(raw)) return '';
+    try {
+      const parsed = new URL(raw);
+      if (parsed.username || parsed.password) return '';
+      if (httpsOnly ? parsed.protocol !== 'https:' : !['http:', 'https:'].includes(parsed.protocol)) return '';
+      const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+      if (/^(?:localhost|.*\.localhost|.*\.local|.*\.internal|(?:0|127)\.|10\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|::1$|fc[0-9a-f]{2}:|fd[0-9a-f]{2}:|fe[89ab][0-9a-f]:)/i.test(host)) {
+        return '';
+      }
+      return parsed.href;
+    } catch {
+      return '';
+    }
+  }
+
+  function normalizeTags(raw) {
+    const source = Array.isArray(raw) ? raw : String(raw || '').split(/[,#、\n]/);
+    const out = [];
+    const seen = new Set();
+    for (const item of source) {
+      const clean = String(item || '').replace(/[\r\n\x00-\x1f]/g, ' ').trim().replace(/^#+/, '').trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean.slice(0, 60));
+      if (out.length >= 30) break;
+    }
+    return out;
+  }
+
+  function sanitizeNameSegment(value, fallback = 'Webクリップ') {
+    const clean = String(value || '')
+      .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[._]+/, '')
+      .replace(/\.+$/, '')
+      .slice(0, 80)
+      .trim();
+    if (!clean || clean === '.' || clean === '..') return fallback;
+    return clean;
+  }
+
+  function titleFromUrl(url) {
+    try {
+      const parsed = new URL(url);
+      const last = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() || '').trim();
+      return cleanTitle(last || parsed.hostname || 'Webクリップ');
+    } catch {
+      return 'Webクリップ';
+    }
+  }
+
+  function mergeQueryTextIntoDraft(params) {
+    if (!activeDraft || typeof activeDraft !== 'object') return;
+    const sharedText = sanitizeBodyText(params.get('clip_text') || '', 100_000).trim();
+    if (!sharedText || activeDraft.markdown) return;
+    const stripped = sharedText.replace(/https?:\/\/[^\s<>"']+/gi, '').trim();
+    if (stripped) {
+      activeDraft.markdown = sharedText;
+      if (!activeDraft.format) activeDraft.format = 'article';
+    }
+  }
+
+  function applyImportedPayload(raw) {
+    if (!raw || typeof raw !== 'object') return false;
+    const url = optionalHttpUrl(raw.url || raw.page_url || '') || (
+      (() => { try { return normalizeUrl(raw.url || raw.page_url || ''); } catch { return ''; } })()
+    );
+    const title = cleanTitle(raw.title || raw.page_title || '');
+    const selection = sanitizeBodyText(raw.selection || '', 200_000).trim();
+    const articleMarkdown = sanitizeBodyText(raw.articleMarkdown || raw.content_markdown || raw.markdown || '', MAX_BODY_CHARS).trim();
+    const excerpt = sanitizeBodyText(raw.excerpt || '', 2_000).trim();
+    const rawFormat = String(raw.format || raw.mode || '').trim();
+    const format = ['article', 'selection', 'bookmark'].includes(rawFormat)
+      ? rawFormat
+      : (selection ? 'selection' : 'article');
+    const images = [];
+    const seenImages = new Set();
+    for (const candidate of [raw.imageUrl, ...(Array.isArray(raw.images) ? raw.images : [])]) {
+      const validHttps = optionalHttpUrl(candidate, true);
+      if (validHttps && !seenImages.has(validHttps)) {
+        seenImages.add(validHttps);
+        images.push(validHttps);
+        if (images.length >= 20) break;
+      }
+    }
+    const primaryImage = optionalHttpUrl(raw.imageUrl || '') || images[0] || '';
+    if (!url && !title && !selection && !articleMarkdown && !excerpt) return false;
+    activeDraft = {
+      ...(activeDraft && typeof activeDraft === 'object' ? activeDraft : {}),
+      url: url || activeDraft?.url || '',
+      title: title || activeDraft?.title || '',
+      format,
+      selection,
+      articleMarkdown,
+      excerpt,
+      markdown: format === 'selection' && selection ? selection : (articleMarkdown || selection || excerpt || activeDraft?.markdown || ''),
+      imageUrl: primaryImage || activeDraft?.imageUrl || '',
+      images: images.length ? images : (Array.isArray(activeDraft?.images) ? activeDraft.images : []),
+      clipId: global.crypto.randomUUID(),
+      savedEntryPath: '',
+      savedSheetPath: '',
+      savedSheetLabel: '',
+      savedTitle: '',
+      sent: false,
+    };
+    return true;
+  }
+
+  function consumeHashPayload() {
+    const rawHash = String(location.hash || '').replace(/^#/, '');
+    if (!rawHash) return false;
+    const hashParams = new URLSearchParams(rawHash);
+    const encoded = hashParams.get('clip_data');
+    if (!encoded || encoded.length > 512_000) return false;
+    try {
+      return applyImportedPayload(JSON.parse(encoded));
+    } catch {
+      return false;
+    }
+  }
+
+  function setupOpenerHandshake(params, sheetUi) {
+    const token = String(params.get('clip_opener') || '').trim();
+    if (!/^[a-zA-Z0-9_-]{12,80}$/.test(token) || !global.opener) return;
+    let settled = false;
+    const onMessage = event => {
+      if (settled || event.source !== global.opener) return;
+      const data = event.data;
+      if (!data || typeof data !== 'object' || data.type !== 'meldex-webclip-payload' || data.token !== token) return;
+      settled = true;
+      global.removeEventListener('message', onMessage);
+      if (applyImportedPayload(data.payload)) {
+        syncInputsFromDraft(sheetUi);
+        persist();
+        status('ページ全文と画像情報を取り込みました。保存先シートを確認して「シートに保存」を押してください');
+      }
+    };
+    global.addEventListener('message', onMessage);
+    setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        global.removeEventListener('message', onMessage);
+      }
+    }, 15_000);
+    try {
+      global.opener.postMessage({ type: 'meldex-webclip-ready', token }, '*');
+    } catch {
+      settled = true;
+      global.removeEventListener('message', onMessage);
+    }
+  }
+
+  // Self-contained DOM extractor shared by Bookmarklet and iOS/iPadOS Safari Shortcut.
+  // Must not reference outer closure bindings because .toString() embeds it into external scripts.
+  function extractDocumentClip(doc, rawBaseUrl, rawSelection) {
+    function clean(val, max) {
+      return String(val == null ? '' : val)
+        .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+        .slice(0, max || 200000);
+    }
+    function squish(val) {
+      return clean(val, 200000).replace(/\s+/g, ' ').trim();
+    }
+    function absHttp(raw, base, httpsOnly) {
+      const text = squish(raw);
+      if (!text || text.length > 8192) return '';
+      try {
+        const u = new URL(text, base || undefined);
+        if (u.username || u.password) return '';
+        if (httpsOnly ? u.protocol !== 'https:' : (u.protocol !== 'http:' && u.protocol !== 'https:')) return '';
+        const h = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+        if (/^(?:localhost|.*\.localhost|.*\.local|.*\.internal|(?:0|127)\.|10\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|::1$|fc[0-9a-f]{2}:|fd[0-9a-f]{2}:|fe[89ab][0-9a-f]:)/i.test(h)) return '';
+        return u.href;
+      } catch (_e) {
+        return '';
+      }
+    }
+    function escMd(val) {
+      return clean(val, 1000).replace(/\\/g, '\\\\').replace(/\[/g, '\\[').replace(/\]/g, '\\]');
+    }
+    const baseUrl = absHttp(rawBaseUrl || (doc && doc.location ? doc.location.href : ''), '', false);
+    const selected = clean(rawSelection || '', 200000).replace(/\r\n?/g, '\n').trim();
+    const metaContent = selector => {
+      const node = doc && doc.querySelector ? doc.querySelector(selector) : null;
+      return node ? squish(node.getAttribute('content') || '') : '';
+    };
+    const h1Text = doc && doc.querySelector ? squish((doc.querySelector('article h1, main h1, h1') || {}).textContent || '') : '';
+    const pageTitle = (squish(doc && doc.title ? doc.title : '') || metaContent('meta[property="og:title"]') || metaContent('meta[name="twitter:title"]') || h1Text || 'Webクリップ').slice(0, 300);
+    const metaExcerpt = (metaContent('meta[property="og:description"]') || metaContent('meta[name="description"]') || metaContent('meta[name="twitter:description"]')).slice(0, 1000);
+    const images = [];
+    const seenImg = new Set();
+    function pushImg(candidate) {
+      const url = absHttp(candidate, baseUrl, true);
+      if (url && !seenImg.has(url) && images.length < 20) {
+        seenImg.add(url);
+        images.push(url);
+      }
+      return url;
+    }
+    const ogImg = pushImg(metaContent('meta[property="og:image"]') || metaContent('meta[name="twitter:image"]'));
+    const sourceRoot = (doc && doc.querySelector && (
+      doc.querySelector('article, [role="main"], main, .article-body, .post-content, .entry-content, .note-common-styles__textnote-body, #main')
+      || doc.body
+    )) || null;
+    let articleMarkdown = '';
+    if (sourceRoot && sourceRoot.cloneNode) {
+      const clone = sourceRoot.cloneNode(true);
+      const noise = clone.querySelectorAll('script, style, noscript, iframe, canvas, svg, form, button, input, textarea, select, template, nav, header, footer, aside, dialog, [role="navigation"], [role="banner"], [role="complementary"], [aria-hidden="true"], [hidden]');
+      for (let i = 0; i < noise.length; i += 1) noise[i].remove();
+      function walk(node) {
+        if (!node) return '';
+        if (node.nodeType === 3) return squish(node.nodeValue) ? squish(node.nodeValue) + ' ' : '';
+        if (node.nodeType !== 1) return '';
+        const tag = String(node.tagName || '').toLowerCase();
+        if (tag === 'br') return '\n';
+        if (/^h[1-6]$/.test(tag)) {
+          const heading = squish(node.textContent);
+          return heading ? '\n\n' + '#'.repeat(Number(tag.slice(1))) + ' ' + heading + '\n\n' : '';
+        }
+        if (tag === 'pre') {
+          const code = clean(node.textContent || '', 100000).trim();
+          return code ? '\n\n```\n' + code + '\n```\n\n' : '';
+        }
+        if (tag === 'code') {
+          const inline = squish(node.textContent);
+          return inline ? '`' + inline + '`' : '';
+        }
+        if (tag === 'img') {
+          const w = Number(node.getAttribute('width') || 0);
+          const h = Number(node.getAttribute('height') || 0);
+          if ((w > 0 && w <= 2) || (h > 0 && h <= 2)) return '';
+          const rawSrc = node.getAttribute('src') || node.getAttribute('data-src') || '';
+          const httpsSrc = pushImg(rawSrc);
+          const anySrc = httpsSrc || absHttp(rawSrc, baseUrl, false);
+          return anySrc ? '\n\n![' + escMd(node.getAttribute('alt') || '画像') + '](' + anySrc + ')\n\n' : '';
+        }
+        if (tag === 'table') {
+          const trs = Array.from(node.querySelectorAll('tr')).map(tr =>
+            Array.from(tr.children || []).map(cell => squish(cell.textContent).replace(/\|/g, '\\|'))
+          ).filter(row => row.length > 0);
+          if (!trs.length) return '';
+          const cols = Math.max.apply(null, trs.map(r => r.length));
+          const padded = trs.map(r => r.concat(Array(Math.max(0, cols - r.length)).fill('')));
+          const lines = ['| ' + padded[0].join(' | ') + ' |', '| ' + Array(cols).fill('---').join(' | ') + ' |'];
+          for (let r = 1; r < padded.length; r += 1) lines.push('| ' + padded[r].join(' | ') + ' |');
+          return '\n\n' + lines.join('\n') + '\n\n';
+        }
+        let inner = '';
+        const children = node.childNodes || [];
+        for (let c = 0; c < children.length; c += 1) inner += walk(children[c]);
+        if (tag === 'p') return inner.trim() ? '\n\n' + inner.trim() + '\n\n' : '';
+        if (tag === 'strong' || tag === 'b') return inner.trim() ? '**' + inner.trim() + '**' : '';
+        if (tag === 'em' || tag === 'i') return inner.trim() ? '*' + inner.trim() + '*' : '';
+        if (tag === 'blockquote') {
+          return inner.trim() ? '\n\n' + inner.trim().split('\n').map(l => '> ' + l).join('\n') + '\n\n' : '';
+        }
+        if (tag === 'a') {
+          const label = inner.trim() || squish(node.textContent);
+          const href = absHttp(node.getAttribute('href') || '', baseUrl, false);
+          return href && label ? '[' + label + '](' + href + ')' : label;
+        }
+        if (tag === 'ul' || tag === 'ol') {
+          const ordered = tag === 'ol';
+          const items = Array.from(node.children || []).filter(ch => String(ch.tagName || '').toLowerCase() === 'li');
+          return '\n' + items.map((li, idx) => {
+            let liText = '';
+            for (let k = 0; k < li.childNodes.length; k += 1) liText += walk(li.childNodes[k]);
+            const body = liText.trim().replace(/\n{3,}/g, '\n\n').replace(/\n/g, '\n  ');
+            return (ordered ? (idx + 1) + '. ' : '- ') + body + '\n';
+          }).join('') + '\n';
+        }
+        if (['article', 'section', 'main', 'div', 'figure', 'figcaption'].includes(tag)) return '\n' + inner + '\n';
+        return inner;
+      }
+      articleMarkdown = walk(clone)
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim()
+        .slice(0, 200000);
+    }
+    return {
+      v: 1,
+      url: baseUrl,
+      title: pageTitle,
+      mode: selected ? 'selection' : 'article',
+      selection: selected,
+      excerpt: metaExcerpt,
+      articleMarkdown: articleMarkdown,
+      markdown: selected || articleMarkdown || metaExcerpt,
+      imageUrl: ogImg || images[0] || '',
+      images: images,
+    };
+  }
+
+  function buildBookmarkletCode(targetReceiverUrl) {
+    const endpoint = String(targetReceiverUrl || receiverUrl());
+    const origin = new URL(endpoint).origin;
+    const extractorSource = extractDocumentClip.toString();
+    const body = `(function(){`
+      + `var R=${JSON.stringify(endpoint)},O=${JSON.stringify(origin)};`
+      + `var extract=${extractorSource};`
+      + `var full=extract(document,location.href,String(window.getSelection?window.getSelection():''));`
+      + `function fit(limit){var copy=Object.assign({},full);var step=copy.markdown?copy.markdown.length:0;`
+      + `while(step>400&&encodeURIComponent(JSON.stringify(copy)).length>limit){step=Math.floor(step*0.7);copy.markdown=(full.markdown||'').slice(0,step);copy.articleMarkdown=(full.articleMarkdown||'').slice(0,step);}return encodeURIComponent(JSON.stringify(copy));}`
+      + `var hashData=fit(44000);`
+      + `var tok=(window.crypto&&crypto.randomUUID?crypto.randomUUID():String(Math.random()).slice(2)+Date.now());`
+      + `var sep=R.indexOf('?')>=0?'&':'?';`
+      + `var w=window.open(R+sep+'clip_opener='+encodeURIComponent(tok)+'#clip_data='+hashData,'_blank');`
+      + `if(!w){location.href=R+'#clip_data='+hashData;return;}`
+      + `function onMsg(ev){if(ev.source!==w||!ev.data||ev.data.type!=='meldex-webclip-ready'||ev.data.token!==tok)return;`
+      + `window.removeEventListener('message',onMsg);try{w.postMessage({type:'meldex-webclip-payload',token:tok,payload:full},O);}catch(_e){}}`
+      + `window.addEventListener('message',onMsg);setTimeout(function(){window.removeEventListener('message',onMsg);},15000);`
+      + `})();`;
+    return 'javascript:' + body;
+  }
+
+  function buildIosShortcutScript(targetReceiverUrl) {
+    const endpoint = String(targetReceiverUrl || receiverUrl());
+    const extractorSource = extractDocumentClip.toString();
+    return `(function(){\n`
+      + `  const RECEIVER = ${JSON.stringify(endpoint)};\n`
+      + `  const extract = ${extractorSource};\n`
+      + `  const data = extract(document, location.href, String(window.getSelection ? window.getSelection() : ''));\n`
+      + `  let copy = Object.assign({}, data);\n`
+      + `  let len = (copy.markdown || '').length;\n`
+      + `  while (len > 400 && encodeURIComponent(JSON.stringify(copy)).length > 56000) {\n`
+      + `    len = Math.floor(len * 0.75);\n`
+      + `    copy.markdown = (data.markdown || '').slice(0, len);\n`
+      + `    copy.articleMarkdown = (data.articleMarkdown || '').slice(0, len);\n`
+      + `  }\n`
+      + `  const targetUrl = RECEIVER + '#clip_data=' + encodeURIComponent(JSON.stringify(copy));\n`
+      + `  if (typeof completion === 'function') completion(targetUrl);\n`
+      + `  else location.href = targetUrl;\n`
+      + `})();`;
+  }
+
+  function parseFrontmatterDoc(rawText) {
+    const source = textOf(rawText);
+    const lite = global.MeldexCloudFrontmatterLite;
+    if (lite?.yamlLite) {
+      const match = source.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+      if (!match) return { frontmatter: {}, body: source, lossy: false };
+      const fm = lite.yamlLite(match[1]);
+      return { frontmatter: fm || {}, body: source.slice(match[0].length), lossy: Boolean(lite.isLossy?.(fm)) };
+    }
+    const match = source.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+    if (!match) return { frontmatter: {}, body: source, lossy: false };
+    const fm = {};
+    for (const line of match[1].split(/\r?\n/)) {
+      const m = line.match(/^([^:#][^:]*):\s*(.*)$/);
+      if (!m) continue;
+      const key = m[1].trim().replace(/^(['"])(.*)\1$/, '$2');
+      const rawVal = m[2].trim();
+      try { fm[key] = rawVal ? JSON.parse(rawVal) : ''; }
+      catch { fm[key] = rawVal === 'true' ? true : rawVal === 'false' ? false : rawVal.replace(/^['"]|['"]$/g, ''); }
+    }
+    return { frontmatter: fm, body: source.slice(match[0].length), lossy: false };
+  }
+
+  function serializeFrontmatterDoc(frontmatter, body) {
+    const lite = global.MeldexCloudFrontmatterLite;
+    if (lite?.frontmatterText) return lite.frontmatterText(frontmatter, body);
+    const lines = ['---'];
+    for (const [key, value] of Object.entries(frontmatter || {})) {
+      if (!key || key.startsWith('_')) continue;
+      lines.push(key + ': ' + JSON.stringify(value == null ? '' : value));
+    }
+    lines.push('---', '');
+    return lines.join('\n') + String(body || '');
+  }
+
+  function buildWebClipPropertyTypes(existingTypes) {
+    const merged = existingTypes && typeof existingTypes === 'object' && !Array.isArray(existingTypes)
+      ? JSON.parse(JSON.stringify(existingTypes))
+      : {};
+    const kindLabels = [...new Set(Object.values(WEBCLIP_KIND_LABELS))];
+    const defaults = {
+      '種別': { type: 'select', options: kindLabels },
+      'タグ': { type: 'multi-select', options: [] },
+      'URL': { type: 'url' },
+      'タイトル': { type: 'text' },
+      '追加日時': { type: 'date', withTime: true },
+      '保存形式': { type: 'select', options: Object.keys(WEBCLIP_KIND_LABELS) },
+      '画像URL': { type: 'url' },
+      '画像幅': { type: 'number' },
+      '画像高さ': { type: 'number' },
+      '画像': {
+        type: 'image',
+        options: {
+          max_count: null,
+          accept: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'svg', 'mp4', 'webm', 'mov'],
+          thumbnail_size: 256,
+        },
+      },
+      'HTML': { type: 'text' },
+    };
+    for (const [key, spec] of Object.entries(defaults)) {
+      const current = merged[key];
+      if (key === '画像' && current && typeof current === 'object') {
+        merged[key] = { ...current, type: 'image', options: { ...spec.options, ...(current.options || {}) } };
+      } else if (!current || typeof current !== 'object') {
+        merged[key] = { ...spec };
+      } else if (!current.type) {
+        merged[key] = { ...spec, ...current };
+      } else {
+        merged[key] = { ...current };
+      }
+      merged[key].source = 'import';
+    }
+    return merged;
+  }
+
+  function buildWebClipViewConfig(currentConfig) {
+    const config = currentConfig && typeof currentConfig === 'object' && !Array.isArray(currentConfig)
+      ? JSON.parse(JSON.stringify(currentConfig))
+      : {};
+    const existing = Array.isArray(config.savedViews) ? config.savedViews.filter(v => v && typeof v === 'object') : [];
+    const selectedIndex = Number.isInteger(config.currentViewIdx) && config.currentViewIdx >= 0 && config.currentViewIdx < existing.length
+      ? config.currentViewIdx : 0;
+    const selectedRef = existing.length ? existing[selectedIndex] : null;
+    const common = {
+      sortConfig: { key: '追加日時', dir: 'desc' },
+      thumbnailSize: 'large',
+      systemManaged: true,
+    };
+    const managed = [
+      {
+        ...common,
+        id: 'meldex-feature-list',
+        name: '一覧',
+        viewMode: 'gallery',
+        colOrder: [...WEBCLIP_COL_ORDER],
+        typeSpecific: { gallery: { cardProps: ['画像', '追加日時'], cardImageThumbCount: 1, thumbnailSizePx: 256, showEntryName: false, showBodyExcerpt: true } },
+      },
+      {
+        ...common,
+        id: 'meldex-feature-group',
+        name: 'タグ',
+        viewMode: 'kanban',
+        colOrder: [...WEBCLIP_COL_ORDER],
+        typeSpecific: { kanban: { groupBy: 'タグ', cardProps: ['画像', '追加日時'], cardImageThumbCount: 1, thumbnailSizePx: 256, showEntryName: false, showBodyExcerpt: true } },
+      },
+      {
+        ...common,
+        id: 'meldex-feature-all',
+        name: 'すべて',
+        viewMode: 'pivot',
+        colOrder: [...WEBCLIP_COL_ORDER],
+      },
+    ];
+    const views = [...existing];
+    let prevManagedIndex = -1;
+    for (const def of managed) {
+      let idx = views.findIndex(v => String(v?.id || '') === def.id);
+      if (idx < 0) {
+        idx = prevManagedIndex + 1;
+        views.splice(idx, 0, def);
+      }
+      prevManagedIndex = idx;
+    }
+    config.savedViews = views;
+    config.meldexFeatureViewsVersion = Math.max(Number(config.meldexFeatureViewsVersion) || 0, 1);
+    if (selectedRef) {
+      config.currentViewIdx = views.indexOf(selectedRef);
+    } else {
+      if (config.currentViewIdx == null) config.currentViewIdx = 0;
+      if (!config.activeView) config.activeView = 'gallery';
+    }
+    return config;
+  }
+
+  async function ensureWebClipSheetNote(cloud, sheetFolder, options = {}) {
+    const normalizedFolder = String(sheetFolder || '').replace(/\/+$/, '');
+    const sheetName = normalizedFolder.split('/').pop();
+    if (!sheetName) throw new Error('保存先シートのパスが不正です');
+    const notePath = normalizedFolder + '/' + sheetName + '.md';
+    let existingRead = null;
+    try {
+      existingRead = await cloud.readText(notePath);
+    } catch (error) {
+      if (!missing(error)) throw error;
+    }
+    if (existingRead) {
+      const parsed = parseFrontmatterDoc(existingRead);
+      if (parsed.frontmatter?.type !== 'settings-db') {
+        throw new Error(options.requireExistingSheet
+          ? '指定した保存先はシートではありません'
+          : '保存先内の「' + sheetName + '」は通常フォルダです。別のシートを指定してください');
+      }
+      if (parsed.lossy) {
+        return { sheetFolder: normalizedFolder, sheetName, notePath };
+      }
+      const before = JSON.stringify(parsed.frontmatter);
+      const clean = {};
+      for (const [k, v] of Object.entries(parsed.frontmatter)) {
+        if (!String(k).startsWith('_')) clean[k] = v;
+      }
+      clean.type = 'settings-db';
+      if (!clean.schema_version) clean.schema_version = 1;
+      const existingTypes = clean.property_types && typeof clean.property_types === 'object' && !Array.isArray(clean.property_types)
+        ? clean.property_types : {};
+      const generatedTypes = buildWebClipPropertyTypes(existingTypes);
+      clean.property_types = clean.webclip_sheet ? generatedTypes : { ...generatedTypes, ...existingTypes };
+      if (clean.webclip_sheet) clean.view_config = buildWebClipViewConfig(clean.view_config);
+      if (JSON.stringify(clean) !== before && existingRead?.etag) {
+        const body = parsed.body || ('# ' + sheetName + '\n\n');
+        await cloud.writeText(notePath, serializeFrontmatterDoc(clean, body), { if_match_etag: existingRead.etag });
+      }
+      return { sheetFolder: normalizedFolder, sheetName, notePath };
+    }
+    if (options.requireExistingSheet) throw new Error('指定した保存先のシートが見つかりません');
+    const freshFm = {
+      type: 'settings-db',
+      schema_version: 1,
+      storage: 'sqlite',
+      cloud_storage: 'sheet-store-v1',
+      webclip_sheet: true,
+      property_types: buildWebClipPropertyTypes({}),
+      view_config: buildWebClipViewConfig(null),
+    };
+    try {
+      await cloud.writeText(notePath, serializeFrontmatterDoc(freshFm, '# ' + sheetName + '\n\n'), { create_only: true });
+    } catch (error) {
+      if (Number(error?.status || error?.status_code) !== 409) throw error;
+      const raceRead = await cloud.readText(notePath);
+      if (parseFrontmatterDoc(raceRead).frontmatter?.type !== 'settings-db') {
+        throw new Error('保存先内の「' + sheetName + '」は通常フォルダです。別のシートを指定してください');
+      }
+    }
+    return { sheetFolder: normalizedFolder, sheetName, notePath };
+  }
+
+  function assertInsideSelectedRoot(targetPath, rootPath) {
+    const cleanRoot = String(rootPath || '').replace(/\/+$/, '');
+    const cleanTarget = String(targetPath || '').replace(/\/+$/, '');
+    if (!cleanRoot || !cleanTarget || (cleanTarget !== cleanRoot && !cleanTarget.startsWith(cleanRoot + '/'))) {
+      throw new Error('選択中のDropboxフォルダ内の保存先を指定してください');
+    }
+    const rel = cleanTarget === cleanRoot ? '' : cleanTarget.slice(cleanRoot.length + 1);
+    if (rel && rel.split('/').some(part => !part || part === '.' || part === '..' || part.startsWith('.') || part.startsWith('_'))) {
+      throw new Error('このフォルダは保存先に指定できません');
+    }
+    return cleanTarget;
+  }
+
+  async function ensureNestedFolderPath(cloud, rootPath, relativeParts) {
+    let current = rootPath;
+    for (const part of relativeParts) {
+      current = await ensureFolder(cloud, current, part);
+    }
+    return current;
+  }
+
+  async function resolveTargetSheet(cloud, rootPath, draft) {
+    const destMode = String(draft.destMode || 'default');
+    if (destMode === 'sheet' && draft.sheetPath) {
+      const target = assertInsideSelectedRoot(draft.sheetPath, rootPath);
+      if (target === rootPath) throw new Error('保存先のシートを選択してください');
+      return ensureWebClipSheetNote(cloud, target, { requireExistingSheet: true });
+    }
+    if (destMode === 'new') {
+      const rawNewName = String(draft.newSheetName || '').trim();
+      if (!rawNewName) throw new Error('新規作成するシート名を入力してください');
+      if (/[\\/:*?"<>|\x00-\x1f]/.test(rawNewName) || /^[._]/.test(rawNewName)) {
+        throw new Error('シート名に使用できない文字が含まれています');
+      }
+      const safeSheetName = sanitizeNameSegment(rawNewName, '');
+      if (!safeSheetName) throw new Error('有効なシート名を入力してください');
+      const baseParent = draft.pickedFolderPath && (draft.pickedFolderPath === rootPath || draft.pickedFolderPath.startsWith(rootPath + '/'))
+        ? assertInsideSelectedRoot(draft.pickedFolderPath, rootPath)
+        : await ensureFolder(cloud, rootPath, 'Web Clipper');
+      const folder = await ensureFolder(cloud, baseParent, safeSheetName);
+      return ensureWebClipSheetNote(cloud, folder, { requireExistingSheet: false });
+    }
+    if (destMode === 'picked' && draft.pickedFolderPath) {
+      const picked = assertInsideSelectedRoot(draft.pickedFolderPath, rootPath);
+      if (picked !== rootPath) {
+        const pickedName = picked.split('/').pop();
+        try {
+          const maybeNote = await cloud.readText(picked + '/' + pickedName + '.md');
+          if (parseFrontmatterDoc(maybeNote).frontmatter?.type === 'settings-db') {
+            return ensureWebClipSheetNote(cloud, picked, { requireExistingSheet: true });
+          }
+        } catch (error) {
+          if (!missing(error)) throw error;
+        }
+      }
+      const childSheet = await ensureFolder(cloud, picked, 'Webクリップ');
+      return ensureWebClipSheetNote(cloud, childSheet, { requireExistingSheet: false });
+    }
+    const defaultFolder = await ensureNestedFolderPath(cloud, rootPath, ['Web Clipper', 'Webクリップ']);
+    return ensureWebClipSheetNote(cloud, defaultFolder, { requireExistingSheet: false });
+  }
+
+  function propCandidate(value, createdIso) {
+    return { value: String(value == null ? '' : value), status: '採用', note: '', created: createdIso };
+  }
+
+  async function shortClipDigest(clipId) {
+    const bytes = new TextEncoder().encode(String(clipId));
+    const digest = await global.crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest).slice(0, 4), b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function collectUsedTitles(cloud, sheetFolder, baseTitle) {
+    const used = new Map();
+    if (typeof global.apiFetch === 'function') {
+      try {
+        const pivot = await global.apiFetch('/pivot?path=' + encodeURIComponent(sheetFolder));
+        for (const [title, row] of Object.entries(pivot?.entities || {})) {
+          if (title) used.set(title.toLowerCase(), String(row?._entry_path || ''));
+        }
+        return used;
+      } catch {
+        // Fall back to directory listing when full Cloud data-access is not mounted.
+      }
+    }
+    try {
+      const children = await cloud.browse(sheetFolder, { detail: false });
+      const sheetNoteName = (sheetFolder.split('/').pop() + '.md').toLowerCase();
+      const safePrefix = sanitizeNameSegment(baseTitle, 'clip').toLowerCase();
+      for (const item of children || []) {
+        const name = String(item?.name || item?.path?.split('/').pop() || '');
+        if (!/\.md$/i.test(name) || name.toLowerCase() === sheetNoteName || /^[._]/.test(name)) continue;
+        const fullPath = sheetFolder + '/' + name;
+        const stem = name.replace(/\.md$/i, '');
+        const stripped = stem.replace(/_[0-9a-f]{8}$/i, '');
+        used.set(stem.toLowerCase(), fullPath);
+        if (stripped.toLowerCase().startsWith(safePrefix)) {
+          try {
+            const parsed = parseFrontmatterDoc(await cloud.readText(fullPath));
+            const title = String(parsed.frontmatter?.display_title || parsed.frontmatter?.title || stripped).trim();
+            if (title) used.set(title.toLowerCase(), fullPath);
+          } catch {
+            used.set(stripped.toLowerCase(), fullPath);
+          }
+        }
+      }
+    } catch {
+      // Ignore optional listing failures before the actual write check.
+    }
+    return used;
+  }
+
+  function pickUniqueDisplayTitle(baseTitle, entryPath, usedTitles) {
+    if (!usedTitles.has(baseTitle.toLowerCase()) || usedTitles.get(baseTitle.toLowerCase()) === entryPath) {
+      return baseTitle;
+    }
+    for (let index = 2; index < 1000; index += 1) {
+      const candidate = baseTitle + '_' + index;
+      const existingPath = usedTitles.get(candidate.toLowerCase());
+      if (!existingPath || existingPath === entryPath) return candidate;
+    }
+    return baseTitle + '_' + Date.now();
+  }
+
+  function buildClipMarkdownBody(format, title, url, bodyText, note, excerpt, tags, primaryHttpsImage) {
+    if (format === 'bookmark') {
+      const lines = ['# ' + title, ''];
+      if (url) lines.push('- URL: ' + url);
+      if (tags.length) lines.push('- タグ: ' + tags.map(tag => '#' + tag).join(', '));
+      if (excerpt || bodyText) lines.push('', '## 概要', (excerpt || bodyText).slice(0, 2000));
+      if (note) lines.push('', '## メモ', note);
+      return lines.join('\n');
+    }
+    const headerLines = [];
+    if (url) headerLines.push('出典: ' + url);
+    if (tags.length) headerLines.push('タグ: ' + tags.map(tag => '#' + tag).join(', '));
+    if (note) {
+      headerLines.push('メモ:');
+      headerLines.push(note);
+    }
+    const header = headerLines.length ? headerLines.join('\n') + '\n\n---\n\n' : '';
+    let content = bodyText || ('# ' + title);
+    if (primaryHttpsImage && !content.includes(primaryHttpsImage)) {
+      const safeAlt = title.replace(/\\/g, '\\\\').replace(/\[/g, '\\[').replace(/\]/g, '\\]');
+      content = '![' + safeAlt + '](' + primaryHttpsImage + ')\n\n' + content;
+    }
+    return header + content;
+  }
+
+  function filenameFromImageUrl(url, index) {
+    try {
+      const raw = decodeURIComponent(new URL(url).pathname.split('/').pop() || '');
+      const safe = sanitizeNameSegment(raw, '');
+      if (safe && /\.(?:png|jpe?g|gif|webp|avif|bmp|svg)$/i.test(safe)) return safe;
+    } catch { /* ignore */ }
+    return 'image_' + (index + 1) + '.jpg';
+  }
+
+  function readRecentSheets() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(RECENT_SHEETS_KEY) || '[]');
+      return Array.isArray(parsed) ? parsed.filter(row => row && typeof row.path === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function rememberRecentSheet(rootPath, sheetFolder, label) {
+    try {
+      const current = readRecentSheets().filter(row => row.path !== sheetFolder);
+      current.unshift({ rootPath, path: sheetFolder, label });
+      localStorage.setItem(RECENT_SHEETS_KEY, JSON.stringify(current.slice(0, 12)));
+    } catch { /* ignore storage quota */ }
+  }
+
+  function relativeSheetLabel(rootPath, sheetFolder) {
+    const cleanRoot = String(rootPath || '').replace(/\/+$/, '');
+    const cleanSheet = String(sheetFolder || '').replace(/\/+$/, '');
+    return cleanSheet.startsWith(cleanRoot + '/') ? cleanSheet.slice(cleanRoot.length + 1) : cleanSheet;
+  }
+
+  async function saveToCloudSheet(cloud, draft, rootId) {
+    await cloud.ensureReady({ requireConnection: true });
+    const root = (cloud.getRoots?.() || []).find(item => item.id === rootId);
+    if (!root?.path) throw new Error('保存先のDropboxフォルダを選択してください');
+    const rootPath = root.path.replace(/\/+$/, '');
+    const format = ['article', 'selection', 'bookmark'].includes(draft.format) ? draft.format : 'article';
+    const rawUrl = String(draft.url || '').trim();
+    const url = rawUrl ? normalizeUrl(rawUrl) : '';
+    const bodyText = sanitizeBodyText(draft.markdown || '', MAX_BODY_CHARS).trim();
+    const note = sanitizeBodyText(draft.note || '', 5_000).trim();
+    const excerpt = sanitizeBodyText(draft.excerpt || '', 2_000).trim();
+    if (format === 'bookmark' && !url) throw new Error('ブックマーク保存にはページのURLを入力してください');
+    if (format !== 'bookmark' && !bodyText && !url) throw new Error('本文またはページのURLを入力してください');
+
+    const rawFirstLine = (bodyText.split('\n').find(line => line.trim()) || '').replace(/^#+\s*/, '');
+    const baseTitle = cleanTitle(draft.title || rawFirstLine || (url ? titleFromUrl(url) : '') || (format === 'bookmark' ? 'ブックマーク' : 'Webクリップ')) || 'Webクリップ';
+    const tags = normalizeTags(draft.tags);
+    const clipId = /^[a-zA-Z0-9-]{8,80}$/.test(draft.clipId || '') ? draft.clipId : global.crypto.randomUUID();
+    draft.clipId = clipId;
+    draft.root = rootPath;
+    draft.url = url;
+    if (draft === activeDraft) persist();
+
+    const target = await resolveTargetSheet(cloud, rootPath, draft);
+    const shortId = await shortClipDigest(clipId);
+    const fileStem = sanitizeNameSegment(baseTitle, 'clip') + '_' + shortId;
+    const entryPath = target.sheetFolder + '/' + fileStem + '.md';
+    const usedTitles = await collectUsedTitles(cloud, target.sheetFolder, baseTitle);
+    const displayTitle = pickUniqueDisplayTitle(baseTitle, entryPath, usedTitles);
+    const clippedAt = draft.clippedAt || new Date().toISOString();
+    draft.clippedAt = clippedAt;
+
+    const rawPrimaryImg = String(draft.imageUrl || '').trim();
+    if (rawPrimaryImg && !optionalHttpUrl(rawPrimaryImg, false)) {
+      throw new Error('サムネイル画像URLはHTTPまたはHTTPSで指定してください');
+    }
+    const primaryImageUrl = optionalHttpUrl(rawPrimaryImg, false)
+      || (Array.isArray(draft.images) ? draft.images.map(u => optionalHttpUrl(u, true)).find(Boolean) || '' : '');
+    const httpsImages = [];
+    const seenHttps = new Set();
+    for (const candidate of [rawPrimaryImg, ...(Array.isArray(draft.images) ? draft.images : [])]) {
+      const validHttps = optionalHttpUrl(candidate, true);
+      if (validHttps && !seenHttps.has(validHttps)) {
+        seenHttps.add(validHttps);
+        httpsImages.push(validHttps);
+        if (httpsImages.length >= 20) break;
+      }
+    }
+    const imageItems = httpsImages.map((imgUrl, idx) => ({
+      id: 'webclip_ext_' + shortId + '_' + (idx + 1),
+      kind: 'image',
+      url: imgUrl,
+      thumb_url: imgUrl,
+      source_url: imgUrl,
+      filename: filenameFromImageUrl(imgUrl, idx),
+    }));
+
+    const properties = {
+      '種別': [propCandidate(WEBCLIP_KIND_LABELS[format] || 'Webクリップ', clippedAt)],
+      'タグ': [propCandidate(tags.join(', '), clippedAt)],
+      'URL': [propCandidate(url, clippedAt)],
+      'タイトル': [propCandidate(displayTitle, clippedAt)],
+      '追加日時': [propCandidate(clippedAt, clippedAt)],
+      '保存形式': [propCandidate(format, clippedAt)],
+      '画像URL': [propCandidate(primaryImageUrl, clippedAt)],
+      '画像幅': [propCandidate('', clippedAt)],
+      '画像高さ': [propCandidate('', clippedAt)],
+      '画像': [propCandidate(imageItems.length ? JSON.stringify(imageItems) : '', clippedAt)],
+      'HTML': [propCandidate('', clippedAt)],
+    };
+    const frontmatter = {
+      type: 'settings-entry',
+      id: 'ent_' + shortId + clipId.replace(/[^a-f0-9]/gi, '').slice(0, 4),
+      category: target.sheetName,
+      title: displayTitle,
+      display_title: displayTitle,
+      clip_mode: format,
+      source_url: url,
+      clipped_at: clippedAt,
+      created: clippedAt,
+      modified: clippedAt,
+      tags,
+      properties,
+      relations: [],
+      webclip_cloud_id: clipId,
+      ...(excerpt ? { excerpt: excerpt.slice(0, 500) } : {}),
+    };
+    const markdownBody = buildClipMarkdownBody(format, displayTitle, url, bodyText, note, excerpt, tags, httpsImages[0] || '');
+    const documentText = serializeFrontmatterDoc(frontmatter, markdownBody);
+
+    try {
+      await cloud.writeText(entryPath, documentText, { create_only: true });
+    } catch (error) {
+      if (Number(error?.status || error?.status_code) !== 409) throw error;
+      const previous = textOf(await cloud.readText(entryPath));
+      if (parseFrontmatterDoc(previous).frontmatter?.webclip_cloud_id !== clipId) throw error;
+    }
+
+    if (typeof global.apiFetch === 'function') {
+      await global.apiFetch('/pivot?path=' + encodeURIComponent(target.sheetFolder)).catch(() => null);
+    }
+    if (tags.length && typeof global.MeldexGlobalTags?.upsertTags === 'function') {
+      await Promise.resolve(global.MeldexGlobalTags.upsertTags(tags)).catch(() => null);
+    }
+
+    const sheetLabel = relativeSheetLabel(rootPath, target.sheetFolder);
+    rememberRecentSheet(rootPath, target.sheetFolder, sheetLabel);
+    if (draft.destMode === 'new') {
+      draft.destMode = 'sheet';
+      draft.sheetPath = target.sheetFolder;
+      draft.newSheetName = '';
+    }
+    draft.savedEntryPath = entryPath;
+    draft.savedSheetPath = target.sheetFolder;
+    draft.savedSheetLabel = sheetLabel;
+    draft.savedTitle = displayTitle;
+    return { ok: true, path: entryPath, sheetPath: target.sheetFolder, sheetLabel, title: displayTitle, tags };
+  }
+
+  function resetCompletedFlagsOnEdit() {
+    if (!activeDraft || typeof activeDraft !== 'object') return;
+    if (activeDraft.savedEntryPath || activeDraft.sent) {
+      activeDraft.clipId = global.crypto.randomUUID();
+      activeDraft.clippedAt = '';
+      activeDraft.savedEntryPath = '';
+      activeDraft.savedSheetPath = '';
+      activeDraft.savedSheetLabel = '';
+      activeDraft.savedTitle = '';
+      activeDraft.sent = false;
+      activeDraft.path = '';
+    }
+    sheetSaveFailed = false;
+  }
+
+  async function discoverSheetsInRoot(cloud, rootPath) {
+    const cleanRoot = String(rootPath || '').replace(/\/+$/, '');
+    const results = [];
+    const seen = new Set();
+    const pushSheet = (path, label) => {
+      const clean = String(path || '').replace(/\/+$/, '');
+      if (!clean || seen.has(clean)) return;
+      if (clean !== cleanRoot && !clean.startsWith(cleanRoot + '/')) return;
+      seen.add(clean);
+      results.push({ path: clean, label: label || relativeSheetLabel(cleanRoot, clean) });
+    };
+    if (typeof global.apiFetch === 'function') {
+      try {
+        const payload = await global.apiFetch('/databases');
+        const rows = Array.isArray(payload) ? payload : (Array.isArray(payload?.databases) ? payload.databases : []);
+        for (const row of rows) {
+          const path = String(row?.path || '');
+          if (row?.kind && row.kind !== 'settings-db') continue;
+          if (path && (path === cleanRoot || path.startsWith(cleanRoot + '/'))) {
+            pushSheet(path, relativeSheetLabel(cleanRoot, path));
+          }
+        }
+        if (results.length) return results;
+      } catch { /* fall back to shallow folder inspection */ }
+    }
+    const inspectFolder = async folderPath => {
+      const children = await cloud.browse(folderPath, { detail: false }).catch(() => []);
+      for (const child of children || []) {
+        const isDir = child?.type === 'folder' || child?.kind === 'directory' || child?.kind === 'folder' || child?.is_dir === true;
+        const name = String(child?.name || child?.path?.split('/').pop() || '');
+        if (!isDir || !name || /^[._]/.test(name)) continue;
+        const sub = folderPath + '/' + name;
+        try {
+          const note = await cloud.readText(sub + '/' + name + '.md');
+          if (parseFrontmatterDoc(note).frontmatter?.type === 'settings-db') pushSheet(sub);
+        } catch { /* regular folder */ }
+      }
+    };
+    await inspectFolder(cleanRoot);
+    await inspectFolder(cleanRoot + '/Web Clipper');
+    return results;
+  }
+
+  function populateSheetSelect(sheetUi) {
+    if (!sheetUi) return;
+    const cloud = global.MeldexStandaloneCloud;
+    const root = (cloud?.getRoots?.() || []).find(item => item.id === ui.roots.value) || cloud?.getActiveRoot?.();
+    const rootPath = String(root?.path || activeDraft?.root || '').replace(/\/+$/, '');
+    const select = sheetUi.sheetSelect;
+    select.replaceChildren();
+    select.appendChild(el('option', { value: DEFAULT_SHEET_VALUE }, 'Web Clipper / Webクリップ（既定シート）'));
+
+    const seenPaths = new Set();
+    const candidates = [
+      ...readRecentSheets().filter(item => !rootPath || item.rootPath === rootPath),
+      ...(discoveredSheetsByRoot.get(rootPath) || []),
+    ];
+    if (activeDraft?.destMode === 'sheet' && activeDraft.sheetPath && (!rootPath || activeDraft.sheetPath.startsWith(rootPath + '/'))) {
+      candidates.unshift({ path: activeDraft.sheetPath, label: relativeSheetLabel(rootPath, activeDraft.sheetPath) });
+    }
+    for (const item of candidates) {
+      if (!item?.path || seenPaths.has(item.path)) continue;
+      if (rootPath && item.path === rootPath + '/Web Clipper/Webクリップ') continue;
+      seenPaths.add(item.path);
+      select.appendChild(el('option', { value: 'sheet:' + item.path }, 'シート: ' + (item.label || relativeSheetLabel(rootPath, item.path))));
+    }
+    if (activeDraft?.pickedFolderPath && (!rootPath || activeDraft.pickedFolderPath === rootPath || activeDraft.pickedFolderPath.startsWith(rootPath + '/'))) {
+      const rel = relativeSheetLabel(rootPath, activeDraft.pickedFolderPath) || (root?.name || 'ルート直下');
+      select.appendChild(el('option', { value: PICKED_SHEET_VALUE }, '選択場所: ' + rel));
+    }
+    select.appendChild(el('option', { value: NEW_SHEET_VALUE }, '新規シートを作成...'));
+
+    if (activeDraft?.destMode === 'new') select.value = NEW_SHEET_VALUE;
+    else if (activeDraft?.destMode === 'picked' && activeDraft.pickedFolderPath) select.value = PICKED_SHEET_VALUE;
+    else if (activeDraft?.destMode === 'sheet' && activeDraft.sheetPath && [...select.options].some(o => o.value === 'sheet:' + activeDraft.sheetPath)) {
+      select.value = 'sheet:' + activeDraft.sheetPath;
+    } else {
+      select.value = DEFAULT_SHEET_VALUE;
+    }
+    sheetUi.newSheetWrap.hidden = select.value !== NEW_SHEET_VALUE;
+    sheetUi.pickFolderBtn.hidden = typeof global.MeldexStandaloneWorkspaceTree?.pickFolder !== 'function';
+  }
+
+  function updateThumbPreview(sheetUi) {
+    if (!sheetUi) return;
+    const httpsImg = optionalHttpUrl(sheetUi.imageUrl.value, true)
+      || (Array.isArray(activeDraft?.images) ? activeDraft.images.map(u => optionalHttpUrl(u, true)).find(Boolean) || '' : '');
+    if (httpsImg) {
+      sheetUi.imagePreview.src = httpsImg;
+      sheetUi.imagePreview.hidden = false;
+    } else {
+      sheetUi.imagePreview.removeAttribute('src');
+      sheetUi.imagePreview.hidden = true;
+    }
+  }
+
+  function renderTagChipSelection(sheetUi) {
+    if (!sheetUi) return;
+    const current = new Set(normalizeTags(sheetUi.tags.value).map(t => t.toLowerCase()));
+    for (const chip of sheetUi.tagChips.querySelectorAll('.webclip-tag-chip')) {
+      const name = String(chip.dataset.tagName || '');
+      chip.dataset.selected = current.has(name.toLowerCase()) ? '1' : '0';
+    }
+  }
+
+  function renderTagCatalogChips(sheetUi, tagNames) {
+    sheetUi.tagChips.replaceChildren();
+    const unique = normalizeTags(tagNames);
+    if (!unique.length) {
+      sheetUi.tagChips.appendChild(el('span', { className: 'webclip-desc' }, '登録済みのタグはありません'));
+      return;
+    }
+    for (const name of unique) {
+      const chip = el('button', { type: 'button', className: 'webclip-tag-chip', 'data-tag-name': name }, '#' + name);
+      chip.addEventListener('click', () => {
+        resetCompletedFlagsOnEdit();
+        const list = normalizeTags(sheetUi.tags.value);
+        const idx = list.findIndex(item => item.toLowerCase() === name.toLowerCase());
+        if (idx >= 0) list.splice(idx, 1);
+        else list.push(name);
+        sheetUi.tags.value = list.join(', ');
+        activeDraft.tags = list;
+        renderTagChipSelection(sheetUi);
+        persist();
+      });
+      sheetUi.tagChips.appendChild(chip);
+    }
+    renderTagChipSelection(sheetUi);
+  }
+
+  function refreshActionVisibility(sheetUi) {
+    if (!sheetUi) return;
+    const connected = global.MeldexStandaloneCloud?.getStatus?.().connected === true;
+    const hasRoots = (global.MeldexStandaloneCloud?.getRoots?.() || []).length > 0;
+    const ready = connected && hasRoots && !busy;
+    sheetUi.saveBtn.disabled = !ready;
+    sheetUi.retryBtn.disabled = !ready;
+    sheetUi.retryBtn.hidden = !sheetSaveFailed;
+    sheetUi.reloadSheetsBtn.disabled = !ready;
+    sheetUi.pickFolderBtn.disabled = !ready;
+    sheetUi.loadTagsBtn.disabled = !connected || busy;
+    sheetUi.openSheetBtn.hidden = !activeDraft?.savedSheetPath;
+    sheetUi.backPageBtn.hidden = !optionalHttpUrl(ui?.url?.value || activeDraft?.url || '', false);
+  }
+
+  function refreshHelperSnippets(sheetUi) {
+    if (!sheetUi) return;
+    const target = receiverUrl();
+    sheetUi.bookmarkletInput.value = buildBookmarkletCode(target);
+    sheetUi.iosScriptInput.value = buildIosShortcutScript(target);
+  }
+
+  function syncInputsFromDraft(sheetUi) {
+    if (!ui || !sheetUi || !activeDraft) return;
+    ui.url.value = String(activeDraft.url || '');
+    ui.title.value = String(activeDraft.title || '');
+    sheetUi.format.value = ['article', 'selection', 'bookmark'].includes(activeDraft.format) ? activeDraft.format : 'article';
+    sheetUi.body.value = String(activeDraft.markdown || '');
+    sheetUi.imageUrl.value = String(activeDraft.imageUrl || '');
+    sheetUi.tags.value = Array.isArray(activeDraft.tags) ? activeDraft.tags.join(', ') : String(activeDraft.tags || '');
+    sheetUi.note.value = String(activeDraft.note || '');
+    sheetUi.newSheetName.value = String(activeDraft.newSheetName || '');
+    sheetUi.bodyLabelText.textContent = sheetUi.format.value === 'bookmark'
+      ? '概要（任意）'
+      : (sheetUi.format.value === 'selection' ? '選択テキスト（Markdown可）' : '記事本文（Markdown）');
+    populateSheetSelect(sheetUi);
+    updateThumbPreview(sheetUi);
+    renderTagChipSelection(sheetUi);
+    refreshActionVisibility(sheetUi);
+  }
+
+  function collectDraftFromInputs(sheetUi) {
+    activeDraft.url = ui.url.value;
+    activeDraft.title = ui.title.value;
+    activeDraft.format = sheetUi.format.value;
+    activeDraft.markdown = sheetUi.body.value;
+    activeDraft.imageUrl = sheetUi.imageUrl.value.trim();
+    activeDraft.tags = normalizeTags(sheetUi.tags.value);
+    activeDraft.note = sheetUi.note.value;
+    activeDraft.newSheetName = sheetUi.newSheetName.value.trim();
+    const sel = sheetUi.sheetSelect.value;
+    if (sel === NEW_SHEET_VALUE) {
+      activeDraft.destMode = 'new';
+    } else if (sel === PICKED_SHEET_VALUE) {
+      activeDraft.destMode = 'picked';
+    } else if (sel.startsWith('sheet:')) {
+      activeDraft.destMode = 'sheet';
+      activeDraft.sheetPath = sel.slice('sheet:'.length);
+    } else {
+      activeDraft.destMode = 'default';
+      activeDraft.sheetPath = '';
+    }
+  }
+
+  async function executeSheetSave(sheetUi) {
+    if (busy) return;
+    busy = true;
+    sheetSaveFailed = false;
+    refreshConnection();
+    status('保存中...');
+    try {
+      collectDraftFromInputs(sheetUi);
+      const saved = await saveToCloudSheet(global.MeldexStandaloneCloud, activeDraft, ui.roots.value);
+      persist();
+      populateSheetSelect(sheetUi);
+      status('保存済み: ' + saved.sheetLabel + ' / ' + saved.title);
+    } catch (error) {
+      sheetSaveFailed = true;
+      persist();
+      status('シートに保存できませんでした。' + (error?.message || error), true);
+    } finally {
+      busy = false;
+      refreshConnection();
+    }
+  }
+
+  function mountCloudSheetUi(host) {
+    const heading = host.querySelector('h1');
+    if (heading) heading.textContent = 'Web Clipper（クラウド・Web受信箱）';
+    const lead = host.querySelector('p');
+    if (lead) {
+      lead.textContent = 'スマホ・iPad・クラウド版だけでも、WebページをそのままMeldexのシートへ保存できます。PC版で動画・全画像を取得する「Web受信箱」も下から選べます。';
+    }
+    const rootHint = ui.roots?.closest('label')?.nextElementSibling;
+    if (rootHint && rootHint.tagName === 'P') {
+      rootHint.textContent = '保存先のDropboxフォルダ（ワークスペース）を選んでください。PC版のWeb受信箱を使う場合は、PC版にも登録してあるフォルダを選びます。';
+    }
+
+    const card = el('section', { className: 'webclip-card', 'aria-labelledby': 'clip-sheet-heading' });
+    const cardTitle = el('h2', { id: 'clip-sheet-heading' }, 'Meldexのシートに保存（クラウド完結・PC不要）');
+    const cardDesc = el('p', { className: 'webclip-desc' }, 'ブックマークレットやSafariショートカットから取り込んだ記事・選択テキスト・URLを、Dropbox上のシートへトピックとして直接保存します。');
+
+    const formatLabel = el('label', null, '保存形式');
+    const format = el('select', { id: 'clip-format', 'aria-label': '保存形式' });
+    format.append(
+      el('option', { value: 'article' }, '記事として保存'),
+      el('option', { value: 'selection' }, '選択テキストを保存'),
+      el('option', { value: 'bookmark' }, 'ブックマークを保存'),
+    );
+    formatLabel.appendChild(format);
+
+    const sheetLabel = el('label', null, '保存先シート');
+    const sheetSelect = el('select', { id: 'clip-sheet-select', 'aria-label': '保存先シート' });
+    sheetLabel.appendChild(sheetSelect);
+
+    const sheetActions = el('div', { className: 'webclip-actions' });
+    const reloadSheetsBtn = el('button', { id: 'clip-reload-sheets', type: 'button', disabled: true }, 'シート一覧を読み込む');
+    const pickFolderBtn = el('button', { id: 'clip-pick-folder', type: 'button', disabled: true, hidden: true }, 'フォルダ・シートを選ぶ');
+    sheetActions.append(reloadSheetsBtn, pickFolderBtn);
+
+    const newSheetWrap = el('label', { id: 'clip-new-sheet-wrap', hidden: true }, '新しいシート名');
+    const newSheetName = el('input', { id: 'clip-new-sheet-name', type: 'text', maxlength: '80', placeholder: '例: 参考記事クリップ' });
+    newSheetWrap.appendChild(newSheetName);
+
+    const bodyLabel = el('label');
+    const bodyLabelText = el('span', null, '記事本文（Markdown）');
+    const body = el('textarea', { id: 'clip-body', rows: '7', placeholder: 'ブックマークレット・Safariショートカット実行時は自動で入ります。手動で貼り付け・編集もできます。' });
+    bodyLabel.append(bodyLabelText, body);
+
+    const bodyActions = el('div', { className: 'webclip-actions' });
+    const pasteBodyBtn = el('button', { id: 'clip-paste-body', type: 'button' }, 'クリップボードから本文を貼り付け');
+    bodyActions.appendChild(pasteBodyBtn);
+
+    const imageUrlLabel = el('label', null, 'サムネイル画像URL（任意）');
+    const imageUrl = el('input', { id: 'clip-image-url', type: 'url', inputmode: 'url', placeholder: 'https://…' });
+    const imagePreview = el('img', { id: 'clip-image-preview', className: 'webclip-thumb-preview', alt: 'サムネイルのプレビュー', hidden: true });
+    imagePreview.addEventListener('error', () => { imagePreview.hidden = true; });
+    imageUrlLabel.append(imageUrl, imagePreview);
+
+    const tagsLabel = el('label', null, 'タグ（カンマまたは # 区切り・任意）');
+    const tags = el('input', { id: 'clip-tags', type: 'text', placeholder: '資料, 背景, #お気に入り' });
+    tagsLabel.appendChild(tags);
+
+    const tagActions = el('div', { className: 'webclip-actions' });
+    const loadTagsBtn = el('button', { id: 'clip-load-tags', type: 'button', disabled: true }, '共通タグを読み込む');
+    tagActions.appendChild(loadTagsBtn);
+    const tagChips = el('div', { id: 'clip-tag-chips', className: 'webclip-tag-chips' });
+
+    const noteLabel = el('label', null, 'メモ（任意）');
+    const note = el('textarea', { id: 'clip-note', className: 'webclip-note-input', rows: '2', maxlength: '5000', placeholder: 'あとで見返すためのメモ' });
+    noteLabel.appendChild(note);
+
+    const saveActions = el('div', { className: 'webclip-actions' });
+    const saveBtn = el('button', { id: 'clip-save-sheet', type: 'button', disabled: true }, 'シートに保存');
+    const retryBtn = el('button', { id: 'clip-retry-sheet', type: 'button', hidden: true }, '再試行');
+    const openSheetBtn = el('button', { id: 'clip-open-sheet', type: 'button', hidden: true }, '保存したシートを開く');
+    const backPageBtn = el('button', { id: 'clip-back-page', type: 'button', hidden: true }, '元のページへ戻る');
+    saveActions.append(saveBtn, retryBtn, openSheetBtn, backPageBtn);
+
+    card.append(
+      cardTitle, cardDesc, formatLabel, sheetLabel, sheetActions, newSheetWrap,
+      bodyLabel, bodyActions, imageUrlLabel, tagsLabel, tagActions, tagChips, noteLabel, saveActions,
+    );
+
+    const pcHeading = el('h2', null, 'PC版のWeb受信箱へURLだけ送る（PC併用ユーザー向け）');
+    host.insertBefore(card, ui.send);
+    host.insertBefore(pcHeading, ui.send);
+    host.insertBefore(ui.status, pcHeading);
+
+    const safariDetails = el('details');
+    safariDetails.appendChild(el('summary', null, 'iPhone・iPadでページ全文をシートに保存する（Safariショートカット・PC不要）'));
+    const safariSteps = el('ol');
+    safariSteps.append(
+      el('li', null, '「ショートカット」アプリで新規ショートカットを作成し、名前を「Meldexシートに保存」にします。設定（ⓘ）で「共有シートに表示」をONにし、入力の種類で「SafariのWebページ」を選びます。'),
+      el('li', null, 'アクション「WebページでJavaScriptを実行」を追加し、下の「Safariショートカット用スクリプトをコピー」でコピーした内容をそのまま貼り付けます。'),
+      el('li', null, '次にアクション「URLを開く」を追加し、入力に「JavaScriptの結果」を指定します。Safariの共有メニューから選ぶと本文・画像付きでこの画面が開きます。初回はSafariの設定でショートカットのJavaScript実行を許可してください。'),
+    );
+    const iosScriptLabel = el('label', null, 'Safariショートカット用スクリプト');
+    const iosScriptInput = el('textarea', { id: 'clip-ios-script', className: 'webclip-note-input', rows: '3', readOnly: true });
+    iosScriptLabel.appendChild(iosScriptInput);
+    const copyIosScriptBtn = el('button', { id: 'clip-copy-ios-script', type: 'button' }, 'Safariショートカット用スクリプトをコピー');
+    safariDetails.append(safariSteps, iosScriptLabel, copyIosScriptBtn);
+
+    const bmDetails = el('details');
+    bmDetails.appendChild(el('summary', null, 'ブックマークレットでシートに保存する（Android・iPad・iPhone・PC共通）'));
+    const bmSteps = el('ol');
+    bmSteps.append(
+      el('li', null, '下の「ブックマークレットをコピー」を押します。'),
+      el('li', null, 'お使いのブラウザで適当なページをブックマーク登録し、ブックマーク編集画面で名前を「Meldexにクリップ」、URL欄をコピーした文字列（javascript:...）に書き換えて保存します。'),
+      el('li', null, '保存したいWebページを開いた状態でブックマーク「Meldexにクリップ」を選ぶ（Android版Chromeはアドレスバーに「Meldexにクリップ」と入力して候補をタップする）と、本文・選択テキスト・画像を抽出してこの画面が開きます。'),
+    );
+    const bookmarkletLabel = el('label', null, 'ブックマークレットURL');
+    const bookmarkletInput = el('input', { id: 'clip-bookmarklet', type: 'text', readOnly: true });
+    bookmarkletLabel.appendChild(bookmarkletInput);
+    const copyBookmarkletBtn = el('button', { id: 'clip-copy-bookmarklet', type: 'button' }, 'ブックマークレットをコピー');
+    bmDetails.append(bmSteps, bookmarkletLabel, copyBookmarkletBtn);
+
+    const firstLegacyDetails = host.querySelector('details');
+    if (firstLegacyDetails) {
+      const legacySummary = firstLegacyDetails.querySelector('summary');
+      if (legacySummary) legacySummary.textContent = 'iPhoneからPC版のWeb受信箱へURLを送る（PC併用時）';
+      host.insertBefore(safariDetails, firstLegacyDetails);
+      host.insertBefore(bmDetails, firstLegacyDetails);
+    } else {
+      host.append(safariDetails, bmDetails);
+    }
+
+    const sheetUi = {
+      card, format, sheetSelect, reloadSheetsBtn, pickFolderBtn, newSheetWrap, newSheetName,
+      bodyLabelText, body, pasteBodyBtn, imageUrl, imagePreview, tags, loadTagsBtn, tagChips,
+      note, saveBtn, retryBtn, openSheetBtn, backPageBtn, iosScriptInput, bookmarkletInput,
+    };
+    extraUi = sheetUi;
+
+    format.addEventListener('change', () => {
+      resetCompletedFlagsOnEdit();
+      if (format.value === 'selection' && activeDraft.selection && (!body.value || body.value === activeDraft.articleMarkdown)) {
+        body.value = activeDraft.selection;
+      } else if (format.value === 'article' && activeDraft.articleMarkdown && (!body.value || body.value === activeDraft.selection)) {
+        body.value = activeDraft.articleMarkdown;
+      }
+      bodyLabelText.textContent = format.value === 'bookmark'
+        ? '概要（任意）'
+        : (format.value === 'selection' ? '選択テキスト（Markdown可）' : '記事本文（Markdown）');
+      collectDraftFromInputs(sheetUi);
+      persist();
+    });
+
+    sheetSelect.addEventListener('change', () => {
+      resetCompletedFlagsOnEdit();
+      newSheetWrap.hidden = sheetSelect.value !== NEW_SHEET_VALUE;
+      collectDraftFromInputs(sheetUi);
+      persist();
+    });
+
+    for (const control of [body, imageUrl, tags, note, newSheetName]) {
+      control.addEventListener('input', () => {
+        resetCompletedFlagsOnEdit();
+        collectDraftFromInputs(sheetUi);
+        if (control === imageUrl) updateThumbPreview(sheetUi);
+        if (control === tags) renderTagChipSelection(sheetUi);
+        refreshActionVisibility(sheetUi);
+        persist();
+      });
+    }
+
+    reloadSheetsBtn.addEventListener('click', async () => {
+      if (busy) return;
+      const cloud = global.MeldexStandaloneCloud;
+      const root = (cloud?.getRoots?.() || []).find(item => item.id === ui.roots.value);
+      if (!root?.path) return status('保存先のDropboxフォルダを選択してください', true);
+      busy = true;
+      refreshConnection();
+      status('シートを読み込み中...');
+      try {
+        await cloud.ensureReady({ requireConnection: true });
+        const rootPath = root.path.replace(/\/+$/, '');
+        const sheets = await discoverSheetsInRoot(cloud, rootPath);
+        discoveredSheetsByRoot.set(rootPath, sheets);
+        populateSheetSelect(sheetUi);
+        status(sheets.length ? sheets.length + '件のシートを読み込みました' : '既存のシートはありません。既定シートまたは新規シートへ保存できます');
+      } catch (error) {
+        status('シート一覧を読み込めませんでした。' + (error?.message || error), true);
+      } finally {
+        busy = false;
+        refreshConnection();
+      }
+    });
+
+    pickFolderBtn.addEventListener('click', async () => {
+      if (busy || typeof global.MeldexStandaloneWorkspaceTree?.pickFolder !== 'function') return;
+      try {
+        await global.MeldexStandaloneCloud.ensureReady({ requireConnection: true });
+        const picked = await global.MeldexStandaloneWorkspaceTree.pickFolder({ title: '保存先のフォルダまたはシートを選択' });
+        const pickedPath = String(picked?.path || picked || '').trim();
+        if (!pickedPath) return;
+        const roots = global.MeldexStandaloneCloud.getRoots?.() || [];
+        const matchedRoot = roots.find(r => pickedPath === r.path || pickedPath.startsWith(r.path.replace(/\/+$/, '') + '/'));
+        if (matchedRoot) ui.roots.value = matchedRoot.id;
+        resetCompletedFlagsOnEdit();
+        activeDraft.destMode = 'picked';
+        activeDraft.pickedFolderPath = pickedPath;
+        populateSheetSelect(sheetUi);
+        persist();
+        status('保存先を選択しました');
+      } catch (error) {
+        status('保存先を選択できませんでした。' + (error?.message || error), true);
+      }
+    });
+
+    pasteBodyBtn.addEventListener('click', async () => {
+      try {
+        const clipText = await navigator.clipboard.readText();
+        if (!String(clipText || '').trim()) {
+          status('クリップボードにテキストがありません', true);
+          return;
+        }
+        resetCompletedFlagsOnEdit();
+        body.value = sanitizeBodyText(clipText, MAX_BODY_CHARS);
+        collectDraftFromInputs(sheetUi);
+        persist();
+        status('クリップボードから本文を貼り付けました');
+      } catch {
+        body.focus();
+        status('ブラウザの権限により直接読み取れませんでした。本文欄を長押しして貼り付けてください', true);
+      }
+    });
+
+    loadTagsBtn.addEventListener('click', async () => {
+      if (busy) return;
+      status('タグを読み込み中...');
+      try {
+        let names = [];
+        if (typeof global.MeldexGlobalTags?.loadCatalog === 'function') {
+          const cat = await global.MeldexGlobalTags.loadCatalog();
+          names = (cat?.tags || []).map(item => item?.name || item);
+        } else if (typeof global.apiFetch === 'function') {
+          const cat = await global.apiFetch('/tags/catalog').catch(() => null);
+          names = (cat?.tags || []).map(item => item?.name || item);
+        }
+        renderTagCatalogChips(sheetUi, names);
+        status(names.length ? 'タグを読み込みました' : '登録済みのタグはありません');
+      } catch (error) {
+        status('タグを読み込めませんでした。' + (error?.message || error), true);
+      }
+    });
+
+    saveBtn.addEventListener('click', () => executeSheetSave(sheetUi));
+    retryBtn.addEventListener('click', () => executeSheetSave(sheetUi));
+
+    openSheetBtn.addEventListener('click', () => {
+      if (!activeDraft?.savedSheetPath) return;
+      const target = new URL('../../Meldex.html', receiverUrl());
+      target.searchParams.set('single', '1');
+      target.searchParams.set('open', 'database');
+      target.searchParams.set('path', activeDraft.savedSheetPath);
+      if (activeDraft.savedSheetLabel) target.searchParams.set('label', activeDraft.savedSheetLabel.split('/').pop());
+      global.open(target.href, '_blank', 'noopener');
+    });
+
+    backPageBtn.addEventListener('click', () => {
+      const pageUrl = optionalHttpUrl(ui.url.value || activeDraft?.url || '', false);
+      if (global.history.length > 1) global.history.back();
+      else if (pageUrl) global.location.assign(pageUrl);
+    });
+
+    copyIosScriptBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(iosScriptInput.value);
+        status('Safariショートカット用スクリプトをコピーしました');
+      } catch {
+        iosScriptInput.select();
+        status('スクリプトを選択しました。コピーしてください');
+      }
+    });
+
+    copyBookmarkletBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(bookmarkletInput.value);
+        status('ブックマークレットをコピーしました');
+      } catch {
+        bookmarkletInput.select();
+        status('ブックマークレットを選択しました。コピーしてください');
+      }
+    });
+
+    return sheetUi;
+  }
+
+  const baseRefreshConnection = refreshConnection;
+  refreshConnection = function refreshAllConnections() {
+    baseRefreshConnection();
+    if (extraUi) {
+      populateSheetSelect(extraUi);
+      refreshActionVisibility(extraUi);
+    }
+  };
+
+  global.MeldexWebClipInbox = Object.freeze({
+    isReceiver,
+    receiverUrl,
+    normalizeUrl,
+    keyForUrl,
+    incoming,
+    submit,
+    saveToCloudSheet,
+    extractDocumentClip,
+    buildBookmarkletCode,
+    buildIosShortcutScript,
+    open,
+  });
 })(window);
 
 ;
@@ -90461,16 +91892,16 @@ ${spEsc(actionText)}</pre>
   function render() {
     return `
       <section class="gb-section gb-section--boxed" data-settings-view="web-clipper" data-e2e-id="settings-mobile-webclip">
-        <div class="gb-section-title">スマホからURLを送る</div>
+        <div class="gb-section-title">スマホ・iPadからWebクリップを保存</div>
         <div class="gb-section-desc">
-          Androidはホーム画面に追加したMeldexへの共有、iPhoneは共有メニューのショートカットからURLを送れます。
-          DropboxのWeb受信箱に保管し、PC版Meldexが起動中に本文・画像・取得できる動画を保存します。PC停止中の分は次回起動時に取得します。
+          スマホやiPadだけでも、ブックマークレットやSafariショートカット・共有からWebページの本文やURLをDropbox上のMeldexシートへ直接保存できます。
+          PC版Meldexを併用する場合は、DropboxのWeb受信箱へURLを送り、PC起動中に本文・画像・取得できる動画を取得することもできます。
         </div>
         <div class="gb-section-desc" style="margin-top:8px;">
-          PCにも登録したDropboxフォルダを送信先に選んでください。初期設定は1分ごとの確認で、この画面の「Web受信箱の取得」で周期変更・停止ができます。
-          ログインが必要なページや分割配信・DRM動画などは取得できない場合があります。
+          下のボタンから開く画面で、Safariショートカットやブックマークレットの初期設定と、保存先シートの選択ができます。
+          PC版のWeb受信箱を使う場合は、この画面の「Web受信箱の取得」で周期変更・停止ができます。
         </div>
-        <button type="button" class="gb-btn" data-webclip-inbox-open>Web受信箱を開く</button>
+        <button type="button" class="gb-btn" data-webclip-inbox-open>Web Clipper（クラウド・Web受信箱）を開く</button>
         <div class="gb-separator" style="margin:12px 0;"></div>
         <div class="gb-section-title">専用アプリ向けの共有保存用 owner端末</div>
         <div class="gb-section-desc">信頼済みの所有者端末から、5分で失効する一回限りQRを発行します。新端末はMeldexアプリ内の「端末登録QRを読み取る」からだけ読み取ります。</div>
@@ -251121,13 +252552,20 @@ function _chatCurrentTargetFromTab(tab) {
     const path = _chatTabPath(tab, 'dbPath') || _chatStatePath('currentDbPath');
     return { path, kind: _chatTargetKind(path, 'folder') };
   }
-  if (type === 'media' || type === 'html') return { path: _chatTabPath(tab, 'mediaPath', 'pagePath') || _chatStatePath('currentPagePath'), kind: 'file' };
+  if (['media', 'html', 'viewer', 'document', 'pdf'].includes(type)) {
+    const viewerUrl = tab.viewerUrl || tab.state?.viewerUrl;
+    const viewerPath = viewerUrl && typeof _viewerPrimaryPathFromUrl === 'function' ? _viewerPrimaryPathFromUrl(viewerUrl) : '';
+    return { path: _chatTabPath(tab, 'mediaPath', 'filePath', 'pdfPath', 'pagePath') || viewerPath, kind: 'file' };
+  }
   if (type === 'csv') return { path: _chatTabPath(tab, 'csvPath') || (typeof _csvPath !== 'undefined' ? _csvPath : ''), kind: 'file' };
   if (type === 'calendar') {
     const calendarPath = _chatTabPath(tab, 'calendarPath', 'dbPath') || _chatStatePath('currentDbPath');
-    return { path: calendarPath || 'calendar:panel', kind: calendarPath ? 'folder' : 'panel' };
+    const file = tab.calendarFile || tab.state?.calendarFile || /\.(?:json|ics|mel-calendar)$/i.test(calendarPath);
+    return { path: calendarPath || 'calendar:panel', kind: calendarPath ? (file ? 'file' : 'folder') : 'panel' };
   }
-  return { path: '', kind: '' };
+  const path = _chatTabPath(tab, 'filePath', 'mediaPath', 'documentPath', 'viewerPath');
+  return path && !['chat', 'subpanel', 'settings', 'detail', 'history', 'outliner'].includes(type)
+    ? { path, kind: 'file' } : { path: '', kind: '' };
 }
 
 function _chatCurrentOpenTarget() {
@@ -251169,7 +252607,16 @@ function _chatCurrentOpenTarget() {
 }
 
 function _chatCurrentVisiblePanelTarget() {
-  // Explicit action: prefer the most recently active content pane, including subpanels.
+  // The subpanel is a tool tab containing its own file tabs.
+  const paneId = typeof GBLayout !== 'undefined' ? GBLayout.activePane : '';
+  const paneTab = typeof GBTabs !== 'undefined' ? GBTabs.getActiveTab?.(paneId) : null;
+  const lastSubpanelVisible = _chatLastSubpanel?.isConnected && _chatLastSubpanel.getClientRects().length > 0;
+  const activeTab = paneTab?.type === 'subpanel' || lastSubpanelVisible
+    ? window.GBSubPanel?.getCurrentTarget?.() : paneTab;
+  const directTarget = _chatCurrentTargetFromTab(activeTab);
+  if (directTarget.path && !_chatIsPseudoTargetPath(directTarget.path) && ['file', 'folder'].includes(directTarget.kind)) {
+    return { ...directTarget, path: _chatNormalizePath(directTarget.path), resolved: true };
+  }
   try {
     if (typeof GBPaneBridge !== 'undefined' && typeof GBPaneBridge.getCurrentOpenTargetInfo === 'function') {
       const info = GBPaneBridge.getCurrentOpenTargetInfo();
@@ -251182,16 +252629,29 @@ function _chatCurrentVisiblePanelTarget() {
       }
     }
   } catch {}
-  try {
-    if (typeof GBTabs !== 'undefined' && typeof GBTabs.getActiveTab === 'function' && typeof GBLayout !== 'undefined') {
-      const target = _chatCurrentTargetFromTab(GBTabs.getActiveTab(GBLayout.activePane));
-      const path = _chatNormalizePath(target.path);
-      if (path && (target.kind === 'file' || target.kind === 'folder')) {
-        return { path, kind: target.kind, resolved: true };
-      }
-    }
-  } catch {}
   return _chatCurrentOpenTarget();
+}
+
+let _chatLastSubpanel = null;
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  const rememberContentSurface = event => {
+    const target = event.target;
+    const subpanel = target?.closest?.('.gb-subpanel');
+    if (subpanel) {
+      _chatLastSubpanel = subpanel;
+      return;
+    }
+    const paneId = target?.closest?.('.gb-pane')?.dataset.paneId;
+    const tab = paneId && typeof GBTabs !== 'undefined' ? GBTabs.getActiveTab?.(paneId) : null;
+    if (tab?.path && tab.type !== 'chat') {
+      _chatLastSubpanel = null;
+    } else if (event.type === 'pointerdown' && target?.closest?.('[data-chat-target-current]')) {
+      const frame = document.activeElement;
+      if (frame?.tagName === 'IFRAME') _chatLastSubpanel = frame.closest('.gb-subpanel');
+    }
+  };
+  document.addEventListener('pointerdown', rememberContentSurface, true);
+  document.addEventListener('focusin', rememberContentSurface, true);
 }
 
 function _chatTargetFromViewObject(view) {
@@ -261158,9 +262618,11 @@ function _folderVisibleOutlinerChildren(parentPath, { includeCollapsedTree = fal
     '#outliner-tree .tree-node, #body-home .tree-node, #body-workspaces .tree-node'
   )).find(node => node._nodeData?.path && (key ? wanted != null && key(node._nodeData.path) === wanted : _folderDropPathsEqual(node._nodeData.path, parentPath)));
   if (!parentNode) {
-    return (typeof _homeFolderPath !== 'undefined' && _folderDropPathsEqual(parentPath, _homeFolderPath))
-      ? document.getElementById('body-home')
-      : null;
+    if (typeof _homeFolderPath !== 'undefined' && _folderDropPathsEqual(parentPath, _homeFolderPath)) {
+      const homeEl = document.getElementById('body-home');
+      return homeEl && homeEl.dataset?.loaded !== 'false' ? homeEl : null;
+    }
+    return null;
   }
   const children = parentNode.querySelector(':scope > .tree-children');
   if (!children || children.dataset.loaded === 'false') return null;
@@ -261175,7 +262637,10 @@ function _folderInsertDroppedItemsIntoOutliner(parentPath, items, options) {
   const existing = container._virtualState?.allItems || Array.from(container.children || []).map(node => node._nodeData).filter(Boolean);
   const fresh = items.filter(item => (item.linked || typeof _findTreeNodeByPath !== 'function' || !_findTreeNodeByPath(item.path))
     && !existing.some(current => _folderDropPathsEqual(current.path, item.path)));
-  if (!fresh.length) return;
+  if (!fresh.length) {
+    if (typeof _outlinerMarkFolderSyncedInMemory === 'function') _outlinerMarkFolderSyncedInMemory(parentPath);
+    return;
+  }
   const virtual = window.GBOutlinerVirtualRender;
   if (virtual?.isVirtualContainer?.(container)) {
     virtual.dropInto(container, fresh);
@@ -261189,6 +262654,7 @@ function _folderInsertDroppedItemsIntoOutliner(parentPath, items, options) {
     else container.appendChild(node);
     if (typeof _registerTreeNode === 'function') _registerTreeNode(node);
   });
+  if (typeof _outlinerMarkFolderSyncedInMemory === 'function') _outlinerMarkFolderSyncedInMemory(parentPath);
 }
 
 function _folderApplySavedDropResults(parentPath, savedResults, files, options = {}) {
@@ -261220,7 +262686,7 @@ function _folderApplySavedDropResults(parentPath, savedResults, files, options =
         return previous && Object.entries(item).every(([field, value]) => field === 'path' || previous[field] === value);
       });
     if (unchangedPublication) {
-        _folderInsertDroppedItemsIntoOutliner(parentPath, rows, options);
+      _folderInsertDroppedItemsIntoOutliner(parentPath, rows, options);
       return rows.length;
     }
     const canInsert = typeof _folderApplyCreatedItems === 'function'
@@ -261458,8 +262924,17 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     if (_folderPath === renderedFolder) return callback();
   });
   const reflectMoves = moves => {
-    if (onDropSurface(() => { _folderApplyCommittedMoves(moves); return true; })) return;
-    _folderApplyCommittedMoves(moves);
+    if (!onDropSurface(() => { _folderApplyCommittedMoves(moves); return true; })) {
+      _folderApplyCommittedMoves(moves);
+    }
+    if (typeof _outlinerApplyCommittedMove === 'function' && Array.isArray(moves)) {
+      moves.forEach(move => {
+        if (move?.oldPath && move?.newPath && move.oldPath !== move.newPath) {
+          _outlinerApplyCommittedMove(move.oldPath, move.newPath, move.name, move.fileId,
+            { ...(move.item || {}), type: move.type || move.item?.type || 'file', provider_id: move.providerId });
+        }
+      });
+    }
   };
   const progress = window.MeldexImportProgress;
   const progressToken = progress?.beginOperation?.('ファイルを移動中', items.length, { delayMs: 0, kind: 'file-move' });
@@ -261999,43 +263474,65 @@ function _folderRenderAfterCommittedMoves(bulk) {
 }
 
 function _folderApplyCommittedMoves(moves) {
-  // 他の面（メイン／サブパネル）が移動元・移動先のフォルダを表示していれば、そちらは読み直す
-  if (typeof _folderSurfaceStates !== 'undefined' && _folderSurfaceStates.size && Array.isArray(moves) && moves.length) {
-    const touched = new Set();
-    moves.forEach(move => { touched.add(_folderDirectParentKey(move.oldPath)); touched.add(_folderDirectParentKey(move.newPath)); });
-    _folderNotifyFoldersChanged([...touched]);
-  }
-  if (globalThis.MeldexFolderLarge?.active?.()) { globalThis.MeldexFolderLarge.refresh(); return; }
-  if (!_folderPath || !Array.isArray(moves) || !moves.length) return;
-  const key = value => _normalizeFolderPathForCompare(value).toLowerCase();
-  const matches = (a, b) => a === b || (!!a && !!b && (a.endsWith('/' + b) || b.endsWith('/' + a)));
-  let changed = false;
-  // 比べる形（区切り・大文字小文字をそろえた形）は、項目ごとに1回だけ作る（移動ごとに全項目を作り直さない）
-  const itemKeys = _folderItems.map(item => key(item.path));
-  for (const move of moves) {
-    const oldKey = key(move.oldPath), newKey = key(move.newPath);
-    const index = itemKeys.findIndex(itemKey => matches(itemKey, oldKey) || matches(itemKey, newKey));
-    if (index < 0) {
-      if (move.item && _folderIsDirectChildOfCurrent(move.newPath)) {
-        _folderItems.push({ ...move.item, path: move.newPath, name: _folderMovedItemName(move),
-          provider_id: move.providerId || move.item.provider_id });
-        itemKeys.push(newKey);
-        changed = true;
+  if (!Array.isArray(moves) || !moves.length) return;
+  const origin = typeof _folderRenderContainerOverride !== 'undefined' ? (_folderRenderContainerOverride || null) : null;
+  const fallbackPaths = [];
+  const applyOnCurrent = isPrimary => {
+    if (globalThis.MeldexFolderLarge?.active?.()) { globalThis.MeldexFolderLarge.refresh(); return; }
+    if (!_folderPath) return;
+    if (!isPrimary && (
+      (typeof _folderBrowseIncomplete !== 'undefined' && _folderBrowseIncomplete)
+      || globalThis._archiveBrowseContext
+      || (typeof isFolderSubfolderContentsEnabled === 'function' && isFolderSubfolderContentsEnabled())
+      || (typeof globalThis.MeldexFolderLarge?.threshold === 'function'
+        && _folderItems.length + moves.length > Number(globalThis.MeldexFolderLarge.threshold()))
+    )) {
+      fallbackPaths.push(_folderPath);
+      return;
+    }
+    const key = value => _normalizeFolderPathForCompare(value).toLowerCase();
+    const matches = (a, b) => a === b || (!!a && !!b && (a.endsWith('/' + b) || b.endsWith('/' + a)));
+    let changed = false;
+    // 比べる形（区切り・大文字小文字をそろえた形）は、項目ごとに1回だけ作る（移動ごとに全項目を作り直さない）
+    const itemKeys = _folderItems.map(item => key(item.path));
+    for (const move of moves) {
+      const oldKey = key(move.oldPath), newKey = key(move.newPath);
+      const index = itemKeys.findIndex(itemKey => matches(itemKey, oldKey) || matches(itemKey, newKey));
+      if (index < 0) {
+        if (move.item && _folderIsDirectChildOfCurrent(move.newPath)) {
+          _folderItems.push({ ...move.item, path: move.newPath, name: _folderMovedItemName(move),
+            provider_id: move.providerId || move.item.provider_id });
+          itemKeys.push(newKey);
+          changed = true;
+        }
+        continue;
       }
-      continue;
+      const original = _folderItems[index];
+      if (_folderIsDirectChildOfCurrent(move.newPath)) {
+        _folderItems[index] = { ...original, path: move.newPath, name: _folderMovedItemName(move, original),
+          provider_id: move.providerId || move.item?.provider_id || original.provider_id };
+        itemKeys[index] = newKey;
+      } else {
+        _folderItems.splice(index, 1);
+        itemKeys.splice(index, 1);
+      }
+      changed = true;
     }
-    const original = _folderItems[index];
-    if (_folderIsDirectChildOfCurrent(move.newPath)) {
-      _folderItems[index] = { ...original, path: move.newPath, name: _folderMovedItemName(move, original),
-        provider_id: move.providerId || move.item?.provider_id || original.provider_id };
-      itemKeys[index] = newKey;
-    } else {
-      _folderItems.splice(index, 1);
-      itemKeys.splice(index, 1);
+    if (changed) _folderRenderAfterCommittedMoves(moves.length >= FOLDER_MOVE_BATCH_MIN);
+  };
+  applyOnCurrent(true);
+  if (typeof _folderSurfaceStates !== 'undefined' && _folderSurfaceStates.size && typeof _folderOnSurface === 'function') {
+    if (typeof _folderPruneSurfaces === 'function') _folderPruneSurfaces();
+    for (const key of _folderSurfaceStates.keys()) {
+      const element = key === 'main' ? null : key;
+      if (element === origin) continue;
+      if (!element && typeof document !== 'undefined' && !document.getElementById('folder-grid')?.isConnected) continue;
+      _folderOnSurface(element, () => applyOnCurrent(false));
     }
-    changed = true;
+    if (fallbackPaths.length && typeof _folderNotifyFoldersChanged === 'function') {
+      _folderNotifyFoldersChanged(fallbackPaths);
+    }
   }
-  if (changed) _folderRenderAfterCommittedMoves(moves.length >= FOLDER_MOVE_BATCH_MIN);
 }
 
 // 開いているフォルダの直下の項目か。フォルダはツリーから開くと絶対パス、項目は保存先の相対パスで持つことがあるので、
@@ -263547,7 +265044,15 @@ function _folderCreateItemCard(item, idx, context) {
     } else if (showName) {
       const name = document.createElement('div');
       name.className = 'fv-name';
-      name.textContent = item.name;
+      const syncIcon = window.GBOutlinerThumbnails?.createDropboxStatusIcon?.(item);
+      if (syncIcon) {
+        const nameText = document.createElement('span');
+        nameText.className = 'fv-name-text';
+        nameText.textContent = item.name;
+        name.append(syncIcon, nameText);
+      } else {
+        name.textContent = item.name;
+      }
       name.title = item.contained_reference ? `${item.name} — ${item.contained_by_name || '文書'} からのリンク` : item.name;
       name.dataset.gbTooltip = name.title;
       if (item.linked && !showThumbForLayout) {
@@ -263746,10 +265251,12 @@ function _folderCreateItemCard(item, idx, context) {
       if (!decision) return;
       e.preventDefault();
       e.stopPropagation();
-      _folderShowDropDecision(e, el, decision);
+      const manualSort = typeof getSortForFolder === 'function' && getSortForFolder(_folderPath || '').sort === 'manual';
+      if (manualDrop) MeldexDnD.hideDropIndicator(null, { keepHint: true });
+      _folderShowDropDecision(e, manualDrop ? null : manualSort ? el : container, decision);
       // 印は今付けているカードだけを付け替える。同じなら何も書かない（M-027）
       _folderSetCardDropMark(el, decision.blocked ? ''
-        : manualDrop ? (manualDrop.position === 'before' ? 'fv-manual-before' : 'fv-manual-after') : 'fv-link-drop');
+        : manualDrop ? (manualDrop.position === 'before' ? 'fv-manual-before' : 'fv-manual-after') : '');
     });
     el.addEventListener('dragleave', (e) => {
       // カードの中の画像・名前へ移っただけなら外さない（外して次の dragover で付け直すと書き込みが増える）
@@ -264369,7 +265876,7 @@ function _folderStartRename(item, card) {
   if (!item?.path || item.type === 'entity' || item._isRoot || _folderMenuItemLocked(item)) return false;
   card = card || [...(_folderGridEl()?.querySelectorAll('.fv-item') || [])].find(el => el.dataset.path === item.path);
   if (!card) return false;
-  let label = card.querySelector('.fv-list-name-text, .fv-name');
+  let label = card.querySelector('.fv-list-name-text, .fv-name-text') || card.querySelector('.fv-name');
   if (!label) {
     label = document.createElement('div');
     label.className = 'fv-name';
@@ -264406,7 +265913,7 @@ function _folderApplyRename(oldPath, newPath, newName, fileId) {
     if (path === oldPath || path === newPath) {
       card.dataset.path = newPath;
       card.dataset.itemName = newName;
-      const label = card.querySelector('.fv-list-name-text, .fv-name');
+      const label = card.querySelector('.fv-list-name-text, .fv-name-text') || card.querySelector('.fv-name');
       if (label) {
         label.textContent = newName;
         label.title = newName;
@@ -265225,6 +266732,8 @@ function _folderAppendListCells(el, item) {
       nameText.textContent = item.name;
       nameText.title = item.name;
       nameText.dataset.gbTooltip = item.name;
+      const syncIcon = window.GBOutlinerThumbnails?.createDropboxStatusIcon?.(item);
+      if (syncIcon) name.appendChild(syncIcon);
       name.appendChild(nameText);
       el.appendChild(name);
       nameCell = name;
@@ -265575,6 +267084,7 @@ function fvBulkCopyPath() {
 
 // 一括操作: 選択解除
 function fvBulkDeselect() {
+  if (!_folderIsIndependentSurface()) _folderCancelSelectionSubpanel();
   if (globalThis.MeldexFolderLarge?.active?.()) globalThis.MeldexFolderLarge.clearSelection();
   (_folderGridEl() || document).querySelectorAll('.fv-item.selected').forEach(s => s.classList.remove('selected'));
   _folderSelectedItems = [];
@@ -265599,20 +267109,6 @@ function _folderKeyboardEventFromOutliner(event) {
   if (active?.closest?.('#outliner-tree, #body-home, #tree-scroll-container')) return true;
   return Number(window._outlinerKeyboardNavigationActiveUntil || 0) > Date.now();
 }
-
-// フォルダビュー: 空域クリックで選択解除
-document.getElementById('folder-grid').addEventListener('click', function(e) {
-  // ラッソドラッグ直後の合成 click はスキップ（せっかく選択したものを解除させない）
-  if (_lassoJustCompleted) return;
-  if (e.target === this) {
-    if (globalThis.MeldexFolderLarge?.active?.()) globalThis.MeldexFolderLarge.clearSelection();
-    (_folderGridEl() || document).querySelectorAll('.fv-item.selected').forEach(s => s.classList.remove('selected'));
-    _folderSelectedItems = [];
-    _folderSelected = null;
-    _syncFolderCheckboxes();
-    _updateFolderBulkBar();
-  }
-});
 
 // フォルダビュー: キーボード操作
 // 離散ショートカット（Ctrl+A, Delete, F2, Enter）→ gb-shortcuts.js に移行済み
@@ -266188,14 +267684,16 @@ function _folderRequestSelectionSubpanel(item) {
   if (window.MeldexCloudMobileSideDrawer?.isEnabled?.()) return;
   const target = { path: item.path, name: item.name || '', type: item.type || '' };
   const sourceEl = document.getElementById('folder-grid') || null;
+  const selectionIsCurrent = () => seq === _folderSelectSubpanelSeq && folderSelectionShowsInSubpanel();
   _folderSelectSubpanelTimer = setTimeout(() => {
     _folderSelectSubpanelTimer = null;
-    if (seq !== _folderSelectSubpanelSeq || !folderSelectionShowsInSubpanel()) return;
+    if (!selectionIsCurrent()) return;
     const current = typeof GBSubPanel.getCurrentTarget === 'function' ? GBSubPanel.getCurrentTarget() : null;
     if (current && current.path === target.path) return; // 同じ項目の再選択では読み直さない
     Promise.resolve(openLinkedPathInRightPane(target.path, target.name, {
       linkType: target.type,
       sourceEl,
+      selectionIsCurrent,
     })).catch(() => {});
   }, _FOLDER_SELECT_SUBPANEL_DELAY_MS);
 }
@@ -268118,6 +269616,55 @@ function _installFolderGridInteractions(container) {
       container.focus({ preventScroll: true });
     }
   }, true);
+  container.addEventListener('click', event => {
+    if (_lassoJustCompleted || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey
+        || event.target.closest?.('.fv-item, .fv-list-header, button, a, input, textarea, select, [contenteditable]')) return;
+    if ((_folderSelectedItems?.length || globalThis.MeldexFolderLarge?.selectionCount?.())
+        && typeof fvBulkDeselect === 'function') fvBulkDeselect();
+  });
+  function recordSelectionChange() {
+    const surface = _folderSurfaceOfTarget(container);
+    if (surface === undefined) return;
+    const path = _folderPath;
+    const large = globalThis.MeldexFolderLarge;
+    const largeState = large?.active?.() ? large.state() : null;
+    const capture = () => largeState ? large.captureSelection() : {
+      paths: _folderSelectedItems.map(item => item.path), anchor: _folderSelected?.path || '',
+    };
+    const before = capture();
+    queueMicrotask(() => _folderOnSurface(surface, () => {
+      if (!path || _folderPath !== path || (largeState && large.state() !== largeState)) return;
+      const after = capture();
+      if (!before || !after || (before.all === after.all && JSON.stringify(before.paths) === JSON.stringify(after.paths))) return;
+      const restore = selection => _folderOnSurface(surface, () => {
+        if (_folderPath !== path || (largeState && large.state() !== largeState)) return { historyWarning: '選択を復元するには元のフォルダを開いてください' };
+        if (!_folderIsIndependentSurface()) _folderCancelSelectionSubpanel();
+        if (largeState) {
+          large.restoreSelection(selection);
+        } else {
+          const paths = new Set(selection.paths);
+          _folderSelectedItems = _folderItems.filter(item => paths.has(item.path));
+          _folderSelected = _folderItems.find(item => item.path === selection.anchor) || null;
+          container.querySelectorAll('.fv-item[data-path]').forEach(card => {
+            card.classList.toggle('selected', !card.inert && paths.has(card.dataset.path));
+          });
+        }
+        _syncFolderCheckboxes();
+        _updateFolderBulkBar();
+      });
+      historyPush('フォルダパネル: 選択を変更', () => restore(before), () => restore(after));
+    }));
+  }
+  container.addEventListener('click', event => {
+    if (!_lassoJustCompleted && event.button === 0 && event.detail < 2
+        && !event.target.closest?.('button, a, input:not(.fv-check), textarea, select, [contenteditable]')) recordSelectionChange();
+  }, true);
+  container.addEventListener('keydown', event => {
+    if (!event.defaultPrevented && !event.altKey && (
+      ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Escape'].includes(event.key)
+      || (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a'
+    ) && !_folderKeyboardEventFromTextEditor(event)) recordSelectionChange();
+  }, true);
 
   function folderDropTarget(event) {
     if (event.defaultPrevented || event.target.closest?.('input, textarea, [contenteditable]')) return null;
@@ -268423,6 +269970,12 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
         const batch = unappliedMoves;
         unappliedMoves = [];
         if (typeof _folderApplyCommittedMoves === 'function') _folderApplyCommittedMoves(batch);
+        if (typeof _outlinerApplyCommittedMove === 'function') {
+          batch.forEach(moved => {
+            if (!moved.batched) return;
+            _outlinerApplyCommittedMove(moved.oldPath, moved.newPath, moved.name, moved.fileId, moved.item);
+          });
+        }
       };
       for (const move of ordered) {
         const expectedApplied = undo;
@@ -268479,13 +270032,15 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
             const sameFilename = from.split(/[\\/]/).pop() === move.currentPath.split(/[\\/]/).pop();
             const label = ((sameFilename || (undo && move.currentPath.split(/[\\/]/).pop() === move.oldLeaf)) && move.item?.name)
               || response?.new_name || move.name || '';
+            const resolvedFileId = response?.file_id || move.fileId || move.item?.file_id;
             // まとめて送った分は、塊ごとに1回だけ表示へ反映する（ツリーは最後に戻し先・戻し元のフォルダを読み直す）
-            unappliedMoves.push({ oldPath: from, newPath: move.currentPath, name: label,
+            unappliedMoves.push({ oldPath: from, newPath: move.currentPath, name: label, fileId: resolvedFileId,
+              batched: !!mover?.batched,
               item: { ...(move.item || {}), name: label, type: move.type || move.item?.type || 'file',
                 path: move.currentPath, provider_id: move.providerId } });
             applyMovesToView(mover, historySource);
             if (!mover?.batched && typeof _outlinerApplyCommittedMove === 'function') {
-              _outlinerApplyCommittedMove(from, move.currentPath, label, response?.file_id || move.fileId || move.item?.file_id,
+              _outlinerApplyCommittedMove(from, move.currentPath, label, resolvedFileId,
                 { ...(move.item || {}), type: move.type || move.item?.type || 'file', provider_id: move.providerId });
             }
           } catch (error) {
@@ -268794,6 +270349,12 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       onSurface(() => {
         if (typeof _folderApplyCommittedMoves === 'function') _folderApplyCommittedMoves(moves);
       });
+      if (mover.batched && typeof _outlinerApplyCommittedMove === 'function') {
+        moves.forEach(move => {
+          _outlinerApplyCommittedMove(move.oldPath, move.newPath, move.name, move.fileId,
+            { ...(move.item || {}), type: move.type || move.item?.type || 'file', provider_id: move.providerId });
+        });
+      }
     };
 
     // 複数移動でも、最初の保存を待つ前に全対象を操作中の表示へ移す
@@ -268859,8 +270420,11 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
             providerId: res?.provider_id || item.provider_id });
           unappliedMoves.push(executedMoves[executedMoves.length - 1]);
           applyMovesToView(item);
-          // ツリーは、まとめて送った時は最後に移動元・移動先のフォルダを差分で読み直す（下の refresh）
-          if (!mover.batched && typeof _outlinerApplyCommittedMove === 'function') _outlinerApplyCommittedMove(oldPath, newPath, res?.new_name || item.name, res?.file_id);
+          // ツリーは、まとめて送った時は applyMovesToView で反映し、1件ずつの時はここで即座に反映する
+          if (!mover.batched && typeof _outlinerApplyCommittedMove === 'function') {
+            _outlinerApplyCommittedMove(oldPath, newPath, res?.new_name || item.name, res?.file_id,
+              { ...item, type: item.type || 'file', provider_id: res?.provider_id || item.provider_id });
+          }
         } else {
           const outcome = copyOutcomes.get(item);
           if (outcome?.error) throw outcome.error;
@@ -270085,6 +271649,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       const x = a[i], y = b[i];
       if (!x || !y || x.path !== y.path || x.name !== y.name || x.type !== y.type || x.modified !== y.modified || x.size !== y.size
           || x.desktop_entry_identity !== y.desktop_entry_identity
+          || x.dropbox_sync_status !== y.dropbox_sync_status
           || !!x._folderLargeHidden !== !!y._folderLargeHidden) return false;
     }
     return true;
@@ -270953,8 +272518,6 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     if (!st || !st.m || st.container !== grid || event.pointerType === 'touch') return false;
     lassoStop(false);
     const additive = event.ctrlKey || event.metaKey;
-    if (!additive) clearSelection();
-    else if (st.sel.shape) commitShape(st);
     const start = lassoPoint(grid, event.clientX, event.clientY);
     const rect = document.createElement('div');
     rect.className = 'fv-large-lasso';
@@ -270962,7 +272525,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     grid.appendChild(rect);
     const state = {
       st, grid, rect, onDone, pointerId: event.pointerId, startX: start.x, startY: start.y,
-      clientX: event.clientX, clientY: event.clientY, moved: false, sel: st.sel,
+      clientX: event.clientX, clientY: event.clientY, moved: false, sel: st.sel, additive,
       move: e => { state.clientX = e.clientX; state.clientY = e.clientY; lassoUpdate(); },
       end: () => lassoStop(true),
       scroll: () => lassoUpdate(),
@@ -271061,7 +272624,12 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     const point = lassoPoint(grid, state.clientX, state.clientY);
     const x = Math.min(state.startX, point.x), y = Math.min(state.startY, point.y);
     const w = Math.abs(point.x - state.startX), h = Math.abs(point.y - state.startY);
-    if (w > 2 || h > 2) state.moved = true;
+    if (!state.moved && (w > 2 || h > 2)) {
+      state.moved = true;
+      if (!state.additive) clearSelection();
+      else if (st.sel.shape) commitShape(st);
+      state.sel = st.sel;
+    }
     state.rect.style.left = x + 'px'; state.rect.style.top = y + 'px';
     state.rect.style.width = w + 'px'; state.rect.style.height = h + 'px';
     if (!state.moved) return;
@@ -271090,7 +272658,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     state.rect.remove();
     const st = state.st;
     const stillLive = live(st) && st.sel === state.sel;
-    if (stillLive) {
+    if (stillLive && state.moved) {
       const shape = st.sel.shape;
       const primary = shape ? itemAt(st, shape.lo) : null;
       if (shape && commit && state.moved) { st.sel.anchor = shape.lo; st.sel.focus = shape.hi; }
@@ -271204,6 +272772,32 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     _folderSelectedItems = [];
     st.lastAssigned = _folderSelectedItems;
     _folderSelected = null;
+  }
+
+  function captureSelection() {
+    const sel = S?.sel;
+    if (!sel || sel.resolving || sel.shape || sel.ranges.length) return null;
+    return {
+      paths: sel.all ? [...sel.excluded] : [...sel.picked.keys()],
+      all: sel.all, anchor: sel.anchor, focus: sel.focus,
+      items: sel.allItems || [...sel.picked.values()],
+    };
+  }
+
+  function restoreSelection(snapshot) {
+    const st = S;
+    if (!st) return;
+    clearSelection();
+    st.sel.anchor = snapshot.anchor;
+    st.sel.focus = snapshot.focus;
+    if (snapshot.all) {
+      st.sel.all = true;
+      st.sel.allItems = snapshot.items;
+      st.sel.excluded = new Set(snapshot.paths);
+    } else {
+      st.sel.picked = new Map(snapshot.items.map(item => [item.path, item]));
+    }
+    paintSelection(st);
   }
 
   function indexOfCard(el) { return parseInt(el?.dataset?.idx, 10); }
@@ -271588,7 +273182,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   global.MeldexFolderLarge = {
     PAGE,
     open, active, deactivate, render, relayout, refresh, applyExternalDelta, swapState, disposeState,
-    normalizeSelection, clearSelection, selectAll, isSoleSelected, selectionCount: () => selectionCount(S),
+    normalizeSelection, clearSelection, captureSelection, restoreSelection, selectAll, isSoleSelected, selectionCount: () => selectionCount(S),
     selectionPending: () => !!(S && S.sel.resolving > 0),
     // 多数を選んでいる時に、選択が前回から変わったかだけを答える（変わっていなければ重い後処理を省ける）
     selectionVersionChanged(key) {
@@ -271624,7 +273218,8 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   }
 
   function supports(item) {
-    return types.has(documentType(item)) && !!item.path && !item.archive_path && !item.external_reference;
+    return types.has(documentType(item)) && !!item.path && !item.archive_path && !item.external_reference
+      && item.dropbox_sync_status !== 'online';
   }
 
   function element(tag, className, text) {
@@ -271736,8 +273331,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     host.append(canvas);
   }
 
-  function fill(host, item, raw, source) {
-    const doc = jsonDocument(raw);
+  function fill(host, item, raw, source, doc) {
     switch (documentType(item)) {
       case 'database':
       case 'pivot':
@@ -271782,6 +273376,34 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     }
   }
 
+  function applyDocumentStyle(host, item, doc, source, raw) {
+    const type = documentType(item);
+    const panels = {
+      page: ['page-content', '--page-text-bg', '--page-text-fg'],
+      entity: ['page-content', '--page-text-bg', '--page-text-fg'],
+      board: ['bd-canvas', '--bd-bg', '--bd-node-fg'],
+      database: ['db-view-container', '--db-row-bg', '--db-row-fg'],
+      pivot: ['db-view-container', '--db-row-bg', '--db-row-fg'],
+      scriptnote: ['scriptnote', '--sn2-page-bg', '--sn2-page-fg'],
+      scenario: ['scriptnote', '--sn2-page-bg', '--sn2-page-fg'],
+      calendar: ['calendar', '--cal-bg', '--cal-fg'],
+    };
+    const style = doc?.style || source?.style || doc?.theme || source?.theme
+      || (typeof _parseFileStyleFromFrontmatter === 'function' && _parseFileStyleFromFrontmatter(source.frontmatter || raw));
+    if (!style || typeof style !== 'object' || typeof _expandFileStyleVars !== 'function') return;
+    const [panel, bg, fg] = panels[type] || [type, '--content-bg', '--fg'];
+    const vars = _expandFileStyleVars(style, panel);
+    const background = style[bg] || vars[bg] || vars['--content-bg'] || vars['--bg'];
+    const foreground = style[fg] || vars[fg] || vars['--fg'];
+    if (!background && !foreground) return;
+    for (const [key, value] of Object.entries(vars)) host.style.setProperty(key, value);
+    if (background) host.style.setProperty('--fv-document-bg', background);
+    if (foreground) host.style.setProperty('--fv-document-fg', foreground);
+    host.style.setProperty('--fv-document-card-bg', vars['--bg2'] || 'color-mix(in srgb, var(--fv-document-bg, #f7f6f0) 88%, currentColor)');
+    host.style.setProperty('--fv-document-border', vars['--border'] || 'currentColor');
+    host.style.setProperty('--fv-document-accent', vars['--accent'] || 'currentColor');
+  }
+
   async function read(item) {
     const path = encodeURIComponent(item.path);
     const opts = { silentError: true };
@@ -271789,7 +273411,11 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       return apiFetch('/calendar-db/events?path=' + path, opts);
     }
     if (['database', 'pivot'].includes(item.type) && !/\.mel-sheet$/i.test(item.path)) {
-      return apiFetch('/browse-page?path=' + path + '&limit=5&at=0', opts);
+      const [rows, metadata] = await Promise.all([
+        apiFetch('/browse-page?path=' + path + '&limit=5&at=0', opts).catch(() => null),
+        apiFetch('/db-metadata?path=' + path, opts).catch(() => null),
+      ]);
+      return rows || metadata ? { ...rows, ...metadata } : null;
     }
     const excerptQuery = ['page', 'entity', 'chat'].includes(item.type) ? '&preview_chars=12000' : '';
     if (!excerptQuery && Number(item.size) > maxBytes) return null;
@@ -271806,7 +273432,9 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       if (raw.length > maxBytes) return;
       const preview = element('div', 'fv-document-preview');
       preview.setAttribute('aria-hidden', 'true');
-      fill(preview, item, raw, source);
+      const doc = jsonDocument(raw);
+      applyDocumentStyle(preview, item, doc, source, raw);
+      fill(preview, item, raw, source, doc);
       const name = element('strong', 'fv-document-title', excerpt(item.name));
       preview.prepend(name);
       const badge = element('span', 'fv-document-format');
@@ -271873,6 +273501,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     return JSON.stringify((Array.isArray(items) ? items : []).map(item => [
       item?.path, item?.name, item?.type, item?.size, item?.modified, item?.created, item?.file_id,
       item?.linked, item?.display_icon, item?.feature_labels, item?.desktop_entry_identity, item?.children?.length,
+      item?.dropbox_sync_status,
     ]));
   }
 
@@ -272375,6 +274004,28 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
             void _folderToolbarSyncTree([folderPath], () => false);
             return true;
           }
+          // 自タブの移動・貼り付け・作成・削除ですでに _folderItems（または移動中セット）へ反映済みの
+          // 変化（Dropbox longpoll の自己エコー）ではパネルもツリーも再読込しない。
+          if (typeof _folderItems !== 'undefined' && Array.isArray(_folderItems)
+              && !(delta.changedPaths && delta.changedPaths.length)) {
+            const norm = p => String(p || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+            const sameLoose = (a, b) => a === b || (!!a && !!b && (a.endsWith('/' + b) || b.endsWith('/' + a)));
+            const currentNorms = _folderItems.map(item => norm(item?.path)).filter(Boolean);
+            const pendingSet = typeof _folderPendingMovePaths !== 'undefined' && _folderPendingMovePaths instanceof Set
+              ? _folderPendingMovePaths : null;
+            const addedAlready = (delta.addedPaths || []).every(p => {
+              const target = norm(p);
+              return target && currentNorms.some(cur => sameLoose(cur, target));
+            });
+            const removedAlready = (delta.removedPaths || []).every(p => {
+              const target = norm(p);
+              if (!target) return true;
+              if (pendingSet && typeof _folderMembershipKey === 'function' && pendingSet.has(_folderMembershipKey(p))) return true;
+              return !currentNorms.some(cur => sameLoose(cur, target));
+            });
+            if (addedAlready && removedAlready) return true;
+          }
+          options = { ...options, treeFolders: [folderPath] };
         }
       } catch (error) {
         if (Number(error?.status || error?.httpStatus) === 429) throw error;
@@ -276579,6 +278230,9 @@ function _outlinerDeferUntilInlineRenameEnds(kind, opts) {
 
 async function loadOutliner(options) {
   const opts = options && typeof options === 'object' ? options : {};
+  if (typeof _outlinerInMemorySyncedFolders !== 'undefined' && _outlinerInMemorySyncedFolders?.clear) {
+    _outlinerInMemorySyncedFolders.clear();
+  }
   if (!opts.ignoreInlineRename && _outlinerInlineRenameActive()) return _outlinerDeferUntilInlineRenameEnds('load', opts);
   const perfStartedAt = _outlinerNowMs();
   if (!opts.force && opts.coalesce && _outlinerLoadInFlight) {
@@ -277089,6 +278743,48 @@ function clearTreeVisibleSelection() {
   if (typeof treeSelection !== 'undefined') treeSelection.clear();
   document.querySelectorAll('.tree-node-row.active').forEach(row => row.classList.remove('active'));
 }
+
+function _captureTreeClickSelection() {
+  const paths = new Set([...treeSelection.items].map(node => node._nodeData?.path).filter(Boolean));
+  window.GBOutlinerVirtualRender?.activeContainers().forEach(container => {
+    for (const path of container._virtualState?.selectedIds.values() || []) paths.add(path);
+  });
+  return { paths: [...paths], anchor: treeSelection._lastClickedPath };
+}
+
+function _restoreTreeClickSelection(snapshot) {
+  clearTreeVisibleSelection();
+  const pending = new Set(snapshot.paths);
+  let anchor = null;
+  document.querySelectorAll('.tree-node').forEach(node => {
+    const path = node._nodeData?.path;
+    if (pending.delete(path)) treeSelection.add(node);
+    if (path === snapshot.anchor) anchor = node;
+  });
+  const virtual = window.GBOutlinerVirtualRender;
+  for (const path of pending) virtual?.containerForPath(path)?._virtualState?.selectedIds.add(path);
+  treeSelection.lastClicked = anchor;
+  if (!anchor) treeSelection._lastClickedPath = snapshot.anchor;
+}
+
+document.addEventListener('click', event => {
+  const target = event.target;
+  if (!target?.closest?.('#tree-scroll-container') || event.button !== 0 || event.detail > 1
+      || target.closest('button, a, input, textarea, select, [contenteditable], .tree-toggle, .fav-item')) return;
+  const row = target.closest('.tree-node-row');
+  if (!row && !target.matches('#tree-scroll-container, #outliner-tree, .tree-children')) return;
+  const before = _captureTreeClickSelection();
+  if (!row && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+    clearTreeVisibleSelection();
+    treeSelection.lastClicked = null;
+  }
+  queueMicrotask(() => {
+    const after = _captureTreeClickSelection();
+    if (JSON.stringify(before.paths) !== JSON.stringify(after.paths)) {
+      historyPush('フォルダツリー: 選択を変更', () => _restoreTreeClickSelection(before), () => _restoreTreeClickSelection(after));
+    }
+  });
+}, true);
 
 function beginTreeVisibleSelection(options) {
   clearSidebarShortcutSelection();
@@ -278380,6 +280076,8 @@ function createTreeNodeFromBrowse(item, rootPath) {
   label.className = 'tree-label';
   label.textContent = item.name || '';
   if (item._isRoot) label.style.fontWeight = 'bold';
+  const syncIcon = window.GBOutlinerThumbnails?.createDropboxStatusIcon?.(item);
+  if (syncIcon) row.appendChild(syncIcon);
   row.appendChild(label);
   if (isUnavailableRoot) {
     const notice = document.createElement('span');
@@ -279297,9 +280995,38 @@ function createTreeNodeFromBrowse(item, rootPath) {
         try { _saveOutlinerDropPlacement(placement, siblings || [], movedItems); }
         catch (error) { showStatus('移動後の挿入位置を保存できませんでした: ' + error.message, true); }
         if (position === 'inside' && (isFolder || isDB)) saveExpandedState(item.path, true);
-        // 移動先と移動元のフォルダだけを保存先の一覧に合わせる（全体の読み直しは差分で反映できない時だけ）。
-        // 以前は毎回ツリー全体を読み直し、2件の移動で0.6秒を超えていた（2026-11-22 M-014）。
-        await _outlinerSyncFoldersOrReload([destFolder, ...movedItems.map(movedItem => _outlinerParentPath(movedItem.oldPath))]);
+        if (position === 'inside' && !isDB && !failures.length && !mover?.uncertain) {
+          if (typeof _folderApplyCommittedMoves === 'function') {
+            _folderApplyCommittedMoves(movedItems.map(movedItem => ({
+              oldPath: movedItem.oldPath,
+              newPath: movedItem.path,
+              name: movedItem.name,
+              type: movedItem.type,
+              fileId: movedItem.file_id || movedItem.fileId,
+              providerId: movedItem.provider_id,
+              item: movedItem,
+            })));
+          }
+          if (typeof _outlinerApplyCommittedMove === 'function') {
+            movedItems.forEach(movedItem => {
+              _outlinerApplyCommittedMove(movedItem.oldPath, movedItem.path, movedItem.name,
+                movedItem.file_id || movedItem.fileId, movedItem);
+            });
+          }
+          await _outlinerSyncFoldersOrReload(
+            [destFolder, ...movedItems.map(movedItem => _outlinerParentPath(movedItem.oldPath))],
+            {
+              panelAlreadyReflected: () => typeof _folderApplyCommittedMoves === 'function'
+                && (typeof _folderBrowseIncomplete === 'undefined' || !_folderBrowseIncomplete)
+                && !globalThis._archiveBrowseContext
+                && (typeof isFolderSubfolderContentsEnabled !== 'function' || !isFolderSubfolderContentsEnabled()),
+            },
+          );
+        } else {
+          // 移動先と移動元のフォルダだけを保存先の一覧に合わせる（全体の読み直しは差分で反映できない時だけ）。
+          // 以前は毎回ツリー全体を読み直し、2件の移動で0.6秒を超えていた（2026-11-22 M-014）。
+          await _outlinerSyncFoldersOrReload([destFolder, ...movedItems.map(movedItem => _outlinerParentPath(movedItem.oldPath))]);
+        }
         // ドロップで読み込みを始めた移動先は、読み込みが移動の前の一覧のことがあるので、読み終えてからもう一度合わせる
         const destChildren = typeof _findTreeNodeByPath === 'function' ? _findTreeNodeByPath(destFolder)?.querySelector(':scope > .tree-children') : null;
         if (destChildren && destChildren.dataset.loaded !== 'true') {
@@ -280847,14 +282574,85 @@ async function _outlinerRefreshFolderPanelFor(folderPaths) {
   try { await _folderRefreshCurrentFolder(); } catch (error) { console.warn('[outliner] フォルダパネルの更新に失敗しました', error); }
 }
 
+// 直前のインメモリ差分（移動・貼り付け）で既にDOMへ反映済みのフォルダは、直後の確認用再取得を省く。
+const _outlinerInMemorySyncedFolders = new Map();
+function _outlinerFolderSyncKey(path) {
+  return String(path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+}
+function _outlinerMarkFolderSyncedInMemory(folderPath) {
+  const key = _outlinerFolderSyncKey(folderPath);
+  if (!key) return;
+  _outlinerInMemorySyncedFolders.set(key, Date.now());
+  if (_outlinerInMemorySyncedFolders.size > 128) {
+    _outlinerInMemorySyncedFolders.delete(_outlinerInMemorySyncedFolders.keys().next().value);
+  }
+}
+function _outlinerConsumeFolderSyncedInMemory(folderPath) {
+  const key = _outlinerFolderSyncKey(folderPath);
+  if (!key) return false;
+  const at = _outlinerInMemorySyncedFolders.get(key);
+  if (!at) return false;
+  _outlinerInMemorySyncedFolders.delete(key);
+  return Date.now() - at < 1500;
+}
+
 // 1つのフォルダの子だけを保存先の一覧に合わせる（複製・貼り付けの後の差分反映）。
 // 以前は複製・貼り付けのたびにツリー全体を読み直し、反映まで1.3〜2.5秒かかっていた（app/AGENTS.md の0.3秒の目安を
 // 大きく超える。2026-11-22 M-014 フォルダツリー網羅テスト）。開いていない（未読込の）フォルダは何もしない
 // （開いた時に読む）。仮想化した大きなフォルダ・読めなかった時は false を返し、呼び出し側が全体を読み直す。
 async function _outlinerSyncFolderChildren(folderPath) {
-  // ホームフォルダの直下はホームの節に並ぶ（フォルダの行が無い）ので、ホームの節を読み直す
-  if (typeof _homeFolderPath !== 'undefined' && _homeFolderPath && String(folderPath) === String(_homeFolderPath)) {
-    if (typeof renderHomeFolderTree === 'function') await renderHomeFolderTree({ force: true, reason: 'outliner-sync' });
+  const isHomeFolder = typeof _homeFolderPath !== 'undefined' && _homeFolderPath
+    && (typeof _folderDropPathsEqual === 'function'
+      ? _folderDropPathsEqual(folderPath, _homeFolderPath)
+      : String(folderPath) === String(_homeFolderPath));
+  if (isHomeFolder) {
+    const homeContainer = typeof document !== 'undefined' ? document.getElementById('body-home') : null;
+    if (!homeContainer) {
+      if (typeof renderHomeFolderTree === 'function') await renderHomeFolderTree({ force: true, reason: 'outliner-sync' });
+      return true;
+    }
+    if (typeof _homeFolderSectionExpanded === 'function' && !_homeFolderSectionExpanded()) return true;
+    if (homeContainer.dataset?.loaded === 'true' && typeof _outlinerConsumeFolderSyncedInMemory === 'function'
+        && _outlinerConsumeFolderSyncedInMemory(_homeFolderPath)) {
+      return true;
+    }
+    if (homeContainer.dataset?.loaded !== 'true' || typeof _browseHomeFolderChildren !== 'function') {
+      if (typeof renderHomeFolderTree === 'function') await renderHomeFolderTree({ force: true, reason: 'outliner-sync' });
+      return true;
+    }
+    // すでに展開済みのホームフォルダは innerHTML を消去（「読み込み中...」表示）せず、子ノードだけをその場で差分更新する。
+    const items = await _browseHomeFolderChildren(_homeFolderPath);
+    if (!Array.isArray(items) || !homeContainer.isConnected) return false;
+    if (typeof registerFileTypes === 'function') registerFileTypes(items);
+    if (typeof _registerFileIds === 'function') _registerFileIds(items);
+    if (typeof _registerOutlinerConflictPaths === 'function') _registerOutlinerConflictPaths(items);
+    const sortCfg = getSortForFolder(_homeFolderPath);
+    const ordered = sortCfg.sort === 'manual' ? _sortItemsByManualOrder(items, _homeFolderPath)
+      : [...items].sort((a, b) => compareItemsForFolderSort(a, b, sortCfg.sort, sortCfg.order));
+    const existing = new Map();
+    homeContainer.querySelectorAll(':scope > .tree-node').forEach(node => {
+      const path = node._nodeData?.path;
+      if (path && !node.classList.contains('tree-node-pending-create')) existing.set(path, node);
+    });
+    const keep = new Set();
+    let previous = null;
+    for (const item of ordered) {
+      if (!item?.path) continue;
+      let node = existing.get(item.path);
+      if (node?._nodeData?.provider_id && item.provider_id && node._nodeData.provider_id !== item.provider_id) node = null;
+      if (!node) node = createTreeNodeFromBrowse(item, _homeFolderPath);
+      else if (item.provider_id) node._nodeData.provider_id = item.provider_id;
+      keep.add(node);
+      const next = previous ? previous.nextSibling : homeContainer.firstChild;
+      if (node !== next) homeContainer.insertBefore(node, next);
+      previous = node;
+    }
+    existing.forEach(node => {
+      if (keep.has(node)) return;
+      if (typeof _unregisterTreeSubtree === 'function') _unregisterTreeSubtree(node);
+      node.remove();
+    });
+    if (typeof applyGlobalFilter === 'function') applyGlobalFilter();
     return true;
   }
   const parentNode = typeof _findTreeNodeByPath === 'function' ? _findTreeNodeByPath(folderPath) : null;
@@ -280862,9 +282660,13 @@ async function _outlinerSyncFolderChildren(folderPath) {
   const container = parentNode.querySelector(':scope > .tree-children');
   if (!container || container.dataset.loaded !== 'true') return true;
   if (container.dataset.virtual === 'true') return false;
-  const sortCfg = getSortForFolder(folderPath);
   // シートの子はSQLiteのエントリ。通常のファイル一覧で照合すると既存トピックを消してしまう。
   const sheet = parentNode._nodeData?.type === 'database';
+  if (!sheet && typeof _outlinerConsumeFolderSyncedInMemory === 'function'
+      && _outlinerConsumeFolderSyncedInMemory(folderPath)) {
+    return true;
+  }
+  const sortCfg = getSortForFolder(folderPath);
   let items;
   if (sheet) {
     const pivot = await apiFetch('/pivot?path=' + encodeURIComponent(folderPath) + '&tree_only=true', { skipBrowseCache: true });
@@ -280938,8 +282740,13 @@ function _outlinerParentPath(path) {
 // 保存済みの移動を差分で反映する。失敗した項目の行は動かさず、残りの一覧は後で照合する。
 function _outlinerApplyCommittedMove(oldPath, newPath, name, fileId, item) {
   if (!newPath || oldPath === newPath || typeof _findTreeNodeByPath !== 'function') return;
+  const oldParent = _outlinerParentPath(oldPath);
   const node = _findTreeNodeByPath(oldPath);
   const parentPath = _outlinerParentPath(newPath);
+  const isHomeDest = typeof _homeFolderPath !== 'undefined' && _homeFolderPath
+    && (typeof _folderDropPathsEqual === 'function'
+      ? _folderDropPathsEqual(parentPath, _homeFolderPath)
+      : String(parentPath) === String(_homeFolderPath));
   const insert = (container, node) => {
     const siblings = Array.from(container.children).filter(child => child !== node && child._nodeData);
     const nodesByItem = new Map(siblings.map(child => [child._nodeData, child]));
@@ -280950,22 +282757,32 @@ function _outlinerApplyCommittedMove(oldPath, newPath, name, fileId, item) {
     const next = ordered[ordered.indexOf(node._nodeData) + 1];
     container.insertBefore(node, nodesByItem.get(next) || null);
   };
+  const parent = _findTreeNodeByPath(parentPath);
+  const destIsSheet = parent?._nodeData?.type === 'database';
   if (!node) {
-    if (item && typeof _folderInsertDroppedItemsIntoOutliner === 'function') {
+    if (item && !destIsSheet && typeof _folderInsertDroppedItemsIntoOutliner === 'function') {
       _folderInsertDroppedItemsIntoOutliner(parentPath, [{ ...item, path: newPath, name,
         file_id: fileId || item.file_id }], { includeCollapsedTree: true, insertNode: insert });
+      const oldParentNode = _findTreeNodeByPath(oldParent);
+      if (oldParentNode?.querySelector(':scope > .tree-children')?.dataset.virtual !== 'true') {
+        _outlinerMarkFolderSyncedInMemory(oldParent);
+      }
     }
     return;
   }
-  const parent = _findTreeNodeByPath(parentPath);
-  const children = parent?.querySelector(':scope > .tree-children');
+  const children = parent?.querySelector(':scope > .tree-children')
+    || (isHomeDest && typeof document !== 'undefined' ? document.getElementById('body-home') : null);
   if (node.parentElement?.dataset.virtual === 'true') return;
-  if (children?.dataset.loaded === 'true' && children.dataset.virtual !== 'true') {
+  if (!destIsSheet && children?.dataset.loaded === 'true' && children.dataset.virtual !== 'true') {
     if (typeof _renameTreeNode === 'function') _renameTreeNode(oldPath, newPath, name, fileId);
+    if (item?.provider_id && node._nodeData) node._nodeData.provider_id = item.provider_id;
     insert(children, node);
+    _outlinerMarkFolderSyncedInMemory(oldParent);
+    _outlinerMarkFolderSyncedInMemory(parentPath);
   } else {
     if (typeof _unregisterTreeSubtree === 'function') _unregisterTreeSubtree(node);
     node.remove();
+    _outlinerMarkFolderSyncedInMemory(oldParent);
   }
 }
 
@@ -290437,7 +292254,22 @@ async function doVaultReplace(all) {
     _negativeCache.clearAll();
   }
 
+  function createDropboxStatusIcon(item) {
+    const status = item?.dropbox_sync_status;
+    const label = { syncing: 'Dropbox: 更新中または同期待ち', online: 'Dropbox: オンラインのみ', offline: 'Dropbox: オフラインで使用可能' }[status];
+    if (!label) return null;
+    const badge = document.createElement('span');
+    badge.className = 'gb-dropbox-sync-icon';
+    badge.dataset.syncStatus = status;
+    badge.dataset.gbTooltip = label;
+    badge.setAttribute('role', 'img');
+    badge.setAttribute('aria-label', label);
+    badge.innerHTML = lucide({ syncing: 'refreshCw', online: 'cloud', offline: 'check' }[status], 13);
+    return badge;
+  }
+
   window.GBOutlinerThumbnails = {
+    createDropboxStatusIcon,
     SETTING_KEY: SETTING_KEY,
     isEnabled: isEnabled,
     setEnabled: setEnabled,
@@ -297952,16 +299784,18 @@ const GBSubPanel = (() => {
   // flush → 中断判定 → 既存内容の破棄、を経てから fn() で次の状態を描画する共通ガード。
   // seq は「読込中に別対象が選択された」「操作が別の操作に追い越された」場合に
   // 古い方の続きを打ち切るための世代トークン。
-  async function _guardedTransition(seq, fn) {
+  async function _guardedTransition(seq, fn, isCurrent) {
+    const canTransition = () => seq === _opSeq && (!isCurrent || isCurrent());
+    if (!canTransition()) return false;
     _captureCurrentEntryState();
     const flushResult = await _flushBeforeTransition(_current);
-    if (seq !== _opSeq) return false;
+    if (!canTransition()) return false;
     if (!flushResult.ok) {
       if (typeof showStatus === 'function') showStatus('保存を確認できませんでした。もう一度お試しください', true);
       return false;
     }
     if (await _retractCurrentContent({ remount: true }) === false) return false;
-    if (seq !== _opSeq) return false;
+    if (!canTransition()) return false;
     return fn();
   }
 
@@ -299032,6 +300866,7 @@ const GBSubPanel = (() => {
 
   async function open(target, options) {
     const opts = options || {};
+    if (!opts.selectionIsCurrent && typeof _folderCancelSelectionSubpanel === 'function') _folderCancelSelectionSubpanel();
     const seq = ++_opSeq;
     _restoreTabsFromLayout();
     // 対象の種類・実在確認の通信を先に始め、右レールを開く描き直しと並行させる
@@ -299054,7 +300889,7 @@ const GBSubPanel = (() => {
       const fallbackPath = (target && typeof target === 'object') ? String(target.path || '') : String(target || '');
       entry = { type: 'unsupported', path: fallbackPath, label: _basename(fallbackPath), state: {} };
     }
-    if (seq !== _opSeq) return false; // 読込中に別対象が選択された
+    if (seq !== _opSeq || (opts.selectionIsCurrent && !opts.selectionIsCurrent())) return false;
     if (entry.external) return false; // 外部URL/mailto/tel等は呼び出し元の既存ルールに委ねる
     if (!entry.path) return false;
     const mobile = _isMobileDrawerEnabled();
@@ -299102,7 +300937,7 @@ const GBSubPanel = (() => {
       _renderStrip();
       _persistTabs();
       return true;
-    });
+    }, opts.selectionIsCurrent);
     if (!transitioned) {
       // 保存を確認できずに切り替えられなかった時は、追加しただけのタブを残さない。
       if (added && tab.id !== _activeId) _tabs = _tabs.filter(item => item !== tab);
@@ -299993,8 +301828,104 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
   let saving = 0;
   let refreshButton;
   let workflowList;
+  let actionList;
   let editor;
   let documentEditor;
+  let recorderBridgeActive = false;
+
+  async function launchStandaloneAutoApp() {
+    try {
+      const res = await apiPost('/auto-actions/open-standalone', {}, { silentError: true });
+      return !!res?.launched;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function renderAutoActionCard(action) {
+    const card = element('section', '', 'gb-section gb-section--boxed');
+    card.append(
+      element('h3', action.name || action.id, 'gb-section-title'),
+      element('p', (action.commands?.length || 0) + ' ステップ' + (action.trigger?.mode === 'schedule' ? ' / 定期実行オン' : ''), 'gb-section-desc')
+    );
+    const status = element('p', '', 'gb-section-desc');
+    status.setAttribute('role', 'status');
+    const trialBtn = button('試し実行', async () => {
+      try {
+        const res = await apiPost('/auto-actions/run', { action, dry_run: true, blocking: true }, { silentError: true });
+        status.textContent = res?.ok ? ('試し実行完了: ' + (res.steps_executed || 0) + 'ステップ確認') : ('試し実行エラー: ' + (res?.error || ''));
+      } catch (e) { status.textContent = '試し実行できませんでした。'; }
+    });
+    const runBtn = button('▶ 再生', async () => {
+      runBtn.disabled = true;
+      try {
+        const res = await apiPost('/auto-actions/run', { action }, { silentError: true });
+        status.textContent = res?.ok ? '再生を開始しました。' : ('再生エラー: ' + (res?.error || ''));
+      } catch (e) { status.textContent = '再生できませんでした。'; }
+      finally { runBtn.disabled = false; }
+    });
+    card.append(trialBtn, runBtn, status);
+    return card;
+  }
+
+  function setupMeldexRecorderBridge() {
+    if (recorderBridgeActive || window.MeldexImportScheduleSettings?.isCloudStaticScheduleSurface?.()) return;
+    recorderBridgeActive = true;
+    document.addEventListener('click', ev => {
+      const target = ev.target?.closest?.('button, [role="button"], [role="menuitem"], [data-e2e-id]');
+      if (!target || target.closest('#gb-auto-panel')) return;
+      const e2eId = target.getAttribute('data-e2e-id');
+      const aria = target.getAttribute('aria-label') || target.getAttribute('title') || (target.textContent || '').trim().slice(0, 32);
+      const selector = e2eId ? `[data-e2e-id="${e2eId}"]` : (target.id ? `#${target.id}` : '');
+      if (!selector) return;
+      // サーバー側で recording=False の時は副作用ゼロで無視されるが、不要な通信を避けるため記録フラグ時のみ送信
+      if (!window.__meldexAutoRecordingActive) return;
+      void apiPost('/auto-actions/recorder/meldex-event', {
+        kind: 'meldex_ui_action',
+        selector,
+        action: 'click',
+        label: aria ? `${aria} をクリック` : selector,
+      }, { silentError: true }).catch(() => {});
+    }, true);
+
+    let polling = false;
+    setInterval(async () => {
+      if (polling) return;
+      if (document.hidden || typeof apiFetch !== 'function') return;
+      if (document.documentElement.dataset.desktopLaunch !== '1' && !window.__meldexAutoBridgeEnabled) return;
+      polling = true;
+      try {
+        const pb = await apiPost('/auto-actions/bridge/poll', {}, { silentError: true });
+        window.__meldexAutoRecordingActive = !!pb?.recording;
+        for (const uiAct of (pb?.pending_ui_actions || [])) {
+          let applied = false;
+          try {
+            const el = uiAct.selector && Date.now() < uiAct.expires_ms ? document.querySelector(uiAct.selector) : null;
+            if (el?.getClientRects().length && !el.matches(':disabled, [aria-disabled="true"]')) {
+              if (uiAct.action === 'fill') {
+                if ('value' in el && !el.readOnly) {
+                  el.value = uiAct.value || '';
+                  el.dispatchEvent(new Event('input', { bubbles: true }));
+                  applied = true;
+                }
+              } else if (typeof el.click === 'function') {
+                el.click();
+                applied = true;
+              }
+            }
+          } finally {
+            await apiPost('/auto-actions/bridge/ack', { id: uiAct.id, applied }, { silentError: true });
+          }
+        }
+      } catch (_) {
+        window.__meldexAutoRecordingActive = false;
+      } finally {
+        polling = false;
+      }
+    }, 1500);
+  }
+
+  window.addEventListener('load', setupMeldexRecorderBridge, { once: true });
 
   function available() {
     return typeof window.GBFloatPanelBase?.create === 'function'
@@ -300501,6 +302432,14 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
               workflowList.append(button(saved.workflow.name, () => openDocumentEditor('', saved)));
             }
           }
+          if (actionList) {
+            try {
+              const autoWs = await apiFetch('/auto-actions/workspace', { silentError: true });
+              const actItems = Array.isArray(autoWs?.actions) ? autoWs.actions.filter(a => !a.linked_legacy) : [];
+              actionList.replaceChildren(...(actItems.length ? actItems.map(renderAutoActionCard)
+                : [element('p', '単独アプリ「Meldex Auto」で操作の記録・編集を行えます。', 'gb-section-desc')]));
+            } catch (_) {}
+          }
         } catch (_) {
           workflowList.textContent = 'オート設定を読み込めませんでした。';
         }
@@ -300515,6 +302454,7 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
 
   function open() {
     if (!available()) return false;
+    setupMeldexRecorderBridge();
     panel ??= window.GBFloatPanelBase.create({
       id: 'gb-auto-panel',
       className: 'gb-auto-panel',
@@ -300526,12 +302466,20 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
       buildHeader(header, controller) {
         const title = element('strong', 'オート');
         refreshButton = button('更新', refresh);
-        header.append(title, refreshButton, button('新規オート', () => openEditor()),
-          button('新規文書オート', () => openDocumentEditor('document')), button('閉じる', () => controller.close()));
+        const launchStatus = element('span');
+        launchStatus.setAttribute('role', 'status');
+        const openAppBtn = button('オートアプリを起動', async () => {
+          launchStatus.textContent = await launchStandaloneAutoApp() ? '' : 'オートアプリを起動できませんでした。';
+        });
+        openAppBtn.dataset.e2eId = 'auto-open-standalone-app';
+        header.append(title, openAppBtn, refreshButton, button('新規オート', () => openEditor()),
+          button('新規文書オート', () => openDocumentEditor('document')), button('閉じる', () => controller.close()), launchStatus);
       },
       buildBody(body) {
         list = element('div');
         list.dataset.e2eId = 'auto-schedule-list';
+        actionList = element('div');
+        actionList.dataset.e2eId = 'auto-action-list';
         workflowList = element('div');
         workflowList.dataset.e2eId = 'auto-workflow-list';
         editor = element('section', '', 'gb-section gb-section--boxed');
@@ -300583,17 +302531,21 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
         });
         documentEditor.querySelector('[data-doc-action="book-op-add"]').addEventListener('click', addBookOperation);
         refreshDocumentKindFields();
-        body.append(element('h2', '登録済みの定期実行', 'gb-section-title'), list,
+        body.append(element('h2', 'オートアクション', 'gb-section-title'), actionList,
+          element('h2', '登録済みの定期実行', 'gb-section-title'), list,
           element('h2', '汎用オート', 'gb-section-title'), workflowList, editor, documentEditor);
       },
       onOpen: refresh,
-      onClose() { ++request; list = null; workflowList = null; editor = null; documentEditor = null; refreshButton = null; },
+      onClose() { ++request; list = null; actionList = null; workflowList = null; editor = null; documentEditor = null; refreshButton = null; },
     });
     panel.open();
     return true;
   }
 
-  window.MeldexAutoPanel = Object.freeze({ available, open });
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', setupMeldexRecorderBridge);
+  else setupMeldexRecorderBridge();
+
+  window.MeldexAutoPanel = Object.freeze({ available, open, launchStandaloneAutoApp });
 })();
 
 ;
@@ -305193,7 +307145,7 @@ apiFetch = async function(path, opts) {
 let _myTeamRole = 'editor';  // デフォルト（ソースフォルダ未設定時）
 const _myTeamRoles = {};     // { folderPath: role }
 
-async function _syncMyTeamProfile() {
+async function _syncMyTeamProfile(startupRoots) {
   if (document.documentElement?.dataset?.standaloneApp === 'chat' || window._gbStandaloneApp === 'chat') return;
   try { await window.MeldexDropboxProfileSync?.resolveStartupProfile?.(); } catch {}
   const name = getUsername();
@@ -305235,7 +307187,7 @@ async function _syncMyTeamProfile() {
   };
   // 全ソースフォルダに対応する管理レコードへ同期
   try {
-    const roots = await apiFetch('/outliner-roots').catch(() => []);
+    const roots = startupRoots ?? await apiFetch('/outliner-roots').catch(() => []);
     const visibleRoots = roots.filter(r => r.visible && r.path);
     if (visibleRoots.length === 0) {
       // ソースフォルダなし → デフォルトvaultに対応する管理レコードへ同期
@@ -305382,11 +307334,11 @@ async function _openCloudStartupHome(homeRes, isUrlOpen, onboardingShown) {
   const runtime = typeof window !== 'undefined' ? window.MeldexRuntimeAdapter : null;
   if (!runtime?.isBrowserDataMode?.()) return false;
   const label = typeof HOME_FOLDER_DISPLAY_LABEL !== 'undefined' ? HOME_FOLDER_DISPLAY_LABEL : 'ホームフォルダ';
-  await openFolder(label, homeRes.path, {
+  _runStartupBackground('home-folder-view', openFolder(label, homeRes.path, {
     fromExplorer: true,
     skipAutoAppLayout: true,
     skipSaveLastView: true,
-  });
+  }));
   return true;
 }
 
@@ -305510,12 +307462,6 @@ async function init() {
     'chat', 'note', 'scenario', 'board', 'sheet', 'map', 'form', 'form-app',
     'calendar', 'schedule', 'folder', 'outliner', 'viewer',
   ]).has(standaloneApp);
-  // チームプロフィール同期は権限情報の更新用途。起動表示は待たず、裏で完了させる。
-  if (!isStandaloneSurface) {
-    _runStartupBackground('team-profile-sync', _syncMyTeamProfile());
-    _runStartupBackground('staff-registry-self-upsert', _primeStaffRegistrySelfUpsert());
-  }
-
   try {
     const initialFetchStartedAt = typeof _perfNowMs === 'function' ? _perfNowMs() : Date.now();
     const [vault, roots, homeRes] = await Promise.all([
@@ -305700,6 +307646,10 @@ async function init() {
     // 起動後の重い補助処理は背景で継続し、表示を先に返す。
     if (!isChatStandalone) _scheduleStartupDatabaseViewTabsRepair();
     _hideStartupSplash();
+    if (!isStandaloneSurface) {
+      _runStartupBackground('team-profile-sync', _syncMyTeamProfile(roots));
+      _runStartupBackground('staff-registry-self-upsert', _primeStaffRegistrySelfUpsert());
+    }
     if (isChatStandalone) {
       if (typeof openRightPanelTab === 'function') openRightPanelTab('chat');
       if (typeof switchChatMode === 'function') switchChatMode('llm', { skipModePersist: true });
@@ -307458,8 +309408,16 @@ function getUsername() {
    起動
    ============================== */
 replaceIcons();
-loadColorSettings();
-updateColorScheme();
+function _restoreStartupColors() {
+  // テーマ管理側のプリセット適用を待ち、保存した個別の色を重ねる。
+  loadColorSettings();
+  updateColorScheme();
+}
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', _restoreStartupColors, { once: true });
+} else {
+  _restoreStartupColors();
+}
 updateUserIcon();
 // UIスケール復元
 // ページ離脱時の未保存データ保護

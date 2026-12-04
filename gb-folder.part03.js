@@ -138,6 +138,55 @@ function _installFolderGridInteractions(container) {
       container.focus({ preventScroll: true });
     }
   }, true);
+  container.addEventListener('click', event => {
+    if (_lassoJustCompleted || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey
+        || event.target.closest?.('.fv-item, .fv-list-header, button, a, input, textarea, select, [contenteditable]')) return;
+    if ((_folderSelectedItems?.length || globalThis.MeldexFolderLarge?.selectionCount?.())
+        && typeof fvBulkDeselect === 'function') fvBulkDeselect();
+  });
+  function recordSelectionChange() {
+    const surface = _folderSurfaceOfTarget(container);
+    if (surface === undefined) return;
+    const path = _folderPath;
+    const large = globalThis.MeldexFolderLarge;
+    const largeState = large?.active?.() ? large.state() : null;
+    const capture = () => largeState ? large.captureSelection() : {
+      paths: _folderSelectedItems.map(item => item.path), anchor: _folderSelected?.path || '',
+    };
+    const before = capture();
+    queueMicrotask(() => _folderOnSurface(surface, () => {
+      if (!path || _folderPath !== path || (largeState && large.state() !== largeState)) return;
+      const after = capture();
+      if (!before || !after || (before.all === after.all && JSON.stringify(before.paths) === JSON.stringify(after.paths))) return;
+      const restore = selection => _folderOnSurface(surface, () => {
+        if (_folderPath !== path || (largeState && large.state() !== largeState)) return { historyWarning: '選択を復元するには元のフォルダを開いてください' };
+        if (!_folderIsIndependentSurface()) _folderCancelSelectionSubpanel();
+        if (largeState) {
+          large.restoreSelection(selection);
+        } else {
+          const paths = new Set(selection.paths);
+          _folderSelectedItems = _folderItems.filter(item => paths.has(item.path));
+          _folderSelected = _folderItems.find(item => item.path === selection.anchor) || null;
+          container.querySelectorAll('.fv-item[data-path]').forEach(card => {
+            card.classList.toggle('selected', !card.inert && paths.has(card.dataset.path));
+          });
+        }
+        _syncFolderCheckboxes();
+        _updateFolderBulkBar();
+      });
+      historyPush('フォルダパネル: 選択を変更', () => restore(before), () => restore(after));
+    }));
+  }
+  container.addEventListener('click', event => {
+    if (!_lassoJustCompleted && event.button === 0 && event.detail < 2
+        && !event.target.closest?.('button, a, input:not(.fv-check), textarea, select, [contenteditable]')) recordSelectionChange();
+  }, true);
+  container.addEventListener('keydown', event => {
+    if (!event.defaultPrevented && !event.altKey && (
+      ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Escape'].includes(event.key)
+      || (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a'
+    ) && !_folderKeyboardEventFromTextEditor(event)) recordSelectionChange();
+  }, true);
 
   function folderDropTarget(event) {
     if (event.defaultPrevented || event.target.closest?.('input, textarea, [contenteditable]')) return null;

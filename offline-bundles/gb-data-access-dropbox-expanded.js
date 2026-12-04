@@ -1736,20 +1736,63 @@
   }
 
   async function _databaseKind(provider, folderPath, knownNote) {
-    const note = knownNote || await _folderFrontmatter(provider, folderPath);
-    const type = String(note.frontmatter?.type || '');
-    if (type === 'calendar-db') return 'calendar-db';
-    if (type === 'settings-db') return 'settings-db';
-    const storeEntry = await _resolveEntryHandle(provider, _sheetStorePath(folderPath)).catch(() => null);
-    if (storeEntry?.kind === 'file') return 'settings-db';
-    const entries = await _listDirectoryEntries(provider, folderPath).catch(() => []);
-    for (const entry of entries) {
-      if (entry.handle.kind !== 'file' || !entry.name.endsWith('.md') || entry.name.startsWith('_')) continue;
-      const parsed = await _readFrontmatterFile(provider, _joinPath(folderPath, entry.name));
-      if (parsed.frontmatter?.type === 'settings-entry') return 'settings-db';
-      if (parsed.frontmatter?.type === 'calendar-event') return 'calendar-db';
+    if (knownNote) {
+      const type = String(knownNote.frontmatter?.type || '');
+      if (type === 'calendar-db') return 'calendar-db';
+      if (type === 'settings-db') return 'settings-db';
     }
-    return '';
+    const normalized = _normalizeFolderPath(folderPath);
+    const folderName = _basename(normalized);
+    const entries = await _listDirectoryEntries(provider, normalized).catch(() => null);
+    if (!entries) {
+      const note = knownNote || await _folderFrontmatter(provider, normalized);
+      const type = String(note.frontmatter?.type || '');
+      if (type === 'calendar-db' || type === 'settings-db') return type;
+      const storeEntry = await _resolveEntryHandle(provider, _sheetStorePath(normalized)).catch(() => null);
+      return storeEntry?.kind === 'file' ? 'settings-db' : '';
+    }
+    const files = entries.filter(entry => entry.handle?.kind === 'file');
+    const markdown = files.filter(entry => entry.name.endsWith('.md') && !entry.name.startsWith('_'));
+    const store = files.find(entry => entry.name === SHEET_CLOUD_STORE_FILE || entry.name === SHEET_CLOUD_MANIFEST_FILE);
+    const relevant = store ? [...markdown, store] : markdown;
+    const canCache = Boolean(provider && (provider._dropboxLocation || provider.kind)
+      && relevant.length <= 256 && relevant.every(entry => entry.handle?.revision));
+    const key = canCache
+      ? JSON.stringify([provider._mediaScope || '', provider._dropboxLocation?.(normalized) || normalized])
+      : '';
+    const signature = canCache
+      ? relevant.map(entry => [entry.name, entry.handle?.providerId || '', entry.handle.revision].join('\u0000')).sort().join('\u0001')
+      : '';
+    if (canCache) {
+      const remembered = _databaseKindByListing.get(key);
+      if (remembered && remembered.signature === signature) return remembered.kind;
+    }
+    let readFailed = false;
+    const remember = kind => {
+      if (canCache && key && !readFailed) {
+        _databaseKindByListing.delete(key);
+        _databaseKindByListing.set(key, { signature, kind });
+        if (_databaseKindByListing.size > 5000) _databaseKindByListing.delete(_databaseKindByListing.keys().next().value);
+      }
+      return kind;
+    };
+    if (!knownNote && folderName && files.some(entry => entry.name === folderName + '.md')) {
+      const note = await _folderFrontmatter(provider, normalized);
+      if (!note.path) readFailed = true;
+      const type = String(note.frontmatter?.type || '');
+      if (type === 'calendar-db' || type === 'settings-db') return remember(type);
+    }
+    if (store) {
+      return remember('settings-db');
+    }
+    for (const entry of markdown) {
+      if (entry.name === folderName + '.md') continue;
+      const parsed = await _readFrontmatterFile(provider, _joinPath(normalized, entry.name), { optionalFile: true });
+      if (!parsed) { readFailed = true; continue; }
+      if (parsed.frontmatter?.type === 'settings-entry') return remember('settings-db');
+      if (parsed.frontmatter?.type === 'calendar-event') return remember('calendar-db');
+    }
+    return remember('');
   }
 
   async function _isDatabaseFolder(provider, folderPath) {
@@ -1766,32 +1809,38 @@
   const _databaseKindByListing = new Map();
 
   async function _databaseKindFromListedFiles(provider, folder, files) {
-    const signature = files.map(file => [file.name, file.providerId || '', file.revision].join('\u0000')).sort().join('\u0001');
+    const markdown = files.filter(file => file.name.endsWith('.md') && !file.name.startsWith('_'));
+    const store = files.find(file => file.name === SHEET_CLOUD_STORE_FILE || file.name === SHEET_CLOUD_MANIFEST_FILE);
+    const relevant = store ? [...markdown, store] : markdown;
+    const canCache = relevant.length <= 256 && relevant.every(file => file.revision);
+    const signature = canCache ? relevant.map(file => [file.name, file.providerId || '', file.revision].join('\u0000')).sort().join('\u0001') : '';
     const key = JSON.stringify([provider._mediaScope || '', provider._dropboxLocation?.(folder) || folder]);
-    const known = _databaseKindByListing.get(key);
+    const known = canCache && _databaseKindByListing.get(key);
     if (known && known.signature === signature) return known.kind;
+    let readFailed = false;
     const typeOf = async file => {
       try {
         const read = await provider.readBytesSnapshot(file.path, { skipMissingGuard: true, listedRow: file });
         return _extractFrontmatterType(new TextDecoder('utf-8').decode(read.bytes).replace(/^﻿/, ''));
-      } catch { return ''; }
+      } catch { readFailed = true; return ''; }
     };
     let kind = '';
     const note = files.find(file => file.name === _basename(folder) + '.md');
     const noteType = note ? await typeOf(note) : '';
     if (noteType === 'calendar-db' || noteType === 'settings-db') kind = noteType;
-    else if (files.some(file => file.name === SHEET_CLOUD_STORE_FILE)) kind = 'settings-db';
+    else if (store) kind = 'settings-db';
     else {
-      for (const file of files) {
-        if (!file.name.endsWith('.md') || file.name.startsWith('_')) continue;
+      for (const file of markdown) {
         const type = file === note ? noteType : await typeOf(file);
         if (type === 'settings-entry') { kind = 'settings-db'; break; }
         if (type === 'calendar-event') { kind = 'calendar-db'; break; }
       }
     }
-    _databaseKindByListing.delete(key);
-    _databaseKindByListing.set(key, { signature, kind });
-    if (_databaseKindByListing.size > 5000) _databaseKindByListing.delete(_databaseKindByListing.keys().next().value);
+    if (canCache && !readFailed) {
+      _databaseKindByListing.delete(key);
+      _databaseKindByListing.set(key, { signature, kind });
+      if (_databaseKindByListing.size > 5000) _databaseKindByListing.delete(_databaseKindByListing.keys().next().value);
+    }
     return kind;
   }
 

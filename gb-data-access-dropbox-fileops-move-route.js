@@ -3,9 +3,9 @@
     // Old paths of these objects are read through the identity-bound alias:
     // notes, media opened by file URL, and folders whose children resolve
     // through the folder ID. Other types keep synchronous reference updates.
-    const DEFERRED_REFERENCE_FILE = /\.(md|txt|mel-board|mel-scenario|mel-sheet|mel-form|mel-map|mel-timer|pdf|csv|png|jpe?g|gif|webp|bmp|svg|avif|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|flac)$/i;
+    const DEFERRED_REFERENCE_FILE = /\.(txt|png|jpe?g|gif|webp|bmp|svg|avif|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|flac)$/i;
     const canDeferMoveReferences = (path, kind) => kind === 'directory'
-      || (kind === 'file' && DEFERRED_REFERENCE_FILE.test(String(path || '')));
+      || (kind === 'file' && (/\.md$/i.test(String(path || '')) || DEFERRED_REFERENCE_FILE.test(String(path || ''))));
     // A folder defers only when one recursive Dropbox page proves that every
     // descendant file is a deferrable type. More pages, a failed listing or
     // an unsupported provider keep the synchronous update.
@@ -14,7 +14,8 @@
       try {
         const listed = await provider.listFolderTreeOnce(folderPath);
         return listed?.complete === true && Array.isArray(listed.entries)
-          && listed.entries.every(entry => entry?.kind === 'directory' || canDeferMoveReferences(entry?.path, 'file'));
+          && listed.entries.every(entry => entry?.kind === 'directory'
+            || (entry?.kind === 'file' && DEFERRED_REFERENCE_FILE.test(String(entry.path || ''))));
       } catch {
         return false;
       }
@@ -591,7 +592,7 @@
         // Known before the physical move: whether every non-protection path
         // update for this item can wait for the durable recovery queue.
         let deferAftercare = !mappings && source.kind === 'file' && !recoveredIntent && !!journalRecord?.intent?.alias_scope
-          && /\.(?:md|txt|mel-board|mel-scenario|mel-sheet|mel-form|mel-map|mel-timer|pdf|csv)$/i.test(sourcePath)
+          && /\.(?:md|txt)$/i.test(sourcePath)
           && supportsDeferredAlias && typeof moveJournal?.updateIntent === 'function';
         // Post-move annotation updates read their own plan (as the recovery
         // worker does), so a move that answers early skips this pre-move read.

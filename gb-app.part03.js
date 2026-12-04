@@ -793,8 +793,16 @@ function getUsername() {
    起動
    ============================== */
 replaceIcons();
-loadColorSettings();
-updateColorScheme();
+function _restoreStartupColors() {
+  // テーマ管理側のプリセット適用を待ち、保存した個別の色を重ねる。
+  loadColorSettings();
+  updateColorScheme();
+}
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', _restoreStartupColors, { once: true });
+} else {
+  _restoreStartupColors();
+}
 updateUserIcon();
 // UIスケール復元
 // ページ離脱時の未保存データ保護

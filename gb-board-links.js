@@ -840,6 +840,7 @@ async function openLinkedPathInRightPane(path, label, options) {
   const opts = options || {};
   if (opts.reveal !== false) bdRequestLinkedSelectionAutoSubpanel(null);
   const entry = opts.entry || await _bdResolveLinkedEntryAsync(path, label, opts.linkType);
+  if (opts.selectionIsCurrent && !opts.selectionIsCurrent()) return false;
   if (opts.selectionPreviewSeq != null && opts.selectionPreviewSeq !== _bdSelectAutoSubpanelSeq) return false;
   if (entry.urlExternal && _bdOpenExternalActionUrl(entry.path)) return true;
   if (entry.urlExternal && _bdIsExternalBrowserUrl(entry.path)) return _bdOpenExternalBrowserUrl(entry.path);
@@ -872,7 +873,8 @@ async function openLinkedPathInRightPane(path, label, options) {
       path: targetPath,
       label: entry.label || label || '',
       state: { ..._bdTabStateForLinkedEntry(entry), ...(opts.state || {}) },
-    }, { reveal: opts.reveal !== false, ...(Number.isInteger(opts.subpanelIndex) ? { index: opts.subpanelIndex } : {}) });
+    }, { reveal: opts.reveal !== false, selectionIsCurrent: opts.selectionIsCurrent,
+      ...(Number.isInteger(opts.subpanelIndex) ? { index: opts.subpanelIndex } : {}) });
   }
   if (typeof navOpen === 'function') {
     navOpen(entry);

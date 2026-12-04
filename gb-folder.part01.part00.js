@@ -1188,9 +1188,11 @@ function _folderVisibleOutlinerChildren(parentPath, { includeCollapsedTree = fal
     '#outliner-tree .tree-node, #body-home .tree-node, #body-workspaces .tree-node'
   )).find(node => node._nodeData?.path && (key ? wanted != null && key(node._nodeData.path) === wanted : _folderDropPathsEqual(node._nodeData.path, parentPath)));
   if (!parentNode) {
-    return (typeof _homeFolderPath !== 'undefined' && _folderDropPathsEqual(parentPath, _homeFolderPath))
-      ? document.getElementById('body-home')
-      : null;
+    if (typeof _homeFolderPath !== 'undefined' && _folderDropPathsEqual(parentPath, _homeFolderPath)) {
+      const homeEl = document.getElementById('body-home');
+      return homeEl && homeEl.dataset?.loaded !== 'false' ? homeEl : null;
+    }
+    return null;
   }
   const children = parentNode.querySelector(':scope > .tree-children');
   if (!children || children.dataset.loaded === 'false') return null;
@@ -1205,7 +1207,10 @@ function _folderInsertDroppedItemsIntoOutliner(parentPath, items, options) {
   const existing = container._virtualState?.allItems || Array.from(container.children || []).map(node => node._nodeData).filter(Boolean);
   const fresh = items.filter(item => (item.linked || typeof _findTreeNodeByPath !== 'function' || !_findTreeNodeByPath(item.path))
     && !existing.some(current => _folderDropPathsEqual(current.path, item.path)));
-  if (!fresh.length) return;
+  if (!fresh.length) {
+    if (typeof _outlinerMarkFolderSyncedInMemory === 'function') _outlinerMarkFolderSyncedInMemory(parentPath);
+    return;
+  }
   const virtual = window.GBOutlinerVirtualRender;
   if (virtual?.isVirtualContainer?.(container)) {
     virtual.dropInto(container, fresh);
@@ -1219,6 +1224,7 @@ function _folderInsertDroppedItemsIntoOutliner(parentPath, items, options) {
     else container.appendChild(node);
     if (typeof _registerTreeNode === 'function') _registerTreeNode(node);
   });
+  if (typeof _outlinerMarkFolderSyncedInMemory === 'function') _outlinerMarkFolderSyncedInMemory(parentPath);
 }
 
 function _folderApplySavedDropResults(parentPath, savedResults, files, options = {}) {
@@ -1250,7 +1256,7 @@ function _folderApplySavedDropResults(parentPath, savedResults, files, options =
         return previous && Object.entries(item).every(([field, value]) => field === 'path' || previous[field] === value);
       });
     if (unchangedPublication) {
-        _folderInsertDroppedItemsIntoOutliner(parentPath, rows, options);
+      _folderInsertDroppedItemsIntoOutliner(parentPath, rows, options);
       return rows.length;
     }
     const canInsert = typeof _folderApplyCreatedItems === 'function'
@@ -1488,8 +1494,17 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     if (_folderPath === renderedFolder) return callback();
   });
   const reflectMoves = moves => {
-    if (onDropSurface(() => { _folderApplyCommittedMoves(moves); return true; })) return;
-    _folderApplyCommittedMoves(moves);
+    if (!onDropSurface(() => { _folderApplyCommittedMoves(moves); return true; })) {
+      _folderApplyCommittedMoves(moves);
+    }
+    if (typeof _outlinerApplyCommittedMove === 'function' && Array.isArray(moves)) {
+      moves.forEach(move => {
+        if (move?.oldPath && move?.newPath && move.oldPath !== move.newPath) {
+          _outlinerApplyCommittedMove(move.oldPath, move.newPath, move.name, move.fileId,
+            { ...(move.item || {}), type: move.type || move.item?.type || 'file', provider_id: move.providerId });
+        }
+      });
+    }
   };
   const progress = window.MeldexImportProgress;
   const progressToken = progress?.beginOperation?.('ファイルを移動中', items.length, { delayMs: 0, kind: 'file-move' });
@@ -2029,43 +2044,65 @@ function _folderRenderAfterCommittedMoves(bulk) {
 }
 
 function _folderApplyCommittedMoves(moves) {
-  // 他の面（メイン／サブパネル）が移動元・移動先のフォルダを表示していれば、そちらは読み直す
-  if (typeof _folderSurfaceStates !== 'undefined' && _folderSurfaceStates.size && Array.isArray(moves) && moves.length) {
-    const touched = new Set();
-    moves.forEach(move => { touched.add(_folderDirectParentKey(move.oldPath)); touched.add(_folderDirectParentKey(move.newPath)); });
-    _folderNotifyFoldersChanged([...touched]);
-  }
-  if (globalThis.MeldexFolderLarge?.active?.()) { globalThis.MeldexFolderLarge.refresh(); return; }
-  if (!_folderPath || !Array.isArray(moves) || !moves.length) return;
-  const key = value => _normalizeFolderPathForCompare(value).toLowerCase();
-  const matches = (a, b) => a === b || (!!a && !!b && (a.endsWith('/' + b) || b.endsWith('/' + a)));
-  let changed = false;
-  // 比べる形（区切り・大文字小文字をそろえた形）は、項目ごとに1回だけ作る（移動ごとに全項目を作り直さない）
-  const itemKeys = _folderItems.map(item => key(item.path));
-  for (const move of moves) {
-    const oldKey = key(move.oldPath), newKey = key(move.newPath);
-    const index = itemKeys.findIndex(itemKey => matches(itemKey, oldKey) || matches(itemKey, newKey));
-    if (index < 0) {
-      if (move.item && _folderIsDirectChildOfCurrent(move.newPath)) {
-        _folderItems.push({ ...move.item, path: move.newPath, name: _folderMovedItemName(move),
-          provider_id: move.providerId || move.item.provider_id });
-        itemKeys.push(newKey);
-        changed = true;
+  if (!Array.isArray(moves) || !moves.length) return;
+  const origin = typeof _folderRenderContainerOverride !== 'undefined' ? (_folderRenderContainerOverride || null) : null;
+  const fallbackPaths = [];
+  const applyOnCurrent = isPrimary => {
+    if (globalThis.MeldexFolderLarge?.active?.()) { globalThis.MeldexFolderLarge.refresh(); return; }
+    if (!_folderPath) return;
+    if (!isPrimary && (
+      (typeof _folderBrowseIncomplete !== 'undefined' && _folderBrowseIncomplete)
+      || globalThis._archiveBrowseContext
+      || (typeof isFolderSubfolderContentsEnabled === 'function' && isFolderSubfolderContentsEnabled())
+      || (typeof globalThis.MeldexFolderLarge?.threshold === 'function'
+        && _folderItems.length + moves.length > Number(globalThis.MeldexFolderLarge.threshold()))
+    )) {
+      fallbackPaths.push(_folderPath);
+      return;
+    }
+    const key = value => _normalizeFolderPathForCompare(value).toLowerCase();
+    const matches = (a, b) => a === b || (!!a && !!b && (a.endsWith('/' + b) || b.endsWith('/' + a)));
+    let changed = false;
+    // 比べる形（区切り・大文字小文字をそろえた形）は、項目ごとに1回だけ作る（移動ごとに全項目を作り直さない）
+    const itemKeys = _folderItems.map(item => key(item.path));
+    for (const move of moves) {
+      const oldKey = key(move.oldPath), newKey = key(move.newPath);
+      const index = itemKeys.findIndex(itemKey => matches(itemKey, oldKey) || matches(itemKey, newKey));
+      if (index < 0) {
+        if (move.item && _folderIsDirectChildOfCurrent(move.newPath)) {
+          _folderItems.push({ ...move.item, path: move.newPath, name: _folderMovedItemName(move),
+            provider_id: move.providerId || move.item.provider_id });
+          itemKeys.push(newKey);
+          changed = true;
+        }
+        continue;
       }
-      continue;
+      const original = _folderItems[index];
+      if (_folderIsDirectChildOfCurrent(move.newPath)) {
+        _folderItems[index] = { ...original, path: move.newPath, name: _folderMovedItemName(move, original),
+          provider_id: move.providerId || move.item?.provider_id || original.provider_id };
+        itemKeys[index] = newKey;
+      } else {
+        _folderItems.splice(index, 1);
+        itemKeys.splice(index, 1);
+      }
+      changed = true;
     }
-    const original = _folderItems[index];
-    if (_folderIsDirectChildOfCurrent(move.newPath)) {
-      _folderItems[index] = { ...original, path: move.newPath, name: _folderMovedItemName(move, original),
-        provider_id: move.providerId || move.item?.provider_id || original.provider_id };
-      itemKeys[index] = newKey;
-    } else {
-      _folderItems.splice(index, 1);
-      itemKeys.splice(index, 1);
+    if (changed) _folderRenderAfterCommittedMoves(moves.length >= FOLDER_MOVE_BATCH_MIN);
+  };
+  applyOnCurrent(true);
+  if (typeof _folderSurfaceStates !== 'undefined' && _folderSurfaceStates.size && typeof _folderOnSurface === 'function') {
+    if (typeof _folderPruneSurfaces === 'function') _folderPruneSurfaces();
+    for (const key of _folderSurfaceStates.keys()) {
+      const element = key === 'main' ? null : key;
+      if (element === origin) continue;
+      if (!element && typeof document !== 'undefined' && !document.getElementById('folder-grid')?.isConnected) continue;
+      _folderOnSurface(element, () => applyOnCurrent(false));
     }
-    changed = true;
+    if (fallbackPaths.length && typeof _folderNotifyFoldersChanged === 'function') {
+      _folderNotifyFoldersChanged(fallbackPaths);
+    }
   }
-  if (changed) _folderRenderAfterCommittedMoves(moves.length >= FOLDER_MOVE_BATCH_MIN);
 }
 
 // 開いているフォルダの直下の項目か。フォルダはツリーから開くと絶対パス、項目は保存先の相対パスで持つことがあるので、

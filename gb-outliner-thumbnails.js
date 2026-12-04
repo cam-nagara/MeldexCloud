@@ -702,7 +702,22 @@
     _negativeCache.clearAll();
   }
 
+  function createDropboxStatusIcon(item) {
+    const status = item?.dropbox_sync_status;
+    const label = { syncing: 'Dropbox: 更新中または同期待ち', online: 'Dropbox: オンラインのみ', offline: 'Dropbox: オフラインで使用可能' }[status];
+    if (!label) return null;
+    const badge = document.createElement('span');
+    badge.className = 'gb-dropbox-sync-icon';
+    badge.dataset.syncStatus = status;
+    badge.dataset.gbTooltip = label;
+    badge.setAttribute('role', 'img');
+    badge.setAttribute('aria-label', label);
+    badge.innerHTML = lucide({ syncing: 'refreshCw', online: 'cloud', offline: 'check' }[status], 13);
+    return badge;
+  }
+
   window.GBOutlinerThumbnails = {
+    createDropboxStatusIcon,
     SETTING_KEY: SETTING_KEY,
     isEnabled: isEnabled,
     setEnabled: setEnabled,

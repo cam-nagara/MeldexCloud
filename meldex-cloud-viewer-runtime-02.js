@@ -4030,6 +4030,17 @@
   // 「直近の読み込み結果を同期的に参照するための思想」で、_findRoot /
   // virtualPathFromDropboxPath から使う。
   let _lastWorkspaceRootsById = new Map();
+  let _registryReadCache = null;
+  let _outlinerRootsReadCache = null;
+
+  function _clearRegistryReadCaches() {
+    _registryReadCache = null;
+    _outlinerRootsReadCache = null;
+  }
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('meldex:workspaces-changed', _clearRegistryReadCaches);
+    window.addEventListener('meldex:dropbox-auth-session-changed', _clearRegistryReadCaches);
+  }
 
   function _auth() {
     return window.MeldexDropboxAuth;
@@ -4103,6 +4114,7 @@
   }
 
   function setSettingsPath(path) {
+    _clearRegistryReadCaches();
     _writeStorage(SETTINGS_PATH_KEY, normalizeDropboxPath(path) || DEFAULT_SETTINGS_PATH);
   }
 
@@ -4355,6 +4367,7 @@
   }
 
   async function writeRegistry(registry, options = {}) {
+    _clearRegistryReadCaches();
     const incoming = normalizeRegistryPayload(registry || {});
     let lastError = null;
     for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -4385,6 +4398,7 @@
         });
         _lastRegistry = normalized;
         _writeJson(CACHE_KEY, normalized);
+        _clearRegistryReadCaches();
         return normalized;
       } catch (err) {
         lastError = err;
@@ -4433,6 +4447,7 @@
   async function refreshRegistry() {
     // Recovery reads must not seed/migrate a missing registry or silently reuse
     // a stale cache when Dropbox is unavailable.
+    _clearRegistryReadCaches();
     const remote = await _readRemoteRegistry();
     _lastRegistry = remote;
     _writeJson(CACHE_KEY, remote);
@@ -4440,37 +4455,65 @@
   }
 
   async function loadRegistry(options) {
-    try {
-      const remote = await _readRemoteRegistry();
-      if (remote.roots.length) {
-        _lastRegistry = remote;
-        _writeJson(CACHE_KEY, remote);
-        return remote;
+    const readOnlyLookup = options?.force !== true && (options?.writeIfMissing === false || options?.readOnly === true);
+    const scopeKey = `${getSettingsPath()}|${_auth()?.getVaultPath?.() || ''}|${_auth()?.getVaultNamespaceKind?.() || ''}`;
+    if (readOnlyLookup && _registryReadCache?.scopeKey === scopeKey) {
+      if (_registryReadCache.promise) {
+        const shared = await _registryReadCache.promise;
+        return normalizeRegistryPayload(shared);
       }
-      const migrated = await _migrateLegacyTeamRegistry(options?.readOnly !== true);
-      if (migrated) return migrated;
-      const seeded = normalizeRegistryPayload({ roots: _legacyRoots() });
-      if (options?.writeIfMissing !== false) return await writeRegistry(seeded, {initialSnapshot: true});
-      return seeded;
-    } catch (err) {
-      if (_isRegistryNotFoundError(err)) {
+      if (Date.now() - _registryReadCache.at < 2500) {
+        return normalizeRegistryPayload(_registryReadCache.value);
+      }
+    }
+    const run = (async () => {
+      try {
+        const remote = await _readRemoteRegistry();
+        if (remote.roots.length) {
+          _lastRegistry = remote;
+          _writeJson(CACHE_KEY, remote);
+          return remote;
+        }
         const migrated = await _migrateLegacyTeamRegistry(options?.readOnly !== true);
         if (migrated) return migrated;
         const seeded = normalizeRegistryPayload({ roots: _legacyRoots() });
-        if (options?.writeIfMissing !== false) {
-          try { return await writeRegistry(seeded, {initialSnapshot: true}); } catch {}
-        }
-        _lastRegistry = seeded;
-        _writeJson(CACHE_KEY, seeded);
+        if (options?.writeIfMissing !== false) return await writeRegistry(seeded, {initialSnapshot: true});
         return seeded;
+      } catch (err) {
+        if (_isRegistryNotFoundError(err)) {
+          const migrated = await _migrateLegacyTeamRegistry(options?.readOnly !== true);
+          if (migrated) return migrated;
+          const seeded = normalizeRegistryPayload({ roots: _legacyRoots() });
+          if (options?.writeIfMissing !== false) {
+            try { return await writeRegistry(seeded, {initialSnapshot: true}); } catch {}
+          }
+          _lastRegistry = seeded;
+          _writeJson(CACHE_KEY, seeded);
+          return seeded;
+        }
+        const cached = _registryFromCache();
+        if (cached.roots.length) {
+          _lastRegistry = cached;
+          return cached;
+        }
+        throw err;
       }
-      const cached = _registryFromCache();
-      if (cached.roots.length) {
-        _lastRegistry = cached;
-        return cached;
+    })();
+    if (readOnlyLookup) {
+      const entry = { scopeKey, promise: run };
+      _registryReadCache = entry;
+      try {
+        const value = await run;
+        if (_registryReadCache === entry) {
+          _registryReadCache = { scopeKey, at: Date.now(), value: normalizeRegistryPayload(value) };
+        }
+        return value;
+      } catch (err) {
+        if (_registryReadCache === entry) _registryReadCache = null;
+        throw err;
       }
-      throw err;
     }
+    return run;
   }
 
   async function _migrateLegacyTeamRegistry(write) {
@@ -4514,81 +4557,116 @@
   // toOutlinerRoot() と完全に同じ7キー構成で返す。これにより参加中
   // ワークスペースが0件のユーザーは、この変更の前後で戻り値が完全に同一
   // になる（回帰防止の最優先要件）。
-  async function loadOutlinerRoots({ readOnly = false } = {}) {
-    const registry = await loadRegistry({ writeIfMissing: !readOnly, readOnly });
-    if (readOnly) {
-      _lastRegistry = registry;
-      _writeJson(CACHE_KEY, registry);
-    }
-
-    const joined = window.MeldexWorkspaceLedgerIO?.listJoinedWorkspaces?.() || [];
-    const workspacesForMerge = [];
-    for (const ws of joined) {
-      if (!ws?.id || !ws?.dropboxPath) continue;
-      let wsRoots = [];
-      try {
-        wsRoots = await window.MeldexWorkspaceLedgerIO.readWorkspaceLedger(ws.dropboxPath, ws.namespaceKind);
-      } catch (err) {
-        // 1つのワークスペースの読み込み失敗が、フォルダツリー全体の読み込みを
-        // 止めてはならない（best-effort。他のアカウント/ワークスペースは正常に出す）。
-        console.warn('[MeldexSourceFolderRegistry] ワークスペース台帳の読み込みに失敗:', ws.dropboxPath, err);
-        continue;
+  async function loadOutlinerRoots({ readOnly = false, force = false } = {}) {
+    const joinedSnapshot = window.MeldexWorkspaceLedgerIO?.listJoinedWorkspaces?.() || [];
+    const cacheKey = JSON.stringify([
+      getSettingsPath(),
+      _auth()?.getVaultPath?.() || '',
+      _auth()?.getVaultNamespaceKind?.() || '',
+      joinedSnapshot.map(ws => [ws?.id || '', ws?.dropboxPath || '', ws?.namespaceKind || '']),
+    ]);
+    if (!force && _outlinerRootsReadCache?.key === cacheKey) {
+      if (_outlinerRootsReadCache.promise) {
+        const shared = await _outlinerRootsReadCache.promise;
+        return shared.map(item => ({ ...item }));
       }
-      workspacesForMerge.push({
-        id: ws.id,
-        dropboxPath: ws.dropboxPath,
-        namespaceKind: normalizeNamespaceKind(ws.namespaceKind),
-        roots: wsRoots,
-      });
-    }
-
-    const merged = window.MeldexWorkspaceSharedLedger?.mergeSourceRoots
-      ? window.MeldexWorkspaceSharedLedger.mergeSourceRoots(registry.roots, workspacesForMerge)
-      : registry.roots.filter((root) => !root.deleted); // フォールバック: モジュール未読込時は従来どおり
-
-    const workspaceRootsById = new Map();
-    const outlinerRoots = [];
-    for (const entry of merged) {
-      const origin = String(entry?.origin || '');
-      if (origin.startsWith('ws:')) {
-        const dropboxPath = normalizeDropboxPath(entry.resolvedDropboxPath || '');
-        const workspaceId = String(entry?.workspaceId || '').trim();
-        if (!dropboxPath || !entry?.id || !workspaceId) continue;
-        // フェーズ3c-hotfix: entry.id（wsrc:...）はワークスペースの
-        // フォルダ内台帳ごとに独立採番される（parseWsLedger内でワークス
-        // ペース単位に新規生成）ため、2つの異なる参加ワークスペースが
-        // 同名フォルダ（例: 両方とも relPath:"第1話"）を持つと entry.id が
-        // 衝突する。ここで workspaceId を名前空間として付与し、
-        // ws:<workspaceId>:<entry.id> の形で最終idを一意化する
-        // （デスクトップ側 meldex_workspace_service.py の
-        // _normalize_joined_workspace_source_root と同一方式）。
-        // これにより悪意ある entry.id によるアカウントroot（dropbox:xxx）への
-        // なりすましも、workspaceIdプレフィックスがある限り構造的に不可能になる。
-        const namespacedId = `ws:${workspaceId}:${entry.id}`;
-        outlinerRoots.push({
-          id: namespacedId,
-          sourceId: namespacedId,
-          provider: 'dropbox',
-          namespaceKind: normalizeNamespaceKind(entry.namespaceKind),
-          dropboxPath,
-          path: sourcePath(namespacedId, ''),
-          name: entry.name,
-          visible: entry.visible,
-          deleted: false, // mergeSourceRootsは既にdeleted除外済み
-          origin: entry.origin,
-          workspaceId: entry.workspaceId,
-        });
-        workspaceRootsById.set(namespacedId, {
-          dropboxPath,
-          namespaceKind: normalizeNamespaceKind(entry.namespaceKind),
-        });
-      } else {
-        const outlinerRoot = toOutlinerRoot(entry);
-        if (outlinerRoot) outlinerRoots.push(outlinerRoot);
+      if (Date.now() - _outlinerRootsReadCache.at < 2500 && (readOnly || _outlinerRootsReadCache.seeded)) {
+        return _outlinerRootsReadCache.roots.map(item => ({ ...item }));
       }
     }
-    _lastWorkspaceRootsById = workspaceRootsById;
-    return outlinerRoots;
+    const run = (async () => {
+      const registry = await loadRegistry({ writeIfMissing: !readOnly, readOnly });
+      if (readOnly) {
+        _lastRegistry = registry;
+        _writeJson(CACHE_KEY, registry);
+      }
+
+      const joined = window.MeldexWorkspaceLedgerIO?.listJoinedWorkspaces?.() || [];
+      const workspacesForMerge = [];
+      for (const ws of joined) {
+        if (!ws?.id || !ws?.dropboxPath) continue;
+        let wsRoots = [];
+        try {
+          wsRoots = await window.MeldexWorkspaceLedgerIO.readWorkspaceLedger(ws.dropboxPath, ws.namespaceKind);
+        } catch (err) {
+          // 1つのワークスペースの読み込み失敗が、フォルダツリー全体の読み込みを
+          // 止めてはならない（best-effort。他のアカウント/ワークスペースは正常に出す）。
+          console.warn('[MeldexSourceFolderRegistry] ワークスペース台帳の読み込みに失敗:', ws.dropboxPath, err);
+          continue;
+        }
+        workspacesForMerge.push({
+          id: ws.id,
+          dropboxPath: ws.dropboxPath,
+          namespaceKind: normalizeNamespaceKind(ws.namespaceKind),
+          roots: wsRoots,
+        });
+      }
+
+      const merged = window.MeldexWorkspaceSharedLedger?.mergeSourceRoots
+        ? window.MeldexWorkspaceSharedLedger.mergeSourceRoots(registry.roots, workspacesForMerge)
+        : registry.roots.filter((root) => !root.deleted); // フォールバック: モジュール未読込時は従来どおり
+
+      const workspaceRootsById = new Map();
+      const outlinerRoots = [];
+      for (const entry of merged) {
+        const origin = String(entry?.origin || '');
+        if (origin.startsWith('ws:')) {
+          const dropboxPath = normalizeDropboxPath(entry.resolvedDropboxPath || '');
+          const workspaceId = String(entry?.workspaceId || '').trim();
+          if (!dropboxPath || !entry?.id || !workspaceId) continue;
+          // フェーズ3c-hotfix: entry.id（wsrc:...）はワークスペースの
+          // フォルダ内台帳ごとに独立採番される（parseWsLedger内でワークス
+          // ペース単位に新規生成）ため、2つの異なる参加ワークスペースが
+          // 同名フォルダ（例: 両方とも relPath:"第1話"）を持つと entry.id が
+          // 衝突する。ここで workspaceId を名前空間として付与し、
+          // ws:<workspaceId>:<entry.id> の形で最終idを一意化する
+          // （デスクトップ側 meldex_workspace_service.py の
+          // _normalize_joined_workspace_source_root と同一方式）。
+          // これにより悪意ある entry.id によるアカウントroot（dropbox:xxx）への
+          // なりすましも、workspaceIdプレフィックスがある限り構造的に不可能になる。
+          const namespacedId = `ws:${workspaceId}:${entry.id}`;
+          outlinerRoots.push({
+            id: namespacedId,
+            sourceId: namespacedId,
+            provider: 'dropbox',
+            namespaceKind: normalizeNamespaceKind(entry.namespaceKind),
+            dropboxPath,
+            path: sourcePath(namespacedId, ''),
+            name: entry.name,
+            visible: entry.visible,
+            deleted: false, // mergeSourceRootsは既にdeleted除外済み
+            origin: entry.origin,
+            workspaceId: entry.workspaceId,
+          });
+          workspaceRootsById.set(namespacedId, {
+            dropboxPath,
+            namespaceKind: normalizeNamespaceKind(entry.namespaceKind),
+          });
+        } else {
+          const outlinerRoot = toOutlinerRoot(entry);
+          if (outlinerRoot) outlinerRoots.push(outlinerRoot);
+        }
+      }
+      _lastWorkspaceRootsById = workspaceRootsById;
+      return outlinerRoots;
+    })();
+    const cacheEntry = { key: cacheKey, promise: run };
+    _outlinerRootsReadCache = cacheEntry;
+    try {
+      const result = await run;
+      if (_outlinerRootsReadCache === cacheEntry) {
+        _outlinerRootsReadCache = {
+          key: cacheKey,
+          at: Date.now(),
+          seeded: !readOnly,
+          roots: result.map(item => ({ ...item })),
+        };
+      }
+      return result;
+    } catch (err) {
+      if (_outlinerRootsReadCache === cacheEntry) _outlinerRootsReadCache = null;
+      throw err;
+    }
   }
 
   async function saveOutlinerRoots(roots) {
@@ -6105,6 +6183,7 @@
       this.kind = 'file';
       this.listedStats = listedStats;
       this.providerId = providerId;
+      this.revision = String(accessMeta?.revision || accessMeta?.rev || provider?._metaCache?.get?.(this.path)?.rev || '');
       const resolvedAccess = accessMeta || _extractDropboxAccessMeta(provider?._metaCache?.get?.(this.path));
       this.read_only = resolvedAccess.read_only;
       this.file_lock_info = resolvedAccess.file_lock_info;
@@ -6445,9 +6524,21 @@
       return this._cloneListEntries(cached.entries);
     }
 
-    _forgetListCache(relativePath) {
+    _forgetListCache(relativePath, options = null) {
       this._listCacheGeneration += 1;
       const normalized = _normalizeRelativePath(relativePath);
+      if (options?.directoryOnly) {
+        this._listCache.delete(normalized);
+        this._listInFlight.delete(normalized);
+        const where = key => {
+          try { return String(this._dropboxLocation(key)?.path || '').replace(/\/+$/, '').toLowerCase(); } catch { return ''; }
+        };
+        const target = where(normalized);
+        if (!target) return;
+        [...this._listCache.keys()].forEach((key) => { if (where(key) === target) this._listCache.delete(key); });
+        [...this._listInFlight.keys()].forEach((key) => { if (where(key) === target) this._listInFlight.delete(key); });
+        return;
+      }
       if (!normalized) {
         this._listCache.clear();
         this._listInFlight.clear();
@@ -6456,8 +6547,10 @@
       const parent = _dirname(normalized);
       this._listCache.delete(normalized);
       this._listInFlight.delete(normalized);
-      this._listCache.delete(parent);
-      this._listInFlight.delete(parent);
+      if (!options?.noParent) {
+        this._listCache.delete(parent);
+        this._listInFlight.delete(parent);
+      }
       const prefix = normalized + '/';
       [...this._listCache.keys()].forEach((key) => {
         if (key.startsWith(prefix)) this._listCache.delete(key);
@@ -6465,24 +6558,24 @@
       [...this._listInFlight.keys()].forEach((key) => {
         if (key.startsWith(prefix)) this._listInFlight.delete(key);
       });
-      this._forgetListCacheAliases(normalized);
+      this._forgetListCacheAliases(normalized, Boolean(options?.noParent));
     }
 
     // 同じフォルダを2つの書き方で指すことがある（保存先の相対パス「作品/話」と、ソースフォルダの印つきの
     // 「__dropbox_root__/…/作品/話」）。画面の操作の保存は印つき、一覧の読み込みは印なしで覚えるため、
     // 片方の書き方で捨てても、もう片方の覚え書きが残って古い一覧を返していた（2026-11-22 M-014）。
     // Dropbox 上の実際の場所で比べて、同じフォルダ・その親・配下の覚え書きをまとめて捨てる。
-    _forgetListCacheAliases(normalized) {
+    _forgetListCacheAliases(normalized, noParent = false) {
       let target = '';
       const where = key => {
         try { return String(this._dropboxLocation(key)?.path || '').replace(/\/+$/, '').toLowerCase(); } catch { return ''; }
       };
       target = where(normalized);
       if (!target) return;
-      const parent = target.includes('/') ? target.slice(0, target.lastIndexOf('/')) : '';
+      const parent = !noParent && target.includes('/') ? target.slice(0, target.lastIndexOf('/')) : '';
       const matches = key => {
         const location = where(key);
-        return !!location && (location === target || location === parent || location.startsWith(target + '/'));
+        return !!location && (location === target || (!!parent && location === parent) || location.startsWith(target + '/'));
       };
       [...this._listCache.keys()].forEach((key) => { if (matches(key)) this._listCache.delete(key); });
       [...this._listInFlight.keys()].forEach((key) => { if (matches(key)) this._listInFlight.delete(key); });
@@ -8439,11 +8532,12 @@
         allow_ownership_transfer: false,
       }, targetLocation);
       this._forgetMeta(source);
+      if (payload?.metadata?.['.tag'] === 'folder') this._forgetListCache(source, { noParent: true });
       // 移動元の親フォルダの一覧キャッシュも明示的に無効化する（移動先のみが無効化され、
-      // 移動元フォルダに最大3.5秒古い項目が残る問題の予防）
-      this._forgetListCache(_dirname(source));
+      // 移動元フォルダに最大3.5秒古い項目が残る問題の予防。兄弟サブフォルダの一覧は消さない）
+      this._forgetListCache(_dirname(source), { directoryOnly: true });
       this._rememberMeta(target, payload.metadata || null);
-      this._forgetListCache(_dirname(target));
+      this._forgetListCache(_dirname(target), { directoryOnly: true });
       return payload;
     }
 
@@ -8476,7 +8570,7 @@
         autorename: false,
       }, targetLocation);
       this._rememberMeta(target, payload.metadata || null);
-      this._forgetListCache(_dirname(target));
+      this._forgetListCache(_dirname(target), { directoryOnly: true });
       return payload;
     }
 
@@ -8603,10 +8697,11 @@
                 : item.target;
               if (isMove) {
                 this._forgetMeta(item.source);
-                this._forgetListCache(_dirname(item.source));
+                if (meta?.['.tag'] === 'folder') this._forgetListCache(item.source, { noParent: true });
+                this._forgetListCache(_dirname(item.source), { directoryOnly: true });
               }
               this._rememberMeta(actualTarget, meta);
-              this._forgetListCache(_dirname(actualTarget));
+              this._forgetListCache(_dirname(actualTarget), { directoryOnly: true });
               results[item.index] = {
                 ok: true,
                 metadata: meta,
@@ -10439,26 +10534,61 @@
   }
 
   async function _readFolderLinks(provider, { legacyOnly = false, remember = !legacyOnly } = {}) {
-    let persisted = null;
-    let fromManagedStorage = false;
-    if (provider) {
-      if (!legacyOnly) {
-        const kind = window.MeldexSystemStorage?.SystemStorageKind?.FOLDER_ASSOCIATIONS;
-        if (!kind) throw new Error('フォルダ関連付けの管理データ契約が未初期化です');
-        const managed = await _readManagementPayload(provider, kind, FOLDER_LINKS_DOCUMENT_ID);
-        persisted = managed.payload;
-        fromManagedStorage = persisted != null;
+    const cloneLinks = list => list.map(link => (link && typeof link === 'object' ? { ...link } : link));
+    const cache = _readFolderLinks._cache || (_readFolderLinks._cache = new WeakMap());
+    const returned = bucket => {
+      if (remember && bucket.persisted) _writeFolderLinksStore(bucket.links);
+      return cloneLinks(bucket.links);
+    };
+    const key = legacyOnly ? 'legacy' : 'managed';
+    if (provider && typeof provider === 'object') {
+      const slot = cache.get(provider);
+      const bucket = slot?.[key];
+      if (bucket?.promise) {
+        const ready = await bucket.promise;
+        return cache.get(provider) === slot ? returned(ready) : cloneLinks(ready.links);
       }
-      // 旧付随物は移行期間中の読取専用fallback。新規・更新書込は必ず管理領域へ行う。
-      if (!persisted) persisted = await _readJsonSafe(provider, PWA_FOLDER_LINKS_FILE, null);
+      if (bucket && Date.now() - bucket.at < 3000) return returned(bucket);
     }
-    const raw = Array.isArray(persisted) ? persisted : persisted?.links;
-    if (fromManagedStorage || Array.isArray(raw)) {
-      const links = fromManagedStorage ? _validateManagedFolderLinks(raw) : _normalizeFolderLinks(raw);
-      if (remember) _writeFolderLinksStore(links);
-      return links;
+    const load = (async () => {
+      let persisted = null;
+      let fromManagedStorage = false;
+      if (provider) {
+        if (!legacyOnly) {
+          const kind = window.MeldexSystemStorage?.SystemStorageKind?.FOLDER_ASSOCIATIONS;
+          if (!kind) throw new Error('フォルダ関連付けの管理データ契約が未初期化です');
+          const managed = await _readManagementPayload(provider, kind, FOLDER_LINKS_DOCUMENT_ID);
+          persisted = managed.payload;
+          fromManagedStorage = persisted != null;
+        }
+        // 旧付随物は移行期間中の読取専用fallback。新規・更新書込は必ず管理領域へ行う。
+        if (!persisted) persisted = await _readJsonSafe(provider, PWA_FOLDER_LINKS_FILE, null);
+      }
+      const raw = Array.isArray(persisted) ? persisted : persisted?.links;
+      const hasPersisted = fromManagedStorage || Array.isArray(raw);
+      const links = hasPersisted
+        ? (fromManagedStorage ? _validateManagedFolderLinks(raw) : _normalizeFolderLinks(raw))
+        : _folderLinksStore();
+      return { links, persisted: hasPersisted };
+    })();
+    if (provider && typeof provider === 'object') {
+      const slot = cache.get(provider) || {};
+      const pendingEntry = { promise: load };
+      slot[key] = pendingEntry;
+      cache.set(provider, slot);
+      try {
+        const res = await load;
+        if (cache.get(provider) === slot && slot[key] === pendingEntry) {
+          slot[key] = { at: Date.now(), links: res.links, persisted: res.persisted };
+          return returned(res);
+        }
+        return cloneLinks(res.links);
+      } catch (err) {
+        if (slot[key] === pendingEntry) delete slot[key];
+        throw err;
+      }
     }
-    return _folderLinksStore();
+    return returned(await load);
   }
 
   async function _readFolderLinksManaged(provider, documentId = FOLDER_LINKS_DOCUMENT_ID, writeSession = null) {
@@ -10478,6 +10608,8 @@
   async function _updateFolderLinksManaged(provider, updater, documentId = FOLDER_LINKS_DOCUMENT_ID, writeSession = null) {
     const kind = window.MeldexSystemStorage?.SystemStorageKind?.FOLDER_ASSOCIATIONS;
     if (!kind) throw new Error('フォルダ関連付けの管理データ契約が未初期化です');
+    const readCache = _readFolderLinks._cache || (_readFolderLinks._cache = new WeakMap());
+    if (readCache && provider && typeof provider === 'object') readCache.delete(provider);
     let committed = null;
     let changed = false;
     await _writeManagementPayload(provider, kind, documentId, async (current) => {
@@ -10510,7 +10642,19 @@
         outliner_operations: committed.outliner_operations,
       };
     }, 5, writeSession);
-    if (changed && documentId === FOLDER_LINKS_DOCUMENT_ID) _writeFolderLinksStore(committed.links);
+    if (readCache && provider && typeof provider === 'object') readCache.delete(provider);
+    if (changed && documentId === FOLDER_LINKS_DOCUMENT_ID) {
+      _writeFolderLinksStore(committed.links);
+      if (readCache && provider && typeof provider === 'object') {
+        readCache.set(provider, {
+          managed: {
+            at: Date.now(),
+            links: committed.links.map(link => (link && typeof link === 'object' ? { ...link } : link)),
+            persisted: true,
+          },
+        });
+      }
+    }
     return committed;
   }
 
@@ -10783,23 +10927,58 @@
     const folderName = _basename(normalized);
     const entries = await _listDirectoryEntries(provider, normalized);
     options?.signal?.throwIfAborted();
-    if (folderName && entries.some(entry => entry.handle.kind === 'file' && entry.name === folderName + '.md')) {
-      const folderNote = _joinPath(normalized, folderName + '.md');
-      const folderType = _extractFrontmatterType(await _readTextSafe(provider, folderNote, ''));
-      options?.signal?.throwIfAborted();
-      if (folderType === 'calendar-db') return _phase1SurfaceType('calendar', 'directory');
-      if (folderType === 'settings-db') return _phase1SurfaceType('database', 'directory');
+    const fileEntries = entries.filter(entry => entry.handle?.kind === 'file');
+    const noteName = folderName + '.md';
+    const markdown = fileEntries.filter(entry => entry.name.endsWith('.md')
+      && !entry.name.startsWith('.') && !entry.name.startsWith('_') && entry.name !== noteName);
+    const note = folderName && fileEntries.find(entry => entry.name === noteName);
+    const store = fileEntries.find(entry => entry.name === '_meldex_sheet.cloud.json' || entry.name === '_meldex_sheet.cloud.manifest.json');
+    const relevant = [note, store, ...markdown].filter(Boolean);
+    const canCache = Boolean(provider && (provider._dropboxLocation || provider.kind)
+      && relevant.length <= 256 && relevant.every(entry => entry.handle?.revision));
+    let cacheKey = '';
+    let signature = '';
+    const cache = _classifyDirectoryType._cache || (_classifyDirectoryType._cache = new Map());
+    if (canCache) {
+      let loc = normalized;
+      try { loc = JSON.stringify(provider._dropboxLocation ? provider._dropboxLocation(normalized) : [provider.kind, normalized]); } catch {}
+      cacheKey = `${provider._mediaScope || provider.getVaultPath?.() || ''}\0${loc}`;
+      signature = relevant.map(entry => `${entry.name}\0${entry.handle.revision}\0${entry.handle.providerId || ''}`).join('\n');
+      const remembered = cache.get(cacheKey);
+      if (remembered && remembered.signature === signature) return remembered.result;
     }
-    const markdown = entries.filter(entry => entry.handle.kind === 'file' && entry.name.endsWith('.md')
-      && !entry.name.startsWith('.') && !entry.name.startsWith('_') && entry.name !== folderName + '.md');
+    let readFailed = false;
+    const missing = Symbol('classification-read-failed');
+    const readType = async name => {
+      const content = await _readTextSafe(provider, _joinPath(normalized, name), missing);
+      if (content !== missing) return _extractFrontmatterType(content);
+      readFailed = true;
+      return '';
+    };
+    const remember = result => {
+      if (canCache && cacheKey && !readFailed) {
+        cache.delete(cacheKey);
+        cache.set(cacheKey, { signature, result });
+        if (cache.size > 4096) cache.delete(cache.keys().next().value);
+      }
+      return result;
+    };
+    if (note) {
+      const folderType = await readType(note.name);
+      options?.signal?.throwIfAborted();
+      if (folderType === 'calendar-db') return remember(_phase1SurfaceType('calendar', 'directory'));
+      if (folderType === 'settings-db') return remember(_phase1SurfaceType('database', 'directory'));
+    }
+    if (store) {
+      return remember(_phase1SurfaceType('database', 'directory'));
+    }
     for (let offset = 0; offset < markdown.length; offset += 6) {
       options?.signal?.throwIfAborted();
-      const types = await Promise.all(markdown.slice(offset, offset + 6).map(async entry =>
-        _extractFrontmatterType(await _readTextSafe(provider, _joinPath(normalized, entry.name), ''))));
+      const types = await Promise.all(markdown.slice(offset, offset + 6).map(entry => readType(entry.name)));
       options?.signal?.throwIfAborted();
-      if (types.includes('settings-entry')) return _phase1SurfaceType('database', 'directory');
+      if (types.includes('settings-entry')) return remember(_phase1SurfaceType('database', 'directory'));
     }
-    return 'folder';
+    return remember('folder');
   }
 
   async function _classifyFileType(provider, relativePath, options) {
@@ -18748,13 +18927,17 @@ async function _relocateVersionHistory(provider, oldPath, newPath, isFolder, { p
     if (!matches) continue;
     if (!isFolder && !await _canRelocateFileVersion(provider, payload, normalizedOld, providerId, legacyIdentityChecks)) continue;
     const suffix = current === normalizedOld ? '' : current.slice(normalizedOld.length);
+    const nextPath = normalizedNew + suffix;
     _relocationPathProjection.delete(scopeKey + '\0' + record.documentId);
-    await adapter.save(
+    const saved = await adapter.save(
       kind,
       record.documentId,
-      { ...payload, original_relative_path: normalizedNew + suffix },
+      { ...payload, original_relative_path: nextPath },
       { expectedRevision: record.revision, ...(accountId ? { expectedAccountId: accountId } : {}) },
     );
+    if (scopeKey && saved?.revision) {
+      _rememberRelocationPath(scopeKey + '\0' + record.documentId, String(saved.revision), nextPath);
+    }
     moved += 1;
   }
   return moved > 0;
@@ -18809,10 +18992,15 @@ async function _relocateMovedVersionHistory(provider, moves) {
         if (next === current) continue;
         _relocationPathProjection.delete(scopeKey + '\0' + record.documentId);
         const saveWarnings = [];
-        await _runPostMutationStep(saveWarnings, 'version-history', () => adapter.save(
-          kind, record.documentId, { ...payload, original_relative_path: next },
-          { expectedRevision: record.revision, ...(accountId ? { expectedAccountId: accountId } : {}) },
-        ));
+        await _runPostMutationStep(saveWarnings, 'version-history', async () => {
+          const saved = await adapter.save(
+            kind, record.documentId, { ...payload, original_relative_path: next },
+            { expectedRevision: record.revision, ...(accountId ? { expectedAccountId: accountId } : {}) },
+          );
+          if (scopeKey && saved?.revision) {
+            _rememberRelocationPath(scopeKey + '\0' + record.documentId, String(saved.revision), next);
+          }
+        });
         for (const warnings of affected) warnings.push(...saveWarnings);
       }
     });
@@ -18830,9 +19018,13 @@ async function _canRelocateFileVersion(provider, payload, oldPath, providerId, c
 
 const _relocationPathProjection = new Map();
 const _relocationProjectionLoads = new Map();
+const _relocationHeaderSnapshots = new Map();
+const _relocationHeaderFlights = new Map();
 window.addEventListener?.('meldex:dropbox-auth-session-changed', () => {
   _relocationPathProjection.clear();
   _relocationProjectionLoads.clear();
+  _relocationHeaderSnapshots.clear();
+  _relocationHeaderFlights.clear();
 });
 
 function _relocationVersionScopeKey(scope, accountId) {
@@ -18842,7 +19034,7 @@ function _relocationVersionScopeKey(scope, accountId) {
 
 function _rememberRelocationPath(key, revision, path) {
   _relocationPathProjection.set(key, { revision, path });
-  if (_relocationPathProjection.size > 10000) {
+  if (_relocationPathProjection.size > 100000) {
     _relocationPathProjection.delete(_relocationPathProjection.keys().next().value);
   }
 }
@@ -18867,26 +19059,119 @@ async function _loadRelocationPaths(scopeKey, accountId) {
   await load;
 }
 
+async function _readDropboxVersionHeadersIncremental(adapter, kind, scopeKey, accountId) {
+  const auth = window.MeldexDropboxAuth;
+  const contract = window.MeldexSystemStorage;
+  if (typeof adapter?._folderFor !== 'function' || typeof auth?.apiRpc !== 'function' || !contract?.sanitizeDocumentId) {
+    return null;
+  }
+  if (scopeKey && _relocationHeaderFlights.has(scopeKey)) {
+    return _relocationHeaderFlights.get(scopeKey);
+  }
+  const run = (async () => {
+    const folder = adapter._folderFor(kind);
+    const namespaceKind = adapter.namespaceKind || 'home';
+    const applyEntries = (entriesMap, rawEntries) => {
+      for (const entry of rawEntries || []) {
+        if (!/\.json$/i.test(entry?.name || '')) continue;
+        const documentId = String(entry.name).slice(0, -5);
+        try { contract.sanitizeDocumentId(documentId); } catch { continue; }
+        if (entry['.tag'] === 'deleted') {
+          entriesMap.delete(documentId);
+        } else if (entry['.tag'] === 'file') {
+          entriesMap.set(documentId, {
+            documentId,
+            revision: String(entry.rev || ''),
+            size: Number(entry.size || 0),
+            modified: String(entry.server_modified || entry.client_modified || ''),
+          });
+        }
+      }
+    };
+    const rpcOpts = { namespaceKind, skipMissingGuard: true, ...(accountId ? { expectedAccountId: accountId } : {}) };
+    const existing = _relocationHeaderSnapshots.get(scopeKey);
+    if (existing?.cursor && existing.entriesMap instanceof Map) {
+      try {
+        const nextMap = new Map(existing.entriesMap);
+        let payload = await auth.apiRpc('files/list_folder/continue', { cursor: existing.cursor }, rpcOpts);
+        applyEntries(nextMap, payload?.entries);
+        const seen = new Set([existing.cursor]);
+        while (payload?.has_more) {
+          if (!payload.cursor || seen.has(payload.cursor)) throw new Error('broken_cursor');
+          seen.add(payload.cursor);
+          payload = await auth.apiRpc('files/list_folder/continue', { cursor: payload.cursor }, rpcOpts);
+          applyEntries(nextMap, payload?.entries);
+        }
+        if (payload?.cursor) {
+          _relocationHeaderSnapshots.set(scopeKey, { cursor: String(payload.cursor), entriesMap: nextMap });
+        }
+        return [...nextMap.values()];
+      } catch (err) {
+        _relocationHeaderSnapshots.delete(scopeKey);
+        const msg = String(err?.message || '');
+        if (Number(err?.httpStatus || err?.status) !== 409 && msg !== 'broken_cursor') throw err;
+      }
+    }
+    const freshMap = new Map();
+    let payload;
+    try {
+      payload = await auth.apiRpc('files/list_folder', {
+        path: folder, recursive: false, limit: 2000, include_deleted: true,
+      }, rpcOpts);
+    } catch (err) {
+      if (Number(err?.httpStatus || err?.status) === 409 && /^(?:path(?:_lookup)?\/)?not_found(?:\/|$)/i.test(String(err?.message || ''))) {
+        return [];
+      }
+      throw err;
+    }
+    applyEntries(freshMap, payload?.entries);
+    const seen = new Set();
+    while (payload?.has_more) {
+      if (!payload.cursor || seen.has(payload.cursor)) return null;
+      seen.add(payload.cursor);
+      payload = await auth.apiRpc('files/list_folder/continue', { cursor: payload.cursor }, rpcOpts);
+      applyEntries(freshMap, payload?.entries);
+    }
+    if (payload?.cursor) {
+      if (_relocationHeaderSnapshots.size >= 8) {
+        _relocationHeaderSnapshots.delete(_relocationHeaderSnapshots.keys().next().value);
+      }
+      _relocationHeaderSnapshots.set(scopeKey, { cursor: String(payload.cursor), entriesMap: freshMap });
+    }
+    return [...freshMap.values()];
+  })();
+  if (scopeKey) {
+    _relocationHeaderFlights.set(scopeKey, run);
+    return run.finally(() => {
+      if (_relocationHeaderFlights.get(scopeKey) === run) _relocationHeaderFlights.delete(scopeKey);
+    });
+  }
+  return run;
+}
+
 async function _relocationVersionCandidates(adapter, kind, scopeKey, accountId, matches) {
   // Enumerate only headers. A warm projection lets us skip unchanged,
   // unrelated bodies; unknown or revision-changed headers are hydrated once
   // to establish the path projection. Never use document-ID prefixes: IDs are
   // intentionally stable across moves and retain their original path hash.
   if (!scopeKey || typeof adapter.listDocumentHeaders !== 'function' || typeof adapter.load !== 'function') return null;
-  const headers = [];
-  let cursor = '';
-  const cursors = new Set();
-  do {
-    // 移動のたびに読むので、1回で多く読む（200件ずつだと3,000件で約20回の通信になり移動が遅かった、2026-12-03）
-    const page = await adapter.listDocumentHeaders(kind, cursor ? { cursor, limit: 2000 } : { limit: 2000 });
-    if (!page || !Array.isArray(page.entries) || (!page.complete && !page.cursor)) return null;
-    headers.push(...page.entries);
-    if (page.complete) break;
-    const nextCursor = String(page.cursor);
-    if (cursors.has(nextCursor)) return null;
-    cursors.add(nextCursor);
-    cursor = nextCursor;
-  } while (true);
+  let headers = await _readDropboxVersionHeadersIncremental(adapter, kind, scopeKey, accountId);
+  if (!headers) {
+    headers = [];
+    let cursor = '';
+    const cursors = new Set();
+    do {
+      // 移動のたびに読むので、1回で多く読む（200件ずつだと3,000件で約20回の通信になり移動が遅かった、2026-12-03）
+      const page = await adapter.listDocumentHeaders(kind, cursor ? { cursor, limit: 2000 } : { limit: 2000 });
+      if (!page || !Array.isArray(page.entries) || (!page.complete && !page.cursor)) return null;
+      headers.push(...page.entries);
+      if (page.complete) break;
+      const nextCursor = String(page.cursor);
+      if (cursors.has(nextCursor)) return null;
+      cursors.add(nextCursor);
+      cursor = nextCursor;
+    } while (true);
+  }
   await _loadRelocationPaths(scopeKey, accountId);
   const prefix = scopeKey + '\0';
   let projectionChanged = false;
@@ -22625,9 +22910,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     // Old paths of these objects are read through the identity-bound alias:
     // notes, media opened by file URL, and folders whose children resolve
     // through the folder ID. Other types keep synchronous reference updates.
-    const DEFERRED_REFERENCE_FILE = /\.(md|txt|mel-board|mel-scenario|mel-sheet|mel-form|mel-map|mel-timer|pdf|csv|png|jpe?g|gif|webp|bmp|svg|avif|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|flac)$/i;
+    const DEFERRED_REFERENCE_FILE = /\.(txt|png|jpe?g|gif|webp|bmp|svg|avif|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|flac)$/i;
     const canDeferMoveReferences = (path, kind) => kind === 'directory'
-      || (kind === 'file' && DEFERRED_REFERENCE_FILE.test(String(path || '')));
+      || (kind === 'file' && (/\.md$/i.test(String(path || '')) || DEFERRED_REFERENCE_FILE.test(String(path || ''))));
     // A folder defers only when one recursive Dropbox page proves that every
     // descendant file is a deferrable type. More pages, a failed listing or
     // an unsupported provider keep the synchronous update.
@@ -22636,7 +22921,8 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       try {
         const listed = await provider.listFolderTreeOnce(folderPath);
         return listed?.complete === true && Array.isArray(listed.entries)
-          && listed.entries.every(entry => entry?.kind === 'directory' || canDeferMoveReferences(entry?.path, 'file'));
+          && listed.entries.every(entry => entry?.kind === 'directory'
+            || (entry?.kind === 'file' && DEFERRED_REFERENCE_FILE.test(String(entry.path || ''))));
       } catch {
         return false;
       }
@@ -23213,7 +23499,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         // Known before the physical move: whether every non-protection path
         // update for this item can wait for the durable recovery queue.
         let deferAftercare = !mappings && source.kind === 'file' && !recoveredIntent && !!journalRecord?.intent?.alias_scope
-          && /\.(?:md|txt|mel-board|mel-scenario|mel-sheet|mel-form|mel-map|mel-timer|pdf|csv)$/i.test(sourcePath)
+          && /\.(?:md|txt)$/i.test(sourcePath)
           && supportsDeferredAlias && typeof moveJournal?.updateIntent === 'function';
         // Post-move annotation updates read their own plan (as the recovery
         // worker does), so a move that answers early skips this pre-move read.

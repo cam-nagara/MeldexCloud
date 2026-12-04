@@ -777,26 +777,61 @@
   }
 
   async function _readFolderLinks(provider, { legacyOnly = false, remember = !legacyOnly } = {}) {
-    let persisted = null;
-    let fromManagedStorage = false;
-    if (provider) {
-      if (!legacyOnly) {
-        const kind = window.MeldexSystemStorage?.SystemStorageKind?.FOLDER_ASSOCIATIONS;
-        if (!kind) throw new Error('フォルダ関連付けの管理データ契約が未初期化です');
-        const managed = await _readManagementPayload(provider, kind, FOLDER_LINKS_DOCUMENT_ID);
-        persisted = managed.payload;
-        fromManagedStorage = persisted != null;
+    const cloneLinks = list => list.map(link => (link && typeof link === 'object' ? { ...link } : link));
+    const cache = _readFolderLinks._cache || (_readFolderLinks._cache = new WeakMap());
+    const returned = bucket => {
+      if (remember && bucket.persisted) _writeFolderLinksStore(bucket.links);
+      return cloneLinks(bucket.links);
+    };
+    const key = legacyOnly ? 'legacy' : 'managed';
+    if (provider && typeof provider === 'object') {
+      const slot = cache.get(provider);
+      const bucket = slot?.[key];
+      if (bucket?.promise) {
+        const ready = await bucket.promise;
+        return cache.get(provider) === slot ? returned(ready) : cloneLinks(ready.links);
       }
-      // 旧付随物は移行期間中の読取専用fallback。新規・更新書込は必ず管理領域へ行う。
-      if (!persisted) persisted = await _readJsonSafe(provider, PWA_FOLDER_LINKS_FILE, null);
+      if (bucket && Date.now() - bucket.at < 3000) return returned(bucket);
     }
-    const raw = Array.isArray(persisted) ? persisted : persisted?.links;
-    if (fromManagedStorage || Array.isArray(raw)) {
-      const links = fromManagedStorage ? _validateManagedFolderLinks(raw) : _normalizeFolderLinks(raw);
-      if (remember) _writeFolderLinksStore(links);
-      return links;
+    const load = (async () => {
+      let persisted = null;
+      let fromManagedStorage = false;
+      if (provider) {
+        if (!legacyOnly) {
+          const kind = window.MeldexSystemStorage?.SystemStorageKind?.FOLDER_ASSOCIATIONS;
+          if (!kind) throw new Error('フォルダ関連付けの管理データ契約が未初期化です');
+          const managed = await _readManagementPayload(provider, kind, FOLDER_LINKS_DOCUMENT_ID);
+          persisted = managed.payload;
+          fromManagedStorage = persisted != null;
+        }
+        // 旧付随物は移行期間中の読取専用fallback。新規・更新書込は必ず管理領域へ行う。
+        if (!persisted) persisted = await _readJsonSafe(provider, PWA_FOLDER_LINKS_FILE, null);
+      }
+      const raw = Array.isArray(persisted) ? persisted : persisted?.links;
+      const hasPersisted = fromManagedStorage || Array.isArray(raw);
+      const links = hasPersisted
+        ? (fromManagedStorage ? _validateManagedFolderLinks(raw) : _normalizeFolderLinks(raw))
+        : _folderLinksStore();
+      return { links, persisted: hasPersisted };
+    })();
+    if (provider && typeof provider === 'object') {
+      const slot = cache.get(provider) || {};
+      const pendingEntry = { promise: load };
+      slot[key] = pendingEntry;
+      cache.set(provider, slot);
+      try {
+        const res = await load;
+        if (cache.get(provider) === slot && slot[key] === pendingEntry) {
+          slot[key] = { at: Date.now(), links: res.links, persisted: res.persisted };
+          return returned(res);
+        }
+        return cloneLinks(res.links);
+      } catch (err) {
+        if (slot[key] === pendingEntry) delete slot[key];
+        throw err;
+      }
     }
-    return _folderLinksStore();
+    return returned(await load);
   }
 
   async function _readFolderLinksManaged(provider, documentId = FOLDER_LINKS_DOCUMENT_ID, writeSession = null) {
@@ -816,6 +851,8 @@
   async function _updateFolderLinksManaged(provider, updater, documentId = FOLDER_LINKS_DOCUMENT_ID, writeSession = null) {
     const kind = window.MeldexSystemStorage?.SystemStorageKind?.FOLDER_ASSOCIATIONS;
     if (!kind) throw new Error('フォルダ関連付けの管理データ契約が未初期化です');
+    const readCache = _readFolderLinks._cache || (_readFolderLinks._cache = new WeakMap());
+    if (readCache && provider && typeof provider === 'object') readCache.delete(provider);
     let committed = null;
     let changed = false;
     await _writeManagementPayload(provider, kind, documentId, async (current) => {
@@ -848,7 +885,19 @@
         outliner_operations: committed.outliner_operations,
       };
     }, 5, writeSession);
-    if (changed && documentId === FOLDER_LINKS_DOCUMENT_ID) _writeFolderLinksStore(committed.links);
+    if (readCache && provider && typeof provider === 'object') readCache.delete(provider);
+    if (changed && documentId === FOLDER_LINKS_DOCUMENT_ID) {
+      _writeFolderLinksStore(committed.links);
+      if (readCache && provider && typeof provider === 'object') {
+        readCache.set(provider, {
+          managed: {
+            at: Date.now(),
+            links: committed.links.map(link => (link && typeof link === 'object' ? { ...link } : link)),
+            persisted: true,
+          },
+        });
+      }
+    }
     return committed;
   }
 
@@ -1121,23 +1170,58 @@
     const folderName = _basename(normalized);
     const entries = await _listDirectoryEntries(provider, normalized);
     options?.signal?.throwIfAborted();
-    if (folderName && entries.some(entry => entry.handle.kind === 'file' && entry.name === folderName + '.md')) {
-      const folderNote = _joinPath(normalized, folderName + '.md');
-      const folderType = _extractFrontmatterType(await _readTextSafe(provider, folderNote, ''));
-      options?.signal?.throwIfAborted();
-      if (folderType === 'calendar-db') return _phase1SurfaceType('calendar', 'directory');
-      if (folderType === 'settings-db') return _phase1SurfaceType('database', 'directory');
+    const fileEntries = entries.filter(entry => entry.handle?.kind === 'file');
+    const noteName = folderName + '.md';
+    const markdown = fileEntries.filter(entry => entry.name.endsWith('.md')
+      && !entry.name.startsWith('.') && !entry.name.startsWith('_') && entry.name !== noteName);
+    const note = folderName && fileEntries.find(entry => entry.name === noteName);
+    const store = fileEntries.find(entry => entry.name === '_meldex_sheet.cloud.json' || entry.name === '_meldex_sheet.cloud.manifest.json');
+    const relevant = [note, store, ...markdown].filter(Boolean);
+    const canCache = Boolean(provider && (provider._dropboxLocation || provider.kind)
+      && relevant.length <= 256 && relevant.every(entry => entry.handle?.revision));
+    let cacheKey = '';
+    let signature = '';
+    const cache = _classifyDirectoryType._cache || (_classifyDirectoryType._cache = new Map());
+    if (canCache) {
+      let loc = normalized;
+      try { loc = JSON.stringify(provider._dropboxLocation ? provider._dropboxLocation(normalized) : [provider.kind, normalized]); } catch {}
+      cacheKey = `${provider._mediaScope || provider.getVaultPath?.() || ''}\0${loc}`;
+      signature = relevant.map(entry => `${entry.name}\0${entry.handle.revision}\0${entry.handle.providerId || ''}`).join('\n');
+      const remembered = cache.get(cacheKey);
+      if (remembered && remembered.signature === signature) return remembered.result;
     }
-    const markdown = entries.filter(entry => entry.handle.kind === 'file' && entry.name.endsWith('.md')
-      && !entry.name.startsWith('.') && !entry.name.startsWith('_') && entry.name !== folderName + '.md');
+    let readFailed = false;
+    const missing = Symbol('classification-read-failed');
+    const readType = async name => {
+      const content = await _readTextSafe(provider, _joinPath(normalized, name), missing);
+      if (content !== missing) return _extractFrontmatterType(content);
+      readFailed = true;
+      return '';
+    };
+    const remember = result => {
+      if (canCache && cacheKey && !readFailed) {
+        cache.delete(cacheKey);
+        cache.set(cacheKey, { signature, result });
+        if (cache.size > 4096) cache.delete(cache.keys().next().value);
+      }
+      return result;
+    };
+    if (note) {
+      const folderType = await readType(note.name);
+      options?.signal?.throwIfAborted();
+      if (folderType === 'calendar-db') return remember(_phase1SurfaceType('calendar', 'directory'));
+      if (folderType === 'settings-db') return remember(_phase1SurfaceType('database', 'directory'));
+    }
+    if (store) {
+      return remember(_phase1SurfaceType('database', 'directory'));
+    }
     for (let offset = 0; offset < markdown.length; offset += 6) {
       options?.signal?.throwIfAborted();
-      const types = await Promise.all(markdown.slice(offset, offset + 6).map(async entry =>
-        _extractFrontmatterType(await _readTextSafe(provider, _joinPath(normalized, entry.name), ''))));
+      const types = await Promise.all(markdown.slice(offset, offset + 6).map(entry => readType(entry.name)));
       options?.signal?.throwIfAborted();
-      if (types.includes('settings-entry')) return _phase1SurfaceType('database', 'directory');
+      if (types.includes('settings-entry')) return remember(_phase1SurfaceType('database', 'directory'));
     }
-    return 'folder';
+    return remember('folder');
   }
 
   async function _classifyFileType(provider, relativePath, options) {

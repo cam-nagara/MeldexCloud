@@ -113,6 +113,12 @@
         const batch = unappliedMoves;
         unappliedMoves = [];
         if (typeof _folderApplyCommittedMoves === 'function') _folderApplyCommittedMoves(batch);
+        if (typeof _outlinerApplyCommittedMove === 'function') {
+          batch.forEach(moved => {
+            if (!moved.batched) return;
+            _outlinerApplyCommittedMove(moved.oldPath, moved.newPath, moved.name, moved.fileId, moved.item);
+          });
+        }
       };
       for (const move of ordered) {
         const expectedApplied = undo;
@@ -169,13 +175,15 @@
             const sameFilename = from.split(/[\\/]/).pop() === move.currentPath.split(/[\\/]/).pop();
             const label = ((sameFilename || (undo && move.currentPath.split(/[\\/]/).pop() === move.oldLeaf)) && move.item?.name)
               || response?.new_name || move.name || '';
+            const resolvedFileId = response?.file_id || move.fileId || move.item?.file_id;
             // まとめて送った分は、塊ごとに1回だけ表示へ反映する（ツリーは最後に戻し先・戻し元のフォルダを読み直す）
-            unappliedMoves.push({ oldPath: from, newPath: move.currentPath, name: label,
+            unappliedMoves.push({ oldPath: from, newPath: move.currentPath, name: label, fileId: resolvedFileId,
+              batched: !!mover?.batched,
               item: { ...(move.item || {}), name: label, type: move.type || move.item?.type || 'file',
                 path: move.currentPath, provider_id: move.providerId } });
             applyMovesToView(mover, historySource);
             if (!mover?.batched && typeof _outlinerApplyCommittedMove === 'function') {
-              _outlinerApplyCommittedMove(from, move.currentPath, label, response?.file_id || move.fileId || move.item?.file_id,
+              _outlinerApplyCommittedMove(from, move.currentPath, label, resolvedFileId,
                 { ...(move.item || {}), type: move.type || move.item?.type || 'file', provider_id: move.providerId });
             }
           } catch (error) {
@@ -484,6 +492,12 @@
       onSurface(() => {
         if (typeof _folderApplyCommittedMoves === 'function') _folderApplyCommittedMoves(moves);
       });
+      if (mover.batched && typeof _outlinerApplyCommittedMove === 'function') {
+        moves.forEach(move => {
+          _outlinerApplyCommittedMove(move.oldPath, move.newPath, move.name, move.fileId,
+            { ...(move.item || {}), type: move.type || move.item?.type || 'file', provider_id: move.providerId });
+        });
+      }
     };
 
     // 複数移動でも、最初の保存を待つ前に全対象を操作中の表示へ移す
@@ -549,8 +563,11 @@
             providerId: res?.provider_id || item.provider_id });
           unappliedMoves.push(executedMoves[executedMoves.length - 1]);
           applyMovesToView(item);
-          // ツリーは、まとめて送った時は最後に移動元・移動先のフォルダを差分で読み直す（下の refresh）
-          if (!mover.batched && typeof _outlinerApplyCommittedMove === 'function') _outlinerApplyCommittedMove(oldPath, newPath, res?.new_name || item.name, res?.file_id);
+          // ツリーは、まとめて送った時は applyMovesToView で反映し、1件ずつの時はここで即座に反映する
+          if (!mover.batched && typeof _outlinerApplyCommittedMove === 'function') {
+            _outlinerApplyCommittedMove(oldPath, newPath, res?.new_name || item.name, res?.file_id,
+              { ...item, type: item.type || 'file', provider_id: res?.provider_id || item.provider_id });
+          }
         } else {
           const outcome = copyOutcomes.get(item);
           if (outcome?.error) throw outcome.error;

@@ -1220,7 +1220,15 @@ function _folderCreateItemCard(item, idx, context) {
     } else if (showName) {
       const name = document.createElement('div');
       name.className = 'fv-name';
-      name.textContent = item.name;
+      const syncIcon = window.GBOutlinerThumbnails?.createDropboxStatusIcon?.(item);
+      if (syncIcon) {
+        const nameText = document.createElement('span');
+        nameText.className = 'fv-name-text';
+        nameText.textContent = item.name;
+        name.append(syncIcon, nameText);
+      } else {
+        name.textContent = item.name;
+      }
       name.title = item.contained_reference ? `${item.name} — ${item.contained_by_name || '文書'} からのリンク` : item.name;
       name.dataset.gbTooltip = name.title;
       if (item.linked && !showThumbForLayout) {
@@ -1419,10 +1427,12 @@ function _folderCreateItemCard(item, idx, context) {
       if (!decision) return;
       e.preventDefault();
       e.stopPropagation();
-      _folderShowDropDecision(e, el, decision);
+      const manualSort = typeof getSortForFolder === 'function' && getSortForFolder(_folderPath || '').sort === 'manual';
+      if (manualDrop) MeldexDnD.hideDropIndicator(null, { keepHint: true });
+      _folderShowDropDecision(e, manualDrop ? null : manualSort ? el : container, decision);
       // 印は今付けているカードだけを付け替える。同じなら何も書かない（M-027）
       _folderSetCardDropMark(el, decision.blocked ? ''
-        : manualDrop ? (manualDrop.position === 'before' ? 'fv-manual-before' : 'fv-manual-after') : 'fv-link-drop');
+        : manualDrop ? (manualDrop.position === 'before' ? 'fv-manual-before' : 'fv-manual-after') : '');
     });
     el.addEventListener('dragleave', (e) => {
       // カードの中の画像・名前へ移っただけなら外さない（外して次の dragover で付け直すと書き込みが増える）
@@ -2042,7 +2052,7 @@ function _folderStartRename(item, card) {
   if (!item?.path || item.type === 'entity' || item._isRoot || _folderMenuItemLocked(item)) return false;
   card = card || [...(_folderGridEl()?.querySelectorAll('.fv-item') || [])].find(el => el.dataset.path === item.path);
   if (!card) return false;
-  let label = card.querySelector('.fv-list-name-text, .fv-name');
+  let label = card.querySelector('.fv-list-name-text, .fv-name-text') || card.querySelector('.fv-name');
   if (!label) {
     label = document.createElement('div');
     label.className = 'fv-name';
@@ -2079,7 +2089,7 @@ function _folderApplyRename(oldPath, newPath, newName, fileId) {
     if (path === oldPath || path === newPath) {
       card.dataset.path = newPath;
       card.dataset.itemName = newName;
-      const label = card.querySelector('.fv-list-name-text, .fv-name');
+      const label = card.querySelector('.fv-list-name-text, .fv-name-text') || card.querySelector('.fv-name');
       if (label) {
         label.textContent = newName;
         label.title = newName;

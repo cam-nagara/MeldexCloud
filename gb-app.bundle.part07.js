@@ -1,5 +1,3 @@
-    return;
-  }
   if (msg.type === 'viewer-sheet-context-request' && window.MeldexViewerSheetContext) {
     window.MeldexViewerSheetContext.handleRequest(msg, e.source);
     return;
@@ -463,8 +461,16 @@ function getUsername() {
    起動
    ============================== */
 replaceIcons();
-loadColorSettings();
-updateColorScheme();
+function _restoreStartupColors() {
+  // テーマ管理側のプリセット適用を待ち、保存した個別の色を重ねる。
+  loadColorSettings();
+  updateColorScheme();
+}
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', _restoreStartupColors, { once: true });
+} else {
+  _restoreStartupColors();
+}
 updateUserIcon();
 // UIスケール復元
 // ページ離脱時の未保存データ保護
@@ -892,9 +898,3 @@ async function showLoadingBeforeHeavyWork(sizeOrText, msg, opts) {
     const current = Object.prototype.hasOwnProperty.call(options, 'loading')
       ? options.loading : options.key != null
         ? _loadingOperations.find(lease => lease.group.key === options.key)
-        : _loadingOperations[_loadingOperations.length - 1];
-    if (!current?.active) return;
-    _loadingMessage = _loadingText(msg);
-    current.update({ label: _loadingMessage });
-    current.showNow();
-    await _loadingPaintDelay();

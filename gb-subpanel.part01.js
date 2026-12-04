@@ -407,16 +407,18 @@ const GBSubPanel = (() => {
   // flush → 中断判定 → 既存内容の破棄、を経てから fn() で次の状態を描画する共通ガード。
   // seq は「読込中に別対象が選択された」「操作が別の操作に追い越された」場合に
   // 古い方の続きを打ち切るための世代トークン。
-  async function _guardedTransition(seq, fn) {
+  async function _guardedTransition(seq, fn, isCurrent) {
+    const canTransition = () => seq === _opSeq && (!isCurrent || isCurrent());
+    if (!canTransition()) return false;
     _captureCurrentEntryState();
     const flushResult = await _flushBeforeTransition(_current);
-    if (seq !== _opSeq) return false;
+    if (!canTransition()) return false;
     if (!flushResult.ok) {
       if (typeof showStatus === 'function') showStatus('保存を確認できませんでした。もう一度お試しください', true);
       return false;
     }
     if (await _retractCurrentContent({ remount: true }) === false) return false;
-    if (seq !== _opSeq) return false;
+    if (!canTransition()) return false;
     return fn();
   }
 

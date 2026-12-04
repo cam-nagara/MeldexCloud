@@ -4113,13 +4113,17 @@ async function _relocateVersionHistory(provider, oldPath, newPath, isFolder, { p
     if (!matches) continue;
     if (!isFolder && !await _canRelocateFileVersion(provider, payload, normalizedOld, providerId, legacyIdentityChecks)) continue;
     const suffix = current === normalizedOld ? '' : current.slice(normalizedOld.length);
+    const nextPath = normalizedNew + suffix;
     _relocationPathProjection.delete(scopeKey + '\0' + record.documentId);
-    await adapter.save(
+    const saved = await adapter.save(
       kind,
       record.documentId,
-      { ...payload, original_relative_path: normalizedNew + suffix },
+      { ...payload, original_relative_path: nextPath },
       { expectedRevision: record.revision, ...(accountId ? { expectedAccountId: accountId } : {}) },
     );
+    if (scopeKey && saved?.revision) {
+      _rememberRelocationPath(scopeKey + '\0' + record.documentId, String(saved.revision), nextPath);
+    }
     moved += 1;
   }
   return moved > 0;
@@ -4174,10 +4178,15 @@ async function _relocateMovedVersionHistory(provider, moves) {
         if (next === current) continue;
         _relocationPathProjection.delete(scopeKey + '\0' + record.documentId);
         const saveWarnings = [];
-        await _runPostMutationStep(saveWarnings, 'version-history', () => adapter.save(
-          kind, record.documentId, { ...payload, original_relative_path: next },
-          { expectedRevision: record.revision, ...(accountId ? { expectedAccountId: accountId } : {}) },
-        ));
+        await _runPostMutationStep(saveWarnings, 'version-history', async () => {
+          const saved = await adapter.save(
+            kind, record.documentId, { ...payload, original_relative_path: next },
+            { expectedRevision: record.revision, ...(accountId ? { expectedAccountId: accountId } : {}) },
+          );
+          if (scopeKey && saved?.revision) {
+            _rememberRelocationPath(scopeKey + '\0' + record.documentId, String(saved.revision), next);
+          }
+        });
         for (const warnings of affected) warnings.push(...saveWarnings);
       }
     });
@@ -4195,9 +4204,13 @@ async function _canRelocateFileVersion(provider, payload, oldPath, providerId, c
 
 const _relocationPathProjection = new Map();
 const _relocationProjectionLoads = new Map();
+const _relocationHeaderSnapshots = new Map();
+const _relocationHeaderFlights = new Map();
 window.addEventListener?.('meldex:dropbox-auth-session-changed', () => {
   _relocationPathProjection.clear();
   _relocationProjectionLoads.clear();
+  _relocationHeaderSnapshots.clear();
+  _relocationHeaderFlights.clear();
 });
 
 function _relocationVersionScopeKey(scope, accountId) {
@@ -4207,7 +4220,7 @@ function _relocationVersionScopeKey(scope, accountId) {
 
 function _rememberRelocationPath(key, revision, path) {
   _relocationPathProjection.set(key, { revision, path });
-  if (_relocationPathProjection.size > 10000) {
+  if (_relocationPathProjection.size > 100000) {
     _relocationPathProjection.delete(_relocationPathProjection.keys().next().value);
   }
 }
@@ -4232,26 +4245,119 @@ async function _loadRelocationPaths(scopeKey, accountId) {
   await load;
 }
 
+async function _readDropboxVersionHeadersIncremental(adapter, kind, scopeKey, accountId) {
+  const auth = window.MeldexDropboxAuth;
+  const contract = window.MeldexSystemStorage;
+  if (typeof adapter?._folderFor !== 'function' || typeof auth?.apiRpc !== 'function' || !contract?.sanitizeDocumentId) {
+    return null;
+  }
+  if (scopeKey && _relocationHeaderFlights.has(scopeKey)) {
+    return _relocationHeaderFlights.get(scopeKey);
+  }
+  const run = (async () => {
+    const folder = adapter._folderFor(kind);
+    const namespaceKind = adapter.namespaceKind || 'home';
+    const applyEntries = (entriesMap, rawEntries) => {
+      for (const entry of rawEntries || []) {
+        if (!/\.json$/i.test(entry?.name || '')) continue;
+        const documentId = String(entry.name).slice(0, -5);
+        try { contract.sanitizeDocumentId(documentId); } catch { continue; }
+        if (entry['.tag'] === 'deleted') {
+          entriesMap.delete(documentId);
+        } else if (entry['.tag'] === 'file') {
+          entriesMap.set(documentId, {
+            documentId,
+            revision: String(entry.rev || ''),
+            size: Number(entry.size || 0),
+            modified: String(entry.server_modified || entry.client_modified || ''),
+          });
+        }
+      }
+    };
+    const rpcOpts = { namespaceKind, skipMissingGuard: true, ...(accountId ? { expectedAccountId: accountId } : {}) };
+    const existing = _relocationHeaderSnapshots.get(scopeKey);
+    if (existing?.cursor && existing.entriesMap instanceof Map) {
+      try {
+        const nextMap = new Map(existing.entriesMap);
+        let payload = await auth.apiRpc('files/list_folder/continue', { cursor: existing.cursor }, rpcOpts);
+        applyEntries(nextMap, payload?.entries);
+        const seen = new Set([existing.cursor]);
+        while (payload?.has_more) {
+          if (!payload.cursor || seen.has(payload.cursor)) throw new Error('broken_cursor');
+          seen.add(payload.cursor);
+          payload = await auth.apiRpc('files/list_folder/continue', { cursor: payload.cursor }, rpcOpts);
+          applyEntries(nextMap, payload?.entries);
+        }
+        if (payload?.cursor) {
+          _relocationHeaderSnapshots.set(scopeKey, { cursor: String(payload.cursor), entriesMap: nextMap });
+        }
+        return [...nextMap.values()];
+      } catch (err) {
+        _relocationHeaderSnapshots.delete(scopeKey);
+        const msg = String(err?.message || '');
+        if (Number(err?.httpStatus || err?.status) !== 409 && msg !== 'broken_cursor') throw err;
+      }
+    }
+    const freshMap = new Map();
+    let payload;
+    try {
+      payload = await auth.apiRpc('files/list_folder', {
+        path: folder, recursive: false, limit: 2000, include_deleted: true,
+      }, rpcOpts);
+    } catch (err) {
+      if (Number(err?.httpStatus || err?.status) === 409 && /^(?:path(?:_lookup)?\/)?not_found(?:\/|$)/i.test(String(err?.message || ''))) {
+        return [];
+      }
+      throw err;
+    }
+    applyEntries(freshMap, payload?.entries);
+    const seen = new Set();
+    while (payload?.has_more) {
+      if (!payload.cursor || seen.has(payload.cursor)) return null;
+      seen.add(payload.cursor);
+      payload = await auth.apiRpc('files/list_folder/continue', { cursor: payload.cursor }, rpcOpts);
+      applyEntries(freshMap, payload?.entries);
+    }
+    if (payload?.cursor) {
+      if (_relocationHeaderSnapshots.size >= 8) {
+        _relocationHeaderSnapshots.delete(_relocationHeaderSnapshots.keys().next().value);
+      }
+      _relocationHeaderSnapshots.set(scopeKey, { cursor: String(payload.cursor), entriesMap: freshMap });
+    }
+    return [...freshMap.values()];
+  })();
+  if (scopeKey) {
+    _relocationHeaderFlights.set(scopeKey, run);
+    return run.finally(() => {
+      if (_relocationHeaderFlights.get(scopeKey) === run) _relocationHeaderFlights.delete(scopeKey);
+    });
+  }
+  return run;
+}
+
 async function _relocationVersionCandidates(adapter, kind, scopeKey, accountId, matches) {
   // Enumerate only headers. A warm projection lets us skip unchanged,
   // unrelated bodies; unknown or revision-changed headers are hydrated once
   // to establish the path projection. Never use document-ID prefixes: IDs are
   // intentionally stable across moves and retain their original path hash.
   if (!scopeKey || typeof adapter.listDocumentHeaders !== 'function' || typeof adapter.load !== 'function') return null;
-  const headers = [];
-  let cursor = '';
-  const cursors = new Set();
-  do {
-    // 移動のたびに読むので、1回で多く読む（200件ずつだと3,000件で約20回の通信になり移動が遅かった、2026-12-03）
-    const page = await adapter.listDocumentHeaders(kind, cursor ? { cursor, limit: 2000 } : { limit: 2000 });
-    if (!page || !Array.isArray(page.entries) || (!page.complete && !page.cursor)) return null;
-    headers.push(...page.entries);
-    if (page.complete) break;
-    const nextCursor = String(page.cursor);
-    if (cursors.has(nextCursor)) return null;
-    cursors.add(nextCursor);
-    cursor = nextCursor;
-  } while (true);
+  let headers = await _readDropboxVersionHeadersIncremental(adapter, kind, scopeKey, accountId);
+  if (!headers) {
+    headers = [];
+    let cursor = '';
+    const cursors = new Set();
+    do {
+      // 移動のたびに読むので、1回で多く読む（200件ずつだと3,000件で約20回の通信になり移動が遅かった、2026-12-03）
+      const page = await adapter.listDocumentHeaders(kind, cursor ? { cursor, limit: 2000 } : { limit: 2000 });
+      if (!page || !Array.isArray(page.entries) || (!page.complete && !page.cursor)) return null;
+      headers.push(...page.entries);
+      if (page.complete) break;
+      const nextCursor = String(page.cursor);
+      if (cursors.has(nextCursor)) return null;
+      cursors.add(nextCursor);
+      cursor = nextCursor;
+    } while (true);
+  }
   await _loadRelocationPaths(scopeKey, accountId);
   const prefix = scopeKey + '\0';
   let projectionChanged = false;
@@ -7990,9 +8096,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     // Old paths of these objects are read through the identity-bound alias:
     // notes, media opened by file URL, and folders whose children resolve
     // through the folder ID. Other types keep synchronous reference updates.
-    const DEFERRED_REFERENCE_FILE = /\.(md|txt|mel-board|mel-scenario|mel-sheet|mel-form|mel-map|mel-timer|pdf|csv|png|jpe?g|gif|webp|bmp|svg|avif|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|flac)$/i;
+    const DEFERRED_REFERENCE_FILE = /\.(txt|png|jpe?g|gif|webp|bmp|svg|avif|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|flac)$/i;
     const canDeferMoveReferences = (path, kind) => kind === 'directory'
-      || (kind === 'file' && DEFERRED_REFERENCE_FILE.test(String(path || '')));
+      || (kind === 'file' && (/\.md$/i.test(String(path || '')) || DEFERRED_REFERENCE_FILE.test(String(path || ''))));
     // A folder defers only when one recursive Dropbox page proves that every
     // descendant file is a deferrable type. More pages, a failed listing or
     // an unsupported provider keep the synchronous update.
@@ -8001,7 +8107,8 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       try {
         const listed = await provider.listFolderTreeOnce(folderPath);
         return listed?.complete === true && Array.isArray(listed.entries)
-          && listed.entries.every(entry => entry?.kind === 'directory' || canDeferMoveReferences(entry?.path, 'file'));
+          && listed.entries.every(entry => entry?.kind === 'directory'
+            || (entry?.kind === 'file' && DEFERRED_REFERENCE_FILE.test(String(entry.path || ''))));
       } catch {
         return false;
       }
@@ -8578,7 +8685,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         // Known before the physical move: whether every non-protection path
         // update for this item can wait for the durable recovery queue.
         let deferAftercare = !mappings && source.kind === 'file' && !recoveredIntent && !!journalRecord?.intent?.alias_scope
-          && /\.(?:md|txt|mel-board|mel-scenario|mel-sheet|mel-form|mel-map|mel-timer|pdf|csv)$/i.test(sourcePath)
+          && /\.(?:md|txt)$/i.test(sourcePath)
           && supportsDeferredAlias && typeof moveJournal?.updateIntent === 'function';
         // Post-move annotation updates read their own plan (as the recovery
         // worker does), so a move that answers early skips this pre-move read.

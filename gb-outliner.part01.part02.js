@@ -32,6 +32,8 @@
   label.className = 'tree-label';
   label.textContent = item.name || '';
   if (item._isRoot) label.style.fontWeight = 'bold';
+  const syncIcon = window.GBOutlinerThumbnails?.createDropboxStatusIcon?.(item);
+  if (syncIcon) row.appendChild(syncIcon);
   row.appendChild(label);
   if (isUnavailableRoot) {
     const notice = document.createElement('span');
@@ -949,9 +951,38 @@
         try { _saveOutlinerDropPlacement(placement, siblings || [], movedItems); }
         catch (error) { showStatus('移動後の挿入位置を保存できませんでした: ' + error.message, true); }
         if (position === 'inside' && (isFolder || isDB)) saveExpandedState(item.path, true);
-        // 移動先と移動元のフォルダだけを保存先の一覧に合わせる（全体の読み直しは差分で反映できない時だけ）。
-        // 以前は毎回ツリー全体を読み直し、2件の移動で0.6秒を超えていた（2026-11-22 M-014）。
-        await _outlinerSyncFoldersOrReload([destFolder, ...movedItems.map(movedItem => _outlinerParentPath(movedItem.oldPath))]);
+        if (position === 'inside' && !isDB && !failures.length && !mover?.uncertain) {
+          if (typeof _folderApplyCommittedMoves === 'function') {
+            _folderApplyCommittedMoves(movedItems.map(movedItem => ({
+              oldPath: movedItem.oldPath,
+              newPath: movedItem.path,
+              name: movedItem.name,
+              type: movedItem.type,
+              fileId: movedItem.file_id || movedItem.fileId,
+              providerId: movedItem.provider_id,
+              item: movedItem,
+            })));
+          }
+          if (typeof _outlinerApplyCommittedMove === 'function') {
+            movedItems.forEach(movedItem => {
+              _outlinerApplyCommittedMove(movedItem.oldPath, movedItem.path, movedItem.name,
+                movedItem.file_id || movedItem.fileId, movedItem);
+            });
+          }
+          await _outlinerSyncFoldersOrReload(
+            [destFolder, ...movedItems.map(movedItem => _outlinerParentPath(movedItem.oldPath))],
+            {
+              panelAlreadyReflected: () => typeof _folderApplyCommittedMoves === 'function'
+                && (typeof _folderBrowseIncomplete === 'undefined' || !_folderBrowseIncomplete)
+                && !globalThis._archiveBrowseContext
+                && (typeof isFolderSubfolderContentsEnabled !== 'function' || !isFolderSubfolderContentsEnabled()),
+            },
+          );
+        } else {
+          // 移動先と移動元のフォルダだけを保存先の一覧に合わせる（全体の読み直しは差分で反映できない時だけ）。
+          // 以前は毎回ツリー全体を読み直し、2件の移動で0.6秒を超えていた（2026-11-22 M-014）。
+          await _outlinerSyncFoldersOrReload([destFolder, ...movedItems.map(movedItem => _outlinerParentPath(movedItem.oldPath))]);
+        }
         // ドロップで読み込みを始めた移動先は、読み込みが移動の前の一覧のことがあるので、読み終えてからもう一度合わせる
         const destChildren = typeof _findTreeNodeByPath === 'function' ? _findTreeNodeByPath(destFolder)?.querySelector(':scope > .tree-children') : null;
         if (destChildren && destChildren.dataset.loaded !== 'true') {

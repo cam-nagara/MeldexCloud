@@ -246,14 +246,16 @@ function _folderRequestSelectionSubpanel(item) {
   if (window.MeldexCloudMobileSideDrawer?.isEnabled?.()) return;
   const target = { path: item.path, name: item.name || '', type: item.type || '' };
   const sourceEl = document.getElementById('folder-grid') || null;
+  const selectionIsCurrent = () => seq === _folderSelectSubpanelSeq && folderSelectionShowsInSubpanel();
   _folderSelectSubpanelTimer = setTimeout(() => {
     _folderSelectSubpanelTimer = null;
-    if (seq !== _folderSelectSubpanelSeq || !folderSelectionShowsInSubpanel()) return;
+    if (!selectionIsCurrent()) return;
     const current = typeof GBSubPanel.getCurrentTarget === 'function' ? GBSubPanel.getCurrentTarget() : null;
     if (current && current.path === target.path) return; // 同じ項目の再選択では読み直さない
     Promise.resolve(openLinkedPathInRightPane(target.path, target.name, {
       linkType: target.type,
       sourceEl,
+      selectionIsCurrent,
     })).catch(() => {});
   }, _FOLDER_SELECT_SUBPANEL_DELAY_MS);
 }

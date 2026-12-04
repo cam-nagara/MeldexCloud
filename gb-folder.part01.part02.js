@@ -437,6 +437,8 @@ function _folderAppendListCells(el, item) {
       nameText.textContent = item.name;
       nameText.title = item.name;
       nameText.dataset.gbTooltip = item.name;
+      const syncIcon = window.GBOutlinerThumbnails?.createDropboxStatusIcon?.(item);
+      if (syncIcon) name.appendChild(syncIcon);
       name.appendChild(nameText);
       el.appendChild(name);
       nameCell = name;
@@ -787,6 +789,7 @@ function fvBulkCopyPath() {
 
 // 一括操作: 選択解除
 function fvBulkDeselect() {
+  if (!_folderIsIndependentSurface()) _folderCancelSelectionSubpanel();
   if (globalThis.MeldexFolderLarge?.active?.()) globalThis.MeldexFolderLarge.clearSelection();
   (_folderGridEl() || document).querySelectorAll('.fv-item.selected').forEach(s => s.classList.remove('selected'));
   _folderSelectedItems = [];
@@ -811,20 +814,6 @@ function _folderKeyboardEventFromOutliner(event) {
   if (active?.closest?.('#outliner-tree, #body-home, #tree-scroll-container')) return true;
   return Number(window._outlinerKeyboardNavigationActiveUntil || 0) > Date.now();
 }
-
-// フォルダビュー: 空域クリックで選択解除
-document.getElementById('folder-grid').addEventListener('click', function(e) {
-  // ラッソドラッグ直後の合成 click はスキップ（せっかく選択したものを解除させない）
-  if (_lassoJustCompleted) return;
-  if (e.target === this) {
-    if (globalThis.MeldexFolderLarge?.active?.()) globalThis.MeldexFolderLarge.clearSelection();
-    (_folderGridEl() || document).querySelectorAll('.fv-item.selected').forEach(s => s.classList.remove('selected'));
-    _folderSelectedItems = [];
-    _folderSelected = null;
-    _syncFolderCheckboxes();
-    _updateFolderBulkBar();
-  }
-});
 
 // フォルダビュー: キーボード操作
 // 離散ショートカット（Ctrl+A, Delete, F2, Enter）→ gb-shortcuts.js に移行済み

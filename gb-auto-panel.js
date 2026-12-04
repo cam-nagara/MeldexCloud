@@ -16,8 +16,104 @@
   let saving = 0;
   let refreshButton;
   let workflowList;
+  let actionList;
   let editor;
   let documentEditor;
+  let recorderBridgeActive = false;
+
+  async function launchStandaloneAutoApp() {
+    try {
+      const res = await apiPost('/auto-actions/open-standalone', {}, { silentError: true });
+      return !!res?.launched;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function renderAutoActionCard(action) {
+    const card = element('section', '', 'gb-section gb-section--boxed');
+    card.append(
+      element('h3', action.name || action.id, 'gb-section-title'),
+      element('p', (action.commands?.length || 0) + ' ステップ' + (action.trigger?.mode === 'schedule' ? ' / 定期実行オン' : ''), 'gb-section-desc')
+    );
+    const status = element('p', '', 'gb-section-desc');
+    status.setAttribute('role', 'status');
+    const trialBtn = button('試し実行', async () => {
+      try {
+        const res = await apiPost('/auto-actions/run', { action, dry_run: true, blocking: true }, { silentError: true });
+        status.textContent = res?.ok ? ('試し実行完了: ' + (res.steps_executed || 0) + 'ステップ確認') : ('試し実行エラー: ' + (res?.error || ''));
+      } catch (e) { status.textContent = '試し実行できませんでした。'; }
+    });
+    const runBtn = button('▶ 再生', async () => {
+      runBtn.disabled = true;
+      try {
+        const res = await apiPost('/auto-actions/run', { action }, { silentError: true });
+        status.textContent = res?.ok ? '再生を開始しました。' : ('再生エラー: ' + (res?.error || ''));
+      } catch (e) { status.textContent = '再生できませんでした。'; }
+      finally { runBtn.disabled = false; }
+    });
+    card.append(trialBtn, runBtn, status);
+    return card;
+  }
+
+  function setupMeldexRecorderBridge() {
+    if (recorderBridgeActive || window.MeldexImportScheduleSettings?.isCloudStaticScheduleSurface?.()) return;
+    recorderBridgeActive = true;
+    document.addEventListener('click', ev => {
+      const target = ev.target?.closest?.('button, [role="button"], [role="menuitem"], [data-e2e-id]');
+      if (!target || target.closest('#gb-auto-panel')) return;
+      const e2eId = target.getAttribute('data-e2e-id');
+      const aria = target.getAttribute('aria-label') || target.getAttribute('title') || (target.textContent || '').trim().slice(0, 32);
+      const selector = e2eId ? `[data-e2e-id="${e2eId}"]` : (target.id ? `#${target.id}` : '');
+      if (!selector) return;
+      // サーバー側で recording=False の時は副作用ゼロで無視されるが、不要な通信を避けるため記録フラグ時のみ送信
+      if (!window.__meldexAutoRecordingActive) return;
+      void apiPost('/auto-actions/recorder/meldex-event', {
+        kind: 'meldex_ui_action',
+        selector,
+        action: 'click',
+        label: aria ? `${aria} をクリック` : selector,
+      }, { silentError: true }).catch(() => {});
+    }, true);
+
+    let polling = false;
+    setInterval(async () => {
+      if (polling) return;
+      if (document.hidden || typeof apiFetch !== 'function') return;
+      if (document.documentElement.dataset.desktopLaunch !== '1' && !window.__meldexAutoBridgeEnabled) return;
+      polling = true;
+      try {
+        const pb = await apiPost('/auto-actions/bridge/poll', {}, { silentError: true });
+        window.__meldexAutoRecordingActive = !!pb?.recording;
+        for (const uiAct of (pb?.pending_ui_actions || [])) {
+          let applied = false;
+          try {
+            const el = uiAct.selector && Date.now() < uiAct.expires_ms ? document.querySelector(uiAct.selector) : null;
+            if (el?.getClientRects().length && !el.matches(':disabled, [aria-disabled="true"]')) {
+              if (uiAct.action === 'fill') {
+                if ('value' in el && !el.readOnly) {
+                  el.value = uiAct.value || '';
+                  el.dispatchEvent(new Event('input', { bubbles: true }));
+                  applied = true;
+                }
+              } else if (typeof el.click === 'function') {
+                el.click();
+                applied = true;
+              }
+            }
+          } finally {
+            await apiPost('/auto-actions/bridge/ack', { id: uiAct.id, applied }, { silentError: true });
+          }
+        }
+      } catch (_) {
+        window.__meldexAutoRecordingActive = false;
+      } finally {
+        polling = false;
+      }
+    }, 1500);
+  }
+
+  window.addEventListener('load', setupMeldexRecorderBridge, { once: true });
 
   function available() {
     return typeof window.GBFloatPanelBase?.create === 'function'
@@ -524,6 +620,14 @@
               workflowList.append(button(saved.workflow.name, () => openDocumentEditor('', saved)));
             }
           }
+          if (actionList) {
+            try {
+              const autoWs = await apiFetch('/auto-actions/workspace', { silentError: true });
+              const actItems = Array.isArray(autoWs?.actions) ? autoWs.actions.filter(a => !a.linked_legacy) : [];
+              actionList.replaceChildren(...(actItems.length ? actItems.map(renderAutoActionCard)
+                : [element('p', '単独アプリ「Meldex Auto」で操作の記録・編集を行えます。', 'gb-section-desc')]));
+            } catch (_) {}
+          }
         } catch (_) {
           workflowList.textContent = 'オート設定を読み込めませんでした。';
         }
@@ -538,6 +642,7 @@
 
   function open() {
     if (!available()) return false;
+    setupMeldexRecorderBridge();
     panel ??= window.GBFloatPanelBase.create({
       id: 'gb-auto-panel',
       className: 'gb-auto-panel',
@@ -549,12 +654,20 @@
       buildHeader(header, controller) {
         const title = element('strong', 'オート');
         refreshButton = button('更新', refresh);
-        header.append(title, refreshButton, button('新規オート', () => openEditor()),
-          button('新規文書オート', () => openDocumentEditor('document')), button('閉じる', () => controller.close()));
+        const launchStatus = element('span');
+        launchStatus.setAttribute('role', 'status');
+        const openAppBtn = button('オートアプリを起動', async () => {
+          launchStatus.textContent = await launchStandaloneAutoApp() ? '' : 'オートアプリを起動できませんでした。';
+        });
+        openAppBtn.dataset.e2eId = 'auto-open-standalone-app';
+        header.append(title, openAppBtn, refreshButton, button('新規オート', () => openEditor()),
+          button('新規文書オート', () => openDocumentEditor('document')), button('閉じる', () => controller.close()), launchStatus);
       },
       buildBody(body) {
         list = element('div');
         list.dataset.e2eId = 'auto-schedule-list';
+        actionList = element('div');
+        actionList.dataset.e2eId = 'auto-action-list';
         workflowList = element('div');
         workflowList.dataset.e2eId = 'auto-workflow-list';
         editor = element('section', '', 'gb-section gb-section--boxed');
@@ -606,15 +719,19 @@
         });
         documentEditor.querySelector('[data-doc-action="book-op-add"]').addEventListener('click', addBookOperation);
         refreshDocumentKindFields();
-        body.append(element('h2', '登録済みの定期実行', 'gb-section-title'), list,
+        body.append(element('h2', 'オートアクション', 'gb-section-title'), actionList,
+          element('h2', '登録済みの定期実行', 'gb-section-title'), list,
           element('h2', '汎用オート', 'gb-section-title'), workflowList, editor, documentEditor);
       },
       onOpen: refresh,
-      onClose() { ++request; list = null; workflowList = null; editor = null; documentEditor = null; refreshButton = null; },
+      onClose() { ++request; list = null; actionList = null; workflowList = null; editor = null; documentEditor = null; refreshButton = null; },
     });
     panel.open();
     return true;
   }
 
-  window.MeldexAutoPanel = Object.freeze({ available, open });
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', setupMeldexRecorderBridge);
+  else setupMeldexRecorderBridge();
+
+  window.MeldexAutoPanel = Object.freeze({ available, open, launchStandaloneAutoApp });
 })();

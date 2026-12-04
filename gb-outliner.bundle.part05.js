@@ -1,3 +1,79 @@
+      record.fetched = received;
+      record.loaded = items.length;
+      vr.replaceWindow(record.childrenDiv, items, record.start, _outlinerPagedTailRows(record));
+    } else if (step.kind === 'prepend' && virtual) {
+      record.start = startAt;
+      record.fetched += received;
+      record.loaded += items.length;
+      vr.prependItems(record.childrenDiv, items, record.start);
+    } else if (step.kind !== 'jump' && step.kind !== 'prepend') {
+      if (virtual) vr.appendItems(record.childrenDiv, items);
+      else await _appendOutlinerChildrenChunked(record.childrenDiv, items, record.rootPath);
+      record.fetched += received;
+      record.loaded += items.length;
+    }
+    if (items.length && step.kind !== 'prepend') record.lastPath = items[items.length - 1].path;
+    _outlinerPagedUpdateRecord(record, result);
+    record.failedAt = 0;
+  } catch (error) {
+    record.failedAt = Date.now();
+    console.warn('[フォルダツリー] 続きの読み込みに失敗:', record.item.path, error);
+  } finally {
+    record.loading = false;
+    if (!record.atEnd) _outlinerQueuePagedCheck();
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.MeldexOutlinerPagedChildren = {
+    threshold: () => _outlinerPagedChildrenThreshold,
+    setThreshold(value) { _outlinerPagedChildrenThreshold = Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : 2000; },
+    check: _outlinerCheckPagedFolders,
+    records: () => Array.from(_outlinerPagedFolders, record => ({ path: record.item.path, total: record.total, start: record.start,
+      loaded: record.loaded, atEnd: record.atEnd, loading: record.loading })),
+    requests: () => _outlinerPagedStats.requests,
+  };
+}
+
+const _outlinerWarmQueue = [];
+const _outlinerWarmKeys = new Set();
+let _outlinerWarmRunning = false;
+
+function _scheduleOutlinerChildWarmup(container, items, rootPath) {
+  // Warm one level, at most four visible branches, one local read at a time.
+  // Never initiate Dropbox API downloads/migrations while merely listing rows.
+  if (window.MeldexRuntimeAdapter?.isDropboxMode?.()) return;
+  const nodes = new Map(Array.from(container.querySelectorAll(':scope > .tree-node'), node => [node._nodeData?.path, node]));
+  let added = 0;
+  for (const item of items) {
+    if (added >= 4 || _outlinerWarmQueue.length >= 12) break;
+    const node = nodes.get(item.path);
+    if (!node || node.style.display === 'none' || item.needsMapping === true || !['folder', 'database'].includes(item.type)) continue;
+    let path;
+    if (item.type === 'database') path = '/pivot?path=' + encodeURIComponent(item.path) + '&tree_only=true';
+    else {
+      const sortCfg = getSortForFolder(item.path);
+      const serverSorts = new Set(['name', 'modified', 'created']);
+      const apiSort = serverSorts.has(sortCfg.sort) ? sortCfg.sort : 'name';
+      const detail = !serverSorts.has(sortCfg.sort) && sortCfg.sort !== 'manual' ? '&detail=true' : '';
+      path = '/browse?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + sortCfg.order
+        + (rootPath ? '&root=' + encodeURIComponent(rootPath) : '')
+        + (item.sourceId ? '&sourceId=' + encodeURIComponent(item.sourceId) : '') + detail + '&all_files=true&form_hierarchy=true';
+    }
+    if (_outlinerWarmKeys.has(path)) continue;
+    _outlinerWarmKeys.add(path);
+    _outlinerWarmQueue.push({ path, node });
+    added++;
+  }
+  if (_outlinerWarmRunning) return;
+  _outlinerWarmRunning = true;
+  setTimeout(async () => {
+    try {
+      while (_outlinerWarmQueue.length) {
+        const next = _outlinerWarmQueue.shift();
+        try {
+          // 子が多いフォルダは全件の読み取りを裏で始めない（開いた時にページごとに取る）
+          if (next.path.startsWith('/browse?') && await _outlinerWarmTargetIsLarge(next.path)) continue;
           if (next.node.isConnected && next.node.style.display !== 'none') await apiFetch(next.path, {
             background: true, silentError: true,
             ...(next.path.startsWith('/pivot?') ? { headers: { 'X-Meldex-Tree-Preload': 'true' } } : {}),
@@ -822,79 +898,3 @@ async function deleteOutlinerItemsWithHistory(items, options = {}) {
   results.forEach((result, index) => {
     const trashRef = result.status === 'fulfilled' ? _outlinerTrashRefFromResponse(result.value) : null;
     if (!trashRef) {
-      if (result.status === 'fulfilled' && result.value?.ok) skipped.push(targets[index]);
-      else failed.push({ ...targets[index], error: result.reason });
-      return;
-    }
-    succeeded.push({ ...targets[index], ...trashRef });
-  });
-  const deletedPaths = succeeded.map(item => item.path);
-  const deletedCount = requestedTargets.filter(item => deletedPaths.some(path => _isOutlinerPathWithin(item.path, path))).length || succeeded.length;
-  const failedCount = targets.length - succeeded.length - skipped.length;
-  _clearOutlinerDeletePending(targetPaths);
-  if (deletedPaths.length && typeof purgeAppPathReferences === 'function') {
-    purgeAppPathReferences(deletedPaths);
-  }
-  if (failed.length) {
-    await _runOutlinerDeleteHistoryRefresh(options.refresh, 'failure', {
-      succeeded,
-      skipped,
-      failed,
-      deletedPaths,
-      failedPaths: failed.map(item => item.path),
-    });
-  }
-
-  const deleteRecords = succeeded.map(item => ({
-    item,
-    currentPath: item.path,
-    deleted: true,
-    trashRef: _outlinerTrashRefFromResponse(item),
-  }));
-  let trashRefs = deleteRecords.filter(record => record.deleted).map(record => record.trashRef).filter(Boolean);
-  let trashNames = _outlinerTrashRefsToNames(trashRefs);
-  if (succeeded.length && typeof historyPush === 'function') {
-    const label = options.label || (succeeded.length + ' 件を削除');
-    const detail = options.detail || succeeded.map(item => item.path).join(', ');
-    const pushDeleteEntry = () => historyPush(
-      label,
-      async () => {
-        const { restored, failures: restoreFailures } = await _restoreOutlinerDeleteRecords(deleteRecords);
-        trashRefs = deleteRecords.filter(record => record.deleted).map(record => record.trashRef).filter(Boolean);
-        trashNames = _outlinerTrashRefsToNames(trashRefs);
-        await _runOutlinerDeleteHistoryRefresh(options.refresh, 'undo', {
-          succeeded,
-          deletedPaths: deleteRecords.filter(record => record.deleted).map(record => record.currentPath),
-          trashNames,
-          failedCount: restoreFailures.length,
-          restoredPaths: restored.map(result => result?.restored_to || result?.restored_path).filter(Boolean),
-        });
-        if (restoreFailures.length) {
-          throw new Error(`${restoreFailures.length} 件を復元できませんでした。成功した項目は再試行しません`);
-        }
-        if (typeof showStatus === 'function') {
-          const kept = deleteRecords.filter(record => record.deleted).length;
-          showStatus(restored.length + ' 件を復元しました' + (kept ? `（${kept} 件は戻さず、ゴミ箱に残しました）` : ''));
-        }
-      },
-      async () => {
-        const pendingRecords = deleteRecords.filter(record => !record.deleted);
-        if (!pendingRecords.length) return true;
-        const redoTargets = pendingRecords.map(record => ({
-          path: record.currentPath,
-          kind: record.item.type === 'folder' || record.item.kind === 'folder' ? 'folder' : 'file',
-          ...(record.item.assetId ? { assetId: record.item.assetId } : {}),
-        }));
-        const confirmed = typeof MeldexDeleteImpactWarning !== 'undefined'
-          ? await MeldexDeleteImpactWarning.authorizeReversibleDelete(redoTargets)
-          : { confirmed: true, operation: 'trash' };
-        if (!confirmed) throw new Error('削除の参照確認に失敗しました');
-        const redoFailures = [];
-        let redoSkippedCount = 0;
-        const pendingPaths = pendingRecords.map(record => record.currentPath);
-        if (pendingPaths.length) _markOutlinerDeletePending(pendingPaths);
-        // 確認の控えは対象集合に結び付く。個別の要求に分割せず、初回と同じ経路で送る。
-        const redoResults = await _deleteOutlinerTargetsSequentially(redoTargets, { confirmation: confirmed });
-        for (const [index, record] of pendingRecords.entries()) {
-          const item = record.item;
-          const result = redoResults[index];

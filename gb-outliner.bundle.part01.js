@@ -450,6 +450,9 @@ function _outlinerDeferUntilInlineRenameEnds(kind, opts) {
 
 async function loadOutliner(options) {
   const opts = options && typeof options === 'object' ? options : {};
+  if (typeof _outlinerInMemorySyncedFolders !== 'undefined' && _outlinerInMemorySyncedFolders?.clear) {
+    _outlinerInMemorySyncedFolders.clear();
+  }
   if (!opts.ignoreInlineRename && _outlinerInlineRenameActive()) return _outlinerDeferUntilInlineRenameEnds('load', opts);
   const perfStartedAt = _outlinerNowMs();
   if (!opts.force && opts.coalesce && _outlinerLoadInFlight) {
@@ -895,5 +898,3 @@ function renderOutlinerMultiRoot(roots) {
     const nodes = [...el.querySelectorAll(':scope > .tree-node')];
     nodes.sort((a, b) => compareItemsForFolderSort(a._nodeData, b._nodeData, rootSort.sort, rootSort.order));
     nodes.forEach(node => el.appendChild(node));
-  }
-}

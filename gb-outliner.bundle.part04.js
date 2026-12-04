@@ -1,3 +1,50 @@
+        e.dataTransfer.setData('text/uri-list', uri);
+      }
+    } catch {}
+    e.dataTransfer.setData('text/plain', (payload.items || []).map(entry => entry.name).filter(Boolean).join(', ') || item.name || '');
+    e.dataTransfer.setData('application/x-meldex-node', JSON.stringify(payload));
+    window._gbOutlinerDragNonce = typeof MeldexDnD !== 'undefined'
+      ? MeldexDnD.beginCrossWindowDrag(e.dataTransfer, payload, 'node') : '';
+    window._gbOutlinerDragPayload = payload;
+    MeldexDnD.setExternalFileTransfer?.(e, payload.items);
+    // ドロップインジケータが隠れないよう、プレビュー画像を低不透明度にする
+    if (!e.defaultPrevented && typeof setLowOpacityDragImage === 'function') {
+      setLowOpacityDragImage(e, row, 0.35);
+    }
+  });
+
+  row.addEventListener('dragend', () => {
+    (draggedNodes || []).forEach(n => n.querySelector('.tree-node-row')?.classList.remove('dragging'));
+    _cancelOutlinerDragExpand();
+    clearDragIndicators();
+    window.GBOutlinerVirtualRender?.clearDragExempt();
+    draggedNode = null;
+    draggedNodes = null;
+    // ペインタブバーに表示されている挿入位置マーカーを確実にクリア
+    // （ESC キャンセル等でタブバー側の dragleave が発火しないケースの漏れ対策）
+    document.querySelectorAll('.gb-tab.gb-tab-drop-before, .gb-tab.gb-tab-drop-after')
+      .forEach(t => t.classList.remove('gb-tab-drop-before', 'gb-tab-drop-after'));
+    if (window._gbOutlinerDragNonce && typeof MeldexDnD !== 'undefined') {
+      MeldexDnD.finishNodeDrag(window._gbOutlinerDragNonce);
+    }
+    window._gbOutlinerDragPayload = null;
+    window._gbOutlinerDragNonce = '';
+  });
+
+  // ドロップ前に実行する操作を行の近くへ出す（M-024 段階2）。行の上下＝並べ替え／別のフォルダへの移動、
+  // 行の中＝フォルダパネルと同じ判定（通常・Shift＝移動、Alt＝リンクファイル、シートは参照トピック）。
+  const showRowDropHint = (event, position, sources, internal) => {
+    if (typeof MeldexDnD === 'undefined' || typeof MeldexDnD.showDropHint !== 'function') return null;
+    let decision;
+    if (position === 'inside' && (item.type === 'folder' || item.type === 'database') && typeof _folderDropDecision === 'function') {
+      decision = _folderDropDecision(event, item, { sources });
+    } else if (event.altKey && !event.shiftKey) {
+      decision = internal && (isFolder || isDB)
+        ? { operation: 'link' }
+        : { operation: 'blocked', blocked: true, reason: 'リンクファイルはフォルダの行の中へドロップして作ります' };
+    } else {
+      const parentKey = path => String(path || '').replace(/\\/g, '/').replace(/\/+$/, '').split('/').slice(0, -1).join('/').toLowerCase();
+      const targetParent = parentKey(item.path);
       decision = sources.length && sources.every(source => parentKey(source?.path) === targetParent)
         ? { operation: 'reorder' } : { operation: 'move' };
     }
@@ -468,9 +515,38 @@
         try { _saveOutlinerDropPlacement(placement, siblings || [], movedItems); }
         catch (error) { showStatus('移動後の挿入位置を保存できませんでした: ' + error.message, true); }
         if (position === 'inside' && (isFolder || isDB)) saveExpandedState(item.path, true);
-        // 移動先と移動元のフォルダだけを保存先の一覧に合わせる（全体の読み直しは差分で反映できない時だけ）。
-        // 以前は毎回ツリー全体を読み直し、2件の移動で0.6秒を超えていた（2026-11-22 M-014）。
-        await _outlinerSyncFoldersOrReload([destFolder, ...movedItems.map(movedItem => _outlinerParentPath(movedItem.oldPath))]);
+        if (position === 'inside' && !isDB && !failures.length && !mover?.uncertain) {
+          if (typeof _folderApplyCommittedMoves === 'function') {
+            _folderApplyCommittedMoves(movedItems.map(movedItem => ({
+              oldPath: movedItem.oldPath,
+              newPath: movedItem.path,
+              name: movedItem.name,
+              type: movedItem.type,
+              fileId: movedItem.file_id || movedItem.fileId,
+              providerId: movedItem.provider_id,
+              item: movedItem,
+            })));
+          }
+          if (typeof _outlinerApplyCommittedMove === 'function') {
+            movedItems.forEach(movedItem => {
+              _outlinerApplyCommittedMove(movedItem.oldPath, movedItem.path, movedItem.name,
+                movedItem.file_id || movedItem.fileId, movedItem);
+            });
+          }
+          await _outlinerSyncFoldersOrReload(
+            [destFolder, ...movedItems.map(movedItem => _outlinerParentPath(movedItem.oldPath))],
+            {
+              panelAlreadyReflected: () => typeof _folderApplyCommittedMoves === 'function'
+                && (typeof _folderBrowseIncomplete === 'undefined' || !_folderBrowseIncomplete)
+                && !globalThis._archiveBrowseContext
+                && (typeof isFolderSubfolderContentsEnabled !== 'function' || !isFolderSubfolderContentsEnabled()),
+            },
+          );
+        } else {
+          // 移動先と移動元のフォルダだけを保存先の一覧に合わせる（全体の読み直しは差分で反映できない時だけ）。
+          // 以前は毎回ツリー全体を読み直し、2件の移動で0.6秒を超えていた（2026-11-22 M-014）。
+          await _outlinerSyncFoldersOrReload([destFolder, ...movedItems.map(movedItem => _outlinerParentPath(movedItem.oldPath))]);
+        }
         // ドロップで読み込みを始めた移動先は、読み込みが移動の前の一覧のことがあるので、読み終えてからもう一度合わせる
         const destChildren = typeof _findTreeNodeByPath === 'function' ? _findTreeNodeByPath(destFolder)?.querySelector(':scope > .tree-children') : null;
         if (destChildren && destChildren.dataset.loaded !== 'true') {
@@ -822,79 +898,3 @@ async function _outlinerLoadChildrenStep(record, step) {
     if (Number.isFinite(Number(result.total))) record.total = Number(result.total);
     if (virtual && (step.kind === 'jump' || changed)) {
       record.start = startAt;
-      record.fetched = received;
-      record.loaded = items.length;
-      vr.replaceWindow(record.childrenDiv, items, record.start, _outlinerPagedTailRows(record));
-    } else if (step.kind === 'prepend' && virtual) {
-      record.start = startAt;
-      record.fetched += received;
-      record.loaded += items.length;
-      vr.prependItems(record.childrenDiv, items, record.start);
-    } else if (step.kind !== 'jump' && step.kind !== 'prepend') {
-      if (virtual) vr.appendItems(record.childrenDiv, items);
-      else await _appendOutlinerChildrenChunked(record.childrenDiv, items, record.rootPath);
-      record.fetched += received;
-      record.loaded += items.length;
-    }
-    if (items.length && step.kind !== 'prepend') record.lastPath = items[items.length - 1].path;
-    _outlinerPagedUpdateRecord(record, result);
-    record.failedAt = 0;
-  } catch (error) {
-    record.failedAt = Date.now();
-    console.warn('[フォルダツリー] 続きの読み込みに失敗:', record.item.path, error);
-  } finally {
-    record.loading = false;
-    if (!record.atEnd) _outlinerQueuePagedCheck();
-  }
-}
-
-if (typeof window !== 'undefined') {
-  window.MeldexOutlinerPagedChildren = {
-    threshold: () => _outlinerPagedChildrenThreshold,
-    setThreshold(value) { _outlinerPagedChildrenThreshold = Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : 2000; },
-    check: _outlinerCheckPagedFolders,
-    records: () => Array.from(_outlinerPagedFolders, record => ({ path: record.item.path, total: record.total, start: record.start,
-      loaded: record.loaded, atEnd: record.atEnd, loading: record.loading })),
-    requests: () => _outlinerPagedStats.requests,
-  };
-}
-
-const _outlinerWarmQueue = [];
-const _outlinerWarmKeys = new Set();
-let _outlinerWarmRunning = false;
-
-function _scheduleOutlinerChildWarmup(container, items, rootPath) {
-  // Warm one level, at most four visible branches, one local read at a time.
-  // Never initiate Dropbox API downloads/migrations while merely listing rows.
-  if (window.MeldexRuntimeAdapter?.isDropboxMode?.()) return;
-  const nodes = new Map(Array.from(container.querySelectorAll(':scope > .tree-node'), node => [node._nodeData?.path, node]));
-  let added = 0;
-  for (const item of items) {
-    if (added >= 4 || _outlinerWarmQueue.length >= 12) break;
-    const node = nodes.get(item.path);
-    if (!node || node.style.display === 'none' || item.needsMapping === true || !['folder', 'database'].includes(item.type)) continue;
-    let path;
-    if (item.type === 'database') path = '/pivot?path=' + encodeURIComponent(item.path) + '&tree_only=true';
-    else {
-      const sortCfg = getSortForFolder(item.path);
-      const serverSorts = new Set(['name', 'modified', 'created']);
-      const apiSort = serverSorts.has(sortCfg.sort) ? sortCfg.sort : 'name';
-      const detail = !serverSorts.has(sortCfg.sort) && sortCfg.sort !== 'manual' ? '&detail=true' : '';
-      path = '/browse?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + sortCfg.order
-        + (rootPath ? '&root=' + encodeURIComponent(rootPath) : '')
-        + (item.sourceId ? '&sourceId=' + encodeURIComponent(item.sourceId) : '') + detail + '&all_files=true&form_hierarchy=true';
-    }
-    if (_outlinerWarmKeys.has(path)) continue;
-    _outlinerWarmKeys.add(path);
-    _outlinerWarmQueue.push({ path, node });
-    added++;
-  }
-  if (_outlinerWarmRunning) return;
-  _outlinerWarmRunning = true;
-  setTimeout(async () => {
-    try {
-      while (_outlinerWarmQueue.length) {
-        const next = _outlinerWarmQueue.shift();
-        try {
-          // 子が多いフォルダは全件の読み取りを裏で始めない（開いた時にページごとに取る）
-          if (next.path.startsWith('/browse?') && await _outlinerWarmTargetIsLarge(next.path)) continue;

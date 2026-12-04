@@ -1,3 +1,169 @@
+  return result;
+}
+
+// ソースフォルダの表示名変更。失敗は原因つきで表示し、成功表示は保存と再読込の後だけ。
+async function _outlinerRenameSourceFolder(nodeData) {
+  let reservation = null;
+  try {
+    const roots = await apiFetch('/outliner-roots');
+    const baseRoots = _cloneOutlinerRootsForBase(roots);
+    const root = roots.find(r => r.path === nodeData.path);
+    if (!root) {
+      showStatus('名前を変更できませんでした：ソースフォルダの登録が見つかりません', true);
+      return false;
+    }
+    const newName = await cfPrompt('表示名を入力:', root.name);
+    if (!newName) return false;
+    reservation = typeof historyReserve === 'function' ? historyReserve('設定: ソースフォルダ表示名', '') : null;
+    const before = await captureOutlinerRootsSettingsSnapshot();
+    root.name = newName;
+    await _putOutlinerRootsWithBase(roots, baseRoots);
+    const after = { ...before, roots };
+    const register = () => pushOutlinerRootsSettingsHistory('設定: ソースフォルダ表示名', before, after, newName, '');
+    if (reservation) reservation.capture(register); else register();
+    await loadOutliner();
+    showStatus('名前を変更しました');
+    return true;
+  } catch (error) {
+    console.warn('[outliner source folder] 名前の変更に失敗（画面に原因を表示済み）', error);
+    _outlinerReportFailure('名前を変更できませんでした', error);
+    return false;
+  } finally {
+    reservation?.cancel();
+  }
+}
+
+async function _outlinerUnregisterSourceFolder(nodeData) {
+  let reservation = null;
+  try {
+    // 実際に消えるのはフォルダツリーの一覧からだけ。フォルダ本体とファイルは
+    // 消えない（gb-settings-cloud-link.js の confirmDeleteSourceFolder と同じ言い回しに揃える）。
+    if (!await cfConfirm('ソースフォルダ「' + nodeData.name + '」の登録を解除しますか？\n（フォルダとファイルはそのまま残ります。フォルダツリーの一覧から外れるだけです）', { okLabel: '登録解除' })) return false;
+    const roots = await apiFetch('/outliner-roots');
+    const baseRoots = _cloneOutlinerRootsForBase(roots);
+    const newRoots = roots.filter(r => r.path !== nodeData.path);
+    if (newRoots.length === roots.length) {
+      showStatus('登録を解除できませんでした：ソースフォルダの登録が見つかりません', true);
+      return false;
+    }
+    reservation = typeof historyReserve === 'function' ? historyReserve('設定: ソースフォルダ登録解除', '') : null;
+    const before = await captureOutlinerRootsSettingsSnapshot();
+    await _putOutlinerRootsWithBase(newRoots, baseRoots);
+    const after = { ...before, roots: newRoots };
+    const register = () => pushOutlinerRootsSettingsHistory('設定: ソースフォルダ登録解除', before, after, nodeData.name, '');
+    if (reservation) reservation.capture(register); else register();
+    await loadOutliner();
+    showStatus('ソースフォルダの登録を解除しました');
+    return true;
+  } catch (error) {
+    console.warn('[outliner source folder] 登録解除に失敗（画面に原因を表示済み）', error);
+    _outlinerReportFailure('ソースフォルダの登録を解除できませんでした', error);
+    return false;
+  } finally {
+    reservation?.cancel();
+  }
+}
+
+async function _outlinerCopyLink(nodeData) {
+  const linkPath = nodeData?.path;
+  if (!linkPath) return false;
+  const linkName = nodeData.name || linkPath.split(/[/\\]/).pop() || linkPath;
+  if (typeof MeldexBroadcast === 'undefined' || typeof MeldexBroadcast.copyMeldexLink !== 'function') {
+    showStatus('URLをコピーできませんでした：この画面ではコピー機能を使えません', true);
+    return false;
+  }
+  try {
+    const ok = await MeldexBroadcast.copyMeldexLink(linkName, linkPath, nodeData.type);
+    if (ok) showStatus('URLをコピーしました');
+    else showStatus('URLをコピーできませんでした：クリップボードに書き込めませんでした', true);
+    return !!ok;
+  } catch (error) {
+    _outlinerReportFailure('URLをコピーできませんでした', error);
+    return false;
+  }
+}
+
+function _outlinerAppendMenuSeparator(menu) {
+  const separator = document.createElement('div');
+  separator.className = 'gb-context-menu-sep cm-sep';
+  separator.setAttribute('role', 'separator');
+  menu.appendChild(separator);
+  return separator;
+}
+
+function _outlinerAppendSubmenu(menu, label, icon, panel) {
+  const trigger = _outlinerAppendMenuItem(menu, { label, icon, hasSubmenu: true, className: 'tree-ctx-item' });
+  const setExpanded = (expanded) => trigger.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+  trigger.addEventListener('mouseenter', () => setExpanded(true));
+  trigger.addEventListener('mouseleave', () => setTimeout(() => {
+    if (panel.style.display === 'none') setExpanded(false);
+  }, 220));
+  trigger.addEventListener('click', () => {
+    trigger.dispatchEvent(new MouseEvent('mouseenter', { cancelable: true }));
+    setExpanded(true);
+  });
+  panel.addEventListener('mouseenter', () => setExpanded(true));
+  panel.addEventListener('mouseleave', () => setExpanded(false));
+  attachHoverSubmenu(trigger, panel);
+  return trigger;
+}
+
+function _outlinerPlaceContextMenu(menu) {
+  document.body.appendChild(menu);
+  const rect = menu.getBoundingClientRect();
+  const z = _getZoom();
+  if (rect.right > window.innerWidth) menu.style.left = ((window.innerWidth - rect.width - 4) / z) + 'px';
+  if (rect.bottom > window.innerHeight) menu.style.top = ((window.innerHeight - rect.height - 4) / z) + 'px';
+  if (typeof clampPopupToViewport === 'function') clampPopupToViewport(menu);
+  const first = menu.querySelector('button.gb-context-menu-item:not(:disabled)');
+  first?.focus?.({ preventScroll: true });
+  _outlinerBindContextMenuClose(menu);
+}
+
+function _outlinerBindContextMenuClose(menu) {
+  let removed = false;
+  let pointerArmed = false;
+  const cleanup = () => {
+    if (removed) return;
+    removed = true;
+    document.removeEventListener('keydown', keyHandler, true);
+    if (pointerArmed) document.removeEventListener('pointerdown', pointerHandler, true);
+    _outlinerContextMenuCleanups.delete(cleanup);
+  };
+  const keyHandler = (event) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeTreeContextMenu();
+  };
+  const pointerHandler = (event) => {
+    const inAnyMenu = [...document.querySelectorAll('.gb-context-menu')].some(m => m.contains(event.target));
+    if (!inAnyMenu) closeTreeContextMenu();
+  };
+  _outlinerContextMenuCleanups.add(cleanup);
+  document.addEventListener('keydown', keyHandler, true);
+  pointerArmed = true;
+  document.addEventListener('pointerdown', pointerHandler, true);
+}
+
+// 読み込み済みのツリーの子を、作り直さず・一覧を取り直さずに新しい並び順へ並べ替える（M-025: 並べ替えのたびに
+// ツリー全体を読み直し、開閉・スクロールが一度崩れていた）。並べ替えに必要な情報（更新日時・大きさ等）が
+// 手元に無い・仮想スクロールやページ送りで一部だけを持っている枝がある時は false を返し、従来どおり読み直す。
+function _outlinerResortLoadedInPlace() {
+  const containers = Array.from(document.querySelectorAll('#outliner-tree .tree-children, #body-home .tree-children'));
+  const virtual = window.GBOutlinerVirtualRender;
+  const plans = [];
+  const hasValue = (item, sort) => {
+    if (item?.type === 'folder' || item?.type === 'database') return true;
+    if (sort === 'modified' || sort === 'created') return !!(item?.modified || item?.mtime || item?.created || item?.created_at);
+    if (sort === 'size') return item?.size != null;
+    if (sort === 'createdBy') return item?.createdBy != null || item?.created_by != null;
+    if (sort === 'modifiedBy') return item?.modifiedBy != null || item?.modified_by != null;
+    return true;
+  };
+  for (const container of containers) {
+    const parent = container.parentElement?.closest?.('.tree-node');
+    const parentItem = parent?._nodeData;
     if (!parentItem) continue;
     if (!parentItem._isRoot && parentItem.type !== 'folder') continue; // シートの中のトピック等は対象外
     const nodes = Array.from(container.children).filter(el => el.classList?.contains('tree-node') && el._nodeData);
@@ -732,169 +898,3 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
             return;
           }
           await MeldexExportSave.saveUrl(ei.url, {
-            filename: ei.filename,
-            extension: ei.extension,
-            dialogTitle: `${ei.label}として保存`,
-            filetypes: ei.filetypes,
-            okMessage: `${ei.label} として保存しました`,
-            errorMessage: `${ei.label} の保存に失敗しました`,
-            path: nodeData.path,
-            title: nodeData.name || '無題',
-          });
-          },
-        });
-      });
-      addSep();
-    }
-  }
-
-  // --- 所属フォルダ（リンク登録。1項目だけが対象のため単独選択時のみ） ---
-  if (!isMulti && !isEntity && nodeData.path) {
-    const linkLabel = nodeData.type === 'folder' ? 'このフォルダへのリンクを作成...' : '所属フォルダを設定...';
-    addMenuItem(linkLabel, () => {
-      closeTreeContextMenu();
-      showAddFolderLinkModal(nodeData.path, null, { historyScope: '' });
-    }, null, 'link2');
-  }
-
-  // --- 色設定 ---
-  addSep();
-  {
-    const colorTargets = [...treeSelection.items];
-    const currentColor = getNodeColor(nodeData.path);
-    const colorItem = _outlinerAppendMenuItem(menu, {
-      html: '',
-      action: () => {
-        openColorPalette(swatch, currentColor, (c) => {
-          closeTreeContextMenu();
-          applyColorToSelection(c || null, colorTargets);
-        });
-      },
-    });
-    const swatch = document.createElement('span');
-    swatch.className = 'gb-color-swatch gb-color-swatch--inline';
-    swatch.setAttribute('aria-hidden', 'true');
-    setColorSwatchValue(swatch, currentColor || 'var(--fg)');
-    colorItem.appendChild(swatch);
-    const clbl = document.createElement('span');
-    clbl.textContent = isMulti ? `色設定（${selectedCount}件）` : '色設定';
-    colorItem.appendChild(clbl);
-  }
-
-  // --- ワークスペースルート: ソースフォルダ用メニューは出さない ---
-  // （ワークスペースはソースフォルダ設定に保存されないため、出しても無効操作になる）
-  if (nodeData._isRoot && !isMulti && (nodeData.rootKind === 'workspace' || nodeData.workspaceId)) {
-    addSep();
-    addMenuItem('ワークスペースの管理...', () => {
-      closeTreeContextMenu();
-      if (typeof openWorkspaceSettings === 'function') openWorkspaceSettings();
-    }, null, 'usersRound');
-  }
-
-  // --- ルートフォルダのパス変更 ---
-  if (nodeData._isRoot && !isMulti && !(nodeData.rootKind === 'workspace' || nodeData.workspaceId)) {
-    addSep();
-    addMenuItem('パスを変更...', async () => {
-      closeTreeContextMenu();
-      showStatus('フォルダ選択ダイアログを開いています...');
-      try {
-        const isDropbox = window.MeldexRuntimeAdapter?.isDropboxMode?.();
-        const res = isDropbox
-          ? await window.MeldexDropboxFolderPicker.pickFolder({ title: 'ソースフォルダの参照先を選択' })
-          : await apiFetch('/pick-folder');
-        if (!res?.path) { showStatus('キャンセルされました'); return; }
-        // outliner_rootsを更新
-        const roots = await apiFetch('/outliner-roots');
-        const baseRoots = _cloneOutlinerRootsForBase(roots);
-        const root = roots.find(r => r.path === nodeData.path);
-        if (root) {
-          if (isDropbox) {
-            const registry = window.MeldexSourceFolderRegistry;
-            const sourceId = root.sourceId || root.id || registry.parseSourcePath(root.path)?.sourceId;
-            if (!sourceId) throw new Error('ソースフォルダの登録IDを確認できません');
-            root.provider = 'dropbox';
-            root.id = root.sourceId = sourceId;
-            root.dropboxPath = registry.normalizeDropboxPath(res.path);
-            root.namespaceKind = registry.normalizeNamespaceKind(res.namespaceKind);
-            root.path = registry.sourcePath(sourceId);
-            root.name = res.name || res.path.split('/').filter(Boolean).pop();
-          } else {
-            root.path = res.path;
-            root.name = res.path.split(/[/\\]/).pop();
-          }
-          await _putOutlinerRootsWithBase(roots, baseRoots);
-          // The virtual ID remains the same, but cached files/revisions belong
-          // to the former physical location and must not follow the new path.
-          if (isDropbox) window.MeldexStorageAdapter?.getProvider?.()?._forgetMeta?.(root.path);
-          await loadOutliner();
-          showStatus('パスを変更しました: ' + res.path);
-        }
-      } catch (e) { showStatus('パス変更に失敗しました', true); }
-    }, null, 'folderPen');
-    addMenuItem('名前を変更...', async () => {
-      closeTreeContextMenu();
-      await _outlinerRenameSourceFolder(nodeData);
-    }, null, 'pencil');
-    addMenuItem('チーム管理...', async () => {
-      closeTreeContextMenu();
-      showSettingsModal({ panel: 'ユーザー' });
-    }, null, 'users');
-    addSep();
-    addMenuItem('このソースフォルダの登録を解除', async () => {
-      closeTreeContextMenu();
-      await _outlinerUnregisterSourceFolder(nodeData);
-    }, null, 'folder-minus');
-  }
-
-  // --- 作品フォルダ設定（フォルダのみ） ---
-  if (isFolder && !isMulti) {
-    const isWork = isWorkFolder(nodeData.path);
-    const wfPanel = _outlinerCreateSubmenu('作品フォルダ');
-    _outlinerAppendSubmenu(menu, '作品フォルダ', 'folderDot', wfPanel);
-    [['設定する', true], ['解除する', false]].forEach(([label, setIt]) => {
-      _outlinerAppendMenuItem(wfPanel, {
-        html: radioMark(isWork === setIt) + '<span>' + _outlinerEscHtml(label) + '</span>',
-        checked: isWork === setIt,
-        action: async () => {
-        closeTreeContextMenu();
-        if (setIt) {
-          setWorkFolder(nodeData.path);
-          showStatus(`「${nodeData.name}」を作品フォルダに設定しました`);
-        } else {
-          removeWorkFolder(nodeData.path);
-          showStatus('作品フォルダの設定を解除しました');
-        }
-        await loadLinkDict();
-        tooltipCache = {};
-        await loadOutliner();
-        },
-      });
-    });
-  }
-
-  // --- 並び替え（フォルダ・DB） ---
-  if ((isFolder || isDB || isEntity) && !isMulti) {
-    const sortPath = nodeData.path;
-    const curSort = getSortForFolder(sortPath);
-    // サブメニュー風: 1項目でクリック→展開
-    const sortPanel = _outlinerCreateSubmenu('並び替え');
-    _outlinerAppendSubmenu(menu, '並び替え', 'arrowUpDown', sortPanel);
-    const sortOpts = typeof getFolderSortOptions === 'function' ? getFolderSortOptions() : [
-      { label: 'マニュアル', sort: 'manual', order: 'asc' },
-      { label: '名前 ↑', sort: 'name', order: 'asc' },
-      { label: '名前 ↓', sort: 'name', order: 'desc' },
-    ];
-    sortOpts.forEach(o => {
-      const active = curSort.sort === o.sort && curSort.order === o.order;
-      _outlinerAppendMenuItem(sortPanel, {
-        html: radioMark(active) + '<span>' + _outlinerEscHtml(o.label) + '</span>',
-        checked: active,
-        action: async () => {
-        closeTreeContextMenu();
-        const sortHistoryKeys = [SORT_SETTINGS_KEY, MANUAL_ORDER_KEY];
-        const before = captureOutlinerSettingsHistory(sortHistoryKeys);
-        setSortSetting(sortPath, o.sort, o.order);
-        pushOutlinerSettingsHistory(
-          'フォルダツリー: 並び替え設定',
-          before,
-          sortPath + ' / ' + o.label,

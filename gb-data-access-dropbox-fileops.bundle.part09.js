@@ -1,3 +1,109 @@
+        ? await _prepareAnnotationsForPathMutation(provider, {
+          action: 'rename', oldPath, newPath: nextPath, isFolder: false,
+        }) : null;
+      // Forms also store their name inside JSON. Use the same conditional write
+      // and rollback as scenarios, preserving the document ID and all other fields.
+      let renamedContent = null;
+      if (scenarioRename) {
+        if (!titleSnapshot) titleSnapshot = await _readFileSnapshot(provider, oldPath, source, { includeIdentity: true });
+        const original = cachedTitleSourceText !== null
+          ? cachedTitleSourceText
+          : new TextDecoder('utf-8', { ignoreBOM: true }).decode(titleSnapshot.bytes);
+        const bom = original.startsWith('\uFEFF') ? '\uFEFF' : '';
+        const doc = JSON.parse(original.replace(/^\uFEFF/, ''));
+        if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new Error(body?.type === 'form-app' ? 'フォーム文書の形式が不正です' : 'シナリオ文書の形式が不正です');
+        const hasDisplayTitle = !!titleHelper?.read(original.replace(/^\uFEFF/, ''), oldPath);
+        const desiredTitle = displayName || newName;
+        if (doc.title === desiredTitle && (!hasDisplayTitle || doc.display_title === desiredTitle)) {
+          renamedContent = original;
+        } else {
+          doc.title = desiredTitle;
+          if (hasDisplayTitle || keepDisplayTitle) doc.display_title = desiredTitle;
+          renamedContent = bom + JSON.stringify(doc, null, 2);
+        }
+      }
+      const needsPageHeadingCheck = split.ext === '.md' && String(body?.type || '') === 'page';
+      const needsDisplayTitleWrite = keepDisplayTitle && !scenarioRename && !!titleHelper;
+      if (needsPageHeadingCheck || needsDisplayTitleWrite) {
+        if (!titleSnapshot) titleSnapshot = await _readFileSnapshot(provider, oldPath, source, { includeIdentity: true });
+        const original = cachedTitleSourceText ?? new TextDecoder('utf-8', { ignoreBOM: true }).decode(titleSnapshot.bytes);
+        let updatedContent = original;
+        if (needsPageHeadingCheck) {
+          const heading = displayName || newName;
+          // デスクトップ版（meldex_api_outliner の re.sub(r"^# .+", count=1)）と同じく、
+          // ファイル先頭が見出しの時だけ書き換える。以前は m フラグで本文中の最初の
+          // 「# 見出し」を探していたため、frontmatter付きノートの本文見出しを名前で
+          // 上書きしていた（実データ388件が該当）。
+          updatedContent = original.replace(/^# .+/, () => '# ' + heading);
+        }
+        if (needsDisplayTitleWrite) {
+          updatedContent = titleHelper.write(updatedContent, displayName, oldPath, body?.type);
+        }
+        if (updatedContent !== original) {
+          renamedContent = updatedContent;
+        }
+      }
+      let renamedProviderId = '';
+      let confirmedProviderId = '';
+      let renameMeta = null;
+      if (renamedContent !== null) {
+        renameMeta = await _commitScenarioRenameTitle(provider, oldPath, nextPath, titleSnapshot, renamedContent,
+          path => _readFileSnapshot(provider, path, null, { includeIdentity: true }));
+        confirmedProviderId = String(renameMeta?.id || '');
+        renamedProviderId = confirmedProviderId || String(titleSnapshot?.providerId || source.handle?.providerId || '');
+      } else if (nextPath !== oldPath) {
+        const receipt = await _moveEntry(provider, oldPath, nextPath, { returnReceipt: true, createParent: false });
+        confirmedProviderId = String(receipt?.metadata?.id || '');
+        renamedProviderId = confirmedProviderId || String(source.handle?.providerId || '');
+      }
+      const warnings = [];
+      const renameEvent = { action: 'rename', oldPath, newPath: nextPath, isFolder: false };
+      // ファイルの改名は同じ親フォルダ内。各処理は別々の管理データを条件付きで更新する。
+      const [aliasRecorded] = await Promise.all([
+        recordRenameAlias(oldPath, nextPath, false, renamedProviderId),
+        _runPostMutationStep(warnings, 'version-history', () =>
+          _relocateVersionHistory(provider, oldPath, nextPath, false, { providerId: renamedProviderId })),
+        _runPostMutationStep(warnings, 'csv-sidecar', () => _relocateCsvSidecars(provider, oldPath, nextPath, false, false)),
+        _runPostMutationStep(warnings, 'stored-paths', () => (
+          typeof _rewriteStoredPathsForProvider === 'function'
+            ? _rewriteStoredPathsForProvider(provider, oldPath, nextPath, false)
+            : Promise.resolve(_rewriteStoredPaths(oldPath, nextPath, false))
+        )),
+        _runPathMutationHooksSafe({ ...renameEvent, ...(confirmedProviderId ? { providerId: confirmedProviderId } : {}) }, warnings),
+        _runPostMutationStep(warnings, 'annotations', () =>
+          _updateAnnotationsForPathMutation(provider, { ...renameEvent, annotationPlan })),
+      ]);
+      const deferredRelocate = !warnings.length
+        ? await scheduleDeferredRenameReferences(oldPath, nextPath, false, aliasRecorded, { sameParentAliases: body?.type === 'form-app' })
+        : null;
+      let relocate = deferredRelocate || { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
+      if (!deferredRelocate) {
+        await _runPostMutationStep(warnings, 'references', async () => {
+          relocate = await _relocateReferences(provider, oldPath, nextPath, false, { sameParentAliases: body?.type === 'form-app' });
+        });
+      }
+      return {
+        ok: true, new_path: nextPath, file_id: _fnvFileId(nextPath), relocate,
+        ...(deferredRelocate ? { aftercare_pending: ['references'] } : {}),
+        ...(scenarioRename ? { etag: await _fileEtag(provider, nextPath, null, renameMeta) } : {}),
+        ..._resultWarnings(warnings),
+      };
+    }
+
+/* === gb-data-access-dropbox-fileops-file-revision.js === */
+/* Dropbox Cloud file identity/revision helpers continuation (hoisted declarations used by the /file routes in part02). */
+    function _preserveNoteTextFormat(text, original) {
+      const bom = original.startsWith('\uFEFF') ? '\uFEFF' : '';
+      original = original.replace(/^\uFEFF/, '');
+      text = String(text).replace(/^\uFEFF/, '');
+      const endings = original.match(/\r\n|\r|\n/g) || [];
+      if (!endings.length) return bom + text;
+      const counts = new Map();
+      for (const ending of endings) counts.set(ending, (counts.get(ending) || 0) + 1);
+      const majority = [...counts].sort((a, b) => b[1] - a[1])[0][0];
+      const normalized = text.replace(/\r\n?/g, '\n');
+      if (counts.size === 1) return bom + normalized.replace(/\n/g, majority);
+      const split = value => (value.match(/[^\r\n]*(?:\r\n|\r|\n|$)/g) || []).filter(Boolean)
         .map(line => { const end = /(?:\r\n|\r|\n)$/.exec(line)?.[0] || ''; return [line.slice(0, line.length - end.length), end]; });
       const old = split(original), next = split(normalized);
       const result = next.map(line => line[1] ? majority : '');
@@ -792,109 +898,3 @@
           }
         }
       };
-      await Promise.all(Array.from({ length: Math.min(6, pendingItems.length) }, aftercareWorker));
-      if (completionEntries.length) {
-        await journal.completeBatch(provider, 'copy-batch', completionEntries);
-      }
-      const failed = results.filter(row => !row?.ok);
-      return { ok: !failed.length, results, failed };
-    }
-
-/* === gb-data-access-dropbox-fileops-move-route.js === */
-/* gb-data-access-dropbox-fileops move-route continuation. */
-    const statMovePath = (provider, path) => provider.statPathFresh?.(path, { skipMissingGuard: true });
-    // Old paths of these objects are read through the identity-bound alias:
-    // notes, media opened by file URL, and folders whose children resolve
-    // through the folder ID. Other types keep synchronous reference updates.
-    const DEFERRED_REFERENCE_FILE = /\.(md|txt|mel-board|mel-scenario|mel-sheet|mel-form|mel-map|mel-timer|pdf|csv|png|jpe?g|gif|webp|bmp|svg|avif|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|flac)$/i;
-    const canDeferMoveReferences = (path, kind) => kind === 'directory'
-      || (kind === 'file' && DEFERRED_REFERENCE_FILE.test(String(path || '')));
-    // A folder defers only when one recursive Dropbox page proves that every
-    // descendant file is a deferrable type. More pages, a failed listing or
-    // an unsupported provider keep the synchronous update.
-    async function folderAllowsDeferredReferences(provider, folderPath) {
-      if (typeof provider?.listFolderTreeOnce !== 'function') return false;
-      try {
-        const listed = await provider.listFolderTreeOnce(folderPath);
-        return listed?.complete === true && Array.isArray(listed.entries)
-          && listed.entries.every(entry => entry?.kind === 'directory' || canDeferMoveReferences(entry?.path, 'file'));
-      } catch {
-        return false;
-      }
-    }
-    const movedEntryName = (path, kind) => (kind === 'directory' ? _basename(path) : _splitNameAndExt(_basename(path)).stem);
-
-    function pendingMoveFollowUp(intent) {
-      const pending = ['references'];
-      if (intent.alias_publication_pending === true) pending.unshift('path-alias');
-      return pending;
-    }
-
-    const changedMoveLocation = () => Object.assign(new Error('参照更新中に移動先が変更されました'), {
-      status: 409, meldexCode: 'move_reference_location_changed',
-    });
-
-    async function mapMoveChunks(rows, mapper) {
-      const results = [];
-      for (let index = 0; index < rows.length; index += 4) {
-        results.push(...await Promise.allSettled(rows.slice(index, index + 4).map(mapper)));
-      }
-      return results;
-    }
-
-    async function verifyMovePlans(plans) {
-      const checks = await mapMoveChunks(plans, plan => plan.verify());
-      const failure = checks.find(result => result.status === 'rejected');
-      if (failure) throw failure.reason;
-    }
-
-    async function deferredMovePlan(provider, selected) {
-      const { source, destination, provider_id: providerId, alias_scope: scope } = selected.intent;
-      const kind = selected.intent.kind === 'directory' ? 'directory' : 'file';
-      const alias = window.MeldexCloudPathAlias;
-      const workspaceGeneration = provider._folderSnapshotGeneration;
-      const locate = () => provider.resolveFileIdentity(providerId, destination, { kind });
-      const currentPath = _normalizeFolderPath(await locate());
-      if (!currentPath || await alias.scopeForMove(provider, source, currentPath) !== scope) throw changedMoveLocation();
-      const mappings = [];
-      for (const path of new Set([source, destination])) {
-        if (path === currentPath || await statMovePath(provider, path)) continue;
-        if (await alias.hasDifferentIdentity(provider, path, providerId)) continue;
-        mappings.push({ oldPath: path, newPath: currentPath, isFolder: kind === 'directory' });
-      }
-      const verifyMoveLocation = async () => {
-        if (workspaceGeneration !== provider._folderSnapshotGeneration
-            || _normalizeFolderPath(await locate()) !== currentPath) throw changedMoveLocation();
-        for (const { oldPath } of mappings) {
-          if (await statMovePath(provider, oldPath)) throw changedMoveLocation();
-        }
-        if (workspaceGeneration !== provider._folderSnapshotGeneration) throw changedMoveLocation();
-      };
-      return { selected, mappings, verify: verifyMoveLocation };
-    }
-
-    // A single same-scope text move can return as soon as Dropbox confirms the
-    // physical move. Its remaining path updates run here, bound to the file's
-    // current location: an immediate Undo/Redo maps every endpoint of this
-    // operation to wherever the provider identity is now, so retries converge.
-    async function runDeferredMoveAftercare(provider, plan) {
-      const providerId = String(plan.selected.intent.provider_id || '');
-      const operationId = plan.selected.operation_id;
-      await plan.verify();
-      for (const { oldPath, newPath } of plan.mappings) {
-        const failures = [];
-        const event = { action: 'move', oldPath, newPath, isFolder: false };
-        await _runPostMutationStep(failures, 'version-history', () =>
-          _relocateVersionHistory(provider, oldPath, newPath, false, { providerId }));
-        await _runPostMutationStep(failures, 'csv-sidecars', () =>
-          _relocateCsvSidecars(provider, oldPath, newPath, false, false, { recovering: true }));
-        await _runPostMutationStep(failures, 'stored-paths', () => (typeof _rewriteStoredPathsForProvider === 'function'
-          ? _rewriteStoredPathsForProvider(provider, oldPath, newPath, false)
-          : Promise.resolve(_rewriteStoredPaths(oldPath, newPath, false))));
-        await _runPathMutationHooksSafe({ ...event, providerId, operationId }, failures);
-        await _runPostMutationStep(failures, 'annotations', () =>
-          _updateAnnotationsForPathMutation(provider, event));
-        if (failures.length) {
-          throw Object.assign(new Error('移動後の関連データを更新できませんでした'), {
-            status: 409, meldexCode: 'move_aftercare_incomplete', warnings: failures,
-          });

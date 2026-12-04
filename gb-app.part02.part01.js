@@ -1666,7 +1666,7 @@ apiFetch = async function(path, opts) {
 let _myTeamRole = 'editor';  // デフォルト（ソースフォルダ未設定時）
 const _myTeamRoles = {};     // { folderPath: role }
 
-async function _syncMyTeamProfile() {
+async function _syncMyTeamProfile(startupRoots) {
   if (document.documentElement?.dataset?.standaloneApp === 'chat' || window._gbStandaloneApp === 'chat') return;
   try { await window.MeldexDropboxProfileSync?.resolveStartupProfile?.(); } catch {}
   const name = getUsername();

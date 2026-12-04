@@ -1009,14 +1009,85 @@ async function _outlinerRefreshFolderPanelFor(folderPaths) {
   try { await _folderRefreshCurrentFolder(); } catch (error) { console.warn('[outliner] フォルダパネルの更新に失敗しました', error); }
 }
 
+// 直前のインメモリ差分（移動・貼り付け）で既にDOMへ反映済みのフォルダは、直後の確認用再取得を省く。
+const _outlinerInMemorySyncedFolders = new Map();
+function _outlinerFolderSyncKey(path) {
+  return String(path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+}
+function _outlinerMarkFolderSyncedInMemory(folderPath) {
+  const key = _outlinerFolderSyncKey(folderPath);
+  if (!key) return;
+  _outlinerInMemorySyncedFolders.set(key, Date.now());
+  if (_outlinerInMemorySyncedFolders.size > 128) {
+    _outlinerInMemorySyncedFolders.delete(_outlinerInMemorySyncedFolders.keys().next().value);
+  }
+}
+function _outlinerConsumeFolderSyncedInMemory(folderPath) {
+  const key = _outlinerFolderSyncKey(folderPath);
+  if (!key) return false;
+  const at = _outlinerInMemorySyncedFolders.get(key);
+  if (!at) return false;
+  _outlinerInMemorySyncedFolders.delete(key);
+  return Date.now() - at < 1500;
+}
+
 // 1つのフォルダの子だけを保存先の一覧に合わせる（複製・貼り付けの後の差分反映）。
 // 以前は複製・貼り付けのたびにツリー全体を読み直し、反映まで1.3〜2.5秒かかっていた（app/AGENTS.md の0.3秒の目安を
 // 大きく超える。2026-11-22 M-014 フォルダツリー網羅テスト）。開いていない（未読込の）フォルダは何もしない
 // （開いた時に読む）。仮想化した大きなフォルダ・読めなかった時は false を返し、呼び出し側が全体を読み直す。
 async function _outlinerSyncFolderChildren(folderPath) {
-  // ホームフォルダの直下はホームの節に並ぶ（フォルダの行が無い）ので、ホームの節を読み直す
-  if (typeof _homeFolderPath !== 'undefined' && _homeFolderPath && String(folderPath) === String(_homeFolderPath)) {
-    if (typeof renderHomeFolderTree === 'function') await renderHomeFolderTree({ force: true, reason: 'outliner-sync' });
+  const isHomeFolder = typeof _homeFolderPath !== 'undefined' && _homeFolderPath
+    && (typeof _folderDropPathsEqual === 'function'
+      ? _folderDropPathsEqual(folderPath, _homeFolderPath)
+      : String(folderPath) === String(_homeFolderPath));
+  if (isHomeFolder) {
+    const homeContainer = typeof document !== 'undefined' ? document.getElementById('body-home') : null;
+    if (!homeContainer) {
+      if (typeof renderHomeFolderTree === 'function') await renderHomeFolderTree({ force: true, reason: 'outliner-sync' });
+      return true;
+    }
+    if (typeof _homeFolderSectionExpanded === 'function' && !_homeFolderSectionExpanded()) return true;
+    if (homeContainer.dataset?.loaded === 'true' && typeof _outlinerConsumeFolderSyncedInMemory === 'function'
+        && _outlinerConsumeFolderSyncedInMemory(_homeFolderPath)) {
+      return true;
+    }
+    if (homeContainer.dataset?.loaded !== 'true' || typeof _browseHomeFolderChildren !== 'function') {
+      if (typeof renderHomeFolderTree === 'function') await renderHomeFolderTree({ force: true, reason: 'outliner-sync' });
+      return true;
+    }
+    // すでに展開済みのホームフォルダは innerHTML を消去（「読み込み中...」表示）せず、子ノードだけをその場で差分更新する。
+    const items = await _browseHomeFolderChildren(_homeFolderPath);
+    if (!Array.isArray(items) || !homeContainer.isConnected) return false;
+    if (typeof registerFileTypes === 'function') registerFileTypes(items);
+    if (typeof _registerFileIds === 'function') _registerFileIds(items);
+    if (typeof _registerOutlinerConflictPaths === 'function') _registerOutlinerConflictPaths(items);
+    const sortCfg = getSortForFolder(_homeFolderPath);
+    const ordered = sortCfg.sort === 'manual' ? _sortItemsByManualOrder(items, _homeFolderPath)
+      : [...items].sort((a, b) => compareItemsForFolderSort(a, b, sortCfg.sort, sortCfg.order));
+    const existing = new Map();
+    homeContainer.querySelectorAll(':scope > .tree-node').forEach(node => {
+      const path = node._nodeData?.path;
+      if (path && !node.classList.contains('tree-node-pending-create')) existing.set(path, node);
+    });
+    const keep = new Set();
+    let previous = null;
+    for (const item of ordered) {
+      if (!item?.path) continue;
+      let node = existing.get(item.path);
+      if (node?._nodeData?.provider_id && item.provider_id && node._nodeData.provider_id !== item.provider_id) node = null;
+      if (!node) node = createTreeNodeFromBrowse(item, _homeFolderPath);
+      else if (item.provider_id) node._nodeData.provider_id = item.provider_id;
+      keep.add(node);
+      const next = previous ? previous.nextSibling : homeContainer.firstChild;
+      if (node !== next) homeContainer.insertBefore(node, next);
+      previous = node;
+    }
+    existing.forEach(node => {
+      if (keep.has(node)) return;
+      if (typeof _unregisterTreeSubtree === 'function') _unregisterTreeSubtree(node);
+      node.remove();
+    });
+    if (typeof applyGlobalFilter === 'function') applyGlobalFilter();
     return true;
   }
   const parentNode = typeof _findTreeNodeByPath === 'function' ? _findTreeNodeByPath(folderPath) : null;
@@ -1024,9 +1095,13 @@ async function _outlinerSyncFolderChildren(folderPath) {
   const container = parentNode.querySelector(':scope > .tree-children');
   if (!container || container.dataset.loaded !== 'true') return true;
   if (container.dataset.virtual === 'true') return false;
-  const sortCfg = getSortForFolder(folderPath);
   // シートの子はSQLiteのエントリ。通常のファイル一覧で照合すると既存トピックを消してしまう。
   const sheet = parentNode._nodeData?.type === 'database';
+  if (!sheet && typeof _outlinerConsumeFolderSyncedInMemory === 'function'
+      && _outlinerConsumeFolderSyncedInMemory(folderPath)) {
+    return true;
+  }
+  const sortCfg = getSortForFolder(folderPath);
   let items;
   if (sheet) {
     const pivot = await apiFetch('/pivot?path=' + encodeURIComponent(folderPath) + '&tree_only=true', { skipBrowseCache: true });
@@ -1100,8 +1175,13 @@ function _outlinerParentPath(path) {
 // 保存済みの移動を差分で反映する。失敗した項目の行は動かさず、残りの一覧は後で照合する。
 function _outlinerApplyCommittedMove(oldPath, newPath, name, fileId, item) {
   if (!newPath || oldPath === newPath || typeof _findTreeNodeByPath !== 'function') return;
+  const oldParent = _outlinerParentPath(oldPath);
   const node = _findTreeNodeByPath(oldPath);
   const parentPath = _outlinerParentPath(newPath);
+  const isHomeDest = typeof _homeFolderPath !== 'undefined' && _homeFolderPath
+    && (typeof _folderDropPathsEqual === 'function'
+      ? _folderDropPathsEqual(parentPath, _homeFolderPath)
+      : String(parentPath) === String(_homeFolderPath));
   const insert = (container, node) => {
     const siblings = Array.from(container.children).filter(child => child !== node && child._nodeData);
     const nodesByItem = new Map(siblings.map(child => [child._nodeData, child]));
@@ -1112,22 +1192,32 @@ function _outlinerApplyCommittedMove(oldPath, newPath, name, fileId, item) {
     const next = ordered[ordered.indexOf(node._nodeData) + 1];
     container.insertBefore(node, nodesByItem.get(next) || null);
   };
+  const parent = _findTreeNodeByPath(parentPath);
+  const destIsSheet = parent?._nodeData?.type === 'database';
   if (!node) {
-    if (item && typeof _folderInsertDroppedItemsIntoOutliner === 'function') {
+    if (item && !destIsSheet && typeof _folderInsertDroppedItemsIntoOutliner === 'function') {
       _folderInsertDroppedItemsIntoOutliner(parentPath, [{ ...item, path: newPath, name,
         file_id: fileId || item.file_id }], { includeCollapsedTree: true, insertNode: insert });
+      const oldParentNode = _findTreeNodeByPath(oldParent);
+      if (oldParentNode?.querySelector(':scope > .tree-children')?.dataset.virtual !== 'true') {
+        _outlinerMarkFolderSyncedInMemory(oldParent);
+      }
     }
     return;
   }
-  const parent = _findTreeNodeByPath(parentPath);
-  const children = parent?.querySelector(':scope > .tree-children');
+  const children = parent?.querySelector(':scope > .tree-children')
+    || (isHomeDest && typeof document !== 'undefined' ? document.getElementById('body-home') : null);
   if (node.parentElement?.dataset.virtual === 'true') return;
-  if (children?.dataset.loaded === 'true' && children.dataset.virtual !== 'true') {
+  if (!destIsSheet && children?.dataset.loaded === 'true' && children.dataset.virtual !== 'true') {
     if (typeof _renameTreeNode === 'function') _renameTreeNode(oldPath, newPath, name, fileId);
+    if (item?.provider_id && node._nodeData) node._nodeData.provider_id = item.provider_id;
     insert(children, node);
+    _outlinerMarkFolderSyncedInMemory(oldParent);
+    _outlinerMarkFolderSyncedInMemory(parentPath);
   } else {
     if (typeof _unregisterTreeSubtree === 'function') _unregisterTreeSubtree(node);
     node.remove();
+    _outlinerMarkFolderSyncedInMemory(oldParent);
   }
 }
 

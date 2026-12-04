@@ -1,5 +1,5 @@
   try {
-    const roots = await apiFetch('/outliner-roots').catch(() => []);
+    const roots = startupRoots ?? await apiFetch('/outliner-roots').catch(() => []);
     const visibleRoots = roots.filter(r => r.visible && r.path);
     if (visibleRoots.length === 0) {
       // ソースフォルダなし → デフォルトvaultに対応する管理レコードへ同期
@@ -146,11 +146,11 @@ async function _openCloudStartupHome(homeRes, isUrlOpen, onboardingShown) {
   const runtime = typeof window !== 'undefined' ? window.MeldexRuntimeAdapter : null;
   if (!runtime?.isBrowserDataMode?.()) return false;
   const label = typeof HOME_FOLDER_DISPLAY_LABEL !== 'undefined' ? HOME_FOLDER_DISPLAY_LABEL : 'ホームフォルダ';
-  await openFolder(label, homeRes.path, {
+  _runStartupBackground('home-folder-view', openFolder(label, homeRes.path, {
     fromExplorer: true,
     skipAutoAppLayout: true,
     skipSaveLastView: true,
-  });
+  }));
   return true;
 }
 
@@ -274,12 +274,6 @@ async function init() {
     'chat', 'note', 'scenario', 'board', 'sheet', 'map', 'form', 'form-app',
     'calendar', 'schedule', 'folder', 'outliner', 'viewer',
   ]).has(standaloneApp);
-  // チームプロフィール同期は権限情報の更新用途。起動表示は待たず、裏で完了させる。
-  if (!isStandaloneSurface) {
-    _runStartupBackground('team-profile-sync', _syncMyTeamProfile());
-    _runStartupBackground('staff-registry-self-upsert', _primeStaffRegistrySelfUpsert());
-  }
-
   try {
     const initialFetchStartedAt = typeof _perfNowMs === 'function' ? _perfNowMs() : Date.now();
     const [vault, roots, homeRes] = await Promise.all([
@@ -464,6 +458,10 @@ async function init() {
     // 起動後の重い補助処理は背景で継続し、表示を先に返す。
     if (!isChatStandalone) _scheduleStartupDatabaseViewTabsRepair();
     _hideStartupSplash();
+    if (!isStandaloneSurface) {
+      _runStartupBackground('team-profile-sync', _syncMyTeamProfile(roots));
+      _runStartupBackground('staff-registry-self-upsert', _primeStaffRegistrySelfUpsert());
+    }
     if (isChatStandalone) {
       if (typeof openRightPanelTab === 'function') openRightPanelTab('chat');
       if (typeof switchChatMode === 'function') switchChatMode('llm', { skipModePersist: true });

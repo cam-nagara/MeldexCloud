@@ -42,6 +42,7 @@
     return JSON.stringify((Array.isArray(items) ? items : []).map(item => [
       item?.path, item?.name, item?.type, item?.size, item?.modified, item?.created, item?.file_id,
       item?.linked, item?.display_icon, item?.feature_labels, item?.desktop_entry_identity, item?.children?.length,
+      item?.dropbox_sync_status,
     ]));
   }
 
@@ -544,6 +545,28 @@
             void _folderToolbarSyncTree([folderPath], () => false);
             return true;
           }
+          // 自タブの移動・貼り付け・作成・削除ですでに _folderItems（または移動中セット）へ反映済みの
+          // 変化（Dropbox longpoll の自己エコー）ではパネルもツリーも再読込しない。
+          if (typeof _folderItems !== 'undefined' && Array.isArray(_folderItems)
+              && !(delta.changedPaths && delta.changedPaths.length)) {
+            const norm = p => String(p || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+            const sameLoose = (a, b) => a === b || (!!a && !!b && (a.endsWith('/' + b) || b.endsWith('/' + a)));
+            const currentNorms = _folderItems.map(item => norm(item?.path)).filter(Boolean);
+            const pendingSet = typeof _folderPendingMovePaths !== 'undefined' && _folderPendingMovePaths instanceof Set
+              ? _folderPendingMovePaths : null;
+            const addedAlready = (delta.addedPaths || []).every(p => {
+              const target = norm(p);
+              return target && currentNorms.some(cur => sameLoose(cur, target));
+            });
+            const removedAlready = (delta.removedPaths || []).every(p => {
+              const target = norm(p);
+              if (!target) return true;
+              if (pendingSet && typeof _folderMembershipKey === 'function' && pendingSet.has(_folderMembershipKey(p))) return true;
+              return !currentNorms.some(cur => sameLoose(cur, target));
+            });
+            if (addedAlready && removedAlready) return true;
+          }
+          options = { ...options, treeFolders: [folderPath] };
         }
       } catch (error) {
         if (Number(error?.status || error?.httpStatus) === 429) throw error;

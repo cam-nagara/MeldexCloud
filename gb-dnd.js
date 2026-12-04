@@ -345,7 +345,7 @@ const MeldexDnD = (() => {
     return true;
   }
 
-  function hideDropIndicator(target) {
+  function hideDropIndicator(target, options = {}) {
     if (target && dropIndicatorTarget && target !== dropIndicatorTarget && !dropIndicatorTarget.contains(target)) return;
     pendingDefault = null;
     if (dropIndicator && !dropIndicator.hidden) {
@@ -354,7 +354,7 @@ const MeldexDnD = (() => {
       if (dragActive) dropIndicator.dataset.settled = '1';
     }
     dropIndicatorTarget = null;
-    hideDropHint();
+    if (!options.keepHint) hideDropHint();
   }
 
   function _applyPendingDefault() {

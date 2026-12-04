@@ -1,3 +1,6 @@
+  }
+}
+
 let draggedNode = null;
 let draggedNodes = null; // 複数選択D&D用
 let _treeClickScrollLock = 0; // ツリークリック中のスクロール復元抑止（参照カウント）
@@ -60,6 +63,48 @@ function clearTreeVisibleSelection() {
   if (typeof treeSelection !== 'undefined') treeSelection.clear();
   document.querySelectorAll('.tree-node-row.active').forEach(row => row.classList.remove('active'));
 }
+
+function _captureTreeClickSelection() {
+  const paths = new Set([...treeSelection.items].map(node => node._nodeData?.path).filter(Boolean));
+  window.GBOutlinerVirtualRender?.activeContainers().forEach(container => {
+    for (const path of container._virtualState?.selectedIds.values() || []) paths.add(path);
+  });
+  return { paths: [...paths], anchor: treeSelection._lastClickedPath };
+}
+
+function _restoreTreeClickSelection(snapshot) {
+  clearTreeVisibleSelection();
+  const pending = new Set(snapshot.paths);
+  let anchor = null;
+  document.querySelectorAll('.tree-node').forEach(node => {
+    const path = node._nodeData?.path;
+    if (pending.delete(path)) treeSelection.add(node);
+    if (path === snapshot.anchor) anchor = node;
+  });
+  const virtual = window.GBOutlinerVirtualRender;
+  for (const path of pending) virtual?.containerForPath(path)?._virtualState?.selectedIds.add(path);
+  treeSelection.lastClicked = anchor;
+  if (!anchor) treeSelection._lastClickedPath = snapshot.anchor;
+}
+
+document.addEventListener('click', event => {
+  const target = event.target;
+  if (!target?.closest?.('#tree-scroll-container') || event.button !== 0 || event.detail > 1
+      || target.closest('button, a, input, textarea, select, [contenteditable], .tree-toggle, .fav-item')) return;
+  const row = target.closest('.tree-node-row');
+  if (!row && !target.matches('#tree-scroll-container, #outliner-tree, .tree-children')) return;
+  const before = _captureTreeClickSelection();
+  if (!row && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+    clearTreeVisibleSelection();
+    treeSelection.lastClicked = null;
+  }
+  queueMicrotask(() => {
+    const after = _captureTreeClickSelection();
+    if (JSON.stringify(before.paths) !== JSON.stringify(after.paths)) {
+      historyPush('フォルダツリー: 選択を変更', () => _restoreTreeClickSelection(before), () => _restoreTreeClickSelection(after));
+    }
+  });
+}, true);
 
 function beginTreeVisibleSelection(options) {
   clearSidebarShortcutSelection();
@@ -853,48 +898,3 @@ async function _ensureLocksLoaded(options = {}) {
     }
     if (!_fileLockRefreshTimer) {
       _fileLockRefreshTimer = setInterval(() => {
-        _ensureLocksLoaded({ force: true })
-          .then(() => window.MeldexFileLockBadge?.refreshAll?.())
-          .catch(() => {});
-      }, 5 * 60 * 1000);
-    }
-    return _fileLockEntries;
-  })();
-  _fileLockLoadPromise = pending;
-  try { return await pending; }
-  finally { if (_fileLockLoadPromise === pending) _fileLockLoadPromise = null; }
-}
-function getLockedItems() { return { entries: _fileLockEntries.slice() }; }
-function _fileLockEntryForPath(path) {
-  if (isSystemLockedItem(path)) return { system: true, path, lock_reason: 'システム保護' };
-  const fid = typeof _pathToFileId === 'function' ? _pathToFileId(path) : '';
-  if (_fileLockLoaded || _fileLockEntries.length) return _fileLockEntryFromEntries(_fileLockEntries, path);
-  const legacy = _legacyLockedItems();
-  if (fid && legacy[fid]) return { path, file_id: fid };
-  return legacy[path] ? { path } : null;
-}
-function isItemLocked(path) {
-  return !!getItemDropboxProtectionLabel(path) || !!_fileLockEntryForPath(path);
-}
-function getItemDropboxProtectionLabel(path) {
-  if (window.isItemDropboxReadOnly?.(path)) return 'Dropboxで閲覧専用';
-  const lock = window.getItemDropboxLockInfo?.(path);
-  if (!lock?.is_locked || lock.is_lockholder) return '';
-  return lock.lockholder_name ? 'Dropboxで編集中: ' + lock.lockholder_name : 'Dropboxで編集中';
-}
-function getItemLockReason(path) {
-  const entry = _fileLockEntryForPath(path);
-  return String(entry?.lock_reason || '').trim();
-}
-
-function _fileLockHistorySnapshot(path) {
-  const entry = _fileLockEntryForPath(path);
-  if (!entry || entry.system) return null;
-  return {
-    path: entry.path || path,
-    file_id: entry.file_id || ((typeof _pathToFileId === 'function' && _pathToFileId(path)) || ''),
-    lock_reason: entry.lock_reason || entry.reason || '',
-  };
-}
-
-function _sameFileLockHistorySnapshot(a, b) {

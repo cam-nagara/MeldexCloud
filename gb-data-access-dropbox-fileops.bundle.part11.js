@@ -1,3 +1,110 @@
+              await Promise.all(Array.from({ length: Math.min(6, remaining.length) }, worker));
+              return stats;
+            })();
+            const destNamesPromise = !rejectConflict && typeof provider.listEntries === 'function'
+              ? provider.listEntries(destFolder).then(
+                rows => new Set((Array.isArray(rows) ? rows : []).map(r => String(r?.name || '').toLowerCase())),
+                () => null,
+              )
+              : Promise.resolve(null);
+            // Validate the target during journal staging. Every non-entry in
+            // this batch has the same destination and uses the same type read.
+            let destinationKind;
+            const readDestinationKind = typeof _databaseKind === 'function'
+              ? () => destinationKind ??= _databaseKind(provider, destFolder) : undefined;
+            const destinationChecks = statAll.then(stats => Promise.all(stats.map((stat, index) => {
+              if (!stat) return false;
+              return _rejectNonEntryIntoSheet(provider, destFolder, _normalizeFolderPath(items[index].path),
+                stat.kind === 'directory', readDestinationKind).then(() => true, () => false);
+            })), () => []);
+            const [snapshot, preStats, destTakenNames] = await Promise.all([
+              moveJournal.snapshot(provider, 'cloud-file-move', 512, batchWriteSession), statAll, destNamesPromise,
+            ]);
+            const allocateBatchConflictDest = async (entryName, isFile) => {
+              if (!destTakenNames) return (await _moveConflictName(provider, destFolder, entryName, isFile)).path;
+              const split = _splitNameAndExt(entryName);
+              const baseName = isFile ? split.stem : entryName;
+              const ext = isFile ? split.ext : '';
+              let candidateName = isFile ? (baseName + ext) : baseName;
+              if (!destTakenNames.has(candidateName.toLowerCase())) {
+                destTakenNames.add(candidateName.toLowerCase());
+                return _joinPath(destFolder, candidateName);
+              }
+              for (let counter = 1; counter < 10000; counter += 1) {
+                candidateName = `${baseName}_${String(counter).padStart(4, '0')}${ext}`;
+                if (!destTakenNames.has(candidateName.toLowerCase())) {
+                  destTakenNames.add(candidateName.toLowerCase());
+                  return _joinPath(destFolder, candidateName);
+                }
+              }
+              candidateName = `${baseName}_${Date.now()}${ext}`;
+              destTakenNames.add(candidateName.toLowerCase());
+              return _joinPath(destFolder, candidateName);
+            };
+            const previousById = new Map([...snapshot.prepared, ...snapshot.completed].map(row => [row.operation_id, row]));
+            const entries = [];
+            const itemOperationIds = [];
+            const freshStats = new Map();
+            for (let itemIndex = 0; itemIndex < items.length; itemIndex += 1) {
+              const item = items[itemIndex];
+              const sourcePath = _normalizeFolderPath(item?.path || '');
+              if (!sourcePath) throw new Error('移動元が指定されていません');
+              const explicitOperationId = String(item?.operation_id || '');
+              const previous = previousById.get(explicitOperationId);
+              if (previous) assertMoveReplay(previous, sourcePath);
+              const operationId = explicitOperationId || newMoveOperationId();
+              if (!/^[a-f0-9]{32}$/.test(operationId)) throw new Error('移動操作IDが不正です');
+              itemOperationIds[itemIndex] = operationId;
+              const fresh = previous ? null : preStats[itemIndex] !== undefined ? preStats[itemIndex]
+                : await statMovePath(provider, sourcePath);
+              if (!previous) freshStats.set(operationId, fresh);
+              const source = previous ? null : fresh || await _resolveEntryHandle(provider, sourcePath);
+              const kind = previous?.intent?.kind || source?.kind;
+              if (!kind) throw new Error('一括記録を作成する移動ではありません');
+              if (destFolder === _dirname(sourcePath)) continue;
+              const destination = previous?.intent?.destination
+                || (rejectConflict ? _joinPath(destFolder, _basename(sourcePath))
+                  : await allocateBatchConflictDest(_basename(sourcePath), kind === 'file'));
+              const providerId = String(fresh?.meta?.id || fresh?.meta?.provider_id || previous?.intent?.provider_id || '');
+              const providerRev = String(fresh?.meta?.rev || fresh?.meta?.revision || previous?.intent?.provider_rev || '');
+              if (!providerId) throw new Error('移動元のprovider identityを確認できません');
+              const expectedProviderId = String(item?.expected_provider_id || '').trim();
+              if (expectedProviderId && providerId !== expectedProviderId) {
+                preflightFailures.set(itemIndex, { status: 409, detail: sourceChanged });
+                continue;
+              }
+              const payload = { path: sourcePath, destination, kind, provider_id: providerId, provider_rev: providerRev, aftercare_completed: [] };
+              const aliasScope = previous?.intent?.alias_scope || (!previous && stageBatchTogether && canDeferMoveReferences(sourcePath, kind)
+                ? await alias.scopeForMove(provider, sourcePath, destination).catch(() => '') : '');
+              entries.push({ operationId, payload, itemIndex, intent: {
+                source: sourcePath, destination, kind, provider_id: providerId, provider_rev: providerRev,
+                aftercare_completed: [], ...(aliasScope ? { alias_scope: aliasScope } : {}),
+              } });
+            }
+            const preparedResult = entries.length
+              ? await moveJournal.prepareBatch(provider, 'cloud-file-move', entries, batchWriteSession)
+              : { prepared: new Map(), completed: new Map() };
+            batchJournalContext = {
+              entries, itemOperationIds, prepared: preparedResult.prepared, completed: preparedResult.completed,
+              freshStats, batchReceipts: new Map(),
+            };
+            if (typeof provider.movePathsBatch === 'function' && entries.length >= 2) {
+              const allowedInDestination = await destinationChecks;
+              const batchMoveCalls = [];
+              for (const entry of entries) {
+                if (preparedResult.completed.has(entry.operationId)) continue;
+                const { path: srcPath, destination: dstPath, kind: entryKind, provider_id: pid, provider_rev: prev } = entry.payload;
+                const fStat = freshStats.get(entry.operationId);
+                if (!fStat && !freshStats.has(entry.operationId)) continue;
+                if (!fStat) continue;
+                let eligible = allowedInDestination[entry.itemIndex] === true;
+                try {
+                  _rejectProductionStructureMutation(srcPath, '移動');
+                  if (window.MeldexProductionSchemaMigration?.isManagedEntryPath?.(srcPath)) eligible = false;
+                  if (entryKind === 'directory' && (destFolder === srcPath || destFolder.startsWith(srcPath + '/'))) eligible = false;
+                } catch (_) {
+                  eligible = false;
+                }
                 if (!eligible) continue;
                 batchMoveCalls.push({
                   operationId: entry.operationId,
@@ -791,110 +898,3 @@
           const entry = await _resolveEntryHandle(provider, trashPath);
           const meta = await _readJsonSafe(provider, metaPath, null);
           const originalPath = _normalizeFolderPath(meta?.original_path || '');
-          if (!entry || !originalPath) throw new Error('削除元情報を確認できないため完全削除できません');
-          const confirmationItems = [{
-            path: originalPath, kind: entry.kind === 'directory' ? 'folder' : 'file',
-            physicalPath: trashPath,
-          }];
-          const consumed = await _consumeCloudDeleteConfirmation(provider, body, confirmationItems, 'permanent');
-          const collected = await _collectCloudIdentityCandidates(
-            provider, trashPath, entry.kind, originalPath,
-            { includeCompletedImageClaims: true },
-          );
-          return { trash_path: trashPath, meta_path: metaPath, original_path: originalPath,
-            source_kind: entry.kind, confirmation_items: confirmationItems,
-            receipt: consumed.receipt, identity_claims: {
-              boundary: collected.boundary, target_path: collected.target_path, items: collected.items,
-            } };
-        },
-        steps: intent => [{ name: 'physical-delete', run: async () => {
-          const current = await _resolveEntryHandle(provider, intent.trash_path);
-          if (!current) return { ok: true, already_missing: true };
-          await window.MeldexCloudDeleteConfirmation.revalidateProviderDelete({
-            provider, receipt: intent.receipt, items: intent.confirmation_items,
-          });
-          await _removeEntry(provider, intent.trash_path);
-          return { ok: true };
-        } }, { name: 'identity-claims', run: () => (
-          _tombstoneCollectedCloudIdentities(intent.identity_claims, provider)
-        ) }],
-        result: () => ({ ok: true, trash_root: trashRoot.path }),
-      });
-      const warnings = [];
-      await _runPostMutationStep(warnings, 'trash-metadata', async () => {
-        if (await _pathExists(provider, metaPath)) await _removeEntry(provider, metaPath);
-      });
-      return { ...result, ..._resultWarnings(warnings) };
-    }
-
-    if (pathname === '/trash/empty' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      const requestedRoots = body?.trash_root
-        ? [await _resolveAllowedTrashRoot(body.trash_root)]
-        : await _allowedTrashRoots();
-      const seenPhysicalRoots = new Set();
-      const roots = requestedRoots.filter((root) => {
-        const key = String(root.physicalPath || root.path).toLowerCase();
-        if (seenPhysicalRoots.has(key)) return false;
-        seenPhysicalRoots.add(key);
-        return true;
-      });
-      const durable = window.MeldexCloudIdentityClaimAftercare?.durableDelete;
-      if (!durable) throw Object.assign(new Error('完全削除journalを利用できません'), { status: 503 });
-      try { return await durable(provider, {
-        operationId: body?.confirmationToken || body?.confirmation_token,
-        operation: 'empty-trash', payload: { trash_roots: roots.map(root => root.path) },
-        prepare: async () => {
-          const confirmationItems = [];
-          const entries = [];
-          for (const trashRoot of roots) {
-            const trash = await _resolveEntryHandle(provider, trashRoot.path);
-            if (!trash || trash.kind !== 'directory') continue;
-            for (const entry of await _listDirectoryEntries(provider, trashRoot.path)) {
-              if (entry.name.endsWith('._trash_meta.json')) continue;
-              const itemPath = _joinPath(trashRoot.path, entry.name);
-              const metaPath = itemPath + '._trash_meta.json';
-              const meta = await _readJsonSafe(provider, metaPath, null);
-              const originalPath = _normalizeFolderPath(meta?.original_path || '');
-              if (!originalPath) throw new Error('削除元情報を確認できない項目があるためゴミ箱を空にできません');
-              confirmationItems.push({ path: originalPath,
-                kind: entry.handle.kind === 'directory' ? 'folder' : 'file', physicalPath: itemPath });
-              const collected = await _collectCloudIdentityCandidates(
-                provider, itemPath, entry.handle.kind, originalPath,
-                { includeCompletedImageClaims: true },
-              );
-              entries.push({ trash_path: itemPath, meta_path: metaPath,
-                identity_claims: { boundary: collected.boundary,
-                  target_path: collected.target_path, items: collected.items } });
-            }
-          }
-          const consumed = confirmationItems.length
-            ? await _consumeCloudDeleteConfirmation(provider, body, confirmationItems, 'permanent') : null;
-          return { confirmation_items: confirmationItems, receipt: consumed?.receipt || null, entries };
-        },
-        steps: intent => intent.entries.flatMap((entry, index) => [{
-          name: `${index}:physical-delete`, run: async () => {
-            if (!(await _pathExists(provider, entry.trash_path))) return { ok: true, already_missing: true };
-            if (!intent.receipt) throw new Error('削除直前の確認情報がありません');
-            await window.MeldexCloudDeleteConfirmation.revalidateProviderDelete({
-              provider, receipt: intent.receipt,
-              items: intent.confirmation_items.filter(item => item.physicalPath === entry.trash_path),
-            });
-            await _removeEntry(provider, entry.trash_path);
-            return { ok: true };
-          },
-        }, { name: `${index}:identity-claims`, run: () => (
-          _tombstoneCollectedCloudIdentities(entry.identity_claims, provider)
-        ) }, { name: `${index}:trash-metadata`, run: async () => {
-          if (await _pathExists(provider, entry.meta_path)) await _removeEntry(provider, entry.meta_path);
-          return { ok: true };
-        } }]),
-        result: intent => ({ ok: true, removed: intent.entries.length,
-          trash_roots: roots.map(root => root.path) }),
-      }); } catch (cause) {
-        const error = new Error('ゴミ箱を完全に空にできませんでした（1件）');
-        error.code = 'trash_empty_partial_failure';
-        error.failures = [{ trash_root: '', name: '', error: cause?.message || String(cause) }];
-        throw error;
-      }
-    }

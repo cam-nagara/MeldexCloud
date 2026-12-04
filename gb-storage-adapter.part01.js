@@ -687,6 +687,7 @@
       this.kind = 'file';
       this.listedStats = listedStats;
       this.providerId = providerId;
+      this.revision = String(accessMeta?.revision || accessMeta?.rev || provider?._metaCache?.get?.(this.path)?.rev || '');
       const resolvedAccess = accessMeta || _extractDropboxAccessMeta(provider?._metaCache?.get?.(this.path));
       this.read_only = resolvedAccess.read_only;
       this.file_lock_info = resolvedAccess.file_lock_info;
@@ -1027,9 +1028,21 @@
       return this._cloneListEntries(cached.entries);
     }
 
-    _forgetListCache(relativePath) {
+    _forgetListCache(relativePath, options = null) {
       this._listCacheGeneration += 1;
       const normalized = _normalizeRelativePath(relativePath);
+      if (options?.directoryOnly) {
+        this._listCache.delete(normalized);
+        this._listInFlight.delete(normalized);
+        const where = key => {
+          try { return String(this._dropboxLocation(key)?.path || '').replace(/\/+$/, '').toLowerCase(); } catch { return ''; }
+        };
+        const target = where(normalized);
+        if (!target) return;
+        [...this._listCache.keys()].forEach((key) => { if (where(key) === target) this._listCache.delete(key); });
+        [...this._listInFlight.keys()].forEach((key) => { if (where(key) === target) this._listInFlight.delete(key); });
+        return;
+      }
       if (!normalized) {
         this._listCache.clear();
         this._listInFlight.clear();
@@ -1038,8 +1051,10 @@
       const parent = _dirname(normalized);
       this._listCache.delete(normalized);
       this._listInFlight.delete(normalized);
-      this._listCache.delete(parent);
-      this._listInFlight.delete(parent);
+      if (!options?.noParent) {
+        this._listCache.delete(parent);
+        this._listInFlight.delete(parent);
+      }
       const prefix = normalized + '/';
       [...this._listCache.keys()].forEach((key) => {
         if (key.startsWith(prefix)) this._listCache.delete(key);
@@ -1047,24 +1062,24 @@
       [...this._listInFlight.keys()].forEach((key) => {
         if (key.startsWith(prefix)) this._listInFlight.delete(key);
       });
-      this._forgetListCacheAliases(normalized);
+      this._forgetListCacheAliases(normalized, Boolean(options?.noParent));
     }
 
     // 同じフォルダを2つの書き方で指すことがある（保存先の相対パス「作品/話」と、ソースフォルダの印つきの
     // 「__dropbox_root__/…/作品/話」）。画面の操作の保存は印つき、一覧の読み込みは印なしで覚えるため、
     // 片方の書き方で捨てても、もう片方の覚え書きが残って古い一覧を返していた（2026-11-22 M-014）。
     // Dropbox 上の実際の場所で比べて、同じフォルダ・その親・配下の覚え書きをまとめて捨てる。
-    _forgetListCacheAliases(normalized) {
+    _forgetListCacheAliases(normalized, noParent = false) {
       let target = '';
       const where = key => {
         try { return String(this._dropboxLocation(key)?.path || '').replace(/\/+$/, '').toLowerCase(); } catch { return ''; }
       };
       target = where(normalized);
       if (!target) return;
-      const parent = target.includes('/') ? target.slice(0, target.lastIndexOf('/')) : '';
+      const parent = !noParent && target.includes('/') ? target.slice(0, target.lastIndexOf('/')) : '';
       const matches = key => {
         const location = where(key);
-        return !!location && (location === target || location === parent || location.startsWith(target + '/'));
+        return !!location && (location === target || (!!parent && location === parent) || location.startsWith(target + '/'));
       };
       [...this._listCache.keys()].forEach((key) => { if (matches(key)) this._listCache.delete(key); });
       [...this._listInFlight.keys()].forEach((key) => { if (matches(key)) this._listInFlight.delete(key); });
@@ -3021,11 +3036,12 @@
         allow_ownership_transfer: false,
       }, targetLocation);
       this._forgetMeta(source);
+      if (payload?.metadata?.['.tag'] === 'folder') this._forgetListCache(source, { noParent: true });
       // 移動元の親フォルダの一覧キャッシュも明示的に無効化する（移動先のみが無効化され、
-      // 移動元フォルダに最大3.5秒古い項目が残る問題の予防）
-      this._forgetListCache(_dirname(source));
+      // 移動元フォルダに最大3.5秒古い項目が残る問題の予防。兄弟サブフォルダの一覧は消さない）
+      this._forgetListCache(_dirname(source), { directoryOnly: true });
       this._rememberMeta(target, payload.metadata || null);
-      this._forgetListCache(_dirname(target));
+      this._forgetListCache(_dirname(target), { directoryOnly: true });
       return payload;
     }
 
@@ -3058,7 +3074,7 @@
         autorename: false,
       }, targetLocation);
       this._rememberMeta(target, payload.metadata || null);
-      this._forgetListCache(_dirname(target));
+      this._forgetListCache(_dirname(target), { directoryOnly: true });
       return payload;
     }
 
@@ -3185,10 +3201,11 @@
                 : item.target;
               if (isMove) {
                 this._forgetMeta(item.source);
-                this._forgetListCache(_dirname(item.source));
+                if (meta?.['.tag'] === 'folder') this._forgetListCache(item.source, { noParent: true });
+                this._forgetListCache(_dirname(item.source), { directoryOnly: true });
               }
               this._rememberMeta(actualTarget, meta);
-              this._forgetListCache(_dirname(actualTarget));
+              this._forgetListCache(_dirname(actualTarget), { directoryOnly: true });
               results[item.index] = {
                 ok: true,
                 metadata: meta,

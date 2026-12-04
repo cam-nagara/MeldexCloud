@@ -8,16 +8,16 @@
   function render() {
     return `
       <section class="gb-section gb-section--boxed" data-settings-view="web-clipper" data-e2e-id="settings-mobile-webclip">
-        <div class="gb-section-title">スマホからURLを送る</div>
+        <div class="gb-section-title">スマホ・iPadからWebクリップを保存</div>
         <div class="gb-section-desc">
-          Androidはホーム画面に追加したMeldexへの共有、iPhoneは共有メニューのショートカットからURLを送れます。
-          DropboxのWeb受信箱に保管し、PC版Meldexが起動中に本文・画像・取得できる動画を保存します。PC停止中の分は次回起動時に取得します。
+          スマホやiPadだけでも、ブックマークレットやSafariショートカット・共有からWebページの本文やURLをDropbox上のMeldexシートへ直接保存できます。
+          PC版Meldexを併用する場合は、DropboxのWeb受信箱へURLを送り、PC起動中に本文・画像・取得できる動画を取得することもできます。
         </div>
         <div class="gb-section-desc" style="margin-top:8px;">
-          PCにも登録したDropboxフォルダを送信先に選んでください。初期設定は1分ごとの確認で、この画面の「Web受信箱の取得」で周期変更・停止ができます。
-          ログインが必要なページや分割配信・DRM動画などは取得できない場合があります。
+          下のボタンから開く画面で、Safariショートカットやブックマークレットの初期設定と、保存先シートの選択ができます。
+          PC版のWeb受信箱を使う場合は、この画面の「Web受信箱の取得」で周期変更・停止ができます。
         </div>
-        <button type="button" class="gb-btn" data-webclip-inbox-open>Web受信箱を開く</button>
+        <button type="button" class="gb-btn" data-webclip-inbox-open>Web Clipper（クラウド・Web受信箱）を開く</button>
         <div class="gb-separator" style="margin:12px 0;"></div>
         <div class="gb-section-title">専用アプリ向けの共有保存用 owner端末</div>
         <div class="gb-section-desc">信頼済みの所有者端末から、5分で失効する一回限りQRを発行します。新端末はMeldexアプリ内の「端末登録QRを読み取る」からだけ読み取ります。</div>

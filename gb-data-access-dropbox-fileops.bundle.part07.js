@@ -1,3 +1,109 @@
+          const snapshot = await _readConflictSnapshot(provider, nextPath);
+          assertCurrent();
+          if (_resolvedConflictTombstone(snapshot.bytes)) continue;
+        } catch {}
+        assertCurrent();
+        total += 1;
+        if (items.length >= maxItems) continue;
+        const stats = entry.stats || await _fileStats(entry.handle).catch(() => ({ size: 0, modified: '' }));
+        const originalPath = _originalPathForConflict(nextPath);
+        items.push({
+          path: nextPath,
+          name: entry.name,
+          folder: _dirname(nextPath),
+          original_path: originalPath,
+          size: Number(stats.size || 0),
+          modified: stats.modified || '',
+        });
+      }
+    }
+
+    await walk('');
+    return { items, total, truncated: total > items.length || scanTruncated, scannedFiles, scannedDirs };
+  }
+
+  handlers.push(async ({ method, body, url, pathname, signal, headers, onBrowsePreview }) => {
+    if (pathname === '/cloud/space-usage' && method === 'GET') {
+      const provider = await _requirePwaProvider('read');
+      if (typeof provider.refreshSharedSpaceUsage !== 'function') return { ok: false, error: 'Dropbox 容量確認に未対応です' };
+      return provider.refreshSharedSpaceUsage();
+    }
+
+    if (pathname === '/cloud/conflicts' && method === 'GET') {
+      const provider = await _requirePwaProvider('read');
+      const result = await _findDropboxConflictedCopies(provider, url.searchParams.get('limit') || 50);
+      return {
+        ok: true,
+        count: result.total,
+        truncated: result.truncated,
+        scanned_files: result.scannedFiles,
+        scanned_dirs: result.scannedDirs,
+        items: result.items,
+      };
+    }
+
+    if (pathname === '/cloud/conflict-detail' && method === 'GET') {
+      const provider = await _requirePwaProvider('read');
+      const conflictPath = _normalizeFolderPath(url.searchParams.get('path') || '');
+      if (!conflictPath || !_isDropboxConflictName(_basename(conflictPath))) throw new Error('競合コピーのパスが不正です');
+      const originalPath = _originalPathForConflict(conflictPath);
+      if (!originalPath) throw new Error('元ファイルの推定に失敗しました');
+      const conflictEntry = await _resolveEntryHandle(provider, conflictPath);
+      if (!conflictEntry || conflictEntry.kind !== 'file') throw new Error(`競合コピーが見つかりません: ${conflictPath}`);
+      const originalEntry = await _resolveEntryHandle(provider, originalPath);
+      const conflictSnapshot = await _readConflictSnapshot(provider, conflictPath);
+      if (_resolvedConflictTombstone(conflictSnapshot.bytes)) throw new Error('この競合コピーは解消済みです');
+      const originalSnapshot = originalEntry?.kind === 'file' ? await _readConflictSnapshot(provider, originalPath) : null;
+      const conflictStats = await _fileStats(conflictEntry.handle).catch(() => ({ size: 0, modified: '' }));
+      const originalStats = originalEntry?.kind === 'file'
+        ? await _fileStats(originalEntry.handle).catch(() => ({ size: 0, modified: '' }))
+        : { size: 0, modified: '' };
+      const textLike = _isTextLikePath(conflictPath) && (!originalEntry || _isTextLikePath(originalPath));
+      const payload = {
+        ok: true,
+        text_like: textLike,
+        original: {
+          path: originalPath,
+          name: _basename(originalPath),
+          exists: originalEntry?.kind === 'file',
+          size: Number(originalStats.size || 0),
+          modified: originalStats.modified || '',
+          content: '',
+          truncated: false,
+          length: 0,
+          revision: originalSnapshot?.revision || '',
+          sha256: originalSnapshot?.sha256 || '',
+        },
+        conflict: {
+          path: conflictPath,
+          name: _basename(conflictPath),
+          exists: true,
+          size: Number(conflictStats.size || 0),
+          modified: conflictStats.modified || '',
+          content: '',
+          truncated: false,
+          length: 0,
+          revision: conflictSnapshot.revision,
+          sha256: conflictSnapshot.sha256,
+        },
+      };
+      if (textLike) {
+        const conflictPreview = _conflictSnapshotPreview(conflictSnapshot, 200000);
+        payload.conflict.content = conflictPreview.content;
+        payload.conflict.truncated = conflictPreview.truncated;
+        payload.conflict.length = conflictPreview.length;
+        if (originalEntry?.kind === 'file') {
+          const originalPreview = _conflictSnapshotPreview(originalSnapshot, 200000);
+          payload.original.content = originalPreview.content;
+          payload.original.truncated = originalPreview.truncated;
+          payload.original.length = originalPreview.length;
+        }
+      }
+      return payload;
+    }
+
+    if (pathname === '/cloud/conflict-resolve' && method === 'POST') {
+      const provider = await _requirePwaProvider('readwrite');
       const conflictPath = _normalizeFolderPath(body?.conflict_path || '');
       const action = String(body?.action || '');
       if (!conflictPath || !_isDropboxConflictName(_basename(conflictPath))) throw new Error('競合コピーのパスが不正です');
@@ -792,109 +898,3 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         }
       }
       if (entry && isNote) content = _preserveNoteTextFormat(content, currentContent);
-      if (entry && canonical(content) === canonical(currentContent)) {
-        // A committed write may have lost its response. Acknowledge the exact
-        // current snapshot without another upload or another history version.
-        await _prepareCloudFileEdit(provider, filePath, currentContent, currentContent, _versionActor(url, body), snapshot.etag, true);
-        return {
-          ok: true, unchanged: true,
-          ...await _fileIdentityAndRevision(provider, filePath, entry, snapshot.etag, null, currentContent),
-          ..._savedNoteMetadata(filePath, currentContent),
-          ...(body?.include_saved_content?{saved_content:currentContent}:{}),
-        };
-      }
-      if (entry && expectedEtag && expectedEtag !== snapshot.etag) {
-        let baselineMatches = false;
-        if (docIdentityFmt === 'note' && typeof body?.base_content === 'string') {
-          const id = window.MeldexDocumentIdentity.readDocumentId(currentContent, 'note');
-          const baseline = id ? window.MeldexDocumentIdentity.ensureDocumentIdForOverwrite(body.base_content, 'note', id).text : body.base_content;
-          baselineMatches = canonical(baseline) === canonical(currentContent);
-        }
-        if (!baselineMatches) _throwEtagConflict(filePath, expectedEtag, snapshot.etag);
-        commitEtag = snapshot.etag;
-      }
-      const history = await _prepareCloudFileEdit(
-        provider, filePath, currentContent, content, _versionActor(url, body), commitEtag, !!entry,
-      );
-      let writeMeta;
-      try {
-        if (typeof provider.uploadBytesConditional !== 'function') {
-          const error = new Error('この保存先は厳密なrevision条件付き保存に対応していません');
-          error.status = 503; error.code = 'strict_cas_unavailable'; error.meldexCode = 'strict_cas_unavailable';
-          throw error;
-        }
-        writeMeta = await provider.uploadBytesConditional(
-          filePath,
-          new TextEncoder().encode(content),
-          entry ? commitEtag : null,
-        );
-      } catch (error) {
-        const uncertain = error?.isTimeout || error?.name === 'AbortError' || Number(error?.status) >= 500
-          || (error?.name === 'TypeError' && /fetch|network|load/i.test(error.message || ''));
-        // A lost upload ACK is not proof of an aborted write. Keep its durable
-        // intent so the next identical-content confirmation can reconcile it.
-        if (!uncertain) await _abortCloudFileEdit(history);
-        throw error;
-      }
-      const etag = await _fileEtag(provider, filePath, null, writeMeta);
-      rememberSavedRevContent(etag, content);
-      const historySyncPending = await _commitCloudFileEdit(history, etag);
-      return {
-        ok: true,
-        ...await _fileIdentityAndRevision(provider, filePath, null, etag, writeMeta, content),
-        ..._savedNoteMetadata(filePath, content),
-        ...(body?.include_saved_content?{saved_content:content}:{}),
-        history_recorded: !historySyncPending,
-        history_sync_pending: historySyncPending,
-      };
-    }
-
-    if (pathname === '/upload-file' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      const imageAftercare = window.MeldexCreatedImageIdentityAftercare;
-      if (!imageAftercare?.prepare || !imageAftercare?.record
-          || !imageAftercare?.cancel || !imageAftercare?.drainPrepared) {
-        throw new Error('Cloud画像identity aftercareが読み込まれていません');
-      }
-      // 調査用の記録（取り込み中だけ）。段階ごとの時間を処理パネルの詳しい結果へ載せる。
-      const stages = window.MeldexIntakeTrace?.fileStages?.(String(body?.filename || body?.name || 'ファイル').split(/[\\/]/).pop());
-      stages?.mark('受け付けと保存前の確認');
-      const binaryUpload = typeof Blob !== 'undefined' && body?.binary instanceof Blob;
-      const uploadBytes = binaryUpload
-        ? new Uint8Array(await body.binary.arrayBuffer()) : _decodeUploadData(body?.data || '');
-      const embeddedSources = new Set([
-        'note-drop', 'note-paste', 'note-standalone-drop',
-        'board-drop', 'board-background', 'board-image-link', 'callout-icon',
-      ]);
-      const requestedDir = _normalizeFolderPath(url.searchParams.get('path') || body?.dir || '');
-      const targetDir = embeddedSources.has(String(body?.source || '')) ? 'Meldexファイル' : requestedDir;
-      const [drainedIdentity] = await Promise.all([
-        /\.(?:apng|jpe?g|png|webp)$/i.test(String(body?.filename || body?.name || ''))
-          ? imageAftercare.drainPrepared(provider, null, '', { waitMs: binaryUpload ? 0 : 3000, bytes: uploadBytes })
-          : {},
-        targetDir === 'Meldexファイル' ? _directoryHandle(provider, targetDir, true) : null,
-      ]);
-      stages?.mark('前の取り込みの後片付け',
-        `溜まっていた${drainedIdentity.scanned || 0}件・進めた${drainedIdentity.completed || 0}件・進められなかった${drainedIdentity.blocked || 0}件`
-        + (drainedIdentity.deferred ? '・残りは裏で続行' : ''));
-      const rawName = String(body?.filename || body?.name || 'file').split(/[\\/]/).pop();
-      const fileName = _validateItemName(rawName || 'file', 'filename');
-      const reservations = uploadNameReservations.get(provider) || new Set();
-      uploadNameReservations.set(provider, reservations);
-      const targetName = await _uniqueUploadName(provider, targetDir, fileName, reservations);
-      const targetPath = _joinPath(targetDir, targetName);
-      try {
-      await window.MeldexFileLockStore?.requireUnlocked?.(provider, targetPath, { action: 'upload' });
-      const createOnlyUpload = binaryUpload && typeof provider.uploadBytesConditional === 'function';
-      const write = () => createOnlyUpload
-        ? provider.uploadBytesConditional(targetPath, uploadBytes, null) : _writeBytes(provider, targetPath, uploadBytes);
-      stages?.mark('保存先と名前の確認', targetName !== fileName ? `同名があるため ${targetName}` : '');
-      if (_isProductionFolderNotePath(targetPath)) {
-        throw new Error('制作管理の列定義ファイルは汎用アップロードから変更できません');
-      }
-      if (_productionReservedEntryProperties(targetPath).length && /\.md$/i.test(targetPath)) {
-        _rejectProductionLegacyEntryContent(targetPath, new TextDecoder().decode(uploadBytes));
-      }
-      let identity = null;
-      if (/\.(?:apng|jpe?g|png|webp)$/i.test(targetPath)) {
-        const prepared = await imageAftercare.prepare(provider, targetPath, uploadBytes, {

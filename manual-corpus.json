@@ -1,9 +1,9 @@
 {
   "type": "meldex-manual-corpus",
   "schema_version": 1,
-  "manual_version": "0.7.1172",
+  "manual_version": "0.7.1175",
   "manual_url": "https://cam-nagara.github.io/MeldexCloud/manual.html",
-  "source_digest": "00db5bff0320f86cfc35f103f3f942a947fd9e5f2079aa5a4e2600307c246889",
+  "source_digest": "b7a6d3a42a0020f3224e2a11c08ccf3c1f1a5d4d8b2285d26cf6fda37ebb14f1",
   "document_count": 204,
   "chunk_count": 2015,
   "documents": [
@@ -270,7 +270,7 @@
       "path": "03_設定と連携/Chrome拡張機能の設定.md",
       "title": "Chrome拡張機能（Web Clipper）の設定",
       "category": "設定・外部連携",
-      "source_sha256": "c050279d51d4f1048fd0e1eda7a80cb518a5521ce1aadb5b60c981aa3d1cd3b0",
+      "source_sha256": "4df8a09359d89998b3075427dfbe98808cc0cf16eadad7ef576b633d407501bb",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/Chrome%E6%8B%A1%E5%BC%B5%E6%A9%9F%E8%83%BD%E3%81%AE%E8%A8%AD%E5%AE%9A.md"
     },
     {
@@ -340,7 +340,7 @@
       "path": "03_設定と連携/スマホ・タブレットからの利用.md",
       "title": "スマホ・タブレットからの利用",
       "category": "共有・データ管理",
-      "source_sha256": "bdcf692b584fbf3eacd82f4523441c6ed6c13100eefff8dd467ce25a3ba93c12",
+      "source_sha256": "85425e3add38292489eb61169e02b0e0c67389b5c06ba78761af8d935f3fd06b",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/%E3%82%B9%E3%83%9E%E3%83%9B%E3%83%BB%E3%82%BF%E3%83%96%E3%83%AC%E3%83%83%E3%83%88%E3%81%8B%E3%82%89%E3%81%AE%E5%88%A9%E7%94%A8.md"
     },
     {
@@ -10838,14 +10838,14 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/Chrome%E6%8B%A1%E5%BC%B5%E6%A9%9F%E8%83%BD%E3%81%AE%E8%A8%AD%E5%AE%9A.md&section=_9"
     },
     {
-      "id": "manual-chunk-e0b5d5404525a0e9",
+      "id": "manual-chunk-a146f6d631d2d953",
       "path": "03_設定と連携/Chrome拡張機能の設定.md",
       "title": "Chrome拡張機能（Web Clipper）の設定",
       "category": "設定・外部連携",
-      "heading": "Android・iPhoneからURLを送り、PCで取得する",
-      "anchor": "androidiphoneurlpc",
-      "text": "設定のWebクリップ → Web ClipperからWeb受信箱を開くを押します。スマホで同じCloud版の受信箱を開き、Dropboxへ接続してください。送信先には、PC版Meldexにも登録してあるDropboxフォルダを選びます。スマホへ専用アプリを配布したり、署名したりする必要はありません。\nAndroid: Cloud版MeldexをChromeのメニューからアプリとしてインストールします。保存したいページの共有でMeldex BETAを選び、受信箱のWeb受信箱へ送るを押します。共有先が更新されない場合は、保留中のメモやURLを送信済みであることを確認し、Cloud版を更新してからインストールし直してください。\niPhone: 「ショートカット」でMeldexに保存を作り、共有シートに表示をON、入力の種類をURLにします。「URLエンコード」で「ショートカットの入力」をエンコードし、「テキスト」に受信箱画面のショートカットの送信先URLとエンコード済みURLの変数をつなぎ、「URLを開く」に渡します。Chromeなどの共有からMeldexに保存を選ぶと受信箱が開きます。初回はDropboxへ接続し、Web受信箱へ送るを押してください。\nURLを直接貼り付けて送信することもできます。受信箱に保存しましたと表示されれば、スマホの画面を閉じても要求はDropboxに残ります。通信に失敗した場合は、同じ画面を開き直して再送できます。\nPC版Meldexは起動時と既定1分ごとに未取得URLを確認し、Web Clipperへ本文・画像・直接取得できる動画を保存します。PC停止中・スリープ中の分は、次回起動・復帰後に取得します。取得に失敗したURLは再試行し、取得済みのURLを重複保存しません。周期変更・一時停止はWeb Clipper → Web受信箱の取得の時計アイコンから設定し、チェックアイコンで保存します。複数のPCを使う場合は、取得を担当する1台だけで定期実行をONにしてください。\nスマホ側では取得結果を確認から、取得済み・再試行待ち・一部メディア未取得を確認できます。PCにもDropboxアプリの同期設定が必要です。送信先の受信箱がPC側へ同期されていない場合や、そのフォルダがPC版Meldexへ登録されていない場合は取得されません。\nPCの進捗表示には、実際にURLを取得する処理とその結果・失敗が表示されます。受信がない定期確認では通知しません。この確認自体はLLMを呼び出しません。\n取得するのはURL先の公開ページです。スマホのログイン状態は引き継ぎません。ログイン必須ページ、JavaScriptを実行しないと本文が現れないページ、分割配信・DRM動画などは取得できない場合があります。",
-      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/Chrome%E6%8B%A1%E5%BC%B5%E6%A9%9F%E8%83%BD%E3%81%AE%E8%A8%AD%E5%AE%9A.md&section=androidiphoneurlpc"
+      "heading": "Android・iPhone・iPadから保存する（クラウド直接保存／PC受信箱）",
+      "anchor": "androidiphoneipadpc",
+      "text": "設定のWebクリップ → Web ClipperからWeb Clipper（クラウド・Web受信箱）を開くを押します。スマホやiPadで同じCloud版の画面を開き、Dropboxへ接続してください。スマホへ専用アプリを配布したり、署名したりする必要はありません。\nスマホ・iPadだけでシートへ直接保存する場合（PC不要）: 画面内の案内に従ってSafariショートカットまたはブックマークレットを設定し、取り込んだ記事本文・選択テキスト・URLを シートに保存 からDropbox上の任意のシートへ直接保存できます。詳しい手順は スマホ・タブレットからの利用 を参照してください。\nPC版Meldexで後から画像・動画ファイルまで取得する場合（Web受信箱）: 送信先にPC版Meldexにも登録してあるDropboxフォルダを選び、Web受信箱へ送る を押します。\nAndroid: Cloud版MeldexをChromeのメニューからアプリとしてインストールします。保存したいページの共有でMeldex BETAを選び、シートに保存 または受信箱の Web受信箱へ送る を押します。共有先が更新されない場合は、保留中のメモやURLを送信済みであることを確認し、Cloud版を更新してからインストールし直してください。\niPhone: 「ショートカット」でMeldexに保存を作り、共有シートに表示をON、入力の種類をURLにします。「URLエンコード」で「ショートカットの入力」をエンコードし、「テキスト」に受信箱画面のショートカットの送信先URLとエンコード済みURLの変数をつなぎ、「URLを開く」に渡します。Chromeなどの共有からMeldexに保存を選ぶと受信箱が開きます。初回はDropboxへ接続し、Web受信箱へ送るを押してください。\nURLを直接貼り付けて送信することもできます。受信箱に保存しましたと表示されれば、スマホの画面を閉じても要求はDropboxに残ります。通信に失敗した場合は、同じ画面を開き直して再送できます。\nPC版Meldexは起動時と既定1分ごとに未取得URLを確認し、Web Clipperへ本文・画像・直接取得できる動画を保存します。PC停止中・スリープ中の分は、次回起動・復帰後に取得します。取得に失敗したURLは再試行し、取得済みのURLを重複保存しません。周期変更・一時停止はWeb Clipper → Web受信箱の取得の時計アイコンから設定し、チェックアイコンで保存します。複数のPCを使う場合は、取得を担当する1台だけで定期実行をONにしてください。\nスマホ側では取得結果を確認から、取得済み・再試行待ち・一部メディア未取得を確認できます。PCにもDropboxアプリの同期設定が必要です。送信先の受信箱がPC側へ同期されていない場合や、そのフォルダがPC版Meldexへ登録されていない場合は取得されません。\nPCの進捗表示には、実際にURLを取得する処理とその結果・失敗が表示されます。受信がない定期確認では通知しません。この確認自体はLLMを呼び出しません。\n取得するのはURL先の公開ページです。スマホのログイン状態は引き継ぎません。ログイン必須ページ、JavaScriptを実行しないと本文が現れないページ、分割配信・DRM動画などは取得できない場合があります。",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/Chrome%E6%8B%A1%E5%BC%B5%E6%A9%9F%E8%83%BD%E3%81%AE%E8%A8%AD%E5%AE%9A.md&section=androidiphoneipadpc"
     },
     {
       "id": "manual-chunk-1d2b5900263e9d6a",
@@ -12758,14 +12758,14 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/%E3%82%B9%E3%83%9E%E3%83%9B%E3%83%BB%E3%82%BF%E3%83%96%E3%83%AC%E3%83%83%E3%83%88%E3%81%8B%E3%82%89%E3%81%AE%E5%88%A9%E7%94%A8.md&section=android"
     },
     {
-      "id": "manual-chunk-da2d2eb15e0cfe1e",
+      "id": "manual-chunk-eb379bc2f687dd5f",
       "path": "03_設定と連携/スマホ・タブレットからの利用.md",
       "title": "スマホ・タブレットからの利用",
       "category": "共有・データ管理",
-      "heading": "ネイティブ版Web Clipperの公開状況",
-      "anchor": "web-clipper",
-      "text": "iPhone／iPad／Android用のネイティブWeb Clipperは初期実装済みですが、署名済みアプリとストア配布はまだありません。配布ページにダウンロード先が無い状態では利用できません。\n現在は、次の方法を使ってください。\nAndroidなど共有先対応の環境では、ホーム画面へ追加したクイックメモへ共有する\niPhone／iPadで共有先にMeldexが出ない場合は、URLや本文をコピーしてクイックメモへ貼り付ける\nPCでは Chrome拡張機能（Web Clipper）の設定 を使う",
-      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/%E3%82%B9%E3%83%9E%E3%83%9B%E3%83%BB%E3%82%BF%E3%83%96%E3%83%AC%E3%83%83%E3%83%88%E3%81%8B%E3%82%89%E3%81%AE%E5%88%A9%E7%94%A8.md&section=web-clipper"
+      "heading": "スマホ・iPadだけでWebページをシートに保存する（クラウドWeb Clipper）",
+      "anchor": "ipadwebweb-clipper",
+      "text": "スマホやiPadだけのクラウド版ユーザーでも、PCを使わずにWebページの本文・選択テキスト・URL・サムネイル画像情報をDropbox上のMeldexのシートへ保存できます。\n準備と保存の基本手順:\nMeldex Cloudの 設定 → Webクリップ → Web Clipper を開く\nWeb Clipper（クラウド・Web受信箱）を開く をタップする\n初回のみ、画面下部の案内を開いて次のいずれかを設定する\n- iPhone / iPad（Safari）: iPhone・iPadでページ全文をシートに保存する（Safariショートカット・PC不要） を開き、Safariショートカット用スクリプトをコピー をタップして「ショートカット」アプリへ貼り付ける（アクション「WebページでJavaScriptを実行」→「URLを開く」の2手順）\n- Android / iPad / 各ブラウザ共通: ブックマークレットでシートに保存する を開き、ブックマークレットをコピー をタップしてブラウザのお気に入りURLに登録する\n保存したいWebページを開き、Safariの共有メニューから作成したショートカットを選ぶか、登録したブックマークレットを実行する\n開いたWeb Clipper画面で 保存形式（記事／選択テキスト／ブックマーク）と 保存先シート、タグ、メモ を確認する\nシートに保存 をタップする\n既定では選択中のDropboxフォルダ内の Web Clipper / Webクリップ シートへ保存されます。シート一覧を読み込む、フォルダ・シートを選ぶ、または 新規シートを作成... から任意のシートへ保存できます。通常フォルダを選んだ場合は、その中に Webクリップ シートを作成します。\niPhone／iPadの専用ネイティブアプリ版Web Clipperは初期実装済みですが、ストア配布前のため上記のショートカットまたはブックマークレットを利用してください。\nPC版Meldexを併用している場合は、同じ画面の下部にある Web受信箱へ送る からURLを送り、PC起動中に動画やページ内画像ファイルまで含めて取得することもできます。詳しくは Chrome拡張機能（Web Clipper）の設定 を参照してください。",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/%E3%82%B9%E3%83%9E%E3%83%9B%E3%83%BB%E3%82%BF%E3%83%96%E3%83%AC%E3%83%83%E3%83%88%E3%81%8B%E3%82%89%E3%81%AE%E5%88%A9%E7%94%A8.md&section=ipadwebweb-clipper"
     },
     {
       "id": "manual-chunk-913f26888ae145b8",

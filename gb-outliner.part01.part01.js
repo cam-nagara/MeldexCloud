@@ -389,6 +389,9 @@ function _outlinerDeferUntilInlineRenameEnds(kind, opts) {
 
 async function loadOutliner(options) {
   const opts = options && typeof options === 'object' ? options : {};
+  if (typeof _outlinerInMemorySyncedFolders !== 'undefined' && _outlinerInMemorySyncedFolders?.clear) {
+    _outlinerInMemorySyncedFolders.clear();
+  }
   if (!opts.ignoreInlineRename && _outlinerInlineRenameActive()) return _outlinerDeferUntilInlineRenameEnds('load', opts);
   const perfStartedAt = _outlinerNowMs();
   if (!opts.force && opts.coalesce && _outlinerLoadInFlight) {
@@ -899,6 +902,48 @@ function clearTreeVisibleSelection() {
   if (typeof treeSelection !== 'undefined') treeSelection.clear();
   document.querySelectorAll('.tree-node-row.active').forEach(row => row.classList.remove('active'));
 }
+
+function _captureTreeClickSelection() {
+  const paths = new Set([...treeSelection.items].map(node => node._nodeData?.path).filter(Boolean));
+  window.GBOutlinerVirtualRender?.activeContainers().forEach(container => {
+    for (const path of container._virtualState?.selectedIds.values() || []) paths.add(path);
+  });
+  return { paths: [...paths], anchor: treeSelection._lastClickedPath };
+}
+
+function _restoreTreeClickSelection(snapshot) {
+  clearTreeVisibleSelection();
+  const pending = new Set(snapshot.paths);
+  let anchor = null;
+  document.querySelectorAll('.tree-node').forEach(node => {
+    const path = node._nodeData?.path;
+    if (pending.delete(path)) treeSelection.add(node);
+    if (path === snapshot.anchor) anchor = node;
+  });
+  const virtual = window.GBOutlinerVirtualRender;
+  for (const path of pending) virtual?.containerForPath(path)?._virtualState?.selectedIds.add(path);
+  treeSelection.lastClicked = anchor;
+  if (!anchor) treeSelection._lastClickedPath = snapshot.anchor;
+}
+
+document.addEventListener('click', event => {
+  const target = event.target;
+  if (!target?.closest?.('#tree-scroll-container') || event.button !== 0 || event.detail > 1
+      || target.closest('button, a, input, textarea, select, [contenteditable], .tree-toggle, .fav-item')) return;
+  const row = target.closest('.tree-node-row');
+  if (!row && !target.matches('#tree-scroll-container, #outliner-tree, .tree-children')) return;
+  const before = _captureTreeClickSelection();
+  if (!row && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+    clearTreeVisibleSelection();
+    treeSelection.lastClicked = null;
+  }
+  queueMicrotask(() => {
+    const after = _captureTreeClickSelection();
+    if (JSON.stringify(before.paths) !== JSON.stringify(after.paths)) {
+      historyPush('フォルダツリー: 選択を変更', () => _restoreTreeClickSelection(before), () => _restoreTreeClickSelection(after));
+    }
+  });
+}, true);
 
 function beginTreeVisibleSelection(options) {
   clearSidebarShortcutSelection();

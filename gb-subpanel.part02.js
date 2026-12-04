@@ -611,6 +611,7 @@
 
   async function open(target, options) {
     const opts = options || {};
+    if (!opts.selectionIsCurrent && typeof _folderCancelSelectionSubpanel === 'function') _folderCancelSelectionSubpanel();
     const seq = ++_opSeq;
     _restoreTabsFromLayout();
     // 対象の種類・実在確認の通信を先に始め、右レールを開く描き直しと並行させる
@@ -633,7 +634,7 @@
       const fallbackPath = (target && typeof target === 'object') ? String(target.path || '') : String(target || '');
       entry = { type: 'unsupported', path: fallbackPath, label: _basename(fallbackPath), state: {} };
     }
-    if (seq !== _opSeq) return false; // 読込中に別対象が選択された
+    if (seq !== _opSeq || (opts.selectionIsCurrent && !opts.selectionIsCurrent())) return false;
     if (entry.external) return false; // 外部URL/mailto/tel等は呼び出し元の既存ルールに委ねる
     if (!entry.path) return false;
     const mobile = _isMobileDrawerEnabled();
@@ -681,7 +682,7 @@
       _renderStrip();
       _persistTabs();
       return true;
-    });
+    }, opts.selectionIsCurrent);
     if (!transitioned) {
       // 保存を確認できずに切り替えられなかった時は、追加しただけのタブを残さない。
       if (added && tab.id !== _activeId) _tabs = _tabs.filter(item => item !== tab);

@@ -1,3 +1,109 @@
+    if (await _legacyVersionPathIsReused(provider, oldPath, providerId)) continue;
+    accepted.add(oldPath);
+  }
+  return accepted;
+}
+
+function _matchesPendingMoveVersion(payload, pendingPaths) {
+  return pendingPaths.size > 0 && payload?.object_type === 'text-file' && !payload.target_provider_id
+    && pendingPaths.has(_normalizeFolderPath(payload.original_relative_path || ''));
+}
+
+async function _legacyVersionPathIsReused(provider, path, providerId) {
+  return !!providerId && !!await window.MeldexCloudPathAlias?.hasDifferentIdentity?.(provider, path, providerId);
+}
+
+async function _saveFileVersion(provider, path, options) {
+  const normalized = _normalizeFolderPath(path);
+  const pointMetadata = _restorePointMetadata(options?.label || '', !!options?.auto, options?.metadata);
+  if (!_shouldCreateRestorePoint(options?.label || '', !!options?.auto, options?.metadata)) {
+    return { ok: true, skipped: true, reason: 'ordinary_write' };
+  }
+  const readIdentity = typeof provider.readBytesIdentityFresh === 'function';
+  if (!readIdentity && (await _resolveEntryHandle(provider, normalized))?.kind !== 'file') {
+    throw new Error(`ファイルが見つかりません: ${normalized}`);
+  }
+  const textFile = _isTextLikePath(normalized);
+  const versionName = _fileVersionName(normalized, options || {});
+  const adapter = await _managementAdapterForProvider(provider, window.MeldexSystemStorage.SystemStorageKind.VERSIONS, normalized);
+  const expectedRevision = String(options?.expectedRevision || '');
+  const snapshot = readIdentity
+    ? await provider.readBytesIdentityFresh(normalized, { reuseVerifiedDownload: true }) : null;
+  const subject = String(snapshot?.provider_id || '');
+  const revisionOf = value => String(value?.revision || value?.rev || value?.etag || '');
+  const before = !snapshot && expectedRevision ? await provider.getMetadata(normalized) : snapshot;
+  const content = textFile ? (snapshot ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(snapshot.bytes)
+    : await provider.readText(normalized)) : '';
+  const binary = textFile ? {} : (snapshot ? _versionBytesBase64(snapshot.bytes) : await _versionFileBase64(provider, normalized));
+  const after = !snapshot && expectedRevision ? await provider.getMetadata(normalized) : snapshot;
+  if ((expectedRevision && (revisionOf(before) !== expectedRevision || revisionOf(after) !== expectedRevision))
+      || (options?.expectedProviderId && subject !== options.expectedProviderId)) {
+    throw Object.assign(new Error('Version保存中にCloudファイルが変更されました'), { status: 409 });
+  }
+  const payload = {
+    object_type: 'text-file',
+    original_relative_path: normalized,
+    ...(subject ? { target_provider_id: subject } : {}),
+    version_name: versionName,
+    content,
+    ...binary,
+    annotation_snapshot: await _captureVersionAnnotations(provider, normalized),
+    auto: !!options?.auto,
+    label: String(options?.label || ''),
+    file_kind: _historyFileKind(normalized, content),
+    created_at: _nowIso(),
+    deleted_at: '',
+    ...pointMetadata,
+  };
+  let documentId = `file-${_fnvFileId(subject || normalized)}-${_fnvFileId(versionName)}`;
+  if (pointMetadata.restore_point_kind === 'periodic') {
+    payload.content_hash = _contentHistoryHash((textFile ? content : binary.content_base64) + JSON.stringify(payload.annotation_snapshot));
+    await _awaitPendingEditFinalizations();
+    const rows = await adapter.listDocuments(window.MeldexSystemStorage.SystemStorageKind.VERSIONS);
+    const matching = rows.filter(row => {
+      const value = row.payload || {};
+      if (!_matchesFileVersionSubject(value, normalized, subject) || value.deleted_at) return false;
+      const sameBucket = value.schedule_id === payload.schedule_id
+        && value.schedule_bucket_id === payload.schedule_bucket_id;
+      return sameBucket || value.content_hash === payload.content_hash;
+    });
+    const existing = matching.find(row => row.payload.target_provider_id) || matching[0];
+    if (existing && (existing.payload.target_provider_id || !await _legacyVersionPathIsReused(provider, normalized, subject))) {
+      return { ok: true, skipped: true, reason: 'unchanged_or_duplicate', version: existing.payload?.version_name || '' };
+    }
+    if (payload.schedule_id && payload.schedule_bucket_id) {
+      documentId = `file-${_fnvFileId(subject || normalized)}-periodic-${_fnvFileId(`${payload.schedule_id}:${payload.schedule_bucket_id}`)}`;
+    }
+  }
+  try {
+    await adapter.save(window.MeldexSystemStorage.SystemStorageKind.VERSIONS, documentId, payload, { expectedRevision: null });
+  } catch (error) {
+    if (pointMetadata.restore_point_kind === 'periodic' && (error?.status === 409 || error?.code === 'revision_conflict')) {
+      return { ok: true, skipped: true, reason: 'duplicate_schedule_bucket' };
+    }
+    throw error;
+  }
+  return { ok: true, version: versionName };
+}
+
+async function _listFileVersions(provider, path, options = {}) {
+  const normalized = _normalizeFolderPath(path);
+  const target = await _resolveCloudVersionTarget(provider, normalized);
+  const subject = target.providerId || await _fileVersionSubject(provider, target.effectivePath);
+  const missing = subject === null ? (await _resolveEntryHandle(provider, target.effectivePath))?.kind !== 'file' : !subject;
+  if (missing) throw Object.assign(new Error(`ファイルが見つかりません: ${normalized}`), { status: 404, code: 'file_missing' });
+  const adapter = await _managementAdapterForProvider(provider, window.MeldexSystemStorage.SystemStorageKind.VERSIONS, target.effectivePath);
+  await _awaitPendingEditFinalizations();
+  const entries = options.records || await adapter.listDocuments(window.MeldexSystemStorage.SystemStorageKind.VERSIONS);
+  if (typeof options.onManagementRecords === 'function') options.onManagementRecords(entries);
+  const pendingPaths = await _pendingMoveVersionPaths(provider, target.effectivePath, subject);
+  const matching = entries.filter(({ payload }) => !payload.deleted_at
+    && (_matchesFileVersionSubject(payload, target.effectivePath, subject) || _matchesPendingMoveVersion(payload, pendingPaths)));
+  const legacyFiles = (await _listEntriesSafe(provider, _fileVersionDir(target.effectivePath)))
+    .filter(entry => entry.handle.kind === 'file')
+    .map(entry => ({ entry, info: _fileVersionInfoFromName(entry.name) }))
+    .filter(({ info }) => info.created);
+  // Preserve path-only history when the alias ledger proves the name now
   // belongs to another file. A regular stable-ID list avoids an alias read.
   const legacyPathReused = (legacyFiles.length > 0 || matching.some(({ payload }) => !payload.target_provider_id))
     && await _legacyVersionPathIsReused(provider, target.effectivePath, subject);
@@ -792,109 +898,3 @@ async function _listFolderVersions(provider, folderPath) {
         }
         if (!_isDropboxConflictName(entry.name)) continue;
         try {
-          const snapshot = await _readConflictSnapshot(provider, nextPath);
-          assertCurrent();
-          if (_resolvedConflictTombstone(snapshot.bytes)) continue;
-        } catch {}
-        assertCurrent();
-        total += 1;
-        if (items.length >= maxItems) continue;
-        const stats = entry.stats || await _fileStats(entry.handle).catch(() => ({ size: 0, modified: '' }));
-        const originalPath = _originalPathForConflict(nextPath);
-        items.push({
-          path: nextPath,
-          name: entry.name,
-          folder: _dirname(nextPath),
-          original_path: originalPath,
-          size: Number(stats.size || 0),
-          modified: stats.modified || '',
-        });
-      }
-    }
-
-    await walk('');
-    return { items, total, truncated: total > items.length || scanTruncated, scannedFiles, scannedDirs };
-  }
-
-  handlers.push(async ({ method, body, url, pathname, signal, headers, onBrowsePreview }) => {
-    if (pathname === '/cloud/space-usage' && method === 'GET') {
-      const provider = await _requirePwaProvider('read');
-      if (typeof provider.refreshSharedSpaceUsage !== 'function') return { ok: false, error: 'Dropbox 容量確認に未対応です' };
-      return provider.refreshSharedSpaceUsage();
-    }
-
-    if (pathname === '/cloud/conflicts' && method === 'GET') {
-      const provider = await _requirePwaProvider('read');
-      const result = await _findDropboxConflictedCopies(provider, url.searchParams.get('limit') || 50);
-      return {
-        ok: true,
-        count: result.total,
-        truncated: result.truncated,
-        scanned_files: result.scannedFiles,
-        scanned_dirs: result.scannedDirs,
-        items: result.items,
-      };
-    }
-
-    if (pathname === '/cloud/conflict-detail' && method === 'GET') {
-      const provider = await _requirePwaProvider('read');
-      const conflictPath = _normalizeFolderPath(url.searchParams.get('path') || '');
-      if (!conflictPath || !_isDropboxConflictName(_basename(conflictPath))) throw new Error('競合コピーのパスが不正です');
-      const originalPath = _originalPathForConflict(conflictPath);
-      if (!originalPath) throw new Error('元ファイルの推定に失敗しました');
-      const conflictEntry = await _resolveEntryHandle(provider, conflictPath);
-      if (!conflictEntry || conflictEntry.kind !== 'file') throw new Error(`競合コピーが見つかりません: ${conflictPath}`);
-      const originalEntry = await _resolveEntryHandle(provider, originalPath);
-      const conflictSnapshot = await _readConflictSnapshot(provider, conflictPath);
-      if (_resolvedConflictTombstone(conflictSnapshot.bytes)) throw new Error('この競合コピーは解消済みです');
-      const originalSnapshot = originalEntry?.kind === 'file' ? await _readConflictSnapshot(provider, originalPath) : null;
-      const conflictStats = await _fileStats(conflictEntry.handle).catch(() => ({ size: 0, modified: '' }));
-      const originalStats = originalEntry?.kind === 'file'
-        ? await _fileStats(originalEntry.handle).catch(() => ({ size: 0, modified: '' }))
-        : { size: 0, modified: '' };
-      const textLike = _isTextLikePath(conflictPath) && (!originalEntry || _isTextLikePath(originalPath));
-      const payload = {
-        ok: true,
-        text_like: textLike,
-        original: {
-          path: originalPath,
-          name: _basename(originalPath),
-          exists: originalEntry?.kind === 'file',
-          size: Number(originalStats.size || 0),
-          modified: originalStats.modified || '',
-          content: '',
-          truncated: false,
-          length: 0,
-          revision: originalSnapshot?.revision || '',
-          sha256: originalSnapshot?.sha256 || '',
-        },
-        conflict: {
-          path: conflictPath,
-          name: _basename(conflictPath),
-          exists: true,
-          size: Number(conflictStats.size || 0),
-          modified: conflictStats.modified || '',
-          content: '',
-          truncated: false,
-          length: 0,
-          revision: conflictSnapshot.revision,
-          sha256: conflictSnapshot.sha256,
-        },
-      };
-      if (textLike) {
-        const conflictPreview = _conflictSnapshotPreview(conflictSnapshot, 200000);
-        payload.conflict.content = conflictPreview.content;
-        payload.conflict.truncated = conflictPreview.truncated;
-        payload.conflict.length = conflictPreview.length;
-        if (originalEntry?.kind === 'file') {
-          const originalPreview = _conflictSnapshotPreview(originalSnapshot, 200000);
-          payload.original.content = originalPreview.content;
-          payload.original.truncated = originalPreview.truncated;
-          payload.original.length = originalPreview.length;
-        }
-      }
-      return payload;
-    }
-
-    if (pathname === '/cloud/conflict-resolve' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
