@@ -505,7 +505,7 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
 
   // --- 画像ツール（フォルダのみ） ---
   if (!isMulti && (nodeData.type === 'folder' || nodeData._isRoot) && nodeData.path) {
-    addMenuItem('重複画像を検出', () => {
+    addMenuItem('重複ファイルを検出', () => {
       closeTreeContextMenu();
       showDuplicateScanModal(nodeData.path);
     }, null, 'search');

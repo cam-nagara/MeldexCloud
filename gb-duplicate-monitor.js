@@ -21,7 +21,7 @@
     safeText, filePath, fileName, fileLocation, pathParts, displayPath,
     targetHtml, isImage, isExisting, modifiedText, normalizeType, normalizeGroup,
     normalizeGroups, selectedIndex, itemVisual, itemHtml, groupHtml, consolidateGroups, createResultView,
-    setProgress, clearProgressDetails,
+    setProgress, clearProgressDetails, fileTypeSettingsHtml, onlineOnlyRestoreWarning, selectedSettings,
   } = window.MeldexDuplicateFormat;
 
   function createOverlay(options) {
@@ -98,16 +98,17 @@
     const progress = overlay.querySelector('[data-dup-progress]');
     const keepAll = overlay.querySelector('[data-dup-keep-all]');
     const resolveAll = overlay.querySelector('[data-dup-resolve-all]');
+    const restoreWarning = onlineOnlyRestoreWarning(payload);
     if (progress) progress.classList.add('dup-progress-complete');
     clearProgressDetails(overlay);
     if (!groups.length) {
-      if (status) status.textContent = `${Number(payload?.total_files ?? payload?.total_images) || 0}件を確認しました`;
+      if (status) status.textContent = `${Number(payload?.total_files ?? payload?.total_images) || 0}件を確認しました${restoreWarning}`;
       if (results) results.innerHTML = '<div class="gb-empty-placeholder">重複ファイルは見つかりませんでした</div>';
       return groups;
     }
     const duplicateCount = Number(payload?.total_duplicates)
       || groups.reduce((total, group) => total + Math.max(0, group.files.length - 1), 0);
-    if (status) status.textContent = `${groups.length}グループ / ${duplicateCount}件の重複を検出`;
+    if (status) status.textContent = `${groups.length}グループ / ${duplicateCount}件の重複を検出${restoreWarning}`;
     if (keepAll) {
       keepAll.hidden = false;
       // 取り込み時の通知では、今回の確認だけ済ませる（同じ組み合わせが再び見つかれば通知する）。
@@ -275,11 +276,11 @@
         state.resolved = true;
         groupElement.classList.add('dup-group-resolved');
         button.innerHTML = lucide('check', 12) + ' 解決済み';
-        showStatus(`${succeeded}件を整理しました`);
+        showStatus(`${succeeded}件を整理しました${onlineOnlyRestoreWarning(res)}`);
       } else {
         button.disabled = false;
         button.textContent = '失敗したため再試行';
-        showStatus(`${succeeded}件を整理 / ${failed}件は整理できませんでした`, true);
+        showStatus(`${succeeded}件を整理 / ${failed}件は整理できませんでした${onlineOnlyRestoreWarning(res)}`, true);
       }
       await refreshFolder(overlay.dataset.folderPath || '');
     } catch (error) {
@@ -338,7 +339,8 @@
       succeeded = results.filter(result => result.status === 'replaced').length;
       failed = deleteCount - succeeded;
       for (const plan of plans) plan.state.failed = !plan.state.resolved;
-      showStatus(`${succeeded}件を整理${failed ? ` / ${failed}件は整理できませんでした` : 'しました'}`, failed > 0);
+      const restoreWarning = onlineOnlyRestoreWarning(res);
+      showStatus(`${succeeded}件を整理${failed ? ` / ${failed}件は整理できませんでした` : 'しました'}${restoreWarning}`, failed > 0 || !!restoreWarning);
       await refreshFolder(overlay.dataset.folderPath || '');
     } catch (error) {
       const results = error?.jobStatus?.result?.results || [];
@@ -832,6 +834,7 @@
           <span class="gb-section-desc" data-dup-settings-message aria-live="polite"></span>
         </div>
       </section>
+      ${fileTypeSettingsHtml(payload)}
       <section class="gb-section gb-section--boxed dup-settings-section">
         <div class="gb-section-title">${lucide('folderTree', 14)} 対象フォルダ</div>
         <div class="gb-section-desc">親フォルダの設定は子フォルダへ引き継がれます。必要な場所だけ個別に切り替えられます。</div>
@@ -844,22 +847,22 @@
         onError: (message, error) => showStatus(`${message}: ${userError(error)}`, true),
       });
 
-      const settingInputs = [...host.querySelectorAll('[data-dup-setting]')];
-      const saveSettings = async () => {
-        const body = {
-          enabled: host.querySelector('[data-dup-setting="enabled"]')?.checked !== false,
-          refresh_days: Number(host.querySelector('[data-dup-setting="refresh_days"]')?.value || 0),
-          watch_changes: host.querySelector('[data-dup-setting="watch_changes"]')?.checked === true,
-        };
-        settingInputs.forEach(input => { input.disabled = true; });
+      const settingInputs = [...host.querySelectorAll('[data-dup-setting], [data-dup-file-type]')];
+      const saveSettings = async event => {
+        const body = selectedSettings(host, event.currentTarget);
+        const enabledInputs = settingInputs.filter(input => !input.disabled);
+        enabledInputs.forEach(input => { input.disabled = true; });
         try {
-          await apiFetch('/duplicate-detection/settings', { method: 'PUT', body: JSON.stringify(body) });
+          await apiFetch('/duplicate-detection/settings', {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+          });
           notifyTargetChange('');
           showStatus('重複検出の設定を保存しました');
           await renderSettings(root);
         } catch (error) {
           showStatus('重複検出の設定を保存できませんでした: ' + userError(error), true);
-          settingInputs.forEach(input => { input.disabled = false; });
+          enabledInputs.forEach(input => { input.disabled = false; });
+          await renderSettings(root);
         }
       };
       settingInputs.forEach(input => input.addEventListener('change', saveSettings));

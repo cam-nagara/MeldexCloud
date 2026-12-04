@@ -8,7 +8,6 @@
     '/outliner/delete', '/outliner/delete-batch', '/outliner/restore',
     '/outliner/duplicate', '/outliner/save-as', '/outliner/move', '/outliner/move-batch',
   ]);
-  const TRANSIENT_ACTIVE_LOCK_ENDPOINTS = new Set([...WRITE_ENDPOINTS].filter((endpoint) => endpoint !== '/file'));
   const IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.avif', '.ico'];
   const APP_SPECS = Object.freeze({
     note: {
@@ -135,10 +134,6 @@
   }
   function _pathQuery(path) {
     return normalizePath(new URL('http://standalone.local' + String(path || '')).searchParams.get('path') || '');
-  }
-  function _isNotFoundError(error) {
-    const message = String(error?.message || error || '');
-    return /not_found|path\/not_found|ファイルが見つかりません|見つかりません/i.test(message);
   }
   function _asConflictError(error) {
     const message = String(error?.message || error || '');
@@ -556,59 +551,7 @@
     return result;
   }
 
-  function _lockPaths(endpoint, path, body) {
-    if (endpoint === '/quick-memo/file') return [dirname(_pathQuery(path)), _pathQuery(path)];
-    if (endpoint === '/quick-memo/batch') {
-      return [_pathQuery(path), ...(Array.isArray(body?.items) ? body.items : []).map((item) => normalizePath(item?.path || ''))];
-    }
-    if (endpoint === '/file') return [_pathQuery(path)];
-    if (endpoint === '/upload-file') return [joinPath(_pathQuery(path), body?.filename || body?.name || '')];
-    if (endpoint === '/outliner/add') return [normalizePath(body?.parent || '')];
-    if (endpoint === '/outliner/delete-batch') {
-      return (Array.isArray(body?.items) ? body.items : []).map((item) => normalizePath(item?.path || ''));
-    }
-    if (endpoint === '/outliner/rename') {
-      const source = normalizePath(body?.old_path || body?.path || '');
-      const base = source && body?.new_name ? joinPath(dirname(source), String(body.new_name)) : '';
-      const extension = source ? _splitName(basename(source)).extension : '';
-      return [source, base, base ? base + extension : ''].filter(Boolean);
-    }
-    if (endpoint === '/outliner/move') return [normalizePath(body?.path || ''), normalizePath(body?.dest_folder || '')];
-    if (endpoint === '/outliner/move-batch') {
-      return [...(Array.isArray(body?.items) ? body.items : []).map((item) => normalizePath(item?.path || '')), normalizePath(body?.dest_folder || '')];
-    }
-    if (endpoint === '/outliner/save-as') return [normalizePath(body?.path || ''), normalizePath(body?.dest_folder || '')];
-    if (endpoint.startsWith('/outliner/')) return [normalizePath(body?.path || '')];
-    return [];
-  }
-
   function _uniqueLockPaths(paths) { return [...new Set((paths || []).map(normalizePath).filter(Boolean))]; }
-  function _activeLockPaths(endpoint, path, body) {
-    if (endpoint === '/outliner/add') return [joinPath(
-      normalizePath(body?.parent || ''),
-      String(body?.label || '新しいフォルダ').replace(/[\\/]/g, '').trim() || '新しいフォルダ',
-    )];
-    if (endpoint === '/outliner/move') {
-      const source = normalizePath(body?.path || '');
-      return [source, joinPath(normalizePath(body?.dest_folder || ''), basename(source))];
-    }
-    if (endpoint === '/outliner/move-batch') {
-      const destination = normalizePath(body?.dest_folder || '');
-      return (Array.isArray(body?.items) ? body.items : []).flatMap((item) => {
-        const source = normalizePath(item?.path || '');
-        return source ? [source, joinPath(destination, basename(source))] : [];
-      });
-    }
-    return _lockPaths(endpoint, path, body);
-  }
-  async function _releaseTransientActiveLocks(paths, heldBefore, lease) {
-    if (lease) return Promise.resolve(lease.release()).catch(() => {});
-    const locks = window.MeldexActiveLocks;
-    if (typeof locks?.releaseLock !== 'function') return;
-    await Promise.all(paths
-      .filter((lockPath) => !heldBefore.has(lockPath))
-      .map((lockPath) => Promise.resolve(locks.releaseLock(lockPath)).catch(() => {})));
-  }
   async function _directRead(path) {
     const normalized = normalizePath(path);
     const payload = await _callDataOrProvider('/file?path=' + encodeURIComponent(normalized), { method: 'GET' });
@@ -683,7 +626,7 @@
     _pathPolicy().authorizeRequest({ endpoint, method, queryPath: _pathQuery(path), body: originalBody });
     if (opts.body != null) opts.body = originalBody;
     if (write) {
-      const manualLockPaths = _uniqueLockPaths(_lockPaths(endpoint, path, originalBody));
+      const manualLockPaths = _uniqueLockPaths(_pathPolicyModule().mutationLockPaths(endpoint, _pathQuery(path), originalBody));
       for (const lockPath of manualLockPaths) {
         const includeDescendants = ['/outliner/delete', '/outliner/delete-batch'].includes(endpoint)
           || (['/outliner/move', '/outliner/rename'].includes(endpoint) && lockPath === mutationSourcePath)

@@ -69264,7 +69264,7 @@ document.addEventListener('DOMContentLoaded', () => {
     '新規リンクトピック: ボード': 'link2',
     '既存ファイルへのリンクトピック': 'link2',
     'ツール': 'wrench',
-    '重複画像を検出': 'scanSearch',
+    '重複ファイルを検出': 'scanSearch',
     'このフォルダで重複検出': 'scanSearch',
     '画像インデックスを作成': 'fileSearch',
     'このフォルダのインデックス作成': 'fileSearch',

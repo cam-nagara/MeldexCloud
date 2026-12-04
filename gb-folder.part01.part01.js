@@ -2436,7 +2436,7 @@ async function showFolderItemContextMenu(e, item, options = {}) {
       if (window.MeldexCloudBatchRename?.openDialog) {
         toolSub.item('ファイル名を一括変更…', () => window.MeldexCloudBatchRename.openDialog(item.path), null, 'textCursorInput');
       }
-      toolSub.item('重複画像を検出', () => showDuplicateScanModal(item.path));
+      toolSub.item('重複ファイルを検出', () => showDuplicateScanModal(item.path));
       toolSub.item('画像インデックスを作成', () => clipIndexFolder(item.path));
     }
     if (_folderPath && (item.type !== 'folder' || item.path !== _folderPath)) {

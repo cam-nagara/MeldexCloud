@@ -351,8 +351,34 @@
     });
   }
 
+  function mutationLockPaths(endpoint, queryPath, body) {
+    if (endpoint === '/quick-memo/file') return [dirname(queryPath), queryPath];
+    if (endpoint === '/quick-memo/batch') {
+      return [queryPath, ...(Array.isArray(body?.items) ? body.items : []).map((item) => normalizePath(item?.path || ''))];
+    }
+    if (endpoint === '/file') return [queryPath];
+    if (endpoint === '/upload-file') return [joinPath(queryPath, body?.filename || body?.name || '')];
+    if (endpoint === '/outliner/add') return [normalizePath(body?.parent || '')];
+    if (endpoint === '/outliner/delete-batch') {
+      return (Array.isArray(body?.items) ? body.items : []).map((item) => normalizePath(item?.path || ''));
+    }
+    if (endpoint === '/outliner/rename') {
+      const source = normalizePath(body?.old_path || body?.path || '');
+      const base = source && body?.new_name ? joinPath(dirname(source), String(body.new_name)) : '';
+      const extension = source ? splitName(basename(source)).extension : '';
+      return [source, base, base ? base + extension : ''].filter(Boolean);
+    }
+    if (endpoint === '/outliner/move') return [normalizePath(body?.path || ''), normalizePath(body?.dest_folder || '')];
+    if (endpoint === '/outliner/move-batch') {
+      return [...(Array.isArray(body?.items) ? body.items : []).map((item) => normalizePath(item?.path || '')), normalizePath(body?.dest_folder || '')];
+    }
+    if (endpoint === '/outliner/save-as') return [normalizePath(body?.path || ''), normalizePath(body?.dest_folder || '')];
+    if (endpoint.startsWith('/outliner/')) return [normalizePath(body?.path || '')];
+    return [];
+  }
+
   window.MeldexStandaloneCloudPathPolicy = Object.freeze({
     DENIED_CODE, StandaloneCloudPathError, normalizePath, joinPath, dirname, basename,
-    fileNameMatches, splitName, ensureExtension, create,
+    fileNameMatches, splitName, ensureExtension, mutationLockPaths, create,
   });
 })();

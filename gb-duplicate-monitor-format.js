@@ -126,6 +126,9 @@
   function itemVisual(file) {
     const path = filePath(file);
     const name = fileName(file);
+    if (file?.online_only) {
+      return `<div class="dup-item-thumb dup-item-file-icon" role="img" aria-label="オンライン専用">${lucide('cloud', 32)}</div>`;
+    }
     if (isImage(file)) {
       const src = global.MeldexSheetAttachments?.thumbUrlForPath
         ? global.MeldexSheetAttachments.thumbUrlForPath(path, 180)
@@ -420,6 +423,37 @@
     return view;
   }
 
+  function onlineOnlyRestoreWarning(payload) {
+    const failed = Number(payload?.online_only_restore_failed);
+    const skipped = Number(payload?.online_only_read_skipped);
+    return (failed > 0 ? `。オンライン専用に戻せなかったファイルが${failed}件あります` : '')
+      + (skipped > 0 ? `。安全に取得できなかったオンライン専用ファイルが${skipped}件あります` : '');
+  }
+
+  function fileTypeSettingsHtml(payload) {
+    const selected = new Set(payload?.settings?.file_types || []);
+    const fields = (payload?.file_type_options || []).map(type => `
+      <label class="gb-check-help-row"><input class="gb-check" type="checkbox" data-dup-file-type
+        value="${esc(type.value)}" ${selected.has(type.value) ? 'checked' : ''}> ${esc(type.label)}</label>
+    `).join('');
+    return `<section class="gb-section gb-section--boxed dup-settings-section">
+      <div class="gb-section-title">${lucide('file', 14)} 対象ファイル形式</div>
+      <div class="gb-section-desc">オンにした形式を、自動の重複検出とメニューからの検出で調べます。</div>
+      <div role="group" aria-label="対象ファイル形式">${fields}</div>
+    </section>`;
+  }
+
+  function selectedSettings(host, input) {
+    if (input.hasAttribute('data-dup-file-type')) {
+      return { file_types: Array.from(host.querySelectorAll('[data-dup-file-type]:checked'), field => field.value) };
+    }
+    return {
+      enabled: host.querySelector('[data-dup-setting="enabled"]')?.checked !== false,
+      refresh_days: Number(host.querySelector('[data-dup-setting="refresh_days"]')?.value || 0),
+      watch_changes: host.querySelector('[data-dup-setting="watch_changes"]')?.checked === true,
+    };
+  }
+
   global.MeldexDuplicateFormat = {
     safeText,
     filePath,
@@ -442,5 +476,8 @@
     createResultView,
     setProgress,
     clearProgressDetails,
+    fileTypeSettingsHtml,
+    onlineOnlyRestoreWarning,
+    selectedSettings,
   };
 })(window);
