@@ -1,9 +1,9 @@
 {
   "type": "meldex-cloud-beta-static",
-  "generatedAt": "2026-12-04T06:19:53.757383+00:00",
+  "generatedAt": "2026-12-04T07:14:21.822544+00:00",
   "semver": "0.7.1171",
   "variant": "cloud-beta",
-  "sourceSha": "b26ddd8255e2fff70b514364496f9d6c11898cc1",
+  "sourceSha": "8ad65d6832025ad896142f0e03d0f1da75538f2d",
   "publicRepoCommit": null,
   "externalValueSources": {
     "cloudPublicUrl": {
