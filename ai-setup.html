@@ -4,7 +4,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; img-src 'self' data: blob: https:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; connect-src 'self' https: blob:; frame-src 'self' blob: data: https://www.youtube-nocookie.com https://player.vimeo.com https://embed.nicovideo.jp https://geo.dailymotion.com https://www.tiktok.com https://platform.twitter.com https://www.instagram.com https://embed.bsky.app https://www.threads.com https://open.spotify.com https://w.soundcloud.com; worker-src 'self' blob:; manifest-src 'self'; media-src 'self' data: blob: https:; form-action 'self' https://script.google.com">
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Windows、Mac、iPad、AndroidでMeldexのAIチャットを始めるための接続方法と設定手順。">
+  <meta name="description" content="端末と目的を選ぶと、自分に合うMeldexのAIチャットの始め方がわかります。">
   <title>Meldex AI導入ガイド</title>
   <link rel="icon" href="Meldex_icon_64.png">
   <link rel="stylesheet" href="public-index.css">
@@ -15,112 +15,149 @@
       <img src="Meldex_icon_64.png" alt="">
       <span>Meldex BETA</span>
     </a>
-    <nav class="nav nav-desktop" aria-label="Meldexの案内">
-      <a href="index.html#download">ダウンロード</a>
-      <a href="manual.html">マニュアル</a>
-    </nav>
   </header>
-  <main>
-    <section class="section" aria-labelledby="ai-setup-title">
-      <div class="section-inner">
-        <h1 id="ai-setup-title">Meldex AI導入ガイド</h1>
-        <p>使っている端末と目的に合う設定へ進んでください。各手順には、対応版で表示される設定名を記載しています。</p>
-        <div class="mode-grid use-grid">
-          <article class="mode-card">
-            <h2>ブラウザーからすぐ始める</h2>
-            <p>iPad・Android・Mac・WindowsのブラウザーでMeldex Cloudを開き、OpenRouterを接続します。</p>
-            <div class="mode-actions"><a class="button primary" href="#openrouter">OpenRouterを設定する</a></div>
-          </article>
-          <article class="mode-card">
-            <h2>Groqのアカウントを使う</h2>
-            <p>GroqでAPIキーを発行し、Meldexの設定へ入力します。Meldex CloudとWindowsデスクトップ版の両方が対象です。</p>
-            <div class="mode-actions"><a class="button subtle" href="#groq">Groqを設定する</a></div>
-          </article>
-          <article class="mode-card">
-            <h2>手元のPCやLANでAIを動かす</h2>
-            <p>Windowsデスクトップ版から、同じPCやLAN上の別PCで動くLM Studio・Strataへ接続します。</p>
-            <div class="mode-actions"><a class="button subtle" href="#local">ローカルLLMを設定する</a></div>
-          </article>
-          <article class="mode-card">
-            <h2>Windows版でCLIを使う</h2>
-            <p>Meldexを動かすPCにCLIを導入し、そのPCでログインしてからチャットに使います。</p>
-            <div class="mode-actions"><a class="button subtle" href="#cli">CLIを設定する</a></div>
-          </article>
-        </div>
-      </div>
-    </section>
-    <section id="openrouter" class="section" aria-labelledby="openrouter-title">
-      <div class="section-inner">
-        <h2 id="openrouter-title">OpenRouterを接続する</h2>
-        <ol>
-          <li>Meldexの設定で「AI」→「AIキー」を開き、「OpenRouterで接続」を選びます。</li>
-          <li>OpenRouterの画面でアカウントを作成するかログインし、Meldexとの接続を許可します。</li>
-          <li>Meldexへ戻り、チャットの「AI」タブでOpenRouterを選んで短い質問を送ります。</li>
+  <main class="guide">
+    <h1>Meldex AI導入ガイド</h1>
+    <ol class="guide-overview" aria-label="案内の流れ">
+      <li>使う端末</li>
+      <li>やりたいこと</li>
+      <li>設定手順</li>
+    </ol>
+    <div class="guide-flow">
+      <section id="browser" class="guide-screen" tabindex="-1" aria-labelledby="browser-title">
+        <h2 id="browser-title">何をしたいですか？</h2>
+        <ul class="guide-branches">
+          <li><a href="#openrouter"><strong>まずはAIに質問してみたい</strong><span>ブラウザーで始める</span></a></li>
+          <li><a href="#groq"><strong>すでに使っているGroqをつなぎたい</strong></a></li>
+          <li><a href="#browser-home"><strong>自宅のPCで動かしているAIを使いたい</strong></a></li>
+        </ul>
+        <a class="guide-back" href="#start">← 端末を選び直す</a>
+      </section>
+
+      <section id="windows" class="guide-screen" tabindex="-1" aria-labelledby="windows-title">
+        <h2 id="windows-title">何をしたいですか？</h2>
+        <ul class="guide-branches">
+          <li><a href="#openrouter"><strong>まずはAIに質問してみたい</strong><span>ブラウザーで手軽に始める</span></a></li>
+          <li><a href="#local"><strong>PCでAIを動かし、質問を外部に送らず使いたい</strong></a></li>
+          <li><a href="#windows-services"><strong>すでに使っているAIをつなぎたい</strong></a></li>
+        </ul>
+        <a class="guide-back" href="#start">← 端末を選び直す</a>
+      </section>
+
+      <section id="windows-services" class="guide-screen" tabindex="-1" aria-labelledby="windows-services-title">
+        <h2 id="windows-services-title">いま使っているのはどちらですか？</h2>
+        <ul class="guide-branches">
+          <li><a href="#groq-windows"><strong>Groq</strong></a></li>
+          <li><a href="#cli"><strong>ローカルで動くAI</strong><span>Codexなど、すでにこのPCで使っているもの</span></a></li>
+        </ul>
+        <a class="guide-back" href="#windows">← 目的を選び直す</a>
+      </section>
+
+      <section id="browser-home" class="guide-screen" tabindex="-1" aria-labelledby="browser-home-title">
+        <h2 id="browser-home-title">自宅のAIを使うにはWindows版が必要です</h2>
+        <p>Meldex Cloudから自宅のPCで動いているAIへの接続は準備中です。対応するWindows版のMeldexを使える方は、そのPCでの設定に進めます。</p>
+        <div class="guide-actions"><a class="button primary" href="#windows">Windows版の設定に進む</a></div>
+        <a class="guide-back" href="#browser">← 目的を選び直す</a>
+      </section>
+
+      <section id="openrouter" class="guide-screen" tabindex="-1" aria-labelledby="openrouter-title">
+        <h2 id="openrouter-title">ログインしてAIを使い始める</h2>
+        <p>OpenRouterというサービスにつなぎます。無料のモデルから試せます。</p>
+        <ol class="guide-steps">
+          <li>Meldex Cloudの設定で「AI」→「AIキー」を開き、「OpenRouterで接続」を押します。</li>
+          <li>表示された画面でアカウントを作成するかログインし、接続を許可します。</li>
+          <li>Meldexに戻り、チャットの「AI」タブでOpenRouterを選んで質問を送ります。</li>
         </ol>
-        <p>この方法ではAPIキーをコピーせずに接続できます。タブを閉じたり再読み込みしたりした後は再接続してください。無料モデルには利用上限があります。送信した本文はOpenRouterと、応答するモデルの提供元に届きます。</p>
-        <p class="section-note">接続ボタンが表示されない場合は、対応版か確認してください。OpenRouterで発行したキーを、同じ設定の「OpenRouter APIキー」に入力して使える場合もあります。</p>
-        <div class="mode-actions">
-          <a class="button primary" href="Meldex.html">Meldex Cloudを開く</a>
-          <a class="button subtle" href="https://openrouter.ai/collections/free-models/">OpenRouterの無料モデルと利用上限</a>
-          <a class="button subtle" href="https://openrouter.ai/settings/keys">OpenRouterのキー管理</a>
-        </div>
-      </div>
-    </section>
-    <section id="groq" class="section" aria-labelledby="groq-title">
-      <div class="section-inner">
-        <h2 id="groq-title">GroqのAPIキーを登録する</h2>
-        <ol>
-          <li><a href="https://console.groq.com/keys">Groqのキー管理画面</a>にログインし、新しいAPIキーを作成します。</li>
-          <li>Meldexの設定で「AI」→「AIキー」を開き、「Groq APIキー」欄に貼り付けて設定を保存します。</li>
-          <li>チャットの「AI」タブでGroqを選んで送信します。</li>
-        </ol>
-        <p>利用上限と料金はGroqのアカウント契約に従います。チャット本文はGroqへ送られます。</p>
-        <p class="section-note"><a href="https://console.groq.com/docs/quickstart">Groq公式のキー発行手順</a> · <a href="https://console.groq.com/docs/rate-limits">Groqの利用上限</a></p>
-      </div>
-    </section>
-    <section id="local" class="section" aria-labelledby="local-title">
-      <div class="section-inner">
-        <h2 id="local-title">LM Studio・Strataを登録する</h2>
-        <ol>
-          <li>AIを動かすPCでLM StudioまたはStrataを開き、モデルを用意してAPIサーバーを起動します。</li>
-          <li>同じPCから使う場合はアプリに表示されるローカルアドレスを確認します。LAN上の別PCで動かす場合は、そのPCのLAN接続を許可して認証を有効にし、表示されたLANアドレスとトークンを確認します。</li>
-          <li>Windowsデスクトップ版の設定で「AI」→「ローカルLLM」を開きます。「接続先URL」にサーバーのアドレスを末尾に <code>/v1</code> を付けた形で入力します。LAN上の別PCへ接続する場合は、そのPCのプライベートIPv4アドレスとAPIキーが必要です。</li>
-          <li>チャットの「AI」タブでローカルLLMを選び、同じモデルが使えるか短い質問で確認します。</li>
-        </ol>
-        <p>LAN接続ではモデルを動かすPCを起動したままにします。サーバーは信頼できるLAN内で使い、ルーターのポート開放は不要です。</p>
-        <p class="section-note"><a href="https://lmstudio.ai/docs/developer/core/server/serve-on-network">LM StudioのLAN接続手順</a> · <a href="https://lmstudio.ai/docs/developer/core/authentication">LM StudioのAPIトークン設定</a></p>
-      </div>
-    </section>
-    <section id="cli" class="section" aria-labelledby="cli-title">
-      <div class="section-inner">
-        <h2 id="cli-title">Windowsデスクトップ版でCLIを使う</h2>
-        <ol>
-          <li>使いたいCLIを提供元の手順に従ってWindows PCに導入します。利用条件とアカウントの利用枠も確認します。</li>
-          <li>同じPCでCLIを一度起動し、提供元の案内に従ってログインします。</li>
-          <li>MeldexのCLIチャット設定で使うCLIを有効にし、チャットの「AI」タブで選びます。</li>
-        </ol>
-        <p>外出先のMeldex Cloudから自宅PCのCLIへ送る機能と、ワークスペースの管理者PCへ遠隔で依頼する機能は準備中です。iPad・Android・Macのブラウザーだけで始める場合は、<a href="#openrouter">OpenRouter</a>または<a href="#groq">Groq</a>の手順に進んでください。</p>
-      </div>
-    </section>
-    <section class="section" aria-labelledby="troubleshooting-title">
-      <div class="section-inner">
-        <h2 id="troubleshooting-title">うまくつながらないとき</h2>
-        <details class="feature-details">
-          <summary>別の端末で接続済みのはずなのに使えない</summary>
-          <div class="feature-details-body"><p>OpenRouterはタブごとに接続します。Groqのキーは登録した端末に保存されます。使いたい端末のMeldexで接続またはキー登録を行ってください。</p></div>
+        <p class="guide-note">無料モデルには利用上限があります。質問はサービス提供元に送られます。</p>
+        <div class="guide-actions"><a class="button primary" href="Meldex.html">Meldex Cloudを開く</a></div>
+        <details>
+          <summary>接続し直すように表示されたら</summary>
+          <p>タブを閉じたり再読み込みしたりした後は、設定の「OpenRouterで接続」をもう一度押します。</p>
         </details>
-        <details class="feature-details">
-          <summary>認証や利用上限のエラーが出る</summary>
-          <div class="feature-details-body"><p>認証エラーの場合は、キーが有効か、別サービスのキーを入れていないか確認します。利用上限に達した場合は、サービスの利用状況を確認して枠が戻るまで待ってください。キーは問い合わせ文や画面写真に含めないでください。</p></div>
+        <a class="guide-back" href="#start">← 最初から選び直す</a>
+      </section>
+
+      <section id="groq" class="guide-screen" tabindex="-1" aria-labelledby="groq-title">
+        <h2 id="groq-title">GroqをMeldex Cloudにつなぐ</h2>
+        <ol class="guide-steps">
+          <li><a href="https://console.groq.com/keys">Groqのキー管理画面</a>で接続用の文字列（APIキー）を作り、コピーします。</li>
+          <li>Meldex Cloudの設定で「AI」→「AIキー」を開き、「Groq APIキー」欄に貼り付けて設定を保存します。</li>
+          <li>チャットの「AI」タブでGroqを選び、質問を送ります。</li>
+        </ol>
+        <p class="guide-note">質問はGroqに送られます。利用上限と料金はGroqの契約に従います。</p>
+        <div class="guide-actions"><a class="button primary" href="Meldex.html">Meldex Cloudを開く</a></div>
+        <a class="guide-back" href="#browser">← 目的を選び直す</a>
+      </section>
+
+      <section id="groq-windows" class="guide-screen" tabindex="-1" aria-labelledby="groq-windows-title">
+        <h2 id="groq-windows-title">GroqをWindows版につなぐ</h2>
+        <ol class="guide-steps">
+          <li><a href="https://console.groq.com/keys">Groqのキー管理画面</a>で接続用の文字列（APIキー）を作り、コピーします。</li>
+          <li>Windows版の設定で「AI」→「AIキー」を開き、「Groq APIキー」欄に貼り付けて設定を保存します。</li>
+          <li>チャットの「AI」タブでGroqを選び、質問を送ります。</li>
+        </ol>
+        <p class="guide-note">質問はGroqに送られます。利用上限と料金はGroqの契約に従います。</p>
+        <a class="guide-back" href="#windows-services">← 使うAIを選び直す</a>
+      </section>
+
+      <section id="local" class="guide-screen" tabindex="-1" aria-labelledby="local-title">
+        <h2 id="local-title">どのPCでAIを動かしますか？</h2>
+        <ul class="guide-branches">
+          <li><a href="#same-pc"><strong>Meldexを使うのと同じPC</strong></a></li>
+          <li><a href="#another-pc"><strong>同じ家や職場のネットワークにある別のPC</strong><span>たとえば、高性能なデスクトップPC</span></a></li>
+        </ul>
+        <a class="guide-back" href="#windows">← 目的を選び直す</a>
+      </section>
+
+      <section id="same-pc" class="guide-screen" tabindex="-1" aria-labelledby="same-pc-title">
+        <h2 id="same-pc-title">Meldexと同じPCでAIを使う</h2>
+        <ol class="guide-steps">
+          <li>Windows PCでLM StudioかStrataを開き、使うモデルを用意してサーバーを起動します。</li>
+          <li>Meldexの設定で「AI」→「ローカルLLM」を開き、「接続先URL」にAIを動かすアプリが表示するアドレスを入れます。末尾が <code>/v1</code> になっていることを確認してください。</li>
+          <li>チャットの「AI」タブで「ローカルLLM」を選び、質問を送ります。</li>
+        </ol>
+        <details>
+          <summary>つながらないとき</summary>
+          <p>AIを動かすアプリでモデルとサーバーが起動しているか、接続先の番号が合っているかを確認してください。</p>
         </details>
-        <details class="feature-details">
-          <summary>LAN上のローカルLLMにつながらない</summary>
-          <div class="feature-details-body"><p>AIを動かすPCでAPIサーバーを起動し、モデルが使えるか確認します。両方のPCが同じLANにいること、Meldexに登録したアドレスがAIを動かすPCのものであること、ポートとトークンが一致することを確認してください。</p></div>
+        <a class="guide-back" href="#local">← AIを動かすPCを選び直す</a>
+      </section>
+
+      <section id="another-pc" class="guide-screen" tabindex="-1" aria-labelledby="another-pc-title">
+        <h2 id="another-pc-title">近くの別のPCでAIを動かす</h2>
+        <ol class="guide-steps">
+          <li>AIを動かすPCでLM StudioかStrataを開きます。モデルを用意し、接続用の合言葉（トークン）を設定して、同じネットワークからの接続を許可します。</li>
+          <li>Windows版のMeldexで「AI」→「ローカルLLM」を開きます。「接続先URL」にAIを動かすPCのネットワーク内アドレス（例 <code>http://192.168.1.20:1234/v1</code>）を入力し、「APIキー」に合言葉を入力します。</li>
+          <li>チャットの「AI」タブで「ローカルLLM」を選び、質問を送ります。</li>
+        </ol>
+        <p class="guide-note">両方のPCを同じネットワークにつなぎ、AIを動かすPCを起動したままにします。</p>
+        <details>
+          <summary>LM Studioの接続と合言葉の設定を確認する</summary>
+          <p><a href="https://lmstudio.ai/docs/developer/core/server/serve-on-network">同じネットワークからの接続</a>と<a href="https://lmstudio.ai/docs/developer/core/authentication">トークンの設定</a>（LM Studio公式・英語）</p>
         </details>
-        <div class="mode-actions"><a class="button subtle" href="manual.html">Meldexマニュアル</a><a class="button subtle" href="index.html">配布ページへ戻る</a></div>
-      </div>
-    </section>
+        <a class="guide-back" href="#local">← AIを動かすPCを選び直す</a>
+      </section>
+
+      <section id="cli" class="guide-screen" tabindex="-1" aria-labelledby="cli-title">
+        <h2 id="cli-title">ローカルで動くAIをWindows版につなぐ</h2>
+        <ol class="guide-steps">
+          <li>このWindows PCで、使いたいAIを起動してログインします。</li>
+          <li>Meldexの設定で「AI」→「CLI」を開き、使いたいAIを有効にして「CLIチャット設定を保存」を押します。</li>
+          <li>チャットの「AI」タブで、そのAIを選んで質問を送ります。</li>
+        </ol>
+        <p class="guide-note">使うAIによっては、質問がサービス提供元に送られます。</p>
+        <a class="guide-back" href="#windows-services">← 使うAIを選び直す</a>
+      </section>
+
+      <section id="start" class="guide-screen guide-start" tabindex="-1" aria-labelledby="start-title">
+        <h2 id="start-title">どの端末で使いますか？</h2>
+        <ul class="guide-branches">
+          <li><a href="#browser"><strong>iPad・Android・Mac</strong><span>または、Windowsのブラウザー</span></a></li>
+          <li><a href="#windows"><strong>WindowsにインストールしたMeldex</strong></a></li>
+        </ul>
+      </section>
+    </div>
+    <a class="guide-home" href="index.html">配布ページに戻る</a>
   </main>
-  <footer class="footer"><span>Meldex BETA</span></footer>
 </body>
 </html>

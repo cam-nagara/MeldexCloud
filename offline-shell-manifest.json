@@ -1,11 +1,11 @@
 {
   "type": "meldex-offline-shell",
   "schemaVersion": 1,
-  "version": "0.7.1170-8502339a32bd1204d83d",
+  "version": "0.7.1170-9911a50a6170726d0c97",
   "files": [
     {
       "path": "ai-setup.html",
-      "sha256": "afbda5d003d5092c294bf6ea2475b9122e184b5d0db99b2e040eed35b453d809"
+      "sha256": "7a9b573ac32141f829c8693340257ba08b0d2be9e6eb912af3f95a2f2cc51b56"
     },
     {
       "path": "apps/board/index.html",
@@ -4529,7 +4529,7 @@
     },
     {
       "path": "public-index.css",
-      "sha256": "da7c4b4d772d47ea73371ca4a35c49543ab01682c3f2d0411a9523a2ed360312"
+      "sha256": "eced9f6a0172e9dae5a64139922d9d88ef4b77465542c4ec0645bfa01378ee99"
     },
     {
       "path": "public-index.html",
