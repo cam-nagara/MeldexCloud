@@ -689,7 +689,7 @@
     const columnValueHint = el.matches?.('select.gb-select-column')
       ? compactText(el.selectedOptions?.[0]?.textContent) : '';
     const text = (
-      readAttr(el, ATTR_PRIMARY) ||
+      el._gbTooltipText?.() || readAttr(el, ATTR_PRIMARY) ||
       readAttr(el, ATTR_LEGACY) ||
       readAttr(el, ATTR_HELP) ||
       readAttr(el, 'title') ||

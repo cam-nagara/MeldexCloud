@@ -295,18 +295,16 @@
   border-left: 2px solid var(--ui-accent);
   padding-left: var(--ui-space-3);
 }
-.settings-theme-accent-control { display: inline-flex; align-items: center; gap: var(--ui-space-2); min-width: 0; }
-.modal .settings-theme-accent-control > select.gb-select { flex: 0 0 auto; width: auto !important; min-width: max-content !important; }
-.settings-theme-accent-row > .gb-field-help { flex: 0 0 auto; }
+.settings-theme-accent-label { display: flex; align-items: center; gap: var(--ui-space-2); grid-column: 1 / -1; }
+.settings-theme-accent-control { display: flex; align-items: center; gap: var(--ui-space-2); min-width: 0; width: 100%; }
+.modal .settings-theme-accent-control > select.gb-select { flex: 1 1 0; width: 0 !important; min-width: 0 !important; }
 .settings-theme-accent-swatch { flex: 0 0 24px; width: 24px; height: 24px; }
 .settings-theme-details { display: grid; gap: var(--ui-space-3); min-width: 0; max-width: 100%; overflow-x: hidden; }
-.settings-theme-individual-row { display: flex; gap: var(--ui-space-2); flex-wrap: nowrap; min-width: 0; }
-.settings-theme-individual-row > select { flex: 1 1 auto; min-width: 0; width: 0; }
+.settings-theme-individual-row { display: flex; gap: var(--ui-space-2); flex-wrap: wrap; min-width: 0; }
+.settings-theme-individual-row > select { flex: 1 1 130px; min-width: 0; width: 0; }
 .settings-theme-individual-row > button { flex: 0 0 auto; }
 .settings-theme-individual-extras { max-height: 45vh; overflow: auto; }
-.settings-theme-palette-left > .settings-theme-accent-row { flex-wrap: wrap; gap: var(--ui-space-2); }
-.settings-theme-palette-left .settings-theme-accent-control { flex: 1 1 auto; }
-.settings-theme-palette-left .settings-theme-accent-row > .gb-label { flex-basis: 100%; }
+.settings-theme-palette-left > .settings-theme-accent-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--ui-space-2); min-width: 0; }
 .settings-modal.gb-mobile-dialog-sheet .settings-theme-controls { grid-template-columns: minmax(0, 1fr); }
 .settings-modal.gb-mobile-dialog-sheet .settings-theme-palette-left { grid-row: 2; }
 .settings-modal.gb-mobile-dialog-sheet .settings-theme-controls .cs-theme-palette-sliders { grid-column: 1; grid-row: 3; }

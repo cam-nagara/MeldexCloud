@@ -4,7 +4,7 @@
       hsb = _hexToHsb(pickedHex);
       selectedIsTransparent = false;
       selectedPresetIdx = -1;
-      selectedOsAccentTone = '';
+      selectedPaletteAccentTone = '';
       updateSliders(); updatePicker(); updateSwatchHighlights();
       applyLive();
     } catch {
@@ -12,84 +12,60 @@
     }
   });
 
-  function applyOsAccentColor(hex, tone) {
+  function applyPaletteAccentColor(hex, tone) {
     if (selectedIsTransparent) selectedAlpha = 1;
     selectedHex = hex;
     hsb = _hexToHsb(hex);
     selectedIsTransparent = false;
     selectedCustomIdx = -1;
     selectedPresetIdx = -1;
-    selectedOsAccentTone = tone || '';
+    selectedPaletteAccentTone = tone || '';
     updateSliders(); updatePicker(); updateSwatchHighlights();
     applyLive();
   }
 
-  function setOsAccentSwatchesDisabled(disabled) {
-    osAccentSwatches.forEach(btn => { btn.disabled = !!disabled; });
-  }
-
-  function refreshOsAccentSwatches(sourceColor, options = {}) {
-    const variants = getPaletteOsAccentVariants(sourceColor || getPaletteOsAccentColor() || _computedCssColorToHex('AccentColor'));
-    osAccentSwatches.forEach(btn => {
-      const info = variants.find(v => v.tone === btn.dataset.osAccentTone);
-      const color = info?.color || '';
-      btn.style.background = color || info?.fallback || 'var(--theme-native-os-accent, AccentColor)';
-      btn.dataset.hex = color;
-      btn.title = color ? `${btn.dataset.osAccentLabel}: ${color}` : btn.dataset.osAccentLabel;
+  function refreshAccentSwatches() {
+    const variants = getPaletteAccentVariants();
+    accentSwatches.forEach(btn => {
+      const info = variants.find(v => v.tone === btn.dataset.accentTone);
+      btn.style.background = info.color;
+      btn.dataset.hex = info.color;
+      btn.title = `${info.label}: ${info.color}`;
     });
-    if (options.applySelected && selectedOsAccentTone) {
-      const selected = variants.find(v => v.tone === selectedOsAccentTone);
-      if (selected?.color) applyOsAccentColor(selected.color, selected.tone);
-    } else {
-      updateSwatchHighlights();
-    }
+    updateSwatchHighlights();
   }
 
-  const osAccentSwatches = getPaletteOsAccentVariants(getPaletteOsAccentColor()).map(info => {
+  const accentSwatches = getPaletteAccentVariants().map(info => {
     const btn = document.createElement('button');
     btn.className = 'gb-swatch gb-palette-os-accent-swatch';
     btn.type = 'button';
-    btn.dataset.type = 'os-accent';
-    btn.dataset.osAccentTone = info.tone;
-    btn.dataset.osAccentLabel = info.label;
+    btn.dataset.type = 'palette-accent';
+    btn.dataset.accentTone = info.tone;
     btn.dataset.e2eId = `color-palette-os-accent-${info.tone}`;
     btn.setAttribute('data-palette-os-accent-swatch', info.tone);
-    btn.setAttribute('aria-label', `${info.label}カラーを設定`);
-    btn.style.background = info.color || info.fallback || 'var(--theme-native-os-accent, AccentColor)';
-    btn.dataset.hex = info.color || '';
-    btn.title = info.color ? `${info.label}: ${info.color}` : info.label;
-    btn.addEventListener('click', async () => {
-      setOsAccentSwatchesDisabled(true);
-      try {
-        const base = await resolvePaletteOsAccentColor();
-        if (!palette.isConnected) return;
-        refreshOsAccentSwatches(base);
-        const next = getPaletteOsAccentVariants(base).find(v => v.tone === info.tone);
-        if (!next?.color) {
-          if (typeof showStatus === 'function') showStatus('OSアクセントカラーを取得できません', true);
-          return;
-        }
-        applyOsAccentColor(next.color, next.tone);
-      } finally {
-        setOsAccentSwatchesDisabled(false);
-      }
+    btn.setAttribute('aria-label', `${info.label}を選択`);
+    btn.style.background = info.color;
+    btn.dataset.hex = info.color;
+    btn.title = `${info.label}: ${info.color}`;
+    btn.addEventListener('click', () => {
+      refreshAccentSwatches();
+      applyPaletteAccentColor(btn.dataset.hex, info.tone);
     });
     return btn;
   });
 
-  resolvePaletteOsAccentColor().then(color => refreshOsAccentSwatches(color));
-  const onOsAccentChange = (ev) => refreshOsAccentSwatches(ev?.detail?.color || getPaletteOsAccentColor(), { applySelected: true });
+  const onOsAccentChange = () => refreshAccentSwatches();
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('meldex-theme-os-accent-change', onOsAccentChange);
   }
 
-  pickerRow.append(picker, saveBtn, eyedropBtn, ...osAccentSwatches);
+  pickerRow.append(picker, saveBtn, eyedropBtn, ...accentSwatches);
   palette.appendChild(pickerRow);
 
   const hSlider = makeSlider('色相', 0, 360, hsb.h, v => { hsb.h = v; onSliderChange(); });
   const sSlider = makeSlider('彩度', 0, 100, hsb.s, v => { hsb.s = v; onSliderChange(); });
   const bSlider = makeSlider('明度', 0, 100, hsb.b, v => { hsb.b = v; onSliderChange(); });
-  const aSlider = makeSlider('不透明度', 0, 100, Math.round(selectedAlpha * 100), v => { selectedAlpha = v / 100; selectedIsTransparent = false; selectedPresetIdx = -1; selectedOsAccentTone = ''; updatePicker(); updateSliderVisuals(); updateSwatchHighlights(); applyLive(); });
+  const aSlider = makeSlider('不透明度', 0, 100, Math.round(selectedAlpha * 100), v => { selectedAlpha = v / 100; selectedIsTransparent = false; selectedPresetIdx = -1; selectedPaletteAccentTone = ''; updatePicker(); updateSliderVisuals(); updateSwatchHighlights(); applyLive(); });
   aSlider.row.dataset.e2eId = 'color-palette-opacity';
   sliderSection.append(hSlider.row, sSlider.row, bSlider.row, aSlider.row);
   palette.appendChild(sliderSection);
@@ -109,7 +85,7 @@
   }
 
   // 選んだカスタムカラーを調整している間は選択を保つ。＋ボタンはその色を上書きする（以前は調整した瞬間に選択が外れ、上書きできなかった）。
-  function onSliderChange() { if (selectedIsTransparent) selectedAlpha = 1; selectedHex = ''; selectedIsTransparent = false; selectedPresetIdx = -1; selectedOsAccentTone = ''; updatePicker(); updateSliderVisuals(); updateSwatchHighlights(); applyLive(); }
+  function onSliderChange() { if (selectedIsTransparent) selectedAlpha = 1; selectedHex = ''; selectedIsTransparent = false; selectedPresetIdx = -1; selectedPaletteAccentTone = ''; updatePicker(); updateSliderVisuals(); updateSwatchHighlights(); applyLive(); }
   function updateSliders() {
     hSlider.slider.value = hsb.h; hSlider.valInput.value = hsb.h;
     sSlider.slider.value = hsb.s; sSlider.valInput.value = hsb.s;
@@ -164,8 +140,8 @@
     customGrid.querySelectorAll('.gb-swatch').forEach(sw => {
       sw.classList.toggle('selected', !selectedIsTransparent && selectedCustomIdx === parseInt(sw.dataset.customIdx));
     });
-    osAccentSwatches.forEach(sw => {
-      sw.classList.toggle('selected', !selectedIsTransparent && selectedOsAccentTone === sw.dataset.osAccentTone && hex === _colorValueToHex(sw.dataset.hex));
+    accentSwatches.forEach(sw => {
+      sw.classList.toggle('selected', !selectedIsTransparent && selectedPaletteAccentTone === sw.dataset.accentTone && hex === _colorValueToHex(sw.dataset.hex));
     });
   }
 

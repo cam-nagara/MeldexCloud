@@ -70,14 +70,18 @@
       }
     }catch(error){if(cardReads.get(host)===token)host.textContent='読み込めませんでした: '+error.message;}
   }
+  // 既存の注記があるかの確認は、同じファイルについて1回だけ行う（ページめくりのたびに問い合わせない）。
+  const nativeChecked=new Set();
   async function loadNativeExisting() {
     if(!window.MeldexStandaloneNative||window.MeldexViewerAnnotations)return;
     const token=++nativeRead,scene=window.MeldexViewerScene;
     const path=scene?.itemAnnotationPath?.(scene.getItems()?.[scene.getIndex()]);
-    if(!path)return;
+    if(!path||nativeChecked.has(path))return;
+    nativeChecked.add(path);
     try {
       const rows=await window.apiFetch('/annotations?target='+encodeURIComponent(path));
-      if(token===nativeRead&&rows?.length)await ensureNative();
+      if(token!==nativeRead){nativeChecked.delete(path);return;}
+      if(rows?.length)await ensureNative();
     }catch{}
   }
   let selection = null, dragging = null;

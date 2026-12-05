@@ -129,8 +129,14 @@
     initCloudMode();
     releaseInterruptedDeliveries();
     initDeliveryInfo();
-    if (!isCloudMode()) loadStorageLocation();
-    loadTags();
+    if (backendAwake) {
+      if (!isCloudMode()) loadStorageLocation();
+      loadTags();
+    } else {
+      // デスクトップの軽量外殻では、開いただけでは裏方（保存・タグの処理）を起こさない。
+      // 最初の操作（押す・打つ）で保存先とタグ辞書を読む。
+      ['pointerdown', 'keydown'].forEach(type => document.addEventListener(type, wakeBackend, { capture: true, once: true }));
+    }
     listenInstallPrompt();
     registerServiceWorker();
     if (shareAccepted !== false) setStatus(controllerErrors.length
@@ -138,6 +144,7 @@
       : '入力できます');
     await openRequestedMemo();
     document.documentElement.dataset.quickMemoReady = '1';
+    window.MeldexStandaloneNative?.markReady?.();
     controllerErrors.forEach(error => console.error('quick memo controller initialization failed', error));
     setTimeout(flushPendingQueue, 120);
   }
@@ -2406,7 +2413,17 @@
     }
   }
 
+  // 軽量外殻（data-standalone-native）では最初の操作まで裏方への問い合わせを控える。
+  let backendAwake = document.documentElement?.dataset?.standaloneNative !== '1';
+  function wakeBackend() {
+    if (backendAwake) return;
+    backendAwake = true;
+    if (!isCloudMode()) loadStorageLocation();
+    loadTags();
+  }
+
   function loadTags() {
+    if (!backendAwake) return Promise.resolve();
     if (tagLoadPromise) return tagLoadPromise;
     tagLoadPromise = _loadTagsNow().finally(() => { tagLoadPromise = null; });
     return tagLoadPromise;

@@ -1,3 +1,7 @@
+    try {
+      const firstItem = (payload.items && payload.items[0]) || null;
+      if (firstItem && firstItem.path && typeof buildSingleTabWindowUrl === 'function') {
+        const uri = new URL(buildSingleTabWindowUrl(firstItem), location.origin).toString();
         e.dataTransfer.setData('text/uri-list', uri);
       }
     } catch {}
@@ -894,7 +898,3 @@ async function _outlinerLoadChildrenStep(record, step) {
     // 一覧が変わっていたら（他の操作で項目が増減した）、継ぎ足す位置がずれるので、受け取ったページで範囲を入れ替える
     const signature = String(result.signature || '');
     const changed = !!signature && !!record.signature && signature !== record.signature;
-    record.signature = signature || record.signature;
-    if (Number.isFinite(Number(result.total))) record.total = Number(result.total);
-    if (virtual && (step.kind === 'jump' || changed)) {
-      record.start = startAt;

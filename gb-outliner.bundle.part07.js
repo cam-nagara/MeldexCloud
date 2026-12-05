@@ -1,3 +1,7 @@
+    try { await _outlinerSyncFoldersOrReload((items || []).map(item => _outlinerParentPath(item.path)), { panelAlreadyReflected }); }
+    catch (error) { console.error('[outliner duplicate] 表示の更新に失敗', error); }
+  }
+  _outlinerReportBatchResult(result, '複製しました', '複製に失敗しました');
   return result;
 }
 
@@ -894,7 +898,3 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
           action: async () => {
           closeTreeContextMenu();
           if (typeof MeldexExportSave === 'undefined' || typeof MeldexExportSave.saveUrl !== 'function') {
-            showStatus('保存ダイアログを初期化できませんでした', true);
-            return;
-          }
-          await MeldexExportSave.saveUrl(ei.url, {

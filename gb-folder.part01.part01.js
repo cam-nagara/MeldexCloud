@@ -1221,16 +1221,11 @@ function _folderCreateItemCard(item, idx, context) {
       const name = document.createElement('div');
       name.className = 'fv-name';
       const syncIcon = window.GBOutlinerThumbnails?.createDropboxStatusIcon?.(item);
-      if (syncIcon) {
-        const nameText = document.createElement('span');
-        nameText.className = 'fv-name-text';
-        nameText.textContent = item.name;
-        name.append(syncIcon, nameText);
-      } else {
-        name.textContent = item.name;
-      }
-      name.title = item.contained_reference ? `${item.name} — ${item.contained_by_name || '文書'} からのリンク` : item.name;
-      name.dataset.gbTooltip = name.title;
+      const nameText = document.createElement('span');
+      nameText.className = 'fv-name-text';
+      nameText.textContent = item.name;
+      if (syncIcon) name.appendChild(syncIcon);
+      name.appendChild(nameText);
       if (item.linked && !showThumbForLayout) {
         const linkMark = document.createElement('span');
         linkMark.className = 'fv-link-file-mark';
@@ -1261,6 +1256,10 @@ function _folderCreateItemCard(item, idx, context) {
       });
       if (showTags) window.MeldexEmbeddedMetadata?.attachFolderTags?.(folderMetaHost, item);
     }
+    _bindFolderItemTooltip(el, item, () => Array.from(folderMetaHost?.children || [])
+      .filter(node => !node.classList.contains('fv-meta-item') || node.matches('.fv-image-dimensions, .fv-image-rating-host'))
+      .map(node => node.getAttribute('aria-label') || node.querySelector('[aria-label]')?.getAttribute('aria-label')
+        || node.title || node.textContent.trim()));
 
     // クリック: 選択（Ctrl=トグル追加、Shift=範囲選択）
     // 押し始めの時点で「この項目だけを選んでいた」かを控える。再クリックで選択を外すのはこの時だけ
@@ -2092,8 +2091,6 @@ function _folderApplyRename(oldPath, newPath, newName, fileId) {
       const label = card.querySelector('.fv-list-name-text, .fv-name-text') || card.querySelector('.fv-name');
       if (label) {
         label.textContent = newName;
-        label.title = newName;
-        label.dataset.gbTooltip = newName;
       }
     } else if (path?.startsWith(oldPath + '/')) {
       card.dataset.path = newPath + path.slice(oldPath.length);

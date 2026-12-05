@@ -273,7 +273,11 @@
   }
 
   // ---- 個人設定の保存先 -----------------------------------------------------
-  function _hasRemote() { return typeof global.apiFetch === 'function'; }
+  // 単独アプリ（ネイティブ外殻）の画面サーバーは個人設定の保存先を持たない。問い合わせると毎回404になる。
+  function _hasRemote() {
+    if (global.document?.documentElement?.dataset?.standaloneNative === '1') return false;
+    return typeof global.apiFetch === 'function';
+  }
   async function _prefGet(name) {
     if (!_hasRemote()) return null;
     return global.apiFetch('/personal-preferences/' + name, { silentError: true, skipBrowseCache: true });

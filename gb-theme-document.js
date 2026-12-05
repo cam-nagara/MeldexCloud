@@ -86,11 +86,22 @@
   function schedule() {
     if (!pending) pending = requestAnimationFrame(refresh);
   }
+  // 単独アプリの起動直後は配色の管理部品（gb-theme-manager.js）を遅れて読む（M-035）。それまでは
+  // 保存済みの写しに含まれるCSS変数だけをそのまま当て、部品が届いたら同じ写しで全体を当て直す。
+  let lastShared = null;
+  function applySharedVars(value) {
+    for (const [key,color] of Object.entries(value.theme.ui.cssVars)) {
+      if (/^--[a-z0-9-]+$/i.test(key) && typeof color === 'string') document.documentElement.style.setProperty(key,color);
+    }
+    followParentTheme();
+    syncSurface();
+  }
   function applyShared(value) {
     applyNativeOsAccent(value?.osAccent);
     if (value?.available !== true || !value.theme?.ui?.cssVars) return false;
+    lastShared = value;
     const manager = global.MeldexThemeManager;
-    if (!manager) return false;
+    if (!manager) { applySharedVars(value); return true; }
     const base = manager.getThemeById(value.theme.id);
     const theme = {...base, ...value.theme, ui:{...base.ui, ...value.theme.ui,
       cssVars:{...manager.getThemeStyleVars(base), ...value.theme.ui.cssVars}}};
@@ -99,11 +110,7 @@
     manager.applyThemeToDocument(theme, {runtimeOnly:true});
     // The snapshot already includes explicit bulk colors. The accent policy
     // must not replace their selected background/foreground during boot.
-    for (const [key,color] of Object.entries(value.theme.ui.cssVars)) {
-      if (/^--[a-z0-9-]+$/i.test(key) && typeof color === 'string') document.documentElement.style.setProperty(key,color);
-    }
-    followParentTheme();
-    syncSurface();
+    applySharedVars(value);
     return true;
   }
   async function readShared() {
@@ -134,6 +141,11 @@
   global.addEventListener('meldex-theme-settings-restored', schedule);
   global.addEventListener('meldex-theme-change', restoreOverrides);
   global.addEventListener('focus', readShared);
+  global.addEventListener('meldex:standalone-native-deferred', () => {
+    if (!global.MeldexThemeManager) return;
+    if (lastShared) applyShared(lastShared);
+    else refresh();
+  });
   global.MeldexDocumentTheme = Object.freeze({refresh, readShared});
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, {once:true});
   else { refresh(); start(); }

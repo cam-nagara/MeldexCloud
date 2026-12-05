@@ -1186,6 +1186,7 @@ function updateRecentItems(options = {}) {
     item.innerHTML = '<span class="shortcut-file-visual">' + (typeof _outlinerIconMarkup === 'function' ? _outlinerIconMarkup(r, 18) : lucide(iconName, 18)) + '</span> <span style="overflow:hidden;text-overflow:ellipsis;">' + esc(name) + '</span>';
     window.GBOutlinerThumbnails?.attachToIcon?.(item.firstElementChild, r, 24);
     item.title = r.path || '';
+    if (typeof _bindFolderItemTooltip === 'function') _bindFolderItemTooltip(item, { ...r, name });
     // 単クリック=選択のみ、ダブルクリック=開く（§2.4・フォルダツリー行と同じ操作語彙に統一）
     item.addEventListener('click', (e) => {
       if (e.target.closest('.fav-more-btn')) return;
@@ -1533,6 +1534,10 @@ function renderFavorites() {
     // 強調が付き、2か所が強調されていた（R-012。2026-11-22 M-014 横断の検査）
     if (!isFavFolder) row.dataset.filePath = node.path || '';
     row.draggable = true;
+    if (typeof _bindFolderItemTooltip === 'function') {
+      if (isFavFolder) row.dataset.gbTooltip = node.name;
+      else _bindFolderItemTooltip(row, node);
+    }
 
     if (isFavFolder) {
       const toggle = document.createElement('span');

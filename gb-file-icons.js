@@ -368,7 +368,11 @@
   function stateValue(name) {
     try { return (typeof state !== 'undefined' && state && state[name]) || ''; } catch (_) { return ''; }
   }
-  function isStandalone() { return !!(global.MeldexStandaloneFS || global.BoardStandaloneFS); }
+  // 単独アプリ（単独ビューワーを含むネイティブ外殻の画面）は保存済みアイコンの読み書き先を持たない。
+  function isStandalone() {
+    return !!(global.MeldexStandaloneFS || global.BoardStandaloneFS
+      || global.document?.documentElement?.dataset?.standaloneNative === '1');
+  }
   function samePath(a, b) {
     const left = String(a || '').replace(/\\/g, '/').replace(/\/+$/, ''), right = String(b || '').replace(/\\/g, '/').replace(/\/+$/, '');
     return !!left && !!right && (left === right || left.endsWith('/' + right) || right.endsWith('/' + left));

@@ -343,8 +343,7 @@ function bindSettingsSimpleThemeEditor(root) {
         : { auto: [3], 'auto-light': [2], 'auto-dark': [4] }[value] || [];
     };
     openColorPalette(button, settingsThemeSimpleValues()[id], (color, metadata) => {
-      if (metadata?.osAccentTone === 'base') apply('os-accent');
-      else if (metadata?.preset?.row === 3 && metadata.preset.themeSlot) apply(String(metadata.preset.index));
+      if (metadata?.preset?.row === 3 && metadata.preset.themeSlot) apply(String(metadata.preset.index));
       else { const custom = _themeUiCustomValue(color); if (custom) apply(custom); }
     }, { themeUi: {
       getRows: rows,

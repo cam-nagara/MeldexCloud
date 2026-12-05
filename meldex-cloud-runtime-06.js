@@ -65616,7 +65616,23 @@ function _sn2SepUrl(token) {
   return protocol + '//' + host + ':' + wsPort + '/ws/sep?token=' + encodeURIComponent(token);
 }
 
+// デスクトップの軽量外殻では、開いただけでは裏方（連携用の鍵の発行）を起こさない。
+// CLIP STUDIO連携の接続は最初の操作（押す・打つ）の後に始める。
+let _sn2SepUserActive = document.documentElement?.dataset?.standaloneNative !== '1';
+let _sn2SepAwaitingInput = false;
+function _sn2SepWaitForInput() {
+  if (_sn2SepAwaitingInput) return;
+  _sn2SepAwaitingInput = true;
+  const resume = () => {
+    if (_sn2SepUserActive) return;
+    _sn2SepUserActive = true;
+    _sn2SepConnect();
+  };
+  ['pointerdown', 'keydown'].forEach(type => document.addEventListener(type, resume, { capture: true, once: true }));
+}
+
 function _sn2SepConnect() {
+  if (!_sn2SepUserActive) { _sn2SepWaitForInput(); return; }
   if (_sn2SepWs && (_sn2SepWs.readyState === WebSocket.OPEN || _sn2SepWs.readyState === WebSocket.CONNECTING)) return;
   if (_sn2SepRefCount === 0) return;
   if (_sn2SepConnecting) return;
@@ -76657,7 +76673,11 @@ function _saveCurrentDbViewField(dbPath, label, detail, options, mutator) {
   const c = getDbViewConfig(dbPath);
   const v = _getCurrentDbViewConfigEntryFromConfig(c, options);
   if (!v || typeof mutator !== 'function') return false;
+  const before = options?.flushBackend === true ? null : JSON.stringify(c);
   mutator(v, c);
+  // 値が変わらない設定し直し（シートを開いた時の絞り込みの復元など）では保存しない。
+  // 以前は開くたびに同じ表示設定を書き戻していた。
+  if (before !== null && JSON.stringify(c) === before) return true;
   saveDbViewConfig(dbPath, c, {
     historyLabel: label || '',
     historyDetail: detail || '',
@@ -83863,12 +83883,22 @@ function updateUndoRedoButtonStates() {
     }
   }
 
+  // デスクトップの単独アプリ（軽量外殻）は、開いただけでは裏方の処理を起こさない。
+  // 設定の同期は最初の操作（押す・打つ）の後に始める。
+  let awake = global.document?.documentElement?.dataset?.standaloneNative !== '1';
+  function wake() {
+    if (awake) return;
+    awake = true;
+    syncNow().catch(() => null);
+  }
+
   function start() {
     if (typeof global.addEventListener !== 'function') return;
     global.addEventListener('meldex:restore-point-policy-change', schedulePush);
-    global.addEventListener('meldex:workspaces-changed', () => { syncNow().catch(() => null); });
-    global.addEventListener('focus', () => { syncNow().catch(() => null); });
-    syncNow().catch(() => null);
+    global.addEventListener('meldex:workspaces-changed', () => { if (awake) syncNow().catch(() => null); });
+    global.addEventListener('focus', () => { if (awake) syncNow().catch(() => null); });
+    if (awake) syncNow().catch(() => null);
+    else ['pointerdown', 'keydown'].forEach(type => document.addEventListener(type, wake, { capture: true, once: true }));
   }
 
   global.MeldexRestorePointPolicySync = Object.freeze({ currentScope, pull, push, syncNow, start });
@@ -97998,8 +98028,7 @@ function bindSettingsSimpleThemeEditor(root) {
         : { auto: [3], 'auto-light': [2], 'auto-dark': [4] }[value] || [];
     };
     openColorPalette(button, settingsThemeSimpleValues()[id], (color, metadata) => {
-      if (metadata?.osAccentTone === 'base') apply('os-accent');
-      else if (metadata?.preset?.row === 3 && metadata.preset.themeSlot) apply(String(metadata.preset.index));
+      if (metadata?.preset?.row === 3 && metadata.preset.themeSlot) apply(String(metadata.preset.index));
       else { const custom = _themeUiCustomValue(color); if (custom) apply(custom); }
     }, { themeUi: {
       getRows: rows,
@@ -98417,8 +98446,7 @@ function bindThemeUiApplicationEditor(root) {
       };
       openColorPalette(button, _themeUiCustomColor(select.value) || getComputedStyle(button.querySelector('.cs-theme-ui-option-swatch') || button).backgroundColor,
         (color, metadata) => {
-          if (metadata?.osAccentTone === 'base') apply('os-accent');
-          else if (metadata?.preset?.row === 3 && metadata.preset.themeSlot) apply(String(metadata.preset.index));
+          if (metadata?.preset?.row === 3 && metadata.preset.themeSlot) apply(String(metadata.preset.index));
           else apply(_themeUiCustomValue(color) || 'none');
         }, { themeUi: {
           getRows: rows,
@@ -102559,7 +102587,10 @@ function _settingsThemeAccentState() {
 function renderSettingsThemeAccentEditor() {
   const state = _settingsThemeAccentState();
   return `<div class="gb-field-row settings-theme-accent-row" data-settings-theme-accent="1">
-    <label class="gb-label" for="settings-theme-accent-mode">アクセントカラー</label>
+    <div class="settings-theme-accent-label">
+      <label for="settings-theme-accent-mode">アクセントカラー</label>
+      ${fieldHelp('本体・クイックメモ・Web Clipperの共通色。保存後に反映します。', { e2eId: 'settings-theme-accent-help' })}
+    </div>
     <span class="settings-theme-accent-control">
       <select id="settings-theme-accent-mode" class="gb-select" data-e2e-id="settings-theme-accent-mode" data-onchange="settingsThemeAccentModeChanged(this)">
         <option value="os"${state.mode === 'os' ? ' selected' : ''}>OSアクセント</option>
@@ -102568,7 +102599,6 @@ function renderSettingsThemeAccentEditor() {
       </select>
       <button type="button" class="gb-color-swatch settings-theme-accent-swatch" data-e2e-id="settings-theme-accent-swatch" data-settings-theme-accent-swatch style="background:${esc(state.color)}" title="共通カラーパレットから選択" data-action="settingsThemeChooseAccentColor(this)"></button>
     </span>
-    ${fieldHelp('本体・クイックメモ・Web Clipperの共通色。保存後に反映します。', { e2eId: 'settings-theme-accent-help' })}
   </div>`;
 }
 
@@ -102645,12 +102675,21 @@ function settingsThemeChooseAccentColor(anchor) {
 
 // A compact selector replaces the window replica. Keep the canonical definitions and
 // shared format popup: no parallel property schema or theme migration is needed.
+function _settingsThemeIndividualCategory(section, label) {
+  if (section !== 'ノート') return section;
+  if (/^表 /.test(label)) return 'ノートの表';
+  if (/^(?:箇条書き|番号付きリスト|チェックリスト)/.test(label)) return 'ノートのリスト';
+  if (/^(?:タイトル|見出し|目次|本文|ルビ)/.test(label)) return 'ノートの本文・見出し';
+  return 'ノートのブロック・装飾';
+}
+
 function settingsThemeIndividualEntries() {
   const entries = Object.entries(UI_STYLE_SECTIONS).flatMap(([section, defs]) =>
-    defs.map((def, index) => ({ id: `style/${section}/${index}`, section, label: def.label, def }))
+    defs.map((def, index) => ({ id: `style/${section}/${index}`, section, category: _settingsThemeIndividualCategory(section, def.label), label: def.label, def }))
       .filter(entry => !(entry.section === '共通' && entry.label === 'アクセント')));
   for (const target of MeldexThemeManager.THEME_UI_TARGETS || []) {
-    entries.push({ id: `target/${target.id}`, section: '状態別配色', label: target.label, targetId: target.id });
+    const section = target.id.startsWith('surface-') ? 'パネルの背景' : target.app ? `${target.app}の状態別配色` : '共通の状態別配色';
+    entries.push({ id: `target/${target.id}`, section, category: section, label: target.label, targetId: target.id });
   }
   return entries;
 }
@@ -102675,23 +102714,40 @@ function settingsThemeIndividualManifest() {
 }
 
 function renderSettingsThemeIndividualEditor() {
-  const groups = new Map();
-  for (const entry of settingsThemeIndividualEntries()) {
-    if (!groups.has(entry.section)) groups.set(entry.section, []);
-    groups.get(entry.section).push(`<option value="${esc(entry.id)}">${esc(entry.label)}</option>`);
-  }
+  const entries = settingsThemeIndividualEntries();
+  const groups = [...new Set(entries.map(entry => entry.category))];
   return `<section class="gb-section gb-section--boxed" data-settings-view="theme" data-settings-theme-individual>
     <div class="gb-section-title">個別設定 ${fieldHelp('一括設定で変更しない色・数値・表示や、状態ごとの配色を設定します。', { e2eId: 'settings-theme-individual-help' })}</div>
     <div class="gb-field-row settings-theme-individual-row">
-      <select class="gb-select" aria-label="個別設定する項目" data-e2e-id="settings-theme-individual-select" data-settings-theme-individual-select>${[...groups].map(([group, items]) => `<optgroup label="${esc(group)}">${items.join('')}</optgroup>`).join('')}</select>
+      <select class="gb-select" aria-label="個別設定のカテゴリ" data-settings-theme-individual-category>${groups.map(group => `<option>${esc(group)}</option>`).join('')}</select>
+      <select class="gb-select" aria-label="個別設定する項目" data-e2e-id="settings-theme-individual-select" data-settings-theme-individual-select>${entries.filter(entry => entry.category === groups[0]).map(entry => `<option value="${esc(entry.id)}">${esc(entry.label)}</option>`).join('')}</select>
       <button type="button" class="gb-btn" data-e2e-id="settings-theme-individual-open" data-settings-theme-individual-open title="選んだ項目を設定">設定…</button>
     </div>
   </section>`;
 }
 
+function settingsThemeIndividualCategoryChanged(category) {
+  const root = category.closest('[data-settings-theme-individual]');
+  const select = root.querySelector('[data-settings-theme-individual-select]');
+  const options = settingsThemeIndividualEntries().filter(entry => entry.category === category.value);
+  select.replaceChildren(...options.map(entry => new Option(entry.label, entry.id)));
+}
+
+function settingsThemeSelectIndividualEntry(select, id) {
+  const entry = settingsThemeIndividualEntries().find(item => item.id === id);
+  if (!entry) return false;
+  const category = select.closest('[data-settings-theme-individual]').querySelector('[data-settings-theme-individual-category]');
+  if (category.value !== entry.category) {
+    category.value = entry.category;
+    category.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  select.value = id;
+  return select.value === id;
+}
+
 function settingsThemeOpenIndividual(button) {
   const root = button.closest('[data-settings-theme-individual]');
-  const entry = settingsThemeIndividualEntries().find(item => item.id === root.querySelector('select').value);
+  const entry = settingsThemeIndividualEntries().find(item => item.id === root.querySelector('[data-settings-theme-individual-select]').value);
   if (!entry) return;
   // Remove state from the previous selection before opening the shared popup.
   for (const key of ['styleSection', 'styleLabel', 'themeUiTargetId', 'themeUiStateId', 'themeUiEditStateId']) delete button.dataset[key];
@@ -103193,6 +103249,7 @@ function bindSettingsThemePanel(root) {
   const activeStylePanel = editor?.querySelector?.('[data-settings-theme-style-panel]:not([hidden])');
   bindSettingsSimpleThemeEditor(panel);
   panel.querySelector('[data-settings-theme-individual-open]')?.addEventListener('click', event => settingsThemeOpenIndividual(event.currentTarget));
+  panel.querySelector('[data-settings-theme-individual-category]')?.addEventListener('change', event => settingsThemeIndividualCategoryChanged(event.currentTarget));
   // 書式行（基本の面/文字/操作状態/装飾）がエディタ外にも並ぶため panel 全体を同期する
   syncCsSwatches(panel);
   syncThemeColorSetSwatches(panel);
@@ -135705,6 +135762,11 @@ document.addEventListener('input', _onSlashInput);
     });
   }
   _initTrigger();
+  // 単独アプリではこの部品が本文の表示・フォーカスの後に届く（M-035 の遅延層）。今のキャレット位置を反映する。
+  if (document.readyState !== 'loading') {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(_syncTriggerLabel);
+    else _syncTriggerLabel();
+  }
 
   global.MeldexNoteToolbarBlockSelect = {
     TOOLBAR_TYPE_IDS: TOOLBAR_TYPE_IDS.slice(),
@@ -263523,7 +263585,8 @@ function _folderApplyCommittedMoves(moves) {
   applyOnCurrent(true);
   if (typeof _folderSurfaceStates !== 'undefined' && _folderSurfaceStates.size && typeof _folderOnSurface === 'function') {
     if (typeof _folderPruneSurfaces === 'function') _folderPruneSurfaces();
-    for (const key of _folderSurfaceStates.keys()) {
+    // Switching surfaces removes and reinserts their saved state in the map.
+    for (const key of [..._folderSurfaceStates.keys()]) {
       const element = key === 'main' ? null : key;
       if (element === origin) continue;
       if (!element && typeof document !== 'undefined' && !document.getElementById('folder-grid')?.isConnected) continue;
@@ -265045,16 +265108,11 @@ function _folderCreateItemCard(item, idx, context) {
       const name = document.createElement('div');
       name.className = 'fv-name';
       const syncIcon = window.GBOutlinerThumbnails?.createDropboxStatusIcon?.(item);
-      if (syncIcon) {
-        const nameText = document.createElement('span');
-        nameText.className = 'fv-name-text';
-        nameText.textContent = item.name;
-        name.append(syncIcon, nameText);
-      } else {
-        name.textContent = item.name;
-      }
-      name.title = item.contained_reference ? `${item.name} — ${item.contained_by_name || '文書'} からのリンク` : item.name;
-      name.dataset.gbTooltip = name.title;
+      const nameText = document.createElement('span');
+      nameText.className = 'fv-name-text';
+      nameText.textContent = item.name;
+      if (syncIcon) name.appendChild(syncIcon);
+      name.appendChild(nameText);
       if (item.linked && !showThumbForLayout) {
         const linkMark = document.createElement('span');
         linkMark.className = 'fv-link-file-mark';
@@ -265085,6 +265143,10 @@ function _folderCreateItemCard(item, idx, context) {
       });
       if (showTags) window.MeldexEmbeddedMetadata?.attachFolderTags?.(folderMetaHost, item);
     }
+    _bindFolderItemTooltip(el, item, () => Array.from(folderMetaHost?.children || [])
+      .filter(node => !node.classList.contains('fv-meta-item') || node.matches('.fv-image-dimensions, .fv-image-rating-host'))
+      .map(node => node.getAttribute('aria-label') || node.querySelector('[aria-label]')?.getAttribute('aria-label')
+        || node.title || node.textContent.trim()));
 
     // クリック: 選択（Ctrl=トグル追加、Shift=範囲選択）
     // 押し始めの時点で「この項目だけを選んでいた」かを控える。再クリックで選択を外すのはこの時だけ
@@ -265916,8 +265978,6 @@ function _folderApplyRename(oldPath, newPath, newName, fileId) {
       const label = card.querySelector('.fv-list-name-text, .fv-name-text') || card.querySelector('.fv-name');
       if (label) {
         label.textContent = newName;
-        label.title = newName;
-        label.dataset.gbTooltip = newName;
       }
     } else if (path?.startsWith(oldPath + '/')) {
       card.dataset.path = newPath + path.slice(oldPath.length);
@@ -266601,6 +266661,20 @@ function _folderListColumnValue(item, key) {
   return '';
 }
 
+function _bindFolderItemTooltip(element, item, getExtraDetails) {
+  element.setAttribute('data-gb-tooltip', item.name || '');
+  element._gbTooltipText = () => {
+    const fileName = !item._isRoot && String(item.path || '').split(/[\\/]/).filter(Boolean).pop();
+    const details = FOLDER_LIST_SORT_COLUMNS.slice(1).flatMap(column => {
+      const value = _folderListColumnValue(item, column.key);
+      return value ? [`${column.label}：${value}`] : [];
+    });
+    return [item.name, fileName !== item.name ? fileName : '', ...details,
+      item.contained_reference ? `${item.contained_by_name || '文書'} からのリンク` : '',
+      ...(item.feature_labels || []), ...(getExtraDetails?.() || [])].filter(Boolean).join('\n');
+  };
+}
+
 function _folderReadListColumns() {
   const defaults = FOLDER_LIST_SORT_COLUMNS.map(column => column.key);
   try {
@@ -266730,8 +266804,6 @@ function _folderAppendListCells(el, item) {
       const nameText = document.createElement('span');
       nameText.className = 'fv-list-name-text';
       nameText.textContent = item.name;
-      nameText.title = item.name;
-      nameText.dataset.gbTooltip = item.name;
       const syncIcon = window.GBOutlinerThumbnails?.createDropboxStatusIcon?.(item);
       if (syncIcon) name.appendChild(syncIcon);
       name.appendChild(nameText);
@@ -280079,6 +280151,10 @@ function createTreeNodeFromBrowse(item, rootPath) {
   const syncIcon = window.GBOutlinerThumbnails?.createDropboxStatusIcon?.(item);
   if (syncIcon) row.appendChild(syncIcon);
   row.appendChild(label);
+  if (typeof _bindFolderItemTooltip === 'function') {
+    _bindFolderItemTooltip(row, item, () => [row.querySelector('.tree-source-mapping-badge')?.title,
+      row.querySelector('.tree-lock-badge')?.title]);
+  }
   if (isUnavailableRoot) {
     const notice = document.createElement('span');
     notice.className = 'tree-source-mapping-badge';
@@ -287164,6 +287240,7 @@ function updateRecentItems(options = {}) {
     item.innerHTML = '<span class="shortcut-file-visual">' + (typeof _outlinerIconMarkup === 'function' ? _outlinerIconMarkup(r, 18) : lucide(iconName, 18)) + '</span> <span style="overflow:hidden;text-overflow:ellipsis;">' + esc(name) + '</span>';
     window.GBOutlinerThumbnails?.attachToIcon?.(item.firstElementChild, r, 24);
     item.title = r.path || '';
+    if (typeof _bindFolderItemTooltip === 'function') _bindFolderItemTooltip(item, { ...r, name });
     // 単クリック=選択のみ、ダブルクリック=開く（§2.4・フォルダツリー行と同じ操作語彙に統一）
     item.addEventListener('click', (e) => {
       if (e.target.closest('.fav-more-btn')) return;
@@ -287511,6 +287588,10 @@ function renderFavorites() {
     // 強調が付き、2か所が強調されていた（R-012。2026-11-22 M-014 横断の検査）
     if (!isFavFolder) row.dataset.filePath = node.path || '';
     row.draggable = true;
+    if (typeof _bindFolderItemTooltip === 'function') {
+      if (isFavFolder) row.dataset.gbTooltip = node.name;
+      else _bindFolderItemTooltip(row, node);
+    }
 
     if (isFavFolder) {
       const toggle = document.createElement('span');

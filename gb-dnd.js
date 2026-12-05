@@ -452,6 +452,15 @@ const MeldexDnD = (() => {
 
   _installCommonDropIndicator();
 
+  // 単独アプリ・共有画面の起動側の受け口（standalone-native.js / meldex-surface の軽量シェル）は、
+  // この部品より先に届いた準備完了の通知を window.__meldexOsDropReady に残す（M-035）。引き継いで復元する。
+  {
+    const early = globalThis.__meldexOsDropReady;
+    if (early?.type === 'meldex:os-drop-ready') {
+      nativeFileDropReady = true;
+      nativeFileExportReady = early.export !== false;
+    }
+  }
   globalThis.chrome?.webview?.addEventListener?.('message', ({ data }) => {
     if (data?.type === 'meldex:os-drop-ready') {
       nativeFileDropReady = true;
@@ -1522,9 +1531,14 @@ const MeldexDnD = (() => {
     ]);
     const uploadParentPath = embeddedSources.has(String(options.source || ''))
       ? 'Meldexファイル' : parentPath;
+    // 遅延読込の前に届いたドロップは、起動側の受け口が許可を求めて __meldexOsDropGrants に残している。
+    const earlyGrants = globalThis.__meldexOsDropGrants;
+    if (earlyGrants instanceof Map) {
+      files.forEach(file => { if (!nativeFileGrants.has(file) && earlyGrants.has(file)) nativeFileGrants.set(file, earlyGrants.get(file)); });
+    }
     if (files.every(file => nativeFileGrants.has(file))) {
       const grants = await Promise.all(files.map(file => nativeFileGrants.get(file)));
-      files.forEach(file => nativeFileGrants.delete(file));
+      files.forEach(file => { nativeFileGrants.delete(file); earlyGrants?.delete?.(file); });
       if (grants.every(Boolean)) {
         const response = await apiPost('/os-drop/import', { grants, path: uploadParentPath || '',
           source: options.source || 'file-drop', import_batch_id: options.batchId || '' },

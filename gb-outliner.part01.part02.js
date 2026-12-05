@@ -35,6 +35,10 @@
   const syncIcon = window.GBOutlinerThumbnails?.createDropboxStatusIcon?.(item);
   if (syncIcon) row.appendChild(syncIcon);
   row.appendChild(label);
+  if (typeof _bindFolderItemTooltip === 'function') {
+    _bindFolderItemTooltip(row, item, () => [row.querySelector('.tree-source-mapping-badge')?.title,
+      row.querySelector('.tree-lock-badge')?.title]);
+  }
   if (isUnavailableRoot) {
     const notice = document.createElement('span');
     notice.className = 'tree-source-mapping-badge';

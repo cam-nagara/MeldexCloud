@@ -26,8 +26,8 @@
   const PREBUILT_SPLIT_BUNDLES = {
     'meldex-core.js': { file: 'meldex-core.bundle.js', hash: '30bc325f6d0a', parts: { 'meldex-core.bundle.part01.js': '8be53b9bbccb', 'meldex-core.bundle.part02.js': 'c62cd95bd500', 'meldex-core.bundle.part03.js': '9213a1553dc4', 'meldex-core.bundle.part04.js': '74f9cc03f716', 'meldex-core.bundle.part05.js': '837911e37781', 'meldex-core.bundle.part06.js': '2614741248b0' } },
     'gb-app.js': { file: 'gb-app.bundle.js', hash: '87b7d7238e46', parts: { 'gb-app.bundle.part01.js': '142d54d14fb0', 'gb-app.bundle.part02.js': '8184e9a40749', 'gb-app.bundle.part03.js': '8cf005a1b5a1', 'gb-app.bundle.part04.js': '4a39cc580fd4', 'gb-app.bundle.part05.js': 'eb4559aae66d', 'gb-app.bundle.part06.js': 'b33959650e29', 'gb-app.bundle.part07.js': '99bda0f123da', 'gb-app.bundle.part08.js': '61043c81f0bb' } },
-    'gb-theme-manager.js': { file: 'gb-theme-manager.bundle.js', hash: 'f4198275db7b', parts: { 'gb-theme-manager.bundle.part01.js': '7035c2a02c41', 'gb-theme-manager.bundle.part02.js': 'd149cbe8b78d', 'gb-theme-manager.bundle.part03.js': '26694ab11826', 'gb-theme-manager.bundle.part04.js': '7c4746716d40' } },
-    'gb-outliner.js': { file: 'gb-outliner.bundle.js', hash: 'f2cd6b578f2b', parts: { 'gb-outliner.bundle.part01.js': '9f0d84688e03', 'gb-outliner.bundle.part02.js': '5d2712f419d3', 'gb-outliner.bundle.part03.js': '0a3ffd0fc1b2', 'gb-outliner.bundle.part04.js': 'a672312748f5', 'gb-outliner.bundle.part05.js': '67cddd4bb349', 'gb-outliner.bundle.part06.js': '75e6aeabe9a6', 'gb-outliner.bundle.part07.js': '06f8701bdb70', 'gb-outliner.bundle.part08.js': 'cde0875362bd', 'gb-outliner.bundle.part09.js': '537ea912a9a4', 'gb-outliner.bundle.part10.js': '9e14d8d4e712' } },
+    'gb-theme-manager.js': { file: 'gb-theme-manager.bundle.js', hash: '4fb109a3704f', parts: { 'gb-theme-manager.bundle.part01.js': '7035c2a02c41', 'gb-theme-manager.bundle.part02.js': '6fb58fe0ec61', 'gb-theme-manager.bundle.part03.js': '26694ab11826', 'gb-theme-manager.bundle.part04.js': '01103d5fb192' } },
+    'gb-outliner.js': { file: 'gb-outliner.bundle.js', hash: 'e69642193734', parts: { 'gb-outliner.bundle.part01.js': '9f0d84688e03', 'gb-outliner.bundle.part02.js': '5d2712f419d3', 'gb-outliner.bundle.part03.js': '58bf13431456', 'gb-outliner.bundle.part04.js': '6146ff74b222', 'gb-outliner.bundle.part05.js': '30d7aabb6bde', 'gb-outliner.bundle.part06.js': '3f96becb7416', 'gb-outliner.bundle.part07.js': '8743a8eafe2a', 'gb-outliner.bundle.part08.js': '4c4a4dc7fa24', 'gb-outliner.bundle.part09.js': '0a16bf28ff59', 'gb-outliner.bundle.part10.js': 'ee55eac2dc1a' } },
     'gb-data-access-dropbox-fileops.js': { file: 'gb-data-access-dropbox-fileops.bundle.js', hash: 'af31190c35cf', parts: { 'gb-data-access-dropbox-fileops.bundle.part01.js': '9ded0d99aac4', 'gb-data-access-dropbox-fileops.bundle.part02.js': '4b879074c9e2', 'gb-data-access-dropbox-fileops.bundle.part03.js': '6df7af6a339e', 'gb-data-access-dropbox-fileops.bundle.part04.js': 'a0cdab1ff7cb', 'gb-data-access-dropbox-fileops.bundle.part05.js': '5f6614307b60', 'gb-data-access-dropbox-fileops.bundle.part06.js': 'd95e51d05402', 'gb-data-access-dropbox-fileops.bundle.part07.js': '9d2028e18e38', 'gb-data-access-dropbox-fileops.bundle.part08.js': '7fad5ee8d3a6', 'gb-data-access-dropbox-fileops.bundle.part09.js': '814b04fb9fc9', 'gb-data-access-dropbox-fileops.bundle.part10.js': '603f11ef523a', 'gb-data-access-dropbox-fileops.bundle.part11.js': '3ac9ab4753db', 'gb-data-access-dropbox-fileops.bundle.part12.js': '0b875b577130' } },
     'gb-cloud-mobile-editbar.js': { file: 'gb-cloud-mobile-editbar.bundle.js', hash: 'be99d2cdc826', parts: { 'gb-cloud-mobile-editbar.bundle.part01.js': '0af62d961074', 'gb-cloud-mobile-editbar.bundle.part02.js': 'bec6da5cb2ef', 'gb-cloud-mobile-editbar.bundle.part03.js': '3ec4cebd20a2' } },
   };
@@ -1930,8 +1930,8 @@
     const cfg = normalizeThemeUiApplications(applications);
     // Selection uses the same accent for tree files and folders. Normal
     // sequential decoration, headings and section bars retain eight colors.
-    const commonTargets = THEME_UI_TARGETS.filter(target => target.group === 'ui'
-      && (target.vars || target.id === 'left-chrome' || target.id === 'folder'));
+    const commonTargets = THEME_UI_TARGETS.filter(target => id === 'builtin-dark' || id === 'builtin-light'
+      || (target.group === 'ui' && (target.vars || target.id === 'left-chrome' || target.id === 'folder')));
     for (const target of commonTargets) {
       for (const props of Object.values(cfg[target.id] || {})) {
         for (const [prop, value] of Object.entries(props)) {
@@ -3720,40 +3720,51 @@
       }
       return next;
     };
+    // 組み込みのダーク・ライトの見出し下線は、v0.7.1178 より前は「自動（見出しごとに順番の色）」だった。
+    // 旧標準の保存値はこの下線のまま残っているため、旧標準との照合は今の下線と旧い下線の両方の形で行う。
+    const currentForms = [applications];
+    if (applications['section-bar']?.normal && applications['section-bar'].normal.underline !== THEME_UI_VALUE_AUTO) {
+      const formerSectionBar = clone(applications);
+      formerSectionBar['section-bar'].normal.underline = THEME_UI_VALUE_AUTO;
+      currentForms.push(formerSectionBar);
+    }
+    const matches = forms => forms.some(form => JSON.stringify(normalized) === JSON.stringify(form));
     // 版4・版5で保存した値は利用者の保存として扱い、その版の標準そのままの形だけを合わせ直す
     // （版4＝塗る標準、版5＝下線が自動＝順番の色の標準）。
     if (stored._defaultsVersion === 4 || stored._defaultsVersion === 5) {
       const former = stored._defaultsVersion === 4 ? filledTabs : sequentialTabs;
       return Object.keys(former).length
-        && JSON.stringify(normalized) === JSON.stringify(withTabs(applications, former)) ? applications : normalized;
+        && matches(currentForms.map(form => withTabs(form, former))) ? applications : normalized;
     }
-    const previous = clone(applications);
-    previous['folder-panel-folder'].selected.bg = THEME_UI_VALUE_AUTO;
-    // Shipped defaults also used white selected text and an unshaded rail.
-    // v3 stamped that snapshot unchanged, so a version number alone cannot
-    // prove it was repaired. Match the complete former preset, never individual
-    // auto-color fields (which may be genuine user choices).
-    const whiteTextDefaults = clone(previous);
-    whiteTextDefaults['collapse-button'].selected.bg = 'var:--ui-accent';
-    const formerBases = [previous, whiteTextDefaults];
-    // v1/v2 could stamp the original sequential defaults without upgrading them.
-    // Treat that exact snapshot like the unversioned original; a current save
-    // (including an intentional auto-color choice) is still returned above.
-    if (stored._defaultsVersion == null || [1, 2].includes(stored._defaultsVersion)) {
-      const oldTreeDefaults = clone(previous);
-      oldTreeDefaults['folder-tree-folder'].selected.bg = THEME_UI_VALUE_AUTO;
-      const treeOnlyDefaults = clone(applications);
-      treeOnlyDefaults['folder-tree-folder'].selected.bg = THEME_UI_VALUE_AUTO;
-      formerBases.push(oldTreeDefaults, treeOnlyDefaults);
-    }
-    const legacyDefaults = formerBases.flatMap(base => tabVariants.map(variant => withTabs(base, variant)));
-    // 今の標準のうち、選択中のタブだけが旧標準の形（v0.7.621〜v0.7.895 の塗り、またはその前の白文字）。
-    tabVariants.slice(1).forEach(variant => legacyDefaults.push(withTabs(applications, variant)));
+    const legacyDefaults = currentForms.flatMap(form => {
+      const previous = clone(form);
+      previous['folder-panel-folder'].selected.bg = THEME_UI_VALUE_AUTO;
+      // Shipped defaults also used white selected text and an unshaded rail.
+      // v3 stamped that snapshot unchanged, so a version number alone cannot
+      // prove it was repaired. Match the complete former preset, never individual
+      // auto-color fields (which may be genuine user choices).
+      const whiteTextDefaults = clone(previous);
+      whiteTextDefaults['collapse-button'].selected.bg = 'var:--ui-accent';
+      const formerBases = [previous, whiteTextDefaults];
+      // v1/v2 could stamp the original sequential defaults without upgrading them.
+      // Treat that exact snapshot like the unversioned original; a current save
+      // (including an intentional auto-color choice) is still returned above.
+      if (stored._defaultsVersion == null || [1, 2].includes(stored._defaultsVersion)) {
+        const oldTreeDefaults = clone(previous);
+        oldTreeDefaults['folder-tree-folder'].selected.bg = THEME_UI_VALUE_AUTO;
+        const treeOnlyDefaults = clone(form);
+        treeOnlyDefaults['folder-tree-folder'].selected.bg = THEME_UI_VALUE_AUTO;
+        formerBases.push(oldTreeDefaults, treeOnlyDefaults);
+      }
+      const forms = formerBases.flatMap(base => tabVariants.map(variant => withTabs(base, variant)));
+      // 今の標準のうち、選択中のタブだけが旧標準の形（v0.7.621〜v0.7.895 の塗り、またはその前の白文字）。
+      tabVariants.slice(1).forEach(variant => forms.push(withTabs(form, variant)));
+      return forms;
+    });
     if (stored._defaultsVersion == null || [1, 2].includes(stored._defaultsVersion)) legacyDefaults.push(_defaultThemeUiApplications());
     // Only exact former builtin defaults migrate. Explicit current auto colors
     // and customized legacy applications retain their original values.
-    return legacyDefaults.some(legacy => JSON.stringify(normalized) === JSON.stringify(legacy))
-      ? applications : normalized;
+    return matches(legacyDefaults) ? applications : normalized;
   }
 
   function normalizeCustomThemePayload(themeDef, fallbackName) {
@@ -4192,11 +4203,22 @@
   function schedule() {
     if (!pending) pending = requestAnimationFrame(refresh);
   }
+  // 単独アプリの起動直後は配色の管理部品（gb-theme-manager.js）を遅れて読む（M-035）。それまでは
+  // 保存済みの写しに含まれるCSS変数だけをそのまま当て、部品が届いたら同じ写しで全体を当て直す。
+  let lastShared = null;
+  function applySharedVars(value) {
+    for (const [key,color] of Object.entries(value.theme.ui.cssVars)) {
+      if (/^--[a-z0-9-]+$/i.test(key) && typeof color === 'string') document.documentElement.style.setProperty(key,color);
+    }
+    followParentTheme();
+    syncSurface();
+  }
   function applyShared(value) {
     applyNativeOsAccent(value?.osAccent);
     if (value?.available !== true || !value.theme?.ui?.cssVars) return false;
+    lastShared = value;
     const manager = global.MeldexThemeManager;
-    if (!manager) return false;
+    if (!manager) { applySharedVars(value); return true; }
     const base = manager.getThemeById(value.theme.id);
     const theme = {...base, ...value.theme, ui:{...base.ui, ...value.theme.ui,
       cssVars:{...manager.getThemeStyleVars(base), ...value.theme.ui.cssVars}}};
@@ -4205,11 +4227,7 @@
     manager.applyThemeToDocument(theme, {runtimeOnly:true});
     // The snapshot already includes explicit bulk colors. The accent policy
     // must not replace their selected background/foreground during boot.
-    for (const [key,color] of Object.entries(value.theme.ui.cssVars)) {
-      if (/^--[a-z0-9-]+$/i.test(key) && typeof color === 'string') document.documentElement.style.setProperty(key,color);
-    }
-    followParentTheme();
-    syncSurface();
+    applySharedVars(value);
     return true;
   }
   async function readShared() {
@@ -4240,6 +4258,11 @@
   global.addEventListener('meldex-theme-settings-restored', schedule);
   global.addEventListener('meldex-theme-change', restoreOverrides);
   global.addEventListener('focus', readShared);
+  global.addEventListener('meldex:standalone-native-deferred', () => {
+    if (!global.MeldexThemeManager) return;
+    if (lastShared) applyShared(lastShared);
+    else refresh();
+  });
   global.MeldexDocumentTheme = Object.freeze({refresh, readShared});
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, {once:true});
   else { refresh(); start(); }

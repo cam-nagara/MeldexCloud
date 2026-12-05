@@ -21380,22 +21380,27 @@
       const registry = global.MeldexSourceFolderRegistry;
       const vault = global.MeldexStorageAdapter?.getProvider?.()?.getVaultPath?.();
       if (!registry || !vault) return null;
+      const canonical = location => global.MeldexDropboxAuth?.resolveFileLocation?.(location.path, location.namespaceKind) || location;
       const encode = value => {
         const path = normalize(value);
         if (!path || path.startsWith('/') || /^[a-z]:/i.test(path)
           || (path !== '.' && !safePath('/' + path))) return null;
         try {
-          const location = registry.resolveDropboxLocation(path, vault);
+          const named = registry.resolveDropboxLocation(path === '.' ? '' : path, vault);
+          const location = canonical(named);
           return safeLocation(location) ? location : null;
         } catch { return null; }
       };
       return {
         context: vault + ':' + (global.MeldexDropboxAuth?.getVaultNamespaceKind?.() || 'home'),
+        canonical,
         encode,
         decode(location) {
           const virtual = registry.virtualPathFromDropboxPath(location.path, undefined, location.namespaceKind);
           if (registry.parseSourcePath(virtual) && fileKey(encode(virtual) || { path: '' }) === fileKey(location)) return virtual;
-          const prefix = normalize(vault);
+          const vaultLocation = encode('.');
+          if (!vaultLocation || vaultLocation.namespaceKind !== location.namespaceKind) return '';
+          const prefix = normalize(vaultLocation.path);
           const absolute = location.path.toLowerCase();
           const base = prefix.toLowerCase();
           const relative = absolute === base ? '.' : absolute.startsWith(base + '/')
@@ -21406,14 +21411,15 @@
     }
     const roots = namespaces.map(kind => [kind, normalize(response.pathRoots?.[kind])]).filter(([, root]) => root);
     if (!roots.length) return null;
+    const bySpecificity = [...roots].sort((left, right) => right[1].length - left[1].length);
     const vault = normalize(typeof state !== 'undefined' ? state.vaultPath : '');
     return {
       context: roots.map(([, root]) => root).join('|'),
       encode(value) {
         let path = normalize(value);
         if (!path) return null;
-        if (!/^(?:[a-z]:\/|\/)/i.test(path) && vault) path = vault + '/' + path;
-        for (const [namespaceKind, root] of roots) {
+        if (!/^(?:[a-z]:\/|\/)/i.test(path) && vault) path = path === '.' ? vault : vault + '/' + path;
+        for (const [namespaceKind, root] of bySpecificity) {
           if (path.toLowerCase() !== root.toLowerCase() && !path.toLowerCase().startsWith(root.toLowerCase() + '/')) continue;
           const relative = path.slice(root.length) || '/';
           if (safePath(relative)) return { namespaceKind, path: relative };
@@ -21468,7 +21474,7 @@
       raw, localOnly, localRecent };
   }
 
-  function validateRows(rows, favorites) {
+  function validateRows(rows, favorites, canonical) {
     const byKey = new Map();
     for (const row of list(rows)) {
       if (!row || typeof row.name !== 'string') continue;
@@ -21477,7 +21483,9 @@
         const key = folderKey(row.id);
         byKey.set(key, { key, parent, id: row.id, name: row.name });
       } else if (safeLocation(row.location) && /^[a-z][a-z0-9-]{0,31}$/.test(row.type)) {
-        const location = { namespaceKind: row.location.namespaceKind, path: row.location.path };
+        const stored = { namespaceKind: row.location.namespaceKind, path: row.location.path };
+        const location = canonical?.(stored) || stored;
+        if (!safeLocation(location)) continue;
         const key = fileKey(location);
         const entry = { key, location, name: row.name, type: row.type };
         byKey.set(key, favorites ? { ...entry, parent } : { ...entry, time: Number(row.time) || 0 });
@@ -21553,23 +21561,24 @@
       const mapping = pathMapping(response);
       if (!mapping || (response.exists && (response.payload?.version !== 1
         || !Array.isArray(response.payload.favorites) || !Array.isArray(response.payload.recent)))) return;
-      const remote = {
-        favorites: validateRows(response.payload?.favorites, true),
-        recent: validateRows(response.payload?.recent, false),
-      };
+      const readModel = (payload, canonical) => ({
+        favorites: validateRows(payload?.favorites, true, canonical),
+        recent: validateRows(payload?.recent, false, canonical),
+      });
+      const remote = readModel(response.payload, mapping.canonical);
       const saved = read(STATE, null);
       const scope = response.scopeId + '|' + mapping.context;
       const switched = saved?.scope && saved.scope !== scope;
       const local = capture(mapping, switched ? saved.paths : {});
       const current = switched ? { ...local, raw: new Map() } : local;
-      const base = saved?.scope === scope && saved.model ? saved.model : EMPTY;
+      const base = saved?.scope === scope && saved.model ? readModel(saved.model, mapping.canonical) : EMPTY;
       // A disconnected source does not imply deletion of its remote entries.
       const reachable = rows => list(rows).filter(row => row && (!row.location || mapping.decode(row.location)));
       const model = switched ? remote : {
         favorites: merge(reachable(base.favorites), local.model.favorites, remote.favorites),
         recent: merge(reachable(base.recent), local.model.recent, remote.recent, true),
       };
-      if (!same(model, remote)) {
+      if (!same(model, readModel(response.payload))) {
         try {
           const result = await global.apiFetch(ENDPOINT, {
             ...requestOptions, method: 'PUT', headers: { 'Content-Type': 'application/json' },

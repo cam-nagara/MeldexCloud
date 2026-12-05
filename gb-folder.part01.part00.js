@@ -2093,7 +2093,8 @@ function _folderApplyCommittedMoves(moves) {
   applyOnCurrent(true);
   if (typeof _folderSurfaceStates !== 'undefined' && _folderSurfaceStates.size && typeof _folderOnSurface === 'function') {
     if (typeof _folderPruneSurfaces === 'function') _folderPruneSurfaces();
-    for (const key of _folderSurfaceStates.keys()) {
+    // Switching surfaces removes and reinserts their saved state in the map.
+    for (const key of [..._folderSurfaceStates.keys()]) {
       const element = key === 'main' ? null : key;
       if (element === origin) continue;
       if (!element && typeof document !== 'undefined' && !document.getElementById('folder-grid')?.isConnected) continue;

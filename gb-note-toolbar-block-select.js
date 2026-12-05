@@ -432,6 +432,11 @@
     });
   }
   _initTrigger();
+  // 単独アプリではこの部品が本文の表示・フォーカスの後に届く（M-035 の遅延層）。今のキャレット位置を反映する。
+  if (document.readyState !== 'loading') {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(_syncTriggerLabel);
+    else _syncTriggerLabel();
+  }
 
   global.MeldexNoteToolbarBlockSelect = {
     TOOLBAR_TYPE_IDS: TOOLBAR_TYPE_IDS.slice(),

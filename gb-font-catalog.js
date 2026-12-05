@@ -187,7 +187,12 @@
   }
 
   _loadDetectedFallbacks();
-  if (document.readyState === 'loading') {
+  if (document.documentElement?.dataset?.standaloneNative === '1') {
+    // デスクトップの単独アプリ（軽量外殻）は、開いただけでは裏方の処理を起こさない。
+    // PCのフォント一覧は最初の操作（押す・打つ）で読む。
+    ['pointerdown', 'keydown'].forEach(type => document.addEventListener(type, () => { void _loadLocalApiFonts(); },
+      { capture: true, once: true }));
+  } else if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', _loadLocalApiFonts, { once: true });
   } else {
     void _loadLocalApiFonts();

@@ -1,3 +1,7 @@
+            showStatus('保存ダイアログを初期化できませんでした', true);
+            return;
+          }
+          await MeldexExportSave.saveUrl(ei.url, {
             filename: ei.filename,
             extension: ei.extension,
             dialogTitle: `${ei.label}として保存`,
@@ -894,7 +898,3 @@ function _outlinerTreeFormPath(fromPath, responsePath) {
   const next = String(responsePath || '');
   if (!next) return from;
   const isAbs = value => /^(?:[a-z]:[\\/]|\/)/i.test(value);
-  if (!isAbs(from) || isAbs(next)) return next;
-  const cut = Math.max(from.lastIndexOf('/'), from.lastIndexOf('\\'));
-  const baseName = next.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
-  return (cut >= 0 ? from.slice(0, cut + 1) : '') + baseName;

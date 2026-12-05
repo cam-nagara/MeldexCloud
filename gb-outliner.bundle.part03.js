@@ -499,6 +499,10 @@ function createTreeNodeFromBrowse(item, rootPath) {
   const syncIcon = window.GBOutlinerThumbnails?.createDropboxStatusIcon?.(item);
   if (syncIcon) row.appendChild(syncIcon);
   row.appendChild(label);
+  if (typeof _bindFolderItemTooltip === 'function') {
+    _bindFolderItemTooltip(row, item, () => [row.querySelector('.tree-source-mapping-badge')?.title,
+      row.querySelector('.tree-lock-badge')?.title]);
+  }
   if (isUnavailableRoot) {
     const notice = document.createElement('span');
     notice.className = 'tree-source-mapping-badge';
@@ -894,7 +898,3 @@ function createTreeNodeFromBrowse(item, rootPath) {
     e.dataTransfer.effectAllowed = 'copyMove';
     // text/uri-list を入れておくと OS シェル（窓外）が「URL のドラッグ」として
     // 認識し、赤い禁止カーソルが出にくくなる
-    try {
-      const firstItem = (payload.items && payload.items[0]) || null;
-      if (firstItem && firstItem.path && typeof buildSingleTabWindowUrl === 'function') {
-        const uri = new URL(buildSingleTabWindowUrl(firstItem), location.origin).toString();

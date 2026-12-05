@@ -3323,19 +3323,18 @@
         }
       }
     }
-    const candidates = roots.filter(root => (!sourceId || root.id === sourceId)
-      && (!namespaceKind || normalizeNamespaceKind(root.namespaceKind) === namespaceKind))
-      .sort((left, right) => normalizeDropboxPath(right.dropboxPath).length - normalizeDropboxPath(left.dropboxPath).length);
-    for (const root of candidates) {
-      const lower = normalized.toLowerCase();
-      const bases = [root.dropboxPath, _auth()?.resolveFileLocation?.(root.dropboxPath, root.namespaceKind)?.path];
-      for (const candidate of bases.filter(Boolean)) {
-        const base = normalizeDropboxPath(candidate);
-        const baseLower = base.toLowerCase();
-        if (lower === baseLower) return sourcePath(root.id, '');
-        if (base === '/') return sourcePath(root.id, normalized.replace(/^\/+/, ''));
-        if (lower.startsWith(baseLower + '/')) return sourcePath(root.id, normalized.slice(base.length + 1));
-      }
+    const candidates = roots.filter(root => !sourceId || root.id === sourceId).flatMap(root => {
+      const named = { path: root.dropboxPath, namespaceKind: normalizeNamespaceKind(root.namespaceKind) };
+      const resolved = _auth()?.resolveFileLocation?.(named.path, named.namespaceKind);
+      return [named, resolved].filter(location => location?.path && (!namespaceKind || location.namespaceKind === namespaceKind))
+        .map(location => ({ id: root.id, base: normalizeDropboxPath(location.path) }));
+    }).sort((left, right) => right.base.length - left.base.length);
+    const lower = normalized.toLowerCase();
+    for (const { id, base } of candidates) {
+      const baseLower = base.toLowerCase();
+      if (lower === baseLower) return sourcePath(id, '');
+      if (base === '/') return sourcePath(id, normalized.replace(/^\/+/, ''));
+      if (lower.startsWith(baseLower + '/')) return sourcePath(id, normalized.slice(base.length + 1));
     }
     return normalizeRelativePath(normalized);
   }
@@ -75131,7 +75130,11 @@ if (typeof window !== 'undefined') {
   }
 
   // ---- 個人設定の保存先 -----------------------------------------------------
-  function _hasRemote() { return typeof global.apiFetch === 'function'; }
+  // 単独アプリ（ネイティブ外殻）の画面サーバーは個人設定の保存先を持たない。問い合わせると毎回404になる。
+  function _hasRemote() {
+    if (global.document?.documentElement?.dataset?.standaloneNative === '1') return false;
+    return typeof global.apiFetch === 'function';
+  }
   async function _prefGet(name) {
     if (!_hasRemote()) return null;
     return global.apiFetch('/personal-preferences/' + name, { silentError: true, skipBrowseCache: true });
@@ -75986,7 +75989,11 @@ if (typeof window !== 'undefined') {
   function stateValue(name) {
     try { return (typeof state !== 'undefined' && state && state[name]) || ''; } catch (_) { return ''; }
   }
-  function isStandalone() { return !!(global.MeldexStandaloneFS || global.BoardStandaloneFS); }
+  // 単独アプリ（単独ビューワーを含むネイティブ外殻の画面）は保存済みアイコンの読み書き先を持たない。
+  function isStandalone() {
+    return !!(global.MeldexStandaloneFS || global.BoardStandaloneFS
+      || global.document?.documentElement?.dataset?.standaloneNative === '1');
+  }
   function samePath(a, b) {
     const left = String(a || '').replace(/\\/g, '/').replace(/\/+$/, ''), right = String(b || '').replace(/\\/g, '/').replace(/\/+$/, '');
     return !!left && !!right && (left === right || left.endsWith('/' + right) || right.endsWith('/' + left));
@@ -76670,6 +76677,15 @@ const MeldexDnD = (() => {
 
   _installCommonDropIndicator();
 
+  // 単独アプリ・共有画面の起動側の受け口（standalone-native.js / meldex-surface の軽量シェル）は、
+  // この部品より先に届いた準備完了の通知を window.__meldexOsDropReady に残す（M-035）。引き継いで復元する。
+  {
+    const early = globalThis.__meldexOsDropReady;
+    if (early?.type === 'meldex:os-drop-ready') {
+      nativeFileDropReady = true;
+      nativeFileExportReady = early.export !== false;
+    }
+  }
   globalThis.chrome?.webview?.addEventListener?.('message', ({ data }) => {
     if (data?.type === 'meldex:os-drop-ready') {
       nativeFileDropReady = true;
@@ -77740,9 +77756,14 @@ const MeldexDnD = (() => {
     ]);
     const uploadParentPath = embeddedSources.has(String(options.source || ''))
       ? 'Meldexファイル' : parentPath;
+    // 遅延読込の前に届いたドロップは、起動側の受け口が許可を求めて __meldexOsDropGrants に残している。
+    const earlyGrants = globalThis.__meldexOsDropGrants;
+    if (earlyGrants instanceof Map) {
+      files.forEach(file => { if (!nativeFileGrants.has(file) && earlyGrants.has(file)) nativeFileGrants.set(file, earlyGrants.get(file)); });
+    }
     if (files.every(file => nativeFileGrants.has(file))) {
       const grants = await Promise.all(files.map(file => nativeFileGrants.get(file)));
-      files.forEach(file => nativeFileGrants.delete(file));
+      files.forEach(file => { nativeFileGrants.delete(file); earlyGrants?.delete?.(file); });
       if (grants.every(Boolean)) {
         const response = await apiPost('/os-drop/import', { grants, path: uploadParentPath || '',
           source: options.source || 'file-drop', import_batch_id: options.batchId || '' },
@@ -89468,7 +89489,7 @@ ${reason.message}`
     const columnValueHint = el.matches?.('select.gb-select-column')
       ? compactText(el.selectedOptions?.[0]?.textContent) : '';
     const text = (
-      readAttr(el, ATTR_PRIMARY) ||
+      el._gbTooltipText?.() || readAttr(el, ATTR_PRIMARY) ||
       readAttr(el, ATTR_LEGACY) ||
       readAttr(el, ATTR_HELP) ||
       readAttr(el, 'title') ||
@@ -93883,10 +93904,10 @@ const GB_STANDARD_PALETTE_HUE_MIN = 0;
 const GB_STANDARD_PALETTE_HUE_MAX = 360;
 const GB_STANDARD_PALETTE_GRAY_PCTS = Object.freeze([0, 17, 33, 50, 67, 83, 100]);
 const GB_STANDARD_PALETTE_DEFAULT_ADJUST = Object.freeze({ hueStart: 0, hueEnd: 320, hueWrap: false, saturation: 50, brightness: 0, contrast: 50 });
-const GB_OS_ACCENT_TONES = Object.freeze([
-  { tone: 'dark', label: 'OSアクセント（暗）' },
-  { tone: 'base', label: 'OSアクセント' },
-  { tone: 'light', label: 'OSアクセント（明）' },
+const GB_PALETTE_ACCENT_TONES = Object.freeze([
+  { tone: 'dark', label: 'アクセントカラー（暗）' },
+  { tone: 'base', label: 'アクセントカラー' },
+  { tone: 'light', label: 'アクセントカラー（明）' },
 ]);
 
 (function migrateCustomColors() {
@@ -94161,42 +94182,13 @@ function _mixHexColors(baseHex, mixHex, percent) {
   return '#' + part(1) + part(3) + part(5);
 }
 
-function getPaletteOsAccentColor() {
-  if (typeof MeldexThemeManager !== 'undefined' && typeof MeldexThemeManager.getOsAccentColor === 'function') {
-    const managerColor = _colorValueToHex(MeldexThemeManager.getOsAccentColor());
-    if (managerColor) return managerColor;
-  }
-  return _documentCssVarColorToHex('--theme-native-os-accent');
-}
-
-async function resolvePaletteOsAccentColor() {
-  const current = getPaletteOsAccentColor();
-  if (current) return current;
-  if (typeof MeldexThemeManager !== 'undefined' && typeof MeldexThemeManager.refreshOsAccentColor === 'function') {
-    try {
-      const refreshed = await MeldexThemeManager.refreshOsAccentColor();
-      const resolved = _colorValueToHex(refreshed) || getPaletteOsAccentColor();
-      if (resolved) return resolved;
-    } catch {
-      const resolved = getPaletteOsAccentColor();
-      if (resolved) return resolved;
-    }
-  }
-  return _computedCssColorToHex('AccentColor');
-}
-
-function getPaletteOsAccentVariants(color) {
-  const base = _colorValueToHex(color) || getPaletteOsAccentColor();
+function getPaletteAccentVariants() {
+  const base = _documentCssVarColorToHex('--ui-accent') || _documentCssVarColorToHex('--accent') || '#569cd6';
   const contrast = typeof getStandardPaletteAdjust === 'function' ? getStandardPaletteAdjust().contrast : GB_STANDARD_PALETTE_DEFAULT_ADJUST.contrast;
-  const keep = 100 - _clampPalettePct(contrast);
-  return GB_OS_ACCENT_TONES.map(info => ({
+  return GB_PALETTE_ACCENT_TONES.map(info => ({
     ...info,
-    color: base ? (info.tone === 'dark' ? _mixHexColors(base, '#000000', contrast) : info.tone === 'light' ? _mixHexColors(base, '#ffffff', contrast) : base) : '',
-    fallback: info.tone === 'dark'
-      ? `color-mix(in srgb, var(--theme-native-os-accent, AccentColor) ${keep}%, black ${contrast}%)`
-      : info.tone === 'light'
-      ? `color-mix(in srgb, var(--theme-native-os-accent, AccentColor) ${keep}%, white ${contrast}%)`
-      : 'var(--theme-native-os-accent, AccentColor)',
+    color: info.tone === 'dark' ? _mixHexColors(base, '#000000', contrast)
+      : info.tone === 'light' ? _mixHexColors(base, '#ffffff', contrast) : base,
   }));
 }
 
@@ -94478,6 +94470,7 @@ function _constrainColorPaletteToViewport(palette) {
 
 function openColorPalette(anchorEl, currentColor, onSelect, options = {}) {
   closeColorPalette();
+  if (typeof _gbPersonalColorsLazyInit === 'function') _gbPersonalColorsLazyInit();
   _gbPaletteAnchor = anchorEl;
   _gbPaletteOnClose = typeof options.onClose === 'function' ? options.onClose : null;
   const palette = _buildPaletteElement(currentColor, onSelect, () => closeColorPalette({ restoreFocus: true }), options);
@@ -94591,7 +94584,7 @@ function _buildPaletteElement(currentColor, onChange, onClose, options = {}) {
   let selectedIsTransparent = isTransparent;
   let selectedCustomIdx = -1;
   let selectedPresetIdx = -1;
-  let selectedOsAccentTone = '';
+  let selectedPaletteAccentTone = '';
   let standardAdjust = getStandardPaletteAdjust();
   if (!isTransparent) {
     const initCustoms = getCustomColors();
@@ -94620,7 +94613,7 @@ function _buildPaletteElement(currentColor, onChange, onClose, options = {}) {
   function currentHex() { return selectedHex || _hsbToHex(hsb.h, hsb.s, hsb.b); }
   function applyLive() {
     const preset = selectedPresetIdx >= 0 ? getStandardPaletteSwatches(standardAdjust)[selectedPresetIdx] : null;
-    if (typeof onChange === 'function') onChange(currentOutputColor(), { osAccentTone: selectedAlpha === 1 ? selectedOsAccentTone : '', preset });
+    if (typeof onChange === 'function') onChange(currentOutputColor(), { preset });
     palette.querySelectorAll('[data-theme-palette-auto-row]').forEach(check => { check.checked = false; });
   }
 
@@ -94628,7 +94621,7 @@ function _buildPaletteElement(currentColor, onChange, onClose, options = {}) {
     const parsed = parseColorToHexAlpha(hex);
     selectedAlpha = isTransp ? 0 : parsed.alpha;
     selectedHex = parsed.hex; selectedIsTransparent = isTransp; selectedCustomIdx = customIdx; selectedPresetIdx = presetIdx ?? -1;
-    selectedOsAccentTone = '';
+    selectedPaletteAccentTone = '';
     if (!isTransp) { hsb = _hexToHsb(parsed.hex); } else { hsb = { h: 0, s: 0, b: 0 }; }
     updateSliders(); updatePicker(); updateSwatchHighlights();
     applyLive();
@@ -94725,7 +94718,7 @@ function _buildPaletteElement(currentColor, onChange, onClose, options = {}) {
   function _onStandardPaletteAdjustChange(ev) {
     standardAdjust = normalizeStandardPaletteAdjust(ev?.detail || getStandardPaletteAdjust());
     renderPresetGrid(true);
-    refreshOsAccentSwatches(undefined, { applySelected: true });
+    refreshAccentSwatches();
     updateSwatchHighlights();
   }
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
@@ -94981,7 +94974,7 @@ function _buildPaletteElement(currentColor, onChange, onClose, options = {}) {
     hsb = _hexToHsb(picker.value);
     // 選んだカスタムカラーの調整中は選択を保ち、＋で上書きできるようにする（下の saveBtn 参照）。
     selectedIsTransparent = false; selectedPresetIdx = -1;
-    selectedOsAccentTone = '';
+    selectedPaletteAccentTone = '';
     updateSliders(); updateSwatchHighlights();
     applyLive();
   };
@@ -95032,7 +95025,7 @@ function _buildPaletteElement(currentColor, onChange, onClose, options = {}) {
       hsb = _hexToHsb(pickedHex);
       selectedIsTransparent = false;
       selectedPresetIdx = -1;
-      selectedOsAccentTone = '';
+      selectedPaletteAccentTone = '';
       updateSliders(); updatePicker(); updateSwatchHighlights();
       applyLive();
     } catch {
@@ -95040,84 +95033,60 @@ function _buildPaletteElement(currentColor, onChange, onClose, options = {}) {
     }
   });
 
-  function applyOsAccentColor(hex, tone) {
+  function applyPaletteAccentColor(hex, tone) {
     if (selectedIsTransparent) selectedAlpha = 1;
     selectedHex = hex;
     hsb = _hexToHsb(hex);
     selectedIsTransparent = false;
     selectedCustomIdx = -1;
     selectedPresetIdx = -1;
-    selectedOsAccentTone = tone || '';
+    selectedPaletteAccentTone = tone || '';
     updateSliders(); updatePicker(); updateSwatchHighlights();
     applyLive();
   }
 
-  function setOsAccentSwatchesDisabled(disabled) {
-    osAccentSwatches.forEach(btn => { btn.disabled = !!disabled; });
-  }
-
-  function refreshOsAccentSwatches(sourceColor, options = {}) {
-    const variants = getPaletteOsAccentVariants(sourceColor || getPaletteOsAccentColor() || _computedCssColorToHex('AccentColor'));
-    osAccentSwatches.forEach(btn => {
-      const info = variants.find(v => v.tone === btn.dataset.osAccentTone);
-      const color = info?.color || '';
-      btn.style.background = color || info?.fallback || 'var(--theme-native-os-accent, AccentColor)';
-      btn.dataset.hex = color;
-      btn.title = color ? `${btn.dataset.osAccentLabel}: ${color}` : btn.dataset.osAccentLabel;
+  function refreshAccentSwatches() {
+    const variants = getPaletteAccentVariants();
+    accentSwatches.forEach(btn => {
+      const info = variants.find(v => v.tone === btn.dataset.accentTone);
+      btn.style.background = info.color;
+      btn.dataset.hex = info.color;
+      btn.title = `${info.label}: ${info.color}`;
     });
-    if (options.applySelected && selectedOsAccentTone) {
-      const selected = variants.find(v => v.tone === selectedOsAccentTone);
-      if (selected?.color) applyOsAccentColor(selected.color, selected.tone);
-    } else {
-      updateSwatchHighlights();
-    }
+    updateSwatchHighlights();
   }
 
-  const osAccentSwatches = getPaletteOsAccentVariants(getPaletteOsAccentColor()).map(info => {
+  const accentSwatches = getPaletteAccentVariants().map(info => {
     const btn = document.createElement('button');
     btn.className = 'gb-swatch gb-palette-os-accent-swatch';
     btn.type = 'button';
-    btn.dataset.type = 'os-accent';
-    btn.dataset.osAccentTone = info.tone;
-    btn.dataset.osAccentLabel = info.label;
+    btn.dataset.type = 'palette-accent';
+    btn.dataset.accentTone = info.tone;
     btn.dataset.e2eId = `color-palette-os-accent-${info.tone}`;
     btn.setAttribute('data-palette-os-accent-swatch', info.tone);
-    btn.setAttribute('aria-label', `${info.label}カラーを設定`);
-    btn.style.background = info.color || info.fallback || 'var(--theme-native-os-accent, AccentColor)';
-    btn.dataset.hex = info.color || '';
-    btn.title = info.color ? `${info.label}: ${info.color}` : info.label;
-    btn.addEventListener('click', async () => {
-      setOsAccentSwatchesDisabled(true);
-      try {
-        const base = await resolvePaletteOsAccentColor();
-        if (!palette.isConnected) return;
-        refreshOsAccentSwatches(base);
-        const next = getPaletteOsAccentVariants(base).find(v => v.tone === info.tone);
-        if (!next?.color) {
-          if (typeof showStatus === 'function') showStatus('OSアクセントカラーを取得できません', true);
-          return;
-        }
-        applyOsAccentColor(next.color, next.tone);
-      } finally {
-        setOsAccentSwatchesDisabled(false);
-      }
+    btn.setAttribute('aria-label', `${info.label}を選択`);
+    btn.style.background = info.color;
+    btn.dataset.hex = info.color;
+    btn.title = `${info.label}: ${info.color}`;
+    btn.addEventListener('click', () => {
+      refreshAccentSwatches();
+      applyPaletteAccentColor(btn.dataset.hex, info.tone);
     });
     return btn;
   });
 
-  resolvePaletteOsAccentColor().then(color => refreshOsAccentSwatches(color));
-  const onOsAccentChange = (ev) => refreshOsAccentSwatches(ev?.detail?.color || getPaletteOsAccentColor(), { applySelected: true });
+  const onOsAccentChange = () => refreshAccentSwatches();
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('meldex-theme-os-accent-change', onOsAccentChange);
   }
 
-  pickerRow.append(picker, saveBtn, eyedropBtn, ...osAccentSwatches);
+  pickerRow.append(picker, saveBtn, eyedropBtn, ...accentSwatches);
   palette.appendChild(pickerRow);
 
   const hSlider = makeSlider('色相', 0, 360, hsb.h, v => { hsb.h = v; onSliderChange(); });
   const sSlider = makeSlider('彩度', 0, 100, hsb.s, v => { hsb.s = v; onSliderChange(); });
   const bSlider = makeSlider('明度', 0, 100, hsb.b, v => { hsb.b = v; onSliderChange(); });
-  const aSlider = makeSlider('不透明度', 0, 100, Math.round(selectedAlpha * 100), v => { selectedAlpha = v / 100; selectedIsTransparent = false; selectedPresetIdx = -1; selectedOsAccentTone = ''; updatePicker(); updateSliderVisuals(); updateSwatchHighlights(); applyLive(); });
+  const aSlider = makeSlider('不透明度', 0, 100, Math.round(selectedAlpha * 100), v => { selectedAlpha = v / 100; selectedIsTransparent = false; selectedPresetIdx = -1; selectedPaletteAccentTone = ''; updatePicker(); updateSliderVisuals(); updateSwatchHighlights(); applyLive(); });
   aSlider.row.dataset.e2eId = 'color-palette-opacity';
   sliderSection.append(hSlider.row, sSlider.row, bSlider.row, aSlider.row);
   palette.appendChild(sliderSection);
@@ -95137,7 +95106,7 @@ function _buildPaletteElement(currentColor, onChange, onClose, options = {}) {
   }
 
   // 選んだカスタムカラーを調整している間は選択を保つ。＋ボタンはその色を上書きする（以前は調整した瞬間に選択が外れ、上書きできなかった）。
-  function onSliderChange() { if (selectedIsTransparent) selectedAlpha = 1; selectedHex = ''; selectedIsTransparent = false; selectedPresetIdx = -1; selectedOsAccentTone = ''; updatePicker(); updateSliderVisuals(); updateSwatchHighlights(); applyLive(); }
+  function onSliderChange() { if (selectedIsTransparent) selectedAlpha = 1; selectedHex = ''; selectedIsTransparent = false; selectedPresetIdx = -1; selectedPaletteAccentTone = ''; updatePicker(); updateSliderVisuals(); updateSwatchHighlights(); applyLive(); }
   function updateSliders() {
     hSlider.slider.value = hsb.h; hSlider.valInput.value = hsb.h;
     sSlider.slider.value = hsb.s; sSlider.valInput.value = hsb.s;
@@ -95192,8 +95161,8 @@ function _buildPaletteElement(currentColor, onChange, onClose, options = {}) {
     customGrid.querySelectorAll('.gb-swatch').forEach(sw => {
       sw.classList.toggle('selected', !selectedIsTransparent && selectedCustomIdx === parseInt(sw.dataset.customIdx));
     });
-    osAccentSwatches.forEach(sw => {
-      sw.classList.toggle('selected', !selectedIsTransparent && selectedOsAccentTone === sw.dataset.osAccentTone && hex === _colorValueToHex(sw.dataset.hex));
+    accentSwatches.forEach(sw => {
+      sw.classList.toggle('selected', !selectedIsTransparent && selectedPaletteAccentTone === sw.dataset.accentTone && hex === _colorValueToHex(sw.dataset.hex));
     });
   }
 
@@ -95477,7 +95446,16 @@ function _queuePersonalColorsSync() {
     });
 }
 
-if (typeof apiFetch === 'function') {
+// 単独アプリ（デスクトップ版の軽量外殻）は、閲覧だけなら裏方の処理を起こさない。
+// 共有の色はパレットを初めて開いた時に読む（色の追加・削除の同期も同じ初期化を通る）。
+function _gbPersonalColorsDeferInit() {
+  return document.documentElement?.dataset?.standaloneNative === '1';
+}
+function _gbPersonalColorsLazyInit() {
+  if (typeof apiFetch !== 'function') return;
+  _ensurePersonalColorsInit().catch(() => {});
+}
+if (typeof apiFetch === 'function' && !_gbPersonalColorsDeferInit()) {
   _ensurePersonalColorsInit().catch(() => {});
 }
 
@@ -97270,8 +97248,8 @@ async function _applyImportedCustomColors(rawColors, mode) {
     const cfg = normalizeThemeUiApplications(applications);
     // Selection uses the same accent for tree files and folders. Normal
     // sequential decoration, headings and section bars retain eight colors.
-    const commonTargets = THEME_UI_TARGETS.filter(target => target.group === 'ui'
-      && (target.vars || target.id === 'left-chrome' || target.id === 'folder'));
+    const commonTargets = THEME_UI_TARGETS.filter(target => id === 'builtin-dark' || id === 'builtin-light'
+      || (target.group === 'ui' && (target.vars || target.id === 'left-chrome' || target.id === 'folder')));
     for (const target of commonTargets) {
       for (const props of Object.values(cfg[target.id] || {})) {
         for (const [prop, value] of Object.entries(props)) {
@@ -99060,40 +99038,51 @@ async function _applyImportedCustomColors(rawColors, mode) {
       }
       return next;
     };
+    // 組み込みのダーク・ライトの見出し下線は、v0.7.1178 より前は「自動（見出しごとに順番の色）」だった。
+    // 旧標準の保存値はこの下線のまま残っているため、旧標準との照合は今の下線と旧い下線の両方の形で行う。
+    const currentForms = [applications];
+    if (applications['section-bar']?.normal && applications['section-bar'].normal.underline !== THEME_UI_VALUE_AUTO) {
+      const formerSectionBar = clone(applications);
+      formerSectionBar['section-bar'].normal.underline = THEME_UI_VALUE_AUTO;
+      currentForms.push(formerSectionBar);
+    }
+    const matches = forms => forms.some(form => JSON.stringify(normalized) === JSON.stringify(form));
     // 版4・版5で保存した値は利用者の保存として扱い、その版の標準そのままの形だけを合わせ直す
     // （版4＝塗る標準、版5＝下線が自動＝順番の色の標準）。
     if (stored._defaultsVersion === 4 || stored._defaultsVersion === 5) {
       const former = stored._defaultsVersion === 4 ? filledTabs : sequentialTabs;
       return Object.keys(former).length
-        && JSON.stringify(normalized) === JSON.stringify(withTabs(applications, former)) ? applications : normalized;
+        && matches(currentForms.map(form => withTabs(form, former))) ? applications : normalized;
     }
-    const previous = clone(applications);
-    previous['folder-panel-folder'].selected.bg = THEME_UI_VALUE_AUTO;
-    // Shipped defaults also used white selected text and an unshaded rail.
-    // v3 stamped that snapshot unchanged, so a version number alone cannot
-    // prove it was repaired. Match the complete former preset, never individual
-    // auto-color fields (which may be genuine user choices).
-    const whiteTextDefaults = clone(previous);
-    whiteTextDefaults['collapse-button'].selected.bg = 'var:--ui-accent';
-    const formerBases = [previous, whiteTextDefaults];
-    // v1/v2 could stamp the original sequential defaults without upgrading them.
-    // Treat that exact snapshot like the unversioned original; a current save
-    // (including an intentional auto-color choice) is still returned above.
-    if (stored._defaultsVersion == null || [1, 2].includes(stored._defaultsVersion)) {
-      const oldTreeDefaults = clone(previous);
-      oldTreeDefaults['folder-tree-folder'].selected.bg = THEME_UI_VALUE_AUTO;
-      const treeOnlyDefaults = clone(applications);
-      treeOnlyDefaults['folder-tree-folder'].selected.bg = THEME_UI_VALUE_AUTO;
-      formerBases.push(oldTreeDefaults, treeOnlyDefaults);
-    }
-    const legacyDefaults = formerBases.flatMap(base => tabVariants.map(variant => withTabs(base, variant)));
-    // 今の標準のうち、選択中のタブだけが旧標準の形（v0.7.621〜v0.7.895 の塗り、またはその前の白文字）。
-    tabVariants.slice(1).forEach(variant => legacyDefaults.push(withTabs(applications, variant)));
+    const legacyDefaults = currentForms.flatMap(form => {
+      const previous = clone(form);
+      previous['folder-panel-folder'].selected.bg = THEME_UI_VALUE_AUTO;
+      // Shipped defaults also used white selected text and an unshaded rail.
+      // v3 stamped that snapshot unchanged, so a version number alone cannot
+      // prove it was repaired. Match the complete former preset, never individual
+      // auto-color fields (which may be genuine user choices).
+      const whiteTextDefaults = clone(previous);
+      whiteTextDefaults['collapse-button'].selected.bg = 'var:--ui-accent';
+      const formerBases = [previous, whiteTextDefaults];
+      // v1/v2 could stamp the original sequential defaults without upgrading them.
+      // Treat that exact snapshot like the unversioned original; a current save
+      // (including an intentional auto-color choice) is still returned above.
+      if (stored._defaultsVersion == null || [1, 2].includes(stored._defaultsVersion)) {
+        const oldTreeDefaults = clone(previous);
+        oldTreeDefaults['folder-tree-folder'].selected.bg = THEME_UI_VALUE_AUTO;
+        const treeOnlyDefaults = clone(form);
+        treeOnlyDefaults['folder-tree-folder'].selected.bg = THEME_UI_VALUE_AUTO;
+        formerBases.push(oldTreeDefaults, treeOnlyDefaults);
+      }
+      const forms = formerBases.flatMap(base => tabVariants.map(variant => withTabs(base, variant)));
+      // 今の標準のうち、選択中のタブだけが旧標準の形（v0.7.621〜v0.7.895 の塗り、またはその前の白文字）。
+      tabVariants.slice(1).forEach(variant => forms.push(withTabs(form, variant)));
+      return forms;
+    });
     if (stored._defaultsVersion == null || [1, 2].includes(stored._defaultsVersion)) legacyDefaults.push(_defaultThemeUiApplications());
     // Only exact former builtin defaults migrate. Explicit current auto colors
     // and customized legacy applications retain their original values.
-    return legacyDefaults.some(legacy => JSON.stringify(normalized) === JSON.stringify(legacy))
-      ? applications : normalized;
+    return matches(legacyDefaults) ? applications : normalized;
   }
 
   function normalizeCustomThemePayload(themeDef, fallbackName) {
@@ -106993,7 +106982,12 @@ async function _applyImportedCustomColors(rawColors, mode) {
   }
 
   _loadDetectedFallbacks();
-  if (document.readyState === 'loading') {
+  if (document.documentElement?.dataset?.standaloneNative === '1') {
+    // デスクトップの単独アプリ（軽量外殻）は、開いただけでは裏方の処理を起こさない。
+    // PCのフォント一覧は最初の操作（押す・打つ）で読む。
+    ['pointerdown', 'keydown'].forEach(type => document.addEventListener(type, () => { void _loadLocalApiFonts(); },
+      { capture: true, once: true }));
+  } else if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', _loadLocalApiFonts, { once: true });
   } else {
     void _loadLocalApiFonts();

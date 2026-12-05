@@ -51,7 +51,23 @@ function _sn2SepUrl(token) {
   return protocol + '//' + host + ':' + wsPort + '/ws/sep?token=' + encodeURIComponent(token);
 }
 
+// デスクトップの軽量外殻では、開いただけでは裏方（連携用の鍵の発行）を起こさない。
+// CLIP STUDIO連携の接続は最初の操作（押す・打つ）の後に始める。
+let _sn2SepUserActive = document.documentElement?.dataset?.standaloneNative !== '1';
+let _sn2SepAwaitingInput = false;
+function _sn2SepWaitForInput() {
+  if (_sn2SepAwaitingInput) return;
+  _sn2SepAwaitingInput = true;
+  const resume = () => {
+    if (_sn2SepUserActive) return;
+    _sn2SepUserActive = true;
+    _sn2SepConnect();
+  };
+  ['pointerdown', 'keydown'].forEach(type => document.addEventListener(type, resume, { capture: true, once: true }));
+}
+
 function _sn2SepConnect() {
+  if (!_sn2SepUserActive) { _sn2SepWaitForInput(); return; }
   if (_sn2SepWs && (_sn2SepWs.readyState === WebSocket.OPEN || _sn2SepWs.readyState === WebSocket.CONNECTING)) return;
   if (_sn2SepRefCount === 0) return;
   if (_sn2SepConnecting) return;

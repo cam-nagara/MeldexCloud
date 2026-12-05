@@ -761,19 +761,18 @@
         }
       }
     }
-    const candidates = roots.filter(root => (!sourceId || root.id === sourceId)
-      && (!namespaceKind || normalizeNamespaceKind(root.namespaceKind) === namespaceKind))
-      .sort((left, right) => normalizeDropboxPath(right.dropboxPath).length - normalizeDropboxPath(left.dropboxPath).length);
-    for (const root of candidates) {
-      const lower = normalized.toLowerCase();
-      const bases = [root.dropboxPath, _auth()?.resolveFileLocation?.(root.dropboxPath, root.namespaceKind)?.path];
-      for (const candidate of bases.filter(Boolean)) {
-        const base = normalizeDropboxPath(candidate);
-        const baseLower = base.toLowerCase();
-        if (lower === baseLower) return sourcePath(root.id, '');
-        if (base === '/') return sourcePath(root.id, normalized.replace(/^\/+/, ''));
-        if (lower.startsWith(baseLower + '/')) return sourcePath(root.id, normalized.slice(base.length + 1));
-      }
+    const candidates = roots.filter(root => !sourceId || root.id === sourceId).flatMap(root => {
+      const named = { path: root.dropboxPath, namespaceKind: normalizeNamespaceKind(root.namespaceKind) };
+      const resolved = _auth()?.resolveFileLocation?.(named.path, named.namespaceKind);
+      return [named, resolved].filter(location => location?.path && (!namespaceKind || location.namespaceKind === namespaceKind))
+        .map(location => ({ id: root.id, base: normalizeDropboxPath(location.path) }));
+    }).sort((left, right) => right.base.length - left.base.length);
+    const lower = normalized.toLowerCase();
+    for (const { id, base } of candidates) {
+      const baseLower = base.toLowerCase();
+      if (lower === baseLower) return sourcePath(id, '');
+      if (base === '/') return sourcePath(id, normalized.replace(/^\/+/, ''));
+      if (lower.startsWith(baseLower + '/')) return sourcePath(id, normalized.slice(base.length + 1));
     }
     return normalizeRelativePath(normalized);
   }

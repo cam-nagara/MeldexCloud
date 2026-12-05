@@ -753,7 +753,11 @@ function _saveCurrentDbViewField(dbPath, label, detail, options, mutator) {
   const c = getDbViewConfig(dbPath);
   const v = _getCurrentDbViewConfigEntryFromConfig(c, options);
   if (!v || typeof mutator !== 'function') return false;
+  const before = options?.flushBackend === true ? null : JSON.stringify(c);
   mutator(v, c);
+  // 値が変わらない設定し直し（シートを開いた時の絞り込みの復元など）では保存しない。
+  // 以前は開くたびに同じ表示設定を書き戻していた。
+  if (before !== null && JSON.stringify(c) === before) return true;
   saveDbViewConfig(dbPath, c, {
     historyLabel: label || '',
     historyDetail: detail || '',

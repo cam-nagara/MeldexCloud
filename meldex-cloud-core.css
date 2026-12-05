@@ -11869,7 +11869,7 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   display: block;
 }
 /* 長い名前は省略せず折り返して全文を出す（2026-11-22）。ホバー・選択で寸法は変えない。 */
-.grid-layout .fv-name { font-size: 12px; white-space: normal; overflow-wrap: anywhere; line-height: 1.35; }
+.grid-layout .fv-name { font-size: 12px; line-height: 1.35; }
 .grid-layout .fv-meta {
   display: flex;
   flex-wrap: wrap;
@@ -11895,7 +11895,7 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   color: var(--fv-icon-fg, var(--fg2));
   line-height: 0;
 }
-.waterfall-layout .fv-name { font-size: 12px; white-space: normal; overflow-wrap: anywhere; line-height: 1.35; }
+.waterfall-layout .fv-name { font-size: 12px; line-height: 1.35; }
 .waterfall-layout .fv-meta {
   display: flex;
   flex-wrap: wrap;
@@ -11908,7 +11908,16 @@ html.thumb-fit-contain .gb-image-gallery-card img {
 /* 横並び: 高さ揃え */
 .hflow-layout .fv-item { padding: 3px; text-align: center; }
 .hflow-layout .fv-thumb { overflow: hidden; border-radius: 4px; background: var(--fv-panel-bg, var(--content-bg, var(--bg))); }
-.hflow-layout .fv-name { font-size: 12px; white-space: normal; overflow-wrap: anywhere; line-height: 1.35; max-width: 140px; }
+.hflow-layout .fv-name { font-size: 12px; line-height: 1.35; max-width: 140px; }
+.fv-item .fv-name { min-width: 0; max-width: 100%; }
+.fv-item .fv-name:not(.fv-list-name) { display: flex; align-items: center; justify-content: center; }
+.fv-item .fv-name-text, .fv-item .fv-list-name-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
 .hflow-layout .fv-meta {
   display: flex;
   flex-wrap: wrap;
@@ -27990,18 +27999,16 @@ body[data-mobile-ui-local="1"] .gb-owner-key-recovery-body {
   border-left: 2px solid var(--ui-accent);
   padding-left: var(--ui-space-3);
 }
-.settings-theme-accent-control { display: inline-flex; align-items: center; gap: var(--ui-space-2); min-width: 0; }
-.modal .settings-theme-accent-control > select.gb-select { flex: 0 0 auto; width: auto !important; min-width: max-content !important; }
-.settings-theme-accent-row > .gb-field-help { flex: 0 0 auto; }
+.settings-theme-accent-label { display: flex; align-items: center; gap: var(--ui-space-2); grid-column: 1 / -1; }
+.settings-theme-accent-control { display: flex; align-items: center; gap: var(--ui-space-2); min-width: 0; width: 100%; }
+.modal .settings-theme-accent-control > select.gb-select { flex: 1 1 0; width: 0 !important; min-width: 0 !important; }
 .settings-theme-accent-swatch { flex: 0 0 24px; width: 24px; height: 24px; }
 .settings-theme-details { display: grid; gap: var(--ui-space-3); min-width: 0; max-width: 100%; overflow-x: hidden; }
-.settings-theme-individual-row { display: flex; gap: var(--ui-space-2); flex-wrap: nowrap; min-width: 0; }
-.settings-theme-individual-row > select { flex: 1 1 auto; min-width: 0; width: 0; }
+.settings-theme-individual-row { display: flex; gap: var(--ui-space-2); flex-wrap: wrap; min-width: 0; }
+.settings-theme-individual-row > select { flex: 1 1 130px; min-width: 0; width: 0; }
 .settings-theme-individual-row > button { flex: 0 0 auto; }
 .settings-theme-individual-extras { max-height: 45vh; overflow: auto; }
-.settings-theme-palette-left > .settings-theme-accent-row { flex-wrap: wrap; gap: var(--ui-space-2); }
-.settings-theme-palette-left .settings-theme-accent-control { flex: 1 1 auto; }
-.settings-theme-palette-left .settings-theme-accent-row > .gb-label { flex-basis: 100%; }
+.settings-theme-palette-left > .settings-theme-accent-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--ui-space-2); min-width: 0; }
 .settings-modal.gb-mobile-dialog-sheet .settings-theme-controls { grid-template-columns: minmax(0, 1fr); }
 .settings-modal.gb-mobile-dialog-sheet .settings-theme-palette-left { grid-row: 2; }
 .settings-modal.gb-mobile-dialog-sheet .settings-theme-controls .cs-theme-palette-sliders { grid-column: 1; grid-row: 3; }

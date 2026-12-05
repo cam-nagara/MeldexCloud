@@ -155,12 +155,22 @@
     }
   }
 
+  // デスクトップの単独アプリ（軽量外殻）は、開いただけでは裏方の処理を起こさない。
+  // 設定の同期は最初の操作（押す・打つ）の後に始める。
+  let awake = global.document?.documentElement?.dataset?.standaloneNative !== '1';
+  function wake() {
+    if (awake) return;
+    awake = true;
+    syncNow().catch(() => null);
+  }
+
   function start() {
     if (typeof global.addEventListener !== 'function') return;
     global.addEventListener('meldex:restore-point-policy-change', schedulePush);
-    global.addEventListener('meldex:workspaces-changed', () => { syncNow().catch(() => null); });
-    global.addEventListener('focus', () => { syncNow().catch(() => null); });
-    syncNow().catch(() => null);
+    global.addEventListener('meldex:workspaces-changed', () => { if (awake) syncNow().catch(() => null); });
+    global.addEventListener('focus', () => { if (awake) syncNow().catch(() => null); });
+    if (awake) syncNow().catch(() => null);
+    else ['pointerdown', 'keydown'].forEach(type => document.addEventListener(type, wake, { capture: true, once: true }));
   }
 
   global.MeldexRestorePointPolicySync = Object.freeze({ currentScope, pull, push, syncNow, start });

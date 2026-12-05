@@ -1,3 +1,7 @@
+  scroller.addEventListener('pointerup', endLasso);
+  scroller.addEventListener('pointercancel', endLasso);
+})();
+
 async function _uploadOutlinerDroppedFile(file, parentPath) {
   try {
     const [result] = await MeldexDnD.uploadFiles([file], parentPath, { source: 'outliner-drop' });

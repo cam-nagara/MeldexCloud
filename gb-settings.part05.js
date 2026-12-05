@@ -161,7 +161,10 @@ function _settingsThemeAccentState() {
 function renderSettingsThemeAccentEditor() {
   const state = _settingsThemeAccentState();
   return `<div class="gb-field-row settings-theme-accent-row" data-settings-theme-accent="1">
-    <label class="gb-label" for="settings-theme-accent-mode">アクセントカラー</label>
+    <div class="settings-theme-accent-label">
+      <label for="settings-theme-accent-mode">アクセントカラー</label>
+      ${fieldHelp('本体・クイックメモ・Web Clipperの共通色。保存後に反映します。', { e2eId: 'settings-theme-accent-help' })}
+    </div>
     <span class="settings-theme-accent-control">
       <select id="settings-theme-accent-mode" class="gb-select" data-e2e-id="settings-theme-accent-mode" data-onchange="settingsThemeAccentModeChanged(this)">
         <option value="os"${state.mode === 'os' ? ' selected' : ''}>OSアクセント</option>
@@ -170,7 +173,6 @@ function renderSettingsThemeAccentEditor() {
       </select>
       <button type="button" class="gb-color-swatch settings-theme-accent-swatch" data-e2e-id="settings-theme-accent-swatch" data-settings-theme-accent-swatch style="background:${esc(state.color)}" title="共通カラーパレットから選択" data-action="settingsThemeChooseAccentColor(this)"></button>
     </span>
-    ${fieldHelp('本体・クイックメモ・Web Clipperの共通色。保存後に反映します。', { e2eId: 'settings-theme-accent-help' })}
   </div>`;
 }
 
@@ -247,12 +249,21 @@ function settingsThemeChooseAccentColor(anchor) {
 
 // A compact selector replaces the window replica. Keep the canonical definitions and
 // shared format popup: no parallel property schema or theme migration is needed.
+function _settingsThemeIndividualCategory(section, label) {
+  if (section !== 'ノート') return section;
+  if (/^表 /.test(label)) return 'ノートの表';
+  if (/^(?:箇条書き|番号付きリスト|チェックリスト)/.test(label)) return 'ノートのリスト';
+  if (/^(?:タイトル|見出し|目次|本文|ルビ)/.test(label)) return 'ノートの本文・見出し';
+  return 'ノートのブロック・装飾';
+}
+
 function settingsThemeIndividualEntries() {
   const entries = Object.entries(UI_STYLE_SECTIONS).flatMap(([section, defs]) =>
-    defs.map((def, index) => ({ id: `style/${section}/${index}`, section, label: def.label, def }))
+    defs.map((def, index) => ({ id: `style/${section}/${index}`, section, category: _settingsThemeIndividualCategory(section, def.label), label: def.label, def }))
       .filter(entry => !(entry.section === '共通' && entry.label === 'アクセント')));
   for (const target of MeldexThemeManager.THEME_UI_TARGETS || []) {
-    entries.push({ id: `target/${target.id}`, section: '状態別配色', label: target.label, targetId: target.id });
+    const section = target.id.startsWith('surface-') ? 'パネルの背景' : target.app ? `${target.app}の状態別配色` : '共通の状態別配色';
+    entries.push({ id: `target/${target.id}`, section, category: section, label: target.label, targetId: target.id });
   }
   return entries;
 }
@@ -277,23 +288,40 @@ function settingsThemeIndividualManifest() {
 }
 
 function renderSettingsThemeIndividualEditor() {
-  const groups = new Map();
-  for (const entry of settingsThemeIndividualEntries()) {
-    if (!groups.has(entry.section)) groups.set(entry.section, []);
-    groups.get(entry.section).push(`<option value="${esc(entry.id)}">${esc(entry.label)}</option>`);
-  }
+  const entries = settingsThemeIndividualEntries();
+  const groups = [...new Set(entries.map(entry => entry.category))];
   return `<section class="gb-section gb-section--boxed" data-settings-view="theme" data-settings-theme-individual>
     <div class="gb-section-title">個別設定 ${fieldHelp('一括設定で変更しない色・数値・表示や、状態ごとの配色を設定します。', { e2eId: 'settings-theme-individual-help' })}</div>
     <div class="gb-field-row settings-theme-individual-row">
-      <select class="gb-select" aria-label="個別設定する項目" data-e2e-id="settings-theme-individual-select" data-settings-theme-individual-select>${[...groups].map(([group, items]) => `<optgroup label="${esc(group)}">${items.join('')}</optgroup>`).join('')}</select>
+      <select class="gb-select" aria-label="個別設定のカテゴリ" data-settings-theme-individual-category>${groups.map(group => `<option>${esc(group)}</option>`).join('')}</select>
+      <select class="gb-select" aria-label="個別設定する項目" data-e2e-id="settings-theme-individual-select" data-settings-theme-individual-select>${entries.filter(entry => entry.category === groups[0]).map(entry => `<option value="${esc(entry.id)}">${esc(entry.label)}</option>`).join('')}</select>
       <button type="button" class="gb-btn" data-e2e-id="settings-theme-individual-open" data-settings-theme-individual-open title="選んだ項目を設定">設定…</button>
     </div>
   </section>`;
 }
 
+function settingsThemeIndividualCategoryChanged(category) {
+  const root = category.closest('[data-settings-theme-individual]');
+  const select = root.querySelector('[data-settings-theme-individual-select]');
+  const options = settingsThemeIndividualEntries().filter(entry => entry.category === category.value);
+  select.replaceChildren(...options.map(entry => new Option(entry.label, entry.id)));
+}
+
+function settingsThemeSelectIndividualEntry(select, id) {
+  const entry = settingsThemeIndividualEntries().find(item => item.id === id);
+  if (!entry) return false;
+  const category = select.closest('[data-settings-theme-individual]').querySelector('[data-settings-theme-individual-category]');
+  if (category.value !== entry.category) {
+    category.value = entry.category;
+    category.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  select.value = id;
+  return select.value === id;
+}
+
 function settingsThemeOpenIndividual(button) {
   const root = button.closest('[data-settings-theme-individual]');
-  const entry = settingsThemeIndividualEntries().find(item => item.id === root.querySelector('select').value);
+  const entry = settingsThemeIndividualEntries().find(item => item.id === root.querySelector('[data-settings-theme-individual-select]').value);
   if (!entry) return;
   // Remove state from the previous selection before opening the shared popup.
   for (const key of ['styleSection', 'styleLabel', 'themeUiTargetId', 'themeUiStateId', 'themeUiEditStateId']) delete button.dataset[key];
@@ -795,6 +823,7 @@ function bindSettingsThemePanel(root) {
   const activeStylePanel = editor?.querySelector?.('[data-settings-theme-style-panel]:not([hidden])');
   bindSettingsSimpleThemeEditor(panel);
   panel.querySelector('[data-settings-theme-individual-open]')?.addEventListener('click', event => settingsThemeOpenIndividual(event.currentTarget));
+  panel.querySelector('[data-settings-theme-individual-category]')?.addEventListener('change', event => settingsThemeIndividualCategoryChanged(event.currentTarget));
   // 書式行（基本の面/文字/操作状態/装飾）がエディタ外にも並ぶため panel 全体を同期する
   syncCsSwatches(panel);
   syncThemeColorSetSwatches(panel);

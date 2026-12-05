@@ -306,6 +306,20 @@ function _folderListColumnValue(item, key) {
   return '';
 }
 
+function _bindFolderItemTooltip(element, item, getExtraDetails) {
+  element.setAttribute('data-gb-tooltip', item.name || '');
+  element._gbTooltipText = () => {
+    const fileName = !item._isRoot && String(item.path || '').split(/[\\/]/).filter(Boolean).pop();
+    const details = FOLDER_LIST_SORT_COLUMNS.slice(1).flatMap(column => {
+      const value = _folderListColumnValue(item, column.key);
+      return value ? [`${column.label}：${value}`] : [];
+    });
+    return [item.name, fileName !== item.name ? fileName : '', ...details,
+      item.contained_reference ? `${item.contained_by_name || '文書'} からのリンク` : '',
+      ...(item.feature_labels || []), ...(getExtraDetails?.() || [])].filter(Boolean).join('\n');
+  };
+}
+
 function _folderReadListColumns() {
   const defaults = FOLDER_LIST_SORT_COLUMNS.map(column => column.key);
   try {
@@ -435,8 +449,6 @@ function _folderAppendListCells(el, item) {
       const nameText = document.createElement('span');
       nameText.className = 'fv-list-name-text';
       nameText.textContent = item.name;
-      nameText.title = item.name;
-      nameText.dataset.gbTooltip = item.name;
       const syncIcon = window.GBOutlinerThumbnails?.createDropboxStatusIcon?.(item);
       if (syncIcon) name.appendChild(syncIcon);
       name.appendChild(nameText);

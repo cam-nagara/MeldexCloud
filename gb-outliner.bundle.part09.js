@@ -1,3 +1,7 @@
+  if (!isAbs(from) || isAbs(next)) return next;
+  const cut = Math.max(from.lastIndexOf('/'), from.lastIndexOf('\\'));
+  const baseName = next.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+  return (cut >= 0 ? from.slice(0, cut + 1) : '') + baseName;
 }
 
 async function _outlinerRenameRequest(body) {
@@ -894,6 +898,3 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
     updateSelection(rect);
     e.preventDefault();
   });
-  scroller.addEventListener('pointerup', endLasso);
-  scroller.addEventListener('pointercancel', endLasso);
-})();

@@ -1078,13 +1078,23 @@
   }
 
   if (typeof window !== 'undefined' && isAvailable() && typeof fetch === 'function') {
-    setTimeout(() => {
-      if (!isAvailable()) return;
+    let initialSettingsRequested = false;
+    const loadInitialSettings = () => {
+      if (initialSettingsRequested || !isAvailable()) return;
+      initialSettingsRequested = true;
       fetch('/api/bmanga/settings')
         .then(r => (r && r.ok ? r.json() : null))
         .then(data => { if (data) _applyLoadedSettings(data); })
         .catch(() => {});
-    }, 50);
+    };
+    if (document.documentElement?.dataset?.standaloneNative === '1') {
+      // デスクトップの軽量外殻は、開いただけでは裏方の処理を起こさない。
+      // B-MANGA連携の設定（受信の待ち受けを含む）は最初の操作で読む。
+      ['pointerdown', 'keydown'].forEach(type => document.addEventListener(type, loadInitialSettings,
+        { capture: true, once: true }));
+    } else {
+      setTimeout(loadInitialSettings, 50);
+    }
   }
 
   function _activeEditor() {
@@ -1477,4 +1487,20 @@
     buildPayload,
     sendActiveScenario,
   };
+
+  // 単独アプリの起動層はこの部品を後から読む。読み込み前に描いたツールバーには
+  // 送信ボタンが無いので、本体と同じ位置（列の追加ボタンの後ろ）へ足す。
+  function _addLateToolbarButton() {
+    if (!isAvailable()) return;
+    document.querySelectorAll('#se-toolbar').forEach((toolbar) => {
+      if (toolbar.querySelector('[data-sn-action="sendBmanga"]')) return;
+      const anchor = toolbar.querySelector('[data-sn-action="addColumn"]');
+      if (!anchor) return;
+      anchor.insertAdjacentHTML('afterend', '<div class="sep"></div><button type="button" class="tb-text-btn" data-sn-action="sendBmanga" data-e2e-id="scriptnote-toolbar-bmanga-send" title="B-MANGAへ送信..." aria-label="B-MANGAへ送信..."><span class="ico ico-upload"></span>B-MANGAへ送信</button>');
+      if (typeof replaceIcons === 'function') replaceIcons(toolbar);
+    });
+  }
+  if (document.documentElement?.dataset?.standaloneNative === '1' && document.readyState !== 'loading') {
+    _addLateToolbarButton();
+  }
 })();

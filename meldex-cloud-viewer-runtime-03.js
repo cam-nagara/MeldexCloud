@@ -1349,7 +1349,11 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
   }
 
   // ---- 個人設定の保存先 -----------------------------------------------------
-  function _hasRemote() { return typeof global.apiFetch === 'function'; }
+  // 単独アプリ（ネイティブ外殻）の画面サーバーは個人設定の保存先を持たない。問い合わせると毎回404になる。
+  function _hasRemote() {
+    if (global.document?.documentElement?.dataset?.standaloneNative === '1') return false;
+    return typeof global.apiFetch === 'function';
+  }
   async function _prefGet(name) {
     if (!_hasRemote()) return null;
     return global.apiFetch('/personal-preferences/' + name, { silentError: true, skipBrowseCache: true });
@@ -2525,7 +2529,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     const columnValueHint = el.matches?.('select.gb-select-column')
       ? compactText(el.selectedOptions?.[0]?.textContent) : '';
     const text = (
-      readAttr(el, ATTR_PRIMARY) ||
+      el._gbTooltipText?.() || readAttr(el, ATTR_PRIMARY) ||
       readAttr(el, ATTR_LEGACY) ||
       readAttr(el, ATTR_HELP) ||
       readAttr(el, 'title') ||
@@ -8469,7 +8473,11 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
   function stateValue(name) {
     try { return (typeof state !== 'undefined' && state && state[name]) || ''; } catch (_) { return ''; }
   }
-  function isStandalone() { return !!(global.MeldexStandaloneFS || global.BoardStandaloneFS); }
+  // 単独アプリ（単独ビューワーを含むネイティブ外殻の画面）は保存済みアイコンの読み書き先を持たない。
+  function isStandalone() {
+    return !!(global.MeldexStandaloneFS || global.BoardStandaloneFS
+      || global.document?.documentElement?.dataset?.standaloneNative === '1');
+  }
   function samePath(a, b) {
     const left = String(a || '').replace(/\\/g, '/').replace(/\/+$/, ''), right = String(b || '').replace(/\\/g, '/').replace(/\/+$/, '');
     return !!left && !!right && (left === right || left.endsWith('/' + right) || right.endsWith('/' + left));
@@ -13511,6 +13519,8 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
   // pywebview は document.title の変化をネイティブのタイトルバーへ反映しないため、
   // 単独版サーバー（/api/standalone/window-title）経由でウィンドウ名を変えてもらう。
   let _windowTitlePath = '';
+  // 単独アプリではファイル種別のアイコン部品（gb-file-icons.js）が遅延層で届く（M-035）。届いたら描き直す。
+  window.addEventListener('meldex:standalone-native-deferred', () => updateViewerFileChrome());
   function updateViewerFileChrome() {
     const icon = document.getElementById('viewer-file-icon');
     const title = document.getElementById('viewer-file-title');

@@ -1,3 +1,7 @@
+  const failed = [];
+  results.forEach((result, index) => {
+    const trashRef = result.status === 'fulfilled' ? _outlinerTrashRefFromResponse(result.value) : null;
+    if (!trashRef) {
       if (result.status === 'fulfilled' && result.value?.ok) skipped.push(targets[index]);
       else failed.push({ ...targets[index], error: result.reason });
       return;
@@ -894,7 +898,3 @@ async function _outlinerRunDuplicate(items) {
       && _folderItems.some(item => _folderDropPathsEqual(item.path, path)));
     // Recheck after tree reconciliation: the user may have switched panels
     // while it was pending. History replay keeps the usual refresh path.
-    try { await _outlinerSyncFoldersOrReload((items || []).map(item => _outlinerParentPath(item.path)), { panelAlreadyReflected }); }
-    catch (error) { console.error('[outliner duplicate] 表示の更新に失敗', error); }
-  }
-  _outlinerReportBatchResult(result, '複製しました', '複製に失敗しました');

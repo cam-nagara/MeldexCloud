@@ -274,7 +274,16 @@ function _queuePersonalColorsSync() {
     });
 }
 
-if (typeof apiFetch === 'function') {
+// 単独アプリ（デスクトップ版の軽量外殻）は、閲覧だけなら裏方の処理を起こさない。
+// 共有の色はパレットを初めて開いた時に読む（色の追加・削除の同期も同じ初期化を通る）。
+function _gbPersonalColorsDeferInit() {
+  return document.documentElement?.dataset?.standaloneNative === '1';
+}
+function _gbPersonalColorsLazyInit() {
+  if (typeof apiFetch !== 'function') return;
+  _ensurePersonalColorsInit().catch(() => {});
+}
+if (typeof apiFetch === 'function' && !_gbPersonalColorsDeferInit()) {
   _ensurePersonalColorsInit().catch(() => {});
 }
 

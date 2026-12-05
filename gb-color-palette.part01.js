@@ -270,10 +270,10 @@ const GB_STANDARD_PALETTE_HUE_MIN = 0;
 const GB_STANDARD_PALETTE_HUE_MAX = 360;
 const GB_STANDARD_PALETTE_GRAY_PCTS = Object.freeze([0, 17, 33, 50, 67, 83, 100]);
 const GB_STANDARD_PALETTE_DEFAULT_ADJUST = Object.freeze({ hueStart: 0, hueEnd: 320, hueWrap: false, saturation: 50, brightness: 0, contrast: 50 });
-const GB_OS_ACCENT_TONES = Object.freeze([
-  { tone: 'dark', label: 'OSアクセント（暗）' },
-  { tone: 'base', label: 'OSアクセント' },
-  { tone: 'light', label: 'OSアクセント（明）' },
+const GB_PALETTE_ACCENT_TONES = Object.freeze([
+  { tone: 'dark', label: 'アクセントカラー（暗）' },
+  { tone: 'base', label: 'アクセントカラー' },
+  { tone: 'light', label: 'アクセントカラー（明）' },
 ]);
 
 (function migrateCustomColors() {
@@ -548,42 +548,13 @@ function _mixHexColors(baseHex, mixHex, percent) {
   return '#' + part(1) + part(3) + part(5);
 }
 
-function getPaletteOsAccentColor() {
-  if (typeof MeldexThemeManager !== 'undefined' && typeof MeldexThemeManager.getOsAccentColor === 'function') {
-    const managerColor = _colorValueToHex(MeldexThemeManager.getOsAccentColor());
-    if (managerColor) return managerColor;
-  }
-  return _documentCssVarColorToHex('--theme-native-os-accent');
-}
-
-async function resolvePaletteOsAccentColor() {
-  const current = getPaletteOsAccentColor();
-  if (current) return current;
-  if (typeof MeldexThemeManager !== 'undefined' && typeof MeldexThemeManager.refreshOsAccentColor === 'function') {
-    try {
-      const refreshed = await MeldexThemeManager.refreshOsAccentColor();
-      const resolved = _colorValueToHex(refreshed) || getPaletteOsAccentColor();
-      if (resolved) return resolved;
-    } catch {
-      const resolved = getPaletteOsAccentColor();
-      if (resolved) return resolved;
-    }
-  }
-  return _computedCssColorToHex('AccentColor');
-}
-
-function getPaletteOsAccentVariants(color) {
-  const base = _colorValueToHex(color) || getPaletteOsAccentColor();
+function getPaletteAccentVariants() {
+  const base = _documentCssVarColorToHex('--ui-accent') || _documentCssVarColorToHex('--accent') || '#569cd6';
   const contrast = typeof getStandardPaletteAdjust === 'function' ? getStandardPaletteAdjust().contrast : GB_STANDARD_PALETTE_DEFAULT_ADJUST.contrast;
-  const keep = 100 - _clampPalettePct(contrast);
-  return GB_OS_ACCENT_TONES.map(info => ({
+  return GB_PALETTE_ACCENT_TONES.map(info => ({
     ...info,
-    color: base ? (info.tone === 'dark' ? _mixHexColors(base, '#000000', contrast) : info.tone === 'light' ? _mixHexColors(base, '#ffffff', contrast) : base) : '',
-    fallback: info.tone === 'dark'
-      ? `color-mix(in srgb, var(--theme-native-os-accent, AccentColor) ${keep}%, black ${contrast}%)`
-      : info.tone === 'light'
-      ? `color-mix(in srgb, var(--theme-native-os-accent, AccentColor) ${keep}%, white ${contrast}%)`
-      : 'var(--theme-native-os-accent, AccentColor)',
+    color: info.tone === 'dark' ? _mixHexColors(base, '#000000', contrast)
+      : info.tone === 'light' ? _mixHexColors(base, '#ffffff', contrast) : base,
   }));
 }
 
@@ -865,6 +836,7 @@ function _constrainColorPaletteToViewport(palette) {
 
 function openColorPalette(anchorEl, currentColor, onSelect, options = {}) {
   closeColorPalette();
+  if (typeof _gbPersonalColorsLazyInit === 'function') _gbPersonalColorsLazyInit();
   _gbPaletteAnchor = anchorEl;
   _gbPaletteOnClose = typeof options.onClose === 'function' ? options.onClose : null;
   const palette = _buildPaletteElement(currentColor, onSelect, () => closeColorPalette({ restoreFocus: true }), options);
@@ -978,7 +950,7 @@ function _buildPaletteElement(currentColor, onChange, onClose, options = {}) {
   let selectedIsTransparent = isTransparent;
   let selectedCustomIdx = -1;
   let selectedPresetIdx = -1;
-  let selectedOsAccentTone = '';
+  let selectedPaletteAccentTone = '';
   let standardAdjust = getStandardPaletteAdjust();
   if (!isTransparent) {
     const initCustoms = getCustomColors();
@@ -1007,7 +979,7 @@ function _buildPaletteElement(currentColor, onChange, onClose, options = {}) {
   function currentHex() { return selectedHex || _hsbToHex(hsb.h, hsb.s, hsb.b); }
   function applyLive() {
     const preset = selectedPresetIdx >= 0 ? getStandardPaletteSwatches(standardAdjust)[selectedPresetIdx] : null;
-    if (typeof onChange === 'function') onChange(currentOutputColor(), { osAccentTone: selectedAlpha === 1 ? selectedOsAccentTone : '', preset });
+    if (typeof onChange === 'function') onChange(currentOutputColor(), { preset });
     palette.querySelectorAll('[data-theme-palette-auto-row]').forEach(check => { check.checked = false; });
   }
 
@@ -1015,7 +987,7 @@ function _buildPaletteElement(currentColor, onChange, onClose, options = {}) {
     const parsed = parseColorToHexAlpha(hex);
     selectedAlpha = isTransp ? 0 : parsed.alpha;
     selectedHex = parsed.hex; selectedIsTransparent = isTransp; selectedCustomIdx = customIdx; selectedPresetIdx = presetIdx ?? -1;
-    selectedOsAccentTone = '';
+    selectedPaletteAccentTone = '';
     if (!isTransp) { hsb = _hexToHsb(parsed.hex); } else { hsb = { h: 0, s: 0, b: 0 }; }
     updateSliders(); updatePicker(); updateSwatchHighlights();
     applyLive();
@@ -1112,7 +1084,7 @@ function _buildPaletteElement(currentColor, onChange, onClose, options = {}) {
   function _onStandardPaletteAdjustChange(ev) {
     standardAdjust = normalizeStandardPaletteAdjust(ev?.detail || getStandardPaletteAdjust());
     renderPresetGrid(true);
-    refreshOsAccentSwatches(undefined, { applySelected: true });
+    refreshAccentSwatches();
     updateSwatchHighlights();
   }
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
@@ -1368,7 +1340,7 @@ function _buildPaletteElement(currentColor, onChange, onClose, options = {}) {
     hsb = _hexToHsb(picker.value);
     // 選んだカスタムカラーの調整中は選択を保ち、＋で上書きできるようにする（下の saveBtn 参照）。
     selectedIsTransparent = false; selectedPresetIdx = -1;
-    selectedOsAccentTone = '';
+    selectedPaletteAccentTone = '';
     updateSliders(); updateSwatchHighlights();
     applyLive();
   };

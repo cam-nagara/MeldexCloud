@@ -396,8 +396,7 @@ function bindThemeUiApplicationEditor(root) {
       };
       openColorPalette(button, _themeUiCustomColor(select.value) || getComputedStyle(button.querySelector('.cs-theme-ui-option-swatch') || button).backgroundColor,
         (color, metadata) => {
-          if (metadata?.osAccentTone === 'base') apply('os-accent');
-          else if (metadata?.preset?.row === 3 && metadata.preset.themeSlot) apply(String(metadata.preset.index));
+          if (metadata?.preset?.row === 3 && metadata.preset.themeSlot) apply(String(metadata.preset.index));
           else apply(_themeUiCustomValue(color) || 'none');
         }, { themeUi: {
           getRows: rows,

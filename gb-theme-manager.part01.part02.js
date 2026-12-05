@@ -153,8 +153,8 @@
     const cfg = normalizeThemeUiApplications(applications);
     // Selection uses the same accent for tree files and folders. Normal
     // sequential decoration, headings and section bars retain eight colors.
-    const commonTargets = THEME_UI_TARGETS.filter(target => target.group === 'ui'
-      && (target.vars || target.id === 'left-chrome' || target.id === 'folder'));
+    const commonTargets = THEME_UI_TARGETS.filter(target => id === 'builtin-dark' || id === 'builtin-light'
+      || (target.group === 'ui' && (target.vars || target.id === 'left-chrome' || target.id === 'folder')));
     for (const target of commonTargets) {
       for (const props of Object.values(cfg[target.id] || {})) {
         for (const [prop, value] of Object.entries(props)) {

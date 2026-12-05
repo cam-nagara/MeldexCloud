@@ -1209,8 +1209,8 @@
     const cfg = normalizeThemeUiApplications(applications);
     // Selection uses the same accent for tree files and folders. Normal
     // sequential decoration, headings and section bars retain eight colors.
-    const commonTargets = THEME_UI_TARGETS.filter(target => target.group === 'ui'
-      && (target.vars || target.id === 'left-chrome' || target.id === 'folder'));
+    const commonTargets = THEME_UI_TARGETS.filter(target => id === 'builtin-dark' || id === 'builtin-light'
+      || (target.group === 'ui' && (target.vars || target.id === 'left-chrome' || target.id === 'folder')));
     for (const target of commonTargets) {
       for (const props of Object.values(cfg[target.id] || {})) {
         for (const [prop, value] of Object.entries(props)) {
@@ -2999,40 +2999,51 @@
       }
       return next;
     };
+    // 組み込みのダーク・ライトの見出し下線は、v0.7.1178 より前は「自動（見出しごとに順番の色）」だった。
+    // 旧標準の保存値はこの下線のまま残っているため、旧標準との照合は今の下線と旧い下線の両方の形で行う。
+    const currentForms = [applications];
+    if (applications['section-bar']?.normal && applications['section-bar'].normal.underline !== THEME_UI_VALUE_AUTO) {
+      const formerSectionBar = clone(applications);
+      formerSectionBar['section-bar'].normal.underline = THEME_UI_VALUE_AUTO;
+      currentForms.push(formerSectionBar);
+    }
+    const matches = forms => forms.some(form => JSON.stringify(normalized) === JSON.stringify(form));
     // 版4・版5で保存した値は利用者の保存として扱い、その版の標準そのままの形だけを合わせ直す
     // （版4＝塗る標準、版5＝下線が自動＝順番の色の標準）。
     if (stored._defaultsVersion === 4 || stored._defaultsVersion === 5) {
       const former = stored._defaultsVersion === 4 ? filledTabs : sequentialTabs;
       return Object.keys(former).length
-        && JSON.stringify(normalized) === JSON.stringify(withTabs(applications, former)) ? applications : normalized;
+        && matches(currentForms.map(form => withTabs(form, former))) ? applications : normalized;
     }
-    const previous = clone(applications);
-    previous['folder-panel-folder'].selected.bg = THEME_UI_VALUE_AUTO;
-    // Shipped defaults also used white selected text and an unshaded rail.
-    // v3 stamped that snapshot unchanged, so a version number alone cannot
-    // prove it was repaired. Match the complete former preset, never individual
-    // auto-color fields (which may be genuine user choices).
-    const whiteTextDefaults = clone(previous);
-    whiteTextDefaults['collapse-button'].selected.bg = 'var:--ui-accent';
-    const formerBases = [previous, whiteTextDefaults];
-    // v1/v2 could stamp the original sequential defaults without upgrading them.
-    // Treat that exact snapshot like the unversioned original; a current save
-    // (including an intentional auto-color choice) is still returned above.
-    if (stored._defaultsVersion == null || [1, 2].includes(stored._defaultsVersion)) {
-      const oldTreeDefaults = clone(previous);
-      oldTreeDefaults['folder-tree-folder'].selected.bg = THEME_UI_VALUE_AUTO;
-      const treeOnlyDefaults = clone(applications);
-      treeOnlyDefaults['folder-tree-folder'].selected.bg = THEME_UI_VALUE_AUTO;
-      formerBases.push(oldTreeDefaults, treeOnlyDefaults);
-    }
-    const legacyDefaults = formerBases.flatMap(base => tabVariants.map(variant => withTabs(base, variant)));
-    // 今の標準のうち、選択中のタブだけが旧標準の形（v0.7.621〜v0.7.895 の塗り、またはその前の白文字）。
-    tabVariants.slice(1).forEach(variant => legacyDefaults.push(withTabs(applications, variant)));
+    const legacyDefaults = currentForms.flatMap(form => {
+      const previous = clone(form);
+      previous['folder-panel-folder'].selected.bg = THEME_UI_VALUE_AUTO;
+      // Shipped defaults also used white selected text and an unshaded rail.
+      // v3 stamped that snapshot unchanged, so a version number alone cannot
+      // prove it was repaired. Match the complete former preset, never individual
+      // auto-color fields (which may be genuine user choices).
+      const whiteTextDefaults = clone(previous);
+      whiteTextDefaults['collapse-button'].selected.bg = 'var:--ui-accent';
+      const formerBases = [previous, whiteTextDefaults];
+      // v1/v2 could stamp the original sequential defaults without upgrading them.
+      // Treat that exact snapshot like the unversioned original; a current save
+      // (including an intentional auto-color choice) is still returned above.
+      if (stored._defaultsVersion == null || [1, 2].includes(stored._defaultsVersion)) {
+        const oldTreeDefaults = clone(previous);
+        oldTreeDefaults['folder-tree-folder'].selected.bg = THEME_UI_VALUE_AUTO;
+        const treeOnlyDefaults = clone(form);
+        treeOnlyDefaults['folder-tree-folder'].selected.bg = THEME_UI_VALUE_AUTO;
+        formerBases.push(oldTreeDefaults, treeOnlyDefaults);
+      }
+      const forms = formerBases.flatMap(base => tabVariants.map(variant => withTabs(base, variant)));
+      // 今の標準のうち、選択中のタブだけが旧標準の形（v0.7.621〜v0.7.895 の塗り、またはその前の白文字）。
+      tabVariants.slice(1).forEach(variant => forms.push(withTabs(form, variant)));
+      return forms;
+    });
     if (stored._defaultsVersion == null || [1, 2].includes(stored._defaultsVersion)) legacyDefaults.push(_defaultThemeUiApplications());
     // Only exact former builtin defaults migrate. Explicit current auto colors
     // and customized legacy applications retain their original values.
-    return legacyDefaults.some(legacy => JSON.stringify(normalized) === JSON.stringify(legacy))
-      ? applications : normalized;
+    return matches(legacyDefaults) ? applications : normalized;
   }
 
   function normalizeCustomThemePayload(themeDef, fallbackName) {

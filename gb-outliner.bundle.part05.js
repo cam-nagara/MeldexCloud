@@ -1,3 +1,7 @@
+    record.signature = signature || record.signature;
+    if (Number.isFinite(Number(result.total))) record.total = Number(result.total);
+    if (virtual && (step.kind === 'jump' || changed)) {
+      record.start = startAt;
       record.fetched = received;
       record.loaded = items.length;
       vr.replaceWindow(record.childrenDiv, items, record.start, _outlinerPagedTailRows(record));
@@ -894,7 +898,3 @@ async function deleteOutlinerItemsWithHistory(items, options = {}) {
   });
   const succeeded = [];
   const skipped = [];
-  const failed = [];
-  results.forEach((result, index) => {
-    const trashRef = result.status === 'fulfilled' ? _outlinerTrashRefFromResponse(result.value) : null;
-    if (!trashRef) {

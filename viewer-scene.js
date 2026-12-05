@@ -1387,6 +1387,8 @@
   // pywebview は document.title の変化をネイティブのタイトルバーへ反映しないため、
   // 単独版サーバー（/api/standalone/window-title）経由でウィンドウ名を変えてもらう。
   let _windowTitlePath = '';
+  // 単独アプリではファイル種別のアイコン部品（gb-file-icons.js）が遅延層で届く（M-035）。届いたら描き直す。
+  window.addEventListener('meldex:standalone-native-deferred', () => updateViewerFileChrome());
   function updateViewerFileChrome() {
     const icon = document.getElementById('viewer-file-icon');
     const title = document.getElementById('viewer-file-title');
