@@ -79,6 +79,21 @@ const _NOTE_IMAGE_SELECTOR = '.embed-media img, .meldex-content-image-host img, 
 // ![[画像]] の埋め込み（gb-note-file-embed.js）は画像をシャドウDOMの中に描く
 const _NOTE_FILE_EMBED_IMAGE = '.meldex-file-embed[data-embed-kind="image"]';
 
+// M-026: 元ファイルの参照の番号（![名前|path=…|id=id:…]）を持つ画像・動画は、開く直前に番号で今の場所を引く。
+// 番号で見つからなければ書かれたパスで開く（別のファイルへ結び付けない）。番号の無い画像は照会しない。
+// 表示中の画像の読み込み先（src）と保存する本文は変えない（開いただけでノートを変更済みにしない）。
+async function _noteMediaOpenPath(media, path) {
+  const id = media?.dataset?.refId || '';
+  const ids = window.MeldexReferenceIds;
+  if (!path || !ids?.isDropboxId?.(id)) return path;
+  try {
+    const found = await ids.resolveRef({ id, path, kind: 'file' });
+    return (found?.via === 'id' || found?.via === 'cache') && found.path ? found.path : path;
+  } catch (_) {
+    return path;
+  }
+}
+
 function _noteFileEmbedImage(host) {
   return host?.shadowRoot?.querySelector?.('img.mfe-media') || null;
 }
@@ -161,15 +176,16 @@ document.addEventListener('contextmenu', (e) => {
     || GBPaneBridge.canUseRightSidebarTools(GBPaneBridge.surfaceOf(source));
   const items = [{ label: '拡大表示', icon: 'maximize2', e2eId: 'note-image-context-lightbox', action: () => _openNoteImageLightbox(target) }];
   if (path && typeof openLinkedPathInMainPane === 'function') {
+    const openPath = () => _noteMediaOpenPath(target.media, path);
     items.push({ label: 'メインパネルで開く', icon: 'panelTop', e2eId: 'note-image-context-open-main',
-      action: () => openLinkedPathInMainPane(path, label, { linkType: 'image' }) });
+      action: async () => openLinkedPathInMainPane(await openPath(), label, { linkType: 'image' }) });
     if (canUseRightSidebar && typeof openLinkedPathInRightSidebar === 'function') {
       items.push({ label: 'サブパネルで開く', icon: 'panelRight', e2eId: 'note-image-context-open-subpanel',
-        action: () => openLinkedPathInRightSidebar(path, label, { linkType: 'image', sourceEl: source }) });
+        action: async () => openLinkedPathInRightSidebar(await openPath(), label, { linkType: 'image', sourceEl: source }) });
     }
     if (typeof window.revealPathInFolderTree === 'function') {
       items.push({ label: 'フォルダツリーに表示', icon: 'folderTree', e2eId: 'note-image-context-reveal-tree',
-        action: () => window.revealPathInFolderTree(path) });
+        action: async () => window.revealPathInFolderTree(await openPath()) });
     }
   }
   // 本文の右クリックにあった「Googleで画像検索」は画像のメニューにも残す
@@ -185,7 +201,7 @@ document.addEventListener('contextmenu', (e) => {
 document.addEventListener('click', async (e) => {
   const media = e.target.closest('.embed-media');
   if (!media) return;
-  const path = media.dataset.path;
+  const path = media.dataset.refId ? await _noteMediaOpenPath(media, media.dataset.path) : media.dataset.path;
   if (path) {
     const name = media.dataset.name || path.split('/').pop();
     if (typeof openLinkedPathInRightSidebar === 'function') {

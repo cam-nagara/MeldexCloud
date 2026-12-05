@@ -344,6 +344,11 @@ async function applyPropertyType(propName, root, options = {}) {
     const chipStyle = collectDbColumnChipStyle(scope, prev.chipStyle);
     if (Object.keys(chipStyle).length) config.chipStyle = chipStyle;
   }
+  // M-026: 参照先シートの番号（relationDbId）。同じ参照先なら前の番号を残し、参照先を変えたら
+  // 前の番号を外して新しい参照先の番号を引く（分からなければ付けない）。
+  if ((type === 'relation' || type === 'multi-relation') && typeof _dbRelationTargetIdForChangedConfig === 'function') {
+    try { await _dbRelationTargetIdForChangedConfig(dbPath, prev, config); } catch { delete config.relationDbId; }
+  }
 
   if ((type === 'relation' || type === 'multi-relation') && config.bidirectional && typeof _ensureBidirectionalRelationConfig === 'function') {
     try {

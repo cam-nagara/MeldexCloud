@@ -520,11 +520,16 @@ async function selectDatabase(dbPath, ctx, opts) {
   ctx.dbMetadata = null;
   if (syncGlobalState) state.dbMetadata = null;
   const metadataPerfStartedAt = typeof _perfNowMs === 'function' ? _perfNowMs() : Date.now();
+  // M-026: リレーション列の参照先シートの番号を、行の読み込みと並行して1回で引く（描画の前に待つ）。
+  let relationTargetIdsReady = null;
   try {
     const viewConfigReadState = _captureDbViewConfigReadState(dbPath);
     const dbMetadata = await apiFetch('/db-metadata?path=' + encodeURIComponent(dbPath), { signal: dbLoadController.signal, foreground: true, silentError: true });
     if (isStaleDbLoad()) return completeLoad({ ok: false, stale: true, destroyed: !!ctx.destroyed });
     ctx.dbMetadata = dbMetadata;
+    if (typeof _dbPrimeRelationTargetIds === 'function' && dbMetadata?.property_types) {
+      relationTargetIdsReady = _dbPrimeRelationTargetIds(dbPath, dbMetadata.property_types).catch(() => 0);
+    }
     if (dbMetadata.display_title) {
       const titleEl = !openOpts.skipGlobalUi && document.getElementById("toolbar-category");
       if (titleEl && !titleEl.querySelector('input')) titleEl.textContent = dbMetadata.display_title;
@@ -667,6 +672,10 @@ async function selectDatabase(dbPath, ctx, opts) {
     const pivotData = await apiFetch(url, { signal: dbLoadController.signal, foreground: true });
     if (isStaleDbLoad()) return completeLoad({ ok: false, stale: true, destroyed: !!ctx.destroyed });
     window.MeldexTopicPlacementUI?.projectSheetPivot?.(dbPath, pivotData);
+    if (relationTargetIdsReady) {
+      await relationTargetIdsReady;
+      if (isStaleDbLoad()) return completeLoad({ ok: false, stale: true, destroyed: !!ctx.destroyed });
+    }
     if (typeof _stampPivotValueEntityPaths === 'function') _stampPivotValueEntityPaths(dbPath, pivotData);
     if (window.GbDbEntryIdentity) window.GbDbEntryIdentity.registerPivot(dbPath, pivotData);
     ctx.pivotData = pivotData;

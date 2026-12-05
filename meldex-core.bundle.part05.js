@@ -1,3 +1,12 @@
+    const raw = item?.data;
+    if (raw == null || raw === '') return {};
+    if (typeof raw !== 'string') return raw || {};
+    try {
+      return JSON.parse(raw) || {};
+    } catch (error) {
+      _saReportSaveFailure(error, message);
+      return null;
+    }
   }
 
   function _syncStandaloneNoteInteractivity() {
@@ -889,12 +898,3 @@ function enableCheckboxDragToggle(container, scopeSelector) {
     cb.checked = newState;
     cb.dispatchEvent(new Event('change', { bubbles: true }));
     container._cbDragState = { checked: newState };
-    e.preventDefault();
-    // pointerdown で手動トグル済みのため、同じチェックボックスへ届く後続の
-    // ネイティブ click（既定のトグル動作）を1回だけ打ち消す。
-    // これが無いと「pointerdownでON→clickでOFF」と往復し、クリックで切り替わらなくなる
-    const suppressClick = (clickEv) => {
-      // チェックボックス本体だけでなく、包んでいる label 経由の activation も打ち消す
-      // （チェックボックスで押してラベル上で離した場合の二重トグル防止）
-      const label = cb.closest('label');
-      if (clickEv.target !== cb && !(label && label.contains(clickEv.target))) return;

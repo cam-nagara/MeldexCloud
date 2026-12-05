@@ -593,7 +593,8 @@ function _showBulkEditModal(entityNames, ctx, options = {}) {
       container.appendChild(inp);
     } else if (ptc.type === 'relation' || ptc.type === 'multi-relation') {
       const isSelfRef = (ptc.relationDb === '' && ptc.relationDb !== undefined);
-      const relDb = isSelfRef ? dbPath : (ptc.relationDb || '');
+      // M-026: 参照先シートは番号で分かっている今の場所を先に使う（分からなければ書かれたパス）。
+      const relDb = isSelfRef ? dbPath : ((typeof _dbRelationTargetPathById === 'function' && _dbRelationTargetPathById(ptc)) || ptc.relationDb || '');
       if (!relDb) {
         container.innerHTML = '<span style="color:var(--fg2);font-size:12px;">参照先シートが未設定です</span>';
         return;

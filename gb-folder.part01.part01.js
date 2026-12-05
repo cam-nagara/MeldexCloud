@@ -817,6 +817,63 @@ function _updateFolderDisplayFilterButton(cfg) {
 
 const _folderPreviewCache = new Map();
 const _folderPreviewInflight = new Map();
+// 「中に見本にできる画像が無い」という結果も覚える。以前は捨てていたため、画像の無いフォルダのカードは
+// 描き直すたびにそのフォルダ（Cloudでは中の各フォルダの種類判定まで）をDropboxで読み直し、移動を
+// 続けるほど通信が積み上がっていた（2026-12-05 利用者の報告）。外部の変更に備えて一定時間で取り直す。
+const _folderPreviewNoneAt = new Map();
+const FOLDER_PREVIEW_NONE_TTL_MS = 10 * 60 * 1000;
+// 取得中に中身の変更が知らされたフォルダ。結果はそのカードに出すが、覚えない。
+const _folderPreviewStaleInflight = new Set();
+function _folderPreviewRememberNone(cacheKey) {
+  _folderPreviewCache.set(cacheKey, null);
+  _folderPreviewNoneAt.set(cacheKey, Date.now());
+}
+function _folderPreviewForget(cacheKey) {
+  _folderPreviewCache.delete(cacheKey);
+  _folderPreviewNoneAt.delete(cacheKey);
+}
+function _folderPreviewCached(cacheKey) {
+  if (!_folderPreviewCache.has(cacheKey)) return false;
+  const noneAt = _folderPreviewNoneAt.get(cacheKey);
+  if (noneAt != null && Date.now() - noneAt > FOLDER_PREVIEW_NONE_TTL_MS) {
+    _folderPreviewForget(cacheKey);
+    return false;
+  }
+  return true;
+}
+// 書き込み・移動・外部変更のあった場所に関係するフォルダのカードの見本を捨てる（ノート等のカードも同時に）。
+// 見本はフォルダ直下の画像なので、変わった項目の親フォルダと、移動・改名されたフォルダ自身とその中が当たる。
+function _folderPreviewInvalidate(paths) {
+  const list = (Array.isArray(paths) ? paths : [paths])
+    .map(path => String(path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase()).filter(Boolean);
+  if (!list.length) return;
+  window.MeldexFolderDocumentThumbnails?.invalidate?.(list);
+  if (!_folderPreviewCache.size && !_folderPreviewInflight.size) return;
+  const same = (a, b) => a === b || (!!a && !!b && (a.endsWith('/' + b) || b.endsWith('/' + a)));
+  const parentOf = path => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+  const affected = cacheKey => {
+    const folder = String(cacheKey.split('\n')[0] || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+    return list.some(path => same(folder, parentOf(path)) || same(folder, path)
+      || folder.startsWith(path + '/') || folder.includes('/' + path + '/'));
+  };
+  for (const cacheKey of [..._folderPreviewCache.keys()]) if (affected(cacheKey)) _folderPreviewForget(cacheKey);
+  for (const cacheKey of _folderPreviewInflight.keys()) if (affected(cacheKey)) _folderPreviewStaleInflight.add(cacheKey);
+}
+function _folderPreviewClear() {
+  for (const cacheKey of _folderPreviewInflight.keys()) _folderPreviewStaleInflight.add(cacheKey);
+  _folderPreviewCache.clear();
+  _folderPreviewNoneAt.clear();
+  window.MeldexFolderDocumentThumbnails?.clear?.();
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !window.__gbFolderPreviewWriteListener) {
+  window.__gbFolderPreviewWriteListener = true;
+  window.addEventListener('meldex:paths-written', event => {
+    const detail = event?.detail || {};
+    const renamed = Array.isArray(detail.renamed) ? detail.renamed.flatMap(pair => [pair?.from, pair?.to]) : [];
+    const paths = [...(Array.isArray(detail.paths) ? detail.paths : []), ...renamed];
+    if (paths.length) _folderPreviewInvalidate(paths);
+  });
+}
 const _folderPreviewObserved = new Set();
 const _folderPreviewObserver = typeof IntersectionObserver === 'function'
   ? new IntersectionObserver(entries => entries.forEach(entry => {
@@ -859,7 +916,7 @@ function _folderCreateItemCard(item, idx, context) {
     const folderCardTile = isFolderItem && !isListLayout;
     if (folderCardTile) el.classList.add('fv-folder-card-tile');
 
-    // チェックボックス（ホバー時表示）
+    // チェックボックス（カーソルを重ねた項目と選択中の項目にだけ表示）
     const chk = document.createElement('input');
     chk.type = 'checkbox';
     chk.className = 'fv-check';
@@ -928,20 +985,7 @@ function _folderCreateItemCard(item, idx, context) {
       if (_folderSelectedItems.length > 1) showStatus(_folderSelectedItems.length + ' 件選択中', false, { progress: false, keepProgress: true });
     });
     el.appendChild(chk);
-
-    const moreBtn = document.createElement('button');
-    moreBtn.type = 'button';
-    moreBtn.className = 'fv-more-btn';
-    moreBtn.title = 'メニュー';
-    moreBtn.dataset.e2eId = 'folder-item-menu-' + idx + '-' + (item.path || item.name || idx).replace(/[^a-zA-Z0-9_-]+/g, '-');
-    moreBtn.dataset.gbTooltip = 'この項目のメニューを開きます';
-    moreBtn.innerHTML = lucide('list', 14);
-    moreBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      showFolderItemContextMenu(e, item);
-    });
-    el.appendChild(moreBtn);
+    // 項目右上のメニューボタンは置かない（2026-12-05 利用者判断。項目のメニューは右クリック・長押しで開く）。
 
     if (fileLocked) {
       const lockBadge = document.createElement('span');
@@ -987,11 +1031,14 @@ function _folderCreateItemCard(item, idx, context) {
         const cacheKey = [item.path, sort.key, sort.order].join('\n');
         const cloudPreview = window.MeldexRuntimeAdapter?.isDropboxMode?.() === true
           && typeof window.MeldexPwaFileUrl?.ensureDisplayUrl === 'function';
-        const consumeFirst = first => {
+        const consumeFirst = (first, remember = true) => {
           if (!first) return;
           // 先に覚える。Cloudは先行表示の後に一覧を描き直すため、取得を始めたカードが
           // 結果の届く前に置き換わる。覚えずに捨てると、新しいカードにも中身が出なかった。
-          _folderPreviewCache.set(cacheKey, first);
+          if (remember) {
+            _folderPreviewCache.set(cacheKey, first);
+            _folderPreviewNoneAt.delete(cacheKey);
+          }
           if (!el.isConnected) return;
           const image = document.createElement('img');
           image.className = 'fv-folder-preview-image';
@@ -1010,7 +1057,7 @@ function _folderCreateItemCard(item, idx, context) {
           if (cloudPreview) {
             window.MeldexPwaFileUrl.ensureDisplayUrl(_folderItemThumbnailUrl(first, 256))
               .then(info => { if (info?.url && el.isConnected) image.src = info.url; })
-              .catch(() => { _folderPreviewCache.delete(cacheKey); });
+              .catch(() => { _folderPreviewForget(cacheKey); });
             return;
           }
           image.src = _folderItemThumbnailUrl(first, 256);
@@ -1019,9 +1066,9 @@ function _folderCreateItemCard(item, idx, context) {
           if (!result || result.pending || !Array.isArray(result.items)) return;
           consumeFirst(result.items.find(candidate => candidate && candidate.type !== 'folder' && candidate.type !== 'database' && candidate.path));
         };
-        if (_folderPreviewCache.has(cacheKey)) {
+        if (_folderPreviewCached(cacheKey)) {
           const cached = _folderPreviewCache.get(cacheKey);
-          if (cached) consumeFirst(cached);
+          if (cached) consumeFirst(cached, false);
           return;
         }
         const eligible = result => (result?.items || []).filter(candidate =>
@@ -1056,6 +1103,7 @@ function _folderCreateItemCard(item, idx, context) {
             const listed = await apiFetch('/browse?path=' + encodeURIComponent(item.path)
               + '&sort=' + encodeURIComponent(apiSort) + '&order=' + encodeURIComponent(sort.order)
               + '&all_files=true', { silentError: true });
+            if (!listed) { _folderPreviewForget(cacheKey); return; }
             const rows = Array.isArray(listed) ? listed : (Array.isArray(listed?.items) ? listed.items : []);
             const images = rows.filter(candidate => candidate && candidate.type === 'image' && candidate.path
               && !candidate.archive_path && !candidate.external_reference
@@ -1064,7 +1112,7 @@ function _folderCreateItemCard(item, idx, context) {
             if (['modified', 'created'].includes(sort.key)) best = images[0] || null;
             else for (const candidate of images) if (better(candidate, best)) best = candidate;
             if (best) consumeFirst(best);
-            else _folderPreviewCache.delete(cacheKey);
+            else _folderPreviewRememberNone(cacheKey);
             return;
           }
           // name は /browse-page の辞書順と通常一覧の numeric Collator が異なるため、
@@ -1097,19 +1145,29 @@ function _folderCreateItemCard(item, idx, context) {
             }
           }
           if (completed && best) consumeFirst(best);
-          else _folderPreviewCache.delete(cacheKey);
+          else if (completed) _folderPreviewRememberNone(cacheKey);
+          else _folderPreviewForget(cacheKey);
         };
         if (_folderPreviewInflight.has(cacheKey)) {
           // 同じフォルダの取得中に描き直されたカードは、その結果を待って自分にも出す。
-          _folderPreviewInflight.get(cacheKey).then(() => {
-            const cached = _folderPreviewCache.get(cacheKey);
-            if (cached) consumeFirst(cached);
+          _folderPreviewInflight.get(cacheKey).then(found => {
+            if (found) consumeFirst(found, false);
           });
           return;
         }
-        _folderPreviewInflight.set(cacheKey, load().catch(() => {
-          _folderPreviewCache.delete(cacheKey);
-        }).finally(() => _folderPreviewInflight.delete(cacheKey)));
+        _folderPreviewStaleInflight.delete(cacheKey);
+        _folderPreviewInflight.set(cacheKey, load().then(() => {
+          const found = _folderPreviewCache.get(cacheKey) || null;
+          // 取得中に中身の変更が知らされた時は、古いかもしれない結果を覚えない（このカードには出す）。
+          if (_folderPreviewStaleInflight.has(cacheKey)) _folderPreviewForget(cacheKey);
+          return found;
+        }, () => {
+          _folderPreviewForget(cacheKey);
+          return null;
+        }).finally(() => {
+          _folderPreviewInflight.delete(cacheKey);
+          _folderPreviewStaleInflight.delete(cacheKey);
+        }));
       };
       const appendIconThumb = () => {
         const icon = document.createElement('span');

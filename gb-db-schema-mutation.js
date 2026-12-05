@@ -284,10 +284,20 @@
     return collapse([dependent, target].filter(Boolean).join('/')) === source;
   }
 
+  // M-026: 列の参照先シートの番号（relationDbId）と、名前を変えるシートの番号（options.sourceDbId）が
+  // 両方分かれば番号で照合する（移動で書かれたパスが古くても対応列を直せる）。分からなければパスで照合する。
+  function relationTargetsSource(config, options) {
+    const id = config?.relationDbId;
+    if (options.sourceDbId && config?.relationDb && typeof id === 'string' && /^id:[A-Za-z0-9_-]+$/.test(id)) {
+      return id === options.sourceDbId;
+    }
+    return sameDbReference(config?.relationDb, options.sourceDbPath, options.dependentDbPath);
+  }
+
   function renameRemoteConfigRefs(config, propertyTypes, options) {
     let changed = 0;
     if (!config || typeof config !== 'object') return changed;
-    if (sameDbReference(config.relationDb, options.sourceDbPath, options.dependentDbPath)) {
+    if (relationTargetsSource(config, options)) {
       ['bidirectionalProp', 'cascadeKey', 'targetProp'].forEach(key => {
         if (config[key] !== options.oldName) return;
         config[key] = options.newName;
@@ -296,11 +306,7 @@
       });
     }
     const relationConfig = propertyTypes?.[config.relationProp];
-    if (relationConfig && sameDbReference(
-      relationConfig.relationDb,
-      options.sourceDbPath,
-      options.dependentDbPath
-    ) && config.targetProp === options.oldName) {
+    if (relationConfig && relationTargetsSource(relationConfig, options) && config.targetProp === options.oldName) {
       config.targetProp = options.newName;
       config.targetPropId = options.propertyId;
       changed += 1;

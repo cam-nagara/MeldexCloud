@@ -1,3 +1,12 @@
+      const hasTail = !!note.querySelector('.ann-tail,.ann-tail-shape');
+      let tailOpen = false;
+      let tailTrig = null;
+      let tailPanel = null;
+
+      const removeMenus = () => document.querySelectorAll('._note-ctx-menu').forEach(m => m.remove());
+      const menuItems = (root) => [...root.querySelectorAll('button.gb-context-menu-item:not(.disabled)')];
+      const focusMenuItem = (items, index) => {
+        if (!items.length) return;
         const next = ((index % items.length) + items.length) % items.length;
         items[next].focus();
       };
@@ -889,12 +898,3 @@ function initStandaloneMarkup(container, getTargetPath) {
   }
 
   function _saParseAnnotationData(item, message = '一部のアノテートデータを読み込めませんでした') {
-    const raw = item?.data;
-    if (raw == null || raw === '') return {};
-    if (typeof raw !== 'string') return raw || {};
-    try {
-      return JSON.parse(raw) || {};
-    } catch (error) {
-      _saReportSaveFailure(error, message);
-      return null;
-    }

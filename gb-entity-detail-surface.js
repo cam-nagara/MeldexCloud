@@ -30,8 +30,13 @@
     const direct = await lookIn(parent);
     if (direct) return direct;
     const meta = await apiFetch('/db-metadata?path=' + encodeURIComponent(parent), probe).catch(() => null);
+    // M-026: 参照先シートは番号で分かっている今の場所を先に使う（1回のまとめた照会。分からなければ書かれたパス）。
+    if (meta?.property_types && typeof _dbPrimeRelationTargetIds === 'function') {
+      await _dbPrimeRelationTargetIds(parent, meta.property_types).catch(() => 0);
+    }
     const relationSheets = [...new Set(Object.values(meta?.property_types || {})
-      .map(type => String(type?.relationDb || '').trim()).filter(Boolean))].slice(0, 8);
+      .map(type => String((typeof _dbRelationTargetPathById === 'function' && _dbRelationTargetPathById(type))
+        || type?.relationDb || '').trim()).filter(Boolean))].slice(0, 8);
     for (const sheet of relationSheets) {
       const found = await lookIn(sheet);
       if (found) return found;
@@ -64,21 +69,26 @@
     return '';
   }
 
-  function htmlSnapshotPath(data) {
+  // HTMLスナップショットの書かれたパスと、添付から取った時はその添付の参照の番号（dropbox_id）。
+  function htmlSnapshotReference(data) {
     const direct = data?.html_snapshot ?? data?.htmlSnapshot;
     const candidates = [
-      firstPropertyValue(data, 'HTML'),
-      typeof direct === 'string' ? direct : direct?.path || direct?.src || direct?.file,
+      { path: firstPropertyValue(data, 'HTML'), id: '' },
+      { path: typeof direct === 'string' ? direct : direct?.path || direct?.src || direct?.file, id: '' },
     ];
     for (const item of Array.isArray(data?.entry_attachments) ? data.entry_attachments : []) {
       const path = String(item?.path || item?.src || '');
       if (String(item?.kind || '').toLowerCase() === 'html' || /\.html?(?:$|[?#])/i.test(path)) {
-        candidates.push(path);
+        candidates.push({ path, id: typeof item?.dropbox_id === 'string' ? item.dropbox_id : '' });
       }
     }
-    const path = candidates.map(value => String(value || '').trim())
-      .find(value => /\.html?(?:$|[?#])/i.test(value));
-    return path ? path.replace(/\\/g, '/') : '';
+    const found = candidates.map(row => ({ path: String(row.path || '').trim(), id: row.id }))
+      .find(row => /\.html?(?:$|[?#])/i.test(row.path));
+    return found ? { path: found.path.replace(/\\/g, '/'), id: found.id } : { path: '', id: '' };
+  }
+
+  function htmlSnapshotPath(data) {
+    return htmlSnapshotReference(data).path;
   }
 
   function fileRawUrl(path) {
@@ -546,7 +556,14 @@
         : Promise.resolve(null);
       const [data, meta, access] = await Promise.all([
         state.data,
-        parent ? apiFetch('/db-metadata?path=' + encodeURIComponent(parent), { silentError: true }).catch(() => null) : null,
+        // M-026: リレーション列の参照先シートの番号を、トピックの読み込みと並行して引く（覚えていれば照会しない）。
+        parent ? apiFetch('/db-metadata?path=' + encodeURIComponent(parent), { silentError: true }).catch(() => null)
+          .then(async metadata => {
+            if (metadata?.property_types && typeof _dbPrimeRelationTargetIds === 'function') {
+              await _dbPrimeRelationTargetIds(parent, metadata.property_types).catch(() => 0);
+            }
+            return metadata;
+          }) : null,
         resolveReadOnly(state.path, options.readOnly),
       ]);
       if (state.disposed || root.dataset.meldexEntityDetail !== id) return false;
@@ -955,7 +972,8 @@
       if (state.disposed || root.dataset.meldexEntityDetail !== id) return false;
 
       state.htmlPanel = null;
-      const snapshotPath = htmlSnapshotPath(data);
+      const snapshotRef = htmlSnapshotReference(data);
+      const snapshotPath = snapshotRef.path;
 
       if (snapshotPath) {
         state.staticContent = true;
@@ -966,7 +984,6 @@
         const previewLabel = document.createElement('span');
         previewLabel.textContent = 'HTMLスナップショット';
         const openSnapshot = document.createElement('a');
-        openSnapshot.href = fileRawUrl(snapshotPath);
         openSnapshot.target = '_blank';
         openSnapshot.rel = 'noopener noreferrer';
         openSnapshot.dataset.meldexBrowserNavigation = '1';
@@ -974,7 +991,6 @@
         const frame = document.createElement('iframe');
         frame.className = 'meldex-entity-detail-webclip-frame';
         frame.title = '保存したHTML';
-        frame.src = fileRawUrl(snapshotPath);
         frame.setAttribute('sandbox', 'allow-same-origin allow-popups');
         const missing = document.createElement('div');
         missing.className = 'meldex-entity-detail-webclip-missing';
@@ -986,17 +1002,36 @@
         preview.setAttribute('role', 'tabpanel');
         preview.setAttribute('aria-label', 'HTML');
         state.htmlPanel = preview;
-        Promise.resolve(typeof apiPost === 'function'
-          ? apiPost('/paths/exist', { paths: [snapshotPath] })
-          : null).then(result => {
-            if (state.disposed || !preview.isConnected || result?.results?.[snapshotPath] !== false) return;
-            frame.remove();
-            missing.hidden = false;
-            openSnapshot.removeAttribute('href');
-            openSnapshot.setAttribute('aria-disabled', 'true');
-          }).catch(() => {
-            // 存在確認自体が失敗した場合は、従来どおりiframe側の応答を表示する。
-          });
+        const showSnapshot = currentPath => {
+          openSnapshot.href = fileRawUrl(currentPath);
+          frame.src = fileRawUrl(currentPath);
+          Promise.resolve(typeof apiPost === 'function'
+            ? apiPost('/paths/exist', { paths: [currentPath] })
+            : null).then(result => {
+              if (state.disposed || !preview.isConnected || result?.results?.[currentPath] !== false) return;
+              frame.remove();
+              missing.hidden = false;
+              openSnapshot.removeAttribute('href');
+              openSnapshot.setAttribute('aria-disabled', 'true');
+            }).catch(() => {
+              // 存在確認自体が失敗した場合は、従来どおりiframe側の応答を表示する。
+            });
+        };
+        const referenceIds = window.MeldexReferenceIds;
+        if (snapshotRef.id && referenceIds?.isDropboxId?.(snapshotRef.id) && typeof referenceIds.resolveRef === 'function') {
+          // M-026: 添付のHTMLは番号（dropbox_id）を先に引く（デスクトップ版は端末内の写し・Cloud版は覚えた番号を
+          // 先に使い、無ければ1回だけ照会）。移動で書き換えを省いた添付は書かれたパスが古い。
+          // 見つからなければ書かれたパスで開く（別のファイルへ結び付けない）。
+          Promise.resolve(referenceIds.resolveRef({ id: snapshotRef.id, path: snapshotPath, kind: 'file' }))
+            .then(found => ((found?.via === 'id' || found?.via === 'cache') && found.path ? found.path : snapshotPath))
+            .catch(() => snapshotPath)
+            .then(currentPath => {
+              if (state.disposed || state.renderToken !== renderToken) return;
+              showSnapshot(currentPath);
+            });
+        } else {
+          showSnapshot(snapshotPath);
+        }
 
       }
 

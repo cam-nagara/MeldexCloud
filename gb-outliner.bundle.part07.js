@@ -1,3 +1,16 @@
+
+async function _outlinerRunDuplicate(items) {
+  const result = await _outlinerDuplicateItems(items);
+  if (result.ok > 0) {
+    // 複製は元と同じフォルダにできる。そのフォルダだけを差分で反映する（全体の読み直しをしない）。
+    const panelAlreadyReflected = () => result.created?.length > 0 && result.created.every(path =>
+      result.panelReflectedPaths?.includes(path)
+      && typeof _folderPath !== 'undefined' && typeof _folderItems !== 'undefined'
+      && typeof _folderDropPathsEqual === 'function'
+      && _folderDropPathsEqual(_folderPath, _outlinerParentPath(path))
+      && _folderItems.some(item => _folderDropPathsEqual(item.path, path)));
+    // Recheck after tree reconciliation: the user may have switched panels
+    // while it was pending. History replay keeps the usual refresh path.
     try { await _outlinerSyncFoldersOrReload((items || []).map(item => _outlinerParentPath(item.path)), { panelAlreadyReflected }); }
     catch (error) { console.error('[outliner duplicate] 表示の更新に失敗', error); }
   }
@@ -885,16 +898,3 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
       pushExportItem('テキスト', '/export/note?path=' + encodeURIComponent(nodeData.path) + '&format=txt', '.txt', [['テキストファイル', '*.txt'], ['すべてのファイル', '*.*']]);
       pushExportItem('Markdown', '/export/note?path=' + encodeURIComponent(nodeData.path) + '&format=md', '.md', [['Markdownファイル', '*.md'], ['すべてのファイル', '*.*']]);
       pushExportItem('HTML', '/export/note?path=' + encodeURIComponent(nodeData.path) + '&format=html', '.html', [['HTMLファイル', '*.html'], ['すべてのファイル', '*.*']]);
-      pushExportItem('Word', '/export/note?path=' + encodeURIComponent(nodeData.path) + '&format=docx', '.docx', [['Wordファイル', '*.docx'], ['すべてのファイル', '*.*']]);
-    }
-    if (_expItems.length > 0) {
-      // エクスポートサブメニュー
-      const exportIconName = typeof uiTransferIconName === 'function' ? uiTransferIconName('export') : 'upload';
-      const expPanel = _outlinerCreateSubmenu('エクスポート');
-      _outlinerAppendSubmenu(menu, 'エクスポート', exportIconName, expPanel);
-      _expItems.forEach(ei => {
-        _outlinerAppendMenuItem(expPanel, {
-          label: ei.label,
-          action: async () => {
-          closeTreeContextMenu();
-          if (typeof MeldexExportSave === 'undefined' || typeof MeldexExportSave.saveUrl !== 'function') {

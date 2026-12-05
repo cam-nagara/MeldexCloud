@@ -175,6 +175,10 @@ function bdAppendPlayableVideo(div, node, playable) {
     video.setAttribute('playsinline', '');
     video.setAttribute('aria-label', `${playable.label}を再生`);
     if (playable.poster) video.poster = playable.poster;
+    // M-026: 書かれたパスで読めない動画は、リンクの番号で今の場所を引き直す（見つかれば描き直す）。
+    if (playable.kind === 'direct' && typeof bdReferenceIdsBeforeFollow === 'function') {
+      video.addEventListener('error', () => { bdReferenceIdsBeforeFollow(node); }, { once: true });
+    }
     box.appendChild(video);
   }
   box.classList.add('bd-card-video');
@@ -714,14 +718,18 @@ function bdAppendLinkBadge(div, node, showLinkBadges = true) {
   div.addEventListener('dragstart', ev => {
     if (!node.link || !ev.dataTransfer) return;
     if (typeof bdSuppressNodeClickAfterDrag === 'function') bdSuppressNodeClickAfterDrag([node.id]);
-    const label = String(node.text || node.link).trim() || String(node.link).split(/[\\/]/).filter(Boolean).pop() || '';
+    // M-026: 番号の今の場所が通信せずに分かれば（Cloud版が覚えている場所）今のパスで渡し、番号も添える。
+    const linkPath = typeof bdRefCurrentPathSync === 'function' ? bdRefCurrentPathSync(node.linkRef, node.link) : node.link;
+    const linkRecord = typeof bdRefTrusted === 'function' ? bdRefTrusted(node.linkRef, node.link) : null;
+    const label = String(node.text || linkPath).trim() || String(linkPath).split(/[\\/]/).filter(Boolean).pop() || '';
     ev.dataTransfer.effectAllowed = 'copyMove';
     ev.dataTransfer.setData('text/plain', label);
     const payload = {
       name: label,
-      path: node.link,
+      path: linkPath,
       type: node.linkType || 'file',
     };
+    if (linkRecord) payload.ref = { id: linkRecord.id, path: bdRefNormalizePath(linkPath) };
     const selectedNodes = typeof bd !== 'undefined' && bd.selected?.has?.(node.id)
       ? (bd.nodes || []).filter(candidate => bd.selected.has(candidate.id)) : [node];
     if (selectedNodes.length > 1 && window.MeldexBoardTransfer?.setBoardNodesDragData) {
@@ -880,6 +888,8 @@ function bdAppendNodeImage(div, node) {
     node._imgNaturalW = img.naturalWidth || 0;
     node._imgNaturalH = img.naturalHeight || 0;
     bdSyncNodeImageGeometryAfterLayout(div, node, 'image-load');
+    // M-026: 読めた画像の番号を確かめる（通信しない照会。番号が違えば番号で引き直す）。
+    if (typeof bdReferenceIdsNoteImageSettled === 'function') bdReferenceIdsNoteImageSettled(node, true);
   };
   img.onerror = () => {
     img.style.display = 'none';
@@ -888,6 +898,8 @@ function bdAppendNodeImage(div, node) {
     node._imageLoadErrorAt = Date.now();
     bdAppendMissingImagePlaceholder(div, node);
     bdSyncNodeImageGeometryAfterLayout(div, node, 'image-error');
+    // M-026: 書かれたパスで読めない画像は、番号で今の場所を引き直す（見つかれば描き直す）。
+    if (typeof bdReferenceIdsNoteImageSettled === 'function') bdReferenceIdsNoteImageSettled(node, false);
   };
   div.appendChild(img);
   // A relocated linked image was just read and verified. Reuse those bytes

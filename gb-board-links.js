@@ -310,6 +310,13 @@ async function _bdFireSelectAutoSubpanel(seq, nodeId) {
   if (_bdBoardPointerBusy()) return; // ドラッグ・リサイズ・範囲選択・パン中
   const node = bd.nodes?.find(candidate => candidate?.id === nodeId);
   if (!node) return;
+  // M-026: 番号を持つリンクは、番号で今の場所を確かめてから表示する。
+  const followed = typeof bdReferenceIdsBeforeFollow === 'function' ? bdReferenceIdsBeforeFollow(node) : node;
+  if (followed && typeof followed.then === 'function') {
+    await followed.catch(() => node);
+    if (seq !== _bdSelectAutoSubpanelSeq) return;
+    if (!(bd.selected instanceof Set) || bd.selected.size !== 1 || [...bd.selected][0] !== nodeId || bd.editing) return;
+  }
   const resolved = typeof MeldexBoardInfoPanel !== 'undefined' && typeof MeldexBoardInfoPanel.resolveTarget === 'function'
     ? MeldexBoardInfoPanel.resolveTarget(node)
     : null;
@@ -895,7 +902,11 @@ async function _bdOpenAtTarget(path, label, linkType, target, options) {
 }
 
 async function copyBoardLinkedPath(path) {
-  const targetPath = String(path || '').trim();
+  let targetPath = String(path || '').trim();
+  // M-026: 番号の今の場所が安く分かる時（デスクトップ版の端末内の写し、Cloud版が覚えている場所）は今のパスをコピーする。
+  if (targetPath && typeof bdReferenceIdsCheapPath === 'function') {
+    try { targetPath = String((await bdReferenceIdsCheapPath(targetPath)) || targetPath).trim(); } catch (_) { /* 書かれたパスのまま */ }
+  }
   if (!targetPath) {
     if (typeof showStatus === 'function') showStatus('パスをコピーできませんでした', true);
     return false;
@@ -925,12 +936,20 @@ const MeldexBoardOpenTarget = Object.freeze({
     return _bdResolveOpenInput(nodeOrPath, options);
   },
   async open(nodeOrPath, explicitTarget, options) {
-    const resolved = _bdResolveOpenInput(nodeOrPath, options);
+    let resolved = _bdResolveOpenInput(nodeOrPath, options);
     if (!resolved.path) return false;
     const seq = ++_bdLinkOpenSeq;
     const target = explicitTarget == null || explicitTarget === ''
       ? _bdGetDefaultOpenTarget()
       : _bdNormalizeOpenTarget(explicitTarget);
+    // M-026: 番号を持つリンクは、番号で今の場所を確かめてから開く（見つからなければ書かれたパスで開く）。
+    const followed = typeof bdReferenceIdsBeforeFollow === 'function' ? bdReferenceIdsBeforeFollow(nodeOrPath) : nodeOrPath;
+    if (followed && typeof followed.then === 'function') {
+      const current = await followed.catch(() => nodeOrPath);
+      if (seq !== _bdLinkOpenSeq) return false;
+      resolved = _bdResolveOpenInput(current, options);
+      if (!resolved.path) return false;
+    }
     const entry = await _bdResolveLinkedEntryAsync(resolved.path, resolved.label, resolved.linkType);
     if (seq !== _bdLinkOpenSeq) return false;
     return _bdOpenAtTarget(resolved.path, resolved.label, resolved.linkType, target, {

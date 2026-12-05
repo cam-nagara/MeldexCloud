@@ -252,11 +252,12 @@
   --ui-toolbar-title-height: 30px;
   --ui-toolbar-title-font-size: var(--ui-font-16);
   --ui-toolbar-separator-height: 18px;
-  /* ツールバー左端のアプリアイコン（どのアプリかを見分ける目印。他のアイコン16pxより大きく出す） */
-  --ui-toolbar-app-icon-size: 24px;
-  --ui-toolbar-app-icon-box: 28px; /* 幅。高さはアイコンと同じ24pxで、帯の高さを押し広げない */
+  /* ツールバー左端のメインメニューボタン（2026-12-05: 通常サイズのハンバーガー。他のアイコンボタンと同じ22px正方・16px・通常の文字色。
+     旧「アクセント色の24pxアプリアイコン（28×24）」は履歴値） */
+  --ui-toolbar-app-icon-size: var(--ui-toolbar-icon-size);
+  --ui-toolbar-app-icon-box: var(--ui-toolbar-control-size);
   --ui-toolbar-app-icon-gap: var(--ui-space-2);
-  --ui-toolbar-app-icon-color: var(--ui-accent, var(--accent));
+  --ui-toolbar-app-icon-color: var(--ui-toolbar-fg);
   /* ファイル名直前のファイルアイコン（フォルダツリーと同じアイコン。クリックでアイコン選択） */
   /* 2026-11-24: ファイル名の文字と同じ大きさに見せる。Lucide等のアイコンは24の格子の外周2ずつが余白のため、
      描く大きさを文字の1.2倍にすると見える形が文字の大きさ（16px）と揃う（16px→19.2px）。 */
@@ -644,7 +645,7 @@
   flex: 0 0 var(--ui-toolbar-app-icon-box);
   width: var(--ui-toolbar-app-icon-box);
   min-width: var(--ui-toolbar-app-icon-box);
-  height: var(--ui-toolbar-app-icon-size);
+  height: var(--ui-toolbar-app-icon-box);
   margin: 0 var(--ui-toolbar-app-icon-gap) 0 0;
   padding: 0;
   color: var(--ui-toolbar-app-icon-color);
@@ -663,13 +664,13 @@
   vertical-align: 0 !important;
   flex: 0 0 auto;
 }
-/* メインメニューボタンとしてのアプリアイコン。寸法はアプリアイコンと同じ（28×24）で、
+/* メインメニューボタン。寸法は他のアイコンボタンと同じ（22×22、アイコン16px）で、
    ホバー・メニューを開いている間・フォーカスは背景・境界線・輪郭の色だけを変え、寸法と位置は変えない。
    既定のツールバー内ボタンの見た目（.gb-toolbar button）や旧☰の見た目（.tool-menu-btn）には従わない。 */
 .tb-app-icon.tb-main-menu-btn,
 .gb-toolbar .tb-app-icon.tb-main-menu-btn {
-  height: var(--ui-toolbar-app-icon-size);
-  min-height: var(--ui-toolbar-app-icon-size);
+  height: var(--ui-toolbar-app-icon-box);
+  min-height: var(--ui-toolbar-app-icon-box);
   padding: 0;
   background: transparent;
   border: 1px solid transparent;
@@ -684,13 +685,13 @@
 .gb-toolbar .tb-app-icon.tb-main-menu-btn:hover {
   background: var(--ui-hover-bg);
   border-color: var(--ui-border);
-  color: var(--ui-toolbar-app-icon-color);
+  color: var(--ui-hover-fg);
 }
 .tb-app-icon.tb-main-menu-btn[aria-expanded="true"],
 .gb-toolbar .tb-app-icon.tb-main-menu-btn[aria-expanded="true"] {
   background: var(--ui-control-active-bg, var(--ui-bg-control-active));
   border-color: var(--ui-accent);
-  color: var(--ui-toolbar-app-icon-color);
+  color: var(--ui-control-active-fg, var(--ui-fg-default));
 }
 .tb-app-icon.tb-main-menu-btn:focus-visible {
   outline: var(--ui-focus-width) solid var(--ui-accent);

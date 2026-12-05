@@ -1,3 +1,83 @@
+      if (pathname === '/outliner/move') {
+        return earlyResponse
+          ? runWithTail(tails => moveOneUnlocked(body?.path, null, null, '', null, body?.expected_provider_id, tails))
+          : moveOne(body?.path, null, null, '', null, body?.expected_provider_id);
+      }
+      const items = body?.items;
+      if (!Array.isArray(items) || !items.length || items.length > 100) {
+        throw Object.assign(new Error('移動する項目は1〜100件まで指定できます'), { status: 400 });
+      }
+      // Folders cannot be recognized from the path, so every well-formed batch
+      // is staged; the final checkpoint decides whether references defer.
+      const stageBatchTogether = supportsDeferredBatch && items.every(item => typeof item?.path === 'string' && item.path.trim());
+      const runBatch = async (tails = null) => {
+        const results = [];
+        const mappings = [];
+        const versionMoves = [];
+        const batchResult = () => {
+          const failed = results.filter(row => !row.ok);
+          return { ok: !failed.length, results, failed };
+        };
+        let batchJournalContext = null;
+        const preflightFailures = new Map();
+        const cachedStatForMoveItem = (itemPath, expectedId) => {
+          if (!(provider._metaCache instanceof Map) || !provider._metaCache.has(itemPath)) return undefined;
+          const meta = provider._metaCache.get(itemPath);
+          if (!meta || !meta.id || (meta['.tag'] !== 'folder' && !meta.rev)) return undefined;
+          if (expectedId && String(meta.id) !== expectedId) return undefined;
+          return {
+            kind: meta['.tag'] === 'folder' ? 'directory' : 'file',
+            path: itemPath,
+            meta,
+          };
+        };
+        if (moveJournal?.prepareBatch && moveJournal?.snapshot) {
+          try {
+            // One CAS session: the snapshot read is the base of prepareBatch.
+            const batchWriteSession = { prepareMoveJournal: stageBatchTogether };
+            const statAll = (async () => {
+              const stats = new Array(items.length);
+              const missingByParent = new Map();
+              for (let idx = 0; idx < items.length; idx += 1) {
+                const itemPath = _normalizeFolderPath(items[idx]?.path || '');
+                if (!itemPath) continue;
+                const expectedId = String(items[idx]?.expected_provider_id || '').trim();
+                const hit = cachedStatForMoveItem(itemPath, expectedId);
+                if (hit) {
+                  stats[idx] = hit;
+                } else {
+                  const parentDir = _dirname(itemPath);
+                  if (!missingByParent.has(parentDir)) missingByParent.set(parentDir, []);
+                  missingByParent.get(parentDir).push(idx);
+                }
+              }
+              if (typeof provider.listEntries === 'function') {
+                const bulkParents = [...missingByParent.entries()].filter(([, idxs]) => idxs.length >= 2);
+                await Promise.all(bulkParents.map(async ([parentDir, idxs]) => {
+                  try {
+                    await provider.listEntries(parentDir);
+                    for (const idx of idxs) {
+                      const itemPath = _normalizeFolderPath(items[idx]?.path || '');
+                      const expectedId = String(items[idx]?.expected_provider_id || '').trim();
+                      const hit = cachedStatForMoveItem(itemPath, expectedId);
+                      if (hit) stats[idx] = hit;
+                    }
+                  } catch (_) {}
+                }));
+              }
+              const remaining = [];
+              for (let idx = 0; idx < items.length; idx += 1) {
+                const itemPath = _normalizeFolderPath(items[idx]?.path || '');
+                if (itemPath && stats[idx] === undefined) remaining.push(idx);
+              }
+              let next = 0;
+              const worker = async () => {
+                while (next < remaining.length) {
+                  const index = remaining[next++];
+                  const itemPath = _normalizeFolderPath(items[index]?.path || '');
+                  stats[index] = await statMovePath(provider, itemPath).then(value => value || null, () => undefined);
+                }
+              };
               await Promise.all(Array.from({ length: Math.min(6, remaining.length) }, worker));
               return stats;
             })();
@@ -818,83 +898,3 @@
               name: entry.name,
               type: entry.handle.kind === 'directory' ? 'folder' : 'file',
               size,
-              original_path: String(meta?.original_path || ''),
-              deleted_at: String(meta?.deleted_at || ''),
-              trash_root: itemTrashRoot.path,
-              trash_root_name: itemTrashRoot.name,
-              trash_path: entryPath,
-            });
-          }
-        } catch (error) {
-          warnings.push({
-            trash_root: trashRoot.path, trash_root_name: trashRoot.name, stage: 'trash-list',
-            message: error?.message || String(error), code: error?.code || '',
-          });
-        }
-      }
-      return warnings.length
-        ? { items, warnings, partial: true, failed: warnings.length }
-        : { items };
-    }
-
-    if (pathname === '/trash/restore' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      const name = _validateItemName(body?.name || '', 'name');
-      const trashRoot = await _resolveAllowedTrashRoot(body?.trash_root);
-      const trashPath = _joinPath(trashRoot.path, name);
-      const metaPath = trashPath + '._trash_meta.json';
-      const source = await _resolveEntryHandle(provider, trashPath);
-      const meta = await _readJsonSafe(provider, metaPath, {});
-      const baseDest = await _resolveValidatedTrashRestorePath(trashRoot, meta?.original_path || '', name);
-      if (meta.sheet_row_backup || meta.sheet_row_restored) {
-        const receipt = await internals._restoreTrashedSheetStoreEntry(provider, baseDest, meta);
-        await internals._completeSheetRowTrashRestore(provider, metaPath, meta, receipt);
-        const warnings = [];
-        if (source) await _runPostMutationStep(warnings, 'trash-copy', () => _removeEntry(provider, trashPath));
-        return { ok: true, restored_to: baseDest, trash_root: trashRoot.path, ..._resultWarnings(warnings) };
-      }
-      if (!source) throw new Error('ゴミ箱に見つかりません');
-      let destPath = baseDest;
-      if (await _pathExists(provider, destPath)) {
-        // 同じ名前がある時は、黙って別名にしない。利用者が選んだ扱い（スキップ／両方残す）だけを行う。
-        const policy = String(body?.conflict_policy || '');
-        if (policy === 'skip') return { ok: true, skipped: true, conflict: true };
-        if (policy !== 'keep_both') {
-          const conflict = new Error(`復元先に同じ名前の項目があります: ${baseDest}`);
-          conflict.status = 409; conflict.code = 'RESTORE_CONFLICT';
-          throw conflict;
-        }
-        const split = _splitNameAndExt(_basename(baseDest));
-        const baseDir = _dirname(baseDest);
-        for (let counter = 2; await _pathExists(provider, destPath); counter += 1) {
-          destPath = _joinPath(baseDir, source.kind === 'directory'
-            ? `${_basename(baseDest)} (${counter})` : `${split.stem} (${counter})${split.ext}`);
-        }
-      }
-      await _moveEntry(provider, trashPath, destPath);
-      const warnings = [];
-      await _runPathMutationHooksSafe({
-        action: 'restore', oldPath: trashPath, newPath: destPath,
-        isFolder: source.kind === 'directory',
-      }, warnings);
-      await _runPostMutationStep(warnings, 'trash-metadata', async () => {
-        if (await _pathExists(provider, metaPath)) await _removeEntry(provider, metaPath);
-      });
-      return { ok: true, restored_to: destPath, trash_root: trashRoot.path, ..._resultWarnings(warnings) };
-    }
-
-    if (pathname === '/trash/delete' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      const name = _validateItemName(body?.name || '', 'name');
-      const trashRoot = await _resolveAllowedTrashRoot(body?.trash_root);
-      const trashPath = _joinPath(trashRoot.path, name);
-      const metaPath = trashPath + '._trash_meta.json';
-      const durable = window.MeldexCloudIdentityClaimAftercare?.durableDelete;
-      if (!durable) throw Object.assign(new Error('完全削除journalを利用できません'), { status: 503 });
-      const result = await durable(provider, {
-        operationId: body?.confirmationToken || body?.confirmation_token,
-        operation: 'permanent-delete', payload: { name, trash_root: trashRoot.path },
-        prepare: async () => {
-          const entry = await _resolveEntryHandle(provider, trashPath);
-          const meta = await _readJsonSafe(provider, metaPath, null);
-          const originalPath = _normalizeFolderPath(meta?.original_path || '');

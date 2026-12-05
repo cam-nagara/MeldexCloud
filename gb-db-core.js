@@ -442,10 +442,158 @@ function _dbCanonicalizeRelationDbPathForSave(sourceDbPath, relationDbPath) {
   return _dbResolveConfiguredRelationPath(sourceDbPath, relationDbPath);
 }
 
+// M-026: リレーション列の参照先シートの番号（列設定の relationDbId）。
+// 列設定の relationDb（パス）の横に参照先シートのDropboxの番号（id:…）を併記する。追加の欄なので、
+// 旧版は未知の欄を無視してパスで読む。開くときは番号を先に引き、今の場所が分かればそれを使い、
+// 分からなければ従来どおり書かれたパスで開く（別のシートへ自動で結び付けない）。
+// 番号→今の場所は、シートを開くとき1回まとめて引いてここに覚える（セルごとには引かない）。
+const DB_RELATION_TARGET_ID_KEY = 'relationDbId';
+const _dbRelationTargetIdPaths = new Map(); // 番号 → { path: 今の場所（分からなければ ''）, timestamp }
+
+// 番号は Dropbox の番号（id:…）か、Dropboxの外のシートにこの端末で付ける番号（local:…）。
+// local: はこの端末だけで通じ、Cloud版・別の端末では見つからないので書かれたパスで開く。
+function _dbIsDropboxId(value) {
+  const ids = typeof window !== 'undefined' ? window.MeldexReferenceIds : null;
+  const shared = ids?.isReferenceId || ids?.isDropboxId;
+  if (typeof shared === 'function' && shared(value)) return true;
+  return typeof value === 'string' && /^(?:id:[A-Za-z0-9_-]+|local:[0-9a-f]{32})$/.test(value);
+}
+
+function _dbRelationTargetIdOf(ptc) {
+  if (!ptc || typeof ptc !== 'object' || !ptc.relationDb) return '';
+  const id = ptc[DB_RELATION_TARGET_ID_KEY];
+  return _dbIsDropboxId(id) ? id : '';
+}
+
+// 参照先シートの種類（番号で見つかった物の種類が違えば採らない）。.mel-sheet はファイル、それ以外はフォルダ。
+function _dbRelationTargetKind(path) {
+  return /\.mel-sheet$/i.test(String(path || '')) ? 'file' : 'directory';
+}
+
+// 番号で分かっている参照先シートの今の場所（分からなければ ''）。通信しない。
+function _dbRelationTargetPathById(ptc) {
+  const id = _dbRelationTargetIdOf(ptc);
+  if (!id) return '';
+  const known = _dbRelationTargetIdPaths.get(id);
+  return known && known.path ? known.path : '';
+}
+
+// 制作管理のシートは列設定を変えられない（保存すると拒否される）ので、番号の補充・手元のパスの更新をしない。
+function _dbRelationTargetIdsWritable(sourceDbPath) {
+  return !(typeof isProductionManagementSheetPath === 'function' && isProductionManagementSheetPath(sourceDbPath));
+}
+
+function _dbRelationConfigsWithTarget(propertyTypes) {
+  return Object.values(propertyTypes && typeof propertyTypes === 'object' ? propertyTypes : {})
+    .filter(ptc => ptc && typeof ptc === 'object'
+      && (ptc.type === 'relation' || ptc.type === 'multi-relation')
+      && typeof ptc.relationDb === 'string' && ptc.relationDb.trim());
+}
+
+// 番号で分かった今の場所が書かれたパスと違う列は、手元の列設定（メモリ上）だけを今の場所へ直す。
+// 保存も「変更あり」の印も付けない。次に利用者が列設定を保存した時に今の場所が書き込まれる（番号は残す）。
+function _dbApplyKnownRelationTargetPaths(sourceDbPath, propertyTypes) {
+  let changed = 0;
+  if (!_dbRelationTargetIdsWritable(sourceDbPath)) return changed;
+  _dbRelationConfigsWithTarget(propertyTypes).forEach(ptc => {
+    const current = _dbRelationTargetPathById(ptc);
+    if (!current) return;
+    const written = _dbNormalizePath(_dbResolveConfiguredRelationPath(sourceDbPath, ptc.relationDb));
+    if (written === current) return;
+    // 書いた値を読み直して同じ場所にならない形（作品フォルダ相対として読まれる等）は書かない。番号で開ける。
+    if (_dbNormalizePath(_dbResolveConfiguredRelationPath(sourceDbPath, current)) !== current) return;
+    ptc.relationDb = current;
+    changed += 1;
+  });
+  return changed;
+}
+
+// シートを開く時（描画の前）に、番号つきの参照先シートの今の場所を1回の照会でまとめて引く。
+// 覚えた結果は一定時間使い回す（同じシートの描き直し・他のパネルでは引き直さない）。失敗してもパスで開く。
+async function _dbPrimeRelationTargetIds(sourceDbPath, propertyTypes) {
+  const configs = _dbRelationConfigsWithTarget(propertyTypes).filter(ptc => _dbRelationTargetIdOf(ptc));
+  if (!configs.length) return 0;
+  const refs = [];
+  const seen = new Set();
+  configs.forEach(ptc => {
+    const id = ptc[DB_RELATION_TARGET_ID_KEY];
+    if (seen.has(id) || _dbCacheIsFresh(_dbRelationTargetIdPaths.get(id), 'relation')) return;
+    seen.add(id);
+    const path = _dbResolveConfiguredRelationPath(sourceDbPath, ptc.relationDb);
+    refs.push({ id, path, kind: _dbRelationTargetKind(path) });
+  });
+  const api = typeof window !== 'undefined' ? window.MeldexReferenceIds : null;
+  if (refs.length && typeof api?.resolveRefs === 'function') {
+    let results = [];
+    try { results = await api.resolveRefs(refs); } catch { results = []; }
+    refs.forEach((ref, index) => {
+      const result = Array.isArray(results) ? results[index] : null;
+      const found = result && (result.via === 'id' || result.via === 'cache') && result.path
+        ? _dbNormalizePath(result.path) : '';
+      _dbRelationTargetIdPaths.set(ref.id, { path: found, timestamp: Date.now() });
+    });
+  }
+  return _dbApplyKnownRelationTargetPaths(sourceDbPath, propertyTypes);
+}
+
+// 列設定を保存する前に、参照先シートの番号を整える（保存する列設定そのものを書き換える）。
+// - 番号で今の場所が分かっている列は、書かれたパスを今の場所へ（通信なし）。
+// - 番号の無い列は、1回のまとめた照会（通信しない照会）で番号を補う。分からなければ付けない。
+// - 自分自身を指す列（relationDb が空）や、リレーション以外の列からは番号を外す。
+async function _dbFillRelationTargetIds(sourceDbPath, propertyTypes) {
+  if (!propertyTypes || typeof propertyTypes !== 'object' || !_dbRelationTargetIdsWritable(sourceDbPath)) return 0;
+  let changed = 0;
+  Object.values(propertyTypes).forEach(ptc => {
+    if (!ptc || typeof ptc !== 'object' || !Object.prototype.hasOwnProperty.call(ptc, DB_RELATION_TARGET_ID_KEY)) return;
+    const keep = (ptc.type === 'relation' || ptc.type === 'multi-relation') && ptc.relationDb
+      && _dbIsDropboxId(ptc[DB_RELATION_TARGET_ID_KEY]);
+    if (!keep) { delete ptc[DB_RELATION_TARGET_ID_KEY]; changed += 1; }
+  });
+  changed += _dbApplyKnownRelationTargetPaths(sourceDbPath, propertyTypes);
+  const missing = _dbRelationConfigsWithTarget(propertyTypes).filter(ptc => !_dbRelationTargetIdOf(ptc));
+  const api = typeof window !== 'undefined' ? window.MeldexReferenceIds : null;
+  if (!missing.length || typeof api?.lookupIds !== 'function') return changed;
+  const pathFor = ptc => _dbResolveConfiguredRelationPath(sourceDbPath, ptc.relationDb);
+  let ids = {};
+  try { ids = await api.lookupIds(missing.map(pathFor)); } catch { ids = {}; }
+  missing.forEach(ptc => {
+    const id = ids && ids[pathFor(ptc)];
+    if (!_dbIsDropboxId(id)) return;
+    ptc[DB_RELATION_TARGET_ID_KEY] = id;
+    changed += 1;
+  });
+  return changed;
+}
+
+// 参照先シートを利用者が変えた列の番号を決める。同じ参照先なら前の番号を残し、
+// 変わったら前の番号を外して新しい参照先の番号を引く（分からなければ付けない）。
+async function _dbRelationTargetIdForChangedConfig(sourceDbPath, previousConfig, nextConfig) {
+  if (!nextConfig || typeof nextConfig !== 'object') return '';
+  delete nextConfig[DB_RELATION_TARGET_ID_KEY];
+  if ((nextConfig.type !== 'relation' && nextConfig.type !== 'multi-relation') || !nextConfig.relationDb) return '';
+  const nextPath = _dbNormalizePath(_dbResolveConfiguredRelationPath(sourceDbPath, nextConfig.relationDb));
+  const previousId = _dbRelationTargetIdOf(previousConfig);
+  if (previousId) {
+    const previousPath = _dbRelationTargetPathById(previousConfig)
+      || _dbNormalizePath(_dbResolveConfiguredRelationPath(sourceDbPath, previousConfig.relationDb));
+    if (previousPath === nextPath) {
+      nextConfig[DB_RELATION_TARGET_ID_KEY] = previousId;
+      return previousId;
+    }
+  }
+  const api = typeof window !== 'undefined' ? window.MeldexReferenceIds : null;
+  if (typeof api?.lookupId !== 'function') return '';
+  let id = '';
+  try { id = await api.lookupId(nextPath); } catch { id = ''; }
+  if (!_dbIsDropboxId(id)) return '';
+  nextConfig[DB_RELATION_TARGET_ID_KEY] = id;
+  return id;
+}
+
 function _dbResolveRelationDbPath(sourceDbPath, propTypeConfig) {
   const ptc = propTypeConfig || {};
   if (ptc.relationDb === '' && ptc.relationDb !== undefined) return sourceDbPath || '';
-  if (ptc.relationDb) return _dbResolveConfiguredRelationPath(sourceDbPath, ptc.relationDb);
+  if (ptc.relationDb) return _dbRelationTargetPathById(ptc) || _dbResolveConfiguredRelationPath(sourceDbPath, ptc.relationDb);
   const target = String(ptc.target || '').trim();
   if (!target) return '';
   if (target.includes('/') || target.includes('\\')) return _dbResolveConfiguredRelationPath(sourceDbPath, target);

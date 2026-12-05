@@ -566,6 +566,10 @@
             });
             if (addedAlready && removedAlready) return true;
           }
+          // 別の端末・別のアプリでの変更: 変わった項目のカードの見本だけを取り直す（全カードは取り直さない）
+          if (typeof _folderPreviewInvalidate === 'function') {
+            _folderPreviewInvalidate([...(delta.changedPaths || []), ...(delta.addedPaths || []), ...(delta.removedPaths || [])]);
+          }
           options = { ...options, treeFolders: [folderPath] };
         }
       } catch (error) {
@@ -1494,6 +1498,13 @@
     const visible = !!path && !!scroller?.getClientRects().length;
     const changedPaths = Array.isArray(options.changedPaths) ? options.changedPaths.filter(p => typeof p === 'string' && p) : null;
     const changedFolders = Array.isArray(options.changedFolders) ? options.changedFolders.filter(p => typeof p === 'string' && p) : [];
+    // カードの見本の覚えを、外部の変更に合わせて捨てる。場所の分かる変更はその場所だけ。
+    // Dropboxの変更確認は自分の操作の折り返しも届くため、ここでは捨てず、差分を確かめた後で変わった項目だけ捨てる。
+    if (changedPaths?.length || changedFolders.length) {
+      if (typeof _folderPreviewInvalidate === 'function') _folderPreviewInvalidate([...(changedPaths || []), ...changedFolders]);
+    } else if (options.reason !== 'external-dropbox' && typeof _folderPreviewClear === 'function') {
+      _folderPreviewClear();
+    }
     if (changedPaths?.length || changedFolders.length) {
       const parents = [...new Set([...(changedPaths || []).map(_folderToolbarParentPath),
         ...changedFolders, ...changedFolders.map(_folderToolbarParentPath)])];

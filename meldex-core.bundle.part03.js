@@ -1,3 +1,12 @@
+ * initIframeMarkup(): iframe内にメモオーバーレイを設置
+ * 親からpostMessageでツール状態を受信し、描画結果を親に送信
+ * 親側は ann-markup-sync / ann-markup-save で同期
+ */
+function initIframeMarkup(scrollContainer, options = {}) {
+  const _svgNS = 'http://www.w3.org/2000/svg';
+  const _widthDefaults = { pen: 3, marker: 12, eraser: 14 };
+  function _loadToolWidths() {
+    try {
       const saved = JSON.parse(localStorage.getItem('meldex-ann-tool-widths') || '{}');
       return {
         pen: Math.max(1, Math.min(16, Number(saved.pen) || _widthDefaults.pen)),
@@ -889,12 +898,3 @@
       menu.setAttribute('aria-label', 'アノテート付箋メニュー');
       menu.style.position = 'fixed';
       menu.style.zIndex = '210';
-      const hasTail = !!note.querySelector('.ann-tail,.ann-tail-shape');
-      let tailOpen = false;
-      let tailTrig = null;
-      let tailPanel = null;
-
-      const removeMenus = () => document.querySelectorAll('._note-ctx-menu').forEach(m => m.remove());
-      const menuItems = (root) => [...root.querySelectorAll('button.gb-context-menu-item:not(.disabled)')];
-      const focusMenuItem = (items, index) => {
-        if (!items.length) return;

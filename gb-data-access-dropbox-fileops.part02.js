@@ -75,7 +75,8 @@
             const doc = JSON.parse(await provider.readText(item.path));
             if (doc.meldex?.topic_attachment === true) continue;
             if (doc.fileType !== 'meldex-form' || doc.schema_version !== 1 || !doc.sheet?.path) continue;
-            const sheetPath = _normalizeFolderPath(doc.sheet.path);
+            // M-026: シートの番号（sheet.cloud_id）を先に引く（覚えた番号だけ・通信0回）。無ければ sheet.path
+            const sheetPath = _normalizeFolderPath(window.MeldexReferenceIds?.knownPathForId?.(provider, doc.sheet.cloud_id) || doc.sheet.path);
             const handle = await _resolveEntryHandle(provider, sheetPath);
             if (!handle) continue;
             const child = await _buildBrowseItem(provider, sheetPath, handle, { allFiles, detail, signal, classifyDirectories: true });

@@ -556,11 +556,14 @@
   // folder and checking it one by one. Same result as the folder walk: hidden
   // and underscore folders are skipped, at most maxDepth+1 levels below the
   // root, and the folders inside a sheet or calendar are not reported.
-  async function _findDatabaseFoldersByListing(provider, rootPath, maxDepth) {
+  async function _findDatabaseFoldersByListing(provider, rootPath, maxDepth, collect = null) {
     const root = _normalizeFolderPath(rootPath);
     const prefix = root ? root + '/' : '';
     const folders = new Map();
-    for (const row of await provider.listReferenceFiles(root)) {
+    const listed = await provider.listReferenceFiles(root);
+    // 呼び出し元（リンク辞書）が、シートごとの変更の有無を同じ一覧から判断できるように渡す
+    if (collect) collect.rows = listed;
+    for (const row of listed) {
       const path = _normalizeFolderPath(row.path);
       if (prefix && !path.toLowerCase().startsWith(prefix.toLowerCase())) continue;
       const parts = path.slice(prefix.length).split('/');
@@ -593,9 +596,9 @@
       .map(path => ({ path, kind: kinds.get(path) }));
   }
 
-  async function _findDatabaseFolders(provider, rootPath, maxDepth) {
+  async function _findDatabaseFolders(provider, rootPath, maxDepth, collect = null) {
     if (typeof provider?.listReferenceFiles === 'function' && typeof provider.readBytesSnapshot === 'function') {
-      return _findDatabaseFoldersByListing(provider, rootPath, maxDepth);
+      return _findDatabaseFoldersByListing(provider, rootPath, maxDepth, collect);
     }
     const result = [];
     async function walk(current, depth) {
@@ -3089,13 +3092,16 @@
     _invalidateSheetFormCatalog();
   });
 
+  // フォームが指すシート（パスと、M-026 のシートの番号 sheet.cloud_id）。
   async function _sheetFormDocSheet(provider, candidate) {
     try {
       const doc = JSON.parse(await provider.readText(candidate));
-      if (doc.meldex?.topic_attachment === true) return '';
-      return doc.fileType === 'meldex-form' && doc.schema_version === 1 ? _normalizeFolderPath(doc.sheet?.path) : '';
+      if (doc.meldex?.topic_attachment === true) return { sheet: '', cloudId: '' };
+      if (doc.fileType !== 'meldex-form' || doc.schema_version !== 1) return { sheet: '', cloudId: '' };
+      const cloudId = window.MeldexReferenceIds?.isDropboxId?.(doc.sheet?.cloud_id) ? doc.sheet.cloud_id : '';
+      return { sheet: _normalizeFolderPath(doc.sheet?.path), cloudId };
     } catch {
-      return '';
+      return { sheet: '', cloudId: '' };
     }
   }
 
@@ -3127,9 +3133,9 @@
         while (pending.length) {
           const [path, revision] = pending.shift();
           const known = catalog.forms.get(path);
-          const sheet = known && revision && known.revision === revision && !catalog.local.get(path)
-            ? known.sheet : await _sheetFormDocSheet(provider, path);
-          next.set(path, { revision, sheet });
+          const binding = known && revision && known.revision === revision && !catalog.local.get(path)
+            ? { sheet: known.sheet, cloudId: known.cloudId || '' } : await _sheetFormDocSheet(provider, path);
+          next.set(path, { revision, ...binding });
         }
       };
       await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker));
@@ -3150,15 +3156,22 @@
     }
   }
 
-  async function _resolveSheetDefaultForm(provider, path, preferred) {
+  async function _resolveSheetDefaultForm(provider, path, preferred, preferredId) {
     const sheet = _normalizeFolderPath(path);
     let malformedPreferred = null, found = null;
+    // 既定フォームの番号で今の場所が分かればそれを使う（分からなければ書かれたパス）。
+    const preferredById = preferred ? await _resolveById(provider, preferredId, preferred, 'file', { lookup: true }).catch(() => null) : null;
+    if (preferredById) preferred = preferredById;
+    const boundSheet = async (doc, lookup) => {
+      const byId = await _resolveById(provider, doc.sheet?.cloud_id, doc.sheet?.path, 'directory', { lookup }).catch(() => null);
+      return byId != null ? byId : _normalizeFolderPath(doc.sheet?.path);
+    };
     const matches = async (candidate, automatic = false) => {
       try {
         const doc = JSON.parse(await provider.readText(candidate));
         if (automatic && doc.meldex?.topic_attachment === true) return false;
         return doc.fileType === 'meldex-form' && doc.schema_version === 1
-          && _normalizeFolderPath(doc.sheet?.path) === sheet;
+          && await boundSheet(doc, candidate === preferred) === sheet;
       } catch (error) {
         if (candidate === preferred && error instanceof SyntaxError) malformedPreferred = preferred;
         return false;
@@ -3168,7 +3181,8 @@
     if (typeof provider.searchFilesByExtension === 'function') {
       // Dropbox: never list the vault folder by folder (M-030 / M-031).
       const forms = await _sheetFormCatalogFor(provider);
-      const candidates = [...forms].filter(([, form]) => form.sheet === sheet).map(([candidate]) => candidate)
+      const formSheet = form => (form.cloudId ? _knownPathById(provider, form.cloudId) : null) ?? form.sheet;
+      const candidates = [...forms].filter(([, form]) => formSheet(form) === sheet).map(([candidate]) => candidate)
         .sort((a, b) => a.localeCompare(b, 'ja', { sensitivity: 'base' }));
       return candidates[0] || malformedPreferred;
     }
@@ -3178,6 +3192,41 @@
       if (!found && candidate.endsWith('.mel-form') && await matches(candidate, true)) found = candidate;
     }, '');
     return found || malformedPreferred;
+  }
+
+  // M-026: 参照の番号。既定フォームは default_form_id、フォームのシートは sheet.cloud_id を先に引く。
+  // 一覧・照会で覚えた番号は通信0回。照会（1回）は利用者が指定した既定フォームの分だけにする。
+  function _knownPathById(provider, id) {
+    const ids = window.MeldexReferenceIds;
+    if (!ids?.isDropboxId?.(id)) return null;
+    const path = ids.knownPathForId?.(provider, id);
+    return typeof path === 'string' ? _normalizeFolderPath(path) : null;
+  }
+
+  async function _resolveById(provider, id, path, kind, { lookup = false } = {}) {
+    const ids = window.MeldexReferenceIds;
+    if (!ids?.isDropboxId?.(id)) return null;
+    const known = _knownPathById(provider, id);
+    if (known != null || !lookup || !path || typeof ids.resolveReferencePath !== 'function') return known;
+    const resolved = await ids.resolveReferencePath(provider, { id, path: _normalizeFolderPath(path) }, { kind });
+    return resolved && (resolved.via === 'id' || resolved.via === 'cache') && resolved.path
+      ? _normalizeFolderPath(resolved.path) : null;
+  }
+
+  function _defaultFormIdForUpdate(provider, current, body) {
+    const ids = window.MeldexReferenceIds;
+    const has = key => !!body && Object.prototype.hasOwnProperty.call(body, key);
+    const path = has('default_form_path') ? body.default_form_path : current?.default_form_path;
+    const idFor = value => (typeof value === 'string' && value && ids?.knownIdForPath?.(provider, _normalizeFolderPath(value))) || '';
+    if (has('default_form_id')) {
+      return { changed: true, value: ids?.isDropboxId?.(body.default_form_id) && path ? body.default_form_id : '' };
+    }
+    if (has('default_form_path') && path !== current?.default_form_path) return { changed: true, value: idFor(path) };
+    if (path && !ids?.isDropboxId?.(current?.default_form_id)) {
+      const value = idFor(path);
+      if (value) return { changed: true, value };
+    }
+    return { changed: false, value: '' };
   }
 
   async function _dbMetadata(provider, path, includeForm = false) {
@@ -3196,7 +3245,11 @@
       schema_revision: Number(fm.schema_revision || 0),
       schema_operations: fm.schema_operations && typeof fm.schema_operations === 'object' ? fm.schema_operations : {},
       note_template: fm.note_template || null,
-      default_form_path: includeForm ? await _resolveSheetDefaultForm(provider, path, fm.default_form_path) : fm.default_form_path || null,
+      // M-026: 既定フォームは番号（default_form_id）を先に引く（一覧で覚えた番号は通信0回）。
+      default_form_path: includeForm
+        ? await _resolveSheetDefaultForm(provider, path, fm.default_form_path, fm.default_form_id)
+        : (fm.default_form_path ? _knownPathById(provider, fm.default_form_id) || fm.default_form_path : null),
+      ...(window.MeldexReferenceIds?.isDropboxId?.(fm.default_form_id) ? { default_form_id: fm.default_form_id } : {}),
       property_layout: fm.property_layout || null,
       property_layout_templates: Array.isArray(fm.property_layout_templates) ? fm.property_layout_templates : [],
       publish: fm.publish || null,
@@ -3236,6 +3289,8 @@
       atSavedRevision: (frontmatter, saved) => _frontmatterAtSavedRevision(frontmatter, saved),
       listDirectoryEntries: path => _listDirectoryEntries(provider, path),
       listDatabases: () => _listDatabases(provider),
+      // M-026: 覚えている番号だけを返す（通信しない）。他のシートの列の参照先を番号で照合するのに使う。
+      knownIdForPath: path => window.MeldexReferenceIds?.knownIdForPath?.(provider, _normalizeFolderPath(path)) || '',
       sheetStoreMode: path => _sheetStoreMode(provider, path),
       ensureSheetStore: path => _ensureSheetStore(provider, path),
       writeSheetStore: (path, store) => _writeSheetStore(provider, path, store),
@@ -3493,6 +3548,14 @@
     _rejectNewProductionDeletedProps(target, fm, body);
     _rejectProductionPropertyTypeChanges(target, fm, body);
     _rejectProductionStructuralMetadataChanges(target, fm, body);
+    // M-026: 既定フォームの番号（default_form_id）。デスクトップ版の meldex_sheet_reference_ids と同じ規則。
+    const defaultFormId = _defaultFormIdForUpdate(provider, fm, body);
+    // 既定フォームを指定し直していない保存では、番号で分かっている今の場所が書かれたパスと違えば今のパスへ書き直す
+    // （番号は残す。覚えた番号だけを使い、通信しない）。
+    const has = key => !!body && Object.prototype.hasOwnProperty.call(body, key);
+    const movedFormPath = !has('default_form_path') && !has('default_form_id') && fm.default_form_path
+      ? _knownPathById(provider, fm.default_form_id) : null;
+    if (movedFormPath && movedFormPath !== _normalizeFolderPath(fm.default_form_path)) fm.default_form_path = movedFormPath;
     [
       'type', 'category', 'roles', 'property_types', 'property_ids', 'property_layout',
       'property_layout_templates', 'publish', 'actions', 'backlinks',
@@ -3501,6 +3564,10 @@
     ].forEach((key) => {
       if (body && Object.prototype.hasOwnProperty.call(body, key)) fm[key] = body[key];
     });
+    if (defaultFormId.changed) {
+      if (defaultFormId.value) fm.default_form_id = defaultFormId.value;
+      else delete fm.default_form_id;
+    }
     if (!fm.type) fm.type = 'settings-db';
     // 制作管理シートはsheet-store化しない（_ensureFolderNote と同じ不変条件。
     // 保存方式の明示変更自体は _rejectProductionStructuralMetadataChanges が既に拒否する）。

@@ -1103,6 +1103,10 @@ ${bodyHtml}
     if (typeof opts.preTransform === 'function') {
       opts.preTransform(clone);
     }
+    // 写しを作った後で待つ処理（写しは呼んだ時点の内容で作る。ボードの番号で直した画像カードの差し替え等）
+    if (typeof opts.afterTransform === 'function') {
+      await opts.afterTransform(clone);
+    }
 
     // 画像の data URI 化
     if (opts.embedImages !== false) {
@@ -1707,15 +1711,38 @@ ${bodyHtml}
   // 表示位置がずれる。PNG出力 (_bdExportImageBounds / _bdCreateExportStage, gb-canvas-features.part02.js)
   // と同じ「全カード・全ライン・全フレームの外接矩形を求めて原点(0,0)基準に平行移動する」
   // 方式を踏襲し、bounds計算は既存関数をそのまま再利用する（重複実装を避ける）。
+  // M-026: 番号で今の場所へ直した画像カードだけ、描き直した画面のカードで写しを置き換える。
+  // 写しは呼んだ時点のボードで作る（照会の間にボードを切り替えても他のボードを書き出さない）。
+  function _replaceResolvedBoardNodes(clone, canvasEl, ids) {
+    if (!clone || !canvasEl || !Array.isArray(ids) || !ids.length) return;
+    if (typeof bdFlushBoardUpdates === 'function') bdFlushBoardUpdates();
+    ids.forEach(id => {
+      const selector = '#bdn-' + MeldexEscape.cssIdent(String(id));
+      const live = canvasEl.querySelector(selector);
+      const copy = clone.querySelector(selector);
+      if (!live || !copy) return;
+      const fresh = cloneAndClean(live);
+      fresh.classList.remove('bd-selected');
+      copy.replaceWith(fresh);
+    });
+  }
+
   async function _exportBoard() {
     const canvasEl = document.getElementById('bd-canvas');
     if (!canvasEl) { showStatus('ボードが開かれていません', true); return null; }
     const bounds = (typeof _bdExportImageBounds === 'function') ? _bdExportImageBounds() : null;
     if (!bounds) { showStatus('ボードにトピックがありません', true); return null; }
+    // M-026: 番号を持つ画像カードを、写しを作るのと並行して番号で今の場所へ引き直す（メモリ上だけ。
+    // 画面外で一度も読んでいない画像も欠けない）。答えは写しを作った後で当てる。
+    const referenceIds = typeof bdReferenceIdsBeforeExport === 'function' && typeof bd !== 'undefined'
+      ? bdReferenceIdsBeforeExport(bd) : null;
     return exportToHtml(canvasEl, {
       title: _getViewTitle('board'),
       cssFiles: ['gb-tools.css', 'gb-ui.css'],
       extraCss: 'body { padding: 16px; }',
+      afterTransform: referenceIds
+        ? async clone => _replaceResolvedBoardNodes(clone, canvasEl, await referenceIds)
+        : null,
       preTransform: (clone) => {
         // #bd-canvas クローン自身を bounds サイズの静的コンテナ化する
         clone.style.position = 'relative';

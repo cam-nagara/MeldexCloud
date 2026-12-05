@@ -592,6 +592,43 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
     return raw;
   }
 
+  // M-026: 埋め込んだボードの画像カードを、番号を先にして読み込む（表示だけ。ボードのファイルは書き換えない）。
+  // 通信しない照会1回で確かめ、番号の場所が分かるもの（デスクトップ版、Cloud版で覚えているもの）は resolveRefs 1回で引く。
+  // Cloud版で覚えていないものは書かれたパスで読み、読めなかったものだけを短い間まとめて番号で引く（1枚につき1回まで）。
+  function _loadBoardEmbedImages(entries) {
+    const resolve = global.bdRefResolveRecords;
+    const keyOf = typeof global.bdRefRecordKey === 'function' ? global.bdRefRecordKey : (ref => ref.id + '\n' + ref.path);
+    const show = (entry, path) => { entry.shown = path; _setFileSource(entry.img, path); };
+    const failed = [];
+    let timer = 0;
+    const retryFailed = () => {
+      timer = 0;
+      const batch = failed.splice(0);
+      if (!batch.length) return;
+      Promise.resolve()
+        .then(() => resolve(batch.map(entry => entry.ref), { failed: new Set(batch.map(entry => keyOf(entry.ref))) }))
+        .catch(() => null)
+        .then(retry => batch.forEach(entry => {
+          const next = retry?.paths?.get(keyOf(entry.ref));
+          if (next && next !== entry.shown && entry.img.isConnected !== false) show(entry, next);
+        }));
+    };
+    Promise.resolve()
+      .then(() => resolve(entries.map(entry => entry.ref)))
+      .catch(() => null)
+      .then(result => entries.forEach(entry => {
+        const key = keyOf(entry.ref);
+        if (!result?.attempted?.has(key)) {
+          entry.img.addEventListener('error', () => {
+            failed.push(entry);
+            clearTimeout(timer);
+            timer = setTimeout(retryFailed, 80);
+          }, { once: true });
+        }
+        show(entry, result?.paths?.get(key) || entry.source);
+      }));
+  }
+
   function _renderBoard(body, text, path, height) {
     body.textContent = '';
     if (typeof global.bdParseMd !== 'function') { _renderFileCard(body, 'board', path); return; }
@@ -610,6 +647,7 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
     let minX = Infinity; let minY = Infinity;
     nodes.forEach(node => { minX = Math.min(minX, +node.x || 0); minY = Math.min(minY, +node.y || 0); });
     const elements = new Map();
+    const refImages = [];
     nodes.forEach(node => {
       const style = _boardNodeStyle(board, node, lookup);
       const element = _el('div', 'mfe-bnode');
@@ -645,7 +683,13 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
         const img = _el('img');
         img.alt = '';
         img.loading = 'lazy';
-        _setFileSource(img, String(node.imageSourcePath || node.img));
+        // `# [img]` が /api/file-raw?path=… の形なら、その中の保存先のパスで読む（URLを二重に包まない）。
+        const written = typeof global.bdRefImagePath === 'function' ? global.bdRefImagePath(node.img) : '';
+        const source = String(node.imageSourcePath || written || node.img);
+        // M-026: 画像カードの番号（imgRef）があれば、番号を先にして今の場所で読む。
+        const ref = written && typeof global.bdRefTrusted === 'function' ? global.bdRefTrusted(node.imgRef, written) : null;
+        if (ref && typeof global.bdRefResolveRecords === 'function') refImages.push({ img, ref, source });
+        else _setFileSource(img, source);
         element.prepend(img);
       }
       world.appendChild(element);
@@ -653,6 +697,7 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
     });
     stage.appendChild(world);
     body.appendChild(stage);
+    if (refImages.length) _loadBoardEmbedImages(refImages);
     // 文章の折り返しで高さが決まってから線を引き、全体が収まる倍率にする。
     const layout = () => {
       if (!stage.isConnected) return;

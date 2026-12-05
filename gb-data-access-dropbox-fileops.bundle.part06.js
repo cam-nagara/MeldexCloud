@@ -1,3 +1,46 @@
+
+// A moved Cloud file may still be addressed by an old path while its version
+// records are being reconciled. Resolve that path only through the durable
+// provider-ID alias, and keep the caller's path for display/error messages.
+async function _resolveCloudVersionTarget(provider, path, expectedKind = 'file') {
+  const normalized = _normalizeFolderPath(path);
+  if (typeof provider?.statPathFresh !== 'function') return { requestedPath: normalized, effectivePath: normalized, providerId: '' };
+  const direct = await provider.statPathFresh(normalized, { skipMissingGuard: true });
+  if (direct?.kind === expectedKind) return { requestedPath: normalized, effectivePath: normalized,
+    providerId: String(direct.meta?.id || direct.meta?.provider_id || '') };
+  if (direct) return { requestedPath: normalized, effectivePath: normalized, providerId: '' };
+  const alias = await window.MeldexCloudPathAlias?.resolve?.(provider, normalized) || '';
+  if (!alias) return { requestedPath: normalized, effectivePath: normalized, providerId: '' };
+  const moved = await provider.statPathFresh(alias, { skipMissingGuard: true });
+  if (!moved || moved.kind !== expectedKind) return { requestedPath: normalized, effectivePath: normalized, providerId: '' };
+  return { requestedPath: normalized, effectivePath: _normalizeFolderPath(alias),
+    providerId: String(moved.meta?.id || moved.meta?.provider_id || '') };
+}
+
+function _matchesFileVersionSubject(payload, path, providerId) {
+  return payload?.object_type === 'text-file' && (payload.target_provider_id
+    ? payload.target_provider_id === providerId
+    : payload.original_relative_path === path);
+}
+
+// While a moved file's history relocation waits for the recovery worker, its
+// path-only records still name a previous location. Accept those paths only
+// for moves of the same provider identity that this tab knows are pending;
+// nothing is read when no move is pending for the file.
+async function _pendingMoveVersionPaths(provider, path, providerId) {
+  const journal = window.MeldexCloudCopyOperationJournal;
+  if (!providerId || typeof journal?.pendingDeferredMovePaths !== 'function') return new Set();
+  let candidates = [];
+  try { candidates = await journal.pendingDeferredMovePaths(provider, providerId, path); }
+  catch (_) { return new Set(); }
+  const accepted = new Set();
+  for (const candidate of candidates) {
+    const oldPath = _normalizeFolderPath(candidate);
+    if (!oldPath || oldPath === path) continue;
+    // A different file now at that name keeps its own path-only history.
+    const current = typeof provider.statPathFresh === 'function'
+      ? await provider.statPathFresh(oldPath, { skipMissingGuard: true }).catch(() => undefined) : null;
+    if (current === undefined || (current && String(current.meta?.id || current.meta?.provider_id || '') !== providerId)) continue;
     if (await _legacyVersionPathIsReused(provider, oldPath, providerId)) continue;
     accepted.add(oldPath);
   }
@@ -855,46 +898,3 @@ async function _listFolderVersions(provider, folderPath) {
     };
 
     if (typeof provider.walkEntriesFresh === 'function') {
-      try {
-        const rows = await provider.walkEntriesFresh('', { maxEntries: 20000, maxPathBytes: 4 * 1024 * 1024 });
-        entriesByFolder = new Map();
-        for (const row of rows) {
-          const path = _normalizeFolderPath(row.path);
-          if (!path) continue;
-          const folder = _dirname(path);
-          if (!entriesByFolder.has(folder)) entriesByFolder.set(folder, []);
-          entriesByFolder.get(folder).push({ path, name: _basename(path), kind: row.kind, stats: row });
-        }
-      } catch (error) {
-        // Very large vaults still get the bounded conflict scan.
-        if (error?.code !== 'dropbox_walk_budget_exceeded') throw error;
-      }
-    }
-
-    async function walk(relativePath) {
-      if (scanTruncated) return;
-      scannedDirs += 1;
-      if (scannedDirs > maxDirs) {
-        scanTruncated = true;
-        return;
-      }
-      const entries = entriesByFolder
-        ? (entriesByFolder.get(relativePath) || []).sort((a, b) => a.name.localeCompare(b.name, 'ja', { sensitivity: 'base' }))
-        : await _listDirectoryEntries(provider, relativePath);
-      assertCurrent();
-      for (const entry of entries) {
-        const nextPath = entry.path || _joinPath(relativePath, entry.name);
-        if (!entry.name || entry.name.startsWith('.')) continue;
-        if ((entry.kind || entry.handle.kind) === 'directory') {
-          if (entry.name === '_meldex' || entry.name === '_trash' || entry.name === 'node_modules') continue;
-          await walk(nextPath);
-          if (scanTruncated) return;
-          continue;
-        }
-        scannedFiles += 1;
-        if (scannedFiles > maxFiles) {
-          scanTruncated = true;
-          return;
-        }
-        if (!_isDropboxConflictName(entry.name)) continue;
-        try {

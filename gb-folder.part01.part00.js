@@ -1520,6 +1520,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
   let skippedCount = 0;
   let failures = [];
   const movedItems = [];
+  const moveStartedAt = Date.now();
   // 取り消しの枠はドロップの時点で取る（画面の読み直しの後に記録していたので、その間の Ctrl+Z が
   // 前の操作を取り消していた。フォルダツリーの削除・改名と同じ型: 2026-11-22 M-014 フォルダパネル網羅テスト）。
   const moveReservation = typeof historyReserve === 'function'
@@ -1657,7 +1658,11 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
   }
   // パネルを先に描き直し、ツリーは移動元と移動先のフォルダだけを差分で反映する（並行）。全体の読み直しを待つと
   // 移動の反映が 0.4秒前後かかっていた（2026-11-22 M-014 フォルダパネル網羅テスト）。差分にできなければ全体を読み直す。
-  const treeFolders = [targetPath, ...movedItems.map(moved => _folderDirectParentKey(moved.oldPath))];
+  // 移動を確定するたびにツリーへ差分で反映した（上の reflectMoves）フォルダは、確認のための読み直しを省く。
+  // 結果の分からない移動があった時は、実際の状態に合わせるため省かない。
+  const treeFolders = [targetPath, ...movedItems.map(moved => _folderDirectParentKey(moved.oldPath))]
+    .filter(path => mover.uncertain || typeof _outlinerFolderSyncedSince !== 'function'
+      || !_outlinerFolderSyncedSince(path, moveStartedAt));
   const treeSync = typeof folderToolbarSyncTree === 'function'
     ? folderToolbarSyncTree(treeFolders)
     : (typeof refreshOutliner === 'function' ? refreshOutliner({ force: true, reason: 'folder-panel-drop-move' }) : null);
@@ -2045,6 +2050,10 @@ function _folderRenderAfterCommittedMoves(bulk) {
 
 function _folderApplyCommittedMoves(moves) {
   if (!Array.isArray(moves) || !moves.length) return;
+  // 移動元・移動先のフォルダのカードの見本だけを取り直す。ほかのカードは覚えている見本で描き直す。
+  if (typeof _folderPreviewInvalidate === 'function') {
+    _folderPreviewInvalidate(moves.flatMap(move => [move?.oldPath, move?.newPath]).filter(Boolean));
+  }
   const origin = typeof _folderRenderContainerOverride !== 'undefined' ? (_folderRenderContainerOverride || null) : null;
   const fallbackPaths = [];
   const applyOnCurrent = isPrimary => {

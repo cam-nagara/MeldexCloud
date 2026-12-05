@@ -38,8 +38,58 @@
     return 'file';
   }
 
+  // M-026: 添付ごとの参照の番号（Dropboxの番号 id:…）。`id` は添付自身の番号（att_…）なので別の欄に書く。
+  // 追加の欄なので、旧版は未知の欄として残し、パスで開く（デスクトップ版は meldex_sheet_entry_intake.py が同じ規則）。
+  const ATTACHMENT_DROPBOX_ID_FIELD = 'dropbox_id';
+
+  function _attachmentDropboxId(item) {
+    const value = item ? item[ATTACHMENT_DROPBOX_ID_FIELD] : '';
+    return global.MeldexReferenceIds?.isDropboxId?.(value) ? value : '';
+  }
+
+  // 2つの添付の記録が同じファイルを指すか。パスが同じか、同じ番号を持つ時（移動で書き換えを省いた側は
+  // パスが古い。デスクトップ版 _same_attachment_target と同じ）。
+  function _sameAttachmentTarget(left, right) {
+    if (String(left?.path || '') === String(right?.path || '')) return true;
+    const id = _attachmentDropboxId(left);
+    return !!id && id === _attachmentDropboxId(right);
+  }
+
+  // 添付の今の場所（保存先からのパス）。一覧・移動の応答で覚えた番号だけを使い（通信0回）、
+  // 番号で分かった場所が今あればそれを、無ければ書かれたパスを返す。
+  async function _knownAttachmentPath(provider, item) {
+    const written = String(item?.path || '').replace(/\\/g, '/');
+    const id = _attachmentDropboxId(item);
+    const known = id ? global.MeldexReferenceIds?.knownPathForId?.(provider, id) : null;
+    const located = typeof known === 'string' ? _normalizePath(known).replace(/^\/+/, '') : '';
+    if (!located || located === written) return written;
+    const stat = typeof provider?.statPath === 'function' ? await provider.statPath(located).catch(() => null) : null;
+    return stat ? located : written;
+  }
+
+  // 開く直前に番号で今の場所を引く（移動で書かれたパスが古くなっても開ける）。
+  // 番号の無い添付は照会しない。番号で見つからなければ書かれたパスで開く（別のファイルへ結び付けない）。
+  async function currentAttachmentPath(item) {
+    const path = String(item?.path || '');
+    const id = _attachmentDropboxId(item);
+    if (!path || !id) return path;
+    try {
+      const found = await global.MeldexReferenceIds.resolveRef({ id, path, kind: '' });
+      return (found?.via === 'id' || found?.via === 'cache') && found.path ? found.path : path;
+    } catch (_) {
+      return path;
+    }
+  }
+
   function openAttachment(item, entryPath, options = {}) {
-    const path = item.path;
+    // 番号のある添付だけ、今の場所を引いてから開く。番号の無い添付は従来どおりすぐ開く。
+    if (_attachmentDropboxId(item)) {
+      return currentAttachmentPath(item).then(path => _openAttachmentAt(item, path, entryPath, options));
+    }
+    return _openAttachmentAt(item, item.path, entryPath, options);
+  }
+
+  function _openAttachmentAt(item, path, entryPath, options = {}) {
     const name = item.name || path.split('/').pop();
     if (entryPath && !options.explicitMain && typeof _dbOpenConfiguredTarget === 'function') {
       const dbPath = typeof _dbPathFromEntityPath === 'function' ? _dbPathFromEntityPath(entryPath) : _normalizePath(entryPath).split('/').slice(0, -1).join('/');
@@ -331,7 +381,13 @@
     if (!documentId) throw new Error('作成したシナリオの識別子を確認できません');
     const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
       ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
-    const equal = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+    // M-026: 後の書き込みで足された参照の番号は、作成したリンクの変更とみなさない。
+    const withoutRefId = value => {
+      if (!value || typeof value !== 'object') return value;
+      const { [ATTACHMENT_DROPBOX_ID_FIELD]: _refId, ...rest } = value;
+      return rest;
+    };
+    const equal = (a, b) => JSON.stringify(canonical(withoutRefId(a))) === JSON.stringify(canonical(withoutRefId(b)));
     const read = () => apiFetch('/entity?path=' + encodeURIComponent(entryPath), { skipBrowseCache: true });
     let trashRef = null, detached = false, fileRestored = true;
     const verifyCreatedFile = async () => {
@@ -1010,11 +1066,11 @@
         add('新しいウィンドウで開く', 'monitor', async () => {
           if (!await flushEditors()) return;
           const type = { note: 'page', sheet: 'pivot', scenario: 'scriptnote', form: 'form-app' }[item.kind] || item.kind || 'page';
-          const url = '/?open=' + encodeURIComponent(type) + '&path=' + encodeURIComponent(item.path) + '&label=' + encodeURIComponent(item.name || '');
+          const url = '/?open=' + encodeURIComponent(type) + '&path=' + encodeURIComponent(await currentAttachmentPath(item)) + '&label=' + encodeURIComponent(item.name || '');
           if (typeof _open_app_window_js === 'function') return _open_app_window_js(url);
           window.open(url, '_blank');
         });
-        add('フォルダツリーで表示', 'folderTree', () => globalThis.revealPathInFolderTree?.(item.path));
+        add('フォルダツリーで表示', 'folderTree', async () => globalThis.revealPathInFolderTree?.(await currentAttachmentPath(item)));
         separator();
       }
       const rows = visibleTabRows();
@@ -1616,6 +1672,41 @@
     return rawSegments.join('/');
   }
 
+  // M-026: Cloud版で作った添付に書く番号。一覧・照会・保存の応答で覚えた番号だけを使う（追加の通信なし）。
+  function _cloudDropboxIdFor(provider, path, stat) {
+    const ids = global.MeldexReferenceIds;
+    if (!ids?.isDropboxId) return '';
+    if (ids.isDropboxId(stat?.meta?.id)) return stat.meta.id;
+    return ids.knownIdForPath?.(provider, path) || '';
+  }
+
+  // M-026: 書き込みの時だけ、既存の添付の参照を今の場所へ合わせる（デスクトップ版の
+  // refresh_attachment_references と同じ規則）。番号のある添付は覚えた番号の場所へパスを直し、
+  // 番号の無い添付は覚えた番号を足す。通信しない。他の添付と重なる場所へは直さない。
+  function _refreshCloudAttachmentReferences(provider, attachments) {
+    const ids = global.MeldexReferenceIds;
+    const list = Array.isArray(attachments) ? attachments : [];
+    if (!ids?.isDropboxId || !provider) return list;
+    const keyOf = (mode, path) => String(mode || '') + '\n' + String(path || '').toLowerCase();
+    const taken = new Set(list.map(item => keyOf(item?.mode, item?.path)));
+    return list.map(item => {
+      if (!item || typeof item !== 'object') return item;
+      const path = String(item.path || '');
+      const id = item[ATTACHMENT_DROPBOX_ID_FIELD];
+      if (ids.isDropboxId(id)) {
+        const current = ids.knownPathForId?.(provider, id);
+        if (!current || current.toLowerCase() === path.toLowerCase() || taken.has(keyOf(item.mode, current))) return item;
+        taken.add(keyOf(item.mode, current));
+        return { ...item, path: current };
+      }
+      if ((id == null || id === '') && path) {
+        const found = ids.knownIdForPath?.(provider, path) || '';
+        if (found) return { ...item, [ATTACHMENT_DROPBOX_ID_FIELD]: found };
+      }
+      return item;
+    });
+  }
+
   const _entryLocks = new Map();
 
   async function _withEntryLock(entryPath, fn) {
@@ -1665,10 +1756,34 @@
       const { frontmatter } = await readEntryDocument(entryPath);
       const attachments = Array.isArray(frontmatter?.entry_attachments) ? frontmatter.entry_attachments : [];
       const resolved = [];
+      const ids = global.MeldexReferenceIds;
       for (const item of attachments) {
-        const stat = await provider.statPath(item.path).catch(() => null);
+        // M-026: 番号を先に引く。覚えた番号は通信0回。書かれたパスに同じ番号のファイルがあれば照会しない。
+        // 書かれたパスに無い・別のファイルに置き換わった時だけ、番号で1回照会する。見つからなければ書かれたパスで開く。
+        // 開いただけでは保存しない（古いパスは次の添付の書き込みで直る）。
+        const id = _attachmentDropboxId(item);
+        let path = item.path;
+        let via = 'path';
+        let stat = null;
+        const cached = id ? ids.knownPathForId?.(provider, id) : null;
+        if (cached && cached !== item.path) {
+          stat = await provider.statPath(cached).catch(() => null);
+          if (stat) { path = cached; via = 'cache'; }
+        }
+        if (!stat) stat = await provider.statPath(item.path).catch(() => null);
+        const statId = stat?.meta?.id;
+        if (id && via === 'path' && (!stat || (ids.isDropboxId(statId) && statId !== id))) {
+          const found = await ids.resolveReferencePath(provider, { id, path: item.path }, {}).catch(() => null);
+          if ((found?.via === 'id' || found?.via === 'cache') && found.path) {
+            path = found.path;
+            via = found.via;
+            stat = await provider.statPath(path).catch(() => null);
+          }
+        }
         resolved.push({
           ...item,
+          client_path: path,
+          resolved_via: via,
           exists: !!stat,
           size: stat?.size ?? item.size,
         });
@@ -1719,10 +1834,14 @@
           seen.add(item.id);
           const existing = next.find(row => row.id === item.id);
           if (existing) {
-            if (['path', 'kind', 'mode'].some(key => existing[key] !== item[key])) throw _httpError(409, '添付の識別子が変わっています');
+            if (['kind', 'mode'].some(key => existing[key] !== item[key]) || !_sameAttachmentTarget(existing, item)) {
+              throw _httpError(409, '添付の識別子が変わっています');
+            }
             continue;
           }
-          const path = String(item.path || '').replace(/\\/g, '/');
+          // M-026: 番号（dropbox_id）を先に引く（覚えた番号だけ・通信0回）。移動で書き換えを省いた添付は
+          // 書かれたパスが古いので、番号で分かった今の場所で確かめて戻す（下の領域の確認も同じように通す）。
+          const path = await _knownAttachmentPath(provider, item);
           if (/^[\/]|^[a-z]:/i.test(path) || path.split('/').some(part => !part || part === '.' || part === '..')
               || !roots.some(root => path.startsWith(root) && path.length > root.length)) throw _httpError(400, '回答専用の添付領域外には復元できません');
           const stat = await provider.statPath(path);
@@ -1739,7 +1858,7 @@
           const index = positions[item.id] ?? next.length;
           if (!Number.isInteger(index) || index < 0) throw _httpError(400, '添付の位置が不正です');
           if (next.some(row => row.mode === item.mode && String(row.path).toLowerCase() === path.toLowerCase())) throw _httpError(409, '添付が重複しています');
-          next.splice(Math.min(index, next.length), 0, JSON.parse(JSON.stringify(item)));
+          next.splice(Math.min(index, next.length), 0, JSON.parse(JSON.stringify({ ...item, path })));
         }
         const changed = JSON.stringify(next) !== JSON.stringify(current);
         if (changed) await writeEntryDocument(entryPath, { ...frontmatter, entry_attachments: next, meldex_revision: revision + 1 }, textBody, revision, snapshot);
@@ -1781,8 +1900,11 @@
           : /\.(png|jpe?g|gif|webp|bmp)$/i.test(name) ? 'image' : /\.pdf$/i.test(name) ? 'pdf' : /\.(mp4|webm|mov|mkv)$/i.test(name) ? 'video' : 'file';
         const item = { id: 'att_' + id, path, name, kind, mode: 'copy', size: bytes.length, created_at: new Date().toISOString() };
         await provider.uploadBytesConditional(path, bytes, null);
+        const uploadedId = _cloudDropboxIdFor(provider, path, null);
+        if (uploadedId) item[ATTACHMENT_DROPBOX_ID_FIELD] = uploadedId;
         try {
-          await writeEntryDocument(entryPath, { ...fm, entry_attachments: [...(fm.entry_attachments || []), item], meldex_revision: revision + 1 }, snapshot.body, revision, snapshot);
+          const existing = _refreshCloudAttachmentReferences(provider, fm.entry_attachments || []);
+          await writeEntryDocument(entryPath, { ...fm, entry_attachments: [...existing, item], meldex_revision: revision + 1 }, snapshot.body, revision, snapshot);
         } catch (error) {
           let committed;
           try { committed = await readEntryDocument(entryPath); }
@@ -1881,11 +2003,14 @@
         if (!target) {
           throw _httpError(404, '指定されたリンクファイルが見つかりません');
         }
-        const remaining = attachments.filter(a => a.id !== attachmentId);
+        // M-026: 残す添付の古いパスを覚えた番号で直す（通信しない）。外す添付の削除は下で番号を先に引いて判定する。
+        const remaining = _refreshCloudAttachmentReferences(provider, attachments.filter(a => a.id !== attachmentId));
 
         let normTargetToDelete = null;
         if (deleteFile && target && target.mode !== 'link') {
-          const validated = _validateAttachmentPathToDelete(target.path, entryPath, frontmatter);
+          // M-026: 番号（dropbox_id）を先に引く（覚えた番号だけ・通信0回）。番号で分かった場所も、
+          // トピック専用の領域の中にある時だけ消す（領域の外を指す時は消さずに止める）。
+          const validated = _validateAttachmentPathToDelete(await _knownAttachmentPath(provider, target), entryPath, frontmatter);
           if (!validated) {
             throw _httpError(400, 'トピック専用のリンクファイル領域外のファイルは削除できません');
           }
@@ -2070,6 +2195,7 @@
       }
 
       const attId = 'att_' + (global.crypto?.randomUUID ? global.crypto.randomUUID().replace(/-/g, '') : String(Date.now()));
+      const createdId = _cloudDropboxIdFor(provider, createdPath, null);
       const attachmentItem = {
         id: attId,
         path: createdPath,
@@ -2077,9 +2203,10 @@
         kind: kind,
         mode: linkMode ? 'link' : 'move',
         created_at: new Date().toISOString(),
+        ...(createdId ? { [ATTACHMENT_DROPBOX_ID_FIELD]: createdId } : {}),
       };
 
-      const attachments = Array.isArray(frontmatter?.entry_attachments) ? frontmatter.entry_attachments : [];
+      const attachments = _refreshCloudAttachmentReferences(provider, Array.isArray(frontmatter?.entry_attachments) ? frontmatter.entry_attachments : []);
       const updated = {
         ...frontmatter,
         entry_attachments: [...attachments, attachmentItem],
@@ -2147,6 +2274,7 @@
 
       const stat = await provider.statPath(targetPath).catch(() => null);
       const attId = 'att_' + (global.crypto?.randomUUID ? global.crypto.randomUUID().replace(/-/g, '') : String(Date.now()));
+      const targetId = _cloudDropboxIdFor(provider, targetPath, stat);
       const attachmentItem = {
         id: attId,
         path: targetPath,
@@ -2155,6 +2283,7 @@
         mode: finalMode,
         created_at: new Date().toISOString(),
         size: stat?.size,
+        ...(targetId ? { [ATTACHMENT_DROPBOX_ID_FIELD]: targetId } : {}),
       };
 
       const entryFm = {
@@ -2234,6 +2363,7 @@
 
       const stat = await provider.statPath(targetPath).catch(() => null);
       const attId = 'att_' + (global.crypto?.randomUUID ? global.crypto.randomUUID().replace(/-/g, '') : String(Date.now()));
+      const targetId = _cloudDropboxIdFor(provider, targetPath, stat);
       const attachmentItem = {
         id: attId,
         path: targetPath,
@@ -2242,9 +2372,11 @@
         mode: mode,
         created_at: new Date().toISOString(),
         size: stat?.size,
+        ...(targetId ? { [ATTACHMENT_DROPBOX_ID_FIELD]: targetId } : {}),
       };
 
-      const attachments = Array.isArray(frontmatter?.entry_attachments) ? frontmatter.entry_attachments : [];
+      // M-026: 既存の添付の古いパスを覚えた番号で直し、番号の無い添付へ番号を足す（通信しない）。
+      const attachments = _refreshCloudAttachmentReferences(provider, Array.isArray(frontmatter?.entry_attachments) ? frontmatter.entry_attachments : []);
       const updated = {
         ...frontmatter,
         entry_attachments: [...attachments, attachmentItem],

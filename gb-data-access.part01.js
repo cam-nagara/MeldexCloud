@@ -1334,7 +1334,8 @@
         try { const text = await provider.readText(_joinPath(relativePath,name+'.md'));
           const title = window.GBPathUtils.displayTitle.read(text);
           if (title) folderItem.name=title;
-          folderItem.display_icon = window.MeldexFileIcons?.readFields(text, name+'.md').display_icon || '';
+          // フォルダのアイコンは変更・表示しない（2026-12-05）。フォルダの形で保存するシート等は従来どおり。
+          folderItem.display_icon = type === 'folder' ? '' : (window.MeldexFileIcons?.readFields(text, name+'.md').display_icon || '');
         } catch {}
       }
       if (safeOptions.detail) folderItem.os_type = _fallbackOsTypeLabel(name, type, true);
@@ -1712,26 +1713,72 @@
     }, options);
   }
 
-  function _rewriteReferenceBody(filePath, content, rewritePath) {
-    const isReferenceKey = window.MeldexReferenceCodecs?.isJsonReferencePathKey || (() => false);
+  function _rewriteReferenceBody(filePath, content, rewritePath, options) {
+    const codecs = window.MeldexReferenceCodecs;
+    const isReferenceKey = key => !!(codecs?.isJsonReferencePathKey?.(key) || codecs?.isSheetRelationTargetKey?.(key));
     const quotedKey = /((["'])([A-Za-z_][A-Za-z0-9_]*)\2\s*:\s*)(["'])([^"'\r\n]*)\4/g;
     const looseKey = /(\b([A-Za-z_][A-Za-z0-9_]*)\s*:\s*)(["']?)([^"'\n\r,}\]]+)\3/g;
+    // M-026 段階5: 番号付きの参照は、番号が書き換え後の場所を今まさに指す時だけ書き換えない。
+    const keepById = typeof options?.keepById === 'function' ? options.keepById : null;
+    const json = !!keepById && /^﻿?\s*[{\[]/.test(content) && (() => {
+      try { JSON.parse(content.replace(/^﻿/, '')); return true; } catch { return false; }
+    })();
+    const keptById = (whole, offset, key, rewritten) => !!keepById && !!codecs?.referenceSiblingId
+      && keepById(codecs.referenceSiblingId(whole, offset, key, json), rewritten) === true;
+    // ボードの番号の記録（linkIds: / imageIds:）の path は汎用の書き換えでは触らない（リンクを書き換えた
+    // 記録だけを rewriteDocumentReferences が新しいパスへ揃える）。
+    let recordRanges = null, recordRangesOf = null;
+    const insideBoardIdRecord = (whole, offset) => {
+      if (recordRangesOf !== whole) {
+        recordRangesOf = whole;
+        recordRanges = whole.includes('Ids:') && codecs?.boardIdRecordRanges ? codecs.boardIdRecordRanges(whole) : [];
+      }
+      return recordRanges.some(([start, end]) => offset >= start && offset < end);
+    };
     let next = _rewriteScenarioManualReferences(filePath, content, rewritePath);
-    next = next.replace(/(!?\[[^\]\n]*\]\()([^)\n]+)(\))/g, (match, prefix, target, suffix) => {
+    if (typeof codecs?.rewriteDocumentReferences === 'function') {
+      next = codecs.rewriteDocumentReferences(next, {
+        rewritePath,
+        sourcePath: filePath,
+        sourceOldPath: options?.sourceOldPath || '',
+        onRelative: options?.onRelative,
+        exists: options?.exists,
+        keepById: keepById || undefined,
+      });
+    } else next = next.replace(/(!?\[[^\]\n]*\]\()([^)\n]+)(\))/g, (match, prefix, target, suffix) => {
       const rewritten = rewritePath(target);
       return rewritten === target ? match : prefix + rewritten + suffix;
     });
-    next = next.replace(quotedKey, (match, prefix, _quote, key, valueQuote, target) => {
-      if (!isReferenceKey(key)) return match;
+    next = next.replace(quotedKey, (match, prefix, _quote, key, valueQuote, target, offset, whole) => {
+      if (!isReferenceKey(key) || insideBoardIdRecord(whole, offset)) return match;
       const trimmed = String(target).trim(), rewritten = rewritePath(trimmed);
-      return rewritten === trimmed ? match : `${prefix}${valueQuote}${rewritten}${valueQuote}`;
+      if (rewritten === trimmed || keptById(whole, offset, key, rewritten)) return match;
+      return `${prefix}${valueQuote}${rewritten}${valueQuote}`;
     });
-    return next.replace(looseKey, (match, prefix, key, quote, target) => {
-      if (!isReferenceKey(key)) return match;
+    return next.replace(looseKey, (match, prefix, key, quote, target, offset, whole) => {
+      if (!isReferenceKey(key) || insideBoardIdRecord(whole, offset)) return match;
       const trimmed = String(target).trim(), rewritten = rewritePath(trimmed);
-      return rewritten === trimmed ? match : `${prefix}${quote}${rewritten}${quote}`;
+      if (rewritten === trimmed || keptById(whole, offset, key, rewritten)) return match;
+      return `${prefix}${quote}${rewritten}${quote}`;
     });
   }
+
+  // M-026 段階5: 番号が今まさに nextPath を指すと、通信せずに確かめられる時だけ true。
+  function _referenceIdKeeper(provider) {
+    const ids = window.MeldexReferenceIds;
+    if (typeof provider?.knownPathForId !== 'function' || typeof ids?.knownPathForId !== 'function') return null;
+    return (id, nextPath) => {
+      const known = ids.knownPathForId(provider, id);
+      if (known == null || !nextPath) return false;
+      return _normalizeFolderPath(known).toLowerCase() === _normalizeFolderPath(nextPath).toLowerCase();
+    };
+  }
+
+  // 参照元の索引に保存する「参照先の一覧」の作り方の版。抽出できる形式を増やしたら上げる。
+  // 版の違う索引は、その参照元が移動先を参照していないとは判断できないため使わない。
+  const REFERENCE_PATHS_EXTRACTOR = 2;
+  // 相対リンクを持つ参照元の印。参照元自身が移動した時に相対リンクを付け直す対象を選ぶ。
+  const RELATIVE_REFERENCE_MARK = './';
 
   const _referencePathsByRevision = new Map();
   let _referencePathCacheChars = 0;
@@ -1802,11 +1849,12 @@
     if (!key || !window.MeldexReferenceCodecs) return;
     const targets = new Set();
     let length = 0;
-    _rewriteReferenceBody(path, content, target => {
+    const collect = target => {
       if (!targets.has(target)) length += target.length;
       if (length <= 16384) targets.add(target);
       return target;
-    });
+    };
+    _rewriteReferenceBody(path, content, collect, { onRelative: () => collect(RELATIVE_REFERENCE_MARK) });
     if (length > 16384) return;
     _referencePathCacheChars -= _referencePathsByRevision.get(key)?.length || 0;
     const paths = [...targets];
@@ -1843,7 +1891,7 @@
       const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
       if (content.startsWith('SQLite format 3\u0000')) return;
       const paths = _rememberReferencePaths(key, path, content);
-      if (paths) await _saveReferenceCatalog([{ scope, path, paths, providerId, revision, observedAt: Date.now() }]);
+      if (paths) await _saveReferenceCatalog([{ scope, path, paths, providerId, revision, extractor: REFERENCE_PATHS_EXTRACTOR, observedAt: Date.now() }]);
     };
     const start = () => { void run().catch(() => {}); };
     if (typeof globalThis.requestIdleCallback === 'function') globalThis.requestIdleCallback(start);
@@ -1860,7 +1908,7 @@
 
   function _referencePathsForListedRevision(row, previous) {
     return row.providerId && row.revision && previous && previous.providerId === row.providerId && previous.revision === row.revision
-      && Array.isArray(previous.paths) && previous.paths.every(value => typeof value === 'string') ? previous.paths : null;
+      && previous.extractor === REFERENCE_PATHS_EXTRACTOR && Array.isArray(previous.paths) && previous.paths.every(value => typeof value === 'string') ? previous.paths : null;
   }
 
   function _isReferenceRewriteSourcePath(path) {
@@ -1877,6 +1925,12 @@
     for (const root of roots) {
       const rows = await provider.listReferenceFiles(root, { priority: 3 });
       const scope = rows[0]?.cacheScope;
+      const listedFiles = new Set();
+      for (const row of rows) {
+        const listed = _referenceSourcePath(root, row.path);
+        if (listed) listedFiles.add(_normalizeFolderPath(listed).toLowerCase());
+      }
+      const fileExists = target => listedFiles.has(_normalizeFolderPath(target).toLowerCase());
       const stored = scope ? await _readReferenceCatalog(scope) : null;
       const catalogWrites = [];
       const invalidated = [];
@@ -1892,8 +1946,9 @@
           ...row,
           path,
           storedPaths,
+          fileExists,
           savePaths: scope ? paths => {
-            catalogWrites.push({ scope, path, paths, providerId: row.providerId, revision: row.revision, observedAt });
+            catalogWrites.push({ scope, path, paths, providerId: row.providerId, revision: row.revision, extractor: REFERENCE_PATHS_EXTRACTOR, observedAt });
           } : undefined,
           invalidatePaths: scope ? () => {
             invalidated.push({ scope, path, paths: null, observedAt: Date.now() });
@@ -1926,6 +1981,22 @@
     }
     catalog.sources.delete(key);
     catalog.unknown.delete(key);
+  }
+
+  // 移動の照合で一覧に出た全部のファイル（文書以外も）。移動したノートの相対リンクが
+  // 今の場所で実在するかを、追加の通信なしで確かめる（参照更新のやり直しで二重に付け直さない）。
+  function _rememberMoveReferenceFile(catalog, path) {
+    if (!catalog.files) return;
+    const key = _normalizeFolderPath(path).toLowerCase();
+    if (!key || catalog.files.has(key)) return;
+    catalog.files.add(key);
+    catalog.characters += key.length;
+  }
+
+  function _forgetMoveReferenceFile(catalog, path) {
+    if (!catalog.files) return;
+    const key = _normalizeFolderPath(path).toLowerCase();
+    if (catalog.files.delete(key)) catalog.characters -= key.length;
   }
 
   function _indexMoveReferenceSource(catalog, key, row, paths) {
@@ -1961,12 +2032,16 @@
         if (update.continued && (!previous || update.scope !== previous.scope)) throw new Error('参照索引の範囲を照合できません');
         if (!update.isCurrent()) throw new Error('参照の照合中にDropboxの保存先が変更されました');
         const catalog = update.continued ? previous : {
-          scope: update.scope, sources: new Map(), targets: new Map(), unknown: new Set(), characters: 0,
+          scope: update.scope, sources: new Map(), targets: new Map(), unknown: new Set(), characters: 0, files: new Set(),
         };
         const stored = !update.continued && update.scope ? await _readReferenceCatalog(update.scope) : null;
-        for (const path of update.deletedPaths) _removeMoveReferenceSource(catalog, _normalizeFolderPath(path).toLowerCase());
+        for (const path of update.deletedPaths) {
+          _removeMoveReferenceSource(catalog, _normalizeFolderPath(path).toLowerCase());
+          _forgetMoveReferenceFile(catalog, _referenceSourcePath(root, path) || path);
+        }
         for (const entry of update.rows) {
           const path = _referenceSourcePath(root, entry.path);
+          if (path) _rememberMoveReferenceFile(catalog, path);
           if (!path || !_isReferenceRewriteSourcePath(path) || !_isTextLikePath(path)) continue;
           const paths = _referencePathsForListedRevision(entry, stored?.get(path));
           _indexMoveReferenceSource(catalog, path.toLowerCase(), { ...entry, path }, paths);
@@ -1978,6 +2053,18 @@
             for (const [target, keys] of catalog.targets) {
               if (target.startsWith(oldPath + '/')) for (const key of keys) candidates.add(key);
             }
+          }
+        }
+        // 移動した文書自身の相対リンクは、元の場所から解いて付け直す。印の付いた参照元だけを読む。
+        for (const { newPath, isFolder } of mappings) {
+          const moved = _normalizeFolderPath(newPath).toLowerCase();
+          if (!moved) continue;
+          const consider = (key, source) => {
+            if (source?.targets?.includes(RELATIVE_REFERENCE_MARK)) candidates.add(key);
+          };
+          consider(moved, catalog.sources.get(moved));
+          if (isFolder) {
+            for (const [key, source] of catalog.sources) if (key.startsWith(moved + '/')) consider(key, source);
           }
         }
         const writes = [], invalidated = [];
@@ -1997,6 +2084,7 @@
             await visit({
               ...row,
               storedPaths: paths,
+              fileExists: catalog.files ? target => catalog.files.has(_normalizeFolderPath(target).toLowerCase()) : undefined,
               isCurrent: update.isCurrent,
               savePaths: next => {
                 _indexMoveReferenceSource(catalog, key, row, next);
@@ -2007,6 +2095,7 @@
                     paths: next,
                     providerId: row.providerId,
                     revision: row.revision,
+                    extractor: REFERENCE_PATHS_EXTRACTOR,
                     observedAt: Date.now(),
                   });
                 }
@@ -2037,6 +2126,18 @@
     }
   }
 
+  // 参照元自身が今回の移動で動いた場合の元の場所（相対リンクの起点）。動いていなければ空。
+  function _movedSourceOldPath(mappings, path) {
+    const current = _normalizeFolderPath(path);
+    for (const { oldPath, newPath, isFolder } of mappings) {
+      const from = _normalizeFolderPath(oldPath), to = _normalizeFolderPath(newPath);
+      if (!from || !to || from === to) continue;
+      if (current === to) return from;
+      if (isFolder && current.startsWith(to + '/')) return from + current.slice(to.length);
+    }
+    return '';
+  }
+
   async function _relocateReferenceSources(provider, roots, mappings, rewritePath, { verifyMoveLocation } = {}) {
     const rewrittenPaths = [];
     let failedCount = 0;
@@ -2058,7 +2159,9 @@
           && JSON.stringify([row.cacheScope, row.path, row.providerId, row.revision]);
         const recorded = !row.requireReferenceRead && key && _referencePathsByRevision.get(key);
         const confirmedPaths = recorded?.paths || row.storedPaths;
-        if (confirmedPaths && confirmedPaths.every(target => rewritePath(target) === target)) {
+        const sourceOldPath = _movedSourceOldPath(mappings, row.path);
+        const rebaseRelative = !!sourceOldPath && !!confirmedPaths?.includes(RELATIVE_REFERENCE_MARK);
+        if (confirmedPaths && !rebaseRelative && confirmedPaths.every(target => rewritePath(target) === target)) {
           if (recorded && !row.storedPaths) row.savePaths?.(confirmedPaths);
           return;
         }
@@ -2087,14 +2190,15 @@
         }
         const proofPaths = verifyMoveLocation ? new Set() : null;
         const rewrite = proofPaths ? path => rewritePath(path, target => proofPaths.add(target)) : rewritePath;
-        let next = _rewriteReferenceBody(row.path, original, rewrite);
+        const keepById = _referenceIdKeeper(provider);
+        let next = _rewriteReferenceBody(row.path, original, rewrite, { sourceOldPath, exists: row.fileExists, keepById });
         if (snapshot?.reusedListedRevision && next !== original) {
           // A cached revision can rule out an edit. Recheck the live object before writing.
           proofPaths?.clear();
           snapshot = await provider.readBytesSnapshot(row.path, snapshotOptions);
           original = await readOriginal(snapshot);
           if (original === null) return;
-          next = _rewriteReferenceBody(row.path, original, rewrite);
+          next = _rewriteReferenceBody(row.path, original, rewrite, { sourceOldPath, exists: row.fileExists, keepById });
         }
         if (next === original) {
           if (snapshot?.revision === row.revision) {
@@ -2135,6 +2239,15 @@
   async function _queryBacklinks(provider, targetPath) {
     const normalizedTarget = _normalizeFolderPath(targetPath);
     const items = [];
+    // M-026 段階5: 移動で書き換えを省いた参照は古いパスのまま、番号で今の場所を指す。
+    const targetId = window.MeldexReferenceIds?.knownIdForPath?.(provider, normalizedTarget) || '';
+    const mentionsTargetId = content => {
+      if (!targetId) return false;
+      for (let offset = 0; (offset = content.indexOf(targetId, offset)) >= 0; offset += targetId.length) {
+        if (!/[A-Za-z0-9_-]/.test(content.charAt(offset + targetId.length))) return true;
+      }
+      return false;
+    };
     // One recursive Dropbox listing per root, not one request per folder (M-031).
     const listed = [];
     await _forEachWorkspaceFile(provider, async (filePath, meta) => {
@@ -2160,8 +2273,8 @@
           else if (value && typeof value === 'object') Object.entries(value).forEach(([name, item]) => walk(item, name));
         };
         walk(doc);
-        if (!references.some(path => _normalizeFolderPath(path) === normalizedTarget)) return;
-      } else if (!content.includes(normalizedTarget)) return;
+        if (!references.some(path => _normalizeFolderPath(path) === normalizedTarget) && !mentionsTargetId(content)) return;
+      } else if (!content.includes(normalizedTarget) && !mentionsTargetId(content)) return;
       items.push({
         source_path: filePath,
         display_name: _displayLabelForPath(filePath, ''),
@@ -2273,6 +2386,7 @@
     }
     const result = await scanner.query({
       items: impactItems, listFiles: async () => files,
+      dropboxIdFor: path => versions.get(path)?.id || window.MeldexReferenceIds?.knownIdForPath?.(provider, path) || '',
       readTextBounded: (path, remaining) => provider.readTextBounded(path, remaining, versions.get(path)),
       revisionCache: scope ? {
         owner: provider,

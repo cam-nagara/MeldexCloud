@@ -1,3 +1,12 @@
+  // 移動の後処理は、自分の記録を読んだ直後（同じ参照更新の順番待ちの中）に、旧パスへ別のファイルの
+  // 移動が記録されていないかを同じ記録で確かめる。この画面で誰も記録を書き換えておらず、保存先も
+  // アカウントも変わっていない数秒の間だけ、その読んだ内容で確かめる（同じ記録を続けて読み直さない）。
+  // 他の端末がその数秒に書いた記録は、読み直しても読む時刻がわずかにずれるだけで同じく取りこぼし得る。
+  // 移動の確定前の場所確認と、版を条件にした保存がそれを止める。
+  const _RECENT_MOVE_JOURNAL_MS = 10000;
+  const _recentMoveJournalReads = new WeakMap();
+  let _moveJournalWrites = 0;
+  let _moveJournalWritesInFlight = 0;
 
   // Moves whose path updates wait for the recovery worker, as seen by this tab
   // (its own deferred responses and the worker's pending listing). Readers use
@@ -143,7 +152,10 @@
       // below: an account/workspace switch during hashing must still abort.
       const scope = expectedScope || await _cloudJournalScope(provider, operation);
       _journalWriteEpoch += 1;
+      _moveJournalWrites += 1;
+      _moveJournalWritesInFlight += 1;
       _moveAliasJournalReads.delete(provider);
+      _recentMoveJournalReads.delete(provider);
       try {
         return await _writeManagementPayload(provider, _cloudMoveJournalKind(), _cloudMoveJournalDocumentId, async current => {
           if (scope !== await _cloudJournalScope(provider, operation)) throw new Error('Cloud移動の保存先が変わりました');
@@ -153,7 +165,10 @@
           return { version: 1, outliner_operations: records };
         }, 5, writeSession || {});
       } finally {
+        _moveJournalWritesInFlight -= 1;
+        _moveJournalWrites += 1;
         _moveAliasJournalReads.delete(provider);
+        _recentMoveJournalReads.delete(provider);
       }
     }
     if (!writeSession) {
@@ -294,10 +309,35 @@
   async function _findCloudCopyOperation(provider, operationId, operation) {
     const scope = await _cloudJournalScope(provider, operation);
     if (!scope) throw new Error('Cloudファイル操作の保存境界を識別できません');
+    const moveRead = operation === _CLOUD_MOVE_OPERATION;
+    const writesBefore = _moveJournalWrites;
+    const generation = provider._folderSnapshotGeneration;
+    const account = moveRead ? await _currentJournalAccount() : '';
     const state = await _readCloudCopyJournal(provider, operation);
+    // 読む間にこの画面の誰も移動の記録を書かなかった時だけ、続く旧パスの確認で使えるよう覚える
+    if (moveRead && writesBefore === _moveJournalWrites && _moveJournalWritesInFlight === 0
+        && generation === provider._folderSnapshotGeneration) {
+      _recentMoveJournalReads.set(provider, { scope, generation, account, writes: writesBefore, at: Date.now(), state });
+    }
     const record = _normalizeCloudJournalOperations(state.outliner_operations, operation)
       .find(row => row.operation_id === operationId && row.operation === operation && row.scope_id === scope);
     return record ? structuredClone(record) : null;
+  }
+
+  async function _currentJournalAccount() {
+    return String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
+  }
+
+  function _recentMoveJournalState(provider, scope, generation, account) {
+    const recent = _recentMoveJournalReads.get(provider);
+    if (!recent) return null;
+    if (recent.scope !== scope || recent.generation !== generation || recent.account !== account
+        || recent.writes !== _moveJournalWrites || _moveJournalWritesInFlight !== 0
+        || Date.now() - recent.at > _RECENT_MOVE_JOURNAL_MS) {
+      _recentMoveJournalReads.delete(provider);
+      return null;
+    }
+    return recent.state;
   }
 
   async function _findCloudMoveAliasIntents(provider, sourcePath, aliasScope) {
@@ -305,18 +345,21 @@
     const scope = await _cloudJournalScope(provider, operation);
     if (!scope) throw new Error('Cloud移動の保存境界を識別できません');
     const generation = provider._folderSnapshotGeneration;
-    const currentAccount = async () => String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
+    const currentAccount = _currentJournalAccount;
     const account = await currentAccount();
-    let flight = _moveAliasJournalReads.get(provider);
-    if (flight?.scope !== scope || flight.generation !== generation || flight.account !== account) {
-      // 旧パスを並行確認する間だけ同じ台帳読込を使う。完了した版は保持しない。
-      flight = { scope, generation, account, pending: _readCloudCopyJournal(provider, operation) };
-      _moveAliasJournalReads.set(provider, flight);
-    }
-    let state;
-    try { state = await flight.pending; }
-    finally {
-      if (_moveAliasJournalReads.get(provider) === flight) _moveAliasJournalReads.delete(provider);
+    // 同じ後処理が直前に読んだ記録（読む間に書き換え無し・数秒以内）があれば、それで確かめる
+    let state = _recentMoveJournalState(provider, scope, generation, account);
+    if (!state) {
+      let flight = _moveAliasJournalReads.get(provider);
+      if (flight?.scope !== scope || flight.generation !== generation || flight.account !== account) {
+        // 旧パスを並行確認する間だけ同じ台帳読込を使う。完了した版は保持しない。
+        flight = { scope, generation, account, pending: _readCloudCopyJournal(provider, operation) };
+        _moveAliasJournalReads.set(provider, flight);
+      }
+      try { state = await flight.pending; }
+      finally {
+        if (_moveAliasJournalReads.get(provider) === flight) _moveAliasJournalReads.delete(provider);
+      }
     }
     if (scope !== await _cloudJournalScope(provider, operation) || account !== await currentAccount()
         || generation !== provider._folderSnapshotGeneration) {
@@ -855,46 +898,3 @@
     prefetch: (provider, operation, writeSession) => _readCloudCopyJournal(provider, operation, writeSession),
     updateIntentsBatch: _updateCloudCopyIntentsBatch,
     complete: _completeCloudCopyOperation,
-    prepareBatch: _prepareCloudCopyOperationsBatch,
-    completeBatch: _completeCloudCopyOperationsBatch,
-    fail: _failCloudCopyOperation,
-    rearm: _rearmCloudCopyOperation,
-    runAftercare: _runCloudCopyAftercare,
-  });
-/* Stable identity copy transaction helpers. This continuation file is loaded
- * inside the gb-data-access-dropbox-fileops IIFE after the operation journal. */
-  async function _freshProviderStat(provider, path, options = {}) {
-    if (typeof provider?.refreshMetadata === 'function') {
-      return options.skipMissingGuard ? provider.refreshMetadata(path, options) : provider.refreshMetadata(path);
-    } else if (typeof provider?.statPathFresh === 'function') {
-      return provider.statPathFresh(path);
-    }
-    const error = new Error('fresh provider identityを取得できないため安全に停止しました');
-    error.status = 503; error.meldexCode = 'fresh_provider_identity_unavailable';
-    throw error;
-  }
-  async function _providerObjectIdentity(provider, path, fallback, options) {
-    const value = await _freshProviderStat(provider, path, options);
-    return _providerObjectRevision(value);
-  }
-  async function _freshPathExists(provider, path) {
-    return Boolean(await _freshProviderStat(provider, path, { skipMissingGuard: true }));
-  }
-  async function _freshWalkEntries(provider, path, limit = 1000) {
-    if (typeof provider?.walkEntriesFresh !== 'function') {
-      const error = new Error('fresh provider listingを取得できないため安全に停止しました');
-      error.status = 503; error.meldexCode = 'fresh_provider_listing_unavailable';
-      throw error;
-    }
-    return provider.walkEntriesFresh(path, { maxEntries: limit, maxPathBytes: 4 * 1024 * 1024 });
-  }
-  async function _freshDirectEntries(provider, path, limit = 1000) {
-    const normalized = _normalizeFolderPath(path);
-    return (await _freshWalkEntries(provider, normalized, limit))
-      .filter(row => _dirname(row.path) === normalized)
-      .map(row => ({ ...row, name: row.name || _basename(row.path), handle: row.handle || row }));
-  }
-  async function _readIdentityTextPreservingBytes(provider, path, options = {}) {
-    let bytes = null;
-    if (options.identitySnapshot && typeof provider?.getMetadata === 'function' && typeof provider?.readBytesIdentityFresh === 'function') {
-      const expected = _providerObjectRevision(await provider.getMetadata(path));

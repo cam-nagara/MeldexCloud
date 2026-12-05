@@ -321,6 +321,19 @@ function _outlinerConsumeFolderSyncedInMemory(folderPath) {
   _outlinerInMemorySyncedFolders.delete(key);
   return Date.now() - at < 1500;
 }
+// 1つの操作（移動など）を始めてから差分で反映済みになったフォルダか。経過時間で判定すると、Dropboxでは
+// 移動の後処理や前のフォルダの確認に数秒かかって印が切れ、毎回ホームフォルダ全体（中の各フォルダの種類判定
+// まで）を読み直していた（2026-12-05 利用者の報告）。重なった別の操作も同じ印を見られるよう、印は消さない
+// （操作の開始より古い印は見ないので、後の無関係な確認を省くことはない）。ソースフォルダでは行のパスと
+// 移動のパスの書き方（絶対・相対）が違うため、末尾の一致でも同じフォルダとみなす。
+function _outlinerFolderSyncedSince(folderPath, since) {
+  const key = _outlinerFolderSyncKey(folderPath);
+  if (!key || !Number.isFinite(since)) return false;
+  for (const [marked, at] of _outlinerInMemorySyncedFolders) {
+    if (at >= since && (marked === key || marked.endsWith('/' + key) || key.endsWith('/' + marked))) return true;
+  }
+  return false;
+}
 
 // 1つのフォルダの子だけを保存先の一覧に合わせる（複製・貼り付けの後の差分反映）。
 // 以前は複製・貼り付けのたびにツリー全体を読み直し、反映まで1.3〜2.5秒かかっていた（app/AGENTS.md の0.3秒の目安を
@@ -885,16 +898,3 @@ function _outlinerReportBatchResult(result, verbDone, failMessage) {
     showStatus(`${result.ok}件を${verbDone}。${result.failed}件は失敗しました${suffix}`, true);
   }
 }
-
-async function _outlinerRunDuplicate(items) {
-  const result = await _outlinerDuplicateItems(items);
-  if (result.ok > 0) {
-    // 複製は元と同じフォルダにできる。そのフォルダだけを差分で反映する（全体の読み直しをしない）。
-    const panelAlreadyReflected = () => result.created?.length > 0 && result.created.every(path =>
-      result.panelReflectedPaths?.includes(path)
-      && typeof _folderPath !== 'undefined' && typeof _folderItems !== 'undefined'
-      && typeof _folderDropPathsEqual === 'function'
-      && _folderDropPathsEqual(_folderPath, _outlinerParentPath(path))
-      && _folderItems.some(item => _folderDropPathsEqual(item.path, path)));
-    // Recheck after tree reconciliation: the user may have switched panels
-    // while it was pending. History replay keeps the usual refresh path.

@@ -116,6 +116,28 @@
     return manifest;
   }
 
+  // 割り当ての分割データは中身のハッシュを名前にしていて、同じ名前なら中身も必ず同じ（書き換えない）。
+  // 確かめ終えた中身を保存先ごとに端末内で使い回し、1回の書き換えの中で同じ分割データを読み直さない。
+  const PARTITION_CACHE_LIMIT = 64;
+  const verifiedPartitions = new WeakMap();
+
+  function cachedPartition(adapter, key) {
+    const cache = adapter && typeof adapter === 'object' ? verifiedPartitions.get(adapter) : null;
+    const entries = cache?.get(key);
+    if (!entries) return null;
+    cache.delete(key);
+    cache.set(key, entries);
+    return Object.assign(objectMap(), structuredClone(entries));
+  }
+
+  function rememberPartition(adapter, key, entries) {
+    if (!adapter || typeof adapter !== 'object') return;
+    if (!verifiedPartitions.has(adapter)) verifiedPartitions.set(adapter, new Map());
+    const cache = verifiedPartitions.get(adapter);
+    cache.set(key, structuredClone(entries));
+    while (cache.size > PARTITION_CACHE_LIMIT) cache.delete(cache.keys().next().value);
+  }
+
   class AssignmentLedger {
     constructor(adapter, kind, legacyRevision, accountId) {
       this.adapter = adapter;
@@ -157,6 +179,9 @@
     async readPartition(field, number, hash) {
       if (!hash) return objectMap();
       const id = PARTITION_PREFIX + hash;
+      const cacheKey = JSON.stringify([this.accountOptions.expectedAccountId, this.kind, id, field, number]);
+      const cached = cachedPartition(this.adapter, cacheKey);
+      if (cached) return cached;
       const result = await this.adapter.load(this.kind, id, this.accountOptions);
       const part = result?.payload;
       if (part?.field !== field || part.number !== number || !part.entries || Array.isArray(part.entries)
@@ -164,6 +189,7 @@
           || Object.keys(part.entries).some(key => bucket(key) !== number)) {
         throw invalid('タグ割り当ての保存データが破損しています');
       }
+      rememberPartition(this.adapter, cacheKey, part.entries);
       return Object.assign(objectMap(), part.entries);
     }
 
@@ -281,9 +307,11 @@
       }
     }
 
-    async update(select, apply) {
+    // initialRecord: 呼び出し側が直前に open() で確かめた索引。最初の1回だけ読み直さずに使う。
+    // 保存は索引の版を条件にするので、間に更新があれば競合になり、2回目からは読み直す。
+    async update(select, apply, { initialRecord = null } = {}) {
       for (let attempt = 0; attempt < LIMIT; attempt++) {
-        const record = await this.open();
+        const record = attempt === 0 && initialRecord ? initialRecord : await this.open();
         if (!record) throw invalid('タグ割り当ての索引はまだ作成されていません');
         const selected = await select(record);
         const before = emptyStore(record.payload.extra);

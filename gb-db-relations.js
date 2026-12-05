@@ -28,6 +28,11 @@ async function _getDbMetadataCached(dbPath, force) {
   }
   if (!meta || typeof meta !== 'object') meta = { property_types: {} };
   if (!meta.property_types) meta.property_types = {};
+  // M-026: 参照先シートの番号で今の場所が分かれば、手元の列設定（メモリ上）だけを今のパスへ直す（1回のまとめた照会）。
+  // 双方向の対応列の照合が、移動で古くなった書かれたパスで誤って断らないようにする。
+  if (typeof _dbPrimeRelationTargetIds === 'function') {
+    try { await _dbPrimeRelationTargetIds(dbPath, meta.property_types); } catch { /* 書かれたパスで照合する */ }
+  }
   _dbMetadataCache[dbPath] = typeof _dbCacheWrap === 'function'
     ? _dbCacheWrap(meta)
     : { data: _cloneJsonSafe(meta), timestamp: Date.now() };
@@ -37,6 +42,10 @@ async function _getDbMetadataCached(dbPath, force) {
 async function _saveDbPropertyTypesForPath(dbPath, propertyTypes) {
   if (!dbPath) return;
   const nextTypes = _cloneJsonSafe(propertyTypes || {});
+  // M-026: 参照先シートの番号を補う（対応列の参照先＝このシートの番号も含む。分からなければ付けない）。
+  if (typeof _dbFillRelationTargetIds === 'function') {
+    try { await _dbFillRelationTargetIds(dbPath, nextTypes); } catch { /* 番号なしで保存する */ }
+  }
   const ctx = typeof _dbFindPaneContextForPath === 'function'
     ? _dbFindPaneContextForPath(dbPath)
     : null;
@@ -82,7 +91,9 @@ async function _setDbPropertyTypeForPath(dbPath, propName, typeConfig) {
 
 function _getBidirectionalRelationConfig(sourceDbPath, propName, ptc) {
   if (!ptc || !ptc.bidirectional) return null;
-  const remoteDbPath = (ptc.relationDb === '' ? sourceDbPath : ptc.relationDb) || '';
+  // M-026: 番号で今の場所が分かっていればそれを使う（移動後に書かれたパスが古くても対応列を探せる）。
+  const byId = typeof _dbRelationTargetPathById === 'function' ? _dbRelationTargetPathById(ptc) : '';
+  const remoteDbPath = (ptc.relationDb === '' ? sourceDbPath : (byId || ptc.relationDb)) || '';
   const remotePropName = (ptc.bidirectionalProp || propName || '').trim();
   if (!remoteDbPath || !remotePropName) return null;
   return { remoteDbPath, remotePropName };

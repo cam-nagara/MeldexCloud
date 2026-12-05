@@ -228,10 +228,10 @@
     return { asset: selection.asset, store };
   }
 
-  async function writeMovedAssignments(provider, events, updater) {
+  async function writeMovedAssignments(provider, events, updater, knownScope = undefined) {
     if (!events.length || events.some(event => !['move', 'rename'].includes(event.action) || event.isFolder
         || !/^id:[A-Za-z0-9_-]+$/.test(String(event.providerId || '')))) return false;
-    const scoped = await activeAssignmentLedger(provider);
+    const scoped = knownScope === undefined ? await activeAssignmentLedger(provider) : knownScope;
     if (!scoped) return false;
     const identity = window.MeldexDropboxAssetIdentity;
     const paths = [...new Set(events.flatMap(event => [event.oldPath, event.newPath].map(identity.normalizePath)))];
@@ -262,8 +262,20 @@
     }, current => {
       for (const [providerId, assetId] of created) current.asset_provider_ids[providerId] = assetId;
       return updater(current);
-    });
+    }, { initialRecord: scoped.record || null });
     return true;
+  }
+
+  // 移動・改名後のタグ追従。新しい割り当て索引が使えるかの確認（索引の読み込み）を1回にまとめ、
+  // 使えない時はその結果のまま旧形式の保存へ進む（以前は同じ索引を続けて2回読んでいた）。
+  async function writeMovedAssignmentsOrMerged(provider, events, updater, fallbackValue, options) {
+    const scoped = await activeAssignmentLedger(provider);
+    if (await writeMovedAssignments(provider, events, updater, scoped)) return;
+    if (scoped) {
+      await scoped.ledger.update(() => null, updater, { initialRecord: scoped.record });
+      return;
+    }
+    await writeLegacyManagedJsonMerged(provider, ASSIGNMENTS_PATH, updater, fallbackValue, options);
   }
 
   async function requireAssignmentMigrationAccess(provider) {
@@ -362,6 +374,6 @@
     read: readManagedJson, write: writeManagedJson, writeMerged: writeManagedJsonMerged,
     list: listManagedEntries, remove: removeManagedEntry, provider: managedProvider,
     readTargetAssignment, readTaggedAssignments, writeTargetAssignment, writeMovedAssignments,
-    stageAssignmentMigration, rollbackAssignmentMigration,
+    writeMovedAssignmentsOrMerged, stageAssignmentMigration, rollbackAssignmentMigration,
   };
 })();

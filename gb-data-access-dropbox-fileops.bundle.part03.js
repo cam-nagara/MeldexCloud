@@ -1,3 +1,46 @@
+    prepareBatch: _prepareCloudCopyOperationsBatch,
+    completeBatch: _completeCloudCopyOperationsBatch,
+    fail: _failCloudCopyOperation,
+    rearm: _rearmCloudCopyOperation,
+    runAftercare: _runCloudCopyAftercare,
+  });
+/* Stable identity copy transaction helpers. This continuation file is loaded
+ * inside the gb-data-access-dropbox-fileops IIFE after the operation journal. */
+  async function _freshProviderStat(provider, path, options = {}) {
+    if (typeof provider?.refreshMetadata === 'function') {
+      return options.skipMissingGuard ? provider.refreshMetadata(path, options) : provider.refreshMetadata(path);
+    } else if (typeof provider?.statPathFresh === 'function') {
+      return provider.statPathFresh(path);
+    }
+    const error = new Error('fresh provider identityを取得できないため安全に停止しました');
+    error.status = 503; error.meldexCode = 'fresh_provider_identity_unavailable';
+    throw error;
+  }
+  async function _providerObjectIdentity(provider, path, fallback, options) {
+    const value = await _freshProviderStat(provider, path, options);
+    return _providerObjectRevision(value);
+  }
+  async function _freshPathExists(provider, path) {
+    return Boolean(await _freshProviderStat(provider, path, { skipMissingGuard: true }));
+  }
+  async function _freshWalkEntries(provider, path, limit = 1000) {
+    if (typeof provider?.walkEntriesFresh !== 'function') {
+      const error = new Error('fresh provider listingを取得できないため安全に停止しました');
+      error.status = 503; error.meldexCode = 'fresh_provider_listing_unavailable';
+      throw error;
+    }
+    return provider.walkEntriesFresh(path, { maxEntries: limit, maxPathBytes: 4 * 1024 * 1024 });
+  }
+  async function _freshDirectEntries(provider, path, limit = 1000) {
+    const normalized = _normalizeFolderPath(path);
+    return (await _freshWalkEntries(provider, normalized, limit))
+      .filter(row => _dirname(row.path) === normalized)
+      .map(row => ({ ...row, name: row.name || _basename(row.path), handle: row.handle || row }));
+  }
+  async function _readIdentityTextPreservingBytes(provider, path, options = {}) {
+    let bytes = null;
+    if (options.identitySnapshot && typeof provider?.getMetadata === 'function' && typeof provider?.readBytesIdentityFresh === 'function') {
+      const expected = _providerObjectRevision(await provider.getMetadata(path));
       if (expected.id && expected.rev) {
         const snapshot = await provider.readBytesIdentityFresh(path), actual = _providerObjectRevision(snapshot);
         if (actual.id !== expected.id || actual.rev !== expected.rev) {
@@ -855,46 +898,3 @@ function _annotationJsonField(value, fallback) {
 
 function _annotationFlag(value) {
   if (value === true || value === 1 || value === '1') return 1;
-  if (String(value || '').toLowerCase() === 'true') return 1;
-  return 0;
-}
-
-function _currentUserName(body) {
-  const fromBody = String(body?.user || '').trim();
-  if (fromBody) return fromBody;
-  try {
-    const username = typeof getUsername === 'function' ? getUsername() : '';
-    if (username) return username;
-  } catch {}
-  return 'anonymous';
-}
-
-function _annotationRow(record) {
-  const out = { ...(record || {}) };
-  out.id = String(out.id || '');
-  out.data = typeof out.data === 'string'
-    ? out.data
-    : JSON.stringify(out.data && typeof out.data === 'object' ? out.data : {}, null, 0);
-  if (out.target_ref && typeof out.target_ref !== 'string') out.target_ref = JSON.stringify(out.target_ref, null, 0);
-  if (out.copied_to_refs && typeof out.copied_to_refs !== 'string') out.copied_to_refs = JSON.stringify(out.copied_to_refs, null, 0);
-  out.orphan = _annotationFlag(out.orphan);
-  out.resolved = _annotationFlag(out.resolved);
-  out.created = out.created || out.created_at || '';
-  out.modified = out.modified || out.modified_at || out.created;
-  out.created_at = out.created_at || out.created;
-  out.modified_at = out.modified_at || out.modified;
-  return out;
-}
-
-function _mergeAnnotationRecord(existing, body, options) {
-  const now = options?.now || _nowIso();
-  const record = { ...(existing || {}) };
-  if (!record.id) record.id = options?.id || _randomId('ann');
-  if (!record.created) record.created = now;
-  if (!record.created_at) record.created_at = record.created;
-  record.modified = now;
-  record.modified_at = now;
-  if (!record.target_path && body?.target_path) record.target_path = _normalizeFolderPath(body.target_path);
-  if (!record.target_id && record.target_path) record.target_id = _fnvFileId(record.target_path);
-  if (!record.user) record.user = _currentUserName(body);
-  if (body && Object.prototype.hasOwnProperty.call(body, 'target_path')) {

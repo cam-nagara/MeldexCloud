@@ -411,6 +411,15 @@
     return api;
   }
 
+  // M-035: a warm host loads the page before it knows which file to open.
+  // Opening the database then keeps its 50-90 ms out of the time after the
+  // window shows. Only when the marker says this profile already has it, so a
+  // fresh profile still never creates an empty recovery database.
+  if (window.MeldexStandaloneNative && !nativeStorageIsNew()) {
+    const early = openDb();
+    early.catch(() => { if (dbPromise === early) dbPromise = null; });
+  }
+
   window.MeldexStandaloneLocalDrafts = {
     create,
     putRaw,

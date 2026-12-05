@@ -1926,11 +1926,40 @@ function _applyInitialEmbeddedMediaSize(editable, media) {
 function _insertEmbeddedMediaHtml(el, range, innerHtml, attrs) {
   const html = `<div class="embed-media" contenteditable="false" ${attrs} data-media-init="1">${innerHtml}</div>`;
   const nextRange = _insertHtmlAtEditableRange(el, range, html);
+  const insertedPaths = [];
   el.querySelectorAll('.embed-media[data-media-init]').forEach((media) => {
     delete media.dataset.mediaInit;
+    if (media.dataset.path) insertedPaths.push(media.dataset.path);
     _applyInitialEmbeddedMediaSize(el, media);
   });
+  _noteFillInsertedMediaRefIds(el, insertedPaths);
   return nextRange;
+}
+
+// M-026: 挿入した画像・動画に、元ファイルの参照の番号（Dropboxの番号）を足す。保存の形は
+// ![名前|path=…|id=id:…](…)（番号はパスの直後）。分からなければパスだけのまま。
+// 挿入の後に1回だけ引く（デスクトップ版は端末内の写しで通信0回。Cloud版は覚えた番号なら0回、無ければ1件1回）。
+// 保存の予約はしない（挿入で始まった保存か、次の保存で番号も書かれる）。開いただけのノートには使わない。
+function _noteFillInsertedMediaRefIds(root, paths) {
+  const ids = window.MeldexReferenceIds;
+  const wanted = [...new Set((paths || []).map(path => String(path || '')).filter(Boolean))];
+  if (!root?.querySelectorAll || !wanted.length || typeof ids?.lookupIds !== 'function') return Promise.resolve(0);
+  const documentPath = root.dataset?.path || root.dataset?.entityPath || '';
+  const loadSeq = root._openPageLoadSeq;
+  return ids.lookupIds(wanted, { fetch: true }).then((found) => {
+    // 引いている間に別のノートへ切り替わったら触らない（そのノートを変えたことにしない）
+    if ((root.dataset?.path || root.dataset?.entityPath || '') !== documentPath || root._openPageLoadSeq !== loadSeq) return 0;
+    let filled = 0;
+    root.querySelectorAll('.embed-media[data-path]').forEach((media) => {
+      const id = found[media.dataset.path];
+      if (media.dataset.refId || !wanted.includes(media.dataset.path) || !ids.isDropboxId(id)) return;
+      media.dataset.refId = id;
+      filled += 1;
+    });
+    // 本文の直列化の控えだけを捨てる（次の保存が番号を含めて書く）
+    if (filled && typeof _bumpNoteEditorRevision === 'function') _bumpNoteEditorRevision(root);
+    return filled;
+  }).catch(() => 0);
 }
 
 function _embeddedMediaHtmlForFile(fileName, linkUrl, kind) {

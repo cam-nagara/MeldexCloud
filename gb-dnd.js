@@ -1355,7 +1355,8 @@ const MeldexDnD = (() => {
       range.selectNodeContents(editable);
       range.collapse(false);
     }
-    const fragment = range.createContextualFragment(createAutoLinkHtml(item.name || '', item.path, item.type || 'file'));
+    const html = createAutoLinkHtml(item.name || '', item.path, item.type || 'file');
+    const fragment = range.createContextualFragment(html);
     const last = fragment.lastChild;
     range.deleteContents();
     range.insertNode(fragment);
@@ -1368,6 +1369,10 @@ const MeldexDnD = (() => {
       selection?.addRange?.(range);
     }
     editable.dispatchEvent(new Event('input', { bubbles: true }));
+    // M-026: 埋め込んだ画像・動画・音声に元ファイルの参照の番号を足す（ノートの編集部品がある時だけ。分からなければパスだけ）
+    if (html.startsWith('<div class="embed-media"') && typeof _noteFillInsertedMediaRefIds === 'function') {
+      _noteFillInsertedMediaRefIds(editable, [item.path]);
+    }
     return true;
   }
 

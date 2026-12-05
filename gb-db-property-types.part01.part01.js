@@ -720,6 +720,10 @@ async function _savePropertyTypesToBackend(dbPath, extraMetadata, ctxOverride) {
       while (queue.dirty) {
         queue.dirty = false;
         const propertyTypes = await _ptPropertyTypesPayloadForSave(targetPath, ctxOverride);
+        // M-026: リレーション列の参照先シートの番号を補う（通信しない1回のまとめた照会。分からなければ付けない）。
+        if (propertyTypes && typeof _dbFillRelationTargetIds === 'function') {
+          try { await _dbFillRelationTargetIds(targetPath, propertyTypes); } catch { /* 番号なしで保存する */ }
+        }
         const payload = {};
         if (propertyTypes) payload.property_types = propertyTypes;
         if (queue.extraMetadata && typeof queue.extraMetadata === 'object') {

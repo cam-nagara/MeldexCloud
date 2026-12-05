@@ -702,9 +702,24 @@
     _negativeCache.clearAll();
   }
 
+  // エクスプローラーの同期状態の印に近い形（雲・緑の丸と白いチェック・緑の輪のチェック・青い矢印）。
+  // 色は CSS 側（data-sync-status）で決める。Dropbox のロゴ自体は使わない。
+  const DROPBOX_STATUS_ICONS = {
+    syncing: '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 6.4A5.3 5.3 0 0 0 3.4 4.6"/><path d="M3.2 1.9v2.9h2.9"/><path d="M2.8 9.6a5.3 5.3 0 0 0 9.8 1.8"/><path d="M12.8 14.1v-2.9H9.9"/></svg>',
+    online: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M4.6 12.6h7.1a2.9 2.9 0 0 0 .4-5.8 4 4 0 0 0-7.7-.9 3.4 3.4 0 0 0 .2 6.7z"/></svg>',
+    local: '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.3"/><path d="m5.2 8.2 1.9 1.9 3.7-3.9"/></svg>',
+    offline: '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="m4.9 8.2 2.1 2.1 4.1-4.3" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  };
+  const DROPBOX_STATUS_LABELS = {
+    syncing: 'Dropbox: 更新中または同期待ち',
+    online: 'Dropbox: オンラインのみ',
+    local: 'Dropbox: このデバイスで使用可能',
+    offline: 'Dropbox: オフラインで使用可能',
+  };
+
   function createDropboxStatusIcon(item) {
     const status = item?.dropbox_sync_status;
-    const label = { syncing: 'Dropbox: 更新中または同期待ち', online: 'Dropbox: オンラインのみ', offline: 'Dropbox: オフラインで使用可能' }[status];
+    const label = DROPBOX_STATUS_LABELS[status];
     if (!label) return null;
     const badge = document.createElement('span');
     badge.className = 'gb-dropbox-sync-icon';
@@ -712,7 +727,7 @@
     badge.dataset.gbTooltip = label;
     badge.setAttribute('role', 'img');
     badge.setAttribute('aria-label', label);
-    badge.innerHTML = lucide({ syncing: 'refreshCw', online: 'cloud', offline: 'check' }[status], 13);
+    badge.innerHTML = DROPBOX_STATUS_ICONS[status];
     return badge;
   }
 

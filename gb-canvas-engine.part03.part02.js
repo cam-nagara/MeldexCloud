@@ -509,6 +509,27 @@ function bdAutoSave() {
     window._bdTimer = setTimeout(bdAutoSave, 500);
     return;
   }
+  // M-026: 番号の無いリンク・画像カードがあれば、保存の前に通信しない照会1回で番号を引き、
+  // 同じ保存で書く（照会が遅い時は上限時間で打ち切って保存する）。
+  const pendingIds = typeof bdReferenceIdsBeforeAutoSave === 'function' ? bdReferenceIdsBeforeAutoSave(bd) : null;
+  if (pendingIds) {
+    const path = bd.path;
+    const openSeq = bd._openSeq;
+    const saveVersion = bd._topicSaveVersion;
+    return pendingIds.then(() => {
+      // 待つ間にボードの切替・別の保存があったら、ここからは保存しない（切替・明示保存が自分で保存する）。
+      if (bd.path !== path || bd._openSeq !== openSeq) return false;
+      if (bd._topicSaveVersion !== saveVersion && !bd.dirty) return true;
+      if (bd.editing) {
+        clearTimeout(window._bdTimer);
+        window._bdTimer = setTimeout(bdAutoSave, 500);
+        return false;
+      }
+      // 待つ間の編集で予約された自動保存も、この保存にまとめる（同じ内容を2回送らない）。
+      clearTimeout(window._bdTimer);
+      return bdSave();
+    });
+  }
   return bdSave();
 }
 function bdDirty() {

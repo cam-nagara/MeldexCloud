@@ -112,7 +112,9 @@ async function _graphResolveMsrTargets(entityData, propName, filterMode) {
 }
 
 async function _graphResolveRelationTargets(rawValues, sourceDbPath, ptc, entityIdToName) {
-  const targetDbPath = (ptc.relationDb === '' || ptc.relationDb == null) ? sourceDbPath : ptc.relationDb;
+  // M-026: 参照先シートは番号で分かっている今の場所を先に使う（分からなければ書かれたパス）。
+  const targetDbPath = (ptc.relationDb === '' || ptc.relationDb == null) ? sourceDbPath
+    : ((typeof _dbRelationTargetPathById === 'function' && _dbRelationTargetPathById(ptc)) || ptc.relationDb);
   if (!targetDbPath) return [];
   if (targetDbPath === sourceDbPath) {
     return rawValues.map(raw => ({

@@ -1589,12 +1589,12 @@
     return readings;
   }
 
-  async function _cloudLinkDictRows(provider, dbPath, folderNote) {
+  async function _cloudLinkDictRows(provider, dbPath, folderNote, status = null) {
     const base = _normalizeFolderPath(dbPath);
     const store = await (async () => {
       const mode = folderNote ? await _sheetStoreMode(provider, base, undefined, { folderNote }) : undefined;
       return _sheetStoreForRead(provider, base, mode);
-    })().catch(() => null);
+    })().catch(() => { if (status) status.failed = true; return null; });
     if (store) {
       // tombstone行（deleted:true）は削除済みのため、リンク辞書候補から除く。
       return Object.values(store.rows || {}).filter(row => !row?.deleted).map(row => ({
@@ -1631,22 +1631,82 @@
     target.ruby = target.readings.find(item => item.status === '採用')?.value || '';
   }
 
+  // リンク辞書の材料（シートごとのフォルダノートと行）は、そのシートの中のファイルの版が変わった時だけ読み直す。
+  // 版は辞書を作る時に取る保存先の一覧（続きだけを読む）から分かるので、確認のための通信は増えない。
+  // 以前は辞書を作るたびに全シートを1つずつ順に読み直しており、シートを開く・保存する・移動するたびに
+  // 数十回のダウンロードが走って、移動などの通信を待たせていた（2026-12-05 利用者の報告）。
+  const _cloudLinkDictSources = new WeakMap();
+  const CLOUD_LINK_DICT_SOURCE_LIMIT = 500;
+
+  function _cloudLinkDictSignatures(rows, dbPaths) {
+    const owners = new Map(dbPaths.map(path => [_normalizeFolderPath(path).toLowerCase(), path]));
+    const parts = new Map(dbPaths.map(path => [path, []]));
+    const untrusted = new Set();
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const lower = _normalizeFolderPath(row?.path || '').toLowerCase();
+      for (let cut = lower.lastIndexOf('/'); cut > 0; cut = lower.lastIndexOf('/', cut - 1)) {
+        const owner = owners.get(lower.slice(0, cut));
+        if (!owner) continue;
+        if (!row.revision) untrusted.add(owner);
+        else parts.get(owner).push(lower + '\u0000' + row.revision);
+      }
+    }
+    const signatures = new Map();
+    if (!Array.isArray(rows)) return signatures;
+    for (const [path, list] of parts) {
+      if (!untrusted.has(path)) signatures.set(path, list.sort().join('\u0001'));
+    }
+    return signatures;
+  }
+
+  async function _cloudLinkDictSource(provider, db, signature, scope) {
+    let cache = _cloudLinkDictSources.get(provider);
+    if (!cache) { cache = new Map(); _cloudLinkDictSources.set(provider, cache); }
+    const key = scope && signature !== undefined ? JSON.stringify([scope, _normalizeFolderPath(db.path).toLowerCase()]) : '';
+    const known = key ? cache.get(key) : null;
+    if (known && known.signature === signature) return known;
+    const status = { failed: false };
+    const folderNote = await _folderFrontmatter(provider, db.path, { forDisplay: true })
+      .catch(() => { status.failed = true; return null; });
+    const rows = await _cloudLinkDictRows(provider, db.path, folderNote, status)
+      .catch(() => { status.failed = true; return []; });
+    const source = { signature, folderNote, rows };
+    // 読めなかった時は覚えない（次の辞書作りでもう一度読む）
+    if (key && !status.failed) {
+      cache.delete(key);
+      cache.set(key, source);
+      if (cache.size > CLOUD_LINK_DICT_SOURCE_LIMIT) cache.delete(cache.keys().next().value);
+    }
+    return source;
+  }
+
   async function _cloudLinkDict(provider, url) {
     const work = _normalizeFolderPath(url.searchParams.get('work') || '');
     const dbs = [];
     const baseKind = work ? await _databaseKind(provider, work).catch(() => '') : '';
     if (baseKind === 'settings-db') dbs.push({ path: work, kind: baseKind });
-    dbs.push(...await _findDatabaseFolders(provider, work, 6));
+    const listing = {};
+    dbs.push(...await _findDatabaseFolders(provider, work, 6, listing));
+    const sheets = dbs.filter(db => !db.kind || db.kind === 'settings-db');
+    const signatures = _cloudLinkDictSignatures(listing.rows, sheets.map(db => db.path));
+    const scope = Array.isArray(listing.rows) ? String(listing.rows.find(row => row?.cacheScope)?.cacheScope || '') : '';
+    // 読み直しが要るシートは少数ずつ並行に読む（順に読むと件数ぶん待たされる）。辞書への反映はシートの順のまま。
+    const sources = new Array(sheets.length);
+    let nextSheet = 0;
+    await Promise.all(Array.from({ length: Math.min(4, sheets.length) }, async () => {
+      while (nextSheet < sheets.length) {
+        const index = nextSheet++;
+        sources[index] = await _cloudLinkDictSource(provider, sheets[index], signatures.get(sheets[index].path), scope);
+      }
+    }));
     const entries = [];
     const byText = new Map();
     const baseEntries = [];
-    for (const db of dbs) {
-      if (db.kind && db.kind !== 'settings-db') continue;
-      const folderNote = await _folderFrontmatter(provider, db.path, { forDisplay: true }).catch(() => null);
+    for (const [index, db] of sheets.entries()) {
+      const { folderNote, rows } = sources[index];
       const furigana = _cloudLinkDictFuriganaSpec(folderNote);
       const based = new Set(furigana.pairs.map(([name]) => name));
       const rubyKeys = [...new Set([...furigana.keys, 'ふりがな', 'ルビ', 'フリガナ', 'ruby'])].filter(name => !based.has(name));
-      const rows = await _cloudLinkDictRows(provider, db.path, folderNote).catch(() => []);
       rows.forEach(row => {
         furigana.pairs.forEach(([furiganaProp, baseProp]) => {
           const text = _cloudAdoptedValue(row.properties, baseProp);

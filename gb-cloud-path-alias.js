@@ -6,6 +6,15 @@
   const DOCUMENT_PREFIX = 'cloud-path-aliases-';
   const SHARD_COUNT = 32;
   const MAX_ALIASES = 4096;
+  // 満杯になった時は1件ごとに詰め直さないよう、3/4まで空ける
+  const TRIM_TARGET = 3072;
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  // 最後に使われてから（移動して記録した時・古いパスから開いて案内した時）1年経った記録は消してよい。
+  // 案内が要るのは移動時の書き換えで拾えないリンク・他の端末の開いていたタブ・外に貼ったURLで、
+  // どれも参照元の索引に載らないため、参照の有無ではなく利用の有無で決める（2026-12-05 利用者決定）。
+  const RETENTION_MS = 365 * DAY_MS;
+  // 古いパスから開いた時の「使った日」の書き直しは、同じ記録につき30日に1回まで
+  const TOUCH_INTERVAL_MS = 30 * DAY_MS;
 
   function normalize(value) { return String(value || '').replace(/^\/+|\/+$/g, ''); }
   const statAliasPath = (provider, path) => provider.statPathFresh?.(path, { skipMissingGuard: true });
@@ -16,9 +25,43 @@
   }
 
   function rowFor(alias, boundary) {
+    const now = new Date().toISOString();
     return { old_path: normalize(alias?.oldPath), new_path: normalize(alias?.newPath),
       provider_id: String(alias?.providerId || ''), provider_rev: String(alias?.providerRev || ''),
-      boundary: String(boundary || alias?.boundary || ''), is_folder: !!alias?.isFolder, updated_at: new Date().toISOString() };
+      boundary: String(boundary || alias?.boundary || ''), is_folder: !!alias?.isFolder, updated_at: now, last_used_at: now };
+  }
+
+  const aliasKey = row => JSON.stringify([row?.old_path, row?.provider_id]);
+
+  // 旧版が書いた記録には last_used_at が無いので、記録した時刻を使った日とみなす。日付が読めない記録は NaN。
+  function lastUsedMs(row) {
+    const times = [row?.last_used_at, row?.updated_at].map(value => Date.parse(String(value || ''))).filter(Number.isFinite);
+    return times.length ? Math.max(...times) : NaN;
+  }
+
+  const usedWithin = (row, ms, now) => {
+    const last = lastUsedMs(row);
+    return Number.isFinite(last) && now - last < ms;
+  };
+
+  // 書き込む区画から、最後に使われてから1年経った記録を除く。それでも上限を超える時は、
+  // 最も長く使われていない記録から3/4まで除く（後処理が毎回失敗し続けるより、最も古い案内を諦める）。
+  // 今回書く記録は除かない。片付けは区画を書くついでにだけ行い、片付けのためだけの読み書きはしない。
+  // 日付が読めない記録は、期限では消さず、満杯の時には最初に除く。
+  function compactAliases(next, keep, now) {
+    const cutoff = now - RETENTION_MS;
+    for (const [id, row] of next) {
+      if (!keep.has(id) && lastUsedMs(row) < cutoff) next.delete(id);
+    }
+    if (next.size <= MAX_ALIASES) return;
+    const order = value => (Number.isFinite(value) ? value : -Infinity);
+    const evictable = [...next].filter(([id]) => !keep.has(id))
+      .map(([id, row]) => [id, order(lastUsedMs(row))])
+      .sort((a, b) => a[1] - b[1]);
+    for (const [id] of evictable) {
+      if (next.size <= TRIM_TARGET) break;
+      next.delete(id);
+    }
   }
 
   async function adapterFor(provider, targetPath) {
@@ -118,30 +161,64 @@
     };
   }
 
-  async function putRows({ adapter, kind, documentId }, rows, writeScope) {
+  // 移動の後処理は、旧パスが別のファイルの物になっていないかを確かめる時に、記録先と同じ対応表を読む。
+  // 数秒後の記録ではその読んだ版を書き込みの基準に1回だけ使い、読み直さない。版が変わっていれば
+  // Dropboxの版条件付き保存が競合で止めるので、その時だけ最新を読み直して記録し直す。
+  // 管理データの読み書き口は呼び出しごとに作られるので、保存先（範囲・管理フォルダ・アカウント）と
+  // 対応表の番号で覚え、記録する時は読んだ時と同じ読み書き口で保存する（版の基準をその口が覚えている）。
+  const RECENT_SHARD_MS = 30000;
+  const RECENT_SHARD_LIMIT = 64;
+  const recentShardReads = new Map();
+
+  async function shardReadKey(adapter, documentId, accountId) {
+    if (!adapter || typeof adapter !== 'object' || !accountId) return '';
+    const scope = moveScopeKey(await adapter.describe?.());
+    return scope ? JSON.stringify([accountId, scope, documentId]) : '';
+  }
+
+  async function rememberShardRead(adapter, documentId, accountId, record) {
+    const key = await shardReadKey(adapter, documentId, accountId);
+    if (!key) return;
+    recentShardReads.delete(key);
+    recentShardReads.set(key, { adapter, record: record || null, at: Date.now() });
+    while (recentShardReads.size > RECENT_SHARD_LIMIT) recentShardReads.delete(recentShardReads.keys().next().value);
+  }
+
+  async function takeShardRead(adapter, documentId, accountId) {
+    const key = await shardReadKey(adapter, documentId, accountId);
+    const entry = key ? recentShardReads.get(key) : null;
+    if (!entry) return null;
+    recentShardReads.delete(key);
+    return Date.now() - entry.at <= RECENT_SHARD_MS ? entry : null;
+  }
+
+  // apply は区画の記録（キー→行）を書き換え、今回書いた記録のキーの集合を返す。変更が無ければ null。
+  // 版条件付き保存が競合した時は、最新を読み直して apply をやり直す。
+  async function updateShard({ adapter, kind, documentId }, apply, writeScope, { reuseRecentRead = false } = {}) {
     const { expectedAccountId } = writeScope;
     const accountOptions = expectedAccountId
       ? { expectedAccountId, reuseLoadedBaseWithExpectedAccount: true } : {};
+    let reusable = reuseRecentRead ? await takeShardRead(adapter, documentId, expectedAccountId) : null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       writeScope.check();
-      const current = await adapter.load(kind, documentId, expectedAccountId ? { expectedAccountId, fresh: true } : undefined);
+      const reused = !!reusable;
+      const target = reused ? reusable.adapter : adapter;
+      const current = reused ? reusable.record
+        : await adapter.load(kind, documentId, expectedAccountId ? { expectedAccountId, fresh: true } : undefined);
+      reusable = null;
       writeScope.check();
       const aliases = Array.isArray(current?.payload?.aliases) ? current.payload.aliases : [];
-      const key = row => JSON.stringify([row.old_path, row.provider_id]);
-      const next = new Map(aliases.map(row => [key(row), row]));
-      let changed = false;
-      for (const row of rows) {
-        const id = key(row);
-        const previous = next.get(id);
-        if (previous?.new_path === row.new_path && previous.provider_rev === row.provider_rev
-            && previous.boundary === row.boundary && previous.is_folder === row.is_folder) continue;
-        next.set(id, row);
-        changed = true;
+      const next = new Map(aliases.map(row => [aliasKey(row), row]));
+      const written = apply(next, Date.now());
+      if (!written) {
+        // 先に読んだ版に既に同じ行があっても、最新の版で確かめてから「記録済み」とする
+        if (reused) { attempt -= 1; continue; }
+        return;
       }
-      if (!changed) return;
+      compactAliases(next, written, Date.now());
       if (next.size > MAX_ALIASES) throw new Error('Cloud alias shard is full; refusing silent alias loss');
       try {
-        await adapter.save(kind, documentId, { schema_version: 1, aliases: [...next.values()] }, {
+        await target.save(kind, documentId, { schema_version: 1, aliases: [...next.values()] }, {
           expectedRevision: current?.revision ?? null,
           ...(current ? { baseRecord: current } : { baseRecordMissing: !!expectedAccountId }),
           ...accountOptions,
@@ -149,10 +226,59 @@
         return;
       } catch (error) {
         const retryable = Number(error?.status) === 409 || /conflict|cas/i.test(String(error?.name || '') + ' ' + String(error?.message || ''));
-        if (!retryable || attempt === 2) throw error;
+        if (!retryable || (attempt === 2 && !reused)) throw error;
+        // 先に読んだ版が古かっただけなら、最新を読み直す回数を減らさない
+        if (reused) attempt -= 1;
       }
     }
     throw new Error('Cloud alias save failed');
+  }
+
+  function putRows(destination, rows, writeScope) {
+    return updateShard(destination, (next, now) => {
+      const written = new Set();
+      let changed = false;
+      for (const row of rows) {
+        const id = aliasKey(row);
+        written.add(id);
+        const previous = next.get(id);
+        // 同じ移動の記録し直し（数秒後の再試行）は書かない。久しぶりに同じ移動をした時は使った日を更新する。
+        if (previous?.new_path === row.new_path && previous.provider_rev === row.provider_rev
+            && previous.boundary === row.boundary && previous.is_folder === row.is_folder
+            && usedWithin(previous, TOUCH_INTERVAL_MS, now)) continue;
+        next.set(id, row);
+        changed = true;
+      }
+      return changed ? written : null;
+    }, writeScope, { reuseRecentRead: true });
+  }
+
+  // 古いパスから開いて案内できた時、その記録の「使った日」を裏で更新する（開く処理は待たせない）。
+  // 同じ記録は30日に1回まで。移動の照合で読んだ区画の使い回しには乗らず、自分で最新を読む。
+  // 書けない保存先（読み取り専用の共有など）や保存先の切り替え後は何もしない。
+  const touchedThisSession = new Map();
+  function noteAliasUsed(provider, row, isCurrent) {
+    const now = Date.now();
+    if (!row?.old_path || !row.provider_id || usedWithin(row, TOUCH_INTERVAL_MS, now)) return;
+    const sessionKey = JSON.stringify([row.boundary, row.old_path, row.provider_id]);
+    const touched = touchedThisSession.get(sessionKey);
+    if (touched && now - touched < TOUCH_INTERVAL_MS) return;
+    touchedThisSession.set(sessionKey, now);
+    while (touchedThisSession.size > 256) touchedThisSession.delete(touchedThisSession.keys().next().value);
+    void (async () => {
+      if (!isCurrent()) return;
+      const writeScope = await aliasWriteScope(provider);
+      if (!isCurrent()) return;
+      const { adapter, kind } = await adapterFor(provider, row.old_path);
+      if (String((await adapter.describe?.())?.boundary || '') !== String(row.boundary || '') || !isCurrent()) return;
+      const id = aliasKey(row);
+      await updateShard({ adapter, kind, documentId: shardFor(row.old_path) }, (next, writeNow) => {
+        const stored = next.get(id);
+        if (!stored || usedWithin(stored, TOUCH_INTERVAL_MS, writeNow)) return null;
+        next.set(id, { ...stored, last_used_at: new Date(writeNow).toISOString() });
+        return new Set([id]);
+      }, writeScope);
+    })().catch(() => {});
   }
 
   async function record(provider, alias) {
@@ -199,7 +325,7 @@
   // body rewrites. The mapped child is the same object a rewritten path
   // reference would open; an expected child ID is enforced when supplied.
   async function resolveThroughFolder(provider, oldPath, context, options, depth) {
-    const { boundary, loadShard, sameScope, isCurrent } = context;
+    const { boundary, loadShard, sameScope, isCurrent, used } = context;
     const segments = oldPath.split('/');
     for (let length = segments.length - 1; length >= 1; length -= 1) {
       const ancestor = segments.slice(0, length).join('/');
@@ -208,7 +334,8 @@
       // A folder move committed in this tab whose alias row is still being
       // published counts as the same proof: its ID is located below.
       const pendingRows = root.MeldexCloudCopyOperationJournal?.pendingFolderAliasRows?.() || [];
-      const aliases = [...(Array.isArray(stored?.payload?.aliases) ? stored.payload.aliases : []), ...pendingRows];
+      const storedRows = Array.isArray(stored?.payload?.aliases) ? stored.payload.aliases : [];
+      const aliases = [...storedRows, ...pendingRows];
       const rows = aliases.filter(row => row.old_path === ancestor && row.is_folder === true
         && row.new_path && row.provider_id && String(row.boundary || '') === boundary);
       if (!rows.length) continue;
@@ -227,6 +354,8 @@
       if (!located || located === ancestor || !isCurrent()) return null;
       const { adapter: currentAdapter } = await adapterFor(provider, located);
       if (!sameScope(await currentAdapter.describe?.()) || !isCurrent()) return null;
+      const storedFolderRow = rows.filter(row => storedRows.includes(row)).at(-1);
+      if (storedFolderRow) used.push(storedFolderRow);
       const mapped = located + oldPath.slice(ancestor.length);
       const child = await statAliasPath(provider, mapped);
       if (!isCurrent()) return null;
@@ -254,7 +383,13 @@
     // the moved object's ID and the occupant is proven to be a different one.
     const occupant = await statAliasPath(provider, oldPath);
     if (occupant && (!expected || entryId(occupant) === expected)) return null;
-    const accept = result => (result && (!expected || result.providerId === expected) ? result : null);
+    // 案内に使った対応表の記録は、案内できた時だけ「使った日」を更新する
+    const used = [];
+    const accept = (result) => {
+      if (!result || (expected && result.providerId !== expected)) return null;
+      for (const row of used) noteAliasUsed(provider, row, isCurrent);
+      return result;
+    };
     const { adapter, kind } = await adapterFor(provider, oldPath);
     const sourceScope = await adapter.describe?.();
     const boundary = String(sourceScope?.boundary || '');
@@ -285,10 +420,11 @@
       if (!candidate) {
         // Only an old path with no file-level record may use a folder alias.
         return cursor === oldPath && !pending.identities.length
-          ? accept(await resolveThroughFolder(provider, oldPath, { boundary, loadShard, sameScope, isCurrent }, options, depth))
+          ? accept(await resolveThroughFolder(provider, oldPath, { boundary, loadShard, sameScope, isCurrent, used }, options, depth))
           : null;
       }
       providerId = candidate.provider_id;
+      if (!candidate.journal_verified) used.push(candidate);
       const kind = candidate.is_folder ? 'directory' : 'file';
       if (candidate.journal_verified) {
         const oldCurrent = await statAliasPath(provider, oldPath);
@@ -329,12 +465,23 @@
     const scope = await adapter.describe?.();
     const boundary = String(scope?.boundary || '');
     if (!boundary) throw new Error('Cloud alias storage scope is unavailable');
-    const stored = await adapter.load(kind, shardFor(oldPath));
+    const auth = typeof provider?._dropboxLocation === 'function' ? root.MeldexDropboxAuth : null;
+    const accountId = String((await auth?.getCurrentAccount?.(false))?.account_id || '');
+    const documentId = shardFor(oldPath);
+    // 対応表と移動の途中記録は互いの結果を使わない読み取り。1つずつ待たず同時に読む。
+    const pendingRead = journalCandidates(provider, oldPath, scope, { historical: true });
+    pendingRead.catch(() => {});
+    const stored = await adapter.load(kind, documentId, accountId ? { expectedAccountId: accountId } : undefined);
+    await rememberShardRead(adapter, documentId, accountId, stored);
     const aliases = Array.isArray(stored?.payload?.aliases) ? stored.payload.aliases : [];
     const isDifferent = row => row.old_path === oldPath && row.boundary === boundary
       && row.provider_id && row.provider_id !== providerId;
-    if (aliases.some(isDifferent)) return true;
-    const pending = await journalCandidates(provider, oldPath, scope, { historical: true });
+    if (aliases.some(isDifferent)) {
+      // 先に始めた記録の読み込みを残したまま戻らない（後の確認がその古い読み込みに相乗りしないように）
+      await pendingRead.catch(() => {});
+      return true;
+    }
+    const pending = await pendingRead;
     return pending.identities.some(id => id !== providerId);
   }
 

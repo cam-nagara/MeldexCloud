@@ -841,7 +841,7 @@
   // --- 個人設定（テーマなどの見た目）の保存先 ---------------------------------
   // デスクトップ版と同じ「その人自身のDropbox個人管理領域」を読み書きする。
   // どちらの環境から開いても同じ実体を見るため、片方で整えた見た目がもう片方にも届く。
-  const PERSONAL_PREFERENCE_DOCUMENTS = new Set(['icon-packs', 'theme-settings', 'shortcut-settings', 'topic-layout-templates', 'note-templates', 'board-templates', 'restore-point-policy', 'x-bookmarks-settings', 'quick-memo-tags', 'folder-navigation']);
+  const PERSONAL_PREFERENCE_DOCUMENTS = new Set(['icon-packs', 'theme-settings', 'shortcut-settings', 'topic-layout-templates', 'note-templates', 'board-templates', 'restore-point-policy', 'x-bookmarks-settings', 'quick-memo-tags', 'folder-navigation', 'reference-move-policy']);
   const SCOPED_PERSONAL_PREFERENCES = new Set(['quick-memo-tags', 'folder-navigation']);
   const WORKSPACE_PREFERENCE_DOCUMENTS = new Set(['restore-point-policy']);
 
@@ -941,6 +941,57 @@
     const record = await adapter.save(_personalPreferenceKind(), doc, payload, options);
     await _checkPersonalPreferenceScope(doc, scope);
     return { available: true, ok: true, revision: record?.revision || null, ...scope };
+  }
+
+  // M-026: 移動しても参照のパスを書き換えない設定（既定は無効）。個人設定 reference-move-policy を
+  // 両版が同じ実体として読む（デスクトップ版は meldex_reference_move_policy.py）。画面側は移動の判断の
+  // たびに通信しないよう値を覚え、古くなったら裏で読み直す。読めるまで・読めない時は無効
+  // （今までどおり書き換える）。設定画面で保存した時は set() で即座に反映する。
+  if (!window.MeldexReferenceIdPolicy) {
+    const POLICY_DOCUMENT = 'reference-move-policy';
+    const POLICY_MAX_AGE_MS = 60 * 1000;
+    let policyEnabled = false;
+    let policyLoadedAt = 0;
+    let policyLoading = null;
+    const policyFromPayload = payload => !!payload && typeof payload === 'object'
+      && payload.version === 1 && payload.keepByIdOnMove === true;
+    const policy = {
+      get enabled() {
+        if (Date.now() - policyLoadedAt > POLICY_MAX_AGE_MS) policy.refresh().catch(() => {});
+        return policyEnabled;
+      },
+      set(value) {
+        policyEnabled = value === true;
+        policyLoadedAt = Date.now();
+      },
+      fromPayload: policyFromPayload,
+      refresh() {
+        if (policyLoading) return policyLoading;
+        const fetcher = typeof window.apiFetch === 'function' ? window.apiFetch
+          : (typeof apiFetch === 'function' ? apiFetch : null); // eslint-disable-line no-undef
+        if (!fetcher) return Promise.resolve(policyEnabled);
+        // 読み直しに失敗しても、次の判断のたびに通信を繰り返さないよう時刻を進める。
+        policyLoadedAt = Date.now();
+        policyLoading = Promise.resolve()
+          .then(() => fetcher(`/personal-preferences/${POLICY_DOCUMENT}`, { silentError: true }))
+          .then(res => {
+            policyEnabled = !!(res && res.available && policyFromPayload(res.payload));
+            policyLoadedAt = Date.now();
+            return policyEnabled;
+          })
+          .catch(() => policyEnabled)
+          .finally(() => { policyLoading = null; });
+        return policyLoading;
+      },
+    };
+    window.MeldexReferenceIdPolicy = policy;
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && Date.now() - policyLoadedAt > POLICY_MAX_AGE_MS) {
+          policy.refresh().catch(() => {});
+        }
+      });
+    }
   }
 
   function _assertWorkspacePreferenceName(name) {
@@ -1505,6 +1556,44 @@
         result[key] = key ? _fnvFileId(_normalizePath(key)) : null;
       });
       return result;
+    }
+    // M-026: 参照の番号。デスクトップ版の /api/reference-ids/* と同じ形で答える。
+    // lookup は一覧・照会で覚えた番号だけを返す（fetch: true のときだけ、知らないパスを1件1回照会する）。
+    // resolve は 覚えた番号 → 番号で1回照会 → 書かれたパス の順。書かれたパスの実在はここでは確かめない
+    // （無いときの旧パス互換台帳・リンク切れ表示は、各経路の既存の開き方に任せる）。
+    if (pathname === '/reference-ids/lookup' && method === 'POST') {
+      const provider = await _requirePwaProvider('read');
+      const ids = {};
+      const paths = (Array.isArray(body?.paths) ? body.paths : []).slice(0, 5000).map((value) => String(value || ''));
+      const unknown = [];
+      paths.forEach((key) => {
+        const id = key ? window.MeldexReferenceIds?.knownIdForPath?.(provider, _normalizePath(key)) || '' : '';
+        ids[key] = id;
+        if (key && !id) unknown.push(key);
+      });
+      if (body?.fetch === true && typeof provider.getMetadata === 'function') {
+        for (let offset = 0; offset < unknown.length; offset += 6) {
+          await Promise.all(unknown.slice(offset, offset + 6).map(async (key) => {
+            try {
+              const meta = await provider.getMetadata(_normalizePath(key));
+              if (meta && window.MeldexReferenceIds?.isDropboxId?.(meta.id)) ids[key] = meta.id;
+            } catch (_) { /* 番号なしで作る（後で補う） */ }
+          }));
+        }
+      }
+      return { ids };
+    }
+    if (pathname === '/reference-ids/resolve' && method === 'POST') {
+      const provider = await _requirePwaProvider('read');
+      const refs = (Array.isArray(body?.refs) ? body.refs : []).slice(0, 5000);
+      const results = [];
+      for (let offset = 0; offset < refs.length; offset += 6) {
+        results.push(...await Promise.all(refs.slice(offset, offset + 6).map((ref) => {
+          const path = ref && ref.path ? _normalizePath(String(ref.path)) : '';
+          return window.MeldexReferenceIds.resolveReferencePath(provider, { id: ref?.id, path }, { kind: ref?.kind || '' });
+        })));
+      }
+      return { results };
     }
     if (pathname === '/version' && method === 'GET') {
       const semver = String(window.MeldexCloudRuntimeConfig?.version?.semver || window.MeldexReleaseConfig?.fallbackSemver || '0.5.x').replace(/^v/i, '').split(/\s+/)[0] || '0.5.x';

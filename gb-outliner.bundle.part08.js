@@ -1,3 +1,16 @@
+      pushExportItem('Word', '/export/note?path=' + encodeURIComponent(nodeData.path) + '&format=docx', '.docx', [['Wordファイル', '*.docx'], ['すべてのファイル', '*.*']]);
+    }
+    if (_expItems.length > 0) {
+      // エクスポートサブメニュー
+      const exportIconName = typeof uiTransferIconName === 'function' ? uiTransferIconName('export') : 'upload';
+      const expPanel = _outlinerCreateSubmenu('エクスポート');
+      _outlinerAppendSubmenu(menu, 'エクスポート', exportIconName, expPanel);
+      _expItems.forEach(ei => {
+        _outlinerAppendMenuItem(expPanel, {
+          label: ei.label,
+          action: async () => {
+          closeTreeContextMenu();
+          if (typeof MeldexExportSave === 'undefined' || typeof MeldexExportSave.saveUrl !== 'function') {
             showStatus('保存ダイアログを初期化できませんでした', true);
             return;
           }
@@ -885,16 +898,3 @@ function startTreeLabelEdit(labelEl, nodeData, onFinish) {
     e.stopPropagation();
     if (e.isComposing) return;
     if (e.key === 'Enter') { e.preventDefault(); input.blur(); }
-    if (e.key === 'Escape') { e.preventDefault(); input.value = old; input.blur(); }
-  });
-}
-
-// リネーム成功時の反映（通常成功時とタイムアウト事後確認成功時で共通）
-// 名前の変更の結果（保存先の相対パス）を、ツリーの行と同じ形（ソースフォルダの絶対パスから始まる形）にそろえる。
-// 名前の変更は同じフォルダの中の変更なので、元のパスの親に新しい名前を付ける。形がずれると、取り消し・やり直しの
-// 後にツリーの行のパスが更新されず、その行をクリックしても開かなくなっていた（2026-11-22 M-014 パネル担当の報告）。
-function _outlinerTreeFormPath(fromPath, responsePath) {
-  const from = String(fromPath || '');
-  const next = String(responsePath || '');
-  if (!next) return from;
-  const isAbs = value => /^(?:[a-z]:[\\/]|\/)/i.test(value);

@@ -259,9 +259,12 @@
           assignment_revision: randomId(),
         };
       };
-      if (!await managedJson.writeMovedAssignments?.(provider, normalizedEvents, update)) {
-        await writeMerged(provider, ASSIGNMENTS_FILE, update,
-          { version: 5, assignments: {}, auto_assignments: {} }, { skipUnchanged: true });
+      const fallbackStore = { version: 5, assignments: {}, auto_assignments: {} };
+      if (typeof managedJson.writeMovedAssignmentsOrMerged === 'function') {
+        // 割り当て索引の確認を1回にまとめた書き込み（索引を2回読まない）
+        await managedJson.writeMovedAssignmentsOrMerged(provider, normalizedEvents, update, fallbackStore, { skipUnchanged: true });
+      } else if (!await managedJson.writeMovedAssignments?.(provider, normalizedEvents, update)) {
+        await writeMerged(provider, ASSIGNMENTS_FILE, update, fallbackStore, { skipUnchanged: true });
       }
       const recorded = outcomes.filter(item => !item.noop);
       if (recorded.length) await persistEvents(provider, recorded);

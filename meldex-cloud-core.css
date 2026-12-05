@@ -11593,35 +11593,21 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   min-width: 16px;
   min-height: 16px;
 }
-/* チェックボックスと「…」は、カーソルを重ねた時ではなく選択した時に出す（2026-12-01 利用者要望）。何かを選んでいる間は
-   すべての項目にチェックボックスを出し、追加で選ぶ入口にする。出していない時は押せない（見えない所を押して選択が
-   変わらないように）。寸法は変えず、見せ方だけを切り替える。 */
-.fv-item.selected .fv-check { opacity: 1; }
-:is(#folder-grid, .gb-subpanel-folder-root).fv-has-selection .fv-item > .fv-check { opacity: 1; }
-:is(#folder-grid, .gb-subpanel-folder-root):not(.fv-has-selection) .fv-item:not(.selected) > .fv-check { visibility: hidden !important; pointer-events: none !important; }
-:is(#folder-grid, .gb-subpanel-folder-root) .fv-item:not(.selected) .fv-more-btn { visibility: hidden !important; pointer-events: none !important; }
-.fv-more-btn {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: var(--ui-h-xs, 22px);
-  height: var(--ui-h-xs, 22px);
-  padding: 0;
-  opacity: 0;
-  z-index: 11;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  color: var(--fv-item-fg, var(--fg));
-  background: color-mix(in srgb, var(--fv-item-bg, var(--bg2)) 86%, transparent);
-  border: 1px solid var(--border);
-  border-radius: var(--ui-radius-sm, 4px);
-  box-shadow: 0 1px 3px rgba(0,0,0,0.25);
-  transition: opacity 0.15s, background 0.15s;
+/* チェックボックスはカーソルを重ねている項目（キーボードでフォーカスした項目を含む）と、選択中の項目にだけ出す
+   （2026-12-05 利用者判断。2026-12-01の「選択時だけ・何か選んでいる間は全項目に出す」は履歴値）。
+   出していない時は押せない（見えない所を押して選択が変わらないように）。寸法は変えず、見せ方だけを切り替える。
+   項目右上のメニューボタン（.fv-more-btn）は2026-12-05に撤去した（項目のメニューは右クリック・長押しで開く）。
+   カーソルを重ねられない端末（タッチ操作）は従来どおり、何かを選んでいる間はすべての項目に出す（追加で選ぶ入口）。 */
+.fv-item.selected > .fv-check,
+.fv-item:focus-within > .fv-check { opacity: 1; }
+@media (hover: hover) {
+  .fv-item:hover > .fv-check { opacity: 1; }
+  :is(#folder-grid, .gb-subpanel-folder-root) .fv-item:not(.selected):not(:hover):not(:focus-within) > .fv-check { visibility: hidden !important; pointer-events: none !important; }
 }
-.fv-more-btn:hover { background: var(--fv-item-hover-bg, var(--bg3)); }
-.fv-item.selected .fv-more-btn { opacity: 1 !important; }
+@media not all and (hover: hover) {
+  :is(#folder-grid, .gb-subpanel-folder-root).fv-has-selection .fv-item > .fv-check { opacity: 1; }
+  :is(#folder-grid, .gb-subpanel-folder-root):not(.fv-has-selection) .fv-item:not(.selected):not(:focus-within) > .fv-check { visibility: hidden !important; pointer-events: none !important; }
+}
 .fv-lock-badge {
   position: absolute;
   right: 5px;
@@ -11782,8 +11768,10 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   margin-inline-end: 0.35em;
   color: var(--fg2);
 }
-.gb-dropbox-sync-icon[data-sync-status="offline"] { color: var(--green); }
-.gb-dropbox-sync-icon[data-sync-status="syncing"] { color: var(--accent); }
+.gb-dropbox-sync-icon[data-sync-status="offline"],
+.gb-dropbox-sync-icon[data-sync-status="local"] { color: var(--green, #2e9e44); }
+.gb-dropbox-sync-icon[data-sync-status="online"],
+.gb-dropbox-sync-icon[data-sync-status="syncing"] { color: var(--blue, #2b88d8); }
 .fv-item.fv-link-drop {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-selection-bg) 55%, transparent), inset 0 0 0 1px var(--accent);
@@ -12197,13 +12185,7 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   overflow-wrap: normal;
 }
 .list-layout.list-small-layout .fv-list-extra-meta { flex: 0 1 auto; flex-wrap: nowrap; overflow: hidden; line-height: inherit; }
-/* 行の中の小さなボタン・印は縦の中央に置き、行の高さに収める */
-.list-layout.list-small-layout .fv-item > .fv-more-btn {
-  top: 50%;
-  width: var(--ui-h-2xs, 18px);
-  height: var(--ui-h-2xs, 18px);
-  transform: translateY(-50%);
-}
+/* 行の中の小さな印は縦の中央に置き、行の高さに収める */
 .list-layout.list-small-layout .fv-item > .fv-lock-badge { top: 50%; bottom: auto; transform: translateY(-50%); }
 /* チェックボックスは左の余白に重ねる（サブパネルでも行の中に2段目を作らない） */
 .list-layout.list-small-layout .fv-item > .fv-check { position: absolute; top: 50%; left: 7px; transform: translateY(-50%); }
@@ -24459,11 +24441,12 @@ body[data-cloud-mobile-editing-ui="1"] .gb-production-task-create-dialog :is(
   --ui-toolbar-title-height: 30px;
   --ui-toolbar-title-font-size: var(--ui-font-16);
   --ui-toolbar-separator-height: 18px;
-  /* ツールバー左端のアプリアイコン（どのアプリかを見分ける目印。他のアイコン16pxより大きく出す） */
-  --ui-toolbar-app-icon-size: 24px;
-  --ui-toolbar-app-icon-box: 28px; /* 幅。高さはアイコンと同じ24pxで、帯の高さを押し広げない */
+  /* ツールバー左端のメインメニューボタン（2026-12-05: 通常サイズのハンバーガー。他のアイコンボタンと同じ22px正方・16px・通常の文字色。
+     旧「アクセント色の24pxアプリアイコン（28×24）」は履歴値） */
+  --ui-toolbar-app-icon-size: var(--ui-toolbar-icon-size);
+  --ui-toolbar-app-icon-box: var(--ui-toolbar-control-size);
   --ui-toolbar-app-icon-gap: var(--ui-space-2);
-  --ui-toolbar-app-icon-color: var(--ui-accent, var(--accent));
+  --ui-toolbar-app-icon-color: var(--ui-toolbar-fg);
   /* ファイル名直前のファイルアイコン（フォルダツリーと同じアイコン。クリックでアイコン選択） */
   /* 2026-11-24: ファイル名の文字と同じ大きさに見せる。Lucide等のアイコンは24の格子の外周2ずつが余白のため、
      描く大きさを文字の1.2倍にすると見える形が文字の大きさ（16px）と揃う（16px→19.2px）。 */
@@ -24851,7 +24834,7 @@ body[data-cloud-mobile-editing-ui="1"] .gb-production-task-create-dialog :is(
   flex: 0 0 var(--ui-toolbar-app-icon-box);
   width: var(--ui-toolbar-app-icon-box);
   min-width: var(--ui-toolbar-app-icon-box);
-  height: var(--ui-toolbar-app-icon-size);
+  height: var(--ui-toolbar-app-icon-box);
   margin: 0 var(--ui-toolbar-app-icon-gap) 0 0;
   padding: 0;
   color: var(--ui-toolbar-app-icon-color);
@@ -24870,13 +24853,13 @@ body[data-cloud-mobile-editing-ui="1"] .gb-production-task-create-dialog :is(
   vertical-align: 0 !important;
   flex: 0 0 auto;
 }
-/* メインメニューボタンとしてのアプリアイコン。寸法はアプリアイコンと同じ（28×24）で、
+/* メインメニューボタン。寸法は他のアイコンボタンと同じ（22×22、アイコン16px）で、
    ホバー・メニューを開いている間・フォーカスは背景・境界線・輪郭の色だけを変え、寸法と位置は変えない。
    既定のツールバー内ボタンの見た目（.gb-toolbar button）や旧☰の見た目（.tool-menu-btn）には従わない。 */
 .tb-app-icon.tb-main-menu-btn,
 .gb-toolbar .tb-app-icon.tb-main-menu-btn {
-  height: var(--ui-toolbar-app-icon-size);
-  min-height: var(--ui-toolbar-app-icon-size);
+  height: var(--ui-toolbar-app-icon-box);
+  min-height: var(--ui-toolbar-app-icon-box);
   padding: 0;
   background: transparent;
   border: 1px solid transparent;
@@ -24891,13 +24874,13 @@ body[data-cloud-mobile-editing-ui="1"] .gb-production-task-create-dialog :is(
 .gb-toolbar .tb-app-icon.tb-main-menu-btn:hover {
   background: var(--ui-hover-bg);
   border-color: var(--ui-border);
-  color: var(--ui-toolbar-app-icon-color);
+  color: var(--ui-hover-fg);
 }
 .tb-app-icon.tb-main-menu-btn[aria-expanded="true"],
 .gb-toolbar .tb-app-icon.tb-main-menu-btn[aria-expanded="true"] {
   background: var(--ui-control-active-bg, var(--ui-bg-control-active));
   border-color: var(--ui-accent);
-  color: var(--ui-toolbar-app-icon-color);
+  color: var(--ui-control-active-fg, var(--ui-fg-default));
 }
 .tb-app-icon.tb-main-menu-btn:focus-visible {
   outline: var(--ui-focus-width) solid var(--ui-accent);

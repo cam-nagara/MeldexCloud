@@ -164,6 +164,10 @@ async function _preloadRelationMapsForDb(dbPath, pivotData, ctx) {
   if (!dbPath) return;
   if (pivotData?.entities) _setRelationMapCache(dbPath, pivotData);
   const propTypes = getPropertyTypes(dbPath, ctx);
+  // M-026: 参照先シートの番号（relationDbId）を先に引く（覚えていれば照会しない）。移動後も今の場所を先読みする。
+  if (typeof _dbPrimeRelationTargetIds === 'function') {
+    try { await _dbPrimeRelationTargetIds(dbPath, propTypes); } catch { /* パスで読む */ }
+  }
   const targets = new Set();
   Object.values(propTypes || {}).forEach(ptc => {
     if (!ptc) return;

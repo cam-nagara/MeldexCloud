@@ -99,6 +99,8 @@
     const rewriter = window.GbDbSchemaMutation?.renameDependentRefs;
     if (typeof rewriter !== 'function') return [];
     const databases = await adapter.listDatabases();
+    // M-026: 名前を変えるシートの番号（分かる時だけ）。他のシートの列の参照先を番号で照合する。
+    const sourceDbId = typeof adapter.knownIdForPath === 'function' ? adapter.knownIdForPath(request.dbPath) || '' : '';
     const writes = [];
     for (const database of databases) {
       const dependentDbPath = adapter.normalize(database.path);
@@ -107,6 +109,7 @@
       if (!note.path) continue;
       const rewritten = rewriter(note.frontmatter, {
         sourceDbPath: request.dbPath,
+        sourceDbId,
         dependentDbPath,
         oldName: request.oldName,
         newName: request.newName,

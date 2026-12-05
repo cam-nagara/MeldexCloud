@@ -1947,11 +1947,12 @@
       : rawKind === 'scenario' ? 'scriptnote'
         : rawKind === 'form' ? 'form-app'
           : rawKind;
-    // Follow Meldex desktop rule: top-left main menu button always shows the active app's icon
+    // スマホの見出し（公式変種）は開いているアプリのアイコンを出す。デスクトップのメインメニューボタンは
+    // 2026-12-05から通常サイズのハンバーガーだが、見出し右上の「その他」もハンバーガー形のため、ここはアプリのアイコンのまま。
     if (typeof toolbarAppIconHtml === 'function') {
       try {
         const wrap = document.createElement('div');
-        wrap.innerHTML = toolbarAppIconHtml(appType);
+        wrap.innerHTML = toolbarAppIconHtml(appType, { menu: false });
         const btn = wrap.querySelector('.tb-app-icon');
         if (btn && btn.innerHTML.trim()) return btn.innerHTML;
       } catch {}

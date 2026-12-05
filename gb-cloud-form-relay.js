@@ -223,7 +223,11 @@ const MeldexCloudFormRelay = (() => {
         if (app.store.dirty || app.store.pending) return null;
         const prepared = await apiPost('/form-publication/prepare', { path: app.path });
         if (app.store !== store || app.path !== sourcePath || app.store.doc.publish !== cfg) return null;
-        app._update(doc => { doc.sheet.id = prepared.sheet_id; doc.sheet.path = prepared.sheet_path; }, { history: false });
+        app._update(doc => {
+          doc.sheet.id = prepared.sheet_id; doc.sheet.path = prepared.sheet_path;
+          // M-026: シートの番号（Dropboxの番号）が分かれば cloud_id にも書く（両版で先に使う番号）。
+          if (prepared.sheet_cloud_id) doc.sheet.cloud_id = prepared.sheet_cloud_id;
+        }, { history: false });
         if (!await app.flush()) throw new Error('回答先の識別番号を保存できません');
       }
       return await drain({ sourcePath, artifactPath: cfg.html_vault_path, channel: cfg.intake_channel,

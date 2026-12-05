@@ -471,19 +471,53 @@ class FormAppComponent extends ToolComponent {
     if (!source.path) return {};
     let path = source.path;
     const browserData = globalThis.MeldexExportSave?.isBrowserDataContext?.();
-    const identity = browserData ? source.cloud_id : source.id;
+    // M-026: シートは両版とも番号（sheet.cloud_id＝Dropboxの番号）を先に引く。sheet.id は端末ごとの値なので
+    // デスクトップ版の読み取りの互換だけに使う。Cloud版で番号から見つからない時は従来どおり開かない
+    // （同じパスの別のシートへ結び付けない）。
+    const referenceIds = globalThis.MeldexReferenceIds;
+    const cloudId = referenceIds?.isDropboxId?.(source.cloud_id) ? source.cloud_id : '';
+    let sheetCloudId = '';
+    if (cloudId) {
+      const kind = /\.mel-sheet$/i.test(source.path) ? 'file' : 'directory';
+      const resolved = await referenceIds.resolveRef({ id: cloudId, path: source.path, kind });
+      if (resolved && (resolved.via === 'id' || resolved.via === 'cache') && resolved.path) {
+        path = resolved.path;
+        sheetCloudId = cloudId;
+      } else if (browserData) throw new Error('シートの識別番号を確認できません');
+    }
+    const identity = sheetCloudId ? '' : (browserData ? source.cloud_id : source.id);
     if (identity) {
       const resolved = await apiFetch('/file-path?id=' + encodeURIComponent(identity) + '&hint=' + encodeURIComponent(source.path), { silentError: true, ...(foreground ? { foreground: true } : {}) });
       if (!resolved?.path) throw new Error('シートの識別番号を確認できません');
       path = resolved.path;
     }
     const readOptions = foreground ? { foreground: true } : undefined;
-    const [metadata, pivot, access] = await Promise.all([
+    const [metadata, pivot, access, knownCloudId] = await Promise.all([
       apiFetch('/db-metadata?path=' + encodeURIComponent(path), readOptions),
       apiFetch('/pivot?path=' + encodeURIComponent(path), readOptions),
       MeldexEntityDetail.resolveReadOnly(path, false),
+      // 番号の無いフォームは、開いたシートの番号を通信せずに引いておく（次に利用者が保存した時に書く）。
+      sheetCloudId || cloudId || typeof referenceIds?.lookupId !== 'function' ? sheetCloudId : referenceIds.lookupId(path),
     ]);
-    return { dbPath: path, dbMetadata: metadata, pivotData: pivot, readOnly: !!access.readOnly };
+    // フォームの中のリレーション列も、参照先シートを番号で先に引く（覚えていれば照会しない）。
+    if (metadata?.property_types && typeof _dbPrimeRelationTargetIds === 'function') {
+      await _dbPrimeRelationTargetIds(path, metadata.property_types).catch(() => 0);
+    }
+    return { dbPath: path, dbMetadata: metadata, pivotData: pivot, readOnly: !!access.readOnly,
+      sheetCloudId: referenceIds?.isDropboxId?.(knownCloudId) ? knownCloudId : '' };
+  }
+  // M-026: 番号で分かったシートの今の場所と番号（cloud_id）を、定義のメモリ上だけへ写す。
+  // 保存も「変更あり」の印も付けない。次に利用者が定義を保存した時に今のパスと番号が書き込まれる。
+  _adoptResolvedSheet(source, dbPath, sheetCloudId) {
+    const store = this.store;
+    if (!store || this.definitionReadOnly || store.doc.sheet !== source || !dbPath) return;
+    const cloudId = source.cloud_id || sheetCloudId || '';
+    const path = sheetCloudId && sheetCloudId === source.cloud_id ? dbPath : source.path;
+    if (path === source.path && (source.cloud_id || '') === cloudId) return;
+    const doc = MeldexFormDocument.clone(store.doc);
+    doc.sheet.path = path;
+    if (cloudId) doc.sheet.cloud_id = cloudId;
+    store.doc = doc;
   }
   async _loadSheet(copyOpen, { preserveContextUntilReady = false, openRead = null, foreground = false } = {}) {
     this.sheetError = '';
@@ -510,7 +544,9 @@ class FormAppComponent extends ToolComponent {
         data = result.data;
       } else data = await this._readSheet(source, { foreground });
       if (!current()) return;
-      Object.assign(ctx, data, { readOnly: !!data.readOnly || this._embeddedReadOnly === true });
+      const { sheetCloudId, ...sheetData } = data || {};
+      Object.assign(ctx, sheetData, { readOnly: !!data.readOnly || this._embeddedReadOnly === true });
+      this._adoptResolvedSheet(source, data.dbPath, sheetCloudId);
       if (typeof _stampPivotValueEntityPaths === 'function') _stampPivotValueEntityPaths(data.dbPath, data.pivotData);
     } catch (error) { if (current()) this.sheetError = '参照先シートを開けません: ' + (error.userMessage || error.message); }
     finally { if (preserveContextUntilReady && current()) activate(); }
@@ -574,10 +610,16 @@ class FormAppComponent extends ToolComponent {
     controls.forEach(([control]) => { control.disabled = true; });
     this.surface.inert = true;
     try {
-      const id = path ? await apiFetch('/file-id?path=' + encodeURIComponent(path), { silentError: true }).catch(() => null) : null;
+      // M-026: シートの番号（Dropboxの番号）は両版で sheet.cloud_id に書く（分かる時だけ）。sheet.id は端末ごとの値。
+      const lookupCloudId = globalThis.MeldexReferenceIds?.lookupId;
+      const [id, cloudId] = path ? await Promise.all([
+        apiFetch('/file-id?path=' + encodeURIComponent(path), { silentError: true }).catch(() => null),
+        typeof lookupCloudId === 'function' ? Promise.resolve(lookupCloudId(path)).catch(() => '') : '',
+      ]) : [null, ''];
       if (!current()) return;
       this._update(doc => {
         doc.sheet = { path, id: id?.file_id || '' };
+        if (globalThis.MeldexReferenceIds?.isDropboxId?.(cloudId)) doc.sheet.cloud_id = cloudId;
         if (doc.publish?.form_submit_enabled) doc.publish = { ...doc.publish, form_submit_enabled: false,
           form_submit_token: crypto.randomUUID().replace(/-/g, '') };
       });

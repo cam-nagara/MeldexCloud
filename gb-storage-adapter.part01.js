@@ -754,6 +754,9 @@
     constructor() {
       this.rootHandle = null;
       this._metaCache = new Map();
+      // M-026: Dropboxの番号 → 一覧・照会で覚えたパス。引くときは _metaCache の同じパスの番号と照合する
+      // （消えた・移動した記録は照合で外れる）ので、ここを個別に消す必要はない。
+      this._idPathIndex = new Map();
       this._metaCheckedAt = new Map();
       this._fileCache = new Map();
       this._fileDownloadInFlight = new Map();
@@ -911,8 +914,24 @@
         && typeof meta.rev === 'string' && meta.rev
         ? { ...meta, '.tag': 'file' } : meta;
       this._metaCache.set(path, cached || null);
+      if (cached && typeof cached.id === 'string' && /^id:[A-Za-z0-9_-]+$/.test(cached.id)) this._idPathIndex.set(cached.id, path);
       this._metaCheckedAt.set(path, { at: Date.now(), location: JSON.stringify(this._dropboxLocation(path)) });
       _rememberDropboxAccessEntry(path, cached);
+    }
+
+    // M-026: 通信せずに分かる範囲の番号とパス（一覧・照会・保存の応答で覚えたもの）。分からなければ空。
+    knownIdForPath(relativePath) {
+      const meta = this._metaCache.get(_normalizeRelativePath(relativePath));
+      const id = meta && typeof meta.id === 'string' ? meta.id : '';
+      return /^id:[A-Za-z0-9_-]+$/.test(id) ? id : '';
+    }
+
+    knownPathForId(id) {
+      if (!/^id:[A-Za-z0-9_-]+$/.test(String(id || ''))) return null;
+      const path = this._idPathIndex.get(id);
+      if (path == null) return null;
+      const meta = this._metaCache.get(path);
+      return meta && meta.id === id ? path : null;
     }
 
     _fileCacheMetaKey(meta) {
@@ -1606,18 +1625,39 @@
         payload = await start();
       }
       const cursors = new Set();
+      // 配下をまとめた一覧の続き（前回からの変更分）は、Dropboxの決まりどおりに当てる。フォルダの削除・移動は
+      // 「そのフォルダの削除」1件だけで届き、配下は届かないので、配下もここで消す（移動先の配下は別に届く）。
+      // 以前はフォルダが絡む変更が1件でもあると全件（実利用で約3万6千件・70ページ超）を取り直しており、
+      // 移動のたびに数十秒の通信待ちが積み上がっていた（2026-12-05 利用者の報告）。
+      const removedTrees = recursive && before ? new Set() : null;
+      const removeTree = key => {
+        const prefix = key + '/';
+        let removed = false;
+        for (const child of entries.keys()) {
+          if (!child.startsWith(prefix)) continue;
+          entries.delete(child);
+          removed = true;
+          if (delta) delta.set(child, { '.tag': 'deleted', path_lower: child });
+        }
+        if (removed) removedTrees.add(key);
+      };
       while (true) {
         if (!Array.isArray(payload?.entries)) throw new Error('Dropboxの一覧応答が不完全です');
         if (!entries && payload.entries.length) entries = baseline();
-        // A folder replacement or move can change the paths of its descendants.
-        // Obtain a complete baseline before relying on the old descendants.
-        if (recursive && before && payload.entries.some(entry => entry['.tag'] === 'folder'
-            || (entry['.tag'] === 'deleted' && entries.get(entry.path_lower)?.['.tag'] !== 'file'))) {
-          return this._readFolderEntries(location, null, undefined, true, maxEntries, false, queueOptions);
-        }
         for (const entry of payload.entries) {
           const key = entry.path_lower || String(entry.path_display || '').toLowerCase();
           if (!key) continue;
+          if (removedTrees) {
+            const old = entries.get(key);
+            // 判断できない形（大文字小文字だけのフォルダ名の変更、配下ごと消したフォルダの同じ場所への作り直し）だけは、
+            // 古い配下の扱いが決まらないので全件を取り直す。どちらもまれ。
+            if (entry['.tag'] === 'folder' && (removedTrees.has(key) || (old?.['.tag'] === 'folder'
+                && entry.path_display && old.path_display && old.path_display !== entry.path_display))) {
+              return this._readFolderEntries(location, null, undefined, true, maxEntries, false, queueOptions);
+            }
+            // フォルダが消えた、またはファイルに置き換わった時は、その配下も消す
+            if (old?.['.tag'] === 'folder' && (entry['.tag'] === 'deleted' || entry['.tag'] === 'file')) removeTree(key);
+          }
           if (entry['.tag'] === 'deleted') entries.delete(key);
           if (entry['.tag'] === 'file' || entry['.tag'] === 'folder') entries.set(key, { ...entry, path_lower: key });
           if (delta) {
@@ -1644,7 +1684,21 @@
       return scope ? JSON.stringify(['references-v1', scope, location.namespaceKind, location.path.toLowerCase()]) : '';
     }
 
-    async listReferenceFiles(relativePath, { maxEntries, maxPathBytes, fromCursor, priority = 3, signal } = {}) {
+    // 同じ範囲の一覧は1本ずつ通す。同時に来た2本目は、1本目が取った一覧の続き（変更分）だけを読む。
+    // 以前はリンク辞書・端末内ナレッジ・参照の照合が同時に全件を別々に取り、通信が倍以上に膨らんでいた
+    // （2026-12-05 利用者の報告: 1件の移動の間に同じ全件一覧を2本並行で取得）。
+    async listReferenceFiles(relativePath, options = {}) {
+      const normalized = _normalizeRelativePath(relativePath);
+      const key = await this.referenceCatalogKey(normalized, this._dropboxLocation(normalized));
+      if (!key) return this._listReferenceFilesNow(relativePath, options);
+      const tails = this._referenceListingTails || (this._referenceListingTails = new Map());
+      const run = (tails.get(key) || Promise.resolve()).then(() => this._listReferenceFilesNow(relativePath, options));
+      const tail = run.then(() => {}, () => {});
+      tails.set(key, tail);
+      try { return await run; } finally { if (tails.get(key) === tail) tails.delete(key); }
+    }
+
+    async _listReferenceFilesNow(relativePath, { maxEntries, maxPathBytes, fromCursor, priority = 3, signal } = {}) {
       const normalized = _normalizeRelativePath(relativePath);
       const location = this._dropboxLocation(normalized);
       const generation = this._folderSnapshotGeneration;

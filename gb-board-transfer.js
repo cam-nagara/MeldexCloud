@@ -155,13 +155,33 @@
     return spec;
   }
 
+  // M-026: 運ぶパスと番号の記録のパスが同じ時だけ、その番号を添える（ずれた記録は持ち込まない）。
+  function trustedRef(record, path) {
+    if (!path || typeof bdRefTrusted !== 'function') return null;
+    const trusted = bdRefTrusted(record, path);
+    return trusted ? { id: trusted.id, path: trusted.path } : null;
+  }
+
   function specFromMeldexItem(item) {
     const path = normalizePath(item?.path);
     if (!path) return null;
     const label = String(item?.name || item?.label || filename(path) || path);
     const type = String(item?.type || item?.linkType || '').trim();
-    if (type === 'image' || IMAGE_EXT.test(path)) return imageSpec(path, label);
-    return linkSpec(path, label, type);
+    const spec = type === 'image' || IMAGE_EXT.test(path)
+      ? imageSpec(path, label)
+      : linkSpec(path, label, type);
+    const ref = trustedRef(item?.ref, path);
+    if (ref) spec.ref = ref;
+    return spec;
+  }
+
+  // M-026: 貼り付けるカードへ番号を付ける。画像の値のパスが番号の記録と同じ時だけ画像側にも付ける。
+  function attachSpecRef(options, spec) {
+    if (!spec?.ref) return options;
+    options.linkRef = { ...spec.ref };
+    const imagePath = options.img && typeof bdRefImagePath === 'function' ? bdRefImagePath(options.img) : '';
+    if (imagePath && imagePath === spec.ref.path) options.imgRef = { ...spec.ref };
+    return options;
   }
 
   function parseMeldexNodes(raw) {
@@ -330,6 +350,7 @@
       if (spec.path) {
         options.link = spec.path;
         options.imageSourcePath = spec.path;
+        attachSpecRef(options, spec);
       } else {
         options.text = spec.label || '';
       }
@@ -344,6 +365,7 @@
         w: spec.preview ? 240 : 210,
       };
       if (spec.preview) options.img = spec.preview;
+      attachSpecRef(options, spec);
       return typeof bdCreateNodeWithStyle === 'function'
         ? bdCreateNodeWithStyle(spec.label || filename(spec.path), x, y, options)
         : bdNode(spec.label || filename(spec.path), x, y, options.w, 0, options);
@@ -617,6 +639,7 @@
         const path = normalizePath(node?.link || node?.imageSourcePath || '');
         if (path) return specFromMeldexItem({
           path, name: node?.text || filename(path), type: node?.linkType || (node?.img ? 'image' : 'file'),
+          ref: trustedRef(node?.linkRef, path) || trustedRef(node?.imgRef, path),
         });
         const text = String(node?.text || '').trim();
         return text ? { kind: 'text', text, label: text } : null;
@@ -647,7 +670,8 @@
           name: spec.label || filename(spec.path),
           type,
         });
-        return specFromMeldexItem(preserved);
+        // 取り込み後も同じパスの時だけ番号を引き継ぐ（コピー先へ移った時は記録のパスと合わず外れる）。
+        return specFromMeldexItem(spec.ref && preserved ? { ...preserved, ref: spec.ref } : preserved);
       }));
     }
     if (meldexNodes.length) {

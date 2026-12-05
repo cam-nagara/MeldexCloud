@@ -894,6 +894,15 @@
   const _cloudMoveJournalDocumentId = 'cloud-file-moves';
   const _CLOUD_MOVE_OPERATION = 'cloud-file-move';
   const _moveAliasJournalReads = new WeakMap();
+  // 移動の後処理は、自分の記録を読んだ直後（同じ参照更新の順番待ちの中）に、旧パスへ別のファイルの
+  // 移動が記録されていないかを同じ記録で確かめる。この画面で誰も記録を書き換えておらず、保存先も
+  // アカウントも変わっていない数秒の間だけ、その読んだ内容で確かめる（同じ記録を続けて読み直さない）。
+  // 他の端末がその数秒に書いた記録は、読み直しても読む時刻がわずかにずれるだけで同じく取りこぼし得る。
+  // 移動の確定前の場所確認と、版を条件にした保存がそれを止める。
+  const _RECENT_MOVE_JOURNAL_MS = 10000;
+  const _recentMoveJournalReads = new WeakMap();
+  let _moveJournalWrites = 0;
+  let _moveJournalWritesInFlight = 0;
 
   // Moves whose path updates wait for the recovery worker, as seen by this tab
   // (its own deferred responses and the worker's pending listing). Readers use
@@ -1039,7 +1048,10 @@
       // below: an account/workspace switch during hashing must still abort.
       const scope = expectedScope || await _cloudJournalScope(provider, operation);
       _journalWriteEpoch += 1;
+      _moveJournalWrites += 1;
+      _moveJournalWritesInFlight += 1;
       _moveAliasJournalReads.delete(provider);
+      _recentMoveJournalReads.delete(provider);
       try {
         return await _writeManagementPayload(provider, _cloudMoveJournalKind(), _cloudMoveJournalDocumentId, async current => {
           if (scope !== await _cloudJournalScope(provider, operation)) throw new Error('Cloud移動の保存先が変わりました');
@@ -1049,7 +1061,10 @@
           return { version: 1, outliner_operations: records };
         }, 5, writeSession || {});
       } finally {
+        _moveJournalWritesInFlight -= 1;
+        _moveJournalWrites += 1;
         _moveAliasJournalReads.delete(provider);
+        _recentMoveJournalReads.delete(provider);
       }
     }
     if (!writeSession) {
@@ -1190,10 +1205,35 @@
   async function _findCloudCopyOperation(provider, operationId, operation) {
     const scope = await _cloudJournalScope(provider, operation);
     if (!scope) throw new Error('Cloudファイル操作の保存境界を識別できません');
+    const moveRead = operation === _CLOUD_MOVE_OPERATION;
+    const writesBefore = _moveJournalWrites;
+    const generation = provider._folderSnapshotGeneration;
+    const account = moveRead ? await _currentJournalAccount() : '';
     const state = await _readCloudCopyJournal(provider, operation);
+    // 読む間にこの画面の誰も移動の記録を書かなかった時だけ、続く旧パスの確認で使えるよう覚える
+    if (moveRead && writesBefore === _moveJournalWrites && _moveJournalWritesInFlight === 0
+        && generation === provider._folderSnapshotGeneration) {
+      _recentMoveJournalReads.set(provider, { scope, generation, account, writes: writesBefore, at: Date.now(), state });
+    }
     const record = _normalizeCloudJournalOperations(state.outliner_operations, operation)
       .find(row => row.operation_id === operationId && row.operation === operation && row.scope_id === scope);
     return record ? structuredClone(record) : null;
+  }
+
+  async function _currentJournalAccount() {
+    return String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
+  }
+
+  function _recentMoveJournalState(provider, scope, generation, account) {
+    const recent = _recentMoveJournalReads.get(provider);
+    if (!recent) return null;
+    if (recent.scope !== scope || recent.generation !== generation || recent.account !== account
+        || recent.writes !== _moveJournalWrites || _moveJournalWritesInFlight !== 0
+        || Date.now() - recent.at > _RECENT_MOVE_JOURNAL_MS) {
+      _recentMoveJournalReads.delete(provider);
+      return null;
+    }
+    return recent.state;
   }
 
   async function _findCloudMoveAliasIntents(provider, sourcePath, aliasScope) {
@@ -1201,18 +1241,21 @@
     const scope = await _cloudJournalScope(provider, operation);
     if (!scope) throw new Error('Cloud移動の保存境界を識別できません');
     const generation = provider._folderSnapshotGeneration;
-    const currentAccount = async () => String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
+    const currentAccount = _currentJournalAccount;
     const account = await currentAccount();
-    let flight = _moveAliasJournalReads.get(provider);
-    if (flight?.scope !== scope || flight.generation !== generation || flight.account !== account) {
-      // 旧パスを並行確認する間だけ同じ台帳読込を使う。完了した版は保持しない。
-      flight = { scope, generation, account, pending: _readCloudCopyJournal(provider, operation) };
-      _moveAliasJournalReads.set(provider, flight);
-    }
-    let state;
-    try { state = await flight.pending; }
-    finally {
-      if (_moveAliasJournalReads.get(provider) === flight) _moveAliasJournalReads.delete(provider);
+    // 同じ後処理が直前に読んだ記録（読む間に書き換え無し・数秒以内）があれば、それで確かめる
+    let state = _recentMoveJournalState(provider, scope, generation, account);
+    if (!state) {
+      let flight = _moveAliasJournalReads.get(provider);
+      if (flight?.scope !== scope || flight.generation !== generation || flight.account !== account) {
+        // 旧パスを並行確認する間だけ同じ台帳読込を使う。完了した版は保持しない。
+        flight = { scope, generation, account, pending: _readCloudCopyJournal(provider, operation) };
+        _moveAliasJournalReads.set(provider, flight);
+      }
+      try { state = await flight.pending; }
+      finally {
+        if (_moveAliasJournalReads.get(provider) === flight) _moveAliasJournalReads.delete(provider);
+      }
     }
     if (scope !== await _cloudJournalScope(provider, operation) || account !== await currentAccount()
         || generation !== provider._folderSnapshotGeneration) {
@@ -5938,7 +5981,8 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
             const doc = JSON.parse(await provider.readText(item.path));
             if (doc.meldex?.topic_attachment === true) continue;
             if (doc.fileType !== 'meldex-form' || doc.schema_version !== 1 || !doc.sheet?.path) continue;
-            const sheetPath = _normalizeFolderPath(doc.sheet.path);
+            // M-026: シートの番号（sheet.cloud_id）を先に引く（覚えた番号だけ・通信0回）。無ければ sheet.path
+            const sheetPath = _normalizeFolderPath(window.MeldexReferenceIds?.knownPathForId?.(provider, doc.sheet.cloud_id) || doc.sheet.path);
             const handle = await _resolveEntryHandle(provider, sheetPath);
             if (!handle) continue;
             const child = await _buildBrowseItem(provider, sheetPath, handle, { allFiles, detail, signal, classifyDirectories: true });
@@ -8145,53 +8189,71 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       const alias = window.MeldexCloudPathAlias;
       const workspaceGeneration = provider._folderSnapshotGeneration;
       const locate = () => provider.resolveFileIdentity(providerId, destination, { kind });
+      // 移動元が空いたかの確認は、今の場所の確認と互いの結果を使わない。待ち合わせず同時に問い合わせる。
+      const sourceNow = statMovePath(provider, source);
+      sourceNow?.catch?.(() => {});
       const currentPath = _normalizeFolderPath(await locate());
       if (!currentPath || await alias.scopeForMove(provider, source, currentPath) !== scope) throw changedMoveLocation();
       const mappings = [];
       for (const path of new Set([source, destination])) {
-        if (path === currentPath || await statMovePath(provider, path)) continue;
+        if (path === currentPath || await (path === source ? sourceNow : statMovePath(provider, path))) continue;
         if (await alias.hasDifferentIdentity(provider, path, providerId)) continue;
         mappings.push({ oldPath: path, newPath: currentPath, isFolder: kind === 'directory' });
       }
-      const verifyMoveLocation = async () => {
-        if (workspaceGeneration !== provider._folderSnapshotGeneration
-            || _normalizeFolderPath(await locate()) !== currentPath) throw changedMoveLocation();
-        for (const { oldPath } of mappings) {
-          if (await statMovePath(provider, oldPath)) throw changedMoveLocation();
-        }
+      // 保存先の切り替えだけは通信なしで確かめられる。直前に場所を確かめた直後で、間に書き換えが無い時に使う。
+      const checkWorkspace = () => {
         if (workspaceGeneration !== provider._folderSnapshotGeneration) throw changedMoveLocation();
       };
-      return { selected, mappings, verify: verifyMoveLocation };
+      // 今の場所と旧パスが空いていることは、どちらも同じ時点の確認で足りる。1つずつ待たず同時に問い合わせる。
+      const verifyMoveLocation = async () => {
+        checkWorkspace();
+        const [located, ...occupied] = await Promise.all([
+          locate(), ...mappings.map(({ oldPath }) => statMovePath(provider, oldPath)),
+        ]);
+        if (_normalizeFolderPath(located) !== currentPath || occupied.some(Boolean)) throw changedMoveLocation();
+        checkWorkspace();
+      };
+      return { selected, mappings, verify: verifyMoveLocation, checkWorkspace };
     }
 
     // A single same-scope text move can return as soon as Dropbox confirms the
     // physical move. Its remaining path updates run here, bound to the file's
     // current location: an immediate Undo/Redo maps every endpoint of this
     // operation to wherever the provider identity is now, so retries converge.
-    async function runDeferredMoveAftercare(provider, plan) {
+    async function runDeferredMoveAftercare(provider, plan, { verified = false, aliasesVerifyAfter = false } = {}) {
       const providerId = String(plan.selected.intent.provider_id || '');
       const operationId = plan.selected.operation_id;
-      await plan.verify();
+      // 計画を作った時に場所を確かめたばかりで、まだ何も書き換えていなければ、同じ確認を繰り返さない
+      // （以前は1回の後処理で同じファイルの場所を最大5回確かめ、Dropboxでは1回ごとに約1秒待っていた）。
+      if (verified) plan.checkWorkspace();
+      else await plan.verify();
       for (const { oldPath, newPath } of plan.mappings) {
         const failures = [];
         const event = { action: 'move', oldPath, newPath, isFolder: false };
-        await _runPostMutationStep(failures, 'version-history', () =>
-          _relocateVersionHistory(provider, oldPath, newPath, false, { providerId }));
-        await _runPostMutationStep(failures, 'csv-sidecars', () =>
-          _relocateCsvSidecars(provider, oldPath, newPath, false, false, { recovering: true }));
-        await _runPostMutationStep(failures, 'stored-paths', () => (typeof _rewriteStoredPathsForProvider === 'function'
-          ? _rewriteStoredPathsForProvider(provider, oldPath, newPath, false)
-          : Promise.resolve(_rewriteStoredPaths(oldPath, newPath, false))));
-        await _runPathMutationHooksSafe({ ...event, providerId, operationId }, failures);
-        await _runPostMutationStep(failures, 'annotations', () =>
-          _updateAnnotationsForPathMutation(provider, event));
+        // 版の履歴・CSVの付随ファイル・保存したパス・ロック等の保護情報とタグ・アノテートは、それぞれ別の
+        // 管理データを書き換え、互いの結果を使わない。順番に1つずつ待たず同時に行う（Dropboxの往復を重ねない）。
+        await Promise.all([
+          _runPostMutationStep(failures, 'version-history', () =>
+            _relocateVersionHistory(provider, oldPath, newPath, false, { providerId })),
+          _runPostMutationStep(failures, 'csv-sidecars', () =>
+            _relocateCsvSidecars(provider, oldPath, newPath, false, false, { recovering: true })),
+          _runPostMutationStep(failures, 'stored-paths', () => (typeof _rewriteStoredPathsForProvider === 'function'
+            ? _rewriteStoredPathsForProvider(provider, oldPath, newPath, false)
+            : Promise.resolve(_rewriteStoredPaths(oldPath, newPath, false)))),
+          _runPathMutationHooksSafe({ ...event, providerId, operationId }, failures),
+          _runPostMutationStep(failures, 'annotations', () =>
+            _updateAnnotationsForPathMutation(provider, event)),
+        ]);
         if (failures.length) {
           throw Object.assign(new Error('移動後の関連データを更新できませんでした'), {
             status: 409, meldexCode: 'move_aftercare_incomplete', warnings: failures,
           });
         }
       }
-      await plan.verify();
+      // 続けて旧パスの対応表を書く時は、その記録の直前に新しい場所の中身と旧パスが空いていることを
+      // 改めて確かめる。同じ確認をここで重ねない（保存先の切り替えだけは通信なしで確かめる）。
+      if (aliasesVerifyAfter) plan.checkWorkspace();
+      else await plan.verify();
     }
 
     // Lock and protection hooks write independent management documents. On
@@ -8246,12 +8308,30 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           if (plan.selected.intent.alias_publication_pending === true) aliases.set(key, { ...mapping, providerId });
         }
       }
+      // 計画を作る時に、全件の今の場所と旧パスが空いていることを確かめたばかり（まだ何も書き換えていない）。
+      let verifiedSinceWrite = true;
+      // 旧パスの対応表は、記録する直前に旧パスが空いていて新しい場所に同じファイルがあることを1件ずつ確かめる。
+      // 1件の移動で全ての旧パスを記録する時は、それが後処理の後の場所確認を兼ねる。
+      const aliasesCoverPlan = plans.length === 1 && plans[0].mappings.length > 0
+        && plans[0].mappings.every(mapping => aliases.has(mapping.oldPath.toLowerCase()));
+      let aliasesVerifyLocation = false;
       if (!group && plans[0].selected.intent.aftercare_deferred === true) {
-        await runDeferredMoveAftercare(provider, plans[0]);
+        await runDeferredMoveAftercare(provider, plans[0], { verified: plans.length === 1, aliasesVerifyAfter: aliasesCoverPlan });
+        // 後処理は書き換えの後に場所を確かめ直してから戻る（対応表の記録が確かめる時を除く）
+        verifiedSinceWrite = plans.length === 1 && !aliasesCoverPlan;
+        aliasesVerifyLocation = aliasesCoverPlan;
       }
       if (aliases.size) {
-        await verifyMovePlans(plans);
-        const published = await window.MeldexCloudPathAlias.recordBatch(provider, [...aliases.values()]);
+        if (verifiedSinceWrite || aliasesVerifyLocation) plans.forEach(plan => plan.checkWorkspace());
+        else await verifyMovePlans(plans);
+        let published;
+        try {
+          published = await window.MeldexCloudPathAlias.recordBatch(provider, [...aliases.values()]);
+        } catch (error) {
+          // 後処理の間にファイルが別の場所へ動いた時は、以前と同じ「移動先が変更された」として扱う
+          if (aliasesVerifyLocation && error?.meldexCode === 'alias_identity_unproven') throw changedMoveLocation();
+          throw error;
+        }
         if (published?.count !== aliases.size) throw changedMoveLocation();
       }
       const verifyMoveLocation = paths => {

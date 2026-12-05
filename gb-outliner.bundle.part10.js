@@ -1,3 +1,16 @@
+    if (!tracking) return;
+    const distance = Math.max(Math.abs(e.clientX - startClientX), Math.abs(e.clientY - startClientY));
+    if (!active && distance < LASSO_DRAG_THRESHOLD) return;
+    beginLasso(e);
+    const rect = _outlinerLassoRectForEvent(e);
+    const { left, top, width, height } = rect;
+    box.style.left = left + 'px';
+    box.style.top = top + 'px';
+    box.style.width = width + 'px';
+    box.style.height = height + 'px';
+    updateSelection(rect);
+    e.preventDefault();
+  });
   scroller.addEventListener('pointerup', endLasso);
   scroller.addEventListener('pointercancel', endLasso);
 })();

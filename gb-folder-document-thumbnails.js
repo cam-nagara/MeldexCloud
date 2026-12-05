@@ -6,6 +6,15 @@
     'scriptnote', 'scenario', 'form-app', 'map', 'chat', 'timer', 'csv']);
   const maxBytes = 8 * 1024 * 1024;
   let queue;
+  // 見本の取得結果を覚えておく。移動・貼り付けのたびにパネルを描き直しても、変わっていないカードを
+  // Dropboxから取り直さない（以前は描き直すたびに全カードの見本を読み直し、移動を続けるほど通信が
+  // 積み上がっていた: 2026-12-05 利用者の報告）。書き込み・移動・外部変更の通知で該当カードだけ捨てる。
+  const sourceCache = new Map();
+  const sourceInflight = new Map();
+  const CACHE_LIMIT = 400;
+  const CACHE_MAX_CHARS = 256 * 1024;
+  // 版の手掛かり（更新日時・大きさ）が無いもの（シートのフォルダ等）は、外部の変更に備えて一定時間で取り直す。
+  const UNVERSIONED_TTL_MS = 10 * 60 * 1000;
 
   function documentType(item) {
     if (/\.(?:mel-timer|timer\.json)$/i.test(item?.path || '')) return 'timer';
@@ -217,11 +226,90 @@
     return apiFetch('/file?path=' + path + excerptQuery, opts);
   }
 
+  function pathKey(value) {
+    return String(value || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+  }
+
+  // 保存先の相対パスと絶対パスが混ざるため、片方がもう片方の末尾に当たる時も同じ場所とみなす。
+  function samePath(a, b) {
+    return a === b || (!!a && !!b && (a.endsWith('/' + b) || b.endsWith('/' + a)));
+  }
+
+  function insidePath(child, parent) {
+    if (!child || !parent || child === parent) return false;
+    if (child.startsWith(parent + '/') || child.includes('/' + parent + '/')) return true;
+    // 中身が相対パス・入れ物が絶対パスの組み合わせ
+    for (let index = child.indexOf('/'); index > 0; index = child.indexOf('/', index + 1)) {
+      if (parent.endsWith('/' + child.slice(0, index))) return true;
+    }
+    return false;
+  }
+
+  function cacheKey(item) {
+    const versioned = item.modified != null && item.modified !== '' && item.size != null && item.size !== '';
+    const key = JSON.stringify([pathKey(item.path), documentType(item), item.provider_id || '',
+      versioned ? String(item.modified) : '', versioned ? String(item.size) : '']);
+    return { key, versioned };
+  }
+
+  function cachedSource(item) {
+    const { key, versioned } = cacheKey(item);
+    const hit = sourceCache.get(key);
+    if (!hit) return { key, versioned, hit: null };
+    if (!versioned && Date.now() - hit.at > UNVERSIONED_TTL_MS) {
+      sourceCache.delete(key);
+      return { key, versioned, hit: null };
+    }
+    return { key, versioned, hit };
+  }
+
+  function remember(key, path, source) {
+    const raw = typeof source?.content === 'string' ? source.content : '';
+    if (!source || raw.length > CACHE_MAX_CHARS) return;
+    sourceCache.delete(key);
+    sourceCache.set(key, { path: pathKey(path), source, at: Date.now() });
+    while (sourceCache.size > CACHE_LIMIT) sourceCache.delete(sourceCache.keys().next().value);
+  }
+
+  // 書き込み・移動・外部変更のあった場所に関係するカードの見本を捨てる。
+  // 対象のファイルそのもの、その中（シートの行など）、それを含むフォルダの移動・改名が当たる。
+  function invalidate(paths) {
+    const changed = (Array.isArray(paths) ? paths : [paths]).map(pathKey).filter(Boolean);
+    if (!changed.length || !sourceCache.size) return;
+    for (const [key, entry] of [...sourceCache]) {
+      if (changed.some(path => samePath(entry.path, path) || insidePath(path, entry.path) || insidePath(entry.path, path))) {
+        sourceCache.delete(key);
+      }
+    }
+  }
+
+  function clear() {
+    sourceCache.clear();
+  }
+
+  let invalidateGeneration = 0;
+  async function readCached(item) {
+    const { key, hit } = cachedSource(item);
+    if (hit) return hit.source;
+    if (sourceInflight.has(key)) return sourceInflight.get(key);
+    const generation = invalidateGeneration;
+    const pending = read(item).then(source => {
+      // 取得中に同じ場所への書き込みが知らされた時は、古いかもしれない結果を覚えない。
+      if (generation === invalidateGeneration) remember(key, item.path, source);
+      return source;
+    }).finally(() => { if (sourceInflight.get(key) === pending) sourceInflight.delete(key); });
+    sourceInflight.set(key, pending);
+    return pending;
+  }
+
+  function invalidateAndBump(paths) {
+    invalidateGeneration += 1;
+    invalidate(paths);
+  }
+
   function request(thumb, item, icon) {
     queue ||= window.GBOutlinerThumbnails?.createRequestQueue?.(4);
-    const load = async () => {
-      if (!thumb.isConnected) return;
-      const source = await read(item);
+    const draw = source => {
       if (!source || !thumb.isConnected) return;
       const raw = typeof source.content === 'string' ? source.content : '';
       if (raw.length > maxBytes) return;
@@ -240,9 +328,31 @@
       thumb.append(badge);
       icon.hidden = true;
     };
+    // 覚えている見本は、順番待ちも通信もせずにその場で描く（描き直しでカードがちらつかない）。
+    const { hit } = cachedSource(item);
+    if (hit) {
+      try { draw(hit.source); } catch {}
+      return;
+    }
+    const load = async () => {
+      if (!thumb.isConnected) return;
+      draw(await readCached(item));
+    };
     const pending = queue ? queue.request(thumb, load) : load();
     pending.catch(() => {}); // A missing or unreadable document keeps its regular icon.
   }
 
-  window.MeldexFolderDocumentThumbnails = { supports, request };
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('meldex:paths-written', event => {
+      const detail = event?.detail || {};
+      const renamed = Array.isArray(detail.renamed) ? detail.renamed.flatMap(pair => [pair?.from, pair?.to]) : [];
+      invalidateAndBump([...(Array.isArray(detail.paths) ? detail.paths : []), ...renamed]);
+    });
+  }
+
+  window.MeldexFolderDocumentThumbnails = {
+    supports, request, invalidate: invalidateAndBump,
+    clear() { invalidateGeneration += 1; clear(); },
+    _cacheSize: () => sourceCache.size,
+  };
 })();

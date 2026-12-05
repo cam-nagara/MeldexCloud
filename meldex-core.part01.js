@@ -1424,6 +1424,9 @@ const UI_TOOLBAR_APP_ICON_LABELS = {
 };
 const UI_TOOLBAR_APP_ICON_EXTRA = { 'quick-memo': 'notebookPen' };
 const UI_TOOLBAR_APP_ICON_SIZE = 24;
+// メインメニューボタンは通常サイズのハンバーガーアイコン（2026-12-05 利用者判断。アクセント色の大きなアプリアイコンは履歴値）。
+const UI_TOOLBAR_MAIN_MENU_ICON = 'menu';
+const UI_TOOLBAR_MAIN_MENU_ICON_SIZE = 16;
 const UI_TOOLBAR_MAIN_MENU_TITLE = 'メインメニュー';
 
 function toolbarAppIconName(type) {
@@ -1448,9 +1451,10 @@ function toolbarAppIconHtml(type, options) {
     return `<span class="tb-app-icon" data-app-icon="${key}" role="img" aria-label="${label}">${svg}</span>`;
   }
   const menuType = String(options?.menu || key).replace(/[^A-Za-z0-9_-]/g, '');
+  const menuSvg = lucide(UI_TOOLBAR_MAIN_MENU_ICON, UI_TOOLBAR_MAIN_MENU_ICON_SIZE);
   const action = options?.action === false ? '' : ` data-action="showToolMenu(event,'${menuType}')"`;
   return `<button type="button" class="tb-app-icon tb-main-menu-btn tool-menu-btn" data-app-icon="${key}" data-main-menu="${menuType}" data-gb-tooltip-key="toolbar.mainMenu"`
-    + ` title="${UI_TOOLBAR_MAIN_MENU_TITLE}" aria-label="${toolbarMainMenuLabel(key)}" aria-haspopup="menu" aria-expanded="false"${action}>${svg}</button>`;
+    + ` title="${UI_TOOLBAR_MAIN_MENU_TITLE}" aria-label="${toolbarMainMenuLabel(key)}" aria-haspopup="menu" aria-expanded="false"${action}>${menuSvg}</button>`;
 }
 
 // JSで組むツールバー用。onClick を渡すとその処理で開く（マップ・フォームのように部品を渡す場合）。
@@ -1471,7 +1475,12 @@ function hydrateToolbarAppIcons(root) {
   scope.querySelectorAll('.tb-app-icon[data-app-icon]').forEach(el => nodes.push(el));
   nodes.forEach(el => {
     const key = el.getAttribute('data-app-icon') || '';
-    if (!el.querySelector('svg')) {
+    if (el.tagName === 'BUTTON') {
+      // メインメニューボタンはハンバーガー。旧版のアプリアイコンが入っていれば描き直す（同じ絵なら書かない）。
+      if (el.querySelector('svg')?.getAttribute('data-icon') !== UI_TOOLBAR_MAIN_MENU_ICON) {
+        el.innerHTML = lucide(UI_TOOLBAR_MAIN_MENU_ICON, UI_TOOLBAR_MAIN_MENU_ICON_SIZE);
+      }
+    } else if (!el.querySelector('svg')) {
       const name = toolbarAppIconName(key);
       if (name) el.innerHTML = lucide(name, UI_TOOLBAR_APP_ICON_SIZE);
     }

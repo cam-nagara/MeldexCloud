@@ -1,3 +1,46 @@
+  if (String(value || '').toLowerCase() === 'true') return 1;
+  return 0;
+}
+
+function _currentUserName(body) {
+  const fromBody = String(body?.user || '').trim();
+  if (fromBody) return fromBody;
+  try {
+    const username = typeof getUsername === 'function' ? getUsername() : '';
+    if (username) return username;
+  } catch {}
+  return 'anonymous';
+}
+
+function _annotationRow(record) {
+  const out = { ...(record || {}) };
+  out.id = String(out.id || '');
+  out.data = typeof out.data === 'string'
+    ? out.data
+    : JSON.stringify(out.data && typeof out.data === 'object' ? out.data : {}, null, 0);
+  if (out.target_ref && typeof out.target_ref !== 'string') out.target_ref = JSON.stringify(out.target_ref, null, 0);
+  if (out.copied_to_refs && typeof out.copied_to_refs !== 'string') out.copied_to_refs = JSON.stringify(out.copied_to_refs, null, 0);
+  out.orphan = _annotationFlag(out.orphan);
+  out.resolved = _annotationFlag(out.resolved);
+  out.created = out.created || out.created_at || '';
+  out.modified = out.modified || out.modified_at || out.created;
+  out.created_at = out.created_at || out.created;
+  out.modified_at = out.modified_at || out.modified;
+  return out;
+}
+
+function _mergeAnnotationRecord(existing, body, options) {
+  const now = options?.now || _nowIso();
+  const record = { ...(existing || {}) };
+  if (!record.id) record.id = options?.id || _randomId('ann');
+  if (!record.created) record.created = now;
+  if (!record.created_at) record.created_at = record.created;
+  record.modified = now;
+  record.modified_at = now;
+  if (!record.target_path && body?.target_path) record.target_path = _normalizeFolderPath(body.target_path);
+  if (!record.target_id && record.target_path) record.target_id = _fnvFileId(record.target_path);
+  if (!record.user) record.user = _currentUserName(body);
+  if (body && Object.prototype.hasOwnProperty.call(body, 'target_path')) {
     record.target_path = _normalizeFolderPath(body.target_path || '');
     record.target_id = body.target_id || (record.target_path ? _fnvFileId(record.target_path) : '');
   }
@@ -855,45 +898,3 @@ function _signPendingEditRecordsInBackground(provider, adapter, path, records) {
 async function _listSharedEditRecords(provider, path, recursive, options = {}) {
   const normalized = _normalizeFolderPath(path);
   await _awaitPendingEditFinalizations(options.skipIntegrity && !recursive ? {provider, path:normalized} : undefined);
-  const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
-  const adapter = await _managementAdapterForProvider(provider, kind, normalized);
-  const records = options.records || await adapter.listDocuments(kind,
-    options.documentIdPrefix ? { documentIdPrefix: options.documentIdPrefix } : undefined);
-  const visible = records.filter(row => {
-    const payload = row?.payload || {};
-    const currentPath = _normalizeFolderPath(payload.original_relative_path || '');
-    return payload.object_type === 'edit-record'
-      && (currentPath === normalized || (recursive && currentPath.startsWith(normalized + '/')))
-      && payload.committed && !payload.aborted;
-  }).sort((a, b) => String(b.payload?.committed_at || b.payload?.timestamp || '')
-    .localeCompare(String(a.payload?.committed_at || a.payload?.timestamp || '')));
-  // 保存の前処理は「直前の編集者」を知るために最新1件の内容を見るだけで、署名の検証結果は
-  // 使わない。検証は履歴1件ごとに通信が発生し、保存のたびに履歴の件数ぶん遅くなっていた。
-  // 履歴画面など検証結果を表示する呼び出しでは従来どおり全件を検証する。
-  if (options.skipIntegrity) {
-    _signPendingEditRecordsInBackground(provider, adapter, normalized, visible);
-    return visible;
-  }
-  // 署名の確認は1件ごとに通信が要る。順番に行うと履歴が十数件を超えた時点で履歴画面が
-  // 時間切れになっていたので、同時4件で進める。確認が取れた結果は同じ版の記録に限り
-  // 2分間だけ使い回す（パネルを開き直すたびに全件を取り直さない）。
-  let next = 0;
-  const worker = async () => {
-    while (next < visible.length) {
-      const row = visible[next++];
-      const memoKey = `${row.documentId}|${row.revision || ''}`;
-      const memo = _verifiedIntegrityMemo.get(memoKey);
-      if (memo && Date.now() - memo.at < 120000) { row.integrity = memo.result; continue; }
-      row.integrity = await _editRecordIntegrity(provider, adapter, row).catch(() => ({
-        ok: false, status: 'pending-owner-signature', reason: 'integrity-check-failed',
-      }));
-      if (row.integrity?.ok === true && row.revision) {
-        if (_verifiedIntegrityMemo.size >= 5000) _verifiedIntegrityMemo.clear();
-        _verifiedIntegrityMemo.set(memoKey, { at: Date.now(), result: row.integrity });
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(4, visible.length) }, worker));
-  return visible;
-}
-const _verifiedIntegrityMemo = new Map();

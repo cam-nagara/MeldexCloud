@@ -188,6 +188,14 @@ async function preparePublishContextSnapshot(snapshot) {
   if (coordinator?.getConflict?.(documentKey)) {
     return _publishContextError('ボードの保存競合が未解決のため公開を停止しました');
   }
+  // M-026: 移動で書き換えを省いた画像カードは、番号で今の場所を引いてから写す（メモリ上だけ。保存しない。
+  // 画面外で一度も読んでいない画像も欠けない）。待つ間にボードが変わったら公開しない。
+  if (typeof bdReferenceIdsBeforeExport === 'function') {
+    try { await bdReferenceIdsBeforeExport(bd); } catch (_) { /* 番号で引けなければ書かれたパスのまま写す */ }
+    if (String(bd.path || '') !== snapshot.path || (Number(bd._openSeq) || 0) !== openSeq || bd.dirty) {
+      return _publishContextError('ボードが変更されたため公開を停止しました');
+    }
+  }
   const bounds = (typeof _bdExportImageBounds === 'function') ? _bdExportImageBounds() : null;
   const canvasSnapshot = _publishBoardCanvasSnapshot();
   const canvasHtml = canvasSnapshot?.html || '';

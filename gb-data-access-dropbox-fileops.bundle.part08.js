@@ -1,3 +1,47 @@
+      const currentViewContent = isNote ? currentContent.replace(/\r\n?/g, '\n') : currentContent;
+      if (/\.mel-map$/i.test(filePath)) {
+        // Validate both sides before preparing history or uploading. Unknown future
+        // formats must never be silently overwritten by an older Cloud client.
+        const map = window.MeldexMapDocument;
+        if (!map?.parse) throw new Error('マップの保存検査を読み込めませんでした');
+        try {
+          map.parse(content);
+          if (currentContent) map.parse(currentContent);
+        } catch (error) {
+          error.status = 422; error.code = 'invalid_map_document'; error.meldexCode = 'invalid_map_document';
+          throw error;
+        }
+      }
+      if (!body?._file_icon_write && window.MeldexFileIcons) {
+        content = window.MeldexFileIcons.preserve(content, currentViewContent, filePath);
+      }
+      const titleHelper = window.GBPathUtils?.displayTitle;
+      const storedTitle = titleHelper?.read(currentViewContent, filePath);
+      if (titleHelper && (body?.display_title || storedTitle)) {
+        content = titleHelper.write(content, body?.display_title || storedTitle, filePath);
+      }
+      await _assertNoBoardTypeDowngrade(provider, filePath, content, entry ? currentViewContent : '');
+      const incomingIdentityFmt = window.MeldexDocumentIdentity?.formatForPath?.(filePath, content);
+      let docIdentityFmt = incomingIdentityFmt;
+      if (incomingIdentityFmt) {
+        let existingDocumentId = '';
+        if (entry) {
+          const existingIdentityFmt = window.MeldexDocumentIdentity?.formatForPath?.(filePath, currentViewContent);
+          docIdentityFmt = existingIdentityFmt === incomingIdentityFmt ? incomingIdentityFmt : null;
+          existingDocumentId = String(
+            docIdentityFmt && window.MeldexDocumentIdentity?.readDocumentId?.(currentViewContent, docIdentityFmt)
+            || '',
+          );
+        }
+        if (docIdentityFmt) {
+          content = window.MeldexDocumentIdentity.ensureDocumentIdForOverwrite(
+            content,
+            docIdentityFmt,
+            existingDocumentId,
+          ).text;
+        }
+      }
+      if (entry && isNote) content = _preserveNoteTextFormat(content, currentContent);
       if (entry && canonical(content) === canonical(currentContent)) {
         // A committed write may have lost its response. Acknowledge the exact
         // current snapshot without another upload or another history version.
@@ -854,47 +898,3 @@
           const newNotePath = _joinPath(newPath, newName + '.md');
           let movedFolderNote = false;
           if (await _pathExists(provider, oldNotePath) && !await _pathExists(provider, newNotePath)) {
-            await _moveEntry(provider, oldNotePath, newNotePath);
-            movedFolderNote = true;
-            await _runPostMutationStep(warnings, 'folder-note-version-history', () => _relocateVersionHistory(provider, _joinPath(oldPath, sourceName + '.md'), newNotePath, false));
-          }
-          if (keepDisplayTitle && (movedFolderNote || await _pathExists(provider, newNotePath))) {
-            const snapshot = await _readFileSnapshot(provider, newNotePath);
-            const baseNoteText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(snapshot.bytes);
-            const nextNoteText = titleHelper.write(baseNoteText, displayName, newNotePath, body?.type);
-            if (nextNoteText !== baseNoteText) {
-              if (!snapshot.etag) throw new Error('題名の保存に必要な版の確認ができません');
-              await provider.uploadBytesConditional(newNotePath, new TextEncoder().encode(nextNoteText), snapshot.etag);
-            }
-          }
-        });
-        await _runPostMutationStep(warnings, 'stored-paths', () => (
-          typeof _rewriteStoredPathsForProvider === 'function'
-            ? _rewriteStoredPathsForProvider(provider, oldPath, newPath, true)
-            : Promise.resolve(_rewriteStoredPaths(oldPath, newPath, true))
-        ));
-        await _runPathMutationHooksSafe({ action: 'rename', oldPath, newPath, isFolder: true }, warnings);
-        await _runPostMutationStep(warnings, 'annotations', () => _updateAnnotationsForPathMutation(provider, {
-          action: 'rename', oldPath, newPath, isFolder: true, annotationPlan,
-        }));
-        const deferredRelocate = !warnings.length
-          ? await scheduleDeferredRenameReferences(oldPath, newPath, true,
-            await recordRenameAlias(oldPath, newPath, true, folderProviderId), { sameParentAliases: body?.type === 'database' })
-          : null;
-        let relocate = deferredRelocate || { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
-        if (!deferredRelocate) {
-          await _runPostMutationStep(warnings, 'references', async () => {
-            relocate = await _relocateReferences(provider, oldPath, newPath, true, { sameParentAliases: body?.type === 'database' });
-          });
-        }
-        return {
-          ok: true, new_path: newPath, file_id: _fnvFileId(newPath), relocate,
-          ...(deferredRelocate ? { aftercare_pending: ['references'] } : {}),
-          ..._resultWarnings(warnings),
-        };
-      }
-      const split = _splitNameAndExt(sourceName);
-      const nextPath = _joinPath(parentPath, newName + split.ext);
-      if (nextPath !== oldPath && await _pathExists(provider, nextPath)) throw new Error(`既に存在: ${newName + split.ext}`);
-      const canDeferPrePlan = nextPath !== oldPath && !!globalThis.navigator?.locks?.request && typeof window.MeldexCloudPathAlias?.record === 'function';
-      const annotationPlan = nextPath !== oldPath && !canDeferPrePlan

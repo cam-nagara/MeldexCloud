@@ -1,3 +1,46 @@
+  const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
+  const adapter = await _managementAdapterForProvider(provider, kind, normalized);
+  const records = options.records || await adapter.listDocuments(kind,
+    options.documentIdPrefix ? { documentIdPrefix: options.documentIdPrefix } : undefined);
+  const visible = records.filter(row => {
+    const payload = row?.payload || {};
+    const currentPath = _normalizeFolderPath(payload.original_relative_path || '');
+    return payload.object_type === 'edit-record'
+      && (currentPath === normalized || (recursive && currentPath.startsWith(normalized + '/')))
+      && payload.committed && !payload.aborted;
+  }).sort((a, b) => String(b.payload?.committed_at || b.payload?.timestamp || '')
+    .localeCompare(String(a.payload?.committed_at || a.payload?.timestamp || '')));
+  // 保存の前処理は「直前の編集者」を知るために最新1件の内容を見るだけで、署名の検証結果は
+  // 使わない。検証は履歴1件ごとに通信が発生し、保存のたびに履歴の件数ぶん遅くなっていた。
+  // 履歴画面など検証結果を表示する呼び出しでは従来どおり全件を検証する。
+  if (options.skipIntegrity) {
+    _signPendingEditRecordsInBackground(provider, adapter, normalized, visible);
+    return visible;
+  }
+  // 署名の確認は1件ごとに通信が要る。順番に行うと履歴が十数件を超えた時点で履歴画面が
+  // 時間切れになっていたので、同時4件で進める。確認が取れた結果は同じ版の記録に限り
+  // 2分間だけ使い回す（パネルを開き直すたびに全件を取り直さない）。
+  let next = 0;
+  const worker = async () => {
+    while (next < visible.length) {
+      const row = visible[next++];
+      const memoKey = `${row.documentId}|${row.revision || ''}`;
+      const memo = _verifiedIntegrityMemo.get(memoKey);
+      if (memo && Date.now() - memo.at < 120000) { row.integrity = memo.result; continue; }
+      row.integrity = await _editRecordIntegrity(provider, adapter, row).catch(() => ({
+        ok: false, status: 'pending-owner-signature', reason: 'integrity-check-failed',
+      }));
+      if (row.integrity?.ok === true && row.revision) {
+        if (_verifiedIntegrityMemo.size >= 5000) _verifiedIntegrityMemo.clear();
+        _verifiedIntegrityMemo.set(memoKey, { at: Date.now(), result: row.integrity });
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, visible.length) }, worker));
+  return visible;
+}
+const _verifiedIntegrityMemo = new Map();
+
 // 保存の前処理が読む編集履歴は、対象パスのものだけ（記録名の先頭が対象パスのハッシュ）。
 // 種別全体を読むと、無関係な履歴・フォルダの控え（実データで3199件・307MB）を保存のたびに
 // ダウンロードし、スマホのクイックメモ送信が終わらなかった（2026-11-26）。
@@ -855,46 +898,3 @@ async function _fileVersionSubject(provider, path) {
   if (stat?.kind !== 'file') return '';
   return String(stat.meta?.id || '');
 }
-
-// A moved Cloud file may still be addressed by an old path while its version
-// records are being reconciled. Resolve that path only through the durable
-// provider-ID alias, and keep the caller's path for display/error messages.
-async function _resolveCloudVersionTarget(provider, path, expectedKind = 'file') {
-  const normalized = _normalizeFolderPath(path);
-  if (typeof provider?.statPathFresh !== 'function') return { requestedPath: normalized, effectivePath: normalized, providerId: '' };
-  const direct = await provider.statPathFresh(normalized, { skipMissingGuard: true });
-  if (direct?.kind === expectedKind) return { requestedPath: normalized, effectivePath: normalized,
-    providerId: String(direct.meta?.id || direct.meta?.provider_id || '') };
-  if (direct) return { requestedPath: normalized, effectivePath: normalized, providerId: '' };
-  const alias = await window.MeldexCloudPathAlias?.resolve?.(provider, normalized) || '';
-  if (!alias) return { requestedPath: normalized, effectivePath: normalized, providerId: '' };
-  const moved = await provider.statPathFresh(alias, { skipMissingGuard: true });
-  if (!moved || moved.kind !== expectedKind) return { requestedPath: normalized, effectivePath: normalized, providerId: '' };
-  return { requestedPath: normalized, effectivePath: _normalizeFolderPath(alias),
-    providerId: String(moved.meta?.id || moved.meta?.provider_id || '') };
-}
-
-function _matchesFileVersionSubject(payload, path, providerId) {
-  return payload?.object_type === 'text-file' && (payload.target_provider_id
-    ? payload.target_provider_id === providerId
-    : payload.original_relative_path === path);
-}
-
-// While a moved file's history relocation waits for the recovery worker, its
-// path-only records still name a previous location. Accept those paths only
-// for moves of the same provider identity that this tab knows are pending;
-// nothing is read when no move is pending for the file.
-async function _pendingMoveVersionPaths(provider, path, providerId) {
-  const journal = window.MeldexCloudCopyOperationJournal;
-  if (!providerId || typeof journal?.pendingDeferredMovePaths !== 'function') return new Set();
-  let candidates = [];
-  try { candidates = await journal.pendingDeferredMovePaths(provider, providerId, path); }
-  catch (_) { return new Set(); }
-  const accepted = new Set();
-  for (const candidate of candidates) {
-    const oldPath = _normalizeFolderPath(candidate);
-    if (!oldPath || oldPath === path) continue;
-    // A different file now at that name keeps its own path-only history.
-    const current = typeof provider.statPathFresh === 'function'
-      ? await provider.statPathFresh(oldPath, { skipMissingGuard: true }).catch(() => undefined) : null;
-    if (current === undefined || (current && String(current.meta?.id || current.meta?.provider_id || '') !== providerId)) continue;

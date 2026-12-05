@@ -295,6 +295,19 @@ function _bdCreateExportStage(world, bounds) {
   return stage;
 }
 
+// M-026: 番号で今の場所へ直した画像カードだけ、描き直した画面のカードで書き出しの写しを置き換える。
+// 書き出しの写しは呼んだ時点のボードで作る（照会の間にボードを切り替えても他のボードを書き出さない）。
+function _bdExportReplaceResolvedNodes(stage, world, ids) {
+  if (!stage || !world || !Array.isArray(ids) || !ids.length) return;
+  if (typeof bdFlushBoardUpdates === 'function') bdFlushBoardUpdates();
+  ids.forEach(id => {
+    const selector = '#bdn-' + MeldexEscape.cssIdent(String(id));
+    const live = world.querySelector(selector);
+    const copy = stage.querySelector(selector);
+    if (live && copy) copy.replaceWith(live.cloneNode(true));
+  });
+}
+
 async function bdExportImage() {
   if (bd.editing && typeof bdFinishEdit === 'function') bdFinishEdit();
   if (typeof bdFlushBoardUpdates === 'function') bdFlushBoardUpdates();
@@ -308,10 +321,14 @@ async function bdExportImage() {
   }
   let stage = null;
   const path = bd.path || '';
+  // M-026: 番号を持つ画像カードを、書き出しの写しを作るのと並行して番号で今の場所へ引き直す（メモリ上だけ。
+  // 画面外で一度も読んでいない画像も欠けない）。照会の答えはこの後で写しへ当てる。
+  const referenceIds = typeof bdReferenceIdsBeforeExport === 'function' ? bdReferenceIdsBeforeExport(bd) : null;
   try {
     showStatus('ボード画像を生成中...');
     stage = _bdCreateExportStage(world, bounds);
     if (document.fonts?.ready) await document.fonts.ready.catch(() => {});
+    if (referenceIds) _bdExportReplaceResolvedNodes(stage, world, await referenceIds);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const html2canvas = await _bdLoadHtml2CanvasForExport();
     const stageRect = stage.getBoundingClientRect();

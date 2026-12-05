@@ -1,3 +1,47 @@
+            await _moveEntry(provider, oldNotePath, newNotePath);
+            movedFolderNote = true;
+            await _runPostMutationStep(warnings, 'folder-note-version-history', () => _relocateVersionHistory(provider, _joinPath(oldPath, sourceName + '.md'), newNotePath, false));
+          }
+          if (keepDisplayTitle && (movedFolderNote || await _pathExists(provider, newNotePath))) {
+            const snapshot = await _readFileSnapshot(provider, newNotePath);
+            const baseNoteText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(snapshot.bytes);
+            const nextNoteText = titleHelper.write(baseNoteText, displayName, newNotePath, body?.type);
+            if (nextNoteText !== baseNoteText) {
+              if (!snapshot.etag) throw new Error('題名の保存に必要な版の確認ができません');
+              await provider.uploadBytesConditional(newNotePath, new TextEncoder().encode(nextNoteText), snapshot.etag);
+            }
+          }
+        });
+        await _runPostMutationStep(warnings, 'stored-paths', () => (
+          typeof _rewriteStoredPathsForProvider === 'function'
+            ? _rewriteStoredPathsForProvider(provider, oldPath, newPath, true)
+            : Promise.resolve(_rewriteStoredPaths(oldPath, newPath, true))
+        ));
+        await _runPathMutationHooksSafe({ action: 'rename', oldPath, newPath, isFolder: true }, warnings);
+        await _runPostMutationStep(warnings, 'annotations', () => _updateAnnotationsForPathMutation(provider, {
+          action: 'rename', oldPath, newPath, isFolder: true, annotationPlan,
+        }));
+        const deferredRelocate = !warnings.length
+          ? await scheduleDeferredRenameReferences(oldPath, newPath, true,
+            await recordRenameAlias(oldPath, newPath, true, folderProviderId), { sameParentAliases: body?.type === 'database' })
+          : null;
+        let relocate = deferredRelocate || { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
+        if (!deferredRelocate) {
+          await _runPostMutationStep(warnings, 'references', async () => {
+            relocate = await _relocateReferences(provider, oldPath, newPath, true, { sameParentAliases: body?.type === 'database' });
+          });
+        }
+        return {
+          ok: true, new_path: newPath, file_id: _fnvFileId(newPath), relocate,
+          ...(deferredRelocate ? { aftercare_pending: ['references'] } : {}),
+          ..._resultWarnings(warnings),
+        };
+      }
+      const split = _splitNameAndExt(sourceName);
+      const nextPath = _joinPath(parentPath, newName + split.ext);
+      if (nextPath !== oldPath && await _pathExists(provider, nextPath)) throw new Error(`既に存在: ${newName + split.ext}`);
+      const canDeferPrePlan = nextPath !== oldPath && !!globalThis.navigator?.locks?.request && typeof window.MeldexCloudPathAlias?.record === 'function';
+      const annotationPlan = nextPath !== oldPath && !canDeferPrePlan
         ? await _prepareAnnotationsForPathMutation(provider, {
           action: 'rename', oldPath, newPath: nextPath, isFolder: false,
         }) : null;
@@ -854,47 +898,3 @@
             if (item.kind === 'directory' || /\.csv$/i.test(item.sourcePath)) {
               await _relocateCsvSidecars(provider, item.sourcePath, item.destPath, item.kind === 'directory', true, {
                 destinationProviderId: item.kind === 'file' ? String(outcome.ownership?.id || '') : '',
-              });
-            }
-            await _runPathMutationHooks({
-              action: 'copy', oldPath: item.sourcePath, newPath: item.destPath,
-              isFolder: item.kind === 'directory', operationId: item.operationId,
-            });
-            await _claimPublishedCloudIdentities(provider, item.destPath, item.kind, {
-              publishedSnapshots: outcome.publishedSnapshots,
-              publishedImageMeta: outcome.publishedImageMeta,
-              manifestEntries: outcome.manifestEntries,
-            });
-            const value = {
-              ok: true,
-              operation_id: item.operationId,
-              new_path: item.destPath,
-              new_name: item.kind === 'file' ? _splitNameAndExt(item.destName).stem : item.destName,
-              provider_id: outcome.ownership.id,
-              provider_rev: outcome.ownership.rev,
-              manifest_digest: outcome.manifest_digest || '',
-            };
-            const finalIntent = {
-              ...item.intent,
-              provider_id: outcome.ownership.id,
-              provider_rev: outcome.ownership.rev,
-              manifest_digest: outcome.manifest_digest || '',
-              publish_proof: {
-                provider_id: outcome.ownership.id,
-                provider_rev: outcome.ownership.rev || '',
-                manifest_digest: outcome.manifest_digest || '',
-                direct_publish: true,
-              },
-              aftercare_required: ['csv-sidecars', 'path-mutation-hooks', 'identity-claims'],
-              aftercare_completed: ['csv-sidecars', 'path-mutation-hooks', 'identity-claims'],
-            };
-            completionEntries.push({ operationId: item.operationId, payload: item.payload, intent: finalIntent, result: value });
-            results[item.index] = { ok: true, path: item.sourcePath, value };
-          } catch (afterErr) {
-            results[item.index] = {
-              ok: false, path: item.sourcePath, status: Number(afterErr?.status) || 500,
-              detail: afterErr?.message || '複製後の関連データ更新に失敗しました',
-            };
-          }
-        }
-      };

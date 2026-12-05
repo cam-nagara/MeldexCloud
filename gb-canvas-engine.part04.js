@@ -604,6 +604,10 @@ async function bdOpenBoard(label, path, opts) {
       _bdShowConflictPending(documentKeyAtOpen, nextPath);
     }
     _bdPendingOpenRollback = null;
+    // M-026: 描いた後に、リンク・画像カードの番号を裏で確かめる（開いただけではファイルを書かない）。
+    if (typeof bdReferenceIdsAfterOpen === 'function') {
+      Promise.resolve().then(() => bdReferenceIdsAfterOpen(bd)).catch(() => {});
+    }
     if (bd._loadDamage.length && typeof _bdLoadDamageMessage === 'function') {
       try { console.warn('[board] 読込時に壊れていた部分:', nextPath, bd._loadDamage); } catch (_) {}
       showStatus(_bdLoadDamageMessage(bd._loadDamage), true);

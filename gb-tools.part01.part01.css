@@ -1035,35 +1035,21 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   min-width: 16px;
   min-height: 16px;
 }
-/* チェックボックスと「…」は、カーソルを重ねた時ではなく選択した時に出す（2026-12-01 利用者要望）。何かを選んでいる間は
-   すべての項目にチェックボックスを出し、追加で選ぶ入口にする。出していない時は押せない（見えない所を押して選択が
-   変わらないように）。寸法は変えず、見せ方だけを切り替える。 */
-.fv-item.selected .fv-check { opacity: 1; }
-:is(#folder-grid, .gb-subpanel-folder-root).fv-has-selection .fv-item > .fv-check { opacity: 1; }
-:is(#folder-grid, .gb-subpanel-folder-root):not(.fv-has-selection) .fv-item:not(.selected) > .fv-check { visibility: hidden !important; pointer-events: none !important; }
-:is(#folder-grid, .gb-subpanel-folder-root) .fv-item:not(.selected) .fv-more-btn { visibility: hidden !important; pointer-events: none !important; }
-.fv-more-btn {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: var(--ui-h-xs, 22px);
-  height: var(--ui-h-xs, 22px);
-  padding: 0;
-  opacity: 0;
-  z-index: 11;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  color: var(--fv-item-fg, var(--fg));
-  background: color-mix(in srgb, var(--fv-item-bg, var(--bg2)) 86%, transparent);
-  border: 1px solid var(--border);
-  border-radius: var(--ui-radius-sm, 4px);
-  box-shadow: 0 1px 3px rgba(0,0,0,0.25);
-  transition: opacity 0.15s, background 0.15s;
+/* チェックボックスはカーソルを重ねている項目（キーボードでフォーカスした項目を含む）と、選択中の項目にだけ出す
+   （2026-12-05 利用者判断。2026-12-01の「選択時だけ・何か選んでいる間は全項目に出す」は履歴値）。
+   出していない時は押せない（見えない所を押して選択が変わらないように）。寸法は変えず、見せ方だけを切り替える。
+   項目右上のメニューボタン（.fv-more-btn）は2026-12-05に撤去した（項目のメニューは右クリック・長押しで開く）。
+   カーソルを重ねられない端末（タッチ操作）は従来どおり、何かを選んでいる間はすべての項目に出す（追加で選ぶ入口）。 */
+.fv-item.selected > .fv-check,
+.fv-item:focus-within > .fv-check { opacity: 1; }
+@media (hover: hover) {
+  .fv-item:hover > .fv-check { opacity: 1; }
+  :is(#folder-grid, .gb-subpanel-folder-root) .fv-item:not(.selected):not(:hover):not(:focus-within) > .fv-check { visibility: hidden !important; pointer-events: none !important; }
 }
-.fv-more-btn:hover { background: var(--fv-item-hover-bg, var(--bg3)); }
-.fv-item.selected .fv-more-btn { opacity: 1 !important; }
+@media not all and (hover: hover) {
+  :is(#folder-grid, .gb-subpanel-folder-root).fv-has-selection .fv-item > .fv-check { opacity: 1; }
+  :is(#folder-grid, .gb-subpanel-folder-root):not(.fv-has-selection) .fv-item:not(.selected):not(:focus-within) > .fv-check { visibility: hidden !important; pointer-events: none !important; }
+}
 .fv-lock-badge {
   position: absolute;
   right: 5px;
@@ -1224,8 +1210,10 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   margin-inline-end: 0.35em;
   color: var(--fg2);
 }
-.gb-dropbox-sync-icon[data-sync-status="offline"] { color: var(--green); }
-.gb-dropbox-sync-icon[data-sync-status="syncing"] { color: var(--accent); }
+.gb-dropbox-sync-icon[data-sync-status="offline"],
+.gb-dropbox-sync-icon[data-sync-status="local"] { color: var(--green, #2e9e44); }
+.gb-dropbox-sync-icon[data-sync-status="online"],
+.gb-dropbox-sync-icon[data-sync-status="syncing"] { color: var(--blue, #2b88d8); }
 .fv-item.fv-link-drop {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-selection-bg) 55%, transparent), inset 0 0 0 1px var(--accent);
@@ -1639,13 +1627,7 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   overflow-wrap: normal;
 }
 .list-layout.list-small-layout .fv-list-extra-meta { flex: 0 1 auto; flex-wrap: nowrap; overflow: hidden; line-height: inherit; }
-/* 行の中の小さなボタン・印は縦の中央に置き、行の高さに収める */
-.list-layout.list-small-layout .fv-item > .fv-more-btn {
-  top: 50%;
-  width: var(--ui-h-2xs, 18px);
-  height: var(--ui-h-2xs, 18px);
-  transform: translateY(-50%);
-}
+/* 行の中の小さな印は縦の中央に置き、行の高さに収める */
 .list-layout.list-small-layout .fv-item > .fv-lock-badge { top: 50%; bottom: auto; transform: translateY(-50%); }
 /* チェックボックスは左の余白に重ねる（サブパネルでも行の中に2段目を作らない） */
 .list-layout.list-small-layout .fv-item > .fv-check { position: absolute; top: 50%; left: 7px; transform: translateY(-50%); }

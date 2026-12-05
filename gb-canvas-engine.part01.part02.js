@@ -10,6 +10,8 @@
     fm += 'linkTypes:\n';
     bd.nodes.forEach((n,i) => { if (n.link && n.linkType) fm += `  n${i}: ${n.linkType}\n`; });
   }
+  // M-026: リンク・画像カードの参照の番号（追加の欄。links: と `# [img]` の書き方は変えない）。
+  if (typeof bdRefIdFrontmatter === 'function') fm += bdRefIdFrontmatter(bd.nodes);
   // PureRef属性
   const hasTransforms = bd.nodes.some(n => n.flipH || n.flipV || n.rotate || (n.opacity != null && n.opacity < 1) || n.locked);
   if (hasTransforms) {

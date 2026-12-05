@@ -1,3 +1,83 @@
+              original_path: String(meta?.original_path || ''),
+              deleted_at: String(meta?.deleted_at || ''),
+              trash_root: itemTrashRoot.path,
+              trash_root_name: itemTrashRoot.name,
+              trash_path: entryPath,
+            });
+          }
+        } catch (error) {
+          warnings.push({
+            trash_root: trashRoot.path, trash_root_name: trashRoot.name, stage: 'trash-list',
+            message: error?.message || String(error), code: error?.code || '',
+          });
+        }
+      }
+      return warnings.length
+        ? { items, warnings, partial: true, failed: warnings.length }
+        : { items };
+    }
+
+    if (pathname === '/trash/restore' && method === 'POST') {
+      const provider = await _requirePwaProvider('readwrite');
+      const name = _validateItemName(body?.name || '', 'name');
+      const trashRoot = await _resolveAllowedTrashRoot(body?.trash_root);
+      const trashPath = _joinPath(trashRoot.path, name);
+      const metaPath = trashPath + '._trash_meta.json';
+      const source = await _resolveEntryHandle(provider, trashPath);
+      const meta = await _readJsonSafe(provider, metaPath, {});
+      const baseDest = await _resolveValidatedTrashRestorePath(trashRoot, meta?.original_path || '', name);
+      if (meta.sheet_row_backup || meta.sheet_row_restored) {
+        const receipt = await internals._restoreTrashedSheetStoreEntry(provider, baseDest, meta);
+        await internals._completeSheetRowTrashRestore(provider, metaPath, meta, receipt);
+        const warnings = [];
+        if (source) await _runPostMutationStep(warnings, 'trash-copy', () => _removeEntry(provider, trashPath));
+        return { ok: true, restored_to: baseDest, trash_root: trashRoot.path, ..._resultWarnings(warnings) };
+      }
+      if (!source) throw new Error('ゴミ箱に見つかりません');
+      let destPath = baseDest;
+      if (await _pathExists(provider, destPath)) {
+        // 同じ名前がある時は、黙って別名にしない。利用者が選んだ扱い（スキップ／両方残す）だけを行う。
+        const policy = String(body?.conflict_policy || '');
+        if (policy === 'skip') return { ok: true, skipped: true, conflict: true };
+        if (policy !== 'keep_both') {
+          const conflict = new Error(`復元先に同じ名前の項目があります: ${baseDest}`);
+          conflict.status = 409; conflict.code = 'RESTORE_CONFLICT';
+          throw conflict;
+        }
+        const split = _splitNameAndExt(_basename(baseDest));
+        const baseDir = _dirname(baseDest);
+        for (let counter = 2; await _pathExists(provider, destPath); counter += 1) {
+          destPath = _joinPath(baseDir, source.kind === 'directory'
+            ? `${_basename(baseDest)} (${counter})` : `${split.stem} (${counter})${split.ext}`);
+        }
+      }
+      await _moveEntry(provider, trashPath, destPath);
+      const warnings = [];
+      await _runPathMutationHooksSafe({
+        action: 'restore', oldPath: trashPath, newPath: destPath,
+        isFolder: source.kind === 'directory',
+      }, warnings);
+      await _runPostMutationStep(warnings, 'trash-metadata', async () => {
+        if (await _pathExists(provider, metaPath)) await _removeEntry(provider, metaPath);
+      });
+      return { ok: true, restored_to: destPath, trash_root: trashRoot.path, ..._resultWarnings(warnings) };
+    }
+
+    if (pathname === '/trash/delete' && method === 'POST') {
+      const provider = await _requirePwaProvider('readwrite');
+      const name = _validateItemName(body?.name || '', 'name');
+      const trashRoot = await _resolveAllowedTrashRoot(body?.trash_root);
+      const trashPath = _joinPath(trashRoot.path, name);
+      const metaPath = trashPath + '._trash_meta.json';
+      const durable = window.MeldexCloudIdentityClaimAftercare?.durableDelete;
+      if (!durable) throw Object.assign(new Error('完全削除journalを利用できません'), { status: 503 });
+      const result = await durable(provider, {
+        operationId: body?.confirmationToken || body?.confirmation_token,
+        operation: 'permanent-delete', payload: { name, trash_root: trashRoot.path },
+        prepare: async () => {
+          const entry = await _resolveEntryHandle(provider, trashPath);
+          const meta = await _readJsonSafe(provider, metaPath, null);
+          const originalPath = _normalizeFolderPath(meta?.original_path || '');
           if (!entry || !originalPath) throw new Error('削除元情報を確認できないため完全削除できません');
           const confirmationItems = [{
             path: originalPath, kind: entry.kind === 'directory' ? 'folder' : 'file',

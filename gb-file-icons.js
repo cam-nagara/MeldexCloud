@@ -1,7 +1,8 @@
 /* Document icons share the callout picker and its image registration UI. */
 (function (global) {
   'use strict';
-  const supported = new Set(['folder', 'page', 'database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'board', 'calendar', 'scenario', 'scriptnote', 'timer', 'form-app', 'map', 'chat']);
+  // フォルダのアイコンは変更できない（2026-12-05 利用者判断。色の変更は従来どおり可）。既に保存済みのフォルダのアイコンも表示しない。
+  const supported = new Set(['page', 'database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'board', 'calendar', 'scenario', 'scriptnote', 'timer', 'form-app', 'map', 'chat']);
   const cache = new Map();
   const pending = new Set();
   const providers = new WeakMap();
@@ -119,6 +120,7 @@
     return item;
   }
   function render(item, size, fallback) {
+    if (item?.type === 'folder') return fallback;
     remember(item);
     const spec = item?.display_icon ?? cache.get(key(item?.path));
     if (!spec || !global.GBIconAssets) return fallback;
@@ -421,6 +423,7 @@
     if (el.dataset.fileIconStatic === 'true') reason = '表示中のファイル';
     else if (!path) reason = TOOLBAR_LABEL;
     else if (isStandalone()) reason = 'この画面ではアイコンを変更できません';
+    else if (item.type === 'folder') reason = 'フォルダのアイコンは変更できません（色は変更できます）';
     else if (!canEdit(item)) reason = 'このファイルはアイコンを変更できません';
     else if (document.body?.dataset?.cloudReadonly === '1' || document.body?.dataset?.cloudQuotaBlocked === '1') reason = '閲覧専用のためアイコンを変更できません';
     else {

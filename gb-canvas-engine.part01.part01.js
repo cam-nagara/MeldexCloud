@@ -662,6 +662,7 @@ function bdParseMd(raw) {
   const fmMatch = raw.match(/^---\n([\s\S]*?)\n---\n?/);
   let preservedFrontmatter = '', topicRuntime = null;
   const loadDamage = [];
+  let refIds = null;
   let positions = {}, nodeIds = {}, connections = [], sizes = {}, parents = {}, structures = {}, statuses = {}, bgcolors = {}, balloons = {}, containers = {}, links = {}, linkTypes = {}, groups = [], statusDefs = null, transforms = {}, canvasBg = '', fileTheme = null, cardStyles = [], lineStyles = [], depthStyles = [], boardUi = {}, llmSemantics = null, tails = {};
   if (fmMatch) {
     const fm = fmMatch[1];
@@ -721,6 +722,8 @@ function bdParseMd(raw) {
     if (lnkBlock) lnkBlock[1].replace(/(\w+):\s*(.+)/g, (_, id, p) => { links[id] = p.trim(); });
     const lnkTypeBlock = fm.match(/linkTypes:\n((?:\s+\w+:.*\n?)*)/);
     if (lnkTypeBlock) lnkTypeBlock[1].replace(/(\w+):\s*([^\s]+)/g, (_, id, value) => { linkTypes[id] = value.trim(); });
+    // M-026: リンク・画像カードの参照の番号（linkIds / imageIds）。
+    if (typeof bdRefParseIdMaps === 'function') refIds = bdRefParseIdMaps(fm);
     // PureRef属性（transforms）
     const tfBlock = fm.match(/transforms:\n((?:\s+\w+:.*\n?)*)/);
     if (tfBlock) tfBlock[1].replace(/(\w+):\s*\{([^}]+)\}/g, (_, id, props) => {
@@ -1248,6 +1251,7 @@ function bdParseMd(raw) {
     if (tails[nid]) n.tail = tails[nid];
     if (links[nid]) n.link = links[nid];
     if (linkTypes[nid]) n.linkType = linkTypes[nid];
+    if (refIds && typeof bdRefAttachParsed === 'function') bdRefAttachParsed(n, refIds, nid);
     if (transforms[nid]) Object.assign(n, transforms[nid]);
   });
   if (typeof bdNormalizeParentGraph === 'function') bdNormalizeParentGraph(nodes);

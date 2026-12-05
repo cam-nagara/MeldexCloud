@@ -624,6 +624,22 @@ async function _findAvailableFolderBoardPath(dir, baseBoardName) {
   throw new Error('同名のボードが多すぎるため、新しいボードを作成できません');
 }
 
+// M-026: 画像カードの番号（Dropboxの番号）の欄。通信しない照会（端末内の写し・Cloudの一覧で覚えた番号）で
+// 分かった画像だけ書く。分からない画像はパスだけで作り、ボードを開いて保存した時に補う。
+async function _folderBoardImageIdsFrontmatter(imageUrls) {
+  const api = window.MeldexReferenceIds;
+  if (!api || typeof api.lookupIds !== 'function' || typeof bdRefImagePath !== 'function'
+    || typeof bdRefIdFrontmatter !== 'function') return '';
+  const paths = imageUrls.map(url => bdRefImagePath(url));
+  const wanted = paths.filter(Boolean);
+  if (!wanted.length) return '';
+  let ids = {};
+  try { ids = await api.lookupIds(wanted) || {}; } catch (_) { return ''; }
+  return bdRefIdFrontmatter(imageUrls.map((url, index) => (
+    paths[index] && ids[paths[index]] ? { img: url, imgRef: { id: ids[paths[index]], path: paths[index] } } : null
+  )));
+}
+
 // 画像をキャンバスで開く（リンクのみ保存）
 async function openImageInCanvas(item) {
   const dir = _folderPath || (item.path.includes('/') ? item.path.substring(0, item.path.lastIndexOf('/')) : '');
@@ -632,7 +648,8 @@ async function openImageInCanvas(item) {
     const itemName = item?.name || item?.path?.split(/[\\/]/).pop() || 'image';
     const { boardName, boardPath } = await _findAvailableFolderBoardPath(dir, itemName.replace(/\.[^.]+$/, '') + '_canvas');
     const imgUrl = _folderItemRawUrl(item);
-    const content = '---\ntype: board\npositions:\n  n0: {x: 100, y: 100}\nsizes:\n  n0: {w: 400, h: 0}\n---\n# [img]' + imgUrl + '\n';
+    const imageIds = await _folderBoardImageIdsFrontmatter([imgUrl]);
+    const content = '---\ntype: board\npositions:\n  n0: {x: 100, y: 100}\nsizes:\n  n0: {w: 400, h: 0}\n' + imageIds + '---\n# [img]' + imgUrl + '\n';
     await apiPut('/file?path=' + encodeURIComponent(boardPath), { content, create_only: true });
     const register = () => pushCreatedOutlinerItemHistory({ path: boardPath, kind: 'file' }, 'フォルダ: 画像からボード作成', { scope: '' });
     if (reservation) reservation.capture(register); else register();
@@ -658,10 +675,11 @@ async function openImagesInCanvas(items) {
     });
     fm += 'sizes:\n';
     items.forEach((it, i) => { fm += `  n${i}: {w: 280, h: 0}\n`; });
+    const imgUrls = items.map(it => _folderItemRawUrl(it));
+    fm += await _folderBoardImageIdsFrontmatter(imgUrls);
     fm += '---\n';
     items.forEach((it, i) => {
-      const imgUrl = _folderItemRawUrl(it);
-      fm += `# [img]${imgUrl}\n${it.name}\n`;
+      fm += `# [img]${imgUrls[i]}\n${it.name}\n`;
     });
 
     await apiPut('/file?path=' + encodeURIComponent(boardPath), { content: fm, create_only: true });

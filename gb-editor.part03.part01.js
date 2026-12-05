@@ -472,14 +472,16 @@ function inlinemd(text) {
   s = s.replace(/~~(.+?)~~/g, '<s>$1</s>');
   // 画像（リンクより先に処理。!が先にリンクとしてマッチするのを防止）
   s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (m, altFull, srcRaw) => {
-    // 拡張alt解析: ![alt|w=300|path=...](src)
+    // 拡張alt解析: ![alt|w=300|path=...|id=id:...](src)。未知の項目は読み飛ばす（旧版も同じ）
     const parts = altFull.split('|');
     const alt = parts[0];
-    let w = 0, dataPath = '', mediaType = '';
+    let w = 0, dataPath = '', mediaType = '', refId = '';
     for (let i = 1; i < parts.length; i++) {
       if (parts[i].startsWith('w=')) w = parseInt(parts[i].slice(2));
       if (parts[i].startsWith('path=')) dataPath = parts[i].slice(5);
       if (parts[i].startsWith('type=')) mediaType = parts[i].slice(5).toLowerCase();
+      // M-026: 元ファイルの参照の番号（Dropboxの番号）。形の合うものだけ持つ
+      if (parts[i].startsWith('id=') && /^id:[A-Za-z0-9_-]+$/.test(parts[i].slice(3))) refId = parts[i].slice(3);
     }
     // 相対パス（WebClipperのクリップ本文など）は保存先基準のパスへ直してから取得URLにする
     let src = srcRaw;
@@ -490,15 +492,16 @@ function inlinemd(text) {
     }
     const wStyle = w ? `width:${w}px;` : 'max-width:100%;';
     const isManagedMedia = dataPath || src.includes('/file-raw?') || src.includes('/media/file?');
+    const refAttr = refId && dataPath ? ` data-ref-id="${refId}"` : '';
     if (isManagedMedia) {
       // embed-media構造を復元（リサイズハンドル対応）— altFull/srcは既にesc済み
       if (mediaType === 'video') {
-        return `<div class="embed-media" contenteditable="false" data-path="${dataPath}" data-name="${alt}" data-type="video"><video src="${src}" controls style="${wStyle}"></video></div>`;
+        return `<div class="embed-media" contenteditable="false" data-path="${dataPath}"${refAttr} data-name="${alt}" data-type="video"><video src="${src}" controls style="${wStyle}"></video></div>`;
       }
       if (mediaType === 'audio') {
-        return `<div class="embed-media" contenteditable="false" data-path="${dataPath}" data-name="${alt}" data-type="audio"><audio src="${src}" controls style="${wStyle}"></audio></div>`;
+        return `<div class="embed-media" contenteditable="false" data-path="${dataPath}"${refAttr} data-name="${alt}" data-type="audio"><audio src="${src}" controls style="${wStyle}"></audio></div>`;
       }
-      return `<div class="embed-media" contenteditable="false" data-meldex-image-host data-path="${dataPath}" data-name="${alt}" data-type="image"><img data-meldex-content-image src="${src}" alt="${alt}" style="${wStyle}"></div>`;
+      return `<div class="embed-media" contenteditable="false" data-meldex-image-host data-path="${dataPath}"${refAttr} data-name="${alt}" data-type="image"><img data-meldex-content-image src="${src}" alt="${alt}" style="${wStyle}"></div>`;
     }
     return `<span class="meldex-content-image-host" data-meldex-image-host><img data-meldex-content-image src="${src}" alt="${alt}" style="${wStyle}"></span>`;
   });
@@ -815,10 +818,12 @@ function htmlToMd(html) {
         const embedDiv = node.closest('.embed-media');
         const dataPath = embedDiv?.dataset?.path || '';
         const mediaType = embedDiv?.dataset?.type || '';
-        // 幅・パス情報を保存: ![alt|w=300|path=...](src)
+        const refId = /^id:[A-Za-z0-9_-]+$/.test(embedDiv?.dataset?.refId || '') ? embedDiv.dataset.refId : '';
+        // 幅・パス・番号を保存: ![alt|w=300|path=...|id=id:...](src)。番号はパスの直後に置く
         let extra = '';
         if (w) extra += '|w=' + w;
         if (dataPath) extra += '|path=' + dataPath;
+        if (dataPath && refId) extra += '|id=' + refId;
         if (mediaType && mediaType !== 'image') extra += '|type=' + mediaType;
         return `![${alt.replace(/\]/g, '\\]')}${extra}](${src})`;
       }
@@ -831,9 +836,11 @@ function htmlToMd(html) {
         const w = node.style.width ? parseInt(node.style.width) : (node.getAttribute('width') ? parseInt(node.getAttribute('width')) : 0);
         const type = tag === 'VIDEO' ? 'video' : 'audio';
         const alt = (dataName || src.split('/').pop() || type).replace(/\]/g, '\\]');
+        const refId = /^id:[A-Za-z0-9_-]+$/.test(embedDiv?.dataset?.refId || '') ? embedDiv.dataset.refId : '';
         let extra = '|type=' + type;
         if (w) extra += '|w=' + w;
         if (dataPath) extra += '|path=' + dataPath;
+        if (dataPath && refId) extra += '|id=' + refId;
         return `![${alt}${extra}](${src})`;
       }
       case 'RUBY': {

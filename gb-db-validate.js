@@ -276,7 +276,9 @@ async function _validateReferenceExists(rule, entitiesMap, entityNames, dbPath, 
   const ptc = propTypes?.[relationProperty];
   if (!ptc) return results;
   // 自己参照: relationDb が未設定または '' の場合は現在のDBを指す
-  const _relDb = (ptc.relationDb === '' || ptc.relationDb == null) ? dbPath : ptc.relationDb;
+  // M-026: 参照先シートは番号で分かっている今の場所を先に使う（分からなければ書かれたパス）。
+  const _relDb = (ptc.relationDb === '' || ptc.relationDb == null) ? dbPath
+    : ((typeof _dbRelationTargetPathById === 'function' && _dbRelationTargetPathById(ptc)) || ptc.relationDb);
   if (!_relDb) return results;
 
   const targetData = await fetchRelatedDbData(_relDb);

@@ -43,6 +43,19 @@
       event.preventDefault(); const target = event.key === 'Home' ? formTab : event.key === 'End' ? columnsTab : event.target === formTab ? columnsTab : formTab;
       target.click(); target.focus();
     });
+    // M-026: フォームが指すシートは番号（sheet.cloud_id）を先に引き、今の場所が分かればそれで照合する。
+    // 分からなければ従来どおり書かれたパス（sheet.path）。同じ番号とパスなら描き直しのたびに引き直さない。
+    let boundSheetCache = null;
+    const boundSheetPath = async sheet => {
+      const ids = window.MeldexReferenceIds;
+      if (!ids?.isDropboxId?.(sheet?.cloud_id)) return sheet.path;
+      const key = sheet.cloud_id + '\n' + sheet.path;
+      if (boundSheetCache?.key === key) return boundSheetCache.path;
+      const resolved = await ids.resolveRef({ id: sheet.cloud_id, path: sheet.path, kind: 'directory' });
+      const path = resolved && (resolved.via === 'id' || resolved.via === 'cache') && resolved.path ? resolved.path : sheet.path;
+      boundSheetCache = { key, path };
+      return path;
+    };
     let renderGeneration = 0;
     const render = async (refreshRecord = false) => {
       const generation = ++renderGeneration;
@@ -58,8 +71,10 @@
         panel.dataset.formState = 'loaded';
         if (record) Object.assign(data, record);
         const doc = MeldexFormDocument.parse(loaded.content);
-        if (comparablePath(doc.sheet.path) !== comparablePath(options.parentDb)) {
-          const ids = await Promise.all([doc.sheet.path, options.parentDb].map(value => apiFetch('/file-id?path=' + encodeURIComponent(value))));
+        const boundSheet = await boundSheetPath(doc.sheet);
+        if (generation !== renderGeneration) return;
+        if (comparablePath(boundSheet) !== comparablePath(options.parentDb)) {
+          const ids = await Promise.all([boundSheet, options.parentDb].map(value => apiFetch('/file-id?path=' + encodeURIComponent(value))));
           if (!ids[0]?.file_id || ids[0].file_id !== ids[1]?.file_id) throw new Error('フォームの参照先シートが変更されています');
         }
         if (generation !== renderGeneration) return;

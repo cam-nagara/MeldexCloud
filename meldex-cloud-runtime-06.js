@@ -2455,19 +2455,40 @@
     });
   }
 
+  // M-026: カードの番号の記録が書かれたパスと対で、番号の今の場所が通信せずに分かる時は、そのパスで変換する。
+  // 分からない時・ボードの関数がない画面では書かれたパスのまま（何も書き換えない）。
+  function currentLegacyLink(node) {
+    const written = node.link;
+    if (!written || typeof global.bdRefCurrentPathSync !== 'function') return written;
+    return global.bdRefCurrentPathSync(node.linkRef, written) || written;
+  }
+
+  function currentLegacyImage(node) {
+    const written = node.img;
+    if (!written || typeof global.bdRefImagePath !== 'function'
+      || typeof global.bdRefCurrentPathSync !== 'function' || typeof global.bdRefImageWithPath !== 'function') return written;
+    const path = global.bdRefImagePath(written);
+    if (!path) return written;
+    const next = global.bdRefCurrentPathSync(node.imgRef, path);
+    return next && next !== path ? global.bdRefImageWithPath(written, next) : written;
+  }
+
   function legacyBoardResources(node) {
     const resources = clone(Array.isArray(node.resources) ? node.resources : []);
-    if (node.link && !resources.some((item) => item?.href === node.link)) {
+    const link = currentLegacyLink(node);
+    const img = currentLegacyImage(node);
+    if (link && !resources.some((item) => item?.href === link || item?.href === node.link)) {
       resources.push({
         resourceId: `legacy-${String(node.id || 'topic')}-link`,
-        resourceType: 'link', href: node.link, linkType: node.linkType || '',
+        resourceType: 'link', href: link, linkType: node.linkType || '',
         columnType: 'link', legacySingle: true,
       });
     }
-    if (node.img && !resources.some((item) => item?.href === node.img || item?.value === node.img)) {
+    if (img && !resources.some((item) => item?.href === img || item?.value === img
+      || item?.href === node.img || item?.value === node.img)) {
       resources.push({
         resourceId: `legacy-${String(node.id || 'topic')}-image`,
-        resourceType: 'image', href: node.img, legacySingle: true,
+        resourceType: 'image', href: img, legacySingle: true,
       });
     }
     return resources;
@@ -10894,6 +10915,43 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
     return raw;
   }
 
+  // M-026: 埋め込んだボードの画像カードを、番号を先にして読み込む（表示だけ。ボードのファイルは書き換えない）。
+  // 通信しない照会1回で確かめ、番号の場所が分かるもの（デスクトップ版、Cloud版で覚えているもの）は resolveRefs 1回で引く。
+  // Cloud版で覚えていないものは書かれたパスで読み、読めなかったものだけを短い間まとめて番号で引く（1枚につき1回まで）。
+  function _loadBoardEmbedImages(entries) {
+    const resolve = global.bdRefResolveRecords;
+    const keyOf = typeof global.bdRefRecordKey === 'function' ? global.bdRefRecordKey : (ref => ref.id + '\n' + ref.path);
+    const show = (entry, path) => { entry.shown = path; _setFileSource(entry.img, path); };
+    const failed = [];
+    let timer = 0;
+    const retryFailed = () => {
+      timer = 0;
+      const batch = failed.splice(0);
+      if (!batch.length) return;
+      Promise.resolve()
+        .then(() => resolve(batch.map(entry => entry.ref), { failed: new Set(batch.map(entry => keyOf(entry.ref))) }))
+        .catch(() => null)
+        .then(retry => batch.forEach(entry => {
+          const next = retry?.paths?.get(keyOf(entry.ref));
+          if (next && next !== entry.shown && entry.img.isConnected !== false) show(entry, next);
+        }));
+    };
+    Promise.resolve()
+      .then(() => resolve(entries.map(entry => entry.ref)))
+      .catch(() => null)
+      .then(result => entries.forEach(entry => {
+        const key = keyOf(entry.ref);
+        if (!result?.attempted?.has(key)) {
+          entry.img.addEventListener('error', () => {
+            failed.push(entry);
+            clearTimeout(timer);
+            timer = setTimeout(retryFailed, 80);
+          }, { once: true });
+        }
+        show(entry, result?.paths?.get(key) || entry.source);
+      }));
+  }
+
   function _renderBoard(body, text, path, height) {
     body.textContent = '';
     if (typeof global.bdParseMd !== 'function') { _renderFileCard(body, 'board', path); return; }
@@ -10912,6 +10970,7 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
     let minX = Infinity; let minY = Infinity;
     nodes.forEach(node => { minX = Math.min(minX, +node.x || 0); minY = Math.min(minY, +node.y || 0); });
     const elements = new Map();
+    const refImages = [];
     nodes.forEach(node => {
       const style = _boardNodeStyle(board, node, lookup);
       const element = _el('div', 'mfe-bnode');
@@ -10947,7 +11006,13 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
         const img = _el('img');
         img.alt = '';
         img.loading = 'lazy';
-        _setFileSource(img, String(node.imageSourcePath || node.img));
+        // `# [img]` が /api/file-raw?path=… の形なら、その中の保存先のパスで読む（URLを二重に包まない）。
+        const written = typeof global.bdRefImagePath === 'function' ? global.bdRefImagePath(node.img) : '';
+        const source = String(node.imageSourcePath || written || node.img);
+        // M-026: 画像カードの番号（imgRef）があれば、番号を先にして今の場所で読む。
+        const ref = written && typeof global.bdRefTrusted === 'function' ? global.bdRefTrusted(node.imgRef, written) : null;
+        if (ref && typeof global.bdRefResolveRecords === 'function') refImages.push({ img, ref, source });
+        else _setFileSource(img, source);
         element.prepend(img);
       }
       world.appendChild(element);
@@ -10955,6 +11020,7 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
     });
     stage.appendChild(world);
     body.appendChild(stage);
+    if (refImages.length) _loadBoardEmbedImages(refImages);
     // 文章の折り返しで高さが決まってから線を引き、全体が収まる倍率にする。
     const layout = () => {
       if (!stage.isConnected) return;
@@ -13040,6 +13106,19 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
       event.preventDefault(); const target = event.key === 'Home' ? formTab : event.key === 'End' ? columnsTab : event.target === formTab ? columnsTab : formTab;
       target.click(); target.focus();
     });
+    // M-026: フォームが指すシートは番号（sheet.cloud_id）を先に引き、今の場所が分かればそれで照合する。
+    // 分からなければ従来どおり書かれたパス（sheet.path）。同じ番号とパスなら描き直しのたびに引き直さない。
+    let boundSheetCache = null;
+    const boundSheetPath = async sheet => {
+      const ids = window.MeldexReferenceIds;
+      if (!ids?.isDropboxId?.(sheet?.cloud_id)) return sheet.path;
+      const key = sheet.cloud_id + '\n' + sheet.path;
+      if (boundSheetCache?.key === key) return boundSheetCache.path;
+      const resolved = await ids.resolveRef({ id: sheet.cloud_id, path: sheet.path, kind: 'directory' });
+      const path = resolved && (resolved.via === 'id' || resolved.via === 'cache') && resolved.path ? resolved.path : sheet.path;
+      boundSheetCache = { key, path };
+      return path;
+    };
     let renderGeneration = 0;
     const render = async (refreshRecord = false) => {
       const generation = ++renderGeneration;
@@ -13055,8 +13134,10 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
         panel.dataset.formState = 'loaded';
         if (record) Object.assign(data, record);
         const doc = MeldexFormDocument.parse(loaded.content);
-        if (comparablePath(doc.sheet.path) !== comparablePath(options.parentDb)) {
-          const ids = await Promise.all([doc.sheet.path, options.parentDb].map(value => apiFetch('/file-id?path=' + encodeURIComponent(value))));
+        const boundSheet = await boundSheetPath(doc.sheet);
+        if (generation !== renderGeneration) return;
+        if (comparablePath(boundSheet) !== comparablePath(options.parentDb)) {
+          const ids = await Promise.all([boundSheet, options.parentDb].map(value => apiFetch('/file-id?path=' + encodeURIComponent(value))));
           if (!ids[0]?.file_id || ids[0].file_id !== ids[1]?.file_id) throw new Error('フォームの参照先シートが変更されています');
         }
         if (generation !== renderGeneration) return;
@@ -31535,7 +31616,7 @@ function bdYamlScalar(raw) {
 
 const BD_MANAGED_FRONTMATTER_KEYS = new Set([
   'type', 'positions', 'ids', 'sizes', 'parents', 'structures', 'statuses', 'bgcolors',
-  'balloons', 'containers', 'links', 'linkTypes', 'transforms', 'canvasBg', 'style',
+  'balloons', 'containers', 'links', 'linkTypes', 'linkIds', 'imageIds', 'transforms', 'canvasBg', 'style',
   'theme', 'numbering', 'xmind', 'statusDefs', 'groups', 'cardStyles', 'lineStyles',
   'depthStyles', 'boardUi', 'connections', 'llmSemantics', 'tails', 'topicRefs',
   'topicViewDocument', 'nodes',
@@ -31896,6 +31977,479 @@ function bdParseFrontmatterNodeList(fm) {
   }
   finishOpen();
   return items.filter(item => Number.isFinite(+item.x) && Number.isFinite(+item.y));
+}
+
+// --- M-026: リンク・画像カードの参照の番号（Dropboxの番号） ---
+// 設定欄に追加する欄（旧版は知らない欄として残し、links: と `# [img]` のパスで開く）:
+//   linkIds:
+//     n0: {id: "id:…", path: "Notes/a.md"}      ← links: の n0 と対
+//   imageIds:
+//     n1: {id: "id:…", path: "Assets/a.png"}    ← n1 の `# [img]…` と対
+// キーは positions: / links: と同じ位置のキー（本文の `#` 見出しの通し番号。画像カードも文字のカードも数える）。
+// path は番号を付けた時のパス。今の links:（画像は `# [img]` から取り出したパス）と同じ時だけ番号を信じる。
+// 旧版がカードを消して位置のキーがずれた時、旧版でリンク先を変えた時、移動でパスだけ書き換わった時は
+// 一致しないので番号を使わず、書かれたパスで開く（別のファイルへ自動で結び付けない）。
+// 番号は Dropbox の番号（id:…）か、Dropboxの外のファイルにこの端末で付ける番号（local:…）。
+// local: はこの端末だけで通じ、Cloud版・別の端末では照会しても見つからないので書かれたパスで開く。
+const BD_REF_ID_RE = /^(?:id:[A-Za-z0-9_-]+|local:[0-9a-f]{32})$/;
+const BD_REF_IMAGE_URL_RE = /^((?:https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?)?\/?(?:api\/)?(?:file-raw|media\/file|thumbnail)\?(?:[^#]*?&)?path=)([^&#]*)(.*)$/i;
+// 番号が見つからなかったパスは、しばらく照会し直さない（自動保存のたびに同じ照会を繰り返さない）。
+const BD_REF_LOOKUP_RETRY_MS = 2 * 60 * 1000;
+// 自動保存の前に番号を引く時の待ち時間の上限（照会が遅くても保存を待たせ続けない）。
+const BD_REF_LOOKUP_WAIT_MS = 400;
+// リンクを開く前の確認を、同じカード・同じパスで繰り返さない時間。
+const BD_REF_FOLLOW_RECHECK_MS = 10 * 1000;
+// 書き出しの前に番号で引き直す時の待ち時間の上限（通信が返らなくても書き出しを止め続けない）。
+const BD_REF_EXPORT_WAIT_MS = 15 * 1000;
+const _bdRefLookupMisses = new Map();
+const _bdRefCheckedImages = new WeakMap();
+const _bdRefFollowChecked = new WeakMap();
+const _bdRefSettledImages = new Map();
+let _bdRefSettleTimer = 0;
+
+function bdRefNormalizePath(value) {
+  return String(value == null ? '' : value).trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/{2,}/g, '/');
+}
+
+// 番号を付けられる保存先の中のパスか（外部URL・data:・ドライブ名つき・参照元からの相対 ./ ../ は対象外）。
+function bdRefIsVaultPath(value) {
+  const raw = String(value == null ? '' : value).trim().replace(/\\/g, '/');
+  if (!raw || /^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith('#') || raw.startsWith('//') || /^\.\.?\//.test(raw)) return false;
+  const path = bdRefNormalizePath(raw);
+  return !!path && !path.includes('?') && !path.split('/').includes('..');
+}
+
+// 画像カードの `# [img]` の値から保存先のパスを取り出す（/api/file-raw?path=… などは path を、
+// それ以外はパスそのもの）。data: や外部URLは対象外。
+function bdRefImagePath(img) {
+  const raw = String(img == null ? '' : img).trim();
+  if (!raw) return '';
+  const match = raw.match(BD_REF_IMAGE_URL_RE);
+  if (match) {
+    let decoded = '';
+    try { decoded = decodeURIComponent(match[2].replace(/\+/g, '%20')); } catch (_) { return ''; }
+    return bdRefIsVaultPath(decoded) ? bdRefNormalizePath(decoded) : '';
+  }
+  return bdRefIsVaultPath(raw) ? bdRefNormalizePath(raw) : '';
+}
+
+// 画像の値のパスだけを差し替える（URLの形と他の指定はそのまま）。
+function bdRefImageWithPath(img, nextPath) {
+  const raw = String(img == null ? '' : img).trim();
+  const match = raw.match(BD_REF_IMAGE_URL_RE);
+  return match ? match[1] + encodeURIComponent(nextPath) + match[3] : nextPath;
+}
+
+function bdRefRecord(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const id = String(value.id == null ? '' : value.id).trim();
+  const path = bdRefNormalizePath(value.path);
+  return BD_REF_ID_RE.test(id) && path ? { id, path } : null;
+}
+
+// 番号を付けた時のパスが今のパスと同じなら、その記録を返す。
+function bdRefTrusted(ref, currentPath) {
+  const record = bdRefRecord(ref);
+  return record && record.path === bdRefNormalizePath(currentPath) ? record : null;
+}
+
+function bdRefParseIdMaps(fm) {
+  const read = key => {
+    const out = {};
+    if (typeof bdYamlNestedMap !== 'function') return out;
+    Object.entries(bdYamlNestedMap(fm, key)).forEach(([nid, value]) => {
+      const record = bdRefRecord(value);
+      if (record) out[String(nid).trim()] = record;
+    });
+    return out;
+  };
+  return { linkIds: read('linkIds'), imageIds: read('imageIds') };
+}
+
+// 読込時: 対になるパスと一致する記録だけをカードへ付ける（一致しない記録は捨て、次の保存で付け直す）。
+function bdRefAttachParsed(node, refIds, nid) {
+  if (!node || !refIds) return;
+  const linkRef = node.link ? bdRefTrusted(refIds.linkIds && refIds.linkIds[nid], node.link) : null;
+  if (linkRef) node.linkRef = linkRef;
+  const imagePath = node.img ? bdRefImagePath(node.img) : '';
+  const imageRef = imagePath ? bdRefTrusted(refIds.imageIds && refIds.imageIds[nid], imagePath) : null;
+  if (imageRef) node.imgRef = imageRef;
+}
+
+// 保存時: 今のパスと対になっている記録だけを書く。利用者がリンク先・画像を変えたカードの古い番号は書かない。
+function bdRefIdFrontmatter(nodes) {
+  const yaml = ref => `{id: ${JSON.stringify(ref.id)}, path: ${JSON.stringify(ref.path)}}`;
+  let links = '';
+  let images = '';
+  (nodes || []).forEach((n, i) => {
+    if (!n) return;
+    const linkRef = n.link && bdRefIsVaultPath(n.link) ? bdRefTrusted(n.linkRef, n.link) : null;
+    if (linkRef) links += `  n${i}: ${yaml(linkRef)}\n`;
+    const imagePath = n.img ? bdRefImagePath(n.img) : '';
+    const imageRef = imagePath ? bdRefTrusted(n.imgRef, imagePath) : null;
+    if (imageRef) images += `  n${i}: ${yaml(imageRef)}\n`;
+  });
+  return (links ? 'linkIds:\n' + links : '') + (images ? 'imageIds:\n' + images : '');
+}
+
+function _bdRefApi() {
+  const api = typeof window !== 'undefined' ? window.MeldexReferenceIds : null;
+  return api && typeof api.lookupIds === 'function' && typeof api.resolveRefs === 'function' ? api : null;
+}
+
+// 照会の答えが確かか。デスクトップ版は端末内の写しで答える（分からない＝そのパスに無い）ので確か。
+// Cloud版（Dropbox）は一覧・照会で覚えた番号だけを答えるので、分からないだけでは無いと言えない。
+function _bdRefLookupAuthoritative() {
+  const runtime = typeof window !== 'undefined' ? window.MeldexRuntimeAdapter : null;
+  return !(runtime && typeof runtime.isDropboxMode === 'function' && runtime.isDropboxMode());
+}
+
+// 番号の今の場所を、通信せずに分かる範囲（Cloud版が一覧・照会・移動で覚えた場所）で返す。分からなければ ''。
+function _bdRefCachedPathForId(id) {
+  const api = typeof window !== 'undefined' ? window.MeldexReferenceIds : null;
+  const provider = typeof window !== 'undefined' ? window.MeldexStorageAdapter?.getProvider?.() : null;
+  if (!api || typeof api.knownPathForId !== 'function' || !provider) return '';
+  try {
+    const path = api.knownPathForId(provider, id);
+    return typeof path === 'string' && path ? bdRefNormalizePath(path) : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+// 番号を持つ参照を、番号で今の場所へ引き直すか（known = 書かれたパスの照会の答え、failed = 読めなかった）。
+// 書かれたパスに別の番号のファイルがある・読めなかった時は引き直す。番号が分からない時は、照会が確かな
+// デスクトップ版（引き直しも通信しない）と、Cloud版で番号の今の場所を覚えている時だけ引き直す。
+// Cloud版で覚えていない時は、リンクは開く・選ぶ時、画像・動画は読めなかった時に引き直す（開くたびに件数分の照会をしない）。
+function _bdRefNeedsResolve(ref, path, known, failed) {
+  if (!ref) return false;
+  if (BD_REF_ID_RE.test(String(known || ''))) return known !== ref.id;
+  if (failed || _bdRefLookupAuthoritative()) return true;
+  const cached = _bdRefCachedPathForId(ref.id);
+  return !!cached && cached !== path;
+}
+
+// カードが指すファイル（リンク・画像）。
+function _bdRefEntries(node) {
+  const entries = [];
+  if (!node) return entries;
+  if (node.link && bdRefIsVaultPath(node.link)) entries.push({ node, kind: 'link', path: bdRefNormalizePath(node.link) });
+  const imagePath = node.img ? bdRefImagePath(node.img) : '';
+  if (imagePath) entries.push({ node, kind: 'img', path: imagePath });
+  return entries;
+}
+
+function _bdRefOf(entry) {
+  return bdRefTrusted(entry.kind === 'link' ? entry.node.linkRef : entry.node.imgRef, entry.path);
+}
+
+// 照会の間に利用者がリンク先・画像を変えていないか。
+function _bdRefEntryCurrent(entry) {
+  return _bdRefEntries(entry.node).some(item => item.kind === entry.kind && item.path === entry.path);
+}
+
+function _bdRefBoardToken() {
+  return typeof bd !== 'undefined' && bd ? { state: bd, path: bd.path, seq: bd._openSeq } : null;
+}
+
+function _bdRefBoardTokenCurrent(token) {
+  return !!token && typeof bd !== 'undefined' && bd === token.state && bd.path === token.path && bd._openSeq === token.seq;
+}
+
+function _bdRefRefreshNodes(ids) {
+  if (!ids.length) return;
+  // 描き直しだけ。未保存の印（bd.dirty）は付けない（開いただけでファイルを書かない）。
+  if (typeof bdRefreshNodesPartial === 'function') bdRefreshNodesPartial(ids, 'reference-id-resolve', { detailPanel: true });
+}
+
+// 照会の結果で、番号の無いカードに番号を付ける（メモリ上だけ。ファイルへは次の保存で書く）。
+function _bdRefApplyLookup(entries, ids, now) {
+  let filled = 0;
+  entries.forEach(entry => {
+    if (_bdRefOf(entry)) return;
+    const id = ids && ids[entry.path];
+    if (!BD_REF_ID_RE.test(String(id || ''))) {
+      _bdRefLookupMisses.set(entry.path, now);
+      return;
+    }
+    if (!_bdRefEntryCurrent(entry)) return;
+    const ref = { id, path: entry.path };
+    if (entry.kind === 'link') entry.node.linkRef = ref;
+    else entry.node.imgRef = ref;
+    filled += 1;
+  });
+  return filled;
+}
+
+function _bdRefMissingEntries(nodes, now, force) {
+  const entries = [];
+  (nodes || []).forEach(node => _bdRefEntries(node).forEach(entry => {
+    if (_bdRefOf(entry)) return;
+    const missedAt = _bdRefLookupMisses.get(entry.path);
+    if (!force && missedAt && now - missedAt < BD_REF_LOOKUP_RETRY_MS) return;
+    entries.push(entry);
+  }));
+  return entries;
+}
+
+// 番号の無いリンク・画像の番号を、通信しない照会1回でまとめて引く
+// （デスクトップ版は端末内の写し、Cloud版は一覧・照会で覚えた番号）。
+async function bdRefFillMissingIds(nodes, options = {}) {
+  const api = _bdRefApi();
+  const now = Date.now();
+  const entries = api ? _bdRefMissingEntries(nodes, now, !!options.force) : [];
+  if (!entries.length) return 0;
+  const ids = await api.lookupIds([...new Set(entries.map(entry => entry.path))]);
+  return _bdRefApplyLookup(entries, ids, now);
+}
+
+// 自動保存の直前に呼ぶ。番号の無いリンク・画像があれば、引き終わるか上限時間が来るまでの Promise を返す。
+// 無ければ null（従来どおりすぐ保存する）。
+function bdReferenceIdsBeforeAutoSave(state) {
+  if (!_bdRefApi() || !state || !Array.isArray(state.nodes)) return null;
+  if (!_bdRefMissingEntries(state.nodes, Date.now(), false).length) return null;
+  return Promise.race([
+    bdRefFillMissingIds(state.nodes).catch(() => 0),
+    new Promise(resolve => setTimeout(() => resolve(0), BD_REF_LOOKUP_WAIT_MS)),
+  ]);
+}
+
+// 番号で今の場所を引き直したパスを、メモリ上のカードへ反映する（リンク・画像・元画像の記録）。
+// 保存はしない。次に利用者が保存した時に、今のパスと番号が一緒に書かれる。
+function bdRefApplyResolvedPath(node, oldPath, nextPath, id) {
+  if (!node || !oldPath || !nextPath || oldPath === nextPath) return false;
+  let changed = false;
+  if (node.link && bdRefNormalizePath(node.link) === oldPath && (!bdRefRecord(node.linkRef) || node.linkRef.id === id)) {
+    node.link = nextPath;
+    node.linkRef = { id, path: nextPath };
+    changed = true;
+  }
+  if (node.img && bdRefImagePath(node.img) === oldPath && (!bdRefRecord(node.imgRef) || node.imgRef.id === id)) {
+    node.img = bdRefImageWithPath(node.img, nextPath);
+    node.imgRef = { id, path: nextPath };
+    node._imageLoadError = false;
+    delete node._imageLoadErrorAt;
+    _bdRefCheckedImages.set(node, node.img);
+    changed = true;
+  }
+  if (changed && node.imageSourcePath && bdRefNormalizePath(node.imageSourcePath) === oldPath) node.imageSourcePath = nextPath;
+  return changed;
+}
+
+// 番号を先に使って今の場所を引く（resolveRefs を1回）。via が 'id' / 'cache' の時だけ採る。
+async function _bdRefResolveEntries(entries, token) {
+  const api = _bdRefApi();
+  const list = (entries || []).filter(entry => _bdRefOf(entry));
+  if (!api || !list.length) return [];
+  const results = await api.resolveRefs(list.map(entry => ({ id: _bdRefOf(entry).id, path: entry.path, kind: 'file' })));
+  if (token && !_bdRefBoardTokenCurrent(token)) return [];
+  const changed = new Set();
+  list.forEach((entry, index) => {
+    const result = Array.isArray(results) ? results[index] : null;
+    if (!result || (result.via !== 'id' && result.via !== 'cache')) return;
+    const next = bdRefNormalizePath(result.path);
+    const ref = _bdRefOf(entry);
+    if (!ref || !next || next === entry.path || !bdRefIsVaultPath(next) || !_bdRefEntryCurrent(entry)) return;
+    if (bdRefApplyResolvedPath(entry.node, entry.path, next, ref.id)) changed.add(entry.node.id);
+  });
+  return [...changed];
+}
+
+// ボードを開いて描いた直後に1回。番号の無いカードの番号を引き（通信しない照会）、
+// 番号を持つリンク・画像のうち、書かれたパスに無い・別のファイルがあると分かったものを番号で引き直して
+// メモリ上だけ今のパスへ直す（_bdRefNeedsResolve。移動で書き換えを省いた参照もここで今の場所になる）。
+// Cloud版で番号の場所を覚えていない時は、画像は読込の結果（bdReferenceIdsNoteImageSettled）、リンクは開く時に確かめる。
+async function bdReferenceIdsAfterOpen(state) {
+  const api = _bdRefApi();
+  const token = _bdRefBoardToken();
+  if (!api || !token || !state || state !== token.state || !Array.isArray(state.nodes)) return [];
+  const entries = [];
+  state.nodes.forEach(node => _bdRefEntries(node).forEach(entry => entries.push(entry)));
+  if (!entries.length) return [];
+  const now = Date.now();
+  const ids = await api.lookupIds([...new Set(entries.map(entry => entry.path))]);
+  if (!_bdRefBoardTokenCurrent(token)) return [];
+  const needs = entries.filter(entry => _bdRefNeedsResolve(_bdRefOf(entry), entry.path, ids && ids[entry.path], false));
+  _bdRefApplyLookup(entries, ids, now);
+  const changed = await _bdRefResolveEntries(needs, token);
+  _bdRefRefreshNodes(changed);
+  return changed;
+}
+
+// 画像カードの読込が終わった（成功・失敗）時に呼ぶ。短い間をまとめて確かめる。
+function bdReferenceIdsNoteImageSettled(node, ok) {
+  if (!_bdRefApi() || !node || !node.img || !bdRefImagePath(node.img)) return;
+  if (_bdRefCheckedImages.get(node) === node.img) return;
+  _bdRefSettledImages.set(node, !!ok);
+  clearTimeout(_bdRefSettleTimer);
+  _bdRefSettleTimer = setTimeout(() => { bdRefFlushSettledImages(); }, 80);
+}
+
+async function bdRefFlushSettledImages() {
+  const batch = [..._bdRefSettledImages.entries()];
+  _bdRefSettledImages.clear();
+  const api = _bdRefApi();
+  const token = _bdRefBoardToken();
+  if (!api || !token || !Array.isArray(token.state.nodes)) return [];
+  const live = new Set(token.state.nodes);
+  const entries = [];
+  batch.forEach(([node, ok]) => {
+    if (!live.has(node)) return;
+    _bdRefCheckedImages.set(node, node.img);
+    const path = bdRefImagePath(node.img);
+    if (path) entries.push({ node, kind: 'img', path, ok });
+  });
+  if (!entries.length) return [];
+  const now = Date.now();
+  const ids = await api.lookupIds([...new Set(entries.map(entry => entry.path))]);
+  if (!_bdRefBoardTokenCurrent(token)) return [];
+  // 番号で引き直すのは、書かれたパスに別のファイルがあると分かった時、読めなかった時、照会が確かで番号が無い時。
+  // 読めた画像は通信しない照会で番号が一致すれば確認済み（Cloudは画像の読込で番号を覚える）。
+  const needs = entries.filter(entry => _bdRefNeedsResolve(_bdRefOf(entry), entry.path, ids && ids[entry.path], !entry.ok));
+  _bdRefApplyLookup(entries, ids, now);
+  const changed = await _bdRefResolveEntries(needs, token);
+  _bdRefRefreshNodes(changed);
+  return changed;
+}
+
+// リンク先を開く直前に呼ぶ。カード（またはリンクのパス）に信じられる番号があれば、番号で今の場所を
+// 引いてカードを直す。確かめることが無ければ同期で引数をそのまま返し、あれば Promise を返す。
+// Promise の結果は、パスで呼ばれた時は今のパス、カードで呼ばれた時はそのカード。
+function bdReferenceIdsBeforeFollow(nodeOrPath) {
+  if (!_bdRefApi() || !nodeOrPath) return nodeOrPath;
+  const byPath = typeof nodeOrPath !== 'object';
+  const wanted = byPath ? bdRefNormalizePath(nodeOrPath) : '';
+  let node = byPath ? null : nodeOrPath;
+  if (byPath) {
+    if (!wanted || typeof bd === 'undefined' || !bd || !Array.isArray(bd.nodes)) return nodeOrPath;
+    node = bd.nodes.find(item => _bdRefEntries(item).some(entry => entry.path === wanted && _bdRefOf(entry))) || null;
+  }
+  const entries = _bdRefEntries(node).filter(entry => (!byPath || entry.path === wanted) && _bdRefOf(entry));
+  // 開く対象はリンクを優先（リンクの無い画像カードは画像）。
+  const entry = entries.find(item => item.kind === 'link') || entries[0];
+  // 選択時の確認の直後に開く時など、短い間の同じ確認は繰り返さない（後でまた移動された時は引き直す）。
+  const checked = _bdRefFollowChecked.get(node);
+  if (!entry || (checked && checked.key === entry.kind + '\n' + entry.path && Date.now() - checked.at < BD_REF_FOLLOW_RECHECK_MS)) return nodeOrPath;
+  const token = _bdRefBoardToken();
+  return _bdRefResolveEntries([entry], token).then(changed => {
+    _bdRefFollowChecked.set(node, {
+      key: entry.kind + '\n' + (entry.kind === 'link' ? bdRefNormalizePath(node.link) : bdRefImagePath(node.img)),
+      at: Date.now(),
+    });
+    _bdRefRefreshNodes(changed);
+    if (!byPath) return nodeOrPath;
+    if (!changed.length) return nodeOrPath;
+    return entry.kind === 'link' ? node.link : bdRefImagePath(node.img);
+  }, () => nodeOrPath);
+}
+
+// --- M-026: ボードの外（ノートへの埋め込み・トピックへの変換）・書き出し・コピーで使う、番号を先にした今のパス ---
+
+function bdRefRecordKey(record) {
+  return record ? record.id + '\n' + record.path : '';
+}
+
+// 記録 {id, path} の並びについて、番号で引いた今のパスを返す（メモリ上だけ。何も書かない）。
+// 通信しない照会1回で、書かれたパスに同じ番号があるものは確かめ済みとし、残りを resolveRefs 1回でまとめて引く。
+// options.all: 確かめられないものは全部引く（利用者が選んだ書き出し。Cloud版では分からない番号ごとに照会する）。
+// それ以外は _bdRefNeedsResolve と同じ（Cloud版で場所を覚えていないものは引かない。options.failed の記録は読めなかったもの）。
+// 戻り値: { paths: Map(bdRefRecordKey → 今のパス。変わらないものは入れない), attempted: Set(番号で引いた記録のキー) }。
+async function bdRefResolveRecords(records, options = {}) {
+  const paths = new Map();
+  const attempted = new Set();
+  const api = _bdRefApi();
+  const unique = new Map();
+  (records || []).forEach(value => {
+    const record = bdRefRecord(value);
+    if (record) unique.set(bdRefRecordKey(record), record);
+  });
+  if (!api || !unique.size) return { paths, attempted };
+  const items = [...unique.values()];
+  let known = {};
+  try { known = (await api.lookupIds([...new Set(items.map(item => item.path))])) || {}; } catch (_) { known = {}; }
+  const failed = options.failed instanceof Set ? options.failed : null;
+  const needs = items.filter(item => {
+    const id = known[item.path];
+    if (options.all) return id !== item.id;
+    return _bdRefNeedsResolve(item, item.path, id, !!failed && failed.has(bdRefRecordKey(item)));
+  });
+  if (!needs.length) return { paths, attempted };
+  needs.forEach(item => attempted.add(bdRefRecordKey(item)));
+  let results = [];
+  try { results = await api.resolveRefs(needs.map(item => ({ id: item.id, path: item.path, kind: 'file' }))); } catch (_) { results = []; }
+  needs.forEach((item, index) => {
+    const result = Array.isArray(results) ? results[index] : null;
+    if (!result || (result.via !== 'id' && result.via !== 'cache')) return;
+    const next = bdRefNormalizePath(result.path);
+    if (next && next !== item.path && bdRefIsVaultPath(next)) paths.set(bdRefRecordKey(item), next);
+  });
+  return { paths, attempted };
+}
+
+// すぐにパスが要る時（ドラッグ・トピックへの変換）。記録が今のパスと対で、番号の今の場所が通信せずに分かれば
+// （Cloud版が覚えている場所）そのパス、分からなければ書かれたパスを返す。デスクトップ版のボードは開いた時に直している。
+function bdRefCurrentPathSync(ref, writtenPath) {
+  const record = bdRefTrusted(ref, writtenPath);
+  if (!record) return writtenPath;
+  const cached = _bdRefCachedPathForId(record.id);
+  return cached && cached !== record.path && bdRefIsVaultPath(cached) ? cached : writtenPath;
+}
+
+// パスのコピー。番号の今の場所が安く分かる時だけ（デスクトップ版は端末内の写しで通信しない、Cloud版は覚えている場所）
+// 今のパスにする（メモリ上のカードも直す）。それ以外は書かれたパス。同期で返すか Promise を返す。
+function bdReferenceIdsCheapPath(path) {
+  if (!_bdRefApi() || !path || typeof bd === 'undefined' || !bd || !Array.isArray(bd.nodes)) return path;
+  const wanted = bdRefNormalizePath(path);
+  let found = null;
+  bd.nodes.some(node => _bdRefEntries(node).some(entry => {
+    if (entry.path !== wanted || !_bdRefOf(entry)) return false;
+    if (!found || entry.kind === 'link') found = entry;
+    return entry.kind === 'link';
+  }));
+  if (!found) return path;
+  if (_bdRefLookupAuthoritative()) return bdReferenceIdsBeforeFollow(path);
+  const ref = _bdRefOf(found);
+  const cached = _bdRefCachedPathForId(ref.id);
+  if (!cached || cached === wanted || !bdRefIsVaultPath(cached)) return path;
+  if (bdRefApplyResolvedPath(found.node, wanted, cached, ref.id)) _bdRefRefreshNodes([found.node.id]);
+  return cached;
+}
+
+// 書き出し（PNG・HTML）の前に1回。番号を持つ画像カードのうち、書かれたパスに同じ番号があると確かめられないものを
+// 番号で引き直し、メモリ上だけ今のパスへ直す（画面外で一度も描いていない画像も書き出しで欠けない）。
+// 利用者が選んだ書き出しなので、Cloud版でも分からない番号は照会する（resolveRefs 1回）。上限時間で打ち切る。
+function bdReferenceIdsBeforeExport(state) {
+  const token = _bdRefBoardToken();
+  if (!_bdRefApi() || !token || !state || state !== token.state || !Array.isArray(state.nodes)) return Promise.resolve([]);
+  // 照会の間にカードの記録が書き換わっても答えを照らし合わせられるよう、呼んだ時点の記録を控える。
+  const records = new Map();
+  state.nodes.forEach(node => _bdRefEntries(node).forEach(entry => {
+    const ref = entry.kind === 'img' ? _bdRefOf(entry) : null;
+    if (ref) records.set(entry, ref);
+  }));
+  const entries = [...records.keys()];
+  if (!entries.length) return Promise.resolve([]);
+  const work = bdRefResolveRecords([...records.values()], { all: true }).then(({ paths }) => {
+    if (!_bdRefBoardTokenCurrent(token)) return [];
+    const changed = new Set();
+    entries.forEach(entry => {
+      const ref = records.get(entry);
+      const next = ref ? paths.get(bdRefRecordKey(ref)) : '';
+      if (!next) return;
+      if (_bdRefEntryCurrent(entry)) {
+        if (bdRefApplyResolvedPath(entry.node, entry.path, next, ref.id)) changed.add(entry.node.id);
+      } else if (bdRefImagePath(entry.node.img) === next) {
+        // 照会の間に別の経路（読めなかった画像の引き直し等）で同じ場所へ直った。書き出しの写しは古いので返す。
+        changed.add(entry.node.id);
+      }
+    });
+    const ids = [...changed];
+    _bdRefRefreshNodes(ids);
+    return ids;
+  }).catch(() => []);
+  let timer = 0;
+  const timeout = new Promise(resolve => { timer = setTimeout(() => resolve([]), BD_REF_EXPORT_WAIT_MS); });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
 }
 /* gb-canvas-engine.part01.js */
 /* gb-canvas-engine.js: Canvas Engine Core (v5.0 Phase C) */
@@ -32561,6 +33115,7 @@ function bdParseMd(raw) {
   const fmMatch = raw.match(/^---\n([\s\S]*?)\n---\n?/);
   let preservedFrontmatter = '', topicRuntime = null;
   const loadDamage = [];
+  let refIds = null;
   let positions = {}, nodeIds = {}, connections = [], sizes = {}, parents = {}, structures = {}, statuses = {}, bgcolors = {}, balloons = {}, containers = {}, links = {}, linkTypes = {}, groups = [], statusDefs = null, transforms = {}, canvasBg = '', fileTheme = null, cardStyles = [], lineStyles = [], depthStyles = [], boardUi = {}, llmSemantics = null, tails = {};
   if (fmMatch) {
     const fm = fmMatch[1];
@@ -32620,6 +33175,8 @@ function bdParseMd(raw) {
     if (lnkBlock) lnkBlock[1].replace(/(\w+):\s*(.+)/g, (_, id, p) => { links[id] = p.trim(); });
     const lnkTypeBlock = fm.match(/linkTypes:\n((?:\s+\w+:.*\n?)*)/);
     if (lnkTypeBlock) lnkTypeBlock[1].replace(/(\w+):\s*([^\s]+)/g, (_, id, value) => { linkTypes[id] = value.trim(); });
+    // M-026: リンク・画像カードの参照の番号（linkIds / imageIds）。
+    if (typeof bdRefParseIdMaps === 'function') refIds = bdRefParseIdMaps(fm);
     // PureRef属性（transforms）
     const tfBlock = fm.match(/transforms:\n((?:\s+\w+:.*\n?)*)/);
     if (tfBlock) tfBlock[1].replace(/(\w+):\s*\{([^}]+)\}/g, (_, id, props) => {
@@ -33147,6 +33704,7 @@ function bdParseMd(raw) {
     if (tails[nid]) n.tail = tails[nid];
     if (links[nid]) n.link = links[nid];
     if (linkTypes[nid]) n.linkType = linkTypes[nid];
+    if (refIds && typeof bdRefAttachParsed === 'function') bdRefAttachParsed(n, refIds, nid);
     if (transforms[nid]) Object.assign(n, transforms[nid]);
   });
   if (typeof bdNormalizeParentGraph === 'function') bdNormalizeParentGraph(nodes);
@@ -33220,6 +33778,8 @@ function bdToMd(boardState = bd) {
     fm += 'linkTypes:\n';
     bd.nodes.forEach((n,i) => { if (n.link && n.linkType) fm += `  n${i}: ${n.linkType}\n`; });
   }
+  // M-026: リンク・画像カードの参照の番号（追加の欄。links: と `# [img]` の書き方は変えない）。
+  if (typeof bdRefIdFrontmatter === 'function') fm += bdRefIdFrontmatter(bd.nodes);
   // PureRef属性
   const hasTransforms = bd.nodes.some(n => n.flipH || n.flipV || n.rotate || (n.opacity != null && n.opacity < 1) || n.locked);
   if (hasTransforms) {
@@ -37359,6 +37919,27 @@ function bdAutoSave() {
     window._bdTimer = setTimeout(bdAutoSave, 500);
     return;
   }
+  // M-026: 番号の無いリンク・画像カードがあれば、保存の前に通信しない照会1回で番号を引き、
+  // 同じ保存で書く（照会が遅い時は上限時間で打ち切って保存する）。
+  const pendingIds = typeof bdReferenceIdsBeforeAutoSave === 'function' ? bdReferenceIdsBeforeAutoSave(bd) : null;
+  if (pendingIds) {
+    const path = bd.path;
+    const openSeq = bd._openSeq;
+    const saveVersion = bd._topicSaveVersion;
+    return pendingIds.then(() => {
+      // 待つ間にボードの切替・別の保存があったら、ここからは保存しない（切替・明示保存が自分で保存する）。
+      if (bd.path !== path || bd._openSeq !== openSeq) return false;
+      if (bd._topicSaveVersion !== saveVersion && !bd.dirty) return true;
+      if (bd.editing) {
+        clearTimeout(window._bdTimer);
+        window._bdTimer = setTimeout(bdAutoSave, 500);
+        return false;
+      }
+      // 待つ間の編集で予約された自動保存も、この保存にまとめる（同じ内容を2回送らない）。
+      clearTimeout(window._bdTimer);
+      return bdSave();
+    });
+  }
   return bdSave();
 }
 function bdDirty() {
@@ -38306,6 +38887,10 @@ async function bdOpenBoard(label, path, opts) {
       _bdShowConflictPending(documentKeyAtOpen, nextPath);
     }
     _bdPendingOpenRollback = null;
+    // M-026: 描いた後に、リンク・画像カードの番号を裏で確かめる（開いただけではファイルを書かない）。
+    if (typeof bdReferenceIdsAfterOpen === 'function') {
+      Promise.resolve().then(() => bdReferenceIdsAfterOpen(bd)).catch(() => {});
+    }
     if (bd._loadDamage.length && typeof _bdLoadDamageMessage === 'function') {
       try { console.warn('[board] 読込時に壊れていた部分:', nextPath, bd._loadDamage); } catch (_) {}
       showStatus(_bdLoadDamageMessage(bd._loadDamage), true);
@@ -39580,13 +40165,33 @@ function _bdMinimapBounds() {
     return spec;
   }
 
+  // M-026: 運ぶパスと番号の記録のパスが同じ時だけ、その番号を添える（ずれた記録は持ち込まない）。
+  function trustedRef(record, path) {
+    if (!path || typeof bdRefTrusted !== 'function') return null;
+    const trusted = bdRefTrusted(record, path);
+    return trusted ? { id: trusted.id, path: trusted.path } : null;
+  }
+
   function specFromMeldexItem(item) {
     const path = normalizePath(item?.path);
     if (!path) return null;
     const label = String(item?.name || item?.label || filename(path) || path);
     const type = String(item?.type || item?.linkType || '').trim();
-    if (type === 'image' || IMAGE_EXT.test(path)) return imageSpec(path, label);
-    return linkSpec(path, label, type);
+    const spec = type === 'image' || IMAGE_EXT.test(path)
+      ? imageSpec(path, label)
+      : linkSpec(path, label, type);
+    const ref = trustedRef(item?.ref, path);
+    if (ref) spec.ref = ref;
+    return spec;
+  }
+
+  // M-026: 貼り付けるカードへ番号を付ける。画像の値のパスが番号の記録と同じ時だけ画像側にも付ける。
+  function attachSpecRef(options, spec) {
+    if (!spec?.ref) return options;
+    options.linkRef = { ...spec.ref };
+    const imagePath = options.img && typeof bdRefImagePath === 'function' ? bdRefImagePath(options.img) : '';
+    if (imagePath && imagePath === spec.ref.path) options.imgRef = { ...spec.ref };
+    return options;
   }
 
   function parseMeldexNodes(raw) {
@@ -39755,6 +40360,7 @@ function _bdMinimapBounds() {
       if (spec.path) {
         options.link = spec.path;
         options.imageSourcePath = spec.path;
+        attachSpecRef(options, spec);
       } else {
         options.text = spec.label || '';
       }
@@ -39769,6 +40375,7 @@ function _bdMinimapBounds() {
         w: spec.preview ? 240 : 210,
       };
       if (spec.preview) options.img = spec.preview;
+      attachSpecRef(options, spec);
       return typeof bdCreateNodeWithStyle === 'function'
         ? bdCreateNodeWithStyle(spec.label || filename(spec.path), x, y, options)
         : bdNode(spec.label || filename(spec.path), x, y, options.w, 0, options);
@@ -40042,6 +40649,7 @@ function _bdMinimapBounds() {
         const path = normalizePath(node?.link || node?.imageSourcePath || '');
         if (path) return specFromMeldexItem({
           path, name: node?.text || filename(path), type: node?.linkType || (node?.img ? 'image' : 'file'),
+          ref: trustedRef(node?.linkRef, path) || trustedRef(node?.imgRef, path),
         });
         const text = String(node?.text || '').trim();
         return text ? { kind: 'text', text, label: text } : null;
@@ -40072,7 +40680,8 @@ function _bdMinimapBounds() {
           name: spec.label || filename(spec.path),
           type,
         });
-        return specFromMeldexItem(preserved);
+        // 取り込み後も同じパスの時だけ番号を引き継ぐ（コピー先へ移った時は記録のパスと合わず外れる）。
+        return specFromMeldexItem(spec.ref && preserved ? { ...preserved, ref: spec.ref } : preserved);
       }));
     }
     if (meldexNodes.length) {
@@ -42473,6 +43082,19 @@ function _bdCreateExportStage(world, bounds) {
   return stage;
 }
 
+// M-026: 番号で今の場所へ直した画像カードだけ、描き直した画面のカードで書き出しの写しを置き換える。
+// 書き出しの写しは呼んだ時点のボードで作る（照会の間にボードを切り替えても他のボードを書き出さない）。
+function _bdExportReplaceResolvedNodes(stage, world, ids) {
+  if (!stage || !world || !Array.isArray(ids) || !ids.length) return;
+  if (typeof bdFlushBoardUpdates === 'function') bdFlushBoardUpdates();
+  ids.forEach(id => {
+    const selector = '#bdn-' + MeldexEscape.cssIdent(String(id));
+    const live = world.querySelector(selector);
+    const copy = stage.querySelector(selector);
+    if (live && copy) copy.replaceWith(live.cloneNode(true));
+  });
+}
+
 async function bdExportImage() {
   if (bd.editing && typeof bdFinishEdit === 'function') bdFinishEdit();
   if (typeof bdFlushBoardUpdates === 'function') bdFlushBoardUpdates();
@@ -42486,10 +43108,14 @@ async function bdExportImage() {
   }
   let stage = null;
   const path = bd.path || '';
+  // M-026: 番号を持つ画像カードを、書き出しの写しを作るのと並行して番号で今の場所へ引き直す（メモリ上だけ。
+  // 画面外で一度も読んでいない画像も欠けない）。照会の答えはこの後で写しへ当てる。
+  const referenceIds = typeof bdReferenceIdsBeforeExport === 'function' ? bdReferenceIdsBeforeExport(bd) : null;
   try {
     showStatus('ボード画像を生成中...');
     stage = _bdCreateExportStage(world, bounds);
     if (document.fonts?.ready) await document.fonts.ready.catch(() => {});
+    if (referenceIds) _bdExportReplaceResolvedNodes(stage, world, await referenceIds);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const html2canvas = await _bdLoadHtml2CanvasForExport();
     const stageRect = stage.getBoundingClientRect();
@@ -48552,6 +49178,13 @@ async function _bdFireSelectAutoSubpanel(seq, nodeId) {
   if (_bdBoardPointerBusy()) return; // ドラッグ・リサイズ・範囲選択・パン中
   const node = bd.nodes?.find(candidate => candidate?.id === nodeId);
   if (!node) return;
+  // M-026: 番号を持つリンクは、番号で今の場所を確かめてから表示する。
+  const followed = typeof bdReferenceIdsBeforeFollow === 'function' ? bdReferenceIdsBeforeFollow(node) : node;
+  if (followed && typeof followed.then === 'function') {
+    await followed.catch(() => node);
+    if (seq !== _bdSelectAutoSubpanelSeq) return;
+    if (!(bd.selected instanceof Set) || bd.selected.size !== 1 || [...bd.selected][0] !== nodeId || bd.editing) return;
+  }
   const resolved = typeof MeldexBoardInfoPanel !== 'undefined' && typeof MeldexBoardInfoPanel.resolveTarget === 'function'
     ? MeldexBoardInfoPanel.resolveTarget(node)
     : null;
@@ -49137,7 +49770,11 @@ async function _bdOpenAtTarget(path, label, linkType, target, options) {
 }
 
 async function copyBoardLinkedPath(path) {
-  const targetPath = String(path || '').trim();
+  let targetPath = String(path || '').trim();
+  // M-026: 番号の今の場所が安く分かる時（デスクトップ版の端末内の写し、Cloud版が覚えている場所）は今のパスをコピーする。
+  if (targetPath && typeof bdReferenceIdsCheapPath === 'function') {
+    try { targetPath = String((await bdReferenceIdsCheapPath(targetPath)) || targetPath).trim(); } catch (_) { /* 書かれたパスのまま */ }
+  }
   if (!targetPath) {
     if (typeof showStatus === 'function') showStatus('パスをコピーできませんでした', true);
     return false;
@@ -49167,12 +49804,20 @@ const MeldexBoardOpenTarget = Object.freeze({
     return _bdResolveOpenInput(nodeOrPath, options);
   },
   async open(nodeOrPath, explicitTarget, options) {
-    const resolved = _bdResolveOpenInput(nodeOrPath, options);
+    let resolved = _bdResolveOpenInput(nodeOrPath, options);
     if (!resolved.path) return false;
     const seq = ++_bdLinkOpenSeq;
     const target = explicitTarget == null || explicitTarget === ''
       ? _bdGetDefaultOpenTarget()
       : _bdNormalizeOpenTarget(explicitTarget);
+    // M-026: 番号を持つリンクは、番号で今の場所を確かめてから開く（見つからなければ書かれたパスで開く）。
+    const followed = typeof bdReferenceIdsBeforeFollow === 'function' ? bdReferenceIdsBeforeFollow(nodeOrPath) : nodeOrPath;
+    if (followed && typeof followed.then === 'function') {
+      const current = await followed.catch(() => nodeOrPath);
+      if (seq !== _bdLinkOpenSeq) return false;
+      resolved = _bdResolveOpenInput(current, options);
+      if (!resolved.path) return false;
+    }
     const entry = await _bdResolveLinkedEntryAsync(resolved.path, resolved.label, resolved.linkType);
     if (seq !== _bdLinkOpenSeq) return false;
     return _bdOpenAtTarget(resolved.path, resolved.label, resolved.linkType, target, {
@@ -53966,6 +54611,10 @@ function bdAppendPlayableVideo(div, node, playable) {
     video.setAttribute('playsinline', '');
     video.setAttribute('aria-label', `${playable.label}を再生`);
     if (playable.poster) video.poster = playable.poster;
+    // M-026: 書かれたパスで読めない動画は、リンクの番号で今の場所を引き直す（見つかれば描き直す）。
+    if (playable.kind === 'direct' && typeof bdReferenceIdsBeforeFollow === 'function') {
+      video.addEventListener('error', () => { bdReferenceIdsBeforeFollow(node); }, { once: true });
+    }
     box.appendChild(video);
   }
   box.classList.add('bd-card-video');
@@ -54505,14 +55154,18 @@ function bdAppendLinkBadge(div, node, showLinkBadges = true) {
   div.addEventListener('dragstart', ev => {
     if (!node.link || !ev.dataTransfer) return;
     if (typeof bdSuppressNodeClickAfterDrag === 'function') bdSuppressNodeClickAfterDrag([node.id]);
-    const label = String(node.text || node.link).trim() || String(node.link).split(/[\\/]/).filter(Boolean).pop() || '';
+    // M-026: 番号の今の場所が通信せずに分かれば（Cloud版が覚えている場所）今のパスで渡し、番号も添える。
+    const linkPath = typeof bdRefCurrentPathSync === 'function' ? bdRefCurrentPathSync(node.linkRef, node.link) : node.link;
+    const linkRecord = typeof bdRefTrusted === 'function' ? bdRefTrusted(node.linkRef, node.link) : null;
+    const label = String(node.text || linkPath).trim() || String(linkPath).split(/[\\/]/).filter(Boolean).pop() || '';
     ev.dataTransfer.effectAllowed = 'copyMove';
     ev.dataTransfer.setData('text/plain', label);
     const payload = {
       name: label,
-      path: node.link,
+      path: linkPath,
       type: node.linkType || 'file',
     };
+    if (linkRecord) payload.ref = { id: linkRecord.id, path: bdRefNormalizePath(linkPath) };
     const selectedNodes = typeof bd !== 'undefined' && bd.selected?.has?.(node.id)
       ? (bd.nodes || []).filter(candidate => bd.selected.has(candidate.id)) : [node];
     if (selectedNodes.length > 1 && window.MeldexBoardTransfer?.setBoardNodesDragData) {
@@ -54671,6 +55324,8 @@ function bdAppendNodeImage(div, node) {
     node._imgNaturalW = img.naturalWidth || 0;
     node._imgNaturalH = img.naturalHeight || 0;
     bdSyncNodeImageGeometryAfterLayout(div, node, 'image-load');
+    // M-026: 読めた画像の番号を確かめる（通信しない照会。番号が違えば番号で引き直す）。
+    if (typeof bdReferenceIdsNoteImageSettled === 'function') bdReferenceIdsNoteImageSettled(node, true);
   };
   img.onerror = () => {
     img.style.display = 'none';
@@ -54679,6 +55334,8 @@ function bdAppendNodeImage(div, node) {
     node._imageLoadErrorAt = Date.now();
     bdAppendMissingImagePlaceholder(div, node);
     bdSyncNodeImageGeometryAfterLayout(div, node, 'image-error');
+    // M-026: 書かれたパスで読めない画像は、番号で今の場所を引き直す（見つかれば描き直す）。
+    if (typeof bdReferenceIdsNoteImageSettled === 'function') bdReferenceIdsNoteImageSettled(node, false);
   };
   div.appendChild(img);
   // A relocated linked image was just read and verified. Reuse those bytes
@@ -62706,7 +63363,11 @@ const MeldexCloudFormRelay = (() => {
         if (app.store.dirty || app.store.pending) return null;
         const prepared = await apiPost('/form-publication/prepare', { path: app.path });
         if (app.store !== store || app.path !== sourcePath || app.store.doc.publish !== cfg) return null;
-        app._update(doc => { doc.sheet.id = prepared.sheet_id; doc.sheet.path = prepared.sheet_path; }, { history: false });
+        app._update(doc => {
+          doc.sheet.id = prepared.sheet_id; doc.sheet.path = prepared.sheet_path;
+          // M-026: シートの番号（Dropboxの番号）が分かれば cloud_id にも書く（両版で先に使う番号）。
+          if (prepared.sheet_cloud_id) doc.sheet.cloud_id = prepared.sheet_cloud_id;
+        }, { history: false });
         if (!await app.flush()) throw new Error('回答先の識別番号を保存できません');
       }
       return await drain({ sourcePath, artifactPath: cfg.html_vault_path, channel: cfg.intake_channel,
@@ -66664,8 +67325,13 @@ function _sn2StopSep() {
     const direct = await lookIn(parent);
     if (direct) return direct;
     const meta = await apiFetch('/db-metadata?path=' + encodeURIComponent(parent), probe).catch(() => null);
+    // M-026: 参照先シートは番号で分かっている今の場所を先に使う（1回のまとめた照会。分からなければ書かれたパス）。
+    if (meta?.property_types && typeof _dbPrimeRelationTargetIds === 'function') {
+      await _dbPrimeRelationTargetIds(parent, meta.property_types).catch(() => 0);
+    }
     const relationSheets = [...new Set(Object.values(meta?.property_types || {})
-      .map(type => String(type?.relationDb || '').trim()).filter(Boolean))].slice(0, 8);
+      .map(type => String((typeof _dbRelationTargetPathById === 'function' && _dbRelationTargetPathById(type))
+        || type?.relationDb || '').trim()).filter(Boolean))].slice(0, 8);
     for (const sheet of relationSheets) {
       const found = await lookIn(sheet);
       if (found) return found;
@@ -66698,21 +67364,26 @@ function _sn2StopSep() {
     return '';
   }
 
-  function htmlSnapshotPath(data) {
+  // HTMLスナップショットの書かれたパスと、添付から取った時はその添付の参照の番号（dropbox_id）。
+  function htmlSnapshotReference(data) {
     const direct = data?.html_snapshot ?? data?.htmlSnapshot;
     const candidates = [
-      firstPropertyValue(data, 'HTML'),
-      typeof direct === 'string' ? direct : direct?.path || direct?.src || direct?.file,
+      { path: firstPropertyValue(data, 'HTML'), id: '' },
+      { path: typeof direct === 'string' ? direct : direct?.path || direct?.src || direct?.file, id: '' },
     ];
     for (const item of Array.isArray(data?.entry_attachments) ? data.entry_attachments : []) {
       const path = String(item?.path || item?.src || '');
       if (String(item?.kind || '').toLowerCase() === 'html' || /\.html?(?:$|[?#])/i.test(path)) {
-        candidates.push(path);
+        candidates.push({ path, id: typeof item?.dropbox_id === 'string' ? item.dropbox_id : '' });
       }
     }
-    const path = candidates.map(value => String(value || '').trim())
-      .find(value => /\.html?(?:$|[?#])/i.test(value));
-    return path ? path.replace(/\\/g, '/') : '';
+    const found = candidates.map(row => ({ path: String(row.path || '').trim(), id: row.id }))
+      .find(row => /\.html?(?:$|[?#])/i.test(row.path));
+    return found ? { path: found.path.replace(/\\/g, '/'), id: found.id } : { path: '', id: '' };
+  }
+
+  function htmlSnapshotPath(data) {
+    return htmlSnapshotReference(data).path;
   }
 
   function fileRawUrl(path) {
@@ -67180,7 +67851,14 @@ function _sn2StopSep() {
         : Promise.resolve(null);
       const [data, meta, access] = await Promise.all([
         state.data,
-        parent ? apiFetch('/db-metadata?path=' + encodeURIComponent(parent), { silentError: true }).catch(() => null) : null,
+        // M-026: リレーション列の参照先シートの番号を、トピックの読み込みと並行して引く（覚えていれば照会しない）。
+        parent ? apiFetch('/db-metadata?path=' + encodeURIComponent(parent), { silentError: true }).catch(() => null)
+          .then(async metadata => {
+            if (metadata?.property_types && typeof _dbPrimeRelationTargetIds === 'function') {
+              await _dbPrimeRelationTargetIds(parent, metadata.property_types).catch(() => 0);
+            }
+            return metadata;
+          }) : null,
         resolveReadOnly(state.path, options.readOnly),
       ]);
       if (state.disposed || root.dataset.meldexEntityDetail !== id) return false;
@@ -67589,7 +68267,8 @@ function _sn2StopSep() {
       if (state.disposed || root.dataset.meldexEntityDetail !== id) return false;
 
       state.htmlPanel = null;
-      const snapshotPath = htmlSnapshotPath(data);
+      const snapshotRef = htmlSnapshotReference(data);
+      const snapshotPath = snapshotRef.path;
 
       if (snapshotPath) {
         state.staticContent = true;
@@ -67600,7 +68279,6 @@ function _sn2StopSep() {
         const previewLabel = document.createElement('span');
         previewLabel.textContent = 'HTMLスナップショット';
         const openSnapshot = document.createElement('a');
-        openSnapshot.href = fileRawUrl(snapshotPath);
         openSnapshot.target = '_blank';
         openSnapshot.rel = 'noopener noreferrer';
         openSnapshot.dataset.meldexBrowserNavigation = '1';
@@ -67608,7 +68286,6 @@ function _sn2StopSep() {
         const frame = document.createElement('iframe');
         frame.className = 'meldex-entity-detail-webclip-frame';
         frame.title = '保存したHTML';
-        frame.src = fileRawUrl(snapshotPath);
         frame.setAttribute('sandbox', 'allow-same-origin allow-popups');
         const missing = document.createElement('div');
         missing.className = 'meldex-entity-detail-webclip-missing';
@@ -67620,17 +68297,36 @@ function _sn2StopSep() {
         preview.setAttribute('role', 'tabpanel');
         preview.setAttribute('aria-label', 'HTML');
         state.htmlPanel = preview;
-        Promise.resolve(typeof apiPost === 'function'
-          ? apiPost('/paths/exist', { paths: [snapshotPath] })
-          : null).then(result => {
-            if (state.disposed || !preview.isConnected || result?.results?.[snapshotPath] !== false) return;
-            frame.remove();
-            missing.hidden = false;
-            openSnapshot.removeAttribute('href');
-            openSnapshot.setAttribute('aria-disabled', 'true');
-          }).catch(() => {
-            // 存在確認自体が失敗した場合は、従来どおりiframe側の応答を表示する。
-          });
+        const showSnapshot = currentPath => {
+          openSnapshot.href = fileRawUrl(currentPath);
+          frame.src = fileRawUrl(currentPath);
+          Promise.resolve(typeof apiPost === 'function'
+            ? apiPost('/paths/exist', { paths: [currentPath] })
+            : null).then(result => {
+              if (state.disposed || !preview.isConnected || result?.results?.[currentPath] !== false) return;
+              frame.remove();
+              missing.hidden = false;
+              openSnapshot.removeAttribute('href');
+              openSnapshot.setAttribute('aria-disabled', 'true');
+            }).catch(() => {
+              // 存在確認自体が失敗した場合は、従来どおりiframe側の応答を表示する。
+            });
+        };
+        const referenceIds = window.MeldexReferenceIds;
+        if (snapshotRef.id && referenceIds?.isDropboxId?.(snapshotRef.id) && typeof referenceIds.resolveRef === 'function') {
+          // M-026: 添付のHTMLは番号（dropbox_id）を先に引く（デスクトップ版は端末内の写し・Cloud版は覚えた番号を
+          // 先に使い、無ければ1回だけ照会）。移動で書き換えを省いた添付は書かれたパスが古い。
+          // 見つからなければ書かれたパスで開く（別のファイルへ結び付けない）。
+          Promise.resolve(referenceIds.resolveRef({ id: snapshotRef.id, path: snapshotPath, kind: 'file' }))
+            .then(found => ((found?.via === 'id' || found?.via === 'cache') && found.path ? found.path : snapshotPath))
+            .catch(() => snapshotPath)
+            .then(currentPath => {
+              if (state.disposed || state.renderToken !== renderToken) return;
+              showSnapshot(currentPath);
+            });
+        } else {
+          showSnapshot(snapshotPath);
+        }
 
       }
 
@@ -87557,7 +88253,7 @@ ${spEsc(actionText)}</pre>
     disconnect.addEventListener('click', () => _disconnectDropbox(disconnect));
     connectionRow.appendChild(disconnect);
     card.append(title, line1, line2, connectionRow);
-
+    card.appendChild(_buildReferenceMovePolicyRow(card));
     _appendWorkspaceJoinSection(card, container);
     window.MeldexOfflineShell?.renderSettings?.(card);
 
@@ -88047,7 +88743,8 @@ ${spEsc(actionText)}</pre>
     card.appendChild(explain);
 
     await _appendDesktopWorkspaceJoinSection(card, container);
-
+    await _appendDesktopIdConnectionSection(card, container);
+    card.appendChild(_buildReferenceMovePolicyRow(card));
     const candidates = Array.isArray(status?.candidates) ? status.candidates : [];
     if (candidates.length > 1) {
       card.appendChild(_buildCandidateSwitchRow(container, status, candidates));
@@ -88057,6 +88754,345 @@ ${spEsc(actionText)}</pre>
     container.appendChild(card);
 
     await _maybeAppendVaultOptIn(card, container, status);
+  }
+
+  // M-026 段階2（案2）: デスクトップ版の Dropbox 接続（ファイルの番号の写し）。
+  // 移動しても参照が切れないよう、Dropboxのファイルの番号をこのPCに写す。読み取りの権限だけを使い、
+  // 接続の鍵はサーバー側でOSの資格情報保管にだけ置く（画面には返さない）。
+  async function _appendDesktopIdConnectionSection(card, container) {
+    let status = null;
+    try {
+      status = await apiFetch('/dropbox-desktop/status', { silentError: true });
+    } catch {
+      return;
+    }
+    if (!status || typeof status !== 'object') return;
+    const line = document.createElement('div');
+    line.className = 'gb-section-desc';
+    line.style.marginTop = '8px';
+    line.dataset.e2eId = 'settings-dropbox-id-status';
+    const count = Math.max(0, Math.floor(Number(status.entries) || 0)).toLocaleString('ja-JP');
+    const label = status.connected ? `ファイルの番号の写し: 接続済み（${count}件）` : 'ファイルの番号の写し: 未接続';
+    line.innerHTML = `${label} ${_cloudLinkHelp(
+      '移動しても参照が切れないよう、Dropboxのファイルの番号をこのPCに写します。Dropboxへは読み取りの権限だけで接続し、接続の鍵はこのPCの資格情報保管にだけ保存します。'
+    )}`;
+    _identifyCloudLinkHelp(line, 'settings-dropbox-id-help');
+    card.appendChild(line);
+
+    const warning = status.connected ? _desktopIdWarning(status) : '';
+    if (warning) {
+      const note = document.createElement('div');
+      note.className = 'gb-section-desc';
+      note.style.color = 'var(--orange)';
+      note.dataset.e2eId = 'settings-dropbox-id-warning';
+      note.textContent = warning;
+      card.appendChild(note);
+    }
+
+    const row = document.createElement('div');
+    row.className = 'gb-field-row mscl-connection-actions';
+    if (status.connected) {
+      const sync = document.createElement('button');
+      sync.type = 'button';
+      sync.className = 'gb-btn gb-btn-sm';
+      sync.textContent = '今すぐ取り込む';
+      sync.dataset.e2eId = 'settings-dropbox-id-sync';
+      sync.addEventListener('click', () => _syncDesktopDropboxIds(sync));
+      const disconnect = document.createElement('button');
+      disconnect.type = 'button';
+      disconnect.className = 'gb-btn gb-btn-sm gb-btn-quiet';
+      disconnect.textContent = '接続を解除';
+      disconnect.dataset.e2eId = 'settings-dropbox-id-disconnect';
+      disconnect.addEventListener('click', () => _disconnectDesktopDropboxIds(container, disconnect));
+      row.append(sync, disconnect);
+    } else {
+      const connect = document.createElement('button');
+      connect.type = 'button';
+      connect.className = 'gb-btn gb-btn-sm';
+      connect.textContent = 'Dropboxに接続';
+      connect.dataset.e2eId = 'settings-dropbox-id-connect';
+      connect.addEventListener('click', () => _connectDesktopDropboxIds(container, connect));
+      row.appendChild(connect);
+    }
+    card.appendChild(row);
+    if (status.connected) _appendReferenceMaintenanceRow(card);
+  }
+
+  function _desktopIdWarning(status) {
+    if (status.last_sync && status.last_sync.ok === false && status.last_sync.reason === 'credential_expired') {
+      return 'Dropboxの接続が切れました。接続を解除してから、もう一度接続してください。';
+    }
+    if (!status.local_root_found) return 'このPCで、接続したDropboxの同期フォルダが見つかりません。';
+    return '';
+  }
+
+  async function _connectDesktopDropboxIds(container, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const begun = await apiPost('/dropbox-desktop/login/begin', {});
+      if (typeof openExternalBrowserUrl === 'function') await openExternalBrowserUrl(begun.authorization_url);
+      else await apiPost('/open-external-url', { url: begun.authorization_url });
+      const code = await cfPrompt('ブラウザで「許可」を押した後に表示されるコードを貼り付けてください。', '', { okLabel: '接続' });
+      if (!code || !String(code).trim()) return;
+      await apiPost('/dropbox-desktop/login/complete', { code: String(code).trim(), state: begun.state });
+      if (typeof showStatus === 'function') showStatus('Dropboxに接続しました。ファイルの番号の写しを裏で取り込みます');
+      await renderStatusCard(container);
+    } catch (e) {
+      if (typeof showStatus === 'function') showStatus('Dropboxに接続できませんでした: ' + _errorText(e), true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function _syncDesktopDropboxIds(btn) {
+    if (btn) btn.disabled = true;
+    try {
+      await apiPost('/dropbox-desktop/sync', {});
+      if (typeof showStatus === 'function') showStatus('ファイルの番号の写しを裏で更新します');
+    } catch (e) {
+      if (typeof showStatus === 'function') showStatus('ファイルの番号の写しを更新できませんでした: ' + _errorText(e), true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function _disconnectDesktopDropboxIds(container, btn) {
+    const proceed = await _confirmYesNo('このPCのDropbox接続（ファイルの番号の写し）を解除しますか？ Dropbox上のファイルは変わりません。');
+    if (!proceed) return;
+    if (btn) btn.disabled = true;
+    try {
+      await apiPost('/dropbox-desktop/logout', {});
+      if (typeof showStatus === 'function') showStatus('Dropbox接続を解除しました');
+      await renderStatusCard(container);
+    } catch (e) {
+      if (btn) btn.disabled = false;
+      if (typeof showStatus === 'function') showStatus('Dropbox接続を解除できませんでした: ' + _errorText(e), true);
+    }
+  }
+
+  // カードに描いた共通ヘルプ（_cloudLinkHelp の出力）を写して、別の説明のヘルプにする。
+  // innerHTML を増やさずに共通のヘルプ部品（fieldHelp と同じ見た目・ツールチップ）を使うため。
+  // fieldHelp の無い環境（テスト用の簡易実行）ではヘルプを付けない（_cloudLinkHelp と同じ扱い）。
+  function _setHelpText(help, text) {
+    if (!help) return;
+    help.setAttribute('data-gb-tooltip', text);
+    help.setAttribute('aria-label', text);
+  }
+
+  function _cloneCardHelp(card, text, identity) {
+    const template = card?.querySelector?.('.gb-field-help');
+    if (!template || typeof template.cloneNode !== 'function') return null;
+    const help = template.cloneNode(true);
+    _setHelpText(help, text);
+    help.dataset.e2eId = identity;
+    return help;
+  }
+
+  /* ==============================
+     M-026: 移動しても参照のパスを書き換えない（既定は無効）
+     個人設定 reference-move-policy（このDropboxアカウントの全端末で共通）に置く。
+     デスクトップ版とCloud版の状態カードが同じ部品を使う。
+     ============================== */
+
+  const REFERENCE_MOVE_POLICY_PATH = '/personal-preferences/reference-move-policy';
+  const REFERENCE_MOVE_POLICY_HELP = '番号で探して開くので、移動しても参照が切れません。この変更より前の版のMeldexでは、移動した参照を開けなくなります。デスクトップ版とCloud版をすべて新しい版にしてから有効にしてください。設定はこのDropboxアカウントの全端末で共通です。無効に戻す時は「参照のパスを整える」で今の場所へ書き直せます。';
+  const REFERENCE_MOVE_POLICY_UNAVAILABLE = 'Dropboxに接続すると使えます';
+  const REFERENCE_MOVE_POLICY_LOAD_FAILED = '設定を読み込めませんでした。設定を開き直してください';
+
+  function _referenceMovePolicyEnabled(payload) {
+    const parse = window.MeldexReferenceIdPolicy?.fromPayload;
+    if (typeof parse === 'function') return parse(payload) === true;
+    return !!(payload && payload.version === 1 && payload.keepByIdOnMove === true);
+  }
+
+  function _buildReferenceMovePolicyRow(card) {
+    const row = document.createElement('div');
+    row.className = 'gb-check-help-row';
+    row.style.marginTop = '8px';
+    const label = document.createElement('label');
+    label.className = 'gb-check';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = false;
+    input.disabled = true;
+    input.dataset.e2eId = 'settings-reference-move-policy';
+    const text = document.createElement('span');
+    text.textContent = '移動しても参照のパスを書き換えない';
+    label.append(input, text);
+    row.appendChild(label);
+    const help = _cloneCardHelp(card, REFERENCE_MOVE_POLICY_HELP, 'settings-reference-move-policy-help');
+    if (help) row.appendChild(help);
+    const state = { available: false, revision: null };
+    input.addEventListener('change', () => _saveReferenceMovePolicy(input, help, state));
+    row.__msclPolicyLoad = _loadReferenceMovePolicy(input, help, state);
+    return row;
+  }
+
+  async function _loadReferenceMovePolicy(input, help, state) {
+    let res = null;
+    let failed = false;
+    try {
+      res = await apiFetch(REFERENCE_MOVE_POLICY_PATH, { silentError: true, skipBrowseCache: true });
+    } catch {
+      failed = true; // 読めない時は無効として扱い、上書きしないよう切り替えも止める
+    }
+    state.available = !failed && !!(res && res.available === true);
+    state.revision = state.available ? (res.revision || null) : null;
+    input.checked = state.available && _referenceMovePolicyEnabled(res.payload);
+    input.disabled = !state.available;
+    _setHelpText(help, state.available ? REFERENCE_MOVE_POLICY_HELP
+      : (failed ? REFERENCE_MOVE_POLICY_LOAD_FAILED : REFERENCE_MOVE_POLICY_UNAVAILABLE));
+    return state;
+  }
+
+  async function _saveReferenceMovePolicy(input, help, state) {
+    const desired = input.checked === true;
+    if (!state.available) {
+      input.checked = !desired;
+      return;
+    }
+    input.disabled = true;
+    try {
+      const result = await apiFetch(REFERENCE_MOVE_POLICY_PATH, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        silentError: true,
+        body: JSON.stringify({ payload: { version: 1, keepByIdOnMove: desired }, expectedRevision: state.revision || null }),
+      });
+      if (result?.available === false) {
+        state.available = false;
+        _setHelpText(help, REFERENCE_MOVE_POLICY_UNAVAILABLE);
+        throw new Error(REFERENCE_MOVE_POLICY_UNAVAILABLE);
+      }
+      if (!result || result.ok !== true) throw new Error('保存できませんでした');
+      state.revision = result.revision || null;
+      window.MeldexReferenceIdPolicy?.set?.(desired);
+      if (typeof showStatus === 'function') {
+        showStatus(desired ? '移動しても参照のパスを書き換えないようにしました' : '移動した時に参照のパスを書き換えるようにしました');
+      }
+    } catch (e) {
+      if (Number(e?.status) === 409) {
+        // 他の端末・画面が先に変えた。上書きせず、今の値を読み直して見せる
+        await _loadReferenceMovePolicy(input, help, state);
+        if (typeof showStatus === 'function') showStatus('他の環境の変更と競合しました。最新の設定を読み直しました', true);
+        return;
+      }
+      input.checked = !desired;
+      if (typeof showStatus === 'function') showStatus('設定を保存できませんでした: ' + _errorText(e), true);
+    } finally {
+      input.disabled = !state.available;
+    }
+  }
+
+  /* ==============================
+     M-026: 既存の参照の保守（デスクトップ版・番号の写しに接続済みの時だけ）
+     「参照に番号を補う」は確認なしで実行して結果を出す。「参照のパスを整える」は件数を確かめてから書き直す。
+     ============================== */
+
+  const REFERENCE_BACKFILL_HELP = 'すでにある参照のうち番号の無いものへ、Dropboxのファイルの番号を書き足します。パスは変えません。ファイルを移動しても参照が切れにくくなります。';
+  const REFERENCE_REPAIR_HELP = '番号つきの参照のパスを、ファイルの今の場所へ書き直します。古い版のMeldexへ戻す時や、古いパスを片付けたい時に使います。実行の前に件数を確認します。';
+  let _referenceMaintenanceLastResult = '';
+
+  function _appendReferenceMaintenanceRow(card) {
+    const row = document.createElement('div');
+    row.className = 'gb-field-row mscl-connection-actions';
+    row.dataset.e2eId = 'settings-dropbox-id-maintenance';
+    const line = document.createElement('div');
+    line.className = 'gb-section-desc';
+    line.dataset.e2eId = 'settings-dropbox-id-maintenance-result';
+    line.setAttribute('role', 'status');
+    line.textContent = _referenceMaintenanceLastResult;
+    line.hidden = !_referenceMaintenanceLastResult;
+    const buttons = [];
+    const addButton = (labelText, identity, helpText, run) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'gb-btn gb-btn-sm';
+      btn.textContent = labelText;
+      btn.dataset.e2eId = identity;
+      btn.addEventListener('click', () => run(buttons, line));
+      buttons.push(btn);
+      row.appendChild(btn);
+      const help = _cloneCardHelp(card, helpText, identity + '-help');
+      if (help) row.appendChild(help);
+    };
+    addButton('参照に番号を補う', 'settings-dropbox-id-backfill', REFERENCE_BACKFILL_HELP, _backfillReferenceIds);
+    addButton('参照のパスを整える', 'settings-dropbox-id-repair', REFERENCE_REPAIR_HELP, _repairReferencePaths);
+    card.append(row, line);
+  }
+
+  function _setReferenceMaintenanceLine(line, text) {
+    _referenceMaintenanceLastResult = String(text || '');
+    if (!line) return;
+    line.textContent = _referenceMaintenanceLastResult;
+    line.hidden = !_referenceMaintenanceLastResult;
+  }
+
+  async function _runReferenceMaintenance(mode, dryRun, label) {
+    const runner = typeof runBackgroundJob === 'function' ? runBackgroundJob : window.runBackgroundJob;
+    if (typeof runner !== 'function') throw new Error('この画面では裏の処理を使えません');
+    const result = await runner('/reference-ids/maintenance', { mode, dry_run: dryRun }, {
+      operationLabel: label,
+      operationKind: 'reference-maintenance',
+    });
+    if (result?.ok === false) throw new Error(result.error || result.summary || '実行できませんでした');
+    return result || {};
+  }
+
+  function _referenceMaintenanceText(result) {
+    const skipped = Math.max(0, Math.floor(Number(result?.skipped_files) || 0));
+    return String(result?.summary || '') + (skipped ? `。見送り${skipped}ファイル` : '');
+  }
+
+  function _referenceMaintenanceFailed(line, prefix, e) {
+    const text = e?.name === 'AbortError' ? '途中で中止しました' : prefix + _errorText(e);
+    _setReferenceMaintenanceLine(line, text);
+    if (typeof showStatus === 'function') showStatus(text, e?.name !== 'AbortError');
+  }
+
+  function _setButtonsDisabled(buttons, disabled) {
+    (buttons || []).forEach((btn) => { btn.disabled = !!disabled; });
+  }
+
+  async function _backfillReferenceIds(buttons, line) {
+    _setButtonsDisabled(buttons, true);
+    try {
+      const result = await _runReferenceMaintenance('backfill', false, '参照に番号を補っています');
+      const text = _referenceMaintenanceText(result);
+      _setReferenceMaintenanceLine(line, text);
+      if (typeof showStatus === 'function') showStatus(text);
+    } catch (e) {
+      _referenceMaintenanceFailed(line, '参照に番号を補えませんでした: ', e);
+    } finally {
+      _setButtonsDisabled(buttons, false);
+    }
+  }
+
+  async function _repairReferencePaths(buttons, line) {
+    _setButtonsDisabled(buttons, true);
+    try {
+      const preview = await _runReferenceMaintenance('repair', true, '整える参照を確かめています');
+      const count = Math.max(0, Math.floor(Number(preview?.counts?.would_change) || 0));
+      if (!count) {
+        _setReferenceMaintenanceLine(line, '整えるパスはありません');
+        if (typeof showStatus === 'function') showStatus('整えるパスはありません');
+        return;
+      }
+      const files = Math.max(0, Math.floor(Number(preview?.files?.would_change) || 0));
+      const message = `参照のパスを今の場所へ書き直します（${count}件・${files}ファイル）。よろしいですか？`;
+      const proceed = typeof cfConfirm === 'function'
+        ? await cfConfirm(message, { okLabel: '整える' })
+        : await _confirmYesNo(message);
+      if (!proceed) return;
+      const result = await _runReferenceMaintenance('repair', false, '参照のパスを整えています');
+      const text = _referenceMaintenanceText(result);
+      _setReferenceMaintenanceLine(line, text);
+      if (typeof showStatus === 'function') showStatus(text);
+    } catch (e) {
+      _referenceMaintenanceFailed(line, '参照のパスを整えられませんでした: ', e);
+    } finally {
+      _setButtonsDisabled(buttons, false);
+    }
   }
 
   function _candidateLabel(candidate) {
@@ -105134,6 +106170,14 @@ async function preparePublishContextSnapshot(snapshot) {
   if (coordinator?.getConflict?.(documentKey)) {
     return _publishContextError('ボードの保存競合が未解決のため公開を停止しました');
   }
+  // M-026: 移動で書き換えを省いた画像カードは、番号で今の場所を引いてから写す（メモリ上だけ。保存しない。
+  // 画面外で一度も読んでいない画像も欠けない）。待つ間にボードが変わったら公開しない。
+  if (typeof bdReferenceIdsBeforeExport === 'function') {
+    try { await bdReferenceIdsBeforeExport(bd); } catch (_) { /* 番号で引けなければ書かれたパスのまま写す */ }
+    if (String(bd.path || '') !== snapshot.path || (Number(bd._openSeq) || 0) !== openSeq || bd.dirty) {
+      return _publishContextError('ボードが変更されたため公開を停止しました');
+    }
+  }
   const bounds = (typeof _bdExportImageBounds === 'function') ? _bdExportImageBounds() : null;
   const canvasSnapshot = _publishBoardCanvasSnapshot();
   const canvasHtml = canvasSnapshot?.html || '';
@@ -121151,11 +122195,40 @@ function _applyInitialEmbeddedMediaSize(editable, media) {
 function _insertEmbeddedMediaHtml(el, range, innerHtml, attrs) {
   const html = `<div class="embed-media" contenteditable="false" ${attrs} data-media-init="1">${innerHtml}</div>`;
   const nextRange = _insertHtmlAtEditableRange(el, range, html);
+  const insertedPaths = [];
   el.querySelectorAll('.embed-media[data-media-init]').forEach((media) => {
     delete media.dataset.mediaInit;
+    if (media.dataset.path) insertedPaths.push(media.dataset.path);
     _applyInitialEmbeddedMediaSize(el, media);
   });
+  _noteFillInsertedMediaRefIds(el, insertedPaths);
   return nextRange;
+}
+
+// M-026: 挿入した画像・動画に、元ファイルの参照の番号（Dropboxの番号）を足す。保存の形は
+// ![名前|path=…|id=id:…](…)（番号はパスの直後）。分からなければパスだけのまま。
+// 挿入の後に1回だけ引く（デスクトップ版は端末内の写しで通信0回。Cloud版は覚えた番号なら0回、無ければ1件1回）。
+// 保存の予約はしない（挿入で始まった保存か、次の保存で番号も書かれる）。開いただけのノートには使わない。
+function _noteFillInsertedMediaRefIds(root, paths) {
+  const ids = window.MeldexReferenceIds;
+  const wanted = [...new Set((paths || []).map(path => String(path || '')).filter(Boolean))];
+  if (!root?.querySelectorAll || !wanted.length || typeof ids?.lookupIds !== 'function') return Promise.resolve(0);
+  const documentPath = root.dataset?.path || root.dataset?.entityPath || '';
+  const loadSeq = root._openPageLoadSeq;
+  return ids.lookupIds(wanted, { fetch: true }).then((found) => {
+    // 引いている間に別のノートへ切り替わったら触らない（そのノートを変えたことにしない）
+    if ((root.dataset?.path || root.dataset?.entityPath || '') !== documentPath || root._openPageLoadSeq !== loadSeq) return 0;
+    let filled = 0;
+    root.querySelectorAll('.embed-media[data-path]').forEach((media) => {
+      const id = found[media.dataset.path];
+      if (media.dataset.refId || !wanted.includes(media.dataset.path) || !ids.isDropboxId(id)) return;
+      media.dataset.refId = id;
+      filled += 1;
+    });
+    // 本文の直列化の控えだけを捨てる（次の保存が番号を含めて書く）
+    if (filled && typeof _bumpNoteEditorRevision === 'function') _bumpNoteEditorRevision(root);
+    return filled;
+  }).catch(() => 0);
 }
 
 function _embeddedMediaHtmlForFile(fileName, linkUrl, kind) {
@@ -121893,6 +122966,8 @@ function setupEditableDropHandler(el) {
             document.execCommand('insertHTML', false,
               `<span class="auto-link" data-path="${esc(path)}" style="color:var(--accent);text-decoration:underline;cursor:pointer;">${lucide('paperclip',12)} ${esc(name)}</span> `);
           }
+          // M-026: 埋め込んだ画像・動画・音声に元ファイルの参照の番号を足す（分からなければパスだけ）
+          if (typeof _noteFillInsertedMediaRefIds === 'function') _noteFillInsertedMediaRefIds(el, [path]);
         } else {
           // その他: リンク+Lucideアイコンとして挿入
           const icon = window.MeldexFileIcons?.itemIconName?.(type, path)
@@ -124927,14 +126002,16 @@ function inlinemd(text) {
   s = s.replace(/~~(.+?)~~/g, '<s>$1</s>');
   // 画像（リンクより先に処理。!が先にリンクとしてマッチするのを防止）
   s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (m, altFull, srcRaw) => {
-    // 拡張alt解析: ![alt|w=300|path=...](src)
+    // 拡張alt解析: ![alt|w=300|path=...|id=id:...](src)。未知の項目は読み飛ばす（旧版も同じ）
     const parts = altFull.split('|');
     const alt = parts[0];
-    let w = 0, dataPath = '', mediaType = '';
+    let w = 0, dataPath = '', mediaType = '', refId = '';
     for (let i = 1; i < parts.length; i++) {
       if (parts[i].startsWith('w=')) w = parseInt(parts[i].slice(2));
       if (parts[i].startsWith('path=')) dataPath = parts[i].slice(5);
       if (parts[i].startsWith('type=')) mediaType = parts[i].slice(5).toLowerCase();
+      // M-026: 元ファイルの参照の番号（Dropboxの番号）。形の合うものだけ持つ
+      if (parts[i].startsWith('id=') && /^id:[A-Za-z0-9_-]+$/.test(parts[i].slice(3))) refId = parts[i].slice(3);
     }
     // 相対パス（WebClipperのクリップ本文など）は保存先基準のパスへ直してから取得URLにする
     let src = srcRaw;
@@ -124945,15 +126022,16 @@ function inlinemd(text) {
     }
     const wStyle = w ? `width:${w}px;` : 'max-width:100%;';
     const isManagedMedia = dataPath || src.includes('/file-raw?') || src.includes('/media/file?');
+    const refAttr = refId && dataPath ? ` data-ref-id="${refId}"` : '';
     if (isManagedMedia) {
       // embed-media構造を復元（リサイズハンドル対応）— altFull/srcは既にesc済み
       if (mediaType === 'video') {
-        return `<div class="embed-media" contenteditable="false" data-path="${dataPath}" data-name="${alt}" data-type="video"><video src="${src}" controls style="${wStyle}"></video></div>`;
+        return `<div class="embed-media" contenteditable="false" data-path="${dataPath}"${refAttr} data-name="${alt}" data-type="video"><video src="${src}" controls style="${wStyle}"></video></div>`;
       }
       if (mediaType === 'audio') {
-        return `<div class="embed-media" contenteditable="false" data-path="${dataPath}" data-name="${alt}" data-type="audio"><audio src="${src}" controls style="${wStyle}"></audio></div>`;
+        return `<div class="embed-media" contenteditable="false" data-path="${dataPath}"${refAttr} data-name="${alt}" data-type="audio"><audio src="${src}" controls style="${wStyle}"></audio></div>`;
       }
-      return `<div class="embed-media" contenteditable="false" data-meldex-image-host data-path="${dataPath}" data-name="${alt}" data-type="image"><img data-meldex-content-image src="${src}" alt="${alt}" style="${wStyle}"></div>`;
+      return `<div class="embed-media" contenteditable="false" data-meldex-image-host data-path="${dataPath}"${refAttr} data-name="${alt}" data-type="image"><img data-meldex-content-image src="${src}" alt="${alt}" style="${wStyle}"></div>`;
     }
     return `<span class="meldex-content-image-host" data-meldex-image-host><img data-meldex-content-image src="${src}" alt="${alt}" style="${wStyle}"></span>`;
   });
@@ -125270,10 +126348,12 @@ function htmlToMd(html) {
         const embedDiv = node.closest('.embed-media');
         const dataPath = embedDiv?.dataset?.path || '';
         const mediaType = embedDiv?.dataset?.type || '';
-        // 幅・パス情報を保存: ![alt|w=300|path=...](src)
+        const refId = /^id:[A-Za-z0-9_-]+$/.test(embedDiv?.dataset?.refId || '') ? embedDiv.dataset.refId : '';
+        // 幅・パス・番号を保存: ![alt|w=300|path=...|id=id:...](src)。番号はパスの直後に置く
         let extra = '';
         if (w) extra += '|w=' + w;
         if (dataPath) extra += '|path=' + dataPath;
+        if (dataPath && refId) extra += '|id=' + refId;
         if (mediaType && mediaType !== 'image') extra += '|type=' + mediaType;
         return `![${alt.replace(/\]/g, '\\]')}${extra}](${src})`;
       }
@@ -125286,9 +126366,11 @@ function htmlToMd(html) {
         const w = node.style.width ? parseInt(node.style.width) : (node.getAttribute('width') ? parseInt(node.getAttribute('width')) : 0);
         const type = tag === 'VIDEO' ? 'video' : 'audio';
         const alt = (dataName || src.split('/').pop() || type).replace(/\]/g, '\\]');
+        const refId = /^id:[A-Za-z0-9_-]+$/.test(embedDiv?.dataset?.refId || '') ? embedDiv.dataset.refId : '';
         let extra = '|type=' + type;
         if (w) extra += '|w=' + w;
         if (dataPath) extra += '|path=' + dataPath;
+        if (dataPath && refId) extra += '|id=' + refId;
         return `![${alt}${extra}](${src})`;
       }
       case 'RUBY': {
@@ -129739,6 +130821,21 @@ const _NOTE_IMAGE_SELECTOR = '.embed-media img, .meldex-content-image-host img, 
 // ![[画像]] の埋め込み（gb-note-file-embed.js）は画像をシャドウDOMの中に描く
 const _NOTE_FILE_EMBED_IMAGE = '.meldex-file-embed[data-embed-kind="image"]';
 
+// M-026: 元ファイルの参照の番号（![名前|path=…|id=id:…]）を持つ画像・動画は、開く直前に番号で今の場所を引く。
+// 番号で見つからなければ書かれたパスで開く（別のファイルへ結び付けない）。番号の無い画像は照会しない。
+// 表示中の画像の読み込み先（src）と保存する本文は変えない（開いただけでノートを変更済みにしない）。
+async function _noteMediaOpenPath(media, path) {
+  const id = media?.dataset?.refId || '';
+  const ids = window.MeldexReferenceIds;
+  if (!path || !ids?.isDropboxId?.(id)) return path;
+  try {
+    const found = await ids.resolveRef({ id, path, kind: 'file' });
+    return (found?.via === 'id' || found?.via === 'cache') && found.path ? found.path : path;
+  } catch (_) {
+    return path;
+  }
+}
+
 function _noteFileEmbedImage(host) {
   return host?.shadowRoot?.querySelector?.('img.mfe-media') || null;
 }
@@ -129821,15 +130918,16 @@ document.addEventListener('contextmenu', (e) => {
     || GBPaneBridge.canUseRightSidebarTools(GBPaneBridge.surfaceOf(source));
   const items = [{ label: '拡大表示', icon: 'maximize2', e2eId: 'note-image-context-lightbox', action: () => _openNoteImageLightbox(target) }];
   if (path && typeof openLinkedPathInMainPane === 'function') {
+    const openPath = () => _noteMediaOpenPath(target.media, path);
     items.push({ label: 'メインパネルで開く', icon: 'panelTop', e2eId: 'note-image-context-open-main',
-      action: () => openLinkedPathInMainPane(path, label, { linkType: 'image' }) });
+      action: async () => openLinkedPathInMainPane(await openPath(), label, { linkType: 'image' }) });
     if (canUseRightSidebar && typeof openLinkedPathInRightSidebar === 'function') {
       items.push({ label: 'サブパネルで開く', icon: 'panelRight', e2eId: 'note-image-context-open-subpanel',
-        action: () => openLinkedPathInRightSidebar(path, label, { linkType: 'image', sourceEl: source }) });
+        action: async () => openLinkedPathInRightSidebar(await openPath(), label, { linkType: 'image', sourceEl: source }) });
     }
     if (typeof window.revealPathInFolderTree === 'function') {
       items.push({ label: 'フォルダツリーに表示', icon: 'folderTree', e2eId: 'note-image-context-reveal-tree',
-        action: () => window.revealPathInFolderTree(path) });
+        action: async () => window.revealPathInFolderTree(await openPath()) });
     }
   }
   // 本文の右クリックにあった「Googleで画像検索」は画像のメニューにも残す
@@ -129845,7 +130943,7 @@ document.addEventListener('contextmenu', (e) => {
 document.addEventListener('click', async (e) => {
   const media = e.target.closest('.embed-media');
   if (!media) return;
-  const path = media.dataset.path;
+  const path = media.dataset.refId ? await _noteMediaOpenPath(media, media.dataset.path) : media.dataset.path;
   if (path) {
     const name = media.dataset.name || path.split('/').pop();
     if (typeof openLinkedPathInRightSidebar === 'function') {
@@ -170597,10 +171695,158 @@ function _dbCanonicalizeRelationDbPathForSave(sourceDbPath, relationDbPath) {
   return _dbResolveConfiguredRelationPath(sourceDbPath, relationDbPath);
 }
 
+// M-026: リレーション列の参照先シートの番号（列設定の relationDbId）。
+// 列設定の relationDb（パス）の横に参照先シートのDropboxの番号（id:…）を併記する。追加の欄なので、
+// 旧版は未知の欄を無視してパスで読む。開くときは番号を先に引き、今の場所が分かればそれを使い、
+// 分からなければ従来どおり書かれたパスで開く（別のシートへ自動で結び付けない）。
+// 番号→今の場所は、シートを開くとき1回まとめて引いてここに覚える（セルごとには引かない）。
+const DB_RELATION_TARGET_ID_KEY = 'relationDbId';
+const _dbRelationTargetIdPaths = new Map(); // 番号 → { path: 今の場所（分からなければ ''）, timestamp }
+
+// 番号は Dropbox の番号（id:…）か、Dropboxの外のシートにこの端末で付ける番号（local:…）。
+// local: はこの端末だけで通じ、Cloud版・別の端末では見つからないので書かれたパスで開く。
+function _dbIsDropboxId(value) {
+  const ids = typeof window !== 'undefined' ? window.MeldexReferenceIds : null;
+  const shared = ids?.isReferenceId || ids?.isDropboxId;
+  if (typeof shared === 'function' && shared(value)) return true;
+  return typeof value === 'string' && /^(?:id:[A-Za-z0-9_-]+|local:[0-9a-f]{32})$/.test(value);
+}
+
+function _dbRelationTargetIdOf(ptc) {
+  if (!ptc || typeof ptc !== 'object' || !ptc.relationDb) return '';
+  const id = ptc[DB_RELATION_TARGET_ID_KEY];
+  return _dbIsDropboxId(id) ? id : '';
+}
+
+// 参照先シートの種類（番号で見つかった物の種類が違えば採らない）。.mel-sheet はファイル、それ以外はフォルダ。
+function _dbRelationTargetKind(path) {
+  return /\.mel-sheet$/i.test(String(path || '')) ? 'file' : 'directory';
+}
+
+// 番号で分かっている参照先シートの今の場所（分からなければ ''）。通信しない。
+function _dbRelationTargetPathById(ptc) {
+  const id = _dbRelationTargetIdOf(ptc);
+  if (!id) return '';
+  const known = _dbRelationTargetIdPaths.get(id);
+  return known && known.path ? known.path : '';
+}
+
+// 制作管理のシートは列設定を変えられない（保存すると拒否される）ので、番号の補充・手元のパスの更新をしない。
+function _dbRelationTargetIdsWritable(sourceDbPath) {
+  return !(typeof isProductionManagementSheetPath === 'function' && isProductionManagementSheetPath(sourceDbPath));
+}
+
+function _dbRelationConfigsWithTarget(propertyTypes) {
+  return Object.values(propertyTypes && typeof propertyTypes === 'object' ? propertyTypes : {})
+    .filter(ptc => ptc && typeof ptc === 'object'
+      && (ptc.type === 'relation' || ptc.type === 'multi-relation')
+      && typeof ptc.relationDb === 'string' && ptc.relationDb.trim());
+}
+
+// 番号で分かった今の場所が書かれたパスと違う列は、手元の列設定（メモリ上）だけを今の場所へ直す。
+// 保存も「変更あり」の印も付けない。次に利用者が列設定を保存した時に今の場所が書き込まれる（番号は残す）。
+function _dbApplyKnownRelationTargetPaths(sourceDbPath, propertyTypes) {
+  let changed = 0;
+  if (!_dbRelationTargetIdsWritable(sourceDbPath)) return changed;
+  _dbRelationConfigsWithTarget(propertyTypes).forEach(ptc => {
+    const current = _dbRelationTargetPathById(ptc);
+    if (!current) return;
+    const written = _dbNormalizePath(_dbResolveConfiguredRelationPath(sourceDbPath, ptc.relationDb));
+    if (written === current) return;
+    // 書いた値を読み直して同じ場所にならない形（作品フォルダ相対として読まれる等）は書かない。番号で開ける。
+    if (_dbNormalizePath(_dbResolveConfiguredRelationPath(sourceDbPath, current)) !== current) return;
+    ptc.relationDb = current;
+    changed += 1;
+  });
+  return changed;
+}
+
+// シートを開く時（描画の前）に、番号つきの参照先シートの今の場所を1回の照会でまとめて引く。
+// 覚えた結果は一定時間使い回す（同じシートの描き直し・他のパネルでは引き直さない）。失敗してもパスで開く。
+async function _dbPrimeRelationTargetIds(sourceDbPath, propertyTypes) {
+  const configs = _dbRelationConfigsWithTarget(propertyTypes).filter(ptc => _dbRelationTargetIdOf(ptc));
+  if (!configs.length) return 0;
+  const refs = [];
+  const seen = new Set();
+  configs.forEach(ptc => {
+    const id = ptc[DB_RELATION_TARGET_ID_KEY];
+    if (seen.has(id) || _dbCacheIsFresh(_dbRelationTargetIdPaths.get(id), 'relation')) return;
+    seen.add(id);
+    const path = _dbResolveConfiguredRelationPath(sourceDbPath, ptc.relationDb);
+    refs.push({ id, path, kind: _dbRelationTargetKind(path) });
+  });
+  const api = typeof window !== 'undefined' ? window.MeldexReferenceIds : null;
+  if (refs.length && typeof api?.resolveRefs === 'function') {
+    let results = [];
+    try { results = await api.resolveRefs(refs); } catch { results = []; }
+    refs.forEach((ref, index) => {
+      const result = Array.isArray(results) ? results[index] : null;
+      const found = result && (result.via === 'id' || result.via === 'cache') && result.path
+        ? _dbNormalizePath(result.path) : '';
+      _dbRelationTargetIdPaths.set(ref.id, { path: found, timestamp: Date.now() });
+    });
+  }
+  return _dbApplyKnownRelationTargetPaths(sourceDbPath, propertyTypes);
+}
+
+// 列設定を保存する前に、参照先シートの番号を整える（保存する列設定そのものを書き換える）。
+// - 番号で今の場所が分かっている列は、書かれたパスを今の場所へ（通信なし）。
+// - 番号の無い列は、1回のまとめた照会（通信しない照会）で番号を補う。分からなければ付けない。
+// - 自分自身を指す列（relationDb が空）や、リレーション以外の列からは番号を外す。
+async function _dbFillRelationTargetIds(sourceDbPath, propertyTypes) {
+  if (!propertyTypes || typeof propertyTypes !== 'object' || !_dbRelationTargetIdsWritable(sourceDbPath)) return 0;
+  let changed = 0;
+  Object.values(propertyTypes).forEach(ptc => {
+    if (!ptc || typeof ptc !== 'object' || !Object.prototype.hasOwnProperty.call(ptc, DB_RELATION_TARGET_ID_KEY)) return;
+    const keep = (ptc.type === 'relation' || ptc.type === 'multi-relation') && ptc.relationDb
+      && _dbIsDropboxId(ptc[DB_RELATION_TARGET_ID_KEY]);
+    if (!keep) { delete ptc[DB_RELATION_TARGET_ID_KEY]; changed += 1; }
+  });
+  changed += _dbApplyKnownRelationTargetPaths(sourceDbPath, propertyTypes);
+  const missing = _dbRelationConfigsWithTarget(propertyTypes).filter(ptc => !_dbRelationTargetIdOf(ptc));
+  const api = typeof window !== 'undefined' ? window.MeldexReferenceIds : null;
+  if (!missing.length || typeof api?.lookupIds !== 'function') return changed;
+  const pathFor = ptc => _dbResolveConfiguredRelationPath(sourceDbPath, ptc.relationDb);
+  let ids = {};
+  try { ids = await api.lookupIds(missing.map(pathFor)); } catch { ids = {}; }
+  missing.forEach(ptc => {
+    const id = ids && ids[pathFor(ptc)];
+    if (!_dbIsDropboxId(id)) return;
+    ptc[DB_RELATION_TARGET_ID_KEY] = id;
+    changed += 1;
+  });
+  return changed;
+}
+
+// 参照先シートを利用者が変えた列の番号を決める。同じ参照先なら前の番号を残し、
+// 変わったら前の番号を外して新しい参照先の番号を引く（分からなければ付けない）。
+async function _dbRelationTargetIdForChangedConfig(sourceDbPath, previousConfig, nextConfig) {
+  if (!nextConfig || typeof nextConfig !== 'object') return '';
+  delete nextConfig[DB_RELATION_TARGET_ID_KEY];
+  if ((nextConfig.type !== 'relation' && nextConfig.type !== 'multi-relation') || !nextConfig.relationDb) return '';
+  const nextPath = _dbNormalizePath(_dbResolveConfiguredRelationPath(sourceDbPath, nextConfig.relationDb));
+  const previousId = _dbRelationTargetIdOf(previousConfig);
+  if (previousId) {
+    const previousPath = _dbRelationTargetPathById(previousConfig)
+      || _dbNormalizePath(_dbResolveConfiguredRelationPath(sourceDbPath, previousConfig.relationDb));
+    if (previousPath === nextPath) {
+      nextConfig[DB_RELATION_TARGET_ID_KEY] = previousId;
+      return previousId;
+    }
+  }
+  const api = typeof window !== 'undefined' ? window.MeldexReferenceIds : null;
+  if (typeof api?.lookupId !== 'function') return '';
+  let id = '';
+  try { id = await api.lookupId(nextPath); } catch { id = ''; }
+  if (!_dbIsDropboxId(id)) return '';
+  nextConfig[DB_RELATION_TARGET_ID_KEY] = id;
+  return id;
+}
+
 function _dbResolveRelationDbPath(sourceDbPath, propTypeConfig) {
   const ptc = propTypeConfig || {};
   if (ptc.relationDb === '' && ptc.relationDb !== undefined) return sourceDbPath || '';
-  if (ptc.relationDb) return _dbResolveConfiguredRelationPath(sourceDbPath, ptc.relationDb);
+  if (ptc.relationDb) return _dbRelationTargetPathById(ptc) || _dbResolveConfiguredRelationPath(sourceDbPath, ptc.relationDb);
   const target = String(ptc.target || '').trim();
   if (!target) return '';
   if (target.includes('/') || target.includes('\\')) return _dbResolveConfiguredRelationPath(sourceDbPath, target);
@@ -172826,10 +174072,20 @@ function _dbRenderEmptyStateWithCreate(container, icon, message, hint, ctx, opti
     return collapse([dependent, target].filter(Boolean).join('/')) === source;
   }
 
+  // M-026: 列の参照先シートの番号（relationDbId）と、名前を変えるシートの番号（options.sourceDbId）が
+  // 両方分かれば番号で照合する（移動で書かれたパスが古くても対応列を直せる）。分からなければパスで照合する。
+  function relationTargetsSource(config, options) {
+    const id = config?.relationDbId;
+    if (options.sourceDbId && config?.relationDb && typeof id === 'string' && /^id:[A-Za-z0-9_-]+$/.test(id)) {
+      return id === options.sourceDbId;
+    }
+    return sameDbReference(config?.relationDb, options.sourceDbPath, options.dependentDbPath);
+  }
+
   function renameRemoteConfigRefs(config, propertyTypes, options) {
     let changed = 0;
     if (!config || typeof config !== 'object') return changed;
-    if (sameDbReference(config.relationDb, options.sourceDbPath, options.dependentDbPath)) {
+    if (relationTargetsSource(config, options)) {
       ['bidirectionalProp', 'cascadeKey', 'targetProp'].forEach(key => {
         if (config[key] !== options.oldName) return;
         config[key] = options.newName;
@@ -172838,11 +174094,7 @@ function _dbRenderEmptyStateWithCreate(container, icon, message, hint, ctx, opti
       });
     }
     const relationConfig = propertyTypes?.[config.relationProp];
-    if (relationConfig && sameDbReference(
-      relationConfig.relationDb,
-      options.sourceDbPath,
-      options.dependentDbPath
-    ) && config.targetProp === options.oldName) {
+    if (relationConfig && relationTargetsSource(relationConfig, options) && config.targetProp === options.oldName) {
       config.targetProp = options.newName;
       config.targetPropId = options.propertyId;
       changed += 1;
@@ -173271,6 +174523,8 @@ function _dbRenderEmptyStateWithCreate(container, icon, message, hint, ctx, opti
     const rewriter = window.GbDbSchemaMutation?.renameDependentRefs;
     if (typeof rewriter !== 'function') return [];
     const databases = await adapter.listDatabases();
+    // M-026: 名前を変えるシートの番号（分かる時だけ）。他のシートの列の参照先を番号で照合する。
+    const sourceDbId = typeof adapter.knownIdForPath === 'function' ? adapter.knownIdForPath(request.dbPath) || '' : '';
     const writes = [];
     for (const database of databases) {
       const dependentDbPath = adapter.normalize(database.path);
@@ -173279,6 +174533,7 @@ function _dbRenderEmptyStateWithCreate(container, icon, message, hint, ctx, opti
       if (!note.path) continue;
       const rewritten = rewriter(note.frontmatter, {
         sourceDbPath: request.dbPath,
+        sourceDbId,
         dependentDbPath,
         oldName: request.oldName,
         newName: request.newName,
@@ -177331,6 +178586,10 @@ async function _savePropertyTypesToBackend(dbPath, extraMetadata, ctxOverride) {
       while (queue.dirty) {
         queue.dirty = false;
         const propertyTypes = await _ptPropertyTypesPayloadForSave(targetPath, ctxOverride);
+        // M-026: リレーション列の参照先シートの番号を補う（通信しない1回のまとめた照会。分からなければ付けない）。
+        if (propertyTypes && typeof _dbFillRelationTargetIds === 'function') {
+          try { await _dbFillRelationTargetIds(targetPath, propertyTypes); } catch { /* 番号なしで保存する */ }
+        }
         const payload = {};
         if (propertyTypes) payload.property_types = propertyTypes;
         if (queue.extraMetadata && typeof queue.extraMetadata === 'object') {
@@ -179413,6 +180672,11 @@ async function applyPropertyType(propName, root, options = {}) {
   if (['relation', 'multi-relation', 'common-tags', 'rollup'].includes(type) && typeof collectDbColumnChipStyle === 'function') {
     const chipStyle = collectDbColumnChipStyle(scope, prev.chipStyle);
     if (Object.keys(chipStyle).length) config.chipStyle = chipStyle;
+  }
+  // M-026: 参照先シートの番号（relationDbId）。同じ参照先なら前の番号を残し、参照先を変えたら
+  // 前の番号を外して新しい参照先の番号を引く（分からなければ付けない）。
+  if ((type === 'relation' || type === 'multi-relation') && typeof _dbRelationTargetIdForChangedConfig === 'function') {
+    try { await _dbRelationTargetIdForChangedConfig(dbPath, prev, config); } catch { delete config.relationDbId; }
   }
 
   if ((type === 'relation' || type === 'multi-relation') && config.bidirectional && typeof _ensureBidirectionalRelationConfig === 'function') {
@@ -181848,6 +183112,10 @@ async function _preloadRelationMapsForDb(dbPath, pivotData, ctx) {
   if (!dbPath) return;
   if (pivotData?.entities) _setRelationMapCache(dbPath, pivotData);
   const propTypes = getPropertyTypes(dbPath, ctx);
+  // M-026: 参照先シートの番号（relationDbId）を先に引く（覚えていれば照会しない）。移動後も今の場所を先読みする。
+  if (typeof _dbPrimeRelationTargetIds === 'function') {
+    try { await _dbPrimeRelationTargetIds(dbPath, propTypes); } catch { /* パスで読む */ }
+  }
   const targets = new Set();
   Object.values(propTypes || {}).forEach(ptc => {
     if (!ptc) return;
@@ -204470,19 +205738,53 @@ class FormAppComponent extends ToolComponent {
     if (!source.path) return {};
     let path = source.path;
     const browserData = globalThis.MeldexExportSave?.isBrowserDataContext?.();
-    const identity = browserData ? source.cloud_id : source.id;
+    // M-026: シートは両版とも番号（sheet.cloud_id＝Dropboxの番号）を先に引く。sheet.id は端末ごとの値なので
+    // デスクトップ版の読み取りの互換だけに使う。Cloud版で番号から見つからない時は従来どおり開かない
+    // （同じパスの別のシートへ結び付けない）。
+    const referenceIds = globalThis.MeldexReferenceIds;
+    const cloudId = referenceIds?.isDropboxId?.(source.cloud_id) ? source.cloud_id : '';
+    let sheetCloudId = '';
+    if (cloudId) {
+      const kind = /\.mel-sheet$/i.test(source.path) ? 'file' : 'directory';
+      const resolved = await referenceIds.resolveRef({ id: cloudId, path: source.path, kind });
+      if (resolved && (resolved.via === 'id' || resolved.via === 'cache') && resolved.path) {
+        path = resolved.path;
+        sheetCloudId = cloudId;
+      } else if (browserData) throw new Error('シートの識別番号を確認できません');
+    }
+    const identity = sheetCloudId ? '' : (browserData ? source.cloud_id : source.id);
     if (identity) {
       const resolved = await apiFetch('/file-path?id=' + encodeURIComponent(identity) + '&hint=' + encodeURIComponent(source.path), { silentError: true, ...(foreground ? { foreground: true } : {}) });
       if (!resolved?.path) throw new Error('シートの識別番号を確認できません');
       path = resolved.path;
     }
     const readOptions = foreground ? { foreground: true } : undefined;
-    const [metadata, pivot, access] = await Promise.all([
+    const [metadata, pivot, access, knownCloudId] = await Promise.all([
       apiFetch('/db-metadata?path=' + encodeURIComponent(path), readOptions),
       apiFetch('/pivot?path=' + encodeURIComponent(path), readOptions),
       MeldexEntityDetail.resolveReadOnly(path, false),
+      // 番号の無いフォームは、開いたシートの番号を通信せずに引いておく（次に利用者が保存した時に書く）。
+      sheetCloudId || cloudId || typeof referenceIds?.lookupId !== 'function' ? sheetCloudId : referenceIds.lookupId(path),
     ]);
-    return { dbPath: path, dbMetadata: metadata, pivotData: pivot, readOnly: !!access.readOnly };
+    // フォームの中のリレーション列も、参照先シートを番号で先に引く（覚えていれば照会しない）。
+    if (metadata?.property_types && typeof _dbPrimeRelationTargetIds === 'function') {
+      await _dbPrimeRelationTargetIds(path, metadata.property_types).catch(() => 0);
+    }
+    return { dbPath: path, dbMetadata: metadata, pivotData: pivot, readOnly: !!access.readOnly,
+      sheetCloudId: referenceIds?.isDropboxId?.(knownCloudId) ? knownCloudId : '' };
+  }
+  // M-026: 番号で分かったシートの今の場所と番号（cloud_id）を、定義のメモリ上だけへ写す。
+  // 保存も「変更あり」の印も付けない。次に利用者が定義を保存した時に今のパスと番号が書き込まれる。
+  _adoptResolvedSheet(source, dbPath, sheetCloudId) {
+    const store = this.store;
+    if (!store || this.definitionReadOnly || store.doc.sheet !== source || !dbPath) return;
+    const cloudId = source.cloud_id || sheetCloudId || '';
+    const path = sheetCloudId && sheetCloudId === source.cloud_id ? dbPath : source.path;
+    if (path === source.path && (source.cloud_id || '') === cloudId) return;
+    const doc = MeldexFormDocument.clone(store.doc);
+    doc.sheet.path = path;
+    if (cloudId) doc.sheet.cloud_id = cloudId;
+    store.doc = doc;
   }
   async _loadSheet(copyOpen, { preserveContextUntilReady = false, openRead = null, foreground = false } = {}) {
     this.sheetError = '';
@@ -204509,7 +205811,9 @@ class FormAppComponent extends ToolComponent {
         data = result.data;
       } else data = await this._readSheet(source, { foreground });
       if (!current()) return;
-      Object.assign(ctx, data, { readOnly: !!data.readOnly || this._embeddedReadOnly === true });
+      const { sheetCloudId, ...sheetData } = data || {};
+      Object.assign(ctx, sheetData, { readOnly: !!data.readOnly || this._embeddedReadOnly === true });
+      this._adoptResolvedSheet(source, data.dbPath, sheetCloudId);
       if (typeof _stampPivotValueEntityPaths === 'function') _stampPivotValueEntityPaths(data.dbPath, data.pivotData);
     } catch (error) { if (current()) this.sheetError = '参照先シートを開けません: ' + (error.userMessage || error.message); }
     finally { if (preserveContextUntilReady && current()) activate(); }
@@ -204573,10 +205877,16 @@ class FormAppComponent extends ToolComponent {
     controls.forEach(([control]) => { control.disabled = true; });
     this.surface.inert = true;
     try {
-      const id = path ? await apiFetch('/file-id?path=' + encodeURIComponent(path), { silentError: true }).catch(() => null) : null;
+      // M-026: シートの番号（Dropboxの番号）は両版で sheet.cloud_id に書く（分かる時だけ）。sheet.id は端末ごとの値。
+      const lookupCloudId = globalThis.MeldexReferenceIds?.lookupId;
+      const [id, cloudId] = path ? await Promise.all([
+        apiFetch('/file-id?path=' + encodeURIComponent(path), { silentError: true }).catch(() => null),
+        typeof lookupCloudId === 'function' ? Promise.resolve(lookupCloudId(path)).catch(() => '') : '',
+      ]) : [null, ''];
       if (!current()) return;
       this._update(doc => {
         doc.sheet = { path, id: id?.file_id || '' };
+        if (globalThis.MeldexReferenceIds?.isDropboxId?.(cloudId)) doc.sheet.cloud_id = cloudId;
         if (doc.publish?.form_submit_enabled) doc.publish = { ...doc.publish, form_submit_enabled: false,
           form_submit_token: crypto.randomUUID().replace(/-/g, '') };
       });
@@ -212270,11 +213580,16 @@ async function selectDatabase(dbPath, ctx, opts) {
   ctx.dbMetadata = null;
   if (syncGlobalState) state.dbMetadata = null;
   const metadataPerfStartedAt = typeof _perfNowMs === 'function' ? _perfNowMs() : Date.now();
+  // M-026: リレーション列の参照先シートの番号を、行の読み込みと並行して1回で引く（描画の前に待つ）。
+  let relationTargetIdsReady = null;
   try {
     const viewConfigReadState = _captureDbViewConfigReadState(dbPath);
     const dbMetadata = await apiFetch('/db-metadata?path=' + encodeURIComponent(dbPath), { signal: dbLoadController.signal, foreground: true, silentError: true });
     if (isStaleDbLoad()) return completeLoad({ ok: false, stale: true, destroyed: !!ctx.destroyed });
     ctx.dbMetadata = dbMetadata;
+    if (typeof _dbPrimeRelationTargetIds === 'function' && dbMetadata?.property_types) {
+      relationTargetIdsReady = _dbPrimeRelationTargetIds(dbPath, dbMetadata.property_types).catch(() => 0);
+    }
     if (dbMetadata.display_title) {
       const titleEl = !openOpts.skipGlobalUi && document.getElementById("toolbar-category");
       if (titleEl && !titleEl.querySelector('input')) titleEl.textContent = dbMetadata.display_title;
@@ -212417,6 +213732,10 @@ async function selectDatabase(dbPath, ctx, opts) {
     const pivotData = await apiFetch(url, { signal: dbLoadController.signal, foreground: true });
     if (isStaleDbLoad()) return completeLoad({ ok: false, stale: true, destroyed: !!ctx.destroyed });
     window.MeldexTopicPlacementUI?.projectSheetPivot?.(dbPath, pivotData);
+    if (relationTargetIdsReady) {
+      await relationTargetIdsReady;
+      if (isStaleDbLoad()) return completeLoad({ ok: false, stale: true, destroyed: !!ctx.destroyed });
+    }
     if (typeof _stampPivotValueEntityPaths === 'function') _stampPivotValueEntityPaths(dbPath, pivotData);
     if (window.GbDbEntryIdentity) window.GbDbEntryIdentity.registerPivot(dbPath, pivotData);
     ctx.pivotData = pivotData;
@@ -213811,7 +215130,8 @@ function _showBulkEditModal(entityNames, ctx, options = {}) {
       container.appendChild(inp);
     } else if (ptc.type === 'relation' || ptc.type === 'multi-relation') {
       const isSelfRef = (ptc.relationDb === '' && ptc.relationDb !== undefined);
-      const relDb = isSelfRef ? dbPath : (ptc.relationDb || '');
+      // M-026: 参照先シートは番号で分かっている今の場所を先に使う（分からなければ書かれたパス）。
+      const relDb = isSelfRef ? dbPath : ((typeof _dbRelationTargetPathById === 'function' && _dbRelationTargetPathById(ptc)) || ptc.relationDb || '');
       if (!relDb) {
         container.innerHTML = '<span style="color:var(--fg2);font-size:12px;">参照先シートが未設定です</span>';
         return;
@@ -214240,6 +215560,11 @@ async function _getDbMetadataCached(dbPath, force) {
   }
   if (!meta || typeof meta !== 'object') meta = { property_types: {} };
   if (!meta.property_types) meta.property_types = {};
+  // M-026: 参照先シートの番号で今の場所が分かれば、手元の列設定（メモリ上）だけを今のパスへ直す（1回のまとめた照会）。
+  // 双方向の対応列の照合が、移動で古くなった書かれたパスで誤って断らないようにする。
+  if (typeof _dbPrimeRelationTargetIds === 'function') {
+    try { await _dbPrimeRelationTargetIds(dbPath, meta.property_types); } catch { /* 書かれたパスで照合する */ }
+  }
   _dbMetadataCache[dbPath] = typeof _dbCacheWrap === 'function'
     ? _dbCacheWrap(meta)
     : { data: _cloneJsonSafe(meta), timestamp: Date.now() };
@@ -214249,6 +215574,10 @@ async function _getDbMetadataCached(dbPath, force) {
 async function _saveDbPropertyTypesForPath(dbPath, propertyTypes) {
   if (!dbPath) return;
   const nextTypes = _cloneJsonSafe(propertyTypes || {});
+  // M-026: 参照先シートの番号を補う（対応列の参照先＝このシートの番号も含む。分からなければ付けない）。
+  if (typeof _dbFillRelationTargetIds === 'function') {
+    try { await _dbFillRelationTargetIds(dbPath, nextTypes); } catch { /* 番号なしで保存する */ }
+  }
   const ctx = typeof _dbFindPaneContextForPath === 'function'
     ? _dbFindPaneContextForPath(dbPath)
     : null;
@@ -214294,7 +215623,9 @@ async function _setDbPropertyTypeForPath(dbPath, propName, typeConfig) {
 
 function _getBidirectionalRelationConfig(sourceDbPath, propName, ptc) {
   if (!ptc || !ptc.bidirectional) return null;
-  const remoteDbPath = (ptc.relationDb === '' ? sourceDbPath : ptc.relationDb) || '';
+  // M-026: 番号で今の場所が分かっていればそれを使う（移動後に書かれたパスが古くても対応列を探せる）。
+  const byId = typeof _dbRelationTargetPathById === 'function' ? _dbRelationTargetPathById(ptc) : '';
+  const remoteDbPath = (ptc.relationDb === '' ? sourceDbPath : (byId || ptc.relationDb)) || '';
   const remotePropName = (ptc.bidirectionalProp || propName || '').trim();
   if (!remoteDbPath || !remotePropName) return null;
   return { remoteDbPath, remotePropName };
@@ -230712,7 +232043,9 @@ async function _graphResolveMsrTargets(entityData, propName, filterMode) {
 }
 
 async function _graphResolveRelationTargets(rawValues, sourceDbPath, ptc, entityIdToName) {
-  const targetDbPath = (ptc.relationDb === '' || ptc.relationDb == null) ? sourceDbPath : ptc.relationDb;
+  // M-026: 参照先シートは番号で分かっている今の場所を先に使う（分からなければ書かれたパス）。
+  const targetDbPath = (ptc.relationDb === '' || ptc.relationDb == null) ? sourceDbPath
+    : ((typeof _dbRelationTargetPathById === 'function' && _dbRelationTargetPathById(ptc)) || ptc.relationDb);
   if (!targetDbPath) return [];
   if (targetDbPath === sourceDbPath) {
     return rawValues.map(raw => ({
@@ -231590,7 +232923,9 @@ async function _validateReferenceExists(rule, entitiesMap, entityNames, dbPath, 
   const ptc = propTypes?.[relationProperty];
   if (!ptc) return results;
   // 自己参照: relationDb が未設定または '' の場合は現在のDBを指す
-  const _relDb = (ptc.relationDb === '' || ptc.relationDb == null) ? dbPath : ptc.relationDb;
+  // M-026: 参照先シートは番号で分かっている今の場所を先に使う（分からなければ書かれたパス）。
+  const _relDb = (ptc.relationDb === '' || ptc.relationDb == null) ? dbPath
+    : ((typeof _dbRelationTargetPathById === 'function' && _dbRelationTargetPathById(ptc)) || ptc.relationDb);
   if (!_relDb) return results;
 
   const targetData = await fetchRelatedDbData(_relDb);
@@ -263012,6 +264347,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
   let skippedCount = 0;
   let failures = [];
   const movedItems = [];
+  const moveStartedAt = Date.now();
   // 取り消しの枠はドロップの時点で取る（画面の読み直しの後に記録していたので、その間の Ctrl+Z が
   // 前の操作を取り消していた。フォルダツリーの削除・改名と同じ型: 2026-11-22 M-014 フォルダパネル網羅テスト）。
   const moveReservation = typeof historyReserve === 'function'
@@ -263149,7 +264485,11 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
   }
   // パネルを先に描き直し、ツリーは移動元と移動先のフォルダだけを差分で反映する（並行）。全体の読み直しを待つと
   // 移動の反映が 0.4秒前後かかっていた（2026-11-22 M-014 フォルダパネル網羅テスト）。差分にできなければ全体を読み直す。
-  const treeFolders = [targetPath, ...movedItems.map(moved => _folderDirectParentKey(moved.oldPath))];
+  // 移動を確定するたびにツリーへ差分で反映した（上の reflectMoves）フォルダは、確認のための読み直しを省く。
+  // 結果の分からない移動があった時は、実際の状態に合わせるため省かない。
+  const treeFolders = [targetPath, ...movedItems.map(moved => _folderDirectParentKey(moved.oldPath))]
+    .filter(path => mover.uncertain || typeof _outlinerFolderSyncedSince !== 'function'
+      || !_outlinerFolderSyncedSince(path, moveStartedAt));
   const treeSync = typeof folderToolbarSyncTree === 'function'
     ? folderToolbarSyncTree(treeFolders)
     : (typeof refreshOutliner === 'function' ? refreshOutliner({ force: true, reason: 'folder-panel-drop-move' }) : null);
@@ -263537,6 +264877,10 @@ function _folderRenderAfterCommittedMoves(bulk) {
 
 function _folderApplyCommittedMoves(moves) {
   if (!Array.isArray(moves) || !moves.length) return;
+  // 移動元・移動先のフォルダのカードの見本だけを取り直す。ほかのカードは覚えている見本で描き直す。
+  if (typeof _folderPreviewInvalidate === 'function') {
+    _folderPreviewInvalidate(moves.flatMap(move => [move?.oldPath, move?.newPath]).filter(Boolean));
+  }
   const origin = typeof _folderRenderContainerOverride !== 'undefined' ? (_folderRenderContainerOverride || null) : null;
   const fallbackPaths = [];
   const applyOnCurrent = isPrimary => {
@@ -264704,6 +266048,63 @@ function _updateFolderDisplayFilterButton(cfg) {
 
 const _folderPreviewCache = new Map();
 const _folderPreviewInflight = new Map();
+// 「中に見本にできる画像が無い」という結果も覚える。以前は捨てていたため、画像の無いフォルダのカードは
+// 描き直すたびにそのフォルダ（Cloudでは中の各フォルダの種類判定まで）をDropboxで読み直し、移動を
+// 続けるほど通信が積み上がっていた（2026-12-05 利用者の報告）。外部の変更に備えて一定時間で取り直す。
+const _folderPreviewNoneAt = new Map();
+const FOLDER_PREVIEW_NONE_TTL_MS = 10 * 60 * 1000;
+// 取得中に中身の変更が知らされたフォルダ。結果はそのカードに出すが、覚えない。
+const _folderPreviewStaleInflight = new Set();
+function _folderPreviewRememberNone(cacheKey) {
+  _folderPreviewCache.set(cacheKey, null);
+  _folderPreviewNoneAt.set(cacheKey, Date.now());
+}
+function _folderPreviewForget(cacheKey) {
+  _folderPreviewCache.delete(cacheKey);
+  _folderPreviewNoneAt.delete(cacheKey);
+}
+function _folderPreviewCached(cacheKey) {
+  if (!_folderPreviewCache.has(cacheKey)) return false;
+  const noneAt = _folderPreviewNoneAt.get(cacheKey);
+  if (noneAt != null && Date.now() - noneAt > FOLDER_PREVIEW_NONE_TTL_MS) {
+    _folderPreviewForget(cacheKey);
+    return false;
+  }
+  return true;
+}
+// 書き込み・移動・外部変更のあった場所に関係するフォルダのカードの見本を捨てる（ノート等のカードも同時に）。
+// 見本はフォルダ直下の画像なので、変わった項目の親フォルダと、移動・改名されたフォルダ自身とその中が当たる。
+function _folderPreviewInvalidate(paths) {
+  const list = (Array.isArray(paths) ? paths : [paths])
+    .map(path => String(path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase()).filter(Boolean);
+  if (!list.length) return;
+  window.MeldexFolderDocumentThumbnails?.invalidate?.(list);
+  if (!_folderPreviewCache.size && !_folderPreviewInflight.size) return;
+  const same = (a, b) => a === b || (!!a && !!b && (a.endsWith('/' + b) || b.endsWith('/' + a)));
+  const parentOf = path => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+  const affected = cacheKey => {
+    const folder = String(cacheKey.split('\n')[0] || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+    return list.some(path => same(folder, parentOf(path)) || same(folder, path)
+      || folder.startsWith(path + '/') || folder.includes('/' + path + '/'));
+  };
+  for (const cacheKey of [..._folderPreviewCache.keys()]) if (affected(cacheKey)) _folderPreviewForget(cacheKey);
+  for (const cacheKey of _folderPreviewInflight.keys()) if (affected(cacheKey)) _folderPreviewStaleInflight.add(cacheKey);
+}
+function _folderPreviewClear() {
+  for (const cacheKey of _folderPreviewInflight.keys()) _folderPreviewStaleInflight.add(cacheKey);
+  _folderPreviewCache.clear();
+  _folderPreviewNoneAt.clear();
+  window.MeldexFolderDocumentThumbnails?.clear?.();
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !window.__gbFolderPreviewWriteListener) {
+  window.__gbFolderPreviewWriteListener = true;
+  window.addEventListener('meldex:paths-written', event => {
+    const detail = event?.detail || {};
+    const renamed = Array.isArray(detail.renamed) ? detail.renamed.flatMap(pair => [pair?.from, pair?.to]) : [];
+    const paths = [...(Array.isArray(detail.paths) ? detail.paths : []), ...renamed];
+    if (paths.length) _folderPreviewInvalidate(paths);
+  });
+}
 const _folderPreviewObserved = new Set();
 const _folderPreviewObserver = typeof IntersectionObserver === 'function'
   ? new IntersectionObserver(entries => entries.forEach(entry => {
@@ -264746,7 +266147,7 @@ function _folderCreateItemCard(item, idx, context) {
     const folderCardTile = isFolderItem && !isListLayout;
     if (folderCardTile) el.classList.add('fv-folder-card-tile');
 
-    // チェックボックス（ホバー時表示）
+    // チェックボックス（カーソルを重ねた項目と選択中の項目にだけ表示）
     const chk = document.createElement('input');
     chk.type = 'checkbox';
     chk.className = 'fv-check';
@@ -264815,20 +266216,7 @@ function _folderCreateItemCard(item, idx, context) {
       if (_folderSelectedItems.length > 1) showStatus(_folderSelectedItems.length + ' 件選択中', false, { progress: false, keepProgress: true });
     });
     el.appendChild(chk);
-
-    const moreBtn = document.createElement('button');
-    moreBtn.type = 'button';
-    moreBtn.className = 'fv-more-btn';
-    moreBtn.title = 'メニュー';
-    moreBtn.dataset.e2eId = 'folder-item-menu-' + idx + '-' + (item.path || item.name || idx).replace(/[^a-zA-Z0-9_-]+/g, '-');
-    moreBtn.dataset.gbTooltip = 'この項目のメニューを開きます';
-    moreBtn.innerHTML = lucide('list', 14);
-    moreBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      showFolderItemContextMenu(e, item);
-    });
-    el.appendChild(moreBtn);
+    // 項目右上のメニューボタンは置かない（2026-12-05 利用者判断。項目のメニューは右クリック・長押しで開く）。
 
     if (fileLocked) {
       const lockBadge = document.createElement('span');
@@ -264874,11 +266262,14 @@ function _folderCreateItemCard(item, idx, context) {
         const cacheKey = [item.path, sort.key, sort.order].join('\n');
         const cloudPreview = window.MeldexRuntimeAdapter?.isDropboxMode?.() === true
           && typeof window.MeldexPwaFileUrl?.ensureDisplayUrl === 'function';
-        const consumeFirst = first => {
+        const consumeFirst = (first, remember = true) => {
           if (!first) return;
           // 先に覚える。Cloudは先行表示の後に一覧を描き直すため、取得を始めたカードが
           // 結果の届く前に置き換わる。覚えずに捨てると、新しいカードにも中身が出なかった。
-          _folderPreviewCache.set(cacheKey, first);
+          if (remember) {
+            _folderPreviewCache.set(cacheKey, first);
+            _folderPreviewNoneAt.delete(cacheKey);
+          }
           if (!el.isConnected) return;
           const image = document.createElement('img');
           image.className = 'fv-folder-preview-image';
@@ -264897,7 +266288,7 @@ function _folderCreateItemCard(item, idx, context) {
           if (cloudPreview) {
             window.MeldexPwaFileUrl.ensureDisplayUrl(_folderItemThumbnailUrl(first, 256))
               .then(info => { if (info?.url && el.isConnected) image.src = info.url; })
-              .catch(() => { _folderPreviewCache.delete(cacheKey); });
+              .catch(() => { _folderPreviewForget(cacheKey); });
             return;
           }
           image.src = _folderItemThumbnailUrl(first, 256);
@@ -264906,9 +266297,9 @@ function _folderCreateItemCard(item, idx, context) {
           if (!result || result.pending || !Array.isArray(result.items)) return;
           consumeFirst(result.items.find(candidate => candidate && candidate.type !== 'folder' && candidate.type !== 'database' && candidate.path));
         };
-        if (_folderPreviewCache.has(cacheKey)) {
+        if (_folderPreviewCached(cacheKey)) {
           const cached = _folderPreviewCache.get(cacheKey);
-          if (cached) consumeFirst(cached);
+          if (cached) consumeFirst(cached, false);
           return;
         }
         const eligible = result => (result?.items || []).filter(candidate =>
@@ -264943,6 +266334,7 @@ function _folderCreateItemCard(item, idx, context) {
             const listed = await apiFetch('/browse?path=' + encodeURIComponent(item.path)
               + '&sort=' + encodeURIComponent(apiSort) + '&order=' + encodeURIComponent(sort.order)
               + '&all_files=true', { silentError: true });
+            if (!listed) { _folderPreviewForget(cacheKey); return; }
             const rows = Array.isArray(listed) ? listed : (Array.isArray(listed?.items) ? listed.items : []);
             const images = rows.filter(candidate => candidate && candidate.type === 'image' && candidate.path
               && !candidate.archive_path && !candidate.external_reference
@@ -264951,7 +266343,7 @@ function _folderCreateItemCard(item, idx, context) {
             if (['modified', 'created'].includes(sort.key)) best = images[0] || null;
             else for (const candidate of images) if (better(candidate, best)) best = candidate;
             if (best) consumeFirst(best);
-            else _folderPreviewCache.delete(cacheKey);
+            else _folderPreviewRememberNone(cacheKey);
             return;
           }
           // name は /browse-page の辞書順と通常一覧の numeric Collator が異なるため、
@@ -264984,19 +266376,29 @@ function _folderCreateItemCard(item, idx, context) {
             }
           }
           if (completed && best) consumeFirst(best);
-          else _folderPreviewCache.delete(cacheKey);
+          else if (completed) _folderPreviewRememberNone(cacheKey);
+          else _folderPreviewForget(cacheKey);
         };
         if (_folderPreviewInflight.has(cacheKey)) {
           // 同じフォルダの取得中に描き直されたカードは、その結果を待って自分にも出す。
-          _folderPreviewInflight.get(cacheKey).then(() => {
-            const cached = _folderPreviewCache.get(cacheKey);
-            if (cached) consumeFirst(cached);
+          _folderPreviewInflight.get(cacheKey).then(found => {
+            if (found) consumeFirst(found, false);
           });
           return;
         }
-        _folderPreviewInflight.set(cacheKey, load().catch(() => {
-          _folderPreviewCache.delete(cacheKey);
-        }).finally(() => _folderPreviewInflight.delete(cacheKey)));
+        _folderPreviewStaleInflight.delete(cacheKey);
+        _folderPreviewInflight.set(cacheKey, load().then(() => {
+          const found = _folderPreviewCache.get(cacheKey) || null;
+          // 取得中に中身の変更が知らされた時は、古いかもしれない結果を覚えない（このカードには出す）。
+          if (_folderPreviewStaleInflight.has(cacheKey)) _folderPreviewForget(cacheKey);
+          return found;
+        }, () => {
+          _folderPreviewForget(cacheKey);
+          return null;
+        }).finally(() => {
+          _folderPreviewInflight.delete(cacheKey);
+          _folderPreviewStaleInflight.delete(cacheKey);
+        }));
       };
       const appendIconThumb = () => {
         const icon = document.createElement('span');
@@ -266979,6 +268381,22 @@ async function _findAvailableFolderBoardPath(dir, baseBoardName) {
   throw new Error('同名のボードが多すぎるため、新しいボードを作成できません');
 }
 
+// M-026: 画像カードの番号（Dropboxの番号）の欄。通信しない照会（端末内の写し・Cloudの一覧で覚えた番号）で
+// 分かった画像だけ書く。分からない画像はパスだけで作り、ボードを開いて保存した時に補う。
+async function _folderBoardImageIdsFrontmatter(imageUrls) {
+  const api = window.MeldexReferenceIds;
+  if (!api || typeof api.lookupIds !== 'function' || typeof bdRefImagePath !== 'function'
+    || typeof bdRefIdFrontmatter !== 'function') return '';
+  const paths = imageUrls.map(url => bdRefImagePath(url));
+  const wanted = paths.filter(Boolean);
+  if (!wanted.length) return '';
+  let ids = {};
+  try { ids = await api.lookupIds(wanted) || {}; } catch (_) { return ''; }
+  return bdRefIdFrontmatter(imageUrls.map((url, index) => (
+    paths[index] && ids[paths[index]] ? { img: url, imgRef: { id: ids[paths[index]], path: paths[index] } } : null
+  )));
+}
+
 // 画像をキャンバスで開く（リンクのみ保存）
 async function openImageInCanvas(item) {
   const dir = _folderPath || (item.path.includes('/') ? item.path.substring(0, item.path.lastIndexOf('/')) : '');
@@ -266987,7 +268405,8 @@ async function openImageInCanvas(item) {
     const itemName = item?.name || item?.path?.split(/[\\/]/).pop() || 'image';
     const { boardName, boardPath } = await _findAvailableFolderBoardPath(dir, itemName.replace(/\.[^.]+$/, '') + '_canvas');
     const imgUrl = _folderItemRawUrl(item);
-    const content = '---\ntype: board\npositions:\n  n0: {x: 100, y: 100}\nsizes:\n  n0: {w: 400, h: 0}\n---\n# [img]' + imgUrl + '\n';
+    const imageIds = await _folderBoardImageIdsFrontmatter([imgUrl]);
+    const content = '---\ntype: board\npositions:\n  n0: {x: 100, y: 100}\nsizes:\n  n0: {w: 400, h: 0}\n' + imageIds + '---\n# [img]' + imgUrl + '\n';
     await apiPut('/file?path=' + encodeURIComponent(boardPath), { content, create_only: true });
     const register = () => pushCreatedOutlinerItemHistory({ path: boardPath, kind: 'file' }, 'フォルダ: 画像からボード作成', { scope: '' });
     if (reservation) reservation.capture(register); else register();
@@ -267013,10 +268432,11 @@ async function openImagesInCanvas(items) {
     });
     fm += 'sizes:\n';
     items.forEach((it, i) => { fm += `  n${i}: {w: 280, h: 0}\n`; });
+    const imgUrls = items.map(it => _folderItemRawUrl(it));
+    fm += await _folderBoardImageIdsFrontmatter(imgUrls);
     fm += '---\n';
     items.forEach((it, i) => {
-      const imgUrl = _folderItemRawUrl(it);
-      fm += `# [img]${imgUrl}\n${it.name}\n`;
+      fm += `# [img]${imgUrls[i]}\n${it.name}\n`;
     });
 
     await apiPut('/file?path=' + encodeURIComponent(boardPath), { content: fm, create_only: true });
@@ -273283,6 +274703,15 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     'scriptnote', 'scenario', 'form-app', 'map', 'chat', 'timer', 'csv']);
   const maxBytes = 8 * 1024 * 1024;
   let queue;
+  // 見本の取得結果を覚えておく。移動・貼り付けのたびにパネルを描き直しても、変わっていないカードを
+  // Dropboxから取り直さない（以前は描き直すたびに全カードの見本を読み直し、移動を続けるほど通信が
+  // 積み上がっていた: 2026-12-05 利用者の報告）。書き込み・移動・外部変更の通知で該当カードだけ捨てる。
+  const sourceCache = new Map();
+  const sourceInflight = new Map();
+  const CACHE_LIMIT = 400;
+  const CACHE_MAX_CHARS = 256 * 1024;
+  // 版の手掛かり（更新日時・大きさ）が無いもの（シートのフォルダ等）は、外部の変更に備えて一定時間で取り直す。
+  const UNVERSIONED_TTL_MS = 10 * 60 * 1000;
 
   function documentType(item) {
     if (/\.(?:mel-timer|timer\.json)$/i.test(item?.path || '')) return 'timer';
@@ -273494,11 +274923,90 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     return apiFetch('/file?path=' + path + excerptQuery, opts);
   }
 
+  function pathKey(value) {
+    return String(value || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+  }
+
+  // 保存先の相対パスと絶対パスが混ざるため、片方がもう片方の末尾に当たる時も同じ場所とみなす。
+  function samePath(a, b) {
+    return a === b || (!!a && !!b && (a.endsWith('/' + b) || b.endsWith('/' + a)));
+  }
+
+  function insidePath(child, parent) {
+    if (!child || !parent || child === parent) return false;
+    if (child.startsWith(parent + '/') || child.includes('/' + parent + '/')) return true;
+    // 中身が相対パス・入れ物が絶対パスの組み合わせ
+    for (let index = child.indexOf('/'); index > 0; index = child.indexOf('/', index + 1)) {
+      if (parent.endsWith('/' + child.slice(0, index))) return true;
+    }
+    return false;
+  }
+
+  function cacheKey(item) {
+    const versioned = item.modified != null && item.modified !== '' && item.size != null && item.size !== '';
+    const key = JSON.stringify([pathKey(item.path), documentType(item), item.provider_id || '',
+      versioned ? String(item.modified) : '', versioned ? String(item.size) : '']);
+    return { key, versioned };
+  }
+
+  function cachedSource(item) {
+    const { key, versioned } = cacheKey(item);
+    const hit = sourceCache.get(key);
+    if (!hit) return { key, versioned, hit: null };
+    if (!versioned && Date.now() - hit.at > UNVERSIONED_TTL_MS) {
+      sourceCache.delete(key);
+      return { key, versioned, hit: null };
+    }
+    return { key, versioned, hit };
+  }
+
+  function remember(key, path, source) {
+    const raw = typeof source?.content === 'string' ? source.content : '';
+    if (!source || raw.length > CACHE_MAX_CHARS) return;
+    sourceCache.delete(key);
+    sourceCache.set(key, { path: pathKey(path), source, at: Date.now() });
+    while (sourceCache.size > CACHE_LIMIT) sourceCache.delete(sourceCache.keys().next().value);
+  }
+
+  // 書き込み・移動・外部変更のあった場所に関係するカードの見本を捨てる。
+  // 対象のファイルそのもの、その中（シートの行など）、それを含むフォルダの移動・改名が当たる。
+  function invalidate(paths) {
+    const changed = (Array.isArray(paths) ? paths : [paths]).map(pathKey).filter(Boolean);
+    if (!changed.length || !sourceCache.size) return;
+    for (const [key, entry] of [...sourceCache]) {
+      if (changed.some(path => samePath(entry.path, path) || insidePath(path, entry.path) || insidePath(entry.path, path))) {
+        sourceCache.delete(key);
+      }
+    }
+  }
+
+  function clear() {
+    sourceCache.clear();
+  }
+
+  let invalidateGeneration = 0;
+  async function readCached(item) {
+    const { key, hit } = cachedSource(item);
+    if (hit) return hit.source;
+    if (sourceInflight.has(key)) return sourceInflight.get(key);
+    const generation = invalidateGeneration;
+    const pending = read(item).then(source => {
+      // 取得中に同じ場所への書き込みが知らされた時は、古いかもしれない結果を覚えない。
+      if (generation === invalidateGeneration) remember(key, item.path, source);
+      return source;
+    }).finally(() => { if (sourceInflight.get(key) === pending) sourceInflight.delete(key); });
+    sourceInflight.set(key, pending);
+    return pending;
+  }
+
+  function invalidateAndBump(paths) {
+    invalidateGeneration += 1;
+    invalidate(paths);
+  }
+
   function request(thumb, item, icon) {
     queue ||= window.GBOutlinerThumbnails?.createRequestQueue?.(4);
-    const load = async () => {
-      if (!thumb.isConnected) return;
-      const source = await read(item);
+    const draw = source => {
       if (!source || !thumb.isConnected) return;
       const raw = typeof source.content === 'string' ? source.content : '';
       if (raw.length > maxBytes) return;
@@ -273517,11 +275025,33 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       thumb.append(badge);
       icon.hidden = true;
     };
+    // 覚えている見本は、順番待ちも通信もせずにその場で描く（描き直しでカードがちらつかない）。
+    const { hit } = cachedSource(item);
+    if (hit) {
+      try { draw(hit.source); } catch {}
+      return;
+    }
+    const load = async () => {
+      if (!thumb.isConnected) return;
+      draw(await readCached(item));
+    };
     const pending = queue ? queue.request(thumb, load) : load();
     pending.catch(() => {}); // A missing or unreadable document keeps its regular icon.
   }
 
-  window.MeldexFolderDocumentThumbnails = { supports, request };
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('meldex:paths-written', event => {
+      const detail = event?.detail || {};
+      const renamed = Array.isArray(detail.renamed) ? detail.renamed.flatMap(pair => [pair?.from, pair?.to]) : [];
+      invalidateAndBump([...(Array.isArray(detail.paths) ? detail.paths : []), ...renamed]);
+    });
+  }
+
+  window.MeldexFolderDocumentThumbnails = {
+    supports, request, invalidate: invalidateAndBump,
+    clear() { invalidateGeneration += 1; clear(); },
+    _cacheSize: () => sourceCache.size,
+  };
 })();
 ;
 
@@ -274096,6 +275626,10 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
               return !currentNorms.some(cur => sameLoose(cur, target));
             });
             if (addedAlready && removedAlready) return true;
+          }
+          // 別の端末・別のアプリでの変更: 変わった項目のカードの見本だけを取り直す（全カードは取り直さない）
+          if (typeof _folderPreviewInvalidate === 'function') {
+            _folderPreviewInvalidate([...(delta.changedPaths || []), ...(delta.addedPaths || []), ...(delta.removedPaths || [])]);
           }
           options = { ...options, treeFolders: [folderPath] };
         }
@@ -275025,6 +276559,13 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     const visible = !!path && !!scroller?.getClientRects().length;
     const changedPaths = Array.isArray(options.changedPaths) ? options.changedPaths.filter(p => typeof p === 'string' && p) : null;
     const changedFolders = Array.isArray(options.changedFolders) ? options.changedFolders.filter(p => typeof p === 'string' && p) : [];
+    // カードの見本の覚えを、外部の変更に合わせて捨てる。場所の分かる変更はその場所だけ。
+    // Dropboxの変更確認は自分の操作の折り返しも届くため、ここでは捨てず、差分を確かめた後で変わった項目だけ捨てる。
+    if (changedPaths?.length || changedFolders.length) {
+      if (typeof _folderPreviewInvalidate === 'function') _folderPreviewInvalidate([...(changedPaths || []), ...changedFolders]);
+    } else if (options.reason !== 'external-dropbox' && typeof _folderPreviewClear === 'function') {
+      _folderPreviewClear();
+    }
     if (changedPaths?.length || changedFolders.length) {
       const parents = [...new Set([...(changedPaths || []).map(_folderToolbarParentPath),
         ...changedFolders, ...changedFolders.map(_folderToolbarParentPath)])];
@@ -282670,6 +284211,19 @@ function _outlinerConsumeFolderSyncedInMemory(folderPath) {
   if (!at) return false;
   _outlinerInMemorySyncedFolders.delete(key);
   return Date.now() - at < 1500;
+}
+// 1つの操作（移動など）を始めてから差分で反映済みになったフォルダか。経過時間で判定すると、Dropboxでは
+// 移動の後処理や前のフォルダの確認に数秒かかって印が切れ、毎回ホームフォルダ全体（中の各フォルダの種類判定
+// まで）を読み直していた（2026-12-05 利用者の報告）。重なった別の操作も同じ印を見られるよう、印は消さない
+// （操作の開始より古い印は見ないので、後の無関係な確認を省くことはない）。ソースフォルダでは行のパスと
+// 移動のパスの書き方（絶対・相対）が違うため、末尾の一致でも同じフォルダとみなす。
+function _outlinerFolderSyncedSince(folderPath, since) {
+  const key = _outlinerFolderSyncKey(folderPath);
+  if (!key || !Number.isFinite(since)) return false;
+  for (const [marked, at] of _outlinerInMemorySyncedFolders) {
+    if (at >= since && (marked === key || marked.endsWith('/' + key) || key.endsWith('/' + marked))) return true;
+  }
+  return false;
 }
 
 // 1つのフォルダの子だけを保存先の一覧に合わせる（複製・貼り付けの後の差分反映）。
@@ -292335,9 +293889,24 @@ async function doVaultReplace(all) {
     _negativeCache.clearAll();
   }
 
+  // エクスプローラーの同期状態の印に近い形（雲・緑の丸と白いチェック・緑の輪のチェック・青い矢印）。
+  // 色は CSS 側（data-sync-status）で決める。Dropbox のロゴ自体は使わない。
+  const DROPBOX_STATUS_ICONS = {
+    syncing: '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 6.4A5.3 5.3 0 0 0 3.4 4.6"/><path d="M3.2 1.9v2.9h2.9"/><path d="M2.8 9.6a5.3 5.3 0 0 0 9.8 1.8"/><path d="M12.8 14.1v-2.9H9.9"/></svg>',
+    online: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M4.6 12.6h7.1a2.9 2.9 0 0 0 .4-5.8 4 4 0 0 0-7.7-.9 3.4 3.4 0 0 0 .2 6.7z"/></svg>',
+    local: '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.3"/><path d="m5.2 8.2 1.9 1.9 3.7-3.9"/></svg>',
+    offline: '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="m4.9 8.2 2.1 2.1 4.1-4.3" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  };
+  const DROPBOX_STATUS_LABELS = {
+    syncing: 'Dropbox: 更新中または同期待ち',
+    online: 'Dropbox: オンラインのみ',
+    local: 'Dropbox: このデバイスで使用可能',
+    offline: 'Dropbox: オフラインで使用可能',
+  };
+
   function createDropboxStatusIcon(item) {
     const status = item?.dropbox_sync_status;
-    const label = { syncing: 'Dropbox: 更新中または同期待ち', online: 'Dropbox: オンラインのみ', offline: 'Dropbox: オフラインで使用可能' }[status];
+    const label = DROPBOX_STATUS_LABELS[status];
     if (!label) return null;
     const badge = document.createElement('span');
     badge.className = 'gb-dropbox-sync-icon';
@@ -292345,7 +293914,7 @@ async function doVaultReplace(all) {
     badge.dataset.gbTooltip = label;
     badge.setAttribute('role', 'img');
     badge.setAttribute('aria-label', label);
-    badge.innerHTML = lucide({ syncing: 'refreshCw', online: 'cloud', offline: 'check' }[status], 13);
+    badge.innerHTML = DROPBOX_STATUS_ICONS[status];
     return badge;
   }
 
@@ -311252,6 +312821,10 @@ ${bodyHtml}
     if (typeof opts.preTransform === 'function') {
       opts.preTransform(clone);
     }
+    // 写しを作った後で待つ処理（写しは呼んだ時点の内容で作る。ボードの番号で直した画像カードの差し替え等）
+    if (typeof opts.afterTransform === 'function') {
+      await opts.afterTransform(clone);
+    }
 
     // 画像の data URI 化
     if (opts.embedImages !== false) {
@@ -311856,15 +313429,38 @@ ${bodyHtml}
   // 表示位置がずれる。PNG出力 (_bdExportImageBounds / _bdCreateExportStage, gb-canvas-features.part02.js)
   // と同じ「全カード・全ライン・全フレームの外接矩形を求めて原点(0,0)基準に平行移動する」
   // 方式を踏襲し、bounds計算は既存関数をそのまま再利用する（重複実装を避ける）。
+  // M-026: 番号で今の場所へ直した画像カードだけ、描き直した画面のカードで写しを置き換える。
+  // 写しは呼んだ時点のボードで作る（照会の間にボードを切り替えても他のボードを書き出さない）。
+  function _replaceResolvedBoardNodes(clone, canvasEl, ids) {
+    if (!clone || !canvasEl || !Array.isArray(ids) || !ids.length) return;
+    if (typeof bdFlushBoardUpdates === 'function') bdFlushBoardUpdates();
+    ids.forEach(id => {
+      const selector = '#bdn-' + MeldexEscape.cssIdent(String(id));
+      const live = canvasEl.querySelector(selector);
+      const copy = clone.querySelector(selector);
+      if (!live || !copy) return;
+      const fresh = cloneAndClean(live);
+      fresh.classList.remove('bd-selected');
+      copy.replaceWith(fresh);
+    });
+  }
+
   async function _exportBoard() {
     const canvasEl = document.getElementById('bd-canvas');
     if (!canvasEl) { showStatus('ボードが開かれていません', true); return null; }
     const bounds = (typeof _bdExportImageBounds === 'function') ? _bdExportImageBounds() : null;
     if (!bounds) { showStatus('ボードにトピックがありません', true); return null; }
+    // M-026: 番号を持つ画像カードを、写しを作るのと並行して番号で今の場所へ引き直す（メモリ上だけ。
+    // 画面外で一度も読んでいない画像も欠けない）。答えは写しを作った後で当てる。
+    const referenceIds = typeof bdReferenceIdsBeforeExport === 'function' && typeof bd !== 'undefined'
+      ? bdReferenceIdsBeforeExport(bd) : null;
     return exportToHtml(canvasEl, {
       title: _getViewTitle('board'),
       cssFiles: ['gb-tools.css', 'gb-ui.css'],
       extraCss: 'body { padding: 16px; }',
+      afterTransform: referenceIds
+        ? async clone => _replaceResolvedBoardNodes(clone, canvasEl, await referenceIds)
+        : null,
       preTransform: (clone) => {
         // #bd-canvas クローン自身を bounds サイズの静的コンテナ化する
         clone.style.position = 'relative';

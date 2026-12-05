@@ -151,19 +151,40 @@
     });
   }
 
+  // M-026: カードの番号の記録が書かれたパスと対で、番号の今の場所が通信せずに分かる時は、そのパスで変換する。
+  // 分からない時・ボードの関数がない画面では書かれたパスのまま（何も書き換えない）。
+  function currentLegacyLink(node) {
+    const written = node.link;
+    if (!written || typeof global.bdRefCurrentPathSync !== 'function') return written;
+    return global.bdRefCurrentPathSync(node.linkRef, written) || written;
+  }
+
+  function currentLegacyImage(node) {
+    const written = node.img;
+    if (!written || typeof global.bdRefImagePath !== 'function'
+      || typeof global.bdRefCurrentPathSync !== 'function' || typeof global.bdRefImageWithPath !== 'function') return written;
+    const path = global.bdRefImagePath(written);
+    if (!path) return written;
+    const next = global.bdRefCurrentPathSync(node.imgRef, path);
+    return next && next !== path ? global.bdRefImageWithPath(written, next) : written;
+  }
+
   function legacyBoardResources(node) {
     const resources = clone(Array.isArray(node.resources) ? node.resources : []);
-    if (node.link && !resources.some((item) => item?.href === node.link)) {
+    const link = currentLegacyLink(node);
+    const img = currentLegacyImage(node);
+    if (link && !resources.some((item) => item?.href === link || item?.href === node.link)) {
       resources.push({
         resourceId: `legacy-${String(node.id || 'topic')}-link`,
-        resourceType: 'link', href: node.link, linkType: node.linkType || '',
+        resourceType: 'link', href: link, linkType: node.linkType || '',
         columnType: 'link', legacySingle: true,
       });
     }
-    if (node.img && !resources.some((item) => item?.href === node.img || item?.value === node.img)) {
+    if (img && !resources.some((item) => item?.href === img || item?.value === img
+      || item?.href === node.img || item?.value === node.img)) {
       resources.push({
         resourceId: `legacy-${String(node.id || 'topic')}-image`,
-        resourceType: 'image', href: node.img, legacySingle: true,
+        resourceType: 'image', href: img, legacySingle: true,
       });
     }
     return resources;

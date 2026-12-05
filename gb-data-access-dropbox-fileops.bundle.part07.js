@@ -1,3 +1,46 @@
+      try {
+        const rows = await provider.walkEntriesFresh('', { maxEntries: 20000, maxPathBytes: 4 * 1024 * 1024 });
+        entriesByFolder = new Map();
+        for (const row of rows) {
+          const path = _normalizeFolderPath(row.path);
+          if (!path) continue;
+          const folder = _dirname(path);
+          if (!entriesByFolder.has(folder)) entriesByFolder.set(folder, []);
+          entriesByFolder.get(folder).push({ path, name: _basename(path), kind: row.kind, stats: row });
+        }
+      } catch (error) {
+        // Very large vaults still get the bounded conflict scan.
+        if (error?.code !== 'dropbox_walk_budget_exceeded') throw error;
+      }
+    }
+
+    async function walk(relativePath) {
+      if (scanTruncated) return;
+      scannedDirs += 1;
+      if (scannedDirs > maxDirs) {
+        scanTruncated = true;
+        return;
+      }
+      const entries = entriesByFolder
+        ? (entriesByFolder.get(relativePath) || []).sort((a, b) => a.name.localeCompare(b.name, 'ja', { sensitivity: 'base' }))
+        : await _listDirectoryEntries(provider, relativePath);
+      assertCurrent();
+      for (const entry of entries) {
+        const nextPath = entry.path || _joinPath(relativePath, entry.name);
+        if (!entry.name || entry.name.startsWith('.')) continue;
+        if ((entry.kind || entry.handle.kind) === 'directory') {
+          if (entry.name === '_meldex' || entry.name === '_trash' || entry.name === 'node_modules') continue;
+          await walk(nextPath);
+          if (scanTruncated) return;
+          continue;
+        }
+        scannedFiles += 1;
+        if (scannedFiles > maxFiles) {
+          scanTruncated = true;
+          return;
+        }
+        if (!_isDropboxConflictName(entry.name)) continue;
+        try {
           const snapshot = await _readConflictSnapshot(provider, nextPath);
           assertCurrent();
           if (_resolvedConflictTombstone(snapshot.bytes)) continue;
@@ -546,7 +589,8 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
             const doc = JSON.parse(await provider.readText(item.path));
             if (doc.meldex?.topic_attachment === true) continue;
             if (doc.fileType !== 'meldex-form' || doc.schema_version !== 1 || !doc.sheet?.path) continue;
-            const sheetPath = _normalizeFolderPath(doc.sheet.path);
+            // M-026: シートの番号（sheet.cloud_id）を先に引く（覚えた番号だけ・通信0回）。無ければ sheet.path
+            const sheetPath = _normalizeFolderPath(window.MeldexReferenceIds?.knownPathForId?.(provider, doc.sheet.cloud_id) || doc.sheet.path);
             const handle = await _resolveEntryHandle(provider, sheetPath);
             if (!handle) continue;
             const child = await _buildBrowseItem(provider, sheetPath, handle, { allFiles, detail, signal, classifyDirectories: true });
@@ -854,47 +898,3 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       }
       const currentContent = snapshot ? new TextDecoder('utf-8', { ignoreBOM: isNote }).decode(snapshot.bytes) : '';
       if (snapshot?.etag) rememberSavedRevContent(snapshot.etag, currentContent);
-      const currentViewContent = isNote ? currentContent.replace(/\r\n?/g, '\n') : currentContent;
-      if (/\.mel-map$/i.test(filePath)) {
-        // Validate both sides before preparing history or uploading. Unknown future
-        // formats must never be silently overwritten by an older Cloud client.
-        const map = window.MeldexMapDocument;
-        if (!map?.parse) throw new Error('マップの保存検査を読み込めませんでした');
-        try {
-          map.parse(content);
-          if (currentContent) map.parse(currentContent);
-        } catch (error) {
-          error.status = 422; error.code = 'invalid_map_document'; error.meldexCode = 'invalid_map_document';
-          throw error;
-        }
-      }
-      if (!body?._file_icon_write && window.MeldexFileIcons) {
-        content = window.MeldexFileIcons.preserve(content, currentViewContent, filePath);
-      }
-      const titleHelper = window.GBPathUtils?.displayTitle;
-      const storedTitle = titleHelper?.read(currentViewContent, filePath);
-      if (titleHelper && (body?.display_title || storedTitle)) {
-        content = titleHelper.write(content, body?.display_title || storedTitle, filePath);
-      }
-      await _assertNoBoardTypeDowngrade(provider, filePath, content, entry ? currentViewContent : '');
-      const incomingIdentityFmt = window.MeldexDocumentIdentity?.formatForPath?.(filePath, content);
-      let docIdentityFmt = incomingIdentityFmt;
-      if (incomingIdentityFmt) {
-        let existingDocumentId = '';
-        if (entry) {
-          const existingIdentityFmt = window.MeldexDocumentIdentity?.formatForPath?.(filePath, currentViewContent);
-          docIdentityFmt = existingIdentityFmt === incomingIdentityFmt ? incomingIdentityFmt : null;
-          existingDocumentId = String(
-            docIdentityFmt && window.MeldexDocumentIdentity?.readDocumentId?.(currentViewContent, docIdentityFmt)
-            || '',
-          );
-        }
-        if (docIdentityFmt) {
-          content = window.MeldexDocumentIdentity.ensureDocumentIdForOverwrite(
-            content,
-            docIdentityFmt,
-            existingDocumentId,
-          ).text;
-        }
-      }
-      if (entry && isNote) content = _preserveNoteTextFormat(content, currentContent);

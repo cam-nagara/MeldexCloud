@@ -34,6 +34,17 @@
       .replace(/%[0-9a-f]{2}/gi, token => token.toUpperCase());
   }
 
+  const DROPBOX_ID_RE = /^id:[A-Za-z0-9_-]+$/;
+
+  // 番号は前方一致で別の番号に重ならないよう、直後が番号の文字でない所だけ数える。
+  function _countIdOffsets(content, id) {
+    let count = 0;
+    for (let offset = 0; (offset = content.indexOf(id, offset)) >= 0; offset += id.length) {
+      if (!/[A-Za-z0-9_-]/.test(content.charAt(offset + id.length))) count += 1;
+    }
+    return count;
+  }
+
   function _countOffsets(content, variants) {
     const offsets = new Set();
     for (const variant of variants) {
@@ -126,8 +137,15 @@
     const slack = candidates.length ? Math.floor((maxBytes - declaredBytes) / candidates.length) : 0;
     const assetIds = new Map();
     for (const row of requested) if (!assetIds.has(row.path)) assetIds.set(row.path, row.assetId);
+    // M-026 段階5: 移動で書き換えを省いた参照は古いパスのまま Dropbox の番号で今の場所を指す。番号も数える。
+    const dropboxIdFor = target => {
+      try {
+        const id = typeof options.dropboxIdFor === 'function' ? String(options.dropboxIdFor(target) || '') : '';
+        return DROPBOX_ID_RE.test(id) ? id : '';
+      } catch (_) { return ''; }
+    };
     const targetRecords = [...targets].sort().map(target => ({
-      target, assetId: assetIds.get(target) || '',
+      target, assetId: assetIds.get(target) || '', dropboxId: dropboxIdFor(target),
       encoded: [...new Set([encodeURIComponent(target), encodeURI(target)]
         .map(_canonicalQueryEncoding).filter(value => value && value !== target))],
     }));
@@ -137,14 +155,15 @@
     const owner = scope && options.revisionCache?.owner;
     const cached = owner && lastRevisionScan.get(owner);
     const queryHash = owner && targetRecords.length <= 500
-      ? await _sha256(JSON.stringify([scope, targetRecords.map(({ target, assetId }) => [target, assetId])]))
+      ? await _sha256(JSON.stringify([scope, targetRecords.map(({ target, assetId, dropboxId }) => (
+        dropboxId ? [target, assetId, dropboxId] : [target, assetId]))]))
       : '';
     const persistent = queryHash && cached?.scope !== scope && options.revisionCache?.loadSummaries
       ? await options.revisionCache.loadSummaries() : null;
     const previous = queryHash && cached?.scope === scope
       ? cached.records : (persistent instanceof Map ? persistent : null);
-    const terms = [...new Set(targetRecords.flatMap(({ target, assetId, encoded }) =>
-      [target, assetId, ...encoded]).filter(Boolean))];
+    const terms = [...new Set(targetRecords.flatMap(({ target, assetId, dropboxId, encoded }) =>
+      [target, assetId, dropboxId, ...encoded]).filter(Boolean))];
     const nextRecords = new Map();
     const newSummaries = new Map();
     let retainedCounts = 0;
@@ -169,8 +188,10 @@
         const canonicalQueryContent = _canonicalQueryEncoding(content);
         const targetCounts = [];
         let count = 0;
-        for (const { target, assetId, encoded } of targetRecords) {
-          const targetCount = _countOffsets(content, [target, assetId]) + _countOffsets(canonicalQueryContent, encoded);
+        for (const { target, assetId, dropboxId, encoded } of targetRecords) {
+          const pathCount = _countOffsets(content, [target, assetId]) + _countOffsets(canonicalQueryContent, encoded);
+          // パスと番号を並べて書く参照は1件と数える（番号だけが残る参照も拾う）。
+          const targetCount = dropboxId ? Math.max(pathCount, _countIdOffsets(content, dropboxId)) : pathCount;
           if (targetCount) targetCounts.push([target, targetCount]);
           count += targetCount;
         }

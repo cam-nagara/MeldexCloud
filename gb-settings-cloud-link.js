@@ -133,7 +133,7 @@
     disconnect.addEventListener('click', () => _disconnectDropbox(disconnect));
     connectionRow.appendChild(disconnect);
     card.append(title, line1, line2, connectionRow);
-
+    card.appendChild(_buildReferenceMovePolicyRow(card));
     _appendWorkspaceJoinSection(card, container);
     window.MeldexOfflineShell?.renderSettings?.(card);
 
@@ -623,7 +623,8 @@
     card.appendChild(explain);
 
     await _appendDesktopWorkspaceJoinSection(card, container);
-
+    await _appendDesktopIdConnectionSection(card, container);
+    card.appendChild(_buildReferenceMovePolicyRow(card));
     const candidates = Array.isArray(status?.candidates) ? status.candidates : [];
     if (candidates.length > 1) {
       card.appendChild(_buildCandidateSwitchRow(container, status, candidates));
@@ -633,6 +634,345 @@
     container.appendChild(card);
 
     await _maybeAppendVaultOptIn(card, container, status);
+  }
+
+  // M-026 段階2（案2）: デスクトップ版の Dropbox 接続（ファイルの番号の写し）。
+  // 移動しても参照が切れないよう、Dropboxのファイルの番号をこのPCに写す。読み取りの権限だけを使い、
+  // 接続の鍵はサーバー側でOSの資格情報保管にだけ置く（画面には返さない）。
+  async function _appendDesktopIdConnectionSection(card, container) {
+    let status = null;
+    try {
+      status = await apiFetch('/dropbox-desktop/status', { silentError: true });
+    } catch {
+      return;
+    }
+    if (!status || typeof status !== 'object') return;
+    const line = document.createElement('div');
+    line.className = 'gb-section-desc';
+    line.style.marginTop = '8px';
+    line.dataset.e2eId = 'settings-dropbox-id-status';
+    const count = Math.max(0, Math.floor(Number(status.entries) || 0)).toLocaleString('ja-JP');
+    const label = status.connected ? `ファイルの番号の写し: 接続済み（${count}件）` : 'ファイルの番号の写し: 未接続';
+    line.innerHTML = `${label} ${_cloudLinkHelp(
+      '移動しても参照が切れないよう、Dropboxのファイルの番号をこのPCに写します。Dropboxへは読み取りの権限だけで接続し、接続の鍵はこのPCの資格情報保管にだけ保存します。'
+    )}`;
+    _identifyCloudLinkHelp(line, 'settings-dropbox-id-help');
+    card.appendChild(line);
+
+    const warning = status.connected ? _desktopIdWarning(status) : '';
+    if (warning) {
+      const note = document.createElement('div');
+      note.className = 'gb-section-desc';
+      note.style.color = 'var(--orange)';
+      note.dataset.e2eId = 'settings-dropbox-id-warning';
+      note.textContent = warning;
+      card.appendChild(note);
+    }
+
+    const row = document.createElement('div');
+    row.className = 'gb-field-row mscl-connection-actions';
+    if (status.connected) {
+      const sync = document.createElement('button');
+      sync.type = 'button';
+      sync.className = 'gb-btn gb-btn-sm';
+      sync.textContent = '今すぐ取り込む';
+      sync.dataset.e2eId = 'settings-dropbox-id-sync';
+      sync.addEventListener('click', () => _syncDesktopDropboxIds(sync));
+      const disconnect = document.createElement('button');
+      disconnect.type = 'button';
+      disconnect.className = 'gb-btn gb-btn-sm gb-btn-quiet';
+      disconnect.textContent = '接続を解除';
+      disconnect.dataset.e2eId = 'settings-dropbox-id-disconnect';
+      disconnect.addEventListener('click', () => _disconnectDesktopDropboxIds(container, disconnect));
+      row.append(sync, disconnect);
+    } else {
+      const connect = document.createElement('button');
+      connect.type = 'button';
+      connect.className = 'gb-btn gb-btn-sm';
+      connect.textContent = 'Dropboxに接続';
+      connect.dataset.e2eId = 'settings-dropbox-id-connect';
+      connect.addEventListener('click', () => _connectDesktopDropboxIds(container, connect));
+      row.appendChild(connect);
+    }
+    card.appendChild(row);
+    if (status.connected) _appendReferenceMaintenanceRow(card);
+  }
+
+  function _desktopIdWarning(status) {
+    if (status.last_sync && status.last_sync.ok === false && status.last_sync.reason === 'credential_expired') {
+      return 'Dropboxの接続が切れました。接続を解除してから、もう一度接続してください。';
+    }
+    if (!status.local_root_found) return 'このPCで、接続したDropboxの同期フォルダが見つかりません。';
+    return '';
+  }
+
+  async function _connectDesktopDropboxIds(container, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const begun = await apiPost('/dropbox-desktop/login/begin', {});
+      if (typeof openExternalBrowserUrl === 'function') await openExternalBrowserUrl(begun.authorization_url);
+      else await apiPost('/open-external-url', { url: begun.authorization_url });
+      const code = await cfPrompt('ブラウザで「許可」を押した後に表示されるコードを貼り付けてください。', '', { okLabel: '接続' });
+      if (!code || !String(code).trim()) return;
+      await apiPost('/dropbox-desktop/login/complete', { code: String(code).trim(), state: begun.state });
+      if (typeof showStatus === 'function') showStatus('Dropboxに接続しました。ファイルの番号の写しを裏で取り込みます');
+      await renderStatusCard(container);
+    } catch (e) {
+      if (typeof showStatus === 'function') showStatus('Dropboxに接続できませんでした: ' + _errorText(e), true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function _syncDesktopDropboxIds(btn) {
+    if (btn) btn.disabled = true;
+    try {
+      await apiPost('/dropbox-desktop/sync', {});
+      if (typeof showStatus === 'function') showStatus('ファイルの番号の写しを裏で更新します');
+    } catch (e) {
+      if (typeof showStatus === 'function') showStatus('ファイルの番号の写しを更新できませんでした: ' + _errorText(e), true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function _disconnectDesktopDropboxIds(container, btn) {
+    const proceed = await _confirmYesNo('このPCのDropbox接続（ファイルの番号の写し）を解除しますか？ Dropbox上のファイルは変わりません。');
+    if (!proceed) return;
+    if (btn) btn.disabled = true;
+    try {
+      await apiPost('/dropbox-desktop/logout', {});
+      if (typeof showStatus === 'function') showStatus('Dropbox接続を解除しました');
+      await renderStatusCard(container);
+    } catch (e) {
+      if (btn) btn.disabled = false;
+      if (typeof showStatus === 'function') showStatus('Dropbox接続を解除できませんでした: ' + _errorText(e), true);
+    }
+  }
+
+  // カードに描いた共通ヘルプ（_cloudLinkHelp の出力）を写して、別の説明のヘルプにする。
+  // innerHTML を増やさずに共通のヘルプ部品（fieldHelp と同じ見た目・ツールチップ）を使うため。
+  // fieldHelp の無い環境（テスト用の簡易実行）ではヘルプを付けない（_cloudLinkHelp と同じ扱い）。
+  function _setHelpText(help, text) {
+    if (!help) return;
+    help.setAttribute('data-gb-tooltip', text);
+    help.setAttribute('aria-label', text);
+  }
+
+  function _cloneCardHelp(card, text, identity) {
+    const template = card?.querySelector?.('.gb-field-help');
+    if (!template || typeof template.cloneNode !== 'function') return null;
+    const help = template.cloneNode(true);
+    _setHelpText(help, text);
+    help.dataset.e2eId = identity;
+    return help;
+  }
+
+  /* ==============================
+     M-026: 移動しても参照のパスを書き換えない（既定は無効）
+     個人設定 reference-move-policy（このDropboxアカウントの全端末で共通）に置く。
+     デスクトップ版とCloud版の状態カードが同じ部品を使う。
+     ============================== */
+
+  const REFERENCE_MOVE_POLICY_PATH = '/personal-preferences/reference-move-policy';
+  const REFERENCE_MOVE_POLICY_HELP = '番号で探して開くので、移動しても参照が切れません。この変更より前の版のMeldexでは、移動した参照を開けなくなります。デスクトップ版とCloud版をすべて新しい版にしてから有効にしてください。設定はこのDropboxアカウントの全端末で共通です。無効に戻す時は「参照のパスを整える」で今の場所へ書き直せます。';
+  const REFERENCE_MOVE_POLICY_UNAVAILABLE = 'Dropboxに接続すると使えます';
+  const REFERENCE_MOVE_POLICY_LOAD_FAILED = '設定を読み込めませんでした。設定を開き直してください';
+
+  function _referenceMovePolicyEnabled(payload) {
+    const parse = window.MeldexReferenceIdPolicy?.fromPayload;
+    if (typeof parse === 'function') return parse(payload) === true;
+    return !!(payload && payload.version === 1 && payload.keepByIdOnMove === true);
+  }
+
+  function _buildReferenceMovePolicyRow(card) {
+    const row = document.createElement('div');
+    row.className = 'gb-check-help-row';
+    row.style.marginTop = '8px';
+    const label = document.createElement('label');
+    label.className = 'gb-check';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = false;
+    input.disabled = true;
+    input.dataset.e2eId = 'settings-reference-move-policy';
+    const text = document.createElement('span');
+    text.textContent = '移動しても参照のパスを書き換えない';
+    label.append(input, text);
+    row.appendChild(label);
+    const help = _cloneCardHelp(card, REFERENCE_MOVE_POLICY_HELP, 'settings-reference-move-policy-help');
+    if (help) row.appendChild(help);
+    const state = { available: false, revision: null };
+    input.addEventListener('change', () => _saveReferenceMovePolicy(input, help, state));
+    row.__msclPolicyLoad = _loadReferenceMovePolicy(input, help, state);
+    return row;
+  }
+
+  async function _loadReferenceMovePolicy(input, help, state) {
+    let res = null;
+    let failed = false;
+    try {
+      res = await apiFetch(REFERENCE_MOVE_POLICY_PATH, { silentError: true, skipBrowseCache: true });
+    } catch {
+      failed = true; // 読めない時は無効として扱い、上書きしないよう切り替えも止める
+    }
+    state.available = !failed && !!(res && res.available === true);
+    state.revision = state.available ? (res.revision || null) : null;
+    input.checked = state.available && _referenceMovePolicyEnabled(res.payload);
+    input.disabled = !state.available;
+    _setHelpText(help, state.available ? REFERENCE_MOVE_POLICY_HELP
+      : (failed ? REFERENCE_MOVE_POLICY_LOAD_FAILED : REFERENCE_MOVE_POLICY_UNAVAILABLE));
+    return state;
+  }
+
+  async function _saveReferenceMovePolicy(input, help, state) {
+    const desired = input.checked === true;
+    if (!state.available) {
+      input.checked = !desired;
+      return;
+    }
+    input.disabled = true;
+    try {
+      const result = await apiFetch(REFERENCE_MOVE_POLICY_PATH, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        silentError: true,
+        body: JSON.stringify({ payload: { version: 1, keepByIdOnMove: desired }, expectedRevision: state.revision || null }),
+      });
+      if (result?.available === false) {
+        state.available = false;
+        _setHelpText(help, REFERENCE_MOVE_POLICY_UNAVAILABLE);
+        throw new Error(REFERENCE_MOVE_POLICY_UNAVAILABLE);
+      }
+      if (!result || result.ok !== true) throw new Error('保存できませんでした');
+      state.revision = result.revision || null;
+      window.MeldexReferenceIdPolicy?.set?.(desired);
+      if (typeof showStatus === 'function') {
+        showStatus(desired ? '移動しても参照のパスを書き換えないようにしました' : '移動した時に参照のパスを書き換えるようにしました');
+      }
+    } catch (e) {
+      if (Number(e?.status) === 409) {
+        // 他の端末・画面が先に変えた。上書きせず、今の値を読み直して見せる
+        await _loadReferenceMovePolicy(input, help, state);
+        if (typeof showStatus === 'function') showStatus('他の環境の変更と競合しました。最新の設定を読み直しました', true);
+        return;
+      }
+      input.checked = !desired;
+      if (typeof showStatus === 'function') showStatus('設定を保存できませんでした: ' + _errorText(e), true);
+    } finally {
+      input.disabled = !state.available;
+    }
+  }
+
+  /* ==============================
+     M-026: 既存の参照の保守（デスクトップ版・番号の写しに接続済みの時だけ）
+     「参照に番号を補う」は確認なしで実行して結果を出す。「参照のパスを整える」は件数を確かめてから書き直す。
+     ============================== */
+
+  const REFERENCE_BACKFILL_HELP = 'すでにある参照のうち番号の無いものへ、Dropboxのファイルの番号を書き足します。パスは変えません。ファイルを移動しても参照が切れにくくなります。';
+  const REFERENCE_REPAIR_HELP = '番号つきの参照のパスを、ファイルの今の場所へ書き直します。古い版のMeldexへ戻す時や、古いパスを片付けたい時に使います。実行の前に件数を確認します。';
+  let _referenceMaintenanceLastResult = '';
+
+  function _appendReferenceMaintenanceRow(card) {
+    const row = document.createElement('div');
+    row.className = 'gb-field-row mscl-connection-actions';
+    row.dataset.e2eId = 'settings-dropbox-id-maintenance';
+    const line = document.createElement('div');
+    line.className = 'gb-section-desc';
+    line.dataset.e2eId = 'settings-dropbox-id-maintenance-result';
+    line.setAttribute('role', 'status');
+    line.textContent = _referenceMaintenanceLastResult;
+    line.hidden = !_referenceMaintenanceLastResult;
+    const buttons = [];
+    const addButton = (labelText, identity, helpText, run) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'gb-btn gb-btn-sm';
+      btn.textContent = labelText;
+      btn.dataset.e2eId = identity;
+      btn.addEventListener('click', () => run(buttons, line));
+      buttons.push(btn);
+      row.appendChild(btn);
+      const help = _cloneCardHelp(card, helpText, identity + '-help');
+      if (help) row.appendChild(help);
+    };
+    addButton('参照に番号を補う', 'settings-dropbox-id-backfill', REFERENCE_BACKFILL_HELP, _backfillReferenceIds);
+    addButton('参照のパスを整える', 'settings-dropbox-id-repair', REFERENCE_REPAIR_HELP, _repairReferencePaths);
+    card.append(row, line);
+  }
+
+  function _setReferenceMaintenanceLine(line, text) {
+    _referenceMaintenanceLastResult = String(text || '');
+    if (!line) return;
+    line.textContent = _referenceMaintenanceLastResult;
+    line.hidden = !_referenceMaintenanceLastResult;
+  }
+
+  async function _runReferenceMaintenance(mode, dryRun, label) {
+    const runner = typeof runBackgroundJob === 'function' ? runBackgroundJob : window.runBackgroundJob;
+    if (typeof runner !== 'function') throw new Error('この画面では裏の処理を使えません');
+    const result = await runner('/reference-ids/maintenance', { mode, dry_run: dryRun }, {
+      operationLabel: label,
+      operationKind: 'reference-maintenance',
+    });
+    if (result?.ok === false) throw new Error(result.error || result.summary || '実行できませんでした');
+    return result || {};
+  }
+
+  function _referenceMaintenanceText(result) {
+    const skipped = Math.max(0, Math.floor(Number(result?.skipped_files) || 0));
+    return String(result?.summary || '') + (skipped ? `。見送り${skipped}ファイル` : '');
+  }
+
+  function _referenceMaintenanceFailed(line, prefix, e) {
+    const text = e?.name === 'AbortError' ? '途中で中止しました' : prefix + _errorText(e);
+    _setReferenceMaintenanceLine(line, text);
+    if (typeof showStatus === 'function') showStatus(text, e?.name !== 'AbortError');
+  }
+
+  function _setButtonsDisabled(buttons, disabled) {
+    (buttons || []).forEach((btn) => { btn.disabled = !!disabled; });
+  }
+
+  async function _backfillReferenceIds(buttons, line) {
+    _setButtonsDisabled(buttons, true);
+    try {
+      const result = await _runReferenceMaintenance('backfill', false, '参照に番号を補っています');
+      const text = _referenceMaintenanceText(result);
+      _setReferenceMaintenanceLine(line, text);
+      if (typeof showStatus === 'function') showStatus(text);
+    } catch (e) {
+      _referenceMaintenanceFailed(line, '参照に番号を補えませんでした: ', e);
+    } finally {
+      _setButtonsDisabled(buttons, false);
+    }
+  }
+
+  async function _repairReferencePaths(buttons, line) {
+    _setButtonsDisabled(buttons, true);
+    try {
+      const preview = await _runReferenceMaintenance('repair', true, '整える参照を確かめています');
+      const count = Math.max(0, Math.floor(Number(preview?.counts?.would_change) || 0));
+      if (!count) {
+        _setReferenceMaintenanceLine(line, '整えるパスはありません');
+        if (typeof showStatus === 'function') showStatus('整えるパスはありません');
+        return;
+      }
+      const files = Math.max(0, Math.floor(Number(preview?.files?.would_change) || 0));
+      const message = `参照のパスを今の場所へ書き直します（${count}件・${files}ファイル）。よろしいですか？`;
+      const proceed = typeof cfConfirm === 'function'
+        ? await cfConfirm(message, { okLabel: '整える' })
+        : await _confirmYesNo(message);
+      if (!proceed) return;
+      const result = await _runReferenceMaintenance('repair', false, '参照のパスを整えています');
+      const text = _referenceMaintenanceText(result);
+      _setReferenceMaintenanceLine(line, text);
+      if (typeof showStatus === 'function') showStatus(text);
+    } catch (e) {
+      _referenceMaintenanceFailed(line, '参照のパスを整えられませんでした: ', e);
+    } finally {
+      _setButtonsDisabled(buttons, false);
+    }
   }
 
   function _candidateLabel(candidate) {

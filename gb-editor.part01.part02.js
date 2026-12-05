@@ -116,6 +116,8 @@
             document.execCommand('insertHTML', false,
               `<span class="auto-link" data-path="${esc(path)}" style="color:var(--accent);text-decoration:underline;cursor:pointer;">${lucide('paperclip',12)} ${esc(name)}</span> `);
           }
+          // M-026: 埋め込んだ画像・動画・音声に元ファイルの参照の番号を足す（分からなければパスだけ）
+          if (typeof _noteFillInsertedMediaRefIds === 'function') _noteFillInsertedMediaRefIds(el, [path]);
         } else {
           // その他: リンク+Lucideアイコンとして挿入
           const icon = window.MeldexFileIcons?.itemIconName?.(type, path)
