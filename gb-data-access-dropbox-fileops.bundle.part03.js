@@ -1,3 +1,4 @@
+    finish: _moveTransportFinish,
     finishResponse: _moveTransportFinishResponse,
     definitiveStatus: _moveTransportDefinitiveStatus,
     clear: _moveTransportClear,
@@ -897,4 +898,3 @@ const ANNOTATION_UPDATE_KEYS = [
 function _annotationTargetResolver() {
   const resolver = window.MeldexCloudAnnotationTargetResolver;
   if (!resolver) throw new Error('gb-cloud-annotation-target-resolver.js が読み込まれていません');
-  return resolver;

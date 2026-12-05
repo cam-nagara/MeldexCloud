@@ -351,6 +351,7 @@
   }
 
   async function _currentJournalAccount() {
+    if (window.MeldexRuntimeAdapter?.isBrowserMode?.()) return '';
     return String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
   }
 
@@ -897,4 +898,3 @@
     snapshot: _moveTransportSnapshot,
     context: _moveTransportContext,
     prepare: _moveTransportPrepare,
-    finish: _moveTransportFinish,

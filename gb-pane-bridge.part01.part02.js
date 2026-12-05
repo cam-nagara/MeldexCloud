@@ -350,7 +350,9 @@
     // 注釈の保存点を開いて保存した直後に「ファイルの版」の表示へ切り替わっていた（2026-11-24）。
     // PDFの注釈は「ファイル#page=N」を対象にするため、ページ指定を除いたファイルで比べる。
     const fileOf = value => String(value || '').replace(/#page=\d+$/i, '');
-    if (newPath === curPath || fileOf(newPath) === fileOf(curPath)) return false;
+    const samePath = fileOf(newPath) === fileOf(curPath);
+    const folderTypeChanged = (newType === 'folder') !== (curType === 'folder');
+    if (samePath && !folderTypeChanged) return false;
     tab.label = _versionFollowLabel(newPath);
     tab.path = newPath;
     tab.state = { ...(tab.state || {}), versionType: newType, versionPath: newPath, versionFollow: true };

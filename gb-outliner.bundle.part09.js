@@ -1,3 +1,29 @@
+        renameReservation?.cancel();
+        if (e && e.isTimeout) {
+          await _outlinerHandleTreeRenameTimeout(labelEl, nodeData, old, nv, oldPath);
+          if (nodeData.path && nodeData.path !== oldPath) renameOutcome = {
+            ok: true, newPath: nodeData.path, newName: nodeData.name || nv, fileId: nodeData.file_id,
+          };
+        } else {
+          // API失敗時はラベルを元に戻す（無言で戻すとユーザーが失敗に気づけないため理由も表示）
+          applyOptimisticRenameLabel(oldPath, old, nodeData.type || 'page');
+          labelEl.textContent = old;
+          const reason = (e && (e.userMessage || e.message)) ? String(e.userMessage || e.message) : '';
+          showStatus(`「${old}」のリネームに失敗` + (reason ? `（${reason}）` : ''), true);
+        }
+      } finally {
+        if (_outlinerPendingRenames.get(pendingKey) === pendingRename) _outlinerPendingRenames.delete(pendingKey);
+        resolvePendingRename(renameOutcome);
+      }
+    }
+    if (onFinish) onFinish();
+  };
+
+  input.addEventListener('blur', finish);
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.isComposing) return;
+    if (e.key === 'Enter') { e.preventDefault(); input.blur(); }
     if (e.key === 'Escape') { e.preventDefault(); input.value = old; input.blur(); }
   });
 }
@@ -766,7 +792,7 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
     }
     // gb-outliner-input.js 未読込時のフォールバック（読み込み順に依存しないための保険）
     if (target?.closest?.('.tree-hover-btn, .tree-toggle, .tree-node-row, .sidebar-section-header, .fav-item, input, textarea, button, select, [contenteditable="true"]')) return false;
-    if (target?.closest?.('#outliner-tree, #body-home, #body-workspaces')) return true;
+    if (target === scroller || target?.closest?.('#outliner-tree, #body-home, #body-workspaces')) return true;
     const section = target?.closest?.('.sidebar-section');
     if (section?.id === 'section-workspaces') return true;
     return section?.id === 'section-roots' || section?.id === 'section-home';
@@ -841,8 +867,8 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
     updateSelection(_outlinerLassoRectForEvent(event));
   };
 
-  const endLasso = () => {
-    if (!tracking && !active) return;
+  const endLasso = event => {
+    if ((!tracking && !active) || event.pointerId !== pointerId) return;
     const wasActive = active;
     active = false;
     tracking = false;
@@ -865,36 +891,10 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
   };
 
   function addDocumentPointerEndHandlers() {
+    document.addEventListener('pointermove', moveLasso, true);
     document.addEventListener('pointerup', endLasso, true);
     document.addEventListener('pointercancel', endLasso, true);
   }
 
   function removeDocumentPointerEndHandlers() {
-    document.removeEventListener('pointerup', endLasso, true);
-    document.removeEventListener('pointercancel', endLasso, true);
-  }
-
-  scroller.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
-    if (e.pointerType && e.pointerType !== 'mouse') return;
-    // 空白ヒットテスト（§2.5）: 明示コントロール・項目行のいずれでもない場合だけ矩形選択を待機する。
-    // 項目行から始まるドラッグは、選択状態やmodifierキーに関わらず矩形選択に一切入らない
-    // （ネイティブHTML5ドラッグ = 項目移動にそのまま委ねる。行のdraggable属性を一時的に
-    //   書き換えて競合を避ける旧来の暫定機構は撤去済み）。
-    if (!_outlinerLassoIsBlankTarget(e.target)) return;
-    selectionMode = _outlinerLassoMode(e);
-    tracking = true;
-    active = false;
-    addDocumentPointerEndHandlers();
-    pointerId = e.pointerId;
-    pointerCaptured = false;
-    selectionScope = _outlinerLassoScopeFromTarget(e.target);
-    baseSelection = selectionMode === 'replace' ? [] : [...treeSelection.items];
-    const rect = scroller.getBoundingClientRect();
-    startX = e.clientX - rect.left + scroller.scrollLeft;
-    startY = e.clientY - rect.top + scroller.scrollTop;
-    startClientX = e.clientX;
-    startClientY = e.clientY;
-  });
-
-  scroller.addEventListener('pointermove', (e) => {
+    document.removeEventListener('pointermove', moveLasso, true);

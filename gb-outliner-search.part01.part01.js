@@ -1411,51 +1411,31 @@ function _showFavoriteItemMenu(event, node, isFavFolder) {
   if (!node) return;
   event?.preventDefault?.();
   event?.stopPropagation?.();
-  document.querySelectorAll('.gb-context-menu').forEach(menu => menu.remove());
+  closeTreeContextMenu();
   const menu = document.createElement('div');
   menu.className = 'gb-context-menu';
-  const closeMenu = () => menu.remove();
-  const addItem = (label, fn, icon, danger) => {
-    const item = document.createElement('div');
-    item.className = 'gb-context-menu-item';
-    if (danger) item.classList.add('danger');
-    if (icon && typeof lucide === 'function') {
-      item.innerHTML = '<span style="margin-right:6px;opacity:0.7;">' + lucide(icon, 14) + '</span>' + esc(label);
-    } else {
-      item.textContent = label;
-    }
-    item.addEventListener('click', async () => {
-      closeMenu();
-      await fn();
-    });
-    menu.appendChild(item);
-  };
+  menu.setAttribute('role', 'menu');
+  const sourceEl = event?.target?.closest?.('.fav-item') || event?.currentTarget;
   if (!isFavFolder) {
-    addItem('開く', () => _openStoredOutlinerItem(node, { fromExplorer: true }), 'folderOpen');
-    addItem('お気に入りを外す', () => removeFromFavorites(node.path), 'starOff');
-  } else {
-    // 取り消し・やり直し・ヒストリーで戻せるので確認を出さない（app/AGENTS.md）。以前は戻せるのに
-    // 「中身は失われます」と確認していた（2026-11-22 M-014 フォルダツリー網羅テスト）。
-    addItem('フォルダを削除', () => {
-      removeFavFolder(node.path);
-      if (typeof showStatus === 'function') showStatus('「' + node.name + '」フォルダを削除しました（Undoで戻せます）');
-    }, 'trash2', true);
-  }
-  document.body.appendChild(menu);
-  const z = parseFloat(document.documentElement.style.zoom) || 1;
-  const x = Number.isFinite(event?.clientX) ? event.clientX / z : 24;
-  const y = Number.isFinite(event?.clientY) ? event.clientY / z : 64;
-  menu.style.left = x + 'px';
-  menu.style.top = y + 'px';
-  if (typeof clampPopupToViewport === 'function') clampPopupToViewport(menu);
-  setTimeout(() => {
-    document.addEventListener('pointerdown', function closer(e) {
-      if (!menu.contains(e.target)) {
-        closeMenu();
-        document.removeEventListener('pointerdown', closer);
-      }
+    _outlinerAppendOpenSubmenu(menu, node, sourceEl, () => _openStoredOutlinerItem(node, { fromExplorer: true }));
+    _outlinerAppendMenuItem(menu, {
+      label: 'お気に入りを外す', icon: 'starOff',
+      action: () => { closeTreeContextMenu(); return removeFromFavorites(node.path); },
     });
-  }, 0);
+  } else {
+    _outlinerAppendMenuItem(menu, {
+      label: 'フォルダを削除', icon: 'trash2', danger: true,
+      action: () => {
+        closeTreeContextMenu();
+        removeFavFolder(node.path);
+        if (typeof showStatus === 'function') showStatus('「' + node.name + '」フォルダを削除しました（Undoで戻せます）');
+      },
+    });
+  }
+  const z = _getZoom();
+  menu.style.left = (Number.isFinite(event?.clientX) ? event.clientX / z : 24) + 'px';
+  menu.style.top = (Number.isFinite(event?.clientY) ? event.clientY / z : 64) + 'px';
+  _outlinerPlaceContextMenu(menu);
 }
 
 function _createFavoriteMoreButton(node, isFavFolder) {

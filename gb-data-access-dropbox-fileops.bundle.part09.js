@@ -1,3 +1,25 @@
+      let titleOnly = false;
+      let newName = '';
+      let displayName = '';
+      let keepDisplayTitle = false;
+      if (titleHelper && ['page','board','database','calendar','scenario','scriptnote','timer','form-app'].includes(body?.type)) {
+        displayName = titleHelper.validate(body?.new_name);
+        const currentStem = source.kind === 'directory' ? _basename(oldPath) : _splitNameAndExt(_basename(oldPath)).stem;
+        const fileName = titleHelper.storageName(displayName);
+        titleOnly = body?.title_only === true || fileName === currentStem;
+        newName = titleOnly ? displayName : fileName;
+        if (!titleOnly) {
+          const existingTitlePath = source.kind === 'directory' ? _joinPath(oldPath,_basename(oldPath)+'.md') : oldPath;
+          let hadDisplayTitle = false;
+          if (source.kind !== 'directory') {
+            titleSnapshot = await _readFileSnapshot(provider, oldPath, source, { includeIdentity: true });
+            cachedTitleSourceText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(titleSnapshot.bytes);
+            hadDisplayTitle = !!titleHelper.read(cachedTitleSourceText.replace(/^\uFEFF/, ''), existingTitlePath);
+          } else if (await _pathExists(provider,existingTitlePath)) {
+            cachedTitleSourceText = await provider.readText(existingTitlePath);
+            hadDisplayTitle = !!titleHelper.read(cachedTitleSourceText,existingTitlePath);
+          }
+          keepDisplayTitle = hadDisplayTitle || displayName !== fileName;
         }
       } else {
         newName = _validateItemName(body?.new_name || '', 'new_name');
@@ -876,25 +898,3 @@
             const manifest = await _boundedCloudFolderManifest(provider, item.sourcePath);
             if (manifest.some(row => row.kind !== 'directory' && _isIdentityTextPath(row.path))) {
               transactionItems.push(item);
-            } else {
-              directBatchCalls.push(item);
-            }
-          } catch (manifestErr) {
-            item.earlyError = manifestErr;
-            transactionItems.push(item);
-          }
-        }));
-      } else {
-        transactionItems.push(...pendingItems);
-      }
-      const executed = new Map();
-      if (directBatchCalls.length === 1) {
-        transactionItems.push(directBatchCalls[0]);
-      } else if (directBatchCalls.length >= 2) {
-        const batchRows = await provider.copyPathsBatch(
-          directBatchCalls.map(item => ({ from_path: item.sourcePath, to_path: item.destPath })),
-          { autorename: false, createParent: false, perEntryAccessErrors: true },
-        );
-        await Promise.all(directBatchCalls.map(async (item, idx) => {
-          const row = batchRows[idx];
-          if (!row?.ok) {

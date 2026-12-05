@@ -56,16 +56,29 @@
       // remaining records as finished; restart() drains them again in this tab.
       const interrupted = () => ({ scanned: pending.length, completed, blocked, interrupted: true,
         remaining: Math.max(0, pending.length - completed - blocked) });
-      for (const record of pending) {
+      for (const [index, record] of pending.entries()) {
         if (started !== generation) return interrupted();
         if (completedIds.has(record.operation_id)) { completed += 1; continue; }
         const group = record.intent?.reference_batch_id;
         if (group && requestedBatches.has(group)) { blocked += 1; continue; }
         if (group) requestedBatches.add(group);
         try {
-          const result = await root.MeldexDataAccess.requestJson('/outliner/move-aftercare', {
-            method: 'POST', body: { operation_id: record.operation_id },
+          const request = ids => root.MeldexDataAccess.requestJson('/outliner/move-aftercare', {
+            method: 'POST', body: { operation_id: record.operation_id, ...(ids.length ? { related_operation_ids: ids } : {}) },
           });
+          const eligible = row => row.intent?.aftercare_deferred === true
+            && row.intent?.reference_rewrite_pending === true && !row.intent?.reference_batch_id;
+          const related = eligible(record) ? pending.slice(index + 1)
+            .filter(row => eligible(row) && !completedIds.has(row.operation_id))
+            .slice(0, 5).map(row => row.operation_id) : [];
+          let result;
+          try {
+            result = await request(related);
+          } catch (error) {
+            if (!related.length || started !== generation) throw error;
+            // A changed location or a failed write must not block other moves.
+            result = await request([]);
+          }
           if (Array.isArray(result?.completed_operation_ids)) {
             for (const id of result.completed_operation_ids) completedIds.add(id);
           }

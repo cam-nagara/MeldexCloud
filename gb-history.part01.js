@@ -1084,9 +1084,14 @@ function _getCurrentVersionTarget() {
   }
   if (editor) return { path: editor.path, type: ['database', 'calendar'].includes(editor.kind) ? 'db' : editor.kind === 'folder' ? 'folder' : 'file' };
   let path = '', type = 'file';
-  const activeTab = (typeof GBTabs !== 'undefined' && typeof GBLayout !== 'undefined')
+  let activeTab = (typeof GBTabs !== 'undefined' && typeof GBLayout !== 'undefined')
     ? GBTabs.getActiveTab(GBLayout.activePane)
     : null;
+  if (activeTab?.type === 'version') {
+    const mainPane = globalThis.GBPaneDefaultLayout?.resolveMainPaneId?.({ contentOnly: true });
+    if (mainPane) activeTab = GBTabs.getActiveTab(mainPane);
+  }
+  if (activeTab?.type === 'folder') return { path: activeTab.path || '', type: 'folder' };
   if (activeTab?.type === 'scriptnote') {
     const component = typeof getComponentInstance === 'function' ? getComponentInstance(activeTab.id) : null;
     return { path: component?.state?.scenarioPath || activeTab.state?.scenarioPath || activeTab.path || '', type: 'file' };

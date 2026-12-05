@@ -833,7 +833,7 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
     }
     // gb-outliner-input.js 未読込時のフォールバック（読み込み順に依存しないための保険）
     if (target?.closest?.('.tree-hover-btn, .tree-toggle, .tree-node-row, .sidebar-section-header, .fav-item, input, textarea, button, select, [contenteditable="true"]')) return false;
-    if (target?.closest?.('#outliner-tree, #body-home, #body-workspaces')) return true;
+    if (target === scroller || target?.closest?.('#outliner-tree, #body-home, #body-workspaces')) return true;
     const section = target?.closest?.('.sidebar-section');
     if (section?.id === 'section-workspaces') return true;
     return section?.id === 'section-roots' || section?.id === 'section-home';
@@ -908,8 +908,8 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
     updateSelection(_outlinerLassoRectForEvent(event));
   };
 
-  const endLasso = () => {
-    if (!tracking && !active) return;
+  const endLasso = event => {
+    if ((!tracking && !active) || event.pointerId !== pointerId) return;
     const wasActive = active;
     active = false;
     tracking = false;
@@ -932,11 +932,13 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
   };
 
   function addDocumentPointerEndHandlers() {
+    document.addEventListener('pointermove', moveLasso, true);
     document.addEventListener('pointerup', endLasso, true);
     document.addEventListener('pointercancel', endLasso, true);
   }
 
   function removeDocumentPointerEndHandlers() {
+    document.removeEventListener('pointermove', moveLasso, true);
     document.removeEventListener('pointerup', endLasso, true);
     document.removeEventListener('pointercancel', endLasso, true);
   }
@@ -964,8 +966,8 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
     startClientY = e.clientY;
   });
 
-  scroller.addEventListener('pointermove', (e) => {
-    if (!tracking) return;
+  function moveLasso(e) {
+    if (!tracking || e.pointerId !== pointerId) return;
     const distance = Math.max(Math.abs(e.clientX - startClientX), Math.abs(e.clientY - startClientY));
     if (!active && distance < LASSO_DRAG_THRESHOLD) return;
     beginLasso(e);
@@ -977,9 +979,7 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
     box.style.height = height + 'px';
     updateSelection(rect);
     e.preventDefault();
-  });
-  scroller.addEventListener('pointerup', endLasso);
-  scroller.addEventListener('pointercancel', endLasso);
+  }
 })();
 
 async function _uploadOutlinerDroppedFile(file, parentPath) {

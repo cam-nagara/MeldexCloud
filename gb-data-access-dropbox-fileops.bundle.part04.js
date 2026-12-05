@@ -1,3 +1,4 @@
+  return resolver;
 }
 
 async function _migrateAnnotationStoredRecord(provider, adapter, docId) {
@@ -897,4 +898,3 @@ async function _editRecordIntegrity(provider, adapter, record) {
       });
     }
   }
-  return result || { ok: false, status: 'pending-owner-signature' };

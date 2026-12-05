@@ -702,16 +702,6 @@
           trace.stage(current.name, current.stage, reason);
         }
       },
-      // 処理中に出す短い状況（経過秒数・通信の回数・Dropboxの順番待ち・一番多く読んでいるフォルダ）
-      liveHint: function () {
-        const parts = [`${Math.round((now() - startedAt) / 1000)}秒`, `通信${callCount}回`];
-        const queue = window.MeldexDropboxAuth?.queueStats?.();
-        if (queue && queue.queued > 0) parts.push(`Dropboxの順番待ち${queue.queued}件`);
-        let top = null;
-        listings.forEach(function (row, key) { if (!top || row.pages > top.pages) top = { key: key, pages: row.pages }; });
-        if (top && top.pages >= 3) parts.push(`一覧を読んでいるフォルダ ${String(top.key).split('/').slice(-2).join('/')} ${top.pages}ページ`);
-        return parts.join('・');
-      },
       details: function () {
         // 見出しは最初の行だけに付ける（コピーした時に同じ見出しが並ばないように）
         return trace.finish().lines.map(function (line, index) { return { stage: index ? '' : '調査用の記録', message: line }; });
@@ -719,14 +709,9 @@
     };
     active.add(trace);
     // 同じ段階が10秒を超えたら、経過秒数を5秒ごとに出す（止まっていないかが分かるように）
-    const onLive = options && typeof options.onLive === 'function' ? options.onLive : null;
-    if (onStage || onLive) {
+    if (onStage) {
       ticker = setInterval(function () {
-        // 段階の印が無い処理（移動など）は、10秒を過ぎたら通信の状況を5秒ごとに出す
-        if (!finished && onLive && now() - startedAt >= 10000) {
-          try { onLive(trace.liveHint()); } catch (_) {}
-        }
-        if (finished || !current || !onStage) return;
+        if (finished || !current) return;
         const elapsed = now() - current.at;
         if (elapsed >= 10000) {
           try { onStage(current.name, `${current.stage}・${Math.round(elapsed / 1000)}秒`); } catch (_) {}

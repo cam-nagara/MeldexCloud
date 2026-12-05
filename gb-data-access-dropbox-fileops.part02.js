@@ -2,6 +2,7 @@
       const detail = _boolParam(url.searchParams.get('detail'));
       const foldersOnly = _boolParam(url.searchParams.get('folders_only'));
       const formHierarchy = _boolParam(url.searchParams.get('form_hierarchy'));
+      const treePreview = _boolParam(url.searchParams.get('tree_preview'));
       const folders = [];
       const files = [];
       let preview = typeof onBrowsePreview === 'function' ? onBrowsePreview : null;
@@ -17,9 +18,16 @@
         try { publish(ready.map(item => ({ ...item }))); }
         catch (error) { console.warn('フォルダの先行表示に失敗しました', error); }
       };
+      const publishTreePreview = rows => publishPreview(rows.filter(({ name }) => name && !/^[._]/.test(name))
+        .slice(0, 8).map(row => ({ name: row.name, path: row.path || _joinPath(browsePath, row.name),
+          type: row.handle.kind === 'directory' ? 'folder' : 'file' })));
       let entries;
       try {
         entries = await _listDirectoryEntries(provider, browsePath, preview ? (page, isCurrent) => {
+          if (treePreview) {
+            if (isCurrent()) publishTreePreview(page);
+            return;
+          }
           void (async () => {
             const basic = [];
             for (const entry of page.slice(0, 24)) {
@@ -37,23 +45,35 @@
         preview = null;
         throw error;
       }
-      // Bound remote reads while avoiding one network round trip per item in
-      // series. Keep input order so sorting and folder/file grouping are stable.
-      for (let offset = 0; offset < entries.length; offset += 6) {
-        signal?.throwIfAborted();
-        const batch = await Promise.all(entries.slice(offset, offset + 6).map(entry => buildItem(entry)));
-        signal?.throwIfAborted();
-        for (const item of batch) {
-          if (!item) continue;
-          if (_isBrowseContainerItem(item)) folders.push(item);
-          else if (!foldersOnly) files.push(item);
+      if (treePreview) publishTreePreview(entries);
+      // Keep six reads available, even when one item needs a slow child listing.
+      // The finishing order never changes the sorted result.
+      const built = new Array(entries.length);
+      let next = 0;
+      let ready = 0;
+      const enrich = async () => {
+        while (next < entries.length) {
+          signal?.throwIfAborted();
+          const index = next++;
+          const item = await buildItem(entries[index]);
+          signal?.throwIfAborted();
+          built[index] = item;
+          if (++ready === 6 && ready < entries.length) publishPreview(built.filter(Boolean));
         }
-        if (offset + 6 < entries.length) publishPreview([...folders, ...files]);
-      }
+      };
+      const [, links] = await Promise.all([
+        Promise.all(Array.from({ length: Math.min(entries.length, 6) }, enrich)),
+        _cloudFolderLinksInFolder(provider, browsePath),
+      ]);
       preview = null;
+      for (const item of built) {
+        if (!item) continue;
+        if (_isBrowseContainerItem(item)) folders.push(item);
+        else if (!foldersOnly) files.push(item);
+      }
       const items = _sortBrowseItems(folders, sort, order).concat(_sortBrowseItems(files, sort, order));
       const existing = new Set(items.map((item) => item.path));
-      for (const linked of await _cloudFolderLinksInFolder(provider, browsePath)) {
+      for (const linked of links) {
         signal?.throwIfAborted();
         if (!linked.resolved || existing.has(linked.path)) continue;
         const entry = await _resolveEntryHandle(provider, linked.path);

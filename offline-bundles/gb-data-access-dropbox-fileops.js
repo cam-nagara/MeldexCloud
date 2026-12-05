@@ -1247,6 +1247,7 @@
   }
 
   async function _currentJournalAccount() {
+    if (window.MeldexRuntimeAdapter?.isBrowserMode?.()) return '';
     return String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
   }
 
@@ -4167,7 +4168,8 @@ async function _relocateVersionHistory(provider, oldPath, newPath, isFolder, { p
   const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
   const adapter = await _managementAdapterForProvider(provider, kind, normalizedOld);
   const scope = await adapter.describe?.();
-  const accountId = String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
+  const accountId = window.MeldexRuntimeAdapter?.isBrowserMode?.() ? ''
+    : String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
   const scopeKey = _relocationVersionScopeKey(scope, accountId);
   const projected = await _relocationVersionCandidates(adapter, kind, scopeKey, accountId,
     current => current === normalizedOld || (isFolder && current.startsWith(normalizedOld + '/')));
@@ -4203,7 +4205,7 @@ async function _relocateMovedVersionHistory(provider, moves) {
   const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
   const auth = window.MeldexDropboxAuth;
   const currentAccountId = async () => (await auth?.getCurrentAccount?.(false))?.account_id || '';
-  const accountId = await currentAccountId();
+  const accountId = window.MeldexRuntimeAdapter?.isBrowserMode?.() ? '' : await currentAccountId();
   const groups = new Map();
   for (const { mapping, warnings, value } of moves) {
     await _runPostMutationStep(warnings, 'version-history', async () => {
@@ -5933,6 +5935,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       const detail = _boolParam(url.searchParams.get('detail'));
       const foldersOnly = _boolParam(url.searchParams.get('folders_only'));
       const formHierarchy = _boolParam(url.searchParams.get('form_hierarchy'));
+      const treePreview = _boolParam(url.searchParams.get('tree_preview'));
       const folders = [];
       const files = [];
       let preview = typeof onBrowsePreview === 'function' ? onBrowsePreview : null;
@@ -5948,9 +5951,16 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         try { publish(ready.map(item => ({ ...item }))); }
         catch (error) { console.warn('フォルダの先行表示に失敗しました', error); }
       };
+      const publishTreePreview = rows => publishPreview(rows.filter(({ name }) => name && !/^[._]/.test(name))
+        .slice(0, 8).map(row => ({ name: row.name, path: row.path || _joinPath(browsePath, row.name),
+          type: row.handle.kind === 'directory' ? 'folder' : 'file' })));
       let entries;
       try {
         entries = await _listDirectoryEntries(provider, browsePath, preview ? (page, isCurrent) => {
+          if (treePreview) {
+            if (isCurrent()) publishTreePreview(page);
+            return;
+          }
           void (async () => {
             const basic = [];
             for (const entry of page.slice(0, 24)) {
@@ -5968,23 +5978,35 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         preview = null;
         throw error;
       }
-      // Bound remote reads while avoiding one network round trip per item in
-      // series. Keep input order so sorting and folder/file grouping are stable.
-      for (let offset = 0; offset < entries.length; offset += 6) {
-        signal?.throwIfAborted();
-        const batch = await Promise.all(entries.slice(offset, offset + 6).map(entry => buildItem(entry)));
-        signal?.throwIfAborted();
-        for (const item of batch) {
-          if (!item) continue;
-          if (_isBrowseContainerItem(item)) folders.push(item);
-          else if (!foldersOnly) files.push(item);
+      if (treePreview) publishTreePreview(entries);
+      // Keep six reads available, even when one item needs a slow child listing.
+      // The finishing order never changes the sorted result.
+      const built = new Array(entries.length);
+      let next = 0;
+      let ready = 0;
+      const enrich = async () => {
+        while (next < entries.length) {
+          signal?.throwIfAborted();
+          const index = next++;
+          const item = await buildItem(entries[index]);
+          signal?.throwIfAborted();
+          built[index] = item;
+          if (++ready === 6 && ready < entries.length) publishPreview(built.filter(Boolean));
         }
-        if (offset + 6 < entries.length) publishPreview([...folders, ...files]);
-      }
+      };
+      const [, links] = await Promise.all([
+        Promise.all(Array.from({ length: Math.min(entries.length, 6) }, enrich)),
+        _cloudFolderLinksInFolder(provider, browsePath),
+      ]);
       preview = null;
+      for (const item of built) {
+        if (!item) continue;
+        if (_isBrowseContainerItem(item)) folders.push(item);
+        else if (!foldersOnly) files.push(item);
+      }
       const items = _sortBrowseItems(folders, sort, order).concat(_sortBrowseItems(files, sort, order));
       const existing = new Set(items.map((item) => item.path));
-      for (const linked of await _cloudFolderLinksInFolder(provider, browsePath)) {
+      for (const linked of links) {
         signal?.throwIfAborted();
         if (!linked.resolved || existing.has(linked.path)) continue;
         const entry = await _resolveEntryHandle(provider, linked.path);
@@ -8286,11 +8308,11 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       return { selected, mappings, verify: verifyMoveLocation, checkWorkspace };
     }
 
-    // A single same-scope text move can return as soon as Dropbox confirms the
+    // A single same-scope file move can return as soon as Dropbox confirms the
     // physical move. Its remaining path updates run here, bound to the file's
     // current location: an immediate Undo/Redo maps every endpoint of this
     // operation to wherever the provider identity is now, so retries converge.
-    async function runDeferredMoveAftercare(provider, plan, { verified = false, aliasesVerifyAfter = false } = {}) {
+    async function runDeferredMoveAftercare(provider, plan, { verified = false, aliasesVerifyAfter = false, deferStoredPaths = false } = {}) {
       const providerId = String(plan.selected.intent.provider_id || '');
       const operationId = plan.selected.operation_id;
       // 計画を作った時に場所を確かめたばかりで、まだ何も書き換えていなければ、同じ確認を繰り返さない
@@ -8307,7 +8329,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
             _relocateVersionHistory(provider, oldPath, newPath, false, { providerId })),
           _runPostMutationStep(failures, 'csv-sidecars', () =>
             _relocateCsvSidecars(provider, oldPath, newPath, false, false, { recovering: true })),
-          _runPostMutationStep(failures, 'stored-paths', () => (typeof _rewriteStoredPathsForProvider === 'function'
+          deferStoredPaths ? null : _runPostMutationStep(failures, 'stored-paths', () => (typeof _rewriteStoredPathsForProvider === 'function'
             ? _rewriteStoredPathsForProvider(provider, oldPath, newPath, false)
             : Promise.resolve(_rewriteStoredPaths(oldPath, newPath, false)))),
           _runPathMutationHooksSafe({ ...event, providerId, operationId }, failures),
@@ -8353,12 +8375,31 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       };
     }
 
-    async function finishDeferredMoveReferences(provider, journal, selected) {
+    async function finishDeferredMoveReferences(provider, journal, selected, related = []) {
       const group = selected.intent.reference_batch_id;
       const candidates = group ? await journal.listMoveReferenceBatch(provider, group) : [selected];
+      if (!group && selected.intent.aftercare_deferred && selected.intent.kind === 'file'
+          && typeof _rewriteStoredPathsBatchForProvider === 'function' && typeof journal.completeBatch === 'function') {
+        const occupied = new Set([selected.intent.source, selected.intent.destination].map(path => path.toLowerCase()));
+        const identities = new Set([selected.intent.provider_id]);
+        for (const record of related) {
+          const intent = record.intent;
+          if (record.operation_id === selected.operation_id || record.state !== 'prepared'
+              || intent.kind !== 'file' || intent.reference_batch_id
+              || intent.reference_rewrite_pending !== true || intent.aftercare_deferred !== true
+              || intent.alias_scope !== selected.intent.alias_scope || identities.has(intent.provider_id)) continue;
+          const paths = [intent.source, intent.destination].map(path => path.toLowerCase());
+          if (paths.some(path => occupied.has(path))) continue;
+          paths.forEach(path => occupied.add(path));
+          identities.add(intent.provider_id);
+          candidates.push(record);
+        }
+      }
       const checks = await mapMoveChunks(candidates, record => deferredMovePlan(provider, record));
       const plans = checks.filter(result => result.status === 'fulfilled').map(result => result.value);
-      if (!plans.length) throw checks[0]?.reason || changedMoveLocation();
+      if (!plans.length || (!group && !plans.some(plan => plan.selected.operation_id === selected.operation_id))) {
+        throw checks[0]?.reason || changedMoveLocation();
+      }
       const plansByPath = new Map();
       const mappings = [];
       const aliases = new Map();
@@ -8382,10 +8423,21 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       let verifiedSinceWrite = true;
       // 旧パスの対応表は、記録する直前に旧パスが空いていて新しい場所に同じファイルがあることを1件ずつ確かめる。
       // 1件の移動で全ての旧パスを記録する時は、それが後処理の後の場所確認を兼ねる。
+      const combinedSingles = !group && plans.length > 1;
+      if (combinedSingles) {
+        // Distinct files can share one folder-link update, alias publication
+        // and scan of referring documents.
+        for (const plan of plans) {
+          await runDeferredMoveAftercare(provider, plan, { deferStoredPaths: true });
+        }
+        await verifyMovePlans(plans);
+        await _rewriteStoredPathsBatchForProvider(provider, mappings);
+        verifiedSinceWrite = false;
+      }
       const aliasesCoverPlan = plans.length === 1 && plans[0].mappings.length > 0
         && plans[0].mappings.every(mapping => aliases.has(mapping.oldPath.toLowerCase()));
       let aliasesVerifyLocation = false;
-      if (!group && plans[0].selected.intent.aftercare_deferred === true) {
+      if (!group && !combinedSingles && plans[0].selected.intent.aftercare_deferred === true) {
         await runDeferredMoveAftercare(provider, plans[0], { verified: plans.length === 1, aliasesVerifyAfter: aliasesCoverPlan });
         // 後処理は書き換えの後に場所を確かめ直してから戻る（対応表の記録が確かめる時を除く）
         verifiedSinceWrite = plans.length === 1 && !aliasesCoverPlan;
@@ -8405,7 +8457,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         if (published?.count !== aliases.size) throw changedMoveLocation();
       }
       const verifyMoveLocation = paths => {
-        if (!group || !paths?.length) return verifyMovePlans(plans);
+        if ((!group && !combinedSingles) || !paths?.length) return verifyMovePlans(plans);
         const affected = new Set(paths.map(path => plansByPath.get(path.toLowerCase())));
         if (affected.has(undefined)) throw changedMoveLocation();
         return verifyMovePlans([...affected]);
@@ -8415,7 +8467,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         status: 409, meldexCode: 'move_reference_update_incomplete',
       });
       await verifyMovePlans(plans);
-      if (!group) {
+      if (!group && !combinedSingles) {
         const entry = moveCompletion(plans[0], relocate);
         return journal.complete(provider, entry.operationId, 'cloud-file-move', entry.payload, entry.result);
       }
@@ -8443,7 +8495,14 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           if (!selected || selected.intent.reference_rewrite_pending !== true) {
             throw Object.assign(new Error('参照更新の復旧記録が見つかりません'), { status: 409 });
           }
-          return finishDeferredMoveReferences(provider, journal, selected);
+          let related = [];
+          if (selected.intent.aftercare_deferred === true && !selected.intent.reference_batch_id
+              && Array.isArray(body?.related_operation_ids) && journal.snapshot) {
+            const ids = new Set(body.related_operation_ids.slice(0, 5).filter(id => /^[a-f0-9]{32}$/.test(id)));
+            const snapshot = ids.size ? await journal.snapshot(provider, 'cloud-file-move') : null;
+            related = (snapshot?.prepared || []).filter(record => ids.has(record.operation_id));
+          }
+          return finishDeferredMoveReferences(provider, journal, selected, related);
         };
         // Reference documents are compared and saved by revision. Keep long
         // reference work outside the physical move lock so Undo can move again.
@@ -8835,7 +8894,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         // Known before the physical move: whether every non-protection path
         // update for this item can wait for the durable recovery queue.
         let deferAftercare = !mappings && source.kind === 'file' && !recoveredIntent && !!journalRecord?.intent?.alias_scope
-          && /\.(?:md|txt)$/i.test(sourcePath)
+          && (/\.(?:md|txt)$/i.test(sourcePath) || (!!tailSink && DEFERRED_REFERENCE_FILE.test(sourcePath)))
           && supportsDeferredAlias && typeof moveJournal?.updateIntent === 'function';
         // Post-move annotation updates read their own plan (as the recovery
         // worker does), so a move that answers early skips this pre-move read.

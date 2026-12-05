@@ -1,3 +1,4 @@
+  return result || { ok: false, status: 'pending-owner-signature' };
 }
 
 // 所有者の保存のたびに行っていた「署名待ちの記録への自動署名」を、保存を待たせない形で
@@ -571,7 +572,8 @@ async function _relocateVersionHistory(provider, oldPath, newPath, isFolder, { p
   const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
   const adapter = await _managementAdapterForProvider(provider, kind, normalizedOld);
   const scope = await adapter.describe?.();
-  const accountId = String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
+  const accountId = window.MeldexRuntimeAdapter?.isBrowserMode?.() ? ''
+    : String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
   const scopeKey = _relocationVersionScopeKey(scope, accountId);
   const projected = await _relocationVersionCandidates(adapter, kind, scopeKey, accountId,
     current => current === normalizedOld || (isFolder && current.startsWith(normalizedOld + '/')));
@@ -607,7 +609,7 @@ async function _relocateMovedVersionHistory(provider, moves) {
   const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
   const auth = window.MeldexDropboxAuth;
   const currentAccountId = async () => (await auth?.getCurrentAccount?.(false))?.account_id || '';
-  const accountId = await currentAccountId();
+  const accountId = window.MeldexRuntimeAdapter?.isBrowserMode?.() ? '' : await currentAccountId();
   const groups = new Map();
   for (const { mapping, warnings, value } of moves) {
     await _runPostMutationStep(warnings, 'version-history', async () => {
@@ -896,5 +898,3 @@ function _fileVersionInfoFromName(name) {
   const time = match[3];
   return {
     auto: !!match[1],
-    label: match[5] || '',
-    created: `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}T${time.slice(0, 2)}:${time.slice(2, 4)}:${time.slice(4, 6)}.${match[4]}`,

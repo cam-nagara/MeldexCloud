@@ -442,6 +442,11 @@
 
     async statPathFresh(relativePath) { return this.statPath(relativePath); }
 
+    isSystemStoragePath(relativePath) {
+      const path = _normalizeRelativePath(relativePath);
+      return path === SYSTEM_ROOT || path.startsWith(SYSTEM_ROOT + '/');
+    }
+
     async walkEntriesFresh(relativePath, limits = {}) {
       const maxEntries = Number(limits.maxEntries || 20000);
       const maxPathBytes = Number(limits.maxPathBytes || 4 * 1024 * 1024);
@@ -454,6 +459,7 @@
         const [parentPath, parent] = stack.pop();
         for await (const [name, handle] of parent.entries()) {
           const path = _joinPath(parentPath, name);
+          if (limits.excludePath?.(path)) continue;
           pathBytes += new TextEncoder().encode(path).byteLength;
           if (rows.length >= maxEntries || pathBytes > maxPathBytes) {
             throw Object.assign(new Error('フォルダの確認上限を超えました'), { status: 503 });
@@ -839,18 +845,18 @@
       });
     }
 
-    async _copyRecursive(sourcePath, targetPath) {
+    async _copyRecursive(sourcePath, targetPath, preserveDocumentId) {
       const stat = await this.statPath(sourcePath);
       if (!stat) throw new Error(`見つかりません: ${sourcePath}`);
       if (stat.kind === 'directory') {
         await this._ensureDirectoryUnlocked(targetPath);
         for (const child of await this.listEntries(sourcePath)) {
-          await this._copyRecursive(_joinPath(sourcePath, child.name), _joinPath(targetPath, child.name));
+          await this._copyRecursive(_joinPath(sourcePath, child.name), _joinPath(targetPath, child.name), preserveDocumentId);
         }
         return;
       }
       let bytes = new Uint8Array(await (await this.downloadAsFile(sourcePath)).arrayBuffer());
-      const format = window.MeldexDocumentIdentity?.formatForPath?.(targetPath);
+      const format = preserveDocumentId ? null : window.MeldexDocumentIdentity?.formatForPath?.(targetPath);
       if (format) {
         const regenerated = window.MeldexDocumentIdentity.regenerateDocumentId(new TextDecoder().decode(bytes), format);
         if (regenerated?.changed) bytes = new TextEncoder().encode(regenerated.text);
@@ -858,7 +864,7 @@
       await this._uploadBytesUnlocked(targetPath, bytes);
     }
 
-    async copyPath(oldRelativePath, newRelativePath) {
+    async copyPath(oldRelativePath, newRelativePath, { preserveDocumentId = false } = {}) {
       const source = _normalizeRelativePath(oldRelativePath);
       const target = _normalizeRelativePath(newRelativePath);
       if (!source || !target) throw new Error('コピー元またはコピー先が不正です');
@@ -868,7 +874,7 @@
           throw Object.assign(new Error(`コピー先に既に存在します: ${target}`), { status: 409 });
         }
         try {
-          await this._copyRecursive(source, target);
+          await this._copyRecursive(source, target, preserveDocumentId);
         } catch (error) {
           if (await this.statPath(target)) await this._deletePathUnlocked(target);
           throw error;
@@ -881,7 +887,7 @@
       const source = _normalizeRelativePath(oldRelativePath);
       const target = _normalizeRelativePath(newRelativePath);
       if (source === target) return { ok: true, new_path: target };
-      await this.copyPath(source, target);
+      await this.copyPath(source, target, { preserveDocumentId: true });
       await this.deletePath(source);
       window.MeldexDocumentSaveCoordinator?.rebindDocumentPathPrefix?.(source, target);
       return { ok: true, new_path: target };

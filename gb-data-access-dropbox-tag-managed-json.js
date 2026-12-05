@@ -104,6 +104,7 @@
   }
 
   async function assignmentLedgerFor(provider) {
+    if (provider?.confirmationActorKind === 'local-browser') return null;
     const Ledger = window.MeldexDropboxTagAssignmentLedger?.AssignmentLedger;
     const kind = window.MeldexSystemStorage?.SystemStorageKind.TAG_ASSIGNMENTS;
     if (!Ledger || !kind || !globalThis.crypto?.subtle || typeof provider.statPathFresh !== 'function') return null;

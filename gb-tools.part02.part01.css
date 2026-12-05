@@ -1151,6 +1151,19 @@ button.pt-chip-style-sample--relation,
 .tree-node-row.active.selected { background: var(--outliner-item-selected-bg); color: var(--outliner-item-selected-fg); }
 .tree-node-row.active .tree-toggle,
 .tree-node-row.selected .tree-toggle { color: var(--outliner-item-selected-fg); }
+/* The provider has confirmed these names while the remaining rows are classified. */
+.outliner-browse-preview {
+  padding-inline: var(--ui-space-5);
+  color: var(--ui-fg-muted);
+  font-size: var(--ui-font-12);
+}
+.outliner-browse-preview > div {
+  line-height: var(--ui-h-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .outliner-lasso-box {
   position: absolute;
   border: 1px solid var(--outliner-accent, var(--accent));

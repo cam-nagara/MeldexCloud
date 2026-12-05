@@ -1508,11 +1508,8 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
   };
   const progress = window.MeldexImportProgress;
   const progressToken = progress?.beginOperation?.('ファイルを移動中', items.length, { delayMs: 0, kind: 'file-move' });
-  // 移動が進まない時に原因を探れるよう、通信の状況を処理パネルへ出し、遅かった時・失敗した時は
-  // 調査用の記録を詳しい結果に載せる（0/1件のまま何分も止まって見えた、2026-12-03）
-  const moveTrace = window.MeldexIntakeTrace?.begin?.('ファイルの移動', {
-    onLive: hint => progress?.updateOperation?.(ok + failures.length, `ファイルを移動中（${hint}）`, progressToken),
-  });
+  // 通信の調査記録は完了時の詳細に添える。処理中の見出しには表示しない。
+  const moveTrace = window.MeldexIntakeTrace?.begin?.('ファイルの移動');
   const pendingPaths = items.filter(source => source.sourceSurface !== 'sheet-image' && _folderIsDirectChildOfCurrent(source.path))
     .map(source => _folderMembershipKey(source.path));
   const pendingSelection = _folderSelectedItems.map(item => item.path);

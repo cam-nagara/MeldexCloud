@@ -35,6 +35,7 @@
   var TREE_SCOPE_SELECTOR = '#outliner-tree, #body-home, #body-workspaces';
 
   function _isInTreeScope(target) {
+    if (target?.id === 'tree-scroll-container') return true;
     if (target && typeof target.closest === 'function' && target.closest(TREE_SCOPE_SELECTOR)) return true;
     var section = target && typeof target.closest === 'function' ? target.closest('.sidebar-section') : null;
     if (!section) return false;

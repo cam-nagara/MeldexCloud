@@ -110,10 +110,12 @@
       const value = String(await provider.getConfirmationActor()).trim();
       if (value) return value;
     }
+    // A device-local confirmation belongs to this browser, even when a
+    // Dropbox session exists for another storage mode.
+    if (provider?.confirmationActorKind === 'local-browser') return 'browser:local-owner';
     const account = await window.MeldexDropboxAuth?.getCurrentAccount?.(false);
     const accountId = String(account?.account_id || account?.accountId || '').trim();
     if (accountId) return accountId;
-    if (provider?.confirmationActorKind === 'local-browser') return 'browser:local-owner';
     throw _error('操作した利用者を確認できません', 503);
   }
 

@@ -417,7 +417,8 @@
       const adapter = await _managementAdapter(provider, kind);
       let session = null;
       const description = writeSession && await adapter.describe?.();
-      const account = description && await window.MeldexDropboxAuth?.getCurrentAccount?.(false);
+      const account = description && !window.MeldexRuntimeAdapter?.isBrowserMode?.()
+        && await window.MeldexDropboxAuth?.getCurrentAccount?.(false);
       if (description && account?.account_id) {
         const scope = JSON.stringify([account.account_id, description.boundary, description.management_root, description.namespace_kind, kind, documentId]);
         if (writeSession.scope && (writeSession.scope !== scope || writeSession.provider !== provider)) {
@@ -458,7 +459,8 @@
       let session = null;
       if (writeSession) {
         const description = await adapter.describe?.();
-        const account = await window.MeldexDropboxAuth?.getCurrentAccount?.(false);
+        const account = !window.MeldexRuntimeAdapter?.isBrowserMode?.()
+          && await window.MeldexDropboxAuth?.getCurrentAccount?.(false);
         if (description && account?.account_id) {
           const scope = JSON.stringify([account.account_id, description.boundary, description.management_root, description.namespace_kind, kind, documentId]);
           if (writeSession.scope && (writeSession.scope !== scope || writeSession.provider !== provider)) {
@@ -991,13 +993,16 @@
     return _resolveEntryHandle(provider, relativePath, { preferFile: true });
   }
 
-  async function _listDirectoryEntries(provider, relativePath, onFirstPage) {
-    const dirHandle = await _directoryHandle(provider, relativePath, false);
+  async function _listDirectoryEntries(provider, relativePath, onFirstPage, listedHandle) {
+    const dirHandle = listedHandle || await _directoryHandle(provider, relativePath, false);
     const toEntry = ([name, handle]) => ({ name, handle, path: handle?.path || '' });
     const entries = [];
-    const options = typeof onFirstPage === 'function' ? {
-      onFirstPage: (rows, isCurrent) => onFirstPage(rows.map(toEntry), isCurrent),
-    } : undefined;
+    const options = {
+      ...(listedHandle ? { skipMissingGuard: true } : {}),
+      ...(typeof onFirstPage === 'function' ? {
+        onFirstPage: (rows, isCurrent) => onFirstPage(rows.map(toEntry), isCurrent),
+      } : {}),
+    };
     for await (const row of dirHandle.entries(options)) {
       entries.push(toEntry(row));
     }
@@ -1180,7 +1185,7 @@
     options?.signal?.throwIfAborted();
     const normalized = _normalizeFolderPath(relativePath);
     const folderName = _basename(normalized);
-    const entries = await _listDirectoryEntries(provider, normalized);
+    const entries = options?.entries || await _listDirectoryEntries(provider, normalized);
     options?.signal?.throwIfAborted();
     const fileEntries = entries.filter(entry => entry.handle?.kind === 'file');
     const noteName = folderName + '.md';
@@ -1204,8 +1209,10 @@
     }
     let readFailed = false;
     const missing = Symbol('classification-read-failed');
-    const readType = async name => {
-      const content = await _readTextSafe(provider, _joinPath(normalized, name), missing);
+    const readEntryText = options?.readEntryText || ((entry, fallback) =>
+      _readBrowseText(provider, _joinPath(normalized, entry.name), entry.handle, fallback));
+    const readType = async entry => {
+      const content = await readEntryText(entry, missing);
       if (content !== missing) return _extractFrontmatterType(content);
       readFailed = true;
       return '';
@@ -1219,7 +1226,7 @@
       return result;
     };
     if (note) {
-      const folderType = await readType(note.name);
+      const folderType = await readType(note);
       options?.signal?.throwIfAborted();
       if (folderType === 'calendar-db') return remember(_phase1SurfaceType('calendar', 'directory'));
       if (folderType === 'settings-db') return remember(_phase1SurfaceType('database', 'directory'));
@@ -1229,7 +1236,7 @@
     }
     for (let offset = 0; offset < markdown.length; offset += 6) {
       options?.signal?.throwIfAborted();
-      const types = await Promise.all(markdown.slice(offset, offset + 6).map(entry => readType(entry.name)));
+      const types = await Promise.all(markdown.slice(offset, offset + 6).map(readType));
       options?.signal?.throwIfAborted();
       if (types.includes('settings-entry')) return remember(_phase1SurfaceType('database', 'directory'));
     }
@@ -1325,6 +1332,18 @@
     return targetItem;
   }
 
+  async function _readBrowseText(provider, path, handle, fallback) {
+    try {
+      const row = provider.listedBrowseFile?.(path, handle);
+      if (!row) return await provider.readText(path);
+      const read = await _readListedBytes(provider, row);
+      if (!row.isCurrent() || read.providerId !== row.providerId || read.revision !== row.revision) return fallback;
+      return new TextDecoder('utf-8').decode(read.bytes).replace(/^\uFEFF/, '');
+    } catch {
+      return fallback;
+    }
+  }
+
   async function _buildBrowseItem(provider, relativePath, handle, options) {
     const safeOptions = options || {};
     safeOptions.signal?.throwIfAborted();
@@ -1333,17 +1352,40 @@
     const sourceId = window.MeldexSourceFolderRegistry?.parseSourcePath?.(relativePath)?.sourceId || '';
     if (handle.kind === 'directory') {
       if (safeOptions.basicOnly) return null;
-      const type = safeOptions.classifyDirectories
-        ? (await _classifyDirectoryType(provider, relativePath, safeOptions).catch(error => {
+      let entries;
+      const texts = new Map();
+      const readEntryText = (entry, fallback) => {
+        if (!texts.has(entry.name)) texts.set(entry.name,
+          _readBrowseText(provider, _joinPath(relativePath, entry.name), entry.handle, fallback));
+        return texts.get(entry.name);
+      };
+      let type = 'folder';
+      if (safeOptions.classifyDirectories) {
+        try {
+          entries = await _listDirectoryEntries(provider, relativePath, undefined, provider.listedBrowseFile ? handle : undefined);
+          type = await _classifyDirectoryType(provider, relativePath, { ...safeOptions, entries, readEntryText });
+        } catch (error) {
           if (error?.name === 'AbortError') throw error;
-          return 'folder';
-        })) || 'folder'
-        : 'folder';
+        }
+      }
       const folderItem = { name, type, path: _normalizeFolderPath(relativePath), sourceId: sourceId || undefined, file_id: _fnvFileId(_normalizeFolderPath(relativePath)) };
       if (handle.providerId) folderItem.provider_id = handle.providerId;
       _applyDropboxBrowseAccessMeta(folderItem, provider, relativePath, handle);
       if (window.GBPathUtils?.displayTitle) {
-        try { const text = await provider.readText(_joinPath(relativePath,name+'.md'));
+        try {
+          const noteName = name + '.md';
+          const note = entries?.find(entry => entry.name === noteName && entry.handle.kind === 'file');
+          let text = '';
+          if (note) text = await readEntryText(note, '');
+          else if (!entries) {
+            const path = _joinPath(relativePath, noteName);
+            if (provider.listedBrowseFile) {
+              // This optional title file may be absent. Ask Dropbox for the
+              // actual file once instead of listing its parent to probe it.
+              const { bytes } = await provider.readBytesSnapshot(path, { skipMissingGuard: true });
+              text = new TextDecoder('utf-8').decode(bytes);
+            } else text = await provider.readText(path);
+          }
           const title = window.GBPathUtils.displayTitle.read(text);
           if (title) folderItem.name=title;
           // フォルダのアイコンは変更・表示しない（2026-12-05）。フォルダの形で保存するシート等は従来どおり。
@@ -1354,7 +1396,7 @@
       return folderItem;
     }
     let textPromise;
-    const readText = () => textPromise ||= _readTextSafe(provider, relativePath, '');
+    const readText = () => textPromise ||= _readBrowseText(provider, relativePath, handle, '');
     const fileType = await _classifyFileType(provider, relativePath, {
       forBrowse: true, allFiles: !!safeOptions.allFiles, basicOnly: !!safeOptions.basicOnly, readText,
     });
@@ -1541,8 +1583,12 @@
     }
   }
 
-  async function _workspaceScanRoots() {
+  async function _workspaceScanRoots(provider) {
     const roots = [''];
+    // The browser provider already walks its entire device-local workspace.
+    // Dropbox roots cached before a mode switch do not belong to that workspace.
+    const BrowserProvider = _storage()?.BrowserStorageProvider;
+    if (BrowserProvider && provider instanceof BrowserProvider) return roots;
     const registry = window.MeldexSourceFolderRegistry;
     try {
       const outlinerRoots = await registry?.loadOutlinerRoots?.({ readOnly: true });
@@ -1574,6 +1620,7 @@
   const LISTED_BYTES_FILE_LIMIT = 1024 * 1024;
   const _listedBytesCache = new Map();
   let _listedBytesCacheSize = 0;
+  const _listedBytesInFlight = new Map();
 
   async function _readListedBytes(provider, row) {
     const key = row.providerId && row.revision
@@ -1584,23 +1631,31 @@
       _listedBytesCache.set(key, cached);
       return { bytes: cached, revision: row.revision, providerId: row.providerId };
     }
-    const read = await provider.readBytesSnapshot(row.path, { skipMissingGuard: true, includeIdentity: true });
-    const bytes = read?.bytes instanceof Uint8Array ? read.bytes : new Uint8Array(read?.bytes || []);
-    if (key && read?.revision === row.revision && (!read.providerId || read.providerId === row.providerId)
-        && bytes.byteLength <= LISTED_BYTES_FILE_LIMIT) {
-      _listedBytesCache.set(key, bytes);
-      _listedBytesCacheSize += bytes.byteLength;
-      while (_listedBytesCacheSize > LISTED_BYTES_CACHE_LIMIT && _listedBytesCache.size) {
-        const [oldest, value] = _listedBytesCache.entries().next().value;
-        _listedBytesCache.delete(oldest);
-        _listedBytesCacheSize -= value.byteLength;
+    const pending = key && _listedBytesInFlight.get(key);
+    if (pending) return pending;
+    const load = (async () => {
+      const read = await provider.readBytesSnapshot(row.path, { skipMissingGuard: true, includeIdentity: true });
+      const bytes = read?.bytes instanceof Uint8Array ? read.bytes : new Uint8Array(read?.bytes || []);
+      if (key && read?.revision === row.revision && (!read.providerId || read.providerId === row.providerId)
+          && row.isCurrent?.() !== false && bytes.byteLength <= LISTED_BYTES_FILE_LIMIT) {
+        _listedBytesCache.set(key, bytes);
+        _listedBytesCacheSize += bytes.byteLength;
+        while (_listedBytesCacheSize > LISTED_BYTES_CACHE_LIMIT && _listedBytesCache.size) {
+          const [oldest, value] = _listedBytesCache.entries().next().value;
+          _listedBytesCache.delete(oldest);
+          _listedBytesCacheSize -= value.byteLength;
+        }
       }
-    }
-    return { ...read, bytes };
+      return { ...read, bytes };
+    })();
+    if (!key) return load;
+    _listedBytesInFlight.set(key, load);
+    try { return await load; }
+    finally { if (_listedBytesInFlight.get(key) === load) _listedBytesInFlight.delete(key); }
   }
 
   async function _forEachWorkspaceFile(provider, callback, roots) {
-    const rootList = (roots ?? await _workspaceScanRoots()).map(root => _normalizeFolderPath(root));
+    const rootList = (roots ?? await _workspaceScanRoots(provider)).map(root => _normalizeFolderPath(root));
     if (typeof provider?.listReferenceFiles !== 'function') {
       return _iterateAllWorkspaceFiles(provider, (path, handle) => callback(path, { handle }), rootList);
     }
@@ -1642,7 +1697,7 @@
 
   async function _iterateAllWorkspaceFiles(provider, callback, roots) {
     const seen = new Set();
-    for (const rootPath of roots ?? await _workspaceScanRoots()) {
+    for (const rootPath of roots ?? await _workspaceScanRoots(provider)) {
       await _iterateWorkspaceFiles(provider, async (filePath, handle) => {
         const normalized = _normalizeFolderPath(filePath);
         if (seen.has(normalized)) return;
@@ -1685,7 +1740,7 @@
   async function _relocateReferences(provider, oldPath, newPath, isFolder, options) {
     const normalizedOld = _normalizeFolderPath(oldPath);
     const normalizedNew = _normalizeFolderPath(newPath);
-    const roots = await _workspaceScanRoots();
+    const roots = await _workspaceScanRoots(provider);
     const mappings = _moveReferenceMappings(provider, normalizedOld, normalizedNew, isFolder,
       options?.pathAliases ? roots : []);
     // Same-parent renames may arrive through a registered Dropbox root while
@@ -1715,7 +1770,7 @@
   }
 
   async function _relocateReferencesBatch(provider, mappings, options = {}) {
-    const roots = mappings?.length ? await _workspaceScanRoots() : [];
+    const roots = mappings?.length ? await _workspaceScanRoots(provider) : [];
     const normalized = (mappings || []).flatMap(row => _moveReferenceMappings(
       provider, _normalizeFolderPath(row.oldPath), _normalizeFolderPath(row.newPath), !!row.isFolder, options.pathAliases ? roots : [],
     ).map(mapping => ({ ...mapping, proofPath: row.oldPath })));
@@ -2369,8 +2424,11 @@
     const versions = new Map();
     const generation = provider._folderSnapshotGeneration;
     const scope = await provider._folderSnapshotScope?.();
-    const roots = await _workspaceScanRoots();
+    const roots = await _workspaceScanRoots(provider);
     const impactItems = _deleteImpactItemAliases(provider, items, roots);
+    // Confirmation receipts and version history are not live references.
+    // In device mode those records sit under the same physical workspace root.
+    const excludePath = path => _isExcludedWorkspacePath(path) || !!provider.isSystemStoragePath?.(path);
     for (const rootPath of roots) {
       const remaining = scanner.MAX_FILES - files.length;
       if (remaining <= 0) throw Object.assign(new Error('参照影響の走査件数上限を超えました'), { status: 503 });
@@ -2379,11 +2437,11 @@
         ? (await provider.listReferenceFiles(rootPath, bounds)).map(row => ({
           path: row.path, kind: 'file', size: row.size, meta: { id: row.providerId, rev: row.revision },
         }))
-        : await provider.walkEntriesFresh(rootPath, bounds);
+        : await provider.walkEntriesFresh(rootPath, { ...bounds, excludePath });
       for (const entry of rows) {
         if (entry.kind !== 'file') continue;
         const path = _normalizeFolderPath(entry.path);
-        if (_isExcludedWorkspacePath(path)) continue;
+        if (excludePath(path)) continue;
         if (typeof entry.size === 'number' && Number.isFinite(entry.size) && entry.size >= 0) freshSizes.set(path, entry.size);
         if (scope && entry.meta?.id && entry.meta.rev) {
           const { id, rev } = entry.meta;

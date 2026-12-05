@@ -659,6 +659,7 @@ function createTreeNodeFromBrowse(item, rootPath) {
         const loadToken = {};
         childrenDiv._outlinerLoadToken = loadToken;
         let warmItems = [];
+        let previewList;
         try {
           if (currentIsForm) {
             const children = Array.isArray(item.children) ? item.children : [];
@@ -683,7 +684,26 @@ function createTreeNodeFromBrowse(item, rootPath) {
             const pagedChildren = await _outlinerLoadPagedFolderChildren(childrenDiv, item, div, rootPath, apiSort, sortCfg.order, { detail: needsClientSort && sortCfg.sort !== 'manual' });
             if (pagedChildren === true) warmItems = [];
             else {
-            const children = pagedChildren?.items || await apiFetch('/browse?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + sortCfg.order + rootParam + sourceParam + detailParam + '&all_files=true&form_hierarchy=true');
+            const cloud = window.MeldexRuntimeAdapter?.isDropboxMode?.();
+            const onBrowsePreview = items => {
+              if (!childrenDiv.isConnected || childrenDiv._outlinerLoadToken !== loadToken
+                  || childrenDiv.classList.contains('collapsed') || !items.length) return;
+              previewList?.remove();
+              previewList = document.createElement('div');
+              previewList.className = 'outliner-browse-preview';
+              // Interim labels are deliberately not selectable tree rows.
+              previewList.inert = true;
+              for (const item of items) {
+                if (typeof isOutlinerDeletePendingPath === 'function' && isOutlinerDeletePendingPath(item.path)) continue;
+                const label = document.createElement('div');
+                label.textContent = item.name;
+                previewList.appendChild(label);
+              }
+              childrenDiv.prepend(previewList);
+            };
+            const children = pagedChildren?.items || await apiFetch('/browse?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + sortCfg.order + rootParam + sourceParam + detailParam + '&all_files=true&form_hierarchy=true'
+              + (cloud ? '&tree_preview=true' : ''), cloud ? { foreground: true, onBrowsePreview } : undefined);
+            previewList?.remove();
             const childList = Array.isArray(children) ? children : (Array.isArray(children?.items) ? children.items : []);
             let visibleChildren = childList.filter(child => !(typeof isOutlinerDeletePendingPath === 'function' && isOutlinerDeletePendingPath(child?.path)));
             registerFileTypes(visibleChildren);
@@ -772,6 +792,7 @@ function createTreeNodeFromBrowse(item, rootPath) {
           clearTimeout(spinnerTimer);
           delete childrenDiv.dataset.loading;
           spinner.remove();
+          previewList?.remove();
         }
       }
     } else {
@@ -877,24 +898,3 @@ function createTreeNodeFromBrowse(item, rootPath) {
     // 複数選択中にドラッグ開始: 選択に含まれていなければ単一選択に切り替え
     if (!treeSelection.has(div)) {
       treeSelection.clear();
-      treeSelection.add(div);
-      treeSelection.lastClicked = div;
-    }
-    draggedNode = div;
-    // 仮想化コンテナのスクロール自動アンマウントから、ドラッグ中の元行を除外する
-    if (item.path) window.GBOutlinerVirtualRender?.setDragExempt(item.path);
-    // DOM順でソート（上から下の順序を維持）
-    const selectedNodes = [...treeSelection.items].sort((a, b) => {
-      const position = a.compareDocumentPosition(b);
-      if (position & Node.DOCUMENT_POSITION_DISCONNECTED) return 0;
-      return position & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : position & Node.DOCUMENT_POSITION_PRECEDING ? 1 : 0;
-    });
-    // 開始行の祖先フォルダが古い選択に残っていても、画像等の子行を
-    // ドラッグした操作で親フォルダごと昇格させない。その後、通常の
-    // 親子de-dupを行い、同じ選択を2回移動しない。
-    draggedNodes = _treeWithoutSelectedDescendants(selectedNodes, node => node._nodeData?.path, item.path);
-    draggedNodes.forEach(n => n.querySelector('.tree-node-row')?.classList.add('dragging'));
-    const payload = _treeDragPayload(item, draggedNodes);
-    e.dataTransfer.effectAllowed = 'copyMove';
-    // text/uri-list を入れておくと OS シェル（窓外）が「URL のドラッグ」として
-    // 認識し、赤い禁止カーソルが出にくくなる

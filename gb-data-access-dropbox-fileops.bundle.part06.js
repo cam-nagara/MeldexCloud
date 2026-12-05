@@ -1,3 +1,5 @@
+    label: match[5] || '',
+    created: `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}T${time.slice(0, 2)}:${time.slice(2, 4)}:${time.slice(4, 6)}.${match[4]}`,
   };
 }
 
@@ -896,5 +898,3 @@ async function _listFolderVersions(provider, folderPath) {
       record.documentId,
       { ...record.payload, deleted_at: '', deleted_token: '' },
       { expectedRevision: record.revision },
-    );
-    return { ok: true, version: record.payload.version_name };

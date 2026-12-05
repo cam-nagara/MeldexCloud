@@ -132,6 +132,7 @@ function _folderExportItems(item) {
 function _installFolderGridInteractions(container) {
   if (!container || container.dataset.folderInteractionsBound === '1') return;
   container.dataset.folderInteractionsBound = '1';
+  _installFolderLasso(container);
   container.tabIndex = 0;
   container.addEventListener('pointerdown', event => {
     if (event.button === 0 && !event.target.closest?.('button, a, input, textarea, select, [contenteditable]')) {

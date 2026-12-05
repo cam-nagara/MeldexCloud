@@ -195,6 +195,7 @@
         const loadToken = {};
         childrenDiv._outlinerLoadToken = loadToken;
         let warmItems = [];
+        let previewList;
         try {
           if (currentIsForm) {
             const children = Array.isArray(item.children) ? item.children : [];
@@ -219,7 +220,26 @@
             const pagedChildren = await _outlinerLoadPagedFolderChildren(childrenDiv, item, div, rootPath, apiSort, sortCfg.order, { detail: needsClientSort && sortCfg.sort !== 'manual' });
             if (pagedChildren === true) warmItems = [];
             else {
-            const children = pagedChildren?.items || await apiFetch('/browse?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + sortCfg.order + rootParam + sourceParam + detailParam + '&all_files=true&form_hierarchy=true');
+            const cloud = window.MeldexRuntimeAdapter?.isDropboxMode?.();
+            const onBrowsePreview = items => {
+              if (!childrenDiv.isConnected || childrenDiv._outlinerLoadToken !== loadToken
+                  || childrenDiv.classList.contains('collapsed') || !items.length) return;
+              previewList?.remove();
+              previewList = document.createElement('div');
+              previewList.className = 'outliner-browse-preview';
+              // Interim labels are deliberately not selectable tree rows.
+              previewList.inert = true;
+              for (const item of items) {
+                if (typeof isOutlinerDeletePendingPath === 'function' && isOutlinerDeletePendingPath(item.path)) continue;
+                const label = document.createElement('div');
+                label.textContent = item.name;
+                previewList.appendChild(label);
+              }
+              childrenDiv.prepend(previewList);
+            };
+            const children = pagedChildren?.items || await apiFetch('/browse?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + sortCfg.order + rootParam + sourceParam + detailParam + '&all_files=true&form_hierarchy=true'
+              + (cloud ? '&tree_preview=true' : ''), cloud ? { foreground: true, onBrowsePreview } : undefined);
+            previewList?.remove();
             const childList = Array.isArray(children) ? children : (Array.isArray(children?.items) ? children.items : []);
             let visibleChildren = childList.filter(child => !(typeof isOutlinerDeletePendingPath === 'function' && isOutlinerDeletePendingPath(child?.path)));
             registerFileTypes(visibleChildren);
@@ -308,6 +328,7 @@
           clearTimeout(spinnerTimer);
           delete childrenDiv.dataset.loading;
           spinner.remove();
+          previewList?.remove();
         }
       }
     } else {

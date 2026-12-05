@@ -1,3 +1,24 @@
+  const warning = typeof MeldexDeleteImpactWarning !== 'undefined' ? MeldexDeleteImpactWarning : null;
+  if (targets.length > OUTLINER_DELETE_BATCH_CHUNK && warning?.authorizeReversibleDelete) {
+    return _deleteOutlinerTargetsInChunks(targets, { silentError: true });
+  }
+  const confirmation = warning?.authorizeReversibleDelete
+    ? await warning.authorizeReversibleDelete(targets) : { confirmed: true, operation: 'trash' };
+  if (!confirmation) throw new Error('参照の確認ができなかったため取り消しを中止しました');
+  return _deleteOutlinerTargetsSequentially(targets, { confirmation, silentError: true });
+}
+
+function _outlinerReportBatchResult(result, verbDone, failMessage) {
+  const reason = result.failed ? _outlinerFailureReason(result.error) : '';
+  const suffix = reason ? `：${reason}` : '';
+  if (!result.failed) {
+    showStatus(`${result.ok}件を${verbDone}`);
+  } else if (!result.ok) {
+    showStatus(`${failMessage}${suffix}`, true);
+  } else {
+    showStatus(`${result.ok}件を${verbDone}。${result.failed}件は失敗しました${suffix}`, true);
+  }
+}
 
 async function _outlinerRunDuplicate(items) {
   const result = await _outlinerDuplicateItems(items);
@@ -427,6 +448,96 @@ async function deleteOutlinerTreeSelection() {
   }
 }
 
+function _outlinerAppendOpenSubmenu(menu, nodeData, nodeEl, activate) {
+  const isFolder = nodeData.type === 'folder';
+  const openType = typeof _normalizeOpenTypeForNav === 'function'
+    ? _normalizeOpenTypeForNav(nodeData.type)
+    : (nodeData.type === 'database' ? 'pivot' : (nodeData.type === 'scenario' ? 'scriptnote' : (nodeData.type || 'page')));
+  const openUrl = '/?open=' + encodeURIComponent(openType) + '&path=' + encodeURIComponent(nodeData.path) + '&label=' + encodeURIComponent(nodeData.name || '');
+  const canUseRightSidebar = typeof GBPaneBridge === 'undefined'
+    || typeof GBPaneBridge.canUseRightSidebarTools !== 'function'
+    || typeof GBPaneBridge.surfaceOf !== 'function'
+    || GBPaneBridge.canUseRightSidebarTools(GBPaneBridge.surfaceOf(nodeEl));
+  const openPanel = _outlinerCreateSubmenu('開く');
+  _outlinerAppendSubmenu(menu, '開く', 'folderOpen', openPanel);
+  _outlinerAppendMenuItem(openPanel, {
+    label: 'メインパネルで開く', icon: 'panelTop', action: () => {
+      closeTreeContextMenu();
+      return activate();
+    },
+  });
+  _outlinerAppendMenuItem(openPanel, {
+    label: '新しいタブで開く', icon: 'externalLink', action: () => {
+      closeTreeContextMenu();
+      _openInNewTab(nodeData.name || '', nodeData.path, openType);
+    },
+  });
+  if (canUseRightSidebar && typeof openLinkedPathInRightSidebar === 'function') {
+    _outlinerAppendMenuItem(openPanel, {
+      label: 'サブパネルで開く', icon: 'panelRight', action: () => {
+        closeTreeContextMenu();
+        openLinkedPathInRightSidebar(nodeData.path, nodeData.name, { linkType: nodeData.type, sourceEl: nodeEl });
+      },
+    });
+  }
+  if (typeof openLinkedPathStandalone === 'function'
+      && (typeof canOpenLinkedPathStandalone !== 'function' || canOpenLinkedPathStandalone(nodeData.path, nodeData.type))) {
+    _outlinerAppendMenuItem(openPanel, {
+      label: '単独アプリで開く', icon: 'appWindow', action: () => {
+        closeTreeContextMenu();
+        openLinkedPathStandalone(nodeData.path, nodeData.name, { linkType: nodeData.type });
+      },
+    });
+  }
+  _outlinerAppendMenuItem(openPanel, {
+    label: '新しいウィンドウで開く', icon: 'monitor', action: () => {
+      closeTreeContextMenu();
+      if (typeof _open_app_window_js === 'function') _open_app_window_js(openUrl);
+      else window.open(openUrl, '_blank', 'width=1200,height=800,menubar=no,toolbar=no,location=no');
+    },
+  });
+  if (!isFolder && typeof openNative === 'function') {
+    const needsExternalApp = !(typeof NATIVE_TYPES !== 'undefined' && NATIVE_TYPES.has(nodeData.type));
+    _outlinerAppendMenuItem(openPanel, {
+      label: 'アプリで開く', icon: needsExternalApp ? 'externalLink' : 'appWindow',
+      action: () => { closeTreeContextMenu(); openNative(nodeData.path); },
+    });
+  }
+  if (nodeData.type === 'image') {
+    _outlinerAppendMenuItem(openPanel, {
+      label: 'ビューワーで開く', icon: 'image', action: () => {
+        closeTreeContextMenu();
+        if (typeof openViewer === 'function') openViewer('/viewer?file=' + encodeURIComponent(nodeData.path));
+      },
+    });
+    if (typeof openImageInCanvas === 'function') {
+      _outlinerAppendMenuItem(openPanel, {
+        label: 'ボードで開く', icon: 'presentation', action: () => {
+          closeTreeContextMenu();
+          openImageInCanvas(nodeData);
+        },
+      });
+    }
+  }
+  if ((nodeData.type === 'scriptnote') || (typeof isScriptNotePath === 'function' && isScriptNotePath(nodeData.path))) {
+    _outlinerAppendMenuItem(openPanel, {
+      label: 'シナリオで開く', icon: 'fileText', action: () => {
+        closeTreeContextMenu();
+        if (typeof openScenarioInScriptNote === 'function' && openScenarioInScriptNote(nodeData.path, nodeData.name || '', { fromExplorer: true })) return;
+        showStatus('シナリオエディタを開けませんでした', true);
+      },
+    });
+  } else if (nodeData.type === 'scenario') {
+    _outlinerAppendMenuItem(openPanel, {
+      label: 'シナリオへ取り込んで開く', icon: 'fileText', action: () => {
+        closeTreeContextMenu();
+        if (typeof openScenarioInScriptNote === 'function' && openScenarioInScriptNote(nodeData.path, nodeData.name || '', { fromExplorer: true })) return;
+        showStatus('シナリオエディタを開けませんでした', true);
+      },
+    });
+  }
+}
+
 async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
   closeTreeContextMenu();
   const openSeq = ++_outlinerContextMenuOpenSeq;
@@ -531,92 +642,7 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
 
   // --- 開く系は利用頻度が高いため、上部の1つのサブメニューへ集約する ---
   if (!isMulti && nodeData.path && !nodeData._isRoot) {
-    const openType = typeof _normalizeOpenTypeForNav === 'function'
-      ? _normalizeOpenTypeForNav(nodeData.type)
-      : (nodeData.type === 'database' ? 'pivot' : (nodeData.type === 'scenario' ? 'scriptnote' : (nodeData.type || 'page')));
-    const openUrl = '/?open=' + encodeURIComponent(openType) + '&path=' + encodeURIComponent(nodeData.path) + '&label=' + encodeURIComponent(nodeData.name || '');
-    const canUseRightSidebar = typeof GBPaneBridge === 'undefined'
-      || typeof GBPaneBridge.canUseRightSidebarTools !== 'function'
-      || typeof GBPaneBridge.surfaceOf !== 'function'
-      || GBPaneBridge.canUseRightSidebarTools(GBPaneBridge.surfaceOf(nodeEl));
-    const openPanel = _outlinerCreateSubmenu('開く');
-    _outlinerAppendSubmenu(menu, '開く', 'folderOpen', openPanel);
-    _outlinerAppendMenuItem(openPanel, {
-      label: 'メインパネルで開く', icon: 'panelTop', action: () => {
-        closeTreeContextMenu();
-        window.GBOutlinerActivation?.activateNode(nodeEl);
-      },
-    });
-    _outlinerAppendMenuItem(openPanel, {
-      label: '新しいタブで開く', icon: 'externalLink', action: () => {
-        closeTreeContextMenu();
-        _openInNewTab(nodeData.name || '', nodeData.path, openType);
-      },
-    });
-    if (canUseRightSidebar && typeof openLinkedPathInRightSidebar === 'function') {
-      _outlinerAppendMenuItem(openPanel, {
-        label: 'サブパネルで開く', icon: 'panelRight', action: () => {
-          closeTreeContextMenu();
-          openLinkedPathInRightSidebar(nodeData.path, nodeData.name, { linkType: nodeData.type, sourceEl: nodeEl });
-        },
-      });
-    }
-    if (typeof openLinkedPathStandalone === 'function'
-        && (typeof canOpenLinkedPathStandalone !== 'function' || canOpenLinkedPathStandalone(nodeData.path, nodeData.type))) {
-      _outlinerAppendMenuItem(openPanel, {
-        label: '単独アプリで開く', icon: 'appWindow', action: () => {
-          closeTreeContextMenu();
-          openLinkedPathStandalone(nodeData.path, nodeData.name, { linkType: nodeData.type });
-        },
-      });
-    }
-    _outlinerAppendMenuItem(openPanel, {
-      label: '新しいウィンドウで開く', icon: 'monitor', action: () => {
-        closeTreeContextMenu();
-        if (typeof _open_app_window_js === 'function') _open_app_window_js(openUrl);
-        else window.open(openUrl, '_blank', 'width=1200,height=800,menubar=no,toolbar=no,location=no');
-      },
-    });
-    if (!isFolder && typeof openNative === 'function') {
-      const needsExternalApp = !(typeof NATIVE_TYPES !== 'undefined' && NATIVE_TYPES.has(nodeData.type));
-      addMenuItem('アプリで開く', () => {
-          closeTreeContextMenu();
-          openNative(nodeData.path);
-        }, null, needsExternalApp ? 'externalLink' : 'appWindow', openPanel);
-    }
-    if (nodeData.type === 'image') {
-      _outlinerAppendMenuItem(openPanel, {
-        label: 'ビューワーで開く', icon: 'image', action: () => {
-          closeTreeContextMenu();
-          if (typeof openViewer === 'function') openViewer('/viewer?file=' + encodeURIComponent(nodeData.path));
-        },
-      });
-      if (typeof openImageInCanvas === 'function') {
-        _outlinerAppendMenuItem(openPanel, {
-          label: 'ボードで開く', icon: 'presentation', action: () => {
-            closeTreeContextMenu();
-            openImageInCanvas(nodeData);
-          },
-        });
-      }
-    }
-    if ((nodeData.type === 'scriptnote') || (typeof isScriptNotePath === 'function' && isScriptNotePath(nodeData.path))) {
-      _outlinerAppendMenuItem(openPanel, {
-        label: 'シナリオで開く', icon: 'fileText', action: () => {
-          closeTreeContextMenu();
-          if (typeof openScenarioInScriptNote === 'function' && openScenarioInScriptNote(nodeData.path, nodeData.name || '', { fromExplorer: true })) return;
-          showStatus('シナリオエディタを開けませんでした', true);
-        },
-      });
-    } else if (nodeData.type === 'scenario') {
-      _outlinerAppendMenuItem(openPanel, {
-        label: 'シナリオへ取り込んで開く', icon: 'fileText', action: () => {
-          closeTreeContextMenu();
-          if (typeof openScenarioInScriptNote === 'function' && openScenarioInScriptNote(nodeData.path, nodeData.name || '', { fromExplorer: true })) return;
-          showStatus('シナリオエディタを開けませんでした', true);
-        },
-      });
-    }
+    _outlinerAppendOpenSubmenu(menu, nodeData, nodeEl, () => window.GBOutlinerActivation?.activateNode(nodeEl));
     addSep();
   }
 
@@ -872,29 +898,3 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
 
   // --- エクスポート ---
   if (!isMulti && nodeData.path) {
-    const _expItems = [];
-    const pushExportItem = (label, url, extension, filetypes) => {
-      const baseName = (typeof MeldexExportSave !== 'undefined' && typeof MeldexExportSave.guessNameFromPath === 'function')
-        ? MeldexExportSave.guessNameFromPath(nodeData.path, nodeData.name || '無題')
-        : (nodeData.name || '無題');
-      const stem = String(baseName || '無題').replace(/\.[^.]+$/, '') || '無題';
-      _expItems.push({
-        label,
-        url,
-        filename: stem + extension,
-        extension,
-        filetypes,
-      });
-    };
-    if (nodeData.type === 'database') {
-      pushExportItem('CSV', '/export/db?path=' + encodeURIComponent(nodeData.path) + '&format=csv', '.csv', [['CSVファイル', '*.csv'], ['すべてのファイル', '*.*']]);
-      pushExportItem('HTML', '/export/db?path=' + encodeURIComponent(nodeData.path) + '&format=html', '.html', [['HTMLファイル', '*.html'], ['すべてのファイル', '*.*']]);
-      pushExportItem('Excel', '/export/db?path=' + encodeURIComponent(nodeData.path) + '&format=xlsx', '.xlsx', [['Excelファイル', '*.xlsx'], ['すべてのファイル', '*.*']]);
-    } else if (nodeData.type === 'board') {
-      pushExportItem('HTML', '/export/canvas?path=' + encodeURIComponent(nodeData.path) + '&format=html', '.html', [['HTMLファイル', '*.html'], ['すべてのファイル', '*.*']]);
-      pushExportItem('SVG画像', '/export/canvas?path=' + encodeURIComponent(nodeData.path) + '&format=svg', '.svg', [['SVGファイル', '*.svg'], ['すべてのファイル', '*.*']]);
-      pushExportItem('Markdown', '/export/canvas?path=' + encodeURIComponent(nodeData.path) + '&format=md', '.md', [['Markdownファイル', '*.md'], ['すべてのファイル', '*.*']]);
-    } else if (nodeData.type === 'page') {
-      pushExportItem('テキスト', '/export/note?path=' + encodeURIComponent(nodeData.path) + '&format=txt', '.txt', [['テキストファイル', '*.txt'], ['すべてのファイル', '*.*']]);
-      pushExportItem('Markdown', '/export/note?path=' + encodeURIComponent(nodeData.path) + '&format=md', '.md', [['Markdownファイル', '*.md'], ['すべてのファイル', '*.*']]);
-      pushExportItem('HTML', '/export/note?path=' + encodeURIComponent(nodeData.path) + '&format=html', '.html', [['HTMLファイル', '*.html'], ['すべてのファイル', '*.*']]);

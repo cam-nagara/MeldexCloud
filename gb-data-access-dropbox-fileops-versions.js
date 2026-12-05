@@ -80,7 +80,8 @@ async function _relocateVersionHistory(provider, oldPath, newPath, isFolder, { p
   const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
   const adapter = await _managementAdapterForProvider(provider, kind, normalizedOld);
   const scope = await adapter.describe?.();
-  const accountId = String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
+  const accountId = window.MeldexRuntimeAdapter?.isBrowserMode?.() ? ''
+    : String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
   const scopeKey = _relocationVersionScopeKey(scope, accountId);
   const projected = await _relocationVersionCandidates(adapter, kind, scopeKey, accountId,
     current => current === normalizedOld || (isFolder && current.startsWith(normalizedOld + '/')));
@@ -116,7 +117,7 @@ async function _relocateMovedVersionHistory(provider, moves) {
   const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
   const auth = window.MeldexDropboxAuth;
   const currentAccountId = async () => (await auth?.getCurrentAccount?.(false))?.account_id || '';
-  const accountId = await currentAccountId();
+  const accountId = window.MeldexRuntimeAdapter?.isBrowserMode?.() ? '' : await currentAccountId();
   const groups = new Map();
   for (const { mapping, warnings, value } of moves) {
     await _runPostMutationStep(warnings, 'version-history', async () => {

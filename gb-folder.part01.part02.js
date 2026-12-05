@@ -916,16 +916,23 @@ document.addEventListener('keydown', function(e) {
 
 // ラッソ（矩形ドラッグ）選択
 let _lassoJustCompleted = false;
-{
-  const grid = document.getElementById('folder-grid');
+function _installFolderLasso(grid) {
+  let activePointer = null;
+  let folderAtStart = '';
+  const onSurface = run => event => {
+    const surface = _folderSurfaceOfTarget(grid);
+    if (surface === undefined) return;
+    _folderOnSurface(surface, () => run(event, surface));
+  };
   let _lassoActive = false, _lassoRect = null, _lassoStartX = 0, _lassoStartY = 0;
   let _lassoPreSelected = []; // ラッソ開始前の選択状態
   let _lassoMoved = false;
-  grid.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
+  grid.addEventListener('pointerdown', onSurface((e, surface) => {
+    if (e.button !== 0 || activePointer != null || e.pointerType === 'touch') return;
     // Empty-state/retry controls are actions, not blank-space lasso starts.
     // Pointer capture on the grid would retarget their click to the grid.
     if (e.target.closest('.fv-item, button, a, input, textarea, select, [role="button"], [contenteditable="true"]')) return;
+    _folderActivateSurface(surface);
     // 大きなフォルダの表示: ドラッグした範囲を位置で選ぶ（画面の外へスクロールした行・まだ取っていない行も入る）
     if (globalThis.MeldexFolderLarge?.active?.()) {
       const startedLarge = globalThis.MeldexFolderLarge.lassoBegin(e, grid, moved => {
@@ -937,6 +944,8 @@ let _lassoJustCompleted = false;
       return;
     }
     _lassoActive = true;
+    activePointer = e.pointerId;
+    folderAtStart = _folderPath;
     _lassoMoved = false;
     // Ctrl+ドラッグ: 既存選択を保持
     _lassoPreSelected = (e.ctrlKey || e.metaKey) ? [..._folderSelectedItems] : [];
@@ -944,14 +953,15 @@ let _lassoJustCompleted = false;
     _lassoStartX = e.clientX - gr.left + grid.scrollLeft;
     _lassoStartY = e.clientY - gr.top + grid.scrollTop;
     _lassoRect = document.createElement('div');
+    _lassoRect.className = 'fv-lasso';
     _lassoRect.style.cssText = 'position:absolute;border:1px solid var(--accent);background:color-mix(in srgb,var(--ui-selection-bg,var(--selection)) 15%,transparent);pointer-events:none;z-index:10;';
     grid.style.position = 'relative';
     grid.appendChild(_lassoRect);
     try { grid.setPointerCapture(e.pointerId); } catch {}
     e.preventDefault();
-  });
-  grid.addEventListener('pointermove', (e) => {
-    if (!_lassoActive || !_lassoRect) return;
+  }));
+  const moveLasso = onSurface(e => {
+    if (_folderPath !== folderAtStart) return;
     const gr = grid.getBoundingClientRect();
     const curX = e.clientX - gr.left + grid.scrollLeft;
     const curY = e.clientY - gr.top + grid.scrollTop;
@@ -975,10 +985,15 @@ let _lassoJustCompleted = false;
     });
     if (_folderSelectedItems.length > 1) showStatus(_folderSelectedItems.length + ' 件選択中');
   });
-  const _endLasso = () => {
-    if (!_lassoActive) return;
+  grid.addEventListener('pointermove', event => {
+    if (_lassoActive && _lassoRect && event.pointerId === activePointer) moveLasso(event);
+  });
+  const _endLasso = onSurface(e => {
+    if (!_lassoActive || e.pointerId !== activePointer) return;
+    activePointer = null;
     _lassoActive = false;
     if (_lassoRect) { _lassoRect.remove(); _lassoRect = null; }
+    if (_folderPath !== folderAtStart) return;
     _folderSelected = _folderSelectedItems[0] || null;
     _syncFolderCheckboxes();
     _updateFolderBulkBar();
@@ -993,9 +1008,10 @@ let _lassoJustCompleted = false;
       setTimeout(() => { _lassoJustCompleted = false; }, 0);
     }
     _lassoMoved = false;
-  };
+  });
   grid.addEventListener('pointerup', _endLasso);
   grid.addEventListener('pointercancel', _endLasso);
+  grid.addEventListener('lostpointercapture', _endLasso);
 }
 
 // Ctrl+ホイールでフォルダビューのズーム

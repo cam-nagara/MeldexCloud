@@ -2036,6 +2036,96 @@ async function deleteOutlinerTreeSelection() {
   }
 }
 
+function _outlinerAppendOpenSubmenu(menu, nodeData, nodeEl, activate) {
+  const isFolder = nodeData.type === 'folder';
+  const openType = typeof _normalizeOpenTypeForNav === 'function'
+    ? _normalizeOpenTypeForNav(nodeData.type)
+    : (nodeData.type === 'database' ? 'pivot' : (nodeData.type === 'scenario' ? 'scriptnote' : (nodeData.type || 'page')));
+  const openUrl = '/?open=' + encodeURIComponent(openType) + '&path=' + encodeURIComponent(nodeData.path) + '&label=' + encodeURIComponent(nodeData.name || '');
+  const canUseRightSidebar = typeof GBPaneBridge === 'undefined'
+    || typeof GBPaneBridge.canUseRightSidebarTools !== 'function'
+    || typeof GBPaneBridge.surfaceOf !== 'function'
+    || GBPaneBridge.canUseRightSidebarTools(GBPaneBridge.surfaceOf(nodeEl));
+  const openPanel = _outlinerCreateSubmenu('開く');
+  _outlinerAppendSubmenu(menu, '開く', 'folderOpen', openPanel);
+  _outlinerAppendMenuItem(openPanel, {
+    label: 'メインパネルで開く', icon: 'panelTop', action: () => {
+      closeTreeContextMenu();
+      return activate();
+    },
+  });
+  _outlinerAppendMenuItem(openPanel, {
+    label: '新しいタブで開く', icon: 'externalLink', action: () => {
+      closeTreeContextMenu();
+      _openInNewTab(nodeData.name || '', nodeData.path, openType);
+    },
+  });
+  if (canUseRightSidebar && typeof openLinkedPathInRightSidebar === 'function') {
+    _outlinerAppendMenuItem(openPanel, {
+      label: 'サブパネルで開く', icon: 'panelRight', action: () => {
+        closeTreeContextMenu();
+        openLinkedPathInRightSidebar(nodeData.path, nodeData.name, { linkType: nodeData.type, sourceEl: nodeEl });
+      },
+    });
+  }
+  if (typeof openLinkedPathStandalone === 'function'
+      && (typeof canOpenLinkedPathStandalone !== 'function' || canOpenLinkedPathStandalone(nodeData.path, nodeData.type))) {
+    _outlinerAppendMenuItem(openPanel, {
+      label: '単独アプリで開く', icon: 'appWindow', action: () => {
+        closeTreeContextMenu();
+        openLinkedPathStandalone(nodeData.path, nodeData.name, { linkType: nodeData.type });
+      },
+    });
+  }
+  _outlinerAppendMenuItem(openPanel, {
+    label: '新しいウィンドウで開く', icon: 'monitor', action: () => {
+      closeTreeContextMenu();
+      if (typeof _open_app_window_js === 'function') _open_app_window_js(openUrl);
+      else window.open(openUrl, '_blank', 'width=1200,height=800,menubar=no,toolbar=no,location=no');
+    },
+  });
+  if (!isFolder && typeof openNative === 'function') {
+    const needsExternalApp = !(typeof NATIVE_TYPES !== 'undefined' && NATIVE_TYPES.has(nodeData.type));
+    _outlinerAppendMenuItem(openPanel, {
+      label: 'アプリで開く', icon: needsExternalApp ? 'externalLink' : 'appWindow',
+      action: () => { closeTreeContextMenu(); openNative(nodeData.path); },
+    });
+  }
+  if (nodeData.type === 'image') {
+    _outlinerAppendMenuItem(openPanel, {
+      label: 'ビューワーで開く', icon: 'image', action: () => {
+        closeTreeContextMenu();
+        if (typeof openViewer === 'function') openViewer('/viewer?file=' + encodeURIComponent(nodeData.path));
+      },
+    });
+    if (typeof openImageInCanvas === 'function') {
+      _outlinerAppendMenuItem(openPanel, {
+        label: 'ボードで開く', icon: 'presentation', action: () => {
+          closeTreeContextMenu();
+          openImageInCanvas(nodeData);
+        },
+      });
+    }
+  }
+  if ((nodeData.type === 'scriptnote') || (typeof isScriptNotePath === 'function' && isScriptNotePath(nodeData.path))) {
+    _outlinerAppendMenuItem(openPanel, {
+      label: 'シナリオで開く', icon: 'fileText', action: () => {
+        closeTreeContextMenu();
+        if (typeof openScenarioInScriptNote === 'function' && openScenarioInScriptNote(nodeData.path, nodeData.name || '', { fromExplorer: true })) return;
+        showStatus('シナリオエディタを開けませんでした', true);
+      },
+    });
+  } else if (nodeData.type === 'scenario') {
+    _outlinerAppendMenuItem(openPanel, {
+      label: 'シナリオへ取り込んで開く', icon: 'fileText', action: () => {
+        closeTreeContextMenu();
+        if (typeof openScenarioInScriptNote === 'function' && openScenarioInScriptNote(nodeData.path, nodeData.name || '', { fromExplorer: true })) return;
+        showStatus('シナリオエディタを開けませんでした', true);
+      },
+    });
+  }
+}
+
 async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
   closeTreeContextMenu();
   const openSeq = ++_outlinerContextMenuOpenSeq;
@@ -2140,92 +2230,7 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
 
   // --- 開く系は利用頻度が高いため、上部の1つのサブメニューへ集約する ---
   if (!isMulti && nodeData.path && !nodeData._isRoot) {
-    const openType = typeof _normalizeOpenTypeForNav === 'function'
-      ? _normalizeOpenTypeForNav(nodeData.type)
-      : (nodeData.type === 'database' ? 'pivot' : (nodeData.type === 'scenario' ? 'scriptnote' : (nodeData.type || 'page')));
-    const openUrl = '/?open=' + encodeURIComponent(openType) + '&path=' + encodeURIComponent(nodeData.path) + '&label=' + encodeURIComponent(nodeData.name || '');
-    const canUseRightSidebar = typeof GBPaneBridge === 'undefined'
-      || typeof GBPaneBridge.canUseRightSidebarTools !== 'function'
-      || typeof GBPaneBridge.surfaceOf !== 'function'
-      || GBPaneBridge.canUseRightSidebarTools(GBPaneBridge.surfaceOf(nodeEl));
-    const openPanel = _outlinerCreateSubmenu('開く');
-    _outlinerAppendSubmenu(menu, '開く', 'folderOpen', openPanel);
-    _outlinerAppendMenuItem(openPanel, {
-      label: 'メインパネルで開く', icon: 'panelTop', action: () => {
-        closeTreeContextMenu();
-        window.GBOutlinerActivation?.activateNode(nodeEl);
-      },
-    });
-    _outlinerAppendMenuItem(openPanel, {
-      label: '新しいタブで開く', icon: 'externalLink', action: () => {
-        closeTreeContextMenu();
-        _openInNewTab(nodeData.name || '', nodeData.path, openType);
-      },
-    });
-    if (canUseRightSidebar && typeof openLinkedPathInRightSidebar === 'function') {
-      _outlinerAppendMenuItem(openPanel, {
-        label: 'サブパネルで開く', icon: 'panelRight', action: () => {
-          closeTreeContextMenu();
-          openLinkedPathInRightSidebar(nodeData.path, nodeData.name, { linkType: nodeData.type, sourceEl: nodeEl });
-        },
-      });
-    }
-    if (typeof openLinkedPathStandalone === 'function'
-        && (typeof canOpenLinkedPathStandalone !== 'function' || canOpenLinkedPathStandalone(nodeData.path, nodeData.type))) {
-      _outlinerAppendMenuItem(openPanel, {
-        label: '単独アプリで開く', icon: 'appWindow', action: () => {
-          closeTreeContextMenu();
-          openLinkedPathStandalone(nodeData.path, nodeData.name, { linkType: nodeData.type });
-        },
-      });
-    }
-    _outlinerAppendMenuItem(openPanel, {
-      label: '新しいウィンドウで開く', icon: 'monitor', action: () => {
-        closeTreeContextMenu();
-        if (typeof _open_app_window_js === 'function') _open_app_window_js(openUrl);
-        else window.open(openUrl, '_blank', 'width=1200,height=800,menubar=no,toolbar=no,location=no');
-      },
-    });
-    if (!isFolder && typeof openNative === 'function') {
-      const needsExternalApp = !(typeof NATIVE_TYPES !== 'undefined' && NATIVE_TYPES.has(nodeData.type));
-      addMenuItem('アプリで開く', () => {
-          closeTreeContextMenu();
-          openNative(nodeData.path);
-        }, null, needsExternalApp ? 'externalLink' : 'appWindow', openPanel);
-    }
-    if (nodeData.type === 'image') {
-      _outlinerAppendMenuItem(openPanel, {
-        label: 'ビューワーで開く', icon: 'image', action: () => {
-          closeTreeContextMenu();
-          if (typeof openViewer === 'function') openViewer('/viewer?file=' + encodeURIComponent(nodeData.path));
-        },
-      });
-      if (typeof openImageInCanvas === 'function') {
-        _outlinerAppendMenuItem(openPanel, {
-          label: 'ボードで開く', icon: 'presentation', action: () => {
-            closeTreeContextMenu();
-            openImageInCanvas(nodeData);
-          },
-        });
-      }
-    }
-    if ((nodeData.type === 'scriptnote') || (typeof isScriptNotePath === 'function' && isScriptNotePath(nodeData.path))) {
-      _outlinerAppendMenuItem(openPanel, {
-        label: 'シナリオで開く', icon: 'fileText', action: () => {
-          closeTreeContextMenu();
-          if (typeof openScenarioInScriptNote === 'function' && openScenarioInScriptNote(nodeData.path, nodeData.name || '', { fromExplorer: true })) return;
-          showStatus('シナリオエディタを開けませんでした', true);
-        },
-      });
-    } else if (nodeData.type === 'scenario') {
-      _outlinerAppendMenuItem(openPanel, {
-        label: 'シナリオへ取り込んで開く', icon: 'fileText', action: () => {
-          closeTreeContextMenu();
-          if (typeof openScenarioInScriptNote === 'function' && openScenarioInScriptNote(nodeData.path, nodeData.name || '', { fromExplorer: true })) return;
-          showStatus('シナリオエディタを開けませんでした', true);
-        },
-      });
-    }
+    _outlinerAppendOpenSubmenu(menu, nodeData, nodeEl, () => window.GBOutlinerActivation?.activateNode(nodeEl));
     addSep();
   }
 

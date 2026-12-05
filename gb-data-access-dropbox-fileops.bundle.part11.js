@@ -1,3 +1,62 @@
+            };
+          }
+          console.warn('[cloud-move] 後処理を予約できないため、移動の応答前に更新します。', marker.reason);
+          // The annotation update reads its own plan when none was prepared.
+          deferAftercare = false;
+        }
+        const canDeferReferences = !mappings && identityMatches && journalRecord?.intent?.alias_scope
+          && canDeferMoveReferences(sourcePath, source.kind) && supportsDeferredReferences && moveJournal?.updateIntent
+          && (source.kind !== 'directory' || await folderAllowsDeferredReferences(provider, effectiveDestPath));
+        // A folder alias is one ledger row and is published before success;
+        // the pre-move journal only resolves exact file paths.
+        const deferAliasPublication = canDeferReferences && source.kind === 'file' && typeof alias?.recordBatch === 'function'
+          && typeof alias?.resolveTarget === 'function';
+        const publishAlias = () => _runPostMutationStep(warnings, 'path-alias', async () => {
+          if (typeof alias?.record !== 'function') throw new Error('Cloud移動の旧パス互換台帳を利用できません');
+          await alias.record(provider, { ...mapping, providerId: providerId || sourceProviderId });
+        });
+        // The pre-move journal already gives current clients an identity-bound
+        // old path. Materialize the separate compatibility record later.
+        if (!mappings && !deferAliasPublication) await publishAlias();
+        if (!versionMoves) {
+        // Existing path-only records cannot be safely selected by the new
+        // path until they are rewritten. Keep this synchronous for the
+        // forward path; aliases remain the compatibility route for old-path
+        // reads during recovery and for provider-ID records.
+        await _runPostMutationStep(warnings, 'version-history', () =>
+          _relocateVersionHistory(provider, sourcePath, effectiveDestPath, source.kind === 'directory', { providerId }));
+        }
+        await _runPostMutationStep(warnings, 'csv-sidecars', () => (
+          _relocateCsvSidecars(provider, sourcePath, effectiveDestPath, source.kind === 'directory', false, { recovering: physicalAlreadyApplied && identityMatches })
+        ));
+        if (!mappings || typeof _rewriteStoredPathsBatchForProvider !== 'function') {
+          await _runPostMutationStep(warnings, 'stored-paths', () => (
+            typeof _rewriteStoredPathsForProvider === 'function'
+              ? _rewriteStoredPathsForProvider(provider, sourcePath, effectiveDestPath, source.kind === 'directory')
+              : Promise.resolve(_rewriteStoredPaths(sourcePath, effectiveDestPath, source.kind === 'directory'))
+          ));
+        }
+        const deferAssetTracking = !!assetMoves && !mapping.isFolder && /^id:[A-Za-z0-9_-]+$/.test(providerId);
+        // A folder or an unverified move keeps its ordering against file moves
+        // whose tag updates are still waiting for the shared write.
+        if (!deferAssetTracking) await flushAssetMoves();
+        await _runPathMutationHooksSafe(deferAssetTracking ? { ...pathEvent, deferAssetTracking } : pathEvent, warnings);
+        await _runPostMutationStep(warnings, 'annotations', () => _updateAnnotationsForPathMutation(provider, {
+          action: 'move', oldPath: sourcePath, newPath: effectiveDestPath,
+          isFolder: source.kind === 'directory', annotationPlan,
+        }));
+        let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
+        let pendingFollowUp = null;
+        if (canDeferReferences && !warnings.length) {
+          try {
+            const intent = {
+              ...journalRecord.intent, destination: effectiveDestPath, reference_rewrite_pending: true,
+              ...(deferAliasPublication ? { alias_publication_pending: true } : {}),
+            };
+            await moveJournal.updateIntent(provider, operationId, 'cloud-file-move', journalPayload, intent);
+            pendingFollowUp = pendingMoveFollowUp(intent);
+            referenceWorker.enqueue();
+          } catch (error) {
             console.warn('[cloud-move] 参照更新の予約を保存できません。移動の応答前に更新します。', error);
           }
         }
@@ -839,62 +898,3 @@
       const metaPath = trashPath + '._trash_meta.json';
       const source = await _resolveEntryHandle(provider, trashPath);
       const meta = await _readJsonSafe(provider, metaPath, {});
-      let originalPath = await _resolveValidatedTrashRestorePath(trashRoot, meta?.original_path || '');
-      const requireUnlocked = path => window.MeldexFileLockStore?.requireUnlocked?.(provider, path,
-        { action: 'restore', includeDescendants: source?.kind === 'directory' });
-      await requireUnlocked(originalPath);
-      if (meta.sheet_row_backup || meta.sheet_row_restored) {
-        const receipt = await internals._restoreTrashedSheetStoreEntry(provider, originalPath, meta);
-        await internals._completeSheetRowTrashRestore(provider, metaPath, meta, receipt);
-        const warnings = [];
-        // The metadata is the durable retry receipt. Remove the visible trash
-        // copy only after the row is safely restored; an uncertain write keeps it.
-        if (source) await _runPostMutationStep(warnings, 'trash-copy', () => _removeEntry(provider, trashPath));
-        return { ok: true, restored_path: originalPath, trash_root: trashRoot.path, ..._resultWarnings(warnings) };
-      }
-      if (!source) throw new Error(`ゴミ箱にありません: ${trashName}`);
-      if (await _pathExists(provider, originalPath)) {
-        // 同じ名前を黙って上書きも別名にもしない。利用者が選んだ扱い（スキップ／両方残す）だけを行う。
-        // 置き換えは、Dropbox では今ある方を回復できる形で退避できないので受け付けない。
-        const policy = String(body?.conflict_policy || '');
-        if (policy === 'skip') return { ok: true, skipped: true, conflict: true, trash_name: trashName };
-        if (policy !== 'keep_both') {
-          const conflict = new Error(`復元先に同じ名前の項目があります: ${originalPath}`);
-          conflict.status = 409; conflict.code = 'RESTORE_CONFLICT';
-          throw conflict;
-        }
-        const split = _splitNameAndExt(_basename(originalPath));
-        const baseDir = _dirname(originalPath);
-        const basePath = originalPath;
-        for (let counter = 2; await _pathExists(provider, originalPath); counter += 1) {
-          originalPath = _joinPath(baseDir, source.kind === 'directory'
-            ? `${_basename(basePath)} (${counter})` : `${split.stem} (${counter})${split.ext}`);
-        }
-        await requireUnlocked(originalPath);
-      }
-      await _moveEntry(provider, trashPath, originalPath);
-      const warnings = [];
-      const sidecarTrashPath = _normalizeFolderPath(meta?.csv_sidecar_trash_path || '');
-      if (sidecarTrashPath && await _pathExists(provider, sidecarTrashPath)) {
-        await _runPostMutationStep(warnings, 'csv-sidecar', async () => {
-          const sidecarPath = _csvMetadataPath(originalPath);
-          await _directoryHandle(provider, _dirname(sidecarPath), true);
-          await _moveEntry(provider, sidecarTrashPath, sidecarPath);
-          await _rewriteCsvSidecarSource(provider, sidecarPath, originalPath);
-        });
-      }
-      await _runPathMutationHooksSafe({
-        action: 'restore', oldPath: trashPath, newPath: originalPath,
-        isFolder: source.kind === 'directory',
-      }, warnings);
-      await _runPostMutationStep(warnings, 'trash-metadata', async () => {
-        if (await _pathExists(provider, metaPath)) await _removeEntry(provider, metaPath);
-      });
-      return { ok: true, restored_path: originalPath, trash_root: trashRoot.path, ..._resultWarnings(warnings) };
-    }
-
-    if (pathname === '/outliner/restore' && method === 'POST') {
-      return restoreOutlinerItem(await _requirePwaProvider('readwrite'), body);
-    }
-
-    if (pathname === '/outliner/restore-batch' && method === 'POST') {

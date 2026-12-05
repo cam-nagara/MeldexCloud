@@ -615,7 +615,8 @@ class VersionComponent extends ToolComponent {
       // PDFの注釈は「ファイル#page=N」を対象にするため、ページ指定を除いたファイルで比べる。
       const fileOf = value => String(value || '').replace(/#page=\d+$/i, '');
       const samePath = !!(target?.path && path && fileOf(target.path) === fileOf(path));
-      if (!samePath) {
+      const folderTypeChanged = (target?.type === 'folder') !== (vType === 'folder');
+      if (target?.path && (!samePath || folderTypeChanged)) {
         path = target?.path || path;
         vType = target?.type || vType;
       }

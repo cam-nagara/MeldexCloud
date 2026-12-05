@@ -1262,7 +1262,7 @@
       const folder = route === 'files/list_folder'
         ? { path: String(body?.path || '/') || '/', recursive: body?.recursive === true }
         : (_listingCursorFolders.get(String(body?.cursor || '')) || { path: '（場所の分からない続き）', recursive: false });
-      if (payload?.cursor && payload.has_more) {
+      if (payload?.cursor) {
         _listingCursorFolders.set(String(payload.cursor), folder);
         while (_listingCursorFolders.size > 300) _listingCursorFolders.delete(_listingCursorFolders.keys().next().value);
       }

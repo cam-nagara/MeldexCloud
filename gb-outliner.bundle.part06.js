@@ -1,3 +1,24 @@
+  if (!confirmation) {
+    _clearOutlinerDeletePending(targetPaths);
+    const failed = targets.map(item => ({ ...item, error: '参照の確認に失敗したため削除を中止しました' }));
+    await _runOutlinerDeleteHistoryRefresh(options.refresh, 'failure', { failed, failedPaths: targetPaths });
+    historyReservation?.cancel();
+    return { targets, requestedTargets, succeeded: [], skipped: [], failed, failedCount: targets.length, deletedCount: 0, deletedPaths: [], trashNames: [], trashRefs: [] };
+  }
+  // 確認が済むまでは、未保存のエディタやタブの参照を保つ（塊ごとに削除する時は、塊の確認が済んでから外す）。
+  if (!deleteInChunks && typeof purgeAppPathReferences === 'function') purgeAppPathReferences(targetPaths);
+
+  const results = await (deleteInChunks ? _deleteOutlinerTargetsInChunks : _deleteOutlinerTargetsSequentially)(targets, {
+    ...(deleteInChunks ? {} : { confirmation }),
+    onSuccess: (item, response) => {
+      if (typeof options.onItemDeleted === 'function') options.onItemDeleted(item, response);
+    },
+    onFailure: (item, reason) => {
+      if (typeof options.onItemDeleteFailed === 'function') options.onItemDeleteFailed(item, reason);
+    },
+  });
+  const succeeded = [];
+  const skipped = [];
   const failed = [];
   results.forEach((result, index) => {
     const trashRef = result.status === 'fulfilled' ? _outlinerTrashRefFromResponse(result.value) : null;
@@ -877,24 +898,3 @@ function _pushCreatedOutlinerItemsHistory(createdItems, label, scope, options = 
 }
 
 async function _deleteCopiedOutlinerItems(targets) {
-  const warning = typeof MeldexDeleteImpactWarning !== 'undefined' ? MeldexDeleteImpactWarning : null;
-  if (targets.length > OUTLINER_DELETE_BATCH_CHUNK && warning?.authorizeReversibleDelete) {
-    return _deleteOutlinerTargetsInChunks(targets, { silentError: true });
-  }
-  const confirmation = warning?.authorizeReversibleDelete
-    ? await warning.authorizeReversibleDelete(targets) : { confirmed: true, operation: 'trash' };
-  if (!confirmation) throw new Error('参照の確認ができなかったため取り消しを中止しました');
-  return _deleteOutlinerTargetsSequentially(targets, { confirmation, silentError: true });
-}
-
-function _outlinerReportBatchResult(result, verbDone, failMessage) {
-  const reason = result.failed ? _outlinerFailureReason(result.error) : '';
-  const suffix = reason ? `：${reason}` : '';
-  if (!result.failed) {
-    showStatus(`${result.ok}件を${verbDone}`);
-  } else if (!result.ok) {
-    showStatus(`${failMessage}${suffix}`, true);
-  } else {
-    showStatus(`${result.ok}件を${verbDone}。${result.failed}件は失敗しました${suffix}`, true);
-  }
-}

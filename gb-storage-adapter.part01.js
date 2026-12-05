@@ -739,9 +739,12 @@
           modified: entry.modified,
           modifiedMs: _jsonDate(entry.modified),
         }, entry.providerId, entry);
-      const entries = await this.provider.listEntries(this.path, typeof options.onFirstPage === 'function' ? {
-        onFirstPage: (rows, isCurrent) => options.onFirstPage(rows.map(entry => [entry.name, toHandle(entry)]), isCurrent),
-      } : undefined);
+      const entries = await this.provider.listEntries(this.path, {
+        skipMissingGuard: options.skipMissingGuard,
+        ...(typeof options.onFirstPage === 'function' ? {
+          onFirstPage: (rows, isCurrent) => options.onFirstPage(rows.map(entry => [entry.name, toHandle(entry)]), isCurrent),
+        } : {}),
+      });
       for (const entry of entries) yield [entry.name, toHandle(entry)];
     }
 
@@ -1620,6 +1623,8 @@
       const start = () => this._rpc('files/list_folder', {
         path: location.path,
         recursive,
+        // Cold recursive catalogs can span tens of thousands of entries.
+        ...(recursive ? { limit: 2000 } : {}),
         include_deleted: true,
         include_has_explicit_shared_members: false,
         include_mounted_folders: true,
@@ -2082,7 +2087,7 @@
           ...accessMeta,
         };
       }).sort((a, b) => a.name.localeCompare(b.name, 'ja', { sensitivity: 'base' }));
-      let snapshot = await this._readFolderEntries(location, before || displayed, undefined, false, Infinity, true);
+      let snapshot = await this._readFolderEntries(location, before || displayed, undefined, false, Infinity, true, { priority: 3 });
       if (!isViewCurrent()) throw new Error('Dropboxの一覧更新対象が変更されました');
       if (snapshotKey && snapshot.cursor) {
         const savedSnapshot = { cursor: snapshot.cursor, entries: snapshot.entries, touched: snapshot.touched };
@@ -2459,7 +2464,7 @@
           ? listed : await this._rpc('files/get_metadata', {
             path: location.path, include_deleted: false, include_has_explicit_shared_members: false,
           // 画像・動画の get_metadata は応答そのものが存在・権限・版を示すので、先に親フォルダを一覧し直さない。
-          }, documentFile ? { ...location, freshMissingCheck: true } : { ...location, skipMissingGuard: true, ..._queueOptions(queueOptions) }));
+          }, { ...location, skipMissingGuard: true, ..._queueOptions(queueOptions) }));
         if (this._mediaScope !== scope) throw new Error('画像の取得中にDropboxの保存先が変更されました');
         if (!observedMeta && meta !== listed) this._rememberMeta(normalized, meta);
         if (!meta || (!observedMeta && meta['.tag'] !== 'file')) throw new Error(`ファイルが見つかりません: ${normalized}`);
@@ -2502,6 +2507,24 @@
       const key = new URL('./__meldex_note_revisit__/' + [...new Uint8Array(digest)]
         .map(value => value.toString(16).padStart(2, '0')).join(''), document.baseURI).href;
       return { cache: await caches.open(noteRevisitCacheName), key };
+    }
+
+    listedBrowseFile(path, handle) {
+      const normalized = _normalizeRelativePath(path);
+      const meta = this._metaCache.get(normalized);
+      const checked = this._metaCheckedAt.get(normalized);
+      const scope = this._folderListingScope;
+      const generation = this._folderSnapshotGeneration;
+      const location = this._dropboxLocation(normalized);
+      const locationKey = JSON.stringify(location);
+      if (!scope || !handle?.providerId || !handle?.revision
+          || meta?.id !== handle.providerId || meta.rev !== handle.revision
+          || checked?.location !== locationKey || Date.now() - checked.at >= 30000) return null;
+      const isCurrent = () => generation === this._folderSnapshotGeneration && scope === this._folderListingScope
+        && JSON.stringify(this._dropboxLocation(normalized)) === locationKey
+        && this._metaCache.get(normalized)?.id === meta.id && this._metaCache.get(normalized)?.rev === meta.rev;
+      return { path: normalized, providerId: meta.id, revision: meta.rev,
+        cacheScope: JSON.stringify([scope, location.namespaceKind, location.path]), isCurrent };
     }
 
     async readBytesSnapshot(relativePath, { revisit = false, includeIdentity = false, skipMissingGuard = false, listedRow = null, priority, signal } = {}) {

@@ -1,3 +1,25 @@
+              if (!uncertain) await _abortCloudFileEdit(fastHistory);
+              throw fastError;
+            }
+          }
+          if (!fallbackToSnapshot) {
+            const etag = await _fileEtag(provider, filePath, null, fastWriteMeta);
+            rememberSavedRevContent(etag, fastCandidate);
+            const historySyncPending = await _commitCloudFileEdit(fastHistory, etag);
+            return {
+              ok: true,
+              ...await _fileIdentityAndRevision(provider, filePath, null, etag, fastWriteMeta, fastCandidate),
+              ..._savedNoteMetadata(filePath, fastCandidate),
+              ...(body?.include_saved_content ? { saved_content: fastCandidate } : {}),
+              history_recorded: !historySyncPending,
+              history_sync_pending: historySyncPending,
+            };
+          }
+        }
+      }
+      const resolveFile = typeof _resolveFileEntryHandle === 'function' ? _resolveFileEntryHandle : _resolveEntryHandle;
+      const entry = await resolveFile(provider, filePath);
+      if (!entry && skipIfMissing) return { ok: true, skipped: true, missing: true, etag: '' };
       if (entry?.kind === 'directory') throw new Error(`フォルダはファイルとして保存できません: ${filePath}`);
       if ((createOnly && entry) || (expectedEtag && !entry)) {
         _throwEtagConflict(filePath, expectedEtag, entry ? await _fileEtag(provider, filePath, entry) : '');
@@ -876,25 +898,3 @@
       let cachedTitleSourceText = null;
       // タイトル＝ファイル名（デスクトップ版の /api/outliner/rename と同じ規則）。
       // 使えない文字は置き換えたファイル名にし、元の表記は表示タイトルに残す。
-      let titleOnly = false;
-      let newName = '';
-      let displayName = '';
-      let keepDisplayTitle = false;
-      if (titleHelper && ['page','board','database','calendar','scenario','scriptnote','timer','form-app'].includes(body?.type)) {
-        displayName = titleHelper.validate(body?.new_name);
-        const currentStem = source.kind === 'directory' ? _basename(oldPath) : _splitNameAndExt(_basename(oldPath)).stem;
-        const fileName = titleHelper.storageName(displayName);
-        titleOnly = body?.title_only === true || fileName === currentStem;
-        newName = titleOnly ? displayName : fileName;
-        if (!titleOnly) {
-          const existingTitlePath = source.kind === 'directory' ? _joinPath(oldPath,_basename(oldPath)+'.md') : oldPath;
-          let hadDisplayTitle = false;
-          if (source.kind !== 'directory') {
-            titleSnapshot = await _readFileSnapshot(provider, oldPath, source, { includeIdentity: true });
-            cachedTitleSourceText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(titleSnapshot.bytes);
-            hadDisplayTitle = !!titleHelper.read(cachedTitleSourceText.replace(/^\uFEFF/, ''), existingTitlePath);
-          } else if (await _pathExists(provider,existingTitlePath)) {
-            cachedTitleSourceText = await provider.readText(existingTitlePath);
-            hadDisplayTitle = !!titleHelper.read(cachedTitleSourceText,existingTitlePath);
-          }
-          keepDisplayTitle = hadDisplayTitle || displayName !== fileName;

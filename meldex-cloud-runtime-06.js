@@ -24475,7 +24475,8 @@ class VersionComponent extends ToolComponent {
       // PDFの注釈は「ファイル#page=N」を対象にするため、ページ指定を除いたファイルで比べる。
       const fileOf = value => String(value || '').replace(/#page=\d+$/i, '');
       const samePath = !!(target?.path && path && fileOf(target.path) === fileOf(path));
-      if (!samePath) {
+      const folderTypeChanged = (target?.type === 'folder') !== (vType === 'folder');
+      if (target?.path && (!samePath || folderTypeChanged)) {
         path = target?.path || path;
         vType = target?.type || vType;
       }
@@ -82517,9 +82518,14 @@ function _getCurrentVersionTarget() {
   }
   if (editor) return { path: editor.path, type: ['database', 'calendar'].includes(editor.kind) ? 'db' : editor.kind === 'folder' ? 'folder' : 'file' };
   let path = '', type = 'file';
-  const activeTab = (typeof GBTabs !== 'undefined' && typeof GBLayout !== 'undefined')
+  let activeTab = (typeof GBTabs !== 'undefined' && typeof GBLayout !== 'undefined')
     ? GBTabs.getActiveTab(GBLayout.activePane)
     : null;
+  if (activeTab?.type === 'version') {
+    const mainPane = globalThis.GBPaneDefaultLayout?.resolveMainPaneId?.({ contentOnly: true });
+    if (mainPane) activeTab = GBTabs.getActiveTab(mainPane);
+  }
+  if (activeTab?.type === 'folder') return { path: activeTab.path || '', type: 'folder' };
   if (activeTab?.type === 'scriptnote') {
     const component = typeof getComponentInstance === 'function' ? getComponentInstance(activeTab.id) : null;
     return { path: component?.state?.scenarioPath || activeTab.state?.scenarioPath || activeTab.path || '', type: 'file' };
@@ -264350,11 +264356,8 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
   };
   const progress = window.MeldexImportProgress;
   const progressToken = progress?.beginOperation?.('ファイルを移動中', items.length, { delayMs: 0, kind: 'file-move' });
-  // 移動が進まない時に原因を探れるよう、通信の状況を処理パネルへ出し、遅かった時・失敗した時は
-  // 調査用の記録を詳しい結果に載せる（0/1件のまま何分も止まって見えた、2026-12-03）
-  const moveTrace = window.MeldexIntakeTrace?.begin?.('ファイルの移動', {
-    onLive: hint => progress?.updateOperation?.(ok + failures.length, `ファイルを移動中（${hint}）`, progressToken),
-  });
+  // 通信の調査記録は完了時の詳細に添える。処理中の見出しには表示しない。
+  const moveTrace = window.MeldexIntakeTrace?.begin?.('ファイルの移動');
   const pendingPaths = items.filter(source => source.sourceSurface !== 'sheet-image' && _folderIsDirectChildOfCurrent(source.path))
     .map(source => _folderMembershipKey(source.path));
   const pendingSelection = _folderSelectedItems.map(item => item.path);
@@ -268688,16 +268691,23 @@ document.addEventListener('keydown', function(e) {
 
 // ラッソ（矩形ドラッグ）選択
 let _lassoJustCompleted = false;
-{
-  const grid = document.getElementById('folder-grid');
+function _installFolderLasso(grid) {
+  let activePointer = null;
+  let folderAtStart = '';
+  const onSurface = run => event => {
+    const surface = _folderSurfaceOfTarget(grid);
+    if (surface === undefined) return;
+    _folderOnSurface(surface, () => run(event, surface));
+  };
   let _lassoActive = false, _lassoRect = null, _lassoStartX = 0, _lassoStartY = 0;
   let _lassoPreSelected = []; // ラッソ開始前の選択状態
   let _lassoMoved = false;
-  grid.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
+  grid.addEventListener('pointerdown', onSurface((e, surface) => {
+    if (e.button !== 0 || activePointer != null || e.pointerType === 'touch') return;
     // Empty-state/retry controls are actions, not blank-space lasso starts.
     // Pointer capture on the grid would retarget their click to the grid.
     if (e.target.closest('.fv-item, button, a, input, textarea, select, [role="button"], [contenteditable="true"]')) return;
+    _folderActivateSurface(surface);
     // 大きなフォルダの表示: ドラッグした範囲を位置で選ぶ（画面の外へスクロールした行・まだ取っていない行も入る）
     if (globalThis.MeldexFolderLarge?.active?.()) {
       const startedLarge = globalThis.MeldexFolderLarge.lassoBegin(e, grid, moved => {
@@ -268709,6 +268719,8 @@ let _lassoJustCompleted = false;
       return;
     }
     _lassoActive = true;
+    activePointer = e.pointerId;
+    folderAtStart = _folderPath;
     _lassoMoved = false;
     // Ctrl+ドラッグ: 既存選択を保持
     _lassoPreSelected = (e.ctrlKey || e.metaKey) ? [..._folderSelectedItems] : [];
@@ -268716,14 +268728,15 @@ let _lassoJustCompleted = false;
     _lassoStartX = e.clientX - gr.left + grid.scrollLeft;
     _lassoStartY = e.clientY - gr.top + grid.scrollTop;
     _lassoRect = document.createElement('div');
+    _lassoRect.className = 'fv-lasso';
     _lassoRect.style.cssText = 'position:absolute;border:1px solid var(--accent);background:color-mix(in srgb,var(--ui-selection-bg,var(--selection)) 15%,transparent);pointer-events:none;z-index:10;';
     grid.style.position = 'relative';
     grid.appendChild(_lassoRect);
     try { grid.setPointerCapture(e.pointerId); } catch {}
     e.preventDefault();
-  });
-  grid.addEventListener('pointermove', (e) => {
-    if (!_lassoActive || !_lassoRect) return;
+  }));
+  const moveLasso = onSurface(e => {
+    if (_folderPath !== folderAtStart) return;
     const gr = grid.getBoundingClientRect();
     const curX = e.clientX - gr.left + grid.scrollLeft;
     const curY = e.clientY - gr.top + grid.scrollTop;
@@ -268747,10 +268760,15 @@ let _lassoJustCompleted = false;
     });
     if (_folderSelectedItems.length > 1) showStatus(_folderSelectedItems.length + ' 件選択中');
   });
-  const _endLasso = () => {
-    if (!_lassoActive) return;
+  grid.addEventListener('pointermove', event => {
+    if (_lassoActive && _lassoRect && event.pointerId === activePointer) moveLasso(event);
+  });
+  const _endLasso = onSurface(e => {
+    if (!_lassoActive || e.pointerId !== activePointer) return;
+    activePointer = null;
     _lassoActive = false;
     if (_lassoRect) { _lassoRect.remove(); _lassoRect = null; }
+    if (_folderPath !== folderAtStart) return;
     _folderSelected = _folderSelectedItems[0] || null;
     _syncFolderCheckboxes();
     _updateFolderBulkBar();
@@ -268765,9 +268783,10 @@ let _lassoJustCompleted = false;
       setTimeout(() => { _lassoJustCompleted = false; }, 0);
     }
     _lassoMoved = false;
-  };
+  });
   grid.addEventListener('pointerup', _endLasso);
   grid.addEventListener('pointercancel', _endLasso);
+  grid.addEventListener('lostpointercapture', _endLasso);
 }
 
 // Ctrl+ホイールでフォルダビューのズーム
@@ -271117,6 +271136,7 @@ function _folderExportItems(item) {
 function _installFolderGridInteractions(container) {
   if (!container || container.dataset.folderInteractionsBound === '1') return;
   container.dataset.folderInteractionsBound = '1';
+  _installFolderLasso(container);
   container.tabIndex = 0;
   container.addEventListener('pointerdown', event => {
     if (event.button === 0 && !event.target.closest?.('button, a, input, textarea, select, [contenteditable]')) {
@@ -279032,6 +279052,7 @@ if (typeof window !== 'undefined') {
   var TREE_SCOPE_SELECTOR = '#outliner-tree, #body-home, #body-workspaces';
 
   function _isInTreeScope(target) {
+    if (target?.id === 'tree-scroll-container') return true;
     if (target && typeof target.closest === 'function' && target.closest(TREE_SCOPE_SELECTOR)) return true;
     var section = target && typeof target.closest === 'function' ? target.closest('.sidebar-section') : null;
     if (!section) return false;
@@ -281867,6 +281888,7 @@ function createTreeNodeFromBrowse(item, rootPath) {
         const loadToken = {};
         childrenDiv._outlinerLoadToken = loadToken;
         let warmItems = [];
+        let previewList;
         try {
           if (currentIsForm) {
             const children = Array.isArray(item.children) ? item.children : [];
@@ -281891,7 +281913,26 @@ function createTreeNodeFromBrowse(item, rootPath) {
             const pagedChildren = await _outlinerLoadPagedFolderChildren(childrenDiv, item, div, rootPath, apiSort, sortCfg.order, { detail: needsClientSort && sortCfg.sort !== 'manual' });
             if (pagedChildren === true) warmItems = [];
             else {
-            const children = pagedChildren?.items || await apiFetch('/browse?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + sortCfg.order + rootParam + sourceParam + detailParam + '&all_files=true&form_hierarchy=true');
+            const cloud = window.MeldexRuntimeAdapter?.isDropboxMode?.();
+            const onBrowsePreview = items => {
+              if (!childrenDiv.isConnected || childrenDiv._outlinerLoadToken !== loadToken
+                  || childrenDiv.classList.contains('collapsed') || !items.length) return;
+              previewList?.remove();
+              previewList = document.createElement('div');
+              previewList.className = 'outliner-browse-preview';
+              // Interim labels are deliberately not selectable tree rows.
+              previewList.inert = true;
+              for (const item of items) {
+                if (typeof isOutlinerDeletePendingPath === 'function' && isOutlinerDeletePendingPath(item.path)) continue;
+                const label = document.createElement('div');
+                label.textContent = item.name;
+                previewList.appendChild(label);
+              }
+              childrenDiv.prepend(previewList);
+            };
+            const children = pagedChildren?.items || await apiFetch('/browse?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + sortCfg.order + rootParam + sourceParam + detailParam + '&all_files=true&form_hierarchy=true'
+              + (cloud ? '&tree_preview=true' : ''), cloud ? { foreground: true, onBrowsePreview } : undefined);
+            previewList?.remove();
             const childList = Array.isArray(children) ? children : (Array.isArray(children?.items) ? children.items : []);
             let visibleChildren = childList.filter(child => !(typeof isOutlinerDeletePendingPath === 'function' && isOutlinerDeletePendingPath(child?.path)));
             registerFileTypes(visibleChildren);
@@ -281980,6 +282021,7 @@ function createTreeNodeFromBrowse(item, rootPath) {
           clearTimeout(spinnerTimer);
           delete childrenDiv.dataset.loading;
           spinner.remove();
+          previewList?.remove();
         }
       }
     } else {
@@ -285233,6 +285275,96 @@ async function deleteOutlinerTreeSelection() {
   }
 }
 
+function _outlinerAppendOpenSubmenu(menu, nodeData, nodeEl, activate) {
+  const isFolder = nodeData.type === 'folder';
+  const openType = typeof _normalizeOpenTypeForNav === 'function'
+    ? _normalizeOpenTypeForNav(nodeData.type)
+    : (nodeData.type === 'database' ? 'pivot' : (nodeData.type === 'scenario' ? 'scriptnote' : (nodeData.type || 'page')));
+  const openUrl = '/?open=' + encodeURIComponent(openType) + '&path=' + encodeURIComponent(nodeData.path) + '&label=' + encodeURIComponent(nodeData.name || '');
+  const canUseRightSidebar = typeof GBPaneBridge === 'undefined'
+    || typeof GBPaneBridge.canUseRightSidebarTools !== 'function'
+    || typeof GBPaneBridge.surfaceOf !== 'function'
+    || GBPaneBridge.canUseRightSidebarTools(GBPaneBridge.surfaceOf(nodeEl));
+  const openPanel = _outlinerCreateSubmenu('開く');
+  _outlinerAppendSubmenu(menu, '開く', 'folderOpen', openPanel);
+  _outlinerAppendMenuItem(openPanel, {
+    label: 'メインパネルで開く', icon: 'panelTop', action: () => {
+      closeTreeContextMenu();
+      return activate();
+    },
+  });
+  _outlinerAppendMenuItem(openPanel, {
+    label: '新しいタブで開く', icon: 'externalLink', action: () => {
+      closeTreeContextMenu();
+      _openInNewTab(nodeData.name || '', nodeData.path, openType);
+    },
+  });
+  if (canUseRightSidebar && typeof openLinkedPathInRightSidebar === 'function') {
+    _outlinerAppendMenuItem(openPanel, {
+      label: 'サブパネルで開く', icon: 'panelRight', action: () => {
+        closeTreeContextMenu();
+        openLinkedPathInRightSidebar(nodeData.path, nodeData.name, { linkType: nodeData.type, sourceEl: nodeEl });
+      },
+    });
+  }
+  if (typeof openLinkedPathStandalone === 'function'
+      && (typeof canOpenLinkedPathStandalone !== 'function' || canOpenLinkedPathStandalone(nodeData.path, nodeData.type))) {
+    _outlinerAppendMenuItem(openPanel, {
+      label: '単独アプリで開く', icon: 'appWindow', action: () => {
+        closeTreeContextMenu();
+        openLinkedPathStandalone(nodeData.path, nodeData.name, { linkType: nodeData.type });
+      },
+    });
+  }
+  _outlinerAppendMenuItem(openPanel, {
+    label: '新しいウィンドウで開く', icon: 'monitor', action: () => {
+      closeTreeContextMenu();
+      if (typeof _open_app_window_js === 'function') _open_app_window_js(openUrl);
+      else window.open(openUrl, '_blank', 'width=1200,height=800,menubar=no,toolbar=no,location=no');
+    },
+  });
+  if (!isFolder && typeof openNative === 'function') {
+    const needsExternalApp = !(typeof NATIVE_TYPES !== 'undefined' && NATIVE_TYPES.has(nodeData.type));
+    _outlinerAppendMenuItem(openPanel, {
+      label: 'アプリで開く', icon: needsExternalApp ? 'externalLink' : 'appWindow',
+      action: () => { closeTreeContextMenu(); openNative(nodeData.path); },
+    });
+  }
+  if (nodeData.type === 'image') {
+    _outlinerAppendMenuItem(openPanel, {
+      label: 'ビューワーで開く', icon: 'image', action: () => {
+        closeTreeContextMenu();
+        if (typeof openViewer === 'function') openViewer('/viewer?file=' + encodeURIComponent(nodeData.path));
+      },
+    });
+    if (typeof openImageInCanvas === 'function') {
+      _outlinerAppendMenuItem(openPanel, {
+        label: 'ボードで開く', icon: 'presentation', action: () => {
+          closeTreeContextMenu();
+          openImageInCanvas(nodeData);
+        },
+      });
+    }
+  }
+  if ((nodeData.type === 'scriptnote') || (typeof isScriptNotePath === 'function' && isScriptNotePath(nodeData.path))) {
+    _outlinerAppendMenuItem(openPanel, {
+      label: 'シナリオで開く', icon: 'fileText', action: () => {
+        closeTreeContextMenu();
+        if (typeof openScenarioInScriptNote === 'function' && openScenarioInScriptNote(nodeData.path, nodeData.name || '', { fromExplorer: true })) return;
+        showStatus('シナリオエディタを開けませんでした', true);
+      },
+    });
+  } else if (nodeData.type === 'scenario') {
+    _outlinerAppendMenuItem(openPanel, {
+      label: 'シナリオへ取り込んで開く', icon: 'fileText', action: () => {
+        closeTreeContextMenu();
+        if (typeof openScenarioInScriptNote === 'function' && openScenarioInScriptNote(nodeData.path, nodeData.name || '', { fromExplorer: true })) return;
+        showStatus('シナリオエディタを開けませんでした', true);
+      },
+    });
+  }
+}
+
 async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
   closeTreeContextMenu();
   const openSeq = ++_outlinerContextMenuOpenSeq;
@@ -285337,92 +285469,7 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
 
   // --- 開く系は利用頻度が高いため、上部の1つのサブメニューへ集約する ---
   if (!isMulti && nodeData.path && !nodeData._isRoot) {
-    const openType = typeof _normalizeOpenTypeForNav === 'function'
-      ? _normalizeOpenTypeForNav(nodeData.type)
-      : (nodeData.type === 'database' ? 'pivot' : (nodeData.type === 'scenario' ? 'scriptnote' : (nodeData.type || 'page')));
-    const openUrl = '/?open=' + encodeURIComponent(openType) + '&path=' + encodeURIComponent(nodeData.path) + '&label=' + encodeURIComponent(nodeData.name || '');
-    const canUseRightSidebar = typeof GBPaneBridge === 'undefined'
-      || typeof GBPaneBridge.canUseRightSidebarTools !== 'function'
-      || typeof GBPaneBridge.surfaceOf !== 'function'
-      || GBPaneBridge.canUseRightSidebarTools(GBPaneBridge.surfaceOf(nodeEl));
-    const openPanel = _outlinerCreateSubmenu('開く');
-    _outlinerAppendSubmenu(menu, '開く', 'folderOpen', openPanel);
-    _outlinerAppendMenuItem(openPanel, {
-      label: 'メインパネルで開く', icon: 'panelTop', action: () => {
-        closeTreeContextMenu();
-        window.GBOutlinerActivation?.activateNode(nodeEl);
-      },
-    });
-    _outlinerAppendMenuItem(openPanel, {
-      label: '新しいタブで開く', icon: 'externalLink', action: () => {
-        closeTreeContextMenu();
-        _openInNewTab(nodeData.name || '', nodeData.path, openType);
-      },
-    });
-    if (canUseRightSidebar && typeof openLinkedPathInRightSidebar === 'function') {
-      _outlinerAppendMenuItem(openPanel, {
-        label: 'サブパネルで開く', icon: 'panelRight', action: () => {
-          closeTreeContextMenu();
-          openLinkedPathInRightSidebar(nodeData.path, nodeData.name, { linkType: nodeData.type, sourceEl: nodeEl });
-        },
-      });
-    }
-    if (typeof openLinkedPathStandalone === 'function'
-        && (typeof canOpenLinkedPathStandalone !== 'function' || canOpenLinkedPathStandalone(nodeData.path, nodeData.type))) {
-      _outlinerAppendMenuItem(openPanel, {
-        label: '単独アプリで開く', icon: 'appWindow', action: () => {
-          closeTreeContextMenu();
-          openLinkedPathStandalone(nodeData.path, nodeData.name, { linkType: nodeData.type });
-        },
-      });
-    }
-    _outlinerAppendMenuItem(openPanel, {
-      label: '新しいウィンドウで開く', icon: 'monitor', action: () => {
-        closeTreeContextMenu();
-        if (typeof _open_app_window_js === 'function') _open_app_window_js(openUrl);
-        else window.open(openUrl, '_blank', 'width=1200,height=800,menubar=no,toolbar=no,location=no');
-      },
-    });
-    if (!isFolder && typeof openNative === 'function') {
-      const needsExternalApp = !(typeof NATIVE_TYPES !== 'undefined' && NATIVE_TYPES.has(nodeData.type));
-      addMenuItem('アプリで開く', () => {
-          closeTreeContextMenu();
-          openNative(nodeData.path);
-        }, null, needsExternalApp ? 'externalLink' : 'appWindow', openPanel);
-    }
-    if (nodeData.type === 'image') {
-      _outlinerAppendMenuItem(openPanel, {
-        label: 'ビューワーで開く', icon: 'image', action: () => {
-          closeTreeContextMenu();
-          if (typeof openViewer === 'function') openViewer('/viewer?file=' + encodeURIComponent(nodeData.path));
-        },
-      });
-      if (typeof openImageInCanvas === 'function') {
-        _outlinerAppendMenuItem(openPanel, {
-          label: 'ボードで開く', icon: 'presentation', action: () => {
-            closeTreeContextMenu();
-            openImageInCanvas(nodeData);
-          },
-        });
-      }
-    }
-    if ((nodeData.type === 'scriptnote') || (typeof isScriptNotePath === 'function' && isScriptNotePath(nodeData.path))) {
-      _outlinerAppendMenuItem(openPanel, {
-        label: 'シナリオで開く', icon: 'fileText', action: () => {
-          closeTreeContextMenu();
-          if (typeof openScenarioInScriptNote === 'function' && openScenarioInScriptNote(nodeData.path, nodeData.name || '', { fromExplorer: true })) return;
-          showStatus('シナリオエディタを開けませんでした', true);
-        },
-      });
-    } else if (nodeData.type === 'scenario') {
-      _outlinerAppendMenuItem(openPanel, {
-        label: 'シナリオへ取り込んで開く', icon: 'fileText', action: () => {
-          closeTreeContextMenu();
-          if (typeof openScenarioInScriptNote === 'function' && openScenarioInScriptNote(nodeData.path, nodeData.name || '', { fromExplorer: true })) return;
-          showStatus('シナリオエディタを開けませんでした', true);
-        },
-      });
-    }
+    _outlinerAppendOpenSubmenu(menu, nodeData, nodeEl, () => window.GBOutlinerActivation?.activateNode(nodeEl));
     addSep();
   }
 
@@ -287370,7 +287417,7 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
     }
     // gb-outliner-input.js 未読込時のフォールバック（読み込み順に依存しないための保険）
     if (target?.closest?.('.tree-hover-btn, .tree-toggle, .tree-node-row, .sidebar-section-header, .fav-item, input, textarea, button, select, [contenteditable="true"]')) return false;
-    if (target?.closest?.('#outliner-tree, #body-home, #body-workspaces')) return true;
+    if (target === scroller || target?.closest?.('#outliner-tree, #body-home, #body-workspaces')) return true;
     const section = target?.closest?.('.sidebar-section');
     if (section?.id === 'section-workspaces') return true;
     return section?.id === 'section-roots' || section?.id === 'section-home';
@@ -287445,8 +287492,8 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
     updateSelection(_outlinerLassoRectForEvent(event));
   };
 
-  const endLasso = () => {
-    if (!tracking && !active) return;
+  const endLasso = event => {
+    if ((!tracking && !active) || event.pointerId !== pointerId) return;
     const wasActive = active;
     active = false;
     tracking = false;
@@ -287469,11 +287516,13 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
   };
 
   function addDocumentPointerEndHandlers() {
+    document.addEventListener('pointermove', moveLasso, true);
     document.addEventListener('pointerup', endLasso, true);
     document.addEventListener('pointercancel', endLasso, true);
   }
 
   function removeDocumentPointerEndHandlers() {
+    document.removeEventListener('pointermove', moveLasso, true);
     document.removeEventListener('pointerup', endLasso, true);
     document.removeEventListener('pointercancel', endLasso, true);
   }
@@ -287501,8 +287550,8 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
     startClientY = e.clientY;
   });
 
-  scroller.addEventListener('pointermove', (e) => {
-    if (!tracking) return;
+  function moveLasso(e) {
+    if (!tracking || e.pointerId !== pointerId) return;
     const distance = Math.max(Math.abs(e.clientX - startClientX), Math.abs(e.clientY - startClientY));
     if (!active && distance < LASSO_DRAG_THRESHOLD) return;
     beginLasso(e);
@@ -287514,9 +287563,7 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
     box.style.height = height + 'px';
     updateSelection(rect);
     e.preventDefault();
-  });
-  scroller.addEventListener('pointerup', endLasso);
-  scroller.addEventListener('pointercancel', endLasso);
+  }
 })();
 
 async function _uploadOutlinerDroppedFile(file, parentPath) {
@@ -289034,51 +289081,31 @@ function _showFavoriteItemMenu(event, node, isFavFolder) {
   if (!node) return;
   event?.preventDefault?.();
   event?.stopPropagation?.();
-  document.querySelectorAll('.gb-context-menu').forEach(menu => menu.remove());
+  closeTreeContextMenu();
   const menu = document.createElement('div');
   menu.className = 'gb-context-menu';
-  const closeMenu = () => menu.remove();
-  const addItem = (label, fn, icon, danger) => {
-    const item = document.createElement('div');
-    item.className = 'gb-context-menu-item';
-    if (danger) item.classList.add('danger');
-    if (icon && typeof lucide === 'function') {
-      item.innerHTML = '<span style="margin-right:6px;opacity:0.7;">' + lucide(icon, 14) + '</span>' + esc(label);
-    } else {
-      item.textContent = label;
-    }
-    item.addEventListener('click', async () => {
-      closeMenu();
-      await fn();
-    });
-    menu.appendChild(item);
-  };
+  menu.setAttribute('role', 'menu');
+  const sourceEl = event?.target?.closest?.('.fav-item') || event?.currentTarget;
   if (!isFavFolder) {
-    addItem('開く', () => _openStoredOutlinerItem(node, { fromExplorer: true }), 'folderOpen');
-    addItem('お気に入りを外す', () => removeFromFavorites(node.path), 'starOff');
-  } else {
-    // 取り消し・やり直し・ヒストリーで戻せるので確認を出さない（app/AGENTS.md）。以前は戻せるのに
-    // 「中身は失われます」と確認していた（2026-11-22 M-014 フォルダツリー網羅テスト）。
-    addItem('フォルダを削除', () => {
-      removeFavFolder(node.path);
-      if (typeof showStatus === 'function') showStatus('「' + node.name + '」フォルダを削除しました（Undoで戻せます）');
-    }, 'trash2', true);
-  }
-  document.body.appendChild(menu);
-  const z = parseFloat(document.documentElement.style.zoom) || 1;
-  const x = Number.isFinite(event?.clientX) ? event.clientX / z : 24;
-  const y = Number.isFinite(event?.clientY) ? event.clientY / z : 64;
-  menu.style.left = x + 'px';
-  menu.style.top = y + 'px';
-  if (typeof clampPopupToViewport === 'function') clampPopupToViewport(menu);
-  setTimeout(() => {
-    document.addEventListener('pointerdown', function closer(e) {
-      if (!menu.contains(e.target)) {
-        closeMenu();
-        document.removeEventListener('pointerdown', closer);
-      }
+    _outlinerAppendOpenSubmenu(menu, node, sourceEl, () => _openStoredOutlinerItem(node, { fromExplorer: true }));
+    _outlinerAppendMenuItem(menu, {
+      label: 'お気に入りを外す', icon: 'starOff',
+      action: () => { closeTreeContextMenu(); return removeFromFavorites(node.path); },
     });
-  }, 0);
+  } else {
+    _outlinerAppendMenuItem(menu, {
+      label: 'フォルダを削除', icon: 'trash2', danger: true,
+      action: () => {
+        closeTreeContextMenu();
+        removeFavFolder(node.path);
+        if (typeof showStatus === 'function') showStatus('「' + node.name + '」フォルダを削除しました（Undoで戻せます）');
+      },
+    });
+  }
+  const z = _getZoom();
+  menu.style.left = (Number.isFinite(event?.clientX) ? event.clientX / z : 24) + 'px';
+  menu.style.top = (Number.isFinite(event?.clientY) ? event.clientY / z : 64) + 'px';
+  _outlinerPlaceContextMenu(menu);
 }
 
 function _createFavoriteMoreButton(node, isFavFolder) {
@@ -297871,7 +297898,9 @@ const GBPaneBridge = (() => {
     // 注釈の保存点を開いて保存した直後に「ファイルの版」の表示へ切り替わっていた（2026-11-24）。
     // PDFの注釈は「ファイル#page=N」を対象にするため、ページ指定を除いたファイルで比べる。
     const fileOf = value => String(value || '').replace(/#page=\d+$/i, '');
-    if (newPath === curPath || fileOf(newPath) === fileOf(curPath)) return false;
+    const samePath = fileOf(newPath) === fileOf(curPath);
+    const folderTypeChanged = (newType === 'folder') !== (curType === 'folder');
+    if (samePath && !folderTypeChanged) return false;
     tab.label = _versionFollowLabel(newPath);
     tab.path = newPath;
     tab.state = { ...(tab.state || {}), versionType: newType, versionPath: newPath, versionFollow: true };
