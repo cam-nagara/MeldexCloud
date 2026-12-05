@@ -33,7 +33,10 @@
       adapter = await resolver.resolveTypedAdapterForProvider(provider, kind);
     }
     const expectedAccountId = String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
-    const record = await adapter.load(kind, documentId, expectedAccountId ? { expectedAccountId } : undefined);
+    const loadOptions = options.queueControl
+      ? { expectedAccountId: expectedAccountId || undefined, fresh: true, queueControl: options.queueControl }
+      : expectedAccountId ? { expectedAccountId } : undefined;
+    const record = await adapter.load(kind, documentId, loadOptions);
     return { adapter, kind, record, found: !!record, expectedAccountId };
   }
 
@@ -139,7 +142,15 @@
     // 管理領域を明示指定された読取で接続中ルートの旧署名を混ぜると誤検証になる
     // ため、フォールバックは接続中スコープの読取に限定する。
     if (options.skipLegacyFallback) return null;
-    return _readJsonSafe(provider, _joinPath(SIGNATURE_DIR, _normalizeScope(scope) + '.json'), null);
+    const path = _joinPath(SIGNATURE_DIR, _normalizeScope(scope) + '.json');
+    if (options.queueControl && typeof provider.readText === 'function') {
+      try {
+        return JSON.parse(await provider.readText(path, { queueControl: options.queueControl, skipMissingGuard: true }));
+      } catch {
+        return null;
+      }
+    }
+    return _readJsonSafe(provider, path, null);
   }
 
   async function sign(provider, scope, payload, meta = {}) {

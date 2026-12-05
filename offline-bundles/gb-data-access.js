@@ -429,6 +429,7 @@
       const record = session && Object.prototype.hasOwnProperty.call(session, 'record') ? session.record
         : await adapter.load(kind, documentId, session ? {
           expectedAccountId: session.expectedAccountId, prepareMoveJournal: session.prepareMoveJournal,
+          priority: session.priority,
         } : undefined);
       if (session) {
         const current = await window.MeldexDropboxAuth?.getCurrentAccount?.(false);
@@ -471,7 +472,7 @@
       let lastError = null;
       for (let attempt = 0; attempt < retries; attempt += 1) {
         const current = session && Object.prototype.hasOwnProperty.call(session, 'record') ? session.record
-          : await adapter.load(kind, documentId, session ? { expectedAccountId: session.expectedAccountId } : undefined);
+          : await adapter.load(kind, documentId, session ? { expectedAccountId: session.expectedAccountId, priority: session.priority } : undefined);
         const payload = current?.payload || null;
         const next = await updater(payload);
         if (next === payload) return current;
@@ -479,6 +480,7 @@
           const saved = await adapter.save(kind, documentId, next, {
             expectedRevision: current?.revision ?? null,
             baseRecord: current,
+            priority: session?.priority,
             ...(session ? { expectedAccountId: session.expectedAccountId, reuseLoadedBaseWithExpectedAccount: true } : {}),
             // この保存の流れで「まだ無い」と確かめた記録は、保存直前に読み直さない（新規作成の競合は保存が検出する）
             ...(session && current == null && Object.prototype.hasOwnProperty.call(session, 'record') ? { baseRecordMissing: true } : {}),
@@ -1045,20 +1047,24 @@
   // フォルダの一覧（1回）から手元で名前を決め、決めた1つだけを確かめる。以前は元の名前の確認・
   // フォルダの確認・一覧・候補の確認と通信が5回続き、取り込みのたびに1〜2秒待たされていた（2026-12-03）。
   // ロックの確認と保存の両方が同じ名前を求めるので共通にする。
-  async function _uploadDirNames(provider, targetDir) {
+  async function _uploadDirNames(provider, targetDir, options) {
     const normalized = _normalizeFolderPath(targetDir);
     // 一覧だけで足りる保存先では、フォルダの有無の確認（通信1回）を挟まず直接一覧する
     const rows = normalized && typeof provider?.listEntries === 'function'
-      ? await provider.listEntries(normalized)
+      ? await provider.listEntries(normalized, options)
       : await _listDirectoryEntries(provider, targetDir);
     return (Array.isArray(rows) ? rows : []).map(entry => String(entry?.name || '').toLowerCase());
   }
 
-  async function _uniqueUploadName(provider, targetDir, fileName, reserved = null) {
+  async function _uniqueUploadName(provider, targetDir, fileName, reserved = null, options = null) {
     const split = _splitNameAndExt(fileName);
     const taken = new Set();
+    let listed = false;
     try {
-      for (const name of await _uploadDirNames(provider, targetDir)) taken.add(name);
+      const listingOptions = options?.createOnly && options.priority != null
+        ? { skipMissingGuard: true, priority: options.priority } : undefined;
+      for (const name of await _uploadDirNames(provider, targetDir, listingOptions)) taken.add(name);
+      listed = true;
     } catch (error) {
       // フォルダがまだ無ければ、どの名前も空いている（確認は下の1回で行う）
       if (!/not_found|見つかりません|NotFound/i.test(String(error?.name || '') + String(error?.message || ''))) {
@@ -1067,11 +1073,17 @@
     }
     let candidate = fileName;
     let counter = 1;
+    const DropboxProvider = _storage()?.DropboxStorageProvider;
+    // Dropbox metadata answers for either kind of entry. The directory/file
+    // handle lookup can re-list the parent to confirm each absent name.
+    const exists = DropboxProvider && provider instanceof DropboxProvider
+      ? async path => Boolean(await provider.getMetadata(path, { skipMissingGuard: true, priority: options?.priority }))
+      : path => _pathExists(provider, path);
     for (let attempt = 0; attempt <= 12; attempt += 1) {
       const path = _joinPath(targetDir, candidate);
       const reservation = path.toLowerCase();
       if (!taken.has(candidate.toLowerCase()) && !reserved?.has(reservation)
-          && !await _pathExists(provider, path) && !reserved?.has(reservation)) {
+          && ((options?.createOnly && listed) || !await exists(path)) && !reserved?.has(reservation)) {
         reserved?.add(reservation);
         return candidate;
       }

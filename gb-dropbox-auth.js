@@ -44,10 +44,12 @@
   }
   // M-028: 待ち列の優先度。小さいほど先に送る。表示中の画像・動画 > 表示範囲のサムネイル > 先読み > 裏の処理。
   // 指定のない要求は従来どおり THUMBNAIL と同じ順位で、その中では画像以外（管理用ファイル・シート）を先にする。
-  const API_PRIORITY = Object.freeze({ VISIBLE: 0, THUMBNAIL: 1, PREFETCH: 2, BACKGROUND: 3 });
+  const API_PRIORITY = Object.freeze({ SAVE: -1, VISIBLE: 0, THUMBNAIL: 1, PREFETCH: 2, BACKGROUND: 3 });
   // 表示中の要求だけは、他の要求が枠を埋めていても1本ぶん追加の枠で送る（大きいダウンロードに塞がれない）。
   const API_SLOTS = 4;
   const API_MEDIA_SLOTS = 2;
+  // Explicit saves can check the destination and recoverable write state together.
+  const API_SAVE_SLOTS = 2;
   const LARGE_DOWNLOAD_BYTES = 8 * 1024 * 1024;
   let _apiSeq = 0;
   function _queuePriority(item) {
@@ -74,8 +76,10 @@
       }
       let best = null;
       for (const item of _apiQueue) {
-        const urgent = _queuePriority(item) <= API_PRIORITY.VISIBLE;
-        if (_apiActive >= API_SLOTS + (urgent ? 1 : 0)) continue;
+        const priority = _queuePriority(item);
+        const urgent = priority <= API_PRIORITY.VISIBLE;
+        const saveSlots = priority === API_PRIORITY.SAVE ? API_SAVE_SLOTS : 0;
+        if (_apiActive >= API_SLOTS + (urgent ? 1 : 0) + saveSlots) continue;
         if (item.media && _mediaActive >= API_MEDIA_SLOTS + (urgent ? 1 : 0)) continue;
         if (!best || _queueBefore(item, best)) best = item;
       }

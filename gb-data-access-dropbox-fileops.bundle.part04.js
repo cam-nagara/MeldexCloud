@@ -1,3 +1,28 @@
+}
+
+async function _migrateAnnotationStoredRecord(provider, adapter, docId) {
+  const contract = window.MeldexSystemStorage;
+  const boundary = adapter?.describe?.().boundary;
+  if (!boundary) throw new Error('アノテートのDropbox adapter boundaryを確認できません');
+  return _annotationTargetResolver().migrateRecord({
+    provider, adapter, boundary, kind: contract.SystemStorageKind.ANNOTATIONS,
+    documentId: docId, operationId: `annotation-lazy-migrate:${docId}`,
+  });
+}
+
+function _annotationPath(id) {
+  return _joinPath(ANNOTATION_DIR, _safeId(id, 'annotation id') + '.json');
+}
+
+function _annotationJsonField(value, fallback) {
+  const parsed = _jsonMaybeParse(value, null);
+  if (parsed && typeof parsed === 'object') return parsed;
+  if (value && typeof value !== 'string') return value;
+  return fallback;
+}
+
+function _annotationFlag(value) {
+  if (value === true || value === 1 || value === '1') return 1;
   if (String(value || '').toLowerCase() === 'true') return 1;
   return 0;
 }
@@ -873,28 +898,3 @@ async function _editRecordIntegrity(provider, adapter, record) {
     }
   }
   return result || { ok: false, status: 'pending-owner-signature' };
-}
-
-// 所有者の保存のたびに行っていた「署名待ちの記録への自動署名」を、保存を待たせない形で
-// 続ける。対象は新しい順に数件、同じファイルにつき一定間隔まで。
-const _backgroundSignedAt = new Map();
-const BACKGROUND_SIGN_INTERVAL_MS = 10 * 60 * 1000;
-const BACKGROUND_SIGN_RECORD_LIMIT = 10;
-
-function _signPendingEditRecordsInBackground(provider, adapter, path, records) {
-  if (!_isSharedHistoryOwner() || !records?.length) return;
-  const last = _backgroundSignedAt.get(path) || 0;
-  if (Date.now() - last < BACKGROUND_SIGN_INTERVAL_MS) return;
-  if (_backgroundSignedAt.size >= 500) _backgroundSignedAt.clear();
-  _backgroundSignedAt.set(path, Date.now());
-  const targets = records.slice(0, BACKGROUND_SIGN_RECORD_LIMIT);
-  (async () => {
-    for (const row of targets) {
-      await _editRecordIntegrity(provider, adapter, row).catch(() => null);
-    }
-  })().catch(() => {});
-}
-
-async function _listSharedEditRecords(provider, path, recursive, options = {}) {
-  const normalized = _normalizeFolderPath(path);
-  await _awaitPendingEditFinalizations(options.skipIntegrity && !recursive ? {provider, path:normalized} : undefined);

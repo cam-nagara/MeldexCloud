@@ -250,16 +250,27 @@
     return cleaned;
   }
 
-  async function _readLegacyRawStoreData(provider) {
+  async function _readLegacyRawStoreData(provider, queueControl) {
+    const DropboxProvider = window.MeldexStorageAdapter?.DropboxStorageProvider;
+    if (queueControl && DropboxProvider && provider instanceof DropboxProvider) {
+      try {
+        const meta = await provider.getMetadata(STORE_PATH, { skipMissingGuard: true, queueControl });
+        if (!meta) return { data: { entries: [] }, found: false, revision: null };
+        const text = await provider.readText(STORE_PATH, { skipMissingGuard: true, queueControl });
+        return { data: JSON.parse(text), found: true, revision: null };
+      } catch {
+        return { data: { entries: [] }, found: false, revision: null, loadFailed: true };
+      }
+    }
     const exists = await _pathExists(provider, STORE_PATH).catch(() => false);
     if (!exists) return { data: { entries: [] }, found: false, revision: null };
     return { data: await _readJsonSafe(provider, STORE_PATH, { entries: [] }), found: true, revision: null };
   }
 
-  async function _readRawStoreData(provider, scope) {
+  async function _readRawStoreData(provider, scope, queueControl) {
     if (scope) {
       try {
-        const record = await scope.adapter.load(window.MeldexSystemStorage.SystemStorageKind.EDIT_LOCKS, STORE_DOCUMENT_ID);
+        const record = await scope.adapter.load(window.MeldexSystemStorage.SystemStorageKind.EDIT_LOCKS, STORE_DOCUMENT_ID, { fresh: !!queueControl, queueControl });
         if (record) return { data: record.payload, found: true, revision: record.revision ?? null };
       } catch {
         // 「読めなかった」は「無かった」と区別する(loadFailed)。空ストア扱いの
@@ -269,14 +280,14 @@
         if (!scope.isConnectedRootScope) {
           return { data: { entries: [] }, found: false, revision: null, loadFailed: true };
         }
-        const legacy = await _readLegacyRawStoreData(provider);
+        const legacy = await _readLegacyRawStoreData(provider, queueControl);
         return { ...legacy, loadFailed: true };
       }
       // 新ストア未作成。旧パス(_meldex/file_locks.json)は接続中ルート配下に
       // しか存在しないため、別スコープ(共有ソース等)の読取へは混ぜない。
       if (!scope.isConnectedRootScope) return { data: { entries: [] }, found: false, revision: null };
     }
-    return _readLegacyRawStoreData(provider);
+    return _readLegacyRawStoreData(provider, queueControl);
   }
 
   // 検証済みの編集ロック台帳キャッシュ（2026-12-03 M-034 段階1: 操作ごとのDropbox問い合わせを0回化）。
@@ -370,7 +381,7 @@
     return _verifiedStoreCache.get(_storeCacheKey(provider, scope)) || null;
   }
 
-  async function _readStore(provider, scope, { remember = true } = {}) {
+  async function _readStore(provider, scope, { remember = true, queueControl } = {}) {
     const generation = _lockStoreGeneration;
     const key = _storeCacheKey(provider, scope);
     const publish = store => {
@@ -379,7 +390,7 @@
       }
       return store;
     };
-    const { data, found, revision, loadFailed } = await _readRawStoreData(provider, scope);
+    const { data, found, revision, loadFailed } = await _readRawStoreData(provider, scope, queueControl);
     if (!found) {
       const missingStore = {
         entries: [],
@@ -397,8 +408,8 @@
     const entries = (Array.isArray(data?.entries) ? data.entries : []).map(_cleanEntry).filter(Boolean);
     const payload = { entries, updated_at: String(data?.updated_at || '') };
     const verifyOptions = scope
-      ? { managementAdapter: scope.adapter, skipLegacyFallback: !scope.isConnectedRootScope }
-      : undefined;
+      ? { managementAdapter: scope.adapter, skipLegacyFallback: !scope.isConnectedRootScope, queueControl }
+      : { queueControl };
     const verification = await window.MeldexKnowledgeSignature?.verify?.(provider, SIGNATURE_SCOPE, payload, verifyOptions).catch(err => ({ ok: false, error: err?.message || String(err) }));
     const loadedStore = {
       ...payload,
@@ -411,24 +422,31 @@
     return publish(loadedStore);
   }
 
-  async function _readVerifiedStore(provider, scope) {
+  async function _readVerifiedStore(provider, scope, priority) {
     const key = _storeCacheKey(provider, scope);
     const cached = _verifiedStoreCache.get(key);
     if (cached) return cached;
-    if (_verifiedStoreInflight.has(key)) return _verifiedStoreInflight.get(key);
+    const auth = window.MeldexDropboxAuth;
+    const inflight = _verifiedStoreInflight.get(key);
+    if (inflight) {
+      // The first writer may join an ordinary startup read of the same ledger.
+      auth?.promoteQueued?.(inflight.queueControl, priority);
+      return inflight.promise;
+    }
     const generation = _lockStoreGeneration;
-    const pending = _readStore(provider, scope, { remember: false }).then(store => {
+    const queueControl = { priority: priority ?? auth?.API_PRIORITY?.THUMBNAIL ?? 1 };
+    const pending = _readStore(provider, scope, { remember: false, queueControl }).then(store => {
       if (key !== _storeCacheKey(provider, scope)) return { entries: [], loadFailed: true };
       if (generation !== _lockStoreGeneration) {
-        if (_verifiedStoreInflight.get(key) === pending) _verifiedStoreInflight.delete(key);
-        return _readVerifiedStore(provider, scope);
+        if (_verifiedStoreInflight.get(key)?.promise === pending) _verifiedStoreInflight.delete(key);
+        return _readVerifiedStore(provider, scope, queueControl.priority);
       }
       _rememberVerifiedStore(provider, scope, store);
       return store;
     }).finally(() => {
-      if (_verifiedStoreInflight.get(key) === pending) _verifiedStoreInflight.delete(key);
+      if (_verifiedStoreInflight.get(key)?.promise === pending) _verifiedStoreInflight.delete(key);
     });
-    _verifiedStoreInflight.set(key, pending);
+    _verifiedStoreInflight.set(key, { promise: pending, queueControl });
     return pending;
   }
 
@@ -507,14 +525,14 @@
   // スコープを解決できない場合(台帳破損等)も読取は継続する(旧パスのみ)。
   // 書込側は _assertStoreVerifiedForWrite / スコープ解決の例外で従来どおり
   // 安全側(拒否)に倒れる。
-  async function _readStoreForTarget(provider, path, storeReads = null) {
+  async function _readStoreForTarget(provider, path, storeReads = null, priority) {
     let scope = null;
     try {
       scope = await _scopeForPath(provider, path);
     } catch {
       scope = null;
     }
-    if (!storeReads) return { scope, store: await _readVerifiedStore(provider, scope) };
+    if (!storeReads) return { scope, store: await _readVerifiedStore(provider, scope, priority) };
     const key = scope ? String(scope.scopeKey || '') : '';
     if (!key && scope) return { scope, store: await _readVerifiedStore(provider, scope) };
     if (!storeReads.has(key)) storeReads.set(key, _readVerifiedStore(provider, scope));
@@ -648,10 +666,10 @@
     }
   }
 
-  async function _scopeHasAnyLocks(provider, targetPath, storeReads = null) {
+  async function _scopeHasAnyLocks(provider, targetPath, storeReads = null, priority) {
     const localTarget = _normalizeFolderPath(targetPath || '');
     if (localTarget && _isSystemExcluded(localTarget)) return false;
-    const { store } = await _readStoreForTarget(provider, localTarget, storeReads);
+    const { store } = await _readStoreForTarget(provider, localTarget, storeReads, priority);
     _assertStoreReadableAndVerified(store, localTarget || '/');
     return Array.isArray(store.entries) && store.entries.length > 0;
   }
@@ -686,22 +704,6 @@
     if (!match) return '';
     const originalName = `${match[1]}${match[2] || ''}`.trim();
     return originalName ? _joinPath(_dirname(normalized), originalName) : '';
-  }
-
-  // ボード・ノートへの貼り付けは保存側（/upload-file）で Meldexファイル へ置く。確認も同じ場所で行う
-  // （以前はボードのフォルダを一覧して、実際の保存先とは別の場所のロックを確かめていた、2026-12-03）。
-  const EMBEDDED_UPLOAD_SOURCES = new Set([
-    'note-drop', 'note-paste', 'note-standalone-drop',
-    'board-drop', 'board-background', 'board-image-link', 'callout-icon',
-  ]);
-
-  async function _uploadTargetPath(provider, url, body) {
-    const targetDir = EMBEDDED_UPLOAD_SOURCES.has(String(body?.source || '')) ? 'Meldexファイル'
-      : _normalizeFolderPath(url.searchParams.get('path') || body?.dir || '');
-    const rawName = String(body?.filename || body?.name || 'file').split(/[\\/]/).pop();
-    const fileName = _validateItemName(rawName || 'file', 'filename');
-    // 保存側と同じ決め方（一覧1回＋決めた名前だけ確認）。1件ずつの問い合わせで取り込みが終わらなかった（2026-12-03）。
-    return _joinPath(targetDir, await internals._uniqueUploadName(provider, targetDir, fileName));
   }
 
   async function _guardRename(provider, body) {
@@ -820,7 +822,6 @@
     if (method === 'GET') return;
     const guardedPaths = new Set([
       '/file',
-      '/upload-file',
       '/cloud/conflict-resolve',
       '/outliner/add',
       '/outliner/rename',
@@ -840,12 +841,6 @@
     const storeReads = new Map();
     if (pathname === '/file' && (method === 'PUT' || method === 'POST')) {
       await requireUnlocked(provider, url.searchParams.get('path') || '', { action: 'write', storeReads });
-    } else if (pathname === '/upload-file' && method === 'POST') {
-      const targetDir = EMBEDDED_UPLOAD_SOURCES.has(String(body?.source || ''))
-        ? 'Meldexファイル'
-        : _normalizeFolderPath(url.searchParams.get('path') || body?.dir || '');
-      if (!await _scopeHasAnyLocks(provider, targetDir, storeReads)) return;
-      await requireUnlocked(provider, await _uploadTargetPath(provider, url, body || {}), { action: 'upload', storeReads });
     } else if (pathname === '/cloud/conflict-resolve' && method === 'POST') {
       await _guardConflictResolve(provider, body || {}, storeReads);
     } else if (pathname === '/outliner/add' && method === 'POST') {
@@ -1166,6 +1161,7 @@
     list,
     check,
     requireUnlocked,
+    verifyUploadLockScope: (provider, path, priority) => _scopeHasAnyLocks(provider, path, null, priority),
     setLock,
     unlock,
     acquireSystemLock,

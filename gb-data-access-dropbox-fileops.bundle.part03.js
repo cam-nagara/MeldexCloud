@@ -1,3 +1,28 @@
+    finishResponse: _moveTransportFinishResponse,
+    definitiveStatus: _moveTransportDefinitiveStatus,
+    clear: _moveTransportClear,
+  });
+
+  window.MeldexCloudCopyOperationJournal = Object.freeze({
+    withFlight: _withCloudCopyFlight,
+    scope: _cloudJournalScope,
+    load: _loadCloudCopyOperation,
+    find: _findCloudCopyOperation,
+    findMoveAliasIntents: _findCloudMoveAliasIntents,
+    listPrepared: _listPreparedCloudCopyOperations,
+    listMoveReferenceBatch: _listCloudMoveReferenceBatch,
+    listCompleted: _listCompletedCloudCopyOperations,
+    snapshot: _listCloudCopyOperationsSnapshot,
+    prepare: _prepareCloudCopyOperation,
+    updateIntent: _updateCloudCopyIntent,
+    pendingDeferredMovePaths: _pendingDeferredMovePaths,
+    pendingFolderAliasRows: _pendingFolderAliasRows,
+    notePendingMove: _notePendingMove,
+    // Read the move journal into a caller-owned CAS session while other
+    // pre-move checks run; the following prepare writes without a re-read.
+    prefetch: (provider, operation, writeSession) => _readCloudCopyJournal(provider, operation, writeSession),
+    updateIntentsBatch: _updateCloudCopyIntentsBatch,
+    complete: _completeCloudCopyOperation,
     prepareBatch: _prepareCloudCopyOperationsBatch,
     completeBatch: _completeCloudCopyOperationsBatch,
     fail: _failCloudCopyOperation,
@@ -873,28 +898,3 @@ function _annotationTargetResolver() {
   const resolver = window.MeldexCloudAnnotationTargetResolver;
   if (!resolver) throw new Error('gb-cloud-annotation-target-resolver.js が読み込まれていません');
   return resolver;
-}
-
-async function _migrateAnnotationStoredRecord(provider, adapter, docId) {
-  const contract = window.MeldexSystemStorage;
-  const boundary = adapter?.describe?.().boundary;
-  if (!boundary) throw new Error('アノテートのDropbox adapter boundaryを確認できません');
-  return _annotationTargetResolver().migrateRecord({
-    provider, adapter, boundary, kind: contract.SystemStorageKind.ANNOTATIONS,
-    documentId: docId, operationId: `annotation-lazy-migrate:${docId}`,
-  });
-}
-
-function _annotationPath(id) {
-  return _joinPath(ANNOTATION_DIR, _safeId(id, 'annotation id') + '.json');
-}
-
-function _annotationJsonField(value, fallback) {
-  const parsed = _jsonMaybeParse(value, null);
-  if (parsed && typeof parsed === 'object') return parsed;
-  if (value && typeof value !== 'string') return value;
-  return fallback;
-}
-
-function _annotationFlag(value) {
-  if (value === true || value === 1 || value === '1') return 1;

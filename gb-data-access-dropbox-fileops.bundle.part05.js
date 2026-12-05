@@ -1,3 +1,28 @@
+}
+
+// 所有者の保存のたびに行っていた「署名待ちの記録への自動署名」を、保存を待たせない形で
+// 続ける。対象は新しい順に数件、同じファイルにつき一定間隔まで。
+const _backgroundSignedAt = new Map();
+const BACKGROUND_SIGN_INTERVAL_MS = 10 * 60 * 1000;
+const BACKGROUND_SIGN_RECORD_LIMIT = 10;
+
+function _signPendingEditRecordsInBackground(provider, adapter, path, records) {
+  if (!_isSharedHistoryOwner() || !records?.length) return;
+  const last = _backgroundSignedAt.get(path) || 0;
+  if (Date.now() - last < BACKGROUND_SIGN_INTERVAL_MS) return;
+  if (_backgroundSignedAt.size >= 500) _backgroundSignedAt.clear();
+  _backgroundSignedAt.set(path, Date.now());
+  const targets = records.slice(0, BACKGROUND_SIGN_RECORD_LIMIT);
+  (async () => {
+    for (const row of targets) {
+      await _editRecordIntegrity(provider, adapter, row).catch(() => null);
+    }
+  })().catch(() => {});
+}
+
+async function _listSharedEditRecords(provider, path, recursive, options = {}) {
+  const normalized = _normalizeFolderPath(path);
+  await _awaitPendingEditFinalizations(options.skipIntegrity && !recursive ? {provider, path:normalized} : undefined);
   const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
   const adapter = await _managementAdapterForProvider(provider, kind, normalized);
   const records = options.records || await adapter.listDocuments(kind,
@@ -873,28 +898,3 @@ function _fileVersionInfoFromName(name) {
     auto: !!match[1],
     label: match[5] || '',
     created: `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}T${time.slice(0, 2)}:${time.slice(2, 4)}:${time.slice(4, 6)}.${match[4]}`,
-  };
-}
-
-function _versionLabelFromName(path, name) {
-  return _fileVersionInfoFromName(name).label || '';
-}
-
-function _versionCreatedFromName(name) {
-  return _fileVersionInfoFromName(name).created || '';
-}
-
-async function _listEntriesSafe(provider, dir) {
-  try {
-    return await _listDirectoryEntries(provider, dir);
-  } catch {
-    return [];
-  }
-}
-
-async function _fileVersionSubject(provider, path) {
-  if (typeof provider.readBytesIdentityFresh !== 'function' || typeof provider.statPathFresh !== 'function') return null;
-  const stat = await provider.statPathFresh(path, { skipMissingGuard: true });
-  if (stat?.kind !== 'file') return '';
-  return String(stat.meta?.id || '');
-}

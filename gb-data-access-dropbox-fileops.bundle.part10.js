@@ -1,3 +1,73 @@
+            executed.set(item.operationId, { ok: false, error: row?.error || new Error('一括コピーに失敗しました') });
+            return;
+          }
+          const ownership = _providerObjectRevision(row.metadata || null);
+          if (item.kind === 'directory') {
+            const proof = await _cloudFolderIdentityProof(provider, item.destPath, null, ownership);
+            const publishedImageMeta = new Map();
+            for (const entry of proof.manifest || []) {
+              if (entry.kind !== 'directory' && entry.meta && /\.(?:apng|jpe?g|png|webp)$/i.test(entry.path)) {
+                publishedImageMeta.set(entry.path, entry.meta);
+              }
+            }
+            executed.set(item.operationId, {
+              ok: true, ownership, manifest_digest: proof.manifest_digest,
+              publishedImageMeta, manifestEntries: proof.manifest,
+            });
+          } else {
+            executed.set(item.operationId, {
+              ok: true, ownership, manifest_digest: '',
+              publishedImageMeta: row.metadata ? new Map([[item.destPath, row.metadata]]) : null,
+            });
+          }
+        }));
+      }
+      let nextTx = 0;
+      const txWorker = async () => {
+        while (nextTx < transactionItems.length) {
+          const item = transactionItems[nextTx++];
+          if (item.earlyError) {
+            executed.set(item.operationId, { ok: false, error: item.earlyError });
+            continue;
+          }
+          try {
+            const tx = await _copyPathWithIdentityTransaction(provider, item.sourcePath, item.destPath, item.kind, {});
+            executed.set(item.operationId, {
+              ok: true,
+              ownership: tx.ownership,
+              manifest_digest: tx.manifest_digest || '',
+              publishedSnapshots: tx.publishedSnapshots || null,
+              publishedImageMeta: tx.publishedImageMeta || null,
+              manifestEntries: tx.manifestEntries || null,
+            });
+          } catch (txErr) {
+            executed.set(item.operationId, { ok: false, error: txErr });
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(6, transactionItems.length) }, txWorker));
+      const completionEntries = [];
+      let nextAftercare = 0;
+      const aftercareWorker = async () => {
+        while (nextAftercare < pendingItems.length) {
+          const item = pendingItems[nextAftercare++];
+          const outcome = executed.get(item.operationId);
+          if (!outcome?.ok) {
+            const err = outcome?.error;
+            results[item.index] = {
+              ok: false, path: item.sourcePath, status: Number(err?.status) || 500,
+              detail: err?.message || '複製に失敗しました',
+            };
+            continue;
+          }
+          window.dispatchEvent?.(new CustomEvent('meldex:copy-published', { detail: {
+            operation_id: item.operationId, source_path: item.sourcePath, new_path: item.destPath,
+            new_name: item.kind === 'file' ? _splitNameAndExt(item.destName).stem : item.destName,
+          } }));
+          try {
+            if (item.kind === 'directory' || /\.csv$/i.test(item.sourcePath)) {
+              await _relocateCsvSidecars(provider, item.sourcePath, item.destPath, item.kind === 'directory', true, {
+                destinationProviderId: item.kind === 'file' ? String(outcome.ownership?.id || '') : '',
               });
             }
             await _runPathMutationHooks({
@@ -828,73 +898,3 @@
             pendingFollowUp = pendingMoveFollowUp(intent);
             referenceWorker.enqueue();
           } catch (error) {
-            console.warn('[cloud-move] 参照更新の予約を保存できません。移動の応答前に更新します。', error);
-          }
-        }
-        if (deferAliasPublication && !pendingFollowUp) await publishAlias();
-        const deferReferenceToRefLock = !mappings && !pendingFollowUp && Array.isArray(tailSink?.referenceTails);
-        if (mappings) mappings.push(mapping);
-        else if (!pendingFollowUp && !deferReferenceToRefLock) {
-          await _runPostMutationStep(warnings, 'references', async () => {
-            relocate = await _relocateReferences(provider, sourcePath, effectiveDestPath, source.kind === 'directory', { pathAliases: true });
-          });
-        }
-        const value = {
-          ok: true,
-          new_path: effectiveDestPath,
-          new_name: source.kind === 'file' ? _splitNameAndExt(_basename(effectiveDestPath)).stem : _basename(effectiveDestPath),
-          file_id: _fnvFileId(effectiveDestPath),
-          ...(providerId ? { provider_id: providerId } : {}),
-          ...(journalRecord ? { operation_id: operationId } : {}),
-          ...(pendingFollowUp ? { aftercare_pending: pendingFollowUp } : {}),
-          relocate,
-          ..._resultWarnings(warnings),
-        };
-        if (deferAssetTracking) assetMoves.push({ event: pathEvent, value });
-        if (deferReferenceToRefLock) {
-          tailSink.referenceTails.push(async () => {
-            const refWarnings = [];
-            await _runPostMutationStep(refWarnings, 'references', async () => {
-              const refRelocate = await _relocateReferences(provider, sourcePath, effectiveDestPath, source.kind === 'directory', { pathAliases: true });
-              value.relocate = refRelocate;
-            });
-            if (journalRecord && identityMatches && !warnings.length && !refWarnings.length && !value.relocate?.failed_count && moveJournal?.complete) {
-              await _runPostMutationStep(refWarnings, 'move-journal-complete', () => moveJournal.complete(
-                provider, operationId, 'cloud-file-move', journalPayload, value,
-              ));
-            }
-            if (refWarnings.length) Object.assign(value, _resultWarnings([...warnings, ...refWarnings]));
-            finishedTail(value, [...warnings, ...refWarnings]);
-          });
-        } else if (!mappings && !pendingFollowUp && journalRecord && identityMatches && !warnings.length && !relocate.failed_count && moveJournal?.complete) {
-          await _runPostMutationStep(warnings, 'move-journal-complete', () => moveJournal.complete(
-            provider, operationId, 'cloud-file-move', journalPayload, value,
-          ));
-          Object.assign(value, _resultWarnings(warnings));
-        }
-        versionMoves?.push({ mapping, warnings, value, journalRecord, operationId, journalPayload });
-        return value;
-        };
-        if (answersEarly && identityMatches) {
-          // Readers of history and of old folder paths see this move as
-          // pending until its records are relocated.
-          moveJournal.notePendingMove?.(operationId, moveLockScope, journalRecord.intent);
-          tailSink.push(async () => {
-            const committed = await finishMove();
-            if (!tailSink.referenceTails?.length) finishedTail(committed, []);
-          });
-          return {
-            ok: true, new_path: effectiveDestPath, new_name: movedEntryName(effectiveDestPath, source.kind),
-            file_id: _fnvFileId(effectiveDestPath), provider_id: providerId, operation_id: operationId,
-            aftercare_pending: ['background'],
-            relocate: { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false },
-          };
-        }
-        return finishMove();
-      };
-      const moveOne = async (path, mappings, versionMoves, operationIdOverride = '', batchJournalContext = null, expectedProviderIdOverride = '') => {
-        const lockName = `meldex:cloud-file-move:${moveLockScope || destFolder}`;
-        const run = () => moveOneUnlocked(path, mappings, versionMoves, operationIdOverride, batchJournalContext, expectedProviderIdOverride);
-        if (!globalThis.navigator?.locks?.request) return run();
-        return globalThis.navigator.locks.request(lockName, { mode: 'exclusive' }, run);
-      };

@@ -1,3 +1,28 @@
+      if (entry?.kind === 'directory') throw new Error(`フォルダはファイルとして保存できません: ${filePath}`);
+      if ((createOnly && entry) || (expectedEtag && !entry)) {
+        _throwEtagConflict(filePath, expectedEtag, entry ? await _fileEtag(provider, filePath, entry) : '');
+      }
+      if (entry && !expectedEtag && !forceOverwrite && !createOnly) {
+        _throwPreconditionRequired(filePath, await _fileEtag(provider, filePath, entry));
+      }
+      const snapshot = entry ? await _readFileSnapshot(provider, filePath, entry) : null;
+      let commitEtag = expectedEtag;
+      if (forceOverwrite && entry && !commitEtag) {
+        if (typeof provider.refreshMetadata !== 'function') {
+          const error = new Error('厳密な競合検出に必要な最新revisionを取得できません');
+          error.status = 503; error.code = 'strict_cas_unavailable'; error.meldexCode = 'strict_cas_unavailable';
+          throw error;
+        }
+        const freshMeta = await provider.refreshMetadata(filePath);
+        commitEtag = await _fileEtag(provider, filePath, entry, freshMeta);
+        if (!commitEtag) {
+          const error = new Error('厳密な競合検出に必要な最新revisionを確認できません');
+          error.status = 503; error.code = 'strict_cas_unavailable'; error.meldexCode = 'strict_cas_unavailable';
+          throw error;
+        }
+      }
+      const currentContent = snapshot ? new TextDecoder('utf-8', { ignoreBOM: isNote }).decode(snapshot.bytes) : '';
+      if (snapshot?.etag) rememberSavedRevContent(snapshot.etag, currentContent);
       const currentViewContent = isNote ? currentContent.replace(/\r\n?/g, '\n') : currentContent;
       if (/\.mel-map$/i.test(filePath)) {
         // Validate both sides before preparing history or uploading. Unknown future
@@ -118,67 +143,112 @@
       ]);
       const requestedDir = _normalizeFolderPath(url.searchParams.get('path') || body?.dir || '');
       const targetDir = embeddedSources.has(String(body?.source || '')) ? 'Meldexファイル' : requestedDir;
-      const [drainedIdentity] = await Promise.all([
-        /\.(?:apng|jpe?g|png|webp)$/i.test(String(body?.filename || body?.name || ''))
-          ? imageAftercare.drainPrepared(provider, null, '', { waitMs: binaryUpload ? 0 : 3000, bytes: uploadBytes })
-          : {},
-        targetDir === 'Meldexファイル' ? _directoryHandle(provider, targetDir, true) : null,
-      ]);
-      stages?.mark('前の取り込みの後片付け',
-        `溜まっていた${drainedIdentity.scanned || 0}件・進めた${drainedIdentity.completed || 0}件・進められなかった${drainedIdentity.blocked || 0}件`
-        + (drainedIdentity.deferred ? '・残りは裏で続行' : ''));
       const rawName = String(body?.filename || body?.name || 'file').split(/[\\/]/).pop();
       const fileName = _validateItemName(rawName || 'file', 'filename');
+      const isImage = /\.(?:apng|jpe?g|png|webp)$/i.test(fileName);
       const reservations = uploadNameReservations.get(provider) || new Set();
       uploadNameReservations.set(provider, reservations);
-      const targetName = await _uniqueUploadName(provider, targetDir, fileName, reservations);
-      const targetPath = _joinPath(targetDir, targetName);
-      try {
-      await window.MeldexFileLockStore?.requireUnlocked?.(provider, targetPath, { action: 'upload' });
       const createOnlyUpload = binaryUpload && typeof provider.uploadBytesConditional === 'function';
-      const write = () => createOnlyUpload
-        ? provider.uploadBytesConditional(targetPath, uploadBytes, null) : _writeBytes(provider, targetPath, uploadBytes);
-      stages?.mark('保存先と名前の確認', targetName !== fileName ? `同名があるため ${targetName}` : '');
-      if (_isProductionFolderNotePath(targetPath)) {
-        throw new Error('制作管理の列定義ファイルは汎用アップロードから変更できません');
-      }
-      if (_productionReservedEntryProperties(targetPath).length && /\.md$/i.test(targetPath)) {
-        _rejectProductionLegacyEntryContent(targetPath, new TextDecoder().decode(uploadBytes));
-      }
-      let identity = null;
-      if (/\.(?:apng|jpe?g|png|webp)$/i.test(targetPath)) {
-        const prepared = await imageAftercare.prepare(provider, targetPath, uploadBytes, {
-          source: 'upload-file', filename: targetName,
-        });
-        stages?.mark('画像の記録の準備');
-        let uploadMeta = null;
-        if (prepared.publish_required) {
+      const DropboxProvider = window.MeldexStorageAdapter?.DropboxStorageProvider;
+      const strictDropboxCreate = createOnlyUpload && DropboxProvider && provider instanceof DropboxProvider;
+      const nameCollision = error => strictDropboxCreate && error?.code === 'etag_conflict'
+        && error?.cause?.httpStatus === 409 && error.cause.dropboxRoute === 'files/upload'
+        && /^path\/conflict(?:\/|$)/i.test(String(error.cause.message || ''));
+      let resumeUnrelated;
+      const foregroundImage = Boolean(strictDropboxCreate && isImage);
+      const priority = foregroundImage ? window.MeldexDropboxAuth?.API_PRIORITY?.SAVE : undefined;
+      const finishUpload = foregroundImage ? imageAftercare.beginUpload?.(provider) : null;
+      const reservedPaths = [];
+      try {
+        const lockScope = window.MeldexFileLockStore?.verifyUploadLockScope?.(provider, targetDir, priority);
+        // Prepare the shared image folder alongside the lock check. Only the
+        // metadata read may run early if the folder does not exist.
+        let destinationReady = lockScope;
+        if (targetDir === 'Meldexファイル') {
+          const directory = foregroundImage
+            ? provider.ensureDirectory(targetDir, { beforeCreate: lockScope, priority })
+            : Promise.resolve(lockScope).then(() => _directoryHandle(provider, targetDir, true));
+          destinationReady = Promise.all([lockScope, directory]);
+        }
+        // Wait for the name reservation even on preflight error so finally can release it.
+        const [nameResult, pendingResult, destinationResult] = await Promise.allSettled([
+          _uniqueUploadName(provider, targetDir, fileName, reservations, { createOnly: strictDropboxCreate, priority }),
+          isImage ? imageAftercare.drainPrepared(provider, null, '', {
+            waitMs: binaryUpload ? 0 : 3000, bytes: uploadBytes, priority,
+            scheduleUnrelated: createOnlyUpload ? resume => { resumeUnrelated = resume; } : null,
+          }) : {},
+          destinationReady,
+        ]);
+        if (nameResult.status === 'rejected') throw nameResult.reason;
+        let targetName = nameResult.value;
+        reservedPaths.push(_joinPath(targetDir, targetName).toLowerCase());
+        if (pendingResult.status === 'rejected') throw pendingResult.reason;
+        if (destinationResult.status === 'rejected') throw destinationResult.reason;
+        const drainedIdentity = pendingResult.value;
+        stages?.mark('前の取り込みの後片付けと同名確認（並行）',
+          `保留 ${drainedIdentity.scanned || 0}件・完了 ${drainedIdentity.completed || 0}件・失敗 ${drainedIdentity.blocked || 0}件`
+          + (drainedIdentity.deferred ? '・残りは裏で続行' : ''));
+        for (let attempt = 0; ; attempt += 1) {
+          const targetPath = _joinPath(targetDir, targetName);
           try {
-            uploadMeta = await write();
+            await window.MeldexFileLockStore?.requireUnlocked?.(provider, targetPath, { action: 'upload' });
+            const write = () => {
+              if (!createOnlyUpload) return _writeBytes(provider, targetPath, uploadBytes);
+              if (!foregroundImage) return provider.uploadBytesConditional(targetPath, uploadBytes, null);
+              return provider.uploadBytesConditional(targetPath, uploadBytes, null, { priority });
+            };
+            stages?.mark('保存先と名前の確認', targetName !== fileName ? `同名があるため ${targetName}` : '');
+            if (_isProductionFolderNotePath(targetPath)) {
+              throw new Error('制作管理の列定義ファイルは汎用アップロードから変更できません');
+            }
+            if (_productionReservedEntryProperties(targetPath).length && /\.md$/i.test(targetPath)) {
+              _rejectProductionLegacyEntryContent(targetPath, new TextDecoder().decode(uploadBytes));
+            }
+            let identity = null;
+            if (isImage) {
+              const prepared = await imageAftercare.prepare(provider, targetPath, uploadBytes, {
+                source: 'upload-file', filename: targetName, foreground: foregroundImage, priority,
+              });
+              stages?.mark('画像の記録の準備');
+              let uploadMeta = null;
+              if (prepared.publish_required) {
+                try {
+                  uploadMeta = await write();
+                } catch (error) {
+                  stages?.mark('ファイルの書き込み', `失敗: ${error?.status || ''} ${error?.message || error}`.trim());
+                  const cancellation = imageAftercare.cancel(provider, prepared, error?.message);
+                  if (nameCollision(error)) await cancellation;
+                  else await cancellation.catch(console.warn);
+                  throw error;
+                }
+              }
+              stages?.mark('ファイルの書き込み', `${Math.round(uploadBytes.length / 1024)}KB`);
+              identity = await imageAftercare.record(
+                provider, targetPath, uploadBytes, {
+                  source: 'upload-file', prepared, uploadMeta, createOnlyUpload, backgroundAfterMs: createOnlyUpload ? 0 : 300,
+                },
+              );
+              stages?.mark('画像の記録', identity?.aftercare_pending ? `後片付けを保留: ${identity.pending_reason || ''}` : '');
+            } else {
+              await write();
+              stages?.mark('ファイルの書き込み', `${Math.round(uploadBytes.length / 1024)}KB`);
+            }
+            stages?.done?.();
+            return {
+              ok: true, path: targetPath, name: targetName,
+              aftercare_pending: !!identity?.aftercare_pending || drainedIdentity.blocked > 0 || !!drainedIdentity.deferred,
+            };
           } catch (error) {
-            stages?.mark('ファイルの書き込み', `失敗: ${error?.status || ''} ${error?.message || error}`.trim());
-            await imageAftercare.cancel(provider, prepared, error?.message).catch(console.warn);
-            throw error;
+            if (attempt || !nameCollision(error)) throw error;
+            // Keep the collided name reserved until the retry selects a different path.
+            targetName = await _uniqueUploadName(provider, targetDir, fileName, reservations, { priority });
+            reservedPaths.push(_joinPath(targetDir, targetName).toLowerCase());
           }
         }
-        stages?.mark('ファイルの書き込み', `${Math.round(uploadBytes.length / 1024)}KB`);
-        identity = await imageAftercare.record(
-          provider, targetPath, uploadBytes, {
-            source: 'upload-file', prepared, uploadMeta, createOnlyUpload, backgroundAfterMs: createOnlyUpload ? 0 : 300,
-          },
-        );
-        stages?.mark('画像の記録', identity?.aftercare_pending ? `後片付けを保留: ${identity.pending_reason || ''}` : '');
-      } else {
-        await write();
-        stages?.mark('ファイルの書き込み', `${Math.round(uploadBytes.length / 1024)}KB`);
-      }
-      stages?.done?.();
-      return {
-        ok: true, path: targetPath, name: targetName,
-        aftercare_pending: !!identity?.aftercare_pending || drainedIdentity.blocked > 0 || !!drainedIdentity.deferred,
-      };
       } finally {
-        reservations.delete(targetPath.toLowerCase());
+        for (const path of reservedPaths) reservations.delete(path);
+        finishUpload?.();
+        resumeUnrelated?.();
       }
     }
 
@@ -828,73 +898,3 @@
             hadDisplayTitle = !!titleHelper.read(cachedTitleSourceText,existingTitlePath);
           }
           keepDisplayTitle = hadDisplayTitle || displayName !== fileName;
-        }
-      } else {
-        newName = _validateItemName(body?.new_name || '', 'new_name');
-      }
-      if (titleOnly) {
-        const titlePath = source.kind === 'directory' ? _joinPath(oldPath,_basename(oldPath)+'.md') : oldPath;
-        const loaded = await window.MeldexDataAccess.requestJson('/file?path='+encodeURIComponent(titlePath),{method:'GET'});
-        const content = titleHelper.write(loaded.content,newName,titlePath,body?.type);
-        const saved = await window.MeldexDataAccess.requestJson('/file?path='+encodeURIComponent(titlePath),{
-          method:'PUT',headers,body:{content,base_content:loaded.content,display_title:newName,if_match_etag:loaded.etag,transport_revision:loaded.transport_revision},
-        });
-        return {...saved,ok:true,new_path:oldPath,new_name:newName,title_only:true,file_id:_fnvFileId(oldPath)};
-      }
-      const recordRenameAlias = async (fromPath, toPath, isFolder, providerIdVal) => {
-        const alias = window.MeldexCloudPathAlias;
-        if (fromPath === toPath || !providerIdVal || typeof alias?.record !== 'function') return false;
-        try {
-          const result = await alias.record(provider, { oldPath: fromPath, newPath: toPath, providerId: providerIdVal, isFolder });
-          return result?.ok === true && result.unchanged !== true;
-        } catch (err) {
-          console.warn('[cloud-rename] 旧パス互換の記録に失敗しました', err);
-          return false;
-        }
-      };
-      const scheduleDeferredRenameReferences = async (fromPath, toPath, isFolder, aliasRecorded, relocateOpts) => {
-        const canDefer = fromPath !== toPath && aliasRecorded && !!globalThis.navigator?.locks?.request
-          && (isFolder || /\.(?:md|txt|mel-board|mel-scenario|mel-sheet|mel-form|mel-map|mel-timer|pdf|csv|png|jpe?g|gif|webp|bmp|svg|avif|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|flac)$/i.test(fromPath));
-        if (!canDefer) return null;
-        const scope = await window.MeldexCloudCopyOperationJournal?.scope?.(provider, 'cloud-file-move').catch(() => '') || _dirname(toPath);
-        const refLockName = `meldex:cloud-move-reference:${scope}`;
-        const running = globalThis.navigator.locks.request(refLockName, { mode: 'exclusive' }, async () => {
-          try {
-            const tailRelocate = await _relocateReferences(provider, fromPath, toPath, isFolder, { ...relocateOpts, pathAliases: true });
-            if (tailRelocate?.rewritten_count > 0 && typeof window.handleRelocateResponse === 'function') {
-              try { window.handleRelocateResponse({ relocate: tailRelocate }); } catch (_) {}
-            }
-          } catch (err) {
-            console.warn('[cloud-rename] 名前変更後の参照更新に失敗しました', err);
-          }
-        });
-        const tracked = window.__MeldexCloudMoveTails || (window.__MeldexCloudMoveTails = new Set());
-        tracked.add(running);
-        running.finally(() => tracked.delete(running));
-        return { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
-      };
-      const parentPath = _dirname(oldPath);
-      const sourceName = _basename(oldPath);
-      if (source.kind === 'directory') {
-        const newPath = _joinPath(parentPath, newName);
-        if (newPath !== oldPath && await _pathExists(provider, newPath)) throw new Error(`既に存在: ${newName}`);
-        const canDeferPrePlan = newPath !== oldPath && !!globalThis.navigator?.locks?.request && typeof window.MeldexCloudPathAlias?.record === 'function';
-        const annotationPlan = newPath !== oldPath && !canDeferPrePlan
-          ? await _prepareAnnotationsForPathMutation(provider, {
-            action: 'rename', oldPath, newPath, isFolder: true,
-          }) : null;
-        const warnings = [];
-        let folderProviderId = '';
-        if (newPath !== oldPath) {
-          const receipt = await _moveEntry(provider, oldPath, newPath, { returnReceipt: true });
-          folderProviderId = String(receipt?.metadata?.id || source.handle?.providerId || '');
-          await _runPostMutationStep(warnings, 'version-history', () => _relocateVersionHistory(provider, oldPath, newPath, true, { providerId: folderProviderId }));
-          await _runPostMutationStep(warnings, 'csv-sidecars', () => (
-            _relocateCsvSidecars(provider, oldPath, newPath, true, false)
-          ));
-        }
-        await _runPostMutationStep(warnings, 'folder-note', async () => {
-          const oldNotePath = _joinPath(newPath, sourceName + '.md');
-          const newNotePath = _joinPath(newPath, newName + '.md');
-          let movedFolderNote = false;
-          if (await _pathExists(provider, oldNotePath) && !await _pathExists(provider, newNotePath)) {

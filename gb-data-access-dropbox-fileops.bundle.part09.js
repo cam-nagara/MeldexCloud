@@ -1,3 +1,73 @@
+        }
+      } else {
+        newName = _validateItemName(body?.new_name || '', 'new_name');
+      }
+      if (titleOnly) {
+        const titlePath = source.kind === 'directory' ? _joinPath(oldPath,_basename(oldPath)+'.md') : oldPath;
+        const loaded = await window.MeldexDataAccess.requestJson('/file?path='+encodeURIComponent(titlePath),{method:'GET'});
+        const content = titleHelper.write(loaded.content,newName,titlePath,body?.type);
+        const saved = await window.MeldexDataAccess.requestJson('/file?path='+encodeURIComponent(titlePath),{
+          method:'PUT',headers,body:{content,base_content:loaded.content,display_title:newName,if_match_etag:loaded.etag,transport_revision:loaded.transport_revision},
+        });
+        return {...saved,ok:true,new_path:oldPath,new_name:newName,title_only:true,file_id:_fnvFileId(oldPath)};
+      }
+      const recordRenameAlias = async (fromPath, toPath, isFolder, providerIdVal) => {
+        const alias = window.MeldexCloudPathAlias;
+        if (fromPath === toPath || !providerIdVal || typeof alias?.record !== 'function') return false;
+        try {
+          const result = await alias.record(provider, { oldPath: fromPath, newPath: toPath, providerId: providerIdVal, isFolder });
+          return result?.ok === true && result.unchanged !== true;
+        } catch (err) {
+          console.warn('[cloud-rename] 旧パス互換の記録に失敗しました', err);
+          return false;
+        }
+      };
+      const scheduleDeferredRenameReferences = async (fromPath, toPath, isFolder, aliasRecorded, relocateOpts) => {
+        const canDefer = fromPath !== toPath && aliasRecorded && !!globalThis.navigator?.locks?.request
+          && (isFolder || /\.(?:md|txt|mel-board|mel-scenario|mel-sheet|mel-form|mel-map|mel-timer|pdf|csv|png|jpe?g|gif|webp|bmp|svg|avif|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|flac)$/i.test(fromPath));
+        if (!canDefer) return null;
+        const scope = await window.MeldexCloudCopyOperationJournal?.scope?.(provider, 'cloud-file-move').catch(() => '') || _dirname(toPath);
+        const refLockName = `meldex:cloud-move-reference:${scope}`;
+        const running = globalThis.navigator.locks.request(refLockName, { mode: 'exclusive' }, async () => {
+          try {
+            const tailRelocate = await _relocateReferences(provider, fromPath, toPath, isFolder, { ...relocateOpts, pathAliases: true });
+            if (tailRelocate?.rewritten_count > 0 && typeof window.handleRelocateResponse === 'function') {
+              try { window.handleRelocateResponse({ relocate: tailRelocate }); } catch (_) {}
+            }
+          } catch (err) {
+            console.warn('[cloud-rename] 名前変更後の参照更新に失敗しました', err);
+          }
+        });
+        const tracked = window.__MeldexCloudMoveTails || (window.__MeldexCloudMoveTails = new Set());
+        tracked.add(running);
+        running.finally(() => tracked.delete(running));
+        return { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
+      };
+      const parentPath = _dirname(oldPath);
+      const sourceName = _basename(oldPath);
+      if (source.kind === 'directory') {
+        const newPath = _joinPath(parentPath, newName);
+        if (newPath !== oldPath && await _pathExists(provider, newPath)) throw new Error(`既に存在: ${newName}`);
+        const canDeferPrePlan = newPath !== oldPath && !!globalThis.navigator?.locks?.request && typeof window.MeldexCloudPathAlias?.record === 'function';
+        const annotationPlan = newPath !== oldPath && !canDeferPrePlan
+          ? await _prepareAnnotationsForPathMutation(provider, {
+            action: 'rename', oldPath, newPath, isFolder: true,
+          }) : null;
+        const warnings = [];
+        let folderProviderId = '';
+        if (newPath !== oldPath) {
+          const receipt = await _moveEntry(provider, oldPath, newPath, { returnReceipt: true });
+          folderProviderId = String(receipt?.metadata?.id || source.handle?.providerId || '');
+          await _runPostMutationStep(warnings, 'version-history', () => _relocateVersionHistory(provider, oldPath, newPath, true, { providerId: folderProviderId }));
+          await _runPostMutationStep(warnings, 'csv-sidecars', () => (
+            _relocateCsvSidecars(provider, oldPath, newPath, true, false)
+          ));
+        }
+        await _runPostMutationStep(warnings, 'folder-note', async () => {
+          const oldNotePath = _joinPath(newPath, sourceName + '.md');
+          const newNotePath = _joinPath(newPath, newName + '.md');
+          let movedFolderNote = false;
+          if (await _pathExists(provider, oldNotePath) && !await _pathExists(provider, newNotePath)) {
             await _moveEntry(provider, oldNotePath, newNotePath);
             movedFolderNote = true;
             await _runPostMutationStep(warnings, 'folder-note-version-history', () => _relocateVersionHistory(provider, _joinPath(oldPath, sourceName + '.md'), newNotePath, false));
@@ -828,73 +898,3 @@
         await Promise.all(directBatchCalls.map(async (item, idx) => {
           const row = batchRows[idx];
           if (!row?.ok) {
-            executed.set(item.operationId, { ok: false, error: row?.error || new Error('一括コピーに失敗しました') });
-            return;
-          }
-          const ownership = _providerObjectRevision(row.metadata || null);
-          if (item.kind === 'directory') {
-            const proof = await _cloudFolderIdentityProof(provider, item.destPath, null, ownership);
-            const publishedImageMeta = new Map();
-            for (const entry of proof.manifest || []) {
-              if (entry.kind !== 'directory' && entry.meta && /\.(?:apng|jpe?g|png|webp)$/i.test(entry.path)) {
-                publishedImageMeta.set(entry.path, entry.meta);
-              }
-            }
-            executed.set(item.operationId, {
-              ok: true, ownership, manifest_digest: proof.manifest_digest,
-              publishedImageMeta, manifestEntries: proof.manifest,
-            });
-          } else {
-            executed.set(item.operationId, {
-              ok: true, ownership, manifest_digest: '',
-              publishedImageMeta: row.metadata ? new Map([[item.destPath, row.metadata]]) : null,
-            });
-          }
-        }));
-      }
-      let nextTx = 0;
-      const txWorker = async () => {
-        while (nextTx < transactionItems.length) {
-          const item = transactionItems[nextTx++];
-          if (item.earlyError) {
-            executed.set(item.operationId, { ok: false, error: item.earlyError });
-            continue;
-          }
-          try {
-            const tx = await _copyPathWithIdentityTransaction(provider, item.sourcePath, item.destPath, item.kind, {});
-            executed.set(item.operationId, {
-              ok: true,
-              ownership: tx.ownership,
-              manifest_digest: tx.manifest_digest || '',
-              publishedSnapshots: tx.publishedSnapshots || null,
-              publishedImageMeta: tx.publishedImageMeta || null,
-              manifestEntries: tx.manifestEntries || null,
-            });
-          } catch (txErr) {
-            executed.set(item.operationId, { ok: false, error: txErr });
-          }
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(6, transactionItems.length) }, txWorker));
-      const completionEntries = [];
-      let nextAftercare = 0;
-      const aftercareWorker = async () => {
-        while (nextAftercare < pendingItems.length) {
-          const item = pendingItems[nextAftercare++];
-          const outcome = executed.get(item.operationId);
-          if (!outcome?.ok) {
-            const err = outcome?.error;
-            results[item.index] = {
-              ok: false, path: item.sourcePath, status: Number(err?.status) || 500,
-              detail: err?.message || '複製に失敗しました',
-            };
-            continue;
-          }
-          window.dispatchEvent?.(new CustomEvent('meldex:copy-published', { detail: {
-            operation_id: item.operationId, source_path: item.sourcePath, new_path: item.destPath,
-            new_name: item.kind === 'file' ? _splitNameAndExt(item.destName).stem : item.destName,
-          } }));
-          try {
-            if (item.kind === 'directory' || /\.csv$/i.test(item.sourcePath)) {
-              await _relocateCsvSidecars(provider, item.sourcePath, item.destPath, item.kind === 'directory', true, {
-                destinationProviderId: item.kind === 'file' ? String(outcome.ownership?.id || '') : '',

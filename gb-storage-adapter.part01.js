@@ -1419,7 +1419,7 @@
           path: location.path,
           include_deleted: false,
           include_has_explicit_shared_members: false,
-        }, options?.skipMissingGuard ? { ...location, skipMissingGuard: true } : location);
+        }, { ...location, skipMissingGuard: options?.skipMissingGuard, ..._queueOptions(options) });
         this._rememberMeta(normalized, payload);
         return payload;
       } catch (err) {
@@ -1512,7 +1512,8 @@
       return stat;
     }
 
-    async ensureDirectory(relativePath) {
+    async ensureDirectory(relativePath, { beforeCreate, priority } = {}) {
+      const scopeGeneration = this._folderSnapshotGeneration;
       const normalized = _normalizeRelativePath(relativePath);
       if (!normalized) return new DropboxDirectoryHandle(this, '');
       const registry = _sourceRegistry();
@@ -1542,10 +1543,20 @@
           // The preceding segment (or workspace root) is already known here.
           // Ask the service about this directory itself, without another
           // ancestor-list cache hint. Its access/type checks still run.
-          meta = await this.getMetadata(current, { skipMissingGuard: true });
+          meta = await this.getMetadata(current, { skipMissingGuard: true, priority });
         }
         if (meta?.['.tag'] === 'folder') continue;
         if (meta) throw new Error(`フォルダと同じパスにファイルがあります: ${current}`);
+        if (beforeCreate) {
+          // A cold folder lookup can overlap authorization. Creating a folder
+          // still waits for authorization in the same Dropbox scope.
+          const location = JSON.stringify(this._dropboxLocation(current));
+          await beforeCreate;
+          if (scopeGeneration !== this._folderSnapshotGeneration
+              || location !== JSON.stringify(this._dropboxLocation(current))) {
+            throw new Error('フォルダ作成の確認中にDropboxの保存先が変更されました');
+          }
+        }
         if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, current, { checkLock: false });
         let createdMeta = null;
         try {
@@ -1554,7 +1565,7 @@
           const created = await this._rpc('files/create_folder_v2', {
             path: location.path,
             autorename: false,
-          }, location);
+          }, { ...location, priority });
           if (created?.metadata?.['.tag'] === 'folder'
               && locationKey === JSON.stringify(this._dropboxLocation(current))) createdMeta = created.metadata;
         } catch (err) {
@@ -1881,7 +1892,7 @@
       return verified.filter(Boolean);
     }
 
-    async listEntries(relativePath, { onFirstPage } = {}) {
+    async listEntries(relativePath, { onFirstPage, skipMissingGuard, priority } = {}) {
       const normalized = _normalizeRelativePath(relativePath);
       const location = this._dropboxLocation(normalized);
       const scopeGeneration = this._folderSnapshotGeneration;
@@ -1899,7 +1910,7 @@
         }
         this._folderListingScope = scope;
         this._forgetListCache('');
-        if (!isCurrent()) return this.listEntries(normalized, { onFirstPage });
+        if (!isCurrent()) return this.listEntries(normalized, { onFirstPage, skipMissingGuard, priority });
       }
       const cached = this._cachedListEntries(normalized);
       if (cached) return cached;
@@ -1978,10 +1989,10 @@
         }
         let snapshot;
         try {
-          snapshot = await this._readFolderEntries(location, before, rows => {
+          snapshot = await this._readFolderEntries({ ...location, skipMissingGuard }, before, rows => {
             initialRows = rows;
             if (listening.size) publish(projectEntries(rows), previewIsCurrent);
-          });
+          }, false, Infinity, false, { priority });
         } catch (error) {
           if (snapshotKey && stored && [401, 403, 409].includes(error.httpStatus)) {
             await writeFolderSnapshot(snapshotKey, stored, null, isCurrent);
@@ -1994,7 +2005,7 @@
         if (!isCurrent()) throw new Error('一覧の取得中にDropboxの保存先が変更されました');
         if (cacheGeneration !== this._listCacheGeneration && this._listInFlight.get(normalized) !== flight) {
           // A local rename/write invalidated this exact route while it was loading.
-          return this.listEntries(normalized, { onFirstPage: publish });
+          return this.listEntries(normalized, { onFirstPage: publish, skipMissingGuard, priority });
         }
         const entries = projectEntries(snapshot.entries);
         if (cacheGeneration === this._listCacheGeneration) {
@@ -2322,7 +2333,7 @@
         // 先読み中の同じ画像を開いた時は、待ち列の順位を上げ、先読みの取り消しに巻き込まない。
         if (!queue.signal) inFlight.control.keep = true;
         else inFlight.control.signals.push(queue.signal);
-        _auth()?.promoteQueued?.(inFlight.control, queue.priority);
+        _auth()?.promoteQueued?.(inFlight.queueControl, queue.queueControl?.priority ?? queue.priority);
         return inFlight.promise;
       }
       const priorityValue = Number.isFinite(queue.priority) ? queue.priority : undefined;
@@ -2334,6 +2345,7 @@
           return true;
         },
       };
+      const queueControl = queue.queueControl || control;
       const promise = (async () => {
         if (media && this._mediaScope !== media.scope) throw new Error('画像の取得中にDropboxの保存先が変更されました');
         let savedFile = null;
@@ -2362,7 +2374,7 @@
         // ダウンロード前の親フォルダの再一覧を省く。消えていた時は本来の要求が「見つからない」を返す。
         const mediaRead = !!(media && !media.documentFile);
         const response = await this._content('files/download', { path: location.path }, undefined,
-          { ...location, ...(mediaRead ? { skipMissingGuard: true } : {}), queueControl: control });
+          { ...location, ...(mediaRead || options.skipMissingGuard ? { skipMissingGuard: true } : {}), queueControl });
         const resultHeader = response.headers.get('dropbox-api-result');
         const meta = _safeJsonParse(resultHeader, null) || {};
         if (media && this._mediaScope !== media.scope) throw new Error('画像の取得中にDropboxの保存先が変更されました');
@@ -2385,7 +2397,7 @@
         if (remember) this._rememberDownloadedFile(normalized, file, meta, { verifiedSnapshot: true });
         return file;
       })();
-      const flight = { promise, control };
+      const flight = { promise, control, queueControl };
       this._fileDownloadInFlight.set(flightKey, flight);
       try {
         return await promise;
@@ -2685,7 +2697,7 @@
       }
     }
 
-    async _uploadBytesWithMode(relativePath, bytes, mode) {
+    async _uploadBytesWithMode(relativePath, bytes, mode, priority) {
       const normalized = _normalizeRelativePath(relativePath);
       if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, normalized);
       // Dropbox の単発アップロードは150MBまで。動画などはセッションへ切り替える
@@ -2709,7 +2721,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
         body: uploadBytes,
-      }, location);
+      }, { ...location, priority });
       const meta = await response.json();
       this._rememberMeta(normalized, meta);
       const file = _createFile(uploadBytes, meta.name || _basename(normalized), {
@@ -2924,7 +2936,7 @@
       }
     }
 
-    async uploadBytesConditional(relativePath, bytes, expectedRevision, { deferParentCreation = false } = {}) {
+    async uploadBytesConditional(relativePath, bytes, expectedRevision, { deferParentCreation = false, priority } = {}) {
       const normalized = _normalizeRelativePath(relativePath);
       if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, normalized);
       const parent = _dirname(normalized);
@@ -2932,19 +2944,19 @@
       if (createParent && !deferParentCreation) await this.ensureDirectory(parent);
       try {
         const mode = expectedRevision == null ? 'add' : { '.tag': 'update', update: String(expectedRevision) };
-        const write = this._uploadBytesWithMode(normalized, bytes, mode);
+        const write = this._uploadBytesWithMode(normalized, bytes, mode, priority);
         if (!createParent || !deferParentCreation) return await write;
         return await write.catch(async error => {
           const missing = Number(error?.httpStatus ?? error?.status) === 409
             && /^(?:path(?:_lookup)?\/)?not_found(?:\/|$)/i.test(String(error?.message || ''));
           if (!missing) throw error;
           await this.ensureDirectory(parent);
-          return this._uploadBytesWithMode(normalized, bytes, mode);
+          return this._uploadBytesWithMode(normalized, bytes, mode, priority);
         });
       } catch (error) {
         if (!_isDropboxConflictError(error)) throw error;
         this._forgetMeta(normalized);
-        throw Object.assign(new Error('Dropbox 上で更新競合が発生したため保存を中止しました。元ファイルは上書きしていません'), {
+        throw Object.assign(new Error('Dropbox 上で更新競合が発生したため保存を中止しました。元ファイルは上書きしていません', { cause: error }), {
           status: 409,
           code: 'etag_conflict',
           meldexCode: 'etag_conflict',

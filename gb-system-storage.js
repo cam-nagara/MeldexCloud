@@ -781,15 +781,15 @@
 
   function createDirectRecordLoader(read) {
     const pendingReads = new Map();
-    return async (kind, documentId, account) => {
-      if (!account) return read(kind, documentId, account);
+    return async (kind, documentId, account, ...options) => {
+      if (!account) return read(kind, documentId, account, ...options);
       const key = JSON.stringify([account, kind, documentId]);
       const pending = pendingReads.get(key);
       if (pending) {
         const record = await pending;
         return record && JSON.parse(JSON.stringify(record));
       }
-      const request = read(kind, documentId, account).finally(() => pendingReads.delete(key));
+      const request = read(kind, documentId, account, ...options).finally(() => pendingReads.delete(key));
       pendingReads.set(key, request);
       return request;
     };

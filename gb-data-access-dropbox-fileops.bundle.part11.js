@@ -1,3 +1,73 @@
+            console.warn('[cloud-move] 参照更新の予約を保存できません。移動の応答前に更新します。', error);
+          }
+        }
+        if (deferAliasPublication && !pendingFollowUp) await publishAlias();
+        const deferReferenceToRefLock = !mappings && !pendingFollowUp && Array.isArray(tailSink?.referenceTails);
+        if (mappings) mappings.push(mapping);
+        else if (!pendingFollowUp && !deferReferenceToRefLock) {
+          await _runPostMutationStep(warnings, 'references', async () => {
+            relocate = await _relocateReferences(provider, sourcePath, effectiveDestPath, source.kind === 'directory', { pathAliases: true });
+          });
+        }
+        const value = {
+          ok: true,
+          new_path: effectiveDestPath,
+          new_name: source.kind === 'file' ? _splitNameAndExt(_basename(effectiveDestPath)).stem : _basename(effectiveDestPath),
+          file_id: _fnvFileId(effectiveDestPath),
+          ...(providerId ? { provider_id: providerId } : {}),
+          ...(journalRecord ? { operation_id: operationId } : {}),
+          ...(pendingFollowUp ? { aftercare_pending: pendingFollowUp } : {}),
+          relocate,
+          ..._resultWarnings(warnings),
+        };
+        if (deferAssetTracking) assetMoves.push({ event: pathEvent, value });
+        if (deferReferenceToRefLock) {
+          tailSink.referenceTails.push(async () => {
+            const refWarnings = [];
+            await _runPostMutationStep(refWarnings, 'references', async () => {
+              const refRelocate = await _relocateReferences(provider, sourcePath, effectiveDestPath, source.kind === 'directory', { pathAliases: true });
+              value.relocate = refRelocate;
+            });
+            if (journalRecord && identityMatches && !warnings.length && !refWarnings.length && !value.relocate?.failed_count && moveJournal?.complete) {
+              await _runPostMutationStep(refWarnings, 'move-journal-complete', () => moveJournal.complete(
+                provider, operationId, 'cloud-file-move', journalPayload, value,
+              ));
+            }
+            if (refWarnings.length) Object.assign(value, _resultWarnings([...warnings, ...refWarnings]));
+            finishedTail(value, [...warnings, ...refWarnings]);
+          });
+        } else if (!mappings && !pendingFollowUp && journalRecord && identityMatches && !warnings.length && !relocate.failed_count && moveJournal?.complete) {
+          await _runPostMutationStep(warnings, 'move-journal-complete', () => moveJournal.complete(
+            provider, operationId, 'cloud-file-move', journalPayload, value,
+          ));
+          Object.assign(value, _resultWarnings(warnings));
+        }
+        versionMoves?.push({ mapping, warnings, value, journalRecord, operationId, journalPayload });
+        return value;
+        };
+        if (answersEarly && identityMatches) {
+          // Readers of history and of old folder paths see this move as
+          // pending until its records are relocated.
+          moveJournal.notePendingMove?.(operationId, moveLockScope, journalRecord.intent);
+          tailSink.push(async () => {
+            const committed = await finishMove();
+            if (!tailSink.referenceTails?.length) finishedTail(committed, []);
+          });
+          return {
+            ok: true, new_path: effectiveDestPath, new_name: movedEntryName(effectiveDestPath, source.kind),
+            file_id: _fnvFileId(effectiveDestPath), provider_id: providerId, operation_id: operationId,
+            aftercare_pending: ['background'],
+            relocate: { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false },
+          };
+        }
+        return finishMove();
+      };
+      const moveOne = async (path, mappings, versionMoves, operationIdOverride = '', batchJournalContext = null, expectedProviderIdOverride = '') => {
+        const lockName = `meldex:cloud-file-move:${moveLockScope || destFolder}`;
+        const run = () => moveOneUnlocked(path, mappings, versionMoves, operationIdOverride, batchJournalContext, expectedProviderIdOverride);
+        if (!globalThis.navigator?.locks?.request) return run();
+        return globalThis.navigator.locks.request(lockName, { mode: 'exclusive' }, run);
+      };
       if (pathname === '/outliner/move') {
         return earlyResponse
           ? runWithTail(tails => moveOneUnlocked(body?.path, null, null, '', null, body?.expected_provider_id, tails))
@@ -828,73 +898,3 @@
     }
 
     if (pathname === '/outliner/restore-batch' && method === 'POST') {
-      const items = body?.items;
-      if (!Array.isArray(items) || !items.length || items.length > 100) {
-        throw Object.assign(new Error('復元対象は1件以上100件以下です'), { status: 400 });
-      }
-      const provider = await _requirePwaProvider('readwrite');
-      const results = [];
-      for (const item of items) {
-        try {
-          const value = await restoreOutlinerItem(provider, item);
-          results.push({ ok: true, value, skipped: !!value.skipped });
-        } catch (error) {
-          const detail = error?.code === 'RESTORE_CONFLICT'
-            ? { code: error.code, message: error.message, choices: ['skip', 'keep_both'] }
-            : error?.detail || error?.message || String(error);
-          results.push({ ok: false, status: Number(error?.status) || 500, detail });
-        }
-      }
-      return { ok: results.every(result => result.ok), results };
-    }
-
-    if (pathname === '/trash' && method === 'GET') {
-      const provider = await _requirePwaProvider('read');
-      const items = [];
-      const warnings = [];
-      let allowedRoots;
-      try {
-        allowedRoots = await _allowedTrashRoots();
-      } catch (error) {
-        allowedRoots = [{ path: _normalizeFolderPath(PWA_TRASH_DIR), name: 'Meldex', physicalPath: '' }];
-        warnings.push({
-          trash_root: '', trash_root_name: '', stage: 'trash-roots',
-          message: error?.message || String(error), code: error?.code || '',
-        });
-      }
-      const rootsByPath = new Map(allowedRoots.map((root) => [root.path, root]));
-      const sourceRootsByPhysical = new Map(allowedRoots.filter((root) => (
-        window.MeldexSourceFolderRegistry?.parseSourcePath?.(root.path)
-      )).map((root) => [String(root.physicalPath || root.path).toLowerCase(), root]));
-      const listedPhysicalRoots = new Set();
-      for (const trashRoot of allowedRoots) {
-        const physicalKey = String(trashRoot.physicalPath || trashRoot.path).toLowerCase();
-        if (listedPhysicalRoots.has(physicalKey)) continue;
-        try {
-          const trashEntry = await _resolveEntryHandle(provider, trashRoot.path);
-          if (!trashEntry || trashEntry.kind !== 'directory') {
-            listedPhysicalRoots.add(physicalKey);
-            continue;
-          }
-          const entries = await _listDirectoryEntries(provider, trashRoot.path);
-          listedPhysicalRoots.add(physicalKey);
-          for (const entry of entries) {
-            if (entry.name.endsWith('._trash_meta.json')) continue;
-            const entryPath = _joinPath(trashRoot.path, entry.name);
-            const meta = await _readJsonSafe(provider, entryPath + '._trash_meta.json', {});
-            let size = 1;
-            if (entry.handle.kind === 'directory') {
-              size = await _countFolderEntriesIncludingTrash(provider, entryPath).catch(() => 0);
-            }
-            const metaHasVirtualSource = window.MeldexSourceFolderRegistry?.parseSourcePath?.(
-              meta?.trash_root || meta?.original_path || '',
-            );
-            const declaredTrashRoot = rootsByPath.get(_normalizeFolderPath(meta?.trash_root || ''));
-            const declaredPhysicalKey = String(declaredTrashRoot?.physicalPath || declaredTrashRoot?.path || '').toLowerCase();
-            const itemTrashRoot = (declaredTrashRoot && declaredPhysicalKey === physicalKey ? declaredTrashRoot : null)
-              || (metaHasVirtualSource ? sourceRootsByPhysical.get(physicalKey) : null)
-              || trashRoot;
-            items.push({
-              name: entry.name,
-              type: entry.handle.kind === 'directory' ? 'folder' : 'file',
-              size,

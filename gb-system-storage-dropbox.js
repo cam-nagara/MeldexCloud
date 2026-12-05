@@ -191,14 +191,14 @@
     });
   }
 
-  async function _content(route, arg, init, namespaceKind, expectedAccountId) {
+  async function _content(route, arg, init, namespaceKind, expectedAccountId, priority, queueControl) {
     const auth = window.MeldexDropboxAuth;
     if (!auth || typeof auth.apiContent !== 'function') {
       throw new (_contract().SystemStorageError)('Dropboxへ接続してください');
     }
     const location = await _resolveApiLocation(arg?.path, namespaceKind);
     return auth.apiContent(route, arg?.path ? { ...arg, path: location.path } : arg, init, {
-      namespaceKind: location.namespaceKind, expectedAccountId,
+      namespaceKind: location.namespaceKind, expectedAccountId, priority, queueControl,
     });
   }
 
@@ -259,10 +259,10 @@
     }
   }
 
-  async function _downloadEnvelope(fullPath, namespaceKind, expectedAccountId) {
+  async function _downloadEnvelope(fullPath, namespaceKind, expectedAccountId, priority, queueControl) {
     let response;
     try {
-      response = await _content('files/download', { path: fullPath }, undefined, namespaceKind, expectedAccountId);
+      response = await _content('files/download', { path: fullPath }, undefined, namespaceKind, expectedAccountId, priority, queueControl);
     } catch (err) {
       if (_isNotFoundError(err)) return null;
       throw err;
@@ -405,9 +405,9 @@
         detail: extra && extra.detail,
       });
     }
-    async _readExisting(kind, documentId, expectedAccountId) {
+    async _readExisting(kind, documentId, expectedAccountId, priority, queueControl) {
       const path = this._pathFor(kind, documentId);
-      const result = await _downloadEnvelope(path, this._namespaceKind, expectedAccountId);
+      const result = await _downloadEnvelope(path, this._namespaceKind, expectedAccountId, priority, queueControl);
       if (!result) return null;
       const contract = _contract();
       try {
@@ -473,8 +473,8 @@
       const docId = contract.sanitizeDocumentId(documentId);
       const account = options?.expectedAccountId || await _envelopeCacheAccount();
       const reading = options?.fresh
-        ? this._readExisting(kind, docId, account)
-        : this._loadDirect(kind, docId, account);
+        ? this._readExisting(kind, docId, account, options?.priority, options?.queueControl)
+        : this._loadDirect(kind, docId, account, options?.priority, options?.queueControl);
       const prepare = options?.prepareMoveJournal && options.expectedAccountId && docId === 'cloud-file-moves'
         && kind === contract.SystemStorageKind.BATCH_FILE_OPERATIONS;
       const [record] = await Promise.all([reading, prepare && this._prepareMoveJournalFolder(kind, account)]);
@@ -771,7 +771,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
         body: bytes,
-      }, this._namespaceKind, opts.expectedAccountId);
+      }, this._namespaceKind, opts.expectedAccountId, opts.priority);
       let uploadMeta, uploadResponse;
       try {
         const response = await upload().catch(async error => {

@@ -144,10 +144,12 @@
   }
   // M-028: 待ち列の優先度。小さいほど先に送る。表示中の画像・動画 > 表示範囲のサムネイル > 先読み > 裏の処理。
   // 指定のない要求は従来どおり THUMBNAIL と同じ順位で、その中では画像以外（管理用ファイル・シート）を先にする。
-  const API_PRIORITY = Object.freeze({ VISIBLE: 0, THUMBNAIL: 1, PREFETCH: 2, BACKGROUND: 3 });
+  const API_PRIORITY = Object.freeze({ SAVE: -1, VISIBLE: 0, THUMBNAIL: 1, PREFETCH: 2, BACKGROUND: 3 });
   // 表示中の要求だけは、他の要求が枠を埋めていても1本ぶん追加の枠で送る（大きいダウンロードに塞がれない）。
   const API_SLOTS = 4;
   const API_MEDIA_SLOTS = 2;
+  // Explicit saves can check the destination and recoverable write state together.
+  const API_SAVE_SLOTS = 2;
   const LARGE_DOWNLOAD_BYTES = 8 * 1024 * 1024;
   let _apiSeq = 0;
   function _queuePriority(item) {
@@ -174,8 +176,10 @@
       }
       let best = null;
       for (const item of _apiQueue) {
-        const urgent = _queuePriority(item) <= API_PRIORITY.VISIBLE;
-        if (_apiActive >= API_SLOTS + (urgent ? 1 : 0)) continue;
+        const priority = _queuePriority(item);
+        const urgent = priority <= API_PRIORITY.VISIBLE;
+        const saveSlots = priority === API_PRIORITY.SAVE ? API_SAVE_SLOTS : 0;
+        if (_apiActive >= API_SLOTS + (urgent ? 1 : 0) + saveSlots) continue;
         if (item.media && _mediaActive >= API_MEDIA_SLOTS + (urgent ? 1 : 0)) continue;
         if (!best || _queueBefore(item, best)) best = item;
       }
@@ -2445,15 +2449,15 @@
 
   function createDirectRecordLoader(read) {
     const pendingReads = new Map();
-    return async (kind, documentId, account) => {
-      if (!account) return read(kind, documentId, account);
+    return async (kind, documentId, account, ...options) => {
+      if (!account) return read(kind, documentId, account, ...options);
       const key = JSON.stringify([account, kind, documentId]);
       const pending = pendingReads.get(key);
       if (pending) {
         const record = await pending;
         return record && JSON.parse(JSON.stringify(record));
       }
-      const request = read(kind, documentId, account).finally(() => pendingReads.delete(key));
+      const request = read(kind, documentId, account, ...options).finally(() => pendingReads.delete(key));
       pendingReads.set(key, request);
       return request;
     };
@@ -2721,14 +2725,14 @@
     });
   }
 
-  async function _content(route, arg, init, namespaceKind, expectedAccountId) {
+  async function _content(route, arg, init, namespaceKind, expectedAccountId, priority, queueControl) {
     const auth = window.MeldexDropboxAuth;
     if (!auth || typeof auth.apiContent !== 'function') {
       throw new (_contract().SystemStorageError)('Dropboxへ接続してください');
     }
     const location = await _resolveApiLocation(arg?.path, namespaceKind);
     return auth.apiContent(route, arg?.path ? { ...arg, path: location.path } : arg, init, {
-      namespaceKind: location.namespaceKind, expectedAccountId,
+      namespaceKind: location.namespaceKind, expectedAccountId, priority, queueControl,
     });
   }
 
@@ -2789,10 +2793,10 @@
     }
   }
 
-  async function _downloadEnvelope(fullPath, namespaceKind, expectedAccountId) {
+  async function _downloadEnvelope(fullPath, namespaceKind, expectedAccountId, priority, queueControl) {
     let response;
     try {
-      response = await _content('files/download', { path: fullPath }, undefined, namespaceKind, expectedAccountId);
+      response = await _content('files/download', { path: fullPath }, undefined, namespaceKind, expectedAccountId, priority, queueControl);
     } catch (err) {
       if (_isNotFoundError(err)) return null;
       throw err;
@@ -2935,9 +2939,9 @@
         detail: extra && extra.detail,
       });
     }
-    async _readExisting(kind, documentId, expectedAccountId) {
+    async _readExisting(kind, documentId, expectedAccountId, priority, queueControl) {
       const path = this._pathFor(kind, documentId);
-      const result = await _downloadEnvelope(path, this._namespaceKind, expectedAccountId);
+      const result = await _downloadEnvelope(path, this._namespaceKind, expectedAccountId, priority, queueControl);
       if (!result) return null;
       const contract = _contract();
       try {
@@ -3003,8 +3007,8 @@
       const docId = contract.sanitizeDocumentId(documentId);
       const account = options?.expectedAccountId || await _envelopeCacheAccount();
       const reading = options?.fresh
-        ? this._readExisting(kind, docId, account)
-        : this._loadDirect(kind, docId, account);
+        ? this._readExisting(kind, docId, account, options?.priority, options?.queueControl)
+        : this._loadDirect(kind, docId, account, options?.priority, options?.queueControl);
       const prepare = options?.prepareMoveJournal && options.expectedAccountId && docId === 'cloud-file-moves'
         && kind === contract.SystemStorageKind.BATCH_FILE_OPERATIONS;
       const [record] = await Promise.all([reading, prepare && this._prepareMoveJournalFolder(kind, account)]);
@@ -3301,7 +3305,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
         body: bytes,
-      }, this._namespaceKind, opts.expectedAccountId);
+      }, this._namespaceKind, opts.expectedAccountId, opts.priority);
       let uploadMeta, uploadResponse;
       try {
         const response = await upload().catch(async error => {
@@ -6914,7 +6918,7 @@
           path: location.path,
           include_deleted: false,
           include_has_explicit_shared_members: false,
-        }, options?.skipMissingGuard ? { ...location, skipMissingGuard: true } : location);
+        }, { ...location, skipMissingGuard: options?.skipMissingGuard, ..._queueOptions(options) });
         this._rememberMeta(normalized, payload);
         return payload;
       } catch (err) {
@@ -7007,7 +7011,8 @@
       return stat;
     }
 
-    async ensureDirectory(relativePath) {
+    async ensureDirectory(relativePath, { beforeCreate, priority } = {}) {
+      const scopeGeneration = this._folderSnapshotGeneration;
       const normalized = _normalizeRelativePath(relativePath);
       if (!normalized) return new DropboxDirectoryHandle(this, '');
       const registry = _sourceRegistry();
@@ -7037,10 +7042,20 @@
           // The preceding segment (or workspace root) is already known here.
           // Ask the service about this directory itself, without another
           // ancestor-list cache hint. Its access/type checks still run.
-          meta = await this.getMetadata(current, { skipMissingGuard: true });
+          meta = await this.getMetadata(current, { skipMissingGuard: true, priority });
         }
         if (meta?.['.tag'] === 'folder') continue;
         if (meta) throw new Error(`フォルダと同じパスにファイルがあります: ${current}`);
+        if (beforeCreate) {
+          // A cold folder lookup can overlap authorization. Creating a folder
+          // still waits for authorization in the same Dropbox scope.
+          const location = JSON.stringify(this._dropboxLocation(current));
+          await beforeCreate;
+          if (scopeGeneration !== this._folderSnapshotGeneration
+              || location !== JSON.stringify(this._dropboxLocation(current))) {
+            throw new Error('フォルダ作成の確認中にDropboxの保存先が変更されました');
+          }
+        }
         if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, current, { checkLock: false });
         let createdMeta = null;
         try {
@@ -7049,7 +7064,7 @@
           const created = await this._rpc('files/create_folder_v2', {
             path: location.path,
             autorename: false,
-          }, location);
+          }, { ...location, priority });
           if (created?.metadata?.['.tag'] === 'folder'
               && locationKey === JSON.stringify(this._dropboxLocation(current))) createdMeta = created.metadata;
         } catch (err) {
@@ -7376,7 +7391,7 @@
       return verified.filter(Boolean);
     }
 
-    async listEntries(relativePath, { onFirstPage } = {}) {
+    async listEntries(relativePath, { onFirstPage, skipMissingGuard, priority } = {}) {
       const normalized = _normalizeRelativePath(relativePath);
       const location = this._dropboxLocation(normalized);
       const scopeGeneration = this._folderSnapshotGeneration;
@@ -7394,7 +7409,7 @@
         }
         this._folderListingScope = scope;
         this._forgetListCache('');
-        if (!isCurrent()) return this.listEntries(normalized, { onFirstPage });
+        if (!isCurrent()) return this.listEntries(normalized, { onFirstPage, skipMissingGuard, priority });
       }
       const cached = this._cachedListEntries(normalized);
       if (cached) return cached;
@@ -7473,10 +7488,10 @@
         }
         let snapshot;
         try {
-          snapshot = await this._readFolderEntries(location, before, rows => {
+          snapshot = await this._readFolderEntries({ ...location, skipMissingGuard }, before, rows => {
             initialRows = rows;
             if (listening.size) publish(projectEntries(rows), previewIsCurrent);
-          });
+          }, false, Infinity, false, { priority });
         } catch (error) {
           if (snapshotKey && stored && [401, 403, 409].includes(error.httpStatus)) {
             await writeFolderSnapshot(snapshotKey, stored, null, isCurrent);
@@ -7489,7 +7504,7 @@
         if (!isCurrent()) throw new Error('一覧の取得中にDropboxの保存先が変更されました');
         if (cacheGeneration !== this._listCacheGeneration && this._listInFlight.get(normalized) !== flight) {
           // A local rename/write invalidated this exact route while it was loading.
-          return this.listEntries(normalized, { onFirstPage: publish });
+          return this.listEntries(normalized, { onFirstPage: publish, skipMissingGuard, priority });
         }
         const entries = projectEntries(snapshot.entries);
         if (cacheGeneration === this._listCacheGeneration) {
@@ -7817,7 +7832,7 @@
         // 先読み中の同じ画像を開いた時は、待ち列の順位を上げ、先読みの取り消しに巻き込まない。
         if (!queue.signal) inFlight.control.keep = true;
         else inFlight.control.signals.push(queue.signal);
-        _auth()?.promoteQueued?.(inFlight.control, queue.priority);
+        _auth()?.promoteQueued?.(inFlight.queueControl, queue.queueControl?.priority ?? queue.priority);
         return inFlight.promise;
       }
       const priorityValue = Number.isFinite(queue.priority) ? queue.priority : undefined;
@@ -7829,6 +7844,7 @@
           return true;
         },
       };
+      const queueControl = queue.queueControl || control;
       const promise = (async () => {
         if (media && this._mediaScope !== media.scope) throw new Error('画像の取得中にDropboxの保存先が変更されました');
         let savedFile = null;
@@ -7857,7 +7873,7 @@
         // ダウンロード前の親フォルダの再一覧を省く。消えていた時は本来の要求が「見つからない」を返す。
         const mediaRead = !!(media && !media.documentFile);
         const response = await this._content('files/download', { path: location.path }, undefined,
-          { ...location, ...(mediaRead ? { skipMissingGuard: true } : {}), queueControl: control });
+          { ...location, ...(mediaRead || options.skipMissingGuard ? { skipMissingGuard: true } : {}), queueControl });
         const resultHeader = response.headers.get('dropbox-api-result');
         const meta = _safeJsonParse(resultHeader, null) || {};
         if (media && this._mediaScope !== media.scope) throw new Error('画像の取得中にDropboxの保存先が変更されました');
@@ -7880,7 +7896,7 @@
         if (remember) this._rememberDownloadedFile(normalized, file, meta, { verifiedSnapshot: true });
         return file;
       })();
-      const flight = { promise, control };
+      const flight = { promise, control, queueControl };
       this._fileDownloadInFlight.set(flightKey, flight);
       try {
         return await promise;
@@ -8180,7 +8196,7 @@
       }
     }
 
-    async _uploadBytesWithMode(relativePath, bytes, mode) {
+    async _uploadBytesWithMode(relativePath, bytes, mode, priority) {
       const normalized = _normalizeRelativePath(relativePath);
       if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, normalized);
       // Dropbox の単発アップロードは150MBまで。動画などはセッションへ切り替える
@@ -8204,7 +8220,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
         body: uploadBytes,
-      }, location);
+      }, { ...location, priority });
       const meta = await response.json();
       this._rememberMeta(normalized, meta);
       const file = _createFile(uploadBytes, meta.name || _basename(normalized), {
@@ -8419,7 +8435,7 @@
       }
     }
 
-    async uploadBytesConditional(relativePath, bytes, expectedRevision, { deferParentCreation = false } = {}) {
+    async uploadBytesConditional(relativePath, bytes, expectedRevision, { deferParentCreation = false, priority } = {}) {
       const normalized = _normalizeRelativePath(relativePath);
       if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, normalized);
       const parent = _dirname(normalized);
@@ -8427,19 +8443,19 @@
       if (createParent && !deferParentCreation) await this.ensureDirectory(parent);
       try {
         const mode = expectedRevision == null ? 'add' : { '.tag': 'update', update: String(expectedRevision) };
-        const write = this._uploadBytesWithMode(normalized, bytes, mode);
+        const write = this._uploadBytesWithMode(normalized, bytes, mode, priority);
         if (!createParent || !deferParentCreation) return await write;
         return await write.catch(async error => {
           const missing = Number(error?.httpStatus ?? error?.status) === 409
             && /^(?:path(?:_lookup)?\/)?not_found(?:\/|$)/i.test(String(error?.message || ''));
           if (!missing) throw error;
           await this.ensureDirectory(parent);
-          return this._uploadBytesWithMode(normalized, bytes, mode);
+          return this._uploadBytesWithMode(normalized, bytes, mode, priority);
         });
       } catch (error) {
         if (!_isDropboxConflictError(error)) throw error;
         this._forgetMeta(normalized);
-        throw Object.assign(new Error('Dropbox 上で更新競合が発生したため保存を中止しました。元ファイルは上書きしていません'), {
+        throw Object.assign(new Error('Dropbox 上で更新競合が発生したため保存を中止しました。元ファイルは上書きしていません', { cause: error }), {
           status: 409,
           code: 'etag_conflict',
           meldexCode: 'etag_conflict',
@@ -10239,6 +10255,7 @@
       const record = session && Object.prototype.hasOwnProperty.call(session, 'record') ? session.record
         : await adapter.load(kind, documentId, session ? {
           expectedAccountId: session.expectedAccountId, prepareMoveJournal: session.prepareMoveJournal,
+          priority: session.priority,
         } : undefined);
       if (session) {
         const current = await window.MeldexDropboxAuth?.getCurrentAccount?.(false);
@@ -10281,7 +10298,7 @@
       let lastError = null;
       for (let attempt = 0; attempt < retries; attempt += 1) {
         const current = session && Object.prototype.hasOwnProperty.call(session, 'record') ? session.record
-          : await adapter.load(kind, documentId, session ? { expectedAccountId: session.expectedAccountId } : undefined);
+          : await adapter.load(kind, documentId, session ? { expectedAccountId: session.expectedAccountId, priority: session.priority } : undefined);
         const payload = current?.payload || null;
         const next = await updater(payload);
         if (next === payload) return current;
@@ -10289,6 +10306,7 @@
           const saved = await adapter.save(kind, documentId, next, {
             expectedRevision: current?.revision ?? null,
             baseRecord: current,
+            priority: session?.priority,
             ...(session ? { expectedAccountId: session.expectedAccountId, reuseLoadedBaseWithExpectedAccount: true } : {}),
             // この保存の流れで「まだ無い」と確かめた記録は、保存直前に読み直さない（新規作成の競合は保存が検出する）
             ...(session && current == null && Object.prototype.hasOwnProperty.call(session, 'record') ? { baseRecordMissing: true } : {}),
@@ -10855,20 +10873,24 @@
   // フォルダの一覧（1回）から手元で名前を決め、決めた1つだけを確かめる。以前は元の名前の確認・
   // フォルダの確認・一覧・候補の確認と通信が5回続き、取り込みのたびに1〜2秒待たされていた（2026-12-03）。
   // ロックの確認と保存の両方が同じ名前を求めるので共通にする。
-  async function _uploadDirNames(provider, targetDir) {
+  async function _uploadDirNames(provider, targetDir, options) {
     const normalized = _normalizeFolderPath(targetDir);
     // 一覧だけで足りる保存先では、フォルダの有無の確認（通信1回）を挟まず直接一覧する
     const rows = normalized && typeof provider?.listEntries === 'function'
-      ? await provider.listEntries(normalized)
+      ? await provider.listEntries(normalized, options)
       : await _listDirectoryEntries(provider, targetDir);
     return (Array.isArray(rows) ? rows : []).map(entry => String(entry?.name || '').toLowerCase());
   }
 
-  async function _uniqueUploadName(provider, targetDir, fileName, reserved = null) {
+  async function _uniqueUploadName(provider, targetDir, fileName, reserved = null, options = null) {
     const split = _splitNameAndExt(fileName);
     const taken = new Set();
+    let listed = false;
     try {
-      for (const name of await _uploadDirNames(provider, targetDir)) taken.add(name);
+      const listingOptions = options?.createOnly && options.priority != null
+        ? { skipMissingGuard: true, priority: options.priority } : undefined;
+      for (const name of await _uploadDirNames(provider, targetDir, listingOptions)) taken.add(name);
+      listed = true;
     } catch (error) {
       // フォルダがまだ無ければ、どの名前も空いている（確認は下の1回で行う）
       if (!/not_found|見つかりません|NotFound/i.test(String(error?.name || '') + String(error?.message || ''))) {
@@ -10877,11 +10899,17 @@
     }
     let candidate = fileName;
     let counter = 1;
+    const DropboxProvider = _storage()?.DropboxStorageProvider;
+    // Dropbox metadata answers for either kind of entry. The directory/file
+    // handle lookup can re-list the parent to confirm each absent name.
+    const exists = DropboxProvider && provider instanceof DropboxProvider
+      ? async path => Boolean(await provider.getMetadata(path, { skipMissingGuard: true, priority: options?.priority }))
+      : path => _pathExists(provider, path);
     for (let attempt = 0; attempt <= 12; attempt += 1) {
       const path = _joinPath(targetDir, candidate);
       const reservation = path.toLowerCase();
       if (!taken.has(candidate.toLowerCase()) && !reserved?.has(reservation)
-          && !await _pathExists(provider, path) && !reserved?.has(reservation)) {
+          && ((options?.createOnly && listed) || !await exists(path)) && !reserved?.has(reservation)) {
         reserved?.add(reservation);
         return candidate;
       }
@@ -15987,6 +16015,7 @@
   const _RECENT_JOURNAL_MS = 3000;
   let _journalWriteEpoch = 0;
   const _recentJournalStates = new Map();
+  const _imageJournalReads = new WeakMap();
 
   function _journalSessionHasRecord(session) {
     return !!session && Object.prototype.hasOwnProperty.call(session, 'record');
@@ -16025,6 +16054,20 @@
     if (fresh && epoch === _journalWriteEpoch) session._journalEpoch = epoch;
     _rememberJournalSession(provider, scope, _cloudCopyJournalDocumentId(operation), session);
     return state;
+  }
+
+  async function _readPreparedImageJournal(provider, operation, scope, priority) {
+    let reads = _imageJournalReads.get(provider);
+    if (!reads) _imageJournalReads.set(provider, reads = new Map());
+    const epoch = _journalWriteEpoch;
+    const previous = reads.get(scope);
+    if (previous?.epoch === epoch) return previous.promise;
+    const session = _recentJournalSession(provider, scope, _cloudImageJournalDocumentId) || {};
+    if (priority != null) session.priority = priority;
+    const flight = { epoch, promise: _readJournalIntoSession(provider, operation, session, scope) };
+    reads.set(scope, flight);
+    try { return await flight.promise; }
+    finally { if (reads.get(scope) === flight) reads.delete(scope); }
   }
 
   function _rememberPendingMove(operationId, scope, intent) {
@@ -16160,7 +16203,12 @@
                 errors.clear();
                 let next = state, accepted = 0;
                 for (const item of batch) {
-                  try { next = item.updater(structuredClone(next)); accepted++; }
+                  try {
+                    const draft = structuredClone(next);
+                    const updated = item.updater(draft);
+                    if (updated !== draft) next = updated;
+                    accepted++;
+                  }
                   catch (error) { errors.set(item, error); }
                 }
                 if (!accepted) throw new Error('複製履歴の更新を適用できません');
@@ -16234,7 +16282,7 @@
       || keep.has(record));
   }
 
-  async function _withCloudCopyFlight(provider, operationId, operation, payload, task) {
+  async function _withCloudCopyFlight(provider, operationId, operation, payload, task, options = null) {
     const identity = await _cloudCopyIdentity(provider, operationId, operation, payload);
     const previous = _cloudCopyFlights.get(identity.key);
     if (previous) {
@@ -16246,15 +16294,21 @@
       return previous.promise;
     }
     const journalDocument = _cloudCopyJournalDocumentId(operation) || '';
+    // Publishing a new image must not queue behind recovery of another image.
+    // Both sessions still compare Dropbox revisions and reload on conflict.
+    const foreground = journalDocument === _cloudImageJournalDocumentId && options?.foreground === true;
     const peer = [..._cloudCopyFlights.values()].find(flight => flight.provider === provider
-      && flight.scope === identity.scope && flight.journalDocument === journalDocument);
+      && flight.scope === identity.scope && flight.journalDocument === journalDocument
+      && flight.foreground === foreground);
     const BrowserStorageProvider = window.MeldexStorageAdapter?.BrowserStorageProvider;
     const browserStorage = BrowserStorageProvider && provider instanceof BrowserStorageProvider;
     const writeSession = browserStorage ? null
       : (peer?.writeSession || _recentJournalSession(provider, identity.scope, journalDocument) || {});
+    if (foreground && writeSession && options?.priority != null) writeSession.priority = options.priority;
     identity.writeSession = writeSession;
     const promise = Promise.resolve().then(() => task(identity));
-    const record = { fingerprint: identity.fingerprint, promise, writeSession, provider, scope: identity.scope, journalDocument };
+    const record = { fingerprint: identity.fingerprint, promise, writeSession, provider, scope: identity.scope,
+      journalDocument, foreground };
     _cloudCopyFlights.set(identity.key, record);
     try { return await promise; }
     finally { if (_cloudCopyFlights.get(identity.key) === record) _cloudCopyFlights.delete(identity.key); }
@@ -16338,7 +16392,7 @@
         completed: row.state === 'completed' || row.intent.reference_rewrite_pending === true }));
   }
 
-  async function _listPreparedCloudCopyOperations(provider, operation, limit = 50, afterOperationId) {
+  async function _listPreparedCloudCopyOperations(provider, operation, limit = 50, afterOperationId, priority) {
     const bounded = Math.max(1, Math.min(50, Number(limit) || 50));
     const scope = await _cloudJournalScope(provider, operation);
     if (!scope) throw new Error('Cloudファイル操作の保存境界を識別できません');
@@ -16347,8 +16401,7 @@
     const BrowserStorageProvider = window.MeldexStorageAdapter?.BrowserStorageProvider;
     const sessionable = imageJournal && !(BrowserStorageProvider && provider instanceof BrowserStorageProvider);
     const state = sessionable
-      ? await _readJournalIntoSession(provider, operation,
-        _recentJournalSession(provider, scope, _cloudImageJournalDocumentId) || {}, scope)
+      ? await _readPreparedImageJournal(provider, operation, scope, priority)
       : await _readCloudCopyJournal(provider, operation);
     const prepared = _normalizeCloudJournalOperations(state.outliner_operations, operation)
       .filter(record => (record.state === 'prepared' || record.state === 'awaiting_proof')
@@ -16418,8 +16471,8 @@
         intent: structuredClone(intent),
         saved_at: new Date().toISOString(),
       };
-      return { ...state, outliner_operations: previous ? operations
-        : _pruneCloudCopyOperations([...operations, selected]) };
+      return previous && operation === 'created-cloud-image-identity' ? state
+        : { ...state, outliner_operations: previous ? operations : _pruneCloudCopyOperations([...operations, selected]) };
     }, resolved.writeSession || writeSession);
     return selected;
   }
@@ -21480,67 +21533,112 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       ]);
       const requestedDir = _normalizeFolderPath(url.searchParams.get('path') || body?.dir || '');
       const targetDir = embeddedSources.has(String(body?.source || '')) ? 'Meldexファイル' : requestedDir;
-      const [drainedIdentity] = await Promise.all([
-        /\.(?:apng|jpe?g|png|webp)$/i.test(String(body?.filename || body?.name || ''))
-          ? imageAftercare.drainPrepared(provider, null, '', { waitMs: binaryUpload ? 0 : 3000, bytes: uploadBytes })
-          : {},
-        targetDir === 'Meldexファイル' ? _directoryHandle(provider, targetDir, true) : null,
-      ]);
-      stages?.mark('前の取り込みの後片付け',
-        `溜まっていた${drainedIdentity.scanned || 0}件・進めた${drainedIdentity.completed || 0}件・進められなかった${drainedIdentity.blocked || 0}件`
-        + (drainedIdentity.deferred ? '・残りは裏で続行' : ''));
       const rawName = String(body?.filename || body?.name || 'file').split(/[\\/]/).pop();
       const fileName = _validateItemName(rawName || 'file', 'filename');
+      const isImage = /\.(?:apng|jpe?g|png|webp)$/i.test(fileName);
       const reservations = uploadNameReservations.get(provider) || new Set();
       uploadNameReservations.set(provider, reservations);
-      const targetName = await _uniqueUploadName(provider, targetDir, fileName, reservations);
-      const targetPath = _joinPath(targetDir, targetName);
-      try {
-      await window.MeldexFileLockStore?.requireUnlocked?.(provider, targetPath, { action: 'upload' });
       const createOnlyUpload = binaryUpload && typeof provider.uploadBytesConditional === 'function';
-      const write = () => createOnlyUpload
-        ? provider.uploadBytesConditional(targetPath, uploadBytes, null) : _writeBytes(provider, targetPath, uploadBytes);
-      stages?.mark('保存先と名前の確認', targetName !== fileName ? `同名があるため ${targetName}` : '');
-      if (_isProductionFolderNotePath(targetPath)) {
-        throw new Error('制作管理の列定義ファイルは汎用アップロードから変更できません');
-      }
-      if (_productionReservedEntryProperties(targetPath).length && /\.md$/i.test(targetPath)) {
-        _rejectProductionLegacyEntryContent(targetPath, new TextDecoder().decode(uploadBytes));
-      }
-      let identity = null;
-      if (/\.(?:apng|jpe?g|png|webp)$/i.test(targetPath)) {
-        const prepared = await imageAftercare.prepare(provider, targetPath, uploadBytes, {
-          source: 'upload-file', filename: targetName,
-        });
-        stages?.mark('画像の記録の準備');
-        let uploadMeta = null;
-        if (prepared.publish_required) {
+      const DropboxProvider = window.MeldexStorageAdapter?.DropboxStorageProvider;
+      const strictDropboxCreate = createOnlyUpload && DropboxProvider && provider instanceof DropboxProvider;
+      const nameCollision = error => strictDropboxCreate && error?.code === 'etag_conflict'
+        && error?.cause?.httpStatus === 409 && error.cause.dropboxRoute === 'files/upload'
+        && /^path\/conflict(?:\/|$)/i.test(String(error.cause.message || ''));
+      let resumeUnrelated;
+      const foregroundImage = Boolean(strictDropboxCreate && isImage);
+      const priority = foregroundImage ? window.MeldexDropboxAuth?.API_PRIORITY?.SAVE : undefined;
+      const finishUpload = foregroundImage ? imageAftercare.beginUpload?.(provider) : null;
+      const reservedPaths = [];
+      try {
+        const lockScope = window.MeldexFileLockStore?.verifyUploadLockScope?.(provider, targetDir, priority);
+        // Prepare the shared image folder alongside the lock check. Only the
+        // metadata read may run early if the folder does not exist.
+        let destinationReady = lockScope;
+        if (targetDir === 'Meldexファイル') {
+          const directory = foregroundImage
+            ? provider.ensureDirectory(targetDir, { beforeCreate: lockScope, priority })
+            : Promise.resolve(lockScope).then(() => _directoryHandle(provider, targetDir, true));
+          destinationReady = Promise.all([lockScope, directory]);
+        }
+        // Wait for the name reservation even on preflight error so finally can release it.
+        const [nameResult, pendingResult, destinationResult] = await Promise.allSettled([
+          _uniqueUploadName(provider, targetDir, fileName, reservations, { createOnly: strictDropboxCreate, priority }),
+          isImage ? imageAftercare.drainPrepared(provider, null, '', {
+            waitMs: binaryUpload ? 0 : 3000, bytes: uploadBytes, priority,
+            scheduleUnrelated: createOnlyUpload ? resume => { resumeUnrelated = resume; } : null,
+          }) : {},
+          destinationReady,
+        ]);
+        if (nameResult.status === 'rejected') throw nameResult.reason;
+        let targetName = nameResult.value;
+        reservedPaths.push(_joinPath(targetDir, targetName).toLowerCase());
+        if (pendingResult.status === 'rejected') throw pendingResult.reason;
+        if (destinationResult.status === 'rejected') throw destinationResult.reason;
+        const drainedIdentity = pendingResult.value;
+        stages?.mark('前の取り込みの後片付けと同名確認（並行）',
+          `保留 ${drainedIdentity.scanned || 0}件・完了 ${drainedIdentity.completed || 0}件・失敗 ${drainedIdentity.blocked || 0}件`
+          + (drainedIdentity.deferred ? '・残りは裏で続行' : ''));
+        for (let attempt = 0; ; attempt += 1) {
+          const targetPath = _joinPath(targetDir, targetName);
           try {
-            uploadMeta = await write();
+            await window.MeldexFileLockStore?.requireUnlocked?.(provider, targetPath, { action: 'upload' });
+            const write = () => {
+              if (!createOnlyUpload) return _writeBytes(provider, targetPath, uploadBytes);
+              if (!foregroundImage) return provider.uploadBytesConditional(targetPath, uploadBytes, null);
+              return provider.uploadBytesConditional(targetPath, uploadBytes, null, { priority });
+            };
+            stages?.mark('保存先と名前の確認', targetName !== fileName ? `同名があるため ${targetName}` : '');
+            if (_isProductionFolderNotePath(targetPath)) {
+              throw new Error('制作管理の列定義ファイルは汎用アップロードから変更できません');
+            }
+            if (_productionReservedEntryProperties(targetPath).length && /\.md$/i.test(targetPath)) {
+              _rejectProductionLegacyEntryContent(targetPath, new TextDecoder().decode(uploadBytes));
+            }
+            let identity = null;
+            if (isImage) {
+              const prepared = await imageAftercare.prepare(provider, targetPath, uploadBytes, {
+                source: 'upload-file', filename: targetName, foreground: foregroundImage, priority,
+              });
+              stages?.mark('画像の記録の準備');
+              let uploadMeta = null;
+              if (prepared.publish_required) {
+                try {
+                  uploadMeta = await write();
+                } catch (error) {
+                  stages?.mark('ファイルの書き込み', `失敗: ${error?.status || ''} ${error?.message || error}`.trim());
+                  const cancellation = imageAftercare.cancel(provider, prepared, error?.message);
+                  if (nameCollision(error)) await cancellation;
+                  else await cancellation.catch(console.warn);
+                  throw error;
+                }
+              }
+              stages?.mark('ファイルの書き込み', `${Math.round(uploadBytes.length / 1024)}KB`);
+              identity = await imageAftercare.record(
+                provider, targetPath, uploadBytes, {
+                  source: 'upload-file', prepared, uploadMeta, createOnlyUpload, backgroundAfterMs: createOnlyUpload ? 0 : 300,
+                },
+              );
+              stages?.mark('画像の記録', identity?.aftercare_pending ? `後片付けを保留: ${identity.pending_reason || ''}` : '');
+            } else {
+              await write();
+              stages?.mark('ファイルの書き込み', `${Math.round(uploadBytes.length / 1024)}KB`);
+            }
+            stages?.done?.();
+            return {
+              ok: true, path: targetPath, name: targetName,
+              aftercare_pending: !!identity?.aftercare_pending || drainedIdentity.blocked > 0 || !!drainedIdentity.deferred,
+            };
           } catch (error) {
-            stages?.mark('ファイルの書き込み', `失敗: ${error?.status || ''} ${error?.message || error}`.trim());
-            await imageAftercare.cancel(provider, prepared, error?.message).catch(console.warn);
-            throw error;
+            if (attempt || !nameCollision(error)) throw error;
+            // Keep the collided name reserved until the retry selects a different path.
+            targetName = await _uniqueUploadName(provider, targetDir, fileName, reservations, { priority });
+            reservedPaths.push(_joinPath(targetDir, targetName).toLowerCase());
           }
         }
-        stages?.mark('ファイルの書き込み', `${Math.round(uploadBytes.length / 1024)}KB`);
-        identity = await imageAftercare.record(
-          provider, targetPath, uploadBytes, {
-            source: 'upload-file', prepared, uploadMeta, createOnlyUpload, backgroundAfterMs: createOnlyUpload ? 0 : 300,
-          },
-        );
-        stages?.mark('画像の記録', identity?.aftercare_pending ? `後片付けを保留: ${identity.pending_reason || ''}` : '');
-      } else {
-        await write();
-        stages?.mark('ファイルの書き込み', `${Math.round(uploadBytes.length / 1024)}KB`);
-      }
-      stages?.done?.();
-      return {
-        ok: true, path: targetPath, name: targetName,
-        aftercare_pending: !!identity?.aftercare_pending || drainedIdentity.blocked > 0 || !!drainedIdentity.deferred,
-      };
       } finally {
-        reservations.delete(targetPath.toLowerCase());
+        for (const path of reservedPaths) reservations.delete(path);
+        finishUpload?.();
+        resumeUnrelated?.();
       }
     }
 

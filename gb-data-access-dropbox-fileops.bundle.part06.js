@@ -1,3 +1,28 @@
+  };
+}
+
+function _versionLabelFromName(path, name) {
+  return _fileVersionInfoFromName(name).label || '';
+}
+
+function _versionCreatedFromName(name) {
+  return _fileVersionInfoFromName(name).created || '';
+}
+
+async function _listEntriesSafe(provider, dir) {
+  try {
+    return await _listDirectoryEntries(provider, dir);
+  } catch {
+    return [];
+  }
+}
+
+async function _fileVersionSubject(provider, path) {
+  if (typeof provider.readBytesIdentityFresh !== 'function' || typeof provider.statPathFresh !== 'function') return null;
+  const stat = await provider.statPathFresh(path, { skipMissingGuard: true });
+  if (stat?.kind !== 'file') return '';
+  return String(stat.meta?.id || '');
+}
 
 // A moved Cloud file may still be addressed by an old path while its version
 // records are being reconciled. Resolve that path only through the durable
@@ -873,28 +898,3 @@ async function _listFolderVersions(provider, folderPath) {
       { expectedRevision: record.revision },
     );
     return { ok: true, version: record.payload.version_name };
-  }
-
-  window.MeldexFolderVersionProviderOps = Object.freeze({
-    save: (provider, path, options) => _saveFolderVersion(provider, path, options || {}),
-    read: (provider, path, version) => _readFolderVersion(provider, path, version),
-    restoreRevision: async (provider,path,files) => (await _folderRestoreBaseline(provider,path,files)).token,
-  });
-  async function _findDropboxConflictedCopies(provider, limit) {
-    const maxItems = Math.max(1, Math.min(Number(limit || 50), 200));
-    const maxFiles = 2500;
-    const maxDirs = 500;
-    const items = [];
-    let total = 0;
-    let scannedFiles = 0;
-    let scannedDirs = 0;
-    let scanTruncated = false;
-    let entriesByFolder = null;
-    const generation = provider._folderSnapshotGeneration;
-    const assertCurrent = () => {
-      if (generation !== provider._folderSnapshotGeneration) {
-        throw Object.assign(new Error('競合コピーの確認中にDropboxの保存先が変更されました'), { status: 409 });
-      }
-    };
-
-    if (typeof provider.walkEntriesFresh === 'function') {

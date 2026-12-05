@@ -21,6 +21,7 @@
   const _RECENT_JOURNAL_MS = 3000;
   let _journalWriteEpoch = 0;
   const _recentJournalStates = new Map();
+  const _imageJournalReads = new WeakMap();
 
   function _journalSessionHasRecord(session) {
     return !!session && Object.prototype.hasOwnProperty.call(session, 'record');
@@ -59,6 +60,20 @@
     if (fresh && epoch === _journalWriteEpoch) session._journalEpoch = epoch;
     _rememberJournalSession(provider, scope, _cloudCopyJournalDocumentId(operation), session);
     return state;
+  }
+
+  async function _readPreparedImageJournal(provider, operation, scope, priority) {
+    let reads = _imageJournalReads.get(provider);
+    if (!reads) _imageJournalReads.set(provider, reads = new Map());
+    const epoch = _journalWriteEpoch;
+    const previous = reads.get(scope);
+    if (previous?.epoch === epoch) return previous.promise;
+    const session = _recentJournalSession(provider, scope, _cloudImageJournalDocumentId) || {};
+    if (priority != null) session.priority = priority;
+    const flight = { epoch, promise: _readJournalIntoSession(provider, operation, session, scope) };
+    reads.set(scope, flight);
+    try { return await flight.promise; }
+    finally { if (reads.get(scope) === flight) reads.delete(scope); }
   }
 
   function _rememberPendingMove(operationId, scope, intent) {
@@ -194,7 +209,12 @@
                 errors.clear();
                 let next = state, accepted = 0;
                 for (const item of batch) {
-                  try { next = item.updater(structuredClone(next)); accepted++; }
+                  try {
+                    const draft = structuredClone(next);
+                    const updated = item.updater(draft);
+                    if (updated !== draft) next = updated;
+                    accepted++;
+                  }
                   catch (error) { errors.set(item, error); }
                 }
                 if (!accepted) throw new Error('複製履歴の更新を適用できません');
@@ -268,7 +288,7 @@
       || keep.has(record));
   }
 
-  async function _withCloudCopyFlight(provider, operationId, operation, payload, task) {
+  async function _withCloudCopyFlight(provider, operationId, operation, payload, task, options = null) {
     const identity = await _cloudCopyIdentity(provider, operationId, operation, payload);
     const previous = _cloudCopyFlights.get(identity.key);
     if (previous) {
@@ -280,15 +300,21 @@
       return previous.promise;
     }
     const journalDocument = _cloudCopyJournalDocumentId(operation) || '';
+    // Publishing a new image must not queue behind recovery of another image.
+    // Both sessions still compare Dropbox revisions and reload on conflict.
+    const foreground = journalDocument === _cloudImageJournalDocumentId && options?.foreground === true;
     const peer = [..._cloudCopyFlights.values()].find(flight => flight.provider === provider
-      && flight.scope === identity.scope && flight.journalDocument === journalDocument);
+      && flight.scope === identity.scope && flight.journalDocument === journalDocument
+      && flight.foreground === foreground);
     const BrowserStorageProvider = window.MeldexStorageAdapter?.BrowserStorageProvider;
     const browserStorage = BrowserStorageProvider && provider instanceof BrowserStorageProvider;
     const writeSession = browserStorage ? null
       : (peer?.writeSession || _recentJournalSession(provider, identity.scope, journalDocument) || {});
+    if (foreground && writeSession && options?.priority != null) writeSession.priority = options.priority;
     identity.writeSession = writeSession;
     const promise = Promise.resolve().then(() => task(identity));
-    const record = { fingerprint: identity.fingerprint, promise, writeSession, provider, scope: identity.scope, journalDocument };
+    const record = { fingerprint: identity.fingerprint, promise, writeSession, provider, scope: identity.scope,
+      journalDocument, foreground };
     _cloudCopyFlights.set(identity.key, record);
     try { return await promise; }
     finally { if (_cloudCopyFlights.get(identity.key) === record) _cloudCopyFlights.delete(identity.key); }
@@ -372,7 +398,7 @@
         completed: row.state === 'completed' || row.intent.reference_rewrite_pending === true }));
   }
 
-  async function _listPreparedCloudCopyOperations(provider, operation, limit = 50, afterOperationId) {
+  async function _listPreparedCloudCopyOperations(provider, operation, limit = 50, afterOperationId, priority) {
     const bounded = Math.max(1, Math.min(50, Number(limit) || 50));
     const scope = await _cloudJournalScope(provider, operation);
     if (!scope) throw new Error('Cloudファイル操作の保存境界を識別できません');
@@ -381,8 +407,7 @@
     const BrowserStorageProvider = window.MeldexStorageAdapter?.BrowserStorageProvider;
     const sessionable = imageJournal && !(BrowserStorageProvider && provider instanceof BrowserStorageProvider);
     const state = sessionable
-      ? await _readJournalIntoSession(provider, operation,
-        _recentJournalSession(provider, scope, _cloudImageJournalDocumentId) || {}, scope)
+      ? await _readPreparedImageJournal(provider, operation, scope, priority)
       : await _readCloudCopyJournal(provider, operation);
     const prepared = _normalizeCloudJournalOperations(state.outliner_operations, operation)
       .filter(record => (record.state === 'prepared' || record.state === 'awaiting_proof')
@@ -452,8 +477,8 @@
         intent: structuredClone(intent),
         saved_at: new Date().toISOString(),
       };
-      return { ...state, outliner_operations: previous ? operations
-        : _pruneCloudCopyOperations([...operations, selected]) };
+      return previous && operation === 'created-cloud-image-identity' ? state
+        : { ...state, outliner_operations: previous ? operations : _pruneCloudCopyOperations([...operations, selected]) };
     }, resolved.writeSession || writeSession);
     return selected;
   }
@@ -873,28 +898,3 @@
     context: _moveTransportContext,
     prepare: _moveTransportPrepare,
     finish: _moveTransportFinish,
-    finishResponse: _moveTransportFinishResponse,
-    definitiveStatus: _moveTransportDefinitiveStatus,
-    clear: _moveTransportClear,
-  });
-
-  window.MeldexCloudCopyOperationJournal = Object.freeze({
-    withFlight: _withCloudCopyFlight,
-    scope: _cloudJournalScope,
-    load: _loadCloudCopyOperation,
-    find: _findCloudCopyOperation,
-    findMoveAliasIntents: _findCloudMoveAliasIntents,
-    listPrepared: _listPreparedCloudCopyOperations,
-    listMoveReferenceBatch: _listCloudMoveReferenceBatch,
-    listCompleted: _listCompletedCloudCopyOperations,
-    snapshot: _listCloudCopyOperationsSnapshot,
-    prepare: _prepareCloudCopyOperation,
-    updateIntent: _updateCloudCopyIntent,
-    pendingDeferredMovePaths: _pendingDeferredMovePaths,
-    pendingFolderAliasRows: _pendingFolderAliasRows,
-    notePendingMove: _notePendingMove,
-    // Read the move journal into a caller-owned CAS session while other
-    // pre-move checks run; the following prepare writes without a re-read.
-    prefetch: (provider, operation, writeSession) => _readCloudCopyJournal(provider, operation, writeSession),
-    updateIntentsBatch: _updateCloudCopyIntentsBatch,
-    complete: _completeCloudCopyOperation,

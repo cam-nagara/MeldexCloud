@@ -158,12 +158,6 @@
     return name;
   }
 
-  function boardUploadDir() {
-    const path = String(boardState()?.path || '').replace(/\\/g, '/');
-    const slash = path.lastIndexOf('/');
-    return slash >= 0 ? path.slice(0, slash) : '';
-  }
-
   function blobToDataUrl(blob) {
     if (typeof FileReader === 'function') {
       return new Promise((resolve, reject) => {
@@ -279,9 +273,30 @@
     return changes.length;
   }
 
+  function imageDataBytes(payload, base64) {
+    if (base64) return Uint8Array.from(atob(decodeURIComponent(payload)), char => char.charCodeAt(0));
+    const buffer = new TextEncoder().encode(payload);
+    let size = 0;
+    for (let index = 0; index < buffer.length; index++) {
+      if (buffer[index] === 37 && index + 2 < buffer.length) {
+        const hex = String.fromCharCode(buffer[index + 1], buffer[index + 2]);
+        if (/^[\da-f]{2}$/i.test(hex)) {
+          buffer[size++] = parseInt(hex, 16);
+          index += 2;
+          continue;
+        }
+      }
+      buffer[size++] = buffer[index];
+    }
+    return buffer.subarray(0, size);
+  }
+
   async function uploadImageDataUrl(node, index, dataUrl, filenameHint) {
-    const blob = await (await fetch(dataUrl)).blob();
-    const file = new File([blob], filenameForNode(node, index, dataUrl, filenameHint), { type: blob.type });
+    // data: images are displayed by CSP but cannot be fetched by connect-src.
+    const image = /^data:([^;,]*)([^,]*),([\s\S]*)$/i.exec(dataUrl);
+    if (!image) throw new Error('埋め込まれた画像を読み込めませんでした');
+    const bytes = imageDataBytes(image[3], /;base64$/i.test(image[2]));
+    const file = new File([bytes], filenameForNode(node, index, dataUrl, filenameHint), { type: image[1] });
     const [result] = await MeldexDnD.uploadFiles([file], 'Meldexファイル', { source: 'board-image-link' });
     if (!result?.ok || !result.path) throw new Error('画像ファイルを保存できませんでした');
     return String(result.path).replace(/\\/g, '/');

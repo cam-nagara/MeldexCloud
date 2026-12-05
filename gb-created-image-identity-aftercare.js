@@ -7,6 +7,22 @@
   const OPERATION = 'created-cloud-image-identity';
   const DRAIN_LIMIT = 50;
   const drainFlights = new WeakMap();
+  const foregroundUploads = new WeakMap();
+
+  function beginUpload(provider) {
+    let active = foregroundUploads.get(provider);
+    if (!active) {
+      active = { count: 0 };
+      active.done = new Promise(resolve => { active.finish = resolve; });
+      foregroundUploads.set(provider, active);
+    }
+    active.count++;
+    return () => {
+      if (--active.count) return;
+      foregroundUploads.delete(provider);
+      active.finish();
+    };
+  }
 
   function imagePath(path) {
     const match = String(path || '').toLowerCase().match(/\.[^.\/]+$/);
@@ -451,7 +467,7 @@
     }
   }
 
-  async function captureProof(provider, operation, payload, verifiedProof, persistImmediately = true) {
+  async function captureProof(provider, operation, verifiedProof) {
     if (operation.state !== 'awaiting_proof'
         && operation.intent?.operation_state !== 'awaiting_proof') return { operation, verifiedProof: null };
     const expectedContentHash = String(operation.intent?.expected_content_hash || '').toLowerCase();
@@ -467,15 +483,10 @@
       sha256: proof.sha256,
       ...(proof.contentHash || expectedContentHash ? { content_hash: proof.contentHash || expectedContentHash } : {}),
     };
-    if (persistImmediately) {
-      await window.MeldexCloudCopyOperationJournal.updateIntent(
-        provider, operation.operation_id, OPERATION, payload, intent,
-      );
-    }
     return { operation: { ...operation, state: 'prepared', intent }, verifiedProof };
   }
 
-  async function bindClaimBoundary(provider, operation, payload, suppliedAdapter, suppliedScope, persistImmediately = true) {
+  async function bindClaimBoundary(provider, operation, suppliedAdapter, suppliedScope) {
     const expected = String(operation.intent.claim_boundary || operation.intent.expected_boundary_hint || '');
     const adapter = suppliedAdapter
       ? assertTypedClaimAdapter(suppliedAdapter, expected).adapter
@@ -486,11 +497,6 @@
     }
     if (operation.intent.claim_boundary === boundary) return { operation, adapter };
     const intent = { ...operation.intent, claim_boundary: boundary };
-    if (persistImmediately) {
-      await window.MeldexCloudCopyOperationJournal.updateIntent(
-        provider, operation.operation_id, OPERATION, payload, intent,
-      );
-    }
     return { operation: { ...operation, intent }, adapter };
   }
 
@@ -518,26 +524,20 @@
           ? uploadEvidence.receipt : null;
         const uploadProof = hashProof || receiptProof;
         const canCoalesce = !!uploadProof;
-        const captured = await captureProof(provider, current, payload, uploadProof, !canCoalesce);
+        const savedIntent = current.intent;
+        const captured = await captureProof(provider, current, uploadProof);
         current = captured.operation;
         const verifiedProof = captured.verifiedProof;
-        const intent = { ...current.intent };
-        if (intent.aftercare_in_progress) {
+        if (current.intent.aftercare_in_progress) {
+          const intent = { ...current.intent };
           delete intent.aftercare_in_progress;
-          if (!canCoalesce) {
-            await journal.updateIntent(
-              provider, operation.operation_id, OPERATION, payload, intent,
-            );
-          }
           current = { ...current, intent };
         }
         let bound;
         try {
-          bound = await bindClaimBoundary(
-            provider, current, payload, suppliedAdapter, suppliedScope, !canCoalesce,
-          );
+          bound = await bindClaimBoundary(provider, current, suppliedAdapter, suppliedScope);
         } catch (bindError) {
-          if (canCoalesce) {
+          if (current.intent !== savedIntent) {
             try {
               await journal.updateIntent(provider, operation.operation_id, OPERATION, payload, current.intent);
             } catch (checkpointError) { console.warn('[created-image-identity] proof checkpoint failed', checkpointError); }
@@ -545,6 +545,11 @@
           throw bindError;
         }
         current = bound.operation;
+        // For recovered uploads, checkpoint the proof and its boundary in one CAS
+        // before either claim can be written. Keep the before/after file checks.
+        if (!canCoalesce && current.intent !== savedIntent) {
+          await journal.updateIntent(provider, operation.operation_id, OPERATION, payload, current.intent);
+        }
         const steps = [{
           name: 'claim-created-image',
           run: () => claimPrepared(provider, current.intent, bound.adapter, suppliedScope, verifiedProof),
@@ -605,14 +610,7 @@
     if (resuming) await resuming.catch(() => {});
     const publisherToken = String(crypto.randomUUID()).toLowerCase();
     const operation = await journal.withFlight(provider, operationId, OPERATION, payload, async identity => {
-      const existing = await journal.load(provider, operationId, OPERATION, payload, identity);
-      if (existing?.state === 'failed') {
-        return journal.rearm(
-          provider, operationId, OPERATION, payload, publisherToken,
-        );
-      }
-      if (existing) return verifyCompletedCanonical(provider, existing);
-      return journal.prepare(provider, operationId, OPERATION, payload, {
+      const selected = await journal.prepare(provider, operationId, OPERATION, payload, {
         operation_state: 'awaiting_proof',
         route_operation_id: routeOperationId,
         identity_kind: identityKind,
@@ -632,7 +630,11 @@
           ? { kind: String(options.linkedWrite.kind), payload: options.linkedWrite.payload }
           : null,
       }, identity);
-    });
+      if (selected.state === 'failed') {
+        return journal.rearm(provider, operationId, OPERATION, payload, publisherToken);
+      }
+      return verifyCompletedCanonical(provider, selected);
+    }, { foreground: options?.foreground === true, priority: options?.priority });
     const publishRequired = operation.state === 'awaiting_proof'
       && operation.intent?.publisher_token === publisherToken;
     return Object.freeze({
@@ -756,11 +758,15 @@
       const sha256 = await digest(bytes(options.bytes));
       const journal = window.MeldexCloudCopyOperationJournal;
       const pending = journal?.listPrepared
-        ? await journal.listPrepared(typedProvider(providerValue), OPERATION, DRAIN_LIMIT) : null;
+        ? await journal.listPrepared(typedProvider(providerValue), OPERATION, DRAIN_LIMIT, undefined, options.priority) : null;
       if (Array.isArray(pending) && !pending.some(row => row?.intent?.expected_sha256 === sha256)) {
-        if (pending.length) {
+        const resume = () => {
           drainPrepared(providerValue, adapter, scope)
             .catch(error => console.warn('[created-image-identity] pending drain failed', error));
+        };
+        if (pending.length) {
+          if (options.scheduleUnrelated) options.scheduleUnrelated(resume);
+          else resume();
         }
         return { scanned: pending.length, completed: 0, blocked: 0, limit: DRAIN_LIMIT, deferred: pending.length > 0 };
       }
@@ -801,6 +807,9 @@
       Object.assign(result, { scanned: pending.length, completed: 0, blocked: 0, limit: DRAIN_LIMIT });
       latestDrainResult = result;
       for (const operation of pending) {
+        // Finish any recovery already started, then give active imports the
+        // request slots before starting another image's recovery.
+        while (foregroundUploads.has(provider)) await foregroundUploads.get(provider).done;
         const key = String(operation?.operation_id || '');
         const lastBlocked = Number(blockedAt.get(key) || 0);
         if (key && lastBlocked && Date.now() - lastBlocked < BLOCKED_RETRY_MS) {
@@ -867,6 +876,6 @@
   );
 
   window.MeldexCreatedImageIdentityAftercare = Object.freeze({
-    imagePath, prepare, record, cancel, lookupCompleted, drainPrepared, drainConnected,
+    imagePath, beginUpload, prepare, record, cancel, lookupCompleted, drainPrepared, drainConnected,
   });
 }());

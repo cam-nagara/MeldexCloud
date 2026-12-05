@@ -1,3 +1,28 @@
+  }
+
+  window.MeldexFolderVersionProviderOps = Object.freeze({
+    save: (provider, path, options) => _saveFolderVersion(provider, path, options || {}),
+    read: (provider, path, version) => _readFolderVersion(provider, path, version),
+    restoreRevision: async (provider,path,files) => (await _folderRestoreBaseline(provider,path,files)).token,
+  });
+  async function _findDropboxConflictedCopies(provider, limit) {
+    const maxItems = Math.max(1, Math.min(Number(limit || 50), 200));
+    const maxFiles = 2500;
+    const maxDirs = 500;
+    const items = [];
+    let total = 0;
+    let scannedFiles = 0;
+    let scannedDirs = 0;
+    let scanTruncated = false;
+    let entriesByFolder = null;
+    const generation = provider._folderSnapshotGeneration;
+    const assertCurrent = () => {
+      if (generation !== provider._folderSnapshotGeneration) {
+        throw Object.assign(new Error('競合コピーの確認中にDropboxの保存先が変更されました'), { status: 409 });
+      }
+    };
+
+    if (typeof provider.walkEntriesFresh === 'function') {
       try {
         const rows = await provider.walkEntriesFresh('', { maxEntries: 20000, maxPathBytes: 4 * 1024 * 1024 });
         entriesByFolder = new Map();
@@ -873,28 +898,3 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       const resolveFile = typeof _resolveFileEntryHandle === 'function' ? _resolveFileEntryHandle : _resolveEntryHandle;
       const entry = await resolveFile(provider, filePath);
       if (!entry && skipIfMissing) return { ok: true, skipped: true, missing: true, etag: '' };
-      if (entry?.kind === 'directory') throw new Error(`フォルダはファイルとして保存できません: ${filePath}`);
-      if ((createOnly && entry) || (expectedEtag && !entry)) {
-        _throwEtagConflict(filePath, expectedEtag, entry ? await _fileEtag(provider, filePath, entry) : '');
-      }
-      if (entry && !expectedEtag && !forceOverwrite && !createOnly) {
-        _throwPreconditionRequired(filePath, await _fileEtag(provider, filePath, entry));
-      }
-      const snapshot = entry ? await _readFileSnapshot(provider, filePath, entry) : null;
-      let commitEtag = expectedEtag;
-      if (forceOverwrite && entry && !commitEtag) {
-        if (typeof provider.refreshMetadata !== 'function') {
-          const error = new Error('厳密な競合検出に必要な最新revisionを取得できません');
-          error.status = 503; error.code = 'strict_cas_unavailable'; error.meldexCode = 'strict_cas_unavailable';
-          throw error;
-        }
-        const freshMeta = await provider.refreshMetadata(filePath);
-        commitEtag = await _fileEtag(provider, filePath, entry, freshMeta);
-        if (!commitEtag) {
-          const error = new Error('厳密な競合検出に必要な最新revisionを確認できません');
-          error.status = 503; error.code = 'strict_cas_unavailable'; error.meldexCode = 'strict_cas_unavailable';
-          throw error;
-        }
-      }
-      const currentContent = snapshot ? new TextDecoder('utf-8', { ignoreBOM: isNote }).decode(snapshot.bytes) : '';
-      if (snapshot?.etag) rememberSavedRevContent(snapshot.etag, currentContent);
