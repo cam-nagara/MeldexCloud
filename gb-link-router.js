@@ -26,14 +26,13 @@ const GBLinkRouter = (() => {
   // これに含まれない拡張子（.docx / .pptx / .zip / .exe 等）は resolve() で
   // recognized:false（サブパネル側は unsupported 扱い）になる。
   const KNOWN_EXTS = new Set([
-    'md', 'txt', 'json', 'board', 'csv', 'html', 'htm', 'pdf',
+    'md', 'txt', 'json', 'csv', 'html', 'htm', 'pdf',
     ...IMAGE_EXTS, ...VIDEO_EXTS, ...AUDIO_EXTS,
   ]);
   const KNOWN_COMPOUND_SUFFIXES = [
-    '.mel-scenario', '.scriptnote.json', '.scenario.json',
-    '.mel-board', '.board.json', '.canvas.json',
+    '.mel-scenario',
+    '.mel-board',
     '.mel-sheet', '.mel-form', '.mel-map',
-    '.mel-timer', '.timer.json',
   ];
 
   // 明示 linkType（'database'/'sheet'/'scenario'/'image' 等、UI側やボードノードが
@@ -84,12 +83,11 @@ const GBLinkRouter = (() => {
     if (!lower) return '';
     if (isExternalUrl(lower)) return 'html';
     const extension = ext(lower);
-    if (lower.endsWith('.mel-scenario') || lower.endsWith('.scriptnote.json') || lower.endsWith('.scenario.json')) return 'scriptnote';
-    if (lower.endsWith('.mel-board') || lower.endsWith('.board.json') || lower.endsWith('.canvas.json') || extension === 'board') return 'board';
+    if (lower.endsWith('.mel-scenario')) return 'scriptnote';
+    if (lower.endsWith('.mel-board')) return 'board';
     if (lower.endsWith('.mel-form')) return 'form-app';
     if (lower.endsWith('.mel-map')) return 'map';
     if (lower.endsWith('.mel-sheet')) return 'database';
-    if (lower.endsWith('.mel-timer') || lower.endsWith('.timer.json')) return 'unsupported';
     if (extension === 'md' || extension === 'txt') return 'page';
     if (extension === 'pdf' || extension === 'epub') return 'pdf';
     if (extension === 'csv') return 'csv';
@@ -165,17 +163,19 @@ const GBLinkRouter = (() => {
     else if (explicitType === 'page') entry = { type: 'page', label: nextLabel, path: nextPath };
     else if (explicitType === 'media') {
       entry = { type: 'media', mediaType: explicitMediaType || mediaTypeFromExt(extension) || 'file', label: nextLabel, path: nextPath };
-    } else if (lower.endsWith('.mel-scenario') || lower.endsWith('.scriptnote.json') || lower.endsWith('.scenario.json')) {
+    } else if (lower.endsWith('.mel-scenario')) {
       entry = { type: 'scriptnote', label: nextLabel, path: nextPath };
-    } else if (lower.endsWith('.mel-board') || lower.endsWith('.board.json') || lower.endsWith('.canvas.json')) {
+    } else if (lower.endsWith('.mel-board')) {
       entry = { type: 'board', label: nextLabel, path: nextPath };
-    } else if (extension === 'board') entry = { type: 'board', label: nextLabel, path: nextPath };
-    else if (lower.endsWith('.mel-form')) entry = { type: 'form-app', label: nextLabel, path: nextPath };
-    else if (lower.endsWith('.mel-map')) entry = { type: 'map', label: nextLabel, path: nextPath };
-    else if (lower.endsWith('.mel-sheet')) entry = { type: 'database', label: nextLabel, path: nextPath };
-    else if (lower.endsWith('.mel-timer') || lower.endsWith('.timer.json')) entry = { type: 'unsupported', retired: true, retiredType: 'timer', label: nextLabel, path: nextPath };
-    else if (extension === 'csv') entry = { type: 'csv', label: nextLabel, path: nextPath };
-    else if (extension === 'html' || extension === 'htm') entry = { type: 'html', label: nextLabel, path: nextPath };
+    } else if (lower.endsWith('.mel-form')) {
+      entry = { type: 'form-app', label: nextLabel, path: nextPath };
+    } else if (lower.endsWith('.mel-map')) {
+      entry = { type: 'map', label: nextLabel, path: nextPath };
+    } else if (lower.endsWith('.mel-sheet')) {
+      entry = { type: 'database', label: nextLabel, path: nextPath };
+    } else if (extension === 'csv') {
+      entry = { type: 'csv', label: nextLabel, path: nextPath };
+    } else if (extension === 'html' || extension === 'htm') entry = { type: 'html', label: nextLabel, path: nextPath };
     else if (IMAGE_EXTS.includes(extension)) entry = { type: 'media', mediaType: 'image', label: nextLabel, path: nextPath };
     else if (VIDEO_EXTS.includes(extension)) entry = { type: 'media', mediaType: 'video', label: nextLabel, path: nextPath };
     else if (AUDIO_EXTS.includes(extension)) entry = { type: 'media', mediaType: 'audio', label: nextLabel, path: nextPath };

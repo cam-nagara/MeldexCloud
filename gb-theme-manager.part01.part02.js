@@ -519,7 +519,6 @@
   }
 
   function normalizeThemeId(id) {
-    if (global.MeldexThemeMigration?.normalizeThemeId) return global.MeldexThemeMigration.normalizeThemeId(id);
     return id || '';
   }
 
@@ -659,8 +658,7 @@
 
   function getDefaultThemeId() {
     _ensureInitialCustomThemeCleanup();
-    const migrated = global.MeldexThemeMigration?.migrateEditorThemeStorage?.(DEFAULT_THEME_KEY) || '';
-    const stored = localStorage.getItem(DEFAULT_THEME_KEY) || migrated || 'builtin-dark';
+    const stored = localStorage.getItem(DEFAULT_THEME_KEY) || 'builtin-dark';
     // 復元済みのカスタムIDは有効な保存先。移行アーカイブを理由に組込みへ
     // 戻すと、配色移行が非表示のアーカイブだけを更新して元の配色を失う。
     const archivedTarget = !_readRawCustomThemes().some(theme => theme.id === stored)

@@ -164,13 +164,30 @@
     syncNow().catch(() => null);
   }
 
+  const FOCUS_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
+  let lastFocusSyncAt = 0;
+
   function start() {
     if (typeof global.addEventListener !== 'function') return;
     global.addEventListener('meldex:restore-point-policy-change', schedulePush);
-    global.addEventListener('meldex:workspaces-changed', () => { if (awake) syncNow().catch(() => null); });
-    global.addEventListener('focus', () => { if (awake) syncNow().catch(() => null); });
-    if (awake) syncNow().catch(() => null);
-    else ['pointerdown', 'keydown'].forEach(type => document.addEventListener(type, wake, { capture: true, once: true }));
+    global.addEventListener('meldex:workspaces-changed', () => {
+      if (!awake) return;
+      lastFocusSyncAt = Date.now();
+      syncNow().catch(() => null);
+    });
+    global.addEventListener('focus', () => {
+      if (!awake) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (lastFocusSyncAt && (Date.now() - lastFocusSyncAt) < FOCUS_SYNC_COOLDOWN_MS) return;
+      lastFocusSyncAt = Date.now();
+      syncNow().catch(() => null);
+    });
+    if (awake) {
+      lastFocusSyncAt = Date.now();
+      syncNow().catch(() => null);
+    } else {
+      ['pointerdown', 'keydown'].forEach(type => document.addEventListener(type, wake, { capture: true, once: true }));
+    }
   }
 
   global.MeldexRestorePointPolicySync = Object.freeze({ currentScope, pull, push, syncNow, start });

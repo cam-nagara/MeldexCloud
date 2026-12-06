@@ -206,7 +206,6 @@
     if (token !== _rebuildToken) return _scenes;
     _scenes = nextScenes;
     _draw.reset();
-    window.MeldexViewerAnnotationLegacy?.rebuild?.(_scenes.map(s => s.path));
     await Promise.all(_scenes.map(s => _loadScene(s, token)));
     if (token !== _rebuildToken) return _scenes;
     return _scenes;
@@ -468,8 +467,7 @@
       }
     }
     const noteHit = window.MeldexViewerAnnotationNotes?.eraseAt?.(scene, local.x, local.y);
-    if (noteHit) return true;
-    return window.MeldexViewerAnnotationLegacy?.eraseAt?.(clientX, clientY) || false;
+    return !!noteHit;
   }
 
   // ============================================================
@@ -515,7 +513,6 @@
     try {
       if (window.MeldexViewerCloudFileOpen?.annotationCapability?.()?.available === false
           || /^blob:/i.test(String(sceneEntry.path || ''))) {
-        window.MeldexViewerAnnotationLegacy?.setItemsForPath?.(sceneEntry.path, []);
         return;
       }
       let items = await window.apiFetch('/annotations?target=' + encodeURIComponent(sceneEntry.path));
@@ -525,13 +522,11 @@
           + '&include_legacy_path=1');
       }
       if (token !== _rebuildToken) return;
-      const legacyItems = [];
       (items || []).forEach(item => {
         let data = {};
         try { data = item.data ? (typeof item.data === 'string' ? JSON.parse(item.data) : item.data) : {}; }
         catch { return; }
         if (!data || data.coordinateSpace !== COORD_SPACE) {
-          legacyItems.push(item);
           return;
         }
         if (item.type === 'comment' || item.shape === 'sticky') {
@@ -544,7 +539,6 @@
           element._viewerAnnotationHistoryRow = { ...item, data: { ...data } };
         }
       });
-      window.MeldexViewerAnnotationLegacy?.setItemsForPath?.(sceneEntry.path, legacyItems);
       if (!sceneEntry._bound) {
         _bindScenePointerEvents(sceneEntry);
         sceneEntry._bound = true;
@@ -561,7 +555,6 @@
       scene.svg.style.cursor = _ann.active ? annotationCursor() : '';
     });
     window.MeldexViewerAnnotationNotes?.setInteractive?.(_ann.active);
-    window.MeldexViewerAnnotationLegacy?.setState?.(_ann.active, _ann);
     if (!_ann.active) _draw.reset();
   }
   function toggle(active) {
@@ -631,7 +624,6 @@
   function setOpacity(opacity) {
     _ann.opacity = _normalizeOpacity(opacity, 1);
     _scenes.forEach(scene => { scene.svg.style.opacity = _ann.opacity; });
-    window.MeldexViewerAnnotationLegacy?.setOpacity?.(_ann.opacity);
   }
   // 右クリックした位置の線・塗り（新しい座標系で保存したもの）。旧座標の表示専用アノテートは対象外。
   function hitAt(clientX, clientY) {

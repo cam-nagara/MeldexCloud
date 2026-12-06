@@ -93,7 +93,7 @@
 
   function _notePath(context, sheet) {
     if (typeof context.notePath === 'function') return _normalizePath(context.notePath(sheet));
-    return `${_normalizePath(context.rootPath || ROOT)}/${sheet}/${sheet}.md`;
+    return `${_normalizePath(context.rootPath || ROOT)}/${sheet}/_meldex_sheet.json`;
   }
 
   function _isTaskSheetName(sheet) {
@@ -754,7 +754,7 @@
         ...changed.filter(record => masterPaths.has(record.path)),
       ];
       for (const record of ordered) {
-        await context.provider.writeText(record.path, context.frontmatterText(record.frontmatter, record.body));
+        await context.provider.writeText(record.path, context.frontmatterText(record.frontmatter, record.body, record.path));
       }
       if (plan.calendar) await context.writeCalendarEvents(plan.calendar.next);
       await _executeTwoPhaseMoves(context, preparedMoves, completedMoves);

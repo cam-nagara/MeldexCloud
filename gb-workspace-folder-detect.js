@@ -12,12 +12,10 @@
 
   // 現行の目印。共有ワークスペース化のときに必ず書かれる。
   const MARKER_PRIMARY = 'MeldexShare/system/v1/folder-associations/workspace-source-folders.json';
-  // 旧形式の目印。読み取り互換のためだけに見る（新規には作られない）。
-  const MARKER_LEGACY = 'MeldexShare/_meldex/source-folders.v1.json';
-  const MARKERS = [MARKER_PRIMARY, MARKER_LEGACY];
+  const MARKERS = [MARKER_PRIMARY];
 
   // 目印ファイルの名前（拡張子なし）。Dropboxのファイル名検索に使う。
-  const MARKER_QUERIES = ['workspace-source-folders', 'source-folders.v1'];
+  const MARKER_QUERIES = ['workspace-source-folders'];
 
   function _auth() {
     return global.MeldexDropboxAuth;

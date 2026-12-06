@@ -1,3 +1,4 @@
+  if (!isMulti && nodeData.path) {
     const _expItems = [];
     const pushExportItem = (label, url, extension, filetypes) => {
       const baseName = (typeof MeldexExportSave !== 'undefined' && typeof MeldexExportSave.guessNameFromPath === 'function')
@@ -897,4 +898,3 @@ function startTreeLabelEdit(labelEl, nodeData, onFinish) {
         if (renameReservation) renameReservation.capture(applySuccess); else applySuccess();
         renameOutcome = { ok: true, newPath: _outlinerTreeFormPath(oldPath, res.new_path), newName: nv, fileId: res.file_id };
         if (typeof handleRelocateResponse === 'function') handleRelocateResponse(res);
-      } catch (e) {

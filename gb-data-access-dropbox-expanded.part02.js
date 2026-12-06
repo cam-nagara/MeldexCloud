@@ -361,9 +361,6 @@
       const tempPath = _joinPath(_dirname(targetPath), `.${_basename(targetPath)}.meldex-import-${_randomId('')}`);
       try {
         await importInto(tempPath, _basename(targetPath));
-        const tempNote = _joinPath(tempPath, _basename(tempPath) + '.md');
-        const finalNote = _joinPath(tempPath, _basename(targetPath) + '.md');
-        if (tempNote !== finalNote) await provider.movePath(tempNote, finalNote);
         await provider.movePath(tempPath, targetPath);
       } catch (error) {
         await provider.deletePath(tempPath).catch(() => {});
@@ -375,14 +372,7 @@
       let originalMoved = false;
       try {
         await provider.copyPath(targetPath, tempPath);
-        // フォルダノートは「フォルダ名と同名の.md」で解決されるため、一時フォルダ内では
-        // 実ノートを一時フォルダ名へ改名してから取り込む（そのままだと _ensureFolderNote が
-        // 別ノートを新規作成し、既存メタデータを引き継がず列型のマージ先も分裂する）。
-        const copiedNote = _joinPath(tempPath, _basename(targetPath) + '.md');
-        const workingNote = _joinPath(tempPath, _basename(tempPath) + '.md');
-        if (await _pathExists(provider, copiedNote)) await provider.movePath(copiedNote, workingNote);
         await importInto(tempPath, _basename(targetPath));
-        await provider.movePath(workingNote, copiedNote);
         await provider.movePath(targetPath, backupPath);
         originalMoved = true;
         try {
@@ -739,7 +729,7 @@
     if (!dbType) throw Object.assign(new Error('新形式DBではありません'), { status: 400 });
     const markdownFiles = new Map();
     for (const item of await _listDirectoryEntries(provider, base)) {
-      if (item.handle.kind !== 'file' || item.name.startsWith('.') || !/\.md$/i.test(item.name)) continue;
+      if (item.handle.kind !== 'file' || item.name.startsWith('.') || (!/\.md$/i.test(item.name) && !_isFolderSchemaFileName(item.name))) continue;
       markdownFiles.set(item.name, await provider.readText(_joinPath(base, item.name)));
     }
     const store = await _readSheetStoreMaybe(provider, base);
@@ -783,7 +773,7 @@
       if (file?.entry_type === 'directory') continue;
       const rel = _normalizeFolderPath(file?.rel_path || '');
       if (!rel || rel.includes('/') || rel.startsWith('.')) continue;
-      const isMarkdown = /\.md$/i.test(rel);
+      const isMarkdown = /\.md$/i.test(rel) || _isFolderSchemaFileName(rel);
       const isStore = _isSheetCloudStoreFileName(rel);
       if (!isMarkdown && !isStore) continue;
       let text;
@@ -802,10 +792,9 @@
       markdownFiles,
       _sheetStoreFromSnapshotFiles(storeFiles, normalized),
     ));
-    const noteName = _basename(normalized) + '.md';
-    const note = files.find(file => file.path === noteName)
-      || files.find(file => /(?:^|-)db$/i.test(String(_parseFrontmatter(file.text).frontmatter?.type || '')));
-    const dbType = note ? String(_parseFrontmatter(note.text).frontmatter?.type || '') : '';
+    const note = files.find(file => _isFolderSchemaFileName(file.path))
+      || files.find(file => /(?:^|-)db$/i.test(String(_parseFrontmatter(file.text, file.path).frontmatter?.type || '')));
+    const dbType = note ? String(_parseFrontmatter(note.text, note.path).frontmatter?.type || '') : '';
     const currentAnnotations = meta.annotation_snapshot == null ? null : await window.MeldexFileVersionProviderOps.captureAnnotations(provider, normalized);
     return { format: 'new-format-v1', db_type: dbType, files, timestamp: meta.created_at || meta.created || '',
       annotation_snapshot: meta.annotation_snapshot, current_annotation_snapshot: currentAnnotations,
@@ -1136,7 +1125,7 @@
       const key = _normalizeFolderPath(dbPath);
       const names = listedNames.get(key);
       if (names && !names.has(SHEET_CLOUD_STORE_FILE) && !names.has(SHEET_CLOUD_MANIFEST_FILE)
-          && !names.has(_basename(key) + '.md')) return null;
+          && !names.has(SHEET_SCHEMA_FILE)) return null;
       if (!sheetStores.has(key)) sheetStores.set(key, _sheetStoreForRead(provider, key).catch(() => null));
       return sheetStores.get(key);
     };
@@ -1167,7 +1156,7 @@
         if (store) searchSheetStoreOnce(_dirname(normalized), store, out);
         return;
       }
-      if (_isSheetCloudShardFileName(baseName)) return;
+      if (_isSheetCloudShardFileName(baseName) || _isFolderSchemaFileName(baseName)) return;
       const lower = normalized.toLowerCase();
       if (![...SEARCH_TEXT_EXTS].some(ext => lower.endsWith(ext))) return;
       if (lower.endsWith('.md')) {
@@ -1607,7 +1596,7 @@
     const items = await _listDirectoryEntries(provider, base);
     for (const item of items) {
       if (item.handle.kind !== 'file' || !item.name.endsWith('.md')
-          || item.name.startsWith('_') || item.name === _basename(base) + '.md') continue;
+          || item.name.startsWith('_')) continue;
       const path = _joinPath(base, item.name);
       const parsed = await _readFrontmatterFile(provider, path);
       if (String(parsed.frontmatter?.type || '') !== 'settings-entry') continue;

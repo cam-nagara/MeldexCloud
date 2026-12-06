@@ -843,17 +843,22 @@ function _folderPreviewCached(cacheKey) {
 }
 // 書き込み・移動・外部変更のあった場所に関係するフォルダのカードの見本を捨てる（ノート等のカードも同時に）。
 // 見本はフォルダ直下の画像なので、変わった項目の親フォルダと、移動・改名されたフォルダ自身とその中が当たる。
-function _folderPreviewInvalidate(paths) {
-  const list = (Array.isArray(paths) ? paths : [paths])
-    .map(path => String(path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase()).filter(Boolean);
-  if (!list.length) return;
-  window.MeldexFolderDocumentThumbnails?.invalidate?.(list);
+function _folderPreviewInvalidate(paths, renamed) {
+  const norm = path => String(path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+  const list = (Array.isArray(paths) ? paths : [paths]).map(norm).filter(Boolean);
+  const renamedList = (Array.isArray(renamed) ? renamed : [])
+    .flatMap(pair => typeof pair === 'string' ? [pair] : [pair?.from, pair?.to])
+    .map(norm)
+    .filter(Boolean);
+  if (!list.length && !renamedList.length) return;
+  window.MeldexFolderDocumentThumbnails?.invalidate?.(list, renamed);
   if (!_folderPreviewCache.size && !_folderPreviewInflight.size) return;
   const same = (a, b) => a === b || (!!a && !!b && (a.endsWith('/' + b) || b.endsWith('/' + a)));
   const parentOf = path => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
   const affected = cacheKey => {
-    const folder = String(cacheKey.split('\n')[0] || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
-    return list.some(path => same(folder, parentOf(path)) || same(folder, path)
+    const folder = norm(cacheKey.split('\n')[0] || '');
+    if (list.some(path => same(folder, path) || same(folder, parentOf(path)))) return true;
+    return renamedList.some(path => same(folder, path) || same(folder, parentOf(path))
       || folder.startsWith(path + '/') || folder.includes('/' + path + '/'));
   };
   for (const cacheKey of [..._folderPreviewCache.keys()]) if (affected(cacheKey)) _folderPreviewForget(cacheKey);
@@ -869,9 +874,9 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   window.__gbFolderPreviewWriteListener = true;
   window.addEventListener('meldex:paths-written', event => {
     const detail = event?.detail || {};
-    const renamed = Array.isArray(detail.renamed) ? detail.renamed.flatMap(pair => [pair?.from, pair?.to]) : [];
-    const paths = [...(Array.isArray(detail.paths) ? detail.paths : []), ...renamed];
-    if (paths.length) _folderPreviewInvalidate(paths);
+    const paths = Array.isArray(detail.paths) ? detail.paths : [];
+    const renamed = Array.isArray(detail.renamed) ? detail.renamed : [];
+    if (paths.length || renamed.length) _folderPreviewInvalidate(paths, renamed);
   });
 }
 const _folderPreviewObserved = new Set();

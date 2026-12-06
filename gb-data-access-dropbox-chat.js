@@ -102,8 +102,8 @@
     if (!normalized) throw new Error('path は必須です');
     const llmDir = _llmDir(sourceFolder);
     const scopedPath = _sourcePath(sourceFolder, normalized);
-    if (!scopedPath.startsWith(llmDir + '/')) throw new Error('_chat/llm 配下の .md パスを指定してください');
-    if (!/\.md$/i.test(scopedPath)) throw new Error('_chat/llm 配下の .md パスを指定してください');
+    if (!scopedPath.startsWith(llmDir + '/')) throw new Error('_chat/llm 配下の .mel-chat パスを指定してください');
+    if (!/\.mel-chat$/i.test(scopedPath)) throw new Error('_chat/llm 配下の .mel-chat パスを指定してください');
     return scopedPath;
   }
 
@@ -156,28 +156,27 @@
   function _chatDocumentFromPayload(body) {
     const messages = (Array.isArray(body?.messages) ? body.messages : []).map(_chatNormalizeMessage);
     const archivedHistory = _chatArchivedHistory(messages, body?.archived_history);
-    const frontmatter = [
-      '---',
-      'type: "chat"',
-      'provider: ' + _yamlString(body?.provider || ''),
-      'model: ' + _yamlString(body?.model || ''),
-      'created: ' + _yamlString(body?._preservedCreated || new Date().toISOString()),
-      'tags: ' + JSON.stringify(Array.isArray(body?.tags) ? body.tags : []),
-    ];
+    const doc = {
+      fileType: 'meldex-chat',
+      schema_version: 1,
+      type: 'chat',
+      provider: String(body?.provider || ''),
+      model: String(body?.model || ''),
+      created: String(body?._preservedCreated || new Date().toISOString()),
+      tags: Array.isArray(body?.tags) ? body.tags : [],
+    };
     const title = String(body?.title || '').trim();
     const targetPath = String(body?.targetPath || body?.target_path || '').trim();
     const targetId = String(body?.targetId || body?.target_id || '').trim();
-    if (title) frontmatter.push('title: ' + _yamlString(title));
-    if (targetPath) frontmatter.push('targetPath: ' + _yamlString(targetPath));
-    if (targetId) frontmatter.push('targetId: ' + _yamlString(targetId));
-    if (Array.isArray(body?.targets)) frontmatter.push('targets: ' + JSON.stringify(body.targets.map(item => ({ path: String(item.path || ''), kind: String(item.kind || '') }))));
-    if (archivedHistory.length) frontmatter.push('archived_history: ' + JSON.stringify(archivedHistory));
-    frontmatter.push('messages: ' + JSON.stringify(messages), '---', '');
-    const bodyLines = messages.map(message => {
-      const role = message.role === 'assistant' ? 'Assistant' : 'User';
-      return `### ${role}\n${_chatMessageText(message.content)}\n`;
-    });
-    return frontmatter.join('\n') + '\n' + bodyLines.join('\n');
+    if (title) doc.title = title;
+    if (targetPath) doc.targetPath = targetPath;
+    if (targetId) doc.targetId = targetId;
+    if (Array.isArray(body?.targets)) {
+      doc.targets = body.targets.map(item => ({ path: String(item.path || ''), kind: String(item.kind || '') }));
+    }
+    if (archivedHistory.length) doc.archived_history = archivedHistory;
+    doc.messages = messages;
+    return JSON.stringify(doc, null, 2) + '\n';
   }
 
   function _chatTitleFromPayload(body) {
@@ -212,36 +211,27 @@
   }
 
   function _parsePwaChatFrontmatter(raw) {
-    const text = String(raw || '');
-    const match = text.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
-    if (!match) return { frontmatter: {}, body: text, valid: false };
-    const fm = {};
-    let messagesAreJson = false;
-    match[1].split(/\r?\n/).forEach(line => {
-      if (!/^[A-Za-z_][A-Za-z0-9_-]*\s*:/.test(line)) return;
-      const idx = line.indexOf(':');
-      if (idx <= 0) return;
-      const key = line.slice(0, idx).trim();
-      const value = line.slice(idx + 1).trim();
-      if (!key) return;
-      if (!value) { fm[key] = ''; return; }
-      try {
-        fm[key] = JSON.parse(value);
-        if (key === 'messages' && Array.isArray(fm[key])) messagesAreJson = true;
+    const text = String(raw || '').replace(/^\uFEFF/, '');
+    const stripped = text.trim();
+    if (!stripped) return { frontmatter: {}, body: '', valid: false };
+    try {
+      const parsed = JSON.parse(stripped);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { frontmatter: {}, body: text, valid: false };
       }
-      catch { fm[key] = value.replace(/^['"]|['"]$/g, ''); }
-    });
-    const yamlLite = _yamlLiteObject(match[1]);
-    Object.entries(yamlLite).forEach(([key, value]) => {
-      if (Array.isArray(value) || (value && typeof value === 'object')) fm[key] = value;
-      else if (!Object.prototype.hasOwnProperty.call(fm, key)) fm[key] = value;
-    });
-    return {
-      frontmatter: fm,
-      messagesAreJson,
-      body: text.slice(match[0].length),
-      valid: String(fm.type || 'chat') === 'chat' && Object.keys(fm).length > 0,
-    };
+      const fm = { ...parsed };
+      const body = typeof fm.body === 'string' ? fm.body : '';
+      delete fm.body;
+      const messagesAreJson = Array.isArray(fm.messages);
+      return {
+        frontmatter: fm,
+        messagesAreJson,
+        body,
+        valid: String(fm.type || 'chat') === 'chat' && Object.keys(fm).length > 0,
+      };
+    } catch {
+      return { frontmatter: {}, body: text, valid: false };
+    }
   }
 
   function _yamlLiteObject(source) {
@@ -411,12 +401,12 @@
     const rootEntries = await _listDirectoryEntries(provider, _llmDir(sourceFolder)).catch(() => []);
     for (const entry of rootEntries) {
       const path = _joinPath(_llmDir(sourceFolder), entry.name);
-      if (entry.handle.kind === 'file' && /\.md$/i.test(entry.name)) {
+      if (entry.handle.kind === 'file' && /\.mel-chat$/i.test(entry.name)) {
         files.push({ path, handle: entry.handle });
       } else if (entry.handle.kind === 'directory') {
         const childEntries = await _listDirectoryEntries(provider, path).catch(() => []);
         childEntries.forEach(child => {
-          if (child.handle.kind === 'file' && /\.md$/i.test(child.name)) {
+          if (child.handle.kind === 'file' && /\.mel-chat$/i.test(child.name)) {
             files.push({ path: _joinPath(path, child.name), handle: child.handle });
           }
         });
@@ -484,7 +474,7 @@
     const modifiedMs = Number(stats.modifiedMs || 0);
     return {
       id: path,
-      name: _basename(file.path).replace(/\.md$/i, ''),
+      name: _basename(file.path).replace(/\.mel-chat$/i, ''),
       path,
       title: String(parsed.frontmatter.title || ''),
       created: String(parsed.frontmatter.created || ''),

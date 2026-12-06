@@ -1,3 +1,48 @@
+    const folderWatchHeader = window.MeldexFolderWatchSelfChanges?.header?.(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, ''));
+    if (folderWatchHeader) {
+      const headers = new Headers(opts.headers || undefined);
+      headers.set('X-Meldex-Folder-Watch', folderWatchHeader);
+      opts = { ...opts, headers };
+    }
+    // 表示名と安定IDを自動付与（監査ログ・版履歴の編集者帰属用）
+    const user = getUsername();
+    const actorId = window.MeldexProfileIdentity?.getStableActorId?.() || '';
+    const requestMethod = String(opts.method || 'GET').toUpperCase();
+    const mutationRequest = requestMethod !== 'GET' && requestMethod !== 'HEAD';
+    const identityParams = [];
+    if (user && user !== 'anonymous' && !/[?&]_user=/.test(path)) identityParams.push('_user=' + encodeURIComponent(user));
+    if (mutationRequest && actorId && !/[?&]_actor_id=/.test(path)) identityParams.push('_actor_id=' + encodeURIComponent(actorId));
+    if (mutationRequest && !/[?&]_actor_kind=/.test(path)) identityParams.push('_actor_kind=human');
+    if (identityParams.length) path += (path.includes('?') ? '&' : '?') + identityParams.join('&');
+    let result = await _origApiFetch(path, opts);
+    if (lockRejectedOrder) result = _apiMergeLockRejectedResults(result, lockRejectedOrder);
+    if (result?.history_sync_pending) {
+      if (typeof showStatus === 'function') showStatus('本文は保存しました。変更履歴は接続回復後に同期します', true);
+    } else if (result?.history_recorded === false) {
+      if (typeof showStatus === 'function') showStatus('本文は保存しましたが、変更履歴を記録できませんでした', true);
+    }
+    return result;
+  } catch (error) {
+    if (typeof opts.onMutationError === 'function'
+      && !['GET', 'HEAD'].includes(String(opts.method || 'GET').toUpperCase())) {
+      try { void Promise.resolve(opts.onMutationError(error)).catch(feedbackError => console.warn('保存失敗の表示に失敗:', feedbackError)); }
+      catch (feedbackError) { console.warn('保存失敗の表示に失敗:', feedbackError); }
+    }
+    throw error;
+  } finally {
+    if (transientLease?.release) {
+      await transientLease.release();
+    }
+  }
+};
+
+// チームプロフィール同期（起動時に型付き管理領域へ自分を登録。source folderは変更しない）
+// フォルダ別ロールを保持（DB列ロック等で参照）
+let _myTeamRole = 'editor';  // デフォルト（ソースフォルダ未設定時）
+const _myTeamRoles = {};     // { folderPath: role }
+
+async function _syncMyTeamProfile(startupRoots) {
+  if (document.documentElement?.dataset?.standaloneApp === 'chat' || window._gbStandaloneApp === 'chat') return;
   try { await window.MeldexDropboxProfileSync?.resolveStartupProfile?.(); } catch {}
   const name = getUsername();
   if (!name || name === 'anonymous') return;
@@ -853,48 +898,3 @@ function _selectScreenshotRegionFromCanvas(canvas) {
     actions.setAttribute('aria-label', '範囲選択の操作');
 
     const cancel = document.createElement('button');
-    cancel.type = 'button';
-    cancel.className = 'gb-btn gb-btn-sm';
-    cancel.style.flex = '0.8 1 0';
-    cancel.dataset.e2eId = 'screenshot-region-cancel';
-    cancel.textContent = 'キャンセル';
-
-    const ok = document.createElement('button');
-    ok.type = 'button';
-    ok.className = 'gb-btn gb-btn-sm gb-btn-primary';
-    ok.style.flex = '1.5 1 0';
-    ok.style.minWidth = '0';
-    ok.dataset.e2eId = 'screenshot-region-save';
-    ok.textContent = 'スクリーンショット撮影';
-
-    stage.append(preview, selection);
-    actions.append(cancel, ok);
-
-    let start = null;
-    let current = null;
-    let activePointerId = null;
-    let cleaned = false;
-    let result = null;
-    let modalApi = null;
-
-    const cleanup = (value, reason = 'programmatic') => {
-      if (cleaned) return;
-      result = value;
-      modalApi.close(reason);
-    };
-    const pointFromEvent = (ev) => {
-      const rect = preview.getBoundingClientRect();
-      return {
-        x: Math.max(0, Math.min(rect.width, ev.clientX - rect.left)),
-        y: Math.max(0, Math.min(rect.height, ev.clientY - rect.top)),
-        rect,
-      };
-    };
-    const visibleRect = () => {
-      if (!start || !current) return null;
-      const left = Math.min(start.x, current.x);
-      const top = Math.min(start.y, current.y);
-      const width = Math.abs(current.x - start.x);
-      const height = Math.abs(current.y - start.y);
-      return { left, top, width, height };
-    };

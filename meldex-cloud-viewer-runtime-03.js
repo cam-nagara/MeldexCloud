@@ -4208,19 +4208,30 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     applyFilter(container);
   }
 
+  const FOCUS_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
+  let _lastAutoSyncAt = 0;
+
   function _startSync() {
     _migrateLegacyOnce();
     if (global.MeldexStandaloneNative) return;
-    global.addEventListener?.('focus', () => { syncNow(); });
-    global.addEventListener?.('online', () => { syncNow(); });
+    global.addEventListener?.('focus', () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (_lastAutoSyncAt && (Date.now() - _lastAutoSyncAt) < FOCUS_SYNC_COOLDOWN_MS) return;
+      _lastAutoSyncAt = Date.now();
+      syncNow();
+    });
+    global.addEventListener?.('online', () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      _lastAutoSyncAt = Date.now();
+      syncNow();
+    });
     global.addEventListener?.('storage', event => {
       if (event.key === STORAGE_KEY && !_applyingSyncedBindings) {
         _refreshOpenSettings();
         scheduleSyncPush();
       }
     });
-    const periodicSync = global.setInterval?.(() => { syncNow(); }, 60000);
-    periodicSync?.unref?.();
+    _lastAutoSyncAt = Date.now();
     syncNow();
   }
 
@@ -8693,19 +8704,45 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     if (!path) throw new Error('path は必須です');
     const entry = await internals._resolveEntryHandle(provider, path);
     if (!entry) throw new Error('ファイルが見つかりません');
-    const note = entry.kind === 'directory' ? internals._joinPath(path, internals._basename(path) + '.md') : path;
+    let note = path;
+    if (entry.kind === 'directory') {
+      const sheetSchema = internals._joinPath(path, '_meldex_sheet.json');
+      const calSchema = internals._joinPath(path, '_meldex_calendar.json');
+      const folderSettings = internals._joinPath(path, '_meldex_folder.json');
+      if (await internals._resolveEntryHandle(provider, sheetSchema)) {
+        note = sheetSchema;
+      } else if (await internals._resolveEntryHandle(provider, calSchema)) {
+        note = calSchema;
+      } else {
+        const dbKind = typeof internals._databaseKind === 'function' ? await internals._databaseKind(provider, path) : '';
+        if (dbKind === 'settings-db') note = sheetSchema;
+        else if (dbKind === 'calendar-db') note = calSchema;
+        else {
+          if (method === 'PUT') {
+            throw Object.assign(new Error('フォルダのアイコンは変更できません'), { status: 400 });
+          }
+          note = folderSettings;
+        }
+      }
+    }
     if (entry.kind !== 'directory' && !/\.(?:md|json|mel-[a-z-]+)$/i.test(path)) throw new Error('このファイル形式はアイコン変更に対応していません');
     const noteExists = !!await internals._resolveEntryHandle(provider, note);
     requireScope();
     const loaded = noteExists ? await global.MeldexDataAccess.requestJson('/file?path=' + encodeURIComponent(note)) : {content:'',etag:''};
     requireScope();
     const data = readFields(loaded.content, note);
-    if (method === 'GET') return {ok:true,icon:data.display_icon || '',etag:loaded.etag,path};
+    if (method === 'GET') {
+      const isRegularFolder = entry.kind === 'directory' && note.endsWith('/_meldex_folder.json');
+      return {ok:true,icon:isRegularFolder ? '' : (data.display_icon || ''),etag:loaded.etag,path};
+    }
     if (!Object.prototype.hasOwnProperty.call(body || {},'if_match_etag')) throw new Error('再読込してから変更してください');
     if ((body.if_match_etag || '') !== (loaded.etag || '')) throw new Error('他の編集が保存されています。開き直してください');
     const spec = normalize(body.icon);
     const fields = {display_icon:spec,display_icon_source:'user'};
-    if (entry.kind === 'directory' && !noteExists) fields.file_icon_metadata_only = true;
+    if (entry.kind === 'directory' && !noteExists) {
+      if (note.endsWith('/_meldex_calendar.json')) Object.assign(fields, {fileType:'meldex-calendar-schema',type:'calendar-db',schema_version:1});
+      else Object.assign(fields, {fileType:'meldex-sheet-schema',type:'settings-db',schema_version:1});
+    }
     const content = writeFields(loaded.content, fields, note);
     const saved = await global.MeldexDataAccess.requestJson('/file?path=' + encodeURIComponent(note), {
       method:'PUT',headers:new Headers(headers || undefined),

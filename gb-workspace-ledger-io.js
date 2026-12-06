@@ -94,7 +94,7 @@
   function workspaceLedgerDropboxPath(workspaceDropboxPath) {
     const sharedLedger = _sharedLedger();
     const relative = sharedLedger?.WORKSPACE_LEDGER_RELATIVE_PATH
-      || 'MeldexShare/_meldex/source-folders.v1.json';
+      || `MeldexShare/system/v1/folder-associations/${WORKSPACE_LEDGER_DOCUMENT_ID}.json`;
     return joinDropboxPath(normalizeDropboxPath(workspaceDropboxPath), relative);
   }
 
@@ -108,28 +108,6 @@
 
   function _isWorkspaceLedgerNotFoundError(err) {
     return /not_found|path\/not_found/i.test(err?.message || '');
-  }
-
-  async function _readWorkspaceLedgerWithMetadata(workspaceDropboxPath, namespaceKind) {
-    const response = await _content('files/download', {
-      path: workspaceLedgerDropboxPath(workspaceDropboxPath),
-    }, undefined, namespaceKind);
-    const text = await response.text();
-    let rev = '';
-    try {
-      const metadataText = response.headers?.get?.('dropbox-api-result') || '';
-      const metadata = metadataText ? JSON.parse(metadataText) : null;
-      rev = String(metadata?.rev || '');
-    } catch {
-      // dropbox-api-result ヘッダーが無い/壊れている場合はrev無しの
-      // 通常アップロード（overwrite）にフォールバックする。
-    }
-    const sharedLedger = _sharedLedger();
-    if (!sharedLedger?.parseWsLedger) throw new Error('MeldexWorkspaceSharedLedger が未読み込みです');
-    return {
-      roots: sharedLedger.parseWsLedger(JSON.parse(text)),
-      rev,
-    };
   }
 
   async function _managementWorkspaceLedgerRecord(workspaceDropboxPath, namespaceKind, options) {
@@ -159,31 +137,20 @@
         const sharedLedger = _sharedLedger();
         return sharedLedger.parseWsLedger(managed.record.payload);
       }
-      const result = await _readWorkspaceLedgerWithMetadata(workspaceDropboxPath, namespaceKind);
-      return result.roots;
+      return [];
     } catch (err) {
-      // フォルダ内台帳がまだ作成されていない共有ワークスペースは
-      // 「ソースフォルダが1件も登録されていない」正常な初期状態のため、
-      // not_found はエラーにせず空配列として扱う。
       if (_isWorkspaceLedgerNotFoundError(err)) return [];
       throw err;
     }
   }
 
-  // 「共有ワークスペースにする」導線用。roots が空でも「ファイル自体が無い
-  // （未作成）」のか「ファイルはあるが中身を解釈できない（他バージョンの形式・
-  // 想定外の内容）」のかを exists で区別できるようにする。この区別が無いと、
-  // 呼び出し元が後者を「未作成」と誤判定して新規内容で全置換し、他メンバーの
-  // 共有内容を黙って消す事故につながる（敵対的検証 2026-07-21 で実行再現済み）。
-  // ネットワーク一時障害・JSON破損は throw のまま伝播させる（呼び出し元は中断する）。
   async function readWorkspaceLedgerStatus(workspaceDropboxPath, namespaceKind) {
     try {
       const managed = await _managementWorkspaceLedgerRecord(workspaceDropboxPath, namespaceKind, { allowUnjoined: true });
       if (managed?.record?.payload) {
         return { exists: true, roots: _sharedLedger().parseWsLedger(managed.record.payload) };
       }
-      const result = await _readWorkspaceLedgerWithMetadata(workspaceDropboxPath, namespaceKind);
-      return { exists: true, roots: result.roots };
+      return { exists: false, roots: [] };
     } catch (err) {
       if (_isWorkspaceLedgerNotFoundError(err)) return { exists: false, roots: [] };
       throw err;

@@ -116,7 +116,7 @@
   function _currentSavedPath() {
     if (typeof _chatState === 'undefined' || !_chatState?.sessionId) return '';
     if (typeof _chatSavedPathForSession === 'function') return _chatSavedPathForSession(_chatState.sessionId);
-    return '_chat/llm/' + _chatState.sessionId + '.md';
+    return '_chat/llm/' + _chatState.sessionId + '.mel-chat';
   }
 
   function _currentStorage() {

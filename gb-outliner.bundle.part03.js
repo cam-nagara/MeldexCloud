@@ -1,4 +1,5 @@
-        _ensureLocksLoaded({ force: true })
+        if (typeof document !== 'undefined' && document.hidden) return;
+        _ensureLocksLoaded({ force: true, reuseVerified: true })
           .then(() => window.MeldexFileLockBadge?.refreshAll?.())
           .catch(() => {});
       }, 5 * 60 * 1000);
@@ -897,4 +898,3 @@ function createTreeNodeFromBrowse(item, rootPath) {
     }
     // 複数選択中にドラッグ開始: 選択に含まれていなければ単一選択に切り替え
     if (!treeSelection.has(div)) {
-      treeSelection.clear();

@@ -537,7 +537,52 @@
     return markLossyValue(value, parsed.lossy || value !== parsed.value);
   }
 
-  function frontmatterText(frontmatter, body) {
+  const FOLDER_SCHEMA_FILENAMES = new Set(['_meldex_folder.json', '_meldex_sheet.json', '_meldex_calendar.json']);
+
+  function isFolderSchemaJsonPath(path) {
+    const name = String(path || '').replace(/\\/g, '/').split('/').pop() || '';
+    return FOLDER_SCHEMA_FILENAMES.has(name.toLowerCase());
+  }
+
+  function parseSchemaJsonText(text) {
+    const raw = String(text || '').replace(/^\uFEFF/, '').trim();
+    if (!raw) return { frontmatter: {}, body: '' };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw Object.assign(new Error('フォルダ・シート設定JSONの形式が不正です'), { status: 409 });
+    }
+    const frontmatter = { ...parsed };
+    const body = typeof frontmatter.body === 'string' ? frontmatter.body : '';
+    delete frontmatter.body;
+    return { frontmatter, body };
+  }
+
+  function schemaJsonText(frontmatter, body, path) {
+    assertWritable(frontmatter);
+    const name = (String(path || '').replace(/\\/g, '/').split('/').pop() || '').toLowerCase();
+    const out = {};
+    if (name === '_meldex_calendar.json' || frontmatter?.type === 'calendar-db') {
+      out.fileType = 'meldex-calendar-schema';
+      out.type = 'calendar-db';
+    } else if (name === '_meldex_sheet.json' || frontmatter?.type === 'settings-db') {
+      out.fileType = 'meldex-sheet-schema';
+      out.type = 'settings-db';
+    } else {
+      out.fileType = 'meldex-folder';
+      out.type = String(frontmatter?.type || 'folder') || 'folder';
+    }
+    out.schema_version = Number(frontmatter?.schema_version || 1) || 1;
+    Object.entries(frontmatter || {}).forEach(([key, value]) => {
+      if (!key || key.startsWith('_') || key === 'body' || key === 'fileType') return;
+      if (key === 'type' || key === 'schema_version') { out[key] = value; return; }
+      out[key] = value;
+    });
+    if (body) out.body = String(body);
+    return JSON.stringify(out, null, 2) + '\n';
+  }
+
+  function frontmatterText(frontmatter, body, path) {
+    if (isFolderSchemaJsonPath(path)) return schemaJsonText(frontmatter, body, path);
     assertWritable(frontmatter);
     const lines = ['---'];
     Object.entries(frontmatter || {}).forEach(([key, value]) => {
@@ -566,8 +611,13 @@
       if (!isNotFoundError(error)) throw error;
       exists = false;
     }
-    const match = String(text).match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
     const snapshot = { sourceText: text, revision, exists };
+    if (isFolderSchemaJsonPath(path)) {
+      if (!exists || !String(text || '').trim()) return { frontmatter: {}, body: '', ...snapshot };
+      const parsed = parseSchemaJsonText(text);
+      return { ...parsed, ...snapshot };
+    }
+    const match = String(text).match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
     if (!match) return { frontmatter: {}, body: text, ...snapshot };
     return { frontmatter: yamlLite(match[1]), body: text.slice(match[0].length), ...snapshot };
   }
@@ -578,7 +628,7 @@
         status: 503, code: 'strict_cas_unavailable',
       });
     }
-    const content = frontmatterText(frontmatter, body);
+    const content = frontmatterText(frontmatter, body, path);
     if (typeof window.apiPut === 'function') {
       return window.apiPut('/file?path=' + encodeURIComponent(path), {
         content,
@@ -596,6 +646,9 @@
   window.MeldexCloudFrontmatterLite = {
     isNotFoundError,
     isWriteAccessError,
+    isFolderSchemaJsonPath,
+    parseSchemaJsonText,
+    schemaJsonText,
     yamlPair,
     yamlSplitInline,
     yamlInline,

@@ -21,109 +21,48 @@
     PWA_TRASH_DIR,
   } = internals;
 
-  const STORE_PATH = '_meldex/file_locks.json'; // 旧パス読取フォールバック専用(新規書込では使わない。移行はPhase 5)
+  const STORE_PATH = '_meldex/file_locks.json';
   const STORE_DOCUMENT_ID = 'file-lock-store';
   const SIGNATURE_SCOPE = 'file_locks';
   const SYSTEM_EXCLUDED = new Set(['_chat', '_skills', '_models', '_knowledge', '.meldex', '_meldex', '.trash', '_trash']);
   const REASON_TEMPLATES = ['確定済み', '公開済み', 'レビュー中', 'アーカイブ', '編集禁止'];
-
-  // --- 共通ストレージ層(固有形式付随物廃止・管理データ一元化計画 Phase 4) -----------
-  //
-  // 保存先: `_meldex/file_locks.json` への直接読み書きから、共通ストレージ層
-  // (種別 edit-locks、document_id 固定 'file-lock-store')へ載せ替える。
-  // 監査ノート確認済みのとおり、この編集ロックはCloud/PWA専用でPC本体は
-  // 別実装(meldex_file_locks.py、SQLite)を使うため、PCとの相互運用は不要。
-  // 旧パスは読取フォールバックとしてのみ残す(移行はPhase 5)。
-  //
-  // ストアは管理スコープ(個人領域 / 参加中の各共有ワークスペース)ごとに1つ。
-  // 対象文書パスから gb-dropbox-management-root-resolver.js の
-  // resolveManagementScopeForPath でスコープを決め、共有ソース配下の文書の
-  // ロックは共有管理領域のストアへ、entryのパスはそのスコープの正準形
-  // (個人=ホーム同期ルート相対 / 共有=ワークスペースルート相対)で保存する。
-  // 一覧のようにスコープを一意に決められない操作は resolveManagementScopesForProvider
-  // で全スコープを集約する。HMAC署名(MeldexKnowledgeSignature)もストアと同じ
-  // スコープの管理領域へ置く(別スコープの署名で相互に上書き・誤検証しないため)。
 
   function _resolver() {
     const resolver = window.MeldexDropboxManagementRootResolver;
     if (!resolver) throw new Error('gb-dropbox-management-root-resolver.js が読み込まれていません');
     return resolver;
   }
+  const _scopeForPath = (provider, targetPath) => _resolver().resolveManagementScopeForPath(provider, targetPath);
+  const _allScopes = provider => _resolver().resolveManagementScopesForProvider(provider);
+  const _canonicalForScope = (scope, localPath) => _normalizeFolderPath(scope.toCanonicalPath(_normalizeFolderPath(localPath)));
 
-  async function _scopeForPath(provider, targetPath) {
-    return _resolver().resolveManagementScopeForPath(provider, targetPath);
-  }
-
-  async function _allScopes(provider) {
-    return _resolver().resolveManagementScopesForProvider(provider);
-  }
-
-  function _canonicalForScope(scope, localPath) {
-    return _normalizeFolderPath(scope.toCanonicalPath(_normalizeFolderPath(localPath)));
-  }
-
-  // entryの正準パス(一義)。path_space === 'root' の新形式entryは保存済みの値が
-  // そのまま正準形。旧形式entry(path_spaceなし)は書いたクライアントの接続ルート
-  // 相対のローカルパスなので、「そのentryが載っているストアのスコープ」で解釈を
-  // 一つに決める: 接続中スコープのストアにある旧entryは自分のローカルパスとして
-  // 正準化し、非接続スコープ(共有ソース等)のストアにある旧entryは、そのルートへ
-  // 直接接続していたクライアントが書いたもの(ローカル=正準)として扱う。
-  // 二重解釈(両方を候補にする)は、別ソースの同名フォルダとの誤一致・誤解除を
-  // 生むため行わない。
   function _entryCanonicalForms(entry, scope) {
     const stored = _normalizeFolderPath(entry?.path || '');
     if (!stored) return [];
     if (!scope || entry?.path_space === 'root' || !scope.isConnectedRootScope) return [stored];
-    try {
-      const reinterpreted = _canonicalForScope(scope, stored);
-      return [reinterpreted || stored];
-    } catch {
-      return [stored]; // スコープ外のパスは正準化できない(保存値のまま照合する)。
-    }
+    try { return [_canonicalForScope(scope, stored) || stored]; } catch { return [stored]; }
   }
 
   function _localizedEntry(entry, scope) {
-    if (!scope || !entry) return entry;
-    // 接続中スコープの旧形式entryは保存値が既にローカルパスなので変換しない。
-    if (entry.path_space !== 'root' && scope.isConnectedRootScope) return entry;
+    if (!scope || !entry || (entry.path_space !== 'root' && scope.isConnectedRootScope)) return entry;
     try {
       const local = _normalizeFolderPath(scope.toLocalPath(entry.path));
       if (local && local !== entry.path) {
-        // 消費側(フォルダツリーのロック表示・編集抑止)は normalized_path と
-        // file_id をローカルパス空間で照合するため、path だけでなく両方を
-        // ローカルパス基準へ再計算して返す。
-        return {
-          ...entry,
-          path: local,
-          normalized_path: _normalize(local),
-          file_id: _fnvFileId ? _fnvFileId(local) : entry.file_id,
-        };
+        return { ...entry, path: local, normalized_path: _normalize(local), file_id: _fnvFileId ? _fnvFileId(local) : entry.file_id };
       }
-    } catch {
-      // 逆変換できない場合は保存済みのパスをそのまま表示する。
-    }
+    } catch {}
     return entry;
   }
 
   function _role() {
     const state = window.MeldexRuntimeAdapter?.getWorkspaceState?.() || {};
-    if (state.isOwner) return 'owner';
-    if (state.access === 'viewer') return 'viewer';
-    return 'editor';
+    return state.isOwner ? 'owner' : (state.access === 'viewer' ? 'viewer' : 'editor');
   }
-
   function _requireOwner() {
     if (_role() !== 'owner') throw new Error('編集ロックの設定は管理者のみ可能です');
   }
-
-  function _normalize(path) {
-    return _normalizeFolderPath(path).toLowerCase();
-  }
-
-  function _isSystemExcluded(path) {
-    const parts = _normalize(path).split('/').filter(Boolean);
-    return parts.some(part => SYSTEM_EXCLUDED.has(part));
-  }
+  const _normalize = path => _normalizeFolderPath(path).toLowerCase();
+  const _isSystemExcluded = path => _normalize(path).split('/').filter(Boolean).some(part => SYSTEM_EXCLUDED.has(part));
 
   async function _allowedTrashRoots() {
     const roots = [{ path: _normalizeFolderPath(PWA_TRASH_DIR), name: 'Meldex' }];
@@ -131,52 +70,34 @@
     const registry = window.MeldexSourceFolderRegistry;
     if (typeof registry?.loadRegistry !== 'function' || typeof registry?.sourcePath !== 'function') return roots;
     let payload;
-    try {
-      payload = await registry.loadRegistry({ writeIfMissing: false });
-    } catch (error) {
-      const wrapped = new Error('ソースフォルダのゴミ箱設定を確認できませんでした');
-      wrapped.code = 'trash_roots_unavailable';
-      wrapped.cause = error;
-      throw wrapped;
-    }
-    const seen = new Set(roots.map((root) => root.path));
+    try { payload = await registry.loadRegistry({ writeIfMissing: false }); }
+    catch (cause) { throw Object.assign(new Error('ソースフォルダのゴミ箱設定を確認できませんでした'), { code: 'trash_roots_unavailable', cause }); }
+    const seen = new Set(roots.map(root => root.path));
     for (const source of Array.isArray(payload?.roots) ? payload.roots : []) {
       if (!source || source.deleted === true || !source.id) continue;
       const path = _normalizeFolderPath(registry.sourcePath(source.id, '_trash'));
-      if (!path || seen.has(path)) continue;
-      seen.add(path);
-      roots.push({ path, name: String(source.name || source.dropboxPath || source.id) });
+      if (path && !seen.has(path)) { seen.add(path); roots.push({ path, name: String(source.name || source.dropboxPath || source.id) }); }
     }
     return roots;
   }
 
   async function _resolveAllowedTrashRoot(rawRoot) {
+    if (typeof internals._resolveAllowedTrashRoot === 'function') return internals._resolveAllowedTrashRoot(rawRoot);
     const raw = String(rawRoot || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-    if (raw.split('/').some((part) => part === '.' || part === '..')) {
-      const error = new Error('許可されていないゴミ箱です');
-      error.code = 'invalid_trash_root';
-      throw error;
-    }
+    if (raw.split('/').some(part => part === '.' || part === '..')) throw Object.assign(new Error('許可されていないゴミ箱です'), { code: 'invalid_trash_root' });
     const requested = _normalizeFolderPath(raw || PWA_TRASH_DIR);
-    const matched = (await _allowedTrashRoots()).find((root) => root.path === requested);
-    if (matched) return matched;
-    const error = new Error('許可されていないゴミ箱です');
-    error.code = 'invalid_trash_root';
-    throw error;
-  }
-
-  function _invalidTrashRestorePath() {
-    return Object.assign(new Error('元の保存先が安全な復元先ではありません'), {
-      code: 'invalid_trash_original_path', status: 400,
-    });
+    const matched = (await _allowedTrashRoots()).find(root => root.path === requested);
+    if (!matched) throw Object.assign(new Error('許可されていないゴミ箱です'), { code: 'invalid_trash_root' });
+    return matched;
   }
 
   function _safeTrashRestoreRelativePath(rawPath) {
+    const invalid = () => Object.assign(new Error('元の保存先が安全な復元先ではありません'), { code: 'invalid_trash_original_path', status: 400 });
     const raw = String(rawPath || '').trim().replace(/\\/g, '/');
     const segments = raw.split('/');
     const chatIndex = segments.indexOf('_chat');
     const chatDocument = chatIndex >= 0 && segments.length === chatIndex + 4
-      && segments[chatIndex + 1] === 'llm' && /\.md$/i.test(segments[segments.length - 1]);
+      && segments[chatIndex + 1] === 'llm' && /\.mel-chat$/i.test(segments[segments.length - 1]);
     const attachmentIndex = segments.indexOf('_attachments');
     const topicScenario = attachmentIndex > 0 && segments.length === attachmentIndex + 3
       && /^[a-z0-9_-]+$/i.test(segments[attachmentIndex + 1])
@@ -185,32 +106,32 @@
     if (!raw || raw.startsWith('/') || segments.some((segment, index) => !segment
       || segment === '.' || segment === '..' || segment.startsWith('.')
       || (segment.startsWith('_') && !(chatDocument && index >= chatIndex)
-        && !(topicScenario && (index === attachmentIndex || index === attachmentIndex + 1))))) throw _invalidTrashRestorePath();
+        && !(topicScenario && (index === attachmentIndex || index === attachmentIndex + 1))))) throw invalid();
     const normalized = _normalizeFolderPath(raw);
-    if (!normalized || normalized !== raw) throw _invalidTrashRestorePath();
+    if (!normalized || normalized !== raw) throw invalid();
     return normalized;
   }
 
   async function _resolveValidatedTrashRestorePath(trashRoot, originalPath, fallbackPath = '') {
+    if (typeof internals._resolveValidatedTrashRestorePath === 'function') {
+      return internals._resolveValidatedTrashRestorePath(trashRoot, originalPath, fallbackPath);
+    }
+    const invalid = () => Object.assign(new Error('元の保存先が安全な復元先ではありません'), { code: 'invalid_trash_original_path', status: 400 });
     const registry = window.MeldexSourceFolderRegistry;
     const rootPath = _normalizeFolderPath(trashRoot?.path || '');
-    const rawOriginal = String(originalPath || '').trim().replace(/\\/g, '/');
-    const candidate = rawOriginal || String(fallbackPath || '').trim().replace(/\\/g, '/');
-    if (!candidate || candidate.startsWith('/')) throw _invalidTrashRestorePath();
+    const candidate = String(originalPath || fallbackPath || '').trim().replace(/\\/g, '/');
+    if (!candidate || candidate.startsWith('/')) throw invalid();
     const parsedRoot = registry?.parseSourcePath?.(rootPath);
     const parsedOriginal = registry?.parseSourcePath?.(candidate);
     if (parsedRoot) {
-      if (parsedRoot.relativePath !== '_trash' || typeof registry?.sourcePath !== 'function') throw _invalidTrashRestorePath();
-      const relativePath = _safeTrashRestoreRelativePath(parsedOriginal ? parsedOriginal.relativePath : candidate);
-      return registry.sourcePath(parsedRoot.sourceId, relativePath);
+      if (parsedRoot.relativePath !== '_trash' || typeof registry?.sourcePath !== 'function') throw invalid();
+      return registry.sourcePath(parsedRoot.sourceId, _safeTrashRestoreRelativePath(parsedOriginal ? parsedOriginal.relativePath : candidate));
     }
-    if (rootPath !== _normalizeFolderPath(PWA_TRASH_DIR)) throw _invalidTrashRestorePath();
+    if (rootPath !== _normalizeFolderPath(PWA_TRASH_DIR)) throw invalid();
     if (!parsedOriginal) return _safeTrashRestoreRelativePath(candidate);
-    const relativePath = _safeTrashRestoreRelativePath(parsedOriginal.relativePath);
-    const allowedSourceIds = new Set((await _allowedTrashRoots())
-      .map((root) => registry?.parseSourcePath?.(root.path)?.sourceId || '').filter(Boolean));
-    if (!allowedSourceIds.has(parsedOriginal.sourceId) || typeof registry?.sourcePath !== 'function') throw _invalidTrashRestorePath();
-    return registry.sourcePath(parsedOriginal.sourceId, relativePath);
+    const allowedSourceIds = new Set((await _allowedTrashRoots()).map(r => registry?.parseSourcePath?.(r.path)?.sourceId || '').filter(Boolean));
+    if (!allowedSourceIds.has(parsedOriginal.sourceId) || typeof registry?.sourcePath !== 'function') throw invalid();
+    return registry.sourcePath(parsedOriginal.sourceId, _safeTrashRestoreRelativePath(parsedOriginal.relativePath));
   }
 
   function _pathOrAncestorEntry(entries, canonicalTarget, scope) {
@@ -250,113 +171,61 @@
     return cleaned;
   }
 
-  async function _readLegacyRawStoreData(provider, queueControl) {
-    const legacyKey = _legacyStoreCacheKey(provider);
-    if (_missingLegacyStoreKeys.has(legacyKey)) {
-      return { data: { entries: [] }, found: false, revision: null };
-    }
-    const DropboxProvider = window.MeldexStorageAdapter?.DropboxStorageProvider;
-    if (queueControl && DropboxProvider && provider instanceof DropboxProvider) {
-      try {
-        const meta = await provider.getMetadata(STORE_PATH, { skipMissingGuard: true, queueControl });
-        if (!meta) {
-          _missingLegacyStoreKeys.add(legacyKey);
-          return { data: { entries: [] }, found: false, revision: null };
-        }
-        const text = await provider.readText(STORE_PATH, { skipMissingGuard: true, queueControl });
-        return { data: JSON.parse(text), found: true, revision: null };
-      } catch {
+  async function _readRawStoreData(provider, scope, queueControl) {
+    if (!scope) {
+      const DropboxProvider = window.MeldexStorageAdapter?.DropboxStorageProvider;
+      if (DropboxProvider && provider instanceof DropboxProvider) {
         return { data: { entries: [] }, found: false, revision: null, loadFailed: true };
       }
+      let lookupFailed = false;
+      const exists = await _pathExists(provider, STORE_PATH).catch(() => { lookupFailed = true; return false; });
+      if (!exists) return { data: { entries: [] }, found: false, revision: null, ...(lookupFailed ? { loadFailed: true } : {}) };
+      return { data: await _readJsonSafe(provider, STORE_PATH, { entries: [] }), found: true, revision: null };
     }
-    let lookupFailed = false;
-    const exists = await _pathExists(provider, STORE_PATH).catch(() => { lookupFailed = true; return false; });
-    if (!exists) {
-      if (!lookupFailed) _missingLegacyStoreKeys.add(legacyKey);
-      return { data: { entries: [] }, found: false, revision: null };
+    try {
+      const record = await scope.adapter.load(
+        window.MeldexSystemStorage.SystemStorageKind.EDIT_LOCKS,
+        STORE_DOCUMENT_ID,
+        { fresh: !!queueControl, queueControl },
+      );
+      return record ? { data: record.payload, found: true, revision: record.revision ?? null } : { data: { entries: [] }, found: false, revision: null };
+    } catch {
+      return { data: { entries: [] }, found: false, revision: null, loadFailed: true };
     }
-    return { data: await _readJsonSafe(provider, STORE_PATH, { entries: [] }), found: true, revision: null };
   }
 
-  async function _readRawStoreData(provider, scope, queueControl) {
-    if (scope) {
-      try {
-        const record = await scope.adapter.load(window.MeldexSystemStorage.SystemStorageKind.EDIT_LOCKS, STORE_DOCUMENT_ID, { fresh: !!queueControl, queueControl });
-        if (record) return { data: record.payload, found: true, revision: record.revision ?? null };
-      } catch {
-        // 「読めなかった」は「無かった」と区別する(loadFailed)。空ストア扱いの
-        // まま書込へ進むと、全置換保存で既存ロックを消してしまうため、書込側は
-        // loadFailed で拒否する。接続中スコープの読取は旧パスへフォールバック
-        // して機能を維持する。
-        if (!scope.isConnectedRootScope) {
-          return { data: { entries: [] }, found: false, revision: null, loadFailed: true };
-        }
-        const legacy = await _readLegacyRawStoreData(provider, queueControl);
-        return { ...legacy, loadFailed: true };
-      }
-      // 新ストア未作成。旧パス(_meldex/file_locks.json)は接続中ルート配下に
-      // しか存在しないため、別スコープ(共有ソース等)の読取へは混ぜない。
-      if (!scope.isConnectedRootScope) return { data: { entries: [] }, found: false, revision: null };
-    }
-    return _readLegacyRawStoreData(provider, queueControl);
-  }
-
-  // 検証済みの編集ロック台帳キャッシュ（2026-12-03 M-034 段階1: 操作ごとのDropbox問い合わせを0回化）。
-  // 署名検証失敗（owner-key-missing 等）や読取失敗（loadFailed）は絶対にキャッシュしない（fail-closed維持）。
   const _verifiedStoreCache = new Map();
   const _verifiedStoreInflight = new Map();
-  const _missingLegacyStoreKeys = new Set();
   const _activeLockWatchers = new Set();
   const _providerCacheIds = new WeakMap();
   let _warmedProviders = new WeakMap();
   let _nextProviderCacheId = 1;
   let _lockStoreGeneration = 0;
 
-  function _legacyStoreCacheKey(provider) {
-    const vault = typeof provider?.getVaultPath === 'function' ? String(provider.getVaultPath() || '') : '';
-    const ns = String(window.MeldexDropboxAuth?.getVaultNamespaceKind?.() || '');
-    return `${_currentAccountId()}|${ns}|${vault || _providerCacheTag(provider)}|${STORE_PATH}`;
-  }
-
   function _wakeLockWatchers() {
     for (const wake of [..._activeLockWatchers]) wake();
   }
-
   function _providerCacheTag(provider) {
     if (!provider || (typeof provider !== 'object' && typeof provider !== 'function')) return '0';
     let id = _providerCacheIds.get(provider);
-    if (!id) {
-      id = _nextProviderCacheId++;
-      _providerCacheIds.set(provider, id);
-    }
+    if (!id) { id = _nextProviderCacheId++; _providerCacheIds.set(provider, id); }
     return String(id);
   }
-
   function _currentAccountId() {
     try {
       const auth = window.MeldexDropboxAuth;
-      return String(
-        auth?.peekAccountId?.()
-        || auth?.getCachedSession?.()?.accountId
-        || auth?.getCachedSession?.()?.account_id
-        || ''
-      );
-    } catch {
-      return '';
-    }
+      return String(auth?.peekAccountId?.() || auth?.getCachedSession?.()?.accountId || auth?.getCachedSession?.()?.account_id || '');
+    } catch { return ''; }
   }
-
   function _storeCacheKey(provider, scope) {
     const scopeKey = scope ? String(scope.scopeKey || '') : '__legacy__';
     const rootTag = (!scope || scope.isConnectedRootScope) ? _providerCacheTag(provider) : 'shared';
     return `${_currentAccountId()}|${scopeKey}|${rootTag}`;
   }
-
   function _isStoreCacheable(store) {
     if (!store || store.loadFailed) return false;
-    const verification = store.verification;
-    if (verification && verification.ok === false && !verification.skipped) return false;
-    return true;
+    const v = store.verification;
+    return !(v && v.ok === false && !v.skipped);
   }
 
   function invalidateCache(scopeKey) {
@@ -449,6 +318,7 @@
   }
 
   async function _readVerifiedStore(provider, scope, priority) {
+    if (!scope) return _readStore(provider, null, { remember: false });
     const key = _storeCacheKey(provider, scope);
     const cached = _verifiedStoreCache.get(key);
     if (cached) return cached;
@@ -878,25 +748,15 @@
     }
   }
 
+  const GUARDED_MUTATION_PATHS = new Set([
+    '/file', '/cloud/conflict-resolve', '/outliner/add', '/outliner/rename',
+    '/outliner/delete', '/outliner/delete-batch', '/outliner/restore',
+    '/outliner/duplicate', '/outliner/save-as', '/outliner/move',
+    '/outliner/move-batch', '/version/restore', '/version/restore-folder', '/trash/restore',
+  ]);
+
   async function guardMutationRequest({ method, body, url, pathname }) {
-    if (method === 'GET') return;
-    const guardedPaths = new Set([
-      '/file',
-      '/cloud/conflict-resolve',
-      '/outliner/add',
-      '/outliner/rename',
-      '/outliner/delete',
-      '/outliner/delete-batch',
-      '/outliner/restore',
-      '/outliner/duplicate',
-      '/outliner/save-as',
-      '/outliner/move',
-      '/outliner/move-batch',
-      '/version/restore',
-      '/version/restore-folder',
-      '/trash/restore',
-    ]);
-    if (!guardedPaths.has(pathname)) return;
+    if (method === 'GET' || !GUARDED_MUTATION_PATHS.has(pathname)) return;
     const provider = await internals._requirePwaProvider('readwrite');
     const storeReads = new Map();
     if (pathname === '/file' && (method === 'PUT' || method === 'POST')) {
@@ -907,16 +767,14 @@
       await requireUnlocked(provider, body?.parent || '', { action: 'create', storeReads });
     } else if (pathname === '/outliner/rename' && method === 'POST') {
       const oldPath = _normalizeFolderPath(body?.old_path || '');
-      if (!oldPath || !await _scopeHasAnyLocks(provider, oldPath, storeReads)) return;
-      await _guardRename(provider, body || {});
+      if (oldPath && await _scopeHasAnyLocks(provider, oldPath, storeReads)) await _guardRename(provider, body || {});
     } else if (pathname === '/outliner/delete' && method === 'POST') {
       const targetPath = _normalizeFolderPath(body?.path || '');
       if (!targetPath || !await _scopeHasAnyLocks(provider, targetPath, storeReads)) return;
       const source = await _resolveEntryHandle(provider, targetPath);
       await requireUnlocked(provider, targetPath, { action: 'delete', includeDescendants: source?.kind === 'directory', storeReads });
     } else if (pathname === '/outliner/delete-batch' && method === 'POST') {
-      const items = Array.isArray(body?.items) ? body.items : [];
-      for (const item of items) {
+      for (const item of Array.isArray(body?.items) ? body.items : []) {
         const targetPath = _normalizeFolderPath(item?.path || '');
         if (!targetPath || !await _scopeHasAnyLocks(provider, targetPath, storeReads)) continue;
         const source = await _resolveEntryHandle(provider, targetPath);
@@ -926,30 +784,26 @@
       await _guardOutlinerRestore(provider, body || {});
     } else if (pathname === '/outliner/duplicate' && method === 'POST') {
       const sourcePath = _normalizeFolderPath(body?.path || '');
-      if (!sourcePath || !await _scopeHasAnyLocks(provider, sourcePath, storeReads)) return;
-      await _guardDuplicate(provider, body || {});
+      if (sourcePath && await _scopeHasAnyLocks(provider, sourcePath, storeReads)) await _guardDuplicate(provider, body || {});
     } else if (pathname === '/outliner/save-as' && method === 'POST') {
       const sourcePath = _normalizeFolderPath(body?.path || '');
       const destFolder = _normalizeFolderPath(body?.dest_folder || _dirname(sourcePath));
-      if (!sourcePath || !await _scopeHasAnyLocks(provider, destFolder, storeReads)) return;
-      await _guardSaveAs(provider, body || {});
+      if (sourcePath && await _scopeHasAnyLocks(provider, destFolder, storeReads)) await _guardSaveAs(provider, body || {});
     } else if (pathname === '/outliner/move' && method === 'POST') {
       const sourcePath = _normalizeFolderPath(body?.path || '');
       const destFolder = _normalizeFolderPath(body?.dest_folder || '');
       const sourceHasLocks = sourcePath ? await _scopeHasAnyLocks(provider, sourcePath, storeReads) : false;
       const destHasLocks = await _scopeHasAnyLocks(provider, destFolder, storeReads);
-      if (!sourceHasLocks && !destHasLocks) return;
-      await _guardMove(provider, body || {}, storeReads);
+      if (sourceHasLocks || destHasLocks) await _guardMove(provider, body || {}, storeReads);
     } else if (pathname === '/outliner/move-batch' && method === 'POST') {
-      // まとめての移動は同じ storeReads を共有し、ロック0件スコープでは項目ごとの確認通信も省く
       const destFolder = _normalizeFolderPath(body?.dest_folder || '');
       const destHasLocks = await _scopeHasAnyLocks(provider, destFolder, storeReads);
       for (const item of Array.isArray(body?.items) ? body.items : []) {
         const sourcePath = _normalizeFolderPath(item?.path || '');
         if (!sourcePath) continue;
-        const sourceHasLocks = await _scopeHasAnyLocks(provider, sourcePath, storeReads);
-        if (!sourceHasLocks && !destHasLocks) continue;
-        await _guardMove(provider, { path: sourcePath, dest_folder: destFolder }, storeReads);
+        if ((await _scopeHasAnyLocks(provider, sourcePath, storeReads)) || destHasLocks) {
+          await _guardMove(provider, { path: sourcePath, dest_folder: destFolder }, storeReads);
+        }
       }
     } else if (pathname === '/version/restore' && method === 'POST') {
       await requireUnlocked(provider, body?.path || '', { action: 'version-restore', storeReads });
@@ -965,12 +819,10 @@
     const localPath = _normalizeFolderPath(body.path || '');
     if (!localPath) throw new Error('path は必須です');
     if (_isSystemExcluded(localPath)) throw new Error('システムフォルダは編集ロックできません');
-    const scope = await _scopeForPath(provider, localPath); // 書込はスコープ不明時に拒否(安全側)
+    const scope = await _scopeForPath(provider, localPath);
     const canonical = _canonicalForScope(scope, localPath);
     const entry = _cleanEntry({
-      path: canonical,
-      path_space: 'root',
-      file_id: body.file_id,
+      path: canonical, path_space: 'root', file_id: body.file_id,
       lock_reason: body.reason || body.lock_reason,
       locked_by: typeof getUsername === 'function' ? getUsername() : '',
       locked_at: new Date().toISOString(),
@@ -981,11 +833,7 @@
       const next = store.entries.filter(row => row.file_id !== entry.file_id
         && !_entryCanonicalForms(row, scope).some(form => form.toLowerCase() === targetLower));
       next.push(entry);
-      return {
-        entries: next,
-        audit: { action: 'lock', path: localPath, reason: entry.lock_reason },
-        result: { ok: true, entry: _localizedEntry(entry, scope) },
-      };
+      return { entries: next, audit: { action: 'lock', path: localPath, reason: entry.lock_reason }, result: { ok: true, entry: _localizedEntry(entry, scope) } };
     });
     return result || { ok: true, entry: _localizedEntry(entry, scope) };
   }
@@ -1000,23 +848,11 @@
       const before = store.entries.length;
       const next = store.entries.filter(row => !_entryCanonicalForms(row, scope).some(form => form.toLowerCase() === target));
       if (before === 0 && store.revision == null) return false;
-      return {
-        entries: next,
-        audit: { action: 'unlock', path: localPath, removed: before - next.length },
-        result: { ok: true, removed: before - next.length },
-      };
+      return { entries: next, audit: { action: 'unlock', path: localPath, removed: before - next.length }, result: { ok: true, removed: before - next.length } };
     });
     return result || { ok: true, removed: 0 };
   }
 
-  // --- システム保持ロック(実Dropbox完全復元のゴミ箱退避方式 2026-08-20) -----------
-  //
-  // setLock/unlock はUI操作専用で、クライアント側の isOwner 判定(_requireOwner)を
-  // 通す。フォルダー完全復元の呼び出し元は既にサーバー側の trustedWorkspaceRole で
-  // role(owner/admin/schedule_manager)を検証済みのため、ここでは isOwner 判定を
-  // 経由しない。復元processが自分自身のholder識別子で保持するロックのみを対象にし、
-  // 他者(他メンバーのUIロック・別holderのシステムロック)が既に居る場合は開始前に
-  // 423で停止する(fail-closed)。取得は冪等(再開時に自分のロックが既にあればno-op)。
   async function acquireSystemLock(provider, path, options = {}) {
     const localPath = _normalizeFolderPath(path || '');
     if (!localPath) throw new Error('path は必須です');
@@ -1027,26 +863,17 @@
     const reason = String(options.reason || 'system').trim();
     const scope = await _scopeForPath(provider, localPath);
     const canonical = _canonicalForScope(scope, localPath);
-    const entry = _cleanEntry({
-      path: canonical, path_space: 'root', lock_reason: reason,
-      locked_by: lockedBy, locked_at: new Date().toISOString(),
-    });
+    const entry = _cleanEntry({ path: canonical, path_space: 'root', lock_reason: reason, locked_by: lockedBy, locked_at: new Date().toISOString() });
     if (!entry) throw new Error('path は必須です');
     const result = await _mutateLockStore(provider, scope, (store) => {
       const conflict = _pathOrAncestorEntry(store.entries, canonical, scope) || _descendantEntry(store.entries, canonical, scope);
       if (conflict && conflict.locked_by !== lockedBy) {
-        const err = new Error('編集ロック中のため復元を開始できません: ' + localPath);
-        err.status = 423;
-        err.lock_reason = conflict.lock_reason || '';
-        err.lock_entry = _localizedEntry(conflict, scope);
-        throw err;
+        throw Object.assign(new Error('編集ロック中のため復元を開始できません: ' + localPath), {
+          status: 423, lock_reason: conflict.lock_reason || '', lock_entry: _localizedEntry(conflict, scope),
+        });
       }
-      if (conflict) return false; // 自分自身のロックを既に保持中(再開)。再書込不要。
-      return {
-        entries: [...store.entries, entry],
-        audit: { action: 'system-lock', path: localPath, reason, holder: lockedBy },
-        result: { ok: true, entry: _localizedEntry(entry, scope) },
-      };
+      if (conflict) return false;
+      return { entries: [...store.entries, entry], audit: { action: 'system-lock', path: localPath, reason, holder: lockedBy }, result: { ok: true, entry: _localizedEntry(entry, scope) } };
     });
     return result || { ok: true, alreadyHeld: true };
   }
@@ -1054,25 +881,16 @@
   async function releaseSystemLock(provider, path, options = {}) {
     const localPath = _normalizeFolderPath(path || '');
     if (!localPath) return { ok: true, removed: 0 };
-    const holder = String(options.holder || '').trim();
-    const lockedBy = `system:${holder}`;
+    const lockedBy = `system:${String(options.holder || '').trim()}`;
     let scope;
-    try {
-      scope = await _scopeForPath(provider, localPath);
-    } catch {
-      return { ok: true, removed: 0 }; // スコープ不明時は解除対象を特定できない(取得側も同条件で失敗している)。
-    }
+    try { scope = await _scopeForPath(provider, localPath); } catch { return { ok: true, removed: 0 }; }
     const canonical = _canonicalForScope(scope, localPath).toLowerCase();
     const result = await _mutateLockStore(provider, scope, (store) => {
       const before = store.entries.length;
       const next = store.entries.filter(row => !(row.locked_by === lockedBy
         && _entryCanonicalForms(row, scope).some(form => form.toLowerCase() === canonical)));
       if (next.length === before) return false;
-      return {
-        entries: next,
-        audit: { action: 'system-unlock', path: localPath, holder: lockedBy },
-        result: { ok: true, removed: before - next.length },
-      };
+      return { entries: next, audit: { action: 'system-unlock', path: localPath, holder: lockedBy }, result: { ok: true, removed: before - next.length } };
     });
     return result || { ok: true, removed: 0 };
   }
@@ -1081,30 +899,17 @@
     const base = canonicalOld.toLowerCase();
     const isFolder = !!event.isFolder;
     let changed = false;
-    const kept = [];
-    const moved = [];
+    const kept = [], moved = [];
     for (const row of entries) {
-      const forms = _entryCanonicalForms(row, scope);
-      const matched = forms.find((form) => {
+      const matched = _entryCanonicalForms(row, scope).find(form => {
         const cur = form.toLowerCase();
         return base && (cur === base || (isFolder && cur.startsWith(base + '/')));
       });
-      if (!matched) {
-        kept.push(row);
-        continue;
-      }
+      if (!matched) { kept.push(row); continue; }
       changed = true;
       if (event.action === 'delete') continue;
-      const nextPath = matched.toLowerCase() === base
-        ? canonicalNew
-        : canonicalNew + matched.slice(canonicalOld.length);
-      moved.push({
-        ...row,
-        path: nextPath,
-        path_space: 'root',
-        normalized_path: _normalize(nextPath),
-        file_id: _fnvFileId ? _fnvFileId(nextPath) : row.file_id,
-      });
+      const nextPath = matched.toLowerCase() === base ? canonicalNew : canonicalNew + matched.slice(canonicalOld.length);
+      moved.push({ ...row, path: nextPath, path_space: 'root', normalized_path: _normalize(nextPath), file_id: _fnvFileId ? _fnvFileId(nextPath) : row.file_id });
     }
     return { changed, kept, moved };
   }
@@ -1114,40 +919,21 @@
     const oldPath = _normalizeFolderPath(event.oldPath || event.path || '');
     const newPath = _normalizeFolderPath(event.newPath || '');
     if (!oldPath || (event.action !== 'delete' && !newPath)) return;
-    let oldScope = null;
-    let canonicalOld = '';
-    try {
-      oldScope = await _scopeForPath(provider, oldPath);
-      canonicalOld = _canonicalForScope(oldScope, oldPath);
-    } catch {
-      return; // スコープを判定できない場合はロック台帳を書き換えない(ロックは残す=安全側)。
-    }
-    let newScope = null;
-    let canonicalNew = '';
+    let oldScope = null, canonicalOld = '', newScope = null, canonicalNew = '';
+    try { oldScope = await _scopeForPath(provider, oldPath); canonicalOld = _canonicalForScope(oldScope, oldPath); } catch { return; }
     if (event.action !== 'delete') {
-      try {
-        newScope = await _scopeForPath(provider, newPath);
-        canonicalNew = _canonicalForScope(newScope, newPath);
-      } catch {
-        return;
-      }
+      try { newScope = await _scopeForPath(provider, newPath); canonicalNew = _canonicalForScope(newScope, newPath); } catch { return; }
     }
     const cachedOld = _peekVerifiedStore(provider, oldScope);
-    if (cachedOld) {
-      const cachedPreview = _rewriteEntriesForMutation(cachedOld.entries, oldScope, event, canonicalOld, canonicalNew);
-      if (!cachedPreview.changed) return;
-    }
+    if (cachedOld && !_rewriteEntriesForMutation(cachedOld.entries, oldScope, event, canonicalOld, canonicalNew).changed) return;
     const audit = { action: 'path-mutation', path: oldPath, new_path: newPath, mutation: event.action || '' };
     if (!newScope || newScope.scopeKey === oldScope.scopeKey) {
       await _mutateLockStore(provider, oldScope, (store) => {
         const { changed, kept, moved } = _rewriteEntriesForMutation(store.entries, oldScope, event, canonicalOld, canonicalNew);
-        if (!changed) return false;
-        return { entries: [...kept, ...moved], audit, result: { ok: true } };
+        return changed ? { entries: [...kept, ...moved], audit, result: { ok: true } } : false;
       });
       return;
     }
-    // スコープをまたぐ移動: 先に移動先ストアへ追加し、成功後に移動元から除く
-    // (途中失敗時は両方に残る=ロックが外れない方向へ倒す)。
     const preview = _rewriteEntriesForMutation((await _readStore(provider, oldScope)).entries, oldScope, event, canonicalOld, canonicalNew);
     if (!preview.changed) return;
     if (preview.moved.length) {
@@ -1159,34 +945,21 @@
     }
     await _mutateLockStore(provider, oldScope, (store) => {
       const { changed, kept } = _rewriteEntriesForMutation(store.entries, oldScope, event, canonicalOld, canonicalNew);
-      if (!changed) return false;
-      return { entries: kept, audit, result: { ok: true } };
+      return changed ? { entries: kept, audit, result: { ok: true } } : false;
     });
   }
 
   handlers.push(async function _dropboxFileLockHandler({ method, body, url, pathname }) {
     if (pathname === '/file-lock' && method === 'GET') {
       const provider = await internals._requirePwaProvider('read');
-      return list(provider, url.searchParams.get('q') || url.searchParams.get('search') || '', {
-        reuseVerified: url.searchParams.get('verified') === '1',
-      });
+      return list(provider, url.searchParams.get('q') || url.searchParams.get('search') || '', { reuseVerified: url.searchParams.get('verified') === '1' });
     }
-    if (pathname === '/file-lock/check' && method === 'GET') {
-      const provider = await internals._requirePwaProvider('read');
-      return check(provider, url.searchParams.get('path') || '');
-    }
-    if (pathname === '/file-lock' && method === 'PUT') {
-      const provider = await internals._requirePwaProvider('readwrite');
-      return setLock(provider, body || {});
-    }
-    if (pathname === '/file-lock' && method === 'DELETE') {
-      const provider = await internals._requirePwaProvider('readwrite');
-      return unlock(provider, url.searchParams.get('path') || body?.path || '');
-    }
+    if (pathname === '/file-lock/check' && method === 'GET') return check(await internals._requirePwaProvider('read'), url.searchParams.get('path') || '');
+    if (pathname === '/file-lock' && method === 'PUT') return setLock(await internals._requirePwaProvider('readwrite'), body || {});
+    if (pathname === '/file-lock' && method === 'DELETE') return unlock(await internals._requirePwaProvider('readwrite'), url.searchParams.get('path') || body?.path || '');
     if (pathname === '/file-lock/templates' && method === 'GET') return { templates: REASON_TEMPLATES.slice() };
     if (pathname === '/file-lock/audit' && method === 'GET') {
-      const provider = await internals._requirePwaProvider('read');
-      const rows = await window.MeldexKnowledgeSignature?.readAudit?.(provider, 'file_lock').catch(() => []) || [];
+      const rows = await window.MeldexKnowledgeSignature?.readAudit?.(await internals._requirePwaProvider('read'), 'file_lock').catch(() => []) || [];
       return { items: rows, count: rows.length };
     }
     await guardMutationRequest({ method, body, url, pathname });
@@ -1200,37 +973,18 @@
     if (provider) await rewriteForPathMutation(provider, event);
   });
 
-  for (const eventName of [
-    'meldex:dropbox-auth-session-changed',
-    'meldex:workspaces-changed',
-    'meldex:dropbox-registry-migrated',
-    'meldex:mode-changed',
-  ]) {
-    try {
-      window.addEventListener?.(eventName, (event) => {
-        _missingLegacyStoreKeys.clear();
-        invalidateCache(event?.detail?.scopeKey || '');
-        _warmedProviders = new WeakMap();
-      });
-    } catch {}
+  for (const eventName of ['meldex:dropbox-auth-session-changed', 'meldex:workspaces-changed', 'meldex:dropbox-registry-migrated', 'meldex:mode-changed']) {
+    try { window.addEventListener?.(eventName, event => { invalidateCache(event?.detail?.scopeKey || ''); _warmedProviders = new WeakMap(); }); } catch {}
   }
   for (const eventName of ['meldex:dropbox-cursor-changed', 'meldex:dropbox-external-change']) {
     window.addEventListener?.(eventName, event => invalidateCache(event?.detail?.scopeKey || ''));
   }
 
   window.MeldexFileLockStore = {
-    list,
-    check,
-    requireUnlocked,
+    list, check, requireUnlocked,
     verifyUploadLockScope: (provider, path, priority) => _scopeHasAnyLocks(provider, path, null, priority),
-    setLock,
-    unlock,
-    acquireSystemLock,
-    releaseSystemLock,
-    rewriteForPathMutation,
-    guardMutationRequest,
-    warmDropboxWorkspace,
-    invalidateCache,
+    setLock, unlock, acquireSystemLock, releaseSystemLock,
+    rewriteForPathMutation, guardMutationRequest, warmDropboxWorkspace, invalidateCache,
     reasonTemplates: REASON_TEMPLATES.slice(),
   };
 })();

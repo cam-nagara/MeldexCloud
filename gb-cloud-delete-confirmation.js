@@ -293,9 +293,9 @@
       const after = await _states(provider, group.localItems, getState);
       if (_fingerprint(before) !== _fingerprint(after)) throw _error('確認中に削除対象が変更されました', 409, impact);
       receiptGroups.push({ localTargets: group.localItems, states: _storedStates(after),
-        impactTargets, graphRevision: _impactFingerprint(impact) });
+        impactTargets, graphRevision: _impactFingerprint(impact), verifiedImpact: impact });
     }
-    return receiptGroups.length ? { groups: receiptGroups } : null;
+    return receiptGroups.length ? { groups: receiptGroups, verifiedAt: Date.now() } : null;
   }
 
   async function consumeProviderDelete(options) {
@@ -344,7 +344,7 @@
         throw _error('削除対象または参照が確認後に変更されました', 409, refreshedImpact);
       }
       receiptGroups.push({ localTargets: group.localItems, states: _storedStates(after),
-        impactTargets: stored.impactTargets, graphRevision: stored.graphRevision });
+        impactTargets: stored.impactTargets, graphRevision: stored.graphRevision, verifiedImpact: refreshedImpact });
     }
     try {
       await ledger.save(kind, token, { ...payload, status: 'consumed', consumedAt: Date.now() }, { expectedRevision: record.revision });
@@ -352,19 +352,26 @@
       if (cause?.name === 'SystemStorageConflictError') throw _error('削除確認をやり直してください。削除は開始されていません', 409, latestImpact);
       throw _error(`確認tokenを安全に消費できません: ${cause?.message || cause}`, 503);
     }
-    return { ok: true, receipt: { groups: receiptGroups } };
+    return { ok: true, receipt: { groups: receiptGroups, verifiedAt: Date.now() } };
   }
 
   async function revalidateProviderDelete(options) {
     const provider = options?.provider;
     const receipt = options?.receipt;
     if (!receipt?.groups?.length) throw _error('削除直前の確認情報がありません', 409);
+    const canReuseImmediateConfirmation = options?.reuseRecentConfirmation === true
+      && Number.isFinite(Number(receipt.verifiedAt))
+      && (Date.now() - Number(receipt.verifiedAt)) < 5000;
     let latestImpact = null;
     for (const group of receipt.groups) {
       const requested = options?.items ? _normalize(options.items) : group.localTargets;
       const selected = group.localTargets.map((item, index) => ({ item, index }))
         .filter(row => requested.some(item => _fingerprint(item) === _fingerprint(row.item)));
       if (!selected.length) continue;
+      if (canReuseImmediateConfirmation && group.verifiedImpact) {
+        latestImpact = _mergeImpacts(latestImpact, group.verifiedImpact);
+        continue;
+      }
       const selectedItems = selected.map(row => row.item);
       const states = await _states(provider, selectedItems, options?.getState || _defaultState);
       const impact = await _latestImpact(provider, group.impactTargets, options?.queryImpact);

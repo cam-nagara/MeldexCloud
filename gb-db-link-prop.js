@@ -751,7 +751,7 @@ async function _dbMultiLinkCreateResource(dbPath, anchorEl) {
     const stamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
     const sessionId = `${stamp}_${Math.random().toString(36).slice(2, 8)}`;
     const path = typeof _chatSavedPathForSession === 'function'
-      ? _chatSavedPathForSession(sessionId) : `_chat/llm/${sessionId}.md`;
+      ? _chatSavedPathForSession(sessionId) : `_chat/llm/${sessionId}.mel-chat`;
     const sourceFolder = typeof _detectSourceFolderFromPath === 'function'
       ? _detectSourceFolderFromPath(dbPath) : '';
     await apiPost('/chat/save', {

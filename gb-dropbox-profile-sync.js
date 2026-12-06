@@ -1,5 +1,5 @@
 (function () {
-  const PROFILE_STORE_RELATIVE_PATH = '_meldex/profiles.v1.json';
+  const PROFILE_STORE_RELATIVE_PATH = 'system/v1/profiles-workspace/dropbox-profiles.json';
   const LOCAL_USER_KEY = 'meldex-user';
   const LOCAL_AVATAR_KEY = 'meldex-avatar';
   const LOCAL_AVATAR_SPEC_KEY = 'meldex-avatar-spec';
@@ -297,19 +297,8 @@
     return {
       id: 'dropbox-api-fallback',
       async read(storePath) {
-        const auth = _auth();
-        if (!auth?.apiContent) throw new Error('Dropbox API is unavailable');
-        try {
-          const response = await auth.apiContent('files/download', { path: storePath }, undefined, { checkMissing: true });
-          const meta = _safeJsonParse(response.headers?.get?.('dropbox-api-result') || '{}', {}) || {};
-          const text = await response.text();
-          const parsed = _safeJsonParse(text, null);
-          if (!parsed || typeof parsed !== 'object') throw new Error('Dropbox profile store JSON is broken');
-          return { store: parsed, rev: String(meta.rev || '') };
-        } catch (error) {
-          if (_isNotFoundError(error)) return { store: null, rev: '' };
-          throw error;
-        }
+        void storePath;
+        throw new Error('旧プロフィール付随物からの読み取りは廃止されました');
       },
       async write(storePath, storeObj, options) {
         void storePath;
@@ -344,18 +333,32 @@
     const records = [];
     const legacy = await adapter.load(kind, 'dropbox-profiles');
     if (legacy) records.push(legacy);
+    const eventHeaders = [];
     let cursor = '';
     do {
-      const page = await adapter.listDocumentHeaders(kind, {cursor, limit:200});
+      const page = await adapter.listDocumentHeaders(kind, { cursor, limit: 2000 });
       for (const header of page.entries) {
         if (!/^profile-event-[0-9a-f]{32}$/.test(header.documentId)) continue;
-        const event = await adapter.load(kind, header.documentId, {fresh:true});
-        if (!event) throw Error('プロフィールの同期中に管理データが変わりました');
-        records.push(event);
+        eventHeaders.push(header);
       }
       cursor = page.complete ? '' : page.cursor;
       if (!page.complete && !cursor) throw Error('プロフィール一覧の継続情報がありません');
     } while (cursor);
+    if (eventHeaders.length) {
+      const loadedEvents = new Array(eventHeaders.length);
+      let nextIdx = 0;
+      const concurrency = Math.min(4, eventHeaders.length);
+      await Promise.all(Array.from({ length: concurrency }, async () => {
+        while (nextIdx < eventHeaders.length) {
+          const i = nextIdx++;
+          const header = eventHeaders[i];
+          const event = await adapter.load(kind, header.documentId, header.revision ? { revision: header.revision } : undefined);
+          if (!event) throw Error('プロフィールの同期中に管理データが変わりました');
+          loadedEvents[i] = event;
+        }
+      }));
+      records.push(...loadedEvents);
+    }
     const payload = records.length ? _mergeProfileStores(records.map(record=>record.payload)) : null;
     const record = payload ? {payload, revision:'profiles:'+await window.MeldexSystemStorage.computeRevision(payload)} : null;
     return { adapter, kind, record };
@@ -413,50 +416,10 @@
       if (managed.record?.payload) {
         return { store: _normalizeStore(managed.record.payload), rev: managed.record.revision };
       }
-      // 旧ファイルは読取専用fallbackとし、初回だけ管理領域へ移す。
-      const legacy = await transport.read(_profileStorePath());
-      let legacyStore = _normalizeStore(legacy.store);
-      if (!Object.keys(legacyStore.profiles).length) {
-        const teamLegacy = await _readLegacyTeamProfileStore();
-        if (teamLegacy) legacyStore = teamLegacy;
-      }
-      if (!Object.keys(legacyStore.profiles).length) return { store: legacyStore, rev: '' };
-      try {
-        await _saveManagedProfileStore(managed,legacyStore,null);
-      } catch (error) {
-        if (!_isConflictError(error)) throw error;
-        const winner = (await _profileManagementRecord()).record;
-        if (!winner?.payload) throw error;
-        return { store: _normalizeStore(winner.payload), rev: String(winner.revision || '') };
-      }
-      const migrated = (await _profileManagementRecord()).record;
-      return { store: _normalizeStore(migrated?.payload), rev: String(migrated?.revision || '') };
+      return { store: _normalizeStore(null), rev: '' };
     }
     const result = await transport.read(_profileStorePath());
     return { store: _normalizeStore(result.store), rev: String(result.rev || '') };
-  }
-
-  async function _readLegacyTeamProfileStore() {
-    const auth = _auth();
-    if (!auth?.apiContent || !auth?.getNamespaceContext) return null;
-    let context = null;
-    try {
-      context = await auth.getNamespaceContext(false);
-    } catch {}
-    if (!context?.isTeam) return null;
-    try {
-      const response = await auth.apiContent(
-        'files/download',
-        { path: _profileStorePath() },
-        undefined,
-        { namespaceKind: 'team_root', checkMissing: true },
-      );
-      const parsed = _safeJsonParse(await response.text(), null);
-      return parsed && typeof parsed === 'object' ? _normalizeStore(parsed) : null;
-    } catch (error) {
-      if (_isNotFoundError(error)) return null;
-      throw error;
-    }
   }
 
   async function _writeProfileStore(store, rev) {

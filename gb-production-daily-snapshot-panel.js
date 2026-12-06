@@ -31,6 +31,17 @@
     return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   }
 
+  const _confirmedBusinessDaySnapshots = new Set();
+  const _productionUnusedScopes = new Set();
+
+  function _currentProductionScopeKey(explicitWorkspaceId) {
+    const runtime = typeof window !== 'undefined' ? window.MeldexRuntimeAdapter : null;
+    const mode = String(runtime?.getMode?.() || 'local');
+    const wsState = runtime?.getWorkspaceState?.() || {};
+    const wsId = String(explicitWorkspaceId || wsState.workspaceId || wsState.workspace_id || wsState.path || 'default').trim() || 'default';
+    return `${mode}::${wsId}`;
+  }
+
   async function automaticStorageReady() {
     const runtime = window.MeldexRuntimeAdapter;
     if (!runtime?.isBrowserDataMode?.()) return true;
@@ -639,30 +650,52 @@
     static async ensureCurrentBusinessDaySnapshot(options = {}) {
       if (typeof apiFetch !== 'function' || typeof apiPost !== 'function') return { ok: false, skipped: true };
       const automatic = options.automatic === true;
+      if (automatic && typeof document !== 'undefined' && document.hidden) {
+        return { ok: false, skipped: true, reason: 'document-hidden' };
+      }
       if (automatic && !await automaticStorageReady()) {
         return { ok: false, skipped: true, reason: 'storage-not-ready' };
+      }
+      const workspaceState = window.MeldexRuntimeAdapter?.getWorkspaceState?.() || {};
+      const workspaceId = String(
+        options.workspaceId || workspaceState.workspaceId || workspaceState.workspace_id || 'default',
+      ).trim() || 'default';
+      const targetDate = currentBusinessDate(options.dayCutoff || '04:00');
+      const confirmedKey = `${workspaceId}::${targetDate}`;
+      const scopeKey = _currentProductionScopeKey(options.workspaceId);
+      if (automatic) {
+        if (_confirmedBusinessDaySnapshots.has(confirmedKey)) {
+          return { ok: true, skipped: true, replayed: true, cached: true };
+        }
+        if (_productionUnusedScopes.has(scopeKey)) {
+          return { ok: false, skipped: true, reason: 'production-not-ready' };
+        }
       }
       const requestOptions = automatic ? { silentError: true } : undefined;
       try {
         const status = await apiFetch('/production-management/status', requestOptions);
-        if (!status?.ok || !status.ready) return { ok: false, skipped: true, reason: 'production-not-ready' };
-        const workspaceState = window.MeldexRuntimeAdapter?.getWorkspaceState?.() || {};
-        const workspaceId = String(
-          options.workspaceId || workspaceState.workspaceId || workspaceState.workspace_id || 'default',
-        ).trim() || 'default';
-        const targetDate = currentBusinessDate(options.dayCutoff || '04:00');
+        if (!status?.ok || !status.ready) {
+          if (automatic) _productionUnusedScopes.add(scopeKey);
+          return { ok: false, skipped: true, reason: 'production-not-ready' };
+        }
+        _productionUnusedScopes.delete(scopeKey);
         const existing = await apiFetch(
           `/production-management/daily-snapshots?workspace_id=${encodeURIComponent(workspaceId)}&target_date=${encodeURIComponent(targetDate)}`,
           requestOptions,
         );
         if (!existing?.ok) return existing || { ok: false };
-        if (existing.snapshot) return { ok: true, snapshot: existing.snapshot, replayed: true };
-        return apiPost('/production-management/daily-snapshots', {
+        if (existing.snapshot) {
+          _confirmedBusinessDaySnapshots.add(confirmedKey);
+          return { ok: true, snapshot: existing.snapshot, replayed: true };
+        }
+        const created = await apiPost('/production-management/daily-snapshots', {
           workspace_id: workspaceId,
           target_date: targetDate,
           day_cutoff: options.dayCutoff || '04:00',
           only_if_missing: true,
         }, requestOptions);
+        if (created?.ok) _confirmedBusinessDaySnapshots.add(confirmedKey);
+        return created;
       } catch (error) {
         if (automatic) return { ok: false, skipped: true, reason: 'automatic-check-failed' };
         throw error;
@@ -693,8 +726,14 @@
         && !(typeof module !== 'undefined' && module.exports)) {
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bootDaily, { once: true });
       else bootDaily();
-      document.addEventListener('meldex:mode-changed', ensureDaily);
-      document.addEventListener('meldex:production-management-started', ensureDaily);
+      document.addEventListener('meldex:mode-changed', () => {
+        _productionUnusedScopes.clear();
+        ensureDaily();
+      });
+      document.addEventListener('meldex:production-management-started', () => {
+        _productionUnusedScopes.clear();
+        ensureDaily();
+      });
     }
   }
   if (typeof module !== 'undefined' && module.exports) {

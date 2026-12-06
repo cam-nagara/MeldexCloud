@@ -245,34 +245,10 @@ function _removeConnActionBtn() {
 }
 
 function _bdLinePathType(connStyle, structure) {
-  // v0.5.320: pathType は 3 種（curve / straight / orthogonal）に統合。旧 free-bezier / orthogonal-curve は
-  // ロード時 _bdMigrateConnectionSchema で自動変換されるが、実行中にも防御的に解決する。
-  if (connStyle?.pathType === 'free-bezier') return 'curve';
   if (connStyle?.pathType === 'curve') return 'curve';
-  if (connStyle?.pathType === 'orthogonal' || connStyle?.pathType === 'orthogonal-curve') return 'orthogonal';
-  if (connStyle?.pathType === 'straight' || connStyle?.straight) return 'straight';
+  if (connStyle?.pathType === 'orthogonal') return 'orthogonal';
+  if (connStyle?.pathType === 'straight') return 'straight';
   return 'curve';
-}
-
-// 旧 pathType を新体系 (curve / straight / orthogonal) に変換する。
-// - free-bezier → curve (controlPoints があれば手動モード、なければ自動モード)
-// - orthogonal-curve → orthogonal + cornerRadius: 12
-// - straight: true → pathType: 'straight'
-// 引数は conn / lineStyle / depthStyle.line いずれも同じ構造なので共通化。
-// 冪等: 既に新形式のデータを渡しても破壊しない。
-function _bdMigrateConnectionSchema(obj) {
-  if (!obj || typeof obj !== 'object') return obj;
-  if (obj.pathType === 'free-bezier') {
-    obj.pathType = 'curve';
-  } else if (obj.pathType === 'orthogonal-curve') {
-    obj.pathType = 'orthogonal';
-    if (!Number.isFinite(+obj.cornerRadius)) obj.cornerRadius = 12;
-  } else if (obj.pathType === 'straight' || (!obj.pathType && obj.straight === true)) {
-    obj.pathType = 'straight';
-  }
-  if (obj.pathType === 'curve' || obj.pathType === 'orthogonal') delete obj.straight;
-  if (obj.pathType === 'straight') delete obj.straight;
-  return obj;
 }
 
 // 端点接続アンカー名。

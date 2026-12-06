@@ -1,3 +1,30 @@
+            ...(sourceId ? { preparedSource: { id: sourceId, path: newPath } } : {}),
+          });
+          restored = true;
+        } catch (_) { /* 戻せなければ実在する保全先をエラーへ添える。 */ }
+        if (restored) throw error;
+      } else if (current) {
+        throw error;
+      }
+      error.detail = { ...(error.detail || {}), recovery_path: newPath, source_path: oldPath };
+      error.message += `。ファイルは「${newPath}」に保全されています。接続後にフォルダツリーから開き直してください`;
+      throw error;
+    }
+  }
+  // シナリオ改名の保存処理ここまで
+
+  // 注意: このIIFEはここでは閉じない。gb-data-access-dropbox-fileops-conflict-backups.js /
+  // gb-data-access-dropbox-fileops-annotations.js / -edit-history.js / -versions.js /
+  // gb-data-access-dropbox-fileops-folder-versions.js / .part01.part02.js / .part02.js が
+  // 同じ関数スコープの続きとして連結され、最後に .part02.js が `})();` で閉じる
+  // (ファイル冒頭のコメント参照。既存の -folder-versions.js と同じ「継続ファイル」方式)。
+/* Durable CAS journals; image records stay outside the legacy copy document. */
+  const _CLOUD_COPY_COMPLETED_LIMIT = 512;
+  const _cloudCopyFlights = new Map();
+  const _cloudImageJournalDocumentId = 'cloud-created-image-identities';
+  const _cloudMoveJournalDocumentId = 'cloud-file-moves';
+  const _CLOUD_MOVE_OPERATION = 'cloud-file-move';
+  const _moveAliasJournalReads = new WeakMap();
   // 移動の後処理は、自分の記録を読んだ直後（同じ参照更新の順番待ちの中）に、旧パスへ別のファイルの
   // 移動が記録されていないかを同じ記録で確かめる。この画面で誰も記録を書き換えておらず、保存先も
   // アカウントも変わっていない数秒の間だけ、その読んだ内容で確かめる（同じ記録を続けて読み直さない）。
@@ -871,30 +898,3 @@
     while (_moveTransportPending.size > 256) _moveTransportPending.delete(_moveTransportPending.keys().next().value);
     return { body: { ...body, operation_id: operationId }, key, operationId };
   }
-  function _moveTransportFinish(entry) {
-    if (!entry?.key) return;
-    const current = _moveTransportPending.get(entry.key);
-    if (current?.operationId === entry.operationId) _moveTransportPending.delete(entry.key);
-  }
-  function _moveTransportDefinitiveStatus(status) {
-    const code = Number(status);
-    return Number.isFinite(code) && code >= 400 && code < 500 && ![408, 429, 499].includes(code);
-  }
-  function _moveTransportFinishResponse(data, entries, isBatch = false) {
-    if (!Array.isArray(entries)) return;
-    if (!isBatch) { if (data?.ok === true) entries.forEach(_moveTransportFinish); return; }
-    const results = Array.isArray(data?.results) ? data.results : [];
-    entries.forEach(entry => {
-      const result = results[entry.index];
-      if (result?.ok === true || _moveTransportDefinitiveStatus(result?.status)) _moveTransportFinish(entry);
-    });
-  }
-  const _moveTransportClear = () => _moveTransportPending.clear();
-  for (const name of ['meldex:dropbox-auth-session-changed', 'meldex:workspaces-changed',
-    'meldex:batch-paths-renamed', 'meldex:file-path-renamed', 'meldex:mode-changed']) {
-    window.addEventListener?.(name, _moveTransportClear);
-  }
-  window.MeldexCloudMoveOperationRequests = Object.freeze({
-    snapshot: _moveTransportSnapshot,
-    context: _moveTransportContext,
-    prepare: _moveTransportPrepare,

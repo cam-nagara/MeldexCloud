@@ -342,7 +342,7 @@
     const segments = raw.split('/');
     const chatIndex = segments.indexOf('_chat');
     const chatDocument = chatIndex >= 0 && segments.length === chatIndex + 4
-      && segments[chatIndex + 1] === 'llm' && /\.md$/i.test(segments[segments.length - 1]);
+      && segments[chatIndex + 1] === 'llm' && /\.mel-chat$/i.test(segments[segments.length - 1]);
     const attachmentIndex = segments.indexOf('_attachments');
     const topicScenario = attachmentIndex > 0 && segments.length === attachmentIndex + 3
       && /^[a-z0-9_-]+$/i.test(segments[attachmentIndex + 1])
@@ -378,6 +378,8 @@
     if (!allowedSourceIds.has(parsedOriginal.sourceId) || typeof registry?.sourcePath !== 'function') throw _invalidTrashRestorePath();
     return registry.sourcePath(parsedOriginal.sourceId, relativePath);
   }
+  internals._resolveAllowedTrashRoot = _resolveAllowedTrashRoot;
+  internals._resolveValidatedTrashRestorePath = _resolveValidatedTrashRestorePath;
 
   function _csvMetadataPath(path) {
     if (window.MeldexCsv?.metadataPath) return window.MeldexCsv.metadataPath(path);
@@ -577,6 +579,7 @@
     await gate.revalidateProviderDelete({
       provider, receipt: confirmation.receipt, items: [confirmation.item],
       queryImpact: confirmation.queryImpact,
+      ...(confirmation.reuseRecentConfirmation ? { reuseRecentConfirmation: true } : {}),
     });
     // tombstone を含む最初の書き込みは、上のfresh再検証より後に限定する。
     const sheetTombstone = await internals._deleteSheetStoreEntryIfNeeded?.(provider, targetPath, {
@@ -586,8 +589,9 @@
         // Do not remove these backups after an uncertain/failed tombstone write.
         if (typeof provider.uploadBytesConditional !== 'function') throw new Error('回答の回復用保存を利用できません');
         await provider.uploadBytesConditional(destPath, new TextEncoder().encode(internals._sheetRowTrashText(backup.previousRow)), null);
-        await provider.uploadBytesConditional(metaPath, new TextEncoder().encode(JSON.stringify({
+          await provider.uploadBytesConditional(metaPath, new TextEncoder().encode(JSON.stringify({
           original_path: targetPath, trash_root: trashDir, deleted_at: backup.tombstone.deletedAt,
+          itemCount: 1,
           sheet_row_backup: backup,
         })), null);
         // The recovery uploads take time. Recheck the confirmed row after them;
@@ -606,12 +610,36 @@
       action: 'delete', oldPath: targetPath, newPath: destPath,
       isFolder: source.kind === 'directory',
     });
+    let trashItemCount = 1;
+    if (source.kind === 'directory') {
+      let knownDescendantCount = null;
+      for (const grp of confirmation?.receipt?.groups || []) {
+        const idx = Array.isArray(grp.localTargets)
+          ? grp.localTargets.findIndex(t => _normalizeFolderPath(t?.path || '') === targetPath)
+          : -1;
+        if (idx >= 0 && Number.isFinite(Number(grp.states?.[idx]?.descendantCount))) {
+          knownDescendantCount = Number(grp.states[idx].descendantCount);
+          break;
+        }
+      }
+      if (knownDescendantCount !== null) {
+        trashItemCount = knownDescendantCount;
+      } else if (typeof provider.listFolderTreeOnce === 'function') {
+        const tree = await provider.listFolderTreeOnce(targetPath).catch(() => null);
+        trashItemCount = Array.isArray(tree?.entries)
+          ? tree.entries.filter(e => e?.kind === 'file').length
+          : 0;
+      } else {
+        trashItemCount = await _countFolderEntriesIncludingTrash(provider, targetPath).catch(() => 0);
+      }
+    }
     try {
       await _directoryHandle(provider, trashDir, true);
       await provider.writeJson(metaPath, {
         original_path: targetPath,
         trash_root: trashDir,
         deleted_at: new Date().toISOString(),
+        itemCount: trashItemCount,
         csv_sidecar_trash_path: csvSidecarTrashPath,
       });
       await _moveEntry(provider, targetPath, destPath);
@@ -809,11 +837,10 @@
       if (record) return record.payload;
     } catch (error) {
       if (!(error instanceof contract.SystemStorageNotFoundError)) {
-        // 共通ストレージ層が使えない場合も、旧パスへフォールバックして機能を維持する。
+        // 共通ストレージ層から取得できない場合はデフォルトを返す（旧 _meldex/view-locks へのフォールバック通信は行わない）。
       }
     }
-    const legacy = await _readJsonSafe(provider, _joinPath(VIEW_LOCK_DIR, docId + '.json'), null);
-    return legacy && typeof legacy === 'object' ? legacy : _viewLockDefault(viewKey);
+    return _viewLockDefault(viewKey);
   }
 
   async function _writeViewLockRecord(provider, viewKey, entry) {
@@ -871,30 +898,3 @@
         try {
           // 内容は書き戻さない。保存拒否・競合時は同じファイルを元の名前へ戻し、他の人の編集を保つ。
           await _moveEntry(provider, newPath, oldPath, {
-            ...(sourceId ? { preparedSource: { id: sourceId, path: newPath } } : {}),
-          });
-          restored = true;
-        } catch (_) { /* 戻せなければ実在する保全先をエラーへ添える。 */ }
-        if (restored) throw error;
-      } else if (current) {
-        throw error;
-      }
-      error.detail = { ...(error.detail || {}), recovery_path: newPath, source_path: oldPath };
-      error.message += `。ファイルは「${newPath}」に保全されています。接続後にフォルダツリーから開き直してください`;
-      throw error;
-    }
-  }
-  // シナリオ改名の保存処理ここまで
-
-  // 注意: このIIFEはここでは閉じない。gb-data-access-dropbox-fileops-conflict-backups.js /
-  // gb-data-access-dropbox-fileops-annotations.js / -edit-history.js / -versions.js /
-  // gb-data-access-dropbox-fileops-folder-versions.js / .part01.part02.js / .part02.js が
-  // 同じ関数スコープの続きとして連結され、最後に .part02.js が `})();` で閉じる
-  // (ファイル冒頭のコメント参照。既存の -folder-versions.js と同じ「継続ファイル」方式)。
-/* Durable CAS journals; image records stay outside the legacy copy document. */
-  const _CLOUD_COPY_COMPLETED_LIMIT = 512;
-  const _cloudCopyFlights = new Map();
-  const _cloudImageJournalDocumentId = 'cloud-created-image-identities';
-  const _cloudMoveJournalDocumentId = 'cloud-file-moves';
-  const _CLOUD_MOVE_OPERATION = 'cloud-file-move';
-  const _moveAliasJournalReads = new WeakMap();

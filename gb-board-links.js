@@ -417,10 +417,9 @@ function _bdInferLinkType(path, explicitType) {
   const lower = String(path || '').trim().toLowerCase();
   if (_bdIsExternalUrl(lower)) return 'html';
   const ext = _bdLinkExt(lower);
-  if (lower.endsWith('.mel-scenario') || lower.endsWith('.scriptnote.json') || lower.endsWith('.scenario.json')) return 'scriptnote';
-  if (lower.endsWith('.mel-board') || lower.endsWith('.board.json') || lower.endsWith('.canvas.json') || ext === 'board') return 'board';
+  if (lower.endsWith('.mel-scenario')) return 'scriptnote';
+  if (lower.endsWith('.mel-board')) return 'board';
   if (lower.endsWith('.mel-sheet')) return 'database';
-  if (lower.endsWith('.mel-timer') || lower.endsWith('.timer.json')) return 'unsupported';
   if (ext === 'md' || ext === 'txt') return 'page';
   if (ext === 'pdf' || ext === 'epub') return 'pdf'; // EPUBもビューワーの文書の経路で開く
   if (ext === 'csv') return 'csv';
@@ -462,11 +461,9 @@ function _bdResolveLinkedEntry(path, label, linkType) {
   if (explicitType === 'media') {
     return { type: 'media', mediaType: explicitMediaType || _bdLinkMediaType(ext) || 'file', label: nextLabel, path: nextPath };
   }
-  if (lower.endsWith('.mel-scenario') || lower.endsWith('.scriptnote.json') || lower.endsWith('.scenario.json')) return { type: 'scriptnote', label: nextLabel, path: nextPath };
-  if (lower.endsWith('.mel-board') || lower.endsWith('.board.json') || lower.endsWith('.canvas.json')) return { type: 'board', label: nextLabel, path: nextPath };
-  if (ext === 'board') return { type: 'board', label: nextLabel, path: nextPath };
+  if (lower.endsWith('.mel-scenario')) return { type: 'scriptnote', label: nextLabel, path: nextPath };
+  if (lower.endsWith('.mel-board')) return { type: 'board', label: nextLabel, path: nextPath };
   if (lower.endsWith('.mel-sheet')) return { type: 'database', label: nextLabel, path: nextPath };
-  if (lower.endsWith('.mel-timer') || lower.endsWith('.timer.json')) return { type: 'unsupported', retired: true, retiredType: 'timer', label: nextLabel, path: nextPath };
   if (ext === 'csv') return { type: 'csv', label: nextLabel, path: nextPath };
   if (ext === 'html' || ext === 'htm') return { type: 'html', label: nextLabel, path: nextPath };
   if (['jpg', 'jpeg', 'jpe', 'jfif', 'png', 'apng', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif'].includes(ext)) return { type: 'media', mediaType: 'image', label: nextLabel, path: nextPath };
@@ -1235,21 +1232,18 @@ function _bdFileIcon(ext, path, linkType) {
   if (explicitType === 'folder') return byType('folder', 'folder');
   if (explicitType === 'calendar') return byType('calendar', 'calendar');
   // 複合拡張子（アプリ種別）を優先判定
-  if (name.endsWith('.mel-scenario') || name.endsWith('.scriptnote.json')) return byType('scriptnote', 'bookOpenText');
-  if (name.endsWith('.mel-board') || name.endsWith('.board.json') || name.endsWith('.canvas.json')) return byType('board', 'presentation');
+  if (name.endsWith('.mel-scenario')) return byType('scriptnote', 'bookOpenText');
+  if (name.endsWith('.mel-board')) return byType('board', 'presentation');
   if (name.endsWith('.mel-sheet')) return byType('database', 'db');
-  if (name.endsWith('.mel-timer') || name.endsWith('.timer.json')) return 'fileQuestion';
   const nextExt = String(ext || '').toLowerCase();
   if (['jpg', 'jpeg', 'jpe', 'jfif', 'png', 'apng', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif'].includes(nextExt)) return 'image';
   if (['mp4', 'mov', 'avi', 'webm', 'mkv', 'ogv'].includes(nextExt)) return 'clapperboard';
   if (['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac'].includes(nextExt)) return 'audioLines';
   if (nextExt === 'md') return byType('page', 'fileText');
   if (nextExt === 'csv') return 'table';
-  if (nextExt === 'board') return byType('board', 'presentation');
   if (nextExt === 'mel-board') return byType('board', 'presentation');
   if (nextExt === 'mel-sheet') return byType('database', 'db');
   if (nextExt === 'mel-scenario') return byType('scriptnote', 'bookOpenText');
-  if (nextExt === 'mel-timer') return 'fileQuestion';
   if (nextExt === 'json') return 'fileText';
   if (nextExt === 'pdf') return 'fileText';
   return 'file';

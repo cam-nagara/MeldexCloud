@@ -1,3 +1,48 @@
+      return true;
+    }
+    const expanded = await _viewerFolderNavEnsureNodeExpanded(candidate);
+    if (expanded && direction < 0) continue;
+    cursorPath = candidatePath;
+  }
+  return false;
+}
+
+function _handleViewerFolderNavRequest(msg, targetIframe = null) {
+  const direction = Number(msg?.direction) < 0 ? -1 : 1;
+  const currentFolderPath = _viewerFolderNavCurrentFolderFromMessage(msg);
+  _navigateViewerFolderByTreeOrder(direction, currentFolderPath, targetIframe).then(moved => {
+    if (!moved && typeof showStatus === 'function') {
+      showStatus('画像またはPDFがあるフォルダがありません', true);
+    }
+  }).catch(error => {
+    if (typeof showStatus === 'function') showStatus('フォルダ移動に失敗しました: ' + (error?.message || error || ''), true);
+  });
+}
+
+window.addEventListener('message', (e) => {
+  const sourceIframe = _getTrustedEmbeddedMessageIframe(e);
+  if (!sourceIframe) return;
+  const msg = e.data;
+  if (!msg || !msg.type) return;
+  // 端末内の一時ファイルは、登録済みファイルの選択・プロパティ・保存対象へ反映しない。
+  if (sourceIframe.classList?.contains('gb-local-file-viewer-frame')) return;
+  // サブパネルのビューワー（2つ目の表示面）は、メインの「現在のファイル」（state.currentPagePath）・
+  // フォルダツリーの選択・プロパティを書き換えない。書き換えると、メインで開いているノートのタブ状態や
+  // 移動・改名時の追従先がサブパネルの画像へすり替わる。前後のフォルダ移動もそのビューワーの中で行う。
+  const fromSubpanelViewer = !!sourceIframe.classList?.contains('gb-subpanel-viewer-frame');
+  if (msg.type === 'viewer-current-file-changed') {
+    // A hidden Viewer can finish loading after navigation back to a Sheet.
+    // Its late notification must not replace the current option/file target.
+    if (!sourceIframe.getClientRects().length) return;
+    if (!fromSubpanelViewer) {
+      // フォルダ内プレビューのiframeは #html-iframe ではないため、通知元を
+      // 現在の埋込みビューワーとして記録し、対象解決側で可視性も再確認する。
+      window._meldexEmbeddedViewerFrame = sourceIframe;
+      window._meldexEmbeddedViewerPaneId = sourceIframe.closest?.('.gb-pane')?.dataset?.paneId || '';
+      _syncViewerCurrentFileFromMessage(msg);
+    }
+    return;
+  }
   if (msg.type === 'viewer-sheet-context-request' && window.MeldexViewerSheetContext) {
     window.MeldexViewerSheetContext.handleRequest(msg, e.source);
     return;
@@ -853,48 +898,3 @@ function _renderLoadingUi(msg) {
     _setLoadingNodeContent(floatingEl, text);
     floatingEl.hidden = false;
   }
-  _loadingVisible = true;
-}
-
-function _hideLoadingUi() {
-  const statusEl = document.getElementById('sb-loading');
-  if (statusEl) {
-    statusEl.replaceChildren();
-    statusEl.style.display = 'none';
-  }
-  const floatingEl = document.getElementById('gb-global-loading');
-  if (floatingEl) {
-    floatingEl.replaceChildren();
-    floatingEl.hidden = true;
-  }
-  _loadingVisible = false;
-}
-
-function _loadingPaintDelay() {
-  return new Promise(resolve => {
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      resolve();
-    };
-    if (typeof requestAnimationFrame === 'function' && document.visibilityState !== 'hidden') {
-      requestAnimationFrame(() => requestAnimationFrame(finish));
-      setTimeout(finish, 80);
-    } else {
-      setTimeout(finish, 0);
-    }
-  });
-}
-
-async function showLoadingBeforeHeavyWork(sizeOrText, msg, opts) {
-  const options = opts || {};
-  const threshold = Number.isFinite(options.threshold) ? options.threshold : 200000;
-  const size = typeof sizeOrText === 'number'
-    ? sizeOrText
-    : String(sizeOrText || '').length;
-  if (size < threshold) return;
-  if (_commonLoadingProgress()) {
-    const current = Object.prototype.hasOwnProperty.call(options, 'loading')
-      ? options.loading : options.key != null
-        ? _loadingOperations.find(lease => lease.group.key === options.key)

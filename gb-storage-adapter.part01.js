@@ -3,7 +3,7 @@
   let mediaTrimRunning = false;
   let mediaTrimDirty = false;
   const documentTrims = new Map();
-  const folderSnapshotLimit = 24;
+  const folderSnapshotLimit = 256;
   const folderSnapshotEntryLimit = 5000;
   const noteRevisitCacheName = 'meldex-note-revisit-metadata-v1';
   const noteRevisitMetadataLimit = 512;
@@ -343,8 +343,8 @@
   const DROPBOX_SINGLE_UPLOAD_MAX_BYTES = 140 * 1024 * 1024;
   // 分割送信の1回あたりのサイズ（Dropbox の推奨は4MBの倍数）。
   const DROPBOX_UPLOAD_CHUNK_BYTES = 32 * 1024 * 1024;
-  const DROPBOX_LIST_CACHE_TTL_MS = 3500;
-  const DROPBOX_LIST_CACHE_MAX_ENTRIES = 80;
+  const DROPBOX_LIST_CACHE_TTL_MS = 30000;
+  const DROPBOX_LIST_CACHE_MAX_ENTRIES = 256;
 
   function _apiUrl(path, query) {
     if (_resource()?.apiUrl) return _resource().apiUrl(path, query);
@@ -861,7 +861,7 @@
         await _auth().getCurrentAccount(false);
         const resolved = _auth().resolveFileLocation(location.path, location.namespaceKind);
         const mapOne = rawValue => {
-          if (typeof rawValue !== 'string' || !rawValue || rawValue.startsWith('id:')) return rawValue;
+          if (typeof rawValue !== 'string' || !rawValue || rawValue.startsWith('id:') || rawValue.startsWith('rev:')) return rawValue;
           const mapped = _auth().resolveFileLocation(rawValue, location.namespaceKind);
           if (mapped.namespaceKind !== resolved.namespaceKind) throw new Error('異なるDropbox領域間のファイル操作には対応していません');
           return mapped.path;
@@ -898,7 +898,10 @@
       if (location && _auth()?.resolveFileLocation) {
         await _auth().getCurrentAccount(false);
         const resolved = _auth().resolveFileLocation(location.path, location.namespaceKind);
-        if (arg?.path === location.path) arg = { ...arg, path: resolved.path };
+        if (arg?.path === location.path && typeof arg?.path === 'string'
+            && !arg.path.startsWith('id:') && !arg.path.startsWith('rev:')) {
+          arg = { ...arg, path: resolved.path };
+        }
         location = resolved;
       }
       return _auth().apiContent(route, arg, init, {
@@ -922,10 +925,33 @@
       _rememberDropboxAccessEntry(path, cached);
     }
 
+    _locationCacheKey(relativePath) {
+      try {
+        const loc = this._dropboxLocation(relativePath);
+        if (!loc || typeof loc.path !== 'string') return '';
+        return `${loc.namespaceKind || 'home'}:${loc.path.replace(/\/+$/, '').toLowerCase()}`;
+      } catch {
+        return '';
+      }
+    }
+
+    _findCachedMeta(relativePath) {
+      const normalized = _normalizeRelativePath(relativePath);
+      if (this._metaCache.has(normalized)) return { hit: true, meta: this._metaCache.get(normalized) };
+      const targetLoc = this._locationCacheKey(normalized);
+      if (!targetLoc) return { hit: false, meta: undefined };
+      for (const [key, meta] of this._metaCache.entries()) {
+        if (this._locationCacheKey(key) === targetLoc) {
+          return { hit: true, meta };
+        }
+      }
+      return { hit: false, meta: undefined };
+    }
+
     // M-026: 通信せずに分かる範囲の番号とパス（一覧・照会・保存の応答で覚えたもの）。分からなければ空。
     knownIdForPath(relativePath) {
-      const meta = this._metaCache.get(_normalizeRelativePath(relativePath));
-      const id = meta && typeof meta.id === 'string' ? meta.id : '';
+      const { hit, meta } = this._findCachedMeta(relativePath);
+      const id = hit && meta && typeof meta.id === 'string' ? meta.id : '';
       return /^id:[A-Za-z0-9_-]+$/.test(id) ? id : '';
     }
 
@@ -1038,16 +1064,34 @@
     _cachedListEntries(relativePath) {
       const normalized = _normalizeRelativePath(relativePath);
       const cached = this._listCache.get(normalized);
-      if (!cached) return null;
-      if (Date.now() - Number(cached.at || 0) > DROPBOX_LIST_CACHE_TTL_MS) {
-        this._listCache.delete(normalized);
-        return null;
+      if (cached) {
+        if (Date.now() - Number(cached.at || 0) > DROPBOX_LIST_CACHE_TTL_MS) {
+          this._listCache.delete(normalized);
+        } else {
+          // 使った順は更新するが、取得した時刻は延ばさない。読むたびに有効期限を延ばすと、読み続ける間は
+          // 古い一覧がいつまでも返る（2026-11-22 M-014 フォルダ網羅テスト: Cloud版で作成・改名の後も一覧が古いまま）。
+          this._listCache.delete(normalized);
+          this._listCache.set(normalized, cached);
+          return this._cloneListEntries(cached.entries);
+        }
       }
-      // 使った順は更新するが、取得した時刻は延ばさない。読むたびに有効期限を延ばすと、読み続ける間は
-      // 古い一覧がいつまでも返る（2026-11-22 M-014 フォルダ網羅テスト: Cloud版で作成・改名の後も一覧が古いまま）。
-      this._listCache.delete(normalized);
-      this._listCache.set(normalized, cached);
-      return this._cloneListEntries(cached.entries);
+      const targetLoc = this._locationCacheKey(normalized);
+      if (!targetLoc) return null;
+      const now = Date.now();
+      for (const [key, bucket] of [...this._listCache.entries()]) {
+        if (this._locationCacheKey(key) !== targetLoc) continue;
+        if (now - Number(bucket?.at || 0) > DROPBOX_LIST_CACHE_TTL_MS || !Array.isArray(bucket?.entries)) {
+          this._listCache.delete(key);
+          continue;
+        }
+        const targetSourceId = _sourceRegistry()?.parseSourcePath?.(normalized)?.sourceId || '';
+        return bucket.entries.map(entry => ({
+          ...entry,
+          path: _joinPath(normalized, entry.name),
+          sourceId: targetSourceId || undefined,
+        }));
+      }
+      return null;
     }
 
     _hasListedChild(folderRelPath, childName) {
@@ -1170,6 +1214,84 @@
           nextEntries.sort((a, b) => a.name.localeCompare(b.name, 'ja', { sensitivity: 'base' }));
         }
         bucket.entries = nextEntries;
+      }
+      return true;
+    }
+
+    _patchListCacheOnWrite(targetRel, metadata) {
+      const target = _normalizeRelativePath(targetRel);
+      const targetParent = _dirname(target);
+      if (!this._canPatchListCacheWithMeta(metadata)) {
+        this._forgetListCache(targetParent, { directoryOnly: true });
+        return false;
+      }
+      this._listCacheGeneration += 1;
+      const targetParentLoc = this._locationCacheKey(targetParent);
+      const matchesLoc = key => key === targetParent || (!!targetParentLoc && this._locationCacheKey(key) === targetParentLoc);
+      for (const key of [...this._listInFlight.keys()]) {
+        if (matchesLoc(key)) this._listInFlight.delete(key);
+      }
+      const now = Date.now();
+      const tag = metadata['.tag'] === 'folder' ? 'folder' : 'file';
+      const normalizedMeta = !metadata['.tag'] && tag === 'file' ? { ...metadata, '.tag': 'file' } : metadata;
+      const entryName = String(metadata.name || _basename(target));
+      const entryNameLower = entryName.toLowerCase();
+      const writtenId = String(metadata.id || '');
+      for (const [key, bucket] of [...this._listCache.entries()]) {
+        if (!matchesLoc(key)) continue;
+        if (now - Number(bucket?.at || 0) > DROPBOX_LIST_CACHE_TTL_MS || !Array.isArray(bucket?.entries)) {
+          this._listCache.delete(key);
+          continue;
+        }
+        const keySourceId = _sourceRegistry()?.parseSourcePath?.(key)?.sourceId || '';
+        const entryPath = _joinPath(key, entryName);
+        if (entryPath !== target) this._rememberMeta(entryPath, normalizedMeta);
+        const accessMeta = _rememberDropboxAccessEntry(entryPath, normalizedMeta) || _extractDropboxAccessMeta(normalizedMeta);
+        const newEntry = {
+          name: entryName,
+          path: entryPath,
+          sourceId: keySourceId || undefined,
+          kind: tag === 'folder' ? 'directory' : 'file',
+          size: Number(metadata.size || 0),
+          modified: metadata.server_modified || metadata.client_modified || '',
+          providerId: metadata.id || undefined,
+          revision: metadata.rev || undefined,
+          content_hash: metadata.content_hash || undefined,
+          ...accessMeta,
+        };
+        const nextEntries = bucket.entries.filter(entry =>
+          String(entry?.name || '').toLowerCase() !== entryNameLower
+          && (!writtenId || entry?.providerId !== writtenId)
+        );
+        nextEntries.push(newEntry);
+        nextEntries.sort((a, b) => a.name.localeCompare(b.name, 'ja', { sensitivity: 'base' }));
+        bucket.entries = nextEntries;
+      }
+      return true;
+    }
+
+    _patchListCacheOnDelete(targetRel) {
+      const target = _normalizeRelativePath(targetRel);
+      const targetParent = _dirname(target);
+      const targetNameLower = _basename(target).toLowerCase();
+      if (!targetNameLower) {
+        this._forgetListCache(targetParent, { directoryOnly: true });
+        return false;
+      }
+      this._listCacheGeneration += 1;
+      const targetParentLoc = this._locationCacheKey(targetParent);
+      const matchesLoc = key => key === targetParent || (!!targetParentLoc && this._locationCacheKey(key) === targetParentLoc);
+      for (const key of [...this._listInFlight.keys()]) {
+        if (matchesLoc(key)) this._listInFlight.delete(key);
+      }
+      const now = Date.now();
+      for (const [key, bucket] of [...this._listCache.entries()]) {
+        if (!matchesLoc(key)) continue;
+        if (now - Number(bucket?.at || 0) > DROPBOX_LIST_CACHE_TTL_MS || !Array.isArray(bucket?.entries)) {
+          this._listCache.delete(key);
+          continue;
+        }
+        bucket.entries = bucket.entries.filter(entry => String(entry?.name || '').toLowerCase() !== targetNameLower);
       }
       return true;
     }
@@ -1314,7 +1436,10 @@
 
     async clearWorkspace() {
       this._missingVaultMetadata = null;
+      this._vaultMetadataCache = null;
       this._vaultMetadataInFlight = null;
+      this._spaceUsageCache = null;
+      this._spaceUsageInFlight = null;
       this.rootHandle = null;
       this._metaCache.clear();
       this._metaCheckedAt.clear();
@@ -1379,17 +1504,21 @@
 
     async readVaultMetadata() {
       const key = JSON.stringify([this.getVaultPath(), _auth()?.getVaultNamespaceKind?.()]);
+      if (this._vaultMetadataCache?.key === key && this._vaultMetadataCache.until > Date.now()) {
+        return JSON.parse(JSON.stringify(this._vaultMetadataCache.value));
+      }
       if (this._missingVaultMetadata?.key === key && this._missingVaultMetadata.until > Date.now()) return null;
       if (this._vaultMetadataInFlight?.key === key) return this._vaultMetadataInFlight.promise;
       const pending = { key, promise: null };
       pending.promise = (async () => {
         const managed = await this._workspaceMetadataRecord('vault-metadata');
-        let meta = managed.record?.payload;
-        if (!meta && await this.refreshMetadata('_meldex/vault.json')) {
-          meta = JSON.parse(await this.readText('_meldex/vault.json'));
+        const meta = managed.record?.payload;
+        if (meta && typeof meta === 'object') {
+          this._vaultMetadataCache = { key, value: JSON.parse(JSON.stringify(meta)), until: Date.now() + 120000 };
+          return JSON.parse(JSON.stringify(meta));
         }
-        if (!meta) this._missingVaultMetadata = { key, until: Date.now() + 30000 };
-        return meta && typeof meta === 'object' ? meta : null;
+        this._missingVaultMetadata = { key, until: Date.now() + 30000 };
+        return null;
       })();
       this._vaultMetadataInFlight = pending;
       try { return await pending.promise; }
@@ -1398,12 +1527,17 @@
 
     async writeVaultMetadata(metadata) {
       this._missingVaultMetadata = null;
+      this._vaultMetadataCache = null;
+      const key = JSON.stringify([this.getVaultPath(), _auth()?.getVaultNamespaceKind?.()]);
       const managed = await this._workspaceMetadataRecord('vault-metadata');
       const saved = await managed.adapter.save(managed.kind, 'vault-metadata', metadata || {}, {
         expectedRevision: managed.record?.revision ?? null,
       });
       this._missingVaultMetadata = null;
       this._vaultMetadataInFlight = null;
+      if (metadata && typeof metadata === 'object') {
+        this._vaultMetadataCache = { key, value: JSON.parse(JSON.stringify(metadata)), until: Date.now() + 120000 };
+      }
       return saved;
     }
 
@@ -1464,42 +1598,64 @@
 
     async refreshSharedSpaceUsage() {
       const account = await _auth().getCurrentAccount(false).catch(() => null);
-      const vaultMeta = await this.readVaultMetadata();
-      const usageRecord = await this._workspaceMetadataRecord('space-usage');
-      const cached = usageRecord.record?.payload || await this.readJson('_meldex/space-usage.json', null);
       const state = _runtime()?.getWorkspaceState?.() || {};
-      const isOwner = this.isCurrentAccountVaultOwner(vaultMeta, account);
-      if (!isOwner || state.access === 'viewer') {
-        if (cached && typeof cached === 'object') {
-          return {
-            ...cached,
-            source: 'shared-cache',
-            stale: _isStaleIso(cached.updatedAt, 24 * 60 * 60 * 1000),
-            currentAccountId: _accountId(account),
-            isOwner,
-          };
-        }
-        return { ok: false, source: 'missing', message: '管理者端末の Dropbox 容量情報がまだ共有されていません', isOwner };
+      const cacheKey = JSON.stringify([this.getVaultPath(), _auth()?.getVaultNamespaceKind?.(), _accountId(account), state.access || '']);
+      if (this._spaceUsageCache?.key === cacheKey && this._spaceUsageCache.until > Date.now()) {
+        return JSON.parse(JSON.stringify(this._spaceUsageCache.value));
       }
-
-      try {
-        const rawUsage = await _auth().getSpaceUsage();
-        return {
-          ..._spaceUsageSnapshot(rawUsage, account, vaultMeta),
-          isOwner: true,
-          persisted: false,
-        };
-      } catch (err) {
-        if (cached && typeof cached === 'object') {
-          return {
-            ...cached,
-            source: 'shared-cache',
-            stale: true,
-            updateError: err?.message || String(err),
-            isOwner: true,
-          };
+      if (this._spaceUsageInFlight?.key === cacheKey) {
+        const shared = await this._spaceUsageInFlight.promise;
+        return shared ? JSON.parse(JSON.stringify(shared)) : shared;
+      }
+      const pending = { key: cacheKey, promise: null };
+      pending.promise = (async () => {
+        const vaultMeta = await this.readVaultMetadata();
+        const usageRecord = await this._workspaceMetadataRecord('space-usage');
+        const cached = usageRecord.record?.payload || null;
+        const isOwner = this.isCurrentAccountVaultOwner(vaultMeta, account);
+        if (!isOwner || state.access === 'viewer') {
+          if (cached && typeof cached === 'object') {
+            const out = {
+              ...cached,
+              source: 'shared-cache',
+              stale: _isStaleIso(cached.updatedAt, 24 * 60 * 60 * 1000),
+              currentAccountId: _accountId(account),
+              isOwner,
+            };
+            if (out.ok !== false) this._spaceUsageCache = { key: cacheKey, value: JSON.parse(JSON.stringify(out)), until: Date.now() + 120000 };
+            return out;
+          }
+          return { ok: false, source: 'missing', message: '管理者端末の Dropbox 容量情報がまだ共有されていません', isOwner };
         }
-        return { ok: false, source: 'error', error: err?.message || String(err), isOwner: true };
+
+        try {
+          const rawUsage = await _auth().getSpaceUsage();
+          const out = {
+            ..._spaceUsageSnapshot(rawUsage, account, vaultMeta),
+            isOwner: true,
+            persisted: false,
+          };
+          this._spaceUsageCache = { key: cacheKey, value: JSON.parse(JSON.stringify(out)), until: Date.now() + 120000 };
+          return out;
+        } catch (err) {
+          if (cached && typeof cached === 'object') {
+            return {
+              ...cached,
+              source: 'shared-cache',
+              stale: true,
+              updateError: err?.message || String(err),
+              isOwner: true,
+            };
+          }
+          return { ok: false, source: 'error', error: err?.message || String(err), isOwner: true };
+        }
+      })();
+      this._spaceUsageInFlight = pending;
+      try {
+        const resolved = await pending.promise;
+        return resolved ? JSON.parse(JSON.stringify(resolved)) : resolved;
+      } finally {
+        if (this._spaceUsageInFlight === pending) this._spaceUsageInFlight = null;
       }
     }
 
@@ -1520,6 +1676,8 @@
       await managed.adapter.save(managed.kind, 'space-usage', snapshot, {
         expectedRevision: managed.record?.revision ?? null,
       });
+      this._spaceUsageCache = null;
+      this._spaceUsageInFlight = null;
       return snapshot;
     }
 
@@ -1538,20 +1696,27 @@
     }
 
     async getMetadata(relativePath, options = {}) {
-      const normalized = _normalizeRelativePath(relativePath);
-      if (this._metaCache.has(normalized)) return this._metaCache.get(normalized);
+      const rawRef = String(relativePath || '').trim();
+      const isDirectIdOrRev = /^(?:id:|rev:)/i.test(rawRef);
+      const normalized = isDirectIdOrRev ? rawRef : _normalizeRelativePath(relativePath);
+      if (!isDirectIdOrRev) {
+        const cached = this._findCachedMeta(normalized);
+        if (cached.hit) return cached.meta;
+      }
       try {
-        const location = this._dropboxLocation(normalized);
+        const location = isDirectIdOrRev
+          ? { path: rawRef, namespaceKind: _auth()?.getVaultNamespaceKind?.() === 'team_root' ? 'team_root' : 'home' }
+          : this._dropboxLocation(normalized);
         const payload = await this._rpc('files/get_metadata', {
           path: location.path,
           include_deleted: false,
           include_has_explicit_shared_members: false,
-        }, { ...location, skipMissingGuard: options?.skipMissingGuard, ..._queueOptions(options) });
-        this._rememberMeta(normalized, payload);
+        }, { ...location, skipMissingGuard: Boolean(options?.skipMissingGuard || isDirectIdOrRev), ..._queueOptions(options) });
+        if (!isDirectIdOrRev) this._rememberMeta(normalized, payload);
         return payload;
       } catch (err) {
         if (/not_found/i.test(err?.message || '')) {
-          this._rememberMeta(normalized, null);
+          if (!isDirectIdOrRev) this._rememberMeta(normalized, null);
           return null;
         }
         throw err;
@@ -1747,9 +1912,8 @@
       const start = () => this._rpc('files/list_folder', {
         path: location.path,
         recursive,
-        // Cold recursive catalogs can span tens of thousands of entries.
-        ...(recursive ? { limit: 2000 } : {}),
-        include_deleted: true,
+        limit: 2000,
+        include_deleted: false,
         include_has_explicit_shared_members: false,
         include_mounted_folders: true,
       }, recursive ? { ...rpcLocation, skipMissingGuard: true } : rpcLocation);
@@ -2152,6 +2316,7 @@
             this._rememberMeta(path, entry);
           }
           this._rememberListEntries(normalized, entries);
+          void _auth()?.seedReadFolderEntries?.(location.path, snapshot.entries, location);
           if (snapshotKey && snapshot.cursor) {
             // Keep the cursor this tab actually saw. IndexedDB can advance
             // independently when another tab lists this folder.
@@ -2259,6 +2424,7 @@
       if (delta.changed || !displayed) {
         for (const path of removedPaths) this._forgetMeta(path);
         this._rememberListEntries(normalized, projectEntries(snapshot.entries));
+        void _auth()?.seedReadFolderEntries?.(location.path, snapshot.entries, location);
         const changedSet = new Set([...addedPaths, ...changedPaths]);
         for (const entry of snapshot.entries) {
           const path = this._relativeFromDropboxPath(entry.path_display || entry.path_lower, sourceId);
@@ -2502,8 +2668,10 @@
         // M-028: 版を確認済みの画像・動画（一覧または get_metadata で存在と版が分かっている）は、
         // ダウンロード前の親フォルダの再一覧を省く。消えていた時は本来の要求が「見つからない」を返す。
         const mediaRead = !!(media && !media.documentFile);
+        const hasKnownFileMeta = Boolean(this._findCachedMeta(normalized).meta)
+          || /^(?:id:|rev:)/i.test(String(relativePath || '').trim());
         const response = await this._content('files/download', { path: location.path }, undefined,
-          { ...location, ...(mediaRead || options.skipMissingGuard ? { skipMissingGuard: true } : {}), queueControl });
+          { ...location, ...(mediaRead || options.skipMissingGuard || hasKnownFileMeta ? { skipMissingGuard: true } : {}), queueControl });
         const resultHeader = response.headers.get('dropbox-api-result');
         const meta = _safeJsonParse(resultHeader, null) || {};
         if (media && this._mediaScope !== media.scope) throw new Error('画像の取得中にDropboxの保存先が変更されました');
@@ -2717,8 +2885,10 @@
         }
       }
       if (!isCurrent()) throw new Error('ノートの取得中にDropboxの保存先が変更されました');
+      const hasKnownFileMeta = Boolean(this._findCachedMeta(normalized).meta)
+        || /^(?:id:|rev:)/i.test(String(relativePath || '').trim());
       const response = await this._content('files/download', { path: location.path }, undefined,
-        skipMissingGuard ? { ...location, ...queue, skipMissingGuard: true } : { ...location, ...queue });
+        (skipMissingGuard || hasKnownFileMeta) ? { ...location, ...queue, skipMissingGuard: true } : { ...location, ...queue });
       const meta = _safeJsonParse(response.headers.get('dropbox-api-result'), null) || {};
       const bytes = new Uint8Array(await response.arrayBuffer());
       if (!isCurrent()) throw new Error('ファイルの取得中にDropboxの保存先が変更されました');
@@ -2890,7 +3060,7 @@
           }
         } catch (_) { /* Local caching cannot turn a successful save into a failure. */ }
       }
-      this._forgetListCache(_dirname(normalized));
+      this._patchListCacheOnWrite(normalized, meta);
       return meta;
     }
 
@@ -2932,7 +3102,7 @@
       const meta = await finished.json();
       this._rememberMeta(normalized, meta);
       // 大きいファイルは内容をメモリへ抱えない（_rememberDownloadedFile の上限判定にも掛かる）
-      this._forgetListCache(_dirname(normalized));
+      this._patchListCacheOnWrite(normalized, meta);
       return meta;
     }
 
@@ -3211,7 +3381,8 @@
       if (typeof _assertDropboxPathMutable === 'function') _assertDropboxPathMutable(this, normalized);
       const location = this._dropboxLocation(normalized);
       await this._rpc('files/delete_v2', { path: location.path }, location);
-      this._forgetMeta(normalized);
+      this._forgetMeta(normalized, { noParent: true });
+      this._patchListCacheOnDelete(normalized);
       return true;
     }
 

@@ -1,5 +1,3 @@
-    } else {
-      _paletteObserver = new MutationObserver(handlePaletteDomMutations);
       _paletteObserver.observe(document.body, { childList: true, subtree: true });
     }
   }
@@ -898,3 +896,5 @@
     }
     Object.entries(vars).forEach(([key, value]) => {
       if (!key.startsWith('--bd-') || value === undefined || value === null || value === '') return;
+      if (key === '--bd-default-font-family') {
+        if (hasFileVar(key)) return;

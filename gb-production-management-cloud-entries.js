@@ -131,7 +131,7 @@
     const dir = internals._joinPath(_pmCloudRoot(internals), sheet);
     const entries = await _pmCloudDirectoryEntries(provider, internals, dir);
     const files = entries.filter(entry => entry.handle.kind === 'file' && entry.name.endsWith('.md')
-      && entry.name !== sheet + '.md' && !entry.name.startsWith('_'));
+      && !entry.name.startsWith('_'));
     const rows = await _pmCloudMapBounded(files, options.concurrency || 1, async entry => {
       const path = internals._joinPath(dir, entry.name);
       const parsed = await _pmCloudReadFrontmatter(provider, path);
@@ -156,7 +156,7 @@
         Object.values(store.rows).forEach((row) => {
           const fileName = String(row?.file_name || '').trim();
           if (!fileName || !fileName.toLowerCase().endsWith('.md')) return;
-          if (fileName.startsWith('_') || fileName === sheet + '.md') return;
+          if (fileName.startsWith('_')) return;
           if (seen.has(fileName.toLowerCase())) return;
           if (String(row?.frontmatter?.type || '') !== 'settings-entry') return;
           rows.push({
@@ -181,8 +181,6 @@
 
   async function _pmCloudTaskSheetNames(provider, internals, cachedWorks = null) { // cachedWorksは同一処理内で列挙済みの作品リストのみ再利用可（別タイミング取得分は陳腐化し得るため使い回さない）。省略時は従来どおり自前で列挙する
     const names = new Set();
-    const legacyDir = internals._joinPath(_pmCloudRoot(internals), 'タスクリスト');
-    if (await _pmCloudEntryExists(provider, legacyDir, internals)) names.add('タスクリスト');
     for (const work of (Array.isArray(cachedWorks) ? cachedWorks : await _pmCloudListEntries(provider, internals, '作品リスト'))) {
       const sheet = _pmCloudPropValue(work.frontmatter, 'タスクリストシート');
       if (sheet) names.add(sheet);
@@ -192,4 +190,183 @@
       if (entry?.handle?.kind === 'directory' && _pmCloudIsTaskSheetName(entry.name)) names.add(String(entry.name));
     });
     return [...names];
+  }
+
+  function _pmCloudTaskBelongsToWork(entry, workTitle) {
+    const title = String(workTitle || '').trim();
+    if (!title) return false;
+    const propertyTitle = _pmCloudPropValue(entry?.frontmatter, '作品タイトル')
+      || _pmCloudPropValue(entry?.frontmatter, '作品タイトル_話数');
+    const creationKey = _pmCloudPropValue(entry?.frontmatter, '作成キー');
+    if (propertyTitle) return propertyTitle === title;
+    if (!creationKey.startsWith(title + '|')) return false;
+    return creationKey.slice(title.length + 1).split('|').length === 4;
+  }
+
+  const PM_WORK_TEMPLATE_SHEET = '作業テンプレート';
+  const PM_WORK_TEMPLATE_RELATION = '作業テンプレート';
+  const PM_WORK_TEMPLATE_DEFAULT_NAME = '既定の作業テンプレート';
+  const PM_WORK_TEMPLATE_CHILD_SHEETS = ['タスクテンプレート', '作業対象リスト', '作業内容リスト', '作業規模リスト'];
+
+  async function _pmCloudEnsureDefaultWorkTemplate(provider, internals) {
+    const entries = await _pmCloudListEntries(provider, internals, PM_WORK_TEMPLATE_SHEET);
+    let entry = entries.find(item => item.name === PM_WORK_TEMPLATE_DEFAULT_NAME
+      || _pmCloudPropValue(item.frontmatter, 'テンプレート名') === PM_WORK_TEMPLATE_DEFAULT_NAME);
+    let created = false;
+    if (!entry) {
+      const path = await _pmCloudUpsertEntry(provider, internals, PM_WORK_TEMPLATE_SHEET,
+        PM_WORK_TEMPLATE_DEFAULT_NAME, { 'テンプレート名': PM_WORK_TEMPLATE_DEFAULT_NAME, 'リビジョン': '1' },
+        'テンプレート名', PM_WORK_TEMPLATE_DEFAULT_NAME, { reuseName: true, createNew: true });
+      const parsed = await _pmCloudReadFrontmatter(provider, path);
+      entry = { path, name: PM_WORK_TEMPLATE_DEFAULT_NAME, frontmatter: parsed.frontmatter || {}, body: parsed.body || '' };
+      created = true;
+    }
+    return { path: entry.path, id: String(entry.frontmatter?.id || _pmHash(entry.path).slice(0, 12)), created };
+  }
+
+  function _pmCloudProductionSourceId(provider, internals) {
+    const parsed = window.MeldexSourceFolderRegistry?.parseSourcePath?.(_pmCloudRoot(internals));
+    return String(parsed?.sourceId || provider?.sourceId || provider?.id || 'source');
+  }
+
+  async function _pmCloudEnsureTaskTopic(provider, internals, entry) {
+    const fm = { ...(entry.frontmatter || {}) };
+    const sourceId = String(fm.topicRef?.sourceId || _pmCloudProductionSourceId(provider, internals));
+    const topicId = String(fm.topicRef?.topicId || fm.id || ('production-' + _pmHash(entry.path).slice(0, 24)));
+    const topicRef = { sourceId, topicId };
+    const topicPath = `_meldex/topics/v1/sources/${encodeURIComponent(sourceId)}/records/${encodeURIComponent(topicId)}.json`;
+    const now = new Date().toISOString();
+    const envelope = { schemaVersion: 1, topicRef, record: { topicId, title: entry.name,
+      properties: {}, propertyValuesByFamilyId: {}, propertyValueOrder: [], note: null, resources: [],
+      revision: 1, schemaVersion: 1, createdAt: now, updatedAt: now, updatedBy: null },
+      createdByMutationId: `production-task-link-${topicId}`, updatedAt: now };
+    if (typeof provider.writeJsonMerged === 'function') {
+      await provider.writeJsonMerged(topicPath, current => current?.record ? current : envelope,
+        { fallbackValue: {}, retries: 4 });
+    } else {
+      try { await provider.readText(topicPath); } catch (error) {
+        if (!_pmCloudIsNotFoundError(error)) throw error;
+        await provider.writeText(topicPath, JSON.stringify(envelope));
+      }
+    }
+    if (fm.topicRef?.sourceId === sourceId && fm.topicRef?.topicId === topicId) return topicRef;
+    fm.topicRef = topicRef;
+    fm.modified = now;
+    await provider.writeText(entry.path, _pmCloudFrontmatterText(fm, entry.body || ''));
+    return topicRef;
+  }
+
+  async function _pmCloudEnsureTaskTopics(provider, internals, taskSheet, cachedEntries = null) {
+    let migrated = 0;
+    const entries = Array.isArray(cachedEntries)
+      ? cachedEntries
+      : await _pmCloudListEntries(provider, internals, taskSheet, { concurrency: 8 });
+    await _pmCloudMapBounded(entries, 4, async entry => {
+      const before = entry.frontmatter?.topicRef;
+      await _pmCloudEnsureTaskTopic(provider, internals, entry);
+      if (!before?.sourceId || !before?.topicId) migrated += 1;
+    });
+    return { migrated };
+  }
+
+  function _pmCloudTopicResourceId(mutationId) {
+    return 'production-resource-' + _pmHash(String(mutationId)).slice(0, 24);
+  }
+
+  async function _pmCloudCreateTopicResource(provider, internals, body) {
+    const ref = body?.topicRef || body?.topic_ref || {};
+    const sourceId = String(ref.sourceId || '').trim(), topicId = String(ref.topicId || '').trim();
+    const kind = String(body?.type || '').trim().toLowerCase();
+    const mutationId = String(body?.mutation_id || body?.mutationId || '').trim();
+    if (!sourceId || !topicId) throw _pmCloudError(400, 'TopicRefを確認できません');
+    if (!['note', 'chat'].includes(kind)) throw _pmCloudError(400, 'type は note または chat を指定してください');
+    if (!/^[A-Za-z0-9._:-]{8,255}$/.test(mutationId)) throw _pmCloudError(400, 'mutation_id が不正です');
+    const topicPath = `_meldex/topics/v1/sources/${encodeURIComponent(sourceId)}/records/${encodeURIComponent(topicId)}.json`;
+    let envelope;
+    try { envelope = JSON.parse(await provider.readText(topicPath)); }
+    catch (error) { if (_pmCloudIsNotFoundError(error)) throw _pmCloudError(404, 'Topic正本が見つかりません'); throw error; }
+    const existing = (envelope?.record?.resources || []).find(item => item?.creationMutationId === mutationId);
+    if (existing) return { ok: true, idempotent: true, topicRef: { sourceId, topicId }, resource: existing, record: envelope.record };
+    const resourceId = _pmCloudTopicResourceId(mutationId);
+    const fallbackLabel = kind === 'note' ? '新規ノート' : '新規チャット';
+    const label = String(body?.label || fallbackLabel).trim().replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80) || fallbackLabel;
+    const user = String(body?.current_user || (typeof getUsername === 'function' ? getUsername() : '')
+      || window.state?.currentUser?.name || window.currentUser?.name || window.currentUser || 'anonymous')
+      .replace(/[\\/:*?"<>|]+/g, '_') || 'anonymous';
+    const userSegment = user === '.' || user === '..' ? 'anonymous' : user;
+    const chatHome = kind === 'chat' ? await window.MeldexDataAccess?.requestJson?.('/home-folder') : null;
+    if (kind === 'chat' && (!chatHome?.path || chatHome.exists === false)) {
+      throw _pmCloudError(409, '関連チャットの保存先を準備できませんでした。ホームフォルダ設定を確認してください');
+    }
+    const chatHistoryPath = kind === 'chat' ? internals._joinPath('_chat/llm', userSegment, `${label}-${resourceId.slice(-8)}.mel-chat`) : '';
+    const resourcePath = kind === 'note'
+      ? `_meldex/topics/v1/resources/${encodeURIComponent(topicId)}/${resourceId}.md`
+      : internals._joinPath(chatHome.path, chatHistoryPath);
+    const created = new Date().toISOString();
+    const content = kind === 'note'
+      ? `---\nmeldex:\n  metadata_version: 1\n  document_id: ${JSON.stringify(resourceId)}\n---\n# ${label}\n\n`
+      : JSON.stringify({
+        fileType: 'meldex-chat',
+        schema_version: 1,
+        kind: 'llm',
+        type: 'chat',
+        provider: '',
+        model: '',
+        created,
+        tags: [],
+        user,
+        owner: user,
+        title: label,
+        messages: [],
+      }, null, 2) + '\n';
+    let wroteResource = false;
+    try {
+      let currentText = '';
+      try { currentText = await provider.readText(resourcePath); }
+      catch (error) { if (!_pmCloudIsNotFoundError(error)) throw error; }
+      if (currentText && currentText !== content) throw _pmCloudError(409, '同じ作成IDの保存先に別のファイルがあります');
+      if (!currentText) { await provider.writeText(resourcePath, content); wroteResource = true; }
+      const resource = { resourceId, resourceType: kind === 'note' ? 'note-link' : 'chat-link', href: resourcePath,
+        label, creationMutationId: mutationId };
+      if (kind === 'chat') resource.homeHistoryPath = chatHistoryPath;
+      const updateEnvelope = current => {
+        const base = current?.record ? current : envelope;
+        const resources = Array.isArray(base.record.resources) ? [...base.record.resources] : [];
+        if (!resources.some(item => item?.creationMutationId === mutationId)) resources.push(resource);
+        return { ...base, record: { ...base.record, resources, revision: Number(base.record.revision || 0) + 1,
+          updatedAt: new Date().toISOString() }, updatedAt: new Date().toISOString() };
+      };
+      let saved;
+      if (typeof provider.writeJsonMerged === 'function') saved = await provider.writeJsonMerged(topicPath, updateEnvelope, { fallbackValue: envelope, retries: 4 });
+      else { saved = updateEnvelope(envelope); await provider.writeText(topicPath, JSON.stringify(saved)); }
+      const finalEnvelope = saved?.record ? saved : JSON.parse(await provider.readText(topicPath));
+      return { ok: true, idempotent: false, topicRef: { sourceId, topicId }, resource, record: finalEnvelope.record };
+    } catch (error) {
+      let linkedByConcurrentRetry = false;
+      try {
+        const latest = JSON.parse(await provider.readText(topicPath));
+        linkedByConcurrentRetry = (latest?.record?.resources || []).some(item => item?.creationMutationId === mutationId);
+      } catch (_readLatestError) {}
+      if (linkedByConcurrentRetry) {
+        const latest = JSON.parse(await provider.readText(topicPath));
+        const linked = latest.record.resources.find(item => item?.creationMutationId === mutationId);
+        return { ok: true, idempotent: true, topicRef: { sourceId, topicId }, resource: linked, record: latest.record };
+      }
+      if (wroteResource && typeof provider.deletePath === 'function') {
+        try { if (await provider.readText(resourcePath) === content) await provider.deletePath(resourcePath); } catch (_cleanupError) {}
+      }
+      throw error;
+    }
+  }
+
+  async function _pmCloudExistingTaskKeysForWork(provider, internals, workTitle) {
+    let taskSheet = '';
+    const workPath = await _pmCloudFindByName(provider, internals, '作品リスト', workTitle)
+      || await _pmCloudFindByProp(provider, internals, '作品リスト', '作品タイトル_話数', workTitle);
+    if (workPath) {
+      const work = await _pmCloudReadFrontmatter(provider, workPath);
+      taskSheet = _pmCloudPropValue(work.frontmatter, 'タスクリストシート');
+    }
+    const entries = taskSheet ? await _pmCloudListEntries(provider, internals, taskSheet) : [];
+    return new Set(entries.map(entry => _pmCloudPropValue(entry.frontmatter, '作成キー')).filter(Boolean));
   }

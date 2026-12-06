@@ -165,3 +165,159 @@
       if (window.MeldexDocumentIdentity?.formatForPath?.(filePath, content) !== 'note') return {};
       return { saved_frontmatter: /^(?:\uFEFF)?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(content)?.[0] || '' };
     }
+
+    function _cloudFileRevMap(provider) {
+      if (!provider || typeof provider !== 'object') return null;
+      const rootMap = (globalThis.__MeldexCloudFileRevContentCache ||= new WeakMap());
+      let map = rootMap.get(provider);
+      if (!map) {
+        map = new Map();
+        rootMap.set(provider, map);
+      }
+      return map;
+    }
+
+    function _evictCloudFileRevContent(provider, filePath) {
+      const map = _cloudFileRevMap(provider);
+      if (!map) return;
+      const prefix = `${filePath}\n`;
+      for (const k of [...map.keys()]) {
+        if (k.startsWith(prefix)) map.delete(k);
+      }
+    }
+
+    function _rememberCloudFileRevContent(provider, filePath, etagVal, rawTextVal) {
+      const map = _cloudFileRevMap(provider);
+      if (!map || !etagVal || typeof rawTextVal !== 'string' || rawTextVal.length > 2 * 1024 * 1024) return;
+      _evictCloudFileRevContent(provider, filePath);
+      map.set(`${filePath}\n${etagVal}`, rawTextVal);
+      while (map.size > 256) map.delete(map.keys().next().value);
+    }
+
+    async function _tryFastRevCloudFileSave({
+      provider, filePath, rawInputContent, body, url, expectedEtag, createOnly, forceOverwrite, isNote, canonical,
+    }) {
+      if (!expectedEtag || createOnly || forceOverwrite) return null;
+      const supportsFastRevSave = typeof provider?.getVaultPath === 'function'
+        && typeof provider?.uploadBytesConditional === 'function'
+        && !Object.prototype.hasOwnProperty.call(provider, 'uploadBytesConditional');
+      if (!supportsFastRevSave) return null;
+      const providerRevMap = _cloudFileRevMap(provider);
+      const cachedBaseRaw = providerRevMap ? providerRevMap.get(`${filePath}\n${expectedEtag}`) : undefined;
+      if (cachedBaseRaw === undefined && typeof body?.base_content !== 'string') return null;
+      const fastCurrent = cachedBaseRaw !== undefined ? cachedBaseRaw : body.base_content;
+      const fastView = isNote ? fastCurrent.replace(/\r\n?/g, '\n') : fastCurrent;
+      let fastCandidate = rawInputContent;
+      if (/\.mel-map$/i.test(filePath)) {
+        const map = window.MeldexMapDocument;
+        if (!map?.parse) throw new Error('マップの保存検査を読み込めませんでした');
+        try {
+          map.parse(fastCandidate);
+          if (fastCurrent) map.parse(fastCurrent);
+        } catch (error) {
+          error.status = 422; error.code = 'invalid_map_document'; error.meldexCode = 'invalid_map_document';
+          throw error;
+        }
+      }
+      if (!body?._file_icon_write && window.MeldexFileIcons) {
+        fastCandidate = window.MeldexFileIcons.preserve(fastCandidate, fastView, filePath);
+      }
+      const titleHelper = window.GBPathUtils?.displayTitle;
+      const storedTitle = titleHelper?.read(fastView, filePath);
+      if (titleHelper && (body?.display_title || storedTitle)) {
+        fastCandidate = titleHelper.write(fastCandidate, body?.display_title || storedTitle, filePath);
+      }
+      await _assertNoBoardTypeDowngrade(provider, filePath, fastCandidate, fastView);
+      const fastIncomingFmt = window.MeldexDocumentIdentity?.formatForPath?.(filePath, fastCandidate);
+      if (fastIncomingFmt) {
+        const existingFmt = window.MeldexDocumentIdentity?.formatForPath?.(filePath, fastView);
+        const fmt = existingFmt === fastIncomingFmt ? fastIncomingFmt : null;
+        if (fmt) {
+          const existingDocId = String(window.MeldexDocumentIdentity?.readDocumentId?.(fastView, fmt) || '');
+          fastCandidate = window.MeldexDocumentIdentity.ensureDocumentIdForOverwrite(fastCandidate, fmt, existingDocId).text;
+        }
+      }
+      if (isNote) fastCandidate = _preserveNoteTextFormat(fastCandidate, fastCurrent);
+      if (canonical(fastCandidate) === canonical(fastCurrent)) return null;
+      const fastHistory = await _prepareCloudFileEdit(
+        provider, filePath, fastCurrent, fastCandidate, _versionActor(url, body), expectedEtag, true,
+      );
+      _evictCloudFileRevContent(provider, filePath);
+      let fastWriteMeta = null;
+      try {
+        fastWriteMeta = await provider.uploadBytesConditional(
+          filePath, new TextEncoder().encode(fastCandidate), expectedEtag,
+        );
+      } catch (fastError) {
+        const isConflictOrMissing = fastError?.status === 409 || fastError?.code === 'etag_conflict'
+          || /conflict|not_found|path_lookup/i.test(fastError?.message || '');
+        if (isConflictOrMissing) {
+          await _abortCloudFileEdit(fastHistory);
+          return null;
+        }
+        const uncertain = fastError?.isTimeout || fastError?.name === 'AbortError' || Number(fastError?.status) >= 500
+          || (fastError?.name === 'TypeError' && /fetch|network|load/i.test(fastError.message || ''));
+        if (!uncertain) await _abortCloudFileEdit(fastHistory);
+        throw fastError;
+      }
+      const etag = await _fileEtag(provider, filePath, null, fastWriteMeta);
+      _rememberCloudFileRevContent(provider, filePath, etag, fastCandidate);
+      internals._recordSavedFileBrowseMeta?.(provider, filePath, fastCandidate, fastWriteMeta, etag);
+      await internals._flushBrowseMetaWrites?.();
+      const historySyncPending = await _commitCloudFileEdit(fastHistory, etag);
+      return {
+        ok: true,
+        ...await _fileIdentityAndRevision(provider, filePath, null, etag, fastWriteMeta, fastCandidate),
+        ..._savedNoteMetadata(filePath, fastCandidate),
+        ...(body?.include_saved_content ? { saved_content: fastCandidate } : {}),
+        history_recorded: !historySyncPending,
+        history_sync_pending: historySyncPending,
+      };
+    }
+
+    async function _readCloudFileMetaResponse(provider, targetPath) {
+      const resolveAccess = rawObj => {
+        const readOnly = Boolean(
+          rawObj?.read_only
+          || (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(targetPath, provider))
+        );
+        const lockInfo = rawObj?.file_lock_info !== undefined
+          ? rawObj.file_lock_info
+          : (typeof window.getItemDropboxLockInfo === 'function' ? window.getItemDropboxLockInfo(targetPath, provider) : null);
+        const dropboxLocked = Boolean(rawObj?.dropbox_locked || (lockInfo?.is_locked && lockInfo?.is_lockholder === false));
+        const dropboxLockholder = String(rawObj?.dropbox_lockholder || lockInfo?.lockholder_name || '');
+        return { readOnly, lockInfo, dropboxLocked, dropboxLockholder };
+      };
+      if (typeof provider.statPath === 'function') {
+        const stat = await provider.statPath(targetPath);
+        if (!stat) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
+        const { readOnly, lockInfo, dropboxLocked, dropboxLockholder } = resolveAccess(stat);
+        const isDir = stat.kind === 'directory' || stat.kind === 'folder' || stat.isDir;
+        return {
+          created: stat.created || stat.modified || '',
+          modified: stat.modified || '',
+          ...(isDir ? {} : { size: Number(stat.size || 0) }),
+          kind: isDir ? 'folder' : 'file',
+          read_only: readOnly,
+          file_lock_info: isDir ? (lockInfo ?? null) : (lockInfo || null),
+          dropbox_locked: dropboxLocked,
+          dropbox_lockholder: dropboxLockholder,
+        };
+      }
+      const entry = await _resolveEntryHandle(provider, targetPath, { preferFile: true });
+      if (!entry) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
+      const { readOnly, lockInfo, dropboxLocked, dropboxLockholder } = resolveAccess(entry.handle);
+      if (entry.kind === 'directory') {
+        return {
+          created: '', modified: '', kind: 'folder',
+          read_only: readOnly, file_lock_info: lockInfo ?? null,
+          dropbox_locked: dropboxLocked, dropbox_lockholder: dropboxLockholder,
+        };
+      }
+      const stats = entry.handle?.listedStats || await _fileStats(entry.handle);
+      return {
+        created: stats.modified, modified: stats.modified, size: stats.size, kind: 'file',
+        read_only: readOnly, file_lock_info: lockInfo || null,
+        dropbox_locked: dropboxLocked, dropbox_lockholder: dropboxLockholder,
+      };
+    }

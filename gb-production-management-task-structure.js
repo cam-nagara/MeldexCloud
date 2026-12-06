@@ -113,7 +113,7 @@
       if (!taskSheet) throw deps.error(404, '作品のタスクリストが見つかりません');
       const archiveDir = internals._joinPath(deps.root(internals), 'タスクリスト アーカイブ');
       await deps.journalDirectory(journal, archiveDir);
-      await deps.journalText(journal, internals._joinPath(archiveDir, 'タスクリスト アーカイブ.md'));
+      await deps.journalText(journal, internals._joinPath(archiveDir, '_meldex_sheet.json'));
       await deps.ensureSheet(provider, internals, 'タスクリスト アーカイブ');
       const archiveSet = new Set(currentPlan.archive.map(item => item.path));
       for (const entry of current.entries.filter(item => archiveSet.has(item.path))) {

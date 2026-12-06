@@ -469,7 +469,7 @@ function _rpAnnotationTargetCandidates(target) {
 
 function _rpIsCalendarPanelTarget(target) {
   const value = String(target || '').trim().toLowerCase();
-  return value === 'calendar:panel' || value === '_calendar' || value.endsWith('.calendar.json');
+  return value === 'calendar:panel' || value === '_calendar';
 }
 
 function _rpCalendarTargetCandidates() {

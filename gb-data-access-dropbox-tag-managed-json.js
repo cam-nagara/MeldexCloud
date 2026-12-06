@@ -66,8 +66,8 @@
       }
       return structuredClone(payload.value);
     }
-    // 旧付随物は移行期間中の読取専用フォールバック。
-    return _readJsonSafe(provider, path, fallbackValue);
+    // M-038段階2: 旧 .meldex/* 実ファイルへのフォールバック読取通信は行わない(legacy_path 封筒キーのみ維持)。
+    return structuredClone(fallbackValue);
   }
   async function writeLegacyManagedJsonMerged(provider, path, updater, fallbackValue, {
     skipUnchanged = false, expectedAccountId,
@@ -83,7 +83,7 @@
       }
       const base = current
         ? structuredClone(current.payload.value)
-        : await _readJsonSafe(provider, path, structuredClone(fallbackValue));
+        : structuredClone(fallbackValue);
       const next = await updater(base);
       if (skipUnchanged && next === base) return structuredClone(base);
       try {
@@ -126,11 +126,7 @@
         if (page.complete) break;
         cursor = page.cursor;
       }
-      const external = await provider.statPathFresh(ASSIGNMENTS_PATH);
-      if (!external) return 'absent';
-      const fallbackRevision = external.meta?.rev;
-      if (external.kind !== 'file' || !fallbackRevision) throw new Error('旧版のタグ割り当ての版を確認できません');
-      return 'legacy:' + fallbackRevision;
+      return 'absent';
     };
     const legacyRevision = async () => {
       const revision = await readLegacyRevision();
@@ -312,19 +308,13 @@
         await scoped.ledger.assertLegacyRevision(expected);
         return projection;
       }, { version: 5 }, { skipUnchanged: true, expectedAccountId: scoped.accountId });
-      if (expected.startsWith('legacy:')) {
-        const old = await provider.statPathFresh(ASSIGNMENTS_PATH);
-        if (old?.meta?.rev !== expected.slice('legacy:'.length)) {
-          throw Object.assign(new Error('切り戻し中に旧版のタグ割り当てが更新されました'), { status: 409 });
-        }
-      }
       return scoped.legacyRevision();
     });
   }
   async function writeManagedJson(provider, path, value) {
     return writeManagedJsonMerged(provider, path, () => value, {});
   }
-  async function listManagedEntries(provider, directory, includeLegacy = true) {
+  async function listManagedEntries(provider, directory) {
     const adapter = await managedAdapter(provider, directory);
     const prefix = `${String(directory || '').replace(/\/+$/g, '')}/`;
     const records = await adapter.listDocuments(managedKindForPath(prefix));
@@ -335,19 +325,7 @@
         return { name: path.slice(prefix.length), path };
       })
       .filter(entry => entry.name && !entry.name.includes('/'));
-    if (!includeLegacy || typeof _listDirectoryEntries !== 'function') return managed;
-    let legacy = [];
-    try {
-      legacy = await _listDirectoryEntries(provider, directory);
-    } catch {
-      return managed;
-    }
-    const byName = new Map(managed.map(entry => [entry.name, entry]));
-    (Array.isArray(legacy) ? legacy : []).forEach(entry => {
-      const name = String(entry?.name || '');
-      if (name && !byName.has(name)) byName.set(name, { ...entry, name });
-    });
-    return [...byName.values()];
+    return managed;
   }
   async function removeManagedEntry(provider, path) {
     const adapter = await managedAdapter(provider, path);

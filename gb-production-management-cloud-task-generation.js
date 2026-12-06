@@ -155,7 +155,7 @@
 
   async function _pmCloudEnsureTaskPagePanelOptions(provider, internals, taskSheet, rows, fallbackPageCount) {
     if (!(rows || []).some(row => String(row?.['ページ'] || row?.['コマ'] || '').trim())) return;
-    const note = internals._joinPath(_pmCloudRoot(internals), taskSheet, taskSheet + '.md');
+    const note = internals._joinPath(_pmCloudRoot(internals), taskSheet, '_meldex_sheet.json');
     const parsed = await _pmCloudReadFrontmatter(provider, note);
     const frontmatter = { ...(parsed.frontmatter || {}), type: 'settings-db', schema_version: 1 };
     const propTypes = frontmatter.property_types && typeof frontmatter.property_types === 'object' ? { ...frontmatter.property_types } : {};
@@ -170,12 +170,18 @@
     if (panelOptions.length) panelSpec.options = panelOptions;
     propTypes['コマ'] = panelSpec;
     frontmatter.property_types = propTypes;
-    await provider.writeText(note, _pmCloudFrontmatterText(frontmatter, parsed.body || `# ${taskSheet}\n\n`));
+    await provider.writeText(note, _pmCloudFrontmatterText(frontmatter, parsed.body || `# ${taskSheet}\n\n`, note));
   }
 
-  async function _pmCloudSeed(provider, internals) {
+  async function _pmCloudSeed(provider, internals, defaultTemplateId = '') {
+    const childSheets = new Set(['タスクテンプレート', '作業対象リスト', '作業内容リスト', '作業規模リスト']);
     for (const [sheet, rows] of Object.entries(PM_SEEDS)) {
-      for (const [name, props] of rows) await _pmCloudUpsertEntry(provider, internals, sheet, name, props, '', '', { reuseName: true });
+      for (const [name, props] of rows) {
+        const seedProps = (defaultTemplateId && childSheets.has(sheet) && !Object.hasOwn(props, '作業テンプレート'))
+          ? { ...props, '作業テンプレート': defaultTemplateId }
+          : props;
+        await _pmCloudUpsertEntry(provider, internals, sheet, name, seedProps, '', '', { reuseName: true });
+      }
     }
     for (const sheet of PM_SHEETS) {
       await _pmCloudUpsertEntry(provider, internals, 'データソース', sheet, { '役割': sheet, '対象シート': `シート/${sheet}`, '有効': 'true', '説明': '制作管理で使う標準シート' }, '役割', sheet);
@@ -298,12 +304,11 @@
     const workPath = workEntry
       ? await _pmCloudUpdateEntryAtPath(provider, workEntry.path, workProps, workEntry)
       : await _pmCloudUpsertEntry(provider, internals, '作品リスト', workTitle, workProps, '', '', { reuseName: true, createNew: true });
-    const migration = await _pmCloudMigrateLegacyTasksForWork(provider, internals, workTitle, taskSheet);
-    if (migration.conflicts) throw new Error(`タスクリストに内容を自動統合できない行が${migration.conflicts}件あります。旧タスクリストまたは競合コピーと、作品別タスクリストの同じ作成キーを確認してください`);
+    const existingEntries = taskSheet ? await _pmCloudListEntries(provider, internals, taskSheet, { concurrency: 8 }) : [];
     const referencesCreated = await _pmCloudEnsureTaskReferences(provider, internals, rows, config, selectedTemplateId);
     await _pmCloudEnsureTaskPagePanelOptions(provider, internals, taskSheet, rows, physicalPageCount);
-    const existingKeys = new Set(migration.existing_keys || []);
-    const hadExistingRows = existingKeys.size > 0;
+    const existingKeys = new Set(existingEntries.map(entry => _pmCloudPropValue(entry.frontmatter, '作成キー')).filter(Boolean));
+    const hadExistingRows = existingEntries.length > 0;
     const missingRows = [];
     for (const row of rows) {
       const key = String(row['作成キー'] || '');
@@ -322,5 +327,5 @@
       hadExistingRows ? null : writeResult.entries,
     );
     await _pmCloudUpdateEntryAtPath(provider, workPath, { ...workProps, 'タスク生成': '作成済み' });
-    return { ok: true, created, skipped: rows.length - created, count: rows.length, references_created: referencesCreated, migrated: migration.copied, legacy_removed: migration.removed, migration_conflicts: migration.conflicts, task_sheet: taskSheet, cloud: true, ..._pmCloudRecoveryPayload(init.recovered_items) };
+    return { ok: true, created, skipped: rows.length - created, count: rows.length, references_created: referencesCreated, migrated: 0, legacy_removed: 0, migration_conflicts: 0, task_sheet: taskSheet, cloud: true, ..._pmCloudRecoveryPayload(init.recovered_items) };
   }

@@ -1,3 +1,48 @@
+    cancel.type = 'button';
+    cancel.className = 'gb-btn gb-btn-sm';
+    cancel.style.flex = '0.8 1 0';
+    cancel.dataset.e2eId = 'screenshot-region-cancel';
+    cancel.textContent = 'キャンセル';
+
+    const ok = document.createElement('button');
+    ok.type = 'button';
+    ok.className = 'gb-btn gb-btn-sm gb-btn-primary';
+    ok.style.flex = '1.5 1 0';
+    ok.style.minWidth = '0';
+    ok.dataset.e2eId = 'screenshot-region-save';
+    ok.textContent = 'スクリーンショット撮影';
+
+    stage.append(preview, selection);
+    actions.append(cancel, ok);
+
+    let start = null;
+    let current = null;
+    let activePointerId = null;
+    let cleaned = false;
+    let result = null;
+    let modalApi = null;
+
+    const cleanup = (value, reason = 'programmatic') => {
+      if (cleaned) return;
+      result = value;
+      modalApi.close(reason);
+    };
+    const pointFromEvent = (ev) => {
+      const rect = preview.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.min(rect.width, ev.clientX - rect.left)),
+        y: Math.max(0, Math.min(rect.height, ev.clientY - rect.top)),
+        rect,
+      };
+    };
+    const visibleRect = () => {
+      if (!start || !current) return null;
+      const left = Math.min(start.x, current.x);
+      const top = Math.min(start.y, current.y);
+      const width = Math.abs(current.x - start.x);
+      const height = Math.abs(current.y - start.y);
+      return { left, top, width, height };
+    };
     const updateSelection = () => {
       const rect = visibleRect();
       if (!rect || rect.width < 1 || rect.height < 1) {
@@ -853,48 +898,3 @@ async function _navigateViewerFolderByTreeOrder(direction, currentFolderPath, ta
     const result = await _viewerFolderNavDisplayableInFolder(candidatePath);
     if (result.has) {
       _viewerFolderNavOpenTarget(candidatePath, result, targetIframe);
-      return true;
-    }
-    const expanded = await _viewerFolderNavEnsureNodeExpanded(candidate);
-    if (expanded && direction < 0) continue;
-    cursorPath = candidatePath;
-  }
-  return false;
-}
-
-function _handleViewerFolderNavRequest(msg, targetIframe = null) {
-  const direction = Number(msg?.direction) < 0 ? -1 : 1;
-  const currentFolderPath = _viewerFolderNavCurrentFolderFromMessage(msg);
-  _navigateViewerFolderByTreeOrder(direction, currentFolderPath, targetIframe).then(moved => {
-    if (!moved && typeof showStatus === 'function') {
-      showStatus('画像またはPDFがあるフォルダがありません', true);
-    }
-  }).catch(error => {
-    if (typeof showStatus === 'function') showStatus('フォルダ移動に失敗しました: ' + (error?.message || error || ''), true);
-  });
-}
-
-window.addEventListener('message', (e) => {
-  const sourceIframe = _getTrustedEmbeddedMessageIframe(e);
-  if (!sourceIframe) return;
-  const msg = e.data;
-  if (!msg || !msg.type) return;
-  // 端末内の一時ファイルは、登録済みファイルの選択・プロパティ・保存対象へ反映しない。
-  if (sourceIframe.classList?.contains('gb-local-file-viewer-frame')) return;
-  // サブパネルのビューワー（2つ目の表示面）は、メインの「現在のファイル」（state.currentPagePath）・
-  // フォルダツリーの選択・プロパティを書き換えない。書き換えると、メインで開いているノートのタブ状態や
-  // 移動・改名時の追従先がサブパネルの画像へすり替わる。前後のフォルダ移動もそのビューワーの中で行う。
-  const fromSubpanelViewer = !!sourceIframe.classList?.contains('gb-subpanel-viewer-frame');
-  if (msg.type === 'viewer-current-file-changed') {
-    // A hidden Viewer can finish loading after navigation back to a Sheet.
-    // Its late notification must not replace the current option/file target.
-    if (!sourceIframe.getClientRects().length) return;
-    if (!fromSubpanelViewer) {
-      // フォルダ内プレビューのiframeは #html-iframe ではないため、通知元を
-      // 現在の埋込みビューワーとして記録し、対象解決側で可視性も再確認する。
-      window._meldexEmbeddedViewerFrame = sourceIframe;
-      window._meldexEmbeddedViewerPaneId = sourceIframe.closest?.('.gb-pane')?.dataset?.paneId || '';
-      _syncViewerCurrentFileFromMessage(msg);
-    }
-    return;
-  }

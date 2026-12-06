@@ -15,6 +15,98 @@
   const CACHE_MAX_CHARS = 256 * 1024;
   // 版の手掛かり（更新日時・大きさ）が無いもの（シートのフォルダ等）は、外部の変更に備えて一定時間で取り直す。
   const UNVERSIONED_TTL_MS = 10 * 60 * 1000;
+  const THUMB_DB_NAME = 'meldex-doc-thumb-cache-v1';
+  const THUMB_STORE_NAME = 'thumbs';
+  const THUMB_IDB_LIMIT = 2000;
+  let thumbDbPromise = null;
+
+  function openThumbDb() {
+    if (!globalThis.indexedDB) return Promise.resolve(null);
+    if (thumbDbPromise) return thumbDbPromise;
+    const pending = new Promise(resolve => {
+      try {
+        const req = globalThis.indexedDB.open(THUMB_DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(THUMB_STORE_NAME)) {
+            const store = db.createObjectStore(THUMB_STORE_NAME, { keyPath: 'key' });
+            store.createIndex('touched', 'touched', { unique: false });
+          }
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          const reset = () => { if (thumbDbPromise === pending) thumbDbPromise = null; };
+          db.onversionchange = () => { reset(); try { db.close(); } catch {} };
+          db.onclose = reset;
+          resolve(db);
+        };
+        req.onerror = () => { if (thumbDbPromise === pending) thumbDbPromise = null; resolve(null); };
+      } catch {
+        resolve(null);
+      }
+    });
+    thumbDbPromise = pending;
+    return pending;
+  }
+
+  async function readThumbIdb(persistentKey) {
+    if (!persistentKey || !globalThis.indexedDB) return null;
+    const db = await openThumbDb();
+    if (!db) return null;
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction(THUMB_STORE_NAME, 'readonly');
+        const req = tx.objectStore(THUMB_STORE_NAME).get(persistentKey);
+        req.onsuccess = () => resolve(req.result?.source || null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  async function writeThumbIdb(persistentKey, source) {
+    if (!persistentKey || !source || !globalThis.indexedDB) return;
+    const raw = typeof source?.content === 'string' ? source.content : '';
+    if (raw.length > CACHE_MAX_CHARS) return;
+    const db = await openThumbDb();
+    if (!db) return;
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(THUMB_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(THUMB_STORE_NAME);
+        store.put({ key: persistentKey, source, touched: Date.now() });
+        const countReq = store.count();
+        countReq.onsuccess = () => {
+          let excess = countReq.result - THUMB_IDB_LIMIT;
+          if (excess <= 0) return;
+          const cursorReq = store.index('touched').openKeyCursor();
+          cursorReq.onsuccess = () => {
+            const cursor = cursorReq.result;
+            if (!cursor || excess <= 0) return;
+            store.delete(cursor.primaryKey);
+            excess -= 1;
+            cursor.continue();
+          };
+        };
+        tx.oncomplete = () => resolve();
+        tx.onabort = tx.onerror = () => reject(tx.error);
+      });
+    } catch {}
+  }
+
+  async function clearThumbIdb() {
+    if (!globalThis.indexedDB) return;
+    const db = await openThumbDb();
+    if (!db) return;
+    try {
+      await new Promise(resolve => {
+        const tx = db.transaction(THUMB_STORE_NAME, 'readwrite');
+        tx.objectStore(THUMB_STORE_NAME).clear();
+        tx.oncomplete = tx.onabort = tx.onerror = () => resolve();
+      });
+    } catch {}
+  }
 
   function documentType(item) {
     if (/\.(?:mel-timer|timer\.json)$/i.test(item?.path || '')) return 'timer';
@@ -245,66 +337,142 @@
     return false;
   }
 
+  function directParent(path) {
+    return path && path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+  }
+
+  function isFolderBackedItem(type, path) {
+    if (type === 'calendar' && !/\.json$/i.test(path)) return true;
+    if ((type === 'database' || type === 'pivot') && !/\.mel-sheet$/i.test(path)) return true;
+    return false;
+  }
+
   function cacheKey(item) {
-    const versioned = item.modified != null && item.modified !== '' && item.size != null && item.size !== '';
-    const key = JSON.stringify([pathKey(item.path), documentType(item), item.provider_id || '',
-      versioned ? String(item.modified) : '', versioned ? String(item.size) : '']);
-    return { key, versioned };
+    const revToken = String(item?.revision || item?.rev || item?.etag || '');
+    const hasModSize = item?.modified != null && item?.modified !== '' && item?.size != null && item?.size !== '';
+    const versioned = !!revToken || hasModSize;
+    const providerId = String(item?.provider_id || item?.providerId || '');
+    const type = documentType(item);
+    const pKey = pathKey(item?.path);
+    const key = JSON.stringify([pKey, type, providerId,
+      revToken, hasModSize ? String(item.modified) : '', hasModSize ? String(item.size) : '']);
+    const persistentKey = versioned ? JSON.stringify([
+      type,
+      providerId || pKey,
+      revToken || `${item.modified}|${item.size}`,
+    ]) : '';
+    return { key, versioned, persistentKey };
   }
 
   function cachedSource(item) {
-    const { key, versioned } = cacheKey(item);
+    const { key, versioned, persistentKey } = cacheKey(item);
     const hit = sourceCache.get(key);
-    if (!hit) return { key, versioned, hit: null };
+    if (!hit) return { key, versioned, persistentKey, hit: null };
     if (!versioned && Date.now() - hit.at > UNVERSIONED_TTL_MS) {
       sourceCache.delete(key);
-      return { key, versioned, hit: null };
+      return { key, versioned, persistentKey, hit: null };
     }
-    return { key, versioned, hit };
+    return { key, versioned, persistentKey, hit };
   }
 
-  function remember(key, path, source) {
+  function remember(key, item, source) {
     const raw = typeof source?.content === 'string' ? source.content : '';
     if (!source || raw.length > CACHE_MAX_CHARS) return;
+    const pKey = pathKey(item?.path ?? item);
+    const type = typeof item === 'object' ? documentType(item) : '';
     sourceCache.delete(key);
-    sourceCache.set(key, { path: pathKey(path), source, at: Date.now() });
+    sourceCache.set(key, {
+      path: pKey,
+      folderBacked: isFolderBackedItem(type, item?.path || pKey),
+      source,
+      at: Date.now(),
+    });
     while (sourceCache.size > CACHE_LIMIT) sourceCache.delete(sourceCache.keys().next().value);
   }
 
-  // 書き込み・移動・外部変更のあった場所に関係するカードの見本を捨てる。
-  // 対象のファイルそのもの、その中（シートの行など）、それを含むフォルダの移動・改名が当たる。
-  function invalidate(paths) {
+  let clearGeneration = 0;
+  let invalidationSeq = 0;
+  const invalidationLog = [];
+
+  function entryMatchesInvalidation(entryPath, folderBacked, changedPaths, renamedPaths) {
+    for (const p of changedPaths) {
+      if (samePath(entryPath, p)) return true;
+      if (folderBacked && samePath(entryPath, directParent(p))) return true;
+    }
+    for (const r of renamedPaths) {
+      if (samePath(entryPath, r) || insidePath(entryPath, r)) return true;
+    }
+    return false;
+  }
+
+  // 書き込み・移動・外部変更のあった場所に関係するカードの見本だけを捨てる。
+  // 親フォルダ名で同フォルダ内の無関係なカード（ボード・マップ等）を巻き添え消去しない。
+  function invalidate(paths, renamed) {
     const changed = (Array.isArray(paths) ? paths : [paths]).map(pathKey).filter(Boolean);
-    if (!changed.length || !sourceCache.size) return;
+    const renamedList = (Array.isArray(renamed) ? renamed : [])
+      .flatMap(pair => typeof pair === 'string' ? [pair] : [pair?.from, pair?.to])
+      .map(pathKey)
+      .filter(Boolean);
+    if (!changed.length && !renamedList.length) return;
+    invalidationSeq += 1;
+    invalidationLog.push({ seq: invalidationSeq, changed, renamedList });
+    if (invalidationLog.length > 256) invalidationLog.splice(0, invalidationLog.length - 256);
+    if (!sourceCache.size) return;
     for (const [key, entry] of [...sourceCache]) {
-      if (changed.some(path => samePath(entry.path, path) || insidePath(path, entry.path) || insidePath(entry.path, path))) {
+      if (entryMatchesInvalidation(entry.path, entry.folderBacked, changed, renamedList)) {
         sourceCache.delete(key);
       }
     }
   }
 
   function clear() {
+    clearGeneration += 1;
+    invalidationLog.length = 0;
     sourceCache.clear();
+    void clearThumbIdb();
   }
 
-  let invalidateGeneration = 0;
+  function wasInvalidatedSince(item, startClearGen, startSeq) {
+    if (startClearGen !== clearGeneration) return true;
+    if (startSeq === invalidationSeq) return false;
+    const pKey = pathKey(item?.path);
+    const folderBacked = isFolderBackedItem(documentType(item), item?.path || '');
+    for (let idx = invalidationLog.length - 1; idx >= 0; idx -= 1) {
+      const record = invalidationLog[idx];
+      if (record.seq <= startSeq) break;
+      if (entryMatchesInvalidation(pKey, folderBacked, record.changed, record.renamedList)) return true;
+    }
+    return false;
+  }
+
   async function readCached(item) {
-    const { key, hit } = cachedSource(item);
+    const { key, persistentKey, hit } = cachedSource(item);
     if (hit) return hit.source;
     if (sourceInflight.has(key)) return sourceInflight.get(key);
-    const generation = invalidateGeneration;
-    const pending = read(item).then(source => {
-      // 取得中に同じ場所への書き込みが知らされた時は、古いかもしれない結果を覚えない。
-      if (generation === invalidateGeneration) remember(key, item.path, source);
+    const startClearGen = clearGeneration;
+    const startSeq = invalidationSeq;
+    const pending = (async () => {
+      if (persistentKey) {
+        const persisted = await readThumbIdb(persistentKey);
+        if (persisted && !wasInvalidatedSince(item, startClearGen, startSeq)) {
+          remember(key, item, persisted);
+          return persisted;
+        }
+      }
+      const source = await read(item);
+      // 取得中に同じファイル（または親フォルダ改名）への変更があった時だけ結果を捨てる。
+      if (source && !wasInvalidatedSince(item, startClearGen, startSeq)) {
+        remember(key, item, source);
+        if (persistentKey) void writeThumbIdb(persistentKey, source);
+      }
       return source;
-    }).finally(() => { if (sourceInflight.get(key) === pending) sourceInflight.delete(key); });
+    })().finally(() => { if (sourceInflight.get(key) === pending) sourceInflight.delete(key); });
     sourceInflight.set(key, pending);
     return pending;
   }
 
-  function invalidateAndBump(paths) {
-    invalidateGeneration += 1;
-    invalidate(paths);
+  function invalidateAndBump(paths, renamed) {
+    invalidate(paths, renamed);
   }
 
   function request(thumb, item, icon) {
@@ -345,14 +513,16 @@
   if (typeof window.addEventListener === 'function') {
     window.addEventListener('meldex:paths-written', event => {
       const detail = event?.detail || {};
-      const renamed = Array.isArray(detail.renamed) ? detail.renamed.flatMap(pair => [pair?.from, pair?.to]) : [];
-      invalidateAndBump([...(Array.isArray(detail.paths) ? detail.paths : []), ...renamed]);
+      invalidateAndBump(Array.isArray(detail.paths) ? detail.paths : [], detail.renamed);
+    });
+    window.addEventListener('meldex:dropbox-auth-session-changed', event => {
+      if (event?.detail?.connected === false) clear();
     });
   }
 
   window.MeldexFolderDocumentThumbnails = {
     supports, request, invalidate: invalidateAndBump,
-    clear() { invalidateGeneration += 1; clear(); },
+    clear,
     _cacheSize: () => sourceCache.size,
   };
 })();

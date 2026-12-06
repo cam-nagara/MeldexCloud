@@ -121,13 +121,13 @@ function jumpToAnnotation(targetPath) {
     else showStatus('比較ビューのアノテート対象が見つかりません', true);
   } else if (targetPath.endsWith('.mel-sheet')) {
     selectDatabase(targetPath);
-  } else if (targetPath.endsWith('.mel-board') || targetPath.endsWith('.board.md')) {
-    const label = targetPath.split('/').pop().replace(/\.mel-board$/i, '').replace(/\.board\.md$/i, '');
+  } else if (targetPath.endsWith('.mel-board')) {
+    const label = targetPath.split('/').pop().replace(/\.mel-board$/i, '');
     if (typeof openBoard === 'function') openBoard(label, targetPath);
     else openPage(label, targetPath);
   } else if (targetPath.includes('/設定/') || targetPath.includes('/DB')) {
     selectDatabase(targetPath);
-  } else if (targetPath.endsWith('.mel-scenario') || targetPath.endsWith('.scriptnote.json') || targetPath.endsWith('.scenario.json')) {
+  } else if (targetPath.endsWith('.mel-scenario')) {
     if (typeof openScenarioInScriptNote === 'function') openScenarioInScriptNote(targetPath, targetPath.split('/').pop());
   } else {
     openPage(targetPath.split('/').pop(), targetPath);

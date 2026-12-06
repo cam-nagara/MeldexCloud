@@ -1337,7 +1337,7 @@
     if (parts.length === 2 && parts[0] === '制作管理' && parts[1] === 'シート') return true;
     if (parts.length === 3 && parts[0] === '制作管理' && parts[1] === 'シート' && parts[2]) return true;
     return parts.length === 4 && parts[0] === '制作管理' && parts[1] === 'シート'
-      && parts[2] && parts[3] === `${parts[2]}.md`;
+      && parts[2] && (parts[3] === '_meldex_sheet.json' || parts[3] === `${parts[2]}.md`);
   }
 
   function _rejectProductionStructureMutation(path, action = '変更') {
@@ -1370,12 +1370,19 @@
   const SHEET_CLOUD_SHARD_MAX_ROWS = 150;
   const SHEET_CLOUD_LARGE_ROW_THRESHOLD = 2000;
   const SHEET_CLOUD_LARGE_SIZE_BYTES_THRESHOLD = 3 * 1024 * 1024;
-  // 互換性ミラー（独立レビューで指摘・2026-08-08追加）。デスクトップ側
-  // meldex_sheet_cloud_sync.LEGACY_MIRROR_REFRESH_INTERVAL_SECONDS と対称。
-  // マニフェスト方式を知らない旧版（更新前のデスクトップ版・更新前の
-  // クラウド版タブ）が単一JSONを直接読んだ時に「0件のシート」と誤読しない
-  // よう、単一JSONは空スタブにせず全行スナップショットとして維持する。
-  const SHEET_CLOUD_LEGACY_MIRROR_REFRESH_INTERVAL_MS = 30 * 60 * 1000;
+  const FOLDER_SETTINGS_FILE = '_meldex_folder.json';
+  const SHEET_SCHEMA_FILE = '_meldex_sheet.json';
+  const CALENDAR_SCHEMA_FILE = '_meldex_calendar.json';
+  const FOLDER_SCHEMA_FILES = [SHEET_SCHEMA_FILE, CALENDAR_SCHEMA_FILE, FOLDER_SETTINGS_FILE];
+
+  function _isFolderSchemaFileName(name) {
+    const lower = String(name || '').toLowerCase();
+    return lower === SHEET_SCHEMA_FILE || lower === CALENDAR_SCHEMA_FILE || lower === FOLDER_SETTINGS_FILE;
+  }
+
+  function _isFolderSchemaFilePath(path) {
+    return _isFolderSchemaFileName(_basename(path));
+  }
 
   async function _assetMutationWarnings(provider, event) {
     const tracker = window.MeldexDropboxAssetRecovery;
@@ -1431,8 +1438,20 @@
     return value.replace(/^['"]|['"]$/g, '');
   }
 
-  function _parseFrontmatter(text) {
+  function _parseFrontmatter(text, path) {
     const raw = String(text || '');
+    if (path && /(?:^|[\\/])_meldex_(?:folder|sheet|calendar)\.json$/i.test(String(path))) {
+      const trimmed = raw.replace(/^\uFEFF/, '').trim();
+      if (!trimmed) return { frontmatter: {}, body: '' };
+      const parsed = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw Object.assign(new Error('フォルダ・シート設定JSONの形式が不正です'), { status: 409 });
+      }
+      const frontmatter = { ...parsed };
+      const body = typeof frontmatter.body === 'string' ? frontmatter.body : '';
+      delete frontmatter.body;
+      return { frontmatter, body };
+    }
     const match = raw.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
     if (!match) return { frontmatter: {}, body: raw };
     const frontmatter = _yamlLiteObject(match[1]);
@@ -1441,9 +1460,31 @@
     return { frontmatter, body: raw.slice(match[0].length) };
   }
 
-  function _frontmatterText(frontmatter, body) {
+  function _frontmatterText(frontmatter, body, path) {
     // 正確に読めなかった設定欄（読込時に印が付く）を書き戻して値を消さない。
     window.MeldexCloudFrontmatterLite?.assertWritable?.(frontmatter);
+    if (path && /(?:^|[\\/])_meldex_(?:folder|sheet|calendar)\.json$/i.test(String(path))) {
+      const fileName = String(path).replace(/\\/g, '/').split('/').pop().toLowerCase();
+      const out = {};
+      if (fileName === '_meldex_calendar.json' || frontmatter?.type === 'calendar-db') {
+        out.fileType = 'meldex-calendar-schema';
+        out.type = 'calendar-db';
+      } else if (fileName === '_meldex_sheet.json' || frontmatter?.type === 'settings-db') {
+        out.fileType = 'meldex-sheet-schema';
+        out.type = 'settings-db';
+      } else {
+        out.fileType = 'meldex-folder';
+        out.type = String(frontmatter?.type || 'folder') || 'folder';
+      }
+      out.schema_version = Number(frontmatter?.schema_version || 1) || 1;
+      Object.entries(frontmatter || {}).forEach(([key, value]) => {
+        if (!key || key.startsWith('_') || key === 'body' || key === 'fileType') return;
+        if (key === 'type' || key === 'schema_version') { out[key] = value; return; }
+        out[key] = value;
+      });
+      if (body) out.body = String(body);
+      return JSON.stringify(out, null, 2) + '\n';
+    }
     const lines = ['---'];
     Object.entries(frontmatter || {}).forEach(([key, value]) => {
       if (!key || key.startsWith('_')) return;
@@ -1540,7 +1581,7 @@
     if (!cache) { cache = new Map(); _parsedSheetTexts.set(provider, cache); }
     const key = JSON.stringify([provider._mediaScope || '', provider._dropboxLocation?.(path) || path]);
     const previous = cache.get(key);
-    const parsed = previous?.text === text ? previous.parsed : _parseFrontmatter(text);
+    const parsed = previous?.text === text ? previous.parsed : _parseFrontmatter(text, path);
     cache.delete(key);
     // Retain only small documents. Every hit still reads through the provider's
     // validated revision cache, and callers receive private mutable objects.
@@ -1572,7 +1613,7 @@
 
   async function _writeFrontmatterFile(provider, path, frontmatter, body) {
     const normalized = _normalizeFolderPath(path);
-    const content = _frontmatterText(frontmatter || {}, body || '');
+    const content = _frontmatterText(frontmatter || {}, body || '', normalized);
     const snapshot = frontmatter?.[_frontmatterReadRevision];
     let saved = null;
     if (typeof provider.uploadBytesConditional === 'function') {
@@ -1600,17 +1641,28 @@
     return { ok: true, locked: false };
   }
 
-  function _folderNoteCandidate(folderPath) {
+  function _folderSchemaPathForType(folderPath, type) {
     const folder = _normalizeFolderPath(folderPath);
     const name = _basename(folder);
-    return name ? _joinPath(folder, name + '.md') : '';
+    if (!name) return '';
+    if (type === 'calendar-db') return _joinPath(folder, CALENDAR_SCHEMA_FILE);
+    if (type === 'settings-db') return _joinPath(folder, SHEET_SCHEMA_FILE);
+    return _joinPath(folder, FOLDER_SETTINGS_FILE);
+  }
+
+  function _folderNoteCandidate(folderPath, preferredType = 'settings-db') {
+    return _folderSchemaPathForType(folderPath, preferredType);
   }
 
   async function _folderNotePath(provider, folderPath) {
-    const note = _folderNoteCandidate(folderPath);
-    if (!note) return '';
-    const entry = await _resolveEntryHandle(provider, note);
-    return entry?.kind === 'file' ? note : '';
+    const folder = _normalizeFolderPath(folderPath);
+    if (!_basename(folder)) return '';
+    for (const fileName of FOLDER_SCHEMA_FILES) {
+      const candidate = _joinPath(folder, fileName);
+      const entry = await _resolveEntryHandle(provider, candidate);
+      if (entry?.kind === 'file') return candidate;
+    }
+    return '';
   }
 
   // 読み取った世代（_frontmatterReadRevision）は記号のキーなので structuredClone で落ちる。
@@ -1638,9 +1690,16 @@
     if (flights.has(key)) return _cloneFolderNote(await flights.get(key));
     const pending = (async () => {
       // A Dropbox download verifies the file and returns its revision together
-      // with the content. Display reads can use that result as the file check.
-      const note = directDownload ? _folderNoteCandidate(folderPath) : await _folderNotePath(provider, folderPath);
-      const parsed = note ? await _readFrontmatterFile(provider, note, { optionalFile: directDownload }) : null;
+      // with the content. Display reads can try _meldex_sheet.json directly first.
+      if (directDownload) {
+        const sheetCandidate = _folderNoteCandidate(folderPath, 'settings-db');
+        const directParsed = sheetCandidate
+          ? await _readFrontmatterFile(provider, sheetCandidate, { optionalFile: true })
+          : null;
+        if (directParsed) return { path: sheetCandidate, ...directParsed };
+      }
+      const note = await _folderNotePath(provider, folderPath);
+      const parsed = note ? await _readFrontmatterFile(provider, note, { optionalFile: true }) : null;
       return parsed ? { path: note, ...parsed } : { path: '', frontmatter: {}, body: '' };
     })();
     flights.set(key, pending);
@@ -1715,14 +1774,35 @@
     const name = _basename(folder);
     if (!name) throw new Error('フォルダパスが不正です');
     await _directoryHandle(provider, folder, true);
-    const note = _joinPath(folder, name + '.md');
-    const existing = await _readFrontmatterFile(provider, note);
+    const targetType = type || 'settings-db';
+    const note = typeof _folderSchemaPathForType === 'function'
+      ? _folderSchemaPathForType(folder, targetType)
+      : _joinPath(folder, targetType === 'calendar-db' ? '_meldex_calendar.json' : targetType === 'settings-db' ? '_meldex_sheet.json' : '_meldex_folder.json');
+    let existing = await _readFrontmatterFile(provider, note);
+    let promotedFolderSettings = '';
+    if (!Object.keys(existing.frontmatter || {}).length && !existing.body && targetType !== 'folder') {
+      const folderSettingsPath = _joinPath(folder, typeof FOLDER_SETTINGS_FILE === 'string' ? FOLDER_SETTINGS_FILE : '_meldex_folder.json');
+      const folderSettingsEntry = typeof _resolveEntryHandle === 'function'
+        ? await _resolveEntryHandle(provider, folderSettingsPath).catch(() => null)
+        : null;
+      if (folderSettingsEntry?.kind === 'file') {
+        const prev = await _readFrontmatterFile(provider, folderSettingsPath);
+        const carried = { ...(prev.frontmatter || {}) };
+        if (typeof _frontmatterReadRevision !== 'undefined') delete carried[_frontmatterReadRevision];
+        delete carried.fileType;
+        delete carried.type;
+        existing = {
+          frontmatter: typeof _frontmatterReadRevision !== 'undefined'
+            ? { ...carried, [_frontmatterReadRevision]: existing.frontmatter?.[_frontmatterReadRevision] }
+            : carried,
+          body: prev.body || '',
+        };
+        promotedFolderSettings = folderSettingsPath;
+      }
+    }
     const frontmatter = { ...(existing.frontmatter || {}) };
-    if (!frontmatter.type) frontmatter.type = type || 'settings-db';
+    if (!frontmatter.type || frontmatter.type === 'folder') frontmatter.type = targetType;
     if (displayTitle) frontmatter.display_title = displayTitle;
-    // 制作管理シート（制作管理/シート/*）は「物理.md＝正」が全ロジック（Cloud/Desktopの
-    // 一覧・重複チェック・再計算・同期フック）の不変条件のため、sheet-store化しない
-    // （production-sheet-store-contamination-fix-plan-2026-08-05.md Phase 1）。
     const productionSheet = _isProductionManagementSheetMetadataPath(folder);
     if (frontmatter.type === 'settings-db') {
       if (!frontmatter.schema_version) frontmatter.schema_version = 1;
@@ -1730,12 +1810,13 @@
         if (!frontmatter.storage) frontmatter.storage = 'sqlite';
         if (!frontmatter.cloud_storage) frontmatter.cloud_storage = 'sheet-store-v1';
       }
+    } else if (frontmatter.type === 'calendar-db') {
+      if (!frontmatter.schema_version) frontmatter.schema_version = 1;
     }
     const body = existing.body || `# ${name}\n\n`;
-    // Metadata updates commit these defaults together with the requested change.
-    // Preserve the read snapshot's revision for that single conditional write.
     if (options.deferWrite) return { path: note, frontmatter, body };
     await _writeFrontmatterFile(provider, note, frontmatter, body);
+    if (promotedFolderSettings) await provider.deletePath(promotedFolderSettings).catch(() => {});
     if (frontmatter.type === 'settings-db' && !productionSheet) await _ensureSheetStore(provider, folder);
     return note;
   }
@@ -1756,7 +1837,6 @@
       }
     }
     const normalized = _normalizeFolderPath(folderPath);
-    const folderName = _basename(normalized);
     const entries = await _listDirectoryEntries(provider, normalized).catch(() => null);
     if (!entries) {
       const note = knownNote || await _folderFrontmatter(provider, normalized);
@@ -1766,107 +1846,54 @@
       return storeEntry?.kind === 'file' ? 'settings-db' : '';
     }
     const files = entries.filter(entry => entry.handle?.kind === 'file');
-    const markdown = files.filter(entry => entry.name.endsWith('.md') && !entry.name.startsWith('_'));
-    const store = files.find(entry => entry.name === SHEET_CLOUD_STORE_FILE || entry.name === SHEET_CLOUD_MANIFEST_FILE);
-    const relevant = store ? [...markdown, store] : markdown;
-    const hasInternals = typeof internals !== 'undefined' && internals;
-    const rememberBrowseFolder = (kindVal, noteFrontmatter = null) => {
-      if (!hasInternals || typeof internals._rememberFolderBrowseMeta !== 'function') return;
-      const folderType = kindVal === 'calendar-db' ? 'calendar' : (kindVal === 'settings-db' ? 'database' : 'folder');
-      if (noteFrontmatter && typeof noteFrontmatter === 'object') {
-        internals._rememberFolderBrowseMeta(provider, normalized, '', {
-          folderType,
-          title: typeof noteFrontmatter.display_title === 'string' ? noteFrontmatter.display_title : '',
-          displayIcon: folderType === 'folder' ? '' : (typeof noteFrontmatter.display_icon === 'string' ? noteFrontmatter.display_icon : ''),
-        });
-      } else {
-        internals._rememberFolderBrowseMeta(provider, normalized, '', {
-          folderType,
-          partialTypeOnly: Boolean(folderName && files.some(entry => entry.name === folderName + '.md')),
-        });
-      }
-    };
-    if (!relevant.length) {
-      rememberBrowseFolder('');
-      return '';
-    }
+    const markers = files.filter(entry => (
+      entry.name === SHEET_SCHEMA_FILE
+      || entry.name === CALENDAR_SCHEMA_FILE
+      || entry.name === FOLDER_SETTINGS_FILE
+      || entry.name === SHEET_CLOUD_STORE_FILE
+      || entry.name === SHEET_CLOUD_MANIFEST_FILE
+    ));
     const canCache = Boolean(provider && (provider._dropboxLocation || provider.kind)
-      && relevant.length <= 2048 && relevant.every(entry => entry.handle?.revision));
+      && markers.every(entry => entry.handle?.revision || !provider._dropboxLocation));
     const key = canCache
       ? JSON.stringify([provider._mediaScope || '', provider._dropboxLocation?.(normalized) || normalized])
       : '';
     const signature = canCache
-      ? relevant.map(entry => [entry.name, entry.handle?.providerId || '', entry.handle.revision].join('\u0000')).sort().join('\u0001')
+      ? markers.map(entry => [entry.name, entry.handle?.providerId || '', entry.handle?.revision || ''].join('\u0000')).sort().join('\u0001')
       : '';
     if (canCache) {
       const remembered = _databaseKindByListing.get(key);
       if (remembered && remembered.signature === signature) return remembered.kind;
     }
-    if (hasInternals && typeof provider?._dropboxLocation === 'function' && typeof internals._warmBrowseMetaCache === 'function') {
-      await internals._warmBrowseMetaCache(provider, normalized, entries);
+    const hasSheet = files.some(entry => (
+      entry.name === SHEET_SCHEMA_FILE
+      || entry.name === SHEET_CLOUD_STORE_FILE
+      || entry.name === SHEET_CLOUD_MANIFEST_FILE
+    ));
+    const hasCalendar = !hasSheet && files.some(entry => entry.name === CALENDAR_SCHEMA_FILE);
+    const hasFolderSettings = files.some(entry => entry.name === FOLDER_SETTINGS_FILE);
+    const kind = hasSheet ? 'settings-db' : (hasCalendar ? 'calendar-db' : '');
+    if (canCache && key) {
+      _databaseKindByListing.delete(key);
+      _databaseKindByListing.set(key, { signature, kind });
+      if (_databaseKindByListing.size > 5000) _databaseKindByListing.delete(_databaseKindByListing.keys().next().value);
     }
-    let readFailed = false;
-    let resolvedNoteFm = knownNote?.frontmatter || null;
-    const remember = kind => {
-      if (canCache && key && !readFailed) {
-        _databaseKindByListing.delete(key);
-        _databaseKindByListing.set(key, { signature, kind });
-        if (_databaseKindByListing.size > 5000) _databaseKindByListing.delete(_databaseKindByListing.keys().next().value);
-      }
-      if (!readFailed) rememberBrowseFolder(kind, resolvedNoteFm);
-      return kind;
-    };
-    const noteEntry = !knownNote && folderName ? files.find(entry => entry.name === folderName + '.md') : null;
-    if (noteEntry) {
-      const cachedNote = hasInternals && typeof internals._peekDocBrowseMetaForEntry === 'function'
-        ? internals._peekDocBrowseMetaForEntry(noteEntry.handle, noteEntry.name)
-        : null;
-      if (cachedNote) {
-        resolvedNoteFm = { display_title: cachedNote.title || '', display_icon: cachedNote.displayIcon || '' };
-        if (cachedNote.frontmatterType === 'calendar-db') return remember('calendar-db');
-        if (cachedNote.frontmatterType === 'settings-db' || cachedNote.hasPropertyTypes) return remember('settings-db');
+    if (typeof internals !== 'undefined' && typeof internals?._rememberFolderBrowseMeta === 'function') {
+      const folderType = kind === 'calendar-db' ? 'calendar' : (kind === 'settings-db' ? 'database' : 'folder');
+      if (knownNote?.frontmatter && typeof knownNote.frontmatter === 'object' && Object.keys(knownNote.frontmatter).length) {
+        internals._rememberFolderBrowseMeta(provider, normalized, '', {
+          folderType,
+          title: typeof knownNote.frontmatter.display_title === 'string' ? knownNote.frontmatter.display_title : '',
+          displayIcon: folderType === 'folder' ? '' : (typeof knownNote.frontmatter.display_icon === 'string' ? knownNote.frontmatter.display_icon : ''),
+        });
       } else {
-        const note = await _folderFrontmatter(provider, normalized);
-        if (!note.path) readFailed = true;
-        else resolvedNoteFm = note.frontmatter || null;
-        const type = String(note.frontmatter?.type || '');
-        if (type === 'calendar-db' || type === 'settings-db') return remember(type);
-        if (note.frontmatter?.property_types && typeof note.frontmatter.property_types === 'object') return remember('settings-db');
+        internals._rememberFolderBrowseMeta(provider, normalized, '', {
+          folderType,
+          partialTypeOnly: Boolean(hasSheet || hasCalendar || hasFolderSettings),
+        });
       }
     }
-    if (store) {
-      return remember('settings-db');
-    }
-    const entryMarkdown = markdown.filter(entry => entry.name !== folderName + '.md');
-    for (let offset = 0; offset < entryMarkdown.length; offset += 6) {
-      const batch = entryMarkdown.slice(offset, offset + 6);
-      const types = await Promise.all(batch.map(async entry => {
-        if (hasInternals && typeof internals._peekDocBrowseMetaForEntry === 'function') {
-          const cachedDoc = internals._peekDocBrowseMetaForEntry(entry.handle, entry.name);
-          if (cachedDoc) return cachedDoc.frontmatterType || '';
-        }
-        const entryPath = _joinPath(normalized, entry.name);
-        if (typeof provider?.readBytesSnapshot === 'function' && entry.handle?.providerId && entry.handle?.revision) {
-          try {
-            const snap = await provider.readBytesSnapshot(entryPath, { skipMissingGuard: true });
-            const rawText = new TextDecoder('utf-8').decode(snap.bytes).replace(/^\uFEFF/, '');
-            if (hasInternals && typeof internals._rememberDocBrowseMetaFromText === 'function') {
-              internals._rememberDocBrowseMetaFromText(entryPath, { providerId: entry.handle.providerId, revision: snap.revision || entry.handle.revision }, rawText);
-            }
-            return _extractFrontmatterType(rawText);
-          } catch {
-            readFailed = true;
-            return '';
-          }
-        }
-        const parsed = await _readFrontmatterFile(provider, entryPath, { optionalFile: true });
-        if (!parsed) { readFailed = true; return ''; }
-        return String(parsed.frontmatter?.type || '');
-      }));
-      if (types.includes('settings-entry')) return remember('settings-db');
-      if (types.includes('calendar-event')) return remember('calendar-db');
-    }
-    return remember('');
+    return kind;
   }
 
   async function _isDatabaseFolder(provider, folderPath) {
@@ -1883,66 +1910,37 @@
   const _databaseKindByListing = new Map();
 
   async function _databaseKindFromListedFiles(provider, folder, files) {
-    const markdown = files.filter(file => file.name.endsWith('.md') && !file.name.startsWith('_'));
-    const store = files.find(file => file.name === SHEET_CLOUD_STORE_FILE || file.name === SHEET_CLOUD_MANIFEST_FILE);
-    const relevant = store ? [...markdown, store] : markdown;
-    const canCache = relevant.length <= 2048 && relevant.every(file => file.revision);
-    const signature = canCache ? relevant.map(file => [file.name, file.providerId || '', file.revision].join('\u0000')).sort().join('\u0001') : '';
+    const markers = files.filter(file => (
+      file.name === SHEET_SCHEMA_FILE
+      || file.name === CALENDAR_SCHEMA_FILE
+      || file.name === FOLDER_SETTINGS_FILE
+      || file.name === SHEET_CLOUD_STORE_FILE
+      || file.name === SHEET_CLOUD_MANIFEST_FILE
+    ));
+    const canCache = markers.every(file => file.revision || !provider?._dropboxLocation);
+    const signature = canCache ? markers.map(file => [file.name, file.providerId || '', file.revision || ''].join('\u0000')).sort().join('\u0001') : '';
     const key = JSON.stringify([provider._mediaScope || '', provider._dropboxLocation?.(folder) || folder]);
     const known = canCache && _databaseKindByListing.get(key);
     if (known && known.signature === signature) return known.kind;
-    let readFailed = false;
-    let noteMeta = null;
-    const typeOf = async file => {
-      if (typeof internals?._peekDocBrowseMetaForEntry === 'function') {
-        const cached = internals._peekDocBrowseMetaForEntry(file, file.name);
-        if (cached) {
-          if (file.name === _basename(folder) + '.md') noteMeta = cached;
-          return cached.frontmatterType || (file.name === _basename(folder) + '.md' && cached.hasPropertyTypes ? 'settings-db' : '');
-        }
-      }
-      try {
-        const read = await provider.readBytesSnapshot(file.path, { skipMissingGuard: true, listedRow: file });
-        const text = new TextDecoder('utf-8').decode(read.bytes).replace(/^﻿/, '');
-        const remembered = typeof internals?._rememberDocBrowseMetaFromText === 'function'
-          ? internals._rememberDocBrowseMetaFromText(file.path, file, text)
-          : null;
-        if (file.name === _basename(folder) + '.md') noteMeta = remembered || text;
-        const fmType = _extractFrontmatterType(text);
-        if (fmType) return fmType;
-        if (file.name === _basename(folder) + '.md' && remembered?.hasPropertyTypes) return 'settings-db';
-        return '';
-      } catch { readFailed = true; return ''; }
-    };
-    let kind = '';
-    const note = files.find(file => file.name === _basename(folder) + '.md');
-    const noteType = note ? await typeOf(note) : '';
-    if (noteType === 'calendar-db' || noteType === 'settings-db') kind = noteType;
-    else if (store) kind = 'settings-db';
-    else {
-      for (const file of markdown) {
-        const type = file === note ? noteType : await typeOf(file);
-        if (type === 'settings-entry') { kind = 'settings-db'; break; }
-        if (type === 'calendar-event') { kind = 'calendar-db'; break; }
-      }
-    }
-    if (canCache && !readFailed) {
+    const hasSheet = files.some(file => (
+      file.name === SHEET_SCHEMA_FILE
+      || file.name === SHEET_CLOUD_STORE_FILE
+      || file.name === SHEET_CLOUD_MANIFEST_FILE
+    ));
+    const hasCalendar = !hasSheet && files.some(file => file.name === CALENDAR_SCHEMA_FILE);
+    const hasFolderSettings = files.some(file => file.name === FOLDER_SETTINGS_FILE);
+    const kind = hasSheet ? 'settings-db' : (hasCalendar ? 'calendar-db' : '');
+    if (canCache) {
       _databaseKindByListing.delete(key);
       _databaseKindByListing.set(key, { signature, kind });
       if (_databaseKindByListing.size > 5000) _databaseKindByListing.delete(_databaseKindByListing.keys().next().value);
     }
-    if (!readFailed && typeof internals?._rememberFolderBrowseMeta === 'function') {
+    if (typeof internals?._rememberFolderBrowseMeta === 'function') {
       const folderType = kind === 'calendar-db' ? 'calendar' : (kind === 'settings-db' ? 'database' : 'folder');
-      const title = noteMeta && typeof noteMeta === 'object' ? (noteMeta.title || '')
-        : (typeof noteMeta === 'string' && window.GBPathUtils?.displayTitle ? (window.GBPathUtils.displayTitle.read(noteMeta, note?.path) || '') : '');
-      let displayIcon = '';
-      if (folderType !== 'folder') {
-        if (noteMeta && typeof noteMeta === 'object') displayIcon = noteMeta.displayIcon || '';
-        else if (typeof noteMeta === 'string' && window.MeldexFileIcons?.readFields) {
-          try { displayIcon = window.MeldexFileIcons.readFields(noteMeta, note?.path)?.display_icon || ''; } catch {}
-        }
-      }
-      internals._rememberFolderBrowseMeta(provider, folder, '', { folderType, title, displayIcon });
+      internals._rememberFolderBrowseMeta(provider, folder, '', {
+        folderType,
+        partialTypeOnly: Boolean(hasSheet || hasCalendar || hasFolderSettings),
+      });
     }
     return kind;
   }
@@ -2350,35 +2348,9 @@
     }
   }
 
-  // 互換性ミラー: マニフェストを解さない旧版のためだけに、単一JSON方式と
-  // 同じ形で全行のスナップショットを書く。新版は _readSheetStoreMaybe で
-  // マニフェストが存在すればこのファイルを一切参照しない。
-  async function _writeLegacySheetStoreMirror(provider, dbPath, rows) {
-    await provider.writeJson(_sheetStorePath(dbPath), {
-      kind: SHEET_CLOUD_STORE_KIND,
-      schema_version: 1,
-      db_path: _normalizeFolderPath(dbPath),
-      modified: _nowIso(),
-      migrated_to_manifest: true,
-      rows,
-    });
-  }
-
-  async function _legacySheetStoreMirrorIsStale(provider, dbPath) {
-    if (typeof provider?.statPath !== 'function') return true;
-    const stat = await provider.statPath(_sheetStorePath(dbPath)).catch(() => null);
-    if (!stat || !stat.modifiedMs) return true;
-    return (Date.now() - stat.modifiedMs) >= SHEET_CLOUD_LEGACY_MIRROR_REFRESH_INTERVAL_MS;
-  }
-
   // 単一JSON方式で保持していた全行を、しきい値超過を機にマニフェスト+複数
   // シャードへ一度だけ分割する（初回のみ発生する移行。デスクトップ版の
   // meldex_sheet_cloud_sync._migrate_rows_to_sharded_store と対称）。
-  // 旧単一JSONは削除・空スタブ化せず、移行した瞬間の全行スナップショット
-  // のまま維持する（互換性ミラー。以後は
-  // SHEET_CLOUD_LEGACY_MIRROR_REFRESH_INTERVAL_MS 間隔でしか更新しない。
-  // 独立レビューで指摘: 空スタブのままだと、マニフェスト方式を知らない
-  // 旧版が実データのあるシートを「0件」と誤読する）。
   async function _unusedSheetShardName(provider, dbPath, startIndex, reserved = []) {
     // Failed/unacknowledged migrations may leave unreferenced shards. Preserve
     // them and allocate another name; never overwrite one with a new snapshot.
@@ -2423,7 +2395,6 @@
       }
     }
     await _writeSheetManifest(provider, dbPath, manifest);
-    await _writeLegacySheetStoreMirror(provider, dbPath, rows);
     return manifest;
   }
 
@@ -2516,14 +2487,6 @@
     if (manifest) {
       if (changedFileNames) {
         await _writeChangedRowsToShards(provider, dbPath, manifest, changedFileNames, normalized.rows);
-        // 互換性ミラー（旧単一JSON）は毎回ではなく、しばらく更新していない
-        // 時だけ全行スナップショットへ作り直す。normalized.rows は
-        // _normalizeSheetStore が呼び出し元から受け取った現時点の全行集合
-        // （呼び出し元は _sheetStoreForRead 等の分割対応読み込みを経由済み）
-        // なので、ここで追加の読み込みは不要。
-        if (await _legacySheetStoreMirrorIsStale(provider, dbPath)) {
-          await _writeLegacySheetStoreMirror(provider, dbPath, normalized.rows);
-        }
       } else {
         const affected = [...new Set([...Object.keys(normalized.rows[_sheetReadRows] || {}), ...Object.keys(normalized.rows)])];
         await _writeChangedRowsToShards(provider, dbPath, manifest, affected, normalized.rows);
@@ -3013,11 +2976,11 @@
     const entities = {};
     const properties = new Set();
     let entries = (await _listDirectoryEntries(provider, base)).filter(item =>
-      item.handle.kind === 'file' && item.name.endsWith('.md') && !item.name.startsWith('_') && item.name !== _basename(base) + '.md');
+      item.handle.kind === 'file' && item.name.endsWith('.md') && !item.name.startsWith('_'));
     const prefetchResult = await provider.prefetchSheetTexts?.(base, signal);
     if (['zip-member', 'file-size', 'content-hash', 'listing-changed'].includes(prefetchResult)) {
       entries = (await _listDirectoryEntries(provider, base)).filter(item =>
-        item.handle.kind === 'file' && item.name.endsWith('.md') && !item.name.startsWith('_') && item.name !== _basename(base) + '.md');
+        item.handle.kind === 'file' && item.name.endsWith('.md') && !item.name.startsWith('_'));
     }
     const loadedEntries = await _mapSheetReads(entries, async item => ({
       item,
@@ -4631,6 +4594,9 @@
     const fm = note.frontmatter || {};
     return {
       type: fm.type || '',
+      category: fm.category || '',
+      roles: Array.isArray(fm.roles) ? fm.roles : [],
+      display_title: typeof fm.display_title === 'string' ? fm.display_title : '',
       schema_version: fm.schema_version || 0,
       actions: Array.isArray(fm.actions) ? fm.actions : [],
       backlinks: Array.isArray(fm.backlinks) ? fm.backlinks : [],
@@ -4768,7 +4734,7 @@
       const store = _normalizeSheetStore(await _readJsonSafe(provider, storePath, null), base);
       for (const row of Object.values(store.rows || {})) {
         const fileName = _sheetStoreFileName(row?.file_name || row?.path || row?.name || '');
-        if (!fileName || fileName.startsWith('_') || fileName === _basename(base) + '.md') continue;
+        if (!fileName || fileName.startsWith('_')) continue;
         const rowFrontmatter = { ...(row?.frontmatter || {}) };
         if (String(rowFrontmatter.type || '') !== 'settings-entry') continue;
         const filePath = _joinPath(base, fileName);
@@ -4789,7 +4755,7 @@
       }
       await provider.deletePath(storePath);
     }
-    const notePath = _joinPath(base, _basename(base) + '.md');
+    const notePath = _joinPath(base, SHEET_SCHEMA_FILE);
     const note = await _readFrontmatterFile(provider, notePath);
     const noteFrontmatter = { ...(note.frontmatter || {}) };
     if (Object.keys(noteFrontmatter).length && _scrubProductionStorageKeys(noteFrontmatter)) {
@@ -4825,7 +4791,8 @@
     const segments = _normalizedPathSegments(path);
     if (segments.length < 4) return false;
     const sheet = _productionManagementSheetName(segments.slice(0, -1).join('/'));
-    return !!sheet && _pathSegmentMatches(segments[segments.length - 1], `${sheet}.md`);
+    return !!sheet && (_pathSegmentMatches(segments[segments.length - 1], SHEET_SCHEMA_FILE)
+      || _pathSegmentMatches(segments[segments.length - 1], `${sheet}.md`));
   }
 
   function _rejectProductionReservedLegacyProperties(path, propertyNames) {
@@ -4906,7 +4873,7 @@
     if (body?.note_template != null && (body.note_template.schemaVersion !== 1 || typeof body.note_template.content !== 'string' || typeof body.note_template.name !== 'string' || !body.note_template.name.trim())) throw new Error('未対応または不正なノートテンプレートです');
     _rejectProductionReservedLegacyPropertyObject(target, body?.property_types);
     const preflightNote = _isProductionManagementSheetMetadataPath(target)
-      ? await _readFrontmatterFile(provider, _joinPath(target, _basename(target) + '.md'))
+      ? await _readFrontmatterFile(provider, _joinPath(target, SHEET_SCHEMA_FILE))
       : null;
     if (preflightNote) {
       _rejectNewProductionDeletedProps(target, preflightNote.frontmatter, body);
@@ -5937,7 +5904,7 @@
     const rows = [];
     const entries = await _listDirectoryEntries(provider, base);
     for (const entry of entries) {
-      if (entry.handle.kind !== 'file' || !entry.name.endsWith('.md') || entry.name === _basename(base) + '.md') continue;
+      if (entry.handle.kind !== 'file' || !entry.name.endsWith('.md') || entry.name.startsWith('_')) continue;
       const filePath = _joinPath(base, entry.name);
       const parsed = await _readFrontmatterFile(provider, filePath);
       if (parsed.frontmatter.type !== 'calendar-event') continue;
@@ -6644,9 +6611,6 @@
       const tempPath = _joinPath(_dirname(targetPath), `.${_basename(targetPath)}.meldex-import-${_randomId('')}`);
       try {
         await importInto(tempPath, _basename(targetPath));
-        const tempNote = _joinPath(tempPath, _basename(tempPath) + '.md');
-        const finalNote = _joinPath(tempPath, _basename(targetPath) + '.md');
-        if (tempNote !== finalNote) await provider.movePath(tempNote, finalNote);
         await provider.movePath(tempPath, targetPath);
       } catch (error) {
         await provider.deletePath(tempPath).catch(() => {});
@@ -6658,14 +6622,7 @@
       let originalMoved = false;
       try {
         await provider.copyPath(targetPath, tempPath);
-        // フォルダノートは「フォルダ名と同名の.md」で解決されるため、一時フォルダ内では
-        // 実ノートを一時フォルダ名へ改名してから取り込む（そのままだと _ensureFolderNote が
-        // 別ノートを新規作成し、既存メタデータを引き継がず列型のマージ先も分裂する）。
-        const copiedNote = _joinPath(tempPath, _basename(targetPath) + '.md');
-        const workingNote = _joinPath(tempPath, _basename(tempPath) + '.md');
-        if (await _pathExists(provider, copiedNote)) await provider.movePath(copiedNote, workingNote);
         await importInto(tempPath, _basename(targetPath));
-        await provider.movePath(workingNote, copiedNote);
         await provider.movePath(targetPath, backupPath);
         originalMoved = true;
         try {
@@ -7022,7 +6979,7 @@
     if (!dbType) throw Object.assign(new Error('新形式DBではありません'), { status: 400 });
     const markdownFiles = new Map();
     for (const item of await _listDirectoryEntries(provider, base)) {
-      if (item.handle.kind !== 'file' || item.name.startsWith('.') || !/\.md$/i.test(item.name)) continue;
+      if (item.handle.kind !== 'file' || item.name.startsWith('.') || (!/\.md$/i.test(item.name) && !_isFolderSchemaFileName(item.name))) continue;
       markdownFiles.set(item.name, await provider.readText(_joinPath(base, item.name)));
     }
     const store = await _readSheetStoreMaybe(provider, base);
@@ -7066,7 +7023,7 @@
       if (file?.entry_type === 'directory') continue;
       const rel = _normalizeFolderPath(file?.rel_path || '');
       if (!rel || rel.includes('/') || rel.startsWith('.')) continue;
-      const isMarkdown = /\.md$/i.test(rel);
+      const isMarkdown = /\.md$/i.test(rel) || _isFolderSchemaFileName(rel);
       const isStore = _isSheetCloudStoreFileName(rel);
       if (!isMarkdown && !isStore) continue;
       let text;
@@ -7085,10 +7042,9 @@
       markdownFiles,
       _sheetStoreFromSnapshotFiles(storeFiles, normalized),
     ));
-    const noteName = _basename(normalized) + '.md';
-    const note = files.find(file => file.path === noteName)
-      || files.find(file => /(?:^|-)db$/i.test(String(_parseFrontmatter(file.text).frontmatter?.type || '')));
-    const dbType = note ? String(_parseFrontmatter(note.text).frontmatter?.type || '') : '';
+    const note = files.find(file => _isFolderSchemaFileName(file.path))
+      || files.find(file => /(?:^|-)db$/i.test(String(_parseFrontmatter(file.text, file.path).frontmatter?.type || '')));
+    const dbType = note ? String(_parseFrontmatter(note.text, note.path).frontmatter?.type || '') : '';
     const currentAnnotations = meta.annotation_snapshot == null ? null : await window.MeldexFileVersionProviderOps.captureAnnotations(provider, normalized);
     return { format: 'new-format-v1', db_type: dbType, files, timestamp: meta.created_at || meta.created || '',
       annotation_snapshot: meta.annotation_snapshot, current_annotation_snapshot: currentAnnotations,
@@ -7419,7 +7375,7 @@
       const key = _normalizeFolderPath(dbPath);
       const names = listedNames.get(key);
       if (names && !names.has(SHEET_CLOUD_STORE_FILE) && !names.has(SHEET_CLOUD_MANIFEST_FILE)
-          && !names.has(_basename(key) + '.md')) return null;
+          && !names.has(SHEET_SCHEMA_FILE)) return null;
       if (!sheetStores.has(key)) sheetStores.set(key, _sheetStoreForRead(provider, key).catch(() => null));
       return sheetStores.get(key);
     };
@@ -7450,7 +7406,7 @@
         if (store) searchSheetStoreOnce(_dirname(normalized), store, out);
         return;
       }
-      if (_isSheetCloudShardFileName(baseName)) return;
+      if (_isSheetCloudShardFileName(baseName) || _isFolderSchemaFileName(baseName)) return;
       const lower = normalized.toLowerCase();
       if (![...SEARCH_TEXT_EXTS].some(ext => lower.endsWith(ext))) return;
       if (lower.endsWith('.md')) {
@@ -7890,7 +7846,7 @@
     const items = await _listDirectoryEntries(provider, base);
     for (const item of items) {
       if (item.handle.kind !== 'file' || !item.name.endsWith('.md')
-          || item.name.startsWith('_') || item.name === _basename(base) + '.md') continue;
+          || item.name.startsWith('_')) continue;
       const path = _joinPath(base, item.name);
       const parsed = await _readFrontmatterFile(provider, path);
       if (String(parsed.frontmatter?.type || '') !== 'settings-entry') continue;

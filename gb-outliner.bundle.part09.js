@@ -1,3 +1,4 @@
+      } catch (e) {
         renameReservation?.cancel();
         if (e && e.isTimeout) {
           await _outlinerHandleTreeRenameTimeout(labelEl, nodeData, old, nv, oldPath);
@@ -897,4 +898,3 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
   }
 
   function removeDocumentPointerEndHandlers() {
-    document.removeEventListener('pointermove', moveLasso, true);

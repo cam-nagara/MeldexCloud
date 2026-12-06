@@ -322,10 +322,7 @@ class ScriptNoteEditor {
     this._syncCharactersFromRows();
     // 役割が空の行に適用するデフォルトタイプを末尾に確保
     this._ensureDefaultChara();
-    applyLegacyScriptNoteDocMigrations(this.doc, {
-      legacyDetectKindByName: (name) => this._legacyDetectKindByName(name),
-      preserveStoredRoleFlags: !!options.preserveStoredRoleFlags && Number(parsed?.schema_version) >= 4,
-    });
+    if (typeof GBScriptNoteRoleModel !== 'undefined') GBScriptNoteRoleModel.ensureDocument(this.doc);
     // 一元化移行の完了後にのみ補完される初期値（（なし）行の区切り背景=透明）を初回描画前に確定させる
     this._ensureDefaultChara();
     if (typeof this._ensureStatusConfig === 'function') this._ensureStatusConfig();

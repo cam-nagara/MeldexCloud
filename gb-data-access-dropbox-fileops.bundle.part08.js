@@ -1,67 +1,304 @@
-          } catch (error) {
-            error.status = 422; error.code = 'invalid_map_document'; error.meldexCode = 'invalid_map_document';
-            throw error;
+          shallowDirectory: isDropbox,
+          basicOnly,
+          optimisticPreview,
+        },
+      );
+      const publishPreview = items => {
+        if (!preview || signal?.aborted) return;
+        const ready = items.filter(item => item && (!foldersOnly || _isBrowseContainerItem(item))
+          && (!formHierarchy || !['form-app', 'database'].includes(item.type)));
+        if (!ready.length) return;
+        const publish = preview;
+        preview = null;
+        try { publish(ready.map(item => ({ ...item }))); }
+        catch (error) { console.warn('フォルダの先行表示に失敗しました', error); }
+      };
+      const publishTreePreview = rows => publishPreview(rows.filter(({ name }) => name && !/^[._]/.test(name))
+        .slice(0, 8).map(row => ({ name: row.name, path: row.path || _joinPath(browsePath, row.name),
+          type: row.handle.kind === 'directory' ? 'folder' : 'file' })));
+      let entries;
+      try {
+        entries = await _listDirectoryEntries(provider, browsePath, preview ? (page, isCurrent) => {
+          if (treePreview) {
+            if (isCurrent()) publishTreePreview(page);
+            return;
           }
-        }
-        if (!body?._file_icon_write && window.MeldexFileIcons) {
-          fastCandidate = window.MeldexFileIcons.preserve(fastCandidate, fastView, filePath);
-        }
-        const titleHelper = window.GBPathUtils?.displayTitle;
-        const storedTitle = titleHelper?.read(fastView, filePath);
-        if (titleHelper && (body?.display_title || storedTitle)) {
-          fastCandidate = titleHelper.write(fastCandidate, body?.display_title || storedTitle, filePath);
-        }
-        await _assertNoBoardTypeDowngrade(provider, filePath, fastCandidate, fastView);
-        const fastIncomingFmt = window.MeldexDocumentIdentity?.formatForPath?.(filePath, fastCandidate);
-        if (fastIncomingFmt) {
-          const existingFmt = window.MeldexDocumentIdentity?.formatForPath?.(filePath, fastView);
-          const fmt = existingFmt === fastIncomingFmt ? fastIncomingFmt : null;
-          if (fmt) {
-            const existingDocId = String(window.MeldexDocumentIdentity?.readDocumentId?.(fastView, fmt) || '');
-            fastCandidate = window.MeldexDocumentIdentity.ensureDocumentIdForOverwrite(fastCandidate, fmt, existingDocId).text;
-          }
-        }
-        if (isNote) fastCandidate = _preserveNoteTextFormat(fastCandidate, fastCurrent);
-        if (canonical(fastCandidate) !== canonical(fastCurrent)) {
-          const fastHistory = await _prepareCloudFileEdit(
-            provider, filePath, fastCurrent, fastCandidate, _versionActor(url, body), expectedEtag, true,
-          );
-          evictFileRevContent();
-          let fastWriteMeta = null;
-          let fallbackToSnapshot = false;
-          try {
-            fastWriteMeta = await provider.uploadBytesConditional(
-              filePath, new TextEncoder().encode(fastCandidate), expectedEtag,
-            );
-          } catch (fastError) {
-            const isConflictOrMissing = fastError?.status === 409 || fastError?.code === 'etag_conflict'
-              || /conflict|not_found|path_lookup/i.test(fastError?.message || '');
-            if (isConflictOrMissing) {
-              await _abortCloudFileEdit(fastHistory);
-              fallbackToSnapshot = true;
-            } else {
-              const uncertain = fastError?.isTimeout || fastError?.name === 'AbortError' || Number(fastError?.status) >= 500
-                || (fastError?.name === 'TypeError' && /fetch|network|load/i.test(fastError.message || ''));
-              if (!uncertain) await _abortCloudFileEdit(fastHistory);
-              throw fastError;
+          void (async () => {
+            const basic = [];
+            for (const entry of page.slice(0, 24)) {
+              const item = await buildItem(entry, true);
+              if (item) basic.push(item);
+              if (basic.length >= 6) break;
             }
-          }
-          if (!fallbackToSnapshot) {
-            const etag = await _fileEtag(provider, filePath, null, fastWriteMeta);
-            rememberSavedRevContent(etag, fastCandidate);
-            internals._recordSavedFileBrowseMeta?.(provider, filePath, fastCandidate, fastWriteMeta, etag);
-            await internals._flushBrowseMetaWrites?.();
-            const historySyncPending = await _commitCloudFileEdit(fastHistory, etag);
-            return {
-              ok: true,
-              ...await _fileIdentityAndRevision(provider, filePath, null, etag, fastWriteMeta, fastCandidate),
-              ..._savedNoteMetadata(filePath, fastCandidate),
-              ...(body?.include_saved_content ? { saved_content: fastCandidate } : {}),
-              history_recorded: !historySyncPending,
-              history_sync_pending: historySyncPending,
-            };
-          }
+            if (isCurrent()) publishPreview(basic);
+            if (!preview || !isCurrent()) return;
+            const verified = await Promise.all(page.slice(0, 6).map(entry => buildItem(entry)));
+            if (isCurrent()) publishPreview(verified);
+          })().catch(() => { /* The complete listing can still succeed. */ });
+        } : undefined);
+      } catch (error) {
+        preview = null;
+        throw error;
+      }
+      if (isDropbox && entries.length) {
+        await internals._warmBrowseMetaCache?.(provider, browsePath, entries);
+      }
+      if (treePreview) {
+        publishTreePreview(entries);
+      } else if (isDropbox && preview && internals._hasUncachedBrowseDocs?.(entries, foldersOnly)) {
+        const previewFolders = [];
+        const previewFiles = [];
+        for (const entry of entries) {
+          if (foldersOnly && entry.handle?.kind !== 'directory') continue;
+          const item = await buildItem(entry, false, true);
+          if (!item) continue;
+          if (_isBrowseContainerItem(item)) previewFolders.push(item);
+          else if (!foldersOnly) previewFiles.push(item);
         }
+        publishPreview(_sortBrowseItems(previewFolders, sort, order).concat(_sortBrowseItems(previewFiles, sort, order)));
+      }
+      // Keep six reads available, even when one item needs a slow child listing.
+      // The finishing order never changes the sorted result.
+      const built = new Array(entries.length);
+      let next = 0;
+      let ready = 0;
+      const enrich = async () => {
+        while (next < entries.length) {
+          signal?.throwIfAborted();
+          const index = next++;
+          const targetEntry = entries[index];
+          if (isDropbox && foldersOnly && targetEntry?.handle?.kind !== 'directory') {
+            built[index] = null;
+            continue;
+          }
+          const item = await buildItem(targetEntry);
+          signal?.throwIfAborted();
+          built[index] = item;
+          if (++ready === 6 && ready < entries.length) publishPreview(built.filter(Boolean));
+        }
+      };
+      const [, links] = await Promise.all([
+        Promise.all(Array.from({ length: Math.min(entries.length, 6) }, enrich)),
+        _cloudFolderLinksInFolder(provider, browsePath),
+      ]);
+      preview = null;
+      if (isDropbox) {
+        if (!foldersOnly) await internals._learnFolderBrowseMetaFromEntries?.(provider, browsePath, entries);
+        await internals._flushBrowseMetaWrites?.();
+      }
+      for (const item of built) {
+        if (!item) continue;
+        if (_isBrowseContainerItem(item)) folders.push(item);
+        else if (!foldersOnly) files.push(item);
+      }
+      const items = _sortBrowseItems(folders, sort, order).concat(_sortBrowseItems(files, sort, order));
+      const existing = new Set(items.map((item) => item.path));
+      for (const linked of links) {
+        signal?.throwIfAborted();
+        if (!linked.resolved || existing.has(linked.path)) continue;
+        const entry = await _resolveEntryHandle(provider, linked.path);
+        if (!entry) continue;
+        const item = await _buildBrowseItem(provider, linked.path, entry.handle, {
+          allFiles,
+          detail,
+          signal,
+          classifyDirectories: allFiles || detail,
+          shallowDirectory: isDropbox,
+        });
+        if (!item) continue;
+        if (_isBrowseContainerItem(item)) {
+          items.push({ ...item, linked: true, exists: true, file_id: linked.file_id, link_folder_path: linked.folder_path || browsePath });
+          continue;
+        }
+        if (foldersOnly) continue;
+        if (item) items.push({ ...item, linked: true, file_id: linked.file_id, link_folder_path: linked.folder_path || browsePath });
+      }
+      if (formHierarchy) {
+        const nested = new Set();
+        for (const item of items) {
+          if (item.type !== 'form-app') continue;
+          try {
+            const doc = JSON.parse(await provider.readText(item.path));
+            if (doc.meldex?.topic_attachment === true) continue;
+            if (doc.fileType !== 'meldex-form' || doc.schema_version !== 1 || !doc.sheet?.path) continue;
+            // M-026: シートの番号（sheet.cloud_id）を先に引く（覚えた番号だけ・通信0回）。無ければ sheet.path
+            const sheetPath = _normalizeFolderPath(window.MeldexReferenceIds?.knownPathForId?.(provider, doc.sheet.cloud_id) || doc.sheet.path);
+            const handle = await _resolveEntryHandle(provider, sheetPath);
+            if (!handle) continue;
+            const child = await _buildBrowseItem(provider, sheetPath, handle, { allFiles, detail, signal, classifyDirectories: true });
+            if (child?.type !== 'database') continue;
+            item.children = [{ ...child, _form_parent_path: item.path }]; nested.add(sheetPath);
+          } catch (_) { /* A broken form reference never hides its sheet. */ }
+        }
+        return items.filter(item => item.type !== 'database' || !nested.has(_normalizeFolderPath(item.path)));
+      }
+      return items;
+    }
+    if (pathname === '/check-type' && method === 'GET') {
+      const provider = await _requirePwaProvider('read');
+      const targetPath = _normalizeFolderPath(url.searchParams.get('path') || '');
+      const entry = await _resolveEntryHandle(provider, targetPath);
+      if (!entry) return { type: 'unknown', exists: false };
+      if (entry.kind === 'directory') {
+        return { type: await _classifyDirectoryType(provider, targetPath, { signal }), exists: true };
+      }
+      return { type: (await _classifyFileType(provider, targetPath, {})) || 'unknown', exists: true };
+    }
+    if (pathname === '/images-in-folder' && method === 'GET') {
+      const provider = await _requirePwaProvider('read');
+      const targetPath = _normalizeFolderPath(url.searchParams.get('path') || '');
+      // include_videos=1 はビューワーのフォルダ内前後移動用（サーバー版 /api/images-in-folder と同じ拡張子集合）
+      const includeVideos = url.searchParams.get('include_videos') === '1';
+      const videoExts = new Set(['.mp4', '.webm', '.mov', '.avi', '.mkv', '.m4v', '.ogv']);
+      const includeAudio = url.searchParams.get('include_audio') === '1';
+      const audioExts = new Set(['.mp3', '.wav', '.ogg', '.m4a', '.aac', '.flac']);
+      const entries = await _listDirectoryEntries(provider, targetPath);
+      const items = [];
+      for (const entry of entries) {
+        if (entry.handle.kind !== 'file') continue;
+        const ext = _splitNameAndExt(entry.name).ext.toLowerCase();
+        if (!IMAGE_EXTS.has(ext) && !(includeVideos && videoExts.has(ext)) && !(includeAudio && audioExts.has(ext))) continue;
+        const itemPath = entry.path || _joinPath(targetPath, entry.name);
+        // M-028: Dropboxでは一覧で分かった大きさ・更新日時を使う。以前は寸法も要らないのに
+        // フォルダ内の全画像・動画の原寸を順にダウンロードしていた（ビューワーを開くたび）。
+        const stats = entry.handle.listedStats || await _fileStats(entry.handle);
+        items.push({ name: entry.name, path: itemPath, size: stats.size, modified: stats.modified });
+      }
+      return items;
+    }
+
+    if (pathname === '/file' && method === 'GET') {
+      const provider = await _requirePwaProvider('read');
+      const filePath = _normalizeFolderPath(url.searchParams.get('path') || '');
+      if (!filePath) throw new Error('path は必須です');
+      if (!_isTextLikePath(filePath)) throw new Error('Binary file cannot be read as text');
+      const metadataOnly = _boolParam(url.searchParams.get('metadata_only'));
+      const expectedProviderId = String(url.searchParams.get('expected_provider_id') || '');
+      const identityRead = !!expectedProviderId && !metadataOnly && typeof provider.readBytesSnapshot === 'function';
+      const resolveFile = typeof _resolveFileEntryHandle === 'function' ? _resolveFileEntryHandle : _resolveEntryHandle;
+      // A fresh identity-bound download is authoritative even when the prior
+      // contents of its parent directory still show this path as missing.
+      const entry = identityRead ? null : await resolveFile(provider, filePath);
+      if (!identityRead && (!entry || entry.kind !== 'file')) {
+        throw Object.assign(new Error(`ファイルが見つかりません: ${filePath}`), {
+          status: 404, code: 'file_missing', meldexCode: 'file_missing',
+        });
+      }
+      if (metadataOnly) {
+        const etag = await _fileEtag(provider, filePath, entry);
+        const stats = await _fileStats(entry.handle).catch(() => ({ size: 0 }));
+        return {
+          path: filePath,
+          ...await _fileIdentityAndRevision(provider, filePath, entry, etag),
+          size: Number(stats.size || 0),
+        };
+      }
+      const snapshot = await _readFileSnapshot(provider, filePath, entry, {
+        revisit: _boolParam(url.searchParams.get('note_revisit')),
+        includeIdentity: true,
+        skipMissingGuard: identityRead,
+      });
+      if (expectedProviderId && snapshot.providerId !== expectedProviderId) {
+        throw Object.assign(new Error('読み込んだファイルの実体が変わりました'), {
+          status: 409, code: 'cloud_file_identity_mismatch',
+        });
+      }
+      const identityMeta = snapshot.providerId ? { id: snapshot.providerId } : null;
+      _recordReferenceRead?.(provider, filePath, snapshot);
+      const rememberRevContent = (etagVal, rawTextVal) => {
+        if (typeof _rememberCloudFileRevContent === 'function') _rememberCloudFileRevContent(provider, filePath, etagVal, rawTextVal);
+      };
+      if (_boolParam(url.searchParams.get('raw_text'))) {
+        const content = new TextDecoder('utf-8', { fatal:true, ignoreBOM:true }).decode(snapshot.bytes);
+        rememberRevContent(snapshot.etag, new TextDecoder('utf-8', { ignoreBOM: /\.md$/i.test(filePath) }).decode(snapshot.bytes));
+        return {path:filePath,content,...await _fileIdentityAndRevision(provider,filePath,entry,snapshot.etag,identityMeta,content)};
+      }
+      if (/\.csv$/i.test(filePath)) {
+        const bytes = snapshot.bytes;
+        const view = new Uint8Array(bytes);
+        const bom = view.length >= 3 && view[0] === 0xEF && view[1] === 0xBB && view[2] === 0xBF;
+        let content;
+        let encoding = bom ? 'utf-8-bom' : 'utf-8';
+        try {
+          content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        } catch {
+          content = new TextDecoder('shift_jis', { fatal: true }).decode(bytes);
+          encoding = 'cp932';
+        }
+        const dialect = window.MeldexCsv?.detectDialect?.(content, { encoding, bom }) || {};
+        const etag = snapshot.etag;
+        if (encoding !== 'cp932') rememberRevContent(etag, new TextDecoder('utf-8', { ignoreBOM: false }).decode(bytes));
+        return {
+          path: filePath,
+          content,
+          ...await _fileIdentityAndRevision(provider, filePath, entry, etag, identityMeta, content),
+          encoding,
+          bom,
+          delimiter: dialect.delimiter || ',',
+          newline: dialect.newline || '\n',
+        };
+      }
+      const etag = snapshot.etag;
+      const isNote = /\.md$/i.test(filePath);
+      const raw = new TextDecoder('utf-8', { ignoreBOM: isNote }).decode(snapshot.bytes);
+      rememberRevContent(etag, raw);
+      const content = isNote ? raw.replace(/\r\n?/g, '\n') : raw;
+      return {
+        path: filePath,
+        content,
+        display_title: window.GBPathUtils?.displayTitle?.read(content, filePath) || "",
+        ...await _fileIdentityAndRevision(provider, filePath, entry, etag, identityMeta, content),
+      };
+    }
+
+    if (pathname === '/file' && (method === 'PUT' || method === 'POST')) {
+      const provider = await _requirePwaProvider('readwrite');
+      if (body?._file_icon_write && !window.MeldexFileIcons?.matchesScope(body._file_icon_scope,provider)) {
+        throw new Error('保存先が変わりました。アイコンを開き直してください');
+      }
+      const filePath = _normalizeFolderPath(url.searchParams.get('path') || '');
+      if (!filePath) throw new Error('path は必須です');
+      if (_isProductionFolderNotePath(filePath)) {
+        throw new Error('制作管理の列定義ファイルは汎用ファイル保存から変更できません');
+      }
+      if (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(filePath, provider)) {
+        throw Object.assign(new Error(`Dropboxの閲覧専用フォルダのため変更できません: ${filePath}`), {
+          status: 403, httpStatus: 403, code: 'dropbox_read_only', meldexCode: 'dropbox_read_only',
+        });
+      }
+      const knownDropboxLock = typeof window.getItemDropboxLockInfo === 'function'
+        ? window.getItemDropboxLockInfo(filePath, provider) : null;
+      if (knownDropboxLock?.dropbox_locked) {
+        const holder = knownDropboxLock.dropbox_lockholder ? `（ロック中: ${knownDropboxLock.dropbox_lockholder}）` : '';
+        throw Object.assign(new Error(`Dropbox上で他のユーザーがファイルをロックしているため変更できません${holder}: ${filePath}`), {
+          status: 423, httpStatus: 423, code: 'dropbox_file_locked', meldexCode: 'dropbox_file_locked',
+          lockholder: knownDropboxLock.dropbox_lockholder,
+        });
+      }
+      const rawInputContent = String(body?.content ?? '');
+      let content = rawInputContent;
+      _rejectProductionLegacyEntryContent(filePath, content);
+      const skipIfMissing = !!(body?.skip_if_missing || body?.skipIfMissing);
+      const forceOverwrite = !!(body?.force_overwrite || body?.forceOverwrite);
+      const createOnly = !!(body?.create_only || body?.createOnly);
+      const explicitEtag = String(body?.if_match_etag || body?.ifMatchEtag || '').trim();
+      const transportEtag = _dropboxTransportRevisionToken(body);
+      if (explicitEtag && transportEtag && explicitEtag !== transportEtag) {
+        const error = new Error('if_match_etagとtransport_revisionが一致しません');
+        error.status = 400; error.code = 'revision_field_mismatch'; error.meldexCode = 'revision_field_mismatch';
+        throw error;
+      }
+      const expectedEtag = explicitEtag || transportEtag;
+      const isNote = /\.md$/i.test(filePath);
+      const canonical = value => isNote ? String(value).replace(/\r\n?/g, '\n') : String(value).replace(/\r\n/g, '\n');
+      const rememberSavedRevContent = (etagVal, savedText) => {
+        if (typeof _rememberCloudFileRevContent === 'function') _rememberCloudFileRevContent(provider, filePath, etagVal, savedText);
+      };
+      if (typeof _tryFastRevCloudFileSave === 'function') {
+        const fastSaved = await _tryFastRevCloudFileSave({
+          provider, filePath, rawInputContent, body, url, expectedEtag, createOnly, forceOverwrite, isNote, canonical,
+        });
+        if (fastSaved) return fastSaved;
       }
       const resolveFile = typeof _resolveFileEntryHandle === 'function' ? _resolveFileEntryHandle : _resolveEntryHandle;
       const entry = await resolveFile(provider, filePath);
@@ -325,73 +562,12 @@
     if (pathname === '/file-meta' && method === 'GET') {
       const provider = await _requirePwaProvider('read');
       const targetPath = _normalizeFolderPath(url.searchParams.get('path') || '');
-      if (typeof provider.statPath === 'function') {
-        const stat = await provider.statPath(targetPath);
-        if (!stat) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
-        const readOnly = Boolean(
-          stat.read_only
-          || (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(targetPath, provider))
-        );
-        const lockInfo = stat.file_lock_info !== undefined
-          ? stat.file_lock_info
-          : (typeof window.getItemDropboxLockInfo === 'function' ? window.getItemDropboxLockInfo(targetPath, provider) : null);
-        const dropboxLocked = Boolean(stat.dropbox_locked || (lockInfo?.is_locked && lockInfo?.is_lockholder === false));
-        const dropboxLockholder = String(stat.dropbox_lockholder || lockInfo?.lockholder_name || '');
-        if (stat.kind === 'directory' || stat.kind === 'folder' || stat.isDir) {
-          return {
-            created: stat.created || stat.modified || '',
-            modified: stat.modified || '',
-            kind: 'folder',
-            read_only: readOnly,
-            file_lock_info: lockInfo ?? null,
-            dropbox_locked: dropboxLocked,
-            dropbox_lockholder: dropboxLockholder,
-          };
-        }
-        return {
-          created: stat.created || stat.modified || '',
-          modified: stat.modified || '',
-          size: Number(stat.size || 0),
-          kind: 'file',
-          read_only: readOnly,
-          file_lock_info: lockInfo || null,
-          dropbox_locked: dropboxLocked,
-          dropbox_lockholder: dropboxLockholder,
-        };
-      }
+      if (typeof _readCloudFileMetaResponse === 'function') return _readCloudFileMetaResponse(provider, targetPath);
       const entry = await _resolveEntryHandle(provider, targetPath, { preferFile: true });
       if (!entry) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
-      const readOnly = Boolean(
-        entry.handle?.read_only
-        || (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(targetPath, provider))
-      );
-      const lockInfo = entry.handle?.file_lock_info !== undefined
-        ? entry.handle.file_lock_info
-        : (typeof window.getItemDropboxLockInfo === 'function' ? window.getItemDropboxLockInfo(targetPath, provider) : null);
-      const dropboxLocked = Boolean(entry.handle?.dropbox_locked || (lockInfo?.is_locked && lockInfo?.is_lockholder === false));
-      const dropboxLockholder = String(entry.handle?.dropbox_lockholder || lockInfo?.lockholder_name || '');
-      if (entry.kind === 'directory') {
-        return {
-          created: '',
-          modified: '',
-          kind: 'folder',
-          read_only: readOnly,
-          file_lock_info: lockInfo ?? null,
-          dropbox_locked: dropboxLocked,
-          dropbox_lockholder: dropboxLockholder,
-        };
-      }
+      if (entry.kind === 'directory') return { created: '', modified: '', kind: 'folder', read_only: false, file_lock_info: null, dropbox_locked: false, dropbox_lockholder: '' };
       const stats = entry.handle?.listedStats || await _fileStats(entry.handle);
-      return {
-        created: stats.modified,
-        modified: stats.modified,
-        size: stats.size,
-        kind: 'file',
-        read_only: readOnly,
-        file_lock_info: lockInfo || null,
-        dropbox_locked: dropboxLocked,
-        dropbox_lockholder: dropboxLockholder,
-      };
+      return { created: stats.modified, modified: stats.modified, size: stats.size, kind: 'file', read_only: false, file_lock_info: null, dropbox_locked: false, dropbox_lockholder: '' };
     }
 
     if (pathname === '/folder-links' && method === 'GET') {
@@ -722,179 +898,3 @@
         include_annotations: !!body?.include_annotations,
         metadata: _snapshotActorMetadata(actor, actor, body?.auto ? 'periodic_auto' : 'manual', '', null, ''),
       });
-    }
-    if (pathname === '/version/restore-folder' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      return _restoreFolderVersion(provider, body?.path || '', body?.version || '', body || {});
-    }
-    if (pathname === '/version/delete-folder' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      return _deleteFolderVersion(provider, body?.path || '', body?.version || '');
-    }
-    if (pathname === '/version/undelete-folder' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      return _undeleteFolderVersion(provider, body?.path || '', body?.token || '');
-    }
-    if (pathname === '/version/list' && method === 'GET') {
-      const provider = await _requirePwaProvider('read');
-      return _listFileVersions(provider, url.searchParams.get('path') || '');
-    }
-    if (pathname === '/version/read' && method === 'GET') {
-      const provider = await _requirePwaProvider('read');
-      return _readFileVersion(provider, url.searchParams.get('path') || '', url.searchParams.get('version') || '');
-    }
-    if (pathname === '/version/save' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      const actor = _versionActor(url, body);
-      return _saveFileVersion(provider, body?.path || '', {
-        label: body?.label || '', auto: !!body?.auto, max_auto: body?.max_auto,
-        metadata: _snapshotActorMetadata(actor, actor, body?.auto ? 'periodic_auto' : 'manual', '', null, ''),
-      });
-    }
-    if (pathname === '/version-panel/timeline' && method === 'GET') {
-      const provider = await _requirePwaProvider('read');
-      return _buildCloudVersionTimeline(provider, url);
-    }
-    if (pathname === '/version/restore' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      return _restoreFileVersion(provider, body?.path || '', body?.version || '', body || {});
-    }
-    if (pathname === '/version/delete' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      return _deleteFileVersion(provider, body?.path || '', body?.version || '');
-    }
-    if (pathname === '/version/undelete' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      return _undeleteFileVersion(provider, body?.path || '', body?.token || '');
-    }
-    if (/^\/cal(\/|$)/.test(pathname)) {
-      if (method === 'GET') {
-        if (pathname === '/cal/sync/status') return { enabled: false, configured: false, unsupported: true };
-        return [];
-      }
-      return _phaseUnsupported('カレンダー', 'Phase 3');
-    }
-    if (/^\/calendar-db(\/|$)/.test(pathname)) {
-      if (method === 'GET') return [];
-      return _phaseUnsupported('カレンダー', 'Phase 3');
-    }
-    if (/^\/chat\/(list|search)/.test(pathname) && method === 'GET') return [];
-    if (pathname === '/chat/load' && method === 'GET') return { messages: [], title: '', unsupported: true };
-    if (pathname === '/chat/save' && method === 'POST') return _phaseUnsupported('チャット', 'Phase 3');
-    if (pathname === '/chat/stream' && method === 'POST') return _phaseUnsupported('チャット', 'Phase 3');
-    if (/^\/collab\/(rooms|messages)/.test(pathname) && method === 'GET') return [];
-    if (/^\/collab\//.test(pathname)) return _phaseUnsupported('チャット', 'Phase 3');
-
-/* === gb-data-access-dropbox-fileops-outliner-routes.js === */
-/* Dropbox Cloud fileops continuation: /outliner/add・/outliner/rename 以降のルート（part02.js の1000行上限のため 2026-12-01 に分割。同じ関数スコープ・処理の続き）。 */
-    if (pathname === '/outliner/add' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      let parent = _normalizeFolderPath(body?.parent || '');
-      const type = String(body?.type || '');
-      if (type === 'form-app') {
-        const home = await window.MeldexDataAccess.requestJson('/home-folder', { method: 'GET' });
-        const personal = _normalizeFolderPath(home?.path || '');
-        if (!personal || home.exists === false || personal.split('/').some(part => part === '..' || part === '.'))
-          throw new Error('個人のホームを設定してください');
-        if (parent.split('/').some(part => part === '..' || part === '.')
-          || parent !== personal && !parent.startsWith(personal + '/')) parent = personal;
-      }
-      const titleHelper = window.GBPathUtils?.displayTitle;
-      const managed = ['page','board','database','calendar','scriptnote','form-app','map'].includes(type);
-      const title = managed && titleHelper ? titleHelper.validate(body?.label || '無題') : null;
-      const label = title !== null ? titleHelper.storageName(title) : _validateItemName(body?.label || '無題', 'label');
-      const shown = name => title !== null && title !== label ? title : name;
-      const titled = (text, path) => title !== null && title !== label ? titleHelper.write(text,title,path,type) : text;
-      const createText = async (path, text) => {
-        if (typeof provider.uploadBytesConditional !== 'function') {
-          throw Object.assign(new Error('新規ファイルの安全な作成を利用できません'), { status: 503, code: 'strict_cas_unavailable' });
-        }
-        const identity = window.MeldexDocumentIdentity;
-        const format = identity?.formatForPath?.(path, text);
-        const content = format ? identity.ensureDocumentId(text, format).text : text;
-        return provider.uploadBytesConditional(path, new TextEncoder().encode(content), null);
-      };
-      const blockedCreate = {
-        database: ['シート', 'Phase 4'],
-        calendar: ['カレンダー', 'Phase 3'],
-      }[type];
-      if (blockedCreate) throw new Error(_phaseUnsupported(blockedCreate[0], blockedCreate[1]).error);
-      if (type === 'folder') {
-        const labelName = await _uniqueName(provider, parent, label, '');
-        const targetPath = _joinPath(parent, labelName);
-        await _directoryHandle(provider, targetPath, true);
-        return { ok: true, node: { type: 'folder', label: shown(labelName), path: targetPath, children: [] } };
-      }
-      if (type === 'page') {
-        const labelName = await _uniqueName(provider, parent, label, '.md');
-        const targetPath = _joinPath(parent, labelName + '.md');
-        await createText(targetPath, titled(`# ${shown(labelName)}\n\n`, targetPath));
-        return { ok: true, node: { type: 'page', label: shown(labelName), path: targetPath } };
-      }
-      if (type === 'database') {
-        const labelName = await _uniqueName(provider, parent, label, '');
-        const targetPath = _joinPath(parent, labelName);
-        await _directoryHandle(provider, targetPath, true);
-        await provider.writeText(_joinPath(targetPath, labelName + '.md'), `# ${labelName}\n\n`);
-        return { ok: true, node: { type: _phase1SurfaceType('database', 'directory'), label: shown(labelName), path: targetPath } };
-      }
-      if (type === 'scriptnote') {
-        const labelName = await _uniqueName(provider, parent, label, '.mel-scenario');
-        const targetPath = _joinPath(parent, labelName + '.mel-scenario');
-        await createText(targetPath, JSON.stringify({
-          fileType: 'meldex-scriptnote',
-          schema_version: 4,
-          version: 1,
-          title: shown(labelName),
-          ...(title !== null && title !== label ? {display_title:title} : {}),
-          layoutMode: 'manga',
-          editor: { viewMode: 'horizontal', wrapMode: true, textWidth: 20, lineHeight: 1.5, letterSpacing: 0.02, fontH: '', fontV: '', colors: null },
-          scenarioTypes: [],
-          characters: [],
-          characterDb: [],
-          notes: [],
-          rows: [],
-          source: { importedFrom: '', modeName: 'マンガ縦書き' },
-        }, null, 2));
-        return { ok: true, node: { type: 'scriptnote', label: shown(labelName), path: targetPath } };
-      }
-      if (type === 'form-app') {
-        const labelName = await _uniqueName(provider, parent, label, '.mel-form');
-        const targetPath = _joinPath(parent, labelName + '.mel-form');
-        const createdSheet = await window.MeldexDataAccess.requestJson('/outliner/add', {
-          method: 'POST', headers, body: { type: 'database', parent, label: labelName + 'のシート' },
-        });
-        const sheetPath = createdSheet?.node?.path;
-        if (!sheetPath) throw new Error('シートを作成できませんでした');
-        let content = JSON.stringify({fileType:'meldex-form',schema_version:1,title:shown(labelName),sheet:{path:sheetPath},layout:null,formConfig:{mode:'entry'}},null,2);
-        content = titled(content,targetPath);
-        if (window.MeldexDocumentIdentity) content = window.MeldexDocumentIdentity.ensureDocumentId(content,'form').text;
-        let formContent = null;
-        try {
-          await window.MeldexDataAccess.requestJson('/db-metadata?path=' + encodeURIComponent(sheetPath), {
-            method: 'PUT', headers, body: { default_form_path: targetPath },
-          });
-          const saved = await window.MeldexDataAccess.requestJson('/file?path=' + encodeURIComponent(targetPath), {
-            method: 'PUT', headers, body: { content, create_only: true, ...(body?.include_form_content === true ? { include_saved_content: true } : {}) },
-          });
-          if (body?.include_form_content === true && saved?.etag && typeof saved.saved_content === 'string') {
-            formContent = { path: targetPath, content: saved.saved_content, etag: saved.etag };
-          }
-        } catch (error) {
-          // A remote write may have committed before its response was lost.
-          // Retain the sheet rather than risk deleting a form's answer data.
-          error.userMessage = 'フォームの作成を確認できませんでした。シートは「' + sheetPath + '」に残っています。';
-          throw error;
-        }
-        return {ok:true,node:{type:'form-app',label:shown(labelName),path:targetPath,companion_paths:[sheetPath]},
-          ...(formContent ? {form_content:formContent} : {})};
-      }
-      if (type === 'map') {
-        const labelName = await _uniqueName(provider, parent, label, '.mel-map');
-        const targetPath = _joinPath(parent, labelName + '.mel-map');
-        if (typeof internals._requireUnlockedPath !== 'function') throw new Error('編集ロックを確認できません');
-        await internals._requireUnlockedPath(provider, parent, { action: 'outliner-add-parent' });
-        await internals._requireUnlockedPath(provider, targetPath, { action: 'outliner-add-map' });
-        const doc = window.MeldexMapDocument.create(shown(labelName));
-        await createText(targetPath, titled(JSON.stringify(doc, null, 2), targetPath));
-        return { ok: true, node: { type: 'map', label: shown(labelName), path: targetPath } };

@@ -522,6 +522,7 @@
         warnings: scan?.warnings || [],
       };
       backgroundRetryAt = scan && !scan.complete ? Date.now() + SYNC_INTERVAL_MS : 0;
+      lastCompletedSyncAt = Date.now();
       await store().setMeta('last_sync', { at: _now(), mode: _runtimeMode(), ...result });
       await _setJob('completed', { artifacts: { failed: result.warnings.length }, ...result });
       global.dispatchEvent?.(new CustomEvent('meldex:portable-knowledge-updated', { detail: result }));
@@ -534,11 +535,16 @@
     return activeSync;
   }
 
+  const FOCUS_COOLDOWN_MS = 5 * 60 * 1000;
+  let lastCompletedSyncAt = 0;
+
   function schedule(reason = 'scheduled', delay = EDIT_DEBOUNCE_MS) {
     if (!isAvailable()) return;
+    if ((reason === 'focus' || reason === 'visible' || reason === 'periodic') && typeof document !== 'undefined' && document.hidden) return;
+    if ((reason === 'focus' || reason === 'visible') && lastCompletedSyncAt && (Date.now() - lastCompletedSyncAt) < FOCUS_COOLDOWN_MS) return;
     clearTimeout(scheduledTimer);
     scheduledTimer = setTimeout(() => {
-      if (document.visibilityState === 'hidden') return schedule('visible-wait', 60 * 1000);
+      if (typeof document !== 'undefined' && (document.hidden || document.visibilityState === 'hidden')) return;
       // Focus/visibility/chat events must not immediately repeat a failed
       // background scan. Explicit syncNow/rebuild can still retry at once.
       if (Date.now() < backgroundRetryAt) return schedule('retry', backgroundRetryAt - Date.now());
@@ -655,17 +661,27 @@
   }
 
   global.addEventListener?.('online', () => schedule('online', 1000));
-  global.addEventListener?.('focus', () => schedule('focus', 1500));
+  global.addEventListener?.('focus', () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    schedule('focus', 1500);
+  });
   global.addEventListener?.('meldex:mode-changed', () => {
     _invalidatePublication();
+    lastCompletedSyncAt = 0;
     initialized = false;
     schedule('mode-change', 500);
   });
-  global.addEventListener?.('meldex:dropbox-auth-session-changed', _invalidatePublication);
-  document.addEventListener?.('visibilitychange', () => {
-    if (document.visibilityState === 'visible') schedule('visible', 1000);
+  global.addEventListener?.('meldex:dropbox-auth-session-changed', () => {
+    lastCompletedSyncAt = 0;
+    _invalidatePublication();
   });
-  setInterval(() => schedule('periodic', 0), SYNC_INTERVAL_MS);
+  document.addEventListener?.('visibilitychange', () => {
+    if (!document.hidden && document.visibilityState === 'visible') schedule('visible', 1000);
+  });
+  setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    schedule('periodic', 0);
+  }, SYNC_INTERVAL_MS);
 
   global.MeldexPortableKnowledge = Object.freeze({
     beginForegroundWork,

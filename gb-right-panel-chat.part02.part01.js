@@ -543,7 +543,7 @@ async function openFileChat(targetPath) {
             if (!restoreStillCurrent()) return false;
             // 一致するセッションを復元
             _chatState.messages = _ensureChatMessageIds(data.messages);
-            _chatState.sessionId = item.name.replace('.md', '');
+            _chatState.sessionId = item.name.replace(/\.(?:mel-chat|md)$/i, '');
             _chatState.historySourceFolder = historyContext.sourceFolder;
             _chatState.targetPath = targetPath;
             _chatState.lastImplicitTargetPath = '';
@@ -826,7 +826,7 @@ async function openSavedChat(path, anchor = '', sourceFolder) {
         if (parsed && typeof parsed === 'object') {
           // 該当 savedPath と一致する場合のみクリア（他チャットを誤って消さない）
           const legacySaved = '_chat/llm/' + _chatFilenameFromPath(path);
-          const targetSaved = _chatSavedPathForSession(_chatFilenameFromPath(path).replace(/\.md$/i, ''));
+          const targetSaved = _chatSavedPathForSession(_chatFilenameFromPath(path).replace(/\.(?:mel-chat|md)$/i, ''));
           const matchesMissingPath = value => value === path || value === targetSaved || value === legacySaved;
           let changed = false;
           if (matchesMissingPath(parsed.savedPath)) {
@@ -861,7 +861,7 @@ async function openSavedChat(path, anchor = '', sourceFolder) {
   if (!restoreStillCurrent()) return false;
   _chatState.messages = _ensureChatMessageIds(data.messages || []);
   // セッションIDをファイル名から復元
-  const fname = _chatFilenameFromPath(path).replace(/\.md$/i, '');
+  const fname = _chatFilenameFromPath(path).replace(/\.(?:mel-chat|md)$/i, '');
   _chatState.sessionId = fname;
   _chatState.historySourceFolder = legacySource ? explicitSourceFolder : historyContext.sourceFolder;
   _chatState.targetPath = data.frontmatter?.targetPath || '';

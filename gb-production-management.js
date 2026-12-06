@@ -13,7 +13,6 @@ __loadSplitScript('gb-production-management.js', [
   'gb-production-management-cloud-workspace.js',
   'gb-production-management-cloud-task-generation.js',
   'gb-production-management-cloud-entries.js',
-  'gb-production-management-cloud-legacy-migration.js',
   'gb-production-management-cloud-task-write.js',
   'gb-production-management-cloud-entry-format.js',
   'gb-production-management.part02.js',

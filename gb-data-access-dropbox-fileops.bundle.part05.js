@@ -1,3 +1,192 @@
+    && !text.endsWith('更新前') && !text.endsWith('作成前') && !text.endsWith('通常保存前');
+}
+
+function _stableHistoryContent(content) {
+  if (content == null) return '';
+  if (typeof content === 'string') return content;
+  const canonicalize = value => {
+    if (value === null) return 'null';
+    if (Array.isArray(value)) return `[${value.map(canonicalize).join(',')}]`;
+    if (typeof value === 'object') {
+      return `{${Object.keys(value).sort().map(key =>
+        `${JSON.stringify(key)}:${canonicalize(value[key])}`).join(',')}}`;
+    }
+    return JSON.stringify(value);
+  };
+  return canonicalize(content);
+}
+
+function _contentHistoryHash(content) {
+  return `fnv64:${_fnvFileId(_stableHistoryContent(content))}`;
+}
+
+function _historyFileKind(path, content) {
+  const name = _basename(_normalizeFolderPath(path)).toLowerCase();
+  const text = String(content || '').slice(0, 4000).toLowerCase();
+  if (name.endsWith('.mel-scenario') || name.endsWith('.scriptnote.json')) return 'scenario';
+  if (name.endsWith('.mel-board') || name.endsWith('.board.json')) return 'board';
+  if (name.endsWith('.mel-form')) return 'form';
+  if (name.endsWith('.mel-map')) return 'map';
+  if (name.endsWith('.mel-sheet')) return 'sheet';
+  if (name.endsWith('.md')) {
+    if (text.includes('type: settings-entry')) return 'settings-entry';
+    if (text.includes('type: calendar-event')) return 'calendar-event';
+    if (text.includes('type: board')) return 'board';
+    return 'note';
+  }
+  const ext = _splitNameAndExt(name).ext.replace(/^\./, '');
+  return ext || 'file';
+}
+
+function _historyDiffSummary(before, after) {
+  const previous = _stableHistoryContent(before);
+  const current = _stableHistoryContent(after);
+  if (previous === current) return '';
+  const beforeLines = previous.split(/\r?\n/).length;
+  const afterLines = current.split(/\r?\n/).length;
+  const preview = current.replace(/\s+/g, ' ').trim().slice(0, 200);
+  const delta = afterLines - beforeLines;
+  return `行数 ${beforeLines} → ${afterLines} (${delta >= 0 ? '+' : ''}${delta})${preview ? ': ' + preview : ''}`;
+}
+
+function _isEditStableKey(value) {
+  const raw = String(value || '').trim();
+  return /^id:[A-Za-z0-9_-]+$/.test(raw)
+    || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw);
+}
+
+function _normalizeEditSubjectKey(subjectOrPath) {
+  const raw = String(subjectOrPath || '').trim();
+  return _isEditStableKey(raw) ? raw : _normalizeFolderPath(raw);
+}
+
+function _editDocumentId(subjectOrPath, eventId) {
+  return `edit-${_fnvFileId(_normalizeEditSubjectKey(subjectOrPath))}-${_fnvFileId(eventId)}`;
+}
+
+function _extractEditStableDocumentId(path, content) {
+  if (typeof content !== 'string' || !content) return '';
+  const identity = typeof window !== 'undefined' ? window.MeldexDocumentIdentity : null;
+  if (!identity || typeof identity.formatForPath !== 'function' || typeof identity.readDocumentId !== 'function') return '';
+  try {
+    const format = identity.formatForPath(path, content);
+    return format ? String(identity.readDocumentId(content, format) || '').trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+function _cachedEditProviderId(provider, normalizedPath) {
+  if (!provider || !normalizedPath) return '';
+  if (provider._metaCache instanceof Map) {
+    const direct = provider._metaCache.get(normalizedPath);
+    if (direct?.id) return String(direct.id).trim();
+    if (typeof provider._dropboxLocation === 'function') {
+      try {
+        const targetLoc = provider._dropboxLocation(normalizedPath);
+        for (const [k, meta] of provider._metaCache.entries()) {
+          if (!meta?.id) continue;
+          const loc = provider._dropboxLocation(k);
+          if (loc.namespaceKind === targetLoc.namespaceKind
+              && String(loc.path || '').toLowerCase() === String(targetLoc.path || '').toLowerCase()) {
+            return String(meta.id).trim();
+          }
+        }
+      } catch {}
+    }
+  }
+  if (provider._idPathIndex instanceof Map) {
+    for (const [pid, mappedPath] of provider._idPathIndex.entries()) {
+      if (_normalizeFolderPath(mappedPath) === normalizedPath) return String(pid).trim();
+    }
+  }
+  return '';
+}
+
+function _matchesSharedEditSubject(payload, normalizedPath, recursive, targetProviderId, targetStableDocId) {
+  if (payload?.object_type !== 'edit-record') return false;
+  const currentPath = _normalizeFolderPath(payload.original_relative_path || '');
+  if (recursive) {
+    return currentPath === normalizedPath || currentPath.startsWith(normalizedPath + '/');
+  }
+  const recProviderId = String(payload.target_provider_id || '').trim();
+  const recStableId = String(payload.stable_document_id || '').trim();
+  if (targetProviderId && recProviderId === targetProviderId) return true;
+  if (targetStableDocId && recStableId === targetStableDocId) return true;
+  if (recProviderId && targetProviderId && recProviderId !== targetProviderId) return false;
+  if (recStableId && targetStableDocId && recStableId !== targetStableDocId) return false;
+  if (!recProviderId && !recStableId) return currentPath === normalizedPath;
+  return !targetProviderId && !targetStableDocId && currentPath === normalizedPath;
+}
+
+function _isSharedHistoryOwner() {
+  let role = '';
+  try { role = String(window.MeldexKnowledgeCloudStore?.role?.() || '').toLowerCase(); } catch {}
+  let workspace = null;
+  try { workspace = window.MeldexRuntimeAdapter?.getWorkspaceState?.() || null; } catch {}
+  const workspaceRole = String(workspace?.access?.role || workspace?.role || workspace?.access || '').toLowerCase();
+  return role === 'owner' || workspace?.isOwner === true || workspaceRole === 'owner';
+}
+
+async function _protectSharedEditRevision(provider, adapter, record) {
+  const signature = window.MeldexKnowledgeSignature;
+  if (!signature || !record?.documentId) return { ok: false, skipped: true };
+  const actor = record.payload || {};
+  if (_isSharedHistoryOwner()) {
+    return signature.signRecord?.(provider, SHARED_EDIT_SIGNATURE_SCOPE, record, {
+      managementAdapter: adapter,
+      signer: String(actor.user || ''),
+      createKey: true,
+    });
+  }
+  return signature.markRecordPending?.(provider, SHARED_EDIT_SIGNATURE_SCOPE, record, {
+    managementAdapter: adapter,
+    requestedBy: String(actor.user || ''),
+  });
+}
+
+async function _markSharedEditMutationPending(provider, adapter, record) {
+  const signature = window.MeldexKnowledgeSignature;
+  if (!signature?.markRecordPending || !record?.documentId) return;
+  await signature.markRecordPending(provider, SHARED_EDIT_SIGNATURE_SCOPE, record, {
+    managementAdapter: adapter,
+    requestedBy: String(record?.payload?.user || ''),
+  });
+}
+
+async function _editRecordIntegrity(provider, adapter, record) {
+  const signature = window.MeldexKnowledgeSignature;
+  if (!signature?.verifyRecord) {
+    return Number(record?.payload?.integrity_schema_version || 0) >= 1
+      ? { ok: false, status: 'pending-owner-signature' }
+      : { ok: false, status: 'legacy-unsigned' };
+  }
+  if (Number(record?.payload?.integrity_schema_version || 0) < 1) {
+    return { ok: false, status: 'legacy-unsigned', reason: 'legacy-unsigned' };
+  }
+  if (!_isSharedHistoryOwner()) {
+    const saved = await signature.readRecordSignature?.(
+      provider, SHARED_EDIT_SIGNATURE_SCOPE, record.documentId, { managementAdapter: adapter },
+    );
+    return saved?.hmac
+      ? { ok: false, status: 'owner-verification-required', reason: 'owner-key-not-distributed' }
+      : { ok: false, status: 'pending-owner-signature', reason: 'pending-owner-signature' };
+  }
+  let result = await signature.verifyRecord(provider, SHARED_EDIT_SIGNATURE_SCOPE, record, {
+    managementAdapter: adapter,
+  });
+  if (result?.status === 'pending-owner-signature' && _isSharedHistoryOwner()) {
+    const signed = await signature.signRecord(provider, SHARED_EDIT_SIGNATURE_SCOPE, record, {
+      managementAdapter: adapter,
+      signer: String(record?.payload?.user || ''),
+      createKey: true,
+    }).catch(() => null);
+    if (signed?.ok) {
+      result = await signature.verifyRecord(provider, SHARED_EDIT_SIGNATURE_SCOPE, record, {
+        managementAdapter: adapter,
+      });
+    }
+  }
   return result || { ok: false, status: 'pending-owner-signature' };
 }
 
@@ -26,14 +215,41 @@ async function _listSharedEditRecords(provider, path, recursive, options = {}) {
   await _awaitPendingEditFinalizations(options.skipIntegrity && !recursive ? {provider, path:normalized} : undefined);
   const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
   const adapter = await _managementAdapterForProvider(provider, kind, normalized);
-  const records = options.records || await adapter.listDocuments(kind,
-    options.documentIdPrefix ? { documentIdPrefix: options.documentIdPrefix } : undefined);
+  const targetProviderId = String(
+    options.targetProviderId || options.providerId
+    || (typeof _cachedEditProviderId === 'function' ? _cachedEditProviderId(provider, normalized) : '')
+    || '',
+  ).trim();
+  const targetStableDocId = String(options.stableDocumentId || '').trim();
+  let records = options.records;
+  if (!records) {
+    const prefixes = Array.isArray(options.documentIdPrefixes) && options.documentIdPrefixes.length
+      ? [...new Set(options.documentIdPrefixes.filter(Boolean))]
+      : (options.documentIdPrefix ? [options.documentIdPrefix] : null);
+    if (prefixes && prefixes.length === 1) {
+      records = await adapter.listDocuments(kind, { documentIdPrefix: prefixes[0] });
+    } else if (prefixes && prefixes.length > 1) {
+      const batches = await Promise.all(prefixes.map(prefix => adapter.listDocuments(kind, { documentIdPrefix: prefix })));
+      const byId = new Map();
+      for (const batch of batches) {
+        for (const row of batch || []) {
+          if (row?.documentId && !byId.has(row.documentId)) byId.set(row.documentId, row);
+        }
+      }
+      records = [...byId.values()];
+    } else {
+      records = await adapter.listDocuments(kind);
+    }
+  }
   const visible = records.filter(row => {
     const payload = row?.payload || {};
+    if (!payload.committed || payload.aborted) return false;
+    if (typeof _matchesSharedEditSubject === 'function') {
+      return _matchesSharedEditSubject(payload, normalized, recursive, targetProviderId, targetStableDocId);
+    }
     const currentPath = _normalizeFolderPath(payload.original_relative_path || '');
     return payload.object_type === 'edit-record'
-      && (currentPath === normalized || (recursive && currentPath.startsWith(normalized + '/')))
-      && payload.committed && !payload.aborted;
+      && (currentPath === normalized || (recursive && currentPath.startsWith(normalized + '/')));
   }).sort((a, b) => String(b.payload?.committed_at || b.payload?.timestamp || '')
     .localeCompare(String(a.payload?.committed_at || a.payload?.timestamp || '')));
   // 保存の前処理は「直前の編集者」を知るために最新1件の内容を見るだけで、署名の検証結果は
@@ -72,8 +288,16 @@ const _verifiedIntegrityMemo = new Map();
 // ダウンロードし、スマホのクイックメモ送信が終わらなかった（2026-11-26）。
 // 移動で付け替えた記録は元の名前のままなので、ここでは読まない（直前の編集者の判定と
 // 未確定の記録の回収が、移動後の最初の1回だけ効かない。内容は失われない）。
-function _editRecordPrefix(path) {
-  return `edit-${_fnvFileId(_normalizeFolderPath(path))}-`;
+function _editRecordPrefix(subjectOrPath) {
+  const key = typeof _normalizeEditSubjectKey === 'function'
+    ? _normalizeEditSubjectKey(subjectOrPath)
+    : _normalizeFolderPath(subjectOrPath);
+  return `edit-${_fnvFileId(key)}-`;
+}
+
+function _editRecordPrefixesForTarget(normalized, providerId, stableDocId) {
+  const subjects = [providerId, stableDocId, normalized].map(v => String(v || '').trim()).filter(Boolean);
+  return [...new Set(subjects.map(s => _editRecordPrefix(s)))];
 }
 
 async function _reconcileCloudEditIntents(provider, path, currentContent, options = {}) {
@@ -81,14 +305,44 @@ async function _reconcileCloudEditIntents(provider, path, currentContent, option
   await _awaitPendingEditFinalizations(options.includeAllRecords ? undefined : {provider, path:normalized});
   const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
   const adapter = await _managementAdapterForProvider(provider, kind, normalized);
-  const records = await adapter.listDocuments(kind, options.includeAllRecords
-    ? undefined : { documentIdPrefix: _editRecordPrefix(normalized) });
+  const targetProviderId = String(
+    options.targetProviderId || options.providerId
+    || (typeof _cachedEditProviderId === 'function' ? _cachedEditProviderId(provider, normalized) : '')
+    || '',
+  ).trim();
+  const targetStableDocId = String(
+    options.stableDocumentId
+    || (typeof _extractEditStableDocumentId === 'function' ? _extractEditStableDocumentId(normalized, currentContent) : '')
+    || '',
+  ).trim();
+  let records;
+  if (options.includeAllRecords) {
+    records = await adapter.listDocuments(kind);
+  } else {
+    const prefixes = typeof _editRecordPrefixesForTarget === 'function'
+      ? _editRecordPrefixesForTarget(normalized, targetProviderId, targetStableDocId)
+      : [_editRecordPrefix(normalized)];
+    if (prefixes.length <= 1) {
+      records = await adapter.listDocuments(kind, { documentIdPrefix: prefixes[0] || _editRecordPrefix(normalized) });
+    } else {
+      const batches = await Promise.all(prefixes.map(prefix => adapter.listDocuments(kind, { documentIdPrefix: prefix })));
+      const byId = new Map();
+      for (const batch of batches) {
+        for (const row of batch || []) {
+          if (row?.documentId && !byId.has(row.documentId)) byId.set(row.documentId, row);
+        }
+      }
+      records = [...byId.values()];
+    }
+  }
   const currentHash = _contentHistoryHash(currentContent);
   let changed = false;
   for (const row of records) {
     const payload = row?.payload || {};
-    if (payload.object_type !== 'edit-record' || payload.original_relative_path !== normalized
-        || payload.committed || payload.aborted) continue;
+    const matchesTarget = typeof _matchesSharedEditSubject === 'function'
+      ? _matchesSharedEditSubject(payload, normalized, false, targetProviderId, targetStableDocId)
+      : (payload.object_type === 'edit-record' && _normalizeFolderPath(payload.original_relative_path || '') === normalized);
+    if (!matchesTarget || payload.committed || payload.aborted) continue;
     const intentAge = Date.now() - Date.parse(payload.timestamp || '');
     // 書こうとした内容が今の本文と一致していれば、その保存は成立している。保存直後に
     // 画面を閉じて確定が終わらなかった記録も、何日後でもここで確定する（期限切れ扱いに
@@ -119,9 +373,25 @@ async function _prepareCloudFileEdit(provider, path, currentContent, nextContent
   const normalized = _normalizeFolderPath(path);
   const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
   const adapter = await _managementAdapterForProvider(provider, kind, normalized);
-  const actorScopeKey = await _editHistoryActorScopeKey(adapter, normalized);
+  const providerId = String(
+    options.targetProviderId || options.providerId
+    || (typeof _cachedEditProviderId === 'function' ? _cachedEditProviderId(provider, normalized) : '')
+    || '',
+  ).trim();
+  const stableDocId = String(
+    options.stableDocumentId
+    || (typeof _extractEditStableDocumentId === 'function'
+      ? (_extractEditStableDocumentId(normalized, nextContent) || _extractEditStableDocumentId(normalized, currentContent))
+      : '')
+    || '',
+  ).trim();
+  const subjectKey = providerId || stableDocId || normalized;
+  const enrichedOptions = (providerId || stableDocId)
+    ? { ...options, ...(providerId ? { targetProviderId: providerId } : {}), ...(stableDocId ? { stableDocumentId: stableDocId } : {}) }
+    : options;
+  const actorScopeKey = await _editHistoryActorScopeKey(adapter, subjectKey);
   if (_stableHistoryContent(currentContent) === _stableHistoryContent(nextContent)) {
-    await _reconcileCloudEditIntents(provider, normalized, currentContent);
+    await _reconcileCloudEditIntents(provider, normalized, currentContent, enrichedOptions);
     return { adapter, kind, skipped: true, eventId: '', documentId: '', payload: null };
   }
   const actorToken = _actorIdentityToken(actor);
@@ -132,12 +402,17 @@ async function _prepareCloudFileEdit(provider, path, currentContent, nextContent
     return {
       deferredSameActor: true,
       provider, adapter, kind, actorScopeKey,
-      path: normalized, currentContent, nextContent, actor, sourceRevision, options,
+      path: normalized, currentContent, nextContent, actor, sourceRevision, options: enrichedOptions,
     };
   }
-  const reconciled = await _reconcileCloudEditIntents(provider, normalized, currentContent);
+  const prefixes = typeof _editRecordPrefixesForTarget === 'function'
+    ? _editRecordPrefixesForTarget(normalized, providerId, stableDocId)
+    : [_editRecordPrefix(normalized)];
+  const reconciled = await _reconcileCloudEditIntents(provider, normalized, currentContent, enrichedOptions);
   const latest = (await _listSharedEditRecords(provider, normalized, false, {
-    skipIntegrity: true, records: reconciled.records, documentIdPrefix: _editRecordPrefix(normalized),
+    skipIntegrity: true, records: reconciled.records,
+    documentIdPrefixes: prefixes, documentIdPrefix: prefixes[0],
+    targetProviderId: providerId, stableDocumentId: stableDocId,
   }))[0]?.payload || {};
   const previous = latest.actor_id ? latest : actor;
   const transition = !!(latest.actor_id && actor.actor_id && latest.actor_id !== actor.actor_id);
@@ -146,13 +421,15 @@ async function _prepareCloudFileEdit(provider, path, currentContent, nextContent
     return {
       deferredSameActor: true,
       provider, adapter, kind, actorScopeKey,
-      path: normalized, currentContent, nextContent, actor, sourceRevision, options,
+      path: normalized, currentContent, nextContent, actor, sourceRevision, options: enrichedOptions,
     };
   }
   const eventId = `edit-${_versionTimestamp()}-${_randomId('e').slice(-8)}`;
-  const documentId = _editDocumentId(normalized, eventId);
+  const documentId = _editDocumentId(subjectKey, eventId);
   const payload = {
     object_type: 'edit-record', original_relative_path: normalized, event_id: eventId,
+    ...(providerId ? { target_provider_id: providerId } : {}),
+    ...(stableDocId ? { stable_document_id: stableDocId } : {}),
     timestamp: _nowIso(), ...actor, action: exists ? 'update_body' : 'create_file',
     file_kind: String(options.fileKind || _historyFileKind(normalized, nextContent)),
     entity_name: _splitNameAndExt(_basename(normalized)).stem,
@@ -270,10 +547,25 @@ async function _editHistorySaveAccountOpts() {
 async function _writeCommittedSameActorEditRecord(item) {
   const { provider, adapter, kind, path: normalized, currentContent, nextContent, actor, sourceRevision, committedRevision, options = {} } = item;
   if (_stableHistoryContent(currentContent) === _stableHistoryContent(nextContent)) return false;
+  const providerId = String(
+    options.targetProviderId || options.providerId
+    || (typeof _cachedEditProviderId === 'function' ? _cachedEditProviderId(provider, normalized) : '')
+    || '',
+  ).trim();
+  const stableDocId = String(
+    options.stableDocumentId
+    || (typeof _extractEditStableDocumentId === 'function'
+      ? (_extractEditStableDocumentId(normalized, nextContent) || _extractEditStableDocumentId(normalized, currentContent))
+      : '')
+    || '',
+  ).trim();
+  const subjectKey = providerId || stableDocId || normalized;
   const eventId = `edit-${_versionTimestamp()}-${_randomId('e').slice(-8)}`;
-  const documentId = _editDocumentId(normalized, eventId);
+  const documentId = _editDocumentId(subjectKey, eventId);
   const payload = {
     object_type: 'edit-record', original_relative_path: normalized, event_id: eventId,
+    ...(providerId ? { target_provider_id: providerId } : {}),
+    ...(stableDocId ? { stable_document_id: stableDocId } : {}),
     timestamp: _nowIso(), ...actor, action: 'update_body',
     file_kind: String(options.fileKind || _historyFileKind(normalized, nextContent)),
     entity_name: _splitNameAndExt(_basename(normalized)).stem,
@@ -606,295 +898,3 @@ async function _relocateVersionHistory(provider, oldPath, newPath, isFolder, { p
 async function _relocateMovedVersionHistory(provider, moves) {
   if (!moves.length) return;
   await _awaitPendingEditFinalizations({ provider, moves: moves.map(({ mapping }) => mapping) });
-  const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
-  const auth = window.MeldexDropboxAuth;
-  const currentAccountId = async () => (await auth?.getCurrentAccount?.(false))?.account_id || '';
-  const accountId = window.MeldexRuntimeAdapter?.isBrowserMode?.() ? '' : await currentAccountId();
-  const groups = new Map();
-  for (const { mapping, warnings, value } of moves) {
-    await _runPostMutationStep(warnings, 'version-history', async () => {
-      const adapter = await _managementAdapterForProvider(provider, kind, mapping.oldPath);
-      const scope = await adapter.describe?.();
-      if (scope?.environment?.startsWith('dropbox') && !accountId) {
-        throw new Error('版履歴のDropboxアカウントを確認できません');
-      }
-      const key = scope?.boundary && scope.management_root && scope.namespace_kind
-        ? JSON.stringify([scope.environment, scope.boundary, scope.management_root, scope.namespace_kind])
-        : adapter;
-      if (!groups.has(key)) groups.set(key, { adapter, moves: [] });
-      groups.get(key).moves.push({ mapping, warnings, value });
-    });
-  }
-  for (const { adapter, moves: group } of groups.values()) {
-    const groupWarnings = [];
-    await _runPostMutationStep(groupWarnings, 'version-history', async () => {
-      if (accountId && await currentAccountId() !== accountId) {
-        throw new Error('版履歴の確認中にDropboxアカウントが変わりました');
-      }
-      const scope = await adapter.describe?.();
-      const scopeKey = _relocationVersionScopeKey(scope, accountId);
-      const records = await _relocationVersionCandidates(adapter, kind, scopeKey, accountId,
-        current => group.some(({ mapping }) => current === mapping.oldPath
-          || (mapping.isFolder && current.startsWith(mapping.oldPath + '/'))));
-      const legacyIdentityChecks = new Map();
-      for (const record of records || await adapter.listDocuments(kind)) {
-        const payload = record?.payload || {};
-        const current = _normalizeFolderPath(payload.original_relative_path || '');
-        let next = current;
-        const affected = [];
-        for (const { mapping, warnings, value } of group) {
-          const { oldPath, newPath, isFolder } = mapping;
-          if (next !== oldPath && !(isFolder && next.startsWith(oldPath + '/'))) continue;
-          if (!isFolder && !await _canRelocateFileVersion(provider, payload, oldPath, value?.provider_id, legacyIdentityChecks)) continue;
-          next = newPath + next.slice(oldPath.length);
-          affected.push(warnings);
-        }
-        if (next === current) continue;
-        _relocationPathProjection.delete(scopeKey + '\0' + record.documentId);
-        const saveWarnings = [];
-        await _runPostMutationStep(saveWarnings, 'version-history', async () => {
-          const saved = await adapter.save(
-            kind, record.documentId, { ...payload, original_relative_path: next },
-            { expectedRevision: record.revision, ...(accountId ? { expectedAccountId: accountId } : {}) },
-          );
-          if (scopeKey && saved?.revision) {
-            _rememberRelocationPath(scopeKey + '\0' + record.documentId, String(saved.revision), next);
-          }
-        });
-        for (const warnings of affected) warnings.push(...saveWarnings);
-      }
-    });
-    for (const { warnings } of group) warnings.push(...groupWarnings);
-  }
-}
-
-async function _canRelocateFileVersion(provider, payload, oldPath, providerId, checks) {
-  if (!providerId) return true;
-  if (payload.target_provider_id) return payload.target_provider_id === providerId;
-  const key = JSON.stringify([oldPath, providerId]);
-  if (!checks.has(key)) checks.set(key, _legacyVersionPathIsReused(provider, oldPath, providerId));
-  return !(await checks.get(key));
-}
-
-const _relocationPathProjection = new Map();
-const _relocationProjectionLoads = new Map();
-const _relocationHeaderSnapshots = new Map();
-const _relocationHeaderFlights = new Map();
-window.addEventListener?.('meldex:dropbox-auth-session-changed', () => {
-  _relocationPathProjection.clear();
-  _relocationProjectionLoads.clear();
-  _relocationHeaderSnapshots.clear();
-  _relocationHeaderFlights.clear();
-});
-
-function _relocationVersionScopeKey(scope, accountId) {
-  const parts = [accountId, scope?.environment, scope?.boundary, scope?.management_root, scope?.namespace_kind];
-  return parts.every(Boolean) ? JSON.stringify(parts) : '';
-}
-
-function _rememberRelocationPath(key, revision, path) {
-  _relocationPathProjection.set(key, { revision, path });
-  if (_relocationPathProjection.size > 100000) {
-    _relocationPathProjection.delete(_relocationPathProjection.keys().next().value);
-  }
-}
-
-async function _loadRelocationPaths(scopeKey, accountId) {
-  const storage = window.MeldexSystemStorageDropbox;
-  if (!storage?.readVersionPathProjection) return;
-  let load = _relocationProjectionLoads.get(scopeKey);
-  if (!load) {
-    load = (async () => {
-      const entries = await storage.readVersionPathProjection(scopeKey, accountId);
-      for (const [id, revision, path] of entries || []) {
-        const key = scopeKey + '\0' + id;
-        if (!_relocationPathProjection.has(key)) _rememberRelocationPath(key, revision, path);
-      }
-    })().catch(() => {});
-    if (_relocationProjectionLoads.size >= 8) {
-      _relocationProjectionLoads.delete(_relocationProjectionLoads.keys().next().value);
-    }
-    _relocationProjectionLoads.set(scopeKey, load);
-  }
-  await load;
-}
-
-async function _readDropboxVersionHeadersIncremental(adapter, kind, scopeKey, accountId) {
-  const auth = window.MeldexDropboxAuth;
-  const contract = window.MeldexSystemStorage;
-  if (typeof adapter?._folderFor !== 'function' || typeof auth?.apiRpc !== 'function' || !contract?.sanitizeDocumentId) {
-    return null;
-  }
-  if (scopeKey && _relocationHeaderFlights.has(scopeKey)) {
-    return _relocationHeaderFlights.get(scopeKey);
-  }
-  const run = (async () => {
-    const folder = adapter._folderFor(kind);
-    const namespaceKind = adapter.namespaceKind || 'home';
-    const applyEntries = (entriesMap, rawEntries) => {
-      for (const entry of rawEntries || []) {
-        if (!/\.json$/i.test(entry?.name || '')) continue;
-        const documentId = String(entry.name).slice(0, -5);
-        try { contract.sanitizeDocumentId(documentId); } catch { continue; }
-        if (entry['.tag'] === 'deleted') {
-          entriesMap.delete(documentId);
-        } else if (entry['.tag'] === 'file') {
-          entriesMap.set(documentId, {
-            documentId,
-            revision: String(entry.rev || ''),
-            size: Number(entry.size || 0),
-            modified: String(entry.server_modified || entry.client_modified || ''),
-          });
-        }
-      }
-    };
-    const rpcOpts = { namespaceKind, skipMissingGuard: true, ...(accountId ? { expectedAccountId: accountId } : {}) };
-    const existing = _relocationHeaderSnapshots.get(scopeKey);
-    if (existing?.cursor && existing.entriesMap instanceof Map) {
-      try {
-        const nextMap = new Map(existing.entriesMap);
-        let payload = await auth.apiRpc('files/list_folder/continue', { cursor: existing.cursor }, rpcOpts);
-        applyEntries(nextMap, payload?.entries);
-        const seen = new Set([existing.cursor]);
-        while (payload?.has_more) {
-          if (!payload.cursor || seen.has(payload.cursor)) throw new Error('broken_cursor');
-          seen.add(payload.cursor);
-          payload = await auth.apiRpc('files/list_folder/continue', { cursor: payload.cursor }, rpcOpts);
-          applyEntries(nextMap, payload?.entries);
-        }
-        if (payload?.cursor) {
-          _relocationHeaderSnapshots.set(scopeKey, { cursor: String(payload.cursor), entriesMap: nextMap });
-        }
-        return [...nextMap.values()];
-      } catch (err) {
-        _relocationHeaderSnapshots.delete(scopeKey);
-        const msg = String(err?.message || '');
-        if (Number(err?.httpStatus || err?.status) !== 409 && msg !== 'broken_cursor') throw err;
-      }
-    }
-    const freshMap = new Map();
-    let payload;
-    try {
-      payload = await auth.apiRpc('files/list_folder', {
-        path: folder, recursive: false, limit: 2000, include_deleted: true,
-      }, rpcOpts);
-    } catch (err) {
-      if (Number(err?.httpStatus || err?.status) === 409 && /^(?:path(?:_lookup)?\/)?not_found(?:\/|$)/i.test(String(err?.message || ''))) {
-        return [];
-      }
-      throw err;
-    }
-    applyEntries(freshMap, payload?.entries);
-    const seen = new Set();
-    while (payload?.has_more) {
-      if (!payload.cursor || seen.has(payload.cursor)) return null;
-      seen.add(payload.cursor);
-      payload = await auth.apiRpc('files/list_folder/continue', { cursor: payload.cursor }, rpcOpts);
-      applyEntries(freshMap, payload?.entries);
-    }
-    if (payload?.cursor) {
-      if (_relocationHeaderSnapshots.size >= 8) {
-        _relocationHeaderSnapshots.delete(_relocationHeaderSnapshots.keys().next().value);
-      }
-      _relocationHeaderSnapshots.set(scopeKey, { cursor: String(payload.cursor), entriesMap: freshMap });
-    }
-    return [...freshMap.values()];
-  })();
-  if (scopeKey) {
-    _relocationHeaderFlights.set(scopeKey, run);
-    return run.finally(() => {
-      if (_relocationHeaderFlights.get(scopeKey) === run) _relocationHeaderFlights.delete(scopeKey);
-    });
-  }
-  return run;
-}
-
-async function _relocationVersionCandidates(adapter, kind, scopeKey, accountId, matches) {
-  // Enumerate only headers. A warm projection lets us skip unchanged,
-  // unrelated bodies; unknown or revision-changed headers are hydrated once
-  // to establish the path projection. Never use document-ID prefixes: IDs are
-  // intentionally stable across moves and retain their original path hash.
-  if (!scopeKey || typeof adapter.listDocumentHeaders !== 'function' || typeof adapter.load !== 'function') return null;
-  let headers = await _readDropboxVersionHeadersIncremental(adapter, kind, scopeKey, accountId);
-  if (!headers) {
-    headers = [];
-    let cursor = '';
-    const cursors = new Set();
-    do {
-      // 移動のたびに読むので、1回で多く読む（200件ずつだと3,000件で約20回の通信になり移動が遅かった、2026-12-03）
-      const page = await adapter.listDocumentHeaders(kind, cursor ? { cursor, limit: 2000 } : { limit: 2000 });
-      if (!page || !Array.isArray(page.entries) || (!page.complete && !page.cursor)) return null;
-      headers.push(...page.entries);
-      if (page.complete) break;
-      const nextCursor = String(page.cursor);
-      if (cursors.has(nextCursor)) return null;
-      cursors.add(nextCursor);
-      cursor = nextCursor;
-    } while (true);
-  }
-  await _loadRelocationPaths(scopeKey, accountId);
-  const prefix = scopeKey + '\0';
-  let projectionChanged = false;
-  const rows = [];
-  for (let offset = 0; offset < headers.length; offset += 4) {
-    const batch = await Promise.all(headers.slice(offset, offset + 4).map(async ({ documentId, revision }) => {
-      const key = prefix + documentId;
-      const previous = _relocationPathProjection.get(key);
-      if (revision && previous?.revision === revision && !matches(previous.path)) return null;
-      const row = await adapter.load(kind, documentId, { fresh: true, expectedAccountId: accountId });
-      if (!row) {
-        projectionChanged = _relocationPathProjection.delete(key) || projectionChanged;
-        return null;
-      }
-      const path = _normalizeFolderPath(row.payload?.original_relative_path || '');
-      if (matches(path)) {
-        // This version can now be changed using CAS. Do not publish its old
-        // path in the index that another tab might read during that write.
-        projectionChanged = _relocationPathProjection.delete(key) || projectionChanged;
-        return row;
-      }
-      if (revision && row.revision === revision) {
-        _rememberRelocationPath(key, revision, path);
-        projectionChanged = true;
-      } else {
-        projectionChanged = _relocationPathProjection.delete(key) || projectionChanged;
-      }
-      return null;
-    }));
-    rows.push(...batch.filter(Boolean));
-  }
-  const storage = window.MeldexSystemStorageDropbox;
-  if (storage?.writeVersionPathProjection) {
-    const ids = new Set(headers.map(header => header.documentId));
-    const saved = [];
-    for (const [key, value] of _relocationPathProjection) {
-      if (!key.startsWith(prefix)) continue;
-      const id = key.slice(prefix.length);
-      if (ids.has(id)) saved.push([id, value.revision, value.path]);
-      else {
-        _relocationPathProjection.delete(key);
-        projectionChanged = true;
-      }
-    }
-    if (projectionChanged) {
-      await storage.writeVersionPathProjection(scopeKey, accountId, saved).catch(() => {});
-    }
-  }
-  return rows;
-}
-
-function _fileVersionName(path, options) {
-  const split = _splitNameAndExt(_basename(path));
-  const label = _safeNamePart(options?.label || '', '').replace(/^_+|_+$/g, '');
-  const prefix = options?.auto ? 'auto_' : '';
-  return `${_safeNamePart(split.stem, 'file')}_${prefix}${_versionTimestamp()}${label ? '_' + label : ''}${split.ext || '.txt'}`;
-}
-
-function _fileVersionInfoFromName(name) {
-  const stem = _splitNameAndExt(name).stem;
-  const match = /(?:^|_)(auto_)?(\d{8})T(\d{6})_(\d{3})_[A-Za-z0-9]+(?:_(.*))?$/.exec(stem);
-  if (!match) return { auto: false, label: '', created: '' };
-  const date = match[2];
-  const time = match[3];
-  return {
-    auto: !!match[1],

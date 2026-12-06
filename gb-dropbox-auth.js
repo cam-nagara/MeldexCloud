@@ -1205,7 +1205,7 @@
           && await _isMissingReadPath(path, options)) return new Map();
       let payload;
       try {
-        payload = await apiRpc('files/list_folder', { path, recursive: false, include_deleted: false }, { namespaceKind });
+        payload = await apiRpc('files/list_folder', { path, recursive: false, include_deleted: false, limit: 2000 }, { namespaceKind });
       } catch (error) {
         // Only an actual missing parent proves absence. Permission, transport
         // and authentication failures must still reach the save caller.
@@ -1257,6 +1257,36 @@
     }
     const entries = await _readFolderEntries(parent, options);
     return !entries.has(name);
+  }
+
+  async function seedReadFolderEntries(path, rawEntries, options) {
+    if (typeof path !== 'string' || !Array.isArray(rawEntries)) return false;
+    let resolvedPath = path;
+    let namespaceKind = _normalizeNamespaceKind(options?.namespaceKind);
+    try {
+      const resolved = resolveFileLocation(path, namespaceKind);
+      if (resolved && typeof resolved.path === 'string') {
+        resolvedPath = resolved.path;
+        namespaceKind = _normalizeNamespaceKind(resolved.namespaceKind);
+      }
+    } catch {}
+    const normalized = resolvedPath === '/' ? '' : resolvedPath.replace(/\/+$/, '');
+    if (rawEntries.length > 4096) return false;
+    const generation = _readFolderGeneration;
+    const key = await _readFolderKey(normalized, { namespaceKind });
+    if (generation !== _readFolderGeneration) return false;
+    const entries = new Map();
+    for (const entry of rawEntries) {
+      if (entry && entry['.tag'] !== 'deleted' && entry.name) {
+        entries.set(String(entry.name).toLowerCase(), entry);
+      }
+    }
+    _readFolderCache.delete(key);
+    while (_readFolderCache.size >= READ_FOLDER_CACHE_MAX_ENTRIES) {
+      _readFolderCache.delete(_readFolderCache.keys().next().value);
+    }
+    _readFolderCache.set(key, { entries, until: Date.now() + 30000, at: Date.now() });
+    return true;
   }
 
   async function _guardMissingRead(path, options) {
@@ -1568,6 +1598,7 @@
     // 調査用: いま送っている要求と待っている要求の数（処理が進まない時に、通信の順番待ちかを見分ける）
     queueStats: () => ({ active: _apiActive, queued: _apiQueue.length }),
     readFolderEntries: _readFolderEntries,
+    seedReadFolderEntries,
     isMissingReadPath: _isMissingReadPath,
     getCurrentAccount,
     getSpaceUsage,

@@ -41,21 +41,25 @@
   let _cloudManualReporter = null;
   let _uninstallCloudManualReporter = null;
 
-  async function _appendCloudDiagnostic(provider, channel, payload) {
+  const _diagnosticQueues = new Map();
+
+  function _diagnosticDebounceMs() {
+    const custom = Number(window.__MELDEX_DIAGNOSTIC_DEBOUNCE_MS);
+    return Number.isFinite(custom) && custom >= 0 ? custom : 2000;
+  }
+
+  async function _flushDiagnosticBatch(provider, channel, documentId, batch) {
     const resolver = window.MeldexDropboxManagementRootResolver;
     const kind = window.MeldexSystemStorage?.SystemStorageKind?.DIAGNOSTICS;
     if (!provider || !resolver?.resolveTypedAdapterForProvider || !kind) {
       throw new Error('診断データの保存先を安全に判定できません');
     }
-    const documentId = `beta-${channel}-${_today()}`;
     const adapter = await resolver.resolveTypedAdapterForProvider(provider, kind, { personalOnly: true });
     let lastError = null;
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const current = await adapter.load(kind, documentId);
-      const entries = Array.isArray(current?.payload?.entries)
-        ? current.payload.entries.slice(-999)
-        : [];
-      entries.push(payload);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const current = await adapter.load(kind, documentId, attempt > 0 ? { fresh: true } : undefined);
+      const baseEntries = Array.isArray(current?.payload?.entries) ? current.payload.entries : [];
+      const entries = baseEntries.concat(batch).slice(-1000);
       try {
         await adapter.save(kind, documentId, {
           version: 1,
@@ -64,6 +68,10 @@
           entries,
         }, {
           expectedRevision: current?.revision ?? null,
+          baseRecord: current || undefined,
+          baseRecordMissing: !current,
+          skipConflictBackup: true,
+          appendedEntries: batch,
         });
         return { ok: true, path: `diagnostics/${documentId}` };
       } catch (error) {
@@ -72,6 +80,52 @@
       }
     }
     throw lastError;
+  }
+
+  function _appendCloudDiagnostic(provider, channel, payload) {
+    const resolver = window.MeldexDropboxManagementRootResolver;
+    const kind = window.MeldexSystemStorage?.SystemStorageKind?.DIAGNOSTICS;
+    if (!provider || !resolver?.resolveTypedAdapterForProvider || !kind) {
+      return Promise.reject(new Error('診断データの保存先を安全に判定できません'));
+    }
+    const documentId = `beta-${channel}-${_today()}`;
+    let state = _diagnosticQueues.get(documentId);
+    if (!state) {
+      state = { tail: Promise.resolve(), pending: [], waiters: [], timer: null, provider, channel };
+      _diagnosticQueues.set(documentId, state);
+    }
+    state.provider = provider;
+    state.channel = channel;
+    return new Promise((resolve, reject) => {
+      state.pending.push(payload);
+      state.waiters.push({ resolve, reject });
+      if (state.timer !== null) return;
+      const delay = _diagnosticDebounceMs();
+      const trigger = () => {
+        state.timer = null;
+        const batch = state.pending.splice(0);
+        const waiters = state.waiters.splice(0);
+        const activeProvider = state.provider;
+        const activeChannel = state.channel;
+        state.tail = state.tail.catch(() => {}).then(async () => {
+          if (!batch.length) return { ok: true, path: `diagnostics/${documentId}` };
+          return _flushDiagnosticBatch(activeProvider, activeChannel, documentId, batch);
+        }).then(
+          result => { waiters.forEach(w => w.resolve(result)); return result; },
+          error => { waiters.forEach(w => w.reject(error)); },
+        ).finally(() => {
+          if (!state.pending.length && state.timer === null && _diagnosticQueues.get(documentId) === state) {
+            _diagnosticQueues.delete(documentId);
+          }
+        });
+      };
+      if (delay > 0 && typeof setTimeout === 'function') {
+        state.timer = setTimeout(trigger, delay);
+      } else {
+        state.timer = 0;
+        Promise.resolve().then(trigger);
+      }
+    });
   }
 
   function _safeGet(key) {

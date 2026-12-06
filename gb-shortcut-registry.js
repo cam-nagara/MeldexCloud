@@ -767,19 +767,30 @@
     applyFilter(container);
   }
 
+  const FOCUS_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
+  let _lastAutoSyncAt = 0;
+
   function _startSync() {
     _migrateLegacyOnce();
     if (global.MeldexStandaloneNative) return;
-    global.addEventListener?.('focus', () => { syncNow(); });
-    global.addEventListener?.('online', () => { syncNow(); });
+    global.addEventListener?.('focus', () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (_lastAutoSyncAt && (Date.now() - _lastAutoSyncAt) < FOCUS_SYNC_COOLDOWN_MS) return;
+      _lastAutoSyncAt = Date.now();
+      syncNow();
+    });
+    global.addEventListener?.('online', () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      _lastAutoSyncAt = Date.now();
+      syncNow();
+    });
     global.addEventListener?.('storage', event => {
       if (event.key === STORAGE_KEY && !_applyingSyncedBindings) {
         _refreshOpenSettings();
         scheduleSyncPush();
       }
     });
-    const periodicSync = global.setInterval?.(() => { syncNow(); }, 60000);
-    periodicSync?.unref?.();
+    _lastAutoSyncAt = Date.now();
     syncNow();
   }
 

@@ -124,16 +124,15 @@
   }
 
   function _messageMarkdown(roomPath, from, text, timestamp) {
-    return [
-      '---',
-      'type: chat-message',
-      'from: ' + _jsonString(from),
-      'timestamp: ' + _jsonString(timestamp),
-      'room: ' + _jsonString(roomPath),
-      '---',
-      '',
-      String(text || ''),
-    ].join('\n');
+    return JSON.stringify({
+      fileType: 'meldex-chat',
+      schema_version: 1,
+      type: 'chat-message',
+      from: String(from == null ? '' : from),
+      timestamp: String(timestamp == null ? '' : timestamp),
+      room: String(roomPath == null ? '' : roomPath),
+      text: String(text || ''),
+    }, null, 2) + '\n';
   }
 
   function _randomHex(size) {
@@ -152,7 +151,7 @@
       + pad(date.getHours())
       + pad(date.getMinutes())
       + pad(date.getSeconds())
-      + '_' + _randomHex(4) + '.md';
+      + '_' + _randomHex(4) + '.mel-chat';
   }
 
   function _requestId(date) {

@@ -56,23 +56,17 @@
   }
 
   function _parseMessage(raw, fallbackId, fallbackRoom) {
-    const text = String(raw || '');
-    const match = text.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
-    const frontmatter = {};
-    let body = text;
-    if (match) {
-      body = text.slice(match[0].length);
-      match[1].split(/\r?\n/).forEach((line) => {
-        const m = line.match(/^([^:#]+):\s*(.*)$/);
-        if (m) frontmatter[m[1].trim()] = _frontmatterValue(m[2]);
-      });
+    const text = String(raw || '').replace(/^\uFEFF/, '').trim();
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('不正なチャットメッセージ形式です');
     }
     return {
       id: fallbackId,
-      from: frontmatter.from || 'anonymous',
-      timestamp: _timestampText(frontmatter.timestamp),
-      room: frontmatter.room || fallbackRoom || '',
-      text: body.trim(),
+      from: parsed.from || 'anonymous',
+      timestamp: _timestampText(parsed.timestamp),
+      room: parsed.room || fallbackRoom || '',
+      text: String(parsed.text ?? parsed.body ?? '').trim(),
     };
   }
 
@@ -218,13 +212,13 @@
     const sourceFolder = arguments.length >= 4 ? arguments[3] : '';
     const filePath = _joinPath(_roomDir(roomPath, sourceFolder), entry.name);
     const raw = await provider.readText(filePath);
-    return _parseMessage(raw, String(entry.name || '').replace(/\.md$/i, ''), roomPath);
+    return _parseMessage(raw, String(entry.name || '').replace(/\.mel-chat$/i, ''), roomPath);
   }
 
   async function _roomSummary(provider, roomPath, sourceFolder) {
     const meta = _roomMeta(roomPath);
     const entries = (await _listEntries(provider, _roomDir(meta.path, sourceFolder)))
-      .filter(entry => entry?.handle?.kind === 'file' && /\.md$/i.test(entry.name || ''))
+      .filter(entry => entry?.handle?.kind === 'file' && /\.mel-chat$/i.test(entry.name || ''))
       .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
     let last = null;
     if (entries.length) {
@@ -253,7 +247,7 @@
     async function walk(path, rel) {
       const entries = await _listEntries(provider, path);
       const dirs = entries.filter(entry => entry?.handle?.kind === 'directory' && !_isHiddenRoomEntry(entry));
-      const hasMessages = entries.some(entry => entry?.handle?.kind === 'file' && /\.md$/i.test(entry.name || ''));
+      const hasMessages = entries.some(entry => entry?.handle?.kind === 'file' && /\.mel-chat$/i.test(entry.name || ''));
       if (rel && (hasMessages || dirs.length === 0)) paths.push('file/' + rel);
       for (const dir of dirs) await walk(_joinPath(path, dir.name), rel ? rel + '/' + dir.name : dir.name);
     }
@@ -305,16 +299,15 @@
   }
 
   function _messageMarkdown(roomPath, from, text, timestamp) {
-    return [
-      '---',
-      'type: chat-message',
-      'from: ' + _jsonString(from),
-      'timestamp: ' + _jsonString(timestamp),
-      'room: ' + _jsonString(roomPath),
-      '---',
-      '',
-      String(text || ''),
-    ].join('\n');
+    return JSON.stringify({
+      fileType: 'meldex-chat',
+      schema_version: 1,
+      type: 'chat-message',
+      from: String(from == null ? '' : from),
+      timestamp: String(timestamp == null ? '' : timestamp),
+      room: String(roomPath == null ? '' : roomPath),
+      text: String(text || ''),
+    }, null, 2) + '\n';
   }
 
   function _messageFileName(date) {
@@ -330,7 +323,7 @@
     if (window.crypto?.getRandomValues) window.crypto.getRandomValues(bytes);
     else bytes.forEach((_, index) => { bytes[index] = Math.floor(Math.random() * 256); });
     const suffix = Array.from(bytes).map(byte => byte.toString(16).padStart(2, '0')).join('');
-    return stamp + '_' + suffix + '.md';
+    return stamp + '_' + suffix + '.mel-chat';
   }
 
   handlers.push(async function _dropboxCollabHandler({ method, body, url, pathname }) {
@@ -420,13 +413,15 @@
       const messageId = String(body?.message_id || url.searchParams.get('message_id') || '');
       const voter = String(body?.voter || url.searchParams.get('voter') || '');
       if (!/^[A-Za-z0-9_-]{1,120}$/.test(messageId) || (method === 'POST' || voter) && !polls.safeId.test(voter)) throw new Error('回答が不正です');
-      const poll = polls.extract(await provider.readText(_joinPath(_roomDir(roomPath, sourceFolder), messageId + '.md')));
+      const rawPollMessage = await provider.readText(_joinPath(_roomDir(roomPath, sourceFolder), messageId + '.mel-chat'));
+      const parsedPollMessage = _parseMessage(rawPollMessage, messageId, roomPath);
+      const poll = polls.extract(parsedPollMessage.text);
       const directory = _joinPath(_roomDir(roomPath, sourceFolder), '_polls', messageId);
       if (method === 'POST') {
         const choice = body?.choice;
         if (!Number.isInteger(choice) || choice < 0 || choice >= poll.options.length) throw new Error('回答が不正です');
         if (typeof provider.uploadBytesConditional !== 'function') throw new Error('この保存先は重複投票を安全に防げません');
-        const filePath = _joinPath(directory, voter + '.md');
+        const filePath = _joinPath(directory, voter + '.mel-chat');
         if (typeof internals._requireUnlockedPath !== 'function') throw new Error('編集ロックを確認できません');
         await internals._requireUnlockedPath(provider, directory, { action: 'chat-poll-vote' });
         await internals._requireUnlockedPath(provider, filePath, { action: 'chat-poll-vote' });
@@ -445,8 +440,8 @@
       if (await _pathExists(provider, directory)) {
         const entries = await _listDirectoryEntries(provider, directory);
         for (const entry of entries) {
-          const token = String(entry.name || '').replace(/\.md$/, '');
-          if (polls.safeId.test(token) && /\.md$/.test(entry.name)) ballots.push([token, JSON.parse(await provider.readText(_joinPath(directory, entry.name)))]);
+          const token = String(entry.name || '').replace(/\.mel-chat$/, '');
+          if (polls.safeId.test(token) && /\.mel-chat$/.test(entry.name)) ballots.push([token, JSON.parse(await provider.readText(_joinPath(directory, entry.name)))]);
         }
       }
       return polls.result(poll, ballots, voter);
@@ -458,7 +453,7 @@
       const sinceMs = _timestampMillis(since);
       const limit = Math.max(1, Math.min(500, Number(url.searchParams.get('limit') || 50) || 50));
       const entries = (await _listEntries(provider, _roomDir(roomPath, sourceFolder)))
-        .filter(entry => entry?.handle?.kind === 'file' && /\.md$/i.test(entry.name || ''))
+        .filter(entry => entry?.handle?.kind === 'file' && /\.mel-chat$/i.test(entry.name || ''))
         .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
       const messages = [];
       for (const entry of entries) {
@@ -483,7 +478,7 @@
       const now = new Date();
       const timestamp = now.toISOString();
       const poll = text.includes('```meldex-poll') ? window.MeldexChatPolls.extract(text) : null;
-      const fileName = poll ? 'poll_' + poll.id + '.md' : _messageFileName(now);
+      const fileName = poll ? 'poll_' + poll.id + '.mel-chat' : _messageFileName(now);
       const filePath = _joinPath(roomDir, fileName);
       if (poll) {
         if (typeof provider.uploadBytesConditional !== 'function') throw new Error('この保存先はアンケートを安全に保存できません');
@@ -492,14 +487,14 @@
           await provider.uploadBytesConditional(filePath, new TextEncoder().encode(_messageMarkdown(roomPath, user, text, timestamp)), null);
         } catch (error) {
           if (error?.status !== 409) throw error;
-          const previous = _parseMessage(await provider.readText(filePath), fileName.replace(/\.md$/, ''), roomPath);
+          const previous = _parseMessage(await provider.readText(filePath), fileName.replace(/\.mel-chat$/, ''), roomPath);
           if (previous.from !== user || previous.text !== text.trim()) throw new Error('同じIDのアンケートがすでに存在します');
           return { ok: true, id: previous.id, timestamp: previous.timestamp };
         }
-        return { ok: true, id: fileName.replace(/\.md$/, ''), timestamp };
+        return { ok: true, id: fileName.replace(/\.mel-chat$/, ''), timestamp };
       }
       await provider.writeText(filePath, _messageMarkdown(roomPath, user, text, timestamp));
-      return { ok: true, id: fileName.replace(/\.md$/i, ''), timestamp };
+      return { ok: true, id: fileName.replace(/\.mel-chat$/i, ''), timestamp };
     }
 
     return NOT_HANDLED;

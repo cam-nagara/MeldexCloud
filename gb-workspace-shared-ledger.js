@@ -3,7 +3,7 @@
 //
 // gb-source-folder-registry.js が扱うアカウントルート台帳（絶対Dropbox
 // パス、/MeldexSettings 配下）とは別に、共有ワークスペースフォルダ自身の中に
-// 置く台帳（<共有フォルダ>/MeldexShare/_meldex/source-folders.v1.json）を扱う。
+// 置く台帳（<共有フォルダ>/MeldexShare/system/v1/folder-associations/workspace-source-folders.json）を扱う。
 //
 // フォルダ内台帳のソースフォルダは、メンバーごとにDropbox上のマウント位置
 // （絶対パス）が異なるため、共有フォルダ基準の相対パスで保存する。
@@ -19,7 +19,7 @@
   if (window.MeldexWorkspaceSharedLedger) return;
 
   const WORKSPACE_SHARE_DIR = 'MeldexShare';
-  const WORKSPACE_LEDGER_RELATIVE_PATH = 'MeldexShare/_meldex/source-folders.v1.json';
+  const WORKSPACE_LEDGER_RELATIVE_PATH = 'MeldexShare/system/v1/folder-associations/workspace-source-folders.json';
   const SCHEMA_VERSION = 1;
   const WORKSPACE_SOURCE_ID_PREFIX = 'wsrc:';
   const ORIGIN = 'ws';

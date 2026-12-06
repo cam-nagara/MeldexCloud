@@ -18,13 +18,13 @@
 
   const PM_ADDITIVE_SCHEMA_MISSING = new Set([
     'シート/作業テンプレート',
-    'シート/作業テンプレート/作業テンプレート.md',
+    'シート/作業テンプレート/_meldex_sheet.json',
   ]);
   const PM_PRODUCTION_SCHEMA_VERSION = 2;
 
   async function _pmCloudAssertSupportedSchemaVersions(provider, internals) {
     for (const sheet of PM_SHEETS) {
-      const note = internals._joinPath(_pmCloudRoot(internals), sheet, sheet + '.md');
+      const note = internals._joinPath(_pmCloudRoot(internals), sheet, '_meldex_sheet.json');
       if (!await _pmCloudEntryExists(provider, note, internals)) continue;
       const parsed = await _pmCloudReadFrontmatter(provider, note);
       const version = Number(parsed.frontmatter?.schema_version || 1);
@@ -96,7 +96,7 @@
       const sheetName = _pmCloudPropValue(work.frontmatter, 'タスクリストシート');
       if (!sheetName) return null;
       const entries = await _pmCloudDirectoryEntries(provider, internals, internals._joinPath(_pmCloudRoot(internals), sheetName));
-      const count = entries.filter(entry => entry?.handle?.kind === 'file' && String(entry.name || '').endsWith('.md') && entry.name !== sheetName + '.md').length;
+      const count = entries.filter(entry => entry?.handle?.kind === 'file' && String(entry.name || '').endsWith('.md') && !String(entry.name || '').startsWith('_')).length;
       return {
         sheet_name: sheetName,
         work_title: workTitle,
@@ -104,7 +104,7 @@
         count,
       };
     });
-    const resolved = rows.filter(Boolean), registered = new Set(resolved.map(row => String(row.sheet_name).toLocaleLowerCase('ja'))); await Promise.all((await _pmCloudTaskSheetNames(provider, internals, works)).filter(name => !registered.has(String(name).toLocaleLowerCase('ja'))).map(async sheetName => { const dir = internals._joinPath(_pmCloudRoot(internals), sheetName), entries = await _pmCloudDirectoryEntries(provider, internals, dir); resolved.push({ sheet_name: sheetName, work_title: sheetName === 'タスクリスト_未分類' ? '' : String(sheetName).replace(/^タスクリスト_/, ''), dir, count: entries.filter(entry => entry?.handle?.kind === 'file' && String(entry.name || '').endsWith('.md') && entry.name !== sheetName + '.md').length }); })); return { ok: true, root: PM_ROOT, sheets: resolved, cloud: true };
+    const resolved = rows.filter(Boolean), registered = new Set(resolved.map(row => String(row.sheet_name).toLocaleLowerCase('ja'))); await Promise.all((await _pmCloudTaskSheetNames(provider, internals, works)).filter(name => !registered.has(String(name).toLocaleLowerCase('ja'))).map(async sheetName => { const dir = internals._joinPath(_pmCloudRoot(internals), sheetName), entries = await _pmCloudDirectoryEntries(provider, internals, dir); resolved.push({ sheet_name: sheetName, work_title: sheetName === 'タスクリスト_未分類' ? '' : String(sheetName).replace(/^タスクリスト_/, ''), dir, count: entries.filter(entry => entry?.handle?.kind === 'file' && String(entry.name || '').endsWith('.md') && !String(entry.name || '').startsWith('_')).length }); })); return { ok: true, root: PM_ROOT, sheets: resolved, cloud: true };
   }
 
   function _pmCloudLegacyTaskWorkTitle(entry) {
@@ -269,44 +269,34 @@
     await internals._directoryHandle(provider, PM_ROOT, true);
     for (const [name, text] of Object.entries(PM_REQUIRED_PAGES)) await _pmCloudEnsurePage(provider, internals, name, text);
     for (const sheet of PM_SHEETS) await _pmCloudEnsureSheet(provider, internals, sheet);
+    const defaultTemplate = await _pmCloudEnsureDefaultWorkTemplate(provider, internals);
     // 構造が揃っている場合は初期値を再シードしない（編集済みの作業内容・規模リスト等を巻き戻さない）
-    if (missing.some(item => !PM_ADDITIVE_SCHEMA_MISSING.has(item))) await _pmCloudSeed(provider, internals);
-    // スケジュール・制作管理UX統合: 作業テンプレート親を安定IDで用意し、旧独立
-    // リストと作品を既定テンプレートへ非破壊で所属させる。表示名廃止も同じ
-    // byte-for-byte rollback付き移行にまとめ、通常initだけで既存Cloudデータが収斂する。
-    const templateMembershipMigration = await _pmCloudMigrateTemplateMembership(provider, internals);
+    if (missing.some(item => !PM_ADDITIVE_SCHEMA_MISSING.has(item))) await _pmCloudSeed(provider, internals, defaultTemplate.id);
+    const workEntries = await _pmCloudListEntries(provider, internals, '作品リスト');
     const recovered = [...missing];
     const cal = await _pmCloudRecoverFromCalendar(provider, internals, missing);
     if (cal.shifts) recovered.push(`カレンダーからシフトを復旧: ${cal.shifts}件`);
     if (cal.tasks) recovered.push(`カレンダーから作業予定を復旧: ${cal.tasks}件`);
-    const migration = options.migrateLegacyWorkspace
-      ? await _pmCloudMigrateLegacyWorkspace(
-        provider,
-        internals,
-        templateMembershipMigration.work_entries,
-        templateMembershipMigration.template_id,
-      )
-      : { works: 0, copied: 0, removed: 0, conflict_copies_removed: 0 };
     const payload = {
       ok: true,
       root: PM_ROOT,
       sheets: PM_SHEETS,
       cloud: true,
-      legacy_works_registered: migration.works,
-      legacy_migrated: migration.copied,
-      legacy_removed: migration.removed,
-      conflict_copies_removed: migration.conflict_copies_removed,
+      legacy_works_registered: 0,
+      legacy_migrated: 0,
+      legacy_removed: 0,
+      conflict_copies_removed: 0,
       managed_names_migrated: nameMigration.migrated,
       staff_users_added: nameMigration.staff_users_added,
       internal_metadata_migrated: internalMetadataMigration.migrated,
-      template_membership_migrated: templateMembershipMigration.migrated,
-      default_template_id: templateMembershipMigration.template_id,
+      template_membership_migrated: 0,
+      default_template_id: defaultTemplate.id,
       ..._pmCloudRecoveryPayload(recovered),
     };
     // 同じ内部操作チェーンだけで初期化時の一覧を再利用する。列挙可能にすると
     // /production-management/init の応答へ全作品データが混入するため非列挙にする。
     Object.defineProperty(payload, '_workEntries', {
-      value: templateMembershipMigration.work_entries,
+      value: workEntries,
       enumerable: false,
     });
     return payload;
@@ -322,7 +312,7 @@
       frontmatterText: _pmCloudFrontmatterText,
       safeName: _pmSafeName,
       entryPath: (sheet, name) => internals._joinPath(_pmCloudRoot(internals), sheet, `${name}.md`),
-      notePath: sheet => internals._joinPath(_pmCloudRoot(internals), sheet, `${sheet}.md`),
+      notePath: sheet => internals._joinPath(_pmCloudRoot(internals), sheet, '_meldex_sheet.json'),
       entryExists: path => _pmCloudEntryExists(provider, path, internals),
       moveEntry: (source, target) => internals._moveEntry(provider, source, target),
       readCalendarEvents: () => _pmReadCalendarStore(provider, internals, 'events'),
@@ -374,7 +364,7 @@
     for (const sheet of PM_SHEETS) {
       const dir = internals._joinPath(_pmCloudRoot(internals), sheet);
       if (!await _pmCloudEntryExists(provider, dir, internals)) missing.push(`シート/${sheet}`);
-      else if (!await _pmCloudEntryExists(provider, internals._joinPath(dir, sheet + '.md'), internals)) missing.push(`シート/${sheet}/${sheet}.md`);
+      else if (!await _pmCloudEntryExists(provider, internals._joinPath(dir, '_meldex_sheet.json'), internals)) missing.push(`シート/${sheet}/_meldex_sheet.json`);
     }
     return missing;
   }
@@ -407,7 +397,7 @@
     // fix-plan-2026-08-05.md Phase 2）。ノート再構築より先に行う（修復後の浄化済み
     // frontmatter を _pmCloudReadFrontmatter で読み直すため）。
     await internals._repairProductionSheetStoreIfNeeded?.(provider, dir);
-    const note = internals._joinPath(dir, sheet + '.md');
+    const note = internals._joinPath(dir, '_meldex_sheet.json');
     const parsed = await _pmCloudReadFrontmatter(provider, note);
     const frontmatter = { ...(parsed.frontmatter || {}), type: 'settings-db' };
     const storedSchemaVersion = Number(frontmatter.schema_version || 1);
@@ -442,7 +432,7 @@
       _pmCloudApplyComputedProps(frontmatter);
     }
     if (sheet === 'スケジュール') frontmatter.calendar_mapping = frontmatter.calendar_mapping || { startProp: '予定日時', endProp: '予定日時', titleProp: '予定名', descriptionProp: '備考' };
-    await provider.writeText(note, _pmCloudFrontmatterText(frontmatter, parsed.body || `# ${sheet}\n\n`));
+    await provider.writeText(note, _pmCloudFrontmatterText(frontmatter, parsed.body || `# ${sheet}\n\n`, note));
   }
 
   function _pmCloudMergePropertyTypes(current, expected) {

@@ -1,3 +1,30 @@
+  function _moveTransportFinish(entry) {
+    if (!entry?.key) return;
+    const current = _moveTransportPending.get(entry.key);
+    if (current?.operationId === entry.operationId) _moveTransportPending.delete(entry.key);
+  }
+  function _moveTransportDefinitiveStatus(status) {
+    const code = Number(status);
+    return Number.isFinite(code) && code >= 400 && code < 500 && ![408, 429, 499].includes(code);
+  }
+  function _moveTransportFinishResponse(data, entries, isBatch = false) {
+    if (!Array.isArray(entries)) return;
+    if (!isBatch) { if (data?.ok === true) entries.forEach(_moveTransportFinish); return; }
+    const results = Array.isArray(data?.results) ? data.results : [];
+    entries.forEach(entry => {
+      const result = results[entry.index];
+      if (result?.ok === true || _moveTransportDefinitiveStatus(result?.status)) _moveTransportFinish(entry);
+    });
+  }
+  const _moveTransportClear = () => _moveTransportPending.clear();
+  for (const name of ['meldex:dropbox-auth-session-changed', 'meldex:workspaces-changed',
+    'meldex:batch-paths-renamed', 'meldex:file-path-renamed', 'meldex:mode-changed']) {
+    window.addEventListener?.(name, _moveTransportClear);
+  }
+  window.MeldexCloudMoveOperationRequests = Object.freeze({
+    snapshot: _moveTransportSnapshot,
+    context: _moveTransportContext,
+    prepare: _moveTransportPrepare,
     finish: _moveTransportFinish,
     finishResponse: _moveTransportFinishResponse,
     definitiveStatus: _moveTransportDefinitiveStatus,
@@ -871,30 +898,3 @@ async function _retireResolvedConflict(provider, snapshot, action, backupPath) {
  *
  * ## 保存先の変更
  *
- * 旧: `_events/annotations/<id>.json` への直接読み書き。
- * 新: 共通ストレージ層(document_id = アノテートid)。個人領域は `/MeldexSettings/system/v1`、
- *     参加中の共有ワークスペースに接続している場合は `<ワークスペース>/MeldexShare/system/v1`
- *     (gb-dropbox-management-root-resolver.js が判定)。
- *
- * 旧パスは読取フォールバックとしてのみ残す(移行はPhase 5。新規の書込は一切
- * 旧パスへ行わない)。SystemStorage上の削除は対象scope/revisionを一意に確定し、
- * CAS tombstoneとして保持する。旧パスだけに存在するrecordのみ旧削除経路を使う。
- */
-
-const ANNOTATION_DIR = '_events/annotations'; // 旧パス読取フォールバック専用(新規書込では使わない)
-const ANNOTATION_EXT_KEYS = [
-  'target_kind', 'target_ref', 'target_file_name', 'target_snapshot',
-  'orphan', 'orphaned_at', 'resolved', 'thread_parent_id', 'body',
-  'copied_to_refs', 'monitor_id', 'monitor_w', 'monitor_h',
-  'desktop_x', 'desktop_y', 'width', 'height', 'always_on_top',
-  'z_order', 'collapsed', 'last_seen_at',
-];
-const ANNOTATION_UPDATE_KEYS = [
-  'data', 'color', 'opacity', 'shape', 'type',
-  'target_provider_id', 'target_provider_rev', 'provider_id', 'provider_rev',
-  ...ANNOTATION_EXT_KEYS,
-];
-
-function _annotationTargetResolver() {
-  const resolver = window.MeldexCloudAnnotationTargetResolver;
-  if (!resolver) throw new Error('gb-cloud-annotation-target-resolver.js が読み込まれていません');

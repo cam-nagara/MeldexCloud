@@ -25,10 +25,10 @@
   });
   const PREBUILT_SPLIT_BUNDLES = {
     'meldex-core.js': { file: 'meldex-core.bundle.js', hash: '1626844c81e8', parts: { 'meldex-core.bundle.part01.js': '8be53b9bbccb', 'meldex-core.bundle.part02.js': 'ffa2b365b923', 'meldex-core.bundle.part03.js': 'b3885fe14bdb', 'meldex-core.bundle.part04.js': '9a6f571d96f3', 'meldex-core.bundle.part05.js': '78f5771c4ca6', 'meldex-core.bundle.part06.js': '43639f649e1f' } },
-    'gb-app.js': { file: 'gb-app.bundle.js', hash: '87b7d7238e46', parts: { 'gb-app.bundle.part01.js': '142d54d14fb0', 'gb-app.bundle.part02.js': '8184e9a40749', 'gb-app.bundle.part03.js': '8cf005a1b5a1', 'gb-app.bundle.part04.js': '4a39cc580fd4', 'gb-app.bundle.part05.js': 'eb4559aae66d', 'gb-app.bundle.part06.js': 'b33959650e29', 'gb-app.bundle.part07.js': '99bda0f123da', 'gb-app.bundle.part08.js': '61043c81f0bb' } },
-    'gb-theme-manager.js': { file: 'gb-theme-manager.bundle.js', hash: '4fb109a3704f', parts: { 'gb-theme-manager.bundle.part01.js': '7035c2a02c41', 'gb-theme-manager.bundle.part02.js': '6fb58fe0ec61', 'gb-theme-manager.bundle.part03.js': '26694ab11826', 'gb-theme-manager.bundle.part04.js': '01103d5fb192' } },
-    'gb-outliner.js': { file: 'gb-outliner.bundle.js', hash: 'eddcc03aca6c', parts: { 'gb-outliner.bundle.part01.js': '9f0d84688e03', 'gb-outliner.bundle.part02.js': '5d2712f419d3', 'gb-outliner.bundle.part03.js': '5a6d1623064b', 'gb-outliner.bundle.part04.js': '22db5a41f501', 'gb-outliner.bundle.part05.js': 'f1199e080a28', 'gb-outliner.bundle.part06.js': 'c5a2d6d01fee', 'gb-outliner.bundle.part07.js': 'c33fdb9cd5cc', 'gb-outliner.bundle.part08.js': 'fa0230230036', 'gb-outliner.bundle.part09.js': 'ce54d56599db', 'gb-outliner.bundle.part10.js': 'cea1d89f4829' } },
-    'gb-data-access-dropbox-fileops.js': { file: 'gb-data-access-dropbox-fileops.bundle.js', hash: 'e809596e04f6', parts: { 'gb-data-access-dropbox-fileops.bundle.part01.js': '9ded0d99aac4', 'gb-data-access-dropbox-fileops.bundle.part02.js': 'cc98c816aacc', 'gb-data-access-dropbox-fileops.bundle.part03.js': 'd338d3c9e1b2', 'gb-data-access-dropbox-fileops.bundle.part04.js': '219e4b8e1d1d', 'gb-data-access-dropbox-fileops.bundle.part05.js': 'c1251c0d738d', 'gb-data-access-dropbox-fileops.bundle.part06.js': 'efdd635b1666', 'gb-data-access-dropbox-fileops.bundle.part07.js': 'dcdfba39bf43', 'gb-data-access-dropbox-fileops.bundle.part08.js': 'ecb586652d4c', 'gb-data-access-dropbox-fileops.bundle.part09.js': 'd58d491a7fa6', 'gb-data-access-dropbox-fileops.bundle.part10.js': 'b901c932af46', 'gb-data-access-dropbox-fileops.bundle.part11.js': '6fa85a8450f0', 'gb-data-access-dropbox-fileops.bundle.part12.js': 'dc23b87a17cd', 'gb-data-access-dropbox-fileops.bundle.part13.js': '66768956aa23' } },
+    'gb-app.js': { file: 'gb-app.bundle.js', hash: '17d78c2d661b', parts: { 'gb-app.bundle.part01.js': '142d54d14fb0', 'gb-app.bundle.part02.js': '8184e9a40749', 'gb-app.bundle.part03.js': '8cf005a1b5a1', 'gb-app.bundle.part04.js': 'c5afd680de88', 'gb-app.bundle.part05.js': 'bc0f7dff6646', 'gb-app.bundle.part06.js': 'dfe91436f95a', 'gb-app.bundle.part07.js': '43833a5a3566', 'gb-app.bundle.part08.js': '0f5ad3cffe08' } },
+    'gb-theme-manager.js': { file: 'gb-theme-manager.bundle.js', hash: 'a0a8fb275a88', parts: { 'gb-theme-manager.bundle.part01.js': '7035c2a02c41', 'gb-theme-manager.bundle.part02.js': '3357f0e96dcc', 'gb-theme-manager.bundle.part03.js': '3f074afe6e2e', 'gb-theme-manager.bundle.part04.js': 'd874dce9e080' } },
+    'gb-outliner.js': { file: 'gb-outliner.bundle.js', hash: 'c4aeb36520e1', parts: { 'gb-outliner.bundle.part01.js': '9f0d84688e03', 'gb-outliner.bundle.part02.js': '5d2712f419d3', 'gb-outliner.bundle.part03.js': '5e14c276a935', 'gb-outliner.bundle.part04.js': '4e074aae0075', 'gb-outliner.bundle.part05.js': '679b4c413637', 'gb-outliner.bundle.part06.js': '35de4d0a3552', 'gb-outliner.bundle.part07.js': '23ea9be73d0a', 'gb-outliner.bundle.part08.js': 'ca963ec2a46e', 'gb-outliner.bundle.part09.js': '615e7630c749', 'gb-outliner.bundle.part10.js': 'b16296cddbdb' } },
+    'gb-data-access-dropbox-fileops.js': { file: 'gb-data-access-dropbox-fileops.bundle.js', hash: '58eab065cbcc', parts: { 'gb-data-access-dropbox-fileops.bundle.part01.js': '3793c7590d99', 'gb-data-access-dropbox-fileops.bundle.part02.js': 'f035ec4b875c', 'gb-data-access-dropbox-fileops.bundle.part03.js': '381e31964ba6', 'gb-data-access-dropbox-fileops.bundle.part04.js': 'd6ac846ce4fa', 'gb-data-access-dropbox-fileops.bundle.part05.js': '2734f978b53c', 'gb-data-access-dropbox-fileops.bundle.part06.js': 'cd0365290932', 'gb-data-access-dropbox-fileops.bundle.part07.js': '25b748065139', 'gb-data-access-dropbox-fileops.bundle.part08.js': '62b6f887a555', 'gb-data-access-dropbox-fileops.bundle.part09.js': 'c16fea80431f', 'gb-data-access-dropbox-fileops.bundle.part10.js': 'b71200353d7d', 'gb-data-access-dropbox-fileops.bundle.part11.js': 'f06c8f0c533a', 'gb-data-access-dropbox-fileops.bundle.part12.js': '870d367814d5', 'gb-data-access-dropbox-fileops.bundle.part13.js': 'c9d48640fac1' } },
     'gb-cloud-mobile-editbar.js': { file: 'gb-cloud-mobile-editbar.bundle.js', hash: 'be99d2cdc826', parts: { 'gb-cloud-mobile-editbar.bundle.part01.js': '0af62d961074', 'gb-cloud-mobile-editbar.bundle.part02.js': 'bec6da5cb2ef', 'gb-cloud-mobile-editbar.bundle.part03.js': '3ec4cebd20a2' } },
   };
 
@@ -575,145 +575,6 @@
     value: api,
   });
 })(typeof globalThis !== 'undefined' ? globalThis : window);
-
-;
-
-/* === gb-theme-migration.js === */
-;
-/* gb-theme-migration.js: theme system compatibility helpers */
-(function (global) {
-  'use strict';
-
-  const LEGACY_THEME_NAMES = {
-    'ダーク（デフォルト）': 'builtin-dark',
-    'ダークカスタム': 'builtin-dark',
-    'ダーク': 'builtin-dark',
-    'ライトカスタム': 'builtin-light',
-    'ライト': 'builtin-light',
-    'パステルカスタム': 'builtin-pastel',
-    'パステル': 'builtin-pastel',
-    'アースカラーカスタム': 'builtin-earth',
-    'アースカラー': 'builtin-earth',
-    'ネイビー': 'builtin-dark',
-    'セピア': 'builtin-earth',
-    'フォレスト': 'builtin-earth',
-    'ローズ': 'builtin-pastel',
-    'ガーリー': 'builtin-pastel',
-    'グレースケール': 'builtin-dark',
-    'レインボーブランチ': 'builtin-dark',
-    'レインボー': 'builtin-dark',
-    'OSに合わせる': 'OSに合わせる',
-  };
-  const LEGACY_THEME_ID_MAP = {
-    'custom-dark': 'builtin-dark',
-    'custom-light': 'builtin-light',
-    'custom-pastel': 'builtin-pastel',
-    'custom-earth': 'builtin-earth',
-    'custom-navy': 'builtin-dark',
-    'custom-sepia': 'builtin-earth',
-    'custom-forest': 'builtin-earth',
-    'custom-rose': 'builtin-pastel',
-    'custom-girly': 'builtin-pastel',
-    'custom-grayscale': 'builtin-dark',
-    'custom-rainbow': 'builtin-dark',
-    'custom-gaming': 'builtin-dark',
-    'builtin-board-dark': 'builtin-dark',
-    'builtin-board-light': 'builtin-light',
-    'builtin-board-navy': 'builtin-dark',
-    'builtin-board-sepia': 'builtin-earth',
-    'builtin-board-forest': 'builtin-earth',
-    'builtin-board-rose': 'builtin-pastel',
-    'builtin-girly': 'builtin-pastel',
-    'builtin-rainbow': 'builtin-dark',
-    'builtin-grayscale': 'builtin-dark',
-  };
-
-  const _legacyBoardPalettes = {
-    boardDark: {
-      oldId: 'builtin-board-dark',
-      name: '旧ボード ダーク',
-      fallbackId: 'builtin-dark',
-      colors: ['#569cd6', '#6a9955', '#ce9178', '#f44747', '#4ec9b0', '#6fa8dc', '#d4d4d4', '#555555'],
-      board: { backgroundColor: '#1e1e1e', nodeBgColor: '#3e3e3e', nodeTextColor: '#d4d4d4', nodeBorderColor: '#555555', lineColor: '#569cd6' },
-    },
-    boardLight: {
-      oldId: 'builtin-board-light',
-      name: '旧ボード ライト',
-      fallbackId: 'builtin-light',
-      colors: ['#2563eb', '#2e7d32', '#d84315', '#c62828', '#007050', '#1565c0', '#555555', '#c0c0c0'],
-      board: { backgroundColor: '#ffffff', nodeBgColor: '#f0f0f0', nodeTextColor: '#333333', nodeBorderColor: '#c0c0c0', lineColor: '#2563eb' },
-    },
-    boardNavy: {
-      oldId: 'builtin-board-navy',
-      name: '旧ボード ネイビー',
-      fallbackId: 'builtin-dark',
-      colors: ['#58a6ff', '#3fb950', '#d29922', '#f85149', '#a371f7', '#39c5cf', '#c9d1d9', '#30363d'],
-      board: { backgroundColor: '#0d1117', nodeBgColor: '#161b22', nodeTextColor: '#c9d1d9', nodeBorderColor: '#30363d', lineColor: '#58a6ff' },
-    },
-    boardSepia: {
-      oldId: 'builtin-board-sepia',
-      name: '旧ボード セピア',
-      fallbackId: 'builtin-earth',
-      colors: ['#b8860b', '#8a6010', '#507830', '#a85818', '#305878', '#c6ad86', '#5c4b37', '#e8dcc8'],
-      board: { backgroundColor: '#f4ecd8', nodeBgColor: '#e8dcc8', nodeTextColor: '#5c4b37', nodeBorderColor: '#c6ad86', lineColor: '#b8860b' },
-    },
-    boardForest: {
-      oldId: 'builtin-board-forest',
-      name: '旧ボード フォレスト',
-      fallbackId: 'builtin-earth',
-      colors: ['#4caf50', '#90b870', '#6898b0', '#d4a030', '#d06050', '#5d7a5d', '#c8e6c8', '#2d4a2d'],
-      board: { backgroundColor: '#1a2e1a', nodeBgColor: '#2d4a2d', nodeTextColor: '#c8e6c8', nodeBorderColor: '#5d7a5d', lineColor: '#4caf50' },
-    },
-    boardRose: {
-      oldId: 'builtin-board-rose',
-      name: '旧ボード ローズ',
-      fallbackId: 'builtin-pastel',
-      colors: ['#e91e8c', '#b050b0', '#64a0ff', '#ff8fa3', '#69f0ae', '#7a4c7a', '#e8c8e8', '#4a2d4a'],
-      board: { backgroundColor: '#2d1b2e', nodeBgColor: '#4a2d4a', nodeTextColor: '#e8c8e8', nodeBorderColor: '#7a4c7a', lineColor: '#e91e8c' },
-    },
-  };
-
-  function normalizeThemeNameKey(value) {
-    return String(value || '').replace(/\s+/g, '').trim();
-  }
-
-  function normalizeThemeId(value) {
-    if (!value) return '';
-    const raw = String(value);
-    const normalizedName = normalizeThemeNameKey(raw);
-    return LEGACY_THEME_ID_MAP[raw] || LEGACY_THEME_NAMES[raw] || LEGACY_THEME_NAMES[normalizedName] || raw;
-  }
-
-  function migrateThemeId(value) {
-    return normalizeThemeId(value);
-  }
-
-  function migrateEditorThemeStorage(defaultKey) {
-    const oldValue = localStorage.getItem('editor-theme-name');
-    const current = localStorage.getItem(defaultKey);
-    if (!oldValue || current) return current || '';
-    const next = normalizeThemeId(oldValue);
-    if (next) localStorage.setItem(defaultKey, next);
-    return next;
-  }
-
-  function migrateBoardState(board, boardUi) {
-    if (!board) return;
-    if (!board.themeId && boardUi?.themeId) board.themeId = normalizeThemeId(boardUi.themeId);
-    if (board.themeId) board.themeId = normalizeThemeId(board.themeId);
-    if (!board.themeId && board.grayscale) board.themeId = 'builtin-dark';
-    if (Object.prototype.hasOwnProperty.call(board, 'grayscale')) delete board.grayscale;
-  }
-
-  global.MeldexThemeMigration = {
-    LEGACY_THEME_ID_MAP,
-    _legacyBoardPalettes,
-    normalizeThemeId,
-    migrateThemeId,
-    migrateEditorThemeStorage,
-    migrateBoardState,
-  };
-})(window);
 
 ;
 
@@ -2296,7 +2157,6 @@
   }
 
   function normalizeThemeId(id) {
-    if (global.MeldexThemeMigration?.normalizeThemeId) return global.MeldexThemeMigration.normalizeThemeId(id);
     return id || '';
   }
 
@@ -2436,8 +2296,7 @@
 
   function getDefaultThemeId() {
     _ensureInitialCustomThemeCleanup();
-    const migrated = global.MeldexThemeMigration?.migrateEditorThemeStorage?.(DEFAULT_THEME_KEY) || '';
-    const stored = localStorage.getItem(DEFAULT_THEME_KEY) || migrated || 'builtin-dark';
+    const stored = localStorage.getItem(DEFAULT_THEME_KEY) || 'builtin-dark';
     // 復元済みのカスタムIDは有効な保存先。移行アーカイブを理由に組込みへ
     // 戻すと、配色移行が非表示のアーカイブだけを更新して元の配色を失う。
     const archivedTarget = !_readRawCustomThemes().some(theme => theme.id === stored)

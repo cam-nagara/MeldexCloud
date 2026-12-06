@@ -374,7 +374,7 @@ async function _bdRenameBoardFile(newName, previousTitle) {
   const nextName = String(newName || '').trim();
   if (!oldPath || !nextName) return false;
   const oldTitle = previousTitle || bd.label || _bdToolbarControl(_bdToolbarRoot(), 'title', 'bd-title')?.textContent?.trim()
-    || oldPath.split('/').pop().replace(/\.(?:mel-board|board\.(?:md|json)|canvas\.json|md)$/i, '');
+    || oldPath.split('/').pop().replace(/\.(?:mel-board|md)$/i, '');
   const common = typeof _bdHasCommonHistory === 'function' && _bdHasCommonHistory();
   const scope = common ? _bdHistoryScope() : '';
   // 改名後も、この編集面が持っていた本文の履歴と同じ枠を使う。タブの保存状態にも含まれる。
@@ -422,7 +422,7 @@ async function _bdRenameBoardFile(newName, previousTitle) {
   };
   try {
     await renameTo(nextName, nextName);
-    const oldStem = oldPath.split('/').pop().replace(/\.(?:mel-board|board\.(?:md|json)|canvas\.json|md)$/i, '');
+    const oldStem = oldPath.split('/').pop().replace(/\.(?:mel-board|md)$/i, '');
     const undo = () => renameTo(oldStem, oldTitle);
     const redo = () => renameTo(nextName, nextName);
     if (reservation) reservation.fill(undo, redo);
@@ -446,7 +446,7 @@ async function _bdRenameBoardFile(newName, previousTitle) {
 function _bdStartInlineBoardTitleEdit(titleEl) {
   if (!titleEl || titleEl.dataset.bdEditing === '1') return;
   if (bd._titleMutation) { showStatus('ボード名の変更を保存中です'); return; }
-  const currentText = titleEl.textContent.trim() || (bd.path ? bd.path.split('/').pop().replace(/\.(?:mel-board|board\.(?:md|json)|canvas\.json|md)$/i, '') : '無題');
+  const currentText = titleEl.textContent.trim() || (bd.path ? bd.path.split('/').pop().replace(/\.(?:mel-board|md)$/i, '') : '無題');
   titleEl.dataset.bdEditing = '1';
   const input = document.createElement('input');
   input.type = 'text';

@@ -26,12 +26,10 @@
     const path = String(item?.source_path || '').replace(/\\/g, '/');
     if (_folderNoteDbPath(path)) return 'pivot';
     const lower = path.toLowerCase();
-    if (lower.endsWith('.mel-scenario') || lower.endsWith('.scriptnote.json')) return 'scriptnote';
+    if (lower.endsWith('.mel-scenario')) return 'scriptnote';
     if (lower.endsWith('.mel-sheet')) return 'database';
-    if (lower.endsWith('.mel-timer') || lower.endsWith('.timer.json')) return 'unsupported';
-    if (lower.endsWith('.mel-board') || lower.endsWith('.board.json') || lower.endsWith('.canvas.json')) return 'board';
+    if (lower.endsWith('.mel-board')) return 'board';
     const ext = (path.split('.').pop() || '').toLowerCase();
-    if (ext === 'board') return 'board';
     if (ext === 'csv') return 'csv';
     if (ext === 'html' || ext === 'htm') return 'html';
     if (['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg', 'ico', 'avif'].includes(ext)) return 'image';

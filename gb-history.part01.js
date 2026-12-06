@@ -108,21 +108,8 @@ async function _runPeriodicRestorePoints(nowValue) {
     const touched = new Set();
     const scheduleId = policy.scheduleId(config);
     for (const [key, target] of _autoVersionTargets.entries()) {
-      let saved = state[key] || {};
-      if (config.retention?.mode === 'days') {
-        const lastRetentionCheck = Date.parse(saved.last_retention_checked_at || '') || 0;
-        if (!lastRetentionCheck || now.getTime() - lastRetentionCheck >= 6 * 60 * 60 * 1000) {
-          const retention = await _applyRestorePointRetentionToTarget(target, config, now);
-          state[key] = {
-            ...saved,
-            last_retention_checked_at: retention.ok ? now.toISOString() : saved.last_retention_checked_at,
-            last_retention_error_at: retention.ok ? '' : now.toISOString(),
-          };
-          touched.add(key);
-          saved = state[key];
-        }
-      }
-      // 保持期間処理の待機中に削除・改名・移動された旧対象へ保存しない。
+      const saved = state[key] || {};
+      // 自動タイマーからの /version/list-db・/version/list による VERSIONS 全件走査は行わない。
       if (_autoVersionTargets.get(key) !== target) continue;
       if (!config.enabled) continue;
       const lastChecked = new Date(saved.last_checked_at || target.registeredAt || now.toISOString());
@@ -267,7 +254,7 @@ function rebindAutoVersionPathPrefix(oldPath, newPath) {
 
 function _ensureAutoVersionTimer() {
   const config = getVersionConfig();
-  if (!config.enabled && config.retention?.mode !== 'days') {
+  if (!config.enabled) {
     if (_autoVersionTimer) clearInterval(_autoVersionTimer);
     _autoVersionTimer = null;
     _autoVersionTimerInterval = 0;
@@ -330,6 +317,10 @@ async function _applyRestorePointRetentionToTarget(target, config, now = new Dat
         reason: `retention:${Number(config.retention.days)}d`,
       });
     }
+    const key = _autoVersionTargetKey(target.path, target.type);
+    const state = _autoVersionScheduleState();
+    state[key] = { ...(state[key] || {}), last_retention_checked_at: now.toISOString() };
+    _saveAutoVersionScheduleState(state);
     return { ok: true, deleted: rows.length };
   } catch (error) {
     if (typeof showStatus === 'function') showStatus('期限を過ぎた復元ポイントを整理できませんでした。後で再試行します', true);

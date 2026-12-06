@@ -529,9 +529,6 @@ async function bdOpenBoard(label, path, opts) {
     bd.displayFilters = parsed.boardUi?.displayFilters || {};
     bd._showShadow = !!parsed.boardUi?.showShadow;
     bd._textRotateOnLine = !!parsed.boardUi?.textRotateOnLine;
-    if (typeof MeldexThemeMigration !== 'undefined' && typeof MeldexThemeMigration.migrateBoardState === 'function') {
-      MeldexThemeMigration.migrateBoardState(bd, parsed.boardUi || {});
-    }
     if (typeof bdEnsureBoardUiState === 'function') bdEnsureBoardUiState();
     // テーマ適用: クリア → ファイルテーマ
     bd._fileStyle = parsed.fileTheme || null;
@@ -705,9 +702,6 @@ function bdLoadState(dump) {
   if (typeof _bdDrillRoot !== 'undefined') _bdDrillRoot = dump.drillRoot || null;
   if (typeof _bdFocusSaved !== 'undefined') _bdFocusSaved = dump.focusSaved || null;
   if (!bd.themeId && dump.grayscale) bd.themeId = 'builtin-dark';
-  if (typeof MeldexThemeMigration !== 'undefined' && typeof MeldexThemeMigration.migrateBoardState === 'function') {
-    MeldexThemeMigration.migrateBoardState(bd, dump.bd?.boardUi || {});
-  }
   // slideshow は復元しない（タイマー実体の管理が複雑なため、タブ切替で必ず停止する）
   if (typeof _bdSlideshow !== 'undefined' && _bdSlideshow) { clearTimeout(_bdSlideshow.timer); _bdSlideshow = null; }
   // DOM 反映

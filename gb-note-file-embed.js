@@ -203,10 +203,24 @@
     return pending;
   }
 
-  function invalidate(path) {
-    const target = String(path || '').replace(/\\/g, '/');
-    for (const key of [...textCache.keys()]) if (_samePathOrInside(key, target)) textCache.delete(key);
-    for (const key of [...sheetCache.keys()]) if (_samePathOrInside(key, target) || _samePathOrInside(target, key)) sheetCache.delete(key);
+  function _directEmbedParent(path) {
+    const normalized = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    const idx = normalized.lastIndexOf('/');
+    return idx > 0 ? normalized.slice(0, idx) : '';
+  }
+
+  function invalidate(path, { cascadeDescendants = false } = {}) {
+    const target = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!target) return;
+    const directParent = _directEmbedParent(target);
+    for (const key of [...textCache.keys()]) {
+      if (cascadeDescendants ? _samePathOrInside(key, target) : key === target) textCache.delete(key);
+    }
+    for (const key of [...sheetCache.keys()]) {
+      if (cascadeDescendants ? _samePathOrInside(key, target) : (key === target || (directParent && key === directParent))) {
+        sheetCache.delete(key);
+      }
+    }
   }
 
   function _samePathOrInside(path, parent) {
@@ -1088,12 +1102,15 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
     if (refreshTimer) return;
     refreshTimer = global.setTimeout(() => {
       refreshTimer = 0;
-      const changed = [...pendingPaths];
+      const changed = [...pendingPaths].map(path => String(path || '').replace(/\\/g, '/').replace(/\/+$/, '')).filter(Boolean);
       pendingPaths.clear();
-      changed.forEach(invalidate);
+      changed.forEach(path => invalidate(path));
       _allHosts().forEach(host => {
-        const target = host.dataset.embedResolved;
-        if (!target || !changed.some(path => _samePathOrInside(path, target) || _samePathOrInside(target, path))) return;
+        const target = String(host.dataset.embedResolved || '').replace(/\\/g, '/').replace(/\/+$/, '');
+        if (!target) return;
+        const isSheetHost = host.dataset.embedKind === 'sheet';
+        const hit = changed.some(path => target === path || (isSheetHost && target === _directEmbedParent(path)));
+        if (!hit) return;
         if (host.dataset.embedState || host.dataset.embedRendered) renderElement(host);
       });
     }, 250);
@@ -1103,7 +1120,7 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
     const from = String(oldPath || '').replace(/\\/g, '/');
     const to = String(newPath || '').replace(/\\/g, '/');
     if (!from || !to || from === to) return;
-    invalidate(from);
+    invalidate(from, { cascadeDescendants: true });
     _allHosts().forEach(host => {
       const target = host.dataset.embedResolved;
       if (!target || !_samePathOrInside(target, from)) return;

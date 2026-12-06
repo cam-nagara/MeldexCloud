@@ -93,19 +93,13 @@
       for (const { oldPath, newPath } of plan.mappings) {
         const failures = [];
         const event = { action: 'move', oldPath, newPath, isFolder: false };
-        // 版の履歴・CSVの付随ファイル・保存したパス・ロック等の保護情報とタグ・アノテートは、それぞれ別の
-        // 管理データを書き換え、互いの結果を使わない。順番に1つずつ待たず同時に行う（Dropboxの往復を重ねない）。
         await Promise.all([
-          _runPostMutationStep(failures, 'version-history', () =>
-            _relocateVersionHistory(provider, oldPath, newPath, false, { providerId })),
           _runPostMutationStep(failures, 'csv-sidecars', () =>
             _relocateCsvSidecars(provider, oldPath, newPath, false, false, { recovering: true })),
           deferStoredPaths ? null : _runPostMutationStep(failures, 'stored-paths', () => (typeof _rewriteStoredPathsForProvider === 'function'
             ? _rewriteStoredPathsForProvider(provider, oldPath, newPath, false)
             : Promise.resolve(_rewriteStoredPaths(oldPath, newPath, false)))),
           _runPathMutationHooksSafe({ ...event, providerId, operationId }, failures),
-          _runPostMutationStep(failures, 'annotations', () =>
-            _updateAnnotationsForPathMutation(provider, event)),
         ]);
         if (failures.length) {
           throw Object.assign(new Error('移動後の関連データを更新できませんでした'), {
@@ -318,12 +312,8 @@
       await window.MeldexCloudPathAlias.record(provider, {
         oldPath: sourcePath, newPath: destPath, providerId: destinationId, isFolder: kind === 'directory',
       });
-      const annotationPlan = await _prepareAnnotationsForPathMutation(provider, {
-        action: 'move', oldPath: sourcePath, newPath: destPath, isFolder: kind === 'directory',
-      });
       let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
       const fastAftercare = [
-        { name: 'version-history', run: () => _relocateVersionHistory(provider, sourcePath, destPath, kind === 'directory', { providerId: destinationId }) },
         { name: 'csv-sidecars', run: () => _relocateCsvSidecars(provider, sourcePath, destPath, kind === 'directory', false, { recovering: true }) },
         { name: 'stored-paths', run: () => (typeof _rewriteStoredPathsForProvider === 'function'
           ? _rewriteStoredPathsForProvider(provider, sourcePath, destPath, kind === 'directory')
@@ -333,10 +323,6 @@
           await _runPathMutationHooksSafe({ action: 'move', ...mapping, providerId: destinationId, operationId }, warnings);
           if (warnings.length) throw new Error('移動後の関連データを更新できませんでした');
         } },
-        { name: 'annotations', run: () => _updateAnnotationsForPathMutation(provider, {
-          action: 'move', oldPath: sourcePath, newPath: destPath, isFolder: kind === 'directory',
-          annotationPlan,
-        }) },
       ];
       const allStepNames = [...fastAftercare.map(step => step.name), 'references'];
       const completed = new Set(record.intent.aftercare_completed || []);
@@ -433,9 +419,50 @@
             throw Object.assign(new Error(sourceChanged), { status: 409, meldexCode: 'move_expected_provider_mismatch' });
           }
         };
+        const dropboxCanonicalKey = (rawPath) => {
+          try {
+            const loc = provider._dropboxLocation(rawPath);
+            return `${loc?.namespaceKind || 'home'}|${String(loc?.path || '').toLowerCase()}`;
+          } catch (_) {
+            return '';
+          }
+        };
+        const findCachedDropboxMeta = (itemPath) => {
+          if (!(provider._metaCache instanceof Map)) return undefined;
+          if (provider._metaCache.has(itemPath)) return provider._metaCache.get(itemPath);
+          const targetKey = dropboxCanonicalKey(itemPath);
+          if (!targetKey) return undefined;
+          for (const [k, v] of provider._metaCache.entries()) {
+            if (dropboxCanonicalKey(k) === targetKey) return v;
+          }
+          return undefined;
+        };
+        const findCachedListRows = (folderPath) => {
+          if (typeof provider._cachedListEntries === 'function') {
+            try {
+              const rows = provider._cachedListEntries(folderPath);
+              if (Array.isArray(rows)) return rows;
+            } catch (_) {}
+          }
+          if (provider._listCache instanceof Map) {
+            if (provider._listCache.has(folderPath)) {
+              const cached = provider._listCache.get(folderPath);
+              const rows = Array.isArray(cached) ? cached : cached?.entries;
+              if (Array.isArray(rows)) return rows;
+            }
+            const targetKey = dropboxCanonicalKey(folderPath);
+            if (targetKey) {
+              for (const [k, cached] of provider._listCache.entries()) {
+                if (dropboxCanonicalKey(k) !== targetKey) continue;
+                const rows = Array.isArray(cached) ? cached : cached?.entries;
+                if (Array.isArray(rows)) return rows;
+              }
+            }
+          }
+          return null;
+        };
         const cachedDropboxSource = (itemPath, expectedId) => {
-          if (!(provider._metaCache instanceof Map) || !provider._metaCache.has(itemPath)) return undefined;
-          const meta = provider._metaCache.get(itemPath);
+          const meta = findCachedDropboxMeta(itemPath);
           if (!meta || !meta.id || (meta['.tag'] !== 'folder' && !meta.rev)) return undefined;
           if (expectedId && String(meta.id) !== expectedId) return undefined;
           return {
@@ -450,33 +477,16 @@
           if (typeof provider._hasListedChild === 'function') {
             try { if (provider._hasListedChild(folderPath, childName) === true) return true; } catch (_) {}
           }
-          if (typeof provider._cachedListEntries === 'function') {
-            try {
-              const rows = provider._cachedListEntries(folderPath);
-              if (Array.isArray(rows)) return rows.some(row => String(row?.name || '').toLowerCase() === needle);
-            } catch (_) {}
-          }
-          if (provider._listCache instanceof Map) {
-            const cached = provider._listCache.get(folderPath);
-            const rows = Array.isArray(cached) ? cached : cached?.entries;
-            if (Array.isArray(rows)) return rows.some(row => String(row?.name || '').toLowerCase() === needle);
-          }
-          return false;
+          const rows = findCachedListRows(folderPath);
+          return Array.isArray(rows) && rows.some(row => String(row?.name || '').toLowerCase() === needle);
         };
         const resolveFastDestinationFolder = async () => {
           if (!destFolder) return { kind: 'directory', path: '' };
-          const cachedMeta = provider._metaCache instanceof Map ? provider._metaCache.get(destFolder) : null;
+          const cachedMeta = findCachedDropboxMeta(destFolder);
           if (cachedMeta?.['.tag'] === 'folder') {
             return { kind: 'directory', path: destFolder, meta: cachedMeta };
           }
-          if (typeof provider._cachedListEntries === 'function') {
-            try {
-              if (Array.isArray(provider._cachedListEntries(destFolder))) {
-                return { kind: 'directory', path: destFolder };
-              }
-            } catch (_) {}
-          }
-          if (provider._listCache instanceof Map && provider._listCache.has(destFolder)) {
+          if (Array.isArray(findCachedListRows(destFolder))) {
             return { kind: 'directory', path: destFolder };
           }
           return typeof provider.statPathFresh === 'function'
@@ -564,7 +574,7 @@
               }
               destPath = _joinPath(destFolder, entryName);
             } else {
-              const cachedRows = typeof provider._cachedListEntries === 'function' ? provider._cachedListEntries(destFolder) : null;
+              const cachedRows = findCachedListRows(destFolder);
               if (Array.isArray(cachedRows) && !cachedRows.some(r => String(r?.name || '').toLowerCase() === entryName.toLowerCase())) {
                 destPath = _joinPath(destFolder, entryName);
               } else {
@@ -598,21 +608,12 @@
               deferAssetTracking: true,
             };
             await runPathHooksTogether(pathEvent, warnings);
-            const isManagedDoc = !isFolder && FAST_DOC_RE.test(sourcePath);
             const isCsvFile = !isFolder && FAST_CSV_RE.test(sourcePath);
-            const needsTail = isFolder || isManagedDoc || isCsvFile || needsProviderFolderLinks;
+            const needsTail = isFolder || isCsvFile || needsProviderFolderLinks;
             if (needsTail) {
               enqueueFastBackgroundTail(async () => {
                 const tailWarnings = [];
                 const tasks = [];
-                if (isFolder || isManagedDoc) {
-                  tasks.push(_runPostMutationStep(tailWarnings, 'version-history', () =>
-                    _relocateVersionHistory(provider, sourcePath, effectiveDestPath, isFolder, { providerId })));
-                  tasks.push(_runPostMutationStep(tailWarnings, 'annotations', () =>
-                    _updateAnnotationsForPathMutation(provider, {
-                      action: 'move', oldPath: sourcePath, newPath: effectiveDestPath, isFolder, annotationPlan: null,
-                    })));
-                }
                 if (isFolder || isCsvFile) {
                   tasks.push(_runPostMutationStep(tailWarnings, 'csv-sidecars', () =>
                     _relocateCsvSidecars(provider, sourcePath, effectiveDestPath, isFolder, false)));
@@ -701,7 +702,7 @@
           }
           let destTakenNames = null;
           if (!rejectConflict) {
-            const cachedRows = typeof provider._cachedListEntries === 'function' ? provider._cachedListEntries(destFolder) : null;
+            const cachedRows = findCachedListRows(destFolder);
             if (Array.isArray(cachedRows)) {
               destTakenNames = new Set(cachedRows.map(r => String(r?.name || '').toLowerCase()));
             } else if (typeof provider.listEntries === 'function') {
@@ -894,7 +895,6 @@
                 _rewriteStoredPaths(mapping.oldPath, mapping.newPath, mapping.isFolder);
               }
             }
-            const docOrFolderVersionMoves = [];
             const csvOrFolderMoves = [];
             for (let idx = 0; idx < committed.length; idx += 1) {
               const m = committed[idx];
@@ -905,9 +905,8 @@
                 ...(m.providerId ? { providerId: m.providerId } : {}),
                 deferAssetTracking: true,
               }, warnings);
-              const isManagedDoc = !mapping.isFolder && FAST_DOC_RE.test(m.sourcePath);
               const isCsvFile = !mapping.isFolder && FAST_CSV_RE.test(m.sourcePath);
-              const itemNeedsTail = mapping.isFolder || isManagedDoc || isCsvFile || needsProviderFolderLinks;
+              const itemNeedsTail = mapping.isFolder || isCsvFile || needsProviderFolderLinks;
               const value = {
                 ok: true,
                 new_path: m.effectiveDestPath,
@@ -919,27 +918,14 @@
                 relocate: zeroRelocate(),
                 ..._resultWarnings(warnings),
               };
-              if (mapping.isFolder || isManagedDoc) {
-                docOrFolderVersionMoves.push({ mapping, warnings: [], value, operationId: m.operationId });
-              }
               if (mapping.isFolder || isCsvFile) {
                 csvOrFolderMoves.push(mapping);
               }
               results[m.itemIndex] = { ok: true, path: m.rawPath, value };
             }
-            if (docOrFolderVersionMoves.length || csvOrFolderMoves.length || needsProviderFolderLinks) {
+            if (csvOrFolderMoves.length || needsProviderFolderLinks) {
               enqueueFastBackgroundTail(async () => {
                 const tailWarnings = [];
-                if (docOrFolderVersionMoves.length) {
-                  await _runPostMutationStep(tailWarnings, 'version-history', () =>
-                    _relocateMovedVersionHistory(provider, docOrFolderVersionMoves));
-                  await Promise.all(docOrFolderVersionMoves.map(({ mapping }) =>
-                    _runPostMutationStep(tailWarnings, 'annotations', () =>
-                      _updateAnnotationsForPathMutation(provider, {
-                        action: 'move', oldPath: mapping.oldPath, newPath: mapping.newPath,
-                        isFolder: mapping.isFolder, annotationPlan: null,
-                      }))));
-                }
                 if (csvOrFolderMoves.length) {
                   await Promise.all(csvOrFolderMoves.map(mapping =>
                     _runPostMutationStep(tailWarnings, 'csv-sidecars', () =>
@@ -1210,13 +1196,7 @@
         let deferAftercare = !mappings && source.kind === 'file' && !recoveredIntent && !!journalRecord?.intent?.alias_scope
           && (/\.(?:md|txt)$/i.test(sourcePath) || (!!tailSink && DEFERRED_REFERENCE_FILE.test(sourcePath)))
           && supportsDeferredAlias && typeof moveJournal?.updateIntent === 'function';
-        // Post-move annotation updates read their own plan (as the recovery
-        // worker does), so a move that answers early skips this pre-move read.
         const answersEarly = !!tailSink && !!journalRecord;
-        const annotationPlan = deferAftercare || answersEarly ? null : await _prepareAnnotationsForPathMutation(provider, {
-          action: 'move', oldPath: sourcePath, newPath: destPath,
-          isFolder: source.kind === 'directory',
-        });
         signal?.throwIfAborted();
         let effectiveDestPath = destPath;
         let receipt;
@@ -1293,7 +1273,7 @@
             return {
               ok: true, new_path: effectiveDestPath, new_name: _splitNameAndExt(_basename(effectiveDestPath)).stem,
               file_id: _fnvFileId(effectiveDestPath), provider_id: providerId, operation_id: operationId,
-              aftercare_pending: ['path-alias', 'version-history', 'references'],
+              aftercare_pending: ['path-alias', 'references'],
               relocate: { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false },
               ..._resultWarnings(warnings),
             };
@@ -1316,17 +1296,14 @@
         // The pre-move journal already gives current clients an identity-bound
         // old path. Materialize the separate compatibility record later.
         if (!mappings && !deferAliasPublication) await publishAlias();
-        if (!versionMoves) {
-        // Existing path-only records cannot be safely selected by the new
-        // path until they are rewritten. Keep this synchronous for the
-        // forward path; aliases remain the compatibility route for old-path
-        // reads during recovery and for provider-ID records.
-        await _runPostMutationStep(warnings, 'version-history', () =>
-          _relocateVersionHistory(provider, sourcePath, effectiveDestPath, source.kind === 'directory', { providerId }));
-        }
         await _runPostMutationStep(warnings, 'csv-sidecars', () => (
           _relocateCsvSidecars(provider, sourcePath, effectiveDestPath, source.kind === 'directory', false, { recovering: physicalAlreadyApplied && identityMatches })
         ));
+        if (!mappings && window.MeldexRuntimeAdapter?.isBrowserMode?.()) {
+          await _runPostMutationStep(warnings, 'version-history', () => (
+            _relocateVersionHistory(provider, sourcePath, effectiveDestPath, source.kind === 'directory', { providerId })
+          ));
+        }
         if (!mappings || typeof _rewriteStoredPathsBatchForProvider !== 'function') {
           await _runPostMutationStep(warnings, 'stored-paths', () => (
             typeof _rewriteStoredPathsForProvider === 'function'
@@ -1339,10 +1316,6 @@
         // whose tag updates are still waiting for the shared write.
         if (!deferAssetTracking) await flushAssetMoves();
         await _runPathMutationHooksSafe(deferAssetTracking ? { ...pathEvent, deferAssetTracking } : pathEvent, warnings);
-        await _runPostMutationStep(warnings, 'annotations', () => _updateAnnotationsForPathMutation(provider, {
-          action: 'move', oldPath: sourcePath, newPath: effectiveDestPath,
-          isFolder: source.kind === 'directory', annotationPlan,
-        }));
         let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
         let pendingFollowUp = null;
         if (canDeferReferences && !warnings.length) {
@@ -1448,8 +1421,21 @@
         let batchJournalContext = null;
         const preflightFailures = new Map();
         const cachedStatForMoveItem = (itemPath, expectedId) => {
-          if (!(provider._metaCache instanceof Map) || !provider._metaCache.has(itemPath)) return undefined;
-          const meta = provider._metaCache.get(itemPath);
+          if (!(provider._metaCache instanceof Map)) return undefined;
+          let meta = provider._metaCache.get(itemPath);
+          if (meta === undefined && typeof provider._dropboxLocation === 'function') {
+            try {
+              const targetLoc = provider._dropboxLocation(itemPath);
+              const targetKey = `${targetLoc?.namespaceKind || 'home'}|${String(targetLoc?.path || '').toLowerCase()}`;
+              for (const [k, v] of provider._metaCache.entries()) {
+                const loc = provider._dropboxLocation(k);
+                if (`${loc?.namespaceKind || 'home'}|${String(loc?.path || '').toLowerCase()}` === targetKey) {
+                  meta = v;
+                  break;
+                }
+              }
+            } catch (_) {}
+          }
           if (!meta || !meta.id || (meta['.tag'] !== 'folder' && !meta.rev)) return undefined;
           if (expectedId && String(meta.id) !== expectedId) return undefined;
           return {
@@ -1666,12 +1652,12 @@
         if (mappings.length) {
           let batchAftercareFailed = false;
           await flushAssetMoves();
-          const versionWarnings = [];
-          await _runPostMutationStep(versionWarnings, 'version-history', () => _relocateMovedVersionHistory(provider, versionMoves));
-          batchAftercareFailed ||= versionWarnings.length > 0;
+          if (window.MeldexRuntimeAdapter?.isBrowserMode?.()) {
+            await _relocateMovedVersionHistory(provider, versionMoves);
+          }
           for (const { value, warnings } of versionMoves) {
-            if (warnings.length || versionWarnings.length) {
-              value.warnings = [...(value.warnings || []), ...new Set([...warnings, ...versionWarnings])];
+            if (warnings.length) {
+              value.warnings = [...(value.warnings || []), ...new Set(warnings)];
             }
           }
           if (typeof _rewriteStoredPathsBatchForProvider === 'function') {
@@ -1809,50 +1795,16 @@
     // aftercareへ集約する。単件/outliner/moveをファイル数分呼ばない。
     if (!window.MeldexCloudBatchRenameAftercare) {
       window.MeldexCloudBatchRenameAftercare = {
-        async prepare({ provider, entries, direction }) {
-          const plans = new Map();
-          for (const entry of entries || []) {
-            const oldPath = direction === 'reverse' ? entry.destination : entry.source;
-            const newPath = direction === 'reverse' ? entry.source : entry.destination;
-            const annotationPlan = await _prepareAnnotationsForPathMutation(provider, {
-              action: 'rename', oldPath, newPath, isFolder: false,
-            });
-            plans.set(oldPath, annotationPlan);
-          }
-          return plans;
+        async prepare() {
+          return new Map();
         },
-        async apply({ provider, entries, operationId, direction, prepared }) {
+        async apply({ provider, entries, operationId, direction }) {
           const warnings = [];
           const mappings = (entries || []).map(entry => ({
             oldPath: direction === 'reverse' ? entry.destination : entry.source,
             newPath: direction === 'reverse' ? entry.source : entry.destination,
             isFolder: false,
           }));
-          await _runPostMutationStep(warnings, 'version-history', async () => {
-            if (!mappings.length) return;
-            await _awaitPendingEditFinalizations({ provider, moves: mappings });
-            const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
-            const adapter = await _managementAdapterForProvider(provider, kind, mappings[0].oldPath);
-            const accountId = String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
-            const scopeKey = _relocationVersionScopeKey(await adapter.describe?.(), accountId);
-            const byOldPath = new Map(mappings.map((mapping, index) => {
-              const stableId = String(entries[index]?.stable_id || '');
-              return [mapping.oldPath, { ...mapping, providerId: /^id:[A-Za-z0-9_-]+$/.test(stableId) ? stableId : '' }];
-            }));
-            const picked = await _relocationVersionCandidates(adapter, kind, scopeKey, accountId, path => byOldPath.has(path));
-            const records = picked || await adapter.listDocuments(kind);
-            const legacyIdentityChecks = new Map();
-            for (const record of records) {
-              const current = _normalizeFolderPath(record?.payload?.original_relative_path || '');
-              const mapping = byOldPath.get(current);
-              if (!mapping || !await _canRelocateFileVersion(
-                provider, record.payload, mapping.oldPath, mapping.providerId, legacyIdentityChecks,
-              )) continue;
-              _relocationPathProjection.delete(scopeKey + '\0' + record.documentId);
-              await adapter.save(kind, record.documentId, { ...record.payload, original_relative_path: mapping.newPath },
-                { expectedRevision: record.revision, ...(accountId ? { expectedAccountId: accountId } : {}) });
-            }
-          });
           await _runPostMutationStep(warnings, 'stored-paths', () => (
             typeof _rewriteStoredPathsBatchForProvider === 'function'
               ? _rewriteStoredPathsBatchForProvider(provider, mappings)
@@ -1863,10 +1815,6 @@
             const newPath = direction === 'reverse' ? entry.source : entry.destination;
             await _runPostMutationStep(warnings, 'csv-sidecars', () => _relocateCsvSidecars(provider, oldPath, newPath, false, false));
             await _runPathMutationHooksSafe({ action: 'rename', oldPath, newPath, isFolder: false, operationId }, warnings);
-            await _runPostMutationStep(warnings, 'annotations', () => _updateAnnotationsForPathMutation(provider, {
-              action: 'rename', oldPath, newPath, isFolder: false,
-              annotationPlan: prepared?.get?.(oldPath),
-            }));
           }
           let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
           await _runPostMutationStep(warnings, 'references', async () => {

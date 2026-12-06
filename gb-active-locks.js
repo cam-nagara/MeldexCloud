@@ -657,6 +657,10 @@
   }
 
   async function heartbeat() {
+    if (!localLocks.size) {
+      _stopHeartbeatIfIdle();
+      return;
+    }
     _releaseIdleLocks();
     const paths = _renewTargetPaths();
     if (!paths.length) return;
@@ -700,6 +704,7 @@
 
   async function releaseAll() {
     const paths = [...localLocks.keys()];
+    if (!paths.length) return [];
     return Promise.all(paths.map(path => releaseLock(path, { keepalive: true })));
   }
 

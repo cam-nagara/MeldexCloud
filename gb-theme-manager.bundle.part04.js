@@ -1,5 +1,3 @@
-      if (key === '--bd-default-font-family') {
-        if (hasFileVar(key)) return;
         const normalized = typeof global.normalizeFontFamilyValue === 'function'
           ? global.normalizeFontFamilyValue(value)
           : String(value || '').trim();

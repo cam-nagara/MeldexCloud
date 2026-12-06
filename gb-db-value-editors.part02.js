@@ -1452,7 +1452,7 @@ async function _createEntityChat(entityPath, val, propName, dbPath) {
     Math.random().toString(36).slice(2, 6);
   if (typeof _initChatSourceFolderSelector === 'function') await _initChatSourceFolderSelector();
   const sourceFolder = typeof _detectSourceFolderFromPath === 'function' ? _detectSourceFolderFromPath(entityPath) : '';
-  const chatPath = typeof _chatSavedPathForSession === 'function' ? _chatSavedPathForSession(sessionId) : ('_chat/llm/' + sessionId + '.md');
+  const chatPath = typeof _chatSavedPathForSession === 'function' ? _chatSavedPathForSession(sessionId) : ('_chat/llm/' + sessionId + '.mel-chat');
 
   // 空のチャットファイルを保存
   const entityName = entityPath.replace(/\.md$/, '').split('/').pop();

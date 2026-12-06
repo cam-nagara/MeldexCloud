@@ -1737,7 +1737,8 @@ async function _ensureLocksLoaded(options = {}) {
     }
     if (!_fileLockRefreshTimer) {
       _fileLockRefreshTimer = setInterval(() => {
-        _ensureLocksLoaded({ force: true })
+        if (typeof document !== 'undefined' && document.hidden) return;
+        _ensureLocksLoaded({ force: true, reuseVerified: true })
           .then(() => window.MeldexFileLockBadge?.refreshAll?.())
           .catch(() => {});
       }, 5 * 60 * 1000);

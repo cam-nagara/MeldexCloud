@@ -52,8 +52,7 @@
     const safe = String(leaf || '');
     if (['folder', 'database', 'calendar'].includes(String(type || '').toLowerCase())) return safe;
     const lower = safe.toLowerCase();
-    for (const suffix of ['.scriptnote.json', '.scenario.json', '.calendar.json', '.mel-scenario', '.canvas.json',
-      '.timer.json', '.board.json', '.mel-board', '.mel-sheet', '.mel-timer', '.mel-form', '.board.md']) {
+    for (const suffix of ['.mel-scenario', '.mel-board', '.mel-sheet', '.mel-form', '.mel-map']) {
       if (lower.endsWith(suffix) && safe.length > suffix.length) return safe.slice(0, -suffix.length);
     }
     const dot = safe.lastIndexOf('.');

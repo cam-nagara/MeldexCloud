@@ -213,8 +213,7 @@
 
   function folderNotePath(path) {
     const normalized = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
-    const name = normalized.split('/').pop() || normalized;
-    return normalized + '/' + name + '.md';
+    return normalized + '/_meldex_folder.json';
   }
 
   // 保存ファイルを開き直した等で、次に開いた時に読み直す。
@@ -226,49 +225,61 @@
   };
 
   // ---- Cloud版（Dropbox）: /folder-display を同じ形で処理する ----
-  const LINE = new RegExp('^' + FIELD + ':[^\\r\\n]*(?:\\r?\\n[ \\t]+[^\\r\\n]*)*\\r?\\n?', 'm');
-  const HEADER = /^﻿?---\r?\n(?:([\s\S]*?)\r?\n)?---(?:\r?\n|$)/;
+  const FOLDER_SETTINGS_FILE = '_meldex_folder.json';
+  const SHEET_OR_CAL_FILES = ['_meldex_sheet.json', '_meldex_calendar.json', '_meldex_sheet.cloud.json', '_meldex_sheet.cloud.manifest.json'];
+  function parseFolderJson(text) {
+    const raw = String(text || '').replace(/^\uFEFF/, '').trim();
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('フォルダの設定欄を読み取れません');
+    return parsed;
+  }
   function readField(text) {
-    const match = String(text || '').match(HEADER);
-    if (!match && /^﻿?---(?:\r?\n|$)/.test(String(text || ''))) throw new Error('フォルダの設定欄を読み取れません');
-    const lines = [...(match?.[1] || '').matchAll(new RegExp('^' + FIELD + ': *([^\\r\\n]*)$', 'gm'))];
-    if (lines.length > 1) throw new Error('フォルダの表示設定が重複しています');
-    if (!lines.length) return null;
-    try { return sanitize(JSON.parse(lines[0][1])); } catch { return null; }
+    const data = parseFolderJson(text);
+    if (!Object.prototype.hasOwnProperty.call(data, FIELD)) return null;
+    return sanitize(data[FIELD]);
   }
   function readMeta(text) {
-    const match = String(text || '').match(HEADER);
-    const raw = match?.[1] || '';
-    const type = (raw.match(/^type: *["']?([A-Za-z-]+)/m) || [])[1] || '';
-    return { type, hasColumns: /^property_types:/m.test(raw), hasRows: /^rows:/m.test(raw) };
+    const data = parseFolderJson(text);
+    return {
+      type: String(data.type || ''),
+      hasColumns: !!(data.property_types && typeof data.property_types === 'object'),
+      hasRows: !!(data.rows && typeof data.rows === 'object'),
+    };
   }
-  function writeField(text, settings, metadataOnly) {
-    const source = String(text || '');
-    const match = source.match(HEADER);
-    let raw = (match?.[1] || '').replace(LINE, '').replace(/[\r\n]+$/, '');
-    if (metadataOnly && !/^file_icon_metadata_only:/m.test(raw)) raw = 'file_icon_metadata_only: true' + (raw ? '\n' + raw : '');
-    raw += (raw ? '\n' : '') + FIELD + ': ' + JSON.stringify(settings).replace(/,"/g, ', "').replace(/":/g, '": ');
-    return '---\n' + raw + '\n---\n' + (match ? source.slice(match[0].length) : source);
+  function writeField(text, settings) {
+    const data = parseFolderJson(text);
+    const out = {
+      fileType: 'meldex-folder',
+      type: String(data.type || 'folder') || 'folder',
+      schema_version: Number(data.schema_version || 1) || 1,
+      ...data,
+    };
+    out.fileType = 'meldex-folder';
+    if (!out.type) out.type = 'folder';
+    if (!out.schema_version) out.schema_version = 1;
+    out[FIELD] = settings;
+    return JSON.stringify(out, null, 2) + '\n';
   }
-  // フォルダのノートを、表示設定を知らない画面が古い内容のまま保存しても消さない（アイコンと同じ扱い）。
-  // 保存する中身に folder_display があればその値を使い、項目そのものが無い時だけ前の値を戻す。
   function isFolderNote(path) {
     const parts = String(path || '').replace(/\\/g, '/').split('/').filter(Boolean);
-    return parts.length >= 2 && /\.md$/i.test(parts[parts.length - 1]) && parts[parts.length - 1] === parts[parts.length - 2] + '.md';
+    return parts.length >= 1 && parts[parts.length - 1].toLowerCase() === FOLDER_SETTINGS_FILE;
   }
   function preserve(newText, oldText, path) {
-    if (!isFolderNote(path) || !String(oldText || '').includes(FIELD + ':')) return newText;
+    if (!isFolderNote(path) || !String(oldText || '').includes('"' + FIELD + '"')) return newText;
     let previous = null;
     try { previous = readField(oldText); } catch { return newText; }
     if (!previous) return newText;
-    const source = String(newText || '');
-    if (/^\uFEFF?---(?:\r?\n|$)/.test(source) && !HEADER.test(source)) return newText;
-    const header = source.match(HEADER)?.[1] || '';
-    if (new RegExp('^' + FIELD + ':', 'm').test(header)) return newText;
-    return writeField(source, previous, false);
+    try {
+      const incoming = parseFolderJson(newText);
+      if (Object.prototype.hasOwnProperty.call(incoming, FIELD)) return newText;
+      return writeField(newText, previous);
+    } catch {
+      return newText;
+    }
   }
   global.MeldexFolderDisplaySettings.preserve = preserve;
-  const UNSUPPORTED = new Set(['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph',
+  const UNSUPPORTED = new Set(['database', 'settings-db', 'calendar-db', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph',
     'board', 'calendar', 'scenario', 'scriptnote', 'timer', 'form-app', 'map', 'chat']);
   const extensions = global.__MeldexPwaDataAccessExtensions;
   if (Array.isArray(extensions)) extensions.push(async ({ pathname, method, url, body }) => {
@@ -286,7 +297,16 @@
     const entry = await internals._resolveEntryHandle(provider, path);
     if (!entry) throw new Error('フォルダが見つかりません');
     if (entry.kind !== 'directory') throw new Error('フォルダではありません');
-    const note = internals._joinPath(path, internals._basename(path) + '.md');
+    for (const marker of SHEET_OR_CAL_FILES) {
+      if (await internals._resolveEntryHandle(provider, internals._joinPath(path, marker))) {
+        if (method === 'GET') return { ok: true, path, settings: null, etag: '' };
+        const error = new Error('このフォルダには表示設定を保存できません');
+        error.status = 409;
+        error.payload = { detail: { code: 'folder_display_unsupported' } };
+        throw error;
+      }
+    }
+    const note = internals._joinPath(path, FOLDER_SETTINGS_FILE);
     const noteExists = !!await internals._resolveEntryHandle(provider, note);
     requireScope();
     const loaded = noteExists ? await global.MeldexDataAccess.requestJson('/file?path=' + encodeURIComponent(note)) : { content: '', etag: '' };
@@ -307,7 +327,7 @@
       throw error;
     }
     const settings = sanitize(body.settings) || {};
-    const content = writeField(loaded.content, settings, !noteExists);
+    const content = writeField(loaded.content, settings);
     const saved = await global.MeldexDataAccess.requestJson('/file?path=' + encodeURIComponent(note), {
       method: 'PUT',
       body: { content, if_match_etag: loaded.etag || '', create_only: !noteExists, _file_icon_write: true, _file_icon_scope: token },

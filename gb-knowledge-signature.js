@@ -125,32 +125,18 @@
   }
 
   async function readSignature(provider, scope, options = {}) {
-    const { _joinPath, _readJsonSafe } = _internals();
-    if (!provider || typeof _readJsonSafe !== 'function') return null;
+    if (!provider) return null;
     const documentId = `knowledge-signature-${_normalizeScope(scope)}`;
     let managed = null;
     try {
       managed = await _managementRecord(provider, documentId, options);
     } catch {
       // 管理領域を解決・読取できない場合でも署名読取自体は失敗させない。
-      // 旧パスフォールバック(下記)へ倒し、そこにも無ければ「署名なし」として
-      // 検証側が安全側(書込ブロック)に判定する。
+      // M-038段階2により旧 _meldex/integrity/* へのフォールバック読取通信は行わず、
+      // 「署名なし」として検証側が安全側(書込ブロック)に判定する。
       managed = null;
     }
-    if (managed && managed.record?.payload) return managed.record.payload;
-    // 旧パス(_meldex/integrity)は接続中ルート配下にしか存在しない。別スコープの
-    // 管理領域を明示指定された読取で接続中ルートの旧署名を混ぜると誤検証になる
-    // ため、フォールバックは接続中スコープの読取に限定する。
-    if (options.skipLegacyFallback) return null;
-    const path = _joinPath(SIGNATURE_DIR, _normalizeScope(scope) + '.json');
-    if (options.queueControl && typeof provider.readText === 'function') {
-      try {
-        return JSON.parse(await provider.readText(path, { queueControl: options.queueControl, skipMissingGuard: true }));
-      } catch {
-        return null;
-      }
-    }
-    return _readJsonSafe(provider, path, null);
+    return managed?.record?.payload || null;
   }
 
   async function sign(provider, scope, payload, meta = {}) {
@@ -323,12 +309,11 @@
   }
 
   async function recordAudit(provider, type, entry = {}) {
-    const { _readJsonSafe } = _internals();
     if (!provider || typeof provider.writeJson !== 'function') return { ok: false };
     const managed = await _managementRecord(provider, AUDIT_LOG_DOCUMENT_ID);
     const beforeRows = Array.isArray(managed.record?.payload?.rows)
       ? managed.record.payload.rows
-      : await _readJsonSafe(provider, AUDIT_LOG_PATH, []).catch(() => []);
+      : [];
     const auditEntry = {
       audit_id: _auditId(),
       type: String(type || 'event'),
@@ -347,11 +332,10 @@
   }
 
   async function readAudit(provider, type = '') {
-    const { _readJsonSafe } = _internals();
     const managed = await _managementRecord(provider, AUDIT_LOG_DOCUMENT_ID);
     const rows = Array.isArray(managed.record?.payload?.rows)
       ? managed.record.payload.rows
-      : await _readJsonSafe(provider, AUDIT_LOG_PATH, []).catch(() => []);
+      : [];
     const list = Array.isArray(rows) ? rows : [];
     if (list.length) {
       const verification = await verify(provider, 'audit_log', list);

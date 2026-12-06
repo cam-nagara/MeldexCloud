@@ -5,7 +5,6 @@
 
   const SETTINGS_PATH_KEY = 'meldex-dropbox-settings-path';
   const DEFAULT_SETTINGS_PATH = '/MeldexSettings';
-  const REGISTRY_RELATIVE_PATH = '_meldex/source-folders.v1.json';
   const REGISTRY_DOCUMENT_ID = 'source-folders';
   // 型付き管理領域上の台帳ドキュメントの設定パス起点相対パス。
   // gb-system-storage-dropbox.js の personalManagementRoot()（<設定パス>/system/v1）と
@@ -13,6 +12,7 @@
   // の合成結果に一致させる（デスクトップ版 meldex_dropbox_desktop_link.managed_ledger_file_path
   // と同一ファイル）。
   const MANAGED_REGISTRY_RELATIVE_PATH = `system/v1/folder-associations/${REGISTRY_DOCUMENT_ID}.json`;
+  const REGISTRY_RELATIVE_PATH = MANAGED_REGISTRY_RELATIVE_PATH;
   const CACHE_KEY = 'meldex-source-folders-cache-v1';
   const OLD_PWA_ROOTS_KEY = 'meldex-cloud-outliner-roots';
   const SOURCE_PREFIX = '__dropbox_root__';
@@ -110,12 +110,12 @@
     _writeStorage(SETTINGS_PATH_KEY, normalizeDropboxPath(path) || DEFAULT_SETTINGS_PATH);
   }
 
-  function registryDropboxPath() {
-    return joinDropboxPath(getSettingsPath(), REGISTRY_RELATIVE_PATH);
-  }
-
   function managedRegistryDropboxPath() {
     return joinDropboxPath(getSettingsPath(), MANAGED_REGISTRY_RELATIVE_PATH);
+  }
+
+  function registryDropboxPath() {
+    return managedRegistryDropboxPath();
   }
 
   function _basename(path) {
@@ -331,31 +331,10 @@
     });
   }
 
-  async function _readRemoteRegistryWithMetadata(namespaceKind) {
-    const response = await _content(
-      'files/download',
-      { path: registryDropboxPath() },
-      undefined,
-      namespaceKind,
-    );
-    const text = await response.text();
-    let rev = '';
-    try {
-      const metadataText = response.headers?.get?.('dropbox-api-result') || '';
-      const metadata = metadataText ? JSON.parse(metadataText) : null;
-      rev = String(metadata?.rev || '');
-    } catch {}
-    return {
-      registry: normalizeRegistryPayload(JSON.parse(text)),
-      rev,
-    };
-  }
-
   async function _readRemoteRegistry() {
     const managed = await _managementRegistryRecord();
     if (managed.record?.payload) return normalizeRegistryPayload(managed.record.payload);
-    const remote = await _readRemoteRegistryWithMetadata('home');
-    return remote.registry;
+    throw new Error('path/not_found');
   }
 
   async function writeRegistry(registry, options = {}) {
@@ -466,15 +445,11 @@
           _writeJson(CACHE_KEY, remote);
           return remote;
         }
-        const migrated = await _migrateLegacyTeamRegistry(options?.readOnly !== true);
-        if (migrated) return migrated;
         const seeded = normalizeRegistryPayload({ roots: _legacyRoots() });
         if (options?.writeIfMissing !== false) return await writeRegistry(seeded, {initialSnapshot: true});
         return seeded;
       } catch (err) {
         if (_isRegistryNotFoundError(err)) {
-          const migrated = await _migrateLegacyTeamRegistry(options?.readOnly !== true);
-          if (migrated) return migrated;
           const seeded = normalizeRegistryPayload({ roots: _legacyRoots() });
           if (options?.writeIfMissing !== false) {
             try { return await writeRegistry(seeded, {initialSnapshot: true}); } catch {}
@@ -506,34 +481,6 @@
       }
     }
     return run;
-  }
-
-  async function _migrateLegacyTeamRegistry(write) {
-    let context = null;
-    try {
-      context = await _auth()?.getNamespaceContext?.(false);
-    } catch {}
-    if (!context?.isTeam) return null;
-    let legacy = null;
-    try {
-      legacy = await _readRemoteRegistryWithMetadata('team_root');
-    } catch (err) {
-      if (_isRegistryNotFoundError(err)) return null;
-      throw err;
-    }
-    if (!legacy?.registry?.roots?.length) return null;
-    if (!write) return legacy.registry;
-    const migrated = await writeRegistry(legacy.registry, { mergeRemote: false });
-    _dispatchRegistryMigration(migrated);
-    return migrated;
-  }
-
-  function _dispatchRegistryMigration(registry) {
-    try {
-      window.dispatchEvent(new CustomEvent('meldex:dropbox-registry-migrated', {
-        detail: { from: 'team_root', to: 'home', rootCount: registry.roots.length },
-      }));
-    } catch {}
   }
 
   async function ensureDefaultRoots() {

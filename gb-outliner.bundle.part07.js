@@ -1,3 +1,4 @@
+async function _deleteCopiedOutlinerItems(targets) {
   const warning = typeof MeldexDeleteImpactWarning !== 'undefined' ? MeldexDeleteImpactWarning : null;
   if (targets.length > OUTLINER_DELETE_BATCH_CHUNK && warning?.authorizeReversibleDelete) {
     return _deleteOutlinerTargetsInChunks(targets, { silentError: true });
@@ -897,4 +898,3 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
   }
 
   // --- エクスポート ---
-  if (!isMulti && nodeData.path) {

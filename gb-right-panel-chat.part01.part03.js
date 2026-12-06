@@ -22,7 +22,7 @@ function _chatUserDisplayName() {
 
 function _chatSavedPathForSession(sessionId) {
   if (!sessionId) return '';
-  return '_chat/llm/' + _chatSafeUserSegment() + '/' + sessionId + '.md';
+  return '_chat/llm/' + _chatSafeUserSegment() + '/' + sessionId + '.mel-chat';
 }
 
 function _newChatMessageId() {

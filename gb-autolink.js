@@ -611,9 +611,13 @@ const MeldexAutoLink = (() => {
   // ── リンク辞書の debounce 付き再読み込み ──
   let _reloadTimer = null;
   function scheduleReload(delayMs) {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (!MeldexDisplayLayers.isEnabled('autoLinks') && !MeldexDisplayLayers.isEnabled('autoRuby')) return;
     clearTimeout(_reloadTimer);
     _reloadTimer = setTimeout(async () => {
       _reloadTimer = null;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (!MeldexDisplayLayers.isEnabled('autoLinks') && !MeldexDisplayLayers.isEnabled('autoRuby')) return;
       const wf = typeof getWorkFolder === 'function' ? getWorkFolder() : '';
       await loadDict(wf);
     }, delayMs || 3000);

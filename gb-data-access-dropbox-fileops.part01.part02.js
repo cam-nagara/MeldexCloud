@@ -15,6 +15,94 @@
       }
     };
 
+    if (typeof provider._rpc === 'function' && typeof provider._dropboxLocation === 'function'
+        && typeof provider._relativeFromDropboxPath === 'function') {
+      const location = provider._dropboxLocation('');
+      const basePath = String(location?.path || '').replace(/\/+$/, '');
+      const baseLower = basePath.toLowerCase();
+      const queries = ['conflicted copy', '競合コピー'];
+      const seenPaths = new Set();
+      const matchedEntries = [];
+      let searchTruncated = false;
+      for (const query of queries) {
+        let payload = await provider._rpc('files/search_v2', {
+          query,
+          options: {
+            path: basePath || '',
+            max_results: Math.min(1000, Math.max(100, maxItems * 4)),
+            file_status: 'active',
+            filename_only: true,
+          },
+        }, { ...location, skipMissingGuard: true });
+        assertCurrent();
+        let pageCount = 0;
+        while (payload) {
+          for (const match of Array.isArray(payload?.matches) ? payload.matches : []) {
+            const meta = match?.metadata?.metadata || match?.metadata;
+            if (meta?.['.tag'] !== 'file') continue;
+            const rawDisplay = String(meta.path_display || meta.path_lower || '');
+            const lower = rawDisplay.toLowerCase();
+            if (baseLower && lower !== baseLower && !lower.startsWith(baseLower + '/')) {
+              throw Object.assign(new Error('競合コピー検索の対象範囲を確認できません'), { status: 503 });
+            }
+            const relPath = _normalizeFolderPath(provider._relativeFromDropboxPath(rawDisplay, ''));
+            if (!relPath) continue;
+            const parts = relPath.split('/');
+            if (parts.some(part => !part || part.startsWith('.') || part === '_meldex' || part === '_trash' || part === 'node_modules')) {
+              continue;
+            }
+            const name = _basename(relPath);
+            if (!_isDropboxConflictName(name)) continue;
+            const dedupeKey = relPath.toLowerCase();
+            if (seenPaths.has(dedupeKey)) continue;
+            seenPaths.add(dedupeKey);
+            matchedEntries.push({
+              path: relPath,
+              name,
+              size: Number(meta.size || 0),
+              modified: String(meta.server_modified || meta.client_modified || ''),
+            });
+          }
+          if (!payload.has_more || !payload.cursor || pageCount >= 10 || matchedEntries.length >= maxFiles) {
+            if (payload.has_more) searchTruncated = true;
+            break;
+          }
+          pageCount += 1;
+          payload = await provider._rpc('files/search/continue_v2', {
+            cursor: payload.cursor,
+          }, { ...location, skipMissingGuard: true });
+          assertCurrent();
+        }
+      }
+      matchedEntries.sort((a, b) => a.path.localeCompare(b.path, 'ja', { sensitivity: 'base' }));
+      for (const entry of matchedEntries) {
+        scannedFiles += 1;
+        try {
+          const snapshot = await _readConflictSnapshot(provider, entry.path);
+          assertCurrent();
+          if (_resolvedConflictTombstone(snapshot.bytes)) continue;
+        } catch {}
+        assertCurrent();
+        total += 1;
+        if (items.length >= maxItems) continue;
+        items.push({
+          path: entry.path,
+          name: entry.name,
+          folder: _dirname(entry.path),
+          original_path: _originalPathForConflict(entry.path),
+          size: entry.size,
+          modified: entry.modified,
+        });
+      }
+      return {
+        items,
+        total,
+        truncated: total > items.length || searchTruncated,
+        scannedFiles,
+        scannedDirs: 1,
+      };
+    }
+
     if (typeof provider.walkEntriesFresh === 'function') {
       try {
         const rows = await provider.walkEntriesFresh('', { maxEntries: 20000, maxPathBytes: 4 * 1024 * 1024 });

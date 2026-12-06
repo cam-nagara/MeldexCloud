@@ -607,13 +607,19 @@
       _refreshPopoverPreview();
     }
   });
+  const FOCUS_REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
+  let lastFocusRefreshAt = Date.now();
   function _refreshOnFocus() {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const now = Date.now();
+    if (lastFocusRefreshAt && (now - lastFocusRefreshAt) < FOCUS_REFRESH_COOLDOWN_MS) return;
+    lastFocusRefreshAt = now;
     window.MeldexDropboxProfileSync?.resetStartupResolution?.();
     _resolveOnReady();
   }
   window.addEventListener('focus', _refreshOnFocus);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') _refreshOnFocus();
+    if (!document.hidden && document.visibilityState === 'visible') _refreshOnFocus();
   });
 
   // 4アプリは header.sa-toolbar が静的markupのため、Dropbox接続確認を待たず

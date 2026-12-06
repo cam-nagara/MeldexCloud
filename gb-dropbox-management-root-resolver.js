@@ -38,6 +38,90 @@
 
   if (window.MeldexDropboxManagementRootResolver) return;
 
+  const _ADAPTER_SINGLETONS = new Map();
+  let _cachedSessionAccountKey = '';
+  try {
+    window.addEventListener?.('meldex:dropbox-auth-session-changed', (event) => {
+      _ADAPTER_SINGLETONS.clear();
+      _cachedSessionAccountKey = String(event?.detail?.accountId || event?.detail?.account?.account_id || '').trim();
+    });
+  } catch {}
+
+  function _normalizeNamespace(value) {
+    return value === 'team_root' ? 'team_root' : 'home';
+  }
+
+  function _currentAccountKey(fallbackBoundary) {
+    const auth = window.MeldexDropboxAuth;
+    const direct = String(
+      auth?.getCachedAccountId?.()
+      || auth?._cachedAccount?.account_id
+      || _cachedSessionAccountKey
+      || fallbackBoundary
+      || ''
+    ).trim();
+    return direct.toLowerCase();
+  }
+
+  function _sharedPersonalAdapter(dropboxAdapters, { accountBoundary, namespaceKind }) {
+    const ns = _normalizeNamespace(namespaceKind);
+    const registry = window.MeldexSourceFolderRegistry;
+    let managementRoot = '';
+    try {
+      managementRoot = typeof dropboxAdapters.personalManagementRoot === 'function'
+        ? String(dropboxAdapters.personalManagementRoot() || '')
+        : String(registry?.getSettingsPath?.() || '/MeldexSettings');
+    } catch {
+      managementRoot = '';
+    }
+    const accountKey = _currentAccountKey(accountBoundary);
+    const poolKey = managementRoot ? `${accountKey}|${ns}|${managementRoot.toLowerCase()}` : '';
+    const cached = poolKey ? _ADAPTER_SINGLETONS.get(poolKey) : null;
+    if (cached && cached.factory === dropboxAdapters) return cached.adapter;
+    const adapter = dropboxAdapters.createPersonalAdapter({
+      accountBoundary,
+      accountKey,
+      namespaceKind: ns,
+      singleton: true,
+    });
+    if (poolKey && adapter) _ADAPTER_SINGLETONS.set(poolKey, { factory: dropboxAdapters, adapter });
+    return adapter;
+  }
+
+  function _sharedWorkspaceAdapter(dropboxAdapters, {
+    workspaceDropboxPath, workspaceId, namespaceKind, compatibilityLockProvider, accountFallback,
+  }) {
+    const ns = _normalizeNamespace(namespaceKind);
+    const registry = window.MeldexSourceFolderRegistry;
+    let managementRoot = '';
+    try {
+      managementRoot = typeof dropboxAdapters.sharedWorkspaceManagementRoot === 'function'
+        ? String(dropboxAdapters.sharedWorkspaceManagementRoot(workspaceDropboxPath) || '')
+        : _normalize(registry, workspaceDropboxPath);
+    } catch {
+      managementRoot = _normalize(registry, workspaceDropboxPath);
+    }
+    const accountKey = _currentAccountKey(accountFallback);
+    const poolKey = managementRoot ? `${accountKey}|${ns}|${managementRoot.toLowerCase()}` : '';
+    const cached = poolKey ? _ADAPTER_SINGLETONS.get(poolKey) : null;
+    if (cached && cached.factory === dropboxAdapters) {
+      if (compatibilityLockProvider && cached.adapter && typeof cached.adapter === 'object') {
+        try { cached.adapter._compatibilityLockProvider = compatibilityLockProvider; } catch {}
+      }
+      return cached.adapter;
+    }
+    const adapter = dropboxAdapters.createSharedWorkspaceAdapter({
+      workspaceDropboxPath,
+      workspaceId,
+      accountKey,
+      namespaceKind: ns,
+      compatibilityLockProvider,
+      singleton: true,
+    });
+    if (poolKey && adapter) _ADAPTER_SINGLETONS.set(poolKey, { factory: dropboxAdapters, adapter });
+    return adapter;
+  }
+
   function _normalize(registry, value) {
     const text = String(value || '');
     if (registry && typeof registry.normalizeDropboxPath === 'function') {
@@ -120,7 +204,7 @@
     // 管理フォルダを作ろうとして no_write_permission で断られていた）。
     const personalNamespaceKind = connectedNamespaceKind || namespaceKind;
     if (options?.personalOnly) {
-      return dropboxAdapters.createPersonalAdapter({
+      return _sharedPersonalAdapter(dropboxAdapters, {
         accountBoundary: connectedRootPath || rootPath,
         namespaceKind: personalNamespaceKind,
       });
@@ -129,14 +213,15 @@
     if (classification.kind === 'unknown') throw _unknownRootError();
     const matched = classification.workspace;
     if (classification.kind === 'shared') {
-      return dropboxAdapters.createSharedWorkspaceAdapter({
+      return _sharedWorkspaceAdapter(dropboxAdapters, {
         workspaceDropboxPath: matched.dropboxPath,
         workspaceId: matched.id || matched.dropboxPath,
         namespaceKind: matched.namespaceKind || namespaceKind,
         compatibilityLockProvider: provider,
+        accountFallback: connectedRootPath || rootPath,
       });
     }
-    return dropboxAdapters.createPersonalAdapter({
+    return _sharedPersonalAdapter(dropboxAdapters, {
       accountBoundary: connectedRootPath || rootPath,
       namespaceKind: personalNamespaceKind,
     });
@@ -244,11 +329,12 @@
         scopeKey: _scopeKeyForClassification(registry, classification),
         kind: 'shared',
         workspace,
-        adapter: dropboxAdapters.createSharedWorkspaceAdapter({
+        adapter: _sharedWorkspaceAdapter(dropboxAdapters, {
           workspaceDropboxPath: workspace.dropboxPath,
           workspaceId: workspace.id || workspace.dropboxPath,
           namespaceKind: workspace.namespaceKind || connected.namespaceKind,
           compatibilityLockProvider: provider,
+          accountFallback: connected.rootPath,
         }),
         toCanonicalPath(localPath) {
           const absolute = _absoluteForTarget(registry, connected.rootPath, localPath);
@@ -271,7 +357,7 @@
       scopeKey: 'personal',
       kind: 'personal',
       workspace: null,
-      adapter: providerAdapter || dropboxAdapters.createPersonalAdapter({
+      adapter: providerAdapter || _sharedPersonalAdapter(dropboxAdapters, {
         accountBoundary: connected.rootPath,
         namespaceKind: connected.namespaceKind,
       }),
@@ -416,7 +502,7 @@
       (ws) => ws && typeof ws === 'object' && _normalize(registry, ws.dropboxPath) === requestedKey,
     ) || null;
     if (matched) {
-      return dropboxAdapters.createSharedWorkspaceAdapter({
+      return _sharedWorkspaceAdapter(dropboxAdapters, {
         workspaceDropboxPath: matched.dropboxPath,
         workspaceId: matched.id || matched.dropboxPath,
         namespaceKind: matched.namespaceKind || options?.namespaceKind || 'home',
@@ -424,7 +510,7 @@
       });
     }
     if (options?.allowUnjoined === true) {
-      return dropboxAdapters.createSharedWorkspaceAdapter({
+      return _sharedWorkspaceAdapter(dropboxAdapters, {
         workspaceDropboxPath: canonical,
         workspaceId: '',
         namespaceKind: options?.namespaceKind || 'home',

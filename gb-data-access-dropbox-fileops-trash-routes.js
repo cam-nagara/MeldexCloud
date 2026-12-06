@@ -11,6 +11,7 @@
       const consumed = await _consumeCloudDeleteConfirmation(provider, body, [confirmationItem], 'trash');
       return _deleteOutlinerPathToTrash(provider, body?.path || '', {
         item: confirmationItem, receipt: consumed.receipt,
+        reuseRecentConfirmation: true,
         queryImpact: (_provider, targetItems) => _queryDeleteImpact(_provider, targetItems),
       });
     }
@@ -23,11 +24,140 @@
         path: item?.path || '', kind: item?.kind === 'folder' ? 'folder' : 'file',
       }));
       const consumed = await _consumeCloudDeleteConfirmation(provider, body, confirmationItems, 'trash');
+      if (confirmationItems.length >= 2 && typeof provider.movePathsBatch === 'function') {
+        const results = new Array(confirmationItems.length);
+        const batchPlans = [];
+        const trashTakenByDir = new Map();
+        const getTrashTaken = async trashDir => {
+          if (trashTakenByDir.has(trashDir)) return trashTakenByDir.get(trashDir);
+          await _directoryHandle(provider, trashDir, true);
+          let set = new Set();
+          try {
+            const rows = await _listDirectoryEntries(provider, trashDir);
+            set = new Set((Array.isArray(rows) ? rows : []).map(r => String(r?.name || '').toLowerCase()));
+          } catch (_) {}
+          trashTakenByDir.set(trashDir, set);
+          return set;
+        };
+        const findDescendantCount = (targetPath) => {
+          for (const grp of consumed?.receipt?.groups || []) {
+            const idx = Array.isArray(grp.localTargets)
+              ? grp.localTargets.findIndex(t => _normalizeFolderPath(t?.path || '') === targetPath)
+              : -1;
+            if (idx >= 0 && Number.isFinite(Number(grp.states?.[idx]?.descendantCount))) {
+              return Number(grp.states[idx].descendantCount);
+            }
+          }
+          return 0;
+        };
+        for (let idx = 0; idx < confirmationItems.length; idx += 1) {
+          const item = confirmationItems[idx];
+          const targetPath = _normalizeFolderPath(item.path);
+          try {
+            if (!targetPath) throw new Error('削除対象が指定されていません');
+            await window.MeldexFileLockStore?.requireUnlocked?.(provider, targetPath, {
+              action: 'delete', includeDescendants: item.kind === 'folder',
+            });
+            const source = await _resolveEntryHandle(provider, targetPath);
+            if (!source || /\.csv$/i.test(targetPath)) {
+              results[idx] = {
+                ok: true,
+                value: await _deleteOutlinerPathToTrash(provider, item.path, {
+                  item, receipt: consumed.receipt, reuseRecentConfirmation: true,
+                  queryImpact: (_provider, targetItems) => _queryDeleteImpact(_provider, targetItems),
+                }),
+              };
+              continue;
+            }
+            const parsedSource = window.MeldexSourceFolderRegistry?.parseSourcePath?.(targetPath);
+            const trashDir = parsedSource && window.MeldexSourceFolderRegistry?.sourcePath
+              ? window.MeldexSourceFolderRegistry.sourcePath(parsedSource.sourceId, '_trash')
+              : PWA_TRASH_DIR;
+            const taken = await getTrashTaken(trashDir);
+            const originalName = _basename(targetPath);
+            const split = _splitNameAndExt(originalName);
+            let destName = originalName;
+            for (let counter = 1; taken.has(destName.toLowerCase()) || taken.has((destName + '._trash_meta.json').toLowerCase()); counter += 1) {
+              destName = source.kind !== 'directory'
+                ? `${split.stem}_${String(counter).padStart(4, '0')}${split.ext}`
+                : `${originalName}_${String(counter).padStart(4, '0')}`;
+            }
+            taken.add(destName.toLowerCase());
+            taken.add((destName + '._trash_meta.json').toLowerCase());
+            const destPath = _joinPath(trashDir, destName);
+            const metaPath = destPath + '._trash_meta.json';
+            const annotationPlan = await _prepareAnnotationsForPathMutation(provider, {
+              action: 'delete', oldPath: targetPath, newPath: destPath, isFolder: source.kind === 'directory',
+            });
+            batchPlans.push({
+              idx, item, targetPath, source, trashDir, destName, destPath, metaPath, annotationPlan,
+              itemCount: source.kind === 'directory' ? findDescendantCount(targetPath) : 1,
+            });
+          } catch (error) {
+            results[idx] = { ok: false, error: error?.message || String(error) };
+          }
+        }
+        if (batchPlans.length === 1) {
+          const p = batchPlans[0];
+          try {
+            results[p.idx] = {
+              ok: true,
+              value: await _deleteOutlinerPathToTrash(provider, p.item.path, {
+                item: p.item, receipt: consumed.receipt, reuseRecentConfirmation: true,
+                queryImpact: (_provider, targetItems) => _queryDeleteImpact(_provider, targetItems),
+              }),
+            };
+          } catch (error) {
+            results[p.idx] = { ok: false, error: error?.message || String(error) };
+          }
+        } else if (batchPlans.length >= 2) {
+          const gate = window.MeldexCloudDeleteConfirmation;
+          await gate.revalidateProviderDelete({
+            provider, receipt: consumed.receipt, items: batchPlans.map(p => p.item),
+            reuseRecentConfirmation: true,
+            queryImpact: (_provider, targetItems) => _queryDeleteImpact(_provider, targetItems),
+          });
+          await Promise.all(batchPlans.map(p => provider.writeJson(p.metaPath, {
+            original_path: p.targetPath,
+            trash_root: p.trashDir,
+            deleted_at: new Date().toISOString(),
+            itemCount: p.itemCount,
+            csv_sidecar_trash_path: '',
+          })));
+          const moveRows = await provider.movePathsBatch(
+            batchPlans.map(p => ({ from_path: p.targetPath, to_path: p.destPath })),
+            { autorename: false, createParent: false, perEntryAccessErrors: true },
+          );
+          for (let i = 0; i < batchPlans.length; i += 1) {
+            const p = batchPlans[i];
+            const row = moveRows[i];
+            if (!row?.ok) {
+              await provider.deletePath(p.metaPath).catch(() => {});
+              results[p.idx] = { ok: false, error: row?.error?.message || '削除に失敗しました' };
+              continue;
+            }
+            const warnings = [];
+            if (typeof _removeStoredPathEntries === 'function') {
+              _removeStoredPathEntries(p.targetPath, p.source.kind === 'directory');
+            }
+            await _runPathMutationHooksSafe({
+              action: 'delete', path: p.targetPath, isFolder: p.source.kind === 'directory', trashPath: p.destPath,
+            }, warnings);
+            await _runPostMutationStep(warnings, 'annotations', () => _updateAnnotationsForPathMutation(provider, {
+              action: 'delete', oldPath: p.targetPath, isFolder: p.source.kind === 'directory',
+              trashPath: p.destPath, annotationPlan: p.annotationPlan,
+            }));
+            results[p.idx] = { ok: true, value: { ok: true, trash_name: p.destName, trash_root: p.trashDir, ..._resultWarnings(warnings) } };
+          }
+        }
+        return { ok: true, results };
+      }
       const results = [];
       for (const item of confirmationItems) {
         try {
           results.push({ ok: true, value: await _deleteOutlinerPathToTrash(provider, item.path, {
             item, receipt: consumed.receipt,
+            reuseRecentConfirmation: true,
             queryImpact: (_provider, targetItems) => _queryDeleteImpact(_provider, targetItems),
           }) });
         } catch (error) {
@@ -108,6 +238,101 @@
         throw Object.assign(new Error('復元対象は1件以上100件以下です'), { status: 400 });
       }
       const provider = await _requirePwaProvider('readwrite');
+      if (items.length >= 2 && typeof provider.movePathsBatch === 'function') {
+        const results = new Array(items.length);
+        const batchRestores = [];
+        const claimedRestoreTargets = new Set();
+        for (let idx = 0; idx < items.length; idx += 1) {
+          const item = items[idx];
+          try {
+            const trashName = _validateItemName(item?.trash_name || '', 'trash_name');
+            const trashRoot = await _resolveAllowedTrashRoot(item?.trash_root);
+            const trashPath = _joinPath(trashRoot.path, trashName);
+            const metaPath = trashPath + '._trash_meta.json';
+            const source = await _resolveEntryHandle(provider, trashPath);
+            const meta = await _readJsonSafe(provider, metaPath, {});
+            if (meta.sheet_row_backup || meta.sheet_row_restored || meta?.csv_sidecar_trash_path) {
+              const value = await restoreOutlinerItem(provider, item);
+              results[idx] = { ok: true, value, skipped: !!value.skipped };
+              continue;
+            }
+            if (!source) throw new Error(`ゴミ箱にありません: ${trashName}`);
+            let originalPath = await _resolveValidatedTrashRestorePath(trashRoot, meta?.original_path || '');
+            const requireUnlocked = path => window.MeldexFileLockStore?.requireUnlocked?.(provider, path,
+              { action: 'restore', includeDescendants: source?.kind === 'directory' });
+            await requireUnlocked(originalPath);
+            const existsOrClaimed = async p => claimedRestoreTargets.has(p.toLowerCase()) || await _pathExists(provider, p);
+            if (await existsOrClaimed(originalPath)) {
+              const policy = String(item?.conflict_policy || '');
+              if (policy === 'skip') {
+                results[idx] = { ok: true, value: { ok: true, skipped: true, conflict: true, trash_name: trashName }, skipped: true };
+                continue;
+              }
+              if (policy !== 'keep_both') {
+                const conflict = new Error(`復元先に同じ名前の項目があります: ${originalPath}`);
+                conflict.status = 409; conflict.code = 'RESTORE_CONFLICT';
+                throw conflict;
+              }
+              const split = _splitNameAndExt(_basename(originalPath));
+              const baseDir = _dirname(originalPath);
+              const basePath = originalPath;
+              for (let counter = 2; await existsOrClaimed(originalPath); counter += 1) {
+                originalPath = _joinPath(baseDir, source.kind === 'directory'
+                  ? `${_basename(basePath)} (${counter})` : `${split.stem} (${counter})${split.ext}`);
+              }
+              await requireUnlocked(originalPath);
+            }
+            claimedRestoreTargets.add(originalPath.toLowerCase());
+            batchRestores.push({ idx, item, trashName, trashRoot, trashPath, metaPath, source, originalPath });
+          } catch (error) {
+            const detail = error?.code === 'RESTORE_CONFLICT'
+              ? { code: error.code, message: error.message, choices: ['skip', 'keep_both'] }
+              : error?.detail || error?.message || String(error);
+            results[idx] = { ok: false, status: Number(error?.status) || 500, detail };
+          }
+        }
+        if (batchRestores.length === 1) {
+          const r = batchRestores[0];
+          try {
+            const value = await restoreOutlinerItem(provider, r.item);
+            results[r.idx] = { ok: true, value, skipped: !!value.skipped };
+          } catch (error) {
+            const detail = error?.code === 'RESTORE_CONFLICT'
+              ? { code: error.code, message: error.message, choices: ['skip', 'keep_both'] }
+              : error?.detail || error?.message || String(error);
+            results[r.idx] = { ok: false, status: Number(error?.status) || 500, detail };
+          }
+        } else if (batchRestores.length >= 2) {
+          const parents = [...new Set(batchRestores.map(r => _dirname(r.originalPath)).filter(Boolean))];
+          await Promise.all(parents.map(p => _directoryHandle(provider, p, true)));
+          const moveRows = await provider.movePathsBatch(
+            batchRestores.map(r => ({ from_path: r.trashPath, to_path: r.originalPath })),
+            { autorename: false, createParent: false, perEntryAccessErrors: true },
+          );
+          await Promise.all(batchRestores.map(async (r, i) => {
+            const row = moveRows[i];
+            if (!row?.ok) {
+              const err = row?.error;
+              results[r.idx] = { ok: false, status: Number(err?.status) || 500, detail: err?.message || '復元に失敗しました' };
+              return;
+            }
+            const warnings = [];
+            await _runPathMutationHooksSafe({
+              action: 'restore', oldPath: r.trashPath, newPath: r.originalPath,
+              isFolder: r.source.kind === 'directory',
+            }, warnings);
+            await _runPostMutationStep(warnings, 'trash-metadata', async () => {
+              await provider.deletePath(r.metaPath).catch(() => {});
+            });
+            results[r.idx] = {
+              ok: true,
+              value: { ok: true, restored_path: r.originalPath, trash_root: r.trashRoot.path, ..._resultWarnings(warnings) },
+              skipped: false,
+            };
+          }));
+        }
+        return { ok: results.every(result => result?.ok), results };
+      }
       const results = [];
       for (const item of items) {
         try {
@@ -153,14 +378,30 @@
           }
           const entries = await _listDirectoryEntries(provider, trashRoot.path);
           listedPhysicalRoots.add(physicalKey);
-          for (const entry of entries) {
-            if (entry.name.endsWith('._trash_meta.json')) continue;
-            const entryPath = _joinPath(trashRoot.path, entry.name);
-            const meta = await _readJsonSafe(provider, entryPath + '._trash_meta.json', {});
-            let size = 1;
-            if (entry.handle.kind === 'directory') {
-              size = await _countFolderEntriesIncludingTrash(provider, entryPath).catch(() => 0);
+          const isDropboxTrash = Boolean(provider && typeof provider._dropboxLocation === 'function');
+          const visibleTrashEntries = entries.filter(entry => !entry.name.endsWith('._trash_meta.json') && !entry.name.endsWith('._csv_meta.json'));
+          const loadedRows = new Array(visibleTrashEntries.length);
+          let nextTrashIdx = 0;
+          await Promise.all(Array.from({ length: Math.min(4, visibleTrashEntries.length) }, async () => {
+            while (nextTrashIdx < visibleTrashEntries.length) {
+              const idx = nextTrashIdx++;
+              const entry = visibleTrashEntries[idx];
+              const entryPath = _joinPath(trashRoot.path, entry.name);
+              const meta = await _readJsonSafe(provider, entryPath + '._trash_meta.json', {});
+              let size = 1;
+              if (entry.handle.kind === 'directory') {
+                if (meta?.itemCount !== undefined && Number.isFinite(Number(meta.itemCount))) {
+                  size = Math.max(0, Number(meta.itemCount));
+                } else if (!isDropboxTrash) {
+                  size = await _countFolderEntriesIncludingTrash(provider, entryPath).catch(() => 0);
+                } else {
+                  size = Number.isFinite(Number(meta?.file_count)) ? Number(meta.file_count) : 0;
+                }
+              }
+              loadedRows[idx] = { entry, entryPath, meta, size };
             }
+          }));
+          for (const { entry, entryPath, meta, size } of loadedRows) {
             const metaHasVirtualSource = window.MeldexSourceFolderRegistry?.parseSourcePath?.(
               meta?.trash_root || meta?.original_path || '',
             );

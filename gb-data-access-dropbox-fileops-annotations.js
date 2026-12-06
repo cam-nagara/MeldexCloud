@@ -20,6 +20,90 @@
  */
 
 const ANNOTATION_DIR = '_events/annotations'; // 旧パス読取フォールバック専用(新規書込では使わない)
+const _annotationMovedPathByProviderId = new Map();
+const _annotationMovedPathByOldPath = new Map();
+window.__MeldexPwaPathMutationHooks = window.__MeldexPwaPathMutationHooks || [];
+window.__MeldexPwaPathMutationHooks.push(event => {
+  if (!event || !['move', 'rename'].includes(String(event.action || ''))) return;
+  const oldP = typeof _normalizeFolderPath === 'function' ? _normalizeFolderPath(event.oldPath || '') : String(event.oldPath || '');
+  const newP = typeof _normalizeFolderPath === 'function' ? _normalizeFolderPath(event.newPath || '') : String(event.newPath || '');
+  if (!oldP || !newP || oldP === newP) return;
+  const pid = String(event.providerId || '').trim();
+  if (pid && !event.isFolder) _annotationMovedPathByProviderId.set(pid, newP);
+  if (event.isFolder) {
+    for (const [k, v] of [..._annotationMovedPathByProviderId.entries()]) {
+      if (v === oldP || v.startsWith(oldP + '/')) _annotationMovedPathByProviderId.set(k, newP + v.slice(oldP.length));
+    }
+    for (const [k, v] of [..._annotationMovedPathByOldPath.entries()]) {
+      if (v === oldP || v.startsWith(oldP + '/')) _annotationMovedPathByOldPath.set(k, newP + v.slice(oldP.length));
+    }
+  } else {
+    for (const [k, v] of [..._annotationMovedPathByOldPath.entries()]) {
+      if (v === oldP) _annotationMovedPathByOldPath.set(k, newP);
+    }
+  }
+  _annotationMovedPathByOldPath.set(oldP, newP);
+});
+
+async function _probeAnnotationFileMeta(provider, rawPath) {
+  if (!rawPath || !provider) return { supported: false, exists: null, id: '', rev: '' };
+  if (provider._metaCache instanceof Map) {
+    const cached = provider._metaCache.get(rawPath);
+    if (cached && cached['.tag'] !== 'folder' && cached.id) {
+      return { supported: true, exists: true, id: String(cached.id), rev: String(cached.rev || '') };
+    }
+  }
+  if (typeof provider.statPathFresh === 'function') {
+    try {
+      const stat = await provider.statPathFresh(rawPath, { skipMissingGuard: true });
+      if (!stat) return { supported: true, exists: false, id: '', rev: '' };
+      const m = stat.meta || stat;
+      return { supported: true, exists: stat.kind !== 'directory', id: String(m?.id || m?.provider_id || '').trim(), rev: String(m?.rev || m?.revision || '').trim() };
+    } catch { return { supported: false, exists: null, id: '', rev: '' }; }
+  }
+  if (typeof provider.refreshMetadata === 'function') {
+    try {
+      const meta = await provider.refreshMetadata(rawPath, { skipMissingGuard: true });
+      if (!meta) return { supported: true, exists: false, id: '', rev: '' };
+      const m = meta.meta || meta;
+      return { supported: true, exists: true, id: String(m?.id || m?.provider_id || '').trim(), rev: String(m?.rev || m?.revision || '').trim() };
+    } catch { return { supported: false, exists: null, id: '', rev: '' }; }
+  }
+  return { supported: false, exists: null, id: '', rev: '' };
+}
+
+function _projectAnnotationPath(payload, newSourcePath) {
+  if (!payload || !newSourcePath) return payload;
+  const resolver = _annotationTargetResolver();
+  const currentTarget = String(payload.target_path || '');
+  const oldSource = typeof resolver?.sourcePath === 'function'
+    ? resolver.sourcePath(currentTarget)
+    : currentTarget.replace(/(\.pdf)#page=[1-9]\d*$/i, '$1');
+  if (!oldSource || oldSource === newSourcePath) return payload;
+  const suffix = currentTarget.slice(oldSource.length);
+  const nextTargetPath = newSourcePath + suffix;
+  let projected = {
+    ...payload,
+    target_path: nextTargetPath,
+    target_id: typeof _fnvFileId === 'function' ? _fnvFileId(nextTargetPath) : payload.target_id,
+  };
+  if (typeof resolver?.rewriteRefPaths === 'function') {
+    projected = resolver.rewriteRefPaths(projected, currentTarget, nextTargetPath);
+  } else if (projected.target_ref) {
+    const isStr = typeof projected.target_ref === 'string';
+    let ref = isStr ? _jsonMaybeParse(projected.target_ref, null) : projected.target_ref;
+    if (ref && typeof ref === 'object') {
+      ref = { ...ref };
+      for (const key of ['file', 'path', 'targetPath', 'target_path']) {
+        const val = String(ref[key] || '');
+        const valSrc = val.replace(/(\.pdf)#page=[1-9]\d*$/i, '$1');
+        if (valSrc === oldSource) ref[key] = newSourcePath + val.slice(oldSource.length);
+      }
+      projected.target_ref = isStr ? JSON.stringify(ref) : ref;
+    }
+  }
+  return projected;
+}
 const ANNOTATION_EXT_KEYS = [
   'target_kind', 'target_ref', 'target_file_name', 'target_snapshot',
   'orphan', 'orphaned_at', 'resolved', 'thread_parent_id', 'body',
@@ -196,16 +280,14 @@ async function _readAnnotationRecord(provider, id, targetPathHint) {
       const migrated = await _migrateAnnotationStoredRecord(provider, scope.adapter, docId);
       return migrated.record?.payload && typeof migrated.record.payload === 'object' ? migrated.record.payload : null;
     }
-    const legacy = await _readJsonSafe(provider, _annotationPath(docId), null);
-    return legacy && typeof legacy === 'object' ? legacy : null;
+    return null;
   }
   const matches = await _findAnnotationRecordsById(provider, docId);
   if (matches.length === 1) {
     const migrated = await _migrateAnnotationStoredRecord(provider, matches[0].scope.adapter, docId);
     return migrated.record?.payload && typeof migrated.record.payload === 'object' ? migrated.record.payload : null;
   }
-  const legacy = await _readJsonSafe(provider, _annotationPath(docId), null);
-  return legacy && typeof legacy === 'object' ? legacy : null;
+  return null;
 }
 
 async function _writeAnnotationRecord(provider, record, options = {}) {
@@ -219,6 +301,20 @@ async function _writeAnnotationRecord(provider, record, options = {}) {
   // provider id is an optimization only when it was proven at the write
   // boundary.  Never let a caller bind an annotation to a reused path by
   // trusting an arbitrary id/revision pair.
+  if (!record.target_provider_id && (record.target_path || record.path) && typeof _probeAnnotationFileMeta === 'function') {
+    const resolver = _annotationTargetResolver();
+    const rawPath = typeof resolver?.sourcePath === 'function'
+      ? resolver.sourcePath(record.target_path || record.path)
+      : String(record.target_path || record.path).replace(/(\.pdf)#page=[1-9]\d*$/i, '$1');
+    const probed = await _probeAnnotationFileMeta(provider, rawPath);
+    if (probed.id) {
+      record = {
+        ...record,
+        target_provider_id: probed.id,
+        ...(!record.target_provider_rev && probed.rev ? { target_provider_rev: probed.rev } : {}),
+      };
+    }
+  }
   if (options.verifyProviderIdentity === true && record.target_provider_id) {
     const verified = await _annotationTargetResolver().freshProviderIdentity(provider, record.target_path || record.path || '');
     if (verified.id !== String(record.target_provider_id).trim()
@@ -231,16 +327,7 @@ async function _writeAnnotationRecord(provider, record, options = {}) {
   }
   let saveOptions;
   if (options.expectedModified) {
-    let current = await adapter.load(kind, docId);
-    if (!current) {
-      const legacy = await _readJsonSafe(provider, _annotationPath(docId), null);
-      if (legacy && _annotationRow(legacy).modified === options.expectedModified) {
-        // Retain the legacy source and claim an absent common-store slot first.
-        // A retry can then edit that same snapshot with the normal CAS guard.
-        await adapter.save(kind, docId, legacy, { expectedRevision: null });
-        current = await adapter.load(kind, docId);
-      }
-    }
+    const current = await adapter.load(kind, docId);
     if (!current || _annotationRow(current.payload || {}).modified !== options.expectedModified) {
       const error = new Error('他の画面で更新されたためアノテートを変更できません');
       error.status = 409; throw error;
@@ -320,12 +407,10 @@ async function _deleteAnnotationRecordFully(provider, id, options = {}) {
     );
     return;
   }
-  const legacy = await _readJsonSafe(provider, _annotationPath(docId), null);
-  if (options.expectedModified && (!legacy || _annotationRow(legacy).modified !== options.expectedModified)) {
+  if (options.expectedModified) {
     const error = new Error('他の画面で更新されたためアノテートを削除できません');
     error.status = 409; throw error;
   }
-  if (legacy) await provider.deletePath(_annotationPath(docId));
 }
 
 async function _coverAnnotationIndexBatch(provider, scope, kind) {
@@ -403,10 +488,22 @@ async function _listAnnotationRecords(provider, query) {
     // path-derived single-scope shortcut is not safe for reads or mutations.
     scopes = await _annotationScopes(provider);
   } catch (error) { throw _annotationUnavailable(error, 'scope解決'); }
+  let effectiveQuery = query;
+  let queriedRawTarget = '';
+  let targetProbe = { supported: false, exists: null, id: '', rev: '' };
+  if (query && query.targetPath && !query.providerId && !query.folderPrefix && typeof _probeAnnotationFileMeta === 'function') {
+    queriedRawTarget = typeof _normalizeFolderPath === 'function'
+      ? _normalizeFolderPath(String(query.targetPath).replace(/(\.pdf)#page=[1-9]\d*$/i, '$1'))
+      : String(query.targetPath).replace(/\\/g, '/').replace(/^\/+/, '').replace(/(\.pdf)#page=[1-9]\d*$/i, '$1');
+    targetProbe = await _probeAnnotationFileMeta(provider, queriedRawTarget);
+    if (targetProbe.id) {
+      effectiveQuery = { ...query, providerId: targetProbe.id, includeLegacyPath: true };
+    }
+  }
   for (const scope of scopes) {
-    if (query?.scopeDescriptor && typeof scope.adapter?.describe === 'function') {
+    if (effectiveQuery?.scopeDescriptor && typeof scope.adapter?.describe === 'function') {
       const actual = await scope.adapter.describe();
-      const expected = query.scopeDescriptor;
+      const expected = effectiveQuery.scopeDescriptor;
       if (String(actual?.boundary || '') !== String(expected?.boundary || '')
           || String(actual?.namespace_kind || '') !== String(expected?.namespace_kind || '')
           || String(actual?.management_root || '') !== String(expected?.management_root || '')) continue;
@@ -415,7 +512,7 @@ async function _listAnnotationRecords(provider, query) {
     let knownIds = null;
     try {
       const kind = contract.SystemStorageKind.ANNOTATIONS;
-      if (query && (query.bulk || query.annId || query.targetId || query.targetPath || query.providerId)) {
+      if (effectiveQuery && (effectiveQuery.bulk || effectiveQuery.annId || effectiveQuery.targetId || effectiveQuery.targetPath || effectiveQuery.providerId)) {
         const coverage = await _ensureAnnotationIndexCoverage(provider, scope, kind);
         if (!coverage.complete) {
           const error = new Error('アノテートmetadata indexを構築中です。再試行してください');
@@ -423,7 +520,7 @@ async function _listAnnotationRecords(provider, query) {
         }
         const selection = coverage.empty
           ? { ids: [], knownIds: [] }
-          : await _annotationTargetResolver().indexSelection(scope.adapter, kind, query);
+          : await _annotationTargetResolver().indexSelection(scope.adapter, kind, effectiveQuery);
         const ids = selection.ids;
         knownIds = selection.knownIds;
         for (const id of ids) {
@@ -480,47 +577,46 @@ async function _listAnnotationRecords(provider, query) {
           const error = new Error('同じアノテートIDが複数の管理スコープに存在します');
           error.status = 409; error.code = 'annotation_scope_ambiguous'; throw error;
         }
-        if (query?.providerId && query.includeLegacyPath
-            && !payload.target_provider_id && !payload.target_canonical?.provider_id
-            && _normalizeFolderPath(payload.target_path || '') === _normalizeFolderPath(query.targetPath || '')) {
+        const recordPid = String(payload.target_provider_id || payload.target_canonical?.provider_id || '').trim();
+        if (query?.targetPath && !effectiveQuery?.providerId && targetProbe.supported && targetProbe.exists === false
+            && recordPid && !_annotationFlag(payload.orphan)) {
+          continue;
+        }
+        if (effectiveQuery?.providerId && effectiveQuery.includeLegacyPath
+            && !recordPid
+            && _normalizeFolderPath(payload.target_path || '') === _normalizeFolderPath(effectiveQuery.targetPath || '')) {
           const alias = window.MeldexCloudPathAlias;
           if (typeof alias?.hasDifferentIdentity === 'function') {
             const different = await alias.hasDifferentIdentity(
-              provider, _annotationTargetResolver().sourcePath(payload.target_path), query.providerId,
+              provider, _annotationTargetResolver().sourcePath(payload.target_path), effectiveQuery.providerId,
             );
             if (different) continue;
+          }
+        }
+        if (queriedRawTarget && recordPid && effectiveQuery?.providerId === recordPid && typeof _projectAnnotationPath === 'function') {
+          payload = _projectAnnotationPath(payload, queriedRawTarget);
+        } else if (!query?.targetPath && payload.target_path && typeof _projectAnnotationPath === 'function') {
+          const resolver = _annotationTargetResolver();
+          const curSource = typeof resolver?.sourcePath === 'function'
+            ? resolver.sourcePath(payload.target_path)
+            : String(payload.target_path).replace(/(\.pdf)#page=[1-9]\d*$/i, '$1');
+          const byPid = typeof _annotationMovedPathByProviderId !== 'undefined' ? _annotationMovedPathByProviderId : null;
+          const byOld = typeof _annotationMovedPathByOldPath !== 'undefined' ? _annotationMovedPathByOldPath : null;
+          let relocatedSource = (recordPid && byPid?.get(recordPid))
+            || byOld?.get(curSource) || '';
+          if (!relocatedSource && recordPid && typeof provider?.resolveFileIdentity === 'function' && typeof _probeAnnotationFileMeta === 'function') {
+            const checkCur = await _probeAnnotationFileMeta(provider, curSource);
+            if (checkCur.supported && (!checkCur.exists || (checkCur.id && checkCur.id !== recordPid))) {
+              relocatedSource = await provider.resolveFileIdentity(recordPid, curSource, { kind: 'file' }).catch(() => '') || '';
+            }
+          }
+          if (relocatedSource && relocatedSource !== curSource) {
+            payload = _projectAnnotationPath(payload, relocatedSource);
           }
         }
         records.push(payload); seenIds.add(id);
       }
     }
-  }
-  // 旧パス(_events/annotations)は読取フォールバック専用。新ストレージに
-  // 既にある同一idは、新ストレージ側の内容を優先する(移行はPhase 5)。
-  let legacyEntries = [];
-  try {
-    legacyEntries = await _listDirectoryEntries(provider, ANNOTATION_DIR);
-  } catch {
-    legacyEntries = [];
-  }
-  for (const entry of legacyEntries) {
-    if (entry.handle.kind !== 'file' || !entry.name.endsWith('.json')) continue;
-    const id = entry.name.slice(0, -5);
-    if (seenIds.has(id)) continue;
-    const record = await _readJsonSafe(provider, _annotationPath(id), null);
-    if (!record?.id) continue;
-    if (query?.providerId) {
-      if (!query.includeLegacyPath
-          || _normalizeFolderPath(record.target_path || '') !== _normalizeFolderPath(query.targetPath || '')) continue;
-      const alias = window.MeldexCloudPathAlias;
-      if (typeof alias?.hasDifferentIdentity === 'function') {
-        const different = await alias.hasDifferentIdentity(
-          provider, _annotationTargetResolver().sourcePath(record.target_path), query.providerId,
-        );
-        if (different) continue;
-      }
-    }
-    records.push(record);
   }
   return records;
 }

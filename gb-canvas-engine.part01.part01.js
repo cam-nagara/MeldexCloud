@@ -585,7 +585,7 @@ function _bdPathExtension(path) {
 
 function _bdIsBoardWritablePath(path) {
   const ext = _bdPathExtension(path);
-  return ext === '.md' || ext === '.mel-board';
+  return ext === '.mel-board';
 }
 
 function _bdRawLooksLikeBoardFile(raw) {
@@ -739,12 +739,12 @@ function bdParseMd(raw) {
     });
     const bgMatch = fm.match(/canvasBg:\s*"([^"]+)"/);
     if (bgMatch) canvasBg = bgMatch[1];
-    // ファイルスタイル（style: 優先、旧 theme: は後方互換で読む）
+    // ファイルスタイル（style: のみ）
     const styleLines = typeof bdYamlTopLevelBlock === 'function'
-      ? (bdYamlTopLevelBlock(fm, 'style').length ? bdYamlTopLevelBlock(fm, 'style') : bdYamlTopLevelBlock(fm, 'theme'))
+      ? bdYamlTopLevelBlock(fm, 'style')
       : [];
     const styleBlock = !styleLines.length
-      ? (fm.match(/style:\n((?:\s+(?:--[\w-]+|__[A-Za-z0-9_-]+)[^\n]*\n?)*)/) || fm.match(/theme:\n((?:\s+--[^\n]+\n?)*)/))
+      ? fm.match(/style:\n((?:\s+(?:--[\w-]+|__[A-Za-z0-9_-]+)[^\n]*\n?)*)/)
       : null;
     if (styleLines.length || styleBlock) {
       fileTheme = {};
@@ -910,16 +910,13 @@ function bdParseMd(raw) {
       lineStyles = [];
       (lineStyleBlock[1].match(/- \{.*\}/g) || []).forEach(line => {
         try {
-          const ls = JSON.parse(line.replace(/^\s*-\s*/, ''));
-          if (typeof _bdMigrateConnectionSchema === 'function') _bdMigrateConnectionSchema(ls);
-          lineStyles.push(ls);
+          lineStyles.push(JSON.parse(line.replace(/^\s*-\s*/, '')));
         } catch {}
       });
     }
     if (typeof bdYamlListObjects === 'function') {
       const parsedLineStyles = bdYamlListObjects(fm, 'lineStyles');
       if (parsedLineStyles.length) {
-        parsedLineStyles.forEach(ls => { if (typeof _bdMigrateConnectionSchema === 'function') _bdMigrateConnectionSchema(ls); });
         lineStyles = parsedLineStyles;
       }
     }
@@ -928,16 +925,13 @@ function bdParseMd(raw) {
       depthStyles = [];
       (depthStyleBlock[1].match(/- \{.*\}/g) || []).forEach(line => {
         try {
-          const ds = JSON.parse(line.replace(/^\s*-\s*/, ''));
-          if (ds?.line && typeof _bdMigrateConnectionSchema === 'function') _bdMigrateConnectionSchema(ds.line);
-          depthStyles.push(ds);
+          depthStyles.push(JSON.parse(line.replace(/^\s*-\s*/, '')));
         } catch {}
       });
     }
     if (typeof bdYamlListObjects === 'function') {
       const parsedDepthStyles = bdYamlListObjects(fm, 'depthStyles');
       if (parsedDepthStyles.length) {
-        parsedDepthStyles.forEach(ds => { if (ds?.line && typeof _bdMigrateConnectionSchema === 'function') _bdMigrateConnectionSchema(ds.line); });
         depthStyles = parsedDepthStyles;
       }
     }
@@ -997,16 +991,14 @@ function bdParseMd(raw) {
         // 有無で style からの fallback を決めるため、プロパティ不在なら style の矢印が有効）
         const am = cl.match(/arrow:\s*(\w+)/);
         if (am) {
-          if (am[1] === 'true') c.arrow = 'end';
-          else if (am[1] === 'false' || am[1] === 'none') c.arrow = '';
-          else c.arrow = am[1];
+          if (am[1] === 'false' || am[1] === 'none') c.arrow = '';
+          else if (am[1] !== 'true') c.arrow = am[1];
         }
         const lm = cl.match(/label:\s*"((?:[^"\\]|\\.)*)"/); if(lm) c.label = lm[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
         const sm = cl.match(/style:\s*("(?:(?:[^"\\]|\\.)*)"|[^\s,}]+)/); if(sm) c.style = String(parseConnScalar(sm[1]) ?? '');
         const cm = cl.match(/color:\s*("(?:(?:[^"\\]|\\.)*)"|[^\s,}]+)/); if(cm && cm[1]!=='true'&&cm[1]!=='false') c.color = String(parseConnScalar(cm[1]) ?? '');
         const com = cl.match(/colorOpacity:\s*([\d.]+)/); if(com) c.colorOpacity = Math.max(0, Math.min(1, +com[1]));
         const hm = cl.match(/hidden:\s*(\w+)/); if(hm) c.hidden = hm[1]==='true';
-        const stm = cl.match(/straight:\s*(\w+)/); if(stm) c.straight = stm[1]==='true';
         const ptm = cl.match(/pathType:\s*([^\s,}]+)/); if(ptm) c.pathType = ptm[1];
         const wm = cl.match(/width:\s*([\d.]+)/); if(wm) c.width = +wm[1];
         const srm = cl.match(/styleRef:\s*([^\s,}]+)/); if(srm) c.styleRef = srm[1];
@@ -1036,8 +1028,6 @@ function bdParseMd(raw) {
         // v0.5.320: 直角線の分岐位置 / コーナー半径 (ライン個別設定)
         const brm = cl.match(/branchRatio:\s*([\d.]+)/); if (brm) c.branchRatio = +brm[1];
         const crm = cl.match(/cornerRadius:\s*([\d.]+)/); if (crm) c.cornerRadius = +crm[1];
-        // 曲げポイント (bends / 旧 cx,cy) は v0.5.177 で廃止。旧データがあっても無視する
-        if (typeof _bdMigrateConnectionSchema === 'function') _bdMigrateConnectionSchema(c);
         connections.push(c);
       });
     }
@@ -1054,162 +1044,22 @@ function bdParseMd(raw) {
             else delete c.style;
             if (Object.prototype.hasOwnProperty.call(item, 'color')) c.color = c.color == null ? '' : String(c.color);
             else delete c.color;
-            if (typeof _bdMigrateConnectionSchema === 'function') _bdMigrateConnectionSchema(c);
             if (c.fromPoint) c.fromPoint = bdNormalizeConnectionPoint(c.fromPoint);
             if (c.toPoint) c.toPoint = bdNormalizeConnectionPoint(c.toPoint);
             if (typeof bdNormalizeConnectionControlPoints === 'function') {
               const normalizedControlPoints = bdNormalizeConnectionControlPoints(c.controlPoints);
               if (normalizedControlPoints) c.controlPoints = normalizedControlPoints;
             }
-            if (c.arrow === true) c.arrow = 'end';
-            else if (c.arrow === false || c.arrow === 'false' || c.arrow === 'none') c.arrow = '';
-            else if (c.arrow != null) c.arrow = String(c.arrow);
+            if (c.arrow === false || c.arrow === 'false' || c.arrow === 'none') c.arrow = '';
+            else if (typeof c.arrow === 'string') c.arrow = String(c.arrow);
+            else delete c.arrow;
             if (c.semanticId != null) c.semanticId = String(c.semanticId);
             return c;
           })
           .filter(c => bdConnectionHasEndpoint(c, 'from') && bdConnectionHasEndpoint(c, 'to'));
       }
     }
-    // 旧式ボード互換: フロントマター直下に `nodes:` をカードのフラットなリストとして
-    // 直接持つスキーマ（例: 同梱サンプル「死霊探偵/キャラ相関図.board.md」）。
-    // 現行の positions/sizes マップ方式・本文見出し方式のどちらにも該当しないため、
-    // ここで検出して専用に nodes/connections を組み立てて早期returnする
-    // （```board JSON ブロック方式と同じ位置づけの並存フォーマット）。
-    // これを追加する前は `nodes:` の内容が一切解釈されず、本文の最初の
-    // "# " 見出し1個だけが1枚のノードに折り畳まれ、connections の from/to も
-    // 実在しないIDを指したまま残っていた（v0.7.259相当で確認、カードが0描画になる原因）。
-    if (typeof bdParseFrontmatterNodeList === 'function') {
-      const legacyItems = bdParseFrontmatterNodeList(fm);
-      if (legacyItems.length) {
-        const legacyIdMap = {};
-        const legacyNodes = legacyItems.map(item => {
-          const node = bdNode(
-            String(item.text == null ? '' : item.text),
-            Number(item.x) || 0,
-            Number(item.y) || 0,
-            Number(item.w) || 160,
-            Number(item.h) || 0,
-            {},
-          );
-          if (item.color) node.bgColor = String(item.color);
-          if (item.id) legacyIdMap[String(item.id)] = node.id;
-          return node;
-        });
-        const legacyConnections = connections
-          .map(c => ({ ...c, from: legacyIdMap[c.from] || '', to: legacyIdMap[c.to] || '' }))
-          .filter(c => bdConnectionHasEndpoint(c, 'from') && bdConnectionHasEndpoint(c, 'to'));
-        if (typeof bdNormalizeParentGraph === 'function') bdNormalizeParentGraph(legacyNodes);
-        if (canvasBg) bd._bgColor = canvasBg;
-        const legacyLlmSemantics = typeof bdNormalizeLoadedLlmSemantics === 'function'
-          ? bdNormalizeLoadedLlmSemantics(llmSemantics, legacyIdMap)
-          : llmSemantics;
-        if (typeof bdEnsureConnectionSemanticIds === 'function') bdEnsureConnectionSemanticIds(legacyConnections, null, legacyLlmSemantics);
-        return {
-          nodes: legacyNodes,
-          connections: legacyConnections,
-          groups, statusDefs, fileTheme, cardStyles, lineStyles, depthStyles, boardUi,
-          llmSemantics: legacyLlmSemantics,
-          preservedFrontmatter, topicRuntime, loadDamage,
-        };
-      }
-    }
     raw = raw.substring(fmMatch[0].length);
-  }
-  // ```board JSON ブロック形式の検出
-  const jsonBlockMatch = raw.match(/^\s*```board\s*\n([\s\S]*?)\n```\s*$/);
-  if (jsonBlockMatch) {
-    try {
-      const json = JSON.parse(jsonBlockMatch[1]);
-      const jNodes = (json.nodes || []).map(n => {
-        const node = bdNode(n.text || '', n.x || 0, n.y || 0, n.w || 160, n.h || 0, {
-          img: n.img || '', parent: '', structure: n.structure || '',
-        });
-        node._jsonId = n.id || '';
-        if (n.bgColor) node.bgColor = n.bgColor;
-        if (n.shape) node.shape = n.shape;
-        if (n.link) node.link = n.link;
-        if (n.linkType) node.linkType = n.linkType;
-        if (n.imageSourcePath) node.imageSourcePath = String(n.imageSourcePath).replace(/\\/g, '/');
-        if (n.status) node.status = n.status;
-        if (n.parent) node._jsonParent = n.parent;
-        if (n.container) node.container = true;
-        if (n.contained) node.contained = true;
-        return node;
-      });
-      // ID マッピング（JSON id → 内部ID）
-      const jIdMap = {};
-      jNodes.forEach(n => { jIdMap[n._jsonId] = n.id; delete n._jsonId; });
-      // 親子関係を解決
-      jNodes.forEach(n => {
-        if (n._jsonParent) { n.parent = jIdMap[n._jsonParent] || ''; delete n._jsonParent; }
-      });
-      // 接続線
-      const jConns = (json.connections || []).map(c => {
-        const conn = {
-          from: c.from ? (jIdMap[c.from] || c.from) : '',
-          to: c.to ? (jIdMap[c.to] || c.to) : '',
-          label: c.label || '',
-          styleRef: c.styleRef || '',
-          ...(c._userLineStyle ? { _userLineStyle: true } : {}),
-          width: c.width,
-          pathType: c.pathType || (c.straight ? 'straight' : ''),
-        };
-        if (Object.prototype.hasOwnProperty.call(c, 'style')) conn.style = c.style == null ? '' : String(c.style);
-        if (Object.prototype.hasOwnProperty.call(c, 'color')) conn.color = c.color == null ? '' : String(c.color);
-        if (c.semanticId) conn.semanticId = String(c.semanticId);
-        if (c.fromPoint) conn.fromPoint = bdNormalizeConnectionPoint(c.fromPoint);
-        if (c.toPoint) conn.toPoint = bdNormalizeConnectionPoint(c.toPoint);
-        // arrow は明示指定時のみプロパティとして設定し、style ベースの解決を残す
-        if (c.arrow === 'end' || c.arrow === 'both' || c.arrow === 'start') conn.arrow = c.arrow;
-        else if (c.arrow === true) conn.arrow = 'end';
-        if (c.labelTextColor) conn.labelTextColor = c.labelTextColor;
-        if (c.labelBgColor) conn.labelBgColor = c.labelBgColor;
-        if (c.labelBorderColor) conn.labelBorderColor = c.labelBorderColor;
-        if (typeof c.textVisible === 'boolean') conn.textVisible = c.textVisible;
-        if (typeof c.textAlongPath === 'boolean') conn.textAlongPath = c.textAlongPath;
-        if (typeof c.textAutoFlip === 'boolean') conn.textAutoFlip = c.textAutoFlip;
-        if (Number.isFinite(+c.textShadowWidth)) conn.textShadowWidth = +c.textShadowWidth;
-        if (c.textShadowColor) conn.textShadowColor = c.textShadowColor;
-        if (typeof c.fromAnchor === 'string') conn.fromAnchor = c.fromAnchor;
-        if (typeof c.toAnchor === 'string') conn.toAnchor = c.toAnchor;
-        if (Array.isArray(c.controlPoints) && c.controlPoints.length === 2
-            && c.controlPoints[0] && c.controlPoints[1]
-            && Number.isFinite(+c.controlPoints[0].dx) && Number.isFinite(+c.controlPoints[0].dy)
-            && Number.isFinite(+c.controlPoints[1].dx) && Number.isFinite(+c.controlPoints[1].dy)) {
-          conn.controlPoints = [
-            { dx: +c.controlPoints[0].dx, dy: +c.controlPoints[0].dy },
-            { dx: +c.controlPoints[1].dx, dy: +c.controlPoints[1].dy },
-          ];
-        }
-        if (Number.isFinite(+c.branchRatio)) conn.branchRatio = +c.branchRatio;
-        if (Number.isFinite(+c.cornerRadius)) conn.cornerRadius = +c.cornerRadius;
-        if (typeof _bdMigrateConnectionSchema === 'function') _bdMigrateConnectionSchema(conn);
-        return conn;
-      }).filter(c => bdConnectionHasEndpoint(c, 'from') && bdConnectionHasEndpoint(c, 'to'));
-      if (typeof bdNormalizeParentGraph === 'function') bdNormalizeParentGraph(jNodes);
-      if (canvasBg) bd._bgColor = canvasBg;
-      const parsedLlmSemantics = typeof bdNormalizeLoadedLlmSemantics === 'function'
-        ? bdNormalizeLoadedLlmSemantics(json.llmSemantics || llmSemantics, jIdMap)
-        : (json.llmSemantics || llmSemantics);
-      if (typeof bdEnsureConnectionSemanticIds === 'function') bdEnsureConnectionSemanticIds(jConns, null, parsedLlmSemantics);
-      const legacyArchive = `legacyBoardJson: ${JSON.stringify(JSON.stringify(json))}`;
-      const archivedFrontmatter = [preservedFrontmatter, legacyArchive].filter(Boolean).join('\n');
-      return {
-        nodes: jNodes,
-        connections: jConns,
-        groups,
-        statusDefs,
-        fileTheme,
-        cardStyles,
-        lineStyles,
-        depthStyles,
-        boardUi,
-        llmSemantics: parsedLlmSemantics,
-        preservedFrontmatter: archivedFrontmatter, topicRuntime, loadDamage,
-      };
-    } catch (e) {
-      console.warn('[bdParseMd] JSON board parse error:', e);
-    }
   }
   // ノード解析: # で始まる行 = ノード
   const nodes = []; let cur = null;

@@ -12,7 +12,6 @@ const QUICK_MEMO_ASSETS = [
   'gb-icon-assets.css',
   'gb-theme.css',
   'gb-theme-document.js',
-  'gb-theme-migration.js',
   'gb-theme-manager.js',
   'gb-theme-manager.part01.js',
   'gb-theme-manager.part01.part01.js',

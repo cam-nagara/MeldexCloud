@@ -176,12 +176,7 @@
     return Array.from(new Uint8Array(digest)).map(v => v.toString(16).padStart(2, '0')).join('');
   }
 
-  // 「名前.種別.拡張子」の複合拡張子。`.board.md` のように末尾が .md でも
-  // エントリではないものがあるため、単純な拡張子判定より先に見る。
-  const COMPOUND_SUFFIXES = [
-    '.scriptnote.json', '.scenario.json',
-    '.timer.json', '.calendar.json', '.board.md',
-  ];
+  const COMPOUND_SUFFIXES = ['.timeline-calendar.json'];
   // シートの中へ置いてよい項目か。シートの実体はフォルダなので、
   // ボード・シナリオ・画像などを入れると「シートの中にボードがある」状態になる。
   // サーバー側 meldex_api_outliner.reject_non_entry_into_sheet と同じ規則。

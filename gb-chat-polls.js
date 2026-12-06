@@ -17,7 +17,17 @@
     return poll;
   }
   function extract(text) {
-    const match = String(text || '').match(/^```meldex-poll\s*\n([\s\S]*?)\n```/m);
+    let raw = String(text || '');
+    const stripped = raw.replace(/^\uFEFF/, '').trim();
+    if (stripped.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(stripped);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && ('text' in parsed || 'body' in parsed)) {
+          raw = String(parsed.text ?? parsed.body ?? '');
+        }
+      } catch {}
+    }
+    const match = raw.match(/^```meldex-poll\s*\n([\s\S]*?)\n```/m);
     if (!match) throw new Error('アンケートが見つかりません');
     return normalize(JSON.parse(match[1]));
   }

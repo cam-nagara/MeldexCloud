@@ -1,3 +1,4 @@
+    document.removeEventListener('pointermove', moveLasso, true);
     document.removeEventListener('pointerup', endLasso, true);
     document.removeEventListener('pointercancel', endLasso, true);
   }

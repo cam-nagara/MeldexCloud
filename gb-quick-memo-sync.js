@@ -351,23 +351,33 @@
     for (const folder of changedSheets) refreshSavedSheet(folder);
   }
 
+  const VISIBILITY_REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
+  let lastVisibilityRefreshAt = Date.now();
+
   window.MeldexQuickMemoSync = Object.freeze({ syncQueue });
-  window.addEventListener('online', () => syncQueue());
+  window.addEventListener('online', () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    syncQueue();
+  });
   window.addEventListener('storage', event => {
     if (event.key !== SAVED_KEY || !event.newValue) return;
     try { refreshSavedSheet(memoFolder(JSON.parse(event.newValue).path)); } catch {}
   });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      // A different Home Screen app or device cannot send a browser storage event.
-      if (typeof _dbPaneContextsForPath === 'function') {
-        for (const ctx of _dbPaneContextsForPath('')) {
-          if (String(ctx.dbPath || '').split('/').at(-1) === 'クイックメモ') refreshSavedSheet(ctx.dbPath);
-        }
+    if (document.hidden || document.visibilityState !== 'visible') return;
+    refreshChangedSheets();
+    const pendingQueue = readJson(QUEUE_KEY, []);
+    const hasPendingQueue = Array.isArray(pendingQueue) && pendingQueue.length > 0;
+    const now = Date.now();
+    if (!hasPendingQueue && (now - lastVisibilityRefreshAt) < VISIBILITY_REFRESH_COOLDOWN_MS) return;
+    lastVisibilityRefreshAt = now;
+    // A different Home Screen app or device cannot send a browser storage event.
+    if (typeof _dbPaneContextsForPath === 'function') {
+      for (const ctx of _dbPaneContextsForPath('')) {
+        if (String(ctx.dbPath || '').split('/').at(-1) === 'クイックメモ') refreshSavedSheet(ctx.dbPath);
       }
-      refreshChangedSheets();
-      syncQueue();
     }
+    syncQueue();
   });
   setTimeout(() => syncQueue(), 2500);
 })();

@@ -1,3 +1,4 @@
+  });
 }
 
 async function _outlinerLoadChildrenStep(record, step) {
@@ -897,4 +898,3 @@ async function deleteOutlinerItemsWithHistory(items, options = {}) {
     ? await MeldexDeleteImpactWarning.authorizeReversibleDelete(targets.map(item => ({
       path: item.path, kind: item.type === 'folder' || item.kind === 'folder' ? 'folder' : 'file',
       ...(item.assetId ? { assetId: item.assetId } : {}),
-    }))) : { confirmed: true, operation: 'trash' });

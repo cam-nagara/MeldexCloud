@@ -288,11 +288,20 @@
     }
   }
 
+  const FOCUS_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
+  let _lastFocusSyncAt = 0;
+
   function start() {
     if (!_manager()?.THEME_SETTINGS_KEYS) return;
     CHANGE_EVENTS.forEach((name) => global.addEventListener(name, schedulePush));
-    // 別の環境で変えた見た目を、戻ってきたときに取り込む
-    global.addEventListener('focus', () => { syncNow(); });
+    // 別の環境で変えた見た目を、戻ってきたときに取り込む（5分クールダウン＋非表示時スキップ）
+    global.addEventListener('focus', () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (_lastFocusSyncAt && (Date.now() - _lastFocusSyncAt) < FOCUS_SYNC_COOLDOWN_MS) return;
+      _lastFocusSyncAt = Date.now();
+      syncNow();
+    });
+    _lastFocusSyncAt = Date.now();
     syncNow();
   }
 

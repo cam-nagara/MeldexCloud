@@ -333,7 +333,7 @@
     if (!base || !attachments) return null;
     let frontmatter = {};
     if (lite?.readFrontmatter) {
-      const notePath = base + '/' + _basename(base) + '.md';
+      const notePath = base + '/_meldex_sheet.json';
       try {
         const parsed = await lite.readFrontmatter(provider, notePath);
         frontmatter = parsed?.frontmatter || {};

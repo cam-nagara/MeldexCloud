@@ -1,3 +1,4 @@
+      treeSelection.clear();
       treeSelection.add(div);
       treeSelection.lastClicked = div;
     }
@@ -897,4 +898,3 @@ function _outlinerCheckPagedFolders() {
     if (record.childrenDiv.closest('.collapsed')) return;
     const step = _outlinerPagedNextStep(record);
     if (step) void _outlinerLoadChildrenStep(record, step);
-  });

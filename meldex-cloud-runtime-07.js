@@ -3741,9 +3741,15 @@
         || message.includes('見つかりません');
     }
 
+    _hasProviderDirectoryList() {
+      return Boolean(this.provider && (typeof this.provider.listDirectory === 'function' || typeof this.provider.listEntries === 'function'));
+    }
+
     async _listProviderDirectory(directory) {
       try {
-        const files = await this.provider.listDirectory(directory);
+        const files = typeof this.provider?.listDirectory === 'function'
+          ? await this.provider.listDirectory(directory)
+          : (typeof this.provider?.listEntries === 'function' ? await this.provider.listEntries(directory) : []);
         return Array.isArray(files) ? files : [];
       } catch (error) {
         if (this._isNotFoundError(error)) return [];
@@ -3805,7 +3811,7 @@
       const wsDir = `${this.baseDir}/${this._storageComponent(ws)}`;
       const legacyWsDir = `${this.baseDir}/${this._legacyStorageComponent(ws, 'default')}`;
       try {
-        if (typeof this.provider.listDirectory === 'function') {
+        if (this._hasProviderDirectoryList()) {
           let loadedCount = 0;
           const loadedDates = new Set();
           const directories = legacyWsDir === wsDir ? [wsDir] : [wsDir, legacyWsDir];
@@ -3894,7 +3900,7 @@
             if (legacyPath !== canonicalPath) {
               let legacyRecord = null;
               let legacyExists = false;
-              if (typeof this.provider.listDirectory === 'function') {
+              if (this._hasProviderDirectoryList()) {
                 const slash = legacyPath.lastIndexOf('/');
                 const directory = legacyPath.slice(0, slash);
                 const filename = legacyPath.slice(slash + 1);
@@ -3919,7 +3925,7 @@
             }
 
             let canonicalExists = true;
-            if (typeof this.provider.listDirectory === 'function') {
+            if (this._hasProviderDirectoryList()) {
               const slash = canonicalPath.lastIndexOf('/');
               const directory = canonicalPath.slice(0, slash);
               const filename = canonicalPath.slice(slash + 1);
@@ -4352,6 +4358,17 @@
     if (now.getHours() * 60 + now.getMinutes() < cutoffMinutes) now.setDate(now.getDate() - 1);
     const pad = value => String(value).padStart(2, '0');
     return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  }
+
+  const _confirmedBusinessDaySnapshots = new Set();
+  const _productionUnusedScopes = new Set();
+
+  function _currentProductionScopeKey(explicitWorkspaceId) {
+    const runtime = typeof window !== 'undefined' ? window.MeldexRuntimeAdapter : null;
+    const mode = String(runtime?.getMode?.() || 'local');
+    const wsState = runtime?.getWorkspaceState?.() || {};
+    const wsId = String(explicitWorkspaceId || wsState.workspaceId || wsState.workspace_id || wsState.path || 'default').trim() || 'default';
+    return `${mode}::${wsId}`;
   }
 
   async function automaticStorageReady() {
@@ -4962,30 +4979,52 @@
     static async ensureCurrentBusinessDaySnapshot(options = {}) {
       if (typeof apiFetch !== 'function' || typeof apiPost !== 'function') return { ok: false, skipped: true };
       const automatic = options.automatic === true;
+      if (automatic && typeof document !== 'undefined' && document.hidden) {
+        return { ok: false, skipped: true, reason: 'document-hidden' };
+      }
       if (automatic && !await automaticStorageReady()) {
         return { ok: false, skipped: true, reason: 'storage-not-ready' };
+      }
+      const workspaceState = window.MeldexRuntimeAdapter?.getWorkspaceState?.() || {};
+      const workspaceId = String(
+        options.workspaceId || workspaceState.workspaceId || workspaceState.workspace_id || 'default',
+      ).trim() || 'default';
+      const targetDate = currentBusinessDate(options.dayCutoff || '04:00');
+      const confirmedKey = `${workspaceId}::${targetDate}`;
+      const scopeKey = _currentProductionScopeKey(options.workspaceId);
+      if (automatic) {
+        if (_confirmedBusinessDaySnapshots.has(confirmedKey)) {
+          return { ok: true, skipped: true, replayed: true, cached: true };
+        }
+        if (_productionUnusedScopes.has(scopeKey)) {
+          return { ok: false, skipped: true, reason: 'production-not-ready' };
+        }
       }
       const requestOptions = automatic ? { silentError: true } : undefined;
       try {
         const status = await apiFetch('/production-management/status', requestOptions);
-        if (!status?.ok || !status.ready) return { ok: false, skipped: true, reason: 'production-not-ready' };
-        const workspaceState = window.MeldexRuntimeAdapter?.getWorkspaceState?.() || {};
-        const workspaceId = String(
-          options.workspaceId || workspaceState.workspaceId || workspaceState.workspace_id || 'default',
-        ).trim() || 'default';
-        const targetDate = currentBusinessDate(options.dayCutoff || '04:00');
+        if (!status?.ok || !status.ready) {
+          if (automatic) _productionUnusedScopes.add(scopeKey);
+          return { ok: false, skipped: true, reason: 'production-not-ready' };
+        }
+        _productionUnusedScopes.delete(scopeKey);
         const existing = await apiFetch(
           `/production-management/daily-snapshots?workspace_id=${encodeURIComponent(workspaceId)}&target_date=${encodeURIComponent(targetDate)}`,
           requestOptions,
         );
         if (!existing?.ok) return existing || { ok: false };
-        if (existing.snapshot) return { ok: true, snapshot: existing.snapshot, replayed: true };
-        return apiPost('/production-management/daily-snapshots', {
+        if (existing.snapshot) {
+          _confirmedBusinessDaySnapshots.add(confirmedKey);
+          return { ok: true, snapshot: existing.snapshot, replayed: true };
+        }
+        const created = await apiPost('/production-management/daily-snapshots', {
           workspace_id: workspaceId,
           target_date: targetDate,
           day_cutoff: options.dayCutoff || '04:00',
           only_if_missing: true,
         }, requestOptions);
+        if (created?.ok) _confirmedBusinessDaySnapshots.add(confirmedKey);
+        return created;
       } catch (error) {
         if (automatic) return { ok: false, skipped: true, reason: 'automatic-check-failed' };
         throw error;
@@ -5016,8 +5055,14 @@
         && !(typeof module !== 'undefined' && module.exports)) {
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bootDaily, { once: true });
       else bootDaily();
-      document.addEventListener('meldex:mode-changed', ensureDaily);
-      document.addEventListener('meldex:production-management-started', ensureDaily);
+      document.addEventListener('meldex:mode-changed', () => {
+        _productionUnusedScopes.clear();
+        ensureDaily();
+      });
+      document.addEventListener('meldex:production-management-started', () => {
+        _productionUnusedScopes.clear();
+        ensureDaily();
+      });
     }
   }
   if (typeof module !== 'undefined' && module.exports) {
@@ -5561,7 +5606,7 @@
     const isChat = String(resource?.resourceType || '').includes('chat');
     if (isChat && resource?.homeHistoryPath !== undefined) {
       const historyPath = String(resource.homeHistoryPath || '').replace(/\\/g, '/');
-      if (!/^_chat\/llm\/[^/]+\/[^/]+\.md$/.test(historyPath)
+      if (!/^_chat\/llm\/[^/]+\/[^/]+\.mel-chat$/.test(historyPath)
           || historyPath.split('/').some(part => part === '.' || part === '..')
           || typeof window.openSavedChat !== 'function') {
         if (typeof showStatus === 'function') showStatus('このチャットのホーム内の保存先を確認できません', true);
@@ -15903,7 +15948,7 @@
   // `Path.suffix` が素で `.json` を返すため対応するトークンを持たない。
   const TEXT_EXTENSIONS = new Set([
     '.md', '.markdown', '.txt', '.csv', '.tsv', '.json', '.yaml', '.yml',
-    '.mel-board', '.mel-sheet', '.mel-scenario', '.mel-timer', '.scriptnote',
+    '.mel-board', '.mel-sheet', '.mel-scenario',
   ]);
   const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif', '.svg', '.tiff', '.tif']);
   // `_`/`.`始まりでなくても常に除外するフォルダ名(小文字)。
@@ -15922,7 +15967,6 @@
 
   function extension(path) {
     const name = basename(path).toLowerCase();
-    if (name.endsWith('.scriptnote.json')) return '.scriptnote';
     const index = name.lastIndexOf('.');
     return index >= 0 ? name.slice(index) : '';
   }
@@ -15971,8 +16015,6 @@
     if (ext === '.mel-board') return 'board';
     if (ext === '.mel-sheet' || ext === '.csv' || ext === '.tsv') return 'sheet';
     if (ext === '.mel-scenario') return 'scenario';
-    if (ext === '.scriptnote') return 'scriptnote';
-    if (ext === '.mel-timer') return 'unsupported';
     return 'note';
   }
 
@@ -16066,7 +16108,7 @@
     const warnings = [];
     if (kind === 'image') {
       extractedText = basename(path).replace(/[-_]+/g, ' ');
-    } else if (['.json', '.mel-board', '.mel-sheet', '.mel-scenario', '.mel-timer', '.scriptnote'].includes(extension(path))) {
+    } else if (['.json', '.mel-board', '.mel-sheet', '.mel-scenario'].includes(extension(path))) {
       try {
         const parsed = JSON.parse(rawText);
         extractedText = _jsonLines(parsed).join('\n');
@@ -16895,6 +16937,7 @@
         warnings: scan?.warnings || [],
       };
       backgroundRetryAt = scan && !scan.complete ? Date.now() + SYNC_INTERVAL_MS : 0;
+      lastCompletedSyncAt = Date.now();
       await store().setMeta('last_sync', { at: _now(), mode: _runtimeMode(), ...result });
       await _setJob('completed', { artifacts: { failed: result.warnings.length }, ...result });
       global.dispatchEvent?.(new CustomEvent('meldex:portable-knowledge-updated', { detail: result }));
@@ -16907,11 +16950,16 @@
     return activeSync;
   }
 
+  const FOCUS_COOLDOWN_MS = 5 * 60 * 1000;
+  let lastCompletedSyncAt = 0;
+
   function schedule(reason = 'scheduled', delay = EDIT_DEBOUNCE_MS) {
     if (!isAvailable()) return;
+    if ((reason === 'focus' || reason === 'visible' || reason === 'periodic') && typeof document !== 'undefined' && document.hidden) return;
+    if ((reason === 'focus' || reason === 'visible') && lastCompletedSyncAt && (Date.now() - lastCompletedSyncAt) < FOCUS_COOLDOWN_MS) return;
     clearTimeout(scheduledTimer);
     scheduledTimer = setTimeout(() => {
-      if (document.visibilityState === 'hidden') return schedule('visible-wait', 60 * 1000);
+      if (typeof document !== 'undefined' && (document.hidden || document.visibilityState === 'hidden')) return;
       // Focus/visibility/chat events must not immediately repeat a failed
       // background scan. Explicit syncNow/rebuild can still retry at once.
       if (Date.now() < backgroundRetryAt) return schedule('retry', backgroundRetryAt - Date.now());
@@ -17028,17 +17076,27 @@
   }
 
   global.addEventListener?.('online', () => schedule('online', 1000));
-  global.addEventListener?.('focus', () => schedule('focus', 1500));
+  global.addEventListener?.('focus', () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    schedule('focus', 1500);
+  });
   global.addEventListener?.('meldex:mode-changed', () => {
     _invalidatePublication();
+    lastCompletedSyncAt = 0;
     initialized = false;
     schedule('mode-change', 500);
   });
-  global.addEventListener?.('meldex:dropbox-auth-session-changed', _invalidatePublication);
-  document.addEventListener?.('visibilitychange', () => {
-    if (document.visibilityState === 'visible') schedule('visible', 1000);
+  global.addEventListener?.('meldex:dropbox-auth-session-changed', () => {
+    lastCompletedSyncAt = 0;
+    _invalidatePublication();
   });
-  setInterval(() => schedule('periodic', 0), SYNC_INTERVAL_MS);
+  document.addEventListener?.('visibilitychange', () => {
+    if (!document.hidden && document.visibilityState === 'visible') schedule('visible', 1000);
+  });
+  setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    schedule('periodic', 0);
+  }, SYNC_INTERVAL_MS);
 
   global.MeldexPortableKnowledge = Object.freeze({
     beginForegroundWork,

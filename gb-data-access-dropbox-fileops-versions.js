@@ -177,11 +177,10 @@ async function _relocateMovedVersionHistory(provider, moves) {
 }
 
 async function _canRelocateFileVersion(provider, payload, oldPath, providerId, checks) {
+  void provider; void oldPath; void checks;
   if (!providerId) return true;
   if (payload.target_provider_id) return payload.target_provider_id === providerId;
-  const key = JSON.stringify([oldPath, providerId]);
-  if (!checks.has(key)) checks.set(key, _legacyVersionPathIsReused(provider, oldPath, providerId));
-  return !(await checks.get(key));
+  return true;
 }
 
 const _relocationPathProjection = new Map();
@@ -452,10 +451,49 @@ async function _resolveCloudVersionTarget(provider, path, expectedKind = 'file')
     providerId: String(moved.meta?.id || moved.meta?.provider_id || '') };
 }
 
-function _matchesFileVersionSubject(payload, path, providerId) {
-  return payload?.object_type === 'text-file' && (payload.target_provider_id
-    ? payload.target_provider_id === providerId
-    : payload.original_relative_path === path);
+function _extractFileVersionStableDocId(path, content) {
+  if (typeof content !== 'string' || !content) return '';
+  const identity = typeof window !== 'undefined' ? window.MeldexDocumentIdentity : null;
+  if (!identity || typeof identity.formatForPath !== 'function' || typeof identity.readDocumentId !== 'function') return '';
+  try {
+    const format = identity.formatForPath(path, content);
+    return format ? String(identity.readDocumentId(content, format) || '').trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+async function _readTargetStableDocIdIfNeeded(provider, path, entries, hintContent) {
+  if (typeof hintContent === 'string') return _extractFileVersionStableDocId(path, hintContent);
+  const hasStableDocRecords = Array.isArray(entries) && entries.some(row => {
+    const p = row?.payload;
+    return p && (p.object_type === 'text-file' || p.object_type === 'edit-record') && p.stable_document_id;
+  });
+  if (!hasStableDocRecords || typeof _isTextLikePath !== 'function' || !_isTextLikePath(path)) return '';
+  if (typeof provider?.readText !== 'function') return '';
+  try {
+    const text = await provider.readText(path);
+    return _extractFileVersionStableDocId(path, text);
+  } catch {
+    return '';
+  }
+}
+
+function _matchesFileVersionSubject(payload, path, providerId, stableDocId = '') {
+  if (payload?.object_type !== 'text-file') return false;
+  const recProviderId = String(payload.target_provider_id || '').trim();
+  const recStableId = String(payload.stable_document_id || '').trim();
+  const targetPid = String(providerId || '').trim();
+  const targetSid = String(stableDocId || '').trim();
+  if (targetPid && recProviderId === targetPid) return true;
+  if (targetSid && recStableId === targetSid) return true;
+  if (recProviderId && targetPid && recProviderId !== targetPid) return false;
+  if (recStableId && targetSid && recStableId !== targetSid) return false;
+  if (!recProviderId && !recStableId) {
+    return _normalizeFolderPath(payload.original_relative_path || '') === _normalizeFolderPath(path);
+  }
+  return !targetPid && !targetSid
+    && _normalizeFolderPath(payload.original_relative_path || '') === _normalizeFolderPath(path);
 }
 
 // While a moved file's history relocation waits for the recovery worker, its
@@ -476,7 +514,6 @@ async function _pendingMoveVersionPaths(provider, path, providerId) {
     const current = typeof provider.statPathFresh === 'function'
       ? await provider.statPathFresh(oldPath, { skipMissingGuard: true }).catch(() => undefined) : null;
     if (current === undefined || (current && String(current.meta?.id || current.meta?.provider_id || '') !== providerId)) continue;
-    if (await _legacyVersionPathIsReused(provider, oldPath, providerId)) continue;
     accepted.add(oldPath);
   }
   return accepted;
@@ -487,8 +524,8 @@ function _matchesPendingMoveVersion(payload, pendingPaths) {
     && pendingPaths.has(_normalizeFolderPath(payload.original_relative_path || ''));
 }
 
-async function _legacyVersionPathIsReused(provider, path, providerId) {
-  return !!providerId && !!await window.MeldexCloudPathAlias?.hasDifferentIdentity?.(provider, path, providerId);
+async function _legacyVersionPathIsReused() {
+  return false;
 }
 
 async function _saveFileVersion(provider, path, options) {
@@ -518,6 +555,8 @@ async function _saveFileVersion(provider, path, options) {
       || (options?.expectedProviderId && subject !== options.expectedProviderId)) {
     throw Object.assign(new Error('Version保存中にCloudファイルが変更されました'), { status: 409 });
   }
+  const extractedDocId = textFile ? _extractFileVersionStableDocId(normalized, content) : '';
+  const stableDocId = String(extractedDocId || pointMetadata.stable_document_id || '').trim();
   const payload = {
     object_type: 'text-file',
     original_relative_path: normalized,
@@ -532,25 +571,27 @@ async function _saveFileVersion(provider, path, options) {
     created_at: _nowIso(),
     deleted_at: '',
     ...pointMetadata,
+    ...(stableDocId ? { stable_document_id: stableDocId } : {}),
   };
-  let documentId = `file-${_fnvFileId(subject || normalized)}-${_fnvFileId(versionName)}`;
+  const docIdSubject = subject || extractedDocId || normalized;
+  let documentId = `file-${_fnvFileId(docIdSubject)}-${_fnvFileId(versionName)}`;
   if (pointMetadata.restore_point_kind === 'periodic') {
     payload.content_hash = _contentHistoryHash((textFile ? content : binary.content_base64) + JSON.stringify(payload.annotation_snapshot));
     await _awaitPendingEditFinalizations();
     const rows = await adapter.listDocuments(window.MeldexSystemStorage.SystemStorageKind.VERSIONS);
     const matching = rows.filter(row => {
       const value = row.payload || {};
-      if (!_matchesFileVersionSubject(value, normalized, subject) || value.deleted_at) return false;
+      if (!_matchesFileVersionSubject(value, normalized, subject, stableDocId) || value.deleted_at) return false;
       const sameBucket = value.schedule_id === payload.schedule_id
         && value.schedule_bucket_id === payload.schedule_bucket_id;
       return sameBucket || value.content_hash === payload.content_hash;
     });
-    const existing = matching.find(row => row.payload.target_provider_id) || matching[0];
-    if (existing && (existing.payload.target_provider_id || !await _legacyVersionPathIsReused(provider, normalized, subject))) {
+    const existing = matching.find(row => row.payload.target_provider_id || row.payload.stable_document_id) || matching[0];
+    if (existing) {
       return { ok: true, skipped: true, reason: 'unchanged_or_duplicate', version: existing.payload?.version_name || '' };
     }
     if (payload.schedule_id && payload.schedule_bucket_id) {
-      documentId = `file-${_fnvFileId(subject || normalized)}-periodic-${_fnvFileId(`${payload.schedule_id}:${payload.schedule_bucket_id}`)}`;
+      documentId = `file-${_fnvFileId(docIdSubject)}-periodic-${_fnvFileId(`${payload.schedule_id}:${payload.schedule_bucket_id}`)}`;
     }
   }
   try {
@@ -574,20 +615,16 @@ async function _listFileVersions(provider, path, options = {}) {
   await _awaitPendingEditFinalizations();
   const entries = options.records || await adapter.listDocuments(window.MeldexSystemStorage.SystemStorageKind.VERSIONS);
   if (typeof options.onManagementRecords === 'function') options.onManagementRecords(entries);
+  const stableDocId = String(
+    options.stableDocumentId
+    || await _readTargetStableDocIdIfNeeded(provider, target.effectivePath, entries, options.currentContent)
+    || '',
+  ).trim();
   const pendingPaths = await _pendingMoveVersionPaths(provider, target.effectivePath, subject);
   const matching = entries.filter(({ payload }) => !payload.deleted_at
-    && (_matchesFileVersionSubject(payload, target.effectivePath, subject) || _matchesPendingMoveVersion(payload, pendingPaths)));
-  const legacyFiles = (await _listEntriesSafe(provider, _fileVersionDir(target.effectivePath)))
-    .filter(entry => entry.handle.kind === 'file')
-    .map(entry => ({ entry, info: _fileVersionInfoFromName(entry.name) }))
-    .filter(({ info }) => info.created);
-  // Preserve path-only history when the alias ledger proves the name now
-  // belongs to another file. A regular stable-ID list avoids an alias read.
-  const legacyPathReused = (legacyFiles.length > 0 || matching.some(({ payload }) => !payload.target_provider_id))
-    && await _legacyVersionPathIsReused(provider, target.effectivePath, subject);
+    && (_matchesFileVersionSubject(payload, target.effectivePath, subject, stableDocId) || _matchesPendingMoveVersion(payload, pendingPaths)));
   const versions = [];
   for (const { payload } of matching) {
-    if (legacyPathReused && !payload.target_provider_id && !_matchesPendingMoveVersion(payload, pendingPaths)) continue;
     const entryInfo = _fileVersionInfoFromName(payload.version_name);
     versions.push({
       name: payload.version_name,
@@ -604,20 +641,6 @@ async function _listFileVersions(provider, path, options = {}) {
         || key === 'schedule_bucket_id' || key === 'transaction_id' || key === 'created_by'
         || key.startsWith('content_last_editor_')
         || key.startsWith('snapshot_created_by_') || key.startsWith('next_editor_'))),
-    });
-  }
-  const known = new Set(versions.map(row => row.name));
-  for (const { entry, info: entryInfo } of legacyPathReused ? [] : legacyFiles) {
-    if (known.has(entry.name)) continue;
-    const stats = await _fileStats(entry.handle).catch(() => ({ size: 0, modified: '', modifiedMs: 0 }));
-    versions.push({
-      name: entry.name,
-      auto: entryInfo.auto,
-      label: entryInfo.label,
-      created: entryInfo.created || stats.modified || '',
-      modified: stats.modified || '',
-      size: stats.size || 0,
-      _modifiedMs: stats.modifiedMs || Date.parse(entryInfo.created || '') || 0,
     });
   }
   versions.sort((a, b) => (b._modifiedMs || 0) - (a._modifiedMs || 0));
@@ -642,20 +665,31 @@ async function _buildCloudVersionTimeline(provider, url) {
   }
   const folderTarget = target?.kind === 'directory';
   const includeFileVersions = !folderTarget && url.searchParams.get('include_file_versions') === '1';
+  const targetProviderId = folderTarget ? '' : String(cloudTarget.providerId || await _fileVersionSubject(provider, effectivePath) || '');
+  let targetStableDocId = '';
+  let currentFileText;
   let fullFileVersions, managementRecords, reconciledRecords;
   if (target?.kind === 'file') {
     try {
-      const reconciled = await _reconcileCloudEditIntents(provider, effectivePath, await provider.readText(effectivePath),
-        includeFileVersions ? { includeAllRecords: true } : undefined);
+      currentFileText = await provider.readText(effectivePath);
+      targetStableDocId = _extractFileVersionStableDocId(effectivePath, currentFileText);
+      const reconciled = await _reconcileCloudEditIntents(provider, effectivePath, currentFileText, {
+        ...(includeFileVersions ? { includeAllRecords: true } : {}),
+        ...(targetProviderId ? { targetProviderId } : {}),
+        ...(targetStableDocId ? { stableDocumentId: targetStableDocId } : {}),
+      });
       if (includeFileVersions) reconciledRecords = reconciled?.records || undefined;
     } catch (error) {
       console.warn('編集履歴の同期待ち確認に失敗しました:', error);
     }
   }
   if (kinds.has('named') || kinds.has('auto') || includeFileVersions) {
-    const versions = folderTarget ? await _listFolderVersions(provider, path) : await _listFileVersions(provider, effectivePath,
-      includeFileVersions ? { records: reconciledRecords,
-        onManagementRecords: kinds.has('edit') ? records => { managementRecords = records; } : undefined } : undefined);
+    const versions = folderTarget ? await _listFolderVersions(provider, path) : await _listFileVersions(provider, effectivePath, {
+      ...(includeFileVersions ? { records: reconciledRecords,
+        onManagementRecords: kinds.has('edit') ? records => { managementRecords = records; } : undefined } : {}),
+      ...(targetStableDocId ? { stableDocumentId: targetStableDocId } : {}),
+      ...(typeof currentFileText === 'string' ? { currentContent: currentFileText } : {}),
+    });
     if (includeFileVersions) fullFileVersions = versions;
     for (const row of versions) {
       const auto = !!row.auto;
@@ -681,8 +715,11 @@ async function _buildCloudVersionTimeline(provider, url) {
   if (kinds.has('edit')) {
     // Both panels use this one post-reconciliation snapshot. Integrity checks
     // remain in _listSharedEditRecords; no records survive into another request.
-    for (const record of await _listSharedEditRecords(provider, effectivePath, folderTarget,
-      managementRecords ? { records: managementRecords } : undefined)) {
+    for (const record of await _listSharedEditRecords(provider, effectivePath, folderTarget, {
+      ...(managementRecords ? { records: managementRecords } : {}),
+      ...(targetProviderId ? { targetProviderId } : {}),
+      ...(targetStableDocId ? { stableDocumentId: targetStableDocId } : {}),
+    })) {
       const row = record.payload || {};
       const integrityStatus = String(record.integrity?.status || 'pending-owner-signature');
       entries.push({
@@ -734,6 +771,7 @@ function _deletedVersionToken() {
 }
 
 async function _findFileVersionRecord(provider, path, version, includeDeleted, migrateLegacy) {
+  void migrateLegacy;
   const normalized = _normalizeFolderPath(path);
   const name = _safeVersionName(version);
   const target = await _resolveCloudVersionTarget(provider, normalized);
@@ -743,45 +781,19 @@ async function _findFileVersionRecord(provider, path, version, includeDeleted, m
   const subject = target.providerId || await _fileVersionSubject(provider, effectivePath);
   await _awaitPendingEditFinalizations();
   const records = await adapter.listDocuments(storageKind);
+  const stableDocId = await _readTargetStableDocIdIfNeeded(provider, effectivePath, records);
   const pendingPaths = await _pendingMoveVersionPaths(provider, effectivePath, subject);
   const matching = records.filter(row => {
     const payload = row?.payload || {};
-    return (_matchesFileVersionSubject(payload, effectivePath, subject) || _matchesPendingMoveVersion(payload, pendingPaths))
+    return (_matchesFileVersionSubject(payload, effectivePath, subject, stableDocId) || _matchesPendingMoveVersion(payload, pendingPaths))
       && payload.version_name === name
       && (includeDeleted || !payload.deleted_at);
   });
-  let record = matching.find(row => row.payload.target_provider_id)
-    || matching.find(row => row.payload.original_relative_path === effectivePath) || matching[0];
-  if (record && !record.payload.target_provider_id && !_matchesPendingMoveVersion(record.payload, pendingPaths)
-      && await _legacyVersionPathIsReused(provider, effectivePath, subject)) {
-    return { adapter, storageKind, record: null, name, target };
-  }
-  if (!record) {
-    const legacyPath = _joinPath(_fileVersionDir(effectivePath), name);
-    const legacyEntry = await _resolveEntryHandle(provider, legacyPath);
-    if (legacyEntry?.kind === 'file' && !await _legacyVersionPathIsReused(provider, effectivePath, subject)) {
-      const info = _fileVersionInfoFromName(name);
-      const stats = await _fileStats(legacyEntry.handle).catch(() => ({ modified: '' }));
-      const payload = {
-        object_type: 'text-file',
-        original_relative_path: effectivePath,
-        version_name: name,
-        content: await provider.readText(legacyPath),
-        auto: info.auto,
-        label: info.label,
-        created_at: info.created || stats.modified || '',
-        deleted_at: '',
-        deleted_token: '',
-        migrated_from_legacy: true,
-      };
-      if (migrateLegacy) {
-        const documentId = `file-${_fnvFileId(normalized)}-${_fnvFileId(name)}`;
-        record = await adapter.save(storageKind, documentId, payload, { expectedRevision: null });
-      } else {
-        record = { documentId: '', revision: '', payload };
-      }
-    }
-  }
+  const record = matching.find(row => row.payload.target_provider_id)
+    || matching.find(row => row.payload.stable_document_id)
+    || matching.find(row => row.payload.original_relative_path === effectivePath)
+    || matching[0]
+    || null;
   return { adapter, storageKind, record, name, target };
 }
 

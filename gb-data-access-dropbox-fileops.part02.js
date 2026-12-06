@@ -101,7 +101,7 @@
       ]);
       preview = null;
       if (isDropbox) {
-        if (!foldersOnly) internals._learnFolderBrowseMetaFromEntries?.(provider, browsePath, entries);
+        if (!foldersOnly) await internals._learnFolderBrowseMetaFromEntries?.(provider, browsePath, entries);
         await internals._flushBrowseMetaWrites?.();
       }
       for (const item of built) {
@@ -224,14 +224,7 @@
       const identityMeta = snapshot.providerId ? { id: snapshot.providerId } : null;
       _recordReferenceRead?.(provider, filePath, snapshot);
       const rememberRevContent = (etagVal, rawTextVal) => {
-        if (!etagVal || typeof rawTextVal !== 'string' || rawTextVal.length > 2 * 1024 * 1024 || !provider || typeof provider !== 'object') return;
-        const rootMap = (globalThis.__MeldexCloudFileRevContentCache ||= new WeakMap());
-        let providerMap = rootMap.get(provider);
-        if (!providerMap) { providerMap = new Map(); rootMap.set(provider, providerMap); }
-        const cacheKey = `${filePath}\n${etagVal}`;
-        providerMap.delete(cacheKey);
-        providerMap.set(cacheKey, rawTextVal);
-        while (providerMap.size > 256) providerMap.delete(providerMap.keys().next().value);
+        if (typeof _rememberCloudFileRevContent === 'function') _rememberCloudFileRevContent(provider, filePath, etagVal, rawTextVal);
       };
       if (_boolParam(url.searchParams.get('raw_text'))) {
         const content = new TextDecoder('utf-8', { fatal:true, ignoreBOM:true }).decode(snapshot.bytes);
@@ -316,111 +309,14 @@
       const expectedEtag = explicitEtag || transportEtag;
       const isNote = /\.md$/i.test(filePath);
       const canonical = value => isNote ? String(value).replace(/\r\n?/g, '\n') : String(value).replace(/\r\n/g, '\n');
-      const revRootMap = (globalThis.__MeldexCloudFileRevContentCache ||= new WeakMap());
-      const getProviderRevMap = () => {
-        if (!provider || typeof provider !== 'object') return null;
-        let map = revRootMap.get(provider);
-        if (!map) { map = new Map(); revRootMap.set(provider, map); }
-        return map;
-      };
-      const evictFileRevContent = () => {
-        const map = getProviderRevMap();
-        if (!map) return;
-        const prefix = `${filePath}\n`;
-        for (const k of [...map.keys()]) {
-          if (k.startsWith(prefix)) map.delete(k);
-        }
-      };
       const rememberSavedRevContent = (etagVal, savedText) => {
-        const map = getProviderRevMap();
-        if (!map || !etagVal || typeof savedText !== 'string' || savedText.length > 2 * 1024 * 1024) return;
-        evictFileRevContent();
-        const key = `${filePath}\n${etagVal}`;
-        map.set(key, savedText);
-        while (map.size > 256) map.delete(map.keys().next().value);
+        if (typeof _rememberCloudFileRevContent === 'function') _rememberCloudFileRevContent(provider, filePath, etagVal, savedText);
       };
-      const supportsFastRevSave = typeof provider?.getVaultPath === 'function'
-        && typeof provider?.uploadBytesConditional === 'function'
-        && !Object.prototype.hasOwnProperty.call(provider, 'uploadBytesConditional');
-      const providerRevMap = supportsFastRevSave ? getProviderRevMap() : null;
-      const cachedBaseRaw = expectedEtag && providerRevMap ? providerRevMap.get(`${filePath}\n${expectedEtag}`) : undefined;
-      const hasFastBase = supportsFastRevSave && (cachedBaseRaw !== undefined || typeof body?.base_content === 'string');
-      // M-034: expectedEtag と基準本文(revキャッシュまたは base_content)が揃っている場合は、
-      // 事前の getDirectoryHandle / get_metadata / files/download を一切発行せず直接条件付き保存する。
-      if (expectedEtag && !createOnly && !forceOverwrite && hasFastBase) {
-        const fastCurrent = cachedBaseRaw !== undefined ? cachedBaseRaw : body.base_content;
-        const fastView = isNote ? fastCurrent.replace(/\r\n?/g, '\n') : fastCurrent;
-        let fastCandidate = rawInputContent;
-        if (/\.mel-map$/i.test(filePath)) {
-          const map = window.MeldexMapDocument;
-          if (!map?.parse) throw new Error('マップの保存検査を読み込めませんでした');
-          try {
-            map.parse(fastCandidate);
-            if (fastCurrent) map.parse(fastCurrent);
-          } catch (error) {
-            error.status = 422; error.code = 'invalid_map_document'; error.meldexCode = 'invalid_map_document';
-            throw error;
-          }
-        }
-        if (!body?._file_icon_write && window.MeldexFileIcons) {
-          fastCandidate = window.MeldexFileIcons.preserve(fastCandidate, fastView, filePath);
-        }
-        const titleHelper = window.GBPathUtils?.displayTitle;
-        const storedTitle = titleHelper?.read(fastView, filePath);
-        if (titleHelper && (body?.display_title || storedTitle)) {
-          fastCandidate = titleHelper.write(fastCandidate, body?.display_title || storedTitle, filePath);
-        }
-        await _assertNoBoardTypeDowngrade(provider, filePath, fastCandidate, fastView);
-        const fastIncomingFmt = window.MeldexDocumentIdentity?.formatForPath?.(filePath, fastCandidate);
-        if (fastIncomingFmt) {
-          const existingFmt = window.MeldexDocumentIdentity?.formatForPath?.(filePath, fastView);
-          const fmt = existingFmt === fastIncomingFmt ? fastIncomingFmt : null;
-          if (fmt) {
-            const existingDocId = String(window.MeldexDocumentIdentity?.readDocumentId?.(fastView, fmt) || '');
-            fastCandidate = window.MeldexDocumentIdentity.ensureDocumentIdForOverwrite(fastCandidate, fmt, existingDocId).text;
-          }
-        }
-        if (isNote) fastCandidate = _preserveNoteTextFormat(fastCandidate, fastCurrent);
-        if (canonical(fastCandidate) !== canonical(fastCurrent)) {
-          const fastHistory = await _prepareCloudFileEdit(
-            provider, filePath, fastCurrent, fastCandidate, _versionActor(url, body), expectedEtag, true,
-          );
-          evictFileRevContent();
-          let fastWriteMeta = null;
-          let fallbackToSnapshot = false;
-          try {
-            fastWriteMeta = await provider.uploadBytesConditional(
-              filePath, new TextEncoder().encode(fastCandidate), expectedEtag,
-            );
-          } catch (fastError) {
-            const isConflictOrMissing = fastError?.status === 409 || fastError?.code === 'etag_conflict'
-              || /conflict|not_found|path_lookup/i.test(fastError?.message || '');
-            if (isConflictOrMissing) {
-              await _abortCloudFileEdit(fastHistory);
-              fallbackToSnapshot = true;
-            } else {
-              const uncertain = fastError?.isTimeout || fastError?.name === 'AbortError' || Number(fastError?.status) >= 500
-                || (fastError?.name === 'TypeError' && /fetch|network|load/i.test(fastError.message || ''));
-              if (!uncertain) await _abortCloudFileEdit(fastHistory);
-              throw fastError;
-            }
-          }
-          if (!fallbackToSnapshot) {
-            const etag = await _fileEtag(provider, filePath, null, fastWriteMeta);
-            rememberSavedRevContent(etag, fastCandidate);
-            internals._recordSavedFileBrowseMeta?.(provider, filePath, fastCandidate, fastWriteMeta, etag);
-            await internals._flushBrowseMetaWrites?.();
-            const historySyncPending = await _commitCloudFileEdit(fastHistory, etag);
-            return {
-              ok: true,
-              ...await _fileIdentityAndRevision(provider, filePath, null, etag, fastWriteMeta, fastCandidate),
-              ..._savedNoteMetadata(filePath, fastCandidate),
-              ...(body?.include_saved_content ? { saved_content: fastCandidate } : {}),
-              history_recorded: !historySyncPending,
-              history_sync_pending: historySyncPending,
-            };
-          }
-        }
+      if (typeof _tryFastRevCloudFileSave === 'function') {
+        const fastSaved = await _tryFastRevCloudFileSave({
+          provider, filePath, rawInputContent, body, url, expectedEtag, createOnly, forceOverwrite, isNote, canonical,
+        });
+        if (fastSaved) return fastSaved;
       }
       const resolveFile = typeof _resolveFileEntryHandle === 'function' ? _resolveFileEntryHandle : _resolveEntryHandle;
       const entry = await resolveFile(provider, filePath);
@@ -684,73 +580,12 @@
     if (pathname === '/file-meta' && method === 'GET') {
       const provider = await _requirePwaProvider('read');
       const targetPath = _normalizeFolderPath(url.searchParams.get('path') || '');
-      if (typeof provider.statPath === 'function') {
-        const stat = await provider.statPath(targetPath);
-        if (!stat) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
-        const readOnly = Boolean(
-          stat.read_only
-          || (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(targetPath, provider))
-        );
-        const lockInfo = stat.file_lock_info !== undefined
-          ? stat.file_lock_info
-          : (typeof window.getItemDropboxLockInfo === 'function' ? window.getItemDropboxLockInfo(targetPath, provider) : null);
-        const dropboxLocked = Boolean(stat.dropbox_locked || (lockInfo?.is_locked && lockInfo?.is_lockholder === false));
-        const dropboxLockholder = String(stat.dropbox_lockholder || lockInfo?.lockholder_name || '');
-        if (stat.kind === 'directory' || stat.kind === 'folder' || stat.isDir) {
-          return {
-            created: stat.created || stat.modified || '',
-            modified: stat.modified || '',
-            kind: 'folder',
-            read_only: readOnly,
-            file_lock_info: lockInfo ?? null,
-            dropbox_locked: dropboxLocked,
-            dropbox_lockholder: dropboxLockholder,
-          };
-        }
-        return {
-          created: stat.created || stat.modified || '',
-          modified: stat.modified || '',
-          size: Number(stat.size || 0),
-          kind: 'file',
-          read_only: readOnly,
-          file_lock_info: lockInfo || null,
-          dropbox_locked: dropboxLocked,
-          dropbox_lockholder: dropboxLockholder,
-        };
-      }
+      if (typeof _readCloudFileMetaResponse === 'function') return _readCloudFileMetaResponse(provider, targetPath);
       const entry = await _resolveEntryHandle(provider, targetPath, { preferFile: true });
       if (!entry) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
-      const readOnly = Boolean(
-        entry.handle?.read_only
-        || (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(targetPath, provider))
-      );
-      const lockInfo = entry.handle?.file_lock_info !== undefined
-        ? entry.handle.file_lock_info
-        : (typeof window.getItemDropboxLockInfo === 'function' ? window.getItemDropboxLockInfo(targetPath, provider) : null);
-      const dropboxLocked = Boolean(entry.handle?.dropbox_locked || (lockInfo?.is_locked && lockInfo?.is_lockholder === false));
-      const dropboxLockholder = String(entry.handle?.dropbox_lockholder || lockInfo?.lockholder_name || '');
-      if (entry.kind === 'directory') {
-        return {
-          created: '',
-          modified: '',
-          kind: 'folder',
-          read_only: readOnly,
-          file_lock_info: lockInfo ?? null,
-          dropbox_locked: dropboxLocked,
-          dropbox_lockholder: dropboxLockholder,
-        };
-      }
+      if (entry.kind === 'directory') return { created: '', modified: '', kind: 'folder', read_only: false, file_lock_info: null, dropbox_locked: false, dropbox_lockholder: '' };
       const stats = entry.handle?.listedStats || await _fileStats(entry.handle);
-      return {
-        created: stats.modified,
-        modified: stats.modified,
-        size: stats.size,
-        kind: 'file',
-        read_only: readOnly,
-        file_lock_info: lockInfo || null,
-        dropbox_locked: dropboxLocked,
-        dropbox_lockholder: dropboxLockholder,
-      };
+      return { created: stats.modified, modified: stats.modified, size: stats.size, kind: 'file', read_only: false, file_lock_info: null, dropbox_locked: false, dropbox_lockholder: '' };
     }
 
     if (pathname === '/folder-links' && method === 'GET') {

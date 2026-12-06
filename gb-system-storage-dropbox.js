@@ -42,11 +42,13 @@
       .replace(/^\.\//, '')
       .replace(/\/$/, '');
   }
-  // 一覧読み込み用：ファイルの版番号（rev）ごとに読んだ内容を覚えておく。revが同じなら
-  // Dropbox上の内容は同一なので、読み直しを省いても結果は変わらない。
   const _ENVELOPE_REV_CACHE = new Map();
   const ENVELOPE_REV_CACHE_LIMIT = 4000;
   const ENVELOPE_CACHE_MAX_TEXT_LENGTH = 16 * 1024;
+  const LOAD_CACHE_TTL_MS = 120 * 1000;
+  const _LOAD_CACHE = new Map();
+  const _SHARED_ADAPTER_POOL = new Map();
+  let _loadCacheEpoch = 1;
   // 同じ控えを端末内（IndexedDB）にも置く。使えない時は通常のダウンロードに戻る。接続解除で消す。
   const ENVELOPE_STORE_DB = 'meldex-system-storage-envelopes';
   const ENVELOPE_STORE_NAME = 'by-revision';
@@ -122,7 +124,10 @@
   const writeVersionPathProjection = async (...args) => _versionProjection?.write(...args) ?? false;
   try {
     window.addEventListener?.('meldex:dropbox-auth-session-changed', (event) => {
-      _VERIFIED_FOLDERS.clear(); // 接続先が変わったら、フォルダの確認もやり直す
+      _VERIFIED_FOLDERS.clear();
+      _loadCacheEpoch += 1;
+      _LOAD_CACHE.clear();
+      _SHARED_ADAPTER_POOL.clear();
       if (event?.detail?.connected === false) _envelopeStoreClear();
     });
   } catch {}
@@ -285,63 +290,42 @@
 
   // --- localStorageベースの最小限の送信待ちキュー ------------------------------
 
-  function _outboxKey(boundary) {
-    return `${OUTBOX_KEY_PREFIX}:${boundary}`;
-  }
+  function _outboxKey(boundary) { return `${OUTBOX_KEY_PREFIX}:${boundary}`; }
 
   function _readOutbox(boundary) {
     let raw;
-    try {
-      raw = localStorage.getItem(_outboxKey(boundary));
-    } catch (error) {
-      throw new (_contract().SystemStorageWriteError)(
-        `送信待ちデータを読み込めません: ${error && error.message}`,
-      );
-    }
+    try { raw = localStorage.getItem(_outboxKey(boundary)); }
+    catch (error) { throw new (_contract().SystemStorageWriteError)(`送信待ちデータを読み込めません: ${error && error.message}`); }
     if (!raw) return [];
     try {
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) throw new Error('配列ではありません');
       return parsed;
     } catch (error) {
-      throw new (_contract().SystemStorageCorruptRecordError)(
-        `送信待ちデータが破損しています: ${error && error.message}`,
-      );
+      throw new (_contract().SystemStorageCorruptRecordError)(`送信待ちデータが破損しています: ${error && error.message}`);
     }
   }
 
   async function runMigrationWriteScope(callback) {
-    if (typeof callback !== 'function') {
-      throw new (_contract().SystemStorageError)('移行処理が指定されていません');
-    }
+    if (typeof callback !== 'function') throw new (_contract().SystemStorageError)('移行処理が指定されていません');
     _migrationWriteScopeDepth += 1;
-    try {
-      return await callback();
-    } finally {
-      _migrationWriteScopeDepth = Math.max(0, _migrationWriteScopeDepth - 1);
-    }
+    try { return await callback(); }
+    finally { _migrationWriteScopeDepth = Math.max(0, _migrationWriteScopeDepth - 1); }
   }
 
   function _writeOutbox(boundary, rows) {
     const key = _outboxKey(boundary);
-    let serialized;
     try {
-      serialized = JSON.stringify(rows);
+      const serialized = JSON.stringify(rows);
       localStorage.setItem(key, serialized);
       const reloaded = localStorage.getItem(key);
-      if (reloaded !== serialized) {
+      if (reloaded !== serialized || !Array.isArray(JSON.parse(reloaded))) {
         throw new Error('保存後の再読込内容が一致しません');
       }
-      const parsed = JSON.parse(reloaded);
-      if (!Array.isArray(parsed)) throw new Error('保存後の送信待ちデータが配列ではありません');
     } catch (error) {
-      throw new (_contract().SystemStorageWriteError)(
-        `送信待ちデータを永続化できません: ${error && error.message}`,
-      );
+      throw new (_contract().SystemStorageWriteError)(`送信待ちデータを永続化できません: ${error && error.message}`);
     }
   }
-
-  // --- アダプター本体 ----------------------------------------------------------
 
   class DropboxSystemStorageAdapter {
     constructor({ managementRoot, boundary, environment, namespaceKind, auditSink, compatibilityLockProvider } = {}) {
@@ -354,6 +338,27 @@
       this._compatibilityLockProvider = compatibilityLockProvider || null;
       this._loadedWriteBases = new WeakMap();
       this._loadDirect = _contract().createDirectRecordLoader((...args) => this._readExisting(...args));
+    }
+    _loadCacheKey(account, kind, docId) {
+      const acct = String(account || '').trim();
+      return acct ? `${_loadCacheEpoch}|${acct}|${this._namespaceKind}|${this._pathFor(kind, docId).toLowerCase()}` : '';
+    }
+    _getCachedLoad(account, kind, docId) {
+      const key = this._loadCacheKey(account, kind, docId);
+      const entry = key ? _LOAD_CACHE.get(key) : undefined;
+      if (!entry) return undefined;
+      if (Date.now() - entry.at > LOAD_CACHE_TTL_MS) { _LOAD_CACHE.delete(key); return undefined; }
+      return entry.record ? JSON.parse(JSON.stringify(entry.record)) : null;
+    }
+    _setCachedLoad(account, kind, docId, record) {
+      const key = this._loadCacheKey(account, kind, docId);
+      if (!key) return;
+      if (_LOAD_CACHE.size >= 2000) _LOAD_CACHE.delete(_LOAD_CACHE.keys().next().value);
+      _LOAD_CACHE.set(key, { at: Date.now(), record: record ? JSON.parse(JSON.stringify(record)) : null });
+    }
+    _deleteCachedLoad(account, kind, docId) {
+      const key = this._loadCacheKey(account, kind, docId);
+      if (key) _LOAD_CACHE.delete(key);
     }
     get boundary() { return this._boundary; }
     get environment() { return this._environment; }
@@ -378,25 +383,6 @@
           throw denied;
         }
       }
-      if (kind === contract.SystemStorageKind.MIGRATION_LEDGER) return;
-      const migration = window.MeldexSidecarMigration;
-      const provider = this._compatibilityLockProvider || window.MeldexStorageAdapter?.getProvider?.();
-      let lock;
-      if (!migration || typeof migration.getCompatibilityLock !== 'function') {
-        lock = { locked: true, unavailable: true };
-      } else try {
-        lock = provider ? await migration.getCompatibilityLock(provider) : { locked: true, unavailable: true };
-      } catch (error) {
-        lock = { locked: true, unavailable: true, detail: String((error && error.message) || error) };
-      }
-      if (!lock?.locked && !lock?.unavailable) return;
-      const error = new contract.SystemStorageWriteError(
-        '共有ワークスペースは互換性確認のため閲覧専用です。全員を最新版へ更新し、所有者が再移行してください',
-      );
-      error.code = 'compatibility_lock';
-      error.meldexCode = 'compatibility_lock';
-      error.compatibilityLock = lock || { locked: true };
-      throw error;
     }
     _audit(level, operation, kind, documentId, extra) {
       _contract().recordStorageAuditEvent(this._auditSink, {
@@ -472,12 +458,28 @@
       const contract = _contract();
       const docId = contract.sanitizeDocumentId(documentId);
       const account = options?.expectedAccountId || await _envelopeCacheAccount();
-      const reading = options?.fresh
-        ? this._readExisting(kind, docId, account, options?.priority, options?.queueControl)
-        : this._loadDirect(kind, docId, account, options?.priority, options?.queueControl);
       const prepare = options?.prepareMoveJournal && options.expectedAccountId && docId === 'cloud-file-moves'
         && kind === contract.SystemStorageKind.BATCH_FILE_OPERATIONS;
+      const requestedRevision = typeof options?.revision === 'string' && options.revision ? options.revision : '';
+      if (!options?.fresh && !prepare) {
+        const cached = this._getCachedLoad(account, kind, docId);
+        if (cached !== undefined && (!requestedRevision || (cached && cached.revision === requestedRevision))) {
+          if (cached) {
+            this._loadedWriteBases.set(cached, {
+              kind, documentId: docId, account,
+              record: JSON.parse(JSON.stringify(cached)),
+            });
+          }
+          return cached;
+        }
+      }
+      const reading = options?.fresh
+        ? this._readExisting(kind, docId, account, options?.priority, options?.queueControl)
+        : (requestedRevision
+          ? this._readExistingAtRevision(kind, docId, requestedRevision)
+          : this._loadDirect(kind, docId, account, options?.priority, options?.queueControl));
       const [record] = await Promise.all([reading, prepare && this._prepareMoveJournalFolder(kind, account)]);
+      this._setCachedLoad(account, kind, docId, record || null);
       if (record) {
         this._loadedWriteBases.set(record, {
           kind, documentId: docId, account,
@@ -526,7 +528,7 @@
       const entries = [];
       let payload;
       try {
-        payload = await _rpc('files/list_folder', { path: folderPath, recursive: false }, this._namespaceKind, null, expectedAccountId);
+        payload = await _rpc('files/list_folder', { path: folderPath, recursive: false, limit: 2000 }, this._namespaceKind, null, expectedAccountId);
       } catch (err) {
         if (!expectedAccountId && _isNotFoundError(err)) return [];
         throw err;
@@ -685,20 +687,33 @@
         return '';
       }
     }
+    _mergeDiagnosticsPayload(existingRecord, attemptedPayload, appendedEntries) {
+      const existingEntries = Array.isArray(existingRecord?.payload?.entries) ? existingRecord.payload.entries : [];
+      const incoming = Array.isArray(appendedEntries) && appendedEntries.length ? appendedEntries
+        : (Array.isArray(attemptedPayload?.entries) ? attemptedPayload.entries : []);
+      const seen = new Set(), merged = [];
+      for (const entry of existingEntries.concat(incoming)) {
+        const key = entry && typeof entry === 'object' && entry.id ? `id:${entry.id}` : '';
+        if (key && seen.has(key)) continue;
+        if (key) seen.add(key);
+        merged.push(entry);
+      }
+      return { ...(existingRecord?.payload || {}), ...attemptedPayload, entries: merged.slice(-1000), updatedAt: _contract().nowIso() };
+    }
     async save(kind, documentId, payload, options) {
       const contract = _contract();
       if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
         throw new contract.SystemStorageError('payload はオブジェクトである必要があります');
       }
-      const docId = contract.sanitizeDocumentId(documentId);
-      const opts = options || {};
+      const docId = contract.sanitizeDocumentId(documentId), opts = options || {};
+      const isDiagnostics = kind === contract.SystemStorageKind.DIAGNOSTICS;
+      const skipConflictBackup = isDiagnostics || opts.skipConflictBackup === true;
+      const cacheAccount = opts.expectedAccountId || await _envelopeCacheAccount();
       const expectedRevision = Object.prototype.hasOwnProperty.call(opts, 'expectedRevision') ? opts.expectedRevision : undefined;
-      const initialSnapshot = opts.initialSnapshot === true;
-      const initialEpoch = '1970-01-01T00:00:00.000Z';
+      const initialSnapshot = opts.initialSnapshot === true, initialEpoch = '1970-01-01T00:00:00.000Z';
       const initialRegistry = kind === contract.SystemStorageKind.FOLDER_ASSOCIATIONS && docId === 'source-folders'
         && payload.version === 1 && Array.isArray(payload.roots) && payload.roots.every(root =>
-          root && root.createdAt === initialEpoch && root.updatedAt === initialEpoch
-          && root.deleted === false && root.deletedAt === '');
+          root && root.createdAt === initialEpoch && root.updatedAt === initialEpoch && root.deleted === false && root.deletedAt === '');
       const initialBoundary = initialRegistry ? `initial-source-registry:${docId}` : `initial-preference:${docId}`;
       if (initialSnapshot && !(((kind === contract.SystemStorageKind.USER_PREFERENCES
           && ['theme-settings', 'restore-point-policy'].includes(docId)) || initialRegistry)
@@ -709,50 +724,44 @@
       await this._assertCompatibilityWriteAllowed(kind);
       const loadedBase = opts.baseRecord && this._loadedWriteBases.get(opts.baseRecord);
       if (opts.baseRecord) this._loadedWriteBases.delete(opts.baseRecord);
-      // 同じアダプタ・アカウントの控えを再利用し、Dropbox の版条件付き保存で外部更新を検出する。
       const canReuseBase = loadedBase?.account && loadedBase.kind === kind && loadedBase.documentId === docId
         && !initialSnapshot && (!opts.expectedAccountId || (opts.reuseLoadedBaseWithExpectedAccount === true
           && opts.expectedAccountId === loadedBase.account)) && expectedRevision === loadedBase.record.revision
-        && loadedBase.account === await _envelopeCacheAccount()
+        && loadedBase.account === cacheAccount
         && contract.canonicalJsonStringify(loadedBase.record.payload) !== contract.canonicalJsonStringify(payload);
       const missingKnown = !canReuseBase && !opts.baseRecord && opts.baseRecordMissing === true && expectedRevision === null && !initialSnapshot
-        && opts.reuseLoadedBaseWithExpectedAccount === true && !!opts.expectedAccountId && opts.expectedAccountId === await _envelopeCacheAccount();
+        && opts.reuseLoadedBaseWithExpectedAccount === true && !!opts.expectedAccountId && opts.expectedAccountId === cacheAccount;
       const existing = canReuseBase ? loadedBase.record : (missingKnown ? null : await this._readExisting(kind, docId, opts.expectedAccountId));
       const currentRevision = existing ? existing.revision : null;
-      const sameInitial = record => initialSnapshot && !opts.expectedAccountId && record
-        && record.boundary === initialBoundary && record.createdAt === initialEpoch
-        && contract.canonicalJsonStringify(record.payload) === contract.canonicalJsonStringify(payload);
-      if (sameInitial(existing)) return existing;
-      // 明示した null は作成専用の条件で、既存の版とは一致しない。
+      const sameInitial = record => initialSnapshot && !opts.expectedAccountId && record && record.boundary === initialBoundary
+        && record.createdAt === initialEpoch && contract.canonicalJsonStringify(record.payload) === contract.canonicalJsonStringify(payload);
+      if (sameInitial(existing)) { this._setCachedLoad(cacheAccount, kind, docId, existing); return existing; }
       if (expectedRevision !== undefined && expectedRevision !== currentRevision) {
-        const conflictBackupDocumentId = await this._preserveConflictBackup(kind, docId, payload, existing, opts);
+        this._deleteCachedLoad(cacheAccount, kind, docId);
+        if (isDiagnostics && !opts._retriedDiagnosticsConflict) {
+          return this.save(kind, docId, this._mergeDiagnosticsPayload(existing, payload, opts.appendedEntries), {
+            ...opts, expectedRevision: currentRevision, baseRecord: undefined, baseRecordMissing: false, skipConflictBackup: true, _retriedDiagnosticsConflict: true,
+          });
+        }
+        const conflictBackupDocumentId = skipConflictBackup ? '' : await this._preserveConflictBackup(kind, docId, payload, existing, opts);
         this._audit('warning', 'save_conflict', kind, docId, {
-          message: 'revisionが一致しないため書込を中止しました',
-          detail: { expected_revision: expectedRevision, current_revision: currentRevision },
+          message: 'revisionが一致しないため書込を中止しました', detail: { expected_revision: expectedRevision, current_revision: currentRevision },
         });
-        throw new contract.SystemStorageConflictError({
-          kind, documentId: docId, expectedRevision, currentRevision, conflictBackupDocumentId,
-        });
+        throw new contract.SystemStorageConflictError({ kind, documentId: docId, expectedRevision, currentRevision, conflictBackupDocumentId });
       }
-      if (!opts.expectedAccountId && existing
-          && contract.canonicalJsonStringify(existing.payload) === contract.canonicalJsonStringify(payload)) {
+      if (!opts.expectedAccountId && existing && contract.canonicalJsonStringify(existing.payload) === contract.canonicalJsonStringify(payload)) {
+        this._setCachedLoad(cacheAccount, kind, docId, existing);
         return existing;
       }
-      const policy = contract.retentionPolicyFor(kind);
-      const timestamp = initialSnapshot ? initialEpoch : contract.nowIso();
+      const policy = contract.retentionPolicyFor(kind), timestamp = initialSnapshot ? initialEpoch : contract.nowIso();
       const record = {
-        kind,
-        documentId: docId,
-        schemaVersion: contract.CURRENT_SCHEMA_VERSION,
+        kind, documentId: docId, schemaVersion: contract.CURRENT_SCHEMA_VERSION,
         revision: initialSnapshot ? await contract.computeRevision(payload) : (currentRevision || ''),
-        payload,
-        createdAt: existing ? existing.createdAt : timestamp,
-        updatedAt: timestamp,
+        payload, createdAt: existing ? existing.createdAt : timestamp, updatedAt: timestamp,
         boundary: initialSnapshot ? initialBoundary : this._boundary,
       };
       const envelope = contract.recordToEnvelope(record);
-      const bytes = new TextEncoder().encode(initialSnapshot
-        ? contract.canonicalJsonStringify(envelope) : JSON.stringify(envelope, null, 2));
+      const bytes = new TextEncoder().encode(initialSnapshot ? contract.canonicalJsonStringify(envelope) : JSON.stringify(envelope, null, 2));
       contract.checkDocumentSizeQuota(kind, bytes.length, { policy });
       const verifyQuota = async () => {
         if (policy.maxTotalBytes == null) return;
@@ -761,49 +770,43 @@
       };
       const ensureFolders = () => _ensureFolder(this._managementRoot, this._namespaceKind, opts.expectedAccountId)
         .then(() => _ensureFolder(this._folderFor(kind), this._namespaceKind, opts.expectedAccountId));
-      const deferFolderCreation = kind === contract.SystemStorageKind.FOLDER_ASSOCIATIONS
-        && opts.expectedAccountId && (missingKnown || canReuseBase);
+      const deferFolderCreation = kind === contract.SystemStorageKind.FOLDER_ASSOCIATIONS && opts.expectedAccountId && (missingKnown || canReuseBase);
       await Promise.all([deferFolderCreation ? null : ensureFolders(), verifyQuota()]);
       const mode = currentRevision ? { '.tag': 'update', update: currentRevision } : 'add';
-      const upload = () => _content('files/upload', {
-        path, mode, autorename: false, mute: false, strict_conflict: true,
-      }, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: bytes,
-      }, this._namespaceKind, opts.expectedAccountId, opts.priority);
+      const upload = () => _content('files/upload', { path, mode, autorename: false, mute: false, strict_conflict: true },
+        { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes },
+        this._namespaceKind, opts.expectedAccountId, opts.priority);
       let uploadMeta, uploadResponse;
       try {
-        const response = await upload().catch(async error => {
-          if (!deferFolderCreation || Number(error?.httpStatus ?? error?.status) !== 409
-              || !_isNotFoundError(error)) throw error;
+        uploadResponse = await upload().catch(async error => {
+          if (!deferFolderCreation || Number(error?.httpStatus ?? error?.status) !== 409 || !_isNotFoundError(error)) throw error;
           await ensureFolders();
-          if (policy.maxTotalBytes != null) {
-            contract.checkTotalSizeQuota(kind, await this._totalBytesForKind(kind, docId, { fresh: true }), bytes.length, { policy });
-          }
+          if (policy.maxTotalBytes != null) contract.checkTotalSizeQuota(kind, await this._totalBytesForKind(kind, docId, { fresh: true }), bytes.length, { policy });
           return upload();
         });
-        uploadResponse = response;
-        uploadMeta = await response.json();
+        uploadMeta = await uploadResponse.json();
       } catch (error) {
         if (_isConflictError(error)) {
+          this._deleteCachedLoad(cacheAccount, kind, docId);
           if (initialSnapshot && !opts.expectedAccountId) {
             const winner = await this._readExisting(kind, docId);
-            if (sameInitial(winner)) return winner;
+            if (sameInitial(winner)) { this._setCachedLoad(cacheAccount, kind, docId, winner); return winner; }
+          }
+          if (isDiagnostics && !opts._retriedDiagnosticsConflict) {
+            const latest = await this._readExisting(kind, docId, opts.expectedAccountId).catch(() => null);
+            return this.save(kind, docId, this._mergeDiagnosticsPayload(latest, payload, opts.appendedEntries), {
+              ...opts, expectedRevision: latest ? latest.revision : null, baseRecord: undefined, baseRecordMissing: false, skipConflictBackup: true, _retriedDiagnosticsConflict: true,
+            });
           }
           const refreshed = await _downloadEnvelope(path, this._namespaceKind, opts.expectedAccountId).catch(() => null);
-          const conflictBackupDocumentId = await this._preserveConflictBackup(kind, docId, payload, existing, opts);
+          const conflictBackupDocumentId = skipConflictBackup ? '' : await this._preserveConflictBackup(kind, docId, payload, existing, opts);
           const refreshedRevision = refreshed ? refreshed.rev : currentRevision;
           this._audit('warning', 'save_conflict', kind, docId, {
-            message: 'Dropbox側で更新競合を検出しました',
-            detail: { expected_revision: expectedRevision, current_revision: refreshedRevision },
+            message: 'Dropbox側で更新競合を検出しました', detail: { expected_revision: expectedRevision, current_revision: refreshedRevision },
           });
           throw new contract.SystemStorageConflictError({
-            kind,
-            documentId: docId,
-            expectedRevision: expectedRevision === undefined ? currentRevision : expectedRevision,
-            currentRevision: refreshedRevision,
-            conflictBackupDocumentId,
+            kind, documentId: docId, expectedRevision: expectedRevision === undefined ? currentRevision : expectedRevision,
+            currentRevision: refreshedRevision, conflictBackupDocumentId,
           });
         }
         this._audit('error', 'save', kind, docId, { message: `書込に失敗しました: ${error && error.message}` });
@@ -812,93 +815,70 @@
       record.revision = String((uploadMeta && uploadMeta.rev) || currentRevision || '');
       await this._noteQuotaSize(kind, docId, Number(uploadMeta?.size) || bytes.length);
       if (kind === contract.SystemStorageKind.EDIT_LOCKS && uploadMeta?.rev) {
-        // A later lease check still lists the directory afresh. It may reuse
-        // these exact uploaded bytes only if that listing reports this rev.
-        // Bind the cache to the request's account, never a later login state.
         try {
           const account = window.MeldexDropboxAuth?.getResponseAccountId?.(uploadResponse);
           if (account) await contract.readAtListedRevision(`${account}|${this._namespaceKind}|${path}`, record.revision,
             async () => ({ data: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), rev: record.revision }));
-        } catch (_) { /* Optional cache failure must not turn a saved lease into a failed write. */ }
+        } catch (_) {}
+      }
+      if (record.revision && bytes.length <= ENVELOPE_CACHE_MAX_TEXT_LENGTH && cacheAccount) {
+        const envKey = `${cacheAccount}|${this._namespaceKind}|${path}`;
+        if (_ENVELOPE_REV_CACHE.size >= ENVELOPE_REV_CACHE_LIMIT) _ENVELOPE_REV_CACHE.clear();
+        const entry = { rev: record.revision, text: JSON.stringify(envelope) };
+        _ENVELOPE_REV_CACHE.set(envKey, entry);
+        _envelopeStorePut(envKey, entry);
       }
       this._audit('info', 'save', kind, docId, { message: '保存しました' });
-      this._loadedWriteBases.set(record, { kind, documentId: docId, account: await _envelopeCacheAccount(), record: JSON.parse(JSON.stringify(record)) });
+      this._setCachedLoad(cacheAccount, kind, docId, record);
+      this._loadedWriteBases.set(record, { kind, documentId: docId, account: cacheAccount, record: JSON.parse(JSON.stringify(record)) });
       return record;
     }
 
     async delete(kind, documentId) {
-      const contract = _contract();
-      const docId = contract.sanitizeDocumentId(documentId);
-      const path = this._pathFor(kind, docId);
+      const contract = _contract(), docId = contract.sanitizeDocumentId(documentId);
+      const path = this._pathFor(kind, docId), cacheAccount = await _envelopeCacheAccount();
       await this._assertCompatibilityWriteAllowed(kind);
       try {
         await _rpc('files/delete_v2', { path }, this._namespaceKind);
         await this._noteQuotaSize(kind, docId, null);
+        this._setCachedLoad(cacheAccount, kind, docId, null);
         this._audit('info', 'delete', kind, docId, { message: '削除しました' });
         return true;
       } catch (error) {
-        if (_isNotFoundError(error)) return false;
+        if (_isNotFoundError(error)) { this._setCachedLoad(cacheAccount, kind, docId, null); return false; }
         this._audit('error', 'delete', kind, docId, { message: `削除に失敗しました: ${error && error.message}` });
         throw Object.assign(new contract.SystemStorageWriteError(`管理データの削除に失敗しました: ${error && error.message}`), { status: error?.status || error?.status_code || error?.httpStatus });
       }
     }
 
     describe() {
-      return {
-        environment: this._environment,
-        boundary: this._boundary,
-        namespace_kind: this._namespaceKind,
-        management_root: this._managementRoot,
-      };
+      return { environment: this._environment, boundary: this._boundary, namespace_kind: this._namespaceKind, management_root: this._managementRoot };
     }
 
-    // --- オフライン送信待ち(save() 自体の契約は変えず、opt-inの別APIとして提供) ---
-
-    _enqueuePending(kind, documentId, payload, expectedRevision, hasExpectedRevision, errorMessage) {
-      const rows = _readOutbox(this._boundary);
-      const now = _contract().nowIso();
-      const existingIndex = rows.findIndex(row => row.kind === kind && row.documentId === documentId);
+    _enqueuePending(kind, documentId, payload, expectedRevision, _hasExpectedRevision, errorMessage) {
+      const rows = _readOutbox(this._boundary), now = _contract().nowIso();
+      const idx = rows.findIndex(row => row.kind === kind && row.documentId === documentId);
       const entry = {
-        id: existingIndex >= 0 ? rows[existingIndex].id : `${kind}:${documentId}:${Date.now().toString(36)}`,
-        kind,
-        documentId,
-        payload,
-        expectedRevision: expectedRevision == null ? null : expectedRevision,
-        // 旧キューにはこのフィールドが無い。旧実装は省略時にも null を保存して
-        // いたため、再送時は安全側(create-only)として扱う。
-        // オフライン時に現在revを確認できない無指定保存も、再送では
-        // create-only(null)として扱う。無条件再送は他端末の更新を失わせる。
-        hasExpectedRevision: true,
-        attempts: existingIndex >= 0 ? Number(rows[existingIndex].attempts || 0) : 0,
-        state: 'pending',
-        createdAt: existingIndex >= 0 ? rows[existingIndex].createdAt : now,
-        updatedAt: now,
-        lastError: String(errorMessage || ''),
+        id: idx >= 0 ? rows[idx].id : `${kind}:${documentId}:${Date.now().toString(36)}`,
+        kind, documentId, payload, expectedRevision: expectedRevision == null ? null : expectedRevision,
+        hasExpectedRevision: true, attempts: idx >= 0 ? Number(rows[idx].attempts || 0) : 0,
+        state: 'pending', createdAt: idx >= 0 ? rows[idx].createdAt : now, updatedAt: now, lastError: String(errorMessage || ''),
       };
-      if (existingIndex >= 0) rows[existingIndex] = entry;
-      else rows.push(entry);
+      if (idx >= 0) rows[idx] = entry; else rows.push(entry);
       _writeOutbox(this._boundary, rows);
       return entry;
     }
 
-    listPending() {
-      return _readOutbox(this._boundary);
-    }
+    listPending() { return _readOutbox(this._boundary); }
 
     async saveWithOfflineQueue(kind, documentId, payload, options) {
       const contract = _contract();
-      try {
-        return await this.save(kind, documentId, payload, options);
-      } catch (error) {
-        if (error instanceof contract.SystemStorageConflictError) throw error; // 競合は自動キューしない(ユーザー判断が必要)
-        if (!_isRetryableOfflineError(error)) throw error; // 恒久的エラー(権限不足等)はそのまま伝える
-        const docId = contract.sanitizeDocumentId(documentId);
-        const opts = options || {};
-        const hasExpectedRevision = Object.prototype.hasOwnProperty.call(opts, 'expectedRevision');
-        const expectedRevision = hasExpectedRevision ? opts.expectedRevision : null;
-        const entry = this._enqueuePending(
-          kind, docId, payload, expectedRevision, hasExpectedRevision, error && error.message,
-        );
+      try { return await this.save(kind, documentId, payload, options); }
+      catch (error) {
+        if (error instanceof contract.SystemStorageConflictError || !_isRetryableOfflineError(error)) throw error;
+        const docId = contract.sanitizeDocumentId(documentId), opts = options || {};
+        const hasExpected = Object.prototype.hasOwnProperty.call(opts, 'expectedRevision');
+        const entry = this._enqueuePending(kind, docId, payload, hasExpected ? opts.expectedRevision : null, hasExpected, error && error.message);
         this._audit('warning', 'save_queued_offline', kind, docId, { message: 'オフラインのため送信待ちに登録しました' });
         return { queued: true, operationId: entry.id, kind, documentId: docId };
       }
@@ -907,79 +887,59 @@
     async flushPending() {
       const rows = _readOutbox(this._boundary);
       if (!rows.length) return { flushed: 0, remaining: 0, failed: 0 };
-      let remaining = rows.slice();
-      let flushed = 0;
+      let remaining = rows.slice(), flushed = 0;
       for (const row of rows) {
-        if (row.state === 'failed') {
-          continue;
-        }
+        if (row.state === 'failed') continue;
         try {
-          const replayOptions = row.hasExpectedRevision === false
-            ? {}
-            : { expectedRevision: row.expectedRevision };
-          await this.save(row.kind, row.documentId, row.payload, replayOptions);
+          await this.save(row.kind, row.documentId, row.payload, row.hasExpectedRevision === false ? {} : { expectedRevision: row.expectedRevision });
           const next = remaining.filter(item => item.id !== row.id);
-          try {
-            // リモート成功ごとに送信待ちを確定する。ここが失敗した場合は
-            // 直ちに停止し、CAS付きの行を残して安全に再判定できるようにする。
-            _writeOutbox(this._boundary, next);
-          } catch (checkpointError) {
-            const durableError = new (_contract().SystemStorageWriteError)(
+          try { _writeOutbox(this._boundary, next); }
+          catch (checkpointError) {
+            throw Object.assign(new (_contract().SystemStorageWriteError)(
               `リモート保存後の送信待ち確定に失敗しました: ${checkpointError && checkpointError.message}`,
-            );
-            durableError.code = 'outbox_checkpoint_failed';
-            durableError.meldexCode = 'outbox_checkpoint_failed';
-            throw durableError;
+            ), { code: 'outbox_checkpoint_failed', meldexCode: 'outbox_checkpoint_failed' });
           }
           remaining = next;
           flushed += 1;
         } catch (error) {
-          if (error && (error.code === 'outbox_checkpoint_failed' || error.meldexCode === 'outbox_checkpoint_failed')) {
-            throw error;
-          }
-          const contract = _contract();
-          const attempts = Number(row.attempts || 0) + 1;
-          const isConflict = error instanceof contract.SystemStorageConflictError;
-          const permanentFailure = !isConflict && !_isRetryableOfflineError(error);
+          if (error?.code === 'outbox_checkpoint_failed' || error?.meldexCode === 'outbox_checkpoint_failed') throw error;
+          const contract = _contract(), attempts = Number(row.attempts || 0) + 1;
+          const permanent = !(error instanceof contract.SystemStorageConflictError) && !_isRetryableOfflineError(error);
           const updated = {
-            ...row,
-            attempts,
-            state: (permanentFailure || attempts >= MAX_OFFLINE_QUEUE_ATTEMPTS) ? 'failed' : 'pending',
-            updatedAt: contract.nowIso(),
-            lastError: String((error && error.message) || error).slice(0, 500),
+            ...row, attempts, state: (permanent || attempts >= MAX_OFFLINE_QUEUE_ATTEMPTS) ? 'failed' : 'pending',
+            updatedAt: contract.nowIso(), lastError: String((error && error.message) || error).slice(0, 500),
           };
           remaining = remaining.map(item => item.id === row.id ? updated : item);
           _writeOutbox(this._boundary, remaining);
         }
       }
-      const failed = remaining.filter(row => row.state === 'failed').length;
-      return { flushed, remaining: remaining.length, failed };
+      return { flushed, remaining: remaining.length, failed: remaining.filter(row => row.state === 'failed').length };
     }
   }
 
-  // --- ファクトリ ---------------------------------------------------------------
-
-  function createPersonalAdapter({ accountBoundary, auditSink, namespaceKind } = {}) {
-    return new DropboxSystemStorageAdapter({
-      managementRoot: personalManagementRoot(),
-      boundary: `dropbox-personal:${String(accountBoundary || 'unknown').trim()}`,
-      environment: 'dropbox-personal',
-      namespaceKind: namespaceKind || 'home',
-      auditSink,
-    });
+  function _sharedAdapterPoolKey(accountKey, namespaceKind, managementRoot) {
+    return `${String(accountKey || '').trim().toLowerCase()}|${_normalizeNamespaceKind(namespaceKind)}|${_normalizeDropboxPath(managementRoot).toLowerCase()}`;
   }
 
-  function createSharedWorkspaceAdapter({
-    workspaceDropboxPath, workspaceId, namespaceKind, auditSink, compatibilityLockProvider,
-  } = {}) {
-    return new DropboxSystemStorageAdapter({
-      managementRoot: sharedWorkspaceManagementRoot(workspaceDropboxPath),
-      boundary: `dropbox-shared-workspace:${String(workspaceId || workspaceDropboxPath).trim()}`,
-      environment: 'dropbox-shared-workspace',
-      namespaceKind: namespaceKind || 'home',
-      auditSink,
-      compatibilityLockProvider,
-    });
+  function createPersonalAdapter({ accountBoundary, accountKey, auditSink, namespaceKind, singleton } = {}) {
+    const managementRoot = personalManagementRoot(), ns = _normalizeNamespaceKind(namespaceKind || 'home');
+    const opts = { managementRoot, boundary: `dropbox-personal:${String(accountBoundary || 'unknown').trim()}`, environment: 'dropbox-personal', namespaceKind: ns, auditSink };
+    if (!singleton || auditSink) return new DropboxSystemStorageAdapter(opts);
+    const key = _sharedAdapterPoolKey(accountKey || accountBoundary || 'personal', ns, managementRoot);
+    if (!_SHARED_ADAPTER_POOL.has(key)) _SHARED_ADAPTER_POOL.set(key, new DropboxSystemStorageAdapter(opts));
+    return _SHARED_ADAPTER_POOL.get(key);
+  }
+
+  function createSharedWorkspaceAdapter({ workspaceDropboxPath, workspaceId, accountKey, namespaceKind, auditSink, compatibilityLockProvider, singleton } = {}) {
+    const managementRoot = sharedWorkspaceManagementRoot(workspaceDropboxPath), ns = _normalizeNamespaceKind(namespaceKind || 'home');
+    const opts = { managementRoot, boundary: `dropbox-shared-workspace:${String(workspaceId || workspaceDropboxPath).trim()}`, environment: 'dropbox-shared-workspace', namespaceKind: ns, auditSink, compatibilityLockProvider };
+    if (!singleton || auditSink) return new DropboxSystemStorageAdapter(opts);
+    const key = _sharedAdapterPoolKey(accountKey || 'shared', ns, managementRoot);
+    const existing = _SHARED_ADAPTER_POOL.get(key);
+    if (existing) { if (compatibilityLockProvider) existing._compatibilityLockProvider = compatibilityLockProvider; return existing; }
+    const created = new DropboxSystemStorageAdapter(opts);
+    _SHARED_ADAPTER_POOL.set(key, created);
+    return created;
   }
 
   window.MeldexSystemStorageDropbox = {

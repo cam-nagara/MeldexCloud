@@ -59,9 +59,15 @@
         || message.includes('見つかりません');
     }
 
+    _hasProviderDirectoryList() {
+      return Boolean(this.provider && (typeof this.provider.listDirectory === 'function' || typeof this.provider.listEntries === 'function'));
+    }
+
     async _listProviderDirectory(directory) {
       try {
-        const files = await this.provider.listDirectory(directory);
+        const files = typeof this.provider?.listDirectory === 'function'
+          ? await this.provider.listDirectory(directory)
+          : (typeof this.provider?.listEntries === 'function' ? await this.provider.listEntries(directory) : []);
         return Array.isArray(files) ? files : [];
       } catch (error) {
         if (this._isNotFoundError(error)) return [];
@@ -123,7 +129,7 @@
       const wsDir = `${this.baseDir}/${this._storageComponent(ws)}`;
       const legacyWsDir = `${this.baseDir}/${this._legacyStorageComponent(ws, 'default')}`;
       try {
-        if (typeof this.provider.listDirectory === 'function') {
+        if (this._hasProviderDirectoryList()) {
           let loadedCount = 0;
           const loadedDates = new Set();
           const directories = legacyWsDir === wsDir ? [wsDir] : [wsDir, legacyWsDir];
@@ -212,7 +218,7 @@
             if (legacyPath !== canonicalPath) {
               let legacyRecord = null;
               let legacyExists = false;
-              if (typeof this.provider.listDirectory === 'function') {
+              if (this._hasProviderDirectoryList()) {
                 const slash = legacyPath.lastIndexOf('/');
                 const directory = legacyPath.slice(0, slash);
                 const filename = legacyPath.slice(slash + 1);
@@ -237,7 +243,7 @@
             }
 
             let canonicalExists = true;
-            if (typeof this.provider.listDirectory === 'function') {
+            if (this._hasProviderDirectoryList()) {
               const slash = canonicalPath.lastIndexOf('/');
               const directory = canonicalPath.slice(0, slash);
               const filename = canonicalPath.slice(slash + 1);

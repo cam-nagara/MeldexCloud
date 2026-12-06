@@ -208,20 +208,16 @@
       let s = `  - {${endpointParts.join(', ')}`;
       // arrow は明示的に設定されているときだけ書き出す。空文字列は「矢印なし」として保存する。
       if (hasOwn(c, 'arrow')) {
-        const arrow = c.arrow === true ? 'end' : ((c.arrow === false || c.arrow === '') ? 'none' : String(c.arrow || 'none'));
+        const arrow = (c.arrow === false || c.arrow === '') ? 'none' : String(c.arrow || 'none');
         s += `, arrow: ${arrow}`;
       }
       if (c.label) s += `, label: ${fmtJsonString(c.label)}`;
       if (hasOwn(c, 'style')) s += `, style: ${fmtJsonString(c.style)}`;
       if (hasOwn(c, 'color')) s += `, color: ${fmtJsonString(c.color)}`;
       if (hasOwn(c, 'colorOpacity')) s += `, colorOpacity: ${_bdNormalizeStyleOpacity(c.colorOpacity, 1)}`;
-      // v0.5.320: pathType を 3 種 (curve/straight/orthogonal) に統合して書き出す。
-      // curve は既定のため省略、straight/orthogonal のみ明示。
-      if (hasOwn(c, 'pathType') || hasOwn(c, 'straight')) {
-        const pathType = c.pathType === 'free-bezier' ? 'curve'
-          : c.pathType === 'orthogonal-curve' ? 'orthogonal'
-          : c.pathType === 'orthogonal' ? 'orthogonal'
-          : (c.pathType === 'straight' || c.straight) ? 'straight' : 'curve';
+      if (hasOwn(c, 'pathType')) {
+        const pathType = c.pathType === 'orthogonal' ? 'orthogonal'
+          : c.pathType === 'straight' ? 'straight' : 'curve';
         s += `, pathType: ${pathType}`;
       }
       if (c.hidden) s += ', hidden: true';

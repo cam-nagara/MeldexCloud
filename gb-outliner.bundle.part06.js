@@ -1,3 +1,4 @@
+    }))) : { confirmed: true, operation: 'trash' });
   if (!confirmation) {
     _clearOutlinerDeletePending(targetPaths);
     const failed = targets.map(item => ({ ...item, error: '参照の確認に失敗したため削除を中止しました' }));
@@ -896,5 +897,3 @@ function _pushCreatedOutlinerItemsHistory(createdItems, label, scope, options = 
     ...(companionOwner ? { undoCompanionOwner: companionOwner } : {}) });
   return entry;
 }
-
-async function _deleteCopiedOutlinerItems(targets) {

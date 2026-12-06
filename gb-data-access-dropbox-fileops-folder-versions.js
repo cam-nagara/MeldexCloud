@@ -33,10 +33,15 @@ async function _undeleteFileVersion(provider, path, token) {
   await _awaitPendingEditFinalizations();
   const records = await adapter.listDocuments(window.MeldexSystemStorage.SystemStorageKind.VERSIONS);
   const subject = target.providerId || await _fileVersionSubject(provider, normalized);
-  const matching = records.filter(row => _matchesFileVersionSubject(row.payload, normalized, subject)
+  const stableDocId = typeof _readTargetStableDocIdIfNeeded === 'function'
+    ? await _readTargetStableDocIdIfNeeded(provider, normalized, records)
+    : '';
+  const matching = records.filter(row => _matchesFileVersionSubject(row.payload, normalized, subject, stableDocId)
     && row.payload.deleted_at && row.payload.deleted_token === safeToken);
-  const record = matching.find(row => row.payload.target_provider_id) || matching[0];
-  if (!record || (!record.payload.target_provider_id && await _legacyVersionPathIsReused(provider, normalized, subject))) {
+  const record = matching.find(row => row.payload.target_provider_id)
+    || matching.find(row => row.payload.stable_document_id)
+    || matching[0];
+  if (!record) {
     throw new Error('削除済みバージョンが見つかりません');
   }
   await adapter.save(
@@ -145,38 +150,6 @@ async function _undeleteFileVersion(provider, path, token) {
     return { ok: true, version: versionName, file_count: files.length, total_size: totalSize };
   }
 
-  async function _readLegacyFolderVersion(provider, folderPath, version) {
-    const normalized = _normalizeFolderPath(folderPath);
-    const safeVersion = _safeVersionName(version);
-    const versionDir = _joinPath(_folderVersionDir(normalized), safeVersion);
-    const meta = await _readJsonSafe(provider, _joinPath(versionDir, '_meta.json'), null);
-    if (!meta || typeof meta !== 'object') return null;
-    const files = [];
-    for (const file of (Array.isArray(meta.files) ? meta.files : [])) {
-      const relPath = _safeRelativeFile(file?.rel_path || '', 'rel_path');
-      const encoded = await _versionFileBase64(provider, _joinPath(versionDir, 'files', relPath));
-      files.push({
-        rel_path: relPath,
-        size: Number(file?.size || encoded.byte_length),
-        modified: file?.modified || '',
-        content_base64: encoded.content_base64,
-      });
-    }
-    return {
-      object_type: 'folder',
-      original_relative_path: normalized,
-      version_name: safeVersion,
-      created_at: meta.created || _versionCreatedFromName(safeVersion) || '',
-      label: meta.label || '',
-      auto: !!meta.auto,
-      files,
-      exclude_patterns: Array.isArray(meta.exclude_patterns) ? meta.exclude_patterns : [...FOLDER_VERSION_EXCLUDE],
-      deleted_at: '',
-      deleted_token: '',
-      migrated_from_legacy: true,
-    };
-  }
-
 async function _listFolderVersions(provider, folderPath) {
     const target = await _resolveCloudVersionTarget(provider, _normalizeFolderPath(folderPath), 'directory');
     const normalized = target.effectivePath;
@@ -202,27 +175,12 @@ async function _listFolderVersions(provider, folderPath) {
           || key.startsWith('snapshot_created_by_') || key.startsWith('next_editor_'))),
       });
     }
-    const known = new Set(versions.map(row => row.name));
-    const legacyDir = _folderVersionDir(normalized);
-    for (const entry of await _listEntriesSafe(provider, legacyDir)) {
-      if (entry.handle.kind !== 'directory' || !entry.name.startsWith('v_') || known.has(entry.name)) continue;
-      const meta = await _readJsonSafe(provider, _joinPath(legacyDir, entry.name, '_meta.json'), null);
-      if (!meta || typeof meta !== 'object') continue;
-      const files = Array.isArray(meta.files) ? meta.files : [];
-      versions.push({
-        name: entry.name,
-        created: meta.created || _versionCreatedFromName(entry.name) || '',
-        label: meta.label || '',
-        auto: !!meta.auto,
-        file_count: files.length,
-        total_size: files.reduce((sum, file) => sum + Number(file?.size || 0), 0),
-      });
-    }
     versions.sort((a, b) => String(b.name).localeCompare(String(a.name)));
     return versions;
   }
 
   async function _findFolderVersionRecord(provider, folderPath, version, includeDeleted, migrateLegacy) {
+    void migrateLegacy;
     const target = await _resolveCloudVersionTarget(provider, _normalizeFolderPath(folderPath), 'directory');
     const normalized = target.effectivePath;
     const subject = target.providerId;
@@ -230,22 +188,13 @@ async function _listFolderVersions(provider, folderPath) {
     const storageKind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
     const adapter = await _managementAdapterForProvider(provider, storageKind, normalized);
     const records = await adapter.listDocuments(storageKind);
-    let record = records.find(row => {
+    const record = records.find(row => {
       const payload = row?.payload || {};
       return payload.object_type === 'folder'
         && (payload.target_provider_id ? payload.target_provider_id === subject : payload.original_relative_path === normalized)
         && payload.version_name === safeVersion
         && (includeDeleted || !payload.deleted_at);
-    });
-    if (!record) {
-      const legacyPayload = await _readLegacyFolderVersion(provider, normalized, safeVersion);
-      if (legacyPayload && migrateLegacy) {
-        const documentId = `folder-${_fnvFileId(normalized)}-${_fnvFileId(safeVersion)}`;
-        record = await adapter.save(storageKind, documentId, legacyPayload, { expectedRevision: null });
-      } else if (legacyPayload) {
-        record = { documentId: '', revision: '', payload: legacyPayload };
-      }
-    }
+    }) || null;
     return { adapter, storageKind, record };
   }
 

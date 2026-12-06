@@ -10526,10 +10526,24 @@
     return pending;
   }
 
-  function invalidate(path) {
-    const target = String(path || '').replace(/\\/g, '/');
-    for (const key of [...textCache.keys()]) if (_samePathOrInside(key, target)) textCache.delete(key);
-    for (const key of [...sheetCache.keys()]) if (_samePathOrInside(key, target) || _samePathOrInside(target, key)) sheetCache.delete(key);
+  function _directEmbedParent(path) {
+    const normalized = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    const idx = normalized.lastIndexOf('/');
+    return idx > 0 ? normalized.slice(0, idx) : '';
+  }
+
+  function invalidate(path, { cascadeDescendants = false } = {}) {
+    const target = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!target) return;
+    const directParent = _directEmbedParent(target);
+    for (const key of [...textCache.keys()]) {
+      if (cascadeDescendants ? _samePathOrInside(key, target) : key === target) textCache.delete(key);
+    }
+    for (const key of [...sheetCache.keys()]) {
+      if (cascadeDescendants ? _samePathOrInside(key, target) : (key === target || (directParent && key === directParent))) {
+        sheetCache.delete(key);
+      }
+    }
   }
 
   function _samePathOrInside(path, parent) {
@@ -11411,12 +11425,15 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
     if (refreshTimer) return;
     refreshTimer = global.setTimeout(() => {
       refreshTimer = 0;
-      const changed = [...pendingPaths];
+      const changed = [...pendingPaths].map(path => String(path || '').replace(/\\/g, '/').replace(/\/+$/, '')).filter(Boolean);
       pendingPaths.clear();
-      changed.forEach(invalidate);
+      changed.forEach(path => invalidate(path));
       _allHosts().forEach(host => {
-        const target = host.dataset.embedResolved;
-        if (!target || !changed.some(path => _samePathOrInside(path, target) || _samePathOrInside(target, path))) return;
+        const target = String(host.dataset.embedResolved || '').replace(/\\/g, '/').replace(/\/+$/, '');
+        if (!target) return;
+        const isSheetHost = host.dataset.embedKind === 'sheet';
+        const hit = changed.some(path => target === path || (isSheetHost && target === _directEmbedParent(path)));
+        if (!hit) return;
         if (host.dataset.embedState || host.dataset.embedRendered) renderElement(host);
       });
     }, 250);
@@ -11426,7 +11443,7 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
     const from = String(oldPath || '').replace(/\\/g, '/');
     const to = String(newPath || '').replace(/\\/g, '/');
     if (!from || !to || from === to) return;
-    invalidate(from);
+    invalidate(from, { cascadeDescendants: true });
     _allHosts().forEach(host => {
       const target = host.dataset.embedResolved;
       if (!target || !_samePathOrInside(target, from)) return;
@@ -31618,9 +31635,9 @@ function bdYamlScalar(raw) {
 const BD_MANAGED_FRONTMATTER_KEYS = new Set([
   'type', 'positions', 'ids', 'sizes', 'parents', 'structures', 'statuses', 'bgcolors',
   'balloons', 'containers', 'links', 'linkTypes', 'linkIds', 'imageIds', 'transforms', 'canvasBg', 'style',
-  'theme', 'numbering', 'xmind', 'statusDefs', 'groups', 'cardStyles', 'lineStyles',
+  'numbering', 'xmind', 'statusDefs', 'groups', 'cardStyles', 'lineStyles',
   'depthStyles', 'boardUi', 'connections', 'llmSemantics', 'tails', 'topicRefs',
-  'topicViewDocument', 'nodes',
+  'topicViewDocument',
 ]);
 
 function bdPreserveUnknownFrontmatter(fm) {
@@ -31903,81 +31920,6 @@ function bdYamlListObjects(fm, key) {
     }
   }
   return list;
-}
-
-// 旧式ボード互換: フロントマター直下に `nodes:` をカード配列（各要素が
-// id/text/x/y/w/h/color 等をフラットに持つ、YAML block style のリスト）として
-// 直接持つスキーマの互換パーサ。現行の positions/sizes マップ方式や
-// 本文見出し方式とは別の旧フォーマット（例: 旧同梱サンプル）向け。
-// `nodes` は管理対象キーとして保存時に旧ブロックを残さず、読み込んだ全カードを
-// 現行形式へ正規化する。旧ブロックを残すと次回読込で現行本文より優先され、
-// 追加・編集したカードが消えたように見えるためである。
-//
-// bdYamlListObjects は各プロパティが1行で完結する前提（`from: n1, to: n2` 等の
-// フロー形式や単一行スカラー）のため、この関数はそれとは別に、複数行にまたがる
-// 折り畳みスカラー（引用符あり/なしいずれも）を先頭〜終端まで蓄積してから
-// 1つの値へ畳み込む。畳み込み規則は本文見出しパーサ（bdParseMd の "# " 解析）と
-// 揃え、空行は落として残りの行を単一の '\n' で結合する（段落ごとに改行1つ）。
-function bdParseFrontmatterNodeList(fm) {
-  const lines = bdYamlTopLevelBlock(fm, 'nodes');
-  const listIndent = lines.find(line => /^\s*-\s/.test(line))?.match(/^(\s*)-/)?.[1].length || 0;
-  const items = [];
-  let current = null;
-  let openKey = '';
-  let openLines = null;
-
-  const finishOpen = () => {
-    if (!current || !openKey || !openLines) return;
-    const nonEmpty = openLines.filter(l => l.trim().length > 0);
-    let value;
-    if (!nonEmpty.length) {
-      value = '';
-    } else if (nonEmpty.length === 1) {
-      value = bdYamlScalar(nonEmpty[0].trim());
-    } else {
-      const first = nonEmpty[0].trim();
-      const last = nonEmpty[nonEmpty.length - 1].trim();
-      const quoteChar = (first[0] === "'" || first[0] === '"') ? first[0] : '';
-      if (quoteChar && last.endsWith(quoteChar)) {
-        const folded = nonEmpty.map((l, i) => {
-          let t = l.trim();
-          if (i === 0 && t.startsWith(quoteChar)) t = t.slice(1);
-          if (i === nonEmpty.length - 1 && t.endsWith(quoteChar)) t = t.slice(0, -1);
-          if (quoteChar === "'") t = t.replace(/''/g, "'");
-          return t;
-        });
-        value = folded.join('\n');
-      } else {
-        value = nonEmpty.map(l => l.trim()).join('\n');
-      }
-    }
-    current[openKey] = value;
-    openKey = ''; openLines = null;
-  };
-
-  for (const rawLine of lines) {
-    const line = rawLine.replace(/\r$/, '').slice(listIndent);
-    const itemMatch = line.match(/^-\s*(.*)$/);
-    if (itemMatch) {
-      finishOpen();
-      current = {};
-      items.push(current);
-      const pair = itemMatch[1].match(/^([A-Za-z_][\w-]*):\s*(.*)$/);
-      if (pair) { openKey = pair[1]; openLines = [pair[2]]; }
-      continue;
-    }
-    if (!current) continue;
-    const propMatch = line.match(/^  ([A-Za-z_][\w-]*):\s*(.*)$/);
-    if (propMatch) {
-      finishOpen();
-      openKey = propMatch[1];
-      openLines = [propMatch[2]];
-      continue;
-    }
-    if (openLines) openLines.push(line);
-  }
-  finishOpen();
-  return items.filter(item => Number.isFinite(+item.x) && Number.isFinite(+item.y));
 }
 
 // --- M-026: リンク・画像カードの参照の番号（Dropboxの番号） ---
@@ -33039,7 +32981,7 @@ function _bdPathExtension(path) {
 
 function _bdIsBoardWritablePath(path) {
   const ext = _bdPathExtension(path);
-  return ext === '.md' || ext === '.mel-board';
+  return ext === '.mel-board';
 }
 
 function _bdRawLooksLikeBoardFile(raw) {
@@ -33193,12 +33135,12 @@ function bdParseMd(raw) {
     });
     const bgMatch = fm.match(/canvasBg:\s*"([^"]+)"/);
     if (bgMatch) canvasBg = bgMatch[1];
-    // ファイルスタイル（style: 優先、旧 theme: は後方互換で読む）
+    // ファイルスタイル（style: のみ）
     const styleLines = typeof bdYamlTopLevelBlock === 'function'
-      ? (bdYamlTopLevelBlock(fm, 'style').length ? bdYamlTopLevelBlock(fm, 'style') : bdYamlTopLevelBlock(fm, 'theme'))
+      ? bdYamlTopLevelBlock(fm, 'style')
       : [];
     const styleBlock = !styleLines.length
-      ? (fm.match(/style:\n((?:\s+(?:--[\w-]+|__[A-Za-z0-9_-]+)[^\n]*\n?)*)/) || fm.match(/theme:\n((?:\s+--[^\n]+\n?)*)/))
+      ? fm.match(/style:\n((?:\s+(?:--[\w-]+|__[A-Za-z0-9_-]+)[^\n]*\n?)*)/)
       : null;
     if (styleLines.length || styleBlock) {
       fileTheme = {};
@@ -33364,16 +33306,13 @@ function bdParseMd(raw) {
       lineStyles = [];
       (lineStyleBlock[1].match(/- \{.*\}/g) || []).forEach(line => {
         try {
-          const ls = JSON.parse(line.replace(/^\s*-\s*/, ''));
-          if (typeof _bdMigrateConnectionSchema === 'function') _bdMigrateConnectionSchema(ls);
-          lineStyles.push(ls);
+          lineStyles.push(JSON.parse(line.replace(/^\s*-\s*/, '')));
         } catch {}
       });
     }
     if (typeof bdYamlListObjects === 'function') {
       const parsedLineStyles = bdYamlListObjects(fm, 'lineStyles');
       if (parsedLineStyles.length) {
-        parsedLineStyles.forEach(ls => { if (typeof _bdMigrateConnectionSchema === 'function') _bdMigrateConnectionSchema(ls); });
         lineStyles = parsedLineStyles;
       }
     }
@@ -33382,16 +33321,13 @@ function bdParseMd(raw) {
       depthStyles = [];
       (depthStyleBlock[1].match(/- \{.*\}/g) || []).forEach(line => {
         try {
-          const ds = JSON.parse(line.replace(/^\s*-\s*/, ''));
-          if (ds?.line && typeof _bdMigrateConnectionSchema === 'function') _bdMigrateConnectionSchema(ds.line);
-          depthStyles.push(ds);
+          depthStyles.push(JSON.parse(line.replace(/^\s*-\s*/, '')));
         } catch {}
       });
     }
     if (typeof bdYamlListObjects === 'function') {
       const parsedDepthStyles = bdYamlListObjects(fm, 'depthStyles');
       if (parsedDepthStyles.length) {
-        parsedDepthStyles.forEach(ds => { if (ds?.line && typeof _bdMigrateConnectionSchema === 'function') _bdMigrateConnectionSchema(ds.line); });
         depthStyles = parsedDepthStyles;
       }
     }
@@ -33451,16 +33387,14 @@ function bdParseMd(raw) {
         // 有無で style からの fallback を決めるため、プロパティ不在なら style の矢印が有効）
         const am = cl.match(/arrow:\s*(\w+)/);
         if (am) {
-          if (am[1] === 'true') c.arrow = 'end';
-          else if (am[1] === 'false' || am[1] === 'none') c.arrow = '';
-          else c.arrow = am[1];
+          if (am[1] === 'false' || am[1] === 'none') c.arrow = '';
+          else if (am[1] !== 'true') c.arrow = am[1];
         }
         const lm = cl.match(/label:\s*"((?:[^"\\]|\\.)*)"/); if(lm) c.label = lm[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
         const sm = cl.match(/style:\s*("(?:(?:[^"\\]|\\.)*)"|[^\s,}]+)/); if(sm) c.style = String(parseConnScalar(sm[1]) ?? '');
         const cm = cl.match(/color:\s*("(?:(?:[^"\\]|\\.)*)"|[^\s,}]+)/); if(cm && cm[1]!=='true'&&cm[1]!=='false') c.color = String(parseConnScalar(cm[1]) ?? '');
         const com = cl.match(/colorOpacity:\s*([\d.]+)/); if(com) c.colorOpacity = Math.max(0, Math.min(1, +com[1]));
         const hm = cl.match(/hidden:\s*(\w+)/); if(hm) c.hidden = hm[1]==='true';
-        const stm = cl.match(/straight:\s*(\w+)/); if(stm) c.straight = stm[1]==='true';
         const ptm = cl.match(/pathType:\s*([^\s,}]+)/); if(ptm) c.pathType = ptm[1];
         const wm = cl.match(/width:\s*([\d.]+)/); if(wm) c.width = +wm[1];
         const srm = cl.match(/styleRef:\s*([^\s,}]+)/); if(srm) c.styleRef = srm[1];
@@ -33490,8 +33424,6 @@ function bdParseMd(raw) {
         // v0.5.320: 直角線の分岐位置 / コーナー半径 (ライン個別設定)
         const brm = cl.match(/branchRatio:\s*([\d.]+)/); if (brm) c.branchRatio = +brm[1];
         const crm = cl.match(/cornerRadius:\s*([\d.]+)/); if (crm) c.cornerRadius = +crm[1];
-        // 曲げポイント (bends / 旧 cx,cy) は v0.5.177 で廃止。旧データがあっても無視する
-        if (typeof _bdMigrateConnectionSchema === 'function') _bdMigrateConnectionSchema(c);
         connections.push(c);
       });
     }
@@ -33508,162 +33440,22 @@ function bdParseMd(raw) {
             else delete c.style;
             if (Object.prototype.hasOwnProperty.call(item, 'color')) c.color = c.color == null ? '' : String(c.color);
             else delete c.color;
-            if (typeof _bdMigrateConnectionSchema === 'function') _bdMigrateConnectionSchema(c);
             if (c.fromPoint) c.fromPoint = bdNormalizeConnectionPoint(c.fromPoint);
             if (c.toPoint) c.toPoint = bdNormalizeConnectionPoint(c.toPoint);
             if (typeof bdNormalizeConnectionControlPoints === 'function') {
               const normalizedControlPoints = bdNormalizeConnectionControlPoints(c.controlPoints);
               if (normalizedControlPoints) c.controlPoints = normalizedControlPoints;
             }
-            if (c.arrow === true) c.arrow = 'end';
-            else if (c.arrow === false || c.arrow === 'false' || c.arrow === 'none') c.arrow = '';
-            else if (c.arrow != null) c.arrow = String(c.arrow);
+            if (c.arrow === false || c.arrow === 'false' || c.arrow === 'none') c.arrow = '';
+            else if (typeof c.arrow === 'string') c.arrow = String(c.arrow);
+            else delete c.arrow;
             if (c.semanticId != null) c.semanticId = String(c.semanticId);
             return c;
           })
           .filter(c => bdConnectionHasEndpoint(c, 'from') && bdConnectionHasEndpoint(c, 'to'));
       }
     }
-    // 旧式ボード互換: フロントマター直下に `nodes:` をカードのフラットなリストとして
-    // 直接持つスキーマ（例: 同梱サンプル「死霊探偵/キャラ相関図.board.md」）。
-    // 現行の positions/sizes マップ方式・本文見出し方式のどちらにも該当しないため、
-    // ここで検出して専用に nodes/connections を組み立てて早期returnする
-    // （```board JSON ブロック方式と同じ位置づけの並存フォーマット）。
-    // これを追加する前は `nodes:` の内容が一切解釈されず、本文の最初の
-    // "# " 見出し1個だけが1枚のノードに折り畳まれ、connections の from/to も
-    // 実在しないIDを指したまま残っていた（v0.7.259相当で確認、カードが0描画になる原因）。
-    if (typeof bdParseFrontmatterNodeList === 'function') {
-      const legacyItems = bdParseFrontmatterNodeList(fm);
-      if (legacyItems.length) {
-        const legacyIdMap = {};
-        const legacyNodes = legacyItems.map(item => {
-          const node = bdNode(
-            String(item.text == null ? '' : item.text),
-            Number(item.x) || 0,
-            Number(item.y) || 0,
-            Number(item.w) || 160,
-            Number(item.h) || 0,
-            {},
-          );
-          if (item.color) node.bgColor = String(item.color);
-          if (item.id) legacyIdMap[String(item.id)] = node.id;
-          return node;
-        });
-        const legacyConnections = connections
-          .map(c => ({ ...c, from: legacyIdMap[c.from] || '', to: legacyIdMap[c.to] || '' }))
-          .filter(c => bdConnectionHasEndpoint(c, 'from') && bdConnectionHasEndpoint(c, 'to'));
-        if (typeof bdNormalizeParentGraph === 'function') bdNormalizeParentGraph(legacyNodes);
-        if (canvasBg) bd._bgColor = canvasBg;
-        const legacyLlmSemantics = typeof bdNormalizeLoadedLlmSemantics === 'function'
-          ? bdNormalizeLoadedLlmSemantics(llmSemantics, legacyIdMap)
-          : llmSemantics;
-        if (typeof bdEnsureConnectionSemanticIds === 'function') bdEnsureConnectionSemanticIds(legacyConnections, null, legacyLlmSemantics);
-        return {
-          nodes: legacyNodes,
-          connections: legacyConnections,
-          groups, statusDefs, fileTheme, cardStyles, lineStyles, depthStyles, boardUi,
-          llmSemantics: legacyLlmSemantics,
-          preservedFrontmatter, topicRuntime, loadDamage,
-        };
-      }
-    }
     raw = raw.substring(fmMatch[0].length);
-  }
-  // ```board JSON ブロック形式の検出
-  const jsonBlockMatch = raw.match(/^\s*```board\s*\n([\s\S]*?)\n```\s*$/);
-  if (jsonBlockMatch) {
-    try {
-      const json = JSON.parse(jsonBlockMatch[1]);
-      const jNodes = (json.nodes || []).map(n => {
-        const node = bdNode(n.text || '', n.x || 0, n.y || 0, n.w || 160, n.h || 0, {
-          img: n.img || '', parent: '', structure: n.structure || '',
-        });
-        node._jsonId = n.id || '';
-        if (n.bgColor) node.bgColor = n.bgColor;
-        if (n.shape) node.shape = n.shape;
-        if (n.link) node.link = n.link;
-        if (n.linkType) node.linkType = n.linkType;
-        if (n.imageSourcePath) node.imageSourcePath = String(n.imageSourcePath).replace(/\\/g, '/');
-        if (n.status) node.status = n.status;
-        if (n.parent) node._jsonParent = n.parent;
-        if (n.container) node.container = true;
-        if (n.contained) node.contained = true;
-        return node;
-      });
-      // ID マッピング（JSON id → 内部ID）
-      const jIdMap = {};
-      jNodes.forEach(n => { jIdMap[n._jsonId] = n.id; delete n._jsonId; });
-      // 親子関係を解決
-      jNodes.forEach(n => {
-        if (n._jsonParent) { n.parent = jIdMap[n._jsonParent] || ''; delete n._jsonParent; }
-      });
-      // 接続線
-      const jConns = (json.connections || []).map(c => {
-        const conn = {
-          from: c.from ? (jIdMap[c.from] || c.from) : '',
-          to: c.to ? (jIdMap[c.to] || c.to) : '',
-          label: c.label || '',
-          styleRef: c.styleRef || '',
-          ...(c._userLineStyle ? { _userLineStyle: true } : {}),
-          width: c.width,
-          pathType: c.pathType || (c.straight ? 'straight' : ''),
-        };
-        if (Object.prototype.hasOwnProperty.call(c, 'style')) conn.style = c.style == null ? '' : String(c.style);
-        if (Object.prototype.hasOwnProperty.call(c, 'color')) conn.color = c.color == null ? '' : String(c.color);
-        if (c.semanticId) conn.semanticId = String(c.semanticId);
-        if (c.fromPoint) conn.fromPoint = bdNormalizeConnectionPoint(c.fromPoint);
-        if (c.toPoint) conn.toPoint = bdNormalizeConnectionPoint(c.toPoint);
-        // arrow は明示指定時のみプロパティとして設定し、style ベースの解決を残す
-        if (c.arrow === 'end' || c.arrow === 'both' || c.arrow === 'start') conn.arrow = c.arrow;
-        else if (c.arrow === true) conn.arrow = 'end';
-        if (c.labelTextColor) conn.labelTextColor = c.labelTextColor;
-        if (c.labelBgColor) conn.labelBgColor = c.labelBgColor;
-        if (c.labelBorderColor) conn.labelBorderColor = c.labelBorderColor;
-        if (typeof c.textVisible === 'boolean') conn.textVisible = c.textVisible;
-        if (typeof c.textAlongPath === 'boolean') conn.textAlongPath = c.textAlongPath;
-        if (typeof c.textAutoFlip === 'boolean') conn.textAutoFlip = c.textAutoFlip;
-        if (Number.isFinite(+c.textShadowWidth)) conn.textShadowWidth = +c.textShadowWidth;
-        if (c.textShadowColor) conn.textShadowColor = c.textShadowColor;
-        if (typeof c.fromAnchor === 'string') conn.fromAnchor = c.fromAnchor;
-        if (typeof c.toAnchor === 'string') conn.toAnchor = c.toAnchor;
-        if (Array.isArray(c.controlPoints) && c.controlPoints.length === 2
-            && c.controlPoints[0] && c.controlPoints[1]
-            && Number.isFinite(+c.controlPoints[0].dx) && Number.isFinite(+c.controlPoints[0].dy)
-            && Number.isFinite(+c.controlPoints[1].dx) && Number.isFinite(+c.controlPoints[1].dy)) {
-          conn.controlPoints = [
-            { dx: +c.controlPoints[0].dx, dy: +c.controlPoints[0].dy },
-            { dx: +c.controlPoints[1].dx, dy: +c.controlPoints[1].dy },
-          ];
-        }
-        if (Number.isFinite(+c.branchRatio)) conn.branchRatio = +c.branchRatio;
-        if (Number.isFinite(+c.cornerRadius)) conn.cornerRadius = +c.cornerRadius;
-        if (typeof _bdMigrateConnectionSchema === 'function') _bdMigrateConnectionSchema(conn);
-        return conn;
-      }).filter(c => bdConnectionHasEndpoint(c, 'from') && bdConnectionHasEndpoint(c, 'to'));
-      if (typeof bdNormalizeParentGraph === 'function') bdNormalizeParentGraph(jNodes);
-      if (canvasBg) bd._bgColor = canvasBg;
-      const parsedLlmSemantics = typeof bdNormalizeLoadedLlmSemantics === 'function'
-        ? bdNormalizeLoadedLlmSemantics(json.llmSemantics || llmSemantics, jIdMap)
-        : (json.llmSemantics || llmSemantics);
-      if (typeof bdEnsureConnectionSemanticIds === 'function') bdEnsureConnectionSemanticIds(jConns, null, parsedLlmSemantics);
-      const legacyArchive = `legacyBoardJson: ${JSON.stringify(JSON.stringify(json))}`;
-      const archivedFrontmatter = [preservedFrontmatter, legacyArchive].filter(Boolean).join('\n');
-      return {
-        nodes: jNodes,
-        connections: jConns,
-        groups,
-        statusDefs,
-        fileTheme,
-        cardStyles,
-        lineStyles,
-        depthStyles,
-        boardUi,
-        llmSemantics: parsedLlmSemantics,
-        preservedFrontmatter: archivedFrontmatter, topicRuntime, loadDamage,
-      };
-    } catch (e) {
-      console.warn('[bdParseMd] JSON board parse error:', e);
-    }
   }
   // ノード解析: # で始まる行 = ノード
   const nodes = []; let cur = null;
@@ -33977,20 +33769,16 @@ function bdToMd(boardState = bd) {
       let s = `  - {${endpointParts.join(', ')}`;
       // arrow は明示的に設定されているときだけ書き出す。空文字列は「矢印なし」として保存する。
       if (hasOwn(c, 'arrow')) {
-        const arrow = c.arrow === true ? 'end' : ((c.arrow === false || c.arrow === '') ? 'none' : String(c.arrow || 'none'));
+        const arrow = (c.arrow === false || c.arrow === '') ? 'none' : String(c.arrow || 'none');
         s += `, arrow: ${arrow}`;
       }
       if (c.label) s += `, label: ${fmtJsonString(c.label)}`;
       if (hasOwn(c, 'style')) s += `, style: ${fmtJsonString(c.style)}`;
       if (hasOwn(c, 'color')) s += `, color: ${fmtJsonString(c.color)}`;
       if (hasOwn(c, 'colorOpacity')) s += `, colorOpacity: ${_bdNormalizeStyleOpacity(c.colorOpacity, 1)}`;
-      // v0.5.320: pathType を 3 種 (curve/straight/orthogonal) に統合して書き出す。
-      // curve は既定のため省略、straight/orthogonal のみ明示。
-      if (hasOwn(c, 'pathType') || hasOwn(c, 'straight')) {
-        const pathType = c.pathType === 'free-bezier' ? 'curve'
-          : c.pathType === 'orthogonal-curve' ? 'orthogonal'
-          : c.pathType === 'orthogonal' ? 'orthogonal'
-          : (c.pathType === 'straight' || c.straight) ? 'straight' : 'curve';
+      if (hasOwn(c, 'pathType')) {
+        const pathType = c.pathType === 'orthogonal' ? 'orthogonal'
+          : c.pathType === 'straight' ? 'straight' : 'curve';
         s += `, pathType: ${pathType}`;
       }
       if (c.hidden) s += ', hidden: true';
@@ -35061,34 +34849,10 @@ function _removeConnActionBtn() {
 }
 
 function _bdLinePathType(connStyle, structure) {
-  // v0.5.320: pathType は 3 種（curve / straight / orthogonal）に統合。旧 free-bezier / orthogonal-curve は
-  // ロード時 _bdMigrateConnectionSchema で自動変換されるが、実行中にも防御的に解決する。
-  if (connStyle?.pathType === 'free-bezier') return 'curve';
   if (connStyle?.pathType === 'curve') return 'curve';
-  if (connStyle?.pathType === 'orthogonal' || connStyle?.pathType === 'orthogonal-curve') return 'orthogonal';
-  if (connStyle?.pathType === 'straight' || connStyle?.straight) return 'straight';
+  if (connStyle?.pathType === 'orthogonal') return 'orthogonal';
+  if (connStyle?.pathType === 'straight') return 'straight';
   return 'curve';
-}
-
-// 旧 pathType を新体系 (curve / straight / orthogonal) に変換する。
-// - free-bezier → curve (controlPoints があれば手動モード、なければ自動モード)
-// - orthogonal-curve → orthogonal + cornerRadius: 12
-// - straight: true → pathType: 'straight'
-// 引数は conn / lineStyle / depthStyle.line いずれも同じ構造なので共通化。
-// 冪等: 既に新形式のデータを渡しても破壊しない。
-function _bdMigrateConnectionSchema(obj) {
-  if (!obj || typeof obj !== 'object') return obj;
-  if (obj.pathType === 'free-bezier') {
-    obj.pathType = 'curve';
-  } else if (obj.pathType === 'orthogonal-curve') {
-    obj.pathType = 'orthogonal';
-    if (!Number.isFinite(+obj.cornerRadius)) obj.cornerRadius = 12;
-  } else if (obj.pathType === 'straight' || (!obj.pathType && obj.straight === true)) {
-    obj.pathType = 'straight';
-  }
-  if (obj.pathType === 'curve' || obj.pathType === 'orthogonal') delete obj.straight;
-  if (obj.pathType === 'straight') delete obj.straight;
-  return obj;
 }
 
 // 端点接続アンカー名。
@@ -38813,9 +38577,6 @@ async function bdOpenBoard(label, path, opts) {
     bd.displayFilters = parsed.boardUi?.displayFilters || {};
     bd._showShadow = !!parsed.boardUi?.showShadow;
     bd._textRotateOnLine = !!parsed.boardUi?.textRotateOnLine;
-    if (typeof MeldexThemeMigration !== 'undefined' && typeof MeldexThemeMigration.migrateBoardState === 'function') {
-      MeldexThemeMigration.migrateBoardState(bd, parsed.boardUi || {});
-    }
     if (typeof bdEnsureBoardUiState === 'function') bdEnsureBoardUiState();
     // テーマ適用: クリア → ファイルテーマ
     bd._fileStyle = parsed.fileTheme || null;
@@ -38989,9 +38750,6 @@ function bdLoadState(dump) {
   if (typeof _bdDrillRoot !== 'undefined') _bdDrillRoot = dump.drillRoot || null;
   if (typeof _bdFocusSaved !== 'undefined') _bdFocusSaved = dump.focusSaved || null;
   if (!bd.themeId && dump.grayscale) bd.themeId = 'builtin-dark';
-  if (typeof MeldexThemeMigration !== 'undefined' && typeof MeldexThemeMigration.migrateBoardState === 'function') {
-    MeldexThemeMigration.migrateBoardState(bd, dump.bd?.boardUi || {});
-  }
   // slideshow は復元しない（タイマー実体の管理が複雑なため、タブ切替で必ず停止する）
   if (typeof _bdSlideshow !== 'undefined' && _bdSlideshow) { clearTimeout(_bdSlideshow.timer); _bdSlideshow = null; }
   // DOM 反映
@@ -48575,14 +48333,13 @@ const GBLinkRouter = (() => {
   // これに含まれない拡張子（.docx / .pptx / .zip / .exe 等）は resolve() で
   // recognized:false（サブパネル側は unsupported 扱い）になる。
   const KNOWN_EXTS = new Set([
-    'md', 'txt', 'json', 'board', 'csv', 'html', 'htm', 'pdf',
+    'md', 'txt', 'json', 'csv', 'html', 'htm', 'pdf',
     ...IMAGE_EXTS, ...VIDEO_EXTS, ...AUDIO_EXTS,
   ]);
   const KNOWN_COMPOUND_SUFFIXES = [
-    '.mel-scenario', '.scriptnote.json', '.scenario.json',
-    '.mel-board', '.board.json', '.canvas.json',
+    '.mel-scenario',
+    '.mel-board',
     '.mel-sheet', '.mel-form', '.mel-map',
-    '.mel-timer', '.timer.json',
   ];
 
   // 明示 linkType（'database'/'sheet'/'scenario'/'image' 等、UI側やボードノードが
@@ -48633,12 +48390,11 @@ const GBLinkRouter = (() => {
     if (!lower) return '';
     if (isExternalUrl(lower)) return 'html';
     const extension = ext(lower);
-    if (lower.endsWith('.mel-scenario') || lower.endsWith('.scriptnote.json') || lower.endsWith('.scenario.json')) return 'scriptnote';
-    if (lower.endsWith('.mel-board') || lower.endsWith('.board.json') || lower.endsWith('.canvas.json') || extension === 'board') return 'board';
+    if (lower.endsWith('.mel-scenario')) return 'scriptnote';
+    if (lower.endsWith('.mel-board')) return 'board';
     if (lower.endsWith('.mel-form')) return 'form-app';
     if (lower.endsWith('.mel-map')) return 'map';
     if (lower.endsWith('.mel-sheet')) return 'database';
-    if (lower.endsWith('.mel-timer') || lower.endsWith('.timer.json')) return 'unsupported';
     if (extension === 'md' || extension === 'txt') return 'page';
     if (extension === 'pdf' || extension === 'epub') return 'pdf';
     if (extension === 'csv') return 'csv';
@@ -48714,17 +48470,19 @@ const GBLinkRouter = (() => {
     else if (explicitType === 'page') entry = { type: 'page', label: nextLabel, path: nextPath };
     else if (explicitType === 'media') {
       entry = { type: 'media', mediaType: explicitMediaType || mediaTypeFromExt(extension) || 'file', label: nextLabel, path: nextPath };
-    } else if (lower.endsWith('.mel-scenario') || lower.endsWith('.scriptnote.json') || lower.endsWith('.scenario.json')) {
+    } else if (lower.endsWith('.mel-scenario')) {
       entry = { type: 'scriptnote', label: nextLabel, path: nextPath };
-    } else if (lower.endsWith('.mel-board') || lower.endsWith('.board.json') || lower.endsWith('.canvas.json')) {
+    } else if (lower.endsWith('.mel-board')) {
       entry = { type: 'board', label: nextLabel, path: nextPath };
-    } else if (extension === 'board') entry = { type: 'board', label: nextLabel, path: nextPath };
-    else if (lower.endsWith('.mel-form')) entry = { type: 'form-app', label: nextLabel, path: nextPath };
-    else if (lower.endsWith('.mel-map')) entry = { type: 'map', label: nextLabel, path: nextPath };
-    else if (lower.endsWith('.mel-sheet')) entry = { type: 'database', label: nextLabel, path: nextPath };
-    else if (lower.endsWith('.mel-timer') || lower.endsWith('.timer.json')) entry = { type: 'unsupported', retired: true, retiredType: 'timer', label: nextLabel, path: nextPath };
-    else if (extension === 'csv') entry = { type: 'csv', label: nextLabel, path: nextPath };
-    else if (extension === 'html' || extension === 'htm') entry = { type: 'html', label: nextLabel, path: nextPath };
+    } else if (lower.endsWith('.mel-form')) {
+      entry = { type: 'form-app', label: nextLabel, path: nextPath };
+    } else if (lower.endsWith('.mel-map')) {
+      entry = { type: 'map', label: nextLabel, path: nextPath };
+    } else if (lower.endsWith('.mel-sheet')) {
+      entry = { type: 'database', label: nextLabel, path: nextPath };
+    } else if (extension === 'csv') {
+      entry = { type: 'csv', label: nextLabel, path: nextPath };
+    } else if (extension === 'html' || extension === 'htm') entry = { type: 'html', label: nextLabel, path: nextPath };
     else if (IMAGE_EXTS.includes(extension)) entry = { type: 'media', mediaType: 'image', label: nextLabel, path: nextPath };
     else if (VIDEO_EXTS.includes(extension)) entry = { type: 'media', mediaType: 'video', label: nextLabel, path: nextPath };
     else if (AUDIO_EXTS.includes(extension)) entry = { type: 'media', mediaType: 'audio', label: nextLabel, path: nextPath };
@@ -49301,10 +49059,9 @@ function _bdInferLinkType(path, explicitType) {
   const lower = String(path || '').trim().toLowerCase();
   if (_bdIsExternalUrl(lower)) return 'html';
   const ext = _bdLinkExt(lower);
-  if (lower.endsWith('.mel-scenario') || lower.endsWith('.scriptnote.json') || lower.endsWith('.scenario.json')) return 'scriptnote';
-  if (lower.endsWith('.mel-board') || lower.endsWith('.board.json') || lower.endsWith('.canvas.json') || ext === 'board') return 'board';
+  if (lower.endsWith('.mel-scenario')) return 'scriptnote';
+  if (lower.endsWith('.mel-board')) return 'board';
   if (lower.endsWith('.mel-sheet')) return 'database';
-  if (lower.endsWith('.mel-timer') || lower.endsWith('.timer.json')) return 'unsupported';
   if (ext === 'md' || ext === 'txt') return 'page';
   if (ext === 'pdf' || ext === 'epub') return 'pdf'; // EPUBもビューワーの文書の経路で開く
   if (ext === 'csv') return 'csv';
@@ -49346,11 +49103,9 @@ function _bdResolveLinkedEntry(path, label, linkType) {
   if (explicitType === 'media') {
     return { type: 'media', mediaType: explicitMediaType || _bdLinkMediaType(ext) || 'file', label: nextLabel, path: nextPath };
   }
-  if (lower.endsWith('.mel-scenario') || lower.endsWith('.scriptnote.json') || lower.endsWith('.scenario.json')) return { type: 'scriptnote', label: nextLabel, path: nextPath };
-  if (lower.endsWith('.mel-board') || lower.endsWith('.board.json') || lower.endsWith('.canvas.json')) return { type: 'board', label: nextLabel, path: nextPath };
-  if (ext === 'board') return { type: 'board', label: nextLabel, path: nextPath };
+  if (lower.endsWith('.mel-scenario')) return { type: 'scriptnote', label: nextLabel, path: nextPath };
+  if (lower.endsWith('.mel-board')) return { type: 'board', label: nextLabel, path: nextPath };
   if (lower.endsWith('.mel-sheet')) return { type: 'database', label: nextLabel, path: nextPath };
-  if (lower.endsWith('.mel-timer') || lower.endsWith('.timer.json')) return { type: 'unsupported', retired: true, retiredType: 'timer', label: nextLabel, path: nextPath };
   if (ext === 'csv') return { type: 'csv', label: nextLabel, path: nextPath };
   if (ext === 'html' || ext === 'htm') return { type: 'html', label: nextLabel, path: nextPath };
   if (['jpg', 'jpeg', 'jpe', 'jfif', 'png', 'apng', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif'].includes(ext)) return { type: 'media', mediaType: 'image', label: nextLabel, path: nextPath };
@@ -50119,21 +49874,18 @@ function _bdFileIcon(ext, path, linkType) {
   if (explicitType === 'folder') return byType('folder', 'folder');
   if (explicitType === 'calendar') return byType('calendar', 'calendar');
   // 複合拡張子（アプリ種別）を優先判定
-  if (name.endsWith('.mel-scenario') || name.endsWith('.scriptnote.json')) return byType('scriptnote', 'bookOpenText');
-  if (name.endsWith('.mel-board') || name.endsWith('.board.json') || name.endsWith('.canvas.json')) return byType('board', 'presentation');
+  if (name.endsWith('.mel-scenario')) return byType('scriptnote', 'bookOpenText');
+  if (name.endsWith('.mel-board')) return byType('board', 'presentation');
   if (name.endsWith('.mel-sheet')) return byType('database', 'db');
-  if (name.endsWith('.mel-timer') || name.endsWith('.timer.json')) return 'fileQuestion';
   const nextExt = String(ext || '').toLowerCase();
   if (['jpg', 'jpeg', 'jpe', 'jfif', 'png', 'apng', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif'].includes(nextExt)) return 'image';
   if (['mp4', 'mov', 'avi', 'webm', 'mkv', 'ogv'].includes(nextExt)) return 'clapperboard';
   if (['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac'].includes(nextExt)) return 'audioLines';
   if (nextExt === 'md') return byType('page', 'fileText');
   if (nextExt === 'csv') return 'table';
-  if (nextExt === 'board') return byType('board', 'presentation');
   if (nextExt === 'mel-board') return byType('board', 'presentation');
   if (nextExt === 'mel-sheet') return byType('database', 'db');
   if (nextExt === 'mel-scenario') return byType('scriptnote', 'bookOpenText');
-  if (nextExt === 'mel-timer') return 'fileQuestion';
   if (nextExt === 'json') return 'fileText';
   if (nextExt === 'pdf') return 'fileText';
   return 'file';
@@ -52848,7 +52600,7 @@ async function _bdRenameBoardFile(newName, previousTitle) {
   const nextName = String(newName || '').trim();
   if (!oldPath || !nextName) return false;
   const oldTitle = previousTitle || bd.label || _bdToolbarControl(_bdToolbarRoot(), 'title', 'bd-title')?.textContent?.trim()
-    || oldPath.split('/').pop().replace(/\.(?:mel-board|board\.(?:md|json)|canvas\.json|md)$/i, '');
+    || oldPath.split('/').pop().replace(/\.(?:mel-board|md)$/i, '');
   const common = typeof _bdHasCommonHistory === 'function' && _bdHasCommonHistory();
   const scope = common ? _bdHistoryScope() : '';
   // 改名後も、この編集面が持っていた本文の履歴と同じ枠を使う。タブの保存状態にも含まれる。
@@ -52896,7 +52648,7 @@ async function _bdRenameBoardFile(newName, previousTitle) {
   };
   try {
     await renameTo(nextName, nextName);
-    const oldStem = oldPath.split('/').pop().replace(/\.(?:mel-board|board\.(?:md|json)|canvas\.json|md)$/i, '');
+    const oldStem = oldPath.split('/').pop().replace(/\.(?:mel-board|md)$/i, '');
     const undo = () => renameTo(oldStem, oldTitle);
     const redo = () => renameTo(nextName, nextName);
     if (reservation) reservation.fill(undo, redo);
@@ -52920,7 +52672,7 @@ async function _bdRenameBoardFile(newName, previousTitle) {
 function _bdStartInlineBoardTitleEdit(titleEl) {
   if (!titleEl || titleEl.dataset.bdEditing === '1') return;
   if (bd._titleMutation) { showStatus('ボード名の変更を保存中です'); return; }
-  const currentText = titleEl.textContent.trim() || (bd.path ? bd.path.split('/').pop().replace(/\.(?:mel-board|board\.(?:md|json)|canvas\.json|md)$/i, '') : '無題');
+  const currentText = titleEl.textContent.trim() || (bd.path ? bd.path.split('/').pop().replace(/\.(?:mel-board|md)$/i, '') : '無題');
   titleEl.dataset.bdEditing = '1';
   const input = document.createElement('input');
   input.type = 'text';
@@ -65268,17 +65020,10 @@ globalThis.GBScriptNoteDialogUI = globalThis.GBScriptNoteDialogUI || {
 
 /* === gb-scriptnote-document.js === */
 ;
-/* gb-scriptnote-document.js: シナリオ文書の正規化・旧データ移行・直列化 */
+/* gb-scriptnote-document.js: シナリオ文書（schema_version: 4 専用）の正規化・直列化 */
 
 const SCRIPTNOTE_DEFAULT_LAYOUT_MODE = 'manga';
 const SCRIPTNOTE_SCHEMA_VERSION = 4;
-const SCRIPTNOTE_LEGACY_PAGE_BREAK_BY_MODE = {
-  manga: ['めくり', '改ページ', '柱'],
-  drama: ['シーン見出し', '場面転換', '柱'],
-  afureko: ['シーン見出し', '場面転換', 'Aパート', 'Bパート', 'Cパート', '柱'],
-  stage: ['第一幕', '第二幕', '第三幕', '場', '柱'],
-};
-const SCRIPTNOTE_LEGACY_SUMMARY_NAMES = ['プロット'];
 const SCRIPTNOTE_DEFAULT_TYPE_BG = 'var(--bg3)';
 const SCRIPTNOTE_COLUMN_LAYOUT_DEFAULTS = Object.freeze({ align: 'left', valign: 'top', overflow: 'wrap' });
 
@@ -65443,173 +65188,40 @@ function _scriptNoteColumnLayoutSettings(doc, columnId) {
   return { align, valign, overflow };
 }
 
-function _scriptNoteMigrateColumnOwnedLayout(doc) {
+function _scriptNoteEnsureV4EditorDefaults(doc) {
   if (!doc || typeof doc !== 'object') return;
   const editor = _scriptNotePlainObject(doc.editor);
-  const standard = _scriptNotePlainObject(editor.standardColumnSettings);
-  editor.standardColumnSettings = standard;
-  const customColumns = Array.isArray(editor.customColumns) ? editor.customColumns : [];
-  const types = Array.isArray(doc.scenarioTypes) ? doc.scenarioTypes : [];
-  const characters = Array.isArray(doc.characters) ? doc.characters : [];
-  const columns = ['_gutter', '_gutter2', '_character', '_role', '_status', '_text', ...customColumns.map(column => String(column?.id || '')).filter(Boolean)];
-  const appearances = [editor.defaultType, editor.noneType, ...types, ...characters]
-    .filter(item => item && typeof item === 'object');
-  characters.forEach(character => {
-    if (character?.legacyAppearance && typeof character.legacyAppearance === 'object') appearances.push(character.legacyAppearance);
-  });
-  const styleFor = (appearance, columnId) => {
-    if (columnId === '_gutter') return _scriptNotePlainObject(appearance.gutterStyle);
-    if (columnId === '_gutter2') return _scriptNotePlainObject(appearance.gutter2Style);
-    if (columnId === '_role') return _scriptNotePlainObject(appearance.roleStyle);
-    if (columnId === '_text') return _scriptNotePlainObject(appearance.textStyle);
-    return _scriptNotePlainObject(_scriptNotePlainObject(appearance.customStyles)[columnId]);
-  };
-  const legacyKeys = { textAlign: 'align', textValign: 'valign', textOverflow: 'overflow' };
-  columns.forEach(columnId => {
-    const target = columnId.startsWith('_')
-      ? (standard[columnId] = _scriptNotePlainObject(standard[columnId]))
-      : customColumns.find(column => String(column?.id || '') === columnId);
-    if (!target) return;
-    Object.entries(legacyKeys).forEach(([legacyKey, columnKey]) => {
-      const candidates = [];
-      appearances.forEach(appearance => {
-        const style = styleFor(appearance, columnId);
-        if (style[legacyKey]) candidates.push(style[legacyKey]);
-        if (columnId === '_text' && appearance[legacyKey]) candidates.push(appearance[legacyKey]);
-      });
-      const allRule = _scriptNotePlainObject(_scriptNotePlainObject(editor.columnAllRules)[columnId]);
-      if (allRule[legacyKey]) candidates.push(allRule[legacyKey]);
-      const unique = [...new Set(candidates.filter(Boolean))];
-      if (!target[columnKey] && unique.length === 1) target[columnKey] = unique[0];
-      appearances.forEach(appearance => {
-        delete styleFor(appearance, columnId)[legacyKey];
-        if (columnId === '_text') delete appearance[legacyKey];
-      });
-      delete allRule[legacyKey];
-    });
-    if (columnId === '_gutter' || columnId === '_gutter2') target.overflow = 'overflow';
-  });
-  editor.columnLayoutScopeVersion = 1;
-  doc.editor = editor;
-}
-
-function _scriptNoteMigrateUnifiedGutterStyles(doc) {
-  if (!doc || typeof doc !== 'object') return;
-  const editor = _scriptNotePlainObject(doc.editor);
-  const characters = Array.isArray(doc.scenarioTypes) && doc.scenarioTypes.length ? doc.scenarioTypes
-    : (Array.isArray(doc.characters) ? doc.characters : []);
-  const countConfig = _scriptNotePlainObject(editor.countConfig);
-  const columnStyles = _scriptNotePlainObject(editor.columnStyles);
-  const columnAllRules = _scriptNotePlainObject(editor.columnAllRules);
-  const hasScopedGutterStyles = Number(editor.gutterStyleScopeVersion || 0) >= 2;
-  editor.columnStyles = columnStyles;
-  const defs = [
-    { id: '_gutter', legacy: 'gutterStyle', count: 'primaryStyle', fallback: null },
-    { id: '_gutter2', legacy: 'gutter2Style', count: 'secondaryStyle', fallback: { bgColor: SCRIPTNOTE_DEFAULT_TYPE_BG } },
-  ];
-  defs.forEach(def => {
-    const allRule = _scriptNotePlainObject(columnAllRules[def.id]);
-    const current = _scriptNotePlainObject(columnStyles[def.id]);
-    const countStyle = _scriptNotePlainObject(countConfig[def.count]);
-    const legacyStyles = characters
-      .map(chara => _scriptNotePlainObject(_scriptNotePlainObject(chara)[def.legacy]))
-      .filter(style => Object.keys(style).length);
-    const hasExplicitGlobalStyle = Object.keys(current).length || Object.keys(allRule).length || Object.keys(countStyle).length;
-    const commonLegacyStyle = !hasScopedGutterStyles && !hasExplicitGlobalStyle && legacyStyles.length
-      && legacyStyles.every(style => _scriptNoteStylesEqual(style, legacyStyles[0]))
-      ? legacyStyles[0]
-      : null;
-    const merged = { ...(def.fallback || {}), ...(commonLegacyStyle || {}), ...allRule, ...current, ...countStyle };
-    // 開いている書式ポップアップが保持する参照を壊さないよう、既存オブジェクトを
-    // その場で更新する。これにより Undo 取得直後の変更も保存対象へ確実に入る。
-    Object.keys(current).forEach(key => delete current[key]);
-    Object.assign(current, merged);
-    if (Object.keys(current).length) columnStyles[def.id] = current;
-    // 直前の一元設定版は、互換用として全体設定を各タイプへ同値コピーしていた。
-    // 未識別の旧データだけ同値コピーを除去し、異なる値はタイプ別上書きとして保持する。
-    if (!hasScopedGutterStyles) {
-      characters.forEach(chara => {
-        const item = _scriptNotePlainObject(chara);
-        const roleStyle = _scriptNotePlainObject(item[def.legacy]);
-        const effectiveRoleStyle = { ...(def.fallback || {}), ...roleStyle };
-        if (Object.keys(roleStyle).length && _scriptNoteStylesEqual(effectiveRoleStyle, current)) delete item[def.legacy];
-      });
+  ensureScriptNoteDefaultType(editor);
+  ensureScriptNoteNoneType(editor);
+  let columnStyles = _scriptNotePlainObject(editor.columnStyles);
+  if (columnStyles !== editor.columnStyles) {
+    columnStyles = {};
+    editor.columnStyles = columnStyles;
+  }
+  let gutter2 = _scriptNotePlainObject(columnStyles._gutter2);
+  if (gutter2 !== columnStyles._gutter2) {
+    gutter2 = {};
+    columnStyles._gutter2 = gutter2;
+  }
+  if (!Object.prototype.hasOwnProperty.call(gutter2, 'bgColor')) {
+    gutter2.bgColor = SCRIPTNOTE_DEFAULT_TYPE_BG;
+  }
+  let standard = _scriptNotePlainObject(editor.standardColumnSettings);
+  if (standard !== editor.standardColumnSettings) {
+    standard = {};
+    editor.standardColumnSettings = standard;
+  }
+  ['_gutter', '_gutter2'].forEach((columnId) => {
+    let target = _scriptNotePlainObject(standard[columnId]);
+    if (target !== standard[columnId]) {
+      target = {};
+      standard[columnId] = target;
     }
-    delete countConfig[def.count];
-    delete columnAllRules[def.id];
+    target.overflow = 'overflow';
   });
   editor.gutterStyleScopeVersion = 2;
-  if (Object.keys(countConfig).length) editor.countConfig = countConfig;
-  else delete editor.countConfig;
-  if (Object.keys(columnAllRules).length) editor.columnAllRules = columnAllRules;
-  else delete editor.columnAllRules;
+  editor.columnLayoutScopeVersion = 1;
   doc.editor = editor;
-}
-
-function _scriptNoteAutoBackground(color) {
-  const value = String(color || '');
-  if (!/^#[0-9a-f]{6}$/i.test(value)) return value;
-  const channels = [1, 3, 5].map(index => parseInt(value.slice(index, index + 2), 16));
-  const mix = channel => Math.round((channel * 0.6 + 128 * 0.4) * 0.5);
-  return `#${channels.map(channel => mix(channel).toString(16).padStart(2, '0')).join('')}`;
-}
-
-function freezeLegacyScriptNoteAutoColors(doc) {
-  if (!doc || typeof doc !== 'object') return doc;
-  const editor = _scriptNotePlainObject(doc.editor);
-  const customIds = (Array.isArray(editor.customColumns) ? editor.customColumns : [])
-    .map(column => String(column?.id || '')).filter(Boolean);
-  const columns = [
-    ['_gutter', 'gutterStyle'], ['_gutter2', 'gutter2Style'],
-    ['_character', 'roleStyle'], ['_role', 'roleStyle'], ['_text', 'textStyle'],
-    ...customIds.map(id => [id, 'customStyles']),
-  ];
-  const freezeAppearance = appearance => {
-    const target = _scriptNotePlainObject(appearance);
-    const autoColor = String(target.autoColor || '');
-    if (autoColor) {
-      // 旧描画は要素ごとの指定だけを参照し、未指定時は常に背景色へ適用していた。
-      // editor.autoColorRule は生成UI側の既定であり、既存要素の実効表示を上書きしない。
-      const targetRule = target.autoColorTarget || 'bg';
-      columns.forEach(([columnId, styleKey]) => {
-        const action = typeof targetRule === 'object'
-          ? String(targetRule[columnId] || 'none')
-          : String(targetRule || 'bg');
-        if (action === 'none') return;
-        let style;
-        if (styleKey === 'customStyles') {
-          target.customStyles = _scriptNotePlainObject(target.customStyles);
-          style = _scriptNotePlainObject(target.customStyles[columnId]);
-          target.customStyles[columnId] = style;
-        } else {
-          style = _scriptNotePlainObject(target[styleKey]);
-          target[styleKey] = style;
-        }
-        if ((action === 'bg' || action === 'both')
-          && !Object.prototype.hasOwnProperty.call(style, 'bgColor') && !target.bgColor) {
-          style.bgColor = action === 'both' ? _scriptNoteAutoBackground(autoColor) : autoColor;
-        }
-        if ((action === 'text' || action === 'both')
-          && !Object.prototype.hasOwnProperty.call(style, 'textColor') && !target.textColor) {
-          style.textColor = autoColor;
-        }
-      });
-    }
-    delete target.autoColor;
-    delete target.autoColorTarget;
-    return target;
-  };
-  freezeAppearance(editor.defaultType);
-  freezeAppearance(editor.noneType);
-  (doc.scenarioTypes || []).forEach(freezeAppearance);
-  (doc.characters || []).forEach(character => {
-    freezeAppearance(character);
-    if (character?.legacyAppearance) freezeAppearance(character.legacyAppearance);
-  });
-  ['autoColor', 'autoColorTarget', 'autoColorRule', 'autoColorPaletteRow', 'autoColorConfig']
-    .forEach(key => delete editor[key]);
-  doc.editor = editor;
-  return doc;
 }
 
 function createScriptNoteDoc(parsed = {}, options = {}) {
@@ -65633,10 +65245,7 @@ function createScriptNoteDoc(parsed = {}, options = {}) {
   const doc = {
     ...src,
     fileType: src.fileType || (typeof SCRIPTNOTE_FILE_TYPE !== 'undefined' ? SCRIPTNOTE_FILE_TYPE : 'meldex-scriptnote'),
-    schema_version: Math.max(
-      SCRIPTNOTE_SCHEMA_VERSION,
-      Number.isFinite(Number(src.schema_version)) ? Number(src.schema_version) : 1,
-    ),
+    schema_version: SCRIPTNOTE_SCHEMA_VERSION,
     version: src.version || (typeof SCRIPTNOTE_FILE_VERSION !== 'undefined' ? SCRIPTNOTE_FILE_VERSION : 1),
     title: String(src.title || ''),
     layoutMode: _scriptNoteLayoutOrDefault(src.layoutMode),
@@ -65658,68 +65267,8 @@ function createScriptNoteDoc(parsed = {}, options = {}) {
   if (typeof MeldexRubyPresentation !== 'undefined') {
     MeldexRubyPresentation.ensureDocument(doc, { defaults: options.rubyPresentationDefaults });
   }
-  _scriptNoteMigrateColumnOwnedLayout(doc);
-  return doc;
-}
-
-function applyLegacyScriptNoteDocMigrations(doc, options = {}) {
-  if (!doc || typeof doc !== 'object') return doc;
-  const legacyDetectKindByName = typeof options.legacyDetectKindByName === 'function'
-    ? options.legacyDetectKindByName
-    : (() => 'dialogue');
-  const layoutMode = _scriptNoteLayoutOrDefault(doc.layoutMode);
-  const legacyBreakNames = SCRIPTNOTE_LEGACY_PAGE_BREAK_BY_MODE[layoutMode] || SCRIPTNOTE_LEGACY_PAGE_BREAK_BY_MODE[SCRIPTNOTE_DEFAULT_LAYOUT_MODE];
-  const characters = Array.isArray(doc.scenarioTypes) && doc.scenarioTypes.length ? doc.scenarioTypes
-    : (Array.isArray(doc.characters) ? doc.characters : []);
-  const editor = _scriptNotePlainObject(doc.editor);
-  doc.editor = editor;
-  ensureScriptNoteDefaultType(editor);
-  ensureScriptNoteNoneType(editor);
-
-  characters.forEach((chara) => {
-    const item = _scriptNotePlainObject(chara);
-    if (item.isDefault) return;
-    if (options.preserveStoredRoleFlags) return;
-    if (item.isBreak === undefined) {
-      if (item.kind === 'break') item.isBreak = true;
-      else if (item.name && (legacyBreakNames.includes(item.name) || legacyDetectKindByName(item.name) === 'break')) item.isBreak = true;
-    }
-    if (item.isSummary === undefined) {
-      if (item.kind === 'summary') item.isSummary = true;
-      else if (item.name && (SCRIPTNOTE_LEGACY_SUMMARY_NAMES.includes(item.name) || legacyDetectKindByName(item.name) === 'summary')) item.isSummary = true;
-    }
-  });
-
-  // 旧形式: kind ごとの autoColorConfig を列ごとの autoColorRule に寄せる。
-  if (!editor.autoColorRule && editor.autoColorConfig && typeof editor.autoColorConfig === 'object') {
-    const cfg = editor.autoColorConfig;
-    const pickKind = ['dialogue', 'action', 'heading', 'summary', 'break'].find((kind) => cfg[kind]);
-    if (pickKind) {
-      const value = cfg[pickKind];
-      if (typeof value === 'string') {
-        editor.autoColorRule = { _gutter: value, _gutter2: value, _character: value, _role: value, _text: value };
-      } else if (value && typeof value === 'object' && !Array.isArray(value)) {
-        editor.autoColorRule = { ...value };
-      }
-    }
-  }
-
-  // 旧形式: actionIndent をト書き系タイプの indent へ転写する。
-  if (editor.actionIndent) {
-    const oldIndent = editor.actionIndent;
-    characters.forEach((chara) => {
-      const item = _scriptNotePlainObject(chara);
-      if (item.isDefault || item.indent !== undefined) return;
-      if (item.kind === 'action' || legacyDetectKindByName(item.name) === 'action') item.indent = oldIndent;
-    });
-  }
-
-  _scriptNoteMigrateUnifiedGutterStyles(doc);
-  _scriptNoteMigrateColumnOwnedLayout(doc);
-  const roleModel = _scriptNoteRoleModel();
+  _scriptNoteEnsureV4EditorDefaults(doc);
   if (roleModel) roleModel.ensureDocument(doc, options.roleModelOptions || {});
-  freezeLegacyScriptNoteAutoColors(doc);
-
   return doc;
 }
 
@@ -65748,17 +65297,11 @@ function serializeScriptNoteDoc(doc) {
   if (!doc || typeof doc !== 'object') return null;
   if (typeof MeldexRubyPresentation !== 'undefined') MeldexRubyPresentation.ensureDocument(doc);
   if (!doc.editor || typeof doc.editor !== 'object' || Array.isArray(doc.editor)) doc.editor = {};
-  ensureScriptNoteDefaultType(doc.editor);
-  ensureScriptNoteNoneType(doc.editor);
-  _scriptNoteMigrateUnifiedGutterStyles(doc);
-  _scriptNoteMigrateColumnOwnedLayout(doc);
+  _scriptNoteEnsureV4EditorDefaults(doc);
   const serialized = {
     ...doc,
     fileType: doc.fileType || (typeof SCRIPTNOTE_FILE_TYPE !== 'undefined' ? SCRIPTNOTE_FILE_TYPE : 'meldex-scriptnote'),
-    schema_version: Math.max(
-      SCRIPTNOTE_SCHEMA_VERSION,
-      Number.isFinite(Number(doc.schema_version)) ? Number(doc.schema_version) : 1,
-    ),
+    schema_version: SCRIPTNOTE_SCHEMA_VERSION,
     version: doc.version || (typeof SCRIPTNOTE_FILE_VERSION !== 'undefined' ? SCRIPTNOTE_FILE_VERSION : 1),
     title: String(doc.title || ''),
     layoutMode: _scriptNoteLayoutOrDefault(doc.layoutMode),
@@ -81542,21 +81085,8 @@ async function _runPeriodicRestorePoints(nowValue) {
     const touched = new Set();
     const scheduleId = policy.scheduleId(config);
     for (const [key, target] of _autoVersionTargets.entries()) {
-      let saved = state[key] || {};
-      if (config.retention?.mode === 'days') {
-        const lastRetentionCheck = Date.parse(saved.last_retention_checked_at || '') || 0;
-        if (!lastRetentionCheck || now.getTime() - lastRetentionCheck >= 6 * 60 * 60 * 1000) {
-          const retention = await _applyRestorePointRetentionToTarget(target, config, now);
-          state[key] = {
-            ...saved,
-            last_retention_checked_at: retention.ok ? now.toISOString() : saved.last_retention_checked_at,
-            last_retention_error_at: retention.ok ? '' : now.toISOString(),
-          };
-          touched.add(key);
-          saved = state[key];
-        }
-      }
-      // 保持期間処理の待機中に削除・改名・移動された旧対象へ保存しない。
+      const saved = state[key] || {};
+      // 自動タイマーからの /version/list-db・/version/list による VERSIONS 全件走査は行わない。
       if (_autoVersionTargets.get(key) !== target) continue;
       if (!config.enabled) continue;
       const lastChecked = new Date(saved.last_checked_at || target.registeredAt || now.toISOString());
@@ -81701,7 +81231,7 @@ function rebindAutoVersionPathPrefix(oldPath, newPath) {
 
 function _ensureAutoVersionTimer() {
   const config = getVersionConfig();
-  if (!config.enabled && config.retention?.mode !== 'days') {
+  if (!config.enabled) {
     if (_autoVersionTimer) clearInterval(_autoVersionTimer);
     _autoVersionTimer = null;
     _autoVersionTimerInterval = 0;
@@ -81764,6 +81294,10 @@ async function _applyRestorePointRetentionToTarget(target, config, now = new Dat
         reason: `retention:${Number(config.retention.days)}d`,
       });
     }
+    const key = _autoVersionTargetKey(target.path, target.type);
+    const state = _autoVersionScheduleState();
+    state[key] = { ...(state[key] || {}), last_retention_checked_at: now.toISOString() };
+    _saveAutoVersionScheduleState(state);
     return { ok: true, deleted: rows.length };
   } catch (error) {
     if (typeof showStatus === 'function') showStatus('期限を過ぎた復元ポイントを整理できませんでした。後で再試行します', true);
@@ -84609,13 +84143,30 @@ function updateUndoRedoButtonStates() {
     syncNow().catch(() => null);
   }
 
+  const FOCUS_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
+  let lastFocusSyncAt = 0;
+
   function start() {
     if (typeof global.addEventListener !== 'function') return;
     global.addEventListener('meldex:restore-point-policy-change', schedulePush);
-    global.addEventListener('meldex:workspaces-changed', () => { if (awake) syncNow().catch(() => null); });
-    global.addEventListener('focus', () => { if (awake) syncNow().catch(() => null); });
-    if (awake) syncNow().catch(() => null);
-    else ['pointerdown', 'keydown'].forEach(type => document.addEventListener(type, wake, { capture: true, once: true }));
+    global.addEventListener('meldex:workspaces-changed', () => {
+      if (!awake) return;
+      lastFocusSyncAt = Date.now();
+      syncNow().catch(() => null);
+    });
+    global.addEventListener('focus', () => {
+      if (!awake) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (lastFocusSyncAt && (Date.now() - lastFocusSyncAt) < FOCUS_SYNC_COOLDOWN_MS) return;
+      lastFocusSyncAt = Date.now();
+      syncNow().catch(() => null);
+    });
+    if (awake) {
+      lastFocusSyncAt = Date.now();
+      syncNow().catch(() => null);
+    } else {
+      ['pointerdown', 'keydown'].forEach(type => document.addEventListener(type, wake, { capture: true, once: true }));
+    }
   }
 
   global.MeldexRestorePointPolicySync = Object.freeze({ currentScope, pull, push, syncNow, start });
@@ -118952,9 +118503,13 @@ const MeldexAutoLink = (() => {
   // ── リンク辞書の debounce 付き再読み込み ──
   let _reloadTimer = null;
   function scheduleReload(delayMs) {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (!MeldexDisplayLayers.isEnabled('autoLinks') && !MeldexDisplayLayers.isEnabled('autoRuby')) return;
     clearTimeout(_reloadTimer);
     _reloadTimer = setTimeout(async () => {
       _reloadTimer = null;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (!MeldexDisplayLayers.isEnabled('autoLinks') && !MeldexDisplayLayers.isEnabled('autoRuby')) return;
       const wf = typeof getWorkFolder === 'function' ? getWorkFolder() : '';
       await loadDict(wf);
     }, delayMs || 3000);
@@ -119952,15 +119507,15 @@ const MeldexAutoLink = (() => {
       ? 'フォルダ'
       : type === 'map' || lowerName.endsWith('.mel-map')
         ? 'マップ'
-      : type === 'database' || lowerName.endsWith('.mel-sheet') || /(?:\.sheet|\.database)\.json$/.test(lowerName)
+      : type === 'database' || lowerName.endsWith('.mel-sheet')
         ? 'シート'
-        : type === 'scriptnote' || lowerName.endsWith('.scriptnote.json') || lowerName.endsWith('.mel-scenario')
+        : type === 'scriptnote' || lowerName.endsWith('.mel-scenario')
             ? 'シナリオ'
             : type === 'calendar'
               ? 'カレンダー'
               : type === 'csv'
                 ? 'CSV'
-            : type === 'board' || /(?:\.board\.(?:json|md)|\.mel-board|\.board)$/.test(lowerName)
+            : type === 'board' || lowerName.endsWith('.mel-board')
               ? 'ボード'
               : ext === 'md'
                 ? 'ノート'
@@ -119988,10 +119543,6 @@ const MeldexAutoLink = (() => {
     };
     if (Object.hasOwn(nativeFormats, ext)) return `Meldex${nativeFormats[ext]}（.${ext}）`;
     if (ext === 'csv' || ext === 'tsv') return `${ext.toUpperCase()}ファイル（.${ext}）`;
-    if (name.endsWith('.scriptnote.json')) return 'Meldexシナリオ（JSON / .scriptnote.json）';
-    if (/\.board\.(?:json|md)$/.test(name) || ext === 'board') return `Meldexボード（.${name.endsWith('.board.json') ? 'board.json' : name.endsWith('.board.md') ? 'board.md' : 'board'}）`;
-    if (/(?:\.sheet|\.database)\.json$/.test(name)) return 'Meldexシート（JSON形式）';
-    if (name.endsWith('.calendar.json')) return 'Meldexスケジュール（.calendar.json）';
     const appName = {database: 'シート', sheet: 'シート', board: 'ボード', scriptnote: 'シナリオ',
       calendar: 'スケジュール', 'form-app': 'フォーム', form: 'フォーム', map: 'マップ'}[type];
     const isFolder = meta?.kind === 'folder' || (!meta?.kind && options?.kind === 'folder');
@@ -142881,13 +142432,13 @@ function jumpToAnnotation(targetPath) {
     else showStatus('比較ビューのアノテート対象が見つかりません', true);
   } else if (targetPath.endsWith('.mel-sheet')) {
     selectDatabase(targetPath);
-  } else if (targetPath.endsWith('.mel-board') || targetPath.endsWith('.board.md')) {
-    const label = targetPath.split('/').pop().replace(/\.mel-board$/i, '').replace(/\.board\.md$/i, '');
+  } else if (targetPath.endsWith('.mel-board')) {
+    const label = targetPath.split('/').pop().replace(/\.mel-board$/i, '');
     if (typeof openBoard === 'function') openBoard(label, targetPath);
     else openPage(label, targetPath);
   } else if (targetPath.includes('/設定/') || targetPath.includes('/DB')) {
     selectDatabase(targetPath);
-  } else if (targetPath.endsWith('.mel-scenario') || targetPath.endsWith('.scriptnote.json') || targetPath.endsWith('.scenario.json')) {
+  } else if (targetPath.endsWith('.mel-scenario')) {
     if (typeof openScenarioInScriptNote === 'function') openScenarioInScriptNote(targetPath, targetPath.split('/').pop());
   } else {
     openPage(targetPath.split('/').pop(), targetPath);
@@ -153020,7 +152571,52 @@ function hideBoardNoteTab() {
     return markLossyValue(value, parsed.lossy || value !== parsed.value);
   }
 
-  function frontmatterText(frontmatter, body) {
+  const FOLDER_SCHEMA_FILENAMES = new Set(['_meldex_folder.json', '_meldex_sheet.json', '_meldex_calendar.json']);
+
+  function isFolderSchemaJsonPath(path) {
+    const name = String(path || '').replace(/\\/g, '/').split('/').pop() || '';
+    return FOLDER_SCHEMA_FILENAMES.has(name.toLowerCase());
+  }
+
+  function parseSchemaJsonText(text) {
+    const raw = String(text || '').replace(/^\uFEFF/, '').trim();
+    if (!raw) return { frontmatter: {}, body: '' };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw Object.assign(new Error('フォルダ・シート設定JSONの形式が不正です'), { status: 409 });
+    }
+    const frontmatter = { ...parsed };
+    const body = typeof frontmatter.body === 'string' ? frontmatter.body : '';
+    delete frontmatter.body;
+    return { frontmatter, body };
+  }
+
+  function schemaJsonText(frontmatter, body, path) {
+    assertWritable(frontmatter);
+    const name = (String(path || '').replace(/\\/g, '/').split('/').pop() || '').toLowerCase();
+    const out = {};
+    if (name === '_meldex_calendar.json' || frontmatter?.type === 'calendar-db') {
+      out.fileType = 'meldex-calendar-schema';
+      out.type = 'calendar-db';
+    } else if (name === '_meldex_sheet.json' || frontmatter?.type === 'settings-db') {
+      out.fileType = 'meldex-sheet-schema';
+      out.type = 'settings-db';
+    } else {
+      out.fileType = 'meldex-folder';
+      out.type = String(frontmatter?.type || 'folder') || 'folder';
+    }
+    out.schema_version = Number(frontmatter?.schema_version || 1) || 1;
+    Object.entries(frontmatter || {}).forEach(([key, value]) => {
+      if (!key || key.startsWith('_') || key === 'body' || key === 'fileType') return;
+      if (key === 'type' || key === 'schema_version') { out[key] = value; return; }
+      out[key] = value;
+    });
+    if (body) out.body = String(body);
+    return JSON.stringify(out, null, 2) + '\n';
+  }
+
+  function frontmatterText(frontmatter, body, path) {
+    if (isFolderSchemaJsonPath(path)) return schemaJsonText(frontmatter, body, path);
     assertWritable(frontmatter);
     const lines = ['---'];
     Object.entries(frontmatter || {}).forEach(([key, value]) => {
@@ -153049,8 +152645,13 @@ function hideBoardNoteTab() {
       if (!isNotFoundError(error)) throw error;
       exists = false;
     }
-    const match = String(text).match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
     const snapshot = { sourceText: text, revision, exists };
+    if (isFolderSchemaJsonPath(path)) {
+      if (!exists || !String(text || '').trim()) return { frontmatter: {}, body: '', ...snapshot };
+      const parsed = parseSchemaJsonText(text);
+      return { ...parsed, ...snapshot };
+    }
+    const match = String(text).match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
     if (!match) return { frontmatter: {}, body: text, ...snapshot };
     return { frontmatter: yamlLite(match[1]), body: text.slice(match[0].length), ...snapshot };
   }
@@ -153061,7 +152662,7 @@ function hideBoardNoteTab() {
         status: 503, code: 'strict_cas_unavailable',
       });
     }
-    const content = frontmatterText(frontmatter, body);
+    const content = frontmatterText(frontmatter, body, path);
     if (typeof window.apiPut === 'function') {
       return window.apiPut('/file?path=' + encodeURIComponent(path), {
         content,
@@ -153079,6 +152680,9 @@ function hideBoardNoteTab() {
   window.MeldexCloudFrontmatterLite = {
     isNotFoundError,
     isWriteAccessError,
+    isFolderSchemaJsonPath,
+    parseSchemaJsonText,
+    schemaJsonText,
     yamlPair,
     yamlSplitInline,
     yamlInline,
@@ -155629,7 +155233,7 @@ function hideBoardNoteTab() {
       if (!taskSheet) throw deps.error(404, '作品のタスクリストが見つかりません');
       const archiveDir = internals._joinPath(deps.root(internals), 'タスクリスト アーカイブ');
       await deps.journalDirectory(journal, archiveDir);
-      await deps.journalText(journal, internals._joinPath(archiveDir, 'タスクリスト アーカイブ.md'));
+      await deps.journalText(journal, internals._joinPath(archiveDir, '_meldex_sheet.json'));
       await deps.ensureSheet(provider, internals, 'タスクリスト アーカイブ');
       const archiveSet = new Set(currentPlan.archive.map(item => item.path));
       for (const entry of current.entries.filter(item => archiveSet.has(item.path))) {
@@ -155789,7 +155393,7 @@ function hideBoardNoteTab() {
 
   function _notePath(context, sheet) {
     if (typeof context.notePath === 'function') return _normalizePath(context.notePath(sheet));
-    return `${_normalizePath(context.rootPath || ROOT)}/${sheet}/${sheet}.md`;
+    return `${_normalizePath(context.rootPath || ROOT)}/${sheet}/_meldex_sheet.json`;
   }
 
   function _isTaskSheetName(sheet) {
@@ -156450,7 +156054,7 @@ function hideBoardNoteTab() {
         ...changed.filter(record => masterPaths.has(record.path)),
       ];
       for (const record of ordered) {
-        await context.provider.writeText(record.path, context.frontmatterText(record.frontmatter, record.body));
+        await context.provider.writeText(record.path, context.frontmatterText(record.frontmatter, record.body, record.path));
       }
       if (plan.calendar) await context.writeCalendarEvents(plan.calendar.next);
       await _executeTwoPhaseMoves(context, preparedMoves, completedMoves);
@@ -158207,13 +157811,13 @@ function hideBoardNoteTab() {
 
   const PM_ADDITIVE_SCHEMA_MISSING = new Set([
     'シート/作業テンプレート',
-    'シート/作業テンプレート/作業テンプレート.md',
+    'シート/作業テンプレート/_meldex_sheet.json',
   ]);
   const PM_PRODUCTION_SCHEMA_VERSION = 2;
 
   async function _pmCloudAssertSupportedSchemaVersions(provider, internals) {
     for (const sheet of PM_SHEETS) {
-      const note = internals._joinPath(_pmCloudRoot(internals), sheet, sheet + '.md');
+      const note = internals._joinPath(_pmCloudRoot(internals), sheet, '_meldex_sheet.json');
       if (!await _pmCloudEntryExists(provider, note, internals)) continue;
       const parsed = await _pmCloudReadFrontmatter(provider, note);
       const version = Number(parsed.frontmatter?.schema_version || 1);
@@ -158285,7 +157889,7 @@ function hideBoardNoteTab() {
       const sheetName = _pmCloudPropValue(work.frontmatter, 'タスクリストシート');
       if (!sheetName) return null;
       const entries = await _pmCloudDirectoryEntries(provider, internals, internals._joinPath(_pmCloudRoot(internals), sheetName));
-      const count = entries.filter(entry => entry?.handle?.kind === 'file' && String(entry.name || '').endsWith('.md') && entry.name !== sheetName + '.md').length;
+      const count = entries.filter(entry => entry?.handle?.kind === 'file' && String(entry.name || '').endsWith('.md') && !String(entry.name || '').startsWith('_')).length;
       return {
         sheet_name: sheetName,
         work_title: workTitle,
@@ -158293,7 +157897,7 @@ function hideBoardNoteTab() {
         count,
       };
     });
-    const resolved = rows.filter(Boolean), registered = new Set(resolved.map(row => String(row.sheet_name).toLocaleLowerCase('ja'))); await Promise.all((await _pmCloudTaskSheetNames(provider, internals, works)).filter(name => !registered.has(String(name).toLocaleLowerCase('ja'))).map(async sheetName => { const dir = internals._joinPath(_pmCloudRoot(internals), sheetName), entries = await _pmCloudDirectoryEntries(provider, internals, dir); resolved.push({ sheet_name: sheetName, work_title: sheetName === 'タスクリスト_未分類' ? '' : String(sheetName).replace(/^タスクリスト_/, ''), dir, count: entries.filter(entry => entry?.handle?.kind === 'file' && String(entry.name || '').endsWith('.md') && entry.name !== sheetName + '.md').length }); })); return { ok: true, root: PM_ROOT, sheets: resolved, cloud: true };
+    const resolved = rows.filter(Boolean), registered = new Set(resolved.map(row => String(row.sheet_name).toLocaleLowerCase('ja'))); await Promise.all((await _pmCloudTaskSheetNames(provider, internals, works)).filter(name => !registered.has(String(name).toLocaleLowerCase('ja'))).map(async sheetName => { const dir = internals._joinPath(_pmCloudRoot(internals), sheetName), entries = await _pmCloudDirectoryEntries(provider, internals, dir); resolved.push({ sheet_name: sheetName, work_title: sheetName === 'タスクリスト_未分類' ? '' : String(sheetName).replace(/^タスクリスト_/, ''), dir, count: entries.filter(entry => entry?.handle?.kind === 'file' && String(entry.name || '').endsWith('.md') && !String(entry.name || '').startsWith('_')).length }); })); return { ok: true, root: PM_ROOT, sheets: resolved, cloud: true };
   }
 
   function _pmCloudLegacyTaskWorkTitle(entry) {
@@ -158458,44 +158062,34 @@ function hideBoardNoteTab() {
     await internals._directoryHandle(provider, PM_ROOT, true);
     for (const [name, text] of Object.entries(PM_REQUIRED_PAGES)) await _pmCloudEnsurePage(provider, internals, name, text);
     for (const sheet of PM_SHEETS) await _pmCloudEnsureSheet(provider, internals, sheet);
+    const defaultTemplate = await _pmCloudEnsureDefaultWorkTemplate(provider, internals);
     // 構造が揃っている場合は初期値を再シードしない（編集済みの作業内容・規模リスト等を巻き戻さない）
-    if (missing.some(item => !PM_ADDITIVE_SCHEMA_MISSING.has(item))) await _pmCloudSeed(provider, internals);
-    // スケジュール・制作管理UX統合: 作業テンプレート親を安定IDで用意し、旧独立
-    // リストと作品を既定テンプレートへ非破壊で所属させる。表示名廃止も同じ
-    // byte-for-byte rollback付き移行にまとめ、通常initだけで既存Cloudデータが収斂する。
-    const templateMembershipMigration = await _pmCloudMigrateTemplateMembership(provider, internals);
+    if (missing.some(item => !PM_ADDITIVE_SCHEMA_MISSING.has(item))) await _pmCloudSeed(provider, internals, defaultTemplate.id);
+    const workEntries = await _pmCloudListEntries(provider, internals, '作品リスト');
     const recovered = [...missing];
     const cal = await _pmCloudRecoverFromCalendar(provider, internals, missing);
     if (cal.shifts) recovered.push(`カレンダーからシフトを復旧: ${cal.shifts}件`);
     if (cal.tasks) recovered.push(`カレンダーから作業予定を復旧: ${cal.tasks}件`);
-    const migration = options.migrateLegacyWorkspace
-      ? await _pmCloudMigrateLegacyWorkspace(
-        provider,
-        internals,
-        templateMembershipMigration.work_entries,
-        templateMembershipMigration.template_id,
-      )
-      : { works: 0, copied: 0, removed: 0, conflict_copies_removed: 0 };
     const payload = {
       ok: true,
       root: PM_ROOT,
       sheets: PM_SHEETS,
       cloud: true,
-      legacy_works_registered: migration.works,
-      legacy_migrated: migration.copied,
-      legacy_removed: migration.removed,
-      conflict_copies_removed: migration.conflict_copies_removed,
+      legacy_works_registered: 0,
+      legacy_migrated: 0,
+      legacy_removed: 0,
+      conflict_copies_removed: 0,
       managed_names_migrated: nameMigration.migrated,
       staff_users_added: nameMigration.staff_users_added,
       internal_metadata_migrated: internalMetadataMigration.migrated,
-      template_membership_migrated: templateMembershipMigration.migrated,
-      default_template_id: templateMembershipMigration.template_id,
+      template_membership_migrated: 0,
+      default_template_id: defaultTemplate.id,
       ..._pmCloudRecoveryPayload(recovered),
     };
     // 同じ内部操作チェーンだけで初期化時の一覧を再利用する。列挙可能にすると
     // /production-management/init の応答へ全作品データが混入するため非列挙にする。
     Object.defineProperty(payload, '_workEntries', {
-      value: templateMembershipMigration.work_entries,
+      value: workEntries,
       enumerable: false,
     });
     return payload;
@@ -158511,7 +158105,7 @@ function hideBoardNoteTab() {
       frontmatterText: _pmCloudFrontmatterText,
       safeName: _pmSafeName,
       entryPath: (sheet, name) => internals._joinPath(_pmCloudRoot(internals), sheet, `${name}.md`),
-      notePath: sheet => internals._joinPath(_pmCloudRoot(internals), sheet, `${sheet}.md`),
+      notePath: sheet => internals._joinPath(_pmCloudRoot(internals), sheet, '_meldex_sheet.json'),
       entryExists: path => _pmCloudEntryExists(provider, path, internals),
       moveEntry: (source, target) => internals._moveEntry(provider, source, target),
       readCalendarEvents: () => _pmReadCalendarStore(provider, internals, 'events'),
@@ -158563,7 +158157,7 @@ function hideBoardNoteTab() {
     for (const sheet of PM_SHEETS) {
       const dir = internals._joinPath(_pmCloudRoot(internals), sheet);
       if (!await _pmCloudEntryExists(provider, dir, internals)) missing.push(`シート/${sheet}`);
-      else if (!await _pmCloudEntryExists(provider, internals._joinPath(dir, sheet + '.md'), internals)) missing.push(`シート/${sheet}/${sheet}.md`);
+      else if (!await _pmCloudEntryExists(provider, internals._joinPath(dir, '_meldex_sheet.json'), internals)) missing.push(`シート/${sheet}/_meldex_sheet.json`);
     }
     return missing;
   }
@@ -158596,7 +158190,7 @@ function hideBoardNoteTab() {
     // fix-plan-2026-08-05.md Phase 2）。ノート再構築より先に行う（修復後の浄化済み
     // frontmatter を _pmCloudReadFrontmatter で読み直すため）。
     await internals._repairProductionSheetStoreIfNeeded?.(provider, dir);
-    const note = internals._joinPath(dir, sheet + '.md');
+    const note = internals._joinPath(dir, '_meldex_sheet.json');
     const parsed = await _pmCloudReadFrontmatter(provider, note);
     const frontmatter = { ...(parsed.frontmatter || {}), type: 'settings-db' };
     const storedSchemaVersion = Number(frontmatter.schema_version || 1);
@@ -158631,7 +158225,7 @@ function hideBoardNoteTab() {
       _pmCloudApplyComputedProps(frontmatter);
     }
     if (sheet === 'スケジュール') frontmatter.calendar_mapping = frontmatter.calendar_mapping || { startProp: '予定日時', endProp: '予定日時', titleProp: '予定名', descriptionProp: '備考' };
-    await provider.writeText(note, _pmCloudFrontmatterText(frontmatter, parsed.body || `# ${sheet}\n\n`));
+    await provider.writeText(note, _pmCloudFrontmatterText(frontmatter, parsed.body || `# ${sheet}\n\n`, note));
   }
 
   function _pmCloudMergePropertyTypes(current, expected) {
@@ -158799,7 +158393,7 @@ function hideBoardNoteTab() {
 
   async function _pmCloudEnsureTaskPagePanelOptions(provider, internals, taskSheet, rows, fallbackPageCount) {
     if (!(rows || []).some(row => String(row?.['ページ'] || row?.['コマ'] || '').trim())) return;
-    const note = internals._joinPath(_pmCloudRoot(internals), taskSheet, taskSheet + '.md');
+    const note = internals._joinPath(_pmCloudRoot(internals), taskSheet, '_meldex_sheet.json');
     const parsed = await _pmCloudReadFrontmatter(provider, note);
     const frontmatter = { ...(parsed.frontmatter || {}), type: 'settings-db', schema_version: 1 };
     const propTypes = frontmatter.property_types && typeof frontmatter.property_types === 'object' ? { ...frontmatter.property_types } : {};
@@ -158814,12 +158408,18 @@ function hideBoardNoteTab() {
     if (panelOptions.length) panelSpec.options = panelOptions;
     propTypes['コマ'] = panelSpec;
     frontmatter.property_types = propTypes;
-    await provider.writeText(note, _pmCloudFrontmatterText(frontmatter, parsed.body || `# ${taskSheet}\n\n`));
+    await provider.writeText(note, _pmCloudFrontmatterText(frontmatter, parsed.body || `# ${taskSheet}\n\n`, note));
   }
 
-  async function _pmCloudSeed(provider, internals) {
+  async function _pmCloudSeed(provider, internals, defaultTemplateId = '') {
+    const childSheets = new Set(['タスクテンプレート', '作業対象リスト', '作業内容リスト', '作業規模リスト']);
     for (const [sheet, rows] of Object.entries(PM_SEEDS)) {
-      for (const [name, props] of rows) await _pmCloudUpsertEntry(provider, internals, sheet, name, props, '', '', { reuseName: true });
+      for (const [name, props] of rows) {
+        const seedProps = (defaultTemplateId && childSheets.has(sheet) && !Object.hasOwn(props, '作業テンプレート'))
+          ? { ...props, '作業テンプレート': defaultTemplateId }
+          : props;
+        await _pmCloudUpsertEntry(provider, internals, sheet, name, seedProps, '', '', { reuseName: true });
+      }
     }
     for (const sheet of PM_SHEETS) {
       await _pmCloudUpsertEntry(provider, internals, 'データソース', sheet, { '役割': sheet, '対象シート': `シート/${sheet}`, '有効': 'true', '説明': '制作管理で使う標準シート' }, '役割', sheet);
@@ -158942,12 +158542,11 @@ function hideBoardNoteTab() {
     const workPath = workEntry
       ? await _pmCloudUpdateEntryAtPath(provider, workEntry.path, workProps, workEntry)
       : await _pmCloudUpsertEntry(provider, internals, '作品リスト', workTitle, workProps, '', '', { reuseName: true, createNew: true });
-    const migration = await _pmCloudMigrateLegacyTasksForWork(provider, internals, workTitle, taskSheet);
-    if (migration.conflicts) throw new Error(`タスクリストに内容を自動統合できない行が${migration.conflicts}件あります。旧タスクリストまたは競合コピーと、作品別タスクリストの同じ作成キーを確認してください`);
+    const existingEntries = taskSheet ? await _pmCloudListEntries(provider, internals, taskSheet, { concurrency: 8 }) : [];
     const referencesCreated = await _pmCloudEnsureTaskReferences(provider, internals, rows, config, selectedTemplateId);
     await _pmCloudEnsureTaskPagePanelOptions(provider, internals, taskSheet, rows, physicalPageCount);
-    const existingKeys = new Set(migration.existing_keys || []);
-    const hadExistingRows = existingKeys.size > 0;
+    const existingKeys = new Set(existingEntries.map(entry => _pmCloudPropValue(entry.frontmatter, '作成キー')).filter(Boolean));
+    const hadExistingRows = existingEntries.length > 0;
     const missingRows = [];
     for (const row of rows) {
       const key = String(row['作成キー'] || '');
@@ -158966,7 +158565,7 @@ function hideBoardNoteTab() {
       hadExistingRows ? null : writeResult.entries,
     );
     await _pmCloudUpdateEntryAtPath(provider, workPath, { ...workProps, 'タスク生成': '作成済み' });
-    return { ok: true, created, skipped: rows.length - created, count: rows.length, references_created: referencesCreated, migrated: migration.copied, legacy_removed: migration.removed, migration_conflicts: migration.conflicts, task_sheet: taskSheet, cloud: true, ..._pmCloudRecoveryPayload(init.recovered_items) };
+    return { ok: true, created, skipped: rows.length - created, count: rows.length, references_created: referencesCreated, migrated: 0, legacy_removed: 0, migration_conflicts: 0, task_sheet: taskSheet, cloud: true, ..._pmCloudRecoveryPayload(init.recovered_items) };
   }
   // gb-production-management-cloud-entries.js: エントリ.mdファイルのディレクトリ列挙・
   // 読み書き（Upsert/Update/Find）と、タスクシート名の列挙を担当する（責務単位分割
@@ -159101,7 +158700,7 @@ function hideBoardNoteTab() {
     const dir = internals._joinPath(_pmCloudRoot(internals), sheet);
     const entries = await _pmCloudDirectoryEntries(provider, internals, dir);
     const files = entries.filter(entry => entry.handle.kind === 'file' && entry.name.endsWith('.md')
-      && entry.name !== sheet + '.md' && !entry.name.startsWith('_'));
+      && !entry.name.startsWith('_'));
     const rows = await _pmCloudMapBounded(files, options.concurrency || 1, async entry => {
       const path = internals._joinPath(dir, entry.name);
       const parsed = await _pmCloudReadFrontmatter(provider, path);
@@ -159126,7 +158725,7 @@ function hideBoardNoteTab() {
         Object.values(store.rows).forEach((row) => {
           const fileName = String(row?.file_name || '').trim();
           if (!fileName || !fileName.toLowerCase().endsWith('.md')) return;
-          if (fileName.startsWith('_') || fileName === sheet + '.md') return;
+          if (fileName.startsWith('_')) return;
           if (seen.has(fileName.toLowerCase())) return;
           if (String(row?.frontmatter?.type || '') !== 'settings-entry') return;
           rows.push({
@@ -159151,8 +158750,6 @@ function hideBoardNoteTab() {
 
   async function _pmCloudTaskSheetNames(provider, internals, cachedWorks = null) { // cachedWorksは同一処理内で列挙済みの作品リストのみ再利用可（別タイミング取得分は陳腐化し得るため使い回さない）。省略時は従来どおり自前で列挙する
     const names = new Set();
-    const legacyDir = internals._joinPath(_pmCloudRoot(internals), 'タスクリスト');
-    if (await _pmCloudEntryExists(provider, legacyDir, internals)) names.add('タスクリスト');
     for (const work of (Array.isArray(cachedWorks) ? cachedWorks : await _pmCloudListEntries(provider, internals, '作品リスト'))) {
       const sheet = _pmCloudPropValue(work.frontmatter, 'タスクリストシート');
       if (sheet) names.add(sheet);
@@ -159163,13 +158760,6 @@ function hideBoardNoteTab() {
     });
     return [...names];
   }
-  // gb-production-management-cloud-legacy-migration.js: 旧共通「タスクリスト」から
-  // 作品別タスクシートへの移行（重複判定・競合コピー整理・カレンダー予定の付け替えを含む）
-  // を担当する（責務単位分割 2026-08-12。旧 gb-production-management.part02.js の一部）。
-  //
-  // gb-production-management.part01.js から続く共有クロージャ（IIFEの raw
-  // concatenation）に属し、このファイル自体は自前のIIFEを持たない。読み込み順は
-  // gb-production-management.js を参照。
 
   function _pmCloudTaskBelongsToWork(entry, workTitle) {
     const title = String(workTitle || '').trim();
@@ -159201,74 +158791,6 @@ function hideBoardNoteTab() {
       created = true;
     }
     return { path: entry.path, id: String(entry.frontmatter?.id || _pmHash(entry.path).slice(0, 12)), created };
-  }
-
-  function _pmCloudMigrationCandidate(value) {
-    return [{ value: String(value), status: '採用', note: '', created: new Date().toISOString() }];
-  }
-
-  async function _pmCloudMigrateTemplateMembership(provider, internals) {
-    const workTemplate = await _pmCloudEnsureDefaultWorkTemplate(provider, internals);
-    const snapshots = new Map();
-    const updates = [];
-    let workEntries = [];
-    for (const sheet of [...PM_WORK_TEMPLATE_CHILD_SHEETS, '作品リスト']) {
-      const entries = await _pmCloudListEntries(provider, internals, sheet);
-      if (sheet === '作品リスト') workEntries = entries;
-      for (const entry of entries) {
-        const fm = { ...(entry.frontmatter || {}), properties: { ...(entry.frontmatter?.properties || {}) } };
-        let changed = false;
-        if (PM_WORK_TEMPLATE_CHILD_SHEETS.includes(sheet) && !String(fm.production_template_child_name || '').trim()) {
-          fm.production_template_child_name = entry.name;
-          changed = true;
-        }
-        if (sheet === '作業内容リスト' && Object.prototype.hasOwnProperty.call(fm.properties, '表示名')) {
-          const oldDisplayName = _pmCloudPropValue(fm, '表示名').trim();
-          delete fm.properties['表示名'];
-          const oldNote = _pmCloudPropValue(fm, '備考').trim();
-          const preserved = !!oldDisplayName && oldDisplayName !== entry.name;
-          if (preserved && !oldNote.split('\n').includes(`旧表示名: ${oldDisplayName}`)) {
-            fm.properties['備考'] = _pmCloudMigrationCandidate([oldNote, `旧表示名: ${oldDisplayName}`].filter(Boolean).join('\n'));
-          }
-          const history = Array.isArray(fm.production_template_membership_migration)
-            ? [...fm.production_template_membership_migration] : [];
-          history.push({ migrated_at: new Date().toISOString(), removed_property: '表示名',
-            old_value: oldDisplayName, entry_name: entry.name, preserved_in_note: preserved });
-          fm.production_template_membership_migration = history;
-          changed = true;
-        }
-        const relation = sheet === '作品リスト' ? '使用する作業テンプレート' : PM_WORK_TEMPLATE_RELATION;
-        if (!_pmCloudPropValue(fm, relation)) {
-          fm.properties[relation] = _pmCloudMigrationCandidate(workTemplate.id);
-          changed = true;
-        }
-        if (changed) {
-          fm.modified = new Date().toISOString();
-          snapshots.set(entry.path, typeof entry.sourceText === 'string'
-            ? entry.sourceText
-            : await provider.readText(entry.path));
-          updates.push({ entry, frontmatter: fm });
-        }
-      }
-    }
-    try {
-      for (const update of updates) {
-        const text = _pmCloudFrontmatterText(update.frontmatter, update.entry.body || '');
-        await provider.writeText(update.entry.path, text);
-        // 後続の旧タスクリスト移行へ同じ一覧を渡すため、書込み後の正本状態へ更新する。
-        // 古いfrontmatterを渡すと作品行の更新時にテンプレート所属を巻き戻し、次回initで
-        // 同じ4行を再移行してしまう。
-        update.entry.frontmatter = update.frontmatter;
-        update.entry.sourceText = text;
-      }
-    } catch (error) {
-      for (const [path, text] of snapshots) await provider.writeText(path, text);
-      if (workTemplate.created && typeof provider.deletePath === 'function') {
-        await provider.deletePath(workTemplate.path);
-      }
-      throw error;
-    }
-    return { migrated: updates.length, template_id: workTemplate.id, work_entries: workEntries };
   }
 
   function _pmCloudProductionSourceId(provider, internals) {
@@ -159345,14 +158867,27 @@ function hideBoardNoteTab() {
     if (kind === 'chat' && (!chatHome?.path || chatHome.exists === false)) {
       throw _pmCloudError(409, '関連チャットの保存先を準備できませんでした。ホームフォルダ設定を確認してください');
     }
-    const chatHistoryPath = kind === 'chat' ? internals._joinPath('_chat/llm', userSegment, `${label}-${resourceId.slice(-8)}.md`) : '';
+    const chatHistoryPath = kind === 'chat' ? internals._joinPath('_chat/llm', userSegment, `${label}-${resourceId.slice(-8)}.mel-chat`) : '';
     const resourcePath = kind === 'note'
       ? `_meldex/topics/v1/resources/${encodeURIComponent(topicId)}/${resourceId}.md`
       : internals._joinPath(chatHome.path, chatHistoryPath);
     const created = new Date().toISOString();
     const content = kind === 'note'
       ? `---\nmeldex:\n  metadata_version: 1\n  document_id: ${JSON.stringify(resourceId)}\n---\n# ${label}\n\n`
-      : `---\ntype: chat\nprovider: ''\nmodel: ''\ncreated: ${created}\ntags: []\nuser: ${JSON.stringify(user)}\nowner: ${JSON.stringify(user)}\ntitle: ${JSON.stringify(label)}\nmessages: []\n---\n\n`;
+      : JSON.stringify({
+        fileType: 'meldex-chat',
+        schema_version: 1,
+        kind: 'llm',
+        type: 'chat',
+        provider: '',
+        model: '',
+        created,
+        tags: [],
+        user,
+        owner: user,
+        title: label,
+        messages: [],
+      }, null, 2) + '\n';
     let wroteResource = false;
     try {
       let currentText = '';
@@ -159393,220 +158928,6 @@ function hideBoardNoteTab() {
     }
   }
 
-  async function _pmCloudLegacyCopyPath(provider, internals, entry, taskSheet) {
-    const root = _pmCloudRoot(internals);
-    const baseName = _pmSafeName(entry?.name || '無題');
-    const basePath = internals._joinPath(root, taskSheet, baseName + '.md');
-    if (!await _pmCloudEntryExists(provider, basePath, internals)) return basePath;
-    const suffix = _pmHash(String(entry?.path || baseName)).slice(0, 8);
-    let candidate = internals._joinPath(root, taskSheet, `${baseName}-${suffix}.md`);
-    let counter = 1;
-    while (await _pmCloudEntryExists(provider, candidate, internals)) {
-      counter += 1;
-      candidate = internals._joinPath(root, taskSheet, `${baseName}-${suffix}-${counter}.md`);
-    }
-    return candidate;
-  }
-
-  function _pmCloudRelinkTaskEvents(events, entry, targetPath) {
-    const taskId = String(entry?.frontmatter?.id || '');
-    const sourcePath = String(entry?.path || '');
-    if (!taskId && !sourcePath) return 0;
-    let updated = 0;
-    events.forEach(event => {
-      const matchesId = taskId && String(event?.external_id || '') === taskId;
-      const matchesPath = sourcePath && String(event?.description || '').includes(sourcePath);
-      if (event?.calendar_source !== 'production-task' || (!matchesId && !matchesPath)) return;
-      const description = '元シート: ' + targetPath;
-      if (event.description === description) return;
-      event.description = description;
-      event.modified = new Date().toISOString();
-      updated += 1;
-    });
-    return updated;
-  }
-
-  async function _pmCloudReadCalendarEventsStrict(provider, internals) {
-    const path = _pmCalendarStorePath(internals, 'events');
-    let text;
-    try {
-      text = await provider.readText(path);
-    } catch (error) {
-      if (_pmCloudIsNotFoundError(error)) return [];
-      throw error;
-    }
-    const parsed = JSON.parse(String(text || '[]'));
-    if (!Array.isArray(parsed)) throw new Error('作業予定カレンダーのデータ形式が不正です');
-    return parsed;
-  }
-
-  function _pmCloudIsConflictCopyEntry(entry) {
-    const name = String(entry?.name || entry?.path || '').replace(/\\/g, '/').split('/').pop();
-    return /(?:競合コピー|conflicted copy)/i.test(name);
-  }
-
-  async function _pmCloudCleanupIdenticalConflictCopies(provider, targetEntries) {
-    const byKey = new Map();
-    targetEntries.forEach(entry => {
-      const key = _pmCloudPropValue(entry.frontmatter, '作成キー');
-      if (!key) return;
-      if (!byKey.has(key)) byKey.set(key, []);
-      byKey.get(key).push(entry);
-    });
-    const removed = new Set();
-    let unresolved = 0;
-    for (const entries of byKey.values()) {
-      const conflicts = entries.filter(_pmCloudIsConflictCopyEntry);
-      if (!conflicts.length) continue;
-      const canonicals = entries.filter(entry => !_pmCloudIsConflictCopyEntry(entry));
-      if (canonicals.length !== 1) {
-        if (entries.length > 1) unresolved += conflicts.length;
-        continue;
-      }
-      const canonical = canonicals[0];
-      const canonicalText = await provider.readText(canonical.path);
-      for (const conflict of conflicts) {
-        const conflictText = await provider.readText(conflict.path);
-        if (conflictText !== canonicalText) { unresolved += 1; continue; }
-        if (typeof provider?.deletePath !== 'function') throw new Error(`同一内容の競合コピーを削除できません: ${conflict.path}`);
-        await provider.deletePath(conflict.path);
-        removed.add(conflict.path);
-      }
-    }
-    return { entries: targetEntries.filter(entry => !removed.has(entry.path)), removed: removed.size, conflicts: unresolved };
-  }
-
-  async function _pmCloudMigrateLegacyTasksForWork(provider, internals, workTitle, taskSheet, options = {}) {
-    if (!taskSheet || taskSheet === 'タスクリスト') return { copied: 0, removed: 0, matched: 0, conflicts: 0, existing_keys: [] };
-    const hasLegacySnapshot = Array.isArray(options.legacyEntries);
-    const legacyEntries = hasLegacySnapshot
-      ? options.legacyEntries
-      : await _pmCloudListEntries(provider, internals, 'タスクリスト', { concurrency: 8 });
-    const targetSnapshot = await _pmCloudListEntries(provider, internals, taskSheet, { concurrency: 8 });
-    const conflictCleanup = await _pmCloudCleanupIdenticalConflictCopies(provider, targetSnapshot);
-    const targetEntries = conflictCleanup.entries;
-    const targetByKey = new Map(targetEntries.map(entry => [_pmCloudPropValue(entry.frontmatter, '作成キー'), entry]).filter(([key]) => key));
-    const targetBySource = new Map(targetEntries.map(entry => [String(entry.frontmatter?.migrated_from || ''), entry]).filter(([source]) => source));
-    const existingKeys = new Set(targetByKey.keys());
-    const candidates = hasLegacySnapshot
-      ? legacyEntries
-      : legacyEntries.filter(entry => _pmCloudTaskBelongsToWork(entry, workTitle));
-    const events = candidates.length ? await _pmCloudReadCalendarEventsStrict(provider, internals) : [];
-    const pendingDeletes = [];
-    let eventUpdates = 0;
-    let copied = 0;
-    let removed = 0;
-    let conflicts = conflictCleanup.conflicts || 0;
-    for (const entry of candidates) {
-      const key = _pmCloudPropValue(entry.frontmatter, '作成キー');
-      if (key) existingKeys.add(key);
-      let targetEntry = key ? targetByKey.get(key) : targetBySource.get(entry.path);
-      if (!targetEntry) {
-        const targetPath = await _pmCloudLegacyCopyPath(provider, internals, entry, taskSheet);
-        const frontmatter = { ...(entry.frontmatter || {}) };
-        frontmatter.type = frontmatter.type || 'settings-entry';
-        // ID未採番の旧行も割当時は旧pathのhashを実効IDとして使うため、その値を固定して引き継ぐ。
-        frontmatter.id = frontmatter.id || _pmHash(entry.path).slice(0, 12);
-        frontmatter.category = taskSheet;
-        frontmatter.migrated_from = entry.path;
-        frontmatter.modified = new Date().toISOString();
-        await provider.writeText(targetPath, _pmCloudFrontmatterText(frontmatter, entry.body || ''));
-        eventUpdates += _pmCloudRelinkTaskEvents(events, entry, targetPath);
-        targetEntry = { path: targetPath, name: internals._basename(targetPath).replace(/\.md$/i, ''), frontmatter, body: entry.body || '' };
-        if (key) targetByKey.set(key, targetEntry);
-        targetBySource.set(entry.path, targetEntry);
-        copied += 1;
-      } else {
-        const sourceId = String(entry.frontmatter?.id || '');
-        const targetId = String(targetEntry.frontmatter?.id || '');
-        const copiedFromSource = String(targetEntry.frontmatter?.migrated_from || '') === entry.path;
-        const sameStableId = !!sourceId && !!targetId && sourceId === targetId;
-        if (!copiedFromSource && !sameStableId) {
-          conflicts += 1;
-          continue;
-        }
-        if (sourceId && !targetId) {
-          targetEntry.frontmatter.id = sourceId;
-          targetEntry.frontmatter.modified = new Date().toISOString();
-          await provider.writeText(targetEntry.path, _pmCloudFrontmatterText(targetEntry.frontmatter, targetEntry.body || ''));
-        }
-        eventUpdates += _pmCloudRelinkTaskEvents(events, entry, targetEntry.path);
-      }
-      if (typeof provider?.deletePath === 'function') pendingDeletes.push(entry.path);
-    }
-    if (eventUpdates) await _pmWriteCalendarStore(provider, internals, 'events', events);
-    for (const path of pendingDeletes) {
-      try {
-        await provider.deletePath(path);
-        removed += 1;
-      } catch (error) {
-        console.warn('[ProductionManagement] 旧タスク行を残しました', path, error);
-      }
-    }
-    return { copied, removed, matched: candidates.length, conflicts, conflict_copies_removed: conflictCleanup.removed, existing_keys: [...existingKeys] };
-  }
-
-  async function _pmCloudMigrateLegacyWorkspace(
-    provider, internals, cachedWorkEntries = null, defaultTemplateId = ''
-  ) {
-    const workEntries = Array.isArray(cachedWorkEntries)
-      ? cachedWorkEntries
-      : await _pmCloudListEntries(provider, internals, '作品リスト', { concurrency: 8 });
-    const legacyEntries = await _pmCloudListEntries(provider, internals, 'タスクリスト', { concurrency: 8 });
-    const worksByTitle = new Map();
-    workEntries.forEach(work => {
-      const title = _pmCloudPropValue(work.frontmatter, '作品タイトル_話数')
-        || _pmCloudPropValue(work.frontmatter, '作品タイトル') || work.name;
-      if (title && !worksByTitle.has(title)) worksByTitle.set(title, work);
-    });
-    const usedSheets = new Set(workEntries
-      .map(work => _pmCloudPropValue(work.frontmatter, 'タスクリストシート').toLocaleLowerCase('ja'))
-      .filter(Boolean));
-    const legacyByTitle = new Map();
-    legacyEntries.forEach(entry => {
-      const title = _pmCloudLegacyTaskWorkTitle(entry);
-      if (!legacyByTitle.has(title)) legacyByTitle.set(title, []);
-      legacyByTitle.get(title).push(entry);
-    });
-    const titles = new Set(legacyByTitle.keys());
-    worksByTitle.forEach((work, title) => {
-      if (!_pmCloudPropValue(work.frontmatter, 'タスクリストシート')) titles.add(title);
-    });
-    const result = { works: 0, copied: 0, removed: 0, conflict_copies_removed: 0 };
-    for (const workTitle of titles) {
-      const work = worksByTitle.get(workTitle);
-      const registeredSheet = work ? _pmCloudPropValue(work.frontmatter, 'タスクリストシート') : '';
-      let taskSheet = registeredSheet;
-      if (!taskSheet) {
-        taskSheet = _pmCloudAllocateTaskSheetName(workTitle, usedSheets);
-        await _pmCloudEnsureSheet(provider, internals, taskSheet, 'タスクリスト');
-      } else if (legacyByTitle.has(workTitle)) {
-        const sheetDir = internals._joinPath(_pmCloudRoot(internals), taskSheet);
-        const sheetNote = internals._joinPath(sheetDir, taskSheet + '.md');
-        if (!await _pmCloudEntryExists(provider, sheetDir, internals) || !await _pmCloudEntryExists(provider, sheetNote, internals)) {
-          await _pmCloudEnsureSheet(provider, internals, taskSheet, 'タスクリスト');
-        }
-      }
-      if (!registeredSheet) {
-        const props = { 'タスクリストシート': taskSheet };
-        if (defaultTemplateId) props['使用する作業テンプレート'] = defaultTemplateId;
-        if (work) await _pmCloudUpdateEntryAtPath(provider, work.path, props, work);
-        else await _pmCloudUpsertEntry(provider, internals, '作品リスト', workTitle, props, '', '', { reuseName: true, createNew: true });
-        result.works += 1;
-      }
-      const migration = await _pmCloudMigrateLegacyTasksForWork(provider, internals, workTitle, taskSheet, {
-        legacyEntries: legacyByTitle.get(workTitle) || [],
-      });
-      if (migration.conflicts) {
-        throw new Error(`タスクリストに内容を自動統合できない行が${migration.conflicts}件あります。旧タスクリストまたは競合コピーと、作品別タスクリストの同じ作成キーを確認してください`);
-      }
-      result.copied += migration.copied;
-      result.removed += migration.removed;
-      result.conflict_copies_removed += migration.conflict_copies_removed || 0;
-    }
-    return result;
-  }
-
   async function _pmCloudExistingTaskKeysForWork(provider, internals, workTitle) {
     let taskSheet = '';
     const workPath = await _pmCloudFindByName(provider, internals, '作品リスト', workTitle)
@@ -159616,8 +158937,6 @@ function hideBoardNoteTab() {
       taskSheet = _pmCloudPropValue(work.frontmatter, 'タスクリストシート');
     }
     const entries = taskSheet ? await _pmCloudListEntries(provider, internals, taskSheet) : [];
-    const legacyEntries = await _pmCloudListEntries(provider, internals, 'タスクリスト');
-    legacyEntries.filter(entry => _pmCloudTaskBelongsToWork(entry, workTitle)).forEach(entry => entries.push(entry));
     return new Set(entries.map(entry => _pmCloudPropValue(entry.frontmatter, '作成キー')).filter(Boolean));
   }
   // gb-production-management-cloud-task-write.js: タスク行の一括書き込み（バケット分割・
@@ -160110,7 +159429,7 @@ function hideBoardNoteTab() {
   async function _pmCloudEntrySchema(provider, internals, logicalSheet, physicalSheet, entryFrontmatter = null) {
     let schema = { ...(PM_PROPERTY_TYPES[logicalSheet] || {}) };
     if (logicalSheet === 'タスクリスト') {
-      const note = await _pmCloudReadFrontmatter(provider, internals._joinPath(_pmCloudRoot(internals), physicalSheet, physicalSheet + '.md'));
+      const note = await _pmCloudReadFrontmatter(provider, internals._joinPath(_pmCloudRoot(internals), physicalSheet, '_meldex_sheet.json'));
       const entryLevelTypes = {};
       const labels = _pmCloudPropValue(entryFrontmatter, '階層ラベル');
       if (labels) _pmResolveLevelPropNames(labels).forEach(candidates => candidates.forEach(name => { entryLevelTypes[name] ||= { type: 'text' }; }));
@@ -160276,7 +159595,7 @@ function hideBoardNoteTab() {
     const used = new Set(works.map(entry => _pmCloudPropValue(entry.frontmatter, 'タスクリストシート').toLocaleLowerCase('ja')).filter(Boolean));
     const sheet = registered || _pmCloudAllocateTaskSheetName(work.name || '未分類', used);
     const dir = internals._joinPath(_pmCloudRoot(internals), sheet);
-    const note = internals._joinPath(dir, sheet + '.md');
+    const note = internals._joinPath(dir, '_meldex_sheet.json');
     await _pmCloudJournalDirectory(journal, dir);
     await _pmCloudJournalText(journal, note);
     await _pmCloudEnsureSheet(provider, internals, sheet, 'タスクリスト');
@@ -160289,12 +159608,12 @@ function hideBoardNoteTab() {
     const parsed = await _pmCloudReadFrontmatter(provider, note);
     const fm = { ...(parsed.frontmatter || {}), property_types: { ...(parsed.frontmatter?.property_types || {}) } };
     _pmResolveLevelPropNames(labels).slice(0, 3).forEach(candidates => { fm.property_types[candidates[0]] ||= { type: 'text' }; });
-    await provider.writeText(note, _pmCloudFrontmatterText(fm, parsed.body || `# ${sheet}\n\n`));
+    await provider.writeText(note, _pmCloudFrontmatterText(fm, parsed.body || `# ${sheet}\n\n`, note));
     return { sheet, work };
   }
   async function _pmCloudEnsureProjectlessTaskSheet(provider, internals, journal) {
-    const sheet = 'タスクリスト_未分類', dir = internals._joinPath(_pmCloudRoot(internals), sheet), note = internals._joinPath(dir, sheet + '.md'); await _pmCloudJournalDirectory(journal, dir); await _pmCloudJournalText(journal, note); await _pmCloudEnsureSheet(provider, internals, sheet, 'タスクリスト');
-    const parsed = await _pmCloudReadFrontmatter(provider, note), fm = { ...(parsed.frontmatter || {}), property_types: { ...(parsed.frontmatter?.property_types || {}) } }; _pmResolveLevelPropNames('中分類,小分類,詳細分類').forEach(names => { fm.property_types[names[0]] ||= { type: 'text' }; }); await provider.writeText(note, _pmCloudFrontmatterText(fm, parsed.body || `# ${sheet}\n\n`)); return { sheet };
+    const sheet = 'タスクリスト_未分類', dir = internals._joinPath(_pmCloudRoot(internals), sheet), note = internals._joinPath(dir, '_meldex_sheet.json'); await _pmCloudJournalDirectory(journal, dir); await _pmCloudJournalText(journal, note); await _pmCloudEnsureSheet(provider, internals, sheet, 'タスクリスト');
+    const parsed = await _pmCloudReadFrontmatter(provider, note), fm = { ...(parsed.frontmatter || {}), property_types: { ...(parsed.frontmatter?.property_types || {}) } }; _pmResolveLevelPropNames('中分類,小分類,詳細分類').forEach(names => { fm.property_types[names[0]] ||= { type: 'text' }; }); await provider.writeText(note, _pmCloudFrontmatterText(fm, parsed.body || `# ${sheet}\n\n`, note)); return { sheet };
   }
 
   async function _pmCloudCreateEntry(provider, internals, body) {
@@ -186061,7 +185380,7 @@ async function _dbMultiLinkCreateResource(dbPath, anchorEl) {
     const stamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
     const sessionId = `${stamp}_${Math.random().toString(36).slice(2, 8)}`;
     const path = typeof _chatSavedPathForSession === 'function'
-      ? _chatSavedPathForSession(sessionId) : `_chat/llm/${sessionId}.md`;
+      ? _chatSavedPathForSession(sessionId) : `_chat/llm/${sessionId}.mel-chat`;
     const sourceFolder = typeof _detectSourceFolderFromPath === 'function'
       ? _detectSourceFolderFromPath(dbPath) : '';
     await apiPost('/chat/save', {
@@ -195752,7 +195071,7 @@ async function _createEntityChat(entityPath, val, propName, dbPath) {
     Math.random().toString(36).slice(2, 6);
   if (typeof _initChatSourceFolderSelector === 'function') await _initChatSourceFolderSelector();
   const sourceFolder = typeof _detectSourceFolderFromPath === 'function' ? _detectSourceFolderFromPath(entityPath) : '';
-  const chatPath = typeof _chatSavedPathForSession === 'function' ? _chatSavedPathForSession(sessionId) : ('_chat/llm/' + sessionId + '.md');
+  const chatPath = typeof _chatSavedPathForSession === 'function' ? _chatSavedPathForSession(sessionId) : ('_chat/llm/' + sessionId + '.mel-chat');
 
   // 空のチャットファイルを保存
   const entityName = entityPath.replace(/\.md$/, '').split('/').pop();
@@ -235415,11 +234734,14 @@ function _chatCustomInstructionViewConfig() {
 }
 
 function _chatCustomInstructionDbNotePath(dbPath) {
-  const name = String(dbPath || CHAT_CUSTOM_INSTRUCTIONS_DB_NAME).split('/').pop() || CHAT_CUSTOM_INSTRUCTIONS_DB_NAME;
-  return String(dbPath || CHAT_CUSTOM_INSTRUCTIONS_DB_NAME).replace(/\/$/, '') + '/' + name + '.md';
+  return String(dbPath || CHAT_CUSTOM_INSTRUCTIONS_DB_NAME).replace(/\/$/, '') + '/_meldex_sheet.json';
 }
 
 async function _readChatCustomInstructionNote(dbPath) {
+  try {
+    const meta = await apiFetch('/db-metadata?path=' + encodeURIComponent(dbPath), { silentError: true });
+    if (meta && typeof meta === 'object') return JSON.stringify(meta);
+  } catch (_) {}
   try {
     const res = await apiFetch('/file?path=' + encodeURIComponent(_chatCustomInstructionDbNotePath(dbPath)), { silentError: true });
     return String(res?.content || '');
@@ -235429,19 +234751,30 @@ async function _readChatCustomInstructionNote(dbPath) {
 }
 
 function _chatCustomInstructionOwnsNoteContent(content) {
-  const match = String(content || '').match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
-  if (!match) return false;
-  const fm = match[1];
-  const escapedCategory = CHAT_CUSTOM_INSTRUCTIONS_DB_NAME.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const hasSettingsType = /^type:\s*settings-db\s*$/m.test(fm);
-  const hasRole = new RegExp(`(^roles:\\s*\\[[^\\]]*${CHAT_CUSTOM_INSTRUCTIONS_ROLE}[^\\]]*\\]\\s*$)|(^\\s*-\\s*${CHAT_CUSTOM_INSTRUCTIONS_ROLE}\\s*$)`, 'm').test(fm);
-  const hasCategory = new RegExp(`^category:\\s*["']?${escapedCategory}["']?\\s*$`, 'm').test(fm);
-  return hasSettingsType && (hasRole || hasCategory);
+  let data = content;
+  if (typeof content === 'string') {
+    const trimmed = content.trim();
+    if (!trimmed) return false;
+    try {
+      data = JSON.parse(trimmed);
+    } catch (_) {
+      return false;
+    }
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  const hasSettingsType = !data.type || data.type === 'settings-db';
+  const hasRole = Array.isArray(data.roles) && data.roles.includes(CHAT_CUSTOM_INSTRUCTIONS_ROLE);
+  const hasCategory = data.category === CHAT_CUSTOM_INSTRUCTIONS_DB_NAME;
+  return Boolean(data.type === 'settings-db' || hasRole || hasCategory) && hasSettingsType && (hasRole || hasCategory);
 }
 
 async function _chatCustomInstructionNoteExists(dbPath) {
   try {
-    await apiFetch('/file?path=' + encodeURIComponent(_chatCustomInstructionDbNotePath(dbPath)));
+    const meta = await apiFetch('/db-metadata?path=' + encodeURIComponent(dbPath), { silentError: true });
+    if (meta && meta.type === 'settings-db') return true;
+  } catch (_) {}
+  try {
+    await apiFetch('/file?path=' + encodeURIComponent(_chatCustomInstructionDbNotePath(dbPath)), { silentError: true });
     return true;
   } catch (_) {
     return false;
@@ -240721,12 +240054,10 @@ function _showSyncModal(dbPath) {
     const path = String(item?.source_path || '').replace(/\\/g, '/');
     if (_folderNoteDbPath(path)) return 'pivot';
     const lower = path.toLowerCase();
-    if (lower.endsWith('.mel-scenario') || lower.endsWith('.scriptnote.json')) return 'scriptnote';
+    if (lower.endsWith('.mel-scenario')) return 'scriptnote';
     if (lower.endsWith('.mel-sheet')) return 'database';
-    if (lower.endsWith('.mel-timer') || lower.endsWith('.timer.json')) return 'unsupported';
-    if (lower.endsWith('.mel-board') || lower.endsWith('.board.json') || lower.endsWith('.canvas.json')) return 'board';
+    if (lower.endsWith('.mel-board')) return 'board';
     const ext = (path.split('.').pop() || '').toLowerCase();
-    if (ext === 'board') return 'board';
     if (ext === 'csv') return 'csv';
     if (ext === 'html' || ext === 'htm') return 'html';
     if (['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg', 'ico', 'avif'].includes(ext)) return 'image';
@@ -241834,7 +241165,7 @@ function _rpAnnotationTargetCandidates(target) {
 
 function _rpIsCalendarPanelTarget(target) {
   const value = String(target || '').trim().toLowerCase();
-  return value === 'calendar:panel' || value === '_calendar' || value.endsWith('.calendar.json');
+  return value === 'calendar:panel' || value === '_calendar';
 }
 
 function _rpCalendarTargetCandidates() {
@@ -243678,7 +243009,17 @@ function openCalendar() {
     return poll;
   }
   function extract(text) {
-    const match = String(text || '').match(/^```meldex-poll\s*\n([\s\S]*?)\n```/m);
+    let raw = String(text || '');
+    const stripped = raw.replace(/^\uFEFF/, '').trim();
+    if (stripped.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(stripped);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && ('text' in parsed || 'body' in parsed)) {
+          raw = String(parsed.text ?? parsed.body ?? '');
+        }
+      } catch {}
+    }
+    const match = raw.match(/^```meldex-poll\s*\n([\s\S]*?)\n```/m);
     if (!match) throw new Error('アンケートが見つかりません');
     return normalize(JSON.parse(match[1]));
   }
@@ -244623,7 +243964,7 @@ function openCalendar() {
     if (!clean) return;
     _pushUniquePath(list, clean);
     if (_pathHasExtension(clean) || /[\\/]$/.test(clean)) return;
-    ['.md', '.mel-board', '.mel-sheet', '.mel-scenario', '.mel-timer', '.scriptnote.json', '.timer.json', '.json', '.csv'].forEach(ext => _pushUniquePath(list, clean + ext));
+    ['.md', '.mel-board', '.mel-sheet', '.mel-scenario', '.mel-form', '.mel-map', '.json', '.csv'].forEach(ext => _pushUniquePath(list, clean + ext));
   }
 
   function _joinWorkspacePath(root, rel) {
@@ -244668,7 +244009,7 @@ function openCalendar() {
 
   function _workspaceTargetStem(path) {
     const name = _basename(path).toLowerCase();
-    const suffixes = ['.scriptnote.json', '.timer.json', '.mel-scenario', '.mel-board', '.mel-sheet', '.mel-timer', '.board.md', '.md'];
+    const suffixes = ['.mel-scenario', '.mel-board', '.mel-sheet', '.mel-form', '.mel-map', '.md'];
     const suffix = suffixes.find(value => name.endsWith(value));
     return suffix ? name.slice(0, -suffix.length) : name;
   }
@@ -245043,7 +244384,7 @@ function openCalendar() {
   function _usesWorkspaceOpenPane(type, ext) {
     if (type === 'chat') return false;
     if (['folder', 'database', 'board', 'scriptnote', 'scenario', 'calendar', 'page'].includes(type)) return true;
-    if (['.mel-board', '.mel-sheet', '.mel-scenario', '.scriptnote.json', '.csv', '.html', '.htm', '.pdf'].includes(ext)) return true;
+    if (['.mel-board', '.mel-sheet', '.mel-scenario', '.csv', '.html', '.htm', '.pdf'].includes(ext)) return true;
     return IMAGE_EXTS.has(ext) || VIDEO_EXTS.has(ext) || AUDIO_EXTS.has(ext);
   }
 
@@ -245072,7 +244413,7 @@ function openCalendar() {
       else if (type === 'page' && typeof openPage === 'function') await openPage(label, cleanPath, opts);
       else if (ext === '.mel-board' && typeof openBoard === 'function') await openBoard(label, cleanPath, opts);
       else if (ext === '.mel-sheet' && typeof selectDatabase === 'function') await selectDatabase(cleanPath, null, opts);
-      else if ((ext === '.mel-scenario' || ext === '.scriptnote.json') && typeof openScenarioInScriptNote === 'function') openScenarioInScriptNote(cleanPath, label, opts);
+      else if (ext === '.mel-scenario' && typeof openScenarioInScriptNote === 'function') openScenarioInScriptNote(cleanPath, label, opts);
       else if (ext === '.csv' && typeof openCsvFile === 'function') await openCsvFile(label, cleanPath, opts);
       else if ((ext === '.html' || ext === '.htm') && typeof openHtmlFile === 'function') await openHtmlFile(label, cleanPath, opts);
       else if (ext === '.pdf' && typeof openViewer === 'function') openViewer('/viewer?pdf=' + encodeURIComponent(cleanPath), opts);
@@ -249096,7 +248437,7 @@ function _chatUserDisplayName() {
 
 function _chatSavedPathForSession(sessionId) {
   if (!sessionId) return '';
-  return '_chat/llm/' + _chatSafeUserSegment() + '/' + sessionId + '.md';
+  return '_chat/llm/' + _chatSafeUserSegment() + '/' + sessionId + '.mel-chat';
 }
 
 function _newChatMessageId() {
@@ -252109,7 +251450,7 @@ async function openFileChat(targetPath) {
             if (!restoreStillCurrent()) return false;
             // 一致するセッションを復元
             _chatState.messages = _ensureChatMessageIds(data.messages);
-            _chatState.sessionId = item.name.replace('.md', '');
+            _chatState.sessionId = item.name.replace(/\.(?:mel-chat|md)$/i, '');
             _chatState.historySourceFolder = historyContext.sourceFolder;
             _chatState.targetPath = targetPath;
             _chatState.lastImplicitTargetPath = '';
@@ -252392,7 +251733,7 @@ async function openSavedChat(path, anchor = '', sourceFolder) {
         if (parsed && typeof parsed === 'object') {
           // 該当 savedPath と一致する場合のみクリア（他チャットを誤って消さない）
           const legacySaved = '_chat/llm/' + _chatFilenameFromPath(path);
-          const targetSaved = _chatSavedPathForSession(_chatFilenameFromPath(path).replace(/\.md$/i, ''));
+          const targetSaved = _chatSavedPathForSession(_chatFilenameFromPath(path).replace(/\.(?:mel-chat|md)$/i, ''));
           const matchesMissingPath = value => value === path || value === targetSaved || value === legacySaved;
           let changed = false;
           if (matchesMissingPath(parsed.savedPath)) {
@@ -252427,7 +251768,7 @@ async function openSavedChat(path, anchor = '', sourceFolder) {
   if (!restoreStillCurrent()) return false;
   _chatState.messages = _ensureChatMessageIds(data.messages || []);
   // セッションIDをファイル名から復元
-  const fname = _chatFilenameFromPath(path).replace(/\.md$/i, '');
+  const fname = _chatFilenameFromPath(path).replace(/\.(?:mel-chat|md)$/i, '');
   _chatState.sessionId = fname;
   _chatState.historySourceFolder = legacySource ? explicitSourceFolder : historyContext.sourceFolder;
   _chatState.targetPath = data.frontmatter?.targetPath || '';
@@ -261014,7 +260355,7 @@ if (typeof document !== 'undefined') {
   function _currentSavedPath() {
     if (typeof _chatState === 'undefined' || !_chatState?.sessionId) return '';
     if (typeof _chatSavedPathForSession === 'function') return _chatSavedPathForSession(_chatState.sessionId);
-    return '_chat/llm/' + _chatState.sessionId + '.md';
+    return '_chat/llm/' + _chatState.sessionId + '.mel-chat';
   }
 
   function _currentStorage() {
@@ -266092,17 +265433,22 @@ function _folderPreviewCached(cacheKey) {
 }
 // 書き込み・移動・外部変更のあった場所に関係するフォルダのカードの見本を捨てる（ノート等のカードも同時に）。
 // 見本はフォルダ直下の画像なので、変わった項目の親フォルダと、移動・改名されたフォルダ自身とその中が当たる。
-function _folderPreviewInvalidate(paths) {
-  const list = (Array.isArray(paths) ? paths : [paths])
-    .map(path => String(path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase()).filter(Boolean);
-  if (!list.length) return;
-  window.MeldexFolderDocumentThumbnails?.invalidate?.(list);
+function _folderPreviewInvalidate(paths, renamed) {
+  const norm = path => String(path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+  const list = (Array.isArray(paths) ? paths : [paths]).map(norm).filter(Boolean);
+  const renamedList = (Array.isArray(renamed) ? renamed : [])
+    .flatMap(pair => typeof pair === 'string' ? [pair] : [pair?.from, pair?.to])
+    .map(norm)
+    .filter(Boolean);
+  if (!list.length && !renamedList.length) return;
+  window.MeldexFolderDocumentThumbnails?.invalidate?.(list, renamed);
   if (!_folderPreviewCache.size && !_folderPreviewInflight.size) return;
   const same = (a, b) => a === b || (!!a && !!b && (a.endsWith('/' + b) || b.endsWith('/' + a)));
   const parentOf = path => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
   const affected = cacheKey => {
-    const folder = String(cacheKey.split('\n')[0] || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
-    return list.some(path => same(folder, parentOf(path)) || same(folder, path)
+    const folder = norm(cacheKey.split('\n')[0] || '');
+    if (list.some(path => same(folder, path) || same(folder, parentOf(path)))) return true;
+    return renamedList.some(path => same(folder, path) || same(folder, parentOf(path))
       || folder.startsWith(path + '/') || folder.includes('/' + path + '/'));
   };
   for (const cacheKey of [..._folderPreviewCache.keys()]) if (affected(cacheKey)) _folderPreviewForget(cacheKey);
@@ -266118,9 +265464,9 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   window.__gbFolderPreviewWriteListener = true;
   window.addEventListener('meldex:paths-written', event => {
     const detail = event?.detail || {};
-    const renamed = Array.isArray(detail.renamed) ? detail.renamed.flatMap(pair => [pair?.from, pair?.to]) : [];
-    const paths = [...(Array.isArray(detail.paths) ? detail.paths : []), ...renamed];
-    if (paths.length) _folderPreviewInvalidate(paths);
+    const paths = Array.isArray(detail.paths) ? detail.paths : [];
+    const renamed = Array.isArray(detail.renamed) ? detail.renamed : [];
+    if (paths.length || renamed.length) _folderPreviewInvalidate(paths, renamed);
   });
 }
 const _folderPreviewObserved = new Set();
@@ -271436,8 +270782,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     const safe = String(leaf || '');
     if (['folder', 'database', 'calendar'].includes(String(type || '').toLowerCase())) return safe;
     const lower = safe.toLowerCase();
-    for (const suffix of ['.scriptnote.json', '.scenario.json', '.calendar.json', '.mel-scenario', '.canvas.json',
-      '.timer.json', '.board.json', '.mel-board', '.mel-sheet', '.mel-timer', '.mel-form', '.board.md']) {
+    for (const suffix of ['.mel-scenario', '.mel-board', '.mel-sheet', '.mel-form', '.mel-map']) {
       if (lower.endsWith(suffix) && safe.length > suffix.length) return safe.slice(0, -suffix.length);
     }
     const dot = safe.lastIndexOf('.');
@@ -272584,8 +271929,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
 
   function folderNotePath(path) {
     const normalized = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
-    const name = normalized.split('/').pop() || normalized;
-    return normalized + '/' + name + '.md';
+    return normalized + '/_meldex_folder.json';
   }
 
   // 保存ファイルを開き直した等で、次に開いた時に読み直す。
@@ -272597,49 +271941,61 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   };
 
   // ---- Cloud版（Dropbox）: /folder-display を同じ形で処理する ----
-  const LINE = new RegExp('^' + FIELD + ':[^\\r\\n]*(?:\\r?\\n[ \\t]+[^\\r\\n]*)*\\r?\\n?', 'm');
-  const HEADER = /^﻿?---\r?\n(?:([\s\S]*?)\r?\n)?---(?:\r?\n|$)/;
+  const FOLDER_SETTINGS_FILE = '_meldex_folder.json';
+  const SHEET_OR_CAL_FILES = ['_meldex_sheet.json', '_meldex_calendar.json', '_meldex_sheet.cloud.json', '_meldex_sheet.cloud.manifest.json'];
+  function parseFolderJson(text) {
+    const raw = String(text || '').replace(/^\uFEFF/, '').trim();
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('フォルダの設定欄を読み取れません');
+    return parsed;
+  }
   function readField(text) {
-    const match = String(text || '').match(HEADER);
-    if (!match && /^﻿?---(?:\r?\n|$)/.test(String(text || ''))) throw new Error('フォルダの設定欄を読み取れません');
-    const lines = [...(match?.[1] || '').matchAll(new RegExp('^' + FIELD + ': *([^\\r\\n]*)$', 'gm'))];
-    if (lines.length > 1) throw new Error('フォルダの表示設定が重複しています');
-    if (!lines.length) return null;
-    try { return sanitize(JSON.parse(lines[0][1])); } catch { return null; }
+    const data = parseFolderJson(text);
+    if (!Object.prototype.hasOwnProperty.call(data, FIELD)) return null;
+    return sanitize(data[FIELD]);
   }
   function readMeta(text) {
-    const match = String(text || '').match(HEADER);
-    const raw = match?.[1] || '';
-    const type = (raw.match(/^type: *["']?([A-Za-z-]+)/m) || [])[1] || '';
-    return { type, hasColumns: /^property_types:/m.test(raw), hasRows: /^rows:/m.test(raw) };
+    const data = parseFolderJson(text);
+    return {
+      type: String(data.type || ''),
+      hasColumns: !!(data.property_types && typeof data.property_types === 'object'),
+      hasRows: !!(data.rows && typeof data.rows === 'object'),
+    };
   }
-  function writeField(text, settings, metadataOnly) {
-    const source = String(text || '');
-    const match = source.match(HEADER);
-    let raw = (match?.[1] || '').replace(LINE, '').replace(/[\r\n]+$/, '');
-    if (metadataOnly && !/^file_icon_metadata_only:/m.test(raw)) raw = 'file_icon_metadata_only: true' + (raw ? '\n' + raw : '');
-    raw += (raw ? '\n' : '') + FIELD + ': ' + JSON.stringify(settings).replace(/,"/g, ', "').replace(/":/g, '": ');
-    return '---\n' + raw + '\n---\n' + (match ? source.slice(match[0].length) : source);
+  function writeField(text, settings) {
+    const data = parseFolderJson(text);
+    const out = {
+      fileType: 'meldex-folder',
+      type: String(data.type || 'folder') || 'folder',
+      schema_version: Number(data.schema_version || 1) || 1,
+      ...data,
+    };
+    out.fileType = 'meldex-folder';
+    if (!out.type) out.type = 'folder';
+    if (!out.schema_version) out.schema_version = 1;
+    out[FIELD] = settings;
+    return JSON.stringify(out, null, 2) + '\n';
   }
-  // フォルダのノートを、表示設定を知らない画面が古い内容のまま保存しても消さない（アイコンと同じ扱い）。
-  // 保存する中身に folder_display があればその値を使い、項目そのものが無い時だけ前の値を戻す。
   function isFolderNote(path) {
     const parts = String(path || '').replace(/\\/g, '/').split('/').filter(Boolean);
-    return parts.length >= 2 && /\.md$/i.test(parts[parts.length - 1]) && parts[parts.length - 1] === parts[parts.length - 2] + '.md';
+    return parts.length >= 1 && parts[parts.length - 1].toLowerCase() === FOLDER_SETTINGS_FILE;
   }
   function preserve(newText, oldText, path) {
-    if (!isFolderNote(path) || !String(oldText || '').includes(FIELD + ':')) return newText;
+    if (!isFolderNote(path) || !String(oldText || '').includes('"' + FIELD + '"')) return newText;
     let previous = null;
     try { previous = readField(oldText); } catch { return newText; }
     if (!previous) return newText;
-    const source = String(newText || '');
-    if (/^\uFEFF?---(?:\r?\n|$)/.test(source) && !HEADER.test(source)) return newText;
-    const header = source.match(HEADER)?.[1] || '';
-    if (new RegExp('^' + FIELD + ':', 'm').test(header)) return newText;
-    return writeField(source, previous, false);
+    try {
+      const incoming = parseFolderJson(newText);
+      if (Object.prototype.hasOwnProperty.call(incoming, FIELD)) return newText;
+      return writeField(newText, previous);
+    } catch {
+      return newText;
+    }
   }
   global.MeldexFolderDisplaySettings.preserve = preserve;
-  const UNSUPPORTED = new Set(['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph',
+  const UNSUPPORTED = new Set(['database', 'settings-db', 'calendar-db', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph',
     'board', 'calendar', 'scenario', 'scriptnote', 'timer', 'form-app', 'map', 'chat']);
   const extensions = global.__MeldexPwaDataAccessExtensions;
   if (Array.isArray(extensions)) extensions.push(async ({ pathname, method, url, body }) => {
@@ -272657,7 +272013,16 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     const entry = await internals._resolveEntryHandle(provider, path);
     if (!entry) throw new Error('フォルダが見つかりません');
     if (entry.kind !== 'directory') throw new Error('フォルダではありません');
-    const note = internals._joinPath(path, internals._basename(path) + '.md');
+    for (const marker of SHEET_OR_CAL_FILES) {
+      if (await internals._resolveEntryHandle(provider, internals._joinPath(path, marker))) {
+        if (method === 'GET') return { ok: true, path, settings: null, etag: '' };
+        const error = new Error('このフォルダには表示設定を保存できません');
+        error.status = 409;
+        error.payload = { detail: { code: 'folder_display_unsupported' } };
+        throw error;
+      }
+    }
+    const note = internals._joinPath(path, FOLDER_SETTINGS_FILE);
     const noteExists = !!await internals._resolveEntryHandle(provider, note);
     requireScope();
     const loaded = noteExists ? await global.MeldexDataAccess.requestJson('/file?path=' + encodeURIComponent(note)) : { content: '', etag: '' };
@@ -272678,7 +272043,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       throw error;
     }
     const settings = sanitize(body.settings) || {};
-    const content = writeField(loaded.content, settings, !noteExists);
+    const content = writeField(loaded.content, settings);
     const saved = await global.MeldexDataAccess.requestJson('/file?path=' + encodeURIComponent(note), {
       method: 'PUT',
       body: { content, if_match_etag: loaded.etag || '', create_only: !noteExists, _file_icon_write: true, _file_icon_scope: token },
@@ -274747,6 +274112,98 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   const CACHE_MAX_CHARS = 256 * 1024;
   // 版の手掛かり（更新日時・大きさ）が無いもの（シートのフォルダ等）は、外部の変更に備えて一定時間で取り直す。
   const UNVERSIONED_TTL_MS = 10 * 60 * 1000;
+  const THUMB_DB_NAME = 'meldex-doc-thumb-cache-v1';
+  const THUMB_STORE_NAME = 'thumbs';
+  const THUMB_IDB_LIMIT = 2000;
+  let thumbDbPromise = null;
+
+  function openThumbDb() {
+    if (!globalThis.indexedDB) return Promise.resolve(null);
+    if (thumbDbPromise) return thumbDbPromise;
+    const pending = new Promise(resolve => {
+      try {
+        const req = globalThis.indexedDB.open(THUMB_DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(THUMB_STORE_NAME)) {
+            const store = db.createObjectStore(THUMB_STORE_NAME, { keyPath: 'key' });
+            store.createIndex('touched', 'touched', { unique: false });
+          }
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          const reset = () => { if (thumbDbPromise === pending) thumbDbPromise = null; };
+          db.onversionchange = () => { reset(); try { db.close(); } catch {} };
+          db.onclose = reset;
+          resolve(db);
+        };
+        req.onerror = () => { if (thumbDbPromise === pending) thumbDbPromise = null; resolve(null); };
+      } catch {
+        resolve(null);
+      }
+    });
+    thumbDbPromise = pending;
+    return pending;
+  }
+
+  async function readThumbIdb(persistentKey) {
+    if (!persistentKey || !globalThis.indexedDB) return null;
+    const db = await openThumbDb();
+    if (!db) return null;
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction(THUMB_STORE_NAME, 'readonly');
+        const req = tx.objectStore(THUMB_STORE_NAME).get(persistentKey);
+        req.onsuccess = () => resolve(req.result?.source || null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  async function writeThumbIdb(persistentKey, source) {
+    if (!persistentKey || !source || !globalThis.indexedDB) return;
+    const raw = typeof source?.content === 'string' ? source.content : '';
+    if (raw.length > CACHE_MAX_CHARS) return;
+    const db = await openThumbDb();
+    if (!db) return;
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(THUMB_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(THUMB_STORE_NAME);
+        store.put({ key: persistentKey, source, touched: Date.now() });
+        const countReq = store.count();
+        countReq.onsuccess = () => {
+          let excess = countReq.result - THUMB_IDB_LIMIT;
+          if (excess <= 0) return;
+          const cursorReq = store.index('touched').openKeyCursor();
+          cursorReq.onsuccess = () => {
+            const cursor = cursorReq.result;
+            if (!cursor || excess <= 0) return;
+            store.delete(cursor.primaryKey);
+            excess -= 1;
+            cursor.continue();
+          };
+        };
+        tx.oncomplete = () => resolve();
+        tx.onabort = tx.onerror = () => reject(tx.error);
+      });
+    } catch {}
+  }
+
+  async function clearThumbIdb() {
+    if (!globalThis.indexedDB) return;
+    const db = await openThumbDb();
+    if (!db) return;
+    try {
+      await new Promise(resolve => {
+        const tx = db.transaction(THUMB_STORE_NAME, 'readwrite');
+        tx.objectStore(THUMB_STORE_NAME).clear();
+        tx.oncomplete = tx.onabort = tx.onerror = () => resolve();
+      });
+    } catch {}
+  }
 
   function documentType(item) {
     if (/\.(?:mel-timer|timer\.json)$/i.test(item?.path || '')) return 'timer';
@@ -274977,66 +274434,142 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     return false;
   }
 
+  function directParent(path) {
+    return path && path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+  }
+
+  function isFolderBackedItem(type, path) {
+    if (type === 'calendar' && !/\.json$/i.test(path)) return true;
+    if ((type === 'database' || type === 'pivot') && !/\.mel-sheet$/i.test(path)) return true;
+    return false;
+  }
+
   function cacheKey(item) {
-    const versioned = item.modified != null && item.modified !== '' && item.size != null && item.size !== '';
-    const key = JSON.stringify([pathKey(item.path), documentType(item), item.provider_id || '',
-      versioned ? String(item.modified) : '', versioned ? String(item.size) : '']);
-    return { key, versioned };
+    const revToken = String(item?.revision || item?.rev || item?.etag || '');
+    const hasModSize = item?.modified != null && item?.modified !== '' && item?.size != null && item?.size !== '';
+    const versioned = !!revToken || hasModSize;
+    const providerId = String(item?.provider_id || item?.providerId || '');
+    const type = documentType(item);
+    const pKey = pathKey(item?.path);
+    const key = JSON.stringify([pKey, type, providerId,
+      revToken, hasModSize ? String(item.modified) : '', hasModSize ? String(item.size) : '']);
+    const persistentKey = versioned ? JSON.stringify([
+      type,
+      providerId || pKey,
+      revToken || `${item.modified}|${item.size}`,
+    ]) : '';
+    return { key, versioned, persistentKey };
   }
 
   function cachedSource(item) {
-    const { key, versioned } = cacheKey(item);
+    const { key, versioned, persistentKey } = cacheKey(item);
     const hit = sourceCache.get(key);
-    if (!hit) return { key, versioned, hit: null };
+    if (!hit) return { key, versioned, persistentKey, hit: null };
     if (!versioned && Date.now() - hit.at > UNVERSIONED_TTL_MS) {
       sourceCache.delete(key);
-      return { key, versioned, hit: null };
+      return { key, versioned, persistentKey, hit: null };
     }
-    return { key, versioned, hit };
+    return { key, versioned, persistentKey, hit };
   }
 
-  function remember(key, path, source) {
+  function remember(key, item, source) {
     const raw = typeof source?.content === 'string' ? source.content : '';
     if (!source || raw.length > CACHE_MAX_CHARS) return;
+    const pKey = pathKey(item?.path ?? item);
+    const type = typeof item === 'object' ? documentType(item) : '';
     sourceCache.delete(key);
-    sourceCache.set(key, { path: pathKey(path), source, at: Date.now() });
+    sourceCache.set(key, {
+      path: pKey,
+      folderBacked: isFolderBackedItem(type, item?.path || pKey),
+      source,
+      at: Date.now(),
+    });
     while (sourceCache.size > CACHE_LIMIT) sourceCache.delete(sourceCache.keys().next().value);
   }
 
-  // 書き込み・移動・外部変更のあった場所に関係するカードの見本を捨てる。
-  // 対象のファイルそのもの、その中（シートの行など）、それを含むフォルダの移動・改名が当たる。
-  function invalidate(paths) {
+  let clearGeneration = 0;
+  let invalidationSeq = 0;
+  const invalidationLog = [];
+
+  function entryMatchesInvalidation(entryPath, folderBacked, changedPaths, renamedPaths) {
+    for (const p of changedPaths) {
+      if (samePath(entryPath, p)) return true;
+      if (folderBacked && samePath(entryPath, directParent(p))) return true;
+    }
+    for (const r of renamedPaths) {
+      if (samePath(entryPath, r) || insidePath(entryPath, r)) return true;
+    }
+    return false;
+  }
+
+  // 書き込み・移動・外部変更のあった場所に関係するカードの見本だけを捨てる。
+  // 親フォルダ名で同フォルダ内の無関係なカード（ボード・マップ等）を巻き添え消去しない。
+  function invalidate(paths, renamed) {
     const changed = (Array.isArray(paths) ? paths : [paths]).map(pathKey).filter(Boolean);
-    if (!changed.length || !sourceCache.size) return;
+    const renamedList = (Array.isArray(renamed) ? renamed : [])
+      .flatMap(pair => typeof pair === 'string' ? [pair] : [pair?.from, pair?.to])
+      .map(pathKey)
+      .filter(Boolean);
+    if (!changed.length && !renamedList.length) return;
+    invalidationSeq += 1;
+    invalidationLog.push({ seq: invalidationSeq, changed, renamedList });
+    if (invalidationLog.length > 256) invalidationLog.splice(0, invalidationLog.length - 256);
+    if (!sourceCache.size) return;
     for (const [key, entry] of [...sourceCache]) {
-      if (changed.some(path => samePath(entry.path, path) || insidePath(path, entry.path) || insidePath(entry.path, path))) {
+      if (entryMatchesInvalidation(entry.path, entry.folderBacked, changed, renamedList)) {
         sourceCache.delete(key);
       }
     }
   }
 
   function clear() {
+    clearGeneration += 1;
+    invalidationLog.length = 0;
     sourceCache.clear();
+    void clearThumbIdb();
   }
 
-  let invalidateGeneration = 0;
+  function wasInvalidatedSince(item, startClearGen, startSeq) {
+    if (startClearGen !== clearGeneration) return true;
+    if (startSeq === invalidationSeq) return false;
+    const pKey = pathKey(item?.path);
+    const folderBacked = isFolderBackedItem(documentType(item), item?.path || '');
+    for (let idx = invalidationLog.length - 1; idx >= 0; idx -= 1) {
+      const record = invalidationLog[idx];
+      if (record.seq <= startSeq) break;
+      if (entryMatchesInvalidation(pKey, folderBacked, record.changed, record.renamedList)) return true;
+    }
+    return false;
+  }
+
   async function readCached(item) {
-    const { key, hit } = cachedSource(item);
+    const { key, persistentKey, hit } = cachedSource(item);
     if (hit) return hit.source;
     if (sourceInflight.has(key)) return sourceInflight.get(key);
-    const generation = invalidateGeneration;
-    const pending = read(item).then(source => {
-      // 取得中に同じ場所への書き込みが知らされた時は、古いかもしれない結果を覚えない。
-      if (generation === invalidateGeneration) remember(key, item.path, source);
+    const startClearGen = clearGeneration;
+    const startSeq = invalidationSeq;
+    const pending = (async () => {
+      if (persistentKey) {
+        const persisted = await readThumbIdb(persistentKey);
+        if (persisted && !wasInvalidatedSince(item, startClearGen, startSeq)) {
+          remember(key, item, persisted);
+          return persisted;
+        }
+      }
+      const source = await read(item);
+      // 取得中に同じファイル（または親フォルダ改名）への変更があった時だけ結果を捨てる。
+      if (source && !wasInvalidatedSince(item, startClearGen, startSeq)) {
+        remember(key, item, source);
+        if (persistentKey) void writeThumbIdb(persistentKey, source);
+      }
       return source;
-    }).finally(() => { if (sourceInflight.get(key) === pending) sourceInflight.delete(key); });
+    })().finally(() => { if (sourceInflight.get(key) === pending) sourceInflight.delete(key); });
     sourceInflight.set(key, pending);
     return pending;
   }
 
-  function invalidateAndBump(paths) {
-    invalidateGeneration += 1;
-    invalidate(paths);
+  function invalidateAndBump(paths, renamed) {
+    invalidate(paths, renamed);
   }
 
   function request(thumb, item, icon) {
@@ -275077,14 +274610,16 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   if (typeof window.addEventListener === 'function') {
     window.addEventListener('meldex:paths-written', event => {
       const detail = event?.detail || {};
-      const renamed = Array.isArray(detail.renamed) ? detail.renamed.flatMap(pair => [pair?.from, pair?.to]) : [];
-      invalidateAndBump([...(Array.isArray(detail.paths) ? detail.paths : []), ...renamed]);
+      invalidateAndBump(Array.isArray(detail.paths) ? detail.paths : [], detail.renamed);
+    });
+    window.addEventListener('meldex:dropbox-auth-session-changed', event => {
+      if (event?.detail?.connected === false) clear();
     });
   }
 
   window.MeldexFolderDocumentThumbnails = {
     supports, request, invalidate: invalidateAndBump,
-    clear() { invalidateGeneration += 1; clear(); },
+    clear,
     _cacheSize: () => sourceCache.size,
   };
 })();
@@ -281227,7 +280762,8 @@ async function _ensureLocksLoaded(options = {}) {
     }
     if (!_fileLockRefreshTimer) {
       _fileLockRefreshTimer = setInterval(() => {
-        _ensureLocksLoaded({ force: true })
+        if (typeof document !== 'undefined' && document.hidden) return;
+        _ensureLocksLoaded({ force: true, reuseVerified: true })
           .then(() => window.MeldexFileLockBadge?.refreshAll?.())
           .catch(() => {});
       }, 5 * 60 * 1000);
@@ -308405,6 +307941,11 @@ function _scheduleLinkDictionaryRefreshForMutation(path) {
     '/value', '/entity/create', '/entity/rename',
     '/outliner/delete', '/outliner/delete-batch', '/outliner/rename',
   ].includes(pathname)) return;
+  if (typeof document !== 'undefined' && document.hidden) return;
+  if (typeof MeldexDisplayLayers !== 'undefined' && typeof MeldexDisplayLayers?.isEnabled === 'function'
+      && !MeldexDisplayLayers.isEnabled('autoLinks') && !MeldexDisplayLayers.isEnabled('autoRuby')) {
+    return;
+  }
   if (typeof MeldexAutoLink !== 'undefined' && typeof MeldexAutoLink.scheduleReload === 'function') {
     MeldexAutoLink.scheduleReload(3000);
   }
@@ -308426,28 +307967,68 @@ function _gbAppNotifyEntityValuesChanged(path, phase, body) {
 function _gbAppNotifyPathsWritten(path, body, result) {
   try {
     const paths = new Set();
-    const add = value => { if (typeof value === 'string' && value && value.length < 2048) paths.add(value.replace(/\\/g, '/')); };
+    const containerPaths = new Set();
+    const norm = value => typeof value === 'string' && value && value.length < 2048 ? value.replace(/\\/g, '/') : '';
+    const add = value => { const v = norm(value); if (v) paths.add(v); };
+    const addContainer = value => { const v = norm(value); if (v) containerPaths.add(v); };
     const endpoint = String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '');
+    const renamed = [];
+    const addRename = (fromRaw, toRaw) => {
+      const from = norm(fromRaw);
+      const to = norm(toRaw);
+      if (from && to && from !== to) {
+        renamed.push({ from, to });
+        paths.add(from);
+        paths.add(to);
+      } else {
+        if (from) paths.add(from);
+        if (to) paths.add(to);
+      }
+    };
     if (['/pdf-pages/edit-output', '/pdf-pages/ocr/export'].includes(endpoint)) {
       // 別名保存は原本を変更しない。原本を表示する別の面を再読込しない。
       add(result?.destination || result?.path || body?.destination);
     } else {
       const query = new URLSearchParams(String(path || '').split('?')[1] || '');
-      ['path', 'db_path', 'dbPath', 'folder'].forEach(key => add(query.get(key)));
+      add(query.get('path'));
+      ['folder', 'db_path', 'dbPath'].forEach(key => addContainer(query.get(key)));
       if (body && typeof body === 'object') {
-        ['path', 'file_path', 'entry_path', 'folder_path', 'db_path', 'dbPath', 'src', 'dst', 'old_path', 'new_path', 'target', 'dest'].forEach(key => add(body[key]));
+        ['path', 'file_path', 'entry_path', 'src', 'dst', 'old_path', 'new_path'].forEach(key => add(body[key]));
+        ['folder', 'folder_path', 'dest', 'dest_folder', 'db_path', 'dbPath'].forEach(key => addContainer(body[key]));
         if (Array.isArray(body.paths)) body.paths.slice(0, 200).forEach(add);
+        if (Array.isArray(body.items)) {
+          const resRows = Array.isArray(result?.results) ? result.results : [];
+          body.items.slice(0, 200).forEach((item, idx) => {
+            const itemPath = typeof item === 'string' ? item : item?.path;
+            const row = resRows[idx];
+            if (row && row.ok === false) return;
+            const rowNewPath = row?.value?.new_path || row?.new_path || row?.value?.restored_path || '';
+            if (itemPath && rowNewPath) addRename(itemPath, rowNewPath);
+            else add(itemPath);
+          });
+        }
+      }
+      if (result && typeof result === 'object') {
+        add(result.node?.path || result.restored_path || result.restored_to);
       }
     }
     // 名前変更・移動は、応答の新しい場所と組にして知らせる（埋め込みの参照を追従させる）。
-    const renamed = [];
-    const oldPath = body && typeof body === 'object' ? (body.old_path || body.src || '') : '';
+    const oldPath = body && typeof body === 'object' ? (body.old_path || body.src || (endpoint === '/outliner/move' ? body.path : '') || '') : '';
     const newPath = result && typeof result === 'object' ? (result.new_path || result.dst || '') : '';
     if (typeof oldPath === 'string' && typeof newPath === 'string' && oldPath && newPath && oldPath !== newPath) {
-      renamed.push({ from: oldPath, to: newPath }); add(newPath);
+      addRename(oldPath, newPath);
+    } else if (newPath) {
+      add(newPath);
     }
-    if (!paths.size) return;
-    window.dispatchEvent(new CustomEvent('meldex:paths-written', { detail: { api: String(path || '').split('?')[0], paths: [...paths], renamed } }));
+    if (!paths.size && !containerPaths.size && !renamed.length) return;
+    window.dispatchEvent(new CustomEvent('meldex:paths-written', {
+      detail: {
+        api: String(path || '').split('?')[0],
+        paths: [...paths],
+        containerPaths: [...containerPaths],
+        renamed,
+      },
+    }));
   } catch {}
 }
 
@@ -318541,19 +318122,30 @@ async function _exportDictFile(options = {}) {
     applyFilter(container);
   }
 
+  const FOCUS_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
+  let _lastAutoSyncAt = 0;
+
   function _startSync() {
     _migrateLegacyOnce();
     if (global.MeldexStandaloneNative) return;
-    global.addEventListener?.('focus', () => { syncNow(); });
-    global.addEventListener?.('online', () => { syncNow(); });
+    global.addEventListener?.('focus', () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (_lastAutoSyncAt && (Date.now() - _lastAutoSyncAt) < FOCUS_SYNC_COOLDOWN_MS) return;
+      _lastAutoSyncAt = Date.now();
+      syncNow();
+    });
+    global.addEventListener?.('online', () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      _lastAutoSyncAt = Date.now();
+      syncNow();
+    });
     global.addEventListener?.('storage', event => {
       if (event.key === STORAGE_KEY && !_applyingSyncedBindings) {
         _refreshOpenSettings();
         scheduleSyncPush();
       }
     });
-    const periodicSync = global.setInterval?.(() => { syncNow(); }, 60000);
-    periodicSync?.unref?.();
+    _lastAutoSyncAt = Date.now();
     syncNow();
   }
 
@@ -323510,36 +323102,10 @@ if (typeof window !== 'undefined') {
 /* ==============================
    gb-staff-registry-cloud-twin.js: 正本「スタッフ管理シート」のクラウド静的版twin
 
-   ユーザーアカウント一元管理 計画書 Phase 1-4
-   （docs/user-account-unification-plan-2026-07-18.md）
-
-   デスクトップ版のサーバーAPI（meldex_api_staff_registry.py /
-   meldex_staff_registry_service.py）が正本の意味論を持つ。このファイルは
-   同じ5ルート（config GET/PUT・ensure・list・upsert）を、Dropboxブラウザ
-   完結版（サーバー無し）向けに __MeldexPwaDataAccessExtensions ハンドラとして
-   再実装する（gb-production-management.part01.js の
-   _pmInstallCloudHandler と同じ配線パターン）。
-
-   正本シートは通常のフォルダ型シート（フォルダノート + 1スタッフ=1個別.md）
-   であり、gb-data-access-dropbox-expanded.part01.js の _ensureFolderNote が
-   作る「storage: sqlite 集約ストア」方式のsettings-dbとは別物（デスクトップ版と
-   同じVaultを共有する必要があるため）。フォルダノートのfrontmatterはPythonの
-   meldex_frontmatter.write_frontmatter が書くYAMLと相互互換な「行ごとに
-   JSON.stringify した値」形式（JSONはYAML flow styleのサブセット）で書く。
-
-   デスクトップとの既知の差異（設計判断。詳細は同計画書の実装ログ参照）:
-   - デスクトップは複数の「ソースフォルダ」（load_outliner_roots）を横断して
-     正本を自動発見・既定作成できるが、クラウド静的版は1つのDropbox接続 =
-     1つのワークスペースルートしか持たない（gb-production-management.js が
-     制作管理フォルダをワークスペース直下に直接作るのと同じ前提）。そのため
-     自動発見・既定作成はワークスペース直下（相対パス ''）だけを対象にする。
-   - 設定の保存先は editor-config.json ではなく、既存の /ui-config twin
-     （gb-data-access.part01.js の PWA_UI_CONFIG_KEY）と同じ localStorage
-     キーを使う（計画書§5.1）。/ui-config 自体のGET/PUTはオブジェクト全体を
-     置き換えるため、ここでは同じキーを読み書きしつつ staff_registry
-     サブキーだけをマージする（他のUI設定を巻き戻さない）。
-   - YAML-lite フロントマターの読み書きと書き込み権限エラー判定は
-     gb-cloud-frontmatter-lite.js（共有ヘルパー、2026-07-20にproduction-management側と統合）へ委譲する。
+   M-038 管理系 .md 専用形式化 + 単一ストア統合:
+   - シート定義は <root>/_meldex_sheet.json (storage: "sqlite", cloud_storage: "sheet-store-v1", meldex_registry: "staff-v1")
+   - 行データは <root>/_meldex_sheet.cloud.json (kind: "meldex-cloud-sheet-store-v1") に集約保存し、個別 <name>.md を生成しない
+   - provider 単位のメモリキャッシュ (rev / TTL 付き) と起動時自己登録 (/staff-registry/upsert fill_only) のセッション内重複スキップを備え、ファイル移動中の不要な通信をゼロにする
    ============================== */
 (function () {
   'use strict';
@@ -323561,11 +323127,14 @@ if (typeof window !== 'undefined') {
     _safeWriteJson,
   } = internals;
 
-  // gb-data-access.part01.js の PWA_UI_CONFIG_KEY と同じ値（internals経由では
-  // 未公開の定数のためここで複製する。値を変更する場合は両方同時に直すこと）。
   const UI_CONFIG_KEY = 'meldex-cloud-ui-config';
   const CONFIG_SUBKEY = 'staff_registry';
   const STAFF_STATUS = '採用';
+  const SHEET_SCHEMA_FILE = '_meldex_sheet.json';
+  const SHEET_CLOUD_STORE_FILE = '_meldex_sheet.cloud.json';
+  const SHEET_CLOUD_STORE_KIND = 'meldex-cloud-sheet-store-v1';
+  const SRT_CACHE_TTL_MS = 60_000;
+  const SRT_DISCOVERY_SCAN_LIMIT = 8000;
 
   function _schema() {
     return window.MeldexStaffRegistrySchema;
@@ -323575,21 +323144,72 @@ if (typeof window !== 'undefined') {
     return new Date().toISOString();
   }
 
-  // ============================================================
-  // YAML-lite フロントマター読み書き・権限エラー判定は
-  // gb-cloud-frontmatter-lite.js（共有ヘルパー）へ委譲
-  // ============================================================
-
   const {
     isNotFoundError: _srtIsNotFoundError,
     isWriteAccessError: _srtIsWriteAccessError,
-    frontmatterText: _srtFrontmatterText,
     readFrontmatter: _srtReadFrontmatter,
     writeFrontmatter: _srtWriteFrontmatter,
   } = window.MeldexCloudFrontmatterLite;
 
   // ============================================================
-  // パス・エントリの下請け
+  // Provider 単位のインメモリキャッシュ（rev / TTL + セッション自己登録スキップ）
+  // ============================================================
+
+  const _srtProviderCache = new WeakMap();
+
+  function _srtGetProviderBucket(provider) {
+    if (!provider || typeof provider !== 'object') {
+      return { roots: new Map(), sessionUpserts: new Map(), discoveredRoot: null, discoveredAt: 0 };
+    }
+    let bucket = _srtProviderCache.get(provider);
+    if (!bucket) {
+      bucket = { roots: new Map(), sessionUpserts: new Map(), discoveredRoot: null, discoveredAt: 0 };
+      _srtProviderCache.set(provider, bucket);
+    }
+    return bucket;
+  }
+
+  function _srtGetRootCache(provider, root) {
+    const bucket = _srtGetProviderBucket(provider);
+    const key = _normalizeFolderPath(root);
+    let entry = bucket.roots.get(key);
+    if (!entry) {
+      entry = {
+        rootEnsuredAt: 0,
+        sheetRevision: null,
+        storeRevision: null,
+        storeSnapshot: null,
+        storeData: null,
+        staffResult: null,
+        cachedAt: 0,
+      };
+      bucket.roots.set(key, entry);
+    }
+    return entry;
+  }
+
+  function _srtInvalidateRootCache(provider, root) {
+    const bucket = _srtGetProviderBucket(provider);
+    if (root == null) {
+      bucket.roots.clear();
+      bucket.sessionUpserts.clear();
+      bucket.discoveredRoot = null;
+      bucket.discoveredAt = 0;
+      return;
+    }
+    const key = _normalizeFolderPath(root);
+    bucket.roots.delete(key);
+    for (const sessionKey of [...bucket.sessionUpserts.keys()]) {
+      if (sessionKey.startsWith(key + '::')) bucket.sessionUpserts.delete(sessionKey);
+    }
+  }
+
+  function _srtInvalidateAllConfigCaches(provider) {
+    if (provider) _srtInvalidateRootCache(provider, null);
+  }
+
+  // ============================================================
+  // パス・エントリ・JSON条件付き読み書きの下請け
   // ============================================================
 
   function _srtSafeName(value) {
@@ -323633,12 +323253,189 @@ if (typeof window !== 'undefined') {
     return (await _srtEntryKind(provider, path)) === 'directory';
   }
 
-  async function _srtEntryFiles(provider, root) {
-    const rootBase = _basename(root);
-    const entries = await _srtDirectoryEntries(provider, root);
-    return entries
-      .filter(e => e?.handle?.kind === 'file' && e.name.endsWith('.md') && e.name !== rootBase + '.md' && !e.name.startsWith('_'))
-      .map(e => ({ name: e.name, path: _joinPath(root, e.name), stem: e.name.replace(/\.md$/i, '') }));
+  function _srtSheetSchemaPath(root) {
+    return _joinPath(_normalizeFolderPath(root), SHEET_SCHEMA_FILE);
+  }
+
+  function _srtSheetStorePath(root) {
+    return _joinPath(_normalizeFolderPath(root), SHEET_CLOUD_STORE_FILE);
+  }
+
+  async function _srtReadJsonSnapshot(provider, path) {
+    try {
+      if (typeof provider?.readBytesSnapshot === 'function') {
+        const snap = await provider.readBytesSnapshot(path);
+        const rawBytes = snap?.bytes instanceof Uint8Array ? snap.bytes : new Uint8Array(snap?.bytes || []);
+        const sourceText = new TextDecoder('utf-8').decode(rawBytes).replace(/^\uFEFF/, '');
+        const parsed = sourceText.trim() ? JSON.parse(sourceText) : null;
+        return { exists: true, data: parsed, revision: snap?.revision ?? null, sourceText };
+      }
+      if (typeof provider?.readText === 'function') {
+        const sourceText = String(await provider.readText(path) || '').replace(/^\uFEFF/, '');
+        const parsed = sourceText.trim() ? JSON.parse(sourceText) : null;
+        return { exists: true, data: parsed, revision: null, sourceText };
+      }
+      if (typeof provider?.readJson === 'function') {
+        const parsed = await provider.readJson(path);
+        return { exists: parsed != null, data: parsed, revision: null, sourceText: parsed ? JSON.stringify(parsed) : '' };
+      }
+      return { exists: false, data: null, revision: null, sourceText: '' };
+    } catch (error) {
+      if (_srtIsNotFoundError(error)) {
+        return { exists: false, data: null, revision: null, sourceText: '' };
+      }
+      throw error;
+    }
+  }
+
+  async function _srtWriteJsonConditional(provider, path, data, loadedSnapshot) {
+    const sourceText = JSON.stringify(data, null, 2) + '\n';
+    if (typeof provider?.uploadBytesConditional === 'function') {
+      const bytes = new TextEncoder().encode(sourceText);
+      const expected = loadedSnapshot?.exists ? loadedSnapshot.revision : null;
+      const saved = await provider.uploadBytesConditional(path, bytes, expected);
+      return { exists: true, data, revision: saved?.revision ?? null, sourceText };
+    }
+    if (typeof provider?.writeText === 'function') {
+      await provider.writeText(path, sourceText);
+      return { exists: true, data, revision: null, sourceText };
+    }
+    if (typeof provider?.writeJson === 'function') {
+      await provider.writeJson(path, data);
+      return { exists: true, data, revision: null, sourceText };
+    }
+    throw new Error('書き込み手段がありません');
+  }
+
+  function _srtEmptyStore(root) {
+    const now = _nowIso();
+    return {
+      kind: SHEET_CLOUD_STORE_KIND,
+      schema_version: 1,
+      db_path: _normalizeFolderPath(root),
+      created: now,
+      modified: now,
+      rows: {},
+    };
+  }
+
+  function _srtNormalizeStore(raw, root) {
+    const normalizedRoot = _normalizeFolderPath(root);
+    const base = _srtEmptyStore(normalizedRoot);
+    const store = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const out = {
+      ...base,
+      ...store,
+      kind: SHEET_CLOUD_STORE_KIND,
+      schema_version: Number(store.schema_version || 1) || 1,
+      db_path: normalizedRoot,
+      rows: {},
+    };
+    const rawRows = store.rows && typeof store.rows === 'object' && !Array.isArray(store.rows) ? store.rows : {};
+    Object.entries(rawRows).forEach(([key, row]) => {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) return;
+      const rawName = _basename(String(row.file_name || row.path || key || '').trim());
+      if (!rawName) return;
+      const fileName = /\.md$/i.test(rawName) ? rawName : `${rawName}.md`;
+      if (row.deleted) {
+        out.rows[fileName] = {
+          file_name: fileName,
+          deleted: true,
+          deletedAt: String(row.deletedAt || row.updated || ''),
+          updated: String(row.deletedAt || row.updated || ''),
+        };
+        return;
+      }
+      const fm = row.frontmatter && typeof row.frontmatter === 'object' && !Array.isArray(row.frontmatter)
+        ? structuredClone(row.frontmatter)
+        : {};
+      if (!fm.type) fm.type = 'settings-entry';
+      if (!fm.properties || typeof fm.properties !== 'object' || Array.isArray(fm.properties)) fm.properties = {};
+      const stem = fileName.replace(/\.md$/i, '');
+      out.rows[fileName] = {
+        file_name: fileName,
+        name: String(row.name || stem),
+        path: _joinPath(normalizedRoot, fileName),
+        frontmatter: fm,
+        body: String(row.body || ''),
+        updated: String(row.updated || ''),
+      };
+    });
+    return out;
+  }
+
+  async function _srtLoadStoreWithLegacyFallback(provider, root, options = {}) {
+    const forceFresh = !!options.forceFresh;
+    const normalizedRoot = _normalizeFolderPath(root);
+    const cache = _srtGetRootCache(provider, normalizedRoot);
+    const now = Date.now();
+    if (!forceFresh && cache.storeData && (now - cache.cachedAt) < SRT_CACHE_TTL_MS) {
+      return { store: cache.storeData, snapshot: cache.storeSnapshot, fromCache: true };
+    }
+    const storePath = _srtSheetStorePath(normalizedRoot);
+    const snap = await _srtReadJsonSnapshot(provider, storePath);
+    if (snap.exists && snap.data && typeof snap.data === 'object') {
+      if (!forceFresh && cache.storeData && snap.revision != null && snap.revision === cache.storeRevision
+          && snap.sourceText === cache.storeSnapshot?.sourceText) {
+        cache.cachedAt = now;
+        cache.storeSnapshot = snap;
+        return { store: cache.storeData, snapshot: snap, fromCache: true };
+      }
+      const store = _srtNormalizeStore(snap.data, normalizedRoot);
+      if (forceFresh) {
+        const entries = await _srtDirectoryEntries(provider, normalizedRoot);
+        const mdEntries = entries.filter(e => e?.handle?.kind === 'file' && e.name.endsWith('.md') && !e.name.startsWith('_'));
+        for (const item of mdEntries) {
+          if (store.rows[item.name]) continue;
+          const entryPath = _joinPath(normalizedRoot, item.name);
+          let parsed;
+          try { parsed = await _srtReadFrontmatter(provider, entryPath); } catch { continue; }
+          if (!parsed?.frontmatter || typeof parsed.frontmatter !== 'object') continue;
+          if (parsed.frontmatter.type && parsed.frontmatter.type !== 'settings-entry') continue;
+          const stem = item.name.replace(/\.md$/i, '');
+          store.rows[item.name] = {
+            file_name: item.name,
+            name: stem,
+            path: entryPath,
+            frontmatter: structuredClone(parsed.frontmatter),
+            body: String(parsed.body || ''),
+            updated: String(parsed.frontmatter.modified || ''),
+          };
+        }
+      }
+      cache.storeData = store;
+      cache.storeRevision = snap.revision;
+      cache.storeSnapshot = snap;
+      cache.staffResult = _srtBuildStaffResultFromStore(store);
+      cache.cachedAt = now;
+      return { store, snapshot: snap, fromCache: false };
+    }
+    const store = _srtEmptyStore(normalizedRoot);
+    // ストア未作成時のみ、万一フォルダ内に旧 .md 行が残っていれば読み取り合流する（新規 .md は作らない）
+    const entries = await _srtDirectoryEntries(provider, normalizedRoot);
+    const mdEntries = entries.filter(e => e?.handle?.kind === 'file' && e.name.endsWith('.md') && !e.name.startsWith('_'));
+    for (const item of mdEntries) {
+      const entryPath = _joinPath(normalizedRoot, item.name);
+      let parsed;
+      try { parsed = await _srtReadFrontmatter(provider, entryPath); } catch { continue; }
+      if (!parsed?.frontmatter || typeof parsed.frontmatter !== 'object') continue;
+      if (parsed.frontmatter.type && parsed.frontmatter.type !== 'settings-entry') continue;
+      const stem = item.name.replace(/\.md$/i, '');
+      store.rows[item.name] = {
+        file_name: item.name,
+        name: stem,
+        path: entryPath,
+        frontmatter: structuredClone(parsed.frontmatter),
+        body: String(parsed.body || ''),
+        updated: String(parsed.frontmatter.modified || ''),
+      };
+    }
+    cache.storeData = store;
+    cache.storeRevision = null;
+    cache.storeSnapshot = snap;
+    cache.staffResult = _srtBuildStaffResultFromStore(store);
+    cache.cachedAt = now;
+    return { store, snapshot: snap, fromCache: false };
   }
 
   // ============================================================
@@ -323674,20 +323471,7 @@ if (typeof window !== 'undefined') {
 
   // ============================================================
   // 正本の場所解決（自己修復・自動発見・無ダイアログ既定作成）
-  //
-  // meldex_staff_registry_service.ensure_or_discover_registry_root と同じ
-  // 優先順位・同じ安全設計（設定済みパスは実在確認してから信用する→全階層を
-  // マーカーで再発見→再発見できなければ従来どおり設定済みパスへ新規作成→
-  // 未設定なら既定パス作成）。設定済みパスが移動・改名で実在しなくなっていた
-  // 場合にそのパスを信用しないのがインポート・機能生成ファイル保護計画
-  // Phase 1の本体（旧パスへ空フォルダを再生成する「最高リスク」経路の解消。
-  // クラウド静的版はワークスペースルートが1つしか無いため「複数ソースフォルダを
-  // 横断」する部分だけ単純化する。全階層を辿る部分はデスクトップ版と揃える）。
   // ============================================================
-
-  // meldex_staff_registry_service._discover_existing_registry と同じ安全上限
-  // （巨大なワークスペースで走査が終わらなくなることを防ぐ）。
-  const SRT_DISCOVERY_SCAN_LIMIT = 8000;
 
   async function _srtDiscoverExistingRootUnder(provider, schema, dir, state) {
     if (state.checked > SRT_DISCOVERY_SCAN_LIMIT) return null;
@@ -323695,14 +323479,11 @@ if (typeof window !== 'undefined') {
     for (const entry of entries) {
       if (entry?.handle?.kind !== 'directory') continue;
       const name = String(entry.name || '');
-      // 内部管理フォルダ（_trash, _chat, .meldex等）は正本の置き場所になり
-      // 得ないため、無駄な走査を避けるためにスキップする（デスクトップ版の
-      // rglobは全走査するが、意味のある候補だけに絞る安全側の簡略化）。
       if (!name || name.startsWith('.') || name.startsWith('_')) continue;
       const folderPath = dir ? _joinPath(dir, name) : name;
       state.checked += 1;
       if (state.checked > SRT_DISCOVERY_SCAN_LIMIT) return null;
-      const note = _joinPath(folderPath, name + '.md');
+      const note = _srtSheetSchemaPath(folderPath);
       if (await _srtPathExists(provider, note)) {
         let parsed = null;
         try { parsed = await _srtReadFrontmatter(provider, note); } catch { parsed = null; }
@@ -323715,29 +323496,35 @@ if (typeof window !== 'undefined') {
     return null;
   }
 
-  async function _srtDiscoverExistingRoot(provider) {
-    return _srtDiscoverExistingRootUnder(provider, _schema(), '', { checked: 0 });
+  async function _srtDiscoverExistingRoot(provider, options = {}) {
+    const bucket = _srtGetProviderBucket(provider);
+    if (!options.forceFresh && bucket.discoveredRoot && (Date.now() - bucket.discoveredAt) < SRT_CACHE_TTL_MS) {
+      return bucket.discoveredRoot;
+    }
+    const found = await _srtDiscoverExistingRootUnder(provider, _schema(), '', { checked: 0 });
+    if (found) {
+      bucket.discoveredRoot = found;
+      bucket.discoveredAt = Date.now();
+    }
+    return found;
   }
 
   async function _srtEnsureOrDiscoverRoot(provider) {
     const configured = _normalizeFolderPath(_srtGetConfig().path || '');
-    if (configured && await _srtIsDirectory(provider, configured)) {
-      await _srtEnsureRegistrySheet(provider, configured);
-      return configured;
+    if (configured) {
+      if (await _srtIsDirectory(provider, configured)) {
+        await _srtEnsureRegistrySheet(provider, configured);
+        return configured;
+      }
     }
-    const discovered = await _srtDiscoverExistingRoot(provider);
+    const discovered = await _srtDiscoverExistingRoot(provider, { forceFresh: Boolean(configured) });
     if (discovered) {
+      _srtInvalidateAllConfigCaches(provider);
       _srtSetConfig(discovered);
       await _srtEnsureRegistrySheet(provider, discovered);
       return discovered;
     }
     if (configured) {
-      // 設定済みパスは存在しないが再発見もできなかった。初回セットアップ
-      // （一度も作られていない設定パス）と外部で完全に失われたケースを区別する
-      // 手段が無いため、meldex_staff_registry_service.ensure_or_discover_registry_root
-      // と同じ判断で、従来どおり設定済みパスへ新規作成する（既存の挙動・テストを
-      // 壊さない）。Phase 1の移動追従フックが効いている環境では、この分岐へ
-      // 実際に到達するケース自体が減る。
       await _srtEnsureRegistrySheet(provider, configured);
       return configured;
     }
@@ -323749,7 +323536,7 @@ if (typeof window !== 'undefined') {
   }
 
   // ============================================================
-  // フォルダノートの自己修復（meldex_staff_registry_service.ensure_registry_sheet）
+  // シート定義JSON（_meldex_sheet.json）の自己修復
   // ============================================================
 
   function _srtSameSpec(a, b) {
@@ -323759,14 +323546,22 @@ if (typeof window !== 'undefined') {
     try { return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b)); } catch { return a === b; }
   }
 
-  async function _srtEnsureRegistrySheet(provider, root) {
+  async function _srtEnsureRegistrySheet(provider, root, options = {}) {
+    const normalizedRoot = _normalizeFolderPath(root);
+    const cache = _srtGetRootCache(provider, normalizedRoot);
+    if (!options.forceFresh && cache.rootEnsuredAt && (Date.now() - cache.rootEnsuredAt) < SRT_CACHE_TTL_MS) {
+      return;
+    }
     const schema = _schema();
-    await _directoryHandle(provider, root, true);
-    const note = _joinPath(root, _basename(root) + '.md');
+    await _directoryHandle(provider, normalizedRoot, true);
+    const note = _srtSheetSchemaPath(normalizedRoot);
     const parsed = await _srtReadFrontmatter(provider, note);
     const frontmatter = { ...(parsed.frontmatter || {}) };
+    frontmatter.fileType = 'meldex-sheet-schema';
     frontmatter.type = 'settings-db';
     if (!frontmatter.schema_version) frontmatter.schema_version = 1;
+    frontmatter.storage = 'sqlite';
+    frontmatter.cloud_storage = 'sheet-store-v1';
     frontmatter[schema.REGISTRY_MARKER_KEY] = schema.REGISTRY_MARKER_VALUE;
     const propTypes = { ...(frontmatter.property_types || {}) };
     Object.entries(schema.REQUIRED_PROPERTY_TYPES).forEach(([name, spec]) => {
@@ -323777,12 +323572,14 @@ if (typeof window !== 'undefined') {
     if (!viewConfig || typeof viewConfig !== 'object' || !Array.isArray(viewConfig.savedViews) || !viewConfig.savedViews.length) {
       frontmatter.view_config = { savedViews: [{ name: 'テーブル', viewMode: 'pivot' }], currentViewIdx: 0 };
     }
-    if (_srtSameSpec(frontmatter, parsed.frontmatter || {})) return;
-    await _srtWriteFrontmatter(provider, note, frontmatter, parsed.body || `# ${_basename(root)}\n\n`, parsed);
+    if (!parsed.exists || !_srtSameSpec(frontmatter, parsed.frontmatter || {})) {
+      await _srtWriteFrontmatter(provider, note, frontmatter, parsed.body || `# ${_basename(normalizedRoot)}\n\n`, parsed);
+    }
+    cache.rootEnsuredAt = Date.now();
   }
 
   // ============================================================
-  // スタッフ行の読み書き（meldex_staff_registry_service の対応関数と同型）
+  // スタッフ行の読み書き（単一シートストア _meldex_sheet.cloud.json 方式）
   // ============================================================
 
   function _srtPropValue(frontmatter, propName) {
@@ -323823,47 +323620,60 @@ if (typeof window !== 'undefined') {
     };
   }
 
-  async function _srtLoadStaff(provider, root) {
-    const schema = _schema();
+  function _srtLiveRows(store) {
+    return Object.values(store?.rows || {})
+      .filter(row => row && typeof row === 'object' && !row.deleted)
+      .sort((a, b) => String(a.file_name || '').localeCompare(String(b.file_name || ''), 'ja'));
+  }
+
+  function _srtBuildStaffResultFromStore(store) {
     const rows = [];
     const duplicates = [];
     const seen = new Map();
-    for (const file of await _srtEntryFiles(provider, root)) {
-      let parsed;
-      try { parsed = await _srtReadFrontmatter(provider, file.path); } catch { continue; }
-      const row = _srtRowFromFrontmatter(file.stem, parsed.frontmatter);
+    for (const item of _srtLiveRows(store)) {
+      const stem = String(item.name || String(item.file_name || '').replace(/\.md$/i, ''));
+      const row = _srtRowFromFrontmatter(stem, item.frontmatter);
       const user = String(row.user || '').trim();
       if (!user) continue;
-      if (seen.has(user)) duplicates.push({ user, entries: [seen.get(user), file.stem] });
-      else seen.set(user, file.stem);
+      if (seen.has(user)) duplicates.push({ user, entries: [seen.get(user), stem] });
+      else seen.set(user, stem);
       rows.push(row);
     }
     return { staff: rows, duplicates };
   }
 
-  async function _srtFindStaffPathByUser(provider, root, user) {
+  async function _srtLoadStaff(provider, root) {
+    const normalizedRoot = _normalizeFolderPath(root);
+    const cache = _srtGetRootCache(provider, normalizedRoot);
+    if (cache.staffResult && (Date.now() - cache.cachedAt) < SRT_CACHE_TTL_MS) {
+      return structuredClone(cache.staffResult);
+    }
+    const { store } = await _srtLoadStoreWithLegacyFallback(provider, normalizedRoot);
+    const result = _srtBuildStaffResultFromStore(store);
+    cache.staffResult = result;
+    cache.cachedAt = Date.now();
+    return structuredClone(result);
+  }
+
+  function _srtFindRecordByUser(store, user) {
     const wanted = String(user || '').trim();
     if (!wanted) return null;
     const schema = _schema();
-    for (const file of await _srtEntryFiles(provider, root)) {
-      let parsed;
-      try { parsed = await _srtReadFrontmatter(provider, file.path); } catch { continue; }
-      if (_srtPropValue(parsed.frontmatter, schema.USER_KEY_PROPERTY) === wanted) return file.path;
+    for (const item of _srtLiveRows(store)) {
+      if (_srtPropValue(item.frontmatter, schema.USER_KEY_PROPERTY) === wanted) return item;
     }
     return null;
   }
 
-  async function _srtEnsureUniqueUser(provider, root, user, excludePath) {
+  function _srtEnsureUniqueUserInStore(store, user, excludeFileName) {
     const identity = String(user || '').trim();
     if (!identity) return;
     const schema = _schema();
-    const excluded = excludePath ? _normalizeFolderPath(excludePath) : null;
-    for (const file of await _srtEntryFiles(provider, root)) {
-      if (excluded && _normalizeFolderPath(file.path) === excluded) continue;
-      let parsed;
-      try { parsed = await _srtReadFrontmatter(provider, file.path); } catch { continue; }
-      if (_srtPropValue(parsed.frontmatter, schema.USER_KEY_PROPERTY) === identity) {
-        const error = new Error(`ユーザー「${identity}」は「${file.stem}」に設定済みです`);
+    for (const item of _srtLiveRows(store)) {
+      if (excludeFileName && item.file_name === excludeFileName) continue;
+      if (_srtPropValue(item.frontmatter, schema.USER_KEY_PROPERTY) === identity) {
+        const stem = String(item.name || item.file_name.replace(/\.md$/i, ''));
+        const error = new Error(`ユーザー「${identity}」は「${stem}」に設定済みです`);
         error.status = 409;
         error.code = 'staff_registry_duplicate_user';
         throw error;
@@ -323871,29 +323681,26 @@ if (typeof window !== 'undefined') {
     }
   }
 
-  async function _srtFindUnlinkedEntryByDisplay(provider, root, displayName) {
+  function _srtFindUnlinkedRecordByDisplay(store, displayName) {
     const wanted = String(displayName || '').trim();
     if (!wanted) return null;
     const schema = _schema();
-    for (const file of await _srtEntryFiles(provider, root)) {
-      let parsed;
-      try { parsed = await _srtReadFrontmatter(provider, file.path); } catch { continue; }
-      if (_srtPropValue(parsed.frontmatter, schema.USER_KEY_PROPERTY)) continue;
-      if (_srtPropValue(parsed.frontmatter, schema.DISPLAY_NAME_PROPERTY) === wanted || file.stem === wanted) return file.path;
+    for (const item of _srtLiveRows(store)) {
+      if (_srtPropValue(item.frontmatter, schema.USER_KEY_PROPERTY)) continue;
+      const stem = String(item.name || item.file_name.replace(/\.md$/i, ''));
+      if (_srtPropValue(item.frontmatter, schema.DISPLAY_NAME_PROPERTY) === wanted || stem === wanted) return item;
     }
     return null;
   }
 
-  async function _srtFindEntryByUserId(provider, root, userId) {
+  function _srtFindRecordByUserId(store, userId) {
     const wanted = String(userId || '').trim();
     if (!wanted) return null;
     const schema = _schema();
-    for (const file of await _srtEntryFiles(provider, root)) {
-      let parsed;
-      try { parsed = await _srtReadFrontmatter(provider, file.path); } catch { continue; }
-      const meta = parsed.frontmatter?.[schema.USER_META_KEY];
-      const identity = String((meta && typeof meta === 'object' ? meta.id : '') || parsed.frontmatter?.id || '').trim();
-      if (identity === wanted) return file.path;
+    for (const item of _srtLiveRows(store)) {
+      const meta = item.frontmatter?.[schema.USER_META_KEY];
+      const identity = String((meta && typeof meta === 'object' ? meta.id : '') || item.frontmatter?.id || '').trim();
+      if (identity === wanted) return item;
     }
     return null;
   }
@@ -323902,7 +323709,16 @@ if (typeof window !== 'undefined') {
     return { value: String(value), status: STAFF_STATUS, note: '', created: _nowIso() };
   }
 
+  function _srtSessionUpsertKey(root, payload) {
+    const canonical = Object.keys(payload || {}).sort().reduce((acc, key) => {
+      acc[key] = payload[key];
+      return acc;
+    }, {});
+    return `${_normalizeFolderPath(root)}::${JSON.stringify(canonical)}`;
+  }
+
   async function _srtUpsertStaff(provider, root, entry, fillOnly) {
+    const normalizedRoot = _normalizeFolderPath(root);
     const schema = _schema();
     const payload = entry || {};
     const user = String(payload.user || '').trim();
@@ -323920,13 +323736,27 @@ if (typeof window !== 'undefined') {
       error.status = 400;
       throw error;
     }
-    await _srtEnsureRegistrySheet(provider, root);
 
-    let existingPath = await _srtFindEntryByUserId(provider, root, requestedUserId);
+    const bucket = _srtGetProviderBucket(provider);
+    const sessionKey = fillOnly ? _srtSessionUpsertKey(normalizedRoot, payload) : '';
+    if (fillOnly && sessionKey && bucket.sessionUpserts.has(sessionKey)) {
+      return structuredClone(bucket.sessionUpserts.get(sessionKey));
+    }
+
+    await _srtEnsureRegistrySheet(provider, normalizedRoot, { forceFresh: !fillOnly });
+
+    // fillOnly はキャッシュがあれば通信0回で判定し、明示更新（!fillOnly）は最新スナップショットを読む
+    const { store: loadedStore, snapshot: loadedSnapshot } = await _srtLoadStoreWithLegacyFallback(
+      provider,
+      normalizedRoot,
+      { forceFresh: !fillOnly }
+    );
+    const store = structuredClone(loadedStore);
+
+    let existingRecord = _srtFindRecordByUserId(store, requestedUserId);
     const prospectiveType = requestedUserType || (user ? 'account' : 'virtual');
-    if (existingPath && requestedUserType) {
-      const parsed = await _srtReadFrontmatter(provider, existingPath);
-      const existingRow = _srtRowFromFrontmatter(_basename(existingPath).replace(/\.md$/i, ''), parsed.frontmatter);
+    if (existingRecord && requestedUserType) {
+      const existingRow = _srtRowFromFrontmatter(existingRecord.name, existingRecord.frontmatter);
       if (existingRow.user_type !== requestedUserType) {
         const error = new Error('既存ユーザーの種別は変更できません');
         error.status = 409;
@@ -323934,11 +323764,10 @@ if (typeof window !== 'undefined') {
       }
     }
     const lookupUser = user || (prospectiveType === 'virtual' ? rawDisplay : '');
-    if (!existingPath && lookupUser) {
-      existingPath = await _srtFindStaffPathByUser(provider, root, lookupUser);
-      if (existingPath && requestedUserType) {
-        const parsed = await _srtReadFrontmatter(provider, existingPath);
-        const existingRow = _srtRowFromFrontmatter(_basename(existingPath).replace(/\.md$/i, ''), parsed.frontmatter);
+    if (!existingRecord && lookupUser) {
+      existingRecord = _srtFindRecordByUser(store, lookupUser);
+      if (existingRecord && requestedUserType) {
+        const existingRow = _srtRowFromFrontmatter(existingRecord.name, existingRecord.frontmatter);
         if (existingRow.user_type !== requestedUserType) {
           const error = new Error(`同じ名前の${existingRow.user_type === 'account' ? 'アカウント' : '仮ユーザー'}が既にあります`);
           error.status = 409;
@@ -323946,43 +323775,40 @@ if (typeof window !== 'undefined') {
         }
       }
       try {
-        await _srtEnsureUniqueUser(provider, root, lookupUser, existingPath);
+        _srtEnsureUniqueUserInStore(store, lookupUser, existingRecord?.file_name || '');
       } catch (error) {
-        // 起動時の空欄補完では、重複した既存行から更新対象を選ばない。
-        // 既存データを保全し、重複は一覧の警告と手動編集時の拒否で扱う。
-        if (!fillOnly || !existingPath || error.code !== 'staff_registry_duplicate_user') throw error;
-        const parsed = await _srtReadFrontmatter(provider, existingPath);
-        return { ..._srtRowFromFrontmatter(_basename(existingPath).replace(/\.md$/i, ''), parsed.frontmatter), path: existingPath };
+        if (!fillOnly || !existingRecord || error.code !== 'staff_registry_duplicate_user') throw error;
+        const dupRow = { ..._srtRowFromFrontmatter(existingRecord.name, existingRecord.frontmatter), path: existingRecord.path };
+        if (sessionKey) bucket.sessionUpserts.set(sessionKey, structuredClone(dupRow));
+        return dupRow;
       }
     }
-    if (!existingPath && prospectiveType === 'virtual') {
-      existingPath = await _srtFindUnlinkedEntryByDisplay(provider, root, rawDisplay);
+    if (!existingRecord && prospectiveType === 'virtual') {
+      existingRecord = _srtFindUnlinkedRecordByDisplay(store, rawDisplay);
     }
 
     const displayName = rawDisplay || user;
     let currentFrontmatter = {};
     let currentBody = '';
-    let loadedSnapshot = { exists: false, revision: null, sourceText: '' };
-    let path = existingPath;
-    if (existingPath) {
-      const parsed = await _srtReadFrontmatter(provider, existingPath);
-      loadedSnapshot = parsed;
-      currentFrontmatter = parsed.frontmatter || {};
-      currentBody = parsed.body || '';
+    let fileName = '';
+    if (existingRecord) {
+      fileName = existingRecord.file_name;
+      currentFrontmatter = structuredClone(existingRecord.frontmatter || {});
+      currentBody = String(existingRecord.body || '');
     } else {
       const safeName = _srtSafeName(displayName);
-      path = _joinPath(root, safeName + '.md');
+      fileName = `${safeName}.md`;
       let suffix = 2;
-      while (await _srtPathExists(provider, path)) {
-        path = _joinPath(root, `${safeName}_${suffix}.md`);
+      while (store.rows[fileName] && !store.rows[fileName].deleted) {
+        fileName = `${safeName}_${suffix}.md`;
         suffix += 1;
       }
     }
 
-    const frontmatter = { ...currentFrontmatter };
+    const frontmatter = structuredClone(currentFrontmatter);
     if (!frontmatter.type) frontmatter.type = 'settings-entry';
     if (!frontmatter.id) frontmatter.id = 'ent_' + _srtRandomHex(10);
-    frontmatter.category = _basename(root);
+    frontmatter.category = _basename(normalizedRoot);
     const currentMeta = frontmatter[schema.USER_META_KEY] && typeof frontmatter[schema.USER_META_KEY] === 'object'
       ? frontmatter[schema.USER_META_KEY] : {};
     const currentType = String(currentMeta.type || '');
@@ -323992,7 +323818,7 @@ if (typeof window !== 'undefined') {
       : [...new Set((Array.isArray(currentMeta.workspace_ids) ? currentMeta.workspace_ids : []).map(value => String(value || '').trim()).filter(Boolean))];
     frontmatter[schema.USER_META_KEY] = {
       schema_version: Number(schema.USER_META_SCHEMA_VERSION || 1),
-      id: requestedUserId || String(currentMeta.id || '').trim() || (existingPath ? String(frontmatter.id || '').trim() : '') || ('usr_' + _srtRandomHex(12)),
+      id: requestedUserId || String(currentMeta.id || '').trim() || (existingRecord ? String(frontmatter.id || '').trim() : '') || ('usr_' + _srtRandomHex(12)),
       type: userType,
       workspace_ids: workspaceIds,
     };
@@ -324018,12 +323844,40 @@ if (typeof window !== 'undefined') {
     setIfAllowed('備考', payload.note);
 
     frontmatter.properties = properties;
-    if (!existingPath || !_srtSameSpec(frontmatter, currentFrontmatter)) {
-      frontmatter.modified = _nowIso();
-      await _srtWriteFrontmatter(provider, path, frontmatter, currentBody, loadedSnapshot);
+    const stem = fileName.replace(/\.md$/i, '');
+    const logicalPath = _joinPath(normalizedRoot, fileName);
+
+    if (!existingRecord || !_srtSameSpec(frontmatter, currentFrontmatter)) {
+      const now = _nowIso();
+      frontmatter.modified = now;
+      store.modified = now;
+      store.rows[fileName] = {
+        file_name: fileName,
+        name: stem,
+        path: logicalPath,
+        frontmatter,
+        body: currentBody,
+        updated: now,
+      };
+      try {
+        const savedSnap = await _srtWriteJsonConditional(provider, _srtSheetStorePath(normalizedRoot), store, loadedSnapshot);
+        const cache = _srtGetRootCache(provider, normalizedRoot);
+        cache.storeData = store;
+        cache.storeRevision = savedSnap.revision;
+        cache.storeSnapshot = savedSnap;
+        cache.staffResult = _srtBuildStaffResultFromStore(store);
+        cache.cachedAt = Date.now();
+      } catch (error) {
+        _srtInvalidateRootCache(provider, normalizedRoot);
+        throw error;
+      }
     }
-    const row = _srtRowFromFrontmatter(_basename(path).replace(/\.md$/i, ''), frontmatter);
-    row.path = path;
+
+    const row = _srtRowFromFrontmatter(stem, frontmatter);
+    row.path = logicalPath;
+    if (sessionKey) {
+      bucket.sessionUpserts.set(sessionKey, structuredClone(row));
+    }
     return row;
   }
 
@@ -324042,16 +323896,19 @@ if (typeof window !== 'undefined') {
     const provider = await _requirePwaProvider('readwrite');
     const normalized = _normalizeFolderPath(path);
     if (await _srtIsDirectory(provider, normalized)) {
-      const note = _joinPath(normalized, _basename(normalized) + '.md');
-      if (await _srtPathExists(provider, note)) {
-        const parsed = await _srtReadFrontmatter(provider, note);
-        if (parsed.frontmatter?.type && !_schema().isStaffRegistryFrontmatter(parsed.frontmatter)) {
-          const error = new Error('指定先は別の種類のシートです。空の新規フォルダかユーザー管理シートを指定してください');
-          error.status = 409;
-          throw error;
+      for (const candidateName of [SHEET_SCHEMA_FILE, '_meldex_calendar.json', '_meldex_folder.json']) {
+        const candidate = _joinPath(normalized, candidateName);
+        if (await _srtPathExists(provider, candidate)) {
+          const parsed = await _srtReadFrontmatter(provider, candidate);
+          if (parsed.frontmatter?.type && parsed.frontmatter.type !== 'folder' && !_schema().isStaffRegistryFrontmatter(parsed.frontmatter)) {
+            const error = new Error('指定先は別の種類のシートです。空の新規フォルダかユーザー管理シートを指定してください');
+            error.status = 409;
+            throw error;
+          }
         }
       }
     }
+    _srtInvalidateAllConfigCaches(provider);
     const config = _srtSetConfig(normalized);
     await _srtEnsureRegistrySheet(provider, normalized);
     return { ok: true, ...config };
@@ -324068,13 +323925,13 @@ if (typeof window !== 'undefined') {
     const configured = _normalizeFolderPath(_srtGetConfig().path || '');
     if (!configured) return { ok: true, ..._srtGetConfig(), staff: [], duplicates: [] };
     let provider = await _requirePwaProvider('read');
+    const cache = _srtGetRootCache(provider, configured);
+    if (cache.staffResult && (Date.now() - cache.cachedAt) < SRT_CACHE_TTL_MS) {
+      return { ok: true, ..._srtGetConfig(), ...structuredClone(cache.staffResult) };
+    }
     if (!await _srtIsDirectory(provider, configured)) {
       return { ok: true, ..._srtGetConfig(), staff: [], duplicates: [] };
     }
-    // デスクトップ版は GET list でも自己修復（ensure_registry_sheet）を行うが、
-    // クラウド静的版はDropbox共有リンクの閲覧専用ユーザーも一覧を見られるべき
-    // なので、書き込み権限が無ければ自己修復だけ諦めて読み取りを続行する
-    // （gb-production-management.part01.js の migrateOnFirstDisplay と同じ流儀）。
     try {
       const writableProvider = await _requirePwaProvider('readwrite');
       await _srtEnsureRegistrySheet(writableProvider, configured);
@@ -324087,11 +323944,22 @@ if (typeof window !== 'undefined') {
   }
 
   async function _srtUpsertRoute(body) {
-    const provider = await _requirePwaProvider('readwrite');
-    const root = await _srtEnsureOrDiscoverRoot(provider);
     const payload = { ...(body || {}) };
     const fillOnly = !!payload.fill_only;
     delete payload.fill_only;
+    const configured = _normalizeFolderPath(_srtGetConfig().path || '');
+    if (fillOnly && configured) {
+      const readProvider = await _requirePwaProvider('read').catch(() => null);
+      if (readProvider) {
+        const bucket = _srtGetProviderBucket(readProvider);
+        const sessionKey = _srtSessionUpsertKey(configured, payload);
+        if (bucket.sessionUpserts.has(sessionKey)) {
+          return { ok: true, staff: structuredClone(bucket.sessionUpserts.get(sessionKey)) };
+        }
+      }
+    }
+    const provider = await _requirePwaProvider('readwrite');
+    const root = await _srtEnsureOrDiscoverRoot(provider);
     const row = await _srtUpsertStaff(provider, root, payload, fillOnly);
     return { ok: true, staff: row };
   }
@@ -324108,13 +323976,24 @@ if (typeof window !== 'undefined') {
       return Object.freeze({
         identity,
         async resolve() {
-          if (!configuredPath || !await _srtIsDirectory(provider, configuredPath)) {
+          if (!configuredPath) {
+            return { identity, staff: [], duplicates: [] };
+          }
+          const cache = _srtGetRootCache(provider, configuredPath);
+          if (cache.staffResult && (Date.now() - cache.cachedAt) < SRT_CACHE_TTL_MS) {
+            const cloned = structuredClone(cache.staffResult);
+            return { identity, staff: cloned.staff || [], duplicates: cloned.duplicates || [] };
+          }
+          if (!await _srtIsDirectory(provider, configuredPath)) {
             return { identity, staff: [], duplicates: [] };
           }
           const result = await _srtLoadStaff(provider, configuredPath);
           return { identity, staff: structuredClone(result.staff || []), duplicates: structuredClone(result.duplicates || []) };
         },
       });
+    },
+    invalidateCache(provider, root) {
+      _srtInvalidateRootCache(provider, root ?? null);
     },
   });
 

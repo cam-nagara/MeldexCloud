@@ -7,7 +7,7 @@
     const isChat = String(resource?.resourceType || '').includes('chat');
     if (isChat && resource?.homeHistoryPath !== undefined) {
       const historyPath = String(resource.homeHistoryPath || '').replace(/\\/g, '/');
-      if (!/^_chat\/llm\/[^/]+\/[^/]+\.md$/.test(historyPath)
+      if (!/^_chat\/llm\/[^/]+\/[^/]+\.mel-chat$/.test(historyPath)
           || historyPath.split('/').some(part => part === '.' || part === '..')
           || typeof window.openSavedChat !== 'function') {
         if (typeof showStatus === 'function') showStatus('このチャットのホーム内の保存先を確認できません', true);

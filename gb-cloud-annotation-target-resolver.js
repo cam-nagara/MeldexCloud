@@ -156,9 +156,19 @@
     if (resolved.count !== 1 || !resolved.canonical) {
       return { count: 0, mode: 'legacy', identity: targetIdentity, canonical: null };
     }
-    const currentPath = sourcePath(record?.target_path || resolved.canonical.source_locator);
-    const meta = providerIdentity(await freshStat(provider, currentPath));
-    if (!meta.id || meta.id !== text(resolved.canonical.provider_id)) {
+    let currentPath = sourcePath(record?.target_path || resolved.canonical.source_locator);
+    let stat = await freshStat(provider, currentPath).catch(() => null);
+    let meta = providerIdentity(stat);
+    const expectedId = text(resolved.canonical.provider_id);
+    if ((!meta.id || meta.id !== expectedId) && expectedId && typeof provider?.resolveFileIdentity === 'function') {
+      const relocated = path(await provider.resolveFileIdentity(expectedId, currentPath, { kind: 'file' }).catch(() => ''));
+      if (relocated && relocated !== currentPath) {
+        currentPath = relocated;
+        stat = await freshStat(provider, currentPath).catch(() => null);
+        meta = providerIdentity(stat);
+      }
+    }
+    if (!meta.id || meta.id !== expectedId) {
       throw new AnnotationTargetError('アノテート対象のDropbox identityがclaimと一致しません', 409, 'annotation_target_provider_mismatch');
     }
     return { count: 1, mode: 'typed', identity: targetIdentity, canonical: clone(resolved.canonical) };

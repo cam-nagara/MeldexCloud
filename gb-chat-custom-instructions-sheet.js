@@ -59,11 +59,14 @@ function _chatCustomInstructionViewConfig() {
 }
 
 function _chatCustomInstructionDbNotePath(dbPath) {
-  const name = String(dbPath || CHAT_CUSTOM_INSTRUCTIONS_DB_NAME).split('/').pop() || CHAT_CUSTOM_INSTRUCTIONS_DB_NAME;
-  return String(dbPath || CHAT_CUSTOM_INSTRUCTIONS_DB_NAME).replace(/\/$/, '') + '/' + name + '.md';
+  return String(dbPath || CHAT_CUSTOM_INSTRUCTIONS_DB_NAME).replace(/\/$/, '') + '/_meldex_sheet.json';
 }
 
 async function _readChatCustomInstructionNote(dbPath) {
+  try {
+    const meta = await apiFetch('/db-metadata?path=' + encodeURIComponent(dbPath), { silentError: true });
+    if (meta && typeof meta === 'object') return JSON.stringify(meta);
+  } catch (_) {}
   try {
     const res = await apiFetch('/file?path=' + encodeURIComponent(_chatCustomInstructionDbNotePath(dbPath)), { silentError: true });
     return String(res?.content || '');
@@ -73,19 +76,30 @@ async function _readChatCustomInstructionNote(dbPath) {
 }
 
 function _chatCustomInstructionOwnsNoteContent(content) {
-  const match = String(content || '').match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
-  if (!match) return false;
-  const fm = match[1];
-  const escapedCategory = CHAT_CUSTOM_INSTRUCTIONS_DB_NAME.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const hasSettingsType = /^type:\s*settings-db\s*$/m.test(fm);
-  const hasRole = new RegExp(`(^roles:\\s*\\[[^\\]]*${CHAT_CUSTOM_INSTRUCTIONS_ROLE}[^\\]]*\\]\\s*$)|(^\\s*-\\s*${CHAT_CUSTOM_INSTRUCTIONS_ROLE}\\s*$)`, 'm').test(fm);
-  const hasCategory = new RegExp(`^category:\\s*["']?${escapedCategory}["']?\\s*$`, 'm').test(fm);
-  return hasSettingsType && (hasRole || hasCategory);
+  let data = content;
+  if (typeof content === 'string') {
+    const trimmed = content.trim();
+    if (!trimmed) return false;
+    try {
+      data = JSON.parse(trimmed);
+    } catch (_) {
+      return false;
+    }
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  const hasSettingsType = !data.type || data.type === 'settings-db';
+  const hasRole = Array.isArray(data.roles) && data.roles.includes(CHAT_CUSTOM_INSTRUCTIONS_ROLE);
+  const hasCategory = data.category === CHAT_CUSTOM_INSTRUCTIONS_DB_NAME;
+  return Boolean(data.type === 'settings-db' || hasRole || hasCategory) && hasSettingsType && (hasRole || hasCategory);
 }
 
 async function _chatCustomInstructionNoteExists(dbPath) {
   try {
-    await apiFetch('/file?path=' + encodeURIComponent(_chatCustomInstructionDbNotePath(dbPath)));
+    const meta = await apiFetch('/db-metadata?path=' + encodeURIComponent(dbPath), { silentError: true });
+    if (meta && meta.type === 'settings-db') return true;
+  } catch (_) {}
+  try {
+    await apiFetch('/file?path=' + encodeURIComponent(_chatCustomInstructionDbNotePath(dbPath)), { silentError: true });
     return true;
   } catch (_) {
     return false;

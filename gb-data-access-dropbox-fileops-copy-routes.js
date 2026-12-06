@@ -85,14 +85,83 @@
       return { destName, destPath };
     }
 
+    const _completedDirectCopyOps = new Map();
+
+    async function runDirectDropboxCopyOperation(provider, operation, operationId, payload, source, chooseDestination, options = {}) {
+      const memKey = `${provider?.getVaultPath?.() || ''}|${operation}|${operationId}`;
+      const memoized = _completedDirectCopyOps.get(memKey);
+      if (memoized && JSON.stringify(memoized.payload) === JSON.stringify(payload)) {
+        return JSON.parse(JSON.stringify(memoized.response));
+      }
+      const { destPath, destName } = await chooseDestination();
+      await window.MeldexFileLockStore?.requireUnlocked?.(provider, destPath, {
+        action: 'copy-destination',
+        includeDescendants: source.kind === 'directory',
+      });
+      const transaction = await _copyPathWithIdentityTransaction(
+        provider,
+        payload.path,
+        destPath,
+        source.kind,
+        { includeFormContent: options.includeFormContent === true },
+      );
+      const ownership = transaction.ownership;
+      const formContent = transaction.form_content || null;
+      if (!ownership?.id || (source.kind !== 'directory' && !ownership?.rev)) {
+        throw new Error('Cloud複製先のprovider identityを確認できません');
+      }
+      try {
+        window.dispatchEvent?.(new CustomEvent('meldex:copy-published', { detail: {
+          operation_id: operationId, source_path: payload.path, new_path: destPath,
+          new_name: source.kind === 'file' ? _splitNameAndExt(destName).stem : destName,
+          ...(formContent ? { form_content: formContent } : {}),
+        } }));
+      } catch (error) { console.warn('[copy] 公開済みの表示通知に失敗', error); }
+      if (source.kind === 'directory' || /\.csv$/i.test(payload.path)) {
+        await _relocateCsvSidecars(
+          provider, payload.path, destPath, source.kind === 'directory', true,
+          { destinationProviderId: source.kind === 'file' ? String(ownership.id || '') : '' },
+        );
+      }
+      await _runPathMutationHooks({
+        action: 'copy', oldPath: payload.path, newPath: destPath,
+        isFolder: source.kind === 'directory', operationId,
+      });
+      await _claimPublishedCloudIdentities(provider, destPath, source.kind, {
+        publishedSnapshots: transaction.publishedSnapshots || null,
+        publishedImageMeta: transaction.publishedImageMeta || null,
+        manifestEntries: transaction.manifestEntries || null,
+      });
+      const result = {
+        ok: true,
+        operation_id: operationId,
+        new_path: destPath,
+        new_name: source.kind === 'file' ? _splitNameAndExt(destName).stem : destName,
+        provider_id: ownership.id,
+        provider_rev: ownership.rev,
+        manifest_digest: transaction.manifest_digest || '',
+      };
+      const response = formContent ? { ...result, form_content: formContent } : result;
+      if (_completedDirectCopyOps.size >= 256) {
+        _completedDirectCopyOps.delete(_completedDirectCopyOps.keys().next().value);
+      }
+      _completedDirectCopyOps.set(memKey, { payload: JSON.parse(JSON.stringify(payload)), response: JSON.parse(JSON.stringify(response)) });
+      return response;
+    }
+
     async function runCloudIdentityCopyOperation(provider, operation, operationId, payload, source, chooseDestination, options = {}) {
       if (!operationId) throw Object.assign(new Error('operation_id は必須です'), { status: 400 });
-      const journal = window.MeldexCloudCopyOperationJournal;
-      if (!journal) throw Object.assign(new Error('Cloudファイル操作履歴を利用できません'), { status: 503 });
       const BrowserStorageProvider = window.MeldexStorageAdapter?.BrowserStorageProvider;
       if (BrowserStorageProvider && provider instanceof BrowserStorageProvider) {
+        const journal = window.MeldexCloudCopyOperationJournal;
+        if (!journal) throw Object.assign(new Error('Cloudファイル操作履歴を利用できません'), { status: 503 });
         return runBrowserCopyOperation(journal, provider, operation, operationId, payload, source, chooseDestination, options);
       }
+      if (Boolean(provider && typeof provider._dropboxLocation === 'function')) {
+        return runDirectDropboxCopyOperation(provider, operation, operationId, payload, source, chooseDestination, options);
+      }
+      const journal = window.MeldexCloudCopyOperationJournal;
+      if (!journal) throw Object.assign(new Error('Cloudファイル操作履歴を利用できません'), { status: 503 });
       let formContent = null;
       const savedResult = await journal.withFlight(provider, operationId, operation, payload, async identity => {
         // Direct file copies only read the destination listing at this point.
@@ -364,8 +433,9 @@
         });
       }
       const rejectConflict = body?.conflict_policy === 'error';
+      const isDropboxDirectCopy = Boolean(provider && typeof provider._dropboxLocation === 'function');
       const journal = window.MeldexCloudCopyOperationJournal;
-      if (!journal?.prepareBatch || !journal?.completeBatch) {
+      if (!isDropboxDirectCopy && (!journal?.prepareBatch || !journal?.completeBatch)) {
         throw Object.assign(new Error('Cloud一括複製履歴を利用できません'), { status: 503 });
       }
       const newCopyOpId = () => (typeof globalThis.crypto?.randomUUID === 'function'
@@ -460,7 +530,9 @@
         return { ok: false, results, failed };
       }
       const batchWriteSession = {};
-      const preparedBatch = await journal.prepareBatch(provider, 'copy-batch', batchJournalEntries, batchWriteSession);
+      const preparedBatch = isDropboxDirectCopy
+        ? { completed: new Map(), prepared: new Map() }
+        : await journal.prepareBatch(provider, 'copy-batch', batchJournalEntries, batchWriteSession);
       const pendingItems = [];
       const storeReads = new Map();
       for (const item of resolvedItems) {
@@ -637,7 +709,7 @@
         }
       };
       await Promise.all(Array.from({ length: Math.min(6, pendingItems.length) }, aftercareWorker));
-      if (completionEntries.length) {
+      if (!isDropboxDirectCopy && completionEntries.length) {
         await journal.completeBatch(provider, 'copy-batch', completionEntries);
       }
       const failed = results.filter(row => !row?.ok);

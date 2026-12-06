@@ -363,13 +363,69 @@
     });
   }
 
-  async function _readCloudWorkspaceStore() {
+  const CLOUD_WORKSPACE_CACHE_TTL_MS = 60 * 1000;
+  let _cloudWorkspaceStoreCache = null;
+  let _cloudWorkspaceStoreInFlight = null;
+  const _workspaceMetadataCache = new Map();
+  const _workspaceMetadataInFlight = new Map();
+
+  function _invalidateCloudWorkspaceCaches(dropboxPath, namespaceKind) {
+    _cloudWorkspaceStoreCache = null;
+    _cloudWorkspaceStoreInFlight = null;
+    if (dropboxPath) {
+      const key = `${namespaceKind === 'team_root' ? 'team_root' : 'home'}:${_cloudWorkspacePathKey(dropboxPath)}`;
+      _workspaceMetadataCache.delete(key);
+      _workspaceMetadataInFlight.delete(key);
+    } else {
+      _workspaceMetadataCache.clear();
+      _workspaceMetadataInFlight.clear();
+    }
+  }
+
+  try {
+    window.addEventListener?.('meldex:dropbox-auth-session-changed', () => _invalidateCloudWorkspaceCaches());
+  } catch {}
+
+  async function _readWorkspaceMetadataCached(dropboxPath, namespaceKind) {
+    const ledgerIo = window.MeldexWorkspaceLedgerIO;
+    if (!dropboxPath || !ledgerIo?.readWorkspaceMetadata) return null;
+    const ns = namespaceKind === 'team_root' ? 'team_root' : 'home';
+    const key = `${ns}:${_cloudWorkspacePathKey(dropboxPath)}`;
+    const now = Date.now();
+    const cached = _workspaceMetadataCache.get(key);
+    if (cached && now - cached.at <= CLOUD_WORKSPACE_CACHE_TTL_MS) {
+      return cached.value ? JSON.parse(JSON.stringify(cached.value)) : null;
+    }
+    let pending = _workspaceMetadataInFlight.get(key);
+    if (!pending) {
+      pending = Promise.resolve().then(() => ledgerIo.readWorkspaceMetadata(dropboxPath, ns))
+        .then(result => {
+          _workspaceMetadataCache.set(key, {
+            at: Date.now(),
+            value: result ? JSON.parse(JSON.stringify(result)) : null,
+          });
+          return result;
+        })
+        .finally(() => {
+          if (_workspaceMetadataInFlight.get(key) === pending) _workspaceMetadataInFlight.delete(key);
+        });
+      _workspaceMetadataInFlight.set(key, pending);
+    }
+    const resolved = await pending;
+    return resolved ? JSON.parse(JSON.stringify(resolved)) : null;
+  }
+
+  function _cloneCloudWorkspaceStoreResult(store) {
+    if (!store) return store;
+    return JSON.parse(JSON.stringify(store));
+  }
+
+  async function _readCloudWorkspaceStoreUncached() {
     const provider = await _requirePwaProvider('read');
     const kind = window.MeldexSystemStorage?.SystemStorageKind?.PROFILES_WORKSPACE;
     if (!kind) throw new Error('ワークスペース管理データ契約が未初期化です');
     const managed = await _readManagementPayload(provider, kind, PWA_WORKSPACES_DOCUMENT_ID);
-    const data = managed.payload
-      || await _readJsonSafe(provider, PWA_WORKSPACES_FILE, { workspaces: [] });
+    const data = managed.payload || { workspaces: [] };
     const base = _normalizeWorkspaceStore(data);
     const joined = window.MeldexWorkspaceLedgerIO?.listJoinedWorkspaces?.() || [];
     const candidates = base.workspaces.slice();
@@ -396,7 +452,7 @@
       const location = _cloudWorkspaceDropboxLocation(cached);
       if (!location.dropboxPath || !window.MeldexWorkspaceLedgerIO?.readWorkspaceMetadata) return cached;
       try {
-        const shared = await window.MeldexWorkspaceLedgerIO.readWorkspaceMetadata(
+        const shared = await _readWorkspaceMetadataCached(
           location.dropboxPath,
           location.namespaceKind,
         );
@@ -429,6 +485,28 @@
       ? `${item.namespaceKind}:${String(item.dropboxPath).toLowerCase()}`
       : `id:${item.id}`);
     return { ...base, workspaces: unique, personalIndexKeys };
+  }
+
+  async function _readCloudWorkspaceStore(options) {
+    const provider = await _requirePwaProvider('read');
+    const joinedSig = JSON.stringify((window.MeldexWorkspaceLedgerIO?.listJoinedWorkspaces?.() || []).map(e => `${e?.namespaceKind || 'home'}:${_cloudWorkspacePathKey(e?.dropboxPath)}`));
+    const cacheKey = `${provider?.id || ''}|${joinedSig}`;
+    if (!options?.fresh && _cloudWorkspaceStoreCache
+        && _cloudWorkspaceStoreCache.key === cacheKey
+        && Date.now() - _cloudWorkspaceStoreCache.at <= CLOUD_WORKSPACE_CACHE_TTL_MS) {
+      return _cloneCloudWorkspaceStoreResult(_cloudWorkspaceStoreCache.value);
+    }
+    if (!options?.fresh && _cloudWorkspaceStoreInFlight && _cloudWorkspaceStoreInFlight.key === cacheKey) {
+      return _cloneCloudWorkspaceStoreResult(await _cloudWorkspaceStoreInFlight.promise);
+    }
+    const promise = _readCloudWorkspaceStoreUncached().then(value => {
+      _cloudWorkspaceStoreCache = { key: cacheKey, at: Date.now(), value: _cloneCloudWorkspaceStoreResult(value) };
+      return value;
+    }).finally(() => {
+      if (_cloudWorkspaceStoreInFlight?.promise === promise) _cloudWorkspaceStoreInFlight = null;
+    });
+    _cloudWorkspaceStoreInFlight = { key: cacheKey, promise };
+    return _cloneCloudWorkspaceStoreResult(await promise);
   }
 
   function _cloudWorkspaceDropboxLocation(workspace) {
@@ -487,6 +565,7 @@
       },
     );
     if (!saved) throw _httpError(503, '共有ワークスペース情報を保存できません');
+    _invalidateCloudWorkspaceCaches(location.dropboxPath, location.namespaceKind);
     return _normalizeCloudWorkspace({
       ...workspace,
       ...payload,
@@ -603,6 +682,7 @@
         return next === false ? _normalizeWorkspaceStore(current || {}) : next;
       },
     );
+    _invalidateCloudWorkspaceCaches();
     return result ? latest : null;
   }
 

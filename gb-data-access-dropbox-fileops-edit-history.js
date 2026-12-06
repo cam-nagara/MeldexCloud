@@ -136,8 +136,74 @@ function _historyDiffSummary(before, after) {
   return `行数 ${beforeLines} → ${afterLines} (${delta >= 0 ? '+' : ''}${delta})${preview ? ': ' + preview : ''}`;
 }
 
-function _editDocumentId(path, eventId) {
-  return `edit-${_fnvFileId(_normalizeFolderPath(path))}-${_fnvFileId(eventId)}`;
+function _isEditStableKey(value) {
+  const raw = String(value || '').trim();
+  return /^id:[A-Za-z0-9_-]+$/.test(raw)
+    || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw);
+}
+
+function _normalizeEditSubjectKey(subjectOrPath) {
+  const raw = String(subjectOrPath || '').trim();
+  return _isEditStableKey(raw) ? raw : _normalizeFolderPath(raw);
+}
+
+function _editDocumentId(subjectOrPath, eventId) {
+  return `edit-${_fnvFileId(_normalizeEditSubjectKey(subjectOrPath))}-${_fnvFileId(eventId)}`;
+}
+
+function _extractEditStableDocumentId(path, content) {
+  if (typeof content !== 'string' || !content) return '';
+  const identity = typeof window !== 'undefined' ? window.MeldexDocumentIdentity : null;
+  if (!identity || typeof identity.formatForPath !== 'function' || typeof identity.readDocumentId !== 'function') return '';
+  try {
+    const format = identity.formatForPath(path, content);
+    return format ? String(identity.readDocumentId(content, format) || '').trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+function _cachedEditProviderId(provider, normalizedPath) {
+  if (!provider || !normalizedPath) return '';
+  if (provider._metaCache instanceof Map) {
+    const direct = provider._metaCache.get(normalizedPath);
+    if (direct?.id) return String(direct.id).trim();
+    if (typeof provider._dropboxLocation === 'function') {
+      try {
+        const targetLoc = provider._dropboxLocation(normalizedPath);
+        for (const [k, meta] of provider._metaCache.entries()) {
+          if (!meta?.id) continue;
+          const loc = provider._dropboxLocation(k);
+          if (loc.namespaceKind === targetLoc.namespaceKind
+              && String(loc.path || '').toLowerCase() === String(targetLoc.path || '').toLowerCase()) {
+            return String(meta.id).trim();
+          }
+        }
+      } catch {}
+    }
+  }
+  if (provider._idPathIndex instanceof Map) {
+    for (const [pid, mappedPath] of provider._idPathIndex.entries()) {
+      if (_normalizeFolderPath(mappedPath) === normalizedPath) return String(pid).trim();
+    }
+  }
+  return '';
+}
+
+function _matchesSharedEditSubject(payload, normalizedPath, recursive, targetProviderId, targetStableDocId) {
+  if (payload?.object_type !== 'edit-record') return false;
+  const currentPath = _normalizeFolderPath(payload.original_relative_path || '');
+  if (recursive) {
+    return currentPath === normalizedPath || currentPath.startsWith(normalizedPath + '/');
+  }
+  const recProviderId = String(payload.target_provider_id || '').trim();
+  const recStableId = String(payload.stable_document_id || '').trim();
+  if (targetProviderId && recProviderId === targetProviderId) return true;
+  if (targetStableDocId && recStableId === targetStableDocId) return true;
+  if (recProviderId && targetProviderId && recProviderId !== targetProviderId) return false;
+  if (recStableId && targetStableDocId && recStableId !== targetStableDocId) return false;
+  if (!recProviderId && !recStableId) return currentPath === normalizedPath;
+  return !targetProviderId && !targetStableDocId && currentPath === normalizedPath;
 }
 
 function _isSharedHistoryOwner() {
@@ -236,14 +302,41 @@ async function _listSharedEditRecords(provider, path, recursive, options = {}) {
   await _awaitPendingEditFinalizations(options.skipIntegrity && !recursive ? {provider, path:normalized} : undefined);
   const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
   const adapter = await _managementAdapterForProvider(provider, kind, normalized);
-  const records = options.records || await adapter.listDocuments(kind,
-    options.documentIdPrefix ? { documentIdPrefix: options.documentIdPrefix } : undefined);
+  const targetProviderId = String(
+    options.targetProviderId || options.providerId
+    || (typeof _cachedEditProviderId === 'function' ? _cachedEditProviderId(provider, normalized) : '')
+    || '',
+  ).trim();
+  const targetStableDocId = String(options.stableDocumentId || '').trim();
+  let records = options.records;
+  if (!records) {
+    const prefixes = Array.isArray(options.documentIdPrefixes) && options.documentIdPrefixes.length
+      ? [...new Set(options.documentIdPrefixes.filter(Boolean))]
+      : (options.documentIdPrefix ? [options.documentIdPrefix] : null);
+    if (prefixes && prefixes.length === 1) {
+      records = await adapter.listDocuments(kind, { documentIdPrefix: prefixes[0] });
+    } else if (prefixes && prefixes.length > 1) {
+      const batches = await Promise.all(prefixes.map(prefix => adapter.listDocuments(kind, { documentIdPrefix: prefix })));
+      const byId = new Map();
+      for (const batch of batches) {
+        for (const row of batch || []) {
+          if (row?.documentId && !byId.has(row.documentId)) byId.set(row.documentId, row);
+        }
+      }
+      records = [...byId.values()];
+    } else {
+      records = await adapter.listDocuments(kind);
+    }
+  }
   const visible = records.filter(row => {
     const payload = row?.payload || {};
+    if (!payload.committed || payload.aborted) return false;
+    if (typeof _matchesSharedEditSubject === 'function') {
+      return _matchesSharedEditSubject(payload, normalized, recursive, targetProviderId, targetStableDocId);
+    }
     const currentPath = _normalizeFolderPath(payload.original_relative_path || '');
     return payload.object_type === 'edit-record'
-      && (currentPath === normalized || (recursive && currentPath.startsWith(normalized + '/')))
-      && payload.committed && !payload.aborted;
+      && (currentPath === normalized || (recursive && currentPath.startsWith(normalized + '/')));
   }).sort((a, b) => String(b.payload?.committed_at || b.payload?.timestamp || '')
     .localeCompare(String(a.payload?.committed_at || a.payload?.timestamp || '')));
   // 保存の前処理は「直前の編集者」を知るために最新1件の内容を見るだけで、署名の検証結果は
@@ -282,8 +375,16 @@ const _verifiedIntegrityMemo = new Map();
 // ダウンロードし、スマホのクイックメモ送信が終わらなかった（2026-11-26）。
 // 移動で付け替えた記録は元の名前のままなので、ここでは読まない（直前の編集者の判定と
 // 未確定の記録の回収が、移動後の最初の1回だけ効かない。内容は失われない）。
-function _editRecordPrefix(path) {
-  return `edit-${_fnvFileId(_normalizeFolderPath(path))}-`;
+function _editRecordPrefix(subjectOrPath) {
+  const key = typeof _normalizeEditSubjectKey === 'function'
+    ? _normalizeEditSubjectKey(subjectOrPath)
+    : _normalizeFolderPath(subjectOrPath);
+  return `edit-${_fnvFileId(key)}-`;
+}
+
+function _editRecordPrefixesForTarget(normalized, providerId, stableDocId) {
+  const subjects = [providerId, stableDocId, normalized].map(v => String(v || '').trim()).filter(Boolean);
+  return [...new Set(subjects.map(s => _editRecordPrefix(s)))];
 }
 
 async function _reconcileCloudEditIntents(provider, path, currentContent, options = {}) {
@@ -291,14 +392,44 @@ async function _reconcileCloudEditIntents(provider, path, currentContent, option
   await _awaitPendingEditFinalizations(options.includeAllRecords ? undefined : {provider, path:normalized});
   const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
   const adapter = await _managementAdapterForProvider(provider, kind, normalized);
-  const records = await adapter.listDocuments(kind, options.includeAllRecords
-    ? undefined : { documentIdPrefix: _editRecordPrefix(normalized) });
+  const targetProviderId = String(
+    options.targetProviderId || options.providerId
+    || (typeof _cachedEditProviderId === 'function' ? _cachedEditProviderId(provider, normalized) : '')
+    || '',
+  ).trim();
+  const targetStableDocId = String(
+    options.stableDocumentId
+    || (typeof _extractEditStableDocumentId === 'function' ? _extractEditStableDocumentId(normalized, currentContent) : '')
+    || '',
+  ).trim();
+  let records;
+  if (options.includeAllRecords) {
+    records = await adapter.listDocuments(kind);
+  } else {
+    const prefixes = typeof _editRecordPrefixesForTarget === 'function'
+      ? _editRecordPrefixesForTarget(normalized, targetProviderId, targetStableDocId)
+      : [_editRecordPrefix(normalized)];
+    if (prefixes.length <= 1) {
+      records = await adapter.listDocuments(kind, { documentIdPrefix: prefixes[0] || _editRecordPrefix(normalized) });
+    } else {
+      const batches = await Promise.all(prefixes.map(prefix => adapter.listDocuments(kind, { documentIdPrefix: prefix })));
+      const byId = new Map();
+      for (const batch of batches) {
+        for (const row of batch || []) {
+          if (row?.documentId && !byId.has(row.documentId)) byId.set(row.documentId, row);
+        }
+      }
+      records = [...byId.values()];
+    }
+  }
   const currentHash = _contentHistoryHash(currentContent);
   let changed = false;
   for (const row of records) {
     const payload = row?.payload || {};
-    if (payload.object_type !== 'edit-record' || payload.original_relative_path !== normalized
-        || payload.committed || payload.aborted) continue;
+    const matchesTarget = typeof _matchesSharedEditSubject === 'function'
+      ? _matchesSharedEditSubject(payload, normalized, false, targetProviderId, targetStableDocId)
+      : (payload.object_type === 'edit-record' && _normalizeFolderPath(payload.original_relative_path || '') === normalized);
+    if (!matchesTarget || payload.committed || payload.aborted) continue;
     const intentAge = Date.now() - Date.parse(payload.timestamp || '');
     // 書こうとした内容が今の本文と一致していれば、その保存は成立している。保存直後に
     // 画面を閉じて確定が終わらなかった記録も、何日後でもここで確定する（期限切れ扱いに
@@ -329,9 +460,25 @@ async function _prepareCloudFileEdit(provider, path, currentContent, nextContent
   const normalized = _normalizeFolderPath(path);
   const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
   const adapter = await _managementAdapterForProvider(provider, kind, normalized);
-  const actorScopeKey = await _editHistoryActorScopeKey(adapter, normalized);
+  const providerId = String(
+    options.targetProviderId || options.providerId
+    || (typeof _cachedEditProviderId === 'function' ? _cachedEditProviderId(provider, normalized) : '')
+    || '',
+  ).trim();
+  const stableDocId = String(
+    options.stableDocumentId
+    || (typeof _extractEditStableDocumentId === 'function'
+      ? (_extractEditStableDocumentId(normalized, nextContent) || _extractEditStableDocumentId(normalized, currentContent))
+      : '')
+    || '',
+  ).trim();
+  const subjectKey = providerId || stableDocId || normalized;
+  const enrichedOptions = (providerId || stableDocId)
+    ? { ...options, ...(providerId ? { targetProviderId: providerId } : {}), ...(stableDocId ? { stableDocumentId: stableDocId } : {}) }
+    : options;
+  const actorScopeKey = await _editHistoryActorScopeKey(adapter, subjectKey);
   if (_stableHistoryContent(currentContent) === _stableHistoryContent(nextContent)) {
-    await _reconcileCloudEditIntents(provider, normalized, currentContent);
+    await _reconcileCloudEditIntents(provider, normalized, currentContent, enrichedOptions);
     return { adapter, kind, skipped: true, eventId: '', documentId: '', payload: null };
   }
   const actorToken = _actorIdentityToken(actor);
@@ -342,12 +489,17 @@ async function _prepareCloudFileEdit(provider, path, currentContent, nextContent
     return {
       deferredSameActor: true,
       provider, adapter, kind, actorScopeKey,
-      path: normalized, currentContent, nextContent, actor, sourceRevision, options,
+      path: normalized, currentContent, nextContent, actor, sourceRevision, options: enrichedOptions,
     };
   }
-  const reconciled = await _reconcileCloudEditIntents(provider, normalized, currentContent);
+  const prefixes = typeof _editRecordPrefixesForTarget === 'function'
+    ? _editRecordPrefixesForTarget(normalized, providerId, stableDocId)
+    : [_editRecordPrefix(normalized)];
+  const reconciled = await _reconcileCloudEditIntents(provider, normalized, currentContent, enrichedOptions);
   const latest = (await _listSharedEditRecords(provider, normalized, false, {
-    skipIntegrity: true, records: reconciled.records, documentIdPrefix: _editRecordPrefix(normalized),
+    skipIntegrity: true, records: reconciled.records,
+    documentIdPrefixes: prefixes, documentIdPrefix: prefixes[0],
+    targetProviderId: providerId, stableDocumentId: stableDocId,
   }))[0]?.payload || {};
   const previous = latest.actor_id ? latest : actor;
   const transition = !!(latest.actor_id && actor.actor_id && latest.actor_id !== actor.actor_id);
@@ -356,13 +508,15 @@ async function _prepareCloudFileEdit(provider, path, currentContent, nextContent
     return {
       deferredSameActor: true,
       provider, adapter, kind, actorScopeKey,
-      path: normalized, currentContent, nextContent, actor, sourceRevision, options,
+      path: normalized, currentContent, nextContent, actor, sourceRevision, options: enrichedOptions,
     };
   }
   const eventId = `edit-${_versionTimestamp()}-${_randomId('e').slice(-8)}`;
-  const documentId = _editDocumentId(normalized, eventId);
+  const documentId = _editDocumentId(subjectKey, eventId);
   const payload = {
     object_type: 'edit-record', original_relative_path: normalized, event_id: eventId,
+    ...(providerId ? { target_provider_id: providerId } : {}),
+    ...(stableDocId ? { stable_document_id: stableDocId } : {}),
     timestamp: _nowIso(), ...actor, action: exists ? 'update_body' : 'create_file',
     file_kind: String(options.fileKind || _historyFileKind(normalized, nextContent)),
     entity_name: _splitNameAndExt(_basename(normalized)).stem,
@@ -480,10 +634,25 @@ async function _editHistorySaveAccountOpts() {
 async function _writeCommittedSameActorEditRecord(item) {
   const { provider, adapter, kind, path: normalized, currentContent, nextContent, actor, sourceRevision, committedRevision, options = {} } = item;
   if (_stableHistoryContent(currentContent) === _stableHistoryContent(nextContent)) return false;
+  const providerId = String(
+    options.targetProviderId || options.providerId
+    || (typeof _cachedEditProviderId === 'function' ? _cachedEditProviderId(provider, normalized) : '')
+    || '',
+  ).trim();
+  const stableDocId = String(
+    options.stableDocumentId
+    || (typeof _extractEditStableDocumentId === 'function'
+      ? (_extractEditStableDocumentId(normalized, nextContent) || _extractEditStableDocumentId(normalized, currentContent))
+      : '')
+    || '',
+  ).trim();
+  const subjectKey = providerId || stableDocId || normalized;
   const eventId = `edit-${_versionTimestamp()}-${_randomId('e').slice(-8)}`;
-  const documentId = _editDocumentId(normalized, eventId);
+  const documentId = _editDocumentId(subjectKey, eventId);
   const payload = {
     object_type: 'edit-record', original_relative_path: normalized, event_id: eventId,
+    ...(providerId ? { target_provider_id: providerId } : {}),
+    ...(stableDocId ? { stable_document_id: stableDocId } : {}),
     timestamp: _nowIso(), ...actor, action: 'update_body',
     file_kind: String(options.fileKind || _historyFileKind(normalized, nextContent)),
     entity_name: _splitNameAndExt(_basename(normalized)).stem,

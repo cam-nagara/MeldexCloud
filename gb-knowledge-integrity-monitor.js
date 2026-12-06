@@ -43,7 +43,38 @@
     return String(value || '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'item';
   }
 
+  async function _readManagedPayload(provider, scope) {
+    const resolver = window.MeldexDropboxManagementRootResolver;
+    const storage = window.MeldexSystemStorage;
+    if (!resolver?.resolveTypedAdapterForProvider || !storage?.SystemStorageKind) {
+      return { payload: null, missing_store: true };
+    }
+    try {
+      if (scope === 'file_locks') {
+        const kind = storage.SystemStorageKind.EDIT_LOCKS;
+        const adapter = await resolver.resolveTypedAdapterForProvider(provider, kind);
+        const record = await adapter.load(kind, 'file-lock-store');
+        if (!record) return { payload: null, missing_store: true };
+        const entries = Array.isArray(record.payload?.entries) ? record.payload.entries : [];
+        return { payload: { entries, updated_at: String(record.payload?.updated_at || '') }, missing_store: false };
+      }
+      if (scope === 'audit_log') {
+        const kind = storage.SystemStorageKind.AUDIT_INTEGRITY;
+        const adapter = await resolver.resolveTypedAdapterForProvider(provider, kind);
+        const record = await adapter.load(kind, 'knowledge-audit-log');
+        if (!record || !Array.isArray(record.payload?.rows)) return { payload: null, missing_store: true };
+        return { payload: record.payload.rows, missing_store: false };
+      }
+    } catch (err) {
+      return { payload: null, malformed_store: true, error: err?.message || String(err) };
+    }
+    return { payload: null, missing_store: true };
+  }
+
   async function _readPayload(provider, target) {
+    if (target.scope === 'file_locks' || target.scope === 'audit_log') {
+      return _readManagedPayload(provider, target.scope);
+    }
     const exists = typeof _pathExists === 'function' ? await _pathExists(provider, target.path).catch(() => false) : true;
     if (!exists) return { payload: null, missing_store: true };
     try {
@@ -269,6 +300,7 @@
       stopMonitor();
       return;
     }
+    if (typeof document !== 'undefined' && document.hidden) return;
     checkAll().catch(() => {});
   }
 
@@ -276,7 +308,9 @@
     stopMonitor();
     if (!_isDropboxMode()) return;
     _timer = setInterval(() => {
-      if (_isDropboxMode()) checkAll().catch(() => {});
+      if (_isDropboxMode()) {
+        if (typeof document === 'undefined' || !document.hidden) checkAll().catch(() => {});
+      }
       else stopMonitor();
     }, CHECK_INTERVAL_MS);
     _initialCheckTimer = setTimeout(() => {

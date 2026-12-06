@@ -1232,6 +1232,11 @@ function _scheduleLinkDictionaryRefreshForMutation(path) {
     '/value', '/entity/create', '/entity/rename',
     '/outliner/delete', '/outliner/delete-batch', '/outliner/rename',
   ].includes(pathname)) return;
+  if (typeof document !== 'undefined' && document.hidden) return;
+  if (typeof MeldexDisplayLayers !== 'undefined' && typeof MeldexDisplayLayers?.isEnabled === 'function'
+      && !MeldexDisplayLayers.isEnabled('autoLinks') && !MeldexDisplayLayers.isEnabled('autoRuby')) {
+    return;
+  }
   if (typeof MeldexAutoLink !== 'undefined' && typeof MeldexAutoLink.scheduleReload === 'function') {
     MeldexAutoLink.scheduleReload(3000);
   }
@@ -1253,28 +1258,68 @@ function _gbAppNotifyEntityValuesChanged(path, phase, body) {
 function _gbAppNotifyPathsWritten(path, body, result) {
   try {
     const paths = new Set();
-    const add = value => { if (typeof value === 'string' && value && value.length < 2048) paths.add(value.replace(/\\/g, '/')); };
+    const containerPaths = new Set();
+    const norm = value => typeof value === 'string' && value && value.length < 2048 ? value.replace(/\\/g, '/') : '';
+    const add = value => { const v = norm(value); if (v) paths.add(v); };
+    const addContainer = value => { const v = norm(value); if (v) containerPaths.add(v); };
     const endpoint = String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '');
+    const renamed = [];
+    const addRename = (fromRaw, toRaw) => {
+      const from = norm(fromRaw);
+      const to = norm(toRaw);
+      if (from && to && from !== to) {
+        renamed.push({ from, to });
+        paths.add(from);
+        paths.add(to);
+      } else {
+        if (from) paths.add(from);
+        if (to) paths.add(to);
+      }
+    };
     if (['/pdf-pages/edit-output', '/pdf-pages/ocr/export'].includes(endpoint)) {
       // 別名保存は原本を変更しない。原本を表示する別の面を再読込しない。
       add(result?.destination || result?.path || body?.destination);
     } else {
       const query = new URLSearchParams(String(path || '').split('?')[1] || '');
-      ['path', 'db_path', 'dbPath', 'folder'].forEach(key => add(query.get(key)));
+      add(query.get('path'));
+      ['folder', 'db_path', 'dbPath'].forEach(key => addContainer(query.get(key)));
       if (body && typeof body === 'object') {
-        ['path', 'file_path', 'entry_path', 'folder_path', 'db_path', 'dbPath', 'src', 'dst', 'old_path', 'new_path', 'target', 'dest'].forEach(key => add(body[key]));
+        ['path', 'file_path', 'entry_path', 'src', 'dst', 'old_path', 'new_path'].forEach(key => add(body[key]));
+        ['folder', 'folder_path', 'dest', 'dest_folder', 'db_path', 'dbPath'].forEach(key => addContainer(body[key]));
         if (Array.isArray(body.paths)) body.paths.slice(0, 200).forEach(add);
+        if (Array.isArray(body.items)) {
+          const resRows = Array.isArray(result?.results) ? result.results : [];
+          body.items.slice(0, 200).forEach((item, idx) => {
+            const itemPath = typeof item === 'string' ? item : item?.path;
+            const row = resRows[idx];
+            if (row && row.ok === false) return;
+            const rowNewPath = row?.value?.new_path || row?.new_path || row?.value?.restored_path || '';
+            if (itemPath && rowNewPath) addRename(itemPath, rowNewPath);
+            else add(itemPath);
+          });
+        }
+      }
+      if (result && typeof result === 'object') {
+        add(result.node?.path || result.restored_path || result.restored_to);
       }
     }
     // 名前変更・移動は、応答の新しい場所と組にして知らせる（埋め込みの参照を追従させる）。
-    const renamed = [];
-    const oldPath = body && typeof body === 'object' ? (body.old_path || body.src || '') : '';
+    const oldPath = body && typeof body === 'object' ? (body.old_path || body.src || (endpoint === '/outliner/move' ? body.path : '') || '') : '';
     const newPath = result && typeof result === 'object' ? (result.new_path || result.dst || '') : '';
     if (typeof oldPath === 'string' && typeof newPath === 'string' && oldPath && newPath && oldPath !== newPath) {
-      renamed.push({ from: oldPath, to: newPath }); add(newPath);
+      addRename(oldPath, newPath);
+    } else if (newPath) {
+      add(newPath);
     }
-    if (!paths.size) return;
-    window.dispatchEvent(new CustomEvent('meldex:paths-written', { detail: { api: String(path || '').split('?')[0], paths: [...paths], renamed } }));
+    if (!paths.size && !containerPaths.size && !renamed.length) return;
+    window.dispatchEvent(new CustomEvent('meldex:paths-written', {
+      detail: {
+        api: String(path || '').split('?')[0],
+        paths: [...paths],
+        containerPaths: [...containerPaths],
+        renamed,
+      },
+    }));
   } catch {}
 }
 

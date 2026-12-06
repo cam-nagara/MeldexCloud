@@ -227,22 +227,12 @@
     return entry;
   }
 
-  async function _readLegacyEntries(provider, scope) {
-    // 旧パス(_meldex/active_locks.json)は接続中ルート配下にしか存在しない。
-    // 別スコープ(共有ソース等)の読取へ接続中ルートの旧データを混ぜない。
-    if (scope && !scope.isConnectedRootScope) return [];
-    const exists = await _pathExists(provider, STORE_PATH).catch(() => false);
-    if (!exists) return [];
-    const data = await _readJsonSafe(provider, STORE_PATH, { entries: [] });
-    return (Array.isArray(data?.entries) ? data.entries : []).map(_cleanEntry).filter(Boolean);
-  }
-
-  async function _readNewStoreRecord(provider, scope) {
+  async function _readNewStoreRecord(_provider, scope) {
     if (!scope) return null;
     try {
       return await scope.adapter.load(window.MeldexSystemStorage.SystemStorageKind.EDIT_LOCKS, STORE_DOCUMENT_ID);
     } catch {
-      return null; // 共通ストレージ層が使えない場合も、旧パス読取だけで機能を継続する。
+      return null;
     }
   }
 
@@ -263,16 +253,13 @@
 
   async function _readStore(provider, scope) {
     if (_usesOwnerRecords(scope)) {
-      const [state, legacy] = await Promise.all([_readOwnerRecords(scope), _readLegacyEntries(provider, scope)]);
-      return { entries: _mergeEntryLists(state.entries, legacy.filter(row => !state.owners.has(row.token_hash))), updated_at: '' };
+      const state = await _readOwnerRecords(scope);
+      return { entries: state.entries, updated_at: '' };
     }
-    const [record, legacyEntries] = await Promise.all([
-      _readNewStoreRecord(provider, scope),
-      _readLegacyEntries(provider, scope),
-    ]);
+    const record = await _readNewStoreRecord(provider, scope);
     const newEntries = record ? _entriesFromStore(record.payload) : [];
     return {
-      entries: _mergeEntryLists(newEntries, legacyEntries),
+      entries: _mergeEntryLists(newEntries),
       updated_at: String(record?.updatedAt || ''),
     };
   }
@@ -354,14 +341,13 @@
     }
   }
 
-  async function _mutateOwnerStoreNow(provider, scope, updater, tokenHash, initialOwnerState = null) {
+  async function _mutateOwnerStoreNow(_provider, scope, updater, tokenHash, initialOwnerState = null) {
     const contract = window.MeldexSystemStorage;
     for (let attempt = 0; attempt < 5; attempt++) {
-      const [state, legacy] = await Promise.all([
-        attempt === 0 && initialOwnerState ? Promise.resolve(initialOwnerState) : _readOwnerRecords(scope, tokenHash),
-        _readLegacyEntries(provider, scope),
-      ]);
-      const current = _mergeEntryLists(state.entries, legacy.filter(row => !state.owners.has(row.token_hash)));
+      const state = attempt === 0 && initialOwnerState
+        ? initialOwnerState
+        : await _readOwnerRecords(scope, tokenHash);
+      const current = state.entries;
       const change = await updater(current, _entriesFromStore(state.record?.payload));
       if (change === false) return undefined;
       const entries = (change?.entries || []).filter(row => row.token_hash === tokenHash && !_transactionEntry(row));
@@ -382,17 +368,16 @@
 
   // 複数ファイルを更新する操作は、保持者別ファイルでは排他できない。
   // 既存の共有ストア1件へCAS保存し、別画面の取得を同じ版で競合させる。
-  async function _mutateTransactionStore(provider, scope, updater, tokenHash, options = null) {
+  async function _mutateTransactionStore(_provider, scope, updater, tokenHash, options = null) {
     const contract = window.MeldexSystemStorage;
     const initialOwnerState = options?.initialOwnerState || null;
     for (let attempt = 0; attempt < 5; attempt++) {
-      const [record, state, legacy] = await Promise.all([
+      const [record, state] = await Promise.all([
         scope.adapter.load(contract.SystemStorageKind.EDIT_LOCKS, STORE_DOCUMENT_ID),
         attempt === 0 && initialOwnerState ? Promise.resolve(initialOwnerState) : _readOwnerRecords(scope, tokenHash),
-        _readLegacyEntries(provider, scope),
       ]);
       const stored = _entriesFromStore(record?.payload);
-      const current = _mergeEntryLists(state.entries, legacy, stored);
+      const current = _mergeEntryLists(state.entries, stored);
       const change = await updater(current, stored);
       if (change === false) return undefined;
       const keys = new Set(stored.map(row => row.token_hash + '\0' + row.normalized_path));
@@ -421,12 +406,8 @@
     const contract = window.MeldexSystemStorage;
     const MAX_ATTEMPTS = 5;
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
-      const [record, legacyEntries] = await Promise.all([
-        adapter.load(contract.SystemStorageKind.EDIT_LOCKS, STORE_DOCUMENT_ID).catch(() => null),
-        _readLegacyEntries(provider, scope),
-      ]);
-      const newEntries = record ? _entriesFromStore(record.payload) : [];
-      const currentEntries = _mergeEntryLists(newEntries, legacyEntries);
+      const record = await adapter.load(contract.SystemStorageKind.EDIT_LOCKS, STORE_DOCUMENT_ID).catch(() => null);
+      const currentEntries = record ? _entriesFromStore(record.payload) : [];
       const change = await updater(currentEntries);
       if (change === false) return undefined;
       const payload = _storePayload(Array.isArray(change?.entries) ? change.entries : []);
@@ -506,11 +487,10 @@
     try {
       scopes = await _allScopes(provider);
     } catch {
-      scopes = null; // スコープ一覧を確定できない場合は旧パスのみの縮退読取。
+      scopes = null;
     }
     if (!scopes) {
-      const entries = await _readLegacyEntries(provider, null);
-      return { entries, count: entries.length };
+      return { entries: [], count: 0 };
     }
     const collected = [];
     for (const scope of scopes) {
@@ -765,31 +745,65 @@
     }
     let removed = 0;
     for (const scope of scopes) {
-      for (const transaction of (_usesOwnerRecords(scope) ? [false, true] : [false])) {
-        const result = await _mutateStore(provider, scope, (entries, stored) => {
-          const storedKeys = stored ? new Set(stored.map(row => row.token_hash + '\0' + row.normalized_path)) : null;
-          let scopeRemoved = 0;
-          const next = [];
-          for (const entry of entries) {
-            if (entry.token_hash !== tokenHash || (storedKeys && !storedKeys.has(entry.token_hash + '\0' + entry.normalized_path))) {
-              next.push(entry);
-              continue;
+      if (_usesOwnerRecords(scope)) {
+        const ownerState = await _readOwnerRecords(scope, tokenHash);
+        const ownedEntries = ownerState.entries.filter(entry => entry.token_hash === tokenHash);
+        if (!ownedEntries.length) continue;
+        const targets = [];
+        if (ownerState.record) targets.push(false);
+        if (ownedEntries.some(entry => _transactionEntry(entry) || !ownerState.owners.has(entry.token_hash))) {
+          targets.push(true);
+        }
+        for (const transaction of targets) {
+          const result = await _mutateStore(provider, scope, (entries, stored) => {
+            const storedKeys = stored ? new Set(stored.map(row => row.token_hash + '\0' + row.normalized_path)) : null;
+            let scopeRemoved = 0;
+            const next = [];
+            for (const entry of entries) {
+              if (entry.token_hash !== tokenHash || (storedKeys && !storedKeys.has(entry.token_hash + '\0' + entry.normalized_path))) {
+                next.push(entry);
+                continue;
+              }
+              if (!holder) {
+                scopeRemoved += 1;
+                continue;
+              }
+              const before = _entryHolders(entry);
+              const holders = before.filter(row => row.holder_id !== holder);
+              if (holders.length !== before.length) scopeRemoved += 1;
+              const updated = _entryWithHolders(entry, holders);
+              if (updated) next.push(updated);
             }
-            if (!holder) {
-              scopeRemoved += 1;
-              continue;
-            }
-            const before = _entryHolders(entry);
-            const holders = before.filter(row => row.holder_id !== holder);
-            if (holders.length !== before.length) scopeRemoved += 1;
-            const updated = _entryWithHolders(entry, holders);
-            if (updated) next.push(updated);
-          }
-          if (!scopeRemoved) return false; // 変更が無いスコープのストアは書き換えない。
-          return { entries: next, result: { ok: true, removed: scopeRemoved } };
-        }, tokenHash, transaction);
-        removed += Number(result?.removed || 0);
+            if (!scopeRemoved) return false;
+            return { entries: next, result: { ok: true, removed: scopeRemoved } };
+          }, tokenHash, transaction, { initialOwnerState: ownerState });
+          removed += Number(result?.removed || 0);
+        }
+        continue;
       }
+      const result = await _mutateStore(provider, scope, (entries, stored) => {
+        const storedKeys = stored ? new Set(stored.map(row => row.token_hash + '\0' + row.normalized_path)) : null;
+        let scopeRemoved = 0;
+        const next = [];
+        for (const entry of entries) {
+          if (entry.token_hash !== tokenHash || (storedKeys && !storedKeys.has(entry.token_hash + '\0' + entry.normalized_path))) {
+            next.push(entry);
+            continue;
+          }
+          if (!holder) {
+            scopeRemoved += 1;
+            continue;
+          }
+          const before = _entryHolders(entry);
+          const holders = before.filter(row => row.holder_id !== holder);
+          if (holders.length !== before.length) scopeRemoved += 1;
+          const updated = _entryWithHolders(entry, holders);
+          if (updated) next.push(updated);
+        }
+        if (!scopeRemoved) return false; // 変更が無いスコープのストアは書き換えない。
+        return { entries: next, result: { ok: true, removed: scopeRemoved } };
+      }, tokenHash, false);
+      removed += Number(result?.removed || 0);
     }
     return { ok: true, removed };
   }

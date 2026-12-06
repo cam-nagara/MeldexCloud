@@ -350,6 +350,7 @@
   }
 
   async function _refreshCloudHealthOnce(options = {}) {
+    if (typeof document !== 'undefined' && document.hidden) return;
     const dropboxMode = _isDropboxMode();
     if (!dropboxMode && !_isLocalConflictMonitorHost()) return;
     const includeConflicts = options.includeConflicts !== false;
@@ -366,7 +367,7 @@
         conflicts = await window.MeldexDataAccess?.requestJson?.('/cloud/conflicts?limit=20');
       } catch {}
     }
-    if (dropboxMode && provider && window.MeldexCloudConflictResolver?.hydrateAcknowledgement) {
+    if (dropboxMode && provider && Number(conflicts?.count || 0) > 0 && window.MeldexCloudConflictResolver?.hydrateAcknowledgement) {
       await window.MeldexCloudConflictResolver.hydrateAcknowledgement(provider).catch(() => {});
     }
     _applyCloudHealth(spaceUsage, conflicts);
@@ -376,7 +377,6 @@
 
   async function _sharedCompatibilityLock(provider) {
     const resolver = window.MeldexDropboxManagementRootResolver;
-    const migration = window.MeldexSidecarMigration;
     if (!provider || !resolver?.resolveConnectionInfo) return { locked: false, shared: false };
     let info;
     try {
@@ -396,13 +396,7 @@
       };
     }
     if (!info?.isSharedWorkspace) return { locked: false, shared: false };
-    if (!migration?.getCompatibilityLock) return { locked: true, shared: true, unavailable: true };
-    try {
-      const lock = await migration.getCompatibilityLock(provider);
-      return { ...(lock || {}), shared: true };
-    } catch (error) {
-      return { locked: true, shared: true, unavailable: true, detail: String(error?.message || error) };
-    }
+    return { locked: false, shared: true };
   }
 
   function _applyCompatibilityReadonly(lock) {
@@ -412,64 +406,6 @@
     _showBanner(COMPATIBILITY_LOCK_MESSAGE, 'warning', { kind: 'compatibility-lock', dismiss: false });
   }
 
-  async function _isCurrentWorkspaceOwner(provider) {
-    if (!provider?.readVaultMetadata || !provider?.isCurrentAccountVaultOwner) return false;
-    const auth = window.MeldexDropboxAuth;
-    if (!auth?.getCurrentAccount) return false;
-    try {
-      const [metadata, account] = await Promise.all([
-        provider.readVaultMetadata(),
-        auth.getCurrentAccount(false),
-      ]);
-      return provider.isCurrentAccountVaultOwner(metadata, account) === true;
-    } catch {
-      return false;
-    }
-  }
-
-  // 移行・旧クライアント検知を起動完了前に実行し、互換性ロックの検査前に
-  // 編集可能な時間が生じないようにする。移行中だけ管理領域の内部書込みを許可する。
-  async function _runSidecarMigrationOnce(provider, options) {
-    const migration = window.MeldexSidecarMigration;
-    if (!migration || typeof migration.migrateCloudSidecars !== 'function' || !provider) return null;
-    const dropboxStorage = window.MeldexSystemStorageDropbox;
-    const migrate = () => migration.migrateCloudSidecars(provider);
-    let migrationResult = null;
-    if (typeof dropboxStorage?.runMigrationWriteScope === 'function') {
-      migrationResult = await dropboxStorage.runMigrationWriteScope(migrate).catch(() => null);
-    } else {
-      migrationResult = await migrate().catch(() => null);
-    }
-    if (
-      options?.allowOwnerUnlock === true
-      && migrationResult?.status === 'completed'
-      && typeof migration.clearCompatibilityLockAfterOwnerRemigration === 'function'
-      && await _isCurrentWorkspaceOwner(provider)
-    ) {
-      const clear = () => migration.clearCompatibilityLockAfterOwnerRemigration(
-        provider, { isOwner: true, remigrationSucceeded: true },
-      );
-      if (typeof dropboxStorage?.runMigrationWriteScope === 'function') {
-        await dropboxStorage.runMigrationWriteScope(clear).catch(() => null);
-      } else {
-        await clear().catch(() => null);
-      }
-    }
-    const connection = await window.MeldexDropboxManagementRootResolver
-      ?.resolveConnectionInfo?.(provider).catch(() => null);
-    if (connection?.isSharedWorkspace && typeof migration.detectLegacyClientActivity === 'function') {
-      const legacyClient = await migration.detectLegacyClientActivity(provider).catch(() => null);
-      if (legacyClient?.detected) return legacyClient.compatibilityLock || { locked: true };
-    }
-    return _sharedCompatibilityLock(provider);
-  }
-
-  // フェーズB徹底チェック(c): 移行バックアップ・競合バックアップの30日保持
-  // (計画書§6.3)が、判定関数(selectDocumentsExceedingRetention)のみ存在し
-  // 呼び出し元が無いため実質無期限だった問題への対応。上の
-  // _runSidecarMigrationOnce と同じ「Dropbox接続確立(owner/editor権限)後に
-  // バックグラウンドで1回」のフックで、期限超過分の掃除を行う
-  // (失敗しても無視。次回接続時に再試行される)。
   function _runSystemStorageRetentionCleanupOnce() {
     const storage = window.MeldexSystemStorage;
     const resolver = window.MeldexDropboxManagementRootResolver;
@@ -1403,11 +1339,7 @@
 
       try {
         const provider = window.MeldexStorageAdapter?.getProvider?.();
-        let startupLock = await _sharedCompatibilityLock(provider);
-        if (startupLock?.locked && !startupLock?.classificationUnavailable && await _isCurrentWorkspaceOwner(provider)) {
-          startupLock = await _runSidecarMigrationOnce(provider, { allowOwnerUnlock: true })
-            || await _sharedCompatibilityLock(provider);
-        }
+        const startupLock = await _sharedCompatibilityLock(provider);
         if (startupLock?.locked || startupLock?.unavailable) {
           _applyCompatibilityReadonly(startupLock);
           _startCloudHealthMonitor();
@@ -1426,14 +1358,8 @@
         }
         await imageIdentityAftercare.drainPrepared(provider)
           .catch(error => console.warn('[created-image-identity] startup drain failed', error));
-        const migrationLock = preflight.access === 'viewer'
-          ? null
-          : await _runSidecarMigrationOnce(provider);
-        const compatibilityReadonly = !!(migrationLock?.locked || migrationLock?.unavailable);
-        _applyPhase1UiGuards({ readonly: preflight.access === 'viewer' || compatibilityReadonly });
-        if (compatibilityReadonly) {
-          _applyCompatibilityReadonly(migrationLock);
-        } else if (preflight.access === 'viewer') {
+        _applyPhase1UiGuards({ readonly: preflight.access === 'viewer' });
+        if (preflight.access === 'viewer') {
           document.body.dataset.cloudReadonly = '1';
           document.body.dataset.cloudReadonlyReason = 'viewer';
           _showBanner('閲覧専用モードです。編集機能は無効化されます。', false);

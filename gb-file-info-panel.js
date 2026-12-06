@@ -54,15 +54,15 @@
       ? 'フォルダ'
       : type === 'map' || lowerName.endsWith('.mel-map')
         ? 'マップ'
-      : type === 'database' || lowerName.endsWith('.mel-sheet') || /(?:\.sheet|\.database)\.json$/.test(lowerName)
+      : type === 'database' || lowerName.endsWith('.mel-sheet')
         ? 'シート'
-        : type === 'scriptnote' || lowerName.endsWith('.scriptnote.json') || lowerName.endsWith('.mel-scenario')
+        : type === 'scriptnote' || lowerName.endsWith('.mel-scenario')
             ? 'シナリオ'
             : type === 'calendar'
               ? 'カレンダー'
               : type === 'csv'
                 ? 'CSV'
-            : type === 'board' || /(?:\.board\.(?:json|md)|\.mel-board|\.board)$/.test(lowerName)
+            : type === 'board' || lowerName.endsWith('.mel-board')
               ? 'ボード'
               : ext === 'md'
                 ? 'ノート'
@@ -90,10 +90,6 @@
     };
     if (Object.hasOwn(nativeFormats, ext)) return `Meldex${nativeFormats[ext]}（.${ext}）`;
     if (ext === 'csv' || ext === 'tsv') return `${ext.toUpperCase()}ファイル（.${ext}）`;
-    if (name.endsWith('.scriptnote.json')) return 'Meldexシナリオ（JSON / .scriptnote.json）';
-    if (/\.board\.(?:json|md)$/.test(name) || ext === 'board') return `Meldexボード（.${name.endsWith('.board.json') ? 'board.json' : name.endsWith('.board.md') ? 'board.md' : 'board'}）`;
-    if (/(?:\.sheet|\.database)\.json$/.test(name)) return 'Meldexシート（JSON形式）';
-    if (name.endsWith('.calendar.json')) return 'Meldexスケジュール（.calendar.json）';
     const appName = {database: 'シート', sheet: 'シート', board: 'ボード', scriptnote: 'シナリオ',
       calendar: 'スケジュール', 'form-app': 'フォーム', form: 'フォーム', map: 'マップ'}[type];
     const isFolder = meta?.kind === 'folder' || (!meta?.kind && options?.kind === 'folder');
