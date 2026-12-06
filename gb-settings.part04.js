@@ -185,8 +185,12 @@
   if (ok && !ok.startsWith('●')) chatKeys.OPENAI_API_KEY = ok;
   const routerKey = settingsControl('modal-openrouter-key')?.value?.trim();
   const groqKey = settingsControl('modal-groq-key')?.value?.trim();
+  const museKey = settingsControl('modal-muse-key')?.value?.trim();
+  const qwenKey = settingsControl('modal-qwen-key')?.value?.trim();
   if (routerKey) chatKeys.OPENROUTER_API_KEY = routerKey;
   if (groqKey) chatKeys.GROQ_API_KEY = groqKey;
+  if (museKey) chatKeys.MUSE_API_KEY = museKey;
+  if (qwenKey) chatKeys.DASHSCOPE_API_KEY = qwenKey;
   if (Object.keys(chatKeys).length > 0) {
     if (!window.MeldexLlmKeys?.setMany || !window.MeldexLlmKeys?.restoreMany) {
       throw new Error('APIキー保存ストアを初期化できませんでした');
@@ -195,6 +199,8 @@
     const previousKeys = await window.MeldexLlmKeys.getAll({ strict: true });
     if (routerKey) previousKeys.OPENROUTER_API_KEY = await window.MeldexLlmKeys.getForProvider('openrouter');
     if (groqKey) previousKeys.GROQ_API_KEY = await window.MeldexLlmKeys.getForProvider('groq');
+    if (museKey) previousKeys.MUSE_API_KEY = await window.MeldexLlmKeys.getForProvider('muse');
+    if (qwenKey) previousKeys.DASHSCOPE_API_KEY = await window.MeldexLlmKeys.getForProvider('qwen');
     settingsExternalRollbacks.push(() => window.MeldexLlmKeys.restoreMany(previousKeys, changedKeyNames));
     await window.MeldexLlmKeys.setMany(chatKeys);
     llmKeysChanged = true;

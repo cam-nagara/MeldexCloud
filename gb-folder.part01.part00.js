@@ -203,7 +203,10 @@ function _folderDisposeSurfaceState(saved) {
 function _folderBindSurface(override) {
   const next = override || null;
   const current = _folderRenderContainerOverride || null;
-  if (next === current) return true;
+  if (next === current) {
+    globalThis.MeldexFolderDisplaySettings?.bind?.(_folderPath);
+    return true;
+  }
   if (next && !next.isConnected) return false;
   if (current && !current.isConnected && !current._folderKeepAlive) {
     // 今の面の描画先は外された（サブパネルを閉じた等）。状態は捨てる（取り外して保っている描画先は残す）。

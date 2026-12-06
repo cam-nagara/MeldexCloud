@@ -357,6 +357,7 @@
           expectedRevision: state.record?.revision ?? null,
           baseRecord: state.record,
           baseRecordMissing: state.record == null,
+          skipConflictBackup: attempt < 4,
         });
         return change?.result;
       } catch (error) {
@@ -387,7 +388,7 @@
       if (JSON.stringify(payload.entries) === JSON.stringify(_storePayload(stored).entries)) return change?.result;
       try {
         await scope.adapter.save(contract.SystemStorageKind.EDIT_LOCKS, STORE_DOCUMENT_ID, payload,
-          { expectedRevision: record?.revision ?? null });
+          { expectedRevision: record?.revision ?? null, skipConflictBackup: attempt < 4 });
         return change?.result;
       } catch (error) {
         if (error instanceof contract.SystemStorageConflictError && attempt < 4) continue;
@@ -414,6 +415,7 @@
       try {
         await adapter.save(contract.SystemStorageKind.EDIT_LOCKS, STORE_DOCUMENT_ID, payload, {
           expectedRevision: record ? record.revision : undefined,
+          skipConflictBackup: attempt < MAX_ATTEMPTS - 1,
         });
         return change?.result;
       } catch (error) {

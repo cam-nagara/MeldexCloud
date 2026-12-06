@@ -262,9 +262,6 @@
       if (action === 'keep_conflict' && _isProductionFolderNotePath(originalPath)) {
         throw new Error('制作管理の列定義へ競合コピーを適用できません');
       }
-      if (action === 'keep_conflict' && _productionReservedEntryProperties(originalPath).length) {
-        _rejectProductionLegacyEntryContent(originalPath, await provider.readText(conflictPath));
-      }
       const conflictEntry = await _resolveEntryHandle(provider, conflictPath);
       if (!conflictEntry || conflictEntry.kind !== 'file') throw new Error(`競合コピーが見つかりません: ${conflictPath}`);
       const originalEntry = await _resolveEntryHandle(provider, originalPath);
@@ -290,6 +287,7 @@
       }
       const backups = {};
       const backupStamp = _conflictBackupStamp();
+      await window.MeldexFileLockStore?.requireUnlocked?.(provider, conflictPath, { action: 'conflict-resolve' });
 
       if (action === 'keep_original') {
         if (originalEntry?.kind !== 'file') throw new Error('元ファイルが見つからないため、元ファイルを残す解消はできません');
@@ -304,12 +302,10 @@
         return { ok: true, action, original_path: originalPath, backups, ...retired };
       }
 
-      if (originalEntry?.kind !== 'file') {
-        const error = new Error('元ファイルがない競合コピーの安全な適用はデスクトップ版で行ってください');
-        error.status = 409;
-        error.code = 'missing_original_requires_desktop';
-        throw error;
+      if (_productionReservedEntryProperties(originalPath).length) {
+        _rejectProductionLegacyEntryContent(originalPath, new TextDecoder().decode(conflictSnapshot.bytes));
       }
+      await window.MeldexFileLockStore?.requireUnlocked?.(provider, originalPath, { action: 'conflict-resolve' });
       backups.conflict = await _backupConflictSide(
         provider,
         'applied-conflict',
@@ -317,14 +313,22 @@
         backupStamp,
         conflictSnapshot,
       );
-      backups.original = await _backupConflictSide(
-        provider,
-        'replaced-original',
-        originalPath,
-        backupStamp,
-        originalSnapshot,
-      );
-      const applied = await provider.uploadBytesConditional(originalPath, conflictSnapshot.bytes, originalSnapshot.revision);
+      if (!backups.conflict) {
+        throw Object.assign(new Error('競合コピーのバックアップを確認できません。詳細を再確認してください'), {
+          status: 409, code: 'conflict_generation_changed',
+        });
+      }
+      if (originalSnapshot) {
+        backups.original = await _backupConflictSide(
+          provider,
+          'replaced-original',
+          originalPath,
+          backupStamp,
+          originalSnapshot,
+        );
+      }
+      // null は、同名の項目がない場合だけ通常名への作成を許す。
+      const applied = await provider.uploadBytesConditional(originalPath, conflictSnapshot.bytes, originalSnapshot?.revision ?? null);
       const appliedRevision = String(applied?.revision || applied?.rev || '').trim();
       if (!appliedRevision) {
         const error = new Error('競合コピー適用後の原本世代を確認できません');
@@ -336,6 +340,13 @@
       try {
         retired = await _retireResolvedConflict(provider, conflictSnapshot, action, backups.conflict);
       } catch (error) {
+        if (!originalSnapshot) {
+          // Dropboxにrev条件付き削除がないため、復元後に編集された可能性のある原本を保全する。
+          throw Object.assign(new Error('通常名で復元しました。競合コピーの整理を完了できなかったため、詳細を再確認してください', { cause: error }), {
+            status: error?.status || 500, code: 'conflict_restore_cleanup_failed', backups,
+            recoveryPath: error?.recoveryPath,
+          });
+        }
         try {
           await provider.uploadBytesConditional(originalPath, originalSnapshot.bytes, appliedRevision);
         } catch (rollbackError) {

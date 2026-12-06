@@ -1,3 +1,14 @@
+      }
+      const entries = plans.map((plan, index) => moveCompletion(plan, index ? undefined : relocate));
+      const completed = await journal.completeBatch(provider, 'cloud-file-move', entries);
+      const requested = completed.get(selected.operation_id);
+      return { ok: false, ...requested, completed_operation_ids: [...completed.keys()] };
+    }
+
+    if (method === 'POST' && pathname === '/outliner/move-aftercare') {
+      signal?.throwIfAborted();
+      const provider = await _requirePwaProvider('readwrite');
+      const operationId = String(body?.operation_id || '').trim();
       if (!/^[a-f0-9]{32}$/.test(operationId)) throw Object.assign(new Error('移動操作IDが不正です'), { status: 400 });
       const journal = window.MeldexCloudCopyOperationJournal;
       if (!journal?.find || !journal?.load || !journal?.updateIntent || !journal?.complete) {
@@ -887,14 +898,3 @@
         }
         if (recoveredIntent?.reference_rewrite_pending === true) {
           requireExpectedSource(expectedProviderId, recoveredIntent.provider_id);
-          if (!physicalAlreadyApplied) {
-            throw Object.assign(new Error('再送した移動の後にファイルが別の場所へ変更されました'), {
-              status: 409, meldexCode: 'move_reference_location_changed',
-            });
-          }
-          window.MeldexCloudMoveAftercare?.enqueue?.();
-          return { ok: true, new_path: destPath, new_name: movedEntryName(destPath, source.kind),
-            file_id: _fnvFileId(destPath), provider_id: recoveredIntent.provider_id,
-            operation_id: retryOperationId, aftercare_pending: pendingMoveFollowUp(recoveredIntent) };
-        }
-        signal?.throwIfAborted();

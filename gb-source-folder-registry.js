@@ -337,48 +337,60 @@
     throw new Error('path/not_found');
   }
 
+  let _registryWriteLock = null;
+
   async function writeRegistry(registry, options = {}) {
-    _clearRegistryReadCaches();
-    const incoming = normalizeRegistryPayload(registry || {});
-    let lastError = null;
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const managed = await _managementRegistryRecord();
-      const remote = managed.record?.payload
-        ? { registry: normalizeRegistryPayload(managed.record.payload), rev: managed.record.revision }
-        : null;
-      const normalized = remote
-        ? _mergeRegistryForWrite(incoming, remote.registry, options.baseRegistry)
-        : normalizeRegistryPayload(incoming);
-      if (remote && JSON.stringify(normalized.roots.map(_rootMergeKey))
-          === JSON.stringify(remote.registry.roots.map(_rootMergeKey))) {
-        _lastRegistry = remote.registry;
-        _writeJson(CACHE_KEY, remote.registry);
-        return remote.registry;
+    const previous = _registryWriteLock;
+    let release;
+    const currentLock = new Promise(resolve => { release = resolve; });
+    _registryWriteLock = currentLock;
+    try {
+      if (previous) await previous;
+      _clearRegistryReadCaches();
+      const incoming = normalizeRegistryPayload(registry || {});
+      let lastError = null;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const managed = await _managementRegistryRecord();
+        const remote = managed.record?.payload
+          ? { registry: normalizeRegistryPayload(managed.record.payload), rev: managed.record.revision }
+          : null;
+        const normalized = remote
+          ? _mergeRegistryForWrite(incoming, remote.registry, options.baseRegistry)
+          : normalizeRegistryPayload(incoming);
+        if (remote && JSON.stringify(normalized.roots.map(_rootMergeKey))
+            === JSON.stringify(remote.registry.roots.map(_rootMergeKey))) {
+          _lastRegistry = remote.registry;
+          _writeJson(CACHE_KEY, remote.registry);
+          return remote.registry;
+        }
+        const initialSnapshot = options.initialSnapshot === true && !managed.record;
+        normalized.updatedAt = initialSnapshot ? '1970-01-01T00:00:00.000Z' : _now();
+        if (initialSnapshot) {
+          normalized.roots = normalized.roots.map(root => ({...root,
+            createdAt: normalized.updatedAt, updatedAt: normalized.updatedAt,
+          }));
+        }
+        try {
+          await managed.adapter.save(managed.kind, REGISTRY_DOCUMENT_ID, normalized, {
+            expectedRevision: managed.record?.revision ?? null,
+            ...(initialSnapshot ? {initialSnapshot: true} : {}),
+          });
+          _lastRegistry = normalized;
+          _writeJson(CACHE_KEY, normalized);
+          _clearRegistryReadCaches();
+          return normalized;
+        } catch (err) {
+          lastError = err;
+          if (attempt < 4 && options.mergeRemote !== false
+            && (err?.name === 'SystemStorageConflictError' || err?.code === 'system_storage_conflict')) continue;
+          throw err;
+        }
       }
-      const initialSnapshot = options.initialSnapshot === true && !managed.record;
-      normalized.updatedAt = initialSnapshot ? '1970-01-01T00:00:00.000Z' : _now();
-      if (initialSnapshot) {
-        normalized.roots = normalized.roots.map(root => ({...root,
-          createdAt: normalized.updatedAt, updatedAt: normalized.updatedAt,
-        }));
-      }
-      try {
-        await managed.adapter.save(managed.kind, REGISTRY_DOCUMENT_ID, normalized, {
-          expectedRevision: managed.record?.revision ?? null,
-          ...(initialSnapshot ? {initialSnapshot: true} : {}),
-        });
-        _lastRegistry = normalized;
-        _writeJson(CACHE_KEY, normalized);
-        _clearRegistryReadCaches();
-        return normalized;
-      } catch (err) {
-        lastError = err;
-        if (attempt < 4 && options.mergeRemote !== false
-          && (err?.name === 'SystemStorageConflictError' || err?.code === 'system_storage_conflict')) continue;
-        throw err;
-      }
+      throw lastError;
+    } finally {
+      release();
+      if (_registryWriteLock === currentLock) _registryWriteLock = null;
     }
-    throw lastError;
   }
 
   function _legacyRoots() {
@@ -586,6 +598,18 @@
           if (outlinerRoot) outlinerRoots.push(outlinerRoot);
         }
       }
+      // 旧仕様で作成されフォルダ内共有台帳がまだ無い参加ワークスペースでも、
+      // ルート仮想パス ws:<id>:wsrc:root を必ず解決できるように登録する。
+      for (const ws of workspacesForMerge) {
+        const rootId = `ws:${ws.id}:wsrc:root`;
+        const wsDropboxPath = normalizeDropboxPath(ws.dropboxPath);
+        if (wsDropboxPath && !workspaceRootsById.has(rootId)) {
+          workspaceRootsById.set(rootId, {
+            dropboxPath: wsDropboxPath,
+            namespaceKind: normalizeNamespaceKind(ws.namespaceKind),
+          });
+        }
+      }
       _lastWorkspaceRootsById = workspaceRootsById;
       return outlinerRoots;
     })();
@@ -649,6 +673,30 @@
     return toOutlinerRoot(root);
   }
 
+  function _fallbackWorkspaceRoot(sourceId) {
+    const match = /^ws:([^:]+):wsrc:root$/.exec(String(sourceId || ''));
+    if (!match) return null;
+    const wantedId = match[1];
+    const sources = [
+      ...(window.MeldexWorkspaceLedgerIO?.listJoinedWorkspaces?.() || []),
+      ...(window.MeldexWorkspaces?.getCached?.() || []),
+    ];
+    for (const ws of sources) {
+      const wsId = String(ws?.workspaceId || ws?.id || '').trim();
+      const dropboxPath = normalizeDropboxPath(ws?.dropboxPath || '');
+      if (wsId === wantedId && dropboxPath) {
+        return {
+          id: sourceId,
+          sourceId,
+          provider: 'dropbox',
+          namespaceKind: normalizeNamespaceKind(ws?.namespaceKind),
+          dropboxPath,
+        };
+      }
+    }
+    return null;
+  }
+
   function _findRoot(sourceId) {
     const registry = _lastRegistry || _registryFromCache();
     const accountRoot = registry.roots.find((root) => root.id === sourceId && !root.deleted) || null;
@@ -665,7 +713,7 @@
         dropboxPath: wsRoot.dropboxPath,
       };
     }
-    return null;
+    return _fallbackWorkspaceRoot(sourceId);
   }
 
   function resolveDropboxLocation(path, fallbackVaultPath) {
@@ -707,6 +755,10 @@
           });
         }
       }
+    }
+    if (sourceId && !roots.some(root => root.id === sourceId)) {
+      const fallback = _fallbackWorkspaceRoot(sourceId);
+      if (fallback?.dropboxPath) roots.push(fallback);
     }
     const candidates = roots.filter(root => !sourceId || root.id === sourceId).flatMap(root => {
       const named = { path: root.dropboxPath, namespaceKind: normalizeNamespaceKind(root.namespaceKind) };

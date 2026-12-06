@@ -118,6 +118,7 @@
   const EARLY_REFRESH_MS = 120 * 1000;
   const PENDING_MAX_AGE_MS = 30 * 60 * 1000;
   const DROPBOX_API_MAX_RETRIES = 3;
+  const DROPBOX_WRITE_LOCK_MAX_RETRIES = 5;
   const DROPBOX_RETRY_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
   const AUTH_CHANNEL_NAME = 'meldex-dropbox-auth-session-v1';
   let _memoryPending = null;
@@ -1147,11 +1148,13 @@
   }
 
   async function _readDropboxError(response) {
-    const apiError = response.headers.get('dropbox-api-error') || '';
-    let text = '';
-    try {
-      text = await response.text();
-    } catch {}
+    const apiError = response?.headers?.get?.('dropbox-api-error') || '';
+    let text = typeof response?._cachedDropboxErrorText === 'string' ? response._cachedDropboxErrorText : '';
+    if (!text) {
+      try {
+        text = await response.text();
+      } catch {}
+    }
     let payload = null;
     if (text) {
       try {
@@ -1215,17 +1218,46 @@
     try { window.MeldexIntakeTrace?.noteWait?.(String(label || ''), status, Math.max(0, Number(waitMs) || 0), detail || ''); } catch (_) {}
   }
 
+  function _writeLockRetryDelayMs(response, attempt) {
+    const retryAfter = Number(response?.headers?.get?.('retry-after') || 0);
+    if (Number.isFinite(retryAfter) && retryAfter > 0) return retryAfter * 1000;
+    return Math.min(350 * (2 ** attempt), 3500) + Math.floor(Math.random() * 250);
+  }
+
+  async function _isRetryableWriteLockResponse(response) {
+    if (!response || response.status !== 409) return false;
+    const headerErr = response.headers?.get?.('dropbox-api-error') || '';
+    if (/too_many_write_operations|too_many_requests/i.test(headerErr)) return true;
+    let text = '';
+    try {
+      if (typeof response.clone === 'function') {
+        text = await response.clone().text();
+      } else if (typeof response.text === 'function') {
+        text = await response.text();
+        try { response._cachedDropboxErrorText = text; } catch {}
+      }
+    } catch {}
+    return /too_many_write_operations|too_many_requests/i.test(String(text || ''));
+  }
+
   async function _fetchDropboxAttempts(label, fetcher) {
     let lastError = null;
-    for (let attempt = 0; attempt <= DROPBOX_API_MAX_RETRIES; attempt += 1) {
+    for (let attempt = 0; attempt <= DROPBOX_WRITE_LOCK_MAX_RETRIES; attempt += 1) {
       try {
         if (_rateLimitUntil > Date.now()) _noteDropboxWait(label, 429, _rateLimitUntil - Date.now());
         while (_rateLimitUntil > Date.now()) await _sleep(Math.min(_rateLimitUntil - Date.now(), 60000));
         const response = await fetcher();
         if (response.status === 429) _rateLimitUntil = Math.max(_rateLimitUntil, Date.now() + _retryAfterMs(response, attempt));
         if (!response.ok && DROPBOX_RETRY_STATUSES.has(response.status) && attempt < DROPBOX_API_MAX_RETRIES) {
-          _noteDropboxWait(label, response.status, _retryAfterMs(response, attempt));
-          await _sleep(_retryAfterMs(response, attempt));
+          const waitMs = _retryAfterMs(response, attempt);
+          _noteDropboxWait(label, response.status, waitMs);
+          await _sleep(waitMs);
+          continue;
+        }
+        if (!response.ok && attempt < DROPBOX_WRITE_LOCK_MAX_RETRIES && await _isRetryableWriteLockResponse(response)) {
+          const waitMs = _writeLockRetryDelayMs(response, attempt);
+          _noteDropboxWait(label, 409, waitMs, 'too_many_write_operations');
+          await _sleep(waitMs);
           continue;
         }
         return response;
@@ -2794,7 +2826,8 @@
   }
 
   function _isConflictError(err) {
-    return /conflict|too_many_write_operations|path\/conflict/i.test((err && err.message) || '');
+    const msg = String((err && err.message) || '');
+    return !/too_many_write_operations|too_many_requests/i.test(msg) && /conflict|path\/conflict/i.test(msg);
   }
 
   const _RETRYABLE_ERROR_RE = /offline|network|failed to fetch|fetch failed|timeout|timed out|接続|認証|unauthori|access.?token/i;
@@ -3351,7 +3384,7 @@
       const deferFolderCreation = kind === contract.SystemStorageKind.FOLDER_ASSOCIATIONS && opts.expectedAccountId && (missingKnown || canReuseBase);
       await Promise.all([deferFolderCreation ? null : ensureFolders(), verifyQuota()]);
       const mode = currentRevision ? { '.tag': 'update', update: currentRevision } : 'add';
-      const upload = () => _content('files/upload', { path, mode, autorename: false, mute: false, strict_conflict: true },
+      const upload = () => _content('files/upload', { path, mode, autorename: false, mute: true, strict_conflict: true },
         { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes },
         this._namespaceKind, opts.expectedAccountId, opts.priority);
       let uploadMeta, uploadResponse;
@@ -4439,48 +4472,60 @@
     throw new Error('path/not_found');
   }
 
+  let _registryWriteLock = null;
+
   async function writeRegistry(registry, options = {}) {
-    _clearRegistryReadCaches();
-    const incoming = normalizeRegistryPayload(registry || {});
-    let lastError = null;
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const managed = await _managementRegistryRecord();
-      const remote = managed.record?.payload
-        ? { registry: normalizeRegistryPayload(managed.record.payload), rev: managed.record.revision }
-        : null;
-      const normalized = remote
-        ? _mergeRegistryForWrite(incoming, remote.registry, options.baseRegistry)
-        : normalizeRegistryPayload(incoming);
-      if (remote && JSON.stringify(normalized.roots.map(_rootMergeKey))
-          === JSON.stringify(remote.registry.roots.map(_rootMergeKey))) {
-        _lastRegistry = remote.registry;
-        _writeJson(CACHE_KEY, remote.registry);
-        return remote.registry;
+    const previous = _registryWriteLock;
+    let release;
+    const currentLock = new Promise(resolve => { release = resolve; });
+    _registryWriteLock = currentLock;
+    try {
+      if (previous) await previous;
+      _clearRegistryReadCaches();
+      const incoming = normalizeRegistryPayload(registry || {});
+      let lastError = null;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const managed = await _managementRegistryRecord();
+        const remote = managed.record?.payload
+          ? { registry: normalizeRegistryPayload(managed.record.payload), rev: managed.record.revision }
+          : null;
+        const normalized = remote
+          ? _mergeRegistryForWrite(incoming, remote.registry, options.baseRegistry)
+          : normalizeRegistryPayload(incoming);
+        if (remote && JSON.stringify(normalized.roots.map(_rootMergeKey))
+            === JSON.stringify(remote.registry.roots.map(_rootMergeKey))) {
+          _lastRegistry = remote.registry;
+          _writeJson(CACHE_KEY, remote.registry);
+          return remote.registry;
+        }
+        const initialSnapshot = options.initialSnapshot === true && !managed.record;
+        normalized.updatedAt = initialSnapshot ? '1970-01-01T00:00:00.000Z' : _now();
+        if (initialSnapshot) {
+          normalized.roots = normalized.roots.map(root => ({...root,
+            createdAt: normalized.updatedAt, updatedAt: normalized.updatedAt,
+          }));
+        }
+        try {
+          await managed.adapter.save(managed.kind, REGISTRY_DOCUMENT_ID, normalized, {
+            expectedRevision: managed.record?.revision ?? null,
+            ...(initialSnapshot ? {initialSnapshot: true} : {}),
+          });
+          _lastRegistry = normalized;
+          _writeJson(CACHE_KEY, normalized);
+          _clearRegistryReadCaches();
+          return normalized;
+        } catch (err) {
+          lastError = err;
+          if (attempt < 4 && options.mergeRemote !== false
+            && (err?.name === 'SystemStorageConflictError' || err?.code === 'system_storage_conflict')) continue;
+          throw err;
+        }
       }
-      const initialSnapshot = options.initialSnapshot === true && !managed.record;
-      normalized.updatedAt = initialSnapshot ? '1970-01-01T00:00:00.000Z' : _now();
-      if (initialSnapshot) {
-        normalized.roots = normalized.roots.map(root => ({...root,
-          createdAt: normalized.updatedAt, updatedAt: normalized.updatedAt,
-        }));
-      }
-      try {
-        await managed.adapter.save(managed.kind, REGISTRY_DOCUMENT_ID, normalized, {
-          expectedRevision: managed.record?.revision ?? null,
-          ...(initialSnapshot ? {initialSnapshot: true} : {}),
-        });
-        _lastRegistry = normalized;
-        _writeJson(CACHE_KEY, normalized);
-        _clearRegistryReadCaches();
-        return normalized;
-      } catch (err) {
-        lastError = err;
-        if (attempt < 4 && options.mergeRemote !== false
-          && (err?.name === 'SystemStorageConflictError' || err?.code === 'system_storage_conflict')) continue;
-        throw err;
-      }
+      throw lastError;
+    } finally {
+      release();
+      if (_registryWriteLock === currentLock) _registryWriteLock = null;
     }
-    throw lastError;
   }
 
   function _legacyRoots() {
@@ -4688,6 +4733,18 @@
           if (outlinerRoot) outlinerRoots.push(outlinerRoot);
         }
       }
+      // 旧仕様で作成されフォルダ内共有台帳がまだ無い参加ワークスペースでも、
+      // ルート仮想パス ws:<id>:wsrc:root を必ず解決できるように登録する。
+      for (const ws of workspacesForMerge) {
+        const rootId = `ws:${ws.id}:wsrc:root`;
+        const wsDropboxPath = normalizeDropboxPath(ws.dropboxPath);
+        if (wsDropboxPath && !workspaceRootsById.has(rootId)) {
+          workspaceRootsById.set(rootId, {
+            dropboxPath: wsDropboxPath,
+            namespaceKind: normalizeNamespaceKind(ws.namespaceKind),
+          });
+        }
+      }
       _lastWorkspaceRootsById = workspaceRootsById;
       return outlinerRoots;
     })();
@@ -4751,6 +4808,30 @@
     return toOutlinerRoot(root);
   }
 
+  function _fallbackWorkspaceRoot(sourceId) {
+    const match = /^ws:([^:]+):wsrc:root$/.exec(String(sourceId || ''));
+    if (!match) return null;
+    const wantedId = match[1];
+    const sources = [
+      ...(window.MeldexWorkspaceLedgerIO?.listJoinedWorkspaces?.() || []),
+      ...(window.MeldexWorkspaces?.getCached?.() || []),
+    ];
+    for (const ws of sources) {
+      const wsId = String(ws?.workspaceId || ws?.id || '').trim();
+      const dropboxPath = normalizeDropboxPath(ws?.dropboxPath || '');
+      if (wsId === wantedId && dropboxPath) {
+        return {
+          id: sourceId,
+          sourceId,
+          provider: 'dropbox',
+          namespaceKind: normalizeNamespaceKind(ws?.namespaceKind),
+          dropboxPath,
+        };
+      }
+    }
+    return null;
+  }
+
   function _findRoot(sourceId) {
     const registry = _lastRegistry || _registryFromCache();
     const accountRoot = registry.roots.find((root) => root.id === sourceId && !root.deleted) || null;
@@ -4767,7 +4848,7 @@
         dropboxPath: wsRoot.dropboxPath,
       };
     }
-    return null;
+    return _fallbackWorkspaceRoot(sourceId);
   }
 
   function resolveDropboxLocation(path, fallbackVaultPath) {
@@ -4809,6 +4890,10 @@
           });
         }
       }
+    }
+    if (sourceId && !roots.some(root => root.id === sourceId)) {
+      const fallback = _fallbackWorkspaceRoot(sourceId);
+      if (fallback?.dropboxPath) roots.push(fallback);
     }
     const candidates = roots.filter(root => !sourceId || root.id === sourceId).flatMap(root => {
       const named = { path: root.dropboxPath, namespaceKind: normalizeNamespaceKind(root.namespaceKind) };
@@ -10596,8 +10681,17 @@
     finally { if (writeSession?._initialRead === reading) delete writeSession._initialRead; }
   }
 
+  const _managementPayloadWriteLocks = new Map();
+
   async function _writeManagementPayload(provider, kind, documentId, updater, retries = 5, writeSession = null) {
-    // 同じ画面の並行コピーは同じ保存記録を順番に更新する。保存拒否でも次の更新を止めない。
+    // 同じ画面の並行更新・連続移動は同じ保存記録を順番に更新する。保存拒否でも次の更新を止めない。
+    const lockKey = !writeSession ? `${kind}:${documentId}` : '';
+    const previousDocWrite = lockKey ? _managementPayloadWriteLocks.get(lockKey) : null;
+    let releaseDocWrite, pendingDocWrite;
+    if (lockKey) {
+      pendingDocWrite = new Promise(resolve => { releaseDocWrite = resolve; });
+      _managementPayloadWriteLocks.set(lockKey, pendingDocWrite);
+    }
     const previousWrite = writeSession?._pendingWrite;
     let releaseWrite, pendingWrite;
     if (writeSession) {
@@ -10605,6 +10699,7 @@
       writeSession._pendingWrite = pendingWrite;
     }
     try {
+      if (previousDocWrite) await previousDocWrite;
       if (previousWrite) await previousWrite;
       if (writeSession?._initialRead) await writeSession._initialRead;
       let adapter = await _managementAdapter(provider, kind);
@@ -10651,6 +10746,8 @@
     } finally {
       releaseWrite?.();
       if (writeSession && writeSession._pendingWrite === pendingWrite) delete writeSession._pendingWrite;
+      releaseDocWrite?.();
+      if (lockKey && _managementPayloadWriteLocks.get(lockKey) === pendingDocWrite) _managementPayloadWriteLocks.delete(lockKey);
     }
   }
 
@@ -14095,7 +14192,19 @@
           location.dropboxPath,
           location.namespaceKind,
         );
-        if (!shared?.payload) return cached;
+        if (!shared?.payload) {
+          if (!fromJoined.has(cached) && cached.id && cached.deleted !== true) {
+            try {
+              window.MeldexWorkspaceLedgerIO?.addJoinedWorkspace?.({
+                id: cached.id,
+                name: cached.name,
+                dropboxPath: location.dropboxPath,
+                namespaceKind: location.namespaceKind,
+              });
+            } catch {}
+          }
+          return cached;
+        }
         window.MeldexWorkspaceLedgerIO?.addJoinedWorkspace?.({
           id: shared.payload.workspaceId || shared.payload.id || cached.id,
           name: shared.payload.name || cached.name,
@@ -22432,9 +22541,6 @@ async function _listFolderVersions(provider, folderPath) {
       if (action === 'keep_conflict' && _isProductionFolderNotePath(originalPath)) {
         throw new Error('制作管理の列定義へ競合コピーを適用できません');
       }
-      if (action === 'keep_conflict' && _productionReservedEntryProperties(originalPath).length) {
-        _rejectProductionLegacyEntryContent(originalPath, await provider.readText(conflictPath));
-      }
       const conflictEntry = await _resolveEntryHandle(provider, conflictPath);
       if (!conflictEntry || conflictEntry.kind !== 'file') throw new Error(`競合コピーが見つかりません: ${conflictPath}`);
       const originalEntry = await _resolveEntryHandle(provider, originalPath);
@@ -22460,6 +22566,7 @@ async function _listFolderVersions(provider, folderPath) {
       }
       const backups = {};
       const backupStamp = _conflictBackupStamp();
+      await window.MeldexFileLockStore?.requireUnlocked?.(provider, conflictPath, { action: 'conflict-resolve' });
 
       if (action === 'keep_original') {
         if (originalEntry?.kind !== 'file') throw new Error('元ファイルが見つからないため、元ファイルを残す解消はできません');
@@ -22474,12 +22581,10 @@ async function _listFolderVersions(provider, folderPath) {
         return { ok: true, action, original_path: originalPath, backups, ...retired };
       }
 
-      if (originalEntry?.kind !== 'file') {
-        const error = new Error('元ファイルがない競合コピーの安全な適用はデスクトップ版で行ってください');
-        error.status = 409;
-        error.code = 'missing_original_requires_desktop';
-        throw error;
+      if (_productionReservedEntryProperties(originalPath).length) {
+        _rejectProductionLegacyEntryContent(originalPath, new TextDecoder().decode(conflictSnapshot.bytes));
       }
+      await window.MeldexFileLockStore?.requireUnlocked?.(provider, originalPath, { action: 'conflict-resolve' });
       backups.conflict = await _backupConflictSide(
         provider,
         'applied-conflict',
@@ -22487,14 +22592,22 @@ async function _listFolderVersions(provider, folderPath) {
         backupStamp,
         conflictSnapshot,
       );
-      backups.original = await _backupConflictSide(
-        provider,
-        'replaced-original',
-        originalPath,
-        backupStamp,
-        originalSnapshot,
-      );
-      const applied = await provider.uploadBytesConditional(originalPath, conflictSnapshot.bytes, originalSnapshot.revision);
+      if (!backups.conflict) {
+        throw Object.assign(new Error('競合コピーのバックアップを確認できません。詳細を再確認してください'), {
+          status: 409, code: 'conflict_generation_changed',
+        });
+      }
+      if (originalSnapshot) {
+        backups.original = await _backupConflictSide(
+          provider,
+          'replaced-original',
+          originalPath,
+          backupStamp,
+          originalSnapshot,
+        );
+      }
+      // null は、同名の項目がない場合だけ通常名への作成を許す。
+      const applied = await provider.uploadBytesConditional(originalPath, conflictSnapshot.bytes, originalSnapshot?.revision ?? null);
       const appliedRevision = String(applied?.revision || applied?.rev || '').trim();
       if (!appliedRevision) {
         const error = new Error('競合コピー適用後の原本世代を確認できません');
@@ -22506,6 +22619,13 @@ async function _listFolderVersions(provider, folderPath) {
       try {
         retired = await _retireResolvedConflict(provider, conflictSnapshot, action, backups.conflict);
       } catch (error) {
+        if (!originalSnapshot) {
+          // Dropboxにrev条件付き削除がないため、復元後に編集された可能性のある原本を保全する。
+          throw Object.assign(new Error('通常名で復元しました。競合コピーの整理を完了できなかったため、詳細を再確認してください', { cause: error }), {
+            status: error?.status || 500, code: 'conflict_restore_cleanup_failed', backups,
+            recoveryPath: error?.recoveryPath,
+          });
+        }
         try {
           await provider.uploadBytesConditional(originalPath, originalSnapshot.bytes, appliedRevision);
         } catch (rollbackError) {
@@ -36693,7 +36813,7 @@ if (typeof window !== 'undefined') {
     const items = Array.from(toolbar.children).filter(el => el !== more && !el.hidden && getComputedStyle(el).display !== 'none');
     entry.sources = new Map(items.map(el => [el, controls(el)]));
     const candidates = items.filter(el => entry.sources.get(el).length && !matches(el, entry.keep) &&
-      !el.matches('.tb-app-icon, .tb-file-icon, .qm-brand, .sa-title, .tb-title, .tb-file-title, .gb-toolbar-title, #sidebar-search-input') &&
+      !el.matches('.tb-app-icon, .tb-file-icon, .qm-brand, .sa-title, .tb-title, .tb-file-title, .gb-toolbar-title, #sidebar-search-input, #folder-toolbar-up, [data-folder-toolbar-id="folder-toolbar-up"], [data-e2e-id="folder-toolbar-up"]') &&
       !el.querySelector('#titleInput, #title-input, .sa-title-input'));
     const fits = () => {
       const box = toolbar.getBoundingClientRect();

@@ -1,3 +1,14 @@
+      const provider = await _requirePwaProvider('read');
+      return _readFolderVersionFile(provider, url.searchParams.get('path') || '', url.searchParams.get('version') || '', url.searchParams.get('file') || '');
+    }
+    if (pathname === '/version/save-folder' && method === 'POST') {
+      const provider = await _requirePwaProvider('readwrite');
+      const actor = _versionActor(url, body);
+      return _saveFolderVersion(provider, body?.path || '', {
+        label: body?.label || '', auto: !!body?.auto,
+        include_annotations: !!body?.include_annotations,
+        metadata: _snapshotActorMetadata(actor, actor, body?.auto ? 'periodic_auto' : 'manual', '', null, ''),
+      });
     }
     if (pathname === '/version/restore-folder' && method === 'POST') {
       const provider = await _requirePwaProvider('readwrite');
@@ -887,14 +898,3 @@
         } catch (_) {
           taken = null;
         }
-      }
-      const makeName = counter => {
-        if (!alwaysSuffixCopy && counter === 1) return isFile ? `${baseStem}${ext}` : baseStem;
-        const suffix = alwaysSuffixCopy
-          ? (counter === 1 ? '_copy' : `_copy${counter}`)
-          : `_${counter}`;
-        return isFile ? `${baseStem}${suffix}${ext}` : `${baseStem}${suffix}`;
-      };
-      if (taken) {
-        let destName = makeName(1);
-        if (rejectConflict && taken.has(destName.toLowerCase())) {

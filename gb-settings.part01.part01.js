@@ -709,7 +709,27 @@ async function showSettingsModal(opts) {
             <span data-device-ai-status role="status"></span>
           </div>
         </div>
-        <div class="gb-section-desc">Groqの利用枠と課金は、登録したAPIキーの契約に従います。Groqのキーはこの端末に保存されます。</div>
+        <div data-device-ai-provider="muse">
+          <label class="gb-field-row">
+            <span class="gb-label">Meta Muse APIキー</span>
+            <input id="modal-muse-key" type="password" autocomplete="new-password" class="gb-input">
+          </label>
+          <div class="gb-field-row">
+            <button type="button" class="gb-btn gb-btn-sm" data-device-ai-remove hidden data-action="MeldexLlmKeys.removeDeviceKey(this)">Meta Museの接続を解除</button>
+            <span data-device-ai-status role="status"></span>
+          </div>
+        </div>
+        <div data-device-ai-provider="qwen">
+          <label class="gb-field-row">
+            <span class="gb-label">Qwen APIキー</span>
+            <input id="modal-qwen-key" type="password" autocomplete="new-password" class="gb-input">
+          </label>
+          <div class="gb-field-row">
+            <button type="button" class="gb-btn gb-btn-sm" data-device-ai-remove hidden data-action="MeldexLlmKeys.removeDeviceKey(this)">Qwenの接続を解除</button>
+            <span data-device-ai-status role="status"></span>
+          </div>
+        </div>
+        <div class="gb-section-desc">Groq・Meta Muse・Qwen（DashScope）の利用枠と課金は、登録したAPIキーの契約に従います。これらのキーはこの端末に保存されます。</div>
         <div class="gb-section-desc" style="margin-top:10px;">
           AIへの送信について: 返答を作るため、チャット本文や必要なMeldex内の情報を、選んだAI会社のサーバーへ送ることがあります。${fieldHelp('OpenAI/Claudeは、あなたが同意しない限りAIの学習に使いません。Geminiの無料枠では、Googleの改善や人による確認に使われる場合があります')}
         </div>
@@ -731,13 +751,14 @@ async function showSettingsModal(opts) {
           <option value="http://127.0.0.1:1234/v1">LM Studio</option>
           <option value="http://127.0.0.1:8080/v1">Strata</option>
           <option value="http://127.0.0.1:11434/v1">Ollama</option>
+          <option value="http://127.0.0.1:8000/v1">vLLM / PHOTON互換サーバー</option>
           ${chatLocalLlmKnownUrls().map(url => `<option value="${esc(url)}"></option>`).join('')}
         </datalist>
         <label class="gb-field-row">
           <span class="gb-label" style="min-width:140px;">APIキー ${fieldHelp('接続先ごとにこのPCの資格情報ストアへ保存します。空欄なら保存済みのキーを使います。LAN上のサーバーにはプライベートIPv4とAPIキーを指定してください。')}</span>
           <input id="modal-local-llm-token" type="password" autocomplete="new-password" maxlength="2048" class="gb-input" style="flex:1;min-width:220px;">
         </label>
-        <div class="gb-section-desc">LM StudioまたはStrataが表示する接続先を /v1 付きで指定します。LAN接続は信頼できるネットワークで使ってください。</div>
+        <div class="gb-section-desc">LM Studio、Strata、Ollama、vLLM、PHOTON互換サーバー等が表示する接続先を /v1 付きで指定します。LAN接続は信頼できるネットワークで使ってください。</div>
         <label class="gb-field-row">
           <span class="gb-label" style="min-width:140px;">既定モデル</span>
           <input id="modal-local-llm-model" type="text" class="gb-input" style="flex:1;min-width:220px;" value="${esc(localStorage.getItem('chat-local-llm-model') || localStorage.getItem('chat-model:local_llm') || 'llama3.1')}" placeholder="llama3.1">

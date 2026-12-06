@@ -680,7 +680,9 @@ const CHAT_DEFAULT_MODELS = {
   openai: ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-5.4-mini', 'gpt-5.5'],
   openrouter: ['openrouter/free'],
   groq: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'],
-  local_llm: ['llama3.1', 'qwen2.5', 'mistral', 'gemma3'],
+  muse: ['muse-spark-1.3', 'muse-wonder-1.0'],
+  qwen: ['qwen4-35b-a3b'],
+  local_llm: ['llama3.1', 'qwen4:35b-a3b', 'qwen4-35b-a3b', 'qwen2.5', 'mistral', 'gemma3'],
   codex: CHAT_CLI_MODEL_CATALOG.codex.map(item => item.id),
   claude_code: CHAT_CLI_MODEL_CATALOG.claude_code.map(item => item.id),
   antigravity_cli: CHAT_CLI_MODEL_CATALOG.antigravity_cli.map(item => item.id),
@@ -691,6 +693,8 @@ const CHAT_PROVIDER_META = {
   openai: { label: 'ChatGPT', iconColor: '#10a37f', iconBg: 'rgba(16,163,127,0.14)', iconBorder: 'rgba(16,163,127,0.48)' },
   openrouter: { label: 'OpenRouter（無料）' },
   groq: { label: 'Groq' },
+  muse: { label: 'Meta Muse' },
+  qwen: { label: 'Qwen' },
   local_llm: { label: 'ローカルLLM', iconColor: '#23c55e', iconBg: 'rgba(35,197,94,0.14)', iconBorder: 'rgba(35,197,94,0.48)' },
   codex: { label: 'Codex CLI', iconColor: '#10a37f', iconBg: 'rgba(16,163,127,0.14)', iconBorder: 'rgba(16,163,127,0.48)' },
   claude_code: { label: 'Claude Code', iconColor: '#d97745', iconBg: 'rgba(217,119,69,0.14)', iconBorder: 'rgba(217,119,69,0.48)' },
@@ -703,11 +707,20 @@ const CHAT_CLI_PROVIDERS = {
   antigravity_cli: { label: 'Antigravity CLI', command: 'agy' },
 };
 const CHAT_MODELS_CACHE_TTL = 24 * 60 * 60 * 1000;
-const CHAT_MODELS_CACHE_VERSION = 9;
+const CHAT_MODELS_CACHE_VERSION = 10;
 const CHAT_COST_TABLE_PER_MILLION = {
   groq: {
     'openai/gpt-oss-20b': { input: 0.17, output: 0.36, cache_read: 0.17, cache_write: 0.17 },
     'openai/gpt-oss-120b': { input: 0.33, output: 0.71, cache_read: 0.33, cache_write: 0.33 },
+  },
+  muse: {
+    'muse-spark-1.3': { input: 1.25, output: 4.25, cache_read: 0.15, cache_write: 1.25 },
+    'muse-wonder-1.0': { input: 4.00, output: 20.00, cache_read: 0.20, cache_write: 4.00 },
+    default: { input: 4.00, output: 20.00 },
+  },
+  qwen: {
+    'qwen4-35b-a3b': { input: 0.20, output: 1.00, cache_read: 0.05, cache_write: 0.20 },
+    default: { input: 0.50, output: 2.00 },
   },
   gemini: {
     'gemini-4-carbon': { input: 4, output: 20 },
@@ -1291,6 +1304,13 @@ async function loadProviderModels(provider, options = {}) {
     { id: CHAT_DEFAULT_MODELS.groq[0], name: 'GPT-OSS 20B' },
     { id: CHAT_DEFAULT_MODELS.groq[1], name: 'GPT-OSS 120B' },
   ];
+  if (key === 'muse') return [
+    { id: CHAT_DEFAULT_MODELS.muse[0], name: 'Muse Spark 1.3' },
+    { id: CHAT_DEFAULT_MODELS.muse[1], name: 'Muse Wonder 1.0' },
+  ];
+  if (key === 'qwen') return [
+    { id: CHAT_DEFAULT_MODELS.qwen[0], name: 'Qwen4 35B A3B' },
+  ];
   const force = !!options.force;
   if (_chatIsCliProvider(key)) {
     // gb-right-panel-chat-cli.js が読み込まれていれば、設定済みモデルの候補追加込みの
@@ -1524,7 +1544,7 @@ function chatRefreshModels() {
     _chatState.pendingModel = _chatState.model;
     const providerEl = document.getElementById('chat-provider');
     if (providerEl) {
-      for (const provider of ['openrouter', 'groq']) {
+      for (const provider of ['openrouter', 'groq', 'muse', 'qwen']) {
         if (!Array.from(providerEl.options).some(option => option.value === provider)) {
           providerEl.add(new Option(CHAT_PROVIDER_META[provider].label, provider));
         }

@@ -216,7 +216,8 @@
   }
 
   function _isConflictError(err) {
-    return /conflict|too_many_write_operations|path\/conflict/i.test((err && err.message) || '');
+    const msg = String((err && err.message) || '');
+    return !/too_many_write_operations|too_many_requests/i.test(msg) && /conflict|path\/conflict/i.test(msg);
   }
 
   const _RETRYABLE_ERROR_RE = /offline|network|failed to fetch|fetch failed|timeout|timed out|接続|認証|unauthori|access.?token/i;
@@ -773,7 +774,7 @@
       const deferFolderCreation = kind === contract.SystemStorageKind.FOLDER_ASSOCIATIONS && opts.expectedAccountId && (missingKnown || canReuseBase);
       await Promise.all([deferFolderCreation ? null : ensureFolders(), verifyQuota()]);
       const mode = currentRevision ? { '.tag': 'update', update: currentRevision } : 'add';
-      const upload = () => _content('files/upload', { path, mode, autorename: false, mute: false, strict_conflict: true },
+      const upload = () => _content('files/upload', { path, mode, autorename: false, mute: true, strict_conflict: true },
         { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes },
         this._namespaceKind, opts.expectedAccountId, opts.priority);
       let uploadMeta, uploadResponse;

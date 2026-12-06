@@ -185,7 +185,7 @@
     const items = Array.from(toolbar.children).filter(el => el !== more && !el.hidden && getComputedStyle(el).display !== 'none');
     entry.sources = new Map(items.map(el => [el, controls(el)]));
     const candidates = items.filter(el => entry.sources.get(el).length && !matches(el, entry.keep) &&
-      !el.matches('.tb-app-icon, .tb-file-icon, .qm-brand, .sa-title, .tb-title, .tb-file-title, .gb-toolbar-title, #sidebar-search-input') &&
+      !el.matches('.tb-app-icon, .tb-file-icon, .qm-brand, .sa-title, .tb-title, .tb-file-title, .gb-toolbar-title, #sidebar-search-input, #folder-toolbar-up, [data-folder-toolbar-id="folder-toolbar-up"], [data-e2e-id="folder-toolbar-up"]') &&
       !el.querySelector('#titleInput, #title-input, .sa-title-input'));
     const fits = () => {
       const box = toolbar.getBoundingClientRect();

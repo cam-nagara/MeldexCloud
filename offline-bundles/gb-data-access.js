@@ -439,8 +439,17 @@
     finally { if (writeSession?._initialRead === reading) delete writeSession._initialRead; }
   }
 
+  const _managementPayloadWriteLocks = new Map();
+
   async function _writeManagementPayload(provider, kind, documentId, updater, retries = 5, writeSession = null) {
-    // 同じ画面の並行コピーは同じ保存記録を順番に更新する。保存拒否でも次の更新を止めない。
+    // 同じ画面の並行更新・連続移動は同じ保存記録を順番に更新する。保存拒否でも次の更新を止めない。
+    const lockKey = !writeSession ? `${kind}:${documentId}` : '';
+    const previousDocWrite = lockKey ? _managementPayloadWriteLocks.get(lockKey) : null;
+    let releaseDocWrite, pendingDocWrite;
+    if (lockKey) {
+      pendingDocWrite = new Promise(resolve => { releaseDocWrite = resolve; });
+      _managementPayloadWriteLocks.set(lockKey, pendingDocWrite);
+    }
     const previousWrite = writeSession?._pendingWrite;
     let releaseWrite, pendingWrite;
     if (writeSession) {
@@ -448,6 +457,7 @@
       writeSession._pendingWrite = pendingWrite;
     }
     try {
+      if (previousDocWrite) await previousDocWrite;
       if (previousWrite) await previousWrite;
       if (writeSession?._initialRead) await writeSession._initialRead;
       let adapter = await _managementAdapter(provider, kind);
@@ -494,6 +504,8 @@
     } finally {
       releaseWrite?.();
       if (writeSession && writeSession._pendingWrite === pendingWrite) delete writeSession._pendingWrite;
+      releaseDocWrite?.();
+      if (lockKey && _managementPayloadWriteLocks.get(lockKey) === pendingDocWrite) _managementPayloadWriteLocks.delete(lockKey);
     }
   }
 
@@ -3938,7 +3950,19 @@
           location.dropboxPath,
           location.namespaceKind,
         );
-        if (!shared?.payload) return cached;
+        if (!shared?.payload) {
+          if (!fromJoined.has(cached) && cached.id && cached.deleted !== true) {
+            try {
+              window.MeldexWorkspaceLedgerIO?.addJoinedWorkspace?.({
+                id: cached.id,
+                name: cached.name,
+                dropboxPath: location.dropboxPath,
+                namespaceKind: location.namespaceKind,
+              });
+            } catch {}
+          }
+          return cached;
+        }
         window.MeldexWorkspaceLedgerIO?.addJoinedWorkspace?.({
           id: shared.payload.workspaceId || shared.payload.id || cached.id,
           name: shared.payload.name || cached.name,

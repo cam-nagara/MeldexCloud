@@ -1,3 +1,14 @@
+      const files = [];
+      let preview = typeof onBrowsePreview === 'function' ? onBrowsePreview : null;
+      const buildItem = (entry, basicOnly = false, optimisticPreview = false) => _buildBrowseItem(
+        provider,
+        entry.path || _joinPath(browsePath, entry.name),
+        entry.handle,
+        {
+          allFiles,
+          detail,
+          signal,
+          classifyDirectories: allFiles || detail,
           shallowDirectory: isDropbox,
           basicOnly,
           optimisticPreview,
@@ -887,14 +898,3 @@
       return _readFolderVersion(provider, url.searchParams.get('path') || '', url.searchParams.get('version') || '', true);
     }
     if (pathname === '/version/read-folder-file' && method === 'GET') {
-      const provider = await _requirePwaProvider('read');
-      return _readFolderVersionFile(provider, url.searchParams.get('path') || '', url.searchParams.get('version') || '', url.searchParams.get('file') || '');
-    }
-    if (pathname === '/version/save-folder' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      const actor = _versionActor(url, body);
-      return _saveFolderVersion(provider, body?.path || '', {
-        label: body?.label || '', auto: !!body?.auto,
-        include_annotations: !!body?.include_annotations,
-        metadata: _snapshotActorMetadata(actor, actor, body?.auto ? 'periodic_auto' : 'manual', '', null, ''),
-      });

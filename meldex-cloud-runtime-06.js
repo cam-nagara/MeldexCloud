@@ -94038,7 +94038,27 @@ async function showSettingsModal(opts) {
             <span data-device-ai-status role="status"></span>
           </div>
         </div>
-        <div class="gb-section-desc">Groqの利用枠と課金は、登録したAPIキーの契約に従います。Groqのキーはこの端末に保存されます。</div>
+        <div data-device-ai-provider="muse">
+          <label class="gb-field-row">
+            <span class="gb-label">Meta Muse APIキー</span>
+            <input id="modal-muse-key" type="password" autocomplete="new-password" class="gb-input">
+          </label>
+          <div class="gb-field-row">
+            <button type="button" class="gb-btn gb-btn-sm" data-device-ai-remove hidden data-action="MeldexLlmKeys.removeDeviceKey(this)">Meta Museの接続を解除</button>
+            <span data-device-ai-status role="status"></span>
+          </div>
+        </div>
+        <div data-device-ai-provider="qwen">
+          <label class="gb-field-row">
+            <span class="gb-label">Qwen APIキー</span>
+            <input id="modal-qwen-key" type="password" autocomplete="new-password" class="gb-input">
+          </label>
+          <div class="gb-field-row">
+            <button type="button" class="gb-btn gb-btn-sm" data-device-ai-remove hidden data-action="MeldexLlmKeys.removeDeviceKey(this)">Qwenの接続を解除</button>
+            <span data-device-ai-status role="status"></span>
+          </div>
+        </div>
+        <div class="gb-section-desc">Groq・Meta Muse・Qwen（DashScope）の利用枠と課金は、登録したAPIキーの契約に従います。これらのキーはこの端末に保存されます。</div>
         <div class="gb-section-desc" style="margin-top:10px;">
           AIへの送信について: 返答を作るため、チャット本文や必要なMeldex内の情報を、選んだAI会社のサーバーへ送ることがあります。${fieldHelp('OpenAI/Claudeは、あなたが同意しない限りAIの学習に使いません。Geminiの無料枠では、Googleの改善や人による確認に使われる場合があります')}
         </div>
@@ -94060,13 +94080,14 @@ async function showSettingsModal(opts) {
           <option value="http://127.0.0.1:1234/v1">LM Studio</option>
           <option value="http://127.0.0.1:8080/v1">Strata</option>
           <option value="http://127.0.0.1:11434/v1">Ollama</option>
+          <option value="http://127.0.0.1:8000/v1">vLLM / PHOTON互換サーバー</option>
           ${chatLocalLlmKnownUrls().map(url => `<option value="${esc(url)}"></option>`).join('')}
         </datalist>
         <label class="gb-field-row">
           <span class="gb-label" style="min-width:140px;">APIキー ${fieldHelp('接続先ごとにこのPCの資格情報ストアへ保存します。空欄なら保存済みのキーを使います。LAN上のサーバーにはプライベートIPv4とAPIキーを指定してください。')}</span>
           <input id="modal-local-llm-token" type="password" autocomplete="new-password" maxlength="2048" class="gb-input" style="flex:1;min-width:220px;">
         </label>
-        <div class="gb-section-desc">LM StudioまたはStrataが表示する接続先を /v1 付きで指定します。LAN接続は信頼できるネットワークで使ってください。</div>
+        <div class="gb-section-desc">LM Studio、Strata、Ollama、vLLM、PHOTON互換サーバー等が表示する接続先を /v1 付きで指定します。LAN接続は信頼できるネットワークで使ってください。</div>
         <label class="gb-field-row">
           <span class="gb-label" style="min-width:140px;">既定モデル</span>
           <input id="modal-local-llm-model" type="text" class="gb-input" style="flex:1;min-width:220px;" value="${esc(localStorage.getItem('chat-local-llm-model') || localStorage.getItem('chat-model:local_llm') || 'llama3.1')}" placeholder="llama3.1">
@@ -101076,8 +101097,12 @@ async function submitSettings() {
   if (ok && !ok.startsWith('●')) chatKeys.OPENAI_API_KEY = ok;
   const routerKey = settingsControl('modal-openrouter-key')?.value?.trim();
   const groqKey = settingsControl('modal-groq-key')?.value?.trim();
+  const museKey = settingsControl('modal-muse-key')?.value?.trim();
+  const qwenKey = settingsControl('modal-qwen-key')?.value?.trim();
   if (routerKey) chatKeys.OPENROUTER_API_KEY = routerKey;
   if (groqKey) chatKeys.GROQ_API_KEY = groqKey;
+  if (museKey) chatKeys.MUSE_API_KEY = museKey;
+  if (qwenKey) chatKeys.DASHSCOPE_API_KEY = qwenKey;
   if (Object.keys(chatKeys).length > 0) {
     if (!window.MeldexLlmKeys?.setMany || !window.MeldexLlmKeys?.restoreMany) {
       throw new Error('APIキー保存ストアを初期化できませんでした');
@@ -101086,6 +101111,8 @@ async function submitSettings() {
     const previousKeys = await window.MeldexLlmKeys.getAll({ strict: true });
     if (routerKey) previousKeys.OPENROUTER_API_KEY = await window.MeldexLlmKeys.getForProvider('openrouter');
     if (groqKey) previousKeys.GROQ_API_KEY = await window.MeldexLlmKeys.getForProvider('groq');
+    if (museKey) previousKeys.MUSE_API_KEY = await window.MeldexLlmKeys.getForProvider('muse');
+    if (qwenKey) previousKeys.DASHSCOPE_API_KEY = await window.MeldexLlmKeys.getForProvider('qwen');
     settingsExternalRollbacks.push(() => window.MeldexLlmKeys.restoreMany(previousKeys, changedKeyNames));
     await window.MeldexLlmKeys.setMany(chatKeys);
     llmKeysChanged = true;
@@ -245275,7 +245302,9 @@ const CHAT_DEFAULT_MODELS = {
   openai: ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-5.4-mini', 'gpt-5.5'],
   openrouter: ['openrouter/free'],
   groq: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'],
-  local_llm: ['llama3.1', 'qwen2.5', 'mistral', 'gemma3'],
+  muse: ['muse-spark-1.3', 'muse-wonder-1.0'],
+  qwen: ['qwen4-35b-a3b'],
+  local_llm: ['llama3.1', 'qwen4:35b-a3b', 'qwen4-35b-a3b', 'qwen2.5', 'mistral', 'gemma3'],
   codex: CHAT_CLI_MODEL_CATALOG.codex.map(item => item.id),
   claude_code: CHAT_CLI_MODEL_CATALOG.claude_code.map(item => item.id),
   antigravity_cli: CHAT_CLI_MODEL_CATALOG.antigravity_cli.map(item => item.id),
@@ -245286,6 +245315,8 @@ const CHAT_PROVIDER_META = {
   openai: { label: 'ChatGPT', iconColor: '#10a37f', iconBg: 'rgba(16,163,127,0.14)', iconBorder: 'rgba(16,163,127,0.48)' },
   openrouter: { label: 'OpenRouter（無料）' },
   groq: { label: 'Groq' },
+  muse: { label: 'Meta Muse' },
+  qwen: { label: 'Qwen' },
   local_llm: { label: 'ローカルLLM', iconColor: '#23c55e', iconBg: 'rgba(35,197,94,0.14)', iconBorder: 'rgba(35,197,94,0.48)' },
   codex: { label: 'Codex CLI', iconColor: '#10a37f', iconBg: 'rgba(16,163,127,0.14)', iconBorder: 'rgba(16,163,127,0.48)' },
   claude_code: { label: 'Claude Code', iconColor: '#d97745', iconBg: 'rgba(217,119,69,0.14)', iconBorder: 'rgba(217,119,69,0.48)' },
@@ -245298,11 +245329,20 @@ const CHAT_CLI_PROVIDERS = {
   antigravity_cli: { label: 'Antigravity CLI', command: 'agy' },
 };
 const CHAT_MODELS_CACHE_TTL = 24 * 60 * 60 * 1000;
-const CHAT_MODELS_CACHE_VERSION = 9;
+const CHAT_MODELS_CACHE_VERSION = 10;
 const CHAT_COST_TABLE_PER_MILLION = {
   groq: {
     'openai/gpt-oss-20b': { input: 0.17, output: 0.36, cache_read: 0.17, cache_write: 0.17 },
     'openai/gpt-oss-120b': { input: 0.33, output: 0.71, cache_read: 0.33, cache_write: 0.33 },
+  },
+  muse: {
+    'muse-spark-1.3': { input: 1.25, output: 4.25, cache_read: 0.15, cache_write: 1.25 },
+    'muse-wonder-1.0': { input: 4.00, output: 20.00, cache_read: 0.20, cache_write: 4.00 },
+    default: { input: 4.00, output: 20.00 },
+  },
+  qwen: {
+    'qwen4-35b-a3b': { input: 0.20, output: 1.00, cache_read: 0.05, cache_write: 0.20 },
+    default: { input: 0.50, output: 2.00 },
   },
   gemini: {
     'gemini-4-carbon': { input: 4, output: 20 },
@@ -245886,6 +245926,13 @@ async function loadProviderModels(provider, options = {}) {
     { id: CHAT_DEFAULT_MODELS.groq[0], name: 'GPT-OSS 20B' },
     { id: CHAT_DEFAULT_MODELS.groq[1], name: 'GPT-OSS 120B' },
   ];
+  if (key === 'muse') return [
+    { id: CHAT_DEFAULT_MODELS.muse[0], name: 'Muse Spark 1.3' },
+    { id: CHAT_DEFAULT_MODELS.muse[1], name: 'Muse Wonder 1.0' },
+  ];
+  if (key === 'qwen') return [
+    { id: CHAT_DEFAULT_MODELS.qwen[0], name: 'Qwen4 35B A3B' },
+  ];
   const force = !!options.force;
   if (_chatIsCliProvider(key)) {
     // gb-right-panel-chat-cli.js が読み込まれていれば、設定済みモデルの候補追加込みの
@@ -246119,7 +246166,7 @@ function chatRefreshModels() {
     _chatState.pendingModel = _chatState.model;
     const providerEl = document.getElementById('chat-provider');
     if (providerEl) {
-      for (const provider of ['openrouter', 'groq']) {
+      for (const provider of ['openrouter', 'groq', 'muse', 'qwen']) {
         if (!Array.from(providerEl.options).some(option => option.value === provider)) {
           providerEl.add(new Option(CHAT_PROVIDER_META[provider].label, provider));
         }
@@ -262392,7 +262439,10 @@ function _folderDisposeSurfaceState(saved) {
 function _folderBindSurface(override) {
   const next = override || null;
   const current = _folderRenderContainerOverride || null;
-  if (next === current) return true;
+  if (next === current) {
+    globalThis.MeldexFolderDisplaySettings?.bind?.(_folderPath);
+    return true;
+  }
   if (next && !next.isConnected) return false;
   if (current && !current.isConnected && !current._folderKeepAlive) {
     // 今の面の描画先は外された（サブパネルを閉じた等）。状態は捨てる（取り外して保っている描画先は残す）。
@@ -265382,8 +265432,10 @@ function _updateFolderDisplayFilterButton(cfg) {
   if (select) select.value = _folderLayout;
   window.syncFolderLayoutControl?.();
   if (displayBtn) {
+    const thumbOff = current.showThumb === false;
     displayBtn.dataset.layout = _folderLayout || 'grid';
-    displayBtn.title = '表示設定: ' + (FOLDER_LAYOUT_LABELS[_folderLayout] || 'グリッド');
+    displayBtn.dataset.thumbOff = thumbOff ? 'true' : 'false';
+    displayBtn.title = '表示設定: ' + (FOLDER_LAYOUT_LABELS[_folderLayout] || 'グリッド') + (thumbOff ? '（サムネイル非表示）' : '');
   }
   if (!filterBtn) return;
   const active = _folderHasActiveFilters(current);
@@ -269321,7 +269373,7 @@ function openViewer(url, opts) {
 // 表示項目（ファイル名・更新日時・サムネイルの表示など）は開いているフォルダごと（gb-folder-display-settings.js）。
 // フィルタ・検索の条件は従来どおり端末内の全体の値。
 function getFolderDisplayConfig() {
-  const defaults = { showName: true, showDate: true, showType: true,
+  const defaults = { showThumb: true, showName: true, showDate: true, showType: true,
     showSize: false, showDimensions: false, showRating: false, showTags: false };
   let stored = {};
   try { stored = JSON.parse(localStorage.getItem('folder-display-config') || '{}') || {}; } catch { stored = {}; }
@@ -269508,7 +269560,11 @@ function showFolderDisplaySettings(options) {
 
   const menu = document.createElement('div');
   menu.className = 'fd-dropdown gb-context-menu';
-  if (!isTreeSurface) menu._meldexFolderSurface = _folderResolveRenderOverride() || null;
+  const menuSurface = !isTreeSurface ? (_folderResolveRenderOverride() || null) : null;
+  if (!isTreeSurface) menu._meldexFolderSurface = menuSurface;
+  const onMenuSurface = fn => (!isTreeSurface && typeof _folderOnSurface === 'function')
+    ? _folderOnSurface(menuSurface, fn)
+    : fn();
   menu.style.minWidth = '300px';
   menu.style.maxWidth = '360px';
   menu.style.maxHeight = 'min(78vh, 680px)';
@@ -269601,13 +269657,13 @@ function showFolderDisplaySettings(options) {
   showThumbInput.type = 'checkbox';
   showThumbInput.checked = cfg.showThumb !== false;
   showThumbInput.dataset.e2eId = 'folder-thumbnail-visible';
-  showThumbInput.addEventListener('change', () => {
+  showThumbInput.addEventListener('change', () => onMenuSurface(() => {
     cfg.showThumb = showThumbInput.checked;
     thumbRange.disabled = !showThumbInput.checked;
     thumbNumber.disabled = !showThumbInput.checked;
     saveFolderDisplayConfig(cfg);
     renderFolderGrid();
-  });
+  }));
   showThumbLabel.append(showThumbInput, document.createTextNode('サムネイルを表示'));
   const thumbRange = document.createElement('input');
   thumbRange.type = 'range';
@@ -269633,7 +269689,7 @@ function showFolderDisplaySettings(options) {
   const thumbValue = document.createElement('span');
   thumbValue.style.cssText = 'display:flex;align-items:center;gap:4px;white-space:nowrap;';
   thumbValue.append(thumbNumber, document.createTextNode('px'));
-  const applyThumbSize = (persist) => {
+  const applyThumbSize = (persist) => onMenuSurface(() => {
     const px = Math.max(48, Math.min(1000, parseInt(thumbRange.value, 10) || 120));
     thumbNumber.value = String(px);
     _folderZoom = px / 120;
@@ -269652,7 +269708,7 @@ function showFolderDisplaySettings(options) {
       applyFolderZoom();
     }
     if (persist) saveFolderDisplayConfig(cfg);
-  };
+  });
   thumbRange.addEventListener('input', () => applyThumbSize(false));
   thumbRange.addEventListener('change', () => applyThumbSize(true));
   const commitThumbNumber = () => {
@@ -269686,11 +269742,11 @@ function showFolderDisplaySettings(options) {
   _fdSection(menu, '表示項目');
   visibilityItems.forEach(it => {
     const checked = cfg[it.key] !== false;
-    const el = _fdCheckboxRow(it.label, checked, (next) => {
+    const el = _fdCheckboxRow(it.label, checked, (next) => onMenuSurface(() => {
       cfg[it.key] = next;
       saveFolderDisplayConfig(cfg);
       renderFolderGrid();
-    }, { dataset: { folderDisplayItem: it.key } });
+    }), { dataset: { folderDisplayItem: it.key } });
     menu.appendChild(el);
   });
 
@@ -269712,7 +269768,7 @@ function showFolderDisplaySettings(options) {
     fallbackTagLimit,
   ) || fallbackTagLimit);
   tagLimitInput.style.cssText = 'width:64px;padding:3px 5px;background:var(--bg);color:var(--fg);border:1px solid var(--ui-border,var(--border));border-radius:4px;';
-  const saveTagLimit = () => {
+  const saveTagLimit = () => onMenuSurface(() => {
     const next = window.MeldexTagDisplayPreferences?.normalizeLimit?.(
       tagLimitInput.value,
       fallbackTagLimit,
@@ -269723,7 +269779,7 @@ function showFolderDisplaySettings(options) {
     window.dispatchEvent?.(new CustomEvent('meldex:folder-tag-display-limit-changed', {
       detail: { value: next },
     }));
-  };
+  });
   tagLimitInput.addEventListener('change', saveTagLimit);
   tagLimitInput.addEventListener('keydown', event => {
     if (event.key === 'Enter') {
@@ -271728,7 +271784,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   const LAYOUTS = ['grid', 'waterfall', 'hflow', 'vflow', 'list', 'list-small'];
   const BOOL_KEYS = ['showThumb', 'showName', 'showSize', 'showDate', 'showType', 'showDimensions', 'showRating', 'showTags'];
   const DISPLAY_KEYS = BOOL_KEYS.concat(['tagDisplayLimit']);
-  const DISPLAY_DEFAULTS = { showName: true, showDate: true, showType: true, showSize: false,
+  const DISPLAY_DEFAULTS = { showThumb: true, showName: true, showDate: true, showType: true, showSize: false,
     showDimensions: false, showRating: false, showTags: false };
   const FIELD = 'folder_display';
   const cache = new Map();          // key -> { settings, etag, sessionOnly }
@@ -274404,8 +274460,9 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       return apiFetch('/calendar-db/events?path=' + path, opts);
     }
     if (['database', 'pivot'].includes(item.type) && !/\.mel-sheet$/i.test(item.path)) {
+      const isCloud = window.MeldexRuntimeAdapter?.isDropboxMode?.() === true;
       const [rows, metadata] = await Promise.all([
-        apiFetch('/browse-page?path=' + path + '&limit=5&at=0', opts).catch(() => null),
+        isCloud ? null : apiFetch('/browse-page?path=' + path + '&limit=5&at=0', opts).catch(() => null),
         apiFetch('/db-metadata?path=' + path, opts).catch(() => null),
       ]);
       return rows || metadata ? { ...rows, ...metadata } : null;
@@ -274472,19 +274529,57 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     return { key, versioned, persistentKey, hit };
   }
 
-  function remember(key, item, source) {
+  function compactSourceForCache(item, source) {
+    if (!source) return null;
     const raw = typeof source?.content === 'string' ? source.content : '';
-    if (!source || raw.length > CACHE_MAX_CHARS) return;
+    if (raw.length <= CACHE_MAX_CHARS) return source;
+    const type = typeof item === 'object' ? documentType(item) : '';
+    const doc = jsonDocument(raw);
+    if (type === 'map' && doc) {
+      const features = entries(doc.features).slice(0, 40).map(feature => {
+        const coords = feature.points || feature.geometry?.coordinates || [feature.point || feature.position];
+        const points = (Array.isArray(coords?.[0]?.[0]) ? coords[0] : coords || []).slice(0, 160)
+          .filter(point => Array.isArray(point) && Number.isFinite(point[0]) && Number.isFinite(point[1]));
+        return {
+          name: feature.name || feature.label || '',
+          kind: feature.kind || feature.type || feature.geometry?.type || '',
+          points,
+        };
+      });
+      const compactContent = JSON.stringify({
+        coordinate_system: doc.coordinate_system,
+        style: doc.style,
+        theme: doc.theme,
+        features,
+      });
+      if (compactContent.length <= CACHE_MAX_CHARS) return { ...source, content: compactContent };
+    }
+    if (type === 'board') {
+      const compactContent = JSON.stringify({
+        style: doc?.style,
+        theme: doc?.theme,
+        nodes: boardLines(raw, doc).map(title => ({ title })),
+      });
+      if (compactContent.length <= CACHE_MAX_CHARS) return { ...source, content: compactContent };
+    }
+    return { ...source, content: raw.slice(0, CACHE_MAX_CHARS) };
+  }
+
+  function remember(key, item, source) {
+    const cacheable = compactSourceForCache(item, source);
+    const raw = typeof cacheable?.content === 'string' ? cacheable.content : '';
+    if (!cacheable || raw.length > CACHE_MAX_CHARS) return null;
     const pKey = pathKey(item?.path ?? item);
     const type = typeof item === 'object' ? documentType(item) : '';
     sourceCache.delete(key);
     sourceCache.set(key, {
       path: pKey,
       folderBacked: isFolderBackedItem(type, item?.path || pKey),
-      source,
+      source: cacheable,
       at: Date.now(),
     });
     while (sourceCache.size > CACHE_LIMIT) sourceCache.delete(sourceCache.keys().next().value);
+    return cacheable;
   }
 
   let clearGeneration = 0;
@@ -274559,8 +274654,8 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       const source = await read(item);
       // 取得中に同じファイル（または親フォルダ改名）への変更があった時だけ結果を捨てる。
       if (source && !wasInvalidatedSince(item, startClearGen, startSeq)) {
-        remember(key, item, source);
-        if (persistentKey) void writeThumbIdb(persistentKey, source);
+        const cached = remember(key, item, source);
+        if (persistentKey && cached) void writeThumbIdb(persistentKey, cached);
       }
       return source;
     })().finally(() => { if (sourceInflight.get(key) === pending) sourceInflight.delete(key); });

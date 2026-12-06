@@ -69,38 +69,56 @@
     // M-038段階2: 旧 .meldex/* 実ファイルへのフォールバック読取通信は行わない(legacy_path 封筒キーのみ維持)。
     return structuredClone(fallbackValue);
   }
+  const _managedWriteLocks = new Map();
+  async function _withManagedWriteLock(lockKey, task) {
+    const previous = _managedWriteLocks.get(lockKey);
+    let release;
+    const current = new Promise(resolve => { release = resolve; });
+    _managedWriteLocks.set(lockKey, current);
+    try {
+      if (previous) await previous;
+      return await task();
+    } finally {
+      release();
+      if (_managedWriteLocks.get(lockKey) === current) _managedWriteLocks.delete(lockKey);
+    }
+  }
   async function writeLegacyManagedJsonMerged(provider, path, updater, fallbackValue, {
     skipUnchanged = false, expectedAccountId,
   } = {}) {
     const adapter = await managedAdapter(provider, path);
     const kind = managedKindForPath(path);
     const documentId = managedDocumentId(path);
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const current = await adapter.load(kind, documentId, { expectedAccountId });
-      if (current && (current.payload?.legacy_path !== String(path)
-        || !Object.prototype.hasOwnProperty.call(current.payload || {}, 'value'))) {
-        throw new Error(`管理データが破損しています: ${String(path)}`);
+    const desc = await Promise.resolve().then(() => adapter.describe?.()).catch(() => null);
+    const lockKey = `${desc?.management_root || ''}|${kind}|${documentId}`;
+    return _withManagedWriteLock(lockKey, async () => {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const current = await adapter.load(kind, documentId, { expectedAccountId });
+        if (current && (current.payload?.legacy_path !== String(path)
+          || !Object.prototype.hasOwnProperty.call(current.payload || {}, 'value'))) {
+          throw new Error(`管理データが破損しています: ${String(path)}`);
+        }
+        const base = current
+          ? structuredClone(current.payload.value)
+          : structuredClone(fallbackValue);
+        const next = await updater(base);
+        if (skipUnchanged && next === base) return structuredClone(base);
+        try {
+          const saved = await adapter.save(kind, documentId, {
+            legacy_path: String(path),
+            value: next,
+          }, {
+            expectedRevision: current ? current.revision : null, baseRecord: current,
+            expectedAccountId, reuseLoadedBaseWithExpectedAccount: Boolean(expectedAccountId),
+          });
+          return structuredClone(saved.payload.value);
+        } catch (error) {
+          if (error?.name !== 'SystemStorageConflictError'
+            && error?.code !== 'system_storage_conflict') throw error;
+        }
       }
-      const base = current
-        ? structuredClone(current.payload.value)
-        : structuredClone(fallbackValue);
-      const next = await updater(base);
-      if (skipUnchanged && next === base) return structuredClone(base);
-      try {
-        const saved = await adapter.save(kind, documentId, {
-          legacy_path: String(path),
-          value: next,
-        }, {
-          expectedRevision: current ? current.revision : null, baseRecord: current,
-          expectedAccountId, reuseLoadedBaseWithExpectedAccount: Boolean(expectedAccountId),
-        });
-        return structuredClone(saved.payload.value);
-      } catch (error) {
-        if (error?.name !== 'SystemStorageConflictError'
-          && error?.code !== 'system_storage_conflict') throw error;
-      }
-    }
-    throw new Error(`管理データの同時更新を解決できませんでした: ${String(path)}`);
+      throw new Error(`管理データの同時更新を解決できませんでした: ${String(path)}`);
+    });
   }
 
   async function assignmentLedgerFor(provider) {

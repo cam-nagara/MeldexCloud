@@ -259,6 +259,15 @@
       'openai/gpt-oss-20b': { input: 0.17, output: 0.36, cache_read: 0.17, cache_write: 0.17 },
       'openai/gpt-oss-120b': { input: 0.33, output: 0.71, cache_read: 0.33, cache_write: 0.33 },
     },
+    muse: {
+      'muse-spark-1.3': { input: 1.25, output: 4.25, cache_read: 0.15, cache_write: 1.25 },
+      'muse-wonder-1.0': { input: 4.00, output: 20.00, cache_read: 0.20, cache_write: 4.00 },
+      default: { input: 4.00, output: 20.00, cache_read: 0.20, cache_write: 4.00 },
+    },
+    qwen: {
+      'qwen4-35b-a3b': { input: 0.20, output: 1.00, cache_read: 0.05, cache_write: 0.20 },
+      default: { input: 0.50, output: 2.00, cache_read: 0.10, cache_write: 0.50 },
+    },
     gemini: {
       'gemini-4-carbon': { input: 4, output: 20, cache_read: 0.2, cache_write: 4 },
       'gemini-4-argon': { input: 4, output: 20, cache_read: 0.2, cache_write: 4 },
@@ -1212,15 +1221,21 @@
     if (lastError) throw lastError;
   }
 
+  const TEXT_PROVIDER_CONFIG = {
+    groq: { label: 'Groq', endpoint: 'https://api.groq.com/openai/v1/chat/completions', maxCompletionTokens: true },
+    openrouter: { label: 'OpenRouter', endpoint: 'https://openrouter.ai/api/v1/chat/completions' },
+    muse: { label: 'Meta Muse', endpoint: 'https://api.meta.ai/v1/chat/completions' },
+    qwen: { label: 'Qwen', endpoint: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions' },
+  };
+
   async function _streamTextProvider(provider, model, body, apiKey, send, signal) {
-    const groq = provider === 'groq';
-    const label = groq ? 'Groq' : 'OpenRouter';
+    const spec = TEXT_PROVIDER_CONFIG[provider] || TEXT_PROVIDER_CONFIG.openrouter;
+    const label = spec.label;
     if ((body.messages || []).some(message => _messageParts(message?.content).some(part => part.type !== 'text'))) {
       throw new Error(`${label}はテキスト専用です。添付のないチャットで送信してください。`);
     }
     const messages = _chatMessages(body);
-    const endpoint = groq ? 'https://api.groq.com/openai/v1/chat/completions'
-      : 'https://openrouter.ai/api/v1/chat/completions';
+    const endpoint = spec.endpoint;
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
@@ -1231,7 +1246,7 @@
           ...messages.map(({ role, text }) => ({ role, content: text })),
         ],
         stream: true,
-        ...(groq ? { max_completion_tokens: Math.floor(_generationNumber(body, 'max_tokens', 8192, 1024, 32768)) } : {}),
+        ...(spec.maxCompletionTokens ? { max_completion_tokens: Math.floor(_generationNumber(body, 'max_tokens', 8192, 1024, 32768)) } : {}),
       }),
       credentials: 'omit',
       redirect: 'error',
@@ -1265,7 +1280,7 @@
   async function streamChatAsResponse(body, options = {}) {
     if(options.signal?.aborted)throw new DOMException('操作を中止しました','AbortError');
     const requestedProvider = _providerKey(body?.provider);
-    const isTextProvider = requestedProvider === 'openrouter' || requestedProvider === 'groq';
+    const isTextProvider = Object.hasOwn(TEXT_PROVIDER_CONFIG, requestedProvider);
     const augmentedBody = isTextProvider ? body
       : await window.MeldexKnowledgePromptBuilder?.augmentChatBody?.(body || {}).catch(() => body) || body;
     const provider = _providerKey(augmentedBody?.provider);
@@ -1281,6 +1296,8 @@
       const model = provider === 'openrouter' ? 'openrouter/free'
         : provider === 'groq' ? (Object.hasOwn(CLIENT_PRICE_PER_MILLION.groq, requestBody.model)
           ? requestBody.model : 'openai/gpt-oss-20b')
+        : provider === 'muse' ? (requestBody.model === 'muse-wonder-1.0' ? 'muse-wonder-1.0' : 'muse-spark-1.3')
+        : provider === 'qwen' ? 'qwen4-35b-a3b'
           : _defaultModel(provider, requestBody.model);
       _assertClientBudget(requestBody, provider, model);
       if (!isTextProvider) requestBody=await _hydrateClientAttachments(requestBody,options.signal);

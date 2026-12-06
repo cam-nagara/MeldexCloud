@@ -18,6 +18,7 @@
   const EARLY_REFRESH_MS = 120 * 1000;
   const PENDING_MAX_AGE_MS = 30 * 60 * 1000;
   const DROPBOX_API_MAX_RETRIES = 3;
+  const DROPBOX_WRITE_LOCK_MAX_RETRIES = 5;
   const DROPBOX_RETRY_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
   const AUTH_CHANNEL_NAME = 'meldex-dropbox-auth-session-v1';
   let _memoryPending = null;
@@ -1047,11 +1048,13 @@
   }
 
   async function _readDropboxError(response) {
-    const apiError = response.headers.get('dropbox-api-error') || '';
-    let text = '';
-    try {
-      text = await response.text();
-    } catch {}
+    const apiError = response?.headers?.get?.('dropbox-api-error') || '';
+    let text = typeof response?._cachedDropboxErrorText === 'string' ? response._cachedDropboxErrorText : '';
+    if (!text) {
+      try {
+        text = await response.text();
+      } catch {}
+    }
     let payload = null;
     if (text) {
       try {
@@ -1115,17 +1118,46 @@
     try { window.MeldexIntakeTrace?.noteWait?.(String(label || ''), status, Math.max(0, Number(waitMs) || 0), detail || ''); } catch (_) {}
   }
 
+  function _writeLockRetryDelayMs(response, attempt) {
+    const retryAfter = Number(response?.headers?.get?.('retry-after') || 0);
+    if (Number.isFinite(retryAfter) && retryAfter > 0) return retryAfter * 1000;
+    return Math.min(350 * (2 ** attempt), 3500) + Math.floor(Math.random() * 250);
+  }
+
+  async function _isRetryableWriteLockResponse(response) {
+    if (!response || response.status !== 409) return false;
+    const headerErr = response.headers?.get?.('dropbox-api-error') || '';
+    if (/too_many_write_operations|too_many_requests/i.test(headerErr)) return true;
+    let text = '';
+    try {
+      if (typeof response.clone === 'function') {
+        text = await response.clone().text();
+      } else if (typeof response.text === 'function') {
+        text = await response.text();
+        try { response._cachedDropboxErrorText = text; } catch {}
+      }
+    } catch {}
+    return /too_many_write_operations|too_many_requests/i.test(String(text || ''));
+  }
+
   async function _fetchDropboxAttempts(label, fetcher) {
     let lastError = null;
-    for (let attempt = 0; attempt <= DROPBOX_API_MAX_RETRIES; attempt += 1) {
+    for (let attempt = 0; attempt <= DROPBOX_WRITE_LOCK_MAX_RETRIES; attempt += 1) {
       try {
         if (_rateLimitUntil > Date.now()) _noteDropboxWait(label, 429, _rateLimitUntil - Date.now());
         while (_rateLimitUntil > Date.now()) await _sleep(Math.min(_rateLimitUntil - Date.now(), 60000));
         const response = await fetcher();
         if (response.status === 429) _rateLimitUntil = Math.max(_rateLimitUntil, Date.now() + _retryAfterMs(response, attempt));
         if (!response.ok && DROPBOX_RETRY_STATUSES.has(response.status) && attempt < DROPBOX_API_MAX_RETRIES) {
-          _noteDropboxWait(label, response.status, _retryAfterMs(response, attempt));
-          await _sleep(_retryAfterMs(response, attempt));
+          const waitMs = _retryAfterMs(response, attempt);
+          _noteDropboxWait(label, response.status, waitMs);
+          await _sleep(waitMs);
+          continue;
+        }
+        if (!response.ok && attempt < DROPBOX_WRITE_LOCK_MAX_RETRIES && await _isRetryableWriteLockResponse(response)) {
+          const waitMs = _writeLockRetryDelayMs(response, attempt);
+          _noteDropboxWait(label, 409, waitMs, 'too_many_write_operations');
+          await _sleep(waitMs);
           continue;
         }
         return response;

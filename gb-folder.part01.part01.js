@@ -792,8 +792,10 @@ function _updateFolderDisplayFilterButton(cfg) {
   if (select) select.value = _folderLayout;
   window.syncFolderLayoutControl?.();
   if (displayBtn) {
+    const thumbOff = current.showThumb === false;
     displayBtn.dataset.layout = _folderLayout || 'grid';
-    displayBtn.title = '表示設定: ' + (FOLDER_LAYOUT_LABELS[_folderLayout] || 'グリッド');
+    displayBtn.dataset.thumbOff = thumbOff ? 'true' : 'false';
+    displayBtn.title = '表示設定: ' + (FOLDER_LAYOUT_LABELS[_folderLayout] || 'グリッド') + (thumbOff ? '（サムネイル非表示）' : '');
   }
   if (!filterBtn) return;
   const active = _folderHasActiveFilters(current);

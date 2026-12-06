@@ -456,7 +456,19 @@
           location.dropboxPath,
           location.namespaceKind,
         );
-        if (!shared?.payload) return cached;
+        if (!shared?.payload) {
+          if (!fromJoined.has(cached) && cached.id && cached.deleted !== true) {
+            try {
+              window.MeldexWorkspaceLedgerIO?.addJoinedWorkspace?.({
+                id: cached.id,
+                name: cached.name,
+                dropboxPath: location.dropboxPath,
+                namespaceKind: location.namespaceKind,
+              });
+            } catch {}
+          }
+          return cached;
+        }
         window.MeldexWorkspaceLedgerIO?.addJoinedWorkspace?.({
           id: shared.payload.workspaceId || shared.payload.id || cached.id,
           name: shared.payload.name || cached.name,

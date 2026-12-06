@@ -1,3 +1,14 @@
+      }
+      const makeName = counter => {
+        if (!alwaysSuffixCopy && counter === 1) return isFile ? `${baseStem}${ext}` : baseStem;
+        const suffix = alwaysSuffixCopy
+          ? (counter === 1 ? '_copy' : `_copy${counter}`)
+          : `_${counter}`;
+        return isFile ? `${baseStem}${suffix}${ext}` : `${baseStem}${suffix}`;
+      };
+      if (taken) {
+        let destName = makeName(1);
+        if (rejectConflict && taken.has(destName.toLowerCase())) {
           throw Object.assign(new Error(`既に存在します: ${destName}`), { status: 409 });
         }
         for (let counter = 2; taken.has(destName.toLowerCase()); counter += 1) {
@@ -887,14 +898,3 @@
       if (!group && !combinedSingles) {
         const entry = moveCompletion(plans[0], relocate);
         return journal.complete(provider, entry.operationId, 'cloud-file-move', entry.payload, entry.result);
-      }
-      const entries = plans.map((plan, index) => moveCompletion(plan, index ? undefined : relocate));
-      const completed = await journal.completeBatch(provider, 'cloud-file-move', entries);
-      const requested = completed.get(selected.operation_id);
-      return { ok: false, ...requested, completed_operation_ids: [...completed.keys()] };
-    }
-
-    if (method === 'POST' && pathname === '/outliner/move-aftercare') {
-      signal?.throwIfAborted();
-      const provider = await _requirePwaProvider('readwrite');
-      const operationId = String(body?.operation_id || '').trim();

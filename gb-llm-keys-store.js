@@ -9,7 +9,12 @@
   const CLOUD_KDF_ITERATIONS = 600000;
   const CLOUD_KEY_PATH = '/MeldexSettings/secrets/v1/llm-api-keys.v1.json';
   const KEY_NAMES = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY'];
-  const DEVICE_ONLY_KEYS = { openrouter: 'OPENROUTER_API_KEY', groq: 'GROQ_API_KEY' };
+  const DEVICE_ONLY_KEYS = {
+    openrouter: 'OPENROUTER_API_KEY',
+    groq: 'GROQ_API_KEY',
+    muse: 'MUSE_API_KEY',
+    qwen: 'DASHSCOPE_API_KEY',
+  };
   const PROVIDER_KEY = {
     anthropic: 'ANTHROPIC_API_KEY',
     openai: 'OPENAI_API_KEY',

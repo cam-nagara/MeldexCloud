@@ -1011,7 +1011,7 @@ function openViewer(url, opts) {
 // 表示項目（ファイル名・更新日時・サムネイルの表示など）は開いているフォルダごと（gb-folder-display-settings.js）。
 // フィルタ・検索の条件は従来どおり端末内の全体の値。
 function getFolderDisplayConfig() {
-  const defaults = { showName: true, showDate: true, showType: true,
+  const defaults = { showThumb: true, showName: true, showDate: true, showType: true,
     showSize: false, showDimensions: false, showRating: false, showTags: false };
   let stored = {};
   try { stored = JSON.parse(localStorage.getItem('folder-display-config') || '{}') || {}; } catch { stored = {}; }
@@ -1198,7 +1198,11 @@ function showFolderDisplaySettings(options) {
 
   const menu = document.createElement('div');
   menu.className = 'fd-dropdown gb-context-menu';
-  if (!isTreeSurface) menu._meldexFolderSurface = _folderResolveRenderOverride() || null;
+  const menuSurface = !isTreeSurface ? (_folderResolveRenderOverride() || null) : null;
+  if (!isTreeSurface) menu._meldexFolderSurface = menuSurface;
+  const onMenuSurface = fn => (!isTreeSurface && typeof _folderOnSurface === 'function')
+    ? _folderOnSurface(menuSurface, fn)
+    : fn();
   menu.style.minWidth = '300px';
   menu.style.maxWidth = '360px';
   menu.style.maxHeight = 'min(78vh, 680px)';
@@ -1291,13 +1295,13 @@ function showFolderDisplaySettings(options) {
   showThumbInput.type = 'checkbox';
   showThumbInput.checked = cfg.showThumb !== false;
   showThumbInput.dataset.e2eId = 'folder-thumbnail-visible';
-  showThumbInput.addEventListener('change', () => {
+  showThumbInput.addEventListener('change', () => onMenuSurface(() => {
     cfg.showThumb = showThumbInput.checked;
     thumbRange.disabled = !showThumbInput.checked;
     thumbNumber.disabled = !showThumbInput.checked;
     saveFolderDisplayConfig(cfg);
     renderFolderGrid();
-  });
+  }));
   showThumbLabel.append(showThumbInput, document.createTextNode('サムネイルを表示'));
   const thumbRange = document.createElement('input');
   thumbRange.type = 'range';
@@ -1323,7 +1327,7 @@ function showFolderDisplaySettings(options) {
   const thumbValue = document.createElement('span');
   thumbValue.style.cssText = 'display:flex;align-items:center;gap:4px;white-space:nowrap;';
   thumbValue.append(thumbNumber, document.createTextNode('px'));
-  const applyThumbSize = (persist) => {
+  const applyThumbSize = (persist) => onMenuSurface(() => {
     const px = Math.max(48, Math.min(1000, parseInt(thumbRange.value, 10) || 120));
     thumbNumber.value = String(px);
     _folderZoom = px / 120;
@@ -1342,7 +1346,7 @@ function showFolderDisplaySettings(options) {
       applyFolderZoom();
     }
     if (persist) saveFolderDisplayConfig(cfg);
-  };
+  });
   thumbRange.addEventListener('input', () => applyThumbSize(false));
   thumbRange.addEventListener('change', () => applyThumbSize(true));
   const commitThumbNumber = () => {
@@ -1376,11 +1380,11 @@ function showFolderDisplaySettings(options) {
   _fdSection(menu, '表示項目');
   visibilityItems.forEach(it => {
     const checked = cfg[it.key] !== false;
-    const el = _fdCheckboxRow(it.label, checked, (next) => {
+    const el = _fdCheckboxRow(it.label, checked, (next) => onMenuSurface(() => {
       cfg[it.key] = next;
       saveFolderDisplayConfig(cfg);
       renderFolderGrid();
-    }, { dataset: { folderDisplayItem: it.key } });
+    }), { dataset: { folderDisplayItem: it.key } });
     menu.appendChild(el);
   });
 
@@ -1402,7 +1406,7 @@ function showFolderDisplaySettings(options) {
     fallbackTagLimit,
   ) || fallbackTagLimit);
   tagLimitInput.style.cssText = 'width:64px;padding:3px 5px;background:var(--bg);color:var(--fg);border:1px solid var(--ui-border,var(--border));border-radius:4px;';
-  const saveTagLimit = () => {
+  const saveTagLimit = () => onMenuSurface(() => {
     const next = window.MeldexTagDisplayPreferences?.normalizeLimit?.(
       tagLimitInput.value,
       fallbackTagLimit,
@@ -1413,7 +1417,7 @@ function showFolderDisplaySettings(options) {
     window.dispatchEvent?.(new CustomEvent('meldex:folder-tag-display-limit-changed', {
       detail: { value: next },
     }));
-  };
+  });
   tagLimitInput.addEventListener('change', saveTagLimit);
   tagLimitInput.addEventListener('keydown', event => {
     if (event.key === 'Enter') {

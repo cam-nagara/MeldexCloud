@@ -1,3 +1,14 @@
+      }
+      return { ok: true, claimed: collected.items.length + collected.image_copies.length };
+    }
+
+    async function _tombstoneCollectedCloudIdentities(collected, provider = null) {
+      let adapter = collected.adapter;
+      if (!adapter && collected.items.length) {
+        adapter = await _managementAdapterForProvider(
+          provider,
+          window.MeldexSystemStorage.SystemStorageKind.IDENTITY_CLAIMS,
+          collected.target_path,
         );
         if (adapter.describe().boundary !== collected.boundary) {
           throw Object.assign(new Error('削除claimの保存境界が変更されています'), { status: 409 });

@@ -1128,28 +1128,10 @@
     ].join('\n');
   }
 
-  async function _writeCloudCrashHistory(report, status, result) {
-    const key = String(report?.idempotencyKey || '');
-    if (!key) return;
-    const previous = _cloudCrashHistoryWrites.get(key) || Promise.resolve();
-    const write = previous.catch(() => {}).then(async () => {
-      const provider = window.MeldexStorageAdapter?.getProvider?.();
-      if (!provider) return;
-      await _writeCloudFeedbackSheet();
-      const fileId = _safeFilePart(key, 'report');
-      await provider.writeText(
-        _joinPath(FEEDBACK_DB_DIR, `送信履歴_${fileId}.md`),
-        _cloudCrashHistoryMarkdown(report, status, result),
-      );
-    });
-    _cloudCrashHistoryWrites.set(key, write);
-    try {
-      await write;
-    } catch (_) {
-      // 履歴保存の失敗でクラッシュ送信を再送・失敗扱いにしない。
-    } finally {
-      if (_cloudCrashHistoryWrites.get(key) === write) _cloudCrashHistoryWrites.delete(key);
-    }
+  async function _writeCloudCrashHistory(_report, _status, _result) {
+    // 自動クラッシュ報告は Debugger エンドポイントおよび diagnostics 台帳のみへ送り、
+    // ユーザー自身の Meldexフィードバック シート（送信履歴_*.md）は増殖させない。
+    return;
   }
 
   async function _settleCloudCrashHistory(report, status, result) {

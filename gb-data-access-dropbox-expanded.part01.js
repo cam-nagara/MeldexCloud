@@ -298,11 +298,11 @@
     return structuredClone(parsed);
   }
 
-  async function _readFrontmatterFile(provider, path, { optionalFile = false } = {}) {
+  async function _readFrontmatterFile(provider, path, { optionalFile = false, skipMissingGuard = false } = {}) {
     const read = provider.readBytesSnapshot || provider.readBytesFresh;
     if (typeof read !== 'function') return _parsedSheetText(provider, path, await _readText(provider, path, ''));
     let snapshot;
-    try { snapshot = await read.call(provider, path); }
+    try { snapshot = await read.call(provider, path, skipMissingGuard ? { skipMissingGuard: true } : undefined); }
     catch (error) {
       const message = String(error?.message || '');
       const missing = error?.status === 404 || error?.name === 'NotFoundError'
@@ -1224,34 +1224,57 @@
     };
   }
 
+  const _sheetMigrationCheckedByBase = new Map();
+  const _sheetMigrationInflight = new Map();
+
   async function _migrateMarkdownEntriesToSheetStore(provider, dbPath, store, signal) {
     const base = _normalizeFolderPath(dbPath);
-    let next = store || await _ensureSheetStore(provider, base);
-    const addedFileNames = [];
-    const entries = await _listDirectoryEntries(provider, base).catch(() => []);
-    for (const item of entries) {
-      if (signal?.aborted) throw new DOMException('シートの読込が中断されました', 'AbortError');
-      if (item.handle.kind !== 'file' || !item.name.endsWith('.md') || item.name.startsWith('_') || item.name === _basename(base) + '.md') continue;
-      if (next.rows[item.name]) continue;
-      const filePath = _joinPath(base, item.name);
-      const parsed = await _readFrontmatterFile(provider, filePath);
-      if (String(parsed.frontmatter?.type || '') !== 'settings-entry') continue;
-      next.rows[item.name] = {
-        file_name: item.name,
-        name: item.name.replace(/\.md$/i, ''),
-        path: filePath,
-        frontmatter: { ...(parsed.frontmatter || {}) },
-        body: String(parsed.body || ''),
-        // 物理.mdから今クラウドが初めて知った行として現在時刻を刻む。
-        // デスクトップ側のsqlite実体には同じfile_nameで別のupdated_utcが既に
-        // 存在し得るため、次回の突き合わせはそちらが優先されて構わない。
-        updated: _nowIso(),
-      };
-      addedFileNames.push(item.name);
+    const scopeKey = JSON.stringify([provider?._mediaScope || '', provider?._dropboxLocation?.(base) || base]);
+    if (!signal && _sheetMigrationInflight.has(scopeKey)) {
+      return _sheetMigrationInflight.get(scopeKey);
     }
-    if (signal?.aborted) throw new DOMException('シートの読込が中断されました', 'AbortError');
-    if (addedFileNames.length) next = await _writeSheetStore(provider, base, next, { changedFileNames: addedFileNames });
-    return next;
+    const run = (async () => {
+      let next = store || await _ensureSheetStore(provider, base);
+      const addedFileNames = [];
+      const entries = await _listDirectoryEntries(provider, base).catch(() => []);
+      const mdCandidates = entries.filter(item => (
+        item.handle?.kind === 'file' && item.name.endsWith('.md') && !item.name.startsWith('_') && item.name !== _basename(base) + '.md'
+      ));
+      const sig = mdCandidates.map(item => `${item.name}\0${item.handle?.providerId || ''}\0${item.handle?.revision || ''}`).sort().join('\n');
+      const prevChecked = _sheetMigrationCheckedByBase.get(scopeKey);
+      if (prevChecked && prevChecked.sig === sig && mdCandidates.every(item => next.rows[item.name] || prevChecked.nonEntryNames.has(item.name))) {
+        return next;
+      }
+      const nonEntryNames = new Set(prevChecked?.sig === sig ? prevChecked.nonEntryNames : []);
+      for (const item of mdCandidates) {
+        if (signal?.aborted) throw new DOMException('シートの読込が中断されました', 'AbortError');
+        if (next.rows[item.name] || nonEntryNames.has(item.name)) continue;
+        const filePath = _joinPath(base, item.name);
+        const parsed = await _readFrontmatterFile(provider, filePath, { skipMissingGuard: true });
+        if (String(parsed.frontmatter?.type || '') !== 'settings-entry') {
+          nonEntryNames.add(item.name);
+          continue;
+        }
+        next.rows[item.name] = {
+          file_name: item.name,
+          name: item.name.replace(/\.md$/i, ''),
+          path: filePath,
+          frontmatter: { ...(parsed.frontmatter || {}) },
+          body: String(parsed.body || ''),
+          updated: _nowIso(),
+        };
+        addedFileNames.push(item.name);
+      }
+      if (signal?.aborted) throw new DOMException('シートの読込が中断されました', 'AbortError');
+      if (addedFileNames.length) next = await _writeSheetStore(provider, base, next, { changedFileNames: addedFileNames });
+      _sheetMigrationCheckedByBase.delete(scopeKey);
+      _sheetMigrationCheckedByBase.set(scopeKey, { sig, nonEntryNames });
+      while (_sheetMigrationCheckedByBase.size > 512) _sheetMigrationCheckedByBase.delete(_sheetMigrationCheckedByBase.keys().next().value);
+      return next;
+    })();
+    if (!signal) _sheetMigrationInflight.set(scopeKey, run);
+    try { return await run; }
+    finally { if (_sheetMigrationInflight.get(scopeKey) === run) _sheetMigrationInflight.delete(scopeKey); }
   }
 
   async function _sheetStoreForRead(provider, dbPath, knownMode, signal) {

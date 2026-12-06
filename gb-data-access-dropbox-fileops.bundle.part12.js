@@ -1,3 +1,14 @@
+          if (!physicalAlreadyApplied) {
+            throw Object.assign(new Error('再送した移動の後にファイルが別の場所へ変更されました'), {
+              status: 409, meldexCode: 'move_reference_location_changed',
+            });
+          }
+          window.MeldexCloudMoveAftercare?.enqueue?.();
+          return { ok: true, new_path: destPath, new_name: movedEntryName(destPath, source.kind),
+            file_id: _fnvFileId(destPath), provider_id: recoveredIntent.provider_id,
+            operation_id: retryOperationId, aftercare_pending: pendingMoveFollowUp(recoveredIntent) };
+        }
+        signal?.throwIfAborted();
         const operationId = operationIdOverride || newMoveOperationId();
         // Pre-move and post-move journal writes share one CAS base, so the
         // durable marker after the physical move is a single conditional write.
@@ -887,14 +898,3 @@
       await Promise.all(Array.from({ length: Math.min(6, collected.items.length) }, docWorker));
       for (const item of collected.image_copies) {
         await _claimPublishedCloudImageCopy(provider, item);
-      }
-      return { ok: true, claimed: collected.items.length + collected.image_copies.length };
-    }
-
-    async function _tombstoneCollectedCloudIdentities(collected, provider = null) {
-      let adapter = collected.adapter;
-      if (!adapter && collected.items.length) {
-        adapter = await _managementAdapterForProvider(
-          provider,
-          window.MeldexSystemStorage.SystemStorageKind.IDENTITY_CLAIMS,
-          collected.target_path,

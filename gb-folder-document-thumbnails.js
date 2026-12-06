@@ -307,8 +307,9 @@
       return apiFetch('/calendar-db/events?path=' + path, opts);
     }
     if (['database', 'pivot'].includes(item.type) && !/\.mel-sheet$/i.test(item.path)) {
+      const isCloud = window.MeldexRuntimeAdapter?.isDropboxMode?.() === true;
       const [rows, metadata] = await Promise.all([
-        apiFetch('/browse-page?path=' + path + '&limit=5&at=0', opts).catch(() => null),
+        isCloud ? null : apiFetch('/browse-page?path=' + path + '&limit=5&at=0', opts).catch(() => null),
         apiFetch('/db-metadata?path=' + path, opts).catch(() => null),
       ]);
       return rows || metadata ? { ...rows, ...metadata } : null;
@@ -375,19 +376,57 @@
     return { key, versioned, persistentKey, hit };
   }
 
-  function remember(key, item, source) {
+  function compactSourceForCache(item, source) {
+    if (!source) return null;
     const raw = typeof source?.content === 'string' ? source.content : '';
-    if (!source || raw.length > CACHE_MAX_CHARS) return;
+    if (raw.length <= CACHE_MAX_CHARS) return source;
+    const type = typeof item === 'object' ? documentType(item) : '';
+    const doc = jsonDocument(raw);
+    if (type === 'map' && doc) {
+      const features = entries(doc.features).slice(0, 40).map(feature => {
+        const coords = feature.points || feature.geometry?.coordinates || [feature.point || feature.position];
+        const points = (Array.isArray(coords?.[0]?.[0]) ? coords[0] : coords || []).slice(0, 160)
+          .filter(point => Array.isArray(point) && Number.isFinite(point[0]) && Number.isFinite(point[1]));
+        return {
+          name: feature.name || feature.label || '',
+          kind: feature.kind || feature.type || feature.geometry?.type || '',
+          points,
+        };
+      });
+      const compactContent = JSON.stringify({
+        coordinate_system: doc.coordinate_system,
+        style: doc.style,
+        theme: doc.theme,
+        features,
+      });
+      if (compactContent.length <= CACHE_MAX_CHARS) return { ...source, content: compactContent };
+    }
+    if (type === 'board') {
+      const compactContent = JSON.stringify({
+        style: doc?.style,
+        theme: doc?.theme,
+        nodes: boardLines(raw, doc).map(title => ({ title })),
+      });
+      if (compactContent.length <= CACHE_MAX_CHARS) return { ...source, content: compactContent };
+    }
+    return { ...source, content: raw.slice(0, CACHE_MAX_CHARS) };
+  }
+
+  function remember(key, item, source) {
+    const cacheable = compactSourceForCache(item, source);
+    const raw = typeof cacheable?.content === 'string' ? cacheable.content : '';
+    if (!cacheable || raw.length > CACHE_MAX_CHARS) return null;
     const pKey = pathKey(item?.path ?? item);
     const type = typeof item === 'object' ? documentType(item) : '';
     sourceCache.delete(key);
     sourceCache.set(key, {
       path: pKey,
       folderBacked: isFolderBackedItem(type, item?.path || pKey),
-      source,
+      source: cacheable,
       at: Date.now(),
     });
     while (sourceCache.size > CACHE_LIMIT) sourceCache.delete(sourceCache.keys().next().value);
+    return cacheable;
   }
 
   let clearGeneration = 0;
@@ -462,8 +501,8 @@
       const source = await read(item);
       // 取得中に同じファイル（または親フォルダ改名）への変更があった時だけ結果を捨てる。
       if (source && !wasInvalidatedSince(item, startClearGen, startSeq)) {
-        remember(key, item, source);
-        if (persistentKey) void writeThumbIdb(persistentKey, source);
+        const cached = remember(key, item, source);
+        if (persistentKey && cached) void writeThumbIdb(persistentKey, cached);
       }
       return source;
     })().finally(() => { if (sourceInflight.get(key) === pending) sourceInflight.delete(key); });
