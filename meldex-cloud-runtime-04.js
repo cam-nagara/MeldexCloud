@@ -869,7 +869,13 @@
   let _authChannel = null;
   let _accountRootInfo = null;
   const _readFolderCache = new Map();
+  const READ_FOLDER_CACHE_MAX_ENTRIES = 2048;
   const READ_FOLDER_PRESENT_STALE_MS = 10 * 60 * 1000;
+  function _touchReadFolderCache(key, entry) {
+    _readFolderCache.delete(key);
+    _readFolderCache.set(key, entry);
+    return entry;
+  }
   const _readFolderPending = new Map();
   let _readFolderGeneration = 0;
   let _rateLimitUntil = 0;
@@ -2030,7 +2036,7 @@
     const namespaceKind = _normalizeNamespaceKind(options?.namespaceKind);
     const key = await _readFolderKey(path, options);
     const cached = _readFolderCache.get(key);
-    if (!options?.freshMissingCheck && cached?.until > Date.now()) return cached.entries;
+    if (!options?.freshMissingCheck && cached?.until > Date.now()) return _touchReadFolderCache(key, cached).entries;
     const pendingKey = options?.directFolderRead ? JSON.stringify([...JSON.parse(key), 'direct']) : key;
     const pending = _readFolderPending.get(pendingKey);
     if (pending) return pending;
@@ -2062,7 +2068,10 @@
         payload = await apiRpc('files/list_folder/continue', { cursor: payload.cursor }, { namespaceKind });
       }
       if (generation === _readFolderGeneration && _readFolderPending.get(pendingKey) === promise && entries.size <= 4096) {
-        if (_readFolderCache.size >= 128) _readFolderCache.delete(_readFolderCache.keys().next().value);
+        _readFolderCache.delete(key);
+        while (_readFolderCache.size >= READ_FOLDER_CACHE_MAX_ENTRIES) {
+          _readFolderCache.delete(_readFolderCache.keys().next().value);
+        }
         _readFolderCache.set(key, { entries, until: Date.now() + 30000, at: Date.now() });
       }
       return entries;
@@ -2084,8 +2093,12 @@
       // みなす。30秒以上あけて操作するたびに、管理用フォルダの親をルートまで順に一覧し直す
       // 通信（最大5回）が走っていた。実際には消されていた場合も、続く本来の通信が
       // 「見つからない」を返すので結果は変わらない。「無い」という記憶は従来どおり30秒で捨てる。
-      const cached = _readFolderCache.get(await _readFolderKey(parent, options));
-      if (cached && Date.now() - cached.at < READ_FOLDER_PRESENT_STALE_MS && cached.entries.has(name)) return false;
+      const parentKey = await _readFolderKey(parent, options);
+      const cached = _readFolderCache.get(parentKey);
+      if (cached && Date.now() - cached.at < READ_FOLDER_PRESENT_STALE_MS && cached.entries.has(name)) {
+        _touchReadFolderCache(parentKey, cached);
+        return false;
+      }
     }
     const entries = await _readFolderEntries(parent, options);
     return !entries.has(name);
@@ -6453,6 +6466,130 @@
       return this._cloneListEntries(cached.entries);
     }
 
+    _hasListedChild(folderRelPath, childName) {
+      const normalized = _normalizeRelativePath(folderRelPath);
+      const needle = String(childName || '').toLowerCase();
+      const direct = this._cachedListEntries(normalized);
+      if (direct) {
+        return !!needle && direct.some(entry => String(entry?.name || '').toLowerCase() === needle);
+      }
+      const where = key => {
+        try {
+          const loc = this._dropboxLocation(key);
+          if (!loc?.path) return '';
+          return `${loc.namespaceKind || 'home'}:${String(loc.path).replace(/\/+$/, '').toLowerCase()}`;
+        } catch {
+          return '';
+        }
+      };
+      const targetLoc = where(normalized);
+      if (!targetLoc) return undefined;
+      const now = Date.now();
+      for (const [key, bucket] of [...this._listCache.entries()]) {
+        if (where(key) !== targetLoc) continue;
+        if (now - Number(bucket?.at || 0) > DROPBOX_LIST_CACHE_TTL_MS || !Array.isArray(bucket?.entries)) {
+          this._listCache.delete(key);
+          continue;
+        }
+        return !!needle && bucket.entries.some(entry => String(entry?.name || '').toLowerCase() === needle);
+      }
+      return undefined;
+    }
+
+    _canPatchListCacheWithMeta(metadata) {
+      if (!metadata || typeof metadata !== 'object') return false;
+      const tag = metadata['.tag'] || (typeof metadata.rev === 'string' && metadata.rev ? 'file' : '');
+      if (tag !== 'file' && tag !== 'folder') return false;
+      const name = String(metadata.name || '');
+      const id = String(metadata.id || '');
+      if (!name || !id) return false;
+      if (tag === 'file') {
+        if (typeof metadata.rev !== 'string' || !metadata.rev) return false;
+        if (metadata.size === undefined || metadata.size === null || !Number.isFinite(Number(metadata.size))) return false;
+      }
+      return true;
+    }
+
+    _patchListCacheOnMove(sourceRel, targetRel, metadata) {
+      const source = _normalizeRelativePath(sourceRel);
+      const target = _normalizeRelativePath(targetRel);
+      const sourceParent = _dirname(source);
+      const targetParent = _dirname(target);
+      if (!this._canPatchListCacheWithMeta(metadata)) {
+        this._forgetListCache(sourceParent, { directoryOnly: true });
+        this._forgetListCache(targetParent, { directoryOnly: true });
+        return false;
+      }
+      this._listCacheGeneration += 1;
+      const where = key => {
+        try {
+          const loc = this._dropboxLocation(key);
+          if (!loc?.path) return '';
+          return `${loc.namespaceKind || 'home'}:${String(loc.path).replace(/\/+$/, '').toLowerCase()}`;
+        } catch {
+          return '';
+        }
+      };
+      const sourceParentLoc = where(sourceParent);
+      const targetParentLoc = where(targetParent);
+      const matchesLoc = (key, exactKey, expectedLoc) => key === exactKey || (!!expectedLoc && where(key) === expectedLoc);
+      for (const key of [...this._listInFlight.keys()]) {
+        if (matchesLoc(key, sourceParent, sourceParentLoc) || matchesLoc(key, targetParent, targetParentLoc)) {
+          this._listInFlight.delete(key);
+        }
+      }
+      const now = Date.now();
+      const sourceNameLower = _basename(source).toLowerCase();
+      const movedId = String(metadata.id || '');
+      const tag = metadata['.tag'] === 'folder' ? 'folder' : 'file';
+      const normalizedMeta = !metadata['.tag'] && tag === 'file' ? { ...metadata, '.tag': 'file' } : metadata;
+      const entryName = String(metadata.name || _basename(target));
+      const entryNameLower = entryName.toLowerCase();
+
+      for (const [key, bucket] of [...this._listCache.entries()]) {
+        const isSource = matchesLoc(key, sourceParent, sourceParentLoc);
+        const isTarget = matchesLoc(key, targetParent, targetParentLoc);
+        if (!isSource && !isTarget) continue;
+        if (now - Number(bucket?.at || 0) > DROPBOX_LIST_CACHE_TTL_MS || !Array.isArray(bucket?.entries)) {
+          this._listCache.delete(key);
+          continue;
+        }
+        let nextEntries = bucket.entries;
+        if (isSource) {
+          nextEntries = nextEntries.filter(entry =>
+            String(entry?.name || '').toLowerCase() !== sourceNameLower
+            && (!movedId || entry?.providerId !== movedId)
+          );
+        }
+        if (isTarget) {
+          const keySourceId = _sourceRegistry()?.parseSourcePath?.(key)?.sourceId || '';
+          const entryPath = _joinPath(key, entryName);
+          if (entryPath !== target) this._rememberMeta(entryPath, normalizedMeta);
+          const accessMeta = _rememberDropboxAccessEntry(entryPath, normalizedMeta) || _extractDropboxAccessMeta(normalizedMeta);
+          const newEntry = {
+            name: entryName,
+            path: entryPath,
+            sourceId: keySourceId || undefined,
+            kind: tag === 'folder' ? 'directory' : 'file',
+            size: Number(metadata.size || 0),
+            modified: metadata.server_modified || metadata.client_modified || '',
+            providerId: metadata.id || undefined,
+            revision: metadata.rev || undefined,
+            content_hash: metadata.content_hash || undefined,
+            ...accessMeta,
+          };
+          nextEntries = nextEntries.filter(entry =>
+            String(entry?.name || '').toLowerCase() !== entryNameLower
+            && (!movedId || entry?.providerId !== movedId)
+          );
+          nextEntries.push(newEntry);
+          nextEntries.sort((a, b) => a.name.localeCompare(b.name, 'ja', { sensitivity: 'base' }));
+        }
+        bucket.entries = nextEntries;
+      }
+      return true;
+    }
+
     _forgetListCache(relativePath, options = null) {
       this._listCacheGeneration += 1;
       const normalized = _normalizeRelativePath(relativePath);
@@ -6514,13 +6651,13 @@
       this._forgetMeta(relativePath);
     }
 
-    _forgetMeta(relativePath) {
+    _forgetMeta(relativePath, options = null) {
       const normalized = _normalizeRelativePath(relativePath);
       this._metaCache.delete(normalized);
       this._metaCheckedAt.delete(normalized);
       _forgetDropboxAccessEntry(normalized);
       this._forgetFileCache(normalized);
-      this._forgetListCache(normalized);
+      this._forgetListCache(normalized, options?.noParent ? { noParent: true } : null);
       const prefix = normalized ? (normalized + '/') : '';
       [...this._metaCache.keys()].forEach((key) => {
         if (prefix && key.startsWith(prefix)) {
@@ -8527,13 +8664,10 @@
         autorename: false,
         allow_ownership_transfer: false,
       }, targetLocation);
-      this._forgetMeta(source);
+      this._forgetMeta(source, { noParent: true });
       if (payload?.metadata?.['.tag'] === 'folder') this._forgetListCache(source, { noParent: true });
-      // 移動元の親フォルダの一覧キャッシュも明示的に無効化する（移動先のみが無効化され、
-      // 移動元フォルダに最大3.5秒古い項目が残る問題の予防。兄弟サブフォルダの一覧は消さない）
-      this._forgetListCache(_dirname(source), { directoryOnly: true });
-      this._rememberMeta(target, payload.metadata || null);
-      this._forgetListCache(_dirname(target), { directoryOnly: true });
+      this._rememberMeta(target, payload?.metadata || null);
+      this._patchListCacheOnMove(source, target, payload?.metadata || null);
       return payload;
     }
 
@@ -8665,18 +8799,24 @@
             autorename,
             ...(isMove ? { allow_ownership_transfer: Boolean(options.allowOwnershipTransfer) } : {}),
           };
-          let payload = await this._rpc(batchRoute, reqBody, group.targetLocation);
-          let polls = 0;
-          while (payload?.['.tag'] === 'async_job_id' || (payload?.async_job_id && !Array.isArray(payload?.entries))) {
-            const jobId = String(payload.async_job_id || '');
-            if (!jobId) throw new Error(`${batchRoute} の非同期ジョブIDを取得できませんでした`);
-            if (polls >= maxPolls) throw new Error(`${batchRoute} の完了待機がタイムアウトしました`);
-            polls += 1;
-            await new Promise(resolve => setTimeout(resolve, pollIntervalMs));
-            payload = await this._rpc(checkRoute, { async_job_id: jobId }, group.targetLocation);
-            if (payload?.['.tag'] === 'in_progress') {
-              payload = { '.tag': 'async_job_id', async_job_id: jobId };
+          let payload;
+          try {
+            payload = await this._rpc(batchRoute, reqBody, group.targetLocation);
+            let polls = 0;
+            while (payload?.['.tag'] === 'async_job_id' || (payload?.async_job_id && !Array.isArray(payload?.entries))) {
+              const jobId = String(payload.async_job_id || '');
+              if (!jobId) throw new Error(`${batchRoute} の非同期ジョブIDを取得できませんでした`);
+              if (polls >= maxPolls) throw new Error(`${batchRoute} の完了待機がタイムアウトしました`);
+              polls += 1;
+              await new Promise(resolve => setTimeout(resolve, pollIntervalMs));
+              payload = await this._rpc(checkRoute, { async_job_id: jobId }, group.targetLocation);
+              if (payload?.['.tag'] === 'in_progress') {
+                payload = { '.tag': 'async_job_id', async_job_id: jobId };
+              }
             }
+          } catch (batchErr) {
+            if (isMove) this._forgetListCache('');
+            throw batchErr;
           }
           const returnedEntries = Array.isArray(payload?.entries) ? payload.entries : [];
           for (let idx = 0; idx < chunk.length; idx += 1) {
@@ -8692,12 +8832,14 @@
                 ? (_normalizeRelativePath(this._relativeFromDropboxPath(remotePath, targetSourceId)) || item.target)
                 : item.target;
               if (isMove) {
-                this._forgetMeta(item.source);
+                this._forgetMeta(item.source, { noParent: true });
                 if (meta?.['.tag'] === 'folder') this._forgetListCache(item.source, { noParent: true });
-                this._forgetListCache(_dirname(item.source), { directoryOnly: true });
+                this._rememberMeta(actualTarget, meta);
+                this._patchListCacheOnMove(item.source, actualTarget, meta);
+              } else {
+                this._rememberMeta(actualTarget, meta);
+                this._forgetListCache(_dirname(actualTarget), { directoryOnly: true });
               }
-              this._rememberMeta(actualTarget, meta);
-              this._forgetListCache(_dirname(actualTarget), { directoryOnly: true });
               results[item.index] = {
                 ok: true,
                 metadata: meta,
@@ -8707,6 +8849,10 @@
                 error: null,
               };
             } else {
+              if (isMove) {
+                this._forgetListCache(_dirname(item.source), { directoryOnly: true });
+                this._forgetListCache(_dirname(item.target), { directoryOnly: true });
+              }
               const err = formatFailure(row?.failure || row?.error || row || {}, item.source, item.target);
               results[item.index] = {
                 ok: false,
@@ -13660,6 +13806,9 @@
   async function _readFolderLinks(provider, { legacyOnly = false, remember = !legacyOnly } = {}) {
     const cloneLinks = list => list.map(link => (link && typeof link === 'object' ? { ...link } : link));
     const cache = _readFolderLinks._cache || (_readFolderLinks._cache = new WeakMap());
+    const scopeKey = provider && typeof provider === 'object'
+      ? `${provider._folderSnapshotGeneration ?? ''}\0${typeof provider.getVaultPath === 'function' ? (provider.getVaultPath() || '') : ''}`
+      : '';
     const returned = bucket => {
       if (remember && bucket.persisted) _writeFolderLinksStore(bucket.links);
       return cloneLinks(bucket.links);
@@ -13667,12 +13816,16 @@
     const key = legacyOnly ? 'legacy' : 'managed';
     if (provider && typeof provider === 'object') {
       const slot = cache.get(provider);
-      const bucket = slot?.[key];
-      if (bucket?.promise) {
-        const ready = await bucket.promise;
-        return cache.get(provider) === slot ? returned(ready) : cloneLinks(ready.links);
+      if (slot && slot.scopeKey !== undefined && slot.scopeKey !== scopeKey) {
+        cache.delete(provider);
+      } else {
+        const bucket = slot?.[key];
+        if (bucket?.promise) {
+          const ready = await bucket.promise;
+          return cache.get(provider) === slot ? returned(ready) : cloneLinks(ready.links);
+        }
+        if (bucket && Date.now() - bucket.at < 300000) return returned(bucket);
       }
-      if (bucket && Date.now() - bucket.at < 3000) return returned(bucket);
     }
     const load = (async () => {
       let persisted = null;
@@ -13686,7 +13839,20 @@
           fromManagedStorage = persisted != null;
         }
         // 旧付随物は移行期間中の読取専用fallback。新規・更新書込は必ず管理領域へ行う。
-        if (!persisted) persisted = await _readJsonSafe(provider, PWA_FOLDER_LINKS_FILE, null);
+        if (!persisted) {
+          const currentSlot = typeof provider === 'object' ? cache.get(provider) : null;
+          if (currentSlot?.legacyMissing === true && currentSlot.scopeKey === scopeKey) {
+            persisted = null;
+          } else {
+            persisted = await _readJsonSafe(provider, PWA_FOLDER_LINKS_FILE, null);
+            if (persisted == null && typeof provider === 'object') {
+              const targetSlot = cache.get(provider) || { scopeKey };
+              targetSlot.scopeKey = scopeKey;
+              targetSlot.legacyMissing = true;
+              cache.set(provider, targetSlot);
+            }
+          }
+        }
       }
       const raw = Array.isArray(persisted) ? persisted : persisted?.links;
       const hasPersisted = fromManagedStorage || Array.isArray(raw);
@@ -13696,7 +13862,11 @@
       return { links, persisted: hasPersisted };
     })();
     if (provider && typeof provider === 'object') {
-      const slot = cache.get(provider) || {};
+      const existingSlot = cache.get(provider);
+      const slot = existingSlot && (existingSlot.scopeKey === undefined || existingSlot.scopeKey === scopeKey)
+        ? existingSlot
+        : { scopeKey };
+      slot.scopeKey = scopeKey;
       const pendingEntry = { promise: load };
       slot[key] = pendingEntry;
       cache.set(provider, slot);
@@ -13733,7 +13903,15 @@
     const kind = window.MeldexSystemStorage?.SystemStorageKind?.FOLDER_ASSOCIATIONS;
     if (!kind) throw new Error('フォルダ関連付けの管理データ契約が未初期化です');
     const readCache = _readFolderLinks._cache || (_readFolderLinks._cache = new WeakMap());
-    if (readCache && provider && typeof provider === 'object') readCache.delete(provider);
+    const scopeKey = provider && typeof provider === 'object'
+      ? `${provider._folderSnapshotGeneration ?? ''}\0${typeof provider.getVaultPath === 'function' ? (provider.getVaultPath() || '') : ''}`
+      : '';
+    const prevSlot = readCache && provider && typeof provider === 'object' ? readCache.get(provider) : null;
+    const preservedLegacyMissing = Boolean(prevSlot?.legacyMissing === true && prevSlot.scopeKey === scopeKey);
+    if (readCache && provider && typeof provider === 'object') {
+      if (preservedLegacyMissing) readCache.set(provider, { scopeKey, legacyMissing: true });
+      else readCache.delete(provider);
+    }
     let committed = null;
     let changed = false;
     await _writeManagementPayload(provider, kind, documentId, async (current) => {
@@ -13766,11 +13944,15 @@
         outliner_operations: committed.outliner_operations,
       };
     }, 5, writeSession);
+    const latestSlot = readCache && provider && typeof provider === 'object' ? readCache.get(provider) : null;
+    const keepLegacyMissing = preservedLegacyMissing || Boolean(latestSlot?.legacyMissing === true && latestSlot.scopeKey === scopeKey);
     if (readCache && provider && typeof provider === 'object') readCache.delete(provider);
-    if (changed && documentId === FOLDER_LINKS_DOCUMENT_ID) {
-      _writeFolderLinksStore(committed.links);
+    if (documentId === FOLDER_LINKS_DOCUMENT_ID && committed) {
+      if (changed) _writeFolderLinksStore(committed.links);
       if (readCache && provider && typeof provider === 'object') {
         readCache.set(provider, {
+          scopeKey,
+          ...(keepLegacyMissing ? { legacyMissing: true } : {}),
           managed: {
             at: Date.now(),
             links: committed.links.map(link => (link && typeof link === 'object' ? { ...link } : link)),
@@ -13778,6 +13960,8 @@
           },
         });
       }
+    } else if (keepLegacyMissing && readCache && provider && typeof provider === 'object') {
+      readCache.set(provider, { scopeKey, legacyMissing: true });
     }
     return committed;
   }
@@ -14085,12 +14269,34 @@
       if (remembered && remembered.signature === signature) return remembered.result;
     }
     let readFailed = false;
+    let noteTextRead = null;
     const missing = Symbol('classification-read-failed');
     const readEntryText = options?.readEntryText || ((entry, fallback) =>
-      _readBrowseText(provider, _joinPath(normalized, entry.name), entry.handle, fallback));
+      typeof _readBrowseText === 'function'
+        ? _readBrowseText(provider, _joinPath(normalized, entry.name), entry.handle, fallback)
+        : _readTextSafe(provider, _joinPath(normalized, entry.name), fallback));
     const readType = async entry => {
+      if (!options?.readEntryText && typeof _peekDocBrowseMetaForEntry === 'function') {
+        const cachedDoc = _peekDocBrowseMetaForEntry(entry.handle, entry.name);
+        if (cachedDoc) {
+          if (entry === note) noteTextRead = cachedDoc;
+          return cachedDoc.frontmatterType || (cachedDoc.hasPropertyTypes ? 'settings-db' : '');
+        }
+      }
       const content = await readEntryText(entry, missing);
-      if (content !== missing) return _extractFrontmatterType(content);
+      if (content !== missing) {
+        if (entry === note) noteTextRead = content;
+        if (typeof _rememberDocBrowseMetaFromText === 'function' && entry.handle?.providerId && entry.handle?.revision) {
+          _rememberDocBrowseMetaFromText(_joinPath(normalized, entry.name), entry.handle, content);
+        }
+        const fmType = _extractFrontmatterType(content);
+        if (fmType) return fmType;
+        if (entry === note && typeof _extractFrontmatter === 'function') {
+          const fmBlock = _extractFrontmatter(content);
+          if (fmBlock && /^\s*property_types\s*:/m.test(fmBlock)) return 'settings-db';
+        }
+        return '';
+      }
       readFailed = true;
       return '';
     };
@@ -14099,6 +14305,9 @@
         cache.delete(cacheKey);
         cache.set(cacheKey, { signature, result });
         if (cache.size > 4096) cache.delete(cache.keys().next().value);
+      }
+      if (!readFailed && typeof _rememberFolderBrowseMetaFromClassification === 'function') {
+        _rememberFolderBrowseMetaFromClassification(provider, normalized, result, note, noteTextRead);
       }
       return result;
     };
@@ -14209,6 +14418,657 @@
     return targetItem;
   }
 
+  // M-036: Dropbox の表示用タイトル・個別アイコン・ファイル/フォルダ種別の永続キャッシュ（メモリ + IndexedDB）。
+  // ファイルは providerId + revision をキーとするため、rev が同じ間はページ再読込後も通信0回で復元できる。
+  // フォルダはそれ自身を開いた時やシート走査・保存操作で判明した種別・タイトル・アイコンを記憶し、
+  // 親フォルダ /browse 時の子フォルダ覗き見（list_folder / <folder>.md ダウンロード）を0回にする。
+  const BROWSE_META_DB_NAME = 'meldex-cloud-browse-meta-v1';
+  const BROWSE_DOC_STORE = 'doc_meta';
+  const BROWSE_FOLDER_STORE = 'folder_meta';
+  const BROWSE_DOC_META_LIMIT = 16384;
+  const BROWSE_FOLDER_META_LIMIT = 4096;
+  const BROWSE_READ_FAILED = Symbol('browse-read-failed');
+  const _docBrowseMetaMem = new Map();
+  const _folderBrowseMetaByPath = new Map();
+  const _folderBrowseMetaById = new Map();
+  const _pendingDocMetaWrites = new Map();
+  const _pendingFolderMetaWrites = new Map();
+  const _pendingFolderMetaDeletes = new Set();
+  let _browseMetaDbPromise = null;
+  let _browseMetaFlushScheduled = false;
+  let _browseMetaLastAccountId = '';
+
+  function _openBrowseMetaDb() {
+    if (!globalThis.indexedDB) return Promise.resolve(null);
+    if (!_browseMetaDbPromise) {
+      _browseMetaDbPromise = new Promise(resolve => {
+        try {
+          const request = indexedDB.open(BROWSE_META_DB_NAME, 1);
+          request.onupgradeneeded = () => {
+            const db = request.result;
+            if (!db.objectStoreNames.contains(BROWSE_DOC_STORE)) {
+              db.createObjectStore(BROWSE_DOC_STORE, { keyPath: 'key' }).createIndex('touched', 'touched');
+            }
+            if (!db.objectStoreNames.contains(BROWSE_FOLDER_STORE)) {
+              db.createObjectStore(BROWSE_FOLDER_STORE, { keyPath: 'key' }).createIndex('touched', 'touched');
+            }
+          };
+          request.onsuccess = () => {
+            const db = request.result;
+            db.onversionchange = () => { db.close(); _browseMetaDbPromise = null; };
+            resolve(db);
+          };
+          request.onerror = request.onblocked = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      }).catch(() => null);
+    }
+    return _browseMetaDbPromise;
+  }
+
+  function _clearAllBrowseMetaCaches(clearPersistent = false) {
+    _docBrowseMetaMem.clear();
+    _folderBrowseMetaByPath.clear();
+    _folderBrowseMetaById.clear();
+    _pendingDocMetaWrites.clear();
+    _pendingFolderMetaWrites.clear();
+    _pendingFolderMetaDeletes.clear();
+    if (!clearPersistent || !globalThis.indexedDB) return;
+    void _openBrowseMetaDb().then(db => {
+      if (!db) return;
+      try {
+        const tx = db.transaction([BROWSE_DOC_STORE, BROWSE_FOLDER_STORE], 'readwrite');
+        tx.objectStore(BROWSE_DOC_STORE).clear();
+        tx.objectStore(BROWSE_FOLDER_STORE).clear();
+      } catch {}
+    });
+  }
+
+  window.addEventListener?.('meldex:dropbox-auth-session-changed', event => {
+    const nextAccount = String(event?.detail?.accountId || '');
+    if (event?.detail?.connected && _browseMetaLastAccountId && nextAccount === _browseMetaLastAccountId) return;
+    const accountChanged = !event?.detail?.connected || (!!_browseMetaLastAccountId && nextAccount !== _browseMetaLastAccountId);
+    _browseMetaLastAccountId = event?.detail?.connected ? nextAccount : '';
+    _clearAllBrowseMetaCaches(accountChanged);
+  });
+
+  function _browseDocExtKey(name) {
+    const lower = String(name || '').toLowerCase();
+    for (const suffix of ['.board.md', '.scriptnote.json', '.scenario.json', '.timer.json']) {
+      if (lower.endsWith(suffix)) return suffix;
+    }
+    return _splitNameAndExt(name).ext.toLowerCase();
+  }
+
+  function _browseDocNeedsContentRead(name) {
+    const ext = _browseDocExtKey(name);
+    return ext === '.md' || ext === '.board.md'
+      || ext === '.json' || ext === '.scriptnote.json' || ext === '.scenario.json'
+      || ext === '.mel-board' || ext === '.mel-sheet' || ext === '.mel-scenario' || ext === '.mel-form' || ext === '.mel-map';
+  }
+
+  function _optimisticBrowseDocType(name, allFiles) {
+    const ext = _browseDocExtKey(name);
+    if (ext === '.mel-form') return 'form-app';
+    if (ext === '.mel-map') return 'map';
+    if (ext === '.mel-board' || ext === '.board.md') return _phase1SurfaceType('board', 'file');
+    if (ext === '.mel-sheet') return _phase1SurfaceType('database', 'file');
+    if (ext === '.mel-scenario' || ext === '.scriptnote.json') return 'scriptnote';
+    if (ext === '.scenario.json') return 'scenario';
+    if (ext === '.md') return 'page';
+    if (ext === '.json') return allFiles ? 'unknown' : '';
+    return '';
+  }
+
+  function _docBrowseMetaKey(providerId, revision) {
+    const id = String(providerId || '').trim();
+    const rev = String(revision || '').trim();
+    return id && rev ? `${id}\0${rev}` : '';
+  }
+
+  function _currentBrowseMetaReadersMask() {
+    const hasTitle = Boolean(window.GBPathUtils?.displayTitle?.read);
+    const hasIcon = hasTitle && Boolean(window.MeldexFileIcons?.readFields);
+    return (hasTitle ? 1 : 0) | (hasIcon ? 2 : 0);
+  }
+
+  function _docBrowseMetaUsable(record, extKey) {
+    if (!record || typeof record !== 'object' || record.extKey !== extKey) return false;
+    const needed = _currentBrowseMetaReadersMask();
+    return (Number(record.readers || 0) & needed) === needed;
+  }
+
+  function _putDocBrowseMetaMem(key, record) {
+    if (!key || !record) return;
+    _docBrowseMetaMem.delete(key);
+    _docBrowseMetaMem.set(key, record);
+    while (_docBrowseMetaMem.size > BROWSE_DOC_META_LIMIT) {
+      _docBrowseMetaMem.delete(_docBrowseMetaMem.keys().next().value);
+    }
+  }
+
+  function _extractDocBrowseMetaFromText(relativePath, text) {
+    const name = _basename(relativePath);
+    const extKey = _browseDocExtKey(name);
+    const raw = String(text ?? '');
+    const fmBlock = (extKey === '.md' || extKey === '.board.md' || extKey === '.mel-board') ? _extractFrontmatter(raw) : '';
+    const frontmatterType = fmBlock ? _extractFrontmatterType(raw) : '';
+    const hasPropertyTypes = extKey === '.md' && !!fmBlock && /^\s*property_types\s*:/m.test(fmBlock);
+    let fileType = '';
+    if (extKey === '.mel-form') fileType = 'form-app';
+    else if (extKey === '.mel-map') fileType = 'map';
+    else if (extKey === '.mel-board' || extKey === '.board.md') fileType = _phase1SurfaceType('board', 'file');
+    else if (extKey === '.mel-sheet') fileType = _phase1SurfaceType('database', 'file');
+    else if (extKey === '.mel-scenario' || extKey === '.scriptnote.json') fileType = 'scriptnote';
+    else if (extKey === '.scenario.json') fileType = 'scenario';
+    else if (extKey === '.md') {
+      if (frontmatterType === 'board') fileType = _phase1SurfaceType('board', 'file');
+      else if (frontmatterType === 'chat') fileType = _phase1SurfaceType('chat', 'file');
+      else fileType = 'page';
+    } else if (extKey === '.json') {
+      let parsed = null;
+      try { parsed = JSON.parse(raw); } catch { parsed = null; }
+      if (parsed && typeof parsed === 'object') {
+        if (parsed.fileType === 'meldex-scriptnote') fileType = 'scriptnote';
+        else if (parsed.fileType === 'meldex-scenario' || parsed.type === 'scenario') fileType = 'scenario';
+        else if (parsed.type === 'meldex-timer') fileType = 'unsupported';
+        else if (!parsed.fileType && !parsed.type && Object.prototype.hasOwnProperty.call(parsed, 'title')) fileType = 'scenario';
+      }
+      if (!fileType) fileType = 'unknown';
+    }
+    const readers = _currentBrowseMetaReadersMask();
+    let title = '';
+    let displayIcon = '';
+    let metadataOnly = false;
+    if (['page', 'board', 'database', 'scenario', 'scriptnote', 'timer', 'calendar', 'form-app', 'map', 'chat'].includes(fileType)
+        && (readers & 1)) {
+      try {
+        title = window.GBPathUtils.displayTitle.read(raw, relativePath) || '';
+        if (readers & 2) {
+          const fields = window.MeldexFileIcons.readFields(raw, relativePath);
+          metadataOnly = fields?.file_icon_metadata_only === true;
+          displayIcon = fields?.display_icon || '';
+        }
+      } catch {}
+    }
+    return {
+      extKey,
+      fileType,
+      frontmatterType,
+      hasPropertyTypes,
+      title,
+      displayIcon,
+      metadataOnly,
+      readers,
+      touched: Date.now(),
+    };
+  }
+
+  function _scheduleBrowseMetaFlush() {
+    if (_browseMetaFlushScheduled || !globalThis.indexedDB) return;
+    if (!_pendingDocMetaWrites.size && !_pendingFolderMetaWrites.size && !_pendingFolderMetaDeletes.size) return;
+    _browseMetaFlushScheduled = true;
+    queueMicrotask(() => {
+      _browseMetaFlushScheduled = false;
+      void _flushBrowseMetaWrites();
+    });
+  }
+
+  async function _flushBrowseMetaWrites() {
+    if (!_pendingDocMetaWrites.size && !_pendingFolderMetaWrites.size && !_pendingFolderMetaDeletes.size) return;
+    const docWrites = [..._pendingDocMetaWrites.values()];
+    const folderWrites = [..._pendingFolderMetaWrites.values()];
+    const folderDeletes = [..._pendingFolderMetaDeletes.values()];
+    _pendingDocMetaWrites.clear();
+    _pendingFolderMetaWrites.clear();
+    _pendingFolderMetaDeletes.clear();
+    if (!globalThis.indexedDB) return;
+    const db = await _openBrowseMetaDb();
+    if (!db) return;
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction([BROWSE_DOC_STORE, BROWSE_FOLDER_STORE], 'readwrite');
+        const docStore = tx.objectStore(BROWSE_DOC_STORE);
+        const folderStore = tx.objectStore(BROWSE_FOLDER_STORE);
+        for (const row of docWrites) docStore.put(row);
+        for (const key of folderDeletes) folderStore.delete(key);
+        for (const row of folderWrites) folderStore.put(row);
+        if (docWrites.length) {
+          const countReq = docStore.count();
+          countReq.onsuccess = () => {
+            let excess = countReq.result - BROWSE_DOC_META_LIMIT;
+            if (excess <= 0) return;
+            const cur = docStore.index('touched').openKeyCursor();
+            cur.onsuccess = () => {
+              const row = cur.result;
+              if (!row || excess <= 0) return;
+              docStore.delete(row.primaryKey);
+              excess -= 1;
+              cur.continue();
+            };
+          };
+        }
+        if (folderWrites.length) {
+          const countReq = folderStore.count();
+          countReq.onsuccess = () => {
+            let excess = countReq.result - BROWSE_FOLDER_META_LIMIT * 2;
+            if (excess <= 0) return;
+            const cur = folderStore.index('touched').openKeyCursor();
+            cur.onsuccess = () => {
+              const row = cur.result;
+              if (!row || excess <= 0) return;
+              folderStore.delete(row.primaryKey);
+              excess -= 1;
+              cur.continue();
+            };
+          };
+        }
+        tx.oncomplete = () => resolve();
+        tx.onabort = tx.onerror = () => reject(tx.error);
+      });
+    } catch {}
+  }
+
+  function _rememberDocBrowseMeta(providerId, revision, extracted) {
+    const key = _docBrowseMetaKey(providerId, revision);
+    if (!key || !extracted) return null;
+    const record = { ...extracted, key, touched: Date.now() };
+    _putDocBrowseMetaMem(key, record);
+    if (globalThis.indexedDB) {
+      _pendingDocMetaWrites.set(key, record);
+      _scheduleBrowseMetaFlush();
+    }
+    return record;
+  }
+
+  function _rememberDocBrowseMetaFromText(relativePath, handleOrMeta, text) {
+    const providerId = handleOrMeta?.providerId || handleOrMeta?.id || '';
+    const revision = handleOrMeta?.revision || handleOrMeta?.rev || '';
+    if (!providerId || !revision || !_browseDocNeedsContentRead(_basename(relativePath))) return null;
+    return _rememberDocBrowseMeta(providerId, revision, _extractDocBrowseMetaFromText(relativePath, text));
+  }
+
+  function _peekDocBrowseMetaForEntry(handleOrMeta, fileName) {
+    const providerId = handleOrMeta?.providerId || handleOrMeta?.id || '';
+    const revision = handleOrMeta?.revision || handleOrMeta?.rev || '';
+    const key = _docBrowseMetaKey(providerId, revision);
+    if (!key) return null;
+    const extKey = _browseDocExtKey(fileName);
+    const mem = _docBrowseMetaMem.get(key);
+    return _docBrowseMetaUsable(mem, extKey) ? mem : null;
+  }
+
+  async function _getDocBrowseMeta(providerId, revision, extKey, { memoryOnly = false } = {}) {
+    const key = _docBrowseMetaKey(providerId, revision);
+    if (!key) return null;
+    const mem = _docBrowseMetaMem.get(key);
+    if (_docBrowseMetaUsable(mem, extKey)) {
+      _putDocBrowseMetaMem(key, mem);
+      return mem;
+    }
+    if (memoryOnly || !globalThis.indexedDB) return null;
+    const db = await _openBrowseMetaDb();
+    if (!db) return null;
+    try {
+      const loaded = await new Promise(resolve => {
+        const tx = db.transaction(BROWSE_DOC_STORE, 'readonly');
+        const req = tx.objectStore(BROWSE_DOC_STORE).get(key);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      });
+      if (_docBrowseMetaUsable(loaded, extKey)) {
+        _putDocBrowseMetaMem(key, loaded);
+        return loaded;
+      }
+    } catch {}
+    return null;
+  }
+
+  function _folderBrowseMetaPathKey(provider, relativePath) {
+    const normalized = _normalizeFolderPath(relativePath);
+    if (!normalized) return '';
+    if (typeof provider?._dropboxLocation === 'function') {
+      try {
+        const loc = provider._dropboxLocation(normalized);
+        if (loc?.path) {
+          return `p:${loc.namespaceKind || 'home'}:${String(loc.path).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()}`;
+        }
+      } catch {}
+    }
+    return '';
+  }
+
+  function _folderBrowseMetaIdKey(providerId) {
+    const id = String(providerId || '').trim();
+    return /^id:[A-Za-z0-9_-]+$/.test(id) ? `i:${id}` : '';
+  }
+
+  function _putFolderBrowseMetaMem(map, key, record) {
+    if (!key || !record) return;
+    map.delete(key);
+    map.set(key, record);
+    while (map.size > BROWSE_FOLDER_META_LIMIT) {
+      map.delete(map.keys().next().value);
+    }
+  }
+
+  function _lookupCachedFolderBrowseMeta(provider, relativePath, handle) {
+    const normalized = _normalizeFolderPath(relativePath);
+    if (!normalized) return null;
+    const folderName = _basename(normalized);
+    const handleId = String(handle?.providerId || provider?.knownIdForPath?.(normalized) || provider?._metaCache?.get?.(normalized)?.id || '');
+    const pathKey = _folderBrowseMetaPathKey(provider, normalized);
+    if (pathKey) {
+      const byPath = _folderBrowseMetaByPath.get(pathKey);
+      if (byPath) {
+        if (byPath.providerId && handleId && byPath.providerId !== handleId) {
+          _folderBrowseMetaByPath.delete(pathKey);
+          _pendingFolderMetaDeletes.add(pathKey);
+        } else {
+          _putFolderBrowseMetaMem(_folderBrowseMetaByPath, pathKey, byPath);
+          return byPath;
+        }
+      }
+    }
+    const idKey = _folderBrowseMetaIdKey(handleId);
+    if (idKey) {
+      const byId = _folderBrowseMetaById.get(idKey);
+      if (byId) {
+        _putFolderBrowseMetaMem(_folderBrowseMetaById, idKey, byId);
+        return byId.folderName === folderName
+          ? byId
+          : { ...byId, folderName, title: byId.title || '' };
+      }
+    }
+    return null;
+  }
+
+  async function _getFolderBrowseMeta(provider, relativePath, handle, { memoryOnly = false } = {}) {
+    const mem = _lookupCachedFolderBrowseMeta(provider, relativePath, handle);
+    if (mem || memoryOnly || !globalThis.indexedDB) return mem;
+    const normalized = _normalizeFolderPath(relativePath);
+    const handleId = String(handle?.providerId || provider?.knownIdForPath?.(normalized) || provider?._metaCache?.get?.(normalized)?.id || '');
+    const pathKey = _folderBrowseMetaPathKey(provider, normalized);
+    const idKey = _folderBrowseMetaIdKey(handleId);
+    if (!pathKey && !idKey) return null;
+    const db = await _openBrowseMetaDb();
+    if (!db) return null;
+    try {
+      await new Promise(resolve => {
+        const tx = db.transaction(BROWSE_FOLDER_STORE, 'readonly');
+        const store = tx.objectStore(BROWSE_FOLDER_STORE);
+        if (pathKey) {
+          const req = store.get(pathKey);
+          req.onsuccess = () => { if (req.result) _putFolderBrowseMetaMem(_folderBrowseMetaByPath, pathKey, req.result); };
+        }
+        if (idKey) {
+          const req = store.get(idKey);
+          req.onsuccess = () => { if (req.result) _putFolderBrowseMetaMem(_folderBrowseMetaById, idKey, req.result); };
+        }
+        tx.oncomplete = tx.onerror = tx.onabort = () => resolve();
+      });
+    } catch {}
+    return _lookupCachedFolderBrowseMeta(provider, relativePath, handle);
+  }
+
+  function _rememberFolderBrowseMeta(provider, relativePath, providerId, info) {
+    const normalized = _normalizeFolderPath(relativePath);
+    if (!normalized || !info || typeof provider?._dropboxLocation !== 'function') return null;
+    const folderName = _basename(normalized);
+    const resolvedId = String(providerId || provider?.knownIdForPath?.(normalized) || provider?._metaCache?.get?.(normalized)?.id || '');
+    const pathKey = _folderBrowseMetaPathKey(provider, normalized);
+    const idKey = _folderBrowseMetaIdKey(resolvedId);
+    if (!pathKey && !idKey) return null;
+    const existing = _lookupCachedFolderBrowseMeta(provider, normalized, resolvedId ? { providerId: resolvedId } : null);
+    const folderType = String(info.folderType || existing?.folderType || 'folder');
+    const title = info.partialTypeOnly ? String(existing?.title || '') : String(info.title || '');
+    const rawIcon = info.partialTypeOnly ? String(existing?.displayIcon || '') : String(info.displayIcon || '');
+    const displayIcon = folderType === 'folder' ? '' : rawIcon;
+    const base = {
+      folderName,
+      providerId: resolvedId || existing?.providerId || '',
+      folderType,
+      title,
+      displayIcon,
+      touched: Date.now(),
+    };
+    if (pathKey) {
+      const row = { ...base, key: pathKey };
+      _putFolderBrowseMetaMem(_folderBrowseMetaByPath, pathKey, row);
+      if (globalThis.indexedDB) {
+        _pendingFolderMetaDeletes.delete(pathKey);
+        _pendingFolderMetaWrites.set(pathKey, row);
+      }
+    }
+    if (idKey) {
+      const row = { ...base, key: idKey };
+      _putFolderBrowseMetaMem(_folderBrowseMetaById, idKey, row);
+      if (globalThis.indexedDB) {
+        _pendingFolderMetaDeletes.delete(idKey);
+        _pendingFolderMetaWrites.set(idKey, row);
+      }
+    }
+    _scheduleBrowseMetaFlush();
+    return base;
+  }
+
+  function _rememberFolderBrowseMetaFromClassification(provider, normalizedPath, folderType, noteEntry, noteSource) {
+    if (!normalizedPath || typeof provider?._dropboxLocation !== 'function') return;
+    if (!noteEntry) {
+      _rememberFolderBrowseMeta(provider, normalizedPath, '', {
+        folderType: folderType || 'folder',
+        title: '',
+        displayIcon: '',
+      });
+      return;
+    }
+    if (noteSource && typeof noteSource === 'object') {
+      _rememberFolderBrowseMeta(provider, normalizedPath, '', {
+        folderType: folderType || 'folder',
+        title: noteSource.title || '',
+        displayIcon: folderType === 'folder' ? '' : (noteSource.displayIcon || ''),
+      });
+      return;
+    }
+    if (typeof noteSource === 'string') {
+      const notePath = _joinPath(normalizedPath, noteEntry.name);
+      const title = window.GBPathUtils?.displayTitle?.read?.(noteSource, notePath) || '';
+      let displayIcon = '';
+      if (folderType !== 'folder' && window.MeldexFileIcons?.readFields) {
+        try { displayIcon = window.MeldexFileIcons.readFields(noteSource, notePath)?.display_icon || ''; } catch {}
+      }
+      _rememberFolderBrowseMeta(provider, normalizedPath, '', {
+        folderType: folderType || 'folder',
+        title,
+        displayIcon,
+      });
+      return;
+    }
+    _rememberFolderBrowseMeta(provider, normalizedPath, '', {
+      folderType: folderType || 'folder',
+      partialTypeOnly: true,
+    });
+  }
+
+  async function _warmBrowseMetaCache(provider, browsePath, entries) {
+    if (!globalThis.indexedDB || !Array.isArray(entries) || !entries.length) return;
+    const docKeys = [];
+    const folderKeys = [];
+    for (const entry of entries) {
+      const handle = entry?.handle;
+      if (!handle) continue;
+      if (handle.kind === 'directory') {
+        const rel = entry.path || _joinPath(browsePath, entry.name);
+        const pathKey = _folderBrowseMetaPathKey(provider, rel);
+        const idKey = _folderBrowseMetaIdKey(handle.providerId || provider?.knownIdForPath?.(rel) || '');
+        if (pathKey && !_folderBrowseMetaByPath.has(pathKey)) folderKeys.push([pathKey, 'path']);
+        if (idKey && !_folderBrowseMetaById.has(idKey)) folderKeys.push([idKey, 'id']);
+      } else if (handle.providerId && handle.revision && _browseDocNeedsContentRead(entry.name)) {
+        const key = _docBrowseMetaKey(handle.providerId, handle.revision);
+        if (key && !_docBrowseMetaUsable(_docBrowseMetaMem.get(key), _browseDocExtKey(entry.name))) {
+          docKeys.push(key);
+        }
+      }
+    }
+    if (!docKeys.length && !folderKeys.length) return;
+    const db = await _openBrowseMetaDb();
+    if (!db) return;
+    try {
+      const storeNames = [];
+      if (docKeys.length) storeNames.push(BROWSE_DOC_STORE);
+      if (folderKeys.length) storeNames.push(BROWSE_FOLDER_STORE);
+      await new Promise(resolve => {
+        const tx = db.transaction(storeNames, 'readonly');
+        if (docKeys.length) {
+          const docStore = tx.objectStore(BROWSE_DOC_STORE);
+          for (const key of docKeys) {
+            const req = docStore.get(key);
+            req.onsuccess = () => { if (req.result) _putDocBrowseMetaMem(key, req.result); };
+          }
+        }
+        if (folderKeys.length) {
+          const folderStore = tx.objectStore(BROWSE_FOLDER_STORE);
+          for (const [key, kind] of folderKeys) {
+            const req = folderStore.get(key);
+            req.onsuccess = () => {
+              if (!req.result) return;
+              if (kind === 'path') _putFolderBrowseMetaMem(_folderBrowseMetaByPath, key, req.result);
+              else _putFolderBrowseMetaMem(_folderBrowseMetaById, key, req.result);
+            };
+          }
+        }
+        tx.oncomplete = tx.onerror = tx.onabort = () => resolve();
+      });
+    } catch {}
+  }
+
+  function _hasUncachedBrowseDocs(entries, foldersOnly = false) {
+    if (foldersOnly || !Array.isArray(entries)) return false;
+    for (const entry of entries) {
+      const handle = entry?.handle;
+      if (!handle || handle.kind === 'directory') continue;
+      const name = entry.name || '';
+      if (!name || name.startsWith('.') || name.startsWith('_')) continue;
+      if (!_browseDocNeedsContentRead(name)) continue;
+      if (!_peekDocBrowseMetaForEntry(handle, name)) return true;
+    }
+    return false;
+  }
+
+  function _learnFolderBrowseMetaFromEntries(provider, browsePath, entries) {
+    const normalized = _normalizeFolderPath(browsePath);
+    if (!normalized || !Array.isArray(entries) || typeof provider?._dropboxLocation !== 'function') return;
+    if (_isExcludedWorkspacePath(normalized)) return;
+    const folderName = _basename(normalized);
+    if (!folderName) return;
+    const fileEntries = entries.filter(entry => entry?.handle?.kind === 'file');
+    const noteName = folderName + '.md';
+    const noteEntry = fileEntries.find(entry => entry.name === noteName);
+    const storeEntry = fileEntries.find(entry => entry.name === '_meldex_sheet.cloud.json' || entry.name === '_meldex_sheet.cloud.manifest.json');
+    const noteMeta = noteEntry ? _peekDocBrowseMetaForEntry(noteEntry.handle, noteEntry.name) : null;
+    if (noteEntry && !noteMeta) return;
+    let folderType = '';
+    if (noteMeta) {
+      if (noteMeta.frontmatterType === 'calendar-db') folderType = _phase1SurfaceType('calendar', 'directory');
+      else if (noteMeta.frontmatterType === 'settings-db' || noteMeta.hasPropertyTypes) folderType = _phase1SurfaceType('database', 'directory');
+    }
+    if (!folderType && storeEntry) {
+      folderType = _phase1SurfaceType('database', 'directory');
+    }
+    if (!folderType) {
+      const markdown = fileEntries.filter(entry => entry.name.endsWith('.md')
+        && !entry.name.startsWith('.') && !entry.name.startsWith('_') && entry.name !== noteName);
+      for (const md of markdown) {
+        const mdMeta = _peekDocBrowseMetaForEntry(md.handle, md.name);
+        if (!mdMeta) return;
+        if (mdMeta.frontmatterType === 'settings-entry') {
+          folderType = _phase1SurfaceType('database', 'directory');
+          break;
+        }
+        if (mdMeta.frontmatterType === 'calendar-event') {
+          folderType = _phase1SurfaceType('calendar', 'directory');
+          break;
+        }
+      }
+      if (!folderType) folderType = 'folder';
+    }
+    const title = noteMeta?.title || '';
+    const displayIcon = folderType === 'folder' ? '' : (noteMeta?.displayIcon || '');
+    _rememberFolderBrowseMeta(provider, normalized, '', { folderType, title, displayIcon });
+  }
+
+  function _recordSavedFileBrowseMeta(provider, filePath, content, writeMeta, etagOverride = '') {
+    const normalized = _normalizeFolderPath(filePath);
+    if (!normalized || typeof content !== 'string') return;
+    const providerId = String(writeMeta?.id || provider?.knownIdForPath?.(normalized) || provider?._metaCache?.get?.(normalized)?.id || '');
+    const revision = String(etagOverride || writeMeta?.rev || writeMeta?.revision || provider?._metaCache?.get?.(normalized)?.rev || '');
+    let extracted = null;
+    if (_browseDocNeedsContentRead(_basename(normalized))) {
+      extracted = _extractDocBrowseMetaFromText(normalized, content);
+      if (providerId && revision) _rememberDocBrowseMeta(providerId, revision, extracted);
+    }
+    const parentFolder = _dirname(normalized);
+    if (parentFolder && _basename(normalized) === _basename(parentFolder) + '.md' && typeof provider?._dropboxLocation === 'function') {
+      const meta = extracted || _extractDocBrowseMetaFromText(normalized, content);
+      const existing = _lookupCachedFolderBrowseMeta(provider, parentFolder, null);
+      let folderType = existing?.folderType || 'folder';
+      if (meta.frontmatterType === 'calendar-db') folderType = _phase1SurfaceType('calendar', 'directory');
+      else if (meta.frontmatterType === 'settings-db' || meta.hasPropertyTypes) folderType = _phase1SurfaceType('database', 'directory');
+      _rememberFolderBrowseMeta(provider, parentFolder, '', {
+        folderType,
+        title: meta.title || '',
+        displayIcon: folderType === 'folder' ? '' : (meta.displayIcon || ''),
+      });
+    }
+  }
+
+  function _relocateFolderBrowseMetaPaths(provider, mappings) {
+    if (!provider || typeof provider._dropboxLocation !== 'function' || !Array.isArray(mappings)) return;
+    for (const row of mappings) {
+      if (!row?.isFolder || !row.oldPath || !row.newPath || row.oldPath === row.newPath) continue;
+      const oldKey = _folderBrowseMetaPathKey(provider, row.oldPath);
+      const newKey = _folderBrowseMetaPathKey(provider, row.newPath);
+      const oldPrefix = oldKey ? oldKey + '/' : '';
+      for (const [key, value] of [..._folderBrowseMetaByPath.entries()]) {
+        if (key !== oldKey && (!oldPrefix || !key.startsWith(oldPrefix))) continue;
+        _folderBrowseMetaByPath.delete(key);
+        _pendingFolderMetaDeletes.add(key);
+        _pendingFolderMetaWrites.delete(key);
+        if (newKey) {
+          const mappedKey = key === oldKey ? newKey : (newKey + key.slice(oldKey.length));
+          const updated = {
+            ...value,
+            key: mappedKey,
+            folderName: key === oldKey ? _basename(row.newPath) : value.folderName,
+            touched: Date.now(),
+          };
+          _putFolderBrowseMetaMem(_folderBrowseMetaByPath, mappedKey, updated);
+          if (globalThis.indexedDB) {
+            _pendingFolderMetaDeletes.delete(mappedKey);
+            _pendingFolderMetaWrites.set(mappedKey, updated);
+          }
+        }
+      }
+    }
+    _scheduleBrowseMetaFlush();
+  }
+
+  function _removeFolderBrowseMetaPaths(provider, targetPath, isFolder) {
+    if (!provider || typeof provider._dropboxLocation !== 'function' || !isFolder || !targetPath) return;
+    const targetKey = _folderBrowseMetaPathKey(provider, targetPath);
+    if (!targetKey) return;
+    const prefix = targetKey + '/';
+    for (const key of [..._folderBrowseMetaByPath.keys()]) {
+      if (key === targetKey || key.startsWith(prefix)) {
+        _folderBrowseMetaByPath.delete(key);
+        _pendingFolderMetaDeletes.add(key);
+        _pendingFolderMetaWrites.delete(key);
+      }
+    }
+    _scheduleBrowseMetaFlush();
+  }
+
   async function _readBrowseText(provider, path, handle, fallback) {
     try {
       const row = provider.listedBrowseFile?.(path, handle);
@@ -14229,6 +15089,26 @@
     const sourceId = window.MeldexSourceFolderRegistry?.parseSourcePath?.(relativePath)?.sourceId || '';
     if (handle.kind === 'directory') {
       if (safeOptions.basicOnly) return null;
+      if (safeOptions.shallowDirectory) {
+        const cachedFolder = await _getFolderBrowseMeta(provider, relativePath, handle, {
+          memoryOnly: !!safeOptions.optimisticPreview,
+        });
+        const type = cachedFolder?.folderType || 'folder';
+        const folderItem = {
+          name: (window.GBPathUtils?.displayTitle && cachedFolder?.title) ? cachedFolder.title : name,
+          type,
+          path: _normalizeFolderPath(relativePath),
+          sourceId: sourceId || undefined,
+          file_id: _fnvFileId(_normalizeFolderPath(relativePath)),
+        };
+        if (handle.providerId) folderItem.provider_id = handle.providerId;
+        _applyDropboxBrowseAccessMeta(folderItem, provider, relativePath, handle);
+        if (window.GBPathUtils?.displayTitle) {
+          folderItem.display_icon = type === 'folder' ? '' : (cachedFolder?.displayIcon || '');
+        }
+        if (safeOptions.detail) folderItem.os_type = _fallbackOsTypeLabel(name, type, true);
+        return folderItem;
+      }
       let entries;
       const texts = new Map();
       const readEntryText = (entry, fallback) => {
@@ -14237,24 +15117,35 @@
         return texts.get(entry.name);
       };
       let type = 'folder';
+      let classifyFailed = false;
       if (safeOptions.classifyDirectories) {
         try {
           entries = await _listDirectoryEntries(provider, relativePath, undefined, provider.listedBrowseFile ? handle : undefined);
           type = await _classifyDirectoryType(provider, relativePath, { ...safeOptions, entries, readEntryText });
         } catch (error) {
           if (error?.name === 'AbortError') throw error;
+          classifyFailed = true;
         }
       }
       const folderItem = { name, type, path: _normalizeFolderPath(relativePath), sourceId: sourceId || undefined, file_id: _fnvFileId(_normalizeFolderPath(relativePath)) };
       if (handle.providerId) folderItem.provider_id = handle.providerId;
       _applyDropboxBrowseAccessMeta(folderItem, provider, relativePath, handle);
+      let learnedTitle = '';
+      let learnedIcon = '';
+      let noteReadFailed = false;
       if (window.GBPathUtils?.displayTitle) {
         try {
           const noteName = name + '.md';
           const note = entries?.find(entry => entry.name === noteName && entry.handle.kind === 'file');
           let text = '';
-          if (note) text = await readEntryText(note, '');
-          else if (!entries) {
+          if (note) {
+            const raw = await readEntryText(note, BROWSE_READ_FAILED);
+            if (raw === BROWSE_READ_FAILED) noteReadFailed = true;
+            else {
+              text = raw;
+              _rememberDocBrowseMetaFromText(_joinPath(relativePath, noteName), note.handle, raw);
+            }
+          } else if (!entries) {
             const path = _joinPath(relativePath, noteName);
             if (provider.listedBrowseFile) {
               // This optional title file may be absent. Ask Dropbox for the
@@ -14264,18 +15155,117 @@
             } else text = await provider.readText(path);
           }
           const title = window.GBPathUtils.displayTitle.read(text);
-          if (title) folderItem.name=title;
+          if (title) {
+            folderItem.name = title;
+            learnedTitle = title;
+          }
           // フォルダのアイコンは変更・表示しない（2026-12-05）。フォルダの形で保存するシート等は従来どおり。
-          folderItem.display_icon = type === 'folder' ? '' : (window.MeldexFileIcons?.readFields(text, name+'.md').display_icon || '');
+          learnedIcon = type === 'folder' ? '' : (window.MeldexFileIcons?.readFields(text, name + '.md').display_icon || '');
+          folderItem.display_icon = learnedIcon;
         } catch {}
+      }
+      if (entries && !classifyFailed && !noteReadFailed) {
+        _rememberFolderBrowseMeta(provider, relativePath, handle.providerId || '', {
+          folderType: type,
+          title: learnedTitle,
+          displayIcon: learnedIcon,
+        });
       }
       if (safeOptions.detail) folderItem.os_type = _fallbackOsTypeLabel(name, type, true);
       return folderItem;
     }
-    let textPromise;
-    const readText = () => textPromise ||= _readBrowseText(provider, relativePath, handle, '');
+
+    const canUseDocMetaCache = Boolean(handle?.providerId && handle?.revision && _browseDocNeedsContentRead(name));
+    if (canUseDocMetaCache) {
+      const extKey = _browseDocExtKey(name);
+      const cachedDoc = await _getDocBrowseMeta(handle.providerId, handle.revision, extKey, {
+        memoryOnly: !!(safeOptions.basicOnly || safeOptions.optimisticPreview),
+      });
+      if (cachedDoc) {
+        if (!cachedDoc.fileType) return null;
+        if (cachedDoc.metadataOnly && window.GBPathUtils?.displayTitle && window.MeldexFileIcons?.readFields) return null;
+        const item = {
+          name: _displayLabelForPath(relativePath, cachedDoc.fileType),
+          type: cachedDoc.fileType,
+          path: _normalizeFolderPath(relativePath),
+          sourceId: sourceId || undefined,
+          file_id: _fnvFileId(_normalizeFolderPath(relativePath)),
+        };
+        if (handle.providerId) item.provider_id = handle.providerId;
+        _applyDropboxBrowseAccessMeta(item, provider, relativePath, handle);
+        if (['page', 'board', 'database', 'scenario', 'scriptnote', 'timer', 'calendar', 'form-app', 'map', 'chat'].includes(cachedDoc.fileType)
+            && window.GBPathUtils?.displayTitle) {
+          if (cachedDoc.title) item.name = cachedDoc.title;
+          item.display_icon = cachedDoc.displayIcon || '';
+        }
+        if (safeOptions.allFiles && cachedDoc.fileType === 'unknown') {
+          item.ext = _splitNameAndExt(name).ext.toLowerCase();
+          item.name = name;
+        }
+        if (safeOptions.detail) {
+          const stats = handle.listedStats || (safeOptions.basicOnly || safeOptions.optimisticPreview ? null
+            : typeof provider.statPath === 'function' ? await provider.statPath(relativePath) : await _fileStats(handle));
+          if (stats) {
+            item.size = stats.size;
+            item.created = stats.created || stats.modified;
+            item.modified = stats.modified;
+            item._modifiedMs = stats.modifiedMs;
+          }
+          item.os_type = _fallbackOsTypeLabel(name, cachedDoc.fileType, false);
+        }
+        return item;
+      }
+      if (safeOptions.optimisticPreview) {
+        const optimisticType = _optimisticBrowseDocType(name, !!safeOptions.allFiles);
+        if (!optimisticType) return null;
+        const item = {
+          name: _displayLabelForPath(relativePath, optimisticType),
+          type: optimisticType,
+          path: _normalizeFolderPath(relativePath),
+          sourceId: sourceId || undefined,
+          file_id: _fnvFileId(_normalizeFolderPath(relativePath)),
+        };
+        if (handle.providerId) item.provider_id = handle.providerId;
+        _applyDropboxBrowseAccessMeta(item, provider, relativePath, handle);
+        if (safeOptions.allFiles && optimisticType === 'unknown') {
+          item.ext = _splitNameAndExt(name).ext.toLowerCase();
+          item.name = name;
+        }
+        if (safeOptions.detail) {
+          if (handle.listedStats) {
+            item.size = handle.listedStats.size;
+            item.created = handle.listedStats.created || handle.listedStats.modified;
+            item.modified = handle.listedStats.modified;
+            item._modifiedMs = handle.listedStats.modifiedMs;
+          }
+          item.os_type = _fallbackOsTypeLabel(name, optimisticType, false);
+        }
+        return item;
+      }
+    } else if (safeOptions.optimisticPreview && _browseDocNeedsContentRead(name)) {
+      const optimisticType = _optimisticBrowseDocType(name, !!safeOptions.allFiles);
+      if (!optimisticType) return null;
+      const item = {
+        name: _displayLabelForPath(relativePath, optimisticType),
+        type: optimisticType,
+        path: _normalizeFolderPath(relativePath),
+        sourceId: sourceId || undefined,
+        file_id: _fnvFileId(_normalizeFolderPath(relativePath)),
+      };
+      if (handle.providerId) item.provider_id = handle.providerId;
+      _applyDropboxBrowseAccessMeta(item, provider, relativePath, handle);
+      if (safeOptions.detail) item.os_type = _fallbackOsTypeLabel(name, optimisticType, false);
+      return item;
+    }
+
+    let rawTextPromise;
+    const readRaw = () => rawTextPromise ||= _readBrowseText(provider, relativePath, handle, BROWSE_READ_FAILED);
+    const readText = async () => {
+      const raw = await readRaw();
+      return raw === BROWSE_READ_FAILED ? '' : raw;
+    };
     const fileType = await _classifyFileType(provider, relativePath, {
-      forBrowse: true, allFiles: !!safeOptions.allFiles, basicOnly: !!safeOptions.basicOnly, readText,
+      forBrowse: true, allFiles: !!safeOptions.allFiles, basicOnly: !!(safeOptions.basicOnly || safeOptions.optimisticPreview), readText,
     });
     if (!fileType) return null;
     const item = {
@@ -14293,9 +15283,21 @@
         const title=window.GBPathUtils.displayTitle.read(text,relativePath);
         if (title) item.name=title;
         const fields = window.MeldexFileIcons?.readFields(text,relativePath);
-        if (fields?.file_icon_metadata_only === true) return null;
+        if (fields?.file_icon_metadata_only === true) {
+          if (canUseDocMetaCache && rawTextPromise) {
+            const raw = await rawTextPromise;
+            if (raw !== BROWSE_READ_FAILED) _rememberDocBrowseMeta(handle.providerId, handle.revision, _extractDocBrowseMetaFromText(relativePath, raw));
+          }
+          return null;
+        }
         item.display_icon = fields?.display_icon || '';
       } catch {}
+    }
+    if (canUseDocMetaCache && !safeOptions.basicOnly && !safeOptions.optimisticPreview) {
+      const raw = await readRaw();
+      if (raw !== BROWSE_READ_FAILED) {
+        _rememberDocBrowseMeta(handle.providerId, handle.revision, _extractDocBrowseMetaFromText(relativePath, raw));
+      }
     }
     if (safeOptions.allFiles && fileType === 'unknown') {
       item.ext = _splitNameAndExt(name).ext.toLowerCase();
@@ -14415,10 +15417,25 @@
     const rewritePath = path => _rewriteByPathMap(path, normalized);
     _rewriteLocalPaths(rewritePath);
     if (provider) {
-      await _updateFolderLinksManaged(provider, state => {
-        const links = _rewriteFolderLinkPaths(state.links, rewritePath);
-        return links === state.links ? state : { ...state, links };
-      });
+      _relocateFolderBrowseMetaPaths(provider, normalized);
+      const readCache = _readFolderLinks._cache;
+      const slot = readCache && typeof provider === 'object' ? readCache.get(provider) : null;
+      const scopeKey = typeof provider === 'object'
+        ? `${provider._folderSnapshotGeneration ?? ''}\0${typeof provider.getVaultPath === 'function' ? (provider.getVaultPath() || '') : ''}`
+        : '';
+      const knownEmptyManaged = Boolean(
+        slot?.managed
+        && (slot.scopeKey === undefined || slot.scopeKey === scopeKey)
+        && Date.now() - Number(slot.managed.at || 0) < 300000
+        && Array.isArray(slot.managed.links)
+        && slot.managed.links.length === 0
+      );
+      if (!knownEmptyManaged || _folderLinksStore().length > 0) {
+        await _updateFolderLinksManaged(provider, state => {
+          const links = _rewriteFolderLinkPaths(state.links, rewritePath);
+          return links === state.links ? state : { ...state, links };
+        });
+      }
     }
   }
 
@@ -14436,6 +15453,20 @@
     _removeStoredPathEntries(targetPath, isFolder);
     if (!provider) return;
     const normalizedTarget = _normalizeFolderPath(targetPath);
+    _removeFolderBrowseMetaPaths(provider, normalizedTarget, isFolder);
+    const readCache = _readFolderLinks._cache;
+    const slot = readCache && typeof provider === 'object' ? readCache.get(provider) : null;
+    const scopeKey = typeof provider === 'object'
+      ? `${provider._folderSnapshotGeneration ?? ''}\0${typeof provider.getVaultPath === 'function' ? (provider.getVaultPath() || '') : ''}`
+      : '';
+    const knownEmptyManaged = Boolean(
+      slot?.managed
+      && (slot.scopeKey === undefined || slot.scopeKey === scopeKey)
+      && Date.now() - Number(slot.managed.at || 0) < 300000
+      && Array.isArray(slot.managed.links)
+      && slot.managed.links.length === 0
+    );
+    if (knownEmptyManaged && _folderLinksStore().length === 0) return;
     await _updateFolderLinksManaged(provider, state => {
       // A recorded Dropbox object may have moved before its old name was
       // reused. Keep its association until the link itself is removed.
@@ -15421,6 +16452,15 @@
     _validateItemName,
     _pathExists,
     _uniqueUploadName,
+    _warmBrowseMetaCache,
+    _flushBrowseMetaWrites,
+    _hasUncachedBrowseDocs,
+    _learnFolderBrowseMetaFromEntries,
+    _recordSavedFileBrowseMeta,
+    _rememberFolderBrowseMeta,
+    _lookupCachedFolderBrowseMeta,
+    _peekDocBrowseMetaForEntry,
+    _rememberDocBrowseMetaFromText,
     _uniqueName,
     _moveConflictName,
     _writeBytes,
@@ -22232,19 +23272,30 @@
   }
 
   async function _readLegacyRawStoreData(provider, queueControl) {
+    const legacyKey = _legacyStoreCacheKey(provider);
+    if (_missingLegacyStoreKeys.has(legacyKey)) {
+      return { data: { entries: [] }, found: false, revision: null };
+    }
     const DropboxProvider = window.MeldexStorageAdapter?.DropboxStorageProvider;
     if (queueControl && DropboxProvider && provider instanceof DropboxProvider) {
       try {
         const meta = await provider.getMetadata(STORE_PATH, { skipMissingGuard: true, queueControl });
-        if (!meta) return { data: { entries: [] }, found: false, revision: null };
+        if (!meta) {
+          _missingLegacyStoreKeys.add(legacyKey);
+          return { data: { entries: [] }, found: false, revision: null };
+        }
         const text = await provider.readText(STORE_PATH, { skipMissingGuard: true, queueControl });
         return { data: JSON.parse(text), found: true, revision: null };
       } catch {
         return { data: { entries: [] }, found: false, revision: null, loadFailed: true };
       }
     }
-    const exists = await _pathExists(provider, STORE_PATH).catch(() => false);
-    if (!exists) return { data: { entries: [] }, found: false, revision: null };
+    let lookupFailed = false;
+    const exists = await _pathExists(provider, STORE_PATH).catch(() => { lookupFailed = true; return false; });
+    if (!exists) {
+      if (!lookupFailed) _missingLegacyStoreKeys.add(legacyKey);
+      return { data: { entries: [] }, found: false, revision: null };
+    }
     return { data: await _readJsonSafe(provider, STORE_PATH, { entries: [] }), found: true, revision: null };
   }
 
@@ -22275,10 +23326,22 @@
   // 署名検証失敗（owner-key-missing 等）や読取失敗（loadFailed）は絶対にキャッシュしない（fail-closed維持）。
   const _verifiedStoreCache = new Map();
   const _verifiedStoreInflight = new Map();
+  const _missingLegacyStoreKeys = new Set();
+  const _activeLockWatchers = new Set();
   const _providerCacheIds = new WeakMap();
   let _warmedProviders = new WeakMap();
   let _nextProviderCacheId = 1;
   let _lockStoreGeneration = 0;
+
+  function _legacyStoreCacheKey(provider) {
+    const vault = typeof provider?.getVaultPath === 'function' ? String(provider.getVaultPath() || '') : '';
+    const ns = String(window.MeldexDropboxAuth?.getVaultNamespaceKind?.() || '');
+    return `${_currentAccountId()}|${ns}|${vault || _providerCacheTag(provider)}|${STORE_PATH}`;
+  }
+
+  function _wakeLockWatchers() {
+    for (const wake of [..._activeLockWatchers]) wake();
+  }
 
   function _providerCacheTag(provider) {
     if (!provider || (typeof provider !== 'object' && typeof provider !== 'function')) return '0';
@@ -22322,6 +23385,7 @@
     if (scopeKey == null || scopeKey === '') {
       _verifiedStoreCache.clear();
       _verifiedStoreInflight.clear();
+      _wakeLockWatchers();
       return;
     }
     const target = String(scopeKey);
@@ -22331,6 +23395,7 @@
     for (const key of [..._verifiedStoreInflight.keys()]) {
       if (key.split('|')[1] === target) _verifiedStoreInflight.delete(key);
     }
+    _wakeLockWatchers();
   }
 
   function _rememberVerifiedStore(provider, scope, store) {
@@ -22356,6 +23421,7 @@
       verification: store.verification || { ok: true },
       verifiedAt: Date.now(),
     });
+    if (Array.isArray(store.entries) && store.entries.length > 0) _wakeLockWatchers();
   }
 
   function _peekVerifiedStore(provider, scope) {
@@ -22447,18 +23513,52 @@
     }
   }
 
+  function _isPersonalNonTeamLockScope(scope) {
+    if (!scope || scope.kind === 'shared' || scope.workspace || String(scope.scopeKey || '').startsWith('shared:')) {
+      return false;
+    }
+    const nsKind = scope.namespaceKind
+      || scope.adapter?.describe?.()?.namespace_kind
+      || scope.adapter?._namespaceKind
+      || (scope.isConnectedRootScope ? window.MeldexDropboxAuth?.getVaultNamespaceKind?.() : '')
+      || 'home';
+    return nsKind !== 'team_root';
+  }
+
+  function _shouldPollLockScope(provider, scope) {
+    if (!_isPersonalNonTeamLockScope(scope)) return true;
+    const cached = _peekVerifiedStore(provider, scope);
+    if (!cached) return true;
+    return !cached.missing && Array.isArray(cached.entries) && cached.entries.length > 0;
+  }
+
   function _watchDropboxLockScopes(provider, scopes, warmup) {
     const watched = scopes.filter(scope => typeof scope?.adapter?.listDocumentHeaders === 'function');
     if (!watched.length || typeof window.setTimeout !== 'function') return;
     const cursors = new Map();
+    let timerArmed = false;
     const active = () => _warmedProviders.get(provider) === warmup;
-    const schedule = () => { if (active()) window.setTimeout(poll, 30000); };
+    const schedule = () => {
+      if (!active()) {
+        _activeLockWatchers.delete(schedule);
+        return;
+      }
+      if (timerArmed || !watched.some(scope => _shouldPollLockScope(provider, scope))) return;
+      timerArmed = true;
+      window.setTimeout(poll, 30000);
+    };
+    _activeLockWatchers.add(schedule);
     async function poll() {
-      if (!active()) return;
+      timerArmed = false;
+      if (!active()) {
+        _activeLockWatchers.delete(schedule);
+        return;
+      }
       if (window.document?.hidden || window.navigator?.onLine === false) { schedule(); return; }
       let verifiedChange = false;
       for (const scope of watched) {
         if (!active()) return;
+        if (!_shouldPollLockScope(provider, scope)) continue;
         const key = scope.scopeKey;
         const cursor = cursors.get(key) || '';
         try {
@@ -23129,6 +24229,7 @@
   ]) {
     try {
       window.addEventListener?.(eventName, (event) => {
+        _missingLegacyStoreKeys.clear();
         invalidateCache(event?.detail?.scopeKey || '');
         _warmedProviders = new WeakMap();
       });
@@ -34266,15 +35367,20 @@
     const normalized = _normalizeFolderPath(path);
     const content = _frontmatterText(frontmatter || {}, body || '');
     const snapshot = frontmatter?.[_frontmatterReadRevision];
+    let saved = null;
     if (typeof provider.uploadBytesConditional === 'function') {
       if (snapshot && (snapshot.provider !== provider || snapshot.path !== normalized)) {
         throw Object.assign(new Error('読込元と保存先が一致しません'), { status: 409, code: 'snapshot_target_mismatch' });
       }
-      return provider.uploadBytesConditional(normalized, new TextEncoder().encode(content), snapshot?.revision ?? null);
+      saved = await provider.uploadBytesConditional(normalized, new TextEncoder().encode(content), snapshot?.revision ?? null);
     } else {
       if (snapshot) throw Object.assign(new Error('条件付き保存を利用できません'), { status: 503, code: 'strict_cas_unavailable' });
       await provider.writeText(normalized, content);
     }
+    if (typeof internals !== 'undefined' && typeof internals?._recordSavedFileBrowseMeta === 'function') {
+      internals._recordSavedFileBrowseMeta(provider, normalized, content, saved);
+    }
+    return saved;
   }
 
   async function _requireUnlocked(provider, path, options) {
@@ -34430,8 +35536,17 @@
   async function _databaseKind(provider, folderPath, knownNote) {
     if (knownNote) {
       const type = String(knownNote.frontmatter?.type || '');
-      if (type === 'calendar-db') return 'calendar-db';
-      if (type === 'settings-db') return 'settings-db';
+      if (type === 'calendar-db' || type === 'settings-db') {
+        if (typeof internals !== 'undefined' && typeof internals?._rememberFolderBrowseMeta === 'function') {
+          const surfaceType = type === 'calendar-db' ? 'calendar' : 'database';
+          internals._rememberFolderBrowseMeta(provider, folderPath, '', {
+            folderType: surfaceType,
+            title: typeof knownNote.frontmatter?.display_title === 'string' ? knownNote.frontmatter.display_title : '',
+            displayIcon: typeof knownNote.frontmatter?.display_icon === 'string' ? knownNote.frontmatter.display_icon : '',
+          });
+        }
+        return type;
+      }
     }
     const normalized = _normalizeFolderPath(folderPath);
     const folderName = _basename(normalized);
@@ -34447,8 +35562,29 @@
     const markdown = files.filter(entry => entry.name.endsWith('.md') && !entry.name.startsWith('_'));
     const store = files.find(entry => entry.name === SHEET_CLOUD_STORE_FILE || entry.name === SHEET_CLOUD_MANIFEST_FILE);
     const relevant = store ? [...markdown, store] : markdown;
+    const hasInternals = typeof internals !== 'undefined' && internals;
+    const rememberBrowseFolder = (kindVal, noteFrontmatter = null) => {
+      if (!hasInternals || typeof internals._rememberFolderBrowseMeta !== 'function') return;
+      const folderType = kindVal === 'calendar-db' ? 'calendar' : (kindVal === 'settings-db' ? 'database' : 'folder');
+      if (noteFrontmatter && typeof noteFrontmatter === 'object') {
+        internals._rememberFolderBrowseMeta(provider, normalized, '', {
+          folderType,
+          title: typeof noteFrontmatter.display_title === 'string' ? noteFrontmatter.display_title : '',
+          displayIcon: folderType === 'folder' ? '' : (typeof noteFrontmatter.display_icon === 'string' ? noteFrontmatter.display_icon : ''),
+        });
+      } else {
+        internals._rememberFolderBrowseMeta(provider, normalized, '', {
+          folderType,
+          partialTypeOnly: Boolean(folderName && files.some(entry => entry.name === folderName + '.md')),
+        });
+      }
+    };
+    if (!relevant.length) {
+      rememberBrowseFolder('');
+      return '';
+    }
     const canCache = Boolean(provider && (provider._dropboxLocation || provider.kind)
-      && relevant.length <= 256 && relevant.every(entry => entry.handle?.revision));
+      && relevant.length <= 2048 && relevant.every(entry => entry.handle?.revision));
     const key = canCache
       ? JSON.stringify([provider._mediaScope || '', provider._dropboxLocation?.(normalized) || normalized])
       : '';
@@ -34459,30 +35595,69 @@
       const remembered = _databaseKindByListing.get(key);
       if (remembered && remembered.signature === signature) return remembered.kind;
     }
+    if (hasInternals && typeof provider?._dropboxLocation === 'function' && typeof internals._warmBrowseMetaCache === 'function') {
+      await internals._warmBrowseMetaCache(provider, normalized, entries);
+    }
     let readFailed = false;
+    let resolvedNoteFm = knownNote?.frontmatter || null;
     const remember = kind => {
       if (canCache && key && !readFailed) {
         _databaseKindByListing.delete(key);
         _databaseKindByListing.set(key, { signature, kind });
         if (_databaseKindByListing.size > 5000) _databaseKindByListing.delete(_databaseKindByListing.keys().next().value);
       }
+      if (!readFailed) rememberBrowseFolder(kind, resolvedNoteFm);
       return kind;
     };
-    if (!knownNote && folderName && files.some(entry => entry.name === folderName + '.md')) {
-      const note = await _folderFrontmatter(provider, normalized);
-      if (!note.path) readFailed = true;
-      const type = String(note.frontmatter?.type || '');
-      if (type === 'calendar-db' || type === 'settings-db') return remember(type);
+    const noteEntry = !knownNote && folderName ? files.find(entry => entry.name === folderName + '.md') : null;
+    if (noteEntry) {
+      const cachedNote = hasInternals && typeof internals._peekDocBrowseMetaForEntry === 'function'
+        ? internals._peekDocBrowseMetaForEntry(noteEntry.handle, noteEntry.name)
+        : null;
+      if (cachedNote) {
+        resolvedNoteFm = { display_title: cachedNote.title || '', display_icon: cachedNote.displayIcon || '' };
+        if (cachedNote.frontmatterType === 'calendar-db') return remember('calendar-db');
+        if (cachedNote.frontmatterType === 'settings-db' || cachedNote.hasPropertyTypes) return remember('settings-db');
+      } else {
+        const note = await _folderFrontmatter(provider, normalized);
+        if (!note.path) readFailed = true;
+        else resolvedNoteFm = note.frontmatter || null;
+        const type = String(note.frontmatter?.type || '');
+        if (type === 'calendar-db' || type === 'settings-db') return remember(type);
+        if (note.frontmatter?.property_types && typeof note.frontmatter.property_types === 'object') return remember('settings-db');
+      }
     }
     if (store) {
       return remember('settings-db');
     }
-    for (const entry of markdown) {
-      if (entry.name === folderName + '.md') continue;
-      const parsed = await _readFrontmatterFile(provider, _joinPath(normalized, entry.name), { optionalFile: true });
-      if (!parsed) { readFailed = true; continue; }
-      if (parsed.frontmatter?.type === 'settings-entry') return remember('settings-db');
-      if (parsed.frontmatter?.type === 'calendar-event') return remember('calendar-db');
+    const entryMarkdown = markdown.filter(entry => entry.name !== folderName + '.md');
+    for (let offset = 0; offset < entryMarkdown.length; offset += 6) {
+      const batch = entryMarkdown.slice(offset, offset + 6);
+      const types = await Promise.all(batch.map(async entry => {
+        if (hasInternals && typeof internals._peekDocBrowseMetaForEntry === 'function') {
+          const cachedDoc = internals._peekDocBrowseMetaForEntry(entry.handle, entry.name);
+          if (cachedDoc) return cachedDoc.frontmatterType || '';
+        }
+        const entryPath = _joinPath(normalized, entry.name);
+        if (typeof provider?.readBytesSnapshot === 'function' && entry.handle?.providerId && entry.handle?.revision) {
+          try {
+            const snap = await provider.readBytesSnapshot(entryPath, { skipMissingGuard: true });
+            const rawText = new TextDecoder('utf-8').decode(snap.bytes).replace(/^\uFEFF/, '');
+            if (hasInternals && typeof internals._rememberDocBrowseMetaFromText === 'function') {
+              internals._rememberDocBrowseMetaFromText(entryPath, { providerId: entry.handle.providerId, revision: snap.revision || entry.handle.revision }, rawText);
+            }
+            return _extractFrontmatterType(rawText);
+          } catch {
+            readFailed = true;
+            return '';
+          }
+        }
+        const parsed = await _readFrontmatterFile(provider, entryPath, { optionalFile: true });
+        if (!parsed) { readFailed = true; return ''; }
+        return String(parsed.frontmatter?.type || '');
+      }));
+      if (types.includes('settings-entry')) return remember('settings-db');
+      if (types.includes('calendar-event')) return remember('calendar-db');
     }
     return remember('');
   }
@@ -34504,16 +35679,32 @@
     const markdown = files.filter(file => file.name.endsWith('.md') && !file.name.startsWith('_'));
     const store = files.find(file => file.name === SHEET_CLOUD_STORE_FILE || file.name === SHEET_CLOUD_MANIFEST_FILE);
     const relevant = store ? [...markdown, store] : markdown;
-    const canCache = relevant.length <= 256 && relevant.every(file => file.revision);
+    const canCache = relevant.length <= 2048 && relevant.every(file => file.revision);
     const signature = canCache ? relevant.map(file => [file.name, file.providerId || '', file.revision].join('\u0000')).sort().join('\u0001') : '';
     const key = JSON.stringify([provider._mediaScope || '', provider._dropboxLocation?.(folder) || folder]);
     const known = canCache && _databaseKindByListing.get(key);
     if (known && known.signature === signature) return known.kind;
     let readFailed = false;
+    let noteMeta = null;
     const typeOf = async file => {
+      if (typeof internals?._peekDocBrowseMetaForEntry === 'function') {
+        const cached = internals._peekDocBrowseMetaForEntry(file, file.name);
+        if (cached) {
+          if (file.name === _basename(folder) + '.md') noteMeta = cached;
+          return cached.frontmatterType || (file.name === _basename(folder) + '.md' && cached.hasPropertyTypes ? 'settings-db' : '');
+        }
+      }
       try {
         const read = await provider.readBytesSnapshot(file.path, { skipMissingGuard: true, listedRow: file });
-        return _extractFrontmatterType(new TextDecoder('utf-8').decode(read.bytes).replace(/^﻿/, ''));
+        const text = new TextDecoder('utf-8').decode(read.bytes).replace(/^﻿/, '');
+        const remembered = typeof internals?._rememberDocBrowseMetaFromText === 'function'
+          ? internals._rememberDocBrowseMetaFromText(file.path, file, text)
+          : null;
+        if (file.name === _basename(folder) + '.md') noteMeta = remembered || text;
+        const fmType = _extractFrontmatterType(text);
+        if (fmType) return fmType;
+        if (file.name === _basename(folder) + '.md' && remembered?.hasPropertyTypes) return 'settings-db';
+        return '';
       } catch { readFailed = true; return ''; }
     };
     let kind = '';
@@ -34532,6 +35723,19 @@
       _databaseKindByListing.delete(key);
       _databaseKindByListing.set(key, { signature, kind });
       if (_databaseKindByListing.size > 5000) _databaseKindByListing.delete(_databaseKindByListing.keys().next().value);
+    }
+    if (!readFailed && typeof internals?._rememberFolderBrowseMeta === 'function') {
+      const folderType = kind === 'calendar-db' ? 'calendar' : (kind === 'settings-db' ? 'database' : 'folder');
+      const title = noteMeta && typeof noteMeta === 'object' ? (noteMeta.title || '')
+        : (typeof noteMeta === 'string' && window.GBPathUtils?.displayTitle ? (window.GBPathUtils.displayTitle.read(noteMeta, note?.path) || '') : '');
+      let displayIcon = '';
+      if (folderType !== 'folder') {
+        if (noteMeta && typeof noteMeta === 'object') displayIcon = noteMeta.displayIcon || '';
+        else if (typeof noteMeta === 'string' && window.MeldexFileIcons?.readFields) {
+          try { displayIcon = window.MeldexFileIcons.readFields(noteMeta, note?.path)?.display_icon || ''; } catch {}
+        }
+      }
+      internals._rememberFolderBrowseMeta(provider, folder, '', { folderType, title, displayIcon });
     }
     return kind;
   }
@@ -34568,6 +35772,7 @@
       }
     };
     await Promise.all(Array.from({ length: Math.min(6, list.length) }, worker));
+    await internals?._flushBrowseMetaWrites?.();
     const collator = new Intl.Collator('ja', { sensitivity: 'base' });
     return list
       .filter(folder => kinds.get(folder))
@@ -47467,11 +48672,24 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       const foldersOnly = _boolParam(url.searchParams.get('folders_only'));
       const formHierarchy = _boolParam(url.searchParams.get('form_hierarchy'));
       const treePreview = _boolParam(url.searchParams.get('tree_preview'));
+      const isDropbox = typeof provider?._dropboxLocation === 'function';
       const folders = [];
       const files = [];
       let preview = typeof onBrowsePreview === 'function' ? onBrowsePreview : null;
-      const buildItem = (entry, basicOnly = false) => _buildBrowseItem(provider, entry.path || _joinPath(browsePath, entry.name),
-        entry.handle, { allFiles, detail, signal, classifyDirectories: allFiles || detail, basicOnly });
+      const buildItem = (entry, basicOnly = false, optimisticPreview = false) => _buildBrowseItem(
+        provider,
+        entry.path || _joinPath(browsePath, entry.name),
+        entry.handle,
+        {
+          allFiles,
+          detail,
+          signal,
+          classifyDirectories: allFiles || detail,
+          shallowDirectory: isDropbox,
+          basicOnly,
+          optimisticPreview,
+        },
+      );
       const publishPreview = items => {
         if (!preview || signal?.aborted) return;
         const ready = items.filter(item => item && (!foldersOnly || _isBrowseContainerItem(item))
@@ -47509,7 +48727,23 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         preview = null;
         throw error;
       }
-      if (treePreview) publishTreePreview(entries);
+      if (isDropbox && entries.length) {
+        await internals._warmBrowseMetaCache?.(provider, browsePath, entries);
+      }
+      if (treePreview) {
+        publishTreePreview(entries);
+      } else if (isDropbox && preview && internals._hasUncachedBrowseDocs?.(entries, foldersOnly)) {
+        const previewFolders = [];
+        const previewFiles = [];
+        for (const entry of entries) {
+          if (foldersOnly && entry.handle?.kind !== 'directory') continue;
+          const item = await buildItem(entry, false, true);
+          if (!item) continue;
+          if (_isBrowseContainerItem(item)) previewFolders.push(item);
+          else if (!foldersOnly) previewFiles.push(item);
+        }
+        publishPreview(_sortBrowseItems(previewFolders, sort, order).concat(_sortBrowseItems(previewFiles, sort, order)));
+      }
       // Keep six reads available, even when one item needs a slow child listing.
       // The finishing order never changes the sorted result.
       const built = new Array(entries.length);
@@ -47519,7 +48753,12 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         while (next < entries.length) {
           signal?.throwIfAborted();
           const index = next++;
-          const item = await buildItem(entries[index]);
+          const targetEntry = entries[index];
+          if (isDropbox && foldersOnly && targetEntry?.handle?.kind !== 'directory') {
+            built[index] = null;
+            continue;
+          }
+          const item = await buildItem(targetEntry);
           signal?.throwIfAborted();
           built[index] = item;
           if (++ready === 6 && ready < entries.length) publishPreview(built.filter(Boolean));
@@ -47530,6 +48769,10 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         _cloudFolderLinksInFolder(provider, browsePath),
       ]);
       preview = null;
+      if (isDropbox) {
+        if (!foldersOnly) internals._learnFolderBrowseMetaFromEntries?.(provider, browsePath, entries);
+        await internals._flushBrowseMetaWrites?.();
+      }
       for (const item of built) {
         if (!item) continue;
         if (_isBrowseContainerItem(item)) folders.push(item);
@@ -47542,7 +48785,13 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         if (!linked.resolved || existing.has(linked.path)) continue;
         const entry = await _resolveEntryHandle(provider, linked.path);
         if (!entry) continue;
-        const item = await _buildBrowseItem(provider, linked.path, entry.handle, { allFiles, detail, signal, classifyDirectories: allFiles || detail });
+        const item = await _buildBrowseItem(provider, linked.path, entry.handle, {
+          allFiles,
+          detail,
+          signal,
+          classifyDirectories: allFiles || detail,
+          shallowDirectory: isDropbox,
+        });
         if (!item) continue;
         if (_isBrowseContainerItem(item)) {
           items.push({ ...item, linked: true, exists: true, file_id: linked.file_id, link_folder_path: linked.folder_path || browsePath });
@@ -47828,6 +49077,8 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           if (!fallbackToSnapshot) {
             const etag = await _fileEtag(provider, filePath, null, fastWriteMeta);
             rememberSavedRevContent(etag, fastCandidate);
+            internals._recordSavedFileBrowseMeta?.(provider, filePath, fastCandidate, fastWriteMeta, etag);
+            await internals._flushBrowseMetaWrites?.();
             const historySyncPending = await _commitCloudFileEdit(fastHistory, etag);
             return {
               ok: true,
@@ -47958,6 +49209,8 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       }
       const etag = await _fileEtag(provider, filePath, null, writeMeta);
       rememberSavedRevContent(etag, content);
+      internals._recordSavedFileBrowseMeta?.(provider, filePath, content, writeMeta, etag);
+      await internals._flushBrowseMetaWrites?.();
       const historySyncPending = await _commitCloudFileEdit(history, etag);
       return {
         ok: true,
@@ -50173,6 +51426,549 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         }
       }
       const rejectConflict = body?.conflict_policy === 'error';
+      const isDropboxFastMove = Boolean(provider && typeof provider._dropboxLocation === 'function');
+      if (isDropboxFastMove) {
+        const FAST_DOC_RE = /\.(?:md|mel-[a-z0-9-]+|scriptnote\.json|scenario\.json)$/i;
+        const FAST_CSV_RE = /\.csv$/i;
+        const zeroRelocate = () => ({ rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false });
+        const requestedOperationId = String(body?.operation_id || '').trim();
+        if (requestedOperationId && !/^[a-f0-9]{32}$/.test(requestedOperationId)) {
+          throw Object.assign(new Error('移動操作IDが不正です'), { status: 400 });
+        }
+        const newFastOperationId = () => {
+          if (requestedOperationId && pathname === '/outliner/move') return requestedOperationId;
+          if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID().replaceAll('-', '');
+          return `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`.padEnd(32, '0').slice(0, 32);
+        };
+        const sourceChanged = '選択した項目が同じ場所の別の項目に置き換わりました。一覧を読み直してください';
+        const requireExpectedSource = (expected, current) => {
+          if (expected && expected !== current) {
+            throw Object.assign(new Error(sourceChanged), { status: 409, meldexCode: 'move_expected_provider_mismatch' });
+          }
+        };
+        const cachedDropboxSource = (itemPath, expectedId) => {
+          if (!(provider._metaCache instanceof Map) || !provider._metaCache.has(itemPath)) return undefined;
+          const meta = provider._metaCache.get(itemPath);
+          if (!meta || !meta.id || (meta['.tag'] !== 'folder' && !meta.rev)) return undefined;
+          if (expectedId && String(meta.id) !== expectedId) return undefined;
+          return {
+            kind: meta['.tag'] === 'folder' ? 'directory' : 'file',
+            path: itemPath,
+            meta,
+          };
+        };
+        const hasCachedDestConflict = (folderPath, childName) => {
+          const needle = String(childName || '').toLowerCase();
+          if (!needle) return false;
+          if (typeof provider._hasListedChild === 'function') {
+            try { if (provider._hasListedChild(folderPath, childName) === true) return true; } catch (_) {}
+          }
+          if (typeof provider._cachedListEntries === 'function') {
+            try {
+              const rows = provider._cachedListEntries(folderPath);
+              if (Array.isArray(rows)) return rows.some(row => String(row?.name || '').toLowerCase() === needle);
+            } catch (_) {}
+          }
+          if (provider._listCache instanceof Map) {
+            const cached = provider._listCache.get(folderPath);
+            const rows = Array.isArray(cached) ? cached : cached?.entries;
+            if (Array.isArray(rows)) return rows.some(row => String(row?.name || '').toLowerCase() === needle);
+          }
+          return false;
+        };
+        const resolveFastDestinationFolder = async () => {
+          if (!destFolder) return { kind: 'directory', path: '' };
+          const cachedMeta = provider._metaCache instanceof Map ? provider._metaCache.get(destFolder) : null;
+          if (cachedMeta?.['.tag'] === 'folder') {
+            return { kind: 'directory', path: destFolder, meta: cachedMeta };
+          }
+          if (typeof provider._cachedListEntries === 'function') {
+            try {
+              if (Array.isArray(provider._cachedListEntries(destFolder))) {
+                return { kind: 'directory', path: destFolder };
+              }
+            } catch (_) {}
+          }
+          if (provider._listCache instanceof Map && provider._listCache.has(destFolder)) {
+            return { kind: 'directory', path: destFolder };
+          }
+          return typeof provider.statPathFresh === 'function'
+            ? await statMovePath(provider, destFolder)
+            : await _resolveEntryHandle(provider, destFolder);
+        };
+        const folderLinksTouchMovedPaths = (mappings) => {
+          let raw = '';
+          try { raw = String(globalThis.localStorage?.getItem?.('meldex-cloud-folder-links') || ''); } catch (_) { return false; }
+          if (!raw || raw === '[]') return false;
+          let parsed;
+          try { parsed = JSON.parse(raw); } catch (_) { return false; }
+          if (!Array.isArray(parsed) || !parsed.length) return false;
+          const matches = (candidate, oldPath, isFolder) => {
+            const norm = _normalizeFolderPath(candidate || '');
+            if (!norm) return false;
+            return norm === oldPath || (isFolder && norm.startsWith(oldPath + '/'));
+          };
+          return parsed.some(link => mappings.some(({ oldPath, isFolder }) =>
+            matches(link?.path, oldPath, isFolder) || matches(link?.folder_path, oldPath, isFolder)));
+        };
+        const fastLockScope = String(provider.getVaultPath?.() || destFolder || 'dropbox');
+        const fastMoveLockName = 'meldex:cloud-file-move:' + fastLockScope;
+        const fastTailLockName = 'meldex:cloud-move-tail:' + fastLockScope;
+        const withFastMoveLock = fn => globalThis.navigator?.locks?.request
+          ? globalThis.navigator.locks.request(fastMoveLockName, { mode: 'exclusive' }, fn)
+          : fn();
+        const enqueueFastBackgroundTail = (job) => {
+          const run = () => Promise.resolve().then(job).catch(err => {
+            console.warn('[cloud-move] 移動後の付随メタデータ更新に失敗しました', err);
+          });
+          const task = globalThis.navigator?.locks?.request
+            ? globalThis.navigator.locks.request(fastTailLockName, { mode: 'exclusive' }, run)
+            : run();
+          const tracked = window.__MeldexCloudMoveTails || (window.__MeldexCloudMoveTails = new Set());
+          tracked.add(task);
+          task.finally(() => tracked.delete(task));
+        };
+        const alias = window.MeldexCloudPathAlias;
+
+        if (pathname === '/outliner/move') {
+          return withFastMoveLock(async () => {
+            signal?.throwIfAborted();
+            const destEntry = await resolveFastDestinationFolder();
+            if (!destEntry || destEntry.kind !== 'directory') {
+              throw Object.assign(new Error(`移動先フォルダが見つかりません: ${destFolder}`), { status: 404 });
+            }
+            const sourcePath = _normalizeFolderPath(body?.path || '');
+            const expectedProviderId = String(body?.expected_provider_id || '').trim();
+            let source = cachedDropboxSource(sourcePath, expectedProviderId);
+            if (!source) {
+              source = typeof provider.statPathFresh === 'function'
+                ? await statMovePath(provider, sourcePath)
+                : await _resolveEntryHandle(provider, sourcePath);
+            }
+            if (!source) throw new Error('見つかりません');
+            const sourceProviderId = String(source?.meta?.id || source?.meta?.provider_id || '');
+            const sourceProviderRev = String(source?.meta?.rev || source?.meta?.revision || '');
+            requireExpectedSource(expectedProviderId, sourceProviderId);
+            if (source.kind === 'directory' && (destFolder === sourcePath || destFolder.startsWith(sourcePath + '/'))) {
+              throw new Error('フォルダ自身の中には移動できません');
+            }
+            if (destFolder) {
+              await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
+            }
+            if (destFolder === _dirname(sourcePath)) {
+              if (expectedProviderId && !source?.meta?.id && typeof provider.statPathFresh === 'function') {
+                const unchangedFresh = await statMovePath(provider, sourcePath);
+                requireExpectedSource(expectedProviderId, String(unchangedFresh?.meta?.id || unchangedFresh?.meta?.provider_id || ''));
+              }
+              return {
+                ok: true,
+                unchanged: true,
+                new_path: sourcePath,
+                new_name: movedEntryName(sourcePath, source.kind),
+                file_id: _fnvFileId(sourcePath),
+                relocate: zeroRelocate(),
+              };
+            }
+            const entryName = _basename(sourcePath);
+            let destPath;
+            if (rejectConflict) {
+              if (hasCachedDestConflict(destFolder, entryName)) {
+                throw Object.assign(new Error('path/conflict/file/'), { status: 409, httpStatus: 409 });
+              }
+              destPath = _joinPath(destFolder, entryName);
+            } else {
+              const cachedRows = typeof provider._cachedListEntries === 'function' ? provider._cachedListEntries(destFolder) : null;
+              if (Array.isArray(cachedRows) && !cachedRows.some(r => String(r?.name || '').toLowerCase() === entryName.toLowerCase())) {
+                destPath = _joinPath(destFolder, entryName);
+              } else {
+                destPath = (await _moveConflictName(provider, destFolder, entryName, source.kind === 'file')).path;
+              }
+            }
+            signal?.throwIfAborted();
+            const operationId = newFastOperationId();
+            const receipt = await _moveEntry(provider, sourcePath, destPath, {
+              returnReceipt: true,
+              createParent: false,
+              preparedSource: sourceProviderId ? { id: sourceProviderId, rev: sourceProviderRev, path: sourcePath } : null,
+            });
+            const effectiveDestPath = destPath;
+            const providerId = String(receipt?.metadata?.id || sourceProviderId || '');
+            const isFolder = source.kind === 'directory';
+            const mapping = { oldPath: sourcePath, newPath: effectiveDestPath, isFolder };
+            if (provider._idPathIndex instanceof Map && /^id:[A-Za-z0-9_-]+$/.test(providerId)) {
+              provider._idPathIndex.set(providerId, effectiveDestPath);
+            }
+            alias?.rememberInMemory?.(provider, { ...mapping, providerId });
+            const needsProviderFolderLinks = typeof _rewriteStoredPathsForProvider === 'function'
+              && folderLinksTouchMovedPaths([mapping]);
+            if (typeof _rewriteStoredPaths === 'function') {
+              _rewriteStoredPaths(sourcePath, effectiveDestPath, isFolder);
+            }
+            const warnings = [];
+            const pathEvent = {
+              action: 'move', ...mapping, operationId,
+              ...(providerId ? { providerId } : {}),
+              deferAssetTracking: true,
+            };
+            await runPathHooksTogether(pathEvent, warnings);
+            const isManagedDoc = !isFolder && FAST_DOC_RE.test(sourcePath);
+            const isCsvFile = !isFolder && FAST_CSV_RE.test(sourcePath);
+            const needsTail = isFolder || isManagedDoc || isCsvFile || needsProviderFolderLinks;
+            if (needsTail) {
+              enqueueFastBackgroundTail(async () => {
+                const tailWarnings = [];
+                const tasks = [];
+                if (isFolder || isManagedDoc) {
+                  tasks.push(_runPostMutationStep(tailWarnings, 'version-history', () =>
+                    _relocateVersionHistory(provider, sourcePath, effectiveDestPath, isFolder, { providerId })));
+                  tasks.push(_runPostMutationStep(tailWarnings, 'annotations', () =>
+                    _updateAnnotationsForPathMutation(provider, {
+                      action: 'move', oldPath: sourcePath, newPath: effectiveDestPath, isFolder, annotationPlan: null,
+                    })));
+                }
+                if (isFolder || isCsvFile) {
+                  tasks.push(_runPostMutationStep(tailWarnings, 'csv-sidecars', () =>
+                    _relocateCsvSidecars(provider, sourcePath, effectiveDestPath, isFolder, false)));
+                }
+                if (needsProviderFolderLinks) {
+                  tasks.push(_runPostMutationStep(tailWarnings, 'stored-paths', () =>
+                    _rewriteStoredPathsForProvider(provider, sourcePath, effectiveDestPath, isFolder)));
+                }
+                await Promise.all(tasks);
+              });
+            }
+            return {
+              ok: true,
+              new_path: effectiveDestPath,
+              new_name: movedEntryName(effectiveDestPath, source.kind),
+              file_id: _fnvFileId(effectiveDestPath),
+              ...(providerId ? { provider_id: providerId } : {}),
+              operation_id: operationId,
+              ...(needsTail ? { aftercare_pending: ['background'] } : {}),
+              relocate: zeroRelocate(),
+              ..._resultWarnings(warnings),
+            };
+          });
+        }
+
+        // POST /outliner/move-batch (isDropboxFastMove === true)
+        const items = body?.items;
+        if (!Array.isArray(items) || !items.length || items.length > 100) {
+          throw Object.assign(new Error('移動する項目は1〜100件まで指定できます'), { status: 400 });
+        }
+        return withFastMoveLock(async () => {
+          signal?.throwIfAborted();
+          const destEntry = await resolveFastDestinationFolder();
+          if (!destEntry || destEntry.kind !== 'directory') {
+            throw Object.assign(new Error(`移動先フォルダが見つかりません: ${destFolder}`), { status: 404 });
+          }
+          const preStats = new Array(items.length);
+          const missingByParent = new Map();
+          for (let idx = 0; idx < items.length; idx += 1) {
+            const rawPath = items[idx]?.path;
+            if (typeof rawPath !== 'string' || !rawPath.trim()) continue;
+            const itemPath = _normalizeFolderPath(rawPath);
+            if (!itemPath) continue;
+            const expectedId = String(items[idx]?.expected_provider_id || '').trim();
+            const hit = cachedDropboxSource(itemPath, expectedId);
+            if (hit) {
+              preStats[idx] = hit;
+            } else {
+              const parentDir = _dirname(itemPath);
+              if (!missingByParent.has(parentDir)) missingByParent.set(parentDir, []);
+              missingByParent.get(parentDir).push(idx);
+            }
+          }
+          if (typeof provider.listEntries === 'function') {
+            const bulkParents = [...missingByParent.entries()].filter(([, idxs]) => idxs.length >= 2);
+            await Promise.all(bulkParents.map(async ([parentDir, idxs]) => {
+              try {
+                await provider.listEntries(parentDir);
+                for (const idx of idxs) {
+                  const itemPath = _normalizeFolderPath(items[idx]?.path || '');
+                  const expectedId = String(items[idx]?.expected_provider_id || '').trim();
+                  const hit = cachedDropboxSource(itemPath, expectedId);
+                  if (hit) preStats[idx] = hit;
+                }
+              } catch (_) {}
+            }));
+          }
+          const remaining = [];
+          for (let idx = 0; idx < items.length; idx += 1) {
+            const rawPath = items[idx]?.path;
+            const itemPath = typeof rawPath === 'string' && rawPath.trim() ? _normalizeFolderPath(rawPath) : '';
+            if (itemPath && preStats[idx] === undefined) remaining.push(idx);
+          }
+          if (remaining.length) {
+            let cursor = 0;
+            const worker = async () => {
+              while (cursor < remaining.length) {
+                const idx = remaining[cursor++];
+                const itemPath = _normalizeFolderPath(items[idx]?.path || '');
+                preStats[idx] = typeof provider.statPathFresh === 'function'
+                  ? await statMovePath(provider, itemPath).then(v => v || null, () => null)
+                  : await _resolveEntryHandle(provider, itemPath).then(v => v || null, () => null);
+              }
+            };
+            await Promise.all(Array.from({ length: Math.min(4, remaining.length) }, worker));
+          }
+          let destTakenNames = null;
+          if (!rejectConflict) {
+            const cachedRows = typeof provider._cachedListEntries === 'function' ? provider._cachedListEntries(destFolder) : null;
+            if (Array.isArray(cachedRows)) {
+              destTakenNames = new Set(cachedRows.map(r => String(r?.name || '').toLowerCase()));
+            } else if (typeof provider.listEntries === 'function') {
+              destTakenNames = await provider.listEntries(destFolder).then(
+                rows => new Set((Array.isArray(rows) ? rows : []).map(r => String(r?.name || '').toLowerCase())),
+                () => null,
+              );
+            }
+          }
+          const allocateFastConflictDest = async (entryName, isFile) => {
+            if (!destTakenNames) return (await _moveConflictName(provider, destFolder, entryName, isFile)).path;
+            const split = _splitNameAndExt(entryName);
+            const baseName = isFile ? split.stem : entryName;
+            const ext = isFile ? split.ext : '';
+            let candidateName = isFile ? (baseName + ext) : baseName;
+            if (!destTakenNames.has(candidateName.toLowerCase())) {
+              destTakenNames.add(candidateName.toLowerCase());
+              return _joinPath(destFolder, candidateName);
+            }
+            for (let counter = 1; counter < 10000; counter += 1) {
+              candidateName = `${baseName}_${String(counter).padStart(4, '0')}${ext}`;
+              if (!destTakenNames.has(candidateName.toLowerCase())) {
+                destTakenNames.add(candidateName.toLowerCase());
+                return _joinPath(destFolder, candidateName);
+              }
+            }
+            candidateName = `${baseName}_${Date.now()}${ext}`;
+            destTakenNames.add(candidateName.toLowerCase());
+            return _joinPath(destFolder, candidateName);
+          };
+
+          let destinationKind;
+          const readDestinationKind = typeof _databaseKind === 'function'
+            ? () => destinationKind ??= _databaseKind(provider, destFolder)
+            : undefined;
+          const results = new Array(items.length);
+          const validMoves = [];
+          const claimedTargets = new Set();
+
+          for (let itemIndex = 0; itemIndex < items.length; itemIndex += 1) {
+            const item = items[itemIndex];
+            const rawPath = item?.path;
+            try {
+              signal?.throwIfAborted();
+              if (typeof rawPath !== 'string' || !rawPath.trim()) {
+                throw Object.assign(new Error('移動元が指定されていません'), { status: 400 });
+              }
+              const explicitOperationId = String(item?.operation_id || '').trim();
+              if (explicitOperationId && !/^[a-f0-9]{32}$/.test(explicitOperationId)) {
+                throw Object.assign(new Error('移動操作IDが不正です'), { status: 400 });
+              }
+              const sourcePath = _normalizeFolderPath(rawPath);
+              _rejectProductionStructureMutation(sourcePath, '移動');
+              if (window.MeldexProductionSchemaMigration?.isManagedEntryPath?.(sourcePath)) {
+                throw new Error('制作管理の管理リストトピックの配置は変更できません');
+              }
+              const source = preStats[itemIndex];
+              if (!source) throw new Error('見つかりません');
+              const sourceProviderId = String(source?.meta?.id || source?.meta?.provider_id || '');
+              const sourceProviderRev = String(source?.meta?.rev || source?.meta?.revision || '');
+              const expectedProviderId = String(item?.expected_provider_id || '').trim();
+              requireExpectedSource(expectedProviderId, sourceProviderId);
+              if (source.kind === 'directory' && (destFolder === sourcePath || destFolder.startsWith(sourcePath + '/'))) {
+                throw new Error('フォルダ自身の中には移動できません');
+              }
+              if (destFolder) {
+                await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory', readDestinationKind);
+              }
+              if (destFolder === _dirname(sourcePath)) {
+                results[itemIndex] = {
+                  ok: true,
+                  path: rawPath,
+                  value: {
+                    ok: true,
+                    unchanged: true,
+                    new_path: sourcePath,
+                    new_name: movedEntryName(sourcePath, source.kind),
+                    file_id: _fnvFileId(sourcePath),
+                    relocate: zeroRelocate(),
+                  },
+                };
+                continue;
+              }
+              const entryName = _basename(sourcePath);
+              let destPath;
+              if (rejectConflict) {
+                const targetKey = _joinPath(destFolder, entryName).toLowerCase();
+                if (hasCachedDestConflict(destFolder, entryName) || claimedTargets.has(targetKey)) {
+                  throw Object.assign(new Error('path/conflict/file/'), { status: 409, httpStatus: 409 });
+                }
+                claimedTargets.add(targetKey);
+                destPath = _joinPath(destFolder, entryName);
+              } else {
+                destPath = await allocateFastConflictDest(entryName, source.kind === 'file');
+              }
+              validMoves.push({
+                itemIndex,
+                rawPath,
+                sourcePath,
+                destPath,
+                kind: source.kind,
+                providerId: sourceProviderId,
+                providerRev: sourceProviderRev,
+                operationId: explicitOperationId || newFastOperationId(),
+              });
+            } catch (error) {
+              const cancelled = error?.name === 'AbortError';
+              results[itemIndex] = {
+                ok: false,
+                path: rawPath,
+                status: cancelled ? 499 : Number(error?.status) || 500,
+                detail: cancelled ? '時間内に移動を開始できませんでした' : error?.message || '移動できませんでした',
+              };
+            }
+          }
+
+          const committed = [];
+          if (validMoves.length >= 2 && typeof provider.movePathsBatch === 'function') {
+            const batchRows = await provider.movePathsBatch(validMoves.map(m => ({
+              operationId: m.operationId,
+              from_path: m.sourcePath,
+              to_path: m.destPath,
+              preparedSource: m.providerId ? { id: m.providerId, rev: m.providerRev, path: m.sourcePath } : null,
+            })), {
+              autorename: !rejectConflict,
+              createParent: false,
+              perEntryAccessErrors: true,
+            });
+            for (let idx = 0; idx < validMoves.length; idx += 1) {
+              const m = validMoves[idx];
+              const row = batchRows[idx];
+              if (!row?.ok) {
+                const err = row?.error || Object.assign(new Error('一括移動に失敗しました'), { status: row?.status || 500 });
+                results[m.itemIndex] = {
+                  ok: false,
+                  path: m.rawPath,
+                  status: Number(err?.status) || 500,
+                  detail: err?.message || '移動できませんでした',
+                };
+                continue;
+              }
+              const effectiveDestPath = row.to_path ? _normalizeFolderPath(row.to_path) : m.destPath;
+              const providerId = String(row.metadata?.id || m.providerId || '');
+              committed.push({ ...m, effectiveDestPath, providerId });
+            }
+          } else {
+            for (const m of validMoves) {
+              try {
+                signal?.throwIfAborted();
+                const receipt = await _moveEntry(provider, m.sourcePath, m.destPath, {
+                  returnReceipt: true,
+                  createParent: false,
+                  preparedSource: m.providerId ? { id: m.providerId, rev: m.providerRev, path: m.sourcePath } : null,
+                });
+                const providerId = String(receipt?.metadata?.id || m.providerId || '');
+                committed.push({ ...m, effectiveDestPath: m.destPath, providerId });
+              } catch (error) {
+                const cancelled = error?.name === 'AbortError';
+                results[m.itemIndex] = {
+                  ok: false,
+                  path: m.rawPath,
+                  status: cancelled ? 499 : Number(error?.status) || 500,
+                  detail: cancelled ? '時間内に移動を開始できませんでした' : error?.message || '移動できませんでした',
+                };
+              }
+            }
+          }
+
+          if (committed.length) {
+            const committedMappings = committed.map(m => ({
+              oldPath: m.sourcePath,
+              newPath: m.effectiveDestPath,
+              isFolder: m.kind === 'directory',
+            }));
+            for (const m of committed) {
+              if (provider._idPathIndex instanceof Map && /^id:[A-Za-z0-9_-]+$/.test(m.providerId)) {
+                provider._idPathIndex.set(m.providerId, m.effectiveDestPath);
+              }
+            }
+            alias?.rememberBatchInMemory?.(provider, committed.map(m => ({
+              oldPath: m.sourcePath,
+              newPath: m.effectiveDestPath,
+              providerId: m.providerId,
+              isFolder: m.kind === 'directory',
+            })));
+            const needsProviderFolderLinks = typeof _rewriteStoredPathsBatchForProvider === 'function'
+              && folderLinksTouchMovedPaths(committedMappings);
+            if (typeof _rewriteStoredPaths === 'function') {
+              for (const mapping of committedMappings) {
+                _rewriteStoredPaths(mapping.oldPath, mapping.newPath, mapping.isFolder);
+              }
+            }
+            const docOrFolderVersionMoves = [];
+            const csvOrFolderMoves = [];
+            for (let idx = 0; idx < committed.length; idx += 1) {
+              const m = committed[idx];
+              const mapping = committedMappings[idx];
+              const warnings = [];
+              await runPathHooksTogether({
+                action: 'move', ...mapping, operationId: m.operationId,
+                ...(m.providerId ? { providerId: m.providerId } : {}),
+                deferAssetTracking: true,
+              }, warnings);
+              const isManagedDoc = !mapping.isFolder && FAST_DOC_RE.test(m.sourcePath);
+              const isCsvFile = !mapping.isFolder && FAST_CSV_RE.test(m.sourcePath);
+              const itemNeedsTail = mapping.isFolder || isManagedDoc || isCsvFile || needsProviderFolderLinks;
+              const value = {
+                ok: true,
+                new_path: m.effectiveDestPath,
+                new_name: movedEntryName(m.effectiveDestPath, m.kind),
+                file_id: _fnvFileId(m.effectiveDestPath),
+                ...(m.providerId ? { provider_id: m.providerId } : {}),
+                operation_id: m.operationId,
+                ...(itemNeedsTail ? { aftercare_pending: ['background'] } : {}),
+                relocate: zeroRelocate(),
+                ..._resultWarnings(warnings),
+              };
+              if (mapping.isFolder || isManagedDoc) {
+                docOrFolderVersionMoves.push({ mapping, warnings: [], value, operationId: m.operationId });
+              }
+              if (mapping.isFolder || isCsvFile) {
+                csvOrFolderMoves.push(mapping);
+              }
+              results[m.itemIndex] = { ok: true, path: m.rawPath, value };
+            }
+            if (docOrFolderVersionMoves.length || csvOrFolderMoves.length || needsProviderFolderLinks) {
+              enqueueFastBackgroundTail(async () => {
+                const tailWarnings = [];
+                if (docOrFolderVersionMoves.length) {
+                  await _runPostMutationStep(tailWarnings, 'version-history', () =>
+                    _relocateMovedVersionHistory(provider, docOrFolderVersionMoves));
+                  await Promise.all(docOrFolderVersionMoves.map(({ mapping }) =>
+                    _runPostMutationStep(tailWarnings, 'annotations', () =>
+                      _updateAnnotationsForPathMutation(provider, {
+                        action: 'move', oldPath: mapping.oldPath, newPath: mapping.newPath,
+                        isFolder: mapping.isFolder, annotationPlan: null,
+                      }))));
+                }
+                if (csvOrFolderMoves.length) {
+                  await Promise.all(csvOrFolderMoves.map(mapping =>
+                    _runPostMutationStep(tailWarnings, 'csv-sidecars', () =>
+                      _relocateCsvSidecars(provider, mapping.oldPath, mapping.newPath, mapping.isFolder, false))));
+                }
+                if (needsProviderFolderLinks) {
+                  await _runPostMutationStep(tailWarnings, 'stored-paths', () =>
+                    _rewriteStoredPathsBatchForProvider(provider, committedMappings));
+                }
+              });
+            }
+          }
+          const failed = results.filter(row => !row?.ok);
+          return { ok: !failed.length, results, failed };
+        });
+      }
       const assetRecovery = window.MeldexDropboxAssetRecovery;
       const assetMoves = pathname === '/outliner/move-batch' && typeof assetRecovery?.handleMutations === 'function' ? [] : null;
       const moveJournal = window.MeldexCloudCopyOperationJournal;
@@ -61876,6 +63672,92 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
 
   const entryId = entry => String(entry?.meta?.id || entry?.meta?.provider_id || '');
 
+  // M-036: In-memory old-path projection for fast Explorer-style Dropbox moves.
+  // Resolves session-local old paths immediately without writing or reading
+  // cloud-file-moves.json or cloud-path-aliases-* shards on every move.
+  const inMemoryScopes = new Map();
+
+  function memoryScopeKey(provider) {
+    const vault = typeof provider?.getVaultPath === 'function' ? normalize(provider.getVaultPath()) : '';
+    const ns = String(root.MeldexDropboxAuth?.getVaultNamespaceKind?.() || 'home');
+    const accountId = String(
+      root.MeldexDropboxAuth?.peekAccountId?.()
+      || root.MeldexDropboxAuth?.getCachedSession?.()?.accountId
+      || root.MeldexDropboxAuth?.getCachedSession?.()?.account_id
+      || ''
+    );
+    return `${accountId}|${ns}|${vault}`;
+  }
+
+  function memoryMapFor(provider, create = false) {
+    const key = memoryScopeKey(provider);
+    let map = inMemoryScopes.get(key);
+    if (!map && create) {
+      if (inMemoryScopes.size >= 16) inMemoryScopes.delete(inMemoryScopes.keys().next().value);
+      map = new Map();
+      inMemoryScopes.set(key, map);
+    }
+    return map || null;
+  }
+
+  function rememberInMemory(provider, alias) {
+    const oldPath = normalize(alias?.oldPath);
+    const newPath = normalize(alias?.newPath);
+    const providerId = String(alias?.providerId || '');
+    const isFolder = !!alias?.isFolder;
+    if (!oldPath || !newPath || oldPath === newPath) return;
+    if (provider?._idPathIndex instanceof Map && /^id:[A-Za-z0-9_-]+$/.test(providerId)) {
+      provider._idPathIndex.set(providerId, newPath);
+    }
+    const map = memoryMapFor(provider, true);
+    // Destination is now occupied by the moved entry; drop any old alias from newPath.
+    map.delete(newPath);
+    // Chain any prior session moves that landed at oldPath (or inside a moved folder).
+    for (const [prevOld, row] of [...map.entries()]) {
+      if (row.new_path === oldPath && (!providerId || !row.provider_id || row.provider_id === providerId)) {
+        if (prevOld === newPath) map.delete(prevOld);
+        else map.set(prevOld, { ...row, new_path: newPath, provider_id: providerId || row.provider_id, updated_at: Date.now() });
+      } else if (isFolder && row.new_path.startsWith(oldPath + '/')) {
+        const chained = newPath + row.new_path.slice(oldPath.length);
+        if (prevOld === chained) map.delete(prevOld);
+        else map.set(prevOld, { ...row, new_path: chained, updated_at: Date.now() });
+      }
+    }
+    map.delete(oldPath);
+    map.set(oldPath, { old_path: oldPath, new_path: newPath, provider_id: providerId, is_folder: isFolder, updated_at: Date.now() });
+    while (map.size > MAX_ALIASES) map.delete(map.keys().next().value);
+  }
+
+  function rememberBatchInMemory(provider, aliases) {
+    for (const item of aliases || []) rememberInMemory(provider, item);
+  }
+
+  function lookupInMemory(provider, oldPath) {
+    const map = memoryMapFor(provider, false);
+    if (!map || !map.size) return null;
+    const exact = map.get(oldPath);
+    if (exact) {
+      map.delete(oldPath);
+      map.set(oldPath, exact);
+      return { targetPath: exact.new_path, providerId: exact.provider_id, isFolder: exact.is_folder, descendant: false };
+    }
+    const segments = oldPath.split('/');
+    for (let length = segments.length - 1; length >= 1; length -= 1) {
+      const ancestor = segments.slice(0, length).join('/');
+      const row = map.get(ancestor);
+      if (row && row.is_folder && row.new_path) {
+        return {
+          targetPath: row.new_path + oldPath.slice(ancestor.length),
+          providerId: '',
+          folderProviderId: row.provider_id,
+          isFolder: false,
+          descendant: true,
+        };
+      }
+    }
+    return null;
+  }
+
   // A folder move records only the folder's identity. A child's old path is
   // resolved through the nearest moved ancestor whose ID still locates a
   // folder in the same scope, so moved children never need their own rows or
@@ -61936,6 +63818,45 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     const generation = provider._folderSnapshotGeneration;
     const isCurrent = () => generation === provider._folderSnapshotGeneration;
     const expected = options.expectedProviderId;
+    const memHit = lookupInMemory(provider, oldPath);
+    if (memHit) {
+      if (expected && memHit.providerId && memHit.providerId !== expected) return null;
+      const cachedOccupant = provider._metaCache instanceof Map ? provider._metaCache.get(oldPath) : undefined;
+      if (cachedOccupant && (!expected || String(cachedOccupant.id || '') === expected)) return null;
+      const cachedTarget = provider._metaCache instanceof Map ? provider._metaCache.get(memHit.targetPath) : undefined;
+      if (cachedTarget && cachedTarget.id && (!memHit.providerId || cachedTarget.id === memHit.providerId)
+          && (!expected || cachedTarget.id === expected)) {
+        return {
+          path: memHit.targetPath,
+          providerId: String(cachedTarget.id),
+          kind: cachedTarget['.tag'] === 'folder' ? 'directory' : 'file',
+          ...(memHit.folderProviderId ? { folderProviderId: memHit.folderProviderId } : {}),
+        };
+      }
+      const occupant = await statAliasPath(provider, oldPath);
+      if (occupant && (!expected || entryId(occupant) === expected)) return null;
+      if (!isCurrent()) return null;
+      if (!memHit.descendant && memHit.providerId && typeof provider.resolveFileIdentity === 'function') {
+        try {
+          const kind = memHit.isFolder ? 'directory' : 'file';
+          const located = normalize(await provider.resolveFileIdentity(memHit.providerId, memHit.targetPath, { kind }));
+          if (located && located !== oldPath && isCurrent()) {
+            return { path: located, providerId: memHit.providerId, kind };
+          }
+        } catch {}
+      }
+      const target = await statAliasPath(provider, memHit.targetPath);
+      const targetId = entryId(target);
+      if (target && targetId && (!memHit.providerId || targetId === memHit.providerId)
+          && (!expected || targetId === expected) && isCurrent()) {
+        return {
+          path: memHit.targetPath,
+          providerId: targetId,
+          kind: target.kind === 'directory' ? 'directory' : 'file',
+          ...(memHit.folderProviderId ? { folderProviderId: memHit.folderProviderId } : {}),
+        };
+      }
+    }
     // A new object at the old path is read directly unless the caller holds
     // the moved object's ID and the occupant is proven to be a different one.
     const occupant = await statAliasPath(provider, oldPath);
@@ -62039,10 +63960,14 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       return true;
     }
     const pending = await pendingRead;
-    return pending.identities.some(id => id !== providerId);
+    if (pending.identities.some(id => id !== providerId)) return true;
+    const mem = memoryMapFor(provider, false)?.get(oldPath);
+    return Boolean(mem?.provider_id && mem.provider_id !== providerId);
   }
 
-  root.MeldexCloudPathAlias = Object.freeze({ record, recordBatch, resolve, resolveTarget, hasDifferentIdentity, scopeForMove });
+  root.MeldexCloudPathAlias = Object.freeze({
+    record, recordBatch, rememberInMemory, rememberBatchInMemory, resolve, resolveTarget, hasDifferentIdentity, scopeForMove,
+  });
 })(window);
 
 ;
@@ -65135,7 +67060,15 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     }, delay);
   }
 
+  function isDropboxFastMoveActive() {
+    const provider = root.MeldexStorageAdapter?.getProvider?.();
+    return Boolean(provider && typeof provider._dropboxLocation === 'function');
+  }
+
   function enqueue() {
+    // M-036: Automatic background drain from enqueue() is disabled for Dropbox
+    // fast-move providers so stale prepared records never trigger 200+ downloads.
+    if (isDropboxFastMoveActive()) return;
     pendingHint = true;
     retryAvailable = true;
     scheduleDrain(250);
@@ -65221,6 +67154,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
   }
 
   async function drainConnected() {
+    if (isDropboxFastMoveActive()) {
+      return { scanned: 0, completed: 0, blocked: 0 };
+    }
     if (!root.MeldexRuntimeAdapter?.isDropboxMode?.() || root.document?.hidden || root.navigator?.onLine === false) {
       return { scanned: 0, completed: 0, blocked: 0 };
     }
@@ -65256,6 +67192,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     retryAvailable = true;
     root.clearTimeout(nextTimer);
     nextTimer = 0;
+    if (isDropboxFastMoveActive()) return;
     const started = generation;
     void Promise.resolve(drainFlight).catch(root.console?.warn).then(() => {
       if (started === generation) return drainConnected();
@@ -65263,12 +67200,18 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
   }
 
   root.MeldexCloudMoveAftercare = Object.freeze({ drain, drainConnected, enqueue });
-  root.addEventListener?.('load', () => { void drainConnected().catch(root.console?.warn); }, { once: true });
-  root.addEventListener?.('online', () => { void drainConnected().catch(root.console?.warn); });
+  root.addEventListener?.('load', () => {
+    if (!isDropboxFastMoveActive()) void drainConnected().catch(root.console?.warn);
+  }, { once: true });
+  root.addEventListener?.('online', () => {
+    if (!isDropboxFastMoveActive()) void drainConnected().catch(root.console?.warn);
+  });
   root.addEventListener?.('meldex:dropbox-auth-session-changed', restartOnSessionChange);
   root.addEventListener?.('meldex:workspaces-changed', restartOnWorkspaceChange);
   root.document?.addEventListener('visibilitychange', () => {
-    if (!root.document.hidden && (afterOperationId || pendingHint)) void drainConnected().catch(root.console?.warn);
+    if (!isDropboxFastMoveActive() && !root.document.hidden && (afterOperationId || pendingHint)) {
+      void drainConnected().catch(root.console?.warn);
+    }
   });
 })(window);
 

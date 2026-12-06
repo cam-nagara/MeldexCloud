@@ -783,6 +783,9 @@
   async function _readFolderLinks(provider, { legacyOnly = false, remember = !legacyOnly } = {}) {
     const cloneLinks = list => list.map(link => (link && typeof link === 'object' ? { ...link } : link));
     const cache = _readFolderLinks._cache || (_readFolderLinks._cache = new WeakMap());
+    const scopeKey = provider && typeof provider === 'object'
+      ? `${provider._folderSnapshotGeneration ?? ''}\0${typeof provider.getVaultPath === 'function' ? (provider.getVaultPath() || '') : ''}`
+      : '';
     const returned = bucket => {
       if (remember && bucket.persisted) _writeFolderLinksStore(bucket.links);
       return cloneLinks(bucket.links);
@@ -790,12 +793,16 @@
     const key = legacyOnly ? 'legacy' : 'managed';
     if (provider && typeof provider === 'object') {
       const slot = cache.get(provider);
-      const bucket = slot?.[key];
-      if (bucket?.promise) {
-        const ready = await bucket.promise;
-        return cache.get(provider) === slot ? returned(ready) : cloneLinks(ready.links);
+      if (slot && slot.scopeKey !== undefined && slot.scopeKey !== scopeKey) {
+        cache.delete(provider);
+      } else {
+        const bucket = slot?.[key];
+        if (bucket?.promise) {
+          const ready = await bucket.promise;
+          return cache.get(provider) === slot ? returned(ready) : cloneLinks(ready.links);
+        }
+        if (bucket && Date.now() - bucket.at < 300000) return returned(bucket);
       }
-      if (bucket && Date.now() - bucket.at < 3000) return returned(bucket);
     }
     const load = (async () => {
       let persisted = null;
@@ -809,7 +816,20 @@
           fromManagedStorage = persisted != null;
         }
         // 旧付随物は移行期間中の読取専用fallback。新規・更新書込は必ず管理領域へ行う。
-        if (!persisted) persisted = await _readJsonSafe(provider, PWA_FOLDER_LINKS_FILE, null);
+        if (!persisted) {
+          const currentSlot = typeof provider === 'object' ? cache.get(provider) : null;
+          if (currentSlot?.legacyMissing === true && currentSlot.scopeKey === scopeKey) {
+            persisted = null;
+          } else {
+            persisted = await _readJsonSafe(provider, PWA_FOLDER_LINKS_FILE, null);
+            if (persisted == null && typeof provider === 'object') {
+              const targetSlot = cache.get(provider) || { scopeKey };
+              targetSlot.scopeKey = scopeKey;
+              targetSlot.legacyMissing = true;
+              cache.set(provider, targetSlot);
+            }
+          }
+        }
       }
       const raw = Array.isArray(persisted) ? persisted : persisted?.links;
       const hasPersisted = fromManagedStorage || Array.isArray(raw);
@@ -819,7 +839,11 @@
       return { links, persisted: hasPersisted };
     })();
     if (provider && typeof provider === 'object') {
-      const slot = cache.get(provider) || {};
+      const existingSlot = cache.get(provider);
+      const slot = existingSlot && (existingSlot.scopeKey === undefined || existingSlot.scopeKey === scopeKey)
+        ? existingSlot
+        : { scopeKey };
+      slot.scopeKey = scopeKey;
       const pendingEntry = { promise: load };
       slot[key] = pendingEntry;
       cache.set(provider, slot);
@@ -856,7 +880,15 @@
     const kind = window.MeldexSystemStorage?.SystemStorageKind?.FOLDER_ASSOCIATIONS;
     if (!kind) throw new Error('フォルダ関連付けの管理データ契約が未初期化です');
     const readCache = _readFolderLinks._cache || (_readFolderLinks._cache = new WeakMap());
-    if (readCache && provider && typeof provider === 'object') readCache.delete(provider);
+    const scopeKey = provider && typeof provider === 'object'
+      ? `${provider._folderSnapshotGeneration ?? ''}\0${typeof provider.getVaultPath === 'function' ? (provider.getVaultPath() || '') : ''}`
+      : '';
+    const prevSlot = readCache && provider && typeof provider === 'object' ? readCache.get(provider) : null;
+    const preservedLegacyMissing = Boolean(prevSlot?.legacyMissing === true && prevSlot.scopeKey === scopeKey);
+    if (readCache && provider && typeof provider === 'object') {
+      if (preservedLegacyMissing) readCache.set(provider, { scopeKey, legacyMissing: true });
+      else readCache.delete(provider);
+    }
     let committed = null;
     let changed = false;
     await _writeManagementPayload(provider, kind, documentId, async (current) => {
@@ -889,11 +921,15 @@
         outliner_operations: committed.outliner_operations,
       };
     }, 5, writeSession);
+    const latestSlot = readCache && provider && typeof provider === 'object' ? readCache.get(provider) : null;
+    const keepLegacyMissing = preservedLegacyMissing || Boolean(latestSlot?.legacyMissing === true && latestSlot.scopeKey === scopeKey);
     if (readCache && provider && typeof provider === 'object') readCache.delete(provider);
-    if (changed && documentId === FOLDER_LINKS_DOCUMENT_ID) {
-      _writeFolderLinksStore(committed.links);
+    if (documentId === FOLDER_LINKS_DOCUMENT_ID && committed) {
+      if (changed) _writeFolderLinksStore(committed.links);
       if (readCache && provider && typeof provider === 'object') {
         readCache.set(provider, {
+          scopeKey,
+          ...(keepLegacyMissing ? { legacyMissing: true } : {}),
           managed: {
             at: Date.now(),
             links: committed.links.map(link => (link && typeof link === 'object' ? { ...link } : link)),
@@ -901,6 +937,8 @@
           },
         });
       }
+    } else if (keepLegacyMissing && readCache && provider && typeof provider === 'object') {
+      readCache.set(provider, { scopeKey, legacyMissing: true });
     }
     return committed;
   }
@@ -1208,12 +1246,34 @@
       if (remembered && remembered.signature === signature) return remembered.result;
     }
     let readFailed = false;
+    let noteTextRead = null;
     const missing = Symbol('classification-read-failed');
     const readEntryText = options?.readEntryText || ((entry, fallback) =>
-      _readBrowseText(provider, _joinPath(normalized, entry.name), entry.handle, fallback));
+      typeof _readBrowseText === 'function'
+        ? _readBrowseText(provider, _joinPath(normalized, entry.name), entry.handle, fallback)
+        : _readTextSafe(provider, _joinPath(normalized, entry.name), fallback));
     const readType = async entry => {
+      if (!options?.readEntryText && typeof _peekDocBrowseMetaForEntry === 'function') {
+        const cachedDoc = _peekDocBrowseMetaForEntry(entry.handle, entry.name);
+        if (cachedDoc) {
+          if (entry === note) noteTextRead = cachedDoc;
+          return cachedDoc.frontmatterType || (cachedDoc.hasPropertyTypes ? 'settings-db' : '');
+        }
+      }
       const content = await readEntryText(entry, missing);
-      if (content !== missing) return _extractFrontmatterType(content);
+      if (content !== missing) {
+        if (entry === note) noteTextRead = content;
+        if (typeof _rememberDocBrowseMetaFromText === 'function' && entry.handle?.providerId && entry.handle?.revision) {
+          _rememberDocBrowseMetaFromText(_joinPath(normalized, entry.name), entry.handle, content);
+        }
+        const fmType = _extractFrontmatterType(content);
+        if (fmType) return fmType;
+        if (entry === note && typeof _extractFrontmatter === 'function') {
+          const fmBlock = _extractFrontmatter(content);
+          if (fmBlock && /^\s*property_types\s*:/m.test(fmBlock)) return 'settings-db';
+        }
+        return '';
+      }
       readFailed = true;
       return '';
     };
@@ -1222,6 +1282,9 @@
         cache.delete(cacheKey);
         cache.set(cacheKey, { signature, result });
         if (cache.size > 4096) cache.delete(cache.keys().next().value);
+      }
+      if (!readFailed && typeof _rememberFolderBrowseMetaFromClassification === 'function') {
+        _rememberFolderBrowseMetaFromClassification(provider, normalized, result, note, noteTextRead);
       }
       return result;
     };
@@ -1332,6 +1395,657 @@
     return targetItem;
   }
 
+  // M-036: Dropbox の表示用タイトル・個別アイコン・ファイル/フォルダ種別の永続キャッシュ（メモリ + IndexedDB）。
+  // ファイルは providerId + revision をキーとするため、rev が同じ間はページ再読込後も通信0回で復元できる。
+  // フォルダはそれ自身を開いた時やシート走査・保存操作で判明した種別・タイトル・アイコンを記憶し、
+  // 親フォルダ /browse 時の子フォルダ覗き見（list_folder / <folder>.md ダウンロード）を0回にする。
+  const BROWSE_META_DB_NAME = 'meldex-cloud-browse-meta-v1';
+  const BROWSE_DOC_STORE = 'doc_meta';
+  const BROWSE_FOLDER_STORE = 'folder_meta';
+  const BROWSE_DOC_META_LIMIT = 16384;
+  const BROWSE_FOLDER_META_LIMIT = 4096;
+  const BROWSE_READ_FAILED = Symbol('browse-read-failed');
+  const _docBrowseMetaMem = new Map();
+  const _folderBrowseMetaByPath = new Map();
+  const _folderBrowseMetaById = new Map();
+  const _pendingDocMetaWrites = new Map();
+  const _pendingFolderMetaWrites = new Map();
+  const _pendingFolderMetaDeletes = new Set();
+  let _browseMetaDbPromise = null;
+  let _browseMetaFlushScheduled = false;
+  let _browseMetaLastAccountId = '';
+
+  function _openBrowseMetaDb() {
+    if (!globalThis.indexedDB) return Promise.resolve(null);
+    if (!_browseMetaDbPromise) {
+      _browseMetaDbPromise = new Promise(resolve => {
+        try {
+          const request = indexedDB.open(BROWSE_META_DB_NAME, 1);
+          request.onupgradeneeded = () => {
+            const db = request.result;
+            if (!db.objectStoreNames.contains(BROWSE_DOC_STORE)) {
+              db.createObjectStore(BROWSE_DOC_STORE, { keyPath: 'key' }).createIndex('touched', 'touched');
+            }
+            if (!db.objectStoreNames.contains(BROWSE_FOLDER_STORE)) {
+              db.createObjectStore(BROWSE_FOLDER_STORE, { keyPath: 'key' }).createIndex('touched', 'touched');
+            }
+          };
+          request.onsuccess = () => {
+            const db = request.result;
+            db.onversionchange = () => { db.close(); _browseMetaDbPromise = null; };
+            resolve(db);
+          };
+          request.onerror = request.onblocked = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      }).catch(() => null);
+    }
+    return _browseMetaDbPromise;
+  }
+
+  function _clearAllBrowseMetaCaches(clearPersistent = false) {
+    _docBrowseMetaMem.clear();
+    _folderBrowseMetaByPath.clear();
+    _folderBrowseMetaById.clear();
+    _pendingDocMetaWrites.clear();
+    _pendingFolderMetaWrites.clear();
+    _pendingFolderMetaDeletes.clear();
+    if (!clearPersistent || !globalThis.indexedDB) return;
+    void _openBrowseMetaDb().then(db => {
+      if (!db) return;
+      try {
+        const tx = db.transaction([BROWSE_DOC_STORE, BROWSE_FOLDER_STORE], 'readwrite');
+        tx.objectStore(BROWSE_DOC_STORE).clear();
+        tx.objectStore(BROWSE_FOLDER_STORE).clear();
+      } catch {}
+    });
+  }
+
+  window.addEventListener?.('meldex:dropbox-auth-session-changed', event => {
+    const nextAccount = String(event?.detail?.accountId || '');
+    if (event?.detail?.connected && _browseMetaLastAccountId && nextAccount === _browseMetaLastAccountId) return;
+    const accountChanged = !event?.detail?.connected || (!!_browseMetaLastAccountId && nextAccount !== _browseMetaLastAccountId);
+    _browseMetaLastAccountId = event?.detail?.connected ? nextAccount : '';
+    _clearAllBrowseMetaCaches(accountChanged);
+  });
+
+  function _browseDocExtKey(name) {
+    const lower = String(name || '').toLowerCase();
+    for (const suffix of ['.board.md', '.scriptnote.json', '.scenario.json', '.timer.json']) {
+      if (lower.endsWith(suffix)) return suffix;
+    }
+    return _splitNameAndExt(name).ext.toLowerCase();
+  }
+
+  function _browseDocNeedsContentRead(name) {
+    const ext = _browseDocExtKey(name);
+    return ext === '.md' || ext === '.board.md'
+      || ext === '.json' || ext === '.scriptnote.json' || ext === '.scenario.json'
+      || ext === '.mel-board' || ext === '.mel-sheet' || ext === '.mel-scenario' || ext === '.mel-form' || ext === '.mel-map';
+  }
+
+  function _optimisticBrowseDocType(name, allFiles) {
+    const ext = _browseDocExtKey(name);
+    if (ext === '.mel-form') return 'form-app';
+    if (ext === '.mel-map') return 'map';
+    if (ext === '.mel-board' || ext === '.board.md') return _phase1SurfaceType('board', 'file');
+    if (ext === '.mel-sheet') return _phase1SurfaceType('database', 'file');
+    if (ext === '.mel-scenario' || ext === '.scriptnote.json') return 'scriptnote';
+    if (ext === '.scenario.json') return 'scenario';
+    if (ext === '.md') return 'page';
+    if (ext === '.json') return allFiles ? 'unknown' : '';
+    return '';
+  }
+
+  function _docBrowseMetaKey(providerId, revision) {
+    const id = String(providerId || '').trim();
+    const rev = String(revision || '').trim();
+    return id && rev ? `${id}\0${rev}` : '';
+  }
+
+  function _currentBrowseMetaReadersMask() {
+    const hasTitle = Boolean(window.GBPathUtils?.displayTitle?.read);
+    const hasIcon = hasTitle && Boolean(window.MeldexFileIcons?.readFields);
+    return (hasTitle ? 1 : 0) | (hasIcon ? 2 : 0);
+  }
+
+  function _docBrowseMetaUsable(record, extKey) {
+    if (!record || typeof record !== 'object' || record.extKey !== extKey) return false;
+    const needed = _currentBrowseMetaReadersMask();
+    return (Number(record.readers || 0) & needed) === needed;
+  }
+
+  function _putDocBrowseMetaMem(key, record) {
+    if (!key || !record) return;
+    _docBrowseMetaMem.delete(key);
+    _docBrowseMetaMem.set(key, record);
+    while (_docBrowseMetaMem.size > BROWSE_DOC_META_LIMIT) {
+      _docBrowseMetaMem.delete(_docBrowseMetaMem.keys().next().value);
+    }
+  }
+
+  function _extractDocBrowseMetaFromText(relativePath, text) {
+    const name = _basename(relativePath);
+    const extKey = _browseDocExtKey(name);
+    const raw = String(text ?? '');
+    const fmBlock = (extKey === '.md' || extKey === '.board.md' || extKey === '.mel-board') ? _extractFrontmatter(raw) : '';
+    const frontmatterType = fmBlock ? _extractFrontmatterType(raw) : '';
+    const hasPropertyTypes = extKey === '.md' && !!fmBlock && /^\s*property_types\s*:/m.test(fmBlock);
+    let fileType = '';
+    if (extKey === '.mel-form') fileType = 'form-app';
+    else if (extKey === '.mel-map') fileType = 'map';
+    else if (extKey === '.mel-board' || extKey === '.board.md') fileType = _phase1SurfaceType('board', 'file');
+    else if (extKey === '.mel-sheet') fileType = _phase1SurfaceType('database', 'file');
+    else if (extKey === '.mel-scenario' || extKey === '.scriptnote.json') fileType = 'scriptnote';
+    else if (extKey === '.scenario.json') fileType = 'scenario';
+    else if (extKey === '.md') {
+      if (frontmatterType === 'board') fileType = _phase1SurfaceType('board', 'file');
+      else if (frontmatterType === 'chat') fileType = _phase1SurfaceType('chat', 'file');
+      else fileType = 'page';
+    } else if (extKey === '.json') {
+      let parsed = null;
+      try { parsed = JSON.parse(raw); } catch { parsed = null; }
+      if (parsed && typeof parsed === 'object') {
+        if (parsed.fileType === 'meldex-scriptnote') fileType = 'scriptnote';
+        else if (parsed.fileType === 'meldex-scenario' || parsed.type === 'scenario') fileType = 'scenario';
+        else if (parsed.type === 'meldex-timer') fileType = 'unsupported';
+        else if (!parsed.fileType && !parsed.type && Object.prototype.hasOwnProperty.call(parsed, 'title')) fileType = 'scenario';
+      }
+      if (!fileType) fileType = 'unknown';
+    }
+    const readers = _currentBrowseMetaReadersMask();
+    let title = '';
+    let displayIcon = '';
+    let metadataOnly = false;
+    if (['page', 'board', 'database', 'scenario', 'scriptnote', 'timer', 'calendar', 'form-app', 'map', 'chat'].includes(fileType)
+        && (readers & 1)) {
+      try {
+        title = window.GBPathUtils.displayTitle.read(raw, relativePath) || '';
+        if (readers & 2) {
+          const fields = window.MeldexFileIcons.readFields(raw, relativePath);
+          metadataOnly = fields?.file_icon_metadata_only === true;
+          displayIcon = fields?.display_icon || '';
+        }
+      } catch {}
+    }
+    return {
+      extKey,
+      fileType,
+      frontmatterType,
+      hasPropertyTypes,
+      title,
+      displayIcon,
+      metadataOnly,
+      readers,
+      touched: Date.now(),
+    };
+  }
+
+  function _scheduleBrowseMetaFlush() {
+    if (_browseMetaFlushScheduled || !globalThis.indexedDB) return;
+    if (!_pendingDocMetaWrites.size && !_pendingFolderMetaWrites.size && !_pendingFolderMetaDeletes.size) return;
+    _browseMetaFlushScheduled = true;
+    queueMicrotask(() => {
+      _browseMetaFlushScheduled = false;
+      void _flushBrowseMetaWrites();
+    });
+  }
+
+  async function _flushBrowseMetaWrites() {
+    if (!_pendingDocMetaWrites.size && !_pendingFolderMetaWrites.size && !_pendingFolderMetaDeletes.size) return;
+    const docWrites = [..._pendingDocMetaWrites.values()];
+    const folderWrites = [..._pendingFolderMetaWrites.values()];
+    const folderDeletes = [..._pendingFolderMetaDeletes.values()];
+    _pendingDocMetaWrites.clear();
+    _pendingFolderMetaWrites.clear();
+    _pendingFolderMetaDeletes.clear();
+    if (!globalThis.indexedDB) return;
+    const db = await _openBrowseMetaDb();
+    if (!db) return;
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction([BROWSE_DOC_STORE, BROWSE_FOLDER_STORE], 'readwrite');
+        const docStore = tx.objectStore(BROWSE_DOC_STORE);
+        const folderStore = tx.objectStore(BROWSE_FOLDER_STORE);
+        for (const row of docWrites) docStore.put(row);
+        for (const key of folderDeletes) folderStore.delete(key);
+        for (const row of folderWrites) folderStore.put(row);
+        if (docWrites.length) {
+          const countReq = docStore.count();
+          countReq.onsuccess = () => {
+            let excess = countReq.result - BROWSE_DOC_META_LIMIT;
+            if (excess <= 0) return;
+            const cur = docStore.index('touched').openKeyCursor();
+            cur.onsuccess = () => {
+              const row = cur.result;
+              if (!row || excess <= 0) return;
+              docStore.delete(row.primaryKey);
+              excess -= 1;
+              cur.continue();
+            };
+          };
+        }
+        if (folderWrites.length) {
+          const countReq = folderStore.count();
+          countReq.onsuccess = () => {
+            let excess = countReq.result - BROWSE_FOLDER_META_LIMIT * 2;
+            if (excess <= 0) return;
+            const cur = folderStore.index('touched').openKeyCursor();
+            cur.onsuccess = () => {
+              const row = cur.result;
+              if (!row || excess <= 0) return;
+              folderStore.delete(row.primaryKey);
+              excess -= 1;
+              cur.continue();
+            };
+          };
+        }
+        tx.oncomplete = () => resolve();
+        tx.onabort = tx.onerror = () => reject(tx.error);
+      });
+    } catch {}
+  }
+
+  function _rememberDocBrowseMeta(providerId, revision, extracted) {
+    const key = _docBrowseMetaKey(providerId, revision);
+    if (!key || !extracted) return null;
+    const record = { ...extracted, key, touched: Date.now() };
+    _putDocBrowseMetaMem(key, record);
+    if (globalThis.indexedDB) {
+      _pendingDocMetaWrites.set(key, record);
+      _scheduleBrowseMetaFlush();
+    }
+    return record;
+  }
+
+  function _rememberDocBrowseMetaFromText(relativePath, handleOrMeta, text) {
+    const providerId = handleOrMeta?.providerId || handleOrMeta?.id || '';
+    const revision = handleOrMeta?.revision || handleOrMeta?.rev || '';
+    if (!providerId || !revision || !_browseDocNeedsContentRead(_basename(relativePath))) return null;
+    return _rememberDocBrowseMeta(providerId, revision, _extractDocBrowseMetaFromText(relativePath, text));
+  }
+
+  function _peekDocBrowseMetaForEntry(handleOrMeta, fileName) {
+    const providerId = handleOrMeta?.providerId || handleOrMeta?.id || '';
+    const revision = handleOrMeta?.revision || handleOrMeta?.rev || '';
+    const key = _docBrowseMetaKey(providerId, revision);
+    if (!key) return null;
+    const extKey = _browseDocExtKey(fileName);
+    const mem = _docBrowseMetaMem.get(key);
+    return _docBrowseMetaUsable(mem, extKey) ? mem : null;
+  }
+
+  async function _getDocBrowseMeta(providerId, revision, extKey, { memoryOnly = false } = {}) {
+    const key = _docBrowseMetaKey(providerId, revision);
+    if (!key) return null;
+    const mem = _docBrowseMetaMem.get(key);
+    if (_docBrowseMetaUsable(mem, extKey)) {
+      _putDocBrowseMetaMem(key, mem);
+      return mem;
+    }
+    if (memoryOnly || !globalThis.indexedDB) return null;
+    const db = await _openBrowseMetaDb();
+    if (!db) return null;
+    try {
+      const loaded = await new Promise(resolve => {
+        const tx = db.transaction(BROWSE_DOC_STORE, 'readonly');
+        const req = tx.objectStore(BROWSE_DOC_STORE).get(key);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      });
+      if (_docBrowseMetaUsable(loaded, extKey)) {
+        _putDocBrowseMetaMem(key, loaded);
+        return loaded;
+      }
+    } catch {}
+    return null;
+  }
+
+  function _folderBrowseMetaPathKey(provider, relativePath) {
+    const normalized = _normalizeFolderPath(relativePath);
+    if (!normalized) return '';
+    if (typeof provider?._dropboxLocation === 'function') {
+      try {
+        const loc = provider._dropboxLocation(normalized);
+        if (loc?.path) {
+          return `p:${loc.namespaceKind || 'home'}:${String(loc.path).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()}`;
+        }
+      } catch {}
+    }
+    return '';
+  }
+
+  function _folderBrowseMetaIdKey(providerId) {
+    const id = String(providerId || '').trim();
+    return /^id:[A-Za-z0-9_-]+$/.test(id) ? `i:${id}` : '';
+  }
+
+  function _putFolderBrowseMetaMem(map, key, record) {
+    if (!key || !record) return;
+    map.delete(key);
+    map.set(key, record);
+    while (map.size > BROWSE_FOLDER_META_LIMIT) {
+      map.delete(map.keys().next().value);
+    }
+  }
+
+  function _lookupCachedFolderBrowseMeta(provider, relativePath, handle) {
+    const normalized = _normalizeFolderPath(relativePath);
+    if (!normalized) return null;
+    const folderName = _basename(normalized);
+    const handleId = String(handle?.providerId || provider?.knownIdForPath?.(normalized) || provider?._metaCache?.get?.(normalized)?.id || '');
+    const pathKey = _folderBrowseMetaPathKey(provider, normalized);
+    if (pathKey) {
+      const byPath = _folderBrowseMetaByPath.get(pathKey);
+      if (byPath) {
+        if (byPath.providerId && handleId && byPath.providerId !== handleId) {
+          _folderBrowseMetaByPath.delete(pathKey);
+          _pendingFolderMetaDeletes.add(pathKey);
+        } else {
+          _putFolderBrowseMetaMem(_folderBrowseMetaByPath, pathKey, byPath);
+          return byPath;
+        }
+      }
+    }
+    const idKey = _folderBrowseMetaIdKey(handleId);
+    if (idKey) {
+      const byId = _folderBrowseMetaById.get(idKey);
+      if (byId) {
+        _putFolderBrowseMetaMem(_folderBrowseMetaById, idKey, byId);
+        return byId.folderName === folderName
+          ? byId
+          : { ...byId, folderName, title: byId.title || '' };
+      }
+    }
+    return null;
+  }
+
+  async function _getFolderBrowseMeta(provider, relativePath, handle, { memoryOnly = false } = {}) {
+    const mem = _lookupCachedFolderBrowseMeta(provider, relativePath, handle);
+    if (mem || memoryOnly || !globalThis.indexedDB) return mem;
+    const normalized = _normalizeFolderPath(relativePath);
+    const handleId = String(handle?.providerId || provider?.knownIdForPath?.(normalized) || provider?._metaCache?.get?.(normalized)?.id || '');
+    const pathKey = _folderBrowseMetaPathKey(provider, normalized);
+    const idKey = _folderBrowseMetaIdKey(handleId);
+    if (!pathKey && !idKey) return null;
+    const db = await _openBrowseMetaDb();
+    if (!db) return null;
+    try {
+      await new Promise(resolve => {
+        const tx = db.transaction(BROWSE_FOLDER_STORE, 'readonly');
+        const store = tx.objectStore(BROWSE_FOLDER_STORE);
+        if (pathKey) {
+          const req = store.get(pathKey);
+          req.onsuccess = () => { if (req.result) _putFolderBrowseMetaMem(_folderBrowseMetaByPath, pathKey, req.result); };
+        }
+        if (idKey) {
+          const req = store.get(idKey);
+          req.onsuccess = () => { if (req.result) _putFolderBrowseMetaMem(_folderBrowseMetaById, idKey, req.result); };
+        }
+        tx.oncomplete = tx.onerror = tx.onabort = () => resolve();
+      });
+    } catch {}
+    return _lookupCachedFolderBrowseMeta(provider, relativePath, handle);
+  }
+
+  function _rememberFolderBrowseMeta(provider, relativePath, providerId, info) {
+    const normalized = _normalizeFolderPath(relativePath);
+    if (!normalized || !info || typeof provider?._dropboxLocation !== 'function') return null;
+    const folderName = _basename(normalized);
+    const resolvedId = String(providerId || provider?.knownIdForPath?.(normalized) || provider?._metaCache?.get?.(normalized)?.id || '');
+    const pathKey = _folderBrowseMetaPathKey(provider, normalized);
+    const idKey = _folderBrowseMetaIdKey(resolvedId);
+    if (!pathKey && !idKey) return null;
+    const existing = _lookupCachedFolderBrowseMeta(provider, normalized, resolvedId ? { providerId: resolvedId } : null);
+    const folderType = String(info.folderType || existing?.folderType || 'folder');
+    const title = info.partialTypeOnly ? String(existing?.title || '') : String(info.title || '');
+    const rawIcon = info.partialTypeOnly ? String(existing?.displayIcon || '') : String(info.displayIcon || '');
+    const displayIcon = folderType === 'folder' ? '' : rawIcon;
+    const base = {
+      folderName,
+      providerId: resolvedId || existing?.providerId || '',
+      folderType,
+      title,
+      displayIcon,
+      touched: Date.now(),
+    };
+    if (pathKey) {
+      const row = { ...base, key: pathKey };
+      _putFolderBrowseMetaMem(_folderBrowseMetaByPath, pathKey, row);
+      if (globalThis.indexedDB) {
+        _pendingFolderMetaDeletes.delete(pathKey);
+        _pendingFolderMetaWrites.set(pathKey, row);
+      }
+    }
+    if (idKey) {
+      const row = { ...base, key: idKey };
+      _putFolderBrowseMetaMem(_folderBrowseMetaById, idKey, row);
+      if (globalThis.indexedDB) {
+        _pendingFolderMetaDeletes.delete(idKey);
+        _pendingFolderMetaWrites.set(idKey, row);
+      }
+    }
+    _scheduleBrowseMetaFlush();
+    return base;
+  }
+
+  function _rememberFolderBrowseMetaFromClassification(provider, normalizedPath, folderType, noteEntry, noteSource) {
+    if (!normalizedPath || typeof provider?._dropboxLocation !== 'function') return;
+    if (!noteEntry) {
+      _rememberFolderBrowseMeta(provider, normalizedPath, '', {
+        folderType: folderType || 'folder',
+        title: '',
+        displayIcon: '',
+      });
+      return;
+    }
+    if (noteSource && typeof noteSource === 'object') {
+      _rememberFolderBrowseMeta(provider, normalizedPath, '', {
+        folderType: folderType || 'folder',
+        title: noteSource.title || '',
+        displayIcon: folderType === 'folder' ? '' : (noteSource.displayIcon || ''),
+      });
+      return;
+    }
+    if (typeof noteSource === 'string') {
+      const notePath = _joinPath(normalizedPath, noteEntry.name);
+      const title = window.GBPathUtils?.displayTitle?.read?.(noteSource, notePath) || '';
+      let displayIcon = '';
+      if (folderType !== 'folder' && window.MeldexFileIcons?.readFields) {
+        try { displayIcon = window.MeldexFileIcons.readFields(noteSource, notePath)?.display_icon || ''; } catch {}
+      }
+      _rememberFolderBrowseMeta(provider, normalizedPath, '', {
+        folderType: folderType || 'folder',
+        title,
+        displayIcon,
+      });
+      return;
+    }
+    _rememberFolderBrowseMeta(provider, normalizedPath, '', {
+      folderType: folderType || 'folder',
+      partialTypeOnly: true,
+    });
+  }
+
+  async function _warmBrowseMetaCache(provider, browsePath, entries) {
+    if (!globalThis.indexedDB || !Array.isArray(entries) || !entries.length) return;
+    const docKeys = [];
+    const folderKeys = [];
+    for (const entry of entries) {
+      const handle = entry?.handle;
+      if (!handle) continue;
+      if (handle.kind === 'directory') {
+        const rel = entry.path || _joinPath(browsePath, entry.name);
+        const pathKey = _folderBrowseMetaPathKey(provider, rel);
+        const idKey = _folderBrowseMetaIdKey(handle.providerId || provider?.knownIdForPath?.(rel) || '');
+        if (pathKey && !_folderBrowseMetaByPath.has(pathKey)) folderKeys.push([pathKey, 'path']);
+        if (idKey && !_folderBrowseMetaById.has(idKey)) folderKeys.push([idKey, 'id']);
+      } else if (handle.providerId && handle.revision && _browseDocNeedsContentRead(entry.name)) {
+        const key = _docBrowseMetaKey(handle.providerId, handle.revision);
+        if (key && !_docBrowseMetaUsable(_docBrowseMetaMem.get(key), _browseDocExtKey(entry.name))) {
+          docKeys.push(key);
+        }
+      }
+    }
+    if (!docKeys.length && !folderKeys.length) return;
+    const db = await _openBrowseMetaDb();
+    if (!db) return;
+    try {
+      const storeNames = [];
+      if (docKeys.length) storeNames.push(BROWSE_DOC_STORE);
+      if (folderKeys.length) storeNames.push(BROWSE_FOLDER_STORE);
+      await new Promise(resolve => {
+        const tx = db.transaction(storeNames, 'readonly');
+        if (docKeys.length) {
+          const docStore = tx.objectStore(BROWSE_DOC_STORE);
+          for (const key of docKeys) {
+            const req = docStore.get(key);
+            req.onsuccess = () => { if (req.result) _putDocBrowseMetaMem(key, req.result); };
+          }
+        }
+        if (folderKeys.length) {
+          const folderStore = tx.objectStore(BROWSE_FOLDER_STORE);
+          for (const [key, kind] of folderKeys) {
+            const req = folderStore.get(key);
+            req.onsuccess = () => {
+              if (!req.result) return;
+              if (kind === 'path') _putFolderBrowseMetaMem(_folderBrowseMetaByPath, key, req.result);
+              else _putFolderBrowseMetaMem(_folderBrowseMetaById, key, req.result);
+            };
+          }
+        }
+        tx.oncomplete = tx.onerror = tx.onabort = () => resolve();
+      });
+    } catch {}
+  }
+
+  function _hasUncachedBrowseDocs(entries, foldersOnly = false) {
+    if (foldersOnly || !Array.isArray(entries)) return false;
+    for (const entry of entries) {
+      const handle = entry?.handle;
+      if (!handle || handle.kind === 'directory') continue;
+      const name = entry.name || '';
+      if (!name || name.startsWith('.') || name.startsWith('_')) continue;
+      if (!_browseDocNeedsContentRead(name)) continue;
+      if (!_peekDocBrowseMetaForEntry(handle, name)) return true;
+    }
+    return false;
+  }
+
+  function _learnFolderBrowseMetaFromEntries(provider, browsePath, entries) {
+    const normalized = _normalizeFolderPath(browsePath);
+    if (!normalized || !Array.isArray(entries) || typeof provider?._dropboxLocation !== 'function') return;
+    if (_isExcludedWorkspacePath(normalized)) return;
+    const folderName = _basename(normalized);
+    if (!folderName) return;
+    const fileEntries = entries.filter(entry => entry?.handle?.kind === 'file');
+    const noteName = folderName + '.md';
+    const noteEntry = fileEntries.find(entry => entry.name === noteName);
+    const storeEntry = fileEntries.find(entry => entry.name === '_meldex_sheet.cloud.json' || entry.name === '_meldex_sheet.cloud.manifest.json');
+    const noteMeta = noteEntry ? _peekDocBrowseMetaForEntry(noteEntry.handle, noteEntry.name) : null;
+    if (noteEntry && !noteMeta) return;
+    let folderType = '';
+    if (noteMeta) {
+      if (noteMeta.frontmatterType === 'calendar-db') folderType = _phase1SurfaceType('calendar', 'directory');
+      else if (noteMeta.frontmatterType === 'settings-db' || noteMeta.hasPropertyTypes) folderType = _phase1SurfaceType('database', 'directory');
+    }
+    if (!folderType && storeEntry) {
+      folderType = _phase1SurfaceType('database', 'directory');
+    }
+    if (!folderType) {
+      const markdown = fileEntries.filter(entry => entry.name.endsWith('.md')
+        && !entry.name.startsWith('.') && !entry.name.startsWith('_') && entry.name !== noteName);
+      for (const md of markdown) {
+        const mdMeta = _peekDocBrowseMetaForEntry(md.handle, md.name);
+        if (!mdMeta) return;
+        if (mdMeta.frontmatterType === 'settings-entry') {
+          folderType = _phase1SurfaceType('database', 'directory');
+          break;
+        }
+        if (mdMeta.frontmatterType === 'calendar-event') {
+          folderType = _phase1SurfaceType('calendar', 'directory');
+          break;
+        }
+      }
+      if (!folderType) folderType = 'folder';
+    }
+    const title = noteMeta?.title || '';
+    const displayIcon = folderType === 'folder' ? '' : (noteMeta?.displayIcon || '');
+    _rememberFolderBrowseMeta(provider, normalized, '', { folderType, title, displayIcon });
+  }
+
+  function _recordSavedFileBrowseMeta(provider, filePath, content, writeMeta, etagOverride = '') {
+    const normalized = _normalizeFolderPath(filePath);
+    if (!normalized || typeof content !== 'string') return;
+    const providerId = String(writeMeta?.id || provider?.knownIdForPath?.(normalized) || provider?._metaCache?.get?.(normalized)?.id || '');
+    const revision = String(etagOverride || writeMeta?.rev || writeMeta?.revision || provider?._metaCache?.get?.(normalized)?.rev || '');
+    let extracted = null;
+    if (_browseDocNeedsContentRead(_basename(normalized))) {
+      extracted = _extractDocBrowseMetaFromText(normalized, content);
+      if (providerId && revision) _rememberDocBrowseMeta(providerId, revision, extracted);
+    }
+    const parentFolder = _dirname(normalized);
+    if (parentFolder && _basename(normalized) === _basename(parentFolder) + '.md' && typeof provider?._dropboxLocation === 'function') {
+      const meta = extracted || _extractDocBrowseMetaFromText(normalized, content);
+      const existing = _lookupCachedFolderBrowseMeta(provider, parentFolder, null);
+      let folderType = existing?.folderType || 'folder';
+      if (meta.frontmatterType === 'calendar-db') folderType = _phase1SurfaceType('calendar', 'directory');
+      else if (meta.frontmatterType === 'settings-db' || meta.hasPropertyTypes) folderType = _phase1SurfaceType('database', 'directory');
+      _rememberFolderBrowseMeta(provider, parentFolder, '', {
+        folderType,
+        title: meta.title || '',
+        displayIcon: folderType === 'folder' ? '' : (meta.displayIcon || ''),
+      });
+    }
+  }
+
+  function _relocateFolderBrowseMetaPaths(provider, mappings) {
+    if (!provider || typeof provider._dropboxLocation !== 'function' || !Array.isArray(mappings)) return;
+    for (const row of mappings) {
+      if (!row?.isFolder || !row.oldPath || !row.newPath || row.oldPath === row.newPath) continue;
+      const oldKey = _folderBrowseMetaPathKey(provider, row.oldPath);
+      const newKey = _folderBrowseMetaPathKey(provider, row.newPath);
+      const oldPrefix = oldKey ? oldKey + '/' : '';
+      for (const [key, value] of [..._folderBrowseMetaByPath.entries()]) {
+        if (key !== oldKey && (!oldPrefix || !key.startsWith(oldPrefix))) continue;
+        _folderBrowseMetaByPath.delete(key);
+        _pendingFolderMetaDeletes.add(key);
+        _pendingFolderMetaWrites.delete(key);
+        if (newKey) {
+          const mappedKey = key === oldKey ? newKey : (newKey + key.slice(oldKey.length));
+          const updated = {
+            ...value,
+            key: mappedKey,
+            folderName: key === oldKey ? _basename(row.newPath) : value.folderName,
+            touched: Date.now(),
+          };
+          _putFolderBrowseMetaMem(_folderBrowseMetaByPath, mappedKey, updated);
+          if (globalThis.indexedDB) {
+            _pendingFolderMetaDeletes.delete(mappedKey);
+            _pendingFolderMetaWrites.set(mappedKey, updated);
+          }
+        }
+      }
+    }
+    _scheduleBrowseMetaFlush();
+  }
+
+  function _removeFolderBrowseMetaPaths(provider, targetPath, isFolder) {
+    if (!provider || typeof provider._dropboxLocation !== 'function' || !isFolder || !targetPath) return;
+    const targetKey = _folderBrowseMetaPathKey(provider, targetPath);
+    if (!targetKey) return;
+    const prefix = targetKey + '/';
+    for (const key of [..._folderBrowseMetaByPath.keys()]) {
+      if (key === targetKey || key.startsWith(prefix)) {
+        _folderBrowseMetaByPath.delete(key);
+        _pendingFolderMetaDeletes.add(key);
+        _pendingFolderMetaWrites.delete(key);
+      }
+    }
+    _scheduleBrowseMetaFlush();
+  }
+
   async function _readBrowseText(provider, path, handle, fallback) {
     try {
       const row = provider.listedBrowseFile?.(path, handle);
@@ -1352,6 +2066,26 @@
     const sourceId = window.MeldexSourceFolderRegistry?.parseSourcePath?.(relativePath)?.sourceId || '';
     if (handle.kind === 'directory') {
       if (safeOptions.basicOnly) return null;
+      if (safeOptions.shallowDirectory) {
+        const cachedFolder = await _getFolderBrowseMeta(provider, relativePath, handle, {
+          memoryOnly: !!safeOptions.optimisticPreview,
+        });
+        const type = cachedFolder?.folderType || 'folder';
+        const folderItem = {
+          name: (window.GBPathUtils?.displayTitle && cachedFolder?.title) ? cachedFolder.title : name,
+          type,
+          path: _normalizeFolderPath(relativePath),
+          sourceId: sourceId || undefined,
+          file_id: _fnvFileId(_normalizeFolderPath(relativePath)),
+        };
+        if (handle.providerId) folderItem.provider_id = handle.providerId;
+        _applyDropboxBrowseAccessMeta(folderItem, provider, relativePath, handle);
+        if (window.GBPathUtils?.displayTitle) {
+          folderItem.display_icon = type === 'folder' ? '' : (cachedFolder?.displayIcon || '');
+        }
+        if (safeOptions.detail) folderItem.os_type = _fallbackOsTypeLabel(name, type, true);
+        return folderItem;
+      }
       let entries;
       const texts = new Map();
       const readEntryText = (entry, fallback) => {
@@ -1360,24 +2094,35 @@
         return texts.get(entry.name);
       };
       let type = 'folder';
+      let classifyFailed = false;
       if (safeOptions.classifyDirectories) {
         try {
           entries = await _listDirectoryEntries(provider, relativePath, undefined, provider.listedBrowseFile ? handle : undefined);
           type = await _classifyDirectoryType(provider, relativePath, { ...safeOptions, entries, readEntryText });
         } catch (error) {
           if (error?.name === 'AbortError') throw error;
+          classifyFailed = true;
         }
       }
       const folderItem = { name, type, path: _normalizeFolderPath(relativePath), sourceId: sourceId || undefined, file_id: _fnvFileId(_normalizeFolderPath(relativePath)) };
       if (handle.providerId) folderItem.provider_id = handle.providerId;
       _applyDropboxBrowseAccessMeta(folderItem, provider, relativePath, handle);
+      let learnedTitle = '';
+      let learnedIcon = '';
+      let noteReadFailed = false;
       if (window.GBPathUtils?.displayTitle) {
         try {
           const noteName = name + '.md';
           const note = entries?.find(entry => entry.name === noteName && entry.handle.kind === 'file');
           let text = '';
-          if (note) text = await readEntryText(note, '');
-          else if (!entries) {
+          if (note) {
+            const raw = await readEntryText(note, BROWSE_READ_FAILED);
+            if (raw === BROWSE_READ_FAILED) noteReadFailed = true;
+            else {
+              text = raw;
+              _rememberDocBrowseMetaFromText(_joinPath(relativePath, noteName), note.handle, raw);
+            }
+          } else if (!entries) {
             const path = _joinPath(relativePath, noteName);
             if (provider.listedBrowseFile) {
               // This optional title file may be absent. Ask Dropbox for the
@@ -1387,18 +2132,117 @@
             } else text = await provider.readText(path);
           }
           const title = window.GBPathUtils.displayTitle.read(text);
-          if (title) folderItem.name=title;
+          if (title) {
+            folderItem.name = title;
+            learnedTitle = title;
+          }
           // フォルダのアイコンは変更・表示しない（2026-12-05）。フォルダの形で保存するシート等は従来どおり。
-          folderItem.display_icon = type === 'folder' ? '' : (window.MeldexFileIcons?.readFields(text, name+'.md').display_icon || '');
+          learnedIcon = type === 'folder' ? '' : (window.MeldexFileIcons?.readFields(text, name + '.md').display_icon || '');
+          folderItem.display_icon = learnedIcon;
         } catch {}
+      }
+      if (entries && !classifyFailed && !noteReadFailed) {
+        _rememberFolderBrowseMeta(provider, relativePath, handle.providerId || '', {
+          folderType: type,
+          title: learnedTitle,
+          displayIcon: learnedIcon,
+        });
       }
       if (safeOptions.detail) folderItem.os_type = _fallbackOsTypeLabel(name, type, true);
       return folderItem;
     }
-    let textPromise;
-    const readText = () => textPromise ||= _readBrowseText(provider, relativePath, handle, '');
+
+    const canUseDocMetaCache = Boolean(handle?.providerId && handle?.revision && _browseDocNeedsContentRead(name));
+    if (canUseDocMetaCache) {
+      const extKey = _browseDocExtKey(name);
+      const cachedDoc = await _getDocBrowseMeta(handle.providerId, handle.revision, extKey, {
+        memoryOnly: !!(safeOptions.basicOnly || safeOptions.optimisticPreview),
+      });
+      if (cachedDoc) {
+        if (!cachedDoc.fileType) return null;
+        if (cachedDoc.metadataOnly && window.GBPathUtils?.displayTitle && window.MeldexFileIcons?.readFields) return null;
+        const item = {
+          name: _displayLabelForPath(relativePath, cachedDoc.fileType),
+          type: cachedDoc.fileType,
+          path: _normalizeFolderPath(relativePath),
+          sourceId: sourceId || undefined,
+          file_id: _fnvFileId(_normalizeFolderPath(relativePath)),
+        };
+        if (handle.providerId) item.provider_id = handle.providerId;
+        _applyDropboxBrowseAccessMeta(item, provider, relativePath, handle);
+        if (['page', 'board', 'database', 'scenario', 'scriptnote', 'timer', 'calendar', 'form-app', 'map', 'chat'].includes(cachedDoc.fileType)
+            && window.GBPathUtils?.displayTitle) {
+          if (cachedDoc.title) item.name = cachedDoc.title;
+          item.display_icon = cachedDoc.displayIcon || '';
+        }
+        if (safeOptions.allFiles && cachedDoc.fileType === 'unknown') {
+          item.ext = _splitNameAndExt(name).ext.toLowerCase();
+          item.name = name;
+        }
+        if (safeOptions.detail) {
+          const stats = handle.listedStats || (safeOptions.basicOnly || safeOptions.optimisticPreview ? null
+            : typeof provider.statPath === 'function' ? await provider.statPath(relativePath) : await _fileStats(handle));
+          if (stats) {
+            item.size = stats.size;
+            item.created = stats.created || stats.modified;
+            item.modified = stats.modified;
+            item._modifiedMs = stats.modifiedMs;
+          }
+          item.os_type = _fallbackOsTypeLabel(name, cachedDoc.fileType, false);
+        }
+        return item;
+      }
+      if (safeOptions.optimisticPreview) {
+        const optimisticType = _optimisticBrowseDocType(name, !!safeOptions.allFiles);
+        if (!optimisticType) return null;
+        const item = {
+          name: _displayLabelForPath(relativePath, optimisticType),
+          type: optimisticType,
+          path: _normalizeFolderPath(relativePath),
+          sourceId: sourceId || undefined,
+          file_id: _fnvFileId(_normalizeFolderPath(relativePath)),
+        };
+        if (handle.providerId) item.provider_id = handle.providerId;
+        _applyDropboxBrowseAccessMeta(item, provider, relativePath, handle);
+        if (safeOptions.allFiles && optimisticType === 'unknown') {
+          item.ext = _splitNameAndExt(name).ext.toLowerCase();
+          item.name = name;
+        }
+        if (safeOptions.detail) {
+          if (handle.listedStats) {
+            item.size = handle.listedStats.size;
+            item.created = handle.listedStats.created || handle.listedStats.modified;
+            item.modified = handle.listedStats.modified;
+            item._modifiedMs = handle.listedStats.modifiedMs;
+          }
+          item.os_type = _fallbackOsTypeLabel(name, optimisticType, false);
+        }
+        return item;
+      }
+    } else if (safeOptions.optimisticPreview && _browseDocNeedsContentRead(name)) {
+      const optimisticType = _optimisticBrowseDocType(name, !!safeOptions.allFiles);
+      if (!optimisticType) return null;
+      const item = {
+        name: _displayLabelForPath(relativePath, optimisticType),
+        type: optimisticType,
+        path: _normalizeFolderPath(relativePath),
+        sourceId: sourceId || undefined,
+        file_id: _fnvFileId(_normalizeFolderPath(relativePath)),
+      };
+      if (handle.providerId) item.provider_id = handle.providerId;
+      _applyDropboxBrowseAccessMeta(item, provider, relativePath, handle);
+      if (safeOptions.detail) item.os_type = _fallbackOsTypeLabel(name, optimisticType, false);
+      return item;
+    }
+
+    let rawTextPromise;
+    const readRaw = () => rawTextPromise ||= _readBrowseText(provider, relativePath, handle, BROWSE_READ_FAILED);
+    const readText = async () => {
+      const raw = await readRaw();
+      return raw === BROWSE_READ_FAILED ? '' : raw;
+    };
     const fileType = await _classifyFileType(provider, relativePath, {
-      forBrowse: true, allFiles: !!safeOptions.allFiles, basicOnly: !!safeOptions.basicOnly, readText,
+      forBrowse: true, allFiles: !!safeOptions.allFiles, basicOnly: !!(safeOptions.basicOnly || safeOptions.optimisticPreview), readText,
     });
     if (!fileType) return null;
     const item = {
@@ -1416,9 +2260,21 @@
         const title=window.GBPathUtils.displayTitle.read(text,relativePath);
         if (title) item.name=title;
         const fields = window.MeldexFileIcons?.readFields(text,relativePath);
-        if (fields?.file_icon_metadata_only === true) return null;
+        if (fields?.file_icon_metadata_only === true) {
+          if (canUseDocMetaCache && rawTextPromise) {
+            const raw = await rawTextPromise;
+            if (raw !== BROWSE_READ_FAILED) _rememberDocBrowseMeta(handle.providerId, handle.revision, _extractDocBrowseMetaFromText(relativePath, raw));
+          }
+          return null;
+        }
         item.display_icon = fields?.display_icon || '';
       } catch {}
+    }
+    if (canUseDocMetaCache && !safeOptions.basicOnly && !safeOptions.optimisticPreview) {
+      const raw = await readRaw();
+      if (raw !== BROWSE_READ_FAILED) {
+        _rememberDocBrowseMeta(handle.providerId, handle.revision, _extractDocBrowseMetaFromText(relativePath, raw));
+      }
     }
     if (safeOptions.allFiles && fileType === 'unknown') {
       item.ext = _splitNameAndExt(name).ext.toLowerCase();
@@ -1538,10 +2394,25 @@
     const rewritePath = path => _rewriteByPathMap(path, normalized);
     _rewriteLocalPaths(rewritePath);
     if (provider) {
-      await _updateFolderLinksManaged(provider, state => {
-        const links = _rewriteFolderLinkPaths(state.links, rewritePath);
-        return links === state.links ? state : { ...state, links };
-      });
+      _relocateFolderBrowseMetaPaths(provider, normalized);
+      const readCache = _readFolderLinks._cache;
+      const slot = readCache && typeof provider === 'object' ? readCache.get(provider) : null;
+      const scopeKey = typeof provider === 'object'
+        ? `${provider._folderSnapshotGeneration ?? ''}\0${typeof provider.getVaultPath === 'function' ? (provider.getVaultPath() || '') : ''}`
+        : '';
+      const knownEmptyManaged = Boolean(
+        slot?.managed
+        && (slot.scopeKey === undefined || slot.scopeKey === scopeKey)
+        && Date.now() - Number(slot.managed.at || 0) < 300000
+        && Array.isArray(slot.managed.links)
+        && slot.managed.links.length === 0
+      );
+      if (!knownEmptyManaged || _folderLinksStore().length > 0) {
+        await _updateFolderLinksManaged(provider, state => {
+          const links = _rewriteFolderLinkPaths(state.links, rewritePath);
+          return links === state.links ? state : { ...state, links };
+        });
+      }
     }
   }
 
@@ -1559,6 +2430,20 @@
     _removeStoredPathEntries(targetPath, isFolder);
     if (!provider) return;
     const normalizedTarget = _normalizeFolderPath(targetPath);
+    _removeFolderBrowseMetaPaths(provider, normalizedTarget, isFolder);
+    const readCache = _readFolderLinks._cache;
+    const slot = readCache && typeof provider === 'object' ? readCache.get(provider) : null;
+    const scopeKey = typeof provider === 'object'
+      ? `${provider._folderSnapshotGeneration ?? ''}\0${typeof provider.getVaultPath === 'function' ? (provider.getVaultPath() || '') : ''}`
+      : '';
+    const knownEmptyManaged = Boolean(
+      slot?.managed
+      && (slot.scopeKey === undefined || slot.scopeKey === scopeKey)
+      && Date.now() - Number(slot.managed.at || 0) < 300000
+      && Array.isArray(slot.managed.links)
+      && slot.managed.links.length === 0
+    );
+    if (knownEmptyManaged && _folderLinksStore().length === 0) return;
     await _updateFolderLinksManaged(provider, state => {
       // A recorded Dropbox object may have moved before its old name was
       // reused. Keep its association until the link itself is removed.
@@ -2544,6 +3429,15 @@
     _validateItemName,
     _pathExists,
     _uniqueUploadName,
+    _warmBrowseMetaCache,
+    _flushBrowseMetaWrites,
+    _hasUncachedBrowseDocs,
+    _learnFolderBrowseMetaFromEntries,
+    _recordSavedFileBrowseMeta,
+    _rememberFolderBrowseMeta,
+    _lookupCachedFolderBrowseMeta,
+    _peekDocBrowseMetaForEntry,
+    _rememberDocBrowseMetaFromText,
     _uniqueName,
     _moveConflictName,
     _writeBytes,

@@ -24,7 +24,15 @@
     }, delay);
   }
 
+  function isDropboxFastMoveActive() {
+    const provider = root.MeldexStorageAdapter?.getProvider?.();
+    return Boolean(provider && typeof provider._dropboxLocation === 'function');
+  }
+
   function enqueue() {
+    // M-036: Automatic background drain from enqueue() is disabled for Dropbox
+    // fast-move providers so stale prepared records never trigger 200+ downloads.
+    if (isDropboxFastMoveActive()) return;
     pendingHint = true;
     retryAvailable = true;
     scheduleDrain(250);
@@ -110,6 +118,9 @@
   }
 
   async function drainConnected() {
+    if (isDropboxFastMoveActive()) {
+      return { scanned: 0, completed: 0, blocked: 0 };
+    }
     if (!root.MeldexRuntimeAdapter?.isDropboxMode?.() || root.document?.hidden || root.navigator?.onLine === false) {
       return { scanned: 0, completed: 0, blocked: 0 };
     }
@@ -145,6 +156,7 @@
     retryAvailable = true;
     root.clearTimeout(nextTimer);
     nextTimer = 0;
+    if (isDropboxFastMoveActive()) return;
     const started = generation;
     void Promise.resolve(drainFlight).catch(root.console?.warn).then(() => {
       if (started === generation) return drainConnected();
@@ -152,11 +164,17 @@
   }
 
   root.MeldexCloudMoveAftercare = Object.freeze({ drain, drainConnected, enqueue });
-  root.addEventListener?.('load', () => { void drainConnected().catch(root.console?.warn); }, { once: true });
-  root.addEventListener?.('online', () => { void drainConnected().catch(root.console?.warn); });
+  root.addEventListener?.('load', () => {
+    if (!isDropboxFastMoveActive()) void drainConnected().catch(root.console?.warn);
+  }, { once: true });
+  root.addEventListener?.('online', () => {
+    if (!isDropboxFastMoveActive()) void drainConnected().catch(root.console?.warn);
+  });
   root.addEventListener?.('meldex:dropbox-auth-session-changed', restartOnSessionChange);
   root.addEventListener?.('meldex:workspaces-changed', restartOnWorkspaceChange);
   root.document?.addEventListener('visibilitychange', () => {
-    if (!root.document.hidden && (afterOperationId || pendingHint)) void drainConnected().catch(root.console?.warn);
+    if (!isDropboxFastMoveActive() && !root.document.hidden && (afterOperationId || pendingHint)) {
+      void drainConnected().catch(root.console?.warn);
+    }
   });
 })(window);

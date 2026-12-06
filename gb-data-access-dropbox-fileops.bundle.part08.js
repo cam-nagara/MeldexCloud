@@ -1,3 +1,47 @@
+          } catch (error) {
+            error.status = 422; error.code = 'invalid_map_document'; error.meldexCode = 'invalid_map_document';
+            throw error;
+          }
+        }
+        if (!body?._file_icon_write && window.MeldexFileIcons) {
+          fastCandidate = window.MeldexFileIcons.preserve(fastCandidate, fastView, filePath);
+        }
+        const titleHelper = window.GBPathUtils?.displayTitle;
+        const storedTitle = titleHelper?.read(fastView, filePath);
+        if (titleHelper && (body?.display_title || storedTitle)) {
+          fastCandidate = titleHelper.write(fastCandidate, body?.display_title || storedTitle, filePath);
+        }
+        await _assertNoBoardTypeDowngrade(provider, filePath, fastCandidate, fastView);
+        const fastIncomingFmt = window.MeldexDocumentIdentity?.formatForPath?.(filePath, fastCandidate);
+        if (fastIncomingFmt) {
+          const existingFmt = window.MeldexDocumentIdentity?.formatForPath?.(filePath, fastView);
+          const fmt = existingFmt === fastIncomingFmt ? fastIncomingFmt : null;
+          if (fmt) {
+            const existingDocId = String(window.MeldexDocumentIdentity?.readDocumentId?.(fastView, fmt) || '');
+            fastCandidate = window.MeldexDocumentIdentity.ensureDocumentIdForOverwrite(fastCandidate, fmt, existingDocId).text;
+          }
+        }
+        if (isNote) fastCandidate = _preserveNoteTextFormat(fastCandidate, fastCurrent);
+        if (canonical(fastCandidate) !== canonical(fastCurrent)) {
+          const fastHistory = await _prepareCloudFileEdit(
+            provider, filePath, fastCurrent, fastCandidate, _versionActor(url, body), expectedEtag, true,
+          );
+          evictFileRevContent();
+          let fastWriteMeta = null;
+          let fallbackToSnapshot = false;
+          try {
+            fastWriteMeta = await provider.uploadBytesConditional(
+              filePath, new TextEncoder().encode(fastCandidate), expectedEtag,
+            );
+          } catch (fastError) {
+            const isConflictOrMissing = fastError?.status === 409 || fastError?.code === 'etag_conflict'
+              || /conflict|not_found|path_lookup/i.test(fastError?.message || '');
+            if (isConflictOrMissing) {
+              await _abortCloudFileEdit(fastHistory);
+              fallbackToSnapshot = true;
+            } else {
+              const uncertain = fastError?.isTimeout || fastError?.name === 'AbortError' || Number(fastError?.status) >= 500
+                || (fastError?.name === 'TypeError' && /fetch|network|load/i.test(fastError.message || ''));
               if (!uncertain) await _abortCloudFileEdit(fastHistory);
               throw fastError;
             }
@@ -5,6 +49,8 @@
           if (!fallbackToSnapshot) {
             const etag = await _fileEtag(provider, filePath, null, fastWriteMeta);
             rememberSavedRevContent(etag, fastCandidate);
+            internals._recordSavedFileBrowseMeta?.(provider, filePath, fastCandidate, fastWriteMeta, etag);
+            await internals._flushBrowseMetaWrites?.();
             const historySyncPending = await _commitCloudFileEdit(fastHistory, etag);
             return {
               ok: true,
@@ -135,6 +181,8 @@
       }
       const etag = await _fileEtag(provider, filePath, null, writeMeta);
       rememberSavedRevContent(etag, content);
+      internals._recordSavedFileBrowseMeta?.(provider, filePath, content, writeMeta, etag);
+      await internals._flushBrowseMetaWrites?.();
       const historySyncPending = await _commitCloudFileEdit(history, etag);
       return {
         ok: true,
@@ -850,51 +898,3 @@
         const doc = window.MeldexMapDocument.create(shown(labelName));
         await createText(targetPath, titled(JSON.stringify(doc, null, 2), targetPath));
         return { ok: true, node: { type: 'map', label: shown(labelName), path: targetPath } };
-      }
-      if (type === 'board') {
-        const labelName = await _uniqueName(provider, parent, label, '.mel-board');
-        const targetPath = _joinPath(parent, labelName + '.mel-board');
-        let boardContent = '---\ntype: board\nschema_version: 1\n---\n';
-        boardContent = titled(boardContent, targetPath);
-        if (window.MeldexDocumentIdentity) boardContent = window.MeldexDocumentIdentity.ensureDocumentId(boardContent, 'board').text;
-        await createText(targetPath, boardContent);
-        return { ok: true, node: { type: _phase1SurfaceType('board', 'file'), label: shown(labelName), path: targetPath } };
-      }
-      if (type === 'calendar') {
-        const labelName = await _uniqueName(provider, parent, label, '');
-        const targetPath = _joinPath(parent, labelName);
-        await _directoryHandle(provider, targetPath, true);
-        await provider.writeText(_joinPath(targetPath, labelName + '.md'), `---\ntype: calendar-db\n---\n# ${labelName}\n\n`);
-        return { ok: true, node: { type: _phase1SurfaceType('calendar', 'directory'), label: shown(labelName), path: targetPath } };
-      }
-      throw new Error(`不正なタイプ: ${type}`);
-    }
-    if (pathname === '/outliner/rename' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      const oldPath = _normalizeFolderPath(body?.old_path || '');
-      _rejectProductionStructureMutation(oldPath, '名前変更');
-      if (window.MeldexProductionSchemaMigration?.isManagedEntryPath?.(oldPath)) {
-        throw new Error('制作管理の管理リスト名はシート上のトピック名から変更してください');
-      }
-      if (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(oldPath, provider)) {
-        throw Object.assign(new Error(`Dropboxの閲覧専用フォルダのため変更できません: ${oldPath}`), {
-          status: 403, httpStatus: 403, code: 'dropbox_read_only', meldexCode: 'dropbox_read_only',
-        });
-      }
-      const renameDropboxLock = typeof window.getItemDropboxLockInfo === 'function'
-        ? window.getItemDropboxLockInfo(oldPath, provider) : null;
-      if (renameDropboxLock?.dropbox_locked) {
-        const holder = renameDropboxLock.dropbox_lockholder ? `（ロック中: ${renameDropboxLock.dropbox_lockholder}）` : '';
-        throw Object.assign(new Error(`Dropbox上で他のユーザーがファイルをロックしているため変更できません${holder}: ${oldPath}`), {
-          status: 423, httpStatus: 423, code: 'dropbox_file_locked', meldexCode: 'dropbox_file_locked',
-          lockholder: renameDropboxLock.dropbox_lockholder,
-        });
-      }
-      const titleHelper = window.GBPathUtils?.displayTitle;
-      const source = await _resolveEntryHandle(provider, oldPath);
-      if (!source) throw new Error(`見つかりません: ${oldPath}`);
-      const scenarioRename = source.kind !== 'directory' && ['scenario', 'scriptnote', 'form-app'].includes(body?.type);
-      let titleSnapshot = null;
-      let cachedTitleSourceText = null;
-      // タイトル＝ファイル名（デスクトップ版の /api/outliner/rename と同じ規則）。
-      // 使えない文字は置き換えたファイル名にし、元の表記は表示タイトルに残す。

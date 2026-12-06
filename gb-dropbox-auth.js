@@ -24,7 +24,13 @@
   let _authChannel = null;
   let _accountRootInfo = null;
   const _readFolderCache = new Map();
+  const READ_FOLDER_CACHE_MAX_ENTRIES = 2048;
   const READ_FOLDER_PRESENT_STALE_MS = 10 * 60 * 1000;
+  function _touchReadFolderCache(key, entry) {
+    _readFolderCache.delete(key);
+    _readFolderCache.set(key, entry);
+    return entry;
+  }
   const _readFolderPending = new Map();
   let _readFolderGeneration = 0;
   let _rateLimitUntil = 0;
@@ -1185,7 +1191,7 @@
     const namespaceKind = _normalizeNamespaceKind(options?.namespaceKind);
     const key = await _readFolderKey(path, options);
     const cached = _readFolderCache.get(key);
-    if (!options?.freshMissingCheck && cached?.until > Date.now()) return cached.entries;
+    if (!options?.freshMissingCheck && cached?.until > Date.now()) return _touchReadFolderCache(key, cached).entries;
     const pendingKey = options?.directFolderRead ? JSON.stringify([...JSON.parse(key), 'direct']) : key;
     const pending = _readFolderPending.get(pendingKey);
     if (pending) return pending;
@@ -1217,7 +1223,10 @@
         payload = await apiRpc('files/list_folder/continue', { cursor: payload.cursor }, { namespaceKind });
       }
       if (generation === _readFolderGeneration && _readFolderPending.get(pendingKey) === promise && entries.size <= 4096) {
-        if (_readFolderCache.size >= 128) _readFolderCache.delete(_readFolderCache.keys().next().value);
+        _readFolderCache.delete(key);
+        while (_readFolderCache.size >= READ_FOLDER_CACHE_MAX_ENTRIES) {
+          _readFolderCache.delete(_readFolderCache.keys().next().value);
+        }
         _readFolderCache.set(key, { entries, until: Date.now() + 30000, at: Date.now() });
       }
       return entries;
@@ -1239,8 +1248,12 @@
       // みなす。30秒以上あけて操作するたびに、管理用フォルダの親をルートまで順に一覧し直す
       // 通信（最大5回）が走っていた。実際には消されていた場合も、続く本来の通信が
       // 「見つからない」を返すので結果は変わらない。「無い」という記憶は従来どおり30秒で捨てる。
-      const cached = _readFolderCache.get(await _readFolderKey(parent, options));
-      if (cached && Date.now() - cached.at < READ_FOLDER_PRESENT_STALE_MS && cached.entries.has(name)) return false;
+      const parentKey = await _readFolderKey(parent, options);
+      const cached = _readFolderCache.get(parentKey);
+      if (cached && Date.now() - cached.at < READ_FOLDER_PRESENT_STALE_MS && cached.entries.has(name)) {
+        _touchReadFolderCache(parentKey, cached);
+        return false;
+      }
     }
     const entries = await _readFolderEntries(parent, options);
     return !entries.has(name);

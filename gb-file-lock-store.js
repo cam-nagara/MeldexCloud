@@ -251,19 +251,30 @@
   }
 
   async function _readLegacyRawStoreData(provider, queueControl) {
+    const legacyKey = _legacyStoreCacheKey(provider);
+    if (_missingLegacyStoreKeys.has(legacyKey)) {
+      return { data: { entries: [] }, found: false, revision: null };
+    }
     const DropboxProvider = window.MeldexStorageAdapter?.DropboxStorageProvider;
     if (queueControl && DropboxProvider && provider instanceof DropboxProvider) {
       try {
         const meta = await provider.getMetadata(STORE_PATH, { skipMissingGuard: true, queueControl });
-        if (!meta) return { data: { entries: [] }, found: false, revision: null };
+        if (!meta) {
+          _missingLegacyStoreKeys.add(legacyKey);
+          return { data: { entries: [] }, found: false, revision: null };
+        }
         const text = await provider.readText(STORE_PATH, { skipMissingGuard: true, queueControl });
         return { data: JSON.parse(text), found: true, revision: null };
       } catch {
         return { data: { entries: [] }, found: false, revision: null, loadFailed: true };
       }
     }
-    const exists = await _pathExists(provider, STORE_PATH).catch(() => false);
-    if (!exists) return { data: { entries: [] }, found: false, revision: null };
+    let lookupFailed = false;
+    const exists = await _pathExists(provider, STORE_PATH).catch(() => { lookupFailed = true; return false; });
+    if (!exists) {
+      if (!lookupFailed) _missingLegacyStoreKeys.add(legacyKey);
+      return { data: { entries: [] }, found: false, revision: null };
+    }
     return { data: await _readJsonSafe(provider, STORE_PATH, { entries: [] }), found: true, revision: null };
   }
 
@@ -294,10 +305,22 @@
   // 署名検証失敗（owner-key-missing 等）や読取失敗（loadFailed）は絶対にキャッシュしない（fail-closed維持）。
   const _verifiedStoreCache = new Map();
   const _verifiedStoreInflight = new Map();
+  const _missingLegacyStoreKeys = new Set();
+  const _activeLockWatchers = new Set();
   const _providerCacheIds = new WeakMap();
   let _warmedProviders = new WeakMap();
   let _nextProviderCacheId = 1;
   let _lockStoreGeneration = 0;
+
+  function _legacyStoreCacheKey(provider) {
+    const vault = typeof provider?.getVaultPath === 'function' ? String(provider.getVaultPath() || '') : '';
+    const ns = String(window.MeldexDropboxAuth?.getVaultNamespaceKind?.() || '');
+    return `${_currentAccountId()}|${ns}|${vault || _providerCacheTag(provider)}|${STORE_PATH}`;
+  }
+
+  function _wakeLockWatchers() {
+    for (const wake of [..._activeLockWatchers]) wake();
+  }
 
   function _providerCacheTag(provider) {
     if (!provider || (typeof provider !== 'object' && typeof provider !== 'function')) return '0';
@@ -341,6 +364,7 @@
     if (scopeKey == null || scopeKey === '') {
       _verifiedStoreCache.clear();
       _verifiedStoreInflight.clear();
+      _wakeLockWatchers();
       return;
     }
     const target = String(scopeKey);
@@ -350,6 +374,7 @@
     for (const key of [..._verifiedStoreInflight.keys()]) {
       if (key.split('|')[1] === target) _verifiedStoreInflight.delete(key);
     }
+    _wakeLockWatchers();
   }
 
   function _rememberVerifiedStore(provider, scope, store) {
@@ -375,6 +400,7 @@
       verification: store.verification || { ok: true },
       verifiedAt: Date.now(),
     });
+    if (Array.isArray(store.entries) && store.entries.length > 0) _wakeLockWatchers();
   }
 
   function _peekVerifiedStore(provider, scope) {
@@ -466,18 +492,52 @@
     }
   }
 
+  function _isPersonalNonTeamLockScope(scope) {
+    if (!scope || scope.kind === 'shared' || scope.workspace || String(scope.scopeKey || '').startsWith('shared:')) {
+      return false;
+    }
+    const nsKind = scope.namespaceKind
+      || scope.adapter?.describe?.()?.namespace_kind
+      || scope.adapter?._namespaceKind
+      || (scope.isConnectedRootScope ? window.MeldexDropboxAuth?.getVaultNamespaceKind?.() : '')
+      || 'home';
+    return nsKind !== 'team_root';
+  }
+
+  function _shouldPollLockScope(provider, scope) {
+    if (!_isPersonalNonTeamLockScope(scope)) return true;
+    const cached = _peekVerifiedStore(provider, scope);
+    if (!cached) return true;
+    return !cached.missing && Array.isArray(cached.entries) && cached.entries.length > 0;
+  }
+
   function _watchDropboxLockScopes(provider, scopes, warmup) {
     const watched = scopes.filter(scope => typeof scope?.adapter?.listDocumentHeaders === 'function');
     if (!watched.length || typeof window.setTimeout !== 'function') return;
     const cursors = new Map();
+    let timerArmed = false;
     const active = () => _warmedProviders.get(provider) === warmup;
-    const schedule = () => { if (active()) window.setTimeout(poll, 30000); };
+    const schedule = () => {
+      if (!active()) {
+        _activeLockWatchers.delete(schedule);
+        return;
+      }
+      if (timerArmed || !watched.some(scope => _shouldPollLockScope(provider, scope))) return;
+      timerArmed = true;
+      window.setTimeout(poll, 30000);
+    };
+    _activeLockWatchers.add(schedule);
     async function poll() {
-      if (!active()) return;
+      timerArmed = false;
+      if (!active()) {
+        _activeLockWatchers.delete(schedule);
+        return;
+      }
       if (window.document?.hidden || window.navigator?.onLine === false) { schedule(); return; }
       let verifiedChange = false;
       for (const scope of watched) {
         if (!active()) return;
+        if (!_shouldPollLockScope(provider, scope)) continue;
         const key = scope.scopeKey;
         const cursor = cursors.get(key) || '';
         try {
@@ -1148,6 +1208,7 @@
   ]) {
     try {
       window.addEventListener?.(eventName, (event) => {
+        _missingLegacyStoreKeys.clear();
         invalidateCache(event?.detail?.scopeKey || '');
         _warmedProviders = new WeakMap();
       });

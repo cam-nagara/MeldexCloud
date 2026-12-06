@@ -1574,15 +1574,20 @@
     const normalized = _normalizeFolderPath(path);
     const content = _frontmatterText(frontmatter || {}, body || '');
     const snapshot = frontmatter?.[_frontmatterReadRevision];
+    let saved = null;
     if (typeof provider.uploadBytesConditional === 'function') {
       if (snapshot && (snapshot.provider !== provider || snapshot.path !== normalized)) {
         throw Object.assign(new Error('読込元と保存先が一致しません'), { status: 409, code: 'snapshot_target_mismatch' });
       }
-      return provider.uploadBytesConditional(normalized, new TextEncoder().encode(content), snapshot?.revision ?? null);
+      saved = await provider.uploadBytesConditional(normalized, new TextEncoder().encode(content), snapshot?.revision ?? null);
     } else {
       if (snapshot) throw Object.assign(new Error('条件付き保存を利用できません'), { status: 503, code: 'strict_cas_unavailable' });
       await provider.writeText(normalized, content);
     }
+    if (typeof internals !== 'undefined' && typeof internals?._recordSavedFileBrowseMeta === 'function') {
+      internals._recordSavedFileBrowseMeta(provider, normalized, content, saved);
+    }
+    return saved;
   }
 
   async function _requireUnlocked(provider, path, options) {
@@ -1738,8 +1743,17 @@
   async function _databaseKind(provider, folderPath, knownNote) {
     if (knownNote) {
       const type = String(knownNote.frontmatter?.type || '');
-      if (type === 'calendar-db') return 'calendar-db';
-      if (type === 'settings-db') return 'settings-db';
+      if (type === 'calendar-db' || type === 'settings-db') {
+        if (typeof internals !== 'undefined' && typeof internals?._rememberFolderBrowseMeta === 'function') {
+          const surfaceType = type === 'calendar-db' ? 'calendar' : 'database';
+          internals._rememberFolderBrowseMeta(provider, folderPath, '', {
+            folderType: surfaceType,
+            title: typeof knownNote.frontmatter?.display_title === 'string' ? knownNote.frontmatter.display_title : '',
+            displayIcon: typeof knownNote.frontmatter?.display_icon === 'string' ? knownNote.frontmatter.display_icon : '',
+          });
+        }
+        return type;
+      }
     }
     const normalized = _normalizeFolderPath(folderPath);
     const folderName = _basename(normalized);
@@ -1755,8 +1769,29 @@
     const markdown = files.filter(entry => entry.name.endsWith('.md') && !entry.name.startsWith('_'));
     const store = files.find(entry => entry.name === SHEET_CLOUD_STORE_FILE || entry.name === SHEET_CLOUD_MANIFEST_FILE);
     const relevant = store ? [...markdown, store] : markdown;
+    const hasInternals = typeof internals !== 'undefined' && internals;
+    const rememberBrowseFolder = (kindVal, noteFrontmatter = null) => {
+      if (!hasInternals || typeof internals._rememberFolderBrowseMeta !== 'function') return;
+      const folderType = kindVal === 'calendar-db' ? 'calendar' : (kindVal === 'settings-db' ? 'database' : 'folder');
+      if (noteFrontmatter && typeof noteFrontmatter === 'object') {
+        internals._rememberFolderBrowseMeta(provider, normalized, '', {
+          folderType,
+          title: typeof noteFrontmatter.display_title === 'string' ? noteFrontmatter.display_title : '',
+          displayIcon: folderType === 'folder' ? '' : (typeof noteFrontmatter.display_icon === 'string' ? noteFrontmatter.display_icon : ''),
+        });
+      } else {
+        internals._rememberFolderBrowseMeta(provider, normalized, '', {
+          folderType,
+          partialTypeOnly: Boolean(folderName && files.some(entry => entry.name === folderName + '.md')),
+        });
+      }
+    };
+    if (!relevant.length) {
+      rememberBrowseFolder('');
+      return '';
+    }
     const canCache = Boolean(provider && (provider._dropboxLocation || provider.kind)
-      && relevant.length <= 256 && relevant.every(entry => entry.handle?.revision));
+      && relevant.length <= 2048 && relevant.every(entry => entry.handle?.revision));
     const key = canCache
       ? JSON.stringify([provider._mediaScope || '', provider._dropboxLocation?.(normalized) || normalized])
       : '';
@@ -1767,30 +1802,69 @@
       const remembered = _databaseKindByListing.get(key);
       if (remembered && remembered.signature === signature) return remembered.kind;
     }
+    if (hasInternals && typeof provider?._dropboxLocation === 'function' && typeof internals._warmBrowseMetaCache === 'function') {
+      await internals._warmBrowseMetaCache(provider, normalized, entries);
+    }
     let readFailed = false;
+    let resolvedNoteFm = knownNote?.frontmatter || null;
     const remember = kind => {
       if (canCache && key && !readFailed) {
         _databaseKindByListing.delete(key);
         _databaseKindByListing.set(key, { signature, kind });
         if (_databaseKindByListing.size > 5000) _databaseKindByListing.delete(_databaseKindByListing.keys().next().value);
       }
+      if (!readFailed) rememberBrowseFolder(kind, resolvedNoteFm);
       return kind;
     };
-    if (!knownNote && folderName && files.some(entry => entry.name === folderName + '.md')) {
-      const note = await _folderFrontmatter(provider, normalized);
-      if (!note.path) readFailed = true;
-      const type = String(note.frontmatter?.type || '');
-      if (type === 'calendar-db' || type === 'settings-db') return remember(type);
+    const noteEntry = !knownNote && folderName ? files.find(entry => entry.name === folderName + '.md') : null;
+    if (noteEntry) {
+      const cachedNote = hasInternals && typeof internals._peekDocBrowseMetaForEntry === 'function'
+        ? internals._peekDocBrowseMetaForEntry(noteEntry.handle, noteEntry.name)
+        : null;
+      if (cachedNote) {
+        resolvedNoteFm = { display_title: cachedNote.title || '', display_icon: cachedNote.displayIcon || '' };
+        if (cachedNote.frontmatterType === 'calendar-db') return remember('calendar-db');
+        if (cachedNote.frontmatterType === 'settings-db' || cachedNote.hasPropertyTypes) return remember('settings-db');
+      } else {
+        const note = await _folderFrontmatter(provider, normalized);
+        if (!note.path) readFailed = true;
+        else resolvedNoteFm = note.frontmatter || null;
+        const type = String(note.frontmatter?.type || '');
+        if (type === 'calendar-db' || type === 'settings-db') return remember(type);
+        if (note.frontmatter?.property_types && typeof note.frontmatter.property_types === 'object') return remember('settings-db');
+      }
     }
     if (store) {
       return remember('settings-db');
     }
-    for (const entry of markdown) {
-      if (entry.name === folderName + '.md') continue;
-      const parsed = await _readFrontmatterFile(provider, _joinPath(normalized, entry.name), { optionalFile: true });
-      if (!parsed) { readFailed = true; continue; }
-      if (parsed.frontmatter?.type === 'settings-entry') return remember('settings-db');
-      if (parsed.frontmatter?.type === 'calendar-event') return remember('calendar-db');
+    const entryMarkdown = markdown.filter(entry => entry.name !== folderName + '.md');
+    for (let offset = 0; offset < entryMarkdown.length; offset += 6) {
+      const batch = entryMarkdown.slice(offset, offset + 6);
+      const types = await Promise.all(batch.map(async entry => {
+        if (hasInternals && typeof internals._peekDocBrowseMetaForEntry === 'function') {
+          const cachedDoc = internals._peekDocBrowseMetaForEntry(entry.handle, entry.name);
+          if (cachedDoc) return cachedDoc.frontmatterType || '';
+        }
+        const entryPath = _joinPath(normalized, entry.name);
+        if (typeof provider?.readBytesSnapshot === 'function' && entry.handle?.providerId && entry.handle?.revision) {
+          try {
+            const snap = await provider.readBytesSnapshot(entryPath, { skipMissingGuard: true });
+            const rawText = new TextDecoder('utf-8').decode(snap.bytes).replace(/^\uFEFF/, '');
+            if (hasInternals && typeof internals._rememberDocBrowseMetaFromText === 'function') {
+              internals._rememberDocBrowseMetaFromText(entryPath, { providerId: entry.handle.providerId, revision: snap.revision || entry.handle.revision }, rawText);
+            }
+            return _extractFrontmatterType(rawText);
+          } catch {
+            readFailed = true;
+            return '';
+          }
+        }
+        const parsed = await _readFrontmatterFile(provider, entryPath, { optionalFile: true });
+        if (!parsed) { readFailed = true; return ''; }
+        return String(parsed.frontmatter?.type || '');
+      }));
+      if (types.includes('settings-entry')) return remember('settings-db');
+      if (types.includes('calendar-event')) return remember('calendar-db');
     }
     return remember('');
   }
@@ -1812,16 +1886,32 @@
     const markdown = files.filter(file => file.name.endsWith('.md') && !file.name.startsWith('_'));
     const store = files.find(file => file.name === SHEET_CLOUD_STORE_FILE || file.name === SHEET_CLOUD_MANIFEST_FILE);
     const relevant = store ? [...markdown, store] : markdown;
-    const canCache = relevant.length <= 256 && relevant.every(file => file.revision);
+    const canCache = relevant.length <= 2048 && relevant.every(file => file.revision);
     const signature = canCache ? relevant.map(file => [file.name, file.providerId || '', file.revision].join('\u0000')).sort().join('\u0001') : '';
     const key = JSON.stringify([provider._mediaScope || '', provider._dropboxLocation?.(folder) || folder]);
     const known = canCache && _databaseKindByListing.get(key);
     if (known && known.signature === signature) return known.kind;
     let readFailed = false;
+    let noteMeta = null;
     const typeOf = async file => {
+      if (typeof internals?._peekDocBrowseMetaForEntry === 'function') {
+        const cached = internals._peekDocBrowseMetaForEntry(file, file.name);
+        if (cached) {
+          if (file.name === _basename(folder) + '.md') noteMeta = cached;
+          return cached.frontmatterType || (file.name === _basename(folder) + '.md' && cached.hasPropertyTypes ? 'settings-db' : '');
+        }
+      }
       try {
         const read = await provider.readBytesSnapshot(file.path, { skipMissingGuard: true, listedRow: file });
-        return _extractFrontmatterType(new TextDecoder('utf-8').decode(read.bytes).replace(/^﻿/, ''));
+        const text = new TextDecoder('utf-8').decode(read.bytes).replace(/^﻿/, '');
+        const remembered = typeof internals?._rememberDocBrowseMetaFromText === 'function'
+          ? internals._rememberDocBrowseMetaFromText(file.path, file, text)
+          : null;
+        if (file.name === _basename(folder) + '.md') noteMeta = remembered || text;
+        const fmType = _extractFrontmatterType(text);
+        if (fmType) return fmType;
+        if (file.name === _basename(folder) + '.md' && remembered?.hasPropertyTypes) return 'settings-db';
+        return '';
       } catch { readFailed = true; return ''; }
     };
     let kind = '';
@@ -1840,6 +1930,19 @@
       _databaseKindByListing.delete(key);
       _databaseKindByListing.set(key, { signature, kind });
       if (_databaseKindByListing.size > 5000) _databaseKindByListing.delete(_databaseKindByListing.keys().next().value);
+    }
+    if (!readFailed && typeof internals?._rememberFolderBrowseMeta === 'function') {
+      const folderType = kind === 'calendar-db' ? 'calendar' : (kind === 'settings-db' ? 'database' : 'folder');
+      const title = noteMeta && typeof noteMeta === 'object' ? (noteMeta.title || '')
+        : (typeof noteMeta === 'string' && window.GBPathUtils?.displayTitle ? (window.GBPathUtils.displayTitle.read(noteMeta, note?.path) || '') : '');
+      let displayIcon = '';
+      if (folderType !== 'folder') {
+        if (noteMeta && typeof noteMeta === 'object') displayIcon = noteMeta.displayIcon || '';
+        else if (typeof noteMeta === 'string' && window.MeldexFileIcons?.readFields) {
+          try { displayIcon = window.MeldexFileIcons.readFields(noteMeta, note?.path)?.display_icon || ''; } catch {}
+        }
+      }
+      internals._rememberFolderBrowseMeta(provider, folder, '', { folderType, title, displayIcon });
     }
     return kind;
   }
@@ -1876,6 +1979,7 @@
       }
     };
     await Promise.all(Array.from({ length: Math.min(6, list.length) }, worker));
+    await internals?._flushBrowseMetaWrites?.();
     const collator = new Intl.Collator('ja', { sensitivity: 'base' });
     return list
       .filter(folder => kinds.get(folder))

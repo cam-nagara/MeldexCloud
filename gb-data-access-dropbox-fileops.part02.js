@@ -3,11 +3,24 @@
       const foldersOnly = _boolParam(url.searchParams.get('folders_only'));
       const formHierarchy = _boolParam(url.searchParams.get('form_hierarchy'));
       const treePreview = _boolParam(url.searchParams.get('tree_preview'));
+      const isDropbox = typeof provider?._dropboxLocation === 'function';
       const folders = [];
       const files = [];
       let preview = typeof onBrowsePreview === 'function' ? onBrowsePreview : null;
-      const buildItem = (entry, basicOnly = false) => _buildBrowseItem(provider, entry.path || _joinPath(browsePath, entry.name),
-        entry.handle, { allFiles, detail, signal, classifyDirectories: allFiles || detail, basicOnly });
+      const buildItem = (entry, basicOnly = false, optimisticPreview = false) => _buildBrowseItem(
+        provider,
+        entry.path || _joinPath(browsePath, entry.name),
+        entry.handle,
+        {
+          allFiles,
+          detail,
+          signal,
+          classifyDirectories: allFiles || detail,
+          shallowDirectory: isDropbox,
+          basicOnly,
+          optimisticPreview,
+        },
+      );
       const publishPreview = items => {
         if (!preview || signal?.aborted) return;
         const ready = items.filter(item => item && (!foldersOnly || _isBrowseContainerItem(item))
@@ -45,7 +58,23 @@
         preview = null;
         throw error;
       }
-      if (treePreview) publishTreePreview(entries);
+      if (isDropbox && entries.length) {
+        await internals._warmBrowseMetaCache?.(provider, browsePath, entries);
+      }
+      if (treePreview) {
+        publishTreePreview(entries);
+      } else if (isDropbox && preview && internals._hasUncachedBrowseDocs?.(entries, foldersOnly)) {
+        const previewFolders = [];
+        const previewFiles = [];
+        for (const entry of entries) {
+          if (foldersOnly && entry.handle?.kind !== 'directory') continue;
+          const item = await buildItem(entry, false, true);
+          if (!item) continue;
+          if (_isBrowseContainerItem(item)) previewFolders.push(item);
+          else if (!foldersOnly) previewFiles.push(item);
+        }
+        publishPreview(_sortBrowseItems(previewFolders, sort, order).concat(_sortBrowseItems(previewFiles, sort, order)));
+      }
       // Keep six reads available, even when one item needs a slow child listing.
       // The finishing order never changes the sorted result.
       const built = new Array(entries.length);
@@ -55,7 +84,12 @@
         while (next < entries.length) {
           signal?.throwIfAborted();
           const index = next++;
-          const item = await buildItem(entries[index]);
+          const targetEntry = entries[index];
+          if (isDropbox && foldersOnly && targetEntry?.handle?.kind !== 'directory') {
+            built[index] = null;
+            continue;
+          }
+          const item = await buildItem(targetEntry);
           signal?.throwIfAborted();
           built[index] = item;
           if (++ready === 6 && ready < entries.length) publishPreview(built.filter(Boolean));
@@ -66,6 +100,10 @@
         _cloudFolderLinksInFolder(provider, browsePath),
       ]);
       preview = null;
+      if (isDropbox) {
+        if (!foldersOnly) internals._learnFolderBrowseMetaFromEntries?.(provider, browsePath, entries);
+        await internals._flushBrowseMetaWrites?.();
+      }
       for (const item of built) {
         if (!item) continue;
         if (_isBrowseContainerItem(item)) folders.push(item);
@@ -78,7 +116,13 @@
         if (!linked.resolved || existing.has(linked.path)) continue;
         const entry = await _resolveEntryHandle(provider, linked.path);
         if (!entry) continue;
-        const item = await _buildBrowseItem(provider, linked.path, entry.handle, { allFiles, detail, signal, classifyDirectories: allFiles || detail });
+        const item = await _buildBrowseItem(provider, linked.path, entry.handle, {
+          allFiles,
+          detail,
+          signal,
+          classifyDirectories: allFiles || detail,
+          shallowDirectory: isDropbox,
+        });
         if (!item) continue;
         if (_isBrowseContainerItem(item)) {
           items.push({ ...item, linked: true, exists: true, file_id: linked.file_id, link_folder_path: linked.folder_path || browsePath });
@@ -364,6 +408,8 @@
           if (!fallbackToSnapshot) {
             const etag = await _fileEtag(provider, filePath, null, fastWriteMeta);
             rememberSavedRevContent(etag, fastCandidate);
+            internals._recordSavedFileBrowseMeta?.(provider, filePath, fastCandidate, fastWriteMeta, etag);
+            await internals._flushBrowseMetaWrites?.();
             const historySyncPending = await _commitCloudFileEdit(fastHistory, etag);
             return {
               ok: true,
@@ -494,6 +540,8 @@
       }
       const etag = await _fileEtag(provider, filePath, null, writeMeta);
       rememberSavedRevContent(etag, content);
+      internals._recordSavedFileBrowseMeta?.(provider, filePath, content, writeMeta, etag);
+      await internals._flushBrowseMetaWrites?.();
       const historySyncPending = await _commitCloudFileEdit(history, etag);
       return {
         ok: true,

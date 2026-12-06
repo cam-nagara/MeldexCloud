@@ -13,4 +13,5 @@ __loadSplitScript('gb-data-access-dropbox-fileops.bundle.js', [
   'gb-data-access-dropbox-fileops.bundle.part10.js',
   'gb-data-access-dropbox-fileops.bundle.part11.js',
   'gb-data-access-dropbox-fileops.bundle.part12.js',
+  'gb-data-access-dropbox-fileops.bundle.part13.js',
 ]);

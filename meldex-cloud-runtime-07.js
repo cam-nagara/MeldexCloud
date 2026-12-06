@@ -21357,9 +21357,21 @@
   const RECENT = 'meldex-recent';
   const namespaces = ['home', 'team_root'];
   const EMPTY = { favorites: [], recent: [] };
+  const REMOTE_POLL_INTERVAL_MS = 300000;
+  const FOCUS_CHECK_MIN_INTERVAL_MS = 60000;
   let timer;
   let pending;
   let sessionGeneration = 0;
+  let lastRemoteCheckAt = 0;
+  let lastSyncedLocalSnapshot = null;
+
+  const rawLocalSnapshot = () => {
+    try {
+      return (localStorage.getItem(FAVORITES) || '') + '\n' + (localStorage.getItem(RECENT) || '');
+    } catch {
+      return '';
+    }
+  };
 
   const serialize = value => JSON.stringify(value);
   const same = (a, b) => serialize(a) === serialize(b);
@@ -21557,6 +21569,7 @@
     if (typeof global.apiFetch !== 'function' || global._gbSingleWindow) return;
     const generation = sessionGeneration;
     for (let attempt = 0; attempt < 3; attempt++) {
+      lastRemoteCheckAt = Date.now();
       const response = await global.apiFetch(ENDPOINT, requestOptions);
       if (generation !== sessionGeneration || !response?.available || !response.scopeId) return;
       const mapping = pathMapping(response);
@@ -21603,8 +21616,32 @@
       }
       const applied = apply(model, current, mapping);
       localStorage.setItem(STATE, serialize({ scope, model: applied.model, paths: knownPaths(applied) }));
+      lastSyncedLocalSnapshot = rawLocalSnapshot();
+      lastRemoteCheckAt = Date.now();
       return;
     }
+  }
+
+  function hasLocalChangesSinceLastSync() {
+    const currentRaw = rawLocalSnapshot();
+    if (lastSyncedLocalSnapshot !== null && currentRaw === lastSyncedLocalSnapshot) return false;
+    const saved = read(STATE, null);
+    if (!saved || !saved.model) return true;
+    if (global.MeldexRuntimeAdapter?.isDropboxMode?.()) {
+      const mapping = pathMapping({});
+      if (!mapping) return false;
+      if (typeof saved.scope === 'string' && !saved.scope.endsWith('|' + mapping.context)) return true;
+      const local = capture(mapping);
+      const base = {
+        favorites: validateRows(saved.model.favorites, true, mapping.canonical),
+        recent: validateRows(saved.model.recent, false, mapping.canonical),
+      };
+      if (same(local.model, base)) {
+        lastSyncedLocalSnapshot = currentRaw;
+        return false;
+      }
+    }
+    return true;
   }
 
   function syncNow() {
@@ -21617,14 +21654,38 @@
     timer = setTimeout(() => { void syncNow(); }, 800);
   }
 
+  function scheduleIfLocalChanged() {
+    if (hasLocalChangesSinceLastSync()) schedule();
+  }
+
+  function scheduleOnFocusOrVisibility() {
+    if (hasLocalChangesSinceLastSync()) {
+      schedule();
+      return;
+    }
+    const minInterval = global.MeldexRuntimeAdapter?.isDropboxMode?.() === false ? 0 : FOCUS_CHECK_MIN_INTERVAL_MS;
+    if (Date.now() - lastRemoteCheckAt >= minInterval) {
+      schedule();
+    }
+  }
+
   global.MeldexFolderNavigationSync = { syncNow, schedule };
-  global.addEventListener('focus', schedule);
+  global.addEventListener('focus', scheduleOnFocusOrVisibility);
   document.addEventListener('DOMContentLoaded', schedule, { once: true });
-  global.addEventListener('online', schedule);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(); });
-  global.addEventListener('meldex:outliner-rendered', schedule);
-  global.addEventListener('meldex:dropbox-auth-session-changed', () => { sessionGeneration++; schedule(); });
-  setInterval(() => { if (!document.hidden) void syncNow(); }, 30000);
+  global.addEventListener('online', scheduleOnFocusOrVisibility);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleOnFocusOrVisibility(); });
+  global.addEventListener('meldex:outliner-rendered', scheduleIfLocalChanged);
+  global.addEventListener('meldex:dropbox-auth-session-changed', () => {
+    sessionGeneration++;
+    lastSyncedLocalSnapshot = null;
+    lastRemoteCheckAt = 0;
+    schedule();
+  });
+  setInterval(() => {
+    if (!document.hidden && (hasLocalChangesSinceLastSync() || Date.now() - lastRemoteCheckAt >= REMOTE_POLL_INTERVAL_MS)) {
+      void syncNow();
+    }
+  }, REMOTE_POLL_INTERVAL_MS);
 })(window);
 
 ;

@@ -1050,6 +1050,130 @@
       return this._cloneListEntries(cached.entries);
     }
 
+    _hasListedChild(folderRelPath, childName) {
+      const normalized = _normalizeRelativePath(folderRelPath);
+      const needle = String(childName || '').toLowerCase();
+      const direct = this._cachedListEntries(normalized);
+      if (direct) {
+        return !!needle && direct.some(entry => String(entry?.name || '').toLowerCase() === needle);
+      }
+      const where = key => {
+        try {
+          const loc = this._dropboxLocation(key);
+          if (!loc?.path) return '';
+          return `${loc.namespaceKind || 'home'}:${String(loc.path).replace(/\/+$/, '').toLowerCase()}`;
+        } catch {
+          return '';
+        }
+      };
+      const targetLoc = where(normalized);
+      if (!targetLoc) return undefined;
+      const now = Date.now();
+      for (const [key, bucket] of [...this._listCache.entries()]) {
+        if (where(key) !== targetLoc) continue;
+        if (now - Number(bucket?.at || 0) > DROPBOX_LIST_CACHE_TTL_MS || !Array.isArray(bucket?.entries)) {
+          this._listCache.delete(key);
+          continue;
+        }
+        return !!needle && bucket.entries.some(entry => String(entry?.name || '').toLowerCase() === needle);
+      }
+      return undefined;
+    }
+
+    _canPatchListCacheWithMeta(metadata) {
+      if (!metadata || typeof metadata !== 'object') return false;
+      const tag = metadata['.tag'] || (typeof metadata.rev === 'string' && metadata.rev ? 'file' : '');
+      if (tag !== 'file' && tag !== 'folder') return false;
+      const name = String(metadata.name || '');
+      const id = String(metadata.id || '');
+      if (!name || !id) return false;
+      if (tag === 'file') {
+        if (typeof metadata.rev !== 'string' || !metadata.rev) return false;
+        if (metadata.size === undefined || metadata.size === null || !Number.isFinite(Number(metadata.size))) return false;
+      }
+      return true;
+    }
+
+    _patchListCacheOnMove(sourceRel, targetRel, metadata) {
+      const source = _normalizeRelativePath(sourceRel);
+      const target = _normalizeRelativePath(targetRel);
+      const sourceParent = _dirname(source);
+      const targetParent = _dirname(target);
+      if (!this._canPatchListCacheWithMeta(metadata)) {
+        this._forgetListCache(sourceParent, { directoryOnly: true });
+        this._forgetListCache(targetParent, { directoryOnly: true });
+        return false;
+      }
+      this._listCacheGeneration += 1;
+      const where = key => {
+        try {
+          const loc = this._dropboxLocation(key);
+          if (!loc?.path) return '';
+          return `${loc.namespaceKind || 'home'}:${String(loc.path).replace(/\/+$/, '').toLowerCase()}`;
+        } catch {
+          return '';
+        }
+      };
+      const sourceParentLoc = where(sourceParent);
+      const targetParentLoc = where(targetParent);
+      const matchesLoc = (key, exactKey, expectedLoc) => key === exactKey || (!!expectedLoc && where(key) === expectedLoc);
+      for (const key of [...this._listInFlight.keys()]) {
+        if (matchesLoc(key, sourceParent, sourceParentLoc) || matchesLoc(key, targetParent, targetParentLoc)) {
+          this._listInFlight.delete(key);
+        }
+      }
+      const now = Date.now();
+      const sourceNameLower = _basename(source).toLowerCase();
+      const movedId = String(metadata.id || '');
+      const tag = metadata['.tag'] === 'folder' ? 'folder' : 'file';
+      const normalizedMeta = !metadata['.tag'] && tag === 'file' ? { ...metadata, '.tag': 'file' } : metadata;
+      const entryName = String(metadata.name || _basename(target));
+      const entryNameLower = entryName.toLowerCase();
+
+      for (const [key, bucket] of [...this._listCache.entries()]) {
+        const isSource = matchesLoc(key, sourceParent, sourceParentLoc);
+        const isTarget = matchesLoc(key, targetParent, targetParentLoc);
+        if (!isSource && !isTarget) continue;
+        if (now - Number(bucket?.at || 0) > DROPBOX_LIST_CACHE_TTL_MS || !Array.isArray(bucket?.entries)) {
+          this._listCache.delete(key);
+          continue;
+        }
+        let nextEntries = bucket.entries;
+        if (isSource) {
+          nextEntries = nextEntries.filter(entry =>
+            String(entry?.name || '').toLowerCase() !== sourceNameLower
+            && (!movedId || entry?.providerId !== movedId)
+          );
+        }
+        if (isTarget) {
+          const keySourceId = _sourceRegistry()?.parseSourcePath?.(key)?.sourceId || '';
+          const entryPath = _joinPath(key, entryName);
+          if (entryPath !== target) this._rememberMeta(entryPath, normalizedMeta);
+          const accessMeta = _rememberDropboxAccessEntry(entryPath, normalizedMeta) || _extractDropboxAccessMeta(normalizedMeta);
+          const newEntry = {
+            name: entryName,
+            path: entryPath,
+            sourceId: keySourceId || undefined,
+            kind: tag === 'folder' ? 'directory' : 'file',
+            size: Number(metadata.size || 0),
+            modified: metadata.server_modified || metadata.client_modified || '',
+            providerId: metadata.id || undefined,
+            revision: metadata.rev || undefined,
+            content_hash: metadata.content_hash || undefined,
+            ...accessMeta,
+          };
+          nextEntries = nextEntries.filter(entry =>
+            String(entry?.name || '').toLowerCase() !== entryNameLower
+            && (!movedId || entry?.providerId !== movedId)
+          );
+          nextEntries.push(newEntry);
+          nextEntries.sort((a, b) => a.name.localeCompare(b.name, 'ja', { sensitivity: 'base' }));
+        }
+        bucket.entries = nextEntries;
+      }
+      return true;
+    }
+
     _forgetListCache(relativePath, options = null) {
       this._listCacheGeneration += 1;
       const normalized = _normalizeRelativePath(relativePath);
@@ -1111,13 +1235,13 @@
       this._forgetMeta(relativePath);
     }
 
-    _forgetMeta(relativePath) {
+    _forgetMeta(relativePath, options = null) {
       const normalized = _normalizeRelativePath(relativePath);
       this._metaCache.delete(normalized);
       this._metaCheckedAt.delete(normalized);
       _forgetDropboxAccessEntry(normalized);
       this._forgetFileCache(normalized);
-      this._forgetListCache(normalized);
+      this._forgetListCache(normalized, options?.noParent ? { noParent: true } : null);
       const prefix = normalized ? (normalized + '/') : '';
       [...this._metaCache.keys()].forEach((key) => {
         if (prefix && key.startsWith(prefix)) {
@@ -3124,13 +3248,10 @@
         autorename: false,
         allow_ownership_transfer: false,
       }, targetLocation);
-      this._forgetMeta(source);
+      this._forgetMeta(source, { noParent: true });
       if (payload?.metadata?.['.tag'] === 'folder') this._forgetListCache(source, { noParent: true });
-      // 移動元の親フォルダの一覧キャッシュも明示的に無効化する（移動先のみが無効化され、
-      // 移動元フォルダに最大3.5秒古い項目が残る問題の予防。兄弟サブフォルダの一覧は消さない）
-      this._forgetListCache(_dirname(source), { directoryOnly: true });
-      this._rememberMeta(target, payload.metadata || null);
-      this._forgetListCache(_dirname(target), { directoryOnly: true });
+      this._rememberMeta(target, payload?.metadata || null);
+      this._patchListCacheOnMove(source, target, payload?.metadata || null);
       return payload;
     }
 
@@ -3262,18 +3383,24 @@
             autorename,
             ...(isMove ? { allow_ownership_transfer: Boolean(options.allowOwnershipTransfer) } : {}),
           };
-          let payload = await this._rpc(batchRoute, reqBody, group.targetLocation);
-          let polls = 0;
-          while (payload?.['.tag'] === 'async_job_id' || (payload?.async_job_id && !Array.isArray(payload?.entries))) {
-            const jobId = String(payload.async_job_id || '');
-            if (!jobId) throw new Error(`${batchRoute} の非同期ジョブIDを取得できませんでした`);
-            if (polls >= maxPolls) throw new Error(`${batchRoute} の完了待機がタイムアウトしました`);
-            polls += 1;
-            await new Promise(resolve => setTimeout(resolve, pollIntervalMs));
-            payload = await this._rpc(checkRoute, { async_job_id: jobId }, group.targetLocation);
-            if (payload?.['.tag'] === 'in_progress') {
-              payload = { '.tag': 'async_job_id', async_job_id: jobId };
+          let payload;
+          try {
+            payload = await this._rpc(batchRoute, reqBody, group.targetLocation);
+            let polls = 0;
+            while (payload?.['.tag'] === 'async_job_id' || (payload?.async_job_id && !Array.isArray(payload?.entries))) {
+              const jobId = String(payload.async_job_id || '');
+              if (!jobId) throw new Error(`${batchRoute} の非同期ジョブIDを取得できませんでした`);
+              if (polls >= maxPolls) throw new Error(`${batchRoute} の完了待機がタイムアウトしました`);
+              polls += 1;
+              await new Promise(resolve => setTimeout(resolve, pollIntervalMs));
+              payload = await this._rpc(checkRoute, { async_job_id: jobId }, group.targetLocation);
+              if (payload?.['.tag'] === 'in_progress') {
+                payload = { '.tag': 'async_job_id', async_job_id: jobId };
+              }
             }
+          } catch (batchErr) {
+            if (isMove) this._forgetListCache('');
+            throw batchErr;
           }
           const returnedEntries = Array.isArray(payload?.entries) ? payload.entries : [];
           for (let idx = 0; idx < chunk.length; idx += 1) {
@@ -3289,12 +3416,14 @@
                 ? (_normalizeRelativePath(this._relativeFromDropboxPath(remotePath, targetSourceId)) || item.target)
                 : item.target;
               if (isMove) {
-                this._forgetMeta(item.source);
+                this._forgetMeta(item.source, { noParent: true });
                 if (meta?.['.tag'] === 'folder') this._forgetListCache(item.source, { noParent: true });
-                this._forgetListCache(_dirname(item.source), { directoryOnly: true });
+                this._rememberMeta(actualTarget, meta);
+                this._patchListCacheOnMove(item.source, actualTarget, meta);
+              } else {
+                this._rememberMeta(actualTarget, meta);
+                this._forgetListCache(_dirname(actualTarget), { directoryOnly: true });
               }
-              this._rememberMeta(actualTarget, meta);
-              this._forgetListCache(_dirname(actualTarget), { directoryOnly: true });
               results[item.index] = {
                 ok: true,
                 metadata: meta,
@@ -3304,6 +3433,10 @@
                 error: null,
               };
             } else {
+              if (isMove) {
+                this._forgetListCache(_dirname(item.source), { directoryOnly: true });
+                this._forgetListCache(_dirname(item.target), { directoryOnly: true });
+              }
               const err = formatFailure(row?.failure || row?.error || row || {}, item.source, item.target);
               results[item.index] = {
                 ok: false,

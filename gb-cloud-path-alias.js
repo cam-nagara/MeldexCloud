@@ -319,6 +319,92 @@
 
   const entryId = entry => String(entry?.meta?.id || entry?.meta?.provider_id || '');
 
+  // M-036: In-memory old-path projection for fast Explorer-style Dropbox moves.
+  // Resolves session-local old paths immediately without writing or reading
+  // cloud-file-moves.json or cloud-path-aliases-* shards on every move.
+  const inMemoryScopes = new Map();
+
+  function memoryScopeKey(provider) {
+    const vault = typeof provider?.getVaultPath === 'function' ? normalize(provider.getVaultPath()) : '';
+    const ns = String(root.MeldexDropboxAuth?.getVaultNamespaceKind?.() || 'home');
+    const accountId = String(
+      root.MeldexDropboxAuth?.peekAccountId?.()
+      || root.MeldexDropboxAuth?.getCachedSession?.()?.accountId
+      || root.MeldexDropboxAuth?.getCachedSession?.()?.account_id
+      || ''
+    );
+    return `${accountId}|${ns}|${vault}`;
+  }
+
+  function memoryMapFor(provider, create = false) {
+    const key = memoryScopeKey(provider);
+    let map = inMemoryScopes.get(key);
+    if (!map && create) {
+      if (inMemoryScopes.size >= 16) inMemoryScopes.delete(inMemoryScopes.keys().next().value);
+      map = new Map();
+      inMemoryScopes.set(key, map);
+    }
+    return map || null;
+  }
+
+  function rememberInMemory(provider, alias) {
+    const oldPath = normalize(alias?.oldPath);
+    const newPath = normalize(alias?.newPath);
+    const providerId = String(alias?.providerId || '');
+    const isFolder = !!alias?.isFolder;
+    if (!oldPath || !newPath || oldPath === newPath) return;
+    if (provider?._idPathIndex instanceof Map && /^id:[A-Za-z0-9_-]+$/.test(providerId)) {
+      provider._idPathIndex.set(providerId, newPath);
+    }
+    const map = memoryMapFor(provider, true);
+    // Destination is now occupied by the moved entry; drop any old alias from newPath.
+    map.delete(newPath);
+    // Chain any prior session moves that landed at oldPath (or inside a moved folder).
+    for (const [prevOld, row] of [...map.entries()]) {
+      if (row.new_path === oldPath && (!providerId || !row.provider_id || row.provider_id === providerId)) {
+        if (prevOld === newPath) map.delete(prevOld);
+        else map.set(prevOld, { ...row, new_path: newPath, provider_id: providerId || row.provider_id, updated_at: Date.now() });
+      } else if (isFolder && row.new_path.startsWith(oldPath + '/')) {
+        const chained = newPath + row.new_path.slice(oldPath.length);
+        if (prevOld === chained) map.delete(prevOld);
+        else map.set(prevOld, { ...row, new_path: chained, updated_at: Date.now() });
+      }
+    }
+    map.delete(oldPath);
+    map.set(oldPath, { old_path: oldPath, new_path: newPath, provider_id: providerId, is_folder: isFolder, updated_at: Date.now() });
+    while (map.size > MAX_ALIASES) map.delete(map.keys().next().value);
+  }
+
+  function rememberBatchInMemory(provider, aliases) {
+    for (const item of aliases || []) rememberInMemory(provider, item);
+  }
+
+  function lookupInMemory(provider, oldPath) {
+    const map = memoryMapFor(provider, false);
+    if (!map || !map.size) return null;
+    const exact = map.get(oldPath);
+    if (exact) {
+      map.delete(oldPath);
+      map.set(oldPath, exact);
+      return { targetPath: exact.new_path, providerId: exact.provider_id, isFolder: exact.is_folder, descendant: false };
+    }
+    const segments = oldPath.split('/');
+    for (let length = segments.length - 1; length >= 1; length -= 1) {
+      const ancestor = segments.slice(0, length).join('/');
+      const row = map.get(ancestor);
+      if (row && row.is_folder && row.new_path) {
+        return {
+          targetPath: row.new_path + oldPath.slice(ancestor.length),
+          providerId: '',
+          folderProviderId: row.provider_id,
+          isFolder: false,
+          descendant: true,
+        };
+      }
+    }
+    return null;
+  }
+
   // A folder move records only the folder's identity. A child's old path is
   // resolved through the nearest moved ancestor whose ID still locates a
   // folder in the same scope, so moved children never need their own rows or
@@ -379,6 +465,45 @@
     const generation = provider._folderSnapshotGeneration;
     const isCurrent = () => generation === provider._folderSnapshotGeneration;
     const expected = options.expectedProviderId;
+    const memHit = lookupInMemory(provider, oldPath);
+    if (memHit) {
+      if (expected && memHit.providerId && memHit.providerId !== expected) return null;
+      const cachedOccupant = provider._metaCache instanceof Map ? provider._metaCache.get(oldPath) : undefined;
+      if (cachedOccupant && (!expected || String(cachedOccupant.id || '') === expected)) return null;
+      const cachedTarget = provider._metaCache instanceof Map ? provider._metaCache.get(memHit.targetPath) : undefined;
+      if (cachedTarget && cachedTarget.id && (!memHit.providerId || cachedTarget.id === memHit.providerId)
+          && (!expected || cachedTarget.id === expected)) {
+        return {
+          path: memHit.targetPath,
+          providerId: String(cachedTarget.id),
+          kind: cachedTarget['.tag'] === 'folder' ? 'directory' : 'file',
+          ...(memHit.folderProviderId ? { folderProviderId: memHit.folderProviderId } : {}),
+        };
+      }
+      const occupant = await statAliasPath(provider, oldPath);
+      if (occupant && (!expected || entryId(occupant) === expected)) return null;
+      if (!isCurrent()) return null;
+      if (!memHit.descendant && memHit.providerId && typeof provider.resolveFileIdentity === 'function') {
+        try {
+          const kind = memHit.isFolder ? 'directory' : 'file';
+          const located = normalize(await provider.resolveFileIdentity(memHit.providerId, memHit.targetPath, { kind }));
+          if (located && located !== oldPath && isCurrent()) {
+            return { path: located, providerId: memHit.providerId, kind };
+          }
+        } catch {}
+      }
+      const target = await statAliasPath(provider, memHit.targetPath);
+      const targetId = entryId(target);
+      if (target && targetId && (!memHit.providerId || targetId === memHit.providerId)
+          && (!expected || targetId === expected) && isCurrent()) {
+        return {
+          path: memHit.targetPath,
+          providerId: targetId,
+          kind: target.kind === 'directory' ? 'directory' : 'file',
+          ...(memHit.folderProviderId ? { folderProviderId: memHit.folderProviderId } : {}),
+        };
+      }
+    }
     // A new object at the old path is read directly unless the caller holds
     // the moved object's ID and the occupant is proven to be a different one.
     const occupant = await statAliasPath(provider, oldPath);
@@ -482,8 +607,12 @@
       return true;
     }
     const pending = await pendingRead;
-    return pending.identities.some(id => id !== providerId);
+    if (pending.identities.some(id => id !== providerId)) return true;
+    const mem = memoryMapFor(provider, false)?.get(oldPath);
+    return Boolean(mem?.provider_id && mem.provider_id !== providerId);
   }
 
-  root.MeldexCloudPathAlias = Object.freeze({ record, recordBatch, resolve, resolveTarget, hasDifferentIdentity, scopeForMove });
+  root.MeldexCloudPathAlias = Object.freeze({
+    record, recordBatch, rememberInMemory, rememberBatchInMemory, resolve, resolveTarget, hasDifferentIdentity, scopeForMove,
+  });
 })(window);

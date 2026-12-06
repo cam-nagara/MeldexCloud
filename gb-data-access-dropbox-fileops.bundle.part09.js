@@ -1,3 +1,51 @@
+      }
+      if (type === 'board') {
+        const labelName = await _uniqueName(provider, parent, label, '.mel-board');
+        const targetPath = _joinPath(parent, labelName + '.mel-board');
+        let boardContent = '---\ntype: board\nschema_version: 1\n---\n';
+        boardContent = titled(boardContent, targetPath);
+        if (window.MeldexDocumentIdentity) boardContent = window.MeldexDocumentIdentity.ensureDocumentId(boardContent, 'board').text;
+        await createText(targetPath, boardContent);
+        return { ok: true, node: { type: _phase1SurfaceType('board', 'file'), label: shown(labelName), path: targetPath } };
+      }
+      if (type === 'calendar') {
+        const labelName = await _uniqueName(provider, parent, label, '');
+        const targetPath = _joinPath(parent, labelName);
+        await _directoryHandle(provider, targetPath, true);
+        await provider.writeText(_joinPath(targetPath, labelName + '.md'), `---\ntype: calendar-db\n---\n# ${labelName}\n\n`);
+        return { ok: true, node: { type: _phase1SurfaceType('calendar', 'directory'), label: shown(labelName), path: targetPath } };
+      }
+      throw new Error(`不正なタイプ: ${type}`);
+    }
+    if (pathname === '/outliner/rename' && method === 'POST') {
+      const provider = await _requirePwaProvider('readwrite');
+      const oldPath = _normalizeFolderPath(body?.old_path || '');
+      _rejectProductionStructureMutation(oldPath, '名前変更');
+      if (window.MeldexProductionSchemaMigration?.isManagedEntryPath?.(oldPath)) {
+        throw new Error('制作管理の管理リスト名はシート上のトピック名から変更してください');
+      }
+      if (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(oldPath, provider)) {
+        throw Object.assign(new Error(`Dropboxの閲覧専用フォルダのため変更できません: ${oldPath}`), {
+          status: 403, httpStatus: 403, code: 'dropbox_read_only', meldexCode: 'dropbox_read_only',
+        });
+      }
+      const renameDropboxLock = typeof window.getItemDropboxLockInfo === 'function'
+        ? window.getItemDropboxLockInfo(oldPath, provider) : null;
+      if (renameDropboxLock?.dropbox_locked) {
+        const holder = renameDropboxLock.dropbox_lockholder ? `（ロック中: ${renameDropboxLock.dropbox_lockholder}）` : '';
+        throw Object.assign(new Error(`Dropbox上で他のユーザーがファイルをロックしているため変更できません${holder}: ${oldPath}`), {
+          status: 423, httpStatus: 423, code: 'dropbox_file_locked', meldexCode: 'dropbox_file_locked',
+          lockholder: renameDropboxLock.dropbox_lockholder,
+        });
+      }
+      const titleHelper = window.GBPathUtils?.displayTitle;
+      const source = await _resolveEntryHandle(provider, oldPath);
+      if (!source) throw new Error(`見つかりません: ${oldPath}`);
+      const scenarioRename = source.kind !== 'directory' && ['scenario', 'scriptnote', 'form-app'].includes(body?.type);
+      let titleSnapshot = null;
+      let cachedTitleSourceText = null;
+      // タイトル＝ファイル名（デスクトップ版の /api/outliner/rename と同じ規則）。
+      // 使えない文字は置き換えたファイル名にし、元の表記は表示タイトルに残す。
       let titleOnly = false;
       let newName = '';
       let displayName = '';
@@ -850,51 +898,3 @@
           results[index] = {
             ok: false, path: sourcePath, status: Number(prepErr?.status) || 500,
             detail: prepErr?.message || '複製の準備に失敗しました',
-          };
-        }
-      }
-      if (!resolvedItems.length) {
-        const failed = results.filter(row => !row?.ok);
-        return { ok: false, results, failed };
-      }
-      const batchWriteSession = {};
-      const preparedBatch = await journal.prepareBatch(provider, 'copy-batch', batchJournalEntries, batchWriteSession);
-      const pendingItems = [];
-      const storeReads = new Map();
-      for (const item of resolvedItems) {
-        if (preparedBatch.completed.has(item.operationId)) {
-          results[item.index] = { ok: true, path: item.sourcePath, value: preparedBatch.completed.get(item.operationId) };
-          continue;
-        }
-        const stored = preparedBatch.prepared.get(item.operationId);
-        if (stored?.intent?.destination) {
-          item.destPath = String(stored.intent.destination);
-          item.destName = _basename(item.destPath);
-          item.intent = stored.intent;
-        }
-        try {
-          await window.MeldexFileLockStore?.requireUnlocked?.(provider, item.destPath, {
-            action: 'copy-destination', includeDescendants: item.kind === 'directory', storeReads,
-          });
-        } catch (error) {
-          results[item.index] = { ok: false, path: item.sourcePath, status: Number(error?.status) || 500,
-            detail: error?.message || '複製先の編集ロックを確認できません' };
-          continue;
-        }
-        pendingItems.push(item);
-      }
-      // Classify items into server-side batch copyable (binaries & plain folders) vs identity text/mixed folders.
-      const directBatchCalls = [];
-      const transactionItems = [];
-      const canBatchServerSide = _supportsDirectContentHashCopy(provider) && typeof provider.copyPathsBatch === 'function';
-      if (canBatchServerSide) {
-        await Promise.all(pendingItems.map(async item => {
-          if (item.kind === 'file') {
-            if (_isIdentityTextPath(item.destPath)) transactionItems.push(item);
-            else directBatchCalls.push(item);
-            return;
-          }
-          try {
-            const manifest = await _boundedCloudFolderManifest(provider, item.sourcePath);
-            if (manifest.some(row => row.kind !== 'directory' && _isIdentityTextPath(row.path))) {
-              transactionItems.push(item);

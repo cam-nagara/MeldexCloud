@@ -544,11 +544,24 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       const foldersOnly = _boolParam(url.searchParams.get('folders_only'));
       const formHierarchy = _boolParam(url.searchParams.get('form_hierarchy'));
       const treePreview = _boolParam(url.searchParams.get('tree_preview'));
+      const isDropbox = typeof provider?._dropboxLocation === 'function';
       const folders = [];
       const files = [];
       let preview = typeof onBrowsePreview === 'function' ? onBrowsePreview : null;
-      const buildItem = (entry, basicOnly = false) => _buildBrowseItem(provider, entry.path || _joinPath(browsePath, entry.name),
-        entry.handle, { allFiles, detail, signal, classifyDirectories: allFiles || detail, basicOnly });
+      const buildItem = (entry, basicOnly = false, optimisticPreview = false) => _buildBrowseItem(
+        provider,
+        entry.path || _joinPath(browsePath, entry.name),
+        entry.handle,
+        {
+          allFiles,
+          detail,
+          signal,
+          classifyDirectories: allFiles || detail,
+          shallowDirectory: isDropbox,
+          basicOnly,
+          optimisticPreview,
+        },
+      );
       const publishPreview = items => {
         if (!preview || signal?.aborted) return;
         const ready = items.filter(item => item && (!foldersOnly || _isBrowseContainerItem(item))
@@ -586,7 +599,23 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         preview = null;
         throw error;
       }
-      if (treePreview) publishTreePreview(entries);
+      if (isDropbox && entries.length) {
+        await internals._warmBrowseMetaCache?.(provider, browsePath, entries);
+      }
+      if (treePreview) {
+        publishTreePreview(entries);
+      } else if (isDropbox && preview && internals._hasUncachedBrowseDocs?.(entries, foldersOnly)) {
+        const previewFolders = [];
+        const previewFiles = [];
+        for (const entry of entries) {
+          if (foldersOnly && entry.handle?.kind !== 'directory') continue;
+          const item = await buildItem(entry, false, true);
+          if (!item) continue;
+          if (_isBrowseContainerItem(item)) previewFolders.push(item);
+          else if (!foldersOnly) previewFiles.push(item);
+        }
+        publishPreview(_sortBrowseItems(previewFolders, sort, order).concat(_sortBrowseItems(previewFiles, sort, order)));
+      }
       // Keep six reads available, even when one item needs a slow child listing.
       // The finishing order never changes the sorted result.
       const built = new Array(entries.length);
@@ -596,7 +625,12 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         while (next < entries.length) {
           signal?.throwIfAborted();
           const index = next++;
-          const item = await buildItem(entries[index]);
+          const targetEntry = entries[index];
+          if (isDropbox && foldersOnly && targetEntry?.handle?.kind !== 'directory') {
+            built[index] = null;
+            continue;
+          }
+          const item = await buildItem(targetEntry);
           signal?.throwIfAborted();
           built[index] = item;
           if (++ready === 6 && ready < entries.length) publishPreview(built.filter(Boolean));
@@ -607,6 +641,10 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         _cloudFolderLinksInFolder(provider, browsePath),
       ]);
       preview = null;
+      if (isDropbox) {
+        if (!foldersOnly) internals._learnFolderBrowseMetaFromEntries?.(provider, browsePath, entries);
+        await internals._flushBrowseMetaWrites?.();
+      }
       for (const item of built) {
         if (!item) continue;
         if (_isBrowseContainerItem(item)) folders.push(item);
@@ -619,7 +657,13 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         if (!linked.resolved || existing.has(linked.path)) continue;
         const entry = await _resolveEntryHandle(provider, linked.path);
         if (!entry) continue;
-        const item = await _buildBrowseItem(provider, linked.path, entry.handle, { allFiles, detail, signal, classifyDirectories: allFiles || detail });
+        const item = await _buildBrowseItem(provider, linked.path, entry.handle, {
+          allFiles,
+          detail,
+          signal,
+          classifyDirectories: allFiles || detail,
+          shallowDirectory: isDropbox,
+        });
         if (!item) continue;
         if (_isBrowseContainerItem(item)) {
           items.push({ ...item, linked: true, exists: true, file_id: linked.file_id, link_folder_path: linked.folder_path || browsePath });
@@ -854,47 +898,3 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           try {
             map.parse(fastCandidate);
             if (fastCurrent) map.parse(fastCurrent);
-          } catch (error) {
-            error.status = 422; error.code = 'invalid_map_document'; error.meldexCode = 'invalid_map_document';
-            throw error;
-          }
-        }
-        if (!body?._file_icon_write && window.MeldexFileIcons) {
-          fastCandidate = window.MeldexFileIcons.preserve(fastCandidate, fastView, filePath);
-        }
-        const titleHelper = window.GBPathUtils?.displayTitle;
-        const storedTitle = titleHelper?.read(fastView, filePath);
-        if (titleHelper && (body?.display_title || storedTitle)) {
-          fastCandidate = titleHelper.write(fastCandidate, body?.display_title || storedTitle, filePath);
-        }
-        await _assertNoBoardTypeDowngrade(provider, filePath, fastCandidate, fastView);
-        const fastIncomingFmt = window.MeldexDocumentIdentity?.formatForPath?.(filePath, fastCandidate);
-        if (fastIncomingFmt) {
-          const existingFmt = window.MeldexDocumentIdentity?.formatForPath?.(filePath, fastView);
-          const fmt = existingFmt === fastIncomingFmt ? fastIncomingFmt : null;
-          if (fmt) {
-            const existingDocId = String(window.MeldexDocumentIdentity?.readDocumentId?.(fastView, fmt) || '');
-            fastCandidate = window.MeldexDocumentIdentity.ensureDocumentIdForOverwrite(fastCandidate, fmt, existingDocId).text;
-          }
-        }
-        if (isNote) fastCandidate = _preserveNoteTextFormat(fastCandidate, fastCurrent);
-        if (canonical(fastCandidate) !== canonical(fastCurrent)) {
-          const fastHistory = await _prepareCloudFileEdit(
-            provider, filePath, fastCurrent, fastCandidate, _versionActor(url, body), expectedEtag, true,
-          );
-          evictFileRevContent();
-          let fastWriteMeta = null;
-          let fallbackToSnapshot = false;
-          try {
-            fastWriteMeta = await provider.uploadBytesConditional(
-              filePath, new TextEncoder().encode(fastCandidate), expectedEtag,
-            );
-          } catch (fastError) {
-            const isConflictOrMissing = fastError?.status === 409 || fastError?.code === 'etag_conflict'
-              || /conflict|not_found|path_lookup/i.test(fastError?.message || '');
-            if (isConflictOrMissing) {
-              await _abortCloudFileEdit(fastHistory);
-              fallbackToSnapshot = true;
-            } else {
-              const uncertain = fastError?.isTimeout || fastError?.name === 'AbortError' || Number(fastError?.status) >= 500
-                || (fastError?.name === 'TypeError' && /fetch|network|load/i.test(fastError.message || ''));
