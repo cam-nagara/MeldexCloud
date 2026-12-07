@@ -505,6 +505,11 @@
   window.GBTooltip = {
     showFor,
     hide: hideNow,
+    // 共通部品以外（リンクの内容表示など）も含め、表示中のツールチップをすべて消す
+    hideAll: dismissAll,
+    // キー入力・文字入力・ドラッグ等の最中で、ホバーやフォーカスによる表示を控えるべきか
+    isInputSuppressed,
+    dismissEventName: DISMISS_ALL_EVENT,
     refresh,
     getTooltipText,
     // 旧 title ツールチップ経路（gb-events.js）が委譲前に除外リスト

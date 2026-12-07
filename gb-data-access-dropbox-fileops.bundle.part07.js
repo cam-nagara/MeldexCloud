@@ -1,3 +1,23 @@
+  function _isFormCandidateReceiptRelPath(relPath) {
+    return _normalizeFolderPath(relPath).split('/').some(part => part === '_form-candidate-receipts'
+      || /^_form-candidate-[a-f0-9]{64}\.json$/i.test(part));
+  }
+
+  function _skipFolderVersionRelPath(relPath) {
+    const normalized = _normalizeFolderPath(relPath);
+    return _isFormCandidateReceiptRelPath(normalized) || FOLDER_VERSION_EXCLUDE_PREFIXES.some(prefix => normalized === prefix.replace(/\/$/, '') || normalized.startsWith(prefix));
+  }
+
+  async function _versionFileBase64(provider, path) {
+    const source = await provider.downloadAsFile(path);
+    return _versionBytesBase64(new Uint8Array(await source.arrayBuffer()));
+  }
+
+  function _versionBytesBase64(bytes) {
+    let binary = '';
+    for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+    }
     return { content_base64: btoa(binary), byte_length: bytes.length };
   }
 
@@ -878,23 +898,3 @@ async function _handleFolderLinkBatchRoute(pathname, method, body) {
     _assertFolderLinkRequestFingerprint(flight, operation, fingerprint, scopeId);
     if (flight) return flight.promise;
   }
-  const promise = _executeFolderLinkBatch(provider, operation, body, scopeId, fingerprint);
-  if (requestId) _folderLinkBatchFlights.set(key, { operation, fingerprint, scope_id: scopeId, promise });
-  try { return await promise; }
-  finally { if (requestId) _folderLinkBatchFlights.delete(key); }
-}
-
-// Generated split parts execute at separate script boundaries in real browsers.
-// Export through the established internals object instead of relying on a cross-part lexical binding.
-if (globalThis.__MeldexPwaDataAccessInternals) {
-  globalThis.__MeldexPwaDataAccessInternals._handleFolderLinkBatchRoute = _handleFolderLinkBatchRoute;
-}
-
-/* === gb-data-access-dropbox-fileops.part02.js === */
-      const allFiles = _boolParam(url.searchParams.get('all_files'));
-      const detail = _boolParam(url.searchParams.get('detail'));
-      const foldersOnly = _boolParam(url.searchParams.get('folders_only'));
-      const formHierarchy = _boolParam(url.searchParams.get('form_hierarchy'));
-      const treePreview = _boolParam(url.searchParams.get('tree_preview'));
-      const showHidden = _boolParam(url.searchParams.get('show_hidden'));
-      const isDropbox = typeof provider?._dropboxLocation === 'function';

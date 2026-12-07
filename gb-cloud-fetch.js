@@ -17,14 +17,23 @@
   function cloudErrorDetail(err) {
     return {
       message: err?.message || String(err),
-      code: err?.code || err?.meldexCode || (isSystemStorageConflict(err) ? 'system_storage_conflict' : ''),
+      code: err?.code || err?.meldexCode || (isSystemStorageConflict(err) ? 'system_storage_conflict'
+        : isDropboxPathNotFound(err) ? 'file_missing' : ''),
       route: err?.route || '',
       lock_entry: err?.lock_entry || null,
       unlock_hint: err?.unlock_hint || '',
     };
   }
 
+  // Dropboxの「その場所に何も無い」（HTTP 409 path/not_found）を、本体版と同じ「見つからない」(404)として返す。
+  // 409のまま返すと保存の競合と見分けがつかず、利用者に「HTTP 409: path/not_found/」と生の記号が出ていた。
+  function isDropboxPathNotFound(err) {
+    return !err?.status && !err?.status_code && Number(err?.httpStatus) === 409
+      && /^path\/not_found(?:\/|$)/i.test(String(err?.message || ''));
+  }
+
   function cloudErrorStatus(err) {
+    if (isDropboxPathNotFound(err)) return 404;
     const explicit = Number(err?.status || err?.status_code || err?.httpStatus || 0);
     if (explicit) return Math.max(400, Math.min(599, explicit));
     return isSystemStorageConflict(err) ? 409 : 501;

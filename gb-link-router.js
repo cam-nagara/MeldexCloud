@@ -185,17 +185,28 @@ const GBLinkRouter = (() => {
     return entry;
   }
 
+  // Cloud版では、デスクトップ版が書いたドライブ付きのパスを保存先フォルダ内のパスへ置き換える。
+  // 置き換えないとDropbox上で見つからず「ファイルが見つかりません」になり、フォルダツリーから
+  // 開いた同じファイルとも別物として扱われる（置き換え先が無い時は元のパスのまま）。
+  function toRuntimePath(path) {
+    const value = String(path || '').trim();
+    if (!/^(?:[a-zA-Z]:[\\/]|[\\/]{2}[^\\/])/.test(value)) return value;
+    if (typeof window === 'undefined' || !window.MeldexRuntimeAdapter?.isDropboxMode?.()) return value;
+    const mapped = window.MeldexSourceFolderRegistry?.virtualPathFromDesktopPath?.(value);
+    return mapped && mapped !== '.' ? mapped : value;
+  }
+
   function _normalizeInput(pathOrTarget, hints) {
     const opts = hints || {};
     if (pathOrTarget && typeof pathOrTarget === 'object') {
-      const path = String(pathOrTarget.path || pathOrTarget.link || '').trim();
+      const path = toRuntimePath(pathOrTarget.path || pathOrTarget.link || '');
       return {
         path,
         label: String(opts.label || pathOrTarget.label || pathOrTarget.text || path.split(/[/\\]/).pop() || path).trim(),
         linkType: String(opts.linkType || pathOrTarget.linkType || pathOrTarget.type || '').trim(),
       };
     }
-    const path = String(pathOrTarget || '').trim();
+    const path = toRuntimePath(pathOrTarget || '');
     return {
       path,
       label: String(opts.label || path.split(/[/\\]/).pop() || path).trim(),
@@ -297,7 +308,33 @@ const GBLinkRouter = (() => {
     }
   }
 
+  // 置き換え先の候補が複数ある時（端末側のDropboxより上の階層に保存先と同じ名前のフォルダがある等）は、
+  // 実在する候補を順に確かめて選び、その場所を覚えて以後の同期的な置き換えでも優先させる。
+  // 戻り値はCloud版のパス。どの候補も無ければ先頭の候補（無ければ元のパス）。
+  async function confirmRuntimePath(path) {
+    const value = String(path || '').trim();
+    const registry = typeof window !== 'undefined' ? window.MeldexSourceFolderRegistry : null;
+    if (toRuntimePath(value) === value || typeof registry?.desktopPathCandidates !== 'function') return toRuntimePath(value);
+    const candidates = registry.desktopPathCandidates(value).filter(item => item.virtualPath && item.virtualPath !== '.');
+    for (const candidate of candidates) {
+      const availability = await checkAvailability(candidate.virtualPath);
+      if (availability.checked && availability.exists) {
+        registry.rememberDesktopPrefix?.(candidate.prefix);
+        return candidate.virtualPath;
+      }
+      if (!availability.checked) break; // 確かめられない時は通信を重ねず先頭の候補で開く
+    }
+    return toRuntimePath(value);
+  }
+
   async function resolveAsync(pathOrTarget, hints) {
+    const rawPath = pathOrTarget && typeof pathOrTarget === 'object'
+      ? String(pathOrTarget.path || pathOrTarget.link || '').trim() : String(pathOrTarget || '').trim();
+    if (rawPath && toRuntimePath(rawPath) !== rawPath) {
+      const confirmed = await confirmRuntimePath(rawPath);
+      pathOrTarget = pathOrTarget && typeof pathOrTarget === 'object'
+        ? { ...pathOrTarget, path: confirmed, link: confirmed } : confirmed;
+    }
     const { path, label, linkType } = _normalizeInput(pathOrTarget, hints);
     if (!path) return resolve(pathOrTarget, hints);
     if (isExternalActionUrl(path) || isExternalBrowserUrl(path)) {
@@ -314,6 +351,8 @@ const GBLinkRouter = (() => {
     resolve,
     resolveAsync,
     checkAvailability,
+    toRuntimePath,
+    confirmRuntimePath,
     inferTypeFromPath,
     normalizeExplicitType,
     isRecognizedPath,

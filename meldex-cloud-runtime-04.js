@@ -3359,6 +3359,9 @@
   }
 
   function resolveDropboxLocation(path, fallbackVaultPath) {
+    // デスクトップ版のドライブ付きパスは、保存先フォルダ名の下へそのままつなげると存在しない場所になる。
+    const desktopMapped = isDesktopDrivePath(path) ? virtualPathFromDesktopPath(path) : '';
+    if (desktopMapped) return resolveDropboxLocation(desktopMapped === '.' ? '' : desktopMapped, fallbackVaultPath);
     const parsed = parseSourcePath(path);
     if (!parsed) {
       const fallback = normalizeDropboxPath(fallbackVaultPath || _auth()?.getVaultPath?.() || '');
@@ -3418,6 +3421,96 @@
     return normalizeRelativePath(normalized);
   }
 
+  // デスクトップ版が書いたドライブ付きのパス（例: D:/Dropbox/MeldexVault/MeldexHome/シート）を、
+  // Cloud版のパス（保存先フォルダ内の相対パス、またはソースフォルダの仮想パス）へ置き換える。
+  // 端末のDropboxフォルダの場所はCloud版からは分からないため、先頭から1段ずつ外した残りが
+  // 保存先フォルダか登録済みのソースフォルダの中に入る候補を作る。候補が複数ある時は、実在を確かめて
+  // 覚えた場所に当たるもの、次に外す段数の少ないものを採る（リンクを開く時の確認は GBLinkRouter）。
+  // どこにも入らなければ '' を返す（呼び出し側は元のパスのまま扱い、見つからない表示になる）。
+  // ドライブ付き（C:/…・D:\…）とネットワーク共有（\\サーバー\共有\…）。Dropboxフォルダがどこに
+  // 置かれていても、先頭側の端末ごとの部分は下の照合で読み飛ばす。
+  const DESKTOP_DRIVE_PATH_RE = /^(?:[a-zA-Z]:[\\/]|[\\/]{2}[^\\/])/;
+  function isDesktopDrivePath(path) {
+    return DESKTOP_DRIVE_PATH_RE.test(String(path || '').trim());
+  }
+
+  // 照合で確かめられた「端末側のDropboxフォルダの場所」（小文字・区切りは/）。
+  // 同じ名前のフォルダが端末側の上の階層にもある時に、取り違えないために使う。
+  const DESKTOP_PREFIX_KEY = 'meldex-desktop-dropbox-prefixes-v1';
+  const DESKTOP_PREFIX_LIMIT = 8;
+
+  function _desktopPathSegments(path) {
+    const raw = String(path || '').trim();
+    if (!DESKTOP_DRIVE_PATH_RE.test(raw)) return null;
+    // 先頭のドライブ名（D:）やサーバー名も1段として扱う（保存先フォルダ名とは一致しない）。
+    const segments = raw.replace(/\\/g, '/').split('/').filter(Boolean);
+    return segments.some(segment => segment === '.' || segment === '..') ? null : segments;
+  }
+
+  function _desktopMappingBases() {
+    const bases = [];
+    const vault = normalizeDropboxPath(_auth()?.getVaultPath?.() || '');
+    if (vault && vault !== '/') bases.push({ id: '', base: vault });
+    const registry = _lastRegistry || _registryFromCache();
+    const roots = (registry?.roots || []).filter(root => !root.deleted)
+      .map(root => ({ id: root.id, dropboxPath: root.dropboxPath }));
+    if (_lastWorkspaceRootsById) {
+      for (const [id, info] of _lastWorkspaceRootsById.entries()) {
+        if (info?.dropboxPath) roots.push({ id, dropboxPath: info.dropboxPath });
+      }
+    }
+    for (const root of roots) {
+      const base = normalizeDropboxPath(root.dropboxPath);
+      if (base && base !== '/') bases.push({ id: root.id, base });
+    }
+    // 同じ長さの候補では深いフォルダ（保存先の中に登録したソースフォルダ等）を優先する。
+    return bases.sort((left, right) => right.base.length - left.base.length);
+  }
+
+  function _learnedDesktopPrefixes() {
+    const value = _readJson(DESKTOP_PREFIX_KEY, []);
+    return Array.isArray(value) ? value.filter(item => typeof item === 'string' && item) : [];
+  }
+
+  // 置き換え先の候補を、端末側の上の階層を外す段数の少ない順に全部返す。
+  // 各候補の prefix は外した部分（端末側のDropboxフォルダの場所）。
+  function desktopPathCandidates(path) {
+    const segments = _desktopPathSegments(path);
+    if (!segments) return [];
+    const bases = _desktopMappingBases();
+    if (!bases.length) return [];
+    const candidates = [];
+    for (let start = 0; start < segments.length; start += 1) {
+      const candidate = '/' + segments.slice(start).join('/');
+      const lower = candidate.toLowerCase();
+      const hit = bases.find(({ base }) => lower === base.toLowerCase() || lower.startsWith(base.toLowerCase() + '/'));
+      if (!hit) continue;
+      const relative = candidate.slice(hit.base.length + 1);
+      candidates.push({
+        virtualPath: hit.id ? sourcePath(hit.id, relative) : (relative || '.'),
+        prefix: segments.slice(0, start).join('/').toLowerCase(),
+      });
+    }
+    // 確かめ済みの場所に当たる候補を先頭へ。無ければ外す段数の少ない順のまま。
+    const learned = _learnedDesktopPrefixes();
+    const rank = item => { const index = learned.indexOf(item.prefix); return index < 0 ? learned.length : index; };
+    return candidates.map((item, order) => ({ item, order }))
+      .sort((left, right) => rank(left.item) - rank(right.item) || left.order - right.order)
+      .map(({ item }) => item);
+  }
+
+  // 実在を確かめた候補の場所を覚える（新しいものほど先）。
+  function rememberDesktopPrefix(prefix) {
+    const value = String(prefix || '').toLowerCase();
+    if (!value) return;
+    const next = [value, ..._learnedDesktopPrefixes().filter(item => item !== value)].slice(0, DESKTOP_PREFIX_LIMIT);
+    _writeJson(DESKTOP_PREFIX_KEY, next);
+  }
+
+  function virtualPathFromDesktopPath(path) {
+    return desktopPathCandidates(path)[0]?.virtualPath || '';
+  }
+
   window.MeldexSourceFolderRegistry = {
     SETTINGS_PATH_KEY,
     DEFAULT_SETTINGS_PATH,
@@ -3448,6 +3541,10 @@
     resolveDropboxLocation,
     resolveDropboxPath,
     virtualPathFromDropboxPath,
+    isDesktopDrivePath,
+    desktopPathCandidates,
+    rememberDesktopPrefix,
+    virtualPathFromDesktopPath,
   };
 })();
 
@@ -5728,6 +5825,11 @@
     return /not_found|not found|path_lookup/i.test(err?.message || '');
   }
 
+  // Dropboxが「その場所に何も無い」と答えた時だけ（権限・形式違い・一時障害は含めない）
+  function _isDropboxMissingFolderError(err) {
+    return err?.httpStatus === 409 && /^path\/not_found(?:\/|$)/i.test(String(err?.message || ''));
+  }
+
   // 計画書 app/docs/note-editor-regression-performance-conflict-plan-2026-08-01.md
   // §5 工程2-D項目7・工程2-B項目1〜2「正規化内容hash（サーバー側と同じ規則）」。
   // サーバー側 meldex_file_safety.canonical_text_for_conflict_compare の
@@ -7459,8 +7561,22 @@
       const persisted = inMemory ? inMemory.persisted : stored;
       const before = typeof stored?.cursor === 'string' && stored.cursor && Array.isArray(stored.entries)
         && (inMemory || stored.entries.every(entry => typeof entry?.path_lower === 'string')) ? stored : null;
-      const snapshot = await this._readFolderEntries(location, before, undefined, true, maxEntries,
-        !!fromCursor && before?.cursor === fromCursor, { priority, signal });
+      let snapshot;
+      try {
+        snapshot = await this._readFolderEntries(location, before, undefined, true, maxEntries,
+          !!fromCursor && before?.cursor === fromCursor, { priority, signal });
+      } catch (error) {
+        // 見つからないフォルダの配下にファイルは無い。登録したまま移動・削除されたソースフォルダや、
+        // 外れた共有フォルダが1つあるだけで、参照一覧・検索・削除前の確認が丸ごと失敗していた
+        // （2026-12-07 利用者の報告: 地図を開くたびに「操作に失敗しました HTTP 409: path/not_found/」）。
+        if (!_isDropboxMissingFolderError(error) || !isCurrent()) throw error;
+        if (key) cache.delete(key);
+        const deletedPaths = (before?.entries || []).filter(entry => entry?.['.tag'] === 'file')
+          .map(entry => this._relativeFromDropboxPath(entry.path_display || entry.path_lower,
+            _sourceRegistry()?.parseSourcePath?.(normalized)?.sourceId || ''));
+        if (fromCursor === undefined) return [];
+        return { rows: [], deletedPaths, scope: key, cursor: '', isCurrent, continued: false, missing: true };
+      }
       if (!isCurrent()) throw new Error('参照の照合中にDropboxの保存先が変更されました');
       if (key && snapshot.cursor) {
         const saved = { cursor: snapshot.cursor, entries: snapshot.entries, touched: snapshot.touched };
@@ -13363,7 +13479,13 @@
   }
 
   function _normalizePath(path) {
-    return String(path || '').replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/');
+    let value = String(path || '');
+    // デスクトップ版が書いたドライブ付きのパス（ボードのリンク・ノートのリンク・リレーション等）は
+    // そのままではDropbox上に無いため、保存先フォルダ内のパスへ置き換えてから扱う。
+    if (/^(?:[a-zA-Z]:[\\/]|[\\/]{2}[^\\/])/.test(value) && window.MeldexRuntimeAdapter?.isDropboxMode?.()) {
+      value = window.MeldexSourceFolderRegistry?.virtualPathFromDesktopPath?.(value) || value;
+    }
+    return value.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/');
   }
 
   function _normalizeFolderPath(path) {
@@ -47751,7 +47873,27 @@ async function _legacyVersionPathIsReused() {
   return false;
 }
 
+function _isVersionTargetMissingError(error) {
+  return error?.status === 404 || error?.code === 'file_missing'
+    || (error?.httpStatus === 409 && /^path\/not_found(?:\/|$)/i.test(String(error?.message || '')));
+}
+
 async function _saveFileVersion(provider, path, options) {
+  try {
+    return await _saveFileVersionAt(provider, _normalizeFolderPath(path), options);
+  } catch (error) {
+    if (!_isVersionTargetMissingError(error)) throw error;
+    // 移動・改名の直後に古い場所で版を取ろうとした時は、移動先を引き継いで取る。
+    // どこにも無い時は、Dropboxの生の応答（path/not_found）ではなく「ファイルが見つからない」で返す。
+    const target = await _resolveCloudVersionTarget(provider, path).catch(() => null);
+    if (target && target.effectivePath !== target.requestedPath && target.providerId) {
+      return _saveFileVersionAt(provider, target.effectivePath, { ...options, expectedProviderId: options?.expectedProviderId || target.providerId });
+    }
+    throw Object.assign(new Error(`ファイルが見つかりません: ${_normalizeFolderPath(path)}`), { status: 404, code: 'file_missing' });
+  }
+}
+
+async function _saveFileVersionAt(provider, path, options) {
   const normalized = _normalizeFolderPath(path);
   const pointMetadata = _restorePointMetadata(options?.label || '', !!options?.auto, options?.metadata);
   if (!_shouldCreateRestorePoint(options?.label || '', !!options?.auto, options?.metadata)) {
@@ -62000,14 +62142,23 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
   function cloudErrorDetail(err) {
     return {
       message: err?.message || String(err),
-      code: err?.code || err?.meldexCode || (isSystemStorageConflict(err) ? 'system_storage_conflict' : ''),
+      code: err?.code || err?.meldexCode || (isSystemStorageConflict(err) ? 'system_storage_conflict'
+        : isDropboxPathNotFound(err) ? 'file_missing' : ''),
       route: err?.route || '',
       lock_entry: err?.lock_entry || null,
       unlock_hint: err?.unlock_hint || '',
     };
   }
 
+  // Dropboxの「その場所に何も無い」（HTTP 409 path/not_found）を、本体版と同じ「見つからない」(404)として返す。
+  // 409のまま返すと保存の競合と見分けがつかず、利用者に「HTTP 409: path/not_found/」と生の記号が出ていた。
+  function isDropboxPathNotFound(err) {
+    return !err?.status && !err?.status_code && Number(err?.httpStatus) === 409
+      && /^path\/not_found(?:\/|$)/i.test(String(err?.message || ''));
+  }
+
   function cloudErrorStatus(err) {
+    if (isDropboxPathNotFound(err)) return 404;
     const explicit = Number(err?.status || err?.status_code || err?.httpStatus || 0);
     if (explicit) return Math.max(400, Math.min(599, explicit));
     return isSystemStorageConflict(err) ? 409 : 501;
@@ -91163,7 +91314,8 @@ ${reason.message}`
       action: 'ロック理由を確認し、解除後にもう一度操作してください。',
     },
     {
-      test: info => info.status === 404 || /not found|見つかりません/i.test(info.raw),
+      // Dropboxの応答（path/not_found・path_lookup）も同じ意味。生の英語の記号を利用者に見せない。
+      test: info => info.status === 404 || /not[ _]found|path_lookup|見つかりません/i.test(info.raw),
       title: '項目が見つかりません',
       message: '対象のファイルまたはフォルダが移動・削除された可能性があります。',
       action: 'フォルダツリーを更新し、開き直してください。',
@@ -92752,8 +92904,19 @@ ${reason.message}`
   let hideTimer = 0;
   let touchLongPressTimer = 0;
   let touchLongPressEl = null;
+  let touchStartPos = null;
   let suppressFocusTooltipUntil = 0;
   let detachRaf = 0;
+  // 入力中の抑止（キー入力・IME・文字入力・ホイール・ドラッグを始めたら、表示中のツールチップを
+  // すべて消し、マウスが実際に動くまで再表示しない）。入力で中身が変わるとブラウザは
+  // カーソルを動かさなくてもホバーを出し直すため、座標が動いたかどうかで解除を判定する。
+  const INPUT_QUIET_MOVE_PX = 4;
+  const DISMISS_ALL_EVENT = 'gb:tooltips-dismiss';
+  let inputQuiet = false;
+  let inputQuietAnchor = null;
+  let lastPointerPos = null;
+  let mousePressed = false;
+  let nativeDragging = false;
 
   function ensureTooltip() {
     if (tooltipEl && tooltipEl.isConnected) return tooltipEl;
@@ -93232,6 +93395,11 @@ ${reason.message}`
 
   function queueShow(el, delay) {
     if (!el || el === activeEl || el === pendingEl) return;
+    if (isInputSuppressed()) return;
+    if (isWrappingActiveTextEditor(el)) return;
+    // 前の表示はここで即座に消す（フォーカス移動では focusout の遅延非表示を
+    // この関数が取り消すため、消さないと新しい対象の表示まで古い説明が残る）。
+    if (activeEl && tooltipEl && !tooltipEl.hidden) hideNow();
     if (isBlockedByActiveModal(el)) return;
     if (suppressedEl && !suppressedEl.contains(el)) clearSuppressed();
     if (isSuppressed(el)) return;
@@ -93240,7 +93408,15 @@ ${reason.message}`
     activeEl = null;
     pendingEl = el;
     suppressNativeTitle(el);
-    showTimer = window.setTimeout(() => showFor(el), delay);
+    showTimer = window.setTimeout(() => {
+      showTimer = 0;
+      // 待っている間に入力・編集が始まっていれば出さない
+      if (isInputSuppressed() || isWrappingActiveTextEditor(el)) {
+        if (pendingEl === el) { pendingEl = null; restoreNativeTitle(el); }
+        return;
+      }
+      showFor(el);
+    }, delay);
   }
 
   function queueHide(el) {
@@ -93271,8 +93447,145 @@ ${reason.message}`
     suppressFocusTooltipUntil = Date.now() + TOUCH_FOCUS_SUPPRESS_MS;
   }
 
-  function handlePointerOver(ev) {
+  const TEXT_INPUT_TYPES = new Set(['', 'text', 'search', 'email', 'url', 'tel', 'password', 'number']);
+
+  function isTextEditingElement(el) {
+    if (!(el instanceof HTMLElement)) return false;
+    if (el.isContentEditable) return true;
+    const tag = el.tagName;
+    if (tag === 'TEXTAREA') return !el.readOnly && !el.disabled;
+    if (tag === 'INPUT') return TEXT_INPUT_TYPES.has((el.getAttribute('type') || '').toLowerCase()) && !el.readOnly && !el.disabled;
+    return false;
+  }
+
+  // 文字を編集中の欄を内側に持つ枠（ボードで編集中のトピック等）は、その枠の説明を出さない。
+  // 欄そのものの説明（フォーカス時の入力欄の補足）は従来どおり出す。
+  function isWrappingActiveTextEditor(el) {
+    const focused = document.activeElement;
+    return !!(el && focused && focused !== el && el.contains(focused) && isTextEditingElement(focused));
+  }
+
+  function isInputSuppressed() {
+    return inputQuiet || mousePressed || nativeDragging;
+  }
+
+  function pointerPos(ev) {
+    const x = Number(ev?.clientX);
+    const y = Number(ev?.clientY);
+    return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
+  }
+
+  // マウスの位置を記録し、入力開始時の位置から実際に動いたら入力中の抑止を解く。
+  // ボタンが離れているのに押下中と記録されていれば（窓の外で離した等）ここで直す。
+  function trackMousePosition(ev) {
     if (ev.pointerType && ev.pointerType !== 'mouse') return;
+    if (mousePressed && ev.buttons === 0) mousePressed = false;
+    const pos = pointerPos(ev);
+    if (!pos) return;
+    lastPointerPos = pos;
+    if (!inputQuiet) return;
+    if (!inputQuietAnchor) {
+      inputQuietAnchor = pos;
+      return;
+    }
+    if (Math.abs(pos.x - inputQuietAnchor.x) >= INPUT_QUIET_MOVE_PX
+      || Math.abs(pos.y - inputQuietAnchor.y) >= INPUT_QUIET_MOVE_PX) {
+      inputQuiet = false;
+      inputQuietAnchor = null;
+    }
+  }
+
+  // 表示中・表示待ちのツールチップを、共通部品以外（リンクの内容表示など）も含めてすべて消す。
+  function dismissAll(options) {
+    clearTouchLongPress();
+    if (activeEl || pendingEl) hideNow({ suppressUntilLeave: !!options?.suppressUntilLeave });
+    try {
+      document.dispatchEvent(new CustomEvent(DISMISS_ALL_EVENT, { detail: { reason: options?.reason || '' } }));
+    } catch {}
+    propagateDismiss(options);
+  }
+
+  // 埋め込み画面（同一オリジンの iframe）と外側の画面にも伝え、別の画面に残った説明も消す。
+  // 伝える向きを固定して往復しないようにする（down=内側へだけ、up=外側へだけ）。
+  function propagateDismiss(options) {
+    const direction = options?.direction || 'both';
+    const reason = options?.reason || '';
+    if (direction !== 'up') {
+      for (let i = 0; i < window.frames.length; i += 1) {
+        try { window.frames[i].GBTooltip?.hideAll?.({ reason, direction: 'down' }); } catch {}
+      }
+    }
+    if (direction !== 'down' && window.parent && window.parent !== window) {
+      try { window.parent.GBTooltip?.hideAll?.({ reason, direction: 'up' }); } catch {}
+    }
+  }
+
+  function beginInputQuiet(reason) {
+    // 入力中は新しい説明が出ないため、2打鍵目以降は消す処理を繰り返さない（打鍵ごとの負荷を増やさない）
+    const alreadyQuiet = inputQuiet && !activeEl && !pendingEl && !touchLongPressEl;
+    inputQuiet = true;
+    inputQuietAnchor = lastPointerPos;
+    if (!alreadyQuiet) dismissAll({ reason });
+  }
+
+  // 修飾キー単独・Tab（フォーカス移動の説明を出すため）・Escape は文字入力の開始として扱わない。
+  const NON_INPUT_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'Fn', 'OS', 'Hyper', 'Super']);
+
+  function handleInputKeyDown(ev) {
+    const key = ev.key || '';
+    if (NON_INPUT_KEYS.has(key)) return;
+    if (key === 'Escape') return;
+    if (key === 'Tab') {
+      dismissAll({ reason: 'tab' });
+      return;
+    }
+    beginInputQuiet('keydown');
+  }
+
+  function handleTextInput(ev) {
+    beginInputQuiet(ev.type);
+  }
+
+  function handleWheel() {
+    beginInputQuiet('wheel');
+  }
+
+  function handleDragStart() {
+    nativeDragging = true;
+    dismissAll({ reason: 'dragstart' });
+  }
+
+  function handleDragEnd() {
+    nativeDragging = false;
+    mousePressed = false;
+    // 落とした位置で、動かさないまま下の部品の説明が出ないようにする
+    inputQuiet = true;
+    inputQuietAnchor = lastPointerPos;
+  }
+
+  function handleScroll(ev) {
+    clearTouchLongPress();
+    const target = activeEl || pendingEl;
+    const scroller = ev.target;
+    if (target && (scroller === document || scroller === window
+      || (scroller instanceof Node && scroller.contains(target)))) {
+      // 説明の対象ごと動いたので、ずれた位置に残さず消す
+      dismissAll({ reason: 'scroll' });
+      return;
+    }
+    refresh();
+  }
+
+  function handleWindowBlur() {
+    mousePressed = false;
+    nativeDragging = false;
+    dismissAll({ reason: 'blur' });
+  }
+
+  function handlePointerOver(ev) {
+    trackMousePosition(ev);
+    if (ev.pointerType && ev.pointerType !== 'mouse') return;
+    if (isInputSuppressed()) return;
     if (isTransientTooltipTarget(ev.target)) {
       hideNow();
       return;
@@ -93303,8 +93616,20 @@ ${reason.message}`
   }
 
   function handlePointerMove(ev) {
-    if (ev.pointerType && ev.pointerType !== 'mouse') return;
+    trackMousePosition(ev);
+    if (ev.pointerType && ev.pointerType !== 'mouse') {
+      // 長押しの途中で指が動いたら（スクロールやドラッグ）説明を出さない
+      if (touchLongPressEl && ev.pointerType === 'touch' && touchStartPos) {
+        const pos = pointerPos(ev);
+        if (pos && (Math.abs(pos.x - touchStartPos.x) > 8 || Math.abs(pos.y - touchStartPos.y) > 8)) clearTouchLongPress();
+      }
+      return;
+    }
     if (!activeEl && !pendingEl) return;
+    if (mousePressed || nativeDragging) {
+      dismissAll({ reason: 'drag' });
+      return;
+    }
     const el = findTooltipTarget(ev.target);
     if (activeEl) {
       hideNow({ suppressUntilLeave: true });
@@ -93323,12 +93648,22 @@ ${reason.message}`
 
   function handlePointerDown(ev) {
     if (!ev.pointerType || ev.pointerType === 'mouse') {
+      mousePressed = true;
+      const pos = pointerPos(ev);
+      if (pos) lastPointerPos = pos;
       if (activeEl || pendingEl || touchLongPressEl) {
         clearTouchLongPress();
         hideNow({ suppressUntilLeave: true });
       }
+      dismissAll({ reason: 'pointerdown' });
       return;
     }
+    // タッチ・ペンでの明示的な長押しは入力中の抑止より優先する
+    inputQuiet = false;
+    inputQuietAnchor = null;
+    mousePressed = false;
+    dismissAll({ reason: 'pointerdown' });
+    touchStartPos = pointerPos(ev);
     const el = findTooltipTarget(ev.target);
     if (!el) return;
     suppressFocusTooltipAfterTouch();
@@ -93336,7 +93671,7 @@ ${reason.message}`
     touchLongPressEl = el;
     suppressNativeTitle(el);
     touchLongPressTimer = window.setTimeout(() => {
-      if (touchLongPressEl && document.documentElement.contains(touchLongPressEl)) {
+      if (touchLongPressEl && document.documentElement.contains(touchLongPressEl) && !nativeDragging) {
         showFor(touchLongPressEl);
       }
       touchLongPressTimer = 0;
@@ -93344,7 +93679,11 @@ ${reason.message}`
   }
 
   function handlePointerEnd(ev) {
-    if (!ev.pointerType || ev.pointerType === 'mouse') return;
+    if (!ev.pointerType || ev.pointerType === 'mouse') {
+      mousePressed = false;
+      return;
+    }
+    touchStartPos = null;
     suppressFocusTooltipAfterTouch();
     clearTouchLongPress();
     if (activeEl) queueHide(activeEl);
@@ -93357,6 +93696,10 @@ ${reason.message}`
     if (!target) return;
     ev.preventDefault();
     ev.stopPropagation();
+    // 丸い「?」のクリックは説明を求める明示操作なので、入力中の抑止を解いて出す
+    inputQuiet = false;
+    inputQuietAnchor = null;
+    mousePressed = false;
     suppressFocusTooltipAfterTouch();
     clearTouchLongPress();
     // タッチ端末ではhoverが無いため、丸い「?」をタップした時点で即表示する。
@@ -93373,6 +93716,15 @@ ${reason.message}`
 
   function handleFocusIn(ev) {
     if (Date.now() < suppressFocusTooltipUntil) return;
+    if (isInputSuppressed()) {
+      // 入力中・押下中のフォーカス移動では古い説明だけ消し、新しい説明は出さない
+      if (activeEl || pendingEl) dismissAll({ reason: 'focus' });
+      return;
+    }
+    // 文字の編集欄へフォーカスが移ったら、ほかの部品の説明は残さない（編集中の内容を隠すため）
+    if (isTextEditingElement(ev.target) && (activeEl || pendingEl) && activeEl !== ev.target && pendingEl !== ev.target) {
+      dismissAll({ reason: 'focus' });
+    }
     if (isTransientTooltipTarget(ev.target)) {
       hideNow();
       return;
@@ -93419,7 +93771,16 @@ ${reason.message}`
     document.addEventListener('pointerdown', handlePointerDown, true);
     document.addEventListener('mousedown', handleImmediateDismiss, true);
     document.addEventListener('contextmenu', handleImmediateDismiss, true);
-    document.addEventListener('wheel', handleImmediateDismiss, true);
+    document.addEventListener('wheel', handleWheel, { capture: true, passive: true });
+    document.addEventListener('keydown', handleInputKeyDown, true);
+    document.addEventListener('compositionstart', handleTextInput, true);
+    document.addEventListener('beforeinput', handleTextInput, true);
+    document.addEventListener('input', handleTextInput, true);
+    document.addEventListener('dragstart', handleDragStart, true);
+    document.addEventListener('dragend', handleDragEnd, true);
+    document.addEventListener('drop', handleDragEnd, true);
+    document.addEventListener('mouseup', () => { mousePressed = false; }, true);
+    window.addEventListener('blur', handleWindowBlur);
     document.addEventListener('pointerover', handlePointerOver, true);
     document.addEventListener('pointermove', handlePointerMove, true);
     document.addEventListener('pointerout', handlePointerOut, true);
@@ -93430,10 +93791,7 @@ ${reason.message}`
     document.addEventListener('focusout', handleFocusOut, true);
     document.addEventListener('keydown', handleKeyDown, true);
     window.addEventListener('resize', refresh);
-    window.addEventListener('scroll', () => {
-      clearTouchLongPress();
-      refresh();
-    }, true);
+    window.addEventListener('scroll', handleScroll, true);
     if (window.MutationObserver && document.body) {
       new MutationObserver(hideIfBlockedByActiveModal)
         .observe(document.body, { childList: true });
@@ -93981,6 +94339,11 @@ ${reason.message}`
   window.GBTooltip = {
     showFor,
     hide: hideNow,
+    // 共通部品以外（リンクの内容表示など）も含め、表示中のツールチップをすべて消す
+    hideAll: dismissAll,
+    // キー入力・文字入力・ドラッグ等の最中で、ホバーやフォーカスによる表示を控えるべきか
+    isInputSuppressed,
+    dismissEventName: DISMISS_ALL_EVENT,
     refresh,
     getTooltipText,
     // 旧 title ツールチップ経路（gb-events.js）が委譲前に除外リスト
@@ -104393,6 +104756,9 @@ async function _applyImportedCustomColors(rawColors, mode) {
 
   // === カスタムツールチップ（ネイティブtitle属性を置換） ===
   let _tipEl = null, _tipTimer = null, _tipTarget = null, _tipSuppressedTarget = null;
+  // この経路が共通ツールチップへ表示を頼んだ時だけ立てる。共通ツールチップが自分で
+  // 出している（または出そうとしている）別の部品の説明を、この経路から消さないため。
+  let _tipShownViaShared = false;
 
   function _hasSharedTooltip() {
     return !!(window.GBTooltip
@@ -104405,12 +104771,23 @@ async function _applyImportedCustomColors(rawColors, mode) {
     return !!(tip && !tip.hidden && tip.classList.contains('is-visible'));
   }
 
+  // 入力中（キー・文字・ドラッグ等）は共通ツールチップ側の抑止に従う
+  let _tipInputQuiet = false;
+  function _tipInputSuppressed() {
+    if (window.GBTooltip && typeof window.GBTooltip.isInputSuppressed === 'function') {
+      return !!window.GBTooltip.isInputSuppressed();
+    }
+    return _tipInputQuiet;
+  }
+
   function _showTip(el, text, e) {
+    if (_tipInputSuppressed()) return;
     if (_hasSharedTooltip()) {
       // 共有ツールチップ側の除外対象（タブ・チャットMarkdownリンク等のカスタム
       // リンク種）は、この旧 title 経路からも表示しない（抑止契約の迂回防止）
       if (typeof window.GBTooltip.isEligible === 'function' && !window.GBTooltip.isEligible(el)) return;
       window.GBTooltip.showFor(el, text);
+      _tipShownViaShared = true;
       return;
     }
     if (!_tipEl) {
@@ -104464,7 +104841,8 @@ async function _applyImportedCustomColors(rawColors, mode) {
     const visible = !!(_tipEl && _tipEl.classList.contains('visible')) || _sharedTooltipVisible();
     clearTimeout(_tipTimer);
     _tipTimer = null;
-    if (_hasSharedTooltip()) window.GBTooltip.hide();
+    if (_hasSharedTooltip() && _tipShownViaShared) window.GBTooltip.hide();
+    _tipShownViaShared = false;
     if (_tipEl) {
       _tipEl.classList.remove('visible');
       _tipEl.classList.remove('is-visible');
@@ -104482,6 +104860,7 @@ async function _applyImportedCustomColors(rawColors, mode) {
 
   function _queueTip(el, e) {
     if (!el) return;
+    if (_tipInputSuppressed()) return;
     if (_tipSuppressedTarget && !_tipSuppressedTarget.contains(el)) _clearTipSuppression();
     if (_isTipSuppressed(el)) return;
     _hideTip(true);
@@ -104528,6 +104907,33 @@ async function _applyImportedCustomColors(rawColors, mode) {
     _hideTip();
   });
   document.addEventListener('pointerdown', () => _hideTip(true));
+  // 共通ツールチップが「すべて消す」を通知したら、この経路の表示待ちも取り消す
+  document.addEventListener('gb:tooltips-dismiss', () => {
+    if (_tipTarget || _tipTimer) _hideTip(true);
+  });
+  // 共通ツールチップを読み込まない画面向け: 入力を始めたら消し、マウスが動くまで出さない
+  function _beginTipInputQuiet() {
+    if (_hasSharedTooltip()) return;
+    _tipInputQuiet = true;
+    if (_tipTarget || _tipTimer) _hideTip(true);
+  }
+  document.addEventListener('keydown', (e) => {
+    if (['Shift', 'Control', 'Alt', 'Meta', 'Tab'].includes(e.key)) return;
+    _beginTipInputQuiet();
+  }, true);
+  ['compositionstart', 'beforeinput', 'dragstart'].forEach((type) => {
+    document.addEventListener(type, _beginTipInputQuiet, true);
+  });
+  document.addEventListener('wheel', _beginTipInputQuiet, { capture: true, passive: true });
+  let _tipQuietAnchor = null;
+  document.addEventListener('mousemove', (e) => {
+    if (!_tipInputQuiet) { _tipQuietAnchor = null; return; }
+    if (!_tipQuietAnchor) { _tipQuietAnchor = { x: e.clientX, y: e.clientY }; return; }
+    if (Math.abs(e.clientX - _tipQuietAnchor.x) >= 4 || Math.abs(e.clientY - _tipQuietAnchor.y) >= 4) {
+      _tipInputQuiet = false;
+      _tipQuietAnchor = null;
+    }
+  }, true);
 
 })();
 

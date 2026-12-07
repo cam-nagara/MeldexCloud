@@ -357,8 +357,19 @@
   let hideTimer = 0;
   let touchLongPressTimer = 0;
   let touchLongPressEl = null;
+  let touchStartPos = null;
   let suppressFocusTooltipUntil = 0;
   let detachRaf = 0;
+  // 入力中の抑止（キー入力・IME・文字入力・ホイール・ドラッグを始めたら、表示中のツールチップを
+  // すべて消し、マウスが実際に動くまで再表示しない）。入力で中身が変わるとブラウザは
+  // カーソルを動かさなくてもホバーを出し直すため、座標が動いたかどうかで解除を判定する。
+  const INPUT_QUIET_MOVE_PX = 4;
+  const DISMISS_ALL_EVENT = 'gb:tooltips-dismiss';
+  let inputQuiet = false;
+  let inputQuietAnchor = null;
+  let lastPointerPos = null;
+  let mousePressed = false;
+  let nativeDragging = false;
 
   function ensureTooltip() {
     if (tooltipEl && tooltipEl.isConnected) return tooltipEl;
@@ -837,6 +848,11 @@
 
   function queueShow(el, delay) {
     if (!el || el === activeEl || el === pendingEl) return;
+    if (isInputSuppressed()) return;
+    if (isWrappingActiveTextEditor(el)) return;
+    // 前の表示はここで即座に消す（フォーカス移動では focusout の遅延非表示を
+    // この関数が取り消すため、消さないと新しい対象の表示まで古い説明が残る）。
+    if (activeEl && tooltipEl && !tooltipEl.hidden) hideNow();
     if (isBlockedByActiveModal(el)) return;
     if (suppressedEl && !suppressedEl.contains(el)) clearSuppressed();
     if (isSuppressed(el)) return;
@@ -845,7 +861,15 @@
     activeEl = null;
     pendingEl = el;
     suppressNativeTitle(el);
-    showTimer = window.setTimeout(() => showFor(el), delay);
+    showTimer = window.setTimeout(() => {
+      showTimer = 0;
+      // 待っている間に入力・編集が始まっていれば出さない
+      if (isInputSuppressed() || isWrappingActiveTextEditor(el)) {
+        if (pendingEl === el) { pendingEl = null; restoreNativeTitle(el); }
+        return;
+      }
+      showFor(el);
+    }, delay);
   }
 
   function queueHide(el) {
@@ -876,8 +900,145 @@
     suppressFocusTooltipUntil = Date.now() + TOUCH_FOCUS_SUPPRESS_MS;
   }
 
-  function handlePointerOver(ev) {
+  const TEXT_INPUT_TYPES = new Set(['', 'text', 'search', 'email', 'url', 'tel', 'password', 'number']);
+
+  function isTextEditingElement(el) {
+    if (!(el instanceof HTMLElement)) return false;
+    if (el.isContentEditable) return true;
+    const tag = el.tagName;
+    if (tag === 'TEXTAREA') return !el.readOnly && !el.disabled;
+    if (tag === 'INPUT') return TEXT_INPUT_TYPES.has((el.getAttribute('type') || '').toLowerCase()) && !el.readOnly && !el.disabled;
+    return false;
+  }
+
+  // 文字を編集中の欄を内側に持つ枠（ボードで編集中のトピック等）は、その枠の説明を出さない。
+  // 欄そのものの説明（フォーカス時の入力欄の補足）は従来どおり出す。
+  function isWrappingActiveTextEditor(el) {
+    const focused = document.activeElement;
+    return !!(el && focused && focused !== el && el.contains(focused) && isTextEditingElement(focused));
+  }
+
+  function isInputSuppressed() {
+    return inputQuiet || mousePressed || nativeDragging;
+  }
+
+  function pointerPos(ev) {
+    const x = Number(ev?.clientX);
+    const y = Number(ev?.clientY);
+    return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
+  }
+
+  // マウスの位置を記録し、入力開始時の位置から実際に動いたら入力中の抑止を解く。
+  // ボタンが離れているのに押下中と記録されていれば（窓の外で離した等）ここで直す。
+  function trackMousePosition(ev) {
     if (ev.pointerType && ev.pointerType !== 'mouse') return;
+    if (mousePressed && ev.buttons === 0) mousePressed = false;
+    const pos = pointerPos(ev);
+    if (!pos) return;
+    lastPointerPos = pos;
+    if (!inputQuiet) return;
+    if (!inputQuietAnchor) {
+      inputQuietAnchor = pos;
+      return;
+    }
+    if (Math.abs(pos.x - inputQuietAnchor.x) >= INPUT_QUIET_MOVE_PX
+      || Math.abs(pos.y - inputQuietAnchor.y) >= INPUT_QUIET_MOVE_PX) {
+      inputQuiet = false;
+      inputQuietAnchor = null;
+    }
+  }
+
+  // 表示中・表示待ちのツールチップを、共通部品以外（リンクの内容表示など）も含めてすべて消す。
+  function dismissAll(options) {
+    clearTouchLongPress();
+    if (activeEl || pendingEl) hideNow({ suppressUntilLeave: !!options?.suppressUntilLeave });
+    try {
+      document.dispatchEvent(new CustomEvent(DISMISS_ALL_EVENT, { detail: { reason: options?.reason || '' } }));
+    } catch {}
+    propagateDismiss(options);
+  }
+
+  // 埋め込み画面（同一オリジンの iframe）と外側の画面にも伝え、別の画面に残った説明も消す。
+  // 伝える向きを固定して往復しないようにする（down=内側へだけ、up=外側へだけ）。
+  function propagateDismiss(options) {
+    const direction = options?.direction || 'both';
+    const reason = options?.reason || '';
+    if (direction !== 'up') {
+      for (let i = 0; i < window.frames.length; i += 1) {
+        try { window.frames[i].GBTooltip?.hideAll?.({ reason, direction: 'down' }); } catch {}
+      }
+    }
+    if (direction !== 'down' && window.parent && window.parent !== window) {
+      try { window.parent.GBTooltip?.hideAll?.({ reason, direction: 'up' }); } catch {}
+    }
+  }
+
+  function beginInputQuiet(reason) {
+    // 入力中は新しい説明が出ないため、2打鍵目以降は消す処理を繰り返さない（打鍵ごとの負荷を増やさない）
+    const alreadyQuiet = inputQuiet && !activeEl && !pendingEl && !touchLongPressEl;
+    inputQuiet = true;
+    inputQuietAnchor = lastPointerPos;
+    if (!alreadyQuiet) dismissAll({ reason });
+  }
+
+  // 修飾キー単独・Tab（フォーカス移動の説明を出すため）・Escape は文字入力の開始として扱わない。
+  const NON_INPUT_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'Fn', 'OS', 'Hyper', 'Super']);
+
+  function handleInputKeyDown(ev) {
+    const key = ev.key || '';
+    if (NON_INPUT_KEYS.has(key)) return;
+    if (key === 'Escape') return;
+    if (key === 'Tab') {
+      dismissAll({ reason: 'tab' });
+      return;
+    }
+    beginInputQuiet('keydown');
+  }
+
+  function handleTextInput(ev) {
+    beginInputQuiet(ev.type);
+  }
+
+  function handleWheel() {
+    beginInputQuiet('wheel');
+  }
+
+  function handleDragStart() {
+    nativeDragging = true;
+    dismissAll({ reason: 'dragstart' });
+  }
+
+  function handleDragEnd() {
+    nativeDragging = false;
+    mousePressed = false;
+    // 落とした位置で、動かさないまま下の部品の説明が出ないようにする
+    inputQuiet = true;
+    inputQuietAnchor = lastPointerPos;
+  }
+
+  function handleScroll(ev) {
+    clearTouchLongPress();
+    const target = activeEl || pendingEl;
+    const scroller = ev.target;
+    if (target && (scroller === document || scroller === window
+      || (scroller instanceof Node && scroller.contains(target)))) {
+      // 説明の対象ごと動いたので、ずれた位置に残さず消す
+      dismissAll({ reason: 'scroll' });
+      return;
+    }
+    refresh();
+  }
+
+  function handleWindowBlur() {
+    mousePressed = false;
+    nativeDragging = false;
+    dismissAll({ reason: 'blur' });
+  }
+
+  function handlePointerOver(ev) {
+    trackMousePosition(ev);
+    if (ev.pointerType && ev.pointerType !== 'mouse') return;
+    if (isInputSuppressed()) return;
     if (isTransientTooltipTarget(ev.target)) {
       hideNow();
       return;
@@ -908,8 +1069,20 @@
   }
 
   function handlePointerMove(ev) {
-    if (ev.pointerType && ev.pointerType !== 'mouse') return;
+    trackMousePosition(ev);
+    if (ev.pointerType && ev.pointerType !== 'mouse') {
+      // 長押しの途中で指が動いたら（スクロールやドラッグ）説明を出さない
+      if (touchLongPressEl && ev.pointerType === 'touch' && touchStartPos) {
+        const pos = pointerPos(ev);
+        if (pos && (Math.abs(pos.x - touchStartPos.x) > 8 || Math.abs(pos.y - touchStartPos.y) > 8)) clearTouchLongPress();
+      }
+      return;
+    }
     if (!activeEl && !pendingEl) return;
+    if (mousePressed || nativeDragging) {
+      dismissAll({ reason: 'drag' });
+      return;
+    }
     const el = findTooltipTarget(ev.target);
     if (activeEl) {
       hideNow({ suppressUntilLeave: true });
@@ -928,12 +1101,22 @@
 
   function handlePointerDown(ev) {
     if (!ev.pointerType || ev.pointerType === 'mouse') {
+      mousePressed = true;
+      const pos = pointerPos(ev);
+      if (pos) lastPointerPos = pos;
       if (activeEl || pendingEl || touchLongPressEl) {
         clearTouchLongPress();
         hideNow({ suppressUntilLeave: true });
       }
+      dismissAll({ reason: 'pointerdown' });
       return;
     }
+    // タッチ・ペンでの明示的な長押しは入力中の抑止より優先する
+    inputQuiet = false;
+    inputQuietAnchor = null;
+    mousePressed = false;
+    dismissAll({ reason: 'pointerdown' });
+    touchStartPos = pointerPos(ev);
     const el = findTooltipTarget(ev.target);
     if (!el) return;
     suppressFocusTooltipAfterTouch();
@@ -941,7 +1124,7 @@
     touchLongPressEl = el;
     suppressNativeTitle(el);
     touchLongPressTimer = window.setTimeout(() => {
-      if (touchLongPressEl && document.documentElement.contains(touchLongPressEl)) {
+      if (touchLongPressEl && document.documentElement.contains(touchLongPressEl) && !nativeDragging) {
         showFor(touchLongPressEl);
       }
       touchLongPressTimer = 0;
@@ -949,7 +1132,11 @@
   }
 
   function handlePointerEnd(ev) {
-    if (!ev.pointerType || ev.pointerType === 'mouse') return;
+    if (!ev.pointerType || ev.pointerType === 'mouse') {
+      mousePressed = false;
+      return;
+    }
+    touchStartPos = null;
     suppressFocusTooltipAfterTouch();
     clearTouchLongPress();
     if (activeEl) queueHide(activeEl);
@@ -962,6 +1149,10 @@
     if (!target) return;
     ev.preventDefault();
     ev.stopPropagation();
+    // 丸い「?」のクリックは説明を求める明示操作なので、入力中の抑止を解いて出す
+    inputQuiet = false;
+    inputQuietAnchor = null;
+    mousePressed = false;
     suppressFocusTooltipAfterTouch();
     clearTouchLongPress();
     // タッチ端末ではhoverが無いため、丸い「?」をタップした時点で即表示する。
@@ -978,6 +1169,15 @@
 
   function handleFocusIn(ev) {
     if (Date.now() < suppressFocusTooltipUntil) return;
+    if (isInputSuppressed()) {
+      // 入力中・押下中のフォーカス移動では古い説明だけ消し、新しい説明は出さない
+      if (activeEl || pendingEl) dismissAll({ reason: 'focus' });
+      return;
+    }
+    // 文字の編集欄へフォーカスが移ったら、ほかの部品の説明は残さない（編集中の内容を隠すため）
+    if (isTextEditingElement(ev.target) && (activeEl || pendingEl) && activeEl !== ev.target && pendingEl !== ev.target) {
+      dismissAll({ reason: 'focus' });
+    }
     if (isTransientTooltipTarget(ev.target)) {
       hideNow();
       return;
@@ -1024,7 +1224,16 @@
     document.addEventListener('pointerdown', handlePointerDown, true);
     document.addEventListener('mousedown', handleImmediateDismiss, true);
     document.addEventListener('contextmenu', handleImmediateDismiss, true);
-    document.addEventListener('wheel', handleImmediateDismiss, true);
+    document.addEventListener('wheel', handleWheel, { capture: true, passive: true });
+    document.addEventListener('keydown', handleInputKeyDown, true);
+    document.addEventListener('compositionstart', handleTextInput, true);
+    document.addEventListener('beforeinput', handleTextInput, true);
+    document.addEventListener('input', handleTextInput, true);
+    document.addEventListener('dragstart', handleDragStart, true);
+    document.addEventListener('dragend', handleDragEnd, true);
+    document.addEventListener('drop', handleDragEnd, true);
+    document.addEventListener('mouseup', () => { mousePressed = false; }, true);
+    window.addEventListener('blur', handleWindowBlur);
     document.addEventListener('pointerover', handlePointerOver, true);
     document.addEventListener('pointermove', handlePointerMove, true);
     document.addEventListener('pointerout', handlePointerOut, true);
@@ -1035,10 +1244,7 @@
     document.addEventListener('focusout', handleFocusOut, true);
     document.addEventListener('keydown', handleKeyDown, true);
     window.addEventListener('resize', refresh);
-    window.addEventListener('scroll', () => {
-      clearTouchLongPress();
-      refresh();
-    }, true);
+    window.addEventListener('scroll', handleScroll, true);
     if (window.MutationObserver && document.body) {
       new MutationObserver(hideIfBlockedByActiveModal)
         .observe(document.body, { childList: true });

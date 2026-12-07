@@ -412,7 +412,27 @@ async function _legacyVersionPathIsReused() {
   return false;
 }
 
+function _isVersionTargetMissingError(error) {
+  return error?.status === 404 || error?.code === 'file_missing'
+    || (error?.httpStatus === 409 && /^path\/not_found(?:\/|$)/i.test(String(error?.message || '')));
+}
+
 async function _saveFileVersion(provider, path, options) {
+  try {
+    return await _saveFileVersionAt(provider, _normalizeFolderPath(path), options);
+  } catch (error) {
+    if (!_isVersionTargetMissingError(error)) throw error;
+    // 移動・改名の直後に古い場所で版を取ろうとした時は、移動先を引き継いで取る。
+    // どこにも無い時は、Dropboxの生の応答（path/not_found）ではなく「ファイルが見つからない」で返す。
+    const target = await _resolveCloudVersionTarget(provider, path).catch(() => null);
+    if (target && target.effectivePath !== target.requestedPath && target.providerId) {
+      return _saveFileVersionAt(provider, target.effectivePath, { ...options, expectedProviderId: options?.expectedProviderId || target.providerId });
+    }
+    throw Object.assign(new Error(`ファイルが見つかりません: ${_normalizeFolderPath(path)}`), { status: 404, code: 'file_missing' });
+  }
+}
+
+async function _saveFileVersionAt(provider, path, options) {
   const normalized = _normalizeFolderPath(path);
   const pointMetadata = _restorePointMetadata(options?.label || '', !!options?.auto, options?.metadata);
   if (!_shouldCreateRestorePoint(options?.label || '', !!options?.auto, options?.metadata)) {
@@ -877,24 +897,3 @@ async function _undeleteFileVersion(provider, path, token) {
     if (!folder) return file;
     return file === folder ? '' : (file.startsWith(folder + '/') ? file.slice(folder.length + 1) : file);
   }
-
-  function _isFormCandidateReceiptRelPath(relPath) {
-    return _normalizeFolderPath(relPath).split('/').some(part => part === '_form-candidate-receipts'
-      || /^_form-candidate-[a-f0-9]{64}\.json$/i.test(part));
-  }
-
-  function _skipFolderVersionRelPath(relPath) {
-    const normalized = _normalizeFolderPath(relPath);
-    return _isFormCandidateReceiptRelPath(normalized) || FOLDER_VERSION_EXCLUDE_PREFIXES.some(prefix => normalized === prefix.replace(/\/$/, '') || normalized.startsWith(prefix));
-  }
-
-  async function _versionFileBase64(provider, path) {
-    const source = await provider.downloadAsFile(path);
-    return _versionBytesBase64(new Uint8Array(await source.arrayBuffer()));
-  }
-
-  function _versionBytesBase64(bytes) {
-    let binary = '';
-    for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-      binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-    }

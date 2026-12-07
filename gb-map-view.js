@@ -152,6 +152,10 @@
         dragging: false, scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false, keyboard: false, touchZoom: false, trackResize: false,
         preferCanvas: false, zoomSnap: 0, zoomAnimation: false, markerZoomAnimation: false });
       this.map.mouseEventToContainerPoint = event => this.interaction.native(this.interaction.local(event));
+      // 入力開始・ドラッグ開始などで共通ツールチップが「すべて消す」を通知したら、地物の名前表示も閉じる
+      if (this._dismissTooltips) document.removeEventListener('gb:tooltips-dismiss', this._dismissTooltips);
+      this._dismissTooltips = () => { try { this.map?.eachLayer(layer => layer.closeTooltip?.()); } catch {} };
+      document.addEventListener('gb:tooltips-dismiss', this._dismissTooltips);
       this.container.appendChild(this.map._controlContainer);
       this.map.setView(local ? [-this.doc.canvas.height / 2, this.doc.canvas.width / 2] : [35.68, 139.76], local ? -2 : 5);
       const backgroundPane = this.map.createPane('map-background');
@@ -601,6 +605,7 @@
       this._destroyed = true;
       this.interaction.destroy();
       this._observer.disconnect();
+      if (this._dismissTooltips) document.removeEventListener('gb:tooltips-dismiss', this._dismissTooltips);
       const map = this.map; this.map = null; removeMap(map);
       ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture'].forEach(type => this.container.removeEventListener(type, this._pointer, true));
     }

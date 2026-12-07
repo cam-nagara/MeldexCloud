@@ -120,7 +120,13 @@
   }
 
   function _normalizePath(path) {
-    return String(path || '').replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/');
+    let value = String(path || '');
+    // デスクトップ版が書いたドライブ付きのパス（ボードのリンク・ノートのリンク・リレーション等）は
+    // そのままではDropbox上に無いため、保存先フォルダ内のパスへ置き換えてから扱う。
+    if (/^(?:[a-zA-Z]:[\\/]|[\\/]{2}[^\\/])/.test(value) && window.MeldexRuntimeAdapter?.isDropboxMode?.()) {
+      value = window.MeldexSourceFolderRegistry?.virtualPathFromDesktopPath?.(value) || value;
+    }
+    return value.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/');
   }
 
   function _normalizeFolderPath(path) {

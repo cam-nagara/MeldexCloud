@@ -211,6 +211,12 @@
     });
   }
 
+  // 一覧は画面内に失敗を出すので、全体の失敗通知は出さない（silentError）。文言は共通の言い換えを使う。
+  function _failureText(error) {
+    const info = window.MeldexErrorMessages?.translate?.(error, {});
+    return info ? `参照一覧を読み込めませんでした（${info.title}）` : '参照一覧を読み込めませんでした';
+  }
+
   // ---- レガシー経路（単一パス文字列、GET /backlinks?target=） ----
 
   function _renderLegacyList(container, data) {
@@ -241,12 +247,12 @@
     container.innerHTML = `<div style="padding:var(--ui-space-4);color:var(--fg2);">読み込み中...</div>`;
     try {
       const url = '/backlinks?target=' + encodeURIComponent(targetPath);
-      const data = await apiFetch(url);
+      const data = await apiFetch(url, { silentError: true });
       if (_currentTarget !== targetPath) return; // 遷移していたら破棄
       _renderLegacyList(container, data);
     } catch (e) {
       if (_currentTarget !== targetPath) return;
-      container.innerHTML = `<div style="padding:var(--ui-space-4);color:var(--danger,#f44);">取得失敗: ${_esc(String(e))}</div>`;
+      container.innerHTML = `<div style="padding:var(--ui-space-4);color:var(--danger,#f44);">${_esc(_failureText(e))}</div>`;
     }
   }
 
@@ -299,12 +305,12 @@
       && typeof window.GBOptionTargetContext.isCurrentRevision === 'function'
       && !window.GBOptionTargetContext.isCurrentRevision(revision);
     try {
-      const data = await apiPost('/backlinks/query', { targets, selectionRevision: revision });
+      const data = await apiPost('/backlinks/query', { targets, selectionRevision: revision }, { silentError: true });
       if (isStale()) return; // 選択が高速に切り替わった場合、遅れて返った旧結果は表示しない
       _renderGroupedResult(container, data);
     } catch (e) {
       if (isStale()) return;
-      container.innerHTML = `<div style="padding:var(--ui-space-4);color:var(--danger,#f44);">取得失敗: ${_esc(String(e))}</div>`;
+      container.innerHTML = `<div style="padding:var(--ui-space-4);color:var(--danger,#f44);">${_esc(_failureText(e))}</div>`;
     }
   }
 
@@ -322,7 +328,7 @@
   async function updateBacklinksFor(path) {
     if (!path) return;
     try {
-      await apiPost('/backlinks/update', { path });
+      await apiPost('/backlinks/update', { path }, { silentError: true });
     } catch (e) { /* best-effort */ }
   }
 

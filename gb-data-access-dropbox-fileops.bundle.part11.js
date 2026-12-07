@@ -1,3 +1,23 @@
+        try {
+          published = await window.MeldexCloudPathAlias.recordBatch(provider, [...aliases.values()]);
+        } catch (error) {
+          // 後処理の間にファイルが別の場所へ動いた時は、以前と同じ「移動先が変更された」として扱う
+          if (aliasesVerifyLocation && error?.meldexCode === 'alias_identity_unproven') throw changedMoveLocation();
+          throw error;
+        }
+        if (published?.count !== aliases.size) throw changedMoveLocation();
+      }
+      const verifyMoveLocation = paths => {
+        if ((!group && !combinedSingles) || !paths?.length) return verifyMovePlans(plans);
+        const affected = new Set(paths.map(path => plansByPath.get(path.toLowerCase())));
+        if (affected.has(undefined)) throw changedMoveLocation();
+        return verifyMovePlans([...affected]);
+      };
+      const relocate = await _relocateReferencesBatch(provider, mappings, { pathAliases: true, verifyMoveLocation });
+      if (relocate.failed_count) throw Object.assign(new Error('移動後の参照更新が残っています'), {
+        status: 409, meldexCode: 'move_reference_update_incomplete',
+      });
+      await verifyMovePlans(plans);
       if (!group && !combinedSingles) {
         const entry = moveCompletion(plans[0], relocate);
         return journal.complete(provider, entry.operationId, 'cloud-file-move', entry.payload, entry.result);
@@ -878,23 +898,3 @@
             new_name: source.kind === 'file' ? _splitNameAndExt(_basename(sourcePath)).stem : _basename(sourcePath),
             file_id: _fnvFileId(sourcePath),
             relocate: { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false },
-          };
-        }
-        if (source.kind === 'directory') await flushAssetMoves();
-        const entryName = _basename(sourcePath);
-        // Dropbox's move_v2 with autorename:false performs the conflict check
-        // at commit. A separate existence probe cannot eliminate a race.
-        let physicalAlreadyApplied = false;
-        const batchEntry = batchJournalContext?.entries?.find(entry => entry.operationId === retryOperationId);
-        const destPath = batchEntry?.payload?.destination
-          || (recoveredIntent?.source === sourcePath && recoveredIntent?.destination
-          ? _normalizeFolderPath(recoveredIntent.destination)
-          : (rejectConflict ? _joinPath(destFolder, entryName)
-            : (await _moveConflictName(provider, destFolder, entryName, source.kind === 'file')).path));
-        if (recoveredIntent?.source === sourcePath && recoveredIntent?.destination && sourceMissing) {
-          const destinationNow = await statMovePath(provider, destPath);
-          const destinationId = String(destinationNow?.meta?.id || destinationNow?.meta?.provider_id || '');
-          if (!destinationNow || destinationNow.kind !== source.kind || destinationId !== String(recoveredIntent.provider_id || '')) {
-            throw Object.assign(new Error('再送された移動のprovider identityを確認できません'), { status: 409, meldexCode: 'move_identity_unproven' });
-          }
-          physicalAlreadyApplied = true;

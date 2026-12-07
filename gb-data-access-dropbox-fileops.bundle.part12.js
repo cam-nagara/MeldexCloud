@@ -1,3 +1,23 @@
+          };
+        }
+        if (source.kind === 'directory') await flushAssetMoves();
+        const entryName = _basename(sourcePath);
+        // Dropbox's move_v2 with autorename:false performs the conflict check
+        // at commit. A separate existence probe cannot eliminate a race.
+        let physicalAlreadyApplied = false;
+        const batchEntry = batchJournalContext?.entries?.find(entry => entry.operationId === retryOperationId);
+        const destPath = batchEntry?.payload?.destination
+          || (recoveredIntent?.source === sourcePath && recoveredIntent?.destination
+          ? _normalizeFolderPath(recoveredIntent.destination)
+          : (rejectConflict ? _joinPath(destFolder, entryName)
+            : (await _moveConflictName(provider, destFolder, entryName, source.kind === 'file')).path));
+        if (recoveredIntent?.source === sourcePath && recoveredIntent?.destination && sourceMissing) {
+          const destinationNow = await statMovePath(provider, destPath);
+          const destinationId = String(destinationNow?.meta?.id || destinationNow?.meta?.provider_id || '');
+          if (!destinationNow || destinationNow.kind !== source.kind || destinationId !== String(recoveredIntent.provider_id || '')) {
+            throw Object.assign(new Error('再送された移動のprovider identityを確認できません'), { status: 409, meldexCode: 'move_identity_unproven' });
+          }
+          physicalAlreadyApplied = true;
         }
         if (recoveredIntent?.reference_rewrite_pending === true) {
           requireExpectedSource(expectedProviderId, recoveredIntent.provider_id);
@@ -878,23 +898,3 @@
         filename: _basename(item.source_locator), source: 'cloud-copy',
         stableIntent: `cloud-copy-derivative:${meta.id}`,
       });
-      const result = await aftercare.record(provider, item.path, encodedBytes, { prepared });
-      if (result?.aftercare_pending) {
-        throw Object.assign(new Error('Cloud画像identity claimが再試行待ちです'), {
-          status: 503, meldexCode: 'cloud_image_copy_claim_pending',
-        });
-      }
-      return result;
-    }
-
-    async function _claimPublishedCloudIdentities(provider, path, sourceKind, options = {}) {
-      const collected = await _collectCloudIdentityCandidates(provider, path, sourceKind, path, options);
-      let nextDoc = 0;
-      const docWorker = async () => {
-        while (nextDoc < collected.items.length) {
-          const item = collected.items[nextDoc++];
-          await window.MeldexIdentityClaims.claimIdentity(
-            collected.adapter, collected.boundary, item.kind, item.uid, item.canonical,
-          );
-        }
-      };

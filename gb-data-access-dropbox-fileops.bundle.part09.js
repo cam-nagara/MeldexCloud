@@ -1,3 +1,23 @@
+        view_key: viewKey,
+        target_path: _normalizeFolderPath(body?.target_path || ''),
+        pane_id: String(body?.pane_id || ''),
+        target_kind: String(body?.target_kind || ''),
+        locked,
+        state: body?.state && typeof body.state === 'object' ? body.state : {},
+        locked_at: locked ? _nowIso() : '',
+        locked_by: String(body?.locked_by || ''),
+      };
+      await _writeViewLockRecord(provider, viewKey, entry);
+      return { ok: true, view_key: viewKey, locked };
+    }
+
+    if (/^\/version\/(list-db|read-db|save-db|restore-db)/.test(pathname)) return _phaseUnsupported('シート履歴', 'Phase 4');
+    if (pathname === '/version/list-folder' && method === 'GET') {
+      const provider = await _requirePwaProvider('read');
+      return _listFolderVersions(provider, url.searchParams.get('path') || '');
+    }
+    if (pathname === '/version/read-folder' && method === 'GET') {
+      const provider = await _requirePwaProvider('read');
       return _readFolderVersion(provider, url.searchParams.get('path') || '', url.searchParams.get('version') || '', true);
     }
     if (pathname === '/version/read-folder-file' && method === 'GET') {
@@ -878,23 +898,3 @@
           { name: 'path-mutation-hooks', run: () => _runPathMutationHooks({
             action: 'copy', oldPath: payload.path, newPath: destPath, isFolder: source.kind === 'directory', operationId,
           }) },
-        ]);
-        return journal.complete(provider, operationId, operation, payload, {
-          ok: true, operation_id: operationId, new_path: destPath,
-          new_name: source.kind === 'file' ? _splitNameAndExt(destName).stem : destName,
-        });
-      });
-      if (options.includeFormContent === true && source.kind === 'file' && /\.mel-form$/i.test(result.new_path)) {
-        const file = await provider.downloadAsFile(result.new_path);
-        if (file.size <= 2 * 1024 * 1024) return { ...result, form_content: { path: result.new_path, content: await file.text() } };
-      }
-      return result;
-    }
-
-    async function _allocateUniqueCopyDest(provider, destFolder, baseStem, ext, isFile, { alwaysSuffixCopy = false, takenSet = null, rejectConflict = false } = {}) {
-      const folder = _normalizeFolderPath(destFolder);
-      let taken = takenSet;
-      if (!taken && typeof provider?.listEntries === 'function' && _supportsDirectContentHashCopy(provider)) {
-        try {
-          const rows = await provider.listEntries(folder);
-          taken = new Set((Array.isArray(rows) ? rows : []).map(r => String(r?.name || '').toLowerCase()));

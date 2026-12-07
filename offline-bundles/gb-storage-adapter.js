@@ -285,6 +285,11 @@
     return /not_found|not found|path_lookup/i.test(err?.message || '');
   }
 
+  // Dropboxが「その場所に何も無い」と答えた時だけ（権限・形式違い・一時障害は含めない）
+  function _isDropboxMissingFolderError(err) {
+    return err?.httpStatus === 409 && /^path\/not_found(?:\/|$)/i.test(String(err?.message || ''));
+  }
+
   // 計画書 app/docs/note-editor-regression-performance-conflict-plan-2026-08-01.md
   // §5 工程2-D項目7・工程2-B項目1〜2「正規化内容hash（サーバー側と同じ規則）」。
   // サーバー側 meldex_file_safety.canonical_text_for_conflict_compare の
@@ -2016,8 +2021,22 @@
       const persisted = inMemory ? inMemory.persisted : stored;
       const before = typeof stored?.cursor === 'string' && stored.cursor && Array.isArray(stored.entries)
         && (inMemory || stored.entries.every(entry => typeof entry?.path_lower === 'string')) ? stored : null;
-      const snapshot = await this._readFolderEntries(location, before, undefined, true, maxEntries,
-        !!fromCursor && before?.cursor === fromCursor, { priority, signal });
+      let snapshot;
+      try {
+        snapshot = await this._readFolderEntries(location, before, undefined, true, maxEntries,
+          !!fromCursor && before?.cursor === fromCursor, { priority, signal });
+      } catch (error) {
+        // 見つからないフォルダの配下にファイルは無い。登録したまま移動・削除されたソースフォルダや、
+        // 外れた共有フォルダが1つあるだけで、参照一覧・検索・削除前の確認が丸ごと失敗していた
+        // （2026-12-07 利用者の報告: 地図を開くたびに「操作に失敗しました HTTP 409: path/not_found/」）。
+        if (!_isDropboxMissingFolderError(error) || !isCurrent()) throw error;
+        if (key) cache.delete(key);
+        const deletedPaths = (before?.entries || []).filter(entry => entry?.['.tag'] === 'file')
+          .map(entry => this._relativeFromDropboxPath(entry.path_display || entry.path_lower,
+            _sourceRegistry()?.parseSourcePath?.(normalized)?.sourceId || ''));
+        if (fromCursor === undefined) return [];
+        return { rows: [], deletedPaths, scope: key, cursor: '', isCurrent, continued: false, missing: true };
+      }
       if (!isCurrent()) throw new Error('参照の照合中にDropboxの保存先が変更されました');
       if (key && snapshot.cursor) {
         const saved = { cursor: snapshot.cursor, entries: snapshot.entries, touched: snapshot.touched };

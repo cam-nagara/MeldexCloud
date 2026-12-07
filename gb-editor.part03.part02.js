@@ -47,7 +47,13 @@ function _clearAutoLinkTooltipSuppression() {
   _tooltipSuppressedLink = null;
 }
 
+function _autoLinkTooltipInputSuppressed() {
+  return !!window.GBTooltip?.isInputSuppressed?.();
+}
+
 function _queueAutoLinkTooltip(linkOrTarget) {
+  // 文字入力・ドラッグ中は、カーソルの下にリンクが来ても内容表示を出さない
+  if (_autoLinkTooltipInputSuppressed()) return;
   const linkTarget = linkOrTarget?.path ? linkOrTarget : _resolveContextLinkTarget(linkOrTarget);
   const link = linkTarget?.element;
   if (!link || !linkTarget?.path) return;
@@ -129,6 +135,7 @@ function _queueAutoLinkTooltip(linkOrTarget) {
     }
 
     if (_tooltipLink !== link || !document.documentElement.contains(link)) return;
+    if (_autoLinkTooltipInputSuppressed()) { _tooltipLink = null; return; }
     const info = tooltipCache[path];
     removeTooltip();
     tooltipEl = document.createElement('div');
@@ -220,6 +227,10 @@ document.addEventListener('click', removeTooltip, true);
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && (tooltipEl || tooltipTimer)) removeTooltip({ suppressLink: _tooltipLink });
 }, true);
+// 入力開始・ドラッグ開始などで共通ツールチップが「すべて消す」を通知したら、リンクの内容表示も消す
+document.addEventListener('gb:tooltips-dismiss', () => {
+  if (tooltipEl || tooltipTimer || _tooltipLink) removeTooltip({ suppressLink: _tooltipLink });
+});
 
 function removeTooltip(options = {}) {
   const suppressLink = options.suppressLink || null;

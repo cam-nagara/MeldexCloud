@@ -1,3 +1,23 @@
+      const result = await aftercare.record(provider, item.path, encodedBytes, { prepared });
+      if (result?.aftercare_pending) {
+        throw Object.assign(new Error('Cloud画像identity claimが再試行待ちです'), {
+          status: 503, meldexCode: 'cloud_image_copy_claim_pending',
+        });
+      }
+      return result;
+    }
+
+    async function _claimPublishedCloudIdentities(provider, path, sourceKind, options = {}) {
+      const collected = await _collectCloudIdentityCandidates(provider, path, sourceKind, path, options);
+      let nextDoc = 0;
+      const docWorker = async () => {
+        while (nextDoc < collected.items.length) {
+          const item = collected.items[nextDoc++];
+          await window.MeldexIdentityClaims.claimIdentity(
+            collected.adapter, collected.boundary, item.kind, item.uid, item.canonical,
+          );
+        }
+      };
       await Promise.all(Array.from({ length: Math.min(6, collected.items.length) }, docWorker));
       for (const item of collected.image_copies) {
         await _claimPublishedCloudImageCopy(provider, item);

@@ -301,6 +301,8 @@ function _showLinkTooltip(nodeDiv, linkPath, linkType) {
     _linkTooltipSuppressedNode = null;
   }
   if (_isLinkTooltipSuppressed(nodeDiv)) return;
+  // 文字入力・ドラッグ中は、カーソルの下のリンク付きトピックの内容表示を出さない
+  if (window.GBTooltip?.isInputSuppressed?.()) return;
   const token = ++_linkTooltipToken;
   clearTimeout(_linkTooltipTimer);
   _linkTooltipTimer = setTimeout(async () => {
@@ -316,6 +318,7 @@ function _showLinkTooltip(nodeDiv, linkPath, linkType) {
 
       nodeDiv = (nodeDiv?.id && document.getElementById(nodeDiv.id)) || nodeDiv;
       if (_isLinkTooltipSuppressed(nodeDiv)) return;
+      if (window.GBTooltip?.isInputSuppressed?.()) return;
       if (token !== _linkTooltipToken || !document.documentElement.contains(nodeDiv)) return;
       if (_linkTooltipOwnerNode && document.documentElement.contains(_linkTooltipOwnerNode)) {
         _linkTooltipOwnerNode.removeAttribute('aria-describedby');
@@ -348,6 +351,11 @@ function _showLinkTooltip(nodeDiv, linkPath, linkType) {
     } catch {}
   }, 500);
 }
+
+// 入力開始・ドラッグ開始などで共通ツールチップが「すべて消す」を通知したら、リンクの内容表示も消す
+document.addEventListener('gb:tooltips-dismiss', () => {
+  if (_linkTooltipEl || _linkTooltipTimer) _hideLinkTooltip({ clearSuppression: false });
+});
 
 function _isLinkTooltipVisible() {
   return !!(_linkTooltipEl && document.documentElement.contains(_linkTooltipEl));

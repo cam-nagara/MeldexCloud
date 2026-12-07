@@ -1,3 +1,23 @@
+  const promise = _executeFolderLinkBatch(provider, operation, body, scopeId, fingerprint);
+  if (requestId) _folderLinkBatchFlights.set(key, { operation, fingerprint, scope_id: scopeId, promise });
+  try { return await promise; }
+  finally { if (requestId) _folderLinkBatchFlights.delete(key); }
+}
+
+// Generated split parts execute at separate script boundaries in real browsers.
+// Export through the established internals object instead of relying on a cross-part lexical binding.
+if (globalThis.__MeldexPwaDataAccessInternals) {
+  globalThis.__MeldexPwaDataAccessInternals._handleFolderLinkBatchRoute = _handleFolderLinkBatchRoute;
+}
+
+/* === gb-data-access-dropbox-fileops.part02.js === */
+      const allFiles = _boolParam(url.searchParams.get('all_files'));
+      const detail = _boolParam(url.searchParams.get('detail'));
+      const foldersOnly = _boolParam(url.searchParams.get('folders_only'));
+      const formHierarchy = _boolParam(url.searchParams.get('form_hierarchy'));
+      const treePreview = _boolParam(url.searchParams.get('tree_preview'));
+      const showHidden = _boolParam(url.searchParams.get('show_hidden'));
+      const isDropbox = typeof provider?._dropboxLocation === 'function';
       const folders = [];
       const files = [];
       let preview = typeof onBrowsePreview === 'function' ? onBrowsePreview : null;
@@ -878,23 +898,3 @@
       if (!viewKey) throw new Error('view_key required');
       const locked = _annotationFlag(body?.locked);
       const entry = {
-        view_key: viewKey,
-        target_path: _normalizeFolderPath(body?.target_path || ''),
-        pane_id: String(body?.pane_id || ''),
-        target_kind: String(body?.target_kind || ''),
-        locked,
-        state: body?.state && typeof body.state === 'object' ? body.state : {},
-        locked_at: locked ? _nowIso() : '',
-        locked_by: String(body?.locked_by || ''),
-      };
-      await _writeViewLockRecord(provider, viewKey, entry);
-      return { ok: true, view_key: viewKey, locked };
-    }
-
-    if (/^\/version\/(list-db|read-db|save-db|restore-db)/.test(pathname)) return _phaseUnsupported('シート履歴', 'Phase 4');
-    if (pathname === '/version/list-folder' && method === 'GET') {
-      const provider = await _requirePwaProvider('read');
-      return _listFolderVersions(provider, url.searchParams.get('path') || '');
-    }
-    if (pathname === '/version/read-folder' && method === 'GET') {
-      const provider = await _requirePwaProvider('read');

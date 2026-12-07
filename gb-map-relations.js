@@ -36,10 +36,11 @@ const MeldexMapRelations = (() => {
   async function findParents(app) {
     if (app.state.mapTrail?.length) return;
     const store = app.store, generation = app._generation, path = app.path;
-    const data = await apiFetch('/backlinks?target=' + encodeURIComponent(path));
+    // 親の地図さがしは裏の処理。失敗しても利用者向けの失敗通知は出さない（パンくずが出ないだけ）。
+    const data = await apiFetch('/backlinks?target=' + encodeURIComponent(path), { silentError: true });
     const paths = [...new Set((data.items || []).map(item => item.source_path).filter(source => source?.toLowerCase().endsWith('.mel-map')))].slice(0, 20);
     const results = await Promise.allSettled(paths.map(async parent => {
-      const loaded = await apiFetch('/file?path=' + encodeURIComponent(parent)), doc = D().parse(loaded.content);
+      const loaded = await apiFetch('/file?path=' + encodeURIComponent(parent), { silentError: true }), doc = D().parse(loaded.content);
       const feature = doc.features.find(f => f.links.some(link => link.role === 'child-map' && key(link.path) === key(path)));
       return feature ? { path: parent, label: doc.display_title || doc.title, feature_id: feature.id } : null;
     }));

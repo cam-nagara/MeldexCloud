@@ -33862,6 +33862,8 @@ function _showLinkTooltip(nodeDiv, linkPath, linkType) {
     _linkTooltipSuppressedNode = null;
   }
   if (_isLinkTooltipSuppressed(nodeDiv)) return;
+  // 文字入力・ドラッグ中は、カーソルの下のリンク付きトピックの内容表示を出さない
+  if (window.GBTooltip?.isInputSuppressed?.()) return;
   const token = ++_linkTooltipToken;
   clearTimeout(_linkTooltipTimer);
   _linkTooltipTimer = setTimeout(async () => {
@@ -33877,6 +33879,7 @@ function _showLinkTooltip(nodeDiv, linkPath, linkType) {
 
       nodeDiv = (nodeDiv?.id && document.getElementById(nodeDiv.id)) || nodeDiv;
       if (_isLinkTooltipSuppressed(nodeDiv)) return;
+      if (window.GBTooltip?.isInputSuppressed?.()) return;
       if (token !== _linkTooltipToken || !document.documentElement.contains(nodeDiv)) return;
       if (_linkTooltipOwnerNode && document.documentElement.contains(_linkTooltipOwnerNode)) {
         _linkTooltipOwnerNode.removeAttribute('aria-describedby');
@@ -33909,6 +33912,11 @@ function _showLinkTooltip(nodeDiv, linkPath, linkType) {
     } catch {}
   }, 500);
 }
+
+// 入力開始・ドラッグ開始などで共通ツールチップが「すべて消す」を通知したら、リンクの内容表示も消す
+document.addEventListener('gb:tooltips-dismiss', () => {
+  if (_linkTooltipEl || _linkTooltipTimer) _hideLinkTooltip({ clearSuppression: false });
+});
 
 function _isLinkTooltipVisible() {
   return !!(_linkTooltipEl && document.documentElement.contains(_linkTooltipEl));
@@ -48492,17 +48500,28 @@ const GBLinkRouter = (() => {
     return entry;
   }
 
+  // Cloud版では、デスクトップ版が書いたドライブ付きのパスを保存先フォルダ内のパスへ置き換える。
+  // 置き換えないとDropbox上で見つからず「ファイルが見つかりません」になり、フォルダツリーから
+  // 開いた同じファイルとも別物として扱われる（置き換え先が無い時は元のパスのまま）。
+  function toRuntimePath(path) {
+    const value = String(path || '').trim();
+    if (!/^(?:[a-zA-Z]:[\\/]|[\\/]{2}[^\\/])/.test(value)) return value;
+    if (typeof window === 'undefined' || !window.MeldexRuntimeAdapter?.isDropboxMode?.()) return value;
+    const mapped = window.MeldexSourceFolderRegistry?.virtualPathFromDesktopPath?.(value);
+    return mapped && mapped !== '.' ? mapped : value;
+  }
+
   function _normalizeInput(pathOrTarget, hints) {
     const opts = hints || {};
     if (pathOrTarget && typeof pathOrTarget === 'object') {
-      const path = String(pathOrTarget.path || pathOrTarget.link || '').trim();
+      const path = toRuntimePath(pathOrTarget.path || pathOrTarget.link || '');
       return {
         path,
         label: String(opts.label || pathOrTarget.label || pathOrTarget.text || path.split(/[/\\]/).pop() || path).trim(),
         linkType: String(opts.linkType || pathOrTarget.linkType || pathOrTarget.type || '').trim(),
       };
     }
-    const path = String(pathOrTarget || '').trim();
+    const path = toRuntimePath(pathOrTarget || '');
     return {
       path,
       label: String(opts.label || path.split(/[/\\]/).pop() || path).trim(),
@@ -48604,7 +48623,33 @@ const GBLinkRouter = (() => {
     }
   }
 
+  // 置き換え先の候補が複数ある時（端末側のDropboxより上の階層に保存先と同じ名前のフォルダがある等）は、
+  // 実在する候補を順に確かめて選び、その場所を覚えて以後の同期的な置き換えでも優先させる。
+  // 戻り値はCloud版のパス。どの候補も無ければ先頭の候補（無ければ元のパス）。
+  async function confirmRuntimePath(path) {
+    const value = String(path || '').trim();
+    const registry = typeof window !== 'undefined' ? window.MeldexSourceFolderRegistry : null;
+    if (toRuntimePath(value) === value || typeof registry?.desktopPathCandidates !== 'function') return toRuntimePath(value);
+    const candidates = registry.desktopPathCandidates(value).filter(item => item.virtualPath && item.virtualPath !== '.');
+    for (const candidate of candidates) {
+      const availability = await checkAvailability(candidate.virtualPath);
+      if (availability.checked && availability.exists) {
+        registry.rememberDesktopPrefix?.(candidate.prefix);
+        return candidate.virtualPath;
+      }
+      if (!availability.checked) break; // 確かめられない時は通信を重ねず先頭の候補で開く
+    }
+    return toRuntimePath(value);
+  }
+
   async function resolveAsync(pathOrTarget, hints) {
+    const rawPath = pathOrTarget && typeof pathOrTarget === 'object'
+      ? String(pathOrTarget.path || pathOrTarget.link || '').trim() : String(pathOrTarget || '').trim();
+    if (rawPath && toRuntimePath(rawPath) !== rawPath) {
+      const confirmed = await confirmRuntimePath(rawPath);
+      pathOrTarget = pathOrTarget && typeof pathOrTarget === 'object'
+        ? { ...pathOrTarget, path: confirmed, link: confirmed } : confirmed;
+    }
     const { path, label, linkType } = _normalizeInput(pathOrTarget, hints);
     if (!path) return resolve(pathOrTarget, hints);
     if (isExternalActionUrl(path) || isExternalBrowserUrl(path)) {
@@ -48621,6 +48666,8 @@ const GBLinkRouter = (() => {
     resolve,
     resolveAsync,
     checkAvailability,
+    toRuntimePath,
+    confirmRuntimePath,
     inferTypeFromPath,
     normalizeExplicitType,
     isRecognizedPath,
@@ -81109,9 +81156,10 @@ async function _runPeriodicRestorePoints(nowValue) {
         created_by: { actor_id: 'meldex-periodic-scheduler', actor_kind: 'system' },
       };
       try {
+        // 裏で決まった時刻に取る版なので、失敗しても利用者向けの失敗通知は出さない（次の周期で取り直す）。
         await apiPost(endpoint, {
           path: target.path, auto: true, label: '周期復元ポイント', max_auto: 0, metadata,
-        });
+        }, { silentError: true });
         target.dirty = false;
         if (target.path === _autoVersionPath && target.type === _autoVersionType) _autoVersionDirty = false;
         state[key] = {
@@ -81123,6 +81171,14 @@ async function _runPeriodicRestorePoints(nowValue) {
       } catch (error) {
         // API待機中に対象が削除・移動された場合は、旧パスの失敗状態を復活させない。
         if (_autoVersionTargets.get(key) !== target) continue;
+        // もう無いファイル（別の端末での削除・移動先も追えない）は、周期の対象から外す。
+        // 外さないと周期ごとに同じ失敗を繰り返す。
+        if (error?.status === 404 || error?.code === 'file_missing') {
+          _autoVersionTargets.delete(key);
+          delete state[key];
+          touched.add(key);
+          continue;
+        }
         target.dirty = true;
         state[key] = { ...saved, changed_after_last_point: true, last_error_at: now.toISOString() };
         touched.add(key);
@@ -81137,6 +81193,7 @@ async function _runPeriodicRestorePoints(nowValue) {
       else delete latestState[key];
     });
     _saveAutoVersionScheduleState(latestState);
+    _syncCurrentAutoVersionTarget();
   })().finally(() => { _autoVersionRunPromise = null; });
   return _autoVersionRunPromise;
 }
@@ -126790,7 +126847,13 @@ function _clearAutoLinkTooltipSuppression() {
   _tooltipSuppressedLink = null;
 }
 
+function _autoLinkTooltipInputSuppressed() {
+  return !!window.GBTooltip?.isInputSuppressed?.();
+}
+
 function _queueAutoLinkTooltip(linkOrTarget) {
+  // 文字入力・ドラッグ中は、カーソルの下にリンクが来ても内容表示を出さない
+  if (_autoLinkTooltipInputSuppressed()) return;
   const linkTarget = linkOrTarget?.path ? linkOrTarget : _resolveContextLinkTarget(linkOrTarget);
   const link = linkTarget?.element;
   if (!link || !linkTarget?.path) return;
@@ -126872,6 +126935,7 @@ function _queueAutoLinkTooltip(linkOrTarget) {
     }
 
     if (_tooltipLink !== link || !document.documentElement.contains(link)) return;
+    if (_autoLinkTooltipInputSuppressed()) { _tooltipLink = null; return; }
     const info = tooltipCache[path];
     removeTooltip();
     tooltipEl = document.createElement('div');
@@ -126963,6 +127027,10 @@ document.addEventListener('click', removeTooltip, true);
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && (tooltipEl || tooltipTimer)) removeTooltip({ suppressLink: _tooltipLink });
 }, true);
+// 入力開始・ドラッグ開始などで共通ツールチップが「すべて消す」を通知したら、リンクの内容表示も消す
+document.addEventListener('gb:tooltips-dismiss', () => {
+  if (tooltipEl || tooltipTimer || _tooltipLink) removeTooltip({ suppressLink: _tooltipLink });
+});
 
 function removeTooltip(options = {}) {
   const suppressLink = options.suppressLink || null;
@@ -199150,10 +199218,11 @@ const MeldexMapRelations = (() => {
   async function findParents(app) {
     if (app.state.mapTrail?.length) return;
     const store = app.store, generation = app._generation, path = app.path;
-    const data = await apiFetch('/backlinks?target=' + encodeURIComponent(path));
+    // 親の地図さがしは裏の処理。失敗しても利用者向けの失敗通知は出さない（パンくずが出ないだけ）。
+    const data = await apiFetch('/backlinks?target=' + encodeURIComponent(path), { silentError: true });
     const paths = [...new Set((data.items || []).map(item => item.source_path).filter(source => source?.toLowerCase().endsWith('.mel-map')))].slice(0, 20);
     const results = await Promise.allSettled(paths.map(async parent => {
-      const loaded = await apiFetch('/file?path=' + encodeURIComponent(parent)), doc = D().parse(loaded.content);
+      const loaded = await apiFetch('/file?path=' + encodeURIComponent(parent), { silentError: true }), doc = D().parse(loaded.content);
       const feature = doc.features.find(f => f.links.some(link => link.role === 'child-map' && key(link.path) === key(path)));
       return feature ? { path: parent, label: doc.display_title || doc.title, feature_id: feature.id } : null;
     }));
@@ -201551,6 +201620,10 @@ const MeldexMapRelations = (() => {
         dragging: false, scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false, keyboard: false, touchZoom: false, trackResize: false,
         preferCanvas: false, zoomSnap: 0, zoomAnimation: false, markerZoomAnimation: false });
       this.map.mouseEventToContainerPoint = event => this.interaction.native(this.interaction.local(event));
+      // 入力開始・ドラッグ開始などで共通ツールチップが「すべて消す」を通知したら、地物の名前表示も閉じる
+      if (this._dismissTooltips) document.removeEventListener('gb:tooltips-dismiss', this._dismissTooltips);
+      this._dismissTooltips = () => { try { this.map?.eachLayer(layer => layer.closeTooltip?.()); } catch {} };
+      document.addEventListener('gb:tooltips-dismiss', this._dismissTooltips);
       this.container.appendChild(this.map._controlContainer);
       this.map.setView(local ? [-this.doc.canvas.height / 2, this.doc.canvas.width / 2] : [35.68, 139.76], local ? -2 : 5);
       const backgroundPane = this.map.createPane('map-background');
@@ -202000,6 +202073,7 @@ const MeldexMapRelations = (() => {
       this._destroyed = true;
       this.interaction.destroy();
       this._observer.disconnect();
+      if (this._dismissTooltips) document.removeEventListener('gb:tooltips-dismiss', this._dismissTooltips);
       const map = this.map; this.map = null; removeMap(map);
       ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture'].forEach(type => this.container.removeEventListener(type, this._pointer, true));
     }
@@ -204356,9 +204430,9 @@ class MapAppComponent extends ToolComponent {
     const atlas = MeldexMapAzgaar.fromLegacyTerrain(doc);
     // 取り消しで旧方式へ戻した地図を開き直した時などに、同じ変換前の版を重ねて作らない。
     let existing = [];
-    try { const listed = await apiFetch('/version/list?path=' + encodeURIComponent(path)); existing = listed?.versions || listed?.items || (Array.isArray(listed) ? listed : []); } catch {}
+    try { const listed = await apiFetch('/version/list?path=' + encodeURIComponent(path), { silentError: true }); existing = listed?.versions || listed?.items || (Array.isArray(listed) ? listed : []); } catch {}
     if (!existing.some(item => item?.label === label)) {
-      try { await apiPost('/version/save', { path, label, auto: false }); }
+      try { await apiPost('/version/save', { path, label, auto: false }, { silentError: true }); }
       catch (error) { this._message('変換前の版を保存できないため、旧方式のまま開きました'); return false; }
     }
     if (generation !== this._generation || this.store !== store || store.doc !== doc) return false;
@@ -240266,6 +240340,12 @@ function _showSyncModal(dbPath) {
     });
   }
 
+  // 一覧は画面内に失敗を出すので、全体の失敗通知は出さない（silentError）。文言は共通の言い換えを使う。
+  function _failureText(error) {
+    const info = window.MeldexErrorMessages?.translate?.(error, {});
+    return info ? `参照一覧を読み込めませんでした（${info.title}）` : '参照一覧を読み込めませんでした';
+  }
+
   // ---- レガシー経路（単一パス文字列、GET /backlinks?target=） ----
 
   function _renderLegacyList(container, data) {
@@ -240296,12 +240376,12 @@ function _showSyncModal(dbPath) {
     container.innerHTML = `<div style="padding:var(--ui-space-4);color:var(--fg2);">読み込み中...</div>`;
     try {
       const url = '/backlinks?target=' + encodeURIComponent(targetPath);
-      const data = await apiFetch(url);
+      const data = await apiFetch(url, { silentError: true });
       if (_currentTarget !== targetPath) return; // 遷移していたら破棄
       _renderLegacyList(container, data);
     } catch (e) {
       if (_currentTarget !== targetPath) return;
-      container.innerHTML = `<div style="padding:var(--ui-space-4);color:var(--danger,#f44);">取得失敗: ${_esc(String(e))}</div>`;
+      container.innerHTML = `<div style="padding:var(--ui-space-4);color:var(--danger,#f44);">${_esc(_failureText(e))}</div>`;
     }
   }
 
@@ -240354,12 +240434,12 @@ function _showSyncModal(dbPath) {
       && typeof window.GBOptionTargetContext.isCurrentRevision === 'function'
       && !window.GBOptionTargetContext.isCurrentRevision(revision);
     try {
-      const data = await apiPost('/backlinks/query', { targets, selectionRevision: revision });
+      const data = await apiPost('/backlinks/query', { targets, selectionRevision: revision }, { silentError: true });
       if (isStale()) return; // 選択が高速に切り替わった場合、遅れて返った旧結果は表示しない
       _renderGroupedResult(container, data);
     } catch (e) {
       if (isStale()) return;
-      container.innerHTML = `<div style="padding:var(--ui-space-4);color:var(--danger,#f44);">取得失敗: ${_esc(String(e))}</div>`;
+      container.innerHTML = `<div style="padding:var(--ui-space-4);color:var(--danger,#f44);">${_esc(_failureText(e))}</div>`;
     }
   }
 
@@ -240377,7 +240457,7 @@ function _showSyncModal(dbPath) {
   async function updateBacklinksFor(path) {
     if (!path) return;
     try {
-      await apiPost('/backlinks/update', { path });
+      await apiPost('/backlinks/update', { path }, { silentError: true });
     } catch (e) { /* best-effort */ }
   }
 

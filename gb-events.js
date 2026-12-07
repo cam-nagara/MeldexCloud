@@ -241,6 +241,9 @@
 
   // === カスタムツールチップ（ネイティブtitle属性を置換） ===
   let _tipEl = null, _tipTimer = null, _tipTarget = null, _tipSuppressedTarget = null;
+  // この経路が共通ツールチップへ表示を頼んだ時だけ立てる。共通ツールチップが自分で
+  // 出している（または出そうとしている）別の部品の説明を、この経路から消さないため。
+  let _tipShownViaShared = false;
 
   function _hasSharedTooltip() {
     return !!(window.GBTooltip
@@ -253,12 +256,23 @@
     return !!(tip && !tip.hidden && tip.classList.contains('is-visible'));
   }
 
+  // 入力中（キー・文字・ドラッグ等）は共通ツールチップ側の抑止に従う
+  let _tipInputQuiet = false;
+  function _tipInputSuppressed() {
+    if (window.GBTooltip && typeof window.GBTooltip.isInputSuppressed === 'function') {
+      return !!window.GBTooltip.isInputSuppressed();
+    }
+    return _tipInputQuiet;
+  }
+
   function _showTip(el, text, e) {
+    if (_tipInputSuppressed()) return;
     if (_hasSharedTooltip()) {
       // 共有ツールチップ側の除外対象（タブ・チャットMarkdownリンク等のカスタム
       // リンク種）は、この旧 title 経路からも表示しない（抑止契約の迂回防止）
       if (typeof window.GBTooltip.isEligible === 'function' && !window.GBTooltip.isEligible(el)) return;
       window.GBTooltip.showFor(el, text);
+      _tipShownViaShared = true;
       return;
     }
     if (!_tipEl) {
@@ -312,7 +326,8 @@
     const visible = !!(_tipEl && _tipEl.classList.contains('visible')) || _sharedTooltipVisible();
     clearTimeout(_tipTimer);
     _tipTimer = null;
-    if (_hasSharedTooltip()) window.GBTooltip.hide();
+    if (_hasSharedTooltip() && _tipShownViaShared) window.GBTooltip.hide();
+    _tipShownViaShared = false;
     if (_tipEl) {
       _tipEl.classList.remove('visible');
       _tipEl.classList.remove('is-visible');
@@ -330,6 +345,7 @@
 
   function _queueTip(el, e) {
     if (!el) return;
+    if (_tipInputSuppressed()) return;
     if (_tipSuppressedTarget && !_tipSuppressedTarget.contains(el)) _clearTipSuppression();
     if (_isTipSuppressed(el)) return;
     _hideTip(true);
@@ -376,5 +392,32 @@
     _hideTip();
   });
   document.addEventListener('pointerdown', () => _hideTip(true));
+  // 共通ツールチップが「すべて消す」を通知したら、この経路の表示待ちも取り消す
+  document.addEventListener('gb:tooltips-dismiss', () => {
+    if (_tipTarget || _tipTimer) _hideTip(true);
+  });
+  // 共通ツールチップを読み込まない画面向け: 入力を始めたら消し、マウスが動くまで出さない
+  function _beginTipInputQuiet() {
+    if (_hasSharedTooltip()) return;
+    _tipInputQuiet = true;
+    if (_tipTarget || _tipTimer) _hideTip(true);
+  }
+  document.addEventListener('keydown', (e) => {
+    if (['Shift', 'Control', 'Alt', 'Meta', 'Tab'].includes(e.key)) return;
+    _beginTipInputQuiet();
+  }, true);
+  ['compositionstart', 'beforeinput', 'dragstart'].forEach((type) => {
+    document.addEventListener(type, _beginTipInputQuiet, true);
+  });
+  document.addEventListener('wheel', _beginTipInputQuiet, { capture: true, passive: true });
+  let _tipQuietAnchor = null;
+  document.addEventListener('mousemove', (e) => {
+    if (!_tipInputQuiet) { _tipQuietAnchor = null; return; }
+    if (!_tipQuietAnchor) { _tipQuietAnchor = { x: e.clientX, y: e.clientY }; return; }
+    if (Math.abs(e.clientX - _tipQuietAnchor.x) >= 4 || Math.abs(e.clientY - _tipQuietAnchor.y) >= 4) {
+      _tipInputQuiet = false;
+      _tipQuietAnchor = null;
+    }
+  }, true);
 
 })();

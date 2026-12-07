@@ -4852,6 +4852,9 @@
   }
 
   function resolveDropboxLocation(path, fallbackVaultPath) {
+    // デスクトップ版のドライブ付きパスは、保存先フォルダ名の下へそのままつなげると存在しない場所になる。
+    const desktopMapped = isDesktopDrivePath(path) ? virtualPathFromDesktopPath(path) : '';
+    if (desktopMapped) return resolveDropboxLocation(desktopMapped === '.' ? '' : desktopMapped, fallbackVaultPath);
     const parsed = parseSourcePath(path);
     if (!parsed) {
       const fallback = normalizeDropboxPath(fallbackVaultPath || _auth()?.getVaultPath?.() || '');
@@ -4911,6 +4914,96 @@
     return normalizeRelativePath(normalized);
   }
 
+  // デスクトップ版が書いたドライブ付きのパス（例: D:/Dropbox/MeldexVault/MeldexHome/シート）を、
+  // Cloud版のパス（保存先フォルダ内の相対パス、またはソースフォルダの仮想パス）へ置き換える。
+  // 端末のDropboxフォルダの場所はCloud版からは分からないため、先頭から1段ずつ外した残りが
+  // 保存先フォルダか登録済みのソースフォルダの中に入る候補を作る。候補が複数ある時は、実在を確かめて
+  // 覚えた場所に当たるもの、次に外す段数の少ないものを採る（リンクを開く時の確認は GBLinkRouter）。
+  // どこにも入らなければ '' を返す（呼び出し側は元のパスのまま扱い、見つからない表示になる）。
+  // ドライブ付き（C:/…・D:\…）とネットワーク共有（\\サーバー\共有\…）。Dropboxフォルダがどこに
+  // 置かれていても、先頭側の端末ごとの部分は下の照合で読み飛ばす。
+  const DESKTOP_DRIVE_PATH_RE = /^(?:[a-zA-Z]:[\\/]|[\\/]{2}[^\\/])/;
+  function isDesktopDrivePath(path) {
+    return DESKTOP_DRIVE_PATH_RE.test(String(path || '').trim());
+  }
+
+  // 照合で確かめられた「端末側のDropboxフォルダの場所」（小文字・区切りは/）。
+  // 同じ名前のフォルダが端末側の上の階層にもある時に、取り違えないために使う。
+  const DESKTOP_PREFIX_KEY = 'meldex-desktop-dropbox-prefixes-v1';
+  const DESKTOP_PREFIX_LIMIT = 8;
+
+  function _desktopPathSegments(path) {
+    const raw = String(path || '').trim();
+    if (!DESKTOP_DRIVE_PATH_RE.test(raw)) return null;
+    // 先頭のドライブ名（D:）やサーバー名も1段として扱う（保存先フォルダ名とは一致しない）。
+    const segments = raw.replace(/\\/g, '/').split('/').filter(Boolean);
+    return segments.some(segment => segment === '.' || segment === '..') ? null : segments;
+  }
+
+  function _desktopMappingBases() {
+    const bases = [];
+    const vault = normalizeDropboxPath(_auth()?.getVaultPath?.() || '');
+    if (vault && vault !== '/') bases.push({ id: '', base: vault });
+    const registry = _lastRegistry || _registryFromCache();
+    const roots = (registry?.roots || []).filter(root => !root.deleted)
+      .map(root => ({ id: root.id, dropboxPath: root.dropboxPath }));
+    if (_lastWorkspaceRootsById) {
+      for (const [id, info] of _lastWorkspaceRootsById.entries()) {
+        if (info?.dropboxPath) roots.push({ id, dropboxPath: info.dropboxPath });
+      }
+    }
+    for (const root of roots) {
+      const base = normalizeDropboxPath(root.dropboxPath);
+      if (base && base !== '/') bases.push({ id: root.id, base });
+    }
+    // 同じ長さの候補では深いフォルダ（保存先の中に登録したソースフォルダ等）を優先する。
+    return bases.sort((left, right) => right.base.length - left.base.length);
+  }
+
+  function _learnedDesktopPrefixes() {
+    const value = _readJson(DESKTOP_PREFIX_KEY, []);
+    return Array.isArray(value) ? value.filter(item => typeof item === 'string' && item) : [];
+  }
+
+  // 置き換え先の候補を、端末側の上の階層を外す段数の少ない順に全部返す。
+  // 各候補の prefix は外した部分（端末側のDropboxフォルダの場所）。
+  function desktopPathCandidates(path) {
+    const segments = _desktopPathSegments(path);
+    if (!segments) return [];
+    const bases = _desktopMappingBases();
+    if (!bases.length) return [];
+    const candidates = [];
+    for (let start = 0; start < segments.length; start += 1) {
+      const candidate = '/' + segments.slice(start).join('/');
+      const lower = candidate.toLowerCase();
+      const hit = bases.find(({ base }) => lower === base.toLowerCase() || lower.startsWith(base.toLowerCase() + '/'));
+      if (!hit) continue;
+      const relative = candidate.slice(hit.base.length + 1);
+      candidates.push({
+        virtualPath: hit.id ? sourcePath(hit.id, relative) : (relative || '.'),
+        prefix: segments.slice(0, start).join('/').toLowerCase(),
+      });
+    }
+    // 確かめ済みの場所に当たる候補を先頭へ。無ければ外す段数の少ない順のまま。
+    const learned = _learnedDesktopPrefixes();
+    const rank = item => { const index = learned.indexOf(item.prefix); return index < 0 ? learned.length : index; };
+    return candidates.map((item, order) => ({ item, order }))
+      .sort((left, right) => rank(left.item) - rank(right.item) || left.order - right.order)
+      .map(({ item }) => item);
+  }
+
+  // 実在を確かめた候補の場所を覚える（新しいものほど先）。
+  function rememberDesktopPrefix(prefix) {
+    const value = String(prefix || '').toLowerCase();
+    if (!value) return;
+    const next = [value, ..._learnedDesktopPrefixes().filter(item => item !== value)].slice(0, DESKTOP_PREFIX_LIMIT);
+    _writeJson(DESKTOP_PREFIX_KEY, next);
+  }
+
+  function virtualPathFromDesktopPath(path) {
+    return desktopPathCandidates(path)[0]?.virtualPath || '';
+  }
+
   window.MeldexSourceFolderRegistry = {
     SETTINGS_PATH_KEY,
     DEFAULT_SETTINGS_PATH,
@@ -4941,6 +5034,10 @@
     resolveDropboxLocation,
     resolveDropboxPath,
     virtualPathFromDropboxPath,
+    isDesktopDrivePath,
+    desktopPathCandidates,
+    rememberDesktopPrefix,
+    virtualPathFromDesktopPath,
   };
 })();
 
@@ -5871,6 +5968,11 @@
 
   function _isDropboxNotFoundError(err) {
     return /not_found|not found|path_lookup/i.test(err?.message || '');
+  }
+
+  // Dropboxが「その場所に何も無い」と答えた時だけ（権限・形式違い・一時障害は含めない）
+  function _isDropboxMissingFolderError(err) {
+    return err?.httpStatus === 409 && /^path\/not_found(?:\/|$)/i.test(String(err?.message || ''));
   }
 
   // 計画書 app/docs/note-editor-regression-performance-conflict-plan-2026-08-01.md
@@ -7604,8 +7706,22 @@
       const persisted = inMemory ? inMemory.persisted : stored;
       const before = typeof stored?.cursor === 'string' && stored.cursor && Array.isArray(stored.entries)
         && (inMemory || stored.entries.every(entry => typeof entry?.path_lower === 'string')) ? stored : null;
-      const snapshot = await this._readFolderEntries(location, before, undefined, true, maxEntries,
-        !!fromCursor && before?.cursor === fromCursor, { priority, signal });
+      let snapshot;
+      try {
+        snapshot = await this._readFolderEntries(location, before, undefined, true, maxEntries,
+          !!fromCursor && before?.cursor === fromCursor, { priority, signal });
+      } catch (error) {
+        // 見つからないフォルダの配下にファイルは無い。登録したまま移動・削除されたソースフォルダや、
+        // 外れた共有フォルダが1つあるだけで、参照一覧・検索・削除前の確認が丸ごと失敗していた
+        // （2026-12-07 利用者の報告: 地図を開くたびに「操作に失敗しました HTTP 409: path/not_found/」）。
+        if (!_isDropboxMissingFolderError(error) || !isCurrent()) throw error;
+        if (key) cache.delete(key);
+        const deletedPaths = (before?.entries || []).filter(entry => entry?.['.tag'] === 'file')
+          .map(entry => this._relativeFromDropboxPath(entry.path_display || entry.path_lower,
+            _sourceRegistry()?.parseSourcePath?.(normalized)?.sourceId || ''));
+        if (fromCursor === undefined) return [];
+        return { rows: [], deletedPaths, scope: key, cursor: '', isCurrent, continued: false, missing: true };
+      }
       if (!isCurrent()) throw new Error('参照の照合中にDropboxの保存先が変更されました');
       if (key && snapshot.cursor) {
         const saved = { cursor: snapshot.cursor, entries: snapshot.entries, touched: snapshot.touched };
@@ -10362,7 +10478,13 @@
   }
 
   function _normalizePath(path) {
-    return String(path || '').replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/');
+    let value = String(path || '');
+    // デスクトップ版が書いたドライブ付きのパス（ボードのリンク・ノートのリンク・リレーション等）は
+    // そのままではDropbox上に無いため、保存先フォルダ内のパスへ置き換えてから扱う。
+    if (/^(?:[a-zA-Z]:[\\/]|[\\/]{2}[^\\/])/.test(value) && window.MeldexRuntimeAdapter?.isDropboxMode?.()) {
+      value = window.MeldexSourceFolderRegistry?.virtualPathFromDesktopPath?.(value) || value;
+    }
+    return value.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/');
   }
 
   function _normalizeFolderPath(path) {
@@ -21532,7 +21654,27 @@ async function _legacyVersionPathIsReused() {
   return false;
 }
 
+function _isVersionTargetMissingError(error) {
+  return error?.status === 404 || error?.code === 'file_missing'
+    || (error?.httpStatus === 409 && /^path\/not_found(?:\/|$)/i.test(String(error?.message || '')));
+}
+
 async function _saveFileVersion(provider, path, options) {
+  try {
+    return await _saveFileVersionAt(provider, _normalizeFolderPath(path), options);
+  } catch (error) {
+    if (!_isVersionTargetMissingError(error)) throw error;
+    // 移動・改名の直後に古い場所で版を取ろうとした時は、移動先を引き継いで取る。
+    // どこにも無い時は、Dropboxの生の応答（path/not_found）ではなく「ファイルが見つからない」で返す。
+    const target = await _resolveCloudVersionTarget(provider, path).catch(() => null);
+    if (target && target.effectivePath !== target.requestedPath && target.providerId) {
+      return _saveFileVersionAt(provider, target.effectivePath, { ...options, expectedProviderId: options?.expectedProviderId || target.providerId });
+    }
+    throw Object.assign(new Error(`ファイルが見つかりません: ${_normalizeFolderPath(path)}`), { status: 404, code: 'file_missing' });
+  }
+}
+
+async function _saveFileVersionAt(provider, path, options) {
   const normalized = _normalizeFolderPath(path);
   const pointMetadata = _restorePointMetadata(options?.label || '', !!options?.auto, options?.metadata);
   if (!_shouldCreateRestorePoint(options?.label || '', !!options?.auto, options?.metadata)) {
@@ -28668,14 +28810,23 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
   function cloudErrorDetail(err) {
     return {
       message: err?.message || String(err),
-      code: err?.code || err?.meldexCode || (isSystemStorageConflict(err) ? 'system_storage_conflict' : ''),
+      code: err?.code || err?.meldexCode || (isSystemStorageConflict(err) ? 'system_storage_conflict'
+        : isDropboxPathNotFound(err) ? 'file_missing' : ''),
       route: err?.route || '',
       lock_entry: err?.lock_entry || null,
       unlock_hint: err?.unlock_hint || '',
     };
   }
 
+  // Dropboxの「その場所に何も無い」（HTTP 409 path/not_found）を、本体版と同じ「見つからない」(404)として返す。
+  // 409のまま返すと保存の競合と見分けがつかず、利用者に「HTTP 409: path/not_found/」と生の記号が出ていた。
+  function isDropboxPathNotFound(err) {
+    return !err?.status && !err?.status_code && Number(err?.httpStatus) === 409
+      && /^path\/not_found(?:\/|$)/i.test(String(err?.message || ''));
+  }
+
   function cloudErrorStatus(err) {
+    if (isDropboxPathNotFound(err)) return 404;
     const explicit = Number(err?.status || err?.status_code || err?.httpStatus || 0);
     if (explicit) return Math.max(400, Math.min(599, explicit));
     return isSystemStorageConflict(err) ? 409 : 501;

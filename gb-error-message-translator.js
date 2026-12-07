@@ -41,7 +41,8 @@
       action: 'ロック理由を確認し、解除後にもう一度操作してください。',
     },
     {
-      test: info => info.status === 404 || /not found|見つかりません/i.test(info.raw),
+      // Dropboxの応答（path/not_found・path_lookup）も同じ意味。生の英語の記号を利用者に見せない。
+      test: info => info.status === 404 || /not[ _]found|path_lookup|見つかりません/i.test(info.raw),
       title: '項目が見つかりません',
       message: '対象のファイルまたはフォルダが移動・削除された可能性があります。',
       action: 'フォルダツリーを更新し、開き直してください。',

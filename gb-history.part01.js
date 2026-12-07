@@ -132,9 +132,10 @@ async function _runPeriodicRestorePoints(nowValue) {
         created_by: { actor_id: 'meldex-periodic-scheduler', actor_kind: 'system' },
       };
       try {
+        // 裏で決まった時刻に取る版なので、失敗しても利用者向けの失敗通知は出さない（次の周期で取り直す）。
         await apiPost(endpoint, {
           path: target.path, auto: true, label: '周期復元ポイント', max_auto: 0, metadata,
-        });
+        }, { silentError: true });
         target.dirty = false;
         if (target.path === _autoVersionPath && target.type === _autoVersionType) _autoVersionDirty = false;
         state[key] = {
@@ -146,6 +147,14 @@ async function _runPeriodicRestorePoints(nowValue) {
       } catch (error) {
         // API待機中に対象が削除・移動された場合は、旧パスの失敗状態を復活させない。
         if (_autoVersionTargets.get(key) !== target) continue;
+        // もう無いファイル（別の端末での削除・移動先も追えない）は、周期の対象から外す。
+        // 外さないと周期ごとに同じ失敗を繰り返す。
+        if (error?.status === 404 || error?.code === 'file_missing') {
+          _autoVersionTargets.delete(key);
+          delete state[key];
+          touched.add(key);
+          continue;
+        }
         target.dirty = true;
         state[key] = { ...saved, changed_after_last_point: true, last_error_at: now.toISOString() };
         touched.add(key);
@@ -160,6 +169,7 @@ async function _runPeriodicRestorePoints(nowValue) {
       else delete latestState[key];
     });
     _saveAutoVersionScheduleState(latestState);
+    _syncCurrentAutoVersionTarget();
   })().finally(() => { _autoVersionRunPromise = null; });
   return _autoVersionRunPromise;
 }

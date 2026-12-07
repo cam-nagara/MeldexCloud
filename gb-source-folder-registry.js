@@ -717,6 +717,9 @@
   }
 
   function resolveDropboxLocation(path, fallbackVaultPath) {
+    // デスクトップ版のドライブ付きパスは、保存先フォルダ名の下へそのままつなげると存在しない場所になる。
+    const desktopMapped = isDesktopDrivePath(path) ? virtualPathFromDesktopPath(path) : '';
+    if (desktopMapped) return resolveDropboxLocation(desktopMapped === '.' ? '' : desktopMapped, fallbackVaultPath);
     const parsed = parseSourcePath(path);
     if (!parsed) {
       const fallback = normalizeDropboxPath(fallbackVaultPath || _auth()?.getVaultPath?.() || '');
@@ -776,6 +779,96 @@
     return normalizeRelativePath(normalized);
   }
 
+  // デスクトップ版が書いたドライブ付きのパス（例: D:/Dropbox/MeldexVault/MeldexHome/シート）を、
+  // Cloud版のパス（保存先フォルダ内の相対パス、またはソースフォルダの仮想パス）へ置き換える。
+  // 端末のDropboxフォルダの場所はCloud版からは分からないため、先頭から1段ずつ外した残りが
+  // 保存先フォルダか登録済みのソースフォルダの中に入る候補を作る。候補が複数ある時は、実在を確かめて
+  // 覚えた場所に当たるもの、次に外す段数の少ないものを採る（リンクを開く時の確認は GBLinkRouter）。
+  // どこにも入らなければ '' を返す（呼び出し側は元のパスのまま扱い、見つからない表示になる）。
+  // ドライブ付き（C:/…・D:\…）とネットワーク共有（\\サーバー\共有\…）。Dropboxフォルダがどこに
+  // 置かれていても、先頭側の端末ごとの部分は下の照合で読み飛ばす。
+  const DESKTOP_DRIVE_PATH_RE = /^(?:[a-zA-Z]:[\\/]|[\\/]{2}[^\\/])/;
+  function isDesktopDrivePath(path) {
+    return DESKTOP_DRIVE_PATH_RE.test(String(path || '').trim());
+  }
+
+  // 照合で確かめられた「端末側のDropboxフォルダの場所」（小文字・区切りは/）。
+  // 同じ名前のフォルダが端末側の上の階層にもある時に、取り違えないために使う。
+  const DESKTOP_PREFIX_KEY = 'meldex-desktop-dropbox-prefixes-v1';
+  const DESKTOP_PREFIX_LIMIT = 8;
+
+  function _desktopPathSegments(path) {
+    const raw = String(path || '').trim();
+    if (!DESKTOP_DRIVE_PATH_RE.test(raw)) return null;
+    // 先頭のドライブ名（D:）やサーバー名も1段として扱う（保存先フォルダ名とは一致しない）。
+    const segments = raw.replace(/\\/g, '/').split('/').filter(Boolean);
+    return segments.some(segment => segment === '.' || segment === '..') ? null : segments;
+  }
+
+  function _desktopMappingBases() {
+    const bases = [];
+    const vault = normalizeDropboxPath(_auth()?.getVaultPath?.() || '');
+    if (vault && vault !== '/') bases.push({ id: '', base: vault });
+    const registry = _lastRegistry || _registryFromCache();
+    const roots = (registry?.roots || []).filter(root => !root.deleted)
+      .map(root => ({ id: root.id, dropboxPath: root.dropboxPath }));
+    if (_lastWorkspaceRootsById) {
+      for (const [id, info] of _lastWorkspaceRootsById.entries()) {
+        if (info?.dropboxPath) roots.push({ id, dropboxPath: info.dropboxPath });
+      }
+    }
+    for (const root of roots) {
+      const base = normalizeDropboxPath(root.dropboxPath);
+      if (base && base !== '/') bases.push({ id: root.id, base });
+    }
+    // 同じ長さの候補では深いフォルダ（保存先の中に登録したソースフォルダ等）を優先する。
+    return bases.sort((left, right) => right.base.length - left.base.length);
+  }
+
+  function _learnedDesktopPrefixes() {
+    const value = _readJson(DESKTOP_PREFIX_KEY, []);
+    return Array.isArray(value) ? value.filter(item => typeof item === 'string' && item) : [];
+  }
+
+  // 置き換え先の候補を、端末側の上の階層を外す段数の少ない順に全部返す。
+  // 各候補の prefix は外した部分（端末側のDropboxフォルダの場所）。
+  function desktopPathCandidates(path) {
+    const segments = _desktopPathSegments(path);
+    if (!segments) return [];
+    const bases = _desktopMappingBases();
+    if (!bases.length) return [];
+    const candidates = [];
+    for (let start = 0; start < segments.length; start += 1) {
+      const candidate = '/' + segments.slice(start).join('/');
+      const lower = candidate.toLowerCase();
+      const hit = bases.find(({ base }) => lower === base.toLowerCase() || lower.startsWith(base.toLowerCase() + '/'));
+      if (!hit) continue;
+      const relative = candidate.slice(hit.base.length + 1);
+      candidates.push({
+        virtualPath: hit.id ? sourcePath(hit.id, relative) : (relative || '.'),
+        prefix: segments.slice(0, start).join('/').toLowerCase(),
+      });
+    }
+    // 確かめ済みの場所に当たる候補を先頭へ。無ければ外す段数の少ない順のまま。
+    const learned = _learnedDesktopPrefixes();
+    const rank = item => { const index = learned.indexOf(item.prefix); return index < 0 ? learned.length : index; };
+    return candidates.map((item, order) => ({ item, order }))
+      .sort((left, right) => rank(left.item) - rank(right.item) || left.order - right.order)
+      .map(({ item }) => item);
+  }
+
+  // 実在を確かめた候補の場所を覚える（新しいものほど先）。
+  function rememberDesktopPrefix(prefix) {
+    const value = String(prefix || '').toLowerCase();
+    if (!value) return;
+    const next = [value, ..._learnedDesktopPrefixes().filter(item => item !== value)].slice(0, DESKTOP_PREFIX_LIMIT);
+    _writeJson(DESKTOP_PREFIX_KEY, next);
+  }
+
+  function virtualPathFromDesktopPath(path) {
+    return desktopPathCandidates(path)[0]?.virtualPath || '';
+  }
+
   window.MeldexSourceFolderRegistry = {
     SETTINGS_PATH_KEY,
     DEFAULT_SETTINGS_PATH,
@@ -806,5 +899,9 @@
     resolveDropboxLocation,
     resolveDropboxPath,
     virtualPathFromDropboxPath,
+    isDesktopDrivePath,
+    desktopPathCandidates,
+    rememberDesktopPrefix,
+    virtualPathFromDesktopPath,
   };
 })();

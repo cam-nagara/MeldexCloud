@@ -555,9 +555,9 @@ class MapAppComponent extends ToolComponent {
     const atlas = MeldexMapAzgaar.fromLegacyTerrain(doc);
     // 取り消しで旧方式へ戻した地図を開き直した時などに、同じ変換前の版を重ねて作らない。
     let existing = [];
-    try { const listed = await apiFetch('/version/list?path=' + encodeURIComponent(path)); existing = listed?.versions || listed?.items || (Array.isArray(listed) ? listed : []); } catch {}
+    try { const listed = await apiFetch('/version/list?path=' + encodeURIComponent(path), { silentError: true }); existing = listed?.versions || listed?.items || (Array.isArray(listed) ? listed : []); } catch {}
     if (!existing.some(item => item?.label === label)) {
-      try { await apiPost('/version/save', { path, label, auto: false }); }
+      try { await apiPost('/version/save', { path, label, auto: false }, { silentError: true }); }
       catch (error) { this._message('変換前の版を保存できないため、旧方式のまま開きました'); return false; }
     }
     if (generation !== this._generation || this.store !== store || store.doc !== doc) return false;

@@ -1,3 +1,23 @@
+        ]);
+        return journal.complete(provider, operationId, operation, payload, {
+          ok: true, operation_id: operationId, new_path: destPath,
+          new_name: source.kind === 'file' ? _splitNameAndExt(destName).stem : destName,
+        });
+      });
+      if (options.includeFormContent === true && source.kind === 'file' && /\.mel-form$/i.test(result.new_path)) {
+        const file = await provider.downloadAsFile(result.new_path);
+        if (file.size <= 2 * 1024 * 1024) return { ...result, form_content: { path: result.new_path, content: await file.text() } };
+      }
+      return result;
+    }
+
+    async function _allocateUniqueCopyDest(provider, destFolder, baseStem, ext, isFile, { alwaysSuffixCopy = false, takenSet = null, rejectConflict = false } = {}) {
+      const folder = _normalizeFolderPath(destFolder);
+      let taken = takenSet;
+      if (!taken && typeof provider?.listEntries === 'function' && _supportsDirectContentHashCopy(provider)) {
+        try {
+          const rows = await provider.listEntries(folder);
+          taken = new Set((Array.isArray(rows) ? rows : []).map(r => String(r?.name || '').toLowerCase()));
         } catch (_) {
           taken = null;
         }
@@ -878,23 +898,3 @@
         if (verifiedSinceWrite || aliasesVerifyLocation) plans.forEach(plan => plan.checkWorkspace());
         else await verifyMovePlans(plans);
         let published;
-        try {
-          published = await window.MeldexCloudPathAlias.recordBatch(provider, [...aliases.values()]);
-        } catch (error) {
-          // 後処理の間にファイルが別の場所へ動いた時は、以前と同じ「移動先が変更された」として扱う
-          if (aliasesVerifyLocation && error?.meldexCode === 'alias_identity_unproven') throw changedMoveLocation();
-          throw error;
-        }
-        if (published?.count !== aliases.size) throw changedMoveLocation();
-      }
-      const verifyMoveLocation = paths => {
-        if ((!group && !combinedSingles) || !paths?.length) return verifyMovePlans(plans);
-        const affected = new Set(paths.map(path => plansByPath.get(path.toLowerCase())));
-        if (affected.has(undefined)) throw changedMoveLocation();
-        return verifyMovePlans([...affected]);
-      };
-      const relocate = await _relocateReferencesBatch(provider, mappings, { pathAliases: true, verifyMoveLocation });
-      if (relocate.failed_count) throw Object.assign(new Error('移動後の参照更新が残っています'), {
-        status: 409, meldexCode: 'move_reference_update_incomplete',
-      });
-      await verifyMovePlans(plans);
