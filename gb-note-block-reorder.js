@@ -237,6 +237,7 @@
     return {
       vertical: false,
       blockCoord: (pt) => pt.y, blockStart: (r) => r.top, blockEnd: (r) => r.bottom, blockSign: 1,
+      inlineCoord: (pt) => pt.x, inlineStart: (r) => r.left,
       toPoint: (input) => (typeof input === 'number' ? { x: NaN, y: input } : { x: input?.clientX ?? input?.x, y: input?.clientY ?? input?.y }),
       isBefore(r, input) { return this.toPoint(input).y < (r.top + r.bottom) / 2; },
       distanceTo(r, input) {
@@ -1003,7 +1004,8 @@
         const row = LR()?.rowAtPoint(editable, event);
         if (!row) return null;
         const rect = LR().rowOwnRect(row, editable);
-        return (_axis(editable).vertical ? event.clientY < rect.top : event.clientX < rect.left) ? row : null;
+        const axis = _axis(editable);
+        return axis.inlineCoord(axis.toPoint(event)) < axis.inlineStart(rect) ? row : null;
       },
       rect: row => LR().rowOwnRect(row, editable),
       setChecked: setSelected,

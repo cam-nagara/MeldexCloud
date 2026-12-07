@@ -40,7 +40,7 @@
     const state = {
       img: img,
       host: host,
-      source: String(img.currentSrc || img.getAttribute('src') || ''),
+      source: String(opts.source || img.getAttribute('src') || img.currentSrc || ''),
       timer: null,
       settled: false,
       decoding: false,
@@ -121,6 +121,24 @@
       });
     }
 
+    const resolveSource = opts.source && window.MeldexRuntimeAdapter?.isBrowserDataMode?.()
+      && window.MeldexPwaFileUrl?.extractPath?.(opts.source)
+      && window.MeldexPwaFileUrl.ensureDisplayUrl;
+    function loadSource() {
+      if (!resolveSource) {
+        img.src = state.source;
+        return;
+      }
+      resolveSource(opts.source, { element: img }).then(info => {
+        if (state.disposed || state.settled) return;
+        if (!info?.url) throw new Error('画像を読み込めません');
+        state.source = info.url;
+        img.src = info.url;
+      }).catch(error => {
+        if (!state.disposed) fail(error);
+      });
+    }
+
     function retry() {
       if (!state.source || state.settled && !img.classList.contains('meldex-image-load-error')) return;
       state.settled = false;
@@ -130,9 +148,8 @@
       restoreInteraction();
       setBusy(true);
       state.timer = setTimeout(show, Math.max(0, Number(opts.delayMs ?? DEFAULT_DELAY_MS) || 0));
-      const source = state.source;
       img.removeAttribute('src');
-      requestAnimationFrame(function () { img.src = source; });
+      requestAnimationFrame(loadSource);
     }
 
     function fail(error) {
@@ -204,24 +221,50 @@
 
     const api = { state: state, finish: finish, fail: fail, retry: retry, dispose: dispose };
     tracked.set(img, api);
+    if (opts.source) loadSource();
     queueMicrotask(function () {
       if (state.settled || !img.isConnected && opts.allowDetached !== true) return;
       if (img.complete && img.naturalWidth > 0) finishDecoded();
-      else if (img.complete && state.source && img.naturalWidth === 0) fail(new Error('画像を読み込めません'));
+      else if (img.complete && img.getAttribute('src') && img.naturalWidth === 0) fail(new Error('画像を読み込めません'));
     });
     return api;
   }
 
   function trackAll(root, options) {
     if (!root?.querySelectorAll) return [];
-    const selector = options?.selector || 'img[data-meldex-content-image]';
+    const selector = options?.selector || 'img[data-meldex-content-image], img[data-meldex-image-source]';
     return Array.from(root.querySelectorAll(selector)).map(function (img) {
       const host = img.closest?.('[data-meldex-image-host], .embed-media, .tree-thumb-shell, .el-cell-image-content');
-      return track(img, Object.assign({}, options || {}, { host: host || options?.host || null }));
+      if (tracked.has(img)) return tracked.get(img);
+      return track(img, Object.assign({}, options || {}, {
+        host: host || options?.host || null,
+        source: img.dataset.meldexImageSource || options?.source,
+        ...(img.dataset.meldexImageSource ? { delayMs: 0 } : {}),
+      }));
     }).filter(Boolean);
   }
 
   function get(img) { return tracked.get(img) || null; }
 
-  window.MeldexImageLoading = { track: track, trackAll: trackAll, createHost: createHost, get: get };
+  function createPendingCard(name) {
+    const card = document.createElement('div');
+    card.className = 'meldex-intake-card';
+    card.setAttribute('role', 'status');
+    const ring = document.createElement('span');
+    ring.className = 'meldex-segmented-ring meldex-segmented-ring--small';
+    ring.setAttribute('aria-hidden', 'true');
+    card.append(ring, document.createTextNode(name ? `${name} · 読み込み中...` : '読み込み中...'));
+    return card;
+  }
+
+  function showPendingCardAt(name, x, y) {
+    const card = createPendingCard(name);
+    card.classList.add('meldex-intake-card--floating');
+    document.body.appendChild(card);
+    card.style.left = Math.max(0, Math.min(x, window.innerWidth - card.offsetWidth)) + 'px';
+    card.style.top = Math.max(0, Math.min(y, window.innerHeight - card.offsetHeight)) + 'px';
+    return card;
+  }
+
+  window.MeldexImageLoading = { track: track, trackAll: trackAll, createHost: createHost, get: get, createPendingCard, showPendingCardAt };
 })();

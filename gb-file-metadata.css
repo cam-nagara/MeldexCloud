@@ -31,6 +31,17 @@
   white-space: pre-wrap;
 }
 
+.file-property-value-clamp,
+[data-file-info-path] [data-native-folder] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .file-embedded-value a {
   color: var(--accent);
 }

@@ -153,7 +153,7 @@
       : '';
     return rows.map(([label, value]) => (
       `<tr><td style="padding:4px 8px 4px 0;color:var(--fg2);white-space:nowrap;">${escapeHtml(label)}</td>`
-      + `<td style="padding:4px 0;">${escapeHtml(value)}</td></tr>`
+      + `<td style="padding:4px 0;"><span class="file-property-value-clamp" data-property-copy>${escapeHtml(value)}</span></td></tr>`
     )).join('') + brokenRow;
   }
 
@@ -184,7 +184,7 @@
       + `<tr><td style="padding:4px 8px 4px 0;color:var(--fg2);white-space:nowrap;">種類</td><td style="padding:4px 0;">${escapeHtml(info.typeLabel)}</td></tr>`
       + `<tr><td style="padding:4px 8px 4px 0;color:var(--fg2);white-space:nowrap;">フォルダ</td><td style="padding:4px 0;">${folderHtml}</td></tr>`
       + '<tr data-file-info-folder-status-row hidden><td colspan="2"><div data-file-info-folder-status hidden></div></td></tr>'
-      + `<tr><td style="padding:4px 8px 4px 0;color:var(--fg2);white-space:nowrap;">パス</td><td style="padding:4px 0;word-break:break-all;font-size:11px;">${escapeHtml(filePath)}</td></tr>`
+      + `<tr><td style="padding:4px 8px 4px 0;color:var(--fg2);white-space:nowrap;">パス</td><td style="padding:4px 0;font-size:11px;"><span class="file-property-value-clamp" data-property-copy>${escapeHtml(filePath)}</span></td></tr>`
       + '</tbody>'
       + `<tbody data-file-info-metadata-rows>${metadataRowsHtml(preloadedMeta, { ...options, filePath, isLinked, linkFolderPath })}<tr data-file-info-loading><td style="padding:4px 8px 4px 0;color:var(--fg2);">詳細</td><td style="padding:4px 0;">読み込み中...</td></tr></tbody>`
       + '</table>'
@@ -222,6 +222,25 @@
         _metadataLoadStatus: Number(error?.status) || 0,
       };
     }
+  }
+
+  function bindPropertyValueCopy(panel) {
+    panel.oncontextmenu = event => {
+      const value = event.target.closest('[data-property-copy]');
+      if (!value || !global.MeldexContextMenuUI?.openAt) return;
+      event.preventDefault();
+      event.stopPropagation();
+      global.MeldexContextMenuUI.openAt({
+        x: event.clientX, y: event.clientY, ariaLabel: 'プロパティ',
+        items: [{
+          label: 'コピー', icon: 'copy',
+          action: async () => {
+            try { await navigator.clipboard.writeText(value.textContent); }
+            catch { global.showStatus?.('コピーできませんでした', true); }
+          },
+        }],
+      });
+    };
   }
 
   function bindFolderOpen(root, filePath, options) {
@@ -330,6 +349,7 @@
     }
     const metadataPromise = loadMetadata(normalizedPath, options?.preloadedMeta);
     container.innerHTML = panelHtml(normalizedPath, options?.preloadedMeta, options);
+    bindPropertyValueCopy(container.firstElementChild);
     bindFolderOpen(container, normalizedPath, options);
     hydrateTags(container, options);
     const meta = await metadataPromise;
@@ -368,8 +388,9 @@
       + '<table style="font-size:13px;color:var(--fg2);width:100%;border-collapse:collapse;"><tbody>'
       + `<tr><td style="padding:4px 8px 4px 0;white-space:nowrap;">種類</td><td style="padding:4px 0;">${escapeHtml(type)}</td></tr>`
       + (dimensions ? `<tr><td style="padding:4px 8px 4px 0;white-space:nowrap;">画像サイズ</td><td style="padding:4px 0;">${escapeHtml(dimensions)}</td></tr>` : '')
-      + (source ? `<tr><td style="padding:4px 8px 4px 0;white-space:nowrap;">参照先</td><td style="padding:4px 0;word-break:break-all;font-size:11px;">${escapeHtml(source)}</td></tr>` : '')
+      + (source ? `<tr><td style="padding:4px 8px 4px 0;white-space:nowrap;">参照先</td><td style="padding:4px 0;font-size:11px;"><span class="file-property-value-clamp" data-property-copy>${escapeHtml(source)}</span></td></tr>` : '')
       + '</tbody></table></div>';
+    bindPropertyValueCopy(container.firstElementChild);
     return true;
   }
 

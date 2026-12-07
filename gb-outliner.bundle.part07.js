@@ -839,6 +839,15 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
       closeTreeContextMenu();
       window.GBOutlinerActivation?.startRenameForNode(nodeEl, labelEl, nodeData);
     }, null, 'pencil');
+  } else if (isMulti) {
+    const targets = treeSelection.getNodeData();
+    const batchRename = window.MeldexCloudBatchRename;
+    if (batchRename?.canRenameSelection?.(targets, item => isItemLocked(item.path))) {
+      addMenuItem('リネーム…', () => {
+        closeTreeContextMenu();
+        return batchRename.openSelectionDialog(targets);
+      }, null, 'pencil');
+    }
   }
 
   // --- パスをコピー ---
@@ -889,12 +898,3 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
       const stem = String(baseName || '無題').replace(/\.[^.]+$/, '') || '無題';
       _expItems.push({
         label,
-        url,
-        filename: stem + extension,
-        extension,
-        filetypes,
-      });
-    };
-    if (nodeData.type === 'database') {
-      pushExportItem('CSV', '/export/db?path=' + encodeURIComponent(nodeData.path) + '&format=csv', '.csv', [['CSVファイル', '*.csv'], ['すべてのファイル', '*.*']]);
-      pushExportItem('HTML', '/export/db?path=' + encodeURIComponent(nodeData.path) + '&format=html', '.html', [['HTMLファイル', '*.html'], ['すべてのファイル', '*.*']]);

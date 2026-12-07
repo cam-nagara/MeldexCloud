@@ -1694,6 +1694,7 @@
       layer.classList.add('show');
       activeLayer = target;
       incomingLayer = '';
+      updateMediaDragSource(layer, items[group[0]]);
       // レイヤーを入れ替えた後にもう一度合わせる。入替前は直前の画像・動画がまだ
       // 表示中扱いのため、動画から画像へ移ってもシークバーが再生位置のままになる。
       updateViewerPositionControls();
@@ -1747,11 +1748,83 @@
       const item = getItem();
       if (!item) return;
       ev.dataTransfer.setData('text/plain', item.url);
-      ev.dataTransfer.setData('text/uri-list', location.origin + item.url);
+      ev.dataTransfer.setData('text/uri-list', new URL(item.url, location.href).href);
       ev.dataTransfer.setData('application/x-meldex-node', JSON.stringify({ name: item.name || item.path, path: item.path || '', type: 'image' }));
+      ev.dataTransfer.effectAllowed = 'copy';
     });
     img.addEventListener('dragend', () => { img.draggable = false; });
   }
+
+  function writeViewerMediaDrag(transfer, item) {
+    if (!transfer || !item?.path || !['image', 'video'].includes(item.type)) return false;
+    const local = window.MeldexViewerCloudFileOpen?.fileForUrl?.(item.path);
+    if (local && transfer.items.add(local)) {
+      transfer.effectAllowed = 'copy';
+      return true;
+    }
+    if (/^(?:https?:|blob:|data:)/i.test(item.path)) {
+      if (!/^https?:/i.test(item.path)) return false;
+      transfer.setData('text/uri-list', item.path);
+      transfer.setData('text/plain', item.path);
+      transfer.effectAllowed = 'copy';
+      return true;
+    }
+    const payload = MeldexDnD.writeNodePayload(transfer, item, 'viewer');
+    if (payload) transfer.effectAllowed = 'copy';
+    return Boolean(payload);
+  }
+
+  const mediaDragButton = document.getElementById('btn-drag-media');
+  // あふれメニューの操作はクリックで中継するため、ドラッグするボタンは元の行に置く。
+  window.MeldexToolbarOverflow?.setup({ toolbar: '#controls', keep: ['#btn-drag-media'] });
+  let mediaDragItem = null;
+  let mediaDragFile = null;
+  let mediaDragRevision = 0;
+  function updateMediaDragSource(layer, item) {
+    const revision = ++mediaDragRevision;
+    mediaDragItem = null;
+    mediaDragFile = null;
+    if (!mediaDragButton) return;
+    const canvas = layer.querySelector('canvas.page-canvas');
+    mediaDragButton.hidden = !canvas && !['image', 'video'].includes(item?.type);
+    mediaDragButton.disabled = !!canvas;
+    if (!canvas) {
+      mediaDragItem = item;
+      return;
+    }
+    // DataTransfer へ書けるのは dragstart 中だけなので、表示が確定したページを先に画像にする。
+    const capture = () => {
+      if (revision !== mediaDragRevision || !canvas.isConnected) return;
+      const snapshot = document.createElement('canvas');
+      const ratio = Math.min(1, 1600 / Math.max(canvas.width, canvas.height));
+      snapshot.width = Math.max(1, Math.round(canvas.width * ratio));
+      snapshot.height = Math.max(1, Math.round(canvas.height * ratio));
+      snapshot.getContext('2d').drawImage(canvas, 0, 0, snapshot.width, snapshot.height);
+      const localName = window.MeldexViewerCloudFileOpen?.fileForUrl?.(pdfPath)?.name;
+      const stem = (localName || pdfPath.split(/[\\/]/).pop() || 'PDF').replace(/\.pdf$/i, '');
+      const pageNumber = canvas._viewerPageNum;
+      snapshot.toBlob(blob => {
+        if (!blob || revision !== mediaDragRevision) return;
+        mediaDragFile = new File([blob], stem + ' - ' + pageNumber + '.png', { type: 'image/png' });
+        mediaDragButton.disabled = false;
+        snapshot.width = snapshot.height = 0;
+      }, 'image/png');
+    };
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(capture, { timeout: 150 });
+    else setTimeout(capture, 0);
+  }
+
+  mediaDragButton?.addEventListener('dragstart', event => {
+    if (!event.dataTransfer || isViewerLoadingVisible()) {
+      event.preventDefault();
+      return;
+    }
+    if (mediaDragFile && event.dataTransfer.items.add(mediaDragFile)) {
+      event.dataTransfer.effectAllowed = 'copy';
+      return;
+    }
+    if (!writeViewerMediaDrag(event.dataTransfer, mediaDragItem)) event.preventDefault();
+  });
 
   function nextGroup() {
     if (isEpub) return window.MeldexViewerEpub?.next?.();

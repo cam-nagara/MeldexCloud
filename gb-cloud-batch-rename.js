@@ -9,6 +9,7 @@
   async function callLocalBatchTool(name, args) {
     const response = await apiPost('/mcp/tool-call', { tool: 'meldex_' + name, arguments: args }, { silentError: true });
     const result = response?.result;
+    if (args.dry_run && result?.code === 'rename_conflicts' && result.conflict_count > 0) return result;
     if (!response?.ok || !result || result.ok === false || result.error) {
       throw new CloudBatchRenameError(result?.error || '一括変更を保存できませんでした', result?.code);
     }
@@ -156,9 +157,11 @@
   }
 
   async function plan(options = {}) {
+    const explicit = options.transform === 'explicit_names';
     if (usesLocalBackend(options)) {
-      const args = { path: options.folder || options.path || '', transform: 'remove_leading_datetime', recursive: !!options.recursive,
+      const args = { path: options.folder || options.path || '', transform: options.transform || 'remove_leading_datetime', recursive: !!options.recursive,
         extensions: options.extensions, conflict_policy: options.conflictPolicy || options.conflict_policy || 'fail' };
+      if (explicit) args.renames = options.renames;
       const result = await callLocalBatchTool('batch_rename', { ...args, dry_run: true });
       return { entries: (result.changes || []).map(row => ({ source: row.old_path, destination: row.new_path })),
         conflicts: result.conflicts || [], skipped_unchanged_count: result.skipped_already_normalized || 0,
@@ -170,13 +173,37 @@
     const folder = normalizePath(options.folder || options.path || '');
     const folderStat = await provider.statPath(folder);
     if (!folderStat || folderStat.kind !== 'directory') throw new CloudBatchRenameError('対象フォルダが見つかりません', 'folder_not_found');
-    if (options.transform && options.transform !== 'remove_leading_datetime') throw new CloudBatchRenameError('未対応の名前変換です', 'unsupported_transform');
+    if (options.transform && options.transform !== 'remove_leading_datetime' && !explicit) throw new CloudBatchRenameError('未対応の名前変換です', 'unsupported_transform');
     const conflictPolicy = String(options.conflictPolicy || options.conflict_policy || 'fail').toLowerCase();
     if (!['fail', 'suffix'].includes(conflictPolicy)) throw new CloudBatchRenameError('同名時の処理が不正です', 'invalid_conflict_policy');
-    const allowed = normalizeExtensions(options.extensions);
+    const allowed = explicit ? new Set() : normalizeExtensions(options.extensions);
     const snapshot = await workspaceSnapshot(provider);
-    const listed = await listTree(provider, folder, !!options.recursive);
+    const requestedNames = new Map();
+    if (explicit) {
+      if (!Array.isArray(options.renames) || !options.renames.length || options.renames.length > 1000) {
+        throw new CloudBatchRenameError('変更するファイルを1〜1000件指定してください', 'invalid_selection');
+      }
+      for (const entry of options.renames) {
+        const relative = String(entry.source || '');
+        const path = joinPath(folder, relative);
+        if (!relative || relative !== normalizePath(relative) || /[:\\]/.test(relative) || requestedNames.has(path)) {
+          throw new CloudBatchRenameError('対象ファイルのパスが不正です', 'invalid_selection');
+        }
+        requestedNames.set(path, String(entry.new_name || ''));
+      }
+    }
+    const listed = { rows: [], directoriesRead: 0 };
+    const directories = explicit ? new Set([...requestedNames.keys()].map(dirname)) : [folder];
+    for (const directory of directories) {
+      const value = await listTree(provider, directory, !explicit && !!options.recursive);
+      listed.rows.push(...value.rows);
+      listed.directoriesRead += value.directoriesRead;
+    }
     const files = listed.rows.filter(row => row.kind === 'file');
+    const targets = explicit ? files.filter(file => requestedNames.has(file.path)) : files;
+    if (explicit && targets.length !== requestedNames.size) {
+      throw new CloudBatchRenameError('対象のファイルが見つかりません。選択し直してください', 'source_changed');
+    }
     const occupied = new Map();
     for (const row of listed.rows) {
       const parent = dirname(row.path);
@@ -188,17 +215,19 @@
     const conflicts = [];
     let skippedExtension = 0;
     let skippedUnchanged = 0;
-    for (const file of files.sort((a, b) => a.path.localeCompare(b.path, 'ja', { sensitivity: 'base' }))) {
-      if (!allowed.has(extension(file.path))) { skippedExtension += 1; continue; }
+    for (const file of targets.sort((a, b) => a.path.localeCompare(b.path, 'ja', { sensitivity: 'base' }))) {
+      if (!explicit && !allowed.has(extension(file.path))) { skippedExtension += 1; continue; }
       const oldName = basename(file.path);
-      const requested = removeLeadingDatetime(oldName);
+      const requested = explicit ? requestedNames.get(file.path) : removeLeadingDatetime(oldName);
       if (requested === oldName) { skippedUnchanged += 1; continue; }
       const ext = extension(oldName);
       const stem = ext && requested.toLowerCase().endsWith(ext) ? requested.slice(0, -ext.length) : requested;
       if (!requested || requested === '.' || requested === '..' || !stem.trim().replace(/[. ]+$/g, '')) {
         throw new CloudBatchRenameError(`変更後の名前が空です: ${oldName}`, 'empty_destination_name');
       }
-      if (/[\\/:*?"<>|\u0000-\u001f]/.test(requested)) throw new CloudBatchRenameError(`変更後の名前が不正です: ${requested}`, 'invalid_destination_name');
+      if (/[\\/:*?"<>|\u0000-\u001f]/.test(requested) || explicit && (
+        /[. ]$/.test(requested) || /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$/i.test(requested.split('.')[0])
+      )) throw new CloudBatchRenameError(`変更後の名前が不正です: ${requested}`, 'invalid_destination_name');
       const parent = dirname(file.path);
       const reserved = occupied.get(parent) || new Set();
       const used = allocated.get(parent) || new Set();
@@ -238,7 +267,7 @@
       operation_root: snapshot.root,
       target_folder: folder,
       recursive: !!options.recursive,
-      transform: 'remove_leading_datetime',
+      transform: explicit ? 'explicit_names' : 'remove_leading_datetime',
       extensions: Array.from(allowed).sort(),
       conflict_policy: conflictPolicy,
       entries,
@@ -298,17 +327,27 @@
     };
     if (!sameSnapshot(currentSnapshot, expectedSnapshot)) throw new CloudBatchRenameError('保存先が計画作成後に切り替わりました', 'workspace_changed');
     if (Date.parse(batchPlan.expires_at || 0) < Date.now() && direction === 'forward') throw new CloudBatchRenameError('計画の有効期限が切れました', 'plan_expired');
-    if (window.MeldexFileLockStore?.requireUnlocked) {
+    const explicit = batchPlan.transform === 'explicit_names';
+    if (!explicit && window.MeldexFileLockStore?.requireUnlocked) {
       await window.MeldexFileLockStore.requireUnlocked(provider, batchPlan.target_folder, { action: 'batch-rename', includeDescendants: true });
     }
     for (const entry of entries) {
-      const source = direction === 'forward' ? entry.source : entry.destination;
-      const destination = direction === 'forward' ? entry.destination : entry.source;
+      const reverse = direction === 'reverse';
+      const source = reverse ? entry.destination : entry.source;
+      const destination = reverse ? entry.source : entry.destination;
+      if (explicit && window.MeldexFileLockStore?.requireUnlocked) {
+        await window.MeldexFileLockStore.requireUnlocked(provider, source, { action: 'batch-rename' });
+        await window.MeldexFileLockStore.requireUnlocked(provider, destination, { action: 'batch-rename' });
+      }
       const stat = await provider.statPath(source);
       if (!stat || stat.kind !== 'file') throw new CloudBatchRenameError(`改名元が変更されました: ${source}`, 'source_changed');
+      if (explicit && (stat.read_only || stat.dropbox_locked || stat.meta?.sharing_info?.read_only
+          || stat.meta?.file_lock_info?.is_locked && stat.meta.file_lock_info.is_lockholder === false)) {
+        throw new CloudBatchRenameError(`編集できないファイルです: ${source}`, 'permission_denied');
+      }
       if (await provider.statPath(destination)) throw new CloudBatchRenameError(`改名先に既に存在します: ${destination}`, 'destination_exists');
       const actualRevision = revisionFromEntry(stat);
-      const expectedRevision = direction === 'forward' ? entry.revision : (entry.applied_revision || entry.revision);
+      const expectedRevision = reverse ? (entry.applied_revision || entry.revision) : entry.revision;
       if (expectedRevision && actualRevision !== expectedRevision && stat.meta?.rev) {
         throw new CloudBatchRenameError(`内容が変更されました: ${source}`, 'revision_changed');
       }
@@ -355,8 +394,9 @@
   async function applyPlan(batchPlan, options = {}) {
     if (batchPlan?._localArgs) {
       const result = await callLocalBatchTool('batch_rename', { ...batchPlan._localArgs, dry_run: false, plan_id: batchPlan._localPlanId });
-      localOperations.set(result.operation_id, { folder: normalizePath(batchPlan.target_folder), entries: batchPlan.entries, state: 'applied' });
-      await reflectLocalBatch(batchPlan.entries);
+      const selected = batchPlan._localArgs.transform === 'explicit_names';
+      localOperations.set(result.operation_id, { folder: normalizePath(batchPlan.target_folder), entries: batchPlan.entries, state: 'applied', selected });
+      if (!selected) await reflectLocalBatch(batchPlan.entries);
       return { ...result, changed_count: result.renamed_count || 0, state: 'applied' };
     }
     const provider = options.provider || batchPlan?._provider || window.MeldexStorageAdapter?.getProvider?.();
@@ -413,7 +453,7 @@
       const local = localOperations.get(operationId);
       if (local) {
         local.state = direction === 'undo' ? 'undone' : 'applied';
-        await reflectLocalBatch(direction === 'undo'
+        if (!local.selected) await reflectLocalBatch(direction === 'undo'
           ? local.entries.map(row => ({ source: row.destination, destination: row.source })) : local.entries);
       }
       return { ...result, state: direction === 'undo' ? 'undone' : 'applied' };
@@ -430,7 +470,7 @@
     const entries = direction === 'undo'
       ? baseEntries.map(entry => ({ ...entry, source: entry.destination, destination: entry.source, revision: entry.applied_revision || entry.revision }))
       : baseEntries.map(entry => ({ ...entry }));
-    await revalidate(provider, storedPlan, baseEntries, direction === 'undo' ? 'reverse' : 'forward');
+    await revalidate(provider, storedPlan, baseEntries, direction === 'undo' ? 'reverse' : 'redo');
     const aftercarePrepared = await prepareAftercare(provider, baseEntries, operationId, direction === 'undo' ? 'reverse' : 'forward');
     await transition(journal, expected, intermediate);
     try {
@@ -510,6 +550,205 @@
 
   let latestOperationId = '';
   function closeDialog() { document.querySelector('[data-cloud-batch-rename-dialog]')?.remove(); }
+
+  function canRenameSelection(items, isLocked) {
+    return items.length > 1 && items.every(item => item?.path && !item._isRoot
+      && !item.linked && !item.contained_reference && !['folder', 'entity'].includes(item.type)
+      && (item.type !== 'database' || /\.mel-sheet$/i.test(item.path)) && !isLocked(item));
+  }
+
+  function selectedFiles(items) {
+    const paths = items.map(item => ({
+      ...item, path: String(item.path).replace(/\\/g, '/'),
+    })).sort((a, b) => basename(a.path).localeCompare(basename(b.path), 'ja', { numeric: true })
+      || a.path.localeCompare(b.path, 'ja'));
+    const root = path => /^(?:[A-Za-z]:\/|\/\/[^/]+\/[^/]+\/|\/)/.exec(path)?.[0] || '';
+    const rootPath = root(paths[0].path);
+    if (paths.some(item => root(item.path) !== rootPath)) {
+      throw new CloudBatchRenameError('同じ保存先にあるファイルを選び直してください', 'invalid_selection');
+    }
+    const parents = paths.map(item => item.path.slice(rootPath.length).split('/').slice(0, -1));
+    const common = parents[0].slice();
+    for (const parts of parents) {
+      const mismatch = common.findIndex((part, index) => part !== parts[index]);
+      if (mismatch >= 0) common.length = mismatch;
+    }
+    const folder = rootPath + common.join('/');
+    const prefix = common.length ? folder + '/' : rootPath;
+    return { folder, files: paths.map(item => ({ ...item, relative: item.path.slice(prefix.length) })) };
+  }
+
+  function selectedNewName(name, index, settings) {
+    const ext = extension(name);
+    const stem = ext ? name.slice(0, -ext.length) : name;
+    let next;
+    switch (settings.mode) {
+      case 'sequence': {
+        const sequence = String(settings.start + index).padStart(settings.digits, '0');
+        const chars = settings.segmenter
+          ? Array.from(settings.segmenter.segment(stem), part => part.segment) : Array.from(stem);
+        next = chars.slice(0, Math.max(0, chars.length - settings.count)).join('') + sequence;
+        break;
+      }
+      case 'replace': next = stem.replaceAll(settings.find, () => settings.value); break;
+      case 'prefix': next = settings.value + stem; break;
+      case 'suffix': next = stem + settings.value; break;
+      case 'datetime': next = removeLeadingDatetime(stem); break;
+      default: return name;
+    }
+    if (!next.trim().replace(/[. ]+$/g, '')) throw new CloudBatchRenameError(`変更後の名前を入力してください: ${name}`);
+    return next + name.slice(stem.length);
+  }
+
+  function reflectSelectedBatch(entries, files, reverse = false) {
+    for (const entry of entries) {
+      const from = reverse ? entry.destination : entry.source;
+      const to = reverse ? entry.source : entry.destination;
+      const item = files.find(file => file.path === entry.source || file.relative === entry.source
+        || file.path.endsWith('/' + entry.source));
+      const label = basename(to);
+      const prefix = item && item.path.endsWith(entry.source) ? item.path.slice(0, -entry.source.length) : '';
+      for (const [oldPath, newPath] of prefix ? [[from, to], [prefix + from, prefix + to]] : [[from, to]]) {
+        if (typeof renameAppPathReferences === 'function') {
+          renameAppPathReferences(oldPath, newPath, { preserveMountedViews: true, label, type: item?.type });
+        }
+        if (typeof _renameTreeNode === 'function') _renameTreeNode(oldPath, newPath, label);
+      }
+    }
+  }
+
+  function openSelectionDialog(items) {
+    if (document.querySelector('[data-dialog-id="selected-batch-rename"]')) return;
+    const { folder, files } = selectedFiles(items);
+    const form = document.createElement('div');
+    form.className = 'meldex-selected-rename';
+    form.innerHTML = '<label>変更方法 <select data-field="mode" aria-label="変更方法">'
+      + '<option value="sequence">末尾を連番に置換</option><option value="replace">文字列を置換</option>'
+      + '<option value="prefix">先頭に追加</option><option value="suffix">末尾に追加</option>'
+      + '<option value="datetime">先頭の日時を削除</option></select></label>'
+      + '<div data-fields="sequence"><label>末尾の文字数 <input data-field="count" type="number" min="0" max="255" value="0"></label>'
+      + '<label>開始番号 <input data-field="start" type="number" min="0" max="999999999" value="1"></label>'
+      + '<label>桁数 <input data-field="digits" type="number" min="1" max="10" value="3"></label></div>'
+      + '<div data-fields="text" hidden><label data-fields="search">検索文字列 <input data-field="find"></label>'
+      + '<label><span data-value-label>置換後の文字列</span> <input data-field="value"></label></div>'
+      + '<p role="status" data-status></p><table><thead><tr><th scope="col">変更前</th><th scope="col">変更後</th></tr></thead>'
+      + '<tbody></tbody></table>';
+    const field = name => form.querySelector(`[data-field="${name}"]`);
+    const status = form.querySelector('[data-status]');
+    const rows = form.querySelector('tbody');
+    const ui = window.GBUI;
+    const inlineError = ui.createInlineError();
+    form.insertBefore(inlineError, rows.closest('table'));
+    const cancel = ui.createButton({ label: '閉じる' });
+    const check = ui.createButton({ label: '変更内容を確認' });
+    const apply = ui.createButton({ label: 'リネーム', variant: 'primary' });
+    let pending = false;
+    let verifiedPlan = null;
+    let pendingRenames = [];
+    const modal = ui.createModal({
+      id: 'selected-batch-rename', title: `リネーム（${files.length}件）`,
+      body: form, footer: [cancel, check, apply], initialFocus: field('mode'), onBeforeClose: () => !pending,
+    });
+    cancel.onclick = () => modal.close();
+    function setBusy(value) {
+      pending = value;
+      form.querySelectorAll('select,input').forEach(input => { input.disabled = value; });
+      cancel.disabled = value;
+      check.disabled = value || !pendingRenames.length;
+      apply.disabled = value || !verifiedPlan?.entries?.length || !!verifiedPlan?.conflicts?.length;
+    }
+    function showPreview() {
+      verifiedPlan = null;
+      pendingRenames = [];
+      inlineError.setMessage('');
+      const mode = field('mode').value;
+      const isText = ['replace', 'prefix', 'suffix'].includes(mode);
+      form.querySelector('[data-fields="sequence"]').hidden = mode !== 'sequence';
+      form.querySelector('[data-fields="text"]').hidden = !isText;
+      form.querySelector('[data-fields="search"]').hidden = mode !== 'replace';
+      form.querySelector('[data-value-label]').textContent = mode === 'replace' ? '置換後の文字列' : '追加する文字列';
+      rows.replaceChildren();
+      try {
+        const settings = { mode, value: field('value').value, find: field('find').value };
+        if (mode === 'sequence') {
+          if (typeof Intl.Segmenter === 'function') settings.segmenter = new Intl.Segmenter('ja');
+          for (const key of ['count', 'start', 'digits']) {
+            const input = field(key);
+            if (!input.value || !input.validity.valid) throw new Error('文字数、開始番号、桁数を範囲内で入力してください');
+            settings[key] = input.valueAsNumber;
+          }
+        }
+        if (mode === 'replace' && !settings.find) throw new Error('検索文字列を入力してください');
+        if (['prefix', 'suffix'].includes(mode) && !settings.value) throw new Error('追加する文字列を入力してください');
+        const proposed = files.map((file, index) => ({
+          source: file.relative, new_name: selectedNewName(basename(file.path), index, settings),
+        }));
+        const table = document.createDocumentFragment();
+        for (const entry of proposed) {
+          const row = document.createElement('tr');
+          for (const value of [entry.source, entry.new_name]) {
+            const cell = document.createElement('td');
+            cell.textContent = value;
+            row.appendChild(cell);
+          }
+          table.appendChild(row);
+        }
+        rows.appendChild(table);
+        pendingRenames = proposed.filter(entry => basename(entry.source) !== entry.new_name);
+        status.textContent = pendingRenames.length ? `${pendingRenames.length}件を変更予定` : '変更する名前がありません';
+      } catch (error) { status.textContent = error.message; }
+      setBusy(false);
+    }
+    form.addEventListener('input', showPreview);
+    check.onclick = async () => {
+      if (pending || !pendingRenames.length) return;
+      verifiedPlan = null;
+      inlineError.setMessage('');
+      setBusy(true);
+      status.textContent = '変更内容を確認中...';
+      try {
+        verifiedPlan = await plan({ folder, transform: 'explicit_names', renames: pendingRenames });
+        const conflicts = verifiedPlan.conflicts;
+        status.textContent = conflicts.length
+          ? '同名のファイルがあります。変更方法を調整してください。 ' + conflicts.map(row => row.requested_name).join('、')
+          : `${verifiedPlan.entries.length}件をリネームできます`;
+      } catch (error) {
+        status.textContent = '';
+        inlineError.setMessage(error.userMessage || error.message);
+      }
+      finally { setBusy(false); }
+    };
+    apply.onclick = async () => {
+      if (pending || !verifiedPlan?.entries.length || verifiedPlan.conflicts.length) return;
+      const approved = verifiedPlan;
+      verifiedPlan = null;
+      inlineError.setMessage('');
+      setBusy(true);
+      status.textContent = 'リネーム中...';
+      try {
+        const result = await applyPlan(approved);
+        const id = result.operation_id;
+        const entries = approved.entries;
+        const provider = approved._provider;
+        if (id && typeof historyPush === 'function') historyPush(
+          `リネーム（${entries.length}件）`,
+          async () => { await undo(id, { provider }); reflectSelectedBatch(entries, files, true); },
+          async () => { await redo(id, { provider }); reflectSelectedBatch(entries, files); },
+        );
+        reflectSelectedBatch(entries, files);
+        setBusy(false);
+        modal.close();
+        if (typeof showStatus === 'function') showStatus(`${result.changed_count}件をリネームしました`);
+      } catch (error) {
+        status.textContent = '';
+        inlineError.setMessage(error.userMessage || error.message);
+      }
+      finally { setBusy(false); }
+    };
+    showPreview();
+    modal.open();
+    return modal;
+  }
 
   function progressLabel(value) {
     return `${Number(value?.completed || 0)} / ${Number(value?.total || 0)} 件`;
@@ -760,6 +999,8 @@
     recentOperation,
     get latestOperationId() { return latestOperationId; },
     openDialog,
+    canRenameSelection,
+    openSelectionDialog,
     executeNativeTool,
     installProviderContracts,
   };

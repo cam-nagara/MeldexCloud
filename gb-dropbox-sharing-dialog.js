@@ -856,5 +856,19 @@
     canManage,
     lockFile,
     unlockFile,
+    itemWebUrl(itemPath, isFolder) {
+      if (!window.MeldexRuntimeAdapter?.isDropboxMode?.() || !_auth()?.getVaultPath?.()) return '';
+      try {
+        const registry = _registry();
+        if (registry?.isDesktopDrivePath?.(itemPath)) {
+          itemPath = registry.virtualPathFromDesktopPath(itemPath);
+          if (!itemPath) return '';
+          if (itemPath === '.') itemPath = '';
+        }
+        return _dropboxWebUrl(_resolveDropboxLocation(itemPath).path, isFolder);
+      } catch {
+        return '';
+      }
+    },
   };
 })();

@@ -27,7 +27,7 @@
 .external-responder-node-row { display:flex; flex-direction:column; gap:3px; padding:8px 0; border-top:1px solid var(--border); font-size:12px; overflow-wrap:anywhere; }
 .external-responder-dialog-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:8px; margin-top:12px; }
 .external-responder-dialog-actions button { min-width:var(--ui-h-touch, 44px); min-height:var(--ui-h-touch, 44px); }
-.external-responder-trust-input { display:grid; gap:4px; font-size:12px; }
+.external-responder-trust-input { display:grid; gap:var(--ui-space-2, 4px); font-size:var(--ui-font-12, 12px); }
 .external-responder-trust-input input { min-width:0; min-height:var(--ui-h-touch, 44px); }
 .external-responder-security-settings { margin-top:12px; padding-top:12px; border-top:1px solid var(--border); min-width:0; }
 .external-responder-security-settings h4 { margin:0 0 6px; }

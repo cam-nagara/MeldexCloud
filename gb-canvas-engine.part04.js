@@ -346,6 +346,9 @@ async function bdOpenBoard(label, path, opts) {
     && conflictGenerationAtOpen != null;
   const openSeq = (bd._openSeq || 0) + 1;
   bd._openSeq = openSeq;
+  if (typeof bdGetBoardElement === 'function') {
+    bdGetBoardElement('world')?.querySelectorAll(':scope > .meldex-intake-card').forEach(card => card.remove());
+  }
   const isCurrentOpenRequest = () => bd._openSeq === openSeq && bdIsCurrentBoardOpenRequest(nextPath);
   clearTimeout(window._bdTimer);
   if (bd.dirty && bd.path && !openOpts.skipDirtySave) {

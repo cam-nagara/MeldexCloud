@@ -2,7 +2,7 @@
 <html data-standalone-app="viewer" data-standalone-cloud="viewer" data-meldex-cloud-app="viewer" lang="ja" spellcheck="false">
 <head>
   <base href="../../">
-  <meta name="meldex-app-version" content="0.7.1190">
+  <meta name="meldex-app-version" content="0.7.1191">
   <meta name="robots" content="noindex,nofollow,noarchive">
   <meta name="theme-color" content="#0b0d10">
   <meta name="mobile-web-app-capable" content="yes">
@@ -140,6 +140,7 @@
   <button id="btn-flip-v" class="tb-icon-btn" title="上下反転" aria-label="上下反転"><span class="ico ico-flipVertical2"></span></button>
   <button id="btn-rotate" class="tb-icon-btn" title="回転 (Q)" aria-label="回転"><span class="ico ico-rotateCw"></span></button>
   <button id="btn-fullscreen" class="tb-icon-btn" title="全画面 (F)" aria-label="全画面"><span class="ico ico-maximize"></span></button>
+  <button type="button" id="btn-drag-media" class="tb-icon-btn" title="表示中のメディアをドラッグ" aria-label="表示中のメディアをドラッグ" data-e2e-id="viewer-drag-media" draggable="true" hidden><span class="ico ico-copy"></span></button>
   <button id="btn-ocr" class="tb-icon-btn" title="OCR" aria-label="OCR" hidden><span class="ico ico-scanText"></span></button>
   <button id="btn-text-layer" class="tb-icon-btn" title="テキストなし／認識範囲の表示切替" aria-label="認識範囲の表示切替" aria-pressed="false"><span class="ico ico-textCursorInput"></span></button>
   <button id="btn-annotation" class="tb-icon-btn" title="アノテート (A)" aria-label="アノテート" aria-pressed="false" data-e2e-id="viewer-annotation-toggle"><span class="ico ico-squarePen"></span></button>
@@ -185,6 +186,8 @@
 <script src="viewer-epub-frame.js"></script>
 <script src="viewer-epub-book.js"></script>
 <script src="viewer-epub.js"></script>
+<script src="gb-broadcast.js"></script>
+<script src="gb-dnd.js"></script>
 <script src="viewer-scene.js"></script>
 <script src="viewer-cloud-file-open.js"></script>
 <script src="viewer-annotation-entry.js"></script>

@@ -881,6 +881,7 @@ function bdAppendNodeImage(div, node) {
   img.className = 'bd-img';
   img.draggable = false;
   img.onload = () => {
+    img.style.display = '';
     div.classList.remove('bd-image-missing');
     div.querySelectorAll?.('.bd-missing-image').forEach(el => el.remove());
     node._imageLoadError = false;
@@ -904,8 +905,16 @@ function bdAppendNodeImage(div, node) {
   div.appendChild(img);
   // A relocated linked image was just read and verified. Reuse those bytes
   // for this render only; the saved node keeps its original link URL.
-  img.src = window.bdTakeRelocatedImagePreview?.(node) || node.img;
-  window.MeldexImageLoading?.track?.(img, { host: div, label: 'ボードの画像を読み込んでいます', errorMode: 'silent' });
+  const source = window.bdTakeRelocatedImagePreview?.(node) || node.img;
+  if (window.MeldexImageLoading?.track) {
+    window.MeldexImageLoading.track(img, {
+      host: div, source, delayMs: 0, label: 'ボードの画像を読み込み中...',
+      errorMode: 'silent', onError: () => {
+        // URL解決の失敗には画像要素のerrorイベントが発生しない。
+        if (!div.classList.contains('bd-image-missing')) img.onerror();
+      },
+    });
+  } else img.src = source;
 }
 
 // 「カード（左帯）」: 枠の色で左端に太い帯を引き、1行目を同じ色の見出しにする。

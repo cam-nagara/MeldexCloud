@@ -143,9 +143,13 @@
       link.dataset.e2eId = 'folder-multi-info-link-' + encodeURIComponent(entry.label + ':' + entry.path);
       link.dataset.nativeFolder = 'true';
       link.textContent = entry.display;
+      link.classList.add('file-property-value-clamp');
       value.appendChild(link);
     } else {
-      value.textContent = entry.display;
+      const text = document.createElement('span');
+      text.className = 'file-property-value-clamp';
+      text.textContent = entry.display;
+      value.appendChild(text);
     }
     row.append(label, value);
     table.appendChild(row);

@@ -119,6 +119,8 @@
   const lockedForEdit = _folderMenuItemLocked(item);
   if (!blankTarget && !isMulti && !lockedForEdit) {
     addItem('リネーム', () => _folderStartRename(item), null, 'pencil');
+  } else if (isMulti && window.MeldexCloudBatchRename?.canRenameSelection?.(multiItems, _folderMenuItemLocked)) {
+    addItem('リネーム…', () => window.MeldexCloudBatchRename.openSelectionDialog(multiItems), null, 'pencil');
   }
 
   if (!blankTarget && !isMulti && item.type === 'database' && item.path && typeof isSplitActive === 'function' && _isFolderFreeLayoutUiEnabled()) {
@@ -1098,7 +1100,7 @@ async function openFolderItem(item, options = {}) {
   else if (item.type === 'csv') { if (typeof openCsvFile === 'function') openCsvFile(item.name, item.path, _expOpts); else openPage(item.name, item.path, _expOpts); }
   else if (item.type === 'document' && item.name && /\.(?:pdf|epub)$/i.test(item.name)) {
     // EPUB もPDFと同じビューワーの経路で開く（ビューワーが拡張子でEPUBとして表示する）
-    openViewer('/viewer?pdf=' + encodeURIComponent(item.path));
+    openMedia(item.name, item.path, 'pdf', _expOpts);
   }
   else { openNative(item.path); }
 }

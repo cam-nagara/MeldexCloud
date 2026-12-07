@@ -104,6 +104,25 @@ img.meldex-image-is-loading {
 
 .meldex-content-image-host > img { max-inline-size: 100%; }
 
+.meldex-intake-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: absolute;
+  z-index: 2;
+  max-inline-size: min(250px, 90vw);
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius-md, 6px);
+  background: var(--bg2);
+  color: var(--fg);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.bd-image-node.meldex-image-load-host.is-loading { min-block-size: 64px; }
+.meldex-intake-card--floating { position: fixed; z-index: var(--ui-z-floating, 1000); }
+
 img.meldex-image-load-error {
   min-width: 96px;
   min-height: 64px;

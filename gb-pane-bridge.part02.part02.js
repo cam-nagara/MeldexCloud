@@ -233,6 +233,13 @@
               && removeComponentInstance(tab.id) === false) {
               return false;
             }
+            // 復元や新規タブから開いたフォルダにも、元の表示先を履歴として残す。
+            if (!historyReplayAtRequest && tab.type === 'folder') {
+              const previous = tab.navHistory?.[tab.navIndex];
+              if (previous?.type !== 'folder' || previous.path !== tab.path) {
+                _forcedNavPush({ type: 'folder', path: tab.path, label: tab.label }, targetPaneId);
+              }
+            }
             tab.state = _gbNavPushMediaTabState(entry);
             tab.type = type;
             tab.label = label;

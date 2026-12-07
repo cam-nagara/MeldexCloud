@@ -1807,7 +1807,11 @@ function _editableRangeFromPoint(el, x, y) {
       range.collapse(true);
     }
   }
-  if (!_rangeBelongsToEditable(el, range)) return null;
+  if (!_rangeBelongsToEditable(el, range)) {
+    range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+  }
   const start = range.startContainer?.nodeType === 1 ? range.startContainer : range.startContainer?.parentElement;
   const island = start?.closest?.('[contenteditable="false"]');
   if (island && island !== el && el.contains(island)) {
@@ -1867,10 +1871,86 @@ function _insertHtmlAtEditableRange(el, range, html) {
   return _captureEditableSelection(el) || range;
 }
 
-// 貼り付け・ドロップした画像/動画の初期サイズの上限。
+// 貼り付け・ドロップした動画の初期サイズの上限。
 // 「正方形に収めたときの一辺」が本文の行幅のこの割合に収まるようにする。
 // 幅だけを基準にすると、同じ面積でも縦長の絵が横長の絵よりずっと大きく見えてしまう。
 const NOTE_MEDIA_INITIAL_SIZE_RATIO = 0.6;
+
+function _noteSetImageSize(media, size, mode) {
+  const image = media.querySelector('img');
+  if (!image || !Number.isInteger(size) || size < 1 || size > 4096) return;
+  media.dataset.imageSize = size;
+  media.dataset.imageFit = mode === 'panel' ? 'panel' : 'fixed';
+  image.style.width = '';
+  image.style.height = '';
+  media.style.setProperty('--note-image-size', size + 'px');
+}
+
+function _openNoteImageSizeDialog(media, button, restoreMediaControls) {
+  const editor = media?.closest('[contenteditable="true"]');
+  const image = media?.querySelector('img');
+  if (!editor || !image || !window.GBUI?.createModal) return;
+  const createField = (label, control) => {
+    const field = document.createElement('label');
+    field.className = 'gb-field';
+    const caption = document.createElement('span');
+    caption.className = 'gb-label';
+    caption.textContent = label;
+    field.append(caption, control);
+    return field;
+  };
+  const size = document.createElement('input');
+  size.className = 'gb-input';
+  size.type = 'number';
+  size.min = '1';
+  size.max = '4096';
+  size.required = true;
+  size.value = media.dataset.imageSize || String(Math.min(4096, image.width || 256));
+  const fit = document.createElement('select');
+  fit.className = 'gb-select';
+  fit.add(new Option('一定サイズ', 'fixed'));
+  fit.add(new Option('パネルの幅に合わせる', 'panel'));
+  fit.value = media.dataset.imageFit || 'fixed';
+  size.disabled = fit.value === 'panel';
+  fit.addEventListener('change', () => { size.disabled = fit.value === 'panel'; });
+  const apply = document.createElement('button');
+  apply.type = 'button';
+  apply.className = 'gb-btn gb-btn-primary';
+  apply.textContent = '適用';
+  apply.dataset.e2eId = 'note-image-size-apply';
+  const identity = editor.dataset.path || editor.dataset.entityPath || '';
+  const stillCurrent = () => media.isConnected && editor.contains(media)
+    && identity === (editor.dataset.path || editor.dataset.entityPath || '');
+  const dialog = window.GBUI.createModal({
+    id: 'note-image-size-dialog',
+    title: '画像の表示サイズ',
+    body: [createField('表示方法', fit), createField('正方形の一辺 (px)', size)],
+    footer: [apply],
+    resizable: false,
+    initialFocus: fit,
+    returnFocus: button,
+    onClose: () => { if (stillCurrent()) restoreMediaControls(media, { focusControls: true }); },
+  });
+  apply.addEventListener('click', () => {
+    if (!stillCurrent()) { dialog.close(); return; }
+    if (!size.reportValidity()) return;
+    const pixels = size.valueAsNumber;
+    const side = size.disabled && (!Number.isInteger(pixels) || pixels < 1 || pixels > 4096)
+      ? Number(media.dataset.imageSize || 256)
+      : pixels;
+    if (Number(media.dataset.imageSize) === side && media.dataset.imageFit === fit.value) {
+      dialog.close();
+      return;
+    }
+    if (typeof _pushCustomUndo === 'function') _pushCustomUndo(editor);
+    _noteSetImageSize(media, side, fit.value);
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+    // 適用の直後にパネル幅を変えて編集面が組み直されても、変更を保存できるようにする。
+    if (window._pendingNoteAutoSavePc === editor) void flushPendingEditorAutosave();
+    dialog.close();
+  });
+  dialog.open();
+}
 
 // 本文の「行が伸びる方向」の内寸。横書きなら内容の幅、縦書きなら内容の高さ。
 function _noteEditorInlineSize(editable) {
@@ -1886,10 +1966,18 @@ function _noteEditorInlineSize(editable) {
     : Math.max(0, rect.width / z - pad('paddingLeft', 'paddingRight'));
 }
 
-// 挿入直後の埋め込みメディアへ初期サイズを与える。拡大はしない（元が小さい絵はそのまま）。
+// 挿入直後の画像を正方形に収め、動画には元の縦横比で初期サイズを与える。
 function _applyInitialEmbeddedMediaSize(editable, media) {
   const el = media && media.querySelector ? media.querySelector('img, video') : null;
   if (!el || el.style.width) return; // 既に幅が決まっているもの（保存値の復元等）は触らない
+  if (el.tagName === 'IMG') {
+    _noteSetImageSize(media, 256, 'fixed');
+    if (typeof _scopedNoteUndoState === 'function' && typeof _syncScopedNoteUndoState === 'function') {
+      const scoped = _scopedNoteUndoState(editable);
+      if (scoped) _syncScopedNoteUndoState(editable, scoped, scoped.kind);
+    }
+    return;
+  }
   const apply = () => {
     if (!el.isConnected || el.style.width) return;
     const natW = el.naturalWidth || el.videoWidth || 0;
@@ -1931,6 +2019,7 @@ function _insertEmbeddedMediaHtml(el, range, innerHtml, attrs) {
     delete media.dataset.mediaInit;
     if (media.dataset.path) insertedPaths.push(media.dataset.path);
     _applyInitialEmbeddedMediaSize(el, media);
+    window.MeldexImageLoading?.trackAll?.(media, { host: media });
   });
   _noteFillInsertedMediaRefIds(el, insertedPaths);
   return nextRange;
@@ -1964,14 +2053,14 @@ function _noteFillInsertedMediaRefIds(root, paths) {
 
 function _embeddedMediaHtmlForFile(fileName, linkUrl, kind) {
   if (kind === 'video') return `<video src="${esc(linkUrl)}" controls></video>`;
-  return `<img src="${esc(linkUrl)}" alt="${esc(fileName)}">`;
+  return `<img data-meldex-image-source="${esc(linkUrl)}" alt="${esc(fileName)}">`;
 }
 
 function _insertUploadedFileAtRange(el, range, file, res) {
   const rawPath = res.path || file.name;
   const linkUrl = API_BASE + '/file-raw?path=' + encodeURIComponent(rawPath);
   const attrs = `data-path="${esc(rawPath)}" data-name="${esc(file.name)}"`;
-  if (file.type.startsWith('image/')) {
+  if (file.type.startsWith('image/') || MeldexDnD.inferNodeType(file.name) === 'image') {
     return _insertEmbeddedMediaHtml(el, range, _embeddedMediaHtmlForFile(file.name, linkUrl, 'image'), attrs);
   }
   if (file.type.startsWith('video/')) {
@@ -2014,6 +2103,7 @@ async function _pasteNoteClipboardFile(editor, pastedFile) {
     return false;
   }
   const dir = currentPath.substring(0, currentPath.lastIndexOf('/'));
+  const pending = _showNoteIntakeCard(editor, pasteRange, pastedFile.name);
   try {
     if (!isCurrent()) return false;
     const isImage = pastedFile.type.startsWith('image/');
@@ -2033,7 +2123,14 @@ async function _pasteNoteClipboardFile(editor, pastedFile) {
     showStatus('ファイルの貼り付けに失敗しました: '
       + _noteUserFacingReason(err, 'ファイルを保存できませんでした'), true);
     return false;
+  } finally {
+    pending?.remove();
   }
+}
+
+function _showNoteIntakeCard(editor, range, name) {
+  const rect = range?.getClientRects()?.[0] || editor.getBoundingClientRect();
+  return window.MeldexImageLoading?.showPendingCardAt?.(name, rect.left, rect.bottom);
 }
 
 // クリップボード貼り付け: テキスト + 画像対応
@@ -2378,6 +2475,18 @@ function _prepareEmbeddedMediaControls(root) {
     });
   });
 
+  const imageSizeButton = document.createElement('button');
+  imageSizeButton.type = 'button';
+  imageSizeButton.dataset.mediaAction = 'image-size';
+  imageSizeButton.dataset.e2eId = 'note-image-size';
+  imageSizeButton.title = '画像の表示サイズ';
+  imageSizeButton.setAttribute('aria-label', imageSizeButton.title);
+  imageSizeButton.innerHTML = lucide('maximize2', 14);
+  controls.querySelector('[data-media-action="delete"]').before(imageSizeButton);
+  imageSizeButton.addEventListener('click', () => {
+    _openNoteImageSizeDialog(_activeMedia, imageSizeButton, _showMediaControls);
+  });
+
   // 削除ボタン
   controls.querySelector('[data-media-action="delete"]').addEventListener('click', async () => {
     const media = _activeMedia;
@@ -2420,24 +2529,42 @@ function _prepareEmbeddedMediaControls(root) {
       const startX = e.clientX, startY = e.clientY;
       const startW = img.offsetWidth, startH = img.offsetHeight;
       const aspect = startH > 0 ? startW / startH : 1;
+      const media = _activeMedia;
+      const owningEditor = _activeMediaOwningEditor();
+      let resized = false;
       function onMove(ev) {
+        if (ev.pointerId !== e.pointerId || !media.isConnected || _activeMedia !== media) return;
         const dx = signX * (ev.clientX - startX) / z;
         const dy = signY * (ev.clientY - startY) / z;
         // 縦横比を保ったまま、動きの大きい方の軸を採用する
         const delta = Math.abs(dx) >= Math.abs(dy * aspect) ? dx : dy * aspect;
-        img.style.width = Math.max(50, startW + delta) + 'px';
-        img.style.height = 'auto';
+        const width = Math.max(50, Math.round(startW + delta));
+        if (!resized) {
+          if (!delta) return;
+          if (owningEditor && typeof _pushCustomUndo === 'function') _pushCustomUndo(owningEditor);
+          resized = true;
+        }
+        if (media.dataset.imageSize) {
+          _noteSetImageSize(media, Math.min(4096, width), 'fixed');
+        } else {
+          img.style.width = width + 'px';
+          img.style.height = 'auto';
+        }
         _positionMediaControls(_activeMedia);
       }
-      function onUp() {
+      function onUp(ev) {
+        if (ev.pointerId !== e.pointerId) return;
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', onUp);
+        document.removeEventListener('pointercancel', onUp);
         // リサイズ完了 → 自動保存トリガー
-        const pc = _activeMediaOwningEditor();
-        if (pc) pc.dispatchEvent(new Event('input', { bubbles: true }));
+        if (resized && owningEditor?.contains(media)) {
+          owningEditor.dispatchEvent(new Event('input', { bubbles: true }));
+        }
       }
       document.addEventListener('pointermove', onMove);
       document.addEventListener('pointerup', onUp);
+      document.addEventListener('pointercancel', onUp);
     });
   });
 
@@ -2458,6 +2585,8 @@ function _prepareEmbeddedMediaControls(root) {
 function _positionMediaControls(media) {
   const controls = document.getElementById('media-float-controls');
   if (!controls || !media) return;
+  const sizeButton = controls.querySelector('[data-media-action="image-size"]');
+  if (sizeButton) sizeButton.hidden = !media.querySelector('img');
   const rect = media.getBoundingClientRect();
   const z = _getZoom();
   controls.classList.add('visible');
@@ -2567,15 +2696,14 @@ function setupEditableDropHandler(el) {
   if (!el || el.dataset.meldexDropHandlerInstalled === '1') return;
   el.dataset.meldexDropHandlerInstalled = '1';
   el.addEventListener('dragover', (e) => {
-    const types = e.dataTransfer.types;
-    // パネル操作系のD&Dはスキップ（パネルハンドラに委ねる）
-    if (types.includes('application/meldex-tool') ||
-        types.includes('application/x-gb-tab') ||
-        types.includes('application/x-gb-pane')) return;
-    // meldex-node + Ctrl はパネル操作（ファイルを開く）
-    if (types.includes('application/x-meldex-node') && e.ctrlKey) return;
+    const types = Array.from(e.dataTransfer.types);
+    if (MeldexDnD.isPanelDnD(types, e.ctrlKey) || !el.isContentEditable) {
+      MeldexDnD.hideDropCaret(el);
+      return;
+    }
 
     e.preventDefault();
     e.stopPropagation();
     if (types.includes(NOTE_EMBEDDED_MEDIA_MIME)) e.dataTransfer.dropEffect = 'move';
+    else if (e.dataTransfer.effectAllowed !== 'move') e.dataTransfer.dropEffect = 'copy';
     // キャレット位置にドロップラインを表示

@@ -23,6 +23,7 @@ const MeldexDnD = (() => {
   const offerExpiryTimers = new Map();
   let bridgeTransport = null;
   let dropIndicator = null;
+  let editableDropCaret = null;
   let dropIndicatorTarget = null;
   let dropHint = null;
 
@@ -401,6 +402,7 @@ const MeldexDnD = (() => {
   function _installCommonDropIndicator() {
     if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
     const endDrag = () => {
+      hideDropCaret();
       hideDropIndicator();
       _setDragActive(false);
       currentDragEvent = null;
@@ -434,8 +436,7 @@ const MeldexDnD = (() => {
     document.addEventListener('dragleave', event => {
       if (!event.relatedTarget && (event.clientX <= 0 || event.clientY <= 0
           || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight)) {
-        hideDropIndicator();
-        _setDragActive(false);
+        endDrag();
       }
     }, true);
     document.addEventListener('drop', endDrag, true);
@@ -446,7 +447,7 @@ const MeldexDnD = (() => {
       // 同じ dragover の最後（取り消されなかった既定の枠）をここで出す
       window.addEventListener('dragover', () => _applyPendingDefault());
       window.addEventListener('resize', invalidateDropRects, { passive: true });
-      window.addEventListener('blur', () => { hideDropIndicator(); _setDragActive(false); });
+      window.addEventListener('blur', endDrag);
     }
   }
 
@@ -1332,7 +1333,7 @@ const MeldexDnD = (() => {
 
     if (mediaType === 'image') {
       const imgUrl = '/api/file-raw?path=' + encodeURIComponent(path);
-      return `<div class="embed-media" contenteditable="false" data-meldex-image-host data-path="${esc(path)}" data-name="${esc(name)}"><img src="${imgUrl}" alt="${esc(name)}" data-meldex-content-image></div>`;
+      return `<div class="embed-media" contenteditable="false" data-meldex-image-host data-path="${esc(path)}" data-name="${esc(name)}" data-image-size="256" data-image-fit="fixed" style="--note-image-size:256px"><img data-meldex-image-source="${imgUrl}" alt="${esc(name)}" data-meldex-content-image></div>`;
     }
 
     if (mediaType === 'video' || mediaType === 'audio') {
@@ -1377,41 +1378,42 @@ const MeldexDnD = (() => {
   }
 
   // --- ドロップキャレット表示 ---
-  function showDropCaret(editableEl, e) {
-    let caret = editableEl.querySelector('.drop-caret');
+  function showDropCaret(editableEl, e, insertionRange) {
+    const range = insertionRange === undefined
+      ? document.caretRangeFromPoint?.(e.clientX, e.clientY) : insertionRange;
+    if (!range) {
+      hideDropCaret(editableEl);
+      return;
+    }
+    const rect = range.getClientRects()[0] || range.getBoundingClientRect();
+    const hasRect = rect && (rect.width || rect.height);
+    const elRect = editableEl.getBoundingClientRect();
+    const zoom = typeof _getZoom === 'function' ? _getZoom() : 1;
+    const vertical = !!window.MeldexNoteWritingMode?.isVertical?.(editableEl);
+    if (editableDropCaret && editableDropCaret.parentElement !== editableEl) hideDropCaret();
+    hideDropIndicator();
+    let caret = editableDropCaret;
     if (!caret) {
       caret = document.createElement('div');
       caret.className = 'drop-caret';
-      editableEl.style.position = 'relative';
+      caret.contentEditable = 'false';
+      caret.setAttribute('aria-hidden', 'true');
+      if (getComputedStyle(editableEl).position === 'static') editableEl.style.position = 'relative';
       editableEl.appendChild(caret);
+      editableDropCaret = caret;
     }
-    const range = document.caretRangeFromPoint ? document.caretRangeFromPoint(e.clientX, e.clientY) : null;
-    if (range) {
-      const rects = range.getClientRects();
-      const elRect = editableEl.getBoundingClientRect();
-      // 挿入位置の線は行の終端側（横書き=行の下辺 / 縦書きrl=行の左辺）へ置く。
-      // CSS 側が inset-block-start / block-size / inset-inline を使うため、
-      // 縦書きでは同じ宣言のまま自動的に縦線になる。
-      const wm = window.MeldexNoteWritingMode;
-      const vertical = !!(wm && wm.isVertical(editableEl));
-      let offset;
-      if (vertical) {
-        // vertical-rl は右端が行の始まりで、進むほど左へ向かう。Chrome ではこの向きの
-        // 横スクロール量は 0 から負へ動くため、進んだ距離は -scrollLeft になる。
-        const base = rects.length > 0 ? rects[0].left : e.clientX;
-        offset = (elRect.right - base) - editableEl.scrollLeft;
-      } else {
-        const base = rects.length > 0 ? rects[0].bottom : e.clientY;
-        offset = (base - elRect.top) + editableEl.scrollTop;
-      }
-      caret.style.insetBlockStart = offset + 'px';
-      caret.style.display = '';
-    }
+    // 縦書きでは進行方向が右から左へ変わる。
+    const offset = vertical
+      ? (elRect.right - (hasRect ? rect.left : e.clientX)) / zoom - editableEl.scrollLeft
+      : ((hasRect ? rect.bottom : e.clientY) - elRect.top) / zoom + editableEl.scrollTop;
+    const position = offset + 'px';
+    if (caret.style.insetBlockStart !== position) caret.style.insetBlockStart = position;
   }
 
   function hideDropCaret(editableEl) {
-    const caret = editableEl.querySelector('.drop-caret');
-    if (caret) caret.remove();
+    if (!editableDropCaret || editableEl && editableDropCaret.parentElement !== editableEl) return;
+    editableDropCaret.remove();
+    editableDropCaret = null;
   }
 
   // --- キャレット位置にカーソルをセット ---

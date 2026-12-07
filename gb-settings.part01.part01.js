@@ -1882,6 +1882,11 @@ async function openExternalBrowserUrl(url, event) {
     if (typeof showStatus === 'function') showStatus('リンクを開けませんでした', true);
     return;
   }
+  if (window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) {
+    // 呼び出し時のユーザー操作を保ったまま、ブラウザへ渡す。
+    window.open?.(href, '_blank', 'noopener,noreferrer');
+    return;
+  }
   try {
     if (typeof apiPost === 'function') {
       await apiPost('/open-external-url', { url: href });

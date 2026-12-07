@@ -7,6 +7,7 @@
     'png', 'apng', 'jpg', 'jpeg', 'jpe', 'jfif', 'gif', 'bmp', 'webp', 'svg', 'ico', 'avif',
   ]);
   let activeUrls = [];
+  const localFiles = new Map();
 
   function isCloudViewer() {
     return document.documentElement.getAttribute('data-standalone-cloud') === 'viewer';
@@ -50,7 +51,11 @@
     }
     const firstPdf = files.find(file => file.type === 'application/pdf' || /\.pdf$/i.test(file.name) || isEpubFile(file));
     if (firstPdf) files = [firstPdf];
-    const nextUrls = files.map(file => URL.createObjectURL(file));
+    const nextUrls = files.map(file => {
+      const url = URL.createObjectURL(file);
+      localFiles.set(url, file);
+      return url;
+    });
     const params = new URLSearchParams();
     // EPUBは blob: のURLに拡張子が無いので epub= で開く
     if (files.length === 1 && isEpubFile(files[0])) {
@@ -64,15 +69,20 @@
       await global.MeldexViewerScene.ready;
       await global.MeldexViewerScene.reopenWithUrl(location.pathname + '?' + params.toString());
     } catch (error) {
-      nextUrls.forEach(url => URL.revokeObjectURL(url));
+      nextUrls.forEach(releaseLocalFile);
       document.getElementById('hud-info').textContent = 'ファイルを開けませんでした: ' + (error?.message || error);
       return false;
     }
-    activeUrls.forEach(url => URL.revokeObjectURL(url));
+    activeUrls.forEach(releaseLocalFile);
     activeUrls = nextUrls;
     applyAnnotationCapability();
     document.getElementById('hud-status').textContent = files.map(file => file.name).join(' / ');
     return true;
+  }
+
+  function releaseLocalFile(url) {
+    URL.revokeObjectURL(url);
+    localFiles.delete(url);
   }
 
   function install() {
@@ -101,13 +111,14 @@
       await openFiles(event.dataTransfer.files);
     });
     global.addEventListener('pagehide', () => {
-      activeUrls.forEach(url => URL.revokeObjectURL(url));
+      activeUrls.forEach(releaseLocalFile);
       activeUrls = [];
     }, { once: true });
   }
 
   global.MeldexViewerCloudFileOpen = Object.freeze({
     accepted, openFiles, isCloudViewer, annotationCapability, applyAnnotationCapability,
+    fileForUrl: url => localFiles.get(url),
   });
   // controls/context-menu より先に分類値を固定する。アノテートcontrollerは後から読み込まれるため、
   // microtask と DOMContentLoaded の両方で availability を渡す。

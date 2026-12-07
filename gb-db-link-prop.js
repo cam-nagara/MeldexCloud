@@ -236,6 +236,10 @@ function _dbLinkShowContextMenu(event, link, sourceEl, options = {}) {
   }
   if (link.kind === 'web') {
     items.push({ label: 'ブラウザで開く', icon: 'globe', e2eId: 'db-link-context-open-browser', action: () => _dbLinkOpenWebInBrowser(link.target) });
+  } else if (inMeldex && _dbLinkIsCloudRuntime()) {
+    const isFolder = link.resourceType === 'folder' || (!link.resourceType && _dbLinkIsFolder(link.target));
+    const url = window.MeldexDropboxSharingDialog?.itemWebUrl?.(link.target, isFolder);
+    if (url) items.push({ label: 'ブラウザで開く', icon: 'globe', e2eId: 'db-link-context-open-browser', action: () => _dbLinkOpenWebInBrowser(url) });
   }
   if (link.kind !== 'web' && !_dbLinkIsCloudRuntime()) {
     items.push({ label: 'エクスプローラーで開く', icon: 'folderOpen', e2eId: 'db-link-context-open-explorer', action: () => _dbLinkRevealInExplorer(link) });

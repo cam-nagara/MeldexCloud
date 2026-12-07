@@ -184,10 +184,14 @@
     if (!url) return;
     const built = row(label, '');
     const link = document.createElement('a');
+    link.classList.add('file-property-value-clamp');
     link.href = url;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     link.textContent = url;
+    link.addEventListener('click', event => {
+      if (typeof openExternalBrowserUrl === 'function') openExternalBrowserUrl(url, event);
+    });
     built.content.appendChild(link);
     host.appendChild(built.wrapper);
   }

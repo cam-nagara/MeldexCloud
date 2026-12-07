@@ -312,6 +312,17 @@
 .embed-media.is-dragging { opacity: 0.52; cursor: grabbing; }
 .embed-media img, .embed-media video { display: block; border-radius: 4px; max-inline-size: 100%; }
 .embed-media video { cursor: auto; }
+.embed-media[data-image-fit="fixed"] {
+  width: var(--note-image-size);
+}
+.embed-media[data-image-fit="panel"] { width: 100%; }
+.embed-media[data-image-fit] img {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  object-fit: contain;
+}
+.note-media-controls button[hidden] { display: none; }
 .embed-media:hover { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* シート: カンバン/ギャラリーカード上部ツールバーと画像プレビュー */
 .db-card-view-toolbar {

@@ -2444,6 +2444,15 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
       closeTreeContextMenu();
       window.GBOutlinerActivation?.startRenameForNode(nodeEl, labelEl, nodeData);
     }, null, 'pencil');
+  } else if (isMulti) {
+    const targets = treeSelection.getNodeData();
+    const batchRename = window.MeldexCloudBatchRename;
+    if (batchRename?.canRenameSelection?.(targets, item => isItemLocked(item.path))) {
+      addMenuItem('リネーム…', () => {
+        closeTreeContextMenu();
+        return batchRename.openSelectionDialog(targets);
+      }, null, 'pencil');
+    }
   }
 
   // --- パスをコピー ---

@@ -1,39 +1,36 @@
     // 挿入位置の線は共通実装（gb-dnd.js）へ委譲する。旧実装はここに同じ計算を
     // 複製しており、縦書き対応のような修正が片方だけに入る温床になっていた。
     if (typeof MeldexDnD !== 'undefined' && MeldexDnD.showDropCaret) {
-      MeldexDnD.showDropCaret(el, e);
+      MeldexDnD.showDropCaret(el, e, _editableRangeFromPoint(el, e.clientX, e.clientY));
     }
   });
   el.addEventListener('dragleave', (e) => {
-    const types = e.dataTransfer.types;
-    if (types.includes('application/meldex-tool') ||
-        types.includes('application/x-gb-tab') ||
-        types.includes('application/x-gb-pane')) return;
-    if (types.includes('application/x-meldex-node') && e.ctrlKey) return;
     e.stopPropagation();
     if (!el.contains(e.relatedTarget)) {
-      const caret = el.querySelector('.drop-caret');
-      if (caret) caret.remove();
+      MeldexDnD.hideDropCaret(el);
     }
   });
   el.addEventListener('drop', async (e) => {
     const types = e.dataTransfer.types;
+    MeldexDnD.hideDropCaret(el);
     if (el.dataset.standaloneFileInput === '1' && e.dataTransfer.files?.length) return;
     // パネル操作系のD&Dはスキップ
-    if (types.includes('application/meldex-tool') ||
-        types.includes('application/x-gb-tab') ||
-        types.includes('application/x-gb-pane')) return;
-    if (types.includes('application/x-meldex-node') && e.ctrlKey) return;
+    if (MeldexDnD.isPanelDnD(Array.from(types), e.ctrlKey)) return;
 
     e.preventDefault();
     e.stopPropagation();
-    const caret = el.querySelector('.drop-caret');
-    if (caret) caret.remove();
-
+    if (!el.isContentEditable) return;
     // ドロップ位置にキャレットを移動
-    const range = _editableRangeFromPoint(el, e.clientX, e.clientY);
+    el.focus({ preventScroll: true });
+    const range = _rangeBelongsToEditable(el, e.meldexDropRange)
+      ? e.meldexDropRange : _editableRangeFromPoint(el, e.clientX, e.clientY);
     if (range) { const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range); }
     let insertRange = range ? range.cloneRange() : _captureEditableSelection(el);
+    const transfer = MeldexDnD.snapshotDataTransfer(e);
+    const targetPath = el.dataset.path || el.dataset.entityPath;
+    const generation = el._openPageLoadSeq;
+    const isCurrent = () => el.isConnected && el.isContentEditable
+      && (el.dataset.path || el.dataset.entityPath) === targetPath && el._openPageLoadSeq === generation;
 
     // 埋め込み画像・動画はURL文字列へ変換せず、サイズ・保存パスを保った実体を移動する。
     if (types.includes(NOTE_EMBEDDED_MEDIA_MIME) && _draggedEmbeddedMedia) {
@@ -59,10 +56,14 @@
 
     // フォルダツリーからのドロップ
     const nodeResolved = typeof MeldexDnD !== 'undefined'
-      ? await MeldexDnD.resolveDropData(e, 'node') : null;
+      ? await MeldexDnD.resolveDropData(transfer, 'node') : null;
     const cfData = nodeResolved
       ? JSON.stringify(nodeResolved.payload)
-      : e.dataTransfer.getData('application/x-meldex-node');
+      : transfer.getData('application/x-meldex-node');
+    if (!isCurrent()) {
+      if (nodeResolved) MeldexDnD.failDrop(nodeResolved);
+      return;
+    }
     if (cfData) {
       try {
         const parsedNode = JSON.parse(cfData);
@@ -78,7 +79,14 @@
         }
         let nodeItem = nodeItems[0];
         if (typeof MeldexDnD !== 'undefined' && MeldexDnD.preserveMediaItem) {
-          nodeItem = await MeldexDnD.preserveMediaItem(nodeItem);
+          const pending = ['image', 'video'].includes(nodeItem.type)
+            ? _showNoteIntakeCard(el, insertRange, nodeItem.name) : null;
+          try { nodeItem = await MeldexDnD.preserveMediaItem(nodeItem); }
+          finally { pending?.remove(); }
+          if (!isCurrent()) {
+            if (nodeResolved) MeldexDnD.failDrop(nodeResolved);
+            return;
+          }
         }
         const { name, path, type } = nodeItem;
         // Alt を押しながらドロップ: リンクではなく、ファイルの中身をそのまま表示する埋め込みにする
@@ -101,7 +109,7 @@
           if (isImage) {
             const imgUrl = '/api/file-raw?path=' + encodeURIComponent(path);
             document.execCommand('insertHTML', false,
-              `<div class="embed-media" contenteditable="false" data-meldex-image-host data-path="${esc(path)}" data-name="${esc(name)}"><img src="${imgUrl}" alt="${esc(name)}" data-meldex-content-image></div>`);
+              `<div class="embed-media" contenteditable="false" data-meldex-image-host data-path="${esc(path)}" data-name="${esc(name)}"><img data-meldex-image-source="${imgUrl}" alt="${esc(name)}" data-meldex-content-image></div>`);
             window.MeldexImageLoading?.trackAll?.(el);
           } else if (type === 'video' || ['mp4','m4v','mov','webm','ogv','avi','mkv','wmv','mpg','mpeg'].includes(ext)) {
             const videoUrl = '/api/file-raw?path=' + encodeURIComponent(path);
@@ -135,25 +143,26 @@
     }
 
     // OS からのファイルドロップ
-    const files = e.dataTransfer.files;
+    const files = transfer.files;
     if (files.length > 0) {
       const currentPath = el.dataset.path || el.dataset.entityPath;
       if (!currentPath) return;
       const dir = currentPath.substring(0, currentPath.lastIndexOf('/'));
-      const generation = el._openPageLoadSeq;
       const dropFiles = Array.from(files);
       showStatus(dropFiles.length > 1 ? `${dropFiles.length}件のファイルを取り込み中…` : 'ファイルを取り込み中…');
       let uploaded = [];
+      const pending = _showNoteIntakeCard(el, insertRange, dropFiles.length === 1 ? dropFiles[0].name : '');
       try {
         uploaded = await MeldexDnD.uploadFiles(dropFiles, dir, { source: 'note-drop', silentError: true });
       } catch (err) {
         showStatus('ファイル挿入に失敗: ' + err.message, true);
         return;
+      } finally {
+        pending?.remove();
       }
       let failed = 0;
       for (let index = 0; index < dropFiles.length; index += 1) {
-        if ((el.dataset.path || el.dataset.entityPath) !== currentPath
-            || el._openPageLoadSeq !== generation || !el.isContentEditable) break;
+        if (!isCurrent()) return;
         const result = uploaded[index];
         if (!result?.ok) { failed += 1; continue; }
         insertRange = _insertUploadedFileAtRange(el, insertRange, dropFiles[index], result);
@@ -164,8 +173,10 @@
     }
 
     // 外部テキストのドロップ（他アプリからのテキスト選択ドラッグ）
-    const plainText = e.dataTransfer.getData('text/plain');
+    const plainText = transfer.getData('text/plain');
     if (plainText) {
+      el.focus({ preventScroll: true });
+      _restoreEditableRange(el, insertRange);
       document.execCommand('insertText', false, plainText);
     }
   });

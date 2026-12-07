@@ -475,8 +475,10 @@ function inlinemd(text) {
     // 拡張alt解析: ![alt|w=300|path=...|id=id:...](src)。未知の項目は読み飛ばす（旧版も同じ）
     const parts = altFull.split('|');
     const alt = parts[0];
-    let w = 0, dataPath = '', mediaType = '', refId = '';
+    let w = 0, dataPath = '', mediaType = '', refId = '', imageSize = 0, imageFit = 'fixed';
     for (let i = 1; i < parts.length; i++) {
+      if (/^size=\d{1,4}$/.test(parts[i])) imageSize = Number(parts[i].slice(5));
+      if (parts[i] === 'fit=panel') imageFit = 'panel';
       if (parts[i].startsWith('w=')) w = parseInt(parts[i].slice(2));
       if (parts[i].startsWith('path=')) dataPath = parts[i].slice(5);
       if (parts[i].startsWith('type=')) mediaType = parts[i].slice(5).toLowerCase();
@@ -501,7 +503,12 @@ function inlinemd(text) {
       if (mediaType === 'audio') {
         return `<div class="embed-media" contenteditable="false" data-path="${dataPath}"${refAttr} data-name="${alt}" data-type="audio"><audio src="${src}" controls style="${wStyle}"></audio></div>`;
       }
-      return `<div class="embed-media" contenteditable="false" data-meldex-image-host data-path="${dataPath}"${refAttr} data-name="${alt}" data-type="image"><img data-meldex-content-image src="${src}" alt="${alt}" style="${wStyle}"></div>`;
+      const imageSizing = imageSize >= 1 && imageSize <= 4096
+        ? ' data-image-size="' + imageSize + '" data-image-fit="' + imageFit + '" style="--note-image-size:' + imageSize + 'px"'
+        : '';
+      const sourceAttr = globalThis.MeldexRuntimeAdapter?.isBrowserDataMode?.()
+        && globalThis.MeldexPwaFileUrl?.extractPath?.(src) ? 'data-meldex-image-source' : 'src';
+      return `<div class="embed-media" contenteditable="false" data-meldex-image-host data-path="${dataPath}"${refAttr} data-name="${alt}" data-type="image"${imageSizing}><img data-meldex-content-image ${sourceAttr}="${src}" alt="${alt}" style="${imageSizing ? "" : wStyle}"></div>`;
     }
     return `<span class="meldex-content-image-host" data-meldex-image-host><img data-meldex-content-image src="${src}" alt="${alt}" style="${wStyle}"></span>`;
   });
@@ -812,7 +819,7 @@ function htmlToMd(html) {
         if (node.classList?.contains('cmt-highlight')) return children;
         return children;
       case 'IMG': {
-        const src = node.getAttribute('src') || '';
+        const src = node.dataset.meldexImageSource || node.getAttribute('src') || '';
         const alt = node.getAttribute('alt') || '';
         const w = node.style.width ? parseInt(node.style.width) : (node.getAttribute('width') ? parseInt(node.getAttribute('width')) : 0);
         const embedDiv = node.closest('.embed-media');
@@ -821,7 +828,11 @@ function htmlToMd(html) {
         const refId = /^id:[A-Za-z0-9_-]+$/.test(embedDiv?.dataset?.refId || '') ? embedDiv.dataset.refId : '';
         // 幅・パス・番号を保存: ![alt|w=300|path=...|id=id:...](src)。番号はパスの直後に置く
         let extra = '';
-        if (w) extra += '|w=' + w;
+        const size = Number(embedDiv?.dataset.imageSize);
+        if (Number.isInteger(size) && size >= 1 && size <= 4096) {
+          extra += '|size=' + size;
+          if (embedDiv.dataset.imageFit === 'panel') extra += '|fit=panel';
+        } else if (w) extra += '|w=' + w;
         if (dataPath) extra += '|path=' + dataPath;
         if (dataPath && refId) extra += '|id=' + refId;
         if (mediaType && mediaType !== 'image') extra += '|type=' + mediaType;
@@ -1092,6 +1103,7 @@ function _resolveContextLinkTarget(rawTarget) {
       sourcePaneId,
       element: autoLink,
       nativeFolder: autoLink.dataset.nativeFolder === 'true',
+      workspacePath: autoLink.dataset.nativeFolder === 'true' ? autoLink.dataset.path : '',
     };
   }
 
@@ -1268,7 +1280,14 @@ function _showLinkContextMenu(e, linkTarget) {
     });
   }
   const localHostname = String(window.location?.hostname || '').toLowerCase();
-  const canOpenNativeFolder = linkTarget.nativeFolder
+  const cloud = window.MeldexRuntimeAdapter?.isBrowserDataMode?.();
+  const dropboxUrl = cloud && !isExternalContextUrl && (linkTarget.nativeFolder || linkTarget.linkType === 'folder')
+    ? window.MeldexDropboxSharingDialog?.itemWebUrl?.(linkTarget.workspacePath || linkTarget.path, true)
+    : '';
+  if (dropboxUrl) {
+    addItem('externalLink', 'ブラウザで開く', () => openExternalBrowserUrl(dropboxUrl));
+  }
+  const canOpenNativeFolder = linkTarget.nativeFolder && !cloud
     && (!localHostname || ['localhost', '127.0.0.1', '::1'].includes(localHostname))
     && typeof apiPost === 'function';
   if (canOpenNativeFolder) {

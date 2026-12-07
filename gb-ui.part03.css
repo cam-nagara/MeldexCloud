@@ -640,3 +640,24 @@ input[type="number"]:focus-visible::-webkit-inner-spin-button {
   opacity: 1;
 }
 
+.meldex-selected-rename {
+  display: grid;
+  gap: 12px;
+}
+
+.meldex-selected-rename [data-fields]:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.meldex-selected-rename label { display: inline-grid; gap: 4px; }
+.meldex-selected-rename input[type="number"] { inline-size: 9em; }
+.meldex-selected-rename p { margin: 0; }
+.meldex-selected-rename table { inline-size: 100%; border-collapse: collapse; table-layout: fixed; }
+.meldex-selected-rename :is(th, td) {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: start;
+  overflow-wrap: anywhere;
+}

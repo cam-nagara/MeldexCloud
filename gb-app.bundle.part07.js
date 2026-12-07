@@ -307,7 +307,7 @@ function openMedia(label, path, type, opts) {
   if (!openOpts.skipSaveLastView) saveLastView({type:'media', label, path, mediaType: type});
   if (!openOpts.skipNavPush) {
     const _navEntry = {type:'media', label, path, mediaType: type, viewerUrl: openOpts.viewerUrl || ''};
-    navPush(_navEntry);
+    navPush(_navEntry, openOpts.paneId);
   }
   if (!openOpts.skipRecent) addRecent(label, path, 'media');
   if (!openOpts.skipHighlight) highlightOutlinerNode(path);

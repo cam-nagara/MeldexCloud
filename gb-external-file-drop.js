@@ -135,7 +135,7 @@
     if (route.kind === 'native') {
       const target = route.target, path = target.dataset.path || target.dataset.entityPath || '';
       const generation = target._openPageLoadSeq;
-      const board = target.id === 'bd-canvas' && typeof bd !== 'undefined' ? [bd.path, bd._openSeq] : null;
+      const board = target.matches('[data-bd-role="canvas"],#bd-canvas') && typeof bd !== 'undefined' ? [bd.path, bd._openSeq] : null;
       route.isCurrent = () => shown(target) && path === (target.dataset.path || target.dataset.entityPath || '')
         && generation === target._openPageLoadSeq && (!board || (bd.path === board[0] && bd._openSeq === board[1]));
     } else if (route.kind === 'chat') {
@@ -255,6 +255,7 @@
       clientX:event.clientX >= rect.left && event.clientX <= rect.right ? event.clientX : rect.left + rect.width / 2,
       clientY:event.clientY >= rect.top && event.clientY <= rect.bottom ? event.clientY : rect.top + rect.height / 2});
     Object.defineProperty(drop, 'meldexExternalFileDrop', {value:true});
+    if (route.insertionRange) Object.defineProperty(drop, 'meldexDropRange', { value: route.insertionRange });
     Object.defineProperty(drop, 'dataTransfer', {value:transfer});
     route.target.dispatchEvent(drop);
   }
@@ -279,6 +280,10 @@
     const route = routeFor(event.target);
     if (!route) return;
     event.preventDefault(); event.dataTransfer.dropEffect = 'copy';
+    if (route.editable && route.target.contains(event.target) && route.target.isContentEditable) {
+      clearHighlight();
+      return; // 本文の受け口が、カーソルと同じ挿入位置に線を出す。
+    }
     if (route.kind !== 'native' && route.kind !== 'input') event.stopPropagation();
     const target = indicatorTarget(route, event.target);
     if (highlighted !== target) {
@@ -305,17 +310,25 @@
     const item = transfer.files.length || transfer.items.some(entry => entry.kind === 'file') ? null : webItem(transfer);
     // ボード自身が解釈できる通常のURLと埋め込み画像は元の内容で渡す。
     // HTTP画像／ダウンロードファイルの安全な取得は既存の共通経路を維持する。
+    const browserImageLink = global.MeldexRuntimeAdapter?.isBrowserDataMode?.()
+      && /^https?:/i.test(item?.url || '') && (item.image || /\.(?:a?png|jpe?g|jpe|jfif|gif|webp|bmp|svg|avif|ico)(?:[?#]|$)/i.test(item.url));
     if (route.kind === 'native' && route.target.matches('[data-bd-role="canvas"],#bd-canvas')
         && route.target.contains(event.target) && !transfer.files.length
-        && (!item || !item.downloadable || /^data:image\//i.test(item.url))) return;
+        && (!item || !item.downloadable || /^data:image\//i.test(item.url) || browserImageLink)) return;
     if (!transfer.files.length && !transfer.items.some(entry => entry.kind === 'file') && !item) return;
+    if (route.editable && typeof _editableRangeFromPoint === 'function') {
+      route.insertionRange = _editableRangeFromPoint(route.target, event.clientX, event.clientY);
+    }
     event.preventDefault(); event.stopImmediatePropagation();
     // Pin destination now: a later app/tab change cannot redirect the write.
     const directFolderImport = item?.downloadable && route.kind === 'folder' && route.type === 'folder';
+    const pendingCard = item && route.kind === 'native'
+      && (route.editable || route.target.matches('[data-bd-role="canvas"],#bd-canvas'))
+      ? global.MeldexImageLoading?.showPendingCardAt?.(item.name, event.clientX, event.clientY) : null;
     global.MeldexExternalFileDrop.pending = (directFolderImport
       ? importWebFolder(route, item)
       : Promise.resolve(item ? webFiles(item).then(fileTransfer) : transfer).then(data => receive(route, data, event)))
-      .catch(fail);
+      .catch(fail).finally(() => pendingCard?.remove());
   }, true);
   // Trusted Meldex viewers use a separate document, so their drops do not
   // bubble into the app. Import beside the viewer's current file in its parent.

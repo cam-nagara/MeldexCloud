@@ -38402,6 +38402,9 @@ async function bdOpenBoard(label, path, opts) {
     && conflictGenerationAtOpen != null;
   const openSeq = (bd._openSeq || 0) + 1;
   bd._openSeq = openSeq;
+  if (typeof bdGetBoardElement === 'function') {
+    bdGetBoardElement('world')?.querySelectorAll(':scope > .meldex-intake-card').forEach(card => card.remove());
+  }
   const isCurrentOpenRequest = () => bd._openSeq === openSeq && bdIsCurrentBoardOpenRequest(nextPath);
   clearTimeout(window._bdTimer);
   if (bd.dirty && bd.path && !openOpts.skipDirtySave) {
@@ -39800,7 +39803,7 @@ function _bdMinimapBounds() {
   const GRID_COLUMNS = 4;
   const MAX_ITEMS = 100;
   const MAX_EMBEDDED_BOARD_BYTES = 20 * 1024 * 1024;
-  const IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|bmp|svg|avif|ico)$/i;
+  const IMAGE_EXT = /\.(?:a?png|jpe?g|jpe|jfif|gif|webp|bmp|svg|avif|ico)$/i;
   const VIDEO_EXT = /\.(?:mp4|m4v|mov|webm|ogv|avi|mkv|wmv|mpg|mpeg)$/i;
   const AUDIO_EXT = /\.(?:mp3|wav|ogg|m4a|flac|aac)$/i;
   let lastBoardPoint = null;
@@ -39809,6 +39812,10 @@ function _bdMinimapBounds() {
     capturedAt: 0,
     writeFailed: false,
   };
+
+  function dndApi() {
+    return typeof MeldexDnD !== 'undefined' ? MeldexDnD : global.MeldexDnD;
+  }
 
   function boardCanvas() {
     const paneCanvas = typeof bdGetBoardElement === 'function'
@@ -39863,7 +39870,7 @@ function _bdMinimapBounds() {
   }
 
   function apiUrl(route, path, extra) {
-    const base = typeof API_BASE !== 'undefined' ? API_BASE : '';
+    const base = typeof API_BASE !== 'undefined' ? API_BASE : '/api';
     return `${base}${route}?path=${encodeURIComponent(path)}${extra || ''}`;
   }
 
@@ -39922,7 +39929,7 @@ function _bdMinimapBounds() {
   function imageSpec(path, label, source) {
     const normalized = normalizePath(path);
     const src = String(source || '').trim()
-      || (normalized ? apiUrl('/file-raw', normalized) : '');
+      || (/^https?:/i.test(normalized) ? normalized : normalized ? apiUrl('/file-raw', normalized) : '');
     return {
       kind: 'image',
       label: String(label || filename(normalized) || '画像'),
@@ -40008,7 +40015,13 @@ function _bdMinimapBounds() {
     const meldexPath = meldexPathFromUrl(text);
     if (meldexPath) return specFromMeldexItem({ path: meldexPath, name: filename(meldexPath) });
     const external = safeExternalUrl(text);
-    if (external) return linkSpec(external, filename(external) || external);
+    if (external) {
+      if (/^https?:/i.test(external) && IMAGE_EXT.test(external.split(/[?#]/)[0])) {
+        return imageSpec(external, filename(external), external);
+      }
+      if (IMAGE_EXT.test(external)) return imageSpec(external, filename(external));
+      return linkSpec(external, filename(external) || external);
+    }
     if (isPathLike(text)) return specFromMeldexItem({ path: text, name: filename(text) });
     return null;
   }
@@ -40041,7 +40054,7 @@ function _bdMinimapBounds() {
     const meldexPath = meldexPathFromUrl(source);
     if (meldexPath) return imageSpec(meldexPath, label);
     const external = safeExternalUrl(source);
-    return external ? imageSpec(external, label, external) : null;
+    return external ? imageSpec(external, label) : null;
   }
 
   function specsFromHtml(raw) {
@@ -40122,6 +40135,21 @@ function _bdMinimapBounds() {
       && (!snapshot.openSeq || Number(bd._openSeq) === snapshot.openSeq);
   }
 
+  function showIntakeCards(names, point, mediaOnly) {
+    const world = typeof bdGetBoardElement === 'function' ? bdGetBoardElement('world') : null;
+    if (!world || !global.MeldexImageLoading?.createPendingCard) return () => {};
+    const origin = pastePoint(point);
+    const cards = names.map((name, index) => {
+      const card = global.MeldexImageLoading.createPendingCard(name);
+      const offset = specOffset(index, mediaOnly);
+      card.style.left = (origin.x + offset.x) + 'px';
+      card.style.top = (origin.y + offset.y) + 'px';
+      world.appendChild(card);
+      return card;
+    });
+    return () => cards.forEach(card => card.remove());
+  }
+
   function nodeForSpec(spec, x, y) {
     if (!spec) return null;
     if (spec.kind === 'text') {
@@ -40146,9 +40174,10 @@ function _bdMinimapBounds() {
       } else {
         options.text = spec.label || '';
       }
+      const text = !spec.path || spec.preservedMedia ? spec.label : '';
       return typeof bdCreateNodeWithStyle === 'function'
-        ? bdCreateNodeWithStyle(spec.path ? '' : (spec.label || ''), x, y, options)
-        : bdNode(spec.path ? '' : (spec.label || ''), x, y, 250, 0, options);
+        ? bdCreateNodeWithStyle(text, x, y, options)
+        : bdNode(text, x, y, 250, 0, options);
     }
     if (spec.kind === 'link' && spec.path) {
       const options = {
@@ -40281,6 +40310,12 @@ function _bdMinimapBounds() {
   async function addFiles(rawFiles, point, options) {
     const files = (Array.isArray(rawFiles) ? rawFiles : Array.from(rawFiles || [])).slice(0, MAX_ITEMS);
     if (!files.length || typeof bd === 'undefined') return [];
+    const clear = showIntakeCards(files.map(file => file.name), point, files.every(isImageFile));
+    try { return await storeFiles(files, point, options); }
+    finally { clear(); }
+  }
+
+  async function storeFiles(files, point, options) {
     const snapshot = { path: bd.path, openSeq: Number(bd._openSeq) || 0 };
     const boardDir = snapshot.path ? snapshot.path.substring(0, snapshot.path.lastIndexOf('/')) : '';
     const imageMode = typeof bdGetImageDropMode === 'function' ? bdGetImageDropMode() : 'link';
@@ -40315,7 +40350,7 @@ function _bdMinimapBounds() {
       }
     }
     if (uploadQueue.length) {
-      const dnd = typeof MeldexDnD !== 'undefined' ? MeldexDnD : global.MeldexDnD;
+      const dnd = dndApi();
       if (typeof dnd?.uploadFiles !== 'function') {
         failed += uploadQueue.length;
       } else {
@@ -40453,18 +40488,28 @@ function _bdMinimapBounds() {
       return { handled: true, ids: [...(bd.selected || [])], kind: 'board' };
     }
     let meldexNodes = parseMeldexNodes(dataTransferText(transfer, NODE_MIME));
-    if (meldexNodes.length && global.MeldexDnD?.preserveMediaItem) {
-      meldexNodes = await Promise.all(meldexNodes.map(async spec => {
-        const type = spec.kind === 'image' ? 'image' : spec.linkType;
-        if (type !== 'image' && type !== 'video') return spec;
-        const preserved = await global.MeldexDnD.preserveMediaItem({
-          path: spec.path,
-          name: spec.label || filename(spec.path),
-          type,
-        });
-        // 取り込み後も同じパスの時だけ番号を引き継ぐ（コピー先へ移った時は記録のパスと合わず外れる）。
-        return specFromMeldexItem(spec.ref && preserved ? { ...preserved, ref: spec.ref } : preserved);
-      }));
+    const dnd = dndApi();
+    if (meldexNodes.length && dnd?.preserveMediaItem) {
+      const snapshot = { path: bd.path, openSeq: Number(bd._openSeq) || 0 };
+      const clear = meldexNodes.some(spec => spec.kind === 'image' || spec.linkType === 'video')
+        ? showIntakeCards(meldexNodes.map(spec => spec.label), point, meldexNodes.every(spec => spec.kind === 'image'))
+        : () => {};
+      try {
+        meldexNodes = await Promise.all(meldexNodes.map(async spec => {
+          const type = spec.kind === 'image' ? 'image' : spec.linkType;
+          if ((type !== 'image' && type !== 'video') || /^https?:/i.test(spec.path)) return spec;
+          const preserved = await dnd.preserveMediaItem({
+            path: spec.path,
+            name: spec.label || filename(spec.path),
+            type,
+          });
+          // コピー先のパスと一致する参照番号だけを引き継ぐ。
+          const imported = specFromMeldexItem(spec.ref && preserved ? { ...preserved, ref: spec.ref } : preserved);
+          if (imported) imported.preservedMedia = preserved?.preservedMedia === true;
+          return imported;
+        }));
+      } finally { clear(); }
+      if (!boardSnapshotIsCurrent(snapshot)) return { handled: false, ids: [], kind: '' };
     }
     if (meldexNodes.length) {
       return {
@@ -40514,8 +40559,8 @@ function _bdMinimapBounds() {
       .map(line => line.trim())
       .filter(line => line && !line.startsWith('#'))
       .map(plainLineSpec)
-      .filter(Boolean);
-    if (uriSpecs.length && options?.imagesOnly !== true) {
+      .filter(spec => spec && (!options?.imagesOnly || spec.kind === 'image'));
+    if (uriSpecs.length) {
       return {
         handled: true,
         ids: addCardSpecs(uriSpecs, point, { reason: 'paste-links' }),
@@ -40633,7 +40678,7 @@ function _bdMinimapBounds() {
     const payload = { name: String(entityName), path: normalizePath(path), type: 'entity' };
     transfer.setData('text/plain', payload.name);
     transfer.setData(NODE_MIME, JSON.stringify(payload));
-    global.MeldexDnD?.beginCrossWindowDrag?.(transfer, payload, 'node');
+    dndApi()?.beginCrossWindowDrag?.(transfer, payload, 'node');
     return payload;
   }
 
@@ -40642,7 +40687,7 @@ function _bdMinimapBounds() {
     if (!transfer || !payload.nodes.length) return null;
     transfer.setData(BOARD_MIME, JSON.stringify(payload));
     if (!dataTransferText(transfer, 'text/plain')) transfer.setData('text/plain', boardCopyPlainText(payload.nodes));
-    global.MeldexDnD?.beginCrossWindowDrag?.(transfer, payload, 'board-nodes');
+    dndApi()?.beginCrossWindowDrag?.(transfer, payload, 'board-nodes');
     return payload;
   }
 
@@ -55132,6 +55177,7 @@ function bdAppendNodeImage(div, node) {
   img.className = 'bd-img';
   img.draggable = false;
   img.onload = () => {
+    img.style.display = '';
     div.classList.remove('bd-image-missing');
     div.querySelectorAll?.('.bd-missing-image').forEach(el => el.remove());
     node._imageLoadError = false;
@@ -55155,8 +55201,16 @@ function bdAppendNodeImage(div, node) {
   div.appendChild(img);
   // A relocated linked image was just read and verified. Reuse those bytes
   // for this render only; the saved node keeps its original link URL.
-  img.src = window.bdTakeRelocatedImagePreview?.(node) || node.img;
-  window.MeldexImageLoading?.track?.(img, { host: div, label: 'ボードの画像を読み込んでいます', errorMode: 'silent' });
+  const source = window.bdTakeRelocatedImagePreview?.(node) || node.img;
+  if (window.MeldexImageLoading?.track) {
+    window.MeldexImageLoading.track(img, {
+      host: div, source, delayMs: 0, label: 'ボードの画像を読み込み中...',
+      errorMode: 'silent', onError: () => {
+        // URL解決の失敗には画像要素のerrorイベントが発生しない。
+        if (!div.classList.contains('bd-image-missing')) img.onerror();
+      },
+    });
+  } else img.src = source;
 }
 
 // 「カード（左帯）」: 枠の色で左端に太い帯を引き、1行目を同じ色の見出しにする。
@@ -69887,10 +69941,14 @@ function _sn2StopSep() {
     if (!url) return;
     const built = row(label, '');
     const link = document.createElement('a');
+    link.classList.add('file-property-value-clamp');
     link.href = url;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     link.textContent = url;
+    link.addEventListener('click', event => {
+      if (typeof openExternalBrowserUrl === 'function') openExternalBrowserUrl(url, event);
+    });
     built.content.appendChild(link);
     host.appendChild(built.wrapper);
   }
@@ -70596,9 +70654,13 @@ function _sn2StopSep() {
       link.dataset.e2eId = 'folder-multi-info-link-' + encodeURIComponent(entry.label + ':' + entry.path);
       link.dataset.nativeFolder = 'true';
       link.textContent = entry.display;
+      link.classList.add('file-property-value-clamp');
       value.appendChild(link);
     } else {
-      value.textContent = entry.display;
+      const text = document.createElement('span');
+      text.className = 'file-property-value-clamp';
+      text.textContent = entry.display;
+      value.appendChild(text);
     }
     row.append(label, value);
     table.appendChild(row);
@@ -95268,6 +95330,11 @@ async function openExternalBrowserUrl(url, event) {
     if (typeof showStatus === 'function') showStatus('リンクを開けませんでした', true);
     return;
   }
+  if (window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) {
+    // 呼び出し時のユーザー操作を保ったまま、ブラウザへ渡す。
+    window.open?.(href, '_blank', 'noopener,noreferrer');
+    return;
+  }
   try {
     if (typeof apiPost === 'function') {
       await apiPost('/open-external-url', { url: href });
@@ -119690,7 +119757,7 @@ const MeldexAutoLink = (() => {
       : '';
     return rows.map(([label, value]) => (
       `<tr><td style="padding:4px 8px 4px 0;color:var(--fg2);white-space:nowrap;">${escapeHtml(label)}</td>`
-      + `<td style="padding:4px 0;">${escapeHtml(value)}</td></tr>`
+      + `<td style="padding:4px 0;"><span class="file-property-value-clamp" data-property-copy>${escapeHtml(value)}</span></td></tr>`
     )).join('') + brokenRow;
   }
 
@@ -119721,7 +119788,7 @@ const MeldexAutoLink = (() => {
       + `<tr><td style="padding:4px 8px 4px 0;color:var(--fg2);white-space:nowrap;">種類</td><td style="padding:4px 0;">${escapeHtml(info.typeLabel)}</td></tr>`
       + `<tr><td style="padding:4px 8px 4px 0;color:var(--fg2);white-space:nowrap;">フォルダ</td><td style="padding:4px 0;">${folderHtml}</td></tr>`
       + '<tr data-file-info-folder-status-row hidden><td colspan="2"><div data-file-info-folder-status hidden></div></td></tr>'
-      + `<tr><td style="padding:4px 8px 4px 0;color:var(--fg2);white-space:nowrap;">パス</td><td style="padding:4px 0;word-break:break-all;font-size:11px;">${escapeHtml(filePath)}</td></tr>`
+      + `<tr><td style="padding:4px 8px 4px 0;color:var(--fg2);white-space:nowrap;">パス</td><td style="padding:4px 0;font-size:11px;"><span class="file-property-value-clamp" data-property-copy>${escapeHtml(filePath)}</span></td></tr>`
       + '</tbody>'
       + `<tbody data-file-info-metadata-rows>${metadataRowsHtml(preloadedMeta, { ...options, filePath, isLinked, linkFolderPath })}<tr data-file-info-loading><td style="padding:4px 8px 4px 0;color:var(--fg2);">詳細</td><td style="padding:4px 0;">読み込み中...</td></tr></tbody>`
       + '</table>'
@@ -119759,6 +119826,25 @@ const MeldexAutoLink = (() => {
         _metadataLoadStatus: Number(error?.status) || 0,
       };
     }
+  }
+
+  function bindPropertyValueCopy(panel) {
+    panel.oncontextmenu = event => {
+      const value = event.target.closest('[data-property-copy]');
+      if (!value || !global.MeldexContextMenuUI?.openAt) return;
+      event.preventDefault();
+      event.stopPropagation();
+      global.MeldexContextMenuUI.openAt({
+        x: event.clientX, y: event.clientY, ariaLabel: 'プロパティ',
+        items: [{
+          label: 'コピー', icon: 'copy',
+          action: async () => {
+            try { await navigator.clipboard.writeText(value.textContent); }
+            catch { global.showStatus?.('コピーできませんでした', true); }
+          },
+        }],
+      });
+    };
   }
 
   function bindFolderOpen(root, filePath, options) {
@@ -119867,6 +119953,7 @@ const MeldexAutoLink = (() => {
     }
     const metadataPromise = loadMetadata(normalizedPath, options?.preloadedMeta);
     container.innerHTML = panelHtml(normalizedPath, options?.preloadedMeta, options);
+    bindPropertyValueCopy(container.firstElementChild);
     bindFolderOpen(container, normalizedPath, options);
     hydrateTags(container, options);
     const meta = await metadataPromise;
@@ -119905,8 +119992,9 @@ const MeldexAutoLink = (() => {
       + '<table style="font-size:13px;color:var(--fg2);width:100%;border-collapse:collapse;"><tbody>'
       + `<tr><td style="padding:4px 8px 4px 0;white-space:nowrap;">種類</td><td style="padding:4px 0;">${escapeHtml(type)}</td></tr>`
       + (dimensions ? `<tr><td style="padding:4px 8px 4px 0;white-space:nowrap;">画像サイズ</td><td style="padding:4px 0;">${escapeHtml(dimensions)}</td></tr>` : '')
-      + (source ? `<tr><td style="padding:4px 8px 4px 0;white-space:nowrap;">参照先</td><td style="padding:4px 0;word-break:break-all;font-size:11px;">${escapeHtml(source)}</td></tr>` : '')
+      + (source ? `<tr><td style="padding:4px 8px 4px 0;white-space:nowrap;">参照先</td><td style="padding:4px 0;font-size:11px;"><span class="file-property-value-clamp" data-property-copy>${escapeHtml(source)}</span></td></tr>` : '')
       + '</tbody></table></div>';
+    bindPropertyValueCopy(container.firstElementChild);
     return true;
   }
 
@@ -121732,7 +121820,11 @@ function _editableRangeFromPoint(el, x, y) {
       range.collapse(true);
     }
   }
-  if (!_rangeBelongsToEditable(el, range)) return null;
+  if (!_rangeBelongsToEditable(el, range)) {
+    range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+  }
   const start = range.startContainer?.nodeType === 1 ? range.startContainer : range.startContainer?.parentElement;
   const island = start?.closest?.('[contenteditable="false"]');
   if (island && island !== el && el.contains(island)) {
@@ -121792,10 +121884,86 @@ function _insertHtmlAtEditableRange(el, range, html) {
   return _captureEditableSelection(el) || range;
 }
 
-// 貼り付け・ドロップした画像/動画の初期サイズの上限。
+// 貼り付け・ドロップした動画の初期サイズの上限。
 // 「正方形に収めたときの一辺」が本文の行幅のこの割合に収まるようにする。
 // 幅だけを基準にすると、同じ面積でも縦長の絵が横長の絵よりずっと大きく見えてしまう。
 const NOTE_MEDIA_INITIAL_SIZE_RATIO = 0.6;
+
+function _noteSetImageSize(media, size, mode) {
+  const image = media.querySelector('img');
+  if (!image || !Number.isInteger(size) || size < 1 || size > 4096) return;
+  media.dataset.imageSize = size;
+  media.dataset.imageFit = mode === 'panel' ? 'panel' : 'fixed';
+  image.style.width = '';
+  image.style.height = '';
+  media.style.setProperty('--note-image-size', size + 'px');
+}
+
+function _openNoteImageSizeDialog(media, button, restoreMediaControls) {
+  const editor = media?.closest('[contenteditable="true"]');
+  const image = media?.querySelector('img');
+  if (!editor || !image || !window.GBUI?.createModal) return;
+  const createField = (label, control) => {
+    const field = document.createElement('label');
+    field.className = 'gb-field';
+    const caption = document.createElement('span');
+    caption.className = 'gb-label';
+    caption.textContent = label;
+    field.append(caption, control);
+    return field;
+  };
+  const size = document.createElement('input');
+  size.className = 'gb-input';
+  size.type = 'number';
+  size.min = '1';
+  size.max = '4096';
+  size.required = true;
+  size.value = media.dataset.imageSize || String(Math.min(4096, image.width || 256));
+  const fit = document.createElement('select');
+  fit.className = 'gb-select';
+  fit.add(new Option('一定サイズ', 'fixed'));
+  fit.add(new Option('パネルの幅に合わせる', 'panel'));
+  fit.value = media.dataset.imageFit || 'fixed';
+  size.disabled = fit.value === 'panel';
+  fit.addEventListener('change', () => { size.disabled = fit.value === 'panel'; });
+  const apply = document.createElement('button');
+  apply.type = 'button';
+  apply.className = 'gb-btn gb-btn-primary';
+  apply.textContent = '適用';
+  apply.dataset.e2eId = 'note-image-size-apply';
+  const identity = editor.dataset.path || editor.dataset.entityPath || '';
+  const stillCurrent = () => media.isConnected && editor.contains(media)
+    && identity === (editor.dataset.path || editor.dataset.entityPath || '');
+  const dialog = window.GBUI.createModal({
+    id: 'note-image-size-dialog',
+    title: '画像の表示サイズ',
+    body: [createField('表示方法', fit), createField('正方形の一辺 (px)', size)],
+    footer: [apply],
+    resizable: false,
+    initialFocus: fit,
+    returnFocus: button,
+    onClose: () => { if (stillCurrent()) restoreMediaControls(media, { focusControls: true }); },
+  });
+  apply.addEventListener('click', () => {
+    if (!stillCurrent()) { dialog.close(); return; }
+    if (!size.reportValidity()) return;
+    const pixels = size.valueAsNumber;
+    const side = size.disabled && (!Number.isInteger(pixels) || pixels < 1 || pixels > 4096)
+      ? Number(media.dataset.imageSize || 256)
+      : pixels;
+    if (Number(media.dataset.imageSize) === side && media.dataset.imageFit === fit.value) {
+      dialog.close();
+      return;
+    }
+    if (typeof _pushCustomUndo === 'function') _pushCustomUndo(editor);
+    _noteSetImageSize(media, side, fit.value);
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+    // 適用の直後にパネル幅を変えて編集面が組み直されても、変更を保存できるようにする。
+    if (window._pendingNoteAutoSavePc === editor) void flushPendingEditorAutosave();
+    dialog.close();
+  });
+  dialog.open();
+}
 
 // 本文の「行が伸びる方向」の内寸。横書きなら内容の幅、縦書きなら内容の高さ。
 function _noteEditorInlineSize(editable) {
@@ -121811,10 +121979,18 @@ function _noteEditorInlineSize(editable) {
     : Math.max(0, rect.width / z - pad('paddingLeft', 'paddingRight'));
 }
 
-// 挿入直後の埋め込みメディアへ初期サイズを与える。拡大はしない（元が小さい絵はそのまま）。
+// 挿入直後の画像を正方形に収め、動画には元の縦横比で初期サイズを与える。
 function _applyInitialEmbeddedMediaSize(editable, media) {
   const el = media && media.querySelector ? media.querySelector('img, video') : null;
   if (!el || el.style.width) return; // 既に幅が決まっているもの（保存値の復元等）は触らない
+  if (el.tagName === 'IMG') {
+    _noteSetImageSize(media, 256, 'fixed');
+    if (typeof _scopedNoteUndoState === 'function' && typeof _syncScopedNoteUndoState === 'function') {
+      const scoped = _scopedNoteUndoState(editable);
+      if (scoped) _syncScopedNoteUndoState(editable, scoped, scoped.kind);
+    }
+    return;
+  }
   const apply = () => {
     if (!el.isConnected || el.style.width) return;
     const natW = el.naturalWidth || el.videoWidth || 0;
@@ -121856,6 +122032,7 @@ function _insertEmbeddedMediaHtml(el, range, innerHtml, attrs) {
     delete media.dataset.mediaInit;
     if (media.dataset.path) insertedPaths.push(media.dataset.path);
     _applyInitialEmbeddedMediaSize(el, media);
+    window.MeldexImageLoading?.trackAll?.(media, { host: media });
   });
   _noteFillInsertedMediaRefIds(el, insertedPaths);
   return nextRange;
@@ -121889,14 +122066,14 @@ function _noteFillInsertedMediaRefIds(root, paths) {
 
 function _embeddedMediaHtmlForFile(fileName, linkUrl, kind) {
   if (kind === 'video') return `<video src="${esc(linkUrl)}" controls></video>`;
-  return `<img src="${esc(linkUrl)}" alt="${esc(fileName)}">`;
+  return `<img data-meldex-image-source="${esc(linkUrl)}" alt="${esc(fileName)}">`;
 }
 
 function _insertUploadedFileAtRange(el, range, file, res) {
   const rawPath = res.path || file.name;
   const linkUrl = API_BASE + '/file-raw?path=' + encodeURIComponent(rawPath);
   const attrs = `data-path="${esc(rawPath)}" data-name="${esc(file.name)}"`;
-  if (file.type.startsWith('image/')) {
+  if (file.type.startsWith('image/') || MeldexDnD.inferNodeType(file.name) === 'image') {
     return _insertEmbeddedMediaHtml(el, range, _embeddedMediaHtmlForFile(file.name, linkUrl, 'image'), attrs);
   }
   if (file.type.startsWith('video/')) {
@@ -121939,6 +122116,7 @@ async function _pasteNoteClipboardFile(editor, pastedFile) {
     return false;
   }
   const dir = currentPath.substring(0, currentPath.lastIndexOf('/'));
+  const pending = _showNoteIntakeCard(editor, pasteRange, pastedFile.name);
   try {
     if (!isCurrent()) return false;
     const isImage = pastedFile.type.startsWith('image/');
@@ -121958,7 +122136,14 @@ async function _pasteNoteClipboardFile(editor, pastedFile) {
     showStatus('ファイルの貼り付けに失敗しました: '
       + _noteUserFacingReason(err, 'ファイルを保存できませんでした'), true);
     return false;
+  } finally {
+    pending?.remove();
   }
+}
+
+function _showNoteIntakeCard(editor, range, name) {
+  const rect = range?.getClientRects()?.[0] || editor.getBoundingClientRect();
+  return window.MeldexImageLoading?.showPendingCardAt?.(name, rect.left, rect.bottom);
 }
 
 // クリップボード貼り付け: テキスト + 画像対応
@@ -122303,6 +122488,18 @@ function _prepareEmbeddedMediaControls(root) {
     });
   });
 
+  const imageSizeButton = document.createElement('button');
+  imageSizeButton.type = 'button';
+  imageSizeButton.dataset.mediaAction = 'image-size';
+  imageSizeButton.dataset.e2eId = 'note-image-size';
+  imageSizeButton.title = '画像の表示サイズ';
+  imageSizeButton.setAttribute('aria-label', imageSizeButton.title);
+  imageSizeButton.innerHTML = lucide('maximize2', 14);
+  controls.querySelector('[data-media-action="delete"]').before(imageSizeButton);
+  imageSizeButton.addEventListener('click', () => {
+    _openNoteImageSizeDialog(_activeMedia, imageSizeButton, _showMediaControls);
+  });
+
   // 削除ボタン
   controls.querySelector('[data-media-action="delete"]').addEventListener('click', async () => {
     const media = _activeMedia;
@@ -122345,24 +122542,42 @@ function _prepareEmbeddedMediaControls(root) {
       const startX = e.clientX, startY = e.clientY;
       const startW = img.offsetWidth, startH = img.offsetHeight;
       const aspect = startH > 0 ? startW / startH : 1;
+      const media = _activeMedia;
+      const owningEditor = _activeMediaOwningEditor();
+      let resized = false;
       function onMove(ev) {
+        if (ev.pointerId !== e.pointerId || !media.isConnected || _activeMedia !== media) return;
         const dx = signX * (ev.clientX - startX) / z;
         const dy = signY * (ev.clientY - startY) / z;
         // 縦横比を保ったまま、動きの大きい方の軸を採用する
         const delta = Math.abs(dx) >= Math.abs(dy * aspect) ? dx : dy * aspect;
-        img.style.width = Math.max(50, startW + delta) + 'px';
-        img.style.height = 'auto';
+        const width = Math.max(50, Math.round(startW + delta));
+        if (!resized) {
+          if (!delta) return;
+          if (owningEditor && typeof _pushCustomUndo === 'function') _pushCustomUndo(owningEditor);
+          resized = true;
+        }
+        if (media.dataset.imageSize) {
+          _noteSetImageSize(media, Math.min(4096, width), 'fixed');
+        } else {
+          img.style.width = width + 'px';
+          img.style.height = 'auto';
+        }
         _positionMediaControls(_activeMedia);
       }
-      function onUp() {
+      function onUp(ev) {
+        if (ev.pointerId !== e.pointerId) return;
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', onUp);
+        document.removeEventListener('pointercancel', onUp);
         // リサイズ完了 → 自動保存トリガー
-        const pc = _activeMediaOwningEditor();
-        if (pc) pc.dispatchEvent(new Event('input', { bubbles: true }));
+        if (resized && owningEditor?.contains(media)) {
+          owningEditor.dispatchEvent(new Event('input', { bubbles: true }));
+        }
       }
       document.addEventListener('pointermove', onMove);
       document.addEventListener('pointerup', onUp);
+      document.addEventListener('pointercancel', onUp);
     });
   });
 
@@ -122383,6 +122598,8 @@ function _prepareEmbeddedMediaControls(root) {
 function _positionMediaControls(media) {
   const controls = document.getElementById('media-float-controls');
   if (!controls || !media) return;
+  const sizeButton = controls.querySelector('[data-media-action="image-size"]');
+  if (sizeButton) sizeButton.hidden = !media.querySelector('img');
   const rect = media.getBoundingClientRect();
   const z = _getZoom();
   controls.classList.add('visible');
@@ -122492,54 +122709,50 @@ function setupEditableDropHandler(el) {
   if (!el || el.dataset.meldexDropHandlerInstalled === '1') return;
   el.dataset.meldexDropHandlerInstalled = '1';
   el.addEventListener('dragover', (e) => {
-    const types = e.dataTransfer.types;
-    // パネル操作系のD&Dはスキップ（パネルハンドラに委ねる）
-    if (types.includes('application/meldex-tool') ||
-        types.includes('application/x-gb-tab') ||
-        types.includes('application/x-gb-pane')) return;
-    // meldex-node + Ctrl はパネル操作（ファイルを開く）
-    if (types.includes('application/x-meldex-node') && e.ctrlKey) return;
+    const types = Array.from(e.dataTransfer.types);
+    if (MeldexDnD.isPanelDnD(types, e.ctrlKey) || !el.isContentEditable) {
+      MeldexDnD.hideDropCaret(el);
+      return;
+    }
 
     e.preventDefault();
     e.stopPropagation();
     if (types.includes(NOTE_EMBEDDED_MEDIA_MIME)) e.dataTransfer.dropEffect = 'move';
+    else if (e.dataTransfer.effectAllowed !== 'move') e.dataTransfer.dropEffect = 'copy';
     // キャレット位置にドロップラインを表示
     // 挿入位置の線は共通実装（gb-dnd.js）へ委譲する。旧実装はここに同じ計算を
     // 複製しており、縦書き対応のような修正が片方だけに入る温床になっていた。
     if (typeof MeldexDnD !== 'undefined' && MeldexDnD.showDropCaret) {
-      MeldexDnD.showDropCaret(el, e);
+      MeldexDnD.showDropCaret(el, e, _editableRangeFromPoint(el, e.clientX, e.clientY));
     }
   });
   el.addEventListener('dragleave', (e) => {
-    const types = e.dataTransfer.types;
-    if (types.includes('application/meldex-tool') ||
-        types.includes('application/x-gb-tab') ||
-        types.includes('application/x-gb-pane')) return;
-    if (types.includes('application/x-meldex-node') && e.ctrlKey) return;
     e.stopPropagation();
     if (!el.contains(e.relatedTarget)) {
-      const caret = el.querySelector('.drop-caret');
-      if (caret) caret.remove();
+      MeldexDnD.hideDropCaret(el);
     }
   });
   el.addEventListener('drop', async (e) => {
     const types = e.dataTransfer.types;
+    MeldexDnD.hideDropCaret(el);
     if (el.dataset.standaloneFileInput === '1' && e.dataTransfer.files?.length) return;
     // パネル操作系のD&Dはスキップ
-    if (types.includes('application/meldex-tool') ||
-        types.includes('application/x-gb-tab') ||
-        types.includes('application/x-gb-pane')) return;
-    if (types.includes('application/x-meldex-node') && e.ctrlKey) return;
+    if (MeldexDnD.isPanelDnD(Array.from(types), e.ctrlKey)) return;
 
     e.preventDefault();
     e.stopPropagation();
-    const caret = el.querySelector('.drop-caret');
-    if (caret) caret.remove();
-
+    if (!el.isContentEditable) return;
     // ドロップ位置にキャレットを移動
-    const range = _editableRangeFromPoint(el, e.clientX, e.clientY);
+    el.focus({ preventScroll: true });
+    const range = _rangeBelongsToEditable(el, e.meldexDropRange)
+      ? e.meldexDropRange : _editableRangeFromPoint(el, e.clientX, e.clientY);
     if (range) { const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range); }
     let insertRange = range ? range.cloneRange() : _captureEditableSelection(el);
+    const transfer = MeldexDnD.snapshotDataTransfer(e);
+    const targetPath = el.dataset.path || el.dataset.entityPath;
+    const generation = el._openPageLoadSeq;
+    const isCurrent = () => el.isConnected && el.isContentEditable
+      && (el.dataset.path || el.dataset.entityPath) === targetPath && el._openPageLoadSeq === generation;
 
     // 埋め込み画像・動画はURL文字列へ変換せず、サイズ・保存パスを保った実体を移動する。
     if (types.includes(NOTE_EMBEDDED_MEDIA_MIME) && _draggedEmbeddedMedia) {
@@ -122565,10 +122778,14 @@ function setupEditableDropHandler(el) {
 
     // フォルダツリーからのドロップ
     const nodeResolved = typeof MeldexDnD !== 'undefined'
-      ? await MeldexDnD.resolveDropData(e, 'node') : null;
+      ? await MeldexDnD.resolveDropData(transfer, 'node') : null;
     const cfData = nodeResolved
       ? JSON.stringify(nodeResolved.payload)
-      : e.dataTransfer.getData('application/x-meldex-node');
+      : transfer.getData('application/x-meldex-node');
+    if (!isCurrent()) {
+      if (nodeResolved) MeldexDnD.failDrop(nodeResolved);
+      return;
+    }
     if (cfData) {
       try {
         const parsedNode = JSON.parse(cfData);
@@ -122584,7 +122801,14 @@ function setupEditableDropHandler(el) {
         }
         let nodeItem = nodeItems[0];
         if (typeof MeldexDnD !== 'undefined' && MeldexDnD.preserveMediaItem) {
-          nodeItem = await MeldexDnD.preserveMediaItem(nodeItem);
+          const pending = ['image', 'video'].includes(nodeItem.type)
+            ? _showNoteIntakeCard(el, insertRange, nodeItem.name) : null;
+          try { nodeItem = await MeldexDnD.preserveMediaItem(nodeItem); }
+          finally { pending?.remove(); }
+          if (!isCurrent()) {
+            if (nodeResolved) MeldexDnD.failDrop(nodeResolved);
+            return;
+          }
         }
         const { name, path, type } = nodeItem;
         // Alt を押しながらドロップ: リンクではなく、ファイルの中身をそのまま表示する埋め込みにする
@@ -122607,7 +122831,7 @@ function setupEditableDropHandler(el) {
           if (isImage) {
             const imgUrl = '/api/file-raw?path=' + encodeURIComponent(path);
             document.execCommand('insertHTML', false,
-              `<div class="embed-media" contenteditable="false" data-meldex-image-host data-path="${esc(path)}" data-name="${esc(name)}"><img src="${imgUrl}" alt="${esc(name)}" data-meldex-content-image></div>`);
+              `<div class="embed-media" contenteditable="false" data-meldex-image-host data-path="${esc(path)}" data-name="${esc(name)}"><img data-meldex-image-source="${imgUrl}" alt="${esc(name)}" data-meldex-content-image></div>`);
             window.MeldexImageLoading?.trackAll?.(el);
           } else if (type === 'video' || ['mp4','m4v','mov','webm','ogv','avi','mkv','wmv','mpg','mpeg'].includes(ext)) {
             const videoUrl = '/api/file-raw?path=' + encodeURIComponent(path);
@@ -122641,25 +122865,26 @@ function setupEditableDropHandler(el) {
     }
 
     // OS からのファイルドロップ
-    const files = e.dataTransfer.files;
+    const files = transfer.files;
     if (files.length > 0) {
       const currentPath = el.dataset.path || el.dataset.entityPath;
       if (!currentPath) return;
       const dir = currentPath.substring(0, currentPath.lastIndexOf('/'));
-      const generation = el._openPageLoadSeq;
       const dropFiles = Array.from(files);
       showStatus(dropFiles.length > 1 ? `${dropFiles.length}件のファイルを取り込み中…` : 'ファイルを取り込み中…');
       let uploaded = [];
+      const pending = _showNoteIntakeCard(el, insertRange, dropFiles.length === 1 ? dropFiles[0].name : '');
       try {
         uploaded = await MeldexDnD.uploadFiles(dropFiles, dir, { source: 'note-drop', silentError: true });
       } catch (err) {
         showStatus('ファイル挿入に失敗: ' + err.message, true);
         return;
+      } finally {
+        pending?.remove();
       }
       let failed = 0;
       for (let index = 0; index < dropFiles.length; index += 1) {
-        if ((el.dataset.path || el.dataset.entityPath) !== currentPath
-            || el._openPageLoadSeq !== generation || !el.isContentEditable) break;
+        if (!isCurrent()) return;
         const result = uploaded[index];
         if (!result?.ok) { failed += 1; continue; }
         insertRange = _insertUploadedFileAtRange(el, insertRange, dropFiles[index], result);
@@ -122670,8 +122895,10 @@ function setupEditableDropHandler(el) {
     }
 
     // 外部テキストのドロップ（他アプリからのテキスト選択ドラッグ）
-    const plainText = e.dataTransfer.getData('text/plain');
+    const plainText = transfer.getData('text/plain');
     if (plainText) {
+      el.focus({ preventScroll: true });
+      _restoreEditableRange(el, insertRange);
       document.execCommand('insertText', false, plainText);
     }
   });
@@ -125661,8 +125888,10 @@ function inlinemd(text) {
     // 拡張alt解析: ![alt|w=300|path=...|id=id:...](src)。未知の項目は読み飛ばす（旧版も同じ）
     const parts = altFull.split('|');
     const alt = parts[0];
-    let w = 0, dataPath = '', mediaType = '', refId = '';
+    let w = 0, dataPath = '', mediaType = '', refId = '', imageSize = 0, imageFit = 'fixed';
     for (let i = 1; i < parts.length; i++) {
+      if (/^size=\d{1,4}$/.test(parts[i])) imageSize = Number(parts[i].slice(5));
+      if (parts[i] === 'fit=panel') imageFit = 'panel';
       if (parts[i].startsWith('w=')) w = parseInt(parts[i].slice(2));
       if (parts[i].startsWith('path=')) dataPath = parts[i].slice(5);
       if (parts[i].startsWith('type=')) mediaType = parts[i].slice(5).toLowerCase();
@@ -125687,7 +125916,12 @@ function inlinemd(text) {
       if (mediaType === 'audio') {
         return `<div class="embed-media" contenteditable="false" data-path="${dataPath}"${refAttr} data-name="${alt}" data-type="audio"><audio src="${src}" controls style="${wStyle}"></audio></div>`;
       }
-      return `<div class="embed-media" contenteditable="false" data-meldex-image-host data-path="${dataPath}"${refAttr} data-name="${alt}" data-type="image"><img data-meldex-content-image src="${src}" alt="${alt}" style="${wStyle}"></div>`;
+      const imageSizing = imageSize >= 1 && imageSize <= 4096
+        ? ' data-image-size="' + imageSize + '" data-image-fit="' + imageFit + '" style="--note-image-size:' + imageSize + 'px"'
+        : '';
+      const sourceAttr = globalThis.MeldexRuntimeAdapter?.isBrowserDataMode?.()
+        && globalThis.MeldexPwaFileUrl?.extractPath?.(src) ? 'data-meldex-image-source' : 'src';
+      return `<div class="embed-media" contenteditable="false" data-meldex-image-host data-path="${dataPath}"${refAttr} data-name="${alt}" data-type="image"${imageSizing}><img data-meldex-content-image ${sourceAttr}="${src}" alt="${alt}" style="${imageSizing ? "" : wStyle}"></div>`;
     }
     return `<span class="meldex-content-image-host" data-meldex-image-host><img data-meldex-content-image src="${src}" alt="${alt}" style="${wStyle}"></span>`;
   });
@@ -125998,7 +126232,7 @@ function htmlToMd(html) {
         if (node.classList?.contains('cmt-highlight')) return children;
         return children;
       case 'IMG': {
-        const src = node.getAttribute('src') || '';
+        const src = node.dataset.meldexImageSource || node.getAttribute('src') || '';
         const alt = node.getAttribute('alt') || '';
         const w = node.style.width ? parseInt(node.style.width) : (node.getAttribute('width') ? parseInt(node.getAttribute('width')) : 0);
         const embedDiv = node.closest('.embed-media');
@@ -126007,7 +126241,11 @@ function htmlToMd(html) {
         const refId = /^id:[A-Za-z0-9_-]+$/.test(embedDiv?.dataset?.refId || '') ? embedDiv.dataset.refId : '';
         // 幅・パス・番号を保存: ![alt|w=300|path=...|id=id:...](src)。番号はパスの直後に置く
         let extra = '';
-        if (w) extra += '|w=' + w;
+        const size = Number(embedDiv?.dataset.imageSize);
+        if (Number.isInteger(size) && size >= 1 && size <= 4096) {
+          extra += '|size=' + size;
+          if (embedDiv.dataset.imageFit === 'panel') extra += '|fit=panel';
+        } else if (w) extra += '|w=' + w;
         if (dataPath) extra += '|path=' + dataPath;
         if (dataPath && refId) extra += '|id=' + refId;
         if (mediaType && mediaType !== 'image') extra += '|type=' + mediaType;
@@ -126278,6 +126516,7 @@ function _resolveContextLinkTarget(rawTarget) {
       sourcePaneId,
       element: autoLink,
       nativeFolder: autoLink.dataset.nativeFolder === 'true',
+      workspacePath: autoLink.dataset.nativeFolder === 'true' ? autoLink.dataset.path : '',
     };
   }
 
@@ -126454,7 +126693,14 @@ function _showLinkContextMenu(e, linkTarget) {
     });
   }
   const localHostname = String(window.location?.hostname || '').toLowerCase();
-  const canOpenNativeFolder = linkTarget.nativeFolder
+  const cloud = window.MeldexRuntimeAdapter?.isBrowserDataMode?.();
+  const dropboxUrl = cloud && !isExternalContextUrl && (linkTarget.nativeFolder || linkTarget.linkType === 'folder')
+    ? window.MeldexDropboxSharingDialog?.itemWebUrl?.(linkTarget.workspacePath || linkTarget.path, true)
+    : '';
+  if (dropboxUrl) {
+    addItem('externalLink', 'ブラウザで開く', () => openExternalBrowserUrl(dropboxUrl));
+  }
+  const canOpenNativeFolder = linkTarget.nativeFolder && !cloud
     && (!localHostname || ['localhost', '127.0.0.1', '::1'].includes(localHostname))
     && typeof apiPost === 'function';
   if (canOpenNativeFolder) {
@@ -135014,6 +135260,7 @@ document.addEventListener('input', _onSlashInput);
     return {
       vertical: false,
       blockCoord: (pt) => pt.y, blockStart: (r) => r.top, blockEnd: (r) => r.bottom, blockSign: 1,
+      inlineCoord: (pt) => pt.x, inlineStart: (r) => r.left,
       toPoint: (input) => (typeof input === 'number' ? { x: NaN, y: input } : { x: input?.clientX ?? input?.x, y: input?.clientY ?? input?.y }),
       isBefore(r, input) { return this.toPoint(input).y < (r.top + r.bottom) / 2; },
       distanceTo(r, input) {
@@ -135780,7 +136027,8 @@ document.addEventListener('input', _onSlashInput);
         const row = LR()?.rowAtPoint(editable, event);
         if (!row) return null;
         const rect = LR().rowOwnRect(row, editable);
-        return (_axis(editable).vertical ? event.clientY < rect.top : event.clientX < rect.left) ? row : null;
+        const axis = _axis(editable);
+        return axis.inlineCoord(axis.toPoint(event)) < axis.inlineStart(rect) ? row : null;
       },
       rect: row => LR().rowOwnRect(row, editable),
       setChecked: setSelected,
@@ -184960,6 +185208,10 @@ function _dbLinkShowContextMenu(event, link, sourceEl, options = {}) {
   }
   if (link.kind === 'web') {
     items.push({ label: 'ブラウザで開く', icon: 'globe', e2eId: 'db-link-context-open-browser', action: () => _dbLinkOpenWebInBrowser(link.target) });
+  } else if (inMeldex && _dbLinkIsCloudRuntime()) {
+    const isFolder = link.resourceType === 'folder' || (!link.resourceType && _dbLinkIsFolder(link.target));
+    const url = window.MeldexDropboxSharingDialog?.itemWebUrl?.(link.target, isFolder);
+    if (url) items.push({ label: 'ブラウザで開く', icon: 'globe', e2eId: 'db-link-context-open-browser', action: () => _dbLinkOpenWebInBrowser(url) });
   }
   if (link.kind !== 'web' && !_dbLinkIsCloudRuntime()) {
     items.push({ label: 'エクスプローラーで開く', icon: 'folderOpen', e2eId: 'db-link-context-open-explorer', action: () => _dbLinkRevealInExplorer(link) });
@@ -267376,6 +267628,8 @@ async function showFolderItemContextMenu(e, item, options = {}) {
   const lockedForEdit = _folderMenuItemLocked(item);
   if (!blankTarget && !isMulti && !lockedForEdit) {
     addItem('リネーム', () => _folderStartRename(item), null, 'pencil');
+  } else if (isMulti && window.MeldexCloudBatchRename?.canRenameSelection?.(multiItems, _folderMenuItemLocked)) {
+    addItem('リネーム…', () => window.MeldexCloudBatchRename.openSelectionDialog(multiItems), null, 'pencil');
   }
 
   if (!blankTarget && !isMulti && item.type === 'database' && item.path && typeof isSplitActive === 'function' && _isFolderFreeLayoutUiEnabled()) {
@@ -268355,7 +268609,7 @@ async function openFolderItem(item, options = {}) {
   else if (item.type === 'csv') { if (typeof openCsvFile === 'function') openCsvFile(item.name, item.path, _expOpts); else openPage(item.name, item.path, _expOpts); }
   else if (item.type === 'document' && item.name && /\.(?:pdf|epub)$/i.test(item.name)) {
     // EPUB もPDFと同じビューワーの経路で開く（ビューワーが拡張子でEPUBとして表示する）
-    openViewer('/viewer?pdf=' + encodeURIComponent(item.path));
+    openMedia(item.name, item.path, 'pdf', _expOpts);
   }
   else { openNative(item.path); }
 }
@@ -286317,6 +286571,15 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
       closeTreeContextMenu();
       window.GBOutlinerActivation?.startRenameForNode(nodeEl, labelEl, nodeData);
     }, null, 'pencil');
+  } else if (isMulti) {
+    const targets = treeSelection.getNodeData();
+    const batchRename = window.MeldexCloudBatchRename;
+    if (batchRename?.canRenameSelection?.(targets, item => isItemLocked(item.path))) {
+      addMenuItem('リネーム…', () => {
+        closeTreeContextMenu();
+        return batchRename.openSelectionDialog(targets);
+      }, null, 'pencil');
+    }
   }
 
   // --- パスをコピー ---
@@ -300200,6 +300463,13 @@ const GBPaneBridge = (() => {
               && removeComponentInstance(tab.id) === false) {
               return false;
             }
+            // 復元や新規タブから開いたフォルダにも、元の表示先を履歴として残す。
+            if (!historyReplayAtRequest && tab.type === 'folder') {
+              const previous = tab.navHistory?.[tab.navIndex];
+              if (previous?.type !== 'folder' || previous.path !== tab.path) {
+                _forcedNavPush({ type: 'folder', path: tab.path, label: tab.label }, targetPaneId);
+              }
+            }
             tab.state = _gbNavPushMediaTabState(entry);
             tab.type = type;
             tab.label = label;
@@ -310955,7 +311225,7 @@ function openMedia(label, path, type, opts) {
   if (!openOpts.skipSaveLastView) saveLastView({type:'media', label, path, mediaType: type});
   if (!openOpts.skipNavPush) {
     const _navEntry = {type:'media', label, path, mediaType: type, viewerUrl: openOpts.viewerUrl || ''};
-    navPush(_navEntry);
+    navPush(_navEntry, openOpts.paneId);
   }
   if (!openOpts.skipRecent) addRecent(label, path, 'media');
   if (!openOpts.skipHighlight) highlightOutlinerNode(path);

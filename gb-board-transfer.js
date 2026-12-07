@@ -8,7 +8,7 @@
   const GRID_COLUMNS = 4;
   const MAX_ITEMS = 100;
   const MAX_EMBEDDED_BOARD_BYTES = 20 * 1024 * 1024;
-  const IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|bmp|svg|avif|ico)$/i;
+  const IMAGE_EXT = /\.(?:a?png|jpe?g|jpe|jfif|gif|webp|bmp|svg|avif|ico)$/i;
   const VIDEO_EXT = /\.(?:mp4|m4v|mov|webm|ogv|avi|mkv|wmv|mpg|mpeg)$/i;
   const AUDIO_EXT = /\.(?:mp3|wav|ogg|m4a|flac|aac)$/i;
   let lastBoardPoint = null;
@@ -17,6 +17,10 @@
     capturedAt: 0,
     writeFailed: false,
   };
+
+  function dndApi() {
+    return typeof MeldexDnD !== 'undefined' ? MeldexDnD : global.MeldexDnD;
+  }
 
   function boardCanvas() {
     const paneCanvas = typeof bdGetBoardElement === 'function'
@@ -71,7 +75,7 @@
   }
 
   function apiUrl(route, path, extra) {
-    const base = typeof API_BASE !== 'undefined' ? API_BASE : '';
+    const base = typeof API_BASE !== 'undefined' ? API_BASE : '/api';
     return `${base}${route}?path=${encodeURIComponent(path)}${extra || ''}`;
   }
 
@@ -130,7 +134,7 @@
   function imageSpec(path, label, source) {
     const normalized = normalizePath(path);
     const src = String(source || '').trim()
-      || (normalized ? apiUrl('/file-raw', normalized) : '');
+      || (/^https?:/i.test(normalized) ? normalized : normalized ? apiUrl('/file-raw', normalized) : '');
     return {
       kind: 'image',
       label: String(label || filename(normalized) || '画像'),
@@ -216,7 +220,13 @@
     const meldexPath = meldexPathFromUrl(text);
     if (meldexPath) return specFromMeldexItem({ path: meldexPath, name: filename(meldexPath) });
     const external = safeExternalUrl(text);
-    if (external) return linkSpec(external, filename(external) || external);
+    if (external) {
+      if (/^https?:/i.test(external) && IMAGE_EXT.test(external.split(/[?#]/)[0])) {
+        return imageSpec(external, filename(external), external);
+      }
+      if (IMAGE_EXT.test(external)) return imageSpec(external, filename(external));
+      return linkSpec(external, filename(external) || external);
+    }
     if (isPathLike(text)) return specFromMeldexItem({ path: text, name: filename(text) });
     return null;
   }
@@ -249,7 +259,7 @@
     const meldexPath = meldexPathFromUrl(source);
     if (meldexPath) return imageSpec(meldexPath, label);
     const external = safeExternalUrl(source);
-    return external ? imageSpec(external, label, external) : null;
+    return external ? imageSpec(external, label) : null;
   }
 
   function specsFromHtml(raw) {
@@ -330,6 +340,21 @@
       && (!snapshot.openSeq || Number(bd._openSeq) === snapshot.openSeq);
   }
 
+  function showIntakeCards(names, point, mediaOnly) {
+    const world = typeof bdGetBoardElement === 'function' ? bdGetBoardElement('world') : null;
+    if (!world || !global.MeldexImageLoading?.createPendingCard) return () => {};
+    const origin = pastePoint(point);
+    const cards = names.map((name, index) => {
+      const card = global.MeldexImageLoading.createPendingCard(name);
+      const offset = specOffset(index, mediaOnly);
+      card.style.left = (origin.x + offset.x) + 'px';
+      card.style.top = (origin.y + offset.y) + 'px';
+      world.appendChild(card);
+      return card;
+    });
+    return () => cards.forEach(card => card.remove());
+  }
+
   function nodeForSpec(spec, x, y) {
     if (!spec) return null;
     if (spec.kind === 'text') {
@@ -354,9 +379,10 @@
       } else {
         options.text = spec.label || '';
       }
+      const text = !spec.path || spec.preservedMedia ? spec.label : '';
       return typeof bdCreateNodeWithStyle === 'function'
-        ? bdCreateNodeWithStyle(spec.path ? '' : (spec.label || ''), x, y, options)
-        : bdNode(spec.path ? '' : (spec.label || ''), x, y, 250, 0, options);
+        ? bdCreateNodeWithStyle(text, x, y, options)
+        : bdNode(text, x, y, 250, 0, options);
     }
     if (spec.kind === 'link' && spec.path) {
       const options = {
@@ -489,6 +515,12 @@
   async function addFiles(rawFiles, point, options) {
     const files = (Array.isArray(rawFiles) ? rawFiles : Array.from(rawFiles || [])).slice(0, MAX_ITEMS);
     if (!files.length || typeof bd === 'undefined') return [];
+    const clear = showIntakeCards(files.map(file => file.name), point, files.every(isImageFile));
+    try { return await storeFiles(files, point, options); }
+    finally { clear(); }
+  }
+
+  async function storeFiles(files, point, options) {
     const snapshot = { path: bd.path, openSeq: Number(bd._openSeq) || 0 };
     const boardDir = snapshot.path ? snapshot.path.substring(0, snapshot.path.lastIndexOf('/')) : '';
     const imageMode = typeof bdGetImageDropMode === 'function' ? bdGetImageDropMode() : 'link';
@@ -523,7 +555,7 @@
       }
     }
     if (uploadQueue.length) {
-      const dnd = typeof MeldexDnD !== 'undefined' ? MeldexDnD : global.MeldexDnD;
+      const dnd = dndApi();
       if (typeof dnd?.uploadFiles !== 'function') {
         failed += uploadQueue.length;
       } else {
@@ -661,18 +693,28 @@
       return { handled: true, ids: [...(bd.selected || [])], kind: 'board' };
     }
     let meldexNodes = parseMeldexNodes(dataTransferText(transfer, NODE_MIME));
-    if (meldexNodes.length && global.MeldexDnD?.preserveMediaItem) {
-      meldexNodes = await Promise.all(meldexNodes.map(async spec => {
-        const type = spec.kind === 'image' ? 'image' : spec.linkType;
-        if (type !== 'image' && type !== 'video') return spec;
-        const preserved = await global.MeldexDnD.preserveMediaItem({
-          path: spec.path,
-          name: spec.label || filename(spec.path),
-          type,
-        });
-        // 取り込み後も同じパスの時だけ番号を引き継ぐ（コピー先へ移った時は記録のパスと合わず外れる）。
-        return specFromMeldexItem(spec.ref && preserved ? { ...preserved, ref: spec.ref } : preserved);
-      }));
+    const dnd = dndApi();
+    if (meldexNodes.length && dnd?.preserveMediaItem) {
+      const snapshot = { path: bd.path, openSeq: Number(bd._openSeq) || 0 };
+      const clear = meldexNodes.some(spec => spec.kind === 'image' || spec.linkType === 'video')
+        ? showIntakeCards(meldexNodes.map(spec => spec.label), point, meldexNodes.every(spec => spec.kind === 'image'))
+        : () => {};
+      try {
+        meldexNodes = await Promise.all(meldexNodes.map(async spec => {
+          const type = spec.kind === 'image' ? 'image' : spec.linkType;
+          if ((type !== 'image' && type !== 'video') || /^https?:/i.test(spec.path)) return spec;
+          const preserved = await dnd.preserveMediaItem({
+            path: spec.path,
+            name: spec.label || filename(spec.path),
+            type,
+          });
+          // コピー先のパスと一致する参照番号だけを引き継ぐ。
+          const imported = specFromMeldexItem(spec.ref && preserved ? { ...preserved, ref: spec.ref } : preserved);
+          if (imported) imported.preservedMedia = preserved?.preservedMedia === true;
+          return imported;
+        }));
+      } finally { clear(); }
+      if (!boardSnapshotIsCurrent(snapshot)) return { handled: false, ids: [], kind: '' };
     }
     if (meldexNodes.length) {
       return {
@@ -722,8 +764,8 @@
       .map(line => line.trim())
       .filter(line => line && !line.startsWith('#'))
       .map(plainLineSpec)
-      .filter(Boolean);
-    if (uriSpecs.length && options?.imagesOnly !== true) {
+      .filter(spec => spec && (!options?.imagesOnly || spec.kind === 'image'));
+    if (uriSpecs.length) {
       return {
         handled: true,
         ids: addCardSpecs(uriSpecs, point, { reason: 'paste-links' }),
@@ -841,7 +883,7 @@
     const payload = { name: String(entityName), path: normalizePath(path), type: 'entity' };
     transfer.setData('text/plain', payload.name);
     transfer.setData(NODE_MIME, JSON.stringify(payload));
-    global.MeldexDnD?.beginCrossWindowDrag?.(transfer, payload, 'node');
+    dndApi()?.beginCrossWindowDrag?.(transfer, payload, 'node');
     return payload;
   }
 
@@ -850,7 +892,7 @@
     if (!transfer || !payload.nodes.length) return null;
     transfer.setData(BOARD_MIME, JSON.stringify(payload));
     if (!dataTransferText(transfer, 'text/plain')) transfer.setData('text/plain', boardCopyPlainText(payload.nodes));
-    global.MeldexDnD?.beginCrossWindowDrag?.(transfer, payload, 'board-nodes');
+    dndApi()?.beginCrossWindowDrag?.(transfer, payload, 'board-nodes');
     return payload;
   }
 

@@ -1,3 +1,12 @@
+        url,
+        filename: stem + extension,
+        extension,
+        filetypes,
+      });
+    };
+    if (nodeData.type === 'database') {
+      pushExportItem('CSV', '/export/db?path=' + encodeURIComponent(nodeData.path) + '&format=csv', '.csv', [['CSVファイル', '*.csv'], ['すべてのファイル', '*.*']]);
+      pushExportItem('HTML', '/export/db?path=' + encodeURIComponent(nodeData.path) + '&format=html', '.html', [['HTMLファイル', '*.html'], ['すべてのファイル', '*.*']]);
       pushExportItem('Excel', '/export/db?path=' + encodeURIComponent(nodeData.path) + '&format=xlsx', '.xlsx', [['Excelファイル', '*.xlsx'], ['すべてのファイル', '*.*']]);
     } else if (nodeData.type === 'board') {
       pushExportItem('HTML', '/export/canvas?path=' + encodeURIComponent(nodeData.path) + '&format=html', '.html', [['HTMLファイル', '*.html'], ['すべてのファイル', '*.*']]);
@@ -889,12 +898,3 @@ function startTreeLabelEdit(labelEl, nodeData, onFinish) {
             ok: true, newPath: nodeData.path, newName: nodeData.name || nv, fileId: nodeData.file_id,
           };
         } else {
-          // API失敗時はラベルを元に戻す（無言で戻すとユーザーが失敗に気づけないため理由も表示）
-          applyOptimisticRenameLabel(oldPath, old, nodeData.type || 'page');
-          labelEl.textContent = old;
-          const reason = (e && (e.userMessage || e.message)) ? String(e.userMessage || e.message) : '';
-          showStatus(`「${old}」のリネームに失敗` + (reason ? `（${reason}）` : ''), true);
-        }
-      } finally {
-        if (_outlinerPendingRenames.get(pendingKey) === pendingRename) _outlinerPendingRenames.delete(pendingKey);
-        resolvePendingRename(renameOutcome);

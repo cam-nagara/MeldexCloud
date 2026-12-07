@@ -13285,6 +13285,17 @@ body.ann-toolbar-active .ann-note-resize-handle { pointer-events: auto; }
 .embed-media.is-dragging { opacity: 0.52; cursor: grabbing; }
 .embed-media img, .embed-media video { display: block; border-radius: 4px; max-inline-size: 100%; }
 .embed-media video { cursor: auto; }
+.embed-media[data-image-fit="fixed"] {
+  width: var(--note-image-size);
+}
+.embed-media[data-image-fit="panel"] { width: 100%; }
+.embed-media[data-image-fit] img {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  object-fit: contain;
+}
+.note-media-controls button[hidden] { display: none; }
 .embed-media:hover { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* シート: カンバン/ギャラリーカード上部ツールバーと画像プレビュー */
 .db-card-view-toolbar {
@@ -30090,6 +30101,27 @@ input[type="number"]:focus-visible::-webkit-inner-spin-button {
   opacity: 1;
 }
 
+.meldex-selected-rename {
+  display: grid;
+  gap: 12px;
+}
+
+.meldex-selected-rename [data-fields]:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.meldex-selected-rename label { display: inline-grid; gap: 4px; }
+.meldex-selected-rename input[type="number"] { inline-size: 9em; }
+.meldex-selected-rename p { margin: 0; }
+.meldex-selected-rename table { inline-size: 100%; border-collapse: collapse; table-layout: fixed; }
+.meldex-selected-rename :is(th, td) {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
 
 /* Every horizontal application toolbar reserves space for the overflow trigger. */
 .gb-toolbar-overflow-host {
@@ -34550,7 +34582,7 @@ body[data-board-view-active="1"][data-board-right-pinned="1"] #right-panel {
 .external-responder-node-row { display:flex; flex-direction:column; gap:3px; padding:8px 0; border-top:1px solid var(--border); font-size:12px; overflow-wrap:anywhere; }
 .external-responder-dialog-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:8px; margin-top:12px; }
 .external-responder-dialog-actions button { min-width:var(--ui-h-touch, 44px); min-height:var(--ui-h-touch, 44px); }
-.external-responder-trust-input { display:grid; gap:4px; font-size:12px; }
+.external-responder-trust-input { display:grid; gap:var(--ui-space-2, 4px); font-size:var(--ui-font-12, 12px); }
 .external-responder-trust-input input { min-width:0; min-height:var(--ui-h-touch, 44px); }
 .external-responder-security-settings { margin-top:12px; padding-top:12px; border-top:1px solid var(--border); min-width:0; }
 .external-responder-security-settings h4 { margin:0 0 6px; }
@@ -35398,6 +35430,25 @@ img.meldex-image-is-loading {
 }
 
 .meldex-content-image-host > img { max-inline-size: 100%; }
+
+.meldex-intake-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: absolute;
+  z-index: 2;
+  max-inline-size: min(250px, 90vw);
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius-md, 6px);
+  background: var(--bg2);
+  color: var(--fg);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.bd-image-node.meldex-image-load-host.is-loading { min-block-size: 64px; }
+.meldex-intake-card--floating { position: fixed; z-index: var(--ui-z-floating, 1000); }
 
 img.meldex-image-load-error {
   min-width: 96px;
@@ -37528,6 +37579,17 @@ body[data-mobile-ui-local="1"] .modal .taste-principles-view .taste-card-weight 
   min-width: 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+.file-property-value-clamp,
+[data-file-info-path] [data-native-folder] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .file-embedded-value a {

@@ -6,6 +6,7 @@
   const CACHE_KEY = 'meldex-document-theme-cache';
   let pending = 0;
   let requestSequence = 0;
+  let sharedSignature = '';
 
   // 「OSアクセント」は var(--theme-native-os-accent, AccentColor) で保存される。この値は本体の画面だけが
   // OSから読むため、別画面では AccentColor（ブラウザ既定の明るい青）へ落ちていた（2026-11-24 利用者報告:
@@ -77,6 +78,7 @@
     // styles are owned by each tool and are never rewritten here.
     for (const key of editedKeys) document.documentElement.style.removeProperty(key);
     editedKeys.clear();
+    sharedSignature = '';
     manager.applyDefaultTheme(manager.getDefaultThemeId(), {
       silent: true, skipHistory: true, preserveStoredThemeUi: true,
     });
@@ -113,7 +115,7 @@
     applySharedVars(value);
     return true;
   }
-  async function readShared() {
+  async function readShared({ skipUnchanged = false } = {}) {
     const sequence = ++requestSequence;
     const before = localStorage.getItem('editor-theme');
     try {
@@ -121,8 +123,16 @@
         ? await global.apiFetch('/ui-theme', {silentError:true})
         : await fetch('/api/ui-theme', {credentials:'same-origin'}).then(response => response.ok ? response.json() : null);
       if (sequence !== requestSequence || before !== localStorage.getItem('editor-theme')) return;
-      if (applyShared(value)) localStorage.setItem(CACHE_KEY, JSON.stringify(value));
-      else if (value?.available === false) { localStorage.removeItem(CACHE_KEY); refresh(); }
+      const signature = JSON.stringify(value);
+      if (skipUnchanged && signature === sharedSignature) return;
+      if (applyShared(value)) {
+        localStorage.setItem(CACHE_KEY, signature);
+        sharedSignature = signature;
+      } else if (value?.available === false) {
+        localStorage.removeItem(CACHE_KEY);
+        refresh();
+        sharedSignature = signature;
+      }
     } catch { /* Offline documents keep their last readable theme. */ }
   }
   function start() {
