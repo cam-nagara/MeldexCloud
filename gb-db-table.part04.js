@@ -1,6 +1,7 @@
 /* 大規模シートの仮想スクロール — gb-db-table.js から分離 */
 
-const DB_VIRTUAL_ROW_TASK_THRESHOLD = 900;
+// 200行弱でも全行を描画すると、パネル境界ドラッグ中の描画がフレームに収まらない。
+const DB_VIRTUAL_ROW_TASK_THRESHOLD = 180;
 const DB_VIRTUAL_CELL_TASK_THRESHOLD = 80000;
 const DB_VIRTUAL_ROW_OVERSCAN = 24;
 // 前後の余分の高さ（標準の行高38px×24行相当）と、行が高くても最低限確保する行数。

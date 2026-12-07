@@ -17485,17 +17485,6 @@ const GBLayout = (() => {
     return out;
   }
 
-  function _collectAxisSplits(node, direction, out = []) {
-    const inlineRoot = _axisInlineRoot(node, direction);
-    if (inlineRoot) return _collectAxisSplits(inlineRoot, direction, out);
-    if (node?.type === 'split' && node.direction === direction && !node.collapsed && Array.isArray(node.children)) {
-      out.push(node);
-      _collectAxisSplits(node.children[0], direction, out);
-      _collectAxisSplits(node.children[1], direction, out);
-    }
-    return out;
-  }
-
   function _findAxisEdgeSegment(node, direction, edge) {
     if (!node || node.collapsed) return null;
     const inlineRoot = _axisInlineRoot(node, direction);
@@ -17507,55 +17496,58 @@ const GBLayout = (() => {
     return node || null;
   }
 
-  function _axisSpan(node, direction, segmentSizes, handleSizes) {
+  // Measure the tree before writing any widths. Each child span can then be
+  // updated from the two moving segments without querying the live layout.
+  function _measureAxisResizeTree(node, direction, segmentSizes, left, right, splits) {
     const inlineRoot = _axisInlineRoot(node, direction);
-    if (inlineRoot) return _axisSpan(inlineRoot, direction, segmentSizes, handleSizes) + _axisPanelsetExtra(node, direction);
-    if (node?.type === 'split' && node.direction === direction && !node.collapsed && Array.isArray(node.children)) {
-      return _axisSpan(node.children[0], direction, segmentSizes, handleSizes)
-        + _axisSpan(node.children[1], direction, segmentSizes, handleSizes)
-        + (handleSizes.get(node.id) || 0);
+    if (inlineRoot) {
+      const inner = _measureAxisResizeTree(inlineRoot, direction, segmentSizes, left, right, splits);
+      return { size: inner.size + _axisPanelsetExtra(node, direction), shift: inner.shift };
     }
-    return segmentSizes.get(node?.id) || 0;
+    if (node?.type !== 'split' || node.direction !== direction || node.collapsed || !Array.isArray(node.children)) {
+      return { size: segmentSizes.get(node?.id) || 0, shift: node === left ? 1 : node === right ? -1 : 0 };
+    }
+    const first = _measureAxisResizeTree(node.children[0], direction, segmentSizes, left, right, splits);
+    const second = _measureAxisResizeTree(node.children[1], direction, segmentSizes, left, right, splits);
+    const el = _axisSplitElement(node);
+    const handleSize = _axisElementSize(el?.querySelector(':scope > .gb-split-handle'), direction);
+    splits.push({
+      node, first, second, handleSize,
+      firstEl: el?.querySelector(':scope > .gb-split-first'),
+      secondEl: el?.querySelector(':scope > .gb-split-second'),
+    });
+    return { size: first.size + second.size + handleSize, shift: first.shift + second.shift };
   }
 
-  function _setAxisSplitChildSizes(splitNode, direction, firstSize, secondSize, unit) {
-    const splitEl = _axisSplitElement(splitNode);
-    const first = splitEl?.querySelector?.(':scope > .gb-split-first');
-    const second = splitEl?.querySelector?.(':scope > .gb-split-second');
-    if (!first || !second) return;
-    const key = direction === 'horizontal' ? 'width' : 'height';
-    if (splitNode.children.some(child => child.collapsed)) {
-      for (const [index, child] of splitNode.children.entries()) {
-        const element = index === 0 ? first : second;
-        element.style.flex = child.collapsed ? '0 0 auto' : '1 1 0';
-        element.style[key] = child.collapsed ? `${index === 0 ? firstSize : secondSize}px` : '0px';
+  function _applyAxisResizeTree(splits, sizeKey, delta, unit) {
+    for (const { node, first, second, handleSize, firstEl, secondEl } of splits) {
+      const firstSpan = first.size + first.shift * delta;
+      const secondSpan = second.size + second.shift * delta;
+      const total = firstSpan + secondSpan;
+      const [firstChild, secondChild] = node.children;
+      const hasCollapsedChild = firstChild.collapsed || secondChild.collapsed;
+      if (total > 0 && !hasCollapsedChild) node.ratio = Math.max(0.01, Math.min(0.99, firstSpan / total));
+      if (!firstEl || !secondEl) continue;
+      if (hasCollapsedChild) {
+        firstEl.style.flex = firstChild.collapsed ? '0 0 auto' : '1 1 0';
+        secondEl.style.flex = secondChild.collapsed ? '0 0 auto' : '1 1 0';
+        firstEl.style[sizeKey] = firstChild.collapsed ? `${firstSpan}px` : '0px';
+        secondEl.style[sizeKey] = secondChild.collapsed ? `${secondSpan}px` : '0px';
+        continue;
       }
-      return;
+      firstEl.style.flex = 'none';
+      secondEl.style.flex = 'none';
+      if (unit === '%') {
+        const containerSpan = total + handleSize;
+        const firstPct = containerSpan > 0 ? (firstSpan / containerSpan) * 100 : node.ratio * 100;
+        const secondPct = containerSpan > 0 ? (secondSpan / containerSpan) * 100 : (100 - node.ratio * 100);
+        firstEl.style[sizeKey] = `${firstPct.toFixed(2)}%`;
+        secondEl.style[sizeKey] = `${secondPct.toFixed(2)}%`;
+      } else {
+        firstEl.style[sizeKey] = `${firstSpan}px`;
+        secondEl.style[sizeKey] = `${secondSpan}px`;
+      }
     }
-    first.style.flex = 'none';
-    second.style.flex = 'none';
-    first.style[key] = `${firstSize}${unit}`;
-    second.style[key] = `${secondSize}${unit}`;
-  }
-
-  function _applyAxisResizeTree(node, direction, segmentSizes, handleSizes, unit) {
-    const inlineRoot = _axisInlineRoot(node, direction);
-    if (inlineRoot) return _applyAxisResizeTree(inlineRoot, direction, segmentSizes, handleSizes, unit);
-    if (node?.type !== 'split' || node.direction !== direction || node.collapsed || !Array.isArray(node.children)) return;
-    const firstSpan = _axisSpan(node.children[0], direction, segmentSizes, handleSizes);
-    const secondSpan = _axisSpan(node.children[1], direction, segmentSizes, handleSizes);
-    const total = firstSpan + secondSpan;
-    const hasCollapsedChild = node.children.some(child => child.collapsed);
-    if (total > 0 && !hasCollapsedChild) node.ratio = Math.max(0.01, Math.min(0.99, firstSpan / total));
-    if (unit === '%' && !hasCollapsedChild) {
-      const containerSpan = total + (handleSizes.get(node.id) || 0);
-      const firstPct = containerSpan > 0 ? (firstSpan / containerSpan) * 100 : node.ratio * 100;
-      const secondPct = containerSpan > 0 ? (secondSpan / containerSpan) * 100 : (100 - node.ratio * 100);
-      _setAxisSplitChildSizes(node, direction, firstPct.toFixed(2), secondPct.toFixed(2), '%');
-    }
-    else _setAxisSplitChildSizes(node, direction, firstSpan, secondSpan, 'px');
-    _applyAxisResizeTree(node.children[0], direction, segmentSizes, handleSizes, unit);
-    _applyAxisResizeTree(node.children[1], direction, segmentSizes, handleSizes, unit);
   }
 
   function _createBoundaryResizeSession(e, node) {
@@ -17576,7 +17568,6 @@ const GBLayout = (() => {
       return null;
     }
     const segmentSizes = new Map();
-    const handleSizes = new Map();
     for (const segment of segments) {
       const size = _axisSegmentSize(segment, direction);
       if (!Number.isFinite(size) || (size <= 0 && !segment.collapsed)) {
@@ -17584,27 +17575,28 @@ const GBLayout = (() => {
       }
       segmentSizes.set(segment.id, size);
     }
-    _collectAxisSplits(axisRoot, direction).forEach(split => {
-      const rect = _axisSplitElement(split)?.querySelector?.(':scope > .gb-split-handle')?.getBoundingClientRect?.();
-      handleSizes.set(split.id, rect ? ((direction === 'horizontal' ? rect.width : rect.height) / _splitZoom()) : 0);
-    });
     const leftStart = segmentSizes.get(left.id) || 0;
     const rightStart = segmentSizes.get(right.id) || 0;
     const pairTotal = leftStart + rightStart;
     if (pairTotal < MIN_PANE_SIZE * 2) return null;
-    const startPos = direction === 'horizontal' ? _splitLogicalCoord(e.clientX) : _splitLogicalCoord(e.clientY);
-    const clampLeft = value => Math.max(MIN_PANE_SIZE, Math.min(pairTotal - MIN_PANE_SIZE, value));
-    _applyAxisResizeTree(axisRoot, direction, segmentSizes, handleSizes, 'px');
+    const splits = [];
+    _measureAxisResizeTree(axisRoot, direction, segmentSizes, left, right, splits);
+    const movingSplits = splits.filter(({ first, second }) => first.shift || second.shift);
+    const axisKey = direction === 'horizontal' ? 'width' : 'height';
+    const coordKey = direction === 'horizontal' ? 'clientX' : 'clientY';
+    const zoom = _splitZoom();
+    const startPos = e[coordKey];
+    let delta = 0;
+    _applyAxisResizeTree(splits, axisKey, delta, 'px');
     return {
       move(ev) {
-        const pos = direction === 'horizontal' ? _splitLogicalCoord(ev.clientX) : _splitLogicalCoord(ev.clientY);
-        const leftSize = clampLeft(leftStart + pos - startPos);
-        segmentSizes.set(left.id, leftSize);
-        segmentSizes.set(right.id, pairTotal - leftSize);
-        _applyAxisResizeTree(axisRoot, direction, segmentSizes, handleSizes, 'px');
+        const next = Math.max(MIN_PANE_SIZE - leftStart, Math.min(rightStart - MIN_PANE_SIZE, (ev[coordKey] - startPos) / zoom));
+        if (next === delta) return;
+        delta = next;
+        _applyAxisResizeTree(movingSplits, axisKey, delta, 'px');
       },
       finish() {
-        _applyAxisResizeTree(axisRoot, direction, segmentSizes, handleSizes, '%');
+        _applyAxisResizeTree(splits, axisKey, delta, '%');
       },
     };
   }
@@ -17615,6 +17607,9 @@ const GBLayout = (() => {
     let resizeHistoryBefore = null;
     let resizeStartRatio = null;
     let boundaryResizeSession = null;
+    let fallbackResize = null;
+    let resizeFrame = null;
+    let pendingMove = null;
     // 境界線の操作の前のサイドバーの幅（操作で変わったものを利用者が調節した幅として記録する）。
     let fixedDockWidthsBefore = null;
     const _setChildPxSizes = (firstSize, secondSize) => {
@@ -17701,25 +17696,19 @@ const GBLayout = (() => {
     });
     handle.addEventListener('focus', _syncHandleA11y);
 
-    const onMouseMove = (e) => {
+    const flushResize = () => {
+      resizeFrame = null;
+      const e = pendingMove;
+      pendingMove = null;
+      if (!e) return;
       if (boundaryResizeSession) {
         boundaryResizeSession.move(e);
         return;
       }
-      const rect = _splitLogicalRect(splitEl.getBoundingClientRect());
-      const handleRect = _splitLogicalRect(handle.getBoundingClientRect());
-      const handleSize = node.direction === 'horizontal' ? handleRect.width : handleRect.height;
-      const totalSize = node.direction === 'horizontal' ? rect.width : rect.height;
-      const contentSize = totalSize - handleSize;
+      const { contentSize, start, zoom } = fallbackResize;
       if (contentSize <= 0) return;
-      const pointerPos = node.direction === 'horizontal'
-        ? _splitLogicalCoord(e.clientX)
-        : _splitLogicalCoord(e.clientY);
-      const pointerOffset = node.direction === 'horizontal'
-        ? (pointerPos - rect.left)
-        : (pointerPos - rect.top);
-      let newRatio = (pointerOffset - handleSize / 2) / contentSize;
-      newRatio = Math.max(0.05, Math.min(0.95, newRatio));
+      const pointerPos = (_sizeKey === 'width' ? e.clientX : e.clientY) / zoom;
+      const newRatio = Math.max(0.05, Math.min(0.95, (pointerPos - start) / contentSize));
 
       // 最小ペインサイズチェック
       if (contentSize * newRatio < MIN_PANE_SIZE || contentSize * (1 - newRatio) < MIN_PANE_SIZE) return;
@@ -17728,10 +17717,19 @@ const GBLayout = (() => {
       _setChildPxSizes(contentSize * newRatio, contentSize * (1 - newRatio));
     };
 
+    const onMouseMove = (e) => {
+      pendingMove = e;
+      if (resizeFrame === null) resizeFrame = requestAnimationFrame(flushResize);
+    };
+
     const onPointerEnd = (e) => {
       document.removeEventListener('pointermove', onMouseMove);
       document.removeEventListener('pointerup', onPointerEnd);
       document.removeEventListener('pointercancel', onPointerEnd);
+      // A release can arrive before the scheduled frame. Commit the last move
+      // before restoring percent sizes and saving the layout.
+      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
+      flushResize();
       handle.classList.remove('active');
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
@@ -17745,6 +17743,7 @@ const GBLayout = (() => {
       } else {
         _setChildRatioSizes(node.ratio);
       }
+      fallbackResize = null;
       if (typeof _commitFixedDockUserWidths === 'function') _commitFixedDockUserWidths(fixedDockWidthsBefore);
       fixedDockWidthsBefore = null;
       saveLayout();
@@ -17773,8 +17772,15 @@ const GBLayout = (() => {
         const zoom = _splitZoom();
         const firstRect = firstEl.getBoundingClientRect();
         const secondRect = secondEl.getBoundingClientRect();
-        const firstSize = (node.direction === 'horizontal' ? firstRect.width : firstRect.height) / zoom;
-        const secondSize = (node.direction === 'horizontal' ? secondRect.width : secondRect.height) / zoom;
+        const splitRect = splitEl.getBoundingClientRect();
+        const handleSize = handle.getBoundingClientRect()[_sizeKey];
+        const firstSize = firstRect[_sizeKey] / zoom;
+        const secondSize = secondRect[_sizeKey] / zoom;
+        fallbackResize = {
+          contentSize: (splitRect[_sizeKey] - handleSize) / zoom,
+          start: (splitRect[_sizeKey === 'width' ? 'left' : 'top'] + handleSize / 2) / zoom,
+          zoom,
+        };
         _setChildPxSizes(firstSize, secondSize);
       }
       if (handle.setPointerCapture) {
@@ -38884,11 +38890,12 @@ function _bdMinimapNodeRect(node) {
 }
 
 function _bdMinimapRenderContext() {
-  return typeof bdCreateRenderContext === 'function' ? bdCreateRenderContext() : null;
-}
-
-function _bdMinimapNodeById(nodeId) {
-  return (bd.nodes || []).find(node => node?.id === nodeId) || null;
+  const context = typeof bdCreateRenderContext === 'function' ? bdCreateRenderContext() : null;
+  const nodesById = new Map();
+  for (const node of bd.nodes || []) {
+    if (node && !nodesById.has(node.id)) nodesById.set(node.id, node);
+  }
+  return { ...context, nodesById };
 }
 
 function _bdMinimapIsNodeVisible(node, renderContext) {
@@ -38908,7 +38915,7 @@ function _bdMinimapIsNodeVisible(node, renderContext) {
 function _bdMinimapConnectionEndpointPoint(conn, side, renderContext) {
   const nodeId = side === 'from' ? conn?.from : conn?.to;
   if (nodeId) {
-    const node = _bdMinimapNodeById(nodeId);
+    const node = renderContext.nodesById.get(nodeId);
     if (!_bdMinimapIsNodeVisible(node, renderContext)) return null;
     const rect = _bdMinimapNodeRect(node);
     return { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
@@ -211205,25 +211212,32 @@ function _dbReflowPinnedColumnOffsets(table) {
   let left = controlsHidden
     ? 0
     : Math.max(0, Math.round(controlsHeader.offsetWidth || parseFloat(controlsHeader.style.width) || 52));
+  const offsets = [];
   headers.forEach((th, colIndex) => {
     const isEntity = th.classList.contains('col-entity-header');
     const isEntityPinned = isEntity && th.style.position === 'sticky';
     const isPinned = th.classList.contains('col-pinned');
     if (isEntityPinned || isPinned) {
-      th.style.left = left + 'px';
-      table.querySelectorAll('tbody tr, tfoot tr').forEach(tr => {
-        const cell = tr.children[colIndex];
-        if (cell && (isEntityPinned || cell.classList.contains('col-pinned'))) {
-          cell.style.left = left + 'px';
-        }
-      });
+      offsets.push({ th, colIndex, isEntityPinned, left: left + 'px' });
       left += Math.max(60, Math.round(th.offsetWidth || parseFloat(th.style.width) || 100));
     }
   });
+  const scrollHost = _dbPinnedColumnScrollHost(table);
+  if (offsets.length) {
+    const rows = table.querySelectorAll('tbody tr, tfoot tr');
+    for (const { th, colIndex, isEntityPinned, left: offset } of offsets) {
+      if (th.style.left !== offset) th.style.left = offset;
+      for (const row of rows) {
+        const cell = row.children[colIndex];
+        if (cell && (isEntityPinned || cell.classList.contains('col-pinned')) && cell.style.left !== offset) {
+          cell.style.left = offset;
+        }
+      }
+    }
+  }
   // ブラウザーによる入力欄・セルの自動スクロールでも、左の固定列を可視領域から除く。
   // 狭いパネルで中央へ寄せると、編集するセルがトピック名の下へ隠れて操作できなくなる。
-  const scrollHost = _dbPinnedColumnScrollHost(table);
-  if (scrollHost) scrollHost.style.scrollPaddingLeft = left + 'px';
+  if (scrollHost && scrollHost.style.scrollPaddingLeft !== left + 'px') scrollHost.style.scrollPaddingLeft = left + 'px';
   _dbAlignPinnedColumnSeams(table);
   _dbSchedulePinnedColumnSeamAlignment(table);
 }
@@ -211243,7 +211257,7 @@ function _dbPinnedColumnCells(table, header, colIndex, isEntityPinned) {
 function _dbSetPinnedColumnShift(table, entry, shiftPx) {
   const transform = Math.abs(shiftPx) > 0.25 ? `translateX(${shiftPx}px)` : '';
   _dbPinnedColumnCells(table, entry.header, entry.colIndex, entry.isEntityPinned).forEach(cell => {
-    cell.style.transform = transform;
+    if (cell.style.transform !== transform) cell.style.transform = transform;
   });
 }
 
@@ -211297,21 +211311,21 @@ function _dbAlignPinnedColumnSeams(table) {
   entries.forEach(entry => _dbSetPinnedColumnShift(table, entry, 0));
   const controlsRect = controlsHeader?.getBoundingClientRect?.();
   let targetLeft = (controlsRect && controlsRect.width > 0) ? controlsRect.right : null;
-  entries.forEach((entry, index) => {
+  const shifts = entries.map((entry, index) => {
     const rect = entry.header.getBoundingClientRect();
     // 先頭の固定列は既存の sticky left を基準にする。狭幅時には行コントロール列自体も
     // テーブル右端制約を受けるため、その描画位置を基準にすると固定列群全体が左へずれる。
     if (index === 0 && !Number.isFinite(targetLeft)) {
       targetLeft = rect.right;
-      return;
+      return 0;
     }
-    const scaleX = entry.header.offsetWidth > 0
-      ? rect.width / entry.header.offsetWidth
-      : 1;
-    const shiftPx = (targetLeft - rect.left) / (Number.isFinite(scaleX) && scaleX > 0 ? scaleX : 1);
-    _dbSetPinnedColumnShift(table, entry, shiftPx);
-    targetLeft = entry.header.getBoundingClientRect().right;
+    const width = entry.header.offsetWidth;
+    const scaleX = width > 0 && rect.width > 0 ? rect.width / width : 1;
+    const shiftPx = (targetLeft - rect.left) / scaleX;
+    targetLeft = rect.right + (Math.abs(shiftPx) > 0.25 ? shiftPx * scaleX : 0);
+    return shiftPx;
   });
+  entries.forEach((entry, index) => _dbSetPinnedColumnShift(table, entry, shifts[index]));
 }
 
 function _dbSchedulePinnedColumnSeamAlignment(table) {
@@ -212390,7 +212404,8 @@ function _refreshSheetBadges(ctx) {
 }
 /* 大規模シートの仮想スクロール — gb-db-table.js から分離 */
 
-const DB_VIRTUAL_ROW_TASK_THRESHOLD = 900;
+// 200行弱でも全行を描画すると、パネル境界ドラッグ中の描画がフレームに収まらない。
+const DB_VIRTUAL_ROW_TASK_THRESHOLD = 180;
 const DB_VIRTUAL_CELL_TASK_THRESHOLD = 80000;
 const DB_VIRTUAL_ROW_OVERSCAN = 24;
 // 前後の余分の高さ（標準の行高38px×24行相当）と、行が高くても最低限確保する行数。

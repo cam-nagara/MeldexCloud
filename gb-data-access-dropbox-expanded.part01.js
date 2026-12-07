@@ -1246,11 +1246,22 @@
         return next;
       }
       const nonEntryNames = new Set(prevChecked?.sig === sig ? prevChecked.nonEntryNames : []);
-      for (const item of mdCandidates) {
-        if (signal?.aborted) throw new DOMException('シートの読込が中断されました', 'AbortError');
-        if (next.rows[item.name] || nonEntryNames.has(item.name)) continue;
+      let readFailed = false;
+      const pending = mdCandidates.filter(item => !next.rows[item.name] && !nonEntryNames.has(item.name));
+      const loaded = await _mapSheetReads(pending, async item => {
+        if (readFailed) return null;
         const filePath = _joinPath(base, item.name);
-        const parsed = await _readFrontmatterFile(provider, filePath, { skipMissingGuard: true });
+        try {
+          const parsed = await _readFrontmatterFile(provider, filePath, { skipMissingGuard: true });
+          return { item, filePath, parsed };
+        } catch (error) {
+          readFailed = true;
+          throw error;
+        }
+      }, signal);
+      if (signal?.aborted) throw new DOMException('シートの読込が中断されました', 'AbortError');
+      // Keep migration order and leave the store untouched if any read fails.
+      for (const { item, filePath, parsed } of loaded) {
         if (String(parsed.frontmatter?.type || '') !== 'settings-entry') {
           nonEntryNames.add(item.name);
           continue;

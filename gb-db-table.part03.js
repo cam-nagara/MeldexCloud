@@ -203,25 +203,32 @@ function _dbReflowPinnedColumnOffsets(table) {
   let left = controlsHidden
     ? 0
     : Math.max(0, Math.round(controlsHeader.offsetWidth || parseFloat(controlsHeader.style.width) || 52));
+  const offsets = [];
   headers.forEach((th, colIndex) => {
     const isEntity = th.classList.contains('col-entity-header');
     const isEntityPinned = isEntity && th.style.position === 'sticky';
     const isPinned = th.classList.contains('col-pinned');
     if (isEntityPinned || isPinned) {
-      th.style.left = left + 'px';
-      table.querySelectorAll('tbody tr, tfoot tr').forEach(tr => {
-        const cell = tr.children[colIndex];
-        if (cell && (isEntityPinned || cell.classList.contains('col-pinned'))) {
-          cell.style.left = left + 'px';
-        }
-      });
+      offsets.push({ th, colIndex, isEntityPinned, left: left + 'px' });
       left += Math.max(60, Math.round(th.offsetWidth || parseFloat(th.style.width) || 100));
     }
   });
+  const scrollHost = _dbPinnedColumnScrollHost(table);
+  if (offsets.length) {
+    const rows = table.querySelectorAll('tbody tr, tfoot tr');
+    for (const { th, colIndex, isEntityPinned, left: offset } of offsets) {
+      if (th.style.left !== offset) th.style.left = offset;
+      for (const row of rows) {
+        const cell = row.children[colIndex];
+        if (cell && (isEntityPinned || cell.classList.contains('col-pinned')) && cell.style.left !== offset) {
+          cell.style.left = offset;
+        }
+      }
+    }
+  }
   // ブラウザーによる入力欄・セルの自動スクロールでも、左の固定列を可視領域から除く。
   // 狭いパネルで中央へ寄せると、編集するセルがトピック名の下へ隠れて操作できなくなる。
-  const scrollHost = _dbPinnedColumnScrollHost(table);
-  if (scrollHost) scrollHost.style.scrollPaddingLeft = left + 'px';
+  if (scrollHost && scrollHost.style.scrollPaddingLeft !== left + 'px') scrollHost.style.scrollPaddingLeft = left + 'px';
   _dbAlignPinnedColumnSeams(table);
   _dbSchedulePinnedColumnSeamAlignment(table);
 }
@@ -241,7 +248,7 @@ function _dbPinnedColumnCells(table, header, colIndex, isEntityPinned) {
 function _dbSetPinnedColumnShift(table, entry, shiftPx) {
   const transform = Math.abs(shiftPx) > 0.25 ? `translateX(${shiftPx}px)` : '';
   _dbPinnedColumnCells(table, entry.header, entry.colIndex, entry.isEntityPinned).forEach(cell => {
-    cell.style.transform = transform;
+    if (cell.style.transform !== transform) cell.style.transform = transform;
   });
 }
 
@@ -295,21 +302,21 @@ function _dbAlignPinnedColumnSeams(table) {
   entries.forEach(entry => _dbSetPinnedColumnShift(table, entry, 0));
   const controlsRect = controlsHeader?.getBoundingClientRect?.();
   let targetLeft = (controlsRect && controlsRect.width > 0) ? controlsRect.right : null;
-  entries.forEach((entry, index) => {
+  const shifts = entries.map((entry, index) => {
     const rect = entry.header.getBoundingClientRect();
     // 先頭の固定列は既存の sticky left を基準にする。狭幅時には行コントロール列自体も
     // テーブル右端制約を受けるため、その描画位置を基準にすると固定列群全体が左へずれる。
     if (index === 0 && !Number.isFinite(targetLeft)) {
       targetLeft = rect.right;
-      return;
+      return 0;
     }
-    const scaleX = entry.header.offsetWidth > 0
-      ? rect.width / entry.header.offsetWidth
-      : 1;
-    const shiftPx = (targetLeft - rect.left) / (Number.isFinite(scaleX) && scaleX > 0 ? scaleX : 1);
-    _dbSetPinnedColumnShift(table, entry, shiftPx);
-    targetLeft = entry.header.getBoundingClientRect().right;
+    const width = entry.header.offsetWidth;
+    const scaleX = width > 0 && rect.width > 0 ? rect.width / width : 1;
+    const shiftPx = (targetLeft - rect.left) / scaleX;
+    targetLeft = rect.right + (Math.abs(shiftPx) > 0.25 ? shiftPx * scaleX : 0);
+    return shiftPx;
   });
+  entries.forEach((entry, index) => _dbSetPinnedColumnShift(table, entry, shifts[index]));
 }
 
 function _dbSchedulePinnedColumnSeamAlignment(table) {

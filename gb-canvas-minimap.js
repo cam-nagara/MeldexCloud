@@ -94,11 +94,12 @@ function _bdMinimapNodeRect(node) {
 }
 
 function _bdMinimapRenderContext() {
-  return typeof bdCreateRenderContext === 'function' ? bdCreateRenderContext() : null;
-}
-
-function _bdMinimapNodeById(nodeId) {
-  return (bd.nodes || []).find(node => node?.id === nodeId) || null;
+  const context = typeof bdCreateRenderContext === 'function' ? bdCreateRenderContext() : null;
+  const nodesById = new Map();
+  for (const node of bd.nodes || []) {
+    if (node && !nodesById.has(node.id)) nodesById.set(node.id, node);
+  }
+  return { ...context, nodesById };
 }
 
 function _bdMinimapIsNodeVisible(node, renderContext) {
@@ -118,7 +119,7 @@ function _bdMinimapIsNodeVisible(node, renderContext) {
 function _bdMinimapConnectionEndpointPoint(conn, side, renderContext) {
   const nodeId = side === 'from' ? conn?.from : conn?.to;
   if (nodeId) {
-    const node = _bdMinimapNodeById(nodeId);
+    const node = renderContext.nodesById.get(nodeId);
     if (!_bdMinimapIsNodeVisible(node, renderContext)) return null;
     const rect = _bdMinimapNodeRect(node);
     return { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
