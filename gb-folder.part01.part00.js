@@ -2260,7 +2260,8 @@ const FOLDER_SMALL_LISTING_SNAPSHOT_LIMIT = 8;
 
 function _folderSmallListingKey(path) {
   const vault = typeof state !== 'undefined' ? String(state.vaultPath || '') : '';
-  return vault + '\n' + String(path || '');
+  // 隠しファイルの表示（表示設定）ごとに別の写しにする（2026-12-07）
+  return vault + '\n' + String(path || '') + (window.MeldexFolderListingPrefs?.browseParam?.() || '');
 }
 
 function _folderSmallListingIdentity(probe) {
@@ -2299,8 +2300,8 @@ function _folderRememberSmallListing(path, probe, items) {
 async function _folderRevalidateSmallListing(path, probe, snapshotItems, isCurrent, listingStartedAt) {
   let fresh;
   try {
-    fresh = await apiFetch('/browse?path=' + encodeURIComponent(path) + '&detail=true&all_files=true&form_hierarchy=true',
-      { silentError: true });
+    fresh = await apiFetch('/browse?path=' + encodeURIComponent(path) + '&detail=true&all_files=true&form_hierarchy=true'
+      + (window.MeldexFolderListingPrefs?.browseParam?.() || ''), { silentError: true });
   } catch {
     _folderSmallListingSnapshots.delete(_folderSmallListingKey(path));
     return false;
@@ -2330,7 +2331,7 @@ async function _folderRevalidateSmallListing(path, probe, snapshotItems, isCurre
 async function _folderFetchBrowseItems(path, options = {}) {
   const requestOptions = options.forceRefresh ? { skipBrowseCache: true, cache: 'reload' } : undefined;
   const browse = (folderPath, opts = requestOptions) => apiFetch('/browse?path=' + encodeURIComponent(folderPath)
-    + '&detail=true&all_files=true&form_hierarchy=true', opts);
+    + '&detail=true&all_files=true&form_hierarchy=true' + (window.MeldexFolderListingPrefs?.browseParam?.() || ''), opts);
   const reused = options.initialItems || options.forceRefresh || isFolderSubfolderContentsEnabled() ? null : _folderReuseSmallListing(path, options.listingProbe);
   const direct = options.initialItems ?? reused ?? await browse(path, options.onBrowsePreview && !isFolderSubfolderContentsEnabled()
     ? { ...requestOptions, onBrowsePreview: options.onBrowsePreview } : requestOptions);

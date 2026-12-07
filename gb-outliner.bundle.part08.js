@@ -1,21 +1,3 @@
-  if (!isMulti && nodeData.path) {
-    const _expItems = [];
-    const pushExportItem = (label, url, extension, filetypes) => {
-      const baseName = (typeof MeldexExportSave !== 'undefined' && typeof MeldexExportSave.guessNameFromPath === 'function')
-        ? MeldexExportSave.guessNameFromPath(nodeData.path, nodeData.name || '無題')
-        : (nodeData.name || '無題');
-      const stem = String(baseName || '無題').replace(/\.[^.]+$/, '') || '無題';
-      _expItems.push({
-        label,
-        url,
-        filename: stem + extension,
-        extension,
-        filetypes,
-      });
-    };
-    if (nodeData.type === 'database') {
-      pushExportItem('CSV', '/export/db?path=' + encodeURIComponent(nodeData.path) + '&format=csv', '.csv', [['CSVファイル', '*.csv'], ['すべてのファイル', '*.*']]);
-      pushExportItem('HTML', '/export/db?path=' + encodeURIComponent(nodeData.path) + '&format=html', '.html', [['HTMLファイル', '*.html'], ['すべてのファイル', '*.*']]);
       pushExportItem('Excel', '/export/db?path=' + encodeURIComponent(nodeData.path) + '&format=xlsx', '.xlsx', [['Excelファイル', '*.xlsx'], ['すべてのファイル', '*.*']]);
     } else if (nodeData.type === 'board') {
       pushExportItem('HTML', '/export/canvas?path=' + encodeURIComponent(nodeData.path) + '&format=html', '.html', [['HTMLファイル', '*.html'], ['すべてのファイル', '*.*']]);
@@ -376,7 +358,8 @@ async function _outlinerFetchFolderListingForConfirm(parentPath, contextNodeEl, 
     timer = setTimeout(() => { controller.abort(); resolve(null); }, options.timeoutMs || 5000);
   });
   try {
-    return await Promise.race([apiFetch('/browse?path=' + encodeURIComponent(parentPath || '') + rootParam + sourceParam + '&all_files=true&form_hierarchy=true' + (options.detail ? '&detail=true' : ''),
+    return await Promise.race([apiFetch('/browse?path=' + encodeURIComponent(parentPath || '') + rootParam + sourceParam + '&all_files=true&form_hierarchy=true' + (options.detail ? '&detail=true' : '')
+      + (window.MeldexFolderListingPrefs?.browseParam?.() || ''),
       { skipBrowseCache: true, cache: 'reload', timeoutMs: options.timeoutMs || 5000, signal: controller.signal }), timeout]);
   } catch {
     return null;
@@ -898,3 +881,20 @@ function startTreeLabelEdit(labelEl, nodeData, onFinish) {
         if (renameReservation) renameReservation.capture(applySuccess); else applySuccess();
         renameOutcome = { ok: true, newPath: _outlinerTreeFormPath(oldPath, res.new_path), newName: nv, fileId: res.file_id };
         if (typeof handleRelocateResponse === 'function') handleRelocateResponse(res);
+      } catch (e) {
+        renameReservation?.cancel();
+        if (e && e.isTimeout) {
+          await _outlinerHandleTreeRenameTimeout(labelEl, nodeData, old, nv, oldPath);
+          if (nodeData.path && nodeData.path !== oldPath) renameOutcome = {
+            ok: true, newPath: nodeData.path, newName: nodeData.name || nv, fileId: nodeData.file_id,
+          };
+        } else {
+          // API失敗時はラベルを元に戻す（無言で戻すとユーザーが失敗に気づけないため理由も表示）
+          applyOptimisticRenameLabel(oldPath, old, nodeData.type || 'page');
+          labelEl.textContent = old;
+          const reason = (e && (e.userMessage || e.message)) ? String(e.userMessage || e.message) : '';
+          showStatus(`「${old}」のリネームに失敗` + (reason ? `（${reason}）` : ''), true);
+        }
+      } finally {
+        if (_outlinerPendingRenames.get(pendingKey) === pendingRename) _outlinerPendingRenames.delete(pendingKey);
+        resolvePendingRename(renameOutcome);

@@ -1088,6 +1088,41 @@ function _fdCheckboxRow(label, checked, onChange, options = {}) {
   return row;
 }
 
+// フォルダツリー・フォルダパネル共通の一覧の表示設定（2026-12-07 利用者要望）。値は端末内の全体の値で、
+// どちらのポップアップで変えても両方に効く（gb-folder-display-settings.js の MeldexFolderListingPrefs）。
+async function _folderApplyHiddenFilesSetting(shown) {
+  const prefs = window.MeldexFolderListingPrefs;
+  if (!prefs) return;
+  prefs.setHiddenFilesShown(shown);
+  // 一覧に出す項目が変わるので、フォルダツリーと表示中のフォルダを読み直す（展開・選択は各読み直しが保つ）。
+  const jobs = [];
+  if (typeof refreshOutliner === 'function') jobs.push(refreshOutliner({ force: true, reason: 'tree-hidden-files' }));
+  if (typeof _folderPath !== 'undefined' && _folderPath && typeof _folderRefreshCurrentFolder === 'function') {
+    jobs.push(_folderRefreshCurrentFolder());
+  }
+  if (typeof _folderNotifyFoldersChanged === 'function') _folderNotifyFoldersChanged();
+  const results = await Promise.allSettled(jobs);
+  const failed = results.some(result => result.status === 'rejected'
+    || (Array.isArray(result.value) && result.value.some(item => item?.status === 'rejected')));
+  if (failed && typeof showStatus === 'function') {
+    showStatus('隠しファイルの表示を切り替えましたが、一覧の一部を更新できませんでした。再読み込みしてください', true);
+  }
+}
+
+function _fdAppendListingPrefRows(menu, runOnSurface, ids) {
+  const prefs = window.MeldexFolderListingPrefs;
+  if (!prefs) return;
+  // 同期状態の印はデスクトップ版の Dropbox 同期フォルダだけに出るので、Cloud版では項目を出さない。
+  if (prefs.syncMarksAvailable()) {
+    menu.appendChild(_fdCheckboxRow('Dropboxの同期状態マーク', prefs.syncMarksVisible(), (enabled) => {
+      prefs.setSyncMarksVisible(enabled);
+    }, { dataset: { e2eId: ids.syncMarks.e2eId, gbTooltip: 'ファイル名の前の同期状態の印を表示します' } }));
+  }
+  menu.appendChild(_fdCheckboxRow('隠しファイルを表示', prefs.hiddenFilesShown(), (enabled) => runOnSurface(() => {
+    _folderApplyHiddenFilesSetting(enabled).catch(error => console.warn('[folder] 隠しファイルの表示の切り替えに失敗', error));
+  }), { dataset: { e2eId: ids.hiddenFiles.e2eId, gbTooltip: '名前が「_」で始まる管理用の項目も薄く表示します' } }));
+}
+
 function _fdSetArrayFilter(cfg, key, value, enabled) {
   const set = new Set((typeof _folderFilterArray === 'function' ? _folderFilterArray(cfg[key]) : []).map(v => String(v)));
   if (enabled) set.add(String(value));
@@ -1266,6 +1301,10 @@ function showFolderDisplaySettings(options) {
     menu.appendChild(_fdCheckboxRow('選択対象をメインパネルに表示', showsMain, (enabled) => {
       window.GBOutlinerActivation?.setSelectionShowsInMain?.(enabled);
     }, { dataset: { e2eId: 'tree-display-select-shows-main-toggle' } }));
+    _fdAppendListingPrefRows(menu, fn => fn(), {
+      syncMarks: { e2eId: 'tree-display-dropbox-sync-marks-toggle' },
+      hiddenFiles: { e2eId: 'tree-display-hidden-files-toggle' },
+    });
 
     document.body.appendChild(menu);
     if (btn?.getBoundingClientRect && typeof positionPopup === 'function') {
@@ -1454,6 +1493,10 @@ function showFolderDisplaySettings(options) {
       setFolderSelectionShowsInSubpanel(enabled);
     }, { dataset: { e2eId: 'folder-display-select-shows-subpanel-toggle' } }));
   }
+  _fdAppendListingPrefRows(menu, onMenuSurface, {
+    syncMarks: { e2eId: 'folder-display-dropbox-sync-marks-toggle' },
+    hiddenFiles: { e2eId: 'folder-display-hidden-files-toggle' },
+  });
 
   const filterStartIndex = menu.childNodes.length;
   _fdSep(menu);

@@ -101,7 +101,8 @@ async function _browseHomeFolderChildren(homePath, renderSeq) {
   const serverSort = ['name', 'modified', 'created'].includes(sortCfg.sort) ? sortCfg.sort : 'name';
   const url = '/browse?path=' + encodeURIComponent(homePath) + '&root=' + encodeURIComponent(homePath)
     + '&all_files=true&form_hierarchy=true&sort=' + serverSort + '&order=' + sortCfg.order
-    + (!['name', 'manual'].includes(sortCfg.sort) ? '&detail=true' : '');
+    + (!['name', 'manual'].includes(sortCfg.sort) ? '&detail=true' : '')
+    + (window.MeldexFolderListingPrefs?.browseParam?.() || '');
   for (let attempt = 0; attempt <= _HOME_FOLDER_BROWSE_RETRY_DELAYS.length; attempt++) {
     if (!_isHomeFolderRenderCurrent(renderSeq, homePath)) return null;
     try {

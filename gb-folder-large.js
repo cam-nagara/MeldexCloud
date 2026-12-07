@@ -132,11 +132,14 @@
 
   // ---- 取り寄せ ------------------------------------------------------------------------------------
 
+  // 隠しファイルの表示（表示設定）も一覧の条件に含める（2026-12-07）
+  function hiddenParam() { return (global.MeldexFolderListingPrefs?.browseParam?.() || ''); }
   function queryOf(st) {
     return 'path=' + encodeURIComponent(st.path)
       + '&sort=' + st.sort + '&order=' + st.order
       + (st.q ? '&q=' + encodeURIComponent(st.q) : '')
-      + (st.kinds ? '&kinds=' + encodeURIComponent(st.kinds) : '');
+      + (st.kinds ? '&kinds=' + encodeURIComponent(st.kinds) : '')
+      + hiddenParam();
   }
 
   function snapshotKey(path, queryKey) { return String(path || '') + '\n' + String(queryKey || ''); }
@@ -207,7 +210,7 @@
       // /browse を直列に待たない（サーバーは件数を数えてから詳細を作るので、大きなフォルダの負担は変わらない）。
       const smallDetail = typeof context.onSmallFolder === 'function' && threshold > 0 && context.wantSmallFolderItems === true
         ? '&small_folder_limit=' + Math.min(3000, Math.trunc(threshold)) + '&small_folder_detail=true' : '';
-      const probePath = '/browse-page?path=' + encodeURIComponent(path) + '&limit=1&at=0&all_files=true' + smallDetail;
+      const probePath = '/browse-page?path=' + encodeURIComponent(path) + '&limit=1&at=0&all_files=true' + smallDetail + hiddenParam();
       // 件数判定だけの最初の要求では本文・フォーム階層を作らない。大きなフォルダでは
       // この結果を使ってすぐページ取得へ進み、小さなフォルダは従来の /browse 経路へ
       // 戻る。認証・一覧順序は既存の入口で維持する。
@@ -529,7 +532,7 @@
     const key = st.queryKey;
     st.folderCount = -1;
     listingReady(st)
-      .then(ready => (ready ? apiPost('/browse-paths', { path: st.path, sort: st.sort, order: st.order, q: st.q, kinds: 'folder', start: 0, end: 0 }, { silentError: true }) : null))
+      .then(ready => (ready ? apiPost('/browse-paths', { path: st.path, sort: st.sort, order: st.order, q: st.q, kinds: 'folder', start: 0, end: 0, show_hidden: !!hiddenParam() }, { silentError: true }) : null))
       .then(result => {
         if (!result) { if (live(st) && st.queryKey === key) st.folderCount = null; return; }
         if (!live(st) || st.queryKey !== key) return;
@@ -834,7 +837,7 @@
     const anchorIndex = st.m && !options.resetScrollTop ? firstVisibleIndex(st) : -1;
 
     const query = readQuery();
-    const queryKey = [query.sort, query.order, query.q, query.kinds].join('\n');
+    const queryKey = [query.sort, query.order, query.q, query.kinds, hiddenParam()].join('\n');
     const queryChanged = queryKey !== st.queryKey;
     if (queryChanged) {
       Object.assign(st, query);
@@ -1757,7 +1760,7 @@
       for (let from = start; from < end; from += PATHS_CHUNK) {
         const to = Math.min(end, from + PATHS_CHUNK);
         const started = now();
-        const result = await apiPost('/browse-paths', { path: st.path, sort: st.sort, order: st.order, q: st.q, kinds: st.kinds, start: from, end: to }, { silentError: true });
+        const result = await apiPost('/browse-paths', { path: st.path, sort: st.sort, order: st.order, q: st.q, kinds: st.kinds, start: from, end: to, show_hidden: !!hiddenParam() }, { silentError: true });
         noteRequest(started);
         if (!live(st) || st.queryKey !== key) return false;
         const paths = Array.isArray(result?.paths) ? result.paths : [];

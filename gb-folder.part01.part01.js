@@ -281,7 +281,8 @@ async function openFolder(label, path, opts) {
         ? openOpts.items.slice()
         : (typeof _folderFetchBrowseItems === 'function'
           ? await _folderFetchBrowseItems(path, { isCurrent: () => !isStaleFolderLoad(), forceRefresh: openOpts.forceRefresh, onBrowsePreview, initialItems, listingProbe })
-          : await apiFetch('/browse?path=' + encodeURIComponent(path) + '&detail=true&all_files=true&form_hierarchy=true'));
+          : await apiFetch('/browse?path=' + encodeURIComponent(path) + '&detail=true&all_files=true&form_hierarchy=true'
+            + (window.MeldexFolderListingPrefs?.browseParam?.() || '')));
     } finally {
       listingPending = false;
     }
@@ -903,6 +904,8 @@ function _folderCreateItemCard(item, idx, context) {
     el.dataset.itemType = item.type || '';
     el.dataset.itemName = item.name || '';
     if (item.path) el.dataset.path = item.path;
+    // 「隠しファイルを表示」で出した隠し項目は薄く表示する（2026-12-07）
+    if (item.path && window.MeldexFolderListingPrefs?.isHiddenPath?.(item.path)) el.dataset.hiddenFile = 'true';
     if (typeof _folderPasteMovePending === 'function' && _folderPasteMovePending(item.path)) {
       el.inert = true;
       el.setAttribute('aria-busy', 'true');

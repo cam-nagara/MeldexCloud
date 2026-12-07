@@ -1558,10 +1558,8 @@ body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid
   background: var(--mn-elevated) !important;
 }
 
-/* Horizontal folder/sheet cards inside grid-layout: reserve right space for '...' button */
-body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-folder-list-item:not(.fv-folder-card-tile) {
-  padding-right: 42px !important;
-}
+/* 横長のフォルダ・シートのカードの右側の余白（旧「…」ボタン用 42px）は取らない。項目のメニューボタンは
+   2026-12-05 に撤去済みで、右端のボタン用の余白も 2026-12-07 の利用者指示で廃止した。 */
 
 body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-folder-list-item:not(.fv-folder-card-tile) > .fv-more-btn {
   top: 50% !important;

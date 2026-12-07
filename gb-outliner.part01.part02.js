@@ -1,5 +1,7 @@
   row.draggable = !itemLocked && !item._isRoot;
   row.tabIndex = -1;
+  // 「隠しファイルを表示」で出した隠し項目は薄く表示する（2026-12-07）
+  if (!item._isRoot && item.path && window.MeldexFolderListingPrefs?.isHiddenPath?.(item.path)) row.dataset.hiddenFile = 'true';
 
   const isFolder = item.type === 'folder';
   const isDB = item.type === 'database';
@@ -78,36 +80,14 @@
     row.dataset.gbTooltip = lockBadge.title;
     row.appendChild(lockBadge);
   }
-  // ホバーアクションボタン（Notion風: メニュー + 追加）
+  // ホバーアクションボタン（追加）。項目ごとのメニューボタンは撤去した（2026-12-07 利用者指示: 右クリック・長押しで
+  // 同じメニューが開くため不要）。ボタンは行の右端に文字の上へ重ねて出し、行の右側に余白を取らない。
   if (item.type !== 'entity') {
     const hoverBtns = document.createElement('span');
     hoverBtns.className = 'tree-hover-btns';
     hoverBtns.draggable = false;
     hoverBtns.addEventListener('dragstart', (e) => e.preventDefault());
-    // メニューボタン
-    const menuBtn = document.createElement('span');
-    menuBtn.className = 'tree-hover-btn';
-    menuBtn.innerHTML = lucide('list', 14);
-    menuBtn.title = 'メニュー';
-    menuBtn.dataset.gbTooltip = 'この項目のメニューを開きます';
-    // クリック前のホバー中にOS項目を先読みし、開いた時点で揃っている状態にする。
-    menuBtn.addEventListener('pointerenter', () => {
-      if (item.path && typeof prefetchShellVerbs === 'function') prefetchShellVerbs(item.path);
-    });
-    menuBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      // 選択内の「…」は右クリックと同様に複数選択を保ち、一括メニューへ渡す。
-      if (!treeSelection.has(div)) {
-        treeSelection.clear(); treeSelection.add(div); treeSelection.lastClicked = div;
-        document.querySelectorAll('.tree-node-row.active').forEach(node => node.classList.remove('active'));
-        row.classList.add('active');
-      }
-      const r = menuBtn.getBoundingClientRect();
-      const z = parseFloat(document.documentElement.style.zoom) || 1;
-      showTreeContextMenu(r.left / z, r.bottom / z, div, item, label);
-    });
-    hoverBtns.appendChild(menuBtn);
-    // 追加ボタン
+    // 追加ボタン（ロック解除時は _syncOutlinerAddHoverButton が足す）
     if (!itemLocked) {
       hoverBtns.appendChild(_createOutlinerAddHoverButton(div, item));
     }
@@ -238,7 +218,7 @@
               childrenDiv.prepend(previewList);
             };
             const children = pagedChildren?.items || await apiFetch('/browse?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + sortCfg.order + rootParam + sourceParam + detailParam + '&all_files=true&form_hierarchy=true'
-              + (cloud ? '&tree_preview=true' : ''), cloud ? { foreground: true, onBrowsePreview } : undefined);
+              + (cloud ? '&tree_preview=true' : '') + (window.MeldexFolderListingPrefs?.browseParam?.() || ''), cloud ? { foreground: true, onBrowsePreview } : undefined);
             previewList?.remove();
             const childList = Array.isArray(children) ? children : (Array.isArray(children?.items) ? children.items : []);
             let visibleChildren = childList.filter(child => !(typeof isOutlinerDeletePendingPath === 'function' && isOutlinerDeletePendingPath(child?.path)));
@@ -1206,7 +1186,7 @@ async function _outlinerLoadPagedFolderChildren(childrenDiv, item, folderNode, r
   if (window.MeldexRuntimeAdapter?.isDropboxMode?.() || !item?.path) return false;
   if (globalThis.localStorage?.getItem?.('tree-layout') === 'grid') return false;
   const base = '/browse-page?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + order
-    + (rootPath ? '&root=' + encodeURIComponent(rootPath) : '') + '&all_files=true';
+    + (rootPath ? '&root=' + encodeURIComponent(rootPath) : '') + '&all_files=true' + (window.MeldexFolderListingPrefs?.browseParam?.() || '');
   const isCurrent = () => childrenDiv.isConnected;
   let probe;
   try { probe = await _outlinerFetchChildrenPage(base + '&limit=1&at=0&form_hierarchy=true' + (options.detail ? '&detail=true' : ''), isCurrent); } catch { return false; }
@@ -1419,7 +1399,8 @@ function _scheduleOutlinerChildWarmup(container, items, rootPath) {
       const detail = !serverSorts.has(sortCfg.sort) && sortCfg.sort !== 'manual' ? '&detail=true' : '';
       path = '/browse?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + sortCfg.order
         + (rootPath ? '&root=' + encodeURIComponent(rootPath) : '')
-        + (item.sourceId ? '&sourceId=' + encodeURIComponent(item.sourceId) : '') + detail + '&all_files=true&form_hierarchy=true';
+        + (item.sourceId ? '&sourceId=' + encodeURIComponent(item.sourceId) : '') + detail + '&all_files=true&form_hierarchy=true'
+        + (window.MeldexFolderListingPrefs?.browseParam?.() || '');
     }
     if (_outlinerWarmKeys.has(path)) continue;
     _outlinerWarmKeys.add(path);
@@ -1451,7 +1432,8 @@ async function _outlinerWarmTargetIsLarge(browsePath) {
     const query = new URLSearchParams(browsePath.slice(browsePath.indexOf('?') + 1));
     const probe = await apiFetch('/browse-page?path=' + encodeURIComponent(query.get('path') || '')
       + (query.get('root') ? '&root=' + encodeURIComponent(query.get('root')) : '')
-      + '&sort=' + (query.get('sort') || 'name') + '&order=' + (query.get('order') || 'asc') + '&limit=1&at=0&all_files=true',
+      + '&sort=' + (query.get('sort') || 'name') + '&order=' + (query.get('order') || 'asc') + '&limit=1&at=0&all_files=true'
+      + (query.get('show_hidden') ? '&show_hidden=true' : ''),
     { background: true, silentError: true });
     return probe?.pending === true || Number(probe?.total) > _outlinerPagedChildrenThreshold;
   } catch (_) { return false; }

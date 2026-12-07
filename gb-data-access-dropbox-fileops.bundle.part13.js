@@ -1,3 +1,6 @@
+      await Promise.all(Array.from({ length: Math.min(6, collected.items.length) }, docWorker));
+      for (const item of collected.image_copies) {
+        await _claimPublishedCloudImageCopy(provider, item);
       }
       return { ok: true, claimed: collected.items.length + collected.image_copies.length };
     }

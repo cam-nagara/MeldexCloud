@@ -1171,11 +1171,11 @@
     button.setAttribute('aria-expanded', String(open));
     button.setAttribute('aria-controls', 'rp-chat');
     dockBar.appendChild(button);
-    if (window.MeldexAutoPanel?.available()) {
-      const auto = _railButton('gb-dock-icon', 'clock', 'オートを開く', () => window.MeldexAutoPanel.open());
+    if (window.MeldexAutoLauncher?.available()) {
+      // 2026-12-07: 本体内のフロートパネルは撤去。押すとオートの単独アプリを起動する。
+      const auto = _railButton('gb-dock-icon gb-dock-rail-auto', window.MeldexAutoLauncher.icon || 'clapperboard', 'オートアプリを開く', () => window.MeldexAutoLauncher.open());
       auto.dataset.e2eId = 'fixed-right-rail-auto';
       auto.dataset.tabType = 'auto';
-      auto.setAttribute('aria-controls', 'gb-auto-panel');
       dockBar.appendChild(auto);
     }
     const annotate = _railButton('gb-dock-icon gb-dock-rail-annotate', 'pencil', 'アノテートツール', () => toggleAnnotationToolbar());

@@ -465,6 +465,8 @@ function createTreeNodeFromBrowse(item, rootPath) {
   const itemLocked = item.path && isItemLocked(item.path);
   row.draggable = !itemLocked && !item._isRoot;
   row.tabIndex = -1;
+  // 「隠しファイルを表示」で出した隠し項目は薄く表示する（2026-12-07）
+  if (!item._isRoot && item.path && window.MeldexFolderListingPrefs?.isHiddenPath?.(item.path)) row.dataset.hiddenFile = 'true';
 
   const isFolder = item.type === 'folder';
   const isDB = item.type === 'database';
@@ -543,36 +545,14 @@ function createTreeNodeFromBrowse(item, rootPath) {
     row.dataset.gbTooltip = lockBadge.title;
     row.appendChild(lockBadge);
   }
-  // ホバーアクションボタン（Notion風: メニュー + 追加）
+  // ホバーアクションボタン（追加）。項目ごとのメニューボタンは撤去した（2026-12-07 利用者指示: 右クリック・長押しで
+  // 同じメニューが開くため不要）。ボタンは行の右端に文字の上へ重ねて出し、行の右側に余白を取らない。
   if (item.type !== 'entity') {
     const hoverBtns = document.createElement('span');
     hoverBtns.className = 'tree-hover-btns';
     hoverBtns.draggable = false;
     hoverBtns.addEventListener('dragstart', (e) => e.preventDefault());
-    // メニューボタン
-    const menuBtn = document.createElement('span');
-    menuBtn.className = 'tree-hover-btn';
-    menuBtn.innerHTML = lucide('list', 14);
-    menuBtn.title = 'メニュー';
-    menuBtn.dataset.gbTooltip = 'この項目のメニューを開きます';
-    // クリック前のホバー中にOS項目を先読みし、開いた時点で揃っている状態にする。
-    menuBtn.addEventListener('pointerenter', () => {
-      if (item.path && typeof prefetchShellVerbs === 'function') prefetchShellVerbs(item.path);
-    });
-    menuBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      // 選択内の「…」は右クリックと同様に複数選択を保ち、一括メニューへ渡す。
-      if (!treeSelection.has(div)) {
-        treeSelection.clear(); treeSelection.add(div); treeSelection.lastClicked = div;
-        document.querySelectorAll('.tree-node-row.active').forEach(node => node.classList.remove('active'));
-        row.classList.add('active');
-      }
-      const r = menuBtn.getBoundingClientRect();
-      const z = parseFloat(document.documentElement.style.zoom) || 1;
-      showTreeContextMenu(r.left / z, r.bottom / z, div, item, label);
-    });
-    hoverBtns.appendChild(menuBtn);
-    // 追加ボタン
+    // 追加ボタン（ロック解除時は _syncOutlinerAddHoverButton が足す）
     if (!itemLocked) {
       hoverBtns.appendChild(_createOutlinerAddHoverButton(div, item));
     }
@@ -703,7 +683,7 @@ function createTreeNodeFromBrowse(item, rootPath) {
               childrenDiv.prepend(previewList);
             };
             const children = pagedChildren?.items || await apiFetch('/browse?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + sortCfg.order + rootParam + sourceParam + detailParam + '&all_files=true&form_hierarchy=true'
-              + (cloud ? '&tree_preview=true' : ''), cloud ? { foreground: true, onBrowsePreview } : undefined);
+              + (cloud ? '&tree_preview=true' : '') + (window.MeldexFolderListingPrefs?.browseParam?.() || ''), cloud ? { foreground: true, onBrowsePreview } : undefined);
             previewList?.remove();
             const childList = Array.isArray(children) ? children : (Array.isArray(children?.items) ? children.items : []);
             let visibleChildren = childList.filter(child => !(typeof isOutlinerDeletePendingPath === 'function' && isOutlinerDeletePendingPath(child?.path)));
@@ -898,3 +878,23 @@ function createTreeNodeFromBrowse(item, rootPath) {
     }
     // 複数選択中にドラッグ開始: 選択に含まれていなければ単一選択に切り替え
     if (!treeSelection.has(div)) {
+      treeSelection.clear();
+      treeSelection.add(div);
+      treeSelection.lastClicked = div;
+    }
+    draggedNode = div;
+    // 仮想化コンテナのスクロール自動アンマウントから、ドラッグ中の元行を除外する
+    if (item.path) window.GBOutlinerVirtualRender?.setDragExempt(item.path);
+    // DOM順でソート（上から下の順序を維持）
+    const selectedNodes = [...treeSelection.items].sort((a, b) => {
+      const position = a.compareDocumentPosition(b);
+      if (position & Node.DOCUMENT_POSITION_DISCONNECTED) return 0;
+      return position & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : position & Node.DOCUMENT_POSITION_PRECEDING ? 1 : 0;
+    });
+    // 開始行の祖先フォルダが古い選択に残っていても、画像等の子行を
+    // ドラッグした操作で親フォルダごと昇格させない。その後、通常の
+    // 親子de-dupを行い、同じ選択を2回移動しない。
+    draggedNodes = _treeWithoutSelectedDescendants(selectedNodes, node => node._nodeData?.path, item.path);
+    draggedNodes.forEach(n => n.querySelector('.tree-node-row')?.classList.add('dragging'));
+    const payload = _treeDragPayload(item, draggedNodes);
+    e.dataTransfer.effectAllowed = 'copyMove';

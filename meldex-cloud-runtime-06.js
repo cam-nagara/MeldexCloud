@@ -14179,7 +14179,7 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
     { type: 'history',     label: 'ヒストリー',       icon: 'history',           section: 'record' },
     { type: 'version',     label: 'バージョン管理',   icon: 'gitBranch',         section: 'record', separatorAfter: true },
     { type: 'chat',        label: 'チャット',         icon: 'messagesSquare',    section: 'bottom' },
-    { type: 'auto',        label: 'オート',           icon: 'clock',             section: 'bottom', external: true },
+    { type: 'auto',        label: 'オート',           icon: 'clapperboard',      section: 'bottom', external: true },
     { type: 'annotate-tool', label: 'アノテートツール', icon: 'pencil', section: 'bottom', external: true },
   ]);
   const RETIRED_TYPES = Object.freeze(['timer']);
@@ -20761,11 +20761,11 @@ const GBLayout = (() => {
     button.setAttribute('aria-expanded', String(open));
     button.setAttribute('aria-controls', 'rp-chat');
     dockBar.appendChild(button);
-    if (window.MeldexAutoPanel?.available()) {
-      const auto = _railButton('gb-dock-icon', 'clock', 'オートを開く', () => window.MeldexAutoPanel.open());
+    if (window.MeldexAutoLauncher?.available()) {
+      // 2026-12-07: 本体内のフロートパネルは撤去。押すとオートの単独アプリを起動する。
+      const auto = _railButton('gb-dock-icon gb-dock-rail-auto', window.MeldexAutoLauncher.icon || 'clapperboard', 'オートアプリを開く', () => window.MeldexAutoLauncher.open());
       auto.dataset.e2eId = 'fixed-right-rail-auto';
       auto.dataset.tabType = 'auto';
-      auto.setAttribute('aria-controls', 'gb-auto-panel');
       dockBar.appendChild(auto);
     }
     const annotate = _railButton('gb-dock-icon gb-dock-rail-annotate', 'pencil', 'アノテートツール', () => toggleAnnotationToolbar());
@@ -251453,7 +251453,7 @@ async function openFileChat(targetPath) {
       if (data.messages?.length > 0) {
         if (!restoreStillCurrent()) return false;
         _chatState.messages = _ensureChatMessageIds(data.messages);
-        _chatState.sessionId = _chatFilenameFromPath(item.path).replace(/\.md$/i, '');
+        _chatState.sessionId = _chatFilenameFromPath(item.path).replace(/\.(?:mel-chat|md)$/i, '');
         _chatState.historySourceFolder = window.GBChatStorageContext.peekHistory()?.sourceFolder || '';
         _chatState.targetPath = targetPath;
         _chatState.lastImplicitTargetPath = '';
@@ -252370,7 +252370,7 @@ async function renderChatHistory(options = {}) {
   try {
     const history = window.MeldexChatManagementSheet;
     const allItems = await history.load(!options.localOnly);
-    const items = allItems.filter(row => history.matches(row) && !_chatHistoryDeleting.has(String(row.path))).slice(0,50).map(row=>({...row,name:row.name || row.sessionId || String(row.path).split(/[\\/]/).pop()?.replace(/\.md$/i,'')}));
+    const items = allItems.filter(row => history.matches(row) && !_chatHistoryDeleting.has(String(row.path))).slice(0,50).map(row=>({...row,name:row.name || row.sessionId || String(row.path).split(/[\\/]/).pop()?.replace(/\.(?:mel-chat|md)$/i,'')}));
     if (!items || items.length === 0) {
       listEl.innerHTML = '<div style="padding:8px;color:var(--fg2);font-size:11px;text-align:center;">履歴がありません</div>';
       return;
@@ -264496,7 +264496,8 @@ const FOLDER_SMALL_LISTING_SNAPSHOT_LIMIT = 8;
 
 function _folderSmallListingKey(path) {
   const vault = typeof state !== 'undefined' ? String(state.vaultPath || '') : '';
-  return vault + '\n' + String(path || '');
+  // 隠しファイルの表示（表示設定）ごとに別の写しにする（2026-12-07）
+  return vault + '\n' + String(path || '') + (window.MeldexFolderListingPrefs?.browseParam?.() || '');
 }
 
 function _folderSmallListingIdentity(probe) {
@@ -264535,8 +264536,8 @@ function _folderRememberSmallListing(path, probe, items) {
 async function _folderRevalidateSmallListing(path, probe, snapshotItems, isCurrent, listingStartedAt) {
   let fresh;
   try {
-    fresh = await apiFetch('/browse?path=' + encodeURIComponent(path) + '&detail=true&all_files=true&form_hierarchy=true',
-      { silentError: true });
+    fresh = await apiFetch('/browse?path=' + encodeURIComponent(path) + '&detail=true&all_files=true&form_hierarchy=true'
+      + (window.MeldexFolderListingPrefs?.browseParam?.() || ''), { silentError: true });
   } catch {
     _folderSmallListingSnapshots.delete(_folderSmallListingKey(path));
     return false;
@@ -264566,7 +264567,7 @@ async function _folderRevalidateSmallListing(path, probe, snapshotItems, isCurre
 async function _folderFetchBrowseItems(path, options = {}) {
   const requestOptions = options.forceRefresh ? { skipBrowseCache: true, cache: 'reload' } : undefined;
   const browse = (folderPath, opts = requestOptions) => apiFetch('/browse?path=' + encodeURIComponent(folderPath)
-    + '&detail=true&all_files=true&form_hierarchy=true', opts);
+    + '&detail=true&all_files=true&form_hierarchy=true' + (window.MeldexFolderListingPrefs?.browseParam?.() || ''), opts);
   const reused = options.initialItems || options.forceRefresh || isFolderSubfolderContentsEnabled() ? null : _folderReuseSmallListing(path, options.listingProbe);
   const direct = options.initialItems ?? reused ?? await browse(path, options.onBrowsePreview && !isFolderSubfolderContentsEnabled()
     ? { ...requestOptions, onBrowsePreview: options.onBrowsePreview } : requestOptions);
@@ -264921,7 +264922,8 @@ async function openFolder(label, path, opts) {
         ? openOpts.items.slice()
         : (typeof _folderFetchBrowseItems === 'function'
           ? await _folderFetchBrowseItems(path, { isCurrent: () => !isStaleFolderLoad(), forceRefresh: openOpts.forceRefresh, onBrowsePreview, initialItems, listingProbe })
-          : await apiFetch('/browse?path=' + encodeURIComponent(path) + '&detail=true&all_files=true&form_hierarchy=true'));
+          : await apiFetch('/browse?path=' + encodeURIComponent(path) + '&detail=true&all_files=true&form_hierarchy=true'
+            + (window.MeldexFolderListingPrefs?.browseParam?.() || '')));
     } finally {
       listingPending = false;
     }
@@ -265543,6 +265545,8 @@ function _folderCreateItemCard(item, idx, context) {
     el.dataset.itemType = item.type || '';
     el.dataset.itemName = item.name || '';
     if (item.path) el.dataset.path = item.path;
+    // 「隠しファイルを表示」で出した隠し項目は薄く表示する（2026-12-07）
+    if (item.path && window.MeldexFolderListingPrefs?.isHiddenPath?.(item.path)) el.dataset.hiddenFile = 'true';
     if (typeof _folderPasteMovePending === 'function' && _folderPasteMovePending(item.path)) {
       el.inert = true;
       el.setAttribute('aria-busy', 'true');
@@ -269450,6 +269454,41 @@ function _fdCheckboxRow(label, checked, onChange, options = {}) {
   return row;
 }
 
+// フォルダツリー・フォルダパネル共通の一覧の表示設定（2026-12-07 利用者要望）。値は端末内の全体の値で、
+// どちらのポップアップで変えても両方に効く（gb-folder-display-settings.js の MeldexFolderListingPrefs）。
+async function _folderApplyHiddenFilesSetting(shown) {
+  const prefs = window.MeldexFolderListingPrefs;
+  if (!prefs) return;
+  prefs.setHiddenFilesShown(shown);
+  // 一覧に出す項目が変わるので、フォルダツリーと表示中のフォルダを読み直す（展開・選択は各読み直しが保つ）。
+  const jobs = [];
+  if (typeof refreshOutliner === 'function') jobs.push(refreshOutliner({ force: true, reason: 'tree-hidden-files' }));
+  if (typeof _folderPath !== 'undefined' && _folderPath && typeof _folderRefreshCurrentFolder === 'function') {
+    jobs.push(_folderRefreshCurrentFolder());
+  }
+  if (typeof _folderNotifyFoldersChanged === 'function') _folderNotifyFoldersChanged();
+  const results = await Promise.allSettled(jobs);
+  const failed = results.some(result => result.status === 'rejected'
+    || (Array.isArray(result.value) && result.value.some(item => item?.status === 'rejected')));
+  if (failed && typeof showStatus === 'function') {
+    showStatus('隠しファイルの表示を切り替えましたが、一覧の一部を更新できませんでした。再読み込みしてください', true);
+  }
+}
+
+function _fdAppendListingPrefRows(menu, runOnSurface, ids) {
+  const prefs = window.MeldexFolderListingPrefs;
+  if (!prefs) return;
+  // 同期状態の印はデスクトップ版の Dropbox 同期フォルダだけに出るので、Cloud版では項目を出さない。
+  if (prefs.syncMarksAvailable()) {
+    menu.appendChild(_fdCheckboxRow('Dropboxの同期状態マーク', prefs.syncMarksVisible(), (enabled) => {
+      prefs.setSyncMarksVisible(enabled);
+    }, { dataset: { e2eId: ids.syncMarks.e2eId, gbTooltip: 'ファイル名の前の同期状態の印を表示します' } }));
+  }
+  menu.appendChild(_fdCheckboxRow('隠しファイルを表示', prefs.hiddenFilesShown(), (enabled) => runOnSurface(() => {
+    _folderApplyHiddenFilesSetting(enabled).catch(error => console.warn('[folder] 隠しファイルの表示の切り替えに失敗', error));
+  }), { dataset: { e2eId: ids.hiddenFiles.e2eId, gbTooltip: '名前が「_」で始まる管理用の項目も薄く表示します' } }));
+}
+
 function _fdSetArrayFilter(cfg, key, value, enabled) {
   const set = new Set((typeof _folderFilterArray === 'function' ? _folderFilterArray(cfg[key]) : []).map(v => String(v)));
   if (enabled) set.add(String(value));
@@ -269628,6 +269667,10 @@ function showFolderDisplaySettings(options) {
     menu.appendChild(_fdCheckboxRow('選択対象をメインパネルに表示', showsMain, (enabled) => {
       window.GBOutlinerActivation?.setSelectionShowsInMain?.(enabled);
     }, { dataset: { e2eId: 'tree-display-select-shows-main-toggle' } }));
+    _fdAppendListingPrefRows(menu, fn => fn(), {
+      syncMarks: { e2eId: 'tree-display-dropbox-sync-marks-toggle' },
+      hiddenFiles: { e2eId: 'tree-display-hidden-files-toggle' },
+    });
 
     document.body.appendChild(menu);
     if (btn?.getBoundingClientRect && typeof positionPopup === 'function') {
@@ -269816,6 +269859,10 @@ function showFolderDisplaySettings(options) {
       setFolderSelectionShowsInSubpanel(enabled);
     }, { dataset: { e2eId: 'folder-display-select-shows-subpanel-toggle' } }));
   }
+  _fdAppendListingPrefRows(menu, onMenuSurface, {
+    syncMarks: { e2eId: 'folder-display-dropbox-sync-marks-toggle' },
+    hiddenFiles: { e2eId: 'folder-display-hidden-files-toggle' },
+  });
 
   const filterStartIndex = menu.childNodes.length;
   _fdSep(menu);
@@ -272051,6 +272098,48 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     }
   }
   global.MeldexFolderDisplaySettings.preserve = preserve;
+
+  // ---- フォルダツリー・フォルダパネル共通の一覧の表示設定（2026-12-07 利用者要望） ----
+  // 表示設定ポップアップ（ツリー／パネル）の「Dropboxの同期状態マーク」「隠しファイルを表示」。
+  // 「サブフォルダの内容を表示」と同じく、この端末の全体の値（localStorage）で、フォルダごとにはしない。
+  const SYNC_MARKS_KEY = 'gb:folder-dropbox-sync-marks';   // '0' で隠す。初期値は表示
+  const HIDDEN_FILES_KEY = 'gb:folder-show-hidden-files';  // '1' で表示。初期値は隠す
+  const SYNC_MARKS_HIDDEN_CLASS = 'gb-hide-dropbox-sync-marks';
+  function syncMarksVisible() {
+    try { return localStorage.getItem(SYNC_MARKS_KEY) !== '0'; } catch { return true; }
+  }
+  // 印の有無は文書全体の印（class）だけで切り替え、一覧を読み直さない。
+  function applySyncMarksVisibility() {
+    try { document.documentElement.classList.toggle(SYNC_MARKS_HIDDEN_CLASS, !syncMarksVisible()); } catch {}
+  }
+  function setSyncMarksVisible(visible) {
+    try { localStorage.setItem(SYNC_MARKS_KEY, visible ? '1' : '0'); } catch {}
+    applySyncMarksVisibility();
+  }
+  // 同期状態の印はデスクトップ版の Dropbox 同期フォルダだけに出る（Cloud版の一覧には無い）。
+  function syncMarksAvailable() {
+    return global.MeldexRuntimeAdapter?.isBrowserDataMode?.() !== true;
+  }
+  function hiddenFilesShown() {
+    try { return localStorage.getItem(HIDDEN_FILES_KEY) === '1'; } catch { return false; }
+  }
+  function setHiddenFilesShown(shown) {
+    try { localStorage.setItem(HIDDEN_FILES_KEY, shown ? '1' : '0'); } catch {}
+  }
+  // 隠し項目は、既存の一覧の判定と同じく名前が「.」「_」で始まるもの（「.」で始まるものは保護対象のため、
+  // 表示をオンにしても一覧には出ない。実際に出るのは「_」で始まる管理用の項目）。
+  function isHiddenPath(path) {
+    const name = String(path || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
+    return name.startsWith('.') || name.startsWith('_');
+  }
+  // フォルダツリー・フォルダパネルの一覧の要求（/browse・/browse-page）に付ける。オフの時は何も付けない（要求の形を変えない）。
+  function browseParam() { return hiddenFilesShown() ? '&show_hidden=true' : ''; }
+  applySyncMarksVisibility();
+  global.MeldexFolderListingPrefs = {
+    SYNC_MARKS_KEY, HIDDEN_FILES_KEY, SYNC_MARKS_HIDDEN_CLASS,
+    syncMarksVisible, setSyncMarksVisible, syncMarksAvailable, applySyncMarksVisibility,
+    hiddenFilesShown, setHiddenFilesShown, isHiddenPath, browseParam,
+  };
   const UNSUPPORTED = new Set(['database', 'settings-db', 'calendar-db', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph',
     'board', 'calendar', 'scenario', 'scriptnote', 'timer', 'form-app', 'map', 'chat']);
   const extensions = global.__MeldexPwaDataAccessExtensions;
@@ -272241,11 +272330,14 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
 
   // ---- 取り寄せ ------------------------------------------------------------------------------------
 
+  // 隠しファイルの表示（表示設定）も一覧の条件に含める（2026-12-07）
+  function hiddenParam() { return (global.MeldexFolderListingPrefs?.browseParam?.() || ''); }
   function queryOf(st) {
     return 'path=' + encodeURIComponent(st.path)
       + '&sort=' + st.sort + '&order=' + st.order
       + (st.q ? '&q=' + encodeURIComponent(st.q) : '')
-      + (st.kinds ? '&kinds=' + encodeURIComponent(st.kinds) : '');
+      + (st.kinds ? '&kinds=' + encodeURIComponent(st.kinds) : '')
+      + hiddenParam();
   }
 
   function snapshotKey(path, queryKey) { return String(path || '') + '\n' + String(queryKey || ''); }
@@ -272316,7 +272408,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       // /browse を直列に待たない（サーバーは件数を数えてから詳細を作るので、大きなフォルダの負担は変わらない）。
       const smallDetail = typeof context.onSmallFolder === 'function' && threshold > 0 && context.wantSmallFolderItems === true
         ? '&small_folder_limit=' + Math.min(3000, Math.trunc(threshold)) + '&small_folder_detail=true' : '';
-      const probePath = '/browse-page?path=' + encodeURIComponent(path) + '&limit=1&at=0&all_files=true' + smallDetail;
+      const probePath = '/browse-page?path=' + encodeURIComponent(path) + '&limit=1&at=0&all_files=true' + smallDetail + hiddenParam();
       // 件数判定だけの最初の要求では本文・フォーム階層を作らない。大きなフォルダでは
       // この結果を使ってすぐページ取得へ進み、小さなフォルダは従来の /browse 経路へ
       // 戻る。認証・一覧順序は既存の入口で維持する。
@@ -272638,7 +272730,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     const key = st.queryKey;
     st.folderCount = -1;
     listingReady(st)
-      .then(ready => (ready ? apiPost('/browse-paths', { path: st.path, sort: st.sort, order: st.order, q: st.q, kinds: 'folder', start: 0, end: 0 }, { silentError: true }) : null))
+      .then(ready => (ready ? apiPost('/browse-paths', { path: st.path, sort: st.sort, order: st.order, q: st.q, kinds: 'folder', start: 0, end: 0, show_hidden: !!hiddenParam() }, { silentError: true }) : null))
       .then(result => {
         if (!result) { if (live(st) && st.queryKey === key) st.folderCount = null; return; }
         if (!live(st) || st.queryKey !== key) return;
@@ -272943,7 +273035,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     const anchorIndex = st.m && !options.resetScrollTop ? firstVisibleIndex(st) : -1;
 
     const query = readQuery();
-    const queryKey = [query.sort, query.order, query.q, query.kinds].join('\n');
+    const queryKey = [query.sort, query.order, query.q, query.kinds, hiddenParam()].join('\n');
     const queryChanged = queryKey !== st.queryKey;
     if (queryChanged) {
       Object.assign(st, query);
@@ -273866,7 +273958,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       for (let from = start; from < end; from += PATHS_CHUNK) {
         const to = Math.min(end, from + PATHS_CHUNK);
         const started = now();
-        const result = await apiPost('/browse-paths', { path: st.path, sort: st.sort, order: st.order, q: st.q, kinds: st.kinds, start: from, end: to }, { silentError: true });
+        const result = await apiPost('/browse-paths', { path: st.path, sort: st.sort, order: st.order, q: st.q, kinds: st.kinds, start: from, end: to, show_hidden: !!hiddenParam() }, { silentError: true });
         noteRequest(started);
         if (!live(st) || st.queryKey !== key) return false;
         const paths = Array.isArray(result?.paths) ? result.paths : [];
@@ -274278,9 +274370,25 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     return node;
   }
 
+  // 見本に生の内部記法（埋め込み画像のURL、<!-- meldex-... --> の注記、[!noto:...] のアイコン指定等）を出さない。
+  function plainText(value) {
+    return String(value)
+      .replace(/<!--\s*meldex-llm-context:start[\s\S]*?(?:meldex-llm-context:end\s*-->|$)/gi, ' ')
+      .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+      .replace(/!\[\[[^\]]*\]\]/g, ' ')
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+      .replace(/\[\[([^\]|]*)\|([^\]]*)\]\]/g, '$2')
+      .replace(/\[\[([^\]]*)\]\]/g, '$1')
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[![^\]]*\][+-]?/g, ' ')
+      .replace(/\[(?:img|image|video|file)\]\s*\S*/gi, ' ')
+      .replace(/https?:\/\/\S+|\/api\/\S+/g, ' ')
+      .replace(/<\/?[a-z][^>]*>/gi, ' ');
+  }
+
   function excerpt(value) {
     if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-      return String(value).trim().replace(/\s+/g, ' ').slice(0, 100);
+      return plainText(value).trim().replace(/\s+/g, ' ').slice(0, 100);
     }
     if (Array.isArray(value)) return value.slice(0, 4).map(excerpt).filter(Boolean).join('、');
     if (value && typeof value === 'object' && 'value' in value) return excerpt(value.value);
@@ -274292,8 +274400,9 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   }
 
   function bodyLines(raw) {
-    return raw.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '')
-      .slice(0, 12000).split(/\r?\n/).map(line => line.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+)/, ''))
+    const body = raw.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').slice(0, 12000);
+    // 複数行にわたる注記（AIへの文脈など）は行に分ける前に除く。
+    return body.replace(/<!--[\s\S]*?(?:-->|$)/g, '\n').split(/\r?\n/).map(line => line.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+)/, ''))
       .map(excerpt).filter(Boolean).slice(0, 6);
   }
 
@@ -274665,12 +274774,52 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
 
   function invalidateAndBump(paths, renamed) {
     invalidate(paths, renamed);
+    // 実際の見た目の縮小画像も同じ知らせで捨てる・付け替える（描き直しより先に）
+    try { window.MeldexDocumentSnapshots?.invalidate?.(paths, renamed); } catch {}
+  }
+
+  function badgeFor(thumb, item) {
+    if (thumb.querySelector(':scope > .fv-document-format')) return;
+    const badge = element('span', 'fv-document-format');
+    badge.setAttribute('aria-hidden', 'true');
+    const type = documentType(item);
+    badge.innerHTML = lucide(type === 'timer' ? 'timer' : _outlinerIconName(type, item.path, false), 16);
+    thumb.append(badge);
+  }
+
+  // 実際に開いた時の見た目の縮小画像（MeldexDocumentSnapshots が撮ったもの）を見本の代わりに出す。
+  function drawShot(thumb, item, icon, shot) {
+    if (!shot?.url || !thumb.isConnected) return;
+    const current = thumb.querySelector(':scope > .fv-document-shot-frame > img');
+    if (current?.getAttribute('src') === shot.url) return;
+    thumb.querySelectorAll(':scope > .fv-document-preview').forEach(node => node.remove());
+    const frame = element('div', 'fv-document-preview fv-document-shot-frame');
+    frame.setAttribute('aria-hidden', 'true');
+    const img = element('img', 'fv-document-shot');
+    img.alt = '';
+    img.decoding = 'async';
+    img.draggable = false;
+    img.src = shot.url;
+    frame.append(img);
+    thumb.prepend(frame);
+    badgeFor(thumb, item);
+    icon.hidden = true;
   }
 
   function request(thumb, item, icon) {
     queue ||= window.GBOutlinerThumbnails?.createRequestQueue?.(4);
+    const shots = window.MeldexDocumentSnapshots;
+    if (shots) {
+      shots.watch?.(item.path, thumb, shot => drawShot(thumb, item, icon, shot));
+      const shot = shots.peek?.(item);
+      if (shot) {
+        try { drawShot(thumb, item, icon, shot); } catch {}
+        return;
+      }
+    }
     const draw = source => {
       if (!source || !thumb.isConnected) return;
+      if (thumb.querySelector(':scope > .fv-document-shot-frame')) return;
       const raw = typeof source.content === 'string' ? source.content : '';
       if (raw.length > maxBytes) return;
       const preview = element('div', 'fv-document-preview');
@@ -274680,22 +274829,23 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
       fill(preview, item, raw, source, doc);
       const name = element('strong', 'fv-document-title', excerpt(item.name));
       preview.prepend(name);
-      const badge = element('span', 'fv-document-format');
-      badge.setAttribute('aria-hidden', 'true');
-      const type = documentType(item);
-      badge.innerHTML = lucide(type === 'timer' ? 'timer' : _outlinerIconName(type, item.path, false), 16);
       thumb.prepend(preview);
-      thumb.append(badge);
+      badgeFor(thumb, item);
       icon.hidden = true;
+      // 開いたことのないノートは、見えている間に本文から画面外で組んだ縮小画像へ差し替える。
+      shots?.requestOffscreen?.(item, source, thumb);
     };
     // 覚えている見本は、順番待ちも通信もせずにその場で描く（描き直しでカードがちらつかない）。
     const { hit } = cachedSource(item);
     if (hit) {
       try { draw(hit.source); } catch {}
+      if (shots?.lookup) void shots.lookup(item).then(shot => drawShot(thumb, item, icon, shot)).catch(() => {});
       return;
     }
     const load = async () => {
       if (!thumb.isConnected) return;
+      const shot = shots?.lookup ? await shots.lookup(item).catch(() => null) : null;
+      if (shot) { drawShot(thumb, item, icon, shot); return; }
       draw(await readCached(item));
     };
     const pending = queue ? queue.request(thumb, load) : load();
@@ -274716,6 +274866,797 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     supports, request, invalidate: invalidateAndBump,
     clear,
     _cacheSize: () => sourceCache.size,
+    _plainText: value => excerpt(value),
+    _bodyLines: raw => bodyLines(raw),
+  };
+})();
+/* Screenshot thumbnails for Meldex documents in the folder panel.
+ *
+ * いつ撮る: ボード・ノート・シナリオ・シート・マップ・フォームをパネルで開いて表示が落ち着いた時
+ *   （操作・スクロールが2.5秒止まり、ウィンドウが表示中で、ブラウザの手すき時間に、同時1件）。
+ *   保存などの書き込みの知らせが来たら、そのファイルを表示中なら撮り直す。
+ *   開いたことのないノートは、フォルダパネルのカードが見えている時だけ、読み込み済みの本文を
+ *   画面外で組んで撮る（同じ条件・同時1件）。
+ * どう撮る: 表示中の本文要素を複製し、画面の CSS とともに SVG foreignObject に入れてブラウザ自身の
+ *   描画で縮小画像にする（外部ライブラリなし。描画は画面と同じエンジン）。
+ * どこに保存: ブラウザ内（デスクトップ版は WebView2 のアプリデータ、Cloud 版はブラウザ）の IndexedDB。
+ *   利用者のフォルダには何も書かない。
+ * いつ作り直す: ファイルの更新日時が撮影時刻より新しい、または一度確認した版（rev・更新日時・大きさ）と
+ *   違う時は使わずに、通常の見本へ戻す。書き込みの知らせで捨て、名前変更・移動では付け替える。
+ */
+(function () {
+  'use strict';
+
+  const DB_NAME = 'meldex-doc-snapshot-v1';
+  const STORE = 'shots';
+  const IDB_LIMIT = 600;
+  const MEM_LIMIT = 240;
+  // 更新日時（保存先の時計）と撮影時刻（この端末の時計）のずれの許容。
+  const SKEW_MS = 10000;
+  const QUIET_MS = 2500;
+  const STABLE_MS = 1500;
+  const SCAN_INTERVAL_MS = 4000;
+  // 1回の撮影がこれより長くかかったファイルは、このセッションでは撮り直さない。
+  const HEAVY_MS = 2500;
+  const MAX_NODES = 12000;
+  const MAX_INLINE_IMAGES = 30;
+  const OUT_MAX = 480;
+  const OFFSCREEN_SIZE = 760;
+
+  const TARGETS = {
+    board: ['[data-bd-role="canvas"]', '#bd-canvas'],
+    page: ['[data-editor-local-id="page-content"]', '#page-content'],
+    entity: ['[data-editor-local-id="page-content"]', '#page-content'],
+    scriptnote: ['.sn2-main', '#scenario-note-surface', '.sn2-scroll'],
+    scenario: ['.sn2-main', '#scenario-note-surface', '.sn2-scroll'],
+    pivot: ['[data-editor-local-id="db-view-container"]', '#db-view-container'],
+    database: ['[data-editor-local-id="db-view-container"]', '#db-view-container'],
+    map: ['.gb-map-viewport'],
+    'form-app': ['.gb-form-app-surface', '.gb-form-app .form-view'],
+    csv: ['#csv-table-container'],
+  };
+  // 撮影に写さない編集用の部品（選択枠・つまみ・ツールバー・アノテートの層など）。
+  const STRIP = [
+    'script', 'noscript', 'template', 'link', 'style:not([data-snapshot-keep])',
+    '.ann-note-layer', '[data-annotation-surface]', '[data-bd-role="resize-layer"]', '.bd-empty-guide',
+    '.bd-edge-sensor', '.gb-toolbar', '[role="toolbar"]', '.sn2-row-bulk-bar', '.sn2-handle-zone',
+    '.sn2-handle', '.sn2-add-row', '.sn2-add-col-btn', '.sn2-row-check', '.col-resize-handle',
+    '.gb-tooltip', '.gb-context-menu', '[data-snapshot-exclude]',
+  ].join(',');
+  // 読み込み中・読み込み失敗の表示は撮らない（失敗の画面が見本として残らないように）。
+  const NOT_READY = '[role="alert"], [aria-busy="true"], .db-load-error, .gb-loading, .is-loading, .bd-loading';
+  const BLANK_PIXEL = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+
+  const memory = new Map(); // pathKey -> { url, capturedAt, token, width, height }
+  const watchers = new Map(); // pathKey -> Set<{ el, apply }>
+  const generations = new Map(); // pathKey -> number（書き込みの知らせで進む）
+  const captured = new Set(); // 撮影済みの表示（パネル・タブ・パス・世代）
+  const firstSeen = new Map();
+  const heavy = new Set();
+  const offscreenQueue = [];
+  const offscreenQueued = new Set();
+  let busy = false;
+  let lastInputAt = 0;
+  let scanTimer = 0;
+  let dbPromise = null;
+  let cssCache = { sig: '', text: '' };
+  const stats = { captures: 0, offscreen: 0, skippedBusy: 0, skippedInput: 0, lastMs: 0, failures: 0 };
+
+  function pathKey(value) {
+    return String(value || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+  }
+
+  function versionToken(item) {
+    const rev = String(item?.revision || item?.rev || item?.etag || '');
+    if (rev) return 'rev:' + rev;
+    const hasModSize = item?.modified != null && item?.modified !== '' && item?.size != null && item?.size !== '';
+    return hasModSize ? `mod:${item.modified}|${item.size}` : '';
+  }
+
+  function modifiedMs(item) {
+    const value = item?.modified ?? item?.mtime ?? item?.server_modified;
+    if (value == null || value === '') return NaN;
+    if (typeof value === 'number') return value < 1e12 ? value * 1000 : value;
+    if (/^\d+(?:\.\d+)?$/.test(String(value))) {
+      const num = Number(value);
+      return num < 1e12 ? num * 1000 : num;
+    }
+    return Date.parse(String(value));
+  }
+
+  // 撮影画像がこの版のファイルを写しているか。
+  //  - 一度確認した版（rev・更新日時・大きさ）と同じなら使う。
+  //  - 違う・未確認なら、ファイルの更新日時が撮影時刻より新しくない時だけ使い、その版を記録する
+  //    （一覧が保存前の古い版を返していた時も、保存後の版で確認し直せる）。
+  //  - 更新日時が分からず版だけが違う時は使わない。版の手掛かりが無い（シートのフォルダ等）ものは、
+  //    書き込みの知らせで捨てるまで使う。
+  function judge(entry, item) {
+    if (!entry) return { valid: false };
+    const token = versionToken(item);
+    if (entry.token && token && entry.token === token) return { valid: true };
+    const mod = modifiedMs(item);
+    if (Number.isFinite(mod)) {
+      const valid = entry.capturedAt + SKEW_MS >= mod;
+      return { valid, pin: valid && token ? token : '' };
+    }
+    if (entry.token && token) return { valid: false };
+    return { valid: true, pin: token || '' };
+  }
+
+  // ---- IndexedDB -------------------------------------------------------------------------
+  function openDb() {
+    if (!globalThis.indexedDB) return Promise.resolve(null);
+    if (dbPromise) return dbPromise;
+    const pending = new Promise(resolve => {
+      try {
+        const req = globalThis.indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(STORE)) {
+            const store = db.createObjectStore(STORE, { keyPath: 'key' });
+            store.createIndex('touched', 'touched', { unique: false });
+          }
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          const reset = () => { if (dbPromise === pending) dbPromise = null; };
+          db.onversionchange = () => { reset(); try { db.close(); } catch {} };
+          db.onclose = reset;
+          resolve(db);
+        };
+        req.onerror = () => { if (dbPromise === pending) dbPromise = null; resolve(null); };
+      } catch {
+        resolve(null);
+      }
+    });
+    dbPromise = pending;
+    return pending;
+  }
+
+  async function idb(mode, work) {
+    const db = await openDb();
+    if (!db) return null;
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction(STORE, mode);
+        const store = tx.objectStore(STORE);
+        let result = null;
+        work(store, value => { result = value; });
+        tx.oncomplete = () => resolve(result);
+        tx.onabort = tx.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  const idbGet = key => idb('readonly', (store, done) => {
+    const req = store.get(key);
+    req.onsuccess = () => done(req.result || null);
+  });
+
+  const idbDelete = key => idb('readwrite', store => { store.delete(key); });
+
+  function idbPut(row) {
+    return idb('readwrite', store => {
+      store.put(row);
+      const countReq = store.count();
+      countReq.onsuccess = () => {
+        let excess = countReq.result - IDB_LIMIT;
+        if (excess <= 0) return;
+        const cursorReq = store.index('touched').openKeyCursor();
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result;
+          if (!cursor || excess <= 0) return;
+          if (cursor.primaryKey !== row.key) { store.delete(cursor.primaryKey); excess -= 1; }
+          cursor.continue();
+        };
+      };
+    });
+  }
+
+  const idbPin = (key, token) => idb('readwrite', store => {
+    const req = store.get(key);
+    req.onsuccess = () => {
+      if (!req.result || req.result.token === token) return;
+      store.put({ ...req.result, token, touched: Date.now() });
+    };
+  });
+
+  // ---- メモリ上の画像 ---------------------------------------------------------------------
+  function rememberMemory(key, row) {
+    const old = memory.get(key);
+    if (old?.url && old.blob !== row.blob) { try { URL.revokeObjectURL(old.url); } catch {} }
+    const url = old?.blob === row.blob ? old.url : URL.createObjectURL(row.blob);
+    const entry = { url, blob: row.blob, capturedAt: row.capturedAt, token: row.token || '', width: row.width, height: row.height };
+    memory.delete(key);
+    memory.set(key, entry);
+    while (memory.size > MEM_LIMIT) {
+      const [oldestKey, oldest] = memory.entries().next().value;
+      memory.delete(oldestKey);
+      try { URL.revokeObjectURL(oldest.url); } catch {}
+    }
+    return entry;
+  }
+
+  function forget(key) {
+    const old = memory.get(key);
+    memory.delete(key);
+    if (old?.url) { try { URL.revokeObjectURL(old.url); } catch {} }
+    void idbDelete(key);
+  }
+
+  // 同期判定: 覚えている画像があり、この版で使える時だけ返す（順番待ちせずに描くため）。
+  function peek(item) {
+    const key = pathKey(item?.path);
+    const entry = key && memory.get(key);
+    if (!entry) return null;
+    const verdict = judge(entry, item);
+    if (!verdict.valid) return null;
+    if (verdict.pin) { entry.token = verdict.pin; void idbPin(key, verdict.pin); }
+    return entry;
+  }
+
+  async function lookup(item) {
+    const hit = peek(item);
+    if (hit) return hit;
+    const key = pathKey(item?.path);
+    if (!key) return null;
+    const gen = generations.get(key) || 0;
+    const row = await idbGet(key);
+    if (!row?.blob || (generations.get(key) || 0) !== gen) return null;
+    const verdict = judge(row, item);
+    if (!verdict.valid) {
+      // 古い画像は残さない（同じパスに新しい版が出来ている）。
+      void idbDelete(key);
+      return null;
+    }
+    if (verdict.pin) { row.token = verdict.pin; void idbPin(key, verdict.pin); }
+    return rememberMemory(key, row);
+  }
+
+  async function store(path, blob, info) {
+    const key = pathKey(path);
+    if (!key || !blob) return null;
+    const row = { key, blob, capturedAt: info.capturedAt, token: info.token || '', width: info.width,
+      height: info.height, kind: info.kind || '', touched: Date.now() };
+    await idbPut(row);
+    const entry = rememberMemory(key, row);
+    notify(key, entry);
+    return entry;
+  }
+
+  function watch(path, el, apply) {
+    const key = pathKey(path);
+    if (!key || !el || typeof apply !== 'function') return;
+    let set = watchers.get(key);
+    if (!set) { set = new Set(); watchers.set(key, set); }
+    for (const w of set) if (!w.el.isConnected || w.el === el) set.delete(w);
+    set.add({ el, apply });
+    if (watchers.size > 600) {
+      for (const [k, s] of watchers) {
+        for (const w of s) if (!w.el.isConnected) s.delete(w);
+        if (!s.size) watchers.delete(k);
+      }
+    }
+  }
+
+  function notify(key, entry) {
+    const set = watchers.get(key);
+    if (!set) return;
+    for (const w of [...set]) {
+      if (!w.el.isConnected) { set.delete(w); continue; }
+      try { w.apply(entry); } catch {}
+    }
+    if (!set.size) watchers.delete(key);
+  }
+
+  // ---- 書き込み・名前変更の知らせ -----------------------------------------------------------
+  function bump(key) {
+    generations.set(key, (generations.get(key) || 0) + 1);
+  }
+
+  async function move(fromKey, toKey) {
+    if (!fromKey || !toKey || fromKey === toKey) return;
+    const moved = [];
+    for (const [key, entry] of [...memory]) {
+      if (key === fromKey || key.startsWith(fromKey + '/')) {
+        memory.delete(key);
+        moved.push([key, toKey + key.slice(fromKey.length), entry]);
+      }
+    }
+    for (const [, target, entry] of moved) memory.set(target, entry);
+    await idb('readwrite', store => {
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        const row = cursor.value;
+        if (row.key === fromKey || row.key.startsWith(fromKey + '/')) {
+          store.put({ ...row, key: toKey + row.key.slice(fromKey.length) });
+          cursor.delete();
+        }
+        cursor.continue();
+      };
+    });
+  }
+
+  function onPathsWritten(detail) {
+    const renamed = Array.isArray(detail?.renamed) ? detail.renamed : [];
+    const renamedKeys = new Set();
+    for (const pair of renamed) {
+      const from = pathKey(pair?.from), to = pathKey(pair?.to);
+      if (!from || !to) continue;
+      renamedKeys.add(from); renamedKeys.add(to);
+      void move(from, to);
+    }
+    for (const path of Array.isArray(detail?.paths) ? detail.paths : []) {
+      const key = pathKey(path);
+      if (!key || renamedKeys.has(key)) continue;
+      bump(key);
+      if (memory.has(key)) forget(key); else void idbDelete(key);
+    }
+    scheduleScan(STABLE_MS);
+  }
+
+  // ---- 撮影 --------------------------------------------------------------------------------
+  function xmlEscape(text) {
+    // 文字の置き換え表は共通の MeldexEscape.xml を使う（独自の表を持たない: test_meldex_escape_contract）
+    return MeldexEscape.xml(String(text || ''))
+      // XML で使えない制御文字を落とす
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+  }
+
+  function sheetText(sheet, depth) {
+    let rules;
+    try { rules = sheet.cssRules; } catch { return ''; }
+    if (!rules) return '';
+    let out = '';
+    for (const rule of rules) {
+      if (rule.type === 3 /* IMPORT */) {
+        if (rule.styleSheet && depth < 8) out += sheetText(rule.styleSheet, depth + 1);
+        continue;
+      }
+      if (rule.type === 5 /* FONT_FACE */) continue; // 画像の中では外部フォントを読めない
+      out += rule.cssText + '\n';
+    }
+    return out;
+  }
+
+  function collectCss() {
+    const sheets = [...document.styleSheets];
+    let sig = String(sheets.length);
+    for (const sheet of sheets) {
+      let count = -1;
+      try { count = sheet.cssRules?.length ?? -1; } catch {}
+      sig += '|' + (sheet.href || '') + ':' + count + ':' + (sheet.ownerNode?.textContent?.length || 0) + ':' + (sheet.disabled ? 0 : 1);
+    }
+    if (cssCache.sig === sig) return cssCache.text;
+    const text = sheets.filter(sheet => !sheet.disabled).map(sheet => sheetText(sheet, 0)).join('\n');
+    cssCache = { sig, text };
+    return text;
+  }
+
+  function attrString(el, skipStyle) {
+    let out = '';
+    for (const attr of el?.attributes || []) {
+      if (attr.name === 'xmlns' || (skipStyle && attr.name === 'style') || /^on/i.test(attr.name)) continue;
+      if (!/^[a-zA-Z_:][-a-zA-Z0-9_:.]*$/.test(attr.name)) continue;
+      out += ` ${attr.name}="${xmlEscape(attr.value)}"`;
+    }
+    return out;
+  }
+
+  const FRAME_STYLE = 'display:block!important;position:relative!important;inset:auto!important;'
+    + 'min-width:0!important;min-height:0!important;max-width:none!important;max-height:none!important;'
+    + 'margin:0!important;padding:0!important;border:0!important;overflow:hidden!important;'
+    + 'transform:none!important;flex:none!important;';
+
+  function frameStyle(el, width, height, keepBox) {
+    const base = keepBox
+      ? 'position:relative!important;inset:auto!important;margin:0!important;transform:none!important;'
+        + 'flex:none!important;overflow:hidden!important;min-width:0!important;min-height:0!important;'
+        + 'max-width:none!important;max-height:none!important;'
+      : FRAME_STYLE;
+    el.setAttribute('style', (el.getAttribute('style') || '') + ';' + base
+      + `width:${width}px!important;height:${height}px!important;box-sizing:border-box!important;`);
+  }
+
+  function drawToDataUrl(source, width, height) {
+    const w = Math.max(1, Math.min(320, Math.round(width)));
+    const h = Math.max(1, Math.round(height * (w / Math.max(1, width))));
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    canvas.getContext('2d').drawImage(source, 0, 0, w, h);
+    return canvas.toDataURL('image/png');
+  }
+
+  // 複製に、外から読めない画像・キャンバス・入力値を写し込む（通信はしない。読み込み済みの画素だけ）。
+  function inlineLiveState(original, clone) {
+    const selector = 'img,canvas,input,textarea,select,video,iframe,object,embed';
+    const from = original.querySelectorAll(selector);
+    const to = clone.querySelectorAll(selector);
+    let images = 0;
+    for (let i = 0; i < from.length && i < to.length; i++) {
+      const src = from[i], dst = to[i];
+      const tag = src.tagName;
+      if (tag === 'IMG') {
+        let data = BLANK_PIXEL;
+        if (src.complete && src.naturalWidth > 0 && images < MAX_INLINE_IMAGES && !String(src.currentSrc || src.src).startsWith('data:')) {
+          const r = src.getBoundingClientRect();
+          try { data = drawToDataUrl(src, r.width || src.naturalWidth, r.height || src.naturalHeight); images += 1; } catch {}
+        } else if (String(src.currentSrc || src.src).startsWith('data:')) {
+          data = src.currentSrc || src.src;
+        }
+        dst.setAttribute('src', data);
+        dst.removeAttribute('srcset');
+        dst.removeAttribute('loading');
+      } else if (tag === 'CANVAS' || tag === 'VIDEO') {
+        const r = src.getBoundingClientRect();
+        const img = clone.ownerDocument.createElement('img');
+        for (const attr of dst.attributes) if (attr.name !== 'src') img.setAttribute(attr.name, attr.value);
+        let data = BLANK_PIXEL;
+        if (r.width > 0 && r.height > 0 && images < MAX_INLINE_IMAGES) {
+          try { data = drawToDataUrl(src, r.width, r.height); images += 1; } catch {}
+        }
+        img.setAttribute('src', data);
+        img.style.width = r.width + 'px';
+        img.style.height = r.height + 'px';
+        dst.replaceWith(img);
+      } else if (tag === 'IFRAME' || tag === 'OBJECT' || tag === 'EMBED') {
+        const r = src.getBoundingClientRect();
+        const box = clone.ownerDocument.createElement('div');
+        if (dst.getAttribute('class')) box.setAttribute('class', dst.getAttribute('class'));
+        box.setAttribute('style', `width:${r.width}px;height:${r.height}px;`);
+        dst.replaceWith(box);
+      } else if (tag === 'TEXTAREA') {
+        dst.textContent = src.value;
+      } else if (tag === 'SELECT') {
+        [...dst.options].forEach((option, index) => {
+          if (index === src.selectedIndex) option.setAttribute('selected', ''); else option.removeAttribute('selected');
+        });
+      } else if (tag === 'INPUT') {
+        if (src.type === 'checkbox' || src.type === 'radio') {
+          if (src.checked) dst.setAttribute('checked', ''); else dst.removeAttribute('checked');
+        } else if (src.type !== 'password' && src.type !== 'file') {
+          dst.setAttribute('value', src.value);
+        }
+      }
+    }
+  }
+
+  function backgroundOf(el) {
+    for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+      const color = getComputedStyle(node).backgroundColor;
+      if (color && color !== 'transparent' && color !== 'rgba(0, 0, 0, 0)') return color;
+    }
+    return '';
+  }
+
+  // chain: 外側から内側への入れ物（属性だけ写した複製）、target: 撮る本文の複製。
+  async function renderFrame({ chain, target, width, height, background }) {
+    const scale = Math.min(OUT_MAX / width, OUT_MAX / height, 1);
+    const outW = Math.max(1, Math.round(width * scale));
+    const outH = Math.max(1, Math.round(height * scale));
+    let inner = target;
+    for (let i = chain.length - 1; i >= 0; i--) {
+      chain[i].append(inner);
+      inner = chain[i];
+    }
+    const body = (target.ownerDocument || document).createElement('body');
+    for (const attr of document.body.attributes) {
+      if (attr.name === 'style' || /^on/i.test(attr.name)) continue;
+      try { body.setAttribute(attr.name, attr.value); } catch {}
+    }
+    // 画面幅で切り替わる表示（media query）が実際の画面と同じになるよう、文書の表示領域は
+    // ウィンドウの大きさにし、左上の本文の範囲だけを切り出す。
+    const viewW = Math.max(width, Math.round(window.innerWidth || width));
+    const viewH = Math.max(height, Math.round(window.innerHeight || height));
+    body.setAttribute('style', (document.body.getAttribute('style') || '') + ';' + FRAME_STYLE
+      + `width:${viewW}px!important;height:${viewH}px!important;`);
+    body.append(inner);
+    const css = collectCss() + '\n*{scrollbar-width:none!important}*::-webkit-scrollbar{display:none!important}'
+      + '*{caret-color:transparent!important;animation:none!important;transition:none!important}';
+    const htmlStyle = (document.documentElement.getAttribute('style') || '') + ';' + FRAME_STYLE
+      + `width:${viewW}px!important;height:${viewH}px!important;zoom:1!important;`;
+    const bodyXml = new XMLSerializer().serializeToString(body);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${outW}" height="${outH}" viewBox="0 0 ${width} ${height}">`
+      + `<foreignObject x="0" y="0" width="${viewW}" height="${viewH}">`
+      + `<html xmlns="http://www.w3.org/1999/xhtml"${attrString(document.documentElement, true)} style="${xmlEscape(htmlStyle)}">`
+      + `<head><style>${xmlEscape(css)}</style></head>${bodyXml}</html></foreignObject></svg>`;
+    // 直列化と画像化を1つの長い処理に積まない。
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const url = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(reader.error || new Error('snapshot svg'));
+      reader.readAsDataURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+    });
+    const image = new Image();
+    image.decoding = 'async';
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = () => reject(new Error('snapshot image'));
+      image.src = url;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = outH;
+    const g = canvas.getContext('2d');
+    if (background) { g.fillStyle = background; g.fillRect(0, 0, outW, outH); }
+    g.drawImage(image, 0, 0, outW, outH);
+    const blob = await new Promise(resolve => {
+      try { canvas.toBlob(resolve, 'image/webp', 0.82); } catch { resolve(null); }
+    }) || await new Promise(resolve => {
+      try { canvas.toBlob(resolve, 'image/jpeg', 0.85); } catch { resolve(null); }
+    });
+    return blob ? { blob, width: outW, height: outH } : null;
+  }
+
+  async function rasterizeLive(target) {
+    // 画面の倍率（html の zoom）に左右されない配置上の寸法で組む。
+    const rect = target.getBoundingClientRect();
+    const width = Math.round(target.offsetWidth || rect.width), height = Math.round(target.offsetHeight || rect.height);
+    if (width < 40 || height < 40) return null;
+    if (target.getElementsByTagName('*').length > MAX_NODES) return null;
+    if (target.matches(NOT_READY) || target.querySelector(NOT_READY)) return null;
+    const clone = target.cloneNode(true);
+    inlineLiveState(target, clone);
+    clone.querySelectorAll(STRIP).forEach(node => node.remove());
+    frameStyle(clone, width, height, true);
+    const chain = [];
+    for (let node = target.parentElement; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+      const shell = node.cloneNode(false);
+      shell.removeAttribute('hidden');
+      frameStyle(shell, width, height, false);
+      chain.unshift(shell);
+    }
+    return renderFrame({ chain, target: clone, width, height, background: backgroundOf(target) });
+  }
+
+  // 開いたことのないノートを、読み込み済みの本文から画面外で組む（スクリプト・画像の読み込みが起きない
+  // 不活性な文書で組み、SVG画像の中でだけ描く）。
+  async function rasterizeNote(item, raw, frontmatter) {
+    if (typeof mdToHtml !== 'function' || typeof DOMParser !== 'function') return null;
+    const body = String(raw || '').replace(/^﻿?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').slice(0, 12000);
+    let html = '';
+    try { html = mdToHtml(body, { basePath: item.path }); } catch { return null; }
+    const doc = new DOMParser().parseFromString('<!DOCTYPE html><html><body></body></html>', 'text/html');
+    const parsed = new DOMParser().parseFromString('<!DOCTYPE html><html><body>' + html + '</body></html>', 'text/html');
+    const shell = (id, tag, cls) => {
+      const live = document.getElementById(id);
+      const el = live ? doc.importNode(live.cloneNode(false), false) : doc.createElement(tag);
+      if (!live) { if (id) el.id = id; if (cls) el.className = cls; }
+      el.removeAttribute('hidden');
+      return el;
+    };
+    const view = shell('page-view', 'div');
+    const liveBody = document.querySelector('#page-view .note-editor-body');
+    const editorBody = liveBody ? doc.importNode(liveBody.cloneNode(false), false) : doc.createElement('div');
+    if (!liveBody) editorBody.className = 'note-editor-body';
+    const content = shell('page-content', 'div');
+    content.removeAttribute('contenteditable');
+    while (parsed.body.firstChild) content.append(doc.adoptNode(parsed.body.firstChild));
+    content.querySelectorAll(STRIP).forEach(node => node.remove());
+    content.querySelectorAll('img').forEach(img => {
+      img.setAttribute('src', BLANK_PIXEL);
+      img.removeAttribute('srcset');
+      img.setAttribute('style', (img.getAttribute('style') || '') + ';background:color-mix(in srgb, currentColor 12%, transparent);min-height:4em;');
+    });
+    content.querySelectorAll('iframe,video,audio,object,embed').forEach(node => node.remove());
+    const size = OFFSCREEN_SIZE;
+    frameStyle(view, size, size, false);
+    frameStyle(editorBody, size, size, false);
+    frameStyle(content, size, size, true);
+    const style = typeof _parseFileStyleFromFrontmatter === 'function' ? (() => {
+      try { return _parseFileStyleFromFrontmatter(frontmatter || raw); } catch { return null; }
+    })() : null;
+    let background = '';
+    if (style && typeof style === 'object' && typeof _expandFileStyleVars === 'function') {
+      try {
+        const vars = _expandFileStyleVars(style, 'page-content');
+        for (const [key, value] of Object.entries(vars || {})) view.style.setProperty(key, value);
+        background = style['--page-text-bg'] || vars?.['--page-text-bg'] || vars?.['--content-bg'] || '';
+        const foreground = style['--page-text-fg'] || vars?.['--page-text-fg'] || '';
+        // ファイル別の背景色・文字色は、本文の入れ物にも直接当てる（アプリ全体の配色より優先）
+        if (background) [view, editorBody, content].forEach(el => el.style.setProperty('background', background, 'important'));
+        if (foreground) content.style.setProperty('color', foreground, 'important');
+      } catch {}
+    }
+    if (!background) {
+      const live = document.getElementById('page-content');
+      background = (live && backgroundOf(live)) || backgroundOf(document.body) || '#ffffff';
+    }
+    return renderFrame({ chain: [view, editorBody], target: content, width: size, height: size, background });
+  }
+
+  // ---- いつ撮るか --------------------------------------------------------------------------
+  let paused = false; // 試験で通常の見本を確かめる間だけ止める
+  function quiet() {
+    if (paused || document.visibilityState === 'hidden') return false;
+    return Date.now() - lastInputAt >= QUIET_MS;
+  }
+
+  function idle(fn) {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(fn, { timeout: 2000 });
+    else setTimeout(fn, 50);
+  }
+
+  function visible(el) {
+    if (!el?.isConnected) return false;
+    const r = el.getBoundingClientRect();
+    return r.width >= 40 && r.height >= 40 && getComputedStyle(el).visibility !== 'hidden';
+  }
+
+  function tabPath(tab) {
+    const s = tab?.state || {};
+    return tab?.path || s.pagePath || s.boardPath || s.scenarioPath || s.dbPath || s.mapPath || s.formPath || s.entityPath || '';
+  }
+
+  // skip(view, key) が真の表示は寸法を読まない（撮影済みの表示では定期確認が配置の確定を起こさない）。
+  function candidates(skip) {
+    const out = [];
+    const layout = typeof GBLayout !== 'undefined' ? GBLayout : null;
+    for (const [id, info] of Object.entries(layout?.paneMap || {})) {
+      const node = info.node || layout.findNode?.(layout.root, id)?.node;
+      const tab = node?.tabs?.[node.activeTabIndex];
+      const selectors = tab && TARGETS[tab.type];
+      const path = selectors && tabPath(tab);
+      if (!path || !info.contentEl) continue;
+      const key = pathKey(path);
+      const view = [id, tab.id || '', key, generations.get(key) || 0].join('|');
+      if (skip?.(view, key)) continue;
+      let target = null;
+      for (const selector of selectors) {
+        target = [...info.contentEl.querySelectorAll(selector)].find(visible) || null;
+        if (target) break;
+      }
+      if (target) out.push({ id, tab, path, key, target, view });
+    }
+    return out;
+  }
+
+  function scheduleScan(delay) {
+    clearTimeout(scanTimer);
+    scanTimer = setTimeout(() => idle(scan), Math.max(0, delay ?? SCAN_INTERVAL_MS));
+  }
+
+  async function captureCandidate(candidate) {
+    busy = true;
+    const started = performance.now();
+    const gen = generations.get(candidate.key) || 0;
+    try {
+      const shot = await rasterizeLive(candidate.target);
+      const ms = performance.now() - started;
+      stats.lastMs = Math.round(ms);
+      if (ms > HEAVY_MS) heavy.add(candidate.key);
+      if (!shot || (generations.get(candidate.key) || 0) !== gen) return null;
+      stats.captures += 1;
+      return await store(candidate.path, shot.blob, { capturedAt: Date.now(), width: shot.width, height: shot.height, kind: candidate.tab.type });
+    } catch {
+      stats.failures += 1;
+      heavy.add(candidate.key);
+      return null;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function scan() {
+    try {
+      if (busy) { stats.skippedBusy += 1; return; }
+      if (!quiet()) { stats.skippedInput += 1; return; }
+      const now = Date.now();
+      const live = candidates((view, key) => captured.has(view) || heavy.has(key));
+      const liveViews = new Set(live.map(c => c.view));
+      for (const view of [...firstSeen.keys()]) if (!liveViews.has(view)) firstSeen.delete(view);
+      for (const candidate of live) {
+        if (!firstSeen.has(candidate.view)) { firstSeen.set(candidate.view, now); continue; }
+        if (now - firstSeen.get(candidate.view) < STABLE_MS) continue;
+        // 読み込み中・失敗の表示は撮らずに、表示が整ってから撮る（撮影済みにしない）。
+        if (candidate.target.matches(NOT_READY) || candidate.target.querySelector(NOT_READY)) continue;
+        captured.add(candidate.view);
+        await captureCandidate(candidate);
+        return; // 1回に1件
+      }
+      await runOffscreen();
+    } finally {
+      scheduleScan();
+    }
+  }
+
+  function requestOffscreen(item, source, el) {
+    if (item?.type !== 'page' || !source || typeof source.content !== 'string' || typeof mdToHtml !== 'function') return;
+    const key = pathKey(item.path);
+    if (!key || heavy.has(key)) return;
+    if (offscreenQueued.has(key)) {
+      // 描き直しで新しくなったカードへ付け替える
+      const job = offscreenQueue.find(entry => entry.key === key);
+      if (job) { job.el = el; job.item = item; job.raw = source.content; job.frontmatter = source.frontmatter || ''; }
+      return;
+    }
+    offscreenQueued.add(key);
+    offscreenQueue.push({ item, raw: source.content, frontmatter: typeof source.frontmatter === 'string' ? source.frontmatter : '', el, key, gen: generations.get(key) || 0 });
+    if (offscreenQueue.length > 200) offscreenQueued.delete(offscreenQueue.shift().key);
+    scheduleScan(QUIET_MS);
+  }
+
+  function onScreen(el) {
+    if (!el?.isConnected) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
+  }
+
+  async function runOffscreen() {
+    while (offscreenQueue.length) {
+      const index = offscreenQueue.findIndex(job => onScreen(job.el));
+      if (index < 0) {
+        // 画面から外れたカードは見えるまで待たせ、描き直しで外されたカードの要求だけ捨てる。
+        for (let i = offscreenQueue.length - 1; i >= 0; i--) {
+          if (offscreenQueue[i].el?.isConnected) continue;
+          offscreenQueued.delete(offscreenQueue[i].key);
+          offscreenQueue.splice(i, 1);
+        }
+        return;
+      }
+      const [job] = offscreenQueue.splice(index, 1);
+      offscreenQueued.delete(job.key);
+      if ((generations.get(job.key) || 0) !== job.gen) continue;
+      const known = memory.get(job.key);
+      if (known && judge(known, job.item).valid) continue;
+      busy = true;
+      const started = performance.now();
+      try {
+        const shot = await rasterizeNote(job.item, job.raw, job.frontmatter);
+        const ms = performance.now() - started;
+        stats.lastMs = Math.round(ms);
+        if (ms > HEAVY_MS) heavy.add(job.key);
+        if (shot && (generations.get(job.key) || 0) === job.gen) {
+          stats.offscreen += 1;
+          await store(job.item.path, shot.blob, { capturedAt: Date.now(), token: versionToken(job.item),
+            width: shot.width, height: shot.height, kind: 'page-offscreen' });
+        }
+      } catch {
+        stats.failures += 1;
+        heavy.add(job.key);
+      } finally {
+        busy = false;
+      }
+      return; // 1回に1件
+    }
+  }
+
+  async function clear() {
+    for (const [, entry] of memory) { try { URL.revokeObjectURL(entry.url); } catch {} }
+    memory.clear();
+    captured.clear();
+    await idb('readwrite', store => { store.clear(); });
+  }
+
+  if (typeof window.addEventListener === 'function') {
+    const markInput = () => { lastInputAt = Date.now(); };
+    for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) {
+      window.addEventListener(type, markInput, { capture: true, passive: true });
+    }
+    document.addEventListener('scroll', markInput, { capture: true, passive: true });
+    // 書き込み・名前変更の知らせは、フォルダパネルが描き直す前に見本の側（MeldexFolderDocumentThumbnails.invalidate）
+    // から受け取る（後から登録した受け手では、描き直しが古い画像を先に使ってしまう）。
+    window.addEventListener('meldex:dropbox-auth-session-changed', event => {
+      if (event?.detail?.connected === false) void clear();
+    });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') scheduleScan(QUIET_MS); });
+    scheduleScan(SCAN_INTERVAL_MS);
+  }
+
+  window.MeldexDocumentSnapshots = {
+    peek, lookup, watch, requestOffscreen, clear,
+    invalidate: (paths, renamed) => onPathsWritten({ paths: Array.isArray(paths) ? paths : [paths], renamed }),
+    _judge: judge, _versionToken: versionToken, _pathKey: pathKey, _onPathsWritten: onPathsWritten,
+    _scanNow: () => scan(), _stats: () => ({ ...stats, memory: memory.size, busy, queued: offscreenQueue.length }),
+    _setLastInputAt: value => { lastInputAt = value; },
+    _setPaused: value => { paused = !!value; },
+    _rasterizeLive: rasterizeLive,
+    _storeForTest: (path, blob, capturedAt) => store(path, blob, { capturedAt, width: 1, height: 1, kind: 'test' }),
   };
 })();
 ;
@@ -279576,7 +280517,7 @@ async function loadOutliner(options) {
         if (opts.preserveUnchangedRoots && !opts.force && _outlinerHasRenderedTree()) throw e;
         // フォールバック: 従来のルートフォルダルート
         try {
-          const items = await apiFetch('/browse?all_files=true&form_hierarchy=true');
+          const items = await apiFetch('/browse?all_files=true&form_hierarchy=true' + (window.MeldexFolderListingPrefs?.browseParam?.() || ''));
           if (loadGeneration !== _outlinerLoadGeneration) {
             if (typeof _logPerfEvent === 'function') {
               _logPerfEvent('outliner.load.stale', perfStartedAt, { stage: 'legacy', reason: opts.reason || '' });
@@ -280349,7 +281290,7 @@ async function _outlinerDropSiblings(target) {
   const items = await apiFetch('/browse?path=' + encodeURIComponent(target.path || '')
     + (target.rootPath ? '&root=' + encodeURIComponent(target.rootPath) : '')
     + '&all_files=true&form_hierarchy=true&sort=' + serverSort + '&order=' + cfg.order
-    + (!['name', 'manual'].includes(cfg.sort) ? '&detail=true' : ''));
+    + (!['name', 'manual'].includes(cfg.sort) ? '&detail=true' : '') + (window.MeldexFolderListingPrefs?.browseParam?.() || ''));
   if (target.anchorPath && !items.some(item => item.path === target.anchorPath)) {
     throw new Error('挿入先の項目が見つかりません。フォルダツリーを更新してください');
   }
@@ -281324,6 +282265,8 @@ function createTreeNodeFromBrowse(item, rootPath) {
   const itemLocked = item.path && isItemLocked(item.path);
   row.draggable = !itemLocked && !item._isRoot;
   row.tabIndex = -1;
+  // 「隠しファイルを表示」で出した隠し項目は薄く表示する（2026-12-07）
+  if (!item._isRoot && item.path && window.MeldexFolderListingPrefs?.isHiddenPath?.(item.path)) row.dataset.hiddenFile = 'true';
 
   const isFolder = item.type === 'folder';
   const isDB = item.type === 'database';
@@ -281402,36 +282345,14 @@ function createTreeNodeFromBrowse(item, rootPath) {
     row.dataset.gbTooltip = lockBadge.title;
     row.appendChild(lockBadge);
   }
-  // ホバーアクションボタン（Notion風: メニュー + 追加）
+  // ホバーアクションボタン（追加）。項目ごとのメニューボタンは撤去した（2026-12-07 利用者指示: 右クリック・長押しで
+  // 同じメニューが開くため不要）。ボタンは行の右端に文字の上へ重ねて出し、行の右側に余白を取らない。
   if (item.type !== 'entity') {
     const hoverBtns = document.createElement('span');
     hoverBtns.className = 'tree-hover-btns';
     hoverBtns.draggable = false;
     hoverBtns.addEventListener('dragstart', (e) => e.preventDefault());
-    // メニューボタン
-    const menuBtn = document.createElement('span');
-    menuBtn.className = 'tree-hover-btn';
-    menuBtn.innerHTML = lucide('list', 14);
-    menuBtn.title = 'メニュー';
-    menuBtn.dataset.gbTooltip = 'この項目のメニューを開きます';
-    // クリック前のホバー中にOS項目を先読みし、開いた時点で揃っている状態にする。
-    menuBtn.addEventListener('pointerenter', () => {
-      if (item.path && typeof prefetchShellVerbs === 'function') prefetchShellVerbs(item.path);
-    });
-    menuBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      // 選択内の「…」は右クリックと同様に複数選択を保ち、一括メニューへ渡す。
-      if (!treeSelection.has(div)) {
-        treeSelection.clear(); treeSelection.add(div); treeSelection.lastClicked = div;
-        document.querySelectorAll('.tree-node-row.active').forEach(node => node.classList.remove('active'));
-        row.classList.add('active');
-      }
-      const r = menuBtn.getBoundingClientRect();
-      const z = parseFloat(document.documentElement.style.zoom) || 1;
-      showTreeContextMenu(r.left / z, r.bottom / z, div, item, label);
-    });
-    hoverBtns.appendChild(menuBtn);
-    // 追加ボタン
+    // 追加ボタン（ロック解除時は _syncOutlinerAddHoverButton が足す）
     if (!itemLocked) {
       hoverBtns.appendChild(_createOutlinerAddHoverButton(div, item));
     }
@@ -281562,7 +282483,7 @@ function createTreeNodeFromBrowse(item, rootPath) {
               childrenDiv.prepend(previewList);
             };
             const children = pagedChildren?.items || await apiFetch('/browse?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + sortCfg.order + rootParam + sourceParam + detailParam + '&all_files=true&form_hierarchy=true'
-              + (cloud ? '&tree_preview=true' : ''), cloud ? { foreground: true, onBrowsePreview } : undefined);
+              + (cloud ? '&tree_preview=true' : '') + (window.MeldexFolderListingPrefs?.browseParam?.() || ''), cloud ? { foreground: true, onBrowsePreview } : undefined);
             previewList?.remove();
             const childList = Array.isArray(children) ? children : (Array.isArray(children?.items) ? children.items : []);
             let visibleChildren = childList.filter(child => !(typeof isOutlinerDeletePendingPath === 'function' && isOutlinerDeletePendingPath(child?.path)));
@@ -282530,7 +283451,7 @@ async function _outlinerLoadPagedFolderChildren(childrenDiv, item, folderNode, r
   if (window.MeldexRuntimeAdapter?.isDropboxMode?.() || !item?.path) return false;
   if (globalThis.localStorage?.getItem?.('tree-layout') === 'grid') return false;
   const base = '/browse-page?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + order
-    + (rootPath ? '&root=' + encodeURIComponent(rootPath) : '') + '&all_files=true';
+    + (rootPath ? '&root=' + encodeURIComponent(rootPath) : '') + '&all_files=true' + (window.MeldexFolderListingPrefs?.browseParam?.() || '');
   const isCurrent = () => childrenDiv.isConnected;
   let probe;
   try { probe = await _outlinerFetchChildrenPage(base + '&limit=1&at=0&form_hierarchy=true' + (options.detail ? '&detail=true' : ''), isCurrent); } catch { return false; }
@@ -282743,7 +283664,8 @@ function _scheduleOutlinerChildWarmup(container, items, rootPath) {
       const detail = !serverSorts.has(sortCfg.sort) && sortCfg.sort !== 'manual' ? '&detail=true' : '';
       path = '/browse?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + sortCfg.order
         + (rootPath ? '&root=' + encodeURIComponent(rootPath) : '')
-        + (item.sourceId ? '&sourceId=' + encodeURIComponent(item.sourceId) : '') + detail + '&all_files=true&form_hierarchy=true';
+        + (item.sourceId ? '&sourceId=' + encodeURIComponent(item.sourceId) : '') + detail + '&all_files=true&form_hierarchy=true'
+        + (window.MeldexFolderListingPrefs?.browseParam?.() || '');
     }
     if (_outlinerWarmKeys.has(path)) continue;
     _outlinerWarmKeys.add(path);
@@ -282775,7 +283697,8 @@ async function _outlinerWarmTargetIsLarge(browsePath) {
     const query = new URLSearchParams(browsePath.slice(browsePath.indexOf('?') + 1));
     const probe = await apiFetch('/browse-page?path=' + encodeURIComponent(query.get('path') || '')
       + (query.get('root') ? '&root=' + encodeURIComponent(query.get('root')) : '')
-      + '&sort=' + (query.get('sort') || 'name') + '&order=' + (query.get('order') || 'asc') + '&limit=1&at=0&all_files=true',
+      + '&sort=' + (query.get('sort') || 'name') + '&order=' + (query.get('order') || 'asc') + '&limit=1&at=0&all_files=true'
+      + (query.get('show_hidden') ? '&show_hidden=true' : ''),
     { background: true, silentError: true });
     return probe?.pending === true || Number(probe?.total) > _outlinerPagedChildrenThreshold;
   } catch (_) { return false; }
@@ -285733,7 +286656,8 @@ async function _outlinerFetchFolderListingForConfirm(parentPath, contextNodeEl, 
     timer = setTimeout(() => { controller.abort(); resolve(null); }, options.timeoutMs || 5000);
   });
   try {
-    return await Promise.race([apiFetch('/browse?path=' + encodeURIComponent(parentPath || '') + rootParam + sourceParam + '&all_files=true&form_hierarchy=true' + (options.detail ? '&detail=true' : ''),
+    return await Promise.race([apiFetch('/browse?path=' + encodeURIComponent(parentPath || '') + rootParam + sourceParam + '&all_files=true&form_hierarchy=true' + (options.detail ? '&detail=true' : '')
+      + (window.MeldexFolderListingPrefs?.browseParam?.() || ''),
       { skipBrowseCache: true, cache: 'reload', timeoutMs: options.timeoutMs || 5000, signal: controller.signal }), timeout]);
   } catch {
     return null;
@@ -289043,7 +289967,8 @@ async function _browseHomeFolderChildren(homePath, renderSeq) {
   const serverSort = ['name', 'modified', 'created'].includes(sortCfg.sort) ? sortCfg.sort : 'name';
   const url = '/browse?path=' + encodeURIComponent(homePath) + '&root=' + encodeURIComponent(homePath)
     + '&all_files=true&form_hierarchy=true&sort=' + serverSort + '&order=' + sortCfg.order
-    + (!['name', 'manual'].includes(sortCfg.sort) ? '&detail=true' : '');
+    + (!['name', 'manual'].includes(sortCfg.sort) ? '&detail=true' : '')
+    + (window.MeldexFolderListingPrefs?.browseParam?.() || '');
   for (let attempt = 0; attempt <= _HOME_FOLDER_BROWSE_RETRY_DELAYS.length; attempt++) {
     if (!_isHomeFolderRenderCurrent(renderSeq, homePath)) return null;
     try {
@@ -303133,30 +304058,32 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
 
 ;
 
-/* === gb-auto-panel.js === */
+/* === gb-auto-launcher.js === */
 ;
-/* オートの定期実行パネル。予定と履歴は既存の保存先を共有する。 */
+/* オートアプリ（単独アプリ Meldex Auto）の起動入口と、記録中の本体操作の受け渡し。
+ *
+ * 2026-12-07 ユーザー指示: Meldex本体ウィンドウ内に出していたオートのフロートパネル
+ * （旧 gb-auto-panel.js / gb-auto-panel.css）は撤去し、右レール・コマンドパレット・
+ * スマホ用メニューの入口はすべて単独アプリの起動へ寄せた。アイコンは Lucide の
+ * clapperboard に統一する。Cloud版（ブラウザ/PWA）は単独アプリを起動できないため、
+ * 従来どおり入口を出さない。
+ */
 (function () {
   'use strict';
 
-  const labels = {
-    'notion-sync': 'Notion同期',
-    'x-bookmarks': 'Xブックマーク',
-    'x-account-posts': 'Xアカウント保存',
-    'external-import-set': '外部取り込み',
-    'webclip-inbox': 'Web受信箱',
-    'auto-workflow': '汎用オート',
-  };
-  let panel;
-  let list;
-  let request = 0;
-  let saving = 0;
-  let refreshButton;
-  let workflowList;
-  let actionList;
-  let editor;
-  let documentEditor;
+  const ICON = 'clapperboard';
   let recorderBridgeActive = false;
+  let launching = null;
+
+  function isCloudSurface() {
+    if (window.MeldexImportScheduleSettings?.isCloudStaticScheduleSurface?.()) return true;
+    if (window.MeldexRuntimeAdapter?.isPwaMode?.()) return true;
+    return ['browser', 'dropbox', 'server'].includes(document.body?.dataset?.cloudMode || '');
+  }
+
+  function available() {
+    return typeof apiPost === 'function' && !isCloudSurface();
+  }
 
   async function launchStandaloneAutoApp() {
     try {
@@ -303167,38 +304094,24 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
     }
   }
 
-  function renderAutoActionCard(action) {
-    const card = element('section', '', 'gb-section gb-section--boxed');
-    card.append(
-      element('h3', action.name || action.id, 'gb-section-title'),
-      element('p', (action.commands?.length || 0) + ' ステップ' + (action.trigger?.mode === 'schedule' ? ' / 定期実行オン' : ''), 'gb-section-desc')
-    );
-    const status = element('p', '', 'gb-section-desc');
-    status.setAttribute('role', 'status');
-    const trialBtn = button('試し実行', async () => {
-      try {
-        const res = await apiPost('/auto-actions/run', { action, dry_run: true, blocking: true }, { silentError: true });
-        status.textContent = res?.ok ? ('試し実行完了: ' + (res.steps_executed || 0) + 'ステップ確認') : ('試し実行エラー: ' + (res?.error || ''));
-      } catch (e) { status.textContent = '試し実行できませんでした。'; }
-    });
-    const runBtn = button('▶ 再生', async () => {
-      runBtn.disabled = true;
-      try {
-        const res = await apiPost('/auto-actions/run', { action }, { silentError: true });
-        status.textContent = res?.ok ? '再生を開始しました。' : ('再生エラー: ' + (res?.error || ''));
-      } catch (e) { status.textContent = '再生できませんでした。'; }
-      finally { runBtn.disabled = false; }
-    });
-    card.append(trialBtn, runBtn, status);
-    return card;
+  /** 入口から呼ぶ。連打しても起動要求は1回にまとめ、失敗だけを知らせる。 */
+  function open() {
+    if (!available()) return Promise.resolve(false);
+    if (launching) return launching;
+    launching = launchStandaloneAutoApp().then(ok => {
+      if (!ok && typeof showStatus === 'function') showStatus('オートアプリを起動できませんでした。', true);
+      return ok;
+    }).finally(() => { launching = null; });
+    return launching;
   }
 
+  /* オートアプリで記録中に本体の操作を送り、再生時の本体操作を受け取る橋渡し。 */
   function setupMeldexRecorderBridge() {
-    if (recorderBridgeActive || window.MeldexImportScheduleSettings?.isCloudStaticScheduleSurface?.()) return;
+    if (recorderBridgeActive || isCloudSurface()) return;
     recorderBridgeActive = true;
     document.addEventListener('click', ev => {
       const target = ev.target?.closest?.('button, [role="button"], [role="menuitem"], [data-e2e-id]');
-      if (!target || target.closest('#gb-auto-panel')) return;
+      if (!target) return;
       const e2eId = target.getAttribute('data-e2e-id');
       const aria = target.getAttribute('aria-label') || target.getAttribute('title') || (target.textContent || '').trim().slice(0, 32);
       const selector = e2eId ? `[data-e2e-id="${e2eId}"]` : (target.id ? `#${target.id}` : '');
@@ -303250,627 +304163,10 @@ if (typeof window !== 'undefined') window.GBSubPanel = GBSubPanel;
     }, 1500);
   }
 
-  window.addEventListener('load', setupMeldexRecorderBridge, { once: true });
-
-  function available() {
-    return typeof window.GBFloatPanelBase?.create === 'function'
-      && typeof window.MeldexScheduler?.createWidget === 'function'
-      && !window.MeldexImportScheduleSettings?.isCloudStaticScheduleSurface();
-  }
-
-  function element(tag, text, className) {
-    const el = document.createElement(tag);
-    if (text) el.textContent = text;
-    if (className) el.className = className;
-    return el;
-  }
-
-  function button(label, action) {
-    const el = element('button', label, 'gb-btn gb-btn-sm');
-    el.type = 'button';
-    el.onclick = action;
-    return el;
-  }
-
-  function updateSummary(entry, target) {
-    const last = entry.last_run;
-    const details = [entry.enabled ? entry.period_summary : '定期実行オフ'];
-    if (entry.next_run_display) details.push('次回 ' + entry.next_run_display);
-    if (last?.status === 'done') details.push('前回成功');
-    if (last?.status === 'error') details.push('前回失敗' + (last.error ? '（' + last.error + '）' : ''));
-    if (entry.needs_reselect) details.push('取り込み元の再選択が必要');
-    if (entry.auto_retry_blocked) details.push('自動再試行を停止中');
-    target.textContent = details.filter(Boolean).join(' / ');
-  }
-
-  function renderActiveBookJobs(jobs) {
-    const items = (Array.isArray(jobs) ? jobs : []).filter(job => job?.kind === 'book-pdf-auto').slice(0, 5);
-    if (!items.length) return null;
-    const host = element('section', '', 'gb-section gb-section--boxed');
-    host.append(element('h3', '実行中の書籍OCR', 'gb-section-title'));
-    items.forEach(job => {
-      const progress = job.progress && typeof job.progress === 'object' ? job.progress : {};
-      const phase = job.status === 'done' ? '完了' : (job.status === 'error' || job.status === 'cancelled' ? '失敗' : (progress.phase || (job.status === 'queued' ? '待機中' : '準備中')));
-      const processed = Number.isFinite(Number(progress.processed)) ? Number(progress.processed) : 0;
-      const total = progress.total == null ? '?' : progress.total;
-      const current = progress.current ? '（' + progress.current + '）' : '';
-      const row = element('p', phase + '：' + processed + '/' + total + 'ページ' + current, 'gb-auto-proof-progress');
-      row.dataset.e2eId = 'auto-book-job-progress';
-      host.append(row);
-    });
-    return host;
-  }
-
-  // 汎用ワークフローの設定が付いた予定は、カテゴリ名だけでなく
-  // 「入力 → 起動条件 → 処理 → 保存先」を同じ順序で表示する。
-  // 旧形式の定期実行には既存の取り込み経路を示し、設定を二重に作らない。
-  function workflowSummary(entry) {
-    const workflow = entry.target_ref?.workflow;
-    const steps = workflow && typeof workflow === 'object'
-      ? [workflow.input, workflow.trigger, workflow.processing, workflow.destination]
-      : [];
-    const configured = steps.filter(value => typeof value === 'string' && value.trim()).map(value => value.trim());
-    if (configured.length) return configured.join(' → ');
-    const legacy = {
-      'notion-sync': 'Notion → 差分取得 → 同期',
-      'x-bookmarks': 'X → 差分取得 → 保存',
-      'x-account-posts': 'Xアカウント → 差分取得 → 保存',
-      'external-import-set': '外部取り込み → 取り込み → 保存',
-      'webclip-inbox': 'Web受信箱 → 差分取得 → 保存',
-    };
-    return legacy[entry.category] || '登録済みの取り込み経路';
-  }
-
-  function renderSchedule(entry) {
-    const name = entry.label || labels[entry.category];
-    const endpoint = '/import-schedules/' + encodeURIComponent(entry.id);
-    const isX = entry.category === 'x-bookmarks' || entry.category === 'x-account-posts';
-    const card = element('section', '', 'gb-section gb-section--boxed');
-    const summary = element('p', '', 'gb-section-desc');
-    const status = element('p', '', 'gb-section-desc');
-    status.setAttribute('role', 'status');
-    card.append(element('h3', name, 'gb-section-title'), element('p', labels[entry.category], 'gb-section-desc'),
-      element('p', workflowSummary(entry), 'gb-auto-workflow-summary'), summary);
-    updateSummary(entry, summary);
-    const proof = entry.last_run?.summary?.proof_progress;
-    if (proof && typeof proof === 'object') {
-      const pending = Array.isArray(proof.pending_pages) ? proof.pending_pages : [];
-      const progress = element('p', '書籍OCR: ' + (proof.completed_pages ?? 0) + '/' + (proof.total_pages ?? '?') + 'ページ完了' +
-        (pending.length ? ' / 確認待ち: p' + pending.join(', p') : ''), 'gb-auto-proof-progress');
-      progress.dataset.e2eId = 'auto-book-proof-progress';
-      card.append(progress);
-    }
-    for (const book of (entry.last_run?.summary?.book_results || []).slice(0, 20)) {
-      const pending = (book.pending_pages || []).map(page => 'p' + page).join('、');
-      const defects = (book.scan_failures || []).map(item => 'p' + item.page +
-        (item.printed_page ? '（ノンブル ' + item.printed_page + '）' : '') +
-        (item.rescan ? ' 差し替え' : ' 非表示')).join('、');
-      const outcome = book.error || (book.output ? '整理済み・本棚に登録' : '取り込み待ち');
-      card.append(element('p', book.source + ' — ' + [outcome, pending, defects].filter(Boolean).join(' / '), 'gb-section-desc'));
-    }
-
-    const scheduleHost = element('div');
-    card.append(scheduleHost);
-    window.MeldexScheduler.createWidget(scheduleHost, entry.period, async period => {
-      if (isX && !entry.enabled && period.type !== 'off') {
-        throw new Error('Xの定期実行を開始する前に、接続と費用をXの設定で確認してください。');
-      }
-      saving++;
-      refreshButton.disabled = true;
-      try {
-        const result = await apiPost(endpoint, { period }, { method: 'PATCH', silentError: true });
-        Object.assign(entry, result.schedule);
-        updateSummary(entry, summary);
-      } finally {
-        saving--;
-        if (refreshButton) {
-          refreshButton.disabled = saving > 0;
-          if (!saving && list && !list.hasChildNodes()) void refresh();
-        }
-      }
-    });
-
-    if (isX) {
-      const openXSettings = button('Xの設定を開く', () => {
-        showSettingsModal({ panel: labels[entry.category] });
-      });
-      card.append(openXSettings);
-    } else {
-      const preview = element('details');
-      const label = entry.last_run?.status === 'error' ? '再試行の確認' : '手動実行の確認';
-      preview.append(
-        element('summary', label),
-        element('p', '実行対象は「' + name + '」です。登録済みの取り込み条件と保存先を使用します。', 'gb-section-desc'),
-      );
-      const run = button(entry.last_run?.status === 'error' ? '再試行' : '実行する', async () => {
-        run.disabled = true;
-        saving++;
-        refreshButton.disabled = true;
-        try {
-          await apiPost(endpoint + '/run', {}, { silentError: true });
-          preview.open = false;
-          status.textContent = '実行を受け付けました。進み具合は処理パネルに表示されます。';
-          void window.MeldexImportProgress?.poll?.();
-        } catch (error) {
-          status.textContent = '実行できませんでした。' + (error?.userMessage || error?.message || '');
-        } finally {
-          saving--;
-          run.disabled = false;
-          if (refreshButton) {
-            refreshButton.disabled = saving > 0;
-            if (!saving && list && !list.hasChildNodes()) void refresh();
-          }
-        }
-      });
-      preview.append(run);
-      card.append(preview);
-    }
-    card.append(status);
-    return card;
-  }
-
-  function renderWorkflow(entry) {
-    const card = element('section', '', 'gb-section gb-section--boxed');
-    card.append(element('h3', entry.name || entry.id, 'gb-section-title'),
-      element('p', (entry.input?.kind || 'email') + ' → ' + (entry.destination?.path || '保存先未設定'), 'gb-section-desc'));
-    const status = element('p', '', 'gb-section-desc'); status.setAttribute('role', 'status');
-    const trial = button('試し実行', async () => {
-      try {
-        const result = await apiPost('/auto-workflows/preview', { workflow: entry }, { silentError: true });
-        status.textContent = result?.ok ? '試し実行の確認が完了しました。対象件数: ' + (result.matched || 0) + '件、予定書込み: ' + (result.planned_writes || 0) + '件' : '試し実行できませんでした。';
-      } catch (error) { status.textContent = '試し実行できませんでした。' + (error?.userMessage || error?.message || ''); }
-    });
-    const run = button('実行', async () => {
-      run.disabled = true;
-      try {
-        const confirmed = await window.GBMeldexLlmOperations?.handleClientToolRequest?.({
-          name: 'auto_workflow_confirm', args: { workflow: entry },
-        });
-        if (confirmed?.approved !== true) {
-          status.textContent = '実行を取り消しました。';
-          return;
-        }
-        const approved = await apiPost('/auto-workflows/approve', { workflow: entry }, { silentError: true });
-        if (!approved?.ok) throw new Error(approved?.error || '本人確認が必要です');
-        // メール本文は画面へ返さず、承認済みの本体側で取得して保存まで一続きにする。
-        const result = await apiPost('/auto-workflows/' + encodeURIComponent(entry.id) + '/run', { approved: true }, { silentError: true });
-        status.textContent = result?.ok ? '実行して保存しました。登録: ' + (result.created || 0) + '件、更新: ' + (result.updated || 0) + '件' : '実行できませんでした。' + (result?.error || result?.code || '');
-      } catch (error) { status.textContent = '実行できませんでした。' + (error?.userMessage || error?.message || ''); }
-      finally { run.disabled = false; }
-    });
-    const enable = button('定期実行を有効化', async () => {
-      enable.disabled = true;
-      try {
-        const confirmed = await window.GBMeldexLlmOperations?.handleClientToolRequest?.({
-          name: 'auto_workflow_confirm', args: { workflow: entry },
-        });
-        if (confirmed?.approved !== true) {
-          status.textContent = '定期実行の有効化を取り消しました。';
-          return;
-        }
-        const approved = await apiPost('/auto-workflows/approve', { workflow: entry }, { silentError: true });
-        if (!approved?.ok) throw new Error(approved?.error || '本人確認が必要です');
-        const result = await apiPost('/auto-workflows/' + encodeURIComponent(entry.id) + '/schedule', { period: { type: 'interval', interval_minutes: 60 } }, { method: 'PATCH', silentError: true });
-        status.textContent = result?.ok ? '定期実行を有効化しました（60分おき）。' : '定期実行を有効化できませんでした。';
-      } catch (error) { status.textContent = '定期実行を有効化できませんでした。' + (error?.userMessage || error?.message || ''); }
-      finally { enable.disabled = false; }
-    });
-    card.append(button('編集', () => openEditor(entry)), trial, run, enable, status);
-    return card;
-  }
-
-  function openEditor(entry = {}) {
-    if (!editor) return;
-    editor.hidden = false;
-    editor.dataset.id = entry.id || '';
-    editor.querySelector('[data-auto-field="name"]').value = entry.name || '';
-    editor.querySelector('[data-auto-field="input-kind"]').value = entry.input?.kind || 'email';
-    editor.querySelector('[data-auto-field="labels"]').value = (entry.input?.labels || []).join(', ');
-    editor.querySelector('[data-auto-field="destination"]').value = entry.destination?.path || '';
-    editor.querySelector('[data-auto-field="match-key"]').value = entry.input?.match_key || 'external_id';
-    editor.querySelector('[data-auto-field="fields"]').value = (entry.operations || []).find(operation => operation.kind === 'extract')?.fields?.map(field => field.name + '=' + field.pattern).join('\n') || '';
-    editor.querySelector('[data-auto-field="columns"]').value = (entry.operations || []).filter(operation => operation.kind !== 'extract').map(operation => operation.kind).join(', ');
-    editor.querySelector('[data-auto-field="confirmation"]').checked = entry.requires_confirmation !== false;
-    editor.querySelector('[data-auto-field="status"]').textContent = '';
-  }
-
-  async function saveWorkflow() {
-    if (!editor) return;
-    const name = editor.querySelector('[data-auto-field="name"]').value.trim();
-    const inputKind = editor.querySelector('[data-auto-field="input-kind"]').value || 'email';
-    const labels = editor.querySelector('[data-auto-field="labels"]').value.split(',').map(value => value.trim()).filter(Boolean);
-    const destination = editor.querySelector('[data-auto-field="destination"]').value.trim();
-    const fields = editor.querySelector('[data-auto-field="fields"]').value.split('\n').map(value => value.trim()).filter(Boolean).map(line => {
-      const index = line.indexOf('='); return index > 0 ? { name: line.slice(0, index).trim(), pattern: line.slice(index + 1).trim() } : null;
-    }).filter(Boolean);
-    const processKinds = editor.querySelector('[data-auto-field="columns"]').value.split(',').map(value => value.trim()).filter(Boolean);
-    const operations = [{ kind: 'extract', fields }, ...processKinds.map(kind => ({ kind }))];
-    const workflow = { name, input: { kind: inputKind, labels, match_key: editor.querySelector('[data-auto-field="match-key"]').value.trim() || 'external_id' }, destination: { kind: 'sheet', path: destination }, operations,
-      requires_confirmation: editor.querySelector('[data-auto-field="confirmation"]').checked };
-    const status = editor.querySelector('[data-auto-field="status"]');
-    try {
-      const checked = await apiPost('/auto-workflows/validate', workflow, { silentError: true });
-      if (!checked?.ok) throw new Error((checked?.errors || []).join('、') || '設定を確認してください');
-      await apiPost('/auto-workflows', { id: editor.dataset.id || undefined, workflow }, { silentError: true });
-      status.textContent = '保存しました。';
-      editor.hidden = true;
-      await refresh();
-    } catch (error) {
-      status.textContent = '保存できませんでした。' + (error?.userMessage || error?.message || '');
-    }
-  }
-
-  function documentPayload() {
-    const value = name => documentEditor.querySelector('[data-doc-field="' + name + '"]').value.trim();
-    const fields = value('fields').split('\n').map(line => {
-      const index = line.indexOf('='); return index > 0 ? { name: line.slice(0, index).trim(), pattern: line.slice(index + 1).trim(), required: true } : null;
-    }).filter(Boolean);
-    const kind = value('kind') || 'document';
-    if (kind === 'book-library') {
-      return { source: value('source'), workflow: {
-        name: value('name'), kind, destination_root: value('destination'),
-        book_rescan_folder: value('book-rescan-folder'),
-        book_cli_review: documentEditor.querySelector('[data-doc-field="book-cli-review"]').checked,
-        ocr_engine: value('ocr-engine'), ocr_device: value('ocr-device'),
-      } };
-    }
-    if (kind === 'meldex-commands') {
-      let steps;
-      try { steps = JSON.parse(value('command-steps')); } catch (_) { steps = null; }
-      return { source: value('source'), workflow: { name: value('name'), kind, command_steps: steps } };
-    }
-    const bookOperations = (() => { try { return JSON.parse(documentEditor.dataset.bookOperations || '[]'); } catch (_) { return []; } })();
-    return { source: value('source'), workflow: { name: value('name'), kind, destination_root: value('destination'), file_destination: value('file-destination'), output_folder: value('output-folder'), output_path: value('output-path'), rename_only: !!documentEditor.querySelector('[data-doc-field="rename-only"]')?.checked, rename_name: value('rename-name'), ocr_engine: value('ocr-engine'), ocr_device: value('ocr-device'), rules: [{ name: value('classification'), pattern: value('classification-pattern'), destination: value('destination'), fields }], book_operations: Array.isArray(bookOperations) ? bookOperations : [], book_plan_approved: !!documentEditor.querySelector('[data-doc-field="book-approved"]')?.checked, rescan_candidates: value('rescan-candidates').split('\n').filter(Boolean).map(path => ({ path })), rescan_page: Number(value('rescan-page') || 0) } };
-  }
-
-  function refreshDocumentKindFields() {
-    if (!documentEditor) return;
-    const kind = documentEditor.querySelector('[data-doc-field="kind"]')?.value || 'document';
-    documentEditor.querySelectorAll('[data-doc-kind]').forEach(node => {
-      node.hidden = !node.dataset.docKind.split(' ').includes(kind);
-    });
-    documentEditor.querySelector('[data-doc-action="document-run"]').hidden = ['book-library', 'meldex-commands'].includes(kind);
-  }
-
-  function changeDocumentKind() {
-    const kind = documentEditor.querySelector('[data-doc-field="kind"]').value;
-    if (kind === 'book-library' && !documentEditor.dataset.id) {
-      const field = name => documentEditor.querySelector('[data-doc-field="' + name + '"]');
-      if (field('name').value === '文書オート') field('name').value = '書籍整理';
-      if (!field('source').value) field('source').value = '\\\\NAS-Book\\Scan\\書籍';
-      if (!field('destination').value) field('destination').value = '本棚';
-    }
-    refreshDocumentKindFields();
-  }
-
-  function addBookOperation() {
-    if (!documentEditor) return;
-    const kind = documentEditor.querySelector('[data-doc-field="book-op-kind"]')?.value || 'duplicate';
-    const page = Math.max(0, Number(documentEditor.querySelector('[data-doc-field="book-op-page"]')?.value || 0));
-    const operations = (() => { try { return JSON.parse(documentEditor.dataset.bookOperations || '[]'); } catch (_) { return []; } })();
-    if (kind === 'duplicate') operations.push({ op: 'duplicate', pages: [page] });
-    if (kind === 'rotate') operations.push({ op: 'rotate', pages: [page], degrees: 90 });
-    if (kind === 'hide') operations.push({ op: 'hide', pages: [page] });
-    if (kind === 'crop') operations.push({ op: 'crop', pages: [page], box: [0, 0, 1, 1] });
-    documentEditor.dataset.bookOperations = JSON.stringify(operations);
-    const list = documentEditor.querySelector('[data-doc-field="book-operation-list"]');
-    if (list) list.textContent = operations.map((item, index) => (index + 1) + ': ' + item.op + ' p' + ((item.pages?.[0] ?? 0) + 1)).join('、');
-  }
-
-  async function previewDocument() {
-    const status = documentEditor.querySelector('[data-doc-field="status"]');
-    try {
-      const result = await apiPost('/document-workflows/plan', documentPayload(), { silentError: true });
-      if (result?.ok && result.book_library_preview) {
-        const plan = result.book_library_preview;
-        status.textContent = '既存PDF ' + plan.existing_pdf_count + '冊。分類先: ' + plan.categories.join('、') +
-          '。定期実行を初めて有効にした後に増えたPDFを処理します。';
-        return;
-      }
-      if (result?.ok && result.command_plan) {
-        status.textContent = '実行順: ' + result.command_plan.join(' → ');
-        return;
-      }
-      status.textContent = result?.ok ? (result.rename_preview ? ('改名先: ' + result.rename_preview.target + (result.rename_preview.collision ? '（同名衝突）' : '（確認待ち）')) : (result.book_preview ? '書籍整理案を確認待ちで作成しました。未確定の変更はありません。' : '試し実行を確認しました。分類: ' + (result.classification?.classification || '確認待ち'))) : '試し実行できませんでした。' + (result?.error || result?.code || '');
-    } catch (error) { status.textContent = '試し実行できませんでした。' + (error?.userMessage || error?.message || ''); }
-  }
-
-  async function saveDocument() {
-    if (!documentEditor) return;
-    const status = documentEditor.querySelector('[data-doc-field="status"]');
-    const payload = documentPayload();
-    try {
-      if (payload.workflow.kind === 'book-pdf' && payload.workflow.book_operations.length && !payload.workflow.book_plan_approved) { status.textContent = '書籍整理案を確認してから実行してください。'; return; }
-      const result = await apiPost('/document-workflows', { ...payload, id: documentEditor.dataset.id || undefined }, { silentError: true });
-      if (!result?.ok) throw new Error(result?.error || result?.code || '保存できません');
-      documentEditor.dataset.id = result.document_workflow?.id || documentEditor.dataset.id || '';
-      status.textContent = '文書オート設定を保存しました。';
-      return documentEditor.dataset.id;
-    } catch (error) { status.textContent = '文書オート設定を保存できませんでした。' + (error?.userMessage || error?.message || ''); }
-  }
-
-  async function enableDocumentSchedule() {
-    if (!documentEditor) return;
-    const status = documentEditor.querySelector('[data-doc-field="status"]');
-    const id = documentEditor.dataset.id || '';
-    if (!id) { status.textContent = '先に文書オート設定を保存してください。'; return; }
-    const schedulePayload = documentPayload();
-    const isDesktopAutomation = ['book-library', 'meldex-commands'].includes(schedulePayload.workflow.kind);
-    if (schedulePayload.workflow.kind === 'book-pdf' && schedulePayload.workflow.book_operations.length && !schedulePayload.workflow.book_plan_approved) {
-      status.textContent = '書籍整理案を確認してから定期実行を有効化してください。'; return;
-    }
-    try {
-      if (isDesktopAutomation) {
-        const savedId = await saveDocument();
-        if (!savedId) return;
-      }
-      const name = documentEditor.querySelector('[data-doc-field="name"]').value.trim();
-      const confirmed = await window.GBMeldexLlmOperations?.handleClientToolRequest?.({ name: 'auto_workflow_confirm', args: { workflow: { id, name } } });
-      if (confirmed?.approved !== true) { status.textContent = '定期実行の有効化を取り消しました。'; return; }
-      const approved = await apiPost('/document-workflows/' + encodeURIComponent(id) + '/schedule-confirm', { purpose: 'schedule' }, { silentError: true });
-      if (!approved?.ok) throw new Error(approved?.error || '本人確認が必要です');
-      const result = await apiPost('/document-workflows/' + encodeURIComponent(id) + '/schedule', { period: { type: 'interval', interval_minutes: 60 } }, { method: 'PATCH', silentError: true });
-      if (!result?.ok) throw new Error(result?.error || '定期実行を有効化できません');
-      status.textContent = '文書オートの定期実行を有効化しました（60分おき）。';
-      if (isDesktopAutomation) await refresh();
-    } catch (error) { status.textContent = '定期実行を有効化できませんでした。' + (error?.userMessage || error?.message || ''); }
-  }
-
-  async function runDocument() {
-    const status = documentEditor.querySelector('[data-doc-field="status"]');
-    const payload = documentPayload();
-    try {
-      const preview = await apiPost('/document-workflows/plan', payload, { silentError: true });
-      if (!preview?.ok) throw new Error(preview?.error || preview?.code || '分類できません');
-      const confirmed = await window.GBMeldexLlmOperations?.handleClientToolRequest?.({ name: 'document_workflow_confirm', args: payload });
-      if (confirmed?.approved !== true) { status.textContent = '文書処理を取り消しました。'; return; }
-      if (payload.workflow.kind === 'book-pdf') { payload.workflow.book_plan_approved = true; documentEditor.querySelector('[data-doc-field="book-approved"]').checked = true; }
-      await saveDocument();
-      const approved = await apiPost('/document-workflows/approve', payload, { silentError: true });
-      if (!approved?.ok) throw new Error(approved?.error || '本人確認が必要です');
-      let result = await apiPost('/document-workflows/run', { ...payload, approved: true }, { silentError: true });
-      if (result?.job_id) {
-        let terminal = false;
-        let missingStatusCount = 0;
-        for (let attempt = 0; attempt < 360; attempt += 1) {
-          await new Promise(resolve => setTimeout(resolve, 500));
-          const job = await apiFetch('/jobs/' + encodeURIComponent(result.job_id), { silentError: true });
-          if (!job || !job.status) {
-            missingStatusCount += 1;
-            status.textContent = '処理状況を取得できません。完了確認ができるまで成功扱いにしません。';
-            if (missingStatusCount >= 3) {
-              result = { ok: false, code: 'job_status_unavailable', error: '処理状況を取得できないため、完了を確認できませんでした。' };
-              terminal = true;
-              break;
-            }
-            continue;
-          }
-          missingStatusCount = 0;
-          const progress = job.progress && typeof job.progress === 'object' ? job.progress : {};
-          const phase = progress.phase || (job.status === 'queued' ? '待機中' : '準備中');
-          const processed = Number.isFinite(Number(progress.processed)) ? Number(progress.processed) : 0;
-          const total = progress.total == null ? '?' : progress.total;
-          status.textContent = phase + '：' + processed + '/' + total + 'ページ' + (progress.current ? '（' + progress.current + '）' : '');
-          if (job.status === 'done') {
-            result = job.result || { ok: false, error: 'ジョブ結果がありません' };
-            terminal = true;
-            break;
-          }
-          if (['error', 'cancelled'].includes(job.status)) {
-            result = { ok: false, error: job.error || job.message || '書籍処理に失敗しました' };
-            terminal = true;
-            break;
-          }
-        }
-        if (!terminal) result = { ok: false, code: 'job_timeout', error: '処理状況を確認できないまま制限時間を超えました。ジョブは継続中の可能性があります。更新で再確認してください。' };
-      }
-      if (result?.ok) {
-        status.textContent = payload.workflow.kind === 'book-pdf'
-          ? '別PDFに保存しました。原本は保持されています。'
-          : '保存・原本移動・参照更新が完了しました。';
-      } else status.textContent = '保存できませんでした。' + (result?.error || result?.code || '');
-    } catch (error) { status.textContent = '文書処理に失敗しました。' + (error?.userMessage || error?.message || ''); }
-  }
-
-  function openDocumentEditor(preset = '', saved = null) {
-    if (!documentEditor) return;
-    documentEditor.hidden = false;
-    const set = (field, value) => { documentEditor.querySelector('[data-doc-field="' + field + '"]').value = value; };
-    const kind = saved?.workflow?.kind || preset;
-    documentEditor.dataset.id = saved?.id || '';
-    if (kind) {
-      const workflow = saved?.workflow || {};
-      set('kind', kind);
-      set('name', workflow.name || ({'book-library': '書籍整理', 'meldex-commands': 'Meldexコマンド'}[kind] || '文書オート'));
-      set('source', saved?.source || (kind === 'book-library' ? '\\\\NAS-Book\\Scan\\書籍' : ''));
-      set('destination', workflow.destination_root || (kind === 'book-library' ? '本棚' : ''));
-      set('book-rescan-folder', workflow.book_rescan_folder || '');
-      set('ocr-engine', workflow.ocr_engine || '');
-      set('ocr-device', workflow.ocr_device || 'cpu');
-      set('command-steps', JSON.stringify(workflow.command_steps || [], null, 2));
-      documentEditor.querySelector('[data-doc-field="book-cli-review"]').checked = workflow.book_cli_review === true;
-      refreshDocumentKindFields();
-    }
-    documentEditor.querySelector('[data-doc-field="status"]').textContent = '';
-  }
-
-  async function loadCommandCatalog() {
-    const select = documentEditor.querySelector('[data-doc-field="command-catalog"]');
-    const hint = documentEditor.querySelector('[data-doc-field="command-hint"]');
-    try {
-      const data = await apiFetch('/document-workflows/command-catalog', { silentError: true });
-      select.replaceChildren(...data.commands.map(command => {
-        const option = element('option', command.name);
-        option.value = command.name;
-        option.dataset.details = command.description + ' 必須の引数: ' + (command.inputSchema.required || []).join('、');
-        return option;
-      }));
-      hint.textContent = select.selectedOptions[0]?.dataset.details || '';
-    } catch (error) {
-      hint.textContent = 'コマンド一覧を取得できませんでした。';
-    }
-  }
-
-  function addScheduledCommand() {
-    const field = documentEditor.querySelector('[data-doc-field="command-steps"]');
-    const command = documentEditor.querySelector('[data-doc-field="command-catalog"]').value;
-    if (!command) return;
-    try {
-      const steps = JSON.parse(field.value || '[]');
-      steps.push({ command, arguments: {} });
-      field.value = JSON.stringify(steps, null, 2);
-    } catch (_) {
-      documentEditor.querySelector('[data-doc-field="command-hint"]').textContent = '実行順のJSONを確認してください。';
-    }
-  }
-
-  async function refresh() {
-    if (saving || !list) return;
-    const target = list;
-    const stamp = ++request;
-    refreshButton.disabled = true;
-    target.textContent = '読み込み中…';
-    try {
-      const data = await apiFetch('/import-schedules', { silentError: true });
-      if (stamp !== request || target !== list) return;
-      const entries = Array.isArray(data?.schedules)
-        ? data.schedules.filter(entry => Object.hasOwn(labels, entry.category)) : [];
-      target.replaceChildren(...(entries.length ? entries.map(renderSchedule)
-        : [element('p', '取り込み設定に登録された定期実行はありません。', 'gb-section-desc')]));
-      try {
-        const jobs = await apiFetch('/jobs?category=document-save', { silentError: true });
-        const active = renderActiveBookJobs(jobs?.jobs);
-        if (active) target.prepend(active);
-      } catch (_) {
-        // 進行状況の取得失敗は実行結果を成功扱いにせず、既存の一覧表示は保つ。
-      }
-      if (workflowList) {
-        try {
-          const workflows = await apiFetch('/auto-workflows', { silentError: true });
-          const items = Array.isArray(workflows?.workflows) ? workflows.workflows : [];
-          workflowList.replaceChildren(...(items.length ? items.map(renderWorkflow)
-            : [element('p', '新しいオートはまだありません。', 'gb-section-desc')]));
-          const documents = await apiFetch('/document-workflows', { silentError: true });
-          if (stamp !== request || target !== list) return;
-          for (const saved of documents?.document_workflows || []) {
-            if (['book-library', 'meldex-commands'].includes(saved.workflow?.kind)) {
-              workflowList.append(button(saved.workflow.name, () => openDocumentEditor('', saved)));
-            }
-          }
-          if (actionList) {
-            try {
-              const autoWs = await apiFetch('/auto-actions/workspace', { silentError: true });
-              const actItems = Array.isArray(autoWs?.actions) ? autoWs.actions.filter(a => !a.linked_legacy) : [];
-              actionList.replaceChildren(...(actItems.length ? actItems.map(renderAutoActionCard)
-                : [element('p', '単独アプリ「Meldex Auto」で操作の記録・編集を行えます。', 'gb-section-desc')]));
-            } catch (_) {}
-          }
-        } catch (_) {
-          workflowList.textContent = 'オート設定を読み込めませんでした。';
-        }
-      }
-    } catch (error) {
-      if (stamp !== request || target !== list) return;
-      target.textContent = '定期実行を読み込めませんでした。' + (error?.userMessage || error?.message || '');
-    } finally {
-      if (stamp === request && refreshButton) refreshButton.disabled = saving > 0;
-    }
-  }
-
-  function open() {
-    if (!available()) return false;
-    setupMeldexRecorderBridge();
-    panel ??= window.GBFloatPanelBase.create({
-      id: 'gb-auto-panel',
-      className: 'gb-auto-panel',
-      ariaLabel: 'オート',
-      defaultWidth: 520,
-      defaultHeight: 550,
-      mobileSheet: true,
-      resizable: false,
-      buildHeader(header, controller) {
-        const title = element('strong', 'オート');
-        refreshButton = button('更新', refresh);
-        const launchStatus = element('span');
-        launchStatus.setAttribute('role', 'status');
-        const openAppBtn = button('オートアプリを起動', async () => {
-          launchStatus.textContent = await launchStandaloneAutoApp() ? '' : 'オートアプリを起動できませんでした。';
-        });
-        openAppBtn.dataset.e2eId = 'auto-open-standalone-app';
-        header.append(title, openAppBtn, refreshButton, button('新規オート', () => openEditor()),
-          button('新規文書オート', () => openDocumentEditor('document')), button('閉じる', () => controller.close()), launchStatus);
-      },
-      buildBody(body) {
-        list = element('div');
-        list.dataset.e2eId = 'auto-schedule-list';
-        actionList = element('div');
-        actionList.dataset.e2eId = 'auto-action-list';
-        workflowList = element('div');
-        workflowList.dataset.e2eId = 'auto-workflow-list';
-        editor = element('section', '', 'gb-section gb-section--boxed');
-        editor.hidden = true;
-        editor.innerHTML = '<h3 class="gb-section-title">オート設定</h3>' +
-          '<label>名前<input class="gb-input" data-auto-field="name"></label>' +
-          '<label>入力の種類<select class="gb-input" data-auto-field="input-kind"><option value="email">メール</option><option value="meal_history">確認済みの食事履歴</option></select></label>' +
-          '<label>メールラベル<input class="gb-input" data-auto-field="labels" placeholder="注文, 医療"></label>' +
-          '<label>保存先シート<input class="gb-input" data-auto-field="destination"></label>' +
-          '<label>照合キー<input class="gb-input" data-auto-field="match-key" value="external_id"></label>' +
-          '<label>抽出項目（1行1項目: 項目名=正規表現）<textarea class="gb-input" data-auto-field="fields" rows="3"></textarea></label>' +
-          '<label>処理順（カンマ区切り: filter, upsert_sheet, notify, meal_recommend）<input class="gb-input" data-auto-field="columns"></label>' +
-          '<label><input type="checkbox" data-auto-field="confirmation" checked> 実行前に確認する</label>' +
-          '<p class="gb-section-desc" data-auto-field="status" role="status"></p>';
-        editor.append(button('保存', saveWorkflow), button('キャンセル', () => { editor.hidden = true; }));
-        documentEditor = element('section', '', 'gb-section gb-section--boxed');
-        documentEditor.hidden = true;
-        documentEditor.innerHTML = '<h3 class="gb-section-title">文書オート</h3>' +
-          '<label>名前<input class="gb-input" data-doc-field="name" value="文書オート"></label>' +
-          '<label>処理の種類<select class="gb-input" data-doc-field="kind"><option value="document">文書の分類・保存</option><option value="book-pdf">書籍PDFの整理</option><option value="book-library">新着書籍を整理・本棚へ登録</option><option value="meldex-commands">Meldexコマンドを実行</option></select></label>' +
-          '<label>入力PDFまたは入力フォルダ<input class="gb-input" data-doc-field="source" placeholder="source:受信/請求書.pdf または source:受信"></label>' +
-          '<label data-doc-kind="document">分類名<input class="gb-input" data-doc-field="classification" value="経理"></label>' +
-          '<label data-doc-kind="document">分類条件（正規表現）<input class="gb-input" data-doc-field="classification-pattern" value="請求|領収"></label>' +
-          '<label data-doc-kind="document book-library">保存先シート<input class="gb-input" data-doc-field="destination" placeholder="本棚"></label>' +
-          '<label data-doc-kind="document">原本移動先フォルダ<input class="gb-input" data-doc-field="file-destination" placeholder="個人/経理原本"></label>' +
-          '<label data-doc-kind="document"><input type="checkbox" data-doc-field="rename-only"> 改名だけ（保存先や原本移動は行わない）</label>' +
-          '<label data-doc-kind="document" data-doc-rename-only>改名後の書名<input class="gb-input" data-doc-field="rename-name" placeholder="書名（.pdfは省略可）"></label>' +
-          '<label data-doc-kind="book-pdf">書籍PDFの出力先フォルダ<input class="gb-input" data-doc-field="output-folder" placeholder="個人/整理済み"></label>' +
-          '<label data-doc-kind="book-pdf">書籍PDFの出力先（1冊指定時のみ）<input class="gb-input" data-doc-field="output-path" placeholder="個人/整理済み/書名.pdf"></label>' +
-          '<label data-doc-kind="book-pdf book-library">書籍OCR方式<select class="gb-input" data-doc-field="ocr-engine"><option value="">既定（ローカル）</option><option value="windows">Windows OCR</option><option value="book">書籍OCR（未取得時は確認待ち）</option></select></label>' +
-          '<label data-doc-kind="book-pdf book-library">処理装置<select class="gb-input" data-doc-field="ocr-device"><option value="cpu">CPU</option><option value="gpu">GPU</option></select></label>' +
-          '<label data-doc-kind="book-library">再スキャンPDFのフォルダ<input class="gb-input" data-doc-field="book-rescan-folder" placeholder="空欄の場合は入力フォルダ内の「再スキャン」"></label>' +
-          '<label data-doc-kind="book-library"><input type="checkbox" data-doc-field="book-cli-review"> 要確認のOCR断片とページ画像を回答専用Codex CLIへ送る（1回の定期実行で最大4回）</label>' +
-          '<div data-doc-kind="meldex-commands"><label>コマンド<select class="gb-input" data-doc-field="command-catalog"></select></label><button type="button" data-doc-action="command-list">一覧を取得</button><button type="button" data-doc-action="command-add">実行順に追加</button><p data-doc-field="command-hint" role="status"></p><label>実行順と引数（JSON）<textarea class="gb-input" data-doc-field="command-steps" rows="5">[]</textarea></label></div>' +
-          '<label data-doc-kind="book-pdf">書籍操作<select class="gb-input" data-doc-field="book-op-kind"><option value="duplicate">ページを複製</option><option value="crop">トリミング案</option><option value="rotate">90度回転案</option><option value="hide">ページを非表示</option></select> ページ<input class="gb-input" data-doc-field="book-op-page" value="0" inputmode="numeric"><button type="button" data-doc-action="book-op-add">操作を追加</button><span data-doc-field="book-operation-list"></span></label>' +
-          '<label data-doc-kind="book-pdf">再スキャン候補PDF（1行1パス、確認待ち）<textarea class="gb-input" data-doc-field="rescan-candidates" rows="2"></textarea></label>' +
-          '<label data-doc-kind="book-pdf">再スキャン対象ページ<input class="gb-input" data-doc-field="rescan-page" value="0" inputmode="numeric"></label>' +
-          '<label data-doc-kind="book-pdf"><input type="checkbox" data-doc-field="book-approved"> 書籍整理案を確認済み（別ファイルへ反映）</label>' +
-          '<label data-doc-kind="document">抽出項目（1行1項目: 項目名=正規表現）<textarea class="gb-input" data-doc-field="fields" rows="3"></textarea></label>' +
-          '<p class="gb-section-desc" data-doc-field="status" role="status"></p>';
-        const runDocumentButton = button('確認して保存・移動', runDocument);
-        runDocumentButton.dataset.docAction = 'document-run';
-        documentEditor.append(button('設定を保存', saveDocument), button('定期実行を有効化', enableDocumentSchedule), button('試し実行', previewDocument), runDocumentButton, button('キャンセル', () => { documentEditor.hidden = true; }));
-        documentEditor.querySelector('[data-doc-field="kind"]').addEventListener('change', changeDocumentKind);
-        documentEditor.querySelector('[data-doc-action="command-list"]').addEventListener('click', loadCommandCatalog);
-        documentEditor.querySelector('[data-doc-action="command-add"]').addEventListener('click', addScheduledCommand);
-        documentEditor.querySelector('[data-doc-field="command-catalog"]').addEventListener('change', event => {
-          documentEditor.querySelector('[data-doc-field="command-hint"]').textContent = event.target.selectedOptions[0]?.dataset.details || '';
-        });
-        documentEditor.querySelector('[data-doc-action="book-op-add"]').addEventListener('click', addBookOperation);
-        refreshDocumentKindFields();
-        body.append(element('h2', 'オートアクション', 'gb-section-title'), actionList,
-          element('h2', '登録済みの定期実行', 'gb-section-title'), list,
-          element('h2', '汎用オート', 'gb-section-title'), workflowList, editor, documentEditor);
-      },
-      onOpen: refresh,
-      onClose() { ++request; list = null; actionList = null; workflowList = null; editor = null; documentEditor = null; refreshButton = null; },
-    });
-    panel.open();
-    return true;
-  }
-
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', setupMeldexRecorderBridge);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', setupMeldexRecorderBridge, { once: true });
   else setupMeldexRecorderBridge();
 
-  window.MeldexAutoPanel = Object.freeze({ available, open, launchStandaloneAutoApp });
+  window.MeldexAutoLauncher = Object.freeze({ available, open, launchStandaloneAutoApp, icon: ICON });
 })();
 
 ;
@@ -316689,9 +316985,9 @@ async function _exportDictFile(options = {}) {
         return openKnowledgeHomeView('taste');
       }, { keywords: ['taste', '感性', '個人化'], priority: 56 }),
     );
-    if (window.MeldexAutoPanel?.available()) {
-      items.push(_command('auto:open', 'コマンド', 'オートパネルを開く', '定期実行の確認と変更', 'clock',
-        () => window.MeldexAutoPanel.open(), { keywords: ['自動化', '定期実行', 'auto'], priority: 62 }));
+    if (window.MeldexAutoLauncher?.available()) {
+      items.push(_command('auto:open', 'コマンド', 'オートアプリを開く', '操作の記録・再生と定期実行（単独アプリ）', window.MeldexAutoLauncher.icon || 'clapperboard',
+        () => window.MeldexAutoLauncher.open(), { keywords: ['オート', '自動化', '定期実行', 'auto', 'オートパネル'], priority: 62 }));
     }
     return items;
   }

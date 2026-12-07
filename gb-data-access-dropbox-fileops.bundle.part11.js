@@ -1,3 +1,6 @@
+      if (!group && !combinedSingles) {
+        const entry = moveCompletion(plans[0], relocate);
+        return journal.complete(provider, entry.operationId, 'cloud-file-move', entry.payload, entry.result);
       }
       const entries = plans.map((plan, index) => moveCompletion(plan, index ? undefined : relocate));
       const completed = await journal.completeBatch(provider, 'cloud-file-move', entries);
@@ -895,6 +898,3 @@
             throw Object.assign(new Error('再送された移動のprovider identityを確認できません'), { status: 409, meldexCode: 'move_identity_unproven' });
           }
           physicalAlreadyApplied = true;
-        }
-        if (recoveredIntent?.reference_rewrite_pending === true) {
-          requireExpectedSource(expectedProviderId, recoveredIntent.provider_id);

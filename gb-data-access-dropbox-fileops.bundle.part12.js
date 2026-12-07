@@ -1,3 +1,6 @@
+        }
+        if (recoveredIntent?.reference_rewrite_pending === true) {
+          requireExpectedSource(expectedProviderId, recoveredIntent.provider_id);
           if (!physicalAlreadyApplied) {
             throw Object.assign(new Error('再送した移動の後にファイルが別の場所へ変更されました'), {
               status: 409, meldexCode: 'move_reference_location_changed',
@@ -895,6 +898,3 @@
           );
         }
       };
-      await Promise.all(Array.from({ length: Math.min(6, collected.items.length) }, docWorker));
-      for (const item of collected.image_copies) {
-        await _claimPublishedCloudImageCopy(provider, item);

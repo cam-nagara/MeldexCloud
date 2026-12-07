@@ -1,3 +1,6 @@
+      return _readFolderVersion(provider, url.searchParams.get('path') || '', url.searchParams.get('version') || '', true);
+    }
+    if (pathname === '/version/read-folder-file' && method === 'GET') {
       const provider = await _requirePwaProvider('read');
       return _readFolderVersionFile(provider, url.searchParams.get('path') || '', url.searchParams.get('version') || '', url.searchParams.get('file') || '');
     }
@@ -895,6 +898,3 @@
         try {
           const rows = await provider.listEntries(folder);
           taken = new Set((Array.isArray(rows) ? rows : []).map(r => String(r?.name || '').toLowerCase()));
-        } catch (_) {
-          taken = null;
-        }

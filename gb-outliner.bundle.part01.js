@@ -517,7 +517,7 @@ async function loadOutliner(options) {
         if (opts.preserveUnchangedRoots && !opts.force && _outlinerHasRenderedTree()) throw e;
         // フォールバック: 従来のルートフォルダルート
         try {
-          const items = await apiFetch('/browse?all_files=true&form_hierarchy=true');
+          const items = await apiFetch('/browse?all_files=true&form_hierarchy=true' + (window.MeldexFolderListingPrefs?.browseParam?.() || ''));
           if (loadGeneration !== _outlinerLoadGeneration) {
             if (typeof _logPerfEvent === 'function') {
               _logPerfEvent('outliner.load.stale', perfStartedAt, { stage: 'legacy', reason: opts.reason || '' });

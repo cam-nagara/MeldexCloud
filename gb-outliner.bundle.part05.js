@@ -1,23 +1,3 @@
-  });
-}
-
-async function _outlinerLoadChildrenStep(record, step) {
-  record.loading = true;
-  try {
-    const isCurrent = () => record.childrenDiv.isConnected && record.childrenDiv._outlinerPagedRecord === record;
-    const vr = window.GBOutlinerVirtualRender;
-    const page = OUTLINER_PAGED_CHILDREN_PAGE;
-    let at, limit;
-    if (step.kind === 'jump') { at = step.at; limit = page; }
-    else if (step.kind === 'prepend') { at = Math.max(0, record.start - page); limit = record.start - at; }
-    else { at = record.start + record.fetched; limit = page; }
-    const result = await _outlinerFetchChildrenPage(record.base + '&limit=' + limit + '&at=' + at, isCurrent);
-    if (!result || !isCurrent()) return;
-    const received = Array.isArray(result.items) ? result.items.length : 0;
-    const startAt = Number.isFinite(Number(result.start)) ? Number(result.start) : at;
-    const items = _outlinerPreparePagedChildren(record, result.items);
-    const virtual = !!vr?.isVirtualContainer?.(record.childrenDiv);
-    // 一覧が変わっていたら（他の操作で項目が増減した）、継ぎ足す位置がずれるので、受け取ったページで範囲を入れ替える
     const signature = String(result.signature || '');
     const changed = !!signature && !!record.signature && signature !== record.signature;
     record.signature = signature || record.signature;
@@ -84,7 +64,8 @@ function _scheduleOutlinerChildWarmup(container, items, rootPath) {
       const detail = !serverSorts.has(sortCfg.sort) && sortCfg.sort !== 'manual' ? '&detail=true' : '';
       path = '/browse?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + sortCfg.order
         + (rootPath ? '&root=' + encodeURIComponent(rootPath) : '')
-        + (item.sourceId ? '&sourceId=' + encodeURIComponent(item.sourceId) : '') + detail + '&all_files=true&form_hierarchy=true';
+        + (item.sourceId ? '&sourceId=' + encodeURIComponent(item.sourceId) : '') + detail + '&all_files=true&form_hierarchy=true'
+        + (window.MeldexFolderListingPrefs?.browseParam?.() || '');
     }
     if (_outlinerWarmKeys.has(path)) continue;
     _outlinerWarmKeys.add(path);
@@ -116,7 +97,8 @@ async function _outlinerWarmTargetIsLarge(browsePath) {
     const query = new URLSearchParams(browsePath.slice(browsePath.indexOf('?') + 1));
     const probe = await apiFetch('/browse-page?path=' + encodeURIComponent(query.get('path') || '')
       + (query.get('root') ? '&root=' + encodeURIComponent(query.get('root')) : '')
-      + '&sort=' + (query.get('sort') || 'name') + '&order=' + (query.get('order') || 'asc') + '&limit=1&at=0&all_files=true',
+      + '&sort=' + (query.get('sort') || 'name') + '&order=' + (query.get('order') || 'asc') + '&limit=1&at=0&all_files=true'
+      + (query.get('show_hidden') ? '&show_hidden=true' : ''),
     { background: true, silentError: true });
     return probe?.pending === true || Number(probe?.total) > _outlinerPagedChildrenThreshold;
   } catch (_) { return false; }
@@ -898,3 +880,21 @@ async function deleteOutlinerItemsWithHistory(items, options = {}) {
     ? await MeldexDeleteImpactWarning.authorizeReversibleDelete(targets.map(item => ({
       path: item.path, kind: item.type === 'folder' || item.kind === 'folder' ? 'folder' : 'file',
       ...(item.assetId ? { assetId: item.assetId } : {}),
+    }))) : { confirmed: true, operation: 'trash' });
+  if (!confirmation) {
+    _clearOutlinerDeletePending(targetPaths);
+    const failed = targets.map(item => ({ ...item, error: '参照の確認に失敗したため削除を中止しました' }));
+    await _runOutlinerDeleteHistoryRefresh(options.refresh, 'failure', { failed, failedPaths: targetPaths });
+    historyReservation?.cancel();
+    return { targets, requestedTargets, succeeded: [], skipped: [], failed, failedCount: targets.length, deletedCount: 0, deletedPaths: [], trashNames: [], trashRefs: [] };
+  }
+  // 確認が済むまでは、未保存のエディタやタブの参照を保つ（塊ごとに削除する時は、塊の確認が済んでから外す）。
+  if (!deleteInChunks && typeof purgeAppPathReferences === 'function') purgeAppPathReferences(targetPaths);
+
+  const results = await (deleteInChunks ? _deleteOutlinerTargetsInChunks : _deleteOutlinerTargetsSequentially)(targets, {
+    ...(deleteInChunks ? {} : { confirmation }),
+    onSuccess: (item, response) => {
+      if (typeof options.onItemDeleted === 'function') options.onItemDeleted(item, response);
+    },
+    onFailure: (item, reason) => {
+      if (typeof options.onItemDeleteFailed === 'function') options.onItemDeleteFailed(item, reason);

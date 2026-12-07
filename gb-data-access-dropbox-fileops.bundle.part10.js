@@ -1,3 +1,6 @@
+        } catch (_) {
+          taken = null;
+        }
       }
       const makeName = counter => {
         if (!alwaysSuffixCopy && counter === 1) return isFile ? `${baseStem}${ext}` : baseStem;
@@ -895,6 +898,3 @@
         status: 409, meldexCode: 'move_reference_update_incomplete',
       });
       await verifyMovePlans(plans);
-      if (!group && !combinedSingles) {
-        const entry = moveCompletion(plans[0], relocate);
-        return journal.complete(provider, entry.operationId, 'cloud-file-move', entry.payload, entry.result);

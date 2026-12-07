@@ -1,21 +1,3 @@
-async function _deleteCopiedOutlinerItems(targets) {
-  const warning = typeof MeldexDeleteImpactWarning !== 'undefined' ? MeldexDeleteImpactWarning : null;
-  if (targets.length > OUTLINER_DELETE_BATCH_CHUNK && warning?.authorizeReversibleDelete) {
-    return _deleteOutlinerTargetsInChunks(targets, { silentError: true });
-  }
-  const confirmation = warning?.authorizeReversibleDelete
-    ? await warning.authorizeReversibleDelete(targets) : { confirmed: true, operation: 'trash' };
-  if (!confirmation) throw new Error('参照の確認ができなかったため取り消しを中止しました');
-  return _deleteOutlinerTargetsSequentially(targets, { confirmation, silentError: true });
-}
-
-function _outlinerReportBatchResult(result, verbDone, failMessage) {
-  const reason = result.failed ? _outlinerFailureReason(result.error) : '';
-  const suffix = reason ? `：${reason}` : '';
-  if (!result.failed) {
-    showStatus(`${result.ok}件を${verbDone}`);
-  } else if (!result.ok) {
-    showStatus(`${failMessage}${suffix}`, true);
   } else {
     showStatus(`${result.ok}件を${verbDone}。${result.failed}件は失敗しました${suffix}`, true);
   }
@@ -898,3 +880,21 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
   }
 
   // --- エクスポート ---
+  if (!isMulti && nodeData.path) {
+    const _expItems = [];
+    const pushExportItem = (label, url, extension, filetypes) => {
+      const baseName = (typeof MeldexExportSave !== 'undefined' && typeof MeldexExportSave.guessNameFromPath === 'function')
+        ? MeldexExportSave.guessNameFromPath(nodeData.path, nodeData.name || '無題')
+        : (nodeData.name || '無題');
+      const stem = String(baseName || '無題').replace(/\.[^.]+$/, '') || '無題';
+      _expItems.push({
+        label,
+        url,
+        filename: stem + extension,
+        extension,
+        filetypes,
+      });
+    };
+    if (nodeData.type === 'database') {
+      pushExportItem('CSV', '/export/db?path=' + encodeURIComponent(nodeData.path) + '&format=csv', '.csv', [['CSVファイル', '*.csv'], ['すべてのファイル', '*.*']]);
+      pushExportItem('HTML', '/export/db?path=' + encodeURIComponent(nodeData.path) + '&format=html', '.html', [['HTMLファイル', '*.html'], ['すべてのファイル', '*.*']]);

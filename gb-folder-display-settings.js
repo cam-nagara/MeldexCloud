@@ -279,6 +279,48 @@
     }
   }
   global.MeldexFolderDisplaySettings.preserve = preserve;
+
+  // ---- フォルダツリー・フォルダパネル共通の一覧の表示設定（2026-12-07 利用者要望） ----
+  // 表示設定ポップアップ（ツリー／パネル）の「Dropboxの同期状態マーク」「隠しファイルを表示」。
+  // 「サブフォルダの内容を表示」と同じく、この端末の全体の値（localStorage）で、フォルダごとにはしない。
+  const SYNC_MARKS_KEY = 'gb:folder-dropbox-sync-marks';   // '0' で隠す。初期値は表示
+  const HIDDEN_FILES_KEY = 'gb:folder-show-hidden-files';  // '1' で表示。初期値は隠す
+  const SYNC_MARKS_HIDDEN_CLASS = 'gb-hide-dropbox-sync-marks';
+  function syncMarksVisible() {
+    try { return localStorage.getItem(SYNC_MARKS_KEY) !== '0'; } catch { return true; }
+  }
+  // 印の有無は文書全体の印（class）だけで切り替え、一覧を読み直さない。
+  function applySyncMarksVisibility() {
+    try { document.documentElement.classList.toggle(SYNC_MARKS_HIDDEN_CLASS, !syncMarksVisible()); } catch {}
+  }
+  function setSyncMarksVisible(visible) {
+    try { localStorage.setItem(SYNC_MARKS_KEY, visible ? '1' : '0'); } catch {}
+    applySyncMarksVisibility();
+  }
+  // 同期状態の印はデスクトップ版の Dropbox 同期フォルダだけに出る（Cloud版の一覧には無い）。
+  function syncMarksAvailable() {
+    return global.MeldexRuntimeAdapter?.isBrowserDataMode?.() !== true;
+  }
+  function hiddenFilesShown() {
+    try { return localStorage.getItem(HIDDEN_FILES_KEY) === '1'; } catch { return false; }
+  }
+  function setHiddenFilesShown(shown) {
+    try { localStorage.setItem(HIDDEN_FILES_KEY, shown ? '1' : '0'); } catch {}
+  }
+  // 隠し項目は、既存の一覧の判定と同じく名前が「.」「_」で始まるもの（「.」で始まるものは保護対象のため、
+  // 表示をオンにしても一覧には出ない。実際に出るのは「_」で始まる管理用の項目）。
+  function isHiddenPath(path) {
+    const name = String(path || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
+    return name.startsWith('.') || name.startsWith('_');
+  }
+  // フォルダツリー・フォルダパネルの一覧の要求（/browse・/browse-page）に付ける。オフの時は何も付けない（要求の形を変えない）。
+  function browseParam() { return hiddenFilesShown() ? '&show_hidden=true' : ''; }
+  applySyncMarksVisibility();
+  global.MeldexFolderListingPrefs = {
+    SYNC_MARKS_KEY, HIDDEN_FILES_KEY, SYNC_MARKS_HIDDEN_CLASS,
+    syncMarksVisible, setSyncMarksVisible, syncMarksAvailable, applySyncMarksVisibility,
+    hiddenFilesShown, setHiddenFilesShown, isHiddenPath, browseParam,
+  };
   const UNSUPPORTED = new Set(['database', 'settings-db', 'calendar-db', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph',
     'board', 'calendar', 'scenario', 'scriptnote', 'timer', 'form-app', 'map', 'chat']);
   const extensions = global.__MeldexPwaDataAccessExtensions;

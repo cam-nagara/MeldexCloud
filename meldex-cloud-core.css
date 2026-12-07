@@ -6628,45 +6628,6 @@ body[data-cloud-mobile="1"] .el-preset-popup .el-preset-name-row input {
   }
 }
 
-.gb-auto-panel {
-  position: fixed;
-  z-index: calc(var(--ui-z-modal, 300) - 1);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  color: var(--ui-fg-default, var(--fg));
-  background: var(--ui-bg-surface, var(--bg2));
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-sm, 6px);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, .36);
-}
-.gb-auto-panel .gb-float-panel-header {
-  display: flex;
-  align-items: center;
-  gap: var(--ui-space-2);
-  min-height: var(--ui-panel-header-height);
-  padding-inline: var(--ui-space-3);
-  background: var(--ui-header-bg);
-  border-bottom: 1px solid var(--ui-border);
-  cursor: move;
-}
-.gb-auto-panel .gb-float-panel-header strong { margin-inline-end: auto; }
-.gb-auto-panel .gb-float-panel-body { overflow: auto; padding: var(--ui-space-3); }
-.gb-auto-panel .gb-section { margin-block-end: var(--ui-space-3); }
-.gb-auto-panel .gb-section-desc { overflow-wrap: anywhere; }
-.gb-auto-panel .gb-auto-workflow-summary {
-  color: var(--accent, #7db8ff);
-  font-size: .9em;
-  white-space: normal;
-}
-@media (max-width: 640px) {
-  .gb-auto-panel[data-mobile-sheet-eligible="1"] {
-    inset: auto 0 0 !important;
-    width: 100% !important;
-    height: min(80dvh, 550px) !important;
-  }
-}
-
 /* =========================================================================
    gb-tag-picker-panel.css — タグ選択フロートパネル
 
@@ -8001,7 +7962,8 @@ html[data-single-window="1"] .left-chrome-floating {
     gap: 4px;
   }
 
-  /* 行の操作ボタンは選択した行だけに出す（場所は取っておき、選択で行の寸法を変えない: 2026-12-01） */
+  /* 行の操作ボタンは選択した行だけに出す。ボタンは行の右端に文字の上へ重ねて出し、行の右側に場所を取らない
+     （選択で行の寸法を変えない: 2026-12-01、余白の廃止: 2026-12-07） */
   body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] .tree-node-row:not(.selected):not(.active) .tree-hover-btns {
     visibility: hidden;
     pointer-events: none;
@@ -10656,9 +10618,11 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
   min-width: 120px; width: 120px;
   overflow: hidden;
 }
+/* 右端の「既定パネルで開く」「メニュー」ボタンは、カーソルを重ねた時にトピック名の上へ重ねて出す。
+   ボタンのための余白を右側に取らない（2026-12-07 利用者指示）。 */
 #pivot-table td.col-entity .entity-name-cell-main {
   display: flex; align-items: center; align-content: center; width: 100%; min-height: 20px;
-  position: relative; padding-right: 42px; box-sizing: border-box;
+  position: relative; padding-right: 0; box-sizing: border-box;
 }
 #pivot-table td.col-entity .entity-name-label {
   display: block; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; line-height: 1.4; word-break: break-word;
@@ -10784,7 +10748,7 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
   cursor: pointer; white-space: normal; vertical-align: top;
   min-width: 120px; width: 120px; overflow: hidden;
 }
-.pivot-table td.col-entity .entity-name-cell-main { display: flex; align-items: center; align-content: center; width: 100%; min-height: 20px; position: relative; padding-right: 42px; box-sizing: border-box; }
+.pivot-table td.col-entity .entity-name-cell-main { display: flex; align-items: center; align-content: center; width: 100%; min-height: 20px; position: relative; padding-right: 0; box-sizing: border-box; }
 .pivot-table td.col-entity .entity-name-label { display: block; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; line-height: 1.4; word-break: break-word; }
 /* 列ヘッダー・行頭の強調も内側の影の枠。外側の輪郭線は固定の見出しの重なりや切り取りで辺が欠けた
    （2026-11-20 報告: 右と上が欠ける・枠が描かれない）。 */
@@ -11772,6 +11736,10 @@ html.thumb-fit-contain .gb-image-gallery-card img {
 .gb-dropbox-sync-icon[data-sync-status="local"] { color: var(--green, #2e9e44); }
 .gb-dropbox-sync-icon[data-sync-status="online"],
 .gb-dropbox-sync-icon[data-sync-status="syncing"] { color: var(--blue, #2b88d8); }
+/* 表示設定の「Dropboxの同期状態マーク」をオフにした時（2026-12-07）。一覧は読み直さず印だけ隠す。 */
+html.gb-hide-dropbox-sync-marks .gb-dropbox-sync-icon { display: none !important; }
+/* 「隠しファイルを表示」で出した隠し項目（名前が「.」「_」で始まる）は、エクスプローラーと同じく薄く表示する（2026-12-07）。 */
+:is(.tree-node-row, .fv-item)[data-hidden-file="true"] :is(.tree-icon, .tree-label, .fv-thumb, .fv-name) { opacity: 0.55; }
 .fv-item.fv-link-drop {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-selection-bg) 55%, transparent), inset 0 0 0 1px var(--accent);
@@ -12014,12 +11982,17 @@ html.thumb-fit-contain .gb-image-gallery-card img {
 }
 :is(#folder-grid, .gb-subpanel-folder-root) .fv-folder-card-tile .fv-thumb > .fv-folder-preview-image {
   position: absolute;
-  /* Lucide の 24×24 座標で、タブと外周を除いたフォルダ本体に収める。 */
-  top: 34%;
+  /* Lucide の 24×24 座標で、タブと外周を除いたフォルダ本体（上端34%・高さ42%）に収める。
+     幅いっぱいに合わせ、本体からはみ出す高さは上下を切る（2026-12-07 利用者指示。旧: 全体を収める contain）。
+     横長の画像は幅に合わせた高さのまま本体の上下中央に置く。 */
+  top: 55%;
   left: 17%;
   width: 66%;
-  height: 42%;
-  object-fit: contain;
+  height: auto;
+  max-height: 42%;
+  transform: translateY(-50%);
+  object-fit: cover;
+  object-position: center;
   display: block;
   background: var(--fv-panel-bg, var(--content-bg, var(--bg)));
   pointer-events: none;
@@ -12106,6 +12079,16 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   pointer-events: none;
 }
 .fv-document-format svg { display: block; width: 70%; height: 70%; }
+/* 実際に開いた時の見た目の縮小画像。カードの外枠いっぱいに、上端を基準に収める。 */
+.fv-document-preview.fv-document-shot-frame { padding: 0; }
+.fv-document-shot-frame > .fv-document-shot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  pointer-events: none;
+}
 .list-layout .fv-name { flex: 1; min-width: 0; font-size: 13px; line-height: 18px; }
 .list-layout .fv-list-cell { min-width: 0; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fv-meta-fg, var(--fg2)); }
 .list-layout .fv-list-name {
@@ -15265,26 +15248,28 @@ button.pt-chip-style-sample--relation,
   line-height: var(--outliner-item-selected-line-height, var(--outliner-item-line-height, 115%));
 }
 /* ホバーアクションボタン（Notion風） */
+/* 行の右端に、ファイル名・トピック名の上へ重ねて出す。ボタンのための余白を行の右側に取らず、出し入れで行の寸法・
+   文字の位置を一切動かさない（2026-12-07 利用者指示）。ボタンの背景は不透明にして、下の文字を隠す。 */
 .tree-hover-btns {
-  display: none; margin-left: auto; flex-shrink: 0; gap: 1px; align-items: center;
+  display: none; flex-shrink: 0; gap: 1px; align-items: center;
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%); z-index: 1;
 }
+.tree-hover-btns:empty { visibility: hidden; }
 /* 行の操作ボタンは、選択した行（選択中・開いている行）に出す。マウスで重ねられる端末では、カーソルを重ねた行・
    キーボードで入った行にも出す（2026-12-02 利用者要望）。タッチ端末は残った :hover で出さない（選んだ行だけ） */
 .tree-node-row:is(.selected, .active) .tree-hover-btns { display: flex; }
-.tree-node-row:is(.selected, .active):has(.tree-hover-btns) :is(.tree-lock-badge, .tree-feature-badge) { visibility: hidden; }
+.tree-node-row:is(.selected, .active):has(.tree-hover-btns:not(:empty)) :is(.tree-lock-badge, .tree-feature-badge) { visibility: hidden; }
 .tree-node-row:is(.selected, .active) .tree-hover-btns {
-  background: var(--outliner-item-hover-bg, var(--outliner-item-bg));
+  background: linear-gradient(var(--outliner-item-selected-bg, var(--outliner-item-hover-bg)), var(--outliner-item-selected-bg, var(--outliner-item-hover-bg))), var(--outliner-bg, var(--bg2));
   border-radius: 4px;
 }
 @media (hover: hover) and (pointer: fine) {
   .tree-node-row:is(:hover, :focus-within) .tree-hover-btns { display: flex; }
-  .tree-node-row:is(:hover, :focus-within):has(.tree-hover-btns) :is(.tree-lock-badge, .tree-feature-badge) { visibility: hidden; }
-  .tree-node-row:is(:hover, :focus-within) .tree-hover-btns {
-    background: var(--outliner-item-hover-bg, var(--outliner-item-bg));
+  .tree-node-row:is(:hover, :focus-within):has(.tree-hover-btns:not(:empty)) :is(.tree-lock-badge, .tree-feature-badge) { visibility: hidden; }
+  .tree-node-row:is(:hover, :focus-within):not(.selected, .active) .tree-hover-btns {
+    background: linear-gradient(var(--outliner-item-hover-bg, var(--outliner-item-bg)), var(--outliner-item-hover-bg, var(--outliner-item-bg))), var(--outliner-bg, var(--bg2));
     border-radius: 4px;
   }
-  .tree-hover-btns { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); }
-  .tree-node-row:has(.tree-hover-btns) .tree-label { padding-right: 40px; }
 }
 .tree-hover-btn {
   width: var(--ui-h-2xs, 18px); height: var(--ui-h-2xs, 18px); border-radius: var(--ui-radius-xs, 3px); cursor: pointer;
@@ -35669,19 +35654,29 @@ img.meldex-image-load-error {
 .meldex-operation-details-copy:hover,
 .meldex-operation-details-copy:focus-visible { background: var(--bg3, #303641); }
 
-/* 左端・上端・左上の角のドラッグで大きさを変える（右下を基準に置くので右下は動かない）。 */
-.meldex-operation-tray-resize { position: absolute; z-index: 2; touch-action: none; }
-.meldex-operation-tray-resize.is-left { top: 10px; bottom: 0; left: 0; width: 6px; cursor: ew-resize; }
-.meldex-operation-tray-resize.is-top { top: 0; left: 10px; right: 0; height: 5px; cursor: ns-resize; }
-.meldex-operation-tray-resize.is-corner { top: 0; left: 0; width: 10px; height: 10px; cursor: nwse-resize; }
-.meldex-operation-tray.is-resizing { user-select: none; }
-.meldex-operation-tray.has-user-size {
-  width: min(var(--meldex-operation-user-width), calc(100vw - 16px));
-  height: min(var(--meldex-operation-user-height), var(--meldex-operation-available-height, 100vh));
-  max-height: var(--meldex-operation-available-height, 100vh);
+/* 表示欄（処理結果・詳細の一覧）の左端・上端・左上の角のドラッグで表示欄の大きさを変え、パネルはそれに合わせて伸縮する
+   （2026-12-07ユーザー指示。右下を基準に置くので右下は動かない。新しい処理が出ると既定の大きさへ戻る）。 */
+.meldex-operation-report {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
 }
-.meldex-operation-tray.has-user-size .meldex-operation-list { flex: 1 1 auto; max-height: none; }
-.meldex-operation-tray.has-user-size .meldex-operation-details ul { max-height: none; }
+.meldex-operation-report > .meldex-operation-list { flex: 1 1 auto; }
+.meldex-operation-report-resize { position: absolute; z-index: 2; touch-action: none; }
+.meldex-operation-report-resize.is-left { top: 10px; bottom: 0; left: 0; width: 6px; cursor: ew-resize; }
+.meldex-operation-report-resize.is-top { top: 0; left: 10px; right: 0; height: 5px; cursor: ns-resize; }
+.meldex-operation-report-resize.is-corner { top: 0; left: 0; width: 10px; height: 10px; cursor: nwse-resize; }
+.meldex-operation-tray.is-resizing { user-select: none; }
+/* パネルの幅＝表示欄の幅＋左右の縁取り（1px×2） */
+.meldex-operation-tray.has-report-size {
+  box-sizing: border-box;
+  width: min(calc(var(--meldex-operation-report-width) + 2px), calc(100vw - 16px));
+}
+.meldex-operation-tray.has-report-size .meldex-operation-report { height: var(--meldex-operation-report-height); }
+.meldex-operation-tray.has-report-size .meldex-operation-list { max-height: none; }
+.meldex-operation-tray.has-report-size .meldex-operation-details ul { max-height: none; }
 
 .meldex-operation-bar-track {
   position: relative;
@@ -35746,7 +35741,7 @@ img.meldex-image-load-error {
 }
 
 @media (max-width: 768px), (pointer: coarse) {
-  .meldex-operation-tray-resize { display: none; }
+  .meldex-operation-report-resize { display: none; }
   .meldex-operation-tray {
     right: 10px;
     bottom: calc(10px + env(safe-area-inset-bottom, 0px));
@@ -40499,10 +40494,8 @@ body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid
   background: var(--mn-elevated) !important;
 }
 
-/* Horizontal folder/sheet cards inside grid-layout: reserve right space for '...' button */
-body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-folder-list-item:not(.fv-folder-card-tile) {
-  padding-right: 42px !important;
-}
+/* 横長のフォルダ・シートのカードの右側の余白（旧「…」ボタン用 42px）は取らない。項目のメニューボタンは
+   2026-12-05 に撤去済みで、右端のボタン用の余白も 2026-12-07 の利用者指示で廃止した。 */
 
 body[data-mobile-notion-ui="1"] :is(#folder-grid, .gb-subpanel-folder-root).grid-layout .fv-folder-list-item:not(.fv-folder-card-tile) > .fv-more-btn {
   top: 50% !important;

@@ -359,19 +359,29 @@ img.meldex-image-load-error {
 .meldex-operation-details-copy:hover,
 .meldex-operation-details-copy:focus-visible { background: var(--bg3, #303641); }
 
-/* 左端・上端・左上の角のドラッグで大きさを変える（右下を基準に置くので右下は動かない）。 */
-.meldex-operation-tray-resize { position: absolute; z-index: 2; touch-action: none; }
-.meldex-operation-tray-resize.is-left { top: 10px; bottom: 0; left: 0; width: 6px; cursor: ew-resize; }
-.meldex-operation-tray-resize.is-top { top: 0; left: 10px; right: 0; height: 5px; cursor: ns-resize; }
-.meldex-operation-tray-resize.is-corner { top: 0; left: 0; width: 10px; height: 10px; cursor: nwse-resize; }
-.meldex-operation-tray.is-resizing { user-select: none; }
-.meldex-operation-tray.has-user-size {
-  width: min(var(--meldex-operation-user-width), calc(100vw - 16px));
-  height: min(var(--meldex-operation-user-height), var(--meldex-operation-available-height, 100vh));
-  max-height: var(--meldex-operation-available-height, 100vh);
+/* 表示欄（処理結果・詳細の一覧）の左端・上端・左上の角のドラッグで表示欄の大きさを変え、パネルはそれに合わせて伸縮する
+   （2026-12-07ユーザー指示。右下を基準に置くので右下は動かない。新しい処理が出ると既定の大きさへ戻る）。 */
+.meldex-operation-report {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
 }
-.meldex-operation-tray.has-user-size .meldex-operation-list { flex: 1 1 auto; max-height: none; }
-.meldex-operation-tray.has-user-size .meldex-operation-details ul { max-height: none; }
+.meldex-operation-report > .meldex-operation-list { flex: 1 1 auto; }
+.meldex-operation-report-resize { position: absolute; z-index: 2; touch-action: none; }
+.meldex-operation-report-resize.is-left { top: 10px; bottom: 0; left: 0; width: 6px; cursor: ew-resize; }
+.meldex-operation-report-resize.is-top { top: 0; left: 10px; right: 0; height: 5px; cursor: ns-resize; }
+.meldex-operation-report-resize.is-corner { top: 0; left: 0; width: 10px; height: 10px; cursor: nwse-resize; }
+.meldex-operation-tray.is-resizing { user-select: none; }
+/* パネルの幅＝表示欄の幅＋左右の縁取り（1px×2） */
+.meldex-operation-tray.has-report-size {
+  box-sizing: border-box;
+  width: min(calc(var(--meldex-operation-report-width) + 2px), calc(100vw - 16px));
+}
+.meldex-operation-tray.has-report-size .meldex-operation-report { height: var(--meldex-operation-report-height); }
+.meldex-operation-tray.has-report-size .meldex-operation-list { max-height: none; }
+.meldex-operation-tray.has-report-size .meldex-operation-details ul { max-height: none; }
 
 .meldex-operation-bar-track {
   position: relative;
@@ -436,7 +446,7 @@ img.meldex-image-load-error {
 }
 
 @media (max-width: 768px), (pointer: coarse) {
-  .meldex-operation-tray-resize { display: none; }
+  .meldex-operation-report-resize { display: none; }
   .meldex-operation-tray {
     right: 10px;
     bottom: calc(10px + env(safe-area-inset-bottom, 0px));

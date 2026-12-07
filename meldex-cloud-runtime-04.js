@@ -15329,7 +15329,10 @@
     const safeOptions = options || {};
     safeOptions.signal?.throwIfAborted();
     const name = _basename(relativePath);
-    if (!name || name.startsWith('.') || name.startsWith('_')) return null;
+    if (!name) return null;
+    // 「.」「_」で始まる名前は隠し項目。「_」で始まるものは、フォルダツリー・フォルダパネルの「隠しファイルを表示」の
+    // 時だけ返す（2026-12-07）。「.」で始まるものは本体と同じく保護対象として常に返さない（開く・移動の経路も拒否する）。
+    if (name.startsWith('.') || (!safeOptions.showHidden && name.startsWith('_'))) return null;
     const sourceId = window.MeldexSourceFolderRegistry?.parseSourcePath?.(relativePath)?.sourceId || '';
     if (handle.kind === 'directory') {
       if (safeOptions.basicOnly) return null;
@@ -49128,6 +49131,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       const foldersOnly = _boolParam(url.searchParams.get('folders_only'));
       const formHierarchy = _boolParam(url.searchParams.get('form_hierarchy'));
       const treePreview = _boolParam(url.searchParams.get('tree_preview'));
+      const showHidden = _boolParam(url.searchParams.get('show_hidden'));
       const isDropbox = typeof provider?._dropboxLocation === 'function';
       const folders = [];
       const files = [];
@@ -49144,6 +49148,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           shallowDirectory: isDropbox,
           basicOnly,
           optimisticPreview,
+          showHidden,
         },
       );
       const publishPreview = items => {
@@ -49156,7 +49161,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         try { publish(ready.map(item => ({ ...item }))); }
         catch (error) { console.warn('フォルダの先行表示に失敗しました', error); }
       };
-      const publishTreePreview = rows => publishPreview(rows.filter(({ name }) => name && !/^[._]/.test(name))
+      const publishTreePreview = rows => publishPreview(rows.filter(({ name }) => name && !name.startsWith('.') && (showHidden || !name.startsWith('_')))
         .slice(0, 8).map(row => ({ name: row.name, path: row.path || _joinPath(browsePath, row.name),
           type: row.handle.kind === 'directory' ? 'folder' : 'file' })));
       let entries;
@@ -49247,6 +49252,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           signal,
           classifyDirectories: allFiles || detail,
           shallowDirectory: isDropbox,
+          showHidden,
         });
         if (!item) continue;
         if (_isBrowseContainerItem(item)) {
@@ -74814,16 +74820,16 @@ if (typeof window !== 'undefined') {
     } catch (_) { return null; }
   })();
   let trayDragSuppressClick = false;
-  const TRAY_SIZE_KEY = 'meldex-operation-tray-size';
-  const TRAY_MIN_WIDTH = 260;
-  const TRAY_MIN_HEIGHT = 120;
-  // 境界のドラッグで決めた大きさ（CSS px）。未変更ならnull（既定の大きさ）。
-  let traySize = (function () {
-    try {
-      const saved = JSON.parse(localStorage.getItem(TRAY_SIZE_KEY) || 'null');
-      return saved && Number.isFinite(saved.width) && Number.isFinite(saved.height) ? saved : null;
-    } catch (_) { return null; }
-  })();
+  // 2026-12-07ユーザー指示: 大きさを変えるのはパネル自体ではなく中の表示欄（処理結果・詳細の一覧）。
+  // パネルは表示欄に合わせて伸縮し、新しい処理が表示されたら既定の大きさへ戻す（次回へ持ち越さない）。
+  // 以前パネル自体の大きさを記憶していた値は使わないので消しておく。
+  try { localStorage.removeItem('meldex-operation-tray-size'); } catch (_) {}
+  const REPORT_MIN_WIDTH = 260;
+  const REPORT_MIN_HEIGHT = 60;
+  // 境界のドラッグで決めた表示欄の大きさ（CSS px）。未変更ならnull（既定の大きさ）。
+  let reportSize = null;
+  // 直前の描画でパネルに出ていた処理。新しく加わった進行中の処理を見分ける。
+  let trayShownIds = new Set();
   const TRAY_AVOID_SELECTOR = [
     '.gb-context-menu',
     '[data-meldex-operation-avoid]',
@@ -75074,50 +75080,67 @@ if (typeof window !== 'undefined') {
     window.addEventListener('pointercancel', onEnd, true);
   }
 
-  // 利用者が決めた大きさを当てる。最小化中とスマホ幅では既定の大きさに戻す。
-  function _applyTraySize() {
+  function _isActiveOperation(operation) {
+    return operation.status === 'running' || operation.status === 'queued' || operation.status === 'cancelling';
+  }
+
+  // 新しい進捗バー（新しい処理）が出たら、変えた表示欄の大きさを既定へ戻す。パネルが空になった時も戻す。
+  function _resetReportSizeForNewOperations(visible) {
+    const fresh = visible.some(function (operation) {
+      return _isActiveOperation(operation) && !trayShownIds.has(operation.id);
+    });
+    if (fresh || !visible.length) reportSize = null;
+    trayShownIds = new Set(visible.map(function (operation) { return operation.id; }));
+  }
+
+  // 利用者が決めた表示欄の大きさを当てる。パネルは表示欄に合わせて伸縮する。最小化中とスマホ幅では既定の大きさ。
+  function _applyReportSize() {
     if (!tray) return;
-    const active = !!traySize && !trayMinimized && !_trayDragDisabled();
-    tray.classList.toggle('has-user-size', active);
+    const active = !!reportSize && !trayMinimized && !_trayDragDisabled();
+    tray.classList.toggle('has-report-size', active);
     if (active) {
-      // 描き直しでは寸法を読まない。左端からのはみ出しは位置合わせの段階（_fitTrayUserWidth）で縮める
-      tray.style.setProperty('--meldex-operation-user-width', traySize.width + 'px');
-      tray.style.setProperty('--meldex-operation-user-height', traySize.height + 'px');
+      // 描き直しでは寸法を読まない。左端からのはみ出しは位置合わせの段階（_fitReportWidth）で縮める
+      tray.style.setProperty('--meldex-operation-report-width', reportSize.width + 'px');
+      tray.style.setProperty('--meldex-operation-report-height', reportSize.height + 'px');
     } else {
-      tray.style.removeProperty('--meldex-operation-user-width');
-      tray.style.removeProperty('--meldex-operation-user-height');
+      tray.style.removeProperty('--meldex-operation-report-width');
+      tray.style.removeProperty('--meldex-operation-report-height');
     }
   }
 
-  // 左端・上端・左上の角をつかんで大きさを変える。右下を基準に置いているので、右下の位置は動かない。
-  function _startTrayResize(event) {
+  // 表示欄の左端・上端・左上の角をつかんで大きさを変える。右下を基準に置いているので、右下の位置は動かない。
+  function _startReportResize(event) {
     if (event.button !== 0 || _trayDragDisabled()) return;
+    const report = event.currentTarget.closest('.meldex-operation-report');
+    if (!report) return;
     const edge = event.currentTarget.dataset.edge || 'corner';
     event.preventDefault();
     event.stopPropagation();
     const zoom = _trayZoom();
-    const start = tray.getBoundingClientRect();
+    const start = report.getBoundingClientRect();
+    const trayTop = tray.getBoundingClientRect().top;
     const startX = event.clientX;
     const startY = event.clientY;
     const startW = start.width / zoom;
     const startH = start.height / zoom;
+    // 見出しの高さ分は表示欄に使えない（パネル全体が画面の上端を越えないようにする）
+    const headerH = Math.max(0, start.top - trayTop) / zoom;
     tray.classList.add('is-resizing');
     function onMove(ev) {
       ev.preventDefault();
       // 右下を基準にしているので、左端が画面の左端より外へ出ない幅までにする
-      const maxW = Math.max(TRAY_MIN_WIDTH, Math.min(window.innerWidth / zoom - 16, start.right / zoom - 8));
-      const maxH = Math.max(TRAY_MIN_HEIGHT, (tray.getBoundingClientRect().bottom) / zoom - 8);
-      const width = edge === 'top' ? startW : Math.min(maxW, Math.max(TRAY_MIN_WIDTH, startW - (ev.clientX - startX) / zoom));
-      const height = edge === 'left' ? startH : Math.min(maxH, Math.max(TRAY_MIN_HEIGHT, startH - (ev.clientY - startY) / zoom));
-      traySize = { width: Math.round(width), height: Math.round(height) };
-      _applyTraySize();
+      const maxW = Math.max(REPORT_MIN_WIDTH, Math.min(window.innerWidth / zoom - 16, start.right / zoom - 8));
+      const maxH = Math.max(REPORT_MIN_HEIGHT, start.bottom / zoom - headerH - 8);
+      const width = edge === 'top' ? startW : Math.min(maxW, Math.max(REPORT_MIN_WIDTH, startW - (ev.clientX - startX) / zoom));
+      const height = edge === 'left' ? startH : Math.min(maxH, Math.max(REPORT_MIN_HEIGHT, startH - (ev.clientY - startY) / zoom));
+      reportSize = { width: Math.round(width), height: Math.round(height) };
+      _applyReportSize();
     }
     function onEnd() {
       window.removeEventListener('pointermove', onMove, true);
       window.removeEventListener('pointerup', onEnd, true);
       window.removeEventListener('pointercancel', onEnd, true);
       tray.classList.remove('is-resizing');
-      try { if (traySize) localStorage.setItem(TRAY_SIZE_KEY, JSON.stringify(traySize)); } catch (_) {}
       _scheduleTrayPosition();
     }
     window.addEventListener('pointermove', onMove, true);
@@ -75126,37 +75149,36 @@ if (typeof window !== 'undefined') {
   }
 
   // ダブルクリックで既定の大きさへ戻す。
-  function _resetTraySize(event) {
+  function _resetReportSize(event) {
     event.preventDefault();
-    traySize = null;
-    try { localStorage.removeItem(TRAY_SIZE_KEY); } catch (_) {}
-    _applyTraySize();
+    reportSize = null;
+    _applyReportSize();
     _scheduleTrayPosition();
   }
 
-  function _trayResizeHandles() {
+  function _reportResizeHandles() {
     return ['left', 'top', 'corner'].map(function (edge) {
       const handle = document.createElement('div');
-      handle.className = 'meldex-operation-tray-resize is-' + edge;
+      handle.className = 'meldex-operation-report-resize is-' + edge;
       handle.dataset.edge = edge;
-      handle.dataset.e2eId = 'operation-progress-tray-resize-' + edge;
+      handle.dataset.e2eId = 'operation-progress-report-resize-' + edge;
       handle.setAttribute('aria-hidden', 'true');
-      handle.title = 'ドラッグで大きさを変更（ダブルクリックで元に戻す）';
-      handle.addEventListener('pointerdown', _startTrayResize);
-      handle.addEventListener('dblclick', _resetTraySize);
+      handle.title = 'ドラッグで表示欄の大きさを変更（ダブルクリックで元に戻す。新しい処理が始まると元の大きさに戻ります）';
+      handle.addEventListener('pointerdown', _startReportResize);
+      handle.addEventListener('dblclick', _resetReportSize);
       return handle;
     });
   }
 
-  // 保存した幅が、今の置き場所では画面の左端からはみ出す場合は縮めて表示する（保存値は変えない）。
+  // 決めた幅が、今の置き場所では画面の左端からはみ出す場合は縮めて表示する（決めた値は変えない）。
   // 位置合わせ（アニメーションの1コマ前）の中だけで呼び、寸法を読む回数を増やさない。
-  function _fitTrayUserWidth() {
-    if (!tray || !traySize || !tray.classList.contains('has-user-size')) return;
+  function _fitReportWidth() {
+    if (!tray || !reportSize || !tray.classList.contains('has-report-size')) return;
     const zoom = _trayZoom();
     const right = tray.getBoundingClientRect().right / zoom;
     if (!(right > 0)) return;
-    const fitWidth = Math.max(TRAY_MIN_WIDTH, Math.min(traySize.width, right - 8));
-    tray.style.setProperty('--meldex-operation-user-width', Math.round(fitWidth) + 'px');
+    const fitWidth = Math.max(REPORT_MIN_WIDTH, Math.min(reportSize.width, right - 8));
+    tray.style.setProperty('--meldex-operation-report-width', Math.round(fitWidth) + 'px');
   }
 
   function _applyTrayUserPosition() {
@@ -75180,7 +75202,7 @@ if (typeof window !== 'undefined') {
     if (!tray?.isConnected || tray.hidden) return;
     if (trayUserPosition && !_trayDragDisabled()) {
       _applyTrayUserPosition();
-      _fitTrayUserWidth();
+      _fitReportWidth();
       return;
     }
     tray.style.removeProperty('right');
@@ -75227,7 +75249,7 @@ if (typeof window !== 'undefined') {
         break;
       }
     }
-    _fitTrayUserWidth();
+    _fitReportWidth();
   }
 
   function _scheduleTrayPosition() {
@@ -75473,6 +75495,7 @@ if (typeof window !== 'undefined') {
     const toggleFocused = el.contains(active) && active.dataset?.action === 'toggle-operation-tray';
     lastOperations = operations;
     const visible = operations.filter(function (operation) { return operation.showInTray; });
+    _resetReportSizeForNewOperations(visible);
     if (!visible.length) {
       el.hidden = true;
       el.replaceChildren();
@@ -75533,7 +75556,7 @@ if (typeof window !== 'undefined') {
         toggle.click();
       });
       el.replaceChildren(header);
-      _applyTraySize();
+      _applyReportSize();
       el.hidden = false;
       _watchTrayLayout();
       _scheduleTrayPosition();
@@ -75552,8 +75575,12 @@ if (typeof window !== 'undefined') {
       if (details && expanded.has(operation.id)) details.open = true;
       list.appendChild(row);
     });
-    el.replaceChildren(header, list, ..._trayResizeHandles());
-    _applyTraySize();
+    // 表示欄（一覧）を包む枠の左上につまみを置く。つまみは一覧のスクロールで動かない。
+    const report = document.createElement('div');
+    report.className = 'meldex-operation-report';
+    report.append(list, ..._reportResizeHandles());
+    el.replaceChildren(header, report);
+    _applyReportSize();
     el.hidden = false;
     _watchTrayLayout();
     _scheduleTrayPosition();

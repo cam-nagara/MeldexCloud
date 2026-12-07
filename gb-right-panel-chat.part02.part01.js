@@ -499,7 +499,7 @@ async function openFileChat(targetPath) {
       if (data.messages?.length > 0) {
         if (!restoreStillCurrent()) return false;
         _chatState.messages = _ensureChatMessageIds(data.messages);
-        _chatState.sessionId = _chatFilenameFromPath(item.path).replace(/\.md$/i, '');
+        _chatState.sessionId = _chatFilenameFromPath(item.path).replace(/\.(?:mel-chat|md)$/i, '');
         _chatState.historySourceFolder = window.GBChatStorageContext.peekHistory()?.sourceFolder || '';
         _chatState.targetPath = targetPath;
         _chatState.lastImplicitTargetPath = '';

@@ -292,7 +292,8 @@
     gap: 4px;
   }
 
-  /* 行の操作ボタンは選択した行だけに出す（場所は取っておき、選択で行の寸法を変えない: 2026-12-01） */
+  /* 行の操作ボタンは選択した行だけに出す。ボタンは行の右端に文字の上へ重ねて出し、行の右側に場所を取らない
+     （選択で行の寸法を変えない: 2026-12-01、余白の廃止: 2026-12-07） */
   body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] .tree-node-row:not(.selected):not(.active) .tree-hover-btns {
     visibility: hidden;
     pointer-events: none;

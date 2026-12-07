@@ -589,9 +589,9 @@
         return openKnowledgeHomeView('taste');
       }, { keywords: ['taste', '感性', '個人化'], priority: 56 }),
     );
-    if (window.MeldexAutoPanel?.available()) {
-      items.push(_command('auto:open', 'コマンド', 'オートパネルを開く', '定期実行の確認と変更', 'clock',
-        () => window.MeldexAutoPanel.open(), { keywords: ['自動化', '定期実行', 'auto'], priority: 62 }));
+    if (window.MeldexAutoLauncher?.available()) {
+      items.push(_command('auto:open', 'コマンド', 'オートアプリを開く', '操作の記録・再生と定期実行（単独アプリ）', window.MeldexAutoLauncher.icon || 'clapperboard',
+        () => window.MeldexAutoLauncher.open(), { keywords: ['オート', '自動化', '定期実行', 'auto', 'オートパネル'], priority: 62 }));
     }
     return items;
   }

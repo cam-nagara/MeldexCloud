@@ -3,6 +3,7 @@
       const foldersOnly = _boolParam(url.searchParams.get('folders_only'));
       const formHierarchy = _boolParam(url.searchParams.get('form_hierarchy'));
       const treePreview = _boolParam(url.searchParams.get('tree_preview'));
+      const showHidden = _boolParam(url.searchParams.get('show_hidden'));
       const isDropbox = typeof provider?._dropboxLocation === 'function';
       const folders = [];
       const files = [];
@@ -19,6 +20,7 @@
           shallowDirectory: isDropbox,
           basicOnly,
           optimisticPreview,
+          showHidden,
         },
       );
       const publishPreview = items => {
@@ -31,7 +33,7 @@
         try { publish(ready.map(item => ({ ...item }))); }
         catch (error) { console.warn('フォルダの先行表示に失敗しました', error); }
       };
-      const publishTreePreview = rows => publishPreview(rows.filter(({ name }) => name && !/^[._]/.test(name))
+      const publishTreePreview = rows => publishPreview(rows.filter(({ name }) => name && !name.startsWith('.') && (showHidden || !name.startsWith('_')))
         .slice(0, 8).map(row => ({ name: row.name, path: row.path || _joinPath(browsePath, row.name),
           type: row.handle.kind === 'directory' ? 'folder' : 'file' })));
       let entries;
@@ -122,6 +124,7 @@
           signal,
           classifyDirectories: allFiles || detail,
           shallowDirectory: isDropbox,
+          showHidden,
         });
         if (!item) continue;
         if (_isBrowseContainerItem(item)) {

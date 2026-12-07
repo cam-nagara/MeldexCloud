@@ -1,23 +1,3 @@
-      treeSelection.clear();
-      treeSelection.add(div);
-      treeSelection.lastClicked = div;
-    }
-    draggedNode = div;
-    // 仮想化コンテナのスクロール自動アンマウントから、ドラッグ中の元行を除外する
-    if (item.path) window.GBOutlinerVirtualRender?.setDragExempt(item.path);
-    // DOM順でソート（上から下の順序を維持）
-    const selectedNodes = [...treeSelection.items].sort((a, b) => {
-      const position = a.compareDocumentPosition(b);
-      if (position & Node.DOCUMENT_POSITION_DISCONNECTED) return 0;
-      return position & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : position & Node.DOCUMENT_POSITION_PRECEDING ? 1 : 0;
-    });
-    // 開始行の祖先フォルダが古い選択に残っていても、画像等の子行を
-    // ドラッグした操作で親フォルダごと昇格させない。その後、通常の
-    // 親子de-dupを行い、同じ選択を2回移動しない。
-    draggedNodes = _treeWithoutSelectedDescendants(selectedNodes, node => node._nodeData?.path, item.path);
-    draggedNodes.forEach(n => n.querySelector('.tree-node-row')?.classList.add('dragging'));
-    const payload = _treeDragPayload(item, draggedNodes);
-    e.dataTransfer.effectAllowed = 'copyMove';
     // text/uri-list を入れておくと OS シェル（窓外）が「URL のドラッグ」として
     // 認識し、赤い禁止カーソルが出にくくなる
     try {
@@ -771,7 +751,7 @@ async function _outlinerLoadPagedFolderChildren(childrenDiv, item, folderNode, r
   if (window.MeldexRuntimeAdapter?.isDropboxMode?.() || !item?.path) return false;
   if (globalThis.localStorage?.getItem?.('tree-layout') === 'grid') return false;
   const base = '/browse-page?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + order
-    + (rootPath ? '&root=' + encodeURIComponent(rootPath) : '') + '&all_files=true';
+    + (rootPath ? '&root=' + encodeURIComponent(rootPath) : '') + '&all_files=true' + (window.MeldexFolderListingPrefs?.browseParam?.() || '');
   const isCurrent = () => childrenDiv.isConnected;
   let probe;
   try { probe = await _outlinerFetchChildrenPage(base + '&limit=1&at=0&form_hierarchy=true' + (options.detail ? '&detail=true' : ''), isCurrent); } catch { return false; }
@@ -898,3 +878,23 @@ function _outlinerCheckPagedFolders() {
     if (record.childrenDiv.closest('.collapsed')) return;
     const step = _outlinerPagedNextStep(record);
     if (step) void _outlinerLoadChildrenStep(record, step);
+  });
+}
+
+async function _outlinerLoadChildrenStep(record, step) {
+  record.loading = true;
+  try {
+    const isCurrent = () => record.childrenDiv.isConnected && record.childrenDiv._outlinerPagedRecord === record;
+    const vr = window.GBOutlinerVirtualRender;
+    const page = OUTLINER_PAGED_CHILDREN_PAGE;
+    let at, limit;
+    if (step.kind === 'jump') { at = step.at; limit = page; }
+    else if (step.kind === 'prepend') { at = Math.max(0, record.start - page); limit = record.start - at; }
+    else { at = record.start + record.fetched; limit = page; }
+    const result = await _outlinerFetchChildrenPage(record.base + '&limit=' + limit + '&at=' + at, isCurrent);
+    if (!result || !isCurrent()) return;
+    const received = Array.isArray(result.items) ? result.items.length : 0;
+    const startAt = Number.isFinite(Number(result.start)) ? Number(result.start) : at;
+    const items = _outlinerPreparePagedChildren(record, result.items);
+    const virtual = !!vr?.isVirtualContainer?.(record.childrenDiv);
+    // 一覧が変わっていたら（他の操作で項目が増減した）、継ぎ足す位置がずれるので、受け取ったページで範囲を入れ替える

@@ -317,7 +317,7 @@ async function renderChatHistory(options = {}) {
   try {
     const history = window.MeldexChatManagementSheet;
     const allItems = await history.load(!options.localOnly);
-    const items = allItems.filter(row => history.matches(row) && !_chatHistoryDeleting.has(String(row.path))).slice(0,50).map(row=>({...row,name:row.name || row.sessionId || String(row.path).split(/[\\/]/).pop()?.replace(/\.md$/i,'')}));
+    const items = allItems.filter(row => history.matches(row) && !_chatHistoryDeleting.has(String(row.path))).slice(0,50).map(row=>({...row,name:row.name || row.sessionId || String(row.path).split(/[\\/]/).pop()?.replace(/\.(?:mel-chat|md)$/i,'')}));
     if (!items || items.length === 0) {
       listEl.innerHTML = '<div style="padding:8px;color:var(--fg2);font-size:11px;text-align:center;">履歴がありません</div>';
       return;

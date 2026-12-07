@@ -233,7 +233,8 @@ async function _outlinerFetchFolderListingForConfirm(parentPath, contextNodeEl, 
     timer = setTimeout(() => { controller.abort(); resolve(null); }, options.timeoutMs || 5000);
   });
   try {
-    return await Promise.race([apiFetch('/browse?path=' + encodeURIComponent(parentPath || '') + rootParam + sourceParam + '&all_files=true&form_hierarchy=true' + (options.detail ? '&detail=true' : ''),
+    return await Promise.race([apiFetch('/browse?path=' + encodeURIComponent(parentPath || '') + rootParam + sourceParam + '&all_files=true&form_hierarchy=true' + (options.detail ? '&detail=true' : '')
+      + (window.MeldexFolderListingPrefs?.browseParam?.() || ''),
       { skipBrowseCache: true, cache: 'reload', timeoutMs: options.timeoutMs || 5000, signal: controller.signal }), timeout]);
   } catch {
     return null;

@@ -896,5 +896,5 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       const foldersOnly = _boolParam(url.searchParams.get('folders_only'));
       const formHierarchy = _boolParam(url.searchParams.get('form_hierarchy'));
       const treePreview = _boolParam(url.searchParams.get('tree_preview'));
+      const showHidden = _boolParam(url.searchParams.get('show_hidden'));
       const isDropbox = typeof provider?._dropboxLocation === 'function';
-      const folders = [];

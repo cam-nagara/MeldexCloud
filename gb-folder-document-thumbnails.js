@@ -125,9 +125,25 @@
     return node;
   }
 
+  // 見本に生の内部記法（埋め込み画像のURL、<!-- meldex-... --> の注記、[!noto:...] のアイコン指定等）を出さない。
+  function plainText(value) {
+    return String(value)
+      .replace(/<!--\s*meldex-llm-context:start[\s\S]*?(?:meldex-llm-context:end\s*-->|$)/gi, ' ')
+      .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+      .replace(/!\[\[[^\]]*\]\]/g, ' ')
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+      .replace(/\[\[([^\]|]*)\|([^\]]*)\]\]/g, '$2')
+      .replace(/\[\[([^\]]*)\]\]/g, '$1')
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[![^\]]*\][+-]?/g, ' ')
+      .replace(/\[(?:img|image|video|file)\]\s*\S*/gi, ' ')
+      .replace(/https?:\/\/\S+|\/api\/\S+/g, ' ')
+      .replace(/<\/?[a-z][^>]*>/gi, ' ');
+  }
+
   function excerpt(value) {
     if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-      return String(value).trim().replace(/\s+/g, ' ').slice(0, 100);
+      return plainText(value).trim().replace(/\s+/g, ' ').slice(0, 100);
     }
     if (Array.isArray(value)) return value.slice(0, 4).map(excerpt).filter(Boolean).join('、');
     if (value && typeof value === 'object' && 'value' in value) return excerpt(value.value);
@@ -139,8 +155,9 @@
   }
 
   function bodyLines(raw) {
-    return raw.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '')
-      .slice(0, 12000).split(/\r?\n/).map(line => line.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+)/, ''))
+    const body = raw.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').slice(0, 12000);
+    // 複数行にわたる注記（AIへの文脈など）は行に分ける前に除く。
+    return body.replace(/<!--[\s\S]*?(?:-->|$)/g, '\n').split(/\r?\n/).map(line => line.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+)/, ''))
       .map(excerpt).filter(Boolean).slice(0, 6);
   }
 
@@ -512,12 +529,52 @@
 
   function invalidateAndBump(paths, renamed) {
     invalidate(paths, renamed);
+    // 実際の見た目の縮小画像も同じ知らせで捨てる・付け替える（描き直しより先に）
+    try { window.MeldexDocumentSnapshots?.invalidate?.(paths, renamed); } catch {}
+  }
+
+  function badgeFor(thumb, item) {
+    if (thumb.querySelector(':scope > .fv-document-format')) return;
+    const badge = element('span', 'fv-document-format');
+    badge.setAttribute('aria-hidden', 'true');
+    const type = documentType(item);
+    badge.innerHTML = lucide(type === 'timer' ? 'timer' : _outlinerIconName(type, item.path, false), 16);
+    thumb.append(badge);
+  }
+
+  // 実際に開いた時の見た目の縮小画像（MeldexDocumentSnapshots が撮ったもの）を見本の代わりに出す。
+  function drawShot(thumb, item, icon, shot) {
+    if (!shot?.url || !thumb.isConnected) return;
+    const current = thumb.querySelector(':scope > .fv-document-shot-frame > img');
+    if (current?.getAttribute('src') === shot.url) return;
+    thumb.querySelectorAll(':scope > .fv-document-preview').forEach(node => node.remove());
+    const frame = element('div', 'fv-document-preview fv-document-shot-frame');
+    frame.setAttribute('aria-hidden', 'true');
+    const img = element('img', 'fv-document-shot');
+    img.alt = '';
+    img.decoding = 'async';
+    img.draggable = false;
+    img.src = shot.url;
+    frame.append(img);
+    thumb.prepend(frame);
+    badgeFor(thumb, item);
+    icon.hidden = true;
   }
 
   function request(thumb, item, icon) {
     queue ||= window.GBOutlinerThumbnails?.createRequestQueue?.(4);
+    const shots = window.MeldexDocumentSnapshots;
+    if (shots) {
+      shots.watch?.(item.path, thumb, shot => drawShot(thumb, item, icon, shot));
+      const shot = shots.peek?.(item);
+      if (shot) {
+        try { drawShot(thumb, item, icon, shot); } catch {}
+        return;
+      }
+    }
     const draw = source => {
       if (!source || !thumb.isConnected) return;
+      if (thumb.querySelector(':scope > .fv-document-shot-frame')) return;
       const raw = typeof source.content === 'string' ? source.content : '';
       if (raw.length > maxBytes) return;
       const preview = element('div', 'fv-document-preview');
@@ -527,22 +584,23 @@
       fill(preview, item, raw, source, doc);
       const name = element('strong', 'fv-document-title', excerpt(item.name));
       preview.prepend(name);
-      const badge = element('span', 'fv-document-format');
-      badge.setAttribute('aria-hidden', 'true');
-      const type = documentType(item);
-      badge.innerHTML = lucide(type === 'timer' ? 'timer' : _outlinerIconName(type, item.path, false), 16);
       thumb.prepend(preview);
-      thumb.append(badge);
+      badgeFor(thumb, item);
       icon.hidden = true;
+      // 開いたことのないノートは、見えている間に本文から画面外で組んだ縮小画像へ差し替える。
+      shots?.requestOffscreen?.(item, source, thumb);
     };
     // 覚えている見本は、順番待ちも通信もせずにその場で描く（描き直しでカードがちらつかない）。
     const { hit } = cachedSource(item);
     if (hit) {
       try { draw(hit.source); } catch {}
+      if (shots?.lookup) void shots.lookup(item).then(shot => drawShot(thumb, item, icon, shot)).catch(() => {});
       return;
     }
     const load = async () => {
       if (!thumb.isConnected) return;
+      const shot = shots?.lookup ? await shots.lookup(item).catch(() => null) : null;
+      if (shot) { drawShot(thumb, item, icon, shot); return; }
       draw(await readCached(item));
     };
     const pending = queue ? queue.request(thumb, load) : load();
@@ -563,5 +621,7 @@
     supports, request, invalidate: invalidateAndBump,
     clear,
     _cacheSize: () => sourceCache.size,
+    _plainText: value => excerpt(value),
+    _bodyLines: raw => bodyLines(raw),
   };
 })();

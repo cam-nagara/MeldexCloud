@@ -1,3 +1,4 @@
+      const folders = [];
       const files = [];
       let preview = typeof onBrowsePreview === 'function' ? onBrowsePreview : null;
       const buildItem = (entry, basicOnly = false, optimisticPreview = false) => _buildBrowseItem(
@@ -12,6 +13,7 @@
           shallowDirectory: isDropbox,
           basicOnly,
           optimisticPreview,
+          showHidden,
         },
       );
       const publishPreview = items => {
@@ -24,7 +26,7 @@
         try { publish(ready.map(item => ({ ...item }))); }
         catch (error) { console.warn('フォルダの先行表示に失敗しました', error); }
       };
-      const publishTreePreview = rows => publishPreview(rows.filter(({ name }) => name && !/^[._]/.test(name))
+      const publishTreePreview = rows => publishPreview(rows.filter(({ name }) => name && !name.startsWith('.') && (showHidden || !name.startsWith('_')))
         .slice(0, 8).map(row => ({ name: row.name, path: row.path || _joinPath(browsePath, row.name),
           type: row.handle.kind === 'directory' ? 'folder' : 'file' })));
       let entries;
@@ -115,6 +117,7 @@
           signal,
           classifyDirectories: allFiles || detail,
           shallowDirectory: isDropbox,
+          showHidden,
         });
         if (!item) continue;
         if (_isBrowseContainerItem(item)) {
@@ -895,6 +898,3 @@
     }
     if (pathname === '/version/read-folder' && method === 'GET') {
       const provider = await _requirePwaProvider('read');
-      return _readFolderVersion(provider, url.searchParams.get('path') || '', url.searchParams.get('version') || '', true);
-    }
-    if (pathname === '/version/read-folder-file' && method === 'GET') {

@@ -18643,6 +18643,12 @@
             setTimeout(_syncAll, 80);
             return;
           }
+          if (tabType === 'auto') {
+            // オートは右ドロワーの中身を持たず、単独アプリを起動するだけ。
+            closeRightDrawer();
+            src.click();
+            return;
+          }
           if (isLandscape && _rightOpen && tabType && _rightTab === tabType) {
             closeRightDrawer();
             return;
@@ -19758,10 +19764,10 @@
           title: '右サイドバーを開く',
           run: () => { setTimeout(() => openRightDrawer(), 30); },
         },
-        ...(window.MeldexAutoPanel?.available?.() ? [{
-          icon: 'clock',
-          title: 'オート（定期実行）',
-          run: () => { window.MeldexAutoPanel.open(); },
+        ...(window.MeldexAutoLauncher?.available?.() ? [{
+          icon: window.MeldexAutoLauncher.icon || 'clapperboard',
+          title: 'オートアプリを開く',
+          run: () => { window.MeldexAutoLauncher.open(); },
         }] : []),
         {
           icon: 'refreshCw',

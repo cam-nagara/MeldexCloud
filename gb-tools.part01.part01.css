@@ -98,9 +98,11 @@
   min-width: 120px; width: 120px;
   overflow: hidden;
 }
+/* 右端の「既定パネルで開く」「メニュー」ボタンは、カーソルを重ねた時にトピック名の上へ重ねて出す。
+   ボタンのための余白を右側に取らない（2026-12-07 利用者指示）。 */
 #pivot-table td.col-entity .entity-name-cell-main {
   display: flex; align-items: center; align-content: center; width: 100%; min-height: 20px;
-  position: relative; padding-right: 42px; box-sizing: border-box;
+  position: relative; padding-right: 0; box-sizing: border-box;
 }
 #pivot-table td.col-entity .entity-name-label {
   display: block; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; line-height: 1.4; word-break: break-word;
@@ -226,7 +228,7 @@
   cursor: pointer; white-space: normal; vertical-align: top;
   min-width: 120px; width: 120px; overflow: hidden;
 }
-.pivot-table td.col-entity .entity-name-cell-main { display: flex; align-items: center; align-content: center; width: 100%; min-height: 20px; position: relative; padding-right: 42px; box-sizing: border-box; }
+.pivot-table td.col-entity .entity-name-cell-main { display: flex; align-items: center; align-content: center; width: 100%; min-height: 20px; position: relative; padding-right: 0; box-sizing: border-box; }
 .pivot-table td.col-entity .entity-name-label { display: block; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; line-height: 1.4; word-break: break-word; }
 /* 列ヘッダー・行頭の強調も内側の影の枠。外側の輪郭線は固定の見出しの重なりや切り取りで辺が欠けた
    （2026-11-20 報告: 右と上が欠ける・枠が描かれない）。 */
@@ -1214,6 +1216,10 @@ html.thumb-fit-contain .gb-image-gallery-card img {
 .gb-dropbox-sync-icon[data-sync-status="local"] { color: var(--green, #2e9e44); }
 .gb-dropbox-sync-icon[data-sync-status="online"],
 .gb-dropbox-sync-icon[data-sync-status="syncing"] { color: var(--blue, #2b88d8); }
+/* 表示設定の「Dropboxの同期状態マーク」をオフにした時（2026-12-07）。一覧は読み直さず印だけ隠す。 */
+html.gb-hide-dropbox-sync-marks .gb-dropbox-sync-icon { display: none !important; }
+/* 「隠しファイルを表示」で出した隠し項目（名前が「.」「_」で始まる）は、エクスプローラーと同じく薄く表示する（2026-12-07）。 */
+:is(.tree-node-row, .fv-item)[data-hidden-file="true"] :is(.tree-icon, .tree-label, .fv-thumb, .fv-name) { opacity: 0.55; }
 .fv-item.fv-link-drop {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-selection-bg) 55%, transparent), inset 0 0 0 1px var(--accent);
@@ -1456,12 +1462,17 @@ html.thumb-fit-contain .gb-image-gallery-card img {
 }
 :is(#folder-grid, .gb-subpanel-folder-root) .fv-folder-card-tile .fv-thumb > .fv-folder-preview-image {
   position: absolute;
-  /* Lucide の 24×24 座標で、タブと外周を除いたフォルダ本体に収める。 */
-  top: 34%;
+  /* Lucide の 24×24 座標で、タブと外周を除いたフォルダ本体（上端34%・高さ42%）に収める。
+     幅いっぱいに合わせ、本体からはみ出す高さは上下を切る（2026-12-07 利用者指示。旧: 全体を収める contain）。
+     横長の画像は幅に合わせた高さのまま本体の上下中央に置く。 */
+  top: 55%;
   left: 17%;
   width: 66%;
-  height: 42%;
-  object-fit: contain;
+  height: auto;
+  max-height: 42%;
+  transform: translateY(-50%);
+  object-fit: cover;
+  object-position: center;
   display: block;
   background: var(--fv-panel-bg, var(--content-bg, var(--bg)));
   pointer-events: none;
@@ -1548,6 +1559,16 @@ html.thumb-fit-contain .gb-image-gallery-card img {
   pointer-events: none;
 }
 .fv-document-format svg { display: block; width: 70%; height: 70%; }
+/* 実際に開いた時の見た目の縮小画像。カードの外枠いっぱいに、上端を基準に収める。 */
+.fv-document-preview.fv-document-shot-frame { padding: 0; }
+.fv-document-shot-frame > .fv-document-shot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  pointer-events: none;
+}
 .list-layout .fv-name { flex: 1; min-width: 0; font-size: 13px; line-height: 18px; }
 .list-layout .fv-list-cell { min-width: 0; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fv-meta-fg, var(--fg2)); }
 .list-layout .fv-list-name {

@@ -12,4 +12,5 @@ __loadSplitScript('gb-folder.js', [
   'gb-folder-display-settings.js',
   'gb-folder-large.js',
   'gb-folder-document-thumbnails.js',
+  'gb-folder-document-snapshots.js',
 ]);

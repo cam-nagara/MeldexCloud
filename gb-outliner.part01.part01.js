@@ -456,7 +456,7 @@ async function loadOutliner(options) {
         if (opts.preserveUnchangedRoots && !opts.force && _outlinerHasRenderedTree()) throw e;
         // フォールバック: 従来のルートフォルダルート
         try {
-          const items = await apiFetch('/browse?all_files=true&form_hierarchy=true');
+          const items = await apiFetch('/browse?all_files=true&form_hierarchy=true' + (window.MeldexFolderListingPrefs?.browseParam?.() || ''));
           if (loadGeneration !== _outlinerLoadGeneration) {
             if (typeof _logPerfEvent === 'function') {
               _logPerfEvent('outliner.load.stale', perfStartedAt, { stage: 'legacy', reason: opts.reason || '' });
@@ -1229,7 +1229,7 @@ async function _outlinerDropSiblings(target) {
   const items = await apiFetch('/browse?path=' + encodeURIComponent(target.path || '')
     + (target.rootPath ? '&root=' + encodeURIComponent(target.rootPath) : '')
     + '&all_files=true&form_hierarchy=true&sort=' + serverSort + '&order=' + cfg.order
-    + (!['name', 'manual'].includes(cfg.sort) ? '&detail=true' : ''));
+    + (!['name', 'manual'].includes(cfg.sort) ? '&detail=true' : '') + (window.MeldexFolderListingPrefs?.browseParam?.() || ''));
   if (target.anchorPath && !items.some(item => item.path === target.anchorPath)) {
     throw new Error('挿入先の項目が見つかりません。フォルダツリーを更新してください');
   }

@@ -2086,7 +2086,10 @@
     const safeOptions = options || {};
     safeOptions.signal?.throwIfAborted();
     const name = _basename(relativePath);
-    if (!name || name.startsWith('.') || name.startsWith('_')) return null;
+    if (!name) return null;
+    // 「.」「_」で始まる名前は隠し項目。「_」で始まるものは、フォルダツリー・フォルダパネルの「隠しファイルを表示」の
+    // 時だけ返す（2026-12-07）。「.」で始まるものは本体と同じく保護対象として常に返さない（開く・移動の経路も拒否する）。
+    if (name.startsWith('.') || (!safeOptions.showHidden && name.startsWith('_'))) return null;
     const sourceId = window.MeldexSourceFolderRegistry?.parseSourcePath?.(relativePath)?.sourceId || '';
     if (handle.kind === 'directory') {
       if (safeOptions.basicOnly) return null;

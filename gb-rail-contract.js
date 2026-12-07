@@ -20,7 +20,7 @@
     { type: 'history',     label: 'ヒストリー',       icon: 'history',           section: 'record' },
     { type: 'version',     label: 'バージョン管理',   icon: 'gitBranch',         section: 'record', separatorAfter: true },
     { type: 'chat',        label: 'チャット',         icon: 'messagesSquare',    section: 'bottom' },
-    { type: 'auto',        label: 'オート',           icon: 'clock',             section: 'bottom', external: true },
+    { type: 'auto',        label: 'オート',           icon: 'clapperboard',      section: 'bottom', external: true },
     { type: 'annotate-tool', label: 'アノテートツール', icon: 'pencil', section: 'bottom', external: true },
   ]);
   const RETIRED_TYPES = Object.freeze(['timer']);
