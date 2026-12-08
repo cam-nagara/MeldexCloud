@@ -381,23 +381,3 @@
   });
   setTimeout(() => syncQueue(), 2500);
 })();
-
-// メモチャットの発言リンク。各面のリンク処理より先に捕捉段階で受け取る。
-(() => {
-  const RE = /^meldex-memo-chat:\/\/open\?room=[\w-]{1,64}&message=[\w-]{1,64}$/;
-  const isLink = href => RE.test(String(href || '').trim());
-  const say = (text, error) => window.showStatus?.(text, !!error);
-  async function open(link) {
-    try { await apiPost('/memo-chat/open', { link }); say('メモチャットに発言を表示しました'); return true; }
-    catch (error) { say('メモチャットを開けませんでした: ' + (error?.message || error), true); return false; }
-  }
-  document.addEventListener('click', event => {
-    const el = event.target?.closest?.('.auto-link[data-path],a[href]');
-    const href = String(el?.getAttribute('data-path') || el?.getAttribute('href') || '').trim();
-    if (!isLink(href)) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    open(href);
-  }, true);
-  window.MeldexMemoChatLinks = Object.freeze({ isLink, open });
-})();

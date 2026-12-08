@@ -1,3 +1,4 @@
+      _scheduleRefresh();
       setTimeout(_scheduleRefresh, 180);
       setTimeout(_scheduleRefresh, 420);
     });

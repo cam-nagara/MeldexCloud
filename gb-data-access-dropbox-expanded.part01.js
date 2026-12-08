@@ -511,7 +511,7 @@
     const frontmatter = { ...(existing.frontmatter || {}) };
     if (!frontmatter.type || frontmatter.type === 'folder') frontmatter.type = targetType;
     if (displayTitle) frontmatter.display_title = displayTitle;
-    const productionSheet = _isProductionManagementSheetMetadataPath(folder);
+    const productionSheet = _isProductionManagementSheetMetadataPath(folder) || frontmatter.meldex_registry === 'memo-chat-v1';
     if (frontmatter.type === 'settings-db') {
       if (!frontmatter.schema_version) frontmatter.schema_version = 1;
       if (!productionSheet) {
@@ -1217,8 +1217,8 @@
     const note = options.folderNote || await _folderFrontmatter(provider, dbPath).catch(() => ({ frontmatter: {} }));
     const fm = note.frontmatter || {};
     return {
-      enabled: !!store || String(fm.storage || fm.sheet_storage || fm.entry_storage || fm.storage_backend || '').toLowerCase() === 'sqlite'
-        || String(fm.cloud_storage || '').toLowerCase() === 'sheet-store-v1',
+      enabled: !!store || fm.meldex_registry !== 'memo-chat-v1' && (String(fm.storage || fm.sheet_storage || fm.entry_storage || fm.storage_backend || '').toLowerCase() === 'sqlite'
+        || String(fm.cloud_storage || '').toLowerCase() === 'sheet-store-v1'),
       store,
       frontmatter: fm,
     };

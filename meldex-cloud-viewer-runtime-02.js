@@ -38756,6 +38756,8 @@ if (typeof window !== 'undefined') {
       copy.type = 'button';
       copy.className = 'meldex-operation-details-copy';
       copy.dataset.action = 'copy-operation-details';
+      // 失敗した処理が複数並んでも、ボタンごとに見分けられるようにする（リンクのボタンと同じ形）。
+      copy.dataset.e2eId = 'operation-progress-copy-details:' + operation.id;
       copy.textContent = 'コピー';
       copy.title = '結果と対処方法の文言をすべてコピー';
       copy.addEventListener('click', function () {

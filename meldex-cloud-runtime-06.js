@@ -165445,6 +165445,7 @@ function hideBoardNoteTab() {
     { id: 'command-palette', label: 'コマンドパレット', icon: 'command', action: () => _callGlobal('showCommandPalette') },
     { id: 'chat', label: 'チャット', icon: 'messageSquare', action: () => _openMobileChat() },
     { id: 'quick-memo', label: 'クイックメモ', icon: 'notebookPen', action: () => window.GBQuickMemoPanel?.openStandalone?.() },
+    { id: 'memo-chat', label: 'メモチャット', icon: 'messagesSquare', action: () => window.MeldexMemoChatLinks?.openApp?.() },
     { id: 'annotation-tool', label: 'アノテートツール', icon: 'squarePen', action: () => _callGlobal('toggleAnnotationToolbar') },
     { id: 'help', label: 'ヘルプ', icon: 'circleHelp', action: () => _openHelpMenu() },
     { id: 'settings', label: '設定', icon: 'settings', action: () => _openSettingsModal() },
@@ -264463,8 +264464,21 @@ function _folderCreateMover(sources, destFolder, options = {}) {
   };
   const single = (source, dest) => {
     _folderMoveBatchStats.singleRequests += 1;
-    return apiPost('/outliner/move', { ..._folderMoveSourcePayload(source), dest_folder: dest, conflict_policy: 'error' })
-      .catch(error => retryOnSameNameConflict(source, dest, error));
+    const payload = { ..._folderMoveSourcePayload(source), dest_folder: dest, conflict_policy: 'error' };
+    // 同じ名前の項目は選択ダイアログで扱う。保存失敗の表示（と連続失敗の件数）へ数えない。
+    // それ以外の失敗は、通常と同じ失敗表示へ回す。
+    const askable = typeof window !== 'undefined' && typeof window.GBUI?.createModal === 'function';
+    const requestOptions = { method: 'POST', body: JSON.stringify(payload) };
+    return apiPost('/outliner/move', payload, askable ? { silentError: true } : {})
+      .catch(error => {
+        if (askable && !_folderIsSameNameMoveConflict(error)) {
+          try { window.MeldexDiagnostics?.captureApiError?.('/outliner/move', requestOptions, error); } catch {}
+          if (!window.MeldexSaveSafety?.reportApiError?.('/outliner/move', requestOptions, error) && typeof showStatus === 'function') {
+            showStatus('エラー: ' + (window.MeldexErrorMessages?.toStatusText?.(error, { path: '/outliner/move' }) || error?.message || error), true);
+          }
+        }
+        return retryOnSameNameConflict(source, dest, error);
+      });
   };
   const dropbox = window.MeldexRuntimeAdapter?.isDropboxMode?.() === true;
   const minimum = Number.isInteger(options.minimum) && options.minimum >= 2
@@ -317350,6 +317364,9 @@ async function _exportDictFile(options = {}) {
         return openKnowledgeHomeView('taste');
       }, { keywords: ['taste', '感性', '個人化'], priority: 56 }),
     );
+    if (window.MeldexMemoChatLinks?.openApp) {
+      items.push(_command('memo-chat:open', 'コマンド', 'メモチャットを開く', '', 'messagesSquare', () => window.MeldexMemoChatLinks.openApp(), { keywords: ['メモチャット', 'memo chat'], priority: 61 }));
+    }
     if (window.MeldexAutoLauncher?.available()) {
       items.push(_command('auto:open', 'コマンド', 'オートアプリを開く', '操作の記録・再生と定期実行（単独アプリ）', window.MeldexAutoLauncher.icon || 'clapperboard',
         () => window.MeldexAutoLauncher.open(), { keywords: ['オート', '自動化', '定期実行', 'auto', 'オートパネル'], priority: 62 }));

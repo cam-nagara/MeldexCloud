@@ -1,3 +1,4 @@
+    try {
       return typeof ann !== 'undefined' && !!ann?.active;
     } catch (_err) {
       return false;
@@ -897,4 +898,3 @@
     document.addEventListener('focusin', () => {
       if (!_isEnabled()) return;
       _saveSelection();
-      _scheduleRefresh();

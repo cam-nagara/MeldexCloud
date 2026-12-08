@@ -29,6 +29,9 @@
     'quick-memo': {
       id: 'quick-memo', title: 'Meldex クイックメモ', defaultFilename: '', defaultExtension: '', extensions: [],
     },
+    'memo-chat': {
+      id: 'memo-chat', title: 'Meldex メモチャット', defaultFilename: '', defaultExtension: '', extensions: [],
+    },
   });
   const state = {
     initPromise: null,

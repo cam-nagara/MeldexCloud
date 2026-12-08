@@ -1,11 +1,11 @@
 {
   "type": "meldex-manual-corpus",
   "schema_version": 1,
-  "manual_version": "0.7.1194",
+  "manual_version": "0.7.1195",
   "manual_url": "https://cam-nagara.github.io/MeldexCloud/manual.html",
-  "source_digest": "8610acff87efd7f0a101ad37b04498fab3c1ebaa999c02454fdcdf2e489f1d4b",
+  "source_digest": "e122f5ee4661cf1657144a2cadf52ef37e96e3f9716c6951d439948e9809482c",
   "document_count": 205,
-  "chunk_count": 2026,
+  "chunk_count": 2027,
   "documents": [
     {
       "path": "Meldex マニュアル.md",
@@ -221,7 +221,7 @@
       "path": "02_ツール別ガイド/メモチャット マニュアル.md",
       "title": "メモチャット",
       "category": "表示・作業支援",
-      "source_sha256": "b20092b374800f87847ccfb1bd566f9f5d64949f6e8901e26776bc37c733e8cc",
+      "source_sha256": "eecc2f439d9533cd0f0b15a952e6ba8410de150f61be82f90cf252147c106e8a",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%A1%E3%83%A2%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md"
     },
     {
@@ -9515,13 +9515,23 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%A1%E3%83%A2%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_9"
     },
     {
-      "id": "manual-chunk-85053bb01caea4db",
+      "id": "manual-chunk-59263759cbe675ec",
+      "path": "02_ツール別ガイド/メモチャット マニュアル.md",
+      "title": "メモチャット",
+      "category": "表示・作業支援",
+      "heading": "Cloud版とスマホ",
+      "anchor": "cloud",
+      "text": "Cloud版では、コマンドパレットの メモチャットを開く から別のタブで開きます。スマホでは画面右下のメニュー（☰）の メモチャット から開きます\nDropboxに接続していない時は、最初に Dropboxに接続 を表示します\nWindows版と同じ発言とトピックを読み書きします。ノートのトピック本文にあるリンクを押すと、その発言の位置でメモチャットを開きます\nスマホでは Enter キーで改行し、送信ボタンで送信します\n別の端末で同じ発言のタグを同時に変えた時は「別の端末で変更されています」と表示します。読み込み直してからもう一度変更してください",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%A1%E3%83%A2%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=cloud"
+    },
+    {
+      "id": "manual-chunk-8f4299a95a6ba6a2",
       "path": "02_ツール別ガイド/メモチャット マニュアル.md",
       "title": "メモチャット",
       "category": "表示・作業支援",
       "heading": "制限",
       "anchor": "_10",
-      "text": "メモチャットはWindows版の単独アプリです。Cloud版には未対応です",
+      "text": "Cloud版の検索とタグの一覧は、最初に使う時にすべての発言を読み込むため、発言が多いと時間がかかります\nCloud版では、シート「メモチャット」のフォルダの外へ移したトピックを見つけられないことがあります。その時はWindows版で開いてください",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%A1%E3%83%A2%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_10"
     },
     {

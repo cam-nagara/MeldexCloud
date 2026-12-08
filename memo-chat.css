@@ -1,0 +1,385 @@
+/* メモチャット: チャットパネルのフキダシ（--chat-user-bg / --chat-message-fg）と同じ配色トークンを使う。 */
+:root {
+  color-scheme: dark;
+  --mc-bg: var(--bg);
+  --mc-panel: var(--bg2);
+  --mc-panel-2: var(--bg3);
+  --mc-border: var(--border);
+  --mc-fg: var(--fg);
+  --mc-muted: var(--fg2);
+  --mc-accent: var(--ui-accent, var(--accent));
+  --mc-bubble-bg: var(--chat-user-bg, var(--accent));
+  --mc-bubble-fg: var(--chat-user-fg, var(--ui-accent-fg, var(--ui-fg-strong)));
+  --mc-radius: 10px;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+body {
+  background: var(--mc-bg);
+  color: var(--mc-fg);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans JP", sans-serif;
+  font-size: 13px;
+}
+button { font: inherit; color: inherit; }
+.mc-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.mc-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  height: 100dvh;
+  min-height: 0;
+}
+
+/* ツールバー */
+.mc-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 38px;
+  padding: 3px 6px;
+  background: var(--mc-panel);
+  border-bottom: 1px solid var(--mc-border);
+}
+.mc-header-spacer { flex: 1 1 auto; }
+.mc-header-actions { display: flex; align-items: center; gap: 4px; }
+.mc-profile-slot { display: contents; }
+.mc-profile-slot .sa-profile-badge { width: 28px; height: 28px; min-width: 28px; min-height: 28px; margin: 0; padding: 0; }
+.mc-menu-wrap { position: relative; flex: 0 0 auto; }
+.mc-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 10020;
+  min-width: 240px;
+}
+.mc-menu[hidden] { display: none; }
+.mc-menu-icon { display: inline-flex; width: 16px; height: 16px; margin-right: 8px; vertical-align: -3px; }
+.mc-menu .gb-context-menu-item { display: flex; align-items: center; width: 100%; text-align: left; }
+.mc-room-picker { display: flex; min-width: 0; flex: 0 1 220px; margin: 0; padding: 0; border: 0; background: none; }
+.mc-room-picker select { width: 100%; min-width: 80px; height: var(--ui-h-sm); }
+
+.mc-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mc-muted);
+  cursor: pointer;
+}
+.mc-icon:hover:not(:disabled) { background: var(--mc-panel-2); color: var(--mc-fg); }
+.mc-icon.is-active, .mc-icon[aria-pressed="true"] { color: var(--mc-accent); background: color-mix(in srgb, var(--mc-accent) 14%, transparent); }
+.mc-icon:disabled { opacity: .4; cursor: default; }
+.mc-icon svg { pointer-events: none; }
+
+/* 検索・絞り込み */
+.mc-search-panel {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 45dvh;
+  padding: 6px 8px;
+  background: var(--mc-panel);
+  border-bottom: 1px solid var(--mc-border);
+}
+.mc-search-panel[hidden] { display: none; }
+.mc-search-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.mc-search-row .meldex-search-field { flex: 1 1 auto; }
+.mc-search-filters select { flex: 1 1 110px; min-width: 0; height: var(--ui-h-sm); }
+.mc-search-summary { color: var(--mc-muted); font-size: 12px; }
+.mc-search-results { overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 2px; }
+.mc-search-result {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.mc-search-result:hover, .mc-search-result:focus-visible { background: var(--mc-panel-2); border-color: var(--mc-border); }
+.mc-search-result-meta { display: flex; gap: 8px; color: var(--mc-muted); font-size: 11px; }
+.mc-search-room, .mc-search-kinds { color: var(--mc-accent); }
+.mc-search-result-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-search-result-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+
+/* 発言の一覧 */
+.mc-timeline {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 10px;
+  /* 発言が少ない時も入力欄の側（下）に寄せる（一般的なチャットと同じ）。 */
+  display: flex;
+  flex-direction: column;
+}
+.mc-sentinel { height: 1px; }
+.mc-loading { text-align: center; color: var(--mc-muted); font-size: 12px; padding: 6px 0; }
+.mc-loading[hidden] { display: none; }
+.mc-messages { display: flex; flex-direction: column; gap: 10px; margin-top: auto; flex: 0 0 auto; }
+.mc-messages:has(> .mc-empty) { margin-block: auto; }
+.mc-empty { margin: 0 auto; text-align: center; color: var(--mc-muted); }
+.mc-empty p { margin: 6px 0; }
+.mc-empty-icon { display: inline-flex; opacity: .6; }
+.mc-empty-hint { font-size: 12px; }
+.mc-day {
+  align-self: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--mc-panel-2);
+  color: var(--mc-muted);
+  font-size: 11px;
+}
+
+.mc-message-row {
+  display: flex;
+  flex-direction: row-reverse;
+  align-self: flex-end;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: min(85%, 760px);
+  border-radius: var(--mc-radius);
+}
+.mc-message-row.is-highlighted .mc-bubble { outline: 2px solid var(--mc-accent); outline-offset: 2px; }
+.mc-avatar { flex: 0 0 auto; margin-top: 16px; }
+.mc-avatar img, .mc-avatar > span { width: 28px !important; height: 28px !important; border-radius: 50%; }
+.mc-avatar-fallback { display: inline-flex; align-items: center; justify-content: center; background: var(--mc-panel-2); }
+.mc-message-column { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; gap: 2px; }
+.mc-message-meta { display: flex; gap: 8px; align-items: baseline; color: var(--mc-muted); font-size: 11px; }
+.mc-author { color: var(--mc-accent); font-weight: bold; font-size: 11px; }
+.mc-bubble {
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 10px;
+  border-radius: var(--mc-radius) 2px var(--mc-radius) var(--mc-radius);
+  background: var(--mc-bubble-bg);
+  color: var(--mc-bubble-fg);
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.mc-bubble-text { white-space: pre-wrap; word-break: break-word; line-height: 1.5; }
+.mc-bubble-text a { color: inherit; text-decoration: underline; }
+.mc-bubble-text p { margin: 0; }
+.mc-media-grid { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.mc-media-grid:first-child { margin-top: 0; }
+.mc-media {
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, .15);
+  cursor: zoom-in;
+  line-height: 0;
+}
+.mc-media img, .mc-media video { display: block; max-width: 240px; max-height: 240px; object-fit: contain; }
+.mc-audio { display: block; width: 260px; max-width: 100%; margin-top: 4px; }
+.mc-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, .15);
+  color: inherit;
+  text-decoration: none;
+}
+.mc-file:hover { background: rgba(0, 0, 0, .25); }
+.mc-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
+.mc-file-size { opacity: .75; font-size: 11px; }
+.mc-message-footer { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.mc-tags { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+.mc-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--mc-border);
+  border-radius: 999px;
+  background: var(--mc-panel);
+  color: var(--mc-fg);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mc-tag.is-selected { border-color: var(--mc-accent); color: var(--mc-accent); background: color-mix(in srgb, var(--mc-accent) 12%, transparent); }
+.mc-tag-add, .mc-topic-link, .mc-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--mc-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.mc-tag-add:hover, .mc-topic-link:hover, .mc-more:hover { background: var(--mc-panel-2); color: var(--mc-fg); }
+.mc-topic-link.is-pending { color: var(--orange, #d19a66); }
+.mc-message-actions { display: flex; align-items: center; gap: 2px; }
+
+.mc-jump-latest {
+  position: absolute;
+  right: 16px;
+  bottom: 150px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border: 1px solid var(--mc-border);
+  border-radius: 999px;
+  background: var(--mc-panel);
+  box-shadow: var(--ui-shadow-lg, 0 6px 18px rgba(0, 0, 0, .35));
+  cursor: pointer;
+  z-index: 5;
+}
+.mc-jump-latest[hidden] { display: none; }
+
+/* 入力欄 */
+.mc-composer {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px max(8px, env(safe-area-inset-bottom));
+  background: var(--mc-panel);
+  border-top: 1px solid var(--mc-border);
+}
+.mc-composer.is-drop-target { outline: 2px dashed var(--mc-accent); outline-offset: -4px; }
+.mc-composer-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.mc-composer-tags[hidden], .mc-attachments[hidden], .mc-pen-tools[hidden], .mc-voice[hidden], .mc-canvas[hidden] { display: none; }
+.mc-attachments { display: flex; flex-wrap: wrap; gap: 6px; }
+.mc-attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  padding: 3px 4px 3px 6px;
+  border: 1px solid var(--mc-border);
+  border-radius: 6px;
+  background: var(--mc-bg);
+}
+.mc-attachment img { width: 32px; height: 32px; object-fit: cover; border-radius: 4px; }
+.mc-attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.mc-attachment-remove {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--mc-muted); cursor: pointer;
+}
+.mc-attachment-remove:hover { background: var(--mc-panel-2); color: var(--mc-fg); }
+.mc-pen-tools { position: relative; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.mc-swatch { width: 24px; height: 24px; min-width: 24px; min-height: 24px; padding: 3px; border-radius: 50%; border: 1px solid var(--mc-border); cursor: pointer;
+  /* 選んだ色（手書き部品が --qm-swatch に入れる）を、透明度が分かる市松模様の上に表示する */
+  background: linear-gradient(var(--qm-swatch, #888), var(--qm-swatch, #888)) content-box, repeating-conic-gradient(#777 0 25%, #333 0 50%) 50% / 8px 8px; }
+.mc-color-popover {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--ui-popup-border, var(--mc-border));
+  border-radius: var(--ui-popup-radius);
+  background: var(--mc-panel);
+}
+.mc-color-popover[hidden] { display: none; }
+.mc-color-popover label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mc-width-control { display: inline-flex; align-items: center; gap: 4px; color: var(--mc-muted); font-size: 12px; }
+.mc-width-control input { width: 90px; }
+.mc-canvas {
+  width: 100%;
+  height: min(36dvh, 260px);
+  border: 1px solid var(--mc-border);
+  border-radius: 6px;
+  background: var(--mc-bg);
+  touch-action: none;
+}
+.mc-voice { display: flex; align-items: center; gap: 8px; color: var(--mc-muted); }
+.mc-voice-timer { font-variant-numeric: tabular-nums; }
+.mc-input-row { display: flex; align-items: flex-end; gap: 6px; }
+.mc-input-tools { display: flex; gap: 2px; padding-bottom: 2px; }
+.mc-editor {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 32px;
+  max-height: 30dvh;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--mc-border);
+  border-radius: 6px;
+  background: var(--mc-bg);
+  color: var(--mc-fg);
+  line-height: 1.5;
+  outline: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.mc-editor:focus { border-color: var(--mc-accent); }
+.mc-editor:empty::before { content: attr(data-placeholder); color: var(--mc-muted); pointer-events: none; }
+.mc-editor img, .mc-editor video { display: none; }
+.mc-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: var(--mc-accent);
+  color: var(--ui-accent-fg, #fff);
+  cursor: pointer;
+}
+.mc-send:disabled { opacity: .5; cursor: progress; }
+
+/* ポップアップ（発言の操作・タグ） */
+.mc-popup-menu, .mc-tag-popup { position: fixed; z-index: 10030; }
+.mc-popup-menu .gb-context-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; }
+.mc-popup-menu .gb-context-menu-item.is-danger { color: var(--red, #e06c75); }
+.mc-tag-popup { display: flex; flex-direction: column; gap: 6px; width: min(320px, calc(100vw - 16px)); padding: 8px; }
+.mc-tag-popup-title { font-weight: bold; font-size: 12px; }
+.mc-tag-input { width: 100%; height: var(--ui-h-sm); }
+.mc-tag-popup-chips { display: flex; flex-wrap: wrap; gap: 4px; max-height: 200px; overflow-y: auto; }
+.mc-tag-popup-hint { color: var(--mc-muted); font-size: 12px; }
+.mc-tag-done { align-self: flex-end; }
+.mc-modal-input { width: min(360px, 70vw); height: var(--ui-h-md); }
+
+@media (max-width: 520px) {
+  .mc-message-row { max-width: 94%; }
+  .mc-media img, .mc-media video { max-width: 180px; max-height: 180px; }
+  .mc-input-tools { flex-wrap: wrap; width: 64px; }
+}
+
+/* Cloud版: Dropboxへの接続の案内 */
+.mc-connect { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.mc-connect-code { display: flex; gap: 6px; }
+.mc-connect-code input { width: min(220px, 60vw); height: 30px; }
+[data-mc-loading="1"] { opacity: .45; }
+
+/* 指で操作する端末: ボタンを押しやすい大きさにし、入力欄の文字でブラウザが拡大しないようにする */
+@media (pointer: coarse) {
+  .mc-editor { font-size: 16px; }
+  .mc-icon { min-width: 36px; min-height: 36px; }
+  .mc-send { min-width: 44px; min-height: 44px; }
+}

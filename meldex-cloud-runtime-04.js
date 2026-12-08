@@ -35861,7 +35861,7 @@
     const frontmatter = { ...(existing.frontmatter || {}) };
     if (!frontmatter.type || frontmatter.type === 'folder') frontmatter.type = targetType;
     if (displayTitle) frontmatter.display_title = displayTitle;
-    const productionSheet = _isProductionManagementSheetMetadataPath(folder);
+    const productionSheet = _isProductionManagementSheetMetadataPath(folder) || frontmatter.meldex_registry === 'memo-chat-v1';
     if (frontmatter.type === 'settings-db') {
       if (!frontmatter.schema_version) frontmatter.schema_version = 1;
       if (!productionSheet) {
@@ -36567,8 +36567,8 @@
     const note = options.folderNote || await _folderFrontmatter(provider, dbPath).catch(() => ({ frontmatter: {} }));
     const fm = note.frontmatter || {};
     return {
-      enabled: !!store || String(fm.storage || fm.sheet_storage || fm.entry_storage || fm.storage_backend || '').toLowerCase() === 'sqlite'
-        || String(fm.cloud_storage || '').toLowerCase() === 'sheet-store-v1',
+      enabled: !!store || fm.meldex_registry !== 'memo-chat-v1' && (String(fm.storage || fm.sheet_storage || fm.entry_storage || fm.storage_backend || '').toLowerCase() === 'sqlite'
+        || String(fm.cloud_storage || '').toLowerCase() === 'sheet-store-v1'),
       store,
       frontmatter: fm,
     };
@@ -75563,6 +75563,8 @@ if (typeof window !== 'undefined') {
       copy.type = 'button';
       copy.className = 'meldex-operation-details-copy';
       copy.dataset.action = 'copy-operation-details';
+      // 失敗した処理が複数並んでも、ボタンごとに見分けられるようにする（リンクのボタンと同じ形）。
+      copy.dataset.e2eId = 'operation-progress-copy-details:' + operation.id;
       copy.textContent = 'コピー';
       copy.title = '結果と対処方法の文言をすべてコピー';
       copy.addEventListener('click', function () {
@@ -77568,15 +77570,53 @@ if (typeof window !== 'undefined') {
   setTimeout(() => syncQueue(), 2500);
 })();
 
-// メモチャットの発言リンク。各面のリンク処理より先に捕捉段階で受け取る。
+;
+
+/* === gb-memo-chat-links.js === */
+;
+/* gb-memo-chat-links.js — Meldex本体からメモチャットを開く入口。
+
+   ・トピック本文の「メモチャットの発言を開く」（meldex-memo-chat://open?room=…&message=…）を、
+     各面のリンク処理より先に捕捉段階で受け取る。
+   ・パソコン版はメモチャットの単独アプリを起動（前面へ）し、その発言へ移動させる。
+   ・Cloud版（ブラウザ・スマホ）はメモチャットの画面（apps/memo-chat/）を別のタブで開く。
+     押した操作のうちに開かないとポップアップとして止められる端末があるため、待たずに開く。
+   ・コマンドパレット・スマホのメニューは openApp() でメモチャットを開く。 */
 (() => {
-  const RE = /^meldex-memo-chat:\/\/open\?room=[\w-]{1,64}&message=[\w-]{1,64}$/;
+  'use strict';
+  const RE = /^meldex-memo-chat:\/\/open\?room=([\w-]{1,64})&message=([\w-]{1,64})$/;
   const isLink = href => RE.test(String(href || '').trim());
   const say = (text, error) => window.showStatus?.(text, !!error);
-  async function open(link) {
-    try { await apiPost('/memo-chat/open', { link }); say('メモチャットに発言を表示しました'); return true; }
-    catch (error) { say('メモチャットを開けませんでした: ' + (error?.message || error), true); return false; }
+  const browserData = () => !!window.MeldexRuntimeAdapter?.isBrowserDataMode?.();
+
+  function openCloud(match) {
+    const url = new URL('apps/memo-chat/', location.href);
+    if (match) {
+      url.searchParams.set('room', match[1]);
+      url.searchParams.set('message', match[2]);
+    }
+    const opened = window.open(url.href, 'MeldexMemoChat');
+    if (!opened) {
+      say('メモチャットを開けません。ポップアップの許可を確認してください', true);
+      return false;
+    }
+    try { opened.opener = null; opened.focus(); } catch { /* 開いた画面の操作は必須ではない */ }
+    return true;
   }
+
+  async function open(link) {
+    const match = String(link || '').trim().match(RE);
+    if (browserData()) return openCloud(match);
+    try {
+      await apiPost('/memo-chat/open', match ? { link } : {});
+      if (match) say('メモチャットに発言を表示しました');
+      return true;
+    } catch (error) {
+      say('メモチャットを開けませんでした: ' + (error?.message || error), true);
+      return false;
+    }
+  }
+
   document.addEventListener('click', event => {
     const el = event.target?.closest?.('.auto-link[data-path],a[href]');
     const href = String(el?.getAttribute('data-path') || el?.getAttribute('href') || '').trim();
@@ -77585,7 +77625,8 @@ if (typeof window !== 'undefined') {
     event.stopImmediatePropagation();
     open(href);
   }, true);
-  window.MeldexMemoChatLinks = Object.freeze({ isLink, open });
+
+  window.MeldexMemoChatLinks = Object.freeze({ isLink, open, openApp: () => open('') });
 })();
 
 ;

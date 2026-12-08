@@ -1,0 +1,200 @@
+<!doctype html>
+<html data-standalone-app="memo-chat" data-standalone-cloud="memo-chat" data-meldex-cloud-app="memo-chat" lang="ja" spellcheck="false">
+<head>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; img-src 'self' data: blob: https:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; connect-src 'self' https: blob:; frame-src 'self' blob: data: https://www.youtube-nocookie.com https://player.vimeo.com https://embed.nicovideo.jp https://geo.dailymotion.com https://www.tiktok.com https://platform.twitter.com https://www.instagram.com https://embed.bsky.app https://www.threads.com https://open.spotify.com https://w.soundcloud.com; worker-src 'self' blob:; manifest-src 'self'; media-src 'self' data: blob: https:; form-action 'self' https://script.google.com">
+  <base href="../../">
+  <meta name="meldex-app-version" content="0.7.1195">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <meta name="theme-color" content="#0b0d10">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Meldex BETA">
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="MeldexMemoChat_icon_256.png">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>Meldex メモチャット</title>
+  <link rel="icon" href="MeldexMemoChat_icon_64.png" type="image/png">
+  <link rel="stylesheet" href="gb-fonts.css">
+  <link rel="stylesheet" href="gb-shortcut-registry.css">
+  <link rel="stylesheet" href="gb-icon-assets.css">
+  <link rel="stylesheet" href="gb-theme.css">
+  <link rel="stylesheet" href="gb-loading-indicators.css">
+  <link rel="stylesheet" href="gb-ui.css">
+  <link rel="stylesheet" href="gb-dropbox-session-restore.css">
+  <!-- 共通コンテキストメニュー（.gb-context-menu）の見た目。メニュー・タグ編集のポップアップが使う -->
+  <link rel="stylesheet" href="gb-tools.part04.part01.css">
+  <link rel="stylesheet" href="standalone-shell.css">
+  <link rel="stylesheet" href="standalone-profile.css">
+  <link rel="stylesheet" href="gb-tooltip.css">
+  <link rel="stylesheet" href="gb-media-lightbox.css">
+  <link rel="stylesheet" href="memo-chat.css">
+</head>
+<!-- Cloud版・スマホ版のメモチャット。画面の中身（<main>〜）は memo-chat.html と同じに保つ（テストで照合）。 -->
+<body data-standalone-profile-readonly="true" data-standalone-tags-button="hidden">
+  <main class="mc-shell" id="memoChatApp">
+    <header class="mc-header sa-toolbar gb-toolbar gb-toolbar-main">
+      <div class="mc-menu-wrap">
+        <button id="mcMenuBtn" class="tb-app-icon tb-main-menu-btn" data-app-icon="memo-chat" data-gb-tooltip-key="toolbar.mainMenu" type="button" title="メインメニュー" aria-label="メモチャットのメインメニュー" aria-haspopup="menu" aria-expanded="false" aria-controls="mcMenu"></button>
+        <div id="mcMenu" class="gb-context-menu mc-menu" role="menu" aria-label="メモチャットの操作" hidden>
+          <button type="button" role="menuitem" class="gb-context-menu-item" data-mc-action="room-create"><span class="mc-menu-icon" data-icon="plus"></span>ルームを作成</button>
+          <button type="button" role="menuitem" class="gb-context-menu-item" data-mc-action="room-rename"><span class="mc-menu-icon" data-icon="pencil"></span>ルーム名を変更</button>
+          <button type="button" role="menuitem" class="gb-context-menu-item" data-mc-action="room-archive"><span class="mc-menu-icon" data-icon="archive"></span>このルームをしまう</button>
+          <button type="button" role="menuitem" class="gb-context-menu-item" data-mc-action="rooms-archived"><span class="mc-menu-icon" data-icon="archiveRestore"></span>しまったルームを表示</button>
+          <div class="gb-context-menu-sep"></div>
+          <button type="button" role="menuitem" class="gb-context-menu-item" data-mc-action="topic-retry"><span class="mc-menu-icon" data-icon="refreshCw"></span>未作成のトピックを作り直す</button>
+          <button type="button" role="menuitem" class="gb-context-menu-item" data-mc-action="reload"><span class="mc-menu-icon" data-icon="rotateCw"></span>再読み込み</button>
+        </div>
+      </div>
+      <label class="mc-room-picker">
+        <span class="mc-sr">ルーム</span>
+        <select id="mcRoomSelect" aria-label="ルーム" data-e2e-id="memo-chat-room-select"></select>
+      </label>
+      <button id="mcRoomCreateBtn" class="mc-icon" type="button" title="ルームを作成" aria-label="ルームを作成" data-icon="messageSquarePlus"></button>
+      <span class="mc-header-spacer"></span>
+      <button id="mcUndoBtn" class="mc-icon" type="button" title="元に戻す" aria-label="元に戻す" data-icon="undo2" disabled></button>
+      <button id="mcRedoBtn" class="mc-icon" type="button" title="やり直す" aria-label="やり直す" data-icon="redo2" disabled></button>
+      <button id="mcSearchBtn" class="mc-icon" type="button" title="検索・絞り込み" aria-label="検索・絞り込み" aria-pressed="false" data-icon="search"></button>
+      <span class="mc-header-actions"><span class="mc-profile-slot" data-sa-profile-slot></span></span>
+    </header>
+
+    <section id="mcSearchPanel" class="mc-search-panel" aria-label="検索・絞り込み" hidden>
+      <div class="mc-search-row" id="mcSearchFieldHost"></div>
+      <div class="mc-search-row mc-search-filters">
+        <select id="mcSearchScope" aria-label="検索する範囲">
+          <option value="room">このルーム</option>
+          <option value="all">すべてのルーム</option>
+        </select>
+        <select id="mcSearchTag" aria-label="タグで絞り込み"><option value="">すべてのタグ</option></select>
+        <select id="mcSearchKind" aria-label="内容で絞り込み">
+          <option value="">すべての内容</option>
+          <option value="text">テキスト</option>
+          <option value="pen">ペン</option>
+          <option value="image">画像</option>
+          <option value="video">動画</option>
+          <option value="audio">音声</option>
+          <option value="file">ファイル</option>
+        </select>
+        <select id="mcSearchSort" aria-label="並べ替え">
+          <option value="newest">新しい順</option>
+          <option value="oldest">古い順</option>
+        </select>
+      </div>
+      <div id="mcSearchSummary" class="mc-search-summary" role="status" aria-live="polite"></div>
+      <div id="mcSearchResults" class="mc-search-results" role="list" aria-label="検索結果"></div>
+    </section>
+
+    <section id="mcTimeline" class="mc-timeline" aria-label="発言" tabindex="-1">
+      <div id="mcTopSentinel" class="mc-sentinel" aria-hidden="true"></div>
+      <div id="mcLoadingOlder" class="mc-loading" hidden>読み込み中...</div>
+      <div id="mcMessages" class="mc-messages" role="log" aria-live="polite" aria-relevant="additions"></div>
+      <div id="mcLoadingNewer" class="mc-loading" hidden>読み込み中...</div>
+      <div id="mcBottomSentinel" class="mc-sentinel" aria-hidden="true"></div>
+    </section>
+    <button id="mcJumpLatestBtn" class="mc-jump-latest" type="button" hidden><span data-icon="arrowDown"></span>最新の発言へ</button>
+
+    <footer class="mc-composer" aria-label="発言の入力">
+      <div id="mcComposerTags" class="mc-composer-tags" aria-label="この発言のタグ"></div>
+      <div id="mcAttachments" class="mc-attachments" aria-label="添付" hidden></div>
+      <div id="mcPenTools" class="mc-pen-tools" hidden>
+        <button id="mcColorSwatchBtn" class="qm-color-swatch mc-swatch" type="button" title="色と不透明度" aria-label="色と不透明度"></button>
+        <div id="mcColorPopover" class="mc-color-popover" hidden>
+          <label>色<input id="mcColorInput" type="color" value="#4ec9b0"></label>
+          <label>不透明度<span><input id="mcOpacityInput" type="range" min="1" max="100" value="100"><output id="mcOpacityValue">100%</output></span></label>
+        </div>
+        <label class="mc-width-control" title="線幅"><span>線幅</span><input id="mcWidthInput" class="gb-range" type="range" min="2" max="24" value="4"></label>
+        <button id="mcPenBtn" class="mc-icon is-active" type="button" title="ペン" aria-label="ペン"></button>
+        <button id="mcFillBtn" class="mc-icon" type="button" title="閉じた領域を塗る" aria-label="塗り"></button>
+        <button id="mcEraserBtn" class="mc-icon" type="button" title="消しゴム" aria-label="消しゴム"></button>
+        <button id="mcClearDrawingBtn" class="mc-icon" type="button" title="描画を消去" aria-label="消去"></button>
+      </div>
+      <canvas id="mcCanvas" class="mc-canvas" tabindex="0" aria-label="手書き" hidden></canvas>
+      <div id="mcVoice" class="mc-voice" hidden>
+        <span id="mcVoiceStatus" class="mc-voice-status">マイクの準備ができています</span>
+        <span id="mcVoiceTimer" class="mc-voice-timer">00:00</span>
+        <button id="mcVoiceRecordBtn" class="mc-icon" type="button" title="録音開始" aria-label="録音開始" data-icon="mic"></button>
+        <button id="mcVoiceStopBtn" class="mc-icon" type="button" title="録音終了" aria-label="録音終了" data-icon="square" hidden></button>
+      </div>
+      <div class="mc-input-row">
+        <div class="mc-input-tools" role="toolbar" aria-label="入力の種類">
+          <button id="mcModeTextBtn" class="mc-icon is-active" type="button" title="テキスト" aria-label="テキスト" aria-pressed="true" data-icon="type"></button>
+          <button id="mcModePenBtn" class="mc-icon" type="button" title="ペン" aria-label="ペン" aria-pressed="false" data-icon="pencil"></button>
+          <button id="mcModeVoiceBtn" class="mc-icon" type="button" title="録音" aria-label="録音" aria-pressed="false" data-icon="mic"></button>
+          <button id="mcAttachBtn" class="mc-icon" type="button" title="ファイルを添付" aria-label="ファイルを添付" data-icon="paperclip"></button>
+          <button id="mcTagBtn" class="mc-icon" type="button" title="この発言にタグを付ける" aria-label="この発言にタグを付ける" data-icon="tags"></button>
+        </div>
+        <div id="mcEditor" class="mc-editor" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="発言" data-placeholder="メモを入力（Enterで送信、Shift+Enterで改行）" data-e2e-id="memo-chat-editor"></div>
+        <button id="mcSendBtn" class="mc-send" type="button" title="送信" aria-label="送信" data-icon="send" data-e2e-id="memo-chat-send"></button>
+      </div>
+    </footer>
+  </main>
+  <input id="mcFileInput" type="file" multiple hidden aria-label="添付するファイルを選択">
+  <span id="mcStatus" class="mc-sr" role="status" aria-live="polite"></span>
+  <div id="standalone-toast" class="sa-toast" role="status" aria-live="polite"></div>
+
+  <script defer src="gb-stable-copy-operation-ids.js"></script><script src="gb-ui-responsiveness-recorder.js"></script><script src="gb-escape.js"></script>
+  <script src="offline-bundles/gb-theme-manager.js"></script>
+  <script src="gb-theme-document.js"></script>
+  <script src="gb-cloud-runtime-config.js"></script>
+  <script src="gb-config.js"></script>
+  <script src="gb-runtime-adapter.js"></script>
+  <script src="gb-resource-url.js"></script>
+  <script src="gb-dropbox-session-proof.js"></script>
+<script src="gb-dropbox-session-broker.js"></script><script src="gb-dropbox-home-handoff.js"></script>
+<script src="gb-dropbox-auth.js"></script><script src="gb-dropbox-session-restore.js"></script>
+  <script src="gb-system-storage.js"></script>
+  <script src="gb-system-storage-dropbox.js"></script>
+  <script src="gb-identity-claims.js"></script>
+  <script src="gb-dropbox-management-root-resolver.js"></script>
+  <script src="gb-source-folder-registry.js"></script>
+  <script src="gb-workspace-shared-ledger.js"></script>
+  <script src="gb-workspace-ledger-io.js"></script>
+  <script src="gb-dropbox-folder-picker.js"></script>
+  <script src="offline-bundles/gb-storage-adapter.js"></script>
+  <script src="gb-reference-codecs.js"></script><script src="offline-bundles/gb-data-access.js"></script>
+  <script src="gb-owner-key-store.js"></script>
+  <script src="gb-knowledge-signature.js"></script>
+  <script src="gb-file-lock-store.js"></script>
+  <script src="offline-bundles/gb-active-lock-store.js"></script>
+  <script src="gb-active-locks.js"></script>
+  <script src="offline-bundles/gb-data-access-dropbox-expanded.js"></script>
+  <script src="gb-document-identity.js"></script>
+  <script src="offline-bundles/gb-data-access-dropbox-fileops.js"></script>
+  <script src="gb-data-access-dropbox-tag-csv.js"></script>
+  <script src="gb-dropbox-asset-identity.js"></script>
+  <script src="gb-data-access-dropbox-tag-safety.js"></script>
+  <script src="gb-dropbox-tag-catalog-normalizer.js"></script>
+  <script src="gb-dropbox-tag-assignment-ledger.js"></script><script src="gb-data-access-dropbox-tag-managed-json.js"></script><script src="gb-data-access-dropbox-tags.js"></script>
+  <script src="gb-dropbox-asset-recovery.js"></script>
+  <script src="gb-dropbox-asset-reconciliation.js"></script>
+  <script src="standalone-cloud-path-policy.js"></script>
+  <script src="standalone-cloud-edit-session.js"></script>
+  <script src="standalone-cloud-file-routes.js"></script>
+  <script src="gb-reference-impact-live-scan.js"></script>
+  <script src="gb-cloud-delete-confirmation.js"></script>
+  <script src="standalone-cloud-runtime.js"></script>
+  <script src="standalone-cloud-auth-sync.js"></script>
+  <script src="gb-dropbox-profile-sync.js"></script>
+  <script src="vendor/lucide-icons.js"></script>
+  <script src="offline-bundles/meldex-core.js"></script><script src="gb-toolbar-overflow.js"></script>
+  <script src="gb-operation-progress.js"></script>
+  <script src="gb-operation-progress-view.js"></script>
+  <script src="standalone-profile.js"></script>
+  <script src="standalone-app-bootstrap.js"></script>
+  <script src="meldex-app-capabilities.js"></script>
+  <script src="offline-bundles/gb-tooltip.js"></script>
+  <script src="gb-dialog-keyboard.js"></script>
+  <script src="gb-shortcut-registry.js"></script>
+  <script src="offline-bundles/gb-color-palette.js"></script>
+  <script src="gb-ui.js"></script>
+  <script src="gb-search-field.js"></script>
+  <script src="gb-media-lightbox.js"></script>
+  <script src="gb-cloud-frontmatter-lite.js"></script>
+  <script src="quick-memo-editor.js"></script>
+  <script src="quick-memo-drawing.js"></script>
+  <script src="memo-chat-cloud.js"></script>
+  <script src="memo-chat.js"></script>
+</body>
+</html>

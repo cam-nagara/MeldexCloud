@@ -1880,8 +1880,21 @@ function _folderCreateMover(sources, destFolder, options = {}) {
   };
   const single = (source, dest) => {
     _folderMoveBatchStats.singleRequests += 1;
-    return apiPost('/outliner/move', { ..._folderMoveSourcePayload(source), dest_folder: dest, conflict_policy: 'error' })
-      .catch(error => retryOnSameNameConflict(source, dest, error));
+    const payload = { ..._folderMoveSourcePayload(source), dest_folder: dest, conflict_policy: 'error' };
+    // 同じ名前の項目は選択ダイアログで扱う。保存失敗の表示（と連続失敗の件数）へ数えない。
+    // それ以外の失敗は、通常と同じ失敗表示へ回す。
+    const askable = typeof window !== 'undefined' && typeof window.GBUI?.createModal === 'function';
+    const requestOptions = { method: 'POST', body: JSON.stringify(payload) };
+    return apiPost('/outliner/move', payload, askable ? { silentError: true } : {})
+      .catch(error => {
+        if (askable && !_folderIsSameNameMoveConflict(error)) {
+          try { window.MeldexDiagnostics?.captureApiError?.('/outliner/move', requestOptions, error); } catch {}
+          if (!window.MeldexSaveSafety?.reportApiError?.('/outliner/move', requestOptions, error) && typeof showStatus === 'function') {
+            showStatus('エラー: ' + (window.MeldexErrorMessages?.toStatusText?.(error, { path: '/outliner/move' }) || error?.message || error), true);
+          }
+        }
+        return retryOnSameNameConflict(source, dest, error);
+      });
   };
   const dropbox = window.MeldexRuntimeAdapter?.isDropboxMode?.() === true;
   const minimum = Number.isInteger(options.minimum) && options.minimum >= 2
