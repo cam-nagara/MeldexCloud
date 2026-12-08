@@ -1,17 +1,17 @@
 {
   "type": "meldex-manual-corpus",
   "schema_version": 1,
-  "manual_version": "0.7.1193",
+  "manual_version": "0.7.1194",
   "manual_url": "https://cam-nagara.github.io/MeldexCloud/manual.html",
-  "source_digest": "d078ec3bb52434335fcd9917631617dafe6f5a86981e4675cb3c8460e9dd915f",
-  "document_count": 204,
-  "chunk_count": 2016,
+  "source_digest": "8610acff87efd7f0a101ad37b04498fab3c1ebaa999c02454fdcdf2e489f1d4b",
+  "document_count": 205,
+  "chunk_count": 2026,
   "documents": [
     {
       "path": "Meldex マニュアル.md",
       "title": "Meldex マニュアル",
       "category": "基本ガイド",
-      "source_sha256": "36e725a9850326eaa473a5d44adfa807d27d131d287207207f69ff8db4398706",
+      "source_sha256": "d5ebea7c4c6f57664d277cfb09a22dc8325d31783e75cd6da156c2bd7121d614",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=Meldex%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md"
     },
     {
@@ -216,6 +216,13 @@
       "category": "メインアプリ",
       "source_sha256": "388502a570679ee7dd6a6a2012e0fdf7d7dc04883d538df41370149b1730d07d",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9E%E3%83%83%E3%83%97%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md"
+    },
+    {
+      "path": "02_ツール別ガイド/メモチャット マニュアル.md",
+      "title": "メモチャット",
+      "category": "表示・作業支援",
+      "source_sha256": "b20092b374800f87847ccfb1bd566f9f5d64949f6e8901e26776bc37c733e8cc",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%A1%E3%83%A2%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md"
     },
     {
       "path": "02_ツール別ガイド/全文検索パネル マニュアル.md",
@@ -1484,7 +1491,7 @@
       "category": "基本ガイド",
       "heading": "Meldexで扱う主なもの",
       "anchor": "meldex_1",
-      "text": "種類\n正式名称\n主な用途\nMarkdownファイル\nノート\n自由文、企画メモ、資料整理\nシナリオファイル\nシナリオ\n.mel-scenario 形式の脚本・プロットの表形式編集（旧 .scriptnote.json も読込対応）\n設定付きフォルダ\nシート\nトピックとプロパティの構造化管理\n設定付きフォルダ\nスケジュール\nイベント、ToDoリスト、シフト管理\nボードファイル\nボード\n.mel-board 形式でトピックとラインを自由配置（旧 .board.md も読込対応）\nCSVファイル\nCSVエディタ\n表形式データの直接編集\nクイックメモ\nクイックメモ\n短いメモやスマホ共有をシートへすばやく追加",
+      "text": "種類\n正式名称\n主な用途\nMarkdownファイル\nノート\n自由文、企画メモ、資料整理\nシナリオファイル\nシナリオ\n.mel-scenario 形式の脚本・プロットの表形式編集（旧 .scriptnote.json も読込対応）\n設定付きフォルダ\nシート\nトピックとプロパティの構造化管理\n設定付きフォルダ\nスケジュール\nイベント、ToDoリスト、シフト管理\nボードファイル\nボード\n.mel-board 形式でトピックとラインを自由配置（旧 .board.md も読込対応）\nCSVファイル\nCSVエディタ\n表形式データの直接編集\nクイックメモ\nクイックメモ\n短いメモやスマホ共有をシートへすばやく追加\nメモチャット\nメモチャット\nチャットの画面でメモを書き残し、発言ごとにシートへトピックを追加（Windows版）",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=Meldex%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=meldex_1"
     },
     {
@@ -2024,7 +2031,7 @@
       "category": "基本ガイド",
       "heading": "ツール別ガイド",
       "anchor": "_52",
-      "text": "フォルダツリー マニュアル\nフォルダパネル マニュアル\nノートエディタ マニュアル\nシナリオエディタ マニュアル\nシート マニュアル\nクイックメモ マニュアル\nボード マニュアル\nスケジュール マニュアル\nビューワー マニュアル\nスライドショー マニュアル\n比較ビュー マニュアル\nCSVエディタ マニュアル\nパネルレイアウト マニュアル\nサブパネル マニュアル\nバージョン管理 マニュアル\nゴミ箱 マニュアル — 削除済みファイルの確認・復元・完全削除",
+      "text": "フォルダツリー マニュアル\nフォルダパネル マニュアル\nノートエディタ マニュアル\nシナリオエディタ マニュアル\nシート マニュアル\nクイックメモ マニュアル\nメモチャット マニュアル\nボード マニュアル\nスケジュール マニュアル\nビューワー マニュアル\nスライドショー マニュアル\n比較ビュー マニュアル\nCSVエディタ マニュアル\nパネルレイアウト マニュアル\nサブパネル マニュアル\nバージョン管理 マニュアル\nゴミ箱 マニュアル — 削除済みファイルの確認・復元・完全削除",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=Meldex%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_52"
     },
     {
@@ -9416,6 +9423,106 @@
       "anchor": "_27",
       "text": "PNG は、創作地図と表示中のレイヤー、縮尺、北方向を書き出します。\nマップを書き出す は、編集できる形式で地図と使用画像を保存します。リンク先の資料は含まれません。\n保存できない場合も編集内容は画面に残ります。下書き保存にも失敗した場合は、その旨が表示されます。\n競合時は他の編集を上書きしません。必要な編集を マップを書き出す で保全してから 再読込 してください。\n住所検索、道路経路検索、Cloud・モバイル対応は後続段階の機能です。",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9E%E3%83%83%E3%83%97%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_27"
+    },
+    {
+      "id": "manual-chunk-29112da537ffc800",
+      "path": "02_ツール別ガイド/メモチャット マニュアル.md",
+      "title": "メモチャット",
+      "category": "表示・作業支援",
+      "heading": "メモチャット",
+      "anchor": "_1",
+      "text": "メモチャットは、チャットと同じ画面でメモを書き残していく単独アプリです（Windows版）。話し手はあなた1人だけです。発言ごとに日付と時刻が付き、最新の発言が画面の下に並びます。クイックメモとは別のアプリで、両方を並行して使えます。\nメモの本体はメモチャットの中に残ります。発言するたびに、ホームフォルダのシート メモチャット に同じ内容のトピックが1件追加されます。このトピックは控えです。別のソースフォルダやワークスペースのシート・ボードへ移動しても、元の発言とのリンクは保たれます。",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%A1%E3%83%A2%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_1"
+    },
+    {
+      "id": "manual-chunk-029cf3c64e047c24",
+      "path": "02_ツール別ガイド/メモチャット マニュアル.md",
+      "title": "メモチャット",
+      "category": "表示・作業支援",
+      "heading": "開き方",
+      "anchor": "_2",
+      "text": "単独アプリの MeldexMemoChat を起動します。タスクバーのアイコンを右クリックし、OS標準の タスクバーにピン留めする を選ぶと、次からはピン留めしたアイコンで開けます。すでに開いている時は、新しい画面を開かずに今の画面を前面に出します。",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%A1%E3%83%A2%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_2"
+    },
+    {
+      "id": "manual-chunk-52152bdc80241c4f",
+      "path": "02_ツール別ガイド/メモチャット マニュアル.md",
+      "title": "メモチャット",
+      "category": "表示・作業支援",
+      "heading": "発言する",
+      "anchor": "_3",
+      "text": "画面下の入力欄に書き、送信 を押すか Enter を押します。Shift+Enter で改行します。\n入力の種類\n操作\nテキスト\n入力欄に書きます\n手書き\nペン に切り替えて描きます。色と不透明度、塗り、消しゴム、消去を選べます\n音声\n録音 を押して話し、もう一度押すと添付されます\n画像・動画・ファイル\nファイルを添付 で選びます。テキストや手書きと一緒に送れます\n送信した発言には、発言者と日時が表示されます。",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%A1%E3%83%A2%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_3"
+    },
+    {
+      "id": "manual-chunk-9960fde774ecdcd5",
+      "path": "02_ツール別ガイド/メモチャット マニュアル.md",
+      "title": "メモチャット",
+      "category": "表示・作業支援",
+      "heading": "タグ",
+      "anchor": "_4",
+      "text": "発言のフキダシの下にある タグ を押すと、その発言にタグを付けられます。タグは、シート メモチャット のトピックにも反映されます。",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%A1%E3%83%A2%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_4"
+    },
+    {
+      "id": "manual-chunk-e4cb1d90ab730934",
+      "path": "02_ツール別ガイド/メモチャット マニュアル.md",
+      "title": "メモチャット",
+      "category": "表示・作業支援",
+      "heading": "過去の発言を見る",
+      "anchor": "_5",
+      "text": "最初は最近の10件だけを読み込みます。上へスクロールすると、さらに古い発言を順に読み込みます。読み込んだ後も、見ていた位置はずれません。",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%A1%E3%83%A2%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_5"
+    },
+    {
+      "id": "manual-chunk-0aa444559c11f90e",
+      "path": "02_ツール別ガイド/メモチャット マニュアル.md",
+      "title": "メモチャット",
+      "category": "表示・作業支援",
+      "heading": "検索・並べ替え・絞り込み",
+      "anchor": "_6",
+      "text": "上部の 検索・絞り込み を押すと、検索欄が開きます。\n検索する範囲は このルーム か すべてのルーム を選べます\nタグ と 内容（テキスト・ペン・画像・動画・音声・ファイル）で絞り込めます\n新しい順 と 古い順 で並べ替えられます\n検索結果を押すと、その発言の位置へ移動して強調表示します。",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%A1%E3%83%A2%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_6"
+    },
+    {
+      "id": "manual-chunk-5458b9dbcaa22047",
+      "path": "02_ツール別ガイド/メモチャット マニュアル.md",
+      "title": "メモチャット",
+      "category": "表示・作業支援",
+      "heading": "ルーム",
+      "anchor": "_7",
+      "text": "上部の ルーム で、発言を書くルームを切り替えます。ルームを作成 で新しいルームを作れます。ルームの名前の変更や、使わないルームをしまう操作も、メニューから行えます。話し手は、どのルームでもあなた1人だけです。",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%A1%E3%83%A2%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_7"
+    },
+    {
+      "id": "manual-chunk-be7e4dafb77b1c8c",
+      "path": "02_ツール別ガイド/メモチャット マニュアル.md",
+      "title": "メモチャット",
+      "category": "表示・作業支援",
+      "heading": "メモとシートのトピックを行き来する",
+      "anchor": "_8",
+      "text": "開く先\n操作\n発言からシートのトピック\nフキダシの下の トピックを開く を押します。トピックを別のシートやボードへ移動していても、探して開きます\nシートのトピックから発言\nトピックの本文の最後にある メモチャットの発言を開く を押します\nシートのトピックには、テキストと手書き・画像が入ります。動画・音声・ファイルは名前だけが入り、本体はメモチャット側に残ります。シートのトピックを消しても、メモチャットの発言は消えません。\nトピックを作れなかった時は、フキダシにその旨が表示されます。押すと作り直します。",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%A1%E3%83%A2%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_8"
+    },
+    {
+      "id": "manual-chunk-98c88ad8c1473484",
+      "path": "02_ツール別ガイド/メモチャット マニュアル.md",
+      "title": "メモチャット",
+      "category": "表示・作業支援",
+      "heading": "削除と元に戻す",
+      "anchor": "_9",
+      "text": "発言の … メニューから 発言を削除 を選ぶと、確認なしで削除します。上部の 元に戻す で戻し、やり直す でもう一度削除できます。タグの変更も同じように元に戻せます。",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%A1%E3%83%A2%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_9"
+    },
+    {
+      "id": "manual-chunk-85053bb01caea4db",
+      "path": "02_ツール別ガイド/メモチャット マニュアル.md",
+      "title": "メモチャット",
+      "category": "表示・作業支援",
+      "heading": "制限",
+      "anchor": "_10",
+      "text": "メモチャットはWindows版の単独アプリです。Cloud版には未対応です",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%A1%E3%83%A2%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_10"
     },
     {
       "id": "manual-chunk-70c86cce9f46b780",

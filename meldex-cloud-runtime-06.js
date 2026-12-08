@@ -126310,7 +126310,7 @@ function htmlToMd(html) {
 // パスを解決（絶対パスはそのまま、相対パスはvaultまたは現在のファイル基準で解決）
 function _resolveAutoLinkPath(filePath) {
   if (!filePath) return filePath;
-  if (/^(?:javascript|vbscript|data):/i.test(String(filePath).trim())) return '';
+  if (/^(?:javascript|vbscript|data|meldex-memo-chat):/i.test(String(filePath).trim())) return '';
   if (/^(https?:|mailto:)/i.test(filePath)) return filePath;
   // Windowsの絶対パス（D:/ 等）またはUnix絶対パス（/で始まる）
   if (/^[A-Za-z]:[\\/]/.test(filePath) || filePath.startsWith('/') || filePath.startsWith('\\\\')) return filePath;
