@@ -24,7 +24,9 @@
         const identity = window.MeldexDocumentIdentity;
         const format = identity?.formatForPath?.(path, text);
         const content = format ? identity.ensureDocumentId(text, format).text : text;
-        return provider.uploadBytesConditional(path, new TextEncoder().encode(content), null);
+        const codec = window.MeldexDocumentPackage;
+        const bytes = codec?.formatForPath(path) ? await codec.encode(path, content) : new TextEncoder().encode(content);
+        return provider.uploadBytesConditional(path, bytes, null);
       };
       const blockedCreate = {
         database: ['シート', 'Phase 4'],
@@ -38,8 +40,10 @@
         return { ok: true, node: { type: 'folder', label: shown(labelName), path: targetPath, children: [] } };
       }
       if (type === 'page') {
-        const labelName = await _uniqueName(provider, parent, label, '.md');
-        const targetPath = _joinPath(parent, labelName + '.md');
+        const extension = window.MeldexDocumentPackage ? '.mnot' : '.md';
+        const labelName = await _uniqueName(provider, parent, label, extension);
+        const targetPath = _joinPath(parent, labelName + extension);
+        await window.MeldexFileLockStore?.requireUnlocked?.(provider, targetPath, { action: 'outliner-add-note' });
         await createText(targetPath, titled(`# ${shown(labelName)}\n\n`, targetPath));
         return { ok: true, node: { type: 'page', label: shown(labelName), path: targetPath } };
       }
@@ -51,8 +55,9 @@
         return { ok: true, node: { type: _phase1SurfaceType('database', 'directory'), label: shown(labelName), path: targetPath } };
       }
       if (type === 'scriptnote') {
-        const labelName = await _uniqueName(provider, parent, label, '.mel-scenario');
-        const targetPath = _joinPath(parent, labelName + '.mel-scenario');
+        const extension = window.MeldexDocumentPackage ? '.mscn' : '.mel-scenario';
+        const labelName = await _uniqueName(provider, parent, label, extension);
+        const targetPath = _joinPath(parent, labelName + extension);
         await createText(targetPath, JSON.stringify({
           fileType: 'meldex-scriptnote',
           schema_version: 4,
@@ -71,8 +76,9 @@
         return { ok: true, node: { type: 'scriptnote', label: shown(labelName), path: targetPath } };
       }
       if (type === 'form-app') {
-        const labelName = await _uniqueName(provider, parent, label, '.mel-form');
-        const targetPath = _joinPath(parent, labelName + '.mel-form');
+        const extension = window.MeldexDocumentPackage ? '.mfrm' : '.mel-form';
+        const labelName = await _uniqueName(provider, parent, label, extension);
+        const targetPath = _joinPath(parent, labelName + extension);
         const createdSheet = await window.MeldexDataAccess.requestJson('/outliner/add', {
           method: 'POST', headers, body: { type: 'database', parent, label: labelName + 'のシート' },
         });
@@ -102,8 +108,9 @@
           ...(formContent ? {form_content:formContent} : {})};
       }
       if (type === 'map') {
-        const labelName = await _uniqueName(provider, parent, label, '.mel-map');
-        const targetPath = _joinPath(parent, labelName + '.mel-map');
+        const extension = window.MeldexDocumentPackage ? '.mmap' : '.mel-map';
+        const labelName = await _uniqueName(provider, parent, label, extension);
+        const targetPath = _joinPath(parent, labelName + extension);
         if (typeof internals._requireUnlockedPath !== 'function') throw new Error('編集ロックを確認できません');
         await internals._requireUnlockedPath(provider, parent, { action: 'outliner-add-parent' });
         await internals._requireUnlockedPath(provider, targetPath, { action: 'outliner-add-map' });
@@ -112,8 +119,10 @@
         return { ok: true, node: { type: 'map', label: shown(labelName), path: targetPath } };
       }
       if (type === 'board') {
-        const labelName = await _uniqueName(provider, parent, label, '.mel-board');
-        const targetPath = _joinPath(parent, labelName + '.mel-board');
+        const extension = window.MeldexDocumentPackage ? '.mbrd' : '.mel-board';
+        const labelName = await _uniqueName(provider, parent, label, extension);
+        const targetPath = _joinPath(parent, labelName + extension);
+        await window.MeldexFileLockStore?.requireUnlocked?.(provider, targetPath, { action: 'outliner-add-board' });
         let boardContent = '---\ntype: board\nschema_version: 1\n---\n';
         boardContent = titled(boardContent, targetPath);
         if (window.MeldexDocumentIdentity) boardContent = window.MeldexDocumentIdentity.ensureDocumentId(boardContent, 'board').text;
@@ -151,6 +160,11 @@
         });
       }
       const titleHelper = window.GBPathUtils?.displayTitle;
+      const codec = window.MeldexDocumentPackage;
+      const packageFormat = codec?.formatForPath(oldPath);
+      const readTitleBody = async bytes => packageFormat
+        ? (await codec.decode(oldPath, bytes, { includeAttachments: false })).content
+        : new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
       const source = await _resolveEntryHandle(provider, oldPath);
       if (!source) throw new Error(`見つかりません: ${oldPath}`);
       const scenarioRename = source.kind !== 'directory' && ['scenario', 'scriptnote', 'form-app'].includes(body?.type);
@@ -183,7 +197,7 @@
           let hadDisplayTitle = false;
           if (source.kind !== 'directory') {
             titleSnapshot = await _readFileSnapshot(provider, oldPath, source, { includeIdentity: true });
-            cachedTitleSourceText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(titleSnapshot.bytes);
+            cachedTitleSourceText = await readTitleBody(titleSnapshot.bytes);
             hadDisplayTitle = !!titleHelper.read(cachedTitleSourceText.replace(/^\uFEFF/, ''), existingTitlePath);
           } else if (await _pathExists(provider, existingTitlePath)) {
             cachedTitleSourceText = await provider.readText(existingTitlePath);
@@ -344,7 +358,7 @@
         if (!titleSnapshot) titleSnapshot = await _readFileSnapshot(provider, oldPath, source, { includeIdentity: true });
         const original = cachedTitleSourceText !== null
           ? cachedTitleSourceText
-          : new TextDecoder('utf-8', { ignoreBOM: true }).decode(titleSnapshot.bytes);
+          : await readTitleBody(titleSnapshot.bytes);
         const bom = original.startsWith('\uFEFF') ? '\uFEFF' : '';
         const doc = JSON.parse(original.replace(/^\uFEFF/, ''));
         if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new Error(body?.type === 'form-app' ? 'フォーム文書の形式が不正です' : 'シナリオ文書の形式が不正です');
@@ -362,7 +376,7 @@
       const needsDisplayTitleWrite = keepDisplayTitle && !scenarioRename && !!titleHelper;
       if (needsPageHeadingCheck || needsDisplayTitleWrite) {
         if (!titleSnapshot) titleSnapshot = await _readFileSnapshot(provider, oldPath, source, { includeIdentity: true });
-        const original = cachedTitleSourceText ?? new TextDecoder('utf-8', { ignoreBOM: true }).decode(titleSnapshot.bytes);
+        const original = cachedTitleSourceText ?? await readTitleBody(titleSnapshot.bytes);
         let updatedContent = original;
         if (needsPageHeadingCheck) {
           const heading = displayName || newName;

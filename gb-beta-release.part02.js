@@ -127,6 +127,8 @@
   window.showMeldexInstallDialog = showMeldexInstallDialog;
   window.showMeldexInstallHelpDialog = showMeldexInstallHelpDialog;
   window.openMeldexQuickMemo = openMeldexQuickMemo;
+  window.openMeldexSatelliteApp = openMeldexSatelliteApp;
+  window.showMeldexSatelliteInstallDialog = showSatelliteInstallDialog;
   window.prepareMeldexCloudHomeLaunch = prepareCloudHomeLaunch;
   window.renderMeldexInstallSection = renderMeldexInstallSection;
 

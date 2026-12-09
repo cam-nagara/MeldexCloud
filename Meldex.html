@@ -141,6 +141,28 @@ html[data-desktop-launch="1"] #gb-layout-root{
   };
 })();
 </script>
+</head>
+<body>
+<div id="gb-splash" style="position:fixed;inset:0;z-index:9999;background:#0b0d10;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;">
+  <img src="Meldex_icon_192.png" alt="" width="64" height="64" style="opacity:0.8;">
+  <div style="color:#a3a8b1;font-size:14px;font-family:system-ui,sans-serif;">Meldex を起動しています...</div>
+  <div style="width:120px;height:2px;background:#353940;border-radius:1px;overflow:hidden;">
+    <div style="width:40%;height:100%;background:#a3a8b1;border-radius:1px;animation:gb-splash-bar 1.2s ease-in-out infinite;"></div>
+  </div>
+  <div id="gb-splash-version" data-e2e-id="startup-splash-version" style="color:#a3a8b1;font-size:11px;font-family:system-ui,sans-serif;opacity:0.75;min-height:14px;"></div>
+  <style>@keyframes gb-splash-bar{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}</style>
+  <script>
+  /* 起動中の版を表示する（version.json は本体・Cloud とも静的に配信される）。取れない時は空のまま。 */
+  (function () {
+    var el = document.getElementById('gb-splash-version');
+    if (!el || typeof fetch !== 'function') return;
+    fetch('version.json', { cache: 'no-store' }).then(function (res) { return res.ok ? res.json() : null; }).then(function (info) {
+      var semver = info && String(info.semver || info.version || '').replace(/^v/, '').trim();
+      if (semver && /^[0-9][0-9A-Za-z.+-]{0,40}$/.test(semver)) el.textContent = 'v' + semver;
+    }).catch(function () {});
+  })();
+  </script>
+</div>
 <script src="meldex-cloud-runtime-01.js?v=48f737691b1c8604"></script>
 <script>
 (function () {
@@ -261,7 +283,7 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
     }
   } catch (e) {}
 })();
-</script><script src="meldex-cloud-runtime-03.js?v=be9bbd90d9d8b4ec"></script><script src="gb-cloud-runtime-config.js?v=a215022ce98032bf"></script><script src="meldex-cloud-runtime-04.js?v=d0a693ba462639dd"></script>
+</script><script src="meldex-cloud-runtime-03.js?v=8571efcd00c303a5"></script><script src="gb-cloud-runtime-config.js?v=bedf9b51877c2403"></script><script src="meldex-cloud-runtime-04.js?v=fcafcd8c990ad903"></script>
 
 
 
@@ -349,28 +371,7 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
 
 
 <link rel="stylesheet" href="meldex-cloud-core.css?v=6cdad1e679d7255a">
-</head>
-<body>
-<div id="gb-splash" style="position:fixed;inset:0;z-index:9999;background:#0b0d10;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;">
-  <img src="Meldex_icon_192.png" alt="" width="64" height="64" style="opacity:0.8;">
-  <div style="color:#a3a8b1;font-size:14px;font-family:system-ui,sans-serif;">Meldex を起動しています...</div>
-  <div style="width:120px;height:2px;background:#353940;border-radius:1px;overflow:hidden;">
-    <div style="width:40%;height:100%;background:#a3a8b1;border-radius:1px;animation:gb-splash-bar 1.2s ease-in-out infinite;"></div>
-  </div>
-  <div id="gb-splash-version" data-e2e-id="startup-splash-version" style="color:#a3a8b1;font-size:11px;font-family:system-ui,sans-serif;opacity:0.75;min-height:14px;"></div>
-  <style>@keyframes gb-splash-bar{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}</style>
-  <script>
-  /* 起動中の版を表示する（version.json は本体・Cloud とも静的に配信される）。取れない時は空のまま。 */
-  (function () {
-    var el = document.getElementById('gb-splash-version');
-    if (!el || typeof fetch !== 'function') return;
-    fetch('version.json', { cache: 'no-store' }).then(function (res) { return res.ok ? res.json() : null; }).then(function (info) {
-      var semver = info && String(info.semver || info.version || '').replace(/^v/, '').trim();
-      if (semver && /^[0-9][0-9A-Za-z.+-]{0,40}$/.test(semver)) el.textContent = 'v' + semver;
-    }).catch(function () {});
-  })();
-  </script>
-</div>
+<!-- meldex-startup-assets-end -->
 <script src="meldex-cloud-runtime-05.js?v=f9cbd0d28d1fd2b9"></script>
 <div id="activity-bar" style="display:none !important;"></div>
 <div id="sidebar-backdrop" class="sidebar-backdrop" style="display:none !important;" data-action="toggleSidebar()"></div>
@@ -927,7 +928,7 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
   <div class="ab-sep"></div>
   <button id="rab-history" type="button" title="履歴" aria-label="履歴" aria-pressed="false" data-action="toggleRightPanelTab('history')"><span class="ico ico-history"></span></button>
 </div>
-<script src="meldex-cloud-runtime-06.js?v=6fe0b9fc1a045e9c"></script>
+<script src="meldex-cloud-runtime-06.js?v=bd75dedae494f0a5"></script>
 
 
 
@@ -1059,7 +1060,7 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
   }
 })();
 </script>
-<script src="meldex-cloud-runtime-07.js?v=94ebb3e0225109af"></script>
+<script src="meldex-cloud-runtime-07.js?v=98bd64299c20022d"></script>
 
 
 

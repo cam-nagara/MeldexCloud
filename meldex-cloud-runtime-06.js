@@ -12235,7 +12235,7 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
       latestHosts.clean.forEach((item) => renderHost(item, item.dataset?.path || path, markdown, result, pending.has(item)));
       if (!latestHosts.dirty.length) {
         for (const savedPath of new Set([path, ...latestHosts.clean.map(item => item.dataset?.path).filter(Boolean)])) {
-          await global.MeldexDraftRecovery?.markSynced?.(savedPath);
+          await global.MeldexDraftRecovery?.markSynced?.(savedPath, markdown);
         }
       }
       global.markAutoVersionDirty?.(path, 'file');
@@ -32987,7 +32987,7 @@ function _bdPathExtension(path) {
 
 function _bdIsBoardWritablePath(path) {
   const ext = _bdPathExtension(path);
-  return ext === '.mel-board';
+  return ext === '.mel-board' || ext === '.mbrd';
 }
 
 function _bdRawLooksLikeBoardFile(raw) {
@@ -48449,6 +48449,8 @@ const GBLinkRouter = (() => {
     const lower = String(path || '').trim().toLowerCase();
     if (!lower) return '';
     if (isExternalUrl(lower)) return 'html';
+    const packageType = window.MeldexDocumentPackage?.browseTypeForPath(lower);
+    if (packageType) return packageType;
     const extension = ext(lower);
     if (lower.endsWith('.mel-scenario')) return 'scriptnote';
     if (lower.endsWith('.mel-board')) return 'board';
@@ -48530,6 +48532,8 @@ const GBLinkRouter = (() => {
     else if (explicitType === 'page') entry = { type: 'page', label: nextLabel, path: nextPath };
     else if (explicitType === 'media') {
       entry = { type: 'media', mediaType: explicitMediaType || mediaTypeFromExt(extension) || 'file', label: nextLabel, path: nextPath };
+    } else if (window.MeldexDocumentPackage?.formatForPath(nextPath)) {
+      entry = { type: window.MeldexDocumentPackage.browseTypeForPath(nextPath), label: nextLabel, path: nextPath };
     } else if (lower.endsWith('.mel-scenario')) {
       entry = { type: 'scriptnote', label: nextLabel, path: nextPath };
     } else if (lower.endsWith('.mel-board')) {
@@ -63858,10 +63862,11 @@ function convertScriptNoteDocToScenarioDoc(scriptDoc = {}, options = {}) {
 // 新しく作るシナリオは本体の新規作成と同じ現行の拡張子 .mel-scenario にする
 // （CHANGELOG 2026-10-22。M-014 S7/S10）。旧シナリオ .scenario.json は二重拡張子にしない。
 const SCRIPTNOTE_CURRENT_EXT = '.mel-scenario';
-const _SN2_SCENARIO_SOURCE_EXT_RE = /(?:\.mel-scenario|\.scriptnote\.json|\.scenario\.json|\.(?:json|csv|xlsx|xls))$/i;
+const _SN2_SCENARIO_SOURCE_EXT_RE = /(?:\.mscn|\.mel-scenario|\.scriptnote\.json|\.scenario\.json|\.(?:json|csv|xlsx|xls))$/i;
 
 function suggestScriptNotePath(path = '', title = '') {
   const base = String(path || '').trim();
+  if (/\.mscn$/i.test(base)) return base;
   if (base) return base.replace(_SN2_SCENARIO_SOURCE_EXT_RE, '') + SCRIPTNOTE_CURRENT_EXT;
   const safeTitle = String(title || '無題シナリオ').trim() || '無題シナリオ';
   return safeTitle + SCRIPTNOTE_CURRENT_EXT;
@@ -63881,7 +63886,7 @@ function _sn2NormalizeScriptNoteFileName(name = '') {
   const base = raw || '無題シナリオ';
   // シナリオの拡張子（現行 .mel-scenario・旧 .scriptnote.json）はそのまま使う。旧形式のファイルを
   // 既定の名前で保存しても同じファイルへの通常の保存になり、別のファイルや別の文書にならない。
-  if (/(?:\.mel-scenario|\.scriptnote\.json)$/i.test(base)) return base;
+  if (/(?:\.mscn|\.mel-scenario|\.scriptnote\.json)$/i.test(base)) return base;
   if (/\.scenario\.json$/i.test(base)) return base.replace(/\.scenario\.json$/i, '') + SCRIPTNOTE_CURRENT_EXT;
   if (/\.json$/i.test(base)) return base.replace(/\.json$/i, '') + SCRIPTNOTE_CURRENT_EXT;
   return base.replace(/\.[^./\\]+$/i, '') + SCRIPTNOTE_CURRENT_EXT;
@@ -65353,7 +65358,10 @@ function createScriptNoteDoc(parsed = {}, options = {}) {
   const doc = {
     ...src,
     fileType: src.fileType || (typeof SCRIPTNOTE_FILE_TYPE !== 'undefined' ? SCRIPTNOTE_FILE_TYPE : 'meldex-scriptnote'),
-    schema_version: SCRIPTNOTE_SCHEMA_VERSION,
+    schema_version: Math.max(
+      SCRIPTNOTE_SCHEMA_VERSION,
+      Number.isFinite(Number(src.schema_version)) ? Number(src.schema_version) : SCRIPTNOTE_SCHEMA_VERSION,
+    ),
     version: src.version || (typeof SCRIPTNOTE_FILE_VERSION !== 'undefined' ? SCRIPTNOTE_FILE_VERSION : 1),
     title: String(src.title || ''),
     layoutMode: _scriptNoteLayoutOrDefault(src.layoutMode),
@@ -65409,7 +65417,10 @@ function serializeScriptNoteDoc(doc) {
   const serialized = {
     ...doc,
     fileType: doc.fileType || (typeof SCRIPTNOTE_FILE_TYPE !== 'undefined' ? SCRIPTNOTE_FILE_TYPE : 'meldex-scriptnote'),
-    schema_version: SCRIPTNOTE_SCHEMA_VERSION,
+    schema_version: Math.max(
+      SCRIPTNOTE_SCHEMA_VERSION,
+      Number.isFinite(Number(doc.schema_version)) ? Number(doc.schema_version) : SCRIPTNOTE_SCHEMA_VERSION,
+    ),
     version: doc.version || (typeof SCRIPTNOTE_FILE_VERSION !== 'undefined' ? SCRIPTNOTE_FILE_VERSION : 1),
     title: String(doc.title || ''),
     layoutMode: _scriptNoteLayoutOrDefault(doc.layoutMode),
@@ -68674,6 +68685,199 @@ function _sn2StopSep() {
 
   window.MeldexViewerSelectionFollow = Object.freeze({ followSelection, followingViewerFrames });
 })();
+
+;
+
+/* === gb-scriptnote-ruby-settings-ui.js === */
+;
+/* gb-scriptnote-ruby-settings-ui.js: shared RubyPresentation settings UI */
+(function (global) {
+  'use strict';
+
+  const MODEL = () => global.MeldexRubyPresentation;
+  const FIELD_DEFS = Object.freeze([
+    { key: 'writingMode', label: '書字方向', type: 'select', options: [['horizontal', '横書き'], ['vertical', '縦書き']] },
+    { key: 'sizePercent', label: 'サイズ（親文字比%）', type: 'number', min: 5, max: 200, step: 5, unit: '%' },
+    { key: 'gapEm', label: '親文字との間隔', type: 'number', min: -2, max: 4, step: 0.05, unit: 'em' },
+    { key: 'letterSpacingEm', label: 'ルビの字間', type: 'number', min: -2, max: 3, step: 0.05, unit: 'em' },
+    { key: 'lineHeight', label: 'ルビ行の行間', type: 'number', min: 0.5, max: 5, step: 0.1, unit: '倍' },
+    { key: 'align', label: '配置方法', type: 'select', options: [['center', '中付き'], ['start', '肩付き']] },
+    { key: 'smallKana', label: '小書き仮名', type: 'select', options: [['keep', '小書きのまま'], ['fullsize', '直音に変換']] },
+    { key: 'fontPreset', label: 'ルビ用フォント', type: 'select', options: [['inherit', '本文と同じ'], ['sans-jp', '日本語ゴシック'], ['serif-jp', '日本語明朝'], ['gothic-jp', '読みやすいゴシック']] },
+    { key: 'defaultStyle', label: 'ルビ種類', type: 'select', options: [['group', 'グループ'], ['mono', 'モノ'], ['jukugo', '熟語']] },
+  ]);
+
+  function numberValue(raw) {
+    if (typeof raw === 'number') return raw;
+    const parsed = Number(String(raw ?? '').trim());
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  function controlValue(control, def) {
+    if (def.type !== 'number') return String(control.value || '');
+    return numberValue(control.value);
+  }
+
+  function makeOption(value, label, current) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    option.selected = value === current;
+    return option;
+  }
+
+  function refreshControl(control, def, presentation) {
+    const value = presentation?.[def.key];
+    // 旧形式のem→%換算で生じる浮動小数点の端数は表示だけ整える。
+    // 保存済みの互換設定は書き換えない。
+    control.value = value == null ? '' : String(def.type === 'number' && Number.isFinite(value) ? Number(value.toFixed(6)) : value);
+  }
+
+  function syncWritingModeButtons(editor, presentation) {
+    const root = editor?.host?.closest?.('.gb-scriptnote-root');
+    if (!root?.querySelector) return;
+    root.querySelector('#btn-horizontal')?.classList.toggle('active', presentation.writingMode === 'horizontal');
+    root.querySelector('#btn-vertical')?.classList.toggle('active', presentation.writingMode === 'vertical');
+  }
+
+  function createField(editor, def, scope) {
+    const row = document.createElement('label');
+    row.className = 'sn2-ruby-field sn2-ruby-presentation-field';
+    const label = document.createElement('span');
+    label.className = 'sn2-ruby-field-label';
+    label.textContent = def.label;
+    row.appendChild(label);
+
+    const control = document.createElement(def.type === 'select' ? 'select' : 'input');
+    control.className = def.type === 'select'
+      ? 'gb-select gb-select-sm sn2-ruby-presentation-control'
+      : 'gb-num-input sn2-ruby-number-input sn2-ruby-presentation-control';
+    control.dataset.rubyPresentationField = def.key;
+    control.dataset.e2eId = `${scope}-ruby-${def.key}`;
+    control.setAttribute('aria-label', def.label);
+    control.title = def.label;
+    if (def.type === 'select') {
+      def.options.forEach(([value, text]) => control.appendChild(makeOption(value, text, '')));
+    } else {
+      control.type = 'number';
+      control.min = String(def.min);
+      control.max = String(def.max);
+      control.step = String(def.step);
+    }
+    refreshControl(control, def, MODEL().ensureDocument(editor.doc));
+    control.addEventListener('change', () => {
+      const nextValue = controlValue(control, def);
+      if (nextValue === null) {
+        refreshControl(control, def, MODEL().ensureDocument(editor.doc));
+        return;
+      }
+      editor._pushUndo?.(`ルビ${def.label}変更`);
+      const presentation = MODEL().updateDocument(editor.doc, { [def.key]: nextValue });
+      syncWritingModeButtons(editor, presentation);
+      editor._render?.();
+      editor._markDirty?.({ skipUndo: true });
+      try {
+        global.dispatchEvent?.(new CustomEvent('meldex:ruby-presentation-change', {
+          detail: { doc: editor.doc, field: def.key },
+        }));
+      } catch (_) {}
+    });
+    row.appendChild(control);
+    if (def.unit) {
+      const unit = document.createElement('span');
+      unit.className = 'sn2-ruby-unit';
+      unit.textContent = def.unit;
+      row.appendChild(unit);
+    }
+    return { row, control };
+  }
+
+  function createEditorSettings(editor, options = {}) {
+    if (!editor?.doc || !MODEL()) return document.createElement('div');
+    const scope = String(options.scope || 'scriptnote');
+    const root = document.createElement('div');
+    root.className = 'sn2-ruby-settings sn2-ruby-presentation-settings';
+    root.dataset.rubyPresentationScope = scope;
+    const controls = new Map();
+    FIELD_DEFS.forEach(def => {
+      const built = createField(editor, def, scope);
+      controls.set(def.key, built.control);
+      root.appendChild(built.row);
+    });
+    const compatibility = MODEL().ensureDocument(editor.doc).compatibility;
+    if (compatibility?.useLegacySize || compatibility?.useLegacyGap) {
+      const note = document.createElement('p');
+      note.className = 'sn2-ruby-compatibility-note';
+      note.dataset.e2eId = `${scope}-ruby-legacy-compatibility`;
+      note.innerHTML = `旧文書の見た目を維持中です ${fieldHelp('サイズまたは間隔を変更すると、その項目だけ新しい方式へ切り替わります', { e2eId: `${scope}-ruby-legacy-help` })}`;
+      root.appendChild(note);
+    }
+    const refresh = event => {
+      if (root.isConnected === false) {
+        global.removeEventListener?.('meldex:ruby-presentation-change', refresh);
+        return;
+      }
+      if (event?.detail?.doc && event.detail.doc !== editor.doc) return;
+      const presentation = MODEL().ensureDocument(editor.doc);
+      FIELD_DEFS.forEach(def => refreshControl(controls.get(def.key), def, presentation));
+    };
+    global.addEventListener?.('meldex:ruby-presentation-change', refresh);
+    return root;
+  }
+
+  function esc(value) {
+    return MeldexEscape.html(value);
+  }
+
+  // options.scope: 'scriptnote'（既定）または 'note'。全体の既定値はアプリごとに別に持つ。
+  function globalSettingsHtml(options = {}) {
+    const scope = options.scope === 'note' ? 'note' : 'scriptnote';
+    const values = MODEL().getGlobalDefaults(scope);
+    const fields = FIELD_DEFS.map(def => {
+      const attrs = `data-ruby-presentation-global-field="${esc(def.key)}" data-ruby-presentation-scope="${scope}" data-onchange="_meldexRubyPresentationGlobalChanged(this)" aria-label="${esc(def.label)}" title="${esc(def.label)}"`;
+      let control;
+      if (def.type === 'select') {
+        const options = def.options.map(([value, label]) => `<option value="${esc(value)}"${values[def.key] === value ? ' selected' : ''}>${esc(label)}</option>`).join('');
+        control = `<select class="gb-select gb-select-sm sn2-ruby-presentation-control" ${attrs}>${options}</select>`;
+      } else {
+        control = `<input type="number" class="cs-width-input cs-number-input sn2-ruby-presentation-control" min="${esc(def.min)}" max="${esc(def.max)}" step="${esc(def.step)}" value="${esc(values[def.key])}" ${attrs}>`;
+      }
+      return `<label class="cs-row-group cs-row-group--number sn2-ruby-presentation-global-field"><span class="cs-row-group-label">${esc(def.label)}</span>${control}${def.unit ? `<span class="cs-number-unit">${esc(def.unit)}</span>` : ''}</label>`;
+    }).join('');
+    const e2eAttr = scope === 'note'
+      ? 'data-e2e-id="settings-note-ruby-presentation-defaults"'
+      : 'data-e2e-id="settings-ruby-presentation-defaults"';
+    return `<div class="cs-row cs-row--ruby-presentation"><span class="cs-row-label">ルビ表示</span><div class="sn2-ruby-presentation-global" data-ruby-presentation-scope="${scope}" ${e2eAttr}>${fields}</div></div>`;
+  }
+
+  function globalChanged(control) {
+    const key = control?.dataset?.rubyPresentationGlobalField;
+    const def = FIELD_DEFS.find(item => item.key === key);
+    if (!def) return;
+    const scope = control?.dataset?.rubyPresentationScope === 'note' ? 'note' : 'scriptnote';
+    const value = controlValue(control, def);
+    if (value === null) {
+      control.value = String(MODEL().getGlobalDefaults(scope)[key]);
+      return;
+    }
+    try {
+      const next = MODEL().setGlobalDefaults({ [key]: value }, scope);
+      control.value = String(next[key]);
+      return true;
+    } catch (_) {
+      control.value = String(MODEL().getGlobalDefaults(scope)[key]);
+      global.showStatus?.('ルビの既定値を保存できませんでした。この端末の保存容量と保存権限を確認して、もう一度変更してください', true);
+      return false;
+    }
+  }
+
+  global.MeldexRubySettingsUI = Object.freeze({
+    FIELD_DEFS,
+    createEditorSettings,
+    globalSettingsHtml,
+  });
+  global._meldexRubyPresentationGlobalChanged = globalChanged;
+})(typeof window !== 'undefined' ? window : globalThis);
 
 ;
 
@@ -82915,7 +83119,7 @@ function restoreLocalStorageSettings(snapshot, onRestore) {
   return true;
 }
 
-function pushLocalStorageSettingsHistory(label, beforeSnapshot, afterSnapshot, detail, onRestore) {
+function pushLocalStorageSettingsHistory(label, beforeSnapshot, afterSnapshot, detail, onRestore, options = {}) {
   if (typeof historyPush !== 'function' || isLocalStorageSettingsHistorySuppressed()) return false;
   if (!beforeSnapshot?.storage || !afterSnapshot?.storage) return false;
   const snapshots = _normalizeLocalStorageSettingsSnapshots(beforeSnapshot, afterSnapshot);
@@ -82927,10 +83131,11 @@ function pushLocalStorageSettingsHistory(label, beforeSnapshot, afterSnapshot, d
   } catch {}
   if (beforeKey && beforeKey === afterKey) return false;
   const scope = (typeof _historyActiveScope !== 'undefined') ? _historyActiveScope : '';
+  const restore = typeof options?.restore === 'function' ? options.restore : restoreLocalStorageSettings;
   historyPush(
     label || '設定変更',
-    () => restoreLocalStorageSettings(snapshots.before, onRestore),
-    () => restoreLocalStorageSettings(snapshots.after, onRestore),
+    () => restore(snapshots.before, onRestore),
+    () => restore(snapshots.after, onRestore),
     scope,
     detail || ''
   );
@@ -92878,11 +93083,12 @@ const MELDEX_SETTINGS_NAVIGATION = Object.freeze([
   },
   {
     id: '導入・アプリ連携',
-    desc: 'Meldex本体、クイックメモ、ファイル関連付け、RenderList',
+    desc: 'Meldex本体、クイックメモ、メモチャット、ファイル関連付け、RenderList',
     icon: 'download',
     pages: [
       { id: 'setup', label: 'Meldex本体', panels: ['全般'], view: 'setup', commitMode: 'immediate-safe' },
       { id: 'quick-memo-setup', label: 'クイックメモ', panels: ['全般'], view: 'quick-memo-setup', commitMode: 'immediate-safe' },
+      { id: 'memo-chat-setup', label: 'メモチャット', panels: ['全般'], view: 'memo-chat-setup', commitMode: 'immediate-safe' },
       { id: 'file-associations', label: 'ファイル関連付け', panels: ['全般'], view: 'file-associations', commitMode: 'immediate-safe' },
       { id: 'archive-tools', label: '圧縮・解凍', panels: ['全般'], view: 'archive-tools', commitMode: 'immediate-safe' },
       { id: 'renderlist', label: 'RenderList', panels: ['全般'], view: 'renderlist', commitMode: 'immediate-safe' },
@@ -92957,6 +93163,7 @@ const MELDEX_SETTINGS_NAVIGATION_ALIASES = Object.freeze({
   'Chrome拡張機能': { tabId: 'Webクリップ', pageId: 'web-clipper' },
   'Meldex本体': { tabId: '導入・アプリ連携', pageId: 'setup' },
   'クイックメモ': { tabId: '導入・アプリ連携', pageId: 'quick-memo-setup' },
+  'メモチャット': { tabId: '導入・アプリ連携', pageId: 'memo-chat-setup' },
   'ファイル関連付け': { tabId: '導入・アプリ連携', pageId: 'file-associations' },
   '定期実行': { tabId: 'Webクリップ', pageId: 'web-clipper' },
   '診断・更新': { tabId: 'フィードバック', pageId: 'diagnostics' },
@@ -92995,7 +93202,7 @@ function _settingsNavigationRuntimeTabs() {
   return MELDEX_SETTINGS_NAVIGATION.map(tab => ({
     ...tab,
     desc: !desktop && tab.id === 'AI' ? 'AIキー、管理者AI、記憶・指示、AI使用量'
-      : !desktop && tab.id === '導入・アプリ連携' ? 'Meldex本体、クイックメモの追加・起動'
+      : !desktop && tab.id === '導入・アプリ連携' ? 'Meldex本体、クイックメモ、メモチャットの追加・起動'
       : !desktop && tab.id === 'インポート' ? '外部ノート・Googleデータの取り込み'
       : !desktop && tab.id === 'Webクリップ' ? 'Web Clipper、Xブックマークの共通設定'
       : !desktop && tab.id === 'ゴミ箱・データ保守' ? '削除したファイルの復元、タグのメンテナンス'
@@ -93892,6 +94099,7 @@ async function showSettingsModal(opts) {
       </div>
       <div id="settings-quick-memo-install-container" class="settings-section-wide" data-settings-view="quick-memo-setup"></div>
       <section class="gb-section gb-section--boxed settings-section-wide" data-settings-view="quick-memo-setup" data-import-sheet-template="quick-memo"></section>
+      <div id="settings-memo-chat-install-container" class="settings-section-wide" data-settings-view="memo-chat-setup"></div>
       <section class="gb-section gb-section--boxed settings-section-wide" data-settings-view="transfer">
         <div class="gb-section-title">${lucide('archive',14)} 設定の引き継ぎ ${fieldHelp('同じDropboxアカウントで接続すると、Dropbox内のお気に入りと最近使ったファイルは自動で共有されます。設定ZIPはバックアップや端末間の引き継ぎに使えます。LLM APIキーは含まれません', { e2eId: 'settings-transfer-help' })}</div>
         <div id="settings-transfer-location" class="gb-section-desc">読み込み中...</div>
@@ -96454,6 +96662,15 @@ function _settingsPanelDisplayName(name, options) {
 
 function _settingsThemeSetDirty(value) {
   window._settingsThemeDirty = !!value;
+  if (!value && typeof captureLocalStorageSettings === 'function') {
+    const manager = typeof MeldexThemeManager !== 'undefined' ? MeldexThemeManager : {};
+    window.__settingsThemePreviewHistoryBaseline = captureLocalStorageSettings([
+      manager.THEME_UI_APPLICATIONS_KEY, manager.THEME_UI_AUTO_TONE_KEY,
+      manager.STANDARD_PALETTE_ADJUST_STORAGE_KEY, manager.THEME_COLOR_SET_KEY, manager.THEME_OS_ACCENT_KEY,
+      typeof THEME_COLOR_SLOT_SETTINGS_KEY !== 'undefined' ? THEME_COLOR_SLOT_SETTINGS_KEY : null,
+      typeof THEME_COLOR_EXTRA_SLOT_SETTINGS_KEY !== 'undefined' ? THEME_COLOR_EXTRA_SLOT_SETTINGS_KEY : null,
+    ]);
+  }
 }
 
 function _settingsThemeMarkDirty() {
@@ -96552,6 +96769,21 @@ function restoreThemeSnapshot(snap) {
         preserveStoredThemeUi: true,
         skipHistory: true,
       });
+    }
+    if (colorSetKey && Object.prototype.hasOwnProperty.call(snap, '__themeColorSet')) {
+      if (snap.__themeColorSet == null) localStorage.removeItem(colorSetKey);
+      else localStorage.setItem(colorSetKey, snap.__themeColorSet);
+    }
+    if (Object.prototype.hasOwnProperty.call(snap, '__standardPaletteAdjust')) {
+      if (snap.__standardPaletteAdjust == null) localStorage.removeItem(standardPaletteKey);
+      else localStorage.setItem(standardPaletteKey, snap.__standardPaletteAdjust);
+      if (typeof MeldexThemeManager.applyThemeStandardPaletteAdjustFromTheme === 'function') {
+        MeldexThemeManager.applyThemeStandardPaletteAdjustFromTheme(MeldexThemeManager.getThemeById?.(themeId), { preserveStored: snap.__standardPaletteAdjust != null });
+      }
+    }
+    if (osAccentKey && Object.prototype.hasOwnProperty.call(snap, '__themeOsAccent')) {
+      if (snap.__themeOsAccent == null) localStorage.removeItem(osAccentKey);
+      else localStorage.setItem(osAccentKey, snap.__themeOsAccent);
     }
     if (Object.prototype.hasOwnProperty.call(snap, '__themeColorSlots')) {
       if (snap.__themeColorSlots == null) localStorage.removeItem(colorSlotKey);
@@ -100959,6 +101191,7 @@ async function submitSettings() {
   let pendingVersionConfig = null;
   let themeDirty = false;
   let themeDraftBeforeSave = null;
+  let themePreviewHistoryBeforeSave = null;
   let themeOnlySave = false;
   try {
   const settingsOverlay = document.querySelector('.modal-overlay[data-settings-modal="1"]');
@@ -100966,6 +101199,7 @@ async function submitSettings() {
   settingsHistoryBefore = typeof _captureSettingsDialogStorageSnapshot === 'function'
     ? _captureSettingsDialogStorageSnapshot()
     : null;
+  themePreviewHistoryBeforeSave = window.__settingsThemePreviewHistoryBaseline || null;
   sourceFoldersDirty = !!window._settingsOutlinerRootsDirty;
   sourceFolderHistoryBefore = sourceFoldersDirty && typeof captureOutlinerRootsSettingsSnapshot === 'function'
     ? await captureOutlinerRootsSettingsSnapshot()
@@ -101371,7 +101605,7 @@ async function submitSettings() {
     // 失敗扱いへ戻さず、保存本体とは分離して次回の履歴記録へ委ねる。
     try {
       if (settingsHistoryBefore && typeof _pushSettingsDialogStorageHistory === 'function') {
-        _pushSettingsDialogStorageHistory('設定: 共通設定保存', settingsHistoryBefore);
+        _pushSettingsDialogStorageHistory('設定: 共通設定保存', settingsHistoryBefore, themeDirty ? themePreviewHistoryBeforeSave : null);
       }
       if (pendingSourceHistory && typeof pushOutlinerRootsSettingsHistory === 'function') {
         pushOutlinerRootsSettingsHistory('設定: ソースフォルダ保存', pendingSourceHistory.before, pendingSourceHistory.after);
@@ -101451,6 +101685,7 @@ async function submitSettings() {
       catch (draftError) { rollbackFailures.push(draftError?.message || '編集中の配色を復元できませんでした'); }
     }
     if (typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(themeDirty);
+    if (themeDirty) window.__settingsThemePreviewHistoryBaseline = themePreviewHistoryBeforeSave;
     if (sourceFolderHistoryBefore) {
       if (typeof _restoreOutlinerRootsSettingsSnapshot !== 'function') {
         rollbackFailures.push('ソースフォルダ設定の復元機能を利用できません');
@@ -102353,7 +102588,8 @@ function _restoreSettingsDialogStorageAfterHistory(keys) {
   if (keys.some(key => key.startsWith('meldex-a11y-'))) {
     window.MeldexAccessibility?.applyPreferences?.();
   }
-  if (keys.some(key => ['editor-theme', 'editor-theme-name', 'meldex-default-theme-id', 'meldex-custom-themes'].includes(key) || key.startsWith('meldex-theme-'))) {
+  if (keys.some(key => ['editor-theme', 'editor-theme-name', 'meldex-default-theme-id', 'meldex-custom-themes'].includes(key) || key.startsWith('meldex-theme-')
+      || (typeof MeldexThemeManager !== 'undefined' && (MeldexThemeManager.THEME_SETTINGS_KEYS || []).includes(key)))) {
     // Storage undo can remove the newly selected custom theme entirely. Apply
     // the restored preset before its saved overrides, clearing obsolete vars.
     window.MeldexThemeManager?.refreshThemeSettingsAfterExternalChange?.(keys);
@@ -102365,14 +102601,33 @@ function _restoreSettingsDialogStorageAfterHistory(keys) {
   }
 }
 
-function _pushSettingsDialogStorageHistory(label, beforeSnapshot) {
+async function _restoreSettingsThemeHistoryAndPersist(snapshot, onRestore) {
+  const current = captureLocalStorageSettings(snapshot.keys);
+  try {
+    restoreLocalStorageSettings(snapshot, onRestore);
+    const result = await _saveUiConfigToServer();
+    if (result?.ok === false) throw new Error('取り消したテーマを保存できませんでした');
+    return true;
+  } catch (error) {
+    const keys = current.keys.filter(key => localStorage.getItem(key) !== current.storage[key]);
+    restoreLocalStorageSettings({ keys, storage: current.storage }, onRestore);
+    throw error;
+  }
+}
+
+function _pushSettingsDialogStorageHistory(label, beforeSnapshot, previewBaseline = null) {
   if (!beforeSnapshot || typeof pushLocalStorageSettingsHistory !== 'function') return false;
+  const before = previewBaseline ? {
+    keys: [...new Set([...beforeSnapshot.keys, ...previewBaseline.keys])],
+    storage: { ...beforeSnapshot.storage, ...previewBaseline.storage },
+  } : beforeSnapshot;
   return pushLocalStorageSettingsHistory(
     label || '設定: 共通設定保存',
-    beforeSnapshot,
+    before,
     _captureSettingsDialogStorageSnapshot(),
     '',
-    _restoreSettingsDialogStorageAfterHistory
+    _restoreSettingsDialogStorageAfterHistory,
+    previewBaseline ? { restore: _restoreSettingsThemeHistoryAndPersist } : undefined
   );
 }
 
@@ -104113,6 +104368,8 @@ function _settingsThemeActiveStyleTab(root) {
 function _refreshSettingsThemePanel(selectedId, options = {}) {
   const panel = document.querySelector('.settings-panel[data-panel="テーマ"]') || document.querySelector('.settings-panel[data-panel="外観"]');
   if (!panel) return;
+  if (typeof _settingsThemeIsDirty === 'function' && !_settingsThemeIsDirty()
+      && typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(false);
   const activeStyleTab = options.activeStyleTab || panel.dataset.settingsThemeActiveStyleTab || _settingsThemeActiveStyleTab(panel);
   const activePanel = Array.from(panel.querySelectorAll?.('[data-settings-theme-style-panel]') || [])
     .find(candidate => candidate.dataset.settingsThemeStylePanel === activeStyleTab);
@@ -104139,9 +104396,18 @@ async function _settingsThemePromptDuplicateForEdit() {
 function settingsThemeSelect(id) {
   if (!id) return;
   const activeStyleTab = _settingsThemeActiveStyleTab(document);
-  applyThemePreset(id);
+  const previousId = _settingsThemeCurrentId();
+  const applied = _settingsThemeRun('テーマを切り替えられませんでした', () => {
+    applyThemePreset(id);
+    return true;
+  });
+  if (applied === undefined) {
+    _refreshSettingsThemePanel(previousId, { activeStyleTab });
+    return false;
+  }
   if (typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(false);
   _refreshSettingsThemePanel(id, { activeStyleTab });
+  return true;
 }
 
 async function _persistSettingsThemeImmediately() {
@@ -104157,15 +104423,27 @@ async function _persistSettingsThemeImmediately() {
   return true;
 }
 
+function _settingsThemeManagementHistory(label, mutator) {
+  if (typeof withLocalStorageSettingsHistory !== 'function') return mutator();
+  const keys = MeldexThemeManager.THEME_SETTINGS_KEYS;
+  return withLocalStorageSettingsHistory(label, keys,
+    () => _runSettingsWithoutLocalStorageHistory(mutator), '',
+    changed => MeldexThemeManager.refreshThemeSettingsAfterExternalChange(changed));
+}
+
 async function settingsThemeCreate(options = {}) {
   if (typeof MeldexThemeManager === 'undefined') return false;
   const opts = options && typeof options === 'object' ? options : {};
   const name = await cfPrompt('カスタムテーマ名', opts.defaultName || 'カスタムテーマ');
   if (name === null) return false;
-  const theme = _settingsThemeRun('カスタムテーマを作成できませんでした', () => MeldexThemeManager.createCustomThemeFromCurrent(name));
+  const theme = _settingsThemeRun('カスタムテーマを作成できませんでした', () =>
+    _settingsThemeManagementHistory('設定: カスタムテーマ追加', () => {
+      const created = MeldexThemeManager.createCustomThemeFromCurrent(name);
+      if (created) MeldexThemeManager.applyDefaultTheme(created.id, { silent: true, resetThemeColorSet: false });
+      return created;
+    }));
   if (theme === undefined) return false;
   if (!theme) { showStatus('テーマ名を入力してください', true); return false; }
-  MeldexThemeManager.applyDefaultTheme(theme.id, { silent: true, resetThemeColorSet: false });
   if (!opts.deferPersistence && !await _persistSettingsThemeImmediately()) return false;
   if (typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(false);
   if (!opts.skipRefresh) _refreshSettingsThemePanel(theme.id);
@@ -104183,9 +104461,13 @@ async function settingsThemeDuplicate(autoName) {
     if (input === null) return null;
     name = input;
   }
-  const theme = _settingsThemeRun('カスタムテーマを複製できませんでした', () => MeldexThemeManager.createCustomThemeFromTheme(source.id, name));
+  const theme = _settingsThemeRun('カスタムテーマを複製できませんでした', () =>
+    _settingsThemeManagementHistory('設定: カスタムテーマ複製', () => {
+      const created = MeldexThemeManager.createCustomThemeFromTheme(source.id, name);
+      if (created) MeldexThemeManager.applyDefaultTheme(created.id, { silent: true, resetThemeColorSet: false });
+      return created;
+    }));
   if (!theme) return null;
-  MeldexThemeManager.applyDefaultTheme(theme.id, { silent: true, resetThemeColorSet: false });
   if (typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(false);
   _refreshSettingsThemePanel(theme.id);
   showStatus('カスタムテーマを複製しました');
@@ -104208,12 +104490,16 @@ async function settingsThemeRename() {
 function settingsThemeReset() {
   if (typeof MeldexThemeManager === 'undefined') return;
   const id = _settingsThemeCurrentId();
-  if (typeof THEME_COLOR_SLOT_SETTINGS_KEY !== 'undefined') localStorage.removeItem(THEME_COLOR_SLOT_SETTINGS_KEY);
-  if (typeof THEME_COLOR_EXTRA_SLOT_SETTINGS_KEY !== 'undefined') localStorage.removeItem(THEME_COLOR_EXTRA_SLOT_SETTINGS_KEY);
-  MeldexThemeManager.applyDefaultTheme(id, { silent: true, resetThemeColorSet: true });
+  const applied = _settingsThemeRun('テーマを更新できませんでした', () => _settingsThemeManagementHistory('設定: テーマ更新', () => {
+    if (typeof THEME_COLOR_SLOT_SETTINGS_KEY !== 'undefined') localStorage.removeItem(THEME_COLOR_SLOT_SETTINGS_KEY);
+    if (typeof THEME_COLOR_EXTRA_SLOT_SETTINGS_KEY !== 'undefined') localStorage.removeItem(THEME_COLOR_EXTRA_SLOT_SETTINGS_KEY);
+    return MeldexThemeManager.applyDefaultTheme(id, { silent: true, resetThemeColorSet: true });
+  }));
+  if (applied === undefined) return false;
   if (typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(false);
   _refreshSettingsThemePanel(id);
   showStatus('デフォルトに戻しました');
+  return true;
 }
 
 async function settingsThemeSave(options = {}) {
@@ -104256,8 +104542,12 @@ async function settingsThemeDelete() {
   const theme = MeldexThemeManager.getCustomThemes().find(t => t.id === id);
   if (!theme) { showStatus('削除できるカスタムテーマが選択されていません', true); return; }
   if (!await cfConfirm('カスタムテーマ「' + theme.name + '」を削除しますか？')) return;
-  if (!_settingsThemeRun('カスタムテーマを削除できませんでした', () => MeldexThemeManager.deleteCustomTheme(id))) return;
-  MeldexThemeManager.applyDefaultTheme('builtin-dark', { silent: true, resetThemeColorSet: true });
+  if (!_settingsThemeRun('カスタムテーマを削除できませんでした', () =>
+    _settingsThemeManagementHistory('設定: カスタムテーマ削除', () => {
+      if (!MeldexThemeManager.deleteCustomTheme(id)) return false;
+      MeldexThemeManager.applyDefaultTheme('builtin-dark', { silent: true, resetThemeColorSet: true });
+      return true;
+    }))) return;
   if (typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(false);
   _refreshSettingsThemePanel('builtin-dark');
   showStatus('カスタムテーマを削除しました');
@@ -104318,13 +104608,25 @@ function _settingsThemeImportPayload(payload) {
     }
     return next;
   };
-  if (Object.prototype.hasOwnProperty.call(payload || {}, 'useOsAccentColor') && typeof MeldexThemeManager.setUseOsAccentColor === 'function') {
-    MeldexThemeManager.setUseOsAccentColor(!!payload.useOsAccentColor);
-  }
-  validThemes.forEach(theme => { imported = MeldexThemeManager.importCustomTheme(withPayloadSettings(theme)); });
-  if (imported) {
-    MeldexThemeManager.applyDefaultTheme(imported.id, { silent: true, resetThemeColorSet: false });
-    if (typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(false);
+  const before = typeof captureLocalStorageSettings === 'function'
+    ? captureLocalStorageSettings(MeldexThemeManager.THEME_SETTINGS_KEYS) : null;
+  try { _settingsThemeManagementHistory('設定: テーマ取込', () => {
+    if (Object.prototype.hasOwnProperty.call(payload || {}, 'useOsAccentColor') && typeof MeldexThemeManager.setUseOsAccentColor === 'function') {
+      MeldexThemeManager.setUseOsAccentColor(!!payload.useOsAccentColor);
+    }
+    validThemes.forEach(theme => { imported = MeldexThemeManager.importCustomTheme(withPayloadSettings(theme)); });
+    if (imported) {
+      MeldexThemeManager.applyDefaultTheme(imported.id, { silent: true, resetThemeColorSet: false });
+      if (typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(false);
+    }
+  }); } catch (error) {
+    if (before && typeof restoreLocalStorageSettings === 'function') {
+      // 変更済みのキーだけを戻す。拒否された未変更のキーには再書き込みしない。
+      const keys = before.keys.filter(key => localStorage.getItem(key) !== before.storage[key]);
+      restoreLocalStorageSettings({ keys, storage: before.storage },
+        changed => MeldexThemeManager.refreshThemeSettingsAfterExternalChange(changed));
+    }
+    throw error;
   }
   return imported;
 }
@@ -120414,6 +120716,7 @@ function _flushNoteDraftReservation(pc, options) {
     // この関数までに入力の待ち合わせは済んでいる。ここでさらにタイマーを
     // 予約すると、再読込・終了でそのタイマーだけが捨てられ入力を失う。
     const recovery = window.MeldexDraftRecovery;
+    if (typeof _rememberNoteDraftContent === 'function') _rememberNoteDraftContent(pc, draftPath, md);
     if (typeof recovery?.reserveDraft === 'function') {
       recovery.reserveDraft(draftPath, md, pc.dataset.lastSavedMd || '');
     } else {
@@ -120444,6 +120747,27 @@ function _noteSavePayload(pc, md, extra) {
 // single-flight/coalesceへ合流させ、同じ内容の2本目のPUTを発生させない
 // （計画書§5工程1-2・5・6）。
 // 保存完了より新しい入力は、同期済みの下書きとして削除しない。
+// 編集面ごとに、まだ保存を確認していない退避済み本文を覚える（同じ面の保存成功で消す）。
+const _noteDraftContents = new WeakMap();
+function _rememberNoteDraftContent(pc, path, md) {
+  if (!pc || !path || typeof md !== 'string') return;
+  let entry = _noteDraftContents.get(pc);
+  if (!entry || entry.path !== path) {
+    entry = { path, contents: new Set() };
+    _noteDraftContents.set(pc, entry);
+  }
+  entry.contents.add(md);
+  // 長時間の編集でも保持量を抑える。古い本文から捨てる（下書き自体は消さない）。
+  while (entry.contents.size > 20) entry.contents.delete(entry.contents.values().next().value);
+}
+function _takeNoteDraftContents(pc, path) {
+  const entry = pc && _noteDraftContents.get(pc);
+  if (!entry || entry.path !== path) return [];
+  const contents = [...entry.contents];
+  entry.contents.clear();
+  return contents;
+}
+
 async function _syncNoteDraftAfterSave(pc, path, savedMd, sentMd = savedMd) {
   // 新規文書へサーバーが付けた識別情報だけは、送信本文も保存済みである。
   // 別の本文や利用者の属性へ置き換わった応答では、元の下書きを削除しない。
@@ -120470,6 +120794,15 @@ async function _syncNoteDraftAfterSave(pc, path, savedMd, sentMd = savedMd) {
   if (current === savedMd || current === sentMd || current === null) {
     await window.MeldexDraftRecovery?.markSynced?.(path, sentMd);
     if (sentMd !== savedMd) await window.MeldexDraftRecovery?.markSynced?.(path, savedMd);
+  }
+  // この編集面の内容が保存済みと一致したら、同じ面が保存失敗時や保存待ちの間に
+  // 退避した古い本文の下書きも不要になる。本文照合つきで消すため、別の面の
+  // 新しい入力の下書きは残る（切替後で内容を確認できない時は消さない）。
+  if (current === savedMd || current === sentMd) {
+    const remembered = typeof _takeNoteDraftContents === 'function' ? _takeNoteDraftContents(pc, path) : [];
+    for (const content of remembered) {
+      if (content !== sentMd && content !== savedMd) await window.MeldexDraftRecovery?.markSynced?.(path, content);
+    }
   }
   // IndexedDBの削除待ちの間にも入力できるので、完了後にもう一度照合する。
   const latest = live();
@@ -120532,6 +120865,7 @@ async function _runNoteAutoSave(pc, expectedPath) {
   }
   const _prevSavedForDiff = prevSaved;
   const pendingHistory = skipHistory ? null : window.MeldexNoteHistory?.reserveSavedEdit?.(currentPath);
+  if (typeof _rememberNoteDraftContent === 'function') _rememberNoteDraftContent(pc, currentPath, md);
   window.MeldexDraftRecovery?.queueDraft?.(currentPath, md, prevSaved);
   try {
     // フォールバック: window.MeldexNoteSaveAdapter が読み込まれていない環境
@@ -120987,6 +121321,7 @@ function _showNoteConflictDialog(path, md, pc) {
 }
 
 function _handleNoteSaveFailure(error, path, md, pc) {
+  if (typeof _rememberNoteDraftContent === 'function') _rememberNoteDraftContent(pc, path, md);
   window.MeldexDraftRecovery?.saveDraft?.(path, md, pc?.dataset?.lastSavedMd || '');
   if (error?.meldexCode === 'etag_conflict' || error?.status === 409) {
     // 工程2-A項目2・6・7、工程2-B項目5〜7: 409を無条件でダイアログ表示せず、
@@ -121886,9 +122221,42 @@ function _readFileAsDataURL(file) {
 
 function _insertHtmlAtEditableRange(el, range, html) {
   el.focus({ preventScroll: true });
-  _restoreEditableRange(el, range);
+  const restored = _restoreEditableRange(el, range);
+  const before = el.innerHTML;
   document.execCommand('insertHTML', false, html);
+  // ブラウザの挿入は、条件によって何もせずに終わることがある（画像の直後へ続けて貼った時など）。
+  // そのままだと保存した画像が本文に入らず、利用者には何も起きないように見えるので、直接入れる。
+  if (restored && el.innerHTML === before) {
+    const fallback = _insertHtmlFragmentAtRange(el, range, html);
+    if (fallback) return fallback;
+  }
   return _captureEditableSelection(el) || range;
+}
+
+function _insertHtmlFragmentAtRange(el, range, html) {
+  if (!_rangeBelongsToEditable(el, range)) return null;
+  if (typeof _pushCustomUndo === 'function') _pushCustomUndo(el);
+  const target = range.cloneRange();
+  const startEl = target.startContainer.nodeType === 1 ? target.startContainer : target.startContainer.parentElement;
+  const island = startEl?.closest?.('[contenteditable="false"]');
+  if (island && island !== el && el.contains(island)) {
+    target.setStartAfter(island);
+    target.collapse(true);
+  } else {
+    target.deleteContents();
+  }
+  const fragment = target.createContextualFragment(html);
+  const last = fragment.lastChild;
+  if (!last) return null;
+  target.insertNode(fragment);
+  const after = document.createRange();
+  after.setStartAfter(last);
+  after.collapse(true);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(after);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  return after;
 }
 
 // 貼り付け・ドロップした動画の初期サイズの上限。
@@ -129033,11 +129401,12 @@ document.addEventListener('click', (e) => {
                 var host = _currentPageHost();
                 if (!host || host.dataset.path !== path) return false;
                 var target = writeRubyPresentation(host.dataset.frontmatter || '', rubyPresentationFromFrontmatter(fm));
-                return _commitFrontmatter(host, target).then(function () {
+                return _commitFrontmatter(host, target).then(function (ok) {
                   var p = rubyPresentationFromFrontmatter(host.dataset.frontmatter || '');
                   doc.rubyPresentation = p;
                   applyRubyPresentation(host, p);
                   _notifyRubyChange(doc);
+                  return ok;
                 });
               };
             };
@@ -144125,6 +144494,8 @@ function _fsSaveStyleForContext(ctx, style, options = {}) {
   }
   if (ctx === 'board' && typeof bd !== 'undefined') {
     bd._fileStyle = saved;
+    const nextBoardThemeId = saved && typeof saved === 'object' ? String(saved.__themeId || '') : '';
+    bd.themeId = (typeof _fsIsLocalCustomThemeId === 'function' && _fsIsLocalCustomThemeId(nextBoardThemeId)) ? '' : nextBoardThemeId;
     if (!saved && typeof _fsResetBoardRuntimeFileStyle === 'function') _fsResetBoardRuntimeFileStyle();
     // 背景色を持たない書式（プリセット参照・アプリ設定に従う）では背景色をテーマに任せる。
     // 実行時の背景色（ファイルの canvasBg としても保存される）を残すと、テーマを切り替えても古い色のままになる。
@@ -145404,7 +145775,6 @@ function _fsEnsureLocalCustomThemeBeforeFieldSet(ctx, field, adapter, options = 
   const source = adapter || _fsGetAdapter(ctx);
   if (!source) return current;
   const next = _fsBuildLocalCustomThemeStyle(ctx, { ...options, adapter: source });
-  if (ctx === 'board' && typeof bd !== 'undefined') bd.themeId = '';
   _fsPersistStyleViaAdapter(ctx, source, next, { skipHistory: !!options.skipHistory, skipUndo: !!options.skipUndo });
   return next;
 }
@@ -145670,12 +146040,10 @@ function fileThemeSelect(ctx, id) {
   // テーマと関係のないファイル固有の設定は、テーマを切り替えても保つ。
   const kept = _fsThemeIndependentStyle(ctx, nextId);
   if (!nextId) {
-    if (ctx === 'board' && typeof bd !== 'undefined') bd.themeId = '';
     return _fsCommitThemeStyle(ctx, adapter, Object.keys(kept).length ? kept : null, { label: 'テーマ解除' });
   }
   // プリセットは参照として保存し、選択欄にもそのプリセット名を表示する。
   // 書式を変更した時点で、このプリセットを基にしたファイル内カスタムテーマが自動作成される。
-  if (ctx === 'board' && typeof bd !== 'undefined') bd.themeId = nextId;
   return _fsCommitThemeStyle(ctx, adapter, { ...kept, [_fsThemeIdField(ctx).key]: nextId }, { label: 'テーマ変更' });
 }
 
@@ -264819,6 +265187,7 @@ function setFolderSubfolderContentsEnabled(enabled) {
 }
 
 function canShowContainedFiles(item) {
+  if (window.MeldexDocumentPackage?.formatForPath(item?.path)) return true;
   const type = String(item?.type || '').toLowerCase();
   if (['database','sheet','page','note','board','scriptnote','scenario','form-app','calendar','schedule','map'].includes(type)) return true;
   const path = String(item?.path || '').toLowerCase();
@@ -264829,8 +265198,10 @@ function canShowContainedFiles(item) {
 async function showContainedFiles(item) {
   if (!item?.path || !canShowContainedFiles(item)) return false;
   try {
-    const query = '/contained-files?path=' + encodeURIComponent(item.path)
-      + '&type=' + encodeURIComponent(item.type || '');
+    const isPackage = !!window.MeldexDocumentPackage?.formatForPath(item.path);
+    const query = isPackage
+      ? '/archive/browse?path=' + encodeURIComponent(item.path)
+      : '/contained-files?path=' + encodeURIComponent(item.path) + '&type=' + encodeURIComponent(item.type || '');
     const result = await apiFetch(query, { foreground: true });
     const label = (item.name || String(item.path).split(/[\\/]/).pop() || 'ファイル') + ' 内のファイル';
     await openFolder(label, item.path, {
@@ -265156,6 +265527,9 @@ async function openFolder(label, path, opts) {
     return _folderSurfaceLoadSeq.get(surfaceKey) === folderLoadSeq && _folderEnterSurface(nextRenderOverride);
   }
   if (!enterFolderSurface()) return false;
+  // 読み込みを始めた時点の操作対象。読み込みの間に利用者が別の物を開いて対象が進んだら、
+  // 最後に右パネルをこのフォルダへ戻さない（下の folderStillShown）。
+  const targetRevisionAtStart = window.GBOptionTargetContext?.get?.()?.selectionRevision;
   // 戻る・進む等で、この面がすでに同じフォルダを描き終えて保っている時は、一覧を取り直さず・カードを
   // 作り直さずに表示だけ戻す（M-025: ビューワーから戻るたびにフォルダパネルを読み直していた）。
   // 離れている間の外部変更は、表示中フォルダの監視（約2秒ごと）が差分で反映する。
@@ -265165,6 +265539,12 @@ async function openFolder(label, path, opts) {
     const large = globalThis.MeldexFolderLarge;
     const shownLarge = large?.active?.() && large.state?.()?.path === path;
     if (shownGrid && (shownLarge || (shownGrid._folderRenderedPath === path && shownGrid.querySelector('.fv-item, .fv-empty-state')))) {
+      // 先に始まった同じフォルダの読み込みは、この読み込みに追い越されると「読み込み中」の印を外さずに終わる。
+      // 描き終えた表示をそのまま使うので、ここで外す（外さないとテーマ等の右パネルが「読み込み中...」のまま止まる）。
+      if (shownGrid.getAttribute('aria-busy') === 'true') {
+        shownGrid.removeAttribute('aria-busy');
+        if (typeof _refreshFileThemeTargetBindings === 'function') _refreshFileThemeTargetBindings();
+      }
       if (!openOpts.skipShowView) showView('folder');
       if (!openOpts.skipGlobalUi || _folderIsIndependentSurface()) {
         const folderTitleEl = folderToolbarElement('folder-title');
@@ -265361,13 +265741,29 @@ async function openFolder(label, path, opts) {
       showStatus('フォルダ読み込みエラー: ' + (e?.message || e), true);
     }
   } finally {
-    if (folderLoadingGrid && (!isStaleFolderLoad() || _folderGridEl() !== folderLoadingGrid)) folderLoadingGrid.removeAttribute('aria-busy');
+    if (folderLoadingGrid && (!isStaleFolderLoad() || _folderGridEl() !== folderLoadingGrid)) {
+      folderLoadingGrid.removeAttribute('aria-busy');
+      // 読み込み中に描かれたテーマ等の右パネルは「読み込み中...」のまま。対象が同じだと対象の変更通知が
+      // 出ないので、読み込みの完了でここから描き直す（負荷時に右パネルが止まって見えた: 2026-12-07）。
+      if (typeof _refreshFileThemeTargetBindings === 'function') _refreshFileThemeTargetBindings();
+    }
     if (loadingShown) {
       hideLoading(loading);
     }
   }
-  if (!openOpts.skipGlobalUi) _syncDetailPanel(displayLabel, path, 'folder');
-  if (!openOpts.skipGlobalUi && !hadError && !isStaleFolderLoad()) {
+  // 読み込みの間に利用者が別のフォルダやノート等を開いた時は、右パネル（情報・テーマの対象）を
+  // このフォルダへ戻さない。Cloudの起動時に裏で開くホームフォルダが遅れて完了し、先に開いた
+  // ノートの表示中にテーマの対象だけホームへ奪っていた（2026-12-07 M-014 テーマ）。
+  // 対象が進んでいても、進んだ先がこのフォルダ自身（ツリーでの選択等）なら右パネルは同期する。
+  const targetNow = window.GBOptionTargetContext?.get?.();
+  const samePath = value => String(value || '').replace(/\\/g, '/').replace(/\/+$/, '') === String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const folderStillShown = !isStaleFolderLoad()
+    && (openOpts.skipShowView || !!nextRenderOverride || typeof state === 'undefined' || !state.view || state.view === 'folder')
+    && (targetRevisionAtStart === undefined || nextRenderOverride
+      || targetNow?.selectionRevision === targetRevisionAtStart
+      || (targetNow?.targets || []).some(target => samePath(target.contextPath || target.path)));
+  if (!openOpts.skipGlobalUi && folderStillShown) _syncDetailPanel(displayLabel, path, 'folder');
+  if (!openOpts.skipGlobalUi && !hadError && folderStillShown) {
     // 一覧の読込でフォルダIDが確定した後、早い段階で作った設定欄を接続し直す。
     if (typeof applyFolderFileStyle === 'function') applyFolderFileStyle(path);
     if (typeof _refreshFileThemeTargetBindings === 'function') _refreshFileThemeTargetBindings();
@@ -315453,12 +315849,51 @@ function _buildExportOptions(path, type, format) {
 async function _exportFile(type, format) {
   const path = getCurrentFilePath();
   if (!path) return;
+  if (format === 'package' || type === 'db' && format === 'msht') {
+    try {
+      await _exportPortableDocument(path, type);
+    } catch (error) {
+      showStatus(error?.message || '文書を書き出せませんでした', true);
+    }
+    return;
+  }
   const spec = _buildExportOptions(path, type, format);
   if (!spec || typeof MeldexExportSave === 'undefined' || typeof MeldexExportSave.saveUrl !== 'function') {
     showStatus('保存ダイアログを初期化できませんでした', true);
     return;
   }
   await MeldexExportSave.saveUrl(spec.url, spec);
+}
+
+async function _exportPortableDocument(path, type) {
+  const codec = window.MeldexDocumentPackage;
+  const isSheet = type === 'db';
+  const extension = isSheet ? '.msht' : /\.[^.]+$/.exec(path)?.[0].toLowerCase();
+  if (!codec || !isSheet && !codec.formatForPath(path)) throw new Error('ZIPで保存された文書を選んでください');
+  const encodedPath = encodeURIComponent(path);
+  const initialfile = String(path).replace(/\\/g, '/').split('/').pop().replace(
+    isSheet ? /\.(?:mel-sheet|msht)$/i : /\.[^.]+$/, '',
+  ) + extension;
+  const source = async value => {
+    const response = await fetch(API_BASE + '/file-raw?path=' + encodeURIComponent(value) + '&context_path=' + encodedPath);
+    if (!response.ok) throw new Error('持ち出すファイルを読み込めません: ' + value.split(/[\\/]/).pop());
+    return new Uint8Array(await response.arrayBuffer());
+  };
+  const getDocument = async () => {
+    if (!isSheet) return codec.decode(path, await source(path));
+    const [metadata, pivot] = await Promise.all([
+      apiFetch('/db-metadata?path=' + encodedPath),
+      apiFetch('/pivot?path=' + encodedPath),
+    ]);
+    return { content: codec.sheetContent(metadata, pivot), attachments: new Map() };
+  };
+  const [document, annotations, contained] = await Promise.all([
+    getDocument(),
+    apiFetch('/annotations?target=' + encodedPath + '&limit=0'),
+    apiFetch('/contained-files?path=' + encodedPath + '&type=' + encodeURIComponent(isSheet ? 'database' : type)),
+  ]);
+  const data = await codec.encodePortable(initialfile, document, annotations, contained.items, source);
+  return MeldexExportSave.saveBlob(new Blob([data], { type: 'application/zip' }), { initialfile, extension });
 }
 
 // 現在のビューを閉じる
@@ -315642,7 +316077,11 @@ async function _duplicateCurrentFile(toolType) {
 function buildToolMenuItems(toolType, component) {
   const registrationItems = [..._toolMenuRevealItems(toolType, component), ..._toolMenuFileRegistrationItems(toolType, component)];
   if (toolType === 'map' && component && window.MeldexMapChrome) {
-    return [...MeldexMapChrome.menuItems(component), { separator: true }, ...registrationItems];
+    const portableMap = window.MeldexDocumentPackage?.formatForPath(component.path)
+      ? [{ label: '素材とアノテートを含めて書き出す...',
+          action: () => _withToolMenuTarget({ path: component.path }, () => _exportFile('map', 'package')) }]
+      : [];
+    return [...MeldexMapChrome.menuItems(component), ...portableMap, { separator: true }, ...registrationItems];
   }
   const currentPath = getCurrentFilePath();
   const hasFile = !!currentPath;
@@ -315723,6 +316162,7 @@ function buildToolMenuItems(toolType, component) {
       export: [
         { label: 'CSVとして保存...', action: () => _exportFile('db', 'csv'), disabled: !hasFile },
         { label: 'Excelとして保存...', action: () => _exportFile('db', 'xlsx'), disabled: !hasFile },
+        { label: '素材とアノテートを含めて書き出す...', action: () => _exportFile('db', 'msht'), disabled: !hasFile || !window.MeldexDocumentPackage },
         { label: '画像（PNG）として保存...', action: () => { if (typeof MeldexExportImage !== 'undefined') MeldexExportImage.exportCurrentView('database'); }, disabled: !hasFile },
         { separator: true },
         { label: '辞書ファイルを出力', action: context => _exportDictFile({ trigger: context?.trigger }) },
@@ -315761,12 +316201,17 @@ function buildToolMenuItems(toolType, component) {
 
   // --- サブメニュー組み立て ---
   const ie = importExport[toolType] || {};
+  const portable = window.MeldexDocumentPackage?.formatForPath(currentPath)
+    && ['page', 'board', 'scriptnote', 'form-app', 'map'].includes(toolType);
   const submenus = [];
   if (ie.import && ie.import.length > 0) {
     submenus.push({ label: 'インポート', icon: (typeof uiTransferIconName === 'function' ? uiTransferIconName('import') : 'download'), submenu: ie.import });
   }
-  if (ie.export && ie.export.length > 0) {
-    submenus.push({ label: 'エクスポート', icon: (typeof uiTransferIconName === 'function' ? uiTransferIconName('export') : 'upload'), submenu: ie.export });
+  if (ie.export?.length || portable) {
+    const choices = [...(ie.export || [])];
+    if (portable) choices.unshift({ label: '素材とアノテートを含めて書き出す...',
+      action: () => _exportFile(toolType, 'package') });
+    submenus.push({ label: 'エクスポート', icon: (typeof uiTransferIconName === 'function' ? uiTransferIconName('export') : 'upload'), submenu: choices });
   }
   const productionCalendarItems = toolType === 'calendar'
     ? (window.MeldexProductionManagementActions?.toolMenuItems?.() || [])

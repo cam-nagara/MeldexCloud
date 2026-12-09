@@ -168,8 +168,15 @@
       control.value = String(MODEL().getGlobalDefaults(scope)[key]);
       return;
     }
-    const next = MODEL().setGlobalDefaults({ [key]: value }, scope);
-    control.value = String(next[key]);
+    try {
+      const next = MODEL().setGlobalDefaults({ [key]: value }, scope);
+      control.value = String(next[key]);
+      return true;
+    } catch (_) {
+      control.value = String(MODEL().getGlobalDefaults(scope)[key]);
+      global.showStatus?.('ルビの既定値を保存できませんでした。この端末の保存容量と保存権限を確認して、もう一度変更してください', true);
+      return false;
+    }
   }
 
   global.MeldexRubySettingsUI = Object.freeze({

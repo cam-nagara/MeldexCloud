@@ -1,3 +1,76 @@
+            : read.metadata?.id && read.metadata?.rev === read.revision
+              ? read.metadata : await _providerObjectIdentity(provider, item.path, null);
+          if (!meta?.id || !meta?.rev || String(read.revision || '') !== String(meta.rev)) {
+            throw Object.assign(new Error('Dropbox bytes readback後にprovider identityが変更されました'), { status: 409 });
+          }
+        }
+        const entryId = /\.md$/i.test(sourceLocator) ? _settingsEntryIdForClaim(text) : '';
+        let kind = entryId ? 'entry' : '';
+        let uid = entryId;
+        if (!uid) {
+          const identity = window.MeldexDocumentIdentity;
+          const format = identity?.formatForPath?.(sourceLocator, text);
+          uid = format ? String(identity.readDocumentId(text, format) || '') : '';
+          kind = uid ? 'document' : '';
+        }
+        if (!uid) continue;
+        items.push({ kind, uid, provider_revision: meta.rev, canonical: {
+          provider: 'dropbox', provider_id: meta.id, source_locator: sourceLocator,
+        } });
+      }
+      if (!items.length) return { adapter: null, boundary: '', target_path: path, items, image_copies: imageCopies };
+      const claims = window.MeldexIdentityClaims;
+      const contract = window.MeldexSystemStorage;
+      if (!claims || !contract) throw new Error('identity claim契約を利用できません');
+      const adapter = await _managementAdapterForProvider(provider, contract.SystemStorageKind.IDENTITY_CLAIMS, path);
+      const boundary = adapter.describe().boundary;
+      if (items.some(item => item.boundary && item.boundary !== boundary)) {
+        throw Object.assign(new Error('Cloud画像claimの保存境界が一致しません'), { status: 409 });
+      }
+      return { adapter, boundary, target_path: path, items,
+        image_copies: imageCopies };
+    }
+
+    async function _claimPublishedCloudImageCopy(provider, item) {
+      const aftercare = window.MeldexCreatedImageIdentityAftercare;
+      if (!aftercare?.prepare || !aftercare?.record) {
+        throw Object.assign(new Error('Cloud画像identity aftercareを利用できません'), { status: 503 });
+      }
+      const preMeta = item.meta
+        || (provider?._metaCache instanceof Map ? provider._metaCache.get(_normalizeFolderPath(item.path)) : null);
+      if (preMeta?.id && preMeta?.rev && /^[a-f0-9]{64}$/i.test(String(preMeta.content_hash || ''))) {
+        const contentHash = String(preMeta.content_hash).toLowerCase();
+        const prepared = await aftercare.prepare(provider, item.path, null, {
+          filename: _basename(item.source_locator),
+          source: 'cloud-copy',
+          stableIntent: `cloud-copy-derivative:${preMeta.id}`,
+          contentHash,
+        });
+        const result = await aftercare.record(provider, item.path, null, {
+          prepared,
+          contentHash,
+          uploadMeta: preMeta,
+        });
+        if (result?.aftercare_pending) {
+          throw Object.assign(new Error('Cloud画像identity claimが再試行待ちです'), {
+            status: 503, meldexCode: 'cloud_image_copy_claim_pending',
+          });
+        }
+        return result;
+      }
+      if (typeof provider.readBytesFresh !== 'function') {
+        throw new Error('Dropbox bytes fresh read契約を利用できません');
+      }
+      const read = await provider.readBytesFresh(item.path);
+      const meta = await _providerObjectIdentity(provider, item.path, null);
+      if (!meta?.id || !meta?.rev || String(read.revision || '') !== String(meta.rev)) {
+        throw Object.assign(new Error('Dropbox画像readback後にprovider identityが変更されました'), { status: 409 });
+      }
+      const encodedBytes = new Uint8Array(read.bytes);
+      const prepared = await aftercare.prepare(provider, item.path, encodedBytes, {
+        filename: _basename(item.source_locator), source: 'cloud-copy',
+        stableIntent: `cloud-copy-derivative:${meta.id}`,
+      });
       const result = await aftercare.record(provider, item.path, encodedBytes, { prepared });
       if (result?.aftercare_pending) {
         throw Object.assign(new Error('Cloud画像identity claimが再試行待ちです'), {

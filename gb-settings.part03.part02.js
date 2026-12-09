@@ -1071,6 +1071,7 @@ async function submitSettings() {
   let pendingVersionConfig = null;
   let themeDirty = false;
   let themeDraftBeforeSave = null;
+  let themePreviewHistoryBeforeSave = null;
   let themeOnlySave = false;
   try {
   const settingsOverlay = document.querySelector('.modal-overlay[data-settings-modal="1"]');
@@ -1078,6 +1079,7 @@ async function submitSettings() {
   settingsHistoryBefore = typeof _captureSettingsDialogStorageSnapshot === 'function'
     ? _captureSettingsDialogStorageSnapshot()
     : null;
+  themePreviewHistoryBeforeSave = window.__settingsThemePreviewHistoryBaseline || null;
   sourceFoldersDirty = !!window._settingsOutlinerRootsDirty;
   sourceFolderHistoryBefore = sourceFoldersDirty && typeof captureOutlinerRootsSettingsSnapshot === 'function'
     ? await captureOutlinerRootsSettingsSnapshot()

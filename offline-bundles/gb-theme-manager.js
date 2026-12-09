@@ -2879,10 +2879,11 @@
 
   function applyThemeStandardPaletteAdjustFromTheme(themeDef, options = {}) {
     if (typeof global.setStandardPaletteAdjust !== 'function') return null;
-    const fallback = options.preserveStored === true && typeof global.getStandardPaletteAdjust === 'function'
+    let hasStored = false;
+    try { hasStored = localStorage.getItem(STANDARD_PALETTE_ADJUST_STORAGE_KEY) != null; } catch {}
+    const next = options.preserveStored === true && hasStored && typeof global.getStandardPaletteAdjust === 'function'
       ? global.getStandardPaletteAdjust()
-      : null;
-    const next = themeStandardPaletteAdjustFromTheme(themeDef, fallback);
+      : themeStandardPaletteAdjustFromTheme(themeDef, null);
     return global.setStandardPaletteAdjust(next || normalizeThemeStandardPaletteAdjust(null));
   }
 
@@ -3380,9 +3381,10 @@
   document.addEventListener('pointerup', () => setTimeout(schedule, 300), true);
   // 操作を伴わない画面の切替（読み込み後に開くパネル等）にも追従する。上端の帯が出る狭い画面で、表示中だけ。
   // 読むのは上端の1点だけで、色が変わった時しか書かない。
-  setInterval(() => {
+  const topEdgeTimer = setInterval(() => {
     if (document.visibilityState === 'visible' && (global.innerWidth || 0) <= 1024) schedule();
   }, 1500);
+  topEdgeTimer?.unref?.();
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', schedule, { once: true });
   else schedule();
   global.MeldexTopEdgeColor = { sync: schedule, color: topColor };

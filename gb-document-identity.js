@@ -138,6 +138,8 @@
   }
 
   function formatForPath(path, text) {
+    const packageFormat = window.MeldexDocumentPackage?.formatForPath(path);
+    if (packageFormat) return packageFormat[0];
     const lower = String(path || '').toLowerCase();
     for (const [ext, fmt] of CURRENT_FORMAT_EXTENSIONS) {
       if (lower.endsWith(ext)) return fmt;

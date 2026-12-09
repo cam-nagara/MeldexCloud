@@ -382,6 +382,45 @@
     ];
   }
 
+  // 本体とは別にホーム画面やタスクバーへ追加する単独アプリ（クイックメモ・メモチャット）。
+  const SATELLITE_INSTALL_APPS = {
+    'quick-memo': {
+      label: 'クイックメモ', homeName: 'Meldex Memo', url: 'quick-memo.html', exe: 'MeldexQuickMemo.exe',
+      icon: 'fileText', desc: '短いメモ、共有URL、ペン入力、音声メモをすばやく保存する軽量画面です。',
+      androidAfter: '追加後は共有先の「Meldex Memo」からURLや本文を送れます。',
+    },
+    'memo-chat': {
+      label: 'メモチャット', homeName: 'メモチャット', url: 'apps/memo-chat/', exe: 'MeldexMemoChat.exe',
+      icon: 'messagesSquare', desc: 'チャットのように発言を書き残し、シートのトピックとしても残す画面です。',
+      androidAfter: '追加後はホーム画面の「メモチャット」から直接開けます。',
+    },
+  };
+  const _satelliteInstallDialogApis = {};
+
+  function _satelliteInstallSteps(appId) {
+    const spec = SATELLITE_INSTALL_APPS[appId];
+    if (appId === 'quick-memo') return _quickMemoInstallSteps();
+    if (_isIosLike()) {
+      return [
+        `${spec.label}画面をSafariで開きます。`,
+        '共有ボタンを押し、「ホーム画面に追加」を選びます。',
+        `表示名が「${spec.homeName}」になっていることを確認し、「追加」を押します。`,
+      ];
+    }
+    if (_isAndroidLike()) {
+      return [
+        `${spec.label}画面をChromeまたはEdgeで開きます。`,
+        'ブラウザメニューから「アプリをインストール」または「ホーム画面に追加」を選びます。',
+        spec.androidAfter,
+      ];
+    }
+    return [
+      `${spec.label}の単独アプリ（${spec.exe}）を起動します。`,
+      `タスクバーの${spec.label}のアイコンを右クリックします。`,
+      '「タスクバーにピン留めする」を選びます。次回からこのアイコンで単独アプリを起動できます。',
+    ];
+  }
+
   function _quickMemoInstallSteps() {
     if (_isIosLike()) {
       return [
@@ -429,6 +468,65 @@
     }
     // WebViewやnoopenerでは、別画面を開いても戻り値がnullになる。
     // Meldex本体をクイックメモへ移動させるフォールバックは行わない。
+  }
+
+  function openMeldexSatelliteApp(appId) {
+    if (appId === 'quick-memo') return openMeldexQuickMemo();
+    const spec = SATELLITE_INSTALL_APPS[appId];
+    if (!spec) return;
+    let url = spec.url;
+    try { url = new URL(spec.url, location.href).href; } catch (_) {}
+    const opened = window.open(url, '_blank', 'noopener,noreferrer');
+    if (opened) {
+      try { opened.opener = null; } catch (_) {}
+    }
+  }
+
+  function showSatelliteInstallDialog(appId) {
+    if (appId === 'quick-memo') return showQuickMemoInstallDialog();
+    const spec = SATELLITE_INSTALL_APPS[appId];
+    if (!spec) return;
+    _satelliteInstallDialogApis[appId]?.isOpen?.() && _satelliteInstallDialogApis[appId].close('replace');
+    const mobile = _isIosLike() || _isAndroidLike();
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const closeButton = _el('button', {
+      type: 'button', class: 'gb-btn gb-btn-sm',
+      'aria-label': `${spec.label}の追加手順を閉じる`,
+      dataset: { e2eId: `${appId}-install-close` }, text: '閉じる',
+    });
+    const pageButton = mobile ? _el('button', {
+      type: 'button', class: 'gb-btn gb-btn-sm gb-btn-primary primary',
+      dataset: { e2eId: `${appId}-install-page` }, text: '追加用ページを開く',
+    }) : null;
+    pageButton?.addEventListener('click', () => openMeldexSatelliteApp(appId));
+    let dialogApi = null;
+    dialogApi = window.GBUI.createModal({
+      id: `${appId}-install-dialog`,
+      titleId: `${appId}-install-title`,
+      title: spec.label + 'を' + _quickMemoInstallLabel(),
+      body: [
+        _el('p', { class: 'meldex-install-help-intro', text: mobile
+          ? `${spec.label}の単独アプリをホーム画面に追加します。追加用ページは別画面で開きます。`
+          : `${spec.label}の単独アプリをWindowsのタスクバーにピン留めします。` }),
+        _el('ol', { class: 'meldex-install-help-list' }, _satelliteInstallSteps(appId).map(step => _el('li', { text: step }))),
+      ],
+      footer: pageButton ? [pageButton, closeButton] : [closeButton],
+      variant: 'standard',
+      extraClass: 'meldex-install-help-modal',
+      geometryKey: `${appId}-install-dialog`,
+      initialFocus: pageButton || closeButton,
+      returnFocus: opener,
+      onClose: () => { if (_satelliteInstallDialogApis[appId] === dialogApi) delete _satelliteInstallDialogApis[appId]; },
+    });
+    _satelliteInstallDialogApis[appId] = dialogApi;
+    dialogApi.overlay.id = `${appId}-install-overlay`;
+    dialogApi.overlay.classList.add('modal-overlay', 'meldex-install-help-overlay');
+    dialogApi.modal.classList.add('modal');
+    dialogApi.body.classList.add('modal-body', 'meldex-install-help-body');
+    dialogApi.footer.classList.add('btn-row');
+    dialogApi.overlay.addEventListener('meldex-release-dialog-close', () => dialogApi.close('external'));
+    closeButton.addEventListener('click', () => dialogApi.close('footer'));
+    dialogApi.open();
   }
 
   function showQuickMemoInstallDialog() {
@@ -654,12 +752,14 @@
     const title = _el('div', { class: modal ? 'meldex-install-title' : 'gb-section-title meldex-install-title' });
     title.appendChild(_iconNode('download', 14));
     title.appendChild(_el('span', { text: options.app === 'quick-memo' ? 'クイックメモの追加・起動'
+      : options.app === 'memo-chat' ? 'メモチャットの追加・起動'
       : options.app === 'main' ? 'Meldex本体の追加・起動' : 'アプリの追加・起動' }));
     const desc = _el('div', {
       class: modal ? 'meldex-install-desc' : 'gb-section-desc meldex-install-desc',
       text: options.app === 'quick-memo' ? 'クイックメモの単独アプリを、端末からすぐに起動できるようにします。'
+        : options.app === 'memo-chat' ? 'メモチャットの単独アプリを、端末からすぐに起動できるようにします。'
         : options.app === 'main' ? 'ノート、シート、ボード、チャットを使うMeldex本体の起動方法を設定します。'
-        : 'Meldex本体とクイックメモの単独アプリは別々に追加します。用途に合わせて必要なものを追加してください。',
+        : 'Meldex本体と単独アプリ（クイックメモ・メモチャット）は別々に追加します。用途に合わせて必要なものを追加してください。',
     });
     const status = _el('div', {
       class: 'meldex-install-status',
@@ -712,7 +812,31 @@
       }),
       _el('div', { class: 'meldex-install-actions' }, [quickButton]),
     ]);
-    const installOptions = options.app === 'main' ? [mainOption] : options.app === 'quick-memo' ? [quickOption] : [mainOption, quickOption];
+    const memoChatSpec = SATELLITE_INSTALL_APPS['memo-chat'];
+    const memoChatButton = _el('button', {
+      type: 'button',
+      class: modal ? 'meldex-install-button meldex-install-memo-chat-button' : 'gb-btn gb-btn-sm meldex-install-memo-chat-button',
+      dataset: { e2eId: modal ? 'install-modal-open-memo-chat-button' : 'settings-install-open-memo-chat-button' },
+      'aria-haspopup': 'dialog',
+      'aria-controls': 'memo-chat-install-dialog',
+      text: _quickMemoInstallLabel(),
+    });
+    memoChatButton.addEventListener('click', () => showSatelliteInstallDialog('memo-chat'));
+    const memoChatOption = _el('div', { class: 'meldex-install-option meldex-install-option--memo-chat' }, [
+      _installOptionTitle(memoChatSpec.icon, 'メモチャット（単独アプリ）'),
+      _el('div', { class: 'meldex-install-option-desc', text: memoChatSpec.desc }),
+      _el('div', {
+        class: 'meldex-install-hint',
+        text: _isIosLike() || _isAndroidLike()
+          ? 'ホーム画面に追加すると、メモチャットとして起動できます。'
+          : '単独アプリをタスクバーにピン留めして、すばやく起動できます。',
+      }),
+      _el('div', { class: 'meldex-install-actions' }, [memoChatButton]),
+    ]);
+    const installOptions = options.app === 'main' ? [mainOption]
+      : options.app === 'quick-memo' ? [quickOption]
+      : options.app === 'memo-chat' ? [memoChatOption]
+      : [mainOption, quickOption, memoChatOption];
     section.append(title, desc, _el('div', { class: 'meldex-install-options' }, installOptions));
     _refreshInstallUi(section);
     return section;
@@ -731,7 +855,7 @@
     });
     const intro = _el('p', {
       class: 'meldex-install-help-intro',
-      text: 'Meldex本体とクイックメモの単独アプリは別々に追加できます。本体はワークスペース全体、クイックメモは短いメモや共有保存に使います。',
+      text: 'Meldex本体と単独アプリ（クイックメモ・メモチャット）は別々に追加できます。本体はワークスペース全体、クイックメモは短いメモや共有保存、メモチャットはチャット形式のメモに使います。',
     });
     const laterButton = _el('button', {
       id: 'meldex-install-prompt-later',
@@ -807,6 +931,10 @@
           _el('div', { class: 'meldex-cloud-home-install-type' }, [
             _installOptionTitle('fileText', 'クイックメモ'),
             _el('p', { text: '短いメモや共有保存用です。必要になったら設定から追加できます。' }),
+          ]),
+          _el('div', { class: 'meldex-cloud-home-install-type' }, [
+            _installOptionTitle('messagesSquare', 'メモチャット'),
+            _el('p', { text: 'チャット形式のメモ用です。必要になったら設定から追加できます。' }),
           ]),
         ]),
         status,
@@ -926,6 +1054,7 @@
     const scope = root?.querySelector ? root : document;
     const host = options.host || scope.querySelector?.('#settings-install-container');
     const app = options.app || (host?.id === 'settings-quick-memo-install-container' ? 'quick-memo'
+      : host?.id === 'settings-memo-chat-install-container' ? 'memo-chat'
       : host?.id === 'settings-install-container' ? 'main' : undefined);
     const section = _createInstallSection({ ...options, app: options.standalone ? options.app : app });
     if (options.standalone) return section;
@@ -937,7 +1066,7 @@
   function _renderPendingInstallSections(root) {
     const scope = root?.querySelectorAll ? root : document;
     const hosts = [];
-    const hostSelector = '#settings-install-container, #settings-quick-memo-install-container';
+    const hostSelector = '#settings-install-container, #settings-quick-memo-install-container, #settings-memo-chat-install-container';
     if (scope.matches?.(hostSelector)) hosts.push(scope);
     scope.querySelectorAll?.(hostSelector).forEach(host => hosts.push(host));
     hosts.forEach(host => {

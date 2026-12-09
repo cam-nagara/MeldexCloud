@@ -1,3 +1,29 @@
+      const error = new Error('競合コピーが解消処理中に更新されました。新しい世代は上書きしていません');
+      error.status = 409;
+      error.code = 'conflict_generation_changed';
+      error.recoveryPath = recoveryPath;
+      throw error;
+    }
+    await provider.deletePath(hiddenPath);
+    return { removed_path: snapshot.path, cleanup_pending: false };
+  } catch (error) {
+    if (error?.code === 'conflict_generation_changed') throw error;
+    // CAS済みmarkerは元内容を管理backupへ移したことを示す。cleanupに失敗しても
+    // markerを競合として再提示せず、利用者データを無条件deleteしない。
+    return { removed_path: snapshot.path, cleanup_pending: true };
+  }
+}
+/* gb-data-access-dropbox-fileops-annotations.js
+ *
+ * gb-data-access-dropbox-fileops-core.js の続き(同じ関数スコープに連結される
+ * 継続ファイル。IIFEはここでは開かない・閉じない。詳細は core.js 冒頭コメント参照)。
+ *
+ * 固有形式付随物廃止・管理データ一元化計画 Phase 0 監査ノート§5「切り出し範囲の
+ * 決定」の③アノテートクラスタ。Phase 4でこのクラスタを実際に共通ストレージ層
+ * (gb-system-storage.js、種別 annotations)へ載せ替える。
+ *
+ * ## 保存先の変更
+ *
  * 旧: `_events/annotations/<id>.json` への直接読み書き。
  * 新: 共通ストレージ層(document_id = アノテートid)。個人領域は `/MeldexSettings/system/v1`、
  *     参加中の共有ワークスペースに接続している場合は `<ワークスペース>/MeldexShare/system/v1`
@@ -872,29 +898,3 @@ function _restorePointKind(labelOrReason, auto, metadata) {
     ['before_llm', ['before_llm', 'llm', 'ai編集']],
     ['before_migration', ['before_migration', '移行前', '変換前', '取り込み前']],
     ['before_bulk_operation', ['before_bulk', '一括', 'bulk', 'replace']],
-    ['before_external_sync', ['before_external_sync', '同期前', '取得前']],
-    ['before_permanent_delete', ['before_permanent_delete', '完全削除前', '空にする前']],
-    ['before_conflict_resolution', ['before_conflict', '競合解決前']],
-    ['disaster_recovery', ['disaster_recovery', '災害復旧', '安全網']],
-    ['periodic', ['periodic', '周期復元', '定期復元']],
-  ];
-  for (const [kind, tokens] of rules) {
-    if (tokens.some(token => text.includes(token))) return kind;
-  }
-  return auto ? 'legacy' : 'manual';
-}
-
-function _restorePointMetadata(label, auto, metadata) {
-  return {
-    ...(metadata || {}),
-    metadata_schema_version: Math.max(2, Number(metadata?.metadata_schema_version || 0)),
-    restore_point_kind: _restorePointKind(label, auto, metadata),
-  };
-}
-
-function _shouldCreateRestorePoint(label, auto, metadata) {
-  if (!auto) return true;
-  if (_restorePointKind(label, auto, metadata) !== 'legacy') return true;
-  const text = String(label || '').toLowerCase();
-  if (!text) return true;
-  return text !== 'file write before' && text !== 'file write create before'

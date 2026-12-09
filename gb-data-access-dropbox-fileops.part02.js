@@ -226,6 +226,16 @@
       }
       const identityMeta = snapshot.providerId ? { id: snapshot.providerId } : null;
       _recordReferenceRead?.(provider, filePath, snapshot);
+      const packageCodec = window.MeldexDocumentPackage;
+      if (packageCodec?.formatForPath(filePath)) {
+        const { content } = await packageCodec.decode(filePath, snapshot.bytes, { includeAttachments: false });
+        return {
+          path: filePath,
+          content,
+          display_title: window.GBPathUtils?.displayTitle?.read(content, filePath) || '',
+          ...await _fileIdentityAndRevision(provider, filePath, entry, snapshot.etag, identityMeta, content),
+        };
+      }
       const rememberRevContent = (etagVal, rawTextVal) => {
         if (typeof _rememberCloudFileRevContent === 'function') _rememberCloudFileRevContent(provider, filePath, etagVal, rawTextVal);
       };
@@ -296,6 +306,17 @@
           lockholder: knownDropboxLock.dropbox_lockholder,
         });
       }
+      const packageCodec = window.MeldexDocumentPackage;
+      const packageKind = packageCodec?.formatForPath(filePath)?.[0];
+      if (packageKind && (body?.binary || typeof body?.content !== 'string')) {
+        throw Object.assign(new Error('Meldex文書の本文を指定してください'), { status: 422 });
+      }
+      if (packageKind) {
+        if (typeof window.MeldexFileLockStore?.requireUnlocked !== 'function') {
+          throw Object.assign(new Error('編集ロックを確認できません'), { status: 503 });
+        }
+        await window.MeldexFileLockStore.requireUnlocked(provider, filePath, { action: 'document-package-save' });
+      }
       const rawInputContent = String(body?.content ?? '');
       let content = rawInputContent;
       _rejectProductionLegacyEntryContent(filePath, content);
@@ -310,12 +331,12 @@
         throw error;
       }
       const expectedEtag = explicitEtag || transportEtag;
-      const isNote = /\.md$/i.test(filePath);
+      const isNote = packageKind === 'note' || /\.md$/i.test(filePath);
       const canonical = value => isNote ? String(value).replace(/\r\n?/g, '\n') : String(value).replace(/\r\n/g, '\n');
       const rememberSavedRevContent = (etagVal, savedText) => {
         if (typeof _rememberCloudFileRevContent === 'function') _rememberCloudFileRevContent(provider, filePath, etagVal, savedText);
       };
-      if (typeof _tryFastRevCloudFileSave === 'function') {
+      if (!packageKind && typeof _tryFastRevCloudFileSave === 'function') {
         const fastSaved = await _tryFastRevCloudFileSave({
           provider, filePath, rawInputContent, body, url, expectedEtag, createOnly, forceOverwrite, isNote, canonical,
         });
@@ -347,10 +368,15 @@
           throw error;
         }
       }
-      const currentContent = snapshot ? new TextDecoder('utf-8', { ignoreBOM: isNote }).decode(snapshot.bytes) : '';
+      if (packageKind && forceOverwrite && entry && commitEtag !== snapshot.etag) {
+        _throwEtagConflict(filePath, commitEtag, snapshot.etag);
+      }
+      const currentPackage = packageKind && snapshot ? await packageCodec.decode(filePath, snapshot.bytes) : null;
+      const currentContent = currentPackage?.content
+        ?? (snapshot ? new TextDecoder('utf-8', { ignoreBOM: isNote }).decode(snapshot.bytes) : '');
       if (snapshot?.etag) rememberSavedRevContent(snapshot.etag, currentContent);
       const currentViewContent = isNote ? currentContent.replace(/\r\n?/g, '\n') : currentContent;
-      if (/\.mel-map$/i.test(filePath)) {
+      if (packageKind === 'map' || /\.mel-map$/i.test(filePath)) {
         // Validate both sides before preparing history or uploading. Unknown future
         // formats must never be silently overwritten by an older Cloud client.
         const map = window.MeldexMapDocument;
@@ -372,6 +398,10 @@
         content = titleHelper.write(content, body?.display_title || storedTitle, filePath);
       }
       await _assertNoBoardTypeDowngrade(provider, filePath, content, entry ? currentViewContent : '');
+      if ((packageKind === 'board' && _extractFrontmatterType(content) !== 'board')
+          || (packageKind === 'note' && _extractFrontmatterType(content) === 'board')) {
+        throw Object.assign(new Error('文書形式と本文が一致しません'), { status: 422 });
+      }
       const incomingIdentityFmt = window.MeldexDocumentIdentity?.formatForPath?.(filePath, content);
       let docIdentityFmt = incomingIdentityFmt;
       if (incomingIdentityFmt) {
@@ -392,7 +422,7 @@
           ).text;
         }
       }
-      if (entry && isNote) content = _preserveNoteTextFormat(content, currentContent);
+      if (entry && isNote && !packageKind) content = _preserveNoteTextFormat(content, currentContent);
       if (entry && canonical(content) === canonical(currentContent)) {
         // A committed write may have lost its response. Acknowledge the exact
         // current snapshot without another upload or another history version.
@@ -406,7 +436,7 @@
       }
       if (entry && expectedEtag && expectedEtag !== snapshot.etag) {
         let baselineMatches = false;
-        if (docIdentityFmt === 'note' && typeof body?.base_content === 'string') {
+        if (!packageKind && docIdentityFmt === 'note' && typeof body?.base_content === 'string') {
           const id = window.MeldexDocumentIdentity.readDocumentId(currentContent, 'note');
           const baseline = id ? window.MeldexDocumentIdentity.ensureDocumentIdForOverwrite(body.base_content, 'note', id).text : body.base_content;
           baselineMatches = canonical(baseline) === canonical(currentContent);
@@ -414,6 +444,9 @@
         if (!baselineMatches) _throwEtagConflict(filePath, expectedEtag, snapshot.etag);
         commitEtag = snapshot.etag;
       }
+      const saveBytes = packageKind
+        ? await packageCodec.encode(filePath, content, currentPackage?.attachments)
+        : new TextEncoder().encode(content);
       const history = await _prepareCloudFileEdit(
         provider, filePath, currentContent, content, _versionActor(url, body), commitEtag, !!entry,
       );
@@ -426,7 +459,7 @@
         }
         writeMeta = await provider.uploadBytesConditional(
           filePath,
-          new TextEncoder().encode(content),
+          saveBytes,
           entry ? commitEtag : null,
         );
       } catch (error) {

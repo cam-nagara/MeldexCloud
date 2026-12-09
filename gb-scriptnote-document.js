@@ -223,7 +223,10 @@ function createScriptNoteDoc(parsed = {}, options = {}) {
   const doc = {
     ...src,
     fileType: src.fileType || (typeof SCRIPTNOTE_FILE_TYPE !== 'undefined' ? SCRIPTNOTE_FILE_TYPE : 'meldex-scriptnote'),
-    schema_version: SCRIPTNOTE_SCHEMA_VERSION,
+    schema_version: Math.max(
+      SCRIPTNOTE_SCHEMA_VERSION,
+      Number.isFinite(Number(src.schema_version)) ? Number(src.schema_version) : SCRIPTNOTE_SCHEMA_VERSION,
+    ),
     version: src.version || (typeof SCRIPTNOTE_FILE_VERSION !== 'undefined' ? SCRIPTNOTE_FILE_VERSION : 1),
     title: String(src.title || ''),
     layoutMode: _scriptNoteLayoutOrDefault(src.layoutMode),
@@ -279,7 +282,10 @@ function serializeScriptNoteDoc(doc) {
   const serialized = {
     ...doc,
     fileType: doc.fileType || (typeof SCRIPTNOTE_FILE_TYPE !== 'undefined' ? SCRIPTNOTE_FILE_TYPE : 'meldex-scriptnote'),
-    schema_version: SCRIPTNOTE_SCHEMA_VERSION,
+    schema_version: Math.max(
+      SCRIPTNOTE_SCHEMA_VERSION,
+      Number.isFinite(Number(doc.schema_version)) ? Number(doc.schema_version) : SCRIPTNOTE_SCHEMA_VERSION,
+    ),
     version: doc.version || (typeof SCRIPTNOTE_FILE_VERSION !== 'undefined' ? SCRIPTNOTE_FILE_VERSION : 1),
     title: String(doc.title || ''),
     layoutMode: _scriptNoteLayoutOrDefault(doc.layoutMode),

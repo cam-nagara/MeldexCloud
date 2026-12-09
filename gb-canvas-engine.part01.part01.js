@@ -585,7 +585,7 @@ function _bdPathExtension(path) {
 
 function _bdIsBoardWritablePath(path) {
   const ext = _bdPathExtension(path);
-  return ext === '.mel-board';
+  return ext === '.mel-board' || ext === '.mbrd';
 }
 
 function _bdRawLooksLikeBoardFile(raw) {

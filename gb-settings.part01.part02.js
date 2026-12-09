@@ -956,6 +956,15 @@ function _settingsPanelDisplayName(name, options) {
 
 function _settingsThemeSetDirty(value) {
   window._settingsThemeDirty = !!value;
+  if (!value && typeof captureLocalStorageSettings === 'function') {
+    const manager = typeof MeldexThemeManager !== 'undefined' ? MeldexThemeManager : {};
+    window.__settingsThemePreviewHistoryBaseline = captureLocalStorageSettings([
+      manager.THEME_UI_APPLICATIONS_KEY, manager.THEME_UI_AUTO_TONE_KEY,
+      manager.STANDARD_PALETTE_ADJUST_STORAGE_KEY, manager.THEME_COLOR_SET_KEY, manager.THEME_OS_ACCENT_KEY,
+      typeof THEME_COLOR_SLOT_SETTINGS_KEY !== 'undefined' ? THEME_COLOR_SLOT_SETTINGS_KEY : null,
+      typeof THEME_COLOR_EXTRA_SLOT_SETTINGS_KEY !== 'undefined' ? THEME_COLOR_EXTRA_SLOT_SETTINGS_KEY : null,
+    ]);
+  }
 }
 
 function _settingsThemeMarkDirty() {
@@ -1054,6 +1063,21 @@ function restoreThemeSnapshot(snap) {
         preserveStoredThemeUi: true,
         skipHistory: true,
       });
+    }
+    if (colorSetKey && Object.prototype.hasOwnProperty.call(snap, '__themeColorSet')) {
+      if (snap.__themeColorSet == null) localStorage.removeItem(colorSetKey);
+      else localStorage.setItem(colorSetKey, snap.__themeColorSet);
+    }
+    if (Object.prototype.hasOwnProperty.call(snap, '__standardPaletteAdjust')) {
+      if (snap.__standardPaletteAdjust == null) localStorage.removeItem(standardPaletteKey);
+      else localStorage.setItem(standardPaletteKey, snap.__standardPaletteAdjust);
+      if (typeof MeldexThemeManager.applyThemeStandardPaletteAdjustFromTheme === 'function') {
+        MeldexThemeManager.applyThemeStandardPaletteAdjustFromTheme(MeldexThemeManager.getThemeById?.(themeId), { preserveStored: snap.__standardPaletteAdjust != null });
+      }
+    }
+    if (osAccentKey && Object.prototype.hasOwnProperty.call(snap, '__themeOsAccent')) {
+      if (snap.__themeOsAccent == null) localStorage.removeItem(osAccentKey);
+      else localStorage.setItem(osAccentKey, snap.__themeOsAccent);
     }
     if (Object.prototype.hasOwnProperty.call(snap, '__themeColorSlots')) {
       if (snap.__themeColorSlots == null) localStorage.removeItem(colorSlotKey);

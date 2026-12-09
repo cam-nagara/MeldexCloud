@@ -63,6 +63,12 @@
   function labelForExtension(appId, ext) {
     const value = String(ext || '').toLowerCase();
     const labels = {
+      '.mnot': 'Meldexノート',
+      '.mscn': 'Meldexシナリオ',
+      '.mbrd': 'Meldexボード',
+      '.mnot': 'Meldexノート',
+      '.mscn': 'Meldexシナリオ',
+      '.mbrd': 'Meldexボード',
       '.mel-sheet': 'Meldexシート',
       '.mel-scenario': 'Meldexシナリオ',
       '.mel-board': 'Meldexボード',

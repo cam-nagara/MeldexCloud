@@ -2279,9 +2279,21 @@
   // 覆い隠してシートが0件表示になる（Xブックマーク等で実際に発生した）。
   // 存在確認ができない場合は作らずに投げ、呼び出し元の再試行へ委ねる。
   async function _assertSheetStoreMissing(provider, dbPath) {
-    if (typeof provider?.statPath !== 'function') return;
-    const stat = await provider.statPath(_sheetStorePath(dbPath));
-    if (stat) throw new Error('シートの保管ファイルを読み取れませんでした。時間をおいてもう一度お試しください');
+    if (await _sheetStoreExistsFresh(provider, dbPath)) {
+      throw new Error('シートの保管ファイルを読み取れませんでした。時間をおいてもう一度お試しください');
+    }
+  }
+
+  // 新規作成の判断には、手元に残したフォルダ一覧の写し（再読込をまたいで残る）を使わない。写しが
+  // 保管ファイルの作成より古いと「無い」と見えて新規作成し、既存のファイルと必ず競合した
+  // （再読込直後にシートを開くと「ほかの変更とぶつかりました」: 2026-12-07 テーマ網羅検査）。
+  async function _sheetStoreExistsFresh(provider, dbPath) {
+    const storePath = _sheetStorePath(dbPath);
+    if (typeof provider?.refreshMetadata === 'function') {
+      return !!await provider.refreshMetadata(storePath, { skipMissingGuard: true });
+    }
+    if (typeof provider?.statPath !== 'function') return false;
+    return !!await provider.statPath(storePath);
   }
 
   const _sheetStoreEnsureInFlight = new Map();
@@ -2296,7 +2308,12 @@
     const task = (async () => {
       const existing = await _readSheetStoreMaybe(provider, key);
       if (existing) return existing;
-      await _assertSheetStoreMissing(provider, key);
+      // 写しでは無く見えても実在する時は、確かめ直した情報で読み直して使う。
+      if (await _sheetStoreExistsFresh(provider, key)) {
+        const reread = await _readSheetStoreMaybe(provider, key);
+        if (reread) return reread;
+        throw new Error('シートの保管ファイルを読み取れませんでした。時間をおいてもう一度お試しください');
+      }
       const store = _emptySheetStore(key);
       await _directoryHandle(provider, key, true);
       await provider.writeJson(_sheetStorePath(key), store);
@@ -2522,9 +2539,23 @@
   async function _migrateMarkdownEntriesToSheetStore(provider, dbPath, store, signal) {
     const base = _normalizeFolderPath(dbPath);
     const scopeKey = JSON.stringify([provider?._mediaScope || '', provider?._dropboxLocation?.(base) || base]);
-    if (!signal && _sheetMigrationInflight.has(scopeKey)) {
-      return _sheetMigrationInflight.get(scopeKey);
+    // 同じシートへの移行は、中断信号の有無に関わらず1本にまとめる。中断信号つきの読込（シートを開く時の
+    // 一覧読込）を別々に走らせると、同じ保管ファイルを古い版のまま二重に書いて2本目が必ず競合し、
+    // 開いただけで「ほかの変更とぶつかりました」と競合の退避ファイルが残った（2026-12-07 テーマ網羅検査）。
+    // まとめた移行は呼び出し元の中断では止めず、各呼び出し元は自分の中断だけで待つのをやめる。
+    const waitWithSignal = (promise) => {
+      if (!signal) return promise;
+      if (signal.aborted) return Promise.reject(new DOMException('シートの読込が中断されました', 'AbortError'));
+      return new Promise((resolve, reject) => {
+        const onAbort = () => reject(new DOMException('シートの読込が中断されました', 'AbortError'));
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+      });
+    };
+    if (_sheetMigrationInflight.has(scopeKey)) {
+      return waitWithSignal(_sheetMigrationInflight.get(scopeKey));
     }
+    if (signal?.aborted) throw new DOMException('シートの読込が中断されました', 'AbortError');
     const run = (async () => {
       let next = store || await _ensureSheetStore(provider, base);
       const addedFileNames = [];
@@ -2540,6 +2571,7 @@
       const nonEntryNames = new Set(prevChecked?.sig === sig ? prevChecked.nonEntryNames : []);
       let readFailed = false;
       const pending = mdCandidates.filter(item => !next.rows[item.name] && !nonEntryNames.has(item.name));
+      // まとめた移行は呼び出し元の中断では止めない（各呼び出し元は waitWithSignal で自分の中断だけ待つのをやめる）。
       const loaded = await _mapSheetReads(pending, async item => {
         if (readFailed) return null;
         const filePath = _joinPath(base, item.name);
@@ -2550,8 +2582,7 @@
           readFailed = true;
           throw error;
         }
-      }, signal);
-      if (signal?.aborted) throw new DOMException('シートの読込が中断されました', 'AbortError');
+      });
       // Keep migration order and leave the store untouched if any read fails.
       for (const { item, filePath, parsed } of loaded) {
         if (String(parsed.frontmatter?.type || '') !== 'settings-entry') {
@@ -2568,16 +2599,15 @@
         };
         addedFileNames.push(item.name);
       }
-      if (signal?.aborted) throw new DOMException('シートの読込が中断されました', 'AbortError');
       if (addedFileNames.length) next = await _writeSheetStore(provider, base, next, { changedFileNames: addedFileNames });
       _sheetMigrationCheckedByBase.delete(scopeKey);
       _sheetMigrationCheckedByBase.set(scopeKey, { sig, nonEntryNames });
       while (_sheetMigrationCheckedByBase.size > 512) _sheetMigrationCheckedByBase.delete(_sheetMigrationCheckedByBase.keys().next().value);
       return next;
     })();
-    if (!signal) _sheetMigrationInflight.set(scopeKey, run);
-    try { return await run; }
-    finally { if (_sheetMigrationInflight.get(scopeKey) === run) _sheetMigrationInflight.delete(scopeKey); }
+    _sheetMigrationInflight.set(scopeKey, run);
+    run.then(() => {}, () => {}).finally(() => { if (_sheetMigrationInflight.get(scopeKey) === run) _sheetMigrationInflight.delete(scopeKey); });
+    return waitWithSignal(run);
   }
 
   async function _sheetStoreForRead(provider, dbPath, knownMode, signal) {
@@ -4431,7 +4461,7 @@
   function _sheetFormPathsIn(value, out = new Set(), depth = 0) {
     if (depth > 4 || value == null) return out;
     if (typeof value === 'string') {
-      if (/\.mel-form$/i.test(value)) out.add(_normalizeFolderPath(value));
+      if (/\.(?:mel-form|mfrm)$/i.test(value)) out.add(_normalizeFolderPath(value));
     } else if (Array.isArray(value)) {
       value.slice(0, 500).forEach(item => _sheetFormPathsIn(item, out, depth + 1));
     } else if (typeof value === 'object') {
@@ -4463,7 +4493,7 @@
   _pathMutationHooks.push(event => {
     const oldPath = _normalizeFolderPath(event?.oldPath || event?.path || '');
     const newPath = _normalizeFolderPath(event?.newPath || '');
-    const touchesForm = /\.mel-form$/i.test(oldPath) || /\.mel-form$/i.test(newPath);
+    const touchesForm = /\.(?:mel-form|mfrm)$/i.test(oldPath) || /\.(?:mel-form|mfrm)$/i.test(newPath);
     if (!touchesForm && event?.isFolder !== true) return;
     if (event?.action === 'delete' || !newPath) {
       if (touchesForm) _sheetFormCatalog.local.set(oldPath, false);
@@ -4486,9 +4516,13 @@
   });
 
   // フォームが指すシート（パスと、M-026 のシートの番号 sheet.cloud_id）。
+  async function _readFormBody(provider, path) {
+    return window.MeldexDocumentPackage?.readText(provider, path) ?? provider.readText(path);
+  }
+
   async function _sheetFormDocSheet(provider, candidate) {
     try {
-      const doc = JSON.parse(await provider.readText(candidate));
+      const doc = JSON.parse(await _readFormBody(provider, candidate));
       if (doc.meldex?.topic_attachment === true) return { sheet: '', cloudId: '' };
       if (doc.fileType !== 'meldex-form' || doc.schema_version !== 1) return { sheet: '', cloudId: '' };
       const cloudId = window.MeldexReferenceIds?.isDropboxId?.(doc.sheet?.cloud_id) ? doc.sheet.cloud_id : '';
@@ -4509,7 +4543,7 @@
     if (catalog.flight) return catalog.flight;
     const generation = catalog.generation;
     const flight = (async () => {
-      const searched = await provider.searchFilesByExtension('', ['mel-form']);
+      const searched = await provider.searchFilesByExtension('', ['mel-form', 'mfrm']);
       const found = new Map();
       for (const file of searched.files || []) {
         const path = _normalizeFolderPath(file.path);
@@ -4561,7 +4595,7 @@
     };
     const matches = async (candidate, automatic = false) => {
       try {
-        const doc = JSON.parse(await provider.readText(candidate));
+        const doc = JSON.parse(await _readFormBody(provider, candidate));
         if (automatic && doc.meldex?.topic_attachment === true) return false;
         return doc.fileType === 'meldex-form' && doc.schema_version === 1
           && await boundSheet(doc, candidate === preferred) === sheet;
@@ -4582,7 +4616,7 @@
     // A local folder opened in the browser has no search index; listing it
     // stays on this device.
     await _iterateWorkspaceFiles(provider, async candidate => {
-      if (!found && candidate.endsWith('.mel-form') && await matches(candidate, true)) found = candidate;
+      if (!found && /\.(?:mel-form|mfrm)$/i.test(candidate) && await matches(candidate, true)) found = candidate;
     }, '');
     return found || malformedPreferred;
   }
@@ -8275,7 +8309,7 @@
       const provider = await _requirePwaProvider('readwrite');
       const path = _normalizeFolderPath(body?.path || '');
       await _requireUnlocked(provider, path, { action: 'form-publication' });
-      const doc = window.MeldexFormDocument.parse(await provider.readText(path));
+      const doc = window.MeldexFormDocument.parse(await _readFormBody(provider, path));
       const sheetPath = await _resolvePublishedSheet(provider, doc.sheet);
       await _requireUnlocked(provider, sheetPath, { action: 'form-publication' });
       const [source, sheet] = await Promise.all([provider.getMetadata(path), provider.getMetadata(sheetPath)]);
@@ -8288,7 +8322,7 @@
       const provider = await _requirePwaProvider('readwrite');
       const source = _normalizeFolderPath(body?.source_path || '');
       await _requireUnlocked(provider, source, { action: 'form-response-import' });
-      const doc = window.MeldexFormDocument.parse(await provider.readText(source));
+      const doc = window.MeldexFormDocument.parse(await _readFormBody(provider, source));
       const cfg = doc.publish || {};
       if (!cfg.form_submit_enabled || cfg.form_submit_token !== body?.token || cfg.form_source_id !== body?.form_source_id)
         throw Object.assign(new Error('フォームの受付が停止・変更されています'), { status: 403 });

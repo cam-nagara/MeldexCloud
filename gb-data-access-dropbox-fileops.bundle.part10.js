@@ -1,3 +1,76 @@
+          : (typeof window.getItemDropboxLockInfo === 'function' ? window.getItemDropboxLockInfo(targetPath, provider) : null);
+        const dropboxLocked = Boolean(rawObj?.dropbox_locked || (lockInfo?.is_locked && lockInfo?.is_lockholder === false));
+        const dropboxLockholder = String(rawObj?.dropbox_lockholder || lockInfo?.lockholder_name || '');
+        return { readOnly, lockInfo, dropboxLocked, dropboxLockholder };
+      };
+      if (typeof provider.statPath === 'function') {
+        const stat = await provider.statPath(targetPath);
+        if (!stat) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
+        const { readOnly, lockInfo, dropboxLocked, dropboxLockholder } = resolveAccess(stat);
+        const isDir = stat.kind === 'directory' || stat.kind === 'folder' || stat.isDir;
+        return {
+          created: stat.created || stat.modified || '',
+          modified: stat.modified || '',
+          ...(isDir ? {} : { size: Number(stat.size || 0) }),
+          kind: isDir ? 'folder' : 'file',
+          read_only: readOnly,
+          file_lock_info: isDir ? (lockInfo ?? null) : (lockInfo || null),
+          dropbox_locked: dropboxLocked,
+          dropbox_lockholder: dropboxLockholder,
+        };
+      }
+      const entry = await _resolveEntryHandle(provider, targetPath, { preferFile: true });
+      if (!entry) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
+      const { readOnly, lockInfo, dropboxLocked, dropboxLockholder } = resolveAccess(entry.handle);
+      if (entry.kind === 'directory') {
+        return {
+          created: '', modified: '', kind: 'folder',
+          read_only: readOnly, file_lock_info: lockInfo ?? null,
+          dropbox_locked: dropboxLocked, dropbox_lockholder: dropboxLockholder,
+        };
+      }
+      const stats = entry.handle?.listedStats || await _fileStats(entry.handle);
+      return {
+        created: stats.modified, modified: stats.modified, size: stats.size, kind: 'file',
+        read_only: readOnly, file_lock_info: lockInfo || null,
+        dropbox_locked: dropboxLocked, dropbox_lockholder: dropboxLockholder,
+      };
+    }
+
+/* === gb-data-access-dropbox-fileops-copy-routes.js === */
+/* Dropbox Cloud duplicate/save-as route orchestration continuation. */
+    async function runBrowserCopyOperation(journal, provider, operation, operationId, payload, source, chooseDestination, options) {
+      const result = await journal.withFlight(provider, operationId, operation, payload, async identity => {
+        let record = await journal.load(provider, operationId, operation, payload, identity);
+        if (!record) {
+          const { destPath } = await chooseDestination();
+          record = await journal.prepare(provider, operationId, operation, payload, {
+            source: payload.path, destination: destPath, kind: source.kind, aftercare_completed: [],
+          }, identity);
+        }
+        if (record.state === 'completed') return record.result;
+        const destPath = String(record.intent?.destination || '');
+        if (!destPath) throw new Error('コピー先を確認できません');
+        if (!record.intent.browser_published) {
+          // copyPath checks for a pre-existing destination under the OPFS write lock.
+          // An interrupted copy that already reached disk must never overwrite it on retry.
+          await provider.copyPath(payload.path, destPath);
+          record = { ...record, intent: { ...record.intent, browser_published: true } };
+          await journal.updateIntent(provider, operationId, operation, payload, record.intent);
+        } else if ((await provider.statPathFresh(destPath))?.kind !== source.kind) {
+          throw Object.assign(new Error('保存済みのコピー先を確認できません'), { status: 409 });
+        }
+        const destName = _basename(destPath);
+        await journal.runAftercare(provider, operationId, operation, payload, record, [
+          { name: 'csv-sidecars', noop: source.kind !== 'directory' && !/\.csv$/i.test(payload.path), run: async () => {
+            const destination = source.kind === 'file' ? await provider.statPathFresh?.(destPath) : null;
+            return _relocateCsvSidecars(provider, payload.path, destPath, source.kind === 'directory', true, {
+              destinationProviderId: String(destination?.meta?.id || destination?.meta?.provider_id || ''),
+            });
+          } },
+          { name: 'path-mutation-hooks', run: () => _runPathMutationHooks({
+            action: 'copy', oldPath: payload.path, newPath: destPath, isFolder: source.kind === 'directory', operationId,
+          }) },
         ]);
         return journal.complete(provider, operationId, operation, payload, {
           ok: true, operation_id: operationId, new_path: destPath,
@@ -825,76 +898,3 @@
           new_name: movedEntryName(destination, kind), file_id: _fnvFileId(destination), relocate },
       };
     }
-
-    async function finishDeferredMoveReferences(provider, journal, selected, related = []) {
-      const group = selected.intent.reference_batch_id;
-      const candidates = group ? await journal.listMoveReferenceBatch(provider, group) : [selected];
-      if (!group && selected.intent.aftercare_deferred && selected.intent.kind === 'file'
-          && typeof _rewriteStoredPathsBatchForProvider === 'function' && typeof journal.completeBatch === 'function') {
-        const occupied = new Set([selected.intent.source, selected.intent.destination].map(path => path.toLowerCase()));
-        const identities = new Set([selected.intent.provider_id]);
-        for (const record of related) {
-          const intent = record.intent;
-          if (record.operation_id === selected.operation_id || record.state !== 'prepared'
-              || intent.kind !== 'file' || intent.reference_batch_id
-              || intent.reference_rewrite_pending !== true || intent.aftercare_deferred !== true
-              || intent.alias_scope !== selected.intent.alias_scope || identities.has(intent.provider_id)) continue;
-          const paths = [intent.source, intent.destination].map(path => path.toLowerCase());
-          if (paths.some(path => occupied.has(path))) continue;
-          paths.forEach(path => occupied.add(path));
-          identities.add(intent.provider_id);
-          candidates.push(record);
-        }
-      }
-      const checks = await mapMoveChunks(candidates, record => deferredMovePlan(provider, record));
-      const plans = checks.filter(result => result.status === 'fulfilled').map(result => result.value);
-      if (!plans.length || (!group && !plans.some(plan => plan.selected.operation_id === selected.operation_id))) {
-        throw checks[0]?.reason || changedMoveLocation();
-      }
-      const plansByPath = new Map();
-      const mappings = [];
-      const aliases = new Map();
-      for (const plan of plans) {
-        const providerId = plan.selected.intent.provider_id;
-        for (const mapping of plan.mappings) {
-          const key = mapping.oldPath.toLowerCase();
-          const previous = plansByPath.get(key);
-          if (previous && (previous.selected.intent.provider_id !== providerId
-              || !previous.mappings.some(edge => edge.oldPath === mapping.oldPath && edge.newPath === mapping.newPath))) {
-            throw changedMoveLocation();
-          }
-          if (!previous) {
-            plansByPath.set(key, plan);
-            mappings.push(mapping);
-          }
-          if (plan.selected.intent.alias_publication_pending === true) aliases.set(key, { ...mapping, providerId });
-        }
-      }
-      // 計画を作る時に、全件の今の場所と旧パスが空いていることを確かめたばかり（まだ何も書き換えていない）。
-      let verifiedSinceWrite = true;
-      // 旧パスの対応表は、記録する直前に旧パスが空いていて新しい場所に同じファイルがあることを1件ずつ確かめる。
-      // 1件の移動で全ての旧パスを記録する時は、それが後処理の後の場所確認を兼ねる。
-      const combinedSingles = !group && plans.length > 1;
-      if (combinedSingles) {
-        // Distinct files can share one folder-link update, alias publication
-        // and scan of referring documents.
-        for (const plan of plans) {
-          await runDeferredMoveAftercare(provider, plan, { deferStoredPaths: true });
-        }
-        await verifyMovePlans(plans);
-        await _rewriteStoredPathsBatchForProvider(provider, mappings);
-        verifiedSinceWrite = false;
-      }
-      const aliasesCoverPlan = plans.length === 1 && plans[0].mappings.length > 0
-        && plans[0].mappings.every(mapping => aliases.has(mapping.oldPath.toLowerCase()));
-      let aliasesVerifyLocation = false;
-      if (!group && !combinedSingles && plans[0].selected.intent.aftercare_deferred === true) {
-        await runDeferredMoveAftercare(provider, plans[0], { verified: plans.length === 1, aliasesVerifyAfter: aliasesCoverPlan });
-        // 後処理は書き換えの後に場所を確かめ直してから戻る（対応表の記録が確かめる時を除く）
-        verifiedSinceWrite = plans.length === 1 && !aliasesCoverPlan;
-        aliasesVerifyLocation = aliasesCoverPlan;
-      }
-      if (aliases.size) {
-        if (verifiedSinceWrite || aliasesVerifyLocation) plans.forEach(plan => plan.checkWorkspace());
-        else await verifyMovePlans(plans);
-        let published;

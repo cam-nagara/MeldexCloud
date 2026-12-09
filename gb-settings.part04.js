@@ -328,7 +328,7 @@
     // 失敗扱いへ戻さず、保存本体とは分離して次回の履歴記録へ委ねる。
     try {
       if (settingsHistoryBefore && typeof _pushSettingsDialogStorageHistory === 'function') {
-        _pushSettingsDialogStorageHistory('設定: 共通設定保存', settingsHistoryBefore);
+        _pushSettingsDialogStorageHistory('設定: 共通設定保存', settingsHistoryBefore, themeDirty ? themePreviewHistoryBeforeSave : null);
       }
       if (pendingSourceHistory && typeof pushOutlinerRootsSettingsHistory === 'function') {
         pushOutlinerRootsSettingsHistory('設定: ソースフォルダ保存', pendingSourceHistory.before, pendingSourceHistory.after);
@@ -408,6 +408,7 @@
       catch (draftError) { rollbackFailures.push(draftError?.message || '編集中の配色を復元できませんでした'); }
     }
     if (typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(themeDirty);
+    if (themeDirty) window.__settingsThemePreviewHistoryBaseline = themePreviewHistoryBeforeSave;
     if (sourceFolderHistoryBefore) {
       if (typeof _restoreOutlinerRootsSettingsSnapshot !== 'function') {
         rollbackFailures.push('ソースフォルダ設定の復元機能を利用できません');
@@ -1310,7 +1311,8 @@ function _restoreSettingsDialogStorageAfterHistory(keys) {
   if (keys.some(key => key.startsWith('meldex-a11y-'))) {
     window.MeldexAccessibility?.applyPreferences?.();
   }
-  if (keys.some(key => ['editor-theme', 'editor-theme-name', 'meldex-default-theme-id', 'meldex-custom-themes'].includes(key) || key.startsWith('meldex-theme-'))) {
+  if (keys.some(key => ['editor-theme', 'editor-theme-name', 'meldex-default-theme-id', 'meldex-custom-themes'].includes(key) || key.startsWith('meldex-theme-')
+      || (typeof MeldexThemeManager !== 'undefined' && (MeldexThemeManager.THEME_SETTINGS_KEYS || []).includes(key)))) {
     // Storage undo can remove the newly selected custom theme entirely. Apply
     // the restored preset before its saved overrides, clearing obsolete vars.
     window.MeldexThemeManager?.refreshThemeSettingsAfterExternalChange?.(keys);
@@ -1322,14 +1324,33 @@ function _restoreSettingsDialogStorageAfterHistory(keys) {
   }
 }
 
-function _pushSettingsDialogStorageHistory(label, beforeSnapshot) {
+async function _restoreSettingsThemeHistoryAndPersist(snapshot, onRestore) {
+  const current = captureLocalStorageSettings(snapshot.keys);
+  try {
+    restoreLocalStorageSettings(snapshot, onRestore);
+    const result = await _saveUiConfigToServer();
+    if (result?.ok === false) throw new Error('取り消したテーマを保存できませんでした');
+    return true;
+  } catch (error) {
+    const keys = current.keys.filter(key => localStorage.getItem(key) !== current.storage[key]);
+    restoreLocalStorageSettings({ keys, storage: current.storage }, onRestore);
+    throw error;
+  }
+}
+
+function _pushSettingsDialogStorageHistory(label, beforeSnapshot, previewBaseline = null) {
   if (!beforeSnapshot || typeof pushLocalStorageSettingsHistory !== 'function') return false;
+  const before = previewBaseline ? {
+    keys: [...new Set([...beforeSnapshot.keys, ...previewBaseline.keys])],
+    storage: { ...beforeSnapshot.storage, ...previewBaseline.storage },
+  } : beforeSnapshot;
   return pushLocalStorageSettingsHistory(
     label || '設定: 共通設定保存',
-    beforeSnapshot,
+    before,
     _captureSettingsDialogStorageSnapshot(),
     '',
-    _restoreSettingsDialogStorageAfterHistory
+    _restoreSettingsDialogStorageAfterHistory,
+    previewBaseline ? { restore: _restoreSettingsThemeHistoryAndPersist } : undefined
   );
 }
 

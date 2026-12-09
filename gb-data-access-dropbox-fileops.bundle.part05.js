@@ -1,3 +1,29 @@
+    ['before_external_sync', ['before_external_sync', '同期前', '取得前']],
+    ['before_permanent_delete', ['before_permanent_delete', '完全削除前', '空にする前']],
+    ['before_conflict_resolution', ['before_conflict', '競合解決前']],
+    ['disaster_recovery', ['disaster_recovery', '災害復旧', '安全網']],
+    ['periodic', ['periodic', '周期復元', '定期復元']],
+  ];
+  for (const [kind, tokens] of rules) {
+    if (tokens.some(token => text.includes(token))) return kind;
+  }
+  return auto ? 'legacy' : 'manual';
+}
+
+function _restorePointMetadata(label, auto, metadata) {
+  return {
+    ...(metadata || {}),
+    metadata_schema_version: Math.max(2, Number(metadata?.metadata_schema_version || 0)),
+    restore_point_kind: _restorePointKind(label, auto, metadata),
+  };
+}
+
+function _shouldCreateRestorePoint(label, auto, metadata) {
+  if (!auto) return true;
+  if (_restorePointKind(label, auto, metadata) !== 'legacy') return true;
+  const text = String(label || '').toLowerCase();
+  if (!text) return true;
+  return text !== 'file write before' && text !== 'file write create before'
     && !text.endsWith('更新前') && !text.endsWith('作成前') && !text.endsWith('通常保存前');
 }
 
@@ -872,29 +898,3 @@ async function _relocateVersionHistory(provider, oldPath, newPath, isFolder, { p
   const records = projected || await adapter.listDocuments(kind);
   const legacyIdentityChecks = new Map();
   let moved = 0;
-  for (const record of records) {
-    const payload = record?.payload || {};
-    const current = _normalizeFolderPath(payload.original_relative_path || '');
-    const matches = current === normalizedOld || (isFolder && current.startsWith(normalizedOld + '/'));
-    if (!matches) continue;
-    if (!isFolder && !await _canRelocateFileVersion(provider, payload, normalizedOld, providerId, legacyIdentityChecks)) continue;
-    const suffix = current === normalizedOld ? '' : current.slice(normalizedOld.length);
-    const nextPath = normalizedNew + suffix;
-    _relocationPathProjection.delete(scopeKey + '\0' + record.documentId);
-    const saved = await adapter.save(
-      kind,
-      record.documentId,
-      { ...payload, original_relative_path: nextPath },
-      { expectedRevision: record.revision, ...(accountId ? { expectedAccountId: accountId } : {}) },
-    );
-    if (scopeKey && saved?.revision) {
-      _rememberRelocationPath(scopeKey + '\0' + record.documentId, String(saved.revision), nextPath);
-    }
-    moved += 1;
-  }
-  return moved > 0;
-}
-
-async function _relocateMovedVersionHistory(provider, moves) {
-  if (!moves.length) return;
-  await _awaitPendingEditFinalizations({ provider, moves: moves.map(({ mapping }) => mapping) });

@@ -2235,6 +2235,7 @@ function setFolderSubfolderContentsEnabled(enabled) {
 }
 
 function canShowContainedFiles(item) {
+  if (window.MeldexDocumentPackage?.formatForPath(item?.path)) return true;
   const type = String(item?.type || '').toLowerCase();
   if (['database','sheet','page','note','board','scriptnote','scenario','form-app','calendar','schedule','map'].includes(type)) return true;
   const path = String(item?.path || '').toLowerCase();
@@ -2245,8 +2246,10 @@ function canShowContainedFiles(item) {
 async function showContainedFiles(item) {
   if (!item?.path || !canShowContainedFiles(item)) return false;
   try {
-    const query = '/contained-files?path=' + encodeURIComponent(item.path)
-      + '&type=' + encodeURIComponent(item.type || '');
+    const isPackage = !!window.MeldexDocumentPackage?.formatForPath(item.path);
+    const query = isPackage
+      ? '/archive/browse?path=' + encodeURIComponent(item.path)
+      : '/contained-files?path=' + encodeURIComponent(item.path) + '&type=' + encodeURIComponent(item.type || '');
     const result = await apiFetch(query, { foreground: true });
     const label = (item.name || String(item.path).split(/[\\/]/).pop() || 'ファイル') + ' 内のファイル';
     await openFolder(label, item.path, {

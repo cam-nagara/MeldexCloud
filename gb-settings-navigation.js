@@ -104,11 +104,12 @@ const MELDEX_SETTINGS_NAVIGATION = Object.freeze([
   },
   {
     id: '導入・アプリ連携',
-    desc: 'Meldex本体、クイックメモ、ファイル関連付け、RenderList',
+    desc: 'Meldex本体、クイックメモ、メモチャット、ファイル関連付け、RenderList',
     icon: 'download',
     pages: [
       { id: 'setup', label: 'Meldex本体', panels: ['全般'], view: 'setup', commitMode: 'immediate-safe' },
       { id: 'quick-memo-setup', label: 'クイックメモ', panels: ['全般'], view: 'quick-memo-setup', commitMode: 'immediate-safe' },
+      { id: 'memo-chat-setup', label: 'メモチャット', panels: ['全般'], view: 'memo-chat-setup', commitMode: 'immediate-safe' },
       { id: 'file-associations', label: 'ファイル関連付け', panels: ['全般'], view: 'file-associations', commitMode: 'immediate-safe' },
       { id: 'archive-tools', label: '圧縮・解凍', panels: ['全般'], view: 'archive-tools', commitMode: 'immediate-safe' },
       { id: 'renderlist', label: 'RenderList', panels: ['全般'], view: 'renderlist', commitMode: 'immediate-safe' },
@@ -183,6 +184,7 @@ const MELDEX_SETTINGS_NAVIGATION_ALIASES = Object.freeze({
   'Chrome拡張機能': { tabId: 'Webクリップ', pageId: 'web-clipper' },
   'Meldex本体': { tabId: '導入・アプリ連携', pageId: 'setup' },
   'クイックメモ': { tabId: '導入・アプリ連携', pageId: 'quick-memo-setup' },
+  'メモチャット': { tabId: '導入・アプリ連携', pageId: 'memo-chat-setup' },
   'ファイル関連付け': { tabId: '導入・アプリ連携', pageId: 'file-associations' },
   '定期実行': { tabId: 'Webクリップ', pageId: 'web-clipper' },
   '診断・更新': { tabId: 'フィードバック', pageId: 'diagnostics' },
@@ -221,7 +223,7 @@ function _settingsNavigationRuntimeTabs() {
   return MELDEX_SETTINGS_NAVIGATION.map(tab => ({
     ...tab,
     desc: !desktop && tab.id === 'AI' ? 'AIキー、管理者AI、記憶・指示、AI使用量'
-      : !desktop && tab.id === '導入・アプリ連携' ? 'Meldex本体、クイックメモの追加・起動'
+      : !desktop && tab.id === '導入・アプリ連携' ? 'Meldex本体、クイックメモ、メモチャットの追加・起動'
       : !desktop && tab.id === 'インポート' ? '外部ノート・Googleデータの取り込み'
       : !desktop && tab.id === 'Webクリップ' ? 'Web Clipper、Xブックマークの共通設定'
       : !desktop && tab.id === 'ゴミ箱・データ保守' ? '削除したファイルの復元、タグのメンテナンス'

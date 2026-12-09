@@ -1457,20 +1457,27 @@
     ARCHIVE_FILE_URL_RE.lastIndex = 0;
     // Custom properties are also persisted as theme settings. Their source
     // references must survive reload; only rendered CSS uses transient blobs.
-    const sourceValues = Array.from(element.style || [])
-      .filter(name => name.startsWith('--'))
-      .map(name => element.style.getPropertyValue(name).trim());
-    const rawMatches = [...styleValue.matchAll(RAW_URL_RE), ...styleValue.matchAll(MEDIA_URL_RE), ...styleValue.matchAll(THUMB_URL_RE), ...styleValue.matchAll(ARCHIVE_FILE_URL_RE)];
-    rawMatches.forEach((match) => {
-      const urlText = match[0];
-      if (sourceValues.some(value => value === urlText || value.endsWith(urlText))) return;
-      ensureDisplayUrl(urlText).then((info) => {
-        const current = element.getAttribute('style') || '';
-        if (!current.includes(urlText) || !info?.url) return;
-        const next = current.replaceAll(urlText, info.url);
-        if (next !== current) element.setAttribute('style', next);
-      }).catch(() => {});
-    });
+    for (const property of Array.from(element.style)) {
+      const value = element.style.getPropertyValue(property);
+      if (property.startsWith('--') && !/url\s*\(/i.test(value)) continue;
+      const matches = value.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s'"\)]+))\s*\)/gi);
+      for (const match of matches) {
+        const urlText = match[1] ?? match[2] ?? match[3];
+        const supported = [RAW_URL_RE, MEDIA_URL_RE, THUMB_URL_RE, ARCHIVE_FILE_URL_RE].some(pattern => {
+          pattern.lastIndex = 0;
+          const found = pattern.test(urlText);
+          pattern.lastIndex = 0;
+          return found;
+        });
+        if (!supported) continue;
+        ensureDisplayUrl(urlText).then((info) => {
+          const current = element.style.getPropertyValue(property);
+          if (!current.includes(urlText) || !info?.url) return;
+          const next = current.replaceAll(urlText, info.url);
+          if (next !== current) element.style.setProperty(property, next, element.style.getPropertyPriority(property));
+        }).catch(() => {});
+      }
+    }
   }
 
   function _processElement(element) {

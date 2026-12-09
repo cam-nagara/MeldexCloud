@@ -389,11 +389,12 @@
                 var host = _currentPageHost();
                 if (!host || host.dataset.path !== path) return false;
                 var target = writeRubyPresentation(host.dataset.frontmatter || '', rubyPresentationFromFrontmatter(fm));
-                return _commitFrontmatter(host, target).then(function () {
+                return _commitFrontmatter(host, target).then(function (ok) {
                   var p = rubyPresentationFromFrontmatter(host.dataset.frontmatter || '');
                   doc.rubyPresentation = p;
                   applyRubyPresentation(host, p);
                   _notifyRubyChange(doc);
+                  return ok;
                 });
               };
             };

@@ -248,7 +248,7 @@
 
   function _isTextLikePath(path) {
     const ext = _splitNameAndExt(_basename(path)).ext.toLowerCase();
-    return TEXT_EXTS.has(ext) || ['.mel-board', '.mel-sheet', '.mel-scenario', '.mel-form', '.mel-map', '.mel-chat'].includes(ext);
+    return !!window.MeldexDocumentPackage?.formatForPath(path) || TEXT_EXTS.has(ext) || ['.mel-board', '.mel-sheet', '.mel-scenario', '.mel-form', '.mel-map', '.mel-chat'].includes(ext);
   }
 
   function _isExcludedWorkspacePath(path) {
@@ -1332,6 +1332,8 @@
     const safeOptions = options || {};
     const name = _basename(relativePath);
     const ext = _splitNameAndExt(name).ext.toLowerCase();
+    const packageType = window.MeldexDocumentPackage?.browseTypeForPath(relativePath);
+    if (packageType) return packageType;
     if (ext === '.mel-form') return 'form-app';
     // Same as Desktop (meldex_api_file_content): a map file is a map, not an unknown file.
     if (ext === '.mel-map') return 'map';
@@ -1481,6 +1483,8 @@
   }
 
   function _optimisticBrowseDocType(name, allFiles) {
+    const packageType = window.MeldexDocumentPackage?.browseTypeForPath(name);
+    if (packageType) return packageType;
     const ext = _browseDocExtKey(name);
     if (ext === '.mel-form') return 'form-app';
     if (ext === '.mel-map') return 'map';
@@ -4736,7 +4740,8 @@
 
   async function _archiveReadArchiveBytes(provider, rawArchivePath) {
     const normalizedArchivePath = _normalizeFolderPath(rawArchivePath);
-    if (_splitNameAndExt(_basename(normalizedArchivePath)).ext.toLowerCase() !== '.zip') {
+    if (_splitNameAndExt(_basename(normalizedArchivePath)).ext.toLowerCase() !== '.zip'
+        && !window.MeldexDocumentPackage?.formatForPath(normalizedArchivePath)) {
       throw _httpError(404, 'ZIPファイルが見つかりません');
     }
     const resolved = await _resolveEntryHandle(provider, normalizedArchivePath);

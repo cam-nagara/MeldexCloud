@@ -1,3 +1,76 @@
+
+    async function finishDeferredMoveReferences(provider, journal, selected, related = []) {
+      const group = selected.intent.reference_batch_id;
+      const candidates = group ? await journal.listMoveReferenceBatch(provider, group) : [selected];
+      if (!group && selected.intent.aftercare_deferred && selected.intent.kind === 'file'
+          && typeof _rewriteStoredPathsBatchForProvider === 'function' && typeof journal.completeBatch === 'function') {
+        const occupied = new Set([selected.intent.source, selected.intent.destination].map(path => path.toLowerCase()));
+        const identities = new Set([selected.intent.provider_id]);
+        for (const record of related) {
+          const intent = record.intent;
+          if (record.operation_id === selected.operation_id || record.state !== 'prepared'
+              || intent.kind !== 'file' || intent.reference_batch_id
+              || intent.reference_rewrite_pending !== true || intent.aftercare_deferred !== true
+              || intent.alias_scope !== selected.intent.alias_scope || identities.has(intent.provider_id)) continue;
+          const paths = [intent.source, intent.destination].map(path => path.toLowerCase());
+          if (paths.some(path => occupied.has(path))) continue;
+          paths.forEach(path => occupied.add(path));
+          identities.add(intent.provider_id);
+          candidates.push(record);
+        }
+      }
+      const checks = await mapMoveChunks(candidates, record => deferredMovePlan(provider, record));
+      const plans = checks.filter(result => result.status === 'fulfilled').map(result => result.value);
+      if (!plans.length || (!group && !plans.some(plan => plan.selected.operation_id === selected.operation_id))) {
+        throw checks[0]?.reason || changedMoveLocation();
+      }
+      const plansByPath = new Map();
+      const mappings = [];
+      const aliases = new Map();
+      for (const plan of plans) {
+        const providerId = plan.selected.intent.provider_id;
+        for (const mapping of plan.mappings) {
+          const key = mapping.oldPath.toLowerCase();
+          const previous = plansByPath.get(key);
+          if (previous && (previous.selected.intent.provider_id !== providerId
+              || !previous.mappings.some(edge => edge.oldPath === mapping.oldPath && edge.newPath === mapping.newPath))) {
+            throw changedMoveLocation();
+          }
+          if (!previous) {
+            plansByPath.set(key, plan);
+            mappings.push(mapping);
+          }
+          if (plan.selected.intent.alias_publication_pending === true) aliases.set(key, { ...mapping, providerId });
+        }
+      }
+      // 計画を作る時に、全件の今の場所と旧パスが空いていることを確かめたばかり（まだ何も書き換えていない）。
+      let verifiedSinceWrite = true;
+      // 旧パスの対応表は、記録する直前に旧パスが空いていて新しい場所に同じファイルがあることを1件ずつ確かめる。
+      // 1件の移動で全ての旧パスを記録する時は、それが後処理の後の場所確認を兼ねる。
+      const combinedSingles = !group && plans.length > 1;
+      if (combinedSingles) {
+        // Distinct files can share one folder-link update, alias publication
+        // and scan of referring documents.
+        for (const plan of plans) {
+          await runDeferredMoveAftercare(provider, plan, { deferStoredPaths: true });
+        }
+        await verifyMovePlans(plans);
+        await _rewriteStoredPathsBatchForProvider(provider, mappings);
+        verifiedSinceWrite = false;
+      }
+      const aliasesCoverPlan = plans.length === 1 && plans[0].mappings.length > 0
+        && plans[0].mappings.every(mapping => aliases.has(mapping.oldPath.toLowerCase()));
+      let aliasesVerifyLocation = false;
+      if (!group && !combinedSingles && plans[0].selected.intent.aftercare_deferred === true) {
+        await runDeferredMoveAftercare(provider, plans[0], { verified: plans.length === 1, aliasesVerifyAfter: aliasesCoverPlan });
+        // 後処理は書き換えの後に場所を確かめ直してから戻る（対応表の記録が確かめる時を除く）
+        verifiedSinceWrite = plans.length === 1 && !aliasesCoverPlan;
+        aliasesVerifyLocation = aliasesCoverPlan;
+      }
+      if (aliases.size) {
+        if (verifiedSinceWrite || aliasesVerifyLocation) plans.forEach(plan => plan.checkWorkspace());
+        else await verifyMovePlans(plans);
+        let published;
         try {
           published = await window.MeldexCloudPathAlias.recordBatch(provider, [...aliases.values()]);
         } catch (error) {
@@ -825,76 +898,3 @@
           .then(runRefTails);
         const tracked = window.__MeldexCloudMoveTails || (window.__MeldexCloudMoveTails = new Set());
         tracked.add(running);
-        running.catch(error => { if (!answered) reject(error); }).finally(() => tracked.delete(running));
-      });
-      const finishedTail = (value, warnings) => {
-        if (value?.relocate?.rewritten_count > 0 && typeof window.handleRelocateResponse === 'function') {
-          try { window.handleRelocateResponse(value); } catch (error) { console.warn('[cloud-move] 参照更新後の再読込に失敗しました', error); }
-        }
-        const remaining = [...(warnings || []), ...(value?.warnings || [])];
-        if (remaining.length) {
-          console.warn('[cloud-move] 移動後の関連データの更新が残っています。自動で再試行します。', remaining);
-          try { referenceWorker.enqueue(); } catch (_) { /* reload resumes it */ }
-        }
-      };
-      const moveOneUnlocked = async (path, mappings, versionMoves, operationIdOverride = '', batchJournalContext = null, expectedProviderIdOverride = '', tailSink = null) => {
-        signal?.throwIfAborted();
-        if (operationIdOverride && !/^[a-f0-9]{32}$/.test(String(operationIdOverride))) {
-          throw Object.assign(new Error('移動操作IDが不正です'), { status: 400 });
-        }
-        const sourcePath = _normalizeFolderPath(path || '');
-        const expectedProviderId = String(expectedProviderIdOverride || '').trim();
-        _rejectProductionStructureMutation(sourcePath, '移動');
-        if (window.MeldexProductionSchemaMigration?.isManagedEntryPath?.(sourcePath)) {
-          throw new Error('制作管理の管理リストトピックの配置は変更できません');
-        }
-        let recoveredIntent = null;
-        let completedRetry = null;
-        const retryOperationId = String(operationIdOverride || requestedOperationId || '');
-        if (retryOperationId && batchJournalContext) {
-          const prepared = batchJournalContext.prepared.get(retryOperationId);
-          const completed = batchJournalContext.completed.get(retryOperationId);
-          recoveredIntent = prepared?.intent || null;
-          completedRetry = completed || null;
-        } else if (retryOperationId && moveJournal?.find) {
-          const previous = await moveJournal.find(provider, retryOperationId, 'cloud-file-move');
-          if (previous) {
-            assertMoveReplay(previous, sourcePath);
-            if (previous.state === 'completed') completedRetry = previous.result;
-            else if (previous.state === 'prepared' || previous.state === 'awaiting_proof') recoveredIntent = previous.intent;
-            else throw Object.assign(new Error('この移動操作は終了しています'), { status: 409 });
-          }
-        }
-        if (completedRetry) {
-          requireExpectedSource(expectedProviderId, String(completedRetry.provider_id || ''));
-          return completedRetry;
-        }
-        // A batch stats every new item once during its preflight; reuse that
-        // fresh stat instead of reading the same metadata twice more.
-        const preflightStat = batchJournalContext?.freshStats?.has(retryOperationId)
-          ? batchJournalContext.freshStats.get(retryOperationId) : undefined;
-        let source = preflightStat !== undefined ? preflightStat
-          : recoveredIntent && typeof provider.statPathFresh === 'function'
-            ? await statMovePath(provider, sourcePath)
-            : await _resolveEntryHandle(provider, sourcePath) || await statMovePath(provider, sourcePath);
-        const sourceMissing = !source;
-        if (sourceMissing && recoveredIntent?.source === sourcePath && recoveredIntent?.destination) {
-          source = { kind: recoveredIntent.kind === 'directory' ? 'directory' : 'file', path: sourcePath };
-        }
-        if (!source) throw new Error('見つかりません');
-        if (source.kind === 'directory' && (destFolder === sourcePath || destFolder.startsWith(sourcePath + '/'))) throw new Error('フォルダ自身の中には移動できません');
-        if (!batchJournalContext?.batchReceipts?.get(retryOperationId)?.ok) {
-          await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
-        }
-        if (destFolder === _dirname(sourcePath)) {
-          if (expectedProviderId) {
-            const unchangedFresh = await statMovePath(provider, sourcePath);
-            requireExpectedSource(expectedProviderId, String(unchangedFresh?.meta?.id || unchangedFresh?.meta?.provider_id || ''));
-          }
-          return {
-            ok: true,
-            unchanged: true,
-            new_path: sourcePath,
-            new_name: source.kind === 'file' ? _splitNameAndExt(_basename(sourcePath)).stem : _basename(sourcePath),
-            file_id: _fnvFileId(sourcePath),
-            relocate: { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false },

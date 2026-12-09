@@ -10,6 +10,11 @@
   const timers = new Map();
   const queuedContents = new Map();
   const generations = new Map();
+  // 保存完了の通知（markSynced）より前に始まった同じ内容の書き込みは、IndexedDBの
+  // トランザクション順が入れ替わると削除の後に届き、保存済みの本文が下書きとして残る。
+  // 通知時点の呼出し番号を記録し、それ以前に始まった同一内容の書き込みだけを捨てる。
+  let draftWriteSequence = 0;
+  const syncedWrites = new Map();
   // 今回の起動中に保全した編集は、前回終了時の残留下書きとして通知しない。
   // 保全データ自体は残し、明示的な一覧と次回起動では従来どおり扱う。
   const sessionDraftKeys = new Set();
@@ -156,9 +161,13 @@
     const key = _draftStorageKey(safePath);
     const generation = generations.get(key) || 0;
     generations.set(key, generation);
+    const sequence = ++draftWriteSequence;
+    const text = String(content || '');
     const savedAt = new Date().toISOString();
     return _store('readwrite', (store) => {
       if ((generations.get(key) || 0) !== generation) return { ok: false, skipped: true };
+      const synced = syncedWrites.get(key);
+      if (synced && synced.content === text && sequence <= synced.sequence) return { ok: false, skipped: true };
       store.put({ path: key, filePath: safePath, scope, content: String(content || ''), savedAt, lastSyncedAt: String(lastSyncedAt || '') });
       _prune(store, scope).catch(() => {});
       return { ok: true, path: safePath, savedAt, storageKey: key };
@@ -288,6 +297,7 @@
     // openPage()後の現在scopeからは再構成できない。saveDraft()が返した
     // storageKeyを渡された場合は、その実キーだけを本文照合つきで消す。
     const key = String(storageKey || _draftStorageKey(path));
+    if (expectedContent !== undefined) syncedWrites.set(key, { content: String(expectedContent), sequence: draftWriteSequence });
     // 保存完了より遅い退避タイマーが、保存済み本文を下書きへ戻さない。
     // 新しい入力の予約は下の内容照合で保持する。
     if (expectedContent !== undefined && timers.has(key)) {

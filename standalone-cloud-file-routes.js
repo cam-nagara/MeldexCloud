@@ -57,8 +57,12 @@
     if (endpoint !== '/file') return { handled: false };
 
     const filePath = normalizePath(url.searchParams.get('path') || '');
+    const codec = root.MeldexDocumentPackage;
+    const packaged = codec?.formatForPath(filePath);
     if (method === 'GET') {
-      const metadata = await provider.getMetadata(filePath);
+      const snapshot = packaged && url.searchParams.get('metadata_only') !== '1'
+        ? await provider.readBytesSnapshot(filePath, { includeIdentity: true }) : null;
+      const metadata = snapshot ? { rev: snapshot.revision, id: snapshot.providerId } : await provider.getMetadata(filePath);
       const token = String(metadata?.rev || metadata?.content_hash || '');
       const providerId = String(metadata?.id || '');
       let identity = providerId
@@ -75,7 +79,8 @@
           },
         };
       }
-      const content = await provider.readText(filePath);
+      const content = snapshot ? (await codec.decode(filePath, snapshot.bytes, { includeAttachments: false })).content
+        : await provider.readText(filePath);
       const documentId = _readDocumentId(content, _identityFormat(filePath, content));
       if (documentId) {
         identity = {
@@ -116,7 +121,7 @@
       error.meldexCode = 'precondition_required';
       throw error;
     }
-    if (!forceOverwrite && expected && (!metadata || !currentEtag || expected !== currentEtag)) {
+    if (!packaged && !forceOverwrite && expected && (!metadata || !currentEtag || expected !== currentEtag)) {
       throw new ConflictError('', { path: filePath, expected, current: currentEtag });
     }
 
@@ -124,8 +129,16 @@
     const incomingFormat = _identityFormat(filePath, content);
     let format = incomingFormat;
     let existingDocumentId = '';
+    let existingPackage = null;
     if (incomingFormat && metadata) {
-      const existingContent = await provider.readText(filePath);
+      if (packaged) {
+        const before = await provider.readBytesSnapshot(filePath, { includeIdentity: true });
+        if (!before.revision || before.revision !== currentEtag) {
+          throw new ConflictError('', { path: filePath, expected: currentEtag, current: before.revision });
+        }
+        existingPackage = await codec.decode(filePath, before.bytes);
+      }
+      const existingContent = existingPackage?.content ?? await provider.readText(filePath);
       const existingFormat = _identityFormat(filePath, existingContent);
       format = existingFormat === incomingFormat ? incomingFormat : null;
       existingDocumentId = _readDocumentId(existingContent, format);
@@ -137,7 +150,22 @@
         existingDocumentId,
       ).text;
     }
-    const written = await provider.writeText(filePath, content);
+    let written;
+    if (packaged) {
+      if (existingPackage && content === existingPackage.content) {
+        written = metadata;
+      } else {
+        if (expected && expected !== currentEtag) {
+          throw new ConflictError('', { path: filePath, expected, current: currentEtag });
+        }
+        if (metadata && !currentEtag) throw new Error('ファイルのリビジョンを取得できません');
+        written = await provider.uploadBytesConditional(
+          filePath, await codec.encode(filePath, content, existingPackage?.attachments), currentEtag || null,
+        );
+      }
+    } else {
+      written = await provider.writeText(filePath, content);
+    }
     const token = String(written?.rev || written?.content_hash || '');
     const providerId = String(written?.id || metadata?.id || '');
     const documentId = _readDocumentId(content, format);

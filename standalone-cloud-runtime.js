@@ -11,20 +11,20 @@
   const IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.avif', '.ico'];
   const APP_SPECS = Object.freeze({
     note: {
-      id: 'note', title: 'Meldex Note', defaultFilename: '無題.md', defaultExtension: '.md',
-      extensions: ['.md', '.txt'],
+      id: 'note', title: 'Meldex Note', defaultFilename: '無題.mnot', defaultExtension: '.mnot',
+      extensions: ['.mnot', '.md', '.txt'],
     },
     scenario: {
-      id: 'scenario', title: 'Meldex Scenario', defaultFilename: '無題.mel-scenario',
-      defaultExtension: '.mel-scenario', extensions: ['.mel-scenario'],
+      id: 'scenario', title: 'Meldex Scenario', defaultFilename: '無題.mscn',
+      defaultExtension: '.mscn', extensions: ['.mscn', '.mel-scenario'],
     },
     sheet: {
       id: 'sheet', title: 'Meldex Sheet', defaultFilename: '',
       defaultExtension: '', extensions: [],
     },
     board: {
-      id: 'board', title: 'Meldex Board', defaultFilename: '無題.mel-board',
-      defaultExtension: '.mel-board', extensions: ['.mel-board'],
+      id: 'board', title: 'Meldex Board', defaultFilename: '無題.mbrd',
+      defaultExtension: '.mbrd', extensions: ['.mbrd', '.mel-board'],
     },
     'quick-memo': {
       id: 'quick-memo', title: 'Meldex クイックメモ', defaultFilename: '', defaultExtension: '', extensions: [],
@@ -161,8 +161,8 @@
     const hint = String(body?.linkType || body?.type || '').toLowerCase();
     const sheetLink = ['database', 'sheet', 'pivot', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph'].includes(hint);
     const app = sheetLink ? 'sheet'
-      : hint.includes('board') || lower.endsWith('.mel-board') ? 'board'
-      : hint.includes('scenario') || hint.includes('scriptnote') || lower.endsWith('.mel-scenario') ? 'scenario'
+      : hint.includes('board') || /\.(?:mel-board|mbrd)$/.test(lower) ? 'board'
+      : hint.includes('scenario') || hint.includes('scriptnote') || /\.(?:mel-scenario|mscn)$/.test(lower) ? 'scenario'
         : ['.md', '.txt'].some((ext) => lower.endsWith(ext)) ? 'note' : '';
     if (!app) throw new Error('このリンク先を開けるMeldex単独アプリがありません');
     await ensureReady({ requireConnection: true });
@@ -388,8 +388,8 @@
 
   function _fallbackFileType(name) {
     const lower = String(name || '').toLowerCase();
-    if (lower.endsWith('.mel-board')) return 'board';
-    if (lower.endsWith('.mel-scenario')) return 'scriptnote';
+    if (/\.(?:mel-board|mbrd)$/.test(lower)) return 'board';
+    if (/\.(?:mel-scenario|mscn)$/.test(lower)) return 'scriptnote';
     if (lower.endsWith('.mel-sheet')) return 'sheet';
     if (lower.endsWith('.md') || lower.endsWith('.txt')) return 'page';
     return 'unknown';
@@ -444,7 +444,7 @@
         }
         scanned += 1;
         if (scanned > 500) { truncated = true; break; }
-        if (!_fileNameMatches(path, ['.md', '.txt', '.json', '.csv', '.mel-board', '.mel-scenario', '.mel-sheet'])) continue;
+        if (!_fileNameMatches(path, ['.md', '.txt', '.json', '.csv', '.mnot', '.mbrd', '.mscn', '.mel-board', '.mel-scenario', '.mel-sheet'])) continue;
         try {
           const content = await provider.readText(path);
           if (content.toLocaleLowerCase('ja').includes(query)) {

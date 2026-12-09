@@ -647,7 +647,6 @@ function _fsEnsureLocalCustomThemeBeforeFieldSet(ctx, field, adapter, options = 
   const source = adapter || _fsGetAdapter(ctx);
   if (!source) return current;
   const next = _fsBuildLocalCustomThemeStyle(ctx, { ...options, adapter: source });
-  if (ctx === 'board' && typeof bd !== 'undefined') bd.themeId = '';
   _fsPersistStyleViaAdapter(ctx, source, next, { skipHistory: !!options.skipHistory, skipUndo: !!options.skipUndo });
   return next;
 }
@@ -913,12 +912,10 @@ function fileThemeSelect(ctx, id) {
   // テーマと関係のないファイル固有の設定は、テーマを切り替えても保つ。
   const kept = _fsThemeIndependentStyle(ctx, nextId);
   if (!nextId) {
-    if (ctx === 'board' && typeof bd !== 'undefined') bd.themeId = '';
     return _fsCommitThemeStyle(ctx, adapter, Object.keys(kept).length ? kept : null, { label: 'テーマ解除' });
   }
   // プリセットは参照として保存し、選択欄にもそのプリセット名を表示する。
   // 書式を変更した時点で、このプリセットを基にしたファイル内カスタムテーマが自動作成される。
-  if (ctx === 'board' && typeof bd !== 'undefined') bd.themeId = nextId;
   return _fsCommitThemeStyle(ctx, adapter, { ...kept, [_fsThemeIdField(ctx).key]: nextId }, { label: 'テーマ変更' });
 }
 

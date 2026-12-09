@@ -17919,6 +17919,7 @@
   const STORAGE_KEY = 'meldex-mobile-notion-ui';
   const CREATE_ITEMS = [
     { label: 'クイックメモ', type: 'quick-memo', icon: 'notebookPen' },
+    { label: 'メモチャット', type: 'memo-chat', icon: 'messagesSquare' },
     { label: 'ノート', type: 'page', icon: 'fileText' },
     { label: 'フォルダ', type: 'folder', icon: 'folderPlus' },
     { label: 'シナリオ', type: 'scriptnote', icon: 'bookOpen' },
@@ -19571,6 +19572,11 @@
     closeHome();
     if (type === 'quick-memo') {
       _openQuickMemoMobile();
+      return;
+    }
+    if (type === 'memo-chat') {
+      if (_isSidebarOpen()) window.MeldexCloudMobile?.closeSidebar?.({ reason: 'mn-memo-chat' });
+      window.MeldexMemoChatLinks?.openApp?.();
       return;
     }
     const target = _resolveCreateTarget(explicitTarget);

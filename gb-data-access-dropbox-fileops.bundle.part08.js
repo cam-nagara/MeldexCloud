@@ -1,3 +1,29 @@
+      request_id: requestId,
+      operation,
+      fingerprint,
+      scope_id: scopeId,
+      result,
+      saved_at: new Date().toISOString(),
+    }].slice(-_FOLDER_LINK_REQUEST_LIMIT) : state.requests;
+    return { ...state, links: applied.links, requests, result };
+  });
+  return committed.result;
+}
+
+async function _handleFolderLinkBatchRoute(pathname, method, body) {
+  const operation = pathname === '/folder-links/batch/add' && method === 'POST' ? 'add'
+    : (pathname === '/folder-links/batch/remove' && method === 'POST' ? 'remove' : '');
+  if (!operation) return undefined;
+  const provider = await _requirePwaProvider('readwrite');
+  const scopeId = await _folderLinksManagementScope(provider);
+  const requestId = String(body?.request_id || '').trim();
+  const fingerprint = _folderLinkBatchFingerprint(operation, body);
+  const key = `${scopeId}:${requestId}`;
+  if (requestId) {
+    const flight = _folderLinkBatchFlights.get(key);
+    _assertFolderLinkRequestFingerprint(flight, operation, fingerprint, scopeId);
+    if (flight) return flight.promise;
+  }
   const promise = _executeFolderLinkBatch(provider, operation, body, scopeId, fingerprint);
   if (requestId) _folderLinkBatchFlights.set(key, { operation, fingerprint, scope_id: scopeId, promise });
   try { return await promise; }
@@ -239,6 +265,16 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       }
       const identityMeta = snapshot.providerId ? { id: snapshot.providerId } : null;
       _recordReferenceRead?.(provider, filePath, snapshot);
+      const packageCodec = window.MeldexDocumentPackage;
+      if (packageCodec?.formatForPath(filePath)) {
+        const { content } = await packageCodec.decode(filePath, snapshot.bytes, { includeAttachments: false });
+        return {
+          path: filePath,
+          content,
+          display_title: window.GBPathUtils?.displayTitle?.read(content, filePath) || '',
+          ...await _fileIdentityAndRevision(provider, filePath, entry, snapshot.etag, identityMeta, content),
+        };
+      }
       const rememberRevContent = (etagVal, rawTextVal) => {
         if (typeof _rememberCloudFileRevContent === 'function') _rememberCloudFileRevContent(provider, filePath, etagVal, rawTextVal);
       };
@@ -309,6 +345,17 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           lockholder: knownDropboxLock.dropbox_lockholder,
         });
       }
+      const packageCodec = window.MeldexDocumentPackage;
+      const packageKind = packageCodec?.formatForPath(filePath)?.[0];
+      if (packageKind && (body?.binary || typeof body?.content !== 'string')) {
+        throw Object.assign(new Error('Meldex文書の本文を指定してください'), { status: 422 });
+      }
+      if (packageKind) {
+        if (typeof window.MeldexFileLockStore?.requireUnlocked !== 'function') {
+          throw Object.assign(new Error('編集ロックを確認できません'), { status: 503 });
+        }
+        await window.MeldexFileLockStore.requireUnlocked(provider, filePath, { action: 'document-package-save' });
+      }
       const rawInputContent = String(body?.content ?? '');
       let content = rawInputContent;
       _rejectProductionLegacyEntryContent(filePath, content);
@@ -323,12 +370,12 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         throw error;
       }
       const expectedEtag = explicitEtag || transportEtag;
-      const isNote = /\.md$/i.test(filePath);
+      const isNote = packageKind === 'note' || /\.md$/i.test(filePath);
       const canonical = value => isNote ? String(value).replace(/\r\n?/g, '\n') : String(value).replace(/\r\n/g, '\n');
       const rememberSavedRevContent = (etagVal, savedText) => {
         if (typeof _rememberCloudFileRevContent === 'function') _rememberCloudFileRevContent(provider, filePath, etagVal, savedText);
       };
-      if (typeof _tryFastRevCloudFileSave === 'function') {
+      if (!packageKind && typeof _tryFastRevCloudFileSave === 'function') {
         const fastSaved = await _tryFastRevCloudFileSave({
           provider, filePath, rawInputContent, body, url, expectedEtag, createOnly, forceOverwrite, isNote, canonical,
         });
@@ -360,10 +407,15 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           throw error;
         }
       }
-      const currentContent = snapshot ? new TextDecoder('utf-8', { ignoreBOM: isNote }).decode(snapshot.bytes) : '';
+      if (packageKind && forceOverwrite && entry && commitEtag !== snapshot.etag) {
+        _throwEtagConflict(filePath, commitEtag, snapshot.etag);
+      }
+      const currentPackage = packageKind && snapshot ? await packageCodec.decode(filePath, snapshot.bytes) : null;
+      const currentContent = currentPackage?.content
+        ?? (snapshot ? new TextDecoder('utf-8', { ignoreBOM: isNote }).decode(snapshot.bytes) : '');
       if (snapshot?.etag) rememberSavedRevContent(snapshot.etag, currentContent);
       const currentViewContent = isNote ? currentContent.replace(/\r\n?/g, '\n') : currentContent;
-      if (/\.mel-map$/i.test(filePath)) {
+      if (packageKind === 'map' || /\.mel-map$/i.test(filePath)) {
         // Validate both sides before preparing history or uploading. Unknown future
         // formats must never be silently overwritten by an older Cloud client.
         const map = window.MeldexMapDocument;
@@ -385,6 +437,10 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         content = titleHelper.write(content, body?.display_title || storedTitle, filePath);
       }
       await _assertNoBoardTypeDowngrade(provider, filePath, content, entry ? currentViewContent : '');
+      if ((packageKind === 'board' && _extractFrontmatterType(content) !== 'board')
+          || (packageKind === 'note' && _extractFrontmatterType(content) === 'board')) {
+        throw Object.assign(new Error('文書形式と本文が一致しません'), { status: 422 });
+      }
       const incomingIdentityFmt = window.MeldexDocumentIdentity?.formatForPath?.(filePath, content);
       let docIdentityFmt = incomingIdentityFmt;
       if (incomingIdentityFmt) {
@@ -405,7 +461,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           ).text;
         }
       }
-      if (entry && isNote) content = _preserveNoteTextFormat(content, currentContent);
+      if (entry && isNote && !packageKind) content = _preserveNoteTextFormat(content, currentContent);
       if (entry && canonical(content) === canonical(currentContent)) {
         // A committed write may have lost its response. Acknowledge the exact
         // current snapshot without another upload or another history version.
@@ -419,7 +475,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       }
       if (entry && expectedEtag && expectedEtag !== snapshot.etag) {
         let baselineMatches = false;
-        if (docIdentityFmt === 'note' && typeof body?.base_content === 'string') {
+        if (!packageKind && docIdentityFmt === 'note' && typeof body?.base_content === 'string') {
           const id = window.MeldexDocumentIdentity.readDocumentId(currentContent, 'note');
           const baseline = id ? window.MeldexDocumentIdentity.ensureDocumentIdForOverwrite(body.base_content, 'note', id).text : body.base_content;
           baselineMatches = canonical(baseline) === canonical(currentContent);
@@ -427,6 +483,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         if (!baselineMatches) _throwEtagConflict(filePath, expectedEtag, snapshot.etag);
         commitEtag = snapshot.etag;
       }
+      const saveBytes = packageKind
+        ? await packageCodec.encode(filePath, content, currentPackage?.attachments)
+        : new TextEncoder().encode(content);
       const history = await _prepareCloudFileEdit(
         provider, filePath, currentContent, content, _versionActor(url, body), commitEtag, !!entry,
       );
@@ -439,7 +498,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         }
         writeMeta = await provider.uploadBytesConditional(
           filePath,
-          new TextEncoder().encode(content),
+          saveBytes,
           entry ? commitEtag : null,
         );
       } catch (error) {
@@ -839,62 +898,3 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         source: 'annotation-screenshot', filename: _basename(targetPath),
         linkedWrite: { kind: 'annotation-record', payload: annRecord },
       });
-      let uploadMeta = null;
-      if (prepared.publish_required) {
-        try {
-          uploadMeta = await _writeBytes(provider, targetPath, screenshotBytes);
-        } catch (error) {
-          await imageAftercare.cancel(provider, prepared, error?.message).catch(console.warn);
-          throw error;
-        }
-      }
-      const identity = await imageAftercare.record(
-        provider, targetPath, screenshotBytes, { source: 'annotation-screenshot', prepared, uploadMeta, backgroundAfterMs: 1500 },
-      );
-      return {
-        ok: true, path: targetPath,
-        id: annRecord.id, annotation_id: annRecord.id,
-        aftercare_pending: !!identity.aftercare_pending || drainedIdentity.blocked > 0 || !!drainedIdentity.deferred,
-      };
-    }
-    if (/^\/annotations\/[^/]+$/.test(pathname) && method === 'PUT') {
-      const provider = await _requirePwaProvider('readwrite');
-      const id = _safeId(pathname.split('/').pop(), 'annotation id');
-      const existing = await _readAnnotationRecord(provider, id);
-      if (!existing) throw new Error('アノテートが見つかりません');
-      const modified = existing.modified || existing.modified_at || existing.created || existing.created_at || '';
-      if (body?.expected_modified && modified !== body.expected_modified) {
-        const error = new Error('他の画面で更新されたためアノテートを変更できません');
-        error.status = 409; throw error;
-      }
-      const updateBody = {};
-      ANNOTATION_UPDATE_KEYS.forEach((key) => {
-        if (Object.prototype.hasOwnProperty.call(body || {}, key)) updateBody[key] = body[key];
-      });
-      const record = _mergeAnnotationRecord(existing, updateBody, { id, now: _nowIso() });
-      await _writeAnnotationRecord(provider, record, {
-        expectedModified: modified,
-        verifyProviderIdentity: Object.prototype.hasOwnProperty.call(updateBody, 'provider_id')
-          || Object.prototype.hasOwnProperty.call(updateBody, 'target_provider_id'),
-      });
-      return { ok: true, modified: record.modified };
-    }
-    if (/^\/annotations\/[^/]+$/.test(pathname) && method === 'DELETE') {
-      const provider = await _requirePwaProvider('readwrite');
-      const id = _safeId(pathname.split('/').pop(), 'annotation id');
-      await _deleteAnnotationRecordFully(provider, id, { expectedModified: url.searchParams.get('expected_modified') || '' });
-      return { ok: true };
-    }
-
-    if (pathname === '/view-lock' && method === 'GET') {
-      const provider = await _requirePwaProvider('read');
-      const viewKey = String(url.searchParams.get('view_key') || '').trim();
-      if (!viewKey) throw new Error('view_key required');
-      return _readViewLockRecord(provider, viewKey);
-    }
-    if (pathname === '/view-lock' && method === 'PUT') {
-      const provider = await _requirePwaProvider('readwrite');
-      const viewKey = String(body?.view_key || '').trim();
-      if (!viewKey) throw new Error('view_key required');
-      const locked = _annotationFlag(body?.locked);
-      const entry = {

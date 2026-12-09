@@ -812,12 +812,51 @@ function _buildExportOptions(path, type, format) {
 async function _exportFile(type, format) {
   const path = getCurrentFilePath();
   if (!path) return;
+  if (format === 'package' || type === 'db' && format === 'msht') {
+    try {
+      await _exportPortableDocument(path, type);
+    } catch (error) {
+      showStatus(error?.message || '文書を書き出せませんでした', true);
+    }
+    return;
+  }
   const spec = _buildExportOptions(path, type, format);
   if (!spec || typeof MeldexExportSave === 'undefined' || typeof MeldexExportSave.saveUrl !== 'function') {
     showStatus('保存ダイアログを初期化できませんでした', true);
     return;
   }
   await MeldexExportSave.saveUrl(spec.url, spec);
+}
+
+async function _exportPortableDocument(path, type) {
+  const codec = window.MeldexDocumentPackage;
+  const isSheet = type === 'db';
+  const extension = isSheet ? '.msht' : /\.[^.]+$/.exec(path)?.[0].toLowerCase();
+  if (!codec || !isSheet && !codec.formatForPath(path)) throw new Error('ZIPで保存された文書を選んでください');
+  const encodedPath = encodeURIComponent(path);
+  const initialfile = String(path).replace(/\\/g, '/').split('/').pop().replace(
+    isSheet ? /\.(?:mel-sheet|msht)$/i : /\.[^.]+$/, '',
+  ) + extension;
+  const source = async value => {
+    const response = await fetch(API_BASE + '/file-raw?path=' + encodeURIComponent(value) + '&context_path=' + encodedPath);
+    if (!response.ok) throw new Error('持ち出すファイルを読み込めません: ' + value.split(/[\\/]/).pop());
+    return new Uint8Array(await response.arrayBuffer());
+  };
+  const getDocument = async () => {
+    if (!isSheet) return codec.decode(path, await source(path));
+    const [metadata, pivot] = await Promise.all([
+      apiFetch('/db-metadata?path=' + encodedPath),
+      apiFetch('/pivot?path=' + encodedPath),
+    ]);
+    return { content: codec.sheetContent(metadata, pivot), attachments: new Map() };
+  };
+  const [document, annotations, contained] = await Promise.all([
+    getDocument(),
+    apiFetch('/annotations?target=' + encodedPath + '&limit=0'),
+    apiFetch('/contained-files?path=' + encodedPath + '&type=' + encodeURIComponent(isSheet ? 'database' : type)),
+  ]);
+  const data = await codec.encodePortable(initialfile, document, annotations, contained.items, source);
+  return MeldexExportSave.saveBlob(new Blob([data], { type: 'application/zip' }), { initialfile, extension });
 }
 
 // 現在のビューを閉じる

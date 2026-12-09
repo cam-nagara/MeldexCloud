@@ -1,9 +1,9 @@
 {
   "type": "meldex-manual-corpus",
   "schema_version": 1,
-  "manual_version": "0.7.1195",
+  "manual_version": "0.7.1196",
   "manual_url": "https://cam-nagara.github.io/MeldexCloud/manual.html",
-  "source_digest": "e122f5ee4661cf1657144a2cadf52ef37e96e3f9716c6951d439948e9809482c",
+  "source_digest": "2fe66c4ffe052e4a845fd1cd35e7f98549adf019ba730d9b406c59c118ff24b1",
   "document_count": 205,
   "chunk_count": 2027,
   "documents": [
@@ -221,7 +221,7 @@
       "path": "02_ツール別ガイド/メモチャット マニュアル.md",
       "title": "メモチャット",
       "category": "表示・作業支援",
-      "source_sha256": "eecc2f439d9533cd0f0b15a952e6ba8410de150f61be82f90cf252147c106e8a",
+      "source_sha256": "51cf44f1d41dbb878b23d8639757631bbd97f197de3e161035f05cecf96ae782",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%A1%E3%83%A2%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md"
     },
     {
@@ -347,7 +347,7 @@
       "path": "03_設定と連携/スマホ・タブレットからの利用.md",
       "title": "スマホ・タブレットからの利用",
       "category": "共有・データ管理",
-      "source_sha256": "85425e3add38292489eb61169e02b0e0c67389b5c06ba78761af8d935f3fd06b",
+      "source_sha256": "302099ec81e27329568ccfb82302b60338fb520dfdad19fe806b4872b90a0c80",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/%E3%82%B9%E3%83%9E%E3%83%9B%E3%83%BB%E3%82%BF%E3%83%96%E3%83%AC%E3%83%83%E3%83%88%E3%81%8B%E3%82%89%E3%81%AE%E5%88%A9%E7%94%A8.md"
     },
     {
@@ -473,7 +473,7 @@
       "path": "04_サポート/Windows 既定アプリの設定.md",
       "title": "Windows 既定アプリの設定",
       "category": "サポート",
-      "source_sha256": "e671bc6b0259fd98c27bf7c5ada16e5d9c1bb3d8026798c049810d7b80c6421e",
+      "source_sha256": "9185d2261b991a66913344d0bfa77903f622f50de02bd06b0875d1890075f11c",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=04_%E3%82%B5%E3%83%9D%E3%83%BC%E3%83%88/Windows%20%E6%97%A2%E5%AE%9A%E3%82%A2%E3%83%97%E3%83%AA%E3%81%AE%E8%A8%AD%E5%AE%9A.md"
     },
     {
@@ -9521,7 +9521,7 @@
       "category": "表示・作業支援",
       "heading": "Cloud版とスマホ",
       "anchor": "cloud",
-      "text": "Cloud版では、コマンドパレットの メモチャットを開く から別のタブで開きます。スマホでは画面右下のメニュー（☰）の メモチャット から開きます\nDropboxに接続していない時は、最初に Dropboxに接続 を表示します\nWindows版と同じ発言とトピックを読み書きします。ノートのトピック本文にあるリンクを押すと、その発言の位置でメモチャットを開きます\nスマホでは Enter キーで改行し、送信ボタンで送信します\n別の端末で同じ発言のタグを同時に変えた時は「別の端末で変更されています」と表示します。読み込み直してからもう一度変更してください",
+      "text": "Cloud版では、コマンドパレットの メモチャットを開く から別のタブで開きます。スマホでは画面下の 新規作成 を押し、メモチャット を選ぶと開きます\nホーム画面に追加すると、「メモチャット」のアイコンから直接開けます。設定 → 導入・アプリ連携 → メモチャット で ホームに追加 を押し、案内の 追加用ページを開く から開いた画面で、ブラウザの「ホーム画面に追加」（iPhoneはSafariの共有ボタンから）を選びます\nDropboxに接続していない時は、最初に Dropboxに接続 を表示します\nWindows版と同じ発言とトピックを読み書きします。ノートのトピック本文にあるリンクを押すと、その発言の位置でメモチャットを開きます\nスマホでは Enter キーで改行し、送信ボタンで送信します\n別の端末で同じ発言のタグを同時に変えた時は「別の端末で変更されています」と表示します。読み込み直してからもう一度変更してください",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%A1%E3%83%A2%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=cloud"
     },
     {
@@ -12851,7 +12851,7 @@
       "category": "共有・データ管理",
       "heading": "ホーム画面に追加",
       "anchor": "_4",
-      "text": "Meldex本体、Meldex Viewer、Meldex Timer、Meldex クイックメモは、別々にホーム画面へ追加できます。ノート、シナリオ、ボード、シートはMeldex本体から開きます。公式のクラウド版URLを追加した場合、それぞれ独立した名前とアイコンで表示されます。\n初回同意後、Meldexは「ホーム画面に追加」モーダルを表示します。対応ブラウザでは、Meldex本体の追加確認を開けます。クイックメモは同じ案内内の クイックメモを開く から開き、そのクイックメモ画面をホーム画面へ追加してください。あとから追加したい場合は 設定 → 導入・アプリ連携 → ホーム画面に追加 を開いてください。\nブラウザが直接追加確認を開けない場合は、同じボタンから手順案内が表示されます。LAN内URLや管理者が用意した独自URLでは、端末やブラウザの条件によって汎用アイコンになる場合があります。",
+      "text": "Meldex本体、Meldex Viewer、Meldex Timer、Meldex クイックメモ、Meldex メモチャットは、別々にホーム画面へ追加できます。ノート、シナリオ、ボード、シートはMeldex本体から開きます。公式のクラウド版URLを追加した場合、それぞれ独立した名前とアイコンで表示されます。\n初回同意後、Meldexは「ホーム画面に追加」モーダルを表示します。対応ブラウザでは、Meldex本体の追加確認を開けます。クイックメモは同じ案内内の クイックメモを開く から開き、そのクイックメモ画面をホーム画面へ追加してください。メモチャットも同じように、設定 → 導入・アプリ連携 → メモチャット の ホームに追加 から追加用ページを開き、その画面をホーム画面へ追加してください。あとから追加したい場合は 設定 → 導入・アプリ連携 → ホーム画面に追加 を開いてください。\nブラウザが直接追加確認を開けない場合は、同じボタンから手順案内が表示されます。LAN内URLや管理者が用意した独自URLでは、端末やブラウザの条件によって汎用アイコンになる場合があります。",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/%E3%82%B9%E3%83%9E%E3%83%9B%E3%83%BB%E3%82%BF%E3%83%96%E3%83%AC%E3%83%83%E3%83%88%E3%81%8B%E3%82%89%E3%81%AE%E5%88%A9%E7%94%A8.md&section=_4"
     },
     {
@@ -16351,7 +16351,7 @@
       "category": "サポート",
       "heading": "Windows 既定アプリの設定",
       "anchor": "windows",
-      "text": "Windowsで画像やPDFをダブルクリックした時に、Meldex Viewerで開くための手順です。\n対象はexe版のMeldex Viewerです。ブラウザ版、PWA版、クラウド版のMeldexは、Windowsの既定アプリには設定できません。",
+      "text": "Windowsで画像、PDF、Meldex文書をダブルクリックした時に、対応するMeldexアプリで開くための手順です。\n対象はMeldexのexe版です。ブラウザ版、PWA版、クラウド版のMeldexは、Windowsの既定アプリには設定できません。",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=04_%E3%82%B5%E3%83%9D%E3%83%BC%E3%83%88/Windows%20%E6%97%A2%E5%AE%9A%E3%82%A2%E3%83%97%E3%83%AA%E3%81%AE%E8%A8%AD%E5%AE%9A.md&section=windows"
     },
     {
@@ -16361,7 +16361,7 @@
       "category": "サポート",
       "heading": "どのファイルをどのMeldexで開くか",
       "anchor": "meldex",
-      "text": "ファイル形式\n開くMeldexアプリ\n補足\n.png / .jpg / .jpeg / .gif / .bmp / .webp / .svg / .ico / .avif / .pdf\nMeldex Viewer\n画像またはPDFをビューワーで開きます。\n.mel-scenario、.mel-sheet、.mel-board はMeldex本体から開きます。以前の単独アプリやProgIDがWindowsに残っていても、MeldexはUserChoiceを強制上書きしません。必要な場合はWindows設定でMeldex本体を選択してください。\n.scriptnote.json、.timer.json、.board.json、.canvas.json はファイル名の途中まで含めたMeldex用の名前ですが、Windowsの既定アプリ設定では末尾の .json だけを見ます。全JSONをMeldexにするのはおすすめしないため、これらはMeldex内から開くか、右クリックのプログラムから開くで選んでください。.board.md も通常のMarkdownと同じ .md として扱われるため、既定アプリにはしません。",
+      "text": "ファイル形式\n開くMeldexアプリ\n補足\n.png / .jpg / .jpeg / .gif / .bmp / .webp / .svg / .ico / .avif / .pdf\nMeldex Viewer\n画像またはPDFをビューワーで開きます。\n.mnot\nMeldex Note\nノートの標準ZIP形式です。\n.mscn\nMeldex Scenario\nシナリオの標準ZIP形式です。\n.mbrd\nMeldex Board\nボードの標準ZIP形式です。\n単独版の配布フォルダにある関連付けスクリプトで、対応するアプリを候補に登録できます。既定アプリはWindowsの設定で選んでください。\n.scriptnote.json、.timer.json、.board.json、.canvas.json はファイル名の途中まで含めたMeldex用の名前ですが、Windowsの既定アプリ設定では末尾の .json だけを見ます。全JSONをMeldexにするのはおすすめしないため、これらはMeldex内から開くか、右クリックのプログラムから開くで選んでください。.board.md も通常のMarkdownと同じ .md として扱われるため、既定アプリにはしません。",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=04_%E3%82%B5%E3%83%9D%E3%83%BC%E3%83%88/Windows%20%E6%97%A2%E5%AE%9A%E3%82%A2%E3%83%97%E3%83%AA%E3%81%AE%E8%A8%AD%E5%AE%9A.md&section=meldex"
     },
     {

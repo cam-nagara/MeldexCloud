@@ -1233,7 +1233,8 @@
 
   async function _archiveReadArchiveBytes(provider, rawArchivePath) {
     const normalizedArchivePath = _normalizeFolderPath(rawArchivePath);
-    if (_splitNameAndExt(_basename(normalizedArchivePath)).ext.toLowerCase() !== '.zip') {
+    if (_splitNameAndExt(_basename(normalizedArchivePath)).ext.toLowerCase() !== '.zip'
+        && !window.MeldexDocumentPackage?.formatForPath(normalizedArchivePath)) {
       throw _httpError(404, 'ZIPファイルが見つかりません');
     }
     const resolved = await _resolveEntryHandle(provider, normalizedArchivePath);

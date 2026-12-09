@@ -1,3 +1,62 @@
+      let uploadMeta = null;
+      if (prepared.publish_required) {
+        try {
+          uploadMeta = await _writeBytes(provider, targetPath, screenshotBytes);
+        } catch (error) {
+          await imageAftercare.cancel(provider, prepared, error?.message).catch(console.warn);
+          throw error;
+        }
+      }
+      const identity = await imageAftercare.record(
+        provider, targetPath, screenshotBytes, { source: 'annotation-screenshot', prepared, uploadMeta, backgroundAfterMs: 1500 },
+      );
+      return {
+        ok: true, path: targetPath,
+        id: annRecord.id, annotation_id: annRecord.id,
+        aftercare_pending: !!identity.aftercare_pending || drainedIdentity.blocked > 0 || !!drainedIdentity.deferred,
+      };
+    }
+    if (/^\/annotations\/[^/]+$/.test(pathname) && method === 'PUT') {
+      const provider = await _requirePwaProvider('readwrite');
+      const id = _safeId(pathname.split('/').pop(), 'annotation id');
+      const existing = await _readAnnotationRecord(provider, id);
+      if (!existing) throw new Error('アノテートが見つかりません');
+      const modified = existing.modified || existing.modified_at || existing.created || existing.created_at || '';
+      if (body?.expected_modified && modified !== body.expected_modified) {
+        const error = new Error('他の画面で更新されたためアノテートを変更できません');
+        error.status = 409; throw error;
+      }
+      const updateBody = {};
+      ANNOTATION_UPDATE_KEYS.forEach((key) => {
+        if (Object.prototype.hasOwnProperty.call(body || {}, key)) updateBody[key] = body[key];
+      });
+      const record = _mergeAnnotationRecord(existing, updateBody, { id, now: _nowIso() });
+      await _writeAnnotationRecord(provider, record, {
+        expectedModified: modified,
+        verifyProviderIdentity: Object.prototype.hasOwnProperty.call(updateBody, 'provider_id')
+          || Object.prototype.hasOwnProperty.call(updateBody, 'target_provider_id'),
+      });
+      return { ok: true, modified: record.modified };
+    }
+    if (/^\/annotations\/[^/]+$/.test(pathname) && method === 'DELETE') {
+      const provider = await _requirePwaProvider('readwrite');
+      const id = _safeId(pathname.split('/').pop(), 'annotation id');
+      await _deleteAnnotationRecordFully(provider, id, { expectedModified: url.searchParams.get('expected_modified') || '' });
+      return { ok: true };
+    }
+
+    if (pathname === '/view-lock' && method === 'GET') {
+      const provider = await _requirePwaProvider('read');
+      const viewKey = String(url.searchParams.get('view_key') || '').trim();
+      if (!viewKey) throw new Error('view_key required');
+      return _readViewLockRecord(provider, viewKey);
+    }
+    if (pathname === '/view-lock' && method === 'PUT') {
+      const provider = await _requirePwaProvider('readwrite');
+      const viewKey = String(body?.view_key || '').trim();
+      if (!viewKey) throw new Error('view_key required');
+      const locked = _annotationFlag(body?.locked);
+      const entry = {
         view_key: viewKey,
         target_path: _normalizeFolderPath(body?.target_path || ''),
         pane_id: String(body?.pane_id || ''),
@@ -122,7 +181,9 @@
         const identity = window.MeldexDocumentIdentity;
         const format = identity?.formatForPath?.(path, text);
         const content = format ? identity.ensureDocumentId(text, format).text : text;
-        return provider.uploadBytesConditional(path, new TextEncoder().encode(content), null);
+        const codec = window.MeldexDocumentPackage;
+        const bytes = codec?.formatForPath(path) ? await codec.encode(path, content) : new TextEncoder().encode(content);
+        return provider.uploadBytesConditional(path, bytes, null);
       };
       const blockedCreate = {
         database: ['シート', 'Phase 4'],
@@ -136,8 +197,10 @@
         return { ok: true, node: { type: 'folder', label: shown(labelName), path: targetPath, children: [] } };
       }
       if (type === 'page') {
-        const labelName = await _uniqueName(provider, parent, label, '.md');
-        const targetPath = _joinPath(parent, labelName + '.md');
+        const extension = window.MeldexDocumentPackage ? '.mnot' : '.md';
+        const labelName = await _uniqueName(provider, parent, label, extension);
+        const targetPath = _joinPath(parent, labelName + extension);
+        await window.MeldexFileLockStore?.requireUnlocked?.(provider, targetPath, { action: 'outliner-add-note' });
         await createText(targetPath, titled(`# ${shown(labelName)}\n\n`, targetPath));
         return { ok: true, node: { type: 'page', label: shown(labelName), path: targetPath } };
       }
@@ -149,8 +212,9 @@
         return { ok: true, node: { type: _phase1SurfaceType('database', 'directory'), label: shown(labelName), path: targetPath } };
       }
       if (type === 'scriptnote') {
-        const labelName = await _uniqueName(provider, parent, label, '.mel-scenario');
-        const targetPath = _joinPath(parent, labelName + '.mel-scenario');
+        const extension = window.MeldexDocumentPackage ? '.mscn' : '.mel-scenario';
+        const labelName = await _uniqueName(provider, parent, label, extension);
+        const targetPath = _joinPath(parent, labelName + extension);
         await createText(targetPath, JSON.stringify({
           fileType: 'meldex-scriptnote',
           schema_version: 4,
@@ -169,8 +233,9 @@
         return { ok: true, node: { type: 'scriptnote', label: shown(labelName), path: targetPath } };
       }
       if (type === 'form-app') {
-        const labelName = await _uniqueName(provider, parent, label, '.mel-form');
-        const targetPath = _joinPath(parent, labelName + '.mel-form');
+        const extension = window.MeldexDocumentPackage ? '.mfrm' : '.mel-form';
+        const labelName = await _uniqueName(provider, parent, label, extension);
+        const targetPath = _joinPath(parent, labelName + extension);
         const createdSheet = await window.MeldexDataAccess.requestJson('/outliner/add', {
           method: 'POST', headers, body: { type: 'database', parent, label: labelName + 'のシート' },
         });
@@ -200,8 +265,9 @@
           ...(formContent ? {form_content:formContent} : {})};
       }
       if (type === 'map') {
-        const labelName = await _uniqueName(provider, parent, label, '.mel-map');
-        const targetPath = _joinPath(parent, labelName + '.mel-map');
+        const extension = window.MeldexDocumentPackage ? '.mmap' : '.mel-map';
+        const labelName = await _uniqueName(provider, parent, label, extension);
+        const targetPath = _joinPath(parent, labelName + extension);
         if (typeof internals._requireUnlockedPath !== 'function') throw new Error('編集ロックを確認できません');
         await internals._requireUnlockedPath(provider, parent, { action: 'outliner-add-parent' });
         await internals._requireUnlockedPath(provider, targetPath, { action: 'outliner-add-map' });
@@ -210,8 +276,10 @@
         return { ok: true, node: { type: 'map', label: shown(labelName), path: targetPath } };
       }
       if (type === 'board') {
-        const labelName = await _uniqueName(provider, parent, label, '.mel-board');
-        const targetPath = _joinPath(parent, labelName + '.mel-board');
+        const extension = window.MeldexDocumentPackage ? '.mbrd' : '.mel-board';
+        const labelName = await _uniqueName(provider, parent, label, extension);
+        const targetPath = _joinPath(parent, labelName + extension);
+        await window.MeldexFileLockStore?.requireUnlocked?.(provider, targetPath, { action: 'outliner-add-board' });
         let boardContent = '---\ntype: board\nschema_version: 1\n---\n';
         boardContent = titled(boardContent, targetPath);
         if (window.MeldexDocumentIdentity) boardContent = window.MeldexDocumentIdentity.ensureDocumentId(boardContent, 'board').text;
@@ -249,6 +317,11 @@
         });
       }
       const titleHelper = window.GBPathUtils?.displayTitle;
+      const codec = window.MeldexDocumentPackage;
+      const packageFormat = codec?.formatForPath(oldPath);
+      const readTitleBody = async bytes => packageFormat
+        ? (await codec.decode(oldPath, bytes, { includeAttachments: false })).content
+        : new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
       const source = await _resolveEntryHandle(provider, oldPath);
       if (!source) throw new Error(`見つかりません: ${oldPath}`);
       const scenarioRename = source.kind !== 'directory' && ['scenario', 'scriptnote', 'form-app'].includes(body?.type);
@@ -281,7 +354,7 @@
           let hadDisplayTitle = false;
           if (source.kind !== 'directory') {
             titleSnapshot = await _readFileSnapshot(provider, oldPath, source, { includeIdentity: true });
-            cachedTitleSourceText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(titleSnapshot.bytes);
+            cachedTitleSourceText = await readTitleBody(titleSnapshot.bytes);
             hadDisplayTitle = !!titleHelper.read(cachedTitleSourceText.replace(/^\uFEFF/, ''), existingTitlePath);
           } else if (await _pathExists(provider, existingTitlePath)) {
             cachedTitleSourceText = await provider.readText(existingTitlePath);
@@ -442,7 +515,7 @@
         if (!titleSnapshot) titleSnapshot = await _readFileSnapshot(provider, oldPath, source, { includeIdentity: true });
         const original = cachedTitleSourceText !== null
           ? cachedTitleSourceText
-          : new TextDecoder('utf-8', { ignoreBOM: true }).decode(titleSnapshot.bytes);
+          : await readTitleBody(titleSnapshot.bytes);
         const bom = original.startsWith('\uFEFF') ? '\uFEFF' : '';
         const doc = JSON.parse(original.replace(/^\uFEFF/, ''));
         if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new Error(body?.type === 'form-app' ? 'フォーム文書の形式が不正です' : 'シナリオ文書の形式が不正です');
@@ -460,7 +533,7 @@
       const needsDisplayTitleWrite = keepDisplayTitle && !scenarioRename && !!titleHelper;
       if (needsPageHeadingCheck || needsDisplayTitleWrite) {
         if (!titleSnapshot) titleSnapshot = await _readFileSnapshot(provider, oldPath, source, { includeIdentity: true });
-        const original = cachedTitleSourceText ?? new TextDecoder('utf-8', { ignoreBOM: true }).decode(titleSnapshot.bytes);
+        const original = cachedTitleSourceText ?? await readTitleBody(titleSnapshot.bytes);
         let updatedContent = original;
         if (needsPageHeadingCheck) {
           const heading = displayName || newName;
@@ -825,76 +898,3 @@
         );
         const lockInfo = rawObj?.file_lock_info !== undefined
           ? rawObj.file_lock_info
-          : (typeof window.getItemDropboxLockInfo === 'function' ? window.getItemDropboxLockInfo(targetPath, provider) : null);
-        const dropboxLocked = Boolean(rawObj?.dropbox_locked || (lockInfo?.is_locked && lockInfo?.is_lockholder === false));
-        const dropboxLockholder = String(rawObj?.dropbox_lockholder || lockInfo?.lockholder_name || '');
-        return { readOnly, lockInfo, dropboxLocked, dropboxLockholder };
-      };
-      if (typeof provider.statPath === 'function') {
-        const stat = await provider.statPath(targetPath);
-        if (!stat) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
-        const { readOnly, lockInfo, dropboxLocked, dropboxLockholder } = resolveAccess(stat);
-        const isDir = stat.kind === 'directory' || stat.kind === 'folder' || stat.isDir;
-        return {
-          created: stat.created || stat.modified || '',
-          modified: stat.modified || '',
-          ...(isDir ? {} : { size: Number(stat.size || 0) }),
-          kind: isDir ? 'folder' : 'file',
-          read_only: readOnly,
-          file_lock_info: isDir ? (lockInfo ?? null) : (lockInfo || null),
-          dropbox_locked: dropboxLocked,
-          dropbox_lockholder: dropboxLockholder,
-        };
-      }
-      const entry = await _resolveEntryHandle(provider, targetPath, { preferFile: true });
-      if (!entry) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
-      const { readOnly, lockInfo, dropboxLocked, dropboxLockholder } = resolveAccess(entry.handle);
-      if (entry.kind === 'directory') {
-        return {
-          created: '', modified: '', kind: 'folder',
-          read_only: readOnly, file_lock_info: lockInfo ?? null,
-          dropbox_locked: dropboxLocked, dropbox_lockholder: dropboxLockholder,
-        };
-      }
-      const stats = entry.handle?.listedStats || await _fileStats(entry.handle);
-      return {
-        created: stats.modified, modified: stats.modified, size: stats.size, kind: 'file',
-        read_only: readOnly, file_lock_info: lockInfo || null,
-        dropbox_locked: dropboxLocked, dropbox_lockholder: dropboxLockholder,
-      };
-    }
-
-/* === gb-data-access-dropbox-fileops-copy-routes.js === */
-/* Dropbox Cloud duplicate/save-as route orchestration continuation. */
-    async function runBrowserCopyOperation(journal, provider, operation, operationId, payload, source, chooseDestination, options) {
-      const result = await journal.withFlight(provider, operationId, operation, payload, async identity => {
-        let record = await journal.load(provider, operationId, operation, payload, identity);
-        if (!record) {
-          const { destPath } = await chooseDestination();
-          record = await journal.prepare(provider, operationId, operation, payload, {
-            source: payload.path, destination: destPath, kind: source.kind, aftercare_completed: [],
-          }, identity);
-        }
-        if (record.state === 'completed') return record.result;
-        const destPath = String(record.intent?.destination || '');
-        if (!destPath) throw new Error('コピー先を確認できません');
-        if (!record.intent.browser_published) {
-          // copyPath checks for a pre-existing destination under the OPFS write lock.
-          // An interrupted copy that already reached disk must never overwrite it on retry.
-          await provider.copyPath(payload.path, destPath);
-          record = { ...record, intent: { ...record.intent, browser_published: true } };
-          await journal.updateIntent(provider, operationId, operation, payload, record.intent);
-        } else if ((await provider.statPathFresh(destPath))?.kind !== source.kind) {
-          throw Object.assign(new Error('保存済みのコピー先を確認できません'), { status: 409 });
-        }
-        const destName = _basename(destPath);
-        await journal.runAftercare(provider, operationId, operation, payload, record, [
-          { name: 'csv-sidecars', noop: source.kind !== 'directory' && !/\.csv$/i.test(payload.path), run: async () => {
-            const destination = source.kind === 'file' ? await provider.statPathFresh?.(destPath) : null;
-            return _relocateCsvSidecars(provider, payload.path, destPath, source.kind === 'directory', true, {
-              destinationProviderId: String(destination?.meta?.id || destination?.meta?.provider_id || ''),
-            });
-          } },
-          { name: 'path-mutation-hooks', run: () => _runPathMutationHooks({
-            action: 'copy', oldPath: payload.path, newPath: destPath, isFolder: source.kind === 'directory', operationId,
-          }) },

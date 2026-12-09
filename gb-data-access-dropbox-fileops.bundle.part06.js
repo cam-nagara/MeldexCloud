@@ -1,3 +1,29 @@
+  for (const record of records) {
+    const payload = record?.payload || {};
+    const current = _normalizeFolderPath(payload.original_relative_path || '');
+    const matches = current === normalizedOld || (isFolder && current.startsWith(normalizedOld + '/'));
+    if (!matches) continue;
+    if (!isFolder && !await _canRelocateFileVersion(provider, payload, normalizedOld, providerId, legacyIdentityChecks)) continue;
+    const suffix = current === normalizedOld ? '' : current.slice(normalizedOld.length);
+    const nextPath = normalizedNew + suffix;
+    _relocationPathProjection.delete(scopeKey + '\0' + record.documentId);
+    const saved = await adapter.save(
+      kind,
+      record.documentId,
+      { ...payload, original_relative_path: nextPath },
+      { expectedRevision: record.revision, ...(accountId ? { expectedAccountId: accountId } : {}) },
+    );
+    if (scopeKey && saved?.revision) {
+      _rememberRelocationPath(scopeKey + '\0' + record.documentId, String(saved.revision), nextPath);
+    }
+    moved += 1;
+  }
+  return moved > 0;
+}
+
+async function _relocateMovedVersionHistory(provider, moves) {
+  if (!moves.length) return;
+  await _awaitPendingEditFinalizations({ provider, moves: moves.map(({ mapping }) => mapping) });
   const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
   const auth = window.MeldexDropboxAuth;
   const currentAccountId = async () => (await auth?.getCurrentAccount?.(false))?.account_id || '';
@@ -872,28 +898,3 @@ async function _undeleteFileVersion(provider, path, token) {
   const records = await adapter.listDocuments(window.MeldexSystemStorage.SystemStorageKind.VERSIONS);
   const subject = target.providerId || await _fileVersionSubject(provider, normalized);
   const stableDocId = typeof _readTargetStableDocIdIfNeeded === 'function'
-    ? await _readTargetStableDocIdIfNeeded(provider, normalized, records)
-    : '';
-  const matching = records.filter(row => _matchesFileVersionSubject(row.payload, normalized, subject, stableDocId)
-    && row.payload.deleted_at && row.payload.deleted_token === safeToken);
-  const record = matching.find(row => row.payload.target_provider_id)
-    || matching.find(row => row.payload.stable_document_id)
-    || matching[0];
-  if (!record) {
-    throw new Error('削除済みバージョンが見つかりません');
-  }
-  await adapter.save(
-    window.MeldexSystemStorage.SystemStorageKind.VERSIONS,
-    record.documentId,
-    { ...record.payload, deleted_at: '', deleted_token: '' },
-    { expectedRevision: record.revision },
-  );
-  return { ok: true, version: record.payload.version_name };
-}
-
-  function _relativeToFolder(folderPath, filePath) {
-    const folder = _normalizeFolderPath(folderPath);
-    const file = _normalizeFolderPath(filePath);
-    if (!folder) return file;
-    return file === folder ? '' : (file.startsWith(folder + '/') ? file.slice(folder.length + 1) : file);
-  }

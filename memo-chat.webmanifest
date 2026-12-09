@@ -1,0 +1,24 @@
+{
+  "name": "Meldex メモチャット",
+  "short_name": "メモチャット",
+  "id": "./apps/memo-chat/",
+  "description": "チャット形式でメモを書き残すMeldexの単独アプリ",
+  "start_url": "apps/memo-chat/",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b0d10",
+  "theme_color": "#0b0d10",
+  "icons": [
+    {
+      "src": "MeldexMemoChat_icon_256.png",
+      "sizes": "256x256",
+      "type": "image/png"
+    },
+    {
+      "src": "MeldexMemoChat_icon_512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

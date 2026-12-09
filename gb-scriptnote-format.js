@@ -126,10 +126,11 @@ function convertScriptNoteDocToScenarioDoc(scriptDoc = {}, options = {}) {
 // 新しく作るシナリオは本体の新規作成と同じ現行の拡張子 .mel-scenario にする
 // （CHANGELOG 2026-10-22。M-014 S7/S10）。旧シナリオ .scenario.json は二重拡張子にしない。
 const SCRIPTNOTE_CURRENT_EXT = '.mel-scenario';
-const _SN2_SCENARIO_SOURCE_EXT_RE = /(?:\.mel-scenario|\.scriptnote\.json|\.scenario\.json|\.(?:json|csv|xlsx|xls))$/i;
+const _SN2_SCENARIO_SOURCE_EXT_RE = /(?:\.mscn|\.mel-scenario|\.scriptnote\.json|\.scenario\.json|\.(?:json|csv|xlsx|xls))$/i;
 
 function suggestScriptNotePath(path = '', title = '') {
   const base = String(path || '').trim();
+  if (/\.mscn$/i.test(base)) return base;
   if (base) return base.replace(_SN2_SCENARIO_SOURCE_EXT_RE, '') + SCRIPTNOTE_CURRENT_EXT;
   const safeTitle = String(title || '無題シナリオ').trim() || '無題シナリオ';
   return safeTitle + SCRIPTNOTE_CURRENT_EXT;
@@ -149,7 +150,7 @@ function _sn2NormalizeScriptNoteFileName(name = '') {
   const base = raw || '無題シナリオ';
   // シナリオの拡張子（現行 .mel-scenario・旧 .scriptnote.json）はそのまま使う。旧形式のファイルを
   // 既定の名前で保存しても同じファイルへの通常の保存になり、別のファイルや別の文書にならない。
-  if (/(?:\.mel-scenario|\.scriptnote\.json)$/i.test(base)) return base;
+  if (/(?:\.mscn|\.mel-scenario|\.scriptnote\.json)$/i.test(base)) return base;
   if (/\.scenario\.json$/i.test(base)) return base.replace(/\.scenario\.json$/i, '') + SCRIPTNOTE_CURRENT_EXT;
   if (/\.json$/i.test(base)) return base.replace(/\.json$/i, '') + SCRIPTNOTE_CURRENT_EXT;
   return base.replace(/\.[^./\\]+$/i, '') + SCRIPTNOTE_CURRENT_EXT;

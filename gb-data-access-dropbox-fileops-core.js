@@ -851,11 +851,18 @@
   }
 
   async function _commitScenarioRenameTitle(provider, oldPath, newPath, snapshot, content, readSnapshot) {
-    const original = new TextDecoder('utf-8', { ignoreBOM: true }).decode(snapshot.bytes);
+    const codec = window.MeldexDocumentPackage;
+    const format = codec?.formatForPath(oldPath);
+    const packageSource = format ? await codec.decode(oldPath, snapshot.bytes) : null;
+    const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+    const original = packageSource?.content ?? decoder.decode(snapshot.bytes);
     const changesTitle = original !== content;
     if (changesTitle && (!snapshot.etag || typeof provider.uploadBytesConditional !== 'function')) {
       throw new Error('題名の保存に必要な版の確認ができません');
     }
+    const nextBytes = changesTitle && (packageSource
+      ? await codec.encode(newPath, content, packageSource.attachments)
+      : new TextEncoder().encode(content));
     const sourceId = String(snapshot.providerId || '');
     const receipt = newPath !== oldPath ? await _moveEntry(provider, oldPath, newPath, {
       returnReceipt: true, createParent: false,
@@ -863,6 +870,7 @@
     }) : null;
     const movedMeta = receipt?.metadata;
     if (!changesTitle) return movedMeta || null;
+    const equalBytes = (a, b) => a.length === b.length && a.every((byte, index) => b[index] === byte);
     try {
       // Dropbox moves preserve the revision. A matching move receipt proves
       // which bytes moved, and the conditional write detects subsequent edits.
@@ -870,12 +878,12 @@
         ? snapshot : await readSnapshot(newPath);
       if (!moved.etag) throw new Error('移動後の版を確認できないため題名を保存しません');
       if ((sourceId && moved.providerId !== sourceId)
-          || new TextDecoder('utf-8', { ignoreBOM: true }).decode(moved.bytes) !== original) {
+          || (packageSource ? !equalBytes(moved.bytes, snapshot.bytes) : decoder.decode(moved.bytes) !== original)) {
         const conflict = new Error('改名の間に文書が更新されたため題名の保存を中止しました');
         conflict.status = 409;
         throw conflict;
       }
-      const saved = await provider.uploadBytesConditional(newPath, new TextEncoder().encode(content), moved.etag);
+      const saved = await provider.uploadBytesConditional(newPath, nextBytes, moved.etag);
       return { ...movedMeta, ...saved };
     } catch (error) {
       let current;
@@ -885,7 +893,7 @@
         error.message += '。改名先で元のファイルIDを確認できませんでした。フォルダを開き直してください';
         throw error;
       }
-      if (current && new TextDecoder('utf-8', { ignoreBOM: true }).decode(current.bytes) === content) {
+      if (current && (packageSource ? equalBytes(current.bytes, nextBytes) : decoder.decode(current.bytes) === content)) {
         // 保存できた後に応答だけが切れた。同じ内容と版を確認して完了にする。
         return { ...(current.providerId ? { id: current.providerId } : {}), rev: current.etag };
       }

@@ -52,7 +52,11 @@ async function _duplicateCurrentFile(toolType) {
 function buildToolMenuItems(toolType, component) {
   const registrationItems = [..._toolMenuRevealItems(toolType, component), ..._toolMenuFileRegistrationItems(toolType, component)];
   if (toolType === 'map' && component && window.MeldexMapChrome) {
-    return [...MeldexMapChrome.menuItems(component), { separator: true }, ...registrationItems];
+    const portableMap = window.MeldexDocumentPackage?.formatForPath(component.path)
+      ? [{ label: '素材とアノテートを含めて書き出す...',
+          action: () => _withToolMenuTarget({ path: component.path }, () => _exportFile('map', 'package')) }]
+      : [];
+    return [...MeldexMapChrome.menuItems(component), ...portableMap, { separator: true }, ...registrationItems];
   }
   const currentPath = getCurrentFilePath();
   const hasFile = !!currentPath;
@@ -133,6 +137,7 @@ function buildToolMenuItems(toolType, component) {
       export: [
         { label: 'CSVとして保存...', action: () => _exportFile('db', 'csv'), disabled: !hasFile },
         { label: 'Excelとして保存...', action: () => _exportFile('db', 'xlsx'), disabled: !hasFile },
+        { label: '素材とアノテートを含めて書き出す...', action: () => _exportFile('db', 'msht'), disabled: !hasFile || !window.MeldexDocumentPackage },
         { label: '画像（PNG）として保存...', action: () => { if (typeof MeldexExportImage !== 'undefined') MeldexExportImage.exportCurrentView('database'); }, disabled: !hasFile },
         { separator: true },
         { label: '辞書ファイルを出力', action: context => _exportDictFile({ trigger: context?.trigger }) },
@@ -171,12 +176,17 @@ function buildToolMenuItems(toolType, component) {
 
   // --- サブメニュー組み立て ---
   const ie = importExport[toolType] || {};
+  const portable = window.MeldexDocumentPackage?.formatForPath(currentPath)
+    && ['page', 'board', 'scriptnote', 'form-app', 'map'].includes(toolType);
   const submenus = [];
   if (ie.import && ie.import.length > 0) {
     submenus.push({ label: 'インポート', icon: (typeof uiTransferIconName === 'function' ? uiTransferIconName('import') : 'download'), submenu: ie.import });
   }
-  if (ie.export && ie.export.length > 0) {
-    submenus.push({ label: 'エクスポート', icon: (typeof uiTransferIconName === 'function' ? uiTransferIconName('export') : 'upload'), submenu: ie.export });
+  if (ie.export?.length || portable) {
+    const choices = [...(ie.export || [])];
+    if (portable) choices.unshift({ label: '素材とアノテートを含めて書き出す...',
+      action: () => _exportFile(toolType, 'package') });
+    submenus.push({ label: 'エクスポート', icon: (typeof uiTransferIconName === 'function' ? uiTransferIconName('export') : 'upload'), submenu: choices });
   }
   const productionCalendarItems = toolType === 'calendar'
     ? (window.MeldexProductionManagementActions?.toolMenuItems?.() || [])

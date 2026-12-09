@@ -1,3 +1,76 @@
+        running.catch(error => { if (!answered) reject(error); }).finally(() => tracked.delete(running));
+      });
+      const finishedTail = (value, warnings) => {
+        if (value?.relocate?.rewritten_count > 0 && typeof window.handleRelocateResponse === 'function') {
+          try { window.handleRelocateResponse(value); } catch (error) { console.warn('[cloud-move] 参照更新後の再読込に失敗しました', error); }
+        }
+        const remaining = [...(warnings || []), ...(value?.warnings || [])];
+        if (remaining.length) {
+          console.warn('[cloud-move] 移動後の関連データの更新が残っています。自動で再試行します。', remaining);
+          try { referenceWorker.enqueue(); } catch (_) { /* reload resumes it */ }
+        }
+      };
+      const moveOneUnlocked = async (path, mappings, versionMoves, operationIdOverride = '', batchJournalContext = null, expectedProviderIdOverride = '', tailSink = null) => {
+        signal?.throwIfAborted();
+        if (operationIdOverride && !/^[a-f0-9]{32}$/.test(String(operationIdOverride))) {
+          throw Object.assign(new Error('移動操作IDが不正です'), { status: 400 });
+        }
+        const sourcePath = _normalizeFolderPath(path || '');
+        const expectedProviderId = String(expectedProviderIdOverride || '').trim();
+        _rejectProductionStructureMutation(sourcePath, '移動');
+        if (window.MeldexProductionSchemaMigration?.isManagedEntryPath?.(sourcePath)) {
+          throw new Error('制作管理の管理リストトピックの配置は変更できません');
+        }
+        let recoveredIntent = null;
+        let completedRetry = null;
+        const retryOperationId = String(operationIdOverride || requestedOperationId || '');
+        if (retryOperationId && batchJournalContext) {
+          const prepared = batchJournalContext.prepared.get(retryOperationId);
+          const completed = batchJournalContext.completed.get(retryOperationId);
+          recoveredIntent = prepared?.intent || null;
+          completedRetry = completed || null;
+        } else if (retryOperationId && moveJournal?.find) {
+          const previous = await moveJournal.find(provider, retryOperationId, 'cloud-file-move');
+          if (previous) {
+            assertMoveReplay(previous, sourcePath);
+            if (previous.state === 'completed') completedRetry = previous.result;
+            else if (previous.state === 'prepared' || previous.state === 'awaiting_proof') recoveredIntent = previous.intent;
+            else throw Object.assign(new Error('この移動操作は終了しています'), { status: 409 });
+          }
+        }
+        if (completedRetry) {
+          requireExpectedSource(expectedProviderId, String(completedRetry.provider_id || ''));
+          return completedRetry;
+        }
+        // A batch stats every new item once during its preflight; reuse that
+        // fresh stat instead of reading the same metadata twice more.
+        const preflightStat = batchJournalContext?.freshStats?.has(retryOperationId)
+          ? batchJournalContext.freshStats.get(retryOperationId) : undefined;
+        let source = preflightStat !== undefined ? preflightStat
+          : recoveredIntent && typeof provider.statPathFresh === 'function'
+            ? await statMovePath(provider, sourcePath)
+            : await _resolveEntryHandle(provider, sourcePath) || await statMovePath(provider, sourcePath);
+        const sourceMissing = !source;
+        if (sourceMissing && recoveredIntent?.source === sourcePath && recoveredIntent?.destination) {
+          source = { kind: recoveredIntent.kind === 'directory' ? 'directory' : 'file', path: sourcePath };
+        }
+        if (!source) throw new Error('見つかりません');
+        if (source.kind === 'directory' && (destFolder === sourcePath || destFolder.startsWith(sourcePath + '/'))) throw new Error('フォルダ自身の中には移動できません');
+        if (!batchJournalContext?.batchReceipts?.get(retryOperationId)?.ok) {
+          await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
+        }
+        if (destFolder === _dirname(sourcePath)) {
+          if (expectedProviderId) {
+            const unchangedFresh = await statMovePath(provider, sourcePath);
+            requireExpectedSource(expectedProviderId, String(unchangedFresh?.meta?.id || unchangedFresh?.meta?.provider_id || ''));
+          }
+          return {
+            ok: true,
+            unchanged: true,
+            new_path: sourcePath,
+            new_name: source.kind === 'file' ? _splitNameAndExt(_basename(sourcePath)).stem : _basename(sourcePath),
+            file_id: _fnvFileId(sourcePath),
+            relocate: { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false },
           };
         }
         if (source.kind === 'directory') await flushAssetMoves();
@@ -825,76 +898,3 @@
           // The strict snapshot binds bytes to the downloaded object and checks
           // its current identity. Older providers retain their readback checks.
           meta = verifiedRead ? { id: read.provider_id, rev: read.revision }
-            : read.metadata?.id && read.metadata?.rev === read.revision
-              ? read.metadata : await _providerObjectIdentity(provider, item.path, null);
-          if (!meta?.id || !meta?.rev || String(read.revision || '') !== String(meta.rev)) {
-            throw Object.assign(new Error('Dropbox bytes readback後にprovider identityが変更されました'), { status: 409 });
-          }
-        }
-        const entryId = /\.md$/i.test(sourceLocator) ? _settingsEntryIdForClaim(text) : '';
-        let kind = entryId ? 'entry' : '';
-        let uid = entryId;
-        if (!uid) {
-          const identity = window.MeldexDocumentIdentity;
-          const format = identity?.formatForPath?.(sourceLocator, text);
-          uid = format ? String(identity.readDocumentId(text, format) || '') : '';
-          kind = uid ? 'document' : '';
-        }
-        if (!uid) continue;
-        items.push({ kind, uid, provider_revision: meta.rev, canonical: {
-          provider: 'dropbox', provider_id: meta.id, source_locator: sourceLocator,
-        } });
-      }
-      if (!items.length) return { adapter: null, boundary: '', target_path: path, items, image_copies: imageCopies };
-      const claims = window.MeldexIdentityClaims;
-      const contract = window.MeldexSystemStorage;
-      if (!claims || !contract) throw new Error('identity claim契約を利用できません');
-      const adapter = await _managementAdapterForProvider(provider, contract.SystemStorageKind.IDENTITY_CLAIMS, path);
-      const boundary = adapter.describe().boundary;
-      if (items.some(item => item.boundary && item.boundary !== boundary)) {
-        throw Object.assign(new Error('Cloud画像claimの保存境界が一致しません'), { status: 409 });
-      }
-      return { adapter, boundary, target_path: path, items,
-        image_copies: imageCopies };
-    }
-
-    async function _claimPublishedCloudImageCopy(provider, item) {
-      const aftercare = window.MeldexCreatedImageIdentityAftercare;
-      if (!aftercare?.prepare || !aftercare?.record) {
-        throw Object.assign(new Error('Cloud画像identity aftercareを利用できません'), { status: 503 });
-      }
-      const preMeta = item.meta
-        || (provider?._metaCache instanceof Map ? provider._metaCache.get(_normalizeFolderPath(item.path)) : null);
-      if (preMeta?.id && preMeta?.rev && /^[a-f0-9]{64}$/i.test(String(preMeta.content_hash || ''))) {
-        const contentHash = String(preMeta.content_hash).toLowerCase();
-        const prepared = await aftercare.prepare(provider, item.path, null, {
-          filename: _basename(item.source_locator),
-          source: 'cloud-copy',
-          stableIntent: `cloud-copy-derivative:${preMeta.id}`,
-          contentHash,
-        });
-        const result = await aftercare.record(provider, item.path, null, {
-          prepared,
-          contentHash,
-          uploadMeta: preMeta,
-        });
-        if (result?.aftercare_pending) {
-          throw Object.assign(new Error('Cloud画像identity claimが再試行待ちです'), {
-            status: 503, meldexCode: 'cloud_image_copy_claim_pending',
-          });
-        }
-        return result;
-      }
-      if (typeof provider.readBytesFresh !== 'function') {
-        throw new Error('Dropbox bytes fresh read契約を利用できません');
-      }
-      const read = await provider.readBytesFresh(item.path);
-      const meta = await _providerObjectIdentity(provider, item.path, null);
-      if (!meta?.id || !meta?.rev || String(read.revision || '') !== String(meta.rev)) {
-        throw Object.assign(new Error('Dropbox画像readback後にprovider identityが変更されました'), { status: 409 });
-      }
-      const encodedBytes = new Uint8Array(read.bytes);
-      const prepared = await aftercare.prepare(provider, item.path, encodedBytes, {
-        filename: _basename(item.source_locator), source: 'cloud-copy',
-        stableIntent: `cloud-copy-derivative:${meta.id}`,
-      });

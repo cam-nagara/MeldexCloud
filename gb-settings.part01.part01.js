@@ -437,6 +437,7 @@ async function showSettingsModal(opts) {
       </div>
       <div id="settings-quick-memo-install-container" class="settings-section-wide" data-settings-view="quick-memo-setup"></div>
       <section class="gb-section gb-section--boxed settings-section-wide" data-settings-view="quick-memo-setup" data-import-sheet-template="quick-memo"></section>
+      <div id="settings-memo-chat-install-container" class="settings-section-wide" data-settings-view="memo-chat-setup"></div>
       <section class="gb-section gb-section--boxed settings-section-wide" data-settings-view="transfer">
         <div class="gb-section-title">${lucide('archive',14)} 設定の引き継ぎ ${fieldHelp('同じDropboxアカウントで接続すると、Dropbox内のお気に入りと最近使ったファイルは自動で共有されます。設定ZIPはバックアップや端末間の引き継ぎに使えます。LLM APIキーは含まれません', { e2eId: 'settings-transfer-help' })}</div>
         <div id="settings-transfer-location" class="gb-section-desc">読み込み中...</div>

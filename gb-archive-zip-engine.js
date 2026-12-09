@@ -218,7 +218,7 @@
    * 異常圧縮率・暗号化・symlink・危険パス・重複）を行い、違反があれば
    * MeldexArchiveError を投げる。
    */
-  async function parseZip(bytes) {
+  async function parseZip(bytes, { strictNames = false } = {}) {
     if (!(bytes instanceof Uint8Array)) throw new MeldexArchiveError('ZIPデータの形式が不正です');
     const eocdOffset = _findEocd(bytes);
     if (eocdOffset < 0) throw new MeldexArchiveError('破損または未対応のZIPファイルです', { code: 'corrupt_zip' });
@@ -267,6 +267,9 @@
 
       const isDir = rawName.endsWith('/');
       const name = normalizeMemberPath(rawName, { allowRoot: false });
+      if (strictNames && rawName !== name) {
+        throw new MeldexArchiveError('文書内のファイル名が不正です', { code: 'unsafe_path' });
+      }
       const key = name.toLowerCase();
       if (seenKeys.has(key)) {
         throw new MeldexArchiveError(`重複したZIP内パスがあります: ${name}`, { code: 'duplicate_member' });
@@ -341,9 +344,9 @@
     } else if (!capabilities().deflate) {
       throw new MeldexArchiveError('このブラウザは圧縮ZIPの解凍に対応していません', { code: 'deflate_unsupported' });
     } else {
-      data = await inflateRawCapped(compressed, MAX_MEMBER_BYTES);
+      data = await inflateRawCapped(compressed, Math.min(MAX_MEMBER_BYTES, memberInfo.uncompressedSize));
     }
-    if (crc32(data) !== memberInfo.crc32) {
+    if (data.length !== memberInfo.uncompressedSize || crc32(data) !== memberInfo.crc32) {
       throw new MeldexArchiveError(`壊れたZIPです（CRC不一致): ${memberInfo.name}`, { code: 'crc_mismatch' });
     }
     return data;
@@ -404,10 +407,9 @@
    * 戻り値: 完成したZIP全体のUint8Array。書き込みは呼び出し側が最後に
    * 一度だけ確定パスへ書く（未完成ZIPが残らない設計）。
    */
-  async function buildZip(entries) {
-    const now = new Date();
-    const { dosTime, dosDate } = _dosDateTime(now);
-    const useDeflate = capabilities().deflate;
+  async function buildZip(entries, { store = false, modified = new Date() } = {}) {
+    const { dosTime, dosDate } = _dosDateTime(modified);
+    const useDeflate = !store && capabilities().deflate;
     const central = [];
     const body = new _ByteWriter();
 
@@ -434,7 +436,7 @@
       const localHeaderOffset = body.length;
       body.u32(SIG_LOCAL_HEADER);
       body.u16(20); // version needed
-      body.u16(0); // flags
+      body.u16(0x0800); // UTF-8 names
       body.u16(method);
       body.u16(dosTime);
       body.u16(dosDate);
@@ -457,7 +459,7 @@
       centralWriter.u32(SIG_CENTRAL_HEADER);
       centralWriter.u16(20); // version made by
       centralWriter.u16(20); // version needed
-      centralWriter.u16(0); // flags
+      centralWriter.u16(0x0800); // UTF-8 names
       centralWriter.u16(item.method);
       centralWriter.u16(item.dosTime);
       centralWriter.u16(item.dosDate);
@@ -498,7 +500,8 @@
   async function readArchiveMemberViaProvider(provider, archivePath, member) {
     if (!provider) throw new MeldexArchiveError('保存先を利用できません', { status: 500, code: 'no_provider' });
     const normalizedArchivePath = String(archivePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
-    if (!normalizedArchivePath.toLowerCase().endsWith('.zip')) {
+    if (!normalizedArchivePath.toLowerCase().endsWith('.zip')
+        && !root.MeldexDocumentPackage?.formatForPath(normalizedArchivePath)) {
       throw new MeldexArchiveError('ZIPファイルが見つかりません', { status: 404, code: 'not_a_zip' });
     }
     let handle;

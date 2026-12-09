@@ -182,7 +182,7 @@
       latestHosts.clean.forEach((item) => renderHost(item, item.dataset?.path || path, markdown, result, pending.has(item)));
       if (!latestHosts.dirty.length) {
         for (const savedPath of new Set([path, ...latestHosts.clean.map(item => item.dataset?.path).filter(Boolean)])) {
-          await global.MeldexDraftRecovery?.markSynced?.(savedPath);
+          await global.MeldexDraftRecovery?.markSynced?.(savedPath, markdown);
         }
       }
       global.markAutoVersionDirty?.(path, 'file');

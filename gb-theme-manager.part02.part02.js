@@ -425,9 +425,10 @@
   document.addEventListener('pointerup', () => setTimeout(schedule, 300), true);
   // 操作を伴わない画面の切替（読み込み後に開くパネル等）にも追従する。上端の帯が出る狭い画面で、表示中だけ。
   // 読むのは上端の1点だけで、色が変わった時しか書かない。
-  setInterval(() => {
+  const topEdgeTimer = setInterval(() => {
     if (document.visibilityState === 'visible' && (global.innerWidth || 0) <= 1024) schedule();
   }, 1500);
+  topEdgeTimer?.unref?.();
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', schedule, { once: true });
   else schedule();
   global.MeldexTopEdgeColor = { sync: schedule, color: topColor };

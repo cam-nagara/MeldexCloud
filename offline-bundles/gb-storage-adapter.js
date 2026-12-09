@@ -2627,7 +2627,7 @@
       // Documents use revision-keyed local copies too. Management/security
       // records and explicit fresh reads keep their existing download path.
       const documentFile = _cacheableDocumentPath(normalized);
-      const media = /\.(png|jpe?g|jpe|jfif|gif|webp|svg|bmp|avif|ico|apng|tiff?|heic|heif|pdf|mp[34]|webm|mov|avi|mkv|ogg|wav|m4a|aac|flac)$/i.test(normalized)
+      let media = /\.(png|jpe?g|jpe|jfif|gif|webp|svg|bmp|avif|ico|apng|tiff?|heic|heif|pdf|mp[34]|webm|mov|avi|mkv|ogg|wav|m4a|aac|flac)$/i.test(normalized)
         ? await this._mediaCacheRecord(normalized, false, null, queue)
         : documentFile ? await this._mediaCacheRecord(normalized, true) : null;
       const cached = this._cachedDownloadedFile(normalized, !!media);
@@ -2679,9 +2679,19 @@
         if (media && this._mediaScope !== media.scope) throw new Error('画像の取得中にDropboxの保存先が変更されました');
         if (savedFile) {
           const latest = this._metaCache.get(normalized);
-          if (latest?.rev !== media.meta.rev) throw new Error('画像の取得中にファイルの版が変更されました');
-          this._rememberDownloadedFile(normalized, savedFile, media.meta);
-          return savedFile;
+          if (latest?.rev !== media.meta.rev) {
+            // 書類（シート定義・ノート等）は、端末の写しを取り出す間に保存で版が進んでも
+            // 読込を失敗させない。古い写しは使わず、下の通常取得で最新版を読む。
+            if (!media.documentFile) throw new Error('画像の取得中にファイルの版が変更されました');
+            savedFile = null;
+            // 取り直す版の記録も最新へ合わせる。古い版のままだと取得結果を覚えず、
+            // 次の保存が古い版で書き込んで「ほかの変更とぶつかりました」になる。
+            const fresh = latest?.rev ? await this._mediaCacheRecord(normalized, true, latest) : null;
+            media = fresh || { ...media, meta: latest || media.meta, cache: null };
+          } else {
+            this._rememberDownloadedFile(normalized, savedFile, media.meta);
+            return savedFile;
+          }
         }
         const location = this._dropboxLocation(normalized);
         // M-028: 版を確認済みの画像・動画（一覧または get_metadata で存在と版が分かっている）は、

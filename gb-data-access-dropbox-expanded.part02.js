@@ -1991,7 +1991,7 @@
       const provider = await _requirePwaProvider('readwrite');
       const path = _normalizeFolderPath(body?.path || '');
       await _requireUnlocked(provider, path, { action: 'form-publication' });
-      const doc = window.MeldexFormDocument.parse(await provider.readText(path));
+      const doc = window.MeldexFormDocument.parse(await _readFormBody(provider, path));
       const sheetPath = await _resolvePublishedSheet(provider, doc.sheet);
       await _requireUnlocked(provider, sheetPath, { action: 'form-publication' });
       const [source, sheet] = await Promise.all([provider.getMetadata(path), provider.getMetadata(sheetPath)]);
@@ -2004,7 +2004,7 @@
       const provider = await _requirePwaProvider('readwrite');
       const source = _normalizeFolderPath(body?.source_path || '');
       await _requireUnlocked(provider, source, { action: 'form-response-import' });
-      const doc = window.MeldexFormDocument.parse(await provider.readText(source));
+      const doc = window.MeldexFormDocument.parse(await _readFormBody(provider, source));
       const cfg = doc.publish || {};
       if (!cfg.form_submit_enabled || cfg.form_submit_token !== body?.token || cfg.form_source_id !== body?.form_source_id)
         throw Object.assign(new Error('フォームの受付が停止・変更されています'), { status: 403 });

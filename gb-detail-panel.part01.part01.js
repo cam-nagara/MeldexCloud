@@ -1145,6 +1145,8 @@ function _fsSaveStyleForContext(ctx, style, options = {}) {
   }
   if (ctx === 'board' && typeof bd !== 'undefined') {
     bd._fileStyle = saved;
+    const nextBoardThemeId = saved && typeof saved === 'object' ? String(saved.__themeId || '') : '';
+    bd.themeId = (typeof _fsIsLocalCustomThemeId === 'function' && _fsIsLocalCustomThemeId(nextBoardThemeId)) ? '' : nextBoardThemeId;
     if (!saved && typeof _fsResetBoardRuntimeFileStyle === 'function') _fsResetBoardRuntimeFileStyle();
     // 背景色を持たない書式（プリセット参照・アプリ設定に従う）では背景色をテーマに任せる。
     // 実行時の背景色（ファイルの canvasBg としても保存される）を残すと、テーマを切り替えても古い色のままになる。

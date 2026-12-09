@@ -82,6 +82,8 @@ const GBLinkRouter = (() => {
     const lower = String(path || '').trim().toLowerCase();
     if (!lower) return '';
     if (isExternalUrl(lower)) return 'html';
+    const packageType = window.MeldexDocumentPackage?.browseTypeForPath(lower);
+    if (packageType) return packageType;
     const extension = ext(lower);
     if (lower.endsWith('.mel-scenario')) return 'scriptnote';
     if (lower.endsWith('.mel-board')) return 'board';
@@ -163,6 +165,8 @@ const GBLinkRouter = (() => {
     else if (explicitType === 'page') entry = { type: 'page', label: nextLabel, path: nextPath };
     else if (explicitType === 'media') {
       entry = { type: 'media', mediaType: explicitMediaType || mediaTypeFromExt(extension) || 'file', label: nextLabel, path: nextPath };
+    } else if (window.MeldexDocumentPackage?.formatForPath(nextPath)) {
+      entry = { type: window.MeldexDocumentPackage.browseTypeForPath(nextPath), label: nextLabel, path: nextPath };
     } else if (lower.endsWith('.mel-scenario')) {
       entry = { type: 'scriptnote', label: nextLabel, path: nextPath };
     } else if (lower.endsWith('.mel-board')) {

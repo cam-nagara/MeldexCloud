@@ -1,3 +1,11 @@
+      expectedProviderId: context.expectedProviderId, batchIndex, batchSize, body: _canonicalCloudCopyValue(body) });
+    const current = _moveTransportPending.get(key);
+    const now = _moveTransportNow();
+    const operationId = current && current.expiresAt > now ? current.operationId : _moveTransportId();
+    _moveTransportPending.set(key, { operationId, expiresAt: now + _MOVE_TRANSPORT_TTL_MS });
+    while (_moveTransportPending.size > 256) _moveTransportPending.delete(_moveTransportPending.keys().next().value);
+    return { body: { ...body, operation_id: operationId }, key, operationId };
+  }
   function _moveTransportFinish(entry) {
     if (!entry?.key) return;
     const current = _moveTransportPending.get(entry.key);
@@ -117,13 +125,28 @@
     } else if (!bytes && typeof provider?.downloadAsFile === 'function') {
       bytes = new Uint8Array(await (await provider.downloadAsFile(path)).arrayBuffer());
     }
-    if (bytes) return {
-      text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes), bytes,
-    };
+    if (bytes) return { ...await _decodeIdentityCopyBody(options.documentPath || path, bytes), bytes };
     return { text: await provider.readText(path), bytes: null };
   }
+  async function _decodeIdentityCopyBody(path, bytes) {
+    const codec = window.MeldexDocumentPackage;
+    if (codec?.formatForPath(path)) {
+      const decoded = await codec.decode(path, bytes);
+      return { text: decoded.content, attachments: decoded.attachments };
+    }
+    return { text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) };
+  }
+  async function _encodeIdentityCopyBody(path, text, attachments) {
+    const codec = window.MeldexDocumentPackage;
+    if (codec?.formatForPath(path)) {
+      if (!attachments) throw new Error('複製元の添付を確認できません');
+      return codec.encode(path, text, attachments);
+    }
+    return new TextEncoder().encode(text);
+  }
   function _isIdentityTextPath(path) {
-    return /\.(?:md|mel-board|mel-scenario|mel-timer|mel-sheet|mel-form)$/i.test(String(path || ''));
+    return !!window.MeldexDocumentPackage?.formatForPath(path)
+      || /\.(?:md|mel-board|mel-scenario|mel-timer|mel-sheet|mel-form)$/i.test(String(path || ''));
   }
   function _cloudOrphanPayload(path, ownership, reason) {
     const providerId = ownership?.id || '';
@@ -176,9 +199,9 @@
     if (!_isIdentityTextPath(destPath)) return { handled: false };
     const docIdentity = window.MeldexDocumentIdentity;
     const directMode = _supportsDirectContentHashCopy(provider) && typeof provider.readBytesSnapshot === 'function';
-    let content;
+    let source;
     if (directMode) {
-      const formSnapshot = options.includeFormContent === true && /\.mel-form$/i.test(sourcePath);
+      const formSnapshot = options.includeFormContent === true && /\.(?:mel-form|mfrm)$/i.test(sourcePath);
       const expected = formSnapshot && typeof provider.getMetadata === 'function'
         ? _providerObjectRevision(await provider.getMetadata(sourcePath))
         : null;
@@ -192,13 +215,14 @@
           status: 409, meldexCode: 'copy_source_changed',
         });
       }
-      content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(snapshot.bytes);
+      source = await _decodeIdentityCopyBody(sourcePath, snapshot.bytes);
     } else {
-      content = (await _readIdentityTextPreservingBytes(provider, sourcePath, {
-        skipMissingGuard: options.includeFormContent === true && /\.mel-form$/i.test(sourcePath),
-        identitySnapshot: options.includeFormContent === true && /\.mel-form$/i.test(sourcePath),
-      })).text;
+      source = await _readIdentityTextPreservingBytes(provider, sourcePath, {
+        skipMissingGuard: options.includeFormContent === true && /\.(?:mel-form|mfrm)$/i.test(sourcePath),
+        identitySnapshot: options.includeFormContent === true && /\.(?:mel-form|mfrm)$/i.test(sourcePath),
+      });
     }
+    const content = source.text;
     const fmt = docIdentity?.formatForPath?.(destPath, content);
     if (!fmt) return { handled: false };
     const result = docIdentity.regenerateDocumentId(content, fmt);
@@ -208,8 +232,8 @@
       error.status = 503; error.meldexCode = 'strict_create_cas_unavailable';
       throw error;
     }
+    const nextBytes = await _encodeIdentityCopyBody(destPath, result.text, source.attachments);
     if (directMode) {
-      const nextBytes = new TextEncoder().encode(result.text);
       const expectedHash = await window.MeldexDropboxContentHash(nextBytes);
       let ownership = null;
       try {
@@ -254,7 +278,7 @@
     let published = false;
     try {
       const written = await provider.uploadBytesConditional(
-        stagingPath, new TextEncoder().encode(result.text), null,
+        stagingPath, nextBytes, null,
       );
       const uploaded = _providerObjectRevision(written);
       const identityReadback = uploaded.id && uploaded.rev
@@ -264,10 +288,10 @@
       let readback, latest;
       if (identityReadback) {
         const snapshot = await provider.readBytesIdentityFresh(stagingPath);
-        readback = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(snapshot.bytes);
+        readback = (await _decodeIdentityCopyBody(destPath, snapshot.bytes)).text;
         latest = _providerObjectRevision(snapshot);
       } else {
-        readback = (await _readIdentityTextPreservingBytes(provider, stagingPath)).text;
+        readback = (await _readIdentityTextPreservingBytes(provider, stagingPath, { documentPath: destPath })).text;
         latest = await _providerObjectIdentity(provider, stagingPath, null);
       }
       const readbackId = docIdentity.readDocumentId(readback, fmt);
@@ -317,13 +341,14 @@
     let bytes;
     let expectedText = null;
     if (_isIdentityTextPath(destPath)) {
-      const sourceText = (await _readIdentityTextPreservingBytes(provider, row.path)).text;
+      const source = await _readIdentityTextPreservingBytes(provider, row.path);
+      const sourceText = source.text;
       const fmt = window.MeldexDocumentIdentity?.formatForPath?.(destPath, sourceText);
       if (fmt) {
         const regenerated = window.MeldexDocumentIdentity.regenerateDocumentId(sourceText, fmt);
         if (!regenerated?.changed || !regenerated?.documentId) throw new Error('複製先のdocument_idを生成できません');
         expectedText = regenerated.text;
-        bytes = new TextEncoder().encode(expectedText);
+        bytes = await _encodeIdentityCopyBody(destPath, expectedText, source.attachments);
         if (bytes.byteLength > 8 * 1024 * 1024) throw new Error('identity対象textの複製上限を超えています');
       }
     }
@@ -494,7 +519,8 @@
           while (nextTextIdx < identityRows.length) {
             const { row, target } = identityRows[nextTextIdx++];
             const snap = await provider.readBytesSnapshot(row.path, { includeIdentity: true, skipMissingGuard: true });
-            const sourceText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(snap.bytes);
+            const source = await _decodeIdentityCopyBody(row.path, snap.bytes);
+            const sourceText = source.text;
             const fmt = window.MeldexDocumentIdentity?.formatForPath?.(target, sourceText);
             if (!fmt) {
               binaryRows.push({ row, target });
@@ -502,7 +528,7 @@
             }
             const regenerated = window.MeldexDocumentIdentity.regenerateDocumentId(sourceText, fmt);
             if (!regenerated?.changed || !regenerated?.documentId) throw new Error('複製先のdocument_idを生成できません');
-            const nextBytes = new TextEncoder().encode(regenerated.text);
+            const nextBytes = await _encodeIdentityCopyBody(target, regenerated.text, source.attachments);
             if (nextBytes.byteLength > 8 * 1024 * 1024) throw new Error('identity対象textの複製上限を超えています');
             const expectedHash = await window.MeldexDropboxContentHash(nextBytes);
             const written = await provider.uploadBytesConditional(target, nextBytes, null);
@@ -872,29 +898,3 @@ async function _retireResolvedConflict(provider, snapshot, action, backupPath) {
         await provider.movePath(hiddenPath, snapshot.path);
         recoveryPath = snapshot.path;
       } catch {}
-      const error = new Error('競合コピーが解消処理中に更新されました。新しい世代は上書きしていません');
-      error.status = 409;
-      error.code = 'conflict_generation_changed';
-      error.recoveryPath = recoveryPath;
-      throw error;
-    }
-    await provider.deletePath(hiddenPath);
-    return { removed_path: snapshot.path, cleanup_pending: false };
-  } catch (error) {
-    if (error?.code === 'conflict_generation_changed') throw error;
-    // CAS済みmarkerは元内容を管理backupへ移したことを示す。cleanupに失敗しても
-    // markerを競合として再提示せず、利用者データを無条件deleteしない。
-    return { removed_path: snapshot.path, cleanup_pending: true };
-  }
-}
-/* gb-data-access-dropbox-fileops-annotations.js
- *
- * gb-data-access-dropbox-fileops-core.js の続き(同じ関数スコープに連結される
- * 継続ファイル。IIFEはここでは開かない・閉じない。詳細は core.js 冒頭コメント参照)。
- *
- * 固有形式付随物廃止・管理データ一元化計画 Phase 0 監査ノート§5「切り出し範囲の
- * 決定」の③アノテートクラスタ。Phase 4でこのクラスタを実際に共通ストレージ層
- * (gb-system-storage.js、種別 annotations)へ載せ替える。
- *
- * ## 保存先の変更
- *

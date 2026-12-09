@@ -1,3 +1,11 @@
+        // 保存できた後に応答だけが切れた。同じ内容と版を確認して完了にする。
+        return { ...(current.providerId ? { id: current.providerId } : {}), rev: current.etag };
+      }
+      if (current && newPath !== oldPath) {
+        let restored = false;
+        try {
+          // 内容は書き戻さない。保存拒否・競合時は同じファイルを元の名前へ戻し、他の人の編集を保つ。
+          await _moveEntry(provider, newPath, oldPath, {
             ...(sourceId ? { preparedSource: { id: sourceId, path: newPath } } : {}),
           });
           restored = true;
@@ -890,11 +898,3 @@
     }
     const key = JSON.stringify({ endpoint, accountId: context.accountId, namespace: context.namespace,
       boundary: context.boundary, vaultPath: context.vaultPath, source: context.source, destination: context.destination,
-      expectedProviderId: context.expectedProviderId, batchIndex, batchSize, body: _canonicalCloudCopyValue(body) });
-    const current = _moveTransportPending.get(key);
-    const now = _moveTransportNow();
-    const operationId = current && current.expiresAt > now ? current.operationId : _moveTransportId();
-    _moveTransportPending.set(key, { operationId, expiresAt: now + _MOVE_TRANSPORT_TTL_MS });
-    while (_moveTransportPending.size > 256) _moveTransportPending.delete(_moveTransportPending.keys().next().value);
-    return { body: { ...body, operation_id: operationId }, key, operationId };
-  }

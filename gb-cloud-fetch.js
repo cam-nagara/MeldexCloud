@@ -629,6 +629,7 @@
   }
 
   function _cloudContainedTargetSupported(path, type) {
+    if (window.MeldexDocumentPackage?.formatForPath(path)) return true;
     if (['database','sheet','page','note','board','scriptnote','scenario','form-app','calendar','schedule','map'].includes(String(type || '').toLowerCase())) return true;
     return ['.md','.mel-board','.board.md','.mel-scenario','.scriptnote.json','.mel-form','.mel-map']
       .some(suffix => String(path || '').toLowerCase().endsWith(suffix));
@@ -714,7 +715,10 @@
         }
         if (!stat || stat.kind === 'directory') continue;
         const existing = byPath.get(readPath);
-        if (existing && (!existing.contained_reference || reference)) return;
+        if (existing && (!existing.contained_reference || reference)) {
+          if (reference && !existing.reference_tokens.includes(candidate)) existing.reference_tokens.push(candidate);
+          return;
+        }
         byPath.set(readPath, {
           name: readPath.split('/').pop() || readPath,
           type: _cloudContainedType(resolved),
@@ -723,6 +727,7 @@
           modified: stat.modified || stat.server_modified || stat.client_modified || '',
           linked: !!reference,
           contained_reference: !!reference,
+          reference_tokens: reference ? [candidate] : [],
           contained_by: path,
           contained_by_name: containerName,
           contained_file_group: group || containerName,
@@ -756,19 +761,28 @@
     } else {
       const file = await provider.downloadAsFile(path);
       if ((file?.size || 0) > 16 * 1024 * 1024) return { items: [], container_path: path, count: 0 };
-      const text = await file.text();
+      const codec = window.MeldexDocumentPackage;
+      const text = codec?.formatForPath(path)
+        ? (await codec.decode(path, new Uint8Array(await file.arrayBuffer()), { includeAttachments: false })).content
+        : await file.text();
       const refs = [];
       const markdown = /!?\[[^\]]*\]\((?:<)?([^)>\s]+)(?:>)?(?:\s+["'][^"']*["'])?\)/g;
       const html = /\b(?:src|href|poster)\s*=\s*["']([^"']+)["']/gi;
       const css = /\burl\(\s*["']?([^"')]+)/gi;
-      for (const pattern of [markdown, html, css]) {
+      const boardImage = /^# \[img\]([^\r\n]+)/gm;
+      for (const pattern of [markdown, html, css, boardImage]) {
         let match;
         while ((match = pattern.exec(text))) refs.push(match[1]);
       }
       if (/^\s*[\[{]/.test(text)) {
         try { refs.push(..._cloudContainedStrings(JSON.parse(text))); } catch (_) {}
       }
-      for (const ref of refs) await add(ref, true, '参照ファイル');
+      const header = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+      if (header) {
+        try { refs.push(..._cloudContainedStrings(window.MeldexCloudFrontmatterLite?.parseYamlDocument(header[1]))); }
+        catch (_) {}
+      }
+      for (const ref of new Set(refs)) await add(ref, true, '参照ファイル');
     }
     const items = Array.from(byPath.values()).sort((a, b) => String(a.contained_file_group).localeCompare(String(b.contained_file_group)) || String(a.name).localeCompare(String(b.name)));
     return { items: items.slice(0, 2000), container_path: path, count: Math.min(items.length, 2000) };

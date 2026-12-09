@@ -1,3 +1,29 @@
+    ? await _readTargetStableDocIdIfNeeded(provider, normalized, records)
+    : '';
+  const matching = records.filter(row => _matchesFileVersionSubject(row.payload, normalized, subject, stableDocId)
+    && row.payload.deleted_at && row.payload.deleted_token === safeToken);
+  const record = matching.find(row => row.payload.target_provider_id)
+    || matching.find(row => row.payload.stable_document_id)
+    || matching[0];
+  if (!record) {
+    throw new Error('削除済みバージョンが見つかりません');
+  }
+  await adapter.save(
+    window.MeldexSystemStorage.SystemStorageKind.VERSIONS,
+    record.documentId,
+    { ...record.payload, deleted_at: '', deleted_token: '' },
+    { expectedRevision: record.revision },
+  );
+  return { ok: true, version: record.payload.version_name };
+}
+
+  function _relativeToFolder(folderPath, filePath) {
+    const folder = _normalizeFolderPath(folderPath);
+    const file = _normalizeFolderPath(filePath);
+    if (!folder) return file;
+    return file === folder ? '' : (file.startsWith(folder + '/') ? file.slice(folder.length + 1) : file);
+  }
+
   function _isFormCandidateReceiptRelPath(relPath) {
     return _normalizeFolderPath(relPath).split('/').some(part => part === '_form-candidate-receipts'
       || /^_form-candidate-[a-f0-9]{64}\.json$/i.test(part));
@@ -872,29 +898,3 @@ async function _executeFolderLinkBatch(provider, operation, body, scopeId, finge
       typeof _folderLinkPathKey === 'function' ? path => _folderLinkPathKey(provider, path) : undefined, providerFolderId);
     const result = _folderLinkBatchSummary(operation, requestId, applied.results.concat(validationFailures));
     const requests = requestId ? [...state.requests, {
-      request_id: requestId,
-      operation,
-      fingerprint,
-      scope_id: scopeId,
-      result,
-      saved_at: new Date().toISOString(),
-    }].slice(-_FOLDER_LINK_REQUEST_LIMIT) : state.requests;
-    return { ...state, links: applied.links, requests, result };
-  });
-  return committed.result;
-}
-
-async function _handleFolderLinkBatchRoute(pathname, method, body) {
-  const operation = pathname === '/folder-links/batch/add' && method === 'POST' ? 'add'
-    : (pathname === '/folder-links/batch/remove' && method === 'POST' ? 'remove' : '');
-  if (!operation) return undefined;
-  const provider = await _requirePwaProvider('readwrite');
-  const scopeId = await _folderLinksManagementScope(provider);
-  const requestId = String(body?.request_id || '').trim();
-  const fingerprint = _folderLinkBatchFingerprint(operation, body);
-  const key = `${scopeId}:${requestId}`;
-  if (requestId) {
-    const flight = _folderLinkBatchFlights.get(key);
-    _assertFolderLinkRequestFingerprint(flight, operation, fingerprint, scopeId);
-    if (flight) return flight.promise;
-  }

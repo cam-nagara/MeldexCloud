@@ -154,6 +154,9 @@ async function openFolder(label, path, opts) {
     return _folderSurfaceLoadSeq.get(surfaceKey) === folderLoadSeq && _folderEnterSurface(nextRenderOverride);
   }
   if (!enterFolderSurface()) return false;
+  // 読み込みを始めた時点の操作対象。読み込みの間に利用者が別の物を開いて対象が進んだら、
+  // 最後に右パネルをこのフォルダへ戻さない（下の folderStillShown）。
+  const targetRevisionAtStart = window.GBOptionTargetContext?.get?.()?.selectionRevision;
   // 戻る・進む等で、この面がすでに同じフォルダを描き終えて保っている時は、一覧を取り直さず・カードを
   // 作り直さずに表示だけ戻す（M-025: ビューワーから戻るたびにフォルダパネルを読み直していた）。
   // 離れている間の外部変更は、表示中フォルダの監視（約2秒ごと）が差分で反映する。
@@ -163,6 +166,12 @@ async function openFolder(label, path, opts) {
     const large = globalThis.MeldexFolderLarge;
     const shownLarge = large?.active?.() && large.state?.()?.path === path;
     if (shownGrid && (shownLarge || (shownGrid._folderRenderedPath === path && shownGrid.querySelector('.fv-item, .fv-empty-state')))) {
+      // 先に始まった同じフォルダの読み込みは、この読み込みに追い越されると「読み込み中」の印を外さずに終わる。
+      // 描き終えた表示をそのまま使うので、ここで外す（外さないとテーマ等の右パネルが「読み込み中...」のまま止まる）。
+      if (shownGrid.getAttribute('aria-busy') === 'true') {
+        shownGrid.removeAttribute('aria-busy');
+        if (typeof _refreshFileThemeTargetBindings === 'function') _refreshFileThemeTargetBindings();
+      }
       if (!openOpts.skipShowView) showView('folder');
       if (!openOpts.skipGlobalUi || _folderIsIndependentSurface()) {
         const folderTitleEl = folderToolbarElement('folder-title');
@@ -359,13 +368,29 @@ async function openFolder(label, path, opts) {
       showStatus('フォルダ読み込みエラー: ' + (e?.message || e), true);
     }
   } finally {
-    if (folderLoadingGrid && (!isStaleFolderLoad() || _folderGridEl() !== folderLoadingGrid)) folderLoadingGrid.removeAttribute('aria-busy');
+    if (folderLoadingGrid && (!isStaleFolderLoad() || _folderGridEl() !== folderLoadingGrid)) {
+      folderLoadingGrid.removeAttribute('aria-busy');
+      // 読み込み中に描かれたテーマ等の右パネルは「読み込み中...」のまま。対象が同じだと対象の変更通知が
+      // 出ないので、読み込みの完了でここから描き直す（負荷時に右パネルが止まって見えた: 2026-12-07）。
+      if (typeof _refreshFileThemeTargetBindings === 'function') _refreshFileThemeTargetBindings();
+    }
     if (loadingShown) {
       hideLoading(loading);
     }
   }
-  if (!openOpts.skipGlobalUi) _syncDetailPanel(displayLabel, path, 'folder');
-  if (!openOpts.skipGlobalUi && !hadError && !isStaleFolderLoad()) {
+  // 読み込みの間に利用者が別のフォルダやノート等を開いた時は、右パネル（情報・テーマの対象）を
+  // このフォルダへ戻さない。Cloudの起動時に裏で開くホームフォルダが遅れて完了し、先に開いた
+  // ノートの表示中にテーマの対象だけホームへ奪っていた（2026-12-07 M-014 テーマ）。
+  // 対象が進んでいても、進んだ先がこのフォルダ自身（ツリーでの選択等）なら右パネルは同期する。
+  const targetNow = window.GBOptionTargetContext?.get?.();
+  const samePath = value => String(value || '').replace(/\\/g, '/').replace(/\/+$/, '') === String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const folderStillShown = !isStaleFolderLoad()
+    && (openOpts.skipShowView || !!nextRenderOverride || typeof state === 'undefined' || !state.view || state.view === 'folder')
+    && (targetRevisionAtStart === undefined || nextRenderOverride
+      || targetNow?.selectionRevision === targetRevisionAtStart
+      || (targetNow?.targets || []).some(target => samePath(target.contextPath || target.path)));
+  if (!openOpts.skipGlobalUi && folderStillShown) _syncDetailPanel(displayLabel, path, 'folder');
+  if (!openOpts.skipGlobalUi && !hadError && folderStillShown) {
     // 一覧の読込でフォルダIDが確定した後、早い段階で作った設定欄を接続し直す。
     if (typeof applyFolderFileStyle === 'function') applyFolderFileStyle(path);
     if (typeof _refreshFileThemeTargetBindings === 'function') _refreshFileThemeTargetBindings();

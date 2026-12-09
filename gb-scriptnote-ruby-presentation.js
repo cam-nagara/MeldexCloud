@@ -127,7 +127,7 @@
   function writeStoredDefaults(value, scope) {
     const normalized = normalize(value, _scopeDefaults(scope));
     delete normalized.compatibility;
-    try { global.localStorage?.setItem(_scopeKey(scope), JSON.stringify(normalized)); } catch (_) {}
+    global.localStorage.setItem(_scopeKey(scope), JSON.stringify(normalized));
     return normalized;
   }
 

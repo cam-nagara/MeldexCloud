@@ -348,7 +348,7 @@ function restoreLocalStorageSettings(snapshot, onRestore) {
   return true;
 }
 
-function pushLocalStorageSettingsHistory(label, beforeSnapshot, afterSnapshot, detail, onRestore) {
+function pushLocalStorageSettingsHistory(label, beforeSnapshot, afterSnapshot, detail, onRestore, options = {}) {
   if (typeof historyPush !== 'function' || isLocalStorageSettingsHistorySuppressed()) return false;
   if (!beforeSnapshot?.storage || !afterSnapshot?.storage) return false;
   const snapshots = _normalizeLocalStorageSettingsSnapshots(beforeSnapshot, afterSnapshot);
@@ -360,10 +360,11 @@ function pushLocalStorageSettingsHistory(label, beforeSnapshot, afterSnapshot, d
   } catch {}
   if (beforeKey && beforeKey === afterKey) return false;
   const scope = (typeof _historyActiveScope !== 'undefined') ? _historyActiveScope : '';
+  const restore = typeof options?.restore === 'function' ? options.restore : restoreLocalStorageSettings;
   historyPush(
     label || '設定変更',
-    () => restoreLocalStorageSettings(snapshots.before, onRestore),
-    () => restoreLocalStorageSettings(snapshots.after, onRestore),
+    () => restore(snapshots.before, onRestore),
+    () => restore(snapshots.after, onRestore),
     scope,
     detail || ''
   );

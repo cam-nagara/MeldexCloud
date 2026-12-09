@@ -394,6 +394,7 @@ function _flushNoteDraftReservation(pc, options) {
     // この関数までに入力の待ち合わせは済んでいる。ここでさらにタイマーを
     // 予約すると、再読込・終了でそのタイマーだけが捨てられ入力を失う。
     const recovery = window.MeldexDraftRecovery;
+    if (typeof _rememberNoteDraftContent === 'function') _rememberNoteDraftContent(pc, draftPath, md);
     if (typeof recovery?.reserveDraft === 'function') {
       recovery.reserveDraft(draftPath, md, pc.dataset.lastSavedMd || '');
     } else {
@@ -424,6 +425,27 @@ function _noteSavePayload(pc, md, extra) {
 // single-flight/coalesceへ合流させ、同じ内容の2本目のPUTを発生させない
 // （計画書§5工程1-2・5・6）。
 // 保存完了より新しい入力は、同期済みの下書きとして削除しない。
+// 編集面ごとに、まだ保存を確認していない退避済み本文を覚える（同じ面の保存成功で消す）。
+const _noteDraftContents = new WeakMap();
+function _rememberNoteDraftContent(pc, path, md) {
+  if (!pc || !path || typeof md !== 'string') return;
+  let entry = _noteDraftContents.get(pc);
+  if (!entry || entry.path !== path) {
+    entry = { path, contents: new Set() };
+    _noteDraftContents.set(pc, entry);
+  }
+  entry.contents.add(md);
+  // 長時間の編集でも保持量を抑える。古い本文から捨てる（下書き自体は消さない）。
+  while (entry.contents.size > 20) entry.contents.delete(entry.contents.values().next().value);
+}
+function _takeNoteDraftContents(pc, path) {
+  const entry = pc && _noteDraftContents.get(pc);
+  if (!entry || entry.path !== path) return [];
+  const contents = [...entry.contents];
+  entry.contents.clear();
+  return contents;
+}
+
 async function _syncNoteDraftAfterSave(pc, path, savedMd, sentMd = savedMd) {
   // 新規文書へサーバーが付けた識別情報だけは、送信本文も保存済みである。
   // 別の本文や利用者の属性へ置き換わった応答では、元の下書きを削除しない。
@@ -450,6 +472,15 @@ async function _syncNoteDraftAfterSave(pc, path, savedMd, sentMd = savedMd) {
   if (current === savedMd || current === sentMd || current === null) {
     await window.MeldexDraftRecovery?.markSynced?.(path, sentMd);
     if (sentMd !== savedMd) await window.MeldexDraftRecovery?.markSynced?.(path, savedMd);
+  }
+  // この編集面の内容が保存済みと一致したら、同じ面が保存失敗時や保存待ちの間に
+  // 退避した古い本文の下書きも不要になる。本文照合つきで消すため、別の面の
+  // 新しい入力の下書きは残る（切替後で内容を確認できない時は消さない）。
+  if (current === savedMd || current === sentMd) {
+    const remembered = typeof _takeNoteDraftContents === 'function' ? _takeNoteDraftContents(pc, path) : [];
+    for (const content of remembered) {
+      if (content !== sentMd && content !== savedMd) await window.MeldexDraftRecovery?.markSynced?.(path, content);
+    }
   }
   // IndexedDBの削除待ちの間にも入力できるので、完了後にもう一度照合する。
   const latest = live();
@@ -512,6 +543,7 @@ async function _runNoteAutoSave(pc, expectedPath) {
   }
   const _prevSavedForDiff = prevSaved;
   const pendingHistory = skipHistory ? null : window.MeldexNoteHistory?.reserveSavedEdit?.(currentPath);
+  if (typeof _rememberNoteDraftContent === 'function') _rememberNoteDraftContent(pc, currentPath, md);
   window.MeldexDraftRecovery?.queueDraft?.(currentPath, md, prevSaved);
   try {
     // フォールバック: window.MeldexNoteSaveAdapter が読み込まれていない環境
@@ -967,6 +999,7 @@ function _showNoteConflictDialog(path, md, pc) {
 }
 
 function _handleNoteSaveFailure(error, path, md, pc) {
+  if (typeof _rememberNoteDraftContent === 'function') _rememberNoteDraftContent(pc, path, md);
   window.MeldexDraftRecovery?.saveDraft?.(path, md, pc?.dataset?.lastSavedMd || '');
   if (error?.meldexCode === 'etag_conflict' || error?.status === 409) {
     // 工程2-A項目2・6・7、工程2-B項目5〜7: 409を無条件でダイアログ表示せず、
@@ -1866,9 +1899,42 @@ function _readFileAsDataURL(file) {
 
 function _insertHtmlAtEditableRange(el, range, html) {
   el.focus({ preventScroll: true });
-  _restoreEditableRange(el, range);
+  const restored = _restoreEditableRange(el, range);
+  const before = el.innerHTML;
   document.execCommand('insertHTML', false, html);
+  // ブラウザの挿入は、条件によって何もせずに終わることがある（画像の直後へ続けて貼った時など）。
+  // そのままだと保存した画像が本文に入らず、利用者には何も起きないように見えるので、直接入れる。
+  if (restored && el.innerHTML === before) {
+    const fallback = _insertHtmlFragmentAtRange(el, range, html);
+    if (fallback) return fallback;
+  }
   return _captureEditableSelection(el) || range;
+}
+
+function _insertHtmlFragmentAtRange(el, range, html) {
+  if (!_rangeBelongsToEditable(el, range)) return null;
+  if (typeof _pushCustomUndo === 'function') _pushCustomUndo(el);
+  const target = range.cloneRange();
+  const startEl = target.startContainer.nodeType === 1 ? target.startContainer : target.startContainer.parentElement;
+  const island = startEl?.closest?.('[contenteditable="false"]');
+  if (island && island !== el && el.contains(island)) {
+    target.setStartAfter(island);
+    target.collapse(true);
+  } else {
+    target.deleteContents();
+  }
+  const fragment = target.createContextualFragment(html);
+  const last = fragment.lastChild;
+  if (!last) return null;
+  target.insertNode(fragment);
+  const after = document.createRange();
+  after.setStartAfter(last);
+  after.collapse(true);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(after);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  return after;
 }
 
 // 貼り付け・ドロップした動画の初期サイズの上限。

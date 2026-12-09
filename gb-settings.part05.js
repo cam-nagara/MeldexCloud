@@ -921,6 +921,8 @@ function _settingsThemeActiveStyleTab(root) {
 function _refreshSettingsThemePanel(selectedId, options = {}) {
   const panel = document.querySelector('.settings-panel[data-panel="テーマ"]') || document.querySelector('.settings-panel[data-panel="外観"]');
   if (!panel) return;
+  if (typeof _settingsThemeIsDirty === 'function' && !_settingsThemeIsDirty()
+      && typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(false);
   const activeStyleTab = options.activeStyleTab || panel.dataset.settingsThemeActiveStyleTab || _settingsThemeActiveStyleTab(panel);
   const activePanel = Array.from(panel.querySelectorAll?.('[data-settings-theme-style-panel]') || [])
     .find(candidate => candidate.dataset.settingsThemeStylePanel === activeStyleTab);
@@ -947,9 +949,18 @@ async function _settingsThemePromptDuplicateForEdit() {
 function settingsThemeSelect(id) {
   if (!id) return;
   const activeStyleTab = _settingsThemeActiveStyleTab(document);
-  applyThemePreset(id);
+  const previousId = _settingsThemeCurrentId();
+  const applied = _settingsThemeRun('テーマを切り替えられませんでした', () => {
+    applyThemePreset(id);
+    return true;
+  });
+  if (applied === undefined) {
+    _refreshSettingsThemePanel(previousId, { activeStyleTab });
+    return false;
+  }
   if (typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(false);
   _refreshSettingsThemePanel(id, { activeStyleTab });
+  return true;
 }
 
 async function _persistSettingsThemeImmediately() {
@@ -965,15 +976,27 @@ async function _persistSettingsThemeImmediately() {
   return true;
 }
 
+function _settingsThemeManagementHistory(label, mutator) {
+  if (typeof withLocalStorageSettingsHistory !== 'function') return mutator();
+  const keys = MeldexThemeManager.THEME_SETTINGS_KEYS;
+  return withLocalStorageSettingsHistory(label, keys,
+    () => _runSettingsWithoutLocalStorageHistory(mutator), '',
+    changed => MeldexThemeManager.refreshThemeSettingsAfterExternalChange(changed));
+}
+
 async function settingsThemeCreate(options = {}) {
   if (typeof MeldexThemeManager === 'undefined') return false;
   const opts = options && typeof options === 'object' ? options : {};
   const name = await cfPrompt('カスタムテーマ名', opts.defaultName || 'カスタムテーマ');
   if (name === null) return false;
-  const theme = _settingsThemeRun('カスタムテーマを作成できませんでした', () => MeldexThemeManager.createCustomThemeFromCurrent(name));
+  const theme = _settingsThemeRun('カスタムテーマを作成できませんでした', () =>
+    _settingsThemeManagementHistory('設定: カスタムテーマ追加', () => {
+      const created = MeldexThemeManager.createCustomThemeFromCurrent(name);
+      if (created) MeldexThemeManager.applyDefaultTheme(created.id, { silent: true, resetThemeColorSet: false });
+      return created;
+    }));
   if (theme === undefined) return false;
   if (!theme) { showStatus('テーマ名を入力してください', true); return false; }
-  MeldexThemeManager.applyDefaultTheme(theme.id, { silent: true, resetThemeColorSet: false });
   if (!opts.deferPersistence && !await _persistSettingsThemeImmediately()) return false;
   if (typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(false);
   if (!opts.skipRefresh) _refreshSettingsThemePanel(theme.id);
@@ -991,9 +1014,13 @@ async function settingsThemeDuplicate(autoName) {
     if (input === null) return null;
     name = input;
   }
-  const theme = _settingsThemeRun('カスタムテーマを複製できませんでした', () => MeldexThemeManager.createCustomThemeFromTheme(source.id, name));
+  const theme = _settingsThemeRun('カスタムテーマを複製できませんでした', () =>
+    _settingsThemeManagementHistory('設定: カスタムテーマ複製', () => {
+      const created = MeldexThemeManager.createCustomThemeFromTheme(source.id, name);
+      if (created) MeldexThemeManager.applyDefaultTheme(created.id, { silent: true, resetThemeColorSet: false });
+      return created;
+    }));
   if (!theme) return null;
-  MeldexThemeManager.applyDefaultTheme(theme.id, { silent: true, resetThemeColorSet: false });
   if (typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(false);
   _refreshSettingsThemePanel(theme.id);
   showStatus('カスタムテーマを複製しました');
@@ -1016,12 +1043,16 @@ async function settingsThemeRename() {
 function settingsThemeReset() {
   if (typeof MeldexThemeManager === 'undefined') return;
   const id = _settingsThemeCurrentId();
-  if (typeof THEME_COLOR_SLOT_SETTINGS_KEY !== 'undefined') localStorage.removeItem(THEME_COLOR_SLOT_SETTINGS_KEY);
-  if (typeof THEME_COLOR_EXTRA_SLOT_SETTINGS_KEY !== 'undefined') localStorage.removeItem(THEME_COLOR_EXTRA_SLOT_SETTINGS_KEY);
-  MeldexThemeManager.applyDefaultTheme(id, { silent: true, resetThemeColorSet: true });
+  const applied = _settingsThemeRun('テーマを更新できませんでした', () => _settingsThemeManagementHistory('設定: テーマ更新', () => {
+    if (typeof THEME_COLOR_SLOT_SETTINGS_KEY !== 'undefined') localStorage.removeItem(THEME_COLOR_SLOT_SETTINGS_KEY);
+    if (typeof THEME_COLOR_EXTRA_SLOT_SETTINGS_KEY !== 'undefined') localStorage.removeItem(THEME_COLOR_EXTRA_SLOT_SETTINGS_KEY);
+    return MeldexThemeManager.applyDefaultTheme(id, { silent: true, resetThemeColorSet: true });
+  }));
+  if (applied === undefined) return false;
   if (typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(false);
   _refreshSettingsThemePanel(id);
   showStatus('デフォルトに戻しました');
+  return true;
 }
 
 async function settingsThemeSave(options = {}) {
@@ -1064,8 +1095,12 @@ async function settingsThemeDelete() {
   const theme = MeldexThemeManager.getCustomThemes().find(t => t.id === id);
   if (!theme) { showStatus('削除できるカスタムテーマが選択されていません', true); return; }
   if (!await cfConfirm('カスタムテーマ「' + theme.name + '」を削除しますか？')) return;
-  if (!_settingsThemeRun('カスタムテーマを削除できませんでした', () => MeldexThemeManager.deleteCustomTheme(id))) return;
-  MeldexThemeManager.applyDefaultTheme('builtin-dark', { silent: true, resetThemeColorSet: true });
+  if (!_settingsThemeRun('カスタムテーマを削除できませんでした', () =>
+    _settingsThemeManagementHistory('設定: カスタムテーマ削除', () => {
+      if (!MeldexThemeManager.deleteCustomTheme(id)) return false;
+      MeldexThemeManager.applyDefaultTheme('builtin-dark', { silent: true, resetThemeColorSet: true });
+      return true;
+    }))) return;
   if (typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(false);
   _refreshSettingsThemePanel('builtin-dark');
   showStatus('カスタムテーマを削除しました');
@@ -1126,13 +1161,25 @@ function _settingsThemeImportPayload(payload) {
     }
     return next;
   };
-  if (Object.prototype.hasOwnProperty.call(payload || {}, 'useOsAccentColor') && typeof MeldexThemeManager.setUseOsAccentColor === 'function') {
-    MeldexThemeManager.setUseOsAccentColor(!!payload.useOsAccentColor);
-  }
-  validThemes.forEach(theme => { imported = MeldexThemeManager.importCustomTheme(withPayloadSettings(theme)); });
-  if (imported) {
-    MeldexThemeManager.applyDefaultTheme(imported.id, { silent: true, resetThemeColorSet: false });
-    if (typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(false);
+  const before = typeof captureLocalStorageSettings === 'function'
+    ? captureLocalStorageSettings(MeldexThemeManager.THEME_SETTINGS_KEYS) : null;
+  try { _settingsThemeManagementHistory('設定: テーマ取込', () => {
+    if (Object.prototype.hasOwnProperty.call(payload || {}, 'useOsAccentColor') && typeof MeldexThemeManager.setUseOsAccentColor === 'function') {
+      MeldexThemeManager.setUseOsAccentColor(!!payload.useOsAccentColor);
+    }
+    validThemes.forEach(theme => { imported = MeldexThemeManager.importCustomTheme(withPayloadSettings(theme)); });
+    if (imported) {
+      MeldexThemeManager.applyDefaultTheme(imported.id, { silent: true, resetThemeColorSet: false });
+      if (typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(false);
+    }
+  }); } catch (error) {
+    if (before && typeof restoreLocalStorageSettings === 'function') {
+      // 変更済みのキーだけを戻す。拒否された未変更のキーには再書き込みしない。
+      const keys = before.keys.filter(key => localStorage.getItem(key) !== before.storage[key]);
+      restoreLocalStorageSettings({ keys, storage: before.storage },
+        changed => MeldexThemeManager.refreshThemeSettingsAfterExternalChange(changed));
+    }
+    throw error;
   }
   return imported;
 }

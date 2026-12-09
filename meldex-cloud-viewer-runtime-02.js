@@ -8312,7 +8312,7 @@
       // Documents use revision-keyed local copies too. Management/security
       // records and explicit fresh reads keep their existing download path.
       const documentFile = _cacheableDocumentPath(normalized);
-      const media = /\.(png|jpe?g|jpe|jfif|gif|webp|svg|bmp|avif|ico|apng|tiff?|heic|heif|pdf|mp[34]|webm|mov|avi|mkv|ogg|wav|m4a|aac|flac)$/i.test(normalized)
+      let media = /\.(png|jpe?g|jpe|jfif|gif|webp|svg|bmp|avif|ico|apng|tiff?|heic|heif|pdf|mp[34]|webm|mov|avi|mkv|ogg|wav|m4a|aac|flac)$/i.test(normalized)
         ? await this._mediaCacheRecord(normalized, false, null, queue)
         : documentFile ? await this._mediaCacheRecord(normalized, true) : null;
       const cached = this._cachedDownloadedFile(normalized, !!media);
@@ -8364,9 +8364,19 @@
         if (media && this._mediaScope !== media.scope) throw new Error('画像の取得中にDropboxの保存先が変更されました');
         if (savedFile) {
           const latest = this._metaCache.get(normalized);
-          if (latest?.rev !== media.meta.rev) throw new Error('画像の取得中にファイルの版が変更されました');
-          this._rememberDownloadedFile(normalized, savedFile, media.meta);
-          return savedFile;
+          if (latest?.rev !== media.meta.rev) {
+            // 書類（シート定義・ノート等）は、端末の写しを取り出す間に保存で版が進んでも
+            // 読込を失敗させない。古い写しは使わず、下の通常取得で最新版を読む。
+            if (!media.documentFile) throw new Error('画像の取得中にファイルの版が変更されました');
+            savedFile = null;
+            // 取り直す版の記録も最新へ合わせる。古い版のままだと取得結果を覚えず、
+            // 次の保存が古い版で書き込んで「ほかの変更とぶつかりました」になる。
+            const fresh = latest?.rev ? await this._mediaCacheRecord(normalized, true, latest) : null;
+            media = fresh || { ...media, meta: latest || media.meta, cache: null };
+          } else {
+            this._rememberDownloadedFile(normalized, savedFile, media.meta);
+            return savedFile;
+          }
         }
         const location = this._dropboxLocation(normalized);
         // M-028: 版を確認済みの画像・動画（一覧または get_metadata で存在と版が分かっている）は、
@@ -10606,7 +10616,7 @@
 
   function _isTextLikePath(path) {
     const ext = _splitNameAndExt(_basename(path)).ext.toLowerCase();
-    return TEXT_EXTS.has(ext) || ['.mel-board', '.mel-sheet', '.mel-scenario', '.mel-form', '.mel-map', '.mel-chat'].includes(ext);
+    return !!window.MeldexDocumentPackage?.formatForPath(path) || TEXT_EXTS.has(ext) || ['.mel-board', '.mel-sheet', '.mel-scenario', '.mel-form', '.mel-map', '.mel-chat'].includes(ext);
   }
 
   function _isExcludedWorkspacePath(path) {
@@ -11690,6 +11700,8 @@
     const safeOptions = options || {};
     const name = _basename(relativePath);
     const ext = _splitNameAndExt(name).ext.toLowerCase();
+    const packageType = window.MeldexDocumentPackage?.browseTypeForPath(relativePath);
+    if (packageType) return packageType;
     if (ext === '.mel-form') return 'form-app';
     // Same as Desktop (meldex_api_file_content): a map file is a map, not an unknown file.
     if (ext === '.mel-map') return 'map';
@@ -11839,6 +11851,8 @@
   }
 
   function _optimisticBrowseDocType(name, allFiles) {
+    const packageType = window.MeldexDocumentPackage?.browseTypeForPath(name);
+    if (packageType) return packageType;
     const ext = _browseDocExtKey(name);
     if (ext === '.mel-form') return 'form-app';
     if (ext === '.mel-map') return 'map';
@@ -15094,7 +15108,8 @@
 
   async function _archiveReadArchiveBytes(provider, rawArchivePath) {
     const normalizedArchivePath = _normalizeFolderPath(rawArchivePath);
-    if (_splitNameAndExt(_basename(normalizedArchivePath)).ext.toLowerCase() !== '.zip') {
+    if (_splitNameAndExt(_basename(normalizedArchivePath)).ext.toLowerCase() !== '.zip'
+        && !window.MeldexDocumentPackage?.formatForPath(normalizedArchivePath)) {
       throw _httpError(404, 'ZIPファイルが見つかりません');
     }
     const resolved = await _resolveEntryHandle(provider, normalizedArchivePath);
@@ -15874,6 +15889,8 @@
   }
 
   function formatForPath(path, text) {
+    const packageFormat = window.MeldexDocumentPackage?.formatForPath(path);
+    if (packageFormat) return packageFormat[0];
     const lower = String(path || '').toLowerCase();
     for (const [ext, fmt] of CURRENT_FORMAT_EXTENSIONS) {
       if (lower.endsWith(ext)) return fmt;
@@ -17597,11 +17614,18 @@
   }
 
   async function _commitScenarioRenameTitle(provider, oldPath, newPath, snapshot, content, readSnapshot) {
-    const original = new TextDecoder('utf-8', { ignoreBOM: true }).decode(snapshot.bytes);
+    const codec = window.MeldexDocumentPackage;
+    const format = codec?.formatForPath(oldPath);
+    const packageSource = format ? await codec.decode(oldPath, snapshot.bytes) : null;
+    const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+    const original = packageSource?.content ?? decoder.decode(snapshot.bytes);
     const changesTitle = original !== content;
     if (changesTitle && (!snapshot.etag || typeof provider.uploadBytesConditional !== 'function')) {
       throw new Error('題名の保存に必要な版の確認ができません');
     }
+    const nextBytes = changesTitle && (packageSource
+      ? await codec.encode(newPath, content, packageSource.attachments)
+      : new TextEncoder().encode(content));
     const sourceId = String(snapshot.providerId || '');
     const receipt = newPath !== oldPath ? await _moveEntry(provider, oldPath, newPath, {
       returnReceipt: true, createParent: false,
@@ -17609,6 +17633,7 @@
     }) : null;
     const movedMeta = receipt?.metadata;
     if (!changesTitle) return movedMeta || null;
+    const equalBytes = (a, b) => a.length === b.length && a.every((byte, index) => b[index] === byte);
     try {
       // Dropbox moves preserve the revision. A matching move receipt proves
       // which bytes moved, and the conditional write detects subsequent edits.
@@ -17616,12 +17641,12 @@
         ? snapshot : await readSnapshot(newPath);
       if (!moved.etag) throw new Error('移動後の版を確認できないため題名を保存しません');
       if ((sourceId && moved.providerId !== sourceId)
-          || new TextDecoder('utf-8', { ignoreBOM: true }).decode(moved.bytes) !== original) {
+          || (packageSource ? !equalBytes(moved.bytes, snapshot.bytes) : decoder.decode(moved.bytes) !== original)) {
         const conflict = new Error('改名の間に文書が更新されたため題名の保存を中止しました');
         conflict.status = 409;
         throw conflict;
       }
-      const saved = await provider.uploadBytesConditional(newPath, new TextEncoder().encode(content), moved.etag);
+      const saved = await provider.uploadBytesConditional(newPath, nextBytes, moved.etag);
       return { ...movedMeta, ...saved };
     } catch (error) {
       let current;
@@ -17631,7 +17656,7 @@
         error.message += '。改名先で元のファイルIDを確認できませんでした。フォルダを開き直してください';
         throw error;
       }
-      if (current && new TextDecoder('utf-8', { ignoreBOM: true }).decode(current.bytes) === content) {
+      if (current && (packageSource ? equalBytes(current.bytes, nextBytes) : decoder.decode(current.bytes) === content)) {
         // 保存できた後に応答だけが切れた。同じ内容と版を確認して完了にする。
         return { ...(current.providerId ? { id: current.providerId } : {}), rev: current.etag };
       }
@@ -18659,13 +18684,28 @@
     } else if (!bytes && typeof provider?.downloadAsFile === 'function') {
       bytes = new Uint8Array(await (await provider.downloadAsFile(path)).arrayBuffer());
     }
-    if (bytes) return {
-      text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes), bytes,
-    };
+    if (bytes) return { ...await _decodeIdentityCopyBody(options.documentPath || path, bytes), bytes };
     return { text: await provider.readText(path), bytes: null };
   }
+  async function _decodeIdentityCopyBody(path, bytes) {
+    const codec = window.MeldexDocumentPackage;
+    if (codec?.formatForPath(path)) {
+      const decoded = await codec.decode(path, bytes);
+      return { text: decoded.content, attachments: decoded.attachments };
+    }
+    return { text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) };
+  }
+  async function _encodeIdentityCopyBody(path, text, attachments) {
+    const codec = window.MeldexDocumentPackage;
+    if (codec?.formatForPath(path)) {
+      if (!attachments) throw new Error('複製元の添付を確認できません');
+      return codec.encode(path, text, attachments);
+    }
+    return new TextEncoder().encode(text);
+  }
   function _isIdentityTextPath(path) {
-    return /\.(?:md|mel-board|mel-scenario|mel-timer|mel-sheet|mel-form)$/i.test(String(path || ''));
+    return !!window.MeldexDocumentPackage?.formatForPath(path)
+      || /\.(?:md|mel-board|mel-scenario|mel-timer|mel-sheet|mel-form)$/i.test(String(path || ''));
   }
   function _cloudOrphanPayload(path, ownership, reason) {
     const providerId = ownership?.id || '';
@@ -18718,9 +18758,9 @@
     if (!_isIdentityTextPath(destPath)) return { handled: false };
     const docIdentity = window.MeldexDocumentIdentity;
     const directMode = _supportsDirectContentHashCopy(provider) && typeof provider.readBytesSnapshot === 'function';
-    let content;
+    let source;
     if (directMode) {
-      const formSnapshot = options.includeFormContent === true && /\.mel-form$/i.test(sourcePath);
+      const formSnapshot = options.includeFormContent === true && /\.(?:mel-form|mfrm)$/i.test(sourcePath);
       const expected = formSnapshot && typeof provider.getMetadata === 'function'
         ? _providerObjectRevision(await provider.getMetadata(sourcePath))
         : null;
@@ -18734,13 +18774,14 @@
           status: 409, meldexCode: 'copy_source_changed',
         });
       }
-      content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(snapshot.bytes);
+      source = await _decodeIdentityCopyBody(sourcePath, snapshot.bytes);
     } else {
-      content = (await _readIdentityTextPreservingBytes(provider, sourcePath, {
-        skipMissingGuard: options.includeFormContent === true && /\.mel-form$/i.test(sourcePath),
-        identitySnapshot: options.includeFormContent === true && /\.mel-form$/i.test(sourcePath),
-      })).text;
+      source = await _readIdentityTextPreservingBytes(provider, sourcePath, {
+        skipMissingGuard: options.includeFormContent === true && /\.(?:mel-form|mfrm)$/i.test(sourcePath),
+        identitySnapshot: options.includeFormContent === true && /\.(?:mel-form|mfrm)$/i.test(sourcePath),
+      });
     }
+    const content = source.text;
     const fmt = docIdentity?.formatForPath?.(destPath, content);
     if (!fmt) return { handled: false };
     const result = docIdentity.regenerateDocumentId(content, fmt);
@@ -18750,8 +18791,8 @@
       error.status = 503; error.meldexCode = 'strict_create_cas_unavailable';
       throw error;
     }
+    const nextBytes = await _encodeIdentityCopyBody(destPath, result.text, source.attachments);
     if (directMode) {
-      const nextBytes = new TextEncoder().encode(result.text);
       const expectedHash = await window.MeldexDropboxContentHash(nextBytes);
       let ownership = null;
       try {
@@ -18796,7 +18837,7 @@
     let published = false;
     try {
       const written = await provider.uploadBytesConditional(
-        stagingPath, new TextEncoder().encode(result.text), null,
+        stagingPath, nextBytes, null,
       );
       const uploaded = _providerObjectRevision(written);
       const identityReadback = uploaded.id && uploaded.rev
@@ -18806,10 +18847,10 @@
       let readback, latest;
       if (identityReadback) {
         const snapshot = await provider.readBytesIdentityFresh(stagingPath);
-        readback = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(snapshot.bytes);
+        readback = (await _decodeIdentityCopyBody(destPath, snapshot.bytes)).text;
         latest = _providerObjectRevision(snapshot);
       } else {
-        readback = (await _readIdentityTextPreservingBytes(provider, stagingPath)).text;
+        readback = (await _readIdentityTextPreservingBytes(provider, stagingPath, { documentPath: destPath })).text;
         latest = await _providerObjectIdentity(provider, stagingPath, null);
       }
       const readbackId = docIdentity.readDocumentId(readback, fmt);
@@ -18859,13 +18900,14 @@
     let bytes;
     let expectedText = null;
     if (_isIdentityTextPath(destPath)) {
-      const sourceText = (await _readIdentityTextPreservingBytes(provider, row.path)).text;
+      const source = await _readIdentityTextPreservingBytes(provider, row.path);
+      const sourceText = source.text;
       const fmt = window.MeldexDocumentIdentity?.formatForPath?.(destPath, sourceText);
       if (fmt) {
         const regenerated = window.MeldexDocumentIdentity.regenerateDocumentId(sourceText, fmt);
         if (!regenerated?.changed || !regenerated?.documentId) throw new Error('複製先のdocument_idを生成できません');
         expectedText = regenerated.text;
-        bytes = new TextEncoder().encode(expectedText);
+        bytes = await _encodeIdentityCopyBody(destPath, expectedText, source.attachments);
         if (bytes.byteLength > 8 * 1024 * 1024) throw new Error('identity対象textの複製上限を超えています');
       }
     }
@@ -19036,7 +19078,8 @@
           while (nextTextIdx < identityRows.length) {
             const { row, target } = identityRows[nextTextIdx++];
             const snap = await provider.readBytesSnapshot(row.path, { includeIdentity: true, skipMissingGuard: true });
-            const sourceText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(snap.bytes);
+            const source = await _decodeIdentityCopyBody(row.path, snap.bytes);
+            const sourceText = source.text;
             const fmt = window.MeldexDocumentIdentity?.formatForPath?.(target, sourceText);
             if (!fmt) {
               binaryRows.push({ row, target });
@@ -19044,7 +19087,7 @@
             }
             const regenerated = window.MeldexDocumentIdentity.regenerateDocumentId(sourceText, fmt);
             if (!regenerated?.changed || !regenerated?.documentId) throw new Error('複製先のdocument_idを生成できません');
-            const nextBytes = new TextEncoder().encode(regenerated.text);
+            const nextBytes = await _encodeIdentityCopyBody(target, regenerated.text, source.attachments);
             if (nextBytes.byteLength > 8 * 1024 * 1024) throw new Error('identity対象textの複製上限を超えています');
             const expectedHash = await window.MeldexDropboxContentHash(nextBytes);
             const written = await provider.uploadBytesConditional(target, nextBytes, null);
@@ -23277,6 +23320,16 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       }
       const identityMeta = snapshot.providerId ? { id: snapshot.providerId } : null;
       _recordReferenceRead?.(provider, filePath, snapshot);
+      const packageCodec = window.MeldexDocumentPackage;
+      if (packageCodec?.formatForPath(filePath)) {
+        const { content } = await packageCodec.decode(filePath, snapshot.bytes, { includeAttachments: false });
+        return {
+          path: filePath,
+          content,
+          display_title: window.GBPathUtils?.displayTitle?.read(content, filePath) || '',
+          ...await _fileIdentityAndRevision(provider, filePath, entry, snapshot.etag, identityMeta, content),
+        };
+      }
       const rememberRevContent = (etagVal, rawTextVal) => {
         if (typeof _rememberCloudFileRevContent === 'function') _rememberCloudFileRevContent(provider, filePath, etagVal, rawTextVal);
       };
@@ -23347,6 +23400,17 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           lockholder: knownDropboxLock.dropbox_lockholder,
         });
       }
+      const packageCodec = window.MeldexDocumentPackage;
+      const packageKind = packageCodec?.formatForPath(filePath)?.[0];
+      if (packageKind && (body?.binary || typeof body?.content !== 'string')) {
+        throw Object.assign(new Error('Meldex文書の本文を指定してください'), { status: 422 });
+      }
+      if (packageKind) {
+        if (typeof window.MeldexFileLockStore?.requireUnlocked !== 'function') {
+          throw Object.assign(new Error('編集ロックを確認できません'), { status: 503 });
+        }
+        await window.MeldexFileLockStore.requireUnlocked(provider, filePath, { action: 'document-package-save' });
+      }
       const rawInputContent = String(body?.content ?? '');
       let content = rawInputContent;
       _rejectProductionLegacyEntryContent(filePath, content);
@@ -23361,12 +23425,12 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         throw error;
       }
       const expectedEtag = explicitEtag || transportEtag;
-      const isNote = /\.md$/i.test(filePath);
+      const isNote = packageKind === 'note' || /\.md$/i.test(filePath);
       const canonical = value => isNote ? String(value).replace(/\r\n?/g, '\n') : String(value).replace(/\r\n/g, '\n');
       const rememberSavedRevContent = (etagVal, savedText) => {
         if (typeof _rememberCloudFileRevContent === 'function') _rememberCloudFileRevContent(provider, filePath, etagVal, savedText);
       };
-      if (typeof _tryFastRevCloudFileSave === 'function') {
+      if (!packageKind && typeof _tryFastRevCloudFileSave === 'function') {
         const fastSaved = await _tryFastRevCloudFileSave({
           provider, filePath, rawInputContent, body, url, expectedEtag, createOnly, forceOverwrite, isNote, canonical,
         });
@@ -23398,10 +23462,15 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           throw error;
         }
       }
-      const currentContent = snapshot ? new TextDecoder('utf-8', { ignoreBOM: isNote }).decode(snapshot.bytes) : '';
+      if (packageKind && forceOverwrite && entry && commitEtag !== snapshot.etag) {
+        _throwEtagConflict(filePath, commitEtag, snapshot.etag);
+      }
+      const currentPackage = packageKind && snapshot ? await packageCodec.decode(filePath, snapshot.bytes) : null;
+      const currentContent = currentPackage?.content
+        ?? (snapshot ? new TextDecoder('utf-8', { ignoreBOM: isNote }).decode(snapshot.bytes) : '');
       if (snapshot?.etag) rememberSavedRevContent(snapshot.etag, currentContent);
       const currentViewContent = isNote ? currentContent.replace(/\r\n?/g, '\n') : currentContent;
-      if (/\.mel-map$/i.test(filePath)) {
+      if (packageKind === 'map' || /\.mel-map$/i.test(filePath)) {
         // Validate both sides before preparing history or uploading. Unknown future
         // formats must never be silently overwritten by an older Cloud client.
         const map = window.MeldexMapDocument;
@@ -23423,6 +23492,10 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         content = titleHelper.write(content, body?.display_title || storedTitle, filePath);
       }
       await _assertNoBoardTypeDowngrade(provider, filePath, content, entry ? currentViewContent : '');
+      if ((packageKind === 'board' && _extractFrontmatterType(content) !== 'board')
+          || (packageKind === 'note' && _extractFrontmatterType(content) === 'board')) {
+        throw Object.assign(new Error('文書形式と本文が一致しません'), { status: 422 });
+      }
       const incomingIdentityFmt = window.MeldexDocumentIdentity?.formatForPath?.(filePath, content);
       let docIdentityFmt = incomingIdentityFmt;
       if (incomingIdentityFmt) {
@@ -23443,7 +23516,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           ).text;
         }
       }
-      if (entry && isNote) content = _preserveNoteTextFormat(content, currentContent);
+      if (entry && isNote && !packageKind) content = _preserveNoteTextFormat(content, currentContent);
       if (entry && canonical(content) === canonical(currentContent)) {
         // A committed write may have lost its response. Acknowledge the exact
         // current snapshot without another upload or another history version.
@@ -23457,7 +23530,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       }
       if (entry && expectedEtag && expectedEtag !== snapshot.etag) {
         let baselineMatches = false;
-        if (docIdentityFmt === 'note' && typeof body?.base_content === 'string') {
+        if (!packageKind && docIdentityFmt === 'note' && typeof body?.base_content === 'string') {
           const id = window.MeldexDocumentIdentity.readDocumentId(currentContent, 'note');
           const baseline = id ? window.MeldexDocumentIdentity.ensureDocumentIdForOverwrite(body.base_content, 'note', id).text : body.base_content;
           baselineMatches = canonical(baseline) === canonical(currentContent);
@@ -23465,6 +23538,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         if (!baselineMatches) _throwEtagConflict(filePath, expectedEtag, snapshot.etag);
         commitEtag = snapshot.etag;
       }
+      const saveBytes = packageKind
+        ? await packageCodec.encode(filePath, content, currentPackage?.attachments)
+        : new TextEncoder().encode(content);
       const history = await _prepareCloudFileEdit(
         provider, filePath, currentContent, content, _versionActor(url, body), commitEtag, !!entry,
       );
@@ -23477,7 +23553,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         }
         writeMeta = await provider.uploadBytesConditional(
           filePath,
-          new TextEncoder().encode(content),
+          saveBytes,
           entry ? commitEtag : null,
         );
       } catch (error) {
@@ -24058,7 +24134,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         const identity = window.MeldexDocumentIdentity;
         const format = identity?.formatForPath?.(path, text);
         const content = format ? identity.ensureDocumentId(text, format).text : text;
-        return provider.uploadBytesConditional(path, new TextEncoder().encode(content), null);
+        const codec = window.MeldexDocumentPackage;
+        const bytes = codec?.formatForPath(path) ? await codec.encode(path, content) : new TextEncoder().encode(content);
+        return provider.uploadBytesConditional(path, bytes, null);
       };
       const blockedCreate = {
         database: ['シート', 'Phase 4'],
@@ -24072,8 +24150,10 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         return { ok: true, node: { type: 'folder', label: shown(labelName), path: targetPath, children: [] } };
       }
       if (type === 'page') {
-        const labelName = await _uniqueName(provider, parent, label, '.md');
-        const targetPath = _joinPath(parent, labelName + '.md');
+        const extension = window.MeldexDocumentPackage ? '.mnot' : '.md';
+        const labelName = await _uniqueName(provider, parent, label, extension);
+        const targetPath = _joinPath(parent, labelName + extension);
+        await window.MeldexFileLockStore?.requireUnlocked?.(provider, targetPath, { action: 'outliner-add-note' });
         await createText(targetPath, titled(`# ${shown(labelName)}\n\n`, targetPath));
         return { ok: true, node: { type: 'page', label: shown(labelName), path: targetPath } };
       }
@@ -24085,8 +24165,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         return { ok: true, node: { type: _phase1SurfaceType('database', 'directory'), label: shown(labelName), path: targetPath } };
       }
       if (type === 'scriptnote') {
-        const labelName = await _uniqueName(provider, parent, label, '.mel-scenario');
-        const targetPath = _joinPath(parent, labelName + '.mel-scenario');
+        const extension = window.MeldexDocumentPackage ? '.mscn' : '.mel-scenario';
+        const labelName = await _uniqueName(provider, parent, label, extension);
+        const targetPath = _joinPath(parent, labelName + extension);
         await createText(targetPath, JSON.stringify({
           fileType: 'meldex-scriptnote',
           schema_version: 4,
@@ -24105,8 +24186,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         return { ok: true, node: { type: 'scriptnote', label: shown(labelName), path: targetPath } };
       }
       if (type === 'form-app') {
-        const labelName = await _uniqueName(provider, parent, label, '.mel-form');
-        const targetPath = _joinPath(parent, labelName + '.mel-form');
+        const extension = window.MeldexDocumentPackage ? '.mfrm' : '.mel-form';
+        const labelName = await _uniqueName(provider, parent, label, extension);
+        const targetPath = _joinPath(parent, labelName + extension);
         const createdSheet = await window.MeldexDataAccess.requestJson('/outliner/add', {
           method: 'POST', headers, body: { type: 'database', parent, label: labelName + 'のシート' },
         });
@@ -24136,8 +24218,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           ...(formContent ? {form_content:formContent} : {})};
       }
       if (type === 'map') {
-        const labelName = await _uniqueName(provider, parent, label, '.mel-map');
-        const targetPath = _joinPath(parent, labelName + '.mel-map');
+        const extension = window.MeldexDocumentPackage ? '.mmap' : '.mel-map';
+        const labelName = await _uniqueName(provider, parent, label, extension);
+        const targetPath = _joinPath(parent, labelName + extension);
         if (typeof internals._requireUnlockedPath !== 'function') throw new Error('編集ロックを確認できません');
         await internals._requireUnlockedPath(provider, parent, { action: 'outliner-add-parent' });
         await internals._requireUnlockedPath(provider, targetPath, { action: 'outliner-add-map' });
@@ -24146,8 +24229,10 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         return { ok: true, node: { type: 'map', label: shown(labelName), path: targetPath } };
       }
       if (type === 'board') {
-        const labelName = await _uniqueName(provider, parent, label, '.mel-board');
-        const targetPath = _joinPath(parent, labelName + '.mel-board');
+        const extension = window.MeldexDocumentPackage ? '.mbrd' : '.mel-board';
+        const labelName = await _uniqueName(provider, parent, label, extension);
+        const targetPath = _joinPath(parent, labelName + extension);
+        await window.MeldexFileLockStore?.requireUnlocked?.(provider, targetPath, { action: 'outliner-add-board' });
         let boardContent = '---\ntype: board\nschema_version: 1\n---\n';
         boardContent = titled(boardContent, targetPath);
         if (window.MeldexDocumentIdentity) boardContent = window.MeldexDocumentIdentity.ensureDocumentId(boardContent, 'board').text;
@@ -24185,6 +24270,11 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         });
       }
       const titleHelper = window.GBPathUtils?.displayTitle;
+      const codec = window.MeldexDocumentPackage;
+      const packageFormat = codec?.formatForPath(oldPath);
+      const readTitleBody = async bytes => packageFormat
+        ? (await codec.decode(oldPath, bytes, { includeAttachments: false })).content
+        : new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
       const source = await _resolveEntryHandle(provider, oldPath);
       if (!source) throw new Error(`見つかりません: ${oldPath}`);
       const scenarioRename = source.kind !== 'directory' && ['scenario', 'scriptnote', 'form-app'].includes(body?.type);
@@ -24217,7 +24307,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           let hadDisplayTitle = false;
           if (source.kind !== 'directory') {
             titleSnapshot = await _readFileSnapshot(provider, oldPath, source, { includeIdentity: true });
-            cachedTitleSourceText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(titleSnapshot.bytes);
+            cachedTitleSourceText = await readTitleBody(titleSnapshot.bytes);
             hadDisplayTitle = !!titleHelper.read(cachedTitleSourceText.replace(/^\uFEFF/, ''), existingTitlePath);
           } else if (await _pathExists(provider, existingTitlePath)) {
             cachedTitleSourceText = await provider.readText(existingTitlePath);
@@ -24378,7 +24468,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         if (!titleSnapshot) titleSnapshot = await _readFileSnapshot(provider, oldPath, source, { includeIdentity: true });
         const original = cachedTitleSourceText !== null
           ? cachedTitleSourceText
-          : new TextDecoder('utf-8', { ignoreBOM: true }).decode(titleSnapshot.bytes);
+          : await readTitleBody(titleSnapshot.bytes);
         const bom = original.startsWith('\uFEFF') ? '\uFEFF' : '';
         const doc = JSON.parse(original.replace(/^\uFEFF/, ''));
         if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new Error(body?.type === 'form-app' ? 'フォーム文書の形式が不正です' : 'シナリオ文書の形式が不正です');
@@ -24396,7 +24486,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       const needsDisplayTitleWrite = keepDisplayTitle && !scenarioRename && !!titleHelper;
       if (needsPageHeadingCheck || needsDisplayTitleWrite) {
         if (!titleSnapshot) titleSnapshot = await _readFileSnapshot(provider, oldPath, source, { includeIdentity: true });
-        const original = cachedTitleSourceText ?? new TextDecoder('utf-8', { ignoreBOM: true }).decode(titleSnapshot.bytes);
+        const original = cachedTitleSourceText ?? await readTitleBody(titleSnapshot.bytes);
         let updatedContent = original;
         if (needsPageHeadingCheck) {
           const heading = displayName || newName;
@@ -28463,7 +28553,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
    * 異常圧縮率・暗号化・symlink・危険パス・重複）を行い、違反があれば
    * MeldexArchiveError を投げる。
    */
-  async function parseZip(bytes) {
+  async function parseZip(bytes, { strictNames = false } = {}) {
     if (!(bytes instanceof Uint8Array)) throw new MeldexArchiveError('ZIPデータの形式が不正です');
     const eocdOffset = _findEocd(bytes);
     if (eocdOffset < 0) throw new MeldexArchiveError('破損または未対応のZIPファイルです', { code: 'corrupt_zip' });
@@ -28512,6 +28602,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
 
       const isDir = rawName.endsWith('/');
       const name = normalizeMemberPath(rawName, { allowRoot: false });
+      if (strictNames && rawName !== name) {
+        throw new MeldexArchiveError('文書内のファイル名が不正です', { code: 'unsafe_path' });
+      }
       const key = name.toLowerCase();
       if (seenKeys.has(key)) {
         throw new MeldexArchiveError(`重複したZIP内パスがあります: ${name}`, { code: 'duplicate_member' });
@@ -28586,9 +28679,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     } else if (!capabilities().deflate) {
       throw new MeldexArchiveError('このブラウザは圧縮ZIPの解凍に対応していません', { code: 'deflate_unsupported' });
     } else {
-      data = await inflateRawCapped(compressed, MAX_MEMBER_BYTES);
+      data = await inflateRawCapped(compressed, Math.min(MAX_MEMBER_BYTES, memberInfo.uncompressedSize));
     }
-    if (crc32(data) !== memberInfo.crc32) {
+    if (data.length !== memberInfo.uncompressedSize || crc32(data) !== memberInfo.crc32) {
       throw new MeldexArchiveError(`壊れたZIPです（CRC不一致): ${memberInfo.name}`, { code: 'crc_mismatch' });
     }
     return data;
@@ -28649,10 +28742,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
    * 戻り値: 完成したZIP全体のUint8Array。書き込みは呼び出し側が最後に
    * 一度だけ確定パスへ書く（未完成ZIPが残らない設計）。
    */
-  async function buildZip(entries) {
-    const now = new Date();
-    const { dosTime, dosDate } = _dosDateTime(now);
-    const useDeflate = capabilities().deflate;
+  async function buildZip(entries, { store = false, modified = new Date() } = {}) {
+    const { dosTime, dosDate } = _dosDateTime(modified);
+    const useDeflate = !store && capabilities().deflate;
     const central = [];
     const body = new _ByteWriter();
 
@@ -28679,7 +28771,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       const localHeaderOffset = body.length;
       body.u32(SIG_LOCAL_HEADER);
       body.u16(20); // version needed
-      body.u16(0); // flags
+      body.u16(0x0800); // UTF-8 names
       body.u16(method);
       body.u16(dosTime);
       body.u16(dosDate);
@@ -28702,7 +28794,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       centralWriter.u32(SIG_CENTRAL_HEADER);
       centralWriter.u16(20); // version made by
       centralWriter.u16(20); // version needed
-      centralWriter.u16(0); // flags
+      centralWriter.u16(0x0800); // UTF-8 names
       centralWriter.u16(item.method);
       centralWriter.u16(item.dosTime);
       centralWriter.u16(item.dosDate);
@@ -28743,7 +28835,8 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
   async function readArchiveMemberViaProvider(provider, archivePath, member) {
     if (!provider) throw new MeldexArchiveError('保存先を利用できません', { status: 500, code: 'no_provider' });
     const normalizedArchivePath = String(archivePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
-    if (!normalizedArchivePath.toLowerCase().endsWith('.zip')) {
+    if (!normalizedArchivePath.toLowerCase().endsWith('.zip')
+        && !root.MeldexDocumentPackage?.formatForPath(normalizedArchivePath)) {
       throw new MeldexArchiveError('ZIPファイルが見つかりません', { status: 404, code: 'not_a_zip' });
     }
     let handle;
@@ -29422,6 +29515,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
   }
 
   function _cloudContainedTargetSupported(path, type) {
+    if (window.MeldexDocumentPackage?.formatForPath(path)) return true;
     if (['database','sheet','page','note','board','scriptnote','scenario','form-app','calendar','schedule','map'].includes(String(type || '').toLowerCase())) return true;
     return ['.md','.mel-board','.board.md','.mel-scenario','.scriptnote.json','.mel-form','.mel-map']
       .some(suffix => String(path || '').toLowerCase().endsWith(suffix));
@@ -29507,7 +29601,10 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         }
         if (!stat || stat.kind === 'directory') continue;
         const existing = byPath.get(readPath);
-        if (existing && (!existing.contained_reference || reference)) return;
+        if (existing && (!existing.contained_reference || reference)) {
+          if (reference && !existing.reference_tokens.includes(candidate)) existing.reference_tokens.push(candidate);
+          return;
+        }
         byPath.set(readPath, {
           name: readPath.split('/').pop() || readPath,
           type: _cloudContainedType(resolved),
@@ -29516,6 +29613,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           modified: stat.modified || stat.server_modified || stat.client_modified || '',
           linked: !!reference,
           contained_reference: !!reference,
+          reference_tokens: reference ? [candidate] : [],
           contained_by: path,
           contained_by_name: containerName,
           contained_file_group: group || containerName,
@@ -29549,19 +29647,28 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     } else {
       const file = await provider.downloadAsFile(path);
       if ((file?.size || 0) > 16 * 1024 * 1024) return { items: [], container_path: path, count: 0 };
-      const text = await file.text();
+      const codec = window.MeldexDocumentPackage;
+      const text = codec?.formatForPath(path)
+        ? (await codec.decode(path, new Uint8Array(await file.arrayBuffer()), { includeAttachments: false })).content
+        : await file.text();
       const refs = [];
       const markdown = /!?\[[^\]]*\]\((?:<)?([^)>\s]+)(?:>)?(?:\s+["'][^"']*["'])?\)/g;
       const html = /\b(?:src|href|poster)\s*=\s*["']([^"']+)["']/gi;
       const css = /\burl\(\s*["']?([^"')]+)/gi;
-      for (const pattern of [markdown, html, css]) {
+      const boardImage = /^# \[img\]([^\r\n]+)/gm;
+      for (const pattern of [markdown, html, css, boardImage]) {
         let match;
         while ((match = pattern.exec(text))) refs.push(match[1]);
       }
       if (/^\s*[\[{]/.test(text)) {
         try { refs.push(..._cloudContainedStrings(JSON.parse(text))); } catch (_) {}
       }
-      for (const ref of refs) await add(ref, true, '参照ファイル');
+      const header = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+      if (header) {
+        try { refs.push(..._cloudContainedStrings(window.MeldexCloudFrontmatterLite?.parseYamlDocument(header[1]))); }
+        catch (_) {}
+      }
+      for (const ref of new Set(refs)) await add(ref, true, '参照ファイル');
     }
     const items = Array.from(byPath.values()).sort((a, b) => String(a.contained_file_group).localeCompare(String(b.contained_file_group)) || String(a.name).localeCompare(String(b.name)));
     return { items: items.slice(0, 2000), container_path: path, count: Math.min(items.length, 2000) };
@@ -31936,20 +32043,27 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     ARCHIVE_FILE_URL_RE.lastIndex = 0;
     // Custom properties are also persisted as theme settings. Their source
     // references must survive reload; only rendered CSS uses transient blobs.
-    const sourceValues = Array.from(element.style || [])
-      .filter(name => name.startsWith('--'))
-      .map(name => element.style.getPropertyValue(name).trim());
-    const rawMatches = [...styleValue.matchAll(RAW_URL_RE), ...styleValue.matchAll(MEDIA_URL_RE), ...styleValue.matchAll(THUMB_URL_RE), ...styleValue.matchAll(ARCHIVE_FILE_URL_RE)];
-    rawMatches.forEach((match) => {
-      const urlText = match[0];
-      if (sourceValues.some(value => value === urlText || value.endsWith(urlText))) return;
-      ensureDisplayUrl(urlText).then((info) => {
-        const current = element.getAttribute('style') || '';
-        if (!current.includes(urlText) || !info?.url) return;
-        const next = current.replaceAll(urlText, info.url);
-        if (next !== current) element.setAttribute('style', next);
-      }).catch(() => {});
-    });
+    for (const property of Array.from(element.style)) {
+      const value = element.style.getPropertyValue(property);
+      if (property.startsWith('--') && !/url\s*\(/i.test(value)) continue;
+      const matches = value.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s'"\)]+))\s*\)/gi);
+      for (const match of matches) {
+        const urlText = match[1] ?? match[2] ?? match[3];
+        const supported = [RAW_URL_RE, MEDIA_URL_RE, THUMB_URL_RE, ARCHIVE_FILE_URL_RE].some(pattern => {
+          pattern.lastIndex = 0;
+          const found = pattern.test(urlText);
+          pattern.lastIndex = 0;
+          return found;
+        });
+        if (!supported) continue;
+        ensureDisplayUrl(urlText).then((info) => {
+          const current = element.style.getPropertyValue(property);
+          if (!current.includes(urlText) || !info?.url) return;
+          const next = current.replaceAll(urlText, info.url);
+          if (next !== current) element.style.setProperty(property, next, element.style.getPropertyPriority(property));
+        }).catch(() => {});
+      }
+    }
   }
 
   function _processElement(element) {
@@ -40384,6 +40498,12 @@ if (typeof window !== 'undefined') {
   function labelForExtension(appId, ext) {
     const value = String(ext || '').toLowerCase();
     const labels = {
+      '.mnot': 'Meldexノート',
+      '.mscn': 'Meldexシナリオ',
+      '.mbrd': 'Meldexボード',
+      '.mnot': 'Meldexノート',
+      '.mscn': 'Meldexシナリオ',
+      '.mbrd': 'Meldexボード',
       '.mel-sheet': 'Meldexシート',
       '.mel-scenario': 'Meldexシナリオ',
       '.mel-board': 'Meldexボード',

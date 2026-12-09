@@ -913,10 +913,11 @@
 
   function applyThemeStandardPaletteAdjustFromTheme(themeDef, options = {}) {
     if (typeof global.setStandardPaletteAdjust !== 'function') return null;
-    const fallback = options.preserveStored === true && typeof global.getStandardPaletteAdjust === 'function'
+    let hasStored = false;
+    try { hasStored = localStorage.getItem(STANDARD_PALETTE_ADJUST_STORAGE_KEY) != null; } catch {}
+    const next = options.preserveStored === true && hasStored && typeof global.getStandardPaletteAdjust === 'function'
       ? global.getStandardPaletteAdjust()
-      : null;
-    const next = themeStandardPaletteAdjustFromTheme(themeDef, fallback);
+      : themeStandardPaletteAdjustFromTheme(themeDef, null);
     return global.setStandardPaletteAdjust(next || normalizeThemeStandardPaletteAdjust(null));
   }
 
