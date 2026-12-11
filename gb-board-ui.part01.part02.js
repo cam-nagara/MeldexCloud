@@ -531,6 +531,9 @@ function bdInitBoardShell(root) {
         bd.zoom = 1;
         bdTransform();
         break;
+      case 'minimap':
+        bdToggleMinimap();
+        break;
       case 'fit':
         bdFitAll();
         break;

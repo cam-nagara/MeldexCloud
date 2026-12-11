@@ -38798,13 +38798,16 @@ function bdLoadState(dump) {
 
 /* === gb-canvas-minimap.js === */
 ;
-/* gb-canvas-minimap.js: board preview minimap */
+/* gb-canvas-minimap.js: board navigator and preview minimap */
 let _minimapRAF = 0;
 // v0.5.318: ノード/接続線の描画を offscreen canvas にキャッシュし、パン/ズーム/回転時は
 // ビューポート枠のみ再描画する。全ノード走査 (bdGetNodeStyle 呼び出しを含む) を毎フレーム避ける。
 let _bdMinimapCacheOffscreen = null;
 let _bdMinimapCacheKey = '';   // W x H x bounds ハッシュ
 let _bdMinimapCacheDirty = true;
+let _bdMinimapGeometry = null;
+let _bdMinimapObservedOwner = null;
+let _bdMinimapOwnerObserver = null;
 
 function bdInvalidateMinimapCache() { _bdMinimapCacheDirty = true; }
 
@@ -38818,40 +38821,113 @@ function bdGetMinimapPane() {
   return panel && !panel.hidden ? panel.querySelector('[data-bd-minimap-pane]') : document.getElementById('gb-preview-pane');
 }
 
-function bdShowMinimap(show = true) {
-  const owner = _bdMinimapBoardCanvas();
+function _bdBindMinimapPanel(panel, owner) {
+  if (panel._bdMinimapPanelBound) return;
+  panel._bdMinimapPanelBound = true;
+  let gesture = null;
+  panel.addEventListener('pointerdown', event => {
+    const paneId = owner.closest('.gb-pane')?.dataset.paneId;
+    if (paneId && typeof GBLayout !== 'undefined'
+        && (GBLayout.activePane !== paneId || _bdMinimapBoardCanvas() !== owner)) {
+      GBLayout.setActivePane(paneId, { sync: true });
+    }
+  }, true);
+  panel.addEventListener('pointerdown', event => {
+    const edge = event.target.closest('.bd-minimap-resize')?.dataset.edge;
+    const header = event.target.closest('.bd-minimap-header');
+    if (gesture || event.button !== 0 || (!edge && (!header || event.target.closest('button')))) return;
+    const boardRect = owner.getBoundingClientRect();
+    gesture = {
+      id: event.pointerId, edge,
+      pointerX: event.clientX, pointerY: event.clientY,
+      scaleX: boardRect.width / owner.clientWidth || 1,
+      scaleY: boardRect.height / owner.clientHeight || 1,
+      left: panel.offsetLeft, top: panel.offsetTop,
+      right: panel.offsetLeft + panel.offsetWidth, bottom: panel.offsetTop + panel.offsetHeight,
+    };
+    event.preventDefault();
+    if (event.isTrusted) panel.setPointerCapture(event.pointerId);
+  });
+  panel.addEventListener('pointermove', event => {
+    if (gesture?.id !== event.pointerId) return;
+    const {edge} = gesture;
+    const dx = (event.clientX - gesture.pointerX) / gesture.scaleX;
+    const dy = (event.clientY - gesture.pointerY) / gesture.scaleY;
+    const maxX = Math.max(0, owner.clientWidth - 8);
+    const maxY = Math.max(0, owner.clientHeight - 8);
+    const clamp = (value, min, max) => Math.min(Math.max(value, min), Math.max(min, max));
+    let {left, top, right, bottom} = gesture;
+    if (edge) {
+      const minW = Math.min(right - left, 120);
+      const minH = Math.min(bottom - top, 86);
+      if (edge.includes('w')) left = clamp(left + dx, 0, right - minW);
+      if (edge.includes('e')) right = clamp(right + dx, left + minW, maxX);
+      if (edge.includes('n')) top = clamp(top + dy, 0, bottom - minH);
+      if (edge.includes('s')) bottom = clamp(bottom + dy, top + minH, maxY);
+      panel.style.setProperty('--bd-nav-width', (right - left) + 'px');
+      panel.style.setProperty('--bd-nav-height', (bottom - top) + 'px');
+      bdUpdateMinimap();
+    } else {
+      left = clamp(left + dx, 0, maxX - panel.offsetWidth);
+      top = clamp(top + dy, 0, maxY - panel.offsetHeight);
+    }
+    panel.style.setProperty('--bd-nav-left', left + 'px');
+    panel.style.setProperty('--bd-nav-top', top + 'px');
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    panel.addEventListener(type, event => {
+      if (gesture?.id === event.pointerId) gesture = null;
+    });
+  }
+  panel.addEventListener('click', event => {
+    if (!event.target.closest('.bd-minimap-close')) return;
+    bdShowMinimap(false, owner);
+    owner.closest('.gb-canvas-root')?.querySelector('[data-bd-action="minimap"]')?.focus();
+  });
+  for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'click', 'dblclick', 'contextmenu', 'wheel']) {
+    panel.addEventListener(type, event => event.stopPropagation());
+  }
+}
+
+function bdShowMinimap(show = true, owner) {
+  owner ||= _bdMinimapBoardCanvas();
   if (!owner) return null;
   let panel = owner.querySelector(':scope > .bd-minimap-panel');
   if (!panel && show) {
     panel = document.createElement('section');
     panel.className = 'bd-minimap-panel';
-    panel.setAttribute('aria-label', 'ボードのミニマップ');
-    panel.style.cssText = 'position:absolute;right:12px;bottom:76px;width:min(260px,calc(100% - 24px));height:180px;max-height:calc(100% - 100px);z-index:20;display:flex;flex-direction:column;background:var(--bg2);border:1px solid var(--border);border-radius:6px;overflow:hidden;box-shadow:0 3px 12px #0003;';
+    panel.setAttribute('aria-label', 'ボードのナビゲーター');
     const header = document.createElement('div');
-    header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding-left:12px;flex-shrink:0;';
-    const title = document.createElement('span'); title.textContent = 'ミニマップ';
-    const close = document.createElement('button'); close.type = 'button'; close.className = 'gb-btn';
-    close.textContent = '×'; close.setAttribute('aria-label', 'ミニマップを閉じる');
+    header.className = 'bd-minimap-header';
+    const title = document.createElement('span');
+    title.textContent = 'ナビゲーター';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'tb-icon-btn bd-minimap-close';
+    close.textContent = '×';
+    close.setAttribute('aria-label', 'ナビゲーターを閉じる');
     close.dataset.e2eId = 'bd-minimap-close:' + (owner.closest('.gb-pane')?.dataset.paneId || 'board');
-    close.style.cssText = 'min-width:44px;min-height:44px;border:0;border-radius:0;';
-    close.addEventListener('click', () => { panel.hidden = true; panel.style.display = 'none'; });
     header.append(title, close);
-    const pane = document.createElement('div'); pane.dataset.bdMinimapPane = '1'; pane.dataset.previewMode = 'board';
-    pane.style.cssText = 'flex:1;min-height:0;overflow:hidden;';
+    const pane = document.createElement('div');
+    pane.dataset.bdMinimapPane = '1';
+    pane.dataset.previewMode = 'board';
     panel.append(header, pane);
-    panel.addEventListener('pointerdown', () => {
-      const paneId = owner.closest('.gb-pane')?.dataset.paneId;
-      if (paneId && typeof GBLayout !== 'undefined'
-          && (GBLayout.activePane !== paneId || _bdMinimapBoardCanvas() !== owner)) {
-        GBLayout.setActivePane(paneId, { sync: true });
-      }
-    }, true);
-    for (const type of ['pointerdown', 'click', 'wheel']) panel.addEventListener(type, event => event.stopPropagation());
+    for (const edge of ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw']) {
+      const handle = document.createElement('span');
+      handle.className = 'bd-minimap-resize';
+      handle.dataset.edge = edge;
+      handle.setAttribute('aria-hidden', 'true');
+      panel.appendChild(handle);
+    }
     owner.appendChild(panel);
   }
   if (!panel) return null;
-  panel.hidden = !show; panel.style.display = show ? 'flex' : 'none';
-  if (show) { bdInvalidateMinimapCache(); bdUpdateMinimap(); }
+  _bdBindMinimapPanel(panel, owner);
+  panel.hidden = !show;
+  owner.closest('.gb-canvas-root')?.querySelector('[data-bd-action="minimap"]')
+    ?.setAttribute('aria-pressed', String(show));
+  if (show) bdInvalidateMinimapCache();
+  bdUpdateMinimap();
   return panel.querySelector('[data-bd-minimap-pane]');
 }
 
@@ -38860,7 +38936,13 @@ function bdToggleMinimap() {
   return bdShowMinimap(!panel || panel.hidden);
 }
 
-if (typeof window !== 'undefined') window.addEventListener?.('resize', () => bdUpdateMinimap());
+if (typeof window !== 'undefined') {
+  window.addEventListener?.('resize', bdUpdateMinimap);
+  window.addEventListener?.('meldex-theme-change', () => {
+    bdInvalidateMinimapCache();
+    bdUpdateMinimap();
+  });
+}
 
 function bdShouldRenderMinimapInPreviewPane(pane) {
   if (!pane || typeof state === 'undefined' || state.view !== 'board') return false;
@@ -39013,105 +39095,191 @@ function _bdDrawMinimapViewport(ctx, canvasEl, scale, ox, oy, accentColor, zoom)
   ctx.stroke();
 }
 
+function _bdMinimapProjection(width, height, bounds) {
+  const scale = _bdMinimapScale(width, height, bounds);
+  return {scale, ox: width / 2 - (bounds.x0 + bounds.w / 2) * scale,
+    oy: height / 2 - (bounds.y0 + bounds.h / 2) * scale};
+}
+
+function _bdMinimapContainsPoint(owner, point, tolerance) {
+  const [origin, right, , bottom] = _bdMinimapViewportWorldPoints(owner, _bdSafeMinimapZoom());
+  return [right, bottom].every(end => {
+    const x = end.x - origin.x, y = end.y - origin.y;
+    const length = Math.hypot(x, y);
+    const offset = ((point.x - origin.x) * x + (point.y - origin.y) * y) / length;
+    return offset >= -tolerance && offset <= length + tolerance;
+  });
+}
+
 function _bdBindPreviewMinimapInteraction(canvas) {
-  // ペインのsnapshotはcanvas要素をcloneするがイベントリスナーは複製しない。
-  // DOM属性ではなくexpandoで実要素ごとの接続状態を判定し、clone側にも再接続する。
   if (!canvas || canvas._bdMinimapInteractionBound) return;
   canvas._bdMinimapInteractionBound = true;
-  let dragging = false;
-  const panTo = (event) => {
+  let gesture = null;
+  const pointAt = (event, rect, projection) => ({
+    x: (event.clientX - rect.left - projection.ox) / projection.scale,
+    y: (event.clientY - rect.top - projection.oy) / projection.scale,
+  });
+  const readPosition = event => {
+    const owner = _bdMinimapBoardCanvas();
     const rect = canvas.getBoundingClientRect();
-    const width = rect.width;
-    const height = rect.height;
-    const bounds = _bdMinimapBounds();
-    if (!bounds || bounds.w === 0 || bounds.h === 0) return;
-    const scale = _bdMinimapScale(width, height, bounds);
-    const centerX = bounds.x0 + bounds.w / 2;
-    const centerY = bounds.y0 + bounds.h / 2;
-    const offsetX = width / 2 - centerX * scale;
-    const offsetY = height / 2 - centerY * scale;
-    const worldX = (event.clientX - rect.left - offsetX) / scale;
-    const worldY = (event.clientY - rect.top - offsetY) / scale;
-    const boardCanvas = _bdMinimapBoardCanvas();
-    if (!boardCanvas) return;
+    if (!owner || !rect.width || !rect.height) return null;
+    let projection = canvas._bdMinimapProjection;
+    if (!projection) {
+      const bounds = _bdMinimapBounds();
+      if (!bounds) return null;
+      projection = _bdMinimapProjection(rect.width, rect.height, bounds);
+    }
+    return {owner, rect, projection, point: pointAt(event, rect, projection)};
+  };
+  const panTo = (owner, point) => {
+    if (_bdMinimapBoardCanvas() !== owner) return;
     const zoom = _bdSafeMinimapZoom();
-    bd.panX = boardCanvas.clientWidth / 2 - worldX * zoom;
-    bd.panY = boardCanvas.clientHeight / 2 - worldY * zoom;
+    bd.panX = owner.clientWidth / 2 - point.x * zoom;
+    bd.panY = owner.clientHeight / 2 - point.y * zoom;
     bdTransform();
   };
-  canvas.addEventListener('pointerdown', event => { dragging = true; panTo(event); });
-  canvas.addEventListener('pointermove', event => { if (dragging) panTo(event); });
-  canvas.addEventListener('pointerup', () => { dragging = false; });
-  canvas.addEventListener('mouseleave', () => { dragging = false; });
-  // legacy snapshotは実ペインへ切り替えた後にclickを再送するため、click単独でも
-  // パンできる契約を持たせる。ライブ面ではpointerdownと同じ地点なので冪等。
-  canvas.addEventListener('click', panTo);
+  const showPoint = (owner, point) => {
+    canvas._bdMinimapMarker = point;
+    panTo(owner, point);
+  };
+  canvas.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || gesture) return;
+    const position = readPosition(event);
+    if (!position) return;
+    const {owner, point, projection} = position;
+    const inside = _bdMinimapContainsPoint(owner, point, 3 / projection.scale);
+    const zoom = _bdSafeMinimapZoom();
+    const center = {x: (owner.clientWidth / 2 - bd.panX) / zoom, y: (owner.clientHeight / 2 - bd.panY) / zoom};
+    gesture = {...position, id: event.pointerId, clientX: event.clientX, clientY: event.clientY, moved: false, startedInside: inside,
+      offsetX: inside ? center.x - point.x : 0, offsetY: inside ? center.y - point.y : 0};
+    if (!inside) showPoint(owner, point);
+    if (event.isTrusted) canvas.setPointerCapture(event.pointerId);
+    canvas.classList.add('is-panning');
+    event.preventDefault();
+  });
+  canvas.addEventListener('pointermove', event => {
+    if (!gesture) {
+      const position = readPosition(event);
+      canvas.classList.toggle('is-over-viewport', !!position
+        && _bdMinimapContainsPoint(position.owner, position.point, 3 / position.projection.scale));
+      return;
+    }
+    if (gesture.id !== event.pointerId) return;
+    if (!gesture.moved && Math.hypot(event.clientX - gesture.clientX, event.clientY - gesture.clientY) < 3) return;
+    gesture.moved = true;
+    canvas._bdMinimapMarker = null;
+    const point = pointAt(event, gesture.rect, gesture.projection);
+    panTo(gesture.owner, {x: point.x + gesture.offsetX, y: point.y + gesture.offsetY});
+  });
+  canvas.addEventListener('pointerup', event => {
+    if (gesture?.id !== event.pointerId) return;
+    if (!gesture.moved && gesture.startedInside) showPoint(gesture.owner, gesture.point);
+    gesture = null;
+    canvas.classList.remove('is-panning');
+  });
+  for (const type of ['pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(type, event => {
+      if (gesture?.id !== event.pointerId) return;
+      gesture = null;
+      canvas.classList.remove('is-panning');
+    });
+  }
+  // Snapshot activation replays a click after switching to the live board.
+  canvas.addEventListener('click', event => {
+    if (event.isTrusted) return;
+    const position = readPosition(event);
+    if (position) showPoint(position.owner, position.point);
+  });
 }
 
 function _bdDrawPreviewMinimap() {
   const pane = bdGetMinimapPane();
+  const owner = _bdMinimapBoardCanvas();
+  const panel = pane?.closest('.bd-minimap-panel');
+  const observedOwner = panel ? owner : null;
+  if (observedOwner !== _bdMinimapObservedOwner && typeof ResizeObserver === 'function') {
+    _bdMinimapOwnerObserver ||= new ResizeObserver(bdUpdateMinimap);
+    _bdMinimapOwnerObserver.disconnect();
+    _bdMinimapObservedOwner = observedOwner;
+    if (observedOwner) _bdMinimapOwnerObserver.observe(observedOwner);
+  }
   if (!bdShouldRenderMinimapInPreviewPane(pane)) return;
-  if (!bd.nodes.length) {
-    pane.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;color:var(--fg2);font-size:13px;">トピックがありません</div>';
+  if (panel && owner) _bdBindMinimapPanel(panel, owner);
+
+  const rect = pane.getBoundingClientRect();
+  const W = rect.width, H = rect.height;
+  if (!W || !H) return;
+  const pixelW = Math.max(1, Math.round(W * devicePixelRatio));
+  const pixelH = Math.max(1, Math.round(H * devicePixelRatio));
+  const _cs = getComputedStyle(pane);
+  const accentColor = _cs.getPropertyValue('--ui-accent').trim() || _cs.getPropertyValue('--accent').trim() || '#569cd6';
+  const bgFallback = _cs.getPropertyValue('--bg2') || '#1e1e1e';
+  const bgColor = _bdMinimapBackgroundColor(bgFallback);
+  const previous = _bdMinimapGeometry;
+  const boardChanged = !previous || previous.owner !== owner || previous.path !== bd.path;
+  if (_bdMinimapCacheDirty || boardChanged || previous.W !== W || previous.H !== H || previous.pixelW !== pixelW || previous.pixelH !== pixelH
+      || previous.accentColor !== accentColor || previous.bgColor !== bgColor) {
+    const bounds = _bdMinimapBounds();
+    _bdMinimapGeometry = {owner, path: bd.path, W, H, pixelW, pixelH, accentColor, bgColor, bounds,
+      projection: bounds && _bdMinimapProjection(W, H, bounds)};
+    if (bounds) {
+      const {scale, ox, oy} = _bdMinimapGeometry.projection;
+      const cacheKey = `${pixelW}x${pixelH}|${W}x${H}|${bounds.x0},${bounds.y0},${bounds.w},${bounds.h}|${accentColor}|${bgColor}|${_bdMinimapVisibilityCacheKey()}`;
+      if (_bdMinimapCacheDirty || boardChanged || cacheKey !== _bdMinimapCacheKey || !_bdMinimapCacheOffscreen) {
+        _bdMinimapCacheKey = cacheKey;
+        _bdMinimapCacheOffscreen ||= document.createElement('canvas');
+        _bdMinimapCacheOffscreen.width = pixelW;
+        _bdMinimapCacheOffscreen.height = pixelH;
+        _bdRenderMinimapCache(_bdMinimapCacheOffscreen, W, H, bounds, scale, ox, oy, accentColor, bgColor);
+      }
+    }
+    _bdMinimapCacheDirty = false;
+  }
+  const projection = _bdMinimapGeometry.projection;
+  if (!projection) {
+    if (!pane.querySelector('.bd-minimap-empty')) {
+      const empty = document.createElement('div');
+      empty.className = 'bd-minimap-empty';
+      empty.style.cssText = 'display:grid;place-items:center;height:100%;color:var(--fg2);font-size:13px;';
+      empty.textContent = 'トピックがありません';
+      pane.replaceChildren(empty);
+    }
     return;
   }
+  const {scale, ox, oy} = projection;
   let canvas = pane.querySelector('.bd-minimap');
   if (!canvas) {
-    pane.innerHTML = '';
     canvas = document.createElement('canvas');
     canvas.className = 'bd-minimap';
-    canvas.style.cssText = 'width:100%;height:100%;cursor:crosshair;';
-    pane.appendChild(canvas);
-    // パネルサイズ変化に追従（フィット倍率がパネルサイズに依存するため必須）
-    if (typeof ResizeObserver === 'function' && !pane.hasAttribute('data-bd-minimap-pane') && !pane._bdMinimapRO) {
-      pane._bdMinimapRO = new ResizeObserver(() => {
-        if (state.view === 'board') bdUpdateMinimap();
-      });
+    canvas.setAttribute('aria-label', 'ボード全体と現在の表示範囲');
+    pane.replaceChildren(canvas);
+    if (typeof ResizeObserver === 'function' && !panel && !pane._bdMinimapRO) {
+      pane._bdMinimapRO = new ResizeObserver(bdUpdateMinimap);
       pane._bdMinimapRO.observe(pane);
     }
   }
+  if (canvas._bdMinimapPath !== bd.path) canvas._bdMinimapMarker = null;
+  canvas._bdMinimapPath = bd.path;
+  canvas._bdMinimapProjection = projection;
   _bdBindPreviewMinimapInteraction(canvas);
-  const rect = pane.getBoundingClientRect();
-  const pixelW = Math.max(1, Math.round(rect.width * devicePixelRatio));
-  const pixelH = Math.max(1, Math.round(rect.height * devicePixelRatio));
-  canvas.width = pixelW;
-  canvas.height = pixelH;
+  if (canvas.width !== pixelW) canvas.width = pixelW;
+  if (canvas.height !== pixelH) canvas.height = pixelH;
   const ctx = canvas.getContext('2d');
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.scale(devicePixelRatio, devicePixelRatio);
-  const W = rect.width, H = rect.height;
-  const _cs = getComputedStyle(document.documentElement);
-  const accentColor = _cs.getPropertyValue('--accent') || '#569cd6';
-  const bgFallback = _cs.getPropertyValue('--bg2') || '#1e1e1e';
-  const bgColor = _bdMinimapBackgroundColor(bgFallback);
-  const bounds = _bdMinimapBounds();
-  if (!bounds || bounds.w === 0 || bounds.h === 0) return;
-  const scale = _bdMinimapScale(W, H, bounds);
-  const centerX = bounds.x0 + bounds.w / 2;
-  const centerY = bounds.y0 + bounds.h / 2;
-  const ox = W / 2 - centerX * scale;
-  const oy = H / 2 - centerY * scale;
-
-  // キャッシュキー: サイズ/bounds が変わったらキャッシュ無効化
-  const cacheKey = `${pixelW}x${pixelH}|${bounds.x0.toFixed(1)},${bounds.y0.toFixed(1)},${bounds.w.toFixed(1)},${bounds.h.toFixed(1)}|${bgColor}|${_bdMinimapVisibilityCacheKey()}`;
-  if (cacheKey !== _bdMinimapCacheKey) {
-    _bdMinimapCacheKey = cacheKey;
-    _bdMinimapCacheDirty = true;
-  }
-
-  if (_bdMinimapCacheDirty || !_bdMinimapCacheOffscreen) {
-    _bdMinimapCacheOffscreen = _bdMinimapCacheOffscreen || document.createElement('canvas');
-    _bdMinimapCacheOffscreen.width = pixelW;
-    _bdMinimapCacheOffscreen.height = pixelH;
-    _bdRenderMinimapCache(_bdMinimapCacheOffscreen, W, H, bounds, scale, ox, oy, accentColor, bgColor);
-    _bdMinimapCacheDirty = false;
-  }
-
-  // 合成: ノード/接続線キャッシュを転写 → ビューポート枠を重ねる
+  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
   ctx.drawImage(_bdMinimapCacheOffscreen, 0, 0, pixelW, pixelH, 0, 0, W, H);
-  const cv = _bdMinimapBoardCanvas();
+  const cv = owner;
   if (cv) {
     _bdDrawMinimapViewport(ctx, cv, scale, ox, oy, accentColor, _bdSafeMinimapZoom());
+  }
+  const marker = canvas._bdMinimapMarker;
+  if (marker) {
+    ctx.fillStyle = accentColor;
+    ctx.strokeStyle = bgColor;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(marker.x * scale + ox, marker.y * scale + oy, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
   }
 }
 
@@ -39170,7 +39338,6 @@ function _bdMinimapScale(paneW, paneH, bounds) {
   return Math.min(paneW / b.w, paneH / b.h) * margin;
 }
 function _bdMinimapBounds() {
-  if (!bd.nodes.length) return null;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   const renderContext = _bdMinimapRenderContext();
   const includePoint = (x, y) => {
@@ -48146,6 +48313,7 @@ function bdBuildBoardShellMarkup(idSuffix = '') {
         <button type="button" class="tb-icon-btn bd-toolbar-btn bd-toolbar-icon-btn" data-bd-action="zoom-100" title="100%" aria-label="100%">${_bdIcon('square', 16)}</button>
         <button type="button" class="tb-icon-btn bd-toolbar-btn bd-toolbar-icon-btn" data-bd-action="fit" title="全体表示" aria-label="全体表示">${_bdIcon('maximize', 16)}</button>
       </div>
+      <button type="button" class="tb-icon-btn bd-toolbar-btn bd-toolbar-icon-btn" data-bd-action="minimap" title="ナビゲーター" aria-label="ナビゲーター" aria-pressed="false">${_bdIcon('layoutDashboard', 16)}</button>
       <div class="sep"></div>
       <div class="bd-toolbar-group">
         <input id="${idFor('bd-rot-slider')}" class="tb-range bd-toolbar-range bd-toolbar-range-rot" data-bd-control="rot-slider" type="range" min="-180" max="180" value="0" title="回転" aria-label="回転">
@@ -52728,6 +52896,9 @@ function bdInitBoardShell(root) {
       case 'zoom-100':
         bd.zoom = 1;
         bdTransform();
+        break;
+      case 'minimap':
+        bdToggleMinimap();
         break;
       case 'fit':
         bdFitAll();

@@ -266,6 +266,7 @@ function bdBuildBoardShellMarkup(idSuffix = '') {
         <button type="button" class="tb-icon-btn bd-toolbar-btn bd-toolbar-icon-btn" data-bd-action="zoom-100" title="100%" aria-label="100%">${_bdIcon('square', 16)}</button>
         <button type="button" class="tb-icon-btn bd-toolbar-btn bd-toolbar-icon-btn" data-bd-action="fit" title="全体表示" aria-label="全体表示">${_bdIcon('maximize', 16)}</button>
       </div>
+      <button type="button" class="tb-icon-btn bd-toolbar-btn bd-toolbar-icon-btn" data-bd-action="minimap" title="ナビゲーター" aria-label="ナビゲーター" aria-pressed="false">${_bdIcon('layoutDashboard', 16)}</button>
       <div class="sep"></div>
       <div class="bd-toolbar-group">
         <input id="${idFor('bd-rot-slider')}" class="tb-range bd-toolbar-range bd-toolbar-range-rot" data-bd-control="rot-slider" type="range" min="-180" max="180" value="0" title="回転" aria-label="回転">
