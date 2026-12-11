@@ -1,7 +1,7 @@
 {
   "type": "meldex-offline-shell",
   "schemaVersion": 1,
-  "version": "0.7.1198-c176b40d5b720ee40625",
+  "version": "0.7.1198-a1472a3f6d1051b5c2c4",
   "files": [
     {
       "path": "ai-setup.html",
@@ -37,7 +37,7 @@
     },
     {
       "path": "apps/viewer/index.html",
-      "sha256": "fc78df42b64982b0db4fb763c0e82ac8eda9d92432d55fa73fcabf45a84f8ff6"
+      "sha256": "1562ba4846f69f18d421413d9e774a59ccf115295d2106c7d8bdbb3b78a539ec"
     },
     {
       "path": "beta-status.json",
