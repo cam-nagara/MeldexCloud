@@ -473,6 +473,9 @@
 .bd-node.bd-minimized .bd-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bd-node.bd-minimized .bd-img { display: none; }
 .bd-node.bd-minimized .bd-missing-image { display: none; }
+.bd-resize[data-corner="nw"] { transform: translate(-65%, -65%) rotate(180deg); }
+.bd-resize[data-corner="ne"] { cursor: nesw-resize; transform: translate(-35%, -65%) rotate(270deg); }
+.bd-resize[data-corner="sw"] { cursor: nesw-resize; transform: translate(-65%, -35%) rotate(90deg); }
 .bd-node.bd-minimized .bd-resize { display: none; }
 /* `.bd-conn-action-btn` (ライン用「...」ボタン) と同じ明度に揃える: color: var(--fg) (v0.5.246) */
 /* v0.5.250: z-index を 8 → 11 に引き上げて bd-text (z-index:9) の上に出す。

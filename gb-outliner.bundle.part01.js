@@ -450,9 +450,6 @@ function _outlinerDeferUntilInlineRenameEnds(kind, opts) {
 
 async function loadOutliner(options) {
   const opts = options && typeof options === 'object' ? options : {};
-  if (typeof _outlinerInMemorySyncedFolders !== 'undefined' && _outlinerInMemorySyncedFolders?.clear) {
-    _outlinerInMemorySyncedFolders.clear();
-  }
   if (!opts.ignoreInlineRename && _outlinerInlineRenameActive()) return _outlinerDeferUntilInlineRenameEnds('load', opts);
   const perfStartedAt = _outlinerNowMs();
   if (!opts.force && opts.coalesce && _outlinerLoadInFlight) {
@@ -473,6 +470,9 @@ async function loadOutliner(options) {
     return { skipped: true, reason: 'recent' };
   }
 
+  if (typeof _outlinerInMemorySyncedFolders !== 'undefined' && _outlinerInMemorySyncedFolders?.clear) {
+    _outlinerInMemorySyncedFolders.clear();
+  }
   const loadGeneration = ++_outlinerLoadGeneration;
   const loadPromise = (async () => {
     const useLoadingIndicator = !opts.suppressLoading;
@@ -491,7 +491,7 @@ async function loadOutliner(options) {
       const tree = document.getElementById('tree-scroll-container');
       const scrollTop = tree ? tree.scrollTop : 0;
       try {
-        const roots = await apiFetch('/outliner-roots');
+        const roots = await (opts.rootsRequest || apiFetch('/outliner-roots'));
         if (loadGeneration !== _outlinerLoadGeneration) {
           if (typeof _logPerfEvent === 'function') {
             _logPerfEvent('outliner.load.stale', perfStartedAt, { stage: 'roots', reason: opts.reason || '' });

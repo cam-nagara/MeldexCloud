@@ -3,6 +3,7 @@
    カスタムテーマ（完全版 — タブ式統一UI）
    ============================== */
 const COLOR_SETTINGS_KEY = 'editor-theme';
+const SHARED_THEME_COLORS_KEY = '_shared-ui-colors';
 const THEME_COLOR_SET_THEME_KEY = '_theme-color-set';
 const THEME_OS_ACCENT_THEME_KEY = '_theme-use-os-accent';
 const THEME_COLOR_SLOT_SETTINGS_KEY = 'meldex-theme-color-slot-settings';
@@ -490,8 +491,25 @@ function loadColorSettings() {
     const storedThemeColorExtraSlots = localStorage.getItem(THEME_COLOR_EXTRA_SLOT_SETTINGS_KEY);
     const storedStandardPaletteAdjust = localStorage.getItem(STANDARD_PALETTE_ADJUST_STORAGE_KEY);
     if (saved) {
-      const s = JSON.parse(saved);
-      if (_pruneStaleBuiltinBackgroundColorSettings(s)) {
+      let s = JSON.parse(saved);
+      const sharedColors = s?.[SHARED_THEME_COLORS_KEY];
+      const isSharedSnapshot = sharedColors && typeof sharedColors === 'object' && !Array.isArray(sharedColors);
+      let prunedSaved = _pruneStaleBuiltinBackgroundColorSettings(s);
+      // テーマを選んでいる時は、写しの色でテーマの色を上書きしない（理由は
+      // MeldexThemeManager.filterStoredStyleOverrides）。起動直後と当て直し後を一致させる。
+      if (typeof MeldexThemeManager !== 'undefined' && typeof MeldexThemeManager.filterStoredStyleOverrides === 'function') {
+        const filtered = MeldexThemeManager.filterStoredStyleOverrides(s);
+        if (filtered.dropped.length) {
+          // 古い写しを整理する時だけ、元の値を一度控える。
+          if (!isSharedSnapshot) {
+            try { if (!localStorage.getItem(COLOR_SETTINGS_KEY + '-before-theme-owned-prune')) localStorage.setItem(COLOR_SETTINGS_KEY + '-before-theme-owned-prune', saved); } catch {}
+          }
+          s = filtered.values;
+          prunedSaved = true;
+        }
+      }
+      // 共有用の写しは履歴と単独画面も使う。表示への適用だけを絞り、保存した写しは維持する。
+      if (prunedSaved && !isSharedSnapshot) {
         try { localStorage.setItem(COLOR_SETTINGS_KEY, JSON.stringify(s)); } catch {}
       }
       for (const [k, v] of Object.entries(s)) {
@@ -568,7 +586,7 @@ function saveColorSettings() {
   const extraSlots = getThemeColorExtraSlotSettings();
   if (Object.keys(extraSlots).length) s[THEME_COLOR_EXTRA_SLOT_SETTINGS_THEME_KEY] = extraSlots;
   if (typeof getStandardPaletteAdjust === 'function') s[STANDARD_PALETTE_THEME_KEY] = getStandardPaletteAdjust();
-  s['_shared-ui-colors'] = captureSharedThemeColors();
+  s[SHARED_THEME_COLORS_KEY] = captureSharedThemeColors();
   try {
     localStorage.setItem(COLOR_SETTINGS_KEY, JSON.stringify(s));
   } catch (err) {

@@ -57,7 +57,8 @@ function _folderGridEl() {
 }
 
 function _folderIsIndependentSurface() {
-  return !!_folderResolveRenderOverride();
+  const grid = _folderResolveRenderOverride();
+  return !!grid && grid !== _folderMainTransferredGrid;
 }
 
 // Pointer capture on an input is browser-dependent when the pointer crosses
@@ -123,7 +124,8 @@ function _folderUpdateStatusCounts(items) {
 async function openFolder(label, path, opts) {
   const openOpts = opts || {};
   // レイアウトの描画し直しで、サブパネルが明示的に開いたフォルダから共有状態を奪わない。
-  if (openOpts.isLegacyLoadCurrent && !openOpts.containerEl && _folderResolveRenderOverride()) return true;
+  if (openOpts.isLegacyLoadCurrent && !openOpts.containerEl && _folderIsIndependentSurface()
+      && !_folderMainTransferredGrid) return true;
   if (window.MeldexArchiveBrowser) window.MeldexArchiveBrowser.clear();
   if (_openFolderInMobileExplorer(label, path, openOpts)) return true;
   const showOpenLoading = !openOpts.silent
@@ -141,7 +143,7 @@ async function openFolder(label, path, opts) {
   // 面（メイン／サブパネル等の独立した描画先）ごとに状態を持つ（gb-folder.part01.part00.js）。containerEl 指定時は
   // その描画先の面、無ければメインの面をつないでから読み込む。別の面が表示しているフォルダは奪わない。
   // 読み込みの続き（待った後）は、毎回 isStaleFolderLoad() が自分の面をつなぎ直してから進む。
-  const nextRenderOverride = openOpts.containerEl || null;
+  const nextRenderOverride = openOpts.containerEl || _folderMainTransferredGrid || null;
   const surfaceAware = typeof _folderBindSurface === 'function';
   const surfaceKey = nextRenderOverride || 'main';
   if (surfaceAware) {
@@ -404,7 +406,7 @@ async function openFolder(label, path, opts) {
 
 function renderFolderInitialPrompt() {
   // メインのフォルダパネルを初期表示へ戻す。サブパネル等の面をつないでいる間は、メインの面へつないで行う。
-  if (typeof _folderOnSurface === 'function' && _folderRenderContainerOverride) { _folderOnSurface(null, renderFolderInitialPrompt); return; }
+  if (typeof _folderOnSurface === 'function' && _folderIsIndependentSurface()) { _folderOnSurface(_folderMainTransferredGrid, renderFolderInitialPrompt); return; }
   globalThis.MeldexFolderLarge?.deactivate?.();
   _folderPath = '';
   _folderItems = [];
@@ -1871,7 +1873,7 @@ function renderFolderGrid(opts) {
   // 元々classを持たないため問題ない）。独立した描画先（サブパネル等）は自身の
   // 識別class（gb-subpanel-folder-root。gb-subpanel.cssの対応スタイルが参照する）
   // を残す必要があるため、置き換えではなく保持したうえでレイアウトmode classを付ける。
-  container.className = _folderIsIndependentSurface()
+  container.className = _folderResolveRenderOverride()
     ? ('gb-subpanel-folder-root ' + layoutClass)
     : layoutClass;
   _installFolderGridInteractions(container);

@@ -1,11 +1,11 @@
 {
   "type": "meldex-manual-corpus",
   "schema_version": 1,
-  "manual_version": "0.7.1196",
+  "manual_version": "0.7.1198",
   "manual_url": "https://cam-nagara.github.io/MeldexCloud/manual.html",
-  "source_digest": "2fe66c4ffe052e4a845fd1cd35e7f98549adf019ba730d9b406c59c118ff24b1",
+  "source_digest": "88ec087b5c7be312a5fe795cea9585f6e6d6070d1c34ccd38f16c47945c12419",
   "document_count": 205,
-  "chunk_count": 2027,
+  "chunk_count": 2028,
   "documents": [
     {
       "path": "Meldex マニュアル.md",
@@ -263,7 +263,7 @@
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
-      "source_sha256": "82f26a099511baa7ca2cceb03f3b283c595b6b94c1482ce70a7dfe99e5c394c0",
+      "source_sha256": "9461ef371b09e3bec2aa30b72ba25f9691ead13e7348aa8dfc5c4a334f781657",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md"
     },
     {
@@ -10329,9 +10329,9 @@
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
-      "heading": "ワークスペースのユーザーへ管理者PCのCLI返答を許可する",
+      "heading": "管理者PCのCLI返答（管理者本人だけ）",
       "anchor": "pccli",
-      "text": "ワークスペースのチャットでは、管理者PCで待機している Codex CLI / Claude Code に質問を渡し、その返答を同じルームで受け取れる場合があります。これは、各ユーザーのPCでCLIを起動する通常のCLIチャットとは別の 返答用AI 機能です。\nこのPCで直接CLIを使っているAIチャットには、外部の返答用AIの状態を表示しません。外部返答用AIの登録状態は、ローカルCLIの利用可否には影響しません。\n注意：管理者PCのCLI返答は、信頼できるユーザーだけに許可してください。",
+      "text": "ワークスペースのチャットでは、管理者本人が外出先の端末から、管理者PCで待機している Codex CLI / Claude Code に質問を渡し、その返答を同じルームで受け取れます。これは、各ユーザーのPCでCLIを起動する通常のCLIチャットとは別の 返答用AI 機能です。\nこのPCで直接CLIを使っているAIチャットには、外部の返答用AIの状態を表示しません。外部返答用AIの登録状態は、ローカルCLIの利用可否には影響しません。\n注意：管理者PCのCLI返答は、管理者本人（ワークスペースの作成者）だけが使えます。",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=pccli"
     },
     {
@@ -10339,9 +10339,9 @@
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
-      "heading": "なぜ相手を限定する必要があるか",
+      "heading": "なぜ管理者本人だけなのか",
       "anchor": "_3",
-      "text": "チャット本文は外部から届く入力です。悪意のある依頼や、正規の質問に見せかけた指示によって、CLI、CLIが利用するモデル、OS、依存ライブラリの未知の不具合を突かれる可能性を、原理上完全には排除できません。Meldexは次の対策を重ねていますが、管理者PCへの影響が100%起きないことを保証するものではありません。\n返答用AIでは、管理者本人の依頼を含めて回答専用の安全設定を使う\nshell、Meldex MCP、任意コマンド、任意スクリプト、ユーザー設定の危険な引き継ぎを外部依頼から使わせない\n管理者PCの通常フォルダではなく、依頼専用の隔離一時フォルダでCLIを起動する\n依頼端末、管理者PC、ワークスペース、ユーザー、期限を署名で結び付け、改ざん・再送・失効済み端末を拒否する\nユーザー別の許可を、共有設定と所有者署名済み端末台帳の両方で確認する\n実行時間、同時実行数、出力量を制限し、絶対パスや秘密情報に見える出力を伏せる\nCLI失敗時に、Meldexへ登録した従量課金APIキーへ自動で切り替えない\nこれらは既知の経路を狭める対策です。CLIやOSの将来の脆弱性、モデルの予期しない応答、同期・認証実装の未知の欠陥まで含めた完全な安全を証明するものではありません。管理者PCに保存している情報と、相手を現実に信頼できるかを基準に判断してください。",
+      "text": "管理者PCのCLIは、管理者本人の定額プラン（ClaudeのPro/Max、ChatGPTのPlus/Proなど）のログインで動きます。AnthropicとOpenAIの規約は、アカウントを他の人に使わせることや、ある人の契約で別の人の依頼を処理することを禁じています。そのため、作成者以外のユーザーにはこの機能を許可できません。旧版で許可していたユーザーも、自動的に使えなくなります。他のユーザーがAIを使う場合は、各自のAPIキー（LLMチャット）か、各自のPCのCLI（CLIチャット）を使ってください。",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_3"
     },
     {
@@ -10349,9 +10349,9 @@
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
-      "heading": "ユーザーごとに許可する",
+      "heading": "管理者本人の端末でも注意すること",
       "anchor": "_4",
-      "text": "新しく追加したアカウントユーザーは、既定では管理者PCのCLI返答を利用できません。ワークスペース作成者は作成時に許可されますが、同じ画面で拒否へ変更できます。\n左クロームの 設定 を開く\nユーザー・共同作業 → ワークスペース を開く\n対象ワークスペースの ユーザーとアクセス権限 を表示する\n信頼できるユーザーだけ、管理者PCのCLI返答を許可 をオンにする\n警告を読み、許可する場合だけ確認する\nそのユーザーの端末登録申請が届いたら、管理者が利用者名と端末を確認して承認する\n許可には、ユーザー別のトグルと端末承認の両方が必要です。チャット画面や共有フォルダ内の依頼ファイルを書き換えるだけでは許可されません。旧版から引き継いだユーザーで許可情報が無い場合も、不許可として扱われます。",
+      "text": "チャット本文は外部から届く入力です。悪意のある依頼や、正規の質問に見せかけた指示によって、CLI、CLIが利用するモデル、OS、依存ライブラリの未知の不具合を突かれる可能性を、原理上完全には排除できません。Meldexは次の対策を重ねていますが、管理者PCへの影響が100%起きないことを保証するものではありません。\n返答用AIでは、管理者本人の依頼を含めて回答専用の安全設定を使う\nshell、Meldex MCP、任意コマンド、任意スクリプト、ユーザー設定の危険な引き継ぎを外部依頼から使わせない\n管理者PCの通常フォルダではなく、依頼専用の隔離一時フォルダでCLIを起動する\n依頼端末、管理者PC、ワークスペース、ユーザー、期限を署名で結び付け、改ざん・再送・失効済み端末を拒否する\nユーザー別の許可を、共有設定と所有者署名済み端末台帳の両方で確認する\n実行時間、同時実行数、出力量を制限し、絶対パスや秘密情報に見える出力を伏せる\nCLI失敗時に、Meldexへ登録した従量課金APIキーへ自動で切り替えない\nこれらは既知の経路を狭める対策です。CLIやOSの将来の脆弱性、モデルの予期しない応答、同期・認証実装の未知の欠陥まで含めた完全な安全を証明するものではありません。管理者PCに保存している情報と、相手を現実に信頼できるかを基準に判断してください。",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_4"
     },
     {
@@ -10359,13 +10359,23 @@
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
-      "heading": "許可を取り消す",
+      "heading": "使えるようにする",
       "anchor": "_5",
-      "text": "設定 → ユーザー・共同作業 → ワークスペース を開く\n対象ユーザーの 管理者PCのCLI返答を許可 をオフにする\n取消後は、共有設定と所有者署名済み端末台帳の両方が拒否へ更新されます。新しい依頼と、まだ管理者PCで実行を開始していない待機中の依頼は、受付時または実行直前の確認で拒否されます。すでにCLIが返答を作成中の場合は、ワークスペースチャットの依頼カードから 取り消す も実行してください。",
+      "text": "ワークスペース作成者は作成時に使える状態になっています。同じ画面でオフにもできます。作成者以外のユーザーには、この項目は表示されません。\n左クロームの 設定 を開く\nユーザー・共同作業 → ワークスペース を開く\n対象ワークスペースの ユーザーとアクセス権限 を表示する\n管理者（作成者）の行の 管理者PCのCLI返答を使う（本人のみ） をオンにする\n警告を読み、使う場合だけ確認する\n管理者本人の端末から登録申請が届いたら、端末を確認して承認する\n利用には、このトグルと端末承認の両方が必要です。チャット画面や共有フォルダ内の依頼ファイルを書き換えるだけでは許可されません。旧版から引き継いだユーザーで許可情報が無い場合も、不許可として扱われます。",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_5"
     },
     {
-      "id": "manual-chunk-0cc4fdedbaf10b3b",
+      "id": "manual-chunk-9ce8622fd5eb187e",
+      "path": "03_設定と連携/CLIチャット連携.md",
+      "title": "CLIチャット連携",
+      "category": "チャット・AI",
+      "heading": "使えないようにする",
+      "anchor": "_6",
+      "text": "設定 → ユーザー・共同作業 → ワークスペース を開く\n管理者（作成者）の行の 管理者PCのCLI返答を使う（本人のみ） をオフにする\n旧版で作成者以外のユーザーに許可していた場合は、その行に 管理者PCのCLI返答（本人以外は無効） が表示されます。この許可はすでに無効ですが、オフにすると表示も消えます。\n取消後は、共有設定と所有者署名済み端末台帳の両方が拒否へ更新されます。新しい依頼と、まだ管理者PCで実行を開始していない待機中の依頼は、受付時または実行直前の確認で拒否されます。すでにCLIが返答を作成中の場合は、ワークスペースチャットの依頼カードから 取り消す も実行してください。",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_6"
+    },
+    {
+      "id": "manual-chunk-69df818b8f8f0774",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
@@ -10375,17 +10385,17 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=llmcli"
     },
     {
-      "id": "manual-chunk-2cba4dc3879d7fca",
+      "id": "manual-chunk-1dfe9ee316958e79",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
       "heading": "必要なもの",
-      "anchor": "_6",
+      "anchor": "_7",
       "text": "Meldex デスクトップ版\nPowerShell\nNode.js と npm\n使いたいCLI本体\nまず PowerShell を開き、Node.js と npm が入っているか確認します。\nnode --version\nnpm --version\n数字が出れば次へ進めます。\n見つからない場合は、Node.js のLTS版をインストールしてからPowerShellを開き直します。\nNode.js 公式サイト: https://nodejs.org/",
-      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_6"
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_7"
     },
     {
-      "id": "manual-chunk-be244cab5ae9aa78",
+      "id": "manual-chunk-6606b0e14da4f71e",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
@@ -10395,7 +10405,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=cli_1"
     },
     {
-      "id": "manual-chunk-1c4b7deaaac523f6",
+      "id": "manual-chunk-8b8d1bedf3669be0",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
@@ -10405,7 +10415,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=codex-cli"
     },
     {
-      "id": "manual-chunk-76aaf35ea3ddc679",
+      "id": "manual-chunk-f68c11da732e23a3",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
@@ -10415,7 +10425,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=claude-code"
     },
     {
-      "id": "manual-chunk-49b78d3e9ff346d2",
+      "id": "manual-chunk-a88f3a83186e3333",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
@@ -10425,7 +10435,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=antigravity-cli"
     },
     {
-      "id": "manual-chunk-83b26cc5bf31bc90",
+      "id": "manual-chunk-a0d1d881826cf76e",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
@@ -10435,7 +10445,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=powershell"
     },
     {
-      "id": "manual-chunk-ff9e68aa279047a5",
+      "id": "manual-chunk-b5e669841aa468be",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
@@ -10445,7 +10455,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=meldexcli"
     },
     {
-      "id": "manual-chunk-ecdae35ee9e9c43c",
+      "id": "manual-chunk-3f0780f5c54bd378",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
@@ -10455,23 +10465,13 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=pdf"
     },
     {
-      "id": "manual-chunk-f661696cdab7da5a",
-      "path": "03_設定と連携/CLIチャット連携.md",
-      "title": "CLIチャット連携",
-      "category": "チャット・AI",
-      "heading": "大量の画像ファイル名をまとめて変更する",
-      "anchor": "_7",
-      "text": "デスクトップ版のCLIチャットでは、同じ規則で複数の画像ファイル名を変更する依頼を、Meldexの一括改名機能で処理できます。たとえば、対象フォルダを選び、次のように依頼します。\nこのフォルダ直下の画像ファイル名から、先頭の日時と区切りをすべて削除してください。\nCLIはファイルを1件ずつ変更せず、Meldexへ一括操作を1回依頼します。実行前に変更後の名前を全件確認し、既存ファイルは上書きしません。同名になる場合は変更前に停止するか、依頼内容に応じて (2)、(3) の連番を付けます。すでに日時が無い名前は変更しないため、途中で停止した後も同じ依頼を再実行できます。\n成功時の返答には操作IDが含まれます。同じチャットで「今の一括改名を元に戻して」「もう一度やり直して」と依頼すると、その操作IDを使って一括Undo／Redoします。Undo／Redoの前にも、現在の名前、同名衝突、編集ロックを再確認します。\n対象は既定では選択フォルダ直下の一般的な画像形式です。サブフォルダまで含めたい場合は、その旨を明記してください。この機能はPC内のファイルを扱うためデスクトップ版専用です。Cloud PWA版だけを開いている端末から、端末内ファイルを直接変更することはできません。",
-      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_7"
-    },
-    {
       "id": "manual-chunk-15aa0e41e2e4b647",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
-      "heading": "モデルを選ぶ",
+      "heading": "大量の画像ファイル名をまとめて変更する",
       "anchor": "_8",
-      "text": "チャット下部でCodex CLI / Claude Code / Antigravity CLIのいずれかを選ぶと、モデル欄の一覧から候補を選べます。\nプロバイダ\n主な候補\nClaude Code\nCLI既定（推奨）/ Opus（最新版）/ Sonnet（最新版）/ Haiku（最新版）/ Fable（最新版）\nCodex CLI\nCLI既定（推奨）/ GPT-6.2 Sol / GPT-6.2 Astra / GPT-6.1 Terra / GPT-6.1 Sol / GPT-6 Astra / GPT-6 Sol / GPT-6 Luna / GPT-5.6 Sol / GPT-5.6 Terra / GPT-5.6 Luna\nAntigravity CLI\nCLI既定（推奨）/ Gemini 4 Neon / Gemini 4 Carbon / Gemini 4 Argon（終了予定）/ Gemini 4 Hydrogen / Orchestrator (Neon・Carbon・Argon) / Gemini 3.8 Flash（終了予定）/ Claude Opus 5.5 / Claude Sonnet 5.5 / GPT-OSS 120B\n表は2026年11月24日時点の例です。一覧は各CLIから自動で読み取るため、CLI側でモデルが増えると、Meldexを更新しなくても候補に現れます（読み取れない時は上の一覧を使います）。設定の 状態を更新 を押すと、その場で読み直します。一覧から無くなったモデルを選んでいた場合は、同じ系統の後継（無ければCLI既定）へ自動で切り替え、一度だけお知らせします。\n一覧の一番上にある CLI既定（推奨） を選ぶと、Meldexは特定のモデルを指定せず、CLI自身が選ぶ既定モデルで動作します。\n迷ったときや、CLI側が新しいモデルへ切り替わったことをそのまま使いたいときは、CLI既定を選んでおくのがおすすめです。\n設定ダイアログの 設定 → AI → CLI でも、プロバイダごとに使うモデルを選べます。ここで選んだ値は、チャット側のモデル一覧にも反映され、初回はその値が自動的に選ばれた状態になります。「CLI既定（推奨）」のままにすると、CLI側の既定モデルが使われます。",
+      "text": "デスクトップ版のCLIチャットでは、同じ規則で複数の画像ファイル名を変更する依頼を、Meldexの一括改名機能で処理できます。たとえば、対象フォルダを選び、次のように依頼します。\nこのフォルダ直下の画像ファイル名から、先頭の日時と区切りをすべて削除してください。\nCLIはファイルを1件ずつ変更せず、Meldexへ一括操作を1回依頼します。実行前に変更後の名前を全件確認し、既存ファイルは上書きしません。同名になる場合は変更前に停止するか、依頼内容に応じて (2)、(3) の連番を付けます。すでに日時が無い名前は変更しないため、途中で停止した後も同じ依頼を再実行できます。\n成功時の返答には操作IDが含まれます。同じチャットで「今の一括改名を元に戻して」「もう一度やり直して」と依頼すると、その操作IDを使って一括Undo／Redoします。Undo／Redoの前にも、現在の名前、同名衝突、編集ロックを再確認します。\n対象は既定では選択フォルダ直下の一般的な画像形式です。サブフォルダまで含めたい場合は、その旨を明記してください。この機能はPC内のファイルを扱うためデスクトップ版専用です。Cloud PWA版だけを開いている端末から、端末内ファイルを直接変更することはできません。",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_8"
     },
     {
@@ -10479,9 +10479,9 @@
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
-      "heading": "思考の深さ",
+      "heading": "モデルを選ぶ",
       "anchor": "_9",
-      "text": "Claude Code・Codex CLI・Antigravity CLI は、メッセージ入力欄の下の 思考の深さ に対応しています。選択肢はモデルごとに変わり、設定はモデル別・チャットルーム別に記憶されます。深さを上げるほど、応答までの時間や利用量が増える傾向があります。既定 はCLI側の設定を使います。\n見出し横の ？ にポインターを重ねるか、キーボードでフォーカスすると調整のヒントが表示されます。クリックやタップでも確認できます。\nClaude Codeを選んでいる間だけ、最上位の選択肢として Ultracode が追加で表示されます。Claude Code 2.1.203以降へ正式な --effort ultracode として渡されます。\nCodex CLI の対応モデルでは Ultra も選べます。Antigravity CLI はモデルが提供する「低・中・高」などの段階だけを表示します。たとえばGemini 3.1 Proは「低・高」、GPT-OSS 120Bは「中」です。Antigravityで特定モデルを選んだ場合の 既定 はMeldexの既定値「高」（GPT-OSS 120Bは「中」）を使います。",
+      "text": "チャット下部でCodex CLI / Claude Code / Antigravity CLIのいずれかを選ぶと、モデル欄の一覧から候補を選べます。\nプロバイダ\n主な候補\nClaude Code\nCLI既定（推奨）/ Opus（最新版）/ Sonnet（最新版）/ Haiku（最新版）/ Fable（最新版）\nCodex CLI\nCLI既定（推奨）/ GPT-6.2 Sol / GPT-6.2 Astra / GPT-6.1 Terra / GPT-6.1 Sol / GPT-6 Astra / GPT-6 Sol / GPT-6 Luna / GPT-5.6 Sol / GPT-5.6 Terra / GPT-5.6 Luna\nAntigravity CLI\nCLI既定（推奨）/ Gemini 4 Neon / Gemini 4 Carbon / Gemini 4 Argon（終了予定）/ Gemini 4 Hydrogen / Orchestrator (Neon・Carbon・Argon) / Gemini 3.8 Flash（終了予定）/ Claude Opus 5.5 / Claude Sonnet 5.5 / GPT-OSS 120B\n表は2026年11月24日時点の例です。一覧は各CLIから自動で読み取るため、CLI側でモデルが増えると、Meldexを更新しなくても候補に現れます（読み取れない時は上の一覧を使います）。設定の 状態を更新 を押すと、その場で読み直します。一覧から無くなったモデルを選んでいた場合は、同じ系統の後継（無ければCLI既定）へ自動で切り替え、一度だけお知らせします。\n一覧の一番上にある CLI既定（推奨） を選ぶと、Meldexは特定のモデルを指定せず、CLI自身が選ぶ既定モデルで動作します。\n迷ったときや、CLI側が新しいモデルへ切り替わったことをそのまま使いたいときは、CLI既定を選んでおくのがおすすめです。\n設定ダイアログの 設定 → AI → CLI でも、プロバイダごとに使うモデルを選べます。ここで選んだ値は、チャット側のモデル一覧にも反映され、初回はその値が自動的に選ばれた状態になります。「CLI既定（推奨）」のままにすると、CLI側の既定モデルが使われます。",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_9"
     },
     {
@@ -10489,9 +10489,9 @@
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
-      "heading": "応答速度",
+      "heading": "思考の深さ",
       "anchor": "_10",
-      "text": "Codex CLI では 既定・標準・高速、GPT-6 AstraとGPT-6.1 Solでは 超高速 も選べます。Claude Code では高速モードに対応するOpusモデルを選んだ時に、既定・標準・高速 が表示されます。対応しないモデルへ切り替えた時に、別のモデルへ自動変更して高速化することはありません。\n高速・超高速は、契約によって利用枠の消費や料金が増えます。利用可否はCLI・モデル・契約・組織設定によって異なります。既定 はCLI側へ任せ、標準 は今回の実行だけ高速モードを無効にします。MeldexからCodexやClaude Codeの個人設定ファイルは変更しません。",
+      "text": "Claude Code・Codex CLI・Antigravity CLI は、メッセージ入力欄の下の 思考の深さ に対応しています。選択肢はモデルごとに変わり、設定はモデル別・チャットルーム別に記憶されます。深さを上げるほど、応答までの時間や利用量が増える傾向があります。既定 はCLI側の設定を使います。\n見出し横の ？ にポインターを重ねるか、キーボードでフォーカスすると調整のヒントが表示されます。クリックやタップでも確認できます。\nClaude Codeを選んでいる間だけ、最上位の選択肢として Ultracode が追加で表示されます。Claude Code 2.1.203以降へ正式な --effort ultracode として渡されます。\nCodex CLI の対応モデルでは Ultra も選べます。Antigravity CLI はモデルが提供する「低・中・高」などの段階だけを表示します。たとえばGemini 3.1 Proは「低・高」、GPT-OSS 120Bは「中」です。Antigravityで特定モデルを選んだ場合の 既定 はMeldexの既定値「高」（GPT-OSS 120Bは「中」）を使います。",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_10"
     },
     {
@@ -10499,13 +10499,23 @@
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
-      "heading": "モデル・思考の深さの制限事項",
+      "heading": "応答速度",
       "anchor": "_11",
-      "text": "モデル一覧はこのバージョン時点の代表的な候補です。 各CLIのモデルは今後も世代交代します。一覧に無いモデルを使いたくなった場合は、Meldexの更新をお待ちください。\n指定したモデル名が古くなってCLI側で使えなくなると、送信がエラーになります。その場合はモデルを CLI既定（推奨） に戻してください。\n応答速度の選択肢は対応するCLI・モデルでだけ表示します。 Antigravity CLIなどで応答速度の欄がない場合は、モデルと 思考の深さ で調整してください。\nUltracode は Claude Code を選択中だけ表示されます。 実際の処理内容、応答時間、利用枠はClaude Code側の仕様と契約に従います。\nCodex CLI で「最大」を選んだ場合は、Codexが対応する最高段階として実行されます（Claude Codeの「最大」と完全に同じ段階ではありません）。\nAntigravity CLI の思考の深さは3段階です。 「最高」以上を選んでも「高」として実行されます。\nモデルと思考の深さは会話の途中でも変更でき、変更後の送信から反映されます。",
+      "text": "Codex CLI では 既定・標準・高速、GPT-6 AstraとGPT-6.1 Solでは 超高速 も選べます。Claude Code では高速モードに対応するOpusモデルを選んだ時に、既定・標準・高速 が表示されます。対応しないモデルへ切り替えた時に、別のモデルへ自動変更して高速化することはありません。\n高速・超高速は、契約によって利用枠の消費や料金が増えます。利用可否はCLI・モデル・契約・組織設定によって異なります。既定 はCLI側へ任せ、標準 は今回の実行だけ高速モードを無効にします。MeldexからCodexやClaude Codeの個人設定ファイルは変更しません。",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_11"
     },
     {
-      "id": "manual-chunk-775e4ad31a1a5015",
+      "id": "manual-chunk-17f736c6f00e4f99",
+      "path": "03_設定と連携/CLIチャット連携.md",
+      "title": "CLIチャット連携",
+      "category": "チャット・AI",
+      "heading": "モデル・思考の深さの制限事項",
+      "anchor": "_12",
+      "text": "モデル一覧はこのバージョン時点の代表的な候補です。 各CLIのモデルは今後も世代交代します。一覧に無いモデルを使いたくなった場合は、Meldexの更新をお待ちください。\n指定したモデル名が古くなってCLI側で使えなくなると、送信がエラーになります。その場合はモデルを CLI既定（推奨） に戻してください。\n応答速度の選択肢は対応するCLI・モデルでだけ表示します。 Antigravity CLIなどで応答速度の欄がない場合は、モデルと 思考の深さ で調整してください。\nUltracode は Claude Code を選択中だけ表示されます。 実際の処理内容、応答時間、利用枠はClaude Code側の仕様と契約に従います。\nCodex CLI で「最大」を選んだ場合は、Codexが対応する最高段階として実行されます（Claude Codeの「最大」と完全に同じ段階ではありません）。\nAntigravity CLI の思考の深さは3段階です。 「最高」以上を選んでも「高」として実行されます。\nモデルと思考の深さは会話の途中でも変更でき、変更後の送信から反映されます。",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_12"
+    },
+    {
+      "id": "manual-chunk-1ede8dd800c380c0",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
@@ -10515,7 +10525,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=cli_2"
     },
     {
-      "id": "manual-chunk-f41862ebe79b5410",
+      "id": "manual-chunk-345076d826745496",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
@@ -10525,7 +10535,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=cli_3"
     },
     {
-      "id": "manual-chunk-c1118adcdf3bfe74",
+      "id": "manual-chunk-111faa18c9e42503",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
@@ -10535,7 +10545,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=meldex"
     },
     {
-      "id": "manual-chunk-f615624763212eba",
+      "id": "manual-chunk-68258266beb78c54",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
@@ -10545,27 +10555,27 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=api"
     },
     {
-      "id": "manual-chunk-9f7729484d9bdb41",
-      "path": "03_設定と連携/CLIチャット連携.md",
-      "title": "CLIチャット連携",
-      "category": "チャット・AI",
-      "heading": "送信される情報",
-      "anchor": "_12",
-      "text": "CLIチャットでも、AIが返答するためにチャット本文やMeldex内の情報をCLI側へ渡すことがあります。\nCLI側が外部サービスへ送信する範囲は、選んだCLIとログイン先の規約・設定に従います。\n送られる可能性があるもの:\nチャット入力欄に書いた文章\n直近の会話履歴\n古い会話の要約や抜粋\n現在開いているファイル名や内容\n参照コンテキストとして渡したノート、シート、ナレッジ\nCLIがMeldex MCP/APIで読み取った内容\nCLIは送信のたびにPC上で起動されます。\nCLIの会話を継続 が使えるCLIでは、同じチャット内のCLI会話IDも一緒に使います。\nそれ以外のCLIでも、Meldexは現在の依頼を理解するための直近履歴を一緒に渡します。\n長くなった古い履歴や過去の長い出力は、そのまま丸ごとではなく、要約や抜粋として小さくしてから渡します。\n機密情報を扱う場合は、送信前に内容を確認してください。",
-      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_12"
-    },
-    {
       "id": "manual-chunk-183cf82116911df7",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
-      "heading": "よくあるトラブル",
+      "heading": "送信される情報",
       "anchor": "_13",
-      "text": "",
+      "text": "CLIチャットでも、AIが返答するためにチャット本文やMeldex内の情報をCLI側へ渡すことがあります。\nCLI側が外部サービスへ送信する範囲は、選んだCLIとログイン先の規約・設定に従います。\n送られる可能性があるもの:\nチャット入力欄に書いた文章\n直近の会話履歴\n古い会話の要約や抜粋\n現在開いているファイル名や内容\n参照コンテキストとして渡したノート、シート、ナレッジ\nCLIがMeldex MCP/APIで読み取った内容\nCLIは送信のたびにPC上で起動されます。\nCLIの会話を継続 が使えるCLIでは、同じチャット内のCLI会話IDも一緒に使います。\nそれ以外のCLIでも、Meldexは現在の依頼を理解するための直近履歴を一緒に渡します。\n長くなった古い履歴や過去の長い出力は、そのまま丸ごとではなく、要約や抜粋として小さくしてから渡します。\n機密情報を扱う場合は、送信前に内容を確認してください。",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_13"
     },
     {
-      "id": "manual-chunk-0b076ac61285b26e",
+      "id": "manual-chunk-ae97cb21c71718c0",
+      "path": "03_設定と連携/CLIチャット連携.md",
+      "title": "CLIチャット連携",
+      "category": "チャット・AI",
+      "heading": "よくあるトラブル",
+      "anchor": "_14",
+      "text": "",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_14"
+    },
+    {
+      "id": "manual-chunk-1c24d94750b67a26",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
@@ -10575,7 +10585,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=oauth-access-token-has-expired"
     },
     {
-      "id": "manual-chunk-374bdb420ce6f157",
+      "id": "manual-chunk-900252cee0ec8a24",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
@@ -10585,7 +10595,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=codex-claude-agy"
     },
     {
-      "id": "manual-chunk-a4b1764e08f2aefe",
+      "id": "manual-chunk-fa5b2d4a92df16e1",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
@@ -10595,7 +10605,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=powershellmeldex"
     },
     {
-      "id": "manual-chunk-e73c13d569c71ca0",
+      "id": "manual-chunk-64e0ae0eb7e25cc3",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
@@ -10605,7 +10615,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=antigravity-cli_1"
     },
     {
-      "id": "manual-chunk-ac1c12ac556b6c57",
+      "id": "manual-chunk-b5214d38dcb8a242",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
@@ -10615,27 +10625,27 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=antigravity-cli-agy"
     },
     {
-      "id": "manual-chunk-f7eab412cbe7536d",
-      "path": "03_設定と連携/CLIチャット連携.md",
-      "title": "CLIチャット連携",
-      "category": "チャット・AI",
-      "heading": "長い会話でも送れる？",
-      "anchor": "_14",
-      "text": "送れます。Antigravity CLI 1.2以降では依頼文を公式の stream-json 形式で標準入力へ渡すため、\nWindowsのコマンドライン長上限や一時ファイルを使わず、内容を省略せずに送信します。",
-      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_14"
-    },
-    {
       "id": "manual-chunk-f4b08193e3d29e45",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
-      "heading": "フォルダを信頼するか聞かれる",
+      "heading": "長い会話でも送れる？",
       "anchor": "_15",
-      "text": "CLIが、そのフォルダ内の設定を読んでよいか確認しています。\n自分の作業フォルダなら Trust folder を選びます。\n知らないフォルダ、共有元が不明なフォルダでは信頼しないでください。",
+      "text": "送れます。Antigravity CLI 1.2以降では依頼文を公式の stream-json 形式で標準入力へ渡すため、\nWindowsのコマンドライン長上限や一時ファイルを使わず、内容を省略せずに送信します。",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_15"
     },
     {
-      "id": "manual-chunk-deca4a299df56298",
+      "id": "manual-chunk-d4615d5b03284985",
+      "path": "03_設定と連携/CLIチャット連携.md",
+      "title": "CLIチャット連携",
+      "category": "チャット・AI",
+      "heading": "フォルダを信頼するか聞かれる",
+      "anchor": "_16",
+      "text": "CLIが、そのフォルダ内の設定を読んでよいか確認しています。\n自分の作業フォルダなら Trust folder を選びます。\n知らないフォルダ、共有元が不明なフォルダでは信頼しないでください。",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_16"
+    },
+    {
+      "id": "manual-chunk-66a826464576d62c",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
@@ -10645,24 +10655,24 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=codex-cli_1"
     },
     {
-      "id": "manual-chunk-0ee3108d511c4121",
-      "path": "03_設定と連携/CLIチャット連携.md",
-      "title": "CLIチャット連携",
-      "category": "チャット・AI",
-      "heading": "関連ページ",
-      "anchor": "_16",
-      "text": "チャットLLM ツールガイド\nCLI MCP連携\nAIキーとLLM設定\nAI使用量と予算管理\nLLMプライバシーガイド",
-      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_16"
-    },
-    {
       "id": "manual-chunk-0b8d242cf583b3b8",
       "path": "03_設定と連携/CLIチャット連携.md",
       "title": "CLIチャット連携",
       "category": "チャット・AI",
-      "heading": "送信直後の待ち時間",
+      "heading": "関連ページ",
       "anchor": "_17",
-      "text": "送信直後は参照資料の準備、CLIへの接続、応答の処理を区別して表示します。参照資料の準備中も他のファイル操作を妨げないようにし、CLIの版確認は同じ実行ファイルなら短時間再利用します。各送信でCLIのプロセスは起動するため、外部サービスの接続や応答にかかる時間は利用環境によって異なります。\n資料の準備が45秒以内に完了しない場合は、CLIを開始せずに停止した準備工程を表示します。表示された工程と診断情報を確認してください。送信中に資料全体の索引を作り直すことはありません。統合索引の自動参照は短時間・件数・容量の上限内で行い、部分検索であることをAIへ伝えます。自動取得できなかった資料を参照済みとして扱わせず、必要に応じて専用の読取・検索を使います。ユーザーのルールと固定ナレッジの注入は維持します。\nCLIが120秒以内に応答を開始しない場合は停止します。思考や操作の開始を確認した後は、設定した実行時間に従います。通信が途切れた場合は操作結果が未確認なので、対象の保存状態を確認してから再送してください。自動で同じ依頼を繰り返したり、課金APIへ切り替えたりしません。\nCodexの「会話を継続」をOFFにしても、質問の処理開始を表示します。処理開始後は初期化待ちへ表示を戻しません。処理開始の通知と、本文が届き始める時刻は別です。CLIが思考の通知を返さない場合、Meldexから内部の思考開始時刻を確定することはできません。\n診断ログには、資料準備・プロセス起動・処理開始・最初の本文までの所要時間を記録します。受信した会話の発言数・文字数と、実際にCLIへ渡した文字数・バイト数も区別します。長い履歴は既存の要約・抜粋の上限に従い、確認済みの継続会話では今回の依頼と変更された文脈を渡します。全履歴を毎回そのまま送ったという意味ではありません。質問本文、参照先のパスや内容、認証情報はこの計測記録へ含めません。",
+      "text": "チャットLLM ツールガイド\nCLI MCP連携\nAIキーとLLM設定\nAI使用量と予算管理\nLLMプライバシーガイド",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_17"
+    },
+    {
+      "id": "manual-chunk-045c702d2cb04912",
+      "path": "03_設定と連携/CLIチャット連携.md",
+      "title": "CLIチャット連携",
+      "category": "チャット・AI",
+      "heading": "送信直後の待ち時間",
+      "anchor": "_18",
+      "text": "送信直後は参照資料の準備、CLIへの接続、応答の処理を区別して表示します。参照資料の準備中も他のファイル操作を妨げないようにし、CLIの版確認は同じ実行ファイルなら短時間再利用します。各送信でCLIのプロセスは起動するため、外部サービスの接続や応答にかかる時間は利用環境によって異なります。\n資料の準備が45秒以内に完了しない場合は、CLIを開始せずに停止した準備工程を表示します。表示された工程と診断情報を確認してください。送信中に資料全体の索引を作り直すことはありません。統合索引の自動参照は短時間・件数・容量の上限内で行い、部分検索であることをAIへ伝えます。自動取得できなかった資料を参照済みとして扱わせず、必要に応じて専用の読取・検索を使います。ユーザーのルールと固定ナレッジの注入は維持します。\nCLIが120秒以内に応答を開始しない場合は停止します。思考や操作の開始を確認した後は、設定した実行時間に従います。通信が途切れた場合は操作結果が未確認なので、対象の保存状態を確認してから再送してください。自動で同じ依頼を繰り返したり、課金APIへ切り替えたりしません。\nCodexの「会話を継続」をOFFにしても、質問の処理開始を表示します。処理開始後は初期化待ちへ表示を戻しません。処理開始の通知と、本文が届き始める時刻は別です。CLIが思考の通知を返さない場合、Meldexから内部の思考開始時刻を確定することはできません。\n診断ログには、資料準備・プロセス起動・処理開始・最初の本文までの所要時間を記録します。受信した会話の発言数・文字数と、実際にCLIへ渡した文字数・バイト数も区別します。長い履歴は既存の要約・抜粋の上限に従い、確認済みの継続会話では今回の依頼と変更された文脈を渡します。全履歴を毎回そのまま送ったという意味ではありません。質問本文、参照先のパスや内容、認証情報はこの計測記録へ含めません。",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=03_%E8%A8%AD%E5%AE%9A%E3%81%A8%E9%80%A3%E6%90%BA/CLI%E3%83%81%E3%83%A3%E3%83%83%E3%83%88%E9%80%A3%E6%90%BA.md&section=_18"
     },
     {
       "id": "manual-chunk-08889844c7617a3c",

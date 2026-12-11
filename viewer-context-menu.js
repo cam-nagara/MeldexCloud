@@ -120,6 +120,26 @@
     { value: 'right', label: '右へ', icon: 'arrowRight' },
   ];
 
+  function backgroundMenu() {
+    const scene = Scene();
+    const current = scene.getBackground();
+    const choices = [
+      ['theme', 'テーマに合わせる'], ['black', '黒'], ['white', '白'], ['checker', '透明（市松模様）'],
+    ];
+    return { label: '背景色', icon: 'palette', items: [
+      ...choices.map(([value, label]) => {
+        const text = (current === value ? '● ' : '') + label;
+        return { label: text, ariaLabel: label, action: () => scene.setBackground(value) };
+      }),
+      { label: `${current.startsWith('#') ? '● ' : ''}任意の色…`,
+        action: () => {
+        openColorPalette(mainMenuButton, current.startsWith('#') ? current : '#808080', color => {
+          scene.setBackground(parseColorToHexAlpha(color).hex);
+        }, { allowTransparent: false });
+      } },
+    ] };
+  }
+
   function items(target, { main = false } = {}) {
     const scene = Scene();
     const playbackActive = scene.isPlaybackActive?.() ?? scene.isPlaying();
@@ -170,6 +190,7 @@
       { type: 'slider', label: 'フェード', min: 0, max: 2000, step: 100, value: scene.getFadeMs(),
         format: value => `${(parseFloat(value) / 1000).toFixed(1)}s`, onChange: value => scene.setFadeMs(value) },
       sep(),
+      backgroundMenu(),
       { label: 'エフェクト', icon: 'sparkles', items: [
         { label: `背景ブラー ${scene.isBgBlur() ? 'ON' : 'OFF'}`, icon: 'blend', action: () => scene.toggleBg() },
         { label: `HUD ${scene.isHudVisible() ? 'ON' : 'OFF'}`, icon: 'panelTop', shortcutId: 'viewer.toggleHud', action: () => scene.toggleHud() },
@@ -231,7 +252,7 @@
       if (files[closeIndex - 1]?.type === 'separator') files.splice(closeIndex - 1, 1);
       files.push(sep(), closeItem);
     }
-    return normalizeSeparators(files);
+    return normalizeSeparators([backgroundMenu(), sep(), ...files]);
   }
 
   async function openMenuAt(clientX, clientY, target) {

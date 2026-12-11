@@ -148,10 +148,10 @@ const GBSubPanel = (() => {
       entry.external = true;
     }
     // 比較（compare）は合成パス、エントリ（entity）はSQLite上の論理.mdパスを取り得る。
-    // フォームは自身の読込で存在・権限・内容を確認し、失敗時は再読込を表示する。
+    // フォームとフォルダは自身の読込で存在・権限を確認し、失敗時にエラーを表示する。
     // 各レンダラーの確認より前に、同じ実在確認の通信を直列で増やさない。
     if (!entry.external && entry.path && entry.type !== 'unsupported' && entry.type !== 'compare' && entry.type !== 'entity'
-        && entry.type !== 'form-app'
+        && entry.type !== 'form-app' && entry.type !== 'folder'
         && typeof GBLinkRouter !== 'undefined' && typeof GBLinkRouter.checkAvailability === 'function') {
       entry.availability = await GBLinkRouter.checkAvailability(entry.path);
     }
@@ -654,6 +654,7 @@ const GBSubPanel = (() => {
     if (!root) return;
     delete root._folderKeepAlive;
     if (typeof _folderReleaseSurface === 'function') _folderReleaseSurface(root);
+    root.remove();
   }
   function _keepFolderSurface(root) {
     // 描画先が今表示しているフォルダ（中でサブフォルダへ移っていれば移った先）
@@ -667,6 +668,11 @@ const GBSubPanel = (() => {
         && _folderRenderContainerOverride === root) _folderBindSurface(null);
     const index = _keptFolderSurfaces.findIndex(kept => kept.path === path);
     if (index >= 0) _releaseKeptFolderRoot(_keptFolderSurfaces.splice(index, 1)[0].root);
+    const storage = document.getElementById('legacy-views');
+    if (storage) {
+      root.hidden = true;
+      GBPaneKeepAlive.move(storage, root);
+    }
     _keptFolderSurfaces.push({ path, root, toolbar });
     while (_keptFolderSurfaces.length > KEPT_FOLDER_SURFACE_LIMIT) _releaseKeptFolderRoot(_keptFolderSurfaces.shift().root);
     return true;
@@ -685,7 +691,8 @@ const GBSubPanel = (() => {
       // 保っていた描画先を戻し、描き終えた一覧をそのまま使う（取り直さない。外部変更は表示中フォルダの監視が反映）
       delete kept.root._folderKeepAlive;
       if (kept.toolbar) _contentEl.appendChild(kept.toolbar);
-      _contentEl.appendChild(kept.root);
+      kept.root.hidden = false;
+      GBPaneKeepAlive.move(_contentEl, kept.root);
       openFolder(entry.label || _basename(entry.path), entry.path, {
         containerEl: kept.root, reuseRendered: true,
         skipShowView: true, skipGlobalUi: true, skipNavPush: true, skipSaveLastView: true, skipHighlight: true, silent: true,

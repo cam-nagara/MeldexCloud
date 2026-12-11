@@ -25,9 +25,9 @@
   });
   const PREBUILT_SPLIT_BUNDLES = {
     'meldex-core.js': { file: 'meldex-core.bundle.js', hash: '1626844c81e8', parts: { 'meldex-core.bundle.part01.js': '8be53b9bbccb', 'meldex-core.bundle.part02.js': 'ffa2b365b923', 'meldex-core.bundle.part03.js': 'b3885fe14bdb', 'meldex-core.bundle.part04.js': '9a6f571d96f3', 'meldex-core.bundle.part05.js': '78f5771c4ca6', 'meldex-core.bundle.part06.js': '43639f649e1f' } },
-    'gb-app.js': { file: 'gb-app.bundle.js', hash: 'fb97334c9da5', parts: { 'gb-app.bundle.part01.js': '142d54d14fb0', 'gb-app.bundle.part02.js': '8184e9a40749', 'gb-app.bundle.part03.js': '8cf005a1b5a1', 'gb-app.bundle.part04.js': 'c5afd680de88', 'gb-app.bundle.part05.js': 'bc0f7dff6646', 'gb-app.bundle.part06.js': 'dfe91436f95a', 'gb-app.bundle.part07.js': '2d862e93198c', 'gb-app.bundle.part08.js': '0f5ad3cffe08' } },
-    'gb-theme-manager.js': { file: 'gb-theme-manager.bundle.js', hash: 'ebadf2519d88', parts: { 'gb-theme-manager.bundle.part01.js': '7035c2a02c41', 'gb-theme-manager.bundle.part02.js': '3357f0e96dcc', 'gb-theme-manager.bundle.part03.js': '3f074afe6e2e', 'gb-theme-manager.bundle.part04.js': '646163c64cbb' } },
-    'gb-outliner.js': { file: 'gb-outliner.bundle.js', hash: 'e1371a878d77', parts: { 'gb-outliner.bundle.part01.js': '7b79a780e2e3', 'gb-outliner.bundle.part02.js': '6a071839e7d2', 'gb-outliner.bundle.part03.js': 'efbebb2b34e2', 'gb-outliner.bundle.part04.js': '3004a0522c1f', 'gb-outliner.bundle.part05.js': 'ac5ad87e0953', 'gb-outliner.bundle.part06.js': '891692d376b7', 'gb-outliner.bundle.part07.js': '375629fdfbc6', 'gb-outliner.bundle.part08.js': 'ecc514763257', 'gb-outliner.bundle.part09.js': '5fde8df1d7f7', 'gb-outliner.bundle.part10.js': '651ecaf3247f' } },
+    'gb-app.js': { file: 'gb-app.bundle.js', hash: 'fd99ef77aab2', parts: { 'gb-app.bundle.part01.js': '142d54d14fb0', 'gb-app.bundle.part02.js': '8184e9a40749', 'gb-app.bundle.part03.js': '8cf005a1b5a1', 'gb-app.bundle.part04.js': 'c5afd680de88', 'gb-app.bundle.part05.js': 'c58466d9226e', 'gb-app.bundle.part06.js': 'd5fab3c09350', 'gb-app.bundle.part07.js': '5204ff6c2c7f', 'gb-app.bundle.part08.js': 'dcc768354229' } },
+    'gb-theme-manager.js': { file: 'gb-theme-manager.bundle.js', hash: 'b2e630b96847', parts: { 'gb-theme-manager.bundle.part01.js': '7035c2a02c41', 'gb-theme-manager.bundle.part02.js': '3357f0e96dcc', 'gb-theme-manager.bundle.part03.js': '3f074afe6e2e', 'gb-theme-manager.bundle.part04.js': '7532c7da3e40' } },
+    'gb-outliner.js': { file: 'gb-outliner.bundle.js', hash: '084705d74388', parts: { 'gb-outliner.bundle.part01.js': '57f180c97444', 'gb-outliner.bundle.part02.js': '6a071839e7d2', 'gb-outliner.bundle.part03.js': 'efbebb2b34e2', 'gb-outliner.bundle.part04.js': '3004a0522c1f', 'gb-outliner.bundle.part05.js': 'ac5ad87e0953', 'gb-outliner.bundle.part06.js': '891692d376b7', 'gb-outliner.bundle.part07.js': '375629fdfbc6', 'gb-outliner.bundle.part08.js': 'ecc514763257', 'gb-outliner.bundle.part09.js': '5fde8df1d7f7', 'gb-outliner.bundle.part10.js': '651ecaf3247f' } },
     'gb-data-access-dropbox-fileops.js': { file: 'gb-data-access-dropbox-fileops.bundle.js', hash: 'e2f3c4e543f6', parts: { 'gb-data-access-dropbox-fileops.bundle.part01.js': 'c34e1189c7d6', 'gb-data-access-dropbox-fileops.bundle.part02.js': '5d1f8b835f36', 'gb-data-access-dropbox-fileops.bundle.part03.js': '840d509eca63', 'gb-data-access-dropbox-fileops.bundle.part04.js': 'e5448bfd12a5', 'gb-data-access-dropbox-fileops.bundle.part05.js': '1b69c8ee0d5a', 'gb-data-access-dropbox-fileops.bundle.part06.js': '92fa484a08f8', 'gb-data-access-dropbox-fileops.bundle.part07.js': '0e336ac22a4b', 'gb-data-access-dropbox-fileops.bundle.part08.js': 'e0d70c6e4ca0', 'gb-data-access-dropbox-fileops.bundle.part09.js': '6b7550f9baf3', 'gb-data-access-dropbox-fileops.bundle.part10.js': 'd58c948e8932', 'gb-data-access-dropbox-fileops.bundle.part11.js': '8f7c7f681dc1', 'gb-data-access-dropbox-fileops.bundle.part12.js': '7b4c8c30f28b', 'gb-data-access-dropbox-fileops.bundle.part13.js': 'edcb501d9729' } },
     'gb-cloud-mobile-editbar.js': { file: 'gb-cloud-mobile-editbar.bundle.js', hash: 'cdc9482f47ea', parts: { 'gb-cloud-mobile-editbar.bundle.part01.js': '72fccde3f468', 'gb-cloud-mobile-editbar.bundle.part02.js': 'a3df6054dfba', 'gb-cloud-mobile-editbar.bundle.part03.js': 'cc936b3e154c' } },
   };
@@ -3824,6 +3824,38 @@
     try { localStorage.removeItem(THEME_COLOR_SET_KEY); } catch {}
   }
 
+  // 色設定の写し（editor-theme）は、保存した時点の画面の全キーをまるごと持つ。テーマを明示的に
+  // 選んでいる時にそれを起動時に上から当てると、その後に変わったテーマの既定色を古い写しが隠し、
+  // 「起動直後だけ色が違い、テーマを当て直すと直る」状態になる（2026-12-09 利用者報告:
+  // 組み込みダークが起動直後だけ別の灰色・選択色で表示される）。組み込みテーマの色は写しへ
+  // 保存できず、変更はカスタムテーマに保存される設計なので、テーマを選んでいる時の色は
+  // テーマ側が正。写しから使ってよいのは、テーマが持たない色以外の値（太字・書体・寸法）だけ。
+  // テーマを選ばずに色設定だけを適用した旧来の状態（テーマ名の保存なし）は従来どおり全部使う。
+  function _isStoredColorValue(value) {
+    const text = String(value == null ? '' : value).trim();
+    if (!text) return false;
+    try { return typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('color', text); }
+    catch { return false; }
+  }
+
+  function filterStoredStyleOverrides(saved) {
+    const source = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+    let explicitTheme = '';
+    try { explicitTheme = localStorage.getItem(DEFAULT_THEME_KEY) || localStorage.getItem('editor-theme-name') || ''; } catch {}
+    if (!explicitTheme) return { values: { ...source }, dropped: [] };
+    const themeVars = withDerivedUiStyleVars(getThemeById(getDefaultThemeId())?.ui?.cssVars || {});
+    const values = {};
+    const dropped = [];
+    Object.entries(source).forEach(([key, value]) => {
+      if (key.startsWith('--') && (Object.prototype.hasOwnProperty.call(themeVars, key) || _isStoredColorValue(value))) {
+        dropped.push(key);
+        return;
+      }
+      values[key] = value;
+    });
+    return { values, dropped };
+  }
+
   const api = {
     DEFAULT_THEME_KEY,
     CUSTOM_THEMES_KEY,
@@ -3907,6 +3939,7 @@
     // 持ち出し・同期のたびに対象キーの取りこぼしが起きる。
     THEME_SETTINGS_KEYS: THEME_SETTINGS_HISTORY_KEYS,
     refreshThemeSettingsAfterExternalChange: _refreshThemeSettingsAfterHistory,
+    filterStoredStyleOverrides,
   };
 
   global.MeldexThemeManager = api;
@@ -4023,6 +4056,9 @@
       const value = JSON.parse(localStorage.getItem('editor-theme') || '{}');
       if (value && typeof value === 'object' && !Array.isArray(value)) saved = value;
     } catch { /* A damaged local preference must not prevent the tool opening. */ }
+    // 本体と同じく、テーマを選んでいる時は写しの色でテーマの色を上書きしない。
+    const filter = global.MeldexThemeManager?.filterStoredStyleOverrides;
+    if (typeof filter === 'function') saved = filter(saved).values;
     for (const [key, value] of Object.entries(saved)) {
       if (!/^--[a-z0-9-]+$/i.test(key) || typeof value !== 'string') continue;
       // A standalone origin may not have the main window's native OS/palette

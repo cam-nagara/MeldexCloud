@@ -90,18 +90,6 @@ const _bdPreviewSummaryCache = new Map();
 let _bdLinkOpenSeq = 0;
 let _bdLinkedSelectionSyncSeq = 0;
 
-// ボードのリンクカード計画 (2026-08-13) Phase C: 「カードを選ぶと右サイドバーに表示する」の
-// オン/オフを端末へ保存するキー。既定の開き先設定 (_BD_DEFAULT_OPEN_TARGET_KEY) と
-// 同じ localStorage の仕組みに倣う。保存が無ければオン (true) 扱い。
-const _BD_SELECT_AUTO_SUBPANEL_KEY = 'gb:board-select-open-subpanel:v1';
-// 短時間に連続で選択が変わる操作 (キーボードでの移動等) を1回にまとめ、かつクリックが
-// ドラッグへ変わる猶予を確保するための待ち時間。ドラッグは数十ms以内にクリック判定閾値
-// (4px) を超えて bdIsBoardPointerBusy() が真になるため、これより長くしておけば発火時点の
-// 再判定でドラッグ中の誤発火を防げる。
-const _BD_SELECT_AUTO_SUBPANEL_DEBOUNCE_MS = 250;
-let _bdSelectAutoSubpanelSeq = 0;
-let _bdSelectAutoSubpanelTimer = null;
-
 function _bdNormalizeOpenTarget(target) {
   const next = String(target || '').trim().toLowerCase();
   // 旧保存値は読み取り時にだけ正規化し、以後は right-sidebar を保存する。
@@ -236,105 +224,6 @@ function _bdIsCurrentLinkedSelection(path) {
 
 function bdCancelLinkedSelectionSync() {
   _bdLinkedSelectionSyncSeq += 1;
-}
-
-function _bdGetSelectAutoSubpanelEnabled() {
-  try {
-    const stored = window.localStorage?.getItem(_BD_SELECT_AUTO_SUBPANEL_KEY);
-    return stored == null ? true : stored !== '0';
-  } catch {
-    return true;
-  }
-}
-
-function _bdSetSelectAutoSubpanelEnabled(value) {
-  const next = value !== false;
-  try {
-    window.localStorage?.setItem(_BD_SELECT_AUTO_SUBPANEL_KEY, next ? '1' : '0');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-if (typeof window !== 'undefined') {
-  window.MeldexBoardSelectAutoSubpanel = Object.freeze({
-    key: _BD_SELECT_AUTO_SUBPANEL_KEY,
-    isEnabled: _bdGetSelectAutoSubpanelEnabled,
-    setEnabled: _bdSetSelectAutoSubpanelEnabled,
-  });
-}
-
-function _bdBoardPointerBusy() {
-  try {
-    return typeof window.bdIsBoardPointerBusy === 'function' && window.bdIsBoardPointerBusy();
-  } catch {
-    return false;
-  }
-}
-
-// gb-subpanel.js の GBSubPanel.open() はモバイルのサイドドロワー環境では reveal の値に
-// 関わらずドロワーを開く (フォーカスを奪う)。Phase C の自動表示はモバイルでは発火させない。
-function _bdIsMobileDrawerSurface() {
-  const drawer = typeof window !== 'undefined' ? window.MeldexCloudMobileSideDrawer : null;
-  return !!(drawer && typeof drawer.isEnabled === 'function' && drawer.isEnabled());
-}
-
-// ボードのリンクカード計画 (2026-08-13) Phase C: bdSelect() から呼ばれる。カードを1枚だけ
-// 選んだ時、右サイドバー（サブパネル）が開いていれば、その中身を選んだカードのリンク先へ
-// 自動で差し替える。「開く」ボタン (Phase B-0) と違い reveal:false で呼ぶため、閉じている
-// 右サイドバーを勝手に開くことはない (gb-subpanel.js の GBSubPanel.open 側の分担)。
-// nodeId が空 (複数選択・全解除) のときは予約の取り消しだけ行う。
-function bdRequestLinkedSelectionAutoSubpanel(nodeId) {
-  const seq = ++_bdSelectAutoSubpanelSeq;
-  if (_bdSelectAutoSubpanelTimer != null) {
-    clearTimeout(_bdSelectAutoSubpanelTimer);
-    _bdSelectAutoSubpanelTimer = null;
-  }
-  if (!nodeId) return;
-  if (!_bdGetSelectAutoSubpanelEnabled()) return;
-  if (typeof GBSubPanel === 'undefined' || typeof GBSubPanel.open !== 'function') return;
-  if (_bdIsStandaloneBoardSurface() || _bdIsMobileDrawerSurface()) return;
-  _bdSelectAutoSubpanelTimer = window.setTimeout(() => {
-    _bdSelectAutoSubpanelTimer = null;
-    _bdFireSelectAutoSubpanel(seq, nodeId);
-  }, _BD_SELECT_AUTO_SUBPANEL_DEBOUNCE_MS);
-}
-
-async function _bdFireSelectAutoSubpanel(seq, nodeId) {
-  if (seq !== _bdSelectAutoSubpanelSeq) return; // その後さらに選択が変わった
-  if (!_bdGetSelectAutoSubpanelEnabled()) return; // 待機中にオプションがオフへ変わった
-  if (typeof bd === 'undefined' || !(bd.selected instanceof Set) || bd.selected.size !== 1) return;
-  if ([...bd.selected][0] !== nodeId) return; // 複数選択・別カード選択済み
-  if (bd.editing) return; // カードの文字を編集中
-  if (_bdBoardPointerBusy()) return; // ドラッグ・リサイズ・範囲選択・パン中
-  const node = bd.nodes?.find(candidate => candidate?.id === nodeId);
-  if (!node) return;
-  // M-026: 番号を持つリンクは、番号で今の場所を確かめてから表示する。
-  const followed = typeof bdReferenceIdsBeforeFollow === 'function' ? bdReferenceIdsBeforeFollow(node) : node;
-  if (followed && typeof followed.then === 'function') {
-    await followed.catch(() => node);
-    if (seq !== _bdSelectAutoSubpanelSeq) return;
-    if (!(bd.selected instanceof Set) || bd.selected.size !== 1 || [...bd.selected][0] !== nodeId || bd.editing) return;
-  }
-  const resolved = typeof MeldexBoardInfoPanel !== 'undefined' && typeof MeldexBoardInfoPanel.resolveTarget === 'function'
-    ? MeldexBoardInfoPanel.resolveTarget(node)
-    : null;
-  if (!resolved || resolved.kind !== 'file' || !resolved.path) return; // リンクを持たないカード
-  // ボードは画面に1つの状態（bd）を共有する。リンク先のボードを選択だけでサブパネルへ自動表示すると、
-  // 操作中のボードがリンク先のボードに入れ替わり、以後の編集・保存がリンク先へ向かっていた（M-014 link で発見）。
-  // ボードのリンク先は、利用者が「開く」を選んだ時だけ開く。
-  const linkedType = String(resolved.type || node.linkType || '').toLowerCase();
-  if (linkedType === 'board' || /\.(?:mel-board|board\.md|board\.json|canvas\.json)$/i.test(String(resolved.path))) return;
-  if (typeof GBSubPanel === 'undefined' || typeof GBSubPanel.open !== 'function') return;
-  const current = typeof GBSubPanel.getCurrentTarget === 'function' ? GBSubPanel.getCurrentTarget() : null;
-  if (current && current.path === resolved.path) return; // 同じカードの再選択では再読み込みしない
-  if (typeof openLinkedPathInRightPane !== 'function') return;
-  await openLinkedPathInRightPane(resolved.path, node.text || '', {
-    linkType: resolved.type || '',
-    reveal: false,
-    selectionPreviewSeq: seq,
-  });
 }
 
 function _bdFindBoardPaneId() {
@@ -842,10 +731,8 @@ async function openLinkedPathInRightSidebar(path, label, options) {
 
 async function openLinkedPathInRightPane(path, label, options) {
   const opts = options || {};
-  if (opts.reveal !== false) bdRequestLinkedSelectionAutoSubpanel(null);
   const entry = opts.entry || await _bdResolveLinkedEntryAsync(path, label, opts.linkType);
   if (opts.selectionIsCurrent && !opts.selectionIsCurrent()) return false;
-  if (opts.selectionPreviewSeq != null && opts.selectionPreviewSeq !== _bdSelectAutoSubpanelSeq) return false;
   if (entry.urlExternal && _bdOpenExternalActionUrl(entry.path)) return true;
   if (entry.urlExternal && _bdIsExternalBrowserUrl(entry.path)) return _bdOpenExternalBrowserUrl(entry.path);
   // サブパネル内からは、別のサブパネルを開くUI（サブパネルで開く）を
@@ -877,7 +764,7 @@ async function openLinkedPathInRightPane(path, label, options) {
       path: targetPath,
       label: entry.label || label || '',
       state: { ..._bdTabStateForLinkedEntry(entry), ...(opts.state || {}) },
-    }, { reveal: opts.reveal !== false, selectionIsCurrent: opts.selectionIsCurrent,
+    }, { reveal: opts.reveal !== false, selectionIsCurrent: opts.selectionIsCurrent, firstTab: opts.firstSubpanelTab === true,
       ...(Number.isInteger(opts.subpanelIndex) ? { index: opts.subpanelIndex } : {}) });
   }
   if (typeof navOpen === 'function') {

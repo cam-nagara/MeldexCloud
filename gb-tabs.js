@@ -235,6 +235,9 @@ const GBTabs = (() => {
     }
 
     const tab = createTab(label, type, path, state);
+    if (type === 'folder' && opts.folderSurface) {
+      Object.defineProperty(tab, '_folderSurface', { value: opts.folderSurface, configurable: true });
+    }
     // 新規フォームだけ、画面の取り付け前に自身の読込を開始する。既存タブの
     // 再利用・ロック拒否は上で処理済み。Promiseや本文は保存するタブ状態へ含めない。
     if (type === 'form-app' && path && typeof FormAppComponent !== 'undefined'
@@ -300,6 +303,10 @@ const GBTabs = (() => {
     // 呼出元が flushTabBeforeRetarget を待ってから componentFlushed で渡す。
     // 確認なしで破棄できない部品（未保存あり等）が残る時は、タブを切り替えない。
     if (!_releaseComponentForRetarget(tab, patch, opts)) return false;
+    if (tab._folderSurface && Object.hasOwn(patch || {}, 'type') && patch.type !== 'folder') {
+      _folderReleaseTransferredGrid(tab._folderSurface.root);
+      delete tab._folderSurface;
+    }
 
     if (Object.prototype.hasOwnProperty.call(patch || {}, 'label')) tab.label = patch.label || '(無題)';
     if (Object.prototype.hasOwnProperty.call(patch || {}, 'type')) {
@@ -436,6 +443,9 @@ const GBTabs = (() => {
       ? GBLayout.captureLayoutSnapshot()
       : null;
     pane.tabs.splice(idx, 1);
+    if (closedTab._folderSurface && !opts.transferFolderSurface) {
+      _folderReleaseTransferredGrid(closedTab._folderSurface.root);
+    }
 
     // コンポーネントインスタンスを破棄（メモリリーク防止）
     if (typeof removeComponentInstance === 'function') {

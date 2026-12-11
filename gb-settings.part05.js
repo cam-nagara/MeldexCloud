@@ -293,7 +293,7 @@ function renderSettingsThemeIndividualEditor() {
   return `<section class="gb-section gb-section--boxed" data-settings-view="theme" data-settings-theme-individual>
     <div class="gb-section-title">個別設定 ${fieldHelp('一括設定で変更しない色・数値・表示や、状態ごとの配色を設定します。', { e2eId: 'settings-theme-individual-help' })}</div>
     <div class="gb-field-row settings-theme-individual-row">
-      <select class="gb-select" aria-label="個別設定のカテゴリ" data-settings-theme-individual-category>${groups.map(group => `<option>${esc(group)}</option>`).join('')}</select>
+      <select class="gb-select" aria-label="個別設定のカテゴリ" data-e2e-id="settings-theme-individual-category" data-settings-theme-individual-category>${groups.map(group => `<option>${esc(group)}</option>`).join('')}</select>
       <select class="gb-select" aria-label="個別設定する項目" data-e2e-id="settings-theme-individual-select" data-settings-theme-individual-select>${entries.filter(entry => entry.category === groups[0]).map(entry => `<option value="${esc(entry.id)}">${esc(entry.label)}</option>`).join('')}</select>
       <button type="button" class="gb-btn" data-e2e-id="settings-theme-individual-open" data-settings-theme-individual-open title="選んだ項目を設定">設定…</button>
     </div>

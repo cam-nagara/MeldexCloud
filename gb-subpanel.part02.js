@@ -640,26 +640,29 @@
     const mobile = _isMobileDrawerEnabled();
     if (mobile) _ensureRootInDocument();
     else _ensureRoot();
-    // 同じファイルのタブがあればそれを表示する（同じファイルを2つのタブで開かない）。
-    let tab = _tabs.find(item => _sameTarget(item.history[item.index], entry));
+    const sourceTab = opts.sourceTabId ? _activeTab() : null;
+    if (opts.sourceTabId && (sourceTab?.id !== opts.sourceTabId || _current?.type !== 'folder')) return false;
+    const targetTab = sourceTab || (opts.firstTab ? _tabs[0] : null);
+    let tab = targetTab || (opts.newTab ? null : _tabs.find(item => _sameTarget(item.history[item.index], entry)));
     const sheetPath = entry.type === 'entity' && typeof _dbPathFromEntityPath === 'function'
       ? _dbPathFromEntityPath(entry.path) : '';
     const sheetTabs = sheetPath ? _tabs.filter(item => item.history.slice(0, item.index + 1)
       .some(current => DB_VIEW_TYPES.has(current.type) && _sheetPathsRefEqual(current.path, sheetPath))) : [];
     const reuseSheetTab = !tab && sheetTabs.length === 1;
     if (reuseSheetTab) tab = sheetTabs[0];
-    // 画像・動画・PDF等をビューワーで開く時、既にビューワーのタブがあれば新しいタブを増やさず、
-    // ビューワーのタブのうち一番右のタブで表示する。新しいタブを明示した時と、タブ列の位置を指定した時
-    // （タブ列へのD&D・メインのタブの移動）は、指定どおり新しいタブにする。
-    const reuseViewerTab = !tab && opts.newTab !== true && !Number.isInteger(opts.index) && _isIsolatedViewerEntry(entry)
-      ? [..._tabs].reverse().find(item => _isIsolatedViewerEntry(item.history[item.index])) || null : null;
+    const reuseViewerTab = !tab && !opts.firstTab && !opts.newTab && !Number.isInteger(opts.index) && _isIsolatedViewerEntry(entry)
+      ? [..._tabs].reverse().find(item => _isIsolatedViewerEntry(item.history[item.index])) : null;
     if (reuseViewerTab) tab = reuseViewerTab;
-    const navigateInTab = reuseSheetTab || !!reuseViewerTab;
+    const navigateInTab = reuseSheetTab || !!reuseViewerTab
+      || (targetTab && !_sameTarget(targetTab.history[targetTab.index], entry));
+    if (tab?.id === _activeId && _sameTarget(_current, entry)
+        && !Object.keys(entry.state || {}).length && !_current.loadError
+        && !_contentEl?.querySelector('.gb-subpanel-error')) return true;
     let added = false;
     if (!tab) {
       tab = { id: _newTabId(), entry, history: [entry], index: 0 };
       const activeIndex = _tabs.findIndex(item => item.id === _activeId);
-      const at = Number.isInteger(opts.index) ? Math.max(0, Math.min(_tabs.length, opts.index)) : (activeIndex >= 0 ? activeIndex + 1 : _tabs.length);
+      const at = opts.firstTab ? 0 : Number.isInteger(opts.index) ? Math.max(0, Math.min(_tabs.length, opts.index)) : (activeIndex >= 0 ? activeIndex + 1 : _tabs.length);
       _tabs.splice(at, 0, tab);
       added = true;
     }
@@ -677,6 +680,10 @@
       }
       _activeId = tab.id;
       _useTabHistory(tab);
+      if (opts.folderSurface) {
+        if (opts.folderSurface.root === _folderMainTransferredGrid) _folderMountTransferredGrid(null);
+        _keptFolderSurfaces.push(opts.folderSurface);
+      }
       _renderTarget(tab.history[tab.index]);
       _updateNavUi();
       _renderStrip();
@@ -724,6 +731,33 @@
   }
 
   // メインパネル等へ移すため、保存を確定してからタブを取り出す（取り出したタブの対象を返す）。
+  async function moveFolderTabToMain(id, paneId, index) {
+    const tab = _tabs.find(item => item.id === id);
+    const entry = tab?.history[tab.index];
+    if (entry?.type !== 'folder' || _isMobileDrawerEnabled()) return null;
+    if (!paneId || GBLayout.isPaneLocked?.(paneId) || !GBLayout.findNode(GBLayout.root, paneId)) return false;
+    const root = tab.id === _activeId && _contentEl?.querySelector('.gb-subpanel-folder-root');
+    const kept = !root && _keptFolderSurfaces.find(item => item.path === entry.path);
+    const path = root ? _folderOnSurface(root, () => _folderPath) : kept?.path;
+    const grid = root || kept?.root;
+    if (!_folderGridHasRenderedPath(grid, path)) return null;
+    if (root) _captureCurrentEntryState();
+    if (!await closeTab(id)) return false;
+    const surface = _takeKeptFolderSurface(path);
+    if (!surface) return false;
+    const label = path === entry.path ? entry.label : _basename(path);
+    const tabId = GBTabs.addTab(paneId, label, 'folder', path, entry.state, {
+      forceNewTab: true, folderSurface: surface,
+    });
+    if (!tabId) {
+      await open({ ...entry, path, label }, { folderSurface: surface, index });
+      return false;
+    }
+    if (Number.isInteger(index)) GBTabs.moveTab(paneId, tabId, paneId, index);
+    _applySurfaceScroll(surface.root, entry.state?._subpanelSurface?.scroll);
+    return true;
+  }
+
   async function takeTab(id) {
     const tab = _tabs.find(item => item.id === id);
     if (!tab) return null;
@@ -864,12 +898,22 @@
     const mainPane = paneId && typeof GBLayout !== 'undefined' ? GBLayout.findNode(GBLayout.root, paneId)?.node : null;
     const mainTab = mainPane?.tabs?.find(tab => tab.id === tabId) || null;
     if (!mainTab?.path) return null;
+    if (GBLayout.isPaneLocked?.(paneId)) return false;
     let state = { ...(mainTab.state || {}) };
     if (typeof getComponentInstance === 'function') {
       try {
         const live = getComponentInstance(mainTab.id)?.getState?.();
         if (live && typeof live === 'object') state = { ...state, ...live };
       } catch { /* 取得できない時は保存済みの状態を使う */ }
+    }
+    const folderSurface = mainTab._folderSurface;
+    if (_folderGridHasRenderedPath(folderSurface?.root, mainTab.path)) {
+      const scroll = _surfaceScrollState(folderSurface.root);
+      const moved = { path: mainTab.path, root: folderSurface.root, toolbar: folderSurface.toolbar };
+      const target = { type: 'folder', path: mainTab.path, label: mainTab.label,
+        state: { ...state, _subpanelSurface: { scroll } } };
+      if (!await open(target, { index: options.index, folderSurface: moved, newTab: true })) return false;
+      return await GBTabs.closeTab(paneId, mainTab.id, { transferFolderSurface: true }) !== false;
     }
     const target = { type: mainTab.type, path: mainTab.path, label: mainTab.label, state };
     if (await GBTabs.closeTab(paneId, mainTab.id) === false) return false;
@@ -1019,6 +1063,11 @@
   // （GBTabs.addTab の第6引数 options.forceNewTab=true が重複防止を全てスキップする）。
   async function promoteToMainPane() {
     if (!_current || !_current.path) return false;
+    const movedFolder = await moveFolderTabToMain(_activeId, _mainPaneId());
+    if (movedFolder !== null) {
+      if (movedFolder && !_tabs.length) await window.GBIndependentSubpanel?.close?.();
+      return movedFolder;
+    }
     const seq = ++_opSeq;
     _captureCurrentEntryState();
     const flushResult = await _flushBeforeTransition(_current);
@@ -1145,6 +1194,7 @@
     activateTab,
     closeTab,
     takeTab,
+    moveFolderTabToMain,
     // すべてのタブを閉じる（保存を確定できないタブがあればそこで止める）。
     closeAll: async () => {
       const drawer = window.MeldexCloudMobileSideDrawer;

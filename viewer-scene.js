@@ -242,6 +242,22 @@
   const storedFade = Number.parseInt(localStorage.getItem('viewer-fade') || '300', 10);
   let fadeMs = Number.isFinite(storedFade) && storedFade >= 0 && storedFade <= 5000 ? storedFade : 300;
   let bgBlur = localStorage.getItem('viewer-bg') !== 'false';
+  const backgroundKey = 'viewer-background-color';
+  const validBackground = value => /^(theme|black|white|checker|#[\da-f]{6})$/i.test(value || '');
+  const storedBackground = localStorage.getItem(backgroundKey);
+  let background = validBackground(storedBackground) ? storedBackground : 'theme';
+
+  function applyBackground() {
+    document.documentElement.dataset.viewerBackground = background.startsWith('#') ? 'custom' : background;
+    document.documentElement.style.setProperty('--viewer-background-color', background.startsWith('#') ? background : '');
+  }
+
+  function setBackground(value) {
+    if (!validBackground(value) || !saveDisplayPreference(backgroundKey, value)) return;
+    background = value;
+    applyBackground();
+  }
+  applyBackground();
   let hudVisible = localStorage.getItem('viewer-hud') === 'true';
   let zoom = 1;
   let pdfAutoFit = true;
@@ -2902,7 +2918,7 @@
     // 表示状態の変更・その他
     setMode, setDirection, setFitMode, cycleFit, zoomIn, zoomOut, zoomAt, setZoomAt, resetZoom,
     panBy, setPan, setOriginal, toggleFlipH, toggleFlipV, rotate, setRotateDeg,
-    toggleBg, toggleHud, toggleFullscreen, setSpeed, setFadeMs, flashStatus, notifyResize,
+    getBackground: () => background, setBackground, toggleBg, toggleHud, toggleFullscreen, setSpeed, setFadeMs, flashStatus, notifyResize,
     // iframe再利用（項目7。プロトコルはviewer-open-request.jsが担当し、本APIは判定/実行のみ）
     canReopenWithUrl: Utils.canReopenWithUrl, reopenWithUrl, reloadPdfDocument,
   };

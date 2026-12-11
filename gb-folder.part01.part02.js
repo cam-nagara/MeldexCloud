@@ -1032,15 +1032,18 @@ document.getElementById('folder-grid').addEventListener('wheel', function(e) {
 async function openFolderItem(item, options = {}) {
   // ダブルクリック等で開いた時は、直前の1回目のクリックで予約したサブパネル表示を取り消す
   if (typeof _folderCancelSelectionSubpanel === 'function') _folderCancelSelectionSubpanel();
+  if (options.surface !== 'main' && (options.sourceEl?.closest?.('.gb-subpanel')
+      || (!options.sourceEl && _folderIsIndependentSurface()))) {
+    const sourceTabId = window.GBSubPanel?.getActiveTabId?.();
+    if (!sourceTabId) return false;
+    const sdk = window.GBLinkRouter || (typeof GBLinkRouter !== 'undefined' ? GBLinkRouter : null);
+    const entry = await sdk?.resolveAsync?.({ ...item, linkType: item.type, label: item.name });
+    if (options.sourceEl && !options.sourceEl.isConnected) return false;
+    return entry && window.GBSubPanel?.open(entry, { sourceTabId });
+  }
   _folderSelectedItems = [];
   _folderSelected = null;
   _updateFolderBulkBar();
-  if (options.surface !== 'main' && (options.sourceEl?.closest?.('.gb-subpanel')
-      || (!options.sourceEl && _folderIsIndependentSurface()))) {
-    const sdk = window.GBLinkRouter || (typeof GBLinkRouter !== 'undefined' ? GBLinkRouter : null);
-    const entry = await sdk?.resolveAsync?.({ ...item, linkType: item.type, label: item.name });
-    return entry && window.GBSubPanel?.open(entry);
-  }
   let _expOpts = { fromExplorer: true };
   const activation = window.GBOutlinerActivation;
   const generation = activation?.nextGeneration();
@@ -1084,6 +1087,15 @@ async function openFolderItem(item, options = {}) {
       && _folderArchiveExtension(item?.path || item?.name || '') === '.zip'
       && typeof openArchiveFolder === 'function') {
     return openArchiveFolder(item.path, '');
+  }
+  const canUseSubpanel = typeof folderSelectionShowsInSubpanel === 'function'
+    && folderSelectionShowsInSubpanel() && !window.MeldexCloudMobileSideDrawer?.isEnabled?.()
+    && !item.external_reference && (['image', 'video', 'audio'].includes(item.type)
+      || (item.type === 'document' && /\.(?:pdf|epub)$/i.test(item.name || '')));
+  if (canUseSubpanel && typeof openLinkedPathInRightPane === 'function') {
+    return openLinkedPathInRightPane(item.path, item.name, {
+      linkType: item.type, sourceEl: options.sourceEl || document.getElementById('folder-grid'), firstSubpanelTab: true,
+    });
   }
   _expOpts = window.GBOutlinerActivation?.fileOpenOptions(_expOpts) || _expOpts;
   if (item.type === 'folder') { openFolder(item.name, item.path, _expOpts); }

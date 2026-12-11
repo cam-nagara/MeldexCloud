@@ -16752,6 +16752,8 @@ const GBLayout = (() => {
       let subpanelTabData = null;
       try { subpanelTabData = JSON.parse(e.dataTransfer.getData(window.GBSubPanel?.TAB_MIME || 'application/x-meldex-subpanel-tab') || 'null'); } catch (err) { subpanelTabData = null; }
       if (subpanelTabData?.id && typeof window.GBSubPanel?.takeTab === 'function') {
+        const hotMove = await window.GBSubPanel.moveFolderTabToMain?.(subpanelTabData.id, node.id, _resolveInsertIndex());
+        if (hotMove != null) return;
         const moved = await window.GBSubPanel.takeTab(subpanelTabData.id);
         if (!moved?.path) return;
         const insertAt = _resolveInsertIndex();
@@ -21480,6 +21482,9 @@ const GBTabs = (() => {
     }
 
     const tab = createTab(label, type, path, state);
+    if (type === 'folder' && opts.folderSurface) {
+      Object.defineProperty(tab, '_folderSurface', { value: opts.folderSurface, configurable: true });
+    }
     // 新規フォームだけ、画面の取り付け前に自身の読込を開始する。既存タブの
     // 再利用・ロック拒否は上で処理済み。Promiseや本文は保存するタブ状態へ含めない。
     if (type === 'form-app' && path && typeof FormAppComponent !== 'undefined'
@@ -21545,6 +21550,10 @@ const GBTabs = (() => {
     // 呼出元が flushTabBeforeRetarget を待ってから componentFlushed で渡す。
     // 確認なしで破棄できない部品（未保存あり等）が残る時は、タブを切り替えない。
     if (!_releaseComponentForRetarget(tab, patch, opts)) return false;
+    if (tab._folderSurface && Object.hasOwn(patch || {}, 'type') && patch.type !== 'folder') {
+      _folderReleaseTransferredGrid(tab._folderSurface.root);
+      delete tab._folderSurface;
+    }
 
     if (Object.prototype.hasOwnProperty.call(patch || {}, 'label')) tab.label = patch.label || '(無題)';
     if (Object.prototype.hasOwnProperty.call(patch || {}, 'type')) {
@@ -21681,6 +21690,9 @@ const GBTabs = (() => {
       ? GBLayout.captureLayoutSnapshot()
       : null;
     pane.tabs.splice(idx, 1);
+    if (closedTab._folderSurface && !opts.transferFolderSurface) {
+      _folderReleaseTransferredGrid(closedTab._folderSurface.root);
+    }
 
     // コンポーネントインスタンスを破棄（メモリリーク防止）
     if (typeof removeComponentInstance === 'function') {
@@ -30995,6 +31007,26 @@ function bdSyncSelectionRectForNode(nodeOrId, preferredNodeEl, measuredSize) {
   return true;
 }
 
+function bdPositionResizeHandles(layer, node, width, height, selected, handles) {
+  if (!selected || node.minimized || node.locked) {
+    handles.forEach(handle => handle.remove());
+    return;
+  }
+  const byCorner = new Map(Array.from(handles, handle => [handle.dataset.corner, handle]));
+  for (const corner of ['se', 'sw', 'ne', 'nw']) {
+    let handle = byCorner.get(corner);
+    if (!handle) {
+      handle = document.createElement('div');
+      handle.className = 'bd-resize is-visible';
+      handle.dataset.nodeId = node.id;
+      handle.dataset.corner = corner;
+      layer.appendChild(handle);
+    }
+    handle.style.left = (node.x + (corner.endsWith('e') ? width : 0)) + 'px';
+    handle.style.top = (node.y + (corner.startsWith('s') ? height : 0)) + 'px';
+  }
+}
+
 function bdSyncResizeHandleForNode(nodeOrId, preferredNodeEl) {
   const node = typeof nodeOrId === 'string'
     ? (typeof bd !== 'undefined' ? bd.nodes.find(n => n.id === nodeOrId) : null)
@@ -31006,22 +31038,9 @@ function bdSyncResizeHandleForNode(nodeOrId, preferredNodeEl) {
   const measuredSize = node.minimized ? null : { width: el.offsetWidth, height: el.offsetHeight };
   bdSyncSelectionRectForNode(node, el, measuredSize);
   const safeId = MeldexEscape.cssIdent(node.id);
-  let handle = layer.querySelector(`.bd-resize[data-node-id="${safeId}"]`);
-  if (node.minimized) {
-    if (handle) handle.remove();
-    bdPerfEnd('bdSyncResizeHandleForNode', started);
-    return true;
-  }
-  if (!handle) {
-    handle = document.createElement('div');
-    handle.className = 'bd-resize';
-    handle.dataset.nodeId = node.id;
-    layer.appendChild(handle);
-  }
-  const isSelected = typeof bd !== 'undefined' && bd.selected && bd.selected.has(node.id);
-  handle.classList.toggle('is-visible', isSelected);
-  handle.style.left = `${node.x + measuredSize.width}px`;
-  handle.style.top = `${node.y + measuredSize.height}px`;
+  const handles = layer.querySelectorAll('.bd-resize[data-node-id="' + safeId + '"]');
+  const isSelected = typeof bd !== 'undefined' && bd.selected?.has(node.id);
+  bdPositionResizeHandles(layer, node, measuredSize?.width, measuredSize?.height, isSelected, handles);
   bdPerfEnd('bdSyncResizeHandleForNode', started);
   return true;
 }
@@ -32717,7 +32736,11 @@ function bdSyncResizeHandles() {
   if (!layer) return;
   const existingHandles = new Map();
   const existingRects = new Map();
-  layer.querySelectorAll('.bd-resize[data-node-id]').forEach(handle => existingHandles.set(handle.dataset.nodeId, handle));
+  layer.querySelectorAll('.bd-resize[data-node-id]').forEach(handle => {
+    const handles = existingHandles.get(handle.dataset.nodeId) || [];
+    handles.push(handle);
+    existingHandles.set(handle.dataset.nodeId, handles);
+  });
   layer.querySelectorAll('.bd-selection-rect[data-node-id]').forEach(rect => existingRects.set(rect.dataset.nodeId, rect));
   // 選択枠 (.bd-selection-rect) はカード形状 (clip-path) に依らず矩形で表示するため、
   // カード本体 (.bd-node) の中ではなく `#bd-resize-layer` 内の兄弟要素として配置し、
@@ -32759,22 +32782,10 @@ function bdSyncResizeHandles() {
     }
     existingRects.delete(node.id);
 
-    // リサイズハンドル (最小化ノードはハンドル不要)
-    if (!node.minimized) {
-      let handle = existingHandles.get(node.id);
-      if (!handle) {
-        handle = document.createElement('div');
-        handle.className = 'bd-resize';
-        handle.dataset.nodeId = node.id;
-        layer.appendChild(handle);
-      }
-      handle.classList.toggle('is-visible', isSelected);
-      handle.style.left = `${node.x + width}px`;
-      handle.style.top = `${node.y + height}px`;
-      existingHandles.delete(node.id);
-    }
+    bdPositionResizeHandles(layer, node, width, height, isSelected, existingHandles.get(node.id) || []);
+    existingHandles.delete(node.id);
   });
-  existingHandles.forEach(handle => handle.remove());
+  existingHandles.forEach(handles => handles.forEach(handle => handle.remove()));
   existingRects.forEach(rect => rect.remove());
 
   // Gap-1 §9.6: マルチ選択時の統合グループアンカー（bbox の 4 辺中央 + 四隅）
@@ -36867,13 +36878,6 @@ function bdSelect(id, add) {
     if (typeof bdCancelLinkedSelectionPreview === 'function') bdCancelLinkedSelectionPreview();
     if (typeof bdCancelLinkedSelectionSync === 'function') bdCancelLinkedSelectionSync();
   }
-  // ボードのリンクカード計画 (2026-08-13) Phase C: 1枚だけの選択になったら、開いていれば
-  // サブパネルの中身を選択中カードのリンク先へ差し替える予約をする（デバウンス）。
-  // 複数選択・全解除では予約を取り消す。実際に発火してよいかの判定
-  // （リンクの有無・編集中・ドラッグ中等）は bdRequestLinkedSelectionAutoSubpanel 側で行う。
-  if (typeof bdRequestLinkedSelectionAutoSubpanel === 'function') {
-    bdRequestLinkedSelectionAutoSubpanel(bd.selected instanceof Set && bd.selected.size === 1 ? [...bd.selected][0] : null);
-  }
   if (deferExtras) {
     if (typeof bdMarkBoardUiDirty === 'function') bdMarkBoardUiDirty('select');
     else if (typeof bdRequestBoardExtras === 'function') bdRequestBoardExtras();
@@ -40064,7 +40068,7 @@ function _bdMinimapBounds() {
     return external ? imageSpec(external, label) : null;
   }
 
-  function specsFromHtml(raw) {
+  function specsFromHtml(raw, draggedUrl = '') {
     if (!raw || typeof DOMParser === 'undefined') return [];
     const documentValue = new DOMParser().parseFromString(String(raw), 'text/html');
     const specs = [];
@@ -40072,6 +40076,17 @@ function _bdMinimapBounds() {
       const spec = htmlImageSpec(img);
       if (spec) specs.push(spec);
     });
+    if (draggedUrl && specs.length) {
+      const draggedImage = specs.find(spec => (spec.path || spec.src) === draggedUrl);
+      if (draggedImage) return [draggedImage];
+      const sourceAnchor = [...documentValue.querySelectorAll('a[href]')].find(anchor => {
+        const href = anchor.getAttribute('href');
+        return (meldexPathFromUrl(href) || safeExternalUrl(href)) === draggedUrl
+          && anchor.querySelectorAll('img').length === 1;
+      });
+      const wrappedImage = sourceAnchor && htmlImageSpec(sourceAnchor.querySelector('img'));
+      if (wrappedImage) return [wrappedImage];
+    }
     documentValue.querySelectorAll('video,audio').forEach(media => {
       const source = htmlMediaSource(media);
       const path = meldexPathFromUrl(source) || safeExternalUrl(source);
@@ -40089,7 +40104,9 @@ function _bdMinimapBounds() {
     const unique = [];
     const keys = new Set();
     specs.forEach(spec => {
-      const key = `${spec.kind}:${spec.path || spec.src}:${spec.label}`;
+      const target = spec.path || spec.src;
+      const key = JSON.stringify([spec.kind, target, spec.kind === 'image' ? '' : spec.label]);
+      if (draggedUrl && spec.kind === 'link' && specs.some(image => image.kind === 'image' && image.path === target)) return;
       if (!keys.has(key) && unique.length < MAX_ITEMS) {
         keys.add(key);
         unique.push(spec);
@@ -40550,7 +40567,11 @@ function _bdMinimapBounds() {
         };
       }
     }
-    const htmlSpecs = specsFromHtml(dataTransferText(transfer, 'text/html'));
+    const dropUris = options?.browserDrop ? dataTransferText(transfer, 'text/uri-list')
+      .split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#')) : [];
+    const draggedUrl = dropUris.length === 1
+      ? meldexPathFromUrl(dropUris[0]) || safeExternalUrl(dropUris[0]) : '';
+    const htmlSpecs = specsFromHtml(dataTransferText(transfer, 'text/html'), draggedUrl);
     const filteredHtml = options?.imagesOnly
       ? htmlSpecs.filter(spec => spec.kind === 'image')
       : htmlSpecs;
@@ -45947,6 +45968,7 @@ function bdInitInteraction(root) {
   const touchPointers = new Map();
   let resizing=null, resizeNode=null, resizeSX, resizeSY, resizeOW, resizeOH;
   let resizeSelection=null;
+  let resizeFromLeft = false, resizeFromTop = false;
   let selRect=null, selStart=null;
   let dragUndoCaptured = false;
   // CSP互換: Space+ドラッグでパン、Ctrl+Space+ドラッグでズーム、Shift+Space+ドラッグで回転
@@ -46276,8 +46298,10 @@ function bdInitInteraction(root) {
     const uniformScale = Math.max(0.1, imageScale || Math.sqrt(Math.max(0.01, scaleX * scaleY)));
     snapshot.items.forEach(item => {
       const node = item.node;
-      node.x = snapshot.x0 + (item.x - snapshot.x0) * scaleX;
-      node.y = snapshot.y0 + (item.y - snapshot.y0) * scaleY;
+      const offsetX = (item.x - snapshot.x0) * scaleX;
+      const offsetY = (item.y - snapshot.y0) * scaleY;
+      node.x = snapshot.x0 + offsetX + (resizeFromLeft ? snapshot.width * (1 - scaleX) : 0);
+      node.y = snapshot.y0 + offsetY + (resizeFromTop ? snapshot.height * (1 - scaleY) : 0);
       if (item.isImage) {
         node.w = Math.max(40, Math.round(item.w * uniformScale));
         node.h = 0;
@@ -46292,6 +46316,15 @@ function bdInitInteraction(root) {
       el.style.top = node.y + 'px';
       el.style.width = node.w + 'px';
       el.style.minHeight = node.h ? (node.h + 'px') : '';
+      // 画像の高さと本文の最小高は実寸で決まる。反対側の辺をその実寸で固定する。
+      if (resizeFromLeft) {
+        node.x += item.w * scaleX - el.offsetWidth;
+        el.style.left = node.x + 'px';
+      }
+      if (resizeFromTop) {
+        node.y += item.h * scaleY - el.offsetHeight;
+        el.style.top = node.y + 'px';
+      }
       // 雲型・トゲ型 (直線/曲線)・もやもや はサイズに応じて山の個数と clip-path を再計算する
       if (el.dataset.shape === 'cloud' || el.dataset.shape === 'thorn' || el.dataset.shape === 'thorn-curve' || el.dataset.shape === 'fluffy') {
         const ns = typeof bdGetNodeStyle === 'function' ? bdGetNodeStyle(node) : null;
@@ -46520,6 +46553,8 @@ function bdInitInteraction(root) {
         resizing=nid;
         resizeSX=e.clientX;
         resizeSY=e.clientY;
+        resizeFromLeft = e.target.dataset.corner?.endsWith('w') === true;
+        resizeFromTop = e.target.dataset.corner?.startsWith('n') === true;
         resizeOW=resizeSelection.width;
         resizeOH=resizeSelection.height;
         bdPushUndo();
@@ -46795,8 +46830,8 @@ function bdInitInteraction(root) {
     }
     if (resizing && resizeSelection) {
       const resizeDelta = pointerWorldDelta({ sx: resizeSX, sy: resizeSY }, e);
-      const nextW = Math.max(40, resizeOW + resizeDelta.dx);
-      const nextH = Math.max(28, resizeOH + resizeDelta.dy);
+      const nextW = Math.max(40, resizeOW + (resizeFromLeft ? -resizeDelta.dx : resizeDelta.dx));
+      const nextH = Math.max(28, resizeOH + (resizeFromTop ? -resizeDelta.dy : resizeDelta.dy));
       const scaleX = nextW / Math.max(1, resizeOW);
       const scaleY = nextH / Math.max(1, resizeOH);
       const imageScale = Math.abs(e.clientX - resizeSX) >= Math.abs(e.clientY - resizeSY) ? scaleX : scaleY;
@@ -47264,7 +47299,7 @@ function bdInitInteraction(root) {
     const commonTransfer = cfData || meldexTextData || boardNodesData || selectedPlainText
       || transfer.files.length || transfer.getData('text/html') || droppedExternalImageUrl(transfer);
     if (commonTransfer && window.MeldexBoardTransfer?.processTransfer) {
-      window.MeldexBoardTransfer.processTransfer(transfer, { x: wx, y: wy }, {})
+      window.MeldexBoardTransfer.processTransfer(transfer, { x: wx, y: wy }, { browserDrop: true })
         .then(result => {
           if (result?.handled && bridgeResolved) MeldexDnD.completeDrop(bridgeResolved);
           else if (bridgeResolved) MeldexDnD.failDrop(bridgeResolved);
@@ -47574,16 +47609,6 @@ function bdInitInteraction(root) {
     if (document.hidden) _resetSpaceState();
   }
 
-  // ボードのリンクカード計画 (2026-08-13) Phase C: 選択に連動したサブパネル自動表示
-  // (bdRequestLinkedSelectionAutoSubpanel、gb-board-links.js) が、クリックがドラッグへ
-  // 変わった瞬間やリサイズ・範囲選択・パン中に誤発火しないための判定に使う。
-  // bdSelect() は pointerdown の最初に呼ばれるため、その時点ではまだ drag 等が
-  // 立っていない。デバウンス後の発火判定用に window へ公開する。
-  function bdIsBoardPointerBusy() {
-    return !!(drag || resizing || selStart || pan || touchPinch || bd._lineToolDrag || bd._rightDragNode);
-  }
-  window.bdIsBoardPointerBusy = bdIsBoardPointerBusy;
-
   // --- Attach listeners ---
   canvas.addEventListener('pointerdown', onCanvasPointerdown);
   canvas.addEventListener('contextmenu', onCanvasContextmenu);
@@ -47616,11 +47641,6 @@ function bdInitInteraction(root) {
     window.removeEventListener('blur', onWindowBlurSpace);
     document.removeEventListener('visibilitychange', onVisibilityChangeSpace);
     _resetSpaceState();
-    // このクロージャの drag/resizing/selStart 等は cleanup後もローカル変数として残るため、
-    // ドラッグ中に破棄されると bdIsBoardPointerBusy() が真のまま固まる恐れがある。
-    // window参照ごと外し、次の bdInitInteraction 呼び出しで新しいクロージャに差し替わるまで
-    // 安全側 (false) に倒す。
-    if (window.bdIsBoardPointerBusy === bdIsBoardPointerBusy) delete window.bdIsBoardPointerBusy;
   };
 }
 
@@ -48835,18 +48855,6 @@ const _bdPreviewSummaryCache = new Map();
 let _bdLinkOpenSeq = 0;
 let _bdLinkedSelectionSyncSeq = 0;
 
-// ボードのリンクカード計画 (2026-08-13) Phase C: 「カードを選ぶと右サイドバーに表示する」の
-// オン/オフを端末へ保存するキー。既定の開き先設定 (_BD_DEFAULT_OPEN_TARGET_KEY) と
-// 同じ localStorage の仕組みに倣う。保存が無ければオン (true) 扱い。
-const _BD_SELECT_AUTO_SUBPANEL_KEY = 'gb:board-select-open-subpanel:v1';
-// 短時間に連続で選択が変わる操作 (キーボードでの移動等) を1回にまとめ、かつクリックが
-// ドラッグへ変わる猶予を確保するための待ち時間。ドラッグは数十ms以内にクリック判定閾値
-// (4px) を超えて bdIsBoardPointerBusy() が真になるため、これより長くしておけば発火時点の
-// 再判定でドラッグ中の誤発火を防げる。
-const _BD_SELECT_AUTO_SUBPANEL_DEBOUNCE_MS = 250;
-let _bdSelectAutoSubpanelSeq = 0;
-let _bdSelectAutoSubpanelTimer = null;
-
 function _bdNormalizeOpenTarget(target) {
   const next = String(target || '').trim().toLowerCase();
   // 旧保存値は読み取り時にだけ正規化し、以後は right-sidebar を保存する。
@@ -48981,105 +48989,6 @@ function _bdIsCurrentLinkedSelection(path) {
 
 function bdCancelLinkedSelectionSync() {
   _bdLinkedSelectionSyncSeq += 1;
-}
-
-function _bdGetSelectAutoSubpanelEnabled() {
-  try {
-    const stored = window.localStorage?.getItem(_BD_SELECT_AUTO_SUBPANEL_KEY);
-    return stored == null ? true : stored !== '0';
-  } catch {
-    return true;
-  }
-}
-
-function _bdSetSelectAutoSubpanelEnabled(value) {
-  const next = value !== false;
-  try {
-    window.localStorage?.setItem(_BD_SELECT_AUTO_SUBPANEL_KEY, next ? '1' : '0');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-if (typeof window !== 'undefined') {
-  window.MeldexBoardSelectAutoSubpanel = Object.freeze({
-    key: _BD_SELECT_AUTO_SUBPANEL_KEY,
-    isEnabled: _bdGetSelectAutoSubpanelEnabled,
-    setEnabled: _bdSetSelectAutoSubpanelEnabled,
-  });
-}
-
-function _bdBoardPointerBusy() {
-  try {
-    return typeof window.bdIsBoardPointerBusy === 'function' && window.bdIsBoardPointerBusy();
-  } catch {
-    return false;
-  }
-}
-
-// gb-subpanel.js の GBSubPanel.open() はモバイルのサイドドロワー環境では reveal の値に
-// 関わらずドロワーを開く (フォーカスを奪う)。Phase C の自動表示はモバイルでは発火させない。
-function _bdIsMobileDrawerSurface() {
-  const drawer = typeof window !== 'undefined' ? window.MeldexCloudMobileSideDrawer : null;
-  return !!(drawer && typeof drawer.isEnabled === 'function' && drawer.isEnabled());
-}
-
-// ボードのリンクカード計画 (2026-08-13) Phase C: bdSelect() から呼ばれる。カードを1枚だけ
-// 選んだ時、右サイドバー（サブパネル）が開いていれば、その中身を選んだカードのリンク先へ
-// 自動で差し替える。「開く」ボタン (Phase B-0) と違い reveal:false で呼ぶため、閉じている
-// 右サイドバーを勝手に開くことはない (gb-subpanel.js の GBSubPanel.open 側の分担)。
-// nodeId が空 (複数選択・全解除) のときは予約の取り消しだけ行う。
-function bdRequestLinkedSelectionAutoSubpanel(nodeId) {
-  const seq = ++_bdSelectAutoSubpanelSeq;
-  if (_bdSelectAutoSubpanelTimer != null) {
-    clearTimeout(_bdSelectAutoSubpanelTimer);
-    _bdSelectAutoSubpanelTimer = null;
-  }
-  if (!nodeId) return;
-  if (!_bdGetSelectAutoSubpanelEnabled()) return;
-  if (typeof GBSubPanel === 'undefined' || typeof GBSubPanel.open !== 'function') return;
-  if (_bdIsStandaloneBoardSurface() || _bdIsMobileDrawerSurface()) return;
-  _bdSelectAutoSubpanelTimer = window.setTimeout(() => {
-    _bdSelectAutoSubpanelTimer = null;
-    _bdFireSelectAutoSubpanel(seq, nodeId);
-  }, _BD_SELECT_AUTO_SUBPANEL_DEBOUNCE_MS);
-}
-
-async function _bdFireSelectAutoSubpanel(seq, nodeId) {
-  if (seq !== _bdSelectAutoSubpanelSeq) return; // その後さらに選択が変わった
-  if (!_bdGetSelectAutoSubpanelEnabled()) return; // 待機中にオプションがオフへ変わった
-  if (typeof bd === 'undefined' || !(bd.selected instanceof Set) || bd.selected.size !== 1) return;
-  if ([...bd.selected][0] !== nodeId) return; // 複数選択・別カード選択済み
-  if (bd.editing) return; // カードの文字を編集中
-  if (_bdBoardPointerBusy()) return; // ドラッグ・リサイズ・範囲選択・パン中
-  const node = bd.nodes?.find(candidate => candidate?.id === nodeId);
-  if (!node) return;
-  // M-026: 番号を持つリンクは、番号で今の場所を確かめてから表示する。
-  const followed = typeof bdReferenceIdsBeforeFollow === 'function' ? bdReferenceIdsBeforeFollow(node) : node;
-  if (followed && typeof followed.then === 'function') {
-    await followed.catch(() => node);
-    if (seq !== _bdSelectAutoSubpanelSeq) return;
-    if (!(bd.selected instanceof Set) || bd.selected.size !== 1 || [...bd.selected][0] !== nodeId || bd.editing) return;
-  }
-  const resolved = typeof MeldexBoardInfoPanel !== 'undefined' && typeof MeldexBoardInfoPanel.resolveTarget === 'function'
-    ? MeldexBoardInfoPanel.resolveTarget(node)
-    : null;
-  if (!resolved || resolved.kind !== 'file' || !resolved.path) return; // リンクを持たないカード
-  // ボードは画面に1つの状態（bd）を共有する。リンク先のボードを選択だけでサブパネルへ自動表示すると、
-  // 操作中のボードがリンク先のボードに入れ替わり、以後の編集・保存がリンク先へ向かっていた（M-014 link で発見）。
-  // ボードのリンク先は、利用者が「開く」を選んだ時だけ開く。
-  const linkedType = String(resolved.type || node.linkType || '').toLowerCase();
-  if (linkedType === 'board' || /\.(?:mel-board|board\.md|board\.json|canvas\.json)$/i.test(String(resolved.path))) return;
-  if (typeof GBSubPanel === 'undefined' || typeof GBSubPanel.open !== 'function') return;
-  const current = typeof GBSubPanel.getCurrentTarget === 'function' ? GBSubPanel.getCurrentTarget() : null;
-  if (current && current.path === resolved.path) return; // 同じカードの再選択では再読み込みしない
-  if (typeof openLinkedPathInRightPane !== 'function') return;
-  await openLinkedPathInRightPane(resolved.path, node.text || '', {
-    linkType: resolved.type || '',
-    reveal: false,
-    selectionPreviewSeq: seq,
-  });
 }
 
 function _bdFindBoardPaneId() {
@@ -49587,10 +49496,8 @@ async function openLinkedPathInRightSidebar(path, label, options) {
 
 async function openLinkedPathInRightPane(path, label, options) {
   const opts = options || {};
-  if (opts.reveal !== false) bdRequestLinkedSelectionAutoSubpanel(null);
   const entry = opts.entry || await _bdResolveLinkedEntryAsync(path, label, opts.linkType);
   if (opts.selectionIsCurrent && !opts.selectionIsCurrent()) return false;
-  if (opts.selectionPreviewSeq != null && opts.selectionPreviewSeq !== _bdSelectAutoSubpanelSeq) return false;
   if (entry.urlExternal && _bdOpenExternalActionUrl(entry.path)) return true;
   if (entry.urlExternal && _bdIsExternalBrowserUrl(entry.path)) return _bdOpenExternalBrowserUrl(entry.path);
   // サブパネル内からは、別のサブパネルを開くUI（サブパネルで開く）を
@@ -49622,7 +49529,7 @@ async function openLinkedPathInRightPane(path, label, options) {
       path: targetPath,
       label: entry.label || label || '',
       state: { ..._bdTabStateForLinkedEntry(entry), ...(opts.state || {}) },
-    }, { reveal: opts.reveal !== false, selectionIsCurrent: opts.selectionIsCurrent,
+    }, { reveal: opts.reveal !== false, selectionIsCurrent: opts.selectionIsCurrent, firstTab: opts.firstSubpanelTab === true,
       ...(Number.isInteger(opts.subpanelIndex) ? { index: opts.subpanelIndex } : {}) });
   }
   if (typeof navOpen === 'function') {
@@ -50842,7 +50749,6 @@ async function bdShowLinkedSelectionPreview(path, linkType) {
   const VALID_TARGETS = new Set(['main', 'right-sidebar']);
   // ボードのリンクカード計画 (2026-08-13) Phase C: 「カードを選ぶと右サイドバーに表示する」の
   // 保存キー。既定の開き先設定 (STORAGE_KEY) と同じ localStorage の仕組みに倣う。
-  const SELECT_AUTO_SUBPANEL_KEY = 'gb:board-select-open-subpanel:v1';
   let renderRevision = 0;
   let scheduledHandle = null;
 
@@ -50915,26 +50821,6 @@ async function bdShowLinkedSelectionPreview(path, linkType) {
     try { global.localStorage?.setItem(STORAGE_KEY, target); return true; } catch { return false; }
   }
 
-  function getSelectAutoSubpanelEnabled() {
-    if (typeof global.MeldexBoardSelectAutoSubpanel?.isEnabled === 'function') {
-      return global.MeldexBoardSelectAutoSubpanel.isEnabled();
-    }
-    try {
-      const stored = global.localStorage?.getItem(SELECT_AUTO_SUBPANEL_KEY);
-      return stored == null ? true : stored !== '0';
-    } catch {
-      return true;
-    }
-  }
-
-  function setSelectAutoSubpanelEnabled(value) {
-    const next = value !== false;
-    if (typeof global.MeldexBoardSelectAutoSubpanel?.setEnabled === 'function') {
-      return global.MeldexBoardSelectAutoSubpanel.setEnabled(next) !== false;
-    }
-    try { global.localStorage?.setItem(SELECT_AUTO_SUBPANEL_KEY, next ? '1' : '0'); return true; } catch { return false; }
-  }
-
   function availableTargets() {
     const routed = global.MeldexBoardOpenTarget?.getAvailableTargets?.();
     const normalized = (Array.isArray(routed) ? routed : [])
@@ -50955,7 +50841,6 @@ async function bdShowLinkedSelectionPreview(path, linkType) {
     const targets = availableTargets();
     const stored = getDefaultTarget();
     const selected = targets.some(item => item.value === stored) ? stored : targets[0].value;
-    const autoSubpanelChecked = getSelectAutoSubpanelEnabled();
     return `<section class="bd-detail-section bd-board-open-target-setting" data-e2e-id="bd-board-open-target-setting">`
       + '<div class="bd-detail-section-title">リンクを開く設定</div>'
       + '<label class="bd-detail-field bd-detail-field-wide"><span>ファイルを開く場所</span>'
@@ -50965,14 +50850,6 @@ async function bdShowLinkedSelectionPreview(path, linkType) {
       )).join('')
       + '</select></label>'
       + '<p class="gb-section-desc">ダブルクリックとトピック右端の開くボタンに適用されます。</p>'
-      + '<div class="gb-check-help-row">'
-      + '<label class="bd-detail-check"><input type="checkbox" data-bd-select-auto-subpanel'
-      + ` data-e2e-id="bd-select-auto-subpanel"${autoSubpanelChecked ? ' checked' : ''}><span>トピックを選ぶとサブパネルに表示する</span></label>`
-      + (typeof fieldHelp === 'function' ? fieldHelp(
-        'リンクを持つトピックを1件だけ選ぶと、サブパネルが開いている場合にかぎり、その中身を選んだトピックのリンク先へ切り替えます。複数選択・範囲選択・ドラッグ中・トピックの文字を編集中は切り替わりません。',
-        { e2eId: 'bd-select-auto-subpanel-help' },
-      ) : '')
-      + '</div>'
       + '</section>';
   }
 
@@ -50997,14 +50874,6 @@ async function bdShowLinkedSelectionPreview(path, linkType) {
         return;
       }
       if (typeof global.showStatus === 'function') global.showStatus('ファイルを開く場所を保存しました');
-    });
-    host.querySelector('[data-bd-select-auto-subpanel]')?.addEventListener('change', event => {
-      if (!setSelectAutoSubpanelEnabled(!!event.currentTarget.checked)) {
-        event.currentTarget.checked = getSelectAutoSubpanelEnabled();
-        global.showStatus?.('選択時の表示設定を保存できません。この端末の保存領域を確認してください', true);
-        return;
-      }
-      if (typeof global.showStatus === 'function') global.showStatus('選択時の表示設定を保存しました');
     });
   }
 
@@ -96883,6 +96752,7 @@ function applyThemePreset(name) {
    カスタムテーマ（完全版 — タブ式統一UI）
    ============================== */
 const COLOR_SETTINGS_KEY = 'editor-theme';
+const SHARED_THEME_COLORS_KEY = '_shared-ui-colors';
 const THEME_COLOR_SET_THEME_KEY = '_theme-color-set';
 const THEME_OS_ACCENT_THEME_KEY = '_theme-use-os-accent';
 const THEME_COLOR_SLOT_SETTINGS_KEY = 'meldex-theme-color-slot-settings';
@@ -97370,8 +97240,25 @@ function loadColorSettings() {
     const storedThemeColorExtraSlots = localStorage.getItem(THEME_COLOR_EXTRA_SLOT_SETTINGS_KEY);
     const storedStandardPaletteAdjust = localStorage.getItem(STANDARD_PALETTE_ADJUST_STORAGE_KEY);
     if (saved) {
-      const s = JSON.parse(saved);
-      if (_pruneStaleBuiltinBackgroundColorSettings(s)) {
+      let s = JSON.parse(saved);
+      const sharedColors = s?.[SHARED_THEME_COLORS_KEY];
+      const isSharedSnapshot = sharedColors && typeof sharedColors === 'object' && !Array.isArray(sharedColors);
+      let prunedSaved = _pruneStaleBuiltinBackgroundColorSettings(s);
+      // テーマを選んでいる時は、写しの色でテーマの色を上書きしない（理由は
+      // MeldexThemeManager.filterStoredStyleOverrides）。起動直後と当て直し後を一致させる。
+      if (typeof MeldexThemeManager !== 'undefined' && typeof MeldexThemeManager.filterStoredStyleOverrides === 'function') {
+        const filtered = MeldexThemeManager.filterStoredStyleOverrides(s);
+        if (filtered.dropped.length) {
+          // 古い写しを整理する時だけ、元の値を一度控える。
+          if (!isSharedSnapshot) {
+            try { if (!localStorage.getItem(COLOR_SETTINGS_KEY + '-before-theme-owned-prune')) localStorage.setItem(COLOR_SETTINGS_KEY + '-before-theme-owned-prune', saved); } catch {}
+          }
+          s = filtered.values;
+          prunedSaved = true;
+        }
+      }
+      // 共有用の写しは履歴と単独画面も使う。表示への適用だけを絞り、保存した写しは維持する。
+      if (prunedSaved && !isSharedSnapshot) {
         try { localStorage.setItem(COLOR_SETTINGS_KEY, JSON.stringify(s)); } catch {}
       }
       for (const [k, v] of Object.entries(s)) {
@@ -97448,7 +97335,7 @@ function saveColorSettings() {
   const extraSlots = getThemeColorExtraSlotSettings();
   if (Object.keys(extraSlots).length) s[THEME_COLOR_EXTRA_SLOT_SETTINGS_THEME_KEY] = extraSlots;
   if (typeof getStandardPaletteAdjust === 'function') s[STANDARD_PALETTE_THEME_KEY] = getStandardPaletteAdjust();
-  s['_shared-ui-colors'] = captureSharedThemeColors();
+  s[SHARED_THEME_COLORS_KEY] = captureSharedThemeColors();
   try {
     localStorage.setItem(COLOR_SETTINGS_KEY, JSON.stringify(s));
   } catch (err) {
@@ -103740,7 +103627,7 @@ function renderSettingsThemeIndividualEditor() {
   return `<section class="gb-section gb-section--boxed" data-settings-view="theme" data-settings-theme-individual>
     <div class="gb-section-title">個別設定 ${fieldHelp('一括設定で変更しない色・数値・表示や、状態ごとの配色を設定します。', { e2eId: 'settings-theme-individual-help' })}</div>
     <div class="gb-field-row settings-theme-individual-row">
-      <select class="gb-select" aria-label="個別設定のカテゴリ" data-settings-theme-individual-category>${groups.map(group => `<option>${esc(group)}</option>`).join('')}</select>
+      <select class="gb-select" aria-label="個別設定のカテゴリ" data-e2e-id="settings-theme-individual-category" data-settings-theme-individual-category>${groups.map(group => `<option>${esc(group)}</option>`).join('')}</select>
       <select class="gb-select" aria-label="個別設定する項目" data-e2e-id="settings-theme-individual-select" data-settings-theme-individual-select>${entries.filter(entry => entry.category === groups[0]).map(entry => `<option value="${esc(entry.id)}">${esc(entry.label)}</option>`).join('')}</select>
       <button type="button" class="gb-btn" data-e2e-id="settings-theme-individual-open" data-settings-theme-individual-open title="選んだ項目を設定">設定…</button>
     </div>
@@ -105173,7 +105060,7 @@ function showMeldexAboutDialog(returnFocus) {
         <li>Tray / hotkey: <a href="https://github.com/moses-palmer/pystray" target="_blank" rel="noopener" data-e2e-id="settings-about-credit-pystray">pystray</a> / <a href="https://github.com/moses-palmer/pynput" target="_blank" rel="noopener" data-e2e-id="settings-about-credit-pynput">pynput</a> (LGPLv3)</li>
       </ul>
       <div class="settings-about-muted" style="margin-top:10px;">
-        詳細は <code>LICENSE</code>, <code>THIRD-PARTY.md</code>, <code>CREDITS.md</code>, <code>fonts/OFL.txt</code> を参照してください。
+        詳細は <code>LICENSE</code>, <code>THIRD-PARTY.md</code>, <code>CREDITS.md</code>, <code>fonts/OFL.txt</code>, <code>licenses/</code>（GPL/LGPL本文とLGPLライブラリの差し替え手順）を参照してください。
       </div>
       <div class="btn-row" style="margin-top:10px;justify-content:flex-start;">
         <button type="button" data-action="_openMeldexLegalDoc('PRIVACY.html')">プライバシーポリシー</button>
@@ -263097,6 +262984,42 @@ const _folderSurfaceLoadSeq = new Map();  // 描画先の要素（メインは '
 let _folderInteractionSurface = null;     // 利用者が操作している面の描画先（null = メイン）
 let _folderSurfaceLeaveQueued = false;
 
+// The folder's rendered grid owns its listeners, selection and pending work.
+let _folderMainTransferredGrid = null;
+function _folderMountTransferredGrid(grid) {
+  const regular = document.getElementById('folder-grid');
+  if (!regular || grid === _folderMainTransferredGrid) return;
+  const previous = _folderMainTransferredGrid;
+  _folderMainTransferredGrid = grid || null;
+  if (previous) {
+    delete previous.dataset.mainFolderSurface;
+    if (_folderInteractionSurface === previous) _folderActivateSurface(null);
+    const storage = document.getElementById('legacy-views');
+    previous._folderKeepAlive = true;
+    previous.hidden = true;
+    if (storage) GBPaneKeepAlive.move(storage, previous);
+  }
+  regular.hidden = !!grid;
+  if (grid) {
+    grid.hidden = false;
+    grid.dataset.mainFolderSurface = '1';
+    GBPaneKeepAlive.move(regular.parentNode, grid, regular.nextSibling);
+  }
+}
+
+function _folderGridHasRenderedPath(grid, path) {
+  if (!grid || !path || grid.getAttribute('aria-busy') === 'true') return false;
+  return _folderOnSurface(grid, () => _folderPath === path && !_folderBrowseIncomplete
+    && (grid._folderRenderedPath === path || (globalThis.MeldexFolderLarge?.active?.() && globalThis.MeldexFolderLarge.state()?.path === path)));
+}
+
+function _folderReleaseTransferredGrid(grid) {
+  if (_folderMainTransferredGrid === grid) _folderMountTransferredGrid(null);
+  if (!grid) return;
+  _folderReleaseSurface(grid);
+  grid.remove();
+}
+
 function _folderSurfaceKey(override) { return override || 'main'; }
 
 function _folderCurrentSurface() { return _folderRenderContainerOverride || null; }
@@ -263212,7 +263135,7 @@ function _folderReleaseSurface(element) {
 // 書き直しはドロップかドラッグの終了まで後回しにする（M-027。境界を越えるたびに書き直すとドラッグ中のフレームが延びる）。
 let _folderSurfaceUiSyncDeferred = false;
 function _folderActivateSurface(override, options = {}) {
-  const next = override && override.isConnected ? override : null;
+  const next = override?.isConnected ? override : _folderMainTransferredGrid;
   const changed = (_folderInteractionSurface || null) !== next || (_folderRenderContainerOverride || null) !== next;
   _folderInteractionSurface = next;
   _folderBindSurface(next);
@@ -263224,7 +263147,7 @@ function _folderActivateSurface(override, options = {}) {
 }
 
 function _folderSyncSurfaceUi(next) {
-  if (!next && _folderPath) {
+  if ((!next || next === _folderMainTransferredGrid) && _folderPath) {
     const select = document.getElementById('folder-layout-select');
     if (select) select.value = _folderLayout;
     if (typeof syncFolderLayoutControl === 'function') syncFolderLayoutControl();
@@ -263277,14 +263200,16 @@ function _folderOnSurface(override, fn) {
 
 // メインのフォルダパネルが開いているフォルダ（サブパネル等の面をつないでいる間も、メインの面の値を返す）。
 function _folderMainPath() {
-  if (!_folderRenderContainerOverride) return _folderPath;
-  return _folderSurfaceStates.get('main')?.path || '';
+  const main = _folderMainTransferredGrid || null;
+  if (_folderRenderContainerOverride === main) return _folderPath;
+  return _folderSurfaceStates.get(_folderSurfaceKey(main))?.path || '';
 }
 
 // 「今つないでいる面を読み直す」openFolder へ渡す指定。サブパネル等の面なら、その描画先と、メインの画面
 // （表示の切替・履歴・タイトル）へ触らない指定を返す。メインの面なら空（従来どおり）。
 function _folderSurfaceOpts() {
   const element = _folderResolveRenderOverride();
+  if (element === _folderMainTransferredGrid) return element ? { containerEl: element } : {};
   return element ? { containerEl: element, skipShowView: true, skipGlobalUi: true, skipNavPush: true,
     skipSaveLastView: true, skipHighlight: true, silent: true } : {};
 }
@@ -265430,7 +265355,8 @@ function _folderGridEl() {
 }
 
 function _folderIsIndependentSurface() {
-  return !!_folderResolveRenderOverride();
+  const grid = _folderResolveRenderOverride();
+  return !!grid && grid !== _folderMainTransferredGrid;
 }
 
 // Pointer capture on an input is browser-dependent when the pointer crosses
@@ -265496,7 +265422,8 @@ function _folderUpdateStatusCounts(items) {
 async function openFolder(label, path, opts) {
   const openOpts = opts || {};
   // レイアウトの描画し直しで、サブパネルが明示的に開いたフォルダから共有状態を奪わない。
-  if (openOpts.isLegacyLoadCurrent && !openOpts.containerEl && _folderResolveRenderOverride()) return true;
+  if (openOpts.isLegacyLoadCurrent && !openOpts.containerEl && _folderIsIndependentSurface()
+      && !_folderMainTransferredGrid) return true;
   if (window.MeldexArchiveBrowser) window.MeldexArchiveBrowser.clear();
   if (_openFolderInMobileExplorer(label, path, openOpts)) return true;
   const showOpenLoading = !openOpts.silent
@@ -265514,7 +265441,7 @@ async function openFolder(label, path, opts) {
   // 面（メイン／サブパネル等の独立した描画先）ごとに状態を持つ（gb-folder.part01.part00.js）。containerEl 指定時は
   // その描画先の面、無ければメインの面をつないでから読み込む。別の面が表示しているフォルダは奪わない。
   // 読み込みの続き（待った後）は、毎回 isStaleFolderLoad() が自分の面をつなぎ直してから進む。
-  const nextRenderOverride = openOpts.containerEl || null;
+  const nextRenderOverride = openOpts.containerEl || _folderMainTransferredGrid || null;
   const surfaceAware = typeof _folderBindSurface === 'function';
   const surfaceKey = nextRenderOverride || 'main';
   if (surfaceAware) {
@@ -265777,7 +265704,7 @@ async function openFolder(label, path, opts) {
 
 function renderFolderInitialPrompt() {
   // メインのフォルダパネルを初期表示へ戻す。サブパネル等の面をつないでいる間は、メインの面へつないで行う。
-  if (typeof _folderOnSurface === 'function' && _folderRenderContainerOverride) { _folderOnSurface(null, renderFolderInitialPrompt); return; }
+  if (typeof _folderOnSurface === 'function' && _folderIsIndependentSurface()) { _folderOnSurface(_folderMainTransferredGrid, renderFolderInitialPrompt); return; }
   globalThis.MeldexFolderLarge?.deactivate?.();
   _folderPath = '';
   _folderItems = [];
@@ -267244,7 +267171,7 @@ function renderFolderGrid(opts) {
   // 元々classを持たないため問題ない）。独立した描画先（サブパネル等）は自身の
   // 識別class（gb-subpanel-folder-root。gb-subpanel.cssの対応スタイルが参照する）
   // を残す必要があるため、置き換えではなく保持したうえでレイアウトmode classを付ける。
-  container.className = _folderIsIndependentSurface()
+  container.className = _folderResolveRenderOverride()
     ? ('gb-subpanel-folder-root ' + layoutClass)
     : layoutClass;
   _installFolderGridInteractions(container);
@@ -268966,15 +268893,18 @@ document.getElementById('folder-grid').addEventListener('wheel', function(e) {
 async function openFolderItem(item, options = {}) {
   // ダブルクリック等で開いた時は、直前の1回目のクリックで予約したサブパネル表示を取り消す
   if (typeof _folderCancelSelectionSubpanel === 'function') _folderCancelSelectionSubpanel();
+  if (options.surface !== 'main' && (options.sourceEl?.closest?.('.gb-subpanel')
+      || (!options.sourceEl && _folderIsIndependentSurface()))) {
+    const sourceTabId = window.GBSubPanel?.getActiveTabId?.();
+    if (!sourceTabId) return false;
+    const sdk = window.GBLinkRouter || (typeof GBLinkRouter !== 'undefined' ? GBLinkRouter : null);
+    const entry = await sdk?.resolveAsync?.({ ...item, linkType: item.type, label: item.name });
+    if (options.sourceEl && !options.sourceEl.isConnected) return false;
+    return entry && window.GBSubPanel?.open(entry, { sourceTabId });
+  }
   _folderSelectedItems = [];
   _folderSelected = null;
   _updateFolderBulkBar();
-  if (options.surface !== 'main' && (options.sourceEl?.closest?.('.gb-subpanel')
-      || (!options.sourceEl && _folderIsIndependentSurface()))) {
-    const sdk = window.GBLinkRouter || (typeof GBLinkRouter !== 'undefined' ? GBLinkRouter : null);
-    const entry = await sdk?.resolveAsync?.({ ...item, linkType: item.type, label: item.name });
-    return entry && window.GBSubPanel?.open(entry);
-  }
   let _expOpts = { fromExplorer: true };
   const activation = window.GBOutlinerActivation;
   const generation = activation?.nextGeneration();
@@ -269018,6 +268948,15 @@ async function openFolderItem(item, options = {}) {
       && _folderArchiveExtension(item?.path || item?.name || '') === '.zip'
       && typeof openArchiveFolder === 'function') {
     return openArchiveFolder(item.path, '');
+  }
+  const canUseSubpanel = typeof folderSelectionShowsInSubpanel === 'function'
+    && folderSelectionShowsInSubpanel() && !window.MeldexCloudMobileSideDrawer?.isEnabled?.()
+    && !item.external_reference && (['image', 'video', 'audio'].includes(item.type)
+      || (item.type === 'document' && /\.(?:pdf|epub)$/i.test(item.name || '')));
+  if (canUseSubpanel && typeof openLinkedPathInRightPane === 'function') {
+    return openLinkedPathInRightPane(item.path, item.name, {
+      linkType: item.type, sourceEl: options.sourceEl || document.getElementById('folder-grid'), firstSubpanelTab: true,
+    });
   }
   _expOpts = window.GBOutlinerActivation?.fileOpenOptions(_expOpts) || _expOpts;
   if (item.type === 'folder') { openFolder(item.name, item.path, _expOpts); }
@@ -269380,6 +269319,7 @@ function _folderRequestSelectionSubpanel(item) {
     Promise.resolve(openLinkedPathInRightPane(target.path, target.name, {
       linkType: target.type,
       sourceEl,
+      firstSubpanelTab: true,
       selectionIsCurrent,
     })).catch(() => {});
   }, _FOLDER_SELECT_SUBPANEL_DELAY_MS);
@@ -276803,7 +276743,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   }
 
   function folderToolbarElement(id, grid = _folderResolveRenderOverride()) {
-    if (grid) return subpanelToolbars.get(grid)?.querySelector(`[data-folder-toolbar-id="${id}"]`) || null;
+    if (grid && !grid.dataset.mainFolderSurface) return subpanelToolbars.get(grid)?.querySelector(`[data-folder-toolbar-id="${id}"]`) || null;
     return document.getElementById(id);
   }
 
@@ -276882,7 +276822,7 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
   }
 
   function updateFolderToolbarActions() {
-    _folderOnSurface(null, syncFolderToolbarActions);
+    _folderOnSurface(_folderMainTransferredGrid, syncFolderToolbarActions);
     const grid = document.querySelector('#gb-subpanel-content .gb-subpanel-folder-root');
     if (grid && subpanelToolbars.has(grid)) _folderOnSurface(grid, syncFolderToolbarActions);
     if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
@@ -281209,9 +281149,6 @@ function _outlinerDeferUntilInlineRenameEnds(kind, opts) {
 
 async function loadOutliner(options) {
   const opts = options && typeof options === 'object' ? options : {};
-  if (typeof _outlinerInMemorySyncedFolders !== 'undefined' && _outlinerInMemorySyncedFolders?.clear) {
-    _outlinerInMemorySyncedFolders.clear();
-  }
   if (!opts.ignoreInlineRename && _outlinerInlineRenameActive()) return _outlinerDeferUntilInlineRenameEnds('load', opts);
   const perfStartedAt = _outlinerNowMs();
   if (!opts.force && opts.coalesce && _outlinerLoadInFlight) {
@@ -281232,6 +281169,9 @@ async function loadOutliner(options) {
     return { skipped: true, reason: 'recent' };
   }
 
+  if (typeof _outlinerInMemorySyncedFolders !== 'undefined' && _outlinerInMemorySyncedFolders?.clear) {
+    _outlinerInMemorySyncedFolders.clear();
+  }
   const loadGeneration = ++_outlinerLoadGeneration;
   const loadPromise = (async () => {
     const useLoadingIndicator = !opts.suppressLoading;
@@ -281250,7 +281190,7 @@ async function loadOutliner(options) {
       const tree = document.getElementById('tree-scroll-container');
       const scrollTop = tree ? tree.scrollTop : 0;
       try {
-        const roots = await apiFetch('/outliner-roots');
+        const roots = await (opts.rootsRequest || apiFetch('/outliner-roots'));
         if (loadGeneration !== _outlinerLoadGeneration) {
           if (typeof _logPerfEvent === 'function') {
             _logPerfEvent('outliner.load.stale', perfStartedAt, { stage: 'roots', reason: opts.reason || '' });
@@ -299399,7 +299339,7 @@ const GBPaneBridge = (() => {
       // パネル固有の初期化（初回マウント時のみ）
       if (mountedLive && tabType === 'outliner' && typeof loadOutliner === 'function' && !_outlinerLoaded) {
         _outlinerLoaded = true;
-        loadOutliner();
+        if (!window._meldexStartupRestoring) loadOutliner();
       }
       if (mountedLive && tabType === 'preview') _updatePreviewPane(true);
       return;
@@ -299563,6 +299503,21 @@ const GBPaneBridge = (() => {
     if (canMountLive && document.getElementById(containerId)) {
       _teardownSnapshotHost(tab.id);
       _showLegacyViewInPane(pane.id, contentEl, tabType, containerId, tab);
+      if (tabType === 'folder') {
+        const grid = tab._folderSurface?.root || null;
+        _folderMountTransferredGrid(grid);
+        if (_folderGridHasRenderedPath(grid, tab.path)) {
+          if (pane.id === GBLayout.activePane) _folderActivateSurface(grid);
+          const view = document.getElementById(containerId);
+          view.dataset.gbLegacyView = tabType;
+          view.dataset.gbLegacyPath = tab.path;
+          const title = folderToolbarElement('folder-title', grid);
+          if (title) title.textContent = tab.label;
+          // Skip jobs queued before the moved grid arrived.
+          _legacyLoadJobs.delete(containerId);
+          return true;
+        }
+      }
       _ensureLegacyTabContent(tab, tabType, containerId, bridgeOpts, pane);
       return true;
     } else {
@@ -300134,6 +300089,7 @@ const GBPaneBridge = (() => {
           return;
         }
         if (id === 'media-view') _gbPauseMediaContentPlayback();
+        if (id === 'folder-view') _folderMountTransferredGrid(null);
         el.style.display = 'none';
         if (window.GBPaneKeepAlive) GBPaneKeepAlive.move(storage, el);
         else storage.appendChild(el);
@@ -302550,10 +302506,10 @@ const GBSubPanel = (() => {
       entry.external = true;
     }
     // 比較（compare）は合成パス、エントリ（entity）はSQLite上の論理.mdパスを取り得る。
-    // フォームは自身の読込で存在・権限・内容を確認し、失敗時は再読込を表示する。
+    // フォームとフォルダは自身の読込で存在・権限を確認し、失敗時にエラーを表示する。
     // 各レンダラーの確認より前に、同じ実在確認の通信を直列で増やさない。
     if (!entry.external && entry.path && entry.type !== 'unsupported' && entry.type !== 'compare' && entry.type !== 'entity'
-        && entry.type !== 'form-app'
+        && entry.type !== 'form-app' && entry.type !== 'folder'
         && typeof GBLinkRouter !== 'undefined' && typeof GBLinkRouter.checkAvailability === 'function') {
       entry.availability = await GBLinkRouter.checkAvailability(entry.path);
     }
@@ -303056,6 +303012,7 @@ const GBSubPanel = (() => {
     if (!root) return;
     delete root._folderKeepAlive;
     if (typeof _folderReleaseSurface === 'function') _folderReleaseSurface(root);
+    root.remove();
   }
   function _keepFolderSurface(root) {
     // 描画先が今表示しているフォルダ（中でサブフォルダへ移っていれば移った先）
@@ -303069,6 +303026,11 @@ const GBSubPanel = (() => {
         && _folderRenderContainerOverride === root) _folderBindSurface(null);
     const index = _keptFolderSurfaces.findIndex(kept => kept.path === path);
     if (index >= 0) _releaseKeptFolderRoot(_keptFolderSurfaces.splice(index, 1)[0].root);
+    const storage = document.getElementById('legacy-views');
+    if (storage) {
+      root.hidden = true;
+      GBPaneKeepAlive.move(storage, root);
+    }
     _keptFolderSurfaces.push({ path, root, toolbar });
     while (_keptFolderSurfaces.length > KEPT_FOLDER_SURFACE_LIMIT) _releaseKeptFolderRoot(_keptFolderSurfaces.shift().root);
     return true;
@@ -303087,7 +303049,8 @@ const GBSubPanel = (() => {
       // 保っていた描画先を戻し、描き終えた一覧をそのまま使う（取り直さない。外部変更は表示中フォルダの監視が反映）
       delete kept.root._folderKeepAlive;
       if (kept.toolbar) _contentEl.appendChild(kept.toolbar);
-      _contentEl.appendChild(kept.root);
+      kept.root.hidden = false;
+      GBPaneKeepAlive.move(_contentEl, kept.root);
       openFolder(entry.label || _basename(entry.path), entry.path, {
         containerEl: kept.root, reuseRendered: true,
         skipShowView: true, skipGlobalUi: true, skipNavPush: true, skipSaveLastView: true, skipHighlight: true, silent: true,
@@ -303920,26 +303883,29 @@ const GBSubPanel = (() => {
     const mobile = _isMobileDrawerEnabled();
     if (mobile) _ensureRootInDocument();
     else _ensureRoot();
-    // 同じファイルのタブがあればそれを表示する（同じファイルを2つのタブで開かない）。
-    let tab = _tabs.find(item => _sameTarget(item.history[item.index], entry));
+    const sourceTab = opts.sourceTabId ? _activeTab() : null;
+    if (opts.sourceTabId && (sourceTab?.id !== opts.sourceTabId || _current?.type !== 'folder')) return false;
+    const targetTab = sourceTab || (opts.firstTab ? _tabs[0] : null);
+    let tab = targetTab || (opts.newTab ? null : _tabs.find(item => _sameTarget(item.history[item.index], entry)));
     const sheetPath = entry.type === 'entity' && typeof _dbPathFromEntityPath === 'function'
       ? _dbPathFromEntityPath(entry.path) : '';
     const sheetTabs = sheetPath ? _tabs.filter(item => item.history.slice(0, item.index + 1)
       .some(current => DB_VIEW_TYPES.has(current.type) && _sheetPathsRefEqual(current.path, sheetPath))) : [];
     const reuseSheetTab = !tab && sheetTabs.length === 1;
     if (reuseSheetTab) tab = sheetTabs[0];
-    // 画像・動画・PDF等をビューワーで開く時、既にビューワーのタブがあれば新しいタブを増やさず、
-    // ビューワーのタブのうち一番右のタブで表示する。新しいタブを明示した時と、タブ列の位置を指定した時
-    // （タブ列へのD&D・メインのタブの移動）は、指定どおり新しいタブにする。
-    const reuseViewerTab = !tab && opts.newTab !== true && !Number.isInteger(opts.index) && _isIsolatedViewerEntry(entry)
-      ? [..._tabs].reverse().find(item => _isIsolatedViewerEntry(item.history[item.index])) || null : null;
+    const reuseViewerTab = !tab && !opts.firstTab && !opts.newTab && !Number.isInteger(opts.index) && _isIsolatedViewerEntry(entry)
+      ? [..._tabs].reverse().find(item => _isIsolatedViewerEntry(item.history[item.index])) : null;
     if (reuseViewerTab) tab = reuseViewerTab;
-    const navigateInTab = reuseSheetTab || !!reuseViewerTab;
+    const navigateInTab = reuseSheetTab || !!reuseViewerTab
+      || (targetTab && !_sameTarget(targetTab.history[targetTab.index], entry));
+    if (tab?.id === _activeId && _sameTarget(_current, entry)
+        && !Object.keys(entry.state || {}).length && !_current.loadError
+        && !_contentEl?.querySelector('.gb-subpanel-error')) return true;
     let added = false;
     if (!tab) {
       tab = { id: _newTabId(), entry, history: [entry], index: 0 };
       const activeIndex = _tabs.findIndex(item => item.id === _activeId);
-      const at = Number.isInteger(opts.index) ? Math.max(0, Math.min(_tabs.length, opts.index)) : (activeIndex >= 0 ? activeIndex + 1 : _tabs.length);
+      const at = opts.firstTab ? 0 : Number.isInteger(opts.index) ? Math.max(0, Math.min(_tabs.length, opts.index)) : (activeIndex >= 0 ? activeIndex + 1 : _tabs.length);
       _tabs.splice(at, 0, tab);
       added = true;
     }
@@ -303957,6 +303923,10 @@ const GBSubPanel = (() => {
       }
       _activeId = tab.id;
       _useTabHistory(tab);
+      if (opts.folderSurface) {
+        if (opts.folderSurface.root === _folderMainTransferredGrid) _folderMountTransferredGrid(null);
+        _keptFolderSurfaces.push(opts.folderSurface);
+      }
       _renderTarget(tab.history[tab.index]);
       _updateNavUi();
       _renderStrip();
@@ -304004,6 +303974,33 @@ const GBSubPanel = (() => {
   }
 
   // メインパネル等へ移すため、保存を確定してからタブを取り出す（取り出したタブの対象を返す）。
+  async function moveFolderTabToMain(id, paneId, index) {
+    const tab = _tabs.find(item => item.id === id);
+    const entry = tab?.history[tab.index];
+    if (entry?.type !== 'folder' || _isMobileDrawerEnabled()) return null;
+    if (!paneId || GBLayout.isPaneLocked?.(paneId) || !GBLayout.findNode(GBLayout.root, paneId)) return false;
+    const root = tab.id === _activeId && _contentEl?.querySelector('.gb-subpanel-folder-root');
+    const kept = !root && _keptFolderSurfaces.find(item => item.path === entry.path);
+    const path = root ? _folderOnSurface(root, () => _folderPath) : kept?.path;
+    const grid = root || kept?.root;
+    if (!_folderGridHasRenderedPath(grid, path)) return null;
+    if (root) _captureCurrentEntryState();
+    if (!await closeTab(id)) return false;
+    const surface = _takeKeptFolderSurface(path);
+    if (!surface) return false;
+    const label = path === entry.path ? entry.label : _basename(path);
+    const tabId = GBTabs.addTab(paneId, label, 'folder', path, entry.state, {
+      forceNewTab: true, folderSurface: surface,
+    });
+    if (!tabId) {
+      await open({ ...entry, path, label }, { folderSurface: surface, index });
+      return false;
+    }
+    if (Number.isInteger(index)) GBTabs.moveTab(paneId, tabId, paneId, index);
+    _applySurfaceScroll(surface.root, entry.state?._subpanelSurface?.scroll);
+    return true;
+  }
+
   async function takeTab(id) {
     const tab = _tabs.find(item => item.id === id);
     if (!tab) return null;
@@ -304144,12 +304141,22 @@ const GBSubPanel = (() => {
     const mainPane = paneId && typeof GBLayout !== 'undefined' ? GBLayout.findNode(GBLayout.root, paneId)?.node : null;
     const mainTab = mainPane?.tabs?.find(tab => tab.id === tabId) || null;
     if (!mainTab?.path) return null;
+    if (GBLayout.isPaneLocked?.(paneId)) return false;
     let state = { ...(mainTab.state || {}) };
     if (typeof getComponentInstance === 'function') {
       try {
         const live = getComponentInstance(mainTab.id)?.getState?.();
         if (live && typeof live === 'object') state = { ...state, ...live };
       } catch { /* 取得できない時は保存済みの状態を使う */ }
+    }
+    const folderSurface = mainTab._folderSurface;
+    if (_folderGridHasRenderedPath(folderSurface?.root, mainTab.path)) {
+      const scroll = _surfaceScrollState(folderSurface.root);
+      const moved = { path: mainTab.path, root: folderSurface.root, toolbar: folderSurface.toolbar };
+      const target = { type: 'folder', path: mainTab.path, label: mainTab.label,
+        state: { ...state, _subpanelSurface: { scroll } } };
+      if (!await open(target, { index: options.index, folderSurface: moved, newTab: true })) return false;
+      return await GBTabs.closeTab(paneId, mainTab.id, { transferFolderSurface: true }) !== false;
     }
     const target = { type: mainTab.type, path: mainTab.path, label: mainTab.label, state };
     if (await GBTabs.closeTab(paneId, mainTab.id) === false) return false;
@@ -304299,6 +304306,11 @@ const GBSubPanel = (() => {
   // （GBTabs.addTab の第6引数 options.forceNewTab=true が重複防止を全てスキップする）。
   async function promoteToMainPane() {
     if (!_current || !_current.path) return false;
+    const movedFolder = await moveFolderTabToMain(_activeId, _mainPaneId());
+    if (movedFolder !== null) {
+      if (movedFolder && !_tabs.length) await window.GBIndependentSubpanel?.close?.();
+      return movedFolder;
+    }
     const seq = ++_opSeq;
     _captureCurrentEntryState();
     const flushResult = await _flushBeforeTransition(_current);
@@ -304425,6 +304437,7 @@ const GBSubPanel = (() => {
     activateTab,
     closeTab,
     takeTab,
+    moveFolderTabToMain,
     // すべてのタブを閉じる（保存を確定できないタブがあればそこで止める）。
     closeAll: async () => {
       const drawer = window.MeldexCloudMobileSideDrawer;
@@ -309905,9 +309918,10 @@ async function init() {
   ]).has(standaloneApp);
   try {
     const initialFetchStartedAt = typeof _perfNowMs === 'function' ? _perfNowMs() : Date.now();
+    const rootRead = isStandaloneSurface ? Promise.resolve([]) : apiFetch('/outliner-roots');
     const [vault, roots, homeRes] = await Promise.all([
       _withStartupTimeout('vault', apiFetch('/vault'), 5000, { path: '', name: '' }),
-      isStandaloneSurface ? Promise.resolve([]) : _withStartupTimeout('outliner-roots', apiFetch('/outliner-roots').catch(() => []), 5000, []),
+      _withStartupTimeout('outliner-roots', rootRead.catch(() => []), 5000, []),
       isStandaloneSurface ? Promise.resolve({ exists: false }) : _withStartupTimeout('home-folder', apiFetch('/home-folder').catch(() => ({ exists: false })), 5000, { exists: false }),
     ]);
     if (typeof _logPerfEvent === 'function') {
@@ -309963,7 +309977,7 @@ async function init() {
 
     // フォルダツリーとビュー復元を並行実行
     const outlinerStartedAt = typeof _perfNowMs === 'function' ? _perfNowMs() : Date.now();
-    const outlinerPromise = isStandaloneSurface ? Promise.resolve(null) : Promise.resolve(loadOutliner()).finally(() => {
+    const outlinerPromise = isStandaloneSurface ? Promise.resolve(null) : Promise.resolve(loadOutliner({ rootsRequest: rootRead, coalesce: true, preserveUnchangedRoots: true, reason: 'startup' })).finally(() => {
       if (typeof _logPerfEvent === 'function') _logPerfEvent('startup.loadOutliner.promise', outlinerStartedAt);
     });
     const linkDictPromise = isStandaloneSurface ? Promise.resolve(null) : loadLinkDict();

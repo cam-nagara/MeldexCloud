@@ -262,7 +262,7 @@
     return external ? imageSpec(external, label) : null;
   }
 
-  function specsFromHtml(raw) {
+  function specsFromHtml(raw, draggedUrl = '') {
     if (!raw || typeof DOMParser === 'undefined') return [];
     const documentValue = new DOMParser().parseFromString(String(raw), 'text/html');
     const specs = [];
@@ -270,6 +270,17 @@
       const spec = htmlImageSpec(img);
       if (spec) specs.push(spec);
     });
+    if (draggedUrl && specs.length) {
+      const draggedImage = specs.find(spec => (spec.path || spec.src) === draggedUrl);
+      if (draggedImage) return [draggedImage];
+      const sourceAnchor = [...documentValue.querySelectorAll('a[href]')].find(anchor => {
+        const href = anchor.getAttribute('href');
+        return (meldexPathFromUrl(href) || safeExternalUrl(href)) === draggedUrl
+          && anchor.querySelectorAll('img').length === 1;
+      });
+      const wrappedImage = sourceAnchor && htmlImageSpec(sourceAnchor.querySelector('img'));
+      if (wrappedImage) return [wrappedImage];
+    }
     documentValue.querySelectorAll('video,audio').forEach(media => {
       const source = htmlMediaSource(media);
       const path = meldexPathFromUrl(source) || safeExternalUrl(source);
@@ -287,7 +298,9 @@
     const unique = [];
     const keys = new Set();
     specs.forEach(spec => {
-      const key = `${spec.kind}:${spec.path || spec.src}:${spec.label}`;
+      const target = spec.path || spec.src;
+      const key = JSON.stringify([spec.kind, target, spec.kind === 'image' ? '' : spec.label]);
+      if (draggedUrl && spec.kind === 'link' && specs.some(image => image.kind === 'image' && image.path === target)) return;
       if (!keys.has(key) && unique.length < MAX_ITEMS) {
         keys.add(key);
         unique.push(spec);
@@ -748,7 +761,11 @@
         };
       }
     }
-    const htmlSpecs = specsFromHtml(dataTransferText(transfer, 'text/html'));
+    const dropUris = options?.browserDrop ? dataTransferText(transfer, 'text/uri-list')
+      .split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#')) : [];
+    const draggedUrl = dropUris.length === 1
+      ? meldexPathFromUrl(dropUris[0]) || safeExternalUrl(dropUris[0]) : '';
+    const htmlSpecs = specsFromHtml(dataTransferText(transfer, 'text/html'), draggedUrl);
     const filteredHtml = options?.imagesOnly
       ? htmlSpecs.filter(spec => spec.kind === 'image')
       : htmlSpecs;

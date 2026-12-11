@@ -13,7 +13,9 @@
   const TOOLTIP_ID = 'gb-tooltip';
   const MODAL_OVERLAY_SELECTOR = '.modal-overlay, .gb-modal-overlay, .gb-cal-modal-overlay, .link-modal-overlay';
   const ACTIVE_MODAL_TOOLTIP_PORTAL_SELECTOR = '.gb-fmt-popup, .gb-palette-popup';
-  const SHOW_DELAY_MS = 350;
+  const SHOW_DELAY_MS = 450;
+  const RESHOW_WINDOW_MS = 500;
+  let lastHoverVisibleAt = -Infinity;
   const FOCUS_DELAY_MS = 120;
   const HIDE_DELAY_MS = 80;
   const TOUCH_LONG_PRESS_MS = 520;
@@ -419,7 +421,8 @@
 
   function activeModalOverlay() {
     const overlays = [...document.querySelectorAll(MODAL_OVERLAY_SELECTOR)]
-      .filter(node => node instanceof HTMLElement && node.isConnected);
+      .filter(node => node instanceof HTMLElement && node.getClientRects().length > 0
+        && getComputedStyle(node).visibility !== 'hidden');
     return overlays.length ? overlays[overlays.length - 1] : null;
   }
 
@@ -775,6 +778,7 @@
     }
     const text = explicitText != null ? String(explicitText).trim() : getTooltipText(el);
     if (!text) {
+      if (pendingEl === el) pendingEl = null;
       if (shouldKeepNativeTitleSuppressed(el)) return;
       restoreNativeTitle(el);
       return;
@@ -826,7 +830,7 @@
   function hideNow(options) {
     const prev = activeEl || pendingEl;
     const suppressUntilLeave = !!options?.suppressUntilLeave;
-    const suppressTarget = suppressUntilLeave ? activeEl : null;
+    const suppressTarget = suppressUntilLeave ? prev : null;
     clearTimers();
     stopDetachCheck();
     activeEl = null;
@@ -846,8 +850,8 @@
     }
   }
 
-  function queueShow(el, delay) {
-    if (!el || el === activeEl || el === pendingEl) return;
+  function queueShow(el, delay, restart = false) {
+    if (!el || el === activeEl || (!restart && el === pendingEl)) return;
     if (isInputSuppressed()) return;
     if (isWrappingActiveTextEditor(el)) return;
     // 前の表示はここで即座に消す（フォーカス移動では focusout の遅延非表示を
@@ -857,11 +861,11 @@
     if (suppressedEl && !suppressedEl.contains(el)) clearSuppressed();
     if (isSuppressed(el)) return;
     clearTimers();
-    if (activeEl && activeEl !== el) restoreNativeTitle(activeEl);
+    if (pendingEl && pendingEl !== el) restoreNativeTitle(pendingEl);
     activeEl = null;
     pendingEl = el;
     suppressNativeTitle(el);
-    showTimer = window.setTimeout(() => {
+    const display = () => {
       showTimer = 0;
       // 待っている間に入力・編集が始まっていれば出さない
       if (isInputSuppressed() || isWrappingActiveTextEditor(el)) {
@@ -869,7 +873,9 @@
         return;
       }
       showFor(el);
-    }, delay);
+    };
+    if (delay > 0) showTimer = window.setTimeout(display, delay);
+    else display();
   }
 
   function queueHide(el) {
@@ -950,6 +956,7 @@
 
   // 表示中・表示待ちのツールチップを、共通部品以外（リンクの内容表示など）も含めてすべて消す。
   function dismissAll(options) {
+    lastHoverVisibleAt = -Infinity;
     clearTouchLongPress();
     if (activeEl || pendingEl) hideNow({ suppressUntilLeave: !!options?.suppressUntilLeave });
     try {
@@ -1047,7 +1054,12 @@
     if (cellTitleEl) suppressNativeTitle(cellTitleEl);
     const el = findTooltipTarget(ev.target);
     if (!el) return;
-    queueShow(el, SHOW_DELAY_MS);
+    queueHover(el);
+  }
+
+  function queueHover(el, moved = false) {
+    const immediate = performance.now() - lastHoverVisibleAt <= RESHOW_WINDOW_MS;
+    queueShow(el, immediate ? 0 : SHOW_DELAY_MS, moved);
   }
 
   function handlePointerOut(ev) {
@@ -1063,12 +1075,14 @@
       clearSuppressed();
     }
     const el = activeEl || pendingEl;
-    if (!el) return;
-    if (ev.relatedTarget instanceof Node && el.contains(ev.relatedTarget)) return;
-    queueHide(el);
+    if (!el || findTooltipTarget(ev.relatedTarget) === el) return;
+    if (activeEl && !tooltipEl?.hidden) lastHoverVisibleAt = performance.now();
+    hideNow();
   }
 
   function handlePointerMove(ev) {
+    const previous = lastPointerPos;
+    const wasInputQuiet = inputQuiet;
     trackMousePosition(ev);
     if (ev.pointerType && ev.pointerType !== 'mouse') {
       // 長押しの途中で指が動いたら（スクロールやドラッグ）説明を出さない
@@ -1078,25 +1092,14 @@
       }
       return;
     }
-    if (!activeEl && !pendingEl) return;
-    if (mousePressed || nativeDragging) {
-      dismissAll({ reason: 'drag' });
-      return;
-    }
+    if (isInputSuppressed() || (!activeEl && !pendingEl && !wasInputQuiet)) return;
+    if (previous && lastPointerPos && Math.abs(lastPointerPos.x - previous.x) <= 0.5
+        && Math.abs(lastPointerPos.y - previous.y) <= 0.5) return;
     const el = findTooltipTarget(ev.target);
-    if (activeEl) {
-      hideNow({ suppressUntilLeave: true });
-      if (el && !isSuppressed(el)) queueShow(el, SHOW_DELAY_MS);
-      return;
-    }
-    if (!el) {
-      hideNow();
-      return;
-    }
-    if (pendingEl && el !== pendingEl && !pendingEl.contains(el)) {
-      hideNow();
-      queueShow(el, SHOW_DELAY_MS);
-    }
+    if (activeEl && activeEl === el) return;
+    if (activeEl && !tooltipEl?.hidden) lastHoverVisibleAt = performance.now();
+    if (el) queueHover(el, true);
+    else if (activeEl || pendingEl) hideNow();
   }
 
   function handlePointerDown(ev) {
@@ -1104,11 +1107,13 @@
       mousePressed = true;
       const pos = pointerPos(ev);
       if (pos) lastPointerPos = pos;
-      if (activeEl || pendingEl || touchLongPressEl) {
-        clearTouchLongPress();
-        hideNow({ suppressUntilLeave: true });
+      const pressedTarget = findTooltipTarget(ev.target);
+      dismissAll({ reason: 'pointerdown', suppressUntilLeave: true });
+      if (pressedTarget && !isSuppressed(pressedTarget)) {
+        clearSuppressed();
+        suppressedEl = pressedTarget;
+        suppressNativeTitle(pressedTarget);
       }
-      dismissAll({ reason: 'pointerdown' });
       return;
     }
     // タッチ・ペンでの明示的な長押しは入力中の抑止より優先する

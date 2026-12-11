@@ -125,7 +125,7 @@
       // パネル固有の初期化（初回マウント時のみ）
       if (mountedLive && tabType === 'outliner' && typeof loadOutliner === 'function' && !_outlinerLoaded) {
         _outlinerLoaded = true;
-        loadOutliner();
+        if (!window._meldexStartupRestoring) loadOutliner();
       }
       if (mountedLive && tabType === 'preview') _updatePreviewPane(true);
       return;
@@ -289,6 +289,21 @@
     if (canMountLive && document.getElementById(containerId)) {
       _teardownSnapshotHost(tab.id);
       _showLegacyViewInPane(pane.id, contentEl, tabType, containerId, tab);
+      if (tabType === 'folder') {
+        const grid = tab._folderSurface?.root || null;
+        _folderMountTransferredGrid(grid);
+        if (_folderGridHasRenderedPath(grid, tab.path)) {
+          if (pane.id === GBLayout.activePane) _folderActivateSurface(grid);
+          const view = document.getElementById(containerId);
+          view.dataset.gbLegacyView = tabType;
+          view.dataset.gbLegacyPath = tab.path;
+          const title = folderToolbarElement('folder-title', grid);
+          if (title) title.textContent = tab.label;
+          // Skip jobs queued before the moved grid arrived.
+          _legacyLoadJobs.delete(containerId);
+          return true;
+        }
+      }
       _ensureLegacyTabContent(tab, tabType, containerId, bridgeOpts, pane);
       return true;
     } else {
@@ -860,6 +875,7 @@
           return;
         }
         if (id === 'media-view') _gbPauseMediaContentPlayback();
+        if (id === 'folder-view') _folderMountTransferredGrid(null);
         el.style.display = 'none';
         if (window.GBPaneKeepAlive) GBPaneKeepAlive.move(storage, el);
         else storage.appendChild(el);

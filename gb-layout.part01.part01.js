@@ -2080,6 +2080,8 @@ const GBLayout = (() => {
       let subpanelTabData = null;
       try { subpanelTabData = JSON.parse(e.dataTransfer.getData(window.GBSubPanel?.TAB_MIME || 'application/x-meldex-subpanel-tab') || 'null'); } catch (err) { subpanelTabData = null; }
       if (subpanelTabData?.id && typeof window.GBSubPanel?.takeTab === 'function') {
+        const hotMove = await window.GBSubPanel.moveFolderTabToMain?.(subpanelTabData.id, node.id, _resolveInsertIndex());
+        if (hotMove != null) return;
         const moved = await window.GBSubPanel.takeTab(subpanelTabData.id);
         if (!moved?.path) return;
         const insertAt = _resolveInsertIndex();

@@ -45,6 +45,9 @@
       const value = JSON.parse(localStorage.getItem('editor-theme') || '{}');
       if (value && typeof value === 'object' && !Array.isArray(value)) saved = value;
     } catch { /* A damaged local preference must not prevent the tool opening. */ }
+    // 本体と同じく、テーマを選んでいる時は写しの色でテーマの色を上書きしない。
+    const filter = global.MeldexThemeManager?.filterStoredStyleOverrides;
+    if (typeof filter === 'function') saved = filter(saved).values;
     for (const [key, value] of Object.entries(saved)) {
       if (!/^--[a-z0-9-]+$/i.test(key) || typeof value !== 'string') continue;
       // A standalone origin may not have the main window's native OS/palette

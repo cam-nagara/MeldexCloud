@@ -145,6 +145,42 @@ const _folderSurfaceLoadSeq = new Map();  // 描画先の要素（メインは '
 let _folderInteractionSurface = null;     // 利用者が操作している面の描画先（null = メイン）
 let _folderSurfaceLeaveQueued = false;
 
+// The folder's rendered grid owns its listeners, selection and pending work.
+let _folderMainTransferredGrid = null;
+function _folderMountTransferredGrid(grid) {
+  const regular = document.getElementById('folder-grid');
+  if (!regular || grid === _folderMainTransferredGrid) return;
+  const previous = _folderMainTransferredGrid;
+  _folderMainTransferredGrid = grid || null;
+  if (previous) {
+    delete previous.dataset.mainFolderSurface;
+    if (_folderInteractionSurface === previous) _folderActivateSurface(null);
+    const storage = document.getElementById('legacy-views');
+    previous._folderKeepAlive = true;
+    previous.hidden = true;
+    if (storage) GBPaneKeepAlive.move(storage, previous);
+  }
+  regular.hidden = !!grid;
+  if (grid) {
+    grid.hidden = false;
+    grid.dataset.mainFolderSurface = '1';
+    GBPaneKeepAlive.move(regular.parentNode, grid, regular.nextSibling);
+  }
+}
+
+function _folderGridHasRenderedPath(grid, path) {
+  if (!grid || !path || grid.getAttribute('aria-busy') === 'true') return false;
+  return _folderOnSurface(grid, () => _folderPath === path && !_folderBrowseIncomplete
+    && (grid._folderRenderedPath === path || (globalThis.MeldexFolderLarge?.active?.() && globalThis.MeldexFolderLarge.state()?.path === path)));
+}
+
+function _folderReleaseTransferredGrid(grid) {
+  if (_folderMainTransferredGrid === grid) _folderMountTransferredGrid(null);
+  if (!grid) return;
+  _folderReleaseSurface(grid);
+  grid.remove();
+}
+
 function _folderSurfaceKey(override) { return override || 'main'; }
 
 function _folderCurrentSurface() { return _folderRenderContainerOverride || null; }
@@ -260,7 +296,7 @@ function _folderReleaseSurface(element) {
 // 書き直しはドロップかドラッグの終了まで後回しにする（M-027。境界を越えるたびに書き直すとドラッグ中のフレームが延びる）。
 let _folderSurfaceUiSyncDeferred = false;
 function _folderActivateSurface(override, options = {}) {
-  const next = override && override.isConnected ? override : null;
+  const next = override?.isConnected ? override : _folderMainTransferredGrid;
   const changed = (_folderInteractionSurface || null) !== next || (_folderRenderContainerOverride || null) !== next;
   _folderInteractionSurface = next;
   _folderBindSurface(next);
@@ -272,7 +308,7 @@ function _folderActivateSurface(override, options = {}) {
 }
 
 function _folderSyncSurfaceUi(next) {
-  if (!next && _folderPath) {
+  if ((!next || next === _folderMainTransferredGrid) && _folderPath) {
     const select = document.getElementById('folder-layout-select');
     if (select) select.value = _folderLayout;
     if (typeof syncFolderLayoutControl === 'function') syncFolderLayoutControl();
@@ -325,14 +361,16 @@ function _folderOnSurface(override, fn) {
 
 // メインのフォルダパネルが開いているフォルダ（サブパネル等の面をつないでいる間も、メインの面の値を返す）。
 function _folderMainPath() {
-  if (!_folderRenderContainerOverride) return _folderPath;
-  return _folderSurfaceStates.get('main')?.path || '';
+  const main = _folderMainTransferredGrid || null;
+  if (_folderRenderContainerOverride === main) return _folderPath;
+  return _folderSurfaceStates.get(_folderSurfaceKey(main))?.path || '';
 }
 
 // 「今つないでいる面を読み直す」openFolder へ渡す指定。サブパネル等の面なら、その描画先と、メインの画面
 // （表示の切替・履歴・タイトル）へ触らない指定を返す。メインの面なら空（従来どおり）。
 function _folderSurfaceOpts() {
   const element = _folderResolveRenderOverride();
+  if (element === _folderMainTransferredGrid) return element ? { containerEl: element } : {};
   return element ? { containerEl: element, skipShowView: true, skipGlobalUi: true, skipNavPush: true,
     skipSaveLastView: true, skipHighlight: true, silent: true } : {};
 }

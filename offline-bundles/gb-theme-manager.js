@@ -3242,6 +3242,38 @@
     try { localStorage.removeItem(THEME_COLOR_SET_KEY); } catch {}
   }
 
+  // 色設定の写し（editor-theme）は、保存した時点の画面の全キーをまるごと持つ。テーマを明示的に
+  // 選んでいる時にそれを起動時に上から当てると、その後に変わったテーマの既定色を古い写しが隠し、
+  // 「起動直後だけ色が違い、テーマを当て直すと直る」状態になる（2026-12-09 利用者報告:
+  // 組み込みダークが起動直後だけ別の灰色・選択色で表示される）。組み込みテーマの色は写しへ
+  // 保存できず、変更はカスタムテーマに保存される設計なので、テーマを選んでいる時の色は
+  // テーマ側が正。写しから使ってよいのは、テーマが持たない色以外の値（太字・書体・寸法）だけ。
+  // テーマを選ばずに色設定だけを適用した旧来の状態（テーマ名の保存なし）は従来どおり全部使う。
+  function _isStoredColorValue(value) {
+    const text = String(value == null ? '' : value).trim();
+    if (!text) return false;
+    try { return typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('color', text); }
+    catch { return false; }
+  }
+
+  function filterStoredStyleOverrides(saved) {
+    const source = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+    let explicitTheme = '';
+    try { explicitTheme = localStorage.getItem(DEFAULT_THEME_KEY) || localStorage.getItem('editor-theme-name') || ''; } catch {}
+    if (!explicitTheme) return { values: { ...source }, dropped: [] };
+    const themeVars = withDerivedUiStyleVars(getThemeById(getDefaultThemeId())?.ui?.cssVars || {});
+    const values = {};
+    const dropped = [];
+    Object.entries(source).forEach(([key, value]) => {
+      if (key.startsWith('--') && (Object.prototype.hasOwnProperty.call(themeVars, key) || _isStoredColorValue(value))) {
+        dropped.push(key);
+        return;
+      }
+      values[key] = value;
+    });
+    return { values, dropped };
+  }
+
   const api = {
     DEFAULT_THEME_KEY,
     CUSTOM_THEMES_KEY,
@@ -3325,6 +3357,7 @@
     // 持ち出し・同期のたびに対象キーの取りこぼしが起きる。
     THEME_SETTINGS_KEYS: THEME_SETTINGS_HISTORY_KEYS,
     refreshThemeSettingsAfterExternalChange: _refreshThemeSettingsAfterHistory,
+    filterStoredStyleOverrides,
   };
 
   global.MeldexThemeManager = api;

@@ -419,6 +419,26 @@ function bdSyncSelectionRectForNode(nodeOrId, preferredNodeEl, measuredSize) {
   return true;
 }
 
+function bdPositionResizeHandles(layer, node, width, height, selected, handles) {
+  if (!selected || node.minimized || node.locked) {
+    handles.forEach(handle => handle.remove());
+    return;
+  }
+  const byCorner = new Map(Array.from(handles, handle => [handle.dataset.corner, handle]));
+  for (const corner of ['se', 'sw', 'ne', 'nw']) {
+    let handle = byCorner.get(corner);
+    if (!handle) {
+      handle = document.createElement('div');
+      handle.className = 'bd-resize is-visible';
+      handle.dataset.nodeId = node.id;
+      handle.dataset.corner = corner;
+      layer.appendChild(handle);
+    }
+    handle.style.left = (node.x + (corner.endsWith('e') ? width : 0)) + 'px';
+    handle.style.top = (node.y + (corner.startsWith('s') ? height : 0)) + 'px';
+  }
+}
+
 function bdSyncResizeHandleForNode(nodeOrId, preferredNodeEl) {
   const node = typeof nodeOrId === 'string'
     ? (typeof bd !== 'undefined' ? bd.nodes.find(n => n.id === nodeOrId) : null)
@@ -430,22 +450,9 @@ function bdSyncResizeHandleForNode(nodeOrId, preferredNodeEl) {
   const measuredSize = node.minimized ? null : { width: el.offsetWidth, height: el.offsetHeight };
   bdSyncSelectionRectForNode(node, el, measuredSize);
   const safeId = MeldexEscape.cssIdent(node.id);
-  let handle = layer.querySelector(`.bd-resize[data-node-id="${safeId}"]`);
-  if (node.minimized) {
-    if (handle) handle.remove();
-    bdPerfEnd('bdSyncResizeHandleForNode', started);
-    return true;
-  }
-  if (!handle) {
-    handle = document.createElement('div');
-    handle.className = 'bd-resize';
-    handle.dataset.nodeId = node.id;
-    layer.appendChild(handle);
-  }
-  const isSelected = typeof bd !== 'undefined' && bd.selected && bd.selected.has(node.id);
-  handle.classList.toggle('is-visible', isSelected);
-  handle.style.left = `${node.x + measuredSize.width}px`;
-  handle.style.top = `${node.y + measuredSize.height}px`;
+  const handles = layer.querySelectorAll('.bd-resize[data-node-id="' + safeId + '"]');
+  const isSelected = typeof bd !== 'undefined' && bd.selected?.has(node.id);
+  bdPositionResizeHandles(layer, node, measuredSize?.width, measuredSize?.height, isSelected, handles);
   bdPerfEnd('bdSyncResizeHandleForNode', started);
   return true;
 }

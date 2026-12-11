@@ -360,9 +360,10 @@ async function init() {
   ]).has(standaloneApp);
   try {
     const initialFetchStartedAt = typeof _perfNowMs === 'function' ? _perfNowMs() : Date.now();
+    const rootRead = isStandaloneSurface ? Promise.resolve([]) : apiFetch('/outliner-roots');
     const [vault, roots, homeRes] = await Promise.all([
       _withStartupTimeout('vault', apiFetch('/vault'), 5000, { path: '', name: '' }),
-      isStandaloneSurface ? Promise.resolve([]) : _withStartupTimeout('outliner-roots', apiFetch('/outliner-roots').catch(() => []), 5000, []),
+      _withStartupTimeout('outliner-roots', rootRead.catch(() => []), 5000, []),
       isStandaloneSurface ? Promise.resolve({ exists: false }) : _withStartupTimeout('home-folder', apiFetch('/home-folder').catch(() => ({ exists: false })), 5000, { exists: false }),
     ]);
     if (typeof _logPerfEvent === 'function') {
@@ -418,7 +419,7 @@ async function init() {
 
     // フォルダツリーとビュー復元を並行実行
     const outlinerStartedAt = typeof _perfNowMs === 'function' ? _perfNowMs() : Date.now();
-    const outlinerPromise = isStandaloneSurface ? Promise.resolve(null) : Promise.resolve(loadOutliner()).finally(() => {
+    const outlinerPromise = isStandaloneSurface ? Promise.resolve(null) : Promise.resolve(loadOutliner({ rootsRequest: rootRead, coalesce: true, preserveUnchangedRoots: true, reason: 'startup' })).finally(() => {
       if (typeof _logPerfEvent === 'function') _logPerfEvent('startup.loadOutliner.promise', outlinerStartedAt);
     });
     const linkDictPromise = isStandaloneSurface ? Promise.resolve(null) : loadLinkDict();
@@ -896,5 +897,3 @@ function _selectScreenshotRegionFromCanvas(canvas) {
     actions.style.width = '100%';
     actions.style.minWidth = '0';
     actions.setAttribute('aria-label', '範囲選択の操作');
-
-    const cancel = document.createElement('button');

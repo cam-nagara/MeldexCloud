@@ -38,6 +38,13 @@ body[data-viewer-file-drop="ready"]::after {
 /* 背景ブラー */
 .bg-layer { position: absolute; inset: 0; right: var(--sa-secondary-inset, 0px); background-size: cover; background-position: center; filter: blur(20px) brightness(0.4) saturate(1.2); transform: scale(1.1); opacity: 0; transition: opacity var(--fade-ms) ease; pointer-events: none; z-index: 0; }
 .bg-layer.show { opacity: 1; }
+:root:not([data-viewer-background="theme"]) .bg-layer { visibility: hidden; }
+:root[data-viewer-background="black"] #display { background: #000; }
+:root[data-viewer-background="white"] #display { background: #fff; }
+:root[data-viewer-background="custom"] #display { background: var(--viewer-background-color); }
+:root[data-viewer-background="checker"] #display {
+  background: repeating-conic-gradient(#ddd 0% 25%, #aaa 0% 50%) 0 0 / 20px 20px;
+}
 
 /* 表示エリア */
 /* overflow は visible（auto ではない）。パンは setZoomAt()/panBy() が #layer に transform:translate()

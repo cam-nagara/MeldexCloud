@@ -364,7 +364,7 @@
     const member = meta?.id === workspaceId && Array.isArray(meta.members)
       ? meta.members.find(item => String(item?.name || item?.user || '').trim() === user) : null;
     if (!member) throw new Error('ワークスペースのメンバーであることを確認できません');
-    return { provider, source, workspaceId, user, allowed: member.adminCliChatAllowed === true };
+    return { provider, source, workspaceId, user, allowed: member.adminCliChatAllowed === true && String(member.role || '').trim().toLowerCase() === 'owner' };
   }
 
   async function _readCloudOwnerPin(scope, keyId) {
@@ -637,7 +637,7 @@
     const member = Array.isArray(workspaceMeta?.members)
       ? workspaceMeta.members.find(item => item && String(item.name || item.user || '').trim() === user)
       : null;
-    if (workspaceMeta?.id !== workspaceId || member?.adminCliChatAllowed !== true) {
+    if (workspaceMeta?.id !== workspaceId || member?.adminCliChatAllowed !== true || String(member?.role || '').trim().toLowerCase() !== 'owner') {
       throw new Error('このユーザーには管理者PCのCLI返答が許可されていません');
     }
     return _acceptCloudSignedRequest({ provider, source: sourceFolder, user }, request);

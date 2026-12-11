@@ -440,10 +440,10 @@
         ${['owner','admin','schedule_manager','member','viewer'].map(role => `<option value="${role}"${member.role === role ? ' selected' : ''}>${{owner:'管理者（作成者）',admin:'管理者',schedule_manager:'スケジュール管理者',member:'ユーザー',viewer:'閲覧のみ'}[role]}</option>`).join('')}
       </select>
       <button type="button" class="gb-btn gb-btn-xs gb-btn-quiet" data-workspace-member-remove="${_escape(member.name || '')}" data-e2e-id="settings-workspace-member-remove-${_escape(member.name || '')}" title="アクセスユーザーから削除" aria-label="${_escape(member.name || '')}を削除">${_icon('trash2', 14)}</button>
-      <label class="gb-check" style="grid-column:1 / 3;min-width:0;" title="完全な安全は保証できません。信頼できるユーザーだけ許可してください。">
+      ${member.role === 'owner' || member.adminCliChatAllowed === true ? `<label class="gb-check" style="grid-column:1 / 3;min-width:0;" title="${member.role === 'owner' ? '管理者本人の定額ログインで返答します。各社の規約によりアカウントは他人と共有できないため、管理者本人の端末からだけ使えます。' : '管理者本人以外は使えません（各社の規約でアカウント共有は禁止）。外してください。'}">
         <input type="checkbox" data-workspace-member-cli-chat="${_escape(member.name || '')}" data-e2e-id="settings-workspace-member-cli-chat-${_escape(member.name || '')}" ${member.adminCliChatAllowed === true ? 'checked' : ''}>
-        <span>管理者PCのCLI返答を許可</span>
-      </label>
+        <span>${member.role === 'owner' ? '管理者PCのCLI返答を使う（本人のみ）' : '管理者PCのCLI返答（本人以外は無効）'}</span>
+      </label>` : ''}
     </div>`).join('');
     const virtualHtml = virtualUsers.map(user => `<div class="settings-workspace-member" data-workspace-virtual-user style="display:grid;grid-template-columns:minmax(0,1fr) 140px 44px;gap:6px;align-items:center;margin:4px 0;">
       <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${_escape(user.display || user.user || '')} <small style="color:var(--fg2);">仮ユーザー</small></span>
@@ -479,7 +479,7 @@
       ${sharedFolder ? '<div class="gb-section-desc">共有フォルダの場所は全端末共通です。変更する場合は離脱後に別のフォルダへ参加してください。</div>' : ''}
       <div class="gb-section-title" style="margin-top:12px;">${_icon('usersRound', 14)} ユーザーとアクセス権限</div>
       <div class="gb-section-desc">アカウントユーザーには共有アクセス権限を、仮ユーザーには制作管理上の所属だけを設定します。</div>
-      <div class="gb-section-desc" style="color:var(--red, #e53935);">注意：信頼できるユーザーだけに管理者PCのCLI返答を許可してください。 ${fieldHelp('完全な安全は保証できません。信頼できるユーザーだけ許可してください。', { e2eId: `workspace-cli-user-permission-help-${String(workspace.id || '').replace(/[^a-zA-Z0-9_-]/g, '-')}` })}</div>
+      <div class="gb-section-desc" style="color:var(--red, #e53935);">注意：管理者PCのCLI返答は管理者本人だけが使えます。 ${fieldHelp('管理者PCのCLIは管理者本人の定額プランのログインで動きます。各社の規約により、他の人の依頼を自分のログインで処理させることはできません。他のユーザーは各自のAPIキーやCLIを使ってください。本人の端末からでも、完全な安全は保証できません。', { e2eId: `workspace-cli-user-permission-help-${String(workspace.id || '').replace(/[^a-zA-Z0-9_-]/g, '-')}` })}</div>
       <div class="settings-workspace-members">${_memberListHtml(workspace, users)}</div>
       <div class="gb-field-row" style="justify-content:flex-start;">
         <label class="gb-field" style="margin:0;max-width:240px;"><span class="gb-label">追加するユーザー</span><input class="gb-input" data-workspace-new-user data-workspace-new-member data-e2e-id="settings-workspace-new-user-${_escape(workspace.id)}" list="${_escape(listId)}" autocomplete="off"></label>
@@ -649,7 +649,7 @@
           const memberName = checkbox.dataset.workspaceMemberCliChat || '';
           const allowed = checkbox.checked;
           if (allowed) {
-            const warning = 'このユーザーを信頼し、管理者PCのCLI返答を許可しますか？\n安全対策を講じても、管理者PCへの影響を完全には排除できません。';
+            const warning = '管理者本人の端末から、管理者PCのCLI返答を使えるようにしますか？\n安全対策を講じても、管理者PCへの影響を完全には排除できません。';
             const confirmed = typeof cfConfirm === 'function'
               ? await cfConfirm(warning)
               : window.confirm(warning);

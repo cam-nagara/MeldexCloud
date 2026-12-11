@@ -377,7 +377,7 @@
   }
 
   function folderToolbarElement(id, grid = _folderResolveRenderOverride()) {
-    if (grid) return subpanelToolbars.get(grid)?.querySelector(`[data-folder-toolbar-id="${id}"]`) || null;
+    if (grid && !grid.dataset.mainFolderSurface) return subpanelToolbars.get(grid)?.querySelector(`[data-folder-toolbar-id="${id}"]`) || null;
     return document.getElementById(id);
   }
 
@@ -456,7 +456,7 @@
   }
 
   function updateFolderToolbarActions() {
-    _folderOnSurface(null, syncFolderToolbarActions);
+    _folderOnSurface(_folderMainTransferredGrid, syncFolderToolbarActions);
     const grid = document.querySelector('#gb-subpanel-content .gb-subpanel-folder-root');
     if (grid && subpanelToolbars.has(grid)) _folderOnSurface(grid, syncFolderToolbarActions);
     if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();

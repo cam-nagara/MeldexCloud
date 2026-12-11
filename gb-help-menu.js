@@ -367,7 +367,7 @@ function showMeldexAboutDialog(returnFocus) {
         <li>Tray / hotkey: <a href="https://github.com/moses-palmer/pystray" target="_blank" rel="noopener" data-e2e-id="settings-about-credit-pystray">pystray</a> / <a href="https://github.com/moses-palmer/pynput" target="_blank" rel="noopener" data-e2e-id="settings-about-credit-pynput">pynput</a> (LGPLv3)</li>
       </ul>
       <div class="settings-about-muted" style="margin-top:10px;">
-        詳細は <code>LICENSE</code>, <code>THIRD-PARTY.md</code>, <code>CREDITS.md</code>, <code>fonts/OFL.txt</code> を参照してください。
+        詳細は <code>LICENSE</code>, <code>THIRD-PARTY.md</code>, <code>CREDITS.md</code>, <code>fonts/OFL.txt</code>, <code>licenses/</code>（GPL/LGPL本文とLGPLライブラリの差し替え手順）を参照してください。
       </div>
       <div class="btn-row" style="margin-top:10px;justify-content:flex-start;">
         <button type="button" data-action="_openMeldexLegalDoc('PRIVACY.html')">プライバシーポリシー</button>

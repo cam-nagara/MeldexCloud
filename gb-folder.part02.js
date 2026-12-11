@@ -255,6 +255,7 @@ function _folderRequestSelectionSubpanel(item) {
     Promise.resolve(openLinkedPathInRightPane(target.path, target.name, {
       linkType: target.type,
       sourceEl,
+      firstSubpanelTab: true,
       selectionIsCurrent,
     })).catch(() => {});
   }, _FOLDER_SELECT_SUBPANEL_DELAY_MS);

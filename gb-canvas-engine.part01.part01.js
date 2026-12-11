@@ -315,7 +315,11 @@ function bdSyncResizeHandles() {
   if (!layer) return;
   const existingHandles = new Map();
   const existingRects = new Map();
-  layer.querySelectorAll('.bd-resize[data-node-id]').forEach(handle => existingHandles.set(handle.dataset.nodeId, handle));
+  layer.querySelectorAll('.bd-resize[data-node-id]').forEach(handle => {
+    const handles = existingHandles.get(handle.dataset.nodeId) || [];
+    handles.push(handle);
+    existingHandles.set(handle.dataset.nodeId, handles);
+  });
   layer.querySelectorAll('.bd-selection-rect[data-node-id]').forEach(rect => existingRects.set(rect.dataset.nodeId, rect));
   // 選択枠 (.bd-selection-rect) はカード形状 (clip-path) に依らず矩形で表示するため、
   // カード本体 (.bd-node) の中ではなく `#bd-resize-layer` 内の兄弟要素として配置し、
@@ -357,22 +361,10 @@ function bdSyncResizeHandles() {
     }
     existingRects.delete(node.id);
 
-    // リサイズハンドル (最小化ノードはハンドル不要)
-    if (!node.minimized) {
-      let handle = existingHandles.get(node.id);
-      if (!handle) {
-        handle = document.createElement('div');
-        handle.className = 'bd-resize';
-        handle.dataset.nodeId = node.id;
-        layer.appendChild(handle);
-      }
-      handle.classList.toggle('is-visible', isSelected);
-      handle.style.left = `${node.x + width}px`;
-      handle.style.top = `${node.y + height}px`;
-      existingHandles.delete(node.id);
-    }
+    bdPositionResizeHandles(layer, node, width, height, isSelected, existingHandles.get(node.id) || []);
+    existingHandles.delete(node.id);
   });
-  existingHandles.forEach(handle => handle.remove());
+  existingHandles.forEach(handles => handles.forEach(handle => handle.remove()));
   existingRects.forEach(rect => rect.remove());
 
   // Gap-1 §9.6: マルチ選択時の統合グループアンカー（bbox の 4 辺中央 + 四隅）

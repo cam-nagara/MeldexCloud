@@ -178,6 +178,7 @@ function bdInitInteraction(root) {
   const touchPointers = new Map();
   let resizing=null, resizeNode=null, resizeSX, resizeSY, resizeOW, resizeOH;
   let resizeSelection=null;
+  let resizeFromLeft = false, resizeFromTop = false;
   let selRect=null, selStart=null;
   let dragUndoCaptured = false;
   // CSP互換: Space+ドラッグでパン、Ctrl+Space+ドラッグでズーム、Shift+Space+ドラッグで回転
@@ -507,8 +508,10 @@ function bdInitInteraction(root) {
     const uniformScale = Math.max(0.1, imageScale || Math.sqrt(Math.max(0.01, scaleX * scaleY)));
     snapshot.items.forEach(item => {
       const node = item.node;
-      node.x = snapshot.x0 + (item.x - snapshot.x0) * scaleX;
-      node.y = snapshot.y0 + (item.y - snapshot.y0) * scaleY;
+      const offsetX = (item.x - snapshot.x0) * scaleX;
+      const offsetY = (item.y - snapshot.y0) * scaleY;
+      node.x = snapshot.x0 + offsetX + (resizeFromLeft ? snapshot.width * (1 - scaleX) : 0);
+      node.y = snapshot.y0 + offsetY + (resizeFromTop ? snapshot.height * (1 - scaleY) : 0);
       if (item.isImage) {
         node.w = Math.max(40, Math.round(item.w * uniformScale));
         node.h = 0;
@@ -523,6 +526,15 @@ function bdInitInteraction(root) {
       el.style.top = node.y + 'px';
       el.style.width = node.w + 'px';
       el.style.minHeight = node.h ? (node.h + 'px') : '';
+      // 画像の高さと本文の最小高は実寸で決まる。反対側の辺をその実寸で固定する。
+      if (resizeFromLeft) {
+        node.x += item.w * scaleX - el.offsetWidth;
+        el.style.left = node.x + 'px';
+      }
+      if (resizeFromTop) {
+        node.y += item.h * scaleY - el.offsetHeight;
+        el.style.top = node.y + 'px';
+      }
       // 雲型・トゲ型 (直線/曲線)・もやもや はサイズに応じて山の個数と clip-path を再計算する
       if (el.dataset.shape === 'cloud' || el.dataset.shape === 'thorn' || el.dataset.shape === 'thorn-curve' || el.dataset.shape === 'fluffy') {
         const ns = typeof bdGetNodeStyle === 'function' ? bdGetNodeStyle(node) : null;
@@ -751,6 +763,8 @@ function bdInitInteraction(root) {
         resizing=nid;
         resizeSX=e.clientX;
         resizeSY=e.clientY;
+        resizeFromLeft = e.target.dataset.corner?.endsWith('w') === true;
+        resizeFromTop = e.target.dataset.corner?.startsWith('n') === true;
         resizeOW=resizeSelection.width;
         resizeOH=resizeSelection.height;
         bdPushUndo();
@@ -1026,8 +1040,8 @@ function bdInitInteraction(root) {
     }
     if (resizing && resizeSelection) {
       const resizeDelta = pointerWorldDelta({ sx: resizeSX, sy: resizeSY }, e);
-      const nextW = Math.max(40, resizeOW + resizeDelta.dx);
-      const nextH = Math.max(28, resizeOH + resizeDelta.dy);
+      const nextW = Math.max(40, resizeOW + (resizeFromLeft ? -resizeDelta.dx : resizeDelta.dx));
+      const nextH = Math.max(28, resizeOH + (resizeFromTop ? -resizeDelta.dy : resizeDelta.dy));
       const scaleX = nextW / Math.max(1, resizeOW);
       const scaleY = nextH / Math.max(1, resizeOH);
       const imageScale = Math.abs(e.clientX - resizeSX) >= Math.abs(e.clientY - resizeSY) ? scaleX : scaleY;

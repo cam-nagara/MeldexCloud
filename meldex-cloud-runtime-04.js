@@ -30437,7 +30437,7 @@
     const member = meta?.id === workspaceId && Array.isArray(meta.members)
       ? meta.members.find(item => String(item?.name || item?.user || '').trim() === user) : null;
     if (!member) throw new Error('ワークスペースのメンバーであることを確認できません');
-    return { provider, source, workspaceId, user, allowed: member.adminCliChatAllowed === true };
+    return { provider, source, workspaceId, user, allowed: member.adminCliChatAllowed === true && String(member.role || '').trim().toLowerCase() === 'owner' };
   }
 
   async function _readCloudOwnerPin(scope, keyId) {
@@ -30710,7 +30710,7 @@
     const member = Array.isArray(workspaceMeta?.members)
       ? workspaceMeta.members.find(item => item && String(item.name || item.user || '').trim() === user)
       : null;
-    if (workspaceMeta?.id !== workspaceId || member?.adminCliChatAllowed !== true) {
+    if (workspaceMeta?.id !== workspaceId || member?.adminCliChatAllowed !== true || String(member?.role || '').trim().toLowerCase() !== 'owner') {
       throw new Error('このユーザーには管理者PCのCLI返答が許可されていません');
     }
     return _acceptCloudSignedRequest({ provider, source: sourceFolder, user }, request);
@@ -93263,7 +93263,9 @@ ${reason.message}`
   const TOOLTIP_ID = 'gb-tooltip';
   const MODAL_OVERLAY_SELECTOR = '.modal-overlay, .gb-modal-overlay, .gb-cal-modal-overlay, .link-modal-overlay';
   const ACTIVE_MODAL_TOOLTIP_PORTAL_SELECTOR = '.gb-fmt-popup, .gb-palette-popup';
-  const SHOW_DELAY_MS = 350;
+  const SHOW_DELAY_MS = 450;
+  const RESHOW_WINDOW_MS = 500;
+  let lastHoverVisibleAt = -Infinity;
   const FOCUS_DELAY_MS = 120;
   const HIDE_DELAY_MS = 80;
   const TOUCH_LONG_PRESS_MS = 520;
@@ -93669,7 +93671,8 @@ ${reason.message}`
 
   function activeModalOverlay() {
     const overlays = [...document.querySelectorAll(MODAL_OVERLAY_SELECTOR)]
-      .filter(node => node instanceof HTMLElement && node.isConnected);
+      .filter(node => node instanceof HTMLElement && node.getClientRects().length > 0
+        && getComputedStyle(node).visibility !== 'hidden');
     return overlays.length ? overlays[overlays.length - 1] : null;
   }
 
@@ -94025,6 +94028,7 @@ ${reason.message}`
     }
     const text = explicitText != null ? String(explicitText).trim() : getTooltipText(el);
     if (!text) {
+      if (pendingEl === el) pendingEl = null;
       if (shouldKeepNativeTitleSuppressed(el)) return;
       restoreNativeTitle(el);
       return;
@@ -94076,7 +94080,7 @@ ${reason.message}`
   function hideNow(options) {
     const prev = activeEl || pendingEl;
     const suppressUntilLeave = !!options?.suppressUntilLeave;
-    const suppressTarget = suppressUntilLeave ? activeEl : null;
+    const suppressTarget = suppressUntilLeave ? prev : null;
     clearTimers();
     stopDetachCheck();
     activeEl = null;
@@ -94096,8 +94100,8 @@ ${reason.message}`
     }
   }
 
-  function queueShow(el, delay) {
-    if (!el || el === activeEl || el === pendingEl) return;
+  function queueShow(el, delay, restart = false) {
+    if (!el || el === activeEl || (!restart && el === pendingEl)) return;
     if (isInputSuppressed()) return;
     if (isWrappingActiveTextEditor(el)) return;
     // 前の表示はここで即座に消す（フォーカス移動では focusout の遅延非表示を
@@ -94107,11 +94111,11 @@ ${reason.message}`
     if (suppressedEl && !suppressedEl.contains(el)) clearSuppressed();
     if (isSuppressed(el)) return;
     clearTimers();
-    if (activeEl && activeEl !== el) restoreNativeTitle(activeEl);
+    if (pendingEl && pendingEl !== el) restoreNativeTitle(pendingEl);
     activeEl = null;
     pendingEl = el;
     suppressNativeTitle(el);
-    showTimer = window.setTimeout(() => {
+    const display = () => {
       showTimer = 0;
       // 待っている間に入力・編集が始まっていれば出さない
       if (isInputSuppressed() || isWrappingActiveTextEditor(el)) {
@@ -94119,7 +94123,9 @@ ${reason.message}`
         return;
       }
       showFor(el);
-    }, delay);
+    };
+    if (delay > 0) showTimer = window.setTimeout(display, delay);
+    else display();
   }
 
   function queueHide(el) {
@@ -94200,6 +94206,7 @@ ${reason.message}`
 
   // 表示中・表示待ちのツールチップを、共通部品以外（リンクの内容表示など）も含めてすべて消す。
   function dismissAll(options) {
+    lastHoverVisibleAt = -Infinity;
     clearTouchLongPress();
     if (activeEl || pendingEl) hideNow({ suppressUntilLeave: !!options?.suppressUntilLeave });
     try {
@@ -94297,7 +94304,12 @@ ${reason.message}`
     if (cellTitleEl) suppressNativeTitle(cellTitleEl);
     const el = findTooltipTarget(ev.target);
     if (!el) return;
-    queueShow(el, SHOW_DELAY_MS);
+    queueHover(el);
+  }
+
+  function queueHover(el, moved = false) {
+    const immediate = performance.now() - lastHoverVisibleAt <= RESHOW_WINDOW_MS;
+    queueShow(el, immediate ? 0 : SHOW_DELAY_MS, moved);
   }
 
   function handlePointerOut(ev) {
@@ -94313,12 +94325,14 @@ ${reason.message}`
       clearSuppressed();
     }
     const el = activeEl || pendingEl;
-    if (!el) return;
-    if (ev.relatedTarget instanceof Node && el.contains(ev.relatedTarget)) return;
-    queueHide(el);
+    if (!el || findTooltipTarget(ev.relatedTarget) === el) return;
+    if (activeEl && !tooltipEl?.hidden) lastHoverVisibleAt = performance.now();
+    hideNow();
   }
 
   function handlePointerMove(ev) {
+    const previous = lastPointerPos;
+    const wasInputQuiet = inputQuiet;
     trackMousePosition(ev);
     if (ev.pointerType && ev.pointerType !== 'mouse') {
       // 長押しの途中で指が動いたら（スクロールやドラッグ）説明を出さない
@@ -94328,25 +94342,14 @@ ${reason.message}`
       }
       return;
     }
-    if (!activeEl && !pendingEl) return;
-    if (mousePressed || nativeDragging) {
-      dismissAll({ reason: 'drag' });
-      return;
-    }
+    if (isInputSuppressed() || (!activeEl && !pendingEl && !wasInputQuiet)) return;
+    if (previous && lastPointerPos && Math.abs(lastPointerPos.x - previous.x) <= 0.5
+        && Math.abs(lastPointerPos.y - previous.y) <= 0.5) return;
     const el = findTooltipTarget(ev.target);
-    if (activeEl) {
-      hideNow({ suppressUntilLeave: true });
-      if (el && !isSuppressed(el)) queueShow(el, SHOW_DELAY_MS);
-      return;
-    }
-    if (!el) {
-      hideNow();
-      return;
-    }
-    if (pendingEl && el !== pendingEl && !pendingEl.contains(el)) {
-      hideNow();
-      queueShow(el, SHOW_DELAY_MS);
-    }
+    if (activeEl && activeEl === el) return;
+    if (activeEl && !tooltipEl?.hidden) lastHoverVisibleAt = performance.now();
+    if (el) queueHover(el, true);
+    else if (activeEl || pendingEl) hideNow();
   }
 
   function handlePointerDown(ev) {
@@ -94354,11 +94357,13 @@ ${reason.message}`
       mousePressed = true;
       const pos = pointerPos(ev);
       if (pos) lastPointerPos = pos;
-      if (activeEl || pendingEl || touchLongPressEl) {
-        clearTouchLongPress();
-        hideNow({ suppressUntilLeave: true });
+      const pressedTarget = findTooltipTarget(ev.target);
+      dismissAll({ reason: 'pointerdown', suppressUntilLeave: true });
+      if (pressedTarget && !isSuppressed(pressedTarget)) {
+        clearSuppressed();
+        suppressedEl = pressedTarget;
+        suppressNativeTitle(pressedTarget);
       }
-      dismissAll({ reason: 'pointerdown' });
       return;
     }
     // タッチ・ペンでの明示的な長押しは入力中の抑止より優先する
@@ -103803,6 +103808,38 @@ async function _applyImportedCustomColors(rawColors, mode) {
     try { localStorage.removeItem(THEME_COLOR_SET_KEY); } catch {}
   }
 
+  // 色設定の写し（editor-theme）は、保存した時点の画面の全キーをまるごと持つ。テーマを明示的に
+  // 選んでいる時にそれを起動時に上から当てると、その後に変わったテーマの既定色を古い写しが隠し、
+  // 「起動直後だけ色が違い、テーマを当て直すと直る」状態になる（2026-12-09 利用者報告:
+  // 組み込みダークが起動直後だけ別の灰色・選択色で表示される）。組み込みテーマの色は写しへ
+  // 保存できず、変更はカスタムテーマに保存される設計なので、テーマを選んでいる時の色は
+  // テーマ側が正。写しから使ってよいのは、テーマが持たない色以外の値（太字・書体・寸法）だけ。
+  // テーマを選ばずに色設定だけを適用した旧来の状態（テーマ名の保存なし）は従来どおり全部使う。
+  function _isStoredColorValue(value) {
+    const text = String(value == null ? '' : value).trim();
+    if (!text) return false;
+    try { return typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('color', text); }
+    catch { return false; }
+  }
+
+  function filterStoredStyleOverrides(saved) {
+    const source = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+    let explicitTheme = '';
+    try { explicitTheme = localStorage.getItem(DEFAULT_THEME_KEY) || localStorage.getItem('editor-theme-name') || ''; } catch {}
+    if (!explicitTheme) return { values: { ...source }, dropped: [] };
+    const themeVars = withDerivedUiStyleVars(getThemeById(getDefaultThemeId())?.ui?.cssVars || {});
+    const values = {};
+    const dropped = [];
+    Object.entries(source).forEach(([key, value]) => {
+      if (key.startsWith('--') && (Object.prototype.hasOwnProperty.call(themeVars, key) || _isStoredColorValue(value))) {
+        dropped.push(key);
+        return;
+      }
+      values[key] = value;
+    });
+    return { values, dropped };
+  }
+
   const api = {
     DEFAULT_THEME_KEY,
     CUSTOM_THEMES_KEY,
@@ -103886,6 +103923,7 @@ async function _applyImportedCustomColors(rawColors, mode) {
     // 持ち出し・同期のたびに対象キーの取りこぼしが起きる。
     THEME_SETTINGS_KEYS: THEME_SETTINGS_HISTORY_KEYS,
     refreshThemeSettingsAfterExternalChange: _refreshThemeSettingsAfterHistory,
+    filterStoredStyleOverrides,
   };
 
   global.MeldexThemeManager = api;
