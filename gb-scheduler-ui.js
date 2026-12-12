@@ -724,29 +724,51 @@
     host.appendChild(message);
   }
 
-  function injectToolbarSelectors() {
-    document.querySelectorAll('.gb-toolbar-cal').forEach(toolbar => {
-      const settingsButton = toolbar.querySelector('[data-cal-action="productionManagement"]');
-      if (settingsButton) {
-        settingsButton.title = '制作設定';
-        settingsButton.setAttribute('aria-label', '制作設定');
-        settingsButton.dataset.gbTooltip = '制作設定';
+  const calendarToolbarSelector = '.gb-toolbar-cal';
+
+  function injectToolbarSelector(toolbar) {
+    if (!toolbar.isConnected) return;
+    const settingsButton = toolbar.querySelector('[data-cal-action="productionManagement"]');
+    if (settingsButton) {
+      if (settingsButton.title !== '制作設定') settingsButton.title = '制作設定';
+      if (settingsButton.getAttribute('aria-label') !== '制作設定') settingsButton.setAttribute('aria-label', '制作設定');
+      if (settingsButton.dataset.gbTooltip !== '制作設定') settingsButton.dataset.gbTooltip = '制作設定';
+    }
+    if (toolbar.querySelector('[data-scheduler-toolbar-selector]')) return;
+    const anchor = toolbar.querySelector('[data-cal-action="recalculate"]');
+    const actions = anchor ? null : toolbar.querySelector('.gb-cal-toolbar-actions');
+    if (!anchor && !actions) return;
+    const selector = createProposalSelector({ toolbar: true, e2eId: 'scheduler-toolbar-proposal-selector' });
+    selector.dataset.schedulerToolbarSelector = '1';
+    if (anchor) anchor.before(selector);
+    else actions.prepend(selector);
+  }
+
+  function refreshChangedCalendarToolbars(records) {
+    const toolbars = new Set();
+    const parents = new Set(records.map(record => record.target));
+    for (const parent of parents) {
+      const toolbar = parent.closest?.(calendarToolbarSelector);
+      if (toolbar) toolbars.add(toolbar);
+    }
+    for (const record of records) {
+      for (const added of record.addedNodes) {
+        if (added.nodeType !== Node.ELEMENT_NODE || !added.isConnected) continue;
+        if (added.matches(calendarToolbarSelector)) toolbars.add(added);
+        if (added.firstElementChild) {
+          added.querySelectorAll(calendarToolbarSelector).forEach(toolbar => toolbars.add(toolbar));
+        }
       }
-      if (toolbar.querySelector('[data-scheduler-toolbar-selector]')) return;
-      const selector = createProposalSelector({ toolbar: true, e2eId: 'scheduler-toolbar-proposal-selector' });
-      selector.dataset.schedulerToolbarSelector = '1';
-      const anchor = toolbar.querySelector('[data-cal-action="recalculate"]');
-      if (anchor) anchor.before(selector);
-      else toolbar.querySelector('.gb-cal-toolbar-actions')?.prepend(selector);
-    });
+    }
+    toolbars.forEach(injectToolbarSelector);
   }
 
   function install() {
     const original = window.openProductionRecalculate;
     window.openProductionRecalculateLegacy = original;
     window.openProductionRecalculate = openAutoAllocation;
-    injectToolbarSelectors();
-    toolbarObserver = new MutationObserver(injectToolbarSelectors);
+    document.querySelectorAll(calendarToolbarSelector).forEach(injectToolbarSelector);
+    toolbarObserver = new MutationObserver(refreshChangedCalendarToolbars);
     toolbarObserver.observe(document.documentElement, { childList: true, subtree: true });
     document.addEventListener('meldex:scheduler-proposals-changed', event => {
       syncAllSelectors();

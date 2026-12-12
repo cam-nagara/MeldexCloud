@@ -1,3 +1,56 @@
+  if (_fileLockLoaded || _fileLockEntries.length) return _fileLockEntries;
+  _fileLockEntries = _readCachedFileLocks();
+  return _fileLockEntries;
+}
+function _fileLockEntryFromEntries(entries, path) {
+  if (!entries?.length) return null;
+  const fid = typeof _pathToFileId === 'function' ? _pathToFileId(path) : '';
+  const target = _normalizeLockedItemPath(path);
+  return (entries || []).find(entry => {
+    if (fid && entry?.file_id === fid) return true;
+    // normalized_path はサーバーで解決した絶対パス、path は設定時の表示パス（ワークスペース相対）。
+    // 画面のパスは相対なので両方と照合する（file_id の無いファイルのロックが見つからなかった。S4）
+    return [entry?.normalized_path, entry?.path].some((raw) => {
+      const base = _normalizeLockedItemPath(raw || '');
+      return base && (target === base || target.startsWith(base + '/'));
+    });
+  }) || null;
+}
+async function _migrateLegacyLocksToServerIfOwner() {
+  if (_legacyFileLocksMigrated) return;
+  _legacyFileLocksMigrated = true;
+  await _ensureRoleLoaded();
+  if (!isFileLockOwner()) return;
+  const legacy = _legacyLockedItems();
+  if (!legacy || Array.isArray(legacy.entries)) return;
+  const pairs = Object.entries(legacy).filter(([, value]) => value === true);
+  if (!pairs.length) return;
+  for (const [key] of pairs) {
+    const path = (typeof _fileIdToPath === 'function' && _fileIdToPath(key)) || key;
+    if (!path || _isFileLockSystemExcluded(path)) continue;
+    try {
+      await _fileLockApi('/file-lock', {
+        method: 'PUT',
+        body: JSON.stringify({ path, file_id: path === key ? '' : key }),
+      });
+    } catch {}
+  }
+}
+async function _ensureLocksLoaded(options = {}) {
+  const force = !!options.force;
+  if (_fileLockLoaded && !force) return _fileLockEntries;
+  if (_fileLockLoadPromise && !force) return _fileLockLoadPromise;
+  const pending = (async () => {
+    await _ensureRoleLoaded();
+    await _migrateLegacyLocksToServerIfOwner();
+    try {
+      const data = await _fileLockApi(options.reuseVerified ? '/file-lock?verified=1' : '/file-lock');
+      if (_fileLockLoadPromise === pending) _writeFileLockCache(data.entries || []);
+    } catch {
+      if (_fileLockLoadPromise === pending) _writeFileLockCache(_readCachedFileLocks());
+    }
+    if (!_fileLockRefreshTimer) {
+      _fileLockRefreshTimer = setInterval(() => {
         if (typeof document !== 'undefined' && document.hidden) return;
         _ensureLocksLoaded({ force: true, reuseVerified: true })
           .then(() => window.MeldexFileLockBadge?.refreshAll?.())
@@ -13,8 +66,8 @@
 function getLockedItems() { return { entries: _fileLockEntries.slice() }; }
 function _fileLockEntryForPath(path) {
   if (isSystemLockedItem(path)) return { system: true, path, lock_reason: 'システム保護' };
-  const fid = typeof _pathToFileId === 'function' ? _pathToFileId(path) : '';
   if (_fileLockLoaded || _fileLockEntries.length) return _fileLockEntryFromEntries(_fileLockEntries, path);
+  const fid = typeof _pathToFileId === 'function' ? _pathToFileId(path) : '';
   const legacy = _legacyLockedItems();
   if (fid && legacy[fid]) return { path, file_id: fid };
   return legacy[path] ? { path } : null;
@@ -845,56 +898,3 @@ function createTreeNodeFromBrowse(item, rootPath) {
 
   // --- ダブルクリック: 共通アクティベーション（一度だけ開く）。名前変更はF2/メニューへ移動 ---
   row.ondblclick = (e) => {
-    e.stopPropagation();
-    // 単クリックで開く設定の時は、直前の2回のclickで既にactivateNodeが呼ばれているため
-    // ここでの追加呼び出しは行わない（3重起動防止）。
-    if (window.GBOutlinerActivation?.singleClickOpensItems?.()) return;
-    window.GBOutlinerActivation?.activateNode(div);
-  };
-
-  // --- 右クリックメニュー ＋ 長押しで同メニュー（タッチ/ペン） ---
-  const _openTreeRowCtxMenu = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    // 右クリックしたノードが選択に含まれていなければ、単一選択に切り替え
-    if (!treeSelection.has(div)) {
-      treeSelection.clear();
-      treeSelection.add(div);
-      treeSelection.lastClicked = div;
-    }
-    const z = parseFloat(document.documentElement.style.zoom) || 1;
-    showTreeContextMenu(e.clientX / z, e.clientY / z, div, item, label);
-  };
-  row.addEventListener('contextmenu', _openTreeRowCtxMenu);
-  if (typeof addLongPressHandler === 'function') {
-    addLongPressHandler(row, _openTreeRowCtxMenu);
-  }
-
-  // --- ドラッグ&ドロップ ---
-  row.addEventListener('dragstart', (e) => {
-    if (item._isRoot) {
-      e.preventDefault();
-      return;
-    }
-    // 複数選択中にドラッグ開始: 選択に含まれていなければ単一選択に切り替え
-    if (!treeSelection.has(div)) {
-      treeSelection.clear();
-      treeSelection.add(div);
-      treeSelection.lastClicked = div;
-    }
-    draggedNode = div;
-    // 仮想化コンテナのスクロール自動アンマウントから、ドラッグ中の元行を除外する
-    if (item.path) window.GBOutlinerVirtualRender?.setDragExempt(item.path);
-    // DOM順でソート（上から下の順序を維持）
-    const selectedNodes = [...treeSelection.items].sort((a, b) => {
-      const position = a.compareDocumentPosition(b);
-      if (position & Node.DOCUMENT_POSITION_DISCONNECTED) return 0;
-      return position & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : position & Node.DOCUMENT_POSITION_PRECEDING ? 1 : 0;
-    });
-    // 開始行の祖先フォルダが古い選択に残っていても、画像等の子行を
-    // ドラッグした操作で親フォルダごと昇格させない。その後、通常の
-    // 親子de-dupを行い、同じ選択を2回移動しない。
-    draggedNodes = _treeWithoutSelectedDescendants(selectedNodes, node => node._nodeData?.path, item.path);
-    draggedNodes.forEach(n => n.querySelector('.tree-node-row')?.classList.add('dragging'));
-    const payload = _treeDragPayload(item, draggedNodes);
-    e.dataTransfer.effectAllowed = 'copyMove';

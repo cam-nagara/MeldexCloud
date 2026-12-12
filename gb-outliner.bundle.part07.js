@@ -1,3 +1,77 @@
+  if (createdItems.length === 1 && typeof pushCreatedOutlinerItemHistory === 'function') {
+    pushCreatedOutlinerItemHistory(createdItems[0], '複製: ' + createdItems[0].name, { scope: historyScope, ...(typeof options.refresh === 'function' ? { refresh: options.refresh } : {}) });
+  } else if (createdItems.length > 1) {
+    _pushCreatedOutlinerItemsHistory(createdItems, `複製: ${createdItems.length} 件`, historyScope, options);
+  }
+  };
+  if (reservation) reservation.capture(register); else register();
+  return result;
+  } finally { reservation?.cancel(); }
+}
+
+// 複数の作ったものを1つの取り消しの記録にする（取り消し=全部をゴミ箱へ、やり直し=ゴミ箱から全部戻す）。
+function _pushCreatedOutlinerItemsHistory(createdItems, label, scope, options = {}) {
+  if (typeof historyPush !== 'function' || !createdItems.length) return null;
+  const records = createdItems.map(item => ({ ...item, trashRef: null }));
+  const refresh = async () => {
+    if (typeof options.refresh === 'function') { await options.refresh(); return; }
+    await _outlinerSyncFoldersOrReload(records.map(record => _outlinerParentPath(record.path)));
+  };
+  const entry = historyPush(label,
+    async () => {
+      // 一部だけ移せた時も、成功した画像のごみ箱参照を保持して残りだけを再試行する。
+      const pending = records.filter(record => !record.trashRef);
+      if (!pending.length) { await refresh(); return; }
+      const targets = pending.map(record => ({ path: record.path, kind: record.kind }));
+      const results = await _deleteCopiedOutlinerItems(targets);
+      const failures = [];
+      pending.forEach((record, index) => {
+        const outcome = results[index];
+        const ref = outcome?.status === 'fulfilled' ? _outlinerTrashRefFromResponse(outcome.value) : null;
+        if (ref) record.trashRef = ref; else failures.push(record);
+      });
+      await refresh();
+      if (failures.length) throw new Error(`${failures.length} 件をゴミ箱へ移せませんでした`);
+    },
+    async () => {
+      const pending = records.filter(record => record.trashRef);
+      const outcomes = await restoreTrashRefsWithConflicts(pending.map(record => record.trashRef), { batchMinimum: 2 });
+      const failures = pending.filter((record, index) => {
+        const result = outcomes[index];
+        if (!result?.ok || result.skipped) return true;
+        record.path = result.value?.restored_to || result.value?.restored_path || record.path;
+        record.trashRef = null;
+        return false;
+      });
+      await refresh();
+      if (failures.length) throw new Error(`${failures.length} 件をゴミ箱から戻せませんでした`);
+    },
+    scope);
+  const companionOwner = records.length === 2 && records.some(record => record.type === 'database' && record.kind === 'folder')
+    ? records.find(record => record.type === 'form-app' && record.kind === 'file' && record.path === options.companionOwner)?.path || '' : '';
+  if (typeof historyMarkFileEffects === 'function') historyMarkFileEffects(entry, { undoDeletes: records.map(record => record.path),
+    ...(companionOwner ? { undoCompanionOwner: companionOwner } : {}) });
+  return entry;
+}
+
+async function _deleteCopiedOutlinerItems(targets) {
+  const warning = typeof MeldexDeleteImpactWarning !== 'undefined' ? MeldexDeleteImpactWarning : null;
+  if (targets.length > OUTLINER_DELETE_BATCH_CHUNK && warning?.authorizeReversibleDelete) {
+    return _deleteOutlinerTargetsInChunks(targets, { silentError: true });
+  }
+  const confirmation = warning?.authorizeReversibleDelete
+    ? await warning.authorizeReversibleDelete(targets) : { confirmed: true, operation: 'trash' };
+  if (!confirmation) throw new Error('参照の確認ができなかったため取り消しを中止しました');
+  return _deleteOutlinerTargetsSequentially(targets, { confirmation, silentError: true });
+}
+
+function _outlinerReportBatchResult(result, verbDone, failMessage) {
+  const reason = result.failed ? _outlinerFailureReason(result.error) : '';
+  const suffix = reason ? `：${reason}` : '';
+  if (!result.failed) {
+    showStatus(`${result.ok}件を${verbDone}`);
+  } else if (!result.ok) {
+    showStatus(`${failMessage}${suffix}`, true);
   } else {
     showStatus(`${result.ok}件を${verbDone}。${result.failed}件は失敗しました${suffix}`, true);
   }
@@ -497,7 +571,7 @@ function _outlinerAppendOpenSubmenu(menu, nodeData, nodeEl, activate) {
       _outlinerAppendMenuItem(openPanel, {
         label: 'ボードで開く', icon: 'presentation', action: () => {
           closeTreeContextMenu();
-          openImageInCanvas(nodeData);
+          return openImageInCanvas(nodeData, { directory: _outlinerParentPath(nodeData.archive_path || nodeData.path) });
         },
       });
     }
@@ -824,77 +898,3 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
       addMenuItem('リンクファイルとして貼り付け', () => { closeTreeContextMenu(); return linkActions.pasteClipboardAsLinkFiles(copiedClip, pasteTarget, { revealTreeDestination: true }); }, null, 'clipboardPaste');
     }
   }
-
-  // --- URLをコピー ---
-  if (!isMulti && nodeData.path) {
-    addMenuItem('URLをコピー', () => {
-      closeTreeContextMenu();
-      return _outlinerCopyLink(nodeData);
-    }, null, 'link');
-  }
-
-  // --- リネーム（F2と同じ共通ヘルパー。単一選択時のみ、エントリ以外、ロック中は無効） ---
-  if (!isMulti && !isEntity && !_locked && !nodeData._isRoot) {
-    addMenuItem('リネーム', () => {
-      closeTreeContextMenu();
-      window.GBOutlinerActivation?.startRenameForNode(nodeEl, labelEl, nodeData);
-    }, null, 'pencil');
-  } else if (isMulti) {
-    const targets = treeSelection.getNodeData();
-    const batchRename = window.MeldexCloudBatchRename;
-    if (batchRename?.canRenameSelection?.(targets, item => isItemLocked(item.path))) {
-      addMenuItem('リネーム…', () => {
-        closeTreeContextMenu();
-        return batchRename.openSelectionDialog(targets);
-      }, null, 'pencil');
-    }
-  }
-
-  // --- パスをコピー ---
-  {
-    const pathTargets = isMulti
-      ? [...treeSelection.items]
-          .map(node => ({ node, data: node._nodeData }))
-          .filter(item => item.data?.path)
-      : (nodeData.path ? [{ node: nodeEl, data: nodeData }] : []);
-    if (pathTargets.length > 0) {
-      const pathLabel = isMulti ? `パスをコピー（${pathTargets.length}件）` : 'パスをコピー';
-      addMenuItem(pathLabel, () => {
-        closeTreeContextMenu();
-        const copyPaths = pathTargets.map(item => _outlinerLocalCopyPath(item.node, item.data)).filter(Boolean);
-        const paths = copyPaths.join('\n');
-        const msg = pathTargets.length === 1
-          ? 'パスをコピーしました: ' + copyPaths[0]
-          : `パスをコピーしました（${pathTargets.length}件）`;
-        navigator.clipboard.writeText(paths).then(() => {
-          showStatus(msg);
-        }).catch(() => {
-          const ta = document.createElement('textarea');
-          ta.value = paths; document.body.appendChild(ta);
-          ta.select(); document.execCommand('copy'); ta.remove();
-          showStatus(msg);
-        });
-      }, null, 'clipboardList');
-    }
-  }
-
-  // --- お気に入り（1項目だけが対象のため単独選択時のみ） ---
-  if (!isMulti && !isEntity && nodeData.path) {
-    const isFav = getFavorites().some(f => f.path === nodeData.path);
-    addMenuItem(isFav ? 'お気に入りを外す' : 'お気に入りに追加', () => {
-      closeTreeContextMenu();
-      if (isFav) removeFromFavorites(nodeData.path);
-      else addToFavorites(nodeData.name, nodeData.path, nodeData.type);
-    }, null, isFav ? 'starOff' : 'star');
-  }
-
-  // --- エクスポート ---
-  if (!isMulti && nodeData.path) {
-    const _expItems = [];
-    const pushExportItem = (label, url, extension, filetypes) => {
-      const baseName = (typeof MeldexExportSave !== 'undefined' && typeof MeldexExportSave.guessNameFromPath === 'function')
-        ? MeldexExportSave.guessNameFromPath(nodeData.path, nodeData.name || '無題')
-        : (nodeData.name || '無題');
-      const stem = String(baseName || '無題').replace(/\.[^.]+$/, '') || '無題';
-      _expItems.push({
-        label,

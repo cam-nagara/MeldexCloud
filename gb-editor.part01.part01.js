@@ -1200,10 +1200,7 @@ async function openPage(label, path, opts) {
   if (!openOpts.skipAutoVersion) startAutoVersion(path, 'file');
   // 独立した描画先は module 読込時の _wireNoteEditableElement(#page-content) の対象外
   // なので、このpc自身へ同じ配線を行う（IME合成・貼り付け・縦書き等）。
-  if (openOpts.containerEl && !pc._noteEditableWired) {
-    pc.contentEditable = 'true';
-    _wireNoteEditableElement(pc);
-  }
+  if (openOpts.containerEl && !pc._noteEditableWired) _wireNoteEditableElement(pc);
   if (openOpts.containerEl && typeof bindNoteEditorContextMenu === 'function') bindNoteEditorContextMenu(pc);
   window.MeldexNoteBlockTypes?.trackCodeCounts?.(pc);
   // 修正3（誤PUTの防止）: 旧ノート用の2秒自動保存タイマーを、pc.dataset.path
@@ -1250,8 +1247,8 @@ async function openPage(label, path, opts) {
   if (!openOpts.skipGlobalUi && typeof GBPaneBridge !== 'undefined' && typeof GBPaneBridge.syncFollowingVersionTabs === 'function') {
     GBPaneBridge.syncFollowingVersionTabs();
   }
-  // 編集ロック
-  pc.contentEditable = isItemLocked(path) ? 'false' : 'true';
+  // 本文と保存用の版情報がそろうまで、前の本文も新規の編集面も編集させない。
+  pc.contentEditable = 'false';
 
   // フォルダツリーで対応するノードをハイライト
   if (!openOpts.skipHighlight) highlightOutlinerNode(path);

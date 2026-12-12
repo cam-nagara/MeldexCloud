@@ -1,3 +1,77 @@
+      if (!row) return;
+      if (!_outlinerRectsOverlap(lassoRect, _outlinerLassoRowRect(row))) return;
+      hitNodes.push(nodeEl);
+      if (selectionMode === 'toggle' && base.has(nodeEl)) treeSelection.remove(nodeEl);
+      else treeSelection.add(nodeEl);
+    });
+    treeSelection.lastClicked = hitNodes[hitNodes.length - 1] || [...treeSelection.items].pop() || treeSelection.lastClicked;
+    if (treeSelection.items.size > 1) showStatus(treeSelection.items.size + ' 件選択中');
+    // 仮想化コンテナ（フォルダツリー改修Phase3）: 現在マウントされていない行も、
+    // 矩形の論理Y範囲から該当する表示モデルの行を求めて選択状態に反映する（§2.5）。
+    if (window.GBOutlinerVirtualRender?.applyLassoSelection) {
+      const basePaths = new Set([...base].map(node => node?._nodeData?.path).filter(Boolean));
+      window.GBOutlinerVirtualRender.applyLassoSelection({
+        lassoRect, scope: selectionScope, mode: selectionMode, basePaths,
+      });
+    }
+  };
+
+  const beginLasso = (event) => {
+    if (active) return;
+    active = true;
+    if (!pointerCaptured && pointerId != null && scroller.setPointerCapture) {
+      try {
+        scroller.setPointerCapture(pointerId);
+        pointerCaptured = true;
+      } catch {}
+    }
+    box = document.createElement('div');
+    box.className = 'outliner-lasso-box';
+    _savedScrollerPosition = scroller.style.position;
+    scroller.style.position = 'relative';
+    scroller.appendChild(box);
+    if (selectionMode === 'replace') treeSelection.clear();
+    updateSelection(_outlinerLassoRectForEvent(event));
+  };
+
+  const endLasso = event => {
+    if ((!tracking && !active) || event.pointerId !== pointerId) return;
+    const wasActive = active;
+    active = false;
+    tracking = false;
+    removeDocumentPointerEndHandlers();
+    box?.remove();
+    box = null;
+    if (pointerCaptured && pointerId != null && scroller.releasePointerCapture) {
+      try { scroller.releasePointerCapture(pointerId); } catch {}
+    }
+    pointerId = null;
+    pointerCaptured = false;
+    // pointerdown で設定した inline position を元に戻す
+    if (_savedScrollerPosition !== null) {
+      scroller.style.position = _savedScrollerPosition;
+      _savedScrollerPosition = null;
+    }
+    // 矩形選択は空白からしか開始しない（§2.5）ため、項目行クリックとの競合は起こらず、
+    // 行クリック抑止のための暫定フラグ（フォルダツリー改修Phase 2で撤去済み）は不要になった。
+    if (!wasActive && selectionMode === 'replace') treeSelection.clear();
+  };
+
+  function addDocumentPointerEndHandlers() {
+    document.addEventListener('pointermove', moveLasso, true);
+    document.addEventListener('pointerup', endLasso, true);
+    document.addEventListener('pointercancel', endLasso, true);
+  }
+
+  function removeDocumentPointerEndHandlers() {
+    document.removeEventListener('pointermove', moveLasso, true);
+    document.removeEventListener('pointerup', endLasso, true);
+    document.removeEventListener('pointercancel', endLasso, true);
+  }
+
+  scroller.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    if (e.pointerType && e.pointerType !== 'mouse') return;
     // 空白ヒットテスト（§2.5）: 明示コントロール・項目行のいずれでもない場合だけ矩形選択を待機する。
     // 項目行から始まるドラッグは、選択状態やmodifierキーに関わらず矩形選択に一切入らない
     // （ネイティブHTML5ドラッグ = 項目移動にそのまま委ねる。行のdraggable属性を一時的に

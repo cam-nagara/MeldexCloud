@@ -719,25 +719,37 @@ function bdAppendLinkBadge(div, node, showLinkBadges = true) {
     if (!node.link || !ev.dataTransfer) return;
     if (typeof bdSuppressNodeClickAfterDrag === 'function') bdSuppressNodeClickAfterDrag([node.id]);
     // M-026: 番号の今の場所が通信せずに分かれば（Cloud版が覚えている場所）今のパスで渡し、番号も添える。
-    const linkPath = typeof bdRefCurrentPathSync === 'function' ? bdRefCurrentPathSync(node.linkRef, node.link) : node.link;
-    const linkRecord = typeof bdRefTrusted === 'function' ? bdRefTrusted(node.linkRef, node.link) : null;
-    const label = String(node.text || linkPath).trim() || String(linkPath).split(/[\\/]/).filter(Boolean).pop() || '';
-    ev.dataTransfer.effectAllowed = 'copyMove';
-    ev.dataTransfer.setData('text/plain', label);
-    const payload = {
-      name: label,
-      path: linkPath,
-      type: node.linkType || 'file',
+    const fileReference = candidate => {
+      if (!candidate.link) return null;
+      const path = typeof bdRefCurrentPathSync === 'function'
+        ? bdRefCurrentPathSync(candidate.linkRef, candidate.link) : candidate.link;
+      const record = typeof bdRefTrusted === 'function' ? bdRefTrusted(candidate.linkRef, candidate.link) : null;
+      const name = String(candidate.text || path).trim() || String(path).split(/[\\/]/).filter(Boolean).pop() || '';
+      const item = { name, path, type: candidate.linkType || 'file' };
+      if (record) item.ref = { id: record.id, path: bdRefNormalizePath(path) };
+      return item;
     };
-    if (linkRecord) payload.ref = { id: linkRecord.id, path: bdRefNormalizePath(linkPath) };
     const selectedNodes = typeof bd !== 'undefined' && bd.selected?.has?.(node.id)
       ? (bd.nodes || []).filter(candidate => bd.selected.has(candidate.id)) : [node];
-    if (selectedNodes.length > 1 && window.MeldexBoardTransfer?.setBoardNodesDragData) {
-      window.MeldexBoardTransfer.setBoardNodesDragData(ev.dataTransfer, selectedNodes);
-    } else {
-      ev.dataTransfer.setData('application/x-meldex-node', JSON.stringify(payload));
-      window.MeldexDnD?.beginCrossWindowDrag?.(ev.dataTransfer, payload, 'node');
+    const primary = fileReference(node);
+    // フォルダ側でAltが選ぶリンク作成もChromeのネイティブドラッグで受け取れるようにする。
+    ev.dataTransfer.effectAllowed = 'all';
+    ev.dataTransfer.setData('text/plain', primary.name);
+    let payload = primary;
+    if (selectedNodes.length > 1) {
+      if (!window.MeldexBoardTransfer?.setBoardNodesDragData?.(ev.dataTransfer, selectedNodes)) {
+        ev.preventDefault();
+        showStatus('選んだトピックをすべてドラッグできませんでした。選択件数を減らして再試行してください。', true);
+        return;
+      }
+      const items = selectedNodes.map(fileReference);
+      // フォルダの受け口には参照先を全件渡す。一部だけのリンク作成は行わない。
+      if (items.some(item => !item)) return;
+      payload = { ...primary, items };
     }
+    ev.dataTransfer.setData('application/x-meldex-node', JSON.stringify(payload));
+    const dnd = typeof MeldexDnD !== 'undefined' ? MeldexDnD : window.MeldexDnD;
+    dnd?.beginCrossWindowDrag?.(ev.dataTransfer, payload, 'node');
   });
   div.addEventListener('dragend', () => {
     if (typeof bdSuppressNodeClickAfterDrag === 'function') bdSuppressNodeClickAfterDrag([node.id]);
@@ -778,14 +790,11 @@ function bdAppendLinkOpenButton(div, node, resolved) {
   button.dataset.e2eId = `board-card-${node.id}-open-link`;
   button.title = 'リンク先を開く';
   button.setAttribute('aria-label', 'リンク先を開く');
-  button.draggable = false;
+  // リンクボタンはボード内の座標移動を開始しないため、ここから参照先をドラッグできる。
+  button.draggable = !!node.link;
   button.innerHTML = typeof lucide === 'function' ? lucide('externalLink', 14) : '↗';
   button.addEventListener('pointerdown', ev => ev.stopPropagation());
   button.addEventListener('mousedown', ev => ev.stopPropagation());
-  button.addEventListener('dragstart', ev => {
-    ev.preventDefault();
-    ev.stopPropagation();
-  });
   button.addEventListener('click', ev => {
     ev.preventDefault();
     ev.stopPropagation();

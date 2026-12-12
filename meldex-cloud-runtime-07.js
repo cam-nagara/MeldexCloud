@@ -777,8 +777,21 @@
     }
   }
 
-  const observer = new MutationObserver(() => {
-    document.querySelectorAll('.settings-modal').forEach(render);
+  const panelSelector = '.settings-panel[data-panel="全般"]';
+  const observer = new MutationObserver(records => {
+    const modals = new Set();
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        if (node.matches('.settings-modal')) modals.add(node);
+        node.querySelectorAll('.settings-modal').forEach(modal => modals.add(modal));
+        if (node.matches(panelSelector) || node.querySelector(panelSelector)) {
+          const modal = node.closest('.settings-modal');
+          if (modal) modals.add(modal);
+        }
+      }
+    }
+    modals.forEach(render);
   });
   const start = () => {
     observer.observe(document.documentElement, { childList: true, subtree: true });
@@ -1029,7 +1042,23 @@
     }
     paint(false);
   }
-  const observer = new MutationObserver(() => document.querySelectorAll('.settings-modal').forEach(renderSettings));
+  const settingsPanelSelector = '.settings-panel[data-panel="全般"]';
+  const observer = new MutationObserver(records => {
+    if (!desktop()) return;
+    const modals = new Set();
+    for (const record of records) {
+      const target = record.target;
+      if (target.matches?.(settingsPanelSelector)) modals.add(target.closest('.settings-modal'));
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        if (node.matches(settingsPanelSelector)) modals.add(node.closest('.settings-modal'));
+        for (const panel of node.querySelectorAll(settingsPanelSelector)) {
+          modals.add(panel.closest('.settings-modal'));
+        }
+      }
+    }
+    for (const modal of modals) if (modal?.isConnected) renderSettings(modal);
+  });
   async function resumeJobs() {
     if (!desktop() || typeof runBackgroundJob !== 'function') return;
     try {
@@ -11485,29 +11514,51 @@
     host.appendChild(message);
   }
 
-  function injectToolbarSelectors() {
-    document.querySelectorAll('.gb-toolbar-cal').forEach(toolbar => {
-      const settingsButton = toolbar.querySelector('[data-cal-action="productionManagement"]');
-      if (settingsButton) {
-        settingsButton.title = '制作設定';
-        settingsButton.setAttribute('aria-label', '制作設定');
-        settingsButton.dataset.gbTooltip = '制作設定';
+  const calendarToolbarSelector = '.gb-toolbar-cal';
+
+  function injectToolbarSelector(toolbar) {
+    if (!toolbar.isConnected) return;
+    const settingsButton = toolbar.querySelector('[data-cal-action="productionManagement"]');
+    if (settingsButton) {
+      if (settingsButton.title !== '制作設定') settingsButton.title = '制作設定';
+      if (settingsButton.getAttribute('aria-label') !== '制作設定') settingsButton.setAttribute('aria-label', '制作設定');
+      if (settingsButton.dataset.gbTooltip !== '制作設定') settingsButton.dataset.gbTooltip = '制作設定';
+    }
+    if (toolbar.querySelector('[data-scheduler-toolbar-selector]')) return;
+    const anchor = toolbar.querySelector('[data-cal-action="recalculate"]');
+    const actions = anchor ? null : toolbar.querySelector('.gb-cal-toolbar-actions');
+    if (!anchor && !actions) return;
+    const selector = createProposalSelector({ toolbar: true, e2eId: 'scheduler-toolbar-proposal-selector' });
+    selector.dataset.schedulerToolbarSelector = '1';
+    if (anchor) anchor.before(selector);
+    else actions.prepend(selector);
+  }
+
+  function refreshChangedCalendarToolbars(records) {
+    const toolbars = new Set();
+    const parents = new Set(records.map(record => record.target));
+    for (const parent of parents) {
+      const toolbar = parent.closest?.(calendarToolbarSelector);
+      if (toolbar) toolbars.add(toolbar);
+    }
+    for (const record of records) {
+      for (const added of record.addedNodes) {
+        if (added.nodeType !== Node.ELEMENT_NODE || !added.isConnected) continue;
+        if (added.matches(calendarToolbarSelector)) toolbars.add(added);
+        if (added.firstElementChild) {
+          added.querySelectorAll(calendarToolbarSelector).forEach(toolbar => toolbars.add(toolbar));
+        }
       }
-      if (toolbar.querySelector('[data-scheduler-toolbar-selector]')) return;
-      const selector = createProposalSelector({ toolbar: true, e2eId: 'scheduler-toolbar-proposal-selector' });
-      selector.dataset.schedulerToolbarSelector = '1';
-      const anchor = toolbar.querySelector('[data-cal-action="recalculate"]');
-      if (anchor) anchor.before(selector);
-      else toolbar.querySelector('.gb-cal-toolbar-actions')?.prepend(selector);
-    });
+    }
+    toolbars.forEach(injectToolbarSelector);
   }
 
   function install() {
     const original = window.openProductionRecalculate;
     window.openProductionRecalculateLegacy = original;
     window.openProductionRecalculate = openAutoAllocation;
-    injectToolbarSelectors();
-    toolbarObserver = new MutationObserver(injectToolbarSelectors);
+    document.querySelectorAll(calendarToolbarSelector).forEach(injectToolbarSelector);
+    toolbarObserver = new MutationObserver(refreshChangedCalendarToolbars);
     toolbarObserver.observe(document.documentElement, { childList: true, subtree: true });
     document.addEventListener('meldex:scheduler-proposals-changed', event => {
       syncAllSelectors();
@@ -17665,9 +17716,12 @@
   const STORAGE_KEY = 'meldex-note-display-filter-v1';
   let lastBlock = null;
   let popup = null;
+  let syncFilterMenu = null;
+  const pendingFilter = { categories: {}, statuses: {} };
+  let filterSaveFailed = false;
 
   function editor() { return (global.GBEditorHost?.element('page-content') || document.getElementById('page-content')); }
-  function readFilter() {
+  function readFilter(requireStorage = false) {
     const initial = { categories: {}, statuses: {} };
     CATEGORY.forEach(item => { initial.categories[item.id] = true; });
     STATUSES.forEach(item => { initial.statuses[item.id || 'unset'] = true; });
@@ -17675,7 +17729,9 @@
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
       if (saved?.categories) Object.assign(initial.categories, saved.categories);
       if (saved?.statuses) Object.assign(initial.statuses, saved.statuses);
-    } catch {}
+    } catch (error) {
+      if (requireStorage) throw error;
+    }
     return initial;
   }
   let filter = readFilter();
@@ -17712,6 +17768,7 @@
   function closePopup() {
     popup?.remove();
     popup = null;
+    syncFilterMenu = null;
     document.removeEventListener('pointerdown', outsidePopup, true);
   }
   function outsidePopup(event) {
@@ -17800,16 +17857,39 @@
   }
 
   function saveAndApply() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(filter));
+    try {
+      const saved = readFilter(true);
+      Object.assign(saved.categories, pendingFilter.categories);
+      Object.assign(saved.statuses, pendingFilter.statuses);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+      filter = saved;
+      pendingFilter.categories = {};
+      pendingFilter.statuses = {};
+      filterSaveFailed = false;
+    } catch {
+      // 失敗中に選んだ設定を保つ。再試行は変更した項目だけを最新の保存値へ反映する。
+      Object.assign(filter.categories, pendingFilter.categories);
+      Object.assign(filter.statuses, pendingFilter.statuses);
+      filterSaveFailed = true;
+      if (typeof showStatus === 'function') showStatus('ノートの表示設定を保存できません', true);
+    }
     applyFilter();
+    syncFilterMenu?.();
   }
 
   function showFilterMenu(anchor) {
     const menu = openPopup(anchor, '表示する要素');
-    CATEGORY.forEach(item => menu.appendChild(checkboxRow(item.label, filter.categories[item.id] !== false, value => {
-      filter.categories[item.id] = value;
-      saveAndApply();
-    })));
+    const controls = [];
+    const addOption = (group, item) => {
+      const key = item.id || 'unset';
+      const row = checkboxRow(item.label, filter[group][key] !== false, value => {
+        pendingFilter[group][key] = value;
+        saveAndApply();
+      });
+      controls.push({ group, key, input: row.children[0] });
+      menu.appendChild(row);
+    };
+    CATEGORY.forEach(item => addOption('categories', item));
     const divider = document.createElement('div');
     divider.className = 'gb-context-menu-sep';
     menu.appendChild(divider);
@@ -17817,13 +17897,19 @@
     statusTitle.className = 'note-status-filter-section-title';
     statusTitle.textContent = 'ステータス';
     menu.appendChild(statusTitle);
-    STATUSES.forEach(item => {
-      const key = item.id || 'unset';
-      menu.appendChild(checkboxRow(item.label, filter.statuses[key] !== false, value => {
-        filter.statuses[key] = value;
-        saveAndApply();
-      }));
-    });
+    STATUSES.forEach(item => addOption('statuses', item));
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'note-status-filter-row';
+    retry.setAttribute('role', 'menuitem');
+    retry.textContent = '表示設定を保存し直す';
+    retry.addEventListener('click', saveAndApply);
+    menu.appendChild(retry);
+    syncFilterMenu = () => {
+      controls.forEach(({ group, key, input }) => { input.checked = filter[group][key] !== false; });
+      retry.hidden = !filterSaveFailed;
+    };
+    syncFilterMenu();
   }
 
   function categoryFor(block) {
@@ -18871,6 +18957,7 @@
     if (!document.getElementById('mn-bottom-nav')) {
       const nav = document.createElement('nav');
       nav.id = 'mn-bottom-nav';
+      nav.dataset.meldexOperationAvoid = '';
       nav.setAttribute('aria-label', 'モバイルナビゲーション');
       const items = [
         { id: 'tree', label: 'ツリー', icon: 'folderTree', fallback: '☰' },
@@ -19684,12 +19771,13 @@
     const flat = [];
     const collect = (list, prefix) => {
       for (const item of list || []) {
-        if (!item || item.type === 'separator' || item.sep || item.hidden) continue;
-        if (Array.isArray(item.children) && item.children.length) {
-          collect(item.children, item.label ? `${item.label} / ` : prefix);
+        if (!item || item.type === 'separator' || item.sep || item.separator || item.hidden) continue;
+        const label = String(item.label || item.title || '').trim();
+        const children = Array.isArray(item.submenu) && item.submenu.length ? item.submenu : item.children;
+        if (Array.isArray(children) && children.length) {
+          collect(children, label ? `${prefix}${label} / ` : prefix);
           continue;
         }
-        const label = String(item.label || item.title || '').trim();
         if (!label) continue;
         const fn = item.action || item.onClick || item.run;
         if (typeof fn !== 'function' && !item.disabled) continue;

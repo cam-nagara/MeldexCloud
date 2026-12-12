@@ -26,9 +26,9 @@
   const PREBUILT_SPLIT_BUNDLES = {
     'meldex-core.js': { file: 'meldex-core.bundle.js', hash: '1626844c81e8', parts: { 'meldex-core.bundle.part01.js': '8be53b9bbccb', 'meldex-core.bundle.part02.js': 'ffa2b365b923', 'meldex-core.bundle.part03.js': 'b3885fe14bdb', 'meldex-core.bundle.part04.js': '9a6f571d96f3', 'meldex-core.bundle.part05.js': '78f5771c4ca6', 'meldex-core.bundle.part06.js': '43639f649e1f' } },
     'gb-app.js': { file: 'gb-app.bundle.js', hash: 'fd99ef77aab2', parts: { 'gb-app.bundle.part01.js': '142d54d14fb0', 'gb-app.bundle.part02.js': '8184e9a40749', 'gb-app.bundle.part03.js': '8cf005a1b5a1', 'gb-app.bundle.part04.js': 'c5afd680de88', 'gb-app.bundle.part05.js': 'c58466d9226e', 'gb-app.bundle.part06.js': 'd5fab3c09350', 'gb-app.bundle.part07.js': '5204ff6c2c7f', 'gb-app.bundle.part08.js': 'dcc768354229' } },
-    'gb-theme-manager.js': { file: 'gb-theme-manager.bundle.js', hash: 'b2e630b96847', parts: { 'gb-theme-manager.bundle.part01.js': '7035c2a02c41', 'gb-theme-manager.bundle.part02.js': '3357f0e96dcc', 'gb-theme-manager.bundle.part03.js': '3f074afe6e2e', 'gb-theme-manager.bundle.part04.js': '7532c7da3e40' } },
-    'gb-outliner.js': { file: 'gb-outliner.bundle.js', hash: '084705d74388', parts: { 'gb-outliner.bundle.part01.js': '57f180c97444', 'gb-outliner.bundle.part02.js': '6a071839e7d2', 'gb-outliner.bundle.part03.js': 'efbebb2b34e2', 'gb-outliner.bundle.part04.js': '3004a0522c1f', 'gb-outliner.bundle.part05.js': 'ac5ad87e0953', 'gb-outliner.bundle.part06.js': '891692d376b7', 'gb-outliner.bundle.part07.js': '375629fdfbc6', 'gb-outliner.bundle.part08.js': 'ecc514763257', 'gb-outliner.bundle.part09.js': '5fde8df1d7f7', 'gb-outliner.bundle.part10.js': '651ecaf3247f' } },
-    'gb-data-access-dropbox-fileops.js': { file: 'gb-data-access-dropbox-fileops.bundle.js', hash: 'e2f3c4e543f6', parts: { 'gb-data-access-dropbox-fileops.bundle.part01.js': 'c34e1189c7d6', 'gb-data-access-dropbox-fileops.bundle.part02.js': '5d1f8b835f36', 'gb-data-access-dropbox-fileops.bundle.part03.js': '840d509eca63', 'gb-data-access-dropbox-fileops.bundle.part04.js': 'e5448bfd12a5', 'gb-data-access-dropbox-fileops.bundle.part05.js': '1b69c8ee0d5a', 'gb-data-access-dropbox-fileops.bundle.part06.js': '92fa484a08f8', 'gb-data-access-dropbox-fileops.bundle.part07.js': '0e336ac22a4b', 'gb-data-access-dropbox-fileops.bundle.part08.js': 'e0d70c6e4ca0', 'gb-data-access-dropbox-fileops.bundle.part09.js': '6b7550f9baf3', 'gb-data-access-dropbox-fileops.bundle.part10.js': 'd58c948e8932', 'gb-data-access-dropbox-fileops.bundle.part11.js': '8f7c7f681dc1', 'gb-data-access-dropbox-fileops.bundle.part12.js': '7b4c8c30f28b', 'gb-data-access-dropbox-fileops.bundle.part13.js': 'edcb501d9729' } },
+    'gb-theme-manager.js': { file: 'gb-theme-manager.bundle.js', hash: '4d14380bade4', parts: { 'gb-theme-manager.bundle.part01.js': '9c027d3aed81', 'gb-theme-manager.bundle.part02.js': '5c83c4d06e18', 'gb-theme-manager.bundle.part03.js': '47e31e4b2d4f', 'gb-theme-manager.bundle.part04.js': '79bbe8be2fcd' } },
+    'gb-outliner.js': { file: 'gb-outliner.bundle.js', hash: 'b45cdedfe4f5', parts: { 'gb-outliner.bundle.part01.js': '57f180c97444', 'gb-outliner.bundle.part02.js': '773639195e66', 'gb-outliner.bundle.part03.js': '2e8f20385a90', 'gb-outliner.bundle.part04.js': '9dcd90adc9cf', 'gb-outliner.bundle.part05.js': 'c7916ab9cd1c', 'gb-outliner.bundle.part06.js': '32599e1f539e', 'gb-outliner.bundle.part07.js': '855b256ff0f2', 'gb-outliner.bundle.part08.js': '18daf141b181', 'gb-outliner.bundle.part09.js': '3c1f951d19b4', 'gb-outliner.bundle.part10.js': '57e7a4f7eefd' } },
+    'gb-data-access-dropbox-fileops.js': { file: 'gb-data-access-dropbox-fileops.bundle.js', hash: 'ce9cb8763857', parts: { 'gb-data-access-dropbox-fileops.bundle.part01.js': 'c34e1189c7d6', 'gb-data-access-dropbox-fileops.bundle.part02.js': '5d1f8b835f36', 'gb-data-access-dropbox-fileops.bundle.part03.js': '840d509eca63', 'gb-data-access-dropbox-fileops.bundle.part04.js': 'e5448bfd12a5', 'gb-data-access-dropbox-fileops.bundle.part05.js': '1b69c8ee0d5a', 'gb-data-access-dropbox-fileops.bundle.part06.js': '92fa484a08f8', 'gb-data-access-dropbox-fileops.bundle.part07.js': '0e336ac22a4b', 'gb-data-access-dropbox-fileops.bundle.part08.js': 'e0d70c6e4ca0', 'gb-data-access-dropbox-fileops.bundle.part09.js': '6b7550f9baf3', 'gb-data-access-dropbox-fileops.bundle.part10.js': 'd58c948e8932', 'gb-data-access-dropbox-fileops.bundle.part11.js': '8f7c7f681dc1', 'gb-data-access-dropbox-fileops.bundle.part12.js': '7b4c8c30f28b', 'gb-data-access-dropbox-fileops.bundle.part13.js': '2034bb29ff00' } },
     'gb-cloud-mobile-editbar.js': { file: 'gb-cloud-mobile-editbar.bundle.js', hash: 'cdc9482f47ea', parts: { 'gb-cloud-mobile-editbar.bundle.part01.js': '72fccde3f468', 'gb-cloud-mobile-editbar.bundle.part02.js': 'a3df6054dfba', 'gb-cloud-mobile-editbar.bundle.part03.js': 'cc936b3e154c' } },
   };
 
@@ -639,6 +639,7 @@
   let _paletteObserverWaiting = false;
   let _paletteBindRaf = 0;
   let _themeColorSetCommitTimer = 0;
+  let _pendingThemeColorSetStorage = null;
   let _themeColorSetCommitToken = 0;
   let _boardRenderToken = 0;
   let _themeUiApplicationsCss = '';
@@ -1436,6 +1437,7 @@
       global.dispatchEvent(new CustomEvent('meldex-theme-change', { detail: { themeId: getDefaultThemeId(), resolvedThemeId: themeDef.id } }));
     }
     if (changed.has(THEME_COLOR_SET_KEY) || changed.has(THEME_COLOR_SLOT_SETTINGS_KEY) || changed.has(THEME_COLOR_EXTRA_SLOT_SETTINGS_KEY) || changed.has(STANDARD_PALETTE_ADJUST_STORAGE_KEY)) {
+      cancelThemeColorSetCommit();
       const stored = readStoredThemeColorSet() || resolveThemeColorSet(getThemeById(getDefaultThemeId()));
       _activeThemeColorSet = paintThemeColorSet(stored, { bindTargets: true });
       if (typeof global.syncThemeColorSetSwatches === 'function') global.syncThemeColorSetSwatches(document, _activeThemeColorSet);
@@ -2482,6 +2484,7 @@
   }
 
   function applyPaletteTargets(themeDef) {
+    cancelThemeColorSetCommit();
     const themePalette = resolveThemeColorSet(themeDef);
     const storedPalette = readStoredThemeColorSet();
     const palette = paintThemeColorSet(storedPalette || themePalette, { themeDef });
@@ -2518,19 +2521,27 @@
     return next;
   }
 
+  function flushThemeColorSetStorage() {
+    const pending = _pendingThemeColorSetStorage;
+    _pendingThemeColorSetStorage = null;
+    pending?.();
+  }
+
   function scheduleThemeColorSetCommit(colors, options = {}) {
     cancelThemeColorSetCommit();
     const token = ++_themeColorSetCommitToken;
     const scheduledThemeId = getDefaultThemeId();
+    _pendingThemeColorSetStorage = () => {
+      if (getDefaultThemeId() !== scheduledThemeId) return;
+      const before = _captureThemeSettingsStorage([THEME_COLOR_SET_KEY]);
+      try { localStorage.setItem(THEME_COLOR_SET_KEY, JSON.stringify(colors)); } catch {}
+      _pushThemeSettingsHistory('設定: テーマカラーセット変更', before, [THEME_COLOR_SET_KEY], '', options);
+    };
     _themeColorSetCommitTimer = setTimeout(() => {
       if (token !== _themeColorSetCommitToken) return;
       _themeColorSetCommitTimer = 0;
-      if (options.save !== false && getDefaultThemeId() !== scheduledThemeId) return;
-      const before = _captureThemeSettingsStorage([THEME_COLOR_SET_KEY]);
-      if (options.save !== false) {
-        try { localStorage.setItem(THEME_COLOR_SET_KEY, JSON.stringify(colors)); } catch {}
-      }
-      _pushThemeSettingsHistory('設定: テーマカラーセット変更', before, [THEME_COLOR_SET_KEY], '', options);
+      flushThemeColorSetStorage();
+      if (getDefaultThemeId() !== scheduledThemeId) return;
       if (options.bindTargets !== false) bindPaletteTargets(colors);
       if (options.renderBoard !== false) scheduleBoardRender();
       global.dispatchEvent(new CustomEvent('meldex-theme-color-set-change', { detail: { colorSet: colors } }));
@@ -2540,6 +2551,7 @@
   function cancelThemeColorSetCommit() {
     clearTimeout(_themeColorSetCommitTimer);
     _themeColorSetCommitTimer = 0;
+    _pendingThemeColorSetStorage = null;
     _themeColorSetCommitToken += 1;
   }
 
@@ -3887,6 +3899,7 @@
     getThemeAccentPolicy,
     getEffectiveThemeAccent,
     setThemeColorSet,
+    flushThemeColorSetStorage,
     resetThemeColorSet,
     getThemeUiApplications,
     saveThemeUiApplications,

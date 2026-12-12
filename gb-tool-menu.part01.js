@@ -402,7 +402,9 @@ function getActiveScriptNoteComponent() {
 }
 
 function isScriptNotePath(path = '') {
-  return /(\.mel-scenario|\.scriptnote\.json)$/i.test(String(path || '').trim());
+  const value = String(path || '').trim();
+  return window.MeldexDocumentPackage?.formatForPath(value)?.[0] === 'scenario'
+    || /(\.mel-scenario|\.scriptnote\.json)$/i.test(value);
 }
 
 function isScriptNoteBrowseItem(item) {

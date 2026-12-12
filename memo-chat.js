@@ -232,83 +232,107 @@
     await loadLatest(options);
   }
 
-  function promptText(title, label, value = '', confirmLabel = 'OK') {
-    return new Promise(resolve => {
-      if (!window.GBUI?.createModal) {
-        resolve(null);
+  function showRoomNameDialog({ title, value = '', confirmLabel, save, afterSave }) {
+    if (!window.GBUI?.createModal) return;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'mc-modal-input';
+    input.value = value;
+    input.setAttribute('aria-label', 'ルーム名');
+    input.maxLength = 80;
+    const error = document.createElement('p');
+    error.setAttribute('role', 'alert');
+    error.hidden = true;
+    const ok = document.createElement('button');
+    ok.type = 'button';
+    ok.className = 'gb-btn gb-btn-primary';
+    ok.textContent = confirmLabel;
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'gb-btn';
+    cancel.textContent = 'キャンセル';
+    let saving = false;
+    const modal = window.GBUI.createModal({
+      title, body: [input, error], footer: [cancel, ok], variant: 'standard',
+      initialFocus: () => input,
+      onBeforeClose: () => !saving,
+    });
+    const submit = async () => {
+      if (saving) return;
+      const name = input.value.trim();
+      if (!name) { input.focus(); return; }
+      saving = true;
+      input.disabled = ok.disabled = cancel.disabled = true;
+      error.hidden = true;
+      let saved;
+      try {
+        saved = await save(name);
+      } catch (err) {
+        setStatus('ルームを保存できませんでした: ' + (err.userMessage || err.message), true);
+      } finally {
+        saving = false;
+        input.disabled = ok.disabled = cancel.disabled = false;
+      }
+      if (!saved) {
+        error.textContent = els.mcStatus.textContent;
+        error.hidden = false;
+        input.focus();
         return;
       }
-      const input = document.createElement('input');
-      input.type = 'text';
-      input.className = 'mc-modal-input';
-      input.value = value;
-      input.setAttribute('aria-label', label);
-      input.maxLength = 80;
-      const ok = document.createElement('button');
-      ok.type = 'button';
-      ok.className = 'gb-btn gb-btn-primary';
-      ok.textContent = confirmLabel;
-      const cancel = document.createElement('button');
-      cancel.type = 'button';
-      cancel.className = 'gb-btn';
-      cancel.textContent = 'キャンセル';
-      let result = null;
-      const modal = window.GBUI.createModal({
-        title, body: [input], footer: [cancel, ok], variant: 'standard',
-        onClose: () => resolve(result),
-      });
-      const submit = () => {
-        const text = input.value.trim();
-        if (!text) { input.focus(); return; }
-        result = text;
-        modal.close('ok');
-      };
-      ok.addEventListener('click', submit);
-      cancel.addEventListener('click', () => modal.close('cancel'));
-      input.addEventListener('keydown', event => {
-        if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); submit(); }
-      });
-      const originalClose = modal.close;
-      modal.close = (...args) => {
-        const closed = originalClose.apply(modal, args);
-        resolve(result);
-        return closed;
-      };
-      modal.open();
-      setTimeout(() => { input.focus(); input.select(); }, 0);
+      modal.close('ok');
+      if (!afterSave) return;
+      try { await afterSave(saved); }
+      catch (err) { setStatus('ルームの保存後に一覧を表示できませんでした: ' + (err.userMessage || err.message), true); }
+    };
+    ok.addEventListener('click', submit);
+    cancel.addEventListener('click', () => modal.close('cancel'));
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); submit(); }
+    });
+    modal.open();
+    input.select();
+  }
+
+  function createRoom() {
+    showRoomNameDialog({
+      title: 'ルームを作成', confirmLabel: '作成',
+      async save(name) {
+        try { return (await api('/api/memo-chat/rooms', { body: { name } })).room; }
+        catch (error) {
+          setStatus('ルームを作成できませんでした: ' + error.message, true);
+          return null;
+        }
+      },
+      async afterSave(room) {
+        await loadRooms(room.id);
+        await switchRoom(room.id);
+        setStatus('ルーム「' + room.name + '」を作成しました');
+        // 作成直後に入力欄から発言を書き始められるようにする。
+        if (state.mode === 'text') els.mcEditor.focus();
+      },
     });
   }
 
-  async function createRoom() {
-    const name = await promptText('ルームを作成', 'ルーム名', '', '作成');
-    if (!name) return;
-    try {
-      const data = await api('/api/memo-chat/rooms', { body: { name } });
-      await loadRooms(data.room.id);
-      await switchRoom(data.room.id);
-      setStatus(`ルーム「${data.room.name}」を作成しました`);
-      // 作成後はすぐ書けるよう入力欄へ（作成ボタンに戻すと、続けて押したEnterで作成画面が再び開く）。
-      if (state.mode === 'text') els.mcEditor.focus();
-    } catch (error) {
-      setStatus('ルームを作成できませんでした: ' + error.message, true);
-    }
-  }
-
-  async function renameRoom() {
-    const room = currentRoom();
-    if (!room) return;
-    const name = await promptText('ルーム名を変更', 'ルーム名', room.name, '変更');
-    if (!name || name === room.name) return;
-    await applyRoomUpdate(room, { name }, { name: room.name }, `ルーム名を「${name}」にしました`);
+  function renameRoom() {
+    const target = currentRoom();
+    if (!target) return;
+    showRoomNameDialog({
+      title: 'ルーム名を変更', value: target.name, confirmLabel: '変更',
+      save(name) {
+        const room = state.rooms.find(item => item.id === target.id) || target;
+        if (name === room.name) return true;
+        return applyRoomUpdate(room, { name }, { name: room.name }, 'ルーム名を「' + name + '」にしました');
+      },
+    });
   }
 
   async function toggleArchiveRoom() {
     const room = currentRoom();
     if (!room) return;
     const next = !room.archived;
-    await applyRoomUpdate(room, { archived: next }, { archived: !next },
-      next ? `ルーム「${room.name}」をしまいました` : `ルーム「${room.name}」を戻しました`);
-    if (next && !state.showArchived) {
+    const updated = await applyRoomUpdate(room, { archived: next }, { archived: !next },
+      next ? 'ルーム「' + room.name + '」をしまいました' : 'ルーム「' + room.name + '」を戻しました');
+    if (updated && next && !state.showArchived) {
       const fallback = state.rooms.find(item => !item.archived);
       if (fallback) await switchRoom(fallback.id);
     }

@@ -1,3 +1,58 @@
+    e.stopPropagation();
+    // 単クリックで開く設定の時は、直前の2回のclickで既にactivateNodeが呼ばれているため
+    // ここでの追加呼び出しは行わない（3重起動防止）。
+    if (window.GBOutlinerActivation?.singleClickOpensItems?.()) return;
+    window.GBOutlinerActivation?.activateNode(div);
+  };
+
+  // --- 右クリックメニュー ＋ 長押しで同メニュー（タッチ/ペン） ---
+  const _openTreeRowCtxMenu = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    // 右クリックしたノードが選択に含まれていなければ、単一選択に切り替え
+    if (!treeSelection.has(div)) {
+      treeSelection.clear();
+      treeSelection.add(div);
+      treeSelection.lastClicked = div;
+    }
+    const z = parseFloat(document.documentElement.style.zoom) || 1;
+    showTreeContextMenu(e.clientX / z, e.clientY / z, div, item, label);
+  };
+  row.addEventListener('contextmenu', _openTreeRowCtxMenu);
+  if (typeof addLongPressHandler === 'function') {
+    addLongPressHandler(row, _openTreeRowCtxMenu);
+  }
+
+  // --- ドラッグ&ドロップ ---
+  row.addEventListener('dragstart', (e) => {
+    if (item._isRoot) {
+      e.preventDefault();
+      return;
+    }
+    // 複数選択中にドラッグ開始: 選択に含まれていなければ単一選択に切り替え
+    if (!treeSelection.has(div)) {
+      treeSelection.clear();
+      treeSelection.add(div);
+      treeSelection.lastClicked = div;
+    }
+    draggedNode = div;
+    // 仮想化コンテナのスクロール自動アンマウントから、ドラッグ中の元行を除外する
+    if (item.path) window.GBOutlinerVirtualRender?.setDragExempt(item.path);
+    // DOM順でソート（上から下の順序を維持）
+    const selectedNodes = [...treeSelection.items].sort((a, b) => {
+      const position = a.compareDocumentPosition(b);
+      if (position & Node.DOCUMENT_POSITION_DISCONNECTED) return 0;
+      return position & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : position & Node.DOCUMENT_POSITION_PRECEDING ? 1 : 0;
+    });
+    // 開始行の祖先フォルダが古い選択に残っていても、画像等の子行を
+    // ドラッグした操作で親フォルダごと昇格させない。その後、通常の
+    // 親子de-dupを行い、同じ選択を2回移動しない。
+    draggedNodes = _treeWithoutSelectedDescendants(selectedNodes, node => node._nodeData?.path, item.path);
+    draggedNodes.forEach(n => n.querySelector('.tree-node-row')?.classList.add('dragging'));
+    const completeItems = _treeDragItemsWithUnmountedSelection(selectedNodes, item.path);
+    outlinerDragHasUnmountedItems = completeItems !== null;
+    const payload = _treeDragPayload(item, draggedNodes, completeItems);
+    e.dataTransfer.effectAllowed = 'all';
     // text/uri-list を入れておくと OS シェル（窓外）が「URL のドラッグ」として
     // 認識し、赤い禁止カーソルが出にくくなる
     try {
@@ -26,6 +81,7 @@
     window.GBOutlinerVirtualRender?.clearDragExempt();
     draggedNode = null;
     draggedNodes = null;
+    outlinerDragHasUnmountedItems = false;
     // ペインタブバーに表示されている挿入位置マーカーを確実にクリア
     // （ESC キャンセル等でタブバー側の dragleave が発火しないケースの漏れ対策）
     document.querySelectorAll('.gb-tab.gb-tab-drop-before, .gb-tab.gb-tab-drop-after')
@@ -79,15 +135,22 @@
     e.preventDefault();
     e.stopPropagation();
     // 印は今付けている行だけを付け替える。同じ行・同じ位置なら何も書かない（M-027。文書全体を探して外さない）
-    if (!draggedNode) {
+    if (!draggedNode || outlinerDragHasUnmountedItems) {
+      if (outlinerDragHasUnmountedItems && e.ctrlKey) {
+        e.dataTransfer.dropEffect = 'copy';
+        _outlinerMarkDropRow(row, '');
+        return;
+      }
+      const link = e.altKey && (!outlinerDragHasUnmountedItems || !e.shiftKey);
       const externalItems = _outlinerExternalDragItemsForOver(e);
       const bridgeCandidate = typeof MeldexDnD !== 'undefined' && MeldexDnD.hasDropKind(e, 'node');
       const position = _outlinerRowDropPosition(e, row, item);
       const target = _outlinerRowDropTarget(div, item, position, rootPath);
-      const hint = (externalItems.length || bridgeCandidate) && target ? showRowDropHint(e, position, externalItems, false) : null;
-      if ((!externalItems.length && !bridgeCandidate) || !target || (e.altKey && position !== 'inside') || isItemLocked(target.path)
+      const hint = (externalItems.length || bridgeCandidate) && target
+        ? showRowDropHint(e, position, externalItems, outlinerDragHasUnmountedItems) : null;
+      if ((!externalItems.length && !bridgeCandidate) || !target || (link && position !== 'inside') || isItemLocked(target.path)
           || hint?.blocked
-          || externalItems.some(source => (source.type === 'entity' && !(position === 'inside' && isDB)) || (source.linked && !e.altKey) || source.path === item.path
+          || externalItems.some(source => (source.type === 'entity' && !(position === 'inside' && isDB)) || (source.linked && !link) || source.path === item.path
             || _treeNodeIsAncestor({ _nodeData: source }, { _nodeData: target }))) {
         e.dataTransfer.dropEffect = 'none';
         _outlinerMarkDropRow(row, '');
@@ -101,7 +164,7 @@
         _cancelOutlinerDragExpand(row);
         return;
       }
-      e.dataTransfer.dropEffect = e.altKey ? 'link' : 'move';
+      e.dataTransfer.dropEffect = link ? 'link' : 'move';
       _outlinerMarkDropRow(row, position);
       _scheduleOutlinerDragExpand(row, toggle, position);
       return;
@@ -158,7 +221,10 @@
     }
     e.preventDefault();
     e.stopPropagation();
-    if (!draggedNode) {
+    if (!draggedNode || outlinerDragHasUnmountedItems) {
+      const completeItems = outlinerDragHasUnmountedItems;
+      if (completeItems && e.ctrlKey) { clearDragIndicators(); return; }
+      const link = e.altKey && (!completeItems || !e.shiftKey);
       const dropTransfer = typeof MeldexDnD !== 'undefined' && MeldexDnD.snapshotDataTransfer
         ? MeldexDnD.snapshotDataTransfer(e.dataTransfer)
         : e.dataTransfer;
@@ -169,9 +235,13 @@
       clearDragIndicators();
       if (!target || isItemLocked(target.path)) return;
       if (position === 'inside' && isDB && typeof MeldexSheetEntryAttachments !== 'undefined') {
-        clearDragIndicators();
-        const handled = await MeldexSheetEntryAttachments.intakeDropToSheet(item.path, e);
-        if (handled > 0) return;
+        const sources = completeItems ? _outlinerExternalDragItems(e, window._gbOutlinerDragPayload) : [];
+        const reference = !e.shiftKey && !(typeof _folderDropHasStructuralSource === 'function'
+          && _folderDropHasStructuralSource(sources));
+        if (!completeItems || e.altKey || reference || sources.some(source => !_outlinerItemFitsInSheet(source))) {
+          const handled = await MeldexSheetEntryAttachments.intakeDropToSheet(item.path, e);
+          if (handled > 0 || completeItems) return;
+        }
       }
       const resolved = typeof MeldexDnD !== 'undefined' ? await MeldexDnD.resolveDropData(dropTransfer, 'node') : null;
       const externalItems = _outlinerExternalDragItems({ dataTransfer: dropTransfer }, resolved?.payload).filter(source => {
@@ -185,7 +255,7 @@
         if (resolved) MeldexDnD.failDrop(resolved);
         return;
       }
-      const completed = e.altKey
+      const completed = link
         ? (position === 'inside' ? await _linkExternalItemsIntoOutlinerFolder(externalItems, item) : 0)
         : await _moveExternalItemsIntoOutlinerFolder(externalItems, target);
       if (resolved && completed > 0) MeldexDnD.completeDrop(resolved);
@@ -314,7 +384,7 @@
       return path && path.substring(0, Math.max(0, path.lastIndexOf('/'))) !== destFolder;
     });
     const moveReservation = crossesFolders && typeof historyReserve === 'function'
-      ? historyReserve(`フォルダツリー: ${nodes.length} 件を移動`, '')
+      ? historyReserve(`フォルダツリー: ${nodes.length} 件を移動`, '', null, { preserveRedoOnCancel: true })
       : null;
     const pendingMoves = new Map();
     const finishPendingMove = (node, failed) => {
@@ -508,6 +578,7 @@
           window.MeldexImportProgress?.updateOperation?.(processed, null, progressToken);
         }
       }
+      if (!movedItems.length) moveReservation?.cancel();
       const skipPart = skippedMoves ? `・${skippedMoves}件スキップ` : '';
       window.MeldexImportProgress?.finishOperation?.(progressToken, { failed: failures.length, summary: `${moved.length}件移動${skipPart}・${failures.length}件失敗`, details: failures });
       if (!failures.length && skippedMoves > 0 && moved.length === 0) {
@@ -518,10 +589,31 @@
       // サーバー上の確定状態を一度だけ読み直し、部分成功も含めてツリー全体を
       // 同じスナップショットへ揃える。同一フォルダ内の並べ替えは下の局所更新を維持する。
       if (movedAcrossFolders) {
+        // 保存した移動の履歴を確定してから、失敗し得る表示の同期を行う。
+        if (movedItems.length) {
+          const registerMove = () => window.MeldexFileMoveHistory?.register?.(
+            movedItems.map(movedItem => ({
+              oldPath: movedItem.oldPath,
+              newPath: movedItem.path,
+              currentPath: movedItem.path,
+              name: movedItem.name,
+              type: movedItem.type,
+              fileId: movedItem.file_id || movedItem.fileId,
+              providerId: movedItem.provider_id,
+            })),
+            {
+              label: `フォルダツリー: ${movedItems.length} 件を移動`,
+              detail: `→ ${destFolder}`,
+              refreshMoveFolders: true,
+              refresh: () => refreshOutliner({ force: true, reason: 'outliner-tree-move-history' }),
+            },
+          );
+          if (moveReservation) moveReservation.capture(registerMove); else registerMove();
+        }
         try { _saveOutlinerDropPlacement(placement, siblings || [], movedItems); }
         catch (error) { showStatus('移動後の挿入位置を保存できませんでした: ' + error.message, true); }
         if (position === 'inside' && (isFolder || isDB)) saveExpandedState(item.path, true);
-        if (position === 'inside' && !isDB && !failures.length && !mover?.uncertain) {
+        if (position === 'inside' && !isDB && !failures.length) {
           if (typeof _folderApplyCommittedMoves === 'function') {
             _folderApplyCommittedMoves(movedItems.map(movedItem => ({
               oldPath: movedItem.oldPath,
@@ -559,24 +651,6 @@
           for (let waited = 0; waited < 3000 && destChildren.dataset.loaded !== 'true'; waited += 50) await new Promise(r => setTimeout(r, 50));
           if (destChildren.dataset.loaded === 'true') await _outlinerSyncFolderChildren(destFolder);
         }
-        const registerMove = () => window.MeldexFileMoveHistory?.register?.(
-          movedItems.map(movedItem => ({
-            oldPath: movedItem.oldPath,
-            newPath: movedItem.path,
-            currentPath: movedItem.path,
-            name: movedItem.name,
-            type: movedItem.type,
-            fileId: movedItem.file_id || movedItem.fileId,
-            providerId: movedItem.provider_id,
-          })),
-          {
-            label: `フォルダツリー: ${movedItems.length} 件を移動`,
-            detail: `→ ${destFolder}`,
-            refreshMoveFolders: true,
-            refresh: () => refreshOutliner({ force: true, reason: 'outliner-tree-move-history' }),
-          },
-        );
-        if (moveReservation) moveReservation.capture(registerMove); else registerMove();
         return;
       }
       if (moved.length === 0) return;
@@ -823,78 +897,3 @@ function _outlinerQueuePagedCheck() {
   if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
   setTimeout(run, 60);
 }
-
-function _outlinerPagedLoadedBottom(record) {
-  const vr = window.GBOutlinerVirtualRender;
-  if (vr?.isVirtualContainer?.(record.childrenDiv)) {
-    const bottom = vr.bottomOfItem?.(record.childrenDiv, record.lastPath);
-    if (bottom != null) return bottom;
-  }
-  return record.childrenDiv.getBoundingClientRect().bottom;
-}
-
-// 見えている範囲に対して、次に取るもの。null = 取るものは無い。
-//   { kind: 'jump', at }      読み込み済みの範囲から遠い: 飛んだ先を直接取って、範囲を入れ替える
-//   { kind: 'append' }        末尾へ近い: 続きを継ぎ足す
-//   { kind: 'prepend' }       先頭へ近い（前に読み込んでいない行がある）: 前を継ぎ足す
-function _outlinerPagedNextStep(record) {
-  const vr = window.GBOutlinerVirtualRender;
-  const virtual = !!vr?.isVirtualContainer?.(record.childrenDiv);
-  const tail = _outlinerPagedTailRows(record);
-  const metrics = virtual ? vr.windowMetrics?.(record.childrenDiv) : null;
-  if (!metrics) {
-    // 仮想の一覧でない時（絞り込みで件数が少ない等）は、従来どおり末尾へ近づいたら続きを足すだけ
-    if (!tail) return null;
-    const scroller = document.getElementById('tree-scroll-container');
-    if (!scroller || virtual) return null;
-    return _outlinerPagedLoadedBottom(record) - scroller.getBoundingClientRect().bottom > OUTLINER_PAGED_CHILDREN_AHEAD_PX
-      ? null : { kind: 'append' };
-  }
-  const row = metrics.rowHeight || 22;
-  if (metrics.viewBottom < 0 || metrics.viewTop > metrics.height) return null; // 一覧が画面に掛かっていない
-  const viewTop = Math.max(0, metrics.viewTop), viewBottom = Math.min(metrics.height, metrics.viewBottom);
-  const jumpPx = OUTLINER_PAGED_CHILDREN_JUMP_ROWS * row;
-  const jumpTo = () => {
-    // 入れ替えた後は、読み込んでいない行はすべて同じ高さで並ぶ。見えている範囲の少し上から1ページ取る。
-    const index = Math.floor(viewTop / row) - Math.floor(OUTLINER_PAGED_CHILDREN_PAGE / 4);
-    return { kind: 'jump', at: Math.max(0, Math.min(Math.max(0, record.total - OUTLINER_PAGED_CHILDREN_PAGE), index)) };
-  };
-  if (tail && viewTop - metrics.loadedBottom > jumpPx) return jumpTo();
-  if (record.start > 0 && metrics.loadedTop - viewBottom > jumpPx) return jumpTo();
-  if (tail && metrics.loadedBottom - viewBottom <= OUTLINER_PAGED_CHILDREN_AHEAD_PX) return { kind: 'append' };
-  if (record.start > 0 && viewTop - metrics.loadedTop <= OUTLINER_PAGED_CHILDREN_AHEAD_PX) return { kind: 'prepend' };
-  return null;
-}
-
-function _outlinerCheckPagedFolders() {
-  const scroller = document.getElementById('tree-scroll-container');
-  if (!scroller) return;
-  _outlinerPagedFolders.forEach(record => {
-    if (!record.childrenDiv.isConnected || record.childrenDiv._outlinerPagedRecord !== record || record.atEnd) {
-      if (!record.childrenDiv.isConnected || record.atEnd) _outlinerPagedFolders.delete(record);
-      return;
-    }
-    if (record.loading || (record.failedAt && Date.now() - record.failedAt < 2000)) return;
-    if (record.childrenDiv.closest('.collapsed')) return;
-    const step = _outlinerPagedNextStep(record);
-    if (step) void _outlinerLoadChildrenStep(record, step);
-  });
-}
-
-async function _outlinerLoadChildrenStep(record, step) {
-  record.loading = true;
-  try {
-    const isCurrent = () => record.childrenDiv.isConnected && record.childrenDiv._outlinerPagedRecord === record;
-    const vr = window.GBOutlinerVirtualRender;
-    const page = OUTLINER_PAGED_CHILDREN_PAGE;
-    let at, limit;
-    if (step.kind === 'jump') { at = step.at; limit = page; }
-    else if (step.kind === 'prepend') { at = Math.max(0, record.start - page); limit = record.start - at; }
-    else { at = record.start + record.fetched; limit = page; }
-    const result = await _outlinerFetchChildrenPage(record.base + '&limit=' + limit + '&at=' + at, isCurrent);
-    if (!result || !isCurrent()) return;
-    const received = Array.isArray(result.items) ? result.items.length : 0;
-    const startAt = Number.isFinite(Number(result.start)) ? Number(result.start) : at;
-    const items = _outlinerPreparePagedChildren(record, result.items);
-    const virtual = !!vr?.isVirtualContainer?.(record.childrenDiv);
-    // 一覧が変わっていたら（他の操作で項目が増減した）、継ぎ足す位置がずれるので、受け取ったページで範囲を入れ替える

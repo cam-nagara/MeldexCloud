@@ -488,6 +488,9 @@
       // The field or the foreground popup owns this Escape; keep its dock open.
       if (ev.__meldexMenuOpenAtKeydown || _isPopupOwnedFloatingElement(ev.target)
         || ev.target?.matches?.('.gb-search-filter-input') && ev.target.value) return;
+      const hasOwnedFormatPopup = [...document.querySelectorAll('.gb-fmt-popup')].some(popup =>
+        popup._gbFmtOwner && _popup.contains(popup._gbFmtOwner) && popup.getClientRects().length > 0);
+      if (hasOwnedFormatPopup) return;
       closePopup();
     };
     document.addEventListener('keydown', _keyListener, true);

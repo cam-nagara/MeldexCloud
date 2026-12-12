@@ -1,3 +1,5 @@
+    dispatchThemeUiAutoToneChange({ tone: next });
+    return next;
   }
 
   function setThemeUiAutoTone(kind, value, options = {}) {
@@ -896,5 +898,3 @@
         callback: handlePaletteDomMutations,
         throttle: 50,
       });
-    } else {
-      _paletteObserver = new MutationObserver(handlePaletteDomMutations);

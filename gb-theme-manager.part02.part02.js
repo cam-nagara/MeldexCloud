@@ -349,6 +349,7 @@
     getThemeAccentPolicy,
     getEffectiveThemeAccent,
     setThemeColorSet,
+    flushThemeColorSetStorage,
     resetThemeColorSet,
     getThemeUiApplications,
     saveThemeUiApplications,

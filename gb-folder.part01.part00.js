@@ -999,9 +999,10 @@ async function _folderCreateLinksFromDrop(event, targetItem, payloadOverride) {
 function _folderCanAcceptOsDrop(event, targetItem) {
   if (!event?.dataTransfer || !targetItem?.path) return false;
   if (targetItem.type !== 'folder' && targetItem.type !== 'database') return false;
-  if (typeof isItemLocked === 'function' && isItemLocked(targetItem.path)) return false;
-  const types = Array.from(event.dataTransfer.types || []);
-  return types.includes('Files') && !types.includes('application/x-meldex-node');
+  const advertised = event.dataTransfer.types || [];
+  const types = typeof advertised.includes === 'function' ? advertised : Array.from(advertised);
+  if (!types.includes('Files') || types.includes('application/x-meldex-node')) return false;
+  return typeof isItemLocked !== 'function' || !isItemLocked(targetItem.path);
 }
 
 async function _folderUploadDroppedFile(file, parentPath) {
@@ -1405,9 +1406,15 @@ function _folderCanAcceptMoveDrop(event, targetItem) {
 // ブラウザのドラッグでは dragover 中に getData が空になり、保持オブジェクトが使われる。drop では実データが読めるため読み直す。
 const _folderOverSourcesMemo = { raw: null, payload: null, sources: null };
 function _folderDragSourcesForOver(event) {
+  const activePayload = window._gbOutlinerDragPayload || window._gbFolderViewDragPayload || null;
+  // A trusted dragover exposes types, but the browser protects their values.
+  // Keep the real transfer authoritative for drops and synthetic events.
+  const protectedLocalDrag = activePayload && event?.type === 'dragover' && event.isTrusted === true;
   let raw = '';
-  try { raw = event?.dataTransfer?.getData?.('application/x-meldex-node') || ''; } catch { raw = ''; }
-  const payload = raw ? null : (window._gbOutlinerDragPayload || window._gbFolderViewDragPayload || null);
+  if (!protectedLocalDrag) {
+    try { raw = event?.dataTransfer?.getData?.('application/x-meldex-node') || ''; } catch { raw = ''; }
+  }
+  const payload = raw ? null : activePayload;
   const memo = _folderOverSourcesMemo;
   if (memo.sources && memo.raw === raw && memo.payload === payload) return memo.sources;
   let parsed = null;
@@ -1562,7 +1569,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
   // 取り消しの枠はドロップの時点で取る（画面の読み直しの後に記録していたので、その間の Ctrl+Z が
   // 前の操作を取り消していた。フォルダツリーの削除・改名と同じ型: 2026-11-22 M-014 フォルダパネル網羅テスト）。
   const moveReservation = typeof historyReserve === 'function'
-    ? historyReserve(`フォルダパネル: ${items.length} 件を移動`, '', `→ ${targetPath}`)
+    ? historyReserve(`フォルダパネル: ${items.length} 件を移動`, '', `→ ${targetPath}`, { preserveRedoOnCancel: true })
     : null;
   try {
   pendingPaths.forEach(path => _folderPendingMovePaths.add(path));
@@ -1572,6 +1579,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     try { targetPath = await _outlinerAwaitPendingRenameForTarget(targetPath); }
     catch (error) {
       const reason = String(error?.message || '移動先の名前の変更を確認できません');
+      moveReservation?.cancel();
       progress?.finishOperation?.(progressToken, { failed: items.length, label: '移動できませんでした', summary: reason });
       showStatus(reason, true);
       return 0;
@@ -1673,6 +1681,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     });
     if (unappliedMoves.length) reflectMoves(unappliedMoves);
   } finally {
+    if (!movedItems.length) moveReservation?.cancel();
     const destLabel = targetItem?.name || String(targetPath).split('/').pop() || targetPath;
     const traced = moveTrace?.finish?.();
     const keepTrace = !!traced && (failures.length > 0 || traced.slow);
@@ -1717,6 +1726,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
   } else if (skippedCount > 0) {
     showStatus(`同名の項目をスキップしました（${skippedCount}件）`);
   }
+  if (!movedItems.length) return ok;
   const registerMoves = () => window.MeldexFileMoveHistory?.register?.(movedItems, {
     batchMinimum: 2,
     label: `フォルダパネル: ${movedItems.length} 件を移動`,
@@ -2179,7 +2189,6 @@ function _folderIsDirectChildOfCurrent(path) {
 
 function _folderManualDropIntent(event, targetElement, targetItem) {
   if (!event || !targetElement || !targetItem?.path || event.altKey) return null;
-  if (typeof getSortForFolder !== 'function' || getSortForFolder(_folderPath || '').sort !== 'manual') return null;
   const sources = _folderDragSourcesForOver(event).filter(source => (
     _folderIsDirectChildOfCurrent(source.path) && source.path !== targetItem.path
   ));
@@ -2224,7 +2233,10 @@ function _folderSetCardDropMark(element, className) {
 }
 function _folderClearCardDropMark(element) {
   if (_folderCardDropMarkState && (!element || _folderCardDropMarkState.element === element)) _folderCardDropMarkState.clear();
-  element?.classList.remove('fv-link-drop', 'fv-manual-before', 'fv-manual-after');
+  const classes = element?.classList;
+  if (classes && (classes.contains('fv-link-drop') || classes.contains('fv-manual-before') || classes.contains('fv-manual-after'))) {
+    classes.remove('fv-link-drop', 'fv-manual-before', 'fv-manual-after');
+  }
 }
 
 function _folderApplyManualDrop(intent, targetItem) {

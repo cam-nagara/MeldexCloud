@@ -480,6 +480,14 @@ img.meldex-image-load-error {
     min-height: var(--ui-h-touch, 44px);
   }
 
+  body[data-mobile-notion-ui="1"]:not([data-mn-layout="landscape"], [data-cloud-mobile-keyboard="1"]) .meldex-operation-tray {
+    bottom: calc(10px + var(--mn-bottom-h, 54px) + var(--cloud-mobile-safe-bottom, env(safe-area-inset-bottom, 0px)));
+  }
+
+  body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] .meldex-operation-tray:not(.is-minimized) {
+    left: calc(10px + var(--mn-land-nav-w, 52px));
+  }
+
   .meldex-operation-tray.is-minimized { left: auto; }
   .meldex-operation-tray-toggle { width: 40px; height: 40px; }
   .meldex-operation-link { min-height: 32px; }

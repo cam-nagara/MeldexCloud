@@ -643,8 +643,8 @@ async function _folderBoardImageIdsFrontmatter(imageUrls) {
 }
 
 // 画像をキャンバスで開く（リンクのみ保存）
-async function openImageInCanvas(item) {
-  const dir = _folderPath || (item.path.includes('/') ? item.path.substring(0, item.path.lastIndexOf('/')) : '');
+async function openImageInCanvas(item, { directory } = {}) {
+  const dir = directory ?? (_folderPath || _folderParentPath(item.path));
   const reservation = typeof historyReserve === 'function' ? historyReserve('フォルダ: 画像からボード作成', '') : null;
   try {
     const itemName = item?.name || item?.path?.split(/[\\/]/).pop() || 'image';

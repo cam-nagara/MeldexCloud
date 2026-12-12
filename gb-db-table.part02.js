@@ -76,7 +76,7 @@ function _handleTbodyDragstart(e) {
     const entityName = tr?.dataset?.entityName;
     if (!entityName) return;
     const ep = tr.dataset.meldexEntityPath || _entityPath(ctx.dbPath, entityName, ctx.pivotData);
-    e.dataTransfer.effectAllowed = 'copyMove';
+    if (e.dataTransfer.effectAllowed !== 'all') e.dataTransfer.effectAllowed = 'copyMove';
     const sel = ctx._selectedEntities;
     if (sel && sel.has(entityName) && sel.size > 1) {
       const payloadNames = [...sel];
@@ -1393,7 +1393,7 @@ function renderEntityRow(entityName, ctx, options) {
     e.stopPropagation();
     if (typeof showDbCardContextMenu === 'function') showDbCardContextMenu(e, dbPath, entityName, undefined, { rowBatch: true });
   });
-  nameMain.appendChild(nameSpan);
+  // 行の右端に出る操作ボタンが添付を覆わないよう、添付は名前の前に並べる。
   for (const attachment of Array.isArray(entityData?._entry_attachments) ? entityData._entry_attachments : []) {
     if (!attachment?.id || !attachment.path) continue;
     const canOpenAttachmentTab = typeof window.GBSubPanel?.open === 'function';
@@ -1423,8 +1423,7 @@ function renderEntityRow(entityName, ctx, options) {
       if (entryPath) void _dbOpenConfiguredEntity(entryPath, entityName, ctx, attachmentButton, attachment.id);
     });
   }
-  nameMain.appendChild(openBtn);
-  nameMain.appendChild(moreBtn);
+  nameMain.append(nameSpan, openBtn, moreBtn);
   tdName.appendChild(nameMain);
 
   // tr contextmenu は tbody 委譲 (_handleTbodyContextmenu) で処理

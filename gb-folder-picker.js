@@ -814,12 +814,14 @@
         return;
       }
       const direction = state.sortDirection === 'desc' ? -1 : 1;
-      filtered.sort((a, b) => direction * String(a.name || '').localeCompare(String(b.name || ''), 'ja'));
+      const compareNames = (a, b) => direction * a.localeCompare(b, 'ja');
+      filtered.sort((a, b) => compareNames(String(a.name || ''), String(b.name || '')));
       filtered.forEach(d => {
         const row = document.createElement('div');
         row.className = 'gb-folder-picker-row';
         row.tabIndex = 0;
         row.dataset.path = d.path;
+        row.dataset.gbPickerSortName = String(d.name || '');
         row.style.setProperty('--gb-picker-depth', '0');
         const icon = document.createElement('span');
         icon.style.cssText = 'width:16px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;';
@@ -855,7 +857,18 @@
           selectThis();
           if (event.key === 'Enter') state.onActivate?.(state.selected);
         });
-        searchResults.appendChild(row);
+        // 検索は広いフォルダを先に表示する。後から届いた行も、すでに表示した行と一緒に並べる。
+        if (append) {
+          const visible = searchResults.children;
+          let low = 0;
+          let high = visible.length;
+          while (low < high) {
+            const middle = Math.floor((low + high) / 2);
+            if (compareNames(row.dataset.gbPickerSortName, visible[middle].dataset.gbPickerSortName) < 0) high = middle;
+            else low = middle + 1;
+          }
+          searchResults.insertBefore(row, visible[low] || null);
+        } else searchResults.appendChild(row);
         if (d.path === state.selected?.path) row.dataset.gbFolderPickerSelected = '1';
         if (!append && d.path === activePath) row.focus({ preventScroll: true });
       });

@@ -167,6 +167,15 @@
       return { ok: true, results };
     }
 
+    async function trashRestoreDestinationExists(provider, path) {
+      // Undo may have moved the file under an equivalent spelling of its
+      // Dropbox path. Use fresh metadata for the restore conflict decision.
+      if (typeof provider.statPathFresh === 'function') {
+        return !!(await provider.statPathFresh(path, { skipMissingGuard: true }));
+      }
+      return _pathExists(provider, path);
+    }
+
     async function restoreOutlinerItem(provider, body) {
       const trashName = _validateItemName(body?.trash_name || '', 'trash_name');
       const trashRoot = await _resolveAllowedTrashRoot(body?.trash_root);
@@ -188,7 +197,7 @@
         return { ok: true, restored_path: originalPath, trash_root: trashRoot.path, ..._resultWarnings(warnings) };
       }
       if (!source) throw new Error(`ゴミ箱にありません: ${trashName}`);
-      if (await _pathExists(provider, originalPath)) {
+      if (await trashRestoreDestinationExists(provider, originalPath)) {
         // 同じ名前を黙って上書きも別名にもしない。利用者が選んだ扱い（スキップ／両方残す）だけを行う。
         // 置き換えは、Dropbox では今ある方を回復できる形で退避できないので受け付けない。
         const policy = String(body?.conflict_policy || '');
@@ -201,7 +210,7 @@
         const split = _splitNameAndExt(_basename(originalPath));
         const baseDir = _dirname(originalPath);
         const basePath = originalPath;
-        for (let counter = 2; await _pathExists(provider, originalPath); counter += 1) {
+        for (let counter = 2; await trashRestoreDestinationExists(provider, originalPath); counter += 1) {
           originalPath = _joinPath(baseDir, source.kind === 'directory'
             ? `${_basename(basePath)} (${counter})` : `${split.stem} (${counter})${split.ext}`);
         }
@@ -261,7 +270,7 @@
             const requireUnlocked = path => window.MeldexFileLockStore?.requireUnlocked?.(provider, path,
               { action: 'restore', includeDescendants: source?.kind === 'directory' });
             await requireUnlocked(originalPath);
-            const existsOrClaimed = async p => claimedRestoreTargets.has(p.toLowerCase()) || await _pathExists(provider, p);
+            const existsOrClaimed = async p => claimedRestoreTargets.has(p.toLowerCase()) || await trashRestoreDestinationExists(provider, p);
             if (await existsOrClaimed(originalPath)) {
               const policy = String(item?.conflict_policy || '');
               if (policy === 'skip') {
@@ -451,7 +460,7 @@
       }
       if (!source) throw new Error('ゴミ箱に見つかりません');
       let destPath = baseDest;
-      if (await _pathExists(provider, destPath)) {
+      if (await trashRestoreDestinationExists(provider, destPath)) {
         // 同じ名前がある時は、黙って別名にしない。利用者が選んだ扱い（スキップ／両方残す）だけを行う。
         const policy = String(body?.conflict_policy || '');
         if (policy === 'skip') return { ok: true, skipped: true, conflict: true };
@@ -462,7 +471,7 @@
         }
         const split = _splitNameAndExt(_basename(baseDest));
         const baseDir = _dirname(baseDest);
-        for (let counter = 2; await _pathExists(provider, destPath); counter += 1) {
+        for (let counter = 2; await trashRestoreDestinationExists(provider, destPath); counter += 1) {
           destPath = _joinPath(baseDir, source.kind === 'directory'
             ? `${_basename(baseDest)} (${counter})` : `${split.stem} (${counter})${split.ext}`);
         }

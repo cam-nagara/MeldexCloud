@@ -965,6 +965,7 @@
     if (!document.getElementById('mn-bottom-nav')) {
       const nav = document.createElement('nav');
       nav.id = 'mn-bottom-nav';
+      nav.dataset.meldexOperationAvoid = '';
       nav.setAttribute('aria-label', 'モバイルナビゲーション');
       const items = [
         { id: 'tree', label: 'ツリー', icon: 'folderTree', fallback: '☰' },
@@ -1778,12 +1779,13 @@
     const flat = [];
     const collect = (list, prefix) => {
       for (const item of list || []) {
-        if (!item || item.type === 'separator' || item.sep || item.hidden) continue;
-        if (Array.isArray(item.children) && item.children.length) {
-          collect(item.children, item.label ? `${item.label} / ` : prefix);
+        if (!item || item.type === 'separator' || item.sep || item.separator || item.hidden) continue;
+        const label = String(item.label || item.title || '').trim();
+        const children = Array.isArray(item.submenu) && item.submenu.length ? item.submenu : item.children;
+        if (Array.isArray(children) && children.length) {
+          collect(children, label ? `${prefix}${label} / ` : prefix);
           continue;
         }
-        const label = String(item.label || item.title || '').trim();
         if (!label) continue;
         const fn = item.action || item.onClick || item.run;
         if (typeof fn !== 'function' && !item.disabled) continue;

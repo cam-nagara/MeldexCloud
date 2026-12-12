@@ -38,7 +38,7 @@ const MeldexMapRelations = (() => {
     const store = app.store, generation = app._generation, path = app.path;
     // 親の地図さがしは裏の処理。失敗しても利用者向けの失敗通知は出さない（パンくずが出ないだけ）。
     const data = await apiFetch('/backlinks?target=' + encodeURIComponent(path), { silentError: true });
-    const paths = [...new Set((data.items || []).map(item => item.source_path).filter(source => source?.toLowerCase().endsWith('.mel-map')))].slice(0, 20);
+    const paths = [...new Set((data.items || []).map(item => item.source_path).filter(source => /\.(?:mmap|mel-map)$/i.test(source || '')))].slice(0, 20);
     const results = await Promise.allSettled(paths.map(async parent => {
       const loaded = await apiFetch('/file?path=' + encodeURIComponent(parent), { silentError: true }), doc = D().parse(loaded.content);
       const feature = doc.features.find(f => f.links.some(link => link.role === 'child-map' && key(link.path) === key(path)));
@@ -83,7 +83,7 @@ const MeldexMapRelations = (() => {
       MeldexLinkModal.show(null, async link => {
         if (!canEdit() || app._selected !== feature.id) return;
         try {
-          if (link.type !== 'file' || !link.path?.toLowerCase().endsWith('.mel-map')) throw new Error('マップファイルを選んでください');
+          if (link.type !== 'file' || !/\.(?:mmap|mel-map)$/i.test(link.path || '')) throw new Error('マップファイルを選んでください');
           await attach(link.path);
         } catch (error) { app._message(error.message); }
       });

@@ -410,11 +410,13 @@
       _fitReportWidth();
       return;
     }
+    const rail = document.querySelector('.gb-dock-fixed-right .gb-dock-bar-right');
+    const rect = rail?.getBoundingClientRect();
+    // 固定表示のトレイを書き換える前に、レールと他の操作面の寸法をまとめて取得する。
+    const obstacles = _collectTrayAvoidRects();
     tray.style.removeProperty('right');
     tray.style.removeProperty('bottom');
     tray.style.removeProperty('--meldex-operation-available-height');
-    const rail = document.querySelector('.gb-dock-fixed-right .gb-dock-bar-right');
-    const rect = rail?.getBoundingClientRect();
     // チャットは右レールの外側に開くため、レールの実座標を基準にする。
     const zoom = typeof _getZoom === 'function' ? _getZoom()
       : (parseFloat(getComputedStyle(document.documentElement).zoom) || 1);
@@ -429,18 +431,18 @@
     let actionTop = window.innerHeight;
     // 個々のボタンではなく操作面全体を避ける。ビューワーの #controls のように
     // ボタン同士に隙間があるフッターでも、トレイが隙間へ重ならないようにする。
-    const obstacles = _collectTrayAvoidRects();
     for (const action of obstacles) {
       if (action.width && action.height && action.left < box.right && action.right > box.left
           && action.top < box.bottom && action.bottom > box.top) actionTop = Math.min(actionTop, action.top);
     }
+    let placed = box;
     if (actionTop > 112 && actionTop < window.innerHeight) {
       tray.style.bottom = ((window.innerHeight - actionTop + 8) / zoom) + 'px';
       tray.style.setProperty('--meldex-operation-available-height', ((actionTop - 16) / zoom) + 'px');
+      placed = tray.getBoundingClientRect();
     }
     // A tall menu can start near the top edge, leaving no vertical space.
     // Use a free side of the viewport before covering its retry/undo controls.
-    const placed = tray.getBoundingClientRect();
     const overlaps = (candidate, other) => other.width && other.height && candidate.left < other.right
       && candidate.right > other.left && candidate.top < other.bottom && candidate.bottom > other.top;
     if (obstacles.some(other => overlaps(placed, other))) {

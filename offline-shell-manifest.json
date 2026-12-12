@@ -1,7 +1,7 @@
 {
   "type": "meldex-offline-shell",
   "schemaVersion": 1,
-  "version": "0.7.1199-1c4939c860632788d83b",
+  "version": "0.7.1200-903fadfaeee7ea2f58a1",
   "files": [
     {
       "path": "ai-setup.html",
@@ -13,7 +13,7 @@
     },
     {
       "path": "apps/memo-chat/index.html",
-      "sha256": "cc2b7bfbc1551307e3eba26f6dbbb2c24619c545ca844649c77ae79143d23452"
+      "sha256": "0b5ff9637889025ce920ee96768cdfb54393c808e917e45e759ead0fe8b2aa0d"
     },
     {
       "path": "apps/note/index.html",
@@ -21,7 +21,7 @@
     },
     {
       "path": "apps/quick-memo/index.html",
-      "sha256": "a172b446838c9c99c1b77553201c98057a52e47245f056071d237cd2857caa14"
+      "sha256": "5b264a671e0ffcb85d060b4da0999d13c284beffae7e4ae5c201eb5c9ca1fc42"
     },
     {
       "path": "apps/scenario/index.html",
@@ -37,7 +37,7 @@
     },
     {
       "path": "apps/viewer/index.html",
-      "sha256": "c6500258460b9e896514a0b36860eeab459e541b709d7cdff1e4c310b1ae0210"
+      "sha256": "615f46618d430cda42801c46376f018042b1d0600ce3d90fbf40ea89edb772d3"
     },
     {
       "path": "beta-status.json",
@@ -53,7 +53,7 @@
     },
     {
       "path": "dropbox-session-bridge.html",
-      "sha256": "9b822b153d03c3e3f45ca58f32df560792ce516febac72e16d91d811798294c2"
+      "sha256": "3be1f2839537068196b442f1dde249e454ddde3bf6f1fec2e364c7972a2927bf"
     },
     {
       "path": "dropbox-session-bridge.js",
@@ -265,7 +265,7 @@
     },
     {
       "path": "gb-archive-tools.js",
-      "sha256": "fa2f1b1de3d0275cacd8f2d237f7a4a516eb7f84012b8627a5e51c08ecd0a196"
+      "sha256": "0b12b85b449b770b0a3ea497d11e7565c49f9e83b9485824e02a6837936f57be"
     },
     {
       "path": "gb-archive-zip-engine.js",
@@ -405,7 +405,7 @@
     },
     {
       "path": "gb-board-render-node.js",
-      "sha256": "6b65336d1eb98ac7ab3436136f750daa354c1c6ff2f1ca818cc43bb13a0de88b"
+      "sha256": "b9a1570047c2e940f9a3b0af34aab41f17728ce0174f32d2bee83dc1c9695cf9"
     },
     {
       "path": "gb-board-shuffle.js",
@@ -461,7 +461,7 @@
     },
     {
       "path": "gb-board-transfer.js",
-      "sha256": "ef3450f6f43d412b44729c92f5369633198c050095b86092c719478668fffca0"
+      "sha256": "7577214fcc1fdbab5e2450418a3a519f374ac9817b3771654b1eccbe62e8905f"
     },
     {
       "path": "gb-board-ui.js",
@@ -817,7 +817,7 @@
     },
     {
       "path": "gb-cloud-fetch.js",
-      "sha256": "9b1b34c9ec0c9374303c713f91c943e575e47e03cb4c5f02f21524aa040408c8"
+      "sha256": "8ea47ed3c1c347d57a82c47262d2a9c674059305a9eb4f8cd90b4f9310e57487"
     },
     {
       "path": "gb-cloud-file-url.js",
@@ -897,7 +897,7 @@
     },
     {
       "path": "gb-cloud-runtime-config.js",
-      "sha256": "dec6c4fca01fe237425aeda68da5c39c53406c9ab5e6cf3a7af65da2b842c5d2"
+      "sha256": "251a1488b6fe632f298a7e869d3f72cd54cb3315b87e226b31c9048e06d41cbd"
     },
     {
       "path": "gb-color-palette.js",
@@ -925,7 +925,7 @@
     },
     {
       "path": "gb-command-palette.js",
-      "sha256": "a4e19e2705e3971a6d9f51603c777f48ebb61e4a293a414c1fd5431980e477eb"
+      "sha256": "5953fae33d8c2390958fdb63bad89ae79e6f1ccff41adfbf35ad6eec8bd847a4"
     },
     {
       "path": "gb-comment-badges.js",
@@ -1065,7 +1065,7 @@
     },
     {
       "path": "gb-data-access-dropbox-fileops-trash-routes.js",
-      "sha256": "6c25f76d68f66840b2b675e57e4001ef42b0ea46f71b2dd0c07d793b4e67f079"
+      "sha256": "9698d428c18dbe17ec2922ebafc12654f6f5095af1f14f78a02a010fbac7ce8f"
     },
     {
       "path": "gb-data-access-dropbox-fileops-versions.js",
@@ -1125,7 +1125,7 @@
     },
     {
       "path": "gb-data-access-dropbox-fileops.bundle.part13.js",
-      "sha256": "3a9da2154831aa81b995848f72b4d6b1844cb94b4e84e1ed344559c5e9a6cb6b"
+      "sha256": "0ce59f2deef1cbbde9ac984a166b6a5df8a935a60e350d2d13a8237f5a45bdab"
     },
     {
       "path": "gb-data-access-dropbox-fileops.js",
@@ -1177,7 +1177,7 @@
     },
     {
       "path": "gb-data-access.part01.js",
-      "sha256": "ad2393ad49ed7d217d94b1e5c39671b894499ce2e4724ce9ac40490faabd26fa"
+      "sha256": "ccaf42b2faf8778322e0284b97b73ad3a5ac4e9f4a5689da641d52b58d32443f"
     },
     {
       "path": "gb-data-access.part02.js",
@@ -1457,7 +1457,7 @@
     },
     {
       "path": "gb-db-table.part02.js",
-      "sha256": "8298298ffc7fcbcd32353d79ebec72a906b082e42783cb2eb61af3b95ab1e5fc"
+      "sha256": "8f8df6c97003d007f34732184e6d1aa2d2bc03954babf64247d6e0d2bb6797ce"
     },
     {
       "path": "gb-db-table.part03.js",
@@ -1641,7 +1641,7 @@
     },
     {
       "path": "gb-detail-tab-dnd.js",
-      "sha256": "5bc90a78014f3f0d28120663cdfcef7311a368934e277332711a2039d5209d0e"
+      "sha256": "b3c769cfe753b828b0ae614222a1a6b7df4e45370098d5e4e9e007fb00fbed61"
     },
     {
       "path": "gb-dialog-keyboard.js",
@@ -1649,15 +1649,15 @@
     },
     {
       "path": "gb-dnd-autoscroll.js",
-      "sha256": "5a2e00da8ef4b1b9541f0ed562417b495aa8bc684fc0d4a1224e1faa9edcf14a"
+      "sha256": "484e946db3ee702b12125397e553c12a538a91466cc84313044860550659caa4"
     },
     {
       "path": "gb-dnd.js",
-      "sha256": "014e643b1f3528e23245f97106ccdefeb994837951448e6faef1f209ebe6f26d"
+      "sha256": "44242f55f077e5718291f6623291b5844ec69c6d6302f6b93aed64559202344f"
     },
     {
       "path": "gb-dock-popup.js",
-      "sha256": "936fca067df14415188654eb109939390b19651c85415cd12662fc63ecfa929a"
+      "sha256": "4a090006e212808ef4f0d2427f09c6e6543915d1c6309147f3830ea33c378b90"
     },
     {
       "path": "gb-docking.js",
@@ -1793,7 +1793,7 @@
     },
     {
       "path": "gb-editor.part01.part01.js",
-      "sha256": "99eea38a5d91ab8384c7cd433f63ad696ee9d1c44fcdbac71dae46eaa71c13f5"
+      "sha256": "130eb39cb9fc09211f40fda5fc63ca45d03452d4057552dbba33e4d9ea785974"
     },
     {
       "path": "gb-editor.part01.part02.js",
@@ -1889,7 +1889,7 @@
     },
     {
       "path": "gb-file-info-panel.js",
-      "sha256": "3e022e08bd022be575721e3e1519542cb49577c9cf250ca1f69c05ecb365dff7"
+      "sha256": "93fd38c0773d607056c0a355a87ce922d1c4cfcae8397fe076ba48863573915f"
     },
     {
       "path": "gb-file-lock-badge.css",
@@ -1929,7 +1929,7 @@
     },
     {
       "path": "gb-folder-large.js",
-      "sha256": "3e07a21ac36bdc4f70afcd3eb597f0abee76546d02ecdf90cee63f4765a377d0"
+      "sha256": "9c3351eac1886d412ceb49843a76bbd8b19508758622a578c802341db49eca21"
     },
     {
       "path": "gb-folder-link-actions.js",
@@ -1953,7 +1953,7 @@
     },
     {
       "path": "gb-folder-picker.js",
-      "sha256": "174f550162772fe3b168b940320bc86845c80a4ef935be83c81bfc0bf268cfd3"
+      "sha256": "d07d2255d93653dfa79e2c1d1ea35726ff510d8d735e14aa74b25d6ba85494a7"
     },
     {
       "path": "gb-folder-sort.js",
@@ -1973,23 +1973,23 @@
     },
     {
       "path": "gb-folder.part01.part00.js",
-      "sha256": "dbfbc321e790cb6f7e940a78b899729e9070b259471221f3b80b6c5a9fa74851"
+      "sha256": "16169aab5a609792a1c5d289e422eecbe11c59d7fb1e36b7e1e4f072807e10ee"
     },
     {
       "path": "gb-folder.part01.part01.js",
-      "sha256": "4f86eccc8e70994b95fc6ac4005c5b9ccc689c96b221dfd61164a1702e02a6df"
+      "sha256": "4cab756f438548b3d2362706264b4581bc2fd00e1af3d3a2259cdd32f6da4482"
     },
     {
       "path": "gb-folder.part01.part02.js",
-      "sha256": "69a91df89fe1b0aa864103150735121ef7d30b6a0b983f68c28ff012c79a17a9"
+      "sha256": "88b1df9086d908339ae312c559077e86eeab0f5e1815ffc5f749c4da610213de"
     },
     {
       "path": "gb-folder.part02.js",
-      "sha256": "bb6ff236149c1662cb8f360e376dcd38dd19663dba52cd0d8a5b9b31e6dd7868"
+      "sha256": "cf8299c1b1184470aa8d192d5b498d065a61233aa14cc7ba33e7936ccf6dd8b4"
     },
     {
       "path": "gb-folder.part03.js",
-      "sha256": "3859078db31b6a10b7d3644c11234f06b33882d2615061e4b035a7cce42738cd"
+      "sha256": "72c36deb2e3d4c9b9d0497c416434e503a51c80347fa9ca09d1ac678a61fbdf1"
     },
     {
       "path": "gb-font-catalog.js",
@@ -2009,11 +2009,11 @@
     },
     {
       "path": "gb-format-popup.js",
-      "sha256": "dbeadfe138d474d7bb95ef54a300dba2dde0790d21675062d27c1ace5b588965"
+      "sha256": "1fed2eef4295740401bcb9aa00154604eed19302499b1f194cd4e8b0be82e69b"
     },
     {
       "path": "gb-format-style-ui.js",
-      "sha256": "e4cd691dbba24479bd766e0c6d6410bb6a3605e16fc57cc1f922d684d873caf4"
+      "sha256": "d508dcf137f50cc411ba9a7fbc2c9906c4b1391b410d42f0c737abe085af23bd"
     },
     {
       "path": "gb-global-tags.js",
@@ -2141,7 +2141,7 @@
     },
     {
       "path": "gb-layout.part01.part01.js",
-      "sha256": "d71382484b250dcee727a319b7f5763dc66baeb5eb83c2f2b31f2edf5bd0a0cc"
+      "sha256": "976b0311256f4fd61c12b8f48b17fa5e96ad9a0bd273dab8a84afdf91a960717"
     },
     {
       "path": "gb-layout.part01.part02.js",
@@ -2181,7 +2181,7 @@
     },
     {
       "path": "gb-link-router.js",
-      "sha256": "39f73315f97a463d86d1671674d8f58f40ca60a276b65e3cbe3f4fb0c3c7b17e"
+      "sha256": "0ae07c4054f702ed37fcab099bd214a825d1c3813c38cd105da324dd1c9c6a7d"
     },
     {
       "path": "gb-list-reorder.css",
@@ -2213,11 +2213,11 @@
     },
     {
       "path": "gb-loading-indicators.css",
-      "sha256": "d3d909f38206e1e29cab7ee04ec32f0892cd07b4b3e7696964875c9cb630f687"
+      "sha256": "6688f8830b786802e261febcaf4dc68be67330c411a06420c6b55f201cf603ef"
     },
     {
       "path": "gb-location-data.js",
-      "sha256": "0f93ddf6b4745414b9a6aeacc3d86bd4f031a74d2658bacc3adf1195bc729369"
+      "sha256": "759eca94d92e4589b4361dd1967a9ff6f6e40c52870526b4e0e13f097c00143d"
     },
     {
       "path": "gb-log-export.js",
@@ -2257,7 +2257,7 @@
     },
     {
       "path": "gb-map-document.js",
-      "sha256": "3c1fd0ae02870aa7c9bf690d30f1519c16d8edc302417e3a3f3785dae163d623"
+      "sha256": "4e458cea6cbcc4a0a07a55409975916a2e25d0406c7631fb4191e573dea1c3db"
     },
     {
       "path": "gb-map-grid.js",
@@ -2281,7 +2281,7 @@
     },
     {
       "path": "gb-map-relations.js",
-      "sha256": "a6da882cbd97cad00ae9400a65cf9c89e57aa787967d2923ce1e1c6d04ed4b6b"
+      "sha256": "e22d7fa4fdff538e96953f33cac57e36d83a866dba6fadfc49c928e787c4cb51"
     },
     {
       "path": "gb-map-saved-views.js",
@@ -2357,7 +2357,7 @@
     },
     {
       "path": "gb-mobile-notion-ui.js",
-      "sha256": "bf329c57fcd13723b4dcab4a842a54c512ad6a7fc320849c8e30d25385265f3b"
+      "sha256": "bbdfa27b84e8578d549cb12a29997d03c383e9477a92096c3c5e6f4e5e2831e0"
     },
     {
       "path": "gb-mobile-row-selection.css",
@@ -2473,15 +2473,15 @@
     },
     {
       "path": "gb-note-status-filter.css",
-      "sha256": "7d9f2356f7d323885cb9f65f9239b69e4163e85f8784a14e1cdae62f2a4267d9"
+      "sha256": "10aa275d163006440b0bb7ca94829fc74c5a42e5af6c79dde1cbbbca12cf4615"
     },
     {
       "path": "gb-note-status-filter.js",
-      "sha256": "5a5073a860b4f2ed1eff420db9d75faa28e4ac5cbffdb8679f518a8fecc76da3"
+      "sha256": "ae22be9dd6a932d275697e8d331402fa11dd23af7cc58a240d9e20dd0be5d831"
     },
     {
       "path": "gb-note-templates.js",
-      "sha256": "8e46308970ccbb5228ca5e796adf57912515431d84e183904374889364c11a1b"
+      "sha256": "d35226524bcaece490d7eb1dcaf4b87925fff01a81ca7365fac660fa15ded0eb"
     },
     {
       "path": "gb-note-theme-style.js",
@@ -2521,7 +2521,7 @@
     },
     {
       "path": "gb-operation-progress-view.js",
-      "sha256": "5ebc103b5c06dd38e661ee26c67abb8fbbd7858959f72a4769a85c99a89bf513"
+      "sha256": "f23f890e9af084139f5d44e047b7db38005b0e770f3c1f93766e2b7d0fb92299"
     },
     {
       "path": "gb-operation-progress.js",
@@ -2557,7 +2557,7 @@
     },
     {
       "path": "gb-outliner-search.part01.part02.js",
-      "sha256": "9be707c6f632472d5a656f0d1f0e80bcbd49d7b3a7f3852daab01759b27dd8ed"
+      "sha256": "76dda75a89d48a3b125e45a98df45c3a828eefb05b029228fb24229a8b4d73a8"
     },
     {
       "path": "gb-outliner-search.part02.js",
@@ -2597,39 +2597,39 @@
     },
     {
       "path": "gb-outliner.bundle.part02.js",
-      "sha256": "bdb9c158084f4bf576766edd715e6862a075a1f6c11a5027176ac4dffa433c5e"
+      "sha256": "36cd8f398c949585768733b2d268c78bbc707c401040ed239080a3434e7043e3"
     },
     {
       "path": "gb-outliner.bundle.part03.js",
-      "sha256": "285b3885806f1f21e42aaaf6da4467a93b6078980b7a31f30a97a748f6f88880"
+      "sha256": "b97550ce2ca7eb4700d042f8035fe61d78db4583bae3760af82b221f6b6f421f"
     },
     {
       "path": "gb-outliner.bundle.part04.js",
-      "sha256": "02758926624e482c97d65d34170be7865d8f372eb383de9db89ab1d65169c6ca"
+      "sha256": "903301544fb1f66dda9b6470ef9cda1894e207a31c773d65bfada9875e3be0c7"
     },
     {
       "path": "gb-outliner.bundle.part05.js",
-      "sha256": "e08ed6dee119c2986c514b194061f5b4d39727f0572fd98efd98e9f003edc092"
+      "sha256": "5cd44daa8fcefec210c5edae2b58c03b6c48c2989e225304d55569ec9a07635b"
     },
     {
       "path": "gb-outliner.bundle.part06.js",
-      "sha256": "420f78a4c8dcabef349a517eb6a247f17e24e6942779364eec8e43a5bcf72ac2"
+      "sha256": "ac935ab8e7eb61ae77880a94e443764554e98e43929b59d2c051de0339958f6d"
     },
     {
       "path": "gb-outliner.bundle.part07.js",
-      "sha256": "fd558ec2dfdb1dc6f91ed66bd38b87f13298edb6711ea943e479416de813de8e"
+      "sha256": "dfe3200631ce5e84568f75e7ba388a53e125472a7a58a01653b50b71e1021435"
     },
     {
       "path": "gb-outliner.bundle.part08.js",
-      "sha256": "de6015cfcb097cc471d2acb58442184598c49c4fa032b791082fc791224e5fd4"
+      "sha256": "4c1d49fa4f04503adfff8babefcefea73e00700d1153fe1f5b3f4b8de78c4a8d"
     },
     {
       "path": "gb-outliner.bundle.part09.js",
-      "sha256": "d8bb6231a8f16fc2e78cf28d9f15bb879dc0404407f5094a93ca6e4e7e4106f3"
+      "sha256": "19f1d14db426603266636fdab2119e834fd973a53a5e4b4939b15833312e13a2"
     },
     {
       "path": "gb-outliner.bundle.part10.js",
-      "sha256": "aa348793f0647732594d04e38988dc09468636106a478a912c396d62fdb78e57"
+      "sha256": "208554ba05a0419a02222b2455cdbc136a905f32cd80b654d543aac06accc465"
     },
     {
       "path": "gb-outliner.js",
@@ -2641,11 +2641,11 @@
     },
     {
       "path": "gb-outliner.part01.part01.js",
-      "sha256": "8f20b42bf813b1fdb01eb09c9d199327209fecb148601c22a446e42436ea39b4"
+      "sha256": "7c893ce8ec97673cbbc387d7d6fd923d1895250629835237537037777b279cff"
     },
     {
       "path": "gb-outliner.part01.part02.js",
-      "sha256": "b858bce6c9b6402dc92d7c094d055a1d930f9c6d8da145b6fb86ed1f860508d1"
+      "sha256": "bfdf0b5e0c46780c8d635af87e06b55bf711d465f93ad6b2e80c8b7c30e34d2f"
     },
     {
       "path": "gb-outliner.part02.js",
@@ -2653,7 +2653,7 @@
     },
     {
       "path": "gb-outliner.part02.part01.js",
-      "sha256": "99208f126ad907f9ba2a3fa66f54cf4b8c17e6c371be1e8d29f8578e41d7437c"
+      "sha256": "1284761fa1bd5a695bc0ab29683765e1b6e7f225f0b2706ec91546a77ce9d558"
     },
     {
       "path": "gb-outliner.part02.part02.js",
@@ -2849,7 +2849,7 @@
     },
     {
       "path": "gb-production-management-ui-availability.js",
-      "sha256": "dddf56028939bf2e3fb3e17694b205121d17e9366b722441a2cb33d880395987"
+      "sha256": "fe2d9ba64369e287ea449ebdf16a26220d84817fc0dceadf92f9450c44f0f8b1"
     },
     {
       "path": "gb-production-management.js",
@@ -3073,7 +3073,7 @@
     },
     {
       "path": "gb-scheduler-ui.js",
-      "sha256": "800c0f93d5e5dd042f3cd2227e868e6214ece0f265003b3043671402885f4067"
+      "sha256": "8eca979d80ab5e0defbba6663f0d7746ab41abbcbc11f6381064f06ccce2e1f1"
     },
     {
       "path": "gb-scheduler.js",
@@ -3337,7 +3337,7 @@
     },
     {
       "path": "gb-settings-renderlist.js",
-      "sha256": "bbffc6276df0c453934edbb1a7dbed05a272aa5b94652f3bff1713f9ac04da3f"
+      "sha256": "b70b9b1bbbcc735de722186891a1e82c5c9faea2567e7ddae3a9f8481371766f"
     },
     {
       "path": "gb-settings-tag-maintenance.js",
@@ -3401,7 +3401,7 @@
     },
     {
       "path": "gb-settings.part03.part02.js",
-      "sha256": "84122d0586e0c623bc62a0567433eff7e66d8ca58c99fd9a801d40280e1253c2"
+      "sha256": "c1f37291095e26f94770c27864c5cfc325644a399f854b9fd757127b3bd2dadf"
     },
     {
       "path": "gb-settings.part04.js",
@@ -3409,7 +3409,7 @@
     },
     {
       "path": "gb-settings.part05.js",
-      "sha256": "9acef2432617427c80e815904c90a22897c7cb369b5551c71abfd3dbfac42c2c"
+      "sha256": "062d171780b04bbaab62a0495f590c74234f46beb83b560f4728dba0703d6aae"
     },
     {
       "path": "gb-sheet-archive.css",
@@ -3437,7 +3437,7 @@
     },
     {
       "path": "gb-sheet-entry-attachments.js",
-      "sha256": "ed7cb9f11c530cf9f34c6b25625e207fb769d6b13c40bac59e6486a3346fa6f5"
+      "sha256": "554a945d27ef88cd50df81ec998d4e95fd1014f41792525a83811b45c3e69723"
     },
     {
       "path": "gb-sheet-import-refresh.js",
@@ -3445,7 +3445,7 @@
     },
     {
       "path": "gb-sheet-location.js",
-      "sha256": "bb5df2245562ff0106887934b0c953e52c8d943919f683fabfa578698bc6a6bf"
+      "sha256": "26c00a021cae2fee61a1903adbb981bc66284b2f933b87c11d7eb82dad363e2e"
     },
     {
       "path": "gb-sheet-mobile.css",
@@ -3493,7 +3493,7 @@
     },
     {
       "path": "gb-split-loader.js",
-      "sha256": "37d03ae2a90683e68af695f7edffb3f9f5041a1888783077eaba9b65c7feaa31"
+      "sha256": "b009c156d54cb24ba4ccc8d58c0dce488497c4e762bb022f18db12dac64a5893"
     },
     {
       "path": "gb-split.js",
@@ -3509,7 +3509,7 @@
     },
     {
       "path": "gb-staff-registry-cloud-twin.js",
-      "sha256": "4848dc97e0ebebe3296c58d6a3233d977d0e6d2667aed2d1795db9c02739d705"
+      "sha256": "f2ee3827a0d9038ee380f8b078a4438182644a403d3605114d6409d4a853347b"
     },
     {
       "path": "gb-staff-registry-schema.js",
@@ -3569,11 +3569,11 @@
     },
     {
       "path": "gb-subpanel.part01.js",
-      "sha256": "531f59d6d51162df2e94592b9f2d47d01f0374a82680ed50f6becf7182a3f82a"
+      "sha256": "bd6ce7795373f005c7aa8e8d351ebbdb51d750ca49f18fb0fff9e2e586c60e68"
     },
     {
       "path": "gb-subpanel.part02.js",
-      "sha256": "60f4201a761af4f66d8beb55ab7fc82f9d8ba12189a4c267afb1dedbd37b24ff"
+      "sha256": "dca62c229afa027b1566e46e0635bebf5b7f1c35a1fae195cddb06a1659dc377"
     },
     {
       "path": "gb-surface-deeplink.js",
@@ -3593,7 +3593,7 @@
     },
     {
       "path": "gb-tabs.js",
-      "sha256": "233e0475d77e830624016f86bc4f0f86898bedf3f60b4e28312637e2fa83bd37"
+      "sha256": "cda8225a22d0d46aeec40b77cc5fa67fe43b6a233122719d815bd563720ff26c"
     },
     {
       "path": "gb-tag-catalog-suggestions.js",
@@ -3669,19 +3669,19 @@
     },
     {
       "path": "gb-theme-manager.bundle.part01.js",
-      "sha256": "9940a7e29bbaa71ad70af4f4410e2cb8560cf95282753a6514da28f124a3561a"
+      "sha256": "9c102c5431ccd7b8d5ee21cc997bd1e5a442c87e0d774c6d0b01f166458136d1"
     },
     {
       "path": "gb-theme-manager.bundle.part02.js",
-      "sha256": "5a11ba5061a0addf59f1ad9a5392816f4a967bb6b5b1d3f2ca2e9b7e192e180d"
+      "sha256": "ce48c1cb2eff2ee6c7bc25fcd047329ea95e103e298092931430d26d1a3e738f"
     },
     {
       "path": "gb-theme-manager.bundle.part03.js",
-      "sha256": "8fa29b9c2c3c590a8302c77d6ade23543715ec4156481e9e0b39d652acdbc19f"
+      "sha256": "264c9e9de155dd72a0fd252e403d58d3e3205d445aab375fc75e9361e3dd6153"
     },
     {
       "path": "gb-theme-manager.bundle.part04.js",
-      "sha256": "cd5615b290edbdfc188079cdbf01949832d20e8cbc74905437a2f3d9db2dee09"
+      "sha256": "bfe134f56b209e7eb7ef4363c6d8ca447f728aed617b4665839ac63a932db780"
     },
     {
       "path": "gb-theme-manager.js",
@@ -3693,11 +3693,11 @@
     },
     {
       "path": "gb-theme-manager.part01.part01.js",
-      "sha256": "25bfee16de0eba03daad3fbdb3ca01c2c76c12cede48d32bf75ba525954164b1"
+      "sha256": "1936aa2e4dc091b09ee4930ad277d240fc2144cb8e5711237d081c533fb4bfd8"
     },
     {
       "path": "gb-theme-manager.part01.part02.js",
-      "sha256": "defb836129b773520f9f7131d59fb42384677a2b5a94b936ad3f468c344ed080"
+      "sha256": "2417a6e5d5d4fcf7b4fc724ff065d719bf3e15e8afb492d3e71137e6dcdd36a2"
     },
     {
       "path": "gb-theme-manager.part02.js",
@@ -3709,7 +3709,7 @@
     },
     {
       "path": "gb-theme-manager.part02.part02.js",
-      "sha256": "2f5108083b9db5b580ea796cef78307e71cb32b48d9c37c3d29ac6a37643f345"
+      "sha256": "12717c795a5d0a172e3ca429561e1d2e3df1b1a973360d56787dd3c6af8dda65"
     },
     {
       "path": "gb-theme-sync.js",
@@ -3837,7 +3837,7 @@
     },
     {
       "path": "gb-tool-calendar-theme.js",
-      "sha256": "cc26101146b5d7514b6ceec7a2e2b15f7fd848f75dc83bc251e076da68cfc438"
+      "sha256": "bb63b0b7561b326e141f84bfde145e84e35db88a8f4b1fa774e251cc920ee07a"
     },
     {
       "path": "gb-tool-calendar-todo-view.js",
@@ -3873,7 +3873,7 @@
     },
     {
       "path": "gb-tool-form.js",
-      "sha256": "1ea089ac56b3179d254c804c7b576a89d4d253a4ecbfe4a426bce83fa8225fcf"
+      "sha256": "a7056b2d2f1331d10e9e51b476e3e15d726cb24ecb549c1ec961b2f33241455c"
     },
     {
       "path": "gb-tool-map.css",
@@ -3881,7 +3881,7 @@
     },
     {
       "path": "gb-tool-map.js",
-      "sha256": "52a4a5a982a9f9e0dbe2d94654186edc31ea40d24effbd7e2a47498d8bd36a33"
+      "sha256": "af362a658b6500bf8159eb0b9306f3b96b59327e9d3eecaf988e6f124ef81a40"
     },
     {
       "path": "gb-tool-menu.js",
@@ -3889,11 +3889,11 @@
     },
     {
       "path": "gb-tool-menu.part01.js",
-      "sha256": "f1ef33c8a31f789afb7c9d930af906f59b276d484717de66927a5de454f0b49b"
+      "sha256": "c4f09742bde03920aacda128c0ecf6413b444a006da09e1673f2c89f8aee8a1d"
     },
     {
       "path": "gb-tool-menu.part02.js",
-      "sha256": "d8e250cd58c5bdad157c17dcef653e0c0589bf2b10591d2bc10bca28c2026c02"
+      "sha256": "b32d5f1f8817cb219ae5a5183662799d6e1674163812be10b17138fb264365a1"
     },
     {
       "path": "gb-tool-menu.part03.js",
@@ -3941,7 +3941,7 @@
     },
     {
       "path": "gb-tools.part02.part02.css",
-      "sha256": "ae51a63e3cb7c312678c652dbeff68fecbe774cac8bfbc3bfcbcb3132c776d60"
+      "sha256": "d02d4e222ac168aec722fcf70bdfd00654f7b99d6149a345ab23fd4630e85342"
     },
     {
       "path": "gb-tools.part03.css",
@@ -4029,7 +4029,7 @@
     },
     {
       "path": "gb-topic-placement-ui.js",
-      "sha256": "7162a28c285d72cd5f81b7b4b7b64d563b1cc50a882e302194f3759ffa7ee4ff"
+      "sha256": "bb1c829dadb473f66d728b15ac1f3bdd1fffea6929bab5227199d485cee0650d"
     },
     {
       "path": "gb-topic-placement.js",
@@ -4205,7 +4205,7 @@
     },
     {
       "path": "index.html",
-      "sha256": "31a8bb4c1daacb66e04095214749c86dccfc1e330c61f44fa5574a583a2ab4fb"
+      "sha256": "a8cb41bc497f08819d632f55d05720723d6f43e1b34d8907f6537e9a330889d6"
     },
     {
       "path": "legacy-meldex-handoff.js",
@@ -4217,15 +4217,15 @@
     },
     {
       "path": "manual-corpus.json",
-      "sha256": "976f5abcba6fc5344977503d1c9fdfe3bcd3a6242c75678de173307eb788e7e9"
+      "sha256": "e80caf3b1fa3b2546d58ae477225b1b35a089ef0ffea7a4e0316f4399955daa2"
     },
     {
       "path": "manual-versions.json",
-      "sha256": "d24710ac040e08da302f7d5fc64906a49f47f63339f36119e4a9a618e0ffc207"
+      "sha256": "5f9df6b7dc82bec599fe533de5f6a21181ee08830eebb3a8b1f5e8135ef27335"
     },
     {
       "path": "manual.html",
-      "sha256": "3d7d6ddb135924ffb065efe3aaf0085d16cd309e96fd5e54e9f3f854e8816f1e"
+      "sha256": "5445bacbd90727b4339d741ff0aacffb17d28b2349c3d713dc8218f3adbc0713"
     },
     {
       "path": "map-package-viewer.css",
@@ -4245,7 +4245,7 @@
     },
     {
       "path": "meldex-cloud-core.css",
-      "sha256": "a79ce827aee409b6544044fa043791574a0ec9f8e983f0ffbfc072e515ce301e"
+      "sha256": "4fc65f2527b510bdfdbb612cacfcd1cfbee7652f9f1a7388a422a104738eb8ee"
     },
     {
       "path": "meldex-cloud-feature-capture-01.js",
@@ -4269,11 +4269,11 @@
     },
     {
       "path": "meldex-cloud-runtime-03.js",
-      "sha256": "bb1feaeb96d48af524403d890f7711a311303ac7fca69e75e7754a3657d374dd"
+      "sha256": "bce25166f70c71c20b370b1dd07e24832554115cfc7ea51eeca7cc1403f47410"
     },
     {
       "path": "meldex-cloud-runtime-04.js",
-      "sha256": "7432d746d4c2d4b89398411f7a8026be2a3bee1a56c7f4144f00439f689e90b4"
+      "sha256": "740c69bf6a9b485f46a40728ce6adf4738e9e33ecb80fa33b31436631d9c55e5"
     },
     {
       "path": "meldex-cloud-runtime-05.js",
@@ -4281,11 +4281,11 @@
     },
     {
       "path": "meldex-cloud-runtime-06.js",
-      "sha256": "6a3a285ebe08128e19706917389151522b958b686db289874d490e0c988d5532"
+      "sha256": "d222940c25c2e1d4273491d61fad134a9a7ab1d67dd2c0d037fa8920ea4ce91a"
     },
     {
       "path": "meldex-cloud-runtime-07.js",
-      "sha256": "b0281bce2011a2b1cad55d59442b5d1a8d61da3782aca37880c2fa967775e25b"
+      "sha256": "bc5981b5e144b13a6649391761bc0aa378fd6ca0ce2e737fa5c88eb331595003"
     },
     {
       "path": "meldex-cloud-scenario.css",
@@ -4293,15 +4293,15 @@
     },
     {
       "path": "meldex-cloud-viewer-runtime-01.js",
-      "sha256": "37f309aee1852c04a123c0f731501edd32645d3cf437cb16378bb7833debe70c"
+      "sha256": "3042c09ac2cdcbabd99ce7d057b446910c27d8117345ca0cf69c163a1cb85dd5"
     },
     {
       "path": "meldex-cloud-viewer-runtime-02.js",
-      "sha256": "ca785e5fee980ecf3e8033c3227eb26b5316d3c0195b18aa56cb4f3a94cc7d7d"
+      "sha256": "da47b486b1821511d0947faf6c4ea9497439d39cab8dccc07a160a227f67dc2c"
     },
     {
       "path": "meldex-cloud-viewer-runtime-03.js",
-      "sha256": "8e540956f0f315aef3ee6615967a0d930eb805a20ac871f93434350a101d2b20"
+      "sha256": "72e3255743b08c1091ef288eb9b3d6e8ee78a649ca06ae5880be4a6e659d4a9e"
     },
     {
       "path": "meldex-cloud-viewer-runtime-04.js",
@@ -4365,7 +4365,7 @@
     },
     {
       "path": "Meldex.html",
-      "sha256": "cf9538483e93fa09a310eedd9107b04ef8a7684131fb1417852bc3bb639f9147"
+      "sha256": "fd91c433c9b40ad4eee00e9a6cc50d4825df1b510b90a00f230c81e87a033f66"
     },
     {
       "path": "Meldex.ico",
@@ -4497,7 +4497,7 @@
     },
     {
       "path": "memo-chat.js",
-      "sha256": "177012a0f087ff0b0f574a59f198a851b3cd2c7b018ff67da025cd3306a1642b"
+      "sha256": "9454f1eb182ff90b17f863616fea94801735c827b814f7fa07de795c4514bf65"
     },
     {
       "path": "memo-chat.webmanifest",
@@ -4525,11 +4525,11 @@
     },
     {
       "path": "offline-bundles/gb-data-access-dropbox-fileops.js",
-      "sha256": "e9e44e1d8b23c3ba4b3e66c470c39bb6c722f2cd3624f7fd688199d27dc11bec"
+      "sha256": "bf12493e929fe9d39994e4feced90b8b2e47e41c5f44e19de68ccfc5f956e101"
     },
     {
       "path": "offline-bundles/gb-data-access.js",
-      "sha256": "23cd8c769f4a731ad636236026ee6bb843df6f1c6d1ba449b2e6c481b18539ae"
+      "sha256": "eb5180814d35dcb11617fd7e0dccf0d347da6d010d30b288bd68054f4708766f"
     },
     {
       "path": "offline-bundles/gb-storage-adapter.js",
@@ -4537,7 +4537,7 @@
     },
     {
       "path": "offline-bundles/gb-theme-manager.js",
-      "sha256": "187b77c0f942c06a10d98a5c9058381364973ec1f82003acb3c62e31ad92933f"
+      "sha256": "0ace7b010cfd1dfa63da565f3b0fe253a22adaf5d02a78c6beceea53ae7323a1"
     },
     {
       "path": "offline-bundles/gb-tooltip.js",
@@ -4577,7 +4577,7 @@
     },
     {
       "path": "public-index.html",
-      "sha256": "67be162735fe09a0c31020fc17dfe1aa5714e02a700e40e9018503c1ce1ba970"
+      "sha256": "ab3c6ec5b88fe6d1675c19262ad470af9d93c069593242517765c2414867a669"
     },
     {
       "path": "public-legal.css",
@@ -4625,7 +4625,7 @@
     },
     {
       "path": "quick-memo.html",
-      "sha256": "ed21efd45a8e4ef395f9fb62760b323c477ce9fac314487e9d72a80fce3981f3"
+      "sha256": "23ee7d833c6552ff36f916b60358dc2f77f6fa916e60192e7dde9016145bf060"
     },
     {
       "path": "quick-memo.js",
@@ -4717,7 +4717,7 @@
     },
     {
       "path": "standalone-save-queue.js",
-      "sha256": "5e62e3fc334865a4dedaa420cefda1cf55619b95895e4ac001fab27ce75e6d6d"
+      "sha256": "4770476a8f2abe8cefe1cb1273a0ad7a2e5e2b88956022000392adc520636b17"
     },
     {
       "path": "standalone-secondary-panel.css",
@@ -5173,7 +5173,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "f60748472994ece58865007ab0f67c2035388a3e4320180bd495533c7b0bd19c"
+      "sha256": "26fe43bb2248a7de551315b8203de1b74b2e1e759e86262350bb64e3eec44589"
     },
     {
       "path": "viewer-annotation-entry.js",
@@ -5313,7 +5313,7 @@
     },
     {
       "path": "viewer.html",
-      "sha256": "90a5cd6309e7b6baad392a010da8c225ad6b08dda5cfce552699a9a8c4a2550b"
+      "sha256": "a1646f6deac66a6dfcf9b1551be8a8612769d86996281be3a7b1d40a13176d07"
     },
     {
       "path": "webclip-inbox.css",

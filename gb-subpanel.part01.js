@@ -282,8 +282,10 @@ const GBSubPanel = (() => {
         const editor = _contentEl?.querySelector('.gb-subpanel-note-content');
         if (editor?.dataset.path === entry.path && editor.dataset.loadFailed !== '1'
             && typeof _runNoteAutoSave === 'function' && window.MeldexNoteSaveAdapter) {
-          await _runNoteAutoSave(editor);
-          return { ok: !window.MeldexNoteSaveAdapter.isConflictPending?.(entry.path)
+          if (editor.dataset.loadPending === '1') return { ok: true };
+          const result = await _runNoteAutoSave(editor);
+          return { ok: ['saved', 'unchanged', 'skipped'].includes(result?.outcome)
+            && !window.MeldexNoteSaveAdapter.isConflictPending?.(entry.path)
             && window.MeldexNoteSaveAdapter.isUnchanged(editor, _noteMarkdownFromEditor(editor)) };
         }
         const settled = await Promise.resolve(flushPendingEditorAutosave());

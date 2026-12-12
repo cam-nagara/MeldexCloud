@@ -1076,6 +1076,8 @@ async function submitSettings() {
   try {
   const settingsOverlay = document.querySelector('.modal-overlay[data-settings-modal="1"]');
   const settingsControl = id => _settingsDomainIsDirty(settingsOverlay, id) ? document.getElementById(id) : null;
+  // 120msの遅延中でも、編集中の配色を保存失敗時に復元できるよう先に確定する。
+  if (typeof MeldexThemeManager !== 'undefined') MeldexThemeManager.flushThemeColorSetStorage();
   settingsHistoryBefore = typeof _captureSettingsDialogStorageSnapshot === 'function'
     ? _captureSettingsDialogStorageSnapshot()
     : null;

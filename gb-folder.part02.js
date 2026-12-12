@@ -1079,7 +1079,9 @@ function _fdCheckboxRow(label, checked, onChange, options = {}) {
   text.style.whiteSpace = 'nowrap';
   row.appendChild(input);
   row.appendChild(text);
-  input.addEventListener('change', () => onChange(input.checked));
+  input.addEventListener('change', () => {
+    if (onChange(input.checked) === false) input.checked = !input.checked;
+  });
   row.addEventListener('click', (event) => {
     event.stopPropagation();
     if (event.target === input) return;
@@ -1125,12 +1127,20 @@ function _fdAppendListingPrefRows(menu, runOnSurface, ids) {
 }
 
 function _fdSetArrayFilter(cfg, key, value, enabled) {
-  const set = new Set((typeof _folderFilterArray === 'function' ? _folderFilterArray(cfg[key]) : []).map(v => String(v)));
+  const next = getFolderDisplayConfig();
+  const set = new Set((typeof _folderFilterArray === 'function' ? _folderFilterArray(next[key]) : []).map(String));
   if (enabled) set.add(String(value));
   else set.delete(String(value));
-  cfg[key] = Array.from(set);
-  saveFolderDisplayConfig(cfg);
+  next[key] = Array.from(set);
+  try {
+    saveFolderDisplayConfig(next);
+  } catch (error) {
+    showStatus('絞り込みを保存できませんでした。もう一度操作してください。', true);
+    return false;
+  }
+  Object.assign(cfg, next);
   renderFolderGrid();
+  return true;
 }
 
 function _fdButton(label, onClick) {
@@ -1575,7 +1585,7 @@ function showFolderDisplaySettings(options) {
   } else {
     choices.types.forEach(([type, label]) => {
       typeBox.appendChild(_fdCheckboxRow(label, selectedTypes.has(type), (enabled) => {
-        _fdSetArrayFilter(cfg, 'filterTypes', type, enabled);
+        return _fdSetArrayFilter(cfg, 'filterTypes', type, enabled);
       }, { dataset: { folderFilterType: type } }));
     });
   }
@@ -1594,7 +1604,7 @@ function showFolderDisplaySettings(options) {
   } else {
     choices.exts.forEach(([ext, label]) => {
       extBox.appendChild(_fdCheckboxRow(label, selectedExts.has(ext), (enabled) => {
-        _fdSetArrayFilter(cfg, 'filterExts', ext, enabled);
+        return _fdSetArrayFilter(cfg, 'filterExts', ext, enabled);
       }, { dataset: { folderFilterExt: ext } }));
     });
   }
@@ -1615,7 +1625,7 @@ function showFolderDisplaySettings(options) {
   } else {
     choices.folders.forEach(([folder, label]) => {
       folderBox.appendChild(_fdCheckboxRow(label, selectedFolders.has(folder), (enabled) => {
-        _fdSetArrayFilter(cfg, 'filterFolders', folder, enabled);
+        return _fdSetArrayFilter(cfg, 'filterFolders', folder, enabled);
       }, { dataset: { folderFilterFolder: folder } }));
     });
   }
@@ -1692,8 +1702,9 @@ function showFolderDisplaySettings(options) {
   } else {
     choices.tags.forEach(([tag, label]) => {
       tagBox.appendChild(_fdCheckboxRow(label, selectedTags.has(String(tag).toLowerCase()), (enabled) => {
-        _fdSetArrayFilter(cfg, 'filterTags', tag, enabled);
-        refreshTagSectionUi(getFolderDisplayConfig());
+        const saved = _fdSetArrayFilter(cfg, 'filterTags', tag, enabled);
+        if (saved) refreshTagSectionUi(getFolderDisplayConfig());
+        return saved;
       }, { dataset: { folderFilterTag: tag } }));
     });
   }

@@ -1912,7 +1912,7 @@
       typeBox.innerHTML = '';
       KIND_CHOICES.forEach(([type, label]) => {
         typeBox.appendChild(_fdCheckboxRow(label, selected.has(type), enabled => {
-          _fdSetArrayFilter(typeof getFolderDisplayConfig === 'function' ? getFolderDisplayConfig() : cfg, 'filterTypes', type, enabled);
+          return _fdSetArrayFilter(typeof getFolderDisplayConfig === 'function' ? getFolderDisplayConfig() : cfg, 'filterTypes', type, enabled);
         }, { dataset: { folderFilterType: type } }));
       });
     }

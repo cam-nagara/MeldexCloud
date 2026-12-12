@@ -21,9 +21,12 @@
   const STORAGE_KEY = 'meldex-note-display-filter-v1';
   let lastBlock = null;
   let popup = null;
+  let syncFilterMenu = null;
+  const pendingFilter = { categories: {}, statuses: {} };
+  let filterSaveFailed = false;
 
   function editor() { return (global.GBEditorHost?.element('page-content') || document.getElementById('page-content')); }
-  function readFilter() {
+  function readFilter(requireStorage = false) {
     const initial = { categories: {}, statuses: {} };
     CATEGORY.forEach(item => { initial.categories[item.id] = true; });
     STATUSES.forEach(item => { initial.statuses[item.id || 'unset'] = true; });
@@ -31,7 +34,9 @@
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
       if (saved?.categories) Object.assign(initial.categories, saved.categories);
       if (saved?.statuses) Object.assign(initial.statuses, saved.statuses);
-    } catch {}
+    } catch (error) {
+      if (requireStorage) throw error;
+    }
     return initial;
   }
   let filter = readFilter();
@@ -68,6 +73,7 @@
   function closePopup() {
     popup?.remove();
     popup = null;
+    syncFilterMenu = null;
     document.removeEventListener('pointerdown', outsidePopup, true);
   }
   function outsidePopup(event) {
@@ -156,16 +162,39 @@
   }
 
   function saveAndApply() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(filter));
+    try {
+      const saved = readFilter(true);
+      Object.assign(saved.categories, pendingFilter.categories);
+      Object.assign(saved.statuses, pendingFilter.statuses);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+      filter = saved;
+      pendingFilter.categories = {};
+      pendingFilter.statuses = {};
+      filterSaveFailed = false;
+    } catch {
+      // 失敗中に選んだ設定を保つ。再試行は変更した項目だけを最新の保存値へ反映する。
+      Object.assign(filter.categories, pendingFilter.categories);
+      Object.assign(filter.statuses, pendingFilter.statuses);
+      filterSaveFailed = true;
+      if (typeof showStatus === 'function') showStatus('ノートの表示設定を保存できません', true);
+    }
     applyFilter();
+    syncFilterMenu?.();
   }
 
   function showFilterMenu(anchor) {
     const menu = openPopup(anchor, '表示する要素');
-    CATEGORY.forEach(item => menu.appendChild(checkboxRow(item.label, filter.categories[item.id] !== false, value => {
-      filter.categories[item.id] = value;
-      saveAndApply();
-    })));
+    const controls = [];
+    const addOption = (group, item) => {
+      const key = item.id || 'unset';
+      const row = checkboxRow(item.label, filter[group][key] !== false, value => {
+        pendingFilter[group][key] = value;
+        saveAndApply();
+      });
+      controls.push({ group, key, input: row.children[0] });
+      menu.appendChild(row);
+    };
+    CATEGORY.forEach(item => addOption('categories', item));
     const divider = document.createElement('div');
     divider.className = 'gb-context-menu-sep';
     menu.appendChild(divider);
@@ -173,13 +202,19 @@
     statusTitle.className = 'note-status-filter-section-title';
     statusTitle.textContent = 'ステータス';
     menu.appendChild(statusTitle);
-    STATUSES.forEach(item => {
-      const key = item.id || 'unset';
-      menu.appendChild(checkboxRow(item.label, filter.statuses[key] !== false, value => {
-        filter.statuses[key] = value;
-        saveAndApply();
-      }));
-    });
+    STATUSES.forEach(item => addOption('statuses', item));
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'note-status-filter-row';
+    retry.setAttribute('role', 'menuitem');
+    retry.textContent = '表示設定を保存し直す';
+    retry.addEventListener('click', saveAndApply);
+    menu.appendChild(retry);
+    syncFilterMenu = () => {
+      controls.forEach(({ group, key, input }) => { input.checked = filter[group][key] !== false; });
+      retry.hidden = !filterSaveFailed;
+    };
+    syncFilterMenu();
   }
 
   function categoryFor(block) {

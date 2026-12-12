@@ -82,8 +82,21 @@
     }
   }
 
-  const observer = new MutationObserver(() => {
-    document.querySelectorAll('.settings-modal').forEach(render);
+  const panelSelector = '.settings-panel[data-panel="全般"]';
+  const observer = new MutationObserver(records => {
+    const modals = new Set();
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        if (node.matches('.settings-modal')) modals.add(node);
+        node.querySelectorAll('.settings-modal').forEach(modal => modals.add(modal));
+        if (node.matches(panelSelector) || node.querySelector(panelSelector)) {
+          const modal = node.closest('.settings-modal');
+          if (modal) modals.add(modal);
+        }
+      }
+    }
+    modals.forEach(render);
   });
   const start = () => {
     observer.observe(document.documentElement, { childList: true, subtree: true });

@@ -296,7 +296,7 @@ function buildToolMenuItems(toolType, component) {
     const isMobileMenu = document.body?.dataset?.cloudMobile === '1'
       || document.body?.dataset?.mobileUiLocal === '1';
     const duplicateLabels = isMobileMenu ? new Set() : ({
-      page: new Set(['現在のノートからテンプレートを作成...', 'ノートテンプレート...', '検索・置換', 'オプションを表示']),
+      page: new Set(['ノートテンプレート...', '検索・置換', 'オプションを表示']),
       scriptnote: new Set(['テンプレート...', '現在のシナリオからテンプレートを作成...', '検索・置換']),
       database: new Set(['シートテンプレート...', '現在のシートからテンプレートを作成...', '新規トピックのノートテンプレート...', '検索・置換', '列の表示と順序']),
       csv: new Set(['行を追加', '列を追加', 'CSVをシートに変換...']),

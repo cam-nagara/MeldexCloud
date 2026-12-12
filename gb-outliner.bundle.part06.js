@@ -1,3 +1,77 @@
+      const confirmation = await MeldexDeleteImpactWarning.authorizeReversibleDelete(chunk.map(item => ({
+        path: item.path, kind: item.type === 'folder' || item.kind === 'folder' ? 'folder' : 'file',
+        ...(item.assetId ? { assetId: item.assetId } : {}),
+      })));
+      if (!confirmation) {
+        // 確認できなかった塊と、その後の塊は削除しない（すでに削除した塊は成功のまま扱う）
+        stopped = '参照の確認に失敗したため削除を中止しました';
+        chunk.forEach(item => { try { options.onFailure?.(item, stopped); } catch {} results.push({ status: 'rejected', reason: stopped }); });
+        continue;
+      }
+      if (typeof purgeAppPathReferences === 'function') purgeAppPathReferences(chunk.map(item => item.path));
+      const chunkResults = await _deleteOutlinerTargetsSequentially(chunk, { ...options, confirmation });
+      results.push(...chunkResults);
+      progress?.updateOperation?.(results.length, null, token);
+    }
+  } finally {
+    const failed = results.filter(result => result.status !== 'fulfilled').length + Math.max(0, targets.length - results.length);
+    progress?.finishOperation?.(token, {
+      failed,
+      label: failed ? '削除' : `${targets.length}件を削除しました`,
+      summary: failed ? `${targets.length - failed}件を削除・${failed}件は削除できませんでした（元の場所に残っています）` : '',
+    });
+  }
+  return results;
+}
+
+async function deleteOutlinerItemsWithHistory(items, options = {}) {
+  const requestedTargets = (Array.isArray(items) ? items : []).filter(item => item && item.path);
+  if (requestedTargets.some(item => item.linked)) {
+    if (typeof showStatus === 'function') showStatus('リンク表示中の項目は実ファイルとして削除できません。表示中のフォルダからリンク解除してください', true);
+    return { targets: [], requestedTargets, succeeded: [], skipped: requestedTargets, failed: [], failedCount: 0, deletedCount: 0, deletedPaths: [], trashNames: [], trashRefs: [] };
+  }
+  const targets = _prepareOutlinerDeleteTargets(requestedTargets);
+  if (!targets.length) {
+    return { targets: [], requestedTargets, succeeded: [], skipped: [], failedCount: 0, deletedCount: 0, deletedPaths: [], trashNames: [] };
+  }
+
+  const targetPaths = targets.map(item => item.path).filter(Boolean);
+  // 履歴の枠は操作の時点で取る（画面からは先に消えるので、保存の完了を待たずに Ctrl+Z を押すと、
+  // 削除ではなくその前の操作が取り消されていた: 2026-11-22 M-014 フォルダツリー網羅テスト。v0.7.529 のシートと同じ型）。
+  // 枠は取り消し・やり直しの側で中身が入るまで待たれる。削除できなかった時は枠を外す。
+  const historyReservation = typeof historyReserve === 'function'
+    ? historyReserve(options.label || (targets.length + ' 件を削除'), options.scope || '', options.detail || targetPaths.join(', '))
+    : null;
+  try {
+  _markOutlinerDeletePending(targetPaths, { preserveReferences: true });
+  if (typeof options.onOptimisticDelete === 'function') {
+    try { options.onOptimisticDelete(targets); } catch {}
+  }
+
+  // 件数が多い時は、参照の確認と削除を塊ごとに行う（呼び出し元が確認済みの控えを渡した時は、従来どおり1回で送る）
+  const deleteInChunks = typeof _outlinerDeleteNeedsChunks === 'function' && _outlinerDeleteNeedsChunks(targets, options);
+  const confirmation = deleteInChunks ? { confirmed: true, operation: 'trash', chunked: true } : options.confirmation || (typeof MeldexDeleteImpactWarning !== 'undefined'
+    ? await MeldexDeleteImpactWarning.authorizeReversibleDelete(targets.map(item => ({
+      path: item.path, kind: item.type === 'folder' || item.kind === 'folder' ? 'folder' : 'file',
+      ...(item.assetId ? { assetId: item.assetId } : {}),
+    }))) : { confirmed: true, operation: 'trash' });
+  if (!confirmation) {
+    _clearOutlinerDeletePending(targetPaths);
+    const failed = targets.map(item => ({ ...item, error: '参照の確認に失敗したため削除を中止しました' }));
+    await _runOutlinerDeleteHistoryRefresh(options.refresh, 'failure', { failed, failedPaths: targetPaths });
+    historyReservation?.cancel();
+    return { targets, requestedTargets, succeeded: [], skipped: [], failed, failedCount: targets.length, deletedCount: 0, deletedPaths: [], trashNames: [], trashRefs: [] };
+  }
+  // 確認が済むまでは、未保存のエディタやタブの参照を保つ（塊ごとに削除する時は、塊の確認が済んでから外す）。
+  if (!deleteInChunks && typeof purgeAppPathReferences === 'function') purgeAppPathReferences(targetPaths);
+
+  const results = await (deleteInChunks ? _deleteOutlinerTargetsInChunks : _deleteOutlinerTargetsSequentially)(targets, {
+    ...(deleteInChunks ? {} : { confirmation }),
+    onSuccess: (item, response) => {
+      if (typeof options.onItemDeleted === 'function') options.onItemDeleted(item, response);
+    },
+    onFailure: (item, reason) => {
+      if (typeof options.onItemDeleteFailed === 'function') options.onItemDeleteFailed(item, reason);
     },
   });
   const succeeded = [];
@@ -824,77 +898,3 @@ async function _outlinerDuplicateItems(items, options = {}) {
     }
   }
   const register = () => {
-  if (createdItems.length === 1 && typeof pushCreatedOutlinerItemHistory === 'function') {
-    pushCreatedOutlinerItemHistory(createdItems[0], '複製: ' + createdItems[0].name, { scope: historyScope, ...(typeof options.refresh === 'function' ? { refresh: options.refresh } : {}) });
-  } else if (createdItems.length > 1) {
-    _pushCreatedOutlinerItemsHistory(createdItems, `複製: ${createdItems.length} 件`, historyScope, options);
-  }
-  };
-  if (reservation) reservation.capture(register); else register();
-  return result;
-  } finally { reservation?.cancel(); }
-}
-
-// 複数の作ったものを1つの取り消しの記録にする（取り消し=全部をゴミ箱へ、やり直し=ゴミ箱から全部戻す）。
-function _pushCreatedOutlinerItemsHistory(createdItems, label, scope, options = {}) {
-  if (typeof historyPush !== 'function' || !createdItems.length) return null;
-  const records = createdItems.map(item => ({ ...item, trashRef: null }));
-  const refresh = async () => {
-    if (typeof options.refresh === 'function') { await options.refresh(); return; }
-    await _outlinerSyncFoldersOrReload(records.map(record => _outlinerParentPath(record.path)));
-  };
-  const entry = historyPush(label,
-    async () => {
-      // 一部だけ移せた時も、成功した画像のごみ箱参照を保持して残りだけを再試行する。
-      const pending = records.filter(record => !record.trashRef);
-      if (!pending.length) { await refresh(); return; }
-      const targets = pending.map(record => ({ path: record.path, kind: record.kind }));
-      const results = await _deleteCopiedOutlinerItems(targets);
-      const failures = [];
-      pending.forEach((record, index) => {
-        const outcome = results[index];
-        const ref = outcome?.status === 'fulfilled' ? _outlinerTrashRefFromResponse(outcome.value) : null;
-        if (ref) record.trashRef = ref; else failures.push(record);
-      });
-      await refresh();
-      if (failures.length) throw new Error(`${failures.length} 件をゴミ箱へ移せませんでした`);
-    },
-    async () => {
-      const pending = records.filter(record => record.trashRef);
-      const outcomes = await restoreTrashRefsWithConflicts(pending.map(record => record.trashRef), { batchMinimum: 2 });
-      const failures = pending.filter((record, index) => {
-        const result = outcomes[index];
-        if (!result?.ok || result.skipped) return true;
-        record.path = result.value?.restored_to || result.value?.restored_path || record.path;
-        record.trashRef = null;
-        return false;
-      });
-      await refresh();
-      if (failures.length) throw new Error(`${failures.length} 件をゴミ箱から戻せませんでした`);
-    },
-    scope);
-  const companionOwner = records.length === 2 && records.some(record => record.type === 'database' && record.kind === 'folder')
-    ? records.find(record => record.type === 'form-app' && record.kind === 'file' && record.path === options.companionOwner)?.path || '' : '';
-  if (typeof historyMarkFileEffects === 'function') historyMarkFileEffects(entry, { undoDeletes: records.map(record => record.path),
-    ...(companionOwner ? { undoCompanionOwner: companionOwner } : {}) });
-  return entry;
-}
-
-async function _deleteCopiedOutlinerItems(targets) {
-  const warning = typeof MeldexDeleteImpactWarning !== 'undefined' ? MeldexDeleteImpactWarning : null;
-  if (targets.length > OUTLINER_DELETE_BATCH_CHUNK && warning?.authorizeReversibleDelete) {
-    return _deleteOutlinerTargetsInChunks(targets, { silentError: true });
-  }
-  const confirmation = warning?.authorizeReversibleDelete
-    ? await warning.authorizeReversibleDelete(targets) : { confirmed: true, operation: 'trash' };
-  if (!confirmation) throw new Error('参照の確認ができなかったため取り消しを中止しました');
-  return _deleteOutlinerTargetsSequentially(targets, { confirmation, silentError: true });
-}
-
-function _outlinerReportBatchResult(result, verbDone, failMessage) {
-  const reason = result.failed ? _outlinerFailureReason(result.error) : '';
-  const suffix = reason ? `：${reason}` : '';
-  if (!result.failed) {
-    showStatus(`${result.ok}件を${verbDone}`);
-  } else if (!result.ok) {
-    showStatus(`${failMessage}${suffix}`, true);

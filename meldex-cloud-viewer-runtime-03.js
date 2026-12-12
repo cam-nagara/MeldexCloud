@@ -5976,8 +5976,8 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
 
   function track(result, options = {}) {
     if (!result || typeof result.then !== 'function') return result;
-    // 新しいファイルの作成は、断られても未保存の内容が残らない（作られないだけ）。終わるまでは待つが、
-    // 結果で保存の失敗の印を付けも消しもしない（印が残ると次の「新しいシートを作成」「開く」が黙って止まっていた）。
+    // 作成・改名の要求が終わるまでは待つ。拒否の結果は、それぞれの入力欄と操作から再試行する。
+    // 本文やセル値の未保存エラーは別の作成・改名の結果で付けたり消したりしない。
     const affectsError = options.affectsError !== false;
     const promise = Promise.resolve(result)
       .then(value => {
@@ -6001,7 +6001,9 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
       // prepareClose が同じ「本体で開く」の再試行を止めてしまう。
       const path = String(args[0] || '').split('?')[0].replace(/^\/api(?=\/)/, '');
       if (name === 'apiPost' && path === '/standalone/open-target') return original.apply(this, args);
-      if (name === 'apiPost' && path === '/outliner/add') return track(original.apply(this, args), { affectsError: false });
+      if (name === 'apiPost' && (path === '/outliner/add' || path === '/outliner/rename')) {
+        return track(original.apply(this, args), { affectsError: false });
+      }
       return track(original.apply(this, args));
     };
     wrapped._meldexSaveQueue = true;
@@ -12571,6 +12573,7 @@ const MeldexDnD = (() => {
     'board-nodes': 'application/x-meldex-board-nodes',
     topic: 'application/x-meldex-topic-transfer-id',
   });
+  const KIND_MIME_ENTRIES = Object.entries(KIND_MIME);
   const receivedOffers = new Map();
   const sourceOffers = new Map();
   const acceptedOffers = new Map();
@@ -12599,6 +12602,8 @@ const MeldexDnD = (() => {
   let nativeFileDrag = null;
   const feedbackClasses = /^(?:dragging|dragover|drag-over-.+|fv-link-drop|fv-manual-before|fv-manual-after|gb-tab-drop-before|gb-tab-drop-after|meldex-surface-dragging)$/;
   const rectCache = new WeakMap();
+  const nativeDragoverTypes = new WeakMap();
+  const nativeDragoverRoutes = new WeakMap();
   const indicatorState = { kind: '', label: '', blocked: '', compact: null, labelHidden: null, geometry: '' };
   const hintState = { text: '', blocked: '', operation: '', x: 0, y: 0, width: 0, height: 0, sizeDirty: true, transform: '', frame: 0, event: null };
   // 共通の dragover（キャプチャ）が決めた既定の枠。個別の処理が同じ dragover で枠を出す・隠すと取り消され、
@@ -12841,9 +12846,7 @@ const MeldexDnD = (() => {
     return indicator;
   }
 
-  function _dropIndicatorSurface(element) {
-    if (!element?.closest) return null;
-    const specific = element.closest([
+  const DROP_INDICATOR_SURFACES = [
       '[data-meldex-drop-indicator-target]',
       '.tree-node-row', '.fv-item', '#folder-grid', '.gb-subpanel-folder-root',
       '.gb-form-input-row', '.gb-image-cell', '.gb-cell-dropzone', '.db-link-drop-target',
@@ -12851,7 +12854,11 @@ const MeldexDnD = (() => {
       '#bd-canvas', '.gb-board-root', '#db-view-container', '.gb-database-root',
       '#chat-messages', '#chat-rich-input', '#team-messages', '#team-input',
       '.gb-subpanel-titlebar', '.gb-tabbar', '.gb-pane-tabs', '.gb-subpanel', '.gb-pane',
-    ].join(','));
+  ].join(',');
+
+  function _dropIndicatorSurface(element) {
+    if (!element?.closest) return null;
+    const specific = element.closest(DROP_INDICATOR_SURFACES);
     if (specific) return specific;
     const route = resolveTargetRoute(element);
     if (route.kind === 'node-link') {
@@ -12921,8 +12928,16 @@ const MeldexDnD = (() => {
     const pending = pendingDefault;
     pendingDefault = null;
     if (!pending) return;
-    if (pending.target) {
-      showDropIndicator(pending.target, { kind: 'internal', _default: true, _event: pending.event });
+    const { element, kind, event } = pending;
+    // 個別の受け口が処理した時は、共通の枠のための祖先探索を行わない。
+    if (surfaceMemo.element !== element || surfaceMemo.kind !== kind || surfaceMemo.epoch !== layoutEpoch) {
+      surfaceMemo.element = element;
+      surfaceMemo.kind = kind;
+      surfaceMemo.epoch = layoutEpoch;
+      surfaceMemo.result = _internalDropSurface(element, kind) || null;
+    }
+    if (surfaceMemo.result) {
+      showDropIndicator(surfaceMemo.result, { kind: 'internal', _default: true, _event: event });
       return;
     }
     // 既定では隠す。ただし同じ dragover で個別の処理が出した文字表示は残す（従来の順序と同じ結果）
@@ -12936,9 +12951,25 @@ const MeldexDnD = (() => {
     } else hideDropIndicator();
   }
 
-  function _internalDropKind(transfer) {
-    const types = Array.from(transfer?.types || []);
-    return Object.entries(KIND_MIME).find(([, type]) => types.includes(type))?.[0] || '';
+  function _transferTypes(eventOrTransfer) {
+    const transfer = eventOrTransfer?.dataTransfer || eventOrTransfer;
+    // A browser dragover has a protected store. Drop and scripted transfers
+    // must see the current types, so only listeners for one dragover share them.
+    if (eventOrTransfer?.isTrusted !== true || eventOrTransfer.type !== 'dragover' || !eventOrTransfer.dataTransfer)
+      return transfer?.types || [];
+    let types = nativeDragoverTypes.get(eventOrTransfer);
+    if (!types) {
+      types = transfer.types || [];
+      nativeDragoverTypes.set(eventOrTransfer, types);
+    }
+    return types;
+  }
+
+  function _internalDropKind(eventOrTransfer) {
+    const types = _transferTypes(eventOrTransfer);
+    if (!types?.length) return '';
+    const list = typeof types.includes === 'function' ? types : Array.from(types);
+    return KIND_MIME_ENTRIES.find(([, type]) => list.includes(type))?.[0] || '';
   }
 
   function _internalDropSurface(element, kind) {
@@ -12975,15 +13006,9 @@ const MeldexDnD = (() => {
     document.addEventListener('dragover', event => {
       if (!dragActive) _setDragActive(true);
       currentDragEvent = event;
-      const kind = _internalDropKind(event.dataTransfer);
+      const kind = _internalDropKind(event);
       if (!kind) return;
-      // 同じ要素の上で続く dragover では、祖先の探索をやり直さない
-      let target = surfaceMemo.result;
-      if (surfaceMemo.element !== event.target || surfaceMemo.kind !== kind || surfaceMemo.epoch !== layoutEpoch) {
-        target = _internalDropSurface(event.target, kind) || null;
-        surfaceMemo.element = event.target; surfaceMemo.kind = kind; surfaceMemo.epoch = layoutEpoch; surfaceMemo.result = target;
-      }
-      pendingDefault = { target, event };
+      pendingDefault = { element: event.target, kind, event };
       if (!pendingDefaultFrame && typeof requestAnimationFrame === 'function') {
         pendingDefaultFrame = requestAnimationFrame(() => { pendingDefaultFrame = 0; _applyPendingDefault(); });
       }
@@ -13090,6 +13115,8 @@ const MeldexDnD = (() => {
     }
     if (kind === 'topic') {
       return Array.isArray(payload.sources) && payload.sources.length > 0
+        && (payload.selectionCount == null
+          || (Number.isSafeInteger(payload.selectionCount) && payload.selectionCount >= payload.sources.length))
         && payload.sources.every(source => source && typeof source === 'object'
           && typeof source.topicRef?.sourceId === 'string'
           && source.topicRef.sourceId.trim().length > 0
@@ -13110,6 +13137,16 @@ const MeldexDnD = (() => {
    */
   function resolveTargetRoute(eventOrElement) {
     const element = eventOrElement?.target || eventOrElement;
+    if (eventOrElement?.isTrusted !== true || eventOrElement.type !== 'dragover') return _readTargetRoute(element);
+    // 同じ入力を捕捉・受け口・親要素が判定する。別のイベントや実際のdropでは取り直す。
+    const cached = nativeDragoverRoutes.get(eventOrElement);
+    if (cached?.element === element) return cached.route;
+    const route = _readTargetRoute(element);
+    nativeDragoverRoutes.set(eventOrElement, { element, route });
+    return route;
+  }
+
+  function _readTargetRoute(element) {
     if (!element?.closest) return Object.freeze({ kind: 'unsupported', reason: 'target-missing' });
     const explicit = element.closest('[data-meldex-drop-route]')?.dataset?.meldexDropRoute;
     if (explicit === 'node-link') return Object.freeze({ kind: 'node-link', reason: 'explicit-link-target' });
@@ -13362,7 +13399,11 @@ const MeldexDnD = (() => {
     const mime = KIND_MIME[kind];
     if (!transfer || !mime) return false;
     try {
-      if (Array.from(transfer.types || []).includes(mime)) return true;
+      const advertised = _transferTypes(eventOrTransfer);
+      const types = typeof advertised.includes === 'function' ? advertised : Array.from(advertised);
+      if (types.includes(mime)) return true;
+      if (eventOrTransfer?.isTrusted === true && eventOrTransfer.type === 'dragover'
+          && !types.includes('text/uri-list')) return false;
     } catch {}
     const nonce = _nonceFromTransfer(transfer);
     if (!nonce || consumedOffers.has(nonce)) return false;
@@ -13624,7 +13665,8 @@ const MeldexDnD = (() => {
     const payload = { ...normalized, items: [normalized] };
     dataTransfer.setData('application/x-meldex-node', JSON.stringify(payload));
     dataTransfer.setData('text/plain', path);
-    dataTransfer.effectAllowed = 'copyMove';
+    // 受け口は通常の移動／コピーに加えて、Altでリンクを作成できる。
+    dataTransfer.effectAllowed = 'all';
     beginCrossWindowDrag(dataTransfer, payload, 'node');
     return payload;
   }

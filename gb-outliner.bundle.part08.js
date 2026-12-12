@@ -1,3 +1,77 @@
+
+  // --- URLをコピー ---
+  if (!isMulti && nodeData.path) {
+    addMenuItem('URLをコピー', () => {
+      closeTreeContextMenu();
+      return _outlinerCopyLink(nodeData);
+    }, null, 'link');
+  }
+
+  // --- リネーム（F2と同じ共通ヘルパー。単一選択時のみ、エントリ以外、ロック中は無効） ---
+  if (!isMulti && !isEntity && !_locked && !nodeData._isRoot) {
+    addMenuItem('リネーム', () => {
+      closeTreeContextMenu();
+      window.GBOutlinerActivation?.startRenameForNode(nodeEl, labelEl, nodeData);
+    }, null, 'pencil');
+  } else if (isMulti) {
+    const targets = treeSelection.getNodeData();
+    const batchRename = window.MeldexCloudBatchRename;
+    if (batchRename?.canRenameSelection?.(targets, item => isItemLocked(item.path))) {
+      addMenuItem('リネーム…', () => {
+        closeTreeContextMenu();
+        return batchRename.openSelectionDialog(targets);
+      }, null, 'pencil');
+    }
+  }
+
+  // --- パスをコピー ---
+  {
+    const pathTargets = isMulti
+      ? [...treeSelection.items]
+          .map(node => ({ node, data: node._nodeData }))
+          .filter(item => item.data?.path)
+      : (nodeData.path ? [{ node: nodeEl, data: nodeData }] : []);
+    if (pathTargets.length > 0) {
+      const pathLabel = isMulti ? `パスをコピー（${pathTargets.length}件）` : 'パスをコピー';
+      addMenuItem(pathLabel, () => {
+        closeTreeContextMenu();
+        const copyPaths = pathTargets.map(item => _outlinerLocalCopyPath(item.node, item.data)).filter(Boolean);
+        const paths = copyPaths.join('\n');
+        const msg = pathTargets.length === 1
+          ? 'パスをコピーしました: ' + copyPaths[0]
+          : `パスをコピーしました（${pathTargets.length}件）`;
+        navigator.clipboard.writeText(paths).then(() => {
+          showStatus(msg);
+        }).catch(() => {
+          const ta = document.createElement('textarea');
+          ta.value = paths; document.body.appendChild(ta);
+          ta.select(); document.execCommand('copy'); ta.remove();
+          showStatus(msg);
+        });
+      }, null, 'clipboardList');
+    }
+  }
+
+  // --- お気に入り（1項目だけが対象のため単独選択時のみ） ---
+  if (!isMulti && !isEntity && nodeData.path) {
+    const isFav = getFavorites().some(f => f.path === nodeData.path);
+    addMenuItem(isFav ? 'お気に入りを外す' : 'お気に入りに追加', () => {
+      closeTreeContextMenu();
+      if (isFav) removeFromFavorites(nodeData.path);
+      else addToFavorites(nodeData.name, nodeData.path, nodeData.type);
+    }, null, isFav ? 'starOff' : 'star');
+  }
+
+  // --- エクスポート ---
+  if (!isMulti && nodeData.path) {
+    const _expItems = [];
+    const pushExportItem = (label, url, extension, filetypes) => {
+      const baseName = (typeof MeldexExportSave !== 'undefined' && typeof MeldexExportSave.guessNameFromPath === 'function')
+        ? MeldexExportSave.guessNameFromPath(nodeData.path, nodeData.name || '無題')
+        : (nodeData.name || '無題');
+      const stem = String(baseName || '無題').replace(/\.[^.]+$/, '') || '無題';
+      _expItems.push({
+        label,
         url,
         filename: stem + extension,
         extension,
@@ -824,77 +898,3 @@ async function showAddOutlinerItem(type) {
   // 何も選択されていない場合、ホームフォルダにフォールバック
   if (!parentPath && _homeFolderPath) {
     parentPath = _homeFolderPath;
-  }
-  await addItemAt(parentPath, type);
-}
-
-// フォルダツリーのラベルをインライン編集
-function startTreeLabelEdit(labelEl, nodeData, onFinish) {
-  const pending = typeof _outlinerPendingRenames !== 'undefined'
-    ? _outlinerPendingRenames.get(_outlinerPendingRenameKey(nodeData?.path)) : null;
-  if (pending) {
-    // 最初の失敗の表示とラベルの復帰の間にF2が来ても、仮の名前を次の変更前の値にしない。
-    pending.retryLabels ||= new WeakSet();
-    if (!pending.retryLabels.has(labelEl)) {
-      pending.retryLabels.add(labelEl);
-      pending.promise.then(() => {
-        if (labelEl.isConnected && !labelEl.querySelector('input')) startTreeLabelEdit(labelEl, nodeData, onFinish);
-      }).catch(error => showStatus('名前の入力を再開できませんでした: ' + (error?.message || error), true));
-    }
-    return;
-  }
-  const old = labelEl.textContent;
-  const input = document.createElement('input');
-  input.type = 'text';
-  input.value = old === '無題' ? '' : old;
-  input.placeholder = '名前を入力';
-
-/* === gb-outliner.part03.js === */
-  input.style.cssText = 'width:100%;background:var(--bg);color:var(--fg);border:1px solid var(--accent);border-radius:2px;padding:1px 4px;font-size:13px;outline:none;';
-  labelEl.textContent = '';
-  labelEl.appendChild(input);
-  input.focus();
-  // クリックがrowのclickイベントにバブルしてファイルを開くのを防止
-  input.addEventListener('click', (e) => e.stopPropagation());
-  input.addEventListener('dblclick', (e) => e.stopPropagation());
-
-  let finished = false;
-  const finish = async () => {
-    if (finished) return;
-    finished = true;
-    const nv = input.value.trim() || '無題';
-    labelEl.textContent = nv;
-
-    // ファイル/フォルダの実体をリネーム
-    if (nodeData.path && nv !== old) {
-      const oldPath = nodeData.path;
-      // 通信を待たずに、開いているタブやツールバーの名前も先に変える
-      applyOptimisticRenameLabel(oldPath, nv, nodeData.type || 'page');
-      // 履歴の枠は確定の時点で取る。画面の名前は先に変わるので、保存の往復の前に Ctrl+Z を押すと、
-      // 名前の変更ではなくその前の操作が取り消されていた（2026-11-22 M-014 フォルダツリー網羅テスト。v0.7.529 と同じ型）。
-      const renameReservation = typeof historyReserve === 'function' ? historyReserve(`リネーム: ${old} → ${nv}`, '') : null;
-      let resolvePendingRename;
-      const pendingRename = { promise: new Promise(resolve => { resolvePendingRename = resolve; }) };
-      const pendingKey = _outlinerPendingRenameKey(oldPath);
-      _outlinerPendingRenames.set(pendingKey, pendingRename);
-      let renameOutcome = { ok: false };
-      try {
-        const res = await _outlinerRenameRequest({
-          old_path: oldPath,
-          new_name: nv,
-          type: nodeData.type || 'page',
-          title_only: false
-        });
-        if (!res || !res.new_path) throw new Error('rename failed');
-        const applySuccess = () => _outlinerApplyRenameSuccess(oldPath, res.new_path, nv, res.file_id, nodeData, old, {etag:res.etag,titleOnly:res.title_only});
-        if (renameReservation) renameReservation.capture(applySuccess); else applySuccess();
-        renameOutcome = { ok: true, newPath: _outlinerTreeFormPath(oldPath, res.new_path), newName: nv, fileId: res.file_id };
-        if (typeof handleRelocateResponse === 'function') handleRelocateResponse(res);
-      } catch (e) {
-        renameReservation?.cancel();
-        if (e && e.isTimeout) {
-          await _outlinerHandleTreeRenameTimeout(labelEl, nodeData, old, nv, oldPath);
-          if (nodeData.path && nodeData.path !== oldPath) renameOutcome = {
-            ok: true, newPath: nodeData.path, newName: nodeData.name || nv, fileId: nodeData.file_id,
-          };
-        } else {

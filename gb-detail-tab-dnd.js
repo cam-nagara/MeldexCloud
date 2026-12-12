@@ -67,9 +67,14 @@
     return ordered;
   }
 
-  function _saveOrder(bar) {
-    const ids = _tabs(bar).map(_tabId).filter(Boolean);
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(ids)); } catch {}
+  function _saveOrder(bar, ids = _tabs(bar).map(_tabId).filter(Boolean)) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(ids));
+      return true;
+    } catch {
+      if (typeof showStatus === 'function') showStatus('タブの並び順を保存できませんでした。もう一度お試しください。', true);
+      return false;
+    }
   }
 
   function _clearIndicators(bar) {
@@ -93,8 +98,10 @@
     if (!bar || !dragged || !target || dragged === target) return false;
     const reference = insertBefore ? target : target.nextSibling;
     if (reference === dragged) return false;
+    const next = _tabs(bar).filter(tab => tab !== dragged);
+    next.splice(next.indexOf(target) + (insertBefore ? 0 : 1), 0, dragged);
+    if (!_saveOrder(bar, next.map(_tabId).filter(Boolean))) return false;
     bar.insertBefore(dragged, reference);
-    _saveOrder(bar);
     return true;
   }
 

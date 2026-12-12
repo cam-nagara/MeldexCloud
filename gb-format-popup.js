@@ -816,7 +816,9 @@
       setTimeout(() => {
         if (!popup.isConnected) return;
         outsideCloseHandler = (ev) => {
-          if (!popup.contains(ev.target) && !anchorEl?.contains?.(ev.target) && !ev.target.closest?.('.gb-palette-popup,.gb-palette')) {
+          // 保存エラーの通知は書式編集を続けたまま閉じられる。
+          if (!popup.contains(ev.target) && !anchorEl?.contains?.(ev.target)
+              && !ev.target.closest?.('.gb-palette-popup,.gb-palette,#meldex-error-support-notice')) {
             _removeFormatPopup(popup);
           }
         };

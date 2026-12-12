@@ -37,16 +37,25 @@ class MapAppComponent extends ToolComponent {
       if (!this._tab()?.state?.pendingCreate) {
         this.el.append(this._button('マップを作成', () => addPanelMenuTool('map', { paneId: this.paneId })));
         this.el.append(this._button('既存のマップを開く', async () => {
-          const selected = await apiPost('/open-file-dialog', {
-            title: 'マップファイルを開く',
-            filetypes: [['Meldexマップ', '*.mel-map'], ['すべてのファイル', '*.*']],
-          }, { silentError: true });
-          const path = selected?.path || '';
+          let path = '';
+          if (window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) {
+            const picker = window.GBFolderPicker;
+            const selected = await picker.pickFolder({
+              title: 'マップファイルを開く', selectFiles: true, selectFolders: false, fileTypes: ['map'],
+            });
+            path = selected?.path || '';
+          } else {
+            const selected = await apiPost('/open-file-dialog', {
+              title: 'マップファイルを開く',
+              filetypes: [['Meldexマップ', '*.mmap'], ['Meldexマップ（旧形式）', '*.mel-map'], ['すべてのファイル', '*.*']],
+            }, { silentError: true });
+            path = selected?.path || '';
+          }
           if (!path) return;
           const label = String(path).split(/[\\/]/).pop() || 'マップ';
           const opened = await openMapApp(path, label, { paneId: this.paneId, skipNavPush: true });
           if (opened !== false) GBTabs.closeTab(this.paneId, this.tabId, { skipHistory: true });
-        }));
+        }, { id: 'pick-existing' }));
       }
     }
     this.view?._resize();

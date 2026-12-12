@@ -1,3 +1,15 @@
+        canvas.style.removeProperty(key);
+      }
+    });
+    const nextKeys = new Set();
+    if (boardUsesDocumentTheme(board)) {
+      canvas.__meldexBoardThemeVarKeys = nextKeys;
+      return;
+    }
+    Object.entries(vars).forEach(([key, value]) => {
+      if (!key.startsWith('--bd-') || value === undefined || value === null || value === '') return;
+      if (key === '--bd-default-font-family') {
+        if (hasFileVar(key)) return;
         const normalized = typeof global.normalizeFontFamilyValue === 'function'
           ? global.normalizeFontFamilyValue(value)
           : String(value || '').trim();
@@ -611,6 +623,7 @@
     getThemeAccentPolicy,
     getEffectiveThemeAccent,
     setThemeColorSet,
+    flushThemeColorSetStorage,
     resetThemeColorSet,
     getThemeUiApplications,
     saveThemeUiApplications,

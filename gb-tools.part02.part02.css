@@ -200,7 +200,7 @@ a[href]:not([aria-disabled="true"]) { cursor: pointer; }
   display: flex; flex-direction: column; flex: 1; overflow: hidden; font-size: 13px;
   background: var(--cal-bg, var(--bg)); color: var(--cal-fg, var(--fg));
   font-family: var(--cal-font-family, var(--ui-font, inherit));
-  --cal-event-create-gap: 18px;
+  --cal-event-create-gap-effective: var(--cal-event-create-gap, 18px);
 }
 .gb-cal-root ::-webkit-scrollbar { width: 10px; height: 10px; }
 .gb-cal-root ::-webkit-scrollbar-track { background: var(--ui-scrollbar-track-bg, var(--cal-bg, var(--bg))); }
@@ -315,7 +315,7 @@ a[href]:not([aria-disabled="true"]) { cursor: pointer; }
 .gb-cal-week-time { font-size: var(--ui-font-11); color: var(--cal-time-fg, var(--fg2)); text-align: right; padding: 2px 4px; border-bottom: 1px solid var(--cal-grid-line, var(--border)); height: 40px; box-sizing: border-box; }
 .gb-cal-week-cell { border-left: 1px solid var(--cal-grid-line, var(--border)); border-bottom: 1px solid var(--cal-grid-line, var(--border)); min-height: 40px; height: 40px; box-sizing: border-box; position: relative; cursor: pointer; background: var(--cal-cell-bg, var(--bg)); }
 .gb-cal-week-cell:hover { background: var(--cal-cell-hover-bg, var(--bg2)); }
-.gb-cal-week-event { position: absolute; left: 2px; right: var(--cal-event-create-gap); background: var(--cal-event-bg, var(--accent)); color: var(--cal-event-fg, var(--ui-accent-fg, var(--ui-fg-strong))); border: 1px solid var(--cal-event-border, transparent); box-sizing: border-box; font-size: var(--ui-view-tab-font-size); padding: 2px 26px 2px 4px; border-radius: 3px; overflow: hidden; cursor: pointer; z-index: 2; }
+.gb-cal-week-event { position: absolute; left: 2px; right: var(--cal-event-create-gap-effective); background: var(--cal-event-bg, var(--accent)); color: var(--cal-event-fg, var(--ui-accent-fg, var(--ui-fg-strong))); border: 1px solid var(--cal-event-border, transparent); box-sizing: border-box; font-size: var(--ui-view-tab-font-size); padding: 2px 26px 2px 4px; border-radius: 3px; overflow: hidden; cursor: pointer; z-index: 2; }
 .gb-cal-production-task-event { border-color: color-mix(in srgb, var(--cal-event-fg, var(--ui-fg-strong)) 52%, transparent) !important; box-shadow: inset 3px 0 0 color-mix(in srgb, var(--cal-event-fg, var(--ui-fg-strong)) 74%, transparent); }
 .gb-cal-event-unsaved { border-style: dashed !important; border-width: 2px !important; }
 .gb-cal-event-unsaved::after { content: '未保存'; position: absolute; left: 2px; bottom: 1px; font-size: 8px; line-height: 1.3; padding: 0 3px; border-radius: 2px; background: color-mix(in srgb, var(--cal-control-bg, #222) 85%, transparent); color: var(--cal-event-fg, #fff); pointer-events: none; z-index: 4; }
@@ -345,7 +345,7 @@ a[href]:not([aria-disabled="true"]) { cursor: pointer; }
 .gb-cal-week-event .gb-cal-ev-resize-top, .gb-cal-week-event .gb-cal-ev-resize-bottom { position: absolute; left: 0; right: 0; height: 4px; cursor: ns-resize; z-index: 3; }
 .gb-cal-week-event .gb-cal-ev-resize-top { top: 0; }
 .gb-cal-week-event .gb-cal-ev-resize-bottom { bottom: 0; }
-.gb-cal-now-line { position: absolute; left: -1px; right: var(--cal-event-create-gap); height: 2px; background: var(--cal-now-line-color, var(--red)); z-index: 20; pointer-events: none; box-shadow: 0 0 0 1px color-mix(in srgb, var(--cal-now-line-color, var(--red)) 18%, transparent); }
+.gb-cal-now-line { position: absolute; left: -1px; right: var(--cal-event-create-gap-effective); height: 2px; background: var(--cal-now-line-color, var(--red)); z-index: 20; pointer-events: none; box-shadow: 0 0 0 1px color-mix(in srgb, var(--cal-now-line-color, var(--red)) 18%, transparent); }
 .gb-cal-now-line::before { content: ''; position: absolute; left: -5px; top: -4px; width: 10px; height: 10px; border-radius: 50%; background: var(--cal-now-line-color, var(--red)); }
 .gb-cal-event-selected { outline: 2px solid var(--cal-accent, var(--accent)); outline-offset: 1px; box-shadow: 0 0 0 2px color-mix(in srgb, var(--cal-accent, var(--accent)) 22%, transparent); }
 /* 重なった予定のうち選んだものを前に出す（強調の枠が隣の予定に隠れない。UI共通ルール §10「強調の枠は四辺とも見える」。
@@ -1491,7 +1491,7 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
 }
 
 @media (max-width: 640px) {
-  .gb-cal-timed-view { --cal-event-create-gap: 4px; }
+  .gb-cal-timed-view { --cal-event-create-gap-effective: var(--cal-panel-event-create-gap, 4px); }
   .gb-cal-day-event:not(.gb-cal-event-selected) > .gb-cal-event-more,
   .gb-cal-week-event:not(.gb-cal-event-selected) > .gb-cal-event-more { display: none; }
 }

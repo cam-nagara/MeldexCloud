@@ -89,7 +89,7 @@
         && typeof source.id === 'string' && !!source.id && typeof source.property === 'string' && !!source.property
         && typeof source.path === 'string' && !!source.path && !source.path.includes('\0')
         && (!/^[a-z][a-z\d+.-]*:/i.test(source.path) || /^[a-z]:[\\/]/i.test(source.path))))) fail('シートの場所の参照が不正です');
-    for (const feature of doc.features) for (const link of feature.links) if (link.role === 'child-map' && !link.path.toLowerCase().endsWith('.mel-map')) fail('子地図にはマップを指定してください');
+    for (const feature of doc.features) for (const link of feature.links) if (link.role === 'child-map' && !/\.(?:mmap|mel-map)$/i.test(link.path)) fail('子地図にはマップを指定してください');
     if (doc.view !== null && (!object(doc.view) || !pointOK(doc.view.center) || !finite(doc.view.zoom) || doc.view.zoom < -10 || doc.view.zoom > 22)) fail();
     if (doc.saved_views !== undefined) {
       if (!Array.isArray(doc.saved_views) || doc.saved_views.length > 50) fail('保存した表示が不正です');

@@ -2732,7 +2732,32 @@
     }, options);
   }
 
+  function _visitMapPackageReferences(content, visit) {
+    const doc = JSON.parse(content.replace(/^\uFEFF/, ''));
+    if (doc?.fileType !== 'meldex-map' || ![1, 2].includes(doc.schema_version)
+      || !Array.isArray(doc.features) || (doc.sheet_sources != null && !Array.isArray(doc.sheet_sources))) {
+      throw new Error('未対応のマップ形式です');
+    }
+    for (const feature of doc.features) {
+      if (!Array.isArray(feature?.links)) throw new Error('マップのリンクの定義が不正です');
+      for (const link of feature.links) visit(link);
+    }
+    for (const source of doc.sheet_sources || []) visit(source);
+    return doc;
+  }
+
   function _rewriteReferenceBody(filePath, content, rewritePath, options) {
+    if (/\.mmap$/i.test(filePath)) {
+      let changed = false;
+      const doc = _visitMapPackageReferences(content, reference => {
+        if (typeof reference?.path !== 'string') throw new Error('マップの参照先が不正です');
+        const next = rewritePath(reference.path);
+        if (next === reference.path) return;
+        reference.path = next;
+        changed = true;
+      });
+      return changed ? JSON.stringify(doc) : content;
+    }
     const codecs = window.MeldexReferenceCodecs;
     const isReferenceKey = key => !!(codecs?.isJsonReferencePathKey?.(key) || codecs?.isSheetRelationTargetKey?.(key));
     const quotedKey = /((["'])([A-Za-z_][A-Za-z0-9_]*)\2\s*:\s*)(["'])([^"'\r\n]*)\4/g;
@@ -2795,7 +2820,7 @@
 
   // 参照元の索引に保存する「参照先の一覧」の作り方の版。抽出できる形式を増やしたら上げる。
   // 版の違う索引は、その参照元が移動先を参照していないとは判断できないため使わない。
-  const REFERENCE_PATHS_EXTRACTOR = 2;
+  const REFERENCE_PATHS_EXTRACTOR = 3;
   // 相対リンクを持つ参照元の印。参照元自身が移動した時に相対リンクを付け直す対象を選ぶ。
   const RELATIVE_REFERENCE_MARK = './';
 
@@ -2893,7 +2918,7 @@
     if (!snapshot?.providerId || !snapshot.etag || typeof snapshot.bytes?.byteLength !== 'number'
         || snapshot.bytes.byteLength > 2 * 1024 * 1024
         || typeof provider.referenceCatalogKey !== 'function' || !_isTextLikePath(filePath)
-        || _isExcludedWorkspacePath(filePath)) return;
+        || /\.mmap$/i.test(filePath) || _isExcludedWorkspacePath(filePath)) return;
     const registry = window.MeldexSourceFolderRegistry;
     const path = _normalizeFolderPath(filePath);
     const parsed = registry?.parseSourcePath?.(path);
@@ -2932,7 +2957,7 @@
 
   function _isReferenceRewriteSourcePath(path) {
     const lower = String(path || '').toLowerCase();
-    return /\.(?:md|markdown|mel-board|mel-sheet|mel-scenario|mel-form|mel-map|mel-timer)$/.test(lower)
+    return /\.(?:md|markdown|mel-board|mel-sheet|mel-scenario|mel-form|mel-map|mmap|mel-timer)$/.test(lower)
       || /\.(?:scriptnote|smart|timer)\.json$/.test(lower);
   }
 
@@ -3186,7 +3211,15 @@
         }
         // A separate folder view may omit a file supplied by the recursive catalog.
         const snapshotOptions = { includeIdentity: !!row.providerId, skipMissingGuard: true, priority: 3 };
+        const isMapPackage = /\.mmap$/i.test(row.path);
+        const packageCodec = window.MeldexDocumentPackage;
         const readOriginal = async snapshot => {
+          if (isMapPackage) {
+            if (!snapshot?.revision || !packageCodec) throw new Error('マップの版を照合できません');
+            if (row.providerId && snapshot.providerId !== row.providerId) throw new Error('参照元ファイルの実体が変わりました');
+            const { content } = await packageCodec.decode(row.path, snapshot.bytes, { includeAttachments: false });
+            return content;
+          }
           if (snapshot && row.providerId && snapshot.providerId !== row.providerId) throw new Error('参照元ファイルの実体が変わりました');
           if (snapshot) {
             const ascii = new TextDecoder('ascii');
@@ -3201,7 +3234,7 @@
         let snapshot = typeof provider.readBytesSnapshot === 'function'
           ? await provider.readBytesSnapshot(row.path, {
             ...snapshotOptions, ...(row.requireReferenceRead ? {} : { listedRow: row }),
-          }) : null;
+          }) : isMapPackage && typeof provider.readBytesFresh === 'function' ? await provider.readBytesFresh(row.path) : null;
         let original = await readOriginal(snapshot);
         if (original === null) {
           if (snapshot?.revision === row.revision) row.savePaths?.([]);
@@ -3231,9 +3264,15 @@
         try {
           if (verifyMoveLocation) await verifyMoveLocation([...proofPaths]);
           if (snapshot && typeof provider.uploadBytesConditional === 'function') {
-            await provider.uploadBytesConditional(row.path, new TextEncoder().encode(next), snapshot.revision);
+            let bytes;
+            if (isMapPackage) {
+              window.MeldexMapDocument?.parse(next);
+              const { attachments } = await packageCodec.decode(row.path, snapshot.bytes);
+              bytes = await packageCodec.encode(row.path, next, attachments);
+            } else bytes = new TextEncoder().encode(next);
+            await provider.uploadBytesConditional(row.path, bytes, snapshot.revision);
           } else {
-            if (verifyMoveLocation) throw new Error('条件付きの参照保存を利用できません');
+            if (verifyMoveLocation || isMapPackage) throw new Error('条件付きの参照保存を利用できません');
             await provider.writeText(row.path, next);
           }
           if (verifyMoveLocation) await verifyMoveLocation([...proofPaths]);
@@ -3276,9 +3315,26 @@
     });
     const visit = async (filePath, meta) => {
       // A file just seen in the recursive listing is read without listing its folder again.
-      const content = meta.readText ? await meta.readText().catch(() => '') : await _readTextSafe(provider, filePath, '');
+      const isMapPackage = /\.mmap$/i.test(filePath);
+      let content;
+      if (isMapPackage) {
+        const codec = window.MeldexDocumentPackage;
+        try {
+          content = meta.readBytes
+            ? (await codec.decode(filePath, (await meta.readBytes()).bytes, { includeAttachments: false })).content
+            : await codec.readText(provider, filePath);
+        } catch { return; }
+      } else content = meta.readText ? await meta.readText().catch(() => '') : await _readTextSafe(provider, filePath, '');
       if (!content) return;
-      if (/\.(?:mel-scenario|scriptnote\.json)$/i.test(filePath)) {
+      if (isMapPackage) {
+        let matches = false;
+        try {
+          _visitMapPackageReferences(content, reference => {
+            if (_normalizeFolderPath(reference?.path || '') === normalizedTarget) matches = true;
+          });
+        } catch { return; }
+        if (!matches) return;
+      } else if (/\.(?:mel-scenario|scriptnote\.json)$/i.test(filePath)) {
         // シナリオの説明文や台詞に書いた裸のパスを参照と取り違えない。
         let doc;
         try { doc = JSON.parse(content); } catch { return; }

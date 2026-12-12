@@ -57,6 +57,7 @@
   let _paletteObserverWaiting = false;
   let _paletteBindRaf = 0;
   let _themeColorSetCommitTimer = 0;
+  let _pendingThemeColorSetStorage = null;
   let _themeColorSetCommitToken = 0;
   let _boardRenderToken = 0;
   let _themeUiApplicationsCss = '';
@@ -854,6 +855,7 @@
       global.dispatchEvent(new CustomEvent('meldex-theme-change', { detail: { themeId: getDefaultThemeId(), resolvedThemeId: themeDef.id } }));
     }
     if (changed.has(THEME_COLOR_SET_KEY) || changed.has(THEME_COLOR_SLOT_SETTINGS_KEY) || changed.has(THEME_COLOR_EXTRA_SLOT_SETTINGS_KEY) || changed.has(STANDARD_PALETTE_ADJUST_STORAGE_KEY)) {
+      cancelThemeColorSetCommit();
       const stored = readStoredThemeColorSet() || resolveThemeColorSet(getThemeById(getDefaultThemeId()));
       _activeThemeColorSet = paintThemeColorSet(stored, { bindTargets: true });
       if (typeof global.syncThemeColorSetSwatches === 'function') global.syncThemeColorSetSwatches(document, _activeThemeColorSet);
@@ -1900,6 +1902,7 @@
   }
 
   function applyPaletteTargets(themeDef) {
+    cancelThemeColorSetCommit();
     const themePalette = resolveThemeColorSet(themeDef);
     const storedPalette = readStoredThemeColorSet();
     const palette = paintThemeColorSet(storedPalette || themePalette, { themeDef });
@@ -1936,19 +1939,27 @@
     return next;
   }
 
+  function flushThemeColorSetStorage() {
+    const pending = _pendingThemeColorSetStorage;
+    _pendingThemeColorSetStorage = null;
+    pending?.();
+  }
+
   function scheduleThemeColorSetCommit(colors, options = {}) {
     cancelThemeColorSetCommit();
     const token = ++_themeColorSetCommitToken;
     const scheduledThemeId = getDefaultThemeId();
+    _pendingThemeColorSetStorage = () => {
+      if (getDefaultThemeId() !== scheduledThemeId) return;
+      const before = _captureThemeSettingsStorage([THEME_COLOR_SET_KEY]);
+      try { localStorage.setItem(THEME_COLOR_SET_KEY, JSON.stringify(colors)); } catch {}
+      _pushThemeSettingsHistory('設定: テーマカラーセット変更', before, [THEME_COLOR_SET_KEY], '', options);
+    };
     _themeColorSetCommitTimer = setTimeout(() => {
       if (token !== _themeColorSetCommitToken) return;
       _themeColorSetCommitTimer = 0;
-      if (options.save !== false && getDefaultThemeId() !== scheduledThemeId) return;
-      const before = _captureThemeSettingsStorage([THEME_COLOR_SET_KEY]);
-      if (options.save !== false) {
-        try { localStorage.setItem(THEME_COLOR_SET_KEY, JSON.stringify(colors)); } catch {}
-      }
-      _pushThemeSettingsHistory('設定: テーマカラーセット変更', before, [THEME_COLOR_SET_KEY], '', options);
+      flushThemeColorSetStorage();
+      if (getDefaultThemeId() !== scheduledThemeId) return;
       if (options.bindTargets !== false) bindPaletteTargets(colors);
       if (options.renderBoard !== false) scheduleBoardRender();
       global.dispatchEvent(new CustomEvent('meldex-theme-color-set-change', { detail: { colorSet: colors } }));
@@ -1958,6 +1969,7 @@
   function cancelThemeColorSetCommit() {
     clearTimeout(_themeColorSetCommitTimer);
     _themeColorSetCommitTimer = 0;
+    _pendingThemeColorSetStorage = null;
     _themeColorSetCommitToken += 1;
   }
 
@@ -3305,6 +3317,7 @@
     getThemeAccentPolicy,
     getEffectiveThemeAccent,
     setThemeColorSet,
+    flushThemeColorSetStorage,
     resetThemeColorSet,
     getThemeUiApplications,
     saveThemeUiApplications,

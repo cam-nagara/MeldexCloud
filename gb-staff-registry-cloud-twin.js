@@ -58,11 +58,11 @@
 
   function _srtGetProviderBucket(provider) {
     if (!provider || typeof provider !== 'object') {
-      return { roots: new Map(), sessionUpserts: new Map(), discoveredRoot: null, discoveredAt: 0 };
+      return { roots: new Map(), schemaWrites: new Map(), rowWrites: new Map(), sessionUpserts: new Map(), discoveredRoot: null, discoveredAt: 0 };
     }
     let bucket = _srtProviderCache.get(provider);
     if (!bucket) {
-      bucket = { roots: new Map(), sessionUpserts: new Map(), discoveredRoot: null, discoveredAt: 0 };
+      bucket = { roots: new Map(), schemaWrites: new Map(), rowWrites: new Map(), sessionUpserts: new Map(), discoveredRoot: null, discoveredAt: 0 };
       _srtProviderCache.set(provider, bucket);
     }
     return bucket;
@@ -447,34 +447,46 @@
 
   async function _srtEnsureRegistrySheet(provider, root, options = {}) {
     const normalizedRoot = _normalizeFolderPath(root);
+    const schemaWrites = _srtGetProviderBucket(provider).schemaWrites;
+    const pending = schemaWrites.get(normalizedRoot);
+    if (pending) return pending;
     const cache = _srtGetRootCache(provider, normalizedRoot);
     if (!options.forceFresh && cache.rootEnsuredAt && (Date.now() - cache.rootEnsuredAt) < SRT_CACHE_TTL_MS) {
       return;
     }
-    const schema = _schema();
-    await _directoryHandle(provider, normalizedRoot, true);
-    const note = _srtSheetSchemaPath(normalizedRoot);
-    const parsed = await _srtReadFrontmatter(provider, note);
-    const frontmatter = { ...(parsed.frontmatter || {}) };
-    frontmatter.fileType = 'meldex-sheet-schema';
-    frontmatter.type = 'settings-db';
-    if (!frontmatter.schema_version) frontmatter.schema_version = 1;
-    frontmatter.storage = 'sqlite';
-    frontmatter.cloud_storage = 'sheet-store-v1';
-    frontmatter[schema.REGISTRY_MARKER_KEY] = schema.REGISTRY_MARKER_VALUE;
-    const propTypes = { ...(frontmatter.property_types || {}) };
-    Object.entries(schema.REQUIRED_PROPERTY_TYPES).forEach(([name, spec]) => {
-      if (!_srtSameSpec(propTypes[name], spec)) propTypes[name] = spec;
-    });
-    frontmatter.property_types = propTypes;
-    const viewConfig = frontmatter.view_config;
-    if (!viewConfig || typeof viewConfig !== 'object' || !Array.isArray(viewConfig.savedViews) || !viewConfig.savedViews.length) {
-      frontmatter.view_config = { savedViews: [{ name: 'テーブル', viewMode: 'pivot' }], currentViewIdx: 0 };
+    const task = (async () => {
+      const schema = _schema();
+      await _directoryHandle(provider, normalizedRoot, true);
+      const note = _srtSheetSchemaPath(normalizedRoot);
+      const parsed = await _srtReadFrontmatter(provider, note);
+      const frontmatter = { ...(parsed.frontmatter || {}) };
+      frontmatter.fileType = 'meldex-sheet-schema';
+      frontmatter.type = 'settings-db';
+      if (!frontmatter.schema_version) frontmatter.schema_version = 1;
+      frontmatter.storage = 'sqlite';
+      frontmatter.cloud_storage = 'sheet-store-v1';
+      frontmatter[schema.REGISTRY_MARKER_KEY] = schema.REGISTRY_MARKER_VALUE;
+      const propTypes = { ...(frontmatter.property_types || {}) };
+      Object.entries(schema.REQUIRED_PROPERTY_TYPES).forEach(([name, spec]) => {
+        if (!_srtSameSpec(propTypes[name], spec)) propTypes[name] = spec;
+      });
+      frontmatter.property_types = propTypes;
+      const viewConfig = frontmatter.view_config;
+      if (!viewConfig || typeof viewConfig !== 'object' || !Array.isArray(viewConfig.savedViews) || !viewConfig.savedViews.length) {
+        frontmatter.view_config = { savedViews: [{ name: 'テーブル', viewMode: 'pivot' }], currentViewIdx: 0 };
+      }
+      if (!parsed.exists || !_srtSameSpec(frontmatter, parsed.frontmatter || {})) {
+        await _srtWriteFrontmatter(provider, note, frontmatter, parsed.body || `# ${_basename(normalizedRoot)}\n\n`, parsed);
+      }
+      cache.rootEnsuredAt = Date.now();
+    })();
+    // 設定画面の初期化と起動時の登録が、同じシート定義を新規作成しないようにする。
+    schemaWrites.set(normalizedRoot, task);
+    try {
+      await task;
+    } finally {
+      schemaWrites.delete(normalizedRoot);
     }
-    if (!parsed.exists || !_srtSameSpec(frontmatter, parsed.frontmatter || {})) {
-      await _srtWriteFrontmatter(provider, note, frontmatter, parsed.body || `# ${_basename(normalizedRoot)}\n\n`, parsed);
-    }
-    cache.rootEnsuredAt = Date.now();
   }
 
   // ============================================================
@@ -618,6 +630,20 @@
 
   async function _srtUpsertStaff(provider, root, entry, fillOnly) {
     const normalizedRoot = _normalizeFolderPath(root);
+    const rowWrites = _srtGetProviderBucket(provider).rowWrites;
+    const previous = rowWrites.get(normalizedRoot);
+    // 1つの行ストアを共有するため、同じ画面内では前の保存後に読み直す。
+    const ready = previous ? previous.catch(() => {}) : Promise.resolve();
+    const task = ready.then(() => _srtWriteStaffRow(provider, normalizedRoot, entry, fillOnly));
+    rowWrites.set(normalizedRoot, task);
+    try {
+      return await task;
+    } finally {
+      if (rowWrites.get(normalizedRoot) === task) rowWrites.delete(normalizedRoot);
+    }
+  }
+
+  async function _srtWriteStaffRow(provider, normalizedRoot, entry, fillOnly) {
     const schema = _schema();
     const payload = entry || {};
     const user = String(payload.user || '').trim();

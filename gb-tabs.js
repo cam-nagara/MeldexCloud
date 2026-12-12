@@ -69,9 +69,9 @@ const GBTabs = (() => {
     return _updatePaneTabDom(paneId, tabId);
   }
 
-  function _refreshPaneTabsFast(paneIds) {
+  function _refreshPaneTabsFast(paneIds, { allowActiveMobilePane = false } = {}) {
     if (typeof GBLayout.refreshPaneTabs !== 'function') return false;
-    if (typeof GBLayout.isMobileLayout === 'function' && GBLayout.isMobileLayout()) return false;
+    if (GBLayout.isMobileLayout?.() && (!allowActiveMobilePane || paneIds !== GBLayout.activePane)) return false;
     const ids = Array.isArray(paneIds) ? paneIds : [paneIds];
     for (const id of ids) {
       if (!GBLayout.paneMap?.[id]?.contentEl) return false;
@@ -322,7 +322,9 @@ const GBTabs = (() => {
     const idx = pane.tabs.indexOf(tab);
     if (opts.activate && idx >= 0) pane.activeTabIndex = idx;
     const revealed = opts.activate && _ensurePaneVisible(paneId);
-    const fastUpdated = !revealed && _refreshPaneTabsFast(paneId);
+    // 作業ペインのタブ更新で、別に開いている右ドロワーのDOMを閉じない。
+    const openDrawer = GBLayout.isMobileLayout?.() && document.getElementById('mn-right-drawer')?.classList.contains('open');
+    const fastUpdated = !revealed && _refreshPaneTabsFast(paneId, { allowActiveMobilePane: !!openDrawer });
     if (!fastUpdated) GBLayout.render();
     else if (typeof GBPaneBridge !== 'undefined' && typeof GBPaneBridge.refreshPaneAfterTabSwitch === 'function') {
       GBPaneBridge.refreshPaneAfterTabSwitch(paneId);

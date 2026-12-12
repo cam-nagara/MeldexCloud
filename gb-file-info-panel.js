@@ -85,10 +85,19 @@
     const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : '';
     const type = String(options?.type || meta?.type || options?.kind || '').toLowerCase();
     const nativeFormats = {
+      mnot: 'ノート', msht: 'シート', mbrd: 'ボード', mscn: 'シナリオ', mfrm: 'フォーム', mmap: 'マップ',
       'mel-sheet': 'シート', 'mel-board': 'ボード', 'mel-scenario': 'シナリオ',
       'mel-form': 'フォーム', 'mel-map': 'マップ',
     };
     if (Object.hasOwn(nativeFormats, ext)) return `Meldex${nativeFormats[ext]}（.${ext}）`;
+    for (const [suffix, label] of [
+      ['.calendar.json', 'Meldexスケジュール（.calendar.json）'],
+      ['.scriptnote.json', 'Meldexシナリオ（JSON / .scriptnote.json）'],
+      ['.board.md', 'Meldexボード（.board.md）'],
+      ['.sheet.json', 'Meldexシート（JSON形式）'],
+    ]) {
+      if (name.endsWith(suffix)) return label;
+    }
     if (ext === 'csv' || ext === 'tsv') return `${ext.toUpperCase()}ファイル（.${ext}）`;
     const appName = {database: 'シート', sheet: 'シート', board: 'ボード', scriptnote: 'シナリオ',
       calendar: 'スケジュール', 'form-app': 'フォーム', form: 'フォーム', map: 'マップ'}[type];

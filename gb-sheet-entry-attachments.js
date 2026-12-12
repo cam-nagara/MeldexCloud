@@ -2151,9 +2151,14 @@
         const name = await uniqueName(label, '');
         createdPath = `${attachmentDir}/${name}`;
         kind = 'sheet';
-        const notePath = `${createdPath}/${name}.md`;
-        const content = `---\ntype: settings-db\nschema_version: 1\nstorage: markdown\n---\n# ${name}\n\n`;
-        await provider.writeText(notePath, content);
+        const content = JSON.stringify({
+          fileType: 'meldex-sheet-schema',
+          type: 'settings-db',
+          schema_version: 1,
+          storage: 'markdown',
+          body: `# ${name}\n\n`,
+        }, null, 2) + '\n';
+        await provider.writeText(`${createdPath}/_meldex_sheet.json`, content);
       } else if (itemType === 'scriptnote') {
         const name = await uniqueName(label, '.mel-scenario');
         createdPath = `${attachmentDir}/${name}`;

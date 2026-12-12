@@ -234,7 +234,23 @@
     }
     paint(false);
   }
-  const observer = new MutationObserver(() => document.querySelectorAll('.settings-modal').forEach(renderSettings));
+  const settingsPanelSelector = '.settings-panel[data-panel="全般"]';
+  const observer = new MutationObserver(records => {
+    if (!desktop()) return;
+    const modals = new Set();
+    for (const record of records) {
+      const target = record.target;
+      if (target.matches?.(settingsPanelSelector)) modals.add(target.closest('.settings-modal'));
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        if (node.matches(settingsPanelSelector)) modals.add(node.closest('.settings-modal'));
+        for (const panel of node.querySelectorAll(settingsPanelSelector)) {
+          modals.add(panel.closest('.settings-modal'));
+        }
+      }
+    }
+    for (const modal of modals) if (modal?.isConnected) renderSettings(modal);
+  });
   async function resumeJobs() {
     if (!desktop() || typeof runBackgroundJob !== 'function') return;
     try {

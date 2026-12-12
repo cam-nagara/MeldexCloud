@@ -240,7 +240,7 @@
 
   function markWriteControl(element) {
     if (!element) return element;
-    element.dataset.productionWriteAction = '1';
+    if (element.dataset.productionWriteAction !== '1') element.dataset.productionWriteAction = '1';
     if (element.dataset.productionWriteGuardBound !== '1') {
       element.dataset.productionWriteGuardBound = '1';
       element.addEventListener('click', blockEventWhenUnavailable, true);
@@ -287,12 +287,36 @@
       sync(document);
       return;
     }
-    observer = new MutationObserver(scheduleSync);
+    const guarded = [WRITE_SELECTOR, FORM_SELECTOR, DRAG_SELECTOR].join(',');
+    observer = new MutationObserver(records => {
+      for (const record of records) {
+        if (record.type === 'attributes') {
+          const name = record.attributeName;
+          const bodyFlag = record.target === document.body &&
+            (name === 'data-cloud-readonly' || name === 'data-cloud-quota-blocked');
+          const newMarker = name.startsWith('data-production-write-') && record.target.matches?.(guarded);
+          const disabled = name === 'disabled' &&
+            (record.target.matches?.(WRITE_SELECTOR) || record.target.closest?.(FORM_SELECTOR));
+          if (!bodyFlag && !newMarker && !disabled) continue;
+          scheduleSync();
+          return;
+        }
+        for (const node of record.addedNodes) {
+          if (node.nodeType !== 1) continue;
+          if (node.matches(guarded) || node.querySelector(guarded) ||
+              node.closest(FORM_SELECTOR) && (node.matches(FORM_FIELD_SELECTOR) || node.querySelector(FORM_FIELD_SELECTOR))) {
+            scheduleSync();
+            return;
+          }
+        }
+      }
+    });
     observer.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['data-cloud-readonly', 'data-cloud-quota-blocked', 'disabled'],
+      attributeFilter: ['data-cloud-readonly', 'data-cloud-quota-blocked', 'disabled',
+        'data-production-write-action', 'data-production-write-form', 'data-production-write-drag'],
     });
     sync(document);
   }

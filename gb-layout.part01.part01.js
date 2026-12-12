@@ -1875,8 +1875,9 @@ const GBLayout = (() => {
           tabDragMode = _showFreeLayoutUi() ? 'free' : 'main-reorder';
           if (tabDragMode === 'main-reorder') {
             if (canReorderMainTab) e.dataTransfer.setData(MAIN_TAB_REORDER_MIME, JSON.stringify({ tabId: tab.id, paneId: node.id }));
-            if (canDragMainFile && typeof MeldexDnD !== 'undefined') MeldexDnD.writeNodePayload(e.dataTransfer, tab, 'main');
-            e.dataTransfer.effectAllowed = canDragMainFile ? 'copyMove' : 'move';
+            const filePayload = canDragMainFile && typeof MeldexDnD !== 'undefined'
+              && MeldexDnD.writeNodePayload(e.dataTransfer, tab, 'main');
+            if (!filePayload) e.dataTransfer.effectAllowed = 'move';
             if (typeof setLowOpacityDragImage === 'function') setLowOpacityDragImage(e, tabEl, 0.35);
             tabEl.classList.add('dragging');
             window._gbTabDragSrcPaneId = node.id;

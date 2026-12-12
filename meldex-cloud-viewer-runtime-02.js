@@ -13100,7 +13100,32 @@
     }, options);
   }
 
+  function _visitMapPackageReferences(content, visit) {
+    const doc = JSON.parse(content.replace(/^\uFEFF/, ''));
+    if (doc?.fileType !== 'meldex-map' || ![1, 2].includes(doc.schema_version)
+      || !Array.isArray(doc.features) || (doc.sheet_sources != null && !Array.isArray(doc.sheet_sources))) {
+      throw new Error('未対応のマップ形式です');
+    }
+    for (const feature of doc.features) {
+      if (!Array.isArray(feature?.links)) throw new Error('マップのリンクの定義が不正です');
+      for (const link of feature.links) visit(link);
+    }
+    for (const source of doc.sheet_sources || []) visit(source);
+    return doc;
+  }
+
   function _rewriteReferenceBody(filePath, content, rewritePath, options) {
+    if (/\.mmap$/i.test(filePath)) {
+      let changed = false;
+      const doc = _visitMapPackageReferences(content, reference => {
+        if (typeof reference?.path !== 'string') throw new Error('マップの参照先が不正です');
+        const next = rewritePath(reference.path);
+        if (next === reference.path) return;
+        reference.path = next;
+        changed = true;
+      });
+      return changed ? JSON.stringify(doc) : content;
+    }
     const codecs = window.MeldexReferenceCodecs;
     const isReferenceKey = key => !!(codecs?.isJsonReferencePathKey?.(key) || codecs?.isSheetRelationTargetKey?.(key));
     const quotedKey = /((["'])([A-Za-z_][A-Za-z0-9_]*)\2\s*:\s*)(["'])([^"'\r\n]*)\4/g;
@@ -13163,7 +13188,7 @@
 
   // 参照元の索引に保存する「参照先の一覧」の作り方の版。抽出できる形式を増やしたら上げる。
   // 版の違う索引は、その参照元が移動先を参照していないとは判断できないため使わない。
-  const REFERENCE_PATHS_EXTRACTOR = 2;
+  const REFERENCE_PATHS_EXTRACTOR = 3;
   // 相対リンクを持つ参照元の印。参照元自身が移動した時に相対リンクを付け直す対象を選ぶ。
   const RELATIVE_REFERENCE_MARK = './';
 
@@ -13261,7 +13286,7 @@
     if (!snapshot?.providerId || !snapshot.etag || typeof snapshot.bytes?.byteLength !== 'number'
         || snapshot.bytes.byteLength > 2 * 1024 * 1024
         || typeof provider.referenceCatalogKey !== 'function' || !_isTextLikePath(filePath)
-        || _isExcludedWorkspacePath(filePath)) return;
+        || /\.mmap$/i.test(filePath) || _isExcludedWorkspacePath(filePath)) return;
     const registry = window.MeldexSourceFolderRegistry;
     const path = _normalizeFolderPath(filePath);
     const parsed = registry?.parseSourcePath?.(path);
@@ -13300,7 +13325,7 @@
 
   function _isReferenceRewriteSourcePath(path) {
     const lower = String(path || '').toLowerCase();
-    return /\.(?:md|markdown|mel-board|mel-sheet|mel-scenario|mel-form|mel-map|mel-timer)$/.test(lower)
+    return /\.(?:md|markdown|mel-board|mel-sheet|mel-scenario|mel-form|mel-map|mmap|mel-timer)$/.test(lower)
       || /\.(?:scriptnote|smart|timer)\.json$/.test(lower);
   }
 
@@ -13554,7 +13579,15 @@
         }
         // A separate folder view may omit a file supplied by the recursive catalog.
         const snapshotOptions = { includeIdentity: !!row.providerId, skipMissingGuard: true, priority: 3 };
+        const isMapPackage = /\.mmap$/i.test(row.path);
+        const packageCodec = window.MeldexDocumentPackage;
         const readOriginal = async snapshot => {
+          if (isMapPackage) {
+            if (!snapshot?.revision || !packageCodec) throw new Error('マップの版を照合できません');
+            if (row.providerId && snapshot.providerId !== row.providerId) throw new Error('参照元ファイルの実体が変わりました');
+            const { content } = await packageCodec.decode(row.path, snapshot.bytes, { includeAttachments: false });
+            return content;
+          }
           if (snapshot && row.providerId && snapshot.providerId !== row.providerId) throw new Error('参照元ファイルの実体が変わりました');
           if (snapshot) {
             const ascii = new TextDecoder('ascii');
@@ -13569,7 +13602,7 @@
         let snapshot = typeof provider.readBytesSnapshot === 'function'
           ? await provider.readBytesSnapshot(row.path, {
             ...snapshotOptions, ...(row.requireReferenceRead ? {} : { listedRow: row }),
-          }) : null;
+          }) : isMapPackage && typeof provider.readBytesFresh === 'function' ? await provider.readBytesFresh(row.path) : null;
         let original = await readOriginal(snapshot);
         if (original === null) {
           if (snapshot?.revision === row.revision) row.savePaths?.([]);
@@ -13599,9 +13632,15 @@
         try {
           if (verifyMoveLocation) await verifyMoveLocation([...proofPaths]);
           if (snapshot && typeof provider.uploadBytesConditional === 'function') {
-            await provider.uploadBytesConditional(row.path, new TextEncoder().encode(next), snapshot.revision);
+            let bytes;
+            if (isMapPackage) {
+              window.MeldexMapDocument?.parse(next);
+              const { attachments } = await packageCodec.decode(row.path, snapshot.bytes);
+              bytes = await packageCodec.encode(row.path, next, attachments);
+            } else bytes = new TextEncoder().encode(next);
+            await provider.uploadBytesConditional(row.path, bytes, snapshot.revision);
           } else {
-            if (verifyMoveLocation) throw new Error('条件付きの参照保存を利用できません');
+            if (verifyMoveLocation || isMapPackage) throw new Error('条件付きの参照保存を利用できません');
             await provider.writeText(row.path, next);
           }
           if (verifyMoveLocation) await verifyMoveLocation([...proofPaths]);
@@ -13644,9 +13683,26 @@
     });
     const visit = async (filePath, meta) => {
       // A file just seen in the recursive listing is read without listing its folder again.
-      const content = meta.readText ? await meta.readText().catch(() => '') : await _readTextSafe(provider, filePath, '');
+      const isMapPackage = /\.mmap$/i.test(filePath);
+      let content;
+      if (isMapPackage) {
+        const codec = window.MeldexDocumentPackage;
+        try {
+          content = meta.readBytes
+            ? (await codec.decode(filePath, (await meta.readBytes()).bytes, { includeAttachments: false })).content
+            : await codec.readText(provider, filePath);
+        } catch { return; }
+      } else content = meta.readText ? await meta.readText().catch(() => '') : await _readTextSafe(provider, filePath, '');
       if (!content) return;
-      if (/\.(?:mel-scenario|scriptnote\.json)$/i.test(filePath)) {
+      if (isMapPackage) {
+        let matches = false;
+        try {
+          _visitMapPackageReferences(content, reference => {
+            if (_normalizeFolderPath(reference?.path || '') === normalizedTarget) matches = true;
+          });
+        } catch { return; }
+        if (!matches) return;
+      } else if (/\.(?:mel-scenario|scriptnote\.json)$/i.test(filePath)) {
         // シナリオの説明文や台詞に書いた裸のパスを参照と取り違えない。
         let doc;
         try { doc = JSON.parse(content); } catch { return; }
@@ -27869,6 +27925,15 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       return { ok: true, results };
     }
 
+    async function trashRestoreDestinationExists(provider, path) {
+      // Undo may have moved the file under an equivalent spelling of its
+      // Dropbox path. Use fresh metadata for the restore conflict decision.
+      if (typeof provider.statPathFresh === 'function') {
+        return !!(await provider.statPathFresh(path, { skipMissingGuard: true }));
+      }
+      return _pathExists(provider, path);
+    }
+
     async function restoreOutlinerItem(provider, body) {
       const trashName = _validateItemName(body?.trash_name || '', 'trash_name');
       const trashRoot = await _resolveAllowedTrashRoot(body?.trash_root);
@@ -27890,7 +27955,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         return { ok: true, restored_path: originalPath, trash_root: trashRoot.path, ..._resultWarnings(warnings) };
       }
       if (!source) throw new Error(`ゴミ箱にありません: ${trashName}`);
-      if (await _pathExists(provider, originalPath)) {
+      if (await trashRestoreDestinationExists(provider, originalPath)) {
         // 同じ名前を黙って上書きも別名にもしない。利用者が選んだ扱い（スキップ／両方残す）だけを行う。
         // 置き換えは、Dropbox では今ある方を回復できる形で退避できないので受け付けない。
         const policy = String(body?.conflict_policy || '');
@@ -27903,7 +27968,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         const split = _splitNameAndExt(_basename(originalPath));
         const baseDir = _dirname(originalPath);
         const basePath = originalPath;
-        for (let counter = 2; await _pathExists(provider, originalPath); counter += 1) {
+        for (let counter = 2; await trashRestoreDestinationExists(provider, originalPath); counter += 1) {
           originalPath = _joinPath(baseDir, source.kind === 'directory'
             ? `${_basename(basePath)} (${counter})` : `${split.stem} (${counter})${split.ext}`);
         }
@@ -27963,7 +28028,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
             const requireUnlocked = path => window.MeldexFileLockStore?.requireUnlocked?.(provider, path,
               { action: 'restore', includeDescendants: source?.kind === 'directory' });
             await requireUnlocked(originalPath);
-            const existsOrClaimed = async p => claimedRestoreTargets.has(p.toLowerCase()) || await _pathExists(provider, p);
+            const existsOrClaimed = async p => claimedRestoreTargets.has(p.toLowerCase()) || await trashRestoreDestinationExists(provider, p);
             if (await existsOrClaimed(originalPath)) {
               const policy = String(item?.conflict_policy || '');
               if (policy === 'skip') {
@@ -28153,7 +28218,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       }
       if (!source) throw new Error('ゴミ箱に見つかりません');
       let destPath = baseDest;
-      if (await _pathExists(provider, destPath)) {
+      if (await trashRestoreDestinationExists(provider, destPath)) {
         // 同じ名前がある時は、黙って別名にしない。利用者が選んだ扱い（スキップ／両方残す）だけを行う。
         const policy = String(body?.conflict_policy || '');
         if (policy === 'skip') return { ok: true, skipped: true, conflict: true };
@@ -28164,7 +28229,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         }
         const split = _splitNameAndExt(_basename(baseDest));
         const baseDir = _dirname(baseDest);
-        for (let counter = 2; await _pathExists(provider, destPath); counter += 1) {
+        for (let counter = 2; await trashRestoreDestinationExists(provider, destPath); counter += 1) {
           destPath = _joinPath(baseDir, source.kind === 'directory'
             ? `${_basename(baseDest)} (${counter})` : `${split.stem} (${counter})${split.ext}`);
         }
@@ -29696,15 +29761,21 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
   async function pathsExistResponse(body) {
     const provider = window.MeldexStorageAdapter?.getProvider?.();
     if (!provider?.statPath) throw new Error('ブラウザの保存先が未初期化です');
-    const paths = Array.isArray(body?.paths) ? body.paths.slice(0, 500) : [];
-    const results = {};
-    await Promise.all(paths.map(async raw => {
-      const path = String(raw || '').trim();
-      if (!path || Object.prototype.hasOwnProperty.call(results, path)) return;
-      try { results[path] = !!(await provider.statPath(path)); }
-      catch (_) { results[path] = false; }
+    const payload = typeof body === 'string' ? JSON.parse(body || '{}') : body;
+    const paths = Array.isArray(payload?.paths)
+      ? [...new Set(payload.paths.filter(path => typeof path === 'string' && path.trim()).slice(0, 500))]
+      : [];
+    const includeResolved = payload?.include_resolved === true;
+    const results = Object.create(null);
+    const resolvedPaths = Object.create(null);
+    await Promise.all(paths.map(async path => {
+      try {
+        const stat = await provider.statPath(path);
+        results[path] = !!stat;
+        if (stat && includeResolved) resolvedPaths[path] = stat.path || path;
+      } catch (_) { results[path] = false; }
     }));
-    return jsonResponse({ results });
+    return jsonResponse(includeResolved ? { results, resolved_paths: resolvedPaths } : { results });
   }
 
   // Desktop's /export/canvas is also used by the board and folder menus.
@@ -38688,11 +38759,13 @@ if (typeof window !== 'undefined') {
       _fitReportWidth();
       return;
     }
+    const rail = document.querySelector('.gb-dock-fixed-right .gb-dock-bar-right');
+    const rect = rail?.getBoundingClientRect();
+    // 固定表示のトレイを書き換える前に、レールと他の操作面の寸法をまとめて取得する。
+    const obstacles = _collectTrayAvoidRects();
     tray.style.removeProperty('right');
     tray.style.removeProperty('bottom');
     tray.style.removeProperty('--meldex-operation-available-height');
-    const rail = document.querySelector('.gb-dock-fixed-right .gb-dock-bar-right');
-    const rect = rail?.getBoundingClientRect();
     // チャットは右レールの外側に開くため、レールの実座標を基準にする。
     const zoom = typeof _getZoom === 'function' ? _getZoom()
       : (parseFloat(getComputedStyle(document.documentElement).zoom) || 1);
@@ -38707,18 +38780,18 @@ if (typeof window !== 'undefined') {
     let actionTop = window.innerHeight;
     // 個々のボタンではなく操作面全体を避ける。ビューワーの #controls のように
     // ボタン同士に隙間があるフッターでも、トレイが隙間へ重ならないようにする。
-    const obstacles = _collectTrayAvoidRects();
     for (const action of obstacles) {
       if (action.width && action.height && action.left < box.right && action.right > box.left
           && action.top < box.bottom && action.bottom > box.top) actionTop = Math.min(actionTop, action.top);
     }
+    let placed = box;
     if (actionTop > 112 && actionTop < window.innerHeight) {
       tray.style.bottom = ((window.innerHeight - actionTop + 8) / zoom) + 'px';
       tray.style.setProperty('--meldex-operation-available-height', ((actionTop - 16) / zoom) + 'px');
+      placed = tray.getBoundingClientRect();
     }
     // A tall menu can start near the top edge, leaving no vertical space.
     // Use a free side of the viewport before covering its retry/undo controls.
-    const placed = tray.getBoundingClientRect();
     const overlaps = (candidate, other) => other.width && other.height && candidate.left < other.right
       && candidate.right > other.left && candidate.top < other.bottom && candidate.bottom > other.top;
     if (obstacles.some(other => overlaps(placed, other))) {

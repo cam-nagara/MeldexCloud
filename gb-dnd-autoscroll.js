@@ -34,20 +34,19 @@
   let _lastContainerAt = 0;
   const RESUME_CONTAINER_MS = 2500;
 
-  function _isScrollable(el, axis) {
-    if (!(el instanceof Element)) return false;
-    let cs;
-    try { cs = getComputedStyle(el); } catch { return false; }
-    if (axis === 'y') {
-      return (cs.overflowY === 'auto' || cs.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 1;
-    }
-    return (cs.overflowX === 'auto' || cs.overflowX === 'scroll') && el.scrollWidth > el.clientWidth + 1;
+  function _scrollableY(el, style) {
+    return (style.overflowY === 'auto' || style.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 1;
+  }
+
+  function _scrollableX(el, style) {
+    return (style.overflowX === 'auto' || style.overflowX === 'scroll') && el.scrollWidth > el.clientWidth + 1;
   }
 
   function _scrollableFrom(start) {
     let node = start instanceof Element ? start : null;
     while (node && node !== document.body && node !== document.documentElement) {
-      if (_isScrollable(node, 'y') || _isScrollable(node, 'x')) return node;
+      const style = getComputedStyle(node);
+      if (_scrollableY(node, style) || _scrollableX(node, style)) return node;
       node = node.parentElement;
     }
     return null;
@@ -65,25 +64,23 @@
     return 0;
   }
 
-  function _applyScroll(container, x, y) {
+  function _applyScroll(container, x, y, measuredRect) {
     if (!container?.isConnected) return false;
-    const rect = container.getBoundingClientRect();
+    const rect = measuredRect || container.getBoundingClientRect();
+    const dy = _axisDelta(y, rect.top, rect.bottom);
+    const dx = _axisDelta(x, rect.left, rect.right);
+    if (!dy && !dx) return false;
+    const style = getComputedStyle(container);
     let moved = false;
-    if (_isScrollable(container, 'y')) {
-      const dy = _axisDelta(y, rect.top, rect.bottom);
-      if (dy) {
-        const before = container.scrollTop;
-        container.scrollTop = before + dy;
-        moved = moved || container.scrollTop !== before;
-      }
+    if (dy && _scrollableY(container, style)) {
+      const before = container.scrollTop;
+      container.scrollTop = before + dy;
+      moved = container.scrollTop !== before;
     }
-    if (_isScrollable(container, 'x')) {
-      const dx = _axisDelta(x, rect.left, rect.right);
-      if (dx) {
-        const before = container.scrollLeft;
-        container.scrollLeft = before + dx;
-        moved = moved || container.scrollLeft !== before;
-      }
+    if (dx && _scrollableX(container, style)) {
+      const before = container.scrollLeft;
+      container.scrollLeft = before + dx;
+      moved = moved || container.scrollLeft !== before;
     }
     return moved;
   }
@@ -100,10 +97,13 @@
   // 直近の対象（ロック）を保持してスクロールを継続する。ロックから大きく離れたら
   // 直下の対象へ切り替える（別のスクロール領域をまたぐドラッグ）
   function _evaluate(s) {
-    const clampedX = Math.max(0, Math.min(window.innerWidth - 1, s.x));
-    const clampedY = Math.max(0, Math.min(window.innerHeight - 1, s.y));
-    let under = null;
-    try { under = document.elementFromPoint(clampedX, clampedY); } catch {}
+    let under = s.eventTarget?.isConnected ? s.eventTarget : null;
+    s.eventTarget = null;
+    if (!under) {
+      const clampedX = Math.max(0, Math.min(window.innerWidth - 1, s.x));
+      const clampedY = Math.max(0, Math.min(window.innerHeight - 1, s.y));
+      try { under = document.elementFromPoint(clampedX, clampedY); } catch {}
+    }
     // 直下の要素が前回と同じ間（300 ms まで）は、祖先のスクロール可否を調べ直さない
     let hovered;
     const memo = s.hoverMemo;
@@ -112,16 +112,17 @@
       hovered = _scrollableFrom(under);
       s.hoverMemo = { under, hovered, at: Date.now() };
     }
-    let lock = s.container?.isConnected ? s.container : null;
-    if (lock && !_pointInside(lock.getBoundingClientRect(), s.x, s.y, KEEP_LOCK_HALO)) lock = null;
+    const prior = s.container?.isConnected ? s.container : null;
+    const priorRect = prior?.getBoundingClientRect();
+    let lock = prior;
+    if (lock && !_pointInside(priorRect, s.x, s.y, KEEP_LOCK_HALO)) lock = null;
     if (!lock) lock = hovered;
-    else if (hovered && _pointInside(lock.getBoundingClientRect(), s.x, s.y)) lock = hovered; // ロック内では直下優先（入れ子スクロール対応）
+    else if (hovered && _pointInside(priorRect, s.x, s.y)) lock = hovered; // ロック内では直下優先（入れ子スクロール対応）
     s.container = lock || null;
-    if (s.container) {
-      _lastContainer = s.container;
-      _lastContainerAt = Date.now();
-      _applyScroll(s.container, s.x, s.y);
-    }
+    if (!s.container) return false;
+    _lastContainer = s.container;
+    _lastContainerAt = Date.now();
+    return _applyScroll(s.container, s.x, s.y, s.container === prior ? priorRect : null);
   }
 
   // HTML5のドラッグで、前の dragover から rAF が一度も動かず、この時間を過ぎていたら dragover の中でも1ステップ適用する
@@ -133,7 +134,11 @@
     if (!s) return;
     s.lastStepAt = Date.now();
     s.stepsSinceEvent = (s.stepsSinceEvent || 0) + 1;
-    _evaluate(s);
+    // 静止位置でスクロールしていない間、同じ点と矩形を描画ごとに取得しない。
+    if (s.kind === 'pointer' || s.needsEvaluation || s.scrolling) {
+      s.needsEvaluation = false;
+      s.scrolling = _evaluate(s);
+    }
     // アイドル判定は「適用の後」に行う。rAFが間引かれる環境（非表示ウィンドウ等）でも
     // イベント到着分のスクロールを最低1回は反映してから終了する
     if (s.kind === 'html5' && Date.now() - s.lastEventAt > HTML5_IDLE_MS) {
@@ -143,11 +148,12 @@
     s.raf = requestAnimationFrame(_step);
   }
 
-  function _ensureSession(kind, x, y) {
+  function _ensureSession(kind, x, y, eventTarget = null) {
     if (_session && _session.kind !== kind) _endSession();
     if (_session) {
       _session.x = x;
       _session.y = y;
+      _session.eventTarget = eventTarget;
       _session.lastEventAt = Date.now();
       // HTML5のドラッグでは、適用は rAF ループ（次のフレーム）に任せ、dragover の中では位置を覚えるだけにする
       // （M-027: dragover のたびに直下の要素・スクロール可否・矩形を調べると、他の処理の書き込みの後で
@@ -155,17 +161,24 @@
       // 追従を保証するためにイベント到着時にも1ステップ適用する。pointer のセッションは従来どおり毎回適用する。
       const stalled = !_session.stepsSinceEvent && _session.lastEventAt - (_session.lastStepAt || 0) > HTML5_STEP_STALL_MS;
       _session.stepsSinceEvent = 0;
+      _session.needsEvaluation = true;
       if (_session.kind !== 'html5' || stalled) {
         _session.lastStepAt = _session.lastEventAt;
-        _evaluate(_session);
+        _session.needsEvaluation = false;
+        _session.scrolling = _evaluate(_session);
       }
       return;
     }
     const resumed = (_lastContainer?.isConnected && Date.now() - _lastContainerAt <= RESUME_CONTAINER_MS)
       ? _lastContainer
       : null;
-    _session = { kind, x, y, lastEventAt: Date.now(), lastStepAt: Date.now(), container: resumed, raf: 0 };
-    _evaluate(_session);
+    _session = { kind, x, y, eventTarget, lastEventAt: Date.now(), lastStepAt: Date.now(), container: resumed,
+      raf: 0, needsEvaluation: true, scrolling: false };
+    // 初回も、表示中のHTML5ドラッグは次の描画で直下とスクロール範囲を調べる。
+    if (kind !== 'html5' || document.visibilityState === 'hidden') {
+      _session.needsEvaluation = false;
+      _session.scrolling = _evaluate(_session);
+    }
     _session.raf = requestAnimationFrame(_step);
   }
 
@@ -200,11 +213,21 @@
   // HTML5 DnD の自動追従
   document.addEventListener('dragover', (e) => {
     if (typeof e.clientX !== 'number' || typeof e.clientY !== 'number') return;
-    _ensureSession('html5', e.clientX, e.clientY);
+    const target = e.isTrusted && e.target instanceof Element ? e.target : null;
+    _ensureSession('html5', e.clientX, e.clientY, target);
   }, true);
   const _endHtml5 = () => { if (_session?.kind === 'html5') _endSession(); };
   document.addEventListener('drop', _endHtml5, true);
   document.addEventListener('dragend', _endHtml5, true);
+
+  const invalidateHtml5Position = () => {
+    if (_session?.kind === 'html5') {
+      _session.eventTarget = null;
+      _session.needsEvaluation = true;
+    }
+  };
+  document.addEventListener('scroll', invalidateHtml5Position, { capture: true, passive: true });
+  window.addEventListener?.('resize', invalidateHtml5Position);
 
   window.MeldexDragAutoScroll = {
     // pointer events 自前実装のドラッグから呼ぶ

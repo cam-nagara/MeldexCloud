@@ -1479,7 +1479,7 @@ function _folderCreateItemCard(item, idx, context) {
       const primary = dragItems.find(selected => selected.path === item.path) || dragItems[0];
       const payload = { ...primary, items: dragItems, sourceSurface: 'folder-panel' };
       el.classList.add('dragging');
-      e.dataTransfer.effectAllowed = 'copyMove';
+      e.dataTransfer.effectAllowed = 'all';
       e.dataTransfer.setData('text/plain', dragItems.map(selected => selected.name).filter(Boolean).join(', '));
       e.dataTransfer.setData('application/x-meldex-node', JSON.stringify(payload));
       // text/uri-list を併用することで OS シェル側の赤い禁止カーソルを軽減
@@ -1512,16 +1512,17 @@ function _folderCreateItemCard(item, idx, context) {
       const routedNode = typeof MeldexDnD !== 'undefined' && MeldexDnD.hasDropKind(e, 'node');
       if (routedNode && MeldexDnD.resolveTargetRoute?.(e)?.kind !== 'topic-placement') return;
       const osDrop = _folderCanAcceptOsDrop(e, item);
-      const manualDrop = _folderManualDropIntent(e, el, item);
-      const nodeDrag = Array.from(e.dataTransfer?.types || []).includes('application/x-meldex-node')
-        || (typeof MeldexDnD !== 'undefined' && MeldexDnD.hasDropKind(e, 'node'));
+      const nodeDrag = routedNode || (typeof MeldexDnD === 'undefined'
+        && Array.from(e.dataTransfer?.types || []).includes('application/x-meldex-node'));
+      if (!osDrop && !nodeDrag && !window._gbOutlinerDragPayload && !window._gbFolderViewDragPayload) return;
+      const manualSort = typeof getSortForFolder === 'function' && getSortForFolder(_folderPath || '').sort === 'manual';
+      const manualDrop = !osDrop && manualSort ? _folderManualDropIntent(e, el, item) : null;
       // ドロップ前に実行する操作を出す（M-024 段階2）。実行できない時も理由を出し、背景（今のフォルダ）へ移らない
       const decision = osDrop ? { operation: 'import' } : manualDrop ? { operation: 'reorder' }
         : nodeDrag ? _folderDropDecision(e, item) : null;
       if (!decision) return;
       e.preventDefault();
       e.stopPropagation();
-      const manualSort = typeof getSortForFolder === 'function' && getSortForFolder(_folderPath || '').sort === 'manual';
       if (manualDrop) MeldexDnD.hideDropIndicator(null, { keepHint: true });
       _folderShowDropDecision(e, manualDrop ? null : manualSort ? el : container, decision);
       // 印は今付けているカードだけを付け替える。同じなら何も書かない（M-027）
@@ -1537,9 +1538,11 @@ function _folderCreateItemCard(item, idx, context) {
       const routedNode = typeof MeldexDnD !== 'undefined' && MeldexDnD.hasDropKind(e, 'node');
       if (routedNode && MeldexDnD.resolveTargetRoute?.(e)?.kind !== 'topic-placement') return;
       const osDrop = _folderCanAcceptOsDrop(e, item);
-      const manualDrop = _folderManualDropIntent(e, el, item);
-      const nodeDrag = Array.from(e.dataTransfer?.types || []).includes('application/x-meldex-node')
-        || (typeof MeldexDnD !== 'undefined' && MeldexDnD.hasDropKind(e, 'node'));
+      const nodeDrag = routedNode || (typeof MeldexDnD === 'undefined'
+        && Array.from(e.dataTransfer?.types || []).includes('application/x-meldex-node'));
+      if (!osDrop && !nodeDrag && !window._gbOutlinerDragPayload && !window._gbFolderViewDragPayload) return;
+      const manualSort = typeof getSortForFolder === 'function' && getSortForFolder(_folderPath || '').sort === 'manual';
+      const manualDrop = !osDrop && manualSort ? _folderManualDropIntent(e, el, item) : null;
       const decision = osDrop || manualDrop ? null : nodeDrag ? _folderDropDecision(e, item) : null;
       if (!osDrop && !manualDrop && !decision) return;
       e.preventDefault();
@@ -1683,6 +1686,7 @@ function _folderApplyPathChangesSince(items, since) {
 // 狙ったフォルダではなく隣のシートの中へ落ちてしまう（2026-11-24 利用者の報告: 4件が別のシートの中へ移動した）。
 // ドラッグが終わった直後に、最後に頼まれた描き直しを1回だけ行う。
 let _folderDragInProgress = false;
+let _folderDragGeneration = 0;
 let _folderDeferredRenderOpts = null;
 function _folderFlushDeferredRender() {
   _folderDragInProgress = false;
@@ -1696,10 +1700,20 @@ function _folderFlushDeferredRender() {
 }
 if (typeof document !== 'undefined' && !window.__gbFolderDragRenderGuard) {
   window.__gbFolderDragRenderGuard = true;
-  document.addEventListener('dragstart', () => { _folderDragInProgress = true; }, true);
+  document.addEventListener('dragstart', () => {
+    _folderDragGeneration += 1;
+    _folderDragInProgress = true;
+  }, true);
   // ドロップでは、受け取る処理がドロップ先のカードを調べ終わってから描き直す（ドロップの最中にカードを
   // 入れ替えると、受け取る処理がドロップ先を見失って何も起きない）。終わりの知らせは2つとも来ることがある。
-  const flushSoon = () => { if (_folderDragInProgress || _folderDeferredRenderOpts) setTimeout(_folderFlushDeferredRender, 0); };
+  const flushSoon = () => {
+    if (!_folderDragInProgress && !_folderDeferredRenderOpts) return;
+    const generation = _folderDragGeneration;
+    setTimeout(() => {
+      // 前のドラッグの後始末で、すでに始まっている次のドラッグの一覧を描き直さない。
+      if (generation === _folderDragGeneration) _folderFlushDeferredRender();
+    }, 0);
+  };
   document.addEventListener('drop', flushSoon, true);
   document.addEventListener('dragend', flushSoon, true);
   // ドラッグの終わりの知らせが来なかった時の保険（ドラッグ中はマウスの移動の知らせが来ない）
@@ -2031,6 +2045,11 @@ function renderFolderGrid(opts) {
   };
   const renderFolderGridChunk = () => {
     if (!renderStillCurrent()) { resolveRender(false); return; }
+    if (_folderDragInProgress) {
+      // 開始前から予約済みだった描画も、ドロップ先が確定してから続ける。
+      MeldexDnD.afterDrag(() => _folderScheduleRenderFrame(renderFolderGridChunk));
+      return;
+    }
     const fragment = document.createDocumentFragment();
     const firstChunk = nextRenderIndex === 0;
     const endIndex = Math.min(filteredItems.length, nextRenderIndex + _folderPanelRenderChunkSize(filteredItems.length));

@@ -1,3 +1,5 @@
+    } else {
+      _paletteObserver = new MutationObserver(handlePaletteDomMutations);
       _paletteObserver.observe(document.body, { childList: true, subtree: true });
     }
   }
@@ -104,6 +106,7 @@
   }
 
   function applyPaletteTargets(themeDef) {
+    cancelThemeColorSetCommit();
     const themePalette = resolveThemeColorSet(themeDef);
     const storedPalette = readStoredThemeColorSet();
     const palette = paintThemeColorSet(storedPalette || themePalette, { themeDef });
@@ -140,19 +143,27 @@
     return next;
   }
 
+  function flushThemeColorSetStorage() {
+    const pending = _pendingThemeColorSetStorage;
+    _pendingThemeColorSetStorage = null;
+    pending?.();
+  }
+
   function scheduleThemeColorSetCommit(colors, options = {}) {
     cancelThemeColorSetCommit();
     const token = ++_themeColorSetCommitToken;
     const scheduledThemeId = getDefaultThemeId();
+    _pendingThemeColorSetStorage = () => {
+      if (getDefaultThemeId() !== scheduledThemeId) return;
+      const before = _captureThemeSettingsStorage([THEME_COLOR_SET_KEY]);
+      try { localStorage.setItem(THEME_COLOR_SET_KEY, JSON.stringify(colors)); } catch {}
+      _pushThemeSettingsHistory('設定: テーマカラーセット変更', before, [THEME_COLOR_SET_KEY], '', options);
+    };
     _themeColorSetCommitTimer = setTimeout(() => {
       if (token !== _themeColorSetCommitToken) return;
       _themeColorSetCommitTimer = 0;
-      if (options.save !== false && getDefaultThemeId() !== scheduledThemeId) return;
-      const before = _captureThemeSettingsStorage([THEME_COLOR_SET_KEY]);
-      if (options.save !== false) {
-        try { localStorage.setItem(THEME_COLOR_SET_KEY, JSON.stringify(colors)); } catch {}
-      }
-      _pushThemeSettingsHistory('設定: テーマカラーセット変更', before, [THEME_COLOR_SET_KEY], '', options);
+      flushThemeColorSetStorage();
+      if (getDefaultThemeId() !== scheduledThemeId) return;
       if (options.bindTargets !== false) bindPaletteTargets(colors);
       if (options.renderBoard !== false) scheduleBoardRender();
       global.dispatchEvent(new CustomEvent('meldex-theme-color-set-change', { detail: { colorSet: colors } }));
@@ -162,6 +173,7 @@
   function cancelThemeColorSetCommit() {
     clearTimeout(_themeColorSetCommitTimer);
     _themeColorSetCommitTimer = 0;
+    _pendingThemeColorSetStorage = null;
     _themeColorSetCommitToken += 1;
   }
 
@@ -886,15 +898,3 @@
         canvas.style.removeProperty(key);
         if (world) world.style.removeProperty(key);
       } else if (!hasFileVar(key)) {
-        canvas.style.removeProperty(key);
-      }
-    });
-    const nextKeys = new Set();
-    if (boardUsesDocumentTheme(board)) {
-      canvas.__meldexBoardThemeVarKeys = nextKeys;
-      return;
-    }
-    Object.entries(vars).forEach(([key, value]) => {
-      if (!key.startsWith('--bd-') || value === undefined || value === null || value === '') return;
-      if (key === '--bd-default-font-family') {
-        if (hasFileVar(key)) return;

@@ -16115,7 +16115,32 @@
     }, options);
   }
 
+  function _visitMapPackageReferences(content, visit) {
+    const doc = JSON.parse(content.replace(/^\uFEFF/, ''));
+    if (doc?.fileType !== 'meldex-map' || ![1, 2].includes(doc.schema_version)
+      || !Array.isArray(doc.features) || (doc.sheet_sources != null && !Array.isArray(doc.sheet_sources))) {
+      throw new Error('未対応のマップ形式です');
+    }
+    for (const feature of doc.features) {
+      if (!Array.isArray(feature?.links)) throw new Error('マップのリンクの定義が不正です');
+      for (const link of feature.links) visit(link);
+    }
+    for (const source of doc.sheet_sources || []) visit(source);
+    return doc;
+  }
+
   function _rewriteReferenceBody(filePath, content, rewritePath, options) {
+    if (/\.mmap$/i.test(filePath)) {
+      let changed = false;
+      const doc = _visitMapPackageReferences(content, reference => {
+        if (typeof reference?.path !== 'string') throw new Error('マップの参照先が不正です');
+        const next = rewritePath(reference.path);
+        if (next === reference.path) return;
+        reference.path = next;
+        changed = true;
+      });
+      return changed ? JSON.stringify(doc) : content;
+    }
     const codecs = window.MeldexReferenceCodecs;
     const isReferenceKey = key => !!(codecs?.isJsonReferencePathKey?.(key) || codecs?.isSheetRelationTargetKey?.(key));
     const quotedKey = /((["'])([A-Za-z_][A-Za-z0-9_]*)\2\s*:\s*)(["'])([^"'\r\n]*)\4/g;
@@ -16178,7 +16203,7 @@
 
   // 参照元の索引に保存する「参照先の一覧」の作り方の版。抽出できる形式を増やしたら上げる。
   // 版の違う索引は、その参照元が移動先を参照していないとは判断できないため使わない。
-  const REFERENCE_PATHS_EXTRACTOR = 2;
+  const REFERENCE_PATHS_EXTRACTOR = 3;
   // 相対リンクを持つ参照元の印。参照元自身が移動した時に相対リンクを付け直す対象を選ぶ。
   const RELATIVE_REFERENCE_MARK = './';
 
@@ -16276,7 +16301,7 @@
     if (!snapshot?.providerId || !snapshot.etag || typeof snapshot.bytes?.byteLength !== 'number'
         || snapshot.bytes.byteLength > 2 * 1024 * 1024
         || typeof provider.referenceCatalogKey !== 'function' || !_isTextLikePath(filePath)
-        || _isExcludedWorkspacePath(filePath)) return;
+        || /\.mmap$/i.test(filePath) || _isExcludedWorkspacePath(filePath)) return;
     const registry = window.MeldexSourceFolderRegistry;
     const path = _normalizeFolderPath(filePath);
     const parsed = registry?.parseSourcePath?.(path);
@@ -16315,7 +16340,7 @@
 
   function _isReferenceRewriteSourcePath(path) {
     const lower = String(path || '').toLowerCase();
-    return /\.(?:md|markdown|mel-board|mel-sheet|mel-scenario|mel-form|mel-map|mel-timer)$/.test(lower)
+    return /\.(?:md|markdown|mel-board|mel-sheet|mel-scenario|mel-form|mel-map|mmap|mel-timer)$/.test(lower)
       || /\.(?:scriptnote|smart|timer)\.json$/.test(lower);
   }
 
@@ -16569,7 +16594,15 @@
         }
         // A separate folder view may omit a file supplied by the recursive catalog.
         const snapshotOptions = { includeIdentity: !!row.providerId, skipMissingGuard: true, priority: 3 };
+        const isMapPackage = /\.mmap$/i.test(row.path);
+        const packageCodec = window.MeldexDocumentPackage;
         const readOriginal = async snapshot => {
+          if (isMapPackage) {
+            if (!snapshot?.revision || !packageCodec) throw new Error('マップの版を照合できません');
+            if (row.providerId && snapshot.providerId !== row.providerId) throw new Error('参照元ファイルの実体が変わりました');
+            const { content } = await packageCodec.decode(row.path, snapshot.bytes, { includeAttachments: false });
+            return content;
+          }
           if (snapshot && row.providerId && snapshot.providerId !== row.providerId) throw new Error('参照元ファイルの実体が変わりました');
           if (snapshot) {
             const ascii = new TextDecoder('ascii');
@@ -16584,7 +16617,7 @@
         let snapshot = typeof provider.readBytesSnapshot === 'function'
           ? await provider.readBytesSnapshot(row.path, {
             ...snapshotOptions, ...(row.requireReferenceRead ? {} : { listedRow: row }),
-          }) : null;
+          }) : isMapPackage && typeof provider.readBytesFresh === 'function' ? await provider.readBytesFresh(row.path) : null;
         let original = await readOriginal(snapshot);
         if (original === null) {
           if (snapshot?.revision === row.revision) row.savePaths?.([]);
@@ -16614,9 +16647,15 @@
         try {
           if (verifyMoveLocation) await verifyMoveLocation([...proofPaths]);
           if (snapshot && typeof provider.uploadBytesConditional === 'function') {
-            await provider.uploadBytesConditional(row.path, new TextEncoder().encode(next), snapshot.revision);
+            let bytes;
+            if (isMapPackage) {
+              window.MeldexMapDocument?.parse(next);
+              const { attachments } = await packageCodec.decode(row.path, snapshot.bytes);
+              bytes = await packageCodec.encode(row.path, next, attachments);
+            } else bytes = new TextEncoder().encode(next);
+            await provider.uploadBytesConditional(row.path, bytes, snapshot.revision);
           } else {
-            if (verifyMoveLocation) throw new Error('条件付きの参照保存を利用できません');
+            if (verifyMoveLocation || isMapPackage) throw new Error('条件付きの参照保存を利用できません');
             await provider.writeText(row.path, next);
           }
           if (verifyMoveLocation) await verifyMoveLocation([...proofPaths]);
@@ -16659,9 +16698,26 @@
     });
     const visit = async (filePath, meta) => {
       // A file just seen in the recursive listing is read without listing its folder again.
-      const content = meta.readText ? await meta.readText().catch(() => '') : await _readTextSafe(provider, filePath, '');
+      const isMapPackage = /\.mmap$/i.test(filePath);
+      let content;
+      if (isMapPackage) {
+        const codec = window.MeldexDocumentPackage;
+        try {
+          content = meta.readBytes
+            ? (await codec.decode(filePath, (await meta.readBytes()).bytes, { includeAttachments: false })).content
+            : await codec.readText(provider, filePath);
+        } catch { return; }
+      } else content = meta.readText ? await meta.readText().catch(() => '') : await _readTextSafe(provider, filePath, '');
       if (!content) return;
-      if (/\.(?:mel-scenario|scriptnote\.json)$/i.test(filePath)) {
+      if (isMapPackage) {
+        let matches = false;
+        try {
+          _visitMapPackageReferences(content, reference => {
+            if (_normalizeFolderPath(reference?.path || '') === normalizedTarget) matches = true;
+          });
+        } catch { return; }
+        if (!matches) return;
+      } else if (/\.(?:mel-scenario|scriptnote\.json)$/i.test(filePath)) {
         // シナリオの説明文や台詞に書いた裸のパスを参照と取り違えない。
         let doc;
         try { doc = JSON.parse(content); } catch { return; }
@@ -54147,6 +54203,15 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       return { ok: true, results };
     }
 
+    async function trashRestoreDestinationExists(provider, path) {
+      // Undo may have moved the file under an equivalent spelling of its
+      // Dropbox path. Use fresh metadata for the restore conflict decision.
+      if (typeof provider.statPathFresh === 'function') {
+        return !!(await provider.statPathFresh(path, { skipMissingGuard: true }));
+      }
+      return _pathExists(provider, path);
+    }
+
     async function restoreOutlinerItem(provider, body) {
       const trashName = _validateItemName(body?.trash_name || '', 'trash_name');
       const trashRoot = await _resolveAllowedTrashRoot(body?.trash_root);
@@ -54168,7 +54233,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         return { ok: true, restored_path: originalPath, trash_root: trashRoot.path, ..._resultWarnings(warnings) };
       }
       if (!source) throw new Error(`ゴミ箱にありません: ${trashName}`);
-      if (await _pathExists(provider, originalPath)) {
+      if (await trashRestoreDestinationExists(provider, originalPath)) {
         // 同じ名前を黙って上書きも別名にもしない。利用者が選んだ扱い（スキップ／両方残す）だけを行う。
         // 置き換えは、Dropbox では今ある方を回復できる形で退避できないので受け付けない。
         const policy = String(body?.conflict_policy || '');
@@ -54181,7 +54246,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         const split = _splitNameAndExt(_basename(originalPath));
         const baseDir = _dirname(originalPath);
         const basePath = originalPath;
-        for (let counter = 2; await _pathExists(provider, originalPath); counter += 1) {
+        for (let counter = 2; await trashRestoreDestinationExists(provider, originalPath); counter += 1) {
           originalPath = _joinPath(baseDir, source.kind === 'directory'
             ? `${_basename(basePath)} (${counter})` : `${split.stem} (${counter})${split.ext}`);
         }
@@ -54241,7 +54306,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
             const requireUnlocked = path => window.MeldexFileLockStore?.requireUnlocked?.(provider, path,
               { action: 'restore', includeDescendants: source?.kind === 'directory' });
             await requireUnlocked(originalPath);
-            const existsOrClaimed = async p => claimedRestoreTargets.has(p.toLowerCase()) || await _pathExists(provider, p);
+            const existsOrClaimed = async p => claimedRestoreTargets.has(p.toLowerCase()) || await trashRestoreDestinationExists(provider, p);
             if (await existsOrClaimed(originalPath)) {
               const policy = String(item?.conflict_policy || '');
               if (policy === 'skip') {
@@ -54431,7 +54496,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       }
       if (!source) throw new Error('ゴミ箱に見つかりません');
       let destPath = baseDest;
-      if (await _pathExists(provider, destPath)) {
+      if (await trashRestoreDestinationExists(provider, destPath)) {
         // 同じ名前がある時は、黙って別名にしない。利用者が選んだ扱い（スキップ／両方残す）だけを行う。
         const policy = String(body?.conflict_policy || '');
         if (policy === 'skip') return { ok: true, skipped: true, conflict: true };
@@ -54442,7 +54507,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         }
         const split = _splitNameAndExt(_basename(baseDest));
         const baseDir = _dirname(baseDest);
-        for (let counter = 2; await _pathExists(provider, destPath); counter += 1) {
+        for (let counter = 2; await trashRestoreDestinationExists(provider, destPath); counter += 1) {
           destPath = _joinPath(baseDir, source.kind === 'directory'
             ? `${_basename(baseDest)} (${counter})` : `${split.stem} (${counter})${split.ext}`);
         }
@@ -61263,9 +61328,14 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         const name = await uniqueName(label, '');
         createdPath = `${attachmentDir}/${name}`;
         kind = 'sheet';
-        const notePath = `${createdPath}/${name}.md`;
-        const content = `---\ntype: settings-db\nschema_version: 1\nstorage: markdown\n---\n# ${name}\n\n`;
-        await provider.writeText(notePath, content);
+        const content = JSON.stringify({
+          fileType: 'meldex-sheet-schema',
+          type: 'settings-db',
+          schema_version: 1,
+          storage: 'markdown',
+          body: `# ${name}\n\n`,
+        }, null, 2) + '\n';
+        await provider.writeText(`${createdPath}/_meldex_sheet.json`, content);
       } else if (itemType === 'scriptnote') {
         const name = await uniqueName(label, '.mel-scenario');
         createdPath = `${attachmentDir}/${name}`;
@@ -63357,15 +63427,21 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
   async function pathsExistResponse(body) {
     const provider = window.MeldexStorageAdapter?.getProvider?.();
     if (!provider?.statPath) throw new Error('ブラウザの保存先が未初期化です');
-    const paths = Array.isArray(body?.paths) ? body.paths.slice(0, 500) : [];
-    const results = {};
-    await Promise.all(paths.map(async raw => {
-      const path = String(raw || '').trim();
-      if (!path || Object.prototype.hasOwnProperty.call(results, path)) return;
-      try { results[path] = !!(await provider.statPath(path)); }
-      catch (_) { results[path] = false; }
+    const payload = typeof body === 'string' ? JSON.parse(body || '{}') : body;
+    const paths = Array.isArray(payload?.paths)
+      ? [...new Set(payload.paths.filter(path => typeof path === 'string' && path.trim()).slice(0, 500))]
+      : [];
+    const includeResolved = payload?.include_resolved === true;
+    const results = Object.create(null);
+    const resolvedPaths = Object.create(null);
+    await Promise.all(paths.map(async path => {
+      try {
+        const stat = await provider.statPath(path);
+        results[path] = !!stat;
+        if (stat && includeResolved) resolvedPaths[path] = stat.path || path;
+      } catch (_) { results[path] = false; }
     }));
-    return jsonResponse({ results });
+    return jsonResponse(includeResolved ? { results, resolved_paths: resolvedPaths } : { results });
   }
 
   // Desktop's /export/canvas is also used by the board and folder menus.
@@ -75799,11 +75875,13 @@ if (typeof window !== 'undefined') {
       _fitReportWidth();
       return;
     }
+    const rail = document.querySelector('.gb-dock-fixed-right .gb-dock-bar-right');
+    const rect = rail?.getBoundingClientRect();
+    // 固定表示のトレイを書き換える前に、レールと他の操作面の寸法をまとめて取得する。
+    const obstacles = _collectTrayAvoidRects();
     tray.style.removeProperty('right');
     tray.style.removeProperty('bottom');
     tray.style.removeProperty('--meldex-operation-available-height');
-    const rail = document.querySelector('.gb-dock-fixed-right .gb-dock-bar-right');
-    const rect = rail?.getBoundingClientRect();
     // チャットは右レールの外側に開くため、レールの実座標を基準にする。
     const zoom = typeof _getZoom === 'function' ? _getZoom()
       : (parseFloat(getComputedStyle(document.documentElement).zoom) || 1);
@@ -75818,18 +75896,18 @@ if (typeof window !== 'undefined') {
     let actionTop = window.innerHeight;
     // 個々のボタンではなく操作面全体を避ける。ビューワーの #controls のように
     // ボタン同士に隙間があるフッターでも、トレイが隙間へ重ならないようにする。
-    const obstacles = _collectTrayAvoidRects();
     for (const action of obstacles) {
       if (action.width && action.height && action.left < box.right && action.right > box.left
           && action.top < box.bottom && action.bottom > box.top) actionTop = Math.min(actionTop, action.top);
     }
+    let placed = box;
     if (actionTop > 112 && actionTop < window.innerHeight) {
       tray.style.bottom = ((window.innerHeight - actionTop + 8) / zoom) + 'px';
       tray.style.setProperty('--meldex-operation-available-height', ((actionTop - 16) / zoom) + 'px');
+      placed = tray.getBoundingClientRect();
     }
     // A tall menu can start near the top edge, leaving no vertical space.
     // Use a free side of the viewport before covering its retry/undo controls.
-    const placed = tray.getBoundingClientRect();
     const overlaps = (candidate, other) => other.width && other.height && candidate.left < other.right
       && candidate.right > other.left && candidate.top < other.bottom && candidate.bottom > other.top;
     if (obstacles.some(other => overlaps(placed, other))) {
@@ -80485,6 +80563,7 @@ const MeldexDnD = (() => {
     'board-nodes': 'application/x-meldex-board-nodes',
     topic: 'application/x-meldex-topic-transfer-id',
   });
+  const KIND_MIME_ENTRIES = Object.entries(KIND_MIME);
   const receivedOffers = new Map();
   const sourceOffers = new Map();
   const acceptedOffers = new Map();
@@ -80513,6 +80592,8 @@ const MeldexDnD = (() => {
   let nativeFileDrag = null;
   const feedbackClasses = /^(?:dragging|dragover|drag-over-.+|fv-link-drop|fv-manual-before|fv-manual-after|gb-tab-drop-before|gb-tab-drop-after|meldex-surface-dragging)$/;
   const rectCache = new WeakMap();
+  const nativeDragoverTypes = new WeakMap();
+  const nativeDragoverRoutes = new WeakMap();
   const indicatorState = { kind: '', label: '', blocked: '', compact: null, labelHidden: null, geometry: '' };
   const hintState = { text: '', blocked: '', operation: '', x: 0, y: 0, width: 0, height: 0, sizeDirty: true, transform: '', frame: 0, event: null };
   // 共通の dragover（キャプチャ）が決めた既定の枠。個別の処理が同じ dragover で枠を出す・隠すと取り消され、
@@ -80755,9 +80836,7 @@ const MeldexDnD = (() => {
     return indicator;
   }
 
-  function _dropIndicatorSurface(element) {
-    if (!element?.closest) return null;
-    const specific = element.closest([
+  const DROP_INDICATOR_SURFACES = [
       '[data-meldex-drop-indicator-target]',
       '.tree-node-row', '.fv-item', '#folder-grid', '.gb-subpanel-folder-root',
       '.gb-form-input-row', '.gb-image-cell', '.gb-cell-dropzone', '.db-link-drop-target',
@@ -80765,7 +80844,11 @@ const MeldexDnD = (() => {
       '#bd-canvas', '.gb-board-root', '#db-view-container', '.gb-database-root',
       '#chat-messages', '#chat-rich-input', '#team-messages', '#team-input',
       '.gb-subpanel-titlebar', '.gb-tabbar', '.gb-pane-tabs', '.gb-subpanel', '.gb-pane',
-    ].join(','));
+  ].join(',');
+
+  function _dropIndicatorSurface(element) {
+    if (!element?.closest) return null;
+    const specific = element.closest(DROP_INDICATOR_SURFACES);
     if (specific) return specific;
     const route = resolveTargetRoute(element);
     if (route.kind === 'node-link') {
@@ -80835,8 +80918,16 @@ const MeldexDnD = (() => {
     const pending = pendingDefault;
     pendingDefault = null;
     if (!pending) return;
-    if (pending.target) {
-      showDropIndicator(pending.target, { kind: 'internal', _default: true, _event: pending.event });
+    const { element, kind, event } = pending;
+    // 個別の受け口が処理した時は、共通の枠のための祖先探索を行わない。
+    if (surfaceMemo.element !== element || surfaceMemo.kind !== kind || surfaceMemo.epoch !== layoutEpoch) {
+      surfaceMemo.element = element;
+      surfaceMemo.kind = kind;
+      surfaceMemo.epoch = layoutEpoch;
+      surfaceMemo.result = _internalDropSurface(element, kind) || null;
+    }
+    if (surfaceMemo.result) {
+      showDropIndicator(surfaceMemo.result, { kind: 'internal', _default: true, _event: event });
       return;
     }
     // 既定では隠す。ただし同じ dragover で個別の処理が出した文字表示は残す（従来の順序と同じ結果）
@@ -80850,9 +80941,25 @@ const MeldexDnD = (() => {
     } else hideDropIndicator();
   }
 
-  function _internalDropKind(transfer) {
-    const types = Array.from(transfer?.types || []);
-    return Object.entries(KIND_MIME).find(([, type]) => types.includes(type))?.[0] || '';
+  function _transferTypes(eventOrTransfer) {
+    const transfer = eventOrTransfer?.dataTransfer || eventOrTransfer;
+    // A browser dragover has a protected store. Drop and scripted transfers
+    // must see the current types, so only listeners for one dragover share them.
+    if (eventOrTransfer?.isTrusted !== true || eventOrTransfer.type !== 'dragover' || !eventOrTransfer.dataTransfer)
+      return transfer?.types || [];
+    let types = nativeDragoverTypes.get(eventOrTransfer);
+    if (!types) {
+      types = transfer.types || [];
+      nativeDragoverTypes.set(eventOrTransfer, types);
+    }
+    return types;
+  }
+
+  function _internalDropKind(eventOrTransfer) {
+    const types = _transferTypes(eventOrTransfer);
+    if (!types?.length) return '';
+    const list = typeof types.includes === 'function' ? types : Array.from(types);
+    return KIND_MIME_ENTRIES.find(([, type]) => list.includes(type))?.[0] || '';
   }
 
   function _internalDropSurface(element, kind) {
@@ -80889,15 +80996,9 @@ const MeldexDnD = (() => {
     document.addEventListener('dragover', event => {
       if (!dragActive) _setDragActive(true);
       currentDragEvent = event;
-      const kind = _internalDropKind(event.dataTransfer);
+      const kind = _internalDropKind(event);
       if (!kind) return;
-      // 同じ要素の上で続く dragover では、祖先の探索をやり直さない
-      let target = surfaceMemo.result;
-      if (surfaceMemo.element !== event.target || surfaceMemo.kind !== kind || surfaceMemo.epoch !== layoutEpoch) {
-        target = _internalDropSurface(event.target, kind) || null;
-        surfaceMemo.element = event.target; surfaceMemo.kind = kind; surfaceMemo.epoch = layoutEpoch; surfaceMemo.result = target;
-      }
-      pendingDefault = { target, event };
+      pendingDefault = { element: event.target, kind, event };
       if (!pendingDefaultFrame && typeof requestAnimationFrame === 'function') {
         pendingDefaultFrame = requestAnimationFrame(() => { pendingDefaultFrame = 0; _applyPendingDefault(); });
       }
@@ -81004,6 +81105,8 @@ const MeldexDnD = (() => {
     }
     if (kind === 'topic') {
       return Array.isArray(payload.sources) && payload.sources.length > 0
+        && (payload.selectionCount == null
+          || (Number.isSafeInteger(payload.selectionCount) && payload.selectionCount >= payload.sources.length))
         && payload.sources.every(source => source && typeof source === 'object'
           && typeof source.topicRef?.sourceId === 'string'
           && source.topicRef.sourceId.trim().length > 0
@@ -81024,6 +81127,16 @@ const MeldexDnD = (() => {
    */
   function resolveTargetRoute(eventOrElement) {
     const element = eventOrElement?.target || eventOrElement;
+    if (eventOrElement?.isTrusted !== true || eventOrElement.type !== 'dragover') return _readTargetRoute(element);
+    // 同じ入力を捕捉・受け口・親要素が判定する。別のイベントや実際のdropでは取り直す。
+    const cached = nativeDragoverRoutes.get(eventOrElement);
+    if (cached?.element === element) return cached.route;
+    const route = _readTargetRoute(element);
+    nativeDragoverRoutes.set(eventOrElement, { element, route });
+    return route;
+  }
+
+  function _readTargetRoute(element) {
     if (!element?.closest) return Object.freeze({ kind: 'unsupported', reason: 'target-missing' });
     const explicit = element.closest('[data-meldex-drop-route]')?.dataset?.meldexDropRoute;
     if (explicit === 'node-link') return Object.freeze({ kind: 'node-link', reason: 'explicit-link-target' });
@@ -81276,7 +81389,11 @@ const MeldexDnD = (() => {
     const mime = KIND_MIME[kind];
     if (!transfer || !mime) return false;
     try {
-      if (Array.from(transfer.types || []).includes(mime)) return true;
+      const advertised = _transferTypes(eventOrTransfer);
+      const types = typeof advertised.includes === 'function' ? advertised : Array.from(advertised);
+      if (types.includes(mime)) return true;
+      if (eventOrTransfer?.isTrusted === true && eventOrTransfer.type === 'dragover'
+          && !types.includes('text/uri-list')) return false;
     } catch {}
     const nonce = _nonceFromTransfer(transfer);
     if (!nonce || consumedOffers.has(nonce)) return false;
@@ -81538,7 +81655,8 @@ const MeldexDnD = (() => {
     const payload = { ...normalized, items: [normalized] };
     dataTransfer.setData('application/x-meldex-node', JSON.stringify(payload));
     dataTransfer.setData('text/plain', path);
-    dataTransfer.effectAllowed = 'copyMove';
+    // 受け口は通常の移動／コピーに加えて、Altでリンクを作成できる。
+    dataTransfer.effectAllowed = 'all';
     beginCrossWindowDrag(dataTransfer, payload, 'node');
     return payload;
   }
@@ -82679,20 +82797,19 @@ const MeldexDnD = (() => {
   let _lastContainerAt = 0;
   const RESUME_CONTAINER_MS = 2500;
 
-  function _isScrollable(el, axis) {
-    if (!(el instanceof Element)) return false;
-    let cs;
-    try { cs = getComputedStyle(el); } catch { return false; }
-    if (axis === 'y') {
-      return (cs.overflowY === 'auto' || cs.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 1;
-    }
-    return (cs.overflowX === 'auto' || cs.overflowX === 'scroll') && el.scrollWidth > el.clientWidth + 1;
+  function _scrollableY(el, style) {
+    return (style.overflowY === 'auto' || style.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 1;
+  }
+
+  function _scrollableX(el, style) {
+    return (style.overflowX === 'auto' || style.overflowX === 'scroll') && el.scrollWidth > el.clientWidth + 1;
   }
 
   function _scrollableFrom(start) {
     let node = start instanceof Element ? start : null;
     while (node && node !== document.body && node !== document.documentElement) {
-      if (_isScrollable(node, 'y') || _isScrollable(node, 'x')) return node;
+      const style = getComputedStyle(node);
+      if (_scrollableY(node, style) || _scrollableX(node, style)) return node;
       node = node.parentElement;
     }
     return null;
@@ -82710,25 +82827,23 @@ const MeldexDnD = (() => {
     return 0;
   }
 
-  function _applyScroll(container, x, y) {
+  function _applyScroll(container, x, y, measuredRect) {
     if (!container?.isConnected) return false;
-    const rect = container.getBoundingClientRect();
+    const rect = measuredRect || container.getBoundingClientRect();
+    const dy = _axisDelta(y, rect.top, rect.bottom);
+    const dx = _axisDelta(x, rect.left, rect.right);
+    if (!dy && !dx) return false;
+    const style = getComputedStyle(container);
     let moved = false;
-    if (_isScrollable(container, 'y')) {
-      const dy = _axisDelta(y, rect.top, rect.bottom);
-      if (dy) {
-        const before = container.scrollTop;
-        container.scrollTop = before + dy;
-        moved = moved || container.scrollTop !== before;
-      }
+    if (dy && _scrollableY(container, style)) {
+      const before = container.scrollTop;
+      container.scrollTop = before + dy;
+      moved = container.scrollTop !== before;
     }
-    if (_isScrollable(container, 'x')) {
-      const dx = _axisDelta(x, rect.left, rect.right);
-      if (dx) {
-        const before = container.scrollLeft;
-        container.scrollLeft = before + dx;
-        moved = moved || container.scrollLeft !== before;
-      }
+    if (dx && _scrollableX(container, style)) {
+      const before = container.scrollLeft;
+      container.scrollLeft = before + dx;
+      moved = moved || container.scrollLeft !== before;
     }
     return moved;
   }
@@ -82745,10 +82860,13 @@ const MeldexDnD = (() => {
   // 直近の対象（ロック）を保持してスクロールを継続する。ロックから大きく離れたら
   // 直下の対象へ切り替える（別のスクロール領域をまたぐドラッグ）
   function _evaluate(s) {
-    const clampedX = Math.max(0, Math.min(window.innerWidth - 1, s.x));
-    const clampedY = Math.max(0, Math.min(window.innerHeight - 1, s.y));
-    let under = null;
-    try { under = document.elementFromPoint(clampedX, clampedY); } catch {}
+    let under = s.eventTarget?.isConnected ? s.eventTarget : null;
+    s.eventTarget = null;
+    if (!under) {
+      const clampedX = Math.max(0, Math.min(window.innerWidth - 1, s.x));
+      const clampedY = Math.max(0, Math.min(window.innerHeight - 1, s.y));
+      try { under = document.elementFromPoint(clampedX, clampedY); } catch {}
+    }
     // 直下の要素が前回と同じ間（300 ms まで）は、祖先のスクロール可否を調べ直さない
     let hovered;
     const memo = s.hoverMemo;
@@ -82757,16 +82875,17 @@ const MeldexDnD = (() => {
       hovered = _scrollableFrom(under);
       s.hoverMemo = { under, hovered, at: Date.now() };
     }
-    let lock = s.container?.isConnected ? s.container : null;
-    if (lock && !_pointInside(lock.getBoundingClientRect(), s.x, s.y, KEEP_LOCK_HALO)) lock = null;
+    const prior = s.container?.isConnected ? s.container : null;
+    const priorRect = prior?.getBoundingClientRect();
+    let lock = prior;
+    if (lock && !_pointInside(priorRect, s.x, s.y, KEEP_LOCK_HALO)) lock = null;
     if (!lock) lock = hovered;
-    else if (hovered && _pointInside(lock.getBoundingClientRect(), s.x, s.y)) lock = hovered; // ロック内では直下優先（入れ子スクロール対応）
+    else if (hovered && _pointInside(priorRect, s.x, s.y)) lock = hovered; // ロック内では直下優先（入れ子スクロール対応）
     s.container = lock || null;
-    if (s.container) {
-      _lastContainer = s.container;
-      _lastContainerAt = Date.now();
-      _applyScroll(s.container, s.x, s.y);
-    }
+    if (!s.container) return false;
+    _lastContainer = s.container;
+    _lastContainerAt = Date.now();
+    return _applyScroll(s.container, s.x, s.y, s.container === prior ? priorRect : null);
   }
 
   // HTML5のドラッグで、前の dragover から rAF が一度も動かず、この時間を過ぎていたら dragover の中でも1ステップ適用する
@@ -82778,7 +82897,11 @@ const MeldexDnD = (() => {
     if (!s) return;
     s.lastStepAt = Date.now();
     s.stepsSinceEvent = (s.stepsSinceEvent || 0) + 1;
-    _evaluate(s);
+    // 静止位置でスクロールしていない間、同じ点と矩形を描画ごとに取得しない。
+    if (s.kind === 'pointer' || s.needsEvaluation || s.scrolling) {
+      s.needsEvaluation = false;
+      s.scrolling = _evaluate(s);
+    }
     // アイドル判定は「適用の後」に行う。rAFが間引かれる環境（非表示ウィンドウ等）でも
     // イベント到着分のスクロールを最低1回は反映してから終了する
     if (s.kind === 'html5' && Date.now() - s.lastEventAt > HTML5_IDLE_MS) {
@@ -82788,11 +82911,12 @@ const MeldexDnD = (() => {
     s.raf = requestAnimationFrame(_step);
   }
 
-  function _ensureSession(kind, x, y) {
+  function _ensureSession(kind, x, y, eventTarget = null) {
     if (_session && _session.kind !== kind) _endSession();
     if (_session) {
       _session.x = x;
       _session.y = y;
+      _session.eventTarget = eventTarget;
       _session.lastEventAt = Date.now();
       // HTML5のドラッグでは、適用は rAF ループ（次のフレーム）に任せ、dragover の中では位置を覚えるだけにする
       // （M-027: dragover のたびに直下の要素・スクロール可否・矩形を調べると、他の処理の書き込みの後で
@@ -82800,17 +82924,24 @@ const MeldexDnD = (() => {
       // 追従を保証するためにイベント到着時にも1ステップ適用する。pointer のセッションは従来どおり毎回適用する。
       const stalled = !_session.stepsSinceEvent && _session.lastEventAt - (_session.lastStepAt || 0) > HTML5_STEP_STALL_MS;
       _session.stepsSinceEvent = 0;
+      _session.needsEvaluation = true;
       if (_session.kind !== 'html5' || stalled) {
         _session.lastStepAt = _session.lastEventAt;
-        _evaluate(_session);
+        _session.needsEvaluation = false;
+        _session.scrolling = _evaluate(_session);
       }
       return;
     }
     const resumed = (_lastContainer?.isConnected && Date.now() - _lastContainerAt <= RESUME_CONTAINER_MS)
       ? _lastContainer
       : null;
-    _session = { kind, x, y, lastEventAt: Date.now(), lastStepAt: Date.now(), container: resumed, raf: 0 };
-    _evaluate(_session);
+    _session = { kind, x, y, eventTarget, lastEventAt: Date.now(), lastStepAt: Date.now(), container: resumed,
+      raf: 0, needsEvaluation: true, scrolling: false };
+    // 初回も、表示中のHTML5ドラッグは次の描画で直下とスクロール範囲を調べる。
+    if (kind !== 'html5' || document.visibilityState === 'hidden') {
+      _session.needsEvaluation = false;
+      _session.scrolling = _evaluate(_session);
+    }
     _session.raf = requestAnimationFrame(_step);
   }
 
@@ -82845,11 +82976,21 @@ const MeldexDnD = (() => {
   // HTML5 DnD の自動追従
   document.addEventListener('dragover', (e) => {
     if (typeof e.clientX !== 'number' || typeof e.clientY !== 'number') return;
-    _ensureSession('html5', e.clientX, e.clientY);
+    const target = e.isTrusted && e.target instanceof Element ? e.target : null;
+    _ensureSession('html5', e.clientX, e.clientY, target);
   }, true);
   const _endHtml5 = () => { if (_session?.kind === 'html5') _endSession(); };
   document.addEventListener('drop', _endHtml5, true);
   document.addEventListener('dragend', _endHtml5, true);
+
+  const invalidateHtml5Position = () => {
+    if (_session?.kind === 'html5') {
+      _session.eventTarget = null;
+      _session.needsEvaluation = true;
+    }
+  };
+  document.addEventListener('scroll', invalidateHtml5Position, { capture: true, passive: true });
+  window.addEventListener?.('resize', invalidateHtml5Position);
 
   window.MeldexDragAutoScroll = {
     // pointer events 自前実装のドラッグから呼ぶ
@@ -100623,6 +100764,7 @@ async function _applyImportedCustomColors(rawColors, mode) {
   let _paletteObserverWaiting = false;
   let _paletteBindRaf = 0;
   let _themeColorSetCommitTimer = 0;
+  let _pendingThemeColorSetStorage = null;
   let _themeColorSetCommitToken = 0;
   let _boardRenderToken = 0;
   let _themeUiApplicationsCss = '';
@@ -101420,6 +101562,7 @@ async function _applyImportedCustomColors(rawColors, mode) {
       global.dispatchEvent(new CustomEvent('meldex-theme-change', { detail: { themeId: getDefaultThemeId(), resolvedThemeId: themeDef.id } }));
     }
     if (changed.has(THEME_COLOR_SET_KEY) || changed.has(THEME_COLOR_SLOT_SETTINGS_KEY) || changed.has(THEME_COLOR_EXTRA_SLOT_SETTINGS_KEY) || changed.has(STANDARD_PALETTE_ADJUST_STORAGE_KEY)) {
+      cancelThemeColorSetCommit();
       const stored = readStoredThemeColorSet() || resolveThemeColorSet(getThemeById(getDefaultThemeId()));
       _activeThemeColorSet = paintThemeColorSet(stored, { bindTargets: true });
       if (typeof global.syncThemeColorSetSwatches === 'function') global.syncThemeColorSetSwatches(document, _activeThemeColorSet);
@@ -102466,6 +102609,7 @@ async function _applyImportedCustomColors(rawColors, mode) {
   }
 
   function applyPaletteTargets(themeDef) {
+    cancelThemeColorSetCommit();
     const themePalette = resolveThemeColorSet(themeDef);
     const storedPalette = readStoredThemeColorSet();
     const palette = paintThemeColorSet(storedPalette || themePalette, { themeDef });
@@ -102502,19 +102646,27 @@ async function _applyImportedCustomColors(rawColors, mode) {
     return next;
   }
 
+  function flushThemeColorSetStorage() {
+    const pending = _pendingThemeColorSetStorage;
+    _pendingThemeColorSetStorage = null;
+    pending?.();
+  }
+
   function scheduleThemeColorSetCommit(colors, options = {}) {
     cancelThemeColorSetCommit();
     const token = ++_themeColorSetCommitToken;
     const scheduledThemeId = getDefaultThemeId();
+    _pendingThemeColorSetStorage = () => {
+      if (getDefaultThemeId() !== scheduledThemeId) return;
+      const before = _captureThemeSettingsStorage([THEME_COLOR_SET_KEY]);
+      try { localStorage.setItem(THEME_COLOR_SET_KEY, JSON.stringify(colors)); } catch {}
+      _pushThemeSettingsHistory('設定: テーマカラーセット変更', before, [THEME_COLOR_SET_KEY], '', options);
+    };
     _themeColorSetCommitTimer = setTimeout(() => {
       if (token !== _themeColorSetCommitToken) return;
       _themeColorSetCommitTimer = 0;
-      if (options.save !== false && getDefaultThemeId() !== scheduledThemeId) return;
-      const before = _captureThemeSettingsStorage([THEME_COLOR_SET_KEY]);
-      if (options.save !== false) {
-        try { localStorage.setItem(THEME_COLOR_SET_KEY, JSON.stringify(colors)); } catch {}
-      }
-      _pushThemeSettingsHistory('設定: テーマカラーセット変更', before, [THEME_COLOR_SET_KEY], '', options);
+      flushThemeColorSetStorage();
+      if (getDefaultThemeId() !== scheduledThemeId) return;
       if (options.bindTargets !== false) bindPaletteTargets(colors);
       if (options.renderBoard !== false) scheduleBoardRender();
       global.dispatchEvent(new CustomEvent('meldex-theme-color-set-change', { detail: { colorSet: colors } }));
@@ -102524,6 +102676,7 @@ async function _applyImportedCustomColors(rawColors, mode) {
   function cancelThemeColorSetCommit() {
     clearTimeout(_themeColorSetCommitTimer);
     _themeColorSetCommitTimer = 0;
+    _pendingThemeColorSetStorage = null;
     _themeColorSetCommitToken += 1;
   }
 
@@ -103871,6 +104024,7 @@ async function _applyImportedCustomColors(rawColors, mode) {
     getThemeAccentPolicy,
     getEffectiveThemeAccent,
     setThemeColorSet,
+    flushThemeColorSetStorage,
     resetThemeColorSet,
     getThemeUiApplications,
     saveThemeUiApplications,
@@ -105138,7 +105292,9 @@ async function _applyImportedCustomColors(rawColors, mode) {
       setTimeout(() => {
         if (!popup.isConnected) return;
         outsideCloseHandler = (ev) => {
-          if (!popup.contains(ev.target) && !anchorEl?.contains?.(ev.target) && !ev.target.closest?.('.gb-palette-popup,.gb-palette')) {
+          // 保存エラーの通知は書式編集を続けたまま閉じられる。
+          if (!popup.contains(ev.target) && !anchorEl?.contains?.(ev.target)
+              && !ev.target.closest?.('.gb-palette-popup,.gb-palette,#meldex-error-support-notice')) {
             _removeFormatPopup(popup);
           }
         };

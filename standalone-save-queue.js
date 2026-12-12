@@ -7,8 +7,8 @@
 
   function track(result, options = {}) {
     if (!result || typeof result.then !== 'function') return result;
-    // 新しいファイルの作成は、断られても未保存の内容が残らない（作られないだけ）。終わるまでは待つが、
-    // 結果で保存の失敗の印を付けも消しもしない（印が残ると次の「新しいシートを作成」「開く」が黙って止まっていた）。
+    // 作成・改名の要求が終わるまでは待つ。拒否の結果は、それぞれの入力欄と操作から再試行する。
+    // 本文やセル値の未保存エラーは別の作成・改名の結果で付けたり消したりしない。
     const affectsError = options.affectsError !== false;
     const promise = Promise.resolve(result)
       .then(value => {
@@ -32,7 +32,9 @@
       // prepareClose が同じ「本体で開く」の再試行を止めてしまう。
       const path = String(args[0] || '').split('?')[0].replace(/^\/api(?=\/)/, '');
       if (name === 'apiPost' && path === '/standalone/open-target') return original.apply(this, args);
-      if (name === 'apiPost' && path === '/outliner/add') return track(original.apply(this, args), { affectsError: false });
+      if (name === 'apiPost' && (path === '/outliner/add' || path === '/outliner/rename')) {
+        return track(original.apply(this, args), { affectsError: false });
+      }
       return track(original.apply(this, args));
     };
     wrapped._meldexSaveQueue = true;

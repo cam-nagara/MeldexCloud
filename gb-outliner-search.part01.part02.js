@@ -228,13 +228,14 @@ if (!((typeof _isTrayAnnotationHost === 'function' && _isTrayAnnotationHost())
     e.preventDefault();
     homeBody.style.outline = '';
     if (overTreeGutter(e)) { if (typeof clearDragIndicators === 'function') clearDragIndicators(); return; }
-    if (!draggedNode && _homeFolderPath) {
+    if ((!draggedNode || outlinerDragHasUnmountedItems) && _homeFolderPath) {
+      const link = !outlinerDragHasUnmountedItems && e.altKey;
       const resolved = typeof MeldexDnD !== 'undefined' ? await MeldexDnD.resolveDropData(e, 'node') : null;
       const items = _outlinerExternalDragItems(e, resolved?.payload).filter(source =>
         source.type !== 'entity' && !source.linked && source.path !== _homeFolderPath
         && !_treeNodeIsAncestor({ _nodeData: source }, { _nodeData: { path: _homeFolderPath } }));
       const target = { path: _homeFolderPath, name: 'ホームフォルダ', position: 'inside' };
-      const completed = e.altKey ? await _linkExternalItemsIntoOutlinerFolder(items, target)
+      const completed = link ? await _linkExternalItemsIntoOutlinerFolder(items, target)
         : await _moveExternalItemsIntoOutlinerFolder(items, target);
       if (resolved && completed > 0) MeldexDnD.completeDrop(resolved);
       else if (resolved) MeldexDnD.failDrop(resolved);

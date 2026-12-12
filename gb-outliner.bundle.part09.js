@@ -1,3 +1,77 @@
+  }
+  await addItemAt(parentPath, type);
+}
+
+// フォルダツリーのラベルをインライン編集
+function startTreeLabelEdit(labelEl, nodeData, onFinish) {
+  const pending = typeof _outlinerPendingRenames !== 'undefined'
+    ? _outlinerPendingRenames.get(_outlinerPendingRenameKey(nodeData?.path)) : null;
+  if (pending) {
+    // 最初の失敗の表示とラベルの復帰の間にF2が来ても、仮の名前を次の変更前の値にしない。
+    pending.retryLabels ||= new WeakSet();
+    if (!pending.retryLabels.has(labelEl)) {
+      pending.retryLabels.add(labelEl);
+      pending.promise.then(() => {
+        if (labelEl.isConnected && !labelEl.querySelector('input')) startTreeLabelEdit(labelEl, nodeData, onFinish);
+      }).catch(error => showStatus('名前の入力を再開できませんでした: ' + (error?.message || error), true));
+    }
+    return;
+  }
+  const old = labelEl.textContent;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.value = old === '無題' ? '' : old;
+  input.placeholder = '名前を入力';
+
+/* === gb-outliner.part03.js === */
+  input.style.cssText = 'width:100%;background:var(--bg);color:var(--fg);border:1px solid var(--accent);border-radius:2px;padding:1px 4px;font-size:13px;outline:none;';
+  labelEl.textContent = '';
+  labelEl.appendChild(input);
+  input.focus();
+  // クリックがrowのclickイベントにバブルしてファイルを開くのを防止
+  input.addEventListener('click', (e) => e.stopPropagation());
+  input.addEventListener('dblclick', (e) => e.stopPropagation());
+
+  let finished = false;
+  const finish = async () => {
+    if (finished) return;
+    finished = true;
+    const nv = input.value.trim() || '無題';
+    labelEl.textContent = nv;
+
+    // ファイル/フォルダの実体をリネーム
+    if (nodeData.path && nv !== old) {
+      const oldPath = nodeData.path;
+      // 通信を待たずに、開いているタブやツールバーの名前も先に変える
+      applyOptimisticRenameLabel(oldPath, nv, nodeData.type || 'page');
+      // 履歴の枠は確定の時点で取る。画面の名前は先に変わるので、保存の往復の前に Ctrl+Z を押すと、
+      // 名前の変更ではなくその前の操作が取り消されていた（2026-11-22 M-014 フォルダツリー網羅テスト。v0.7.529 と同じ型）。
+      const renameReservation = typeof historyReserve === 'function' ? historyReserve(`リネーム: ${old} → ${nv}`, '') : null;
+      let resolvePendingRename;
+      const pendingRename = { promise: new Promise(resolve => { resolvePendingRename = resolve; }) };
+      const pendingKey = _outlinerPendingRenameKey(oldPath);
+      _outlinerPendingRenames.set(pendingKey, pendingRename);
+      let renameOutcome = { ok: false };
+      try {
+        const res = await _outlinerRenameRequest({
+          old_path: oldPath,
+          new_name: nv,
+          type: nodeData.type || 'page',
+          title_only: false
+        });
+        if (!res || !res.new_path) throw new Error('rename failed');
+        const applySuccess = () => _outlinerApplyRenameSuccess(oldPath, res.new_path, nv, res.file_id, nodeData, old, {etag:res.etag,titleOnly:res.title_only});
+        if (renameReservation) renameReservation.capture(applySuccess); else applySuccess();
+        renameOutcome = { ok: true, newPath: _outlinerTreeFormPath(oldPath, res.new_path), newName: nv, fileId: res.file_id };
+        if (typeof handleRelocateResponse === 'function') handleRelocateResponse(res);
+      } catch (e) {
+        renameReservation?.cancel();
+        if (e && e.isTimeout) {
+          await _outlinerHandleTreeRenameTimeout(labelEl, nodeData, old, nv, oldPath);
+          if (nodeData.path && nodeData.path !== oldPath) renameOutcome = {
+            ok: true, newPath: nodeData.path, newName: nodeData.name || nv, fileId: nodeData.file_id,
+          };
+        } else {
           // API失敗時はラベルを元に戻す（無言で戻すとユーザーが失敗に気づけないため理由も表示）
           applyOptimisticRenameLabel(oldPath, old, nodeData.type || 'page');
           labelEl.textContent = old;
@@ -824,77 +898,3 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
     base.forEach(node => treeSelection.add(node));
     _getVisibleTreeNodes(selectionScope).forEach(nodeEl => {
       const row = nodeEl.querySelector('.tree-node-row');
-      if (!row) return;
-      if (!_outlinerRectsOverlap(lassoRect, _outlinerLassoRowRect(row))) return;
-      hitNodes.push(nodeEl);
-      if (selectionMode === 'toggle' && base.has(nodeEl)) treeSelection.remove(nodeEl);
-      else treeSelection.add(nodeEl);
-    });
-    treeSelection.lastClicked = hitNodes[hitNodes.length - 1] || [...treeSelection.items].pop() || treeSelection.lastClicked;
-    if (treeSelection.items.size > 1) showStatus(treeSelection.items.size + ' 件選択中');
-    // 仮想化コンテナ（フォルダツリー改修Phase3）: 現在マウントされていない行も、
-    // 矩形の論理Y範囲から該当する表示モデルの行を求めて選択状態に反映する（§2.5）。
-    if (window.GBOutlinerVirtualRender?.applyLassoSelection) {
-      const basePaths = new Set([...base].map(node => node?._nodeData?.path).filter(Boolean));
-      window.GBOutlinerVirtualRender.applyLassoSelection({
-        lassoRect, scope: selectionScope, mode: selectionMode, basePaths,
-      });
-    }
-  };
-
-  const beginLasso = (event) => {
-    if (active) return;
-    active = true;
-    if (!pointerCaptured && pointerId != null && scroller.setPointerCapture) {
-      try {
-        scroller.setPointerCapture(pointerId);
-        pointerCaptured = true;
-      } catch {}
-    }
-    box = document.createElement('div');
-    box.className = 'outliner-lasso-box';
-    _savedScrollerPosition = scroller.style.position;
-    scroller.style.position = 'relative';
-    scroller.appendChild(box);
-    if (selectionMode === 'replace') treeSelection.clear();
-    updateSelection(_outlinerLassoRectForEvent(event));
-  };
-
-  const endLasso = event => {
-    if ((!tracking && !active) || event.pointerId !== pointerId) return;
-    const wasActive = active;
-    active = false;
-    tracking = false;
-    removeDocumentPointerEndHandlers();
-    box?.remove();
-    box = null;
-    if (pointerCaptured && pointerId != null && scroller.releasePointerCapture) {
-      try { scroller.releasePointerCapture(pointerId); } catch {}
-    }
-    pointerId = null;
-    pointerCaptured = false;
-    // pointerdown で設定した inline position を元に戻す
-    if (_savedScrollerPosition !== null) {
-      scroller.style.position = _savedScrollerPosition;
-      _savedScrollerPosition = null;
-    }
-    // 矩形選択は空白からしか開始しない（§2.5）ため、項目行クリックとの競合は起こらず、
-    // 行クリック抑止のための暫定フラグ（フォルダツリー改修Phase 2で撤去済み）は不要になった。
-    if (!wasActive && selectionMode === 'replace') treeSelection.clear();
-  };
-
-  function addDocumentPointerEndHandlers() {
-    document.addEventListener('pointermove', moveLasso, true);
-    document.addEventListener('pointerup', endLasso, true);
-    document.addEventListener('pointercancel', endLasso, true);
-  }
-
-  function removeDocumentPointerEndHandlers() {
-    document.removeEventListener('pointermove', moveLasso, true);
-    document.removeEventListener('pointerup', endLasso, true);
-    document.removeEventListener('pointercancel', endLasso, true);
-  }
-
-  scroller.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
-    if (e.pointerType && e.pointerType !== 'mouse') return;

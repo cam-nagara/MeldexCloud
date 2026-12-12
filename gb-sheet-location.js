@@ -188,7 +188,7 @@ const MeldexSheetLocation = (() => {
       sync(); fillFeatures();
     };
     dialog.body.append(button('マップを選択', () => MeldexLinkModal.show(null, async chosen => {
-      if (chosen.type !== 'file' || !chosen.path?.toLowerCase().endsWith('.mel-map')) { message.textContent = 'マップファイルを選んでください'; return; }
+      if (chosen.type !== 'file' || !/\.(?:mmap|mel-map)$/i.test(chosen.path || '')) { message.textContent = 'マップファイルを選んでください'; return; }
       try { await chooseMap(chosen.path); } catch (error) { if (active) message.textContent = error.message; }
     })), button('マップの参照を解除', () => { request++; link = null; mapId = featureId = null; mapDoc = null; mapPath.value = ''; fillFeatures(); }));
     feature.onchange = () => {

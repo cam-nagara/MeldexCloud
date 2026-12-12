@@ -1391,11 +1391,14 @@
       const node = context.boardState?.nodes?.find(
         item => String(item.id) === String(boardCard.dataset.cardId),
       );
-      if (!node) return [];
+      if (!node) return { sources: [], selectionCount: 0 };
       const selected = context.boardState?.selected;
-      const nodes = selected instanceof Set && selected.has(node.id) && selected.size > 1
-        ? (context.boardState.nodes || []).filter(item => selected.has(item.id)) : [node];
-      return nodes.map(item => boardSource(item, context.boardState, context.path)).filter(Boolean);
+      const group = selected instanceof Set && selected.has(node.id) && selected.size > 1;
+      const nodes = group ? (context.boardState.nodes || []).filter(item => selected.has(item.id)) : [node];
+      return {
+        sources: nodes.map(item => boardSource(item, context.boardState, context.path)).filter(Boolean),
+        selectionCount: group ? selected.size : 1,
+      };
     }
     const row = element?.closest?.('[data-entity-name]');
     if (row) {
@@ -1404,13 +1407,16 @@
       const selected = paneState?._selectedEntities;
       const names = selected instanceof Set && selected.has(entityName) && selected.size > 1
         ? [...selected] : [entityName];
-      return names.map(name => sheetSource(
-        paneState?.dbPath || global.state?.currentDbPath, name,
-        paneState?.pivotData?.entities?.[name], paneState?.currentViewId,
-      )).filter(Boolean);
+      return {
+        sources: names.map(name => sheetSource(
+          paneState?.dbPath || global.state?.currentDbPath, name,
+          paneState?.pivotData?.entities?.[name], paneState?.currentViewId,
+        )).filter(Boolean),
+        selectionCount: names.length,
+      };
     }
     const source = sourceFromElement(element);
-    return source ? [source] : [];
+    return { sources: source ? [source] : [], selectionCount: source ? 1 : 0 };
   }
 
   async function targetFromDrop(element) {
@@ -1450,16 +1456,20 @@
     return global.MeldexDnD || (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null);
   }
 
+  function topicDropMoves(event) {
+    return event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
+  }
+
   function installDragAndDrop() {
     document.addEventListener('dragstart', event => {
-      const sources = sourcesFromElement(event.target);
+      const { sources, selectionCount } = sourcesFromElement(event.target);
       if (!sources.length || !event.dataTransfer) return;
-      const payload = { sources: sources.map(transferSource) };
+      const payload = { sources: sources.map(transferSource), selectionCount };
       const nonce = dndApi()?.beginCrossWindowDrag?.(
         event.dataTransfer, payload, 'topic',
       );
       if (!nonce) return;
-      event.dataTransfer.effectAllowed = 'copyMove';
+      event.dataTransfer.effectAllowed = 'all';
     }, true);
     document.addEventListener('dragover', event => {
       if (!dndApi()?.hasDropKind?.(event, 'topic')) return;
@@ -1467,8 +1477,9 @@
       if (route?.kind !== 'topic-placement') return;
       event.preventDefault();
       // ドロップ前に実行する操作を出す（M-024 段階2）。Shift で「配置を移動」に切り替わる
-      const operation = event.shiftKey ? 'topic-move' : 'topic-link';
-      if (event.dataTransfer) event.dataTransfer.dropEffect = event.shiftKey ? 'move' : 'link';
+      const move = topicDropMoves(event);
+      const operation = move ? 'topic-move' : 'topic-link';
+      if (event.dataTransfer) event.dataTransfer.dropEffect = move ? 'move' : 'link';
       dndApi().showDropHint?.(event, { operation });
     }, true);
     document.addEventListener('drop', async event => {
@@ -1476,14 +1487,19 @@
       const route = dndApi()?.resolveTargetRoute?.(event);
       // note編集領域・linkセル・panel chromeは既存node receiverへ渡す。
       if (route?.kind !== 'topic-placement') return;
-      const resolved = await dndApi().resolveDropData(event, 'topic');
-      if (!resolved) return;
+      // MIMEと受け口が確定した時点で確保する。同じ入力を待機中に汎用ファイル移動へ流さない。
       event.preventDefault();
       event.stopImmediatePropagation();
+      let resolved = null;
       try {
+        resolved = await dndApi().resolveDropData(event, 'topic');
+        if (!resolved) throw new Error('ドラッグしたトピックを読み取れません');
         const offered = Array.isArray(resolved.payload?.sources) ? resolved.payload.sources : [];
-        if (offered.length !== 1) {
-          throw new Error(`複数選択${offered.length}件の配置は安全な一括保存を利用できないため変更しませんでした`);
+        // A legacy item without a placement can be selected with a migrated item.
+        // Its absence from the transferable sources must never become a single-item drop.
+        const selectionCount = resolved.payload?.selectionCount ?? offered.length;
+        if (offered.length !== 1 || selectionCount !== 1) {
+          throw new Error(`複数選択${selectionCount}件の配置は安全な一括保存を利用できないため変更しませんでした`);
         }
         const source = await resolveTransferredSource(offered[0]);
         const target = await targetFromDrop(event.target);
@@ -1494,12 +1510,12 @@
         delete target._dropCanvas;
         // 通常のドロップは同じトピックを別の場所にも配置し、Shift の時だけ元の配置を移動する（M-024 段階2）。
         // Alt・Ctrl/Cmd は従来どおり「同じトピックを配置」（R-014 互換）。
-        const operation = event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey ? 'move' : 'link-duplicate';
+        const operation = topicDropMoves(event) ? 'move' : 'link-duplicate';
         const result = await execute(source, operation, target);
         if (!result?.ok) throw new Error(result?.message || '配置を保存できませんでした');
         dndApi().completeDrop(resolved);
       } catch (error) {
-        dndApi().failDrop(resolved);
+        if (resolved) dndApi().failDrop(resolved);
         global.showStatus?.(`トピックの配置を変更できませんでした: ${error?.message || error}`, true);
       }
     }, true);

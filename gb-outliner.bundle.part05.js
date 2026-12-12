@@ -1,3 +1,77 @@
+function _outlinerPagedLoadedBottom(record) {
+  const vr = window.GBOutlinerVirtualRender;
+  if (vr?.isVirtualContainer?.(record.childrenDiv)) {
+    const bottom = vr.bottomOfItem?.(record.childrenDiv, record.lastPath);
+    if (bottom != null) return bottom;
+  }
+  return record.childrenDiv.getBoundingClientRect().bottom;
+}
+
+// 見えている範囲に対して、次に取るもの。null = 取るものは無い。
+//   { kind: 'jump', at }      読み込み済みの範囲から遠い: 飛んだ先を直接取って、範囲を入れ替える
+//   { kind: 'append' }        末尾へ近い: 続きを継ぎ足す
+//   { kind: 'prepend' }       先頭へ近い（前に読み込んでいない行がある）: 前を継ぎ足す
+function _outlinerPagedNextStep(record) {
+  const vr = window.GBOutlinerVirtualRender;
+  const virtual = !!vr?.isVirtualContainer?.(record.childrenDiv);
+  const tail = _outlinerPagedTailRows(record);
+  const metrics = virtual ? vr.windowMetrics?.(record.childrenDiv) : null;
+  if (!metrics) {
+    // 仮想の一覧でない時（絞り込みで件数が少ない等）は、従来どおり末尾へ近づいたら続きを足すだけ
+    if (!tail) return null;
+    const scroller = document.getElementById('tree-scroll-container');
+    if (!scroller || virtual) return null;
+    return _outlinerPagedLoadedBottom(record) - scroller.getBoundingClientRect().bottom > OUTLINER_PAGED_CHILDREN_AHEAD_PX
+      ? null : { kind: 'append' };
+  }
+  const row = metrics.rowHeight || 22;
+  if (metrics.viewBottom < 0 || metrics.viewTop > metrics.height) return null; // 一覧が画面に掛かっていない
+  const viewTop = Math.max(0, metrics.viewTop), viewBottom = Math.min(metrics.height, metrics.viewBottom);
+  const jumpPx = OUTLINER_PAGED_CHILDREN_JUMP_ROWS * row;
+  const jumpTo = () => {
+    // 入れ替えた後は、読み込んでいない行はすべて同じ高さで並ぶ。見えている範囲の少し上から1ページ取る。
+    const index = Math.floor(viewTop / row) - Math.floor(OUTLINER_PAGED_CHILDREN_PAGE / 4);
+    return { kind: 'jump', at: Math.max(0, Math.min(Math.max(0, record.total - OUTLINER_PAGED_CHILDREN_PAGE), index)) };
+  };
+  if (tail && viewTop - metrics.loadedBottom > jumpPx) return jumpTo();
+  if (record.start > 0 && metrics.loadedTop - viewBottom > jumpPx) return jumpTo();
+  if (tail && metrics.loadedBottom - viewBottom <= OUTLINER_PAGED_CHILDREN_AHEAD_PX) return { kind: 'append' };
+  if (record.start > 0 && viewTop - metrics.loadedTop <= OUTLINER_PAGED_CHILDREN_AHEAD_PX) return { kind: 'prepend' };
+  return null;
+}
+
+function _outlinerCheckPagedFolders() {
+  const scroller = document.getElementById('tree-scroll-container');
+  if (!scroller) return;
+  _outlinerPagedFolders.forEach(record => {
+    if (!record.childrenDiv.isConnected || record.childrenDiv._outlinerPagedRecord !== record || record.atEnd) {
+      if (!record.childrenDiv.isConnected || record.atEnd) _outlinerPagedFolders.delete(record);
+      return;
+    }
+    if (record.loading || (record.failedAt && Date.now() - record.failedAt < 2000)) return;
+    if (record.childrenDiv.closest('.collapsed')) return;
+    const step = _outlinerPagedNextStep(record);
+    if (step) void _outlinerLoadChildrenStep(record, step);
+  });
+}
+
+async function _outlinerLoadChildrenStep(record, step) {
+  record.loading = true;
+  try {
+    const isCurrent = () => record.childrenDiv.isConnected && record.childrenDiv._outlinerPagedRecord === record;
+    const vr = window.GBOutlinerVirtualRender;
+    const page = OUTLINER_PAGED_CHILDREN_PAGE;
+    let at, limit;
+    if (step.kind === 'jump') { at = step.at; limit = page; }
+    else if (step.kind === 'prepend') { at = Math.max(0, record.start - page); limit = record.start - at; }
+    else { at = record.start + record.fetched; limit = page; }
+    const result = await _outlinerFetchChildrenPage(record.base + '&limit=' + limit + '&at=' + at, isCurrent);
+    if (!result || !isCurrent()) return;
+    const received = Array.isArray(result.items) ? result.items.length : 0;
+    const startAt = Number.isFinite(Number(result.start)) ? Number(result.start) : at;
+    const items = _outlinerPreparePagedChildren(record, result.items);
+    const virtual = !!vr?.isVirtualContainer?.(record.childrenDiv);
+    // 一覧が変わっていたら（他の操作で項目が増減した）、継ぎ足す位置がずれるので、受け取ったページで範囲を入れ替える
     const signature = String(result.signature || '');
     const changed = !!signature && !!record.signature && signature !== record.signature;
     record.signature = signature || record.signature;
@@ -824,77 +898,3 @@ async function _deleteOutlinerTargetsInChunks(targets, options = {}) {
         continue;
       }
       // 参照の確認は塊ごとに取る（確認の控えは、その塊の項目にだけ有効）
-      const confirmation = await MeldexDeleteImpactWarning.authorizeReversibleDelete(chunk.map(item => ({
-        path: item.path, kind: item.type === 'folder' || item.kind === 'folder' ? 'folder' : 'file',
-        ...(item.assetId ? { assetId: item.assetId } : {}),
-      })));
-      if (!confirmation) {
-        // 確認できなかった塊と、その後の塊は削除しない（すでに削除した塊は成功のまま扱う）
-        stopped = '参照の確認に失敗したため削除を中止しました';
-        chunk.forEach(item => { try { options.onFailure?.(item, stopped); } catch {} results.push({ status: 'rejected', reason: stopped }); });
-        continue;
-      }
-      if (typeof purgeAppPathReferences === 'function') purgeAppPathReferences(chunk.map(item => item.path));
-      const chunkResults = await _deleteOutlinerTargetsSequentially(chunk, { ...options, confirmation });
-      results.push(...chunkResults);
-      progress?.updateOperation?.(results.length, null, token);
-    }
-  } finally {
-    const failed = results.filter(result => result.status !== 'fulfilled').length + Math.max(0, targets.length - results.length);
-    progress?.finishOperation?.(token, {
-      failed,
-      label: failed ? '削除' : `${targets.length}件を削除しました`,
-      summary: failed ? `${targets.length - failed}件を削除・${failed}件は削除できませんでした（元の場所に残っています）` : '',
-    });
-  }
-  return results;
-}
-
-async function deleteOutlinerItemsWithHistory(items, options = {}) {
-  const requestedTargets = (Array.isArray(items) ? items : []).filter(item => item && item.path);
-  if (requestedTargets.some(item => item.linked)) {
-    if (typeof showStatus === 'function') showStatus('リンク表示中の項目は実ファイルとして削除できません。表示中のフォルダからリンク解除してください', true);
-    return { targets: [], requestedTargets, succeeded: [], skipped: requestedTargets, failed: [], failedCount: 0, deletedCount: 0, deletedPaths: [], trashNames: [], trashRefs: [] };
-  }
-  const targets = _prepareOutlinerDeleteTargets(requestedTargets);
-  if (!targets.length) {
-    return { targets: [], requestedTargets, succeeded: [], skipped: [], failedCount: 0, deletedCount: 0, deletedPaths: [], trashNames: [] };
-  }
-
-  const targetPaths = targets.map(item => item.path).filter(Boolean);
-  // 履歴の枠は操作の時点で取る（画面からは先に消えるので、保存の完了を待たずに Ctrl+Z を押すと、
-  // 削除ではなくその前の操作が取り消されていた: 2026-11-22 M-014 フォルダツリー網羅テスト。v0.7.529 のシートと同じ型）。
-  // 枠は取り消し・やり直しの側で中身が入るまで待たれる。削除できなかった時は枠を外す。
-  const historyReservation = typeof historyReserve === 'function'
-    ? historyReserve(options.label || (targets.length + ' 件を削除'), options.scope || '', options.detail || targetPaths.join(', '))
-    : null;
-  try {
-  _markOutlinerDeletePending(targetPaths, { preserveReferences: true });
-  if (typeof options.onOptimisticDelete === 'function') {
-    try { options.onOptimisticDelete(targets); } catch {}
-  }
-
-  // 件数が多い時は、参照の確認と削除を塊ごとに行う（呼び出し元が確認済みの控えを渡した時は、従来どおり1回で送る）
-  const deleteInChunks = typeof _outlinerDeleteNeedsChunks === 'function' && _outlinerDeleteNeedsChunks(targets, options);
-  const confirmation = deleteInChunks ? { confirmed: true, operation: 'trash', chunked: true } : options.confirmation || (typeof MeldexDeleteImpactWarning !== 'undefined'
-    ? await MeldexDeleteImpactWarning.authorizeReversibleDelete(targets.map(item => ({
-      path: item.path, kind: item.type === 'folder' || item.kind === 'folder' ? 'folder' : 'file',
-      ...(item.assetId ? { assetId: item.assetId } : {}),
-    }))) : { confirmed: true, operation: 'trash' });
-  if (!confirmation) {
-    _clearOutlinerDeletePending(targetPaths);
-    const failed = targets.map(item => ({ ...item, error: '参照の確認に失敗したため削除を中止しました' }));
-    await _runOutlinerDeleteHistoryRefresh(options.refresh, 'failure', { failed, failedPaths: targetPaths });
-    historyReservation?.cancel();
-    return { targets, requestedTargets, succeeded: [], skipped: [], failed, failedCount: targets.length, deletedCount: 0, deletedPaths: [], trashNames: [], trashRefs: [] };
-  }
-  // 確認が済むまでは、未保存のエディタやタブの参照を保つ（塊ごとに削除する時は、塊の確認が済んでから外す）。
-  if (!deleteInChunks && typeof purgeAppPathReferences === 'function') purgeAppPathReferences(targetPaths);
-
-  const results = await (deleteInChunks ? _deleteOutlinerTargetsInChunks : _deleteOutlinerTargetsSequentially)(targets, {
-    ...(deleteInChunks ? {} : { confirmation }),
-    onSuccess: (item, response) => {
-      if (typeof options.onItemDeleted === 'function') options.onItemDeleted(item, response);
-    },
-    onFailure: (item, reason) => {
-      if (typeof options.onItemDeleteFailed === 'function') options.onItemDeleteFailed(item, reason);

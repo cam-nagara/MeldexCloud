@@ -936,7 +936,7 @@
         else if (prop === 'textStrokeColor' && map.textStrokeColor) _setThemeStyle(map.textStrokeColor, value || '');
         else if (prop === 'textStrokeWidth' && map.textStrokeWidth) _setThemeStyle(map.textStrokeWidth, value == null ? '' : value + 'px');
         else if (prop === 'leftAccent' && map.leftAccent) _setThemeStyle(map.leftAccent, value ? STYLE_LEFT_ACCENT_WIDTH : '0px');
-        else if (prop === 'underline' && map.underline) _setThemeStyle(map.underline, value ? STYLE_UNDERLINE_WIDTH : '');
+        else if (prop === 'underline' && map.underline) _setThemeStyle(map.underline, value ? STYLE_UNDERLINE_WIDTH : '0px');
         else if (prop === 'accentColor' && map.accentColor) _setThemeStyle(map.accentColor, value || '');
         else if (prop === 'borderColor' && map.borderColor) _setThemeStyle(map.borderColor, value || '');
         else if (prop === 'borderWidth' && map.borderWidth) _setThemeStyle(map.borderWidth, value == null ? '' : value + 'px');

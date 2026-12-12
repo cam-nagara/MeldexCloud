@@ -24,7 +24,7 @@
       || loc.map_id != null && (typeof loc.map_id !== 'string' || !loc.map_id)
       || loc.feature_id != null && (typeof loc.feature_id !== 'string' || !loc.feature_id)) throw new Error('場所の座標または地図の指定が不正です');
     if (loc.map_id) {
-      if (!safePath(link?.path) || !link.path.toLowerCase().endsWith('.mel-map')) throw new Error('場所の参照先マップが必要です');
+      if (!safePath(link?.path) || !/\.(?:mmap|mel-map)$/i.test(link.path)) throw new Error('場所の参照先マップが必要です');
     } else if (!world || loc.feature_id || link?.path) throw new Error('創作座標には参照先マップを指定してください');
     return loc;
   }

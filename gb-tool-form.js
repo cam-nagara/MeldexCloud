@@ -84,11 +84,20 @@ class FormAppComponent extends ToolComponent {
         if (typeof loadOutliner === 'function') loadOutliner();
       }));
       if (!tab?.state?.pendingCreate) this.el.appendChild(this._button('既存のフォームを開く', async () => {
-        const selected = await apiPost('/open-file-dialog', {
-          title: 'フォームファイルを開く',
-          filetypes: [['Meldexフォーム', '*.mel-form'], ['すべてのファイル', '*.*']],
-        }, { silentError: true });
-        const path = selected?.path || '';
+        let path;
+        if (window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) {
+          const picker = window.GBFolderPicker;
+          const selected = await picker.pickFolder({
+            title: 'フォームファイルを開く', selectFiles: true, selectFolders: false, fileTypes: ['form-app'],
+          });
+          path = selected?.path || '';
+        } else {
+          const selected = await apiPost('/open-file-dialog', {
+            title: 'フォームファイルを開く',
+            filetypes: [['Meldexフォーム', '*.mfrm'], ['Meldexフォーム（旧形式）', '*.mel-form'], ['すべてのファイル', '*.*']],
+          }, { silentError: true });
+          path = selected?.path || '';
+        }
         if (!path) return;
         const label = String(path).split(/[\\/]/).pop() || 'フォーム';
         const opened = await openFormApp(path, label, { paneId: this.paneId, skipNavPush: true });

@@ -2102,7 +2102,7 @@ function _outlinerAppendOpenSubmenu(menu, nodeData, nodeEl, activate) {
       _outlinerAppendMenuItem(openPanel, {
         label: 'ボードで開く', icon: 'presentation', action: () => {
           closeTreeContextMenu();
-          openImageInCanvas(nodeData);
+          return openImageInCanvas(nodeData, { directory: _outlinerParentPath(nodeData.archive_path || nodeData.path) });
         },
       });
     }

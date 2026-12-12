@@ -976,8 +976,9 @@
       el.addEventListener('dragstart', event => {
         if (event.target?.closest?.('.gb-tab-more')) { event.preventDefault(); return; }
         event.dataTransfer.setData(TAB_MIME, JSON.stringify({ id: tab.id }));
-        if (typeof MeldexDnD !== 'undefined') MeldexDnD.writeNodePayload?.(event.dataTransfer, { name: entry.label, label: entry.label, path: entry.path, type: entry.type }, 'subpanel');
-        event.dataTransfer.effectAllowed = 'copyMove';
+        const filePayload = typeof MeldexDnD !== 'undefined'
+          && MeldexDnD.writeNodePayload?.(event.dataTransfer, { name: entry.label, label: entry.label, path: entry.path, type: entry.type }, 'subpanel');
+        if (!filePayload) event.dataTransfer.effectAllowed = 'move';
         if (typeof setLowOpacityDragImage === 'function') setLowOpacityDragImage(event, el, 0.35);
         el.classList.add('dragging');
       });

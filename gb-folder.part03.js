@@ -190,26 +190,25 @@ function _installFolderGridInteractions(container) {
   }, true);
 
   function folderDropTarget(event) {
-    if (event.defaultPrevented || event.target.closest?.('input, textarea, [contenteditable]')) return null;
-    const card = event.target.closest?.('.fv-item');
+    if (!_folderPath || event.defaultPrevented || typeof MeldexDnD === 'undefined'
+        || !MeldexDnD.hasDropKind(event, 'node')) return false;
+    if (MeldexDnD.resolveTargetRoute(event).kind !== 'topic-placement') return false;
+    if (event.target.closest?.('input, textarea, [contenteditable]')) return false;
+    const cardType = event.target.closest?.('.fv-item')?.dataset.itemType;
     // フォルダやシートのカード内へのドロップは、カード側が扱う。
-    if (card && ['folder', 'database'].includes(card.dataset.itemType)) return null;
-    if (typeof MeldexDnD === 'undefined' || MeldexDnD.resolveTargetRoute(event).kind !== 'topic-placement') return null;
-    const target = _folderCurrentContextItem();
-    const nodeDrag = Array.from(event.dataTransfer?.types || []).includes('application/x-meldex-node') || MeldexDnD.hasDropKind(event, 'node');
-    return nodeDrag && target?.path ? target : null;
+    return cardType !== 'folder' && cardType !== 'database';
   }
   container.addEventListener('dragover', event => {
-    const target = folderDropTarget(event);
-    if (!target) return;
+    if (!folderDropTarget(event)) return;
+    const target = { path: _folderPath, type: 'folder' };
     event.preventDefault();
     event.stopPropagation();
     // 今のフォルダへのドロップ。Alt はリンクファイルの作成、実行できない時は理由を出す（M-024 段階2）
     _folderShowDropDecision(event, container, _folderDropDecision(event, target));
   });
   container.addEventListener('drop', async event => {
-    const target = folderDropTarget(event);
-    if (!target) return;
+    if (!folderDropTarget(event)) return;
+    const target = _folderCurrentContextItem();
     event.preventDefault();
     event.stopPropagation();
     MeldexDnD.hideDropIndicator();

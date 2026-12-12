@@ -989,6 +989,7 @@ async function settingsThemeCreate(options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
   const name = await cfPrompt('カスタムテーマ名', opts.defaultName || 'カスタムテーマ');
   if (name === null) return false;
+  MeldexThemeManager.flushThemeColorSetStorage();
   const theme = _settingsThemeRun('カスタムテーマを作成できませんでした', () =>
     _settingsThemeManagementHistory('設定: カスタムテーマ追加', () => {
       const created = MeldexThemeManager.createCustomThemeFromCurrent(name);
@@ -1063,10 +1064,25 @@ async function settingsThemeSave(options = {}) {
     showStatus('組み込みテーマはデフォルトとして保存できません。新規カスタムテーマを作成してください', true);
     return false;
   }
-  const saved = _settingsThemeRun('デフォルトとして保存できませんでした', () => MeldexThemeManager.updateCustomThemeFromCurrent(id));
+  MeldexThemeManager.flushThemeColorSetStorage();
+  const saved = _settingsThemeRun('デフォルトとして保存できませんでした', () =>
+    _settingsThemeManagementHistory('設定: テーマをデフォルトとして保存', () => {
+      const before = captureLocalStorageSettings(MeldexThemeManager.THEME_SETTINGS_KEYS);
+      try {
+        const updated = MeldexThemeManager.updateCustomThemeFromCurrent(id);
+        if (updated && localStorage.getItem(MeldexThemeManager.THEME_COLOR_SET_KEY) !== null) {
+          localStorage.removeItem(MeldexThemeManager.THEME_COLOR_SET_KEY);
+        }
+        return updated;
+      } catch (error) {
+        // 保存途中で容量や権限の制限に当たっても、作業中の配色を残す。
+        const keys = before.keys.filter(key => localStorage.getItem(key) !== before.storage[key]);
+        if (keys.length) restoreLocalStorageSettings({ keys, storage: before.storage });
+        throw error;
+      }
+    }));
   if (saved === undefined) return false;
   if (!saved) { showStatus('デフォルトとして保存できませんでした', true); return false; }
-  try { localStorage.removeItem(MeldexThemeManager.THEME_COLOR_SET_KEY); } catch {}
   if (!opts.deferPersistence && !await _persistSettingsThemeImmediately()) return false;
   if (typeof _settingsThemeSetDirty === 'function') _settingsThemeSetDirty(false);
   if (!opts.skipRefresh) _refreshSettingsThemePanel(saved.id);

@@ -905,8 +905,8 @@
   }
 
   function setBoardNodesDragData(transfer, nodes) {
-    const payload = { nodes: (Array.isArray(nodes) ? nodes : []).slice(0, MAX_ITEMS) };
-    if (!transfer || !payload.nodes.length) return null;
+    if (!transfer || !Array.isArray(nodes) || !nodes.length || nodes.length > MAX_ITEMS) return null;
+    const payload = { nodes: nodes.slice() };
     transfer.setData(BOARD_MIME, JSON.stringify(payload));
     if (!dataTransferText(transfer, 'text/plain')) transfer.setData('text/plain', boardCopyPlainText(payload.nodes));
     dndApi()?.beginCrossWindowDrag?.(transfer, payload, 'board-nodes');

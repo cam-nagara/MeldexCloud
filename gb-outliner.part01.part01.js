@@ -842,6 +842,7 @@ function renderOutlinerMultiRoot(roots) {
 
 let draggedNode = null;
 let draggedNodes = null; // 複数選択D&D用
+let outlinerDragHasUnmountedItems = false;
 let _treeClickScrollLock = 0; // ツリークリック中のスクロール復元抑止（参照カウント）
 // 旧・行クリック抑止のための暫定フラグはフォルダツリー改修Phase 2
 // （矩形選択が.tree-node-row内から開始されなくなった）で撤去済み。
@@ -965,10 +966,12 @@ const treeSelection = {
   // DOM参照が切れてもrangeTo()が復元できるよう、代入のたびに併記保持する
   // （下のlastClickedゲッター/セッター経由で、既存の全代入箇所を変更せず自動追従する）。
   _lastClickedPath: null,
+  _lastClickedScope: null,
   get lastClicked() { return this._lastClicked; },
   set lastClicked(nodeEl) {
     this._lastClicked = nodeEl;
     this._lastClickedPath = (nodeEl && nodeEl._nodeData && nodeEl._nodeData.path) || null;
+    this._lastClickedScope = nodeEl ? _getTreeSelectionScope(nodeEl) : null;
   },
   clear() {
     this.items.forEach(n => n.querySelector('.tree-node-row')?.classList.remove('selected'));
@@ -988,7 +991,7 @@ const treeSelection = {
   // Shiftクリック: 同じツリー内の可視ノードだけを対象に範囲選択
   rangeTo(nodeEl) {
     const scopeSelector = _getTreeSelectionScope(nodeEl);
-    if (!this.lastClicked || _getTreeSelectionScope(this.lastClicked) !== scopeSelector) {
+    if (!this.lastClicked || this._lastClickedScope !== scopeSelector) {
       this.clear();
       this.add(nodeEl);
       return;
@@ -1110,7 +1113,8 @@ const _outlinerInternalSourcesMemo = { nodes: null, node: null, sources: null };
 function _outlinerExternalDragItemsForOver(event) {
   let raw = '';
   try { raw = event?.dataTransfer?.getData?.('application/x-meldex-node') || ''; } catch { raw = ''; }
-  const payload = raw ? null : (window._gbFolderViewDragPayload || null);
+  const payload = raw ? null : (outlinerDragHasUnmountedItems
+    ? window._gbOutlinerDragPayload : window._gbFolderViewDragPayload || null);
   const memo = _outlinerOverItemsMemo;
   if (memo.items && memo.raw === raw && memo.payload === payload) return memo.items;
   let parsed = null;
@@ -1456,17 +1460,51 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
   }
 }
 
-function _treeDragPayload(primaryItem, actualNodes) {
-  const sourceItems = Array.isArray(actualNodes)
+function _treeDragItemsWithUnmountedSelection(selectedNodes, originPath) {
+  const virtual = window.GBOutlinerVirtualRender;
+  const containers = virtual?.activeContainers() || [];
+  const affected = containers.filter(container => {
+    const state = container._virtualState;
+    return container.isConnected && state?.selectedIds.values().some(path => !state.mountedById.has(path));
+  });
+  if (!affected.length) return null;
+
+  const virtualNodes = new Set();
+  const ordered = [];
+  for (const container of affected) {
+    const state = container._virtualState;
+    state.flat.forEach(({ data }, index) => {
+      if (!data?.path || !state.selectedIds.has(data.path)) return;
+      const node = state.mountedById.get(data.path);
+      if (node) virtualNodes.add(node);
+      ordered.push({ anchor: container, index, data });
+    });
+  }
+  for (const node of selectedNodes) {
+    if (!virtualNodes.has(node) && node._nodeData?.path) {
+      ordered.push({ anchor: node, index: -1, data: node._nodeData });
+    }
+  }
+  ordered.sort((a, b) => {
+    if (a.anchor === b.anchor) return a.index - b.index;
+    const position = a.anchor.compareDocumentPosition(b.anchor);
+    if (position & Node.DOCUMENT_POSITION_DISCONNECTED) return 0;
+    return position & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+  });
+  return _treeWithoutSelectedDescendants(ordered.map(row => row.data), row => row.path, originPath);
+}
+
+function _treeDragPayload(primaryItem, actualNodes, completeItems = null) {
+  const sourceItems = completeItems || (Array.isArray(actualNodes)
     ? actualNodes.map(node => node?._nodeData).filter(Boolean)
-    : treeSelection.getNodeData();
+    : treeSelection.getNodeData());
   const items = sourceItems
     .filter(item => item && item.path && !item._isRoot)
     .map(item => ({ name: item.name || '', path: item.path || '', type: item.type || '',
-      provider_id: item.provider_id || '', sourceSurface: 'folder-tree' }));
+      provider_id: item.provider_id || '', linked: !!item.linked, sourceSurface: 'folder-tree' }));
   const fallback = primaryItem && primaryItem.path && !primaryItem._isRoot
     ? [{ name: primaryItem.name || '', path: primaryItem.path || '', type: primaryItem.type || '',
-        provider_id: primaryItem.provider_id || '', sourceSurface: 'folder-tree' }]
+        provider_id: primaryItem.provider_id || '', linked: !!primaryItem.linked, sourceSurface: 'folder-tree' }]
     : [];
   const normalizedItems = items.length ? items : fallback;
   const primary = normalizedItems[0] || { name: primaryItem?.name || '', path: primaryItem?.path || '', type: primaryItem?.type || '' };
@@ -1491,10 +1529,23 @@ function setSortSetting(folderPath, sort, order) {
   s[key] = { sort, order };
   try { localStorage.setItem(SORT_SETTINGS_KEY, JSON.stringify(s)); } catch {}
 }
+let _folderSortSettingsRaw;
+let _folderSortSettings = {};
 function getSortForFolder(folderPath) {
-  const s = getSortSettings();
+  let settings = {};
+  try {
+    const raw = localStorage.getItem(SORT_SETTINGS_KEY);
+    // ドラッグ中は同じ設定を何度も参照する。保存値が変わった時だけ解析する。
+    if (raw !== _folderSortSettingsRaw) {
+      _folderSortSettingsRaw = raw;
+      _folderSortSettings = {};
+      _folderSortSettings = JSON.parse(raw) || {};
+    }
+    settings = _folderSortSettings;
+  } catch {}
   const fid = _pathToFileId(folderPath);
-  return (fid && s[fid]) || s[folderPath] || s._tree || { sort: 'manual', order: 'asc' };
+  const current = (fid && settings[fid]) || settings[folderPath] || settings._tree;
+  return current ? { ...current } : { sort: 'manual', order: 'asc' };
 }
 // マニュアルソート順の保存/読込
 const MANUAL_ORDER_KEY = 'outliner-manual-order';
@@ -1595,6 +1646,7 @@ function _normalizeLockedItemPath(path) {
   return value.toLowerCase();
 }
 function _pathOrAncestorIn(entries, targetPath) {
+  if (!entries?.length) return false;
   const target = _normalizeLockedItemPath(targetPath);
   if (!target) return false;
   return (entries || []).some(entry => {
@@ -1690,6 +1742,7 @@ function _primeFileLockCacheFromStorage() {
   return _fileLockEntries;
 }
 function _fileLockEntryFromEntries(entries, path) {
+  if (!entries?.length) return null;
   const fid = typeof _pathToFileId === 'function' ? _pathToFileId(path) : '';
   const target = _normalizeLockedItemPath(path);
   return (entries || []).find(entry => {
@@ -1752,8 +1805,8 @@ async function _ensureLocksLoaded(options = {}) {
 function getLockedItems() { return { entries: _fileLockEntries.slice() }; }
 function _fileLockEntryForPath(path) {
   if (isSystemLockedItem(path)) return { system: true, path, lock_reason: 'システム保護' };
-  const fid = typeof _pathToFileId === 'function' ? _pathToFileId(path) : '';
   if (_fileLockLoaded || _fileLockEntries.length) return _fileLockEntryFromEntries(_fileLockEntries, path);
+  const fid = typeof _pathToFileId === 'function' ? _pathToFileId(path) : '';
   const legacy = _legacyLockedItems();
   if (fid && legacy[fid]) return { path, file_id: fid };
   return legacy[path] ? { path } : null;

@@ -288,6 +288,8 @@
   function applyCalendarPanelStyle(style) {
     const root = document.body || document.documentElement;
     const next = _calAppliedVars(style);
+    // Narrow views keep the compact default until the calendar has its own gap.
+    if (next['--cal-event-create-gap']) next['--cal-panel-event-create-gap'] = next['--cal-event-create-gap'];
     if (root.__meldexCalendarStyleVarKeys) {
       root.__meldexCalendarStyleVarKeys.forEach(key => root.style.removeProperty(key));
     }

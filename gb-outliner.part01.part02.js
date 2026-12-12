@@ -431,8 +431,10 @@
     // 親子de-dupを行い、同じ選択を2回移動しない。
     draggedNodes = _treeWithoutSelectedDescendants(selectedNodes, node => node._nodeData?.path, item.path);
     draggedNodes.forEach(n => n.querySelector('.tree-node-row')?.classList.add('dragging'));
-    const payload = _treeDragPayload(item, draggedNodes);
-    e.dataTransfer.effectAllowed = 'copyMove';
+    const completeItems = _treeDragItemsWithUnmountedSelection(selectedNodes, item.path);
+    outlinerDragHasUnmountedItems = completeItems !== null;
+    const payload = _treeDragPayload(item, draggedNodes, completeItems);
+    e.dataTransfer.effectAllowed = 'all';
     // text/uri-list を入れておくと OS シェル（窓外）が「URL のドラッグ」として
     // 認識し、赤い禁止カーソルが出にくくなる
     try {
@@ -461,6 +463,7 @@
     window.GBOutlinerVirtualRender?.clearDragExempt();
     draggedNode = null;
     draggedNodes = null;
+    outlinerDragHasUnmountedItems = false;
     // ペインタブバーに表示されている挿入位置マーカーを確実にクリア
     // （ESC キャンセル等でタブバー側の dragleave が発火しないケースの漏れ対策）
     document.querySelectorAll('.gb-tab.gb-tab-drop-before, .gb-tab.gb-tab-drop-after')
@@ -514,15 +517,22 @@
     e.preventDefault();
     e.stopPropagation();
     // 印は今付けている行だけを付け替える。同じ行・同じ位置なら何も書かない（M-027。文書全体を探して外さない）
-    if (!draggedNode) {
+    if (!draggedNode || outlinerDragHasUnmountedItems) {
+      if (outlinerDragHasUnmountedItems && e.ctrlKey) {
+        e.dataTransfer.dropEffect = 'copy';
+        _outlinerMarkDropRow(row, '');
+        return;
+      }
+      const link = e.altKey && (!outlinerDragHasUnmountedItems || !e.shiftKey);
       const externalItems = _outlinerExternalDragItemsForOver(e);
       const bridgeCandidate = typeof MeldexDnD !== 'undefined' && MeldexDnD.hasDropKind(e, 'node');
       const position = _outlinerRowDropPosition(e, row, item);
       const target = _outlinerRowDropTarget(div, item, position, rootPath);
-      const hint = (externalItems.length || bridgeCandidate) && target ? showRowDropHint(e, position, externalItems, false) : null;
-      if ((!externalItems.length && !bridgeCandidate) || !target || (e.altKey && position !== 'inside') || isItemLocked(target.path)
+      const hint = (externalItems.length || bridgeCandidate) && target
+        ? showRowDropHint(e, position, externalItems, outlinerDragHasUnmountedItems) : null;
+      if ((!externalItems.length && !bridgeCandidate) || !target || (link && position !== 'inside') || isItemLocked(target.path)
           || hint?.blocked
-          || externalItems.some(source => (source.type === 'entity' && !(position === 'inside' && isDB)) || (source.linked && !e.altKey) || source.path === item.path
+          || externalItems.some(source => (source.type === 'entity' && !(position === 'inside' && isDB)) || (source.linked && !link) || source.path === item.path
             || _treeNodeIsAncestor({ _nodeData: source }, { _nodeData: target }))) {
         e.dataTransfer.dropEffect = 'none';
         _outlinerMarkDropRow(row, '');
@@ -536,7 +546,7 @@
         _cancelOutlinerDragExpand(row);
         return;
       }
-      e.dataTransfer.dropEffect = e.altKey ? 'link' : 'move';
+      e.dataTransfer.dropEffect = link ? 'link' : 'move';
       _outlinerMarkDropRow(row, position);
       _scheduleOutlinerDragExpand(row, toggle, position);
       return;
@@ -593,7 +603,10 @@
     }
     e.preventDefault();
     e.stopPropagation();
-    if (!draggedNode) {
+    if (!draggedNode || outlinerDragHasUnmountedItems) {
+      const completeItems = outlinerDragHasUnmountedItems;
+      if (completeItems && e.ctrlKey) { clearDragIndicators(); return; }
+      const link = e.altKey && (!completeItems || !e.shiftKey);
       const dropTransfer = typeof MeldexDnD !== 'undefined' && MeldexDnD.snapshotDataTransfer
         ? MeldexDnD.snapshotDataTransfer(e.dataTransfer)
         : e.dataTransfer;
@@ -604,9 +617,13 @@
       clearDragIndicators();
       if (!target || isItemLocked(target.path)) return;
       if (position === 'inside' && isDB && typeof MeldexSheetEntryAttachments !== 'undefined') {
-        clearDragIndicators();
-        const handled = await MeldexSheetEntryAttachments.intakeDropToSheet(item.path, e);
-        if (handled > 0) return;
+        const sources = completeItems ? _outlinerExternalDragItems(e, window._gbOutlinerDragPayload) : [];
+        const reference = !e.shiftKey && !(typeof _folderDropHasStructuralSource === 'function'
+          && _folderDropHasStructuralSource(sources));
+        if (!completeItems || e.altKey || reference || sources.some(source => !_outlinerItemFitsInSheet(source))) {
+          const handled = await MeldexSheetEntryAttachments.intakeDropToSheet(item.path, e);
+          if (handled > 0 || completeItems) return;
+        }
       }
       const resolved = typeof MeldexDnD !== 'undefined' ? await MeldexDnD.resolveDropData(dropTransfer, 'node') : null;
       const externalItems = _outlinerExternalDragItems({ dataTransfer: dropTransfer }, resolved?.payload).filter(source => {
@@ -620,7 +637,7 @@
         if (resolved) MeldexDnD.failDrop(resolved);
         return;
       }
-      const completed = e.altKey
+      const completed = link
         ? (position === 'inside' ? await _linkExternalItemsIntoOutlinerFolder(externalItems, item) : 0)
         : await _moveExternalItemsIntoOutlinerFolder(externalItems, target);
       if (resolved && completed > 0) MeldexDnD.completeDrop(resolved);
@@ -749,7 +766,7 @@
       return path && path.substring(0, Math.max(0, path.lastIndexOf('/'))) !== destFolder;
     });
     const moveReservation = crossesFolders && typeof historyReserve === 'function'
-      ? historyReserve(`フォルダツリー: ${nodes.length} 件を移動`, '')
+      ? historyReserve(`フォルダツリー: ${nodes.length} 件を移動`, '', null, { preserveRedoOnCancel: true })
       : null;
     const pendingMoves = new Map();
     const finishPendingMove = (node, failed) => {
@@ -943,6 +960,7 @@
           window.MeldexImportProgress?.updateOperation?.(processed, null, progressToken);
         }
       }
+      if (!movedItems.length) moveReservation?.cancel();
       const skipPart = skippedMoves ? `・${skippedMoves}件スキップ` : '';
       window.MeldexImportProgress?.finishOperation?.(progressToken, { failed: failures.length, summary: `${moved.length}件移動${skipPart}・${failures.length}件失敗`, details: failures });
       if (!failures.length && skippedMoves > 0 && moved.length === 0) {
@@ -953,10 +971,31 @@
       // サーバー上の確定状態を一度だけ読み直し、部分成功も含めてツリー全体を
       // 同じスナップショットへ揃える。同一フォルダ内の並べ替えは下の局所更新を維持する。
       if (movedAcrossFolders) {
+        // 保存した移動の履歴を確定してから、失敗し得る表示の同期を行う。
+        if (movedItems.length) {
+          const registerMove = () => window.MeldexFileMoveHistory?.register?.(
+            movedItems.map(movedItem => ({
+              oldPath: movedItem.oldPath,
+              newPath: movedItem.path,
+              currentPath: movedItem.path,
+              name: movedItem.name,
+              type: movedItem.type,
+              fileId: movedItem.file_id || movedItem.fileId,
+              providerId: movedItem.provider_id,
+            })),
+            {
+              label: `フォルダツリー: ${movedItems.length} 件を移動`,
+              detail: `→ ${destFolder}`,
+              refreshMoveFolders: true,
+              refresh: () => refreshOutliner({ force: true, reason: 'outliner-tree-move-history' }),
+            },
+          );
+          if (moveReservation) moveReservation.capture(registerMove); else registerMove();
+        }
         try { _saveOutlinerDropPlacement(placement, siblings || [], movedItems); }
         catch (error) { showStatus('移動後の挿入位置を保存できませんでした: ' + error.message, true); }
         if (position === 'inside' && (isFolder || isDB)) saveExpandedState(item.path, true);
-        if (position === 'inside' && !isDB && !failures.length && !mover?.uncertain) {
+        if (position === 'inside' && !isDB && !failures.length) {
           if (typeof _folderApplyCommittedMoves === 'function') {
             _folderApplyCommittedMoves(movedItems.map(movedItem => ({
               oldPath: movedItem.oldPath,
@@ -994,24 +1033,6 @@
           for (let waited = 0; waited < 3000 && destChildren.dataset.loaded !== 'true'; waited += 50) await new Promise(r => setTimeout(r, 50));
           if (destChildren.dataset.loaded === 'true') await _outlinerSyncFolderChildren(destFolder);
         }
-        const registerMove = () => window.MeldexFileMoveHistory?.register?.(
-          movedItems.map(movedItem => ({
-            oldPath: movedItem.oldPath,
-            newPath: movedItem.path,
-            currentPath: movedItem.path,
-            name: movedItem.name,
-            type: movedItem.type,
-            fileId: movedItem.file_id || movedItem.fileId,
-            providerId: movedItem.provider_id,
-          })),
-          {
-            label: `フォルダツリー: ${movedItems.length} 件を移動`,
-            detail: `→ ${destFolder}`,
-            refreshMoveFolders: true,
-            refresh: () => refreshOutliner({ force: true, reason: 'outliner-tree-move-history' }),
-          },
-        );
-        if (moveReservation) moveReservation.capture(registerMove); else registerMove();
         return;
       }
       if (moved.length === 0) return;

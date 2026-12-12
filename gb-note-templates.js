@@ -133,7 +133,7 @@
     const path = editor?.dataset.path;
     // Capture the source before the asynchronous library read can switch the active file.
     const sourceContent = options.registerCurrent && editor ? currentContent(editor) : '';
-    const sourceName = String(path || '').split(/[\\/]/).pop()?.replace(/\.md$/i, '') || 'ノート';
+    const sourceName = String(path || '').split(/[\\/]/).pop()?.replace(/\.(?:mnot|md)$/i, '') || 'ノート';
     const library = await load({ deviceOnly: options.deviceOnly });
     if (options.registerCurrent) {
       const saved = await openEditor(library, { name: sourceName, content: sourceContent }, { title: 'テンプレートに登録' });

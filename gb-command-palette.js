@@ -1186,13 +1186,9 @@
     const floating = _leftChromeFloatingEl();
     if (!floating) return;
     const dockTarget = _visibleLeftDockTarget();
-    if (dockTarget) {
-      if (floating.parentElement !== dockTarget) dockTarget.appendChild(floating);
-      floating.classList.add('is-docked');
-      return;
-    }
-    if (floating.parentElement !== document.body) document.body.appendChild(floating);
-    floating.classList.remove('is-docked');
+    const parent = dockTarget || document.body;
+    if (floating.parentElement !== parent) parent.appendChild(floating);
+    floating.classList.toggle('is-docked', !!dockTarget);
   }
 
   function _syncLeftChromeVisibility() {
@@ -1209,16 +1205,21 @@
         && rect.height > 20
         && _elementIntersectsViewport(rect));
     }
-    if (document.body) document.body.dataset.leftChromeSidebarVisible = visible ? '1' : '0';
+    const data = document.body?.dataset, value = visible ? '1' : '0';
+    if (data && data.leftChromeSidebarVisible !== value) data.leftChromeSidebarVisible = value;
     _syncLeftChromePlacement();
   }
 
   function _queueLeftChromeSync() {
     if (state.leftChromeSyncRaf) return;
     const raf = window.requestAnimationFrame || (fn => setTimeout(fn, 16));
-    state.leftChromeSyncRaf = raf(() => {
+    const update = () => {
       state.leftChromeSyncRaf = 0;
       _syncLeftChromeVisibility();
+    };
+    state.leftChromeSyncRaf = raf(() => {
+      if (window.MeldexDnD?.afterDrag) window.MeldexDnD.afterDrag(update);
+      else update();
     });
   }
 
@@ -1234,7 +1235,7 @@
       return;
     }
     if (state.leftChromePollTimer) return;
-    state.leftChromePollTimer = setInterval(_syncLeftChromeVisibility, LEFT_CHROME_POLL_MS);
+    state.leftChromePollTimer = setInterval(_queueLeftChromeSync, LEFT_CHROME_POLL_MS);
   }
 
   function _syncLeftChromePollingForVisibility() {

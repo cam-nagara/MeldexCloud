@@ -810,15 +810,21 @@
   async function pathsExistResponse(body) {
     const provider = window.MeldexStorageAdapter?.getProvider?.();
     if (!provider?.statPath) throw new Error('ブラウザの保存先が未初期化です');
-    const paths = Array.isArray(body?.paths) ? body.paths.slice(0, 500) : [];
-    const results = {};
-    await Promise.all(paths.map(async raw => {
-      const path = String(raw || '').trim();
-      if (!path || Object.prototype.hasOwnProperty.call(results, path)) return;
-      try { results[path] = !!(await provider.statPath(path)); }
-      catch (_) { results[path] = false; }
+    const payload = typeof body === 'string' ? JSON.parse(body || '{}') : body;
+    const paths = Array.isArray(payload?.paths)
+      ? [...new Set(payload.paths.filter(path => typeof path === 'string' && path.trim()).slice(0, 500))]
+      : [];
+    const includeResolved = payload?.include_resolved === true;
+    const results = Object.create(null);
+    const resolvedPaths = Object.create(null);
+    await Promise.all(paths.map(async path => {
+      try {
+        const stat = await provider.statPath(path);
+        results[path] = !!stat;
+        if (stat && includeResolved) resolvedPaths[path] = stat.path || path;
+      } catch (_) { results[path] = false; }
     }));
-    return jsonResponse({ results });
+    return jsonResponse(includeResolved ? { results, resolved_paths: resolvedPaths } : { results });
   }
 
   // Desktop's /export/canvas is also used by the board and folder menus.

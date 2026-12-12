@@ -1,6 +1,7 @@
 .note-status-filter-popup{position:fixed;z-index:100050;min-width:220px;max-height:min(70vh,520px);overflow:auto;padding:6px}
 .note-status-filter-popup-title,.note-status-filter-section-title{padding:6px 9px;font-size:11px;font-weight:700;color:var(--fg2);letter-spacing:.04em}
 .note-status-filter-row{display:flex;width:100%;align-items:center;gap:9px;padding:7px 9px;border:0;border-radius:5px;background:transparent;color:var(--fg);text-align:left;cursor:pointer}
+.note-status-filter-row[hidden]{display:none}
 .note-status-filter-row:hover,.note-status-filter-row[aria-checked="true"]{background:var(--bg4)}
 .note-status-filter-check{display:flex;align-items:center;gap:8px;padding:6px 9px;cursor:pointer;color:var(--fg);font-size:12px}
 .note-status-dot{width:9px;height:9px;border-radius:50%;background:var(--fg3)}
