@@ -1,3 +1,21 @@
+  // ロック保存側のMeldexFileLockStoreと同じ現在の所有者情報で表示を判断する。
+  if (window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) {
+    return window.MeldexRuntimeAdapter.getWorkspaceState?.()?.isOwner === true;
+  }
+  return _currentRoleCache === 'owner';
+}
+function _writeFileLockCache(entries) {
+  _fileLockEntries = Array.isArray(entries) ? entries : [];
+  _fileLockLoaded = true;
+  try {
+    localStorage.setItem(LOCKED_ITEMS_KEY, JSON.stringify({ entries: _fileLockEntries, cachedAt: Date.now() }));
+  } catch {}
+}
+function _readCachedFileLocks() {
+  const data = _legacyLockedItems();
+  return Array.isArray(data.entries) ? data.entries : [];
+}
+function _primeFileLockCacheFromStorage() {
   if (_fileLockLoaded || _fileLockEntries.length) return _fileLockEntries;
   _fileLockEntries = _readCachedFileLocks();
   return _fileLockEntries;
@@ -880,21 +898,3 @@ function createTreeNodeFromBrowse(item, rootPath) {
 
     // 通常クリック: 選択・フォーカス・オプションパネル対象の更新のみ
     window.MeldexVisibleSelection?.beginTree?.();
-    window.GBOutlinerActivation?.selectNodeOnly(div, { focus: false });
-
-    // open* 呼び出しが無くなったため、スクロール位置保護（pointerdown起点のガード）を念押し復元
-    _treeScrollGuardRestore();
-
-    // 設定「クリックで開く」が単クリックの場合: 選択に続けてそのまま開く。
-    // フォルダも含め全項目種別に一貫して適用する（フォルダだけ例外にすると
-    // 「なぜこれだけ2回押さないと開かないのか」という不整合が生じるため）。
-    // activateNode は対応するビューを開く。フォルダのツリー展開状態は変えない。
-    if (window.GBOutlinerActivation?.singleClickOpensItems?.()
-        && (window.GBOutlinerActivation.selectionShowsInMain?.() !== false
-          || !window.GBOutlinerActivation.isViewerItem?.(item))) {
-      window.GBOutlinerActivation.activateNode(div);
-    }
-  });
-
-  // --- ダブルクリック: 共通アクティベーション（一度だけ開く）。名前変更はF2/メニューへ移動 ---
-  row.ondblclick = (e) => {

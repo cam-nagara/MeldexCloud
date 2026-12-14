@@ -1,3 +1,21 @@
+      if (movable.length === selected.length) addMenuItem('移動…', () => { closeTreeContextMenu(); return linkActions.moveItemsToPickedFolder(movable, { revealTreeDestination: true }); }, null, 'folderInput');
+      const files = selected.filter(target => target.type !== 'folder');
+      if (files.length) addMenuItem('リンクファイルを作成…', () => { closeTreeContextMenu(); return linkActions.createLinkFilesInPickedFolder(files, { revealTreeDestination: true }); }, null, 'link');
+      addMenuItem('独立コピーを作成…', () => { closeTreeContextMenu(); return linkActions.createIndependentCopiesInPickedFolder(selected, { revealTreeDestination: true }); }, null, 'copyPlus');
+      const linkedItems = selected.filter(target => target.linked);
+      if (linkedItems.length && linkedItems.length === selected.length) {
+        if (!isMulti) addMenuItem('元ファイルを表示', () => { closeTreeContextMenu(); return linkActions.revealLinkOriginal(nodeData); }, null, 'fileSearch');
+        const linkFolder = linkedItems[0].link_folder_path || nodeEl.parentElement?.closest?.('.tree-node')?._nodeData?.path || '';
+        addMenuItem('このリンクファイルを外す', () => { closeTreeContextMenu(); return linkActions.removeLinkFiles(linkedItems, linkFolder); }, null, 'unlink');
+      }
+    }
+    const copiedClip = typeof folderToolbarClipboardSnapshot === 'function' ? folderToolbarClipboardSnapshot() : null;
+    const pasteTarget = isFolder ? nodeData.path : (nodeEl.parentElement?.closest?.('.tree-node')?._nodeData?.path || '');
+    if (!isMulti && pasteTarget && copiedClip?.mode === 'copy' && copiedClip.items?.some(entry => entry?.type !== 'folder')
+        && !(typeof isItemLocked === 'function' && isItemLocked(pasteTarget))) {
+      addMenuItem('リンクファイルとして貼り付け', () => { closeTreeContextMenu(); return linkActions.pasteClipboardAsLinkFiles(copiedClip, pasteTarget, { revealTreeDestination: true }); }, null, 'clipboardPaste');
+    }
+  }
 
   // --- URLをコピー ---
   if (!isMulti && nodeData.path) {
@@ -880,21 +898,3 @@ async function addSheetEntryAt(sheetPath) {
 async function showAddOutlinerItem(type) {
   // 選択中のアイテムから追加先を決定
   let parentPath = '';
-  if (treeSelection.lastClicked && treeSelection.lastClicked._nodeData) {
-    // ホーム内のノードが選択されている場合
-    if (treeSelection.lastClicked.closest('#body-home') && _homeFolderPath) {
-      const nd = treeSelection.lastClicked._nodeData;
-      if (nd.type === 'folder' || (nd.type === 'database' && _outlinerContainerAcceptsItemType(nd, type))) {
-        const toggle = treeSelection.lastClicked.querySelector('.tree-toggle');
-        parentPath = (toggle && toggle.dataset.expanded === 'true') ? nd.path : _homeFolderPath;
-      } else {
-        const pn = treeSelection.lastClicked.parentElement?.closest('.tree-node');
-        parentPath = pn?._nodeData?.path || _homeFolderPath;
-      }
-    } else {
-      parentPath = getAddParentPath(treeSelection.lastClicked, treeSelection.lastClicked._nodeData, { itemType: type });
-    }
-  }
-  // 何も選択されていない場合、ホームフォルダにフォールバック
-  if (!parentPath && _homeFolderPath) {
-    parentPath = _homeFolderPath;

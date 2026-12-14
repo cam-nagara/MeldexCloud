@@ -1446,11 +1446,74 @@
   }
 
   async function apiRpc(route, body, options) {
+    if (_isCoalesceableDropboxRead(route, options)) {
+      const initialSession = await getValidSession();
+      const coalesceKey = _dropboxReadCoalesceKey(route, body, options, initialSession);
+      if (coalesceKey) {
+        const existing = _inflightDropboxReadRpcs.get(coalesceKey);
+        if (existing) {
+          const shared = await existing;
+          return _cloneDropboxRpcPayload(shared);
+        }
+        const promise = _apiRpcUncoalesced(route, body, options, initialSession).finally(() => {
+          if (_inflightDropboxReadRpcs.get(coalesceKey) === promise) {
+            _inflightDropboxReadRpcs.delete(coalesceKey);
+          }
+        });
+        _inflightDropboxReadRpcs.set(coalesceKey, promise);
+        const result = await promise;
+        return _cloneDropboxRpcPayload(result);
+      }
+      return _apiRpcUncoalesced(route, body, options, initialSession);
+    }
+    if (typeof route === 'string' && route.startsWith('files/') && route !== 'files/list_folder/continue') {
+      _inflightDropboxReadRpcs.clear();
+    }
+    return _apiRpcUncoalesced(route, body, options, undefined);
+  }
+
+  const _inflightDropboxReadRpcs = new Map();
+
+  function _isCoalesceableDropboxRead(route, options) {
+    if (route !== 'files/get_metadata' && route !== 'files/list_folder') return false;
+    return !(options?.bypassReadCoalesce === true || options?.signal);
+  }
+
+  function _cloneDropboxRpcPayload(payload) {
+    if (payload == null || typeof payload !== 'object') return payload;
+    try {
+      return typeof structuredClone === 'function' ? structuredClone(payload) : JSON.parse(JSON.stringify(payload));
+    } catch {
+      return payload;
+    }
+  }
+
+  function _dropboxReadCoalesceKey(route, body, options, session) {
+    if (!_isCoalesceableDropboxRead(route, options)) return '';
+    try {
+      const accountId = String(session?.accountId || session?.account?.account_id || options?.expectedAccountId || '');
+      const rootNs = String(options?.rootNamespaceId || session?.account?.root_info?.root_namespace_id || '');
+      return [
+        route,
+        accountId,
+        String(options?.namespaceKind || 'home'),
+        rootNs,
+        String(options?.sharedLinkUrl || ''),
+        JSON.stringify(body ?? null),
+      ].join('\n');
+    } catch {
+      return '';
+    }
+  }
+
+  async function _apiRpcUncoalesced(route, body, options, prefetchedSession) {
     // 取り込み・移動の調査用の記録に、どの処理がどの場所へ通信したかを残す（記録中だけ）
     window.MeldexIntakeTrace?.noteRequest?.(route, body?.path || body?.from_path || '');
     if (route === 'files/get_metadata' || route === 'files/list_folder') await _guardMissingRead(body?.path, options);
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const session = await getValidSession();
+      const session = (attempt === 0 && prefetchedSession !== undefined)
+        ? prefetchedSession
+        : await getValidSession();
       const token = _accessTokenForSession(session, options?.expectedAccountId);
       if (!token) throw new Error('Dropboxへもう一度接続してください');
       const response = await _fetchDropboxWithRetry(route, async () => {
@@ -1470,7 +1533,7 @@
         } finally {
           deadline.clear();
         }
-      }, _isMediaRead(route, body?.path), _queueControl(options));
+      }, _isMediaRead(route, body?.path), typeof _queueControl === 'function' ? _queueControl(options) : undefined);
       if (response.ok) {
         if (/^files\/(?:create_folder|delete|move|copy|restore|lock_file_batch|unlock_file_batch)/.test(route)
             && !/\/check(?:_v\d+)?$/.test(route)) {
@@ -37305,6 +37368,45 @@ if (typeof window !== 'undefined') {
     else requestAnimationFrame(afterPaint);
   }
 
+  const TOOLBAR_ATTR_FILTER = ['hidden', 'style', 'class', 'disabled', 'aria-pressed', 'aria-checked', 'width', 'height', 'size', 'data-cal-surface'];
+  // 文書全体のセル・カードの class/style 更新で毎フレーム発火させないため、属性監視は各 toolbar 自身に張り、
+  // document.body 側は新規 toolbar 追加（childList）と祖先の表示状態属性（hidden / data-cal-surface）だけに絞る。
+  const BODY_ANCESTOR_ATTR_FILTER = ['hidden', 'data-cal-surface'];
+
+  function attachToolbarAttrObserver(entry) {
+    if (!entry || entry.attrObserver || typeof MutationObserver === 'undefined') return;
+    const onToolbarMutations = records => {
+      let needsSchedule = false;
+      for (const record of records) {
+        if (record.target?.matches?.('.gb-toolbar-overflow-button')) continue;
+        if (record.target?.closest?.('.gb-toolbar-overflow-popup')) continue;
+        if (record.type === 'childList') {
+          record.addedNodes?.forEach(scan);
+          needsSchedule = true;
+          continue;
+        }
+        if (record.attributeName === 'class' && externalClass(record.oldValue) === externalClass(record.target.className)) {
+          continue;
+        }
+        if (record.type === 'attributes' && record.attributeName === 'disabled'
+            && entry.stableGeometry && typeof entry.geometrySignature === 'string'
+            && entry.ambientGeometrySignature === ambientGeometrySignature()) {
+          syncPopup(entry);
+        } else {
+          needsSchedule = true;
+        }
+      }
+      if (needsSchedule) scheduleMutation(entry.toolbar);
+    };
+    entry.attrObserver = new MutationObserver(window.GBMutationBus?.deferWhileDragging(onToolbarMutations) || onToolbarMutations);
+    entry.attrObserver.observe(entry.toolbar, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeOldValue: true,
+      attributeFilter: TOOLBAR_ATTR_FILTER,
+    });
+  }
   function setup(config, legacyOptions) {
     const opts = typeof config === 'string' || config instanceof Element ? { ...legacyOptions, toolbar: config } : config || {};
     const toolbar = typeof opts.toolbar === 'string' ? document.querySelector(opts.toolbar) : opts.toolbar;
@@ -37315,6 +37417,7 @@ if (typeof window !== 'undefined') {
       entry.priority = opts.priority || entry.priority;
       if (opts.stableGeometry !== undefined) entry.stableGeometry = opts.stableGeometry;
       entry.geometrySignature = null;
+      attachToolbarAttrObserver(entry);
       schedule(toolbar);
       return entry;
     }
@@ -37343,6 +37446,7 @@ if (typeof window !== 'undefined') {
     more.addEventListener('click', event => { event.stopPropagation(); open(entry); });
     entry.observer = new ResizeObserver(() => schedule(toolbar));
     entry.observer.observe(toolbar);
+    attachToolbarAttrObserver(entry);
     schedule(toolbar);
     return entry;
   }
@@ -37362,30 +37466,27 @@ if (typeof window !== 'undefined') {
     const onMutations = records => {
       const changed = new Set();
       for (const record of records) {
-        if (record.target.matches?.('.gb-toolbar-overflow-button')) continue;
-        if (record.type === 'childList') record.addedNodes.forEach(scan);
-        if (record.target.closest?.(hosts) && !record.target.closest('.gb-toolbar-overflow-popup')) {
-          // Ignore our own visibility classes to avoid a measurement loop.
-          if (record.attributeName !== 'class' || externalClass(record.oldValue) !== externalClass(record.target.className)) {
-            registry.forEach((entry, toolbar) => {
-              if (!toolbar.contains(record.target)) return;
-              // Disabled state is already absent from a stable layout's
-              // geometry signature. Sync the popup before any layout read.
-              if (record.type === 'attributes' && record.attributeName === 'disabled'
-                  && entry.stableGeometry && typeof entry.geometrySignature === 'string'
-                  && entry.ambientGeometrySignature === ambientGeometrySignature()) syncPopup(entry);
-              else changed.add(toolbar);
-            });
-          }
-        }
-        if (record.type === 'attributes' && record.attributeName !== 'class') {
-          registry.forEach((_, toolbar) => { if (record.target !== toolbar && record.target.contains?.(toolbar)) changed.add(toolbar); });
+        if (record.type === 'childList') {
+          record.addedNodes.forEach(node => {
+            if (node.nodeType === 1 && (node.matches?.(hosts) || (node.childElementCount > 0 && node.querySelector?.(hosts)))) {
+              scan(node);
+            }
+          });
+        } else if (record.type === 'attributes') {
+          registry.forEach((_, toolbar) => {
+            if (!toolbar.isConnected) return;
+            if (record.target !== toolbar && record.target.contains?.(toolbar)) changed.add(toolbar);
+          });
         }
       }
       changed.forEach(scheduleMutation);
     };
-    new MutationObserver(window.GBMutationBus?.deferWhileDragging(onMutations) || onMutations).observe(document.body, { subtree: true, childList: true, attributes: true, attributeOldValue: true,
-      attributeFilter: ['hidden', 'style', 'class', 'disabled', 'aria-pressed', 'aria-checked', 'width', 'height', 'size', 'data-cal-surface'] });
+    new MutationObserver(window.GBMutationBus?.deferWhileDragging(onMutations) || onMutations).observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: BODY_ANCESTOR_ATTR_FILTER,
+    });
     document.addEventListener('pointerdown', event => { if (active && !active.popup.contains(event.target) && !active.more.contains(event.target)) close(); });
     document.addEventListener('keydown', event => {
       if (!active) return;

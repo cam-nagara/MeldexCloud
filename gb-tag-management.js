@@ -12,6 +12,51 @@
   const _groupCollapseSaves = new Map();
   let _groupOrderSaving = false;
   let _catalogRefreshTimer = 0;
+  let _deferredSourceRefresh = false;
+  let _deferredTargetSync = false;
+
+  function isTagPanelActivelyVisible() {
+    if (!_container || !_container.isConnected) return false;
+    const rightPanel = typeof document !== 'undefined' ? document.getElementById('right-panel') : null;
+    if (rightPanel && rightPanel.contains?.(_container)) {
+      if (!rightPanel.classList?.contains('open')) return false;
+      const rpContent = _container.closest?.('.rp-content') || (_container.classList?.contains('rp-content') ? _container : null);
+      if (rpContent && rpContent.classList && !rpContent.classList.contains('active') && rpContent.style?.display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function flushDeferredTargetSync() {
+    if (!_container) return;
+    if (_deferredSourceRefresh) {
+      _deferredSourceRefresh = false;
+      _deferredTargetSync = false;
+      render();
+      void refresh(false);
+      return;
+    }
+    if (_deferredTargetSync) {
+      _deferredTargetSync = false;
+      const activePanelTab = window.MeldexTagPanelTabs?.activeTab?.() || 'tag-tree';
+      if (activePanelTab === 'tag-tree') {
+        window.MeldexTagPanelTabs?.setTreeContext?.({
+          target: currentAutoTagTarget(),
+          sourceFolder: _state.sourceFolder,
+          tags: _state.tags,
+          mutationBlocked: _state.mutationBlocked,
+          warning: _state.syncWarning,
+        });
+        window.MeldexTagGroupSummary?.ensure?.(() => {
+          if (isTagPanelActivelyVisible()) refreshGroupSummaryCounts();
+        });
+        refreshGroupSummaryCounts();
+      } else if (activePanelTab === 'auto-tag') {
+        mountAutoTagSection(_container.querySelector('[data-tag-auto-run-section]'));
+      }
+    }
+  }
   let _state = {
     tags: [],
     groups: [],
@@ -554,11 +599,19 @@
       _state.loading = true;
     }
     if (!_container || !changed) return;
+    if (!isTagPanelActivelyVisible()) {
+      if (sourceChanged) _deferredSourceRefresh = true;
+      else _deferredTargetSync = true;
+      return;
+    }
     if (sourceChanged) {
+      _deferredSourceRefresh = false;
+      _deferredTargetSync = false;
       render();
       refresh(false);
       return;
     }
+    _deferredTargetSync = false;
     const activePanelTab = window.MeldexTagPanelTabs?.activeTab?.() || 'tag-tree';
     if (activePanelTab === 'tag-tree') {
       window.MeldexTagPanelTabs?.setTreeContext?.({
@@ -569,7 +622,7 @@
         warning: _state.syncWarning,
       });
       window.MeldexTagGroupSummary?.ensure?.(() => {
-        if (_container?.isConnected) refreshGroupSummaryCounts();
+        if (isTagPanelActivelyVisible()) refreshGroupSummaryCounts();
       });
       refreshGroupSummaryCounts();
     }
@@ -1691,10 +1744,14 @@
 
   function handleTagSummaryChanged() {
     window.MeldexTagGroupSummary?.invalidate?.();
+    if (!isTagPanelActivelyVisible()) {
+      _deferredTargetSync = true;
+      return;
+    }
     window.MeldexTagGroupSummary?.ensure?.(() => {
-      if (_container?.isConnected) refreshGroupSummaryCounts();
+      if (isTagPanelActivelyVisible()) refreshGroupSummaryCounts();
     });
-    if (_container?.isConnected) refreshGroupSummaryCounts();
+    refreshGroupSummaryCounts();
   }
 
   function renderTagManagementTab(container, options) {
@@ -1706,6 +1763,9 @@
     _container = nextContainer;
     if (!_container) return;
     if (canReuse) {
+      if (_deferredSourceRefresh || _deferredTargetSync) {
+        flushDeferredTargetSync();
+      }
       const existing = _container.querySelector('[data-tag-auto-run-section]');
       if ((window.MeldexTagPanelTabs?.activeTab?.() || 'tag-tree') === 'auto-tag') {
         mountAutoTagSection(existing);
@@ -1735,6 +1795,7 @@
     showSearchForTag,
     setAutoTagTarget,
     setAutoTagTargets,
+    flushDeferredTargetSync,
     setContainer: container => { _container = container; },
     sourceFolder: () => _state.sourceFolder,
     targetContext: () => currentAutoTagTarget(),

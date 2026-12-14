@@ -2191,11 +2191,74 @@
   }
 
   async function apiRpc(route, body, options) {
+    if (_isCoalesceableDropboxRead(route, options)) {
+      const initialSession = await getValidSession();
+      const coalesceKey = _dropboxReadCoalesceKey(route, body, options, initialSession);
+      if (coalesceKey) {
+        const existing = _inflightDropboxReadRpcs.get(coalesceKey);
+        if (existing) {
+          const shared = await existing;
+          return _cloneDropboxRpcPayload(shared);
+        }
+        const promise = _apiRpcUncoalesced(route, body, options, initialSession).finally(() => {
+          if (_inflightDropboxReadRpcs.get(coalesceKey) === promise) {
+            _inflightDropboxReadRpcs.delete(coalesceKey);
+          }
+        });
+        _inflightDropboxReadRpcs.set(coalesceKey, promise);
+        const result = await promise;
+        return _cloneDropboxRpcPayload(result);
+      }
+      return _apiRpcUncoalesced(route, body, options, initialSession);
+    }
+    if (typeof route === 'string' && route.startsWith('files/') && route !== 'files/list_folder/continue') {
+      _inflightDropboxReadRpcs.clear();
+    }
+    return _apiRpcUncoalesced(route, body, options, undefined);
+  }
+
+  const _inflightDropboxReadRpcs = new Map();
+
+  function _isCoalesceableDropboxRead(route, options) {
+    if (route !== 'files/get_metadata' && route !== 'files/list_folder') return false;
+    return !(options?.bypassReadCoalesce === true || options?.signal);
+  }
+
+  function _cloneDropboxRpcPayload(payload) {
+    if (payload == null || typeof payload !== 'object') return payload;
+    try {
+      return typeof structuredClone === 'function' ? structuredClone(payload) : JSON.parse(JSON.stringify(payload));
+    } catch {
+      return payload;
+    }
+  }
+
+  function _dropboxReadCoalesceKey(route, body, options, session) {
+    if (!_isCoalesceableDropboxRead(route, options)) return '';
+    try {
+      const accountId = String(session?.accountId || session?.account?.account_id || options?.expectedAccountId || '');
+      const rootNs = String(options?.rootNamespaceId || session?.account?.root_info?.root_namespace_id || '');
+      return [
+        route,
+        accountId,
+        String(options?.namespaceKind || 'home'),
+        rootNs,
+        String(options?.sharedLinkUrl || ''),
+        JSON.stringify(body ?? null),
+      ].join('\n');
+    } catch {
+      return '';
+    }
+  }
+
+  async function _apiRpcUncoalesced(route, body, options, prefetchedSession) {
     // 取り込み・移動の調査用の記録に、どの処理がどの場所へ通信したかを残す（記録中だけ）
     window.MeldexIntakeTrace?.noteRequest?.(route, body?.path || body?.from_path || '');
     if (route === 'files/get_metadata' || route === 'files/list_folder') await _guardMissingRead(body?.path, options);
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const session = await getValidSession();
+      const session = (attempt === 0 && prefetchedSession !== undefined)
+        ? prefetchedSession
+        : await getValidSession();
       const token = _accessTokenForSession(session, options?.expectedAccountId);
       if (!token) throw new Error('Dropboxへもう一度接続してください');
       const response = await _fetchDropboxWithRetry(route, async () => {
@@ -2215,7 +2278,7 @@
         } finally {
           deadline.clear();
         }
-      }, _isMediaRead(route, body?.path), _queueControl(options));
+      }, _isMediaRead(route, body?.path), typeof _queueControl === 'function' ? _queueControl(options) : undefined);
       if (response.ok) {
         if (/^files\/(?:create_folder|delete|move|copy|restore|lock_file_batch|unlock_file_batch)/.test(route)
             && !/\/check(?:_v\d+)?$/.test(route)) {
@@ -28624,7 +28687,45 @@
 (function (global) {
   const subscribers = new Map();
   let observer = null;
+  let observerKey = '';
   let startPending = false;
+
+  function _computeObserverSpec() {
+    let needAttributes = false;
+    let needAttributeOldValue = false;
+    let needCharacterData = false;
+    let allAttributes = false;
+    const filterSet = new Set();
+    subscribers.forEach((sub) => {
+      if (sub.characterData) needCharacterData = true;
+      if (sub.attributes || (Array.isArray(sub.attributeFilter) && sub.attributeFilter.length)) {
+        needAttributes = true;
+        if (sub.attributeOldValue) needAttributeOldValue = true;
+        if (Array.isArray(sub.attributeFilter) && sub.attributeFilter.length) {
+          sub.attributeFilter.forEach((attr) => filterSet.add(String(attr)));
+        } else {
+          allAttributes = true;
+        }
+      }
+    });
+    const spec = { childList: true, subtree: true };
+    if (needCharacterData) spec.characterData = true;
+    if (needAttributes) {
+      spec.attributes = true;
+      if (needAttributeOldValue) spec.attributeOldValue = true;
+      if (!allAttributes && filterSet.size) spec.attributeFilter = Array.from(filterSet).sort();
+    }
+    return spec;
+  }
+
+  function _specSignature(spec) {
+    return JSON.stringify([
+      !!spec.attributes,
+      !!spec.attributeOldValue,
+      !!spec.characterData,
+      spec.attributeFilter || null,
+    ]);
+  }
 
   function deferWhileDragging(callback) {
     let deferred;
@@ -28640,7 +28741,7 @@
   }
 
   function _requestStart() {
-    if (observer || startPending) return;
+    if (startPending) return;
     if (_canObserve()) {
       _start();
       return;
@@ -28655,21 +28756,25 @@
   }
 
   function _start() {
-    if (observer || !_canObserve()) return;
+    if (!_canObserve()) return;
+    if (!subscribers.size) {
+      _stopIfIdle();
+      return;
+    }
+    const spec = _computeObserverSpec();
+    const nextKey = _specSignature(spec);
+    if (observer && observerKey === nextKey) return;
+    if (observer) observer.disconnect();
     observer = new MutationObserver(deferWhileDragging(_dispatch));
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeOldValue: true,
-      characterData: true,
-    });
+    observerKey = nextKey;
+    observer.observe(document.body, spec);
   }
 
   function _stopIfIdle() {
     if (subscribers.size || !observer) return;
     observer.disconnect();
     observer = null;
+    observerKey = '';
   }
 
   function _matches(sub, mutation) {
@@ -28721,6 +28826,10 @@
       filter: options?.filter || null,
       callback: options?.callback,
       throttle: options?.throttle || 0,
+      attributes: !!options?.attributes,
+      attributeOldValue: !!options?.attributeOldValue,
+      attributeFilter: Array.isArray(options?.attributeFilter) ? options.attributeFilter : null,
+      characterData: !!options?.characterData,
       lastRun: 0,
       timer: 0,
       pending: [],
@@ -28734,7 +28843,8 @@
     const sub = subscribers.get(id);
     if (sub?.timer) clearTimeout(sub.timer);
     subscribers.delete(id);
-    _stopIfIdle();
+    if (subscribers.size) _start();
+    else _stopIfIdle();
   }
 
   global.GBMutationBus = {
@@ -74421,6 +74531,45 @@ if (typeof window !== 'undefined') {
     else requestAnimationFrame(afterPaint);
   }
 
+  const TOOLBAR_ATTR_FILTER = ['hidden', 'style', 'class', 'disabled', 'aria-pressed', 'aria-checked', 'width', 'height', 'size', 'data-cal-surface'];
+  // 文書全体のセル・カードの class/style 更新で毎フレーム発火させないため、属性監視は各 toolbar 自身に張り、
+  // document.body 側は新規 toolbar 追加（childList）と祖先の表示状態属性（hidden / data-cal-surface）だけに絞る。
+  const BODY_ANCESTOR_ATTR_FILTER = ['hidden', 'data-cal-surface'];
+
+  function attachToolbarAttrObserver(entry) {
+    if (!entry || entry.attrObserver || typeof MutationObserver === 'undefined') return;
+    const onToolbarMutations = records => {
+      let needsSchedule = false;
+      for (const record of records) {
+        if (record.target?.matches?.('.gb-toolbar-overflow-button')) continue;
+        if (record.target?.closest?.('.gb-toolbar-overflow-popup')) continue;
+        if (record.type === 'childList') {
+          record.addedNodes?.forEach(scan);
+          needsSchedule = true;
+          continue;
+        }
+        if (record.attributeName === 'class' && externalClass(record.oldValue) === externalClass(record.target.className)) {
+          continue;
+        }
+        if (record.type === 'attributes' && record.attributeName === 'disabled'
+            && entry.stableGeometry && typeof entry.geometrySignature === 'string'
+            && entry.ambientGeometrySignature === ambientGeometrySignature()) {
+          syncPopup(entry);
+        } else {
+          needsSchedule = true;
+        }
+      }
+      if (needsSchedule) scheduleMutation(entry.toolbar);
+    };
+    entry.attrObserver = new MutationObserver(window.GBMutationBus?.deferWhileDragging(onToolbarMutations) || onToolbarMutations);
+    entry.attrObserver.observe(entry.toolbar, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeOldValue: true,
+      attributeFilter: TOOLBAR_ATTR_FILTER,
+    });
+  }
   function setup(config, legacyOptions) {
     const opts = typeof config === 'string' || config instanceof Element ? { ...legacyOptions, toolbar: config } : config || {};
     const toolbar = typeof opts.toolbar === 'string' ? document.querySelector(opts.toolbar) : opts.toolbar;
@@ -74431,6 +74580,7 @@ if (typeof window !== 'undefined') {
       entry.priority = opts.priority || entry.priority;
       if (opts.stableGeometry !== undefined) entry.stableGeometry = opts.stableGeometry;
       entry.geometrySignature = null;
+      attachToolbarAttrObserver(entry);
       schedule(toolbar);
       return entry;
     }
@@ -74459,6 +74609,7 @@ if (typeof window !== 'undefined') {
     more.addEventListener('click', event => { event.stopPropagation(); open(entry); });
     entry.observer = new ResizeObserver(() => schedule(toolbar));
     entry.observer.observe(toolbar);
+    attachToolbarAttrObserver(entry);
     schedule(toolbar);
     return entry;
   }
@@ -74478,30 +74629,27 @@ if (typeof window !== 'undefined') {
     const onMutations = records => {
       const changed = new Set();
       for (const record of records) {
-        if (record.target.matches?.('.gb-toolbar-overflow-button')) continue;
-        if (record.type === 'childList') record.addedNodes.forEach(scan);
-        if (record.target.closest?.(hosts) && !record.target.closest('.gb-toolbar-overflow-popup')) {
-          // Ignore our own visibility classes to avoid a measurement loop.
-          if (record.attributeName !== 'class' || externalClass(record.oldValue) !== externalClass(record.target.className)) {
-            registry.forEach((entry, toolbar) => {
-              if (!toolbar.contains(record.target)) return;
-              // Disabled state is already absent from a stable layout's
-              // geometry signature. Sync the popup before any layout read.
-              if (record.type === 'attributes' && record.attributeName === 'disabled'
-                  && entry.stableGeometry && typeof entry.geometrySignature === 'string'
-                  && entry.ambientGeometrySignature === ambientGeometrySignature()) syncPopup(entry);
-              else changed.add(toolbar);
-            });
-          }
-        }
-        if (record.type === 'attributes' && record.attributeName !== 'class') {
-          registry.forEach((_, toolbar) => { if (record.target !== toolbar && record.target.contains?.(toolbar)) changed.add(toolbar); });
+        if (record.type === 'childList') {
+          record.addedNodes.forEach(node => {
+            if (node.nodeType === 1 && (node.matches?.(hosts) || (node.childElementCount > 0 && node.querySelector?.(hosts)))) {
+              scan(node);
+            }
+          });
+        } else if (record.type === 'attributes') {
+          registry.forEach((_, toolbar) => {
+            if (!toolbar.isConnected) return;
+            if (record.target !== toolbar && record.target.contains?.(toolbar)) changed.add(toolbar);
+          });
         }
       }
       changed.forEach(scheduleMutation);
     };
-    new MutationObserver(window.GBMutationBus?.deferWhileDragging(onMutations) || onMutations).observe(document.body, { subtree: true, childList: true, attributes: true, attributeOldValue: true,
-      attributeFilter: ['hidden', 'style', 'class', 'disabled', 'aria-pressed', 'aria-checked', 'width', 'height', 'size', 'data-cal-surface'] });
+    new MutationObserver(window.GBMutationBus?.deferWhileDragging(onMutations) || onMutations).observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: BODY_ANCESTOR_ATTR_FILTER,
+    });
     document.addEventListener('pointerdown', event => { if (active && !active.popup.contains(event.target) && !active.more.contains(event.target)) close(); });
     document.addEventListener('keydown', event => {
       if (!active) return;
@@ -95280,12 +95428,27 @@ ${reason.message}`
     return window.MeldexEscape.cssIdent(text);
   }
 
-  function _labelFromElement(el) {
+  const CONTROL_LABEL_SELECTOR = 'input, select, textarea, button, [role="button"], [tabindex]';
+
+  function _buildForLabelSet() {
+    const set = new Set();
+    document.querySelectorAll?.('label[for]').forEach(lbl => {
+      const targetId = lbl.getAttribute('for');
+      if (targetId && lbl.textContent?.trim()) set.add(targetId);
+    });
+    return set;
+  }
+
+  function _labelFromElement(el, forLabels) {
     const byAria = el.getAttribute('aria-label') || el.getAttribute('aria-labelledby');
     if (byAria) return '';
     if (el.id) {
-      const label = document.querySelector(`label[for="${_cssEscape(el.id)}"]`);
-      if (label && label.textContent.trim()) return '';
+      if (forLabels) {
+        if (forLabels.has(el.id)) return '';
+      } else {
+        const label = document.querySelector(`label[for="${_cssEscape(el.id)}"]`);
+        if (label && label.textContent.trim()) return '';
+      }
     }
     const title = el.getAttribute('title') || el.getAttribute('data-gb-native-title');
     if (title && title.trim()) return title.trim();
@@ -95298,17 +95461,29 @@ ${reason.message}`
     return '';
   }
 
-  function ensureControlLabels(root) {
+  function ensureControlLabels(root, sharedForLabels) {
     const scope = root || document;
-    const selector = 'input, select, textarea, button, [role="button"], [tabindex]';
+    if (scope.nodeType === 1 && scope.namespaceURI === 'http://www.w3.org/2000/svg') return;
+    const isSelfMatch = scope.nodeType === 1 && !!scope.matches?.(CONTROL_LABEL_SELECTOR);
+    if (scope.nodeType === 1 && !isSelfMatch && scope.childElementCount === 0) return;
     const controls = [];
-    if (scope.nodeType === 1 && scope.matches?.(selector)) controls.push(scope);
-    scope.querySelectorAll?.(selector).forEach(el => controls.push(el));
-    controls.forEach(el => {
-      if (el.disabled || el.hidden || el.getAttribute('aria-hidden') === 'true') return;
-      const label = _labelFromElement(el);
-      if (label) el.setAttribute('aria-label', label);
-    });
+    if (isSelfMatch) controls.push(scope);
+    if (scope.nodeType !== 1 || scope.childElementCount > 0) {
+      scope.querySelectorAll?.(CONTROL_LABEL_SELECTOR).forEach(el => controls.push(el));
+    }
+    if (!controls.length) return;
+    let forLabels = sharedForLabels || null;
+    for (let i = 0; i < controls.length; i += 1) {
+      const el = controls[i];
+      if (el.disabled || el.hidden || el.getAttribute('aria-hidden') === 'true') continue;
+      if (!forLabels && el.id && !(el.getAttribute('aria-label') || el.getAttribute('aria-labelledby'))) {
+        forLabels = _buildForLabelSet();
+      }
+      const label = _labelFromElement(el, forLabels);
+      if (label && el.getAttribute('aria-label') !== label) {
+        el.setAttribute('aria-label', label);
+      }
+    }
   }
 
   function _eventElementTarget(event) {
@@ -95376,19 +95551,24 @@ ${reason.message}`
   function _disableSpellcheckOn(el) {
     if (!el || el.nodeType !== 1) return;
     if (!el.matches?.(SPELLCHECK_SELECTOR)) return;
-    el.setAttribute('spellcheck', 'false');
-    if ('spellcheck' in el) {
+    if (el.getAttribute('spellcheck') !== 'false') {
+      el.setAttribute('spellcheck', 'false');
+    }
+    if ('spellcheck' in el && el.spellcheck !== false) {
       try { el.spellcheck = false; } catch {}
     }
   }
 
   function disableSpellcheck(root) {
     const scope = root || document;
+    if (scope.nodeType === 1 && scope.namespaceURI === 'http://www.w3.org/2000/svg') return;
     // 同じ値でも書くと文書全体の変化の監視が反応する（要素が追加されるたびに呼ばれる）ため、違う時だけ書く
     if (ROOT.getAttribute('spellcheck') !== 'false') ROOT.setAttribute('spellcheck', 'false');
     if (document.body && document.body.getAttribute('spellcheck') !== 'false') document.body.setAttribute('spellcheck', 'false');
     _disableSpellcheckOn(scope);
-    scope.querySelectorAll?.(SPELLCHECK_SELECTOR).forEach(_disableSpellcheckOn);
+    if (scope.nodeType !== 1 || scope.childElementCount > 0) {
+      scope.querySelectorAll?.(SPELLCHECK_SELECTOR).forEach(_disableSpellcheckOn);
+    }
   }
 
   function _browserSupport() {
@@ -95439,13 +95619,18 @@ ${reason.message}`
 
   function installMutationObserver() {
     const observer = new MutationObserver(records => {
+      let sharedForLabels = null;
       for (const record of records) {
-        record.addedNodes?.forEach(node => {
-          if (node.nodeType === 1) {
-            disableSpellcheck(node);
-            ensureControlLabels(node);
-          }
-        });
+        const added = record.addedNodes;
+        if (!added || !added.length) continue;
+        for (let i = 0; i < added.length; i += 1) {
+          const node = added[i];
+          if (node.nodeType !== 1 || node.namespaceURI === 'http://www.w3.org/2000/svg') continue;
+          if (node.dataset?.bdRole === 'massive-lod-canvas') continue;
+          disableSpellcheck(node);
+          if (!sharedForLabels && added.length > 8) sharedForLabels = _buildForLabelSet();
+          ensureControlLabels(node, sharedForLabels);
+        }
       }
     });
     observer.observe(document.documentElement, { childList: true, subtree: true });
@@ -100567,14 +100752,42 @@ async function _applyImportedCustomColors(rawColors, mode) {
     return rgbToHex(next.r, next.g, next.b);
   }
 
-  function getNodeDepth(board, node) {
+  const _coloringIndexCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+  function _getBoardColoringIndex(board) {
+    const nodes = board?.nodes;
+    if (!Array.isArray(nodes) || nodes.length <= 120 || !_coloringIndexCache) return null;
+    const sig = `${nodes.length}|${board._topicMutationVersion || 0}|${nodes[0]?.id || ''}|${nodes[nodes.length - 1]?.id || ''}`;
+    const cached = _coloringIndexCache.get(nodes);
+    if (cached && cached.sig === sig) return cached;
+    const byId = new Map();
+    const childrenByParent = new Map();
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (!n || !n.id) continue;
+      byId.set(n.id, n);
+      const p = n.parent || '';
+      let list = childrenByParent.get(p);
+      if (!list) {
+        list = [];
+        childrenByParent.set(p, list);
+      }
+      list.push(n);
+    }
+    const entry = { sig, byId, childrenByParent, siblingRanks: new Map() };
+    _coloringIndexCache.set(nodes, entry);
+    return entry;
+  }
+
+  function getNodeDepth(board, node, idx) {
     let depth = 0;
     let cur = node;
     const seen = new Set();
+    const byId = idx?.byId || null;
     while (cur && cur.parent && depth < 100) {
       if (seen.has(cur.id)) break;
       seen.add(cur.id);
-      const parent = (board.nodes || []).find(v => v.id === cur.parent);
+      const parent = byId ? byId.get(cur.parent) : (board.nodes || []).find(v => v.id === cur.parent);
       if (!parent) break;
       cur = parent;
       depth += 1;
@@ -100582,24 +100795,43 @@ async function _applyImportedCustomColors(rawColors, mode) {
     return depth;
   }
 
-  function getAncestorAtDepth(board, node, targetDepth) {
+  function getAncestorAtDepth(board, node, targetDepth, idx) {
     const chain = [];
     let cur = node;
     const seen = new Set();
+    const byId = idx?.byId || null;
     while (cur && chain.length < 100) {
       if (seen.has(cur.id)) break;
       seen.add(cur.id);
       chain.unshift(cur);
       if (!cur.parent) break;
-      cur = (board.nodes || []).find(v => v.id === cur.parent);
+      cur = byId ? byId.get(cur.parent) : (board.nodes || []).find(v => v.id === cur.parent);
     }
     return chain[targetDepth] || chain[chain.length - 1] || node;
   }
 
-  function getSiblingIndex(board, node) {
+  function getSiblingIndex(board, node, idx) {
     if (!node) return 0;
+    const parentKey = node.parent || '';
+    if (idx) {
+      let rankMap = idx.siblingRanks.get(parentKey);
+      if (!rankMap) {
+        const siblings = (idx.childrenByParent.get(parentKey) || []).slice().sort((a, b) => {
+          const ay = Number.isFinite(+a.y) ? +a.y : 0;
+          const by = Number.isFinite(+b.y) ? +b.y : 0;
+          if (ay !== by) return ay - by;
+          const ax = Number.isFinite(+a.x) ? +a.x : 0;
+          const bx = Number.isFinite(+b.x) ? +b.x : 0;
+          return ax - bx;
+        });
+        rankMap = new Map();
+        for (let i = 0; i < siblings.length; i++) rankMap.set(siblings[i].id, i);
+        idx.siblingRanks.set(parentKey, rankMap);
+      }
+      return rankMap.get(node.id) ?? 0;
+    }
     const siblings = (board.nodes || [])
-      .filter(v => (v.parent || '') === (node.parent || ''))
+      .filter(v => (v.parent || '') === parentKey)
       .sort((a, b) => {
         const ay = Number.isFinite(+a.y) ? +a.y : 0;
         const by = Number.isFinite(+b.y) ? +b.y : 0;
@@ -100619,11 +100851,12 @@ async function _applyImportedCustomColors(rawColors, mode) {
       ? themePalette
       : (Array.isArray(rule.palette) && rule.palette.length ? rule.palette : FALLBACK_PALETTE);
     const startDepth = Math.max(0, +rule.startDepth || 0);
-    const depth = getNodeDepth(board, node);
+    const idx = _getBoardColoringIndex(board);
+    const depth = getNodeDepth(board, node, idx);
     if (depth < startDepth) return '';
 
-    const basisNode = rule.siblingShift === false ? getAncestorAtDepth(board, node, 0) : getAncestorAtDepth(board, node, startDepth);
-    let index = getSiblingIndex(board, basisNode);
+    const basisNode = rule.siblingShift === false ? getAncestorAtDepth(board, node, 0, idx) : getAncestorAtDepth(board, node, startDepth, idx);
+    let index = getSiblingIndex(board, basisNode, idx);
     const depthOffset = Math.max(0, depth - startDepth);
     const depthShift = rule.depthShift || 'propagate';
     if (depthShift === 'paletteLoop') index += depthOffset;
@@ -100658,7 +100891,9 @@ async function _applyImportedCustomColors(rawColors, mode) {
     const node = args?.node;
     const base = { ...(args?.baseStyle || {}) };
     if (!board || !node) return base;
-    const theme = global.MeldexThemeManager?.getActiveBoardTheme?.(board);
+    const theme = args?.theme !== undefined
+      ? args.theme
+      : global.MeldexThemeManager?.getActiveBoardTheme?.(board);
     const boardTheme = theme?.board || {};
     // トピックスタイルを明示的に選んだトピック（スタイル選択・テンプレートで指定）は、そのスタイルの
     // 色を優先する。テーマの色分けは、スタイルを選んでいない既定のトピックだけに当てる。

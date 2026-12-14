@@ -1346,11 +1346,74 @@
   }
 
   async function apiRpc(route, body, options) {
+    if (_isCoalesceableDropboxRead(route, options)) {
+      const initialSession = await getValidSession();
+      const coalesceKey = _dropboxReadCoalesceKey(route, body, options, initialSession);
+      if (coalesceKey) {
+        const existing = _inflightDropboxReadRpcs.get(coalesceKey);
+        if (existing) {
+          const shared = await existing;
+          return _cloneDropboxRpcPayload(shared);
+        }
+        const promise = _apiRpcUncoalesced(route, body, options, initialSession).finally(() => {
+          if (_inflightDropboxReadRpcs.get(coalesceKey) === promise) {
+            _inflightDropboxReadRpcs.delete(coalesceKey);
+          }
+        });
+        _inflightDropboxReadRpcs.set(coalesceKey, promise);
+        const result = await promise;
+        return _cloneDropboxRpcPayload(result);
+      }
+      return _apiRpcUncoalesced(route, body, options, initialSession);
+    }
+    if (typeof route === 'string' && route.startsWith('files/') && route !== 'files/list_folder/continue') {
+      _inflightDropboxReadRpcs.clear();
+    }
+    return _apiRpcUncoalesced(route, body, options, undefined);
+  }
+
+  const _inflightDropboxReadRpcs = new Map();
+
+  function _isCoalesceableDropboxRead(route, options) {
+    if (route !== 'files/get_metadata' && route !== 'files/list_folder') return false;
+    return !(options?.bypassReadCoalesce === true || options?.signal);
+  }
+
+  function _cloneDropboxRpcPayload(payload) {
+    if (payload == null || typeof payload !== 'object') return payload;
+    try {
+      return typeof structuredClone === 'function' ? structuredClone(payload) : JSON.parse(JSON.stringify(payload));
+    } catch {
+      return payload;
+    }
+  }
+
+  function _dropboxReadCoalesceKey(route, body, options, session) {
+    if (!_isCoalesceableDropboxRead(route, options)) return '';
+    try {
+      const accountId = String(session?.accountId || session?.account?.account_id || options?.expectedAccountId || '');
+      const rootNs = String(options?.rootNamespaceId || session?.account?.root_info?.root_namespace_id || '');
+      return [
+        route,
+        accountId,
+        String(options?.namespaceKind || 'home'),
+        rootNs,
+        String(options?.sharedLinkUrl || ''),
+        JSON.stringify(body ?? null),
+      ].join('\n');
+    } catch {
+      return '';
+    }
+  }
+
+  async function _apiRpcUncoalesced(route, body, options, prefetchedSession) {
     // 取り込み・移動の調査用の記録に、どの処理がどの場所へ通信したかを残す（記録中だけ）
     window.MeldexIntakeTrace?.noteRequest?.(route, body?.path || body?.from_path || '');
     if (route === 'files/get_metadata' || route === 'files/list_folder') await _guardMissingRead(body?.path, options);
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const session = await getValidSession();
+      const session = (attempt === 0 && prefetchedSession !== undefined)
+        ? prefetchedSession
+        : await getValidSession();
       const token = _accessTokenForSession(session, options?.expectedAccountId);
       if (!token) throw new Error('Dropboxへもう一度接続してください');
       const response = await _fetchDropboxWithRetry(route, async () => {
@@ -1370,7 +1433,7 @@
         } finally {
           deadline.clear();
         }
-      }, _isMediaRead(route, body?.path), _queueControl(options));
+      }, _isMediaRead(route, body?.path), typeof _queueControl === 'function' ? _queueControl(options) : undefined);
       if (response.ok) {
         if (/^files\/(?:create_folder|delete|move|copy|restore|lock_file_batch|unlock_file_batch)/.test(route)
             && !/\/check(?:_v\d+)?$/.test(route)) {

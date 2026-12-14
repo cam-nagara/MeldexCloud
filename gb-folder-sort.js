@@ -22,11 +22,29 @@ function getFolderSortOptions() {
   return FOLDER_SORT_OPTIONS.map(option => ({ ...option }));
 }
 
+const _folderSortDateCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+
 function _folderSortDateValue(item, key) {
   const raw = key === 'created'
     ? (item?.created || item?.created_at || item?.modified || item?.mtime || '')
     : (item?.modified || item?.mtime || item?.created || item?.created_at || '');
-  const parsed = raw ? Date.parse(raw) : NaN;
+  if (!raw) return 0;
+  if (_folderSortDateCache && item && typeof item === 'object') {
+    let rec = _folderSortDateCache.get(item);
+    if (!rec) {
+      rec = {};
+      _folderSortDateCache.set(item, rec);
+    }
+    const rawKey = key === 'created' ? 'cRaw' : 'mRaw';
+    const valKey = key === 'created' ? 'cVal' : 'mVal';
+    if (rec[rawKey] === raw) return rec[valKey];
+    const parsed = Date.parse(raw);
+    const val = Number.isFinite(parsed) ? parsed : 0;
+    rec[rawKey] = raw;
+    rec[valKey] = val;
+    return val;
+  }
+  const parsed = Date.parse(raw);
   return Number.isFinite(parsed) ? parsed : 0;
 }
 

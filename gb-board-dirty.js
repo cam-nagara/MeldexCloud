@@ -64,6 +64,7 @@ function bdApplySelectionDomClass() {
   });
   _bdAppliedSelection.clear();
   next.forEach(id => _bdAppliedSelection.add(id));
+  if (typeof bdScheduleMassiveCanvasDraw === 'function') bdScheduleMassiveCanvasDraw();
 }
 
 function bdCreateEmptyDirtyState() {
@@ -277,6 +278,12 @@ function bdFlushBoardUpdates() {
   }
   const rendered = bdFlushDirtyNodes(state);
   bdFlushDirtyMovedNodes(state, rendered);
+  if (typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive()) {
+    if (state.dirtyNodeIds.size || state.dirtyMovedNodeIds.size) {
+      if (typeof bdMassiveBuildSpatialIndex === 'function') bdMassiveBuildSpatialIndex();
+    }
+    if (typeof bdScheduleMassiveCanvasDraw === 'function') bdScheduleMassiveCanvasDraw();
+  }
   bdFlushDirtySelection(state, rendered);
   bdFlushDirtyConnections(state);
   bdFlushDirtyFrames(state);
@@ -323,12 +330,21 @@ function bdFlushDirtyFullRender(state, started) {
 function bdFlushDirtyNodes(state) {
   const rendered = new Set();
   if (!state.dirtyNodeIds.size) return rendered;
+  const isMassive = typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive();
   const ctx = typeof bdCreateRenderContext === 'function' ? bdCreateRenderContext() : null;
   for (const nodeId of state.dirtyNodeIds) {
+    if (isMassive && !document.getElementById('bdn-' + nodeId)) {
+      rendered.add(nodeId);
+      continue;
+    }
     const ok = typeof bdReplaceNodeElement === 'function'
       ? bdReplaceNodeElement(nodeId, { renderContext: ctx })
       : false;
     if (!ok) {
+      if (isMassive) {
+        rendered.add(nodeId);
+        continue;
+      }
       state.needsFullRender = true;
       state.fullRenderReason = 'node-replace-fallback:' + nodeId;
       bdRequestFullRender(state.fullRenderReason);

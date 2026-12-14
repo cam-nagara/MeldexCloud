@@ -177,10 +177,15 @@ function _bdMinimapNodeRect(node) {
 
 function _bdMinimapRenderContext() {
   const context = typeof bdCreateRenderContext === 'function' ? bdCreateRenderContext() : null;
-  const nodesById = new Map();
-  for (const node of bd.nodes || []) {
-    if (node && !nodesById.has(node.id)) nodesById.set(node.id, node);
-  }
+  const nodesById = typeof bdEnsureFastBoardIndexes === 'function'
+    ? bdEnsureFastBoardIndexes().nodes
+    : (() => {
+        const m = new Map();
+        for (const node of bd.nodes || []) {
+          if (node && !m.has(node.id)) m.set(node.id, node);
+        }
+        return m;
+      })();
   return { ...context, nodesById };
 }
 
@@ -221,6 +226,11 @@ function _bdMinimapIsConnectionVisible(conn, renderContext) {
 
 function _bdMinimapVisibilityCacheKey() {
   const drillRoot = (typeof _bdDrillRoot !== 'undefined' && _bdDrillRoot) ? _bdDrillRoot : '';
+  const nodeCount = Array.isArray(bd?.nodes) ? bd.nodes.length : 0;
+  const connCount = Array.isArray(bd?.connections) ? bd.connections.length : 0;
+  if (nodeCount > 250 || connCount > 250) {
+    return `${bd?.path || ''}|${bd?._topicMutationVersion || 0}|${nodeCount}|${connCount}|${bd?.statusFilter || ''}|${drillRoot}|${JSON.stringify(bd?.displayFilters || {})}`;
+  }
   const normPoint = point => {
     const normalized = typeof bdNormalizeConnectionPoint === 'function' ? bdNormalizeConnectionPoint(point) : null;
     return normalized ? `${normalized.x},${normalized.y}` : '';
@@ -236,8 +246,10 @@ function _bdMinimapVisibilityCacheKey() {
   return `${bd?.statusFilter || ''}|${drillRoot}|${JSON.stringify(bd?.displayFilters || {})}|${nodeKey}|${connKey}`;
 }
 
-function _bdMinimapNodeFillColor(node, statusDef) {
-  const eff = (typeof bdGetNodeStyle === 'function') ? bdGetNodeStyle(node) : null;
+function _bdMinimapNodeFillColor(node, statusDef, precomputedStyle) {
+  const eff = precomputedStyle !== undefined
+    ? precomputedStyle
+    : ((typeof bdGetNodeStyle === 'function') ? bdGetNodeStyle(node) : null);
   if (eff?.bgColor) return eff.bgColor;
   if (node?.bgColor) return node.bgColor;
   if (statusDef?.color) return statusDef.color;
@@ -504,29 +516,76 @@ function _bdRenderMinimapCacheNow(offscreen, W, H, bounds, scale, ox, oy, accent
     const y = rect.y * scale + oy;
     const statusDef = (n.status && typeof bdStatusDef === 'function') ? bdStatusDef(n.status) : null;
     const nodeStyle = (typeof bdGetNodeStyle === 'function') ? bdGetNodeStyle(n) : null;
-    ctx.fillStyle = _bdMinimapNodeFillColor(n, statusDef);
+    ctx.fillStyle = _bdMinimapNodeFillColor(n, statusDef, nodeStyle);
     ctx.globalAlpha = (statusDef ? (statusDef.opacity ?? 1) : 1) * _bdNormalizeStyleOpacity(nodeStyle?.bgOpacity, 1);
     ctx.fillRect(x, y, rect.w * scale, rect.h * scale);
     ctx.globalAlpha = 1;
   });
-  bd.connections.forEach(c => {
-    if (!_bdMinimapIsConnectionVisible(c, renderContext)) return;
-    const fromPoint = _bdMinimapConnectionEndpointPoint(c, 'from', renderContext);
-    const toPoint = _bdMinimapConnectionEndpointPoint(c, 'to', renderContext);
-    if (!fromPoint || !toPoint) return;
-    const style = (typeof bdGetConnectionStyle === 'function') ? bdGetConnectionStyle(c) : null;
-    ctx.strokeStyle = c.color || style?.color || accentColor || '#888';
-    ctx.lineWidth = Math.max(0.5, Math.min(2, (c.width || style?.width || 1) * 0.35));
-    ctx.globalAlpha = (c.hidden ? 0.18 : 1) * _bdNormalizeStyleOpacity(style?.colorOpacity, 1);
-    if (c.hidden) ctx.setLineDash([3, 5]);
-    else ctx.setLineDash([]);
-    ctx.beginPath();
-    ctx.moveTo(fromPoint.x * scale + ox, fromPoint.y * scale + oy);
-    ctx.lineTo(toPoint.x * scale + ox, toPoint.y * scale + oy);
-    ctx.stroke();
+  if (bd.connections.length > 400) {
+    const solidBatches = new Map();
+    bd.connections.forEach(c => {
+      if (!_bdMinimapIsConnectionVisible(c, renderContext)) return;
+      const fromPoint = _bdMinimapConnectionEndpointPoint(c, 'from', renderContext);
+      const toPoint = _bdMinimapConnectionEndpointPoint(c, 'to', renderContext);
+      if (!fromPoint || !toPoint) return;
+      const style = (typeof bdGetConnectionStyle === 'function') ? bdGetConnectionStyle(c) : null;
+      const stroke = c.color || style?.color || accentColor || '#888';
+      const lw = Math.max(0.5, Math.min(2, (c.width || style?.width || 1) * 0.35));
+      const alpha = (c.hidden ? 0.18 : 1) * _bdNormalizeStyleOpacity(style?.colorOpacity, 1);
+      if (c.hidden) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = lw;
+        ctx.globalAlpha = alpha;
+        ctx.setLineDash([3, 5]);
+        ctx.beginPath();
+        ctx.moveTo(fromPoint.x * scale + ox, fromPoint.y * scale + oy);
+        ctx.lineTo(toPoint.x * scale + ox, toPoint.y * scale + oy);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.setLineDash([]);
+        return;
+      }
+      const bKey = `${stroke}|${lw.toFixed(2)}|${alpha.toFixed(2)}`;
+      let arr = solidBatches.get(bKey);
+      if (!arr) {
+        arr = { stroke, lw, alpha, coords: [] };
+        solidBatches.set(bKey, arr);
+      }
+      arr.coords.push(fromPoint.x * scale + ox, fromPoint.y * scale + oy, toPoint.x * scale + ox, toPoint.y * scale + oy);
+    });
+    solidBatches.forEach(batch => {
+      ctx.strokeStyle = batch.stroke;
+      ctx.lineWidth = batch.lw;
+      ctx.globalAlpha = batch.alpha;
+      ctx.beginPath();
+      const coords = batch.coords;
+      for (let i = 0; i < coords.length; i += 4) {
+        ctx.moveTo(coords[i], coords[i + 1]);
+        ctx.lineTo(coords[i + 2], coords[i + 3]);
+      }
+      ctx.stroke();
+    });
     ctx.globalAlpha = 1;
-    ctx.setLineDash([]);
-  });
+  } else {
+    bd.connections.forEach(c => {
+      if (!_bdMinimapIsConnectionVisible(c, renderContext)) return;
+      const fromPoint = _bdMinimapConnectionEndpointPoint(c, 'from', renderContext);
+      const toPoint = _bdMinimapConnectionEndpointPoint(c, 'to', renderContext);
+      if (!fromPoint || !toPoint) return;
+      const style = (typeof bdGetConnectionStyle === 'function') ? bdGetConnectionStyle(c) : null;
+      ctx.strokeStyle = c.color || style?.color || accentColor || '#888';
+      ctx.lineWidth = Math.max(0.5, Math.min(2, (c.width || style?.width || 1) * 0.35));
+      ctx.globalAlpha = (c.hidden ? 0.18 : 1) * _bdNormalizeStyleOpacity(style?.colorOpacity, 1);
+      if (c.hidden) ctx.setLineDash([3, 5]);
+      else ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(fromPoint.x * scale + ox, fromPoint.y * scale + oy);
+      ctx.lineTo(toPoint.x * scale + ox, toPoint.y * scale + oy);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.setLineDash([]);
+    });
+  }
 }
 
 // ミニマップはパネルにフィット（アスペクト比維持）。わずかな余白を残す。

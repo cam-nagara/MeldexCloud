@@ -394,6 +394,14 @@
     var range = local && !local.farAway
       ? engine.computeVisibleRange({ offsets: state.offsets, scrollTop: local.top, viewportHeight: local.height, overscan: OVERSCAN_ROWS })
       : { start: 0, end: 0 };
+    var expectedCount = Math.max(0, range.end - range.start);
+    if (range.start === state.rangeStart && range.end === state.rangeEnd && state.mountedByIndex.size === expectedCount) {
+      var allInRange = true;
+      for (var chk = range.start; chk < range.end; chk++) {
+        if (!state.mountedByIndex.has(chk)) { allInRange = false; break; }
+      }
+      if (allInRange) return;
+    }
     state.rangeStart = range.start;
     state.rangeEnd = range.end;
 
@@ -404,14 +412,17 @@
       if (item && item.path && item.path === _dragExemptPath) return;
       _unmountRow(state, index);
     });
-    // 範囲内を必要な分だけマウント
+    // 範囲内を必要な分だけDocumentFragmentで一括マウント
+    var mountFrag = null;
     for (var i = range.start; i < range.end; i++) {
       if (state.mountedByIndex.has(i)) continue;
-      _mountRow(childrenDiv, state, i);
+      if (!mountFrag) mountFrag = document.createDocumentFragment();
+      _mountRow(childrenDiv, state, i, mountFrag);
     }
+    if (mountFrag) childrenDiv.appendChild(mountFrag);
   }
 
-  function _mountRow(childrenDiv, state, index) {
+  function _mountRow(childrenDiv, state, index, targetParent) {
     var entry = state.flat[index];
     if (!entry) return;
     var item = entry.data;
@@ -427,7 +438,7 @@
     rowEl.style.right = '0';
     rowEl.dataset.gbVirtualIndex = String(index);
     _appendDepthLines(rowEl, entry.depth);
-    childrenDiv.appendChild(rowEl);
+    (targetParent || childrenDiv).appendChild(rowEl);
     state.mountedByIndex.set(index, rowEl);
     if (item.path) state.mountedById.set(item.path, rowEl);
     if (managesExpansion) {

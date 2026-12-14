@@ -289,6 +289,7 @@ function renderPivotFooter(visibleProps, entitiesMap, entityNames, pinnedCols, s
 
   // フェーズ2: エントリ名列（集計ラベル）も他の列と同じ並べ替え順序（renderedCols）で配置する
   const cols = Array.isArray(renderedCols) && renderedCols.length ? renderedCols : ['__entity__', ...visibleProps];
+  const pinnedColSet = new Set(Array.isArray(pinnedCols) ? pinnedCols : []);
   const effectivePinnedOffsets = pinnedOffsets || (typeof _dbPinnedColumnOffsets === 'function'
     ? _dbPinnedColumnOffsets(cols, pinnedCols, entityColumnPinned, savedWidths, _footerEntW, rowControlsWidth)
     : {});
@@ -306,7 +307,7 @@ function renderPivotFooter(visibleProps, entitiesMap, entityNames, pinnedCols, s
     td.dataset.dbColToken = propName;
     td.setAttribute('role', 'cell');
     td.setAttribute('aria-label', `集計 / ${propName}`);
-    if (pinnedCols.includes(propName)) {
+    if (pinnedColSet.has(propName)) {
       td.classList.add('col-pinned');
       const pinnedLeft = effectivePinnedOffsets[propName];
       if (Number.isFinite(pinnedLeft)) td.style.left = pinnedLeft + 'px';
@@ -314,19 +315,22 @@ function renderPivotFooter(visibleProps, entitiesMap, entityNames, pinnedCols, s
 
     const countType = countTypes[propName] || 'none';
     const fPtc = propTypes?.[propName];
-    // 拡張集計エンジン使用（gb-db-aggregate.js）
-    const resolvedType = fPtc?.type || (typeof inferPropertyType === 'function' ? inferPropertyType(propName, entitiesMap, entityNames, filterMode) : 'text');
-    const needsAsyncAggregation = fPtc?.type === 'rollup' && typeof calcAggregationAsync === 'function';
-    const result = needsAsyncAggregation ? '計算中...' : (typeof calcAggregation === 'function'
-      ? calcAggregation(propName, entitiesMap, entityNames, countType, fPtc, propTypes, filterMode)
-      : calcColumnCount(propName, entitiesMap, entityNames, countType, fPtc, propTypes, filterMode));
+    const resolveAggTypes = () => {
+      const resolvedType = fPtc?.type || (typeof inferPropertyType === 'function' ? inferPropertyType(propName, entitiesMap, entityNames, filterMode) : 'text');
+      return typeof getAggregationTypesForProperty === 'function'
+        ? getAggregationTypesForProperty(resolvedType)
+        : [{key:'none',label:'-'},{key:'count',label:'件数'},{key:'unique',label:'ユニーク'},{key:'empty',label:'空'},{key:'not_empty',label:'非空'}];
+    };
+    const needsAsyncAggregation = countType !== 'none' && fPtc?.type === 'rollup' && typeof calcAggregationAsync === 'function';
+    const result = countType === 'none'
+      ? ''
+      : (needsAsyncAggregation ? '計算中...' : (typeof calcAggregation === 'function'
+          ? calcAggregation(propName, entitiesMap, entityNames, countType, fPtc, propTypes, filterMode)
+          : calcColumnCount(propName, entitiesMap, entityNames, countType, fPtc, propTypes, filterMode)));
 
     const wrapper = document.createElement('div');
     wrapper.style.cssText = 'display:flex;align-items:center;gap:4px;';
-    // 型に応じた集計タイプ一覧を取得
-    const aggTypes = typeof getAggregationTypesForProperty === 'function'
-      ? getAggregationTypesForProperty(resolvedType)
-      : [{key:'none',label:'-'},{key:'count',label:'件数'},{key:'unique',label:'ユニーク'},{key:'empty',label:'空'},{key:'not_empty',label:'非空'}];
+    let cachedAggTypes = countType === 'none' ? null : resolveAggTypes();
     const sel = document.createElement('button');
     sel.type = 'button';
     sel.className = 'count-type-select';
@@ -334,12 +338,13 @@ function renderPivotFooter(visibleProps, entitiesMap, entityNames, pinnedCols, s
     sel.setAttribute('aria-haspopup', 'listbox');
     sel.setAttribute('aria-expanded', 'false');
     sel.setAttribute('aria-label', `集計タイプ / ${propName}`);
-    sel.textContent = _pivotAggregationLabel(aggTypes, countType);
+    sel.textContent = countType === 'none' ? '-' : _pivotAggregationLabel(cachedAggTypes, countType);
     sel.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (!cachedAggTypes) cachedAggTypes = resolveAggTypes();
       sel.setAttribute('aria-expanded', 'true');
-      _openPivotAggregationDropdown(sel, aggTypes, countType, (nextType) => {
+      _openPivotAggregationDropdown(sel, cachedAggTypes, countType, (nextType) => {
         sel.setAttribute('aria-expanded', 'false');
         setCountType(dbPath, propName, nextType, { ctx });
         renderPivot(ctx);

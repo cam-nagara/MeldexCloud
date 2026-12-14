@@ -1188,6 +1188,11 @@ function renderGallery(ctx) {
   const galleryCfg = _getGalleryConfig(dbPath, ctx);
   const activeCardProps = Array.isArray(galleryCfg.cardProps) ? galleryCfg.cardProps : _galleryDefaultCardProps(visibleProps);
 
+  if (ctx?._galleryVirtualObserver) {
+    try { ctx._galleryVirtualObserver.disconnect(); } catch {}
+    ctx._galleryVirtualObserver = null;
+  }
+
   const toolbar = _buildGalleryToolbar(dbPath, galleryCfg, visibleProps, activeCardProps, ctx);
   const grid = document.createElement('div');
   grid.className = 'gallery-grid';
@@ -1196,7 +1201,12 @@ function renderGallery(ctx) {
     grid.style.setProperty('--db-content-thumbnail-size', galleryCfg.thumbnailSizePx + 'px');
   }
 
-  entityNames.forEach(entityName => {
+  const visiblePropsSet = new Set(visibleProps);
+  const cardPropNames = Array.isArray(galleryCfg.cardProps)
+    ? galleryCfg.cardProps.filter(propName => visiblePropsSet.has(propName))
+    : _galleryDefaultCardProps(visibleProps);
+
+  const buildGalleryCard = (entityName) => {
     const entityData = entitiesMap[entityName];
     const card = document.createElement('div');
     card.className = 'gallery-card';
@@ -1249,15 +1259,6 @@ function renderGallery(ctx) {
     }
 
     let shown = 0;
-    const cardPropNames = Array.isArray(galleryCfg.cardProps)
-      ? galleryCfg.cardProps.filter(propName => visibleProps.includes(propName))
-      : _galleryDefaultCardProps(visibleProps);
-    // 画像は「カードに表示する列」で有効な画像型列だけを対象にする。未選択列や別列からの
-    // 補完（フィルタリングされていない全画像型列の走査・拡張子推測によるフォールバック）は行わない。
-    // 有効な画像型列が複数ある場合は、列の表示順に、各列のサムネ数（cardImageThumbCount）まで
-    // 個別に並べる（総数の上限は「サムネ数×有効な画像型列数」）。
-    // 「表示列」の並び順どおりにカードへ積む（2026-11-18）。以前は画像の列を必ず先頭へ
-    // まとめていたため、設定した順番と表示がずれていた。画像以外の列が続く間は1つの枠に入れる。
     let hasContentImage = false;
     let propsDiv = null;
     const currentPropsDiv = () => {
@@ -1299,7 +1300,6 @@ function renderGallery(ctx) {
       window.MeldexDbBodyExcerpt?.append(card, card.dataset.meldexEntityPath);
     }
     for (const propName of cardPropNames) {
-      // sourceプロパティ: メタデータから表示
       const ptcG = propTypes[propName];
       if (ptcG?.type === 'image') { appendImageColumn(propName); continue; }
       const propRow = _dbCardPropRow(dbPath, entityName, entityData, propName, ptcG, ctx);
@@ -1335,8 +1335,65 @@ function renderGallery(ctx) {
       card.appendChild(relDiv);
     }
 
-    grid.appendChild(card);
-  });
+    return card;
+  };
+
+  const GALLERY_VIRTUAL_THRESHOLD = 200;
+  const GALLERY_INITIAL_BATCH = 120;
+  const GALLERY_BATCH_STEP = 120;
+  if (entityNames.length <= GALLERY_VIRTUAL_THRESHOLD || ctx?._dbDisableCardVirtualization === true) {
+    const frag = document.createDocumentFragment();
+    entityNames.forEach(entityName => frag.appendChild(buildGalleryCard(entityName)));
+    grid.appendChild(frag);
+  } else {
+    let renderedCount = 0;
+    const sentinel = document.createElement('button');
+    sentinel.type = 'button';
+    sentinel.className = 'gallery-virtual-sentinel';
+    sentinel.dataset.e2eId = 'gallery-virtual-sentinel';
+    sentinel.style.cssText = 'grid-column:1 / -1;padding:10px 14px;margin:8px 0;border:1px dashed var(--border);border-radius:6px;background:transparent;color:var(--fg2);font-size:12px;cursor:pointer;text-align:center;';
+    const updateSentinelText = () => {
+      const rem = Math.max(0, entityNames.length - renderedCount);
+      sentinel.textContent = `さらに表示（残り ${rem.toLocaleString()} / 全 ${entityNames.length.toLocaleString()} 件）`;
+    };
+    const appendGalleryBatch = (batchSize = GALLERY_BATCH_STEP) => {
+      if (renderedCount >= entityNames.length) return false;
+      const end = Math.min(entityNames.length, renderedCount + batchSize);
+      const frag = document.createDocumentFragment();
+      for (let i = renderedCount; i < end; i++) {
+        frag.appendChild(buildGalleryCard(entityNames[i]));
+      }
+      renderedCount = end;
+      if (sentinel.parentNode === grid) grid.insertBefore(frag, sentinel);
+      else grid.appendChild(frag);
+      if (renderedCount >= entityNames.length) {
+        if (ctx?._galleryVirtualObserver) {
+          try { ctx._galleryVirtualObserver.disconnect(); } catch {}
+          ctx._galleryVirtualObserver = null;
+        }
+        sentinel.remove();
+        return false;
+      }
+      updateSentinelText();
+      return true;
+    };
+    grid.appendChild(sentinel);
+    appendGalleryBatch(GALLERY_INITIAL_BATCH);
+    sentinel.addEventListener('click', () => appendGalleryBatch(GALLERY_BATCH_STEP * 2));
+    if (typeof IntersectionObserver === 'function') {
+      const io = new IntersectionObserver((entries) => {
+        if (entries.some(e => e.isIntersecting)) appendGalleryBatch(GALLERY_BATCH_STEP);
+      }, { root: null, rootMargin: '800px 0px' });
+      io.observe(sentinel);
+      ctx._galleryVirtualObserver = io;
+    }
+    container.onscroll = () => {
+      if (renderedCount >= entityNames.length) return;
+      if (container.scrollTop + container.clientHeight + 800 >= container.scrollHeight) {
+        appendGalleryBatch(GALLERY_BATCH_STEP);
+      }
+    };
+  }
 
   container.innerHTML = '';
   container.appendChild(toolbar);
@@ -1618,6 +1675,19 @@ function renderKanban(ctx) {
     renderKanban(ctx);
     if (restoreFocus) container.querySelector('[data-e2e-id="kanban-group-filter"]')?.focus({ preventScroll: true });
   };
+  if (Array.isArray(ctx?._kanbanVirtualObservers)) {
+    ctx._kanbanVirtualObservers.forEach(io => { try { io.disconnect(); } catch {} });
+  }
+  ctx._kanbanVirtualObservers = [];
+  const kanbanVisiblePropsSet = new Set(visibleProps);
+  const kanbanCardPropNames = Array.isArray(kanbanCfg.cardProps)
+    ? kanbanCfg.cardProps.filter(propName => kanbanVisiblePropsSet.has(propName) && propName !== groupByProp)
+    : _kanbanDefaultCardProps(visibleProps, groupByProp);
+  const isMassiveKanban = entityNames.length > 300;
+  const KANBAN_COL_VIRTUAL_THRESHOLD = isMassiveKanban ? 50 : 160;
+  const KANBAN_INITIAL_BATCH = isMassiveKanban ? 50 : 100;
+  const KANBAN_BATCH_STEP = 100;
+
   const visibleGroupKeys = savedIndex < 0 ? groupKeys : [groupKeys[savedIndex]];
   visibleGroupKeys.forEach(colKey => {
     const cards = columns.get(colKey);
@@ -1812,7 +1882,7 @@ function renderKanban(ctx) {
     });
 
     // カード描画
-    cards.forEach(card => {
+    const buildKanbanCard = (card) => {
       const cardEl = document.createElement('div');
       cardEl.className = 'kanban-card';
       cardEl.dataset.entity = card.name;
@@ -1870,10 +1940,7 @@ function renderKanban(ctx) {
 
       const propsDiv = document.createElement('div');
       propsDiv.className = 'kanban-card-props';
-      const cardPropNames = Array.isArray(kanbanCfg.cardProps)
-        ? kanbanCfg.cardProps.filter(propName => visibleProps.includes(propName) && propName !== groupByProp)
-        : _kanbanDefaultCardProps(visibleProps, groupByProp);
-      const hasContentImage = _renderKanbanCardProps(propsDiv, card, cardPropNames, ctx, {
+      const hasContentImage = _renderKanbanCardProps(propsDiv, card, kanbanCardPropNames, ctx, {
         cardImageThumbCount: kanbanCfg.cardImageThumbCount,
         contentFallback: kanbanCfg.showBodyExcerpt === true,
       });
@@ -1882,8 +1949,58 @@ function renderKanban(ctx) {
       }
       cardEl.appendChild(propsDiv);
 
-      colBody.appendChild(cardEl);
-    });
+      return cardEl;
+    };
+
+    if (cards.length <= KANBAN_COL_VIRTUAL_THRESHOLD || ctx?._dbDisableCardVirtualization === true) {
+      const frag = document.createDocumentFragment();
+      cards.forEach(card => frag.appendChild(buildKanbanCard(card)));
+      colBody.appendChild(frag);
+    } else {
+      let renderedCount = 0;
+      const sentinel = document.createElement('button');
+      sentinel.type = 'button';
+      sentinel.className = 'kanban-virtual-sentinel';
+      sentinel.dataset.e2eId = 'kanban-virtual-sentinel';
+      sentinel.style.cssText = 'width:100%;padding:8px 10px;margin-top:6px;border:1px dashed var(--border);border-radius:6px;background:transparent;color:var(--fg2);font-size:12px;cursor:pointer;text-align:center;';
+      const updateSentinelText = () => {
+        const rem = Math.max(0, cards.length - renderedCount);
+        sentinel.textContent = `さらに表示（残り ${rem.toLocaleString()} / ${cards.length.toLocaleString()} 件）`;
+      };
+      const appendKanbanBatch = (batchSize = KANBAN_BATCH_STEP) => {
+        if (renderedCount >= cards.length) return false;
+        const end = Math.min(cards.length, renderedCount + batchSize);
+        const frag = document.createDocumentFragment();
+        for (let i = renderedCount; i < end; i++) {
+          frag.appendChild(buildKanbanCard(cards[i]));
+        }
+        renderedCount = end;
+        if (sentinel.parentNode === colBody) colBody.insertBefore(frag, sentinel);
+        else colBody.appendChild(frag);
+        if (renderedCount >= cards.length) {
+          sentinel.remove();
+          return false;
+        }
+        updateSentinelText();
+        return true;
+      };
+      colBody.appendChild(sentinel);
+      appendKanbanBatch(KANBAN_INITIAL_BATCH);
+      sentinel.addEventListener('click', () => appendKanbanBatch(KANBAN_BATCH_STEP * 2));
+      if (typeof IntersectionObserver === 'function') {
+        const io = new IntersectionObserver((entries) => {
+          if (entries.some(e => e.isIntersecting)) appendKanbanBatch(KANBAN_BATCH_STEP);
+        }, { root: colBody, rootMargin: '600px 0px' });
+        io.observe(sentinel);
+        ctx._kanbanVirtualObservers.push(io);
+      }
+      colBody.addEventListener('scroll', () => {
+        if (renderedCount >= cards.length) return;
+        if (colBody.scrollTop + colBody.clientHeight + 600 >= colBody.scrollHeight) {
+          appendKanbanBatch(KANBAN_BATCH_STEP);
+        }
+      }, { passive: true });
+    }
 
     col.appendChild(colBody);
     board.appendChild(col);

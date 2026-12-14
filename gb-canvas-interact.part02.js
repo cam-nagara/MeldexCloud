@@ -1,4 +1,5 @@
         if (c.hidden) return;
+        if (typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive() && (bd.connections?.length || 0) > 400) return;
         const pathEl = document.getElementById(`bd-path-${c.id}`);
         if (!pathEl || typeof pathEl.getTotalLength !== 'function') return;
         try {
@@ -57,7 +58,11 @@
       const start = bd._lineToolDrag;
       document.getElementById('bd-conn-preview')?.remove();
       const targetEl = start.dragged
-        ? boardNodeFromTarget(document.elementFromPoint(e.clientX, e.clientY)) : null;
+        ? (boardNodeFromTarget(document.elementFromPoint(e.clientX, e.clientY))
+            || (typeof bdEnsureMassiveNodeMountedAtClientPoint === 'function'
+              ? bdEnsureMassiveNodeMountedAtClientPoint(e.clientX, e.clientY, canvas)
+              : null))
+        : null;
       const created = start.dragged
         ? bdCreateDraggedConnection(start, targetEl, bdScreenToWorld(e.clientX, e.clientY)) : null;
       if (created) showStatus('ラインを追加しました');
@@ -68,7 +73,10 @@
       const rd = bd._rightDragNode;
       document.getElementById('bd-conn-preview')?.remove();
       if (rd.dragged) {
-        const targetEl = boardNodeFromTarget(document.elementFromPoint(e.clientX, e.clientY));
+        const targetEl = boardNodeFromTarget(document.elementFromPoint(e.clientX, e.clientY))
+          || (typeof bdEnsureMassiveNodeMountedAtClientPoint === 'function'
+            ? bdEnsureMassiveNodeMountedAtClientPoint(e.clientX, e.clientY, canvas)
+            : null);
         const created = bdCreateDraggedConnection(rd, targetEl, bdScreenToWorld(e.clientX, e.clientY));
         if (created) showStatus('ラインを追加しました');
       }
@@ -260,7 +268,10 @@
     // 追加・消しゴム・ラインの操作はpointerdown側で完結する。
     // 削除でトピックのDOMが消えた後のdblclickを空白への追加として扱わない。
     if (e.button !== 0 || (bd.tool || 'select') !== 'select') return;
-    const ne = e.target.closest('.bd-node');
+    const ne = e.target.closest('.bd-node')
+      || (typeof bdEnsureMassiveNodeMountedAtClientPoint === 'function'
+        ? bdEnsureMassiveNodeMountedAtClientPoint(e.clientX, e.clientY, canvas)
+        : null);
     if (ne) {
       const nid = ne.id.replace('bdn-','');
       // リンク付きカードはリンク先を開く。Ctrl+ダブルクリックはテキスト編集。

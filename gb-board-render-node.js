@@ -5,10 +5,15 @@ let _bdRenderNodeE2ESeq = 0;
 function bdCollapsedGroupNodeIds(groups) {
   const active = Array.isArray(groups) ? groups : (typeof bd !== 'undefined' ? bd.groups || [] : []);
   const hidden = new Set();
-  active.filter(group => group.collapsed).forEach(group => {
+  const collapsedGroups = active.filter(group => group.collapsed);
+  if (!collapsedGroups.length) return hidden;
+  collapsedGroups.forEach(group => {
     (group.nodeIds || []).forEach(id => {
       hidden.add(id);
-      if (typeof bdDescendants === 'function') bdDescendants(id).forEach(child => hidden.add(child));
+      const sub = typeof bdFastSubtreeIds === 'function'
+        ? bdFastSubtreeIds(id)
+        : (typeof bdDescendants === 'function' ? bdDescendants(id) : []);
+      sub.forEach(child => hidden.add(child));
     });
   });
   return hidden;
@@ -17,20 +22,26 @@ function bdCollapsedGroupNodeIds(groups) {
 function bdCreateRenderContext(options = {}) {
   const hiddenIds = options.hiddenIds instanceof Set ? options.hiddenIds : new Set();
   if (!(options.hiddenIds instanceof Set) && typeof bd !== 'undefined') {
-    const hiddenTopicKeys = new Set((bd.hiddenTopicRefs || []).map(ref => JSON.stringify([
-      String(ref?.sourceId || ''), String(ref?.topicId || ''),
-    ])));
-    bd.nodes.forEach(node => {
-      const ref = node?.topicRef;
-      if (ref && hiddenTopicKeys.has(JSON.stringify([String(ref.sourceId || ''), String(ref.topicId || '')]))) {
-        hiddenIds.add(node.id);
-      }
-    });
-    bd.nodes.forEach(node => {
-      if (node?.collapsed && typeof bdDescendants === 'function') {
-        bdDescendants(node.id).forEach(id => hiddenIds.add(id));
-      }
-    });
+    if (Array.isArray(bd.hiddenTopicRefs) && bd.hiddenTopicRefs.length) {
+      const hiddenTopicKeys = new Set(bd.hiddenTopicRefs.map(ref => JSON.stringify([
+        String(ref?.sourceId || ''), String(ref?.topicId || ''),
+      ])));
+      bd.nodes.forEach(node => {
+        const ref = node?.topicRef;
+        if (ref && hiddenTopicKeys.has(JSON.stringify([String(ref.sourceId || ''), String(ref.topicId || '')]))) {
+          hiddenIds.add(node.id);
+        }
+      });
+    }
+    if (typeof bdFastCollectCollapsedHiddenIds === 'function') {
+      bdFastCollectCollapsedHiddenIds(bd.nodes).forEach(id => hiddenIds.add(id));
+    } else {
+      bd.nodes.forEach(node => {
+        if (node?.collapsed && typeof bdDescendants === 'function') {
+          bdDescendants(node.id).forEach(id => hiddenIds.add(id));
+        }
+      });
+    }
   }
   // 全描画と差分描画で同じ判定を使い、別グループに属する子も早まって再表示しない。
   bdCollapsedGroupNodeIds().forEach(id => hiddenIds.add(id));

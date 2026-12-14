@@ -713,3 +713,628 @@ function bdPushUndoCoalesced(key, windowMs) {
   _bdUndoCoalesceTimer = setTimeout(bdClearUndoCoalesce, span + 20);
   return true;
 }
+
+/* =========================================================================
+   M-039: Massive Board Engine (30,000 - 50,000+ topics)
+   - O(N) collapsed descendant traversal
+   - 512px Spatial Hash Grid for O(1) hit-testing & viewport queries
+   - Hybrid Canvas 2D LOD batch renderer (cards + connections)
+   - Dynamic DOM windowing + instant on-demand DOM card mounting
+   ========================================================================= */
+
+const BD_MASSIVE_BOARD_NODE_THRESHOLD = 400;
+const BD_MASSIVE_SPATIAL_CELL_SIZE = 512;
+const BD_MASSIVE_DOM_MOUNT_CAP = 160;
+const BD_MASSIVE_SELECTED_MOUNT_CAP = 64;
+const BD_MASSIVE_PINNED_CAP = 48;
+
+let _bdMassiveSpatialCells = new Map();
+let _bdMassiveVisibleNodes = [];
+let _bdMassiveNodeBoundsMap = new Map();
+let _bdMassiveHiddenIds = new Set();
+let _bdMassiveRenderContext = null;
+let _bdMassiveMountedIds = new Set();
+let _bdMassivePinnedOrder = [];
+let _bdMassiveViewportRaf = 0;
+let _bdMassiveCanvasRaf = 0;
+let _bdMassiveLastViewportKey = '';
+
+function bdFastCollectCollapsedHiddenIds(targetNodes) {
+  const nodes = Array.isArray(targetNodes)
+    ? targetNodes
+    : ((typeof bd !== 'undefined' && Array.isArray(bd?.nodes)) ? bd.nodes : []);
+  const hidden = new Set();
+  if (!nodes.length) return hidden;
+  const childIndex = new Map();
+  const collapsedRoots = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (!n?.id) continue;
+    if (n.parent) {
+      let arr = childIndex.get(n.parent);
+      if (!arr) {
+        arr = [];
+        childIndex.set(n.parent, arr);
+      }
+      arr.push(n.id);
+    }
+    if (n.collapsed) collapsedRoots.push(n.id);
+  }
+  if (!collapsedRoots.length) return hidden;
+  const stack = [];
+  for (let i = 0; i < collapsedRoots.length; i++) {
+    const kids = childIndex.get(collapsedRoots[i]);
+    if (kids) {
+      for (let j = 0; j < kids.length; j++) stack.push(kids[j]);
+    }
+  }
+  while (stack.length) {
+    const id = stack.pop();
+    if (!id || hidden.has(id)) continue;
+    hidden.add(id);
+    const kids = childIndex.get(id);
+    if (kids) {
+      for (let j = 0; j < kids.length; j++) {
+        if (!hidden.has(kids[j])) stack.push(kids[j]);
+      }
+    }
+  }
+  return hidden;
+}
+
+function bdIsMassiveBoardActive() {
+  if (typeof document === 'undefined' || typeof bd === 'undefined' || !bd || !Array.isArray(bd.nodes)) return false;
+  if (bd._disableMassiveMode === true) return false;
+  if (bd._forceMassiveMode === true) return true;
+  return bd.nodes.length >= BD_MASSIVE_BOARD_NODE_THRESHOLD;
+}
+
+function _bdEstimateMassiveNodeSize(node) {
+  const w = Math.max(40, Number(node?._rw || node?.w) || 160);
+  let h = Number(node?._rh || node?.h) || 0;
+  if (!(h > 0)) {
+    const textLen = typeof node?.text === 'string' ? node.text.length : 0;
+    const lines = textLen > 0 ? Math.min(6, Math.max(1, Math.ceil(textLen / 18))) : 1;
+    h = 22 + lines * 18;
+    if (node?.img) h += 96;
+  }
+  return { w, h: Math.max(28, h) };
+}
+
+function _bdIsMassiveNodeVisible(node, renderContext) {
+  if (!node || !node.id || node.contained) return false;
+  if (typeof bdIsNodeRenderable === 'function') {
+    return bdIsNodeRenderable(node, renderContext);
+  }
+  if (renderContext?.hiddenIds?.has(node.id)) return false;
+  if (renderContext?.drillIds && !renderContext.drillIds.has(node.id)) return false;
+  if (bd?.statusFilter && node.status !== bd.statusFilter) return false;
+  return true;
+}
+
+function bdMassiveBuildSpatialIndex(renderContext) {
+  _bdMassiveSpatialCells = new Map();
+  _bdMassiveVisibleNodes = [];
+  _bdMassiveNodeBoundsMap = new Map();
+  const ctx = renderContext || _bdMassiveRenderContext || (typeof bdCreateRenderContext === 'function' ? bdCreateRenderContext() : null);
+  _bdMassiveRenderContext = ctx;
+  _bdMassiveHiddenIds = ctx?.hiddenIds instanceof Set ? ctx.hiddenIds : new Set();
+  const nodes = Array.isArray(bd?.nodes) ? bd.nodes : [];
+  const cs = BD_MASSIVE_SPATIAL_CELL_SIZE;
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    if (!_bdIsMassiveNodeVisible(node, ctx)) continue;
+    const x = Number(node.x) || 0;
+    const y = Number(node.y) || 0;
+    const { w, h } = _bdEstimateMassiveNodeSize(node);
+    const entry = { node, x, y, w, h, x2: x + w, y2: y + h, z: i };
+    _bdMassiveVisibleNodes.push(entry);
+    _bdMassiveNodeBoundsMap.set(node.id, entry);
+    const cx0 = Math.floor(x / cs);
+    const cy0 = Math.floor(y / cs);
+    const cx1 = Math.floor((x + w) / cs);
+    const cy1 = Math.floor((y + h) / cs);
+    for (let cy = cy0; cy <= cy1; cy++) {
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const key = cx + ',' + cy;
+        let bucket = _bdMassiveSpatialCells.get(key);
+        if (!bucket) {
+          bucket = [];
+          _bdMassiveSpatialCells.set(key, bucket);
+        }
+        bucket.push(entry);
+      }
+    }
+  }
+  return _bdMassiveVisibleNodes;
+}
+
+function bdMassiveViewportWorldBounds(canvasEl, marginScreenPx = 180) {
+  const cv = canvasEl || (typeof bdGetBoardElement === 'function' ? bdGetBoardElement('canvas') : null) || document.getElementById('bd-canvas');
+  if (!cv) return null;
+  const cw = Math.max(320, cv.clientWidth || 1200);
+  const ch = Math.max(240, cv.clientHeight || 800);
+  const zoom = typeof bdSafeZoom === 'function' ? bdSafeZoom(bd.zoom) : Math.max(0.05, Number(bd.zoom) || 1);
+  const pad = marginScreenPx;
+  const corners = [
+    [-pad, -pad],
+    [cw + pad, -pad],
+    [cw + pad, ch + pad],
+    [-pad, ch + pad],
+  ];
+  const cx = cw / 2;
+  const cy = ch / 2;
+  const rotation = Number(bd.rotation) || 0;
+  const rad = -rotation * Math.PI / 180;
+  const cos = rotation ? Math.cos(rad) : 1;
+  const sin = rotation ? Math.sin(rad) : 0;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < corners.length; i++) {
+    let lx = corners[i][0];
+    let ly = corners[i][1];
+    if (rotation) {
+      lx -= cx;
+      ly -= cy;
+      const rx = lx * cos - ly * sin;
+      const ry = lx * sin + ly * cos;
+      lx = rx + cx;
+      ly = ry + cy;
+    }
+    const wx = (lx - (Number(bd.panX) || 0)) / zoom;
+    const wy = (ly - (Number(bd.panY) || 0)) / zoom;
+    if (wx < x0) x0 = wx;
+    if (wy < y0) y0 = wy;
+    if (wx > x1) x1 = wx;
+    if (wy > y1) y1 = wy;
+  }
+  return { x0, y0, x1, y1, cw, ch, zoom };
+}
+
+function bdMassiveQueryWorldRect(x0, y0, x1, y1) {
+  if (!_bdMassiveVisibleNodes.length && bdIsMassiveBoardActive()) {
+    bdMassiveBuildSpatialIndex();
+  }
+  const minX = Math.min(x0, x1);
+  const maxX = Math.max(x0, x1);
+  const minY = Math.min(y0, y1);
+  const maxY = Math.max(y0, y1);
+  const cs = BD_MASSIVE_SPATIAL_CELL_SIZE;
+  const cx0 = Math.floor(minX / cs);
+  const cy0 = Math.floor(minY / cs);
+  const cx1 = Math.floor(maxX / cs);
+  const cy1 = Math.floor(maxY / cs);
+  const cellSpan = (cx1 - cx0 + 1) * (cy1 - cy0 + 1);
+  const out = [];
+  if (cellSpan > Math.max(64, _bdMassiveSpatialCells.size * 0.45)) {
+    for (let i = 0; i < _bdMassiveVisibleNodes.length; i++) {
+      const e = _bdMassiveVisibleNodes[i];
+      if (e.x2 >= minX && e.x <= maxX && e.y2 >= minY && e.y <= maxY) {
+        out.push(e);
+      }
+    }
+    return out;
+  }
+  const seen = new Set();
+  for (let cy = cy0; cy <= cy1; cy++) {
+    for (let cx = cx0; cx <= cx1; cx++) {
+      const bucket = _bdMassiveSpatialCells.get(cx + ',' + cy);
+      if (!bucket) continue;
+      for (let i = 0; i < bucket.length; i++) {
+        const e = bucket[i];
+        if (seen.has(e.node.id)) continue;
+        seen.add(e.node.id);
+        if (e.x2 >= minX && e.x <= maxX && e.y2 >= minY && e.y <= maxY) {
+          out.push(e);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function bdMassiveHitTestWorld(wx, wy) {
+  if (!Number.isFinite(wx) || !Number.isFinite(wy)) return null;
+  if (!_bdMassiveVisibleNodes.length && bdIsMassiveBoardActive()) {
+    bdMassiveBuildSpatialIndex();
+  }
+  const cs = BD_MASSIVE_SPATIAL_CELL_SIZE;
+  const bucket = _bdMassiveSpatialCells.get(Math.floor(wx / cs) + ',' + Math.floor(wy / cs));
+  if (!bucket || !bucket.length) return null;
+  let best = null;
+  for (let i = bucket.length - 1; i >= 0; i--) {
+    const e = bucket[i];
+    const x = Number(e.node.x) || 0;
+    const y = Number(e.node.y) || 0;
+    const w = e.node._rw || e.node.w || e.w;
+    const h = e.node._rh || e.node.h || e.h;
+    if (wx >= x && wx <= x + w && wy >= y && wy <= y + h) {
+      if (!best || e.z > best.z) best = e.node;
+    }
+  }
+  return best;
+}
+
+function _bdPinMassiveNodeId(nodeId) {
+  if (!nodeId) return;
+  const idx = _bdMassivePinnedOrder.indexOf(nodeId);
+  if (idx >= 0) _bdMassivePinnedOrder.splice(idx, 1);
+  _bdMassivePinnedOrder.push(nodeId);
+  while (_bdMassivePinnedOrder.length > BD_MASSIVE_PINNED_CAP) {
+    _bdMassivePinnedOrder.shift();
+  }
+}
+
+function _bdEnsureMassiveOverlayCanvas(canvasEl) {
+  const cv = canvasEl || (typeof bdGetBoardElement === 'function' ? bdGetBoardElement('canvas') : null) || document.getElementById('bd-canvas');
+  if (!cv) return null;
+  let lod = cv.querySelector(':scope > canvas[data-bd-role="massive-lod-canvas"]');
+  if (!lod) {
+    lod = document.createElement('canvas');
+    lod.className = 'bd-massive-lod-canvas';
+    lod.dataset.bdRole = 'massive-lod-canvas';
+    lod.setAttribute('aria-hidden', 'true');
+    lod.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;display:block;';
+    const world = cv.querySelector(':scope > [data-bd-role="world"], :scope > #bd-world');
+    if (world) {
+      if (!world.style.zIndex) world.style.zIndex = '1';
+      cv.insertBefore(lod, world);
+    } else {
+      cv.appendChild(lod);
+    }
+  }
+  if (lod.style.display === 'none') lod.style.display = 'block';
+  return lod;
+}
+
+function bdHideMassiveBoardOverlay(canvasEl) {
+  const cv = canvasEl || (typeof bdGetBoardElement === 'function' ? bdGetBoardElement('canvas') : null) || (typeof document !== 'undefined' ? document.getElementById('bd-canvas') : null);
+  const lod = cv?.querySelector?.(':scope > canvas[data-bd-role="massive-lod-canvas"]');
+  if (lod) {
+    lod.style.display = 'none';
+    const ctx = lod.getContext('2d');
+    if (ctx) ctx.clearRect(0, 0, lod.width, lod.height);
+  }
+  _bdMassiveMountedIds.clear();
+  _bdMassiveSpatialCells.clear();
+  _bdMassiveVisibleNodes = [];
+  _bdMassiveNodeBoundsMap.clear();
+  _bdMassiveLastViewportKey = '';
+}
+
+function bdEnsureMassiveNodeMounted(nodeOrId) {
+  if (!bdIsMassiveBoardActive()) return null;
+  const node = typeof nodeOrId === 'string' ? bdFastNodeById(nodeOrId) : nodeOrId;
+  if (!node || !node.id || node.contained) return null;
+  const existing = document.getElementById('bdn-' + node.id);
+  if (existing && existing.isConnected) {
+    _bdMassiveMountedIds.add(node.id);
+    _bdPinMassiveNodeId(node.id);
+    return existing;
+  }
+  const container = (typeof bdGetRenderableNodesContainer === 'function' ? bdGetRenderableNodesContainer() : null)
+    || document.getElementById('bd-nodes');
+  if (!container || typeof bdRenderNode !== 'function') return null;
+  const renderContext = _bdMassiveRenderContext || (typeof bdCreateRenderContext === 'function' ? bdCreateRenderContext() : null);
+  const div = bdRenderNode(node, { renderContext });
+  if (!div) return null;
+  if (bd.selected instanceof Set && bd.selected.has(node.id)) div.classList.add('bd-selected');
+  container.appendChild(div);
+  if (typeof bdMeasureNodeElement === 'function') bdMeasureNodeElement(node, div);
+  else {
+    node._rw = div.offsetWidth || node.w || 160;
+    node._rh = div.offsetHeight || node.h || 40;
+  }
+  const boundsEntry = _bdMassiveNodeBoundsMap.get(node.id);
+  if (boundsEntry) {
+    boundsEntry.w = node._rw || boundsEntry.w;
+    boundsEntry.h = node._rh || boundsEntry.h;
+    boundsEntry.x2 = boundsEntry.x + boundsEntry.w;
+    boundsEntry.y2 = boundsEntry.y + boundsEntry.h;
+  }
+  _bdMassiveMountedIds.add(node.id);
+  _bdPinMassiveNodeId(node.id);
+  bdScheduleMassiveCanvasDraw();
+  return div;
+}
+
+function bdEnsureMassiveNodeMountedAtClientPoint(clientX, clientY, canvasOverride) {
+  if (!bdIsMassiveBoardActive() || typeof bdScreenToWorld !== 'function') return null;
+  const world = bdScreenToWorld(clientX, clientY, canvasOverride);
+  const hit = bdMassiveHitTestWorld(world.x, world.y);
+  if (!hit) return null;
+  return bdEnsureMassiveNodeMounted(hit);
+}
+
+function _bdComputeMassiveMountSet(viewportEntries) {
+  const targetIds = new Set();
+  if (bd.editing) targetIds.add(bd.editing);
+  if (bd.selected instanceof Set && bd.selected.size > 0) {
+    let count = 0;
+    for (const id of bd.selected) {
+      targetIds.add(id);
+      count += 1;
+      if (count >= BD_MASSIVE_SELECTED_MOUNT_CAP) break;
+    }
+  }
+  for (let i = _bdMassivePinnedOrder.length - 1; i >= 0; i--) {
+    targetIds.add(_bdMassivePinnedOrder[i]);
+  }
+  if (viewportEntries.length <= BD_MASSIVE_DOM_MOUNT_CAP) {
+    for (let i = 0; i < viewportEntries.length; i++) {
+      targetIds.add(viewportEntries[i].node.id);
+    }
+  }
+  return targetIds;
+}
+
+function _bdReconcileMassiveDomNodes(container, targetIds, renderContext) {
+  const currentChildren = [...container.children];
+  const presentIds = new Set();
+  for (let i = 0; i < currentChildren.length; i++) {
+    const el = currentChildren[i];
+    const id = typeof el.id === 'string' && el.id.startsWith('bdn-') ? el.id.slice(4) : '';
+    if (!id) continue;
+    if (id === bd.editing || targetIds.has(id)) {
+      presentIds.add(id);
+    } else {
+      el.remove();
+    }
+  }
+  const frag = document.createDocumentFragment();
+  const newlyMounted = [];
+  targetIds.forEach(id => {
+    if (presentIds.has(id)) return;
+    const node = bdFastNodeById(id);
+    if (!node || !_bdIsMassiveNodeVisible(node, renderContext)) return;
+    const div = typeof bdRenderNode === 'function' ? bdRenderNode(node, { renderContext }) : null;
+    if (!div) return;
+    if (bd.selected instanceof Set && bd.selected.has(id)) div.classList.add('bd-selected');
+    frag.appendChild(div);
+    newlyMounted.push({ n: node, div });
+    presentIds.add(id);
+  });
+  if (newlyMounted.length) {
+    container.appendChild(frag);
+    if (typeof bdMeasureNodeElements === 'function') bdMeasureNodeElements(newlyMounted);
+    else {
+      for (let i = 0; i < newlyMounted.length; i++) {
+        const { n, div } = newlyMounted[i];
+        n._rw = div.offsetWidth || n.w || 160;
+        n._rh = div.offsetHeight || n.h || 40;
+      }
+    }
+    for (let i = 0; i < newlyMounted.length; i++) {
+      const n = newlyMounted[i].n;
+      const entry = _bdMassiveNodeBoundsMap.get(n.id);
+      if (entry) {
+        entry.w = n._rw || entry.w;
+        entry.h = n._rh || entry.h;
+        entry.x2 = entry.x + entry.w;
+        entry.y2 = entry.y + entry.h;
+      }
+    }
+  }
+  _bdMassiveMountedIds = presentIds;
+}
+
+function bdDrawMassiveLodCanvas(viewportBounds, viewportEntries) {
+  if (!bdIsMassiveBoardActive()) return;
+  const cv = (typeof bdGetBoardElement === 'function' ? bdGetBoardElement('canvas') : null) || document.getElementById('bd-canvas');
+  if (!cv) return;
+  const lod = _bdEnsureMassiveOverlayCanvas(cv);
+  if (!lod) return;
+  const vp = viewportBounds || bdMassiveViewportWorldBounds(cv, 160);
+  if (!vp) return;
+  const dpr = Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
+  const pixelW = Math.max(1, Math.round(vp.cw * dpr));
+  const pixelH = Math.max(1, Math.round(vp.ch * dpr));
+  if (lod.width !== pixelW || lod.height !== pixelH) {
+    lod.width = pixelW;
+    lod.height = pixelH;
+  }
+  const ctx = lod.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, pixelW, pixelH);
+
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  const rotation = Number(bd.rotation) || 0;
+  if (rotation) {
+    const cx = vp.cw / 2;
+    const cy = vp.ch / 2;
+    ctx.translate(cx, cy);
+    ctx.rotate(rotation * Math.PI / 180);
+    ctx.translate(-cx, -cy);
+  }
+  ctx.translate(Number(bd.panX) || 0, Number(bd.panY) || 0);
+  ctx.scale(vp.zoom, vp.zoom);
+
+  const rootCs = typeof getComputedStyle === 'function' ? getComputedStyle(cv) : null;
+  const defaultCardBg = (rootCs?.getPropertyValue('--bd-card-bg') || rootCs?.getPropertyValue('--bg2') || '#252526').trim() || '#252526';
+  const defaultBorder = (rootCs?.getPropertyValue('--bd-card-border') || rootCs?.getPropertyValue('--border') || '#454545').trim() || '#454545';
+  const defaultFg = (rootCs?.getPropertyValue('--bd-card-fg') || rootCs?.getPropertyValue('--fg') || '#e5e5e5').trim() || '#e5e5e5';
+  const accentColor = (rootCs?.getPropertyValue('--accent') || '#3b82f6').trim() || '#3b82f6';
+  const defaultLineColor = (bd.lineStyles?.[0]?.color || defaultBorder || '#6b7280').trim();
+
+  // 1) Draw visible connections in batched Canvas 2D stroke paths
+  if (!(bd.displayFilters && bd.displayFilters.showConnections === false) && Array.isArray(bd.connections) && bd.connections.length > 0) {
+    const selectedConns = bd.selectedConnIds instanceof Set ? bd.selectedConnIds : null;
+    const lineBuckets = new Map();
+    const conns = bd.connections;
+    const vx0 = vp.x0, vy0 = vp.y0, vx1 = vp.x1, vy1 = vp.y1;
+    for (let i = 0; i < conns.length; i++) {
+      const c = conns[i];
+      if (!c || c.hidden) continue;
+      if (selectedConns && selectedConns.has(c.id)) continue;
+      let fx, fy, tx, ty;
+      if (c.from) {
+        const fb = _bdMassiveNodeBoundsMap.get(c.from);
+        if (!fb) continue;
+        fx = (Number(fb.node.x) || 0) + (fb.node._rw || fb.w) * 0.5;
+        fy = (Number(fb.node.y) || 0) + (fb.node._rh || fb.h) * 0.5;
+      } else if (c.fromPoint) {
+        fx = Number(c.fromPoint.x) || 0;
+        fy = Number(c.fromPoint.y) || 0;
+      } else continue;
+      if (c.to) {
+        const tb = _bdMassiveNodeBoundsMap.get(c.to);
+        if (!tb) continue;
+        tx = (Number(tb.node.x) || 0) + (tb.node._rw || tb.w) * 0.5;
+        ty = (Number(tb.node.y) || 0) + (tb.node._rh || tb.h) * 0.5;
+      } else if (c.toPoint) {
+        tx = Number(c.toPoint.x) || 0;
+        ty = Number(c.toPoint.y) || 0;
+      } else continue;
+      if ((fx < vx0 && tx < vx0) || (fx > vx1 && tx > vx1) || (fy < vy0 && ty < vy0) || (fy > vy1 && ty > vy1)) {
+        continue;
+      }
+      const color = c.color || defaultLineColor;
+      let bucket = lineBuckets.get(color);
+      if (!bucket) {
+        bucket = [];
+        lineBuckets.set(color, bucket);
+      }
+      bucket.push(fx, fy, tx, ty);
+    }
+    const worldLineWidth = Math.max(1 / vp.zoom, Math.min(2.5, 1.4));
+    ctx.lineWidth = worldLineWidth;
+    ctx.globalAlpha = vp.zoom < 0.2 ? 0.45 : 0.72;
+    lineBuckets.forEach((coords, color) => {
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      for (let i = 0; i < coords.length; i += 4) {
+        ctx.moveTo(coords[i], coords[i + 1]);
+        ctx.lineTo(coords[i + 2], coords[i + 3]);
+      }
+      ctx.stroke();
+    });
+    ctx.globalAlpha = 1;
+  }
+
+  // 2) Draw unmounted visible cards with adaptive LOD
+  const entries = viewportEntries || bdMassiveQueryWorldRect(vp.x0, vp.y0, vp.x1, vp.y1);
+  const count = entries.length;
+  const drawBorders = vp.zoom >= 0.16 && count <= 12000;
+  const drawText = vp.zoom >= 0.38 && count <= 1800;
+  const fillBuckets = new Map();
+  const selectedRects = [];
+  const textItems = drawText ? [] : null;
+  const selectedSet = bd.selected instanceof Set ? bd.selected : null;
+
+  for (let i = 0; i < count; i++) {
+    const e = entries[i];
+    const n = e.node;
+    if (_bdMassiveMountedIds.has(n.id)) continue;
+    const x = Number(n.x) || 0;
+    const y = Number(n.y) || 0;
+    const w = n._rw || n.w || e.w;
+    const h = n._rh || n.h || e.h;
+    const fill = n.bgColor || (n.status && typeof bdStatusDef === 'function' ? bdStatusDef(n.status)?.color : '') || defaultCardBg;
+    let bucket = fillBuckets.get(fill);
+    if (!bucket) {
+      bucket = [];
+      fillBuckets.set(fill, bucket);
+    }
+    bucket.push(x, y, w, h);
+    if (selectedSet && selectedSet.has(n.id)) {
+      selectedRects.push(x, y, w, h);
+    }
+    if (textItems && n.text) {
+      textItems.push({ x, y, w, h, text: String(n.text) });
+    }
+  }
+
+  fillBuckets.forEach((rects, fill) => {
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    for (let i = 0; i < rects.length; i += 4) {
+      ctx.rect(rects[i], rects[i + 1], rects[i + 2], rects[i + 3]);
+    }
+    ctx.fill();
+    if (drawBorders) {
+      ctx.strokeStyle = defaultBorder;
+      ctx.lineWidth = Math.max(1 / vp.zoom, 1);
+      ctx.stroke();
+    }
+  });
+
+  if (selectedRects.length) {
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = Math.max(2 / vp.zoom, 2);
+    ctx.beginPath();
+    for (let i = 0; i < selectedRects.length; i += 4) {
+      ctx.rect(selectedRects[i] - 1, selectedRects[i + 1] - 1, selectedRects[i + 2] + 2, selectedRects[i + 3] + 2);
+    }
+    ctx.stroke();
+  }
+
+  if (textItems && textItems.length) {
+    ctx.fillStyle = defaultFg;
+    ctx.font = '13px sans-serif';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < textItems.length; i++) {
+      const item = textItems[i];
+      const firstLine = item.text.split('\n')[0] || '';
+      if (!firstLine) continue;
+      const maxChars = Math.max(4, Math.floor((item.w - 16) / 7.5));
+      const label = firstLine.length > maxChars ? firstLine.slice(0, maxChars - 1) + '…' : firstLine;
+      ctx.fillText(label, item.x + 8, item.y + Math.min(22, item.h * 0.5));
+    }
+  }
+
+  ctx.restore();
+}
+
+function bdSyncMassiveBoardViewport(force = false) {
+  if (!bdIsMassiveBoardActive()) {
+    bdHideMassiveBoardOverlay();
+    return false;
+  }
+  const container = (typeof bdGetRenderableNodesContainer === 'function' ? bdGetRenderableNodesContainer() : null)
+    || document.getElementById('bd-nodes');
+  const cv = (typeof bdGetBoardElement === 'function' ? bdGetBoardElement('canvas') : null) || document.getElementById('bd-canvas');
+  if (!container || !cv) return false;
+  const vp = bdMassiveViewportWorldBounds(cv, 180);
+  if (!vp) return false;
+  const vpKey = `${Math.round(bd.panX || 0)},${Math.round(bd.panY || 0)},${vp.zoom.toFixed(4)},${Math.round(bd.rotation || 0)},${vp.cw}x${vp.ch}`;
+  if (!force && vpKey === _bdMassiveLastViewportKey) {
+    bdDrawMassiveLodCanvas(vp);
+    return true;
+  }
+  _bdMassiveLastViewportKey = vpKey;
+  const viewportEntries = bdMassiveQueryWorldRect(vp.x0, vp.y0, vp.x1, vp.y1);
+  const renderContext = _bdMassiveRenderContext || (typeof bdCreateRenderContext === 'function' ? bdCreateRenderContext() : null);
+  const targetIds = _bdComputeMassiveMountSet(viewportEntries);
+  _bdReconcileMassiveDomNodes(container, targetIds, renderContext);
+  bdDrawMassiveLodCanvas(vp, viewportEntries);
+  return true;
+}
+
+function bdScheduleMassiveViewportSync() {
+  if (!bdIsMassiveBoardActive()) {
+    bdHideMassiveBoardOverlay();
+    return;
+  }
+  if (_bdMassiveViewportRaf) return;
+  _bdMassiveViewportRaf = requestAnimationFrame(() => {
+    _bdMassiveViewportRaf = 0;
+    bdSyncMassiveBoardViewport(false);
+  });
+}
+
+function bdScheduleMassiveCanvasDraw() {
+  if (!bdIsMassiveBoardActive()) return;
+  if (_bdMassiveCanvasRaf) return;
+  _bdMassiveCanvasRaf = requestAnimationFrame(() => {
+    _bdMassiveCanvasRaf = 0;
+    bdDrawMassiveLodCanvas();
+  });
+}
+
+function bdRenderMassiveBoard(container, renderContext) {
+  bdMassiveBuildSpatialIndex(renderContext);
+  _bdMassiveLastViewportKey = '';
+  bdSyncMassiveBoardViewport(true);
+  return [..._bdMassiveMountedIds];
+}

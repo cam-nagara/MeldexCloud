@@ -965,13 +965,20 @@ function bdRender() {
 function _bdRenderNodes(container, _bdRenderPerf) {
   // 全再描画時はミニマップキャッシュも無効化 (ノード数/スタイルが変わっている可能性)
   if (typeof bdInvalidateMinimapCache === 'function') bdInvalidateMinimapCache();
+  if (typeof bdInvalidateFastBoardIndexes === 'function') bdInvalidateFastBoardIndexes();
+  const isMassiveBoard = typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive();
   // パネル切替直後などの遅延描画でも、入力中の要素を外さない。
   // 外すと blur で入力が確定し、続く Enter が兄弟追加として実行される。
-  const editingElement = bd.editing && bd.nodes.some(node => node.id === bd.editing)
+  const hasEditingNode = bd.editing && (typeof bdFastNodeById === 'function'
+    ? !!bdFastNodeById(bd.editing)
+    : bd.nodes.some(node => node.id === bd.editing));
+  const editingElement = hasEditingNode
     ? [...container.children].find(el => el.id === 'bdn-' + bd.editing && el.classList.contains('bd-editing')) : null;
-  if (editingElement) {
-    [...container.children].forEach(el => { if (el !== editingElement) el.remove(); });
-  } else container.innerHTML = '';
+  if (!isMassiveBoard) {
+    if (editingElement) {
+      [...container.children].forEach(el => { if (el !== editingElement) el.remove(); });
+    } else container.innerHTML = '';
+  }
   const boardRoot = container.closest?.('.gb-canvas-root') || null;
   const boardEl = (role, fallbackId) => boardRoot?.querySelector?.(`[data-bd-role="${role}"]`)
     || ((typeof bdGetBoardElement === 'function') ? bdGetBoardElement(role, boardRoot) : document.getElementById(fallbackId));
@@ -983,11 +990,16 @@ function _bdRenderNodes(container, _bdRenderPerf) {
   }
   if (typeof bdApplyBoardFontVariables === 'function') bdApplyBoardFontVariables(canvasEl, boardEl('world', 'bd-world'));
   if (typeof bdScheduleFontStyleMapUpdate === 'function') bdScheduleFontStyleMapUpdate();
-  // 折りたたまれた子孫のIDを収集
-  const hiddenIds = new Set();
-  bd.nodes.forEach(n => {
-    if (n.collapsed) bdDescendants(n.id).forEach(id => hiddenIds.add(id));
-  });
+  // 折りたたまれた子孫のIDを収集 (O(N))
+  const hiddenIds = typeof bdFastCollectCollapsedHiddenIds === 'function'
+    ? bdFastCollectCollapsedHiddenIds(bd.nodes)
+    : (() => {
+        const s = new Set();
+        bd.nodes.forEach(n => {
+          if (n.collapsed) bdDescendants(n.id).forEach(id => s.add(id));
+        });
+        return s;
+      })();
   const parentChildGroupColors = (bd.displayFilters?.highlightParentChildGroups === true && typeof _bdParentChildGroups === 'function')
     ? _bdParentChildGroups({
       hiddenIds,
@@ -997,30 +1009,39 @@ function _bdRenderNodes(container, _bdRenderPerf) {
   const renderContext = typeof bdCreateRenderContext === 'function'
     ? bdCreateRenderContext({ hiddenIds, parentChildGroupColors, fastCardRender: false })
     : { hiddenIds, parentChildGroupColors, fastCardRender: false };
-  const renderFrag = document.createDocumentFragment();
-  const beforeEditing = document.createDocumentFragment();
-  let passedEditing = !editingElement;
-  const renderedNodes = [];
-  bd.nodes.forEach(n => {
-    if (editingElement && n.id === bd.editing) { passedEditing = true; return; }
-    const div = typeof bdRenderNode === 'function'
-      ? bdRenderNode(n, { renderContext })
-      : null;
-    if (!div) return;
-    (passedEditing ? renderFrag : beforeEditing).appendChild(div);
-    renderedNodes.push({ n, div });
-  });
-  if (editingElement) container.insertBefore(beforeEditing, editingElement);
-  container.appendChild(renderFrag);
-  if (typeof bdMeasureNodeElements === 'function') bdMeasureNodeElements(renderedNodes);
-  else renderedNodes.forEach(({ n, div }) => {
-    if (typeof bdMeasureNodeElement === 'function') bdMeasureNodeElement(n, div);
-    else { n._rw = div.offsetWidth; n._rh = div.offsetHeight; }
-  });
+
+  let renderedNodeIds = [];
+  if (isMassiveBoard && typeof bdRenderMassiveBoard === 'function') {
+    renderedNodeIds = bdRenderMassiveBoard(container, renderContext);
+  } else {
+    if (typeof bdHideMassiveBoardOverlay === 'function') bdHideMassiveBoardOverlay(canvasEl);
+    const renderFrag = document.createDocumentFragment();
+    const beforeEditing = document.createDocumentFragment();
+    let passedEditing = !editingElement;
+    const renderedNodes = [];
+    bd.nodes.forEach(n => {
+      if (editingElement && n.id === bd.editing) { passedEditing = true; return; }
+      const div = typeof bdRenderNode === 'function'
+        ? bdRenderNode(n, { renderContext })
+        : null;
+      if (!div) return;
+      (passedEditing ? renderFrag : beforeEditing).appendChild(div);
+      renderedNodes.push({ n, div });
+    });
+    if (editingElement) container.insertBefore(beforeEditing, editingElement);
+    container.appendChild(renderFrag);
+    if (typeof bdMeasureNodeElements === 'function') bdMeasureNodeElements(renderedNodes);
+    else renderedNodes.forEach(({ n, div }) => {
+      if (typeof bdMeasureNodeElement === 'function') bdMeasureNodeElement(n, div);
+      else { n._rw = div.offsetWidth; n._rh = div.offsetHeight; }
+    });
+    renderedNodeIds = renderedNodes.map(item => item.n.id);
+  }
+
   if (typeof bdShouldDeferBoardExtras === 'function' && bdShouldDeferBoardExtras()) {
-    if (typeof bdMarkConnectionsDirtyByNodes === 'function') bdMarkConnectionsDirtyByNodes(renderedNodes.map(item => item.n.id), 'render-deferred');
-    if (typeof bdMarkSelectionDirty === 'function') bdMarkSelectionDirty(renderedNodes.map(item => item.n.id));
-    if (typeof bdMarkExtrasDirty === 'function') bdMarkExtrasDirty({ frames: true, minimap: true, boardUi: true, comments: renderedNodes.map(item => item.n.id) }, 'render-deferred');
+    if (typeof bdMarkConnectionsDirtyByNodes === 'function') bdMarkConnectionsDirtyByNodes(renderedNodeIds, 'render-deferred');
+    if (typeof bdMarkSelectionDirty === 'function') bdMarkSelectionDirty(renderedNodeIds);
+    if (typeof bdMarkExtrasDirty === 'function') bdMarkExtrasDirty({ frames: true, minimap: true, boardUi: true, comments: renderedNodeIds }, 'render-deferred');
     if (typeof bdScheduleBoardUpdates === 'function') bdScheduleBoardUpdates();
     else if (typeof bdRequestBoardExtras === 'function') bdRequestBoardExtras();
   } else {

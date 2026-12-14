@@ -1,3 +1,21 @@
+          name: res?.new_name || createdPath.split('/').pop() || createdPath });
+        const parent = _outlinerParentPath(createdPath);
+        if (!reflectedByParent.has(parent)) reflectedByParent.set(parent, []);
+        reflectedByParent.get(parent).push(createdItems[createdItems.length - 1]);
+      }
+    }
+    // 同じ保存先への確定済み2件は1回の描画で反映する。失敗した項目は含めない。
+    for (const [parent, rows] of reflectedByParent) {
+      try {
+        if (typeof _folderApplySavedDropResults !== 'function') continue;
+        const reflected = _folderApplySavedDropResults(parent, rows.map(item => ({ item })), []);
+        if (reflected && typeof _folderPath !== 'undefined' && typeof _folderDropPathsEqual === 'function' && _folderDropPathsEqual(_folderPath, parent)) {
+          (result.panelReflectedPaths ||= []).push(...rows.map(item => item.path));
+        }
+      } catch (error) { console.warn('[duplicate] 保存済みの表示反映に失敗', error); }
+    }
+  }
+  const register = () => {
   if (createdItems.length === 1 && typeof pushCreatedOutlinerItemHistory === 'function') {
     pushCreatedOutlinerItemHistory(createdItems[0], '複製: ' + createdItems[0].name, { scope: historyScope, ...(typeof options.refresh === 'function' ? { refresh: options.refresh } : {}) });
   } else if (createdItems.length > 1) {
@@ -880,21 +898,3 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
       addSep();
       const lockedTarget = target => typeof isItemLocked === 'function' && isItemLocked(target.path);
       const movable = selected.filter(target => !target.linked && !lockedTarget(target));
-      if (movable.length === selected.length) addMenuItem('移動…', () => { closeTreeContextMenu(); return linkActions.moveItemsToPickedFolder(movable, { revealTreeDestination: true }); }, null, 'folderInput');
-      const files = selected.filter(target => target.type !== 'folder');
-      if (files.length) addMenuItem('リンクファイルを作成…', () => { closeTreeContextMenu(); return linkActions.createLinkFilesInPickedFolder(files, { revealTreeDestination: true }); }, null, 'link');
-      addMenuItem('独立コピーを作成…', () => { closeTreeContextMenu(); return linkActions.createIndependentCopiesInPickedFolder(selected, { revealTreeDestination: true }); }, null, 'copyPlus');
-      const linkedItems = selected.filter(target => target.linked);
-      if (linkedItems.length && linkedItems.length === selected.length) {
-        if (!isMulti) addMenuItem('元ファイルを表示', () => { closeTreeContextMenu(); return linkActions.revealLinkOriginal(nodeData); }, null, 'fileSearch');
-        const linkFolder = linkedItems[0].link_folder_path || nodeEl.parentElement?.closest?.('.tree-node')?._nodeData?.path || '';
-        addMenuItem('このリンクファイルを外す', () => { closeTreeContextMenu(); return linkActions.removeLinkFiles(linkedItems, linkFolder); }, null, 'unlink');
-      }
-    }
-    const copiedClip = typeof folderToolbarClipboardSnapshot === 'function' ? folderToolbarClipboardSnapshot() : null;
-    const pasteTarget = isFolder ? nodeData.path : (nodeEl.parentElement?.closest?.('.tree-node')?._nodeData?.path || '');
-    if (!isMulti && pasteTarget && copiedClip?.mode === 'copy' && copiedClip.items?.some(entry => entry?.type !== 'folder')
-        && !(typeof isItemLocked === 'function' && isItemLocked(pasteTarget))) {
-      addMenuItem('リンクファイルとして貼り付け', () => { closeTreeContextMenu(); return linkActions.pasteClipboardAsLinkFiles(copiedClip, pasteTarget, { revealTreeDestination: true }); }, null, 'clipboardPaste');
-    }
-  }

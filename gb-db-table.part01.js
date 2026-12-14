@@ -88,7 +88,13 @@ function _dbEnsureCreatedEntitiesVisibleLocally(ctx, dbPath, createdNames, optio
   });
   if (renderCtx?.pivotData?.entities) {
     const names = Array.isArray(renderCtx._lastEntityNames) ? [...renderCtx._lastEntityNames] : Object.keys(renderCtx.pivotData.entities);
-    createdNames.forEach(name => { if (!names.includes(name)) names.push(name); });
+    const seenNames = new Set(names);
+    createdNames.forEach(name => {
+      if (!seenNames.has(name)) {
+        seenNames.add(name);
+        names.push(name);
+      }
+    });
     renderCtx._lastEntityNames = names;
   }
   if (changed && !opts.skipRender) _dbRenderEntityCreateContext(renderCtx, dbPath);
@@ -123,8 +129,12 @@ function _dbPlaceCreatedEntitiesInManualOrder(ctx, dbPath, createdNames, options
   const entitiesMap = renderCtx?.pivotData?.entities || ctx?.pivotData?.entities || {};
   const baseline = _getEntityOrderSnapshot(renderCtx || ctx, dbPath, entitiesMap);
   const appendVisibleOrder = Array.isArray(opts.baselineOrder) ? opts.baselineOrder : null;
-  const addOrderName = (order, name) => {
-    if (name && !order.includes(name)) order.push(name);
+  const orderSeen = new Set();
+  const addOrderName = (arr, name) => {
+    if (name && !orderSeen.has(name)) {
+      orderSeen.add(name);
+      arr.push(name);
+    }
   };
   let order = [];
   if (opts.position === 'append' && appendVisibleOrder?.length) {
@@ -132,7 +142,7 @@ function _dbPlaceCreatedEntitiesInManualOrder(ctx, dbPath, createdNames, options
     (Array.isArray(target.manualOrder) ? target.manualOrder : []).forEach(name => addOrderName(order, name));
     baseline.forEach(name => addOrderName(order, name));
   } else {
-    order = Array.isArray(target.manualOrder) ? [...target.manualOrder] : baseline;
+    (Array.isArray(target.manualOrder) ? target.manualOrder : baseline).forEach(name => addOrderName(order, name));
     baseline.forEach(name => addOrderName(order, name));
   }
   const createdSet = new Set(createdNames);

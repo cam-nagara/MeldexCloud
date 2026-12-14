@@ -1,3 +1,21 @@
+  scroller.addEventListener('scroll', _outlinerQueuePagedCheck, { passive: true });
+  window.addEventListener('resize', _outlinerQueuePagedCheck, { passive: true });
+}
+
+function _outlinerQueuePagedCheck() {
+  if (_outlinerPagedCheckQueued) return;
+  _outlinerPagedCheckQueued = true;
+  let done = false;
+  const run = () => {
+    if (done) return;
+    done = true;
+    _outlinerPagedCheckQueued = false;
+    _outlinerCheckPagedFolders();
+  };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+  setTimeout(run, 60);
+}
+
 function _outlinerPagedLoadedBottom(record) {
   const vr = window.GBOutlinerVirtualRender;
   if (vr?.isVirtualContainer?.(record.childrenDiv)) {
@@ -879,22 +897,3 @@ function pushCreatedOutlinerItemHistory(item, label, options = {}) {
 // 多数の項目の削除は、この件数ずつに分けて送る（参照の確認 → /outliner/delete-batch を塊ごとに行う）。
 // 1回の要求に数千件を載せると、応答までの間に進み具合が分からず、時間切れになると全体の結果が分からなくなる。
 const OUTLINER_DELETE_BATCH_CHUNK = 100;
-
-function _outlinerDeleteNeedsChunks(targets, options) {
-  return !options?.confirmation && targets.length > OUTLINER_DELETE_BATCH_CHUNK
-    && typeof MeldexDeleteImpactWarning !== 'undefined' && !window.MeldexRuntimeAdapter?.isDropboxMode?.();
-}
-
-async function _deleteOutlinerTargetsInChunks(targets, options = {}) {
-  const progress = window.MeldexImportProgress;
-  const token = progress?.beginOperation?.('ファイルを削除中', targets.length, { delayMs: 0, kind: 'file-delete' });
-  const results = [];
-  let stopped = null;
-  try {
-    for (let start = 0; start < targets.length; start += OUTLINER_DELETE_BATCH_CHUNK) {
-      const chunk = targets.slice(start, start + OUTLINER_DELETE_BATCH_CHUNK);
-      if (stopped) {
-        chunk.forEach(item => { try { options.onFailure?.(item, stopped); } catch {} results.push({ status: 'rejected', reason: stopped }); });
-        continue;
-      }
-      // 参照の確認は塊ごとに取る（確認の控えは、その塊の項目にだけ有効）

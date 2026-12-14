@@ -1,3 +1,21 @@
+  OUTLINER_CONFLICT_PATHS.clear();
+  _registerOutlinerConflictPaths(visibleRoots);
+  if (typeof _registerFileIds === 'function') _registerFileIds(visibleRoots);
+
+  // 各ルートを通常のフォルダノードとしてツリーに追加（_isRootフラグ付き）
+  const fragment = document.createDocumentFragment();
+  for (const rootItem of rootItems) {
+    fragment.appendChild(createTreeNodeFromBrowse(rootItem, rootItem.path));
+  }
+  el.appendChild(fragment);
+  window.dispatchEvent(new CustomEvent('meldex:outliner-rendered'));
+  // ルート直下のマニュアル並び順を復元
+  const rootSort = getSortForFolder('_root');
+  if (rootSort.sort === 'manual') applyManualSort(el, '_root');
+  else {
+    const nodes = [...el.querySelectorAll(':scope > .tree-node')];
+    nodes.sort((a, b) => compareItemsForFolderSort(a._nodeData, b._nodeData, rootSort.sort, rootSort.order));
+    nodes.forEach(node => el.appendChild(node));
   }
 }
 
@@ -880,21 +898,3 @@ async function _ensureRoleLoaded(force = false) {
 }
 function isFileLockOwner() {
   // 起動途中の役割キャッシュを、Cloud接続完了後や別ワークスペースへ持ち越さない。
-  // ロック保存側のMeldexFileLockStoreと同じ現在の所有者情報で表示を判断する。
-  if (window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) {
-    return window.MeldexRuntimeAdapter.getWorkspaceState?.()?.isOwner === true;
-  }
-  return _currentRoleCache === 'owner';
-}
-function _writeFileLockCache(entries) {
-  _fileLockEntries = Array.isArray(entries) ? entries : [];
-  _fileLockLoaded = true;
-  try {
-    localStorage.setItem(LOCKED_ITEMS_KEY, JSON.stringify({ entries: _fileLockEntries, cachedAt: Date.now() }));
-  } catch {}
-}
-function _readCachedFileLocks() {
-  const data = _legacyLockedItems();
-  return Array.isArray(data.entries) ? data.entries : [];
-}
-function _primeFileLockCacheFromStorage() {

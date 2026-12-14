@@ -2,7 +2,45 @@
 (function (global) {
   const subscribers = new Map();
   let observer = null;
+  let observerKey = '';
   let startPending = false;
+
+  function _computeObserverSpec() {
+    let needAttributes = false;
+    let needAttributeOldValue = false;
+    let needCharacterData = false;
+    let allAttributes = false;
+    const filterSet = new Set();
+    subscribers.forEach((sub) => {
+      if (sub.characterData) needCharacterData = true;
+      if (sub.attributes || (Array.isArray(sub.attributeFilter) && sub.attributeFilter.length)) {
+        needAttributes = true;
+        if (sub.attributeOldValue) needAttributeOldValue = true;
+        if (Array.isArray(sub.attributeFilter) && sub.attributeFilter.length) {
+          sub.attributeFilter.forEach((attr) => filterSet.add(String(attr)));
+        } else {
+          allAttributes = true;
+        }
+      }
+    });
+    const spec = { childList: true, subtree: true };
+    if (needCharacterData) spec.characterData = true;
+    if (needAttributes) {
+      spec.attributes = true;
+      if (needAttributeOldValue) spec.attributeOldValue = true;
+      if (!allAttributes && filterSet.size) spec.attributeFilter = Array.from(filterSet).sort();
+    }
+    return spec;
+  }
+
+  function _specSignature(spec) {
+    return JSON.stringify([
+      !!spec.attributes,
+      !!spec.attributeOldValue,
+      !!spec.characterData,
+      spec.attributeFilter || null,
+    ]);
+  }
 
   function deferWhileDragging(callback) {
     let deferred;
@@ -18,7 +56,7 @@
   }
 
   function _requestStart() {
-    if (observer || startPending) return;
+    if (startPending) return;
     if (_canObserve()) {
       _start();
       return;
@@ -33,21 +71,25 @@
   }
 
   function _start() {
-    if (observer || !_canObserve()) return;
+    if (!_canObserve()) return;
+    if (!subscribers.size) {
+      _stopIfIdle();
+      return;
+    }
+    const spec = _computeObserverSpec();
+    const nextKey = _specSignature(spec);
+    if (observer && observerKey === nextKey) return;
+    if (observer) observer.disconnect();
     observer = new MutationObserver(deferWhileDragging(_dispatch));
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeOldValue: true,
-      characterData: true,
-    });
+    observerKey = nextKey;
+    observer.observe(document.body, spec);
   }
 
   function _stopIfIdle() {
     if (subscribers.size || !observer) return;
     observer.disconnect();
     observer = null;
+    observerKey = '';
   }
 
   function _matches(sub, mutation) {
@@ -99,6 +141,10 @@
       filter: options?.filter || null,
       callback: options?.callback,
       throttle: options?.throttle || 0,
+      attributes: !!options?.attributes,
+      attributeOldValue: !!options?.attributeOldValue,
+      attributeFilter: Array.isArray(options?.attributeFilter) ? options.attributeFilter : null,
+      characterData: !!options?.characterData,
       lastRun: 0,
       timer: 0,
       pending: [],
@@ -112,7 +158,8 @@
     const sub = subscribers.get(id);
     if (sub?.timer) clearTimeout(sub.timer);
     subscribers.delete(id);
-    _stopIfIdle();
+    if (subscribers.size) _start();
+    else _stopIfIdle();
   }
 
   global.GBMutationBus = {

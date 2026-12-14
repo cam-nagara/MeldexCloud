@@ -602,6 +602,23 @@ function bdReadRenderCssVar(name) {
   return _bdUiCssVarReads.values.get(name);
 }
 
+function _bdReadRenderScopedActiveTheme() {
+  if (typeof MeldexThemeManager === 'undefined' || typeof MeldexThemeManager.getActiveBoardTheme !== 'function') {
+    return null;
+  }
+  const themeKey = String(bd?.themeId || '');
+  if (_bdUiCssVarReads && _bdUiCssVarReads.activeThemeLoaded && _bdUiCssVarReads.activeThemeKey === themeKey) {
+    return _bdUiCssVarReads.activeTheme;
+  }
+  const theme = MeldexThemeManager.getActiveBoardTheme(bd) || null;
+  if (_bdUiCssVarReads) {
+    _bdUiCssVarReads.activeThemeKey = themeKey;
+    _bdUiCssVarReads.activeTheme = theme;
+    _bdUiCssVarReads.activeThemeLoaded = true;
+  }
+  return theme;
+}
+
 // 同期の表示更新内では正規化を共有し、次の操作へ状態を持ち越さない。
 function bdWithNormalizedBoardUiState(refresh) {
   if (_bdUiStateReadDepth > 0) return refresh();
@@ -706,16 +723,14 @@ function bdGetNodeStyle(node) {
     cloudSubHeightRatio: nodeCloudSubHeightRatio !== undefined ? nodeCloudSubHeightRatio : (style?.cloudSubHeightRatio ?? 0),
   };
   if (typeof MeldexThemeColoring !== 'undefined' && typeof MeldexThemeColoring.resolveNodeStyle === 'function') {
-    return MeldexThemeColoring.resolveNodeStyle({ board: bd, node, baseStyle });
+    return MeldexThemeColoring.resolveNodeStyle({ board: bd, node, baseStyle, theme: _bdReadRenderScopedActiveTheme() });
   }
   return baseStyle;
 }
 
 function bdGetConnectionStyle(conn) {
   const style = bdGetLineStyleById(conn?.styleRef);
-  const themeLineColor = (typeof MeldexThemeManager !== 'undefined' && typeof MeldexThemeManager.getActiveBoardTheme === 'function')
-    ? (MeldexThemeManager.getActiveBoardTheme(bd)?.board?.lineColor || '')
-    : '';
+  const themeLineColor = _bdReadRenderScopedActiveTheme()?.board?.lineColor || '';
   const hasArrow = conn && Object.prototype.hasOwnProperty.call(conn, 'arrow');
   const hasWidth = conn && Object.prototype.hasOwnProperty.call(conn, 'width');
   const hasPathType = conn && (Object.prototype.hasOwnProperty.call(conn, 'pathType') || Object.prototype.hasOwnProperty.call(conn, 'straight'));

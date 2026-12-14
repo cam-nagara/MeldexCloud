@@ -257,13 +257,17 @@ function bdNormalizeParentGraph(nodes) {
 }
 function bdParentDepth(nodeOrId, limit) {
   const maxDepth = Number.isFinite(limit) && limit > 0 ? limit : Math.max(50, (bd.nodes || []).length + 1);
-  let cur = typeof nodeOrId === 'string' ? bd.nodes.find(v => v.id === nodeOrId) : nodeOrId;
+  const fastMap = (typeof bdEnsureFastBoardIndexes === 'function' && (bd.nodes?.length || 0) > 64)
+    ? bdEnsureFastBoardIndexes().nodes
+    : null;
+  const lookup = id => fastMap ? (fastMap.get(id) || null) : bd.nodes.find(v => v.id === id);
+  let cur = typeof nodeOrId === 'string' ? lookup(nodeOrId) : nodeOrId;
   const seen = new Set();
   let depth = 0;
   while (cur?.parent && depth < maxDepth) {
     if (seen.has(cur.id)) break;
     seen.add(cur.id);
-    const parent = bd.nodes.find(v => v.id === cur.parent);
+    const parent = lookup(cur.parent);
     if (!parent || seen.has(parent.id)) break;
     depth += 1;
     cur = parent;
@@ -273,10 +277,14 @@ function bdParentDepth(nodeOrId, limit) {
 function bdAbsolutePosition(node) {
   let x = Number(node?.x) || 0;
   let y = Number(node?.y) || 0;
+  if (!node?.contained || !node.parent) return { x, y };
+  const fastMap = (typeof bdEnsureFastBoardIndexes === 'function' && (bd.nodes?.length || 0) > 64)
+    ? bdEnsureFastBoardIndexes().nodes
+    : null;
   let cur = node;
   let guard = 0;
   while (cur?.contained && cur.parent && guard < 50) {
-    const parent = bd.nodes.find(v => v.id === cur.parent);
+    const parent = fastMap ? (fastMap.get(cur.parent) || null) : bd.nodes.find(v => v.id === cur.parent);
     if (!parent) break;
     x += Number(parent.x) || 0;
     y += Number(parent.y) || 0;

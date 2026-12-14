@@ -467,7 +467,10 @@ function bdInitInteraction(root) {
 
   function eraseAtClientPoint(clientX, clientY) {
     const target = document.elementFromPoint(clientX, clientY);
-    const node = boardNodeFromTarget(target);
+    const node = boardNodeFromTarget(target)
+      || (typeof bdEnsureMassiveNodeMountedAtClientPoint === 'function'
+        ? bdEnsureMassiveNodeMountedAtClientPoint(clientX, clientY, canvas)
+        : null);
     if (node) {
       eraseNodeById(node.id.replace('bdn-',''));
       return;
@@ -617,7 +620,13 @@ function bdInitInteraction(root) {
       return;
     }
 
-    const nodeEl = e.target.closest('.bd-node');
+    const nodeEl = e.target.closest('.bd-node')
+      || (!e.target.classList?.contains('bd-resize')
+          && !e.target.classList?.contains('bd-conn-hit')
+          && !e.target.closest?.('.bd-minimap-panel, .bd-toolbar, button, input, select, textarea')
+          && typeof bdEnsureMassiveNodeMountedAtClientPoint === 'function'
+        ? bdEnsureMassiveNodeMountedAtClientPoint(e.clientX, e.clientY, canvas)
+        : null);
     if (e.button === 0 && bdDropboxReadOnly()) {
       if (nodeEl) bdSelect(nodeEl.id.replace('bdn-', ''));
       return;
@@ -819,27 +828,30 @@ function bdInitInteraction(root) {
       // ox/oy は絶対座標で保存する。contained ノードは親の絶対座標を足してから保存。
       // 多段ネスト (contained の中の contained) にも対応するため、連鎖を最深部まで辿る。
       // これによりドラッグ閾値を超えた時点で contained を解除しても座標の整合性を保てる。
+      const fastById = (id) => (typeof bdFastNodeById === 'function' ? bdFastNodeById(id) : bd.nodes.find(v => v.id === id));
       const dragOffsetEntry = (n) => {
         let ox = n.x, oy = n.y;
         let cur = n;
         while (cur.contained && cur.parent) {
-          const p = bd.nodes.find(v => v.id === cur.parent);
+          const p = fastById(cur.parent);
           if (!p) break;
           ox += p.x; oy += p.y;
           cur = p;
         }
         return { sx: e.clientX, sy: e.clientY, ox, oy };
       };
-      bd.selected.forEach(id => { const n=bd.nodes.find(v=>v.id===id); if(n && !n.locked) dragOffsets[id]=dragOffsetEntry(n); });
-      if (!dragOffsets[nid]) { const n=bd.nodes.find(v=>v.id===nid); if(n && !n.locked) dragOffsets[nid]=dragOffsetEntry(n); }
+      bd.selected.forEach(id => { const n = fastById(id); if (n && !n.locked) dragOffsets[id] = dragOffsetEntry(n); });
+      if (!dragOffsets[nid]) { const n = fastById(nid); if (n && !n.locked) dragOffsets[nid] = dragOffsetEntry(n); }
       // 追従モード: 親ノードの子孫もdragOffsetsに追加
       Object.keys({...dragOffsets}).forEach(id => {
-        const pn = bd.nodes.find(v=>v.id===id);
+        const pn = fastById(id);
         if (pn && pn._followChildren) {
-          bdDescendants(id).forEach(did => {
+          const descIds = typeof bdFastSubtreeIds === 'function' ? bdFastSubtreeIds(id) : bdDescendants(id);
+          descIds.forEach(did => {
+            if (did === id) return;
             if (!dragOffsets[did]) {
-              const dn=bd.nodes.find(v=>v.id===did);
-              if(dn && !dn.locked) dragOffsets[did]={...dragOffsetEntry(dn), followOnly:true, followParent:id};
+              const dn = fastById(did);
+              if (dn && !dn.locked) dragOffsets[did] = {...dragOffsetEntry(dn), followOnly: true, followParent: id};
             }
           });
         }
@@ -1009,8 +1021,9 @@ function bdInitInteraction(root) {
       let rawDy = firstDelta.dy;
       // Shift軸固定: 大きい方の軸のみ移動
       if (e.shiftKey) { if (Math.abs(rawDx) > Math.abs(rawDy)) rawDy = 0; else rawDx = 0; }
+      const fastById = (id) => (typeof bdFastNodeById === 'function' ? bdFastNodeById(id) : bd.nodes.find(v => v.id === id));
       for (const [id, o] of Object.entries(dragOffsets)) {
-        const n=bd.nodes.find(v=>v.id===id);
+        const n = fastById(id);
         const delta = e.shiftKey ? { dx: rawDx, dy: rawDy } : pointerWorldDelta(o, e);
         const dx = delta.dx;
         const dy = delta.dy;
@@ -1023,6 +1036,7 @@ function bdInitInteraction(root) {
           const el=document.getElementById('bdn-'+id); if(el){el.style.left=n.x+'px';el.style.top=n.y+'px';}
         }
       }
+      if (typeof bdScheduleMassiveCanvasDraw === 'function') bdScheduleMassiveCanvasDraw();
       const movedIds = Object.keys(dragOffsets);
       movedIds.forEach(id => {
         if (typeof bdSyncResizeHandleForNode === 'function') bdSyncResizeHandleForNode(id);
@@ -1065,14 +1079,26 @@ function bdInitInteraction(root) {
       // Ctrl+ドラッグ (additive): baseSelection XOR rect_items （矩形内のうち既に選択済みだったものは外れ、選択されていなかったものは加わる = トグル）
       // 通常ドラッグ: rect_items のみ （baseSelection は捨てる）
       const rectNodeIds = new Set();
-      bd.nodes.forEach(n => {
-        const el = document.getElementById('bdn-'+n.id);
-        if (!el || !el.isConnected) return;
-        const nw = n.w || n._rw || el.offsetWidth || 100;
-        const nh = n.h || n._rh || el.offsetHeight || 30;
-        const pos = typeof bdNodeCanvasPosition === 'function' ? bdNodeCanvasPosition(n) : { x: n.x, y: n.y };
-        if (pos.x + nw > l && pos.x < l + w && pos.y + nh > t && pos.y < t + h) rectNodeIds.add(n.id);
-      });
+      if (typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive() && typeof bdMassiveQueryWorldRect === 'function') {
+        const hits = bdMassiveQueryWorldRect(l, t, l + w, t + h);
+        for (let i = 0; i < hits.length; i++) {
+          const entry = hits[i];
+          const nw = entry.node._rw || entry.node.w || entry.w || 100;
+          const nh = entry.node._rh || entry.node.h || entry.h || 30;
+          if (entry.node.x + nw > l && entry.node.x < l + w && entry.node.y + nh > t && entry.node.y < t + h) {
+            rectNodeIds.add(entry.node.id);
+          }
+        }
+      } else {
+        bd.nodes.forEach(n => {
+          const el = document.getElementById('bdn-'+n.id);
+          if (!el || !el.isConnected) return;
+          const nw = n.w || n._rw || el.offsetWidth || 100;
+          const nh = n.h || n._rh || el.offsetHeight || 30;
+          const pos = typeof bdNodeCanvasPosition === 'function' ? bdNodeCanvasPosition(n) : { x: n.x, y: n.y };
+          if (pos.x + nw > l && pos.x < l + w && pos.y + nh > t && pos.y < t + h) rectNodeIds.add(n.id);
+        });
+      }
       if (selStart.additive) {
         const base = selStart.baseSelection || new Set();
         bd.selected = new Set(base);

@@ -1,3 +1,21 @@
+    window.GBOutlinerActivation?.selectNodeOnly(div, { focus: false });
+
+    // open* 呼び出しが無くなったため、スクロール位置保護（pointerdown起点のガード）を念押し復元
+    _treeScrollGuardRestore();
+
+    // 設定「クリックで開く」が単クリックの場合: 選択に続けてそのまま開く。
+    // フォルダも含め全項目種別に一貫して適用する（フォルダだけ例外にすると
+    // 「なぜこれだけ2回押さないと開かないのか」という不整合が生じるため）。
+    // activateNode は対応するビューを開く。フォルダのツリー展開状態は変えない。
+    if (window.GBOutlinerActivation?.singleClickOpensItems?.()
+        && (window.GBOutlinerActivation.selectionShowsInMain?.() !== false
+          || !window.GBOutlinerActivation.isViewerItem?.(item))) {
+      window.GBOutlinerActivation.activateNode(div);
+    }
+  });
+
+  // --- ダブルクリック: 共通アクティベーション（一度だけ開く）。名前変更はF2/メニューへ移動 ---
+  row.ondblclick = (e) => {
     e.stopPropagation();
     // 単クリックで開く設定の時は、直前の2回のclickで既にactivateNodeが呼ばれているため
     // ここでの追加呼び出しは行わない（3重起動防止）。
@@ -880,20 +898,3 @@ function _outlinerBindPagedScroll() {
   const scroller = document.getElementById('tree-scroll-container');
   if (!scroller) return;
   _outlinerPagedScrollBound = true;
-  scroller.addEventListener('scroll', _outlinerQueuePagedCheck, { passive: true });
-  window.addEventListener('resize', _outlinerQueuePagedCheck, { passive: true });
-}
-
-function _outlinerQueuePagedCheck() {
-  if (_outlinerPagedCheckQueued) return;
-  _outlinerPagedCheckQueued = true;
-  let done = false;
-  const run = () => {
-    if (done) return;
-    done = true;
-    _outlinerPagedCheckQueued = false;
-    _outlinerCheckPagedFolders();
-  };
-  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
-  setTimeout(run, 60);
-}

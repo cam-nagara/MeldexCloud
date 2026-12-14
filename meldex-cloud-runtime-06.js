@@ -31324,6 +31324,631 @@ function bdPushUndoCoalesced(key, windowMs) {
   return true;
 }
 
+/* =========================================================================
+   M-039: Massive Board Engine (30,000 - 50,000+ topics)
+   - O(N) collapsed descendant traversal
+   - 512px Spatial Hash Grid for O(1) hit-testing & viewport queries
+   - Hybrid Canvas 2D LOD batch renderer (cards + connections)
+   - Dynamic DOM windowing + instant on-demand DOM card mounting
+   ========================================================================= */
+
+const BD_MASSIVE_BOARD_NODE_THRESHOLD = 400;
+const BD_MASSIVE_SPATIAL_CELL_SIZE = 512;
+const BD_MASSIVE_DOM_MOUNT_CAP = 160;
+const BD_MASSIVE_SELECTED_MOUNT_CAP = 64;
+const BD_MASSIVE_PINNED_CAP = 48;
+
+let _bdMassiveSpatialCells = new Map();
+let _bdMassiveVisibleNodes = [];
+let _bdMassiveNodeBoundsMap = new Map();
+let _bdMassiveHiddenIds = new Set();
+let _bdMassiveRenderContext = null;
+let _bdMassiveMountedIds = new Set();
+let _bdMassivePinnedOrder = [];
+let _bdMassiveViewportRaf = 0;
+let _bdMassiveCanvasRaf = 0;
+let _bdMassiveLastViewportKey = '';
+
+function bdFastCollectCollapsedHiddenIds(targetNodes) {
+  const nodes = Array.isArray(targetNodes)
+    ? targetNodes
+    : ((typeof bd !== 'undefined' && Array.isArray(bd?.nodes)) ? bd.nodes : []);
+  const hidden = new Set();
+  if (!nodes.length) return hidden;
+  const childIndex = new Map();
+  const collapsedRoots = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (!n?.id) continue;
+    if (n.parent) {
+      let arr = childIndex.get(n.parent);
+      if (!arr) {
+        arr = [];
+        childIndex.set(n.parent, arr);
+      }
+      arr.push(n.id);
+    }
+    if (n.collapsed) collapsedRoots.push(n.id);
+  }
+  if (!collapsedRoots.length) return hidden;
+  const stack = [];
+  for (let i = 0; i < collapsedRoots.length; i++) {
+    const kids = childIndex.get(collapsedRoots[i]);
+    if (kids) {
+      for (let j = 0; j < kids.length; j++) stack.push(kids[j]);
+    }
+  }
+  while (stack.length) {
+    const id = stack.pop();
+    if (!id || hidden.has(id)) continue;
+    hidden.add(id);
+    const kids = childIndex.get(id);
+    if (kids) {
+      for (let j = 0; j < kids.length; j++) {
+        if (!hidden.has(kids[j])) stack.push(kids[j]);
+      }
+    }
+  }
+  return hidden;
+}
+
+function bdIsMassiveBoardActive() {
+  if (typeof document === 'undefined' || typeof bd === 'undefined' || !bd || !Array.isArray(bd.nodes)) return false;
+  if (bd._disableMassiveMode === true) return false;
+  if (bd._forceMassiveMode === true) return true;
+  return bd.nodes.length >= BD_MASSIVE_BOARD_NODE_THRESHOLD;
+}
+
+function _bdEstimateMassiveNodeSize(node) {
+  const w = Math.max(40, Number(node?._rw || node?.w) || 160);
+  let h = Number(node?._rh || node?.h) || 0;
+  if (!(h > 0)) {
+    const textLen = typeof node?.text === 'string' ? node.text.length : 0;
+    const lines = textLen > 0 ? Math.min(6, Math.max(1, Math.ceil(textLen / 18))) : 1;
+    h = 22 + lines * 18;
+    if (node?.img) h += 96;
+  }
+  return { w, h: Math.max(28, h) };
+}
+
+function _bdIsMassiveNodeVisible(node, renderContext) {
+  if (!node || !node.id || node.contained) return false;
+  if (typeof bdIsNodeRenderable === 'function') {
+    return bdIsNodeRenderable(node, renderContext);
+  }
+  if (renderContext?.hiddenIds?.has(node.id)) return false;
+  if (renderContext?.drillIds && !renderContext.drillIds.has(node.id)) return false;
+  if (bd?.statusFilter && node.status !== bd.statusFilter) return false;
+  return true;
+}
+
+function bdMassiveBuildSpatialIndex(renderContext) {
+  _bdMassiveSpatialCells = new Map();
+  _bdMassiveVisibleNodes = [];
+  _bdMassiveNodeBoundsMap = new Map();
+  const ctx = renderContext || _bdMassiveRenderContext || (typeof bdCreateRenderContext === 'function' ? bdCreateRenderContext() : null);
+  _bdMassiveRenderContext = ctx;
+  _bdMassiveHiddenIds = ctx?.hiddenIds instanceof Set ? ctx.hiddenIds : new Set();
+  const nodes = Array.isArray(bd?.nodes) ? bd.nodes : [];
+  const cs = BD_MASSIVE_SPATIAL_CELL_SIZE;
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    if (!_bdIsMassiveNodeVisible(node, ctx)) continue;
+    const x = Number(node.x) || 0;
+    const y = Number(node.y) || 0;
+    const { w, h } = _bdEstimateMassiveNodeSize(node);
+    const entry = { node, x, y, w, h, x2: x + w, y2: y + h, z: i };
+    _bdMassiveVisibleNodes.push(entry);
+    _bdMassiveNodeBoundsMap.set(node.id, entry);
+    const cx0 = Math.floor(x / cs);
+    const cy0 = Math.floor(y / cs);
+    const cx1 = Math.floor((x + w) / cs);
+    const cy1 = Math.floor((y + h) / cs);
+    for (let cy = cy0; cy <= cy1; cy++) {
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const key = cx + ',' + cy;
+        let bucket = _bdMassiveSpatialCells.get(key);
+        if (!bucket) {
+          bucket = [];
+          _bdMassiveSpatialCells.set(key, bucket);
+        }
+        bucket.push(entry);
+      }
+    }
+  }
+  return _bdMassiveVisibleNodes;
+}
+
+function bdMassiveViewportWorldBounds(canvasEl, marginScreenPx = 180) {
+  const cv = canvasEl || (typeof bdGetBoardElement === 'function' ? bdGetBoardElement('canvas') : null) || document.getElementById('bd-canvas');
+  if (!cv) return null;
+  const cw = Math.max(320, cv.clientWidth || 1200);
+  const ch = Math.max(240, cv.clientHeight || 800);
+  const zoom = typeof bdSafeZoom === 'function' ? bdSafeZoom(bd.zoom) : Math.max(0.05, Number(bd.zoom) || 1);
+  const pad = marginScreenPx;
+  const corners = [
+    [-pad, -pad],
+    [cw + pad, -pad],
+    [cw + pad, ch + pad],
+    [-pad, ch + pad],
+  ];
+  const cx = cw / 2;
+  const cy = ch / 2;
+  const rotation = Number(bd.rotation) || 0;
+  const rad = -rotation * Math.PI / 180;
+  const cos = rotation ? Math.cos(rad) : 1;
+  const sin = rotation ? Math.sin(rad) : 0;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < corners.length; i++) {
+    let lx = corners[i][0];
+    let ly = corners[i][1];
+    if (rotation) {
+      lx -= cx;
+      ly -= cy;
+      const rx = lx * cos - ly * sin;
+      const ry = lx * sin + ly * cos;
+      lx = rx + cx;
+      ly = ry + cy;
+    }
+    const wx = (lx - (Number(bd.panX) || 0)) / zoom;
+    const wy = (ly - (Number(bd.panY) || 0)) / zoom;
+    if (wx < x0) x0 = wx;
+    if (wy < y0) y0 = wy;
+    if (wx > x1) x1 = wx;
+    if (wy > y1) y1 = wy;
+  }
+  return { x0, y0, x1, y1, cw, ch, zoom };
+}
+
+function bdMassiveQueryWorldRect(x0, y0, x1, y1) {
+  if (!_bdMassiveVisibleNodes.length && bdIsMassiveBoardActive()) {
+    bdMassiveBuildSpatialIndex();
+  }
+  const minX = Math.min(x0, x1);
+  const maxX = Math.max(x0, x1);
+  const minY = Math.min(y0, y1);
+  const maxY = Math.max(y0, y1);
+  const cs = BD_MASSIVE_SPATIAL_CELL_SIZE;
+  const cx0 = Math.floor(minX / cs);
+  const cy0 = Math.floor(minY / cs);
+  const cx1 = Math.floor(maxX / cs);
+  const cy1 = Math.floor(maxY / cs);
+  const cellSpan = (cx1 - cx0 + 1) * (cy1 - cy0 + 1);
+  const out = [];
+  if (cellSpan > Math.max(64, _bdMassiveSpatialCells.size * 0.45)) {
+    for (let i = 0; i < _bdMassiveVisibleNodes.length; i++) {
+      const e = _bdMassiveVisibleNodes[i];
+      if (e.x2 >= minX && e.x <= maxX && e.y2 >= minY && e.y <= maxY) {
+        out.push(e);
+      }
+    }
+    return out;
+  }
+  const seen = new Set();
+  for (let cy = cy0; cy <= cy1; cy++) {
+    for (let cx = cx0; cx <= cx1; cx++) {
+      const bucket = _bdMassiveSpatialCells.get(cx + ',' + cy);
+      if (!bucket) continue;
+      for (let i = 0; i < bucket.length; i++) {
+        const e = bucket[i];
+        if (seen.has(e.node.id)) continue;
+        seen.add(e.node.id);
+        if (e.x2 >= minX && e.x <= maxX && e.y2 >= minY && e.y <= maxY) {
+          out.push(e);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function bdMassiveHitTestWorld(wx, wy) {
+  if (!Number.isFinite(wx) || !Number.isFinite(wy)) return null;
+  if (!_bdMassiveVisibleNodes.length && bdIsMassiveBoardActive()) {
+    bdMassiveBuildSpatialIndex();
+  }
+  const cs = BD_MASSIVE_SPATIAL_CELL_SIZE;
+  const bucket = _bdMassiveSpatialCells.get(Math.floor(wx / cs) + ',' + Math.floor(wy / cs));
+  if (!bucket || !bucket.length) return null;
+  let best = null;
+  for (let i = bucket.length - 1; i >= 0; i--) {
+    const e = bucket[i];
+    const x = Number(e.node.x) || 0;
+    const y = Number(e.node.y) || 0;
+    const w = e.node._rw || e.node.w || e.w;
+    const h = e.node._rh || e.node.h || e.h;
+    if (wx >= x && wx <= x + w && wy >= y && wy <= y + h) {
+      if (!best || e.z > best.z) best = e.node;
+    }
+  }
+  return best;
+}
+
+function _bdPinMassiveNodeId(nodeId) {
+  if (!nodeId) return;
+  const idx = _bdMassivePinnedOrder.indexOf(nodeId);
+  if (idx >= 0) _bdMassivePinnedOrder.splice(idx, 1);
+  _bdMassivePinnedOrder.push(nodeId);
+  while (_bdMassivePinnedOrder.length > BD_MASSIVE_PINNED_CAP) {
+    _bdMassivePinnedOrder.shift();
+  }
+}
+
+function _bdEnsureMassiveOverlayCanvas(canvasEl) {
+  const cv = canvasEl || (typeof bdGetBoardElement === 'function' ? bdGetBoardElement('canvas') : null) || document.getElementById('bd-canvas');
+  if (!cv) return null;
+  let lod = cv.querySelector(':scope > canvas[data-bd-role="massive-lod-canvas"]');
+  if (!lod) {
+    lod = document.createElement('canvas');
+    lod.className = 'bd-massive-lod-canvas';
+    lod.dataset.bdRole = 'massive-lod-canvas';
+    lod.setAttribute('aria-hidden', 'true');
+    lod.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;display:block;';
+    const world = cv.querySelector(':scope > [data-bd-role="world"], :scope > #bd-world');
+    if (world) {
+      if (!world.style.zIndex) world.style.zIndex = '1';
+      cv.insertBefore(lod, world);
+    } else {
+      cv.appendChild(lod);
+    }
+  }
+  if (lod.style.display === 'none') lod.style.display = 'block';
+  return lod;
+}
+
+function bdHideMassiveBoardOverlay(canvasEl) {
+  const cv = canvasEl || (typeof bdGetBoardElement === 'function' ? bdGetBoardElement('canvas') : null) || (typeof document !== 'undefined' ? document.getElementById('bd-canvas') : null);
+  const lod = cv?.querySelector?.(':scope > canvas[data-bd-role="massive-lod-canvas"]');
+  if (lod) {
+    lod.style.display = 'none';
+    const ctx = lod.getContext('2d');
+    if (ctx) ctx.clearRect(0, 0, lod.width, lod.height);
+  }
+  _bdMassiveMountedIds.clear();
+  _bdMassiveSpatialCells.clear();
+  _bdMassiveVisibleNodes = [];
+  _bdMassiveNodeBoundsMap.clear();
+  _bdMassiveLastViewportKey = '';
+}
+
+function bdEnsureMassiveNodeMounted(nodeOrId) {
+  if (!bdIsMassiveBoardActive()) return null;
+  const node = typeof nodeOrId === 'string' ? bdFastNodeById(nodeOrId) : nodeOrId;
+  if (!node || !node.id || node.contained) return null;
+  const existing = document.getElementById('bdn-' + node.id);
+  if (existing && existing.isConnected) {
+    _bdMassiveMountedIds.add(node.id);
+    _bdPinMassiveNodeId(node.id);
+    return existing;
+  }
+  const container = (typeof bdGetRenderableNodesContainer === 'function' ? bdGetRenderableNodesContainer() : null)
+    || document.getElementById('bd-nodes');
+  if (!container || typeof bdRenderNode !== 'function') return null;
+  const renderContext = _bdMassiveRenderContext || (typeof bdCreateRenderContext === 'function' ? bdCreateRenderContext() : null);
+  const div = bdRenderNode(node, { renderContext });
+  if (!div) return null;
+  if (bd.selected instanceof Set && bd.selected.has(node.id)) div.classList.add('bd-selected');
+  container.appendChild(div);
+  if (typeof bdMeasureNodeElement === 'function') bdMeasureNodeElement(node, div);
+  else {
+    node._rw = div.offsetWidth || node.w || 160;
+    node._rh = div.offsetHeight || node.h || 40;
+  }
+  const boundsEntry = _bdMassiveNodeBoundsMap.get(node.id);
+  if (boundsEntry) {
+    boundsEntry.w = node._rw || boundsEntry.w;
+    boundsEntry.h = node._rh || boundsEntry.h;
+    boundsEntry.x2 = boundsEntry.x + boundsEntry.w;
+    boundsEntry.y2 = boundsEntry.y + boundsEntry.h;
+  }
+  _bdMassiveMountedIds.add(node.id);
+  _bdPinMassiveNodeId(node.id);
+  bdScheduleMassiveCanvasDraw();
+  return div;
+}
+
+function bdEnsureMassiveNodeMountedAtClientPoint(clientX, clientY, canvasOverride) {
+  if (!bdIsMassiveBoardActive() || typeof bdScreenToWorld !== 'function') return null;
+  const world = bdScreenToWorld(clientX, clientY, canvasOverride);
+  const hit = bdMassiveHitTestWorld(world.x, world.y);
+  if (!hit) return null;
+  return bdEnsureMassiveNodeMounted(hit);
+}
+
+function _bdComputeMassiveMountSet(viewportEntries) {
+  const targetIds = new Set();
+  if (bd.editing) targetIds.add(bd.editing);
+  if (bd.selected instanceof Set && bd.selected.size > 0) {
+    let count = 0;
+    for (const id of bd.selected) {
+      targetIds.add(id);
+      count += 1;
+      if (count >= BD_MASSIVE_SELECTED_MOUNT_CAP) break;
+    }
+  }
+  for (let i = _bdMassivePinnedOrder.length - 1; i >= 0; i--) {
+    targetIds.add(_bdMassivePinnedOrder[i]);
+  }
+  if (viewportEntries.length <= BD_MASSIVE_DOM_MOUNT_CAP) {
+    for (let i = 0; i < viewportEntries.length; i++) {
+      targetIds.add(viewportEntries[i].node.id);
+    }
+  }
+  return targetIds;
+}
+
+function _bdReconcileMassiveDomNodes(container, targetIds, renderContext) {
+  const currentChildren = [...container.children];
+  const presentIds = new Set();
+  for (let i = 0; i < currentChildren.length; i++) {
+    const el = currentChildren[i];
+    const id = typeof el.id === 'string' && el.id.startsWith('bdn-') ? el.id.slice(4) : '';
+    if (!id) continue;
+    if (id === bd.editing || targetIds.has(id)) {
+      presentIds.add(id);
+    } else {
+      el.remove();
+    }
+  }
+  const frag = document.createDocumentFragment();
+  const newlyMounted = [];
+  targetIds.forEach(id => {
+    if (presentIds.has(id)) return;
+    const node = bdFastNodeById(id);
+    if (!node || !_bdIsMassiveNodeVisible(node, renderContext)) return;
+    const div = typeof bdRenderNode === 'function' ? bdRenderNode(node, { renderContext }) : null;
+    if (!div) return;
+    if (bd.selected instanceof Set && bd.selected.has(id)) div.classList.add('bd-selected');
+    frag.appendChild(div);
+    newlyMounted.push({ n: node, div });
+    presentIds.add(id);
+  });
+  if (newlyMounted.length) {
+    container.appendChild(frag);
+    if (typeof bdMeasureNodeElements === 'function') bdMeasureNodeElements(newlyMounted);
+    else {
+      for (let i = 0; i < newlyMounted.length; i++) {
+        const { n, div } = newlyMounted[i];
+        n._rw = div.offsetWidth || n.w || 160;
+        n._rh = div.offsetHeight || n.h || 40;
+      }
+    }
+    for (let i = 0; i < newlyMounted.length; i++) {
+      const n = newlyMounted[i].n;
+      const entry = _bdMassiveNodeBoundsMap.get(n.id);
+      if (entry) {
+        entry.w = n._rw || entry.w;
+        entry.h = n._rh || entry.h;
+        entry.x2 = entry.x + entry.w;
+        entry.y2 = entry.y + entry.h;
+      }
+    }
+  }
+  _bdMassiveMountedIds = presentIds;
+}
+
+function bdDrawMassiveLodCanvas(viewportBounds, viewportEntries) {
+  if (!bdIsMassiveBoardActive()) return;
+  const cv = (typeof bdGetBoardElement === 'function' ? bdGetBoardElement('canvas') : null) || document.getElementById('bd-canvas');
+  if (!cv) return;
+  const lod = _bdEnsureMassiveOverlayCanvas(cv);
+  if (!lod) return;
+  const vp = viewportBounds || bdMassiveViewportWorldBounds(cv, 160);
+  if (!vp) return;
+  const dpr = Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
+  const pixelW = Math.max(1, Math.round(vp.cw * dpr));
+  const pixelH = Math.max(1, Math.round(vp.ch * dpr));
+  if (lod.width !== pixelW || lod.height !== pixelH) {
+    lod.width = pixelW;
+    lod.height = pixelH;
+  }
+  const ctx = lod.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, pixelW, pixelH);
+
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  const rotation = Number(bd.rotation) || 0;
+  if (rotation) {
+    const cx = vp.cw / 2;
+    const cy = vp.ch / 2;
+    ctx.translate(cx, cy);
+    ctx.rotate(rotation * Math.PI / 180);
+    ctx.translate(-cx, -cy);
+  }
+  ctx.translate(Number(bd.panX) || 0, Number(bd.panY) || 0);
+  ctx.scale(vp.zoom, vp.zoom);
+
+  const rootCs = typeof getComputedStyle === 'function' ? getComputedStyle(cv) : null;
+  const defaultCardBg = (rootCs?.getPropertyValue('--bd-card-bg') || rootCs?.getPropertyValue('--bg2') || '#252526').trim() || '#252526';
+  const defaultBorder = (rootCs?.getPropertyValue('--bd-card-border') || rootCs?.getPropertyValue('--border') || '#454545').trim() || '#454545';
+  const defaultFg = (rootCs?.getPropertyValue('--bd-card-fg') || rootCs?.getPropertyValue('--fg') || '#e5e5e5').trim() || '#e5e5e5';
+  const accentColor = (rootCs?.getPropertyValue('--accent') || '#3b82f6').trim() || '#3b82f6';
+  const defaultLineColor = (bd.lineStyles?.[0]?.color || defaultBorder || '#6b7280').trim();
+
+  // 1) Draw visible connections in batched Canvas 2D stroke paths
+  if (!(bd.displayFilters && bd.displayFilters.showConnections === false) && Array.isArray(bd.connections) && bd.connections.length > 0) {
+    const selectedConns = bd.selectedConnIds instanceof Set ? bd.selectedConnIds : null;
+    const lineBuckets = new Map();
+    const conns = bd.connections;
+    const vx0 = vp.x0, vy0 = vp.y0, vx1 = vp.x1, vy1 = vp.y1;
+    for (let i = 0; i < conns.length; i++) {
+      const c = conns[i];
+      if (!c || c.hidden) continue;
+      if (selectedConns && selectedConns.has(c.id)) continue;
+      let fx, fy, tx, ty;
+      if (c.from) {
+        const fb = _bdMassiveNodeBoundsMap.get(c.from);
+        if (!fb) continue;
+        fx = (Number(fb.node.x) || 0) + (fb.node._rw || fb.w) * 0.5;
+        fy = (Number(fb.node.y) || 0) + (fb.node._rh || fb.h) * 0.5;
+      } else if (c.fromPoint) {
+        fx = Number(c.fromPoint.x) || 0;
+        fy = Number(c.fromPoint.y) || 0;
+      } else continue;
+      if (c.to) {
+        const tb = _bdMassiveNodeBoundsMap.get(c.to);
+        if (!tb) continue;
+        tx = (Number(tb.node.x) || 0) + (tb.node._rw || tb.w) * 0.5;
+        ty = (Number(tb.node.y) || 0) + (tb.node._rh || tb.h) * 0.5;
+      } else if (c.toPoint) {
+        tx = Number(c.toPoint.x) || 0;
+        ty = Number(c.toPoint.y) || 0;
+      } else continue;
+      if ((fx < vx0 && tx < vx0) || (fx > vx1 && tx > vx1) || (fy < vy0 && ty < vy0) || (fy > vy1 && ty > vy1)) {
+        continue;
+      }
+      const color = c.color || defaultLineColor;
+      let bucket = lineBuckets.get(color);
+      if (!bucket) {
+        bucket = [];
+        lineBuckets.set(color, bucket);
+      }
+      bucket.push(fx, fy, tx, ty);
+    }
+    const worldLineWidth = Math.max(1 / vp.zoom, Math.min(2.5, 1.4));
+    ctx.lineWidth = worldLineWidth;
+    ctx.globalAlpha = vp.zoom < 0.2 ? 0.45 : 0.72;
+    lineBuckets.forEach((coords, color) => {
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      for (let i = 0; i < coords.length; i += 4) {
+        ctx.moveTo(coords[i], coords[i + 1]);
+        ctx.lineTo(coords[i + 2], coords[i + 3]);
+      }
+      ctx.stroke();
+    });
+    ctx.globalAlpha = 1;
+  }
+
+  // 2) Draw unmounted visible cards with adaptive LOD
+  const entries = viewportEntries || bdMassiveQueryWorldRect(vp.x0, vp.y0, vp.x1, vp.y1);
+  const count = entries.length;
+  const drawBorders = vp.zoom >= 0.16 && count <= 12000;
+  const drawText = vp.zoom >= 0.38 && count <= 1800;
+  const fillBuckets = new Map();
+  const selectedRects = [];
+  const textItems = drawText ? [] : null;
+  const selectedSet = bd.selected instanceof Set ? bd.selected : null;
+
+  for (let i = 0; i < count; i++) {
+    const e = entries[i];
+    const n = e.node;
+    if (_bdMassiveMountedIds.has(n.id)) continue;
+    const x = Number(n.x) || 0;
+    const y = Number(n.y) || 0;
+    const w = n._rw || n.w || e.w;
+    const h = n._rh || n.h || e.h;
+    const fill = n.bgColor || (n.status && typeof bdStatusDef === 'function' ? bdStatusDef(n.status)?.color : '') || defaultCardBg;
+    let bucket = fillBuckets.get(fill);
+    if (!bucket) {
+      bucket = [];
+      fillBuckets.set(fill, bucket);
+    }
+    bucket.push(x, y, w, h);
+    if (selectedSet && selectedSet.has(n.id)) {
+      selectedRects.push(x, y, w, h);
+    }
+    if (textItems && n.text) {
+      textItems.push({ x, y, w, h, text: String(n.text) });
+    }
+  }
+
+  fillBuckets.forEach((rects, fill) => {
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    for (let i = 0; i < rects.length; i += 4) {
+      ctx.rect(rects[i], rects[i + 1], rects[i + 2], rects[i + 3]);
+    }
+    ctx.fill();
+    if (drawBorders) {
+      ctx.strokeStyle = defaultBorder;
+      ctx.lineWidth = Math.max(1 / vp.zoom, 1);
+      ctx.stroke();
+    }
+  });
+
+  if (selectedRects.length) {
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = Math.max(2 / vp.zoom, 2);
+    ctx.beginPath();
+    for (let i = 0; i < selectedRects.length; i += 4) {
+      ctx.rect(selectedRects[i] - 1, selectedRects[i + 1] - 1, selectedRects[i + 2] + 2, selectedRects[i + 3] + 2);
+    }
+    ctx.stroke();
+  }
+
+  if (textItems && textItems.length) {
+    ctx.fillStyle = defaultFg;
+    ctx.font = '13px sans-serif';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < textItems.length; i++) {
+      const item = textItems[i];
+      const firstLine = item.text.split('\n')[0] || '';
+      if (!firstLine) continue;
+      const maxChars = Math.max(4, Math.floor((item.w - 16) / 7.5));
+      const label = firstLine.length > maxChars ? firstLine.slice(0, maxChars - 1) + '…' : firstLine;
+      ctx.fillText(label, item.x + 8, item.y + Math.min(22, item.h * 0.5));
+    }
+  }
+
+  ctx.restore();
+}
+
+function bdSyncMassiveBoardViewport(force = false) {
+  if (!bdIsMassiveBoardActive()) {
+    bdHideMassiveBoardOverlay();
+    return false;
+  }
+  const container = (typeof bdGetRenderableNodesContainer === 'function' ? bdGetRenderableNodesContainer() : null)
+    || document.getElementById('bd-nodes');
+  const cv = (typeof bdGetBoardElement === 'function' ? bdGetBoardElement('canvas') : null) || document.getElementById('bd-canvas');
+  if (!container || !cv) return false;
+  const vp = bdMassiveViewportWorldBounds(cv, 180);
+  if (!vp) return false;
+  const vpKey = `${Math.round(bd.panX || 0)},${Math.round(bd.panY || 0)},${vp.zoom.toFixed(4)},${Math.round(bd.rotation || 0)},${vp.cw}x${vp.ch}`;
+  if (!force && vpKey === _bdMassiveLastViewportKey) {
+    bdDrawMassiveLodCanvas(vp);
+    return true;
+  }
+  _bdMassiveLastViewportKey = vpKey;
+  const viewportEntries = bdMassiveQueryWorldRect(vp.x0, vp.y0, vp.x1, vp.y1);
+  const renderContext = _bdMassiveRenderContext || (typeof bdCreateRenderContext === 'function' ? bdCreateRenderContext() : null);
+  const targetIds = _bdComputeMassiveMountSet(viewportEntries);
+  _bdReconcileMassiveDomNodes(container, targetIds, renderContext);
+  bdDrawMassiveLodCanvas(vp, viewportEntries);
+  return true;
+}
+
+function bdScheduleMassiveViewportSync() {
+  if (!bdIsMassiveBoardActive()) {
+    bdHideMassiveBoardOverlay();
+    return;
+  }
+  if (_bdMassiveViewportRaf) return;
+  _bdMassiveViewportRaf = requestAnimationFrame(() => {
+    _bdMassiveViewportRaf = 0;
+    bdSyncMassiveBoardViewport(false);
+  });
+}
+
+function bdScheduleMassiveCanvasDraw() {
+  if (!bdIsMassiveBoardActive()) return;
+  if (_bdMassiveCanvasRaf) return;
+  _bdMassiveCanvasRaf = requestAnimationFrame(() => {
+    _bdMassiveCanvasRaf = 0;
+    bdDrawMassiveLodCanvas();
+  });
+}
+
+function bdRenderMassiveBoard(container, renderContext) {
+  bdMassiveBuildSpatialIndex(renderContext);
+  _bdMassiveLastViewportKey = '';
+  bdSyncMassiveBoardViewport(true);
+  return [..._bdMassiveMountedIds];
+}
+
 ;
 
 /* === gb-board-llm-context.js === */
@@ -32700,13 +33325,17 @@ function bdNormalizeParentGraph(nodes) {
 }
 function bdParentDepth(nodeOrId, limit) {
   const maxDepth = Number.isFinite(limit) && limit > 0 ? limit : Math.max(50, (bd.nodes || []).length + 1);
-  let cur = typeof nodeOrId === 'string' ? bd.nodes.find(v => v.id === nodeOrId) : nodeOrId;
+  const fastMap = (typeof bdEnsureFastBoardIndexes === 'function' && (bd.nodes?.length || 0) > 64)
+    ? bdEnsureFastBoardIndexes().nodes
+    : null;
+  const lookup = id => fastMap ? (fastMap.get(id) || null) : bd.nodes.find(v => v.id === id);
+  let cur = typeof nodeOrId === 'string' ? lookup(nodeOrId) : nodeOrId;
   const seen = new Set();
   let depth = 0;
   while (cur?.parent && depth < maxDepth) {
     if (seen.has(cur.id)) break;
     seen.add(cur.id);
-    const parent = bd.nodes.find(v => v.id === cur.parent);
+    const parent = lookup(cur.parent);
     if (!parent || seen.has(parent.id)) break;
     depth += 1;
     cur = parent;
@@ -32716,10 +33345,14 @@ function bdParentDepth(nodeOrId, limit) {
 function bdAbsolutePosition(node) {
   let x = Number(node?.x) || 0;
   let y = Number(node?.y) || 0;
+  if (!node?.contained || !node.parent) return { x, y };
+  const fastMap = (typeof bdEnsureFastBoardIndexes === 'function' && (bd.nodes?.length || 0) > 64)
+    ? bdEnsureFastBoardIndexes().nodes
+    : null;
   let cur = node;
   let guard = 0;
   while (cur?.contained && cur.parent && guard < 50) {
-    const parent = bd.nodes.find(v => v.id === cur.parent);
+    const parent = fastMap ? (fastMap.get(cur.parent) || null) : bd.nodes.find(v => v.id === cur.parent);
     if (!parent) break;
     x += Number(parent.x) || 0;
     y += Number(parent.y) || 0;
@@ -34565,13 +35198,20 @@ function bdRender() {
 function _bdRenderNodes(container, _bdRenderPerf) {
   // 全再描画時はミニマップキャッシュも無効化 (ノード数/スタイルが変わっている可能性)
   if (typeof bdInvalidateMinimapCache === 'function') bdInvalidateMinimapCache();
+  if (typeof bdInvalidateFastBoardIndexes === 'function') bdInvalidateFastBoardIndexes();
+  const isMassiveBoard = typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive();
   // パネル切替直後などの遅延描画でも、入力中の要素を外さない。
   // 外すと blur で入力が確定し、続く Enter が兄弟追加として実行される。
-  const editingElement = bd.editing && bd.nodes.some(node => node.id === bd.editing)
+  const hasEditingNode = bd.editing && (typeof bdFastNodeById === 'function'
+    ? !!bdFastNodeById(bd.editing)
+    : bd.nodes.some(node => node.id === bd.editing));
+  const editingElement = hasEditingNode
     ? [...container.children].find(el => el.id === 'bdn-' + bd.editing && el.classList.contains('bd-editing')) : null;
-  if (editingElement) {
-    [...container.children].forEach(el => { if (el !== editingElement) el.remove(); });
-  } else container.innerHTML = '';
+  if (!isMassiveBoard) {
+    if (editingElement) {
+      [...container.children].forEach(el => { if (el !== editingElement) el.remove(); });
+    } else container.innerHTML = '';
+  }
   const boardRoot = container.closest?.('.gb-canvas-root') || null;
   const boardEl = (role, fallbackId) => boardRoot?.querySelector?.(`[data-bd-role="${role}"]`)
     || ((typeof bdGetBoardElement === 'function') ? bdGetBoardElement(role, boardRoot) : document.getElementById(fallbackId));
@@ -34583,11 +35223,16 @@ function _bdRenderNodes(container, _bdRenderPerf) {
   }
   if (typeof bdApplyBoardFontVariables === 'function') bdApplyBoardFontVariables(canvasEl, boardEl('world', 'bd-world'));
   if (typeof bdScheduleFontStyleMapUpdate === 'function') bdScheduleFontStyleMapUpdate();
-  // 折りたたまれた子孫のIDを収集
-  const hiddenIds = new Set();
-  bd.nodes.forEach(n => {
-    if (n.collapsed) bdDescendants(n.id).forEach(id => hiddenIds.add(id));
-  });
+  // 折りたたまれた子孫のIDを収集 (O(N))
+  const hiddenIds = typeof bdFastCollectCollapsedHiddenIds === 'function'
+    ? bdFastCollectCollapsedHiddenIds(bd.nodes)
+    : (() => {
+        const s = new Set();
+        bd.nodes.forEach(n => {
+          if (n.collapsed) bdDescendants(n.id).forEach(id => s.add(id));
+        });
+        return s;
+      })();
   const parentChildGroupColors = (bd.displayFilters?.highlightParentChildGroups === true && typeof _bdParentChildGroups === 'function')
     ? _bdParentChildGroups({
       hiddenIds,
@@ -34597,30 +35242,39 @@ function _bdRenderNodes(container, _bdRenderPerf) {
   const renderContext = typeof bdCreateRenderContext === 'function'
     ? bdCreateRenderContext({ hiddenIds, parentChildGroupColors, fastCardRender: false })
     : { hiddenIds, parentChildGroupColors, fastCardRender: false };
-  const renderFrag = document.createDocumentFragment();
-  const beforeEditing = document.createDocumentFragment();
-  let passedEditing = !editingElement;
-  const renderedNodes = [];
-  bd.nodes.forEach(n => {
-    if (editingElement && n.id === bd.editing) { passedEditing = true; return; }
-    const div = typeof bdRenderNode === 'function'
-      ? bdRenderNode(n, { renderContext })
-      : null;
-    if (!div) return;
-    (passedEditing ? renderFrag : beforeEditing).appendChild(div);
-    renderedNodes.push({ n, div });
-  });
-  if (editingElement) container.insertBefore(beforeEditing, editingElement);
-  container.appendChild(renderFrag);
-  if (typeof bdMeasureNodeElements === 'function') bdMeasureNodeElements(renderedNodes);
-  else renderedNodes.forEach(({ n, div }) => {
-    if (typeof bdMeasureNodeElement === 'function') bdMeasureNodeElement(n, div);
-    else { n._rw = div.offsetWidth; n._rh = div.offsetHeight; }
-  });
+
+  let renderedNodeIds = [];
+  if (isMassiveBoard && typeof bdRenderMassiveBoard === 'function') {
+    renderedNodeIds = bdRenderMassiveBoard(container, renderContext);
+  } else {
+    if (typeof bdHideMassiveBoardOverlay === 'function') bdHideMassiveBoardOverlay(canvasEl);
+    const renderFrag = document.createDocumentFragment();
+    const beforeEditing = document.createDocumentFragment();
+    let passedEditing = !editingElement;
+    const renderedNodes = [];
+    bd.nodes.forEach(n => {
+      if (editingElement && n.id === bd.editing) { passedEditing = true; return; }
+      const div = typeof bdRenderNode === 'function'
+        ? bdRenderNode(n, { renderContext })
+        : null;
+      if (!div) return;
+      (passedEditing ? renderFrag : beforeEditing).appendChild(div);
+      renderedNodes.push({ n, div });
+    });
+    if (editingElement) container.insertBefore(beforeEditing, editingElement);
+    container.appendChild(renderFrag);
+    if (typeof bdMeasureNodeElements === 'function') bdMeasureNodeElements(renderedNodes);
+    else renderedNodes.forEach(({ n, div }) => {
+      if (typeof bdMeasureNodeElement === 'function') bdMeasureNodeElement(n, div);
+      else { n._rw = div.offsetWidth; n._rh = div.offsetHeight; }
+    });
+    renderedNodeIds = renderedNodes.map(item => item.n.id);
+  }
+
   if (typeof bdShouldDeferBoardExtras === 'function' && bdShouldDeferBoardExtras()) {
-    if (typeof bdMarkConnectionsDirtyByNodes === 'function') bdMarkConnectionsDirtyByNodes(renderedNodes.map(item => item.n.id), 'render-deferred');
-    if (typeof bdMarkSelectionDirty === 'function') bdMarkSelectionDirty(renderedNodes.map(item => item.n.id));
-    if (typeof bdMarkExtrasDirty === 'function') bdMarkExtrasDirty({ frames: true, minimap: true, boardUi: true, comments: renderedNodes.map(item => item.n.id) }, 'render-deferred');
+    if (typeof bdMarkConnectionsDirtyByNodes === 'function') bdMarkConnectionsDirtyByNodes(renderedNodeIds, 'render-deferred');
+    if (typeof bdMarkSelectionDirty === 'function') bdMarkSelectionDirty(renderedNodeIds);
+    if (typeof bdMarkExtrasDirty === 'function') bdMarkExtrasDirty({ frames: true, minimap: true, boardUi: true, comments: renderedNodeIds }, 'render-deferred');
     if (typeof bdScheduleBoardUpdates === 'function') bdScheduleBoardUpdates();
     else if (typeof bdRequestBoardExtras === 'function') bdRequestBoardExtras();
   } else {
@@ -36134,36 +36788,79 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
     svg.querySelectorAll('.bd-conn-path, .bd-conn-hit, .bd-conn-arrow, .bd-conn-selection, .bd-conn-selection-dot, .bd-conn-selection-handle, .bd-anchor-candidate, .bd-curve-handle, .bd-curve-handle-line, .bd-conn-label-path').forEach(p => p.remove());
     document.querySelectorAll('.bd-conn-label,.bd-line-comment-badge').forEach(l => l.remove());
   }
-  const autoDepthStyleMap = typeof bdBuildAutoDepthStyleMap === 'function'
+  const isMassiveBoard = typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive();
+  if (isMassiveBoard && typeof bdScheduleMassiveCanvasDraw === 'function') {
+    bdScheduleMassiveCanvasDraw();
+  }
+  const fastNodeMap = typeof bdEnsureFastBoardIndexes === 'function'
+    ? bdEnsureFastBoardIndexes().nodes
+    : new Map((bd.nodes || []).filter(n => n?.id).map(n => [n.id, n]));
+  const fastGroupMap = new Map((bd.groups || []).map(item => [(item.groupId || item.id), item]));
+  const autoDepthStyleMap = (!isMassiveBoard && typeof bdBuildAutoDepthStyleMap === 'function')
     ? bdBuildAutoDepthStyleMap(bd)
-    : new Map();
+    : (isMassiveBoard && (bd.nodes || []).some(n => n?._autoStyle) && typeof bdBuildAutoDepthStyleMap === 'function'
+        ? bdBuildAutoDepthStyleMap(bd)
+        : new Map());
   const groupEndpointNode = (endpoint) => {
     if (endpoint?.targetKind !== 'group') return null;
     const groupId = typeof endpoint.targetRef === 'string' ? endpoint.targetRef : endpoint.targetRef?.groupId;
-    const group = (bd.groups || []).find(item => (item.groupId || item.id) === groupId);
+    const group = fastGroupMap.get(groupId);
     if (!group) return null;
     return { id: groupId, x: Number(group.x) || 0, y: Number(group.y) || 0,
       w: Math.max(1, Number(group.w) || 160), h: Math.max(1, Number(group.h) || 80),
       shape: group.shape || 'rounded', _boardGroupEndpoint: true };
   };
+  let effectiveConnIds = partialConnIds;
+  if (isMassiveBoard) {
+    const selectedConns = bd.selectedConnIds instanceof Set ? bd.selectedConnIds : new Set();
+    const activeNodeConns = new Set();
+    if (bd.editing || (bd.selected instanceof Set && bd.selected.size > 0 && bd.selected.size <= 32)) {
+      const watchNodes = new Set(bd.selected instanceof Set ? bd.selected : []);
+      if (bd.editing) watchNodes.add(bd.editing);
+      const connNodeIdx = typeof bdEnsureConnectionNodeIndex === 'function' ? bdEnsureConnectionNodeIndex() : null;
+      if (connNodeIdx) {
+        watchNodes.forEach(nid => (connNodeIdx.get(nid) || []).forEach(cid => activeNodeConns.add(cid)));
+      }
+    }
+    const interactiveSvgIds = new Set([...selectedConns, ...activeNodeConns]);
+    if (!partialConnIds || partialConnIds.size > 160) {
+      effectiveConnIds = interactiveSvgIds;
+      if (effectiveConnIds.size === 0) {
+        if (typeof bdPerfEnd === 'function') bdPerfEnd('bdDrawConns', _bdDrawPerf, 'massive-canvas-only');
+        return;
+      }
+    }
+  }
   // 線やラベルを書き換える前に、対象端点の寸法と形状を一度だけ読む。
   // 以後の幾何計算へは、DOMを書き換えない測定値だけを渡す。
   const endpointIds = new Set();
   for (const connection of bd.connections) {
-    if (partialConnIds && !partialConnIds.has(connection.id)) continue;
+    if (effectiveConnIds && !effectiveConnIds.has(connection.id)) continue;
     if (connection.from) endpointIds.add(connection.from);
     if (connection.to) endpointIds.add(connection.to);
   }
   const endpointMeasurements = new Map();
   endpointIds.forEach(id => {
     const element = document.getElementById('bdn-' + id);
-    if (element) endpointMeasurements.set(id, {
-      offsetWidth:element.offsetWidth, offsetHeight:element.offsetHeight,
-      dataset:{shape:element.dataset?.shape || ''},
-    });
+    if (element) {
+      endpointMeasurements.set(id, {
+        offsetWidth: element.offsetWidth,
+        offsetHeight: element.offsetHeight,
+        dataset: { shape: element.dataset?.shape || '' },
+      });
+    } else if (isMassiveBoard) {
+      const node = fastNodeMap.get(id);
+      if (node) {
+        endpointMeasurements.set(id, {
+          offsetWidth: node._rw || node.w || 160,
+          offsetHeight: node._rh || node.h || 40,
+          dataset: { shape: node.shape || '' },
+        });
+      }
+    }
   });
   bd.connections.forEach(c => {
-    if (partialConnIds && !partialConnIds.has(c.id)) return;
+    if (effectiveConnIds && !effectiveConnIds.has(c.id)) return;
     // 選択 UI (端点ハンドル / 中央ハンドル) を hit append の後に持ち上げるための一時バッファ。
     // 選択されていないラインでは空配列のままになる。
     let _lineSelTopRefs = [];
@@ -36177,8 +36874,8 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
     const toGroup = groupEndpointNode(c.toEndpoint);
     const fe = c.from && !fromGroup ? endpointMeasurements.get(c.from) || null : null;
     const te = c.to && !toGroup ? endpointMeasurements.get(c.to) || null : null;
-    const fn = fromGroup || (c.from ? bd.nodes.find(n=>n.id===c.from) : null);
-    const tn = toGroup || (c.to ? bd.nodes.find(n=>n.id===c.to) : null);
+    const fn = fromGroup || (c.from ? (fastNodeMap.get(c.from) || null) : null);
+    const tn = toGroup || (c.to ? (fastNodeMap.get(c.to) || null) : null);
     const rawFromPoint = bdNormalizeConnectionPoint(c.fromPoint);
     const rawToPoint = bdNormalizeConnectionPoint(c.toPoint);
     if ((c.from && !fromGroup && (!fe || !fn)) || (c.to && !toGroup && (!te || !tn))) return;
@@ -36861,8 +37558,12 @@ function bdSelect(id, add) {
   _removeConnActionBtn();
   bdClearConnectionSelection();
   if (!add) bd.selected.clear();
-  if (id) bd.selected.add(id);
+  if (id) {
+    bd.selected.add(id);
+    if (typeof bdEnsureMassiveNodeMounted === 'function') bdEnsureMassiveNodeMounted(id);
+  }
   bd._activeNode = id || null;
+  if (typeof bdScheduleMassiveCanvasDraw === 'function') bdScheduleMassiveCanvasDraw();
   if (deferExtras) {
     const touched = previousSelected || new Set();
     if (id) touched.add(id);
@@ -36931,7 +37632,9 @@ function bdSelectConnection(connId) {
 // --- 編集 ---
 function bdEditNode(id) {
   if (bdDropboxReadOnly()) return;
-  const n = bd.nodes.find(v=>v.id===id); if (!n) return;
+  const n = typeof bdFastNodeById === 'function' ? bdFastNodeById(id) : bd.nodes.find(v=>v.id===id);
+  if (!n) return;
+  if (typeof bdEnsureMassiveNodeMounted === 'function') bdEnsureMassiveNodeMounted(id);
   bdSelect(id); bd.editing = id;
   const el = document.getElementById('bdn-'+id); if (!el) return;
   el.classList.add('bd-editing');
@@ -36943,7 +37646,12 @@ function bdEditNode(id) {
   txt.innerHTML = esc(n.text).replace(/\n/g,'<br>');
   txt.contentEditable = 'true';
   try { txt.focus({ preventScroll: true }); } catch (_) { txt.focus(); }
-  txt.oninput = () => {
+  let _draftReserveTimer = 0;
+  const flushDraftReservation = () => {
+    if (_draftReserveTimer) {
+      clearTimeout(_draftReserveTimer);
+      _draftReserveTimer = 0;
+    }
     if (bd.editing !== id || n._topicCanonicalOnly || !window.MeldexDraftRecovery?.reserveDraft) return;
     const snapshot = { ...bd, editing: null,
       nodes: bd.nodes.map(node => ({ ...node, text: node.id === id ? txt.innerText.trim() : node.text })),
@@ -36955,12 +37663,22 @@ function bdEditNode(id) {
     const result = window.MeldexDraftRecovery.reserveDraft(bd.path, content, bd.lastSavedEtag || '');
     if (!result?.ok && typeof showStatus === 'function') showStatus('端末内の下書き退避に失敗しました。編集を確定して保存してください', true);
   };
+  txt.oninput = () => {
+    if (bd.editing !== id || n._topicCanonicalOnly || !window.MeldexDraftRecovery?.reserveDraft) return;
+    if (typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive()) {
+      clearTimeout(_draftReserveTimer);
+      _draftReserveTimer = setTimeout(flushDraftReservation, 260);
+      return;
+    }
+    flushDraftReservation();
+  };
   // 課題8: キャンバス外 (オプションパネル・ツールバー等) をクリックして編集領域から
   // フォーカスが外れた場合も確定する。従来はキャンバス内の限られた経路 (クリック/
   // Escape/Enter/Tab) からしか bdFinishEdit() が呼ばれず、確定前に他操作の bdRender() が
   // 走ると入力内容が無警告で消えていた。{once:true} は bdFinishEdit() 内の
   // contentEditable='false' 代入が同期的に blur を誘発した場合の多重登録を避けるため。
   txt.addEventListener('blur', () => {
+    if (_draftReserveTimer) flushDraftReservation();
     if (bd.editing === id && typeof bdFinishEdit === 'function') bdFinishEdit();
   }, { once: true });
   const s = window.getSelection(), r = document.createRange();
@@ -37663,6 +38381,7 @@ function bdTransform() {
   }
   // パン/ズーム/回転に応じてビューワーパネルのミニマップ表示領域枠をリアルタイム同期する
   if (typeof bdUpdateMinimap === 'function') bdUpdateMinimap();
+  if (typeof bdScheduleMassiveViewportSync === 'function') bdScheduleMassiveViewportSync();
 }
 // スクリーン座標→ワールド座標変換（回転対応）
 function bdScreenToWorld(sx, sy, canvasOverride) {
@@ -37698,8 +38417,16 @@ function bdFitAll(_retryCount) {
     return;
   }
   let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+  const massiveFit = typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive();
   // contained カードは相対座標のため fit 計算から除外 (親の範囲は container の絶対座標で含まれる)
-  bd.nodes.forEach(n => { if (n.contained) return; x0=Math.min(x0,n.x); y0=Math.min(y0,n.y); const el=document.getElementById('bdn-'+n.id); x1=Math.max(x1,n.x+(el?el.offsetWidth:160)); y1=Math.max(y1,n.y+(el?el.offsetHeight:40)); });
+  bd.nodes.forEach(n => {
+    if (n.contained) return;
+    x0 = Math.min(x0, n.x);
+    y0 = Math.min(y0, n.y);
+    const el = massiveFit ? null : document.getElementById('bdn-' + n.id);
+    x1 = Math.max(x1, n.x + (el ? el.offsetWidth : (n._rw || n.w || 160)));
+    y1 = Math.max(y1, n.y + (el ? el.offsetHeight : (n._rh || n.h || 40)));
+  });
   if (!isFinite(x0) || !isFinite(y0)) { bd.zoom=1; bd.panX=bd.panY=0; bd.rotation=0; bdTransform(); return; }
   const cw=c.clientWidth, ch=c.clientHeight;
   const w=x1-x0+80, h=y1-y0+80;
@@ -38999,10 +39726,15 @@ function _bdMinimapNodeRect(node) {
 
 function _bdMinimapRenderContext() {
   const context = typeof bdCreateRenderContext === 'function' ? bdCreateRenderContext() : null;
-  const nodesById = new Map();
-  for (const node of bd.nodes || []) {
-    if (node && !nodesById.has(node.id)) nodesById.set(node.id, node);
-  }
+  const nodesById = typeof bdEnsureFastBoardIndexes === 'function'
+    ? bdEnsureFastBoardIndexes().nodes
+    : (() => {
+        const m = new Map();
+        for (const node of bd.nodes || []) {
+          if (node && !m.has(node.id)) m.set(node.id, node);
+        }
+        return m;
+      })();
   return { ...context, nodesById };
 }
 
@@ -39043,6 +39775,11 @@ function _bdMinimapIsConnectionVisible(conn, renderContext) {
 
 function _bdMinimapVisibilityCacheKey() {
   const drillRoot = (typeof _bdDrillRoot !== 'undefined' && _bdDrillRoot) ? _bdDrillRoot : '';
+  const nodeCount = Array.isArray(bd?.nodes) ? bd.nodes.length : 0;
+  const connCount = Array.isArray(bd?.connections) ? bd.connections.length : 0;
+  if (nodeCount > 250 || connCount > 250) {
+    return `${bd?.path || ''}|${bd?._topicMutationVersion || 0}|${nodeCount}|${connCount}|${bd?.statusFilter || ''}|${drillRoot}|${JSON.stringify(bd?.displayFilters || {})}`;
+  }
   const normPoint = point => {
     const normalized = typeof bdNormalizeConnectionPoint === 'function' ? bdNormalizeConnectionPoint(point) : null;
     return normalized ? `${normalized.x},${normalized.y}` : '';
@@ -39058,8 +39795,10 @@ function _bdMinimapVisibilityCacheKey() {
   return `${bd?.statusFilter || ''}|${drillRoot}|${JSON.stringify(bd?.displayFilters || {})}|${nodeKey}|${connKey}`;
 }
 
-function _bdMinimapNodeFillColor(node, statusDef) {
-  const eff = (typeof bdGetNodeStyle === 'function') ? bdGetNodeStyle(node) : null;
+function _bdMinimapNodeFillColor(node, statusDef, precomputedStyle) {
+  const eff = precomputedStyle !== undefined
+    ? precomputedStyle
+    : ((typeof bdGetNodeStyle === 'function') ? bdGetNodeStyle(node) : null);
   if (eff?.bgColor) return eff.bgColor;
   if (node?.bgColor) return node.bgColor;
   if (statusDef?.color) return statusDef.color;
@@ -39326,29 +40065,76 @@ function _bdRenderMinimapCacheNow(offscreen, W, H, bounds, scale, ox, oy, accent
     const y = rect.y * scale + oy;
     const statusDef = (n.status && typeof bdStatusDef === 'function') ? bdStatusDef(n.status) : null;
     const nodeStyle = (typeof bdGetNodeStyle === 'function') ? bdGetNodeStyle(n) : null;
-    ctx.fillStyle = _bdMinimapNodeFillColor(n, statusDef);
+    ctx.fillStyle = _bdMinimapNodeFillColor(n, statusDef, nodeStyle);
     ctx.globalAlpha = (statusDef ? (statusDef.opacity ?? 1) : 1) * _bdNormalizeStyleOpacity(nodeStyle?.bgOpacity, 1);
     ctx.fillRect(x, y, rect.w * scale, rect.h * scale);
     ctx.globalAlpha = 1;
   });
-  bd.connections.forEach(c => {
-    if (!_bdMinimapIsConnectionVisible(c, renderContext)) return;
-    const fromPoint = _bdMinimapConnectionEndpointPoint(c, 'from', renderContext);
-    const toPoint = _bdMinimapConnectionEndpointPoint(c, 'to', renderContext);
-    if (!fromPoint || !toPoint) return;
-    const style = (typeof bdGetConnectionStyle === 'function') ? bdGetConnectionStyle(c) : null;
-    ctx.strokeStyle = c.color || style?.color || accentColor || '#888';
-    ctx.lineWidth = Math.max(0.5, Math.min(2, (c.width || style?.width || 1) * 0.35));
-    ctx.globalAlpha = (c.hidden ? 0.18 : 1) * _bdNormalizeStyleOpacity(style?.colorOpacity, 1);
-    if (c.hidden) ctx.setLineDash([3, 5]);
-    else ctx.setLineDash([]);
-    ctx.beginPath();
-    ctx.moveTo(fromPoint.x * scale + ox, fromPoint.y * scale + oy);
-    ctx.lineTo(toPoint.x * scale + ox, toPoint.y * scale + oy);
-    ctx.stroke();
+  if (bd.connections.length > 400) {
+    const solidBatches = new Map();
+    bd.connections.forEach(c => {
+      if (!_bdMinimapIsConnectionVisible(c, renderContext)) return;
+      const fromPoint = _bdMinimapConnectionEndpointPoint(c, 'from', renderContext);
+      const toPoint = _bdMinimapConnectionEndpointPoint(c, 'to', renderContext);
+      if (!fromPoint || !toPoint) return;
+      const style = (typeof bdGetConnectionStyle === 'function') ? bdGetConnectionStyle(c) : null;
+      const stroke = c.color || style?.color || accentColor || '#888';
+      const lw = Math.max(0.5, Math.min(2, (c.width || style?.width || 1) * 0.35));
+      const alpha = (c.hidden ? 0.18 : 1) * _bdNormalizeStyleOpacity(style?.colorOpacity, 1);
+      if (c.hidden) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = lw;
+        ctx.globalAlpha = alpha;
+        ctx.setLineDash([3, 5]);
+        ctx.beginPath();
+        ctx.moveTo(fromPoint.x * scale + ox, fromPoint.y * scale + oy);
+        ctx.lineTo(toPoint.x * scale + ox, toPoint.y * scale + oy);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.setLineDash([]);
+        return;
+      }
+      const bKey = `${stroke}|${lw.toFixed(2)}|${alpha.toFixed(2)}`;
+      let arr = solidBatches.get(bKey);
+      if (!arr) {
+        arr = { stroke, lw, alpha, coords: [] };
+        solidBatches.set(bKey, arr);
+      }
+      arr.coords.push(fromPoint.x * scale + ox, fromPoint.y * scale + oy, toPoint.x * scale + ox, toPoint.y * scale + oy);
+    });
+    solidBatches.forEach(batch => {
+      ctx.strokeStyle = batch.stroke;
+      ctx.lineWidth = batch.lw;
+      ctx.globalAlpha = batch.alpha;
+      ctx.beginPath();
+      const coords = batch.coords;
+      for (let i = 0; i < coords.length; i += 4) {
+        ctx.moveTo(coords[i], coords[i + 1]);
+        ctx.lineTo(coords[i + 2], coords[i + 3]);
+      }
+      ctx.stroke();
+    });
     ctx.globalAlpha = 1;
-    ctx.setLineDash([]);
-  });
+  } else {
+    bd.connections.forEach(c => {
+      if (!_bdMinimapIsConnectionVisible(c, renderContext)) return;
+      const fromPoint = _bdMinimapConnectionEndpointPoint(c, 'from', renderContext);
+      const toPoint = _bdMinimapConnectionEndpointPoint(c, 'to', renderContext);
+      if (!fromPoint || !toPoint) return;
+      const style = (typeof bdGetConnectionStyle === 'function') ? bdGetConnectionStyle(c) : null;
+      ctx.strokeStyle = c.color || style?.color || accentColor || '#888';
+      ctx.lineWidth = Math.max(0.5, Math.min(2, (c.width || style?.width || 1) * 0.35));
+      ctx.globalAlpha = (c.hidden ? 0.18 : 1) * _bdNormalizeStyleOpacity(style?.colorOpacity, 1);
+      if (c.hidden) ctx.setLineDash([3, 5]);
+      else ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(fromPoint.x * scale + ox, fromPoint.y * scale + oy);
+      ctx.lineTo(toPoint.x * scale + ox, toPoint.y * scale + oy);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.setLineDash([]);
+    });
+  }
 }
 
 // ミニマップはパネルにフィット（アスペクト比維持）。わずかな余白を残す。
@@ -46446,7 +47232,10 @@ function bdInitInteraction(root) {
 
   function eraseAtClientPoint(clientX, clientY) {
     const target = document.elementFromPoint(clientX, clientY);
-    const node = boardNodeFromTarget(target);
+    const node = boardNodeFromTarget(target)
+      || (typeof bdEnsureMassiveNodeMountedAtClientPoint === 'function'
+        ? bdEnsureMassiveNodeMountedAtClientPoint(clientX, clientY, canvas)
+        : null);
     if (node) {
       eraseNodeById(node.id.replace('bdn-',''));
       return;
@@ -46596,7 +47385,13 @@ function bdInitInteraction(root) {
       return;
     }
 
-    const nodeEl = e.target.closest('.bd-node');
+    const nodeEl = e.target.closest('.bd-node')
+      || (!e.target.classList?.contains('bd-resize')
+          && !e.target.classList?.contains('bd-conn-hit')
+          && !e.target.closest?.('.bd-minimap-panel, .bd-toolbar, button, input, select, textarea')
+          && typeof bdEnsureMassiveNodeMountedAtClientPoint === 'function'
+        ? bdEnsureMassiveNodeMountedAtClientPoint(e.clientX, e.clientY, canvas)
+        : null);
     if (e.button === 0 && bdDropboxReadOnly()) {
       if (nodeEl) bdSelect(nodeEl.id.replace('bdn-', ''));
       return;
@@ -46798,27 +47593,30 @@ function bdInitInteraction(root) {
       // ox/oy は絶対座標で保存する。contained ノードは親の絶対座標を足してから保存。
       // 多段ネスト (contained の中の contained) にも対応するため、連鎖を最深部まで辿る。
       // これによりドラッグ閾値を超えた時点で contained を解除しても座標の整合性を保てる。
+      const fastById = (id) => (typeof bdFastNodeById === 'function' ? bdFastNodeById(id) : bd.nodes.find(v => v.id === id));
       const dragOffsetEntry = (n) => {
         let ox = n.x, oy = n.y;
         let cur = n;
         while (cur.contained && cur.parent) {
-          const p = bd.nodes.find(v => v.id === cur.parent);
+          const p = fastById(cur.parent);
           if (!p) break;
           ox += p.x; oy += p.y;
           cur = p;
         }
         return { sx: e.clientX, sy: e.clientY, ox, oy };
       };
-      bd.selected.forEach(id => { const n=bd.nodes.find(v=>v.id===id); if(n && !n.locked) dragOffsets[id]=dragOffsetEntry(n); });
-      if (!dragOffsets[nid]) { const n=bd.nodes.find(v=>v.id===nid); if(n && !n.locked) dragOffsets[nid]=dragOffsetEntry(n); }
+      bd.selected.forEach(id => { const n = fastById(id); if (n && !n.locked) dragOffsets[id] = dragOffsetEntry(n); });
+      if (!dragOffsets[nid]) { const n = fastById(nid); if (n && !n.locked) dragOffsets[nid] = dragOffsetEntry(n); }
       // 追従モード: 親ノードの子孫もdragOffsetsに追加
       Object.keys({...dragOffsets}).forEach(id => {
-        const pn = bd.nodes.find(v=>v.id===id);
+        const pn = fastById(id);
         if (pn && pn._followChildren) {
-          bdDescendants(id).forEach(did => {
+          const descIds = typeof bdFastSubtreeIds === 'function' ? bdFastSubtreeIds(id) : bdDescendants(id);
+          descIds.forEach(did => {
+            if (did === id) return;
             if (!dragOffsets[did]) {
-              const dn=bd.nodes.find(v=>v.id===did);
-              if(dn && !dn.locked) dragOffsets[did]={...dragOffsetEntry(dn), followOnly:true, followParent:id};
+              const dn = fastById(did);
+              if (dn && !dn.locked) dragOffsets[did] = {...dragOffsetEntry(dn), followOnly: true, followParent: id};
             }
           });
         }
@@ -46988,8 +47786,9 @@ function bdInitInteraction(root) {
       let rawDy = firstDelta.dy;
       // Shift軸固定: 大きい方の軸のみ移動
       if (e.shiftKey) { if (Math.abs(rawDx) > Math.abs(rawDy)) rawDy = 0; else rawDx = 0; }
+      const fastById = (id) => (typeof bdFastNodeById === 'function' ? bdFastNodeById(id) : bd.nodes.find(v => v.id === id));
       for (const [id, o] of Object.entries(dragOffsets)) {
-        const n=bd.nodes.find(v=>v.id===id);
+        const n = fastById(id);
         const delta = e.shiftKey ? { dx: rawDx, dy: rawDy } : pointerWorldDelta(o, e);
         const dx = delta.dx;
         const dy = delta.dy;
@@ -47002,6 +47801,7 @@ function bdInitInteraction(root) {
           const el=document.getElementById('bdn-'+id); if(el){el.style.left=n.x+'px';el.style.top=n.y+'px';}
         }
       }
+      if (typeof bdScheduleMassiveCanvasDraw === 'function') bdScheduleMassiveCanvasDraw();
       const movedIds = Object.keys(dragOffsets);
       movedIds.forEach(id => {
         if (typeof bdSyncResizeHandleForNode === 'function') bdSyncResizeHandleForNode(id);
@@ -47044,14 +47844,26 @@ function bdInitInteraction(root) {
       // Ctrl+ドラッグ (additive): baseSelection XOR rect_items （矩形内のうち既に選択済みだったものは外れ、選択されていなかったものは加わる = トグル）
       // 通常ドラッグ: rect_items のみ （baseSelection は捨てる）
       const rectNodeIds = new Set();
-      bd.nodes.forEach(n => {
-        const el = document.getElementById('bdn-'+n.id);
-        if (!el || !el.isConnected) return;
-        const nw = n.w || n._rw || el.offsetWidth || 100;
-        const nh = n.h || n._rh || el.offsetHeight || 30;
-        const pos = typeof bdNodeCanvasPosition === 'function' ? bdNodeCanvasPosition(n) : { x: n.x, y: n.y };
-        if (pos.x + nw > l && pos.x < l + w && pos.y + nh > t && pos.y < t + h) rectNodeIds.add(n.id);
-      });
+      if (typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive() && typeof bdMassiveQueryWorldRect === 'function') {
+        const hits = bdMassiveQueryWorldRect(l, t, l + w, t + h);
+        for (let i = 0; i < hits.length; i++) {
+          const entry = hits[i];
+          const nw = entry.node._rw || entry.node.w || entry.w || 100;
+          const nh = entry.node._rh || entry.node.h || entry.h || 30;
+          if (entry.node.x + nw > l && entry.node.x < l + w && entry.node.y + nh > t && entry.node.y < t + h) {
+            rectNodeIds.add(entry.node.id);
+          }
+        }
+      } else {
+        bd.nodes.forEach(n => {
+          const el = document.getElementById('bdn-'+n.id);
+          if (!el || !el.isConnected) return;
+          const nw = n.w || n._rw || el.offsetWidth || 100;
+          const nh = n.h || n._rh || el.offsetHeight || 30;
+          const pos = typeof bdNodeCanvasPosition === 'function' ? bdNodeCanvasPosition(n) : { x: n.x, y: n.y };
+          if (pos.x + nw > l && pos.x < l + w && pos.y + nh > t && pos.y < t + h) rectNodeIds.add(n.id);
+        });
+      }
       if (selStart.additive) {
         const base = selStart.baseSelection || new Set();
         bd.selected = new Set(base);
@@ -47068,6 +47880,7 @@ function bdInitInteraction(root) {
       const rectConnIds = new Set();
       (bd.connections || []).forEach(c => {
         if (c.hidden) return;
+        if (typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive() && (bd.connections?.length || 0) > 400) return;
         const pathEl = document.getElementById(`bd-path-${c.id}`);
         if (!pathEl || typeof pathEl.getTotalLength !== 'function') return;
         try {
@@ -47126,7 +47939,11 @@ function bdInitInteraction(root) {
       const start = bd._lineToolDrag;
       document.getElementById('bd-conn-preview')?.remove();
       const targetEl = start.dragged
-        ? boardNodeFromTarget(document.elementFromPoint(e.clientX, e.clientY)) : null;
+        ? (boardNodeFromTarget(document.elementFromPoint(e.clientX, e.clientY))
+            || (typeof bdEnsureMassiveNodeMountedAtClientPoint === 'function'
+              ? bdEnsureMassiveNodeMountedAtClientPoint(e.clientX, e.clientY, canvas)
+              : null))
+        : null;
       const created = start.dragged
         ? bdCreateDraggedConnection(start, targetEl, bdScreenToWorld(e.clientX, e.clientY)) : null;
       if (created) showStatus('ラインを追加しました');
@@ -47137,7 +47954,10 @@ function bdInitInteraction(root) {
       const rd = bd._rightDragNode;
       document.getElementById('bd-conn-preview')?.remove();
       if (rd.dragged) {
-        const targetEl = boardNodeFromTarget(document.elementFromPoint(e.clientX, e.clientY));
+        const targetEl = boardNodeFromTarget(document.elementFromPoint(e.clientX, e.clientY))
+          || (typeof bdEnsureMassiveNodeMountedAtClientPoint === 'function'
+            ? bdEnsureMassiveNodeMountedAtClientPoint(e.clientX, e.clientY, canvas)
+            : null);
         const created = bdCreateDraggedConnection(rd, targetEl, bdScreenToWorld(e.clientX, e.clientY));
         if (created) showStatus('ラインを追加しました');
       }
@@ -47329,7 +48149,10 @@ function bdInitInteraction(root) {
     // 追加・消しゴム・ラインの操作はpointerdown側で完結する。
     // 削除でトピックのDOMが消えた後のdblclickを空白への追加として扱わない。
     if (e.button !== 0 || (bd.tool || 'select') !== 'select') return;
-    const ne = e.target.closest('.bd-node');
+    const ne = e.target.closest('.bd-node')
+      || (typeof bdEnsureMassiveNodeMountedAtClientPoint === 'function'
+        ? bdEnsureMassiveNodeMountedAtClientPoint(e.clientX, e.clientY, canvas)
+        : null);
     if (ne) {
       const nid = ne.id.replace('bdn-','');
       // リンク付きカードはリンク先を開く。Ctrl+ダブルクリックはテキスト編集。
@@ -51852,6 +52675,23 @@ function bdReadRenderCssVar(name) {
   return _bdUiCssVarReads.values.get(name);
 }
 
+function _bdReadRenderScopedActiveTheme() {
+  if (typeof MeldexThemeManager === 'undefined' || typeof MeldexThemeManager.getActiveBoardTheme !== 'function') {
+    return null;
+  }
+  const themeKey = String(bd?.themeId || '');
+  if (_bdUiCssVarReads && _bdUiCssVarReads.activeThemeLoaded && _bdUiCssVarReads.activeThemeKey === themeKey) {
+    return _bdUiCssVarReads.activeTheme;
+  }
+  const theme = MeldexThemeManager.getActiveBoardTheme(bd) || null;
+  if (_bdUiCssVarReads) {
+    _bdUiCssVarReads.activeThemeKey = themeKey;
+    _bdUiCssVarReads.activeTheme = theme;
+    _bdUiCssVarReads.activeThemeLoaded = true;
+  }
+  return theme;
+}
+
 // 同期の表示更新内では正規化を共有し、次の操作へ状態を持ち越さない。
 function bdWithNormalizedBoardUiState(refresh) {
   if (_bdUiStateReadDepth > 0) return refresh();
@@ -51956,16 +52796,14 @@ function bdGetNodeStyle(node) {
     cloudSubHeightRatio: nodeCloudSubHeightRatio !== undefined ? nodeCloudSubHeightRatio : (style?.cloudSubHeightRatio ?? 0),
   };
   if (typeof MeldexThemeColoring !== 'undefined' && typeof MeldexThemeColoring.resolveNodeStyle === 'function') {
-    return MeldexThemeColoring.resolveNodeStyle({ board: bd, node, baseStyle });
+    return MeldexThemeColoring.resolveNodeStyle({ board: bd, node, baseStyle, theme: _bdReadRenderScopedActiveTheme() });
   }
   return baseStyle;
 }
 
 function bdGetConnectionStyle(conn) {
   const style = bdGetLineStyleById(conn?.styleRef);
-  const themeLineColor = (typeof MeldexThemeManager !== 'undefined' && typeof MeldexThemeManager.getActiveBoardTheme === 'function')
-    ? (MeldexThemeManager.getActiveBoardTheme(bd)?.board?.lineColor || '')
-    : '';
+  const themeLineColor = _bdReadRenderScopedActiveTheme()?.board?.lineColor || '';
   const hasArrow = conn && Object.prototype.hasOwnProperty.call(conn, 'arrow');
   const hasWidth = conn && Object.prototype.hasOwnProperty.call(conn, 'width');
   const hasPathType = conn && (Object.prototype.hasOwnProperty.call(conn, 'pathType') || Object.prototype.hasOwnProperty.call(conn, 'straight'));
@@ -54375,10 +55213,15 @@ let _bdRenderNodeE2ESeq = 0;
 function bdCollapsedGroupNodeIds(groups) {
   const active = Array.isArray(groups) ? groups : (typeof bd !== 'undefined' ? bd.groups || [] : []);
   const hidden = new Set();
-  active.filter(group => group.collapsed).forEach(group => {
+  const collapsedGroups = active.filter(group => group.collapsed);
+  if (!collapsedGroups.length) return hidden;
+  collapsedGroups.forEach(group => {
     (group.nodeIds || []).forEach(id => {
       hidden.add(id);
-      if (typeof bdDescendants === 'function') bdDescendants(id).forEach(child => hidden.add(child));
+      const sub = typeof bdFastSubtreeIds === 'function'
+        ? bdFastSubtreeIds(id)
+        : (typeof bdDescendants === 'function' ? bdDescendants(id) : []);
+      sub.forEach(child => hidden.add(child));
     });
   });
   return hidden;
@@ -54387,20 +55230,26 @@ function bdCollapsedGroupNodeIds(groups) {
 function bdCreateRenderContext(options = {}) {
   const hiddenIds = options.hiddenIds instanceof Set ? options.hiddenIds : new Set();
   if (!(options.hiddenIds instanceof Set) && typeof bd !== 'undefined') {
-    const hiddenTopicKeys = new Set((bd.hiddenTopicRefs || []).map(ref => JSON.stringify([
-      String(ref?.sourceId || ''), String(ref?.topicId || ''),
-    ])));
-    bd.nodes.forEach(node => {
-      const ref = node?.topicRef;
-      if (ref && hiddenTopicKeys.has(JSON.stringify([String(ref.sourceId || ''), String(ref.topicId || '')]))) {
-        hiddenIds.add(node.id);
-      }
-    });
-    bd.nodes.forEach(node => {
-      if (node?.collapsed && typeof bdDescendants === 'function') {
-        bdDescendants(node.id).forEach(id => hiddenIds.add(id));
-      }
-    });
+    if (Array.isArray(bd.hiddenTopicRefs) && bd.hiddenTopicRefs.length) {
+      const hiddenTopicKeys = new Set(bd.hiddenTopicRefs.map(ref => JSON.stringify([
+        String(ref?.sourceId || ''), String(ref?.topicId || ''),
+      ])));
+      bd.nodes.forEach(node => {
+        const ref = node?.topicRef;
+        if (ref && hiddenTopicKeys.has(JSON.stringify([String(ref.sourceId || ''), String(ref.topicId || '')]))) {
+          hiddenIds.add(node.id);
+        }
+      });
+    }
+    if (typeof bdFastCollectCollapsedHiddenIds === 'function') {
+      bdFastCollectCollapsedHiddenIds(bd.nodes).forEach(id => hiddenIds.add(id));
+    } else {
+      bd.nodes.forEach(node => {
+        if (node?.collapsed && typeof bdDescendants === 'function') {
+          bdDescendants(node.id).forEach(id => hiddenIds.add(id));
+        }
+      });
+    }
   }
   // 全描画と差分描画で同じ判定を使い、別グループに属する子も早まって再表示しない。
   bdCollapsedGroupNodeIds().forEach(id => hiddenIds.add(id));
@@ -55761,6 +56610,7 @@ function bdApplySelectionDomClass() {
   });
   _bdAppliedSelection.clear();
   next.forEach(id => _bdAppliedSelection.add(id));
+  if (typeof bdScheduleMassiveCanvasDraw === 'function') bdScheduleMassiveCanvasDraw();
 }
 
 function bdCreateEmptyDirtyState() {
@@ -55974,6 +56824,12 @@ function bdFlushBoardUpdates() {
   }
   const rendered = bdFlushDirtyNodes(state);
   bdFlushDirtyMovedNodes(state, rendered);
+  if (typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive()) {
+    if (state.dirtyNodeIds.size || state.dirtyMovedNodeIds.size) {
+      if (typeof bdMassiveBuildSpatialIndex === 'function') bdMassiveBuildSpatialIndex();
+    }
+    if (typeof bdScheduleMassiveCanvasDraw === 'function') bdScheduleMassiveCanvasDraw();
+  }
   bdFlushDirtySelection(state, rendered);
   bdFlushDirtyConnections(state);
   bdFlushDirtyFrames(state);
@@ -56020,12 +56876,21 @@ function bdFlushDirtyFullRender(state, started) {
 function bdFlushDirtyNodes(state) {
   const rendered = new Set();
   if (!state.dirtyNodeIds.size) return rendered;
+  const isMassive = typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive();
   const ctx = typeof bdCreateRenderContext === 'function' ? bdCreateRenderContext() : null;
   for (const nodeId of state.dirtyNodeIds) {
+    if (isMassive && !document.getElementById('bdn-' + nodeId)) {
+      rendered.add(nodeId);
+      continue;
+    }
     const ok = typeof bdReplaceNodeElement === 'function'
       ? bdReplaceNodeElement(nodeId, { renderContext: ctx })
       : false;
     if (!ok) {
+      if (isMassive) {
+        rendered.add(nodeId);
+        continue;
+      }
       state.needsFullRender = true;
       state.fullRenderReason = 'node-replace-fallback:' + nodeId;
       bdRequestFullRender(state.fullRenderReason);
@@ -114984,21 +115849,41 @@ async function resetLayoutToDefault() {
     return /^#[0-9a-f]{6}$/i.test(color) ? color : '';
   }
 
-  function effectiveTagColor(tag, groupsById) {
-    // タグの実効色 = 所属グループから親へ遡った色を優先し、
-    // グループに色がなければタグ自身の色、最後にアクセント色を使う。
+  const _groupColorCache = new WeakMap();
+
+  function _resolveGroupInheritedColor(groupId, groupsById) {
+    if (!groupId || !groupsById) return '';
+    let memo = (typeof groupsById === 'object') ? _groupColorCache.get(groupsById) : null;
+    if (!memo && typeof groupsById === 'object') {
+      memo = new Map();
+      _groupColorCache.set(groupsById, memo);
+    }
+    const key = String(groupId);
+    if (memo && memo.has(key)) return memo.get(key);
     const visited = new Set();
-    const groupForId = groupId => (
-      groupsById instanceof Map ? groupsById.get(groupId) : groupsById?.[groupId]
+    const groupForId = id => (
+      groupsById instanceof Map ? groupsById.get(id) : groupsById?.[id]
     );
-    let groupId = tag?.group_id || null;
+    let resolved = '';
     while (groupId && groupForId(groupId) && !visited.has(groupId)) {
       visited.add(groupId);
       const group = groupForId(groupId);
-      const groupColor = tagColor(group.color);
-      if (groupColor) return groupColor;
+      const gc = tagColor(group.color);
+      if (gc) {
+        resolved = gc;
+        break;
+      }
       groupId = group.parent_id || null;
     }
+    if (memo) memo.set(key, resolved);
+    return resolved;
+  }
+
+  function effectiveTagColor(tag, groupsById) {
+    // タグの実効色 = 所属グループから親へ遡った色を優先し、
+    // グループに色がなければタグ自身の色、最後にアクセント色を使う。
+    const inherited = tag?.group_id ? _resolveGroupInheritedColor(tag.group_id, groupsById) : '';
+    if (inherited) return inherited;
     const own = tagColor(tag && tag.color);
     return own || 'var(--accent)';
   }
@@ -116737,6 +117622,51 @@ async function resetLayoutToDefault() {
   const _groupCollapseSaves = new Map();
   let _groupOrderSaving = false;
   let _catalogRefreshTimer = 0;
+  let _deferredSourceRefresh = false;
+  let _deferredTargetSync = false;
+
+  function isTagPanelActivelyVisible() {
+    if (!_container || !_container.isConnected) return false;
+    const rightPanel = typeof document !== 'undefined' ? document.getElementById('right-panel') : null;
+    if (rightPanel && rightPanel.contains?.(_container)) {
+      if (!rightPanel.classList?.contains('open')) return false;
+      const rpContent = _container.closest?.('.rp-content') || (_container.classList?.contains('rp-content') ? _container : null);
+      if (rpContent && rpContent.classList && !rpContent.classList.contains('active') && rpContent.style?.display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function flushDeferredTargetSync() {
+    if (!_container) return;
+    if (_deferredSourceRefresh) {
+      _deferredSourceRefresh = false;
+      _deferredTargetSync = false;
+      render();
+      void refresh(false);
+      return;
+    }
+    if (_deferredTargetSync) {
+      _deferredTargetSync = false;
+      const activePanelTab = window.MeldexTagPanelTabs?.activeTab?.() || 'tag-tree';
+      if (activePanelTab === 'tag-tree') {
+        window.MeldexTagPanelTabs?.setTreeContext?.({
+          target: currentAutoTagTarget(),
+          sourceFolder: _state.sourceFolder,
+          tags: _state.tags,
+          mutationBlocked: _state.mutationBlocked,
+          warning: _state.syncWarning,
+        });
+        window.MeldexTagGroupSummary?.ensure?.(() => {
+          if (isTagPanelActivelyVisible()) refreshGroupSummaryCounts();
+        });
+        refreshGroupSummaryCounts();
+      } else if (activePanelTab === 'auto-tag') {
+        mountAutoTagSection(_container.querySelector('[data-tag-auto-run-section]'));
+      }
+    }
+  }
   let _state = {
     tags: [],
     groups: [],
@@ -117279,11 +118209,19 @@ async function resetLayoutToDefault() {
       _state.loading = true;
     }
     if (!_container || !changed) return;
+    if (!isTagPanelActivelyVisible()) {
+      if (sourceChanged) _deferredSourceRefresh = true;
+      else _deferredTargetSync = true;
+      return;
+    }
     if (sourceChanged) {
+      _deferredSourceRefresh = false;
+      _deferredTargetSync = false;
       render();
       refresh(false);
       return;
     }
+    _deferredTargetSync = false;
     const activePanelTab = window.MeldexTagPanelTabs?.activeTab?.() || 'tag-tree';
     if (activePanelTab === 'tag-tree') {
       window.MeldexTagPanelTabs?.setTreeContext?.({
@@ -117294,7 +118232,7 @@ async function resetLayoutToDefault() {
         warning: _state.syncWarning,
       });
       window.MeldexTagGroupSummary?.ensure?.(() => {
-        if (_container?.isConnected) refreshGroupSummaryCounts();
+        if (isTagPanelActivelyVisible()) refreshGroupSummaryCounts();
       });
       refreshGroupSummaryCounts();
     }
@@ -118416,10 +119354,14 @@ async function resetLayoutToDefault() {
 
   function handleTagSummaryChanged() {
     window.MeldexTagGroupSummary?.invalidate?.();
+    if (!isTagPanelActivelyVisible()) {
+      _deferredTargetSync = true;
+      return;
+    }
     window.MeldexTagGroupSummary?.ensure?.(() => {
-      if (_container?.isConnected) refreshGroupSummaryCounts();
+      if (isTagPanelActivelyVisible()) refreshGroupSummaryCounts();
     });
-    if (_container?.isConnected) refreshGroupSummaryCounts();
+    refreshGroupSummaryCounts();
   }
 
   function renderTagManagementTab(container, options) {
@@ -118431,6 +119373,9 @@ async function resetLayoutToDefault() {
     _container = nextContainer;
     if (!_container) return;
     if (canReuse) {
+      if (_deferredSourceRefresh || _deferredTargetSync) {
+        flushDeferredTargetSync();
+      }
       const existing = _container.querySelector('[data-tag-auto-run-section]');
       if ((window.MeldexTagPanelTabs?.activeTab?.() || 'tag-tree') === 'auto-tag') {
         mountAutoTagSection(existing);
@@ -118460,6 +119405,7 @@ async function resetLayoutToDefault() {
     showSearchForTag,
     setAutoTagTarget,
     setAutoTagTargets,
+    flushDeferredTargetSync,
     setContainer: container => { _container = container; },
     sourceFolder: () => _state.sourceFolder,
     targetContext: () => currentAutoTagTarget(),
@@ -189267,6 +190213,7 @@ function renderPivotFooter(visibleProps, entitiesMap, entityNames, pinnedCols, s
 
   // フェーズ2: エントリ名列（集計ラベル）も他の列と同じ並べ替え順序（renderedCols）で配置する
   const cols = Array.isArray(renderedCols) && renderedCols.length ? renderedCols : ['__entity__', ...visibleProps];
+  const pinnedColSet = new Set(Array.isArray(pinnedCols) ? pinnedCols : []);
   const effectivePinnedOffsets = pinnedOffsets || (typeof _dbPinnedColumnOffsets === 'function'
     ? _dbPinnedColumnOffsets(cols, pinnedCols, entityColumnPinned, savedWidths, _footerEntW, rowControlsWidth)
     : {});
@@ -189284,7 +190231,7 @@ function renderPivotFooter(visibleProps, entitiesMap, entityNames, pinnedCols, s
     td.dataset.dbColToken = propName;
     td.setAttribute('role', 'cell');
     td.setAttribute('aria-label', `集計 / ${propName}`);
-    if (pinnedCols.includes(propName)) {
+    if (pinnedColSet.has(propName)) {
       td.classList.add('col-pinned');
       const pinnedLeft = effectivePinnedOffsets[propName];
       if (Number.isFinite(pinnedLeft)) td.style.left = pinnedLeft + 'px';
@@ -189292,19 +190239,22 @@ function renderPivotFooter(visibleProps, entitiesMap, entityNames, pinnedCols, s
 
     const countType = countTypes[propName] || 'none';
     const fPtc = propTypes?.[propName];
-    // 拡張集計エンジン使用（gb-db-aggregate.js）
-    const resolvedType = fPtc?.type || (typeof inferPropertyType === 'function' ? inferPropertyType(propName, entitiesMap, entityNames, filterMode) : 'text');
-    const needsAsyncAggregation = fPtc?.type === 'rollup' && typeof calcAggregationAsync === 'function';
-    const result = needsAsyncAggregation ? '計算中...' : (typeof calcAggregation === 'function'
-      ? calcAggregation(propName, entitiesMap, entityNames, countType, fPtc, propTypes, filterMode)
-      : calcColumnCount(propName, entitiesMap, entityNames, countType, fPtc, propTypes, filterMode));
+    const resolveAggTypes = () => {
+      const resolvedType = fPtc?.type || (typeof inferPropertyType === 'function' ? inferPropertyType(propName, entitiesMap, entityNames, filterMode) : 'text');
+      return typeof getAggregationTypesForProperty === 'function'
+        ? getAggregationTypesForProperty(resolvedType)
+        : [{key:'none',label:'-'},{key:'count',label:'件数'},{key:'unique',label:'ユニーク'},{key:'empty',label:'空'},{key:'not_empty',label:'非空'}];
+    };
+    const needsAsyncAggregation = countType !== 'none' && fPtc?.type === 'rollup' && typeof calcAggregationAsync === 'function';
+    const result = countType === 'none'
+      ? ''
+      : (needsAsyncAggregation ? '計算中...' : (typeof calcAggregation === 'function'
+          ? calcAggregation(propName, entitiesMap, entityNames, countType, fPtc, propTypes, filterMode)
+          : calcColumnCount(propName, entitiesMap, entityNames, countType, fPtc, propTypes, filterMode)));
 
     const wrapper = document.createElement('div');
     wrapper.style.cssText = 'display:flex;align-items:center;gap:4px;';
-    // 型に応じた集計タイプ一覧を取得
-    const aggTypes = typeof getAggregationTypesForProperty === 'function'
-      ? getAggregationTypesForProperty(resolvedType)
-      : [{key:'none',label:'-'},{key:'count',label:'件数'},{key:'unique',label:'ユニーク'},{key:'empty',label:'空'},{key:'not_empty',label:'非空'}];
+    let cachedAggTypes = countType === 'none' ? null : resolveAggTypes();
     const sel = document.createElement('button');
     sel.type = 'button';
     sel.className = 'count-type-select';
@@ -189312,12 +190262,13 @@ function renderPivotFooter(visibleProps, entitiesMap, entityNames, pinnedCols, s
     sel.setAttribute('aria-haspopup', 'listbox');
     sel.setAttribute('aria-expanded', 'false');
     sel.setAttribute('aria-label', `集計タイプ / ${propName}`);
-    sel.textContent = _pivotAggregationLabel(aggTypes, countType);
+    sel.textContent = countType === 'none' ? '-' : _pivotAggregationLabel(cachedAggTypes, countType);
     sel.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (!cachedAggTypes) cachedAggTypes = resolveAggTypes();
       sel.setAttribute('aria-expanded', 'true');
-      _openPivotAggregationDropdown(sel, aggTypes, countType, (nextType) => {
+      _openPivotAggregationDropdown(sel, cachedAggTypes, countType, (nextType) => {
         sel.setAttribute('aria-expanded', 'false');
         setCountType(dbPath, propName, nextType, { ctx });
         renderPivot(ctx);
@@ -208962,7 +209913,13 @@ function _dbEnsureCreatedEntitiesVisibleLocally(ctx, dbPath, createdNames, optio
   });
   if (renderCtx?.pivotData?.entities) {
     const names = Array.isArray(renderCtx._lastEntityNames) ? [...renderCtx._lastEntityNames] : Object.keys(renderCtx.pivotData.entities);
-    createdNames.forEach(name => { if (!names.includes(name)) names.push(name); });
+    const seenNames = new Set(names);
+    createdNames.forEach(name => {
+      if (!seenNames.has(name)) {
+        seenNames.add(name);
+        names.push(name);
+      }
+    });
     renderCtx._lastEntityNames = names;
   }
   if (changed && !opts.skipRender) _dbRenderEntityCreateContext(renderCtx, dbPath);
@@ -208997,8 +209954,12 @@ function _dbPlaceCreatedEntitiesInManualOrder(ctx, dbPath, createdNames, options
   const entitiesMap = renderCtx?.pivotData?.entities || ctx?.pivotData?.entities || {};
   const baseline = _getEntityOrderSnapshot(renderCtx || ctx, dbPath, entitiesMap);
   const appendVisibleOrder = Array.isArray(opts.baselineOrder) ? opts.baselineOrder : null;
-  const addOrderName = (order, name) => {
-    if (name && !order.includes(name)) order.push(name);
+  const orderSeen = new Set();
+  const addOrderName = (arr, name) => {
+    if (name && !orderSeen.has(name)) {
+      orderSeen.add(name);
+      arr.push(name);
+    }
   };
   let order = [];
   if (opts.position === 'append' && appendVisibleOrder?.length) {
@@ -209006,7 +209967,7 @@ function _dbPlaceCreatedEntitiesInManualOrder(ctx, dbPath, createdNames, options
     (Array.isArray(target.manualOrder) ? target.manualOrder : []).forEach(name => addOrderName(order, name));
     baseline.forEach(name => addOrderName(order, name));
   } else {
-    order = Array.isArray(target.manualOrder) ? [...target.manualOrder] : baseline;
+    (Array.isArray(target.manualOrder) ? target.manualOrder : baseline).forEach(name => addOrderName(order, name));
     baseline.forEach(name => addOrderName(order, name));
   }
   const createdSet = new Set(createdNames);
@@ -211996,9 +212957,13 @@ function _dbSortedEntityNames(data, dbPath, ctx, options = {}) {
     ));
   }
   if (sortCfg.key === '_created') {
-    const time = name => Date.parse(entitiesMap[name]?._created || '');
+    const times = new Map();
+    for (let i = 0; i < entityNames.length; i++) {
+      const name = entityNames[i];
+      times.set(name, Date.parse(entitiesMap[name]?._created || ''));
+    }
     entityNames.sort((a, b) => {
-      const left = time(a), right = time(b);
+      const left = times.get(a), right = times.get(b);
       if (!Number.isFinite(left)) return Number.isFinite(right) ? 1 : 0;
       if (!Number.isFinite(right)) return -1;
       return sortCfg.dir === 'desc' ? right - left : left - right;
@@ -212009,9 +212974,15 @@ function _dbSortedEntityNames(data, dbPath, ctx, options = {}) {
       : (typeof _getEntityOrderSnapshot === 'function'
           ? _getEntityOrderSnapshot(ctx, dbPath, entitiesMap)
           : [...entityNames]);
+    const orderIndexes = new Map();
+    for (let i = 0; i < order.length; i++) {
+      const name = order[i];
+      if (!orderIndexes.has(name)) orderIndexes.set(name, i);
+    }
     const sourceIndexes = new Map(entityNames.map((name, index) => [name, index]));
     entityNames.sort((a, b) => {
-      const ia = order.indexOf(a), ib = order.indexOf(b);
+      const ia = orderIndexes.has(a) ? orderIndexes.get(a) : -1;
+      const ib = orderIndexes.has(b) ? orderIndexes.get(b) : -1;
       if (ia < 0 && ib < 0) return sourceIndexes.get(a) - sourceIndexes.get(b);
       if (ia < 0) return 1; if (ib < 0) return -1;
       return ia - ib;
@@ -212024,6 +212995,13 @@ function _dbSortedEntityNames(data, dbPath, ctx, options = {}) {
     const sortPtc = propTypes?.[sortCfg.key] || {};
     const sortType = sortPtc.type || 'text';
     const optionOrder = new Map((sortType === 'common-tags' ? sortPtc.tagOrder || [] : Array.isArray(sortPtc.options) ? sortPtc.options : []).map((value, index) => [String(value), index]));
+    const isRankedOptionSort = ['select', 'multi-select', 'status', 'tag', 'common-tags'].includes(sortType) && optionOrder.size > 0;
+    const isNumericSort = sortType === 'number' || sortType === 'formula';
+    const isDateSort = sortType === 'date';
+    const metadataSource = typeof _dbPropertyMetadataSource === 'function'
+      ? _dbPropertyMetadataSource(sortPtc)
+      : (['created', 'modified', 'modified_by'].includes(sortPtc?.source) ? sortPtc.source : '');
+    const useTextForProp = Boolean(metadataSource || sortPtc.type === 'formula');
     const adoptedStr = (v) => {
       if (!Array.isArray(v)) return v == null ? '' : String(v);
       const picked = v.find(x => x && (x.status === '採用' || x.status === '掲載済み'))
@@ -212032,10 +213010,7 @@ function _dbSortedEntityNames(data, dbPath, ctx, options = {}) {
       return picked && picked.value != null ? String(picked.value) : '';
     };
     const sortValue = (entityName) => {
-      const metadataSource = typeof _dbPropertyMetadataSource === 'function'
-        ? _dbPropertyMetadataSource(sortPtc)
-        : (['created', 'modified', 'modified_by'].includes(sortPtc?.source) ? sortPtc.source : '');
-      if (metadataSource || sortPtc.type === 'formula') {
+      if (useTextForProp) {
         return _dbTextForProp(entityName, sortCfg.key, data, propTypes, advFilters, dbPath, filterMode);
       }
       const entityData = entitiesMap[entityName] || {};
@@ -212046,27 +213021,48 @@ function _dbSortedEntityNames(data, dbPath, ctx, options = {}) {
     };
     const toNum = (s) => { const n = parseFloat(s); return isNaN(n) ? null : n; };
     const toDate = (s) => { const t = Date.parse(s); return isNaN(t) ? null : t; };
+    const computeRank = (value) => {
+      let minRank = Infinity;
+      const parts = String(value).split(',');
+      for (let i = 0; i < parts.length; i++) {
+        const r = optionOrder.get(parts[i].trim());
+        if (r !== undefined && r < minRank) minRank = r;
+      }
+      return minRank;
+    };
+    const sortCache = new Map();
+    for (let i = 0; i < entityNames.length; i++) {
+      const name = entityNames[i];
+      const s = sortValue(name);
+      sortCache.set(name, {
+        s,
+        r: (s && isRankedOptionSort) ? computeRank(s) : Infinity,
+        n: (s && isNumericSort) ? toNum(s) : null,
+        d: (s && isDateSort) ? toDate(s) : null,
+      });
+    }
     entityNames.sort((a, b) => {
-      const sa = sortValue(a);
-      const sb = sortValue(b);
+      const ca = sortCache.get(a);
+      const cb = sortCache.get(b);
+      const sa = ca.s;
+      const sb = cb.s;
       if (!sa && !sb) return 0;
       if (!sa) return 1;
       if (!sb) return -1;
       let cmp;
-      if (['select', 'multi-select', 'status', 'tag', 'common-tags'].includes(sortType) && optionOrder.size) {
-        const rank = value => Math.min(...String(value).split(',').map(v => optionOrder.get(v.trim()) ?? Infinity));
-        const ia = rank(sa), ib = rank(sb);
+      if (isRankedOptionSort) {
+        const ia = ca.r, ib = cb.r;
         if (!Number.isFinite(ia) && Number.isFinite(ib)) return 1;
         if (Number.isFinite(ia) && !Number.isFinite(ib)) return -1;
         cmp = ia === ib ? _dbNaturalTextCompare(sa, sb) : ia - ib;
-      } else if (sortType === 'number' || sortType === 'formula') {
-        const na = toNum(sa), nb = toNum(sb);
+      } else if (isNumericSort) {
+        const na = ca.n, nb = cb.n;
         if (na != null && nb != null) cmp = na - nb;
         else if (na != null) cmp = -1;
         else if (nb != null) cmp = 1;
         else cmp = _dbNaturalTextCompare(sa, sb);
-      } else if (sortType === 'date') {
-        const da = toDate(sa), db = toDate(sb);
+      } else if (isDateSort) {
+        const da = ca.d, db = cb.d;
         if (da != null && db != null) cmp = da - db;
         else if (da != null) cmp = -1;
         else if (db != null) cmp = 1;
@@ -223620,6 +224616,11 @@ function renderGallery(ctx) {
   const galleryCfg = _getGalleryConfig(dbPath, ctx);
   const activeCardProps = Array.isArray(galleryCfg.cardProps) ? galleryCfg.cardProps : _galleryDefaultCardProps(visibleProps);
 
+  if (ctx?._galleryVirtualObserver) {
+    try { ctx._galleryVirtualObserver.disconnect(); } catch {}
+    ctx._galleryVirtualObserver = null;
+  }
+
   const toolbar = _buildGalleryToolbar(dbPath, galleryCfg, visibleProps, activeCardProps, ctx);
   const grid = document.createElement('div');
   grid.className = 'gallery-grid';
@@ -223628,7 +224629,12 @@ function renderGallery(ctx) {
     grid.style.setProperty('--db-content-thumbnail-size', galleryCfg.thumbnailSizePx + 'px');
   }
 
-  entityNames.forEach(entityName => {
+  const visiblePropsSet = new Set(visibleProps);
+  const cardPropNames = Array.isArray(galleryCfg.cardProps)
+    ? galleryCfg.cardProps.filter(propName => visiblePropsSet.has(propName))
+    : _galleryDefaultCardProps(visibleProps);
+
+  const buildGalleryCard = (entityName) => {
     const entityData = entitiesMap[entityName];
     const card = document.createElement('div');
     card.className = 'gallery-card';
@@ -223681,15 +224687,6 @@ function renderGallery(ctx) {
     }
 
     let shown = 0;
-    const cardPropNames = Array.isArray(galleryCfg.cardProps)
-      ? galleryCfg.cardProps.filter(propName => visibleProps.includes(propName))
-      : _galleryDefaultCardProps(visibleProps);
-    // 画像は「カードに表示する列」で有効な画像型列だけを対象にする。未選択列や別列からの
-    // 補完（フィルタリングされていない全画像型列の走査・拡張子推測によるフォールバック）は行わない。
-    // 有効な画像型列が複数ある場合は、列の表示順に、各列のサムネ数（cardImageThumbCount）まで
-    // 個別に並べる（総数の上限は「サムネ数×有効な画像型列数」）。
-    // 「表示列」の並び順どおりにカードへ積む（2026-11-18）。以前は画像の列を必ず先頭へ
-    // まとめていたため、設定した順番と表示がずれていた。画像以外の列が続く間は1つの枠に入れる。
     let hasContentImage = false;
     let propsDiv = null;
     const currentPropsDiv = () => {
@@ -223731,7 +224728,6 @@ function renderGallery(ctx) {
       window.MeldexDbBodyExcerpt?.append(card, card.dataset.meldexEntityPath);
     }
     for (const propName of cardPropNames) {
-      // sourceプロパティ: メタデータから表示
       const ptcG = propTypes[propName];
       if (ptcG?.type === 'image') { appendImageColumn(propName); continue; }
       const propRow = _dbCardPropRow(dbPath, entityName, entityData, propName, ptcG, ctx);
@@ -223767,8 +224763,65 @@ function renderGallery(ctx) {
       card.appendChild(relDiv);
     }
 
-    grid.appendChild(card);
-  });
+    return card;
+  };
+
+  const GALLERY_VIRTUAL_THRESHOLD = 200;
+  const GALLERY_INITIAL_BATCH = 120;
+  const GALLERY_BATCH_STEP = 120;
+  if (entityNames.length <= GALLERY_VIRTUAL_THRESHOLD || ctx?._dbDisableCardVirtualization === true) {
+    const frag = document.createDocumentFragment();
+    entityNames.forEach(entityName => frag.appendChild(buildGalleryCard(entityName)));
+    grid.appendChild(frag);
+  } else {
+    let renderedCount = 0;
+    const sentinel = document.createElement('button');
+    sentinel.type = 'button';
+    sentinel.className = 'gallery-virtual-sentinel';
+    sentinel.dataset.e2eId = 'gallery-virtual-sentinel';
+    sentinel.style.cssText = 'grid-column:1 / -1;padding:10px 14px;margin:8px 0;border:1px dashed var(--border);border-radius:6px;background:transparent;color:var(--fg2);font-size:12px;cursor:pointer;text-align:center;';
+    const updateSentinelText = () => {
+      const rem = Math.max(0, entityNames.length - renderedCount);
+      sentinel.textContent = `さらに表示（残り ${rem.toLocaleString()} / 全 ${entityNames.length.toLocaleString()} 件）`;
+    };
+    const appendGalleryBatch = (batchSize = GALLERY_BATCH_STEP) => {
+      if (renderedCount >= entityNames.length) return false;
+      const end = Math.min(entityNames.length, renderedCount + batchSize);
+      const frag = document.createDocumentFragment();
+      for (let i = renderedCount; i < end; i++) {
+        frag.appendChild(buildGalleryCard(entityNames[i]));
+      }
+      renderedCount = end;
+      if (sentinel.parentNode === grid) grid.insertBefore(frag, sentinel);
+      else grid.appendChild(frag);
+      if (renderedCount >= entityNames.length) {
+        if (ctx?._galleryVirtualObserver) {
+          try { ctx._galleryVirtualObserver.disconnect(); } catch {}
+          ctx._galleryVirtualObserver = null;
+        }
+        sentinel.remove();
+        return false;
+      }
+      updateSentinelText();
+      return true;
+    };
+    grid.appendChild(sentinel);
+    appendGalleryBatch(GALLERY_INITIAL_BATCH);
+    sentinel.addEventListener('click', () => appendGalleryBatch(GALLERY_BATCH_STEP * 2));
+    if (typeof IntersectionObserver === 'function') {
+      const io = new IntersectionObserver((entries) => {
+        if (entries.some(e => e.isIntersecting)) appendGalleryBatch(GALLERY_BATCH_STEP);
+      }, { root: null, rootMargin: '800px 0px' });
+      io.observe(sentinel);
+      ctx._galleryVirtualObserver = io;
+    }
+    container.onscroll = () => {
+      if (renderedCount >= entityNames.length) return;
+      if (container.scrollTop + container.clientHeight + 800 >= container.scrollHeight) {
+        appendGalleryBatch(GALLERY_BATCH_STEP);
+      }
+    };
+  }
 
   container.innerHTML = '';
   container.appendChild(toolbar);
@@ -224050,6 +225103,19 @@ function renderKanban(ctx) {
     renderKanban(ctx);
     if (restoreFocus) container.querySelector('[data-e2e-id="kanban-group-filter"]')?.focus({ preventScroll: true });
   };
+  if (Array.isArray(ctx?._kanbanVirtualObservers)) {
+    ctx._kanbanVirtualObservers.forEach(io => { try { io.disconnect(); } catch {} });
+  }
+  ctx._kanbanVirtualObservers = [];
+  const kanbanVisiblePropsSet = new Set(visibleProps);
+  const kanbanCardPropNames = Array.isArray(kanbanCfg.cardProps)
+    ? kanbanCfg.cardProps.filter(propName => kanbanVisiblePropsSet.has(propName) && propName !== groupByProp)
+    : _kanbanDefaultCardProps(visibleProps, groupByProp);
+  const isMassiveKanban = entityNames.length > 300;
+  const KANBAN_COL_VIRTUAL_THRESHOLD = isMassiveKanban ? 50 : 160;
+  const KANBAN_INITIAL_BATCH = isMassiveKanban ? 50 : 100;
+  const KANBAN_BATCH_STEP = 100;
+
   const visibleGroupKeys = savedIndex < 0 ? groupKeys : [groupKeys[savedIndex]];
   visibleGroupKeys.forEach(colKey => {
     const cards = columns.get(colKey);
@@ -224244,7 +225310,7 @@ function renderKanban(ctx) {
     });
 
     // カード描画
-    cards.forEach(card => {
+    const buildKanbanCard = (card) => {
       const cardEl = document.createElement('div');
       cardEl.className = 'kanban-card';
       cardEl.dataset.entity = card.name;
@@ -224302,10 +225368,7 @@ function renderKanban(ctx) {
 
       const propsDiv = document.createElement('div');
       propsDiv.className = 'kanban-card-props';
-      const cardPropNames = Array.isArray(kanbanCfg.cardProps)
-        ? kanbanCfg.cardProps.filter(propName => visibleProps.includes(propName) && propName !== groupByProp)
-        : _kanbanDefaultCardProps(visibleProps, groupByProp);
-      const hasContentImage = _renderKanbanCardProps(propsDiv, card, cardPropNames, ctx, {
+      const hasContentImage = _renderKanbanCardProps(propsDiv, card, kanbanCardPropNames, ctx, {
         cardImageThumbCount: kanbanCfg.cardImageThumbCount,
         contentFallback: kanbanCfg.showBodyExcerpt === true,
       });
@@ -224314,8 +225377,58 @@ function renderKanban(ctx) {
       }
       cardEl.appendChild(propsDiv);
 
-      colBody.appendChild(cardEl);
-    });
+      return cardEl;
+    };
+
+    if (cards.length <= KANBAN_COL_VIRTUAL_THRESHOLD || ctx?._dbDisableCardVirtualization === true) {
+      const frag = document.createDocumentFragment();
+      cards.forEach(card => frag.appendChild(buildKanbanCard(card)));
+      colBody.appendChild(frag);
+    } else {
+      let renderedCount = 0;
+      const sentinel = document.createElement('button');
+      sentinel.type = 'button';
+      sentinel.className = 'kanban-virtual-sentinel';
+      sentinel.dataset.e2eId = 'kanban-virtual-sentinel';
+      sentinel.style.cssText = 'width:100%;padding:8px 10px;margin-top:6px;border:1px dashed var(--border);border-radius:6px;background:transparent;color:var(--fg2);font-size:12px;cursor:pointer;text-align:center;';
+      const updateSentinelText = () => {
+        const rem = Math.max(0, cards.length - renderedCount);
+        sentinel.textContent = `さらに表示（残り ${rem.toLocaleString()} / ${cards.length.toLocaleString()} 件）`;
+      };
+      const appendKanbanBatch = (batchSize = KANBAN_BATCH_STEP) => {
+        if (renderedCount >= cards.length) return false;
+        const end = Math.min(cards.length, renderedCount + batchSize);
+        const frag = document.createDocumentFragment();
+        for (let i = renderedCount; i < end; i++) {
+          frag.appendChild(buildKanbanCard(cards[i]));
+        }
+        renderedCount = end;
+        if (sentinel.parentNode === colBody) colBody.insertBefore(frag, sentinel);
+        else colBody.appendChild(frag);
+        if (renderedCount >= cards.length) {
+          sentinel.remove();
+          return false;
+        }
+        updateSentinelText();
+        return true;
+      };
+      colBody.appendChild(sentinel);
+      appendKanbanBatch(KANBAN_INITIAL_BATCH);
+      sentinel.addEventListener('click', () => appendKanbanBatch(KANBAN_BATCH_STEP * 2));
+      if (typeof IntersectionObserver === 'function') {
+        const io = new IntersectionObserver((entries) => {
+          if (entries.some(e => e.isIntersecting)) appendKanbanBatch(KANBAN_BATCH_STEP);
+        }, { root: colBody, rootMargin: '600px 0px' });
+        io.observe(sentinel);
+        ctx._kanbanVirtualObservers.push(io);
+      }
+      colBody.addEventListener('scroll', () => {
+        if (renderedCount >= cards.length) return;
+        if (colBody.scrollTop + colBody.clientHeight + 600 >= colBody.scrollHeight) {
+          appendKanbanBatch(KANBAN_BATCH_STEP);
+        }
+      }, { passive: true });
+    }
 
     col.appendChild(colBody);
     board.appendChild(col);
@@ -226968,7 +228081,7 @@ function getAggregationTypesForProperty(propType) {
 function inferPropertyType(propName, entitiesMap, entityNames, filterMode) {
   let numCount = 0, dateCount = 0, boolCount = 0, total = 0;
   const sampleSize = Math.min(entityNames.length, 200);
-  for (let i = 0; i < entityNames.length && total < sampleSize; i++) {
+  for (let i = 0; i < Math.min(entityNames.length, 600) && total < sampleSize; i++) {
     const entity = entitiesMap[entityNames[i]];
     if (!entity) continue;
     const vals = filterValues(entity[propName] || [], undefined, filterMode);
@@ -241636,6 +242749,11 @@ function toggleRightPanel() {
     handle.classList.add('visible');
     const savedW = localStorage.getItem('right-panel-width');
     if (savedW) panel.style.width = savedW + 'px';
+    if (_pendingRpTargetHeaderSync) {
+      _pendingRpTargetHeaderSync = false;
+      _syncLegacyRightPanelTargetHeaders();
+    }
+    window.MeldexTagManagement?.flushDeferredTargetSync?.();
   }
 }
 
@@ -241723,7 +242841,21 @@ function _resolveRpAnnotationCurrentTarget() {
   return '';
 }
 
+let _pendingRpTargetHeaderSync = false;
+
+function _isRightPanelOpenOrDetached() {
+  const rightPanel = document.getElementById('right-panel');
+  // 単体テスト等で #right-panel が無い環境では即時同期し、実画面で閉じている間だけ保留する。
+  if (!rightPanel) return true;
+  return rightPanel.classList.contains('open');
+}
+
 function _syncLegacyRightPanelTargetHeaders() {
+  if (!_isRightPanelOpenOrDetached()) {
+    _pendingRpTargetHeaderSync = true;
+    return;
+  }
+  _pendingRpTargetHeaderSync = false;
   const targetContext = window.GBOptionTargetContext?.get?.();
   const editor = window.GBEditorHost?.get();
   const headerCaption = window.GBEditorHost ? (editor?.surface === 'subpanel' ? '対象 サブ' : '対象 メイン') : '対象';
@@ -241775,10 +242907,15 @@ function openRightPanelTab(tabName, source) {
     handle.classList.add('visible');
     const savedW = localStorage.getItem('right-panel-width');
     if (savedW) panel.style.width = savedW + 'px';
+    if (_pendingRpTargetHeaderSync) {
+      _pendingRpTargetHeaderSync = false;
+      _syncLegacyRightPanelTargetHeaders();
+    }
   }
   // source は既にこの呼び出しで判定済みなので、内部呼び出しにもそのまま引き継ぐ
   // （引き継がないと switchRightTab 側がフォーカス位置で独自に再判定してしまう）。
   switchRightTab(tabName, source);
+  if (tabName === 'tags') window.MeldexTagManagement?.flushDeferredTargetSync?.();
   _updateRabActiveState(tabName);
 }
 
@@ -267358,11 +268495,13 @@ function _folderResortInPlace() {
   const unchanged = filtered.every((item, index) => cards[index].dataset.path === item.path);
   if (!unchanged) {
     const after = cards[cards.length - 1].nextSibling;
+    const frag = document.createDocumentFragment();
     filtered.forEach((item, index) => {
       const card = byPath.get(item.path);
       card.dataset.idx = String(index);
-      container.insertBefore(card, after);
+      frag.appendChild(card);
     });
+    container.insertBefore(frag, after);
   }
   _folderVisibleItems = filtered;
   // リストの見出しは並べ替えの印を持つので、見出しだけ作り直す
@@ -267384,15 +268523,27 @@ async function _folderResortAllSurfaces() {
 }
 
 function _folderObserveGridRows(container) {
-  const cards = Array.from(container.querySelectorAll(':scope > .fv-item[data-path]'));
-  if (!cards.length) return;
+  const allCards = Array.from(container.querySelectorAll(':scope > .fv-item[data-path]'));
+  if (!allCards.length) return;
+  let cards = allCards;
+  if (allCards.length > 140) {
+    const picked = new Set(allCards.slice(0, 80));
+    const byTextLen = allCards
+      .slice(80)
+      .sort((a, b) => (b.textContent?.length || 0) - (a.textContent?.length || 0));
+    for (let i = 0; i < Math.min(48, byTextLen.length); i++) picked.add(byTextLen[i]);
+    cards = Array.from(picked);
+  }
   const rowHeightProperty = '--fv-grid-row-height';
-  const contentSelector = '.fv-thumb,.fv-name,.fv-meta';
   const dirtyCards = new Set(cards);
   const heights = new Map();
   let frame = null;
   let previousWidth = -1;
   let previousHeight = 0;
+  const isContentChild = (child) => {
+    const cls = child.classList;
+    return cls && (cls.contains('fv-thumb') || cls.contains('fv-name') || cls.contains('fv-meta'));
+  };
   const update = () => {
     frame = null;
     const width = container.clientWidth;
@@ -267402,6 +268553,8 @@ function _folderObserveGridRows(container) {
       previousWidth = width;
     }
     if (!dirtyCards.size) return;
+    let sharedInset = null;
+    const marginByClass = { 'fv-thumb': null, 'fv-name': null, 'fv-meta': null };
     // Only measure the content. The uniform track may already make the card itself taller.
     for (const card of dirtyCards) {
       if (!card.isConnected || !card.getClientRects().length) {
@@ -267410,15 +268563,24 @@ function _folderObserveGridRows(container) {
       }
       const bounds = card.getBoundingClientRect();
       const scale = card.offsetWidth ? bounds.width / card.offsetWidth : 1;
-      const style = getComputedStyle(card);
+      if (sharedInset === null) {
+        const style = getComputedStyle(card);
+        sharedInset = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+      }
       let contentBottom = bounds.top;
       for (const child of card.children) {
-        if (!child.matches(contentSelector)) continue;
+        const cls = child.classList;
+        const kind = cls.contains('fv-thumb') ? 'fv-thumb' : cls.contains('fv-name') ? 'fv-name' : cls.contains('fv-meta') ? 'fv-meta' : '';
+        if (!kind) continue;
         const rect = child.getBoundingClientRect();
-        if (rect.height) contentBottom = Math.max(contentBottom, rect.bottom + (parseFloat(getComputedStyle(child).marginBottom) || 0) * scale);
+        if (rect.height) {
+          if (marginByClass[kind] === null) {
+            marginByClass[kind] = parseFloat(getComputedStyle(child).marginBottom) || 0;
+          }
+          contentBottom = Math.max(contentBottom, rect.bottom + marginByClass[kind] * scale);
+        }
       }
-      const inset = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0);
-      heights.set(card, (contentBottom - bounds.top) / (scale || 1) + inset);
+      heights.set(card, (contentBottom - bounds.top) / (scale || 1) + (sharedInset || 0));
     }
     dirtyCards.clear();
     let maxHeight = 0;
@@ -267438,7 +268600,7 @@ function _folderObserveGridRows(container) {
   });
   observer.observe(container);
   cards.forEach(card => {
-    for (const child of card.children) if (child.matches(contentSelector)) observer.observe(child);
+    for (const child of card.children) if (isContentChild(child)) observer.observe(child);
   });
   container._folderGridRowsCleanup = () => {
     observer.disconnect();
@@ -281056,11 +282218,29 @@ function getFolderSortOptions() {
   return FOLDER_SORT_OPTIONS.map(option => ({ ...option }));
 }
 
+const _folderSortDateCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+
 function _folderSortDateValue(item, key) {
   const raw = key === 'created'
     ? (item?.created || item?.created_at || item?.modified || item?.mtime || '')
     : (item?.modified || item?.mtime || item?.created || item?.created_at || '');
-  const parsed = raw ? Date.parse(raw) : NaN;
+  if (!raw) return 0;
+  if (_folderSortDateCache && item && typeof item === 'object') {
+    let rec = _folderSortDateCache.get(item);
+    if (!rec) {
+      rec = {};
+      _folderSortDateCache.set(item, rec);
+    }
+    const rawKey = key === 'created' ? 'cRaw' : 'mRaw';
+    const valKey = key === 'created' ? 'cVal' : 'mVal';
+    if (rec[rawKey] === raw) return rec[valKey];
+    const parsed = Date.parse(raw);
+    const val = Number.isFinite(parsed) ? parsed : 0;
+    rec[rawKey] = raw;
+    rec[valKey] = val;
+    return val;
+  }
+  const parsed = Date.parse(raw);
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
@@ -293037,12 +294217,25 @@ async function doVaultReplace(all) {
    * 表示スタック順（root寄り→直近の順）で返す。
    * 深さ4以上でも必ず3件（既定）に丸める。
    */
+  var _pinnedByIdCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function _getFlatByIdMap(list) {
+    if (_pinnedByIdCache) {
+      var cached = _pinnedByIdCache.get(list);
+      if (cached && cached.len === list.length) return cached.map;
+    }
+    var m = new Map();
+    for (var j = 0; j < list.length; j++) {
+      if (list[j] && list[j].id != null) m.set(list[j].id, list[j]);
+    }
+    if (_pinnedByIdCache) _pinnedByIdCache.set(list, { len: list.length, map: m });
+    return m;
+  }
   function pinnedAncestors(flatList, topIndex, maxLevels) {
     var list = flatList || [];
     var limit = maxLevels > 0 ? maxLevels : DEFAULT_MAX_PINNED_ANCESTORS;
     if (topIndex == null || topIndex < 0 || topIndex >= list.length) return [];
-    var byId = new Map();
-    for (var i = 0; i < list.length; i++) {
+    var byId = _getFlatByIdMap(list);
+    for (var i = 0; i < 0; i++) {
       if (list[i] && list[i].id != null) byId.set(list[i].id, list[i]);
     }
     var nearestFirst = [];
@@ -293506,6 +294699,14 @@ async function doVaultReplace(all) {
     var range = local && !local.farAway
       ? engine.computeVisibleRange({ offsets: state.offsets, scrollTop: local.top, viewportHeight: local.height, overscan: OVERSCAN_ROWS })
       : { start: 0, end: 0 };
+    var expectedCount = Math.max(0, range.end - range.start);
+    if (range.start === state.rangeStart && range.end === state.rangeEnd && state.mountedByIndex.size === expectedCount) {
+      var allInRange = true;
+      for (var chk = range.start; chk < range.end; chk++) {
+        if (!state.mountedByIndex.has(chk)) { allInRange = false; break; }
+      }
+      if (allInRange) return;
+    }
     state.rangeStart = range.start;
     state.rangeEnd = range.end;
 
@@ -293516,14 +294717,17 @@ async function doVaultReplace(all) {
       if (item && item.path && item.path === _dragExemptPath) return;
       _unmountRow(state, index);
     });
-    // 範囲内を必要な分だけマウント
+    // 範囲内を必要な分だけDocumentFragmentで一括マウント
+    var mountFrag = null;
     for (var i = range.start; i < range.end; i++) {
       if (state.mountedByIndex.has(i)) continue;
-      _mountRow(childrenDiv, state, i);
+      if (!mountFrag) mountFrag = document.createDocumentFragment();
+      _mountRow(childrenDiv, state, i, mountFrag);
     }
+    if (mountFrag) childrenDiv.appendChild(mountFrag);
   }
 
-  function _mountRow(childrenDiv, state, index) {
+  function _mountRow(childrenDiv, state, index, targetParent) {
     var entry = state.flat[index];
     if (!entry) return;
     var item = entry.data;
@@ -293539,7 +294743,7 @@ async function doVaultReplace(all) {
     rowEl.style.right = '0';
     rowEl.dataset.gbVirtualIndex = String(index);
     _appendDepthLines(rowEl, entry.depth);
-    childrenDiv.appendChild(rowEl);
+    (targetParent || childrenDiv).appendChild(rowEl);
     state.mountedByIndex.set(index, rowEl);
     if (item.path) state.mountedById.set(item.path, rowEl);
     if (managesExpansion) {

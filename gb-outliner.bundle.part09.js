@@ -1,3 +1,21 @@
+  if (treeSelection.lastClicked && treeSelection.lastClicked._nodeData) {
+    // ホーム内のノードが選択されている場合
+    if (treeSelection.lastClicked.closest('#body-home') && _homeFolderPath) {
+      const nd = treeSelection.lastClicked._nodeData;
+      if (nd.type === 'folder' || (nd.type === 'database' && _outlinerContainerAcceptsItemType(nd, type))) {
+        const toggle = treeSelection.lastClicked.querySelector('.tree-toggle');
+        parentPath = (toggle && toggle.dataset.expanded === 'true') ? nd.path : _homeFolderPath;
+      } else {
+        const pn = treeSelection.lastClicked.parentElement?.closest('.tree-node');
+        parentPath = pn?._nodeData?.path || _homeFolderPath;
+      }
+    } else {
+      parentPath = getAddParentPath(treeSelection.lastClicked, treeSelection.lastClicked._nodeData, { itemType: type });
+    }
+  }
+  // 何も選択されていない場合、ホームフォルダにフォールバック
+  if (!parentPath && _homeFolderPath) {
+    parentPath = _homeFolderPath;
   }
   await addItemAt(parentPath, type);
 }
@@ -880,21 +898,3 @@ function _outlinerKeyboardTryVirtualStep(current, key) {
     const rowRect = row.getBoundingClientRect();
     const scrollerRect = scroller.getBoundingClientRect();
     return {
-      left: rowRect.left - scrollerRect.left + scroller.scrollLeft,
-      top: rowRect.top - scrollerRect.top + scroller.scrollTop,
-      right: rowRect.left - scrollerRect.left + scroller.scrollLeft + rowRect.width,
-      bottom: rowRect.top - scrollerRect.top + scroller.scrollTop + rowRect.height,
-    };
-  }
-
-  function _outlinerRectsOverlap(a, b) {
-    return !(b.right < a.left || b.left > a.right || b.bottom < a.top || b.top > a.bottom);
-  }
-
-  const updateSelection = (lassoRect) => {
-    const base = new Set(baseSelection.filter(node => node?.isConnected));
-    const hitNodes = [];
-    treeSelection.clear();
-    base.forEach(node => treeSelection.add(node));
-    _getVisibleTreeNodes(selectionScope).forEach(nodeEl => {
-      const row = nodeEl.querySelector('.tree-node-row');

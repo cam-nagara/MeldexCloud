@@ -448,6 +448,7 @@ function bdTransform() {
   }
   // パン/ズーム/回転に応じてビューワーパネルのミニマップ表示領域枠をリアルタイム同期する
   if (typeof bdUpdateMinimap === 'function') bdUpdateMinimap();
+  if (typeof bdScheduleMassiveViewportSync === 'function') bdScheduleMassiveViewportSync();
 }
 // スクリーン座標→ワールド座標変換（回転対応）
 function bdScreenToWorld(sx, sy, canvasOverride) {
@@ -483,8 +484,16 @@ function bdFitAll(_retryCount) {
     return;
   }
   let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+  const massiveFit = typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive();
   // contained カードは相対座標のため fit 計算から除外 (親の範囲は container の絶対座標で含まれる)
-  bd.nodes.forEach(n => { if (n.contained) return; x0=Math.min(x0,n.x); y0=Math.min(y0,n.y); const el=document.getElementById('bdn-'+n.id); x1=Math.max(x1,n.x+(el?el.offsetWidth:160)); y1=Math.max(y1,n.y+(el?el.offsetHeight:40)); });
+  bd.nodes.forEach(n => {
+    if (n.contained) return;
+    x0 = Math.min(x0, n.x);
+    y0 = Math.min(y0, n.y);
+    const el = massiveFit ? null : document.getElementById('bdn-' + n.id);
+    x1 = Math.max(x1, n.x + (el ? el.offsetWidth : (n._rw || n.w || 160)));
+    y1 = Math.max(y1, n.y + (el ? el.offsetHeight : (n._rh || n.h || 40)));
+  });
   if (!isFinite(x0) || !isFinite(y0)) { bd.zoom=1; bd.panX=bd.panY=0; bd.rotation=0; bdTransform(); return; }
   const cw=c.clientWidth, ch=c.clientHeight;
   const w=x1-x0+80, h=y1-y0+80;

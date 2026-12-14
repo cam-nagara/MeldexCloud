@@ -1758,11 +1758,13 @@ function _folderResortInPlace() {
   const unchanged = filtered.every((item, index) => cards[index].dataset.path === item.path);
   if (!unchanged) {
     const after = cards[cards.length - 1].nextSibling;
+    const frag = document.createDocumentFragment();
     filtered.forEach((item, index) => {
       const card = byPath.get(item.path);
       card.dataset.idx = String(index);
-      container.insertBefore(card, after);
+      frag.appendChild(card);
     });
+    container.insertBefore(frag, after);
   }
   _folderVisibleItems = filtered;
   // リストの見出しは並べ替えの印を持つので、見出しだけ作り直す
@@ -1784,15 +1786,27 @@ async function _folderResortAllSurfaces() {
 }
 
 function _folderObserveGridRows(container) {
-  const cards = Array.from(container.querySelectorAll(':scope > .fv-item[data-path]'));
-  if (!cards.length) return;
+  const allCards = Array.from(container.querySelectorAll(':scope > .fv-item[data-path]'));
+  if (!allCards.length) return;
+  let cards = allCards;
+  if (allCards.length > 140) {
+    const picked = new Set(allCards.slice(0, 80));
+    const byTextLen = allCards
+      .slice(80)
+      .sort((a, b) => (b.textContent?.length || 0) - (a.textContent?.length || 0));
+    for (let i = 0; i < Math.min(48, byTextLen.length); i++) picked.add(byTextLen[i]);
+    cards = Array.from(picked);
+  }
   const rowHeightProperty = '--fv-grid-row-height';
-  const contentSelector = '.fv-thumb,.fv-name,.fv-meta';
   const dirtyCards = new Set(cards);
   const heights = new Map();
   let frame = null;
   let previousWidth = -1;
   let previousHeight = 0;
+  const isContentChild = (child) => {
+    const cls = child.classList;
+    return cls && (cls.contains('fv-thumb') || cls.contains('fv-name') || cls.contains('fv-meta'));
+  };
   const update = () => {
     frame = null;
     const width = container.clientWidth;
@@ -1802,6 +1816,8 @@ function _folderObserveGridRows(container) {
       previousWidth = width;
     }
     if (!dirtyCards.size) return;
+    let sharedInset = null;
+    const marginByClass = { 'fv-thumb': null, 'fv-name': null, 'fv-meta': null };
     // Only measure the content. The uniform track may already make the card itself taller.
     for (const card of dirtyCards) {
       if (!card.isConnected || !card.getClientRects().length) {
@@ -1810,15 +1826,24 @@ function _folderObserveGridRows(container) {
       }
       const bounds = card.getBoundingClientRect();
       const scale = card.offsetWidth ? bounds.width / card.offsetWidth : 1;
-      const style = getComputedStyle(card);
+      if (sharedInset === null) {
+        const style = getComputedStyle(card);
+        sharedInset = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+      }
       let contentBottom = bounds.top;
       for (const child of card.children) {
-        if (!child.matches(contentSelector)) continue;
+        const cls = child.classList;
+        const kind = cls.contains('fv-thumb') ? 'fv-thumb' : cls.contains('fv-name') ? 'fv-name' : cls.contains('fv-meta') ? 'fv-meta' : '';
+        if (!kind) continue;
         const rect = child.getBoundingClientRect();
-        if (rect.height) contentBottom = Math.max(contentBottom, rect.bottom + (parseFloat(getComputedStyle(child).marginBottom) || 0) * scale);
+        if (rect.height) {
+          if (marginByClass[kind] === null) {
+            marginByClass[kind] = parseFloat(getComputedStyle(child).marginBottom) || 0;
+          }
+          contentBottom = Math.max(contentBottom, rect.bottom + marginByClass[kind] * scale);
+        }
       }
-      const inset = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0);
-      heights.set(card, (contentBottom - bounds.top) / (scale || 1) + inset);
+      heights.set(card, (contentBottom - bounds.top) / (scale || 1) + (sharedInset || 0));
     }
     dirtyCards.clear();
     let maxHeight = 0;
@@ -1838,7 +1863,7 @@ function _folderObserveGridRows(container) {
   });
   observer.observe(container);
   cards.forEach(card => {
-    for (const child of card.children) if (child.matches(contentSelector)) observer.observe(child);
+    for (const child of card.children) if (isContentChild(child)) observer.observe(child);
   });
   container._folderGridRowsCleanup = () => {
     observer.disconnect();

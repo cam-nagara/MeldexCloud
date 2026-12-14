@@ -441,9 +441,13 @@ function _dbSortedEntityNames(data, dbPath, ctx, options = {}) {
     ));
   }
   if (sortCfg.key === '_created') {
-    const time = name => Date.parse(entitiesMap[name]?._created || '');
+    const times = new Map();
+    for (let i = 0; i < entityNames.length; i++) {
+      const name = entityNames[i];
+      times.set(name, Date.parse(entitiesMap[name]?._created || ''));
+    }
     entityNames.sort((a, b) => {
-      const left = time(a), right = time(b);
+      const left = times.get(a), right = times.get(b);
       if (!Number.isFinite(left)) return Number.isFinite(right) ? 1 : 0;
       if (!Number.isFinite(right)) return -1;
       return sortCfg.dir === 'desc' ? right - left : left - right;
@@ -454,9 +458,15 @@ function _dbSortedEntityNames(data, dbPath, ctx, options = {}) {
       : (typeof _getEntityOrderSnapshot === 'function'
           ? _getEntityOrderSnapshot(ctx, dbPath, entitiesMap)
           : [...entityNames]);
+    const orderIndexes = new Map();
+    for (let i = 0; i < order.length; i++) {
+      const name = order[i];
+      if (!orderIndexes.has(name)) orderIndexes.set(name, i);
+    }
     const sourceIndexes = new Map(entityNames.map((name, index) => [name, index]));
     entityNames.sort((a, b) => {
-      const ia = order.indexOf(a), ib = order.indexOf(b);
+      const ia = orderIndexes.has(a) ? orderIndexes.get(a) : -1;
+      const ib = orderIndexes.has(b) ? orderIndexes.get(b) : -1;
       if (ia < 0 && ib < 0) return sourceIndexes.get(a) - sourceIndexes.get(b);
       if (ia < 0) return 1; if (ib < 0) return -1;
       return ia - ib;
@@ -469,6 +479,13 @@ function _dbSortedEntityNames(data, dbPath, ctx, options = {}) {
     const sortPtc = propTypes?.[sortCfg.key] || {};
     const sortType = sortPtc.type || 'text';
     const optionOrder = new Map((sortType === 'common-tags' ? sortPtc.tagOrder || [] : Array.isArray(sortPtc.options) ? sortPtc.options : []).map((value, index) => [String(value), index]));
+    const isRankedOptionSort = ['select', 'multi-select', 'status', 'tag', 'common-tags'].includes(sortType) && optionOrder.size > 0;
+    const isNumericSort = sortType === 'number' || sortType === 'formula';
+    const isDateSort = sortType === 'date';
+    const metadataSource = typeof _dbPropertyMetadataSource === 'function'
+      ? _dbPropertyMetadataSource(sortPtc)
+      : (['created', 'modified', 'modified_by'].includes(sortPtc?.source) ? sortPtc.source : '');
+    const useTextForProp = Boolean(metadataSource || sortPtc.type === 'formula');
     const adoptedStr = (v) => {
       if (!Array.isArray(v)) return v == null ? '' : String(v);
       const picked = v.find(x => x && (x.status === '採用' || x.status === '掲載済み'))
@@ -477,10 +494,7 @@ function _dbSortedEntityNames(data, dbPath, ctx, options = {}) {
       return picked && picked.value != null ? String(picked.value) : '';
     };
     const sortValue = (entityName) => {
-      const metadataSource = typeof _dbPropertyMetadataSource === 'function'
-        ? _dbPropertyMetadataSource(sortPtc)
-        : (['created', 'modified', 'modified_by'].includes(sortPtc?.source) ? sortPtc.source : '');
-      if (metadataSource || sortPtc.type === 'formula') {
+      if (useTextForProp) {
         return _dbTextForProp(entityName, sortCfg.key, data, propTypes, advFilters, dbPath, filterMode);
       }
       const entityData = entitiesMap[entityName] || {};
@@ -491,27 +505,48 @@ function _dbSortedEntityNames(data, dbPath, ctx, options = {}) {
     };
     const toNum = (s) => { const n = parseFloat(s); return isNaN(n) ? null : n; };
     const toDate = (s) => { const t = Date.parse(s); return isNaN(t) ? null : t; };
+    const computeRank = (value) => {
+      let minRank = Infinity;
+      const parts = String(value).split(',');
+      for (let i = 0; i < parts.length; i++) {
+        const r = optionOrder.get(parts[i].trim());
+        if (r !== undefined && r < minRank) minRank = r;
+      }
+      return minRank;
+    };
+    const sortCache = new Map();
+    for (let i = 0; i < entityNames.length; i++) {
+      const name = entityNames[i];
+      const s = sortValue(name);
+      sortCache.set(name, {
+        s,
+        r: (s && isRankedOptionSort) ? computeRank(s) : Infinity,
+        n: (s && isNumericSort) ? toNum(s) : null,
+        d: (s && isDateSort) ? toDate(s) : null,
+      });
+    }
     entityNames.sort((a, b) => {
-      const sa = sortValue(a);
-      const sb = sortValue(b);
+      const ca = sortCache.get(a);
+      const cb = sortCache.get(b);
+      const sa = ca.s;
+      const sb = cb.s;
       if (!sa && !sb) return 0;
       if (!sa) return 1;
       if (!sb) return -1;
       let cmp;
-      if (['select', 'multi-select', 'status', 'tag', 'common-tags'].includes(sortType) && optionOrder.size) {
-        const rank = value => Math.min(...String(value).split(',').map(v => optionOrder.get(v.trim()) ?? Infinity));
-        const ia = rank(sa), ib = rank(sb);
+      if (isRankedOptionSort) {
+        const ia = ca.r, ib = cb.r;
         if (!Number.isFinite(ia) && Number.isFinite(ib)) return 1;
         if (Number.isFinite(ia) && !Number.isFinite(ib)) return -1;
         cmp = ia === ib ? _dbNaturalTextCompare(sa, sb) : ia - ib;
-      } else if (sortType === 'number' || sortType === 'formula') {
-        const na = toNum(sa), nb = toNum(sb);
+      } else if (isNumericSort) {
+        const na = ca.n, nb = cb.n;
         if (na != null && nb != null) cmp = na - nb;
         else if (na != null) cmp = -1;
         else if (nb != null) cmp = 1;
         else cmp = _dbNaturalTextCompare(sa, sb);
-      } else if (sortType === 'date') {
-        const da = toDate(sa), db = toDate(sb);
+      } else if (isDateSort) {
+        const da = ca.d, db = cb.d;
         if (da != null && db != null) cmp = da - db;
         else if (da != null) cmp = -1;
         else if (db != null) cmp = 1;

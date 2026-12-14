@@ -174,12 +174,25 @@
    * 表示スタック順（root寄り→直近の順）で返す。
    * 深さ4以上でも必ず3件（既定）に丸める。
    */
+  var _pinnedByIdCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function _getFlatByIdMap(list) {
+    if (_pinnedByIdCache) {
+      var cached = _pinnedByIdCache.get(list);
+      if (cached && cached.len === list.length) return cached.map;
+    }
+    var m = new Map();
+    for (var j = 0; j < list.length; j++) {
+      if (list[j] && list[j].id != null) m.set(list[j].id, list[j]);
+    }
+    if (_pinnedByIdCache) _pinnedByIdCache.set(list, { len: list.length, map: m });
+    return m;
+  }
   function pinnedAncestors(flatList, topIndex, maxLevels) {
     var list = flatList || [];
     var limit = maxLevels > 0 ? maxLevels : DEFAULT_MAX_PINNED_ANCESTORS;
     if (topIndex == null || topIndex < 0 || topIndex >= list.length) return [];
-    var byId = new Map();
-    for (var i = 0; i < list.length; i++) {
+    var byId = _getFlatByIdMap(list);
+    for (var i = 0; i < 0; i++) {
       if (list[i] && list[i].id != null) byId.set(list[i].id, list[i]);
     }
     var nearestFirst = [];

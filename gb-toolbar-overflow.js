@@ -335,6 +335,45 @@
     else requestAnimationFrame(afterPaint);
   }
 
+  const TOOLBAR_ATTR_FILTER = ['hidden', 'style', 'class', 'disabled', 'aria-pressed', 'aria-checked', 'width', 'height', 'size', 'data-cal-surface'];
+  // 文書全体のセル・カードの class/style 更新で毎フレーム発火させないため、属性監視は各 toolbar 自身に張り、
+  // document.body 側は新規 toolbar 追加（childList）と祖先の表示状態属性（hidden / data-cal-surface）だけに絞る。
+  const BODY_ANCESTOR_ATTR_FILTER = ['hidden', 'data-cal-surface'];
+
+  function attachToolbarAttrObserver(entry) {
+    if (!entry || entry.attrObserver || typeof MutationObserver === 'undefined') return;
+    const onToolbarMutations = records => {
+      let needsSchedule = false;
+      for (const record of records) {
+        if (record.target?.matches?.('.gb-toolbar-overflow-button')) continue;
+        if (record.target?.closest?.('.gb-toolbar-overflow-popup')) continue;
+        if (record.type === 'childList') {
+          record.addedNodes?.forEach(scan);
+          needsSchedule = true;
+          continue;
+        }
+        if (record.attributeName === 'class' && externalClass(record.oldValue) === externalClass(record.target.className)) {
+          continue;
+        }
+        if (record.type === 'attributes' && record.attributeName === 'disabled'
+            && entry.stableGeometry && typeof entry.geometrySignature === 'string'
+            && entry.ambientGeometrySignature === ambientGeometrySignature()) {
+          syncPopup(entry);
+        } else {
+          needsSchedule = true;
+        }
+      }
+      if (needsSchedule) scheduleMutation(entry.toolbar);
+    };
+    entry.attrObserver = new MutationObserver(window.GBMutationBus?.deferWhileDragging(onToolbarMutations) || onToolbarMutations);
+    entry.attrObserver.observe(entry.toolbar, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeOldValue: true,
+      attributeFilter: TOOLBAR_ATTR_FILTER,
+    });
+  }
   function setup(config, legacyOptions) {
     const opts = typeof config === 'string' || config instanceof Element ? { ...legacyOptions, toolbar: config } : config || {};
     const toolbar = typeof opts.toolbar === 'string' ? document.querySelector(opts.toolbar) : opts.toolbar;
@@ -345,6 +384,7 @@
       entry.priority = opts.priority || entry.priority;
       if (opts.stableGeometry !== undefined) entry.stableGeometry = opts.stableGeometry;
       entry.geometrySignature = null;
+      attachToolbarAttrObserver(entry);
       schedule(toolbar);
       return entry;
     }
@@ -373,6 +413,7 @@
     more.addEventListener('click', event => { event.stopPropagation(); open(entry); });
     entry.observer = new ResizeObserver(() => schedule(toolbar));
     entry.observer.observe(toolbar);
+    attachToolbarAttrObserver(entry);
     schedule(toolbar);
     return entry;
   }
@@ -392,30 +433,27 @@
     const onMutations = records => {
       const changed = new Set();
       for (const record of records) {
-        if (record.target.matches?.('.gb-toolbar-overflow-button')) continue;
-        if (record.type === 'childList') record.addedNodes.forEach(scan);
-        if (record.target.closest?.(hosts) && !record.target.closest('.gb-toolbar-overflow-popup')) {
-          // Ignore our own visibility classes to avoid a measurement loop.
-          if (record.attributeName !== 'class' || externalClass(record.oldValue) !== externalClass(record.target.className)) {
-            registry.forEach((entry, toolbar) => {
-              if (!toolbar.contains(record.target)) return;
-              // Disabled state is already absent from a stable layout's
-              // geometry signature. Sync the popup before any layout read.
-              if (record.type === 'attributes' && record.attributeName === 'disabled'
-                  && entry.stableGeometry && typeof entry.geometrySignature === 'string'
-                  && entry.ambientGeometrySignature === ambientGeometrySignature()) syncPopup(entry);
-              else changed.add(toolbar);
-            });
-          }
-        }
-        if (record.type === 'attributes' && record.attributeName !== 'class') {
-          registry.forEach((_, toolbar) => { if (record.target !== toolbar && record.target.contains?.(toolbar)) changed.add(toolbar); });
+        if (record.type === 'childList') {
+          record.addedNodes.forEach(node => {
+            if (node.nodeType === 1 && (node.matches?.(hosts) || (node.childElementCount > 0 && node.querySelector?.(hosts)))) {
+              scan(node);
+            }
+          });
+        } else if (record.type === 'attributes') {
+          registry.forEach((_, toolbar) => {
+            if (!toolbar.isConnected) return;
+            if (record.target !== toolbar && record.target.contains?.(toolbar)) changed.add(toolbar);
+          });
         }
       }
       changed.forEach(scheduleMutation);
     };
-    new MutationObserver(window.GBMutationBus?.deferWhileDragging(onMutations) || onMutations).observe(document.body, { subtree: true, childList: true, attributes: true, attributeOldValue: true,
-      attributeFilter: ['hidden', 'style', 'class', 'disabled', 'aria-pressed', 'aria-checked', 'width', 'height', 'size', 'data-cal-surface'] });
+    new MutationObserver(window.GBMutationBus?.deferWhileDragging(onMutations) || onMutations).observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: BODY_ANCESTOR_ATTR_FILTER,
+    });
     document.addEventListener('pointerdown', event => { if (active && !active.popup.contains(event.target) && !active.more.contains(event.target)) close(); });
     document.addEventListener('keydown', event => {
       if (!active) return;

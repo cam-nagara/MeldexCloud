@@ -64,21 +64,41 @@
     return /^#[0-9a-f]{6}$/i.test(color) ? color : '';
   }
 
-  function effectiveTagColor(tag, groupsById) {
-    // タグの実効色 = 所属グループから親へ遡った色を優先し、
-    // グループに色がなければタグ自身の色、最後にアクセント色を使う。
+  const _groupColorCache = new WeakMap();
+
+  function _resolveGroupInheritedColor(groupId, groupsById) {
+    if (!groupId || !groupsById) return '';
+    let memo = (typeof groupsById === 'object') ? _groupColorCache.get(groupsById) : null;
+    if (!memo && typeof groupsById === 'object') {
+      memo = new Map();
+      _groupColorCache.set(groupsById, memo);
+    }
+    const key = String(groupId);
+    if (memo && memo.has(key)) return memo.get(key);
     const visited = new Set();
-    const groupForId = groupId => (
-      groupsById instanceof Map ? groupsById.get(groupId) : groupsById?.[groupId]
+    const groupForId = id => (
+      groupsById instanceof Map ? groupsById.get(id) : groupsById?.[id]
     );
-    let groupId = tag?.group_id || null;
+    let resolved = '';
     while (groupId && groupForId(groupId) && !visited.has(groupId)) {
       visited.add(groupId);
       const group = groupForId(groupId);
-      const groupColor = tagColor(group.color);
-      if (groupColor) return groupColor;
+      const gc = tagColor(group.color);
+      if (gc) {
+        resolved = gc;
+        break;
+      }
       groupId = group.parent_id || null;
     }
+    if (memo) memo.set(key, resolved);
+    return resolved;
+  }
+
+  function effectiveTagColor(tag, groupsById) {
+    // タグの実効色 = 所属グループから親へ遡った色を優先し、
+    // グループに色がなければタグ自身の色、最後にアクセント色を使う。
+    const inherited = tag?.group_id ? _resolveGroupInheritedColor(tag.group_id, groupsById) : '';
+    if (inherited) return inherited;
     const own = tagColor(tag && tag.color);
     return own || 'var(--accent)';
   }

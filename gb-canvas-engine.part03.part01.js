@@ -100,36 +100,79 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
     svg.querySelectorAll('.bd-conn-path, .bd-conn-hit, .bd-conn-arrow, .bd-conn-selection, .bd-conn-selection-dot, .bd-conn-selection-handle, .bd-anchor-candidate, .bd-curve-handle, .bd-curve-handle-line, .bd-conn-label-path').forEach(p => p.remove());
     document.querySelectorAll('.bd-conn-label,.bd-line-comment-badge').forEach(l => l.remove());
   }
-  const autoDepthStyleMap = typeof bdBuildAutoDepthStyleMap === 'function'
+  const isMassiveBoard = typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive();
+  if (isMassiveBoard && typeof bdScheduleMassiveCanvasDraw === 'function') {
+    bdScheduleMassiveCanvasDraw();
+  }
+  const fastNodeMap = typeof bdEnsureFastBoardIndexes === 'function'
+    ? bdEnsureFastBoardIndexes().nodes
+    : new Map((bd.nodes || []).filter(n => n?.id).map(n => [n.id, n]));
+  const fastGroupMap = new Map((bd.groups || []).map(item => [(item.groupId || item.id), item]));
+  const autoDepthStyleMap = (!isMassiveBoard && typeof bdBuildAutoDepthStyleMap === 'function')
     ? bdBuildAutoDepthStyleMap(bd)
-    : new Map();
+    : (isMassiveBoard && (bd.nodes || []).some(n => n?._autoStyle) && typeof bdBuildAutoDepthStyleMap === 'function'
+        ? bdBuildAutoDepthStyleMap(bd)
+        : new Map());
   const groupEndpointNode = (endpoint) => {
     if (endpoint?.targetKind !== 'group') return null;
     const groupId = typeof endpoint.targetRef === 'string' ? endpoint.targetRef : endpoint.targetRef?.groupId;
-    const group = (bd.groups || []).find(item => (item.groupId || item.id) === groupId);
+    const group = fastGroupMap.get(groupId);
     if (!group) return null;
     return { id: groupId, x: Number(group.x) || 0, y: Number(group.y) || 0,
       w: Math.max(1, Number(group.w) || 160), h: Math.max(1, Number(group.h) || 80),
       shape: group.shape || 'rounded', _boardGroupEndpoint: true };
   };
+  let effectiveConnIds = partialConnIds;
+  if (isMassiveBoard) {
+    const selectedConns = bd.selectedConnIds instanceof Set ? bd.selectedConnIds : new Set();
+    const activeNodeConns = new Set();
+    if (bd.editing || (bd.selected instanceof Set && bd.selected.size > 0 && bd.selected.size <= 32)) {
+      const watchNodes = new Set(bd.selected instanceof Set ? bd.selected : []);
+      if (bd.editing) watchNodes.add(bd.editing);
+      const connNodeIdx = typeof bdEnsureConnectionNodeIndex === 'function' ? bdEnsureConnectionNodeIndex() : null;
+      if (connNodeIdx) {
+        watchNodes.forEach(nid => (connNodeIdx.get(nid) || []).forEach(cid => activeNodeConns.add(cid)));
+      }
+    }
+    const interactiveSvgIds = new Set([...selectedConns, ...activeNodeConns]);
+    if (!partialConnIds || partialConnIds.size > 160) {
+      effectiveConnIds = interactiveSvgIds;
+      if (effectiveConnIds.size === 0) {
+        if (typeof bdPerfEnd === 'function') bdPerfEnd('bdDrawConns', _bdDrawPerf, 'massive-canvas-only');
+        return;
+      }
+    }
+  }
   // 線やラベルを書き換える前に、対象端点の寸法と形状を一度だけ読む。
   // 以後の幾何計算へは、DOMを書き換えない測定値だけを渡す。
   const endpointIds = new Set();
   for (const connection of bd.connections) {
-    if (partialConnIds && !partialConnIds.has(connection.id)) continue;
+    if (effectiveConnIds && !effectiveConnIds.has(connection.id)) continue;
     if (connection.from) endpointIds.add(connection.from);
     if (connection.to) endpointIds.add(connection.to);
   }
   const endpointMeasurements = new Map();
   endpointIds.forEach(id => {
     const element = document.getElementById('bdn-' + id);
-    if (element) endpointMeasurements.set(id, {
-      offsetWidth:element.offsetWidth, offsetHeight:element.offsetHeight,
-      dataset:{shape:element.dataset?.shape || ''},
-    });
+    if (element) {
+      endpointMeasurements.set(id, {
+        offsetWidth: element.offsetWidth,
+        offsetHeight: element.offsetHeight,
+        dataset: { shape: element.dataset?.shape || '' },
+      });
+    } else if (isMassiveBoard) {
+      const node = fastNodeMap.get(id);
+      if (node) {
+        endpointMeasurements.set(id, {
+          offsetWidth: node._rw || node.w || 160,
+          offsetHeight: node._rh || node.h || 40,
+          dataset: { shape: node.shape || '' },
+        });
+      }
+    }
   });
   bd.connections.forEach(c => {
-    if (partialConnIds && !partialConnIds.has(c.id)) return;
+    if (effectiveConnIds && !effectiveConnIds.has(c.id)) return;
     // 選択 UI (端点ハンドル / 中央ハンドル) を hit append の後に持ち上げるための一時バッファ。
     // 選択されていないラインでは空配列のままになる。
     let _lineSelTopRefs = [];
@@ -143,8 +186,8 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
     const toGroup = groupEndpointNode(c.toEndpoint);
     const fe = c.from && !fromGroup ? endpointMeasurements.get(c.from) || null : null;
     const te = c.to && !toGroup ? endpointMeasurements.get(c.to) || null : null;
-    const fn = fromGroup || (c.from ? bd.nodes.find(n=>n.id===c.from) : null);
-    const tn = toGroup || (c.to ? bd.nodes.find(n=>n.id===c.to) : null);
+    const fn = fromGroup || (c.from ? (fastNodeMap.get(c.from) || null) : null);
+    const tn = toGroup || (c.to ? (fastNodeMap.get(c.to) || null) : null);
     const rawFromPoint = bdNormalizeConnectionPoint(c.fromPoint);
     const rawToPoint = bdNormalizeConnectionPoint(c.toPoint);
     if ((c.from && !fromGroup && (!fe || !fn)) || (c.to && !toGroup && (!te || !tn))) return;
@@ -827,8 +870,12 @@ function bdSelect(id, add) {
   _removeConnActionBtn();
   bdClearConnectionSelection();
   if (!add) bd.selected.clear();
-  if (id) bd.selected.add(id);
+  if (id) {
+    bd.selected.add(id);
+    if (typeof bdEnsureMassiveNodeMounted === 'function') bdEnsureMassiveNodeMounted(id);
+  }
   bd._activeNode = id || null;
+  if (typeof bdScheduleMassiveCanvasDraw === 'function') bdScheduleMassiveCanvasDraw();
   if (deferExtras) {
     const touched = previousSelected || new Set();
     if (id) touched.add(id);
@@ -897,7 +944,9 @@ function bdSelectConnection(connId) {
 // --- 編集 ---
 function bdEditNode(id) {
   if (bdDropboxReadOnly()) return;
-  const n = bd.nodes.find(v=>v.id===id); if (!n) return;
+  const n = typeof bdFastNodeById === 'function' ? bdFastNodeById(id) : bd.nodes.find(v=>v.id===id);
+  if (!n) return;
+  if (typeof bdEnsureMassiveNodeMounted === 'function') bdEnsureMassiveNodeMounted(id);
   bdSelect(id); bd.editing = id;
   const el = document.getElementById('bdn-'+id); if (!el) return;
   el.classList.add('bd-editing');
@@ -909,7 +958,12 @@ function bdEditNode(id) {
   txt.innerHTML = esc(n.text).replace(/\n/g,'<br>');
   txt.contentEditable = 'true';
   try { txt.focus({ preventScroll: true }); } catch (_) { txt.focus(); }
-  txt.oninput = () => {
+  let _draftReserveTimer = 0;
+  const flushDraftReservation = () => {
+    if (_draftReserveTimer) {
+      clearTimeout(_draftReserveTimer);
+      _draftReserveTimer = 0;
+    }
     if (bd.editing !== id || n._topicCanonicalOnly || !window.MeldexDraftRecovery?.reserveDraft) return;
     const snapshot = { ...bd, editing: null,
       nodes: bd.nodes.map(node => ({ ...node, text: node.id === id ? txt.innerText.trim() : node.text })),
@@ -921,12 +975,22 @@ function bdEditNode(id) {
     const result = window.MeldexDraftRecovery.reserveDraft(bd.path, content, bd.lastSavedEtag || '');
     if (!result?.ok && typeof showStatus === 'function') showStatus('端末内の下書き退避に失敗しました。編集を確定して保存してください', true);
   };
+  txt.oninput = () => {
+    if (bd.editing !== id || n._topicCanonicalOnly || !window.MeldexDraftRecovery?.reserveDraft) return;
+    if (typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive()) {
+      clearTimeout(_draftReserveTimer);
+      _draftReserveTimer = setTimeout(flushDraftReservation, 260);
+      return;
+    }
+    flushDraftReservation();
+  };
   // 課題8: キャンバス外 (オプションパネル・ツールバー等) をクリックして編集領域から
   // フォーカスが外れた場合も確定する。従来はキャンバス内の限られた経路 (クリック/
   // Escape/Enter/Tab) からしか bdFinishEdit() が呼ばれず、確定前に他操作の bdRender() が
   // 走ると入力内容が無警告で消えていた。{once:true} は bdFinishEdit() 内の
   // contentEditable='false' 代入が同期的に blur を誘発した場合の多重登録を避けるため。
   txt.addEventListener('blur', () => {
+    if (_draftReserveTimer) flushDraftReservation();
     if (bd.editing === id && typeof bdFinishEdit === 'function') bdFinishEdit();
   }, { once: true });
   const s = window.getSelection(), r = document.createRange();

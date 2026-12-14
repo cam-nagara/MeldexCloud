@@ -1,3 +1,21 @@
+      left: rowRect.left - scrollerRect.left + scroller.scrollLeft,
+      top: rowRect.top - scrollerRect.top + scroller.scrollTop,
+      right: rowRect.left - scrollerRect.left + scroller.scrollLeft + rowRect.width,
+      bottom: rowRect.top - scrollerRect.top + scroller.scrollTop + rowRect.height,
+    };
+  }
+
+  function _outlinerRectsOverlap(a, b) {
+    return !(b.right < a.left || b.left > a.right || b.bottom < a.top || b.top > a.bottom);
+  }
+
+  const updateSelection = (lassoRect) => {
+    const base = new Set(baseSelection.filter(node => node?.isConnected));
+    const hitNodes = [];
+    treeSelection.clear();
+    base.forEach(node => treeSelection.add(node));
+    _getVisibleTreeNodes(selectionScope).forEach(nodeEl => {
+      const row = nodeEl.querySelector('.tree-node-row');
       if (!row) return;
       if (!_outlinerRectsOverlap(lassoRect, _outlinerLassoRowRect(row))) return;
       hitNodes.push(nodeEl);

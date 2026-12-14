@@ -1,3 +1,21 @@
+function _outlinerDeleteNeedsChunks(targets, options) {
+  return !options?.confirmation && targets.length > OUTLINER_DELETE_BATCH_CHUNK
+    && typeof MeldexDeleteImpactWarning !== 'undefined' && !window.MeldexRuntimeAdapter?.isDropboxMode?.();
+}
+
+async function _deleteOutlinerTargetsInChunks(targets, options = {}) {
+  const progress = window.MeldexImportProgress;
+  const token = progress?.beginOperation?.('ファイルを削除中', targets.length, { delayMs: 0, kind: 'file-delete' });
+  const results = [];
+  let stopped = null;
+  try {
+    for (let start = 0; start < targets.length; start += OUTLINER_DELETE_BATCH_CHUNK) {
+      const chunk = targets.slice(start, start + OUTLINER_DELETE_BATCH_CHUNK);
+      if (stopped) {
+        chunk.forEach(item => { try { options.onFailure?.(item, stopped); } catch {} results.push({ status: 'rejected', reason: stopped }); });
+        continue;
+      }
+      // 参照の確認は塊ごとに取る（確認の控えは、その塊の項目にだけ有効）
       const confirmation = await MeldexDeleteImpactWarning.authorizeReversibleDelete(chunk.map(item => ({
         path: item.path, kind: item.type === 'folder' || item.kind === 'folder' ? 'folder' : 'file',
         ...(item.assetId ? { assetId: item.assetId } : {}),
@@ -880,21 +898,3 @@ async function _outlinerDuplicateItems(items, options = {}) {
       if (createdPath) {
         result.created.push(createdPath);
         createdItems.push({ path: createdPath, type: target.type || '', kind: target.type === 'folder' ? 'folder' : 'file',
-          name: res?.new_name || createdPath.split('/').pop() || createdPath });
-        const parent = _outlinerParentPath(createdPath);
-        if (!reflectedByParent.has(parent)) reflectedByParent.set(parent, []);
-        reflectedByParent.get(parent).push(createdItems[createdItems.length - 1]);
-      }
-    }
-    // 同じ保存先への確定済み2件は1回の描画で反映する。失敗した項目は含めない。
-    for (const [parent, rows] of reflectedByParent) {
-      try {
-        if (typeof _folderApplySavedDropResults !== 'function') continue;
-        const reflected = _folderApplySavedDropResults(parent, rows.map(item => ({ item })), []);
-        if (reflected && typeof _folderPath !== 'undefined' && typeof _folderDropPathsEqual === 'function' && _folderDropPathsEqual(_folderPath, parent)) {
-          (result.panelReflectedPaths ||= []).push(...rows.map(item => item.path));
-        }
-      } catch (error) { console.warn('[duplicate] 保存済みの表示反映に失敗', error); }
-    }
-  }
-  const register = () => {

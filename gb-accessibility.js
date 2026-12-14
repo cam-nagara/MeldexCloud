@@ -72,12 +72,27 @@
     return window.MeldexEscape.cssIdent(text);
   }
 
-  function _labelFromElement(el) {
+  const CONTROL_LABEL_SELECTOR = 'input, select, textarea, button, [role="button"], [tabindex]';
+
+  function _buildForLabelSet() {
+    const set = new Set();
+    document.querySelectorAll?.('label[for]').forEach(lbl => {
+      const targetId = lbl.getAttribute('for');
+      if (targetId && lbl.textContent?.trim()) set.add(targetId);
+    });
+    return set;
+  }
+
+  function _labelFromElement(el, forLabels) {
     const byAria = el.getAttribute('aria-label') || el.getAttribute('aria-labelledby');
     if (byAria) return '';
     if (el.id) {
-      const label = document.querySelector(`label[for="${_cssEscape(el.id)}"]`);
-      if (label && label.textContent.trim()) return '';
+      if (forLabels) {
+        if (forLabels.has(el.id)) return '';
+      } else {
+        const label = document.querySelector(`label[for="${_cssEscape(el.id)}"]`);
+        if (label && label.textContent.trim()) return '';
+      }
     }
     const title = el.getAttribute('title') || el.getAttribute('data-gb-native-title');
     if (title && title.trim()) return title.trim();
@@ -90,17 +105,29 @@
     return '';
   }
 
-  function ensureControlLabels(root) {
+  function ensureControlLabels(root, sharedForLabels) {
     const scope = root || document;
-    const selector = 'input, select, textarea, button, [role="button"], [tabindex]';
+    if (scope.nodeType === 1 && scope.namespaceURI === 'http://www.w3.org/2000/svg') return;
+    const isSelfMatch = scope.nodeType === 1 && !!scope.matches?.(CONTROL_LABEL_SELECTOR);
+    if (scope.nodeType === 1 && !isSelfMatch && scope.childElementCount === 0) return;
     const controls = [];
-    if (scope.nodeType === 1 && scope.matches?.(selector)) controls.push(scope);
-    scope.querySelectorAll?.(selector).forEach(el => controls.push(el));
-    controls.forEach(el => {
-      if (el.disabled || el.hidden || el.getAttribute('aria-hidden') === 'true') return;
-      const label = _labelFromElement(el);
-      if (label) el.setAttribute('aria-label', label);
-    });
+    if (isSelfMatch) controls.push(scope);
+    if (scope.nodeType !== 1 || scope.childElementCount > 0) {
+      scope.querySelectorAll?.(CONTROL_LABEL_SELECTOR).forEach(el => controls.push(el));
+    }
+    if (!controls.length) return;
+    let forLabels = sharedForLabels || null;
+    for (let i = 0; i < controls.length; i += 1) {
+      const el = controls[i];
+      if (el.disabled || el.hidden || el.getAttribute('aria-hidden') === 'true') continue;
+      if (!forLabels && el.id && !(el.getAttribute('aria-label') || el.getAttribute('aria-labelledby'))) {
+        forLabels = _buildForLabelSet();
+      }
+      const label = _labelFromElement(el, forLabels);
+      if (label && el.getAttribute('aria-label') !== label) {
+        el.setAttribute('aria-label', label);
+      }
+    }
   }
 
   function _eventElementTarget(event) {
@@ -168,19 +195,24 @@
   function _disableSpellcheckOn(el) {
     if (!el || el.nodeType !== 1) return;
     if (!el.matches?.(SPELLCHECK_SELECTOR)) return;
-    el.setAttribute('spellcheck', 'false');
-    if ('spellcheck' in el) {
+    if (el.getAttribute('spellcheck') !== 'false') {
+      el.setAttribute('spellcheck', 'false');
+    }
+    if ('spellcheck' in el && el.spellcheck !== false) {
       try { el.spellcheck = false; } catch {}
     }
   }
 
   function disableSpellcheck(root) {
     const scope = root || document;
+    if (scope.nodeType === 1 && scope.namespaceURI === 'http://www.w3.org/2000/svg') return;
     // 同じ値でも書くと文書全体の変化の監視が反応する（要素が追加されるたびに呼ばれる）ため、違う時だけ書く
     if (ROOT.getAttribute('spellcheck') !== 'false') ROOT.setAttribute('spellcheck', 'false');
     if (document.body && document.body.getAttribute('spellcheck') !== 'false') document.body.setAttribute('spellcheck', 'false');
     _disableSpellcheckOn(scope);
-    scope.querySelectorAll?.(SPELLCHECK_SELECTOR).forEach(_disableSpellcheckOn);
+    if (scope.nodeType !== 1 || scope.childElementCount > 0) {
+      scope.querySelectorAll?.(SPELLCHECK_SELECTOR).forEach(_disableSpellcheckOn);
+    }
   }
 
   function _browserSupport() {
@@ -231,13 +263,18 @@
 
   function installMutationObserver() {
     const observer = new MutationObserver(records => {
+      let sharedForLabels = null;
       for (const record of records) {
-        record.addedNodes?.forEach(node => {
-          if (node.nodeType === 1) {
-            disableSpellcheck(node);
-            ensureControlLabels(node);
-          }
-        });
+        const added = record.addedNodes;
+        if (!added || !added.length) continue;
+        for (let i = 0; i < added.length; i += 1) {
+          const node = added[i];
+          if (node.nodeType !== 1 || node.namespaceURI === 'http://www.w3.org/2000/svg') continue;
+          if (node.dataset?.bdRole === 'massive-lod-canvas') continue;
+          disableSpellcheck(node);
+          if (!sharedForLabels && added.length > 8) sharedForLabels = _buildForLabelSet();
+          ensureControlLabels(node, sharedForLabels);
+        }
       }
     });
     observer.observe(document.documentElement, { childList: true, subtree: true });

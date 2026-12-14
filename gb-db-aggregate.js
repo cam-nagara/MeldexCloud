@@ -54,7 +54,7 @@ function getAggregationTypesForProperty(propType) {
 function inferPropertyType(propName, entitiesMap, entityNames, filterMode) {
   let numCount = 0, dateCount = 0, boolCount = 0, total = 0;
   const sampleSize = Math.min(entityNames.length, 200);
-  for (let i = 0; i < entityNames.length && total < sampleSize; i++) {
+  for (let i = 0; i < Math.min(entityNames.length, 600) && total < sampleSize; i++) {
     const entity = entitiesMap[entityNames[i]];
     if (!entity) continue;
     const vals = filterValues(entity[propName] || [], undefined, filterMode);

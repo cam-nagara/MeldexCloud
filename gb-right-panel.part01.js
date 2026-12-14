@@ -20,6 +20,11 @@ function toggleRightPanel() {
     handle.classList.add('visible');
     const savedW = localStorage.getItem('right-panel-width');
     if (savedW) panel.style.width = savedW + 'px';
+    if (_pendingRpTargetHeaderSync) {
+      _pendingRpTargetHeaderSync = false;
+      _syncLegacyRightPanelTargetHeaders();
+    }
+    window.MeldexTagManagement?.flushDeferredTargetSync?.();
   }
 }
 
@@ -107,7 +112,21 @@ function _resolveRpAnnotationCurrentTarget() {
   return '';
 }
 
+let _pendingRpTargetHeaderSync = false;
+
+function _isRightPanelOpenOrDetached() {
+  const rightPanel = document.getElementById('right-panel');
+  // 単体テスト等で #right-panel が無い環境では即時同期し、実画面で閉じている間だけ保留する。
+  if (!rightPanel) return true;
+  return rightPanel.classList.contains('open');
+}
+
 function _syncLegacyRightPanelTargetHeaders() {
+  if (!_isRightPanelOpenOrDetached()) {
+    _pendingRpTargetHeaderSync = true;
+    return;
+  }
+  _pendingRpTargetHeaderSync = false;
   const targetContext = window.GBOptionTargetContext?.get?.();
   const editor = window.GBEditorHost?.get();
   const headerCaption = window.GBEditorHost ? (editor?.surface === 'subpanel' ? '対象 サブ' : '対象 メイン') : '対象';
@@ -159,10 +178,15 @@ function openRightPanelTab(tabName, source) {
     handle.classList.add('visible');
     const savedW = localStorage.getItem('right-panel-width');
     if (savedW) panel.style.width = savedW + 'px';
+    if (_pendingRpTargetHeaderSync) {
+      _pendingRpTargetHeaderSync = false;
+      _syncLegacyRightPanelTargetHeaders();
+    }
   }
   // source は既にこの呼び出しで判定済みなので、内部呼び出しにもそのまま引き継ぐ
   // （引き継がないと switchRightTab 側がフォーカス位置で独自に再判定してしまう）。
   switchRightTab(tabName, source);
+  if (tabName === 'tags') window.MeldexTagManagement?.flushDeferredTargetSync?.();
   _updateRabActiveState(tabName);
 }
 
