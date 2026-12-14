@@ -38891,23 +38891,57 @@ function _bdHistoryScope(path) {
   if (typeof bd !== 'undefined' && bd._historyScope && (path == null || path === bd.path)) return bd._historyScope;
   return 'board:' + String(p || '').replace(/\\/g, '/');
 }
-function _bdSnapshot() {
-  return JSON.stringify({
-    nodes: bd.nodes,
-    connections: bd.connections,
-    groups: bd.groups,
-    topicViewDocument: bd.topicViewDocument,
+function _bdFastCloneDeepValue(val) {
+  if (val === null || typeof val !== 'object') return val;
+  if (Array.isArray(val)) {
+    const len = val.length;
+    const out = new Array(len);
+    for (let i = 0; i < len; i += 1) out[i] = _bdFastCloneDeepValue(val[i]);
+    return out;
+  }
+  const out = {};
+  for (const key in val) {
+    if (Object.prototype.hasOwnProperty.call(val, key)) {
+      out[key] = _bdFastCloneDeepValue(val[key]);
+    }
+  }
+  return out;
+}
+
+function _bdFastCloneRecord(rec) {
+  if (!rec || typeof rec !== 'object') return rec;
+  const copy = { ...rec };
+  for (const key in copy) {
+    const v = copy[key];
+    if (v !== null && typeof v === 'object') {
+      copy[key] = _bdFastCloneDeepValue(v);
+    }
+  }
+  return copy;
+}
+
+function _bdBuildSnapshotObject(cloneRecords) {
+  const mapList = list => {
+    if (!Array.isArray(list)) return [];
+    return cloneRecords ? list.map(_bdFastCloneRecord) : list;
+  };
+  const maybeClone = val => (cloneRecords ? _bdFastCloneDeepValue(val) : val);
+  return {
+    nodes: mapList(bd.nodes),
+    connections: mapList(bd.connections),
+    groups: mapList(bd.groups),
+    topicViewDocument: maybeClone(bd.topicViewDocument),
     activeBoardViewId: bd.activeBoardViewId,
     camera: { panX: bd.panX, panY: bd.panY, zoom: bd.zoom, rotation: bd.rotation },
-    hiddenTopicRefs: bd.hiddenTopicRefs,
-    topicStyleOverrides: bd.topicStyleOverrides,
+    hiddenTopicRefs: maybeClone(bd.hiddenTopicRefs),
+    topicStyleOverrides: maybeClone(bd.topicStyleOverrides),
     // 課題10-2 (2026-08-14): undo/redo のたびに選択が全解除されていたため、選択集合も
     // スナップショットへ含めて復元時に再選択する (_bdApplySnapshot 側で現存IDへ絞る)。
     selectedNodeIds: [...((bd.selected instanceof Set) ? bd.selected : [])],
-    selectedConnIds: typeof bdGetSelectedConnectionIds === 'function' ? bdGetSelectedConnectionIds() : [],
-    cardStyles: bd.cardStyles,
-    lineStyles: bd.lineStyles,
-    depthStyles: bd.depthStyles,
+    selectedConnIds: typeof bdGetSelectedConnectionIds === 'function' ? [...bdGetSelectedConnectionIds()] : [],
+    cardStyles: mapList(bd.cardStyles),
+    lineStyles: mapList(bd.lineStyles),
+    depthStyles: mapList(bd.depthStyles),
     activeDepthStylePreset: bd.activeDepthStylePreset || '',
     activeCardStyle: bd.activeCardStyle,
     newCardStyleRef: bd.newCardStyleRef || '',
@@ -38915,19 +38949,66 @@ function _bdSnapshot() {
     stylePresetSeedVersion: bd._stylePresetSeedVersion || 0,
     themeId: bd.themeId || '',
     displayLayers: bd.displayLayers ? { ...bd.displayLayers } : null,
-    statuses: bd.statuses,
-    displayFilters: bd.displayFilters,
-    globalStyleDefaults: typeof bdCaptureGlobalStyleDefaults === 'function' ? bdCaptureGlobalStyleDefaults() : null,
+    statuses: mapList(bd.statuses),
+    displayFilters: maybeClone(bd.displayFilters),
+    globalStyleDefaults: maybeClone(typeof bdCaptureGlobalStyleDefaults === 'function' ? bdCaptureGlobalStyleDefaults() : null),
     _numbering: bd._numbering || false,
     _bgColor: bd._bgColor || '',
-    _fileStyle: bd._fileStyle || null,
-    llmSemantics: bd.llmSemantics || (typeof bdDefaultLlmSemantics === 'function' ? bdDefaultLlmSemantics() : null),
+    _fileStyle: maybeClone(bd._fileStyle || null),
+    llmSemantics: maybeClone(bd.llmSemantics || (typeof bdDefaultLlmSemantics === 'function' ? bdDefaultLlmSemantics() : null)),
     _showShadow: !!bd._showShadow,
     _textRotateOnLine: !!bd._textRotateOnLine,
     gapSiblings: bd.gapSiblings ?? null,
     gapLevels: bd.gapLevels ?? null,
     autoAlign: bd.autoAlign !== false,
-  });
+  };
+}
+
+function _bdCloneSnapshotObjectForApply(snap) {
+  if (!snap || typeof snap !== 'object') return snap;
+  return {
+    ...snap,
+    nodes: Array.isArray(snap.nodes) ? snap.nodes.map(_bdFastCloneRecord) : [],
+    connections: Array.isArray(snap.connections) ? snap.connections.map(_bdFastCloneRecord) : [],
+    groups: Array.isArray(snap.groups) ? snap.groups.map(_bdFastCloneRecord) : [],
+    topicViewDocument: _bdFastCloneDeepValue(snap.topicViewDocument),
+    camera: snap.camera ? { ...snap.camera } : undefined,
+    hiddenTopicRefs: _bdFastCloneDeepValue(snap.hiddenTopicRefs),
+    topicStyleOverrides: _bdFastCloneDeepValue(snap.topicStyleOverrides),
+    selectedNodeIds: Array.isArray(snap.selectedNodeIds) ? [...snap.selectedNodeIds] : [],
+    selectedConnIds: Array.isArray(snap.selectedConnIds) ? [...snap.selectedConnIds] : [],
+    cardStyles: Array.isArray(snap.cardStyles) ? snap.cardStyles.map(_bdFastCloneRecord) : snap.cardStyles,
+    lineStyles: Array.isArray(snap.lineStyles) ? snap.lineStyles.map(_bdFastCloneRecord) : snap.lineStyles,
+    depthStyles: Array.isArray(snap.depthStyles) ? snap.depthStyles.map(_bdFastCloneRecord) : snap.depthStyles,
+    displayLayers: snap.displayLayers ? { ...snap.displayLayers } : snap.displayLayers,
+    statuses: Array.isArray(snap.statuses) ? snap.statuses.map(_bdFastCloneRecord) : snap.statuses,
+    displayFilters: _bdFastCloneDeepValue(snap.displayFilters),
+    globalStyleDefaults: _bdFastCloneDeepValue(snap.globalStyleDefaults),
+    _fileStyle: _bdFastCloneDeepValue(snap._fileStyle),
+    llmSemantics: _bdFastCloneDeepValue(snap.llmSemantics),
+  };
+}
+
+function _bdSnapshot() {
+  return JSON.stringify(_bdBuildSnapshotObject(false));
+}
+const _bdDefaultSnapshotRef = _bdSnapshot;
+
+function _bdCaptureHistorySnapshot() {
+  if (typeof _bdSnapshot === 'function' && _bdSnapshot !== _bdDefaultSnapshotRef) {
+    return _bdSnapshot();
+  }
+  const totalEntities = (Array.isArray(bd?.nodes) ? bd.nodes.length : 0)
+    + (Array.isArray(bd?.connections) ? bd.connections.length : 0);
+  if (totalEntities >= 200) {
+    return _bdBuildSnapshotObject(true);
+  }
+  return _bdSnapshot();
+}
+
+function _bdMaterializeHistorySnapshot(snap) {
+  if (typeof snap === 'string') return JSON.parse(snap);
+  return _bdCloneSnapshotObjectForApply(snap);
 }
 // このボードの自動リンクの状態（boardUi.autoLinks）を表示へ登録する。トピックの描画はこの値を見る。
 function bdSyncDisplayLayers(path) {
@@ -38965,15 +39046,15 @@ function bdPushUndo(label) {
   const _bdUndoPerf = typeof bdPerfStart === 'function' ? bdPerfStart('bdPushUndo') : 0;
   if (typeof bdClearUndoCoalesce === 'function') bdClearUndoCoalesce();
   if (_bdHasCommonHistory()) {
-    const snap = _bdSnapshot();
+    const snap = _bdCaptureHistorySnapshot();
     historyPush(label || 'ボード編集', () => {
-      _bdApplySnapshot(JSON.parse(snap));
+      _bdApplySnapshot(_bdMaterializeHistorySnapshot(snap));
       if (typeof bdRunFullRender === 'function') bdRunFullRender('history-undo-common');
       else if (typeof bdRender === 'function') bdRender();
       if (typeof bdDirty === 'function') bdDirty();
     }, null, _bdHistoryScope());
   } else {
-    _bdUndoStack.push(_bdSnapshot()); if(_bdUndoStack.length>_BD_UNDO_MAX) _bdUndoStack.shift(); _bdRedoStack.length=0;
+    _bdUndoStack.push(_bdCaptureHistorySnapshot()); if(_bdUndoStack.length>_BD_UNDO_MAX) _bdUndoStack.shift(); _bdRedoStack.length=0;
   }
   if (typeof bdPerfEnd === 'function') bdPerfEnd('bdPushUndo', _bdUndoPerf);
   if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
@@ -38986,7 +39067,8 @@ function bdClearUndoStacks(path) {
   _bdUndoStack.length = 0; _bdRedoStack.length = 0;
   if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
 }
-function _bdApplySnapshot(s) {
+function _bdApplySnapshot(rawSnap) {
+  const s = (typeof rawSnap === 'string') ? JSON.parse(rawSnap) : rawSnap;
   // 課題8: undo/redo は bd.nodes を丸ごと差し替えるため、編集中のカードがあると
   // contentEditable 側にしか無い未確定のキー入力が確定される機会もないまま消える。
   // スナップショット適用前に確定しておく（gb-board-find.js の
@@ -38994,6 +39076,7 @@ function _bdApplySnapshot(s) {
   if (bd.editing && typeof bdFinishEdit === 'function') bdFinishEdit();
   const previousNodes = bd.nodes;
   bd.nodes = s.nodes; bd.connections = s.connections; bd.groups = s.groups || [];
+  if (typeof bdInvalidateFastBoardIndexes === 'function') bdInvalidateFastBoardIndexes();
   if (typeof bdRestoreSnapshotNodeTextWrites === 'function') {
     bdRestoreSnapshotNodeTextWrites(previousNodes, bd.nodes);
   }
@@ -39090,8 +39173,8 @@ function bdUndo() {
   if (typeof _bdUndoStack[_bdUndoStack.length - 1]?.undo === 'function') {
     return _bdReplayLocalTitleCommand(_bdUndoStack, _bdRedoStack, 'undo');
   }
-  _bdRedoStack.push(_bdSnapshot());
-  _bdApplySnapshot(JSON.parse(_bdUndoStack.pop()));
+  _bdRedoStack.push(_bdCaptureHistorySnapshot());
+  _bdApplySnapshot(_bdMaterializeHistorySnapshot(_bdUndoStack.pop()));
   if (typeof bdRunFullRender === 'function') bdRunFullRender('history-undo-local');
   else bdRender();
   bdDirty();
@@ -39104,8 +39187,8 @@ function bdRedo() {
   if (typeof _bdRedoStack[_bdRedoStack.length - 1]?.redo === 'function') {
     return _bdReplayLocalTitleCommand(_bdRedoStack, _bdUndoStack, 'redo');
   }
-  _bdUndoStack.push(_bdSnapshot());
-  _bdApplySnapshot(JSON.parse(_bdRedoStack.pop()));
+  _bdUndoStack.push(_bdCaptureHistorySnapshot());
+  _bdApplySnapshot(_bdMaterializeHistorySnapshot(_bdRedoStack.pop()));
   if (typeof bdRunFullRender === 'function') bdRunFullRender('history-redo-local');
   else bdRender();
   bdDirty();
@@ -73989,10 +74072,23 @@ function _sn2StopSep() {
       'aria-label',
       `タグをさらに表示。現在${budget.rendered.toLocaleString('ja-JP')}件、全${budget.total.toLocaleString('ja-JP')}件`,
     );
-    button.addEventListener('click', () => {
+    let triggered = false;
+    const triggerMore = () => {
+      if (triggered) return;
+      triggered = true;
       increaseRenderLimit(budget.scopeKey);
       if (typeof onLoadMore === 'function') onLoadMore();
-    });
+    };
+    button.addEventListener('click', triggerMore);
+    if (typeof IntersectionObserver === 'function') {
+      const io = new IntersectionObserver(entries => {
+        if (entries.some(entry => entry.isIntersecting)) {
+          io.disconnect();
+          triggerMore();
+        }
+      }, { rootMargin: '240px 0px' });
+      io.observe(button);
+    }
     return button;
   }
 
@@ -117093,18 +117189,69 @@ async function resetLayoutToDefault() {
 (function () {
   'use strict';
 
+  const _tagSearchCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+  function _tagSearchMeta(tag) {
+    if (!tag || typeof tag !== 'object') {
+      return { searchText: '', presetSet: new Set() };
+    }
+    const name = String(tag.name || '');
+    const aliases = Array.isArray(tag.aliases) ? tag.aliases : [];
+    const presets = Array.isArray(tag.presets) ? tag.presets : [];
+    const cached = _tagSearchCache ? _tagSearchCache.get(tag) : null;
+    if (
+      cached
+      && cached.name === name
+      && cached.aliasesRef === tag.aliases
+      && cached.aliasesLen === aliases.length
+      && cached.presetsRef === tag.presets
+      && cached.presetsLen === presets.length
+    ) {
+      return cached;
+    }
+    const presetLower = presets.map(p => String(p || '').toLocaleLowerCase('ja'));
+    const parts = [name.toLocaleLowerCase('ja')];
+    for (let i = 0; i < aliases.length; i += 1) {
+      parts.push(String(aliases[i] || '').toLocaleLowerCase('ja'));
+    }
+    for (let i = 0; i < presetLower.length; i += 1) {
+      parts.push(presetLower[i]);
+    }
+    const next = {
+      name,
+      aliasesRef: tag.aliases,
+      aliasesLen: aliases.length,
+      presetsRef: tag.presets,
+      presetsLen: presets.length,
+      searchText: parts.join('\n'),
+      presetSet: new Set(presetLower),
+    };
+    if (_tagSearchCache) _tagSearchCache.set(tag, next);
+    return next;
+  }
+
   function filteredTags(state) {
-    const selected = new Set(
-      (state.selectedPresetNames || []).map(name => String(name).toLocaleLowerCase('ja')),
-    );
+    const selectedList = (state.selectedPresetNames || []).map(name => String(name).toLocaleLowerCase('ja'));
+    const hasSelected = selectedList.length > 0;
     const query = String(state.filterText || '').trim().toLocaleLowerCase('ja');
-    const matches = (state.tags || []).filter(tag => {
-      if (selected.size && !(tag.presets || []).some(name => selected.has(String(name).toLocaleLowerCase('ja')))) {
-        return false;
+    const allTags = state.tags || [];
+    if (!hasSelected && !query) {
+      return { all: allTags, visible: allTags };
+    }
+    const matches = allTags.filter(tag => {
+      const meta = _tagSearchMeta(tag);
+      if (hasSelected) {
+        let hit = false;
+        for (let i = 0; i < selectedList.length; i += 1) {
+          if (meta.presetSet.has(selectedList[i])) {
+            hit = true;
+            break;
+          }
+        }
+        if (!hit) return false;
       }
       if (!query) return true;
-      return [tag.name, ...(tag.aliases || []), ...(tag.presets || [])]
-        .some(value => String(value || '').toLocaleLowerCase('ja').includes(query));
+      return meta.searchText.includes(query);
     });
     return {
       all: matches,
@@ -117113,26 +117260,30 @@ async function resetLayoutToDefault() {
   }
 
   function renderPresetControls(options) {
-    const { state, onFilterInput, onPresetToggle } = options;
+    const { state, onFilterInput, onPresetToggle, existingSearchInput } = options;
     const fragment = document.createDocumentFragment();
-    const search = document.createElement('input');
-    search.type = 'search';
-    search.className = 'gb-input gb-tag-management-filter';
-    search.placeholder = 'タグ名・別名・プリセットを検索';
-    search.value = state.filterText || '';
-    search.dataset.e2eId = 'tag-management-filter';
-    search.setAttribute('aria-label', 'タグ辞書を検索');
-    search.addEventListener('compositionstart', () => {
-      search.dataset.composing = '1';
-    });
-    search.addEventListener('compositionend', event => {
-      delete search.dataset.composing;
-      onFilterInput(search, event);
-    });
-    search.addEventListener('input', event => {
-      if (event.isComposing || search.dataset.composing === '1') return;
-      onFilterInput(search, event);
-    });
+    const search = existingSearchInput || document.createElement('input');
+    if (!existingSearchInput) {
+      search.type = 'search';
+      search.className = 'gb-input gb-tag-management-filter';
+      search.placeholder = 'タグ名・別名・プリセットを検索';
+      search.value = state.filterText || '';
+      search.dataset.e2eId = 'tag-management-filter';
+      search.setAttribute('aria-label', 'タグ辞書を検索');
+      search.addEventListener('compositionstart', () => {
+        search.dataset.composing = '1';
+      });
+      search.addEventListener('compositionend', event => {
+        delete search.dataset.composing;
+        onFilterInput(search, event);
+      });
+      search.addEventListener('input', event => {
+        if (event.isComposing || search.dataset.composing === '1') return;
+        onFilterInput(search, event);
+      });
+    } else if (search.dataset?.composing !== '1' && search.value !== (state.filterText || '')) {
+      search.value = state.filterText || '';
+    }
 
     const details = document.createElement('details');
     details.className = 'gb-tag-management-presets';
@@ -117929,6 +118080,13 @@ async function resetLayoutToDefault() {
     const activePanelTab = window.MeldexTagPanelTabs?.activeTab?.() || 'tag-tree';
     const reusableAutoTagSection = _container.querySelector?.('[data-tag-auto-run-section]');
     reusableAutoTagSection?.remove();
+    const reusableSearchInput = activePanelTab === 'tag-tree'
+      ? _container.querySelector?.('[data-e2e-id="tag-management-filter"]')
+      : null;
+    const searchWasFocused = !!(reusableSearchInput && typeof document !== 'undefined' && document.activeElement === reusableSearchInput);
+    const searchCaretStart = searchWasFocused ? reusableSearchInput.selectionStart : null;
+    const searchCaretEnd = searchWasFocused ? reusableSearchInput.selectionEnd : null;
+    reusableSearchInput?.remove();
     _container.classList.add('gb-tag-management-panel');
     _container.setAttribute('aria-label', 'タグ管理');
     _container.dataset.tagPanelView = activePanelTab;
@@ -118017,8 +118175,14 @@ async function resetLayoutToDefault() {
     const filterSummary = document.createElement('div');
     filterSummary.dataset.tagTreeFilterSummary = '1';
     body.appendChild(filterSummary);
-    const filterControls = renderTreeFilterControls();
+    const filterControls = renderTreeFilterControls(reusableSearchInput);
     if (filterControls) body.appendChild(filterControls);
+    if (searchWasFocused && reusableSearchInput?.isConnected) {
+      reusableSearchInput.focus();
+      if (searchCaretStart != null && reusableSearchInput.dataset?.composing !== '1') {
+        try { reusableSearchInput.setSelectionRange(searchCaretStart, searchCaretEnd ?? searchCaretStart); } catch (_) {}
+      }
+    }
     body.appendChild(renderTreeToolbar());
     const dynamic = document.createElement('div');
     dynamic.dataset.tagTreeDynamic = '1';
@@ -118247,21 +118411,25 @@ async function resetLayoutToDefault() {
     setAutoTagTargets(nextPath ? [{ path: nextPath, recursive: !!recursive }] : []);
   }
 
-  function renderTreeFilterControls() {
+  function renderTreeFilterControls(existingSearchInput) {
     return window.MeldexTagPresetUI?.renderPresetControls?.({
       state: _state,
+      existingSearchInput: existingSearchInput || null,
       onFilterInput(search, event) {
         if (event?.isComposing || search?.dataset?.composing === '1') return;
         const changed = _state.filterText !== search.value;
         _state.filterText = search.value;
         if (changed) resetTreeRenderLimit();
-        const caret = search.selectionStart || 0;
+        const caret = search.selectionStart;
         const rerender = () => {
           refreshTreeContent();
           const next = _container?.querySelector('[data-e2e-id="tag-management-filter"]');
-          if (next) {
+          if (next && next !== search) {
             next.focus();
-            next.setSelectionRange(caret, caret);
+            if (caret != null) next.setSelectionRange(caret, caret);
+          } else if (next && typeof document !== 'undefined' && document.activeElement !== next) {
+            next.focus();
+            if (caret != null) next.setSelectionRange(caret, caret);
           }
         };
         if (window.MeldexTagPanelTabs?.scheduleTreeFilterRender) {
@@ -118416,16 +118584,20 @@ async function resetLayoutToDefault() {
         emptyWrap.appendChild(emptyRow('タグなし'));
         wrap.appendChild(emptyWrap);
       } else {
-        const tagsGrid = document.createElement('div');
-        tagsGrid.className = 'gb-tag-tree-grid';
-        tagsGrid.style.marginLeft = 'var(--ui-row-indent)';
-        tags.forEach(tag => {
-          if (!window.MeldexTagTreeRuntime?.takeTag
-            || window.MeldexTagTreeRuntime.takeTag(budget)) {
-            tagsGrid.appendChild(renderTagRow(tag, groupsById));
-          }
-        });
-        wrap.appendChild(tagsGrid);
+        if (budget && budget.rendered >= budget.limit) {
+          budget.skipped += tags.length;
+        } else {
+          const tagsGrid = document.createElement('div');
+          tagsGrid.className = 'gb-tag-tree-grid';
+          tagsGrid.style.marginLeft = 'var(--ui-row-indent)';
+          tags.forEach(tag => {
+            if (!window.MeldexTagTreeRuntime?.takeTag
+              || window.MeldexTagTreeRuntime.takeTag(budget)) {
+              tagsGrid.appendChild(renderTagRow(tag, groupsById));
+            }
+          });
+          if (tagsGrid.childElementCount) wrap.appendChild(tagsGrid);
+        }
       }
     }
     return wrap;
@@ -118486,16 +118658,20 @@ async function resetLayoutToDefault() {
       // タグ用の入れ物（格子並び）と子グループ用の入れ物（全幅の縦並び）を分ける。
       // 表示順は従来どおり「タグ → 子グループ」。
       if (group.tags.length) {
-        const tagsGrid = document.createElement('div');
-        tagsGrid.className = 'gb-tag-tree-grid';
-        tagsGrid.style.marginLeft = 'var(--ui-row-indent)';
-        group.tags.forEach(tag => {
-          if (!window.MeldexTagTreeRuntime?.takeTag
-            || window.MeldexTagTreeRuntime.takeTag(budget)) {
-            tagsGrid.appendChild(renderTagRow(tag, groupsById));
-          }
-        });
-        wrap.appendChild(tagsGrid);
+        if (budget && budget.rendered >= budget.limit) {
+          budget.skipped += group.tags.length;
+        } else {
+          const tagsGrid = document.createElement('div');
+          tagsGrid.className = 'gb-tag-tree-grid';
+          tagsGrid.style.marginLeft = 'var(--ui-row-indent)';
+          group.tags.forEach(tag => {
+            if (!window.MeldexTagTreeRuntime?.takeTag
+              || window.MeldexTagTreeRuntime.takeTag(budget)) {
+              tagsGrid.appendChild(renderTagRow(tag, groupsById));
+            }
+          });
+          if (tagsGrid.childElementCount) wrap.appendChild(tagsGrid);
+        }
       }
       if (group.children.length) {
         const childrenBox = document.createElement('div');
@@ -132055,11 +132231,39 @@ function _epsHandleOutsidePointerdown(e) {
 // 残らないよう、列一覧の中身が変わったら現在の選択を再確認して閉じる。同じ監視で、
 // 再描画のたびに新しく生成される .cell-value[draggable] も無効化し続ける（初回描画だけでなく
 // 折り畳み解除・保存後の再描画・別エントリへの切り替え等、あらゆる再構築後に効かせるため）。
+function _epsNodeTouchesGrid(node) {
+  if (!node || node.nodeType !== 1) return false;
+  if (node.namespaceURI === 'http://www.w3.org/2000/svg') return false;
+  if (_epsClosestGrid(node)) return true;
+  return node.childElementCount > 0 && !!node.querySelector?.(ENTITY_PROPS_GRID_SELECTOR);
+}
+
 function _epsInstallGridObserver() {
   if (typeof MutationObserver !== 'function' || document.__epsGridObserverInstalled) return;
   document.__epsGridObserverInstalled = true;
-  const observer = new MutationObserver(() => {
-    _epsNeutralizeAllGrids();
+  const observer = new MutationObserver(records => {
+    let touchesGrid = false;
+    let hasRemovalsWhilePopup = false;
+    for (let i = 0; i < records.length; i += 1) {
+      const r = records[i];
+      if (_epsClosestGrid(r.target)) {
+        touchesGrid = true;
+        break;
+      }
+      const added = r.addedNodes;
+      for (let j = 0; j < added.length; j += 1) {
+        if (_epsNodeTouchesGrid(added[j])) {
+          touchesGrid = true;
+          break;
+        }
+      }
+      if (touchesGrid) break;
+      if (_epsPopup && r.removedNodes && r.removedNodes.length > 0) {
+        hasRemovalsWhilePopup = true;
+      }
+    }
+    if (!touchesGrid && !hasRemovalsWhilePopup) return;
+    if (touchesGrid) _epsNeutralizeAllGrids();
     if (!_epsPopup) return;
     const sel = window.getSelection?.();
     if (!sel || sel.isCollapsed || !sel.toString().trim() || !_epsClosestGrid(sel.anchorNode)) {
@@ -168638,6 +168842,7 @@ function hideBoardNoteTab() {
     _ensureAnnotationBar();
     document.addEventListener('meldex-cloud-mobile-viewport', (event) => {
       _viewportState = event.detail || {};
+      _syncSubtreeObservers();
       if (_isEnabled()) _updateViewportVars(_viewportState);
       _scheduleRefresh();
     });
@@ -168666,37 +168871,54 @@ function hideBoardNoteTab() {
         _closeOverflowSheet();
       }
     });
-    new MutationObserver(_scheduleRefresh).observe(document.body, {
+    const mainViews = document.getElementById('main-views');
+    // ツールバーのあふれ判定は測り直しのたびに隠しクラスを外して付け直す。
+    // その出し入れだけでは更新しない（拾うとあふれ判定と互いに起こし合って止まらない）。
+    // またPCデスクトップ表示（!_isEnabled()）では#main-views配下の毎フレームstyle/class監視を停止する（M-040）。
+    const mainViewsObserver = mainViews ? new MutationObserver((records) => {
+      if (_isEnabled() && records.some(record => !_isToolbarOverflowClassToggle(record))) _scheduleRefresh();
+    }) : null;
+    const annToolbar = document.getElementById('ann-toolbar');
+    if (annToolbar) {
+      annToolbar.addEventListener('click', () => { if (_isEnabled()) setTimeout(_scheduleRefresh, 0); }, true);
+    }
+    const annToolbarObserver = annToolbar ? new MutationObserver((records) => {
+      if (_isEnabled() && records.some(record => !_isToolbarOverflowClassToggle(record))) _scheduleRefresh();
+    }) : null;
+    let subtreeObserversConnected = false;
+    function _syncSubtreeObservers() {
+      const shouldConnect = _isEnabled();
+      if (shouldConnect === subtreeObserversConnected) return;
+      subtreeObserversConnected = shouldConnect;
+      if (shouldConnect) {
+        mainViewsObserver?.observe(mainViews, {
+          attributes: true,
+          attributeFilter: ['style', 'class'],
+          attributeOldValue: true,
+          subtree: true,
+        });
+        annToolbarObserver?.observe(annToolbar, {
+          attributes: true,
+          attributeFilter: ['class', 'style'],
+          attributeOldValue: true,
+          subtree: true,
+        });
+      } else {
+        mainViewsObserver?.disconnect();
+        annToolbarObserver?.disconnect();
+      }
+    }
+    new MutationObserver(() => {
+      _syncSubtreeObservers();
+      _scheduleRefresh();
+    }).observe(document.body, {
       attributes: true,
       attributeFilter: ['data-cloud-mode', 'data-cloud-mobile', 'data-cloud-mobile-keyboard', 'data-cloud-mobile-editing-ui'],
       childList: true,
     });
-    const mainViews = document.getElementById('main-views');
-    if (mainViews) {
-      // ツールバーのあふれ判定は測り直しのたびに隠しクラスを外して付け直す。
-      // その出し入れだけでは更新しない（拾うとあふれ判定と互いに起こし合って止まらない）。
-      new MutationObserver((records) => {
-        if (records.some(record => !_isToolbarOverflowClassToggle(record))) _scheduleRefresh();
-      }).observe(mainViews, {
-        attributes: true,
-        attributeFilter: ['style', 'class'],
-        attributeOldValue: true,
-        subtree: true,
-      });
-    }
-    const annToolbar = document.getElementById('ann-toolbar');
-    if (annToolbar) {
-      annToolbar.addEventListener('click', () => setTimeout(_scheduleRefresh, 0), true);
-      new MutationObserver((records) => {
-        if (records.some(record => !_isToolbarOverflowClassToggle(record))) _scheduleRefresh();
-      }).observe(annToolbar, {
-        attributes: true,
-        attributeFilter: ['class', 'style'],
-        attributeOldValue: true,
-        subtree: true,
-      });
-    }
-    document.getElementById('btn-overlay-toggle')?.addEventListener('click', () => setTimeout(_scheduleRefresh, 0), true);
+    window.addEventListener('resize', _syncSubtreeObservers, { passive: true });
+    _syncSubtreeObservers();
+    document.getElementById('btn-overlay-toggle')?.addEventListener('click', () => { if (_isEnabled()) setTimeout(_scheduleRefresh, 0); }, true);
     _scheduleRefresh();
   }
 
@@ -217253,7 +217475,21 @@ async function _applyBidirectionalRelationSync({ sourceDbPath, entityPath, propN
   let active = 0;
   const observed = new Set();
   let observer = null;
+  let cleanupObserver = null;
+  let cleanupObserverConnected = false;
   let cleanupScheduled = false;
+
+  function _syncCleanupObserver() {
+    if (!cleanupObserver || !document.body) return;
+    const shouldConnect = observed.size > 0;
+    if (shouldConnect === cleanupObserverConnected) return;
+    cleanupObserverConnected = shouldConnect;
+    if (shouldConnect) {
+      cleanupObserver.observe(document.body, { childList: true, subtree: true });
+    } else {
+      cleanupObserver.disconnect();
+    }
+  }
 
   function observe(row) {
     if (!observer) {
@@ -217263,8 +217499,9 @@ async function _applyBidirectionalRelationSync({ sourceDbPath, entityPath, propN
           observed.delete(entry.target);
           entry.target._refreshBodyExcerpt?.();
         });
+        _syncCleanupObserver();
       });
-      new MutationObserver(() => {
+      cleanupObserver = new MutationObserver(() => {
         if (!observed.size || cleanupScheduled) return;
         cleanupScheduled = true;
         requestAnimationFrame(() => {
@@ -217273,11 +217510,13 @@ async function _applyBidirectionalRelationSync({ sourceDbPath, entityPath, propN
             observer.unobserve(target);
             observed.delete(target);
           }
+          _syncCleanupObserver();
         });
-      }).observe(document.body, { childList: true, subtree: true });
+      });
     }
     observed.add(row);
     observer.observe(row);
+    _syncCleanupObserver();
   }
 
   function scope() {

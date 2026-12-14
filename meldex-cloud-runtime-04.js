@@ -77756,46 +77756,62 @@ if (typeof window !== 'undefined') {
   }
 
   function autoBindMiddleEllipsis(root) {
-    if (!root?.querySelectorAll) return;
+    if (!root || root.nodeType !== 1 && root.nodeType !== 9) return;
+    if (root.namespaceURI === 'http://www.w3.org/2000/svg' || root.tagName === 'CANVAS') return;
     const inputs = [];
     const texts = [];
-    if (root.matches?.(INPUT_AUTO_SELECTOR)) inputs.push(root);
-    if (root.matches?.(TEXT_AUTO_SELECTOR)) texts.push(root);
-    root.querySelectorAll(INPUT_AUTO_SELECTOR).forEach(el => inputs.push(el));
-    root.querySelectorAll(TEXT_AUTO_SELECTOR).forEach(el => texts.push(el));
-    inputs.forEach(input => bindMiddleEllipsisInput(input));
-    texts.forEach(el => {
-      if (el.childElementCount > 0) return;
+    const isElement = root.nodeType === 1;
+    if (isElement && root.matches?.(INPUT_AUTO_SELECTOR)) inputs.push(root);
+    if (isElement && root.matches?.(TEXT_AUTO_SELECTOR)) texts.push(root);
+    if (!isElement || root.childElementCount > 0) {
+      root.querySelectorAll?.(INPUT_AUTO_SELECTOR).forEach(el => inputs.push(el));
+      root.querySelectorAll?.(TEXT_AUTO_SELECTOR).forEach(el => texts.push(el));
+    }
+    for (let i = 0; i < inputs.length; i += 1) {
+      bindMiddleEllipsisInput(inputs[i]);
+    }
+    for (let i = 0; i < texts.length; i += 1) {
+      const el = texts[i];
+      if (el.childElementCount > 0) continue;
       const visibleText = el.textContent || '';
       const fullText = _fullTextForAutoElement(el);
       const directValue = el.matches?.('.value-url, [data-gb-path-display]');
       if (_looksLikePathOrUrl(visibleText) || (directValue && _looksLikePathOrUrl(fullText))) {
         applyMiddleEllipsis(el, fullText);
       }
-    });
+    }
   }
 
   function _startAutoBinding() {
     if (!document.body || _mutationObserver) return;
     autoBindMiddleEllipsis(document);
     const onMutations = records => {
-      records.forEach(record => {
-        if (record.type === 'childList') {
-          const target = record.target?.nodeType === 1 ? record.target : null;
-          if (target && _textBindings.has(target)) {
-            const binding = _textBindings.get(target);
-            if (target.textContent !== binding.rendered) applyMiddleEllipsis(target, target.textContent);
-          }
-          record.addedNodes.forEach(node => {
-            if (node.nodeType === 1) autoBindMiddleEllipsis(node);
-          });
-          record.removedNodes.forEach(node => {
-            if (node.nodeType !== 1) return;
-            _unbindElement(node);
-            node.querySelectorAll?.('[data-gb-middle-ellipsis-bound]').forEach(_unbindElement);
-          });
+      const hasAnyBindings = (_textBindings.size + _inputBindings.size) > 0;
+      for (let r = 0; r < records.length; r += 1) {
+        const record = records[r];
+        if (record.type !== 'childList') continue;
+        const target = record.target?.nodeType === 1 ? record.target : null;
+        if (hasAnyBindings && target && _textBindings.has(target)) {
+          const binding = _textBindings.get(target);
+          if (target.textContent !== binding.rendered) applyMiddleEllipsis(target, target.textContent);
         }
-      });
+        const added = record.addedNodes;
+        for (let i = 0; i < added.length; i += 1) {
+          const node = added[i];
+          if (node.nodeType === 1) autoBindMiddleEllipsis(node);
+        }
+        if ((_textBindings.size + _inputBindings.size) > 0) {
+          const removed = record.removedNodes;
+          for (let i = 0; i < removed.length; i += 1) {
+            const node = removed[i];
+            if (node.nodeType !== 1 || node.namespaceURI === 'http://www.w3.org/2000/svg') continue;
+            _unbindElement(node);
+            if (node.childElementCount > 0) {
+              node.querySelectorAll?.('[data-gb-middle-ellipsis-bound]').forEach(_unbindElement);
+            }
+          }
+        }
+      }
     };
     _mutationObserver = new MutationObserver(global.GBMutationBus?.deferWhileDragging(onMutations) || onMutations);
     _mutationObserver.observe(document.body, { childList: true, subtree: true });

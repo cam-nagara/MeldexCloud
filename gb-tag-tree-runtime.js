@@ -81,10 +81,23 @@
       'aria-label',
       `タグをさらに表示。現在${budget.rendered.toLocaleString('ja-JP')}件、全${budget.total.toLocaleString('ja-JP')}件`,
     );
-    button.addEventListener('click', () => {
+    let triggered = false;
+    const triggerMore = () => {
+      if (triggered) return;
+      triggered = true;
       increaseRenderLimit(budget.scopeKey);
       if (typeof onLoadMore === 'function') onLoadMore();
-    });
+    };
+    button.addEventListener('click', triggerMore);
+    if (typeof IntersectionObserver === 'function') {
+      const io = new IntersectionObserver(entries => {
+        if (entries.some(entry => entry.isIntersecting)) {
+          io.disconnect();
+          triggerMore();
+        }
+      }, { rootMargin: '240px 0px' });
+      io.observe(button);
+    }
     return button;
   }
 

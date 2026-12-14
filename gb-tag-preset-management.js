@@ -2,18 +2,69 @@
 (function () {
   'use strict';
 
+  const _tagSearchCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+  function _tagSearchMeta(tag) {
+    if (!tag || typeof tag !== 'object') {
+      return { searchText: '', presetSet: new Set() };
+    }
+    const name = String(tag.name || '');
+    const aliases = Array.isArray(tag.aliases) ? tag.aliases : [];
+    const presets = Array.isArray(tag.presets) ? tag.presets : [];
+    const cached = _tagSearchCache ? _tagSearchCache.get(tag) : null;
+    if (
+      cached
+      && cached.name === name
+      && cached.aliasesRef === tag.aliases
+      && cached.aliasesLen === aliases.length
+      && cached.presetsRef === tag.presets
+      && cached.presetsLen === presets.length
+    ) {
+      return cached;
+    }
+    const presetLower = presets.map(p => String(p || '').toLocaleLowerCase('ja'));
+    const parts = [name.toLocaleLowerCase('ja')];
+    for (let i = 0; i < aliases.length; i += 1) {
+      parts.push(String(aliases[i] || '').toLocaleLowerCase('ja'));
+    }
+    for (let i = 0; i < presetLower.length; i += 1) {
+      parts.push(presetLower[i]);
+    }
+    const next = {
+      name,
+      aliasesRef: tag.aliases,
+      aliasesLen: aliases.length,
+      presetsRef: tag.presets,
+      presetsLen: presets.length,
+      searchText: parts.join('\n'),
+      presetSet: new Set(presetLower),
+    };
+    if (_tagSearchCache) _tagSearchCache.set(tag, next);
+    return next;
+  }
+
   function filteredTags(state) {
-    const selected = new Set(
-      (state.selectedPresetNames || []).map(name => String(name).toLocaleLowerCase('ja')),
-    );
+    const selectedList = (state.selectedPresetNames || []).map(name => String(name).toLocaleLowerCase('ja'));
+    const hasSelected = selectedList.length > 0;
     const query = String(state.filterText || '').trim().toLocaleLowerCase('ja');
-    const matches = (state.tags || []).filter(tag => {
-      if (selected.size && !(tag.presets || []).some(name => selected.has(String(name).toLocaleLowerCase('ja')))) {
-        return false;
+    const allTags = state.tags || [];
+    if (!hasSelected && !query) {
+      return { all: allTags, visible: allTags };
+    }
+    const matches = allTags.filter(tag => {
+      const meta = _tagSearchMeta(tag);
+      if (hasSelected) {
+        let hit = false;
+        for (let i = 0; i < selectedList.length; i += 1) {
+          if (meta.presetSet.has(selectedList[i])) {
+            hit = true;
+            break;
+          }
+        }
+        if (!hit) return false;
       }
       if (!query) return true;
-      return [tag.name, ...(tag.aliases || []), ...(tag.presets || [])]
-        .some(value => String(value || '').toLocaleLowerCase('ja').includes(query));
+      return meta.searchText.includes(query);
     });
     return {
       all: matches,
@@ -22,26 +73,30 @@
   }
 
   function renderPresetControls(options) {
-    const { state, onFilterInput, onPresetToggle } = options;
+    const { state, onFilterInput, onPresetToggle, existingSearchInput } = options;
     const fragment = document.createDocumentFragment();
-    const search = document.createElement('input');
-    search.type = 'search';
-    search.className = 'gb-input gb-tag-management-filter';
-    search.placeholder = 'タグ名・別名・プリセットを検索';
-    search.value = state.filterText || '';
-    search.dataset.e2eId = 'tag-management-filter';
-    search.setAttribute('aria-label', 'タグ辞書を検索');
-    search.addEventListener('compositionstart', () => {
-      search.dataset.composing = '1';
-    });
-    search.addEventListener('compositionend', event => {
-      delete search.dataset.composing;
-      onFilterInput(search, event);
-    });
-    search.addEventListener('input', event => {
-      if (event.isComposing || search.dataset.composing === '1') return;
-      onFilterInput(search, event);
-    });
+    const search = existingSearchInput || document.createElement('input');
+    if (!existingSearchInput) {
+      search.type = 'search';
+      search.className = 'gb-input gb-tag-management-filter';
+      search.placeholder = 'タグ名・別名・プリセットを検索';
+      search.value = state.filterText || '';
+      search.dataset.e2eId = 'tag-management-filter';
+      search.setAttribute('aria-label', 'タグ辞書を検索');
+      search.addEventListener('compositionstart', () => {
+        search.dataset.composing = '1';
+      });
+      search.addEventListener('compositionend', event => {
+        delete search.dataset.composing;
+        onFilterInput(search, event);
+      });
+      search.addEventListener('input', event => {
+        if (event.isComposing || search.dataset.composing === '1') return;
+        onFilterInput(search, event);
+      });
+    } else if (search.dataset?.composing !== '1' && search.value !== (state.filterText || '')) {
+      search.value = state.filterText || '';
+    }
 
     const details = document.createElement('details');
     details.className = 'gb-tag-management-presets';

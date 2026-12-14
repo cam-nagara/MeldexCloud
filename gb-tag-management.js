@@ -319,6 +319,13 @@
     const activePanelTab = window.MeldexTagPanelTabs?.activeTab?.() || 'tag-tree';
     const reusableAutoTagSection = _container.querySelector?.('[data-tag-auto-run-section]');
     reusableAutoTagSection?.remove();
+    const reusableSearchInput = activePanelTab === 'tag-tree'
+      ? _container.querySelector?.('[data-e2e-id="tag-management-filter"]')
+      : null;
+    const searchWasFocused = !!(reusableSearchInput && typeof document !== 'undefined' && document.activeElement === reusableSearchInput);
+    const searchCaretStart = searchWasFocused ? reusableSearchInput.selectionStart : null;
+    const searchCaretEnd = searchWasFocused ? reusableSearchInput.selectionEnd : null;
+    reusableSearchInput?.remove();
     _container.classList.add('gb-tag-management-panel');
     _container.setAttribute('aria-label', 'タグ管理');
     _container.dataset.tagPanelView = activePanelTab;
@@ -407,8 +414,14 @@
     const filterSummary = document.createElement('div');
     filterSummary.dataset.tagTreeFilterSummary = '1';
     body.appendChild(filterSummary);
-    const filterControls = renderTreeFilterControls();
+    const filterControls = renderTreeFilterControls(reusableSearchInput);
     if (filterControls) body.appendChild(filterControls);
+    if (searchWasFocused && reusableSearchInput?.isConnected) {
+      reusableSearchInput.focus();
+      if (searchCaretStart != null && reusableSearchInput.dataset?.composing !== '1') {
+        try { reusableSearchInput.setSelectionRange(searchCaretStart, searchCaretEnd ?? searchCaretStart); } catch (_) {}
+      }
+    }
     body.appendChild(renderTreeToolbar());
     const dynamic = document.createElement('div');
     dynamic.dataset.tagTreeDynamic = '1';
@@ -637,21 +650,25 @@
     setAutoTagTargets(nextPath ? [{ path: nextPath, recursive: !!recursive }] : []);
   }
 
-  function renderTreeFilterControls() {
+  function renderTreeFilterControls(existingSearchInput) {
     return window.MeldexTagPresetUI?.renderPresetControls?.({
       state: _state,
+      existingSearchInput: existingSearchInput || null,
       onFilterInput(search, event) {
         if (event?.isComposing || search?.dataset?.composing === '1') return;
         const changed = _state.filterText !== search.value;
         _state.filterText = search.value;
         if (changed) resetTreeRenderLimit();
-        const caret = search.selectionStart || 0;
+        const caret = search.selectionStart;
         const rerender = () => {
           refreshTreeContent();
           const next = _container?.querySelector('[data-e2e-id="tag-management-filter"]');
-          if (next) {
+          if (next && next !== search) {
             next.focus();
-            next.setSelectionRange(caret, caret);
+            if (caret != null) next.setSelectionRange(caret, caret);
+          } else if (next && typeof document !== 'undefined' && document.activeElement !== next) {
+            next.focus();
+            if (caret != null) next.setSelectionRange(caret, caret);
           }
         };
         if (window.MeldexTagPanelTabs?.scheduleTreeFilterRender) {
@@ -806,16 +823,20 @@
         emptyWrap.appendChild(emptyRow('タグなし'));
         wrap.appendChild(emptyWrap);
       } else {
-        const tagsGrid = document.createElement('div');
-        tagsGrid.className = 'gb-tag-tree-grid';
-        tagsGrid.style.marginLeft = 'var(--ui-row-indent)';
-        tags.forEach(tag => {
-          if (!window.MeldexTagTreeRuntime?.takeTag
-            || window.MeldexTagTreeRuntime.takeTag(budget)) {
-            tagsGrid.appendChild(renderTagRow(tag, groupsById));
-          }
-        });
-        wrap.appendChild(tagsGrid);
+        if (budget && budget.rendered >= budget.limit) {
+          budget.skipped += tags.length;
+        } else {
+          const tagsGrid = document.createElement('div');
+          tagsGrid.className = 'gb-tag-tree-grid';
+          tagsGrid.style.marginLeft = 'var(--ui-row-indent)';
+          tags.forEach(tag => {
+            if (!window.MeldexTagTreeRuntime?.takeTag
+              || window.MeldexTagTreeRuntime.takeTag(budget)) {
+              tagsGrid.appendChild(renderTagRow(tag, groupsById));
+            }
+          });
+          if (tagsGrid.childElementCount) wrap.appendChild(tagsGrid);
+        }
       }
     }
     return wrap;
@@ -876,16 +897,20 @@
       // タグ用の入れ物（格子並び）と子グループ用の入れ物（全幅の縦並び）を分ける。
       // 表示順は従来どおり「タグ → 子グループ」。
       if (group.tags.length) {
-        const tagsGrid = document.createElement('div');
-        tagsGrid.className = 'gb-tag-tree-grid';
-        tagsGrid.style.marginLeft = 'var(--ui-row-indent)';
-        group.tags.forEach(tag => {
-          if (!window.MeldexTagTreeRuntime?.takeTag
-            || window.MeldexTagTreeRuntime.takeTag(budget)) {
-            tagsGrid.appendChild(renderTagRow(tag, groupsById));
-          }
-        });
-        wrap.appendChild(tagsGrid);
+        if (budget && budget.rendered >= budget.limit) {
+          budget.skipped += group.tags.length;
+        } else {
+          const tagsGrid = document.createElement('div');
+          tagsGrid.className = 'gb-tag-tree-grid';
+          tagsGrid.style.marginLeft = 'var(--ui-row-indent)';
+          group.tags.forEach(tag => {
+            if (!window.MeldexTagTreeRuntime?.takeTag
+              || window.MeldexTagTreeRuntime.takeTag(budget)) {
+              tagsGrid.appendChild(renderTagRow(tag, groupsById));
+            }
+          });
+          if (tagsGrid.childElementCount) wrap.appendChild(tagsGrid);
+        }
       }
       if (group.children.length) {
         const childrenBox = document.createElement('div');

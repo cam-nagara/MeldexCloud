@@ -181,11 +181,39 @@ function _epsHandleOutsidePointerdown(e) {
 // 残らないよう、列一覧の中身が変わったら現在の選択を再確認して閉じる。同じ監視で、
 // 再描画のたびに新しく生成される .cell-value[draggable] も無効化し続ける（初回描画だけでなく
 // 折り畳み解除・保存後の再描画・別エントリへの切り替え等、あらゆる再構築後に効かせるため）。
+function _epsNodeTouchesGrid(node) {
+  if (!node || node.nodeType !== 1) return false;
+  if (node.namespaceURI === 'http://www.w3.org/2000/svg') return false;
+  if (_epsClosestGrid(node)) return true;
+  return node.childElementCount > 0 && !!node.querySelector?.(ENTITY_PROPS_GRID_SELECTOR);
+}
+
 function _epsInstallGridObserver() {
   if (typeof MutationObserver !== 'function' || document.__epsGridObserverInstalled) return;
   document.__epsGridObserverInstalled = true;
-  const observer = new MutationObserver(() => {
-    _epsNeutralizeAllGrids();
+  const observer = new MutationObserver(records => {
+    let touchesGrid = false;
+    let hasRemovalsWhilePopup = false;
+    for (let i = 0; i < records.length; i += 1) {
+      const r = records[i];
+      if (_epsClosestGrid(r.target)) {
+        touchesGrid = true;
+        break;
+      }
+      const added = r.addedNodes;
+      for (let j = 0; j < added.length; j += 1) {
+        if (_epsNodeTouchesGrid(added[j])) {
+          touchesGrid = true;
+          break;
+        }
+      }
+      if (touchesGrid) break;
+      if (_epsPopup && r.removedNodes && r.removedNodes.length > 0) {
+        hasRemovalsWhilePopup = true;
+      }
+    }
+    if (!touchesGrid && !hasRemovalsWhilePopup) return;
+    if (touchesGrid) _epsNeutralizeAllGrids();
     if (!_epsPopup) return;
     const sel = window.getSelection?.();
     if (!sel || sel.isCollapsed || !sel.toString().trim() || !_epsClosestGrid(sel.anchorNode)) {

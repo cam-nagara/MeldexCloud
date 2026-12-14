@@ -8,7 +8,21 @@
   let active = 0;
   const observed = new Set();
   let observer = null;
+  let cleanupObserver = null;
+  let cleanupObserverConnected = false;
   let cleanupScheduled = false;
+
+  function _syncCleanupObserver() {
+    if (!cleanupObserver || !document.body) return;
+    const shouldConnect = observed.size > 0;
+    if (shouldConnect === cleanupObserverConnected) return;
+    cleanupObserverConnected = shouldConnect;
+    if (shouldConnect) {
+      cleanupObserver.observe(document.body, { childList: true, subtree: true });
+    } else {
+      cleanupObserver.disconnect();
+    }
+  }
 
   function observe(row) {
     if (!observer) {
@@ -18,8 +32,9 @@
           observed.delete(entry.target);
           entry.target._refreshBodyExcerpt?.();
         });
+        _syncCleanupObserver();
       });
-      new MutationObserver(() => {
+      cleanupObserver = new MutationObserver(() => {
         if (!observed.size || cleanupScheduled) return;
         cleanupScheduled = true;
         requestAnimationFrame(() => {
@@ -28,11 +43,13 @@
             observer.unobserve(target);
             observed.delete(target);
           }
+          _syncCleanupObserver();
         });
-      }).observe(document.body, { childList: true, subtree: true });
+      });
     }
     observed.add(row);
     observer.observe(row);
+    _syncCleanupObserver();
   }
 
   function scope() {

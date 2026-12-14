@@ -887,6 +887,7 @@
     _ensureAnnotationBar();
     document.addEventListener('meldex-cloud-mobile-viewport', (event) => {
       _viewportState = event.detail || {};
+      _syncSubtreeObservers();
       if (_isEnabled()) _updateViewportVars(_viewportState);
       _scheduleRefresh();
     });
@@ -897,4 +898,3 @@
     });
     document.addEventListener('focusin', () => {
       if (!_isEnabled()) return;
-      _saveSelection();

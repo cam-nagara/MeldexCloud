@@ -76,23 +76,57 @@ function _bdHistoryScope(path) {
   if (typeof bd !== 'undefined' && bd._historyScope && (path == null || path === bd.path)) return bd._historyScope;
   return 'board:' + String(p || '').replace(/\\/g, '/');
 }
-function _bdSnapshot() {
-  return JSON.stringify({
-    nodes: bd.nodes,
-    connections: bd.connections,
-    groups: bd.groups,
-    topicViewDocument: bd.topicViewDocument,
+function _bdFastCloneDeepValue(val) {
+  if (val === null || typeof val !== 'object') return val;
+  if (Array.isArray(val)) {
+    const len = val.length;
+    const out = new Array(len);
+    for (let i = 0; i < len; i += 1) out[i] = _bdFastCloneDeepValue(val[i]);
+    return out;
+  }
+  const out = {};
+  for (const key in val) {
+    if (Object.prototype.hasOwnProperty.call(val, key)) {
+      out[key] = _bdFastCloneDeepValue(val[key]);
+    }
+  }
+  return out;
+}
+
+function _bdFastCloneRecord(rec) {
+  if (!rec || typeof rec !== 'object') return rec;
+  const copy = { ...rec };
+  for (const key in copy) {
+    const v = copy[key];
+    if (v !== null && typeof v === 'object') {
+      copy[key] = _bdFastCloneDeepValue(v);
+    }
+  }
+  return copy;
+}
+
+function _bdBuildSnapshotObject(cloneRecords) {
+  const mapList = list => {
+    if (!Array.isArray(list)) return [];
+    return cloneRecords ? list.map(_bdFastCloneRecord) : list;
+  };
+  const maybeClone = val => (cloneRecords ? _bdFastCloneDeepValue(val) : val);
+  return {
+    nodes: mapList(bd.nodes),
+    connections: mapList(bd.connections),
+    groups: mapList(bd.groups),
+    topicViewDocument: maybeClone(bd.topicViewDocument),
     activeBoardViewId: bd.activeBoardViewId,
     camera: { panX: bd.panX, panY: bd.panY, zoom: bd.zoom, rotation: bd.rotation },
-    hiddenTopicRefs: bd.hiddenTopicRefs,
-    topicStyleOverrides: bd.topicStyleOverrides,
+    hiddenTopicRefs: maybeClone(bd.hiddenTopicRefs),
+    topicStyleOverrides: maybeClone(bd.topicStyleOverrides),
     // 課題10-2 (2026-08-14): undo/redo のたびに選択が全解除されていたため、選択集合も
     // スナップショットへ含めて復元時に再選択する (_bdApplySnapshot 側で現存IDへ絞る)。
     selectedNodeIds: [...((bd.selected instanceof Set) ? bd.selected : [])],
-    selectedConnIds: typeof bdGetSelectedConnectionIds === 'function' ? bdGetSelectedConnectionIds() : [],
-    cardStyles: bd.cardStyles,
-    lineStyles: bd.lineStyles,
-    depthStyles: bd.depthStyles,
+    selectedConnIds: typeof bdGetSelectedConnectionIds === 'function' ? [...bdGetSelectedConnectionIds()] : [],
+    cardStyles: mapList(bd.cardStyles),
+    lineStyles: mapList(bd.lineStyles),
+    depthStyles: mapList(bd.depthStyles),
     activeDepthStylePreset: bd.activeDepthStylePreset || '',
     activeCardStyle: bd.activeCardStyle,
     newCardStyleRef: bd.newCardStyleRef || '',
@@ -100,19 +134,66 @@ function _bdSnapshot() {
     stylePresetSeedVersion: bd._stylePresetSeedVersion || 0,
     themeId: bd.themeId || '',
     displayLayers: bd.displayLayers ? { ...bd.displayLayers } : null,
-    statuses: bd.statuses,
-    displayFilters: bd.displayFilters,
-    globalStyleDefaults: typeof bdCaptureGlobalStyleDefaults === 'function' ? bdCaptureGlobalStyleDefaults() : null,
+    statuses: mapList(bd.statuses),
+    displayFilters: maybeClone(bd.displayFilters),
+    globalStyleDefaults: maybeClone(typeof bdCaptureGlobalStyleDefaults === 'function' ? bdCaptureGlobalStyleDefaults() : null),
     _numbering: bd._numbering || false,
     _bgColor: bd._bgColor || '',
-    _fileStyle: bd._fileStyle || null,
-    llmSemantics: bd.llmSemantics || (typeof bdDefaultLlmSemantics === 'function' ? bdDefaultLlmSemantics() : null),
+    _fileStyle: maybeClone(bd._fileStyle || null),
+    llmSemantics: maybeClone(bd.llmSemantics || (typeof bdDefaultLlmSemantics === 'function' ? bdDefaultLlmSemantics() : null)),
     _showShadow: !!bd._showShadow,
     _textRotateOnLine: !!bd._textRotateOnLine,
     gapSiblings: bd.gapSiblings ?? null,
     gapLevels: bd.gapLevels ?? null,
     autoAlign: bd.autoAlign !== false,
-  });
+  };
+}
+
+function _bdCloneSnapshotObjectForApply(snap) {
+  if (!snap || typeof snap !== 'object') return snap;
+  return {
+    ...snap,
+    nodes: Array.isArray(snap.nodes) ? snap.nodes.map(_bdFastCloneRecord) : [],
+    connections: Array.isArray(snap.connections) ? snap.connections.map(_bdFastCloneRecord) : [],
+    groups: Array.isArray(snap.groups) ? snap.groups.map(_bdFastCloneRecord) : [],
+    topicViewDocument: _bdFastCloneDeepValue(snap.topicViewDocument),
+    camera: snap.camera ? { ...snap.camera } : undefined,
+    hiddenTopicRefs: _bdFastCloneDeepValue(snap.hiddenTopicRefs),
+    topicStyleOverrides: _bdFastCloneDeepValue(snap.topicStyleOverrides),
+    selectedNodeIds: Array.isArray(snap.selectedNodeIds) ? [...snap.selectedNodeIds] : [],
+    selectedConnIds: Array.isArray(snap.selectedConnIds) ? [...snap.selectedConnIds] : [],
+    cardStyles: Array.isArray(snap.cardStyles) ? snap.cardStyles.map(_bdFastCloneRecord) : snap.cardStyles,
+    lineStyles: Array.isArray(snap.lineStyles) ? snap.lineStyles.map(_bdFastCloneRecord) : snap.lineStyles,
+    depthStyles: Array.isArray(snap.depthStyles) ? snap.depthStyles.map(_bdFastCloneRecord) : snap.depthStyles,
+    displayLayers: snap.displayLayers ? { ...snap.displayLayers } : snap.displayLayers,
+    statuses: Array.isArray(snap.statuses) ? snap.statuses.map(_bdFastCloneRecord) : snap.statuses,
+    displayFilters: _bdFastCloneDeepValue(snap.displayFilters),
+    globalStyleDefaults: _bdFastCloneDeepValue(snap.globalStyleDefaults),
+    _fileStyle: _bdFastCloneDeepValue(snap._fileStyle),
+    llmSemantics: _bdFastCloneDeepValue(snap.llmSemantics),
+  };
+}
+
+function _bdSnapshot() {
+  return JSON.stringify(_bdBuildSnapshotObject(false));
+}
+const _bdDefaultSnapshotRef = _bdSnapshot;
+
+function _bdCaptureHistorySnapshot() {
+  if (typeof _bdSnapshot === 'function' && _bdSnapshot !== _bdDefaultSnapshotRef) {
+    return _bdSnapshot();
+  }
+  const totalEntities = (Array.isArray(bd?.nodes) ? bd.nodes.length : 0)
+    + (Array.isArray(bd?.connections) ? bd.connections.length : 0);
+  if (totalEntities >= 200) {
+    return _bdBuildSnapshotObject(true);
+  }
+  return _bdSnapshot();
+}
+
+function _bdMaterializeHistorySnapshot(snap) {
+  if (typeof snap === 'string') return JSON.parse(snap);
+  return _bdCloneSnapshotObjectForApply(snap);
 }
 // このボードの自動リンクの状態（boardUi.autoLinks）を表示へ登録する。トピックの描画はこの値を見る。
 function bdSyncDisplayLayers(path) {
@@ -150,15 +231,15 @@ function bdPushUndo(label) {
   const _bdUndoPerf = typeof bdPerfStart === 'function' ? bdPerfStart('bdPushUndo') : 0;
   if (typeof bdClearUndoCoalesce === 'function') bdClearUndoCoalesce();
   if (_bdHasCommonHistory()) {
-    const snap = _bdSnapshot();
+    const snap = _bdCaptureHistorySnapshot();
     historyPush(label || 'ボード編集', () => {
-      _bdApplySnapshot(JSON.parse(snap));
+      _bdApplySnapshot(_bdMaterializeHistorySnapshot(snap));
       if (typeof bdRunFullRender === 'function') bdRunFullRender('history-undo-common');
       else if (typeof bdRender === 'function') bdRender();
       if (typeof bdDirty === 'function') bdDirty();
     }, null, _bdHistoryScope());
   } else {
-    _bdUndoStack.push(_bdSnapshot()); if(_bdUndoStack.length>_BD_UNDO_MAX) _bdUndoStack.shift(); _bdRedoStack.length=0;
+    _bdUndoStack.push(_bdCaptureHistorySnapshot()); if(_bdUndoStack.length>_BD_UNDO_MAX) _bdUndoStack.shift(); _bdRedoStack.length=0;
   }
   if (typeof bdPerfEnd === 'function') bdPerfEnd('bdPushUndo', _bdUndoPerf);
   if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
@@ -171,7 +252,8 @@ function bdClearUndoStacks(path) {
   _bdUndoStack.length = 0; _bdRedoStack.length = 0;
   if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
 }
-function _bdApplySnapshot(s) {
+function _bdApplySnapshot(rawSnap) {
+  const s = (typeof rawSnap === 'string') ? JSON.parse(rawSnap) : rawSnap;
   // 課題8: undo/redo は bd.nodes を丸ごと差し替えるため、編集中のカードがあると
   // contentEditable 側にしか無い未確定のキー入力が確定される機会もないまま消える。
   // スナップショット適用前に確定しておく（gb-board-find.js の
@@ -179,6 +261,7 @@ function _bdApplySnapshot(s) {
   if (bd.editing && typeof bdFinishEdit === 'function') bdFinishEdit();
   const previousNodes = bd.nodes;
   bd.nodes = s.nodes; bd.connections = s.connections; bd.groups = s.groups || [];
+  if (typeof bdInvalidateFastBoardIndexes === 'function') bdInvalidateFastBoardIndexes();
   if (typeof bdRestoreSnapshotNodeTextWrites === 'function') {
     bdRestoreSnapshotNodeTextWrites(previousNodes, bd.nodes);
   }
@@ -275,8 +358,8 @@ function bdUndo() {
   if (typeof _bdUndoStack[_bdUndoStack.length - 1]?.undo === 'function') {
     return _bdReplayLocalTitleCommand(_bdUndoStack, _bdRedoStack, 'undo');
   }
-  _bdRedoStack.push(_bdSnapshot());
-  _bdApplySnapshot(JSON.parse(_bdUndoStack.pop()));
+  _bdRedoStack.push(_bdCaptureHistorySnapshot());
+  _bdApplySnapshot(_bdMaterializeHistorySnapshot(_bdUndoStack.pop()));
   if (typeof bdRunFullRender === 'function') bdRunFullRender('history-undo-local');
   else bdRender();
   bdDirty();
@@ -289,8 +372,8 @@ function bdRedo() {
   if (typeof _bdRedoStack[_bdRedoStack.length - 1]?.redo === 'function') {
     return _bdReplayLocalTitleCommand(_bdRedoStack, _bdUndoStack, 'redo');
   }
-  _bdUndoStack.push(_bdSnapshot());
-  _bdApplySnapshot(JSON.parse(_bdRedoStack.pop()));
+  _bdUndoStack.push(_bdCaptureHistorySnapshot());
+  _bdApplySnapshot(_bdMaterializeHistorySnapshot(_bdRedoStack.pop()));
   if (typeof bdRunFullRender === 'function') bdRunFullRender('history-redo-local');
   else bdRender();
   bdDirty();

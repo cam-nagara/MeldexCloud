@@ -21462,16 +21462,42 @@
     });
 
     // ドロップの枠・カーソル右下の表示の位置の書き換え（ドラッグ中は毎フレーム）では、ヘッダーを作り直さない（M-027）
+    // PCデスクトップ表示（!_isMobileActive()）ではsubtree全体のclass/style常時監視を切断し、モバイル時のみ接続する（M-040）。
     const mo = new MutationObserver(records => {
+      if (!_isMobileActive()) return;
       if (records.every(record => record.target?.closest?.('#meldex-drop-indicator,#meldex-drop-hint'))) return;
       _scheduleSync();
     });
-    mo.observe(document.body, {
-      subtree: true,
+    let subtreeConnected = false;
+    const syncSubtreeObserver = () => {
+      const shouldConnect = _isMobileActive();
+      if (shouldConnect === subtreeConnected) return;
+      subtreeConnected = shouldConnect;
+      if (shouldConnect) {
+        mo.observe(document.body, {
+          subtree: true,
+          childList: false,
+          attributes: true,
+          attributeFilter: ['class', 'style', 'data-cloud-mobile', 'data-cloud-mobile-keyboard'],
+        });
+      } else {
+        mo.disconnect();
+      }
+    };
+    const bodyFlagMo = new MutationObserver(() => {
+      syncSubtreeObserver();
+      _scheduleSync();
+    });
+    bodyFlagMo.observe(document.body, {
+      subtree: false,
       childList: false,
       attributes: true,
-      attributeFilter: ['class', 'style', 'data-cloud-mobile', 'data-cloud-mobile-keyboard'],
+      attributeFilter: ['data-cloud-mobile', 'data-mobile-ui', 'data-single-window', 'data-cloud-mobile-keyboard'],
     });
+    document.addEventListener('meldex-cloud-mobile-viewport', syncSubtreeObserver);
+    window.addEventListener('resize', syncSubtreeObserver, { passive: true });
+    window.addEventListener('orientationchange', () => setTimeout(syncSubtreeObserver, 80), { passive: true });
+    syncSubtreeObserver();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _bind, { once: true });
