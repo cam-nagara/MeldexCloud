@@ -890,6 +890,22 @@ function bdSyncNodeImageGeometryAfterLayout(div, node, reason) {
   }
 }
 
+// Cloud（Dropbox）では、画像カードを縮小版で表示する（2026-12-15）。大きさは端末の画面に合わせ、
+// 画面の短辺が1280画素以下（スマホ）は最大1024×768、それより大きい画面は最大2048×1536。
+// 原寸のまま表示すると、写真（約1200万画素・1枚あたり展開後約48MB）30枚のボードを開いただけで
+// 表示用のメモリが約0.8GB増え、スマホではページごと落ちる。保存内容（node.img）と、カードを開いた時の
+// ビューワー（原寸）は変えない。動く画像（GIF等）とSVGは縮小版にすると動き・鮮明さを失うため原寸のまま。
+const BD_CLOUD_REDUCED_IMAGE_RE = /\.(?:jpe?g|jpe|jfif|png|heic|heif|tiff?|bmp)$/i;
+function bdCloudReducedImageSource(source) {
+  const raw = String(source || '');
+  if (!window.MeldexRuntimeAdapter?.isDropboxMode?.() || !/\/(?:api\/)?(?:file-raw|media\/file)\?/.test(raw)) return '';
+  const path = window.MeldexPwaFileUrl?.extractPath?.(raw) || '';
+  if (!path || path.startsWith('zip:') || !BD_CLOUD_REDUCED_IMAGE_RE.test(path)) return '';
+  const base = typeof API_BASE === 'string' ? API_BASE : '/api';
+  const shortSide = Math.min(Number(window.screen?.width) || 0, Number(window.screen?.height) || 0) * (Number(window.devicePixelRatio) || 1);
+  return base + '/thumbnail?path=' + encodeURIComponent(path) + '&size=' + (shortSide > 0 && shortSide <= 1280 ? 768 : 1024);
+}
+
 function bdAppendNodeImage(div, node) {
   const playableVideo = bdPlayableVideoInfo(node);
   if (playableVideo) {
@@ -925,7 +941,10 @@ function bdAppendNodeImage(div, node) {
   div.appendChild(img);
   // A relocated linked image was just read and verified. Reuse those bytes
   // for this render only; the saved node keeps its original link URL.
-  const source = window.bdTakeRelocatedImagePreview?.(node) || node.img;
+  const preview = window.bdTakeRelocatedImagePreview?.(node);
+  const reduced = preview ? '' : bdCloudReducedImageSource(node.img);
+  const source = preview || reduced || node.img;
+  if (reduced) img.dataset.bdReducedImage = '1';
   if (window.MeldexImageLoading?.track) {
     window.MeldexImageLoading.track(img, {
       host: div, source, delayMs: 0, label: 'ボードの画像を読み込み中...',

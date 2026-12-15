@@ -65579,7 +65579,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         picked.forEach((job, index) => {
           const entry = results[index];
           if (entry?.['.tag'] === 'success' && entry.thumbnail) {
-            job.resolve({ blob: _thumbBlobFromBase64(entry.thumbnail, _thumbMime(job.format)), rev: entry.metadata?.rev || '' });
+            job.resolve({ blob: _thumbBlobFromBase64(entry.thumbnail, _thumbMime(job.format)), rev: entry.metadata?.rev || '', meta: entry.metadata || null });
             return;
           }
           const failure = entry?.failure || {};
@@ -65634,7 +65634,13 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
             if (blob) rev = listedRev;
           }
           const retained = !!blob;
-          if (!blob) ({ blob, rev } = await _queueThumbBatch(location, size, options?.element, format));
+          if (!blob) {
+            let meta = null;
+            ({ blob, rev, meta } = await _queueThumbBatch(location, size, options?.element, format));
+            // 縮小版の応答には、そのファイルの今の版が付く。確認済みの版として覚える（get_metadata と同じ扱い）。
+            // 一覧に出ていない場所の画像（ボードの画像カード等）も、描き直しのたびに縮小版を取り直さない。
+            if (meta?.rev) provider._rememberMeta?.(candidate, meta);
+          }
           if (await _thumbScope(provider) !== scope) throw new Error('画像の取得中にDropboxの接続先が変更されました');
           // 中身の変わる画像は、同じ版なら前の表示を使い回す（画面の作り直しで点滅させない）。
           const current = CACHE[key];
@@ -66309,12 +66315,51 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     throw lastError || new Error('path/not_found/');
   }
 
+  // 見つからないと確定した表示用ファイルの短時間の記憶（2026-12-15）。
+  // 実体の無い画像25枚のボードで、全体の描き直しのたびに1枚につき2回（計50回）のDropboxへの確認が
+  // 繰り返されていた。「見つからない」と確定した場所だけを短時間覚え、同じ場所を問い合わせ直さない。
+  // 通信の失敗・回数制限・権限の失効は覚えない。保存先（場所と領域）ごとに分け、改名・移動・削除・コピー・
+  // 書き込み・接続や保存フォルダの変更・「画像を再指定」・利用者の再読み込み操作（fresh）で破棄する。
+  const MISSING_MEMORY_MS = 60000;
+  const MISSING_MEMORY_LIMIT = 2000;
+  const MISSING = new Map();
+
+  function _missingKey(direct) {
+    if (!_runtime()?.isDropboxMode?.()) return '';
+    const normalized = _extractRawPath(direct);
+    if (!normalized || normalized.startsWith('zip:')) return '';
+    const auth = window.MeldexDropboxAuth;
+    return JSON.stringify([auth?.getVaultPath?.() || '', auth?.getVaultNamespaceKind?.() || '', normalized.toLowerCase()]);
+  }
+
+  function _isConfirmedMissing(error) {
+    return /path\/not_found|path_not_found|ファイルが見つかりません/.test(String(error?.message || error));
+  }
+
+  function forgetMissing() {
+    MISSING.clear();
+  }
+
   async function ensureDisplayUrl(pathLike, options) {
     const direct = String(pathLike || '').trim();
     if (!direct) return { path: '', url: '' };
     if (_isDirectUrl(direct)) return { path: '', url: direct };
-    if (_thumbnailSize(direct) && _runtime()?.isBrowserDataMode?.()) return _ensureThumbnailUrl(direct, options);
-    return ensureRawUrl(direct, options);
+    const missingKey = _missingKey(direct);
+    if (missingKey) {
+      if (options?.fresh) MISSING.delete(missingKey);
+      else if (MISSING.get(missingKey) > Date.now()) throw new Error('path/not_found/ ファイルが見つかりません: ' + _extractRawPath(direct));
+      else MISSING.delete(missingKey);
+    }
+    try {
+      if (_thumbnailSize(direct) && _runtime()?.isBrowserDataMode?.()) return await _ensureThumbnailUrl(direct, options);
+      return await ensureRawUrl(direct, options);
+    } catch (error) {
+      if (missingKey && _isConfirmedMissing(error)) {
+        if (MISSING.size >= MISSING_MEMORY_LIMIT) MISSING.delete(MISSING.keys().next().value);
+        MISSING.set(missingKey, Date.now() + MISSING_MEMORY_MS);
+      }
+      throw error;
+    }
   }
 
   function _sameResourceUrl(left, right) {
@@ -66514,7 +66559,15 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     _processNode(document.body || document.documentElement);
   }
 
+  // 見つからない記憶の破棄: ファイルの書き込み・改名（ほかの画面や取り込みが実体を置いた時にすぐ読めるように）、
+  // 保存フォルダの台帳やDropboxの接続の変更（PC上の場所の読み替え先が変わる）。
+  if (typeof window.addEventListener === 'function') {
+    ['meldex:paths-written', 'meldex:file-path-renamed', 'meldex:batch-paths-renamed',
+      'meldex:workspaces-changed', 'meldex:dropbox-auth-session-changed'].forEach(type => window.addEventListener(type, forgetMissing));
+  }
+
   PATH_MUTATION_HOOKS.push(async (event) => {
+    forgetMissing();
     const oldPath = _normalizeLocalPath(event?.oldPath || event?.path || '');
     const newPath = _normalizeLocalPath(event?.newPath || '');
     if (!oldPath) return;
@@ -66545,6 +66598,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     extractPath: _extractRawPath,
     ensureRawUrl,
     ensureDisplayUrl,
+    forgetMissing,
     getCachedRawUrl,
     makeDownloadUrl,
     displayUrl,
@@ -77189,12 +77243,13 @@ if (typeof window !== 'undefined') {
     const resolveSource = opts.source && window.MeldexRuntimeAdapter?.isBrowserDataMode?.()
       && window.MeldexPwaFileUrl?.extractPath?.(opts.source)
       && window.MeldexPwaFileUrl.ensureDisplayUrl;
-    function loadSource() {
+    function loadSource(fresh) {
       if (!resolveSource) {
         img.src = state.source;
         return;
       }
-      resolveSource(opts.source, { element: img }).then(info => {
+      // 利用者の再読み込み操作（fresh）は、見つからなかった記憶を使わずに問い合わせ直す。
+      resolveSource(opts.source, fresh === true ? { element: img, fresh: true } : { element: img }).then(info => {
         if (state.disposed || state.settled) return;
         if (!info?.url) throw new Error('画像を読み込めません');
         state.source = info.url;
@@ -77214,7 +77269,7 @@ if (typeof window !== 'undefined') {
       setBusy(true);
       state.timer = setTimeout(show, Math.max(0, Number(opts.delayMs ?? DEFAULT_DELAY_MS) || 0));
       img.removeAttribute('src');
-      requestAnimationFrame(loadSource);
+      requestAnimationFrame(() => loadSource(true));
     }
 
     function fail(error) {

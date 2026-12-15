@@ -38259,9 +38259,37 @@ function bdRestoreImageNaturalSize(nodeId) {
   const node = bd.nodes.find(item => item.id === nodeId);
   if (!node || !node.img || node.locked) return false;
   const image = document.getElementById('bdn-' + nodeId)?.querySelector('.bd-img');
+  // Cloudの画像カードは縮小版で表示している（bdCloudReducedImageSource）。元のサイズは、この操作の時だけ
+  // 原寸を1回読んで確かめる（縮小版の寸法を元のサイズとして保存しない）。
+  const reducedDisplay = image?.dataset?.bdReducedImage === '1';
+  const originalKnown = reducedDisplay && node._imgOriginalSizeFor === node.img;
+  if (reducedDisplay && !originalKnown) {
+    if (node._restoreNaturalSizePending) return false;
+    node._restoreNaturalSizePending = true;
+    const source = node.img;
+    const failed = () => {
+      delete node._restoreNaturalSizePending;
+      if (typeof showStatus === 'function') showStatus('元画像を読み込めませんでした。画像ファイルを再指定してください', true);
+    };
+    Promise.resolve(window.MeldexPwaFileUrl?.ensureDisplayUrl?.(source, { fresh: true })).then(info => new Promise((resolve, reject) => {
+      const probe = new Image();
+      probe.onload = () => resolve(probe);
+      probe.onerror = reject;
+      probe.src = info?.url || '';
+    })).then(probe => {
+      delete node._restoreNaturalSizePending;
+      if (node.img !== source || !bd.nodes.includes(node)) return;
+      node._imgOriginalW = probe.naturalWidth || 0;
+      node._imgOriginalH = probe.naturalHeight || 0;
+      node._imgOriginalSizeFor = source;
+      bdRestoreImageNaturalSize(nodeId);
+    }).catch(failed);
+    if (typeof showStatus === 'function') showStatus('画像の読み込み後に元のサイズへ戻します');
+    return false;
+  }
   const applyNaturalSize = () => {
-    const width = Math.round(image?.naturalWidth || node._imgNaturalW || 0);
-    const height = Math.round(image?.naturalHeight || node._imgNaturalH || 0);
+    const width = Math.round(originalKnown ? node._imgOriginalW : (image?.naturalWidth || node._imgNaturalW || 0));
+    const height = Math.round(originalKnown ? node._imgOriginalH : (image?.naturalHeight || node._imgNaturalH || 0));
     delete node._restoreNaturalSizePending;
     if (width <= 0 || height <= 0) {
       if (typeof showStatus === 'function') showStatus('元画像を読み込めませんでした。画像ファイルを再指定してください', true);
@@ -40762,6 +40790,8 @@ function _bdMinimapBounds() {
       return false;
     }
     if (typeof global.bdPushUndo === 'function') global.bdPushUndo();
+    // 再指定した場所は、直前に「見つからない」と覚えていても問い合わせ直す。
+    global.MeldexPwaFileUrl?.forgetMissing?.();
     node.img = next.img;
     node.link = next.link;
     node.linkType = next.linkType;
@@ -47430,6 +47460,13 @@ function bdInitInteraction(root) {
     if (annotationMode && !(e.button === 1 || e.button === 2 || (_spaceDown && e.button === 0))) return;
     if (bdIsTouchPointer(e)) {
       touchPointers.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+      // 1本目の指がトピックの上に乗っただけ（まだ動かしていない）なら、2本目の指でピンチへ切り替える。
+      // 以前は1本目がトピックに触れた時点で移動の準備に入り、ピンチが始まらずトピックが動いて保存が走っていた
+      // （画像カードが並ぶボードをスマホで拡大しようとすると、ほぼ必ずトピックの上から始まる。2026-12-15）。
+      if (touchPointers.size >= 2 && drag && !dragMoved && !bd.editing) {
+        drag = null; dragOffsets = null; dragUndoCaptured = false; bd._dragExtracted = false;
+        canvas.classList.remove('bd-node-dragging');
+      }
       if (
         touchPointers.size >= 2 &&
         !bd.editing &&
@@ -56181,6 +56218,22 @@ function bdSyncNodeImageGeometryAfterLayout(div, node, reason) {
   }
 }
 
+// Cloud（Dropbox）では、画像カードを縮小版で表示する（2026-12-15）。大きさは端末の画面に合わせ、
+// 画面の短辺が1280画素以下（スマホ）は最大1024×768、それより大きい画面は最大2048×1536。
+// 原寸のまま表示すると、写真（約1200万画素・1枚あたり展開後約48MB）30枚のボードを開いただけで
+// 表示用のメモリが約0.8GB増え、スマホではページごと落ちる。保存内容（node.img）と、カードを開いた時の
+// ビューワー（原寸）は変えない。動く画像（GIF等）とSVGは縮小版にすると動き・鮮明さを失うため原寸のまま。
+const BD_CLOUD_REDUCED_IMAGE_RE = /\.(?:jpe?g|jpe|jfif|png|heic|heif|tiff?|bmp)$/i;
+function bdCloudReducedImageSource(source) {
+  const raw = String(source || '');
+  if (!window.MeldexRuntimeAdapter?.isDropboxMode?.() || !/\/(?:api\/)?(?:file-raw|media\/file)\?/.test(raw)) return '';
+  const path = window.MeldexPwaFileUrl?.extractPath?.(raw) || '';
+  if (!path || path.startsWith('zip:') || !BD_CLOUD_REDUCED_IMAGE_RE.test(path)) return '';
+  const base = typeof API_BASE === 'string' ? API_BASE : '/api';
+  const shortSide = Math.min(Number(window.screen?.width) || 0, Number(window.screen?.height) || 0) * (Number(window.devicePixelRatio) || 1);
+  return base + '/thumbnail?path=' + encodeURIComponent(path) + '&size=' + (shortSide > 0 && shortSide <= 1280 ? 768 : 1024);
+}
+
 function bdAppendNodeImage(div, node) {
   const playableVideo = bdPlayableVideoInfo(node);
   if (playableVideo) {
@@ -56216,7 +56269,10 @@ function bdAppendNodeImage(div, node) {
   div.appendChild(img);
   // A relocated linked image was just read and verified. Reuse those bytes
   // for this render only; the saved node keeps its original link URL.
-  const source = window.bdTakeRelocatedImagePreview?.(node) || node.img;
+  const preview = window.bdTakeRelocatedImagePreview?.(node);
+  const reduced = preview ? '' : bdCloudReducedImageSource(node.img);
+  const source = preview || reduced || node.img;
+  if (reduced) img.dataset.bdReducedImage = '1';
   if (window.MeldexImageLoading?.track) {
     window.MeldexImageLoading.track(img, {
       host: div, source, delayMs: 0, label: 'ボードの画像を読み込み中...',

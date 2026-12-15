@@ -124,12 +124,13 @@
     const resolveSource = opts.source && window.MeldexRuntimeAdapter?.isBrowserDataMode?.()
       && window.MeldexPwaFileUrl?.extractPath?.(opts.source)
       && window.MeldexPwaFileUrl.ensureDisplayUrl;
-    function loadSource() {
+    function loadSource(fresh) {
       if (!resolveSource) {
         img.src = state.source;
         return;
       }
-      resolveSource(opts.source, { element: img }).then(info => {
+      // 利用者の再読み込み操作（fresh）は、見つからなかった記憶を使わずに問い合わせ直す。
+      resolveSource(opts.source, fresh === true ? { element: img, fresh: true } : { element: img }).then(info => {
         if (state.disposed || state.settled) return;
         if (!info?.url) throw new Error('画像を読み込めません');
         state.source = info.url;
@@ -149,7 +150,7 @@
       setBusy(true);
       state.timer = setTimeout(show, Math.max(0, Number(opts.delayMs ?? DEFAULT_DELAY_MS) || 0));
       img.removeAttribute('src');
-      requestAnimationFrame(loadSource);
+      requestAnimationFrame(() => loadSource(true));
     }
 
     function fail(error) {

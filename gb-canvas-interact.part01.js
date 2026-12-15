@@ -582,6 +582,13 @@ function bdInitInteraction(root) {
     if (annotationMode && !(e.button === 1 || e.button === 2 || (_spaceDown && e.button === 0))) return;
     if (bdIsTouchPointer(e)) {
       touchPointers.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+      // 1本目の指がトピックの上に乗っただけ（まだ動かしていない）なら、2本目の指でピンチへ切り替える。
+      // 以前は1本目がトピックに触れた時点で移動の準備に入り、ピンチが始まらずトピックが動いて保存が走っていた
+      // （画像カードが並ぶボードをスマホで拡大しようとすると、ほぼ必ずトピックの上から始まる。2026-12-15）。
+      if (touchPointers.size >= 2 && drag && !dragMoved && !bd.editing) {
+        drag = null; dragOffsets = null; dragUndoCaptured = false; bd._dragExtracted = false;
+        canvas.classList.remove('bd-node-dragging');
+      }
       if (
         touchPointers.size >= 2 &&
         !bd.editing &&

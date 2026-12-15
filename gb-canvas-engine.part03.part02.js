@@ -326,9 +326,37 @@ function bdRestoreImageNaturalSize(nodeId) {
   const node = bd.nodes.find(item => item.id === nodeId);
   if (!node || !node.img || node.locked) return false;
   const image = document.getElementById('bdn-' + nodeId)?.querySelector('.bd-img');
+  // Cloudの画像カードは縮小版で表示している（bdCloudReducedImageSource）。元のサイズは、この操作の時だけ
+  // 原寸を1回読んで確かめる（縮小版の寸法を元のサイズとして保存しない）。
+  const reducedDisplay = image?.dataset?.bdReducedImage === '1';
+  const originalKnown = reducedDisplay && node._imgOriginalSizeFor === node.img;
+  if (reducedDisplay && !originalKnown) {
+    if (node._restoreNaturalSizePending) return false;
+    node._restoreNaturalSizePending = true;
+    const source = node.img;
+    const failed = () => {
+      delete node._restoreNaturalSizePending;
+      if (typeof showStatus === 'function') showStatus('元画像を読み込めませんでした。画像ファイルを再指定してください', true);
+    };
+    Promise.resolve(window.MeldexPwaFileUrl?.ensureDisplayUrl?.(source, { fresh: true })).then(info => new Promise((resolve, reject) => {
+      const probe = new Image();
+      probe.onload = () => resolve(probe);
+      probe.onerror = reject;
+      probe.src = info?.url || '';
+    })).then(probe => {
+      delete node._restoreNaturalSizePending;
+      if (node.img !== source || !bd.nodes.includes(node)) return;
+      node._imgOriginalW = probe.naturalWidth || 0;
+      node._imgOriginalH = probe.naturalHeight || 0;
+      node._imgOriginalSizeFor = source;
+      bdRestoreImageNaturalSize(nodeId);
+    }).catch(failed);
+    if (typeof showStatus === 'function') showStatus('画像の読み込み後に元のサイズへ戻します');
+    return false;
+  }
   const applyNaturalSize = () => {
-    const width = Math.round(image?.naturalWidth || node._imgNaturalW || 0);
-    const height = Math.round(image?.naturalHeight || node._imgNaturalH || 0);
+    const width = Math.round(originalKnown ? node._imgOriginalW : (image?.naturalWidth || node._imgNaturalW || 0));
+    const height = Math.round(originalKnown ? node._imgOriginalH : (image?.naturalHeight || node._imgNaturalH || 0));
     delete node._restoreNaturalSizePending;
     if (width <= 0 || height <= 0) {
       if (typeof showStatus === 'function') showStatus('元画像を読み込めませんでした。画像ファイルを再指定してください', true);

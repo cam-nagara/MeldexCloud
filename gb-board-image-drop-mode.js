@@ -500,6 +500,8 @@
       return false;
     }
     if (typeof global.bdPushUndo === 'function') global.bdPushUndo();
+    // 再指定した場所は、直前に「見つからない」と覚えていても問い合わせ直す。
+    global.MeldexPwaFileUrl?.forgetMissing?.();
     node.img = next.img;
     node.link = next.link;
     node.linkType = next.linkType;
