@@ -4577,12 +4577,16 @@
     return new URL(_apiUrl('/file-raw'));
   }
 
+  const LOOPBACK_HOST_RE = /^(?:localhost|127\.0\.0\.1|\[::1\])$/i;
+
   function isFileRawUrl(url) {
     if (!url) return false;
     try {
       const parsed = new URL(String(url), document.baseURI || window.location.href);
       const expected = _fileRawPattern();
-      return parsed.origin === expected.origin
+      // デスクトップ版は画像の指定を「http://localhost:8001/api/file-raw?...」の形で保存することがある。
+      // この端末自身を指す宛先（localhost 等）は、ポートが違っても、Cloud版でもアプリ内のファイル指定として扱う。
+      return (parsed.origin === expected.origin || LOOPBACK_HOST_RE.test(parsed.hostname))
         && /\/(?:api\/)?file-raw$/.test(parsed.pathname)
         && parsed.searchParams.has('path');
     } catch {
