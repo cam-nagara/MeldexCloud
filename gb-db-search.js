@@ -268,6 +268,22 @@ function _dbFindRun(direction = 1) {
     return;
   }
   if (!sameQuery) {
+    const findCtx = _dbFindState.ctx;
+    const findDbPath = _dbFindState.dbPath;
+    const skipHydration = _dbFindState._skipHydrationOnce === true;
+    _dbFindState._skipHydrationOnce = false;
+    if (!skipHydration && typeof _dbPivotHasUnhydratedRows === 'function' && _dbPivotHasUnhydratedRows(findCtx)
+        && typeof _dbAwaitFullPivotValues === 'function') {
+      // 大きなシートの未読込の行も検索対象にするため、全件を読み込んでから探し直す。
+      // 読込に失敗した時は読込済みの行だけで探す（同じ読込を繰り返さない）。
+      const startedState = _dbFindState;
+      _dbAwaitFullPivotValues(findCtx, findDbPath).then(ok => {
+        if (_dbFindState !== startedState || _dbFindState.ctx !== findCtx) return;
+        if (!ok) _dbFindState._skipHydrationOnce = true;
+        _dbFindRun(direction);
+      });
+      return;
+    }
     _dbFindState.query = query;
     _dbFindState.matches = _dbFindCollectMatches(query, _dbFindState.ctx, _dbFindState.dbPath);
     _dbFindState.index = direction >= 0 ? 0 : _dbFindState.matches.length - 1;
@@ -380,6 +396,7 @@ async function _dbFindRefreshAfterChange(preferredIndex = 0, target = null) {
   } else if (typeof renderPivot === 'function') {
     renderPivot(ctx);
   }
+  if (typeof _dbAwaitFullPivotValues === 'function') await _dbAwaitFullPivotValues(ctx, dbPath);
   // 検索バーが閉じられた・別のシートで開き直された後は、一致の一覧を書き換えない
   if (_dbFindState !== startedState || _dbFindState.dbPath !== dbPath) return;
   _dbFindState.matches = _dbFindCollectMatches(query, ctx, dbPath);
@@ -438,6 +455,9 @@ async function _dbFindReplaceAll() {
   const queryInput = _dbFindState.bar?.querySelector?.('[data-db-find-query]');
   const query = String(queryInput?.value || '');
   if (!_dbFindRegex(query)) return;
+  // すべて置換は未読込の行を取りこぼさないよう、必ず全件を読み込んでから一致を集める
+  if (typeof _dbAwaitFullPivotValues === 'function'
+      && !(await _dbAwaitFullPivotValues(_dbFindState.ctx, _dbFindState.dbPath))) return;
   if (query !== _dbFindState.query || !_dbFindState.matches.length) _dbFindRun(1);
   const replacement = String(_dbFindState.bar?.querySelector?.('[data-db-find-replace]')?.value || '');
   const matches = _dbFindCollectMatches(query, _dbFindState.ctx, _dbFindState.dbPath);

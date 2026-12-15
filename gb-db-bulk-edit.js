@@ -455,6 +455,14 @@ function _dbUndoBulkDeleteEntities(dbPath, deletedItems, ctx) {
 function _showBulkEditModal(entityNames, ctx, options = {}) {
   const dbPath = (ctx && ctx.dbPath) || state.currentDbPath;
   if (!dbPath) return;
+  // 元に戻す用の変更前の値を正しく取るため、未読込の行があれば全件を読み込んでから開く
+  if (!options._afterFullHydration && typeof _dbPivotHasUnhydratedRows === 'function'
+      && _dbPivotHasUnhydratedRows(ctx) && typeof _dbAwaitFullPivotValues === 'function') {
+    _dbAwaitFullPivotValues(ctx, dbPath).then(ok => {
+      if (ok && !ctx?.destroyed) _showBulkEditModal(entityNames, ctx, { ...options, _afterFullHydration: true });
+    });
+    return;
+  }
   const pivotData = (ctx && ctx.pivotData) || (state.currentDbPath === dbPath ? state.pivotData : null) || {};
   const propTypes = getPropertyTypes(dbPath) || {};
   // pivotData.properties は値のある列だけを持つ。表の見出しと同じく、まだ値の無い列（列タイプだけ設定した列）も

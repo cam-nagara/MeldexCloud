@@ -426,6 +426,12 @@ function _dbSortedEntityNames(data, dbPath, ctx, options = {}) {
   const manualOrder = typeof getDbManualOrder === 'function'
     ? getDbManualOrder(dbPath, { ctx })
     : getDbViewConfig(dbPath).manualOrder;
+  if (data?._unhydratedCount > 0 && ctx && ctx.pivotData === data && typeof _dbScheduleFullHydrationRender === 'function') {
+    const sortsByValue = !!sortCfg.key && !['manual', '__entity__', 'name'].includes(String(sortCfg.key));
+    const filtersByValue = (options.applyAdvancedFilters && Array.isArray(advFilters) && advFilters.length > 0)
+      || Object.keys(columnValueFilters || {}).length > 0;
+    if (sortsByValue || filtersByValue) _dbScheduleFullHydrationRender(ctx, dbPath);
+  }
   let entityNames = Object.keys(entitiesMap);
   if (options.applyAdvancedFilters && Array.isArray(advFilters) && advFilters.length && typeof _dbEntityPassesAdvancedFilters === 'function') {
     entityNames = entityNames.filter(name => _dbEntityPassesAdvancedFilters(entitiesMap[name], advFilters, filterMode, dynamicContext));
@@ -705,6 +711,12 @@ function renderPivot(ctx) {
     : {};
   const propTypes = getPropertyTypes(dbPath, ctx);
   const groupByProp = getGroupBy(dbPath);
+  if (data._unhydratedCount > 0 && typeof _dbScheduleFullHydrationRender === 'function') {
+    const footerAggregates = (typeof getShowFooter === 'function' && getShowFooter(dbPath, { ctx }))
+      && typeof getCountTypes === 'function'
+      && Object.values(getCountTypes(dbPath, { ctx }) || {}).some(type => type && type !== 'none');
+    if (groupByProp || footerAggregates) _dbScheduleFullHydrationRender(ctx, dbPath);
+  }
 
   // カラム順序適用（非表示カラムは除外）
   // colOrderにあるがdata.propertiesに無い空列も保持する

@@ -1360,8 +1360,14 @@ function renderGallery(ctx) {
       if (renderedCount >= entityNames.length) return false;
       const end = Math.min(entityNames.length, renderedCount + batchSize);
       const frag = document.createDocumentFragment();
+      const stubNames = [];
       for (let i = renderedCount; i < end; i++) {
-        frag.appendChild(buildGalleryCard(entityNames[i]));
+        const nm = entityNames[i];
+        if (data.entities?.[nm]?._stub === true) stubNames.push(nm);
+        frag.appendChild(buildGalleryCard(nm));
+      }
+      if (stubNames.length && typeof window._dbRequestPivotWindowHydration === 'function') {
+        window._dbRequestPivotWindowHydration(ctx, dbPath, stubNames);
       }
       renderedCount = end;
       if (sentinel.parentNode === grid) grid.insertBefore(frag, sentinel);

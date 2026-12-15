@@ -1357,15 +1357,27 @@ function loadSavedView(idx, ctx, options = {}) {
   showView(targetView, ctx);
   if (typeof _renderDbViewTabsSafely === 'function') _renderDbViewTabsSafely(ctx);
   else renderDbViewTabs(ctx);
-  if (targetView === 'gallery' || targetView === 'blog') renderGallery(ctx);
-  else if (targetView === 'tree' && typeof renderDbTreeView === 'function') renderDbTreeView(ctx);
-  else if (targetView === 'kanban') renderKanban(ctx);
-  else if (targetView === 'timeline') renderTimeline(ctx);
-  else if (targetView === 'gantt' && typeof renderGantt === 'function') renderGantt(ctx);
-  else if (targetView === 'chart' && typeof renderChart === 'function') renderChart(ctx);
-  else if (targetView === 'graph' && typeof renderGraph === 'function') renderGraph(ctx);
-  else if (targetView === 'form' && typeof renderDbFormView === 'function') renderDbFormView(ctx);
-  else renderPivot(ctx);
+  const renderTargetView = () => {
+    if (targetView === 'gallery' || targetView === 'blog') renderGallery(ctx);
+    else if (targetView === 'tree' && typeof renderDbTreeView === 'function') renderDbTreeView(ctx);
+    else if (targetView === 'kanban') renderKanban(ctx);
+    else if (targetView === 'timeline') renderTimeline(ctx);
+    else if (targetView === 'gantt' && typeof renderGantt === 'function') renderGantt(ctx);
+    else if (targetView === 'chart' && typeof renderChart === 'function') renderChart(ctx);
+    else if (targetView === 'graph' && typeof renderGraph === 'function') renderGraph(ctx);
+    else if (targetView === 'form' && typeof renderDbFormView === 'function') renderDbFormView(ctx);
+    else renderPivot(ctx);
+  };
+  const requiresFullColumns = !['pivot', 'gallery', 'blog'].includes(targetView)
+    || (Array.isArray(v.filters) && v.filters.length > 0)
+    || !!v.groupByProp
+    || (v.sortConfig?.key && !['manual', '__entity__', 'name'].includes(String(v.sortConfig.key)));
+  if (requiresFullColumns && ctx?.pivotData?._unhydratedCount > 0 && typeof _dbEnsureFullPivotHydrated === 'function') {
+    _dbEnsureFullPivotHydrated(ctx, dbPath).then(ok => {
+      if (ok && !ctx.destroyed && ctx.dbPath === dbPath) renderTargetView();
+    });
+  }
+  renderTargetView();
 }
 
 // ビューごとの列の表示と並び順（2026-11-18「表示列を切替」から改名・作り直し）。

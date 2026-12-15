@@ -663,7 +663,9 @@ async function selectDatabase(dbPath, ctx, opts) {
     if (typeof _dbStatusFilterMode === 'function') ctx.filter = _dbStatusFilterMode(dbPath, ctx.filter);
     if (syncGlobalState) state.filter = ctx.filter;
     const filterParam = getFilterParam(ctx.filter);
-    const url = '/pivot?path=' + encodeURIComponent(dbPath) + (filterParam ? '&status_filter=' + filterParam : '');
+    const url = '/pivot?path=' + encodeURIComponent(dbPath) + (filterParam ? '&status_filter=' + filterParam : '')
+      + ((typeof _dbCanUseInitialPivotWindow === 'function' && _dbCanUseInitialPivotWindow(dbViewMode, activeViewForFilter))
+        ? '&window_limit=240' : '');
     // 別パネルへ移った直後も、同じシートの確定済み入力が保存中ならその結果を読んでから描画する。
     if (typeof waitForPendingDbValueMutations === 'function') {
       await waitForPendingDbValueMutations(dbPath);
@@ -671,6 +673,9 @@ async function selectDatabase(dbPath, ctx, opts) {
     }
     const pivotData = await apiFetch(url, { signal: dbLoadController.signal, foreground: true });
     if (isStaleDbLoad()) return completeLoad({ ok: false, stale: true, destroyed: !!ctx.destroyed });
+    if (pivotData?.windowed && typeof _dbExpandWindowedPivotStubs === 'function') {
+      _dbExpandWindowedPivotStubs(pivotData);
+    }
     window.MeldexTopicPlacementUI?.projectSheetPivot?.(dbPath, pivotData);
     if (relationTargetIdsReady) {
       await relationTargetIdsReady;
@@ -680,6 +685,9 @@ async function selectDatabase(dbPath, ctx, opts) {
     if (window.GbDbEntryIdentity) window.GbDbEntryIdentity.registerPivot(dbPath, pivotData);
     ctx.pivotData = pivotData;
     if (syncGlobalState) state.pivotData = ctx.pivotData; // グローバル同期
+    if (pivotData?.windowed && typeof _dbStartBackgroundPivotHydration === 'function') {
+      _dbStartBackgroundPivotHydration(ctx, dbPath, filterParam, dbLoadSeq);
+    }
     // 中断した旧形式の列名の変更が残っていれば、元の状態に戻す（gb-db-property-types.part01.part01.js）。
     if (typeof _ptRecoverInterruptedLegacyRename === 'function') {
       _ptRecoverInterruptedLegacyRename(dbPath, ctx).catch(error => console.warn('中断した列名の変更の確認に失敗:', error));
@@ -1248,3 +1256,262 @@ function _resolveAutoFillPlaceholder(raw) {
 /* シート自動入力・変更ログ → gb-db-autofill.js に分離 */
 
 /* 複数エントリの一括編集 → gb-db-bulk-edit.js に分離 */
+
+/* ==============================
+   数万トピック向けSQLite窓クエリ段階ハイドレーション（M-041）
+   ============================== */
+// 数万トピックのシートで先頭の窓だけを先に読めるか。値で並べ替え・絞り込み・グループ化する
+// ビューや表以外のビュー、Dropbox/Cloudでは従来どおり全件を読む。
+function _dbCanUseInitialPivotWindow(viewMode, activeView) {
+  if (window.MeldexRuntimeAdapter?.isDropboxMode?.()) return false;
+  if (!['pivot', 'gallery', 'blog'].includes(String(viewMode || 'pivot'))) return false;
+  if (Array.isArray(activeView?.filters) && activeView.filters.length > 0) return false;
+  if (activeView?.groupByProp) return false;
+  const sortKey = activeView?.sortConfig?.key;
+  return !sortKey || ['manual', '__entity__', 'name'].includes(String(sortKey));
+}
+
+function _dbExpandWindowedPivotStubs(pivotData) {
+  if (!pivotData || !Array.isArray(pivotData.entity_stubs)) return pivotData;
+  const entities = pivotData.entities || (pivotData.entities = {});
+  const stubs = pivotData.entity_stubs;
+  const stubNames = [];
+  for (let i = 0; i < stubs.length; i += 1) {
+    const item = stubs[i];
+    if (!Array.isArray(item) || !item[0]) continue;
+    const name = String(item[0]);
+    if (!Object.prototype.hasOwnProperty.call(entities, name)) {
+      entities[name] = {
+        _id: String(item[1] || ''),
+        _entry_path: String(item[2] || ''),
+        _stub: true,
+      };
+      stubNames.push(name);
+    }
+  }
+  delete pivotData.entity_stubs;
+  pivotData._stubQueue = stubNames;
+  pivotData._unhydratedCount = stubNames.length;
+  return pivotData;
+}
+
+function _dbMergeHydratedPivotSlice(ctx, dbPath, sliceData) {
+  const pivotData = ctx?.pivotData;
+  if (!pivotData || !sliceData?.entities || ctx?.dbPath !== dbPath) return 0;
+  const targetEntities = pivotData.entities || (pivotData.entities = {});
+  const propSet = new Set(Array.isArray(pivotData.properties) ? pivotData.properties : []);
+  let addedProps = false;
+  if (Array.isArray(sliceData.properties)) {
+    for (let i = 0; i < sliceData.properties.length; i += 1) {
+      const p = sliceData.properties[i];
+      if (p && !propSet.has(p)) {
+        propSet.add(p);
+        pivotData.properties.push(p);
+        addedProps = true;
+      }
+    }
+  }
+  const incoming = sliceData.entities;
+  const hydratedNames = Object.keys(incoming);
+  let mergedCount = 0;
+  for (let i = 0; i < hydratedNames.length; i += 1) {
+    const name = hydratedNames[i];
+    const current = targetEntities[name];
+    // 既にローカル編集等で実データ化されている行は上書きしない
+    if (current && current._stub !== true) continue;
+    const merged = incoming[name] && typeof incoming[name] === 'object' ? { ...incoming[name] } : {};
+    // 読込前の行へ手元で書いた列があれば、その値を優先する（保存応答より古い読込で戻さない）
+    if (current) {
+      Object.keys(current).forEach(key => {
+        if (key !== '_stub' && key !== '_id' && key !== '_entry_path') merged[key] = current[key];
+      });
+    }
+    targetEntities[name] = merged;
+    mergedCount += 1;
+  }
+  if (mergedCount > 0) {
+    if (typeof _stampPivotValueEntityPaths === 'function') {
+      _stampPivotValueEntityPaths(dbPath, { entities: incoming });
+    }
+    if (window.GbDbEntryIdentity?.registerPivot) {
+      window.GbDbEntryIdentity.registerPivot(dbPath, { entities: incoming });
+    }
+    pivotData._unhydratedCount = Math.max(0, (pivotData._unhydratedCount || 0) - mergedCount);
+    if (pivotData._unhydratedCount === 0) {
+      pivotData._fullyHydrated = true;
+    }
+  }
+  if (addedProps && ctx?._dbVirtualRows && typeof renderPivot === 'function') {
+    // 新規列が見つかった場合のみヘッダごと再構成
+    renderPivot(pivotData, dbPath, ctx);
+  }
+  return mergedCount;
+}
+
+function _dbRequestPivotWindowHydration(ctx, dbPath, entityNames) {
+  if (!ctx || !dbPath || !Array.isArray(entityNames) || !entityNames.length) return;
+  if (window.MeldexRuntimeAdapter?.isDropboxMode?.()) return;
+  const pivotData = ctx.pivotData;
+  if (!pivotData?.entities) return;
+  if (!ctx._pendingWindowNames) ctx._pendingWindowNames = new Set();
+  if (!ctx._inflightWindowNames) ctx._inflightWindowNames = new Set();
+  for (let i = 0; i < entityNames.length; i += 1) {
+    const nm = entityNames[i];
+    if (nm && pivotData.entities[nm]?._stub === true && !ctx._inflightWindowNames.has(nm)) {
+      ctx._pendingWindowNames.add(nm);
+    }
+  }
+  if (!ctx._pendingWindowNames.size || ctx._windowHydrateRaf) return;
+  const loadSeq = ctx._dbLoadSeq;
+  const filterParam = typeof getFilterParam === 'function' ? getFilterParam(ctx.filter) : '';
+  ctx._windowHydrateRaf = requestAnimationFrame(async () => {
+    ctx._windowHydrateRaf = 0;
+    if (ctx.destroyed || ctx.dbPath !== dbPath || ctx._dbLoadSeq !== loadSeq) return;
+    const batch = Array.from(ctx._pendingWindowNames).slice(0, 260);
+    batch.forEach(nm => {
+      ctx._pendingWindowNames.delete(nm);
+      ctx._inflightWindowNames.add(nm);
+    });
+    if (!batch.length) return;
+    try {
+      const slice = await apiPost('/pivot/window', {
+        path: dbPath,
+        status_filter: filterParam || null,
+        entity_names: batch,
+      });
+      if (ctx.destroyed || ctx.dbPath !== dbPath || ctx._dbLoadSeq !== loadSeq) return;
+      const merged = _dbMergeHydratedPivotSlice(ctx, dbPath, slice);
+      if (merged > 0) {
+        if (typeof ctx._dbVirtualRows?.renderNow === 'function') {
+          ctx._dbVirtualRows.renderNow(true, false);
+        } else if (typeof _renderCurrentDbView === 'function') {
+          _renderCurrentDbView(ctx, dbPath);
+        }
+      }
+    } catch (_) {
+      // ネットワーク中断・シート切替時は無視
+    } finally {
+      batch.forEach(nm => ctx._inflightWindowNames?.delete(nm));
+      if (ctx._pendingWindowNames?.size && !ctx.destroyed && ctx.dbPath === dbPath) {
+        _dbRequestPivotWindowHydration(ctx, dbPath, Array.from(ctx._pendingWindowNames));
+      }
+    }
+  });
+}
+
+function _dbStartBackgroundPivotHydration(ctx, dbPath, filterParam, loadSeq) {
+  if (!ctx || !dbPath || window.MeldexRuntimeAdapter?.isDropboxMode?.()) return;
+  const pivotData = ctx.pivotData;
+  const queue = Array.isArray(pivotData?._stubQueue) ? pivotData._stubQueue : [];
+  if (!queue.length) return;
+  let cursor = 0;
+  const CHUNK_SIZE = 2000;
+  const pump = async () => {
+    if (ctx.destroyed || ctx.dbPath !== dbPath || ctx._dbLoadSeq !== loadSeq || ctx.pivotData !== pivotData) return;
+    const batch = [];
+    while (cursor < queue.length && batch.length < CHUNK_SIZE) {
+      const nm = queue[cursor++];
+      if (nm && pivotData.entities?.[nm]?._stub === true && !ctx._inflightWindowNames?.has(nm)) {
+        batch.push(nm);
+      }
+    }
+    if (!batch.length) {
+      pivotData._stubQueue = [];
+      pivotData._unhydratedCount = 0;
+      pivotData._fullyHydrated = true;
+      return;
+    }
+    try {
+      const slice = await apiPost('/pivot/window', {
+        path: dbPath,
+        status_filter: filterParam || null,
+        entity_names: batch,
+      });
+      if (ctx.destroyed || ctx.dbPath !== dbPath || ctx._dbLoadSeq !== loadSeq || ctx.pivotData !== pivotData) return;
+      const merged = _dbMergeHydratedPivotSlice(ctx, dbPath, slice);
+      if (merged > 0 && ctx._dbVirtualRows) {
+        const v = ctx._dbVirtualRows;
+        const batchSet = new Set(batch);
+        let touchesVisible = false;
+        for (let i = Math.max(0, v.start); i < Math.min(v.rowTasks.length, v.end); i += 1) {
+          if (v.rowTasks[i]?.entityName && batchSet.has(v.rowTasks[i].entityName)) {
+            touchesVisible = true;
+            break;
+          }
+        }
+        if (touchesVisible && typeof v.renderNow === 'function') {
+          v.renderNow(true, false);
+        }
+      }
+    } catch (_) {
+      return;
+    }
+    if (cursor < queue.length) {
+      setTimeout(pump, 35);
+    } else {
+      pivotData._stubQueue = [];
+      pivotData._fullyHydrated = true;
+    }
+  };
+  setTimeout(pump, 60);
+}
+
+async function _dbEnsureFullPivotHydrated(ctx, dbPath) {
+  if (!ctx || !dbPath || !(ctx.pivotData?._unhydratedCount > 0)) return false;
+  if (ctx._fullPivotHydratingPromise) return ctx._fullPivotHydratingPromise;
+  const loadSeq = ctx._dbLoadSeq;
+  const filterParam = typeof getFilterParam === 'function' ? getFilterParam(ctx.filter) : '';
+  const url = '/pivot?path=' + encodeURIComponent(dbPath) + (filterParam ? '&status_filter=' + filterParam : '');
+  ctx._fullPivotHydratingPromise = (async () => {
+    try {
+      const fullData = await apiFetch(url, { foreground: true, silentError: true });
+      if (ctx.destroyed || ctx.dbPath !== dbPath || ctx._dbLoadSeq !== loadSeq || !fullData?.entities) return false;
+      _dbMergeHydratedPivotSlice(ctx, dbPath, fullData);
+      if (ctx.pivotData) {
+        ctx.pivotData._stubQueue = [];
+        ctx.pivotData._unhydratedCount = 0;
+        ctx.pivotData._fullyHydrated = true;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      delete ctx._fullPivotHydratingPromise;
+    }
+  })();
+  return ctx._fullPivotHydratingPromise;
+}
+
+// 値を見て並べ替え・絞り込み・グループ化・集計する表示は、未読込の行があると結果が欠ける。
+// 全件を読み込んでから現在のビューを描き直す（読込中は手元の行だけで仮表示する）。
+function _dbScheduleFullHydrationRender(ctx, dbPath) {
+  if (!ctx || !dbPath || !(ctx.pivotData?._unhydratedCount > 0)) return false;
+  if (ctx._fullPivotHydratingPromise) return true;
+  _dbEnsureFullPivotHydrated(ctx, dbPath).then(ok => {
+    if (!ok || ctx.destroyed || ctx.dbPath !== dbPath) return;
+    if (typeof _renderCurrentDbView === 'function') _renderCurrentDbView(ctx, dbPath);
+    else if (typeof renderPivot === 'function') renderPivot(ctx);
+  });
+  return true;
+}
+
+// 検索・置換・一括編集のようにシート全体の値を前提にする操作の前に呼ぶ。
+async function _dbAwaitFullPivotValues(ctx, dbPath) {
+  if (!ctx || !dbPath || !(ctx.pivotData?._unhydratedCount > 0)) return true;
+  await _dbEnsureFullPivotHydrated(ctx, dbPath);
+  return !(ctx.pivotData?._unhydratedCount > 0);
+}
+
+function _dbPivotHasUnhydratedRows(ctx) {
+  return !!(ctx?.pivotData?._unhydratedCount > 0);
+}
+
+if (typeof window !== 'undefined') {
+  window._dbScheduleFullHydrationRender = _dbScheduleFullHydrationRender;
+  window._dbAwaitFullPivotValues = _dbAwaitFullPivotValues;
+  window._dbPivotHasUnhydratedRows = _dbPivotHasUnhydratedRows;
+  window._dbExpandWindowedPivotStubs = _dbExpandWindowedPivotStubs;
+  window._dbRequestPivotWindowHydration = _dbRequestPivotWindowHydration;
+  window._dbStartBackgroundPivotHydration = _dbStartBackgroundPivotHydration;
+  window._dbEnsureFullPivotHydrated = _dbEnsureFullPivotHydrated;
+}

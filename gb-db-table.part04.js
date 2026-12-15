@@ -262,13 +262,21 @@ function _dbRunVirtualRowRenderer(ctx, config) {
     // Keep retained rows attached. Moving a focused editor through a fragment
     // blurs it even when the same row DOM is inserted again immediately.
     let cursor = topSpacer.nextSibling || bottomSpacer;
+    const unhydratedVisibleNames = [];
     for (let i = first; i < last; i++) {
-      const row = previousRows.get(i) || _dbRenderVirtualTask(rowTasks[i], config);
+      const task = rowTasks[i];
+      if (task?.kind === 'entity' && task.entityName && ctx.pivotData?.entities?.[task.entityName]?._stub === true) {
+        unhydratedVisibleNames.push(task.entityName);
+      }
+      const row = previousRows.get(i) || _dbRenderVirtualTask(task, config);
       vState.renderedRows.push(row);
       if (row !== cursor) tbody.insertBefore(row, cursor);
       cursor = row.nextSibling || bottomSpacer;
       vState.rowIndexes.set(row, i);
       vState.rowResizeObserver?.observe(row);
+    }
+    if (unhydratedVisibleNames.length && typeof window._dbRequestPivotWindowHydration === 'function') {
+      window._dbRequestPivotWindowHydration(ctx, config.dbPath || ctx.dbPath, unhydratedVisibleNames);
     }
     let heightsChanged = false;
     vState.renderedRows.forEach((row, offset) => {
