@@ -1580,22 +1580,55 @@
     return readings;
   }
 
+  // 辞書作りで使う読みの列（_cloudLinkDict が参照する列と同じ）。
+  function _cloudLinkDictReadingProps(folderNote) {
+    const furigana = _cloudLinkDictFuriganaSpec(folderNote);
+    return [...new Set([...furigana.keys, ...furigana.pairs.flat(), 'ふりがな', 'ルビ', 'フリガナ', 'ruby'])];
+  }
+
+  // 覚えておくのは名前・場所・読みの列だけにする。行の全データを持ち続けない。
+  function _slimCloudLinkDictRows(rows, folderNote) {
+    const wanted = _cloudLinkDictReadingProps(folderNote);
+    return rows.map(row => {
+      const properties = {};
+      for (const key of wanted) {
+        if (Object.prototype.hasOwnProperty.call(row.properties || {}, key)) properties[key] = row.properties[key];
+      }
+      return { name: row.name, path: row.path, properties };
+    });
+  }
+
+  // スマホ・タブレットはページが使えるメモリが小さいので、大きいシートを同時に組み立てない。
+  function _cloudLinkDictParallelReads() {
+    try { return window.matchMedia?.('(pointer: coarse)')?.matches ? 1 : 4; } catch { return 4; }
+  }
+
   async function _cloudLinkDictRows(provider, dbPath, folderNote, status = null) {
+    const release = _holdSheetShardTexts(provider, _normalizeFolderPath(dbPath));
+    const background = { done: null };
+    try {
+      return _slimCloudLinkDictRows(await _cloudLinkDictFullRows(provider, dbPath, folderNote, status, background), folderNote);
+    } finally {
+      // 目次の作り直しは読んだシャードを使うので、終わってから手放す。
+      if (background.done) void background.done.finally(release);
+      else release();
+    }
+  }
+
+  async function _cloudLinkDictFullRows(provider, dbPath, folderNote, status, background) {
     const base = _normalizeFolderPath(dbPath);
     // 分割保管の大きいシートは、行の目次から材料を作る（読みに使う列があるシャードだけ読む）。
     // マニフェストはここで1回だけ読み、目次の確認と保管ファイルの読込の両方で使う（小さいシートの通信を増やさない）。
     const manifest = await _readSheetManifest(provider, base).catch(() => undefined);
-    const furigana = _cloudLinkDictFuriganaSpec(folderNote);
-    const indexed = manifest ? await _sheetLinkDictRowsFromIndex(provider, base, [
-      ...furigana.keys, ...furigana.pairs.flat(), 'ふりがな', 'ルビ', 'フリガナ', 'ruby',
-    ], manifest).catch(() => null) : null;
+    const indexed = manifest ? await _sheetLinkDictRowsFromIndex(provider, base,
+      _cloudLinkDictReadingProps(folderNote), manifest).catch(() => null) : null;
     if (indexed?.rows) return indexed.rows;
     const store = await (async () => {
       const mode = folderNote ? await _sheetStoreMode(provider, base, undefined, { folderNote, manifest }) : undefined;
       return _sheetStoreForRead(provider, base, mode);
     })().catch(() => { if (status) status.failed = true; return null; });
     // 全体を読み終えたので、次からは目次で済むよう裏で目次を作り直す。
-    if (store && indexed?.fallback) void _refreshSheetIndexInBackground(provider, base, indexed.context);
+    if (store && indexed?.fallback) background.done = _refreshSheetIndexInBackground(provider, base, indexed.context);
     if (store) {
       // tombstone行（deleted:true）は削除済みのため、リンク辞書候補から除く。
       return Object.values(store.rows || {}).filter(row => !row?.deleted).map(row => ({
@@ -1694,7 +1727,7 @@
     // 読み直しが要るシートは少数ずつ並行に読む（順に読むと件数ぶん待たされる）。辞書への反映はシートの順のまま。
     const sources = new Array(sheets.length);
     let nextSheet = 0;
-    await Promise.all(Array.from({ length: Math.min(4, sheets.length) }, async () => {
+    await Promise.all(Array.from({ length: Math.min(_cloudLinkDictParallelReads(), sheets.length) }, async () => {
       while (nextSheet < sheets.length) {
         const index = nextSheet++;
         sources[index] = await _cloudLinkDictSource(provider, sheets[index], signatures.get(sheets[index].path), scope);

@@ -837,11 +837,28 @@
     cache.entries.delete(key);
   }
 
+  // 裏の処理（リンク辞書作り）のためだけに読んだシャードを、使い終えたら手放す。表示のために
+  // すでに覚えていた分は残す。以前は起動のたびに保存先の全シートの本体を覚え続け、何も開かなくても
+  // 数百MBを使ってスマホではページごと強制終了していた（2026-12-16 利用者の報告）。
+  function _holdSheetShardTexts(provider, dbPath) {
+    const prefix = _sheetShardPath(dbPath, '_meldex_sheet.cloud.shard-');
+    const before = new Set(_sheetShardTexts.get(provider)?.entries.keys() || []);
+    return () => {
+      const cache = _sheetShardTexts.get(provider);
+      if (!cache) return;
+      for (const [key, entry] of [...cache.entries]) {
+        if (before.has(key) || !entry.path.startsWith(prefix)) continue;
+        cache.chars -= entry.content.length;
+        cache.entries.delete(key);
+      }
+    };
+  }
+
   function _rememberSheetShardText(provider, path, revision, content) {
     _forgetSheetShardText(provider, path);
     if (!revision || typeof content !== 'string' || content.length > SHEET_SHARD_TEXT_CACHE_MAX_CHARS) return;
     const cache = _sheetShardTextCache(provider);
-    cache.entries.set(_sheetShardTextKey(provider, path), { revision, content });
+    cache.entries.set(_sheetShardTextKey(provider, path), { path, revision, content });
     cache.chars += content.length;
     while (cache.chars > SHEET_SHARD_TEXT_CACHE_MAX_CHARS && cache.entries.size) {
       const [oldestKey, oldest] = cache.entries.entries().next().value;
