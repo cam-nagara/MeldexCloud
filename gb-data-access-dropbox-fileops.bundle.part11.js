@@ -1,3 +1,15 @@
+    function moveCompletion(plan, relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false }) {
+      const { source, destination, provider_id: providerId, provider_rev: revision } = plan.selected.intent;
+      const kind = plan.selected.intent.kind === 'directory' ? 'directory' : 'file';
+      const operationId = plan.selected.operation_id;
+      return {
+        operationId,
+        payload: { path: source, destination, kind, provider_id: providerId,
+          provider_rev: revision, aftercare_completed: [] },
+        result: { ok: true, operation_id: operationId, new_path: destination, provider_id: providerId,
+          new_name: movedEntryName(destination, kind), file_id: _fnvFileId(destination), relocate },
+      };
+    }
 
     async function finishDeferredMoveReferences(provider, journal, selected, related = []) {
       const group = selected.intent.reference_batch_id;
@@ -886,15 +898,3 @@
           const execRefs = async () => {
             for (const refJob of refJobs) {
               try { await refJob(); }
-              catch (error) {
-                console.warn('[cloud-move] 移動後の参照更新を後で再試行します。', error);
-                try { referenceWorker.enqueue(); } catch (_) {}
-              }
-            }
-          };
-          await globalThis.navigator.locks.request(moveRefLockName, { mode: 'exclusive' }, execRefs);
-        };
-        const running = globalThis.navigator.locks.request(moveLockName, { mode: 'exclusive' }, body)
-          .then(runRefTails);
-        const tracked = window.__MeldexCloudMoveTails || (window.__MeldexCloudMoveTails = new Set());
-        tracked.add(running);

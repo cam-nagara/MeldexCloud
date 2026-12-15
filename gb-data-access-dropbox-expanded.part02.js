@@ -1157,6 +1157,8 @@
         return;
       }
       if (_isSheetCloudShardFileName(baseName) || _isFolderSchemaFileName(baseName)) return;
+      // 行の目次（派生ファイル）も同じく、検索結果の「ページ」として拾わない。
+      if (baseName === SHEET_CLOUD_INDEX_FILE) return;
       const lower = normalized.toLowerCase();
       if (![...SEARCH_TEXT_EXTS].some(ext => lower.endsWith(ext))) return;
       if (lower.endsWith('.md')) {
@@ -1580,10 +1582,20 @@
 
   async function _cloudLinkDictRows(provider, dbPath, folderNote, status = null) {
     const base = _normalizeFolderPath(dbPath);
+    // 分割保管の大きいシートは、行の目次から材料を作る（読みに使う列があるシャードだけ読む）。
+    // マニフェストはここで1回だけ読み、目次の確認と保管ファイルの読込の両方で使う（小さいシートの通信を増やさない）。
+    const manifest = await _readSheetManifest(provider, base).catch(() => undefined);
+    const furigana = _cloudLinkDictFuriganaSpec(folderNote);
+    const indexed = manifest ? await _sheetLinkDictRowsFromIndex(provider, base, [
+      ...furigana.keys, ...furigana.pairs.flat(), 'ふりがな', 'ルビ', 'フリガナ', 'ruby',
+    ], manifest).catch(() => null) : null;
+    if (indexed?.rows) return indexed.rows;
     const store = await (async () => {
-      const mode = folderNote ? await _sheetStoreMode(provider, base, undefined, { folderNote }) : undefined;
+      const mode = folderNote ? await _sheetStoreMode(provider, base, undefined, { folderNote, manifest }) : undefined;
       return _sheetStoreForRead(provider, base, mode);
     })().catch(() => { if (status) status.failed = true; return null; });
+    // 全体を読み終えたので、次からは目次で済むよう裏で目次を作り直す。
+    if (store && indexed?.fallback) void _refreshSheetIndexInBackground(provider, base, indexed.context);
     if (store) {
       // tombstone行（deleted:true）は削除済みのため、リンク辞書候補から除く。
       return Object.values(store.rows || {}).filter(row => !row?.deleted).map(row => ({
@@ -2088,7 +2100,9 @@
       await _requirePwaProvider(method === 'GET' ? 'read' : 'readwrite'), url.searchParams.get('path') || '', method, body || {},
     );
     if (pathname === '/databases' && method === 'GET') return _listDatabases(await _requirePwaProvider('read'));
-    if (pathname === '/pivot' && method === 'GET') return _readPivot(await _requirePwaProvider('read'), url.searchParams.get('path') || '', url.searchParams.get('status_filter') || '', signal);
+    if (pathname === '/pivot' && method === 'GET') return _readPivot(await _requirePwaProvider('read'), url.searchParams.get('path') || '', url.searchParams.get('status_filter') || '', signal,
+      { windowLimit: Number(url.searchParams.get('window_limit') || 0) });
+    if (pathname === '/pivot/window' && method === 'POST') return _readPivotWindowSlice(await _requirePwaProvider('read'), body || {}, signal);
     if (pathname === '/entity' && method === 'GET') return _readEntity(await _requirePwaProvider('read'), url.searchParams.get('path') || '');
     if (pathname === '/value' && method === 'PUT') return _updateValue(
       await _requirePwaProvider('readwrite'), url.searchParams.get('path') || '', body || {},

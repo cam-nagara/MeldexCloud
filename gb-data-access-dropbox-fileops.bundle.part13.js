@@ -1,3 +1,15 @@
+        let meta;
+        if (preverified && typeof preverified.text === 'string' && preverified.id && preverified.rev) {
+          text = preverified.text;
+          meta = { id: preverified.id, rev: preverified.rev };
+        } else {
+          const verifiedRead = typeof provider.readBytesIdentityFresh === 'function';
+          if (!verifiedRead && typeof provider.readBytesFresh !== 'function') throw new Error('Dropbox bytes fresh read契約を利用できません');
+          const read = verifiedRead ? await provider.readBytesIdentityFresh(item.path) : await provider.readBytesFresh(item.path);
+          text = new TextDecoder('utf-8', { fatal: true }).decode(read.bytes);
+          // The strict snapshot binds bytes to the downloaded object and checks
+          // its current identity. Older providers retain their readback checks.
+          meta = verifiedRead ? { id: read.provider_id, rev: read.revision }
             : read.metadata?.id && read.metadata?.rev === read.revision
               ? read.metadata : await _providerObjectIdentity(provider, item.path, null);
           if (!meta?.id || !meta?.rev || String(read.revision || '') !== String(meta.rev)) {

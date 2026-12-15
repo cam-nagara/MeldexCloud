@@ -1,3 +1,15 @@
+              catch (error) {
+                console.warn('[cloud-move] 移動後の参照更新を後で再試行します。', error);
+                try { referenceWorker.enqueue(); } catch (_) {}
+              }
+            }
+          };
+          await globalThis.navigator.locks.request(moveRefLockName, { mode: 'exclusive' }, execRefs);
+        };
+        const running = globalThis.navigator.locks.request(moveLockName, { mode: 'exclusive' }, body)
+          .then(runRefTails);
+        const tracked = window.__MeldexCloudMoveTails || (window.__MeldexCloudMoveTails = new Set());
+        tracked.add(running);
         running.catch(error => { if (!answered) reject(error); }).finally(() => tracked.delete(running));
       });
       const finishedTail = (value, warnings) => {
@@ -886,15 +898,3 @@
         }
         const preverified = options.publishedSnapshots?.get?.(item.path) || null;
         let text;
-        let meta;
-        if (preverified && typeof preverified.text === 'string' && preverified.id && preverified.rev) {
-          text = preverified.text;
-          meta = { id: preverified.id, rev: preverified.rev };
-        } else {
-          const verifiedRead = typeof provider.readBytesIdentityFresh === 'function';
-          if (!verifiedRead && typeof provider.readBytesFresh !== 'function') throw new Error('Dropbox bytes fresh read契約を利用できません');
-          const read = verifiedRead ? await provider.readBytesIdentityFresh(item.path) : await provider.readBytesFresh(item.path);
-          text = new TextDecoder('utf-8', { fatal: true }).decode(read.bytes);
-          // The strict snapshot binds bytes to the downloaded object and checks
-          // its current identity. Older providers retain their readback checks.
-          meta = verifiedRead ? { id: read.provider_id, rev: read.revision }

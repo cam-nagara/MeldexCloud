@@ -1,3 +1,15 @@
+        history_sync_pending: historySyncPending,
+      };
+    }
+
+    async function _readCloudFileMetaResponse(provider, targetPath) {
+      const resolveAccess = rawObj => {
+        const readOnly = Boolean(
+          rawObj?.read_only
+          || (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(targetPath, provider))
+        );
+        const lockInfo = rawObj?.file_lock_info !== undefined
+          ? rawObj.file_lock_info
           : (typeof window.getItemDropboxLockInfo === 'function' ? window.getItemDropboxLockInfo(targetPath, provider) : null);
         const dropboxLocked = Boolean(rawObj?.dropbox_locked || (lockInfo?.is_locked && lockInfo?.is_lockholder === false));
         const dropboxLockholder = String(rawObj?.dropbox_lockholder || lockInfo?.lockholder_name || '');
@@ -884,17 +896,4 @@
         console.warn('[cloud-move] パス変更後の保護メタデータ更新に失敗しました', errors);
         warnings.push({ stage: 'path-mutation-hooks', message: 'パス変更後の保護メタデータ更新に失敗しました', code: '' });
       }
-    }
-
-    function moveCompletion(plan, relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false }) {
-      const { source, destination, provider_id: providerId, provider_rev: revision } = plan.selected.intent;
-      const kind = plan.selected.intent.kind === 'directory' ? 'directory' : 'file';
-      const operationId = plan.selected.operation_id;
-      return {
-        operationId,
-        payload: { path: source, destination, kind, provider_id: providerId,
-          provider_rev: revision, aftercare_completed: [] },
-        result: { ok: true, operation_id: operationId, new_path: destination, provider_id: providerId,
-          new_name: movedEntryName(destination, kind), file_id: _fnvFileId(destination), relocate },
-      };
     }

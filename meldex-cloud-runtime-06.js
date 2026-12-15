@@ -215815,7 +215815,7 @@ function _resolveAutoFillPlaceholder(raw) {
 // 数万トピックのシートで先頭の窓だけを先に読めるか。値で並べ替え・絞り込み・グループ化する
 // ビューや表以外のビュー、Dropbox/Cloudでは従来どおり全件を読む。
 function _dbCanUseInitialPivotWindow(viewMode, activeView) {
-  if (window.MeldexRuntimeAdapter?.isDropboxMode?.()) return false;
+  // Cloud（Dropbox）も同じ経路を使う。分割保管の大きいシートだけが先頭表示で返り、それ以外は従来どおり全体が返る。
   if (!['pivot', 'gallery', 'blog'].includes(String(viewMode || 'pivot'))) return false;
   if (Array.isArray(activeView?.filters) && activeView.filters.length > 0) return false;
   if (activeView?.groupByProp) return false;
@@ -215902,7 +215902,6 @@ function _dbMergeHydratedPivotSlice(ctx, dbPath, sliceData) {
 
 function _dbRequestPivotWindowHydration(ctx, dbPath, entityNames) {
   if (!ctx || !dbPath || !Array.isArray(entityNames) || !entityNames.length) return;
-  if (window.MeldexRuntimeAdapter?.isDropboxMode?.()) return;
   const pivotData = ctx.pivotData;
   if (!pivotData?.entities) return;
   if (!ctx._pendingWindowNames) ctx._pendingWindowNames = new Set();
@@ -215952,7 +215951,7 @@ function _dbRequestPivotWindowHydration(ctx, dbPath, entityNames) {
 }
 
 function _dbStartBackgroundPivotHydration(ctx, dbPath, filterParam, loadSeq) {
-  if (!ctx || !dbPath || window.MeldexRuntimeAdapter?.isDropboxMode?.()) return;
+  if (!ctx || !dbPath) return;
   const pivotData = ctx.pivotData;
   const queue = Array.isArray(pivotData?._stubQueue) ? pivotData._stubQueue : [];
   if (!queue.length) return;

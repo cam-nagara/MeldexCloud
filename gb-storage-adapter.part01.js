@@ -340,6 +340,13 @@
         || part.startsWith('_') && !/^_meldex_sheet\.cloud(?:\.manifest|\.shard-\d+)?\.json$/i.test(part));
   }
 
+  // 大規模シートの分割ファイル（シャード）。版ごとに端末内へ保存し、再読み込み後の取り直しを省く。
+  const sheetShardCacheName = 'meldex-sheet-shard-files-v1';
+  const SHEET_SHARD_CACHE_MAX_ENTRIES = 768;
+  function _isSheetShardPath(path) {
+    return /(?:^|\/)_meldex_sheet\.cloud\.shard-\d+\.json$/i.test(String(path || ''));
+  }
+
   const DROPBOX_FILE_CACHE_TTL_MS = 20 * 1000;
   const DROPBOX_FILE_CACHE_MAX_ENTRIES = 2048;
   const DROPBOX_FILE_CACHE_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -2795,10 +2802,12 @@
         const hash = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
         const key = new URL('./__meldex_media_cache__/' + hash, document.baseURI).href;
         const small = Number(meta.size || 0) <= 64 * 1024;
-        const maxBytes = small ? 64 * 1024 : 8 * 1024 * 1024;
-        const maxEntries = small ? 2048 : 32;
+        // シャードは1シートで数百本になるため、32件上限の大きい文書用とは別に保存する。
+        const sheetShard = documentFile && _isSheetShardPath(normalized);
+        const maxBytes = small && !sheetShard ? 64 * 1024 : 8 * 1024 * 1024;
+        const maxEntries = sheetShard ? SHEET_SHARD_CACHE_MAX_ENTRIES : small ? 2048 : 32;
         let cache = null;
-        try { cache = await caches.open(documentFile
+        try { cache = await caches.open(sheetShard ? sheetShardCacheName : documentFile
           ? (small ? 'meldex-document-files-v1' : 'meldex-large-document-files-v1')
           : 'meldex-media-files-v1'); } catch (_) {}
         if (this._mediaScope !== scope) throw new Error('画像の取得中にDropboxの保存先が変更されました');
@@ -2846,6 +2855,30 @@
         && this._metaCache.get(normalized)?.id === meta.id && this._metaCache.get(normalized)?.rev === meta.rev;
       return { path: normalized, providerId: meta.id, revision: meta.rev,
         cacheScope: JSON.stringify([scope, location.namespaceKind, location.path]), isCurrent };
+    }
+
+    // フォルダ一覧で確認した版と同じシャードが端末内に保存されていれば、通信せずに返す。
+    // 保存分は「アカウント・保存先・パス・実体ID・版」で引くので、別のアカウントや別の版の
+    // 中身が返ることはない。一覧の版と食い違う・保存が無い・大きさが合わない時は null を返し、
+    // 呼び出し元がダウンロードする。
+    async readListedSheetShardSnapshot(relativePath, listedRevision) {
+      const normalized = _normalizeRelativePath(relativePath);
+      const meta = this._metaCache.get(normalized);
+      if (!listedRevision || !globalThis.caches || !_isSheetShardPath(normalized)
+          || meta?.['.tag'] !== 'file' || !meta.id || meta.rev !== listedRevision) return null;
+      const generation = this._folderSnapshotGeneration;
+      const location = JSON.stringify(this._dropboxLocation(normalized));
+      try {
+        const record = await this._mediaCacheRecord(normalized, true, meta);
+        const response = record?.cache && await record.cache.match(record.key);
+        if (!response) return null;
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (generation !== this._folderSnapshotGeneration || this._mediaScope !== record.scope
+            || location !== JSON.stringify(this._dropboxLocation(normalized))
+            || this._metaCache.get(normalized)?.rev !== listedRevision
+            || (Number.isFinite(Number(meta.size)) && bytes.length !== Number(meta.size))) return null;
+        return { bytes, revision: listedRevision };
+      } catch (_) { return null; /* 端末内の保存は任意。読めなければダウンロードする。 */ }
     }
 
     async readBytesSnapshot(relativePath, { revisit = false, includeIdentity = false, skipMissingGuard = false, listedRow = null, priority, signal } = {}) {
@@ -2942,6 +2975,11 @@
               id: meta.id, rev: meta.rev, size: Number(meta.size ?? saved.size),
             }), { headers: { 'content-type': 'application/json' } }));
             _scheduleDocumentTrim(store.cache, noteRevisitMetadataLimit);
+          }).catch(() => {});
+        } else if (globalThis.caches && _isSheetShardPath(normalized)) {
+          // 表示を待たせずに保存する。保存できなくても次回は取り直すだけ。
+          void this._mediaCacheRecord(normalized, true, meta).then(async record => {
+            if (record && isCurrent()) await this._persistCachedFile(record, saved);
           }).catch(() => {});
         }
       }

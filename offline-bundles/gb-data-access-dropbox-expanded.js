@@ -2091,11 +2091,126 @@
     return null;
   }
 
-  async function _readSheetShard(provider, dbPath, shardFileName) {
-    const data = await _readVersionedJson(provider, _sheetShardPath(dbPath, shardFileName));
+  function _validSheetShard(data) {
     if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
     if (data.kind !== SHEET_CLOUD_SHARD_KIND) return null;
     if (!data.rows || typeof data.rows !== 'object' || Array.isArray(data.rows)) return null;
+    return data;
+  }
+
+  async function _readSheetShard(provider, dbPath, shardFileName) {
+    return _validSheetShard(await _readVersionedJson(provider, _sheetShardPath(dbPath, shardFileName)));
+  }
+
+  // 読んだシャードの中身を版（Dropboxのrev）つきで覚えておき、シート全体を読み直す時に
+  // フォルダ一覧の版と一致するシャードはダウンロードしない（数万行のシートを開き直すたびに
+  // 数百本・百MB超を取り直していた）。版が一致する＝中身が同一なので、覚えた文字列から
+  // 毎回新しいオブジェクトを作る（呼び出し元が行を書き換えても覚えた内容は変わらない）。
+  // 1行の保存など「いまの中身」が要る読み取りは _readSheetShard で必ず取り直す。
+  const SHEET_SHARD_TEXT_CACHE_MAX_CHARS = 96 * 1024 * 1024;
+  const _sheetShardTexts = new WeakMap();
+
+  function _sheetShardTextCache(provider) {
+    let cache = _sheetShardTexts.get(provider);
+    if (!cache) { cache = { entries: new Map(), chars: 0 }; _sheetShardTexts.set(provider, cache); }
+    return cache;
+  }
+
+  function _sheetShardTextKey(provider, path) {
+    return JSON.stringify([provider._mediaScope || '', provider._dropboxLocation?.(path) || path]);
+  }
+
+  function _forgetSheetShardText(provider, path) {
+    const cache = _sheetShardTexts.get(provider);
+    const key = cache && _sheetShardTextKey(provider, path);
+    const entry = key && cache.entries.get(key);
+    if (!entry) return;
+    cache.chars -= entry.content.length;
+    cache.entries.delete(key);
+  }
+
+  function _rememberSheetShardText(provider, path, revision, content) {
+    _forgetSheetShardText(provider, path);
+    if (!revision || typeof content !== 'string' || content.length > SHEET_SHARD_TEXT_CACHE_MAX_CHARS) return;
+    const cache = _sheetShardTextCache(provider);
+    cache.entries.set(_sheetShardTextKey(provider, path), { revision, content });
+    cache.chars += content.length;
+    while (cache.chars > SHEET_SHARD_TEXT_CACHE_MAX_CHARS && cache.entries.size) {
+      const [oldestKey, oldest] = cache.entries.entries().next().value;
+      cache.chars -= oldest.content.length;
+      cache.entries.delete(oldestKey);
+    }
+  }
+
+  // フォルダ一覧が示す各シャードの現在の版。覚えているシャードが1本も無く、端末内の保存も
+  // 使えない時は一覧を取らない（初回の読み込みに通信を足さない）。端末内の保存が使える時の一覧は、
+  // 直後の物理.mdの確認が同じ一覧を再利用するので通信は増えない。
+  // 一覧が取れない・版が分からない時は null で、呼び出し元は従来どおり全シャードをダウンロードする。
+  async function _listedSheetShardRevisions(provider, dbPath, names) {
+    const cache = _sheetShardTexts.get(provider);
+    if (typeof provider.readListedSheetShardSnapshot !== 'function'
+        && (!cache || !names.some(name => cache.entries.has(_sheetShardTextKey(provider, _sheetShardPath(dbPath, name)))))) return null;
+    let entries;
+    try { entries = await _listDirectoryEntries(provider, _normalizeFolderPath(dbPath)); } catch { return null; }
+    const revisions = new Map();
+    for (const item of entries || []) {
+      const revision = item?.handle?.kind === 'file' ? String(item.handle.revision || '') : '';
+      if (revision) revisions.set(item.name, revision);
+    }
+    return revisions;
+  }
+
+  // 同じ版の同じシャードを同時に読もうとした時は、先の読込を待ってその結果（版つきの記憶）を使う。
+  // 起動時のリンク辞書作りとシートを開く操作が重なると、同じシャードを二重にダウンロードしていた。
+  const _sheetShardFlights = new WeakMap();
+  async function _readSheetShardForFullRead(provider, dbPath, shardFileName, listedRevision) {
+    if (!listedRevision || !provider || typeof provider !== 'object') return _readSheetShardForFullReadOnce(provider, dbPath, shardFileName, listedRevision);
+    let flights = _sheetShardFlights.get(provider);
+    if (!flights) { flights = new Map(); _sheetShardFlights.set(provider, flights); }
+    const flightKey = _sheetShardPath(dbPath, shardFileName).toLowerCase() + '\0' + listedRevision;
+    const running = flights.get(flightKey);
+    if (running) {
+      await running.catch(() => null);
+      return _readSheetShardForFullReadOnce(provider, dbPath, shardFileName, listedRevision);
+    }
+    const flight = _readSheetShardForFullReadOnce(provider, dbPath, shardFileName, listedRevision);
+    flights.set(flightKey, flight);
+    try { return await flight; } finally { if (flights.get(flightKey) === flight) flights.delete(flightKey); }
+  }
+
+  async function _readSheetShardForFullReadOnce(provider, dbPath, shardFileName, listedRevision) {
+    const path = _sheetShardPath(dbPath, shardFileName);
+    const cache = _sheetShardTexts.get(provider);
+    const key = cache && _sheetShardTextKey(provider, path);
+    const remembered = key && cache.entries.get(key);
+    if (remembered && listedRevision && remembered.revision === listedRevision) {
+      cache.entries.delete(key);
+      cache.entries.set(key, remembered);
+      const value = JSON.parse(remembered.content);
+      const basis = { provider, path, revision: remembered.revision, content: remembered.content };
+      value[_jsonReadRevision] = basis;
+      if (value.rows && typeof value.rows === 'object') value.rows[_jsonReadRevision] = basis;
+      return _validSheetShard(value);
+    }
+    // ページを読み込み直した後は、端末内に保存した同じ版のシャードを使う。
+    if (listedRevision && typeof provider.readListedSheetShardSnapshot === 'function') {
+      const saved = await provider.readListedSheetShardSnapshot(path, listedRevision).catch(() => null);
+      if (saved?.bytes && saved.revision === listedRevision) {
+        let value = null;
+        try { value = JSON.parse(new TextDecoder().decode(saved.bytes)); } catch { value = null; }
+        if (_validSheetShard(value)) {
+          const savedBasis = { provider, path, revision: listedRevision, content: JSON.stringify(value) };
+          value[_jsonReadRevision] = savedBasis;
+          value.rows[_jsonReadRevision] = savedBasis;
+          _rememberSheetShardText(provider, path, listedRevision, savedBasis.content);
+          return value;
+        }
+      }
+    }
+    const data = await _readSheetShard(provider, dbPath, shardFileName);
+    const basis = data?.[_jsonReadRevision];
+    if (basis?.revision) _rememberSheetShardText(provider, path, basis.revision, basis.content);
+    else _forgetSheetShardText(provider, path);
     return data;
   }
 
@@ -2130,11 +2245,20 @@
     return _shardRowStamp(row) > _shardRowStamp(previous);
   }
 
+  // 全シャードを読んだ時に分かる「各行がどのシャードに入っているか」と各シャードの行数。
+  // 直後の保存（新しい行の置き場所決め）が、同じ全シャードをもう一度読み直さずに済むよう
+  // 読んだストアに添える。保存側は、マニフェストのシャード一覧と一致する時だけ使う。
+  const _sheetShardIndex = Symbol('meldex-sheet-shard-index');
+
   async function _readShardedRawStore(provider, dbPath, manifest, signal) {
     const rows = {};
     const sources = {};
+    const shardIndex = { locations: {}, counts: {} };
     const names = [...new Set((manifest.shards || []).filter(name => typeof name === 'string'))];
-    const shards = await _mapSheetReads(names, name => _readSheetShard(provider, dbPath, name), signal);
+    const listedRevisions = await _listedSheetShardRevisions(provider, dbPath, names);
+    if (signal?.aborted) throw new DOMException('シートの読込が中断されました', 'AbortError');
+    const shards = await _mapSheetReads(names,
+      name => _readSheetShardForFullRead(provider, dbPath, name, listedRevisions?.get(name)), signal);
     for (let index = 0; index < names.length; index += 1) {
       const shardFileName = names[index];
       const shard = shards[index];
@@ -2145,9 +2269,12 @@
             throw new Error(`シートの保管ファイル（シャード ${shardFileName}）を読み取れませんでした。時間をおいてもう一度お試しください`);
           }
         }
+        shardIndex.counts[shardFileName] = 0;
         continue;
       }
+      shardIndex.counts[shardFileName] = Object.keys(shard.rows || {}).length;
       Object.entries(shard.rows || {}).forEach(([key, row]) => {
+        (shardIndex.locations[key] || (shardIndex.locations[key] = [])).push(shardFileName);
         if (!row || typeof row !== 'object' || Array.isArray(row)) return;
         // 同じ行が2本のシャードにある時は、マニフェストが指す方を、どちらも指さなければ新しい方を採る。
         if (rows[key] && !_preferShardCopy(manifest, key, shardFileName, row, rows[key], sources[key])) return;
@@ -2163,6 +2290,7 @@
       modified: String(manifest.modified || ''),
       rows,
       [_sheetReadRows]: JSON.parse(JSON.stringify(rows)),
+      [_sheetShardIndex]: shardIndex,
     };
   }
 
@@ -2244,6 +2372,8 @@
       out[_sheetReadRows] = readRows;
       out.rows[_sheetReadRows] = readRows;
     }
+    const shardIndex = store[_sheetShardIndex] || rawRows[_sheetShardIndex];
+    if (shardIndex) out.rows[_sheetShardIndex] = shardIndex;
     return out;
   }
 
@@ -2298,7 +2428,7 @@
 
   const _sheetStoreEnsureInFlight = new Map();
 
-  async function _ensureSheetStore(provider, dbPath) {
+  async function _ensureSheetStore(provider, dbPath, knownManifest) {
     const key = _normalizeFolderPath(dbPath);
     // 同一フォルダに対する同時作成を1本にまとめる。まとめないと、同じ保管ファイルを
     // 二重に新規作成しようとして片方が必ず競合し、書き込み競合の退避ファイルが
@@ -2306,7 +2436,7 @@
     const running = _sheetStoreEnsureInFlight.get(key);
     if (running) return running;
     const task = (async () => {
-      const existing = await _readSheetStoreMaybe(provider, key);
+      const existing = await _readSheetStoreMaybe(provider, key, undefined, knownManifest);
       if (existing) return existing;
       // 写しでは無く見えても実在する時は、確かめ直した情報で読み直して使う。
       if (await _sheetStoreExistsFresh(provider, key)) {
@@ -2328,11 +2458,18 @@
   }
 
   async function _writeSheetShard(provider, dbPath, shardFileName, rows) {
-    await _writeVersionedJson(provider, _sheetShardPath(dbPath, shardFileName), {
-      kind: SHEET_CLOUD_SHARD_KIND,
-      schema_version: 1,
-      rows,
-    }, rows);
+    const path = _sheetShardPath(dbPath, shardFileName);
+    // 書き込みの成否にかかわらず、覚えた中身は捨てる（次の全体読み込みで取り直す）。
+    _forgetSheetShardText(provider, path);
+    try {
+      await _writeVersionedJson(provider, path, {
+        kind: SHEET_CLOUD_SHARD_KIND,
+        schema_version: 1,
+        rows,
+      }, rows);
+    } finally {
+      _forgetSheetShardText(provider, path);
+    }
   }
 
   async function _writeSheetManifest(provider, dbPath, manifest) {
@@ -2422,15 +2559,30 @@
   async function _writeChangedRowsToShards(provider, dbPath, manifest, changedFileNames, rows) {
     const rowShard = manifest.row_shard = manifest.row_shard || {};
     const shards = manifest.shards = manifest.shards || [];
-    const counts = {};
+    let counts = {};
     // 割り当ての記録が無くても既にシャードに入っている行は、その場所を使い、他の写しを消す
     // （新しいシャードへ足すと同じ行が2本に残り、読む順で古い方が勝つため）。
-    const locations = {};
-    for (const shardFileName of shards) {
-      const shard = await _readSheetShard(provider, dbPath, shardFileName);
-      const shardRows = shard ? Object.keys(shard.rows || {}) : [];
-      counts[shardFileName] = shardRows.length;
-      shardRows.forEach((name) => { (locations[name] || (locations[name] = [])).push(shardFileName); });
+    let locations = {};
+    // 全シャードの中身が要るのは「割り当ての記録が無い行を書く時」だけ。割り当て済みの行の
+    // 更新・削除では読まない（数万行のシートで1行の保存ごとに全シャードを読み直していた）。
+    const needsShardScan = changedFileNames.some((fileName) => {
+      if ((rows ? rows[fileName] : undefined) === undefined) return false;
+      const assigned = rowShard[fileName];
+      return !(assigned && shards.includes(assigned));
+    });
+    const readIndex = rows?.[_sheetShardIndex];
+    if (needsShardScan && readIndex && shards.length === Object.keys(readIndex.counts).length
+        && shards.every(name => Object.hasOwn(readIndex.counts, name))) {
+      // 呼び出し元がこの保存のために全シャードを読んだ直後なら、その結果を使う。
+      counts = { ...readIndex.counts };
+      locations = readIndex.locations;
+    } else if (needsShardScan) {
+      const scanned = await _mapSheetReads(shards, name => _readSheetShard(provider, dbPath, name));
+      shards.forEach((shardFileName, index) => {
+        const shardRows = scanned[index] ? Object.keys(scanned[index].rows || {}) : [];
+        counts[shardFileName] = shardRows.length;
+        shardRows.forEach((name) => { (locations[name] || (locations[name] = [])).push(shardFileName); });
+      });
     }
     const upsertsByShard = {};
     const removalsByShard = {};
@@ -2658,13 +2810,45 @@
     };
   }
 
+  // 分割済みシートの既存行の更新は、マニフェストとその行のシャード1本だけを読み書きする。
+  // 全シャードを読んで全体を組み立て直す経路（数万行で数百通信）を通さない。
+  // 置き場所の記録が無い・古い時は false を返し、呼び出し元が従来の全体経路で処理する。
+  async function _upsertSheetStoreEntryInAssignedShard(provider, dbPath, manifest, fileName, nextRow, basis, normalizedPath) {
+    const shardFileName = manifest?.row_shard?.[fileName];
+    if (typeof shardFileName !== 'string' || !manifest.shards.includes(shardFileName)) return false;
+    const shard = await _readSheetShard(provider, dbPath, shardFileName);
+    if (!shard?.rows?.[fileName]) return false;
+    const current = _normalizeSheetStore({ rows: { [fileName]: shard.rows[fileName] } }, dbPath).rows[fileName];
+    if (!current) return false;
+    if (basis?.row != null && (current.deleted || basis.provider !== provider || basis.path !== normalizedPath
+        || JSON.stringify([current.frontmatter || {}, String(current.body || '')]) !== basis.row)) {
+      throw Object.assign(new Error('トピックが別の画面または端末で更新されています'), { status: 409, code: 'entry_revision_conflict' });
+    }
+    const row = _normalizeSheetStore({ rows: { [fileName]: nextRow } }, dbPath).rows[fileName];
+    // shard.rows は読んだ版（rev）を持つ。同じシャードを他の端末が先に書き換えていれば、
+    // 条件付き保存がここで競合として止める。
+    const mergedRows = { ...shard.rows, [fileName]: row };
+    await _writeSheetShard(provider, dbPath, shardFileName, mergedRows);
+    return true;
+  }
+
   async function _upsertSheetStoreEntry(provider, path, frontmatter, body) {
     const normalized = /\.md$/i.test(_normalizeFolderPath(path)) ? _normalizeFolderPath(path) : _normalizeFolderPath(path) + '.md';
     const dbPath = _dirname(normalized);
-    let store = await _ensureSheetStore(provider, dbPath);
     const fileName = _sheetStoreFileName(normalized);
     const fm = { ...(frontmatter || {}) };
     const basis = fm[_frontmatterReadRevision];
+    if (!fm.type) fm.type = 'settings-entry';
+    const manifest = await _readSheetManifest(provider, dbPath);
+    if (manifest && await _upsertSheetStoreEntryInAssignedShard(provider, dbPath, manifest, fileName, {
+      file_name: fileName,
+      name: _sheetStoreEntityName(fileName),
+      path: _joinPath(dbPath, fileName),
+      frontmatter: fm,
+      body: String(body || ''),
+      updated: _nowIso(),
+    }, basis, normalized)) return;
+    let store = await _ensureSheetStore(provider, dbPath, manifest);
     if (basis?.row != null) {
       const current = store.rows[fileName];
       if (!current || current.deleted || basis.provider !== provider || basis.path !== normalized
@@ -2936,6 +3120,318 @@
       ? { ...result, entity_snapshot: _entityPayloadFromParsed(path, parsed) } : result;
   }
 
+  // ---- 先頭だけ先に表示するための「行の目次」 ----
+  // 数万行のシートは、初めて開く端末で全シャード（数百本・百MB超）を読み終えるまで何も表示できなかった。
+  // シャードごとの行の目次（行名・ID・列名）を派生ファイルへ置き、目次と先頭のシャードだけで表示を始める。
+  // 目次は各シャードの版（Dropboxのrev）つきで、フォルダ一覧の版と一致するシャードの分だけを信用する。
+  // 版が合わないシャードは本体を読んで補うので、旧版・デスクトップ版・別端末が目次を知らずに
+  // シャードを書き換えても誤った行は出ない。目次は消しても作り直せる（正本はシャード）。
+  const SHEET_CLOUD_INDEX_FILE = '_meldex_sheet.cloud.index.json';
+  const SHEET_CLOUD_INDEX_KIND = 'meldex-cloud-sheet-index-v1';
+  const SHEET_WINDOW_MIN_SHARDS = 4;
+  const SHEET_WINDOW_MAX_STALE_SHARDS = 24;
+  const SHEET_WINDOW_FIRST_SHARDS = 3;
+  const _sheetWindowStates = new Map();
+  const _sheetIndexWrites = new Map();
+
+  function _sheetIndexPath(dbPath) {
+    return _joinPath(_normalizeFolderPath(dbPath), SHEET_CLOUD_INDEX_FILE);
+  }
+
+  function _sheetScopeKey(provider, base) {
+    return JSON.stringify([provider?._mediaScope || '', provider?._dropboxLocation?.(base) || base]);
+  }
+
+  // シャード1本の目次。シャードの中身だけで決まる（他のシャードやマニフェストに依存しない）。
+  // 行: [シャード内のキー, ファイル名, 表示名, ID, 種別(0=行 1=削除印 2=行以外), 更新時刻, 表示名と違う時だけ元の行名]
+  function _sheetShardIndexEntry(shard, revision) {
+    const rows = [];
+    const props = new Set();
+    Object.entries(shard?.rows || {}).forEach(([key, row]) => {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) return;
+      const fileName = _sheetStoreFileName(row.file_name || row.path || key);
+      const stamp = String(row.deletedAt || row.updated || '');
+      if (row.deleted) { rows.push([key, fileName, '', '', 1, stamp, '']); return; }
+      const fm = row.frontmatter && typeof row.frontmatter === 'object' && !Array.isArray(row.frontmatter) ? row.frontmatter : {};
+      const isEntry = String(fm.type || 'settings-entry') === 'settings-entry';
+      const name = typeof fm.display_title === 'string' && fm.display_title
+        ? fm.display_title : _sheetStoreEntityName(row.name || fileName);
+      if (isEntry && fm.properties && typeof fm.properties === 'object' && !Array.isArray(fm.properties)) {
+        Object.entries(fm.properties).forEach(([prop, raw]) => {
+          if (!prop.startsWith('_') && !props.has(prop) && _normalizeCandidates(raw).length) props.add(prop);
+        });
+      }
+      const rawName = _sheetStoreEntityName(row.name || fileName);
+      rows.push([key, fileName, name, fm.id ? String(fm.id) : '', isEntry ? 0 : 2, stamp, rawName === name ? '' : rawName]);
+    });
+    return { rev: String(revision || ''), rows, props: [...props] };
+  }
+
+  function _validSheetShardIndexEntry(entry) {
+    return !!entry && typeof entry === 'object' && typeof entry.rev === 'string' && !!entry.rev
+      && Array.isArray(entry.props) && Array.isArray(entry.rows)
+      && entry.rows.every(row => Array.isArray(row) && row.length >= 7
+        && typeof row[0] === 'string' && typeof row[1] === 'string' && typeof row[2] === 'string');
+  }
+
+  // 目次を裏で作り直す。表示は待たせない。書けない（閲覧専用・編集ロック・競合）時は何もしない。
+  function _refreshSheetIndexInBackground(provider, base, context) {
+    const scopeKey = _sheetScopeKey(provider, base);
+    if (_sheetIndexWrites.has(scopeKey)) return _sheetIndexWrites.get(scopeKey);
+    const run = (async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const { names, revisions, index, fresh, listedIndexRevision } = context;
+      const cache = _sheetShardTexts.get(provider);
+      const shards = {};
+      let changed = false, parsed = 0;
+      for (const name of names) {
+        const revision = revisions.get(name);
+        const current = index?.shards?.[name];
+        let entry = fresh?.get(name) || null;
+        if (!entry && _validSheetShardIndexEntry(current) && current.rev === revision) entry = current;
+        if (!entry && cache) {
+          const remembered = cache.entries.get(_sheetShardTextKey(provider, _sheetShardPath(base, name)));
+          if (remembered && remembered.revision === revision) {
+            entry = _sheetShardIndexEntry(JSON.parse(remembered.content), revision);
+            if (++parsed % 8 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+          }
+        }
+        if (!entry || entry.rev !== revision) continue;
+        shards[name] = entry;
+        if (entry !== current) changed = true;
+      }
+      if (!changed || !Object.keys(shards).length) return false;
+      if (provider?._mediaScope !== undefined && _sheetScopeKey(provider, base) !== scopeKey) return false;
+      await _requirePwaProvider('readwrite');
+      await _requireUnlocked(provider, _sheetIndexPath(base), { action: 'sheet-index' });
+      const bytes = new TextEncoder().encode(JSON.stringify({ kind: SHEET_CLOUD_INDEX_KIND, schema_version: 1, shards }));
+      await provider.uploadBytesConditional(_sheetIndexPath(base), bytes,
+        index?.[_jsonReadRevision]?.revision ?? listedIndexRevision ?? null);
+      return true;
+    })().catch(() => false);
+    _sheetIndexWrites.set(scopeKey, run);
+    run.finally(() => { if (_sheetIndexWrites.get(scopeKey) === run) _sheetIndexWrites.delete(scopeKey); });
+    return run;
+  }
+
+  function _pivotRowFromShardRow(base, key, row, expected) {
+    const normalized = row && _normalizeSheetStore({ rows: { [key]: row } }, base).rows[expected.fileName];
+    if (!normalized || normalized.deleted) return null;
+    const fm = normalized.frontmatter || {};
+    if (String(fm.type || '') !== 'settings-entry') return null;
+    const name = typeof fm.display_title === 'string' && fm.display_title
+      ? fm.display_title : _sheetStoreEntityName(normalized.name || expected.fileName);
+    if (name !== expected.name) return null;
+    return _entityRowFromEntry(_joinPath(base, expected.fileName), name, fm, null);
+  }
+
+  // 目次から「どの行がどのシャードにあるか」を組み立てる。全体を読む時と同じ規則で行を決める。
+  // 使えない条件が1つでもあれば null か { fallback } を返し、呼び出し元が従来どおり全体を読む。
+  async function _sheetIndexSnapshot(provider, base, signal, knownManifest) {
+    const manifest = knownManifest === undefined ? await _readSheetManifest(provider, base) : knownManifest;
+    if (!manifest) return null;
+    const names = [...new Set((manifest.shards || []).filter(name => typeof name === 'string'))];
+    if (names.length < SHEET_WINDOW_MIN_SHARDS) return null;
+    let listed;
+    try { listed = await _listDirectoryEntries(provider, base); } catch { return null; }
+    const revisions = new Map();
+    const mdCandidates = [];
+    let listedIndexRevision = null;
+    for (const item of listed || []) {
+      if (item?.handle?.kind !== 'file') continue;
+      const revision = String(item.handle.revision || '');
+      if (item.name === SHEET_CLOUD_INDEX_FILE) listedIndexRevision = revision || null;
+      else if (revision) revisions.set(item.name, revision);
+      if (item.name.endsWith('.md') && !item.name.startsWith('_') && item.name !== _basename(base) + '.md') mdCandidates.push(item);
+    }
+    if (names.some(name => !revisions.get(name))) return null;
+    const context = { names, revisions, index: null, fresh: new Map(), listedIndexRevision, manifest };
+    let index = null;
+    if (listedIndexRevision) {
+      try { index = await _readVersionedJson(provider, _sheetIndexPath(base)); } catch { index = null; }
+      if (!(index && index.kind === SHEET_CLOUD_INDEX_KIND && index.shards && typeof index.shards === 'object' && !Array.isArray(index.shards))) index = null;
+    }
+    context.index = index;
+    if (signal?.aborted) throw new DOMException('シートの読込が中断されました', 'AbortError');
+    const stale = names.filter(name => !(index && _validSheetShardIndexEntry(index.shards[name]) && index.shards[name].rev === revisions.get(name)));
+    // 目次が無い・古すぎる時は全体を読む。読み終えた後に呼び出し元が目次を作り直す。
+    if (!index || stale.length > SHEET_WINDOW_MAX_STALE_SHARDS) return { fallback: true, context };
+    const loaded = new Map();
+    const loadShards = async (shardNames) => {
+      const wanted = shardNames.filter(name => !loaded.has(name));
+      const shards = await _mapSheetReads(wanted, name => _readSheetShardForFullRead(provider, base, name, revisions.get(name)), signal);
+      wanted.forEach((name, i) => loaded.set(name, shards[i]));
+      return wanted.every(name => !!loaded.get(name));
+    };
+    if (!await loadShards(stale)) return { fallback: true, context };
+    const entryOf = (name) => {
+      if (!stale.includes(name)) return index.shards[name];
+      if (!context.fresh.has(name)) {
+        const shard = loaded.get(name);
+        context.fresh.set(name, _sheetShardIndexEntry(shard, shard[_jsonReadRevision]?.revision || ''));
+      }
+      return context.fresh.get(name);
+    };
+    // 全体を読む時（_readShardedRawStore → _normalizeSheetStore → 一覧化）と同じ規則で行を決める。
+    const winners = {};
+    const properties = new Set();
+    for (const shardName of names) {
+      const entry = entryOf(shardName);
+      entry.props.forEach(prop => { if (typeof prop === 'string' && !prop.startsWith('_')) properties.add(prop); });
+      for (const row of entry.rows) {
+        const key = row[0];
+        const previous = winners[key];
+        if (previous && !_preferShardCopy(manifest, key, shardName, { updated: row[5] }, { updated: previous.row[5] }, previous.shard)) continue;
+        winners[key] = { shard: shardName, row };
+      }
+    }
+    const byFileName = {};
+    Object.entries(winners).forEach(([key, winner]) => { byFileName[winner.row[1]] = { key, ...winner }; });
+    // 物理.mdの取り込みが要るかもしれない時は、取り込みを行う全体読込へ任せる。
+    const checked = _sheetMigrationCheckedByBase.get(_sheetScopeKey(provider, base));
+    const sig = mdCandidates.map(item => `${item.name}\0${item.handle?.providerId || ''}\0${item.handle?.revision || ''}`).sort().join('\n');
+    if (!mdCandidates.every(item => byFileName[item.name] || (checked && checked.sig === sig && checked.nonEntryNames.has(item.name)))) {
+      return { fallback: true, context };
+    }
+    return { manifest, names, revisions, stale, context, loaded, loadShards, entryOf, byFileName, properties };
+  }
+
+  // 目次と先頭のシャードだけでシートの一覧を返す（表示内容は全体を読んだ時と同じ順・同じ行になる）。
+  async function _readPivotWindowFromSheetStore(provider, base, folderNote, limit, signal) {
+    const snapshot = await _sheetIndexSnapshot(provider, base, signal);
+    if (!snapshot || snapshot.fallback) return snapshot;
+    const { stale, context, loaded, loadShards, byFileName, properties } = snapshot;
+    const order = {};
+    Object.values(byFileName).forEach((item) => {
+      if (item.row[4] !== 0) return;
+      order[item.row[2]] = { key: item.key, shard: item.shard, fileName: item.row[1], name: item.row[2], id: String(item.row[3] || '') };
+    });
+    const ordered = Object.values(order);
+    // 先頭から、最初の数本のシャードに入っている行までを実データで返す（全体を読んだ時の並びの先頭と一致する）。
+    const firstShards = [];
+    let prefix = 0;
+    for (; prefix < ordered.length; prefix += 1) {
+      const shardName = ordered[prefix].shard;
+      if (firstShards.includes(shardName)) continue;
+      if (firstShards.length >= SHEET_WINDOW_FIRST_SHARDS || prefix >= limit) break;
+      firstShards.push(shardName);
+    }
+    if (!await loadShards(firstShards)) return { fallback: true, context };
+    if (signal?.aborted) throw new DOMException('シートの読込が中断されました', 'AbortError');
+    const entities = {};
+    for (let i = 0; i < prefix; i += 1) {
+      const item = ordered[i];
+      const pivotRow = _pivotRowFromShardRow(base, item.key, loaded.get(item.shard)?.rows?.[item.key], item);
+      // 一覧の版が30秒古く、読んだシャードの方が新しいことがある。食い違ったら全体読込へ任せる。
+      if (!pivotRow) return { fallback: true, context };
+      entities[item.name] = pivotRow;
+    }
+    const stubs = [];
+    for (let i = prefix; i < ordered.length; i += 1) {
+      stubs.push([ordered[i].name, ordered[i].id, _joinPath(base, ordered[i].fileName)]);
+    }
+    const scopeKey = _sheetScopeKey(provider, base);
+    _sheetWindowStates.delete(scopeKey);
+    _sheetWindowStates.set(scopeKey, { order });
+    while (_sheetWindowStates.size > 8) _sheetWindowStates.delete(_sheetWindowStates.keys().next().value);
+    if (stale.length) void _refreshSheetIndexInBackground(provider, base, context);
+    const result = {
+      entities,
+      entity_stubs: stubs,
+      properties: [...properties].sort((a, b) => a.localeCompare(b, 'ja')),
+      new_format: true,
+      cloud_sheet_store: true,
+      windowed: stubs.length > 0,
+      total_entities: ordered.length,
+      hydrated_count: prefix,
+    };
+    const attachmentFolder = await _attachmentFolderForSheet(provider, base, folderNote);
+    if (attachmentFolder) result.attachment_folder = attachmentFolder;
+    return result;
+  }
+
+  // リンク辞書の材料（行名と、読みに使う列の値）を目次から作る。読みに使う列を持たないシャードは読まない。
+  // 以前は起動のたびに、保存先にある全シートの全シャードを読んでいた（数万行のシートで数百通信）。
+  async function _sheetLinkDictRowsFromIndex(provider, base, neededProps, knownManifest) {
+    const snapshot = await _sheetIndexSnapshot(provider, base, undefined, knownManifest);
+    if (!snapshot) return null;
+    if (snapshot.fallback) return snapshot;
+    const { names, stale, context, loaded, loadShards, entryOf, byFileName } = snapshot;
+    const needed = new Set(neededProps);
+    const shardsWithReadings = names.filter(name => entryOf(name).props.some(prop => needed.has(prop)));
+    if (!await loadShards(shardsWithReadings)) return { fallback: true, context };
+    const withReadings = new Set(shardsWithReadings);
+    const rows = [];
+    for (const item of Object.values(byFileName)) {
+      if (item.row[4] === 1) continue;
+      let properties = {};
+      if (withReadings.has(item.shard)) {
+        const normalized = _normalizeSheetStore({ rows: { [item.key]: loaded.get(item.shard)?.rows?.[item.key] } }, base).rows[item.row[1]];
+        if (!normalized || normalized.deleted) return { fallback: true, context };
+        properties = normalized.frontmatter?.properties || {};
+      }
+      rows.push({ name: item.row[6] || item.row[2], path: _joinPath(base, item.row[1]), properties });
+    }
+    if (stale.length) void _refreshSheetIndexInBackground(provider, base, context);
+    return { rows };
+  }
+  internals._sheetLinkDictRowsFromIndex = _sheetLinkDictRowsFromIndex;
+  internals._refreshSheetIndexInBackground = _refreshSheetIndexInBackground;
+
+  // 先に表示した一覧の続き（名前で指定された行）を、その行が入っているシャードだけ読んで返す。
+  async function _readPivotWindowSlice(provider, body, signal) {
+    const base = _normalizeFolderPath(body?.path || '');
+    const wanted = [...new Set((Array.isArray(body?.entity_names) ? body.entity_names : []).map(name => String(name || '')).filter(Boolean))];
+    const statusFilter = String(body?.status_filter || '');
+    const entities = {};
+    const properties = new Set();
+    const add = (name, row) => {
+      entities[name] = row;
+      Object.keys(row).forEach((key) => { if (!key.startsWith('_')) properties.add(key); });
+    };
+    const scopeKey = _sheetScopeKey(provider, base);
+    const state = statusFilter ? null : _sheetWindowStates.get(scopeKey);
+    let missing = wanted;
+    if (state) {
+      const byShard = new Map();
+      missing = [];
+      wanted.forEach((name) => {
+        const item = state.order[name];
+        if (!item) { missing.push(name); return; }
+        if (!byShard.has(item.shard)) byShard.set(item.shard, []);
+        byShard.get(item.shard).push(item);
+      });
+      const shardNames = [...byShard.keys()];
+      let revisions = null;
+      try {
+        revisions = new Map((await _listDirectoryEntries(provider, base))
+          .filter(item => item?.handle?.kind === 'file' && item.handle.revision)
+          .map(item => [item.name, String(item.handle.revision)]));
+      } catch { revisions = null; }
+      const shards = await _mapSheetReads(shardNames,
+        name => _readSheetShardForFullRead(provider, base, name, revisions?.get(name)), signal);
+      shardNames.forEach((shardName, i) => {
+        byShard.get(shardName).forEach((item) => {
+          const row = _pivotRowFromShardRow(base, item.key, shards[i]?.rows?.[item.key], item);
+          if (row) add(item.name, row); else missing.push(item.name);
+        });
+      });
+    }
+    if (missing.length) {
+      // 置き場所が分からない・先に表示した時から変わった行は、全体を読んで答える。
+      _sheetWindowStates.delete(scopeKey);
+      const full = await _readPivot(provider, base, statusFilter, signal);
+      missing.forEach((name) => { if (full?.entities?.[name]) add(name, full.entities[name]); });
+    }
+    return {
+      entities,
+      properties: [...properties].sort((a, b) => a.localeCompare(b, 'ja')),
+      new_format: true,
+      windowed_slice: true,
+    };
+  }
+  internals._readPivotWindowSlice = _readPivotWindowSlice;
+
   async function _readPivotFromSheetStore(provider, dbPath, filters, mode, signal, folderNote) {
     const base = _normalizeFolderPath(dbPath);
     const store = await _sheetStoreForRead(provider, base, mode, signal);
@@ -3018,7 +3514,7 @@
     }
   }
 
-  async function _readPivot(provider, dbPath, statusFilter, signal) {
+  async function _readPivot(provider, dbPath, statusFilter, signal, options = {}) {
     const base = _normalizeFolderPath(dbPath);
     const directNote = typeof provider.readBytesSnapshot === 'function'
       ? await _folderFrontmatter(provider, base, { forDisplay: true }) : null;
@@ -3034,8 +3530,18 @@
     const kind = await _databaseKind(provider, base, folderNote);
     const filters = statusFilter ? String(statusFilter).split(',').map(v => v.trim()).filter(Boolean) : null;
     if (kind === 'settings-db') {
-      const mode = await _sheetStoreMode(provider, base, signal, { folderNote });
-      if (mode.enabled) return _readPivotFromSheetStore(provider, base, filters, mode, signal, folderNote);
+      // 画面が「先頭だけ先に」を求めていて絞り込みが無い時は、目次と先頭のシャードだけで返す。
+      const windowLimit = !filters && Number(options.windowLimit) > 0 ? Math.max(60, Math.min(5000, Number(options.windowLimit))) : 0;
+      const windowed = windowLimit ? await _readPivotWindowFromSheetStore(provider, base, folderNote, windowLimit, signal) : null;
+      if (windowed && !windowed.fallback) return windowed;
+      // 先頭表示を試した時に読んだマニフェストは、この読込の中でだけ使い回す（同じファイルを2回取らない）。
+      const mode = await _sheetStoreMode(provider, base, signal, { folderNote, manifest: windowed?.context?.manifest });
+      if (mode.enabled) {
+        const full = await _readPivotFromSheetStore(provider, base, filters, mode, signal, folderNote);
+        // 全体を読み終えたので、次に開く端末のために目次を裏で作り直す。
+        if (windowed?.fallback) void _refreshSheetIndexInBackground(provider, base, windowed.context);
+        return full;
+      }
     }
     const entities = {};
     const properties = new Set();
@@ -7475,6 +7981,8 @@
         return;
       }
       if (_isSheetCloudShardFileName(baseName) || _isFolderSchemaFileName(baseName)) return;
+      // 行の目次（派生ファイル）も同じく、検索結果の「ページ」として拾わない。
+      if (baseName === SHEET_CLOUD_INDEX_FILE) return;
       const lower = normalized.toLowerCase();
       if (![...SEARCH_TEXT_EXTS].some(ext => lower.endsWith(ext))) return;
       if (lower.endsWith('.md')) {
@@ -7898,10 +8406,20 @@
 
   async function _cloudLinkDictRows(provider, dbPath, folderNote, status = null) {
     const base = _normalizeFolderPath(dbPath);
+    // 分割保管の大きいシートは、行の目次から材料を作る（読みに使う列があるシャードだけ読む）。
+    // マニフェストはここで1回だけ読み、目次の確認と保管ファイルの読込の両方で使う（小さいシートの通信を増やさない）。
+    const manifest = await _readSheetManifest(provider, base).catch(() => undefined);
+    const furigana = _cloudLinkDictFuriganaSpec(folderNote);
+    const indexed = manifest ? await _sheetLinkDictRowsFromIndex(provider, base, [
+      ...furigana.keys, ...furigana.pairs.flat(), 'ふりがな', 'ルビ', 'フリガナ', 'ruby',
+    ], manifest).catch(() => null) : null;
+    if (indexed?.rows) return indexed.rows;
     const store = await (async () => {
-      const mode = folderNote ? await _sheetStoreMode(provider, base, undefined, { folderNote }) : undefined;
+      const mode = folderNote ? await _sheetStoreMode(provider, base, undefined, { folderNote, manifest }) : undefined;
       return _sheetStoreForRead(provider, base, mode);
     })().catch(() => { if (status) status.failed = true; return null; });
+    // 全体を読み終えたので、次からは目次で済むよう裏で目次を作り直す。
+    if (store && indexed?.fallback) void _refreshSheetIndexInBackground(provider, base, indexed.context);
     if (store) {
       // tombstone行（deleted:true）は削除済みのため、リンク辞書候補から除く。
       return Object.values(store.rows || {}).filter(row => !row?.deleted).map(row => ({
@@ -8406,7 +8924,9 @@
       await _requirePwaProvider(method === 'GET' ? 'read' : 'readwrite'), url.searchParams.get('path') || '', method, body || {},
     );
     if (pathname === '/databases' && method === 'GET') return _listDatabases(await _requirePwaProvider('read'));
-    if (pathname === '/pivot' && method === 'GET') return _readPivot(await _requirePwaProvider('read'), url.searchParams.get('path') || '', url.searchParams.get('status_filter') || '', signal);
+    if (pathname === '/pivot' && method === 'GET') return _readPivot(await _requirePwaProvider('read'), url.searchParams.get('path') || '', url.searchParams.get('status_filter') || '', signal,
+      { windowLimit: Number(url.searchParams.get('window_limit') || 0) });
+    if (pathname === '/pivot/window' && method === 'POST') return _readPivotWindowSlice(await _requirePwaProvider('read'), body || {}, signal);
     if (pathname === '/entity' && method === 'GET') return _readEntity(await _requirePwaProvider('read'), url.searchParams.get('path') || '');
     if (pathname === '/value' && method === 'PUT') return _updateValue(
       await _requirePwaProvider('readwrite'), url.searchParams.get('path') || '', body || {},

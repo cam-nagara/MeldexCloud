@@ -199,7 +199,7 @@ html[data-desktop-launch="1"] #gb-layout-root{
       return Promise.all(keys
         .filter(shouldClearMeldexCache)
         .filter(function (key) {
-          return !preserveUserFiles || !['meldex-media-files-v1', 'meldex-document-files-v1', 'meldex-large-document-files-v1', 'meldex-image-thumbnails-v1', 'meldex-image-thumbnails-rev-v1', 'meldex-image-previews-v1'].includes(key);
+          return !preserveUserFiles || !['meldex-media-files-v1', 'meldex-document-files-v1', 'meldex-large-document-files-v1', 'meldex-sheet-shard-files-v1', 'meldex-image-thumbnails-v1', 'meldex-image-thumbnails-rev-v1', 'meldex-image-previews-v1'].includes(key);
         })
         .map(function (key) { return caches.delete(key); }));
     });
@@ -283,7 +283,7 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
     }
   } catch (e) {}
 })();
-</script><script src="meldex-cloud-runtime-03.js?v=285fb26ecc6891cf"></script><script src="gb-cloud-runtime-config.js?v=e837320cc822ab1b"></script><script src="meldex-cloud-runtime-04.js?v=7670c45ec3ae32c2"></script>
+</script><script src="meldex-cloud-runtime-03.js?v=41769e45625c12c2"></script><script src="gb-cloud-runtime-config.js?v=668ee974774fdea3"></script><script src="meldex-cloud-runtime-04.js?v=d5776200265e6bdd"></script>
 
 
 
@@ -928,7 +928,7 @@ document.querySelectorAll('link[rel~="icon"]').forEach(function(link) {
   <div class="ab-sep"></div>
   <button id="rab-history" type="button" title="履歴" aria-label="履歴" aria-pressed="false" data-action="toggleRightPanelTab('history')"><span class="ico ico-history"></span></button>
 </div>
-<script src="meldex-cloud-runtime-06.js?v=d853e78b854ba75b"></script>
+<script src="meldex-cloud-runtime-06.js?v=8d6420e7a5a5f6af"></script>
 
 
 

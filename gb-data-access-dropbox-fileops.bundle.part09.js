@@ -801,12 +801,24 @@
       }
     }
 
+    // 保存前の「いまの中身」を版つきで覚えておき、次の保存で取り直さない。
+    // 以前は2MBを超える文書を覚えなかったため、数万トピックのボードなど大きい文書は
+    // 自動保存のたびに全体をダウンロードしてから全体をアップロードしていた。
+    // 1件の上限を外し、合計の文字数で上限を掛ける（大きい文書は新しいものを優先して残す）。
+    // （上限は関数の中に置く。この関数は宣言より前の行から呼ばれるため、外側の const は初期化前になる。）
     function _rememberCloudFileRevContent(provider, filePath, etagVal, rawTextVal) {
+      const maxChars = 48 * 1024 * 1024, totalChars = 96 * 1024 * 1024;
       const map = _cloudFileRevMap(provider);
-      if (!map || !etagVal || typeof rawTextVal !== 'string' || rawTextVal.length > 2 * 1024 * 1024) return;
+      if (!map || !etagVal || typeof rawTextVal !== 'string' || rawTextVal.length > maxChars) return;
       _evictCloudFileRevContent(provider, filePath);
       map.set(`${filePath}\n${etagVal}`, rawTextVal);
-      while (map.size > 256) map.delete(map.keys().next().value);
+      let total = 0;
+      for (const value of map.values()) total += value.length;
+      while (map.size > 1 && (map.size > 256 || total > totalChars)) {
+        const oldest = map.keys().next().value;
+        total -= map.get(oldest).length;
+        map.delete(oldest);
+      }
     }
 
     async function _tryFastRevCloudFileSave({
@@ -886,15 +898,3 @@
         ..._savedNoteMetadata(filePath, fastCandidate),
         ...(body?.include_saved_content ? { saved_content: fastCandidate } : {}),
         history_recorded: !historySyncPending,
-        history_sync_pending: historySyncPending,
-      };
-    }
-
-    async function _readCloudFileMetaResponse(provider, targetPath) {
-      const resolveAccess = rawObj => {
-        const readOnly = Boolean(
-          rawObj?.read_only
-          || (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(targetPath, provider))
-        );
-        const lockInfo = rawObj?.file_lock_info !== undefined
-          ? rawObj.file_lock_info
