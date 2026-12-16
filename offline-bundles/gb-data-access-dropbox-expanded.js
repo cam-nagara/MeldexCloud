@@ -2132,8 +2132,7 @@
   // 裏の処理（リンク辞書作り）のためだけに読んだシャードを、使い終えたら手放す。表示のために
   // すでに覚えていた分は残す。以前は起動のたびに保存先の全シートの本体を覚え続け、何も開かなくても
   // 数百MBを使ってスマホではページごと強制終了していた（2026-12-16 利用者の報告）。
-  function _holdSheetShardTexts(provider, dbPath) {
-    const prefix = _sheetShardPath(dbPath, '_meldex_sheet.cloud.shard-');
+  function _holdSheetShardTexts(provider, prefix) {
     const before = new Set(_sheetShardTexts.get(provider)?.entries.keys() || []);
     return () => {
       const cache = _sheetShardTexts.get(provider);
@@ -3189,6 +3188,50 @@
       && Array.isArray(entry.props) && Array.isArray(entry.rows)
       && entry.rows.every(row => Array.isArray(row) && row.length >= 7
         && typeof row[0] === 'string' && typeof row[1] === 'string' && typeof row[2] === 'string');
+  }
+
+  // リンク辞書作り用に、シャードを1本ずつ読んで名前・場所・読みの列だけを抜き、本体はすぐ手放す。
+  // 全体を組み立てる読み方は、全行とその写しと本文を同時に持つため、大きいシートでは数百MBの山になる。
+  // 行の選び方は _readShardedRawStore と同じ。取り込み前の物理ファイルがある・読めないシャードがある時は
+  // null を返し、呼び出し元が従来どおり全体を読む。
+  async function _readSheetRowsForLinkDict(provider, dbPath, manifest, wantedProps, context, parallel) {
+    const names = [...new Set((manifest.shards || []).filter(name => typeof name === 'string'))];
+    const entries = await _listDirectoryEntries(provider, dbPath);
+    const physical = entries.filter(item => item.handle?.kind === 'file' && item.name.endsWith('.md')
+      && !item.name.startsWith('_') && item.name !== _basename(dbPath) + '.md').map(item => item.name);
+    if (physical.some(name => !manifest.row_shard?.[name])) return null;
+    const revisions = await _listedSheetShardRevisions(provider, dbPath, names);
+    const slim = new Array(names.length);
+    let next = 0, unreadable = false;
+    await Promise.all(Array.from({ length: Math.min(parallel, names.length) }, async () => {
+      while (next < names.length && !unreadable) {
+        const at = next++;
+        const release = _holdSheetShardTexts(provider, _sheetShardPath(dbPath, names[at]));
+        try {
+          const shard = await _readSheetShardForFullRead(provider, dbPath, names[at], revisions?.get(names[at]));
+          if (!shard) { unreadable = true; return; }
+          const listed = context?.revisions?.get(names[at]);
+          if (listed && shard[_jsonReadRevision]?.revision === listed) context.fresh.set(names[at], _sheetShardIndexEntry(shard, listed));
+          slim[at] = Object.entries(shard.rows || {})
+            .filter(([, row]) => row && typeof row === 'object' && !Array.isArray(row)).map(([key, row]) => {
+              const all = row.frontmatter?.properties || {};
+              const properties = {};
+              for (const prop of wantedProps) if (Object.prototype.hasOwnProperty.call(all, prop)) properties[prop] = all[prop];
+              return [key, { file_name: row.file_name, name: row.name, path: row.path, updated: row.updated,
+                deleted: row.deleted, deletedAt: row.deletedAt, frontmatter: { properties } }];
+            });
+        } finally { release(); }
+      }
+    }));
+    if (unreadable) return null;
+    const rows = {}, sources = {};
+    slim.forEach((list, index) => list.forEach(([key, row]) => {
+      if (rows[key] && !_preferShardCopy(manifest, key, names[index], row, rows[key], sources[key])) return;
+      rows[key] = row;
+      sources[key] = names[index];
+    }));
+    const store = _normalizeSheetStore({ rows }, dbPath);
+    return physical.every(name => store.rows[name]) ? store : null;
   }
 
   // 目次を裏で作り直す。表示は待たせない。書けない（閲覧専用・編集ロック・競合）時は何もしない。
@@ -8445,7 +8488,7 @@
   }
 
   async function _cloudLinkDictRows(provider, dbPath, folderNote, status = null) {
-    const release = _holdSheetShardTexts(provider, _normalizeFolderPath(dbPath));
+    const release = _holdSheetShardTexts(provider, _joinPath(_normalizeFolderPath(dbPath), '_meldex_sheet.cloud.shard-'));
     const background = { done: null };
     try {
       return _slimCloudLinkDictRows(await _cloudLinkDictFullRows(provider, dbPath, folderNote, status, background), folderNote);
@@ -8464,7 +8507,9 @@
     const indexed = manifest ? await _sheetLinkDictRowsFromIndex(provider, base,
       _cloudLinkDictReadingProps(folderNote), manifest).catch(() => null) : null;
     if (indexed?.rows) return indexed.rows;
-    const store = await (async () => {
+    const light = manifest ? await _readSheetRowsForLinkDict(provider, base, manifest,
+      _cloudLinkDictReadingProps(folderNote), indexed?.context, _cloudLinkDictParallelReads()).catch(() => null) : null;
+    const store = light || await (async () => {
       const mode = folderNote ? await _sheetStoreMode(provider, base, undefined, { folderNote, manifest }) : undefined;
       return _sheetStoreForRead(provider, base, mode);
     })().catch(() => { if (status) status.failed = true; return null; });

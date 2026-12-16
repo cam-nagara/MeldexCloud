@@ -1030,6 +1030,12 @@
     return { path: text.slice(home.length) || '/', namespaceKind: 'home' };
   }
 
+  // resolveFileLocation の答えを左右するアカウント情報。覚えた場所を使い回す側が、変わったことを知るために使う。
+  function fileLocationScope() {
+    const info = _accountRootInfo;
+    return JSON.stringify([info?.['.tag'], info?.home_path, info?.root_namespace_id, info?.home_namespace_id]);
+  }
+
   function _pathRootHeaderFromAccount(account, namespaceKind) {
     if (_normalizeNamespaceKind(namespaceKind) !== 'team_root') return '';
     const rootInfo = account?.root_info || null;
@@ -1784,6 +1790,7 @@
     getNamespaceContext,
     getPathRootHeader,
     resolveFileLocation,
+    fileLocationScope,
     apiRpc,
     waitForFilesChange,
     apiContent,
@@ -6513,10 +6520,72 @@
     }
   }
 
+  // 覚えた一覧（パス → 情報）に、実際のDropbox上の場所からの索引を添えたもの。
+  // 索引に入れるのは、場所で引かれた時に、前回より後に増えたパスの分だけ。
+  // 以前は、覚えていないパスを1件引くたびに覚えた全件の場所を計算し直しており、ファイルの多い保存先では
+  // 起動のたびに画面が1〜2分固まっていた（2026-12-16 利用者の報告）。
+  class LocatedMetaMap extends Map {
+    constructor() {
+      super();
+      this._byLocation = new Map();
+      this._unplaced = new Set();
+      this._samples = new Map();
+      this._scope = null;
+    }
+
+    set(path, meta) {
+      if (!this.has(path)) this._unplaced.add(path);
+      return super.set(path, meta);
+    }
+
+    delete(path) {
+      this._unplaced.delete(path);
+      return super.delete(path);
+    }
+
+    clear() {
+      super.clear();
+      this._resetPlaces(null);
+      this._samples.clear();
+    }
+
+    _resetPlaces(scope) {
+      this._byLocation.clear();
+      this._unplaced = new Set(this.keys());
+      this._scope = scope;
+    }
+
+    // 場所の決まり方が変わったか（保存先・ソースフォルダ・アカウントの切替）を、領域ごとの代表1件で見分ける。
+    placesFor(location, locate, sampleOf, accountScope) {
+      const scopeNow = () => JSON.stringify([accountScope, ...[...this._samples.values()].map(locate)]);
+      const scope = scopeNow();
+      if (this._scope !== scope) this._resetPlaces(scope);
+      const sampled = this._samples.size;
+      for (const path of this._unplaced) {
+        const sample = sampleOf(path);
+        if (!this._samples.has(sample)) this._samples.set(sample, sample);
+        const place = locate(path);
+        if (!place) continue;
+        const paths = this._byLocation.get(place);
+        if (!paths) this._byLocation.set(place, new Set([path]));
+        else { paths.delete(path); paths.add(path); }
+      }
+      this._unplaced.clear();
+      if (this._samples.size !== sampled) this._scope = scopeNow();
+      const found = this._byLocation.get(location);
+      if (!found) return undefined;
+      for (const path of found) {
+        if (this.has(path)) return path;
+        found.delete(path);
+      }
+      return undefined;
+    }
+  }
+
   class DropboxStorageProvider {
     constructor() {
       this.rootHandle = null;
-      this._metaCache = new Map();
+      this._metaCache = new LocatedMetaMap();
       // M-026: Dropboxの番号 → 一覧・照会で覚えたパス。引くときは _metaCache の同じパスの番号と照合する
       // （消えた・移動した記録は照合で外れる）ので、ここを個別に消す必要はない。
       this._idPathIndex = new Map();
@@ -6700,12 +6769,13 @@
       if (this._metaCache.has(normalized)) return { hit: true, meta: this._metaCache.get(normalized) };
       const targetLoc = this._locationCacheKey(normalized);
       if (!targetLoc) return { hit: false, meta: undefined };
-      for (const [key, meta] of this._metaCache.entries()) {
-        if (this._locationCacheKey(key) === targetLoc) {
-          return { hit: true, meta };
-        }
-      }
-      return { hit: false, meta: undefined };
+      const registry = _sourceRegistry();
+      const known = this._metaCache.placesFor(targetLoc, path => this._locationCacheKey(path), path => {
+        if (registry?.isDesktopDrivePath?.(path)) return path;
+        const source = registry?.parseSourcePath?.(path);
+        return source ? path.split('/').slice(0, 2).join('/') : '';
+      }, _auth()?.fileLocationScope?.() || '');
+      return known === undefined ? { hit: false, meta: undefined } : { hit: true, meta: this._metaCache.get(known) };
     }
 
     // M-026: 通信せずに分かる範囲の番号とパス（一覧・照会・保存の応答で覚えたもの）。分からなければ空。
@@ -34266,10 +34336,14 @@ function initIframeMarkup(scrollContainer, options = {}) {
       } catch (_) {}
     }
     const pad = 256;
-    const left = Math.floor(Math.min(0, visibleLeft) - pad);
-    const top = Math.floor(Math.min(0, visibleTop) - pad);
-    const right = Math.ceil(Math.max(wrapper.scrollWidth || 0, wrapper.clientWidth || 0, visibleRight, viewportW / zoom) + pad);
-    const bottom = Math.ceil(Math.max(wrapper.scrollHeight || 0, wrapper.clientHeight || 0, visibleBottom, viewportH / zoom) + pad);
+    // 面は見えている範囲だけを覆う。範囲の外の注釈は overflow:visible で描かれ、面は移動・拡大のたびに追従する。
+    // ボードの広さ（scrollWidth 等）から決めてはいけない。この面自身がボードの広さに含まれるため、移動・拡大・
+    // 回転の1コマごとに余白ぶん大きくなり続け、iPhoneでは二本指で触れただけでページごと落ちていた
+    // （2026-12-16 利用者の報告）。
+    const left = Math.floor(visibleLeft - pad);
+    const top = Math.floor(visibleTop - pad);
+    const right = Math.ceil(visibleRight + pad);
+    const bottom = Math.ceil(visibleBottom + pad);
     return { left, top, width: Math.max(1, right - left), height: Math.max(1, bottom - top) };
   }
   function _applyNotePosition(note, data) {

@@ -1,3 +1,7 @@
+    const newState = !cb.checked;
+    cb.checked = newState;
+    cb.dispatchEvent(new Event('change', { bubbles: true }));
+    container._cbDragState = { checked: newState };
     e.preventDefault();
     // pointerdown で手動トグル済みのため、同じチェックボックスへ届く後続の
     // ネイティブ click（既定のトグル動作）を1回だけ打ち消す。

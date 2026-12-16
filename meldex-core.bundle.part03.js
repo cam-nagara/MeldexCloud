@@ -86,10 +86,14 @@ function initIframeMarkup(scrollContainer, options = {}) {
       } catch (_) {}
     }
     const pad = 256;
-    const left = Math.floor(Math.min(0, visibleLeft) - pad);
-    const top = Math.floor(Math.min(0, visibleTop) - pad);
-    const right = Math.ceil(Math.max(wrapper.scrollWidth || 0, wrapper.clientWidth || 0, visibleRight, viewportW / zoom) + pad);
-    const bottom = Math.ceil(Math.max(wrapper.scrollHeight || 0, wrapper.clientHeight || 0, visibleBottom, viewportH / zoom) + pad);
+    // 面は見えている範囲だけを覆う。範囲の外の注釈は overflow:visible で描かれ、面は移動・拡大のたびに追従する。
+    // ボードの広さ（scrollWidth 等）から決めてはいけない。この面自身がボードの広さに含まれるため、移動・拡大・
+    // 回転の1コマごとに余白ぶん大きくなり続け、iPhoneでは二本指で触れただけでページごと落ちていた
+    // （2026-12-16 利用者の報告）。
+    const left = Math.floor(visibleLeft - pad);
+    const top = Math.floor(visibleTop - pad);
+    const right = Math.ceil(visibleRight + pad);
+    const bottom = Math.ceil(visibleBottom + pad);
     return { left, top, width: Math.max(1, right - left), height: Math.max(1, bottom - top) };
   }
   function _applyNotePosition(note, data) {
@@ -894,7 +898,3 @@ function initIframeMarkup(scrollContainer, options = {}) {
       const clientY = Number.isFinite(ev?.clientY) ? ev.clientY : fallbackRect.top + Math.min(32, Math.max(8, fallbackRect.height / 2));
       const menu = document.createElement('div');
       menu.className = 'gb-context-menu _note-ctx-menu embedded-annotation-note-context-menu annotation-note-context-menu';
-      menu.setAttribute('role', 'menu');
-      menu.setAttribute('aria-label', 'アノテート付箋メニュー');
-      menu.style.position = 'fixed';
-      menu.style.zIndex = '210';

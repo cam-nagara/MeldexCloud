@@ -1,3 +1,7 @@
+    return typeof getTargetPath === 'function' ? String(getTargetPath() || '') : '';
+  }
+
+  function _saParseAnnotationData(item, message = '一部のアノテートデータを読み込めませんでした') {
     const raw = item?.data;
     if (raw == null || raw === '') return {};
     if (typeof raw !== 'string') return raw || {};
@@ -894,7 +898,3 @@ function enableCheckboxDragToggle(container, scopeSelector) {
     const cb = e.target.closest('input[type="checkbox"]');
     if (!cb || cb.disabled) return;
     if (scopeSelector && !cb.closest(scopeSelector)) return;
-    const newState = !cb.checked;
-    cb.checked = newState;
-    cb.dispatchEvent(new Event('change', { bubbles: true }));
-    container._cbDragState = { checked: newState };

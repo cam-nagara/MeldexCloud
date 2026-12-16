@@ -1604,7 +1604,7 @@
   }
 
   async function _cloudLinkDictRows(provider, dbPath, folderNote, status = null) {
-    const release = _holdSheetShardTexts(provider, _normalizeFolderPath(dbPath));
+    const release = _holdSheetShardTexts(provider, _joinPath(_normalizeFolderPath(dbPath), '_meldex_sheet.cloud.shard-'));
     const background = { done: null };
     try {
       return _slimCloudLinkDictRows(await _cloudLinkDictFullRows(provider, dbPath, folderNote, status, background), folderNote);
@@ -1623,7 +1623,9 @@
     const indexed = manifest ? await _sheetLinkDictRowsFromIndex(provider, base,
       _cloudLinkDictReadingProps(folderNote), manifest).catch(() => null) : null;
     if (indexed?.rows) return indexed.rows;
-    const store = await (async () => {
+    const light = manifest ? await _readSheetRowsForLinkDict(provider, base, manifest,
+      _cloudLinkDictReadingProps(folderNote), indexed?.context, _cloudLinkDictParallelReads()).catch(() => null) : null;
+    const store = light || await (async () => {
       const mode = folderNote ? await _sheetStoreMode(provider, base, undefined, { folderNote, manifest }) : undefined;
       return _sheetStoreForRead(provider, base, mode);
     })().catch(() => { if (status) status.failed = true; return null; });

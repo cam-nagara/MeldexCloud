@@ -930,6 +930,12 @@
     return { path: text.slice(home.length) || '/', namespaceKind: 'home' };
   }
 
+  // resolveFileLocation の答えを左右するアカウント情報。覚えた場所を使い回す側が、変わったことを知るために使う。
+  function fileLocationScope() {
+    const info = _accountRootInfo;
+    return JSON.stringify([info?.['.tag'], info?.home_path, info?.root_namespace_id, info?.home_namespace_id]);
+  }
+
   function _pathRootHeaderFromAccount(account, namespaceKind) {
     if (_normalizeNamespaceKind(namespaceKind) !== 'team_root') return '';
     const rootInfo = account?.root_info || null;
@@ -1684,6 +1690,7 @@
     getNamespaceContext,
     getPathRootHeader,
     resolveFileLocation,
+    fileLocationScope,
     apiRpc,
     waitForFilesChange,
     apiContent,

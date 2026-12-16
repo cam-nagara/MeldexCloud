@@ -1,3 +1,7 @@
+      menu.setAttribute('role', 'menu');
+      menu.setAttribute('aria-label', 'アノテート付箋メニュー');
+      menu.style.position = 'fixed';
+      menu.style.zIndex = '210';
       const hasTail = !!note.querySelector('.ann-tail,.ann-tail-shape');
       let tailOpen = false;
       let tailTrig = null;
@@ -894,7 +898,3 @@ function initStandaloneMarkup(container, getTargetPath) {
   }
 
   function _saCurrentTargetPath() {
-    return typeof getTargetPath === 'function' ? String(getTargetPath() || '') : '';
-  }
-
-  function _saParseAnnotationData(item, message = '一部のアノテートデータを読み込めませんでした') {
