@@ -260,8 +260,71 @@
     }
   }
 
+  // スマホのCloud版が、画面を出したまま突然落ちた時の手がかり。iPhone はページごと終了させるため、落ちた側では
+  // 何も送れない。直前の操作を端末に書いておき、次に開いた時に本人のDropboxの診断記録へ1件だけ残す。
+  // ファイル名・本文は書かない。
+  const UNEXPECTED_EXIT_KEY = 'meldex:last-screen-trail';
+  function _installUnexpectedExitTrail() {
+    if (!_isCloudDataMode() || !window.matchMedia?.('(pointer: coarse)')?.matches) return;
+    let previous = null;
+    try { previous = JSON.parse(localStorage.getItem(UNEXPECTED_EXIT_KEY) || 'null'); } catch {}
+    const startedAt = Date.now();
+    const trail = [];
+    let closed = false;
+    let touches = 0;
+    let moves = 0;
+    const measure = () => {
+      let imagePixels = 0;
+      for (const image of document.images) imagePixels += (image.naturalWidth || 0) * (image.naturalHeight || 0);
+      const canvases = [...document.querySelectorAll('canvas')];
+      const world = document.getElementById('bd-world');
+      return {
+        images: document.images.length, imagePixels, canvases: canvases.length,
+        canvasPixels: canvases.reduce((sum, canvas) => sum + canvas.width * canvas.height, 0),
+        boardOpen: !!world, boardTransform: world ? String(world.style.transform || '').slice(0, 120) : '',
+        nodes: document.getElementsByTagName('*').length,
+      };
+    };
+    const write = (step, extra) => {
+      if (closed) return;
+      trail.push({ at: Date.now() - startedAt, step, ...extra });
+      if (trail.length > 24) trail.shift();
+      try {
+        localStorage.setItem(UNEXPECTED_EXIT_KEY, JSON.stringify({
+          startedAt, version: String(window.MeldexCloudRuntimeConfig?.version?.semver || ''),
+          visible: document.visibilityState === 'visible', screen: [innerWidth, innerHeight, devicePixelRatio], trail,
+        }));
+      } catch {}
+    };
+    // 自分で閉じた・別の画面へ移った・読み直した時は対象外にする
+    const leave = () => { write('leave'); closed = true; try { localStorage.removeItem(UNEXPECTED_EXIT_KEY); } catch {} };
+    write('start');
+    document.addEventListener('visibilitychange', () => write(document.visibilityState));
+    window.addEventListener('pagehide', leave);
+    window.addEventListener('pageshow', event => { if (event.persisted) { closed = false; write('return'); } });
+    document.addEventListener('pointerdown', () => { touches++; moves = 0; write('down', { touches, ...(touches === 1 ? measure() : {}) }); }, { capture: true, passive: true });
+    document.addEventListener('pointermove', () => { moves++; }, { capture: true, passive: true });
+    const lift = event => {
+      touches = Math.max(0, touches - 1);
+      write(event.type === 'pointercancel' ? 'cancel' : 'up', { touches, moves });
+      // 指を離してから何秒後に落ちたかを見分ける
+      if (!touches) [150, 600, 2000].forEach(ms => setTimeout(() => write('after-' + ms), ms));
+    };
+    document.addEventListener('pointerup', lift, { capture: true, passive: true });
+    document.addEventListener('pointercancel', lift, { capture: true, passive: true });
+    if (previous?.visible && Array.isArray(previous.trail) && previous.trail.length && isCrashReportEnabled()) {
+      setTimeout(() => {
+        _writeCloudCrashReport({
+          type: 'unexpected-exit', time: _nowIso(), restartedAfterMs: startedAt - (previous.startedAt + previous.trail.at(-1).at),
+          userAgent: navigator.userAgent, previous,
+        }).catch(() => {});
+      }, 12000);
+    }
+  }
+
   function _boot() {
     _installPwaHandlers();
+    _installUnexpectedExitTrail();
     _bindSettingsObserver();
     _configureCloudManualReporter();
     _configureCloudCrashReporter();

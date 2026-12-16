@@ -9517,12 +9517,15 @@
       return this._relocatePathsBatch('copy', entries, options);
     }
 
-    async preflight() {
-      this._metaCache.clear();
-      this._metaCheckedAt.clear();
-      this._fileCache.clear();
-      this._fileDownloadInFlight.clear();
-      this._forgetListCache('');
+    async preflight(options = {}) {
+      // 画面を出した後の裏の確認（keepCaches）では、表示中の一覧が使っている手元の写しを捨てない。
+      if (!options.keepCaches) {
+        this._metaCache.clear();
+        this._metaCheckedAt.clear();
+        this._fileCache.clear();
+        this._fileDownloadInFlight.clear();
+        this._forgetListCache('');
+      }
       const vaultPath = this.getVaultPath();
       if (!vaultPath) throw new Error('Dropboxの保存先フォルダが未設定です');
       const mountInfo = await this.findMountedFolderByPath();
@@ -9614,6 +9617,9 @@
         securityScopeId,
         name: mountInfo?.name || rootMeta.name || this.getVaultName(),
         path: vaultPath,
+        // 次の起動で、確認を待たずに画面を出してよいかの判定に使う（gb-cloud-bootstrap.js）
+        vaultNamespace: _auth()?.getVaultNamespaceKind?.() || '',
+        connectionKind: connection?.kind || '',
         access,
         shared: !!mountInfo,
         accountId: account?.account_id || '',
@@ -9688,8 +9694,8 @@
     async describeWorkspace() {
       return _activeProvider().getWorkspaceInfo(true);
     },
-    async preflight() {
-      return _activeProvider().preflight();
+    async preflight(options) {
+      return _activeProvider().preflight(options);
     },
   };
 })();

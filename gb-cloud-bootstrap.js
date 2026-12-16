@@ -1249,6 +1249,78 @@
     return _auth()?.hasConnection?.(session) ?? !!session?.refreshToken;
   }
 
+  // 前回の起動で「自分のDropbox・編集可」と確かめた保存先か。アカウントと保存先が1つでも違えば false。
+  // 共有フォルダは権限が外から変わるため対象にせず、今までどおり確認を終えてから画面を出す。
+  function _canLaunchWithKnownWorkspace(session) {
+    const known = _runtime().getWorkspaceState?.();
+    const accountId = String(session?.accountId || session?.account?.account_id || '');
+    return !!(known && accountId && known.kind === 'dropbox' && known.access === 'editor'
+      && known.connectionKind === 'personal' && !known.shared && known.securityScopeId
+      && known.accountId === accountId && known.path === _auth().getVaultPath()
+      && known.vaultNamespace === (_auth().getVaultNamespaceKind?.() || ''));
+  }
+
+  // 最初の画面が出てから走らせる。起動直後の一覧の読み込みと通信を取り合わないため。
+  function _afterFirstScreen(run) {
+    let started = false;
+    const start = () => {
+      if (started) return;
+      started = true;
+      run();
+    };
+    window.addEventListener('meldex-startup-ready', () => setTimeout(start, 4000), { once: true });
+    setTimeout(start, 20000);
+  }
+
+  async function _verifyKnownWorkspace() {
+    let preflight;
+    try {
+      const provider = window.MeldexStorageAdapter.getProvider();
+      const lock = await _sharedCompatibilityLock(provider);
+      if (lock?.locked || lock?.unavailable) {
+        _applyCompatibilityReadonly(lock);
+        return;
+      }
+      preflight = await window.MeldexStorageAdapter.preflight({ keepCaches: true });
+    } catch (error) {
+      // 通信の一時的な失敗では作業を中断させない。つながった時に確かめ直す。
+      const transient = navigator.onLine === false || error?.name === 'TypeError' || error?.name === 'AbortError'
+        || Number(error?.status) === 429 || Number(error?.status) >= 500;
+      if (transient) {
+        window.addEventListener('online', () => { void _verifyKnownWorkspace(); }, { once: true });
+        return;
+      }
+      preflight = { ok: false, message: error?.message || String(error) };
+    }
+    if (!preflight.ok) {
+      const result = await _showDropboxSetupModal(preflight.message);
+      if (result?.ok || result?.switchToLegacy) window.location.reload();
+      return;
+    }
+    if (preflight.access === 'viewer') {
+      document.body.dataset.cloudReadonly = '1';
+      document.body.dataset.cloudReadonlyReason = 'viewer';
+      _applyPhase1UiGuards({ readonly: true });
+      _showBanner('閲覧専用モードです。編集機能は無効化されます。', false);
+      return;
+    }
+    window.MeldexCreatedImageIdentityAftercare?.drainPrepared?.(window.MeldexStorageAdapter.getProvider())
+      ?.catch(error => console.warn('[created-image-identity] startup drain failed', error));
+    _runSystemStorageRetentionCleanupOnce();
+    window.MeldexHomeFolderSharing?.checkCloudHomeFolderSharing?.(preflight)?.catch?.(() => {});
+  }
+
+  function _launchWithKnownWorkspace() {
+    delete document.body.dataset.cloudReadonly;
+    delete document.body.dataset.cloudReadonlyReason;
+    _applyPhase1UiGuards({ readonly: false });
+    _afterFirstScreen(() => {
+      void _verifyKnownWorkspace();
+      _startCloudHealthMonitor();
+    });
+    return true;
+  }
+
   async function prepareLaunch() {
     if (_completeAuthPopup({ handled: false })) return false;
     // The reconnect tab uses the normal Dropbox redirect URI. Keep the launch
@@ -1336,6 +1408,7 @@
       }
       if (reconnect && _runtime().getMode() !== 'dropbox') _runtime().setMode('dropbox');
       clearReconnect();
+      if (!reconnect && !callback.handled && _canLaunchWithKnownWorkspace(session)) return _launchWithKnownWorkspace();
 
       try {
         const provider = window.MeldexStorageAdapter?.getProvider?.();

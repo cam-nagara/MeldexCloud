@@ -9508,9 +9508,17 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
   top: 0;
   left: 0;
   right: 0;
-  height: env(safe-area-inset-top, 0px);
-  background: var(--meldex-top-edge-bg, var(--bg, #0b0d10));
+  /* iOS 26以降は、上端の中央に「固定・幅いっぱい・高さ10px超・不透明な色」の箱が無いと、上端を約105pt ぼかして
+     暗くする（2026-12-16）。ホーム画面から開くと safe-area-inset-top は 0 なので、それだけでは高さ0で効かない。
+     塗るのは枠線（セーフエリアの分）だけで、中身の12pxは色の指定だけを持ち、見た目には何も描かない。
+     opacity・visibility・backdrop-filter を付けると対象から外れる。 */
+  box-sizing: content-box;
+  height: 12px;
+  border-top: env(safe-area-inset-top, 0px) solid var(--meldex-top-edge-bg, var(--bg, #0b0d10));
+  background-color: var(--meldex-top-edge-bg, var(--bg, #0b0d10));
   background-image: none;
+  -webkit-background-clip: text;
+  background-clip: text;
   box-shadow: none;
   pointer-events: none;
   z-index: 2147483000;
@@ -37149,7 +37157,6 @@ body[data-mobile-ui-local="1"] .modal .taste-principles-view .taste-card-weight 
     border: 1px solid var(--border, #333);
     border-radius: 8px;
     box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.32);
-    backdrop-filter: blur(12px);
   }
 
   body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile-editing-ui="1"] .cloud-mobile-inputbar {
@@ -37165,7 +37172,6 @@ body[data-mobile-ui-local="1"] .modal .taste-principles-view .taste-card-weight 
     border: 1px solid var(--border, #333);
     border-radius: 8px;
     box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.32);
-    backdrop-filter: blur(12px);
   }
 
   body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile-editing-ui="1"] .cloud-mobile-chatbar {
@@ -37181,7 +37187,6 @@ body[data-mobile-ui-local="1"] .modal .taste-principles-view .taste-card-weight 
     border: 1px solid var(--border, #333);
     border-radius: 8px;
     box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.32);
-    backdrop-filter: blur(12px);
   }
 
   body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile-editing-ui="1"] .cloud-mobile-boardbar {
@@ -39166,7 +39171,6 @@ body[data-mobile-notion-ui="1"] {
   --mn-fg-muted: var(--fg2, #9b9a97);
   --mn-border: color-mix(in srgb, var(--border, rgba(255, 255, 255, 0.09)) 72%, transparent);
   --mn-accent: var(--accent, #2383e2);
-  --mn-glass: color-mix(in srgb, var(--mn-bg) 92%, transparent);
   --mn-card-bg: color-mix(in srgb, var(--mn-surface) 94%, var(--mn-bg));
   --mn-shadow-sm: 0 1px 4px rgba(0, 0, 0, 0.14);
   --mn-shadow-lg: 0 -8px 32px rgba(0, 0, 0, 0.34);
@@ -39284,9 +39288,8 @@ body[data-mobile-notion-ui="1"] #mn-top-header {
   height: calc(var(--mn-header-h) + var(--cloud-mobile-safe-top, env(safe-area-inset-top, 0px)));
   padding: var(--cloud-mobile-safe-top, env(safe-area-inset-top, 0px)) 8px 0 6px;
   box-sizing: border-box;
-  background: var(--mn-glass);
-  backdrop-filter: blur(18px) saturate(160%);
-  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  /* 中身はこの帯の下を通らないので、すりガラスは要らない。透けた帯は iPhone が上端のぼかしを重ねる原因にもなる。 */
+  background: var(--mn-bg);
   border-bottom: 1px solid var(--mn-border);
   color: var(--mn-fg);
 }
@@ -39430,9 +39433,7 @@ body[data-mobile-notion-ui="1"] #mn-bottom-nav {
   height: calc(var(--mn-bottom-h) + var(--cloud-mobile-safe-bottom, env(safe-area-inset-bottom, 0px)));
   padding: 4px 2px calc(4px + var(--cloud-mobile-safe-bottom, env(safe-area-inset-bottom, 0px))) 2px;
   box-sizing: border-box;
-  background: var(--mn-glass);
-  backdrop-filter: blur(20px) saturate(160%);
-  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  background: var(--mn-bg);
   border-top: 1px solid var(--mn-border);
 }
 

@@ -9386,12 +9386,15 @@
       return this._relocatePathsBatch('copy', entries, options);
     }
 
-    async preflight() {
-      this._metaCache.clear();
-      this._metaCheckedAt.clear();
-      this._fileCache.clear();
-      this._fileDownloadInFlight.clear();
-      this._forgetListCache('');
+    async preflight(options = {}) {
+      // 画面を出した後の裏の確認（keepCaches）では、表示中の一覧が使っている手元の写しを捨てない。
+      if (!options.keepCaches) {
+        this._metaCache.clear();
+        this._metaCheckedAt.clear();
+        this._fileCache.clear();
+        this._fileDownloadInFlight.clear();
+        this._forgetListCache('');
+      }
       const vaultPath = this.getVaultPath();
       if (!vaultPath) throw new Error('Dropboxの保存先フォルダが未設定です');
       const mountInfo = await this.findMountedFolderByPath();
@@ -9483,6 +9486,9 @@
         securityScopeId,
         name: mountInfo?.name || rootMeta.name || this.getVaultName(),
         path: vaultPath,
+        // 次の起動で、確認を待たずに画面を出してよいかの判定に使う（gb-cloud-bootstrap.js）
+        vaultNamespace: _auth()?.getVaultNamespaceKind?.() || '',
+        connectionKind: connection?.kind || '',
         access,
         shared: !!mountInfo,
         accountId: account?.account_id || '',
@@ -9557,8 +9563,8 @@
     async describeWorkspace() {
       return _activeProvider().getWorkspaceInfo(true);
     },
-    async preflight() {
-      return _activeProvider().preflight();
+    async preflight(options) {
+      return _activeProvider().preflight(options);
     },
   };
 })();
@@ -68033,6 +68039,78 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     return _auth()?.hasConnection?.(session) ?? !!session?.refreshToken;
   }
 
+  // 前回の起動で「自分のDropbox・編集可」と確かめた保存先か。アカウントと保存先が1つでも違えば false。
+  // 共有フォルダは権限が外から変わるため対象にせず、今までどおり確認を終えてから画面を出す。
+  function _canLaunchWithKnownWorkspace(session) {
+    const known = _runtime().getWorkspaceState?.();
+    const accountId = String(session?.accountId || session?.account?.account_id || '');
+    return !!(known && accountId && known.kind === 'dropbox' && known.access === 'editor'
+      && known.connectionKind === 'personal' && !known.shared && known.securityScopeId
+      && known.accountId === accountId && known.path === _auth().getVaultPath()
+      && known.vaultNamespace === (_auth().getVaultNamespaceKind?.() || ''));
+  }
+
+  // 最初の画面が出てから走らせる。起動直後の一覧の読み込みと通信を取り合わないため。
+  function _afterFirstScreen(run) {
+    let started = false;
+    const start = () => {
+      if (started) return;
+      started = true;
+      run();
+    };
+    window.addEventListener('meldex-startup-ready', () => setTimeout(start, 4000), { once: true });
+    setTimeout(start, 20000);
+  }
+
+  async function _verifyKnownWorkspace() {
+    let preflight;
+    try {
+      const provider = window.MeldexStorageAdapter.getProvider();
+      const lock = await _sharedCompatibilityLock(provider);
+      if (lock?.locked || lock?.unavailable) {
+        _applyCompatibilityReadonly(lock);
+        return;
+      }
+      preflight = await window.MeldexStorageAdapter.preflight({ keepCaches: true });
+    } catch (error) {
+      // 通信の一時的な失敗では作業を中断させない。つながった時に確かめ直す。
+      const transient = navigator.onLine === false || error?.name === 'TypeError' || error?.name === 'AbortError'
+        || Number(error?.status) === 429 || Number(error?.status) >= 500;
+      if (transient) {
+        window.addEventListener('online', () => { void _verifyKnownWorkspace(); }, { once: true });
+        return;
+      }
+      preflight = { ok: false, message: error?.message || String(error) };
+    }
+    if (!preflight.ok) {
+      const result = await _showDropboxSetupModal(preflight.message);
+      if (result?.ok || result?.switchToLegacy) window.location.reload();
+      return;
+    }
+    if (preflight.access === 'viewer') {
+      document.body.dataset.cloudReadonly = '1';
+      document.body.dataset.cloudReadonlyReason = 'viewer';
+      _applyPhase1UiGuards({ readonly: true });
+      _showBanner('閲覧専用モードです。編集機能は無効化されます。', false);
+      return;
+    }
+    window.MeldexCreatedImageIdentityAftercare?.drainPrepared?.(window.MeldexStorageAdapter.getProvider())
+      ?.catch(error => console.warn('[created-image-identity] startup drain failed', error));
+    _runSystemStorageRetentionCleanupOnce();
+    window.MeldexHomeFolderSharing?.checkCloudHomeFolderSharing?.(preflight)?.catch?.(() => {});
+  }
+
+  function _launchWithKnownWorkspace() {
+    delete document.body.dataset.cloudReadonly;
+    delete document.body.dataset.cloudReadonlyReason;
+    _applyPhase1UiGuards({ readonly: false });
+    _afterFirstScreen(() => {
+      void _verifyKnownWorkspace();
+      _startCloudHealthMonitor();
+    });
+    return true;
+  }
+
   async function prepareLaunch() {
     if (_completeAuthPopup({ handled: false })) return false;
     // The reconnect tab uses the normal Dropbox redirect URI. Keep the launch
@@ -68120,6 +68198,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       }
       if (reconnect && _runtime().getMode() !== 'dropbox') _runtime().setMode('dropbox');
       clearReconnect();
+      if (!reconnect && !callback.handled && _canLaunchWithKnownWorkspace(session)) return _launchWithKnownWorkspace();
 
       try {
         const provider = window.MeldexStorageAdapter?.getProvider?.();
@@ -93028,8 +93107,71 @@ ${reason.message}`
     }
   }
 
+  // スマホのCloud版が、画面を出したまま突然落ちた時の手がかり。iPhone はページごと終了させるため、落ちた側では
+  // 何も送れない。直前の操作を端末に書いておき、次に開いた時に本人のDropboxの診断記録へ1件だけ残す。
+  // ファイル名・本文は書かない。
+  const UNEXPECTED_EXIT_KEY = 'meldex:last-screen-trail';
+  function _installUnexpectedExitTrail() {
+    if (!_isCloudDataMode() || !window.matchMedia?.('(pointer: coarse)')?.matches) return;
+    let previous = null;
+    try { previous = JSON.parse(localStorage.getItem(UNEXPECTED_EXIT_KEY) || 'null'); } catch {}
+    const startedAt = Date.now();
+    const trail = [];
+    let closed = false;
+    let touches = 0;
+    let moves = 0;
+    const measure = () => {
+      let imagePixels = 0;
+      for (const image of document.images) imagePixels += (image.naturalWidth || 0) * (image.naturalHeight || 0);
+      const canvases = [...document.querySelectorAll('canvas')];
+      const world = document.getElementById('bd-world');
+      return {
+        images: document.images.length, imagePixels, canvases: canvases.length,
+        canvasPixels: canvases.reduce((sum, canvas) => sum + canvas.width * canvas.height, 0),
+        boardOpen: !!world, boardTransform: world ? String(world.style.transform || '').slice(0, 120) : '',
+        nodes: document.getElementsByTagName('*').length,
+      };
+    };
+    const write = (step, extra) => {
+      if (closed) return;
+      trail.push({ at: Date.now() - startedAt, step, ...extra });
+      if (trail.length > 24) trail.shift();
+      try {
+        localStorage.setItem(UNEXPECTED_EXIT_KEY, JSON.stringify({
+          startedAt, version: String(window.MeldexCloudRuntimeConfig?.version?.semver || ''),
+          visible: document.visibilityState === 'visible', screen: [innerWidth, innerHeight, devicePixelRatio], trail,
+        }));
+      } catch {}
+    };
+    // 自分で閉じた・別の画面へ移った・読み直した時は対象外にする
+    const leave = () => { write('leave'); closed = true; try { localStorage.removeItem(UNEXPECTED_EXIT_KEY); } catch {} };
+    write('start');
+    document.addEventListener('visibilitychange', () => write(document.visibilityState));
+    window.addEventListener('pagehide', leave);
+    window.addEventListener('pageshow', event => { if (event.persisted) { closed = false; write('return'); } });
+    document.addEventListener('pointerdown', () => { touches++; moves = 0; write('down', { touches, ...(touches === 1 ? measure() : {}) }); }, { capture: true, passive: true });
+    document.addEventListener('pointermove', () => { moves++; }, { capture: true, passive: true });
+    const lift = event => {
+      touches = Math.max(0, touches - 1);
+      write(event.type === 'pointercancel' ? 'cancel' : 'up', { touches, moves });
+      // 指を離してから何秒後に落ちたかを見分ける
+      if (!touches) [150, 600, 2000].forEach(ms => setTimeout(() => write('after-' + ms), ms));
+    };
+    document.addEventListener('pointerup', lift, { capture: true, passive: true });
+    document.addEventListener('pointercancel', lift, { capture: true, passive: true });
+    if (previous?.visible && Array.isArray(previous.trail) && previous.trail.length && isCrashReportEnabled()) {
+      setTimeout(() => {
+        _writeCloudCrashReport({
+          type: 'unexpected-exit', time: _nowIso(), restartedAfterMs: startedAt - (previous.startedAt + previous.trail.at(-1).at),
+          userAgent: navigator.userAgent, previous,
+        }).catch(() => {});
+      }, 12000);
+    }
+  }
+
   function _boot() {
     _installPwaHandlers();
+    _installUnexpectedExitTrail();
     _bindSettingsObserver();
     _configureCloudManualReporter();
     _configureCloudCrashReporter();
