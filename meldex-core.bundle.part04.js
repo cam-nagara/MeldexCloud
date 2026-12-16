@@ -1,3 +1,12 @@
+      ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+      document.querySelectorAll('._note-ctx-menu').forEach(m => m.remove());
+      const restoreTarget = ev?.currentTarget instanceof HTMLElement ? ev.currentTarget : null;
+      const fallbackRect = (restoreTarget || note).getBoundingClientRect();
+      const clientX = Number.isFinite(ev?.clientX) ? ev.clientX : fallbackRect.left + Math.min(32, Math.max(8, fallbackRect.width / 2));
+      const clientY = Number.isFinite(ev?.clientY) ? ev.clientY : fallbackRect.top + Math.min(32, Math.max(8, fallbackRect.height / 2));
+      const menu = document.createElement('div');
+      menu.className = 'gb-context-menu _note-ctx-menu embedded-annotation-note-context-menu annotation-note-context-menu';
       menu.setAttribute('role', 'menu');
       menu.setAttribute('aria-label', 'アノテート付箋メニュー');
       menu.style.position = 'fixed';
@@ -889,12 +898,3 @@ function initStandaloneMarkup(container, getTargetPath) {
     el.setAttribute('stroke', color); el.setAttribute('stroke-width', '1'); el.setAttribute('stroke-opacity', String(normalizedOpacity));
     if (preview) el.setAttribute('stroke-dasharray', '4,4'); else el.removeAttribute('stroke-dasharray');
     return el;
-  }
-  function _renderRect(data, color, opacity, annId) {
-    const el = _saApplyRect(document.createElementNS(_svgNS, 'rect'), data, color, opacity, false);
-    if (annId) el.dataset.annId = annId;
-    layer.appendChild(el);
-    return el;
-  }
-
-  function _saCurrentTargetPath() {

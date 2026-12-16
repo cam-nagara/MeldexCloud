@@ -1,3 +1,12 @@
+}
+
+function enableCheckboxDragToggle(container, scopeSelector) {
+  if (!container || container._cbDragToggleInstalled) return;
+  container._cbDragToggleInstalled = true;
+  container.addEventListener('pointerdown', (e) => {
+    const cb = e.target.closest('input[type="checkbox"]');
+    if (!cb || cb.disabled) return;
+    if (scopeSelector && !cb.closest(scopeSelector)) return;
     const newState = !cb.checked;
     cb.checked = newState;
     cb.dispatchEvent(new Event('change', { bubbles: true }));

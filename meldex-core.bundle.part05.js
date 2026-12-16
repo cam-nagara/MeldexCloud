@@ -1,3 +1,12 @@
+  }
+  function _renderRect(data, color, opacity, annId) {
+    const el = _saApplyRect(document.createElementNS(_svgNS, 'rect'), data, color, opacity, false);
+    if (annId) el.dataset.annId = annId;
+    layer.appendChild(el);
+    return el;
+  }
+
+  function _saCurrentTargetPath() {
     return typeof getTargetPath === 'function' ? String(getTargetPath() || '') : '';
   }
 
@@ -889,12 +898,3 @@ if (typeof window !== 'undefined') {
     positionPopup,
     initIframeMarkup, initStandaloneMarkup, createMarkupToolbar,
   };
-}
-
-function enableCheckboxDragToggle(container, scopeSelector) {
-  if (!container || container._cbDragToggleInstalled) return;
-  container._cbDragToggleInstalled = true;
-  container.addEventListener('pointerdown', (e) => {
-    const cb = e.target.closest('input[type="checkbox"]');
-    if (!cb || cb.disabled) return;
-    if (scopeSelector && !cb.closest(scopeSelector)) return;

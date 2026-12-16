@@ -376,7 +376,8 @@
   animation: bd-caret-blink 1s step-end infinite;
   will-change: left, top, height;
 }
-@keyframes bd-caret-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+/* opacity のアニメーションは描画面を分けさせるため（下の .bd-node の遷移と同じ理由）、visibility で点滅させる。 */
+@keyframes bd-caret-blink { 0%, 100% { visibility: visible; } 50% { visibility: hidden; } }
 /* 影オン時は SVG 全体に drop-shadow を適用してラインに影を付ける (カードと同じ色を共有) */
 [data-bd-role="canvas"].bd-shadow-on [data-bd-role="svg"] { filter: drop-shadow(0 3px 5px var(--bd-shadow-color, rgba(0,0,0,0.25))); }
 /* .bd-node 自体は overflow: visible が基底のため、本文はここで自前にクリップする
@@ -575,6 +576,13 @@
 .bd-node:not(:hover):not(.bd-selected) .bd-anchor-hud { opacity: 0; pointer-events: none; }
 .bd-node.bd-selected:not(:hover) .bd-anchor-hud { display: none !important; }
 .bd-node .bd-anchor-hud { transition: opacity 0.15s ease; }
+/* タッチ端末では、ボードの中身の濃淡・移動アニメーションを使わない（2026-12-16）。
+   Safariは opacity / transform の遷移中だけ要素を別の描画面に分け、その上に重なるカードや注釈の面も
+   1枚ずつ分ける。縮小表示では面が縮小前の大きさで確保され、パンや拡大の直後にiPhoneのメモリを使い切る。 */
+@media (pointer: coarse) {
+  [data-bd-role="world"] * { transition: none !important; }
+  [data-bd-role="world"] .meldex-image-load-host.is-loading::before { animation: none !important; }
+}
 .bd-node.bd-editing .bd-anchor-hud { opacity: 1; pointer-events: auto; }
 
 /* 左上: ステータスドット (旧 8px ドットを HUD 化して 14px に拡大)。
@@ -695,6 +703,13 @@
 .bd-node:has(.bd-img) .bd-comment-hud {
   background-color: color-mix(in srgb, var(--bg2) 75%, transparent);
   backdrop-filter: blur(4px);
+}
+/* すりガラスも要素を別の描画面に分けるため、タッチ端末では濃いめの地だけにする（上の遷移と同じ理由）。 */
+@media (pointer: coarse) {
+  .bd-node:has(.bd-img) :is(.bd-status-hud, .bd-marker-hud, .bd-comment-hud) {
+    background-color: color-mix(in srgb, var(--bg2) 92%, transparent);
+    backdrop-filter: none;
+  }
 }
 /* 矩形選択 (左ドラッグ) — スタイルタブで `--bd-select-rect-color` で上書き可能 (v0.5.249) */
 .bd-select-rect { position: absolute; border: 1px dashed var(--bd-select-rect-color, var(--accent)); background: color-mix(in srgb, var(--bd-select-rect-color, var(--accent)) 12%, transparent); pointer-events: none; z-index: 100; }

@@ -34335,7 +34335,8 @@ function initIframeMarkup(scrollContainer, options = {}) {
         }
       } catch (_) {}
     }
-    const pad = 256;
+    // 余白は画面上の大きさで一定にする。ボード上の長さで固定すると、拡大した時に画面の何倍もの面になる。
+    const pad = 64 / zoom;
     // 面は見えている範囲だけを覆う。範囲の外の注釈は overflow:visible で描かれ、面は移動・拡大のたびに追従する。
     // ボードの広さ（scrollWidth 等）から決めてはいけない。この面自身がボードの広さに含まれるため、移動・拡大・
     // 回転の1コマごとに余白ぶん大きくなり続け、iPhoneでは二本指で触れただけでページごと落ちていた
@@ -34384,8 +34385,15 @@ function initIframeMarkup(scrollContainer, options = {}) {
     _surfaceBounds = _computeSurfaceBounds();
     svg.style.left = _surfaceBounds.left + 'px';
     svg.style.top = _surfaceBounds.top + 'px';
-    svg.style.width = _surfaceBounds.width + 'px';
-    svg.style.height = _surfaceBounds.height + 'px';
+    // 面の実寸は、ボードの倍率に関係なく画面とほぼ同じ大きさに保つ（倍率ぶん小さく作り、逆の倍率で戻す）。
+    // 10%表示で見えている範囲をボード上の長さのまま面にすると、画面の約10倍角の面になる。Safariはカードの
+    // 濃淡アニメーション等で面を分けて描く時に、縮小前の大きさで画像メモリを確保するため、iPhoneでは
+    // パンや拡大の直後にページごと落ちうる（2026-12-16 利用者の報告）。
+    const surfaceScale = boardMode && typeof bd !== 'undefined' ? Math.max(0.1, bd.zoom || 1) : 1;
+    svg.style.width = (_surfaceBounds.width * surfaceScale) + 'px';
+    svg.style.height = (_surfaceBounds.height * surfaceScale) + 'px';
+    svg.style.transformOrigin = '0 0';
+    svg.style.transform = surfaceScale === 1 ? '' : `scale(${1 / surfaceScale})`;
     svg.setAttribute('viewBox', `${_surfaceBounds.left} ${_surfaceBounds.top} ${_surfaceBounds.width} ${_surfaceBounds.height}`);
     hitRect.setAttribute('x', _surfaceBounds.left);
     hitRect.setAttribute('y', _surfaceBounds.top);
@@ -34393,8 +34401,9 @@ function initIframeMarkup(scrollContainer, options = {}) {
     hitRect.setAttribute('height', _surfaceBounds.height);
     notesLayer.style.left = _surfaceBounds.left + 'px';
     notesLayer.style.top = _surfaceBounds.top + 'px';
-    notesLayer.style.width = svg.style.width;
-    notesLayer.style.height = svg.style.height;
+    // ボードの付箋は左上からの位置だけで置くため、入れ物は大きさを持たせない。
+    notesLayer.style.width = boardMode ? '1px' : svg.style.width;
+    notesLayer.style.height = boardMode ? '1px' : svg.style.height;
     notesLayer.querySelectorAll('.ann-note-embedded').forEach(note => _applyNotePosition(note, note._annData));
   }
   function syncSurfaceScroll() {
