@@ -38,6 +38,9 @@
   };
   window.addEventListener('error', e => log('pageerror', { message: String(e.message).slice(0, 200) }));
   const css = {
+noann: 'svg[data-annotation-surface]{display:none!important}',
+    nowc: '.center-area,#center-area{will-change:auto!important}',
+    noworld: '[data-bd-role="world"]{display:none!important}',
     noimg: '.bd-img{display:none!important}', nosvg: '[data-bd-role="svg"]{display:none!important}',
     nofilter: '[data-bd-role="world"] *{filter:none!important;box-shadow:none!important}',
     nohud: '[data-bd-role="world"] [class*="hud"]{display:none!important}',
@@ -80,7 +83,7 @@
     const images = await until(() => document.querySelectorAll('[id^="bdn-"]').length >= 33 && [...document.querySelectorAll('.bd-img')].filter(i => i.naturalWidth).length >= 33, 90000);
     await nap(5000); await log('opened', { images, ...info() }); await sync('1-opened');
     let n = 2;
-    for (const [kind, frames, amount] of [['pan', 40, 120], ['pinch', 60, 60], ['pan', 40, 150], ['rotate', 60, 1.2], ['pinch', 60, 100]]) {
+    for (const [kind, frames, amount] of [['pan', 40, 120], ['pinch', 60, 60], ['rotate', 60, 1.2]]) {
       await gesture(kind, frames, amount, n++ + '-' + kind); await log('end-' + kind, info());
     }
     await log('done', info());

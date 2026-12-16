@@ -31,7 +31,7 @@ jobs:
           mkdir out; cat site/version.json | head -c 300
           v/bin/python probe/server.py site 18765 out/events.jsonl > server.log 2>&1 &
           for i in $(seq 60); do curl -fs localhost:18765/version.json >/dev/null && break; sleep 1; done
-          python3 probe/measure.py "$UDID" out home,base,nofilter,nosvg,nohud,noimg
+          python3 probe/measure.py "$UDID" out base,noann,nowc,noworld
       - if: always()
         run: tail -30 server.log; ls ~/Library/Logs/DiagnosticReports 2>/dev/null | tail
       - if: always()
