@@ -274,6 +274,10 @@
 .bd-bg-swatch { width: 22px; height: 22px; border: 2px solid var(--border); border-radius: 4px; cursor: pointer; background: var(--bg); box-sizing: border-box; flex-shrink: 0; }
 .gb-canvas-root { min-height: 0; }
 [data-bd-role="canvas"] { cursor: default; overflow: hidden; position: relative; touch-action: none; min-height: 0; background: var(--bd-bg, var(--bg)); }
+/* iPhoneのSafariは、横スクロールできるタブ列などに重なる要素を別の描画面に分ける。枠でまとめないとボードの面（world）
+   だけが分けられ、縮小表示でも縮小前の大きさで画像メモリを確保し、パンや拡大の直後にページごと落ちる。外さないこと
+   （2026-12-17 iPhoneシミュレーターの実測: 二本指の拡大中 約1,100MB → 約170MB）。 */
+@media (pointer: coarse) { [data-bd-role="canvas"] { isolation: isolate; } }
 [data-bd-role="canvas"].bd-panning { cursor: grabbing; }
 [data-bd-role="canvas"].bd-node-dragging { cursor: default; }
 [data-bd-role="canvas"].bd-tool-add-card { cursor: copy; }
