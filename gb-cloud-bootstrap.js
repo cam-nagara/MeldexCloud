@@ -1250,12 +1250,14 @@
   }
 
   // 前回の起動で「自分のDropbox・編集可」と確かめた保存先か。アカウントと保存先が1つでも違えば false。
-  // 共有フォルダは権限が外から変わるため対象にせず、今までどおり確認を終えてから画面を出す。
+  // 他の人の共有フォルダは権限が外から変わるため対象にせず、今までどおり確認を終えてから画面を出す。
+  // 共有ワークスペースとして登録した保存先でも、自分が所有者で自分のDropboxの中にあるなら権限は外から変わらない。
   function _canLaunchWithKnownWorkspace(session) {
     const known = _runtime().getWorkspaceState?.();
     const accountId = String(session?.accountId || session?.account?.account_id || '');
     return !!(known && accountId && known.kind === 'dropbox' && known.access === 'editor'
-      && known.connectionKind === 'personal' && !known.shared && known.securityScopeId
+      && (known.connectionKind === 'personal' || (known.connectionKind === 'shared' && known.isOwner === true))
+      && !known.shared && known.securityScopeId
       && known.accountId === accountId && known.path === _auth().getVaultPath()
       && known.vaultNamespace === (_auth().getVaultNamespaceKind?.() || ''));
   }
