@@ -1,51 +1,38 @@
-"""Drive the simulator and sample the memory of its WebKit processes."""
-import ctypes, json, os, subprocess, sys, time
+"""Drive the simulator. At each point the page pauses and the GPU process' surfaces are listed."""
+import collections, glob, json, os, re, subprocess, sys, time
 udid, out = sys.argv[1], sys.argv[2]; variants = sys.argv[3].split(",")
-lib = ctypes.CDLL("/usr/lib/libproc.dylib")
-def footprint(pid):
-    buf = (ctypes.c_uint64 * 64)()
-    if lib.proc_pid_rusage(pid, 4, ctypes.byref(buf)): return None
-    return buf[2 + 7]  # 16-byte uuid, then user, system, pkg, interrupt, pageins, wired, resident, phys_footprint
-def procs():
-    r = {}
-    for line in subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout.splitlines():
-        pid, cmd = line.strip().split(None, 1)
-        if "com.apple.WebKit" in cmd and ("CoreSimulator" in cmd or "simruntime" in cmd.lower()):
-            r[int(pid)] = "GPU" if "WebKit.GPU" in cmd else "WebContent" if "WebKit.WebContent" in cmd else "Network"
-    return r
-def sim(*a): return subprocess.run(["xcrun", "simctl", *a], capture_output=True, text=True)
+def run(*a, t=150):
+    try: return subprocess.run(a, capture_output=True, text=True, timeout=t).stdout
+    except subprocess.TimeoutExpired: return "TIMEOUT"
+def gpu():
+    return [int(l.split()[0]) for l in run("ps", "-axo", "pid=,command=").splitlines() if "com.apple.WebKit.GPU" in l and "simruntime" in l.lower()]
+U = {"K": 1 / 1024, "M": 1, "G": 1024}
+def surfaces(pid):
+    t = run("vmmap", "-w", str(pid)); r = []
+    for l in t.splitlines():
+        m = re.match(r"IOSurface\s+\S+-\S+\s+\[\s*([\d.]+)([KMG])", l)
+        if m: r.append((float(m[1]) * U[m[2]], l))
+    return r, t
+def sim(*a): return run("xcrun", "simctl", *a)
+sim("openurl", udid, "http://localhost:18765/version.json"); time.sleep(10)
+for p in gpu(): b = time.time(); r, t = surfaces(p); print("warmup", p, len(r), f"{time.time()-b:.1f}s", flush=True)
 for v in variants:
-    log = f"{out}/events.jsonl"; seen = os.path.getsize(log) if os.path.exists(log) else 0
     sim("terminate", udid, "com.apple.mobilesafari"); time.sleep(4)
-    print("\n=====", v, sim("openurl", udid, f"http://localhost:18765/__seed?variant={v}").stderr.strip(), flush=True)
-    began = time.time(); stage = "launch"; peaks, gpu_pids, known, kinds_at = {}, [], procs(), time.time(); snap = {"opened", "end-rotate", "done"}
-    samples = open(f"{out}/samples-{v}.csv", "w")
-    while time.time() - began < 420:
-        if time.time() - kinds_at > .5: known, kinds_at = procs(), time.time()
-        row = {}
-        for pid, kind in known.items():
-            m = footprint(pid)
-            if m is None: continue
-            row[kind] = max(row.get(kind, 0), m / 1e6)
-            if kind == "GPU" and pid not in gpu_pids: gpu_pids.append(pid); print(f"  GPU process {pid} at {time.time()-began:.1f}s stage {stage}", flush=True)
-        for k, m in row.items():
-            p = peaks.setdefault(stage, {}); p[k] = max(p.get(k, 0), m)
-        samples.write(f"{time.time()-began:.2f},{stage},{row.get('GPU',0):.0f},{row.get('WebContent',0):.0f}\n")
-        done = False
-        if os.path.exists(log) and os.path.getsize(log) > seen:
-            with open(log) as f: f.seek(seen); text = f.read()
-            end = text.rfind("\n") + 1; seen += len(text[:end].encode())
-            for line in text[:end].splitlines():
-                e = json.loads(line); print(" ", {k: w for k, w in row.items()} and " ".join(f"{k}={w:.0f}MB" for k, w in row.items()), line[:360], flush=True)
-                if e["stage"] == "pageerror": continue
-                stage = e["stage"] + ("#%d" % sum(s.startswith(e["stage"]) for s in peaks) if e["stage"].startswith(("begin", "end")) else "")
-                if e["stage"] in snap:
-                    for pid, kind in known.items():
-                        if kind == "GPU": open(f"{out}/vmmap-{v}-{stage.replace('#','_')}.txt", "w").write(subprocess.run(["vmmap", "-summary", str(pid)], capture_output=True, text=True).stdout)
-                    sim("io", udid, "screenshot", f"{out}/{v}-{stage.replace('#','_')}.png")
-                done = e["stage"] == "done"
-        if done: break
+    print("\n=====", v, flush=True); sim("openurl", udid, f"http://localhost:18765/__seed?variant={v}")
+    end = time.time() + 400; last = []
+    while time.time() < end:
+        for q in sorted(glob.glob(f"{out}/{v}__*.req")):
+            key = os.path.basename(q)[:-4]; b = time.time(); pids = gpu()
+            for pid in pids:
+                r, t = surfaces(pid)
+                sizes = collections.Counter(f"{m:.1f}M" if m >= 1 else "<1M" for m, _ in r)
+                top = " ".join(f"{k}x{n}" for k, n in sorted(sizes.items(), key=lambda x: -float(x[0][:-1]) if x[0][0] != "<" else 0)[:9])
+                print(f"{key:26} gpu={pid}{' NEW' if last and pid not in last else ''} surfaces={len(r)} total={sum(m for m,_ in r):.0f}MB | {top} ({time.time()-b:.1f}s)", flush=True)
+                open(f"{out}/{key}.txt", "w").write("\n".join(l for _, l in r))
+            last = pids
+            if re.search(r"opened|settled", key): sim("io", udid, "screenshot", f"{out}/{key}.png")
+            os.rename(q, q + ".done"); open(q[:-4] + ".ack", "w").close()
+        if os.path.exists(f"{out}/events.jsonl") and any('"done"' in l and f'"variant": "{v}"' in l for l in open(f"{out}/events.jsonl")): break
         time.sleep(.05)
-    else:
-        print("  TIMEOUT"); sim("io", udid, "screenshot", f"{out}/{v}-timeout.png")
-    print("  PEAKS", v, "gpu processes", len(gpu_pids)); [print(f"    {s:18}", " ".join(f"{k}={m:.0f}" for k, m in sorted(p.items()))) for s, p in peaks.items()]
+    else: print("TIMEOUT"); sim("io", udid, "screenshot", f"{out}/{v}-timeout.png")
+for l in open(f"{out}/events.jsonl"): print(l.rstrip()[:380])

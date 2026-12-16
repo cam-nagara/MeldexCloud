@@ -4,6 +4,7 @@
   const params = new URLSearchParams(location.search);
   const variant = params.get('variant') || 'base';
   const log = (stage, data) => real('/__log', { method: 'POST', body: JSON.stringify({ variant, stage, ...data }) }).catch(() => {});
+  const sync = point => real('/__sync', { method: 'POST', body: JSON.stringify({ variant, point }) }).catch(() => {});
   if (location.pathname === '/__seed') {
     const account = { account_id: 'dbid:synthetic', email: 'probe@example.test', name: { display_name: 'Probe' }, root_info: { '.tag': 'user', home_namespace_id: '1', root_namespace_id: '1' } };
     const q = indexedDB.open('meldex-dropbox-auth', 1);
@@ -48,7 +49,7 @@
       imagePixels: [...document.images].reduce((s, i) => s + i.naturalWidth * i.naturalHeight, 0),
       canvasPixels: [...document.querySelectorAll('canvas')].reduce((s, i) => s + i.width * i.height, 0) };
   };
-  async function gesture(kind, frames, amount) {
+  async function gesture(kind, frames, amount, tag) {
     const c = document.getElementById('bd-canvas'), r = c.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
     let free = [cx, cy];
     if (kind === 'pan') find: for (let y = r.top + 120; y < r.bottom - 120; y += 12) for (let x = r.left + 60; x < r.right - 60; x += 12) if (!document.elementFromPoint(x, y)?.closest('[id^="bdn-"]')) { free = [x, y]; break find; }
@@ -58,8 +59,9 @@
       : kind === 'pinch' ? [[cx - 40 - f * amount, cy], [cx + 40 + f * amount, cy]]
       : [[cx - Math.cos(f * amount) * 90, cy - Math.sin(f * amount) * 90], [cx + Math.cos(f * amount) * 90, cy + Math.sin(f * amount) * 90]];
     at(0).forEach((p, i) => send('pointerdown', 11 + i, p));
-    for (let n = 1; n <= frames; n++) { at(n / frames).forEach((p, i) => send('pointermove', 11 + i, p)); await new Promise(requestAnimationFrame); }
+    for (let n = 1; n <= frames; n++) { at(n / frames).forEach((p, i) => send('pointermove', 11 + i, p)); await new Promise(requestAnimationFrame); if (n === frames >> 1) { await nap(60); await sync(tag + '-mid'); } }
     at(1).forEach((p, i) => send('pointerup', 11 + i, p));
+    await nap(80); await sync(tag + '-up'); await nap(1500); await sync(tag + '-settled');
   }
   const until = async (fn, ms) => { const end = Date.now() + ms; while (Date.now() < end) { try { if (fn()) return true; } catch {} await nap(250); } return false; };
   (async () => {
@@ -72,12 +74,15 @@
     await log('ready', { ok, ms: Date.now() - start }); if (!ok) return log('done', { failed: 'startup', text: document.body.innerText.slice(0, 400) });
     await nap(3000);
     if (css) document.head.appendChild(Object.assign(document.createElement('style'), { textContent: css }));
+    await sync('0-home');
+    if (variant === 'home') return log('done', {});
     await openBoard('probe', 'MeldexHome/probe.mbrd', { silent: true, fromExplorer: true, skipAutoAppLayout: true });
     const images = await until(() => document.querySelectorAll('[id^="bdn-"]').length >= 33 && [...document.querySelectorAll('.bd-img')].filter(i => i.naturalWidth).length >= 33, 90000);
-    await nap(5000); await log('opened', { images, ...info() });
-    for (const [kind, frames, amount] of [['pan', 40, 120], ['pan', 40, -120], ['pinch', 60, 60], ['pan', 40, 150], ['rotate', 60, 1.2], ['pinch', 60, 100], ['pan', 60, -160], ['rotate', 60, -2], ['pinch', 60, 120], ['pan', 60, 160]]) {
-      await log('begin-' + kind, {}); await gesture(kind, frames, amount); await log('end-' + kind, info()); await nap(2500);
+    await nap(5000); await log('opened', { images, ...info() }); await sync('1-opened');
+    let n = 2;
+    for (const [kind, frames, amount] of [['pan', 40, 120], ['pinch', 60, 60], ['pan', 40, 150], ['rotate', 60, 1.2], ['pinch', 60, 100]]) {
+      await gesture(kind, frames, amount, n++ + '-' + kind); await log('end-' + kind, info());
     }
-    await nap(3000); await log('done', info());
+    await log('done', info());
   })().catch(e => log('done', { failed: String(e).slice(0, 300) }));
 })();
