@@ -9590,6 +9590,9 @@
         });
         await adapter.delete(kind, documentId);
       } catch (err) {
+        // 画面を出した後の裏の確認では、一時的な通信の失敗を「編集権限なし」と取り違えない（作業中に閲覧専用へ変わる）。
+        if (options.keepCaches && (navigator.onLine === false || ['TypeError', 'AbortError'].includes(err?.name)
+          || Number(err?.status) === 429 || Number(err?.status) >= 500)) throw err;
         access = 'viewer';
       }
       let vaultMeta = await this.readVaultMetadata();

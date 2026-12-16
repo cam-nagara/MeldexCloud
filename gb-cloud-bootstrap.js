@@ -1249,32 +1249,39 @@
     return _auth()?.hasConnection?.(session) ?? !!session?.refreshToken;
   }
 
-  // 前回の起動で「自分のDropbox・編集可」と確かめた保存先か。アカウントと保存先が1つでも違えば false。
-  // 他の人の共有フォルダは権限が外から変わるため対象にせず、今までどおり確認を終えてから画面を出す。
-  // 共有ワークスペースとして登録した保存先でも、自分が所有者で自分のDropboxの中にあるなら権限は外から変わらない。
+  // 前回の起動で確かめた保存先か。アカウントと保存先が1つでも違えば false。
+  // 共有された側（アシスタント等）も対象にする。権限は作業中にも外から変わり得るもので、その時の書き込みは Dropbox が
+  // 拒否する。起動のたびに確認を待たせても防げる範囲は変わらない（2026-12-16 利用者の指摘）。
+  // 前回の権限（編集可・閲覧専用）で画面を出し、裏の確認で変わっていれば切り替える。
   function _canLaunchWithKnownWorkspace(session) {
     const known = _runtime().getWorkspaceState?.();
     const accountId = String(session?.accountId || session?.account?.account_id || '');
-    return !!(known && accountId && known.kind === 'dropbox' && known.access === 'editor'
-      && (known.connectionKind === 'personal' || (known.connectionKind === 'shared' && known.isOwner === true))
-      && !known.shared && known.securityScopeId
+    return !!(known && accountId && known.kind === 'dropbox' && ['editor', 'viewer'].includes(known.access)
+      && ['personal', 'shared'].includes(known.connectionKind) && known.securityScopeId
       && known.accountId === accountId && known.path === _auth().getVaultPath()
       && known.vaultNamespace === (_auth().getVaultNamespaceKind?.() || ''));
   }
 
   // 最初の画面が出てから走らせる。起動直後の一覧の読み込みと通信を取り合わないため。
-  function _afterFirstScreen(run) {
+  function _afterFirstScreen(run, delayMs) {
     let started = false;
     const start = () => {
       if (started) return;
       started = true;
       run();
     };
-    window.addEventListener('meldex-startup-ready', () => setTimeout(start, 4000), { once: true });
+    window.addEventListener('meldex-startup-ready', () => setTimeout(start, delayMs), { once: true });
     setTimeout(start, 20000);
   }
 
-  async function _verifyKnownWorkspace() {
+  function _applyViewerMode() {
+    document.body.dataset.cloudReadonly = '1';
+    document.body.dataset.cloudReadonlyReason = 'viewer';
+    _applyPhase1UiGuards({ readonly: true });
+    _showBanner('閲覧専用モードです。編集機能は無効化されます。', false);
+  }
+
+  async function _verifyKnownWorkspace(knownAccess) {
     let preflight;
     try {
       const provider = window.MeldexStorageAdapter.getProvider();
@@ -1289,7 +1296,14 @@
       const transient = navigator.onLine === false || error?.name === 'TypeError' || error?.name === 'AbortError'
         || Number(error?.status) === 429 || Number(error?.status) >= 500;
       if (transient) {
-        window.addEventListener('online', () => { void _verifyKnownWorkspace(); }, { once: true });
+        let retried = false;
+        const retry = () => {
+          if (retried) return;
+          retried = true;
+          void _verifyKnownWorkspace(knownAccess);
+        };
+        window.addEventListener('online', retry, { once: true });
+        setTimeout(retry, 60000);
         return;
       }
       preflight = { ok: false, message: error?.message || String(error) };
@@ -1300,10 +1314,12 @@
       return;
     }
     if (preflight.access === 'viewer') {
-      document.body.dataset.cloudReadonly = '1';
-      document.body.dataset.cloudReadonlyReason = 'viewer';
-      _applyPhase1UiGuards({ readonly: true });
-      _showBanner('閲覧専用モードです。編集機能は無効化されます。', false);
+      if (knownAccess !== 'viewer') _applyViewerMode();
+      return;
+    }
+    if (knownAccess === 'viewer') {
+      // 閲覧専用で無効にした入力欄は開き直すと戻る。確かめた権限は保存済みなので、次は編集できる状態で開く。
+      _showBanner('このフォルダを編集できるようになりました。Meldexを開き直すと編集できます。', false);
       return;
     }
     window.MeldexCreatedImageIdentityAftercare?.drainPrepared?.(window.MeldexStorageAdapter.getProvider())
@@ -1315,11 +1331,15 @@
   function _launchWithKnownWorkspace() {
     delete document.body.dataset.cloudReadonly;
     delete document.body.dataset.cloudReadonlyReason;
-    _applyPhase1UiGuards({ readonly: false });
+    const known = _runtime().getWorkspaceState();
+    if (known.access === 'viewer') _applyViewerMode();
+    else _applyPhase1UiGuards({ readonly: false });
+    // 共有された側は権限が変わっている可能性があるので、画面が出たらすぐ確かめる
+    const shared = known.shared || known.isOwner !== true;
     _afterFirstScreen(() => {
-      void _verifyKnownWorkspace();
+      void _verifyKnownWorkspace(known.access);
       _startCloudHealthMonitor();
-    });
+    }, shared ? 500 : 4000);
     return true;
   }
 
