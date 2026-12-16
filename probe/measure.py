@@ -1,7 +1,7 @@
 """Drive the simulator. At each point the page pauses and the GPU process' surfaces are listed."""
 import collections, glob, json, os, re, subprocess, sys, time
 udid, out = sys.argv[1], sys.argv[2]; variants = sys.argv[3].split(",")
-def run(*a, t=150):
+def run(*a, t=100):
     try: return subprocess.run(a, capture_output=True, text=True, timeout=t).stdout
     except subprocess.TimeoutExpired: return "TIMEOUT"
 def gpu():
@@ -9,6 +9,7 @@ def gpu():
 U = {"K": 1 / 1024, "M": 1, "G": 1024}
 def surfaces(pid):
     t = run("vmmap", "-w", str(pid)); r = []
+    if not t or t == "TIMEOUT": t = run("vmmap", "-w", str(pid))
     for l in t.splitlines():
         m = re.match(r"IOSurface\s+\S+-\S+\s+\[\s*([\d.]+)([KMG])", l)
         if m: r.append((float(m[1]) * U[m[2]], l))

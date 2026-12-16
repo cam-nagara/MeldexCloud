@@ -97,7 +97,7 @@ class H(SimpleHTTPRequestHandler):
         if self.path == "/__sync":  # hold the page until the sampler has finished this point
             e = json.loads(raw); d = os.path.dirname(LOG); key = f"{e['variant']}__{e['point']}"
             with open(os.path.join(d, key + ".req"), "w") as f: f.write(key)
-            end = time.time() + 120
+            end = time.time() + 240
             while time.time() < end and not os.path.exists(os.path.join(d, key + ".ack")): time.sleep(.05)
             return self.out({})
         if not self.path.startswith("/__dbx/"): return self.out({}, 404)
