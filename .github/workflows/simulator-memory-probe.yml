@@ -1,0 +1,39 @@
+name: Simulator memory probe (synthetic data)
+on:
+  push:
+    branches: [probe/simulator-memory]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { ref: main, path: site }
+      - name: Boot simulator
+        run: |
+          xcrun simctl list runtimes; xcrun simctl list devices available | grep -E "iOS|Pro Max"
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)['devices']; best=[]
+          for r,l in d.items():
+              if 'iOS' in r:
+                  v=tuple(int(x) for x in r.split('iOS-')[1].split('-'))
+                  best+=[(v,x['name'],x['udid']) for x in l if 'Pro Max' in x['name']]
+          b=sorted(best)[-1]; print(b,file=sys.stderr); print(b[2])")
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b | tail -2
+      - name: Measure
+        run: |
+          python3 -m venv v && v/bin/pip -q install pillow
+          mkdir out; cat site/version.json | head -c 300
+          v/bin/python probe/server.py site 18765 out/events.jsonl > server.log 2>&1 &
+          for i in $(seq 60); do curl -fs localhost:18765/version.json >/dev/null && break; sleep 1; done
+          python3 probe/measure.py "$UDID" out base,nofilter,nosvg,nohud,noimg
+      - if: always()
+        run: tail -30 server.log; ls ~/Library/Logs/DiagnosticReports 2>/dev/null | tail; for f in out/vmmap-*; do echo "== $f"; grep -E "Physical|IOSurface|IOAccel|CG image|WebKit|MALLOC_|TOTAL" "$f" | cut -c1-130; done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: probe, path: out, retention-days: 3 }
