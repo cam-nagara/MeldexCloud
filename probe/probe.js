@@ -82,28 +82,10 @@ noann: 'svg[data-annotation-surface]{display:none!important}',
     await openBoard('probe', 'MeldexHome/probe.mbrd', { silent: true, fromExplorer: true, skipAutoAppLayout: true });
     const images = await until(() => document.querySelectorAll('[id^="bdn-"]').length >= 33 && [...document.querySelectorAll('.bd-img')].filter(i => i.naturalWidth).length >= 33, 90000);
     await nap(5000); await log('opened', { images, ...info() }); await sync('1-opened');
-    const W = '[data-bd-role="world"]', N = '[data-bd-role="nodes"]', C = '[data-bd-role="canvas"]';
-    const why = e => { const q = getComputedStyle(e), r = []; if (/CANVAS|VIDEO|IFRAME/.test(e.tagName)) r.push(e.tagName);
-      if (/auto|scroll/.test(q.overflowX + q.overflowY)) r.push('scroll'); if (/fixed|sticky/.test(q.position)) r.push(q.position); if (q.willChange !== 'auto') r.push('wc ' + q.willChange);
-      if (/3d/.test(q.transform)) r.push('3d'); const f = q.backdropFilter || q.webkitBackdropFilter; if (f && f !== 'none') r.push('backdrop'); if (q.animationName !== 'none') r.push('anim ' + q.animationName);
-      if (q.backfaceVisibility === 'hidden') r.push('backface'); return r; };
-    const box = document.getElementById('bd-canvas').getBoundingClientRect(), list = {};
-    for (const e of document.querySelectorAll('*')) { const r = e.getBoundingClientRect(); if (!r.width || r.right < box.left || r.left > box.right || r.bottom < box.top || r.top > box.bottom) continue;
-      const w = why(e); if (w.length) { const k = (e.closest(W) ? 'IN ' : '') + (e.id || e.getAttribute('class') || e.tagName).slice(0, 60) + ' ' + w + ' ' + [r.left, r.top, r.width, r.height].map(Math.round); list[k] = (list[k] || 0) + 1; } }
-    for (const part of Object.entries(list)) await log('reason', { part });
-    await log('coarse', { coarse: matchMedia('(pointer: coarse)').matches, animations: document.getAnimations().map(x => (x.effect?.target?.id || x.effect?.target?.className) + ' ' + (x.animationName || x.transitionProperty)).slice(0, 20) });
-    const style = document.head.appendChild(document.createElement('style'));
-    const tries = [['none', ''], ['nodes-hidden', N + '{display:none!important}'], ['only-nodes', W + '>:not(' + N + '){display:none!important}'], ['one-node', '.bd-node:not(:first-child){display:none!important}'],
-      ['node-empty', '.bd-node>*{display:none!important}'], ['no-buttons', '.bd-node button,.bd-node [class*=hud]{display:none!important}'], ['no-text', '.bd-node .bd-text{display:none!important}'],
-      ['none-again', ''], ['touch-auto', C + ',' + C + ' *{touch-action:auto!important}'], ['node-static', '.bd-node,.bd-node *{z-index:auto!important;overflow:visible!important}'],
-      ['world-isolate', W + '{isolation:isolate}'], ['canvas-isolate', C + '{isolation:isolate}'], ['canvas-layer', C + '{will-change:transform}'], ['canvas-clip-path', C + '{contain:strict;clip-path:inset(0)}'],
-      ['others-no-scroll', '*{-webkit-overflow-scrolling:auto!important}body *:not(' + C + ' *){will-change:auto!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}'],
-      ['no-sibling-ui', '.gb-canvas-root>:not(' + C + '){display:none!important}'], ['nodes-flat', '.bd-node{position:absolute!important;opacity:1!important;filter:none!important;border-radius:0!important}']];
-    let k = 10;
-    for (const [name, text] of tries) { style.textContent = text; await nap(4000); await sync(k++ + '-' + name); }
-    style.textContent = W + '{zoom:var(--probe-zoom);}'; 
-    const w = document.querySelector(W); style.textContent = ''; const t = w.style.transform; w.style.zoom = String(bd.zoom); w.style.transform = 'translate(' + bd.panX / bd.zoom + 'px,' + bd.panY / bd.zoom + 'px)'; await nap(4000); await sync(k++ + '-css-zoom');
-    w.style.zoom = ''; w.style.transform = t; await nap(4000); await sync(k++ + '-none-end');
+    let n = 2;
+    for (const [kind, frames, amount] of [['pan', 40, 120], ['pinch', 60, 60], ['pan', 40, 150], ['rotate', 60, 1.2], ['pinch', 60, 100], ['rotate', 60, -2], ['pan', 40, -150]]) {
+      await gesture(kind, frames, amount, n++ + '-' + kind); await log('end-' + kind, info());
+    }
     await log('done', info());
   })().catch(e => log('done', { failed: String(e).slice(0, 300) }));
 })();
