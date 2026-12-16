@@ -19,7 +19,7 @@ for p in gpu(): b = time.time(); r, t = surfaces(p); print("warmup", p, len(r), 
 for v in variants:
     sim("terminate", udid, "com.apple.mobilesafari"); time.sleep(4)
     print("\n=====", v, flush=True); sim("openurl", udid, f"http://localhost:18765/__seed?variant={v}")
-    end = time.time() + 400; last = []
+    end = time.time() + 1500; last = []
     while time.time() < end:
         for q in sorted(glob.glob(f"{out}/{v}__*.req")):
             key = os.path.basename(q)[:-4]; b = time.time(); pids = gpu()
@@ -30,7 +30,7 @@ for v in variants:
                 print(f"{key:26} gpu={pid}{' NEW' if last and pid not in last else ''} surfaces={len(r)} total={sum(m for m,_ in r):.0f}MB | {top} ({time.time()-b:.1f}s)", flush=True)
                 open(f"{out}/{key}.txt", "w").write("\n".join(l for _, l in r))
             last = pids
-            if re.search(r"opened|settled", key): sim("io", udid, "screenshot", f"{out}/{key}.png")
+            if re.search(r"opened|zoom|none-end|canvas-clip", key): sim("io", udid, "screenshot", f"{out}/{key}.png")
             os.rename(q, q + ".done"); open(q[:-4] + ".ack", "w").close()
         if os.path.exists(f"{out}/events.jsonl") and any('"done"' in l and f'"variant": "{v}"' in l for l in open(f"{out}/events.jsonl")): break
         time.sleep(.05)
