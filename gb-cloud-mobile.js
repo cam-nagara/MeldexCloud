@@ -84,7 +84,11 @@
   }
 
   function _isSidebarDismissBlockedTarget(target) {
-    return !!target?.closest?.('button, a, input, select, textarea, [contenteditable="true"], [role="button"], [role="menu"], [role="dialog"], .tree-toggle, .tree-hover-btns, .tree-hover-btn');
+    // ツリーの見出し（お気に入り・最近など）は幅いっぱいの開閉ボタンなので、ここから払っても閉じられるようにする。
+    // タップは横に動かないので、見出しの開閉とは混ざらない。見出しの中の小さなボタンは従来どおり除く。
+    const control = target?.closest?.('button, a, input, select, textarea, [contenteditable="true"], [role="button"]');
+    if (control && !control.classList.contains('sidebar-section-header')) return true;
+    return !!target?.closest?.('[role="menu"], [role="dialog"], .tree-toggle, .tree-hover-btns, .tree-hover-btn');
   }
 
   function _iconHtml(name, size, fallback) {

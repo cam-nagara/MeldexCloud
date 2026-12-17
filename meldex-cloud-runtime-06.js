@@ -199331,24 +199331,16 @@ if (typeof window !== 'undefined') {
 
 /* === gb-mobile-tab-gesture-router.js === */
 ;
-/* Shared tab overflow, <=640px tab dropdown and edge gesture router. */
+/* Shared tab overflow and <=640px tab dropdown.
+   画面の端のスワイプはここでは扱わない。スマホ画面の左右の端は gb-mobile-notion-ui.js だけが受け持つ。
+   以前はここにも受け口があり、右端から払うと右サイドバーと「オプション」の一時表示が二重に開いていた（2026-12-17）。 */
 (function (global) {
   'use strict';
 
   const PHONE_QUERY = '(max-width: 640px)';
-  const LEFT_ZONE = 28;
-  const SWIPE_DISTANCE = 72;
   // あふれ表示を解除するのに必要な余白（px）。境目の幅で表示が反転し続けないための遊び。
   const OVERFLOW_RELEASE_PX = 12;
-  const BLOCKED = [
-    'input', 'textarea', 'select', '[contenteditable="true"]',
-    '[role="dialog"]', '.modal-overlay', '.gb-modal-overlay', '.gb-cal-modal-overlay',
-    '.link-modal-overlay', '.cloud-mobile-menu-overlay', '.cloud-mobile-overflow-overlay',
-    '#board-canvas', '.board-canvas', '.gb-board', '#html-view', '.gb-viewer',
-    '#ann-overlay', '.ann-note', '.cloud-mobile-annotationbar'
-  ].join(',');
   let observer = null;
-  let gesture = null;
   const overflowBars = new Map();
 
   function isPhone() {
@@ -199670,64 +199662,6 @@ if (typeof window !== 'undefined') {
     });
   }
 
-  function blockedTarget(target) {
-    if (target?.closest?.(BLOCKED)) return true;
-    try {
-      if (typeof global.ann !== 'undefined' && (global.ann.active || global.ann.drawing)) return true;
-    } catch (_) { /* optional annotation runtime */ }
-    return false;
-  }
-
-  function leftOpen() {
-    return document.getElementById('sidebar')?.classList.contains('cloud-mobile-tree-screen-open');
-  }
-
-  function rightOpen() {
-    return document.getElementById('right-panel')?.classList.contains('open') ||
-      !!document.querySelector('.gb-pane[data-meldex-role="right-sidebar"]');
-  }
-
-  function routeGesture(event, dx, dy) {
-    if (Math.abs(dx) < SWIPE_DISTANCE || Math.abs(dx) < Math.abs(dy) * 1.2) return;
-    if (gesture.side === 'left' && dx > 0) global.MeldexCloudMobile?.openSidebar?.(true);
-    else if (gesture.side === 'left-open' && dx < 0) global.MeldexCloudMobile?.closeSidebar?.({ reason: 'gesture-router' });
-    else if (gesture.side === 'right' && dx < 0) {
-      if (typeof global.openRightPanelTab === 'function') global.openRightPanelTab('detail');
-      else if (typeof global.toggleRightPanel === 'function') global.toggleRightPanel();
-    } else if (gesture.side === 'right-open' && dx > 0 && typeof global.toggleRightPanel === 'function') {
-      global.toggleRightPanel();
-    }
-  }
-
-  function installGestures() {
-    if (document.__MeldexCommonEdgeGestureRouter) return;
-    document.__MeldexCommonEdgeGestureRouter = true;
-    document.addEventListener('pointerdown', (event) => {
-      if (!isPhone() || event.pointerType === 'mouse' || blockedTarget(event.target)) return;
-      const width = global.innerWidth || document.documentElement.clientWidth;
-      let side = '';
-      if (leftOpen() && event.target?.closest?.('#sidebar')) side = 'left-open';
-      else if (rightOpen() && event.target?.closest?.('#right-panel, .gb-pane[data-meldex-role="right-sidebar"]')) side = 'right-open';
-      else if (event.clientX <= LEFT_ZONE) side = 'left';
-      else if (event.clientX >= width - LEFT_ZONE) side = 'right';
-      if (side) gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, side };
-    }, true);
-    document.addEventListener('pointerup', (event) => {
-      if (!gesture || gesture.id !== event.pointerId) return;
-      const current = gesture;
-      gesture = current;
-      routeGesture(event, event.clientX - current.x, event.clientY - current.y);
-      gesture = null;
-    }, true);
-    document.addEventListener('pointermove', (event) => {
-      if (!gesture || gesture.id !== event.pointerId) return;
-      const dx = event.clientX - gesture.x;
-      const dy = event.clientY - gesture.y;
-      if (Math.abs(dx) > 16 && Math.abs(dx) > Math.abs(dy) * 1.2) event.preventDefault();
-    }, { capture: true, passive: false });
-    document.addEventListener('pointercancel', () => { gesture = null; }, true);
-  }
-
   // openMenu() が作るドロップダウンメニュー(.gb-mobile-tab-menu)は、位置制御の
   // 都合上 document.body 直下に付く（ポップアップの位置制御ルール通り）。
   // そのため、このメニューをタブバーの内側に持つ他のポップアップ・ダイアログ
@@ -199795,7 +199729,6 @@ if (typeof window !== 'undefined') {
 
   function init() {
     syncAll();
-    installGestures();
     _installMenuOutsideClickGuard();
     observer = new MutationObserver((records) => {
       if (records.some(recordTouchesTabs)) scheduleSync();
