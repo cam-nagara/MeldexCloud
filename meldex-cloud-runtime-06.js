@@ -47320,6 +47320,24 @@ function bdInitInteraction(root) {
     return true;
   }
 
+  function dropStaleTouches(currentPointerId) {
+    const stale = [...touchPointers.keys()].filter(id => id !== currentPointerId);
+    if (!stale.length) return;
+    stale.forEach(id => touchPointers.delete(id));
+    if (touchPinch) finishTouchPinch();
+    if (touchPanPointerId !== null && touchPanPointerId !== currentPointerId) {
+      pan = false;
+      touchPanPointerId = null;
+      touchPanMoved = false;
+    }
+    if (!pan) canvas.classList.remove('bd-panning');
+  }
+
+  // 実際に画面へ触れている指が1本だけなら、二本指の操作は続いていない。
+  function onWindowTouchstart(e) {
+    if (e.touches?.length === 1 && touchPointers.size > 1) dropStaleTouches([...touchPointers.keys()].pop());
+  }
+
   function finishTouchPinch() {
     const rotated = touchPinch && bd.rotation !== touchPinch.startRotation;
     touchPinch = null;
@@ -47482,6 +47500,9 @@ function bdInitInteraction(root) {
     const annotationMode = bdIsAnnotationModeActive();
     if (annotationMode && !(e.button === 1 || e.button === 2 || (_spaceDown && e.button === 0))) return;
     if (bdIsTouchPointer(e)) {
+      // 最初の1本が触れた時に前の指が残っていれば、離した通知が届かなかった指（操作中にダイアログが開いた・
+      // 触れていた部品が作り直された等）。残すと、1本指の操作が二本指の回転として扱われ続ける。
+      if (e.isPrimary) dropStaleTouches(e.pointerId);
       touchPointers.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
       // 1本目の指がトピックの上に乗っただけ（まだ動かしていない）なら、2本目の指でピンチへ切り替える。
       // 以前は1本目がトピックに触れた時点で移動の準備に入り、ピンチが始まらずトピックが動いて保存が走っていた
@@ -48777,6 +48798,7 @@ function bdInitInteraction(root) {
   document.addEventListener('keydown', onKeydownSpace);
   document.addEventListener('keyup', onKeyupSpace);
   window.addEventListener('blur', onWindowBlurSpace);
+  window.addEventListener('touchstart', onWindowTouchstart, { capture: true, passive: true });
   document.addEventListener('visibilitychange', onVisibilityChangeSpace);
 
   // --- Cleanup ---
@@ -48794,6 +48816,7 @@ function bdInitInteraction(root) {
     document.removeEventListener('keydown', onKeydownSpace);
     document.removeEventListener('keyup', onKeyupSpace);
     window.removeEventListener('blur', onWindowBlurSpace);
+    window.removeEventListener('touchstart', onWindowTouchstart, { capture: true });
     document.removeEventListener('visibilitychange', onVisibilityChangeSpace);
     _resetSpaceState();
   };

@@ -1,7 +1,7 @@
 {
   "type": "meldex-offline-shell",
   "schemaVersion": 1,
-  "version": "0.7.1214-bd20a6effcbb2a1e7e12",
+  "version": "0.7.1215-398dc1af983ec2d2110b",
   "files": [
     {
       "path": "ai-setup.html",
@@ -13,7 +13,7 @@
     },
     {
       "path": "apps/memo-chat/index.html",
-      "sha256": "e2141fd8fed4f96f0c81ce1cb86a9647d97f3e9b2b80456759f0d11a677a1c6c"
+      "sha256": "06f62b53b2873ce13b00a009e29d3221884f750e3617feddff782ddd29eab732"
     },
     {
       "path": "apps/note/index.html",
@@ -21,7 +21,7 @@
     },
     {
       "path": "apps/quick-memo/index.html",
-      "sha256": "db282ee85a4f08b248556fc826ef1265b63c2c414db74571c26e76a67d823ffa"
+      "sha256": "3d7bde143f7a7acb1d6851437c13e68ebc5647ad5a7f0f67ed815f173d287c4a"
     },
     {
       "path": "apps/scenario/index.html",
@@ -37,7 +37,7 @@
     },
     {
       "path": "apps/viewer/index.html",
-      "sha256": "046bbf5b1861ef30efdf152e2213f45e8f7deb83ceee882d5e91278483a5c2fa"
+      "sha256": "d5181d7a68087c8c263a397aecf4f1f5a9b0d8b1e288e7e44487565d33beb887"
     },
     {
       "path": "beta-status.json",
@@ -53,7 +53,7 @@
     },
     {
       "path": "dropbox-session-bridge.html",
-      "sha256": "822efd7ca7223881a4beb186626912a7b56bbad8c8cad63dc4cf58dea78205b6"
+      "sha256": "b5d9e0411b7d6df1f485aa202e2a483e07028e3a7bf1f9a17ed5dabbb2bc54fd"
     },
     {
       "path": "dropbox-session-bridge.js",
@@ -641,11 +641,11 @@
     },
     {
       "path": "gb-canvas-interact.part01.js",
-      "sha256": "bb0512d7763122f6f0348683d0d725159591f07706d06c831ff8f2d88b207ad6"
+      "sha256": "a80b12ea0fbb6db25ea8ff11a2890e4b73157f25c94a70f20035b9a09256c476"
     },
     {
       "path": "gb-canvas-interact.part02.js",
-      "sha256": "9ed9fe02573d8c670e9a53cdc560c0e8792407276af213c2485cb3ee1a6ace32"
+      "sha256": "499c4208f083f7da7ea54b1fa2c90e4ef777ef25dcf7240ef3c5af4b3e599a4c"
     },
     {
       "path": "gb-canvas-minimap.js",
@@ -897,7 +897,7 @@
     },
     {
       "path": "gb-cloud-runtime-config.js",
-      "sha256": "43d7dcad074cd0e428469a7472d07ec89986dc5863366ccf7c3006bebb60d6e3"
+      "sha256": "d73f7090aef59f3f0b42cb207c741917d1fc403e567be497e90d5def1b7c1342"
     },
     {
       "path": "gb-color-palette.js",
@@ -2117,7 +2117,7 @@
     },
     {
       "path": "gb-knowledge-signature.js",
-      "sha256": "7bec6e5280d6511be7ccbd67b542e609203c4e29e71adb919228ce8e22c8766c"
+      "sha256": "bff0e66196655ffa100f960adfd3cdc3a966256c67dab2a88f544c0e2c8e74ae"
     },
     {
       "path": "gb-knowledge-view.js",
@@ -2353,7 +2353,7 @@
     },
     {
       "path": "gb-mobile-notion-ui.css",
-      "sha256": "8d3715cba173ce76053453acfe5bb6f7df5a0df48d99c4534b6198acc673b9ba"
+      "sha256": "388401763b3df38d62136273d6ea4d57af3b00becaab2adad74e4b3205b962e2"
     },
     {
       "path": "gb-mobile-notion-ui.js",
@@ -4205,7 +4205,7 @@
     },
     {
       "path": "index.html",
-      "sha256": "82b303804191fa13f596c081a7f7c49cc16bf3a4d4840d1f2a26b86da776e26c"
+      "sha256": "16f001ddc05eb77986edb060533c6dba189ad60594e43e9864edd161f1910533"
     },
     {
       "path": "legacy-meldex-handoff.js",
@@ -4217,15 +4217,15 @@
     },
     {
       "path": "manual-corpus.json",
-      "sha256": "e72baa0ddc7089da27383651f751f7b697ffd08ea35939838d9b2c4529c45cdd"
+      "sha256": "2a2642d4428396bf0cec041cb931b615013cdab930f5a2c00f246aa1818019da"
     },
     {
       "path": "manual-versions.json",
-      "sha256": "838b49ed3794915dd1a47f8653f3411a7630be820b64cfdf369e17d994c33ca3"
+      "sha256": "059526060b863b942c3714ee2e425442aed482307840e3b1da5d3baf3aa1553c"
     },
     {
       "path": "manual.html",
-      "sha256": "43c5c604621f4451f0473295e6d9574e4549d6e72a8600c73e1d69ea8b21ff29"
+      "sha256": "f1f3aa605f0a7811ba71a236f361a010482bbfe795ebcf48ade6051b7dacb150"
     },
     {
       "path": "map-package-viewer.css",
@@ -4245,7 +4245,7 @@
     },
     {
       "path": "meldex-cloud-core.css",
-      "sha256": "945a6220e0d02c433c269cfeaa7a88454db42ee781a850801a06cd43f2d3dd5c"
+      "sha256": "31388e83b6b43792e44bd5a88c8fbf8fe395ad23f14050f05074d62a6efa5f13"
     },
     {
       "path": "meldex-cloud-feature-capture-01.js",
@@ -4273,7 +4273,7 @@
     },
     {
       "path": "meldex-cloud-runtime-04.js",
-      "sha256": "8a5772af18b500f2320511814e79508fa7bb3fa0d76d750c2328839121221cc1"
+      "sha256": "bdb3f108388041440da0b16f895aa8b9372fb8aaa65287402196b3a3ba28c40f"
     },
     {
       "path": "meldex-cloud-runtime-05.js",
@@ -4281,7 +4281,7 @@
     },
     {
       "path": "meldex-cloud-runtime-06.js",
-      "sha256": "2e91d785e8633332d5cfccce95935820391aa14af5eb8b9cca1758ed6c494916"
+      "sha256": "30301c4c44edc700ea22436608b65f20b3cabe2703199d81689ae4eada6d29ec"
     },
     {
       "path": "meldex-cloud-runtime-07.js",
@@ -4365,7 +4365,7 @@
     },
     {
       "path": "Meldex.html",
-      "sha256": "1a5d0bda988ce9ab1b9a40d6c5d7012a996a514f942cb6c537e8057558b42277"
+      "sha256": "c68ee29d8e060ffa8ef9912987117e14c76de1bcd1cb612449b7770ba3379aed"
     },
     {
       "path": "Meldex.ico",
@@ -4577,7 +4577,7 @@
     },
     {
       "path": "public-index.html",
-      "sha256": "905cb6ccdfb9b8b958b34580cc4a2641087ab748f901b41d19044f9b897c3d12"
+      "sha256": "6f0603bd575b334607ab3b93c682374e826fce6159ec3d2fca6812f8f7caef8a"
     },
     {
       "path": "public-legal.css",
@@ -4625,7 +4625,7 @@
     },
     {
       "path": "quick-memo.html",
-      "sha256": "bc8ce6c176e902c8f92182ed41e4f8b875d7b84d3a62471050fb8075ffd45ab7"
+      "sha256": "6bd4056a2be899b8115fa195dfce8b179b19e836b5e427061d2decbe9ac2523a"
     },
     {
       "path": "quick-memo.js",
@@ -5173,7 +5173,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "d055f3931bc79d7ce037a3da219512aa84241cd002d43df6ca16b048e46bfe1e"
+      "sha256": "4bd443f5eb34983d6c3cc459ef1e5f9c3b6dd4ed2488cb0f2900165b8a4e8e43"
     },
     {
       "path": "viewer-annotation-entry.js",
@@ -5313,7 +5313,7 @@
     },
     {
       "path": "viewer.html",
-      "sha256": "75f1b500cb617e3319f89b3c0b4db1a4559f432ead82233a6e046dcd752bb6ae"
+      "sha256": "4fc38e78ad8ac19e55c5f96d4e87fe314db259b2cf9ca9679e39c6ede4bd1503"
     },
     {
       "path": "webclip-inbox.css",

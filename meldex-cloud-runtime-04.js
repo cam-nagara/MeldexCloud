@@ -23377,6 +23377,8 @@
   const MAX_AUDIT_ROWS = 500;
   const AUDIT_LOG_DOCUMENT_ID = 'knowledge-audit-log';
   const RECORD_SIGNATURE_PREFIX = 'record-signature';
+  const MISSING_OWNER_KEY_RETRY_MS = 10 * 60 * 1000;
+  const _missingOwnerKeyUntil = new Map();
 
   function _internals() {
     return window.__MeldexPwaDataAccessInternals || {};
@@ -23534,7 +23536,6 @@
       return { ok: false, missing: true, missing_key: !key, reason: 'signature-missing', signature };
     }
     if (!key) {
-      window.MeldexOwnerKeyRecovery?.notifyMissingOwnerKey?.('署名済みデータを検証する管理者鍵がこの端末にありません。');
       return { ok: false, missing_key: true, reason: 'owner-key-missing', signature };
     }
     const digest = await hmac(payload, { create: false, rawKey: key });
@@ -23612,18 +23613,25 @@
     const storageOptions = { managementAdapter: meta.managementAdapter || null };
     let managed = null;
     let rawKey = meta.rawKey || await window.MeldexOwnerKeyStore?.getRawKey?.({ create: false });
+    const scopeKey = `${_normalizeScope(scope)}:${meta.managementAdapter?._managementRoot || ''}`;
     if (!rawKey && meta.createKey !== false) {
+      // 鍵の無い端末で、保存のたびに全署名を読み直さない。鍵を復旧すれば上で見つかり、ここへ来ない。
+      if ((_missingOwnerKeyUntil.get(scopeKey) || 0) > Date.now()) {
+        return { ok: false, missing_key: true, reason: 'owner-key-recovery-required' };
+      }
       managed = await _managementRecord(provider, signatureId, storageOptions);
       const existing = typeof managed.adapter?.listDocuments === 'function'
         ? await managed.adapter.listDocuments(managed.kind, { prepareWrite: true, expectedAccountId: managed.expectedAccountId })
         : null;
       // 既存署名がある状態で鍵だけ失われた場合、新しい鍵を黙って作ると過去の
-      // 正常レコードまで改変扱いになる。復旧UIを優先し、初回署名時だけ生成する。
+      // 正常レコードまで改変扱いになるため、初回署名時だけ生成する。
+      // 署名できなくても保存は済んでいて、記録は「管理者署名待ち」として鍵のある端末が後で署名する。
+      // 保存の裏側の処理なので、操作中の画面へ復旧のダイアログを出さない（復旧は設定と編集履歴から開ける）。
       if (!Array.isArray(existing) || existing.some(row => !!row?.payload?.hmac)) {
         rawKey = await _recoverLegacyRecordKey(provider, scope, record, null,
           { ...meta, managementAdapter: managed.adapter }, existing);
         if (!rawKey) {
-          window.MeldexOwnerKeyRecovery?.notifyMissingOwnerKey?.('既存の変更レコード署名があります。新しい鍵を作らず、管理者鍵を復旧してください。');
+          _missingOwnerKeyUntil.set(scopeKey, Date.now() + MISSING_OWNER_KEY_RETRY_MS);
           return { ok: false, missing_key: true, reason: 'owner-key-recovery-required' };
         }
       } else {
@@ -23662,7 +23670,6 @@
     let key = options.rawKey || await window.MeldexOwnerKeyStore?.getRawKey?.({ create: false });
     if (!key && !options.rawKey) key = await _recoverLegacyRecordKey(provider, scope, record, signature, options);
     if (!key) {
-      window.MeldexOwnerKeyRecovery?.notifyMissingOwnerKey?.('変更レコードの署名検証に必要な管理者鍵がこの端末にありません。');
       return { ok: false, status: 'owner-key-missing', missing_key: true, reason: 'owner-key-missing', signature };
     }
     const actual = await hmac(_recordSigningPayload(scope, record), { create: false, rawKey: key });

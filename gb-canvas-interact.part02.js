@@ -753,6 +753,7 @@
   document.addEventListener('keydown', onKeydownSpace);
   document.addEventListener('keyup', onKeyupSpace);
   window.addEventListener('blur', onWindowBlurSpace);
+  window.addEventListener('touchstart', onWindowTouchstart, { capture: true, passive: true });
   document.addEventListener('visibilitychange', onVisibilityChangeSpace);
 
   // --- Cleanup ---
@@ -770,6 +771,7 @@
     document.removeEventListener('keydown', onKeydownSpace);
     document.removeEventListener('keyup', onKeyupSpace);
     window.removeEventListener('blur', onWindowBlurSpace);
+    window.removeEventListener('touchstart', onWindowTouchstart, { capture: true });
     document.removeEventListener('visibilitychange', onVisibilityChangeSpace);
     _resetSpaceState();
   };

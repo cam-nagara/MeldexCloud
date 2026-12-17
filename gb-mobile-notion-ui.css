@@ -3172,6 +3172,15 @@ html body[data-mobile-notion-ui="1"] :is(.db-view-tabs, .gb-view-tabs, .bd-view-
   box-sizing: border-box !important;
 }
 
+/* The board row also holds <summary> buttons and a rename field with a 44px coarse-pointer minimum;
+   inside the 34px row they overflowed and the canvas covered their lower half. */
+html body[data-mobile-notion-ui="1"] .bd-view-tabs-row :is(.bd-topic-view-controls, .bd-common-view-tab, .view-tab-label, .view-tab-more, .view-tab-add, .bd-topic-view-rename-input) {
+  height: var(--ui-h-sm) !important;
+  min-height: var(--ui-h-sm) !important;
+  max-height: 28px !important;
+  box-sizing: border-box !important;
+}
+
 body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-sheet-backdrop .mn-sheet {
   max-width: 460px !important;
   margin-left: auto !important;
