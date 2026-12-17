@@ -47052,7 +47052,13 @@ function bdInitInteraction(root) {
   let touchPanPointerId = null, touchPanMoved = false;
   let touchPinch = null;
   const TOUCH_ROTATION_DEADZONE_DEG = 18;
-  const TOUCH_ROTATION_RELEASE_DEG = 10;
+  // 先に指の間隔が変わった操作はズームとみなし、はっきりひねるまで回さない（拡大しながらの手のぶれで傾くのを防ぐ）。
+  const TOUCH_ROTATION_WHILE_ZOOM_DEG = 40;
+  const TOUCH_ZOOM_INTENT_PX = 16;
+  // 回しはじめた角度からこれだけ戻したら、回転を取りやめる
+  const TOUCH_ROTATION_RELEASE_DEG = 8;
+  // 指を離した時にほぼ水平なら、ぴったり水平にそろえる
+  const TOUCH_ROTATION_LEVEL_SNAP_DEG = 6;
   const touchPointers = new Map();
   let resizing=null, resizeNode=null, resizeSX, resizeSY, resizeOW, resizeOH;
   let resizeSelection=null;
@@ -47264,6 +47270,7 @@ function bdInitInteraction(root) {
       startAngle: touchAngle(a, b),
       startRotation: bd.rotation || 0,
       rotationEngaged: false,
+      rotationDeadzone: TOUCH_ROTATION_DEADZONE_DEG,
       startPanX: bd.panX || 0,
       startPanY: bd.panY || 0,
       midLocal,
@@ -47283,20 +47290,26 @@ function bdInitInteraction(root) {
     const midLocal = (typeof bdClientToCanvasLocal === 'function')
       ? bdClientToCanvasLocal(mid.clientX, mid.clientY, canvas)
       : { x: mid.clientX, y: mid.clientY };
-    const newZoom = bdClampZoom(touchPinch.startZoom * (touchDistance(a, b) / touchPinch.startDist));
+    const distance = touchDistance(a, b);
+    const newZoom = bdClampZoom(touchPinch.startZoom * (distance / touchPinch.startDist));
     const scale = newZoom / touchPinch.startZoom;
     bd.panX = midLocal.x - (touchPinch.midLocal.x - touchPinch.startPanX) * scale;
     bd.panY = midLocal.y - (touchPinch.midLocal.y - touchPinch.startPanY) * scale;
     bd.zoom = newZoom;
     const angleDelta = normalizedAngleDeltaRadians(touchAngle(a, b), touchPinch.startAngle) * (180 / Math.PI);
     const absAngleDelta = Math.abs(angleDelta);
-    if (!touchPinch.rotationEngaged && absAngleDelta >= TOUCH_ROTATION_DEADZONE_DEG) {
+    if (!touchPinch.rotationEngaged && touchPinch.rotationDeadzone === TOUCH_ROTATION_DEADZONE_DEG) {
+      const spread = Math.abs(distance - touchPinch.startDist);
+      const twist = (absAngleDelta * Math.PI / 180) * touchPinch.startDist;
+      if (spread >= TOUCH_ZOOM_INTENT_PX && spread >= twist) touchPinch.rotationDeadzone = TOUCH_ROTATION_WHILE_ZOOM_DEG;
+    }
+    if (!touchPinch.rotationEngaged && absAngleDelta >= touchPinch.rotationDeadzone) {
       touchPinch.rotationEngaged = true;
-    } else if (touchPinch.rotationEngaged && absAngleDelta <= TOUCH_ROTATION_RELEASE_DEG) {
+    } else if (touchPinch.rotationEngaged && absAngleDelta <= touchPinch.rotationDeadzone - TOUCH_ROTATION_RELEASE_DEG) {
       touchPinch.rotationEngaged = false;
     }
     if (touchPinch.rotationEngaged) {
-      const adjustedAngle = Math.max(0, absAngleDelta - TOUCH_ROTATION_DEADZONE_DEG) * Math.sign(angleDelta);
+      const adjustedAngle = Math.max(0, absAngleDelta - touchPinch.rotationDeadzone) * Math.sign(angleDelta);
       bd.rotation = touchPinch.startRotation + adjustedAngle;
     } else {
       bd.rotation = touchPinch.startRotation;
@@ -47305,6 +47318,16 @@ function bdInitInteraction(root) {
     const zoomLabel = document.getElementById('bd-zoom-label');
     if (zoomLabel) zoomLabel.textContent = Math.round(bd.zoom * 100) + '%';
     return true;
+  }
+
+  function finishTouchPinch() {
+    const rotated = touchPinch && bd.rotation !== touchPinch.startRotation;
+    touchPinch = null;
+    const level = normalizedAngleDeltaRadians((bd.rotation || 0) * Math.PI / 180, 0) * (180 / Math.PI);
+    if (rotated && level && Math.abs(level) <= TOUCH_ROTATION_LEVEL_SNAP_DEG) {
+      bd.rotation = 0;
+      bdTransform();
+    }
   }
 
   function eraseNodeById(nodeId) {
@@ -48049,7 +48072,7 @@ function bdInitInteraction(root) {
       touchPointers.delete(e.pointerId);
       if (wasTouchPinch) {
         if (touchPointers.size < 2) {
-          touchPinch = null;
+          finishTouchPinch();
           canvas.classList.remove('bd-panning');
         }
         return;

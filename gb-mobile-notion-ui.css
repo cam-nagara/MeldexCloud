@@ -740,11 +740,11 @@ body[data-mobile-notion-ui="1"] #mn-home-overlay.open {
 /* ==============================
    Board / App Mobile Toolbars & Toast
    ============================== */
-body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .cloud-mobile-tree-menu {
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-visible .cloud-mobile-tree-menu {
   display: none !important;
 }
 
-body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .cloud-mobile-tree-screen-header {
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-visible .cloud-mobile-tree-screen-header {
   grid-template-columns: minmax(0, 1fr) auto !important;
 }
 
@@ -1127,7 +1127,7 @@ html body[data-mobile-notion-ui="1"][data-cloud-mobile="1"][data-mn-show-toolbar
   flex-shrink: 0 !important;
 }
 
-/* Visual indicators for left-edge (back) & right-edge (right sidebar) swipes */
+/* Visual indicators for left-edge (folder tree / back) & right-edge (right sidebar / forward) swipes */
 #mn-edge-indicator,
 #mn-right-edge-indicator {
   position: fixed;
@@ -1955,7 +1955,7 @@ body[data-mobile-notion-ui="1"] #sidebar {
   will-change: transform;
 }
 
-body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open {
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-visible {
   z-index: var(--mn-z-sidebar) !important;
   left: 46px !important;
   width: calc(100% - 46px) !important;
@@ -1967,15 +1967,15 @@ body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open {
   transform: translateX(0) !important;
 }
 
-body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .cloud-mobile-tree-screen-header {
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-visible .cloud-mobile-tree-screen-header {
   background: var(--mn-bg) !important;
   border-bottom: 1px solid var(--mn-border) !important;
   min-height: calc(48px + var(--cloud-mobile-safe-top, 0px)) !important;
   padding: calc(4px + var(--cloud-mobile-safe-top, 0px)) 10px 4px 14px !important;
 }
 
-body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .cloud-mobile-tree-add,
-body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .cloud-mobile-tree-refresh {
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-visible .cloud-mobile-tree-add,
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-visible .cloud-mobile-tree-refresh {
   width: 38px !important;
   height: 38px !important;
   border: none !important;
@@ -1983,7 +1983,7 @@ body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .cloud-mo
   background: transparent !important;
 }
 
-body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .sidebar-section-header {
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-visible .sidebar-section-header {
   min-height: 36px;
   padding: 6px 14px !important;
   font-size: 12px !important;
@@ -1992,9 +1992,9 @@ body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .sidebar-
   letter-spacing: 0.02em;
 }
 
-body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .tree-node-row,
-body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .fav-item,
-body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .sidebar-item {
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-visible .tree-node-row,
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-visible .fav-item,
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-visible .sidebar-item {
   min-height: 42px !important;
   padding-top: 6px !important;
   padding-bottom: 6px !important;
@@ -2003,14 +2003,14 @@ body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open .sidebar-
   font-size: 15px !important;
 }
 
-body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open #sidebar-search-bar {
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-visible #sidebar-search-bar {
   padding: 8px 12px !important;
   gap: 6px !important;
   border-bottom: 1px solid var(--mn-border) !important;
   background: var(--mn-bg) !important;
 }
 
-body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open #sidebar-search-input {
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-visible #sidebar-search-input {
   flex: 1 1 auto !important;
   min-width: 0 !important;
   height: var(--ui-h-lg) !important;
@@ -2021,14 +2021,14 @@ body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open #sidebar-
 }
 
 /* Keep search input wide; move overflow tree tools into the chevron-down dropdown */
-body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open #btn-tree-display,
-body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open #btn-filter-toggle,
-body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open #btn-outliner-refresh,
-body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open #btn-tree-sort {
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-visible #btn-tree-display,
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-visible #btn-filter-toggle,
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-visible #btn-outliner-refresh,
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-visible #btn-tree-sort {
   display: none !important;
 }
 
-body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-open #mn-tree-tools-dropdown-btn {
+body[data-mobile-notion-ui="1"] #sidebar.cloud-mobile-tree-screen-visible #mn-tree-tools-dropdown-btn {
   display: inline-flex !important;
   align-items: center;
   justify-content: center;
@@ -3242,7 +3242,7 @@ body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="left-
   width: var(--mn-left-rail-w, 48px) !important;
 }
 
-body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="left-tree"] #sidebar.cloud-mobile-tree-screen-open {
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="left-tree"] #sidebar.cloud-mobile-tree-screen-visible {
   left: var(--mn-left-rail-w, 48px) !important;
   right: auto !important;
   width: calc(var(--mn-fold-left-w) - var(--mn-left-rail-w, 48px)) !important;

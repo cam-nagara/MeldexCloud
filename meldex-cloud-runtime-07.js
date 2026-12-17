@@ -18039,6 +18039,7 @@
   let _searchOpen = false;
   let _sheetOpen = false;
   let _rightOpen = false;
+  let _rightCloseTimer = 0;
   let _rightTab = 'information';
   let _activePanel = 'main';
   let _rightPanelReturnSlot = null;
@@ -18366,7 +18367,7 @@
 
   function _navigateBack() {
     if (_rightOpen) {
-      closeRightDrawer();
+      _dismissRightDrawer();
       return;
     }
     if (_homeOpen) return;
@@ -18737,7 +18738,7 @@
             return;
           }
           if (isLandscape && _rightOpen && tabType && _rightTab === tabType) {
-            closeRightDrawer();
+            _dismissRightDrawer();
             return;
           }
           if (tabType) _rightTab = tabType;
@@ -18795,7 +18796,7 @@
           return;
         }
         if (isLandscape && _rightOpen && _rightTab === def.type) {
-          closeRightDrawer();
+          _dismissRightDrawer();
           return;
         }
         _rightTab = def.type;
@@ -18837,6 +18838,7 @@
 
   function openRightDrawer(tabId) {
     if (!_isMobileActive()) return;
+    _finishRightClose();
     closeSearch();
     closeSheet();
     window.MeldexCloudMobile?.closeSidebar?.({ reason: 'notion-right-drawer' });
@@ -18852,17 +18854,34 @@
     _syncAll();
   }
 
-  function closeRightDrawer() {
-    if (!_rightOpen) return;
+  // keepContents: the user only dismissed the drawer, so leave its contents in place until it has slid out.
+  // Callers that go on to open something else tear down immediately, because they reuse the same desktop panels.
+  function closeRightDrawer(options) {
+    if (!_rightOpen) {
+      if (!options?.keepContents) _finishRightClose();
+      return;
+    }
     _rightOpen = false;
     document.getElementById('mn-right-drawer')?.classList.remove('open');
+    _rightCloseTimer = setTimeout(_finishRightClose, 240);
+    if (!options?.keepContents) _finishRightClose();
+    _syncAll();
+  }
+
+  function _dismissRightDrawer() {
+    closeRightDrawer({ keepContents: true });
+  }
+
+  function _finishRightClose() {
+    if (!_rightCloseTimer) return;
+    clearTimeout(_rightCloseTimer);
+    _rightCloseTimer = 0;
     _restoreRightContents();
     if (window.GBChatSidebar?.isOpen?.()) {
       try { window.GBChatSidebar.close(); } catch {}
     }
     // Dismiss any open desktop dock popup cleanly
     document.querySelectorAll('.gb-dock-popup-close').forEach((btn) => btn.click());
-    _syncAll();
   }
 
   /* ==============================
@@ -18917,8 +18936,9 @@
         '</div>',
         '<div id="mn-right-rail" aria-label="右レール"></div>',
       ].join('');
-      drawer.querySelector('#mn-right-drawer-close').addEventListener('click', closeRightDrawer);
+      drawer.querySelector('#mn-right-drawer-close').addEventListener('click', _dismissRightDrawer);
       document.body.appendChild(drawer);
+      window.MeldexCloudMobile?.watchDrawerTouch?.(drawer);
     }
 
     // Dedicated full-width Subpanel stage (pushes Main Panel out to left when active)
@@ -19996,7 +20016,7 @@
       const overlayOpen = _isSidebarOpen() || _rightOpen || _sheetOpen;
       if (overlayOpen) {
         if (_isSidebarOpen()) window.MeldexCloudMobile?.closeSidebar?.({ reason: 'mn-nav-panel' });
-        closeRightDrawer();
+        _dismissRightDrawer();
         closeSheet();
         _setActivePanel('main');
       } else {
@@ -20008,7 +20028,7 @@
       if (_isSidebarOpen()) window.MeldexCloudMobile?.closeSidebar?.({ reason: 'mn-nav-sidebar' });
       closeSheet();
       if (_rightOpen && _rightTab !== 'chat') {
-        closeRightDrawer();
+        _dismissRightDrawer();
       } else {
         openRightDrawer(_rightTab === 'chat' ? 'information' : _rightTab);
       }
@@ -20016,7 +20036,7 @@
       if (_isSidebarOpen()) window.MeldexCloudMobile?.closeSidebar?.({ reason: 'mn-nav-chat' });
       closeSheet();
       if (_rightOpen && _rightTab === 'chat') {
-        closeRightDrawer();
+        _dismissRightDrawer();
       } else {
         openRightDrawer('chat');
       }
@@ -21093,7 +21113,7 @@
   }
 
   /* ==============================
-     Mobile Touch Theories: Single-Tap Open, Long-Press Menu, Edge-Swipe Back
+     Mobile Touch Theories: Single-Tap Open, Long-Press Menu, Edge-Swipe Drawers
      ============================== */
   function _installMobileTouchInteractions() {
     if (document.__MeldexMobileNotionTouchInstalled) return;
@@ -21183,8 +21203,7 @@
       }
     }, true);
 
-    // 2. Left-edge swipe right to go back (works with BOTH touch and mouse drag, with visual pill)
-    let edgeSwipe = null;
+    // 2. Visual pills shown at the screen edges while swiping
     const ensureEdgeIndicator = () => {
       let el = document.getElementById('mn-edge-indicator');
       if (!el && document.body) {
@@ -21203,79 +21222,6 @@
       el.style.left = '-48px';
     };
 
-    document.addEventListener('pointerdown', (e) => {
-      if (!_isMobileActive() || (_homeOpen && !_rightOpen) || _searchOpen || _sheetOpen || _isSidebarOpen()) return;
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-      const edgeLimit = document.body?.dataset?.mnLayout === 'landscape' ? 84 : 36;
-      if (e.clientX > edgeLimit) return;
-      edgeSwipe = { x: e.clientX, y: e.clientY, pointerId: e.pointerId, fired: false, engaged: false };
-    }, true);
-
-    document.addEventListener('pointermove', (e) => {
-      if (!edgeSwipe || edgeSwipe.fired || e.pointerId !== edgeSwipe.pointerId) return;
-      if (e.pointerType === 'mouse' && (e.buttons & 1) === 0) {
-        edgeSwipe = null;
-        resetEdgeIndicator();
-        return;
-      }
-      const dx = e.clientX - edgeSwipe.x;
-      const dy = Math.abs(e.clientY - edgeSwipe.y);
-      if (!edgeSwipe.engaged && dy > 44 && dy > dx) {
-        edgeSwipe = null;
-        resetEdgeIndicator();
-        return;
-      }
-      if (dx > 12) {
-        edgeSwipe.engaged = true;
-        e.preventDefault();
-        const ind = ensureEdgeIndicator();
-        if (ind) {
-          ind.classList.add('active');
-          const offset = Math.min(24, -36 + dx * 0.7);
-          ind.style.left = `${Math.round(offset)}px`;
-          ind.classList.toggle('ready', dx >= 60);
-        }
-      }
-      if (dx >= 72) {
-        edgeSwipe.fired = true;
-        edgeSwipe = null;
-        resetEdgeIndicator();
-        if (document.body?.dataset?.mnLayout === 'landscape') {
-          closeRightDrawer();
-          _renderLeftRail();
-          window.MeldexCloudMobile?.openSidebar?.(true);
-          setTimeout(_syncAll, 80);
-        } else {
-          _navigateBack();
-        }
-      }
-    }, true);
-
-    const finishEdgeSwipe = (e) => {
-      if (!edgeSwipe || (e && e.pointerId !== edgeSwipe.pointerId)) return;
-      const dx = e ? (e.clientX - edgeSwipe.x) : 0;
-      const shouldFire = !edgeSwipe.fired && edgeSwipe.engaged && dx >= 44;
-      edgeSwipe = null;
-      resetEdgeIndicator();
-      if (shouldFire) {
-        if (document.body?.dataset?.mnLayout === 'landscape') {
-          closeRightDrawer();
-          _renderLeftRail();
-          window.MeldexCloudMobile?.openSidebar?.(true);
-          setTimeout(_syncAll, 80);
-        } else if (dx >= 60) {
-          _navigateBack();
-        }
-      }
-    };
-    document.addEventListener('pointerup', finishEdgeSwipe, true);
-    document.addEventListener('pointercancel', () => {
-      edgeSwipe = null;
-      resetEdgeIndicator();
-    }, true);
-
-    // 3. Right-edge swipe left to open Right Sidebar (works with BOTH touch and mouse drag)
-    let rightSwipe = null;
     const ensureRightIndicator = () => {
       let el = document.getElementById('mn-right-edge-indicator');
       if (!el && document.body) {
@@ -21294,64 +21240,99 @@
       el.style.right = '-48px';
     };
 
-    document.addEventListener('pointerdown', (e) => {
-      if (!_isMobileActive() || _searchOpen || _sheetOpen || _rightOpen) return;
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-      const vw = window.innerWidth || 390;
-      if (e.clientX < vw - 36) return;
-      rightSwipe = { x: e.clientX, y: e.clientY, pointerId: e.pointerId, fired: false, engaged: false };
-    }, true);
-
-    document.addEventListener('pointermove', (e) => {
-      if (!rightSwipe || rightSwipe.fired || e.pointerId !== rightSwipe.pointerId) return;
-      if (e.pointerType === 'mouse' && (e.buttons & 1) === 0) {
-        rightSwipe = null;
-        resetRightIndicator();
+    // 3. Edge swipes: left edge opens the Folder Tree, right edge opens the Right Sidebar.
+    //    Both sides share one implementation so thresholds and feedback cannot drift apart.
+    let edgeOpen = null;
+    const isEdgeSwipeBlocked = (target) => {
+      // Inside an open drawer the same movement means "drag to close" (gb-cloud-mobile.js)
+      if (target?.closest?.('#sidebar.cloud-mobile-tree-screen-open, #mn-left-rail, #mn-right-drawer')) return true;
+      if (target?.closest?.('.modal-overlay, .gb-modal-overlay, .gb-cal-modal-overlay, .link-modal-overlay, .cloud-mobile-menu-overlay, .cloud-mobile-overflow-overlay, .cloud-conflict-resolver-overlay, [role="dialog"], #ann-overlay, .ann-note, .cloud-mobile-annotationbar')) return true;
+      try { return typeof ann !== 'undefined' && !!(ann.active || ann.drawing); } catch { return false; }
+    };
+    const resetEdgeOpen = () => {
+      edgeOpen = null;
+      resetEdgeIndicator();
+      resetRightIndicator();
+    };
+    const runEdgeOpen = (side) => {
+      resetEdgeOpen();
+      if (side === 'right') {
+        openRightDrawer();
         return;
       }
-      const dx = rightSwipe.x - e.clientX; // leftward drag distance
-      const dy = Math.abs(e.clientY - rightSwipe.y);
-      if (!rightSwipe.engaged && dy > 44 && dy > dx) {
-        rightSwipe = null;
-        resetRightIndicator();
-        return;
-      }
+      closeRightDrawer();
+      closeSheet();
+      _renderLeftRail();
+      window.MeldexCloudMobile?.openSidebar?.(true);
+      setTimeout(_syncAll, 80);
+    };
+    const moveEdgeOpen = (x, y) => {
+      const dx = edgeOpen.side === 'left' ? x - edgeOpen.x : edgeOpen.x - x;
+      const dy = Math.abs(y - edgeOpen.y);
+      if (!edgeOpen.engaged && dy > 44 && dy > dx) return resetEdgeOpen();
       if (dx > 12) {
-        rightSwipe.engaged = true;
-        e.preventDefault();
-        const ind = ensureRightIndicator();
+        edgeOpen.engaged = true;
+        const ind = edgeOpen.side === 'left' ? ensureEdgeIndicator() : ensureRightIndicator();
         if (ind) {
+          _setHtmlIfChanged(ind, edgeOpen.side === 'left' ? _icon('folderTree', 20, '›') : _icon('panelRight', 20, '‹'));
           ind.classList.add('active');
-          const offset = Math.min(24, -36 + dx * 0.7);
-          ind.style.right = `${Math.round(offset)}px`;
+          ind.style[edgeOpen.side] = `${Math.round(Math.min(24, -36 + dx * 0.7))}px`;
           ind.classList.toggle('ready', dx >= 60);
         }
       }
-      if (dx >= 72) {
-        rightSwipe.fired = true;
-        rightSwipe = null;
-        resetRightIndicator();
-        openRightDrawer();
-      }
-    }, true);
-
-    const finishRightSwipe = (e) => {
-      if (!rightSwipe || (e && e.pointerId !== rightSwipe.pointerId)) return;
-      const dx = e ? (rightSwipe.x - e.clientX) : 0;
-      const shouldFire = !rightSwipe.fired && rightSwipe.engaged && dx >= 44;
-      rightSwipe = null;
-      resetRightIndicator();
-      if (shouldFire) {
-        if (document.body?.dataset?.mnLayout === 'landscape' || dx >= 60) {
-          openRightDrawer();
-        }
-      }
+      if (dx >= 72) runEdgeOpen(edgeOpen.side);
     };
-    document.addEventListener('pointerup', finishRightSwipe, true);
-    document.addEventListener('pointercancel', () => {
-      rightSwipe = null;
-      resetRightIndicator();
+    const endEdgeOpen = (x) => {
+      const { side, engaged } = edgeOpen;
+      const dx = side === 'left' ? x - edgeOpen.x : edgeOpen.x - x;
+      if (engaged && dx >= 60) runEdgeOpen(side);
+      else resetEdgeOpen();
+    };
+    // Content that can still scroll in the swipe direction (wide sheets) keeps the gesture for itself
+    const canScrollForEdgeSwipe = (target, side) => {
+      for (let node = target; node && node !== document.body; node = node.parentElement) {
+        const room = side === 'left' ? node.scrollLeft : node.scrollWidth - node.clientWidth - node.scrollLeft;
+        if (room > 1 && /auto|scroll/.test(getComputedStyle(node).overflowX)) return true;
+      }
+      return false;
+    };
+
+    document.addEventListener('pointerdown', (e) => {
+      if (edgeOpen) resetEdgeOpen();
+      if (e.pointerType === 'touch' && e.isPrimary === false) return;
+      if (!_isMobileActive() || _searchOpen || _sheetOpen) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      // Landscape keeps the vertical footer on the left edge, so the zone reaches past it
+      const leftZone = document.body?.dataset?.mnLayout === 'landscape' ? 84 : 36;
+      const side = e.clientX <= leftZone ? 'left' : (e.clientX >= (window.innerWidth || 390) - 36 ? 'right' : '');
+      if (!side || (side === 'left' ? _isSidebarOpen() : _rightOpen) || isEdgeSwipeBlocked(e.target)) return;
+      edgeOpen = { side, x: e.clientX, y: e.clientY, pointerId: e.pointerId, engaged: false, touch: false };
     }, true);
+    document.addEventListener('pointermove', (e) => {
+      if (!edgeOpen || e.pointerId !== edgeOpen.pointerId) return;
+      if (e.pointerType === 'mouse' && (e.buttons & 1) === 0) return resetEdgeOpen();
+      moveEdgeOpen(e.clientX, e.clientY);
+    }, true);
+    document.addEventListener('pointerup', (e) => {
+      if (edgeOpen && e.pointerId === edgeOpen.pointerId) endEdgeOpen(e.clientX);
+    }, true);
+    document.addEventListener('pointercancel', (e) => {
+      if (edgeOpen && e.pointerId === edgeOpen.pointerId && !edgeOpen.touch) resetEdgeOpen();
+    }, true);
+    // The browser cancels pointer events once a vertical scroller claims the finger, but touch events keep coming.
+    // These listeners are passive, so they never delay scrolling.
+    document.addEventListener('touchstart', (e) => {
+      if (!edgeOpen) return;
+      if (e.touches.length !== 1) resetEdgeOpen();
+      else edgeOpen.touch = !canScrollForEdgeSwipe(e.target, edgeOpen.side);
+    }, { capture: true, passive: true });
+    document.addEventListener('touchmove', (e) => {
+      if (edgeOpen?.touch && e.touches.length === 1) moveEdgeOpen(e.touches[0].clientX, e.touches[0].clientY);
+    }, { capture: true, passive: true });
+    document.addEventListener('touchend', (e) => {
+      if (edgeOpen?.touch && e.changedTouches.length) endEdgeOpen(e.changedTouches[0].clientX);
+    }, { capture: true, passive: true });
+    document.addEventListener('touchcancel', () => { if (edgeOpen) resetEdgeOpen(); }, { capture: true, passive: true });
 
     // 4. Horizontal swipe inside main panel & subpanel: swipe right = back, swipe left = forward (Notion style)
     let panelSwipe = null;
@@ -21390,6 +21371,7 @@
         if (dx > 0) {
           const ind = ensureEdgeIndicator();
           if (ind) {
+            _setHtmlIfChanged(ind, _icon('chevronLeft', 22, '‹'));
             ind.classList.add('active');
             ind.style.left = `${Math.round(Math.min(20, -36 + dx * 0.55))}px`;
             ind.classList.toggle('ready', dx >= 72);
@@ -21397,6 +21379,7 @@
         } else {
           const ind = ensureRightIndicator();
           if (ind) {
+            _setHtmlIfChanged(ind, _icon('chevronRight', 22, '›'));
             ind.classList.add('active');
             ind.style.right = `${Math.round(Math.min(20, -36 + Math.abs(dx) * 0.55))}px`;
             ind.classList.toggle('ready', Math.abs(dx) >= 72);
@@ -21457,7 +21440,7 @@
       if (e.key === 'Escape') {
         _closeTreeToolsMenu();
         if (_sheetOpen) closeSheet();
-        else if (_rightOpen) closeRightDrawer();
+        else if (_rightOpen) _dismissRightDrawer();
       }
     });
 

@@ -7291,16 +7291,10 @@
       if (requestedMode === 'readwrite' && state.access === 'viewer') return false;
       if (requestedMode === 'readwrite') {
         const resolver = window.MeldexDropboxManagementRootResolver;
-        const migration = window.MeldexSidecarMigration;
         if (!resolver?.resolveConnectionInfo) return false;
         try {
           const info = await resolver.resolveConnectionInfo(this);
           if (info?.kind === 'unknown') return false;
-          if (info?.isSharedWorkspace) {
-            if (!migration?.getCompatibilityLock) return false;
-            const lock = await migration.getCompatibilityLock(this);
-            if (lock?.locked || lock?.unavailable) return false;
-          }
         } catch {
           return false;
         }

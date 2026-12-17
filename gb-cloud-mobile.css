@@ -86,7 +86,7 @@
     transform: translateX(0);
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible {
     box-sizing: border-box;
     top: var(--cloud-visual-offset-top, 0px) !important;
     right: auto !important;
@@ -104,15 +104,15 @@
     background: var(--bg, #1f1f1f);
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open #tree-scroll-container,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open .sidebar-content {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible #tree-scroll-container,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible .sidebar-content {
     flex: 1 1 auto;
     min-height: 0;
     overflow: auto;
     -webkit-overflow-scrolling: touch;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open .cloud-mobile-tree-screen-header {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible .cloud-mobile-tree-screen-header {
     position: sticky;
     top: 0;
     z-index: 4;
@@ -127,7 +127,7 @@
     background: var(--bg2, #252525);
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open .cloud-mobile-tree-screen-title {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible .cloud-mobile-tree-screen-title {
     font-size: 16px;
     font-weight: 700;
     color: var(--fg, #d4d4d4);
@@ -136,20 +136,20 @@
     white-space: nowrap;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open .cloud-mobile-tree-actions {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible .cloud-mobile-tree-actions {
     display: inline-flex;
     align-items: center;
     justify-content: flex-end;
     gap: 6px;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open #btn-outliner-refresh {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible #btn-outliner-refresh {
     display: none !important;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open .cloud-mobile-tree-menu,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open .cloud-mobile-tree-add,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open .cloud-mobile-tree-refresh {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible .cloud-mobile-tree-menu,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible .cloud-mobile-tree-add,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible .cloud-mobile-tree-refresh {
     width: 44px;
     height: 44px;
     margin: 0;
@@ -164,7 +164,7 @@
     touch-action: manipulation;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"]:where([data-cloud-readonly="1"], [data-cloud-quota-blocked="1"]) #sidebar.cloud-mobile-tree-screen-open .cloud-mobile-tree-add {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"]:where([data-cloud-readonly="1"], [data-cloud-quota-blocked="1"]) #sidebar.cloud-mobile-tree-screen-visible .cloud-mobile-tree-add {
     display: none !important;
   }
 
@@ -190,7 +190,7 @@
     pointer-events: none;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open .cloud-mobile-left-drawer-handle {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible .cloud-mobile-left-drawer-handle {
     /* ドロワー本体（position:fixed）を包含ブロックとして右端に固定表示する。
        ドロワー幅が変わっても常に右端に追従する。 */
     position: absolute;

@@ -48,7 +48,7 @@
       touchPointers.delete(e.pointerId);
       if (wasTouchPinch) {
         if (touchPointers.size < 2) {
-          touchPinch = null;
+          finishTouchPinch();
           canvas.classList.remove('bd-panning');
         }
         return;

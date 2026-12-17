@@ -9,6 +9,8 @@
   const EDGE_SWIPE_MAX_Y = 64;
   const MOBILE_DISMISS_MIN_X = 78;
   const MOBILE_DISMISS_MAX_Y = 72;
+  // 右サイドバー（#mn-right-drawer）の transition と同じ長さ・加減速。片方だけ変えない。
+  const DRAWER_SLIDE = { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' };
   const LOCAL_MOBILE_UI_STORAGE_KEY = 'meldex-local-mobile-ui';
   const media = window.matchMedia ? window.matchMedia(MOBILE_QUERY) : null;
   let _desktopToggleSidebar = null;
@@ -20,6 +22,8 @@
   let _paneBackObserverInstalled = false;
   let _sidebarDrawerReturnSlot = null;
   let _suppressNextSidebarOpen = false;
+  let _sidebarSlide = null;
+  let _watchDrawerTouch = null;
   const _mobileCollapsedColumns = new Map();
 
   function _isDropboxMode() {
@@ -110,27 +114,56 @@
     return handle;
   }
 
-  function _setSidebarDragOffset(sidebar, offsetX) {
-    if (!sidebar) return;
-    sidebar.style.setProperty('transition', 'none', 'important');
-    sidebar.style.setProperty('transform', `translateX(${Math.min(0, Math.round(offsetX))}px)`, 'important');
+  // 位置は translate だけで動かす。transform は開閉状態の指定（!important）が使っているため重ならない。
+  function _setDrawerDragOffset(parts, offsetX) {
+    parts.forEach((part) => { part.style.translate = `${Math.round(offsetX)}px 0`; });
   }
 
-  function _clearSidebarDragOffset(sidebar) {
-    if (!sidebar) return;
-    sidebar.style.removeProperty('transition');
-    sidebar.style.removeProperty('transform');
+  // 指で動かした分を、閉じる動き（または元の位置へ戻る動き）へ滑らかにつなぐ。
+  function _releaseDrawerDragOffset(parts) {
+    parts.forEach((part) => {
+      const from = part.style.translate;
+      part.style.removeProperty('translate');
+      if (from) part.animate?.([{ translate: from }, { translate: '0 0' }], DRAWER_SLIDE);
+    });
   }
 
-  function _animateCloseSidebarDrawerFromGesture(sidebar) {
-    if (!sidebar) return closeSidebarDrawer({ reason: 'gesture-missing-sidebar' });
-    sidebar.style.setProperty('transition', 'transform 0.16s ease', 'important');
-    sidebar.style.setProperty('transform', 'translateX(-105%)', 'important');
-    setTimeout(() => {
-      _clearSidebarDragOffset(sidebar);
-      closeSidebarDrawer({ reason: 'gesture' });
-    }, 170);
-    return true;
+  function _cancelSidebarSlide() {
+    const slide = _sidebarSlide;
+    _sidebarSlide = null;
+    if (!slide) return;
+    clearTimeout(slide.timer);
+    slide.animation?.cancel();
+    slide.cleanup?.();
+  }
+
+  function _slideSidebarIn(sidebar) {
+    const distance = sidebar.offsetLeft + sidebar.offsetWidth;
+    if (!sidebar.animate || distance <= 0) return;
+    const animation = sidebar.animate([{ translate: `${-distance}px 0` }, { translate: '0 0' }], DRAWER_SLIDE);
+    _sidebarSlide = { animation };
+  }
+
+  // 閉じた状態への切り替えは呼び出し時に済ませ、見た目だけを左へ滑らせてから元の場所へ戻す。
+  function _slideSidebarOut(sidebar, finish) {
+    const distance = sidebar.offsetLeft + sidebar.offsetWidth;
+    const from = sidebar.style.translate || '0 0';
+    sidebar.style.removeProperty('translate');
+    if (!sidebar.animate || !sidebar.offsetWidth || distance <= 0) return finish();
+    const computed = getComputedStyle(sidebar);
+    const pinned = { left: computed.left, width: computed.width, 'max-width': computed.width, 'pointer-events': 'none' };
+    Object.entries(pinned).forEach(([name, value]) => sidebar.style.setProperty(name, value, 'important'));
+    const animation = sidebar.animate([{ translate: from }, { translate: `${-distance}px 0` }], { ...DRAWER_SLIDE, fill: 'forwards' });
+    const cleanup = () => {
+      // 元の場所へ戻す時に、閉じた位置への transform の動きを画面に出さない。
+      sidebar.style.setProperty('transition', 'none', 'important');
+      Object.keys(pinned).forEach((name) => sidebar.style.removeProperty(name));
+      finish();
+      void sidebar.offsetWidth;
+      sidebar.style.removeProperty('transition');
+    };
+    // 裏に回った画面では animation の完了通知が来ないため、時間で必ず片付ける。
+    _sidebarSlide = { animation, cleanup, timer: setTimeout(_cancelSidebarSlide, DRAWER_SLIDE.duration + 20) };
   }
 
   function _openSidebarFromMobileControl(event) {
@@ -177,17 +210,29 @@
     }
     const { sidebar, backdrop } = _sidebarElements();
     if (!sidebar) return false;
-    _clearSidebarDragOffset(sidebar);
+    const mobile = shouldUseSidebarDrawer();
+    const wasOpen = sidebar.classList.contains('cloud-mobile-tree-screen-open');
+    // 閉じる動きの途中でもう一度呼ばれても、動きを打ち切らない。
+    if (mobile && !wasOpen && _sidebarSlide?.cleanup) return true;
+    _cancelSidebarSlide();
     sidebar.classList.remove('open', 'cloud-mobile-tree-screen-open');
-    if (shouldUseSidebarDrawer()) sidebar.setAttribute('aria-hidden', 'true');
+    if (mobile) sidebar.setAttribute('aria-hidden', 'true');
     else sidebar.removeAttribute('aria-hidden');
     document.body?.classList?.remove('cloud-mobile-tree-screen-active');
-    if (!shouldUseSidebarDrawer()) sidebar.style.removeProperty('display');
+    if (!mobile) sidebar.style.removeProperty('display');
     if (backdrop) {
       backdrop.classList.remove('open');
       backdrop.style.setProperty('display', 'none', 'important');
     }
-    _restoreSidebarDrawerHost(sidebar);
+    const finish = () => {
+      sidebar.classList.remove('cloud-mobile-tree-screen-visible');
+      _restoreSidebarDrawerHost(sidebar);
+    };
+    if (mobile && wasOpen) _slideSidebarOut(sidebar, finish);
+    else {
+      sidebar.style.removeProperty('translate');
+      finish();
+    }
     return true;
   }
 
@@ -213,11 +258,13 @@
     // レイアウトによる付け直しは、利用者が改めて開いた操作として扱わない。
     if (!_sanitizingLayout) _sidebarOpenGeneration += 1;
     _ensureTreeScreenHeader();
+    // 画面の再計算でも呼ばれるため、すでに開いている時は動かし直さない。
+    const alreadyOpen = sidebar.classList.contains('cloud-mobile-tree-screen-open');
+    if (!alreadyOpen) _cancelSidebarSlide();
     _dockSidebarForDrawer(sidebar);
-    _clearSidebarDragOffset(sidebar);
     sidebar.style.setProperty('display', 'flex', 'important');
     sidebar.setAttribute('aria-hidden', 'false');
-    sidebar.classList.add('open', 'cloud-mobile-tree-screen-open');
+    sidebar.classList.add('open', 'cloud-mobile-tree-screen-open', 'cloud-mobile-tree-screen-visible');
     document.body?.classList?.add('cloud-mobile-tree-screen-active');
     if (backdrop) {
       backdrop.style.setProperty('display', 'block', 'important');
@@ -227,6 +274,7 @@
     // withFolderView は一体化UI廃止後は使用しない（フォルダツリー専用ドロワー）。
     // 引数は既存呼び出し元との互換のため残す。
     window.MeldexCloudMobileExplorer?.setMode?.('tree', { syncFromTree: true });
+    if (!alreadyOpen && shouldUseSidebarDrawer()) _slideSidebarIn(sidebar);
     return true;
   }
 
@@ -546,6 +594,8 @@
       || isAnnotationInteraction(target);
 
     document.addEventListener('pointerdown', (event) => {
+      // スマホUIでは左右の端を gb-mobile-notion-ui.js がまとめて受け持つ（二重に反応させない）。
+      if (document.body?.dataset?.mobileNotionUi === '1') return;
       if (!shouldUseSidebarDrawer() || _isTreeScreenOpen() || isBlockedTarget(event.target)) return;
       if (event.pointerType === 'mouse') return;
       if (event.clientX > EDGE_SWIPE_ZONE) return;
@@ -578,24 +628,74 @@
     document.addEventListener('pointercancel', reset, { capture: true });
   }
 
+  // 開いているドロワーと、指に付いて動く部品・閉じる向き。左右で同じ判定を使うため、ここへまとめる。
+  function _openDrawerForDismiss(target) {
+    const sidebar = document.getElementById('sidebar');
+    const leftRail = document.getElementById('mn-left-rail');
+    if (_isTreeScreenOpen() && (sidebar.contains(target) || leftRail?.contains(target))) {
+      return {
+        direction: -1,
+        root: sidebar.contains(target) ? sidebar : leftRail,
+        parts: [sidebar, leftRail].filter(Boolean),
+        close: () => closeSidebarDrawer({ reason: 'gesture' }),
+      };
+    }
+    const right = document.getElementById('mn-right-drawer');
+    if (right?.classList?.contains('open') && right.contains(target)) {
+      return {
+        direction: 1,
+        root: right,
+        parts: [right],
+        close: () => window.MeldexMobileNotionUi?.closeRightDrawer?.({ keepContents: true }),
+      };
+    }
+    return null;
+  }
+
+  // 中の部品が自分で横方向の操作（横スクロール・つまみ・文字選択）を使う所では、閉じる動きを始めない。
+  function _usesHorizontalGesture(target, root) {
+    if (!window.getSelection?.()?.isCollapsed && String(window.getSelection?.() || '')) return true;
+    for (let node = target; node && node !== root; node = node.parentElement) {
+      if (node.matches?.('canvas, [role="slider"], [draggable="true"]:not(.tree-node-row)')) return true;
+      const style = getComputedStyle(node);
+      if (style.touchAction === 'none') return true;
+      if (node.scrollWidth > node.clientWidth + 1 && /auto|scroll/.test(style.overflowX)) return true;
+    }
+    return false;
+  }
+
   function _installSidebarDismissGesture() {
     if (document.__MeldexCloudMobileSidebarDismissInstalled) return;
     document.__MeldexCloudMobileSidebarDismissInstalled = true;
     let drag = null;
 
     const reset = () => {
-      if (drag?.active && drag.sidebar?.isConnected) _clearSidebarDragOffset(drag.sidebar);
+      if (drag?.active) _releaseDrawerDragOffset(drag.drawer.parts);
       drag = null;
     };
 
+    // 縦スクロールに指を取られると横の動きが途中で打ち切られる。開いているドロワーの中だけで、横の動きと分かった時に止める。
+    const holdHorizontalTouch = (event) => {
+      if (!drag || event.touches?.length !== 1 || !event.cancelable) return;
+      const dx = event.touches[0].clientX - drag.x;
+      const dy = event.touches[0].clientY - drag.y;
+      if (drag.active || (Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(dy) * 1.2)) event.preventDefault();
+    };
+    const watchTouch = (element) => {
+      if (!element || element.__meldexDrawerTouchWatched) return;
+      element.__meldexDrawerTouchWatched = true;
+      element.addEventListener('touchmove', holdHorizontalTouch, { passive: false });
+    };
+
     document.addEventListener('pointerdown', (event) => {
-      if (!shouldUseSidebarDrawer()) return;
-      const sidebar = document.getElementById('sidebar');
-      if (!sidebar?.classList?.contains('cloud-mobile-tree-screen-open')) return;
+      if (!shouldUseSidebarDrawer() || !event.isPrimary) return;
+      if (drag) reset();
+      const drawer = _openDrawerForDismiss(event.target);
+      if (!drawer) return;
       const handle = event.target?.closest?.('.cloud-mobile-left-drawer-handle');
       if (!handle) {
         if (event.pointerType === 'mouse') return;
-        if (!sidebar.contains(event.target) || _isSidebarDismissBlockedTarget(event.target)) return;
+        if (_isSidebarDismissBlockedTarget(event.target) || _usesHorizontalGesture(event.target, drawer.root)) return;
       }
       drag = {
         id: event.pointerId,
@@ -605,7 +705,7 @@
         lastTime: performance.now(),
         velocityX: 0,
         active: false,
-        sidebar,
+        drawer,
       };
       if (handle) {
         event.preventDefault();
@@ -626,25 +726,36 @@
       if (!drag.active) return;
       event.preventDefault();
       event.stopPropagation();
-      _setSidebarDragOffset(drag.sidebar, Math.min(0, dx));
+      const { direction, parts } = drag.drawer;
+      _setDrawerDragOffset(parts, direction * Math.max(0, dx * direction));
     }, { capture: true });
 
     document.addEventListener('pointerup', (event) => {
       if (!drag || event.pointerId !== drag.id) return;
       const current = drag;
       drag = null;
-      const dx = event.clientX - current.x;
-      const dy = event.clientY - current.y;
-      const draggedLeft = dx <= -MOBILE_DISMISS_MIN_X && Math.abs(dx) > Math.abs(dy) && Math.abs(dy) <= MOBILE_DISMISS_MAX_Y;
-      const flickedLeft = current.velocityX < -0.55 && dx < -32 && Math.abs(dx) > Math.abs(dy);
       if (!current.active) return;
+      const { direction, parts, close } = current.drawer;
+      // 閉じる向きへ動いた量を正にそろえる（フォルダツリーは左、右サイドバーは右）。
+      const moved = (event.clientX - current.x) * direction;
+      const dy = Math.abs(event.clientY - current.y);
+      const dragged = moved >= MOBILE_DISMISS_MIN_X && moved > dy && dy <= MOBILE_DISMISS_MAX_Y;
+      const flicked = current.velocityX * direction > 0.55 && moved > 32 && moved > dy;
       event.preventDefault();
       event.stopPropagation();
-      if (draggedLeft || flickedLeft) _animateCloseSidebarDrawerFromGesture(current.sidebar);
-      else _clearSidebarDragOffset(current.sidebar);
+      if (!dragged && !flicked) return _releaseDrawerDragOffset(parts);
+      const sidebar = document.getElementById('sidebar');
+      close();
+      _releaseDrawerDragOffset(parts.filter(part => part !== sidebar));
     }, { capture: true });
 
-    document.addEventListener('pointercancel', reset, { capture: true });
+    document.addEventListener('pointercancel', (event) => {
+      if (drag && event.pointerId === drag.id) reset();
+    }, { capture: true });
+
+    watchTouch(document.getElementById('sidebar'));
+    watchTouch(document.getElementById('mn-right-drawer'));
+    _watchDrawerTouch = watchTouch;
   }
 
   function _activePaneType(pane) {
@@ -931,6 +1042,8 @@
     suppressNextSidebarOpen,
     getSidebarOpenGeneration: () => _sidebarOpenGeneration,
     toggleSidebarDrawer,
+    // 右サイドバーは後から作られるため、作った側から登録する。
+    watchDrawerTouch: (element) => _watchDrawerTouch?.(element),
     afterLayoutApplied: _scheduleLayoutSanitize,
   };
 })();

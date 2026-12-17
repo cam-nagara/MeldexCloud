@@ -8,31 +8,31 @@
 }
 
 @media (min-width: 0px), (max-width: 1024px), (pointer: coarse) {
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open[data-cloud-mobile-explorer="1"] {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible[data-cloud-mobile-explorer="1"] {
     --cloud-mobile-explorer-fab-bottom: calc(74px + var(--cloud-mobile-safe-bottom, 0px));
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open[data-cloud-mobile-explorer="1"] .cloud-mobile-tree-add {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible[data-cloud-mobile-explorer="1"] .cloud-mobile-tree-add {
     display: none !important;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open[data-cloud-mobile-explorer="1"] .tree-node-row .tree-hover-btns {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible[data-cloud-mobile-explorer="1"] .tree-node-row .tree-hover-btns {
     display: none !important;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open[data-cloud-mobile-explorer-mode="list"] #sidebar-search-bar,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open[data-cloud-mobile-explorer-mode="list"] #search-panel,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open[data-cloud-mobile-explorer-mode="list"] #global-filter-bar,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open[data-cloud-mobile-explorer-mode="list"] #tree-scroll-container,
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open[data-cloud-mobile-explorer-mode="list"] #left-chrome-footer {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible[data-cloud-mobile-explorer-mode="list"] #sidebar-search-bar,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible[data-cloud-mobile-explorer-mode="list"] #search-panel,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible[data-cloud-mobile-explorer-mode="list"] #global-filter-bar,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible[data-cloud-mobile-explorer-mode="list"] #tree-scroll-container,
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible[data-cloud-mobile-explorer-mode="list"] #left-chrome-footer {
     display: none !important;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open[data-cloud-mobile-explorer-mode="tree"] .cloud-mobile-explorer-list-pane {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible[data-cloud-mobile-explorer-mode="tree"] .cloud-mobile-explorer-list-pane {
     display: none !important;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open[data-cloud-mobile-explorer-mode="list"] .cloud-mobile-explorer-list-pane {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible[data-cloud-mobile-explorer-mode="list"] .cloud-mobile-explorer-list-pane {
     box-sizing: border-box;
     flex: 1 1 auto;
     min-height: 0;
@@ -43,7 +43,7 @@
     background: var(--bg, #1f1f1f);
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open[data-cloud-mobile-explorer-mode="list"] .cloud-mobile-left-drawer-handle {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible[data-cloud-mobile-explorer-mode="list"] .cloud-mobile-left-drawer-handle {
     top: auto;
     right: auto;
     bottom: var(--cloud-mobile-explorer-fab-bottom);
@@ -443,7 +443,7 @@
     font-size: 16px;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open[data-cloud-mobile-explorer="1"] .cloud-mobile-explorer-fab {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible[data-cloud-mobile-explorer="1"] .cloud-mobile-explorer-fab {
     position: fixed;
     right: max(18px, env(safe-area-inset-right));
     bottom: var(--cloud-mobile-explorer-fab-bottom);
@@ -462,11 +462,11 @@
     touch-action: manipulation;
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open[data-cloud-mobile-explorer="1"] .cloud-mobile-explorer-fab:active {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible[data-cloud-mobile-explorer="1"] .cloud-mobile-explorer-fab:active {
     transform: translateY(1px);
   }
 
-  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-open[data-cloud-mobile-explorer="1"] .cloud-mobile-explorer-fab:disabled {
+  body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] #sidebar.cloud-mobile-tree-screen-visible[data-cloud-mobile-explorer="1"] .cloud-mobile-explorer-fab:disabled {
     opacity: 0.45;
     box-shadow: none;
   }
