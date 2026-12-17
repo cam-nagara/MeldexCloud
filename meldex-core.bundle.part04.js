@@ -1,3 +1,18 @@
+      const payload = _notePayload(data, editor, note);
+      payload.deleted = true;
+      payload.deletedAt = new Date().toISOString();
+      if ((boardMode || options.localSurface) && String(item.id || '').startsWith('pending-note-')) {
+        item._pendingData = payload;
+        note.remove();
+        return;
+      }
+      if (_updateBoardAnnotation(item.id, { data: payload }, () => note.remove())) return;
+      note.remove();
+      _postToParent({ type: 'ann-delete-note', annId: item.id, data: payload });
+    };
+
+    // 右クリックメニュー (色変更 / フキダシしっぽ / 削除)
+    function _showEmbeddedNoteContextMenu(ev) {
       ev?.preventDefault?.();
       ev?.stopPropagation?.();
       document.querySelectorAll('._note-ctx-menu').forEach(m => m.remove());
@@ -883,18 +898,3 @@ function initStandaloneMarkup(container, getTargetPath) {
     }
     if (annId) el.dataset.annId = annId;
     layer.appendChild(el);
-    return el;
-  }
-  function _saRectData(pts) {
-    const a = pts?.[0] || [0, 0], b = pts?.[pts.length - 1] || a;
-    const x1 = Number(a[0]) || 0, y1 = Number(a[1]) || 0, x2 = Number(b[0]) || 0, y2 = Number(b[1]) || 0;
-    return { x: Math.min(x1, x2), y: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) };
-  }
-  function _saApplyRect(el, data, color, opacity, preview) {
-    const normalizedOpacity = _saNormalizeOpacity(opacity, 1);
-    el.setAttribute('x', Number(data?.x) || 0); el.setAttribute('y', Number(data?.y) || 0);
-    el.setAttribute('width', Math.max(1, Number(data?.width) || 0)); el.setAttribute('height', Math.max(1, Number(data?.height) || 0));
-    el.setAttribute('fill', color); el.setAttribute('fill-opacity', String(normalizedOpacity * (preview ? 0.2 : 0.4)));
-    el.setAttribute('stroke', color); el.setAttribute('stroke-width', '1'); el.setAttribute('stroke-opacity', String(normalizedOpacity));
-    if (preview) el.setAttribute('stroke-dasharray', '4,4'); else el.removeAttribute('stroke-dasharray');
-    return el;

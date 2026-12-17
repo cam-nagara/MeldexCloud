@@ -1,3 +1,18 @@
+  const focused = _focusedContentEditableHost();
+  if (focused && !focused.contains(e.target)) focused.blur();
+}, true);
+
+// Export for ES module usage (optional)
+if (typeof window !== 'undefined') {
+  window.CF = {
+    API_BASE, apiFetch, apiPost, apiPut,
+    esc, formatFileSize, showStatus, getCssVar, rgbToHex,
+    LUCIDE, lucide, fileTypeIcon, replaceIcons,
+    FILE_TYPE_LABELS, NATIVE_TYPES, PALETTE_COLORS, PALETTE_BG_COLORS,
+    inheritParentTheme, loadThemeFromServer,
+    positionPopup,
+    initIframeMarkup, initStandaloneMarkup, createMarkupToolbar,
+  };
 }
 
 function enableCheckboxDragToggle(container, scopeSelector) {

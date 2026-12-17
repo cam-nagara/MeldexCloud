@@ -939,6 +939,20 @@ function _isMobileStatusToastNeeded() {
   }
 }
 
+// 画面の下端に操作ボタンの行（ボード・入力・アノテート等）が出ている時は、その上へ置く。
+// 重ねると、知らせが消えるまでボタンが見えず押せない（2026-12-17 利用者報告）。
+function _placeMobileStatusToast(toast) {
+  const viewport = window.innerHeight || 0;
+  let top = viewport;
+  document.querySelectorAll('.cloud-mobile-editbar, .cloud-mobile-boardbar, .cloud-mobile-inputbar, .cloud-mobile-annotationbar').forEach(bar => {
+    const rect = bar.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0 && rect.top > viewport / 2) top = Math.min(top, rect.top);
+  });
+  const zoom = Number(getComputedStyle(toast).zoom) || 1;
+  if (top < viewport) toast.style.setProperty('bottom', `${Math.round((viewport - top) / zoom + 8)}px`, 'important');
+  else toast.style.removeProperty('bottom');
+}
+
 function _showMobileStatusToast(text, isError, atPaint = false) {
   if (!document.body) return;
   // デスクトップでは表示判定のスタイル読取を描画後の1回へまとめる。
@@ -983,6 +997,7 @@ function _showMobileStatusToast(text, isError, atPaint = false) {
   toast.setAttribute('role', isError ? 'alert' : 'status');
   toast.setAttribute('aria-live', isError ? 'assertive' : 'polite');
   toast.classList.add('is-visible');
+  _placeMobileStatusToast(toast);
   clearTimeout(_mobileStatusToastTimer);
   _mobileStatusToastTimer = setTimeout(() => {
     if (toast.textContent === text) toast.classList.remove('is-visible');

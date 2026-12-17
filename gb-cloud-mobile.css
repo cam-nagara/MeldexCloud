@@ -1829,10 +1829,9 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
   scroll-padding-bottom: 34vh;
 }
 
-body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"]::before {
+body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"] > #meldex-top-edge {
   /* 上端（時刻・電波の表示の裏）に固定した帯。iPhone はこの色で上端を塗る（2026-11-27 黒いグラデーションの修正）。
      色は画面のいちばん上の帯から読んだ値（MeldexTopEdgeColor）。影・グラデーションは付けない。 */
-  content: "";
   position: fixed;
   top: 0;
   left: 0;
@@ -1840,7 +1839,9 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
   /* iOS 26以降は、上端の中央に「固定・幅いっぱい・高さ10px超・不透明な色」の箱が無いと、上端を約105pt ぼかして
      暗くする（2026-12-16）。ホーム画面から開くと safe-area-inset-top は 0 なので、それだけでは高さ0で効かない。
      塗るのは枠線（セーフエリアの分）だけで、中身の12pxは色の指定だけを持ち、見た目には何も描かない。
-     opacity・visibility・backdrop-filter を付けると対象から外れる。 */
+     opacity・visibility・backdrop-filter を付けると対象から外れる。
+     body::before で作ってはいけない。iPhone の判定では疑似要素が body と数えられ、帯が無い扱いになるうえ、
+     下にある固定のヘッダーまで隠してぼかしが出続ける（2026-12-17）。実体は MeldexTopEdgeColor が作る。 */
   box-sizing: content-box;
   height: 12px;
   border-top: env(safe-area-inset-top, 0px) solid var(--meldex-top-edge-bg, var(--bg, #0b0d10));

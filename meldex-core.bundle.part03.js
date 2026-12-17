@@ -1,3 +1,18 @@
+    .map(pair => pair.split(',').map(Number))
+    .filter(pair => Number.isFinite(pair[0]) && Number.isFinite(pair[1]));
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
+    if (b && _coreAnnotationDistanceToSegment(x, y, a[0], a[1], b[0], b[1]) <= tolerance) return true;
+  }
+  return false;
+}
+
+// ============================================================
+// iframe内蔵メモエンジン
+// ============================================================
+
+/**
  * initIframeMarkup(): iframe内にメモオーバーレイを設置
  * 親からpostMessageでツール状態を受信し、描画結果を親に送信
  * 親側は ann-markup-sync / ann-markup-save で同期
@@ -883,18 +898,3 @@ function initIframeMarkup(scrollContainer, options = {}) {
     }
 
     const _deleteEmbeddedNote = () => {
-      const payload = _notePayload(data, editor, note);
-      payload.deleted = true;
-      payload.deletedAt = new Date().toISOString();
-      if ((boardMode || options.localSurface) && String(item.id || '').startsWith('pending-note-')) {
-        item._pendingData = payload;
-        note.remove();
-        return;
-      }
-      if (_updateBoardAnnotation(item.id, { data: payload }, () => note.remove())) return;
-      note.remove();
-      _postToParent({ type: 'ann-delete-note', annId: item.id, data: payload });
-    };
-
-    // 右クリックメニュー (色変更 / フキダシしっぽ / 削除)
-    function _showEmbeddedNoteContextMenu(ev) {

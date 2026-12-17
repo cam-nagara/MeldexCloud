@@ -71391,6 +71391,20 @@ function _isMobileStatusToastNeeded() {
   }
 }
 
+// 画面の下端に操作ボタンの行（ボード・入力・アノテート等）が出ている時は、その上へ置く。
+// 重ねると、知らせが消えるまでボタンが見えず押せない（2026-12-17 利用者報告）。
+function _placeMobileStatusToast(toast) {
+  const viewport = window.innerHeight || 0;
+  let top = viewport;
+  document.querySelectorAll('.cloud-mobile-editbar, .cloud-mobile-boardbar, .cloud-mobile-inputbar, .cloud-mobile-annotationbar').forEach(bar => {
+    const rect = bar.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0 && rect.top > viewport / 2) top = Math.min(top, rect.top);
+  });
+  const zoom = Number(getComputedStyle(toast).zoom) || 1;
+  if (top < viewport) toast.style.setProperty('bottom', `${Math.round((viewport - top) / zoom + 8)}px`, 'important');
+  else toast.style.removeProperty('bottom');
+}
+
 function _showMobileStatusToast(text, isError, atPaint = false) {
   if (!document.body) return;
   // デスクトップでは表示判定のスタイル読取を描画後の1回へまとめる。
@@ -71435,6 +71449,7 @@ function _showMobileStatusToast(text, isError, atPaint = false) {
   toast.setAttribute('role', isError ? 'alert' : 'status');
   toast.setAttribute('aria-live', isError ? 'assertive' : 'polite');
   toast.classList.add('is-visible');
+  _placeMobileStatusToast(toast);
   clearTimeout(_mobileStatusToastTimer);
   _mobileStatusToastTimer = setTimeout(() => {
     if (toast.textContent === text) toast.classList.remove('is-visible');
@@ -105428,7 +105443,7 @@ async function _applyImportedCustomColors(rawColors, mode) {
 // ---- スマホの上端（時刻・電波の表示の裏）の色（2026-11-27 利用者報告「画面の上の端に黒いグラデがかかる」） ----
 // iPhone は上端を、ページの指定する上端の色（theme-color）か、上端に固定された帯の色で塗る。上端の色を濃い黒に
 // 固定していたため、アプリの帯と違う色が上から薄くなるグラデーションに見えていた（ライトでは白い帯の上に黒い帯）。
-// 画面のいちばん上にある帯の背景色を読み、上端の色の指定と、上端に固定した帯（各ページのCSSの body::before）へ渡す。
+// 画面のいちばん上にある帯の背景色を読み、上端の色の指定と、上端に固定した帯（#meldex-top-edge。見た目は各ページのCSS）へ渡す。
 (function (global) {
   'use strict';
   if (typeof document === 'undefined' || global.MeldexTopEdgeColor) return;
@@ -105446,8 +105461,19 @@ async function _applyImportedCustomColors(rawColors, mode) {
     }
     return '';
   }
+  // 帯は実体のある要素にする。疑似要素だと iPhone は body に当たったと数え、上端のぼかしが消えない（2026-12-17）。
+  function ensureStrip() {
+    if (!document.body || document.getElementById('meldex-top-edge')) return;
+    const strip = document.createElement('div');
+    strip.id = 'meldex-top-edge';
+    strip.setAttribute('aria-hidden', 'true');
+    strip.style.position = 'fixed';
+    strip.style.pointerEvents = 'none';
+    document.body.appendChild(strip);
+  }
   function sync() {
     queued = false;
+    ensureStrip();
     const color = topColor();
     if (!color) return;
     const root = document.documentElement;

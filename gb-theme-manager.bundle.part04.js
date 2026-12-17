@@ -692,7 +692,7 @@
 // ---- スマホの上端（時刻・電波の表示の裏）の色（2026-11-27 利用者報告「画面の上の端に黒いグラデがかかる」） ----
 // iPhone は上端を、ページの指定する上端の色（theme-color）か、上端に固定された帯の色で塗る。上端の色を濃い黒に
 // 固定していたため、アプリの帯と違う色が上から薄くなるグラデーションに見えていた（ライトでは白い帯の上に黒い帯）。
-// 画面のいちばん上にある帯の背景色を読み、上端の色の指定と、上端に固定した帯（各ページのCSSの body::before）へ渡す。
+// 画面のいちばん上にある帯の背景色を読み、上端の色の指定と、上端に固定した帯（#meldex-top-edge。見た目は各ページのCSS）へ渡す。
 (function (global) {
   'use strict';
   if (typeof document === 'undefined' || global.MeldexTopEdgeColor) return;
@@ -710,8 +710,19 @@
     }
     return '';
   }
+  // 帯は実体のある要素にする。疑似要素だと iPhone は body に当たったと数え、上端のぼかしが消えない（2026-12-17）。
+  function ensureStrip() {
+    if (!document.body || document.getElementById('meldex-top-edge')) return;
+    const strip = document.createElement('div');
+    strip.id = 'meldex-top-edge';
+    strip.setAttribute('aria-hidden', 'true');
+    strip.style.position = 'fixed';
+    strip.style.pointerEvents = 'none';
+    document.body.appendChild(strip);
+  }
   function sync() {
     queued = false;
+    ensureStrip();
     const color = topColor();
     if (!color) return;
     const root = document.documentElement;

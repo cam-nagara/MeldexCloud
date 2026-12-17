@@ -1,3 +1,18 @@
+    return el;
+  }
+  function _saRectData(pts) {
+    const a = pts?.[0] || [0, 0], b = pts?.[pts.length - 1] || a;
+    const x1 = Number(a[0]) || 0, y1 = Number(a[1]) || 0, x2 = Number(b[0]) || 0, y2 = Number(b[1]) || 0;
+    return { x: Math.min(x1, x2), y: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) };
+  }
+  function _saApplyRect(el, data, color, opacity, preview) {
+    const normalizedOpacity = _saNormalizeOpacity(opacity, 1);
+    el.setAttribute('x', Number(data?.x) || 0); el.setAttribute('y', Number(data?.y) || 0);
+    el.setAttribute('width', Math.max(1, Number(data?.width) || 0)); el.setAttribute('height', Math.max(1, Number(data?.height) || 0));
+    el.setAttribute('fill', color); el.setAttribute('fill-opacity', String(normalizedOpacity * (preview ? 0.2 : 0.4)));
+    el.setAttribute('stroke', color); el.setAttribute('stroke-width', '1'); el.setAttribute('stroke-opacity', String(normalizedOpacity));
+    if (preview) el.setAttribute('stroke-dasharray', '4,4'); else el.removeAttribute('stroke-dasharray');
+    return el;
   }
   function _renderRect(data, color, opacity, annId) {
     const el = _saApplyRect(document.createElementNS(_svgNS, 'rect'), data, color, opacity, false);
@@ -883,18 +898,3 @@ function _focusedContentEditableHost(active = document.activeElement) {
 }
 
 document.addEventListener('pointerdown', (e) => {
-  const focused = _focusedContentEditableHost();
-  if (focused && !focused.contains(e.target)) focused.blur();
-}, true);
-
-// Export for ES module usage (optional)
-if (typeof window !== 'undefined') {
-  window.CF = {
-    API_BASE, apiFetch, apiPost, apiPut,
-    esc, formatFileSize, showStatus, getCssVar, rgbToHex,
-    LUCIDE, lucide, fileTypeIcon, replaceIcons,
-    FILE_TYPE_LABELS, NATIVE_TYPES, PALETTE_COLORS, PALETTE_BG_COLORS,
-    inheritParentTheme, loadThemeFromServer,
-    positionPopup,
-    initIframeMarkup, initStandaloneMarkup, createMarkupToolbar,
-  };
