@@ -654,8 +654,12 @@ async function _handleNewEntryClick(ctx) {
 
 function _getEntityOrderSnapshot(ctx, dbPath, entitiesMap) {
   const order = [];
+  // 既に並べた名前は集合で判定する（配列の検索を件数ぶん繰り返すと、数万トピックで秒単位に止まる）。
+  const seen = new Set();
   const add = (name) => {
-    if (name && !order.includes(name)) order.push(name);
+    if (!name || seen.has(name)) return;
+    seen.add(name);
+    order.push(name);
   };
   (Array.isArray(ctx?._lastEntityNames) ? ctx._lastEntityNames : []).forEach(add);
   Object.keys(entitiesMap || {}).forEach(add);

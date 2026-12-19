@@ -1309,6 +1309,26 @@ function _dbRangeSelectionTable() {
   return selectedCell?.closest?.('table') || null;
 }
 
+// キーが「シートとは別のパネルのアプリ」の中で押されたか。
+// シートのキー処理は画面全体で受け、最後に選んだセルを対象にする。押された場所を見ないと、
+// メインのシナリオでセルを選んで矢印キーを押した時に、サブパネルのシートの選択セルまで一緒に動く
+// （逆の配置でも同じ。2026-12-19）。パネルの外（メニュー・ダイアログ・フォーカスなし）は従来どおり。
+function _dbKeyEventOwnedByOtherSurface(e) {
+  const surfaceOf = el => el?.closest?.('#gb-subpanel-root, .gb-pane') || null;
+  const target = e?.target?.nodeType === 1 ? e.target : document.activeElement;
+  if (!target || target === document.body || target === document.documentElement) return false;
+  const targetRoot = surfaceOf(target);
+  if (!targetRoot) return false;
+  const isAppSurface = targetRoot.id === 'gb-subpanel-root'
+    || (targetRoot.classList.contains('gb-pane') && !/sidebar/.test(targetRoot.className));
+  if (!isAppSurface) return false;
+  const cell = (typeof _dbCurrentVisualActiveCell === 'function' ? _dbCurrentVisualActiveCell() : null)
+    || (activeCell?.isConnected ? activeCell : null)
+    || document.querySelector('tbody td.db-range-selected[data-prop-name]');
+  const sheetRoot = surfaceOf(cell || (typeof _currentPivotTable === 'function' ? _currentPivotTable() : null));
+  return !!sheetRoot && sheetRoot !== targetRoot;
+}
+
 function _dbKeyboardActiveTable(options = {}) {
   const selectedTable = _dbRangeSelectionTable();
   if (options.preferSelection && selectedTable) return selectedTable;

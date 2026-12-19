@@ -80,28 +80,38 @@
     if (!this._renderSplitRowsIncrementally(row, idx, newRow)) this._render();
     this._markDirty({ skipUndo: true });
     // 新しい行にフォーカス。E2E/高速操作では rAF だけだと次操作が先行するため即時にも反映する。
-    const focusNewRow = () => {
-      const newRowEl = this.host?.querySelector(`.sn2-row[data-row-id="${newRow.id}"]`);
+    const focusNewRow = (again = false) => {
+      const newRowEl = this._rowElementById?.(newRow.id)
+        || this.host?.querySelector(`.sn2-row[data-row-id="${newRow.id}"]`);
       const newText = newRowEl?.querySelector('.sn2-text');
       if (newText) {
+        // 次フレームの再実行時に既に新しい行で入力中なら、キャレットを行頭へ戻さず表示だけ合わせる。
+        if (again === true && document.activeElement === newText) {
+          if (this._caretSelChangeHandler) this._caretSelChangeHandler();
+          return;
+        }
         this._focusText(newText, 'start');
         document.dispatchEvent(new Event('selectionchange'));
         if (this._caretSelChangeHandler) this._caretSelChangeHandler();
       }
     };
     focusNewRow();
-    requestAnimationFrame(focusNewRow);
+    requestAnimationFrame(() => focusNewRow(true));
   }
 
   _renderSplitRowsIncrementally(previousRowEl, rowIndex, newRow) {
     if (!previousRowEl?.isConnected || !this.host) return false;
-    if (this.doc.editor?.mergeDisplay || this.doc.editor?.spreadBorder?.enabled) return false;
-    if (this._filterRoles || this._filterStatuses
+    if (this.doc.editor?.spreadBorder?.enabled) return false;
+    // 折返し表示（横書き・縦書き）と、絞り込み・非表示・まとめ表示の最中は、取り消しと同じ
+    // 「変わった行だけ差し替える」処理へ渡す（表示する行の判定と名前の省略はそちらが扱う）。
+    const narrowed = !!(this.doc.editor?.mergeDisplay || this._filterRoles || this._filterStatuses
         || (this._hideRoles && this._hideRoles.size)
-        || (this._hideStatuses && this._hideStatuses.size)) return false;
-    if (this.doc.editor?.wrapMode) {
-      if (this.doc.editor?.viewMode === 'vertical'
-          || !this.doc.rows[rowIndex] || this.doc.rows[rowIndex + 1] !== newRow) return false;
+        || (this._hideStatuses && this._hideStatuses.size));
+    // 折返しなしの横書きも同じ処理へ渡す（行番号の読み上げ文を全体描画と同じ形で付ける）。
+    if (this.doc.editor?.wrapMode || narrowed || this.doc.editor?.viewMode !== 'vertical') {
+      // 縦書きの折返しでの行追加は、従来どおり全体描画に任せる（既存の検査が全体描画を前提にしている）。
+      if (this.doc.editor?.wrapMode && this.doc.editor?.viewMode === 'vertical') return false;
+      if (!this.doc.rows[rowIndex] || this.doc.rows[rowIndex + 1] !== newRow) return false;
       const previousRows = this.doc.rows.filter(row => row !== newRow);
       // 分割前のセルも作り直す。それ以外の行の参照と画面部品は保持する。
       previousRows[rowIndex] = { ...previousRows[rowIndex] };
@@ -135,13 +145,18 @@
       if (!Number.isInteger(currentIndex) || currentIndex < rowIndex) return;
       const ordinal = currentIndex + 1;
       const model = this.doc.rows[currentIndex];
-      rowEl.querySelector('.sn2-row-check')?.setAttribute('aria-label', `行を選択: ${ordinal}`);
-      rowEl.querySelector('.sn2-text')?.setAttribute('aria-label', `本文、${ordinal}行、タイプ${model?.role || '未設定'}`);
+      // 値が同じ属性は書かない。
+      const setLabel = (target, value) => {
+        if (target && target.getAttribute('aria-label') !== value) target.setAttribute('aria-label', value);
+      };
+      setLabel(rowEl.querySelector('.sn2-row-check'), `行を選択: ${ordinal}`);
+      setLabel(rowEl.querySelector('.sn2-text'), `本文、${ordinal}行、タイプ${model?.role || '未設定'}`);
+      if (!customColumnById.size) return;
       rowEl.querySelectorAll('.sn2-custom-cell').forEach(cell => {
         const col = customColumnById.get(cell.dataset.colId);
         if (!col) return;
         const control = cell.querySelector('.sn2-custom-input, .sn2-custom-select, .sn2-custom-text');
-        control?.setAttribute('aria-label', `${col.label || col.id || '列'}列、${ordinal}行`);
+        setLabel(control, `${col.label || col.id || '列'}列、${ordinal}行`);
       });
     });
     this._adjustRubySpacing();
@@ -155,12 +170,14 @@
 
   // 本文だけの履歴復元と行の分割。書式や見開き区切り線は従来の全体描画へ戻す。
   _renderRowsIncrementally(previousRows) {
-    if (!this.host || !this.doc.editor?.wrapMode
-        || this.doc.editor?.spreadBorder?.enabled
-        || typeof this._repackWrapForResize !== 'function') return false;
-    const editor = this.host.querySelector('.sn2-scroll.sn2-wrap .sn2-editor');
-    const group = editor?.querySelector('.sn2-column-group');
-    if (!group) return false;
+    if (!this.host || this.doc.editor?.spreadBorder?.enabled) return false;
+    // 折返しなしは横書きだけ扱う（行が見出しの直後に一列に並ぶ）。折返しなしの縦書きは、
+    // 行の高さと幅を全体描画の次フレームで整えるので従来の全体描画へ戻す。
+    const wrap = !!this.doc.editor?.wrapMode;
+    if (wrap ? typeof this._repackWrapForResize !== 'function' : this.doc.editor?.viewMode === 'vertical') return false;
+    const editor = this.host.querySelector(wrap ? '.sn2-scroll.sn2-wrap .sn2-editor' : '.sn2-scroll:not(.sn2-wrap) .sn2-editor');
+    const group = wrap ? editor?.querySelector('.sn2-column-group') : editor;
+    if (!group || (!wrap && editor.querySelector('.sn2-column-group'))) return false;
     // 本文を差し替える前の位置を保持する。途中の配置で読むと不要な再配置と
     // 一時的な縮小による位置の切り詰めが起こる。
     const scroll = editor.closest('.sn2-scroll');
@@ -188,6 +205,7 @@
     const calc = this._calcPagePanel();
     const retainedIds = new Set();
     const rubyRows = new Set();
+    const placed = wrap ? null : [];
     visibleRows.forEach((row, visibleIndex) => {
       const index = indices.get(row.id);
       const previousVisible = visibleRows[visibleIndex - 1];
@@ -196,31 +214,65 @@
       // 前行が変わっても名前の省略が同じなら本文を残す。省略が変わる行は作り直す。
       if (previous && oldModels.get(row.id) === row
           && (!mergeDisplay || mergedNames(row, oldPredecessors.get(row.id))
-            === mergedNames(row, previousVisible))) return;
+            === mergedNames(row, previousVisible))) { placed?.push(previous); return; }
       const next = this._buildRowEl(row, index, calc[index], mergeDisplay,
         previousVisible || null, previousVisible ? calc[indices.get(previousVisible.id)] : null, customColumns, visibleColumns);
       // 新しい行も接続前に現在の行高へ合わせ、本文を未確定の高さで配置しない。
       // その後の実寸検査は既存の段組み処理で行う。
       if (this.doc.editor?.viewMode === 'vertical') next.style.height = (previous || sample).style.height;
       rubyRows.add(next);
+      placed?.push(next);
       if (previous) previous.replaceWith(next);
       else group.appendChild(next);
     });
     for (const [id, element] of oldElements) if (!retainedIds.has(id)) element.remove();
-    this._updateGuttersFrom(0, { movedRowIds: [], documentOrder: true });
-    const customById = new Map(customColumns.map(column => [column.id, column]));
-    editor.querySelectorAll('.sn2-row').forEach(element => {
-      const index = indices.get(element.dataset.rowId);
-      const row = this.doc.rows[index];
-      element.querySelector('.sn2-handle')?.setAttribute('aria-label', `${index + 1}行目のメニュー`);
-      element.querySelector('.sn2-row-check')?.setAttribute('aria-label', `行を選択: ${index + 1}`);
-      element.querySelector('.sn2-text')?.setAttribute('aria-label', `本文、${index + 1}行、キャラ${row.character || '未設定'}、タイプ${row.role || '未設定'}`);
-      element.querySelectorAll('.sn2-custom-cell').forEach(cell => {
-        const column = customById.get(cell.dataset.colId);
-        const control = cell.querySelector('.sn2-custom-input, .sn2-custom-select, .sn2-custom-text');
-        if (column) control?.setAttribute('aria-label', `${column.label || column.id || '列'}列、${index + 1}行`);
+    if (placed) {
+      // 折返しなし: 行は見出しの直後に文書の順で並ぶ。位置の合っている行は動かさない。
+      const header = editor.querySelector(':scope > .sn2-header');
+      let before = null;
+      for (const element of placed) {
+        const actual = element.previousElementSibling;
+        if (before ? actual !== before : (header ? actual !== header : !!actual?.classList?.contains('sn2-row'))) {
+          if (before) before.after(element);
+          else if (header) header.after(element);
+          else editor.prepend(element);
+        }
+        before = element;
+      }
+    }
+    // 行番号とラベルは「何行目か」で決まる。並びが変わった最初の位置より前の行は触らない。
+    // 並びが同じ（本文だけの変更）なら、作り直した行は生成時に正しい値を持つので何もしない。
+    let firstMoved = 0;
+    const rowCount = this.doc.rows.length;
+    while (firstMoved < rowCount && firstMoved < previousRows.length
+        && previousRows[firstMoved]?.id === this.doc.rows[firstMoved].id) firstMoved += 1;
+    const orderChanged = firstMoved < rowCount || previousRows.length !== rowCount;
+    this._updateGuttersFrom(orderChanged ? firstMoved : 0, { movedRowIds: [], documentOrder: true });
+    // 読み上げ用ラベルの行番号は、変更位置の近くだけすぐ直し、離れた行は小分けにして後から直す。
+    // 全行のラベルを一度に書き換えると、1行追加のたびに文書全体の表示計算が走る。
+    if (orderChanged) {
+      const customById = new Map(customColumns.map(column => [column.id, column]));
+      const immediateEnd = firstMoved + 24;
+      // 値が同じ属性は書かない。
+      const setLabel = (target, value) => {
+        if (target && target.getAttribute('aria-label') !== value) target.setAttribute('aria-label', value);
+      };
+      editor.querySelectorAll('.sn2-row').forEach(element => {
+        const index = indices.get(element.dataset.rowId);
+        if (!(index >= firstMoved && index < immediateEnd)) return;
+        const row = this.doc.rows[index];
+        setLabel(element.querySelector('.sn2-handle'), `${index + 1}行目のメニュー`);
+        setLabel(element.querySelector('.sn2-row-check'), `行を選択: ${index + 1}`);
+        setLabel(element.querySelector('.sn2-text'), `本文、${index + 1}行、キャラ${row.character || '未設定'}、タイプ${row.role || '未設定'}`);
+        if (!customById.size) return;
+        element.querySelectorAll('.sn2-custom-cell').forEach(cell => {
+          const column = customById.get(cell.dataset.colId);
+          const control = cell.querySelector('.sn2-custom-input, .sn2-custom-select, .sn2-custom-text');
+          if (column) setLabel(control, `${column.label || column.id || '列'}列、${index + 1}行`);
+        });
       });
-    });
+      if (immediateEnd < rowCount) this._deferRowLabelRenumber?.(immediateEnd);
+    }
     this._updateRowSelectionUI?.();
     this._updateRoleCellSelectionUI?.();
     this._updateGridCellSelectionUI?.();
@@ -232,8 +284,14 @@
       isConnected: editor.isConnected,
       querySelectorAll: selector => [...rubyRows].flatMap(row => [...row.querySelectorAll(selector)]),
     });
-    if (!this._repackWrapForResize(true, measurements, previousScroll)) return false;
+    if (wrap) {
+      if (!this._repackWrapForResize(true, measurements, previousScroll)) return false;
+    }
     this._setupPanSpacer(scroll, editor, this.doc.editor?.viewMode || 'horizontal');
+    if (!wrap) {
+      if (scroll.scrollTop !== previousScroll.top) scroll.scrollTop = previousScroll.top;
+      if (scroll.scrollLeft !== previousScroll.left) scroll.scrollLeft = previousScroll.left;
+    }
     if (this._path && typeof CommentBadges !== 'undefined') {
       try { CommentBadges.refreshScriptnote(this._path, this.host); } catch {}
     }
@@ -262,10 +320,13 @@
     this._syncRowFromDom(prevText, { skipUndo: true });
     this._syncRowFromDom(textEl, { skipUndo: true });
     const cursorPos = this.doc.rows[prevIdx].text.length;
+    // 結合前の並びを控え、結合先の行と消える行だけを画面で差し替える（全行を作り直さない）。
+    const previousRows = this.doc.rows.slice();
+    previousRows[prevIdx] = { ...previousRows[prevIdx] };
     this.doc.rows[prevIdx].text += this.doc.rows[idx].text;
     this.doc.rows.splice(idx, 1);
     this._calcCache = null;
-    this._render();
+    if (!this._renderRowsIncrementally(previousRows)) this._render();
     this._markDirty({ skipUndo: true });
     // 結合位置にカーソル
     const focusMergedRow = () => {
@@ -463,8 +524,12 @@
 
   _syncRowFromDom(textEl, options = {}) {
     const rowId = textEl.dataset.rowId;
-    const row = this.doc.rows.find(r => r.id === rowId);
+    // 照合用の仮の入れ物から呼ばれる時（行の索引を持たない）は、その場で探す。
+    const row = typeof this._rowIndexById === 'function'
+      ? this.doc.rows[this._rowIndexById(rowId)]
+      : this.doc.rows.find(candidate => candidate.id === rowId);
     if (!row) return;
+    if (typeof _scriptNotePerfCount === 'function') _scriptNotePerfCount('rowDomSync');
     // ルビスパンを {漢字|ルビ} 形式に変換（自動ルビはスキップ）。
     // プレーンテキスト部分は `\` `{` `|` `}` をエスケープして保存する（復元時に逆変換される）。
     let text = '';
@@ -503,13 +568,177 @@
     }
   }
 
+  // 行IDから行の位置を引く索引。行の追加・削除・入れ替えは配列を直接書き換えるので、
+  // 引いた結果をその場で確かめ、食い違った時だけ作り直す。
+  _rowIndexById(rowId) {
+    const rows = this.doc?.rows;
+    if (!Array.isArray(rows) || !rowId) return -1;
+    let map = this._rowIndexMap;
+    if (map && this._rowIndexRows === rows) {
+      const hit = map.get(rowId);
+      if (hit !== undefined && rows[hit]?.id === rowId) return hit;
+    }
+    map = new Map();
+    for (let index = 0; index < rows.length; index += 1) map.set(rows[index]?.id, index);
+    this._rowIndexMap = map;
+    this._rowIndexRows = rows;
+    const found = map.get(rowId);
+    return found === undefined ? -1 : found;
+  }
+
+  // 本文セルの中身が変わった時だけ、そのセルを「モデルへ写し直す候補」として覚える。
+  // 以前は取り消しの記録や保存のたびに全行の本文を読み直していた（1,000行で1回8〜14ms）。
+  // 監視はこのエディタの領域だけに限り、閉じる時に止める。
+  _startTextDomTracking() {
+    const host = this.host;
+    if (!host || typeof MutationObserver === 'undefined') return;
+    if (this._textDomObserver && this._textDomObserverHost === host) return;
+    this._stopTextDomTracking();
+    this._textDomPending = new Set(host.querySelectorAll('.sn2-text'));
+    this._textDomObserver = new MutationObserver(records => this._collectTextDomRecords(records));
+    this._textDomObserver.observe(host, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['data-ruby', 'data-path', 'data-manual-link', 'data-auto-ruby', 'data-auto-link', 'data-row-id'],
+    });
+    this._textDomObserverHost = host;
+  }
+
+  _stopTextDomTracking() {
+    if (this._textDomObserver) {
+      try { this._textDomObserver.disconnect(); } catch (_) {}
+    }
+    this._textDomObserver = null;
+    this._textDomObserverHost = null;
+    this._textDomPending = null;
+  }
+
+  _collectTextDomRecords(records) {
+    const pending = this._textDomPending;
+    if (!pending || !records) return;
+    let last = null;
+    for (const record of records) {
+      const target = record.target;
+      const element = target.nodeType === 1 ? target : target.parentElement;
+      if (!element || element === last) continue;
+      last = element;
+      const text = element.closest('.sn2-text');
+      if (text) pending.add(text);
+    }
+  }
+
+  // 新しく作った行の本文も、作った直後に1度だけモデルと照合する（従来の全行同期と同じ結果にする）。
+  _applyRowLabels(index, customById) {
+    const row = this.doc?.rows?.[index];
+    const element = row && this._rowElementById(row.id);
+    if (!element) return;
+    // 値が同じ属性は書かない。
+    const setLabel = (target, value) => {
+      if (target && target.getAttribute('aria-label') !== value) target.setAttribute('aria-label', value);
+    };
+    setLabel(element.querySelector('.sn2-handle'), `${index + 1}行目のメニュー`);
+    setLabel(element.querySelector('.sn2-row-check'), `行を選択: ${index + 1}`);
+    setLabel(element.querySelector('.sn2-text'), `本文、${index + 1}行、キャラ${row.character || '未設定'}、タイプ${row.role || '未設定'}`);
+    if (!customById.size) return;
+    element.querySelectorAll('.sn2-custom-cell').forEach(cell => {
+      const column = customById.get(cell.dataset.colId);
+      const control = cell.querySelector('.sn2-custom-input, .sn2-custom-select, .sn2-custom-text');
+      if (column) setLabel(control, `${column.label || column.id || '列'}列、${index + 1}行`);
+    });
+  }
+
+  // 変更位置から離れた行のラベルは、手が止まってから小分けに直す。
+  _deferRowLabelRenumber(fromIndex) {
+    this._rowLabelPendingFrom = Math.min(fromIndex, this._rowLabelPendingFrom ?? fromIndex);
+    if (this._rowLabelTimer) clearTimeout(this._rowLabelTimer);
+    this._rowLabelTimer = setTimeout(() => this._continueRowLabelRenumber(), 150);
+  }
+
+  _continueRowLabelRenumber(all = false) {
+    if (this._rowLabelTimer) clearTimeout(this._rowLabelTimer);
+    this._rowLabelTimer = null;
+    const start = this._rowLabelPendingFrom;
+    if (!Number.isInteger(start) || !this.host || !this.doc?.rows) { this._rowLabelPendingFrom = null; return; }
+    const customById = new Map(this._getCustomColumns().map(column => [column.id, column]));
+    const total = this.doc.rows.length;
+    const end = all ? total : Math.min(total, start + 100);
+    for (let index = start; index < end; index += 1) this._applyRowLabels(index, customById);
+    if (end >= total) { this._rowLabelPendingFrom = null; return; }
+    this._rowLabelPendingFrom = end;
+    this._rowLabelTimer = setTimeout(() => this._continueRowLabelRenumber(), 30);
+  }
+
+  // 後回しにしたラベルの行番号を今すぐ全部直す（検査用。通常は自動で終わる）。
+  _flushRowLabelRenumber() {
+    this._continueRowLabelRenumber(true);
+  }
+
+  // 行IDから画面上の行を引く。生成時に覚えた要素が今も画面にあればそれを返し、
+  // 無ければ1回だけ探して覚え直す（全行を並べ直して探さない）。
+  _rowElementById(rowId) {
+    if (!this.host || !rowId) return null;
+    const known = this._rowElById?.get(rowId);
+    if (known && known.dataset.rowId === rowId && this.host.contains(known)) return known;
+    let found = null;
+    for (const candidate of this.host.querySelectorAll('.sn2-row[data-row-id]')) {
+      if (candidate.dataset.rowId === rowId) { found = candidate; break; }
+    }
+    if (!this._rowElById) this._rowElById = new Map();
+    if (found) this._rowElById.set(rowId, found);
+    else this._rowElById.delete(rowId);
+    return found;
+  }
+
+  // 選択表示の更新で触る行。選択が少ない時は「選択中の行」だけを返す。
+  // 多い時は null を返し、呼び出し側が従来どおり全行を見る。
+  _selectionRowElements(rowIds) {
+    const ids = rowIds ? [...rowIds] : [];
+    if (ids.length > 200) return null;
+    const rows = [];
+    for (const id of ids) {
+      const element = this._rowElementById(id);
+      if (element) rows.push(element);
+    }
+    return rows;
+  }
+
+  _noteBuiltRowEl(rowEl) {
+    // 全体描画の後処理が付ける読み取り専用の印を、行を個別に作った時にも最初から付ける。
+    const handle = rowEl?.querySelector?.('.sn2-handle');
+    if (handle && !handle.hasAttribute('aria-disabled')) handle.setAttribute('aria-disabled', this._readOnly ? 'true' : 'false');
+    if (rowEl?.dataset?.rowId) {
+      const known = this._rowElById || (this._rowElById = new Map());
+      // 削除済みの行の要素を持ち続けない。
+      if (known.size > (this.doc?.rows?.length || 0) * 2 + 256) {
+        for (const [id, element] of known) if (!element.isConnected) known.delete(id);
+      }
+      known.set(rowEl.dataset.rowId, rowEl);
+    }
+    if (!this._textDomPending || !rowEl) return;
+    const text = rowEl.querySelector('.sn2-text');
+    if (text) this._textDomPending.add(text);
+  }
+
   _syncAllFromDom() {
     if (!this.host) return;
     // sync-from-dom の最中に _markDirty → _pushUndo → _syncAllFromDom の再発火ループが
     // 起きないようガードフラグで抑制する
     this._inSyncingFromDom = true;
     try {
-      this.host.querySelectorAll('.sn2-text').forEach(el => this._syncRowFromDom(el));
+      if (!this._textDomObserver || this._textDomObserverHost !== this.host) {
+        if (typeof _scriptNotePerfCount === 'function') _scriptNotePerfCount('fullDomSync');
+        this.host.querySelectorAll('.sn2-text').forEach(el => this._syncRowFromDom(el));
+        return;
+      }
+      this._collectTextDomRecords(this._textDomObserver.takeRecords());
+      const pending = this._textDomPending;
+      if (!pending.size) return;
+      this._textDomPending = new Set();
+      for (const el of pending) {
+        if (el.isConnected && this.host.contains(el)) this._syncRowFromDom(el);
+      }
     } finally {
       this._inSyncingFromDom = false;
     }
@@ -831,7 +1060,8 @@
       try {
         const recovery = window.MeldexDraftRecovery;
         const draftDocument = this.doc;
-        const buildDraft = () => JSON.stringify(serializeScriptNoteDoc(draftDocument), null, 2);
+        // 保存・取り消しの記録と同じ変換結果を使い回す（変わっていない行は変換し直さない）。
+        const buildDraft = () => scriptNoteSerializedJson(draftDocument);
         if (typeof recovery?.queueDraftFactory === 'function') {
           recovery.queueDraftFactory(this._path, buildDraft, this._lastSavedEtag || '');
         } else {
@@ -855,7 +1085,9 @@
   }
 
   _scheduleSave() {
-    if (typeof markAutoVersionDirty === 'function') markAutoVersionDirty(this._path, 'file');
+    // 自動の版記録への「変更あり」の印は、保存待ちの始まりと保存の開始時（save）に付ける。
+    // 1文字ごとに付け直すと、そのたびにブラウザの保存領域を読み書きする。
+    if (!this._saveTimer && typeof markAutoVersionDirty === 'function') markAutoVersionDirty(this._path, 'file');
     if (this._saveTimer) clearTimeout(this._saveTimer);
     this._saveTimer = setTimeout(() => { this._saveTimer = null; this.save(); }, 2000);
   }
@@ -1117,6 +1349,10 @@
     if (this._undoTimer) { clearTimeout(this._undoTimer); this._undoTimer = null; }
     if (this._textInputUndoTimer) { clearTimeout(this._textInputUndoTimer); this._textInputUndoTimer = null; }
     if (typeof this._teardownWrapResizeObserver === 'function') this._teardownWrapResizeObserver();
+    this._stopTextDomTracking();
+    if (this._rowLabelTimer) clearTimeout(this._rowLabelTimer);
+    this._rowLabelTimer = null;
+    this._rowLabelPendingFrom = null;
     if (typeof this._stopRowBulkBarGuard === 'function') this._stopRowBulkBarGuard();
     const coordinator = window.MeldexDocumentSaveCoordinator;
     if (this._path && coordinator) coordinator.unregisterParticipant(coordinator.documentKeyForPath(this._path), this);

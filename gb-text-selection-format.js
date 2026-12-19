@@ -381,6 +381,10 @@
       _closeSelectionPopup();
       return;
     }
+    // 同じ選択のまま開いているなら作り直さない。作り直すと中の入力欄が毎回新しくなり、
+    // ホバー中のスピンボタンが点滅し続ける（入力欄への値の設定でも選択変更の通知が届くため）。
+    if (!force && root === _savedRoot && _sameRange(range, _savedRange)
+        && document.querySelector('.' + POPUP_CLASS)?.isConnected) return;
     _savedRoot = root;
     _savedRange = range.cloneRange();
     const anchor = { getBoundingClientRect: () => rect };
@@ -430,7 +434,12 @@
     _timer = setTimeout(_openForSelection, 90);
   }
 
-  document.addEventListener('selectionchange', _schedule);
+  document.addEventListener('selectionchange', (ev) => {
+    // 書式ポップアップ・色パレットの中の入力欄が出す通知では開き直さない。
+    const source = ev.target?.nodeType === 1 ? ev.target : null;
+    if (source?.closest?.('.gb-fmt-popup, .gb-palette-popup')) return;
+    _schedule();
+  });
   // Escape は共通ポップアップの汎用ハンドラより先（登録順）に受けて、編集中セルへ
   // フォーカスを戻して閉じる（ルビ入力欄などフォーカスがポップアップ内にある場合の復帰経路）
   document.addEventListener('keydown', (ev) => {

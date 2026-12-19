@@ -185,6 +185,8 @@ window.MeldexSetupEditableDropHandler = setupEditableDropHandler;
 // page-content と entity-freetext にドロップハンドラを設定
 setupEditableDropHandler((window.GBEditorHost?.element('page-content') || document.getElementById('page-content')));
 setupEditableDropHandler(document.getElementById('entity-freetext'));
+// 見出し直後の空行を隠すCSSの印を、自由記述欄にも付ける（子の追加・削除だけを見る。この欄限定）。
+MeldexNoteDomTracker.watchHeadingBlanks(document.getElementById('entity-freetext'));
 
 // ノート選択テキストの外部ドラッグ対応（ボード/別ノートへの転送）
 // アノテートのドロップ内容から挿入するリンク文字列を作る。内容が壊れていて

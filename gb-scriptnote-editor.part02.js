@@ -311,6 +311,9 @@
       roleBtn.type = 'button';
       roleBtn.textContent = mergeRole ? '' : (row.role || '');
       roleBtn.setAttribute('aria-label', `タイプ: ${row.role || '未設定'}`);
+      // 選択状態は生成時に付ける。後から全行へ付け直すと、最初の行追加で画面全体の表示計算が走る。
+      roleBtn.setAttribute('aria-selected', this._roleCellSelection?.has(row.id) ? 'true' : 'false');
+      if (this._roleCellSelection?.has(row.id)) roleBtn.classList.add('sn2-role-cell-selected');
       roleBtn.tabIndex = 0;
       roleBtn.dataset.rowId = row.id;
       roleBtn.dataset.e2eId = `sn-row-${row.id}-role`;
@@ -495,6 +498,7 @@
       if (textDiv) this._wrapTcy(textDiv);
     }
 
+    this._noteBuiltRowEl(el);
     return el;
   }
 
@@ -767,6 +771,7 @@
     if (this._bound) return;
     this._bound = true;
     const host = this.host;
+    this._startTextDomTracking();
     this._mobileRows = globalThis.MeldexMobileRowSelection?.bind(host, {
       surface: 'scenario',
       tapGutter: true,
@@ -996,6 +1001,9 @@
       }
       const dx = (rect.left - rowRect.left) / z;
       const dy = (rect.top - rowRect.top) / z;
+      // 縦書きのキャレットは横線（幅は文字の幅・太さはCSS）。縦中横の中だけは縦線にするので、
+      // 太さをCSSで縦線用に切り替える。切り替えないと幅が決まらず、線が幅0で描かれて見えない（2026-12-19）。
+      caretEl.classList.toggle('sn2-custom-caret-upright', isVert && isInsideTcy);
       if (isVert && !isInsideTcy) {
         // 縦書き: キャレットは横線
         caretEl.style.left = dx + 'px';
@@ -1136,12 +1144,13 @@
             if (wrapperEl) { wrapperEl.classList.add('sn2-cell-active'); wrapperEl.tabIndex = 0; wrapperEl.focus(); }
             return;
           }
-          if (e.key === 'Tab') {
+          const nativeRoleKind = this._roleMenuKindForKey(e);
+          if (nativeRoleKind) {
             e.preventDefault(); e.stopPropagation();
             nativeCtrl.blur();
             this._cellEditMode = false;
-            const target = this._roleMenuAnchor(nativeCtrl.closest('.sn2-row'), e.shiftKey ? 'type' : 'character');
-            if (target) this._showRoleMenu(target, { kind: e.shiftKey ? 'type' : 'character' });
+            const target = this._roleMenuAnchor(nativeCtrl.closest('.sn2-row'), nativeRoleKind);
+            if (target) this._showRoleMenu(target, { kind: nativeRoleKind });
             return;
           }
         }
@@ -1152,15 +1161,11 @@
 
       // Tab: カスタム列テキストセル編集中もその行のタイプ選択メニューを開く
       // （メインテキストセルの Tab は part03 のテキストセル keydown で処理される）
-      if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
-        const customText = e.target.closest?.('.sn2-custom-text');
-        const characterBtn = customText ? this._roleMenuAnchor(customText.closest('.sn2-row'), 'character') : null;
-        if (characterBtn) { e.preventDefault(); this._showRoleMenu(characterBtn, { kind: 'character' }); return; }
-      }
-      if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && e.shiftKey) {
-        const customText = e.target.closest?.('.sn2-custom-text');
-        const roleBtn = customText ? this._roleMenuAnchor(customText.closest('.sn2-row'), 'type') : null;
-        if (roleBtn) { e.preventDefault(); this._showRoleMenu(roleBtn, { kind: 'type' }); return; }
+      const customRoleKind = e.target.closest?.('.sn2-custom-text') ? this._roleMenuKindForKey(e) : '';
+      if (customRoleKind) {
+        const customText = e.target.closest('.sn2-custom-text');
+        const roleBtn = this._roleMenuAnchor(customText.closest('.sn2-row'), customRoleKind);
+        if (roleBtn) { e.preventDefault(); e.stopPropagation(); this._showRoleMenu(roleBtn, { kind: customRoleKind }); return; }
       }
 
       // Ctrl+Z / Ctrl+Y (undo/redo) — テキスト内外どちらでも動作

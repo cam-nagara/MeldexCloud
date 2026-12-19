@@ -55,8 +55,10 @@ class CanvasComponent extends ToolComponent {
       if (ok === false) this.el.dataset.loadFailed = '1';
       else {
         delete this.el.dataset.loadFailed;
-        if (this._isOwnPaneActive() && typeof MeldexBoardTopicIntegration !== 'undefined') {
-          MeldexBoardTopicIntegration.mountToolbar(bd);
+        // 読み込んだのが自分のボードなら、操作中のパネルでなくてもビュータブ行を自分の画面へ取り付ける。
+        if (typeof MeldexBoardTopicIntegration !== 'undefined'
+            && (this._isOwnPaneActive() || (this.state?.boardPath && bd.path === this.state.boardPath))) {
+          MeldexBoardTopicIntegration.mountToolbar(bd, { root: this.el });
         }
       }
     }).catch(() => {
@@ -169,8 +171,12 @@ class CanvasComponent extends ToolComponent {
     }
     // Focus in an owned editor rebinds this runtime. Toolbar rebuilding commits
     // inline edits, so keep the current toolbar while the text owns focus.
-    if (!this._boardLoadPending && isPaneActive && !bd.editing && typeof MeldexBoardTopicIntegration !== 'undefined') {
-      MeldexBoardTopicIntegration.mountToolbar(bd);
+    // ビュータブ行がまだ無い画面には、文字の編集中の印が残っていても取り付ける
+    // （編集中のまま別のパネルへ移したボードで、行が無いままになるのを防ぐ）。
+    const lacksViewTabs = !this.el.querySelector('[data-bd-role="view-tabs"]');
+    if (!this._boardLoadPending && isPaneActive && (!bd.editing || lacksViewTabs)
+        && typeof MeldexBoardTopicIntegration !== 'undefined') {
+      MeldexBoardTopicIntegration.mountToolbar(bd, { root: this.el });
     }
   }
 

@@ -1,3 +1,8 @@
+      el.setAttribute('stroke-opacity', type === 'marker' ? String(normalizedOpacity * 0.5) : String(normalizedOpacity));
+      el.setAttribute('stroke-linecap', 'round'); el.setAttribute('stroke-linejoin', 'round');
+    }
+    if (annId) el.dataset.annId = annId;
+    layer.appendChild(el);
     return el;
   }
   function _saRectData(pts) {
@@ -893,8 +898,3 @@ function _focusedContentEditableHost(active = document.activeElement) {
   if (!active || active === document.body || active === document.documentElement) return null;
   if (active.contentEditable === 'true' || active.contentEditable === 'plaintext-only' || active.isContentEditable) {
     return active.closest?.('[contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable]:not([contenteditable="false"])') || active;
-  }
-  return null;
-}
-
-document.addEventListener('pointerdown', (e) => {

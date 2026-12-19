@@ -1,4 +1,3 @@
-
 // タブバーへのフォルダツリーD&Dドロップ
 (function() {
   const bar = document.getElementById('tab-bar');
@@ -898,3 +897,4 @@ async function _gbAppApiFetchDoFetch(url, requestOpts, timeoutMs, consumeRespons
   const controller = new AbortController();
   const externalSignal = requestOpts?.signal || null;
   const fetchOpts = { ...(requestOpts || {}) };
+  delete fetchOpts.timeoutMs;

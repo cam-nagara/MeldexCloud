@@ -43,6 +43,8 @@
       const unmeasuredRowIndices = cachedRowSizes.flatMap((size, index) => size == null ? [index] : []);
       let lastFinalRowSizes = null;
       let lastWrapAvailableSize = 0;
+      let lastWrapViewportSize = null;
+      let lastWrapHeaderSize = null;
       let verticalWrapHeaderHeight = 0;
       const cachedVerticalHeight = viewMode === 'vertical' && wrapSizeCache
         ? Number(selectedWrapSizeCache.verticalHeight) : 0;
@@ -260,6 +262,7 @@
           return Math.max(0, currentScrollRect.top - rect.top, rect.bottom - visibleBottom);
         }).filter(amount => amount > 1);
       };
+      let wrapSettledAfterRebuild = false;
       const repackWrapFromFinalSizes = (force = false, measurements = null) => {
         if (viewMode === 'vertical') repackVerticalWrapFromFinalWidths(measurements);
         let overflowAmounts = force ? null : measureWrapOverflowAmounts();
@@ -273,8 +276,11 @@
         const baseAvailSize = Math.max(currentMaxSize - Math.ceil(measuredHeaderSize) - wrapFitGuard, 100);
         lastWrapAvailableSize = baseAvailSize;
         refreshWrapBreakSpacing();
+        if (typeof _scriptNotePerfCount === 'function') _scriptNotePerfCount('wrapFullMeasure');
         const finalRowSizes = allRowEls.map(measureWrapOuterSize);
         lastFinalRowSizes = finalRowSizes;
+        lastWrapViewportSize = currentMaxSize;
+        lastWrapHeaderSize = measuredHeaderSize;
         const packedColumns = packWrapColumns(finalRowSizes, baseAvailSize);
         const columnsChanged = currentWrapColumnSignature() !== wrapColumnSignature(packedColumns);
         // 所属が変わる段は必ず配置し直す。古い位置での全行計測を挟まず、
@@ -285,6 +291,9 @@
         rebuildWrapColumns(packedColumns);
         if (viewMode === 'vertical') repackVerticalWrapFromFinalWidths(measurements);
         const remainingOverflow = measureWrapOverflowAmounts();
+        // 配置後にはみ出しが無ければ、次の周回は同じ画面を測り直して「変更なし」で終わるだけになる。
+        // 縦書きは周回の先頭で行幅を整え直すので、従来どおりもう一度確かめる。
+        wrapSettledAfterRebuild = viewMode !== 'vertical' && !remainingOverflow.length;
         if (remainingOverflow.length) {
           const overflowGuard = Math.ceil(Math.max(...remainingOverflow) / zV) + wrapFitGuard;
           const adjustedAvailSize = Math.max(baseAvailSize - overflowGuard, 100);
@@ -303,7 +312,9 @@
       const settleWrapPacking = (forceFirstPass = false, resetPosition = true, measurements = new Map()) => {
         if (resetPosition) resetVerticalWrapHorizontalPosition();
         for (let pass = 0; pass < 4; pass += 1) {
+          wrapSettledAfterRebuild = false;
           if (!repackWrapFromFinalSizes(forceFirstPass && pass === 0, measurements)) break;
+          if (wrapSettledAfterRebuild) break;
         }
       };
 
@@ -343,6 +354,23 @@
         if (scroll.scrollTop !== top) scroll.scrollTop = top;
         if (scroll.scrollLeft !== left) scroll.scrollLeft = left;
         return true;
+      };
+      // 文字入力のたびに全行の実寸を測り直さないための判定。直前の詰め直しで確定した実寸と
+      // 表示領域・見出しの大きさが同じで、入力した行の外寸も同じなら、詰め直しの結果は変わらない
+      // （1,000行で1文字ごとに全行の実測約16ms、10,000行で100ms超かかっていた。2026-12-18）。
+      this._wrapRowSizeUnchanged = (rowEl) => {
+        if (!rowEl?.isConnected || !lastFinalRowSizes || lastFinalRowSizes.length !== allRowEls.length
+            || !(lastWrapAvailableSize > 0) || lastWrapViewportSize === null) return false;
+        const index = allRowEls.indexOf(rowEl);
+        if (index < 0) return false;
+        if (measureWrapViewportSize() !== lastWrapViewportSize) return false;
+        const zV = typeof _getZoom === 'function' ? _getZoom() : 1;
+        const firstHeader = editor.querySelector('.sn2-column-group .sn2-header');
+        const headerNow = firstHeader
+          ? (viewMode === 'vertical' ? firstHeader.getBoundingClientRect().width : firstHeader.getBoundingClientRect().height) / zV
+          : headerSize;
+        if (headerNow !== lastWrapHeaderSize) return false;
+        return Math.abs(measureWrapOuterSize(rowEl) - lastFinalRowSizes[index]) < 0.01;
       };
       let ownerDocument = this.doc;
       const ownerHost = this.host;
@@ -391,6 +419,8 @@
             else row.insertBefore(cell, row.children[index] || null);
           });
           row.style.removeProperty('min-width');
+          // 前回の段の高さを残すと、狭めた後の測り直しが古い高さに引きずられる。
+          if (viewMode === 'vertical') row.style.removeProperty('height');
           if (orderChanged) this._applyRowStyle(row, model.role);
         });
         [...editor.querySelectorAll('.sn2-column-group')].forEach((group, index) => {

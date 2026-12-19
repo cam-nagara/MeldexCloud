@@ -349,7 +349,9 @@ function bdRemoveConnectionRender(svg, defs, connId) {
   if (!svg || !connId) return;
   const id = String(connId);
   const renderClasses = '.bd-conn-path, .bd-conn-hit, .bd-conn-arrow, .bd-conn-selection, .bd-conn-selection-dot, .bd-conn-selection-handle, .bd-anchor-candidate, .bd-curve-handle, .bd-curve-handle-line, .bd-conn-label-path';
-  svg.querySelectorAll(renderClasses).forEach(el => {
+  const overlay = typeof _bdConnSelectionOverlay === 'function' ? _bdConnSelectionOverlay(svg) : null;
+  const rendered = [...svg.querySelectorAll(renderClasses), ...(overlay && overlay !== svg ? overlay.querySelectorAll(renderClasses) : [])];
+  rendered.forEach(el => {
     if (el.dataset?.connId === id || el._connId === id || el._connData?.id === id
       || el.id === `bd-path-${id}` || el.id === `bd-sel-back-${id}` || el.id === `bd-sel-front-${id}`) {
       el.remove();

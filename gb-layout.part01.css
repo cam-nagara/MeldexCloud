@@ -1789,7 +1789,11 @@ body[data-statusbar-hidden="1"] #status-bar { display: none !important; }
 :is(#page-content,[data-editor-local-id="page-content"]) {
   flex: 1;
   padding-block: 16px;
-  padding-inline: max(var(--page-margin-x, 50px), calc((100% - var(--page-content-max-width, 1200px)) / 2));
+  /* 行頭の外側には「行ハンドル→行選択チェック」を置く帯（20+2+16+2px と端の2px）が要る。
+     設定の余白やパネル幅がそれより狭いと、ハンドルが本文の枠を出て隣のパネルへはみ出すため、
+     行頭側だけは帯の幅を下回らせない（gb-note-block-reorder.js の位置決めと対）。 */
+  --note-inline-pad: max(var(--page-margin-x, 50px), calc((100% - var(--page-content-max-width, 1200px)) / 2));
+  padding-inline: max(var(--note-row-control-gutter, 42px), var(--note-inline-pad)) var(--note-inline-pad);
   overflow-y: auto;
   overscroll-behavior: contain;
   line-height: 1.7;

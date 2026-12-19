@@ -252,9 +252,11 @@
   right: 2px;
   z-index: 2;
   display: none;
-  width: 17px;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
   height: 20px;
-  padding: 0 2px;
+  padding: 0;
   transform: translateY(-50%);
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-xs);
@@ -268,7 +270,7 @@
 .sn2-role-manage-cell--type-name:focus-within .sn2-role-style-trigger,
 .sn2-role-manage-cell--name:hover .sn2-role-style-trigger,
 .sn2-role-manage-cell--name:focus-within .sn2-role-style-trigger,
-.sn2-role-style-trigger:focus-visible { display: block; }
+.sn2-role-style-trigger:focus-visible { display: flex; }
 .sn2-role-manage-grip--disabled {
   opacity: 0;
   cursor: default;
@@ -553,7 +555,7 @@
   .sn2-role-sheet-link-pick { width: 44px; height: 44px; }
   .sn2-role-column-resizer { width: 12px; }
   /* 行内オーバーレイの小型操作もスマホでは44pxの操作面にする（UI共通ルール）。 */
-  .sn2-role-style-trigger { display: block; width: var(--ui-h-touch, 44px); height: var(--ui-h-touch, 44px); }
+  .sn2-role-style-trigger { display: flex; width: var(--ui-h-touch, 44px); height: var(--ui-h-touch, 44px); }
   .sn2-role-name-editor .sn2-role-name-preview { padding-right: calc(var(--ui-h-touch, 44px) + 2px); }
   .sn2-role-manage-actions .sn2-detail-add-btn {
     min-width: var(--ui-h-touch, 44px);

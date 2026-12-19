@@ -969,6 +969,9 @@ function _dbRegisterRollupAlignment(ctx, entityName, propName, td, host, result,
 function renderEntityCell(entityName, propName, ctx, options) {
   const { propTypes, entitiesMap, dbPath, advFilters, pinnedCols, savedWidths, thumbSize, selectedCols, cellDisplayByCol, cellImageThumbCount } = options;
   const entityData = entitiesMap[entityName];
+  // 行の保存先は、いま描いている表のデータから直接引く（セルごとにパネル一覧と画面全体を探し直さない）。
+  const cellPivot = ctx?.pivotData?.entities === entitiesMap ? ctx.pivotData
+    : (typeof state !== 'undefined' && state.pivotData?.entities === entitiesMap ? state.pivotData : undefined);
   const td = document.createElement('td');
   td.dataset.propName = propName;
   td.dataset.dbColToken = propName;
@@ -1030,7 +1033,7 @@ function renderEntityCell(entityName, propName, ctx, options) {
       e.stopPropagation();
       if (typeof setActiveCell === 'function') setActiveCell(td, { scroll: false });
       if (typeof startCellInlineAdd === 'function') {
-        startCellInlineAdd(td, _entityPath(dbPath, entityName), entityName, propName);
+        startCellInlineAdd(td, _entityPath(dbPath, entityName, cellPivot), entityName, propName);
       }
     });
   }
@@ -1110,7 +1113,7 @@ function renderEntityCell(entityName, propName, ctx, options) {
       span.textContent = displayValue;
       span.style.color = 'var(--fg)';
       if (typeof _cellUiApplyAutoLinks === 'function'
-          && _cellUiApplyAutoLinks(span, displayValue, _entityPath(dbPath, entityName))) {
+          && _cellUiApplyAutoLinks(span, displayValue, _entityPath(dbPath, entityName, cellPivot))) {
         span.addEventListener('click', (e) => { if (typeof _cellUiHandleAutoLinkClick === 'function') _cellUiHandleAutoLinkClick(e); });
       }
       const cc = getCellColor(displayValue, propName, dbPath, ctx);
@@ -1134,19 +1137,19 @@ function renderEntityCell(entityName, propName, ctx, options) {
   }
   // マルチソースリレーション型
   else if (ptc && ptc.type === 'multi-source-relation') {
-    const ep = _entityPath(dbPath, entityName);
+    const ep = _entityPath(dbPath, entityName, cellPivot);
     const val = values.length > 0 ? values[0] : { value: '', status: '採用' };
     container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter }));
   }
   // チャット型
   else if (ptc && ptc.type === 'chat') {
-    const ep = _entityPath(dbPath, entityName);
+    const ep = _entityPath(dbPath, entityName, cellPivot);
     const val = values.length > 0 ? values[0] : { value: '', status: '採用' };
     container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter }));
   }
   // 画像型: 空セルでも D&D 用のプレースホルダを表示
   else if (ptc && ptc.type === 'image') {
-    const ep = _entityPath(dbPath, entityName);
+    const ep = _entityPath(dbPath, entityName, cellPivot);
     const val = values.length > 0
       ? values[0]
       : { value: '', status: '採用', file: ep, property: propName, candidate_index: null };
@@ -1154,7 +1157,7 @@ function renderEntityCell(entityName, propName, ctx, options) {
   }
   // チェックボックス型: 未設定セルも false として直接切り替え可能にする
   else if (ptc && ptc.type === 'checkbox') {
-    const ep = _entityPath(dbPath, entityName);
+    const ep = _entityPath(dbPath, entityName, cellPivot);
     const val = values.length > 0
       ? values[0]
       : { value: 'false', status: '採用', file: ep, property: propName, candidate_index: null };
@@ -1187,7 +1190,7 @@ function renderEntityCell(entityName, propName, ctx, options) {
       colorValues = formulaValues;
       span.textContent = formulaValues.length === 0 ? '' : formulaValue;
       if (formulaValues.length !== 0 && typeof _cellUiApplyAutoLinks === 'function'
-          && _cellUiApplyAutoLinks(span, formulaValue, _entityPath(dbPath, entityName))) {
+          && _cellUiApplyAutoLinks(span, formulaValue, _entityPath(dbPath, entityName, cellPivot))) {
         span.addEventListener('click', (e) => { if (typeof _cellUiHandleAutoLinkClick === 'function') _cellUiHandleAutoLinkClick(e); });
       }
     }
@@ -1198,8 +1201,8 @@ function renderEntityCell(entityName, propName, ctx, options) {
     }
     values.forEach(val => {
       container.appendChild(
-        ptc ? createTypedValueElement(val, _entityPath(dbPath, entityName), propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter })
-            : createValueElement(val, _entityPath(dbPath, entityName), propName, thumbSize, { dbPath, ctx, filter: ctx?.filter })
+        ptc ? createTypedValueElement(val, _entityPath(dbPath, entityName, cellPivot), propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter })
+            : createValueElement(val, _entityPath(dbPath, entityName, cellPivot), propName, thumbSize, { dbPath, ctx, filter: ctx?.filter })
       );
     });
 

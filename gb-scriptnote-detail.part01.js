@@ -361,7 +361,7 @@ Object.assign(ScriptNoteEditor.prototype, {
           applyDynStyle(labelDiv, dynStyle);
           td.appendChild(labelDiv);
           const fmtBtn = document.createElement('button');
-          fmtBtn.type = 'button'; fmtBtn.textContent = '書式'; fmtBtn.title = '書式設定';
+          fmtBtn.type = 'button'; fmtBtn.innerHTML = typeof lucide === 'function' ? lucide('palette', 12) : '書式'; fmtBtn.title = '書式設定'; fmtBtn.setAttribute('aria-label', '書式設定');
           fmtBtn.className = 'sn2-detail-cell-fmt-btn';
           fmtBtn.addEventListener('click', (e) => { e.stopPropagation(); this._showCellStylePopup(td, chara, col.id, panelContainer); });
           td.appendChild(fmtBtn);
@@ -404,7 +404,7 @@ Object.assign(ScriptNoteEditor.prototype, {
           td.appendChild(nameInput);
           // ホバー時に表示する「…」ボタン
           const fmtBtn = document.createElement('button');
-          fmtBtn.type = 'button'; fmtBtn.textContent = '書式'; fmtBtn.title = '書式設定';
+          fmtBtn.type = 'button'; fmtBtn.innerHTML = typeof lucide === 'function' ? lucide('palette', 12) : '書式'; fmtBtn.title = '書式設定'; fmtBtn.setAttribute('aria-label', '書式設定');
           fmtBtn.className = 'sn2-detail-cell-fmt-btn';
           fmtBtn.addEventListener('click', (e) => { e.stopPropagation(); this._showCellStylePopup(td, chara, col.id, panelContainer); });
           td.appendChild(fmtBtn);
@@ -966,7 +966,11 @@ Object.assign(ScriptNoteEditor.prototype, {
         if (dialog.isConnected) updateSelection();
       });
     };
-    const showSheet = async path => {
+    // 前回このダイアログで開いたシート。次に開いた時に同じシートを最初から表示する。
+    const LAST_SHEET_KEY = 'meldex-scriptnote-sheet-link-last';
+    const lastSheetPath = () => { try { return String(localStorage.getItem(LAST_SHEET_KEY) || ''); } catch (_) { return ''; } };
+    const rememberSheet = path => { try { if (path) localStorage.setItem(LAST_SHEET_KEY, path); else localStorage.removeItem(LAST_SHEET_KEY); } catch (_) {} };
+    const showSheet = async (path, showOptions = {}) => {
       const loadSeq = ++sheetLoadSeq;
       selectedSheetPath = String(path || '');
       retryAction = null;
@@ -1011,10 +1015,19 @@ Object.assign(ScriptNoteEditor.prototype, {
         status.textContent = linkMode
           ? '連携するトピックの行をクリックしてください'
           : 'ビューや列ヘッダのフィルターで絞り込み、現在表示されているトピックを読み込みます。';
+        rememberSheet(selectedSheetPath);
       } catch (error) {
         if (loadSeq !== sheetLoadSeq) return;
         nextEmbed?.destroy?.();
         if (embed === nextEmbed) embed = null;
+        if (showOptions.remembered) {
+          // 覚えていたシートがもう無い時は、エラーにせず未選択へ戻して覚えを消す。
+          rememberSheet('');
+          setBusy(false);
+          await showSheet('');
+          status.textContent = linkMode ? 'シートをフォルダツリーから選択してください' : '読み込むシートをフォルダツリーから選択してください';
+          return;
+        }
         console.error('シートからのキャラ読み込みに失敗しました:', error);
         status.textContent = `シートを読み込めませんでした。再試行できます。${error?.message ? ` ${error.message}` : ''}`;
         retryButton.hidden = false;
@@ -1154,6 +1167,9 @@ Object.assign(ScriptNoteEditor.prototype, {
     // 連携済みなら、そのシートを開いて現在の連携先を選択状態で表示する。
     if (linkMode && existingLink?.sheet && dialog.isConnected && !selectedSheetPath) {
       await showSheet(String(existingLink.sheet));
+    } else if (dialog.isConnected && !selectedSheetPath && lastSheetPath()) {
+      // 連携先がまだ無い時は、前回このダイアログで開いたシートを最初から表示する。
+      await showSheet(lastSheetPath(), { remembered: true });
     }
   },
 
@@ -1397,7 +1413,8 @@ Object.assign(ScriptNoteEditor.prototype, {
   // セルスタイルポップアップ（列別スタイル編集）— openFormatPopup 経由
   _showCellStylePopup(anchorEl, chara, colId, panelContainer, options = {}) {
     if (typeof openFormatPopup !== 'function') return;
-    const style = this._getColStyle(chara, colId);
+    // 開いただけで未設定の列を文書に追加しない。
+    let style = this._getColStyle({ ...chara, customStyles: { ...chara.customStyles } }, colId);
     const isTextCol = colId === '_text';
     const isRoleCol = colId === '_role';
     const isTypeOverride = options.typeOverride === true;
@@ -1416,7 +1433,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       ...(!isTypeOverride && isTextCol ? ['textBefore', 'textAfter'] : []),
     ];
     const refreshItem = () => { const item = anchorEl.closest('.sn2-detail-item'); if (item?._applyPreview) item._applyPreview(); };
-    const ec = this._resolveCharaColors(chara, colId) || {};
+    const ec = colId === '_character' ? {} : this._resolveCharaColors(chara, colId) || {};
     const pick = (primary, fallback) => (primary != null && primary !== '' ? primary : fallback);
     const values = {
       // bgColor: 背景色は計画書 §2-2「未設定時はチェック柄表示」方針に従い fallback なし
@@ -1452,6 +1469,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const handleChange = (prop, value) => {
         liveValues[prop] = value;
         this._pushUndo(UNDO_LABELS[prop] || 'タイプ書式変更');
+        style = this._getColStyle(chara, colId);
         if (isTypeOverride) {
           if (prop === 'leftAccent' || prop === 'underline') style[prop] = !!value;
           else if (value === '' || value === null || value === undefined) style[prop] = null;
@@ -1539,7 +1557,11 @@ Object.assign(ScriptNoteEditor.prototype, {
       className: 'gb-fmt-popup--cell-style' + (isTypeOverride ? ' gb-fmt-popup--type-gutter-style' : ''),
       positionAnchor: this._detailMultiSelectionPositionAnchor(anchorEl, panelContainer),
       extraRow2: options.includeCountConfig === false ? [] : this._buildCountConfigFormatControls(colId, panelContainer),
-      extraRow4: this._buildStyleCopyPasteControls(() => liveValues, applyCopiedStyle, STYLE_COPY_PROPS),
+      extraRow4: [
+        ...this._buildStyleCopyPasteControls(() => liveValues, applyCopiedStyle, STYLE_COPY_PROPS),
+        this._styleDefaultButton('type', colId, () => Object.fromEntries(
+          STYLE_COPY_PROPS.map(key => [key, liveValues[key]]))),
+      ],
       onChange: handleChange,
       onReset: () => {
         this._pushUndo('書式リセット');

@@ -494,16 +494,19 @@ Object.assign(ScriptNoteEditor.prototype, {
       }
     }
 
-    if (e.key === 'Tab') {
-      e.preventDefault();
+    const navRoleKind = this._roleMenuKindForKey?.(e) || '';
+    if (navRoleKind) {
+      e.preventDefault(); e.stopPropagation();
       const rowEl = this.host?.querySelector(`.sn2-row[data-row-id="${this._activeCellRowId}"]`);
-      const target = this._roleMenuAnchor?.(rowEl, e.shiftKey ? 'type' : 'character');
+      const target = this._roleMenuAnchor?.(rowEl, navRoleKind);
       if (target && typeof this._showRoleMenu === 'function') {
-        this._showRoleMenu(target, { fromNav: true, kind: e.shiftKey ? 'type' : 'character' });
+        this._showRoleMenu(target, { fromNav: true, kind: navRoleKind });
         return true;
       }
       return true;
     }
+    // 割り当ての無いTabでセルの外へフォーカスを逃がさない。
+    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); return true; }
 
     if ((e.key === 'Enter' || e.key === ' ') && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
       e.preventDefault(); e.stopPropagation();

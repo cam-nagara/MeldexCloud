@@ -11,8 +11,10 @@
   /* 内容最大幅による中央寄せ。縦書きではパーセンテージが親の「横幅」に解決されてしまうため、
      利用可能なインラインサイズ（縦書きでは高さ）を gb-note-writing-mode.js が
      --note-avail-inline へ流し込む。未設定環境では 100% にフォールバックする。 */
-  padding-inline: max(var(--page-margin-x, 50px),
+  --note-inline-pad: max(var(--page-margin-x, 50px),
                       calc((var(--note-avail-inline, 100%) - var(--page-content-max-width, 1200px)) / 2));
+  /* 行頭側（縦書きでは上）は、行ハンドルと行選択チェックの帯の幅を下回らせない。 */
+  padding-inline: max(var(--note-row-control-gutter, 42px), var(--note-inline-pad)) var(--note-inline-pad);
   line-height: 2.0;
 }
 

@@ -162,16 +162,20 @@
         return;
       }
 
-      // Tabでキャラ、Shift+Tabでタイプの選択メニューを開く。
-      if (e.key === 'Tab') {
-        if (typeof runMeldexShortcutById === 'function' && runMeldexShortcutById('scenario.tab', e)) return;
-        e.preventDefault();
+      // キャラ列・タイプ列の選択メニューを開く（キーはショートカット設定の割り当てに従う）。
+      const roleMenuKind = this._roleMenuKindForKey(e);
+      if (roleMenuKind) {
+        const roleMenuId = roleMenuKind === 'type' ? 'scenario.selectType' : 'scenario.tab';
+        e.preventDefault(); e.stopPropagation();
+        if (typeof this.runShortcutAction === 'function' && this.runShortcutAction(roleMenuId, e)) return;
         const row = text.closest('.sn2-row');
         if (!row) return;
-        const target = this._roleMenuAnchor(row, e.shiftKey ? 'type' : 'character');
-        if (target) this._showRoleMenu(target, { kind: e.shiftKey ? 'type' : 'character' });
+        const target = this._roleMenuAnchor(row, roleMenuKind);
+        if (target) this._showRoleMenu(target, { kind: roleMenuKind });
         return;
       }
+      // 割り当ての無いTabでセルの外へフォーカスを逃がさない。
+      if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); return; }
 
       const roleFocusKey = isVertical ? 'ArrowUp' : 'ArrowLeft';
       if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && e.key === roleFocusKey) {
@@ -228,8 +232,12 @@
         // Shift+矢印: セル内のテキスト選択としてブラウザの既定動作に任せる（隣のセルへは広げない）
         if (e.shiftKey || e.ctrlKey || e.metaKey) return;
         // 矢印はキャレットをセル内で動かすだけで、セルの外へは出ない。
-        // 境界行（先頭行で上・末尾行で下）では何もしない。それ以外はブラウザの1行移動に任せる。
-        if (this._isAtBoundary(text, isPrev)) e.preventDefault();
+        // 最初の行で上（縦書きは右）を押したら文の先頭へ、最後の行で下（縦書きは左）を押したら文の末尾へ移す
+        // （2026-12-19）。それ以外はブラウザの1行移動に任せる。
+        if (this._isAtBoundary(text, isPrev)) {
+          e.preventDefault();
+          if (!this._imeComposing && !e.isComposing) this._focusText(text, isPrev ? 'start' : 'end');
+        }
         return;
       }
 
@@ -311,12 +319,14 @@
         // 最後の1行は削除しない
         if (this.doc.rows.length <= 1) return;
         this._pushUndo('行削除');
+        // 削除前の並びを控え、消える行だけを画面から外す（全行を作り直さない）。
+        const previousRows = this.doc.rows.slice();
         this.doc.rows.splice(idx, 1);
         this._calcCache = null;
         // 隣の行にフォーカス
         const focusIdx = Math.min(idx, this.doc.rows.length - 1);
         const focusId = this.doc.rows[focusIdx].id;
-        this._render();
+        if (!this._renderRowsIncrementally?.(previousRows)) this._render();
         this._markDirty({ skipUndo: true });
         const focusDeletedNeighbor = () => {
           const nextEl = this.host?.querySelector(`.sn2-row[data-row-id="${focusId}"] .sn2-text`);
@@ -401,6 +411,9 @@
       }
       const [beforeText, afterText] = _sn2SplitRawTextByVisibleOffset(currentRow.text, visibleOffset);
       const escapedLines = lines.map(line => _sn2EscapeScriptNotePlainText(line));
+      // 貼り付け前の並びを控え、変わる行と増える行だけを画面へ反映する（全行を作り直さない）。
+      const previousRows = this.doc.rows.slice();
+      previousRows[idx] = { ...currentRow };
       // 最初の行は現在行に追加
       currentRow.text = beforeText + escapedLines[0];
       let newStatus = currentRow.status || '';
@@ -437,7 +450,7 @@
       }
       this.doc.rows.splice(idx + 1, 0, ...newRows);
       this._calcCache = null;
-      this._render();
+      if (!this._renderRowsIncrementally?.(previousRows)) this._render();
       this._markDirty({ skipUndo: true });
       // 最後に追加した行にフォーカス
       const focusLastPastedRow = () => {

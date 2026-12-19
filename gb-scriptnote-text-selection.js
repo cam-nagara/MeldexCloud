@@ -115,11 +115,26 @@ Object.assign(ScriptNoteEditor.prototype, {
 
   _updateGridCellSelectionUI() {
     this._sanitizeGridCellSelection();
-    this.host?.querySelectorAll('.sn2-row[data-row-id] > [data-col-id]').forEach(cell => {
+    if (!this.host) return;
+    const apply = (cell) => {
       const rowId = cell.parentElement?.dataset?.rowId || '';
       const colId = cell.dataset.colId || '';
-      cell.classList.toggle('sn2-grid-cell-selected', !!this._gridCellSelection?.has(_sn2GridCellKey(rowId, colId)));
-    });
+      const selected = !!this._gridCellSelection?.has(_sn2GridCellKey(rowId, colId));
+      if (cell.classList.contains('sn2-grid-cell-selected') !== selected) cell.classList.toggle('sn2-grid-cell-selected', selected);
+    };
+    // 印の付いているセルと選択中の行のセルだけを更新する（全行×全列を毎回書き直さない）。
+    const selectedRowIds = new Set();
+    for (const key of this._gridCellSelection || []) selectedRowIds.add(_sn2GridCellParts(key)[0]);
+    const wanted = this._selectionRowElements?.(selectedRowIds);
+    if (!wanted) {
+      this.host.querySelectorAll('.sn2-row[data-row-id] > [data-col-id]').forEach(apply);
+      return;
+    }
+    const targets = new Set(this.host.querySelectorAll('.sn2-row[data-row-id] > [data-col-id].sn2-grid-cell-selected'));
+    for (const row of wanted) {
+      for (const cell of row.children) if (cell.dataset?.colId) targets.add(cell);
+    }
+    targets.forEach(apply);
   },
 
   _clearGridCellSelection() {
@@ -507,10 +522,20 @@ Object.assign(ScriptNoteEditor.prototype, {
 
   _updateTextCellSelectionUI() {
     this._sanitizeTextCellSelection();
-    this.host?.querySelectorAll('.sn2-text').forEach((el) => {
+    if (!this.host) return;
+    const apply = (el) => {
       const selected = !!this._textCellSelection?.has(el.dataset.rowId);
-      el.classList.toggle('sn2-text-cell-selected', selected);
-    });
+      if (el.classList.contains('sn2-text-cell-selected') !== selected) el.classList.toggle('sn2-text-cell-selected', selected);
+    };
+    // 印の付いている本文と選択中の行の本文だけを更新する。
+    const wanted = this._selectionRowElements?.(this._textCellSelection);
+    if (!wanted) {
+      this.host.querySelectorAll('.sn2-text').forEach(apply);
+      return;
+    }
+    const targets = new Set(this.host.querySelectorAll('.sn2-text.sn2-text-cell-selected'));
+    for (const row of wanted) row.querySelectorAll('.sn2-text').forEach(el => targets.add(el));
+    targets.forEach(apply);
   },
 
   _clearTextCellSelection() {

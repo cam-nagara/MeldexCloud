@@ -9369,9 +9369,12 @@
     }
   }
 
-  function mountToolbar(board) {
+  // options.root: ビュータブ行を取り付けるボードの画面。ボードの部品は自分の画面を渡す。
+  // 渡さない時は「いま前面のボード」を画面全体から探すため、2つのボードを同時に出している時や
+  // 読み込みの完了が前後した時に、別のボードへ取り付けて自分には行が無いままになることがあった（2026-12-18）。
+  function mountToolbar(board, options) {
     commitPendingEdits(board);
-    const boardRoot = global._bdToolbarRoot?.();
+    const boardRoot = (options?.root?.isConnected ? options.root : null) || global._bdToolbarRoot?.();
     const desktopToolbar = boardRoot?.nodeType === 1
       ? (boardRoot.querySelector?.('[data-bd-role="toolbar-top"]') || boardRoot)
       : null;
@@ -13644,11 +13647,13 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
     if (current) return current;
     assertAvailableName(doc, value);
     const used = new Set([...(doc.scenarioTypes || []), ...(doc.characters || [])].map(item => item.id));
+    const defaults = plain(doc.editor?.defaultCharacterStyle);
     const character = {
       id: uniqueId('char', value, used),
+      ...(Object.keys(defaults).length ? { roleStyle: clone(defaults) } : {}),
       name: value,
       typeId: null,
-      nameColor: text(options.nameColor) || '#d4d4d4',
+      nameColor: text(defaults.textColor) || text(options.nameColor) || '#d4d4d4',
     };
     doc.characters.push(character);
     return character;
@@ -23642,6 +23647,30 @@ const GBDocking = (() => {
 
 /* === gb-component.js === */
 ;
+// アプリの面（メインのパネル・サブパネル・トピック内）を取り付けた時に、ツールバーなどの見た目を完成させる共通の入口。
+// ツールバーのアイコンは空の置き場として作られ、後から描き入れる作りのものがある（シナリオ・スケジュール）。
+// 以前は「どこかで画面全体をなぞる処理が走る」ことに頼っていたため、サブパネルのように
+// なぞった後で面が作られる順番だと、空のボタンのまま残っていた（2026-12-18）。
+// ここは対象の面の中だけを見て、まだ空の置き場がある時だけ描き入れる（描き入れ済みのボタンは書き換えない）。
+window.GBSurfaceChrome = window.GBSurfaceChrome || (function () {
+  const pending = new WeakSet();
+  function fill(root) {
+    if (!root?.isConnected || typeof replaceIcons !== 'function') return;
+    if (root.querySelector('.ico:empty, .tb-app-icon:empty')) replaceIcons(root);
+  }
+  function ensure(root) {
+    if (!root?.querySelector) return;
+    fill(root);
+    // 取り付けの直後に中身を組み立てる面のため、次の描画の後にもう一度だけ確かめる。
+    if (pending.has(root)) return;
+    pending.add(root);
+    const again = () => { pending.delete(root); fill(root); };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(again, 0));
+    else setTimeout(again, 0);
+  }
+  return { ensure };
+})();
+
 /* ==============================
    gb-component.js: ToolComponent基底クラス + コンポーネントレジストリ（v5.0）
    ============================== */
@@ -23673,6 +23702,7 @@ class ToolComponent {
     if (window.GBPaneKeepAlive) GBPaneKeepAlive.move(container, this.el);
     else container.appendChild(this.el);
     this._mounted = true;
+    window.GBSurfaceChrome?.ensure(this.el);
   }
 
   /** タブがアクティブになった時（描画更新等）*/
@@ -23685,6 +23715,7 @@ class ToolComponent {
       if (this._displayBeforeDeactivate != null) this.el.style.display = this._displayBeforeDeactivate;
       else if (this.el.style.display === 'none') this.el.style.display = '';
       this._displayBeforeDeactivate = null;
+      window.GBSurfaceChrome?.ensure(this.el);
     }
   }
 
@@ -30959,7 +30990,9 @@ function bdRemoveConnectionRender(svg, defs, connId) {
   if (!svg || !connId) return;
   const id = String(connId);
   const renderClasses = '.bd-conn-path, .bd-conn-hit, .bd-conn-arrow, .bd-conn-selection, .bd-conn-selection-dot, .bd-conn-selection-handle, .bd-anchor-candidate, .bd-curve-handle, .bd-curve-handle-line, .bd-conn-label-path';
-  svg.querySelectorAll(renderClasses).forEach(el => {
+  const overlay = typeof _bdConnSelectionOverlay === 'function' ? _bdConnSelectionOverlay(svg) : null;
+  const rendered = [...svg.querySelectorAll(renderClasses), ...(overlay && overlay !== svg ? overlay.querySelectorAll(renderClasses) : [])];
+  rendered.forEach(el => {
     if (el.dataset?.connId === id || el._connId === id || el._connData?.id === id
       || el.id === `bd-path-${id}` || el.id === `bd-sel-back-${id}` || el.id === `bd-sel-front-${id}`) {
       el.remove();
@@ -36074,13 +36107,15 @@ function _bdBindConnectionEndpointDrag(handleEl, conn, side) {
       document.removeEventListener('pointermove', onMove);
       document.removeEventListener('pointerup', onUp);
       document.removeEventListener('pointercancel', onCancel);
+      // 落とし先は、ハンドルを素通しにしている間（ドラッグ中の印がある間）に調べる。
+      // ハンドルはトピックより上の層にあり、印を先に外すとポインタの真下のハンドル自身が拾われる。
+      const target = options.cancelled ? null : document.elementFromPoint(up.clientX, up.clientY);
       if (bdCanvasEl) bdCanvasEl.classList.remove('bd-endpoint-dragging');
       if (options.cancelled) {
         clearHover();
         if (typeof bdDrawConns === 'function') bdDrawConns({ connIds: [conn.id], reason: 'endpoint-drag-cancel' });
         return;
       }
-      const target = document.elementFromPoint(up.clientX, up.clientY);
       const cardEl = target?.closest?.('.bd-node');
       clearHover();
       const dropW = bdScreenToWorld(up.clientX, up.clientY);
@@ -36365,6 +36400,23 @@ function _bdToSelectionRgba(color) {
   const g = parseInt(hex.slice(2, 4), 16);
   const b = parseInt(hex.slice(4, 6), 16);
   return `rgba(${r}, ${g}, ${b}, 0.7)`;
+}
+
+// 選択中のラインのハンドル（端点・曲線の制御点・付け替え先の候補点）を描く先。
+// ライン本体はトピックより下の層に描くが、ハンドルまで下にあるとトピックに重なった所が隠れて掴めない。
+// トピックのリサイズ用と同じ、トピックより上の層の中に専用の描画面を持つ（書き出し・公開ではこの層ごと除かれる）。
+function _bdConnSelectionOverlay(svg) {
+  const world = svg?.closest?.('[data-bd-role="world"]');
+  const layer = world?.querySelector?.(':scope > [data-bd-role="resize-layer"]');
+  if (!layer) return svg;
+  let overlay = layer.querySelector(':scope > svg[data-bd-role="selection-svg"]');
+  if (!overlay) {
+    overlay = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    overlay.setAttribute('data-bd-role', 'selection-svg');
+    overlay.setAttribute('aria-hidden', 'true');
+    layer.insertBefore(overlay, layer.firstChild);
+  }
+  return overlay;
 }
 
 function _bdAppendConnectionSelectionHandle(svg, point, size, zoom, kind) {
@@ -36786,6 +36838,7 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
   } else {
     defs.innerHTML = '';
     svg.querySelectorAll('.bd-conn-path, .bd-conn-hit, .bd-conn-arrow, .bd-conn-selection, .bd-conn-selection-dot, .bd-conn-selection-handle, .bd-anchor-candidate, .bd-curve-handle, .bd-curve-handle-line, .bd-conn-label-path').forEach(p => p.remove());
+    if (typeof _bdConnSelectionOverlay === 'function') _bdConnSelectionOverlay(svg)?.querySelectorAll?.('.bd-conn-selection-handle, .bd-anchor-candidate, .bd-curve-handle, .bd-curve-handle-line').forEach(p => p.remove());
     document.querySelectorAll('.bd-conn-label,.bd-line-comment-badge').forEach(l => l.remove());
   }
   const isMassiveBoard = typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive();
@@ -37278,7 +37331,7 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
       // append すると端点ハンドルを覆ってしまう。保存して後段で再 append する。
       const _selTopRefs = [];
       endpoints.forEach((point, idx) => {
-        const handle = _bdAppendConnectionSelectionHandle(svg, point, endpointSize, zoom, 'end');
+        const handle = _bdAppendConnectionSelectionHandle(_bdConnSelectionOverlay(svg), point, endpointSize, zoom, 'end');
         if (handle) handle.dataset.connId = c.id;
         // Phase 3: 端点ドラッグで接続先カードを変更
         if (handle && typeof _bdBindConnectionEndpointDrag === 'function') {
@@ -37294,7 +37347,7 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
       // controlPoints 未定義でも _bdResolveControlPoints で自動算出され、
       // ハンドルドラッグで _bdRenderFreeBezierEditOverlay 内の保存処理により手動モードへ自動切替。
       if (pathType === 'curve' && fn && tn) {
-        _bdRenderFreeBezierEditOverlay(svg, c, pathData, fn, tn, fe, te, fp, tp, zoom, {
+        _bdRenderFreeBezierEditOverlay(_bdConnSelectionOverlay(svg), c, pathData, fn, tn, fe, te, fp, tp, zoom, {
           from: fromA, to: toA,
           fromOut: autoFromOut, toOut: autoToOut,
         });
@@ -37370,7 +37423,8 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
     // 2026-04-18: hit は 16px 透明ストロークで端点位置も覆ってしまうため、選択 UI
     // (端点ハンドル / 中央ハンドル) は hit の後に re-append して最前面に持ち上げる。
     // これがないと端点ドラッグのポインターイベントを hit が奪って始点側がドラッグできない。
-    _lineSelTopRefs.forEach(el => { try { svg.appendChild(el); } catch {} });
+    // ハンドルが上の層にある時は並べ替え不要（当たり判定用の線と同じ描画面にある時だけ持ち上げる）。
+    _lineSelTopRefs.forEach(el => { try { if (el.parentNode === svg) svg.appendChild(el); } catch {} });
 
     // ラインテキスト — HTMLオーバーレイで配置（インライン編集対応）
     // textVisible=false の場合はラベルを描画しない (Phase 5-3)。
@@ -46989,6 +47043,8 @@ function bdFindNodeDropTargetAtPoint(clientX, clientY, dragIds) {
         return card;
       }
       if (hit.closest?.('.bd-resize, .bd-selection-rect')) continue;
+      // 選択中のラインのハンドル（トピックより上の層）も、落とし先の判定では素通しにする。
+      if (hit.closest?.('[data-bd-role="selection-svg"]')) continue;
       // A sidebar, modal, or any other real occluder must still block the drop.
       return null;
     }
@@ -62466,8 +62522,10 @@ class CanvasComponent extends ToolComponent {
       if (ok === false) this.el.dataset.loadFailed = '1';
       else {
         delete this.el.dataset.loadFailed;
-        if (this._isOwnPaneActive() && typeof MeldexBoardTopicIntegration !== 'undefined') {
-          MeldexBoardTopicIntegration.mountToolbar(bd);
+        // 読み込んだのが自分のボードなら、操作中のパネルでなくてもビュータブ行を自分の画面へ取り付ける。
+        if (typeof MeldexBoardTopicIntegration !== 'undefined'
+            && (this._isOwnPaneActive() || (this.state?.boardPath && bd.path === this.state.boardPath))) {
+          MeldexBoardTopicIntegration.mountToolbar(bd, { root: this.el });
         }
       }
     }).catch(() => {
@@ -62580,8 +62638,12 @@ class CanvasComponent extends ToolComponent {
     }
     // Focus in an owned editor rebinds this runtime. Toolbar rebuilding commits
     // inline edits, so keep the current toolbar while the text owns focus.
-    if (!this._boardLoadPending && isPaneActive && !bd.editing && typeof MeldexBoardTopicIntegration !== 'undefined') {
-      MeldexBoardTopicIntegration.mountToolbar(bd);
+    // ビュータブ行がまだ無い画面には、文字の編集中の印が残っていても取り付ける
+    // （編集中のまま別のパネルへ移したボードで、行が無いままになるのを防ぐ）。
+    const lacksViewTabs = !this.el.querySelector('[data-bd-role="view-tabs"]');
+    if (!this._boardLoadPending && isPaneActive && (!bd.editing || lacksViewTabs)
+        && typeof MeldexBoardTopicIntegration !== 'undefined') {
+      MeldexBoardTopicIntegration.mountToolbar(bd, { root: this.el });
     }
   }
 
@@ -66531,8 +66593,16 @@ function _scriptNoteSerializedTypes(doc) {
   });
 }
 
-function serializeScriptNoteDoc(doc) {
-  if (!doc || typeof doc !== 'object') return null;
+// 計測用の回数。入力1回ごとの全文変換・全行走査が増えていないかを回帰テストが検査する。
+const _scriptNotePerfStats = (typeof globalThis !== 'undefined')
+  ? (globalThis.__sn2PerfStats || (globalThis.__sn2PerfStats = {}))
+  : {};
+function _scriptNotePerfCount(name, by = 1) {
+  _scriptNotePerfStats[name] = (_scriptNotePerfStats[name] || 0) + by;
+}
+
+// rows だけを差し替えて直列化する。行以外（タイプ・キャラ・表示設定など）の結果は rows に依存しない。
+function _scriptNoteSerializeWithRows(doc, rows) {
   if (typeof MeldexRubyPresentation !== 'undefined') MeldexRubyPresentation.ensureDocument(doc);
   if (!doc.editor || typeof doc.editor !== 'object' || Array.isArray(doc.editor)) doc.editor = {};
   _scriptNoteEnsureV4EditorDefaults(doc);
@@ -66561,11 +66631,231 @@ function serializeScriptNoteDoc(doc) {
     ...(doc.rubyPresentation && typeof doc.rubyPresentation === 'object'
       ? { rubyPresentation: { ...doc.rubyPresentation } }
       : {}),
-    rows: _scriptNoteNormalizeRows(doc.rows, Date.now()),
+    rows: _scriptNoteNormalizeRows(rows, Date.now()),
     source: _scriptNotePlainObject(doc.source),
   };
   const roleModel = _scriptNoteRoleModel();
   return roleModel ? roleModel.prepareForSave(serialized) : serialized;
+}
+
+function serializeScriptNoteDoc(doc) {
+  if (!doc || typeof doc !== 'object') return null;
+  _scriptNotePerfCount('fullSerialize');
+  return _scriptNoteSerializeWithRows(doc, doc.rows);
+}
+
+// ---- 行ごとの直列化結果の再利用 ----
+// 保存・下書き・取り消しの記録は、同じ内容の文書を何度も文字列へ変換していた。
+// 行の変換結果は「その行の内容」と「タイプ・キャラの一覧」だけで決まるので、どちらも
+// 変わっていない行は前回の文字列をそのまま使う。再利用の可否は毎回その場の内容と比べて
+// 決める（変更の通知漏れに頼らない）ため、結果は serializeScriptNoteDoc と必ず一致する。
+const SCRIPTNOTE_ROWS_SENTINEL = '__meldex_scriptnote_rows_7f3a91c2__';
+const _scriptNoteRowJsonCache = new WeakMap();
+const _scriptNoteTablesTokenByDoc = new WeakMap();
+const _scriptNoteLastJsonByDoc = new WeakMap();
+const _SCRIPTNOTE_STUB_ROW = Object.freeze({
+  id: '__meldex_scriptnote_stub_row__', role: '', roleRef: { kind: 'none', id: 'none' },
+  character: '', characterRef: { kind: 'none', id: 'none' }, type: '', typeRef: { kind: 'none', id: 'none' },
+  status: '', text: '', columns: {},
+});
+
+function _scriptNoteCacheClone(value) {
+  if (Array.isArray(value)) return value.map(_scriptNoteCacheClone);
+  if (value && typeof value === 'object') {
+    const copy = {};
+    for (const key of Object.keys(value)) copy[key] = _scriptNoteCacheClone(value[key]);
+    return copy;
+  }
+  return value;
+}
+
+// キーの並びも含めて同じかを調べる（並びが変わると直列化結果の並びも変わるため）。
+function _scriptNoteCacheEquals(left, right) {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  const leftArray = Array.isArray(left);
+  if (leftArray !== Array.isArray(right)) return false;
+  if (leftArray) {
+    if (left.length !== right.length) return false;
+    for (let index = 0; index < left.length; index += 1) {
+      if (left[index] !== right[index] && !_scriptNoteCacheEquals(left[index], right[index])) return false;
+    }
+    return true;
+  }
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (let index = 0; index < leftKeys.length; index += 1) {
+    const key = leftKeys[index];
+    if (key !== rightKeys[index]) return false;
+    const a = left[key];
+    const b = right[key];
+    if (a !== b && !_scriptNoteCacheEquals(a, b)) return false;
+  }
+  return true;
+}
+
+// 行の内容の控え。行は「文字列の項目＋小さな入れ子（typeRef 等）」なので、入れ子1段までを
+// 平らな配列で持ち、照合を1行あたり十数回の比較で済ませる（1万行で約2ms）。
+function _scriptNoteRowFingerprint(row) {
+  const keys = [];
+  const values = [];
+  for (const key in row) {
+    keys.push(key);
+    const value = row[key];
+    if (value && typeof value === 'object') {
+      const flat = !Array.isArray(value) && Object.values(value).every(item => item === null || typeof item !== 'object');
+      values.push(flat
+        ? { flatKeys: Object.keys(value), flatValues: Object.values(value), deep: null }
+        : { flatKeys: null, flatValues: null, deep: _scriptNoteCacheClone(value) });
+    } else {
+      values.push(value);
+    }
+  }
+  return { keys, values };
+}
+
+function _scriptNoteRowMatchesFingerprint(fingerprint, row) {
+  const keys = fingerprint.keys;
+  const values = fingerprint.values;
+  let index = 0;
+  for (const key in row) {
+    if (keys[index] !== key) return false;
+    const value = row[key];
+    const kept = values[index];
+    if (value !== kept) {
+      if (!value || typeof value !== 'object' || !kept || typeof kept !== 'object') return false;
+      const flatKeys = kept.flatKeys;
+      if (!flatKeys) {
+        if (!_scriptNoteCacheEquals(kept.deep, value)) return false;
+      } else {
+        if (Array.isArray(value)) return false;
+        const flatValues = kept.flatValues;
+        let inner = 0;
+        for (const innerKey in value) {
+          if (flatKeys[inner] !== innerKey || flatValues[inner] !== value[innerKey]) return false;
+          inner += 1;
+        }
+        if (inner !== flatKeys.length) return false;
+      }
+    }
+    index += 1;
+  }
+  return index === keys.length;
+}
+
+function _scriptNoteCacheableValue(value, depth = 0) {
+  if (value === null) return true;
+  const type = typeof value;
+  if (type === 'string' || type === 'boolean') return true;
+  if (type === 'number') return Number.isFinite(value);
+  if (type !== 'object' || depth > 6) return false;
+  if (Array.isArray(value)) return value.every(item => _scriptNoteCacheableValue(item, depth + 1));
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return false;
+  for (const key of Object.keys(value)) {
+    if (!_scriptNoteCacheableValue(value[key], depth + 1)) return false;
+  }
+  return true;
+}
+
+function _scriptNotePrettyRow(compactSource) {
+  return JSON.stringify(compactSource, null, 2).replace(/^/gm, '    ');
+}
+
+// 戻り値: { head: 行以外を直列化したオブジェクト（rows は目印の文字列）, rows: [{ compact, pretty() }] }
+// 再利用できない形（行IDの重複・欠落、旧形式、特殊な値）は null を返し、呼出し側が全体変換へ戻る。
+function scriptNoteSerializedParts(doc) {
+  if (!doc || typeof doc !== 'object') return null;
+  const rows = doc.rows;
+  if (!Array.isArray(rows) || !rows.length) return null;
+  if (!_scriptNoteRoleModel()) return null;
+  if (!(Number(doc.schema_version) >= 3)) return null;
+  // タイプ・キャラの一覧が前回と同じ内容なら同じ印を使い、行ごとの比較を参照の比較だけで済ませる。
+  let tablesKey;
+  try { tablesKey = JSON.stringify([doc.scenarioTypes, doc.characters]); } catch (_) { return null; }
+  let tables = _scriptNoteTablesTokenByDoc.get(doc);
+  if (!tables || tables.key !== tablesKey) {
+    tables = { key: tablesKey };
+    _scriptNoteTablesTokenByDoc.set(doc, tables);
+  }
+  const seen = new Set();
+  const entries = new Array(rows.length);
+  const missed = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index];
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+    const id = row.id;
+    if (typeof id !== 'string' || !id || seen.has(id)) return null;
+    seen.add(id);
+    const cached = _scriptNoteRowJsonCache.get(row);
+    if (cached && cached.tables === tables && _scriptNoteRowMatchesFingerprint(cached.copy, row)) {
+      entries[index] = cached;
+    } else {
+      if (!_scriptNoteCacheableValue(row)) return null;
+      missed.push(index);
+    }
+  }
+  const output = _scriptNoteSerializeWithRows(doc, missed.length ? missed.map(index => rows[index]) : [_SCRIPTNOTE_STUB_ROW]);
+  _scriptNotePerfCount('partsSerialize');
+  _scriptNotePerfCount('rowSerialize', missed.length);
+  if (missed.length) {
+    if (!Array.isArray(output.rows) || output.rows.length !== missed.length) return null;
+    for (let position = 0; position < missed.length; position += 1) {
+      const row = rows[missed[position]];
+      const serialized = output.rows[position];
+      if (!serialized || serialized.id !== row.id) return null;
+      const entry = {
+        tables,
+        copy: _scriptNoteRowFingerprint(row),
+        compact: JSON.stringify(serialized),
+        prettyText: null,
+        source: serialized,
+        pretty() {
+          if (this.prettyText === null) { this.prettyText = _scriptNotePrettyRow(this.source); this.source = null; }
+          return this.prettyText;
+        },
+      };
+      _scriptNoteRowJsonCache.set(row, entry);
+      entries[missed[position]] = entry;
+    }
+  }
+  output.rows = SCRIPTNOTE_ROWS_SENTINEL;
+  return { head: output, rows: entries };
+}
+
+function _scriptNoteSpliceRows(headJson, marker, rowsJson) {
+  const at = headJson.indexOf(marker);
+  if (at < 0 || headJson.indexOf(marker, at + marker.length) >= 0) return null;
+  return [headJson.slice(0, at), headJson.slice(at + marker.length)];
+}
+
+// JSON.stringify(serializeScriptNoteDoc(doc), null, 2) と同じ文字列を返す（保存・下書き用）。
+// 内容が前回と同じなら、前回と同じ文字列をそのまま返す。
+function scriptNoteSerializedJson(doc) {
+  let parts = null;
+  try { parts = scriptNoteSerializedParts(doc); } catch (error) { parts = null; if (!doc || typeof doc !== 'object') throw error; }
+  if (parts) {
+    const headJson = JSON.stringify(parts.head, null, 2);
+    const previous = _scriptNoteLastJsonByDoc.get(doc);
+    if (previous && previous.headJson === headJson && previous.rows.length === parts.rows.length) {
+      let same = true;
+      for (let index = 0; index < parts.rows.length; index += 1) {
+        if (previous.rows[index] !== parts.rows[index]) { same = false; break; }
+      }
+      if (same) { _scriptNotePerfCount('jsonReused'); return previous.json; }
+    }
+    const pieces = _scriptNoteSpliceRows(headJson, '\n  "rows": ' + JSON.stringify(SCRIPTNOTE_ROWS_SENTINEL));
+    if (pieces) {
+      const body = new Array(parts.rows.length);
+      for (let index = 0; index < parts.rows.length; index += 1) body[index] = parts.rows[index].pretty();
+      const json = pieces[0] + '\n  "rows": [\n' + body.join(',\n') + '\n  ]' + pieces[1];
+      _scriptNoteLastJsonByDoc.set(doc, { headJson, rows: parts.rows, json });
+      _scriptNotePerfCount('jsonBuilt');
+      return json;
+    }
+  }
+  return JSON.stringify(serializeScriptNoteDoc(doc), null, 2);
 }
 
 function createScriptNoteRowIdSet(doc) {
@@ -77533,7 +77823,18 @@ function _sn2StopSep() {
       else runScan();
     }, 0);
   };
-  new MutationObserver(scheduleScan).observe(document.documentElement, { childList: true, subtree: true });
+  // ボードの描画先が増えた時だけ文書全体を探す。ノートの1文字ごとの変化でも文書全体を探すと、
+  // 長いノートほど入力が重くなる（10,000段落で1文字あたり約2ms）。有効・無効の切替は下の定期確認が拾う。
+  const CANVAS_ROOTS = '.gb-canvas-root, #board-canvas-root, [data-bd-role="canvas"]';
+  const addsCanvasRoot = records => records.some(record => {
+    for (const node of record.addedNodes) {
+      if (node.nodeType !== 1) continue;
+      if (node.matches(CANVAS_ROOTS) || (node.firstElementChild && node.querySelector(CANVAS_ROOTS))) return true;
+    }
+    return false;
+  });
+  new MutationObserver(records => { if (addsCanvasRoot(records)) scheduleScan(); })
+    .observe(document.documentElement, { childList: true, subtree: true });
   setInterval(scheduleScan, 350);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', scan, { once: true });
   else scan();
@@ -77763,7 +78064,15 @@ function _ensureDbViewTypeSpecific(view, cfg) {
       : (cfg.formConfig != null ? _cloneDbViewValue(cfg.formConfig, null) : null);
   }
 }
-function _normalizeSavedDbViewForV2(view, cfg, index) {
+// options.ownValues: view が呼び出し側だけの持ち物（保存文字列から読んだ直後・複製した直後）の時に true。
+// ビュー自身の値を自分へ複製し直す処理を省く（手動の並び順は全トピックぶんの名前を持つため、読むたびの複製が
+// 数万トピックで1回数msになり、1操作の中で何百回も走っていた。M-041）。型の補正と、シート共通の値から
+// 引き継ぐ時の複製は従来どおり行う。
+function _normalizeSavedDbViewForV2(view, cfg, index, options) {
+  const own = !!(options && options.ownValues === true);
+  const ownArray = value => (own ? (Array.isArray(value) ? value : []) : _cloneDbViewArray(value));
+  const ownObject = value => (own ? (_isDbViewPlainObject(value) ? value : {}) : _cloneDbViewObject(value));
+  const ownValue = value => (own ? value : _cloneDbViewValue(value, null));
   const v = _isDbViewPlainObject(view) ? view : {};
   if (!String(v.id || '').trim()) v.id = _newDbSavedViewId();
   v.viewMode = _normalizeDbViewModeValue(v.viewMode || cfg.currentViewMode || 'pivot');
@@ -77773,32 +78082,32 @@ function _normalizeSavedDbViewForV2(view, cfg, index) {
       : (index === 0 ? 'テーブル' : 'テーブル ' + (index + 1));
   }
   if (v.hiddenCols == null) v.hiddenCols = _cloneDbViewArray(cfg.hiddenCols);
-  else v.hiddenCols = _cloneDbViewArray(v.hiddenCols);
+  else v.hiddenCols = ownArray(v.hiddenCols);
   if (v.pinnedCols == null) v.pinnedCols = _cloneDbViewArray(cfg.pinnedCols);
-  else v.pinnedCols = _cloneDbViewArray(v.pinnedCols);
+  else v.pinnedCols = ownArray(v.pinnedCols);
   if (v.colOrder == null) v.colOrder = cfg.colOrder == null ? null : _cloneDbViewValue(cfg.colOrder, null);
-  else v.colOrder = _cloneDbViewValue(v.colOrder, null);
+  else v.colOrder = ownValue(v.colOrder);
   if (v.advancedFilters == null) v.advancedFilters = _cloneDbViewArray(cfg.advancedFilters);
-  else v.advancedFilters = _cloneDbViewArray(v.advancedFilters);
+  else v.advancedFilters = ownArray(v.advancedFilters);
   if (v.columnValueFilters == null) v.columnValueFilters = _cloneDbViewObject(cfg.columnValueFilters);
-  else v.columnValueFilters = _cloneDbViewObject(v.columnValueFilters);
+  else v.columnValueFilters = ownObject(v.columnValueFilters);
   if (v.conditionalFormat == null) v.conditionalFormat = !!cfg.conditionalFormat;
   else v.conditionalFormat = !!v.conditionalFormat;
   if (v.conditionalColors == null) v.conditionalColors = _cloneDbViewObject(cfg.conditionalColors);
-  else v.conditionalColors = _cloneDbViewObject(v.conditionalColors);
+  else v.conditionalColors = ownObject(v.conditionalColors);
   if (v.filter == null) v.filter = 'disabled';
   if (v.sortConfig == null) v.sortConfig = cfg.sortConfig == null ? null : _cloneDbViewValue(cfg.sortConfig, null);
-  else v.sortConfig = _cloneDbViewValue(v.sortConfig, null);
+  else v.sortConfig = ownValue(v.sortConfig);
   if (v.manualOrder == null) v.manualOrder = cfg.manualOrder == null ? null : _cloneDbViewValue(cfg.manualOrder, null);
-  else v.manualOrder = _cloneDbViewValue(v.manualOrder, null);
+  else v.manualOrder = ownValue(v.manualOrder);
   if (v.showFooter == null) v.showFooter = !!cfg.showFooter;
   else v.showFooter = !!v.showFooter;
   if (v.entityColumnPinned == null) v.entityColumnPinned = cfg.entityColumnPinned !== false;
   else v.entityColumnPinned = v.entityColumnPinned !== false;
   if (v.countTypes == null) v.countTypes = _cloneDbViewObject(cfg.countTypes);
-  else v.countTypes = _cloneDbViewObject(v.countTypes);
+  else v.countTypes = ownObject(v.countTypes);
   if (v.colWidths == null) v.colWidths = _cloneDbViewObject(cfg.colWidths);
-  else v.colWidths = _cloneDbViewObject(v.colWidths);
+  else v.colWidths = ownObject(v.colWidths);
   if (v.thumbnailSize == null) v.thumbnailSize = cfg.thumbnailSize || 'small';
   _ensureDbViewTypeSpecific(v, cfg);
   return v;
@@ -77893,7 +78202,8 @@ function _hasMeaningfulDbViewConfigState(cfg) {
   if (Number.isInteger(cfg.currentViewIdx) && cfg.currentViewIdx > 0) return true;
   return views.some((view, index) => _hasMeaningfulDbSavedViewState(view, index));
 }
-function _migrateLegacyViewConfig(dbPath, cfg) {
+function _migrateLegacyViewConfig(dbPath, cfg, options) {
+  const viewOptions = options && options.ownValues === true ? { ownValues: true } : undefined;
   const config = _isDbViewPlainObject(cfg) ? cfg : {};
   if (!dbPath) return { cfg: config, changed: false };
   if (config._viewMigrationV2Done === true) {
@@ -77902,7 +78212,7 @@ function _migrateLegacyViewConfig(dbPath, cfg) {
     const usedIds = new Set();
     config.savedViews = config.savedViews.map((view, index) => {
       const originalId = String(view?.id || '').trim();
-      const normalized = _normalizeSavedDbViewForV2(view, config, index);
+      const normalized = _normalizeSavedDbViewForV2(view, config, index, viewOptions);
       if (!originalId || originalId !== normalized.id) repaired = true;
       if (!normalized.id || usedIds.has(normalized.id)) {
         normalized.id = _newDbSavedViewId();
@@ -77923,7 +78233,7 @@ function _migrateLegacyViewConfig(dbPath, cfg) {
 
   const legacyView = _makeLegacyDbSavedView(config);
   const existingViews = Array.isArray(config.savedViews) ? config.savedViews : [];
-  config.savedViews = existingViews.map((view, index) => _normalizeSavedDbViewForV2(view, config, index));
+  config.savedViews = existingViews.map((view, index) => _normalizeSavedDbViewForV2(view, config, index, viewOptions));
   if (config.savedViews.length === 0) {
     config.savedViews.push(legacyView);
     config.currentViewIdx = 0;
@@ -78189,19 +78499,60 @@ function getDbViewConfig(dbPath) {
   if (_dbViewConfigReadMemo) _dbViewConfigReadMemo.set(memoKey, cfg);
   return cfg;
 }
+// 保存文字列を解釈した結果の控え。同じ文字列をもう一度読む時は、解釈し直さずに控えの複製を返す
+// （手動の並び順が全トピックぶんの名前を持つシートで、設定を読むたびに数百KBの文字列を解釈していた。M-041）。
+// 控えそのものは外へ渡さない（呼び出し側は受け取った設定を書き換えてから保存するため、毎回別の複製を渡す）。
+// 保存文字列が1文字でも変われば控えは使われない。
+const _dbViewConfigParsedCache = new Map();
+const _DB_VIEW_CONFIG_PARSED_CACHE_MIN_CHARS = 4096;
+function _copyDbViewConfigJsonValue(value) {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    const out = new Array(value.length);
+    for (let i = 0; i < value.length; i += 1) {
+      const item = value[i];
+      out[i] = (item !== null && typeof item === 'object') ? _copyDbViewConfigJsonValue(item) : item;
+    }
+    return out;
+  }
+  const out = {};
+  const keys = Object.keys(value);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    const item = value[key];
+    const copied = (item !== null && typeof item === 'object') ? _copyDbViewConfigJsonValue(item) : item;
+    if (key === '__proto__') Object.defineProperty(out, key, { value: copied, writable: true, enumerable: true, configurable: true });
+    else out[key] = copied;
+  }
+  return out;
+}
+function _parseDbViewConfigStorageText(storageKey, text) {
+  if (typeof text !== 'string' || text.length < _DB_VIEW_CONFIG_PARSED_CACHE_MIN_CHARS
+      || (typeof window !== 'undefined' && window.__meldexDisableViewConfigParsedCache === true)) {
+    return JSON.parse(text) || {};
+  }
+  const cached = _dbViewConfigParsedCache.get(storageKey);
+  if (cached && cached.text === text) return _copyDbViewConfigJsonValue(cached.parsed);
+  const parsed = JSON.parse(text) || {};
+  _dbViewConfigParsedCache.delete(storageKey);
+  _dbViewConfigParsedCache.set(storageKey, { text, parsed: _copyDbViewConfigJsonValue(parsed) });
+  while (_dbViewConfigParsedCache.size > 6) _dbViewConfigParsedCache.delete(_dbViewConfigParsedCache.keys().next().value);
+  return parsed;
+}
 function _readDbViewConfigFromStorage(dbPath) {
   const fileId = MeldexSheetViewConfigEnvironment.fileId(dbPath);
   let cfg = {};
   if (fileId) {
-    try { const v = localStorage.getItem('dbViewConfig:' + fileId); if (v) cfg = JSON.parse(v) || {}; } catch { cfg = {}; }
+    try { const v = localStorage.getItem('dbViewConfig:' + fileId); if (v) cfg = _parseDbViewConfigStorageText('dbViewConfig:' + fileId, v); } catch { cfg = {}; }
   }
   if (!fileId || Object.keys(cfg).length === 0) {
     try {
       const v = localStorage.getItem('dbViewConfig:' + (dbPath || ''));
-      if (v) cfg = JSON.parse(v) || {};
+      if (v) cfg = _parseDbViewConfigStorageText('dbViewConfig:' + (dbPath || ''), v);
     } catch {}
   }
-  const migrated = _migrateLegacyViewConfig(dbPath, cfg);
+  // 読んだ直後の設定は呼び出し側だけの持ち物なので、ビュー自身の値の複製し直しを省く。
+  const migrated = _migrateLegacyViewConfig(dbPath, cfg, { ownValues: true });
   const productionRepaired = typeof repairProductionManagementDbViewConfig === 'function'
     && repairProductionManagementDbViewConfig(dbPath, migrated.cfg);
   if (migrated.changed || productionRepaired) _persistMigratedDbViewConfig(dbPath, migrated.cfg);
@@ -80309,7 +80660,8 @@ class ScriptNoteComponent extends ToolComponent {
           ? historyReserve('タイトル変更', editor._historyScope(), '', { preserveRedoOnCancel: true }) : null;
         editor.doc.title = titleInput.value;
         editor._markDirty({ skipUndo: !!titleHistory });
-        if (titleHistory) editor._lastPushedSnap = editor._takeSnapshot();
+        if (titleHistory) editor._lastPushedSnap = typeof editor._takeHistorySnapshot === 'function'
+          ? editor._takeHistorySnapshot() : editor._takeSnapshot();
         // タイトル変更をファイル名にも反映
         if (newTitle && oldPath) {
           // ツリーの行は絶対パスを持つことがあるため、同じファイルを指す行のパスも名前の変更の対象にする（S8）
@@ -81096,7 +81448,9 @@ class ScriptNoteComponent extends ToolComponent {
       // 詳細欄の初期描画が補う既定の表示設定も、読込直後の基準へ含める。
       // 含めないと未編集でも「編集」が履歴へ割り込み、ファイル複製の取り消しが
       // 元のシナリオまで保存し直してしまう。
-      this._editor._lastPushedSnap = this._editor._takeSnapshot();
+      // 行ごとに分けた控えで置く（全文の文字列で置くと、最初の操作までの取り消しだけ全文の作り直しになる）。
+      this._editor._lastPushedSnap = typeof this._editor._takeHistorySnapshot === 'function'
+        ? this._editor._takeHistorySnapshot() : this._editor._takeSnapshot();
       // アノテートフローティング UI を再評価（targetPath を新ファイルに合わせ、ボタン表示を更新）
       // showView 経由ではコンポーネントタイプは早期 return するため、ここで明示的に呼ぶ
       if (typeof GBPaneBridge !== 'undefined' && typeof GBPaneBridge.mountFloatingAnnotationUi === 'function') {
@@ -81704,6 +82058,87 @@ function _currentPaneState() {
   return _globalPaneState();
 }
 
+// ステータスバーの「どのファイルか」「件数」を、利用者が操作しているパネルのものへ切り替える共通の入口。
+// 以前は各アプリが画面に1つしかない区画へ直接書き込んでおり、サブパネルを操作していても
+// メインパネルの内容（または最後に書いた側の内容）が出たままだった（2026-12-18）。
+// 各アプリは set() で「自分のパネルの値」を預けるだけにし、表示は操作中のパネルの値から決める。
+// 値は読み込み済みのものを出すだけで、切り替えのたびに読み直しや再取得は起こさない。
+window.GBStatusBar = window.GBStatusBar || (function () {
+  // 預け先はパネルの番号。パネルの枠の要素は、サブパネルを開いた時などに作り直されるため、
+  // 要素そのものへ預けると、読み直しをしない画面（シート）の件数が失われる（2026-12-19）。
+  const store = new Map();
+  const elementStore = new WeakMap();
+  function slot(key) {
+    if (key?.id === 'gb-subpanel-root') return 'sub';
+    const paneId = key?.dataset?.paneId;
+    return paneId ? 'pane:' + paneId : null;
+  }
+  function load(key) { const id = slot(key); return id ? store.get(id) : elementStore.get(key); }
+  function keep(key, entry) { const id = slot(key); if (id) store.set(id, entry); else elementStore.set(key, entry); }
+  const SHEET_KINDS = ['database', 'db', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'tasks', 'shifts'];
+  const APP_LABEL = { page: 'ノート', scriptnote: 'シナリオ', board: 'ボード', csv: 'CSV', folder: 'フォルダ', calendar: 'スケジュール',
+    media: 'ビューワー', 'form-app': 'フォーム', map: 'マップ', entity: 'トピック', chat: 'チャット' };
+  SHEET_KINDS.forEach(kind => { APP_LABEL[kind] = 'シート'; });
+  function keyOf(el) {
+    return el?.closest?.('#gb-subpanel-root') || el?.closest?.('.gb-pane') || null;
+  }
+  function active() {
+    const host = window.GBEditorHost?.get?.();
+    if (host && host.surface !== 'main' && host.root) {
+      return { key: host.root.closest('#gb-subpanel-root') || host.root, kind: host.kind || '', label: host.label || '' };
+    }
+    try {
+      const paneId = typeof GBLayout !== 'undefined' ? GBLayout.activePane : '';
+      const tab = paneId && typeof GBTabs !== 'undefined' ? GBTabs.getActiveTab(paneId) : null;
+      if (tab?.type === 'subpanel') {
+        const target = window.GBSubPanel?.getCurrentTarget?.();
+        return { key: document.getElementById('gb-subpanel-root'), kind: target?.type || '', label: target?.label || '' };
+      }
+      return { key: GBLayout.paneMap?.[paneId]?.el || null, kind: tab?.type || '', label: tab?.label || '' };
+    } catch (_) { return { key: null, kind: '', label: '' }; }
+  }
+  // 預かった値が「いま開いているファイル」のものかを見分ける印。タブを切り替えた後に前のファイルの件数を出さない。
+  function stampFor(key) {
+    try {
+      if (key?.id === 'gb-subpanel-root') return 'sub:' + (window.GBSubPanel?.getCurrentTarget?.()?.path || '');
+      const paneId = key?.dataset?.paneId;
+      const tab = paneId && typeof GBTabs !== 'undefined' ? GBTabs.getActiveTab(paneId) : null;
+      return 'tab:' + (tab?.id || '');
+    } catch (_) { return ''; }
+  }
+  function write(id, text) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (el.textContent !== text) el.textContent = text;
+    const display = text ? '' : 'none';
+    if (el.style.display !== display) el.style.display = display;
+    const sep = el.previousElementSibling;
+    if (sep?.classList?.contains('sb-sep') && sep.style.display !== display) sep.style.display = display;
+  }
+  function refresh() {
+    const a = active();
+    const entry = a.key ? load(a.key) : null;
+    const valid = entry && entry.stamp === stampFor(a.key) ? entry : null;
+    const app = APP_LABEL[a.kind] || '';
+    const derived = a.label ? (app ? app + ': ' : '') + a.label : '';
+    write('sb-category', valid?.category != null ? valid.category : derived);
+    write('sb-count', valid?.count != null ? valid.count : '');
+  }
+  // el: 値の持ち主の画面の中の要素（無ければ、いま操作中のパネルの値として預かる）。
+  function set(el, part, text) {
+    const key = keyOf(el) || active().key;
+    // パネルの枠が無い画面（単独の画面など）では、そのまま書く。
+    if (!key) { write(part === 'category' ? 'sb-category' : 'sb-count', String(text == null ? '' : text)); return; }
+    const stamp = stampFor(key);
+    let entry = load(key);
+    if (!entry || entry.stamp !== stamp) entry = { stamp };
+    entry[part] = String(text == null ? '' : text);
+    keep(key, entry);
+    refresh();
+  }
+  return { set, refresh };
+})();
+
 if (typeof window !== 'undefined') {
   window.GBPaneState = GBPaneState;
   window.GBSelectionFloatMenu = GBSelectionFloatMenu;
@@ -82010,6 +82445,7 @@ if (typeof window !== 'undefined') {
     for (const id of ['rp-detail', 'rp-history', 'rp-tags', 'rp-information']) {
       window.GBOptionTargetContext?.renderHeader(document.getElementById(id), null, { caption: host.surface === 'subpanel' ? '対象 サブ' : '対象 メイン' });
     }
+    window.refreshShortcutStatusbar?.();
   }
   // fromUserEvent: 押す・フォーカスの移動から呼ばれた時。面の切り替え（host.activate）は、対象が変わった時だけ、
   // 押している途中ならクリックの後の sync で行う（同じ面の中でセルを移るたびにオプションを描き直さない）。
@@ -82099,7 +82535,11 @@ if (typeof window !== 'undefined') {
       }
     }
     // Normal panes already own their runtime. Release only the nested owner.
-    if (current) { current = null; generation++; clearTimeout(syncTimer); }
+    if (current) {
+      current = null; generation++; clearTimeout(syncTimer);
+      // サブパネルからメインへ戻った: ステータスバーの一覧もメインのアプリへ戻す。
+      setTimeout(() => window.refreshShortcutStatusbar?.(), 0);
+    }
     if (entity) {
       window.GBOptionTargetContext?.set({ path: entity.dataset.path, kind: 'entity' }, 'topic-parent');
     }
@@ -109400,6 +109840,7 @@ async function resetLayoutToDefault() {
 
   function _rootSectionLabel(kind) {
     if (kind === 'recent') return '最近使用したファイル';
+    if (kind === 'favorite') return 'お気に入り';
     if (kind === 'home') return 'ホームフォルダ';
     if (kind === 'workspace') return 'ワークスペース';
     return 'ソースフォルダ';
@@ -109555,28 +109996,64 @@ async function resetLayoutToDefault() {
         && (!state.fileFilter || state.fileFilter(item));
   }
 
+  // 「最近使用したファイル」「お気に入り」の1件を、このツリーで選べる項目へ直す（選べないものは null）。
+  function _shortcutPickerItem(entry, roots, picker, flag) {
+    const vault = typeof state !== 'undefined' ? _normalizePath(state.vaultPath) : '';
+    const sheetViews = ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'graph', 'chart', 'form'];
+    let path = _normalizePath(entry?.path);
+    if (!path || path.split('/').includes('..') || /^(https?:|file:)/i.test(path)) return null;
+    let root = _pickerMatchingRoot(roots, path);
+    if (!root && vault && !/^(?:[a-z]:\/|\/)/i.test(path)) {
+      path = vault + '/' + path;
+      root = _pickerMatchingRoot(roots, path);
+    }
+    const aliases = { media: entry.mediaType || 'image', scenario: 'scriptnote', db: 'database' };
+    const type = sheetViews.includes(entry.type) ? 'database' : (aliases[entry.type] || entry.type);
+    if (!root || !type || ['compare', 'entity', 'welcome'].includes(type)) return null;
+    const name = entry.label || entry.name || _leafName(path);
+    // お気に入りのフォルダは、中をたどれるようにフォルダとして出す（最近使用したファイルには出さない）。
+    if (type === 'folder') return flag === 'favorite' ? { root, item: { path, name, favorite: true } } : null;
+    const item = { path, type, name, [flag]: true };
+    return _canPickItem(item, picker) ? { root, item } : null;
+  }
+
   function _recentPickerItems(roots, picker) {
     if (!picker.selectFiles) return [];
     let recent;
     try { recent = JSON.parse(localStorage.getItem('meldex-recent') || '[]'); }
     catch (_) { return []; }
     if (!Array.isArray(recent)) return [];
-    const vault = typeof state !== 'undefined' ? _normalizePath(state.vaultPath) : '';
-    const sheetViews = ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'graph', 'chart', 'form'];
-    return recent.slice(0, 5).flatMap(entry => {
-      let path = _normalizePath(entry?.path);
-      if (!path || path.split('/').includes('..') || /^(https?:|file:)/i.test(path)) return [];
-      let root = _pickerMatchingRoot(roots, path);
-      if (!root && vault && !/^(?:[a-z]:\/|\/)/i.test(path)) {
-        path = vault + '/' + path;
-        root = _pickerMatchingRoot(roots, path);
-      }
-      const aliases = { media: entry.mediaType || 'image', scenario: 'scriptnote', db: 'database' };
-      const type = sheetViews.includes(entry.type) ? 'database' : (aliases[entry.type] || entry.type);
-      const item = { path, type, name: entry.label || entry.name || _leafName(path), recent: true };
-      if (!root || !type || ['folder', 'compare', 'entity', 'welcome'].includes(type) || !_canPickItem(item, picker)) return [];
-      return [{ root, item }];
+    // 選べる種類へ絞ってから先頭5件を出す（先に5件へ切ると、最近開いた別の種類のファイルに押し出されて何も出ない）。
+    const seen = new Set();
+    const items = [];
+    for (const entry of recent) {
+      const found = _shortcutPickerItem(entry, roots, picker, 'recent');
+      if (!found || seen.has(found.item.path)) continue;
+      seen.add(found.item.path);
+      items.push(found);
+      if (items.length >= 5) break;
+    }
+    return items;
+  }
+
+  function _favoritePickerItems(roots, picker) {
+    let favorites;
+    try { favorites = JSON.parse(localStorage.getItem('meldex-favorites') || '[]'); }
+    catch (_) { return []; }
+    if (!Array.isArray(favorites)) return [];
+    const seen = new Set();
+    const items = [];
+    const walk = list => list.forEach(entry => {
+      if (!entry || typeof entry !== 'object') return;
+      // お気に入りの中の仕分け用のまとまりは、中身だけを並べる。
+      if (entry.type === 'fav-folder') { if (Array.isArray(entry.children)) walk(entry.children); return; }
+      const found = _shortcutPickerItem(entry, roots, picker, 'favorite');
+      if (!found || seen.has(found.item.path)) return;
+      seen.add(found.item.path);
+      items.push(found);
     });
+    walk(favorites);
+    return items;
   }
 
   function _clearSelection(tree) {
@@ -109638,7 +110115,7 @@ async function resetLayoutToDefault() {
     row.dataset.gbPickerPath = String(path || '').toLocaleLowerCase('ja');
     row.dataset.path = path;
     // 自動操作・検査用の安定ID。同じ画面に行が複数あるので行ごとにパスを入れる（M-014 S31）
-    row.dataset.e2eId = `gb-folder-picker-${folder.recent ? 'recent-' : ''}row:${path}`;
+    row.dataset.e2eId = `gb-folder-picker-${folder.recent ? 'recent-' : folder.favorite ? 'favorite-' : ''}row:${path}`;
     row.setAttribute('role', 'treeitem');
     row.setAttribute('aria-level', String(depth + 1));
     row.setAttribute('aria-selected', 'false');
@@ -109691,7 +110168,7 @@ async function resetLayoutToDefault() {
     };
     const activate = () => { state.onActivate?.(state.selected); };
 
-    if (!folder.recent && state.nodeByPath) state.nodeByPath.set(path, { row, selectRow, isFile, expand: null });
+    if (!folder.recent && !folder.favorite && state.nodeByPath) state.nodeByPath.set(path, { row, selectRow, isFile, expand: null });
 
     if (isFile && state.selectSheetTopics && folder.type === 'database') {
       return _attachSheetTopics(node, row, toggle, root, { path, name }, depth, state, selectRow, activate);
@@ -110319,6 +110796,9 @@ async function resetLayoutToDefault() {
       if (options.includeSources !== false) sectionKinds.push('source');
       if (options.includeHome !== false) sectionKinds.push('home');
       const entries = _recentPickerItems(roots, state).map(({ root, item }) => ({ kind: 'recent', root, item }));
+      if (options.includeFavorites !== false) {
+        _favoritePickerItems(roots, state).forEach(({ root, item }) => entries.push({ kind: 'favorite', root, item }));
+      }
       sectionKinds.forEach(kind => {
         const inKind = roots.filter(root => _rootKind(root) === kind);
         if (!inKind.length) entries.push({ kind, root: null });
@@ -121904,6 +122384,349 @@ function flushPendingEditorAutosave() {
   return pending.length ? Promise.allSettled(pending) : Promise.resolve([]);
 }
 
+// ============================================================
+// ノート編集面の変更追跡（2026-12-18 入力の軽量化）
+//
+// 以前は、1文字ごとに本文全体を文字列へ書き出し（元に戻す用に3回）、下書き・自動保存・保存後の
+// 照合のたびに本文全体を複製してMarkdownへ変換していた。文書が長いほど1文字の処理が重くなる。
+//
+// ここでは編集面（ノート本文の要素）ごとに1つだけ変更を見張り、本文直下の段落ごとに
+// 「HTMLの文字列」と「Markdownの断片」を覚える。変わった段落だけを作り直し、残りは再利用する。
+// 見張る対象は編集面の要素だけで、画面全体は見張らない（編集面が捨てられれば一緒に消える）。
+//
+// - html(pc): pc.innerHTML と同じ文字列を返す（段落ごとの文字列の連結）。
+// - markdownBody(pc): 本文のMarkdown（設定欄を除く）を返す。全体変換と同じ結果になる。
+// - applyHtml(pc, html): 指定のHTMLと違う段落だけを差し替える（元に戻す・やり直し用）。
+// - 見出しの直後の行に印（data-note-after-heading）を付ける。見出し直後の空行を隠すCSSが、
+//   段落の追加・削除のたびに本文全体の見た目を計算し直さずに済むようにするため。
+// ============================================================
+const MeldexNoteDomTracker = (() => {
+  const states = new WeakMap();
+  const headingWatchers = new WeakMap();
+  const stats = { blockConversions: 0, wholeConversions: 0, htmlJoins: 0, partialApplies: 0, mismatches: 0 };
+  const AFTER_HEADING = 'data-note-after-heading';
+  const HEADINGS = 'h1,h2,h3,h4,h5,h6';
+  const MARKDOWN_NEUTRAL_ATTRIBUTES = new Set([AFTER_HEADING, 'data-theme-palette-target', 'data-theme-palette-index']);
+  const isHeading = node => node?.nodeType === 1 && /^H[1-6]$/.test(node.tagName);
+  // 見出しごとの表示用の囲み。保存内容では中身だけが意味を持つので、中の段落を1つずつ扱う。
+  const isContainer = node => node?.nodeType === 1 && node.tagName === 'SECTION' && node.classList.contains('heading-section');
+  const escapeText = text => text.replace(/[&<>\u00A0]/g, ch => (ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : '&nbsp;'));
+
+  function refreshAfterHeading(node) {
+    if (!node || node.nodeType !== 1 || node.tagName !== 'DIV') return;
+    const want = isHeading(node.previousElementSibling);
+    if (want !== node.hasAttribute(AFTER_HEADING)) {
+      if (want) node.setAttribute(AFTER_HEADING, '1'); else node.removeAttribute(AFTER_HEADING);
+    }
+  }
+  function nextElement(node) {
+    while (node && node.nodeType !== 1) node = node.nextSibling;
+    return node;
+  }
+  function markAfterHeadingsWithin(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    root.querySelectorAll('[' + AFTER_HEADING + ']').forEach(refreshAfterHeading);
+    root.querySelectorAll(HEADINGS).forEach(heading => refreshAfterHeading(heading.nextElementSibling));
+  }
+  function maintainAfterHeading(records) {
+    for (const record of records) {
+      if (record.type !== 'childList') continue;
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        refreshAfterHeading(node);
+        if (isHeading(node)) refreshAfterHeading(node.nextElementSibling);
+        else if (node.firstElementChild) markAfterHeadingsWithin(node);
+      }
+      refreshAfterHeading(nextElement(record.nextSibling));
+    }
+  }
+  // 自由記述欄など、段落ごとの再利用は要らないが同じCSSを使う面用。子の追加・削除だけを見る。
+  function watchHeadingBlanks(root) {
+    if (!root || root.nodeType !== 1 || typeof MutationObserver !== 'function') return;
+    if (states.has(root) || headingWatchers.has(root)) return;
+    const observer = new MutationObserver(maintainAfterHeading);
+    observer.observe(root, { subtree: true, childList: true });
+    headingWatchers.set(root, observer);
+    markAfterHeadingsWithin(root);
+  }
+
+  function attach(pc) {
+    if (!pc || pc.nodeType !== 1 || typeof MutationObserver !== 'function' || typeof pc.querySelectorAll !== 'function') return null;
+    let s = states.get(pc);
+    if (s) return s;
+    const plain = headingWatchers.get(pc);
+    if (plain) { plain.disconnect(); headingWatchers.delete(pc); }
+    s = { pc, version: 1, cache: new WeakMap(), observer: null,
+      snap: null, snapVersion: 0, md: '', mdVersion: 0 };
+    s.observer = new MutationObserver(records => consume(s, records));
+    s.observer.observe(pc, { subtree: true, childList: true, characterData: true, attributes: true });
+    states.set(pc, s);
+    markAfterHeadingsWithin(pc);
+    flush(s);
+    return s;
+  }
+  function consume(s, records) {
+    let changed = false;
+    const cache = s.cache, pc = s.pc;
+    for (const record of records) {
+      const target = record.target;
+      // 編集面そのものの属性（保存済みの版、パス、縦書き等）は本文の文字列に含まれない。
+      if (record.type === 'attributes' && target === pc) continue;
+      changed = true;
+      if (record.type === 'childList') {
+        for (const node of record.addedNodes) cache.delete(node);
+        for (const node of record.removedNodes) cache.delete(node);
+      }
+      // 見た目だけの印（配色の番号、見出し直後の印）は保存内容に出ない。HTMLの控えだけ捨て、
+      // Markdownの断片は残す（開いた直後に配色の印が全見出しへ付いても、全見出しを変換し直さない）。
+      if (record.type === 'attributes' && MARKDOWN_NEUTRAL_ATTRIBUTES.has(record.attributeName)) {
+        for (let node = target; node && node !== pc; node = node.parentNode) {
+          const entry = cache.get(node);
+          if (entry) { entry.html = null; entry.open = null; }
+        }
+        continue;
+      }
+      for (let node = target; node && node !== pc; node = node.parentNode) cache.delete(node);
+    }
+    if (changed) s.version += 1;
+    maintainAfterHeading(records);
+  }
+  function flush(s) {
+    // 印の付け外しも変更として届くので、落ち着くまで読む（2周目は何も起きない）。
+    for (let guard = 0; guard < 4; guard += 1) {
+      const records = s.observer.takeRecords();
+      if (!records.length) break;
+      consume(s, records);
+    }
+  }
+  function entryOf(s, node) {
+    let entry = s.cache.get(node);
+    if (!entry) { entry = {}; s.cache.set(node, entry); }
+    return entry;
+  }
+  function openTag(s, section) {
+    const entry = entryOf(s, section);
+    if (entry.open == null) {
+      const shell = section.cloneNode(false).outerHTML;
+      entry.open = shell.endsWith('</section>') ? shell.slice(0, -'</section>'.length) : null;
+    }
+    return entry.open;
+  }
+  // 直下の1ノード分のHTML。innerHTML の該当部分と同じ文字列。扱えないノードは null。
+  function nodeHtml(s, node) {
+    if (node.nodeType === 1) {
+      const entry = entryOf(s, node);
+      if (entry.html != null) return entry.html;
+      if (isContainer(node)) {
+        const open = openTag(s, node);
+        const inner = open == null ? null : childrenHtml(s, node);
+        if (inner == null) return (entry.html = node.outerHTML);
+        return (entry.html = open + inner + '</section>');
+      }
+      return (entry.html = node.outerHTML);
+    }
+    if (node.nodeType === 3) return escapeText(node.data);
+    if (node.nodeType === 8) return '<!--' + node.data + '-->';
+    return null;
+  }
+  function childrenHtml(s, parent) {
+    const parts = [];
+    for (let node = parent.firstChild; node; node = node.nextSibling) {
+      const part = nodeHtml(s, node);
+      if (part == null) return null;
+      parts.push(part);
+    }
+    return parts.join('');
+  }
+  function verifying() { return typeof window !== 'undefined' && window.__meldexNoteTrackerVerify === true; }
+  // 現在の内容の控え。直下のノードごとの文字列を並べただけで、全体の連結は html() を読んだ時に初めて行う
+  // （1文字ごとに全体の文字列を作らない）。同じ内容の間は同じ控えを返す。
+  function snapshot(pc) {
+    const s = states.get(pc);
+    if (!s) return null;
+    flush(s);
+    if (s.snapVersion === s.version && s.snap) return s.snap;
+    const parts = [];
+    let elementsOnly = true, usable = true;
+    for (let node = pc.firstChild; node; node = node.nextSibling) {
+      const part = nodeHtml(s, node);
+      if (part == null) { usable = false; break; }
+      if (node.nodeType !== 1) elementsOnly = false;
+      parts.push(part);
+    }
+    let joined = usable ? null : pc.innerHTML;
+    const snap = {
+      parts: usable ? parts : null,
+      elementsOnly: usable && elementsOnly,
+      html() {
+        if (joined == null) { joined = parts.join(''); stats.htmlJoins += 1; }
+        return joined;
+      },
+    };
+    if (verifying() && snap.html() !== pc.innerHTML) { stats.mismatches += 1; joined = pc.innerHTML; snap.parts = null; snap.elementsOnly = false; }
+    s.snap = snap;
+    s.snapVersion = s.version;
+    return snap;
+  }
+  // 2つの控えが同じ内容か。true/false が確かな時だけ返し、文字列を比べないと分からない時は null。
+  function sameSnapshot(a, b) {
+    if (!a || !b) return null;
+    if (a === b) return true;
+    if (!a.parts || !b.parts) return null;
+    let equal = a.parts.length === b.parts.length;
+    for (let index = 0; equal && index < a.parts.length; index += 1) equal = a.parts[index] === b.parts[index];
+    if (equal) return true;
+    // 直下が要素だけなら、並びが違えば連結した文字列も必ず違う。
+    return a.elementsOnly && b.elementsOnly ? false : null;
+  }
+  function html(pc) {
+    const snap = snapshot(pc);
+    return snap ? snap.html() : pc.innerHTML;
+  }
+
+  // 段落1つ分のMarkdown断片（全体変換の後処理をかける前の形）。
+  function blockMarkdown(s, node, flags) {
+    if (node.nodeType === 3) {
+      // 改行コードとNULはHTMLの読み直しで形が変わる。まれなので全体変換へ任せる。
+      return /[\r\u0000]/.test(node.data) ? null : node.data;
+    }
+    if (node.nodeType === 8) return '';
+    if (node.nodeType !== 1) return null;
+    if (isContainer(node)) {
+      let out = '';
+      for (let child = node.firstChild; child; child = child.nextSibling) {
+        const part = blockMarkdown(s, child, flags);
+        if (part == null) return null;
+        out += part;
+      }
+      return out;
+    }
+    const entry = entryOf(s, node);
+    if (entry.md != null) return entry.md;
+    let source = entry.html != null ? entry.html : (entry.html = node.outerHTML);
+    let cacheable = true;
+    if (source.includes('meldex-note-embed')) {
+      // 埋め込みブロックの保存内容は画面の外に持つ状態から作るので、毎回作り直す。
+      const wrapper = document.createElement('div');
+      wrapper.appendChild(node.cloneNode(true));
+      const clone = window.MeldexNoteEmbedBlock?.cloneForMarkdown?.(wrapper) || wrapper;
+      unwrapSearchHighlights(clone);
+      source = clone.innerHTML;
+      cacheable = false;
+      flags.volatile = true;
+    } else if (source.includes('file-search-highlight')) {
+      const wrapper = document.createElement('div');
+      wrapper.appendChild(node.cloneNode(true));
+      unwrapSearchHighlights(wrapper);
+      source = wrapper.innerHTML;
+    }
+    stats.blockConversions += 1;
+    const md = htmlToMd(source, 'raw');
+    if (cacheable) entry.md = md;
+    return md;
+  }
+  function unwrapSearchHighlights(root) {
+    root.querySelectorAll('mark.file-search-highlight').forEach(mark => mark.replaceWith(...mark.childNodes));
+  }
+  function wholeMarkdownBody(pc) {
+    stats.wholeConversions += 1;
+    const clone = window.MeldexNoteEmbedBlock?.cloneForMarkdown?.(pc) || pc.cloneNode(true);
+    unwrapSearchHighlights(clone);
+    clone.normalize();
+    return htmlToMd(clone.innerHTML || '');
+  }
+  // 本文のMarkdown（設定欄を除く）。同じ内容なら変換し直さず、変わった段落だけ変換する。
+  function markdownBody(pc) {
+    const s = attach(pc);
+    if (!s || typeof htmlToMd !== 'function') return null;
+    flush(s);
+    if (s.mdVersion === s.version) return s.md;
+    let md = null;
+    const first = pc.firstChild;
+    // 先頭が行番号の印だけの時は、全体変換が本文全体へ印を付ける。まれなので全体変換へ任せる。
+    if (!(first && first.nodeType === 1 && first.classList.contains('_nl-id'))) {
+      const flags = { volatile: false };
+      const parts = [];
+      let present = false;
+      let node = first;
+      for (; node; node = node.nextSibling) {
+        const part = blockMarkdown(s, node, flags);
+        if (part == null) break;
+        if (node.nodeType !== 3 || node.data) present = true;
+        parts.push(part);
+      }
+      if (!node) {
+        md = present ? htmlToMd(parts.join(''), 'finish') : '';
+        if (verifying()) {
+          const whole = wholeMarkdownBody(pc);
+          if (whole !== md) { stats.mismatches += 1; md = whole; }
+        }
+        if (flags.volatile) return md;
+      }
+    }
+    if (md == null) md = wholeMarkdownBody(pc);
+    s.md = md;
+    s.mdVersion = s.version;
+    return md;
+  }
+
+  // 指定のHTMLと違う部分の段落だけを差し替える。差し替え後に全体が一致した時だけ true。
+  function applyHtml(pc, target) {
+    const s = states.get(pc);
+    if (!s || typeof target !== 'string' || target.includes('meldex-note-embed')) return false;
+    flush(s);
+    if (pc.querySelector('.meldex-note-embed')) return false;
+    if (!applyInto(s, pc, target)) return false;
+    flush(s);
+    const now = childrenHtml(s, pc);
+    if (now !== target) return false;
+    stats.partialApplies += 1;
+    return true;
+  }
+  function applyInto(s, parent, target) {
+    const nodes = [], parts = [];
+    for (let node = parent.firstChild; node; node = node.nextSibling) {
+      const part = nodeHtml(s, node);
+      if (part == null) return false;
+      nodes.push(node); parts.push(part);
+    }
+    let start = 0, from = 0;
+    while (start < nodes.length && target.startsWith(parts[start], from)) { from += parts[start].length; start += 1; }
+    let end = nodes.length, to = target.length;
+    while (end > start && to - parts[end - 1].length >= from && target.startsWith(parts[end - 1], to - parts[end - 1].length)) {
+      to -= parts[end - 1].length; end -= 1;
+    }
+    // 文字だけのノードは隣とつながって読み直されるので、境目に残さない。
+    while (start > 0 && nodes[start - 1].nodeType !== 1) { start -= 1; from -= parts[start].length; }
+    while (end < nodes.length && nodes[end].nodeType !== 1) { to += parts[end].length; end += 1; }
+    const middle = target.slice(from, to);
+    if (start === end && !middle) return true;
+    if (end - start === 1 && isContainer(nodes[start])) {
+      const open = openTag(s, nodes[start]);
+      if (open != null && middle.length >= open.length + 10 && middle.startsWith(open) && middle.endsWith('</section>')) {
+        return applyInto(s, nodes[start], middle.slice(open.length, middle.length - '</section>'.length));
+      }
+    }
+    const holder = document.createElement('div');
+    holder.innerHTML = middle;
+    const fragment = document.createDocumentFragment();
+    while (holder.firstChild) fragment.appendChild(holder.firstChild);
+    const reference = end < nodes.length ? nodes[end] : null;
+    for (let index = start; index < end; index += 1) parent.removeChild(nodes[index]);
+    parent.insertBefore(fragment, reference);
+    return true;
+  }
+  function version(pc) {
+    const s = states.get(pc);
+    if (!s) return null;
+    flush(s);
+    return s.version;
+  }
+  return { attach, html, snapshot, sameSnapshot, markdownBody, applyHtml, version, watchHeadingBlanks, stats,
+    isTracked: pc => states.has(pc), AFTER_HEADING };
+})();
+window.MeldexNoteDomTracker = MeldexNoteDomTracker;
+
 function _noteFrontmatterPrefix(raw) {
   const match = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(String(raw || ''));
   // 区切り線に挟まれた本文を設定欄として隠さない。設定欄はキーを持つ形に限る。
@@ -121912,10 +122735,14 @@ function _noteFrontmatterPrefix(raw) {
 
 function _noteMarkdownFromEditor(pc) {
   if (!pc) return '';
-  const clone = window.MeldexNoteEmbedBlock?.cloneForMarkdown?.(pc) || pc.cloneNode(true);
-  clone.querySelectorAll('mark.file-search-highlight').forEach(m => m.replaceWith(...m.childNodes));
-  clone.normalize();
-  let md = htmlToMd(clone.innerHTML || '');
+  // 変わった段落だけを変換する。同じ内容なら変換せずに前回の結果を返す（下書き・自動保存・保存後の照合で共有）。
+  let md = MeldexNoteDomTracker.markdownBody(pc);
+  if (md == null) {
+    const clone = window.MeldexNoteEmbedBlock?.cloneForMarkdown?.(pc) || pc.cloneNode(true);
+    clone.querySelectorAll('mark.file-search-highlight').forEach(m => m.replaceWith(...m.childNodes));
+    clone.normalize();
+    md = htmlToMd(clone.innerHTML || '');
+  }
   const fm = pc.dataset.frontmatter || '';
   if (fm) md = fm + md;
   return window.MeldexNoteSaveAdapter?.preserveLoadedMarkdown?.(pc, md) ?? md;
@@ -121979,6 +122806,12 @@ function _noteMarkdownFromEditorNonDestructive(pc) {
   const revision = pc._noteEditRevision || 0;
   const cache = pc._noteEditSerializeCache;
   if (cache && cache.revision === revision) return window.MeldexNoteSaveAdapter?.preserveLoadedMarkdown?.(pc, cache.md) ?? cache.md;
+  // 編集面の変更追跡が使える時は、変わった段落だけの変換で済ませる（全体の複製・変換をしない）。
+  const tracked = typeof MeldexNoteDomTracker !== 'undefined' ? MeldexNoteDomTracker.markdownBody(pc) : null;
+  if (tracked != null) {
+    const trackedMd = (pc.dataset.frontmatter || '') + tracked;
+    return window.MeldexNoteSaveAdapter?.preserveLoadedMarkdown?.(pc, trackedMd) ?? trackedMd;
+  }
   const clone = window.MeldexNoteEmbedBlock?.cloneForMarkdown?.(pc) || pc.cloneNode(true);
   clone.querySelectorAll('mark.file-search-highlight').forEach(m => m.replaceWith(...m.childNodes));
   clone.normalize();
@@ -123374,6 +124207,7 @@ function initNoteTocResize(root = document) {
 function _wireNoteEditableElement(pc) {
   if (!pc || pc._noteEditableWired) return;
   pc._noteEditableWired = true;
+  MeldexNoteDomTracker.attach(pc);
   pc.addEventListener('input', function(event) {
     const inputType = String(event.inputType || '');
     // 通常の追加入力で非空状態が空へ戻ることはないため、大きいノートの全文走査を避ける。
@@ -124633,6 +125467,8 @@ window.MeldexSetupEditableDropHandler = setupEditableDropHandler;
 // page-content と entity-freetext にドロップハンドラを設定
 setupEditableDropHandler((window.GBEditorHost?.element('page-content') || document.getElementById('page-content')));
 setupEditableDropHandler(document.getElementById('entity-freetext'));
+// 見出し直後の空行を隠すCSSの印を、自由記述欄にも付ける（子の追加・削除だけを見る。この欄限定）。
+MeldexNoteDomTracker.watchHeadingBlanks(document.getElementById('entity-freetext'));
 
 // ノート選択テキストの外部ドラッグ対応（ボード/別ノートへの転送）
 // アノテートのドロップ内容から挿入するリンク文字列を作る。内容が壊れていて
@@ -125827,10 +126663,22 @@ function _ensureCustomUndoDocument(editable) {
   const identity = _customUndoDocumentIdentity(editable);
   if (editable._customUndoDocument !== identity) _resetCustomUndo(editable);
 }
+// 編集面の現在のHTML。ノート本文は段落ごとの文字列を再利用する（1文字ごとに全体を書き出さない）。
+// 返る文字列は editable.innerHTML と同じ。
+function _customUndoHtml(editable) {
+  const tracker = globalThis.MeldexNoteDomTracker;
+  return tracker?.isTracked?.(editable) ? tracker.html(editable) : editable.innerHTML;
+}
+// 入力のたびに持つ「直前の内容」は、ノート本文では全体の文字列を作らずに控え（snap）で持ち、
+// 元に戻す履歴へ積む時にだけ文字列にする。控えが無い面は従来どおり html の文字列で持つ。
+function _customUndoSnap(editable) {
+  const tracker = globalThis.MeldexNoteDomTracker;
+  return tracker?.isTracked?.(editable) ? tracker.snapshot(editable) : null;
+}
 function _customUndoPush(stack, editable, snapshot = null) {
   const selections = _customUndoSelections.get(stack) || [];
   selections.length = stack.length; // no-op操作が既存の配列からpopされた場合も揃える。
-  const html = snapshot ? snapshot.html : editable.innerHTML;
+  const html = snapshot ? snapshot.html : _customUndoHtml(editable);
   stack.push(html);
   selections.push({ html, selection: snapshot ? snapshot.selection : _customUndoSelection(editable),
     frontmatter: snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'frontmatter') ? snapshot.frontmatter : editable.dataset.frontmatter,
@@ -125872,7 +126720,8 @@ function _scopedNoteUndoState(editable) {
   _ensureCustomUndoDocument(editable);
   let value = _scopedNoteUndoStates.get(editable);
   if (!value || value.stack !== editable._customUndoStack) {
-    value = { stack: editable._customUndoStack, html: editable.innerHTML,
+    const snap = _customUndoSnap(editable);
+    value = { stack: editable._customUndoStack, snap, html: snap ? null : editable.innerHTML,
       selection: _customUndoSelection(editable), kind: '', time: 0, after: null, pending: null, composing: false };
     _scopedNoteUndoStates.set(editable, value);
   }
@@ -125880,7 +126729,9 @@ function _scopedNoteUndoState(editable) {
 }
 function _syncScopedNoteUndoState(editable, value, kind = '') {
   if (!value) return;
-  value.html = editable.innerHTML;
+  const tracker = globalThis.MeldexNoteDomTracker;
+  value.snap = tracker?.isTracked?.(editable) ? tracker.snapshot(editable) : null;
+  value.html = value.snap ? null : editable.innerHTML;
   value.selection = _customUndoSelection(editable);
   value.after = value.selection;
   value.kind = kind;
@@ -125904,7 +126755,8 @@ document.addEventListener('beforeinput', event => {
     _applyCustomUndo(editable, event.inputType === 'historyRedo');
     return;
   }
-  value.pending = { html: editable.innerHTML, selection: _customUndoSelection(editable) };
+  const snap = _customUndoSnap(editable);
+  value.pending = { snap, html: snap ? null : editable.innerHTML, selection: _customUndoSelection(editable) };
 }, true);
 document.addEventListener('compositionstart', event => {
   const value = _scopedNoteUndoState(_customUndoHost(event.target));
@@ -125915,7 +126767,7 @@ document.addEventListener('compositionend', event => {
   const value = _scopedNoteUndoState(editable);
   if (!value) return;
   value.composing = false;
-  if (value.kind === 'composition' && editable._customUndoStack.at(-1) === editable.innerHTML) {
+  if (value.kind === 'composition' && editable._customUndoStack.at(-1) === _customUndoHtml(editable)) {
     _customUndoPop(editable._customUndoStack);
     editable._lastCustomOp = editable._customUndoStack.length > 0;
     value.kind = '';
@@ -125929,7 +126781,8 @@ function _applyCustomUndo(editable, redo) {
   const scroll = window.MeldexNoteRuby?.captureScroll?.(editable);
   _customUndoPush(redo ? editable._customUndoStack : editable._customRedoStack, editable);
   const snapshot = _customUndoPop(source);
-  editable.innerHTML = snapshot.html;
+  // 違う段落だけを差し替える。差し替えで再現できない時（埋め込みブロックを含む等）は全体を置き換える。
+  if (!globalThis.MeldexNoteDomTracker?.applyHtml?.(editable, snapshot.html)) editable.innerHTML = snapshot.html;
   globalThis.MeldexNoteEmbedBlock?.restoreUndo?.(editable, snapshot.embeds);
   if (snapshot.frontmatter !== undefined && editable.dataset.frontmatter !== snapshot.frontmatter) {
     editable.dataset.frontmatter = snapshot.frontmatter;
@@ -125966,13 +126819,19 @@ document.addEventListener('input', function(e) {
     return;
   }
   if (scoped) {
-    const before = scoped.pending || { html: scoped.html, selection: scoped.selection };
+    const before = scoped.pending || { html: scoped.html, snap: scoped.snap, selection: scoped.selection };
     const kind = scoped.composing || e.isComposing || /Composition/.test(e.inputType || '') ? 'composition' : e.inputType || 'command';
     const continuous = kind === scoped.kind && Date.now() - scoped.time < 750
       && (kind === 'composition' || (['insertText', 'deleteContentBackward', 'deleteContentForward'].includes(kind)
         && JSON.stringify(before.selection) === JSON.stringify(scoped.after)));
-    if (before.html !== editable.innerHTML) {
-      if (!continuous) _customUndoPush(editable._customUndoStack, editable, before);
+    // 直前の内容と変わったか。ノート本文は段落ごとの控え同士で比べ、全体の文字列は履歴へ積む時だけ作る。
+    const tracker = globalThis.MeldexNoteDomTracker;
+    const nowSnap = before.snap && tracker?.isTracked?.(editable) ? tracker.snapshot(editable) : null;
+    const known = nowSnap ? tracker.sameSnapshot(before.snap, nowSnap) : null;
+    const beforeHtml = () => (before.snap ? before.snap.html() : before.html);
+    const changed = known == null ? beforeHtml() !== (nowSnap ? nowSnap.html() : editable.innerHTML) : !known;
+    if (changed) {
+      if (!continuous) _customUndoPush(editable._customUndoStack, editable, { html: beforeHtml(), selection: before.selection });
       editable._customRedoStack.length = 0;
       editable._lastCustomOp = true;
     }
@@ -127685,9 +128544,12 @@ function inlinemd(text) {
 // 空行は \x00BLANK\x00 マーカーで管理し、最終段階でブロック境界\nと結合して\n\nを生成する。
 // これにより、ブロック要素の末尾\n + 空行\n\n = \n\n\n → 圧縮で消失、という問題を回避する。
 function htmlToMd(html) {
-  if (!html) return '';
+  // 段落単位の再利用（MeldexNoteDomTracker）用の第2引数。
+  // 'raw' = 段落1つ分の断片（後処理の前）／'finish' = 断片を連結したものを全体変換と同じ形へ仕上げる。
+  const fragmentMode = arguments.length > 1 ? arguments[1] : '';
+  if (!html && fragmentMode !== 'finish') return '';
   const div = document.createElement('div');
-  div.innerHTML = html;
+  if (fragmentMode !== 'finish') div.innerHTML = html;
   const BLANK = '\x00BLANK\x00';
 
   function tablePixelStyle(value) {
@@ -128010,7 +128872,15 @@ function htmlToMd(html) {
     }
   }
 
-  let md = walk(div);
+  let md;
+  if (fragmentMode === 'raw') return [...div.childNodes].map(walk).join('');
+  if (fragmentMode === 'finish') {
+    // walk(div) の最上位（印の無いただのDIV）と同じ扱い。
+    const joined = String(html || '').trim();
+    md = (!joined || joined === '\n') ? BLANK : joined + '\n';
+  } else {
+    md = walk(div);
+  }
 
   // 空行マーカーを改行に変換
   // \nBLANK → \n\n（ブロック末尾\n + 空行 = Markdown空行1つ）
@@ -137117,16 +137987,18 @@ document.addEventListener('input', _onSlashInput);
     // 本文外側に「ハンドル → チェック → 本文」の順で収める。
     // 末尾に2pxの間隔を残し、モバイルの44pxハンドルにも同じ規則を適用する。
     const controlGutter = handleSize + 2 + selectSize + 2;
+    // 帯は必ず自分の編集面の枠内に収める。画面の端だけを下限にすると、サブパネルなど
+    // 画面の途中から始まる面で、余白が帯より狭い時に隣のパネルへはみ出す。
     if (vertical) {
       const contentTop = er.top + padTop * z;
-      _handle.style.top = (Math.max(2, contentTop - controlGutter) / z) + 'px';
+      _handle.style.top = (Math.max(2, er.top + 2, contentTop - controlGutter) / z) + 'px';
       _handle.style.left = (blockRect.left / z) + 'px';
       _positionRowSelect(true);
       return;
     }
     _handle.style.top = (blockRect.top / z) + 'px';
     const contentLeft = er.left + padLeft * z;
-    _handle.style.left = (Math.max(2, contentLeft - controlGutter) / z) + 'px';
+    _handle.style.left = (Math.max(2, er.left + 2, contentLeft - controlGutter) / z) + 'px';
     _positionRowSelect(false);
   }
 
@@ -166714,6 +167586,10 @@ function hideBoardNoteTab() {
       _closeSelectionPopup();
       return;
     }
+    // 同じ選択のまま開いているなら作り直さない。作り直すと中の入力欄が毎回新しくなり、
+    // ホバー中のスピンボタンが点滅し続ける（入力欄への値の設定でも選択変更の通知が届くため）。
+    if (!force && root === _savedRoot && _sameRange(range, _savedRange)
+        && document.querySelector('.' + POPUP_CLASS)?.isConnected) return;
     _savedRoot = root;
     _savedRange = range.cloneRange();
     const anchor = { getBoundingClientRect: () => rect };
@@ -166763,7 +167639,12 @@ function hideBoardNoteTab() {
     _timer = setTimeout(_openForSelection, 90);
   }
 
-  document.addEventListener('selectionchange', _schedule);
+  document.addEventListener('selectionchange', (ev) => {
+    // 書式ポップアップ・色パレットの中の入力欄が出す通知では開き直さない。
+    const source = ev.target?.nodeType === 1 ? ev.target : null;
+    if (source?.closest?.('.gb-fmt-popup, .gb-palette-popup')) return;
+    _schedule();
+  });
   // Escape は共通ポップアップの汎用ハンドラより先（登録順）に受けて、編集中セルへ
   // フォーカスを戻して閉じる（ルビ入力欄などフォーカスがポップアップ内にある場合の復帰経路）
   document.addEventListener('keydown', (ev) => {
@@ -174243,7 +175124,8 @@ function _dbFindPaneContextForPath(dbPath) {
   // ペインレジストリへ意図的に登録していない。DOM に紐付けた ctx も明示的な
   // dbPath が一致する場合だけ候補に含め、再描画後も列型情報を正しく参照する。
   if (typeof document !== 'undefined') {
-    const embeds = document.querySelectorAll?.('.gb-production-sheet-embed') || [];
+    // 行・セルの描画から何度も呼ばれるため、画面全体の検索ではなくブラウザが保持する一覧を使う。
+    const embeds = document.getElementsByClassName?.('gb-production-sheet-embed') || [];
     for (const embed of embeds) {
       const ctx = embed?._dbPaneContext;
       if (ctx && (!target || _dbNormalizePath(ctx.dbPath) === target)) return ctx;
@@ -174952,14 +175834,43 @@ function _dbRenderEmptyStateWithCreate(container, icon, message, hint, ctx, opti
     showDeleteProgress(queue);
   }
 
+  function canSettleDeleteLocally(queue, completed, liveContexts) {
+    try {
+      if (!completed.length || !completed.every(value => value?.result?.ok === true && !value.result.response?.reconciled)) return false;
+      return liveContexts.every(ctx => {
+        if (!ctx || ctx.embedded || !ctx.pivotData?.entities) return false;
+        if (ctx._selectDatabaseInFlight?.promise) return false;
+        if (completed.some(({ item }) => Object.prototype.hasOwnProperty.call(ctx.pivotData.entities, item.name))) return false;
+        const propTypes = typeof getPropertyTypes === 'function' ? (getPropertyTypes(queue.dbPath, ctx) || {}) : null;
+        if (!propTypes) return false;
+        return !Object.values(propTypes).some(ptc => {
+          if (!ptc) return false;
+          if (['rollup', 'multi-source-relation', 'chat', 'button'].includes(ptc.type)) return true;
+          if (ptc.type !== 'relation' && ptc.relationDb === undefined) return false;
+          const relationDb = typeof _dbResolveRelationDbPath === 'function'
+            ? _dbResolveRelationDbPath(queue.dbPath, ptc)
+            : ((ptc.relationDb === '' ? queue.dbPath : ptc.relationDb) || '');
+          return !relationDb || normalize(relationDb) === queue.dbPath;
+        });
+      });
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function reloadDeleteCycle(queue, completed) {
     const liveContexts = [...queue.contexts].filter(ctx => (
       ctx && !ctx.destroyed && normalize(ctx.dbPath) === queue.dbPath
     ));
     const reloadCtx = liveContexts[0] || null;
     let canonical = null;
+    // すべて削除できて、表示からも既に外してある場合は、シート全体を読み直さない（M-041。数万トピックの
+    // シートで、1行の削除のたびに全トピックの再取得と全体の描き直しが走っていた）。削除できなかった行がある、
+    // 結果が不明、他の行の表示が削除した行に左右される列（同じシート内のリレーション・ロールアップ等）がある、
+    // 埋め込み表示、のいずれかでは従来どおり読み直して保存先の内容に合わせる。
+    const skipReload = !!reloadCtx && canSettleDeleteLocally(queue, completed, liveContexts);
     try {
-      if (reloadCtx) {
+      if (reloadCtx && !skipReload) {
         try {
           const reloadResult = await reload(reloadCtx, queue.dbPath, { forceReload: true });
           if (reloadResult?.ok !== false && !reloadCtx.destroyed) canonical = reloadCtx.pivotData || null;
@@ -191557,6 +192468,26 @@ function _dbRangeSelectionTable() {
   return selectedCell?.closest?.('table') || null;
 }
 
+// キーが「シートとは別のパネルのアプリ」の中で押されたか。
+// シートのキー処理は画面全体で受け、最後に選んだセルを対象にする。押された場所を見ないと、
+// メインのシナリオでセルを選んで矢印キーを押した時に、サブパネルのシートの選択セルまで一緒に動く
+// （逆の配置でも同じ。2026-12-19）。パネルの外（メニュー・ダイアログ・フォーカスなし）は従来どおり。
+function _dbKeyEventOwnedByOtherSurface(e) {
+  const surfaceOf = el => el?.closest?.('#gb-subpanel-root, .gb-pane') || null;
+  const target = e?.target?.nodeType === 1 ? e.target : document.activeElement;
+  if (!target || target === document.body || target === document.documentElement) return false;
+  const targetRoot = surfaceOf(target);
+  if (!targetRoot) return false;
+  const isAppSurface = targetRoot.id === 'gb-subpanel-root'
+    || (targetRoot.classList.contains('gb-pane') && !/sidebar/.test(targetRoot.className));
+  if (!isAppSurface) return false;
+  const cell = (typeof _dbCurrentVisualActiveCell === 'function' ? _dbCurrentVisualActiveCell() : null)
+    || (activeCell?.isConnected ? activeCell : null)
+    || document.querySelector('tbody td.db-range-selected[data-prop-name]');
+  const sheetRoot = surfaceOf(cell || (typeof _currentPivotTable === 'function' ? _currentPivotTable() : null));
+  return !!sheetRoot && sheetRoot !== targetRoot;
+}
+
 function _dbKeyboardActiveTable(options = {}) {
   const selectedTable = _dbRangeSelectionTable();
   if (options.preferSelection && selectedTable) return selectedTable;
@@ -192525,6 +193456,7 @@ function _dbForeignTextSelectionOwnsCopy(e) {
 }
 
 document.addEventListener('keydown', (e) => {
+  if (_dbKeyEventOwnedByOtherSurface(e)) return;
   if (_dbForeignTextSelectionOwnsCopy(e)) return;
   if (typeof _dbInlineIsComposing === 'function' && _dbInlineIsComposing(e)) {
     // IMEへ既定動作は渡したまま、シート内外のキー処理へ伝播させない。
@@ -192902,6 +193834,10 @@ document.addEventListener('keydown', (e) => {
     } catch {}
   };
   if (e.defaultPrevented) return;
+  if (_dbKeyEventOwnedByOtherSurface(e)) {
+    setNavDebug({ phase: 'before-table', reason: 'other-surface' });
+    return;
+  }
   if (_dbKeyActivatesControlOutsideTable(e)) return;
   if (_dbForeignTextSelectionOwnsCopy(e)) {
     setNavDebug({ phase: 'before-table', reason: 'foreign-text-selection-copy' });
@@ -210736,8 +211672,12 @@ async function _handleNewEntryClick(ctx) {
 
 function _getEntityOrderSnapshot(ctx, dbPath, entitiesMap) {
   const order = [];
+  // 既に並べた名前は集合で判定する（配列の検索を件数ぶん繰り返すと、数万トピックで秒単位に止まる）。
+  const seen = new Set();
   const add = (name) => {
-    if (name && !order.includes(name)) order.push(name);
+    if (!name || seen.has(name)) return;
+    seen.add(name);
+    order.push(name);
   };
   (Array.isArray(ctx?._lastEntityNames) ? ctx._lastEntityNames : []).forEach(add);
   Object.keys(entitiesMap || {}).forEach(add);
@@ -212229,6 +213169,9 @@ function _dbRegisterRollupAlignment(ctx, entityName, propName, td, host, result,
 function renderEntityCell(entityName, propName, ctx, options) {
   const { propTypes, entitiesMap, dbPath, advFilters, pinnedCols, savedWidths, thumbSize, selectedCols, cellDisplayByCol, cellImageThumbCount } = options;
   const entityData = entitiesMap[entityName];
+  // 行の保存先は、いま描いている表のデータから直接引く（セルごとにパネル一覧と画面全体を探し直さない）。
+  const cellPivot = ctx?.pivotData?.entities === entitiesMap ? ctx.pivotData
+    : (typeof state !== 'undefined' && state.pivotData?.entities === entitiesMap ? state.pivotData : undefined);
   const td = document.createElement('td');
   td.dataset.propName = propName;
   td.dataset.dbColToken = propName;
@@ -212290,7 +213233,7 @@ function renderEntityCell(entityName, propName, ctx, options) {
       e.stopPropagation();
       if (typeof setActiveCell === 'function') setActiveCell(td, { scroll: false });
       if (typeof startCellInlineAdd === 'function') {
-        startCellInlineAdd(td, _entityPath(dbPath, entityName), entityName, propName);
+        startCellInlineAdd(td, _entityPath(dbPath, entityName, cellPivot), entityName, propName);
       }
     });
   }
@@ -212370,7 +213313,7 @@ function renderEntityCell(entityName, propName, ctx, options) {
       span.textContent = displayValue;
       span.style.color = 'var(--fg)';
       if (typeof _cellUiApplyAutoLinks === 'function'
-          && _cellUiApplyAutoLinks(span, displayValue, _entityPath(dbPath, entityName))) {
+          && _cellUiApplyAutoLinks(span, displayValue, _entityPath(dbPath, entityName, cellPivot))) {
         span.addEventListener('click', (e) => { if (typeof _cellUiHandleAutoLinkClick === 'function') _cellUiHandleAutoLinkClick(e); });
       }
       const cc = getCellColor(displayValue, propName, dbPath, ctx);
@@ -212394,19 +213337,19 @@ function renderEntityCell(entityName, propName, ctx, options) {
   }
   // マルチソースリレーション型
   else if (ptc && ptc.type === 'multi-source-relation') {
-    const ep = _entityPath(dbPath, entityName);
+    const ep = _entityPath(dbPath, entityName, cellPivot);
     const val = values.length > 0 ? values[0] : { value: '', status: '採用' };
     container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter }));
   }
   // チャット型
   else if (ptc && ptc.type === 'chat') {
-    const ep = _entityPath(dbPath, entityName);
+    const ep = _entityPath(dbPath, entityName, cellPivot);
     const val = values.length > 0 ? values[0] : { value: '', status: '採用' };
     container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter }));
   }
   // 画像型: 空セルでも D&D 用のプレースホルダを表示
   else if (ptc && ptc.type === 'image') {
-    const ep = _entityPath(dbPath, entityName);
+    const ep = _entityPath(dbPath, entityName, cellPivot);
     const val = values.length > 0
       ? values[0]
       : { value: '', status: '採用', file: ep, property: propName, candidate_index: null };
@@ -212414,7 +213357,7 @@ function renderEntityCell(entityName, propName, ctx, options) {
   }
   // チェックボックス型: 未設定セルも false として直接切り替え可能にする
   else if (ptc && ptc.type === 'checkbox') {
-    const ep = _entityPath(dbPath, entityName);
+    const ep = _entityPath(dbPath, entityName, cellPivot);
     const val = values.length > 0
       ? values[0]
       : { value: 'false', status: '採用', file: ep, property: propName, candidate_index: null };
@@ -212447,7 +213390,7 @@ function renderEntityCell(entityName, propName, ctx, options) {
       colorValues = formulaValues;
       span.textContent = formulaValues.length === 0 ? '' : formulaValue;
       if (formulaValues.length !== 0 && typeof _cellUiApplyAutoLinks === 'function'
-          && _cellUiApplyAutoLinks(span, formulaValue, _entityPath(dbPath, entityName))) {
+          && _cellUiApplyAutoLinks(span, formulaValue, _entityPath(dbPath, entityName, cellPivot))) {
         span.addEventListener('click', (e) => { if (typeof _cellUiHandleAutoLinkClick === 'function') _cellUiHandleAutoLinkClick(e); });
       }
     }
@@ -212458,8 +213401,8 @@ function renderEntityCell(entityName, propName, ctx, options) {
     }
     values.forEach(val => {
       container.appendChild(
-        ptc ? createTypedValueElement(val, _entityPath(dbPath, entityName), propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter })
-            : createValueElement(val, _entityPath(dbPath, entityName), propName, thumbSize, { dbPath, ctx, filter: ctx?.filter })
+        ptc ? createTypedValueElement(val, _entityPath(dbPath, entityName, cellPivot), propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter })
+            : createValueElement(val, _entityPath(dbPath, entityName, cellPivot), propName, thumbSize, { dbPath, ctx, filter: ctx?.filter })
       );
     });
 
@@ -214087,10 +215030,9 @@ function renderPivot(ctx) {
     if (typeof _dbObservePinnedColumnWidths === 'function') _dbObservePinnedColumnWidths(tblEl);
   }
 
-  const countEl = _paneEl(ctx, '#sb-count') || (!ctx ? document.getElementById('sb-count') : null);
-  if (countEl) countEl.textContent = isRenderLimited
+  window.GBStatusBar?.set(ctx?.containerEl || document.getElementById('db-view-container'), 'count', isRenderLimited
     ? entityNames.length + ' 件 (' + shownEntityCount + '件表示)'
-    : entityNames.length + ' 件';
+    : entityNames.length + ' 件');
 
   // ----- Step 2: チャンク分割レンダリング -----
   // 中断トークン: ctx._renderToken に Symbol を割り振る。
@@ -214431,7 +215373,7 @@ function _dbRunVirtualRowRenderer(ctx, config) {
   ctx._dbVirtualRows = vState;
   if (table) table._dbVirtualRows = vState;
 
-  const renderVisible = (force = false, remeasure = false) => {
+  const renderVisibleRows = (force = false, remeasure = false) => {
     if (vState.disposed) return;
     if (renderToken && ctx._renderToken !== renderToken) return;
     if (ctx.destroyed || bottomSpacer.parentNode !== tbody) return;
@@ -214522,6 +215464,12 @@ function _dbRunVirtualRowRenderer(ctx, config) {
       });
     }
   };
+
+  // スクロールで行を描き足す時も、表全体の描画と同じく、1回の描画の間は表示設定の読み取りを使い回す
+  // （行・セルごとに設定を読み直すと、手動の並び順を持つ数万トピックのシートで1回ごとに全件ぶんの複製が走る）。
+  const renderVisible = (force = false, remeasure = false) => (typeof _withDbViewConfigReadMemo === 'function'
+    ? _withDbViewConfigReadMemo(() => renderVisibleRows(force, remeasure))
+    : renderVisibleRows(force, remeasure));
 
   const requestRender = (force = false, remeasure = false) => {
     if (vState.disposed) return;
@@ -215083,8 +216031,7 @@ async function selectDatabase(dbPath, ctx, opts) {
     window.MeldexFileLockBadge?.apply?.(toolbarCategoryEl, dbPath);
     const currentTitleEl = document.getElementById('current-title');
     if (currentTitleEl) currentTitleEl.textContent = dbName;
-    const sbCategoryEl = document.getElementById('sb-category');
-    if (sbCategoryEl) sbCategoryEl.textContent = 'シート: ' + dbName;
+    window.GBStatusBar?.set(ctx?.containerEl || document.getElementById('db-view-container'), 'category', 'シート: ' + dbName);
   }
 
   // 現在のシートビュータイプ復元（カレンダーDBは timeline=カレンダーモード）
@@ -215574,8 +216521,7 @@ function clearPivot(ctx) {
   if (thead) thead.innerHTML = '';
   if (tbody) tbody.innerHTML = '';
   if (tfoot) tfoot.innerHTML = '';
-  const countEl = _paneEl(ctx, '#sb-count') || (!ctx ? document.getElementById('sb-count') : null);
-  if (countEl) countEl.textContent = '0 件';
+  window.GBStatusBar?.set(ctx?.containerEl || document.getElementById('db-view-container'), 'count', '0 件');
 }
 
 /* PROP_TYPE_ICON → gb-db-props.js に分離 */
@@ -215622,6 +216568,72 @@ function _dbResolveUndoCtx(dbPath, options = {}) {
   return undefined;
 }
 
+// 取り消し・やり直しの後の表示更新。変わったトピックだけを保存先から取り直し、その行のデータとセルだけ差し替える
+// （以前は1回の取り消しごとにシート全体を読み直し、数万トピックで秒単位に止まっていた。M-041）。
+// 差し替えで済ませられない場合（表以外の表示、並べ替え・グループ化・計算がその列に掛かる、読み込み中、
+// 行が見つからない等。通常のセル編集がシート全体を読み直すのと同じ条件）は false を返し、呼び出し側が全体を読み直す。
+async function _dbRefreshEntityAfterHistory(dbPath, ctx, entityPath, propName) {
+  try {
+    if (!dbPath || !entityPath || !propName || typeof apiPost !== 'function') return false;
+    const liveCtx = _resolveDatabasePaneContext(ctx);
+    if (!liveCtx || liveCtx.destroyed || liveCtx.embedded) return false;
+    const target = _dbNormalizePath(dbPath);
+    if (_dbNormalizePath(liveCtx.dbPath || '') !== target) return false;
+    const pivotData = liveCtx.pivotData;
+    if (!pivotData?.entities || pivotData.windowed_slice) return false;
+    const mode = liveCtx.viewMode || (typeof getCurrentViewMode === 'function' ? getCurrentViewMode(dbPath, { ctx: liveCtx }) : '');
+    if (mode !== 'pivot') return false;
+    const table = typeof _currentPivotTable === 'function' ? _currentPivotTable(liveCtx) : null;
+    if (!table?.isConnected) return false;
+    const entityName = typeof _dbPivotEntityNameForPath === 'function' ? _dbPivotEntityNameForPath(entityPath, pivotData) : '';
+    const current = entityName ? pivotData.entities[entityName] : null;
+    if (!current || current._stub === true) return false;
+    const ptc = (typeof getPropertyTypes === 'function' ? getPropertyTypes(dbPath, liveCtx) : null)?.[propName];
+    if (typeof _shouldReloadPivotAfterRelationChange !== 'function' || typeof _tryRefreshPivotCellLocal !== 'function') return false;
+    if (_shouldReloadPivotAfterRelationChange(propName, ptc, [], { dbPath, ctx: liveCtx })) return false;
+    if (ptc && ['formula', 'rollup', 'chat', 'multi-source-relation', 'button'].includes(ptc.type)) return false;
+    const sortCfg = typeof getDbSortConfig === 'function' ? getDbSortConfig(dbPath, { ctx: liveCtx }) : null;
+    if (sortCfg && sortCfg.key === propName) return false;
+    const loadSeq = liveCtx._dbLoadSeq;
+    const filterParam = typeof getFilterParam === 'function' ? getFilterParam(liveCtx.filter) : '';
+    const slice = await apiPost('/pivot/window', { path: dbPath, status_filter: filterParam || null, entity_names: [entityName] });
+    // 取り直しの間に別のシートへ切り替わった・読み直しが始まった場合は、そちらが最新を表示する。
+    if (liveCtx.destroyed || _dbNormalizePath(liveCtx.dbPath || '') !== target || liveCtx._dbLoadSeq !== loadSeq
+        || liveCtx.pivotData !== pivotData) return true;
+    const fresh = slice?.entities?.[entityName];
+    if (!fresh || typeof fresh !== 'object' || pivotData.entities[entityName] !== current) return false;
+    // 差し替えるのは、取り消し・やり直しで変わった列の値と、行の管理情報（版・更新日時など）だけにする。
+    // 同じ行の他のセルは、画面に出ている値・その値を持つ入力の持ち主・保存時の競合判定の基準を今のまま保つ。
+    // 行の入れ物は替えないので、同じ行を参照している他の面（サブパネル等）にも届く。
+    const single = { entities: { [entityName]: fresh } };
+    if (typeof _stampPivotValueEntityPaths === 'function') _stampPivotValueEntityPaths(dbPath, single);
+    window.GbDbEntryIdentity?.registerPivot?.(dbPath, single);
+    Object.keys(fresh).forEach(key => { if (key.startsWith('_')) current[key] = fresh[key]; });
+    if (Array.isArray(fresh[propName])) current[propName] = fresh[propName];
+    else delete current[propName];
+    if (current._dbLoadedCellBases && typeof _dbCellSnapshot === 'function') {
+      current._dbLoadedCellBases[propName] = _dbCellSnapshot(current[propName]);
+    } else if (typeof _dbRecordLoadedCellBases === 'function') {
+      _dbRecordLoadedCellBases(current);
+    }
+    const row = table.querySelector('tbody tr[data-entity-name="' + _cssEscapeAttr(entityName) + '"]');
+    const td = row?.querySelector?.('td[data-prop-name="' + _cssEscapeAttr(propName) + '"]');
+    // 画面外（仮想スクロールで未描画）の行は、データの差し替えだけで足りる（次に描く時に新しい値で描かれる）。
+    if (!td) return true;
+    if (td.querySelector('.value-input,.cell-inline-input,.cell-inline-select,.cell-date-editor,[contenteditable="true"]')) return true;
+    const rowPath = current._entry_path || entityPath;
+    return _tryRefreshPivotCellLocal(td, rowPath, propName, { dbPath, ctx: liveCtx }) === true;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function _dbRefreshAfterValueHistory(dbPath, ctx, entityPath, propName) {
+  if (!dbPath) return;
+  if (await _dbRefreshEntityAfterHistory(dbPath, ctx, entityPath, propName)) return;
+  await selectDatabase(dbPath, ctx, { silent: true });
+}
+
 function _dbUndoValue(label, val, oldValue, newValue, oldRichHtml, newRichHtml, options = {}) {
   const dbPath = _dbResolveUndoDbPath(val, options);
   const ctx = _dbResolveUndoCtx(dbPath, options);
@@ -215632,7 +216644,12 @@ function _dbUndoValue(label, val, oldValue, newValue, oldRichHtml, newRichHtml, 
       if (options.valueProperty) await options.onHistoryChanged({ property: options.valueProperty, entitySnapshot: result?.entity_snapshot });
       else await options.onHistoryChanged();
     }
-    else if (dbPath) await selectDatabase(dbPath, ctx, { silent: true });
+    else if (dbPath) {
+      const entityPath = options.entityPath || (typeof _resolveEntityPathFromValObj === 'function' ? _resolveEntityPathFromValObj(val) : '');
+      const handled = typeof _dbRefreshEntityAfterHistory === 'function'
+        && await _dbRefreshEntityAfterHistory(dbPath, ctx, entityPath, options.valueProperty || val?.property || '');
+      if (!handled) await selectDatabase(dbPath, ctx, { silent: true });
+    }
   };
   const undoUpdates = { new_value: oldValue };
   const redoUpdates = { new_value: newValue };
@@ -215662,11 +216679,11 @@ function _dbUndoCreatedValue(label, entityPath, propName, value, created, option
   });
   let ref = refOf(created);
   historyPush(label,
-    async () => { await _apiPutValue(ref, { _delete: true }); if (dbPath) await selectDatabase(dbPath, ctx, { silent: true }); },
+    async () => { await _apiPutValue(ref, { _delete: true }); await _dbRefreshAfterValueHistory(dbPath, ctx, entityPath, propName); },
     async () => {
       const again = await _apiPostValue(entityPath, propName, value, options.status || '採用', options.note || '');
       ref = refOf(again);
-      if (dbPath) await selectDatabase(dbPath, ctx, { silent: true });
+      await _dbRefreshAfterValueHistory(dbPath, ctx, entityPath, propName);
     },
     _dbScope(dbPath)
   );
@@ -215729,9 +216746,11 @@ function _dbUndoStatus(val, oldStatus, newStatus, options = {}) {
   const dbPath = _dbResolveUndoDbPath(val, options);
   const ctx = _dbResolveUndoCtx(dbPath, options);
   const scope = _dbScope(dbPath);
+  const refreshStatus = () => _dbRefreshAfterValueHistory(dbPath, ctx,
+    options.entityPath || (typeof _resolveEntityPathFromValObj === 'function' ? _resolveEntityPathFromValObj(val) : ''), val?.property || '');
   historyPush('ステータス: ' + oldStatus + ' → ' + newStatus,
-    async () => { await _apiPutValue(val, { new_status: oldStatus }); if (dbPath) await selectDatabase(dbPath, ctx, { silent: true }); },
-    async () => { await _apiPutValue(val, { new_status: newStatus }); if (dbPath) await selectDatabase(dbPath, ctx, { silent: true }); },
+    async () => { await _apiPutValue(val, { new_status: oldStatus }); await refreshStatus(); },
+    async () => { await _apiPutValue(val, { new_status: newStatus }); await refreshStatus(); },
     scope
   );
 }
@@ -217192,7 +218211,9 @@ async function _bulkDeleteEntities(entityNames, ctx) {
   // 名前から保存先を推定してはいけない。改名済みの実体を旧名の仮行が指すことがある。
   let pivot;
   try {
-    pivot = await apiFetch('/pivot?path=' + encodeURIComponent(dbPath), { skipBrowseCache: true, cache: 'no-store' });
+    // 確認に要るのは選んだ行の保存状態だけ。シート全体ではなく、選んだ行だけを保存先から取り直す
+    // （数万トピックのシートで、1行の削除のたびに全トピックを読み直していた。M-041）。
+    pivot = await apiPost('/pivot/window', { path: dbPath, status_filter: null, entity_names: names });
   } catch (error) {
     console.warn('[Meldex] 一括削除の前の確認に失敗しました', error);
     showStatus('一括削除できませんでした。選択した行の保存状態を確認できません: ' + (error?.message || error), true);
@@ -267460,8 +268481,9 @@ function _folderUpdateStatusCounts(items) {
   const list = Array.isArray(items) ? items : [];
   const folderCount = list.reduce((count, item) => count + (item?.type === 'folder' ? 1 : 0), 0);
   const fileCount = list.length - folderCount;
-  const countEl = document.getElementById('sb-count');
-  if (countEl) countEl.textContent = `フォルダ ${folderCount} / ファイル ${fileCount}`;
+  const countText = `フォルダ ${folderCount} / ファイル ${fileCount}`;
+  if (window.GBStatusBar) window.GBStatusBar.set(_folderRenderContainerOverride || document.getElementById('folder-view'), 'count', countText);
+  else { const countEl = document.getElementById('sb-count'); if (countEl) countEl.textContent = countText; }
 }
 
 async function openFolder(label, path, opts) {
@@ -275550,9 +276572,10 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
         el.textContent = shown + (st.totalUnfiltered && st.totalUnfiltered !== st.total ? ' / ' + st.totalUnfiltered : '') + ' 項目';
       }
     }
-    const status = document.getElementById('sb-count');
-    if (status && st.loadedOnce && st.folderCount != null && st.folderCount >= 0) {
-      status.textContent = 'フォルダ ' + st.folderCount + ' / ファイル ' + Math.max(0, count(st) - st.folderCount);
+    if (st.loadedOnce && st.folderCount != null && st.folderCount >= 0) {
+      const countText = 'フォルダ ' + st.folderCount + ' / ファイル ' + Math.max(0, count(st) - st.folderCount);
+      if (window.GBStatusBar) window.GBStatusBar.set(st.container || null, 'count', countText);
+      else { const status = document.getElementById('sb-count'); if (status) status.textContent = countText; }
     }
     // ヘッダーは一覧取得前に生成されるため、初期状態では件数0としてdisabledになる。
     // ページ到着後に同じ選択同期を通し、取得済み件数を反映する。
@@ -278191,14 +279214,40 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     return blob ? { blob, width: outW, height: outH } : null;
   }
 
+  // ノート本文（上から下へ流れる文章）の、見本の枠に入る上端の段落だけを複製する。枠より下の段落は
+  // 写らないので複製しない。文書の先頭からの並びは保つ（複製後に元の要素と順番で対応させるため）。
+  // 縦書きや、ノート本文以外（位置を指定して置く要素がある面）は対象外で、従来どおり全体を複製する。
+  function cloneVisibleTop(target, rect, height) {
+    if (typeof target.matches !== 'function' || !target.matches('#page-content, [data-editor-local-id="page-content"]')) return null;
+    if (typeof getComputedStyle !== 'function' || getComputedStyle(target).writingMode !== 'horizontal-tb') return null;
+    const scale = (rect.height / Math.max(1, target.offsetHeight)) || 1;
+    const limit = height + 80;
+    let cut = false;
+    const copy = source => {
+      const shell = source.cloneNode(false);
+      for (let node = source.firstChild; node && !cut; node = node.nextSibling) {
+        if (node.nodeType === 1) {
+          const top = (node.getBoundingClientRect().top - rect.top) / scale + target.scrollTop;
+          if (top > limit) { cut = true; break; }
+          if (node.tagName === 'SECTION' && node.classList.contains('heading-section')) { shell.appendChild(copy(node)); continue; }
+        }
+        shell.appendChild(node.cloneNode(true));
+      }
+      return shell;
+    };
+    return copy(target);
+  }
+
   async function rasterizeLive(target) {
     // 画面の倍率（html の zoom）に左右されない配置上の寸法で組む。
     const rect = target.getBoundingClientRect();
     const width = Math.round(target.offsetWidth || rect.width), height = Math.round(target.offsetHeight || rect.height);
     if (width < 40 || height < 40) return null;
-    if (target.getElementsByTagName('*').length > MAX_NODES) return null;
     if (target.matches(NOT_READY) || target.querySelector(NOT_READY)) return null;
-    const clone = target.cloneNode(true);
+    // 長いノートは、見本に写る上端の範囲だけを複製する（全体を複製すると、1,000段落で約0.4秒画面が止まる）。
+    // 撮る・撮らないの基準（要素数の上限）は変えない。
+    if (target.getElementsByTagName('*').length > MAX_NODES) return null;
+    const clone = cloneVisibleTop(target, rect, height) || target.cloneNode(true);
     inlineLiveState(target, clone);
     clone.querySelectorAll(STRIP).forEach(node => node.remove());
     frameStyle(clone, width, height, true);
@@ -300827,10 +301876,17 @@ const GBPaneBridge = (() => {
       : viewName;
     const sheetView = ['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName);
     const renderedSheet = sheetView ? viewEl?.querySelector?.('#' + _normalizeDbPaneView(resolvedViewName) + '-view') : null;
+    // メインのパネルのシートは、パネル専用の入れ物を持たず共有の状態にデータを置く。
+    // 以前はここで「その場で作った空の入れ物」だけを見ていたため、必ず「データなし」と判定され、
+    // パネルの取り付けが走るたび（サブパネルを開く・押す・メインへ戻る）にシート全体を読み直していた（2026-12-18）。
+    // 共有の状態がこのシートのデータを持っていれば、読み直さない。
+    const sharedSheetData = sheetView && !paneCtx && typeof state !== 'undefined'
+      && _normalizeLegacyLivePath(state.currentDbPath) === _normalizeLegacyLivePath(path) ? state.pivotData : null;
+    const liveSheetData = paneRenderCtx?.pivotData || sharedSheetData;
     const needsLiveReload = (!adoptsUnmarkedLiveContent
       && (_normalizeDbPaneView(liveView) !== _normalizeDbPaneView(viewName) || livePath !== path))
       // A tab can retain its data/marker after another view cleared the shared DOM.
-      || (sheetView && (!paneRenderCtx?.pivotData || !renderedSheet?.firstElementChild));
+      || (sheetView && (!liveSheetData || !renderedSheet?.firstElementChild));
     const earlySheetTransitionToken = sheetView && needsLiveReload && typeof _dbBeginSheetTransition === 'function'
       ? _dbBeginSheetTransition(paneRenderCtx, path)
       : 0;
@@ -303017,6 +304073,8 @@ const GBPaneBridge = (() => {
         if (typeof updateMediaViewerShortcutStatusbar === 'function') updateMediaViewerShortcutStatusbar(sc);
         else sc.textContent = '';
       } else sc.textContent = '';
+      // 上は共有ツールバーの持ち主から決めた仮の値。最後に「いま操作している面」で決め直す。
+      if (typeof refreshShortcutStatusbar === 'function') refreshShortcutStatusbar();
     }
   }
 
@@ -309145,8 +310203,7 @@ function _renameRuntimePathReferences(oldPath, newPath, exactLabel) {
         const el = document.getElementById(id);
         if (el && !el.querySelector('input')) { el.textContent = exactLabel; window.MeldexFileLockBadge?.apply?.(el, newPath); }
       }
-      const status = document.getElementById('sb-category');
-      if (status) status.textContent = 'シート: ' + exactLabel;
+      window.GBStatusBar?.set(document.getElementById('db-view-container'), 'category', 'シート: ' + exactLabel);
       if (state.dbMetadata) state.dbMetadata.display_title = exactLabel;
     }
     if (state.currentPagePath === newPath && state.view === 'page') {
@@ -321258,6 +322315,7 @@ async function _exportDictFile(options = {}) {
     if (typeof global._updateAllTooltips === 'function') global._updateAllTooltips();
     if (typeof global.updateChatShortcutHints === 'function') global.updateChatShortcutHints();
     if (typeof global.updateScriptnoteShortcutStatusbar === 'function') global.updateScriptnoteShortcutStatusbar();
+    if (typeof global.refreshShortcutStatusbar === 'function') global.refreshShortcutStatusbar();
     document.querySelectorAll('[data-shortcut-settings-host]').forEach(host => {
       renderSettings(host, { scope: host.dataset.shortcutSettingsScope || '', boxed: host.dataset.shortcutSettingsBoxed === '1' });
     });
@@ -321278,6 +322336,7 @@ async function _exportDictFile(options = {}) {
     if (typeof global.updateScriptnoteShortcutStatusbar === 'function') global.updateScriptnoteShortcutStatusbar();
     if (typeof global.updateDatabaseShortcutStatusbar === 'function') global.updateDatabaseShortcutStatusbar();
     if (typeof global.updateCsvShortcutStatusbar === 'function') global.updateCsvShortcutStatusbar();
+    if (typeof global.refreshShortcutStatusbar === 'function') global.refreshShortcutStatusbar();
     if (typeof global.updateChatShortcutHints === 'function') global.updateChatShortcutHints();
     if (before && options?.skipHistory !== true && typeof global.pushLocalStorageSettingsHistory === 'function') {
       const after = global.captureLocalStorageSettings([STORAGE_KEY]);
@@ -321411,6 +322470,9 @@ async function _exportDictFile(options = {}) {
   function conflict(selfId, newKey) {
     const shortcuts = effective();
     const selfScope = shortcuts[selfId]?.scope;
+    // 初期値へ戻すことは常にできる（アプリ内の操作が全体の操作より優先される初期値がある）。
+    const ownDefault = defaults()?.[selfId]?.key;
+    if (ownDefault && normalizeKeyDef(ownDefault) === newKey) return null;
     for (const [id, def] of Object.entries(shortcuts)) {
       if (id === selfId || !def.key || def.readonly) continue;
       if (normalizeKeyDef(def.key) !== newKey) continue;
@@ -321852,7 +322914,8 @@ const GB_SHORTCUTS = {
   'scenario.copy':         { key: 'ctrl+c',       label: 'セルのコピー',              scope: 'scenario' },
   'scenario.paste':        { key: 'ctrl+v',       label: 'セルの貼り付け',            scope: 'scenario' },
   'scenario.cut':          { key: 'ctrl+x',       label: 'セルの切り取り',            scope: 'scenario' },
-  'scenario.tab':          { key: 'tab',          label: 'キャラ選択（Shift+Tab: タイプ選択）', scope: 'scenario' },
+  'scenario.tab':          { key: 'tab',          label: 'キャラ列の選択',            scope: 'scenario' },
+  'scenario.selectType':   { key: 'ctrl+tab',     label: 'タイプ列の選択',            scope: 'scenario' },
   'scenario.escape':       { key: 'escape',       label: '編集キャンセル',             scope: 'scenario' },
   'scenario.deselectAll':  { key: 'ctrl+d',       label: '選択を解除',                scope: 'scenario' },
   'scenario.pasteInCell':  { key: 'ctrl+shift+v', label: 'セル内に貼り付け',           scope: 'scenario' },
@@ -322168,9 +323231,62 @@ function getShortcutKey(id) {
 
 function _shortcutStatusItem(id, label) {
   const key = getShortcutKey(id);
-  if (!key) return '';
+  // キーを変えられない操作（「Shift+Enter（セル選択中）」など）は、定義の表示用の文言を出す。
+  if (!key) return GB_SHORTCUTS[id]?.display ? GB_SHORTCUTS[id].display + ' ' + label : '';
   const display = typeof _formatKeyDisplay === 'function' ? _formatKeyDisplay(key) : key;
   return display + ' ' + label;
+}
+
+function getBoardShortcutStatusText() {
+  return [
+    _shortcutStatusItem('board.addSibling', '同階層トピック'),
+    _shortcutStatusItem('board.addChildTab', 'サブトピック'),
+    _shortcutStatusItem('board.edit', 'テキスト編集'),
+    _shortcutStatusItem('board.delete', '削除'),
+    _shortcutStatusItem('board.group', 'グループ化'),
+    _shortcutStatusItem('board.search', '検索'),
+    _shortcutStatusItem('board.selectAll', '全選択'),
+    _shortcutStatusItem('board.deselectAll', '選択解除'),
+    _shortcutStatusItem('board.zoomFit', '全体表示'),
+    _shortcutStatusItem('board.mouseLine', 'ライン'),
+    _shortcutStatusItem('board.spacePan', '表示位置を移動'),
+  ].filter(Boolean).join(' | ');
+}
+
+// ステータスバーの一覧は「いま操作している面」のアプリで決める。
+// サブパネル・トピック内のエディタが操作対象ならそのアプリ、そうでなければアクティブなパネルのタブ。
+// 表示中のどこかにシートがあるだけでは切り替えない（2026-12-18: シナリオ操作中に別アプリの一覧が出ていた）。
+function _activeShortcutSurfaceKind() {
+  const host = window.GBEditorHost?.get?.();
+  if (host && host.surface !== 'main' && host.kind) return host.kind;
+  try {
+    const paneId = typeof GBLayout !== 'undefined' ? GBLayout.activePane : '';
+    const info = paneId ? GBLayout.findNode(GBLayout.root, paneId) : null;
+    const tab = info?.node?.tabs?.[info.node.activeTabIndex];
+    if (tab?.type && tab.type !== 'subpanel') return tab.type;
+  } catch (_) { /* レイアウト未初期化 */ }
+  return '';
+}
+
+function refreshShortcutStatusbar() {
+  // ファイル名・件数の区画も、同じ「操作中のパネルが変わった」合図で切り替える。
+  window.GBStatusBar?.refresh();
+  const sc = document.getElementById('sb-shortcuts');
+  if (!sc) return false;
+  const kind = _activeShortcutSurfaceKind();
+  let text = null;
+  if (kind === 'scriptnote') text = getScriptnoteShortcutStatusText();
+  else if (kind === 'board') text = getBoardShortcutStatusText();
+  else if (kind === 'page' || kind === 'entity') text = getNoteShortcutStatusText();
+  else if (kind === 'csv') text = getCsvShortcutStatusText();
+  else if (kind === 'media') text = getMediaViewerShortcutStatusText();
+  else if (kind === 'database' || kind === 'pivot') {
+    text = (typeof isCsvSheetModeActive === 'function' && isCsvSheetModeActive() && !window.GBEditorHost?.get?.())
+      ? getCsvShortcutStatusText() : getDatabaseShortcutStatusText();
+  } else if (['calendar', 'form-app', 'map', 'outliner', 'chat'].includes(kind)) text = '';
+  if (text == null) return false;
+  if (sc.textContent !== text) sc.textContent = text;
+  return true;
 }
 
 function getNoteShortcutStatusText() {
@@ -322191,14 +323307,15 @@ function updateNoteShortcutStatusbar(targetEl) {
 }
 
 function getScriptnoteShortcutStatusText() {
-  // Tab=キャラ選択、Shift+Tab=タイプ選択。同タイプ行追加・セル内貼付・全選択/選択解除も表示する。
+  // キャラ列の選択とタイプ列の選択は別々の操作（キーも別々に変更できる）。
   // 「上へ/下へ」は行移動であることが分かる表記へ変更
   return [
     _shortcutStatusItem('scenario.addRow', '行追加'),
     _shortcutStatusItem('scenario.addRowSameType', '同タイプ行追加'),
     _shortcutStatusItem('scenario.newline', 'セル内改行'),
     _shortcutStatusItem('scenario.deleteRow', '行削除'),
-    _shortcutStatusItem('scenario.tab', 'キャラ選択（Shift+Tab: タイプ）'),
+    _shortcutStatusItem('scenario.tab', 'キャラ選択'),
+    _shortcutStatusItem('scenario.selectType', 'タイプ選択'),
     _shortcutStatusItem('scenario.moveUp', '行を上へ'),
     _shortcutStatusItem('scenario.moveDown', '行を下へ'),
     _shortcutStatusItem('scenario.search', '検索'),
@@ -322817,6 +323934,8 @@ const _shortcutHandlers = {
   'scenario.paste': (e) => _runScriptnoteShortcutAction('scenario.paste', e),
   'scenario.cut': (e) => _runScriptnoteShortcutAction('scenario.cut', e),
   'scenario.tab': (e) => _runScriptnoteShortcutAction('scenario.tab', e),
+  // セルを操作していない時は、同じキーの「次のタブ」を妨げない。
+  'scenario.selectType': (e) => _runScriptnoteShortcutAction('scenario.selectType', e) || _shortcutHandlers['global.nextTab']?.(e),
   'scenario.escape': (e) => _runScriptnoteShortcutAction('scenario.escape', e),
   'scenario.deselectAll': (e) => _runScriptnoteShortcutAction('scenario.deselectAll', e),
   'scenario.pasteInCell': (e) => _runScriptnoteShortcutAction('scenario.pasteInCell', e),

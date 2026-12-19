@@ -1501,7 +1501,8 @@ function _dbFindPaneContextForPath(dbPath) {
   // ペインレジストリへ意図的に登録していない。DOM に紐付けた ctx も明示的な
   // dbPath が一致する場合だけ候補に含め、再描画後も列型情報を正しく参照する。
   if (typeof document !== 'undefined') {
-    const embeds = document.querySelectorAll?.('.gb-production-sheet-embed') || [];
+    // 行・セルの描画から何度も呼ばれるため、画面全体の検索ではなくブラウザが保持する一覧を使う。
+    const embeds = document.getElementsByClassName?.('gb-production-sheet-embed') || [];
     for (const embed of embeds) {
       const ctx = embed?._dbPaneContext;
       if (ctx && (!target || _dbNormalizePath(ctx.dbPath) === target)) return ctx;

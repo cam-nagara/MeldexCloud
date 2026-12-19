@@ -426,11 +426,13 @@
     if (current) return current;
     assertAvailableName(doc, value);
     const used = new Set([...(doc.scenarioTypes || []), ...(doc.characters || [])].map(item => item.id));
+    const defaults = plain(doc.editor?.defaultCharacterStyle);
     const character = {
       id: uniqueId('char', value, used),
+      ...(Object.keys(defaults).length ? { roleStyle: clone(defaults) } : {}),
       name: value,
       typeId: null,
-      nameColor: text(options.nameColor) || '#d4d4d4',
+      nameColor: text(defaults.textColor) || text(options.nameColor) || '#d4d4d4',
     };
     doc.characters.push(character);
     return character;

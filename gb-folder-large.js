@@ -554,9 +554,10 @@
         el.textContent = shown + (st.totalUnfiltered && st.totalUnfiltered !== st.total ? ' / ' + st.totalUnfiltered : '') + ' 項目';
       }
     }
-    const status = document.getElementById('sb-count');
-    if (status && st.loadedOnce && st.folderCount != null && st.folderCount >= 0) {
-      status.textContent = 'フォルダ ' + st.folderCount + ' / ファイル ' + Math.max(0, count(st) - st.folderCount);
+    if (st.loadedOnce && st.folderCount != null && st.folderCount >= 0) {
+      const countText = 'フォルダ ' + st.folderCount + ' / ファイル ' + Math.max(0, count(st) - st.folderCount);
+      if (window.GBStatusBar) window.GBStatusBar.set(st.container || null, 'count', countText);
+      else { const status = document.getElementById('sb-count'); if (status) status.textContent = countText; }
     }
     // ヘッダーは一覧取得前に生成されるため、初期状態では件数0としてdisabledになる。
     // ページ到着後に同じ選択同期を通し、取得済み件数を反映する。

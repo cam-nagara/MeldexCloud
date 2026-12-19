@@ -1,3 +1,8 @@
+        if (_coreAnnotationDistanceToSegment(x, y, a.x, a.y, b.x, b.y) <= tolerance) return true;
+      }
+    } catch {}
+  }
+  const points = (el.getAttribute('points') || '').trim().split(/\s+/)
     .map(pair => pair.split(',').map(Number))
     .filter(pair => Number.isFinite(pair[0]) && Number.isFinite(pair[1]));
   for (let i = 0; i < points.length; i++) {
@@ -893,8 +898,3 @@ function initIframeMarkup(scrollContainer, options = {}) {
       document.addEventListener('pointercancel', onHeaderDragEnd);
     });
     _installNoteResize(note, data, persist);
-    if (typeof AnnotationStickyTail !== 'undefined') {
-      AnnotationStickyTail.install(note, { data, persist, getColor: () => item.color || '#c48080' });
-    }
-
-    const _deleteEmbeddedNote = () => {

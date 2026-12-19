@@ -1110,10 +1110,22 @@ function _ensureCustomUndoDocument(editable) {
   const identity = _customUndoDocumentIdentity(editable);
   if (editable._customUndoDocument !== identity) _resetCustomUndo(editable);
 }
+// 編集面の現在のHTML。ノート本文は段落ごとの文字列を再利用する（1文字ごとに全体を書き出さない）。
+// 返る文字列は editable.innerHTML と同じ。
+function _customUndoHtml(editable) {
+  const tracker = globalThis.MeldexNoteDomTracker;
+  return tracker?.isTracked?.(editable) ? tracker.html(editable) : editable.innerHTML;
+}
+// 入力のたびに持つ「直前の内容」は、ノート本文では全体の文字列を作らずに控え（snap）で持ち、
+// 元に戻す履歴へ積む時にだけ文字列にする。控えが無い面は従来どおり html の文字列で持つ。
+function _customUndoSnap(editable) {
+  const tracker = globalThis.MeldexNoteDomTracker;
+  return tracker?.isTracked?.(editable) ? tracker.snapshot(editable) : null;
+}
 function _customUndoPush(stack, editable, snapshot = null) {
   const selections = _customUndoSelections.get(stack) || [];
   selections.length = stack.length; // no-op操作が既存の配列からpopされた場合も揃える。
-  const html = snapshot ? snapshot.html : editable.innerHTML;
+  const html = snapshot ? snapshot.html : _customUndoHtml(editable);
   stack.push(html);
   selections.push({ html, selection: snapshot ? snapshot.selection : _customUndoSelection(editable),
     frontmatter: snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'frontmatter') ? snapshot.frontmatter : editable.dataset.frontmatter,
@@ -1155,7 +1167,8 @@ function _scopedNoteUndoState(editable) {
   _ensureCustomUndoDocument(editable);
   let value = _scopedNoteUndoStates.get(editable);
   if (!value || value.stack !== editable._customUndoStack) {
-    value = { stack: editable._customUndoStack, html: editable.innerHTML,
+    const snap = _customUndoSnap(editable);
+    value = { stack: editable._customUndoStack, snap, html: snap ? null : editable.innerHTML,
       selection: _customUndoSelection(editable), kind: '', time: 0, after: null, pending: null, composing: false };
     _scopedNoteUndoStates.set(editable, value);
   }
@@ -1163,7 +1176,9 @@ function _scopedNoteUndoState(editable) {
 }
 function _syncScopedNoteUndoState(editable, value, kind = '') {
   if (!value) return;
-  value.html = editable.innerHTML;
+  const tracker = globalThis.MeldexNoteDomTracker;
+  value.snap = tracker?.isTracked?.(editable) ? tracker.snapshot(editable) : null;
+  value.html = value.snap ? null : editable.innerHTML;
   value.selection = _customUndoSelection(editable);
   value.after = value.selection;
   value.kind = kind;
@@ -1187,7 +1202,8 @@ document.addEventListener('beforeinput', event => {
     _applyCustomUndo(editable, event.inputType === 'historyRedo');
     return;
   }
-  value.pending = { html: editable.innerHTML, selection: _customUndoSelection(editable) };
+  const snap = _customUndoSnap(editable);
+  value.pending = { snap, html: snap ? null : editable.innerHTML, selection: _customUndoSelection(editable) };
 }, true);
 document.addEventListener('compositionstart', event => {
   const value = _scopedNoteUndoState(_customUndoHost(event.target));
@@ -1198,7 +1214,7 @@ document.addEventListener('compositionend', event => {
   const value = _scopedNoteUndoState(editable);
   if (!value) return;
   value.composing = false;
-  if (value.kind === 'composition' && editable._customUndoStack.at(-1) === editable.innerHTML) {
+  if (value.kind === 'composition' && editable._customUndoStack.at(-1) === _customUndoHtml(editable)) {
     _customUndoPop(editable._customUndoStack);
     editable._lastCustomOp = editable._customUndoStack.length > 0;
     value.kind = '';
@@ -1212,7 +1228,8 @@ function _applyCustomUndo(editable, redo) {
   const scroll = window.MeldexNoteRuby?.captureScroll?.(editable);
   _customUndoPush(redo ? editable._customUndoStack : editable._customRedoStack, editable);
   const snapshot = _customUndoPop(source);
-  editable.innerHTML = snapshot.html;
+  // 違う段落だけを差し替える。差し替えで再現できない時（埋め込みブロックを含む等）は全体を置き換える。
+  if (!globalThis.MeldexNoteDomTracker?.applyHtml?.(editable, snapshot.html)) editable.innerHTML = snapshot.html;
   globalThis.MeldexNoteEmbedBlock?.restoreUndo?.(editable, snapshot.embeds);
   if (snapshot.frontmatter !== undefined && editable.dataset.frontmatter !== snapshot.frontmatter) {
     editable.dataset.frontmatter = snapshot.frontmatter;
@@ -1249,13 +1266,19 @@ document.addEventListener('input', function(e) {
     return;
   }
   if (scoped) {
-    const before = scoped.pending || { html: scoped.html, selection: scoped.selection };
+    const before = scoped.pending || { html: scoped.html, snap: scoped.snap, selection: scoped.selection };
     const kind = scoped.composing || e.isComposing || /Composition/.test(e.inputType || '') ? 'composition' : e.inputType || 'command';
     const continuous = kind === scoped.kind && Date.now() - scoped.time < 750
       && (kind === 'composition' || (['insertText', 'deleteContentBackward', 'deleteContentForward'].includes(kind)
         && JSON.stringify(before.selection) === JSON.stringify(scoped.after)));
-    if (before.html !== editable.innerHTML) {
-      if (!continuous) _customUndoPush(editable._customUndoStack, editable, before);
+    // 直前の内容と変わったか。ノート本文は段落ごとの控え同士で比べ、全体の文字列は履歴へ積む時だけ作る。
+    const tracker = globalThis.MeldexNoteDomTracker;
+    const nowSnap = before.snap && tracker?.isTracked?.(editable) ? tracker.snapshot(editable) : null;
+    const known = nowSnap ? tracker.sameSnapshot(before.snap, nowSnap) : null;
+    const beforeHtml = () => (before.snap ? before.snap.html() : before.html);
+    const changed = known == null ? beforeHtml() !== (nowSnap ? nowSnap.html() : editable.innerHTML) : !known;
+    if (changed) {
+      if (!continuous) _customUndoPush(editable._customUndoStack, editable, { html: beforeHtml(), selection: before.selection });
       editable._customRedoStack.length = 0;
       editable._lastCustomOp = true;
     }

@@ -521,14 +521,40 @@
     return blob ? { blob, width: outW, height: outH } : null;
   }
 
+  // ノート本文（上から下へ流れる文章）の、見本の枠に入る上端の段落だけを複製する。枠より下の段落は
+  // 写らないので複製しない。文書の先頭からの並びは保つ（複製後に元の要素と順番で対応させるため）。
+  // 縦書きや、ノート本文以外（位置を指定して置く要素がある面）は対象外で、従来どおり全体を複製する。
+  function cloneVisibleTop(target, rect, height) {
+    if (typeof target.matches !== 'function' || !target.matches('#page-content, [data-editor-local-id="page-content"]')) return null;
+    if (typeof getComputedStyle !== 'function' || getComputedStyle(target).writingMode !== 'horizontal-tb') return null;
+    const scale = (rect.height / Math.max(1, target.offsetHeight)) || 1;
+    const limit = height + 80;
+    let cut = false;
+    const copy = source => {
+      const shell = source.cloneNode(false);
+      for (let node = source.firstChild; node && !cut; node = node.nextSibling) {
+        if (node.nodeType === 1) {
+          const top = (node.getBoundingClientRect().top - rect.top) / scale + target.scrollTop;
+          if (top > limit) { cut = true; break; }
+          if (node.tagName === 'SECTION' && node.classList.contains('heading-section')) { shell.appendChild(copy(node)); continue; }
+        }
+        shell.appendChild(node.cloneNode(true));
+      }
+      return shell;
+    };
+    return copy(target);
+  }
+
   async function rasterizeLive(target) {
     // 画面の倍率（html の zoom）に左右されない配置上の寸法で組む。
     const rect = target.getBoundingClientRect();
     const width = Math.round(target.offsetWidth || rect.width), height = Math.round(target.offsetHeight || rect.height);
     if (width < 40 || height < 40) return null;
-    if (target.getElementsByTagName('*').length > MAX_NODES) return null;
     if (target.matches(NOT_READY) || target.querySelector(NOT_READY)) return null;
-    const clone = target.cloneNode(true);
+    // 長いノートは、見本に写る上端の範囲だけを複製する（全体を複製すると、1,000段落で約0.4秒画面が止まる）。
+    // 撮る・撮らないの基準（要素数の上限）は変えない。
+    if (target.getElementsByTagName('*').length > MAX_NODES) return null;
+    const clone = cloneVisibleTop(target, rect, height) || target.cloneNode(true);
     inlineLiveState(target, clone);
     clone.querySelectorAll(STRIP).forEach(node => node.remove());
     frameStyle(clone, width, height, true);

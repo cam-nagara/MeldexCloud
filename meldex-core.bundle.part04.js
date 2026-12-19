@@ -1,3 +1,8 @@
+    if (typeof AnnotationStickyTail !== 'undefined') {
+      AnnotationStickyTail.install(note, { data, persist, getColor: () => item.color || '#c48080' });
+    }
+
+    const _deleteEmbeddedNote = () => {
       const payload = _notePayload(data, editor, note);
       payload.deleted = true;
       payload.deletedAt = new Date().toISOString();
@@ -893,8 +898,3 @@ function initStandaloneMarkup(container, getTargetPath) {
       } else {
         el.setAttribute('stroke-width', isPen ? '3' : '12');
       }
-      el.setAttribute('stroke-opacity', type === 'marker' ? String(normalizedOpacity * 0.5) : String(normalizedOpacity));
-      el.setAttribute('stroke-linecap', 'round'); el.setAttribute('stroke-linejoin', 'round');
-    }
-    if (annId) el.dataset.annId = annId;
-    layer.appendChild(el);

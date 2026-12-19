@@ -881,8 +881,7 @@ function _renameRuntimePathReferences(oldPath, newPath, exactLabel) {
         const el = document.getElementById(id);
         if (el && !el.querySelector('input')) { el.textContent = exactLabel; window.MeldexFileLockBadge?.apply?.(el, newPath); }
       }
-      const status = document.getElementById('sb-category');
-      if (status) status.textContent = 'シート: ' + exactLabel;
+      window.GBStatusBar?.set(document.getElementById('db-view-container'), 'category', 'シート: ' + exactLabel);
       if (state.dbMetadata) state.dbMetadata.display_title = exactLabel;
     }
     if (state.currentPagePath === newPath && state.view === 'page') {
@@ -898,3 +897,4 @@ function _renameRuntimePathReferences(oldPath, newPath, exactLabel) {
         bd._preservedFrontmatter = header.replace(/^---\n/, '').replace(/\n---\n?$/, '');
       }
       const title = document.getElementById('bd-title');
+      if (title && document.activeElement !== title) title.textContent = exactLabel;

@@ -117,8 +117,9 @@ function _folderUpdateStatusCounts(items) {
   const list = Array.isArray(items) ? items : [];
   const folderCount = list.reduce((count, item) => count + (item?.type === 'folder' ? 1 : 0), 0);
   const fileCount = list.length - folderCount;
-  const countEl = document.getElementById('sb-count');
-  if (countEl) countEl.textContent = `フォルダ ${folderCount} / ファイル ${fileCount}`;
+  const countText = `フォルダ ${folderCount} / ファイル ${fileCount}`;
+  if (window.GBStatusBar) window.GBStatusBar.set(_folderRenderContainerOverride || document.getElementById('folder-view'), 'count', countText);
+  else { const countEl = document.getElementById('sb-count'); if (countEl) countEl.textContent = countText; }
 }
 
 async function openFolder(label, path, opts) {

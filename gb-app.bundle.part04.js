@@ -1,4 +1,3 @@
-  delete fetchOpts.timeoutMs;
   let timedOut = false;
   let onExternalAbort = null;
   if (externalSignal) {
@@ -898,3 +897,4 @@ apiFetch = async function(path, opts) {
       });
     }
     // 移動・削除の後に、フォルダパネルの監視が自分の変更で一覧を読み直さないよう、表示中のフォルダの世代を付ける（M-029 方針8）
+    const folderWatchHeader = window.MeldexFolderWatchSelfChanges?.header?.(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, ''));

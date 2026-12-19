@@ -120,7 +120,8 @@ const GB_SHORTCUTS = {
   'scenario.copy':         { key: 'ctrl+c',       label: 'セルのコピー',              scope: 'scenario' },
   'scenario.paste':        { key: 'ctrl+v',       label: 'セルの貼り付け',            scope: 'scenario' },
   'scenario.cut':          { key: 'ctrl+x',       label: 'セルの切り取り',            scope: 'scenario' },
-  'scenario.tab':          { key: 'tab',          label: 'キャラ選択（Shift+Tab: タイプ選択）', scope: 'scenario' },
+  'scenario.tab':          { key: 'tab',          label: 'キャラ列の選択',            scope: 'scenario' },
+  'scenario.selectType':   { key: 'ctrl+tab',     label: 'タイプ列の選択',            scope: 'scenario' },
   'scenario.escape':       { key: 'escape',       label: '編集キャンセル',             scope: 'scenario' },
   'scenario.deselectAll':  { key: 'ctrl+d',       label: '選択を解除',                scope: 'scenario' },
   'scenario.pasteInCell':  { key: 'ctrl+shift+v', label: 'セル内に貼り付け',           scope: 'scenario' },
@@ -436,9 +437,62 @@ function getShortcutKey(id) {
 
 function _shortcutStatusItem(id, label) {
   const key = getShortcutKey(id);
-  if (!key) return '';
+  // キーを変えられない操作（「Shift+Enter（セル選択中）」など）は、定義の表示用の文言を出す。
+  if (!key) return GB_SHORTCUTS[id]?.display ? GB_SHORTCUTS[id].display + ' ' + label : '';
   const display = typeof _formatKeyDisplay === 'function' ? _formatKeyDisplay(key) : key;
   return display + ' ' + label;
+}
+
+function getBoardShortcutStatusText() {
+  return [
+    _shortcutStatusItem('board.addSibling', '同階層トピック'),
+    _shortcutStatusItem('board.addChildTab', 'サブトピック'),
+    _shortcutStatusItem('board.edit', 'テキスト編集'),
+    _shortcutStatusItem('board.delete', '削除'),
+    _shortcutStatusItem('board.group', 'グループ化'),
+    _shortcutStatusItem('board.search', '検索'),
+    _shortcutStatusItem('board.selectAll', '全選択'),
+    _shortcutStatusItem('board.deselectAll', '選択解除'),
+    _shortcutStatusItem('board.zoomFit', '全体表示'),
+    _shortcutStatusItem('board.mouseLine', 'ライン'),
+    _shortcutStatusItem('board.spacePan', '表示位置を移動'),
+  ].filter(Boolean).join(' | ');
+}
+
+// ステータスバーの一覧は「いま操作している面」のアプリで決める。
+// サブパネル・トピック内のエディタが操作対象ならそのアプリ、そうでなければアクティブなパネルのタブ。
+// 表示中のどこかにシートがあるだけでは切り替えない（2026-12-18: シナリオ操作中に別アプリの一覧が出ていた）。
+function _activeShortcutSurfaceKind() {
+  const host = window.GBEditorHost?.get?.();
+  if (host && host.surface !== 'main' && host.kind) return host.kind;
+  try {
+    const paneId = typeof GBLayout !== 'undefined' ? GBLayout.activePane : '';
+    const info = paneId ? GBLayout.findNode(GBLayout.root, paneId) : null;
+    const tab = info?.node?.tabs?.[info.node.activeTabIndex];
+    if (tab?.type && tab.type !== 'subpanel') return tab.type;
+  } catch (_) { /* レイアウト未初期化 */ }
+  return '';
+}
+
+function refreshShortcutStatusbar() {
+  // ファイル名・件数の区画も、同じ「操作中のパネルが変わった」合図で切り替える。
+  window.GBStatusBar?.refresh();
+  const sc = document.getElementById('sb-shortcuts');
+  if (!sc) return false;
+  const kind = _activeShortcutSurfaceKind();
+  let text = null;
+  if (kind === 'scriptnote') text = getScriptnoteShortcutStatusText();
+  else if (kind === 'board') text = getBoardShortcutStatusText();
+  else if (kind === 'page' || kind === 'entity') text = getNoteShortcutStatusText();
+  else if (kind === 'csv') text = getCsvShortcutStatusText();
+  else if (kind === 'media') text = getMediaViewerShortcutStatusText();
+  else if (kind === 'database' || kind === 'pivot') {
+    text = (typeof isCsvSheetModeActive === 'function' && isCsvSheetModeActive() && !window.GBEditorHost?.get?.())
+      ? getCsvShortcutStatusText() : getDatabaseShortcutStatusText();
+  } else if (['calendar', 'form-app', 'map', 'outliner', 'chat'].includes(kind)) text = '';
+  if (text == null) return false;
+  if (sc.textContent !== text) sc.textContent = text;
+  return true;
 }
 
 function getNoteShortcutStatusText() {
@@ -459,14 +513,15 @@ function updateNoteShortcutStatusbar(targetEl) {
 }
 
 function getScriptnoteShortcutStatusText() {
-  // Tab=キャラ選択、Shift+Tab=タイプ選択。同タイプ行追加・セル内貼付・全選択/選択解除も表示する。
+  // キャラ列の選択とタイプ列の選択は別々の操作（キーも別々に変更できる）。
   // 「上へ/下へ」は行移動であることが分かる表記へ変更
   return [
     _shortcutStatusItem('scenario.addRow', '行追加'),
     _shortcutStatusItem('scenario.addRowSameType', '同タイプ行追加'),
     _shortcutStatusItem('scenario.newline', 'セル内改行'),
     _shortcutStatusItem('scenario.deleteRow', '行削除'),
-    _shortcutStatusItem('scenario.tab', 'キャラ選択（Shift+Tab: タイプ）'),
+    _shortcutStatusItem('scenario.tab', 'キャラ選択'),
+    _shortcutStatusItem('scenario.selectType', 'タイプ選択'),
     _shortcutStatusItem('scenario.moveUp', '行を上へ'),
     _shortcutStatusItem('scenario.moveDown', '行を下へ'),
     _shortcutStatusItem('scenario.search', '検索'),
@@ -1085,6 +1140,8 @@ const _shortcutHandlers = {
   'scenario.paste': (e) => _runScriptnoteShortcutAction('scenario.paste', e),
   'scenario.cut': (e) => _runScriptnoteShortcutAction('scenario.cut', e),
   'scenario.tab': (e) => _runScriptnoteShortcutAction('scenario.tab', e),
+  // セルを操作していない時は、同じキーの「次のタブ」を妨げない。
+  'scenario.selectType': (e) => _runScriptnoteShortcutAction('scenario.selectType', e) || _shortcutHandlers['global.nextTab']?.(e),
   'scenario.escape': (e) => _runScriptnoteShortcutAction('scenario.escape', e),
   'scenario.deselectAll': (e) => _runScriptnoteShortcutAction('scenario.deselectAll', e),
   'scenario.pasteInCell': (e) => _runScriptnoteShortcutAction('scenario.pasteInCell', e),

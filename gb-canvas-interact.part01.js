@@ -111,6 +111,8 @@ function bdFindNodeDropTargetAtPoint(clientX, clientY, dragIds) {
         return card;
       }
       if (hit.closest?.('.bd-resize, .bd-selection-rect')) continue;
+      // 選択中のラインのハンドル（トピックより上の層）も、落とし先の判定では素通しにする。
+      if (hit.closest?.('[data-bd-role="selection-svg"]')) continue;
       // A sidebar, modal, or any other real occluder must still block the drop.
       return null;
     }

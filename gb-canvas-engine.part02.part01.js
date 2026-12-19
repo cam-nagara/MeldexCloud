@@ -769,13 +769,15 @@ function _bdBindConnectionEndpointDrag(handleEl, conn, side) {
       document.removeEventListener('pointermove', onMove);
       document.removeEventListener('pointerup', onUp);
       document.removeEventListener('pointercancel', onCancel);
+      // 落とし先は、ハンドルを素通しにしている間（ドラッグ中の印がある間）に調べる。
+      // ハンドルはトピックより上の層にあり、印を先に外すとポインタの真下のハンドル自身が拾われる。
+      const target = options.cancelled ? null : document.elementFromPoint(up.clientX, up.clientY);
       if (bdCanvasEl) bdCanvasEl.classList.remove('bd-endpoint-dragging');
       if (options.cancelled) {
         clearHover();
         if (typeof bdDrawConns === 'function') bdDrawConns({ connIds: [conn.id], reason: 'endpoint-drag-cancel' });
         return;
       }
-      const target = document.elementFromPoint(up.clientX, up.clientY);
       const cardEl = target?.closest?.('.bd-node');
       clearHover();
       const dropW = bdScreenToWorld(up.clientX, up.clientY);

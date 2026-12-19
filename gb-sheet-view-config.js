@@ -133,7 +133,15 @@ function _ensureDbViewTypeSpecific(view, cfg) {
       : (cfg.formConfig != null ? _cloneDbViewValue(cfg.formConfig, null) : null);
   }
 }
-function _normalizeSavedDbViewForV2(view, cfg, index) {
+// options.ownValues: view が呼び出し側だけの持ち物（保存文字列から読んだ直後・複製した直後）の時に true。
+// ビュー自身の値を自分へ複製し直す処理を省く（手動の並び順は全トピックぶんの名前を持つため、読むたびの複製が
+// 数万トピックで1回数msになり、1操作の中で何百回も走っていた。M-041）。型の補正と、シート共通の値から
+// 引き継ぐ時の複製は従来どおり行う。
+function _normalizeSavedDbViewForV2(view, cfg, index, options) {
+  const own = !!(options && options.ownValues === true);
+  const ownArray = value => (own ? (Array.isArray(value) ? value : []) : _cloneDbViewArray(value));
+  const ownObject = value => (own ? (_isDbViewPlainObject(value) ? value : {}) : _cloneDbViewObject(value));
+  const ownValue = value => (own ? value : _cloneDbViewValue(value, null));
   const v = _isDbViewPlainObject(view) ? view : {};
   if (!String(v.id || '').trim()) v.id = _newDbSavedViewId();
   v.viewMode = _normalizeDbViewModeValue(v.viewMode || cfg.currentViewMode || 'pivot');
@@ -143,32 +151,32 @@ function _normalizeSavedDbViewForV2(view, cfg, index) {
       : (index === 0 ? 'テーブル' : 'テーブル ' + (index + 1));
   }
   if (v.hiddenCols == null) v.hiddenCols = _cloneDbViewArray(cfg.hiddenCols);
-  else v.hiddenCols = _cloneDbViewArray(v.hiddenCols);
+  else v.hiddenCols = ownArray(v.hiddenCols);
   if (v.pinnedCols == null) v.pinnedCols = _cloneDbViewArray(cfg.pinnedCols);
-  else v.pinnedCols = _cloneDbViewArray(v.pinnedCols);
+  else v.pinnedCols = ownArray(v.pinnedCols);
   if (v.colOrder == null) v.colOrder = cfg.colOrder == null ? null : _cloneDbViewValue(cfg.colOrder, null);
-  else v.colOrder = _cloneDbViewValue(v.colOrder, null);
+  else v.colOrder = ownValue(v.colOrder);
   if (v.advancedFilters == null) v.advancedFilters = _cloneDbViewArray(cfg.advancedFilters);
-  else v.advancedFilters = _cloneDbViewArray(v.advancedFilters);
+  else v.advancedFilters = ownArray(v.advancedFilters);
   if (v.columnValueFilters == null) v.columnValueFilters = _cloneDbViewObject(cfg.columnValueFilters);
-  else v.columnValueFilters = _cloneDbViewObject(v.columnValueFilters);
+  else v.columnValueFilters = ownObject(v.columnValueFilters);
   if (v.conditionalFormat == null) v.conditionalFormat = !!cfg.conditionalFormat;
   else v.conditionalFormat = !!v.conditionalFormat;
   if (v.conditionalColors == null) v.conditionalColors = _cloneDbViewObject(cfg.conditionalColors);
-  else v.conditionalColors = _cloneDbViewObject(v.conditionalColors);
+  else v.conditionalColors = ownObject(v.conditionalColors);
   if (v.filter == null) v.filter = 'disabled';
   if (v.sortConfig == null) v.sortConfig = cfg.sortConfig == null ? null : _cloneDbViewValue(cfg.sortConfig, null);
-  else v.sortConfig = _cloneDbViewValue(v.sortConfig, null);
+  else v.sortConfig = ownValue(v.sortConfig);
   if (v.manualOrder == null) v.manualOrder = cfg.manualOrder == null ? null : _cloneDbViewValue(cfg.manualOrder, null);
-  else v.manualOrder = _cloneDbViewValue(v.manualOrder, null);
+  else v.manualOrder = ownValue(v.manualOrder);
   if (v.showFooter == null) v.showFooter = !!cfg.showFooter;
   else v.showFooter = !!v.showFooter;
   if (v.entityColumnPinned == null) v.entityColumnPinned = cfg.entityColumnPinned !== false;
   else v.entityColumnPinned = v.entityColumnPinned !== false;
   if (v.countTypes == null) v.countTypes = _cloneDbViewObject(cfg.countTypes);
-  else v.countTypes = _cloneDbViewObject(v.countTypes);
+  else v.countTypes = ownObject(v.countTypes);
   if (v.colWidths == null) v.colWidths = _cloneDbViewObject(cfg.colWidths);
-  else v.colWidths = _cloneDbViewObject(v.colWidths);
+  else v.colWidths = ownObject(v.colWidths);
   if (v.thumbnailSize == null) v.thumbnailSize = cfg.thumbnailSize || 'small';
   _ensureDbViewTypeSpecific(v, cfg);
   return v;
@@ -263,7 +271,8 @@ function _hasMeaningfulDbViewConfigState(cfg) {
   if (Number.isInteger(cfg.currentViewIdx) && cfg.currentViewIdx > 0) return true;
   return views.some((view, index) => _hasMeaningfulDbSavedViewState(view, index));
 }
-function _migrateLegacyViewConfig(dbPath, cfg) {
+function _migrateLegacyViewConfig(dbPath, cfg, options) {
+  const viewOptions = options && options.ownValues === true ? { ownValues: true } : undefined;
   const config = _isDbViewPlainObject(cfg) ? cfg : {};
   if (!dbPath) return { cfg: config, changed: false };
   if (config._viewMigrationV2Done === true) {
@@ -272,7 +281,7 @@ function _migrateLegacyViewConfig(dbPath, cfg) {
     const usedIds = new Set();
     config.savedViews = config.savedViews.map((view, index) => {
       const originalId = String(view?.id || '').trim();
-      const normalized = _normalizeSavedDbViewForV2(view, config, index);
+      const normalized = _normalizeSavedDbViewForV2(view, config, index, viewOptions);
       if (!originalId || originalId !== normalized.id) repaired = true;
       if (!normalized.id || usedIds.has(normalized.id)) {
         normalized.id = _newDbSavedViewId();
@@ -293,7 +302,7 @@ function _migrateLegacyViewConfig(dbPath, cfg) {
 
   const legacyView = _makeLegacyDbSavedView(config);
   const existingViews = Array.isArray(config.savedViews) ? config.savedViews : [];
-  config.savedViews = existingViews.map((view, index) => _normalizeSavedDbViewForV2(view, config, index));
+  config.savedViews = existingViews.map((view, index) => _normalizeSavedDbViewForV2(view, config, index, viewOptions));
   if (config.savedViews.length === 0) {
     config.savedViews.push(legacyView);
     config.currentViewIdx = 0;
@@ -559,19 +568,60 @@ function getDbViewConfig(dbPath) {
   if (_dbViewConfigReadMemo) _dbViewConfigReadMemo.set(memoKey, cfg);
   return cfg;
 }
+// 保存文字列を解釈した結果の控え。同じ文字列をもう一度読む時は、解釈し直さずに控えの複製を返す
+// （手動の並び順が全トピックぶんの名前を持つシートで、設定を読むたびに数百KBの文字列を解釈していた。M-041）。
+// 控えそのものは外へ渡さない（呼び出し側は受け取った設定を書き換えてから保存するため、毎回別の複製を渡す）。
+// 保存文字列が1文字でも変われば控えは使われない。
+const _dbViewConfigParsedCache = new Map();
+const _DB_VIEW_CONFIG_PARSED_CACHE_MIN_CHARS = 4096;
+function _copyDbViewConfigJsonValue(value) {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    const out = new Array(value.length);
+    for (let i = 0; i < value.length; i += 1) {
+      const item = value[i];
+      out[i] = (item !== null && typeof item === 'object') ? _copyDbViewConfigJsonValue(item) : item;
+    }
+    return out;
+  }
+  const out = {};
+  const keys = Object.keys(value);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    const item = value[key];
+    const copied = (item !== null && typeof item === 'object') ? _copyDbViewConfigJsonValue(item) : item;
+    if (key === '__proto__') Object.defineProperty(out, key, { value: copied, writable: true, enumerable: true, configurable: true });
+    else out[key] = copied;
+  }
+  return out;
+}
+function _parseDbViewConfigStorageText(storageKey, text) {
+  if (typeof text !== 'string' || text.length < _DB_VIEW_CONFIG_PARSED_CACHE_MIN_CHARS
+      || (typeof window !== 'undefined' && window.__meldexDisableViewConfigParsedCache === true)) {
+    return JSON.parse(text) || {};
+  }
+  const cached = _dbViewConfigParsedCache.get(storageKey);
+  if (cached && cached.text === text) return _copyDbViewConfigJsonValue(cached.parsed);
+  const parsed = JSON.parse(text) || {};
+  _dbViewConfigParsedCache.delete(storageKey);
+  _dbViewConfigParsedCache.set(storageKey, { text, parsed: _copyDbViewConfigJsonValue(parsed) });
+  while (_dbViewConfigParsedCache.size > 6) _dbViewConfigParsedCache.delete(_dbViewConfigParsedCache.keys().next().value);
+  return parsed;
+}
 function _readDbViewConfigFromStorage(dbPath) {
   const fileId = MeldexSheetViewConfigEnvironment.fileId(dbPath);
   let cfg = {};
   if (fileId) {
-    try { const v = localStorage.getItem('dbViewConfig:' + fileId); if (v) cfg = JSON.parse(v) || {}; } catch { cfg = {}; }
+    try { const v = localStorage.getItem('dbViewConfig:' + fileId); if (v) cfg = _parseDbViewConfigStorageText('dbViewConfig:' + fileId, v); } catch { cfg = {}; }
   }
   if (!fileId || Object.keys(cfg).length === 0) {
     try {
       const v = localStorage.getItem('dbViewConfig:' + (dbPath || ''));
-      if (v) cfg = JSON.parse(v) || {};
+      if (v) cfg = _parseDbViewConfigStorageText('dbViewConfig:' + (dbPath || ''), v);
     } catch {}
   }
-  const migrated = _migrateLegacyViewConfig(dbPath, cfg);
+  // 読んだ直後の設定は呼び出し側だけの持ち物なので、ビュー自身の値の複製し直しを省く。
+  const migrated = _migrateLegacyViewConfig(dbPath, cfg, { ownValues: true });
   const productionRepaired = typeof repairProductionManagementDbViewConfig === 'function'
     && repairProductionManagementDbViewConfig(dbPath, migrated.cfg);
   if (migrated.changed || productionRepaired) _persistMigratedDbViewConfig(dbPath, migrated.cfg);

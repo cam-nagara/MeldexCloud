@@ -332,6 +332,11 @@
   width: auto;
   height: var(--sn2-caret-width, var(--editor-caret-width, 2px));
 }
+/* 縦書きの縦中横の中: 文字が横に並ぶので、キャレットは縦線（高さはJSが文字の高さを入れる） */
+.sn2-scroll.sn2-vertical .sn2-custom-caret.sn2-custom-caret-upright {
+  width: var(--sn2-caret-width, var(--editor-caret-width, 2px));
+  height: auto;
+}
 @keyframes sn2-caret-blink {
   0%, 100% { opacity: 1; }
   50% { opacity: 0; }

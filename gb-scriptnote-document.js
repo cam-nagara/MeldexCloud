@@ -274,8 +274,16 @@ function _scriptNoteSerializedTypes(doc) {
   });
 }
 
-function serializeScriptNoteDoc(doc) {
-  if (!doc || typeof doc !== 'object') return null;
+// 計測用の回数。入力1回ごとの全文変換・全行走査が増えていないかを回帰テストが検査する。
+const _scriptNotePerfStats = (typeof globalThis !== 'undefined')
+  ? (globalThis.__sn2PerfStats || (globalThis.__sn2PerfStats = {}))
+  : {};
+function _scriptNotePerfCount(name, by = 1) {
+  _scriptNotePerfStats[name] = (_scriptNotePerfStats[name] || 0) + by;
+}
+
+// rows だけを差し替えて直列化する。行以外（タイプ・キャラ・表示設定など）の結果は rows に依存しない。
+function _scriptNoteSerializeWithRows(doc, rows) {
   if (typeof MeldexRubyPresentation !== 'undefined') MeldexRubyPresentation.ensureDocument(doc);
   if (!doc.editor || typeof doc.editor !== 'object' || Array.isArray(doc.editor)) doc.editor = {};
   _scriptNoteEnsureV4EditorDefaults(doc);
@@ -304,11 +312,231 @@ function serializeScriptNoteDoc(doc) {
     ...(doc.rubyPresentation && typeof doc.rubyPresentation === 'object'
       ? { rubyPresentation: { ...doc.rubyPresentation } }
       : {}),
-    rows: _scriptNoteNormalizeRows(doc.rows, Date.now()),
+    rows: _scriptNoteNormalizeRows(rows, Date.now()),
     source: _scriptNotePlainObject(doc.source),
   };
   const roleModel = _scriptNoteRoleModel();
   return roleModel ? roleModel.prepareForSave(serialized) : serialized;
+}
+
+function serializeScriptNoteDoc(doc) {
+  if (!doc || typeof doc !== 'object') return null;
+  _scriptNotePerfCount('fullSerialize');
+  return _scriptNoteSerializeWithRows(doc, doc.rows);
+}
+
+// ---- 行ごとの直列化結果の再利用 ----
+// 保存・下書き・取り消しの記録は、同じ内容の文書を何度も文字列へ変換していた。
+// 行の変換結果は「その行の内容」と「タイプ・キャラの一覧」だけで決まるので、どちらも
+// 変わっていない行は前回の文字列をそのまま使う。再利用の可否は毎回その場の内容と比べて
+// 決める（変更の通知漏れに頼らない）ため、結果は serializeScriptNoteDoc と必ず一致する。
+const SCRIPTNOTE_ROWS_SENTINEL = '__meldex_scriptnote_rows_7f3a91c2__';
+const _scriptNoteRowJsonCache = new WeakMap();
+const _scriptNoteTablesTokenByDoc = new WeakMap();
+const _scriptNoteLastJsonByDoc = new WeakMap();
+const _SCRIPTNOTE_STUB_ROW = Object.freeze({
+  id: '__meldex_scriptnote_stub_row__', role: '', roleRef: { kind: 'none', id: 'none' },
+  character: '', characterRef: { kind: 'none', id: 'none' }, type: '', typeRef: { kind: 'none', id: 'none' },
+  status: '', text: '', columns: {},
+});
+
+function _scriptNoteCacheClone(value) {
+  if (Array.isArray(value)) return value.map(_scriptNoteCacheClone);
+  if (value && typeof value === 'object') {
+    const copy = {};
+    for (const key of Object.keys(value)) copy[key] = _scriptNoteCacheClone(value[key]);
+    return copy;
+  }
+  return value;
+}
+
+// キーの並びも含めて同じかを調べる（並びが変わると直列化結果の並びも変わるため）。
+function _scriptNoteCacheEquals(left, right) {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  const leftArray = Array.isArray(left);
+  if (leftArray !== Array.isArray(right)) return false;
+  if (leftArray) {
+    if (left.length !== right.length) return false;
+    for (let index = 0; index < left.length; index += 1) {
+      if (left[index] !== right[index] && !_scriptNoteCacheEquals(left[index], right[index])) return false;
+    }
+    return true;
+  }
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (let index = 0; index < leftKeys.length; index += 1) {
+    const key = leftKeys[index];
+    if (key !== rightKeys[index]) return false;
+    const a = left[key];
+    const b = right[key];
+    if (a !== b && !_scriptNoteCacheEquals(a, b)) return false;
+  }
+  return true;
+}
+
+// 行の内容の控え。行は「文字列の項目＋小さな入れ子（typeRef 等）」なので、入れ子1段までを
+// 平らな配列で持ち、照合を1行あたり十数回の比較で済ませる（1万行で約2ms）。
+function _scriptNoteRowFingerprint(row) {
+  const keys = [];
+  const values = [];
+  for (const key in row) {
+    keys.push(key);
+    const value = row[key];
+    if (value && typeof value === 'object') {
+      const flat = !Array.isArray(value) && Object.values(value).every(item => item === null || typeof item !== 'object');
+      values.push(flat
+        ? { flatKeys: Object.keys(value), flatValues: Object.values(value), deep: null }
+        : { flatKeys: null, flatValues: null, deep: _scriptNoteCacheClone(value) });
+    } else {
+      values.push(value);
+    }
+  }
+  return { keys, values };
+}
+
+function _scriptNoteRowMatchesFingerprint(fingerprint, row) {
+  const keys = fingerprint.keys;
+  const values = fingerprint.values;
+  let index = 0;
+  for (const key in row) {
+    if (keys[index] !== key) return false;
+    const value = row[key];
+    const kept = values[index];
+    if (value !== kept) {
+      if (!value || typeof value !== 'object' || !kept || typeof kept !== 'object') return false;
+      const flatKeys = kept.flatKeys;
+      if (!flatKeys) {
+        if (!_scriptNoteCacheEquals(kept.deep, value)) return false;
+      } else {
+        if (Array.isArray(value)) return false;
+        const flatValues = kept.flatValues;
+        let inner = 0;
+        for (const innerKey in value) {
+          if (flatKeys[inner] !== innerKey || flatValues[inner] !== value[innerKey]) return false;
+          inner += 1;
+        }
+        if (inner !== flatKeys.length) return false;
+      }
+    }
+    index += 1;
+  }
+  return index === keys.length;
+}
+
+function _scriptNoteCacheableValue(value, depth = 0) {
+  if (value === null) return true;
+  const type = typeof value;
+  if (type === 'string' || type === 'boolean') return true;
+  if (type === 'number') return Number.isFinite(value);
+  if (type !== 'object' || depth > 6) return false;
+  if (Array.isArray(value)) return value.every(item => _scriptNoteCacheableValue(item, depth + 1));
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return false;
+  for (const key of Object.keys(value)) {
+    if (!_scriptNoteCacheableValue(value[key], depth + 1)) return false;
+  }
+  return true;
+}
+
+function _scriptNotePrettyRow(compactSource) {
+  return JSON.stringify(compactSource, null, 2).replace(/^/gm, '    ');
+}
+
+// 戻り値: { head: 行以外を直列化したオブジェクト（rows は目印の文字列）, rows: [{ compact, pretty() }] }
+// 再利用できない形（行IDの重複・欠落、旧形式、特殊な値）は null を返し、呼出し側が全体変換へ戻る。
+function scriptNoteSerializedParts(doc) {
+  if (!doc || typeof doc !== 'object') return null;
+  const rows = doc.rows;
+  if (!Array.isArray(rows) || !rows.length) return null;
+  if (!_scriptNoteRoleModel()) return null;
+  if (!(Number(doc.schema_version) >= 3)) return null;
+  // タイプ・キャラの一覧が前回と同じ内容なら同じ印を使い、行ごとの比較を参照の比較だけで済ませる。
+  let tablesKey;
+  try { tablesKey = JSON.stringify([doc.scenarioTypes, doc.characters]); } catch (_) { return null; }
+  let tables = _scriptNoteTablesTokenByDoc.get(doc);
+  if (!tables || tables.key !== tablesKey) {
+    tables = { key: tablesKey };
+    _scriptNoteTablesTokenByDoc.set(doc, tables);
+  }
+  const seen = new Set();
+  const entries = new Array(rows.length);
+  const missed = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index];
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+    const id = row.id;
+    if (typeof id !== 'string' || !id || seen.has(id)) return null;
+    seen.add(id);
+    const cached = _scriptNoteRowJsonCache.get(row);
+    if (cached && cached.tables === tables && _scriptNoteRowMatchesFingerprint(cached.copy, row)) {
+      entries[index] = cached;
+    } else {
+      if (!_scriptNoteCacheableValue(row)) return null;
+      missed.push(index);
+    }
+  }
+  const output = _scriptNoteSerializeWithRows(doc, missed.length ? missed.map(index => rows[index]) : [_SCRIPTNOTE_STUB_ROW]);
+  _scriptNotePerfCount('partsSerialize');
+  _scriptNotePerfCount('rowSerialize', missed.length);
+  if (missed.length) {
+    if (!Array.isArray(output.rows) || output.rows.length !== missed.length) return null;
+    for (let position = 0; position < missed.length; position += 1) {
+      const row = rows[missed[position]];
+      const serialized = output.rows[position];
+      if (!serialized || serialized.id !== row.id) return null;
+      const entry = {
+        tables,
+        copy: _scriptNoteRowFingerprint(row),
+        compact: JSON.stringify(serialized),
+        prettyText: null,
+        source: serialized,
+        pretty() {
+          if (this.prettyText === null) { this.prettyText = _scriptNotePrettyRow(this.source); this.source = null; }
+          return this.prettyText;
+        },
+      };
+      _scriptNoteRowJsonCache.set(row, entry);
+      entries[missed[position]] = entry;
+    }
+  }
+  output.rows = SCRIPTNOTE_ROWS_SENTINEL;
+  return { head: output, rows: entries };
+}
+
+function _scriptNoteSpliceRows(headJson, marker, rowsJson) {
+  const at = headJson.indexOf(marker);
+  if (at < 0 || headJson.indexOf(marker, at + marker.length) >= 0) return null;
+  return [headJson.slice(0, at), headJson.slice(at + marker.length)];
+}
+
+// JSON.stringify(serializeScriptNoteDoc(doc), null, 2) と同じ文字列を返す（保存・下書き用）。
+// 内容が前回と同じなら、前回と同じ文字列をそのまま返す。
+function scriptNoteSerializedJson(doc) {
+  let parts = null;
+  try { parts = scriptNoteSerializedParts(doc); } catch (error) { parts = null; if (!doc || typeof doc !== 'object') throw error; }
+  if (parts) {
+    const headJson = JSON.stringify(parts.head, null, 2);
+    const previous = _scriptNoteLastJsonByDoc.get(doc);
+    if (previous && previous.headJson === headJson && previous.rows.length === parts.rows.length) {
+      let same = true;
+      for (let index = 0; index < parts.rows.length; index += 1) {
+        if (previous.rows[index] !== parts.rows[index]) { same = false; break; }
+      }
+      if (same) { _scriptNotePerfCount('jsonReused'); return previous.json; }
+    }
+    const pieces = _scriptNoteSpliceRows(headJson, '\n  "rows": ' + JSON.stringify(SCRIPTNOTE_ROWS_SENTINEL));
+    if (pieces) {
+      const body = new Array(parts.rows.length);
+      for (let index = 0; index < parts.rows.length; index += 1) body[index] = parts.rows[index].pretty();
+      const json = pieces[0] + '\n  "rows": [\n' + body.join(',\n') + '\n  ]' + pieces[1];
+      _scriptNoteLastJsonByDoc.set(doc, { headJson, rows: parts.rows, json });
+      _scriptNotePerfCount('jsonBuilt');
+      return json;
+    }
+  }
+  return JSON.stringify(serializeScriptNoteDoc(doc), null, 2);
 }
 
 function createScriptNoteRowIdSet(doc) {

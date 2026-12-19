@@ -2285,9 +2285,27 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     return null;
   }
 
+  // 開いているメニュー（右クリックメニュー・行メニュー・選択メニュー）。
+  // メニューが開いている間、メニューの外の部品の説明は出さない。説明はメニューより手前に描かれるため、
+  // 開いた直後に元のボタンの説明が戻るとメニューを隠してしまう（2026-12-18）。
+  // メニューの枠そのもの（フォーカス管理用の tabindex・aria-label を持つ）にも説明は出さない。
+  const OPEN_MENU_SELECTOR = '.gb-context-menu, .sn2-role-menu, .sn2-header-popup, [role="menu"]';
+  function isBlockedByOpenMenu(el) {
+    if (!(el instanceof Element)) return false;
+    if (el.matches(OPEN_MENU_SELECTOR)) return true;
+    if (el.closest(OPEN_MENU_SELECTOR)) return false;
+    for (const menu of document.querySelectorAll(OPEN_MENU_SELECTOR)) {
+      // 画面に浮かせて開くものだけを対象にする（ダイアログやパネルに常設の一覧は含めない）。
+      if (!menu.isConnected || menu.hidden || !menu.getClientRects().length) continue;
+      if (menu.parentElement === document.body || getComputedStyle(menu).position === 'fixed') return true;
+    }
+    return false;
+  }
+
   function isTooltipEligible(el) {
     if (!(el instanceof HTMLElement)) return false;
     if (el.closest('.gb-tooltip')) return false;
+    if (isBlockedByOpenMenu(el)) return false;
     // Dialog tabindex is for focus management, not a control hint. Its textContent
     // includes all descendants (even inline CSS), so never tooltip the shell itself.
     if (el.matches('[role="dialog"], [role="alertdialog"]')) return false;
@@ -2612,7 +2630,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
 
   function showFor(el, explicitText) {
     if (!el || !document.documentElement.contains(el)) return;
-    if (isBlockedByActiveModal(el)) {
+    if (isBlockedByActiveModal(el) || isBlockedByOpenMenu(el)) {
       hideNow({ suppressUntilLeave: true });
       return;
     }
@@ -2698,6 +2716,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     // この関数が取り消すため、消さないと新しい対象の表示まで古い説明が残る）。
     if (activeEl && tooltipEl && !tooltipEl.hidden) hideNow();
     if (isBlockedByActiveModal(el)) return;
+    if (isBlockedByOpenMenu(el)) return;
     if (suppressedEl && !suppressedEl.contains(el)) clearSuppressed();
     if (isSuppressed(el)) return;
     clearTimers();
@@ -4021,6 +4040,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     if (typeof global._updateAllTooltips === 'function') global._updateAllTooltips();
     if (typeof global.updateChatShortcutHints === 'function') global.updateChatShortcutHints();
     if (typeof global.updateScriptnoteShortcutStatusbar === 'function') global.updateScriptnoteShortcutStatusbar();
+    if (typeof global.refreshShortcutStatusbar === 'function') global.refreshShortcutStatusbar();
     document.querySelectorAll('[data-shortcut-settings-host]').forEach(host => {
       renderSettings(host, { scope: host.dataset.shortcutSettingsScope || '', boxed: host.dataset.shortcutSettingsBoxed === '1' });
     });
@@ -4041,6 +4061,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     if (typeof global.updateScriptnoteShortcutStatusbar === 'function') global.updateScriptnoteShortcutStatusbar();
     if (typeof global.updateDatabaseShortcutStatusbar === 'function') global.updateDatabaseShortcutStatusbar();
     if (typeof global.updateCsvShortcutStatusbar === 'function') global.updateCsvShortcutStatusbar();
+    if (typeof global.refreshShortcutStatusbar === 'function') global.refreshShortcutStatusbar();
     if (typeof global.updateChatShortcutHints === 'function') global.updateChatShortcutHints();
     if (before && options?.skipHistory !== true && typeof global.pushLocalStorageSettingsHistory === 'function') {
       const after = global.captureLocalStorageSettings([STORAGE_KEY]);
@@ -4174,6 +4195,9 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
   function conflict(selfId, newKey) {
     const shortcuts = effective();
     const selfScope = shortcuts[selfId]?.scope;
+    // 初期値へ戻すことは常にできる（アプリ内の操作が全体の操作より優先される初期値がある）。
+    const ownDefault = defaults()?.[selfId]?.key;
+    if (ownDefault && normalizeKeyDef(ownDefault) === newKey) return null;
     for (const [id, def] of Object.entries(shortcuts)) {
       if (id === selfId || !def.key || def.readonly) continue;
       if (normalizeKeyDef(def.key) !== newKey) continue;

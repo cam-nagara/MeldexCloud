@@ -1,3 +1,27 @@
+// アプリの面（メインのパネル・サブパネル・トピック内）を取り付けた時に、ツールバーなどの見た目を完成させる共通の入口。
+// ツールバーのアイコンは空の置き場として作られ、後から描き入れる作りのものがある（シナリオ・スケジュール）。
+// 以前は「どこかで画面全体をなぞる処理が走る」ことに頼っていたため、サブパネルのように
+// なぞった後で面が作られる順番だと、空のボタンのまま残っていた（2026-12-18）。
+// ここは対象の面の中だけを見て、まだ空の置き場がある時だけ描き入れる（描き入れ済みのボタンは書き換えない）。
+window.GBSurfaceChrome = window.GBSurfaceChrome || (function () {
+  const pending = new WeakSet();
+  function fill(root) {
+    if (!root?.isConnected || typeof replaceIcons !== 'function') return;
+    if (root.querySelector('.ico:empty, .tb-app-icon:empty')) replaceIcons(root);
+  }
+  function ensure(root) {
+    if (!root?.querySelector) return;
+    fill(root);
+    // 取り付けの直後に中身を組み立てる面のため、次の描画の後にもう一度だけ確かめる。
+    if (pending.has(root)) return;
+    pending.add(root);
+    const again = () => { pending.delete(root); fill(root); };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(again, 0));
+    else setTimeout(again, 0);
+  }
+  return { ensure };
+})();
+
 /* ==============================
    gb-component.js: ToolComponent基底クラス + コンポーネントレジストリ（v5.0）
    ============================== */
@@ -29,6 +53,7 @@ class ToolComponent {
     if (window.GBPaneKeepAlive) GBPaneKeepAlive.move(container, this.el);
     else container.appendChild(this.el);
     this._mounted = true;
+    window.GBSurfaceChrome?.ensure(this.el);
   }
 
   /** タブがアクティブになった時（描画更新等）*/
@@ -41,6 +66,7 @@ class ToolComponent {
       if (this._displayBeforeDeactivate != null) this.el.style.display = this._displayBeforeDeactivate;
       else if (this.el.style.display === 'none') this.el.style.display = '';
       this._displayBeforeDeactivate = null;
+      window.GBSurfaceChrome?.ensure(this.el);
     }
   }
 

@@ -1314,10 +1314,9 @@ function renderPivot(ctx) {
     if (typeof _dbObservePinnedColumnWidths === 'function') _dbObservePinnedColumnWidths(tblEl);
   }
 
-  const countEl = _paneEl(ctx, '#sb-count') || (!ctx ? document.getElementById('sb-count') : null);
-  if (countEl) countEl.textContent = isRenderLimited
+  window.GBStatusBar?.set(ctx?.containerEl || document.getElementById('db-view-container'), 'count', isRenderLimited
     ? entityNames.length + ' 件 (' + shownEntityCount + '件表示)'
-    : entityNames.length + ' 件';
+    : entityNames.length + ' 件');
 
   // ----- Step 2: チャンク分割レンダリング -----
   // 中断トークン: ctx._renderToken に Symbol を割り振る。

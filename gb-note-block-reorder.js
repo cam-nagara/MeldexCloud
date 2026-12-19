@@ -339,16 +339,18 @@
     // 本文外側に「ハンドル → チェック → 本文」の順で収める。
     // 末尾に2pxの間隔を残し、モバイルの44pxハンドルにも同じ規則を適用する。
     const controlGutter = handleSize + 2 + selectSize + 2;
+    // 帯は必ず自分の編集面の枠内に収める。画面の端だけを下限にすると、サブパネルなど
+    // 画面の途中から始まる面で、余白が帯より狭い時に隣のパネルへはみ出す。
     if (vertical) {
       const contentTop = er.top + padTop * z;
-      _handle.style.top = (Math.max(2, contentTop - controlGutter) / z) + 'px';
+      _handle.style.top = (Math.max(2, er.top + 2, contentTop - controlGutter) / z) + 'px';
       _handle.style.left = (blockRect.left / z) + 'px';
       _positionRowSelect(true);
       return;
     }
     _handle.style.top = (blockRect.top / z) + 'px';
     const contentLeft = er.left + padLeft * z;
-    _handle.style.left = (Math.max(2, contentLeft - controlGutter) / z) + 'px';
+    _handle.style.left = (Math.max(2, er.left + 2, contentLeft - controlGutter) / z) + 'px';
     _positionRowSelect(false);
   }
 

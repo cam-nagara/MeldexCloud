@@ -546,9 +546,12 @@ function inlinemd(text) {
 // 空行は \x00BLANK\x00 マーカーで管理し、最終段階でブロック境界\nと結合して\n\nを生成する。
 // これにより、ブロック要素の末尾\n + 空行\n\n = \n\n\n → 圧縮で消失、という問題を回避する。
 function htmlToMd(html) {
-  if (!html) return '';
+  // 段落単位の再利用（MeldexNoteDomTracker）用の第2引数。
+  // 'raw' = 段落1つ分の断片（後処理の前）／'finish' = 断片を連結したものを全体変換と同じ形へ仕上げる。
+  const fragmentMode = arguments.length > 1 ? arguments[1] : '';
+  if (!html && fragmentMode !== 'finish') return '';
   const div = document.createElement('div');
-  div.innerHTML = html;
+  if (fragmentMode !== 'finish') div.innerHTML = html;
   const BLANK = '\x00BLANK\x00';
 
   function tablePixelStyle(value) {
@@ -871,7 +874,15 @@ function htmlToMd(html) {
     }
   }
 
-  let md = walk(div);
+  let md;
+  if (fragmentMode === 'raw') return [...div.childNodes].map(walk).join('');
+  if (fragmentMode === 'finish') {
+    // walk(div) の最上位（印の無いただのDIV）と同じ扱い。
+    const joined = String(html || '').trim();
+    md = (!joined || joined === '\n') ? BLANK : joined + '\n';
+  } else {
+    md = walk(div);
+  }
 
   // 空行マーカーを改行に変換
   // \nBLANK → \n\n（ブロック末尾\n + 空行 = Markdown空行1つ）

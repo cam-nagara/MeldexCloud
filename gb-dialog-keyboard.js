@@ -167,7 +167,12 @@
   function _dialogCandidates() {
     if (typeof document === 'undefined' || !document.querySelectorAll) return [];
     let nodes;
-    try { nodes = document.querySelectorAll('[role]'); } catch (_e) { return []; }
+    // 対象になり得る要素だけをブラウザ側で絞る。role を持つ全要素を1つずつ調べると、
+    // 行ごとに role を持つ大きな文書（シナリオ1万行で約4万要素）で矢印・Tab のたびに十数msかかる。
+    // 絞り込みの条件は _isDialogEligible と同じ（順序も文書順のまま）。
+    try {
+      nodes = document.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]');
+    } catch (_e) { return []; }
     const out = [];
     for (let i = 0; i < nodes.length; i++) {
       const el = nodes[i];

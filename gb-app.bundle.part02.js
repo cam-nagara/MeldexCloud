@@ -1,4 +1,3 @@
-      if (title && document.activeElement !== title) title.textContent = exactLabel;
     }
   }
   if (typeof _csvPath !== 'undefined' && _csvPath) {

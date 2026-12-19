@@ -1,4 +1,3 @@
-  }
   _loadingVisible = true;
 }
 

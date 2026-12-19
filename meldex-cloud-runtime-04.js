@@ -72133,6 +72133,11 @@ function replaceIcons(root) {
     else if (cls.includes('ico-terminal')) name = 'terminal';
     // ツールバーの自動ルビの切り替え（2026-11-21）
     else if (cls.includes('ico-furigana')) name = 'furigana';
+    // 登録漏れで空のままだった3つ（2026-12-18。登録漏れは tests/test_meldex_icon_placeholder_registry.py が検出する）。
+    // 短い名前は他の名前の先頭と重なるので、最後に・語の区切りで判定する。
+    else if (/(^|\s)ico-gripVertical(\s|$)/.test(cls)) name = 'gripVertical';
+    else if (/(^|\s)ico-circleDot(\s|$)/.test(cls)) name = 'circleDot';
+    else if (/(^|\s)ico-check(\s|$)/.test(cls)) name = 'check';
     if (name) {
       // ツールバー内のアイコンは 16px に統一 (toolbar-unification-plan §2-2)
       const inToolbar = el.closest('.gb-toolbar, .tb-icon-btn, .tb-text-btn');
@@ -95103,9 +95108,27 @@ ${reason.message}`
     return null;
   }
 
+  // 開いているメニュー（右クリックメニュー・行メニュー・選択メニュー）。
+  // メニューが開いている間、メニューの外の部品の説明は出さない。説明はメニューより手前に描かれるため、
+  // 開いた直後に元のボタンの説明が戻るとメニューを隠してしまう（2026-12-18）。
+  // メニューの枠そのもの（フォーカス管理用の tabindex・aria-label を持つ）にも説明は出さない。
+  const OPEN_MENU_SELECTOR = '.gb-context-menu, .sn2-role-menu, .sn2-header-popup, [role="menu"]';
+  function isBlockedByOpenMenu(el) {
+    if (!(el instanceof Element)) return false;
+    if (el.matches(OPEN_MENU_SELECTOR)) return true;
+    if (el.closest(OPEN_MENU_SELECTOR)) return false;
+    for (const menu of document.querySelectorAll(OPEN_MENU_SELECTOR)) {
+      // 画面に浮かせて開くものだけを対象にする（ダイアログやパネルに常設の一覧は含めない）。
+      if (!menu.isConnected || menu.hidden || !menu.getClientRects().length) continue;
+      if (menu.parentElement === document.body || getComputedStyle(menu).position === 'fixed') return true;
+    }
+    return false;
+  }
+
   function isTooltipEligible(el) {
     if (!(el instanceof HTMLElement)) return false;
     if (el.closest('.gb-tooltip')) return false;
+    if (isBlockedByOpenMenu(el)) return false;
     // Dialog tabindex is for focus management, not a control hint. Its textContent
     // includes all descendants (even inline CSS), so never tooltip the shell itself.
     if (el.matches('[role="dialog"], [role="alertdialog"]')) return false;
@@ -95430,7 +95453,7 @@ ${reason.message}`
 
   function showFor(el, explicitText) {
     if (!el || !document.documentElement.contains(el)) return;
-    if (isBlockedByActiveModal(el)) {
+    if (isBlockedByActiveModal(el) || isBlockedByOpenMenu(el)) {
       hideNow({ suppressUntilLeave: true });
       return;
     }
@@ -95516,6 +95539,7 @@ ${reason.message}`
     // この関数が取り消すため、消さないと新しい対象の表示まで古い説明が残る）。
     if (activeEl && tooltipEl && !tooltipEl.hidden) hideNow();
     if (isBlockedByActiveModal(el)) return;
+    if (isBlockedByOpenMenu(el)) return;
     if (suppressedEl && !suppressedEl.contains(el)) clearSuppressed();
     if (isSuppressed(el)) return;
     clearTimers();
@@ -99462,7 +99486,12 @@ ${reason.message}`
   function _dialogCandidates() {
     if (typeof document === 'undefined' || !document.querySelectorAll) return [];
     let nodes;
-    try { nodes = document.querySelectorAll('[role]'); } catch (_e) { return []; }
+    // 対象になり得る要素だけをブラウザ側で絞る。role を持つ全要素を1つずつ調べると、
+    // 行ごとに role を持つ大きな文書（シナリオ1万行で約4万要素）で矢印・Tab のたびに十数msかかる。
+    // 絞り込みの条件は _isDialogEligible と同じ（順序も文書順のまま）。
+    try {
+      nodes = document.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]');
+    } catch (_e) { return []; }
     const out = [];
     for (let i = 0; i < nodes.length; i++) {
       const el = nodes[i];
@@ -103930,8 +103959,11 @@ async function _applyImportedCustomColors(rawColors, mode) {
       const normalizedTarget = target === 'pane-tab' || target === 'panelset-tab'
         ? 'panel-tab'
         : (target === 'detail-tab' ? 'inner-tab' : target);
-      el.dataset.themePaletteTarget = normalizedTarget;
-      el.dataset.themePaletteIndex = String(index % colorSet.length);
+      // 同じ値の書き直しでも「属性が変わった」という通知が全対象へ飛ぶ（ノートの見出しなら、保存のたびに
+      // 全見出しの保存用の変換をやり直させる）ので、値が違う時だけ書く。
+      const paletteIndex = String(index % colorSet.length);
+      if (el.dataset.themePaletteTarget !== normalizedTarget) el.dataset.themePaletteTarget = normalizedTarget;
+      if (el.dataset.themePaletteIndex !== paletteIndex) el.dataset.themePaletteIndex = paletteIndex;
     });
     if (options.apply === false) return;
     applyThemeUiApplications(null, { bindTargets: false });

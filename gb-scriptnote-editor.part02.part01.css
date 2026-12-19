@@ -655,10 +655,15 @@
   border-radius: var(--ui-radius-xs);
   cursor: pointer;
   display: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
   z-index: 2;
-  line-height: 1.2;
+  line-height: 1;
 }
-.sn2-detail-td-cell:hover > .sn2-detail-cell-fmt-btn { display: block; }
+.sn2-detail-td-cell:hover > .sn2-detail-cell-fmt-btn { display: flex; }
 
 /* ツールバー右寄せスペーサー */
 .sn2-detail-toolbar-spacer { flex: 1; }

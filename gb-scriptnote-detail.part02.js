@@ -34,9 +34,8 @@
   _showColBulkPopup(anchorEl, colId, panelContainer) {
     if (typeof openFormatPopup !== 'function') return;
     if (!this.doc.editor) this.doc.editor = {};
-    if (!this.doc.editor.columnAllRules) this.doc.editor.columnAllRules = {};
-    let applyAll = !!this.doc.editor.columnAllRules[colId];
-    const rule0 = this.doc.editor.columnAllRules[colId] || {};
+    let applyAll = !!this.doc.editor.columnAllRules?.[colId];
+    const rule0 = this.doc.editor.columnAllRules?.[colId] || {};
     const getTargets = () => {
       const types = Array.isArray(this.doc.scenarioTypes) ? this.doc.scenarioTypes : [];
       const selectedIds = this._detailTypeSelection || new Set();
@@ -116,7 +115,8 @@
       className: 'gb-fmt-popup--colbulk',
       positionAnchor: this._detailMultiSelectionPositionAnchor?.(anchorEl, panelContainer),
       extraRow2: this._buildCountConfigFormatControls(colId, panelContainer),
-      extraRow4: this._buildStyleCopyPasteControls(
+      // 「初期設定に登録」は上段ではなく、フッターのリセットの左へ置く（2026-12-18 利用者指示）。
+      extraRow4: [...this._buildStyleCopyPasteControls(
         () => popupValues,
         (clip, props) => {
           const changes = {};
@@ -131,7 +131,7 @@
           this._showColBulkPopup(freshHeaderAnchor(), colId, panelContainer);
         },
         STYLE_COPY_PROPS,
-      ),
+      ), this._styleDefaultButton('type', colId, () => popupValues)],
       bulk: {
         enabled: applyAll,
         label: '全行に適用（新規行にも反映）',

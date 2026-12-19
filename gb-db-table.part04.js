@@ -216,7 +216,7 @@ function _dbRunVirtualRowRenderer(ctx, config) {
   ctx._dbVirtualRows = vState;
   if (table) table._dbVirtualRows = vState;
 
-  const renderVisible = (force = false, remeasure = false) => {
+  const renderVisibleRows = (force = false, remeasure = false) => {
     if (vState.disposed) return;
     if (renderToken && ctx._renderToken !== renderToken) return;
     if (ctx.destroyed || bottomSpacer.parentNode !== tbody) return;
@@ -307,6 +307,12 @@ function _dbRunVirtualRowRenderer(ctx, config) {
       });
     }
   };
+
+  // スクロールで行を描き足す時も、表全体の描画と同じく、1回の描画の間は表示設定の読み取りを使い回す
+  // （行・セルごとに設定を読み直すと、手動の並び順を持つ数万トピックのシートで1回ごとに全件ぶんの複製が走る）。
+  const renderVisible = (force = false, remeasure = false) => (typeof _withDbViewConfigReadMemo === 'function'
+    ? _withDbViewConfigReadMemo(() => renderVisibleRows(force, remeasure))
+    : renderVisibleRows(force, remeasure));
 
   const requestRender = (force = false, remeasure = false) => {
     if (vState.disposed) return;

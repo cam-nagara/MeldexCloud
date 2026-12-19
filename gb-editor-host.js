@@ -92,6 +92,7 @@
     for (const id of ['rp-detail', 'rp-history', 'rp-tags', 'rp-information']) {
       window.GBOptionTargetContext?.renderHeader(document.getElementById(id), null, { caption: host.surface === 'subpanel' ? '対象 サブ' : '対象 メイン' });
     }
+    window.refreshShortcutStatusbar?.();
   }
   // fromUserEvent: 押す・フォーカスの移動から呼ばれた時。面の切り替え（host.activate）は、対象が変わった時だけ、
   // 押している途中ならクリックの後の sync で行う（同じ面の中でセルを移るたびにオプションを描き直さない）。
@@ -181,7 +182,11 @@
       }
     }
     // Normal panes already own their runtime. Release only the nested owner.
-    if (current) { current = null; generation++; clearTimeout(syncTimer); }
+    if (current) {
+      current = null; generation++; clearTimeout(syncTimer);
+      // サブパネルからメインへ戻った: ステータスバーの一覧もメインのアプリへ戻す。
+      setTimeout(() => window.refreshShortcutStatusbar?.(), 0);
+    }
     if (entity) {
       window.GBOptionTargetContext?.set({ path: entity.dataset.path, kind: 'entity' }, 'topic-parent');
     }

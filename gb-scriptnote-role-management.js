@@ -656,9 +656,9 @@ Object.assign(ScriptNoteEditor.prototype, {
   },
 
   _roleManagementTableColumns() {
-    // 「大区切り／小区切り／タイプ／テキスト／追加列」を表示する（キャラ列はキャラ表で扱う）。
+    // キャラ列は、キャラ未指定時のタイプ別書式を扱う。
     // パネル幅に収まらない分は横スクロールし、列幅は見出しの境界線ドラッグで調整する。
-    return this._roleManagementPreviewColumns().filter(column => column.id !== '_character');
+    return this._roleManagementPreviewColumns();
   },
 
   _roleManagementEffectiveAppearance(kind, item, adapter = null) {
@@ -740,7 +740,10 @@ Object.assign(ScriptNoteEditor.prototype, {
 
   _applyRoleManagementPreview(preview, item, appearance, column) {
     if (!preview || !appearance) return;
-    const style = this._resolveRoleManagementPreviewStyle(appearance, column.id);
+    const emptyCharacter = column.id === '_character' && preview.dataset.rolePreviewKind === 'type';
+    const style = this._resolveRoleManagementPreviewStyle(
+      emptyCharacter ? { roleStyle: this._emptyCharacterStyle(appearance) } : appearance, column.id,
+    );
     const isGutter = column.id === '_gutter' || column.id === '_gutter2';
     const isCustom = !column.id.startsWith('_');
     const pageBg = 'var(--sn2-page-bg, var(--content-bg, var(--bg)))';
@@ -748,7 +751,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const accent = style.accentColor || style.textColor || 'var(--accent)';
     const backgroundText = isGutter && /^#[0-9a-f]{6}$/i.test(style.bgColor || '')
       ? globalThis.MeldexThemeManager?.getAccentTextColor?.(style.bgColor) : '';
-    preview.textContent = this._roleManagementPreviewText(item, appearance, column);
+    preview.textContent = emptyCharacter ? '（なし）' : this._roleManagementPreviewText(item, appearance, column);
     Object.assign(preview.style, {
       background: style.bgColor || (isCustom ? 'transparent' : pageBg),
       color: style.textColor || backgroundText || (isCustom ? 'inherit' : baseText),
@@ -1150,7 +1153,7 @@ Object.assign(ScriptNoteEditor.prototype, {
         { label: '', tooltip: '選択と並べ替え', key: 'control' },
         ...tableColumns.map(column => ({
           label: column.id === '_role' ? 'タイプ' : column.id === '_text' ? 'テキスト' : column.label,
-          tooltip: `${column.label}の書式。見出しで選択中タイプを一括設定、各セルで個別設定します`,
+          tooltip: column.id === '_character' ? 'キャラが空欄のときに使う書式' : `${column.label}の書式。見出しで選択中タイプを一括設定、各セルで個別設定します`,
           key: `preview-${column.id}`,
           column,
         })),
@@ -1532,11 +1535,12 @@ Object.assign(ScriptNoteEditor.prototype, {
         event.stopPropagation();
         try { resizer.setPointerCapture?.(event.pointerId); } catch (_) { /* 合成イベントでは捕捉できない */ }
         const startX = event.clientX;
-        const startWidth = Math.round(headerFor(targetKey).getBoundingClientRect().width);
+        const zoom = table.currentCSSZoom || 1;
+        const startWidth = headerFor(targetKey).offsetWidth;
         let width = startWidth;
         resizer.classList.add('is-resizing');
         const move = pointerEvent => {
-          width = clamp(startWidth + sign * (pointerEvent.clientX - startX));
+          width = clamp(startWidth + sign * (pointerEvent.clientX - startX) / zoom);
           this._applyRoleManagementColumnWidths(table, kind, { [targetKey]: width }, targetKey);
         };
         const finish = commit => {
@@ -1733,7 +1737,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const format = document.createElement('button');
     format.type = 'button';
     format.className = 'sn2-role-style-trigger';
-    format.textContent = '書式';
+    format.innerHTML = typeof lucide === 'function' ? lucide('palette', 12) : '書式';
     format.title = `${editable ? type.name || 'タイプ' : '（なし）'}のタイプ列書式を設定`;
     format.setAttribute('aria-label', format.title);
     format.dataset.e2eId = `scriptnote-type-style-preview-${itemIndex}`;
@@ -1998,7 +2002,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const format = document.createElement('button');
     format.type = 'button';
     format.className = 'sn2-role-style-trigger';
-    format.textContent = '書式';
+    format.innerHTML = typeof lucide === 'function' ? lucide('palette', 12) : '書式';
     format.title = '（なし）の背景色と文字色を設定';
     format.setAttribute('aria-label', format.title);
     format.dataset.e2eId = 'scriptnote-character-style-preview-none';
@@ -2148,7 +2152,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const format = document.createElement('button');
     format.type = 'button';
     format.className = 'sn2-role-style-trigger';
-    format.textContent = '書式';
+    format.innerHTML = typeof lucide === 'function' ? lucide('palette', 12) : '書式';
     format.title = `${character.name || 'キャラ'}の背景色と文字色を設定`;
     format.setAttribute('aria-label', format.title);
     format.dataset.e2eId = `scriptnote-character-style-preview-${index}`;
@@ -2197,6 +2201,40 @@ Object.assign(ScriptNoteEditor.prototype, {
     return row;
   },
 
+  _emptyCharacterStyle(type) {
+    const none = this.doc.editor?.noneCharacter;
+    return {
+      ...(none?.nameColor ? { textColor: none.nameColor } : {}),
+      ...none?.roleStyle,
+      ...type?.customStyles?._character,
+    };
+  },
+
+  _styleDefaultButton(kind, colId, readStyle) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'gb-fmt-style-copy';
+    button.textContent = '初期設定に登録';
+    button.dataset.e2eId = `scriptnote-default-${kind}-${colId}`;
+    button.addEventListener('click', () => {
+      const style = Object.fromEntries(Object.entries(readStyle()).filter(([, value]) =>
+        value !== '' && value != null));
+      this._pushUndo('書式を初期設定に登録');
+      if (kind === 'character') {
+        this.doc.editor.defaultCharacterStyle = style;
+      } else {
+        const target = this._getColStyle(this._ensureTypeDefaultChara(), colId);
+        // 未設定の背景も明示して、再読込時の既定色の補完を防ぐ。
+        for (const key of Object.keys(target)) delete target[key];
+        if (['_role', '_text', '_gutter2'].includes(colId)) target.bgColor = null;
+        Object.assign(target, style);
+      }
+      this._markDirty();
+      if (typeof showStatus === 'function') showStatus('新規作成時の書式を登録しました');
+    });
+    return button;
+  },
+
   _showCharacterNameStylePopup(anchor, character, adapter, panelContainer) {
     if (typeof openFormatPopup !== 'function') return;
     // 開いただけでは文書を書き換えない（空の書式を作るのは実際に変更した時だけ）。
@@ -2210,6 +2248,9 @@ Object.assign(ScriptNoteEditor.prototype, {
       },
       fields: ['bgColor', 'textColor'],
       className: 'gb-fmt-popup--character-name-style',
+      extraRow4: [this._styleDefaultButton('character', '_character', () => ({
+        ...currentStyle(), textColor: currentStyle()?.textColor || character.nameColor,
+      }))],
       onChange: (prop, value) => {
         this._pushUndo('キャラ名書式変更');
         const style = ensureStyle();
@@ -2278,10 +2319,12 @@ Object.assign(ScriptNoteEditor.prototype, {
       ],
       verticalWriting: this.doc.editor?.viewMode === 'vertical',
       className: 'gb-fmt-popup--colbulk',
+      extraRow4: [this._styleDefaultButton('character', '_character', () => values)],
       positionAnchor: this._detailMultiSelectionPositionAnchor?.(anchorEl, panelContainer),
       onChange: (prop, value) => {
         const targets = getTargets();
         if (!targets.length) return;
+        values[prop] = value;
         this._pushUndo('キャラ名書式一括変更');
         targets.forEach(character => {
           const style = styleOf(character);

@@ -30,6 +30,15 @@ Object.assign(ScriptNoteEditor.prototype, {
     const row = roleOrRow && typeof roleOrRow === 'object' ? roleOrRow : null;
     const role = row ? String(row.role || '') : String(roleOrRow || '');
     const status = row ? String(row.status || '') : String(statusValue || '');
+    // タイプ・キャラの絞り込みも非表示指定も無い時は、行ごとのタイプ解決と鍵の集合作りを省く
+    // （行追加1回につき全行×数回呼ばれる。空の非表示集合はどの行にも当たらないので結果は同じ）。
+    if (!this._filterRoles && !(this._hideRoles && this._hideRoles.size)) {
+      if (this.doc?.editor?.statusEnabled) {
+        if (this._hideStatuses && this._hideStatuses.has(status)) return false;
+        if (this._filterStatuses && !this._filterStatuses.has(status)) return false;
+      }
+      return true;
+    }
     const effective = globalThis.GBScriptNoteRoleModel?.getEffectiveRole?.(this.doc, row || role);
     const roleKeys = new Set([
       role,

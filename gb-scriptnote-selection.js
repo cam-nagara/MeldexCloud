@@ -97,13 +97,26 @@ Object.assign(ScriptNoteEditor.prototype, {
     this._sanitizeRowSelection();
     const editor = this.host?.querySelector('.sn2-editor');
     if (!editor) return;
-    editor.querySelectorAll('.sn2-row').forEach((el) => {
+    const apply = (el) => {
       const rowId = el.dataset.rowId;
       const selected = this._rowSelection?.has(rowId) || false;
-      el.classList.toggle('sn2-row-selected', selected);
+      if (el.classList.contains('sn2-row-selected') !== selected) el.classList.toggle('sn2-row-selected', selected);
       const checkbox = el.querySelector('.sn2-row-check');
-      if (checkbox) checkbox.checked = selected;
-    });
+      if (checkbox && checkbox.checked !== selected) checkbox.checked = selected;
+    };
+    // 印の付いている行と選択中の行だけを更新する（全行を毎回書き直さない）。
+    const wanted = this._selectionRowElements?.(this._rowSelection);
+    if (!wanted) {
+      editor.querySelectorAll('.sn2-row').forEach(apply);
+    } else {
+      const targets = new Set(wanted);
+      editor.querySelectorAll('.sn2-row.sn2-row-selected').forEach(el => targets.add(el));
+      editor.querySelectorAll('.sn2-row-check:checked').forEach((box) => {
+        const el = box.closest('.sn2-row');
+        if (el) targets.add(el);
+      });
+      targets.forEach(apply);
+    }
     this._mobileRows?.refresh();
   },
 
@@ -376,6 +389,11 @@ Object.assign(ScriptNoteEditor.prototype, {
       if (!this._imeComposing && this.doc?.editor?.wrapMode) {
         const scroll = textEl.closest('.sn2-scroll');
         if (scroll && typeof this._repackWrapForResize === 'function') {
+          // 入力した行の大きさが変わっていなければ段組みは動かない。全行の測り直しを省く。
+          if (this._wrapRowSizeUnchanged?.(textEl.closest('.sn2-row'))) {
+            if (typeof _scriptNotePerfCount === 'function') _scriptNotePerfCount('wrapRepackSkipped');
+            return;
+          }
           this._repackWrapForResize();
           const editor = scroll.querySelector('.sn2-editor');
           if (editor) this._setupPanSpacer?.(scroll, editor, this.doc.editor.viewMode || 'horizontal');
@@ -405,11 +423,23 @@ Object.assign(ScriptNoteEditor.prototype, {
 
   _updateRoleCellSelectionUI() {
     this._sanitizeRoleCellSelection();
-    this.host?.querySelectorAll('.sn2-role-btn').forEach((btn) => {
+    if (!this.host) return;
+    const apply = (btn) => {
       const selected = !!this._roleCellSelection?.has(btn.dataset.rowId);
-      btn.classList.toggle('sn2-role-cell-selected', selected);
-      btn.setAttribute('aria-selected', selected ? 'true' : 'false');
-    });
+      if (btn.classList.contains('sn2-role-cell-selected') !== selected) btn.classList.toggle('sn2-role-cell-selected', selected);
+      const value = selected ? 'true' : 'false';
+      if (btn.getAttribute('aria-selected') !== value) btn.setAttribute('aria-selected', value);
+    };
+    // 印の付いているボタン・まだ状態の無いボタン・選択中の行だけを更新する。
+    const wanted = this._selectionRowElements?.(this._roleCellSelection);
+    if (!wanted) {
+      this.host.querySelectorAll('.sn2-role-btn').forEach(apply);
+      return;
+    }
+    const targets = new Set(this.host.querySelectorAll(
+      '.sn2-role-btn.sn2-role-cell-selected, .sn2-role-btn:not([aria-selected="false"])'));
+    for (const row of wanted) row.querySelectorAll('.sn2-role-btn').forEach(btn => targets.add(btn));
+    targets.forEach(apply);
   },
 
   _clearRoleCellSelection() {
@@ -615,14 +645,16 @@ Object.assign(ScriptNoteEditor.prototype, {
     const crossCol = isVertical
       ? (key === 'ArrowUp' ? 'prev-col' : key === 'ArrowDown' ? 'next-col' : null)
       : (key === 'ArrowLeft' ? 'prev-col' : key === 'ArrowRight' ? 'next-col' : null);
-    // Tabでキャラ、Shift+Tabでタイプの選択メニューを開く。
-    if (key === 'Tab') {
+    // キャラ列・タイプ列の選択メニューを開く（キーはショートカット設定の割り当てに従う）。
+    const roleCellKind = this._roleMenuKindForKey?.(e) || '';
+    if (roleCellKind) {
       e.preventDefault(); e.stopPropagation();
       this._selectRoleCell(rowId, idx);
-      const target = roleBtn.closest('.sn2-row')?.querySelector(e.shiftKey ? '.sn2-role-btn' : '.sn2-character-btn');
-      if (target) this._showRoleMenu(target, { kind: e.shiftKey ? 'type' : 'character' });
+      const target = roleBtn.closest('.sn2-row')?.querySelector(roleCellKind === 'type' ? '.sn2-role-btn' : '.sn2-character-btn');
+      if (target) this._showRoleMenu(target, { kind: roleCellKind });
       return true;
     }
+    if (key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); e.stopPropagation(); return true; }
     if (crossCol) {
       e.preventDefault(); e.stopPropagation();
       this._activeCellRowId = rowId;

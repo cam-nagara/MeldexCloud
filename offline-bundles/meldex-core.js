@@ -1677,6 +1677,11 @@ function replaceIcons(root) {
     else if (cls.includes('ico-terminal')) name = 'terminal';
     // ツールバーの自動ルビの切り替え（2026-11-21）
     else if (cls.includes('ico-furigana')) name = 'furigana';
+    // 登録漏れで空のままだった3つ（2026-12-18。登録漏れは tests/test_meldex_icon_placeholder_registry.py が検出する）。
+    // 短い名前は他の名前の先頭と重なるので、最後に・語の区切りで判定する。
+    else if (/(^|\s)ico-gripVertical(\s|$)/.test(cls)) name = 'gripVertical';
+    else if (/(^|\s)ico-circleDot(\s|$)/.test(cls)) name = 'circleDot';
+    else if (/(^|\s)ico-check(\s|$)/.test(cls)) name = 'check';
     if (name) {
       // ツールバー内のアイコンは 16px に統一 (toolbar-unification-plan §2-2)
       const inToolbar = el.closest('.gb-toolbar, .tb-icon-btn, .tb-text-btn');

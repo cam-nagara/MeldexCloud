@@ -357,6 +357,87 @@ function _currentPaneState() {
   return _globalPaneState();
 }
 
+// ステータスバーの「どのファイルか」「件数」を、利用者が操作しているパネルのものへ切り替える共通の入口。
+// 以前は各アプリが画面に1つしかない区画へ直接書き込んでおり、サブパネルを操作していても
+// メインパネルの内容（または最後に書いた側の内容）が出たままだった（2026-12-18）。
+// 各アプリは set() で「自分のパネルの値」を預けるだけにし、表示は操作中のパネルの値から決める。
+// 値は読み込み済みのものを出すだけで、切り替えのたびに読み直しや再取得は起こさない。
+window.GBStatusBar = window.GBStatusBar || (function () {
+  // 預け先はパネルの番号。パネルの枠の要素は、サブパネルを開いた時などに作り直されるため、
+  // 要素そのものへ預けると、読み直しをしない画面（シート）の件数が失われる（2026-12-19）。
+  const store = new Map();
+  const elementStore = new WeakMap();
+  function slot(key) {
+    if (key?.id === 'gb-subpanel-root') return 'sub';
+    const paneId = key?.dataset?.paneId;
+    return paneId ? 'pane:' + paneId : null;
+  }
+  function load(key) { const id = slot(key); return id ? store.get(id) : elementStore.get(key); }
+  function keep(key, entry) { const id = slot(key); if (id) store.set(id, entry); else elementStore.set(key, entry); }
+  const SHEET_KINDS = ['database', 'db', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form', 'tasks', 'shifts'];
+  const APP_LABEL = { page: 'ノート', scriptnote: 'シナリオ', board: 'ボード', csv: 'CSV', folder: 'フォルダ', calendar: 'スケジュール',
+    media: 'ビューワー', 'form-app': 'フォーム', map: 'マップ', entity: 'トピック', chat: 'チャット' };
+  SHEET_KINDS.forEach(kind => { APP_LABEL[kind] = 'シート'; });
+  function keyOf(el) {
+    return el?.closest?.('#gb-subpanel-root') || el?.closest?.('.gb-pane') || null;
+  }
+  function active() {
+    const host = window.GBEditorHost?.get?.();
+    if (host && host.surface !== 'main' && host.root) {
+      return { key: host.root.closest('#gb-subpanel-root') || host.root, kind: host.kind || '', label: host.label || '' };
+    }
+    try {
+      const paneId = typeof GBLayout !== 'undefined' ? GBLayout.activePane : '';
+      const tab = paneId && typeof GBTabs !== 'undefined' ? GBTabs.getActiveTab(paneId) : null;
+      if (tab?.type === 'subpanel') {
+        const target = window.GBSubPanel?.getCurrentTarget?.();
+        return { key: document.getElementById('gb-subpanel-root'), kind: target?.type || '', label: target?.label || '' };
+      }
+      return { key: GBLayout.paneMap?.[paneId]?.el || null, kind: tab?.type || '', label: tab?.label || '' };
+    } catch (_) { return { key: null, kind: '', label: '' }; }
+  }
+  // 預かった値が「いま開いているファイル」のものかを見分ける印。タブを切り替えた後に前のファイルの件数を出さない。
+  function stampFor(key) {
+    try {
+      if (key?.id === 'gb-subpanel-root') return 'sub:' + (window.GBSubPanel?.getCurrentTarget?.()?.path || '');
+      const paneId = key?.dataset?.paneId;
+      const tab = paneId && typeof GBTabs !== 'undefined' ? GBTabs.getActiveTab(paneId) : null;
+      return 'tab:' + (tab?.id || '');
+    } catch (_) { return ''; }
+  }
+  function write(id, text) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (el.textContent !== text) el.textContent = text;
+    const display = text ? '' : 'none';
+    if (el.style.display !== display) el.style.display = display;
+    const sep = el.previousElementSibling;
+    if (sep?.classList?.contains('sb-sep') && sep.style.display !== display) sep.style.display = display;
+  }
+  function refresh() {
+    const a = active();
+    const entry = a.key ? load(a.key) : null;
+    const valid = entry && entry.stamp === stampFor(a.key) ? entry : null;
+    const app = APP_LABEL[a.kind] || '';
+    const derived = a.label ? (app ? app + ': ' : '') + a.label : '';
+    write('sb-category', valid?.category != null ? valid.category : derived);
+    write('sb-count', valid?.count != null ? valid.count : '');
+  }
+  // el: 値の持ち主の画面の中の要素（無ければ、いま操作中のパネルの値として預かる）。
+  function set(el, part, text) {
+    const key = keyOf(el) || active().key;
+    // パネルの枠が無い画面（単独の画面など）では、そのまま書く。
+    if (!key) { write(part === 'category' ? 'sb-category' : 'sb-count', String(text == null ? '' : text)); return; }
+    const stamp = stampFor(key);
+    let entry = load(key);
+    if (!entry || entry.stamp !== stamp) entry = { stamp };
+    entry[part] = String(text == null ? '' : text);
+    keep(key, entry);
+    refresh();
+  }
+  return { set, refresh };
+})();
+
 if (typeof window !== 'undefined') {
   window.GBPaneState = GBPaneState;
   window.GBSelectionFloatMenu = GBSelectionFloatMenu;

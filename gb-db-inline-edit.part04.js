@@ -827,6 +827,7 @@ function _dbForeignTextSelectionOwnsCopy(e) {
 }
 
 document.addEventListener('keydown', (e) => {
+  if (_dbKeyEventOwnedByOtherSurface(e)) return;
   if (_dbForeignTextSelectionOwnsCopy(e)) return;
   if (typeof _dbInlineIsComposing === 'function' && _dbInlineIsComposing(e)) {
     // IMEへ既定動作は渡したまま、シート内外のキー処理へ伝播させない。
@@ -1204,6 +1205,10 @@ document.addEventListener('keydown', (e) => {
     } catch {}
   };
   if (e.defaultPrevented) return;
+  if (_dbKeyEventOwnedByOtherSurface(e)) {
+    setNavDebug({ phase: 'before-table', reason: 'other-surface' });
+    return;
+  }
   if (_dbKeyActivatesControlOutsideTable(e)) return;
   if (_dbForeignTextSelectionOwnsCopy(e)) {
     setNavDebug({ phase: 'before-table', reason: 'foreign-text-selection-copy' });

@@ -1,6 +1,23 @@
   return `rgba(${r}, ${g}, ${b}, 0.7)`;
 }
 
+// 選択中のラインのハンドル（端点・曲線の制御点・付け替え先の候補点）を描く先。
+// ライン本体はトピックより下の層に描くが、ハンドルまで下にあるとトピックに重なった所が隠れて掴めない。
+// トピックのリサイズ用と同じ、トピックより上の層の中に専用の描画面を持つ（書き出し・公開ではこの層ごと除かれる）。
+function _bdConnSelectionOverlay(svg) {
+  const world = svg?.closest?.('[data-bd-role="world"]');
+  const layer = world?.querySelector?.(':scope > [data-bd-role="resize-layer"]');
+  if (!layer) return svg;
+  let overlay = layer.querySelector(':scope > svg[data-bd-role="selection-svg"]');
+  if (!overlay) {
+    overlay = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    overlay.setAttribute('data-bd-role', 'selection-svg');
+    overlay.setAttribute('aria-hidden', 'true');
+    layer.insertBefore(overlay, layer.firstChild);
+  }
+  return overlay;
+}
+
 function _bdAppendConnectionSelectionHandle(svg, point, size, zoom, kind) {
   if (!svg || !point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
   const ns = 'http://www.w3.org/2000/svg';

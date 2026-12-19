@@ -521,14 +521,43 @@
     showDeleteProgress(queue);
   }
 
+  function canSettleDeleteLocally(queue, completed, liveContexts) {
+    try {
+      if (!completed.length || !completed.every(value => value?.result?.ok === true && !value.result.response?.reconciled)) return false;
+      return liveContexts.every(ctx => {
+        if (!ctx || ctx.embedded || !ctx.pivotData?.entities) return false;
+        if (ctx._selectDatabaseInFlight?.promise) return false;
+        if (completed.some(({ item }) => Object.prototype.hasOwnProperty.call(ctx.pivotData.entities, item.name))) return false;
+        const propTypes = typeof getPropertyTypes === 'function' ? (getPropertyTypes(queue.dbPath, ctx) || {}) : null;
+        if (!propTypes) return false;
+        return !Object.values(propTypes).some(ptc => {
+          if (!ptc) return false;
+          if (['rollup', 'multi-source-relation', 'chat', 'button'].includes(ptc.type)) return true;
+          if (ptc.type !== 'relation' && ptc.relationDb === undefined) return false;
+          const relationDb = typeof _dbResolveRelationDbPath === 'function'
+            ? _dbResolveRelationDbPath(queue.dbPath, ptc)
+            : ((ptc.relationDb === '' ? queue.dbPath : ptc.relationDb) || '');
+          return !relationDb || normalize(relationDb) === queue.dbPath;
+        });
+      });
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function reloadDeleteCycle(queue, completed) {
     const liveContexts = [...queue.contexts].filter(ctx => (
       ctx && !ctx.destroyed && normalize(ctx.dbPath) === queue.dbPath
     ));
     const reloadCtx = liveContexts[0] || null;
     let canonical = null;
+    // すべて削除できて、表示からも既に外してある場合は、シート全体を読み直さない（M-041。数万トピックの
+    // シートで、1行の削除のたびに全トピックの再取得と全体の描き直しが走っていた）。削除できなかった行がある、
+    // 結果が不明、他の行の表示が削除した行に左右される列（同じシート内のリレーション・ロールアップ等）がある、
+    // 埋め込み表示、のいずれかでは従来どおり読み直して保存先の内容に合わせる。
+    const skipReload = !!reloadCtx && canSettleDeleteLocally(queue, completed, liveContexts);
     try {
-      if (reloadCtx) {
+      if (reloadCtx && !skipReload) {
         try {
           const reloadResult = await reload(reloadCtx, queue.dbPath, { forceReload: true });
           if (reloadResult?.ok !== false && !reloadCtx.destroyed) canonical = reloadCtx.pivotData || null;

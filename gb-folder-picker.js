@@ -23,6 +23,7 @@
 
   function _rootSectionLabel(kind) {
     if (kind === 'recent') return '最近使用したファイル';
+    if (kind === 'favorite') return 'お気に入り';
     if (kind === 'home') return 'ホームフォルダ';
     if (kind === 'workspace') return 'ワークスペース';
     return 'ソースフォルダ';
@@ -178,28 +179,64 @@
         && (!state.fileFilter || state.fileFilter(item));
   }
 
+  // 「最近使用したファイル」「お気に入り」の1件を、このツリーで選べる項目へ直す（選べないものは null）。
+  function _shortcutPickerItem(entry, roots, picker, flag) {
+    const vault = typeof state !== 'undefined' ? _normalizePath(state.vaultPath) : '';
+    const sheetViews = ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'graph', 'chart', 'form'];
+    let path = _normalizePath(entry?.path);
+    if (!path || path.split('/').includes('..') || /^(https?:|file:)/i.test(path)) return null;
+    let root = _pickerMatchingRoot(roots, path);
+    if (!root && vault && !/^(?:[a-z]:\/|\/)/i.test(path)) {
+      path = vault + '/' + path;
+      root = _pickerMatchingRoot(roots, path);
+    }
+    const aliases = { media: entry.mediaType || 'image', scenario: 'scriptnote', db: 'database' };
+    const type = sheetViews.includes(entry.type) ? 'database' : (aliases[entry.type] || entry.type);
+    if (!root || !type || ['compare', 'entity', 'welcome'].includes(type)) return null;
+    const name = entry.label || entry.name || _leafName(path);
+    // お気に入りのフォルダは、中をたどれるようにフォルダとして出す（最近使用したファイルには出さない）。
+    if (type === 'folder') return flag === 'favorite' ? { root, item: { path, name, favorite: true } } : null;
+    const item = { path, type, name, [flag]: true };
+    return _canPickItem(item, picker) ? { root, item } : null;
+  }
+
   function _recentPickerItems(roots, picker) {
     if (!picker.selectFiles) return [];
     let recent;
     try { recent = JSON.parse(localStorage.getItem('meldex-recent') || '[]'); }
     catch (_) { return []; }
     if (!Array.isArray(recent)) return [];
-    const vault = typeof state !== 'undefined' ? _normalizePath(state.vaultPath) : '';
-    const sheetViews = ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'graph', 'chart', 'form'];
-    return recent.slice(0, 5).flatMap(entry => {
-      let path = _normalizePath(entry?.path);
-      if (!path || path.split('/').includes('..') || /^(https?:|file:)/i.test(path)) return [];
-      let root = _pickerMatchingRoot(roots, path);
-      if (!root && vault && !/^(?:[a-z]:\/|\/)/i.test(path)) {
-        path = vault + '/' + path;
-        root = _pickerMatchingRoot(roots, path);
-      }
-      const aliases = { media: entry.mediaType || 'image', scenario: 'scriptnote', db: 'database' };
-      const type = sheetViews.includes(entry.type) ? 'database' : (aliases[entry.type] || entry.type);
-      const item = { path, type, name: entry.label || entry.name || _leafName(path), recent: true };
-      if (!root || !type || ['folder', 'compare', 'entity', 'welcome'].includes(type) || !_canPickItem(item, picker)) return [];
-      return [{ root, item }];
+    // 選べる種類へ絞ってから先頭5件を出す（先に5件へ切ると、最近開いた別の種類のファイルに押し出されて何も出ない）。
+    const seen = new Set();
+    const items = [];
+    for (const entry of recent) {
+      const found = _shortcutPickerItem(entry, roots, picker, 'recent');
+      if (!found || seen.has(found.item.path)) continue;
+      seen.add(found.item.path);
+      items.push(found);
+      if (items.length >= 5) break;
+    }
+    return items;
+  }
+
+  function _favoritePickerItems(roots, picker) {
+    let favorites;
+    try { favorites = JSON.parse(localStorage.getItem('meldex-favorites') || '[]'); }
+    catch (_) { return []; }
+    if (!Array.isArray(favorites)) return [];
+    const seen = new Set();
+    const items = [];
+    const walk = list => list.forEach(entry => {
+      if (!entry || typeof entry !== 'object') return;
+      // お気に入りの中の仕分け用のまとまりは、中身だけを並べる。
+      if (entry.type === 'fav-folder') { if (Array.isArray(entry.children)) walk(entry.children); return; }
+      const found = _shortcutPickerItem(entry, roots, picker, 'favorite');
+      if (!found || seen.has(found.item.path)) return;
+      seen.add(found.item.path);
+      items.push(found);
     });
+    walk(favorites);
+    return items;
   }
 
   function _clearSelection(tree) {
@@ -261,7 +298,7 @@
     row.dataset.gbPickerPath = String(path || '').toLocaleLowerCase('ja');
     row.dataset.path = path;
     // 自動操作・検査用の安定ID。同じ画面に行が複数あるので行ごとにパスを入れる（M-014 S31）
-    row.dataset.e2eId = `gb-folder-picker-${folder.recent ? 'recent-' : ''}row:${path}`;
+    row.dataset.e2eId = `gb-folder-picker-${folder.recent ? 'recent-' : folder.favorite ? 'favorite-' : ''}row:${path}`;
     row.setAttribute('role', 'treeitem');
     row.setAttribute('aria-level', String(depth + 1));
     row.setAttribute('aria-selected', 'false');
@@ -314,7 +351,7 @@
     };
     const activate = () => { state.onActivate?.(state.selected); };
 
-    if (!folder.recent && state.nodeByPath) state.nodeByPath.set(path, { row, selectRow, isFile, expand: null });
+    if (!folder.recent && !folder.favorite && state.nodeByPath) state.nodeByPath.set(path, { row, selectRow, isFile, expand: null });
 
     if (isFile && state.selectSheetTopics && folder.type === 'database') {
       return _attachSheetTopics(node, row, toggle, root, { path, name }, depth, state, selectRow, activate);
@@ -942,6 +979,9 @@
       if (options.includeSources !== false) sectionKinds.push('source');
       if (options.includeHome !== false) sectionKinds.push('home');
       const entries = _recentPickerItems(roots, state).map(({ root, item }) => ({ kind: 'recent', root, item }));
+      if (options.includeFavorites !== false) {
+        _favoritePickerItems(roots, state).forEach(({ root, item }) => entries.push({ kind: 'favorite', root, item }));
+      }
       sectionKinds.forEach(kind => {
         const inKind = roots.filter(root => _rootKind(root) === kind);
         if (!inKind.length) entries.push({ kind, root: null });

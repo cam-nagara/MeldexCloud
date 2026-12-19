@@ -1,3 +1,8 @@
+  }
+  return null;
+}
+
+document.addEventListener('pointerdown', (e) => {
   const focused = _focusedContentEditableHost();
   if (focused && !focused.contains(e.target)) focused.blur();
 }, true);

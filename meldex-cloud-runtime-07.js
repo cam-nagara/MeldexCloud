@@ -17922,9 +17922,26 @@
     return 'paragraph';
   }
 
-  function applyFilter(explicitHost) {
+  function filterIsActive() {
+    return Object.values(filter.categories || {}).includes(false) || Object.values(filter.statuses || {}).includes(false);
+  }
+  // 絞り込みが無く、隠れている行も無い編集面では、段落の追加・削除のたびに全段落を調べ直さない。
+  // 追加された行が隠す印を持ち込んだ時（元に戻す等）だけ調べ直す。
+  function addedNodesBringHidden(records) {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        if (node.classList.contains('note-filter-hidden')) return true;
+        if (node.firstElementChild && node.querySelector('.note-filter-hidden')) return true;
+      }
+    }
+    return false;
+  }
+  function applyFilter(explicitHost, changeRecords) {
     const host = explicitHost?.nodeType === 1 ? explicitHost : editor();
     if (!host) return;
+    if (Array.isArray(changeRecords) && host._noteFilterNothingHidden === true && !filterIsActive()
+        && !addedNodesBringHidden(changeRecords)) return;
     function filterChildren(container) { [...container.children].forEach(block => {
       if (block.matches('section.heading-section')) {
         block.classList.remove('note-filter-hidden');
@@ -17947,6 +17964,7 @@
     }); }
     filterChildren(host);
     const active = !!host.querySelector('.note-filter-hidden');
+    host._noteFilterNothingHidden = !active && !filterIsActive();
     const toolbarRoot = host.closest('[data-editor-host],#page-view') || document;
     toolbarRoot.querySelector('[data-editor-local-id=page-note-filter-btn],#page-note-filter-btn')?.classList.toggle('active', active);
   }
@@ -17975,7 +17993,7 @@
     document.addEventListener('selectionchange', rememberSelection);
     const host = editor();
     if (host && typeof MutationObserver !== 'undefined') {
-      new MutationObserver(() => applyFilter(host)).observe(host, { childList: true, subtree: true });
+      new MutationObserver(records => applyFilter(host, records)).observe(host, { childList: true, subtree: true });
     }
     applyFilter();
     syncStatusButton();

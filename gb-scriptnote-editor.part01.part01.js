@@ -400,6 +400,16 @@ class ScriptNoteEditor {
     return serializeScriptNoteDoc(this.doc);
   }
 
+  // 保存・下書きへ渡す文字列。JSON.stringify(this.collectDoc(), null, 2) と同じ結果を、
+  // 変わっていない行の変換結果を使い回して作る。内容が同じなら同じ文字列を返す。
+  collectDocJson() {
+    // collectDoc を差し替えた利用側（検証・拡張）と、再利用の仕組みが無い環境では従来どおり全文から作る。
+    if (!this.doc || this.collectDoc !== ScriptNoteEditor.prototype.collectDoc
+        || typeof scriptNoteSerializedJson !== 'function') return JSON.stringify(this.collectDoc(), null, 2);
+    this._syncAllFromDom();
+    return scriptNoteSerializedJson(this.doc);
+  }
+
   setReadOnly(readOnly) {
     const next = !!readOnly;
     if (next === this._readOnly) {
@@ -552,7 +562,7 @@ class ScriptNoteEditor {
       }
       if (action === 'overwrite') {
         const documentAtRequest = this.doc;
-        const json = JSON.stringify(this.collectDoc(), null, 2);
+        const json = this.collectDocJson();
         const savedRowIds = createScriptNoteRowIdSet(this.doc);
         // 保存先へ書けた時点と、版の確定通知は別の時刻になる。後続の保存は
         // 競合解除と版の反映まで待ち、その間の追加入力を保存済みにしない。
@@ -566,7 +576,7 @@ class ScriptNoteEditor {
             throw new Error('シナリオの競合状態が更新されたため、上書き結果を確定できません');
           }
           const sameDocument = this._path === path && this.doc === documentAtRequest;
-          const unchanged = sameDocument && JSON.stringify(this.collectDoc(), null, 2) === json;
+          const unchanged = sameDocument && this.collectDocJson() === json;
           if (sameDocument) {
             this._lastSavedEtag = result?.etag || this._lastSavedEtag;
             if (coordinator && (result?.transport_revision || result?.etag)) {
@@ -593,7 +603,7 @@ class ScriptNoteEditor {
       }
 
       if (action === 'save-as') {
-        const localJson = JSON.stringify(this.collectDoc(), null, 2);
+        const localJson = this.collectDocJson();
         await window.MeldexDraftRecovery?.saveDraft?.(path, localJson, this._lastSavedEtag || '');
         const fallback = path.replace(/\.scriptnote\.json$/i, '_copy.scriptnote.json')
           .replace(/\.mel-scenario$/i, '_copy.mel-scenario');
@@ -643,7 +653,7 @@ class ScriptNoteEditor {
         return;
       }
 
-      const localJson = JSON.stringify(this.collectDoc(), null, 2);
+      const localJson = this.collectDocJson();
       await window.MeldexDraftRecovery?.saveDraft?.(path, localJson, this._lastSavedEtag || '');
       const component = typeof getActiveScriptNoteComponent === 'function'
         ? getActiveScriptNoteComponent()
@@ -703,7 +713,8 @@ class ScriptNoteEditor {
       try { await this._fileRenamePending; } catch (_) {}
     }
     const savePath = this._path;
-    const json = JSON.stringify(this.collectDoc(), null, 2);
+    if (typeof markAutoVersionDirty === 'function') markAutoVersionDirty(savePath, 'file');
+    const json = this.collectDocJson();
     const prevIds = this._lastSavedRowIds || new Set();
     const currIds = createScriptNoteRowIdSet(this.doc);
     const coordinator = window.MeldexDocumentSaveCoordinator;
@@ -748,7 +759,7 @@ class ScriptNoteEditor {
         );
         coordinator.bindDocumentIdentity(savePath, saveResult);
       }
-      const unchanged = this._path === savePath && JSON.stringify(this.collectDoc(), null, 2) === json;
+      const unchanged = this._path === savePath && this.collectDocJson() === json;
       if (this._path === savePath) {
         this._lastSavedRowIds = currIds;
         if (unchanged) this._dirty = false;
@@ -847,7 +858,7 @@ class ScriptNoteEditor {
       this._syncAllFromDom();
       if (!this._dirty) return true;
       if (!this._path) return false;
-      const json = JSON.stringify(this.collectDoc(), null, 2);
+      const json = this.collectDocJson();
       // 読込・終了時は IndexedDB と250msの保管タイマーを待てない。
       // 通常入力の遅延直列化は維持し、離れる瞬間だけ同期の予約を残す。
       return window.MeldexDraftRecovery?.reserveDraft?.(this._path, json, this._lastSavedEtag || '')?.ok === true;
@@ -862,10 +873,10 @@ class ScriptNoteEditor {
     try {
       this._syncAllFromDom();
       const path = this._path;
-      const json = JSON.stringify(this.collectDoc(), null, 2);
+      const json = this.collectDocJson();
       const saved = await window.MeldexDraftRecovery?.saveDraft?.(path, json, this._lastSavedEtag || '');
       this._syncAllFromDom();
-      if (!saved?.ok || this._path !== path || JSON.stringify(this.collectDoc(), null, 2) !== json) return false;
+      if (!saved?.ok || this._path !== path || this.collectDocJson() !== json) return false;
       const coordinator = window.MeldexDocumentSaveCoordinator;
       const key = coordinator?.documentKeyForPath?.(path) || path;
       if (coordinator?.getConflict?.(key)) coordinator.reportConflict(key, {
@@ -1208,12 +1219,10 @@ class ScriptNoteEditor {
     rowEl.style.background = '';
     // キャラ列。キャラ固有の名前書式だけを適用し、本文書式とは分離する。
     if (characterBtn) {
-      // キャラ空欄の行は、キャラ表「（なし）」行の名前書式を使う。
-      const styleOwner = character || this.doc?.editor?.noneCharacter || null;
-      const nameStyle = styleOwner?.roleStyle || {};
+      const nameStyle = character ? character.roleStyle || {} : this._emptyCharacterStyle(chara);
       const characterStyle = {
         bgColor: nameStyle.bgColor || character?.bgColor,
-        textColor: nameStyle.textColor || styleOwner?.nameColor || character?.textColor,
+        textColor: nameStyle.textColor || character?.nameColor || character?.textColor,
         fontWeight: nameStyle.fontWeight,
         fontStyle: nameStyle.fontStyle,
         fontSize: nameStyle.fontSize,
@@ -1573,6 +1582,7 @@ class ScriptNoteEditor {
   _render() {
     if (!this.host || !this.doc) return;
     this._repackWrapForResize = null;
+    this._wrapRowSizeUnchanged = null;
     this._prepareWrapRowHeights = null;
     this._refreshScriptNoteColumnLayout = null;
     this._adoptScriptNoteRenderedDocument = null;

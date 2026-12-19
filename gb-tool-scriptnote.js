@@ -1040,7 +1040,8 @@ class ScriptNoteComponent extends ToolComponent {
           ? historyReserve('タイトル変更', editor._historyScope(), '', { preserveRedoOnCancel: true }) : null;
         editor.doc.title = titleInput.value;
         editor._markDirty({ skipUndo: !!titleHistory });
-        if (titleHistory) editor._lastPushedSnap = editor._takeSnapshot();
+        if (titleHistory) editor._lastPushedSnap = typeof editor._takeHistorySnapshot === 'function'
+          ? editor._takeHistorySnapshot() : editor._takeSnapshot();
         // タイトル変更をファイル名にも反映
         if (newTitle && oldPath) {
           // ツリーの行は絶対パスを持つことがあるため、同じファイルを指す行のパスも名前の変更の対象にする（S8）
@@ -1827,7 +1828,9 @@ class ScriptNoteComponent extends ToolComponent {
       // 詳細欄の初期描画が補う既定の表示設定も、読込直後の基準へ含める。
       // 含めないと未編集でも「編集」が履歴へ割り込み、ファイル複製の取り消しが
       // 元のシナリオまで保存し直してしまう。
-      this._editor._lastPushedSnap = this._editor._takeSnapshot();
+      // 行ごとに分けた控えで置く（全文の文字列で置くと、最初の操作までの取り消しだけ全文の作り直しになる）。
+      this._editor._lastPushedSnap = typeof this._editor._takeHistorySnapshot === 'function'
+        ? this._editor._takeHistorySnapshot() : this._editor._takeSnapshot();
       // アノテートフローティング UI を再評価（targetPath を新ファイルに合わせ、ボタン表示を更新）
       // showView 経由ではコンポーネントタイプは早期 return するため、ここで明示的に呼ぶ
       if (typeof GBPaneBridge !== 'undefined' && typeof GBPaneBridge.mountFloatingAnnotationUi === 'function') {

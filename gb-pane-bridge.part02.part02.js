@@ -105,6 +105,8 @@
         if (typeof updateMediaViewerShortcutStatusbar === 'function') updateMediaViewerShortcutStatusbar(sc);
         else sc.textContent = '';
       } else sc.textContent = '';
+      // 上は共有ツールバーの持ち主から決めた仮の値。最後に「いま操作している面」で決め直す。
+      if (typeof refreshShortcutStatusbar === 'function') refreshShortcutStatusbar();
     }
   }
 

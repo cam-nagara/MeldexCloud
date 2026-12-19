@@ -464,7 +464,18 @@
       else runScan();
     }, 0);
   };
-  new MutationObserver(scheduleScan).observe(document.documentElement, { childList: true, subtree: true });
+  // ボードの描画先が増えた時だけ文書全体を探す。ノートの1文字ごとの変化でも文書全体を探すと、
+  // 長いノートほど入力が重くなる（10,000段落で1文字あたり約2ms）。有効・無効の切替は下の定期確認が拾う。
+  const CANVAS_ROOTS = '.gb-canvas-root, #board-canvas-root, [data-bd-role="canvas"]';
+  const addsCanvasRoot = records => records.some(record => {
+    for (const node of record.addedNodes) {
+      if (node.nodeType !== 1) continue;
+      if (node.matches(CANVAS_ROOTS) || (node.firstElementChild && node.querySelector(CANVAS_ROOTS))) return true;
+    }
+    return false;
+  });
+  new MutationObserver(records => { if (addsCanvasRoot(records)) scheduleScan(); })
+    .observe(document.documentElement, { childList: true, subtree: true });
   setInterval(scheduleScan, 350);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', scan, { once: true });
   else scan();

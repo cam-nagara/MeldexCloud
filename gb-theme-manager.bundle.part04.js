@@ -1,4 +1,7 @@
         canvas.style.removeProperty(key);
+        if (world) world.style.removeProperty(key);
+      } else if (!hasFileVar(key)) {
+        canvas.style.removeProperty(key);
       }
     });
     const nextKeys = new Set();

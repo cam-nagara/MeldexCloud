@@ -1,4 +1,3 @@
-    const folderWatchHeader = window.MeldexFolderWatchSelfChanges?.header?.(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, ''));
     if (folderWatchHeader) {
       const headers = new Headers(opts.headers || undefined);
       headers.set('X-Meldex-Folder-Watch', folderWatchHeader);
@@ -897,3 +896,5 @@ function _selectScreenshotRegionFromCanvas(canvas) {
     actions.style.width = '100%';
     actions.style.minWidth = '0';
     actions.setAttribute('aria-label', '範囲選択の操作');
+
+    const cancel = document.createElement('button');

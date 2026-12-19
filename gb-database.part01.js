@@ -496,8 +496,7 @@ async function selectDatabase(dbPath, ctx, opts) {
     window.MeldexFileLockBadge?.apply?.(toolbarCategoryEl, dbPath);
     const currentTitleEl = document.getElementById('current-title');
     if (currentTitleEl) currentTitleEl.textContent = dbName;
-    const sbCategoryEl = document.getElementById('sb-category');
-    if (sbCategoryEl) sbCategoryEl.textContent = 'シート: ' + dbName;
+    window.GBStatusBar?.set(ctx?.containerEl || document.getElementById('db-view-container'), 'category', 'シート: ' + dbName);
   }
 
   // 現在のシートビュータイプ復元（カレンダーDBは timeline=カレンダーモード）
@@ -987,8 +986,7 @@ function clearPivot(ctx) {
   if (thead) thead.innerHTML = '';
   if (tbody) tbody.innerHTML = '';
   if (tfoot) tfoot.innerHTML = '';
-  const countEl = _paneEl(ctx, '#sb-count') || (!ctx ? document.getElementById('sb-count') : null);
-  if (countEl) countEl.textContent = '0 件';
+  window.GBStatusBar?.set(ctx?.containerEl || document.getElementById('db-view-container'), 'count', '0 件');
 }
 
 /* PROP_TYPE_ICON → gb-db-props.js に分離 */
@@ -1035,6 +1033,72 @@ function _dbResolveUndoCtx(dbPath, options = {}) {
   return undefined;
 }
 
+// 取り消し・やり直しの後の表示更新。変わったトピックだけを保存先から取り直し、その行のデータとセルだけ差し替える
+// （以前は1回の取り消しごとにシート全体を読み直し、数万トピックで秒単位に止まっていた。M-041）。
+// 差し替えで済ませられない場合（表以外の表示、並べ替え・グループ化・計算がその列に掛かる、読み込み中、
+// 行が見つからない等。通常のセル編集がシート全体を読み直すのと同じ条件）は false を返し、呼び出し側が全体を読み直す。
+async function _dbRefreshEntityAfterHistory(dbPath, ctx, entityPath, propName) {
+  try {
+    if (!dbPath || !entityPath || !propName || typeof apiPost !== 'function') return false;
+    const liveCtx = _resolveDatabasePaneContext(ctx);
+    if (!liveCtx || liveCtx.destroyed || liveCtx.embedded) return false;
+    const target = _dbNormalizePath(dbPath);
+    if (_dbNormalizePath(liveCtx.dbPath || '') !== target) return false;
+    const pivotData = liveCtx.pivotData;
+    if (!pivotData?.entities || pivotData.windowed_slice) return false;
+    const mode = liveCtx.viewMode || (typeof getCurrentViewMode === 'function' ? getCurrentViewMode(dbPath, { ctx: liveCtx }) : '');
+    if (mode !== 'pivot') return false;
+    const table = typeof _currentPivotTable === 'function' ? _currentPivotTable(liveCtx) : null;
+    if (!table?.isConnected) return false;
+    const entityName = typeof _dbPivotEntityNameForPath === 'function' ? _dbPivotEntityNameForPath(entityPath, pivotData) : '';
+    const current = entityName ? pivotData.entities[entityName] : null;
+    if (!current || current._stub === true) return false;
+    const ptc = (typeof getPropertyTypes === 'function' ? getPropertyTypes(dbPath, liveCtx) : null)?.[propName];
+    if (typeof _shouldReloadPivotAfterRelationChange !== 'function' || typeof _tryRefreshPivotCellLocal !== 'function') return false;
+    if (_shouldReloadPivotAfterRelationChange(propName, ptc, [], { dbPath, ctx: liveCtx })) return false;
+    if (ptc && ['formula', 'rollup', 'chat', 'multi-source-relation', 'button'].includes(ptc.type)) return false;
+    const sortCfg = typeof getDbSortConfig === 'function' ? getDbSortConfig(dbPath, { ctx: liveCtx }) : null;
+    if (sortCfg && sortCfg.key === propName) return false;
+    const loadSeq = liveCtx._dbLoadSeq;
+    const filterParam = typeof getFilterParam === 'function' ? getFilterParam(liveCtx.filter) : '';
+    const slice = await apiPost('/pivot/window', { path: dbPath, status_filter: filterParam || null, entity_names: [entityName] });
+    // 取り直しの間に別のシートへ切り替わった・読み直しが始まった場合は、そちらが最新を表示する。
+    if (liveCtx.destroyed || _dbNormalizePath(liveCtx.dbPath || '') !== target || liveCtx._dbLoadSeq !== loadSeq
+        || liveCtx.pivotData !== pivotData) return true;
+    const fresh = slice?.entities?.[entityName];
+    if (!fresh || typeof fresh !== 'object' || pivotData.entities[entityName] !== current) return false;
+    // 差し替えるのは、取り消し・やり直しで変わった列の値と、行の管理情報（版・更新日時など）だけにする。
+    // 同じ行の他のセルは、画面に出ている値・その値を持つ入力の持ち主・保存時の競合判定の基準を今のまま保つ。
+    // 行の入れ物は替えないので、同じ行を参照している他の面（サブパネル等）にも届く。
+    const single = { entities: { [entityName]: fresh } };
+    if (typeof _stampPivotValueEntityPaths === 'function') _stampPivotValueEntityPaths(dbPath, single);
+    window.GbDbEntryIdentity?.registerPivot?.(dbPath, single);
+    Object.keys(fresh).forEach(key => { if (key.startsWith('_')) current[key] = fresh[key]; });
+    if (Array.isArray(fresh[propName])) current[propName] = fresh[propName];
+    else delete current[propName];
+    if (current._dbLoadedCellBases && typeof _dbCellSnapshot === 'function') {
+      current._dbLoadedCellBases[propName] = _dbCellSnapshot(current[propName]);
+    } else if (typeof _dbRecordLoadedCellBases === 'function') {
+      _dbRecordLoadedCellBases(current);
+    }
+    const row = table.querySelector('tbody tr[data-entity-name="' + _cssEscapeAttr(entityName) + '"]');
+    const td = row?.querySelector?.('td[data-prop-name="' + _cssEscapeAttr(propName) + '"]');
+    // 画面外（仮想スクロールで未描画）の行は、データの差し替えだけで足りる（次に描く時に新しい値で描かれる）。
+    if (!td) return true;
+    if (td.querySelector('.value-input,.cell-inline-input,.cell-inline-select,.cell-date-editor,[contenteditable="true"]')) return true;
+    const rowPath = current._entry_path || entityPath;
+    return _tryRefreshPivotCellLocal(td, rowPath, propName, { dbPath, ctx: liveCtx }) === true;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function _dbRefreshAfterValueHistory(dbPath, ctx, entityPath, propName) {
+  if (!dbPath) return;
+  if (await _dbRefreshEntityAfterHistory(dbPath, ctx, entityPath, propName)) return;
+  await selectDatabase(dbPath, ctx, { silent: true });
+}
+
 function _dbUndoValue(label, val, oldValue, newValue, oldRichHtml, newRichHtml, options = {}) {
   const dbPath = _dbResolveUndoDbPath(val, options);
   const ctx = _dbResolveUndoCtx(dbPath, options);
@@ -1045,7 +1109,12 @@ function _dbUndoValue(label, val, oldValue, newValue, oldRichHtml, newRichHtml, 
       if (options.valueProperty) await options.onHistoryChanged({ property: options.valueProperty, entitySnapshot: result?.entity_snapshot });
       else await options.onHistoryChanged();
     }
-    else if (dbPath) await selectDatabase(dbPath, ctx, { silent: true });
+    else if (dbPath) {
+      const entityPath = options.entityPath || (typeof _resolveEntityPathFromValObj === 'function' ? _resolveEntityPathFromValObj(val) : '');
+      const handled = typeof _dbRefreshEntityAfterHistory === 'function'
+        && await _dbRefreshEntityAfterHistory(dbPath, ctx, entityPath, options.valueProperty || val?.property || '');
+      if (!handled) await selectDatabase(dbPath, ctx, { silent: true });
+    }
   };
   const undoUpdates = { new_value: oldValue };
   const redoUpdates = { new_value: newValue };
@@ -1075,11 +1144,11 @@ function _dbUndoCreatedValue(label, entityPath, propName, value, created, option
   });
   let ref = refOf(created);
   historyPush(label,
-    async () => { await _apiPutValue(ref, { _delete: true }); if (dbPath) await selectDatabase(dbPath, ctx, { silent: true }); },
+    async () => { await _apiPutValue(ref, { _delete: true }); await _dbRefreshAfterValueHistory(dbPath, ctx, entityPath, propName); },
     async () => {
       const again = await _apiPostValue(entityPath, propName, value, options.status || '採用', options.note || '');
       ref = refOf(again);
-      if (dbPath) await selectDatabase(dbPath, ctx, { silent: true });
+      await _dbRefreshAfterValueHistory(dbPath, ctx, entityPath, propName);
     },
     _dbScope(dbPath)
   );
@@ -1142,9 +1211,11 @@ function _dbUndoStatus(val, oldStatus, newStatus, options = {}) {
   const dbPath = _dbResolveUndoDbPath(val, options);
   const ctx = _dbResolveUndoCtx(dbPath, options);
   const scope = _dbScope(dbPath);
+  const refreshStatus = () => _dbRefreshAfterValueHistory(dbPath, ctx,
+    options.entityPath || (typeof _resolveEntityPathFromValObj === 'function' ? _resolveEntityPathFromValObj(val) : ''), val?.property || '');
   historyPush('ステータス: ' + oldStatus + ' → ' + newStatus,
-    async () => { await _apiPutValue(val, { new_status: oldStatus }); if (dbPath) await selectDatabase(dbPath, ctx, { silent: true }); },
-    async () => { await _apiPutValue(val, { new_status: newStatus }); if (dbPath) await selectDatabase(dbPath, ctx, { silent: true }); },
+    async () => { await _apiPutValue(val, { new_status: oldStatus }); await refreshStatus(); },
+    async () => { await _apiPutValue(val, { new_status: newStatus }); await refreshStatus(); },
     scope
   );
 }

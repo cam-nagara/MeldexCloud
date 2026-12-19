@@ -146,6 +146,8 @@ function _sn2ChangedRowFocus(beforeRows, afterRows) {
   const after = Array.isArray(afterRows) ? afterRows : [];
   const length = Math.max(before.length, after.length);
   for (let index = 0; index < length; index += 1) {
+    // 同じ行オブジェクトは内容も同じ。文字列化して比べるのは別オブジェクトの行だけにする。
+    if (before[index] === after[index] && before[index]) continue;
     if (key(before[index]) === key(after[index])) continue;
     const beforeId = before[index]?.id;
     const afterIndex = beforeId ? after.findIndex(row => row?.id === beforeId) : -1;
@@ -173,10 +175,92 @@ function _sn2PrepareHistoryNavigation(scope) {
   return true;
 }
 
+// 取り消し・やり直し用の控え。以前は1手ごとに全文を1本の文字列で持っていた（1万行で1手あたり数MB）。
+// 行ごとの文字列を前後の控えと共有し、変わった行の分だけ新しく持つ。文字列へ戻す（String(控え)）と
+// 従来の全文の控えと同じ内容になるので、復元の手順と履歴の単位は変わらない。
+class _Sn2HistorySnapshot {
+  constructor(prefix, suffix, rows) {
+    this.prefix = prefix;
+    this.suffix = suffix;
+    this.rows = rows;
+  }
+
+  toString() {
+    return this.prefix + '[' + this.rows.join(',') + ']' + this.suffix;
+  }
+}
+
+function _sn2SameHistorySnapshot(left, right) {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  if (left instanceof _Sn2HistorySnapshot && right instanceof _Sn2HistorySnapshot) {
+    if (left.rows.length !== right.rows.length || left.prefix !== right.prefix || left.suffix !== right.suffix) return false;
+    const a = left.rows;
+    const b = right.rows;
+    for (let index = 0; index < a.length; index += 1) {
+      if (a[index] !== b[index]) return false;
+    }
+    return true;
+  }
+  return String(left) === String(right);
+}
+
+// 現在の文書の控えを作る。内容が直前の控えと同じなら、同じオブジェクトを返す。
+function _sn2TakeHistorySnapshot(editor) {
+  const parts = typeof scriptNoteSerializedParts === 'function' ? scriptNoteSerializedParts(editor.doc) : null;
+  if (!parts) return _sn2LegacySnapshotText(editor);
+  // 表示中のビューは表示の切替なので履歴の比較・復元に含めない。
+  delete parts.head.activeViewId;
+  const pieces = _scriptNoteSpliceRows(JSON.stringify(parts.head), '"rows":' + JSON.stringify(SCRIPTNOTE_ROWS_SENTINEL));
+  if (!pieces) return _sn2LegacySnapshotText(editor);
+  const rows = new Array(parts.rows.length);
+  for (let index = 0; index < rows.length; index += 1) rows[index] = parts.rows[index].compact;
+  const snapshot = new _Sn2HistorySnapshot(pieces[0] + '"rows":', pieces[1], rows);
+  const last = editor._lastHistorySnapshot;
+  if (last && _sn2SameHistorySnapshot(last, snapshot)) return last;
+  editor._lastHistorySnapshot = snapshot;
+  return snapshot;
+}
+
+function _sn2LegacySnapshotText(editor) {
+  const data = serializeScriptNoteDoc(editor.doc);
+  if (data && typeof data === 'object') delete data.activeViewId;
+  return JSON.stringify(data);
+}
+
+// 行だけが違う控えへ戻す時は、変わった行だけを作り直す（全文の解析と全行の比較をしない）。
+// 行以外（タイプ・キャラ・表示設定など）が1文字でも違う時は null を返し、従来の全体復元へ任せる。
+function _sn2RowsOnlyRestoreData(editor, target) {
+  if (!(target instanceof _Sn2HistorySnapshot) || typeof createScriptNoteDoc !== 'function') return null;
+  const current = _sn2TakeHistorySnapshot(editor);
+  if (!(current instanceof _Sn2HistorySnapshot)
+      || current.prefix !== target.prefix || current.suffix !== target.suffix) return null;
+  const liveRows = editor.doc.rows;
+  if (current.rows.length !== liveRows.length) return null;
+  const liveByText = new Map();
+  for (let index = 0; index < liveRows.length; index += 1) liveByText.set(current.rows[index], liveRows[index]);
+  const rows = new Array(target.rows.length);
+  const changed = [];
+  for (let index = 0; index < target.rows.length; index += 1) {
+    const live = liveByText.get(target.rows[index]);
+    if (live) rows[index] = live;
+    else changed.push(index);
+  }
+  // 大半の行が変わる復元は、まとめて作り直す従来の経路のほうが確実で速い。
+  if (changed.length > 64 && changed.length > target.rows.length / 4) return null;
+  if (changed.length) {
+    const head = JSON.parse(target.prefix + '[' + changed.map(index => target.rows[index]).join(',') + ']' + target.suffix);
+    const restored = createScriptNoteDoc(head).rows;
+    if (!Array.isArray(restored) || restored.length !== changed.length) return null;
+    for (let position = 0; position < changed.length; position += 1) rows[changed[position]] = restored[position];
+  }
+  return { rows };
+}
+
 function _sn2RecordHistoryTransition(editor, label) {
   editor._syncAllFromDom();
-  const snap = editor._takeSnapshot();
-  if (editor._lastPushedSnap === snap) return;
+  const snap = _sn2TakeHistorySnapshot(editor);
+  if (_sn2SameHistorySnapshot(editor._lastPushedSnap, snap)) return;
   const previous = editor._lastPushedSnap;
   editor._lastPushedSnap = snap;
   const scope = editor._historyScope();
@@ -187,11 +271,15 @@ function _sn2RecordHistoryTransition(editor, label) {
 
 Object.assign(ScriptNoteEditor.prototype, {
 
+  // 全文を1本の文字列にした控え（比較・退避用）。内容は従来と同じ。
   _takeSnapshot() {
-    const data = serializeScriptNoteDoc(this.doc);
-    // 表示中のビューは表示の切替なので履歴の比較・復元に含めない。
-    if (data && typeof data === 'object') delete data.activeViewId;
-    return JSON.stringify(data);
+    return String(_sn2TakeHistorySnapshot(this));
+  },
+
+  // 履歴の基準に置く控え。行ごとに分けた形で持つと、行だけを戻す取り消しが変わった行の処理で済む。
+  // 文字列にすれば _takeSnapshot() と同じ全文になる。
+  _takeHistorySnapshot() {
+    return _sn2TakeHistorySnapshot(this);
   },
 
   _historyScope() {
@@ -247,8 +335,10 @@ Object.assign(ScriptNoteEditor.prototype, {
       // 復元後も残すと、切断済みオブジェクトへの変更が保存されずに消える。
       if (typeof closeAllPalettePopups === 'function') closeAllPalettePopups();
       if (typeof closeAllFormatPopups === 'function') closeAllFormatPopups();
-      const data = createScriptNoteDoc(JSON.parse(snap));
-      const rowsOnly = _sn2HistoryLayoutKey(this.doc) === _sn2HistoryLayoutKey(data);
+      // 行だけが違う控えは、変わった行だけを作り直して戻す。それ以外は全文から作り直す。
+      const rowsOnlyData = _sn2RowsOnlyRestoreData(this, snap);
+      const data = rowsOnlyData || createScriptNoteDoc(JSON.parse(snap));
+      const rowsOnly = !!rowsOnlyData || _sn2HistoryLayoutKey(this.doc) === _sn2HistoryLayoutKey(data);
       const withoutIcons = !rowsOnly ? _sn2HistoryWithoutColumnIconsKey(this.doc) : null;
       const headerIconsPatched = !rowsOnly && withoutIcons !== null
         && withoutIcons === _sn2HistoryWithoutColumnIconsKey(data)
@@ -273,7 +363,7 @@ Object.assign(ScriptNoteEditor.prototype, {
         else delete this.doc.pageSettings;
       }
       const layoutPatched = headerIconsPatched || columnLayoutPatched || noneCharacterPaintPatched || roleBodyPatched || roleStylePatched || printSettingsPatched;
-      if (rowsOnly) {
+      if (rowsOnly && !rowsOnlyData) {
         // 残すセルのハンドラーが参照する行と書式も、現在の文書のオブジェクトに保つ。
         const previousById = new Map(rowsBefore.map(row => [row.id, row]));
         data.rows = data.rows.map(row => {
@@ -333,8 +423,8 @@ Object.assign(ScriptNoteEditor.prototype, {
       if (typeof this._updateRowSelectionUI === 'function') this._updateRowSelectionUI();
       this._dirty = true;
       this._scheduleSave();
-      this._refreshDetailPanel({ columnLayoutOnly: layoutPatched });
-      this._lastPushedSnap = this._takeSnapshot();
+      this._refreshDetailPanel({ columnLayoutOnly: layoutPatched, rowsOnly: !!rowsOnlyData });
+      this._lastPushedSnap = _sn2TakeHistorySnapshot(this);
       window.dispatchEvent(new CustomEvent('meldex:scriptnote-history-restored', { detail: { editor: this } }));
     } finally {
       this._pushUndoSuppressed = false;
@@ -378,6 +468,15 @@ Object.assign(ScriptNoteEditor.prototype, {
       this.renderRowsetPanel(panel);
     } else {
       if (options.columnLayoutOnly && this._canReuseRoleManagementPanel?.(panel, options)) return;
+      // タイプ・キャラの管理欄は行の内容を表示しない（行の編集では元々描き直していない）。
+      // 行だけを戻した時は、同じ文書・同じタイプ／キャラ一覧で描いた欄をそのまま使う
+      // （描き直すたびに全文を2回文字列化していた。1,000行で約15ms、行数に比例）。
+      const rendered = options.rowsOnly ? this._lastRoleManagementRender : null;
+      if (rendered && rendered.container === panel && panel.isConnected
+          && rendered.doc === this.doc && rendered.editor === this.doc?.editor
+          && rendered.types === this.doc?.scenarioTypes && rendered.characters === this.doc?.characters
+          && rendered.readOnly === !!this._readOnly && rendered.path === (this._path || '')
+          && rendered.roleRoot && rendered.roleRoot === panel.querySelector('.sn2-role-management')) return;
       this.renderDetailPanel(panel);
     }
   },

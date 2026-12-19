@@ -99,7 +99,8 @@ Object.assign(ScriptNoteEditor.prototype, {
       editor?.style.setProperty(vcolVar, newSize + 'px');
       scrollEl?.style.setProperty(vcolVar, newSize + 'px');
       headerCells.forEach(cell => { cell.style.height = newSize + 'px'; });
-      const header = scrollEl?.querySelector('.sn2-header');
+      // 折り返し時は段ごとに測り直す（呼び出し側の再配置）。ここで先頭の段の高さを全行へ書かない。
+      const header = this.doc.editor?.wrapMode ? null : scrollEl?.querySelector('.sn2-header');
       if (header) {
         const headerHeight = header.offsetHeight;
         scrollEl.querySelectorAll('.sn2-row').forEach(rowEl => { rowEl.style.height = headerHeight + 'px'; });

@@ -228,6 +228,349 @@ function flushPendingEditorAutosave() {
   return pending.length ? Promise.allSettled(pending) : Promise.resolve([]);
 }
 
+// ============================================================
+// ノート編集面の変更追跡（2026-12-18 入力の軽量化）
+//
+// 以前は、1文字ごとに本文全体を文字列へ書き出し（元に戻す用に3回）、下書き・自動保存・保存後の
+// 照合のたびに本文全体を複製してMarkdownへ変換していた。文書が長いほど1文字の処理が重くなる。
+//
+// ここでは編集面（ノート本文の要素）ごとに1つだけ変更を見張り、本文直下の段落ごとに
+// 「HTMLの文字列」と「Markdownの断片」を覚える。変わった段落だけを作り直し、残りは再利用する。
+// 見張る対象は編集面の要素だけで、画面全体は見張らない（編集面が捨てられれば一緒に消える）。
+//
+// - html(pc): pc.innerHTML と同じ文字列を返す（段落ごとの文字列の連結）。
+// - markdownBody(pc): 本文のMarkdown（設定欄を除く）を返す。全体変換と同じ結果になる。
+// - applyHtml(pc, html): 指定のHTMLと違う段落だけを差し替える（元に戻す・やり直し用）。
+// - 見出しの直後の行に印（data-note-after-heading）を付ける。見出し直後の空行を隠すCSSが、
+//   段落の追加・削除のたびに本文全体の見た目を計算し直さずに済むようにするため。
+// ============================================================
+const MeldexNoteDomTracker = (() => {
+  const states = new WeakMap();
+  const headingWatchers = new WeakMap();
+  const stats = { blockConversions: 0, wholeConversions: 0, htmlJoins: 0, partialApplies: 0, mismatches: 0 };
+  const AFTER_HEADING = 'data-note-after-heading';
+  const HEADINGS = 'h1,h2,h3,h4,h5,h6';
+  const MARKDOWN_NEUTRAL_ATTRIBUTES = new Set([AFTER_HEADING, 'data-theme-palette-target', 'data-theme-palette-index']);
+  const isHeading = node => node?.nodeType === 1 && /^H[1-6]$/.test(node.tagName);
+  // 見出しごとの表示用の囲み。保存内容では中身だけが意味を持つので、中の段落を1つずつ扱う。
+  const isContainer = node => node?.nodeType === 1 && node.tagName === 'SECTION' && node.classList.contains('heading-section');
+  const escapeText = text => text.replace(/[&<>\u00A0]/g, ch => (ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : '&nbsp;'));
+
+  function refreshAfterHeading(node) {
+    if (!node || node.nodeType !== 1 || node.tagName !== 'DIV') return;
+    const want = isHeading(node.previousElementSibling);
+    if (want !== node.hasAttribute(AFTER_HEADING)) {
+      if (want) node.setAttribute(AFTER_HEADING, '1'); else node.removeAttribute(AFTER_HEADING);
+    }
+  }
+  function nextElement(node) {
+    while (node && node.nodeType !== 1) node = node.nextSibling;
+    return node;
+  }
+  function markAfterHeadingsWithin(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    root.querySelectorAll('[' + AFTER_HEADING + ']').forEach(refreshAfterHeading);
+    root.querySelectorAll(HEADINGS).forEach(heading => refreshAfterHeading(heading.nextElementSibling));
+  }
+  function maintainAfterHeading(records) {
+    for (const record of records) {
+      if (record.type !== 'childList') continue;
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        refreshAfterHeading(node);
+        if (isHeading(node)) refreshAfterHeading(node.nextElementSibling);
+        else if (node.firstElementChild) markAfterHeadingsWithin(node);
+      }
+      refreshAfterHeading(nextElement(record.nextSibling));
+    }
+  }
+  // 自由記述欄など、段落ごとの再利用は要らないが同じCSSを使う面用。子の追加・削除だけを見る。
+  function watchHeadingBlanks(root) {
+    if (!root || root.nodeType !== 1 || typeof MutationObserver !== 'function') return;
+    if (states.has(root) || headingWatchers.has(root)) return;
+    const observer = new MutationObserver(maintainAfterHeading);
+    observer.observe(root, { subtree: true, childList: true });
+    headingWatchers.set(root, observer);
+    markAfterHeadingsWithin(root);
+  }
+
+  function attach(pc) {
+    if (!pc || pc.nodeType !== 1 || typeof MutationObserver !== 'function' || typeof pc.querySelectorAll !== 'function') return null;
+    let s = states.get(pc);
+    if (s) return s;
+    const plain = headingWatchers.get(pc);
+    if (plain) { plain.disconnect(); headingWatchers.delete(pc); }
+    s = { pc, version: 1, cache: new WeakMap(), observer: null,
+      snap: null, snapVersion: 0, md: '', mdVersion: 0 };
+    s.observer = new MutationObserver(records => consume(s, records));
+    s.observer.observe(pc, { subtree: true, childList: true, characterData: true, attributes: true });
+    states.set(pc, s);
+    markAfterHeadingsWithin(pc);
+    flush(s);
+    return s;
+  }
+  function consume(s, records) {
+    let changed = false;
+    const cache = s.cache, pc = s.pc;
+    for (const record of records) {
+      const target = record.target;
+      // 編集面そのものの属性（保存済みの版、パス、縦書き等）は本文の文字列に含まれない。
+      if (record.type === 'attributes' && target === pc) continue;
+      changed = true;
+      if (record.type === 'childList') {
+        for (const node of record.addedNodes) cache.delete(node);
+        for (const node of record.removedNodes) cache.delete(node);
+      }
+      // 見た目だけの印（配色の番号、見出し直後の印）は保存内容に出ない。HTMLの控えだけ捨て、
+      // Markdownの断片は残す（開いた直後に配色の印が全見出しへ付いても、全見出しを変換し直さない）。
+      if (record.type === 'attributes' && MARKDOWN_NEUTRAL_ATTRIBUTES.has(record.attributeName)) {
+        for (let node = target; node && node !== pc; node = node.parentNode) {
+          const entry = cache.get(node);
+          if (entry) { entry.html = null; entry.open = null; }
+        }
+        continue;
+      }
+      for (let node = target; node && node !== pc; node = node.parentNode) cache.delete(node);
+    }
+    if (changed) s.version += 1;
+    maintainAfterHeading(records);
+  }
+  function flush(s) {
+    // 印の付け外しも変更として届くので、落ち着くまで読む（2周目は何も起きない）。
+    for (let guard = 0; guard < 4; guard += 1) {
+      const records = s.observer.takeRecords();
+      if (!records.length) break;
+      consume(s, records);
+    }
+  }
+  function entryOf(s, node) {
+    let entry = s.cache.get(node);
+    if (!entry) { entry = {}; s.cache.set(node, entry); }
+    return entry;
+  }
+  function openTag(s, section) {
+    const entry = entryOf(s, section);
+    if (entry.open == null) {
+      const shell = section.cloneNode(false).outerHTML;
+      entry.open = shell.endsWith('</section>') ? shell.slice(0, -'</section>'.length) : null;
+    }
+    return entry.open;
+  }
+  // 直下の1ノード分のHTML。innerHTML の該当部分と同じ文字列。扱えないノードは null。
+  function nodeHtml(s, node) {
+    if (node.nodeType === 1) {
+      const entry = entryOf(s, node);
+      if (entry.html != null) return entry.html;
+      if (isContainer(node)) {
+        const open = openTag(s, node);
+        const inner = open == null ? null : childrenHtml(s, node);
+        if (inner == null) return (entry.html = node.outerHTML);
+        return (entry.html = open + inner + '</section>');
+      }
+      return (entry.html = node.outerHTML);
+    }
+    if (node.nodeType === 3) return escapeText(node.data);
+    if (node.nodeType === 8) return '<!--' + node.data + '-->';
+    return null;
+  }
+  function childrenHtml(s, parent) {
+    const parts = [];
+    for (let node = parent.firstChild; node; node = node.nextSibling) {
+      const part = nodeHtml(s, node);
+      if (part == null) return null;
+      parts.push(part);
+    }
+    return parts.join('');
+  }
+  function verifying() { return typeof window !== 'undefined' && window.__meldexNoteTrackerVerify === true; }
+  // 現在の内容の控え。直下のノードごとの文字列を並べただけで、全体の連結は html() を読んだ時に初めて行う
+  // （1文字ごとに全体の文字列を作らない）。同じ内容の間は同じ控えを返す。
+  function snapshot(pc) {
+    const s = states.get(pc);
+    if (!s) return null;
+    flush(s);
+    if (s.snapVersion === s.version && s.snap) return s.snap;
+    const parts = [];
+    let elementsOnly = true, usable = true;
+    for (let node = pc.firstChild; node; node = node.nextSibling) {
+      const part = nodeHtml(s, node);
+      if (part == null) { usable = false; break; }
+      if (node.nodeType !== 1) elementsOnly = false;
+      parts.push(part);
+    }
+    let joined = usable ? null : pc.innerHTML;
+    const snap = {
+      parts: usable ? parts : null,
+      elementsOnly: usable && elementsOnly,
+      html() {
+        if (joined == null) { joined = parts.join(''); stats.htmlJoins += 1; }
+        return joined;
+      },
+    };
+    if (verifying() && snap.html() !== pc.innerHTML) { stats.mismatches += 1; joined = pc.innerHTML; snap.parts = null; snap.elementsOnly = false; }
+    s.snap = snap;
+    s.snapVersion = s.version;
+    return snap;
+  }
+  // 2つの控えが同じ内容か。true/false が確かな時だけ返し、文字列を比べないと分からない時は null。
+  function sameSnapshot(a, b) {
+    if (!a || !b) return null;
+    if (a === b) return true;
+    if (!a.parts || !b.parts) return null;
+    let equal = a.parts.length === b.parts.length;
+    for (let index = 0; equal && index < a.parts.length; index += 1) equal = a.parts[index] === b.parts[index];
+    if (equal) return true;
+    // 直下が要素だけなら、並びが違えば連結した文字列も必ず違う。
+    return a.elementsOnly && b.elementsOnly ? false : null;
+  }
+  function html(pc) {
+    const snap = snapshot(pc);
+    return snap ? snap.html() : pc.innerHTML;
+  }
+
+  // 段落1つ分のMarkdown断片（全体変換の後処理をかける前の形）。
+  function blockMarkdown(s, node, flags) {
+    if (node.nodeType === 3) {
+      // 改行コードとNULはHTMLの読み直しで形が変わる。まれなので全体変換へ任せる。
+      return /[\r\u0000]/.test(node.data) ? null : node.data;
+    }
+    if (node.nodeType === 8) return '';
+    if (node.nodeType !== 1) return null;
+    if (isContainer(node)) {
+      let out = '';
+      for (let child = node.firstChild; child; child = child.nextSibling) {
+        const part = blockMarkdown(s, child, flags);
+        if (part == null) return null;
+        out += part;
+      }
+      return out;
+    }
+    const entry = entryOf(s, node);
+    if (entry.md != null) return entry.md;
+    let source = entry.html != null ? entry.html : (entry.html = node.outerHTML);
+    let cacheable = true;
+    if (source.includes('meldex-note-embed')) {
+      // 埋め込みブロックの保存内容は画面の外に持つ状態から作るので、毎回作り直す。
+      const wrapper = document.createElement('div');
+      wrapper.appendChild(node.cloneNode(true));
+      const clone = window.MeldexNoteEmbedBlock?.cloneForMarkdown?.(wrapper) || wrapper;
+      unwrapSearchHighlights(clone);
+      source = clone.innerHTML;
+      cacheable = false;
+      flags.volatile = true;
+    } else if (source.includes('file-search-highlight')) {
+      const wrapper = document.createElement('div');
+      wrapper.appendChild(node.cloneNode(true));
+      unwrapSearchHighlights(wrapper);
+      source = wrapper.innerHTML;
+    }
+    stats.blockConversions += 1;
+    const md = htmlToMd(source, 'raw');
+    if (cacheable) entry.md = md;
+    return md;
+  }
+  function unwrapSearchHighlights(root) {
+    root.querySelectorAll('mark.file-search-highlight').forEach(mark => mark.replaceWith(...mark.childNodes));
+  }
+  function wholeMarkdownBody(pc) {
+    stats.wholeConversions += 1;
+    const clone = window.MeldexNoteEmbedBlock?.cloneForMarkdown?.(pc) || pc.cloneNode(true);
+    unwrapSearchHighlights(clone);
+    clone.normalize();
+    return htmlToMd(clone.innerHTML || '');
+  }
+  // 本文のMarkdown（設定欄を除く）。同じ内容なら変換し直さず、変わった段落だけ変換する。
+  function markdownBody(pc) {
+    const s = attach(pc);
+    if (!s || typeof htmlToMd !== 'function') return null;
+    flush(s);
+    if (s.mdVersion === s.version) return s.md;
+    let md = null;
+    const first = pc.firstChild;
+    // 先頭が行番号の印だけの時は、全体変換が本文全体へ印を付ける。まれなので全体変換へ任せる。
+    if (!(first && first.nodeType === 1 && first.classList.contains('_nl-id'))) {
+      const flags = { volatile: false };
+      const parts = [];
+      let present = false;
+      let node = first;
+      for (; node; node = node.nextSibling) {
+        const part = blockMarkdown(s, node, flags);
+        if (part == null) break;
+        if (node.nodeType !== 3 || node.data) present = true;
+        parts.push(part);
+      }
+      if (!node) {
+        md = present ? htmlToMd(parts.join(''), 'finish') : '';
+        if (verifying()) {
+          const whole = wholeMarkdownBody(pc);
+          if (whole !== md) { stats.mismatches += 1; md = whole; }
+        }
+        if (flags.volatile) return md;
+      }
+    }
+    if (md == null) md = wholeMarkdownBody(pc);
+    s.md = md;
+    s.mdVersion = s.version;
+    return md;
+  }
+
+  // 指定のHTMLと違う部分の段落だけを差し替える。差し替え後に全体が一致した時だけ true。
+  function applyHtml(pc, target) {
+    const s = states.get(pc);
+    if (!s || typeof target !== 'string' || target.includes('meldex-note-embed')) return false;
+    flush(s);
+    if (pc.querySelector('.meldex-note-embed')) return false;
+    if (!applyInto(s, pc, target)) return false;
+    flush(s);
+    const now = childrenHtml(s, pc);
+    if (now !== target) return false;
+    stats.partialApplies += 1;
+    return true;
+  }
+  function applyInto(s, parent, target) {
+    const nodes = [], parts = [];
+    for (let node = parent.firstChild; node; node = node.nextSibling) {
+      const part = nodeHtml(s, node);
+      if (part == null) return false;
+      nodes.push(node); parts.push(part);
+    }
+    let start = 0, from = 0;
+    while (start < nodes.length && target.startsWith(parts[start], from)) { from += parts[start].length; start += 1; }
+    let end = nodes.length, to = target.length;
+    while (end > start && to - parts[end - 1].length >= from && target.startsWith(parts[end - 1], to - parts[end - 1].length)) {
+      to -= parts[end - 1].length; end -= 1;
+    }
+    // 文字だけのノードは隣とつながって読み直されるので、境目に残さない。
+    while (start > 0 && nodes[start - 1].nodeType !== 1) { start -= 1; from -= parts[start].length; }
+    while (end < nodes.length && nodes[end].nodeType !== 1) { to += parts[end].length; end += 1; }
+    const middle = target.slice(from, to);
+    if (start === end && !middle) return true;
+    if (end - start === 1 && isContainer(nodes[start])) {
+      const open = openTag(s, nodes[start]);
+      if (open != null && middle.length >= open.length + 10 && middle.startsWith(open) && middle.endsWith('</section>')) {
+        return applyInto(s, nodes[start], middle.slice(open.length, middle.length - '</section>'.length));
+      }
+    }
+    const holder = document.createElement('div');
+    holder.innerHTML = middle;
+    const fragment = document.createDocumentFragment();
+    while (holder.firstChild) fragment.appendChild(holder.firstChild);
+    const reference = end < nodes.length ? nodes[end] : null;
+    for (let index = start; index < end; index += 1) parent.removeChild(nodes[index]);
+    parent.insertBefore(fragment, reference);
+    return true;
+  }
+  function version(pc) {
+    const s = states.get(pc);
+    if (!s) return null;
+    flush(s);
+    return s.version;
+  }
+  return { attach, html, snapshot, sameSnapshot, markdownBody, applyHtml, version, watchHeadingBlanks, stats,
+    isTracked: pc => states.has(pc), AFTER_HEADING };
+})();
+window.MeldexNoteDomTracker = MeldexNoteDomTracker;
+
 function _noteFrontmatterPrefix(raw) {
   const match = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(String(raw || ''));
   // 区切り線に挟まれた本文を設定欄として隠さない。設定欄はキーを持つ形に限る。
@@ -236,10 +579,14 @@ function _noteFrontmatterPrefix(raw) {
 
 function _noteMarkdownFromEditor(pc) {
   if (!pc) return '';
-  const clone = window.MeldexNoteEmbedBlock?.cloneForMarkdown?.(pc) || pc.cloneNode(true);
-  clone.querySelectorAll('mark.file-search-highlight').forEach(m => m.replaceWith(...m.childNodes));
-  clone.normalize();
-  let md = htmlToMd(clone.innerHTML || '');
+  // 変わった段落だけを変換する。同じ内容なら変換せずに前回の結果を返す（下書き・自動保存・保存後の照合で共有）。
+  let md = MeldexNoteDomTracker.markdownBody(pc);
+  if (md == null) {
+    const clone = window.MeldexNoteEmbedBlock?.cloneForMarkdown?.(pc) || pc.cloneNode(true);
+    clone.querySelectorAll('mark.file-search-highlight').forEach(m => m.replaceWith(...m.childNodes));
+    clone.normalize();
+    md = htmlToMd(clone.innerHTML || '');
+  }
   const fm = pc.dataset.frontmatter || '';
   if (fm) md = fm + md;
   return window.MeldexNoteSaveAdapter?.preserveLoadedMarkdown?.(pc, md) ?? md;
@@ -303,6 +650,12 @@ function _noteMarkdownFromEditorNonDestructive(pc) {
   const revision = pc._noteEditRevision || 0;
   const cache = pc._noteEditSerializeCache;
   if (cache && cache.revision === revision) return window.MeldexNoteSaveAdapter?.preserveLoadedMarkdown?.(pc, cache.md) ?? cache.md;
+  // 編集面の変更追跡が使える時は、変わった段落だけの変換で済ませる（全体の複製・変換をしない）。
+  const tracked = typeof MeldexNoteDomTracker !== 'undefined' ? MeldexNoteDomTracker.markdownBody(pc) : null;
+  if (tracked != null) {
+    const trackedMd = (pc.dataset.frontmatter || '') + tracked;
+    return window.MeldexNoteSaveAdapter?.preserveLoadedMarkdown?.(pc, trackedMd) ?? trackedMd;
+  }
   const clone = window.MeldexNoteEmbedBlock?.cloneForMarkdown?.(pc) || pc.cloneNode(true);
   clone.querySelectorAll('mark.file-search-highlight').forEach(m => m.replaceWith(...m.childNodes));
   clone.normalize();
@@ -1698,6 +2051,7 @@ function initNoteTocResize(root = document) {
 function _wireNoteEditableElement(pc) {
   if (!pc || pc._noteEditableWired) return;
   pc._noteEditableWired = true;
+  MeldexNoteDomTracker.attach(pc);
   pc.addEventListener('input', function(event) {
     const inputType = String(event.inputType || '');
     // 通常の追加入力で非空状態が空へ戻ることはないため、大きいノートの全文走査を避ける。

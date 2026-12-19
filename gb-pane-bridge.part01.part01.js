@@ -976,10 +976,17 @@ const GBPaneBridge = (() => {
       : viewName;
     const sheetView = ['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName);
     const renderedSheet = sheetView ? viewEl?.querySelector?.('#' + _normalizeDbPaneView(resolvedViewName) + '-view') : null;
+    // メインのパネルのシートは、パネル専用の入れ物を持たず共有の状態にデータを置く。
+    // 以前はここで「その場で作った空の入れ物」だけを見ていたため、必ず「データなし」と判定され、
+    // パネルの取り付けが走るたび（サブパネルを開く・押す・メインへ戻る）にシート全体を読み直していた（2026-12-18）。
+    // 共有の状態がこのシートのデータを持っていれば、読み直さない。
+    const sharedSheetData = sheetView && !paneCtx && typeof state !== 'undefined'
+      && _normalizeLegacyLivePath(state.currentDbPath) === _normalizeLegacyLivePath(path) ? state.pivotData : null;
+    const liveSheetData = paneRenderCtx?.pivotData || sharedSheetData;
     const needsLiveReload = (!adoptsUnmarkedLiveContent
       && (_normalizeDbPaneView(liveView) !== _normalizeDbPaneView(viewName) || livePath !== path))
       // A tab can retain its data/marker after another view cleared the shared DOM.
-      || (sheetView && (!paneRenderCtx?.pivotData || !renderedSheet?.firstElementChild));
+      || (sheetView && (!liveSheetData || !renderedSheet?.firstElementChild));
     const earlySheetTransitionToken = sheetView && needsLiveReload && typeof _dbBeginSheetTransition === 'function'
       ? _dbBeginSheetTransition(paneRenderCtx, path)
       : 0;

@@ -98,6 +98,7 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
   } else {
     defs.innerHTML = '';
     svg.querySelectorAll('.bd-conn-path, .bd-conn-hit, .bd-conn-arrow, .bd-conn-selection, .bd-conn-selection-dot, .bd-conn-selection-handle, .bd-anchor-candidate, .bd-curve-handle, .bd-curve-handle-line, .bd-conn-label-path').forEach(p => p.remove());
+    if (typeof _bdConnSelectionOverlay === 'function') _bdConnSelectionOverlay(svg)?.querySelectorAll?.('.bd-conn-selection-handle, .bd-anchor-candidate, .bd-curve-handle, .bd-curve-handle-line').forEach(p => p.remove());
     document.querySelectorAll('.bd-conn-label,.bd-line-comment-badge').forEach(l => l.remove());
   }
   const isMassiveBoard = typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive();
@@ -590,7 +591,7 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
       // append すると端点ハンドルを覆ってしまう。保存して後段で再 append する。
       const _selTopRefs = [];
       endpoints.forEach((point, idx) => {
-        const handle = _bdAppendConnectionSelectionHandle(svg, point, endpointSize, zoom, 'end');
+        const handle = _bdAppendConnectionSelectionHandle(_bdConnSelectionOverlay(svg), point, endpointSize, zoom, 'end');
         if (handle) handle.dataset.connId = c.id;
         // Phase 3: 端点ドラッグで接続先カードを変更
         if (handle && typeof _bdBindConnectionEndpointDrag === 'function') {
@@ -606,7 +607,7 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
       // controlPoints 未定義でも _bdResolveControlPoints で自動算出され、
       // ハンドルドラッグで _bdRenderFreeBezierEditOverlay 内の保存処理により手動モードへ自動切替。
       if (pathType === 'curve' && fn && tn) {
-        _bdRenderFreeBezierEditOverlay(svg, c, pathData, fn, tn, fe, te, fp, tp, zoom, {
+        _bdRenderFreeBezierEditOverlay(_bdConnSelectionOverlay(svg), c, pathData, fn, tn, fe, te, fp, tp, zoom, {
           from: fromA, to: toA,
           fromOut: autoFromOut, toOut: autoToOut,
         });
@@ -682,7 +683,8 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
     // 2026-04-18: hit は 16px 透明ストロークで端点位置も覆ってしまうため、選択 UI
     // (端点ハンドル / 中央ハンドル) は hit の後に re-append して最前面に持ち上げる。
     // これがないと端点ドラッグのポインターイベントを hit が奪って始点側がドラッグできない。
-    _lineSelTopRefs.forEach(el => { try { svg.appendChild(el); } catch {} });
+    // ハンドルが上の層にある時は並べ替え不要（当たり判定用の線と同じ描画面にある時だけ持ち上げる）。
+    _lineSelTopRefs.forEach(el => { try { if (el.parentNode === svg) svg.appendChild(el); } catch {} });
 
     // ラインテキスト — HTMLオーバーレイで配置（インライン編集対応）
     // textVisible=false の場合はラベルを描画しない (Phase 5-3)。

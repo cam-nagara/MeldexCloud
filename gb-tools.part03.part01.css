@@ -720,6 +720,10 @@
 /* 2026-04-18: ライン/矢印をカードの背面に配置 (カードを隠さない)。
    元は z-index: 11 でカードより前面だった。 */
 [data-bd-role="svg"] { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: visible; z-index: 0; pointer-events: none; }
+/* 選択中のラインのハンドルを描く面。トピックより上の層（リサイズ用の層）の中に置く。 */
+[data-bd-role="selection-svg"] { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
+/* ドラッグ中は、落とし先のトピックの判定をハンドルが遮らないようにする。 */
+[data-bd-role="canvas"]:is(.bd-endpoint-dragging, .bd-node-dragging) [data-bd-role="selection-svg"] * { pointer-events: none !important; }
 [data-bd-role="resize-layer"] { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; z-index: 12; }
 [data-bd-role="svg"] path.bd-conn-hit { pointer-events: stroke; cursor: pointer; stroke: transparent; stroke-width: 16px; fill: none; }
 [data-bd-role="world"] { min-width: 100%; min-height: 100%; }
@@ -730,15 +734,15 @@
 /* 選択表示: ラインに半透明のアクセント色を重ねるだけのシンプルな描画 (裏線・drop-shadow は廃止) */
 [data-bd-role="svg"] .bd-conn-selection-back { stroke: transparent; }
 [data-bd-role="svg"] .bd-conn-selection-front { stroke: color-mix(in srgb, var(--ui-selection-bg) 75%, transparent); }
-[data-bd-role="svg"] .bd-conn-selection-handle { pointer-events: none; }
+:is([data-bd-role="svg"], [data-bd-role="selection-svg"]) .bd-conn-selection-handle { pointer-events: none; }
 /* Phase 3: 端点ハンドルはドラッグ可能 (接続先カード変更) */
-[data-bd-role="svg"] .bd-conn-selection-end { fill: var(--accent); stroke: var(--ui-fg-strong); pointer-events: all; cursor: grab; }
-[data-bd-role="svg"] .bd-conn-selection-end:active { cursor: grabbing; }
-[data-bd-role="svg"] .bd-conn-selection-mid { fill: var(--ui-fg-strong); stroke: var(--accent); }
+:is([data-bd-role="svg"], [data-bd-role="selection-svg"]) .bd-conn-selection-end { fill: var(--accent); stroke: var(--ui-fg-strong); pointer-events: all; cursor: grab; }
+:is([data-bd-role="svg"], [data-bd-role="selection-svg"]) .bd-conn-selection-end:active { cursor: grabbing; }
+:is([data-bd-role="svg"], [data-bd-role="selection-svg"]) .bd-conn-selection-mid { fill: var(--ui-fg-strong); stroke: var(--accent); }
 /* Phase 5-2: SVG textPath ラベル */
 [data-bd-role="svg"] .bd-conn-label-path { font-size: 13px; font-family: var(--bd-style-font-family, var(--bd-default-font-family, var(--bd-theme-font-family, var(--ui-font, inherit)))); fill: var(--fg); cursor: text; user-select: none; pointer-events: all; }
 /* Free Bezier 編集: 8 アンカー候補点 / 2 ハンドル / ハンドル接続線 */
-[data-bd-role="svg"] .bd-anchor-candidate {
+:is([data-bd-role="svg"], [data-bd-role="selection-svg"]) .bd-anchor-candidate {
   fill: #fff;
   stroke: var(--accent);
   stroke-width: 1.5;
@@ -746,18 +750,18 @@
   pointer-events: all;
   opacity: 0.85;
 }
-[data-bd-role="svg"] .bd-anchor-candidate:hover { fill: var(--accent); opacity: 1; }
-[data-bd-role="svg"] .bd-anchor-candidate.bd-active { fill: var(--accent); stroke: var(--ui-fg-strong); stroke-width: 2; opacity: 1; }
-[data-bd-role="svg"] .bd-anchor-candidate.bd-active-to { fill: var(--accent2, var(--accent)); stroke: var(--ui-fg-strong); stroke-width: 2; opacity: 1; }
-[data-bd-role="svg"] .bd-curve-handle {
+:is([data-bd-role="svg"], [data-bd-role="selection-svg"]) .bd-anchor-candidate:hover { fill: var(--accent); opacity: 1; }
+:is([data-bd-role="svg"], [data-bd-role="selection-svg"]) .bd-anchor-candidate.bd-active { fill: var(--accent); stroke: var(--ui-fg-strong); stroke-width: 2; opacity: 1; }
+:is([data-bd-role="svg"], [data-bd-role="selection-svg"]) .bd-anchor-candidate.bd-active-to { fill: var(--accent2, var(--accent)); stroke: var(--ui-fg-strong); stroke-width: 2; opacity: 1; }
+:is([data-bd-role="svg"], [data-bd-role="selection-svg"]) .bd-curve-handle {
   fill: #fff;
   stroke: var(--accent2, var(--accent));
   stroke-width: 2;
   cursor: grab;
   pointer-events: all;
 }
-[data-bd-role="svg"] .bd-curve-handle:active { cursor: grabbing; fill: var(--accent2, var(--accent)); }
-[data-bd-role="svg"] .bd-curve-handle-line {
+:is([data-bd-role="svg"], [data-bd-role="selection-svg"]) .bd-curve-handle:active { cursor: grabbing; fill: var(--accent2, var(--accent)); }
+:is([data-bd-role="svg"], [data-bd-role="selection-svg"]) .bd-curve-handle-line {
   stroke: var(--accent2, var(--accent));
   stroke-width: 1;
   stroke-dasharray: 3 3;
@@ -1084,19 +1088,22 @@
   .bd-detail-transform-checks { padding-left: 0; }
 }
 
-/* === Note styling: heading empty-line removal === */
-:is(#page-content,[data-editor-local-id="page-content"]) h1 + div:has(> br:only-child),
-:is(#page-content,[data-editor-local-id="page-content"]) h2 + div:has(> br:only-child),
-:is(#page-content,[data-editor-local-id="page-content"]) h3 + div:has(> br:only-child),
-:is(#page-content,[data-editor-local-id="page-content"]) h4 + div:has(> br:only-child),
-:is(#page-content,[data-editor-local-id="page-content"]) h5 + div:has(> br:only-child),
-:is(#page-content,[data-editor-local-id="page-content"]) h6 + div:has(> br:only-child),
-#entity-freetext h1 + div:has(> br:only-child),
-#entity-freetext h2 + div:has(> br:only-child),
-#entity-freetext h3 + div:has(> br:only-child),
-#entity-freetext h4 + div:has(> br:only-child),
-#entity-freetext h5 + div:has(> br:only-child),
-#entity-freetext h6 + div:has(> br:only-child) {
+/* === Note styling: heading empty-line removal ===
+   右側に data-note-after-heading を必ず付ける。印の無い「h1 + div」は、段落を1つ追加・削除する
+   たびに本文全体の見た目を計算し直させる（1,000段落で改行1回に約20ms）。印は
+   MeldexNoteDomTracker（gb-editor.part01.part01.js）が見出し直後の行へ付ける。 */
+:is(#page-content,[data-editor-local-id="page-content"]) h1 + div[data-note-after-heading]:has(> br:only-child),
+:is(#page-content,[data-editor-local-id="page-content"]) h2 + div[data-note-after-heading]:has(> br:only-child),
+:is(#page-content,[data-editor-local-id="page-content"]) h3 + div[data-note-after-heading]:has(> br:only-child),
+:is(#page-content,[data-editor-local-id="page-content"]) h4 + div[data-note-after-heading]:has(> br:only-child),
+:is(#page-content,[data-editor-local-id="page-content"]) h5 + div[data-note-after-heading]:has(> br:only-child),
+:is(#page-content,[data-editor-local-id="page-content"]) h6 + div[data-note-after-heading]:has(> br:only-child),
+#entity-freetext h1 + div[data-note-after-heading]:has(> br:only-child),
+#entity-freetext h2 + div[data-note-after-heading]:has(> br:only-child),
+#entity-freetext h3 + div[data-note-after-heading]:has(> br:only-child),
+#entity-freetext h4 + div[data-note-after-heading]:has(> br:only-child),
+#entity-freetext h5 + div[data-note-after-heading]:has(> br:only-child),
+#entity-freetext h6 + div[data-note-after-heading]:has(> br:only-child) {
   display: none;
 }
 

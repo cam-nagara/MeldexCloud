@@ -811,8 +811,11 @@
       const normalizedTarget = target === 'pane-tab' || target === 'panelset-tab'
         ? 'panel-tab'
         : (target === 'detail-tab' ? 'inner-tab' : target);
-      el.dataset.themePaletteTarget = normalizedTarget;
-      el.dataset.themePaletteIndex = String(index % colorSet.length);
+      // 同じ値の書き直しでも「属性が変わった」という通知が全対象へ飛ぶ（ノートの見出しなら、保存のたびに
+      // 全見出しの保存用の変換をやり直させる）ので、値が違う時だけ書く。
+      const paletteIndex = String(index % colorSet.length);
+      if (el.dataset.themePaletteTarget !== normalizedTarget) el.dataset.themePaletteTarget = normalizedTarget;
+      if (el.dataset.themePaletteIndex !== paletteIndex) el.dataset.themePaletteIndex = paletteIndex;
     });
     if (options.apply === false) return;
     applyThemeUiApplications(null, { bindTargets: false });

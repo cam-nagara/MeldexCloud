@@ -1,4 +1,3 @@
-    const cancel = document.createElement('button');
     cancel.type = 'button';
     cancel.className = 'gb-btn gb-btn-sm';
     cancel.style.flex = '0.8 1 0';
@@ -898,3 +897,4 @@ async function _navigateViewerFolderByTreeOrder(direction, currentFolderPath, ta
     }
     const result = await _viewerFolderNavDisplayableInFolder(candidatePath);
     if (result.has) {
+      _viewerFolderNavOpenTarget(candidatePath, result, targetIframe);

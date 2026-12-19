@@ -862,7 +862,9 @@ async function _bulkDeleteEntities(entityNames, ctx) {
   // 名前から保存先を推定してはいけない。改名済みの実体を旧名の仮行が指すことがある。
   let pivot;
   try {
-    pivot = await apiFetch('/pivot?path=' + encodeURIComponent(dbPath), { skipBrowseCache: true, cache: 'no-store' });
+    // 確認に要るのは選んだ行の保存状態だけ。シート全体ではなく、選んだ行だけを保存先から取り直す
+    // （数万トピックのシートで、1行の削除のたびに全トピックを読み直していた。M-041）。
+    pivot = await apiPost('/pivot/window', { path: dbPath, status_filter: null, entity_names: names });
   } catch (error) {
     console.warn('[Meldex] 一括削除の前の確認に失敗しました', error);
     showStatus('一括削除できませんでした。選択した行の保存状態を確認できません: ' + (error?.message || error), true);

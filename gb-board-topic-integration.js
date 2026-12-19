@@ -1379,9 +1379,12 @@
     }
   }
 
-  function mountToolbar(board) {
+  // options.root: ビュータブ行を取り付けるボードの画面。ボードの部品は自分の画面を渡す。
+  // 渡さない時は「いま前面のボード」を画面全体から探すため、2つのボードを同時に出している時や
+  // 読み込みの完了が前後した時に、別のボードへ取り付けて自分には行が無いままになることがあった（2026-12-18）。
+  function mountToolbar(board, options) {
     commitPendingEdits(board);
-    const boardRoot = global._bdToolbarRoot?.();
+    const boardRoot = (options?.root?.isConnected ? options.root : null) || global._bdToolbarRoot?.();
     const desktopToolbar = boardRoot?.nodeType === 1
       ? (boardRoot.querySelector?.('[data-bd-role="toolbar-top"]') || boardRoot)
       : null;

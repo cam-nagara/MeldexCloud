@@ -78,7 +78,9 @@ Object.assign(ScriptNoteEditor.prototype, {
       case 'scenario.newline':
         return this._runNewlineShortcut(e);
       case 'scenario.tab':
-        return this._runTabShortcut(e);
+        return this._runTabShortcut(e, 'character');
+      case 'scenario.selectType':
+        return this._runTabShortcut(e, 'type');
       case 'scenario.deleteRow':
         return this._runDeleteRowShortcut(e);
       case 'scenario.escape':
@@ -271,12 +273,25 @@ Object.assign(ScriptNoteEditor.prototype, {
     return true;
   },
 
-  _runTabShortcut(e) {
+  // 押されたキーが「キャラ列の選択」「タイプ列の選択」のどちらに割り当てられているかを返す（どちらでもなければ空）。
+  // キーを直接見ず、ショートカット設定の現在の割り当てで決める（別々に変更できる）。
+  _roleMenuKindForKey(e) {
+    if (!e || e.isComposing) return '';
+    const registry = window.MeldexShortcutRegistry;
+    if (registry?.matchEvent) {
+      const id = registry.matchEvent(e, ['scenario']);
+      return id === 'scenario.tab' ? 'character' : id === 'scenario.selectType' ? 'type' : '';
+    }
+    if (e.key !== 'Tab' || e.altKey || e.metaKey || e.shiftKey) return '';
+    return e.ctrlKey ? 'type' : 'character';
+  },
+
+  _runTabShortcut(e, kind = 'character') {
     const text = this._shortcutTextTarget(e);
     if (!text) return false;
     const row = text.closest('.sn2-row');
     if (!row) return false;
-    const isType = !!e?.shiftKey;
+    const isType = kind === 'type';
     const roleBtn = this._roleMenuAnchor(row, isType ? 'type' : 'character');
     if (roleBtn) this._showRoleMenu(roleBtn, { kind: isType ? 'type' : 'character' });
     return true;
@@ -305,11 +320,13 @@ Object.assign(ScriptNoteEditor.prototype, {
       return this._deleteScenarioPagesForRows([rowId], '_text') || true;
     }
     this._pushUndo('行削除');
+    // 削除前の並びを控え、消える行だけを画面から外す（全行を作り直さない）。
+    const previousRows = this.doc.rows.slice();
     this.doc.rows.splice(idx, 1);
     this._calcCache = null;
     const focusIdx = Math.min(idx, this.doc.rows.length - 1);
     const focusId = this.doc.rows[focusIdx].id;
-    this._render();
+    if (!this._renderRowsIncrementally?.(previousRows)) this._render();
     this._markDirty({ skipUndo: true });
     const focusDeletedNeighbor = () => {
       const nextEl = this.host?.querySelector(`.sn2-row[data-row-id="${focusId}"] .sn2-text`);

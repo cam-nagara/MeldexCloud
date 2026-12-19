@@ -1,4 +1,3 @@
-      _viewerFolderNavOpenTarget(candidatePath, result, targetIframe);
       return true;
     }
     const expanded = await _viewerFolderNavEnsureNodeExpanded(candidate);
@@ -898,3 +897,4 @@ function _renderLoadingUi(msg) {
   if (floatingEl) {
     _setLoadingNodeContent(floatingEl, text);
     floatingEl.hidden = false;
+  }

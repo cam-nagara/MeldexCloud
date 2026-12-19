@@ -364,6 +364,7 @@
     if (typeof global._updateAllTooltips === 'function') global._updateAllTooltips();
     if (typeof global.updateChatShortcutHints === 'function') global.updateChatShortcutHints();
     if (typeof global.updateScriptnoteShortcutStatusbar === 'function') global.updateScriptnoteShortcutStatusbar();
+    if (typeof global.refreshShortcutStatusbar === 'function') global.refreshShortcutStatusbar();
     document.querySelectorAll('[data-shortcut-settings-host]').forEach(host => {
       renderSettings(host, { scope: host.dataset.shortcutSettingsScope || '', boxed: host.dataset.shortcutSettingsBoxed === '1' });
     });
@@ -384,6 +385,7 @@
     if (typeof global.updateScriptnoteShortcutStatusbar === 'function') global.updateScriptnoteShortcutStatusbar();
     if (typeof global.updateDatabaseShortcutStatusbar === 'function') global.updateDatabaseShortcutStatusbar();
     if (typeof global.updateCsvShortcutStatusbar === 'function') global.updateCsvShortcutStatusbar();
+    if (typeof global.refreshShortcutStatusbar === 'function') global.refreshShortcutStatusbar();
     if (typeof global.updateChatShortcutHints === 'function') global.updateChatShortcutHints();
     if (before && options?.skipHistory !== true && typeof global.pushLocalStorageSettingsHistory === 'function') {
       const after = global.captureLocalStorageSettings([STORAGE_KEY]);
@@ -517,6 +519,9 @@
   function conflict(selfId, newKey) {
     const shortcuts = effective();
     const selfScope = shortcuts[selfId]?.scope;
+    // 初期値へ戻すことは常にできる（アプリ内の操作が全体の操作より優先される初期値がある）。
+    const ownDefault = defaults()?.[selfId]?.key;
+    if (ownDefault && normalizeKeyDef(ownDefault) === newKey) return null;
     for (const [id, def] of Object.entries(shortcuts)) {
       if (id === selfId || !def.key || def.readonly) continue;
       if (normalizeKeyDef(def.key) !== newKey) continue;
