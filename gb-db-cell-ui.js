@@ -1470,7 +1470,8 @@ function _cellUiAutosizeTextarea(input) {
     input.style.height = fixedHeight + 'px';
     input.style.minHeight = fixedHeight + 'px';
     input.style.maxHeight = fixedHeight + 'px';
-    input.style.overflowY = input.scrollHeight > fixedHeight ? 'auto' : 'hidden';
+    // 固定高ではブラウザに収まりを判定させ、入力のたびの同期レイアウトを避ける。
+    input.style.overflowY = 'auto';
     return;
   }
   const lineHeight = parseFloat(getComputedStyle(input).lineHeight) || 18;

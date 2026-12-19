@@ -440,8 +440,14 @@
     return instance;
   }
 
+  // 定期確認（0.35秒ごと）と描画先の追加のたびに呼ばれる。文書全体を選択子で探すと、シートなど要素の多い画面で
+  // 1回数msかかり常時の負荷になるため、クラス名とIDの索引（ブラウザが保持する一覧）から取る。対象は従来と同じ。
+  const canvasRootsByClass = document.getElementsByClassName('gb-canvas-root');
   function scan() {
-    document.querySelectorAll('.gb-canvas-root, #board-canvas-root').forEach(attach);
+    const roots = Array.from(canvasRootsByClass);
+    // ID だけの検索はブラウザがIDの索引で引くので、文書全体は走査しない。
+    document.querySelectorAll('#board-canvas-root').forEach(root => { if (!roots.includes(root)) roots.push(root); });
+    roots.forEach(attach);
     instances.forEach(activate);
   }
 

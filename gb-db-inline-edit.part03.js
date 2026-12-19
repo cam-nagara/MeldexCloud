@@ -1050,12 +1050,16 @@ function setActiveCell(td, options = {}) {
   // 編集の開始などは、同じセルでも新しい選択として番号を進める（options.newSelection）。
   const reselectedSeq = (!options.newSelection && previous === td && td?.isConnected && td.classList?.contains('active-cell'))
     ? Number(td.dataset?.dbActiveSeq || 0) : 0;
-  if (previous) _dbDeactivateActiveCell(previous);
-  document.querySelectorAll('td.active-cell').forEach(cell => {
-    if (cell !== td) _dbDeactivateActiveCell(cell);
+  if (previous && previous !== td) _dbDeactivateActiveCell(previous);
+  // 選択中の要素だけを先に控える。解除すると一覧自体が変わるため、走査中に直接変更しない。
+  const highlighted = document.getElementsByClassName
+    ? Array.from(document.getElementsByClassName('active-cell'))
+    : [...document.querySelectorAll('td.active-cell'), ...document.querySelectorAll('thead th.active-cell')];
+  highlighted.forEach(cell => {
+    if (cell === td) return;
+    if (cell.tagName === 'TH' && cell.closest('thead')) cell.classList.remove('active-cell');
+    else if (cell.tagName === 'TD') _dbDeactivateActiveCell(cell);
   });
-  // 列ヘッダーの強調も外す（強調は常に1か所。列ヘッダーから ↓ やクリックでセルへ移った時に残っていた。2026-11-20 報告）。
-  document.querySelectorAll('thead th.active-cell').forEach(th => th.classList.remove('active-cell'));
   activeCell = td;
   _dbActiveCellIdentity = _dbCellIdentityOf(td, table);
   if (td) {
@@ -1066,7 +1070,7 @@ function setActiveCell(td, options = {}) {
     const preservedSeq = Number(options.preserveSeq || reselectedSeq || 0);
     td.dataset.dbActiveSeq = String(preservedSeq > 0 ? preservedSeq : ++dbActiveCellSeq);
     td.tabIndex = 0;
-    td.focus?.({ preventScroll: true });
+    if (document.activeElement !== td) td.focus?.({ preventScroll: true });
     try {
       window.__meldexLastSetActiveCell = {
         propName: td.dataset?.propName || '',

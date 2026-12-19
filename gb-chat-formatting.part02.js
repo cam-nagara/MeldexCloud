@@ -60,6 +60,8 @@
   }
 
   function _hasActiveChatFormatSelection() {
+    // シート等の入力欄でキャレットを移しただけなら、非表示のチャットを探さない。
+    if (document.activeElement?.id !== 'chat-input' && window.getSelection()?.isCollapsed) return false;
     const input = _chatInput();
     if (input && document.activeElement === input && (input.selectionEnd || 0) > (input.selectionStart || 0)) {
       return true;

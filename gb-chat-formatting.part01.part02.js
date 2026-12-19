@@ -3,12 +3,13 @@
   }
 
   function _rememberRichInputSelection() {
-    const editor = _chatRichInput();
-    const input = _chatInput();
     const selection = window.getSelection();
-    if (!editor || !input || !selection || !selection.rangeCount || selection.isCollapsed) return;
+    if (!selection || !selection.rangeCount || selection.isCollapsed) return;
     const range = selection.getRangeAt(0);
-    if (!editor.contains(_nodeElement(range.commonAncestorContainer))) return;
+    const editor = document.getElementById(RICH_INPUT_ID);
+    if (!editor || !editor.contains(_nodeElement(range.commonAncestorContainer))) return;
+    const input = _chatInput();
+    if (!input || editor.dataset.sourceInputId !== input.id) return;
     const source = String(input.value || '');
     const selected = String(selection.toString() || '');
     let sourceRange = _richSelectionSourceRange(editor, false);

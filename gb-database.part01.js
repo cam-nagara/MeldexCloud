@@ -1264,20 +1264,23 @@ function _dbUndoRename(dbPath, oldName, newName, ctx, ref = {}) {
     if (typeof ref?.beforeRestore === 'function' && await ref.beforeRestore() === false)
       throw new Error('回答の編集を保存できませんでした');
   };
-  const refresh = async () => {
+  const refresh = async (from, to, result) => {
     if (typeof ref?.onRestored === 'function') await ref.onRestored();
-    else await window.GbDbEntryIdentity.reload(ctx, dbPath);
+    else if (typeof _dbRefreshTopicHistoryRow !== 'function'
+        || !await _dbRefreshTopicHistoryRow(ctx, dbPath, to, result?.entry_id, from)) {
+      if (!ctx?.destroyed && (!ctx?.dbPath || ctx.dbPath === dbPath)) await window.GbDbEntryIdentity.reload(ctx, dbPath);
+    }
   };
   historyPush('名前を変更: ' + oldName + ' → ' + newName,
     async () => {
       await prepare();
-      await window.GbDbEntryIdentity.rename({ ...ref, dbPath, oldName: newName, newName: oldName, ctx });
-      await refresh();
+      const result = await window.GbDbEntryIdentity.rename({ ...ref, dbPath, oldName: newName, newName: oldName, ctx });
+      await refresh(newName, oldName, result);
     },
     async () => {
       await prepare();
-      await window.GbDbEntryIdentity.rename({ ...ref, dbPath, oldName, newName, ctx });
-      await refresh();
+      const result = await window.GbDbEntryIdentity.rename({ ...ref, dbPath, oldName, newName, ctx });
+      await refresh(oldName, newName, result);
     },
     scope
   );

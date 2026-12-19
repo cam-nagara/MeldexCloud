@@ -482,6 +482,14 @@ function startEntityInlineRename(td, nameSpan, oldName, dbPath) {
   inp.focus();
   inp.select();
   let committed = false;
+  // 名前を変えずに入力欄を閉じる時は、その場で元の表示へ戻す。表全体を描き直すと、数万トピックのシートで
+  // Esc・変更なしの Enter／Tab のたびに見えている行を作り直して0.3秒以上止まる（M-041 第六弾）。
+  const restoreNameLabel = () => {
+    inp.remove();
+    nameSpan.style.display = '';
+    if (moreBtn) moreBtn.style.display = '';
+    if (relDiv) relDiv.style.display = '';
+  };
   const restoreRejectedDraft = proposedName => {
     if (_renCtx?.dbPath && _renCtx.dbPath !== dbPath) return false;
     if (_renCtx && typeof _currentPaneState === 'function' && _currentPaneState() !== _renCtx) return false;
@@ -505,13 +513,10 @@ function startEntityInlineRename(td, nameSpan, oldName, dbPath) {
       if (commitOptions.fromBlur) {
         // 別のセルを押して入力欄から離れた時は、その場で元の表示へ戻すだけにする。全体を描き直して
         // 名前セルへ選択を戻すと、押したセルの選択・編集が消える（追加直後の名前の編集から離れた時など）。
-        inp.remove();
-        nameSpan.style.display = '';
-        if (moreBtn) moreBtn.style.display = '';
-        if (relDiv) relDiv.style.display = '';
+        restoreNameLabel();
         return;
       }
-      renderPivot(_renCtx);
+      restoreNameLabel();
       restoreActiveCellByRow(rowIdx, 'entity', 0, _renCtx);
       return;
     }
@@ -553,14 +558,14 @@ function startEntityInlineRename(td, nameSpan, oldName, dbPath) {
     if (_dbInlineIsComposing(e)) return;
     if (_dbInlineConsumeImeBoundaryKey(e)) return;
     if (e.key === 'Enter') { e.preventDefault(); commit(); }
-    if (e.key === 'Escape') { committed = true; renderPivot(_renCtx); restoreActiveCellByRow(rowIdx, 'entity', 0, _renCtx); }
+    if (e.key === 'Escape') { committed = true; restoreNameLabel(); restoreActiveCellByRow(rowIdx, 'entity', 0, _renCtx); }
     if (e.key === 'Tab') {
       e.preventDefault();
       // Tab: 確定して同じ行の次のセルへ（エントリ名列の位置に関わらず「最初のプロパティ列」へ）
       committed = true;
       const newName = inp.value.trim();
       const doAfter = () => restoreActiveCellByRow(rowIdx, 'first-prop', 0, _renCtx);
-      if (!newName || newName === oldName) { renderPivot(_renCtx); doAfter(); return; }
+      if (!newName || newName === oldName) { restoreNameLabel(); doAfter(); return; }
       const _renEntitiesTab = (_renCtx && _renCtx.pivotData && _renCtx.pivotData.entities)
         || (typeof state !== 'undefined' && state.pivotData ? state.pivotData.entities : null) || {};
       if (Object.prototype.hasOwnProperty.call(_renEntitiesTab, newName)) {

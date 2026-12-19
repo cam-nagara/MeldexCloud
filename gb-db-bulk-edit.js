@@ -380,8 +380,15 @@ function _dbUndoBulkDeleteEntities(dbPath, deletedItems, ctx) {
   if (!historyItems.length) return;
   const names = historyItems.map(item => item.name);
   let trashRefs = historyItems.map(toTrashRef).filter(Boolean);
-  const refresh = async (restoreSelection) => {
-    await selectDatabase(dbPath, ctx, { silent: true });
+  const refresh = async (restoreSelection, outcome) => {
+    const item = historyItems[0];
+    const patched = historyItems.length === 1 && outcome?.restored?.length === 1
+      && !outcome.restored[0].value.renamed && typeof _dbRefreshTopicHistoryRow === 'function'
+      && await _dbRefreshTopicHistoryRow(ctx, dbPath, item.name, item.entry_id);
+    if (!patched && !ctx?.destroyed && (!ctx?.dbPath || ctx.dbPath === dbPath)) {
+      await selectDatabase(dbPath, ctx, { silent: true });
+    }
+    if (ctx?.destroyed || (ctx?.dbPath && ctx.dbPath !== dbPath)) return;
     if (restoreSelection) _restoreSelectionByEntityNames(ctx, names);
     else if (ctx && ctx._selectedEntities) names.forEach(n => ctx._selectedEntities.delete(n));
     _updateBulkEditBar(ctx);
@@ -409,7 +416,7 @@ function _dbUndoBulkDeleteEntities(dbPath, deletedItems, ctx) {
       }
       // 戻さなかった分（失敗・利用者がスキップ）はゴミ箱に残る。もう一度の取り消しで選び直せる。
       trashRefs = outcome.failed.concat(outcome.skipped);
-      await refresh(true);
+      await refresh(true, outcome);
       if (outcome.failed.length) throw new Error(`${outcome.failed.length} 件のトピックを復元できませんでした`);
       if (outcome.skipped.length && typeof showStatus === 'function') {
         showStatus(`${outcome.skipped.length} 件は戻さず、ゴミ箱に残しました`);
@@ -859,38 +866,52 @@ async function _bulkDeleteEntities(entityNames, ctx) {
     entryId: String(ctx?.pivotData?.entities?.[name]?._id || ''),
     assetId: String(ctx?.pivotData?.entities?.[name]?.asset_id || ctx?.pivotData?.entities?.[name]?.assetId || ''),
   }));
-  // 名前から保存先を推定してはいけない。改名済みの実体を旧名の仮行が指すことがある。
-  let pivot;
-  try {
-    // 確認に要るのは選んだ行の保存状態だけ。シート全体ではなく、選んだ行だけを保存先から取り直す
-    // （数万トピックのシートで、1行の削除のたびに全トピックを読み直していた。M-041）。
-    pivot = await apiPost('/pivot/window', { path: dbPath, status_filter: null, entity_names: names });
-  } catch (error) {
-    console.warn('[Meldex] 一括削除の前の確認に失敗しました', error);
-    showStatus('一括削除できませんでした。選択した行の保存状態を確認できません: ' + (error?.message || error), true);
-    return;
-  }
-  const valid = entries.every(entry => {
-    const saved = pivot?.entities?.[entry.name];
-    return saved && (pivot.new_format !== true || (entry.entryId && saved._id === entry.entryId))
-      && _entityPath(dbPath, entry.name, pivot) === entry.path;
-  });
-  if (!valid) {
-    await window.GbDbEntryIdentity.reload(ctx, dbPath);
-    showStatus('選択した行の保存状態が変わったため削除を中止しました。行を選び直してください', true);
-    return;
-  }
-  const confirmed = typeof MeldexDeleteImpactWarning !== 'undefined'
-    ? await MeldexDeleteImpactWarning.authorizeReversibleDelete(
-        entries.map(entry => ({ path: entry.path, kind: 'file', ...(entry.assetId ? { assetId: entry.assetId } : {}) })),
-      )
-    : { confirmed: true, operation: 'trash' };
-  if (!confirmed) return;
+  // 保存済みの単一行は、既存の削除キューで退避・非表示にしてから照合する。
+  // キューが同じ行の先行保存を待ち、拒否・通信失敗時は退避した行と選択を復元する。
+  const early = entries.length === 1 && !!entries[0].entryId && ctx?.pivotData?.new_format === true
+    && !!ctx._dbVirtualRows && !ctx.embedded && !ctx.destroyed && ctx.dbPath === dbPath
+    && !ctx._selectDatabaseInFlight?.promise
+    && !(typeof _dbPendingValueMutations !== 'undefined'
+      && [..._dbPendingValueMutations.values()].some(path => path === _dbNormalizePath(dbPath)))
+    && typeof _dbEntityCreateIsEditing === 'function' && !_dbEntityCreateIsEditing(ctx);
+  const authorize = async latestPath => {
+    if (latestPath && typeof _dbNormalizePath === 'function'
+      && _dbNormalizePath(latestPath) !== _dbNormalizePath(entries[0].path)) return false;
+    let pivot;
+    try {
+      // 確認に要るのは選んだ行の保存状態だけ。シート全体ではなく、選んだ行だけを保存先から取り直す
+      // （数万トピックのシートで、1行の削除のたびに全トピックを読み直していた。M-041）。
+      pivot = await apiPost('/pivot/window', { path: dbPath, status_filter: null, entity_names: names });
+    } catch (error) {
+      console.warn('[Meldex] 一括削除の前の確認に失敗しました', error);
+      showStatus('一括削除できませんでした。選択した行の保存状態を確認できません: ' + (error?.message || error), true);
+      return;
+    }
+    const valid = entries.every(entry => {
+      const saved = pivot?.entities?.[entry.name];
+      return saved && (pivot.new_format !== true || (entry.entryId && saved._id === entry.entryId))
+        && _entityPath(dbPath, entry.name, pivot) === entry.path;
+    });
+    if (!valid) {
+      if (!early) await window.GbDbEntryIdentity.reload(ctx, dbPath);
+      showStatus('選択した行の保存状態が変わったため削除を中止しました。行を選び直してください', true);
+      return;
+    }
+    const confirmed = typeof MeldexDeleteImpactWarning !== 'undefined'
+      ? await MeldexDeleteImpactWarning.authorizeReversibleDelete(
+          entries.map(entry => ({ path: entry.path, kind: 'file', ...(entry.assetId ? { assetId: entry.assetId } : {}) })),
+        )
+      : { confirmed: true, operation: 'trash' };
+    return confirmed;
+  };
+  const confirmed = early ? null : await authorize();
+  if (!early && !confirmed) return;
   const result = await window.GbDbEntryIdentity.deleteEntries({
     dbPath,
     ctx,
     entries,
     source: 'bulk-delete',
+    authorize: early ? authorize : null,
     confirmation: confirmed,
   }).catch((error) => {
     console.warn('[Meldex] 一括削除に失敗しました', error);

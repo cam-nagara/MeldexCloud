@@ -304,6 +304,7 @@
       item.snapshots.push({
         ctx,
         entityData,
+        dbPath: normalize(ctx.dbPath),
         order: Array.isArray(ctx?._lastEntityNames) ? [...ctx._lastEntityNames] : null,
         selected: !!ctx?._selectedEntities?.has?.(item.name),
       });
@@ -347,7 +348,7 @@
     failures.forEach(item => {
       (item.snapshots || []).forEach(snapshot => {
         const ctx = snapshot.ctx;
-        if (!ctx || ctx.destroyed || !snapshot.entityData) return;
+        if (!ctx || ctx.destroyed || !snapshot.entityData || normalize(ctx.dbPath) !== snapshot.dbPath) return;
         if (ctx.pivotData?.entities) ctx.pivotData.entities[item.name] = snapshot.entityData;
         if (snapshot.order && (!orders.has(ctx) || orders.get(ctx).length < snapshot.order.length)) {
           orders.set(ctx, snapshot.order);

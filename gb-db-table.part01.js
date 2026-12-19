@@ -23,8 +23,17 @@ function _dbResolveEntityCreateRenderContext(ctx, dbPath) {
   return ctx || active || live || null;
 }
 
-function _dbRenderEntityCreateContext(renderCtx, dbPath) {
+function _dbRenderEntityCreateContext(renderCtx, dbPath, delta) {
   if (!renderCtx) return;
+  // 追加・削除した行が分かっていて、表がそのまま使える時は、行の差し込み・取り外しだけで済ませる
+  // （表全体を作り直すと、見えている行の作り直しと高さの測り直しで毎回0.3〜0.6秒かかる）。
+  if (delta && typeof _dbTryApplyRowDelta === 'function') {
+    try {
+      if (_dbTryApplyRowDelta(renderCtx, dbPath, delta)) return;
+    } catch (error) {
+      console.warn('[Meldex] 行の差分描画に失敗したため、表全体を描き直します', error);
+    }
+  }
   const table = typeof _currentPivotTable === 'function' ? _currentPivotTable(renderCtx) : null;
   const selectedCell = table?.querySelector?.('td.active-cell');
   const selectedName = selectedCell?.closest?.('tr')?.dataset?.entityName;
@@ -88,10 +97,10 @@ function _dbEnsureCreatedEntitiesVisibleLocally(ctx, dbPath, createdNames, optio
   });
   if (renderCtx?.pivotData?.entities) {
     const names = Array.isArray(renderCtx._lastEntityNames) ? [...renderCtx._lastEntityNames] : Object.keys(renderCtx.pivotData.entities);
-    const seenNames = new Set(names);
+    const seenNames = createdNames.length > 1 ? new Set(names) : null;
     createdNames.forEach(name => {
-      if (!seenNames.has(name)) {
-        seenNames.add(name);
+      if (!(seenNames ? seenNames.has(name) : names.includes(name))) {
+        seenNames?.add(name);
         names.push(name);
       }
     });
@@ -127,6 +136,35 @@ function _dbPlaceCreatedEntitiesInManualOrder(ctx, dbPath, createdNames, options
     ? (_getCurrentDbViewConfigEntryFromConfig(cfg) || cfg)
     : cfg;
   const entitiesMap = renderCtx?.pivotData?.entities || ctx?.pivotData?.entities || {};
+  // 末尾への1件追加。手動順・表示順・実体がすべて一致する場合だけ、保存用の配列に直接追記する。
+  const shown = renderCtx?._dbVirtualRows?.entityNames;
+  const initialOrder = !target.sortConfig?.key && target.manualOrder == null && !renderCtx?._dbVirtualRows?.config?.groupByProp;
+  const manual = initialOrder ? shown : target.manualOrder;
+  const added = createdNames[0];
+  if (opts.position === 'append' && !opts.baselineOrder && !opts.placements && createdNames.length === 1
+      && Array.isArray(shown) && Array.isArray(manual) && shown.length === manual.length
+      && renderCtx._lastEntityNames?.length === shown.length + 1 && renderCtx._lastEntityNames[shown.length] === added
+      && shown.every((name, i) => name === manual[i] && name === renderCtx._lastEntityNames[i]
+        && name !== added && Object.prototype.hasOwnProperty.call(entitiesMap, name))
+      && Object.keys(entitiesMap).length === shown.length + 1) {
+    const tail = shown.length ? [shown[shown.length - 1], added] : [added];
+    const delta = _dbCreatedRowsDelta(renderCtx, dbPath, target, tail, new Set([added]), initialOrder);
+    if (delta) {
+      target.sortConfig = { key: 'manual', dir: 'asc' };
+      if (initialOrder) target.manualOrder = shown.concat(added);
+      else manual.push(added);
+      saveDbViewConfig(dbPath, cfg);
+      _dbRenderEntityCreateContext(renderCtx, dbPath, delta);
+      if (initialOrder) {
+        // 手動順へ切り替わった既存行の説明も、作り直した時と同じにする。
+        renderCtx._dbVirtualRows?.table?.querySelectorAll('.row-drag-handle').forEach(handle => {
+          const attr = handle.hasAttribute('data-gb-native-title') ? 'data-gb-native-title' : 'title';
+          handle.setAttribute(attr, 'クリックでメニュー / ドラッグして行を並べ替え');
+        });
+      }
+      return renderCtx;
+    }
+  }
   const baseline = _getEntityOrderSnapshot(renderCtx || ctx, dbPath, entitiesMap);
   const appendVisibleOrder = Array.isArray(opts.baselineOrder) ? opts.baselineOrder : null;
   const orderSeen = new Set();
@@ -163,14 +201,45 @@ function _dbPlaceCreatedEntitiesInManualOrder(ctx, dbPath, createdNames, options
       order.splice(insertIdx, 0, ...names);
     }
   });
+  // 行だけ差し込めるのは、追加の前から手動の並び順で、絞り込みが無い時（追加した行の位置が並び順だけで決まる時）。
+  const delta = (opts.position === 'append' && appendVisibleOrder?.length)
+    ? null
+    : _dbCreatedRowsDelta(renderCtx, dbPath, target, order, createdSet);
   target.sortConfig = { key: 'manual', dir: 'asc' };
   target.manualOrder = order;
   saveDbViewConfig(dbPath, cfg);
   if (renderCtx?.pivotData?.entities) {
     renderCtx._lastEntityNames = order.filter(name => Object.prototype.hasOwnProperty.call(renderCtx.pivotData.entities, name));
   }
-  _dbRenderEntityCreateContext(renderCtx, dbPath);
+  _dbRenderEntityCreateContext(renderCtx, dbPath, delta);
   return renderCtx;
+}
+
+// 追加した行を「直前に並ぶトピック」で表す（行の差し込み用）。使えない条件では null（表全体を描き直す）。
+function _dbCreatedRowsDelta(renderCtx, dbPath, viewEntry, order, createdSet, initialOrder = false) {
+  const entities = renderCtx?.pivotData?.entities;
+  if (!entities || !renderCtx?._dbVirtualRows) return null;
+  const sortConfig = typeof getDbSortConfig === 'function' ? getDbSortConfig(dbPath, { ctx: renderCtx }) : viewEntry?.sortConfig;
+  if (initialOrder ? (sortConfig?.key || viewEntry?.sortConfig?.key)
+    : (sortConfig?.key !== 'manual' || viewEntry?.sortConfig?.key !== 'manual')) return null;
+  const advFilters = typeof getAdvancedFilters === 'function' ? getAdvancedFilters(dbPath, { ctx: renderCtx }) : [];
+  if (Array.isArray(advFilters) ? advFilters.length : advFilters) return null;
+  const columnFilters = typeof getColumnValueFilters === 'function' ? getColumnValueFilters(dbPath, { ctx: renderCtx }) : {};
+  if (Object.keys(columnFilters || {}).length) return null;
+  const own = name => Object.prototype.hasOwnProperty.call(entities, name);
+  const inserted = [];
+  let remaining = createdSet.size;
+  let previous = '';
+  for (let i = 0; i < order.length && remaining > 0; i++) {
+    const name = order[i];
+    if (!own(name)) continue;
+    if (createdSet.has(name)) {
+      inserted.push({ name, after: previous });
+      remaining -= 1;
+    }
+    previous = name;
+  }
+  return remaining === 0 && inserted.length ? { inserted } : null;
 }
 
 function _dbRemoveCreatedEntitiesLocally(ctx, dbPath, names, options = {}) {
@@ -212,26 +281,40 @@ function _dbRemoveCreatedEntitiesLocally(ctx, dbPath, names, options = {}) {
       target === renderCtx || target?.containerEl || target?.embedded
     ));
     (renderTargets.length ? renderTargets : [renderCtx]).forEach(target => {
-      if (target) _dbRenderEntityCreateContext(target, dbPath);
+      if (target) _dbRenderEntityCreateContext(target, dbPath, { removed: names });
     });
   }
 }
 
-function _dbCollectEntityNamesForCreate(ctx, dbPath, entitiesMap) {
+function _dbCollectEntityNamesForCreate(ctx, dbPath, entitiesMap, family) {
   const normalize = typeof _dbNormalizePath === 'function'
     ? _dbNormalizePath
     : (path) => String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
   const target = normalize(dbPath || '');
-  const names = new Set(Object.keys(entitiesMap || {}));
   const displayNamesOnly = ctx?.pivotData?.separate_storage_names === true;
+  // 採番と通信失敗時の照合で使うのは同じ接頭辞の名前だけ。旧形式では保存名も調べる。
+  const collectNames = entities => {
+    const keys = Object.keys(entities || {});
+    return displayNamesOnly && family ? keys.filter(name => name.startsWith(family)) : keys;
+  };
+  const names = new Set(collectNames(entitiesMap));
   if (!displayNamesOnly) names.add(target.split('/').pop());
+  // 同じ一覧（パネルと全体の状態が共有している実体）は1回だけ数える。表示名と保存名が独立した新形式では
+  // 保存名を見ないので、パスの整形もしない（数万トピックで追加1件ごとに全件のパスを4回整形していた）。
+  const collected = new Set();
   const collectEntries = entities => {
-    Object.entries(entities || {}).forEach(([name, entity]) => {
+    if (!entities || collected.has(entities)) return;
+    collected.add(entities);
+    if (displayNamesOnly) {
+      if (entities !== entitiesMap) collectNames(entities).forEach(name => names.add(name));
+      return;
+    }
+    Object.entries(entities).forEach(([name, entity]) => {
       names.add(name);
       // 新形式では表示名と保存名を独立させ、改名前の保存名で番号を飛ばさない。
       const path = normalize(entity?._entry_path || '');
       const slashAt = path.lastIndexOf('/');
-      if (!displayNamesOnly && path && (slashAt < 0 || path.slice(0, slashAt) === target)) names.add(path.slice(slashAt + 1).replace(/\.md$/i, ''));
+      if (path && (slashAt < 0 || path.slice(0, slashAt) === target)) names.add(path.slice(slashAt + 1).replace(/\.md$/i, ''));
     });
   };
   collectEntries(entitiesMap);
@@ -259,8 +342,9 @@ function _dbCreateEntityOptimistic(ctx, dbPath, options) {
   _dbNoteEntityEdit(dbPath);
   const createOpts = options || {};
   const entitiesMap = ctx?.pivotData?.entities || {};
-  const existing = _dbCollectEntityNamesForCreate(ctx, dbPath, entitiesMap);
   const baseName = createOpts.baseName || '無題';
+  const family = typeof _dbNextLocalEntityName === 'function' ? (String(baseName).trim() || '無題') : '';
+  const existing = _dbCollectEntityNamesForCreate(ctx, dbPath, entitiesMap, family);
   const localName = typeof _dbNextLocalEntityName === 'function'
     ? _dbNextLocalEntityName(dbPath, existing, baseName)
     : _entityDefaultName(baseName, existing.length + 1);
@@ -580,7 +664,20 @@ function _dbScheduleEntityCreatePostSync(dbPath, createdItems, renderCtx) {
   if (!items.length) return;
   // 現行のSQLiteシートは保存応答に確定済みの行を含む。全体の再取得は不要。
   if (items.every(item => item.response?.entity_data)) {
-    if (!_dbEntityCreateIsEditing(renderCtx)) _dbRenderEntityCreateContext(renderCtx, dbPath);
+    if (_dbEntityCreateIsEditing(renderCtx)) return;
+    // 手動の並び順・絞り込みなしの表では、保存が済んだ行だけを描き直す（数万トピックで表全体を描き直さない）。
+    const target = _dbResolveEntityCreateRenderContext(renderCtx, dbPath) || renderCtx;
+    const viewCfg = typeof getDbViewConfig === 'function' ? getDbViewConfig(dbPath) : null;
+    const viewEntry = typeof _getCurrentDbViewConfigEntryFromConfig === 'function'
+      ? (_getCurrentDbViewConfigEntryFromConfig(viewCfg) || viewCfg) : viewCfg;
+    const names = items.map(item => item.name);
+    const rowsOnly = !!_dbCreatedRowsDelta(target, dbPath, viewEntry, target?._lastEntityNames || [], new Set(names));
+    let refreshed = false;
+    if (rowsOnly && typeof _dbTryRefreshEntityRows === 'function') {
+      try { refreshed = _dbTryRefreshEntityRows(target, dbPath, names) === true; }
+      catch (error) { console.warn('[Meldex] 追加した行だけの描き直しに失敗したため、表全体を描き直します', error); }
+    }
+    if (!refreshed) _dbRenderEntityCreateContext(renderCtx, dbPath);
     return;
   }
   Promise.resolve().then(async () => {

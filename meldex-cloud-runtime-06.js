@@ -77799,8 +77799,14 @@ function _sn2StopSep() {
     return instance;
   }
 
+  // 定期確認（0.35秒ごと）と描画先の追加のたびに呼ばれる。文書全体を選択子で探すと、シートなど要素の多い画面で
+  // 1回数msかかり常時の負荷になるため、クラス名とIDの索引（ブラウザが保持する一覧）から取る。対象は従来と同じ。
+  const canvasRootsByClass = document.getElementsByClassName('gb-canvas-root');
   function scan() {
-    document.querySelectorAll('.gb-canvas-root, #board-canvas-root').forEach(attach);
+    const roots = Array.from(canvasRootsByClass);
+    // ID だけの検索はブラウザがIDの索引で引くので、文書全体は走査しない。
+    document.querySelectorAll('#board-canvas-root').forEach(root => { if (!roots.includes(root)) roots.push(root); });
+    roots.forEach(attach);
     instances.forEach(activate);
   }
 
@@ -85198,6 +85204,8 @@ function renderHistoryList() {
   if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
   const el = document.getElementById('rp-history-list');
   if (!el) return;
+  // 右側の非選択タブは、開いた時に最新の履歴を描く。独立パネルとボタン更新は従来どおり。
+  if (el.parentElement?.matches?.('#right-panel > #rp-history.rp-content:not(.active)')) return;
   const html = _historyPanelHtml('rp-history-filter');
   el.innerHTML = html;
 }
@@ -175617,6 +175625,7 @@ function _dbRenderEmptyStateWithCreate(container, icon, message, hint, ctx, opti
       item.snapshots.push({
         ctx,
         entityData,
+        dbPath: normalize(ctx.dbPath),
         order: Array.isArray(ctx?._lastEntityNames) ? [...ctx._lastEntityNames] : null,
         selected: !!ctx?._selectedEntities?.has?.(item.name),
       });
@@ -175660,7 +175669,7 @@ function _dbRenderEmptyStateWithCreate(container, icon, message, hint, ctx, opti
     failures.forEach(item => {
       (item.snapshots || []).forEach(snapshot => {
         const ctx = snapshot.ctx;
-        if (!ctx || ctx.destroyed || !snapshot.entityData) return;
+        if (!ctx || ctx.destroyed || !snapshot.entityData || normalize(ctx.dbPath) !== snapshot.dbPath) return;
         if (ctx.pivotData?.entities) ctx.pivotData.entities[item.name] = snapshot.entityData;
         if (snapshot.order && (!orders.has(ctx) || orders.get(ctx).length < snapshot.order.length)) {
           orders.set(ctx, snapshot.order);
@@ -189270,6 +189279,14 @@ function startEntityInlineRename(td, nameSpan, oldName, dbPath) {
   inp.focus();
   inp.select();
   let committed = false;
+  // 名前を変えずに入力欄を閉じる時は、その場で元の表示へ戻す。表全体を描き直すと、数万トピックのシートで
+  // Esc・変更なしの Enter／Tab のたびに見えている行を作り直して0.3秒以上止まる（M-041 第六弾）。
+  const restoreNameLabel = () => {
+    inp.remove();
+    nameSpan.style.display = '';
+    if (moreBtn) moreBtn.style.display = '';
+    if (relDiv) relDiv.style.display = '';
+  };
   const restoreRejectedDraft = proposedName => {
     if (_renCtx?.dbPath && _renCtx.dbPath !== dbPath) return false;
     if (_renCtx && typeof _currentPaneState === 'function' && _currentPaneState() !== _renCtx) return false;
@@ -189293,13 +189310,10 @@ function startEntityInlineRename(td, nameSpan, oldName, dbPath) {
       if (commitOptions.fromBlur) {
         // 別のセルを押して入力欄から離れた時は、その場で元の表示へ戻すだけにする。全体を描き直して
         // 名前セルへ選択を戻すと、押したセルの選択・編集が消える（追加直後の名前の編集から離れた時など）。
-        inp.remove();
-        nameSpan.style.display = '';
-        if (moreBtn) moreBtn.style.display = '';
-        if (relDiv) relDiv.style.display = '';
+        restoreNameLabel();
         return;
       }
-      renderPivot(_renCtx);
+      restoreNameLabel();
       restoreActiveCellByRow(rowIdx, 'entity', 0, _renCtx);
       return;
     }
@@ -189341,14 +189355,14 @@ function startEntityInlineRename(td, nameSpan, oldName, dbPath) {
     if (_dbInlineIsComposing(e)) return;
     if (_dbInlineConsumeImeBoundaryKey(e)) return;
     if (e.key === 'Enter') { e.preventDefault(); commit(); }
-    if (e.key === 'Escape') { committed = true; renderPivot(_renCtx); restoreActiveCellByRow(rowIdx, 'entity', 0, _renCtx); }
+    if (e.key === 'Escape') { committed = true; restoreNameLabel(); restoreActiveCellByRow(rowIdx, 'entity', 0, _renCtx); }
     if (e.key === 'Tab') {
       e.preventDefault();
       // Tab: 確定して同じ行の次のセルへ（エントリ名列の位置に関わらず「最初のプロパティ列」へ）
       committed = true;
       const newName = inp.value.trim();
       const doAfter = () => restoreActiveCellByRow(rowIdx, 'first-prop', 0, _renCtx);
-      if (!newName || newName === oldName) { renderPivot(_renCtx); doAfter(); return; }
+      if (!newName || newName === oldName) { restoreNameLabel(); doAfter(); return; }
       const _renEntitiesTab = (_renCtx && _renCtx.pivotData && _renCtx.pivotData.entities)
         || (typeof state !== 'undefined' && state.pivotData ? state.pivotData.entities : null) || {};
       if (Object.prototype.hasOwnProperty.call(_renEntitiesTab, newName)) {
@@ -192209,12 +192223,16 @@ function setActiveCell(td, options = {}) {
   // 編集の開始などは、同じセルでも新しい選択として番号を進める（options.newSelection）。
   const reselectedSeq = (!options.newSelection && previous === td && td?.isConnected && td.classList?.contains('active-cell'))
     ? Number(td.dataset?.dbActiveSeq || 0) : 0;
-  if (previous) _dbDeactivateActiveCell(previous);
-  document.querySelectorAll('td.active-cell').forEach(cell => {
-    if (cell !== td) _dbDeactivateActiveCell(cell);
+  if (previous && previous !== td) _dbDeactivateActiveCell(previous);
+  // 選択中の要素だけを先に控える。解除すると一覧自体が変わるため、走査中に直接変更しない。
+  const highlighted = document.getElementsByClassName
+    ? Array.from(document.getElementsByClassName('active-cell'))
+    : [...document.querySelectorAll('td.active-cell'), ...document.querySelectorAll('thead th.active-cell')];
+  highlighted.forEach(cell => {
+    if (cell === td) return;
+    if (cell.tagName === 'TH' && cell.closest('thead')) cell.classList.remove('active-cell');
+    else if (cell.tagName === 'TD') _dbDeactivateActiveCell(cell);
   });
-  // 列ヘッダーの強調も外す（強調は常に1か所。列ヘッダーから ↓ やクリックでセルへ移った時に残っていた。2026-11-20 報告）。
-  document.querySelectorAll('thead th.active-cell').forEach(th => th.classList.remove('active-cell'));
   activeCell = td;
   _dbActiveCellIdentity = _dbCellIdentityOf(td, table);
   if (td) {
@@ -192225,7 +192243,7 @@ function setActiveCell(td, options = {}) {
     const preservedSeq = Number(options.preserveSeq || reselectedSeq || 0);
     td.dataset.dbActiveSeq = String(preservedSeq > 0 ? preservedSeq : ++dbActiveCellSeq);
     td.tabIndex = 0;
-    td.focus?.({ preventScroll: true });
+    if (document.activeElement !== td) td.focus?.({ preventScroll: true });
     try {
       window.__meldexLastSetActiveCell = {
         propName: td.dataset?.propName || '',
@@ -196208,7 +196226,8 @@ function _cellUiAutosizeTextarea(input) {
     input.style.height = fixedHeight + 'px';
     input.style.minHeight = fixedHeight + 'px';
     input.style.maxHeight = fixedHeight + 'px';
-    input.style.overflowY = input.scrollHeight > fixedHeight ? 'auto' : 'hidden';
+    // 固定高ではブラウザに収まりを判定させ、入力のたびの同期レイアウトを避ける。
+    input.style.overflowY = 'auto';
     return;
   }
   const lineHeight = parseFloat(getComputedStyle(input).lineHeight) || 18;
@@ -211041,8 +211060,17 @@ function _dbResolveEntityCreateRenderContext(ctx, dbPath) {
   return ctx || active || live || null;
 }
 
-function _dbRenderEntityCreateContext(renderCtx, dbPath) {
+function _dbRenderEntityCreateContext(renderCtx, dbPath, delta) {
   if (!renderCtx) return;
+  // 追加・削除した行が分かっていて、表がそのまま使える時は、行の差し込み・取り外しだけで済ませる
+  // （表全体を作り直すと、見えている行の作り直しと高さの測り直しで毎回0.3〜0.6秒かかる）。
+  if (delta && typeof _dbTryApplyRowDelta === 'function') {
+    try {
+      if (_dbTryApplyRowDelta(renderCtx, dbPath, delta)) return;
+    } catch (error) {
+      console.warn('[Meldex] 行の差分描画に失敗したため、表全体を描き直します', error);
+    }
+  }
   const table = typeof _currentPivotTable === 'function' ? _currentPivotTable(renderCtx) : null;
   const selectedCell = table?.querySelector?.('td.active-cell');
   const selectedName = selectedCell?.closest?.('tr')?.dataset?.entityName;
@@ -211106,10 +211134,10 @@ function _dbEnsureCreatedEntitiesVisibleLocally(ctx, dbPath, createdNames, optio
   });
   if (renderCtx?.pivotData?.entities) {
     const names = Array.isArray(renderCtx._lastEntityNames) ? [...renderCtx._lastEntityNames] : Object.keys(renderCtx.pivotData.entities);
-    const seenNames = new Set(names);
+    const seenNames = createdNames.length > 1 ? new Set(names) : null;
     createdNames.forEach(name => {
-      if (!seenNames.has(name)) {
-        seenNames.add(name);
+      if (!(seenNames ? seenNames.has(name) : names.includes(name))) {
+        seenNames?.add(name);
         names.push(name);
       }
     });
@@ -211145,6 +211173,35 @@ function _dbPlaceCreatedEntitiesInManualOrder(ctx, dbPath, createdNames, options
     ? (_getCurrentDbViewConfigEntryFromConfig(cfg) || cfg)
     : cfg;
   const entitiesMap = renderCtx?.pivotData?.entities || ctx?.pivotData?.entities || {};
+  // 末尾への1件追加。手動順・表示順・実体がすべて一致する場合だけ、保存用の配列に直接追記する。
+  const shown = renderCtx?._dbVirtualRows?.entityNames;
+  const initialOrder = !target.sortConfig?.key && target.manualOrder == null && !renderCtx?._dbVirtualRows?.config?.groupByProp;
+  const manual = initialOrder ? shown : target.manualOrder;
+  const added = createdNames[0];
+  if (opts.position === 'append' && !opts.baselineOrder && !opts.placements && createdNames.length === 1
+      && Array.isArray(shown) && Array.isArray(manual) && shown.length === manual.length
+      && renderCtx._lastEntityNames?.length === shown.length + 1 && renderCtx._lastEntityNames[shown.length] === added
+      && shown.every((name, i) => name === manual[i] && name === renderCtx._lastEntityNames[i]
+        && name !== added && Object.prototype.hasOwnProperty.call(entitiesMap, name))
+      && Object.keys(entitiesMap).length === shown.length + 1) {
+    const tail = shown.length ? [shown[shown.length - 1], added] : [added];
+    const delta = _dbCreatedRowsDelta(renderCtx, dbPath, target, tail, new Set([added]), initialOrder);
+    if (delta) {
+      target.sortConfig = { key: 'manual', dir: 'asc' };
+      if (initialOrder) target.manualOrder = shown.concat(added);
+      else manual.push(added);
+      saveDbViewConfig(dbPath, cfg);
+      _dbRenderEntityCreateContext(renderCtx, dbPath, delta);
+      if (initialOrder) {
+        // 手動順へ切り替わった既存行の説明も、作り直した時と同じにする。
+        renderCtx._dbVirtualRows?.table?.querySelectorAll('.row-drag-handle').forEach(handle => {
+          const attr = handle.hasAttribute('data-gb-native-title') ? 'data-gb-native-title' : 'title';
+          handle.setAttribute(attr, 'クリックでメニュー / ドラッグして行を並べ替え');
+        });
+      }
+      return renderCtx;
+    }
+  }
   const baseline = _getEntityOrderSnapshot(renderCtx || ctx, dbPath, entitiesMap);
   const appendVisibleOrder = Array.isArray(opts.baselineOrder) ? opts.baselineOrder : null;
   const orderSeen = new Set();
@@ -211181,14 +211238,45 @@ function _dbPlaceCreatedEntitiesInManualOrder(ctx, dbPath, createdNames, options
       order.splice(insertIdx, 0, ...names);
     }
   });
+  // 行だけ差し込めるのは、追加の前から手動の並び順で、絞り込みが無い時（追加した行の位置が並び順だけで決まる時）。
+  const delta = (opts.position === 'append' && appendVisibleOrder?.length)
+    ? null
+    : _dbCreatedRowsDelta(renderCtx, dbPath, target, order, createdSet);
   target.sortConfig = { key: 'manual', dir: 'asc' };
   target.manualOrder = order;
   saveDbViewConfig(dbPath, cfg);
   if (renderCtx?.pivotData?.entities) {
     renderCtx._lastEntityNames = order.filter(name => Object.prototype.hasOwnProperty.call(renderCtx.pivotData.entities, name));
   }
-  _dbRenderEntityCreateContext(renderCtx, dbPath);
+  _dbRenderEntityCreateContext(renderCtx, dbPath, delta);
   return renderCtx;
+}
+
+// 追加した行を「直前に並ぶトピック」で表す（行の差し込み用）。使えない条件では null（表全体を描き直す）。
+function _dbCreatedRowsDelta(renderCtx, dbPath, viewEntry, order, createdSet, initialOrder = false) {
+  const entities = renderCtx?.pivotData?.entities;
+  if (!entities || !renderCtx?._dbVirtualRows) return null;
+  const sortConfig = typeof getDbSortConfig === 'function' ? getDbSortConfig(dbPath, { ctx: renderCtx }) : viewEntry?.sortConfig;
+  if (initialOrder ? (sortConfig?.key || viewEntry?.sortConfig?.key)
+    : (sortConfig?.key !== 'manual' || viewEntry?.sortConfig?.key !== 'manual')) return null;
+  const advFilters = typeof getAdvancedFilters === 'function' ? getAdvancedFilters(dbPath, { ctx: renderCtx }) : [];
+  if (Array.isArray(advFilters) ? advFilters.length : advFilters) return null;
+  const columnFilters = typeof getColumnValueFilters === 'function' ? getColumnValueFilters(dbPath, { ctx: renderCtx }) : {};
+  if (Object.keys(columnFilters || {}).length) return null;
+  const own = name => Object.prototype.hasOwnProperty.call(entities, name);
+  const inserted = [];
+  let remaining = createdSet.size;
+  let previous = '';
+  for (let i = 0; i < order.length && remaining > 0; i++) {
+    const name = order[i];
+    if (!own(name)) continue;
+    if (createdSet.has(name)) {
+      inserted.push({ name, after: previous });
+      remaining -= 1;
+    }
+    previous = name;
+  }
+  return remaining === 0 && inserted.length ? { inserted } : null;
 }
 
 function _dbRemoveCreatedEntitiesLocally(ctx, dbPath, names, options = {}) {
@@ -211230,26 +211318,40 @@ function _dbRemoveCreatedEntitiesLocally(ctx, dbPath, names, options = {}) {
       target === renderCtx || target?.containerEl || target?.embedded
     ));
     (renderTargets.length ? renderTargets : [renderCtx]).forEach(target => {
-      if (target) _dbRenderEntityCreateContext(target, dbPath);
+      if (target) _dbRenderEntityCreateContext(target, dbPath, { removed: names });
     });
   }
 }
 
-function _dbCollectEntityNamesForCreate(ctx, dbPath, entitiesMap) {
+function _dbCollectEntityNamesForCreate(ctx, dbPath, entitiesMap, family) {
   const normalize = typeof _dbNormalizePath === 'function'
     ? _dbNormalizePath
     : (path) => String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
   const target = normalize(dbPath || '');
-  const names = new Set(Object.keys(entitiesMap || {}));
   const displayNamesOnly = ctx?.pivotData?.separate_storage_names === true;
+  // 採番と通信失敗時の照合で使うのは同じ接頭辞の名前だけ。旧形式では保存名も調べる。
+  const collectNames = entities => {
+    const keys = Object.keys(entities || {});
+    return displayNamesOnly && family ? keys.filter(name => name.startsWith(family)) : keys;
+  };
+  const names = new Set(collectNames(entitiesMap));
   if (!displayNamesOnly) names.add(target.split('/').pop());
+  // 同じ一覧（パネルと全体の状態が共有している実体）は1回だけ数える。表示名と保存名が独立した新形式では
+  // 保存名を見ないので、パスの整形もしない（数万トピックで追加1件ごとに全件のパスを4回整形していた）。
+  const collected = new Set();
   const collectEntries = entities => {
-    Object.entries(entities || {}).forEach(([name, entity]) => {
+    if (!entities || collected.has(entities)) return;
+    collected.add(entities);
+    if (displayNamesOnly) {
+      if (entities !== entitiesMap) collectNames(entities).forEach(name => names.add(name));
+      return;
+    }
+    Object.entries(entities).forEach(([name, entity]) => {
       names.add(name);
       // 新形式では表示名と保存名を独立させ、改名前の保存名で番号を飛ばさない。
       const path = normalize(entity?._entry_path || '');
       const slashAt = path.lastIndexOf('/');
-      if (!displayNamesOnly && path && (slashAt < 0 || path.slice(0, slashAt) === target)) names.add(path.slice(slashAt + 1).replace(/\.md$/i, ''));
+      if (path && (slashAt < 0 || path.slice(0, slashAt) === target)) names.add(path.slice(slashAt + 1).replace(/\.md$/i, ''));
     });
   };
   collectEntries(entitiesMap);
@@ -211277,8 +211379,9 @@ function _dbCreateEntityOptimistic(ctx, dbPath, options) {
   _dbNoteEntityEdit(dbPath);
   const createOpts = options || {};
   const entitiesMap = ctx?.pivotData?.entities || {};
-  const existing = _dbCollectEntityNamesForCreate(ctx, dbPath, entitiesMap);
   const baseName = createOpts.baseName || '無題';
+  const family = typeof _dbNextLocalEntityName === 'function' ? (String(baseName).trim() || '無題') : '';
+  const existing = _dbCollectEntityNamesForCreate(ctx, dbPath, entitiesMap, family);
   const localName = typeof _dbNextLocalEntityName === 'function'
     ? _dbNextLocalEntityName(dbPath, existing, baseName)
     : _entityDefaultName(baseName, existing.length + 1);
@@ -211598,7 +211701,20 @@ function _dbScheduleEntityCreatePostSync(dbPath, createdItems, renderCtx) {
   if (!items.length) return;
   // 現行のSQLiteシートは保存応答に確定済みの行を含む。全体の再取得は不要。
   if (items.every(item => item.response?.entity_data)) {
-    if (!_dbEntityCreateIsEditing(renderCtx)) _dbRenderEntityCreateContext(renderCtx, dbPath);
+    if (_dbEntityCreateIsEditing(renderCtx)) return;
+    // 手動の並び順・絞り込みなしの表では、保存が済んだ行だけを描き直す（数万トピックで表全体を描き直さない）。
+    const target = _dbResolveEntityCreateRenderContext(renderCtx, dbPath) || renderCtx;
+    const viewCfg = typeof getDbViewConfig === 'function' ? getDbViewConfig(dbPath) : null;
+    const viewEntry = typeof _getCurrentDbViewConfigEntryFromConfig === 'function'
+      ? (_getCurrentDbViewConfigEntryFromConfig(viewCfg) || viewCfg) : viewCfg;
+    const names = items.map(item => item.name);
+    const rowsOnly = !!_dbCreatedRowsDelta(target, dbPath, viewEntry, target?._lastEntityNames || [], new Set(names));
+    let refreshed = false;
+    if (rowsOnly && typeof _dbTryRefreshEntityRows === 'function') {
+      try { refreshed = _dbTryRefreshEntityRows(target, dbPath, names) === true; }
+      catch (error) { console.warn('[Meldex] 追加した行だけの描き直しに失敗したため、表全体を描き直します', error); }
+    }
+    if (!refreshed) _dbRenderEntityCreateContext(renderCtx, dbPath);
     return;
   }
   Promise.resolve().then(async () => {
@@ -215017,12 +215133,15 @@ function renderPivot(ctx) {
   tbody.appendChild(newEntrySpacerRow);
 
   // フッター集計行 (entityNames は確定済みなので即時計算)
-  renderPivotFooter(visibleProps, entitiesMap, entityNames, pinnedCols, savedWidths, propTypes, ctx, {
+  const renderFooter = () => renderPivotFooter(visibleProps, entitiesMap, entityNames, pinnedCols, savedWidths, propTypes, ctx, {
     renderedCols,
     entityColumnPinned,
     pinnedOffsets,
     entityWidth: _entityW,
   });
+  renderFooter();
+  // 行だけ差し込む・外す更新（_dbTryApplyRowDelta）の後に、同じ条件でフッター集計を出し直す。
+  if (tblEl) tblEl._dbRefreshPivotFooter = renderFooter;
   if (tblEl && typeof _dbReflowPinnedColumnOffsets === 'function') {
     requestAnimationFrame(() => {
       if (tblEl.isConnected) _dbReflowPinnedColumnOffsets(tblEl);
@@ -215320,7 +215439,7 @@ function _dbRunVirtualRowRenderer(ctx, config) {
   // Store measured height deltas in a Fenwick tree: prefix offsets and updates
   // stay logarithmic even when a sheet has many rows and wrapped image cells.
   const measuredHeights = new Map();
-  const heightDeltas = new Float64Array(rowTasks.length + 1);
+  let heightDeltas = new Float64Array(rowTasks.length + 1);
   const offsetFor = index => {
     let offset = index * rowHeight;
     for (let i = index; i > 0; i -= i & -i) offset += heightDeltas[i];
@@ -215356,6 +215475,8 @@ function _dbRunVirtualRowRenderer(ctx, config) {
     table,
     ctx,
     entityNames: rowTasks.filter(task => task.kind === 'entity').map(task => task.entityName),
+    config,
+    carryRows: null,
     renderedRows: [],
     start: -1,
     end: -1,
@@ -215386,6 +215507,15 @@ function _dbRunVirtualRowRenderer(ctx, config) {
     // パネル幅を変えるたびの測り直しが重くなる。標準の高さの行（38px）では従来どおり24行。
     let measuredSum = 0;
     let measuredCount = 0;
+    // 行の差し込み・取り外しの直後は、残した行を新しい位置（carryRows）で持っている。
+    const carryRows = vState.carryRows;
+    vState.carryRows = null;
+    if (carryRows) {
+      carryRows.forEach((row, index) => {
+        const height = measuredHeights.get(index);
+        if (height) { measuredSum += height; measuredCount += 1; }
+      });
+    }
     vState.renderedRows.forEach((row, offset) => {
       const height = measuredHeights.get(vState.start + offset);
       if (height) { measuredSum += height; measuredCount += 1; }
@@ -215400,9 +215530,19 @@ function _dbRunVirtualRowRenderer(ctx, config) {
         indexAtOffset(scrollTop + viewportHeight - 1) - anchorIndex + 1) + overscan * 2,
     );
     const last = Math.min(rowTasks.length, first + visibleCount);
-    if (!force && !remeasure && first === vState.start && last === vState.end) return;
+    if (!carryRows && !force && !remeasure && first === vState.start && last === vState.end) return;
 
     const previousRows = new Map();
+    if (carryRows) {
+      carryRows.forEach((row, index) => {
+        if (!force && index >= first && index < last) previousRows.set(index, row);
+        else {
+          vState.rowResizeObserver?.unobserve(row);
+          vState.rowIndexes.delete(row);
+          row.remove();
+        }
+      });
+    }
     vState.renderedRows.forEach((row, offset) => {
       const index = vState.start + offset;
       if (!force && index >= first && index < last) previousRows.set(index, row);
@@ -215471,6 +215611,77 @@ function _dbRunVirtualRowRenderer(ctx, config) {
     ? _withDbViewConfigReadMemo(() => renderVisibleRows(force, remeasure))
     : renderVisibleRows(force, remeasure));
 
+  // トピックの追加・削除を、表全体を作り直さずに行の差し込み・取り外しだけで反映する（M-041 第六弾）。
+  // removedIndexes: 外す行の今の位置（昇順）。insertions: 外した後の並びに対する最終位置（昇順）と行の内容。
+  // 残す行の要素はそのまま使い回し、測った高さは新しい位置へ引き継ぐ。
+  vState.applyRowDelta = (removedIndexes, insertions) => {
+    if (vState.disposed || (renderToken && ctx._renderToken !== renderToken)) return false;
+    if (ctx.destroyed || bottomSpacer.parentNode !== tbody) return false;
+    const removed = new Set(removedIndexes);
+    const mapIndex = oldIndex => {
+      if (removed.has(oldIndex)) return -1;
+      let index = oldIndex;
+      for (let i = 0; i < removedIndexes.length && removedIndexes[i] < oldIndex; i++) index -= 1;
+      for (let i = 0; i < insertions.length && insertions[i].index <= index; i++) index += 1;
+      return index;
+    };
+    const carry = new Map();
+    vState.renderedRows.forEach((row, offset) => {
+      const index = mapIndex(vState.start + offset);
+      if (index >= 0) carry.set(index, row);
+      else {
+        vState.rowResizeObserver?.unobserve(row);
+        vState.rowIndexes.delete(row);
+        row.remove();
+      }
+    });
+    const nextHeights = [];
+    measuredHeights.forEach((height, oldIndex) => {
+      const index = mapIndex(oldIndex);
+      if (index >= 0) nextHeights.push([index, height]);
+    });
+    for (let i = removedIndexes.length - 1; i >= 0; i--) rowTasks.splice(removedIndexes[i], 1);
+    insertions.forEach(item => rowTasks.splice(item.index, 0, item.task));
+    measuredHeights.clear();
+    heightDeltas = new Float64Array(rowTasks.length + 1);
+    nextHeights.forEach(([index, height]) => {
+      measuredHeights.set(index, height);
+      const delta = height - rowHeight;
+      for (let i = index + 1; i < heightDeltas.length; i += i & -i) heightDeltas[i] += delta;
+    });
+    vState.entityNames = rowTasks.filter(task => task.kind === 'entity').map(task => task.entityName);
+    vState.renderedRows = [];
+    vState.start = -1;
+    vState.end = -1;
+    vState.carryRows = carry;
+    renderVisible(false, false);
+    return true;
+  };
+
+  // 指定した位置の行だけを今のデータで描き直す（他の行の要素・測った高さはそのまま）。
+  vState.refreshRowsAt = indexes => {
+    if (vState.disposed || (renderToken && ctx._renderToken !== renderToken)) return false;
+    if (ctx.destroyed || bottomSpacer.parentNode !== tbody) return false;
+    const targets = new Set(indexes);
+    const carry = new Map();
+    let dropped = 0;
+    vState.renderedRows.forEach((row, offset) => {
+      const index = vState.start + offset;
+      if (!targets.has(index)) { carry.set(index, row); return; }
+      vState.rowResizeObserver?.unobserve(row);
+      vState.rowIndexes.delete(row);
+      row.remove();
+      dropped += 1;
+    });
+    if (!dropped) return true;
+    vState.renderedRows = [];
+    vState.start = -1;
+    vState.end = -1;
+    vState.carryRows = carry;
+    renderVisible(false, false);
+    return true;
+  };
+
   const requestRender = (force = false, remeasure = false) => {
     if (vState.disposed) return;
     vState.forceNextRender = vState.forceNextRender || force;
@@ -215512,6 +215723,181 @@ function _dbRunVirtualRowRenderer(ctx, config) {
   }
   renderVisible(true);
   return true;
+}
+
+// 履歴から戻した1件だけを反映できるか、現在の表と保存済みの行を照合する。
+// 別パネル・他行への波及・競合・並びの不一致では、従来の再読込に任せる。
+async function _dbRefreshTopicHistoryRow(ctx, dbPath, name, entryId, previousName = '') {
+  try {
+    const data = ctx?.pivotData;
+    const v = ctx?._dbVirtualRows;
+    const current = data?.entities?.[name];
+    const live = () => !ctx.destroyed && !ctx.embedded && ctx.dbPath === dbPath && ctx.pivotData === data
+      && ctx._dbVirtualRows === v && !ctx._selectDatabaseInFlight?.promise && !v.disposed
+      && !_dbEntityCreateIsEditing(ctx)
+      && _dbPaneContextsForPath(dbPath).every(other => other === ctx || (other.pivotData === data
+        && _currentPivotTable(other) === v.table))
+      && !(state.currentDbPath === dbPath && state.pivotData && state.pivotData !== data);
+    if (!v || !entryId || !data?.new_format || !data.entities || !live() || v.config?.groupByProp
+        || data._unhydratedCount > 0 || (previousName ? current?._id !== entryId : !!current)) return false;
+    if (Object.values(getPropertyTypes(dbPath, ctx) || {}).some(p => p && (p.relationDb !== undefined
+        || ['relation', 'rollup', 'multi-source-relation', 'formula', 'chat', 'button'].includes(p.type)))) return false;
+    const filter = typeof getFilterParam === 'function' ? getFilterParam(ctx.filter) : '';
+    const slice = await apiPost('/pivot/window', { path: dbPath, status_filter: filter || null, entity_names: [name] });
+    const row = slice?.entities?.[name];
+    if (!live() || row?._id !== entryId || data.entities[name] !== current
+        || (previousName && (data.entities[previousName] || current._revision !== row._revision))) return false;
+    const cfg = getDbViewConfig(dbPath);
+    const view = _getCurrentDbViewConfigEntryFromConfig(cfg) || cfg;
+    const order = view.manualOrder;
+    const shown = v.config.entityNames;
+    if (!Array.isArray(order) || !Array.isArray(shown) || view.sortConfig?.key !== 'manual') return false;
+    // 復元した直後の行は手動順に未登録で末尾に並ぶ。改名しても未登録ならその位置を保つ。
+    const names = order.includes(name) ? order : order.concat(name);
+    if (previousName ? (names.length !== shown.length || !shown.includes(previousName)
+        || !shown.every((n, i) => names[i] === (n === previousName ? name : n)))
+        : (order.length !== shown.length || !shown.every((n, i) => order[i] === n))) return false;
+    if (!previousName) {
+      _stampPivotValueEntityPaths(dbPath, slice);
+      _dbRecordLoadedCellBases(row);
+      window.GbDbEntryIdentity.registerPivot(dbPath, slice);
+      data.entities[name] = row;
+    }
+    const delta = _dbCreatedRowsDelta(ctx, dbPath, view, names, new Set([name]));
+    if (!delta) return false;
+    if (previousName) delta.removed = [previousName];
+    return _dbTryApplyRowDelta(ctx, dbPath, delta);
+  } catch (_) {
+    return false;
+  }
+}
+
+// トピックの追加・削除を、表全体の作り直しではなく行の差し込み・取り外しで反映する。
+// 反映できた時だけ true を返す。false の時は、呼び出し側が従来どおり表全体を描き直す。
+// delta.removed: 外すトピック名。delta.inserted: [{ name, after }]（after は直前に並ぶトピック名。先頭なら ''）。
+// 使うのは、表ビューで仮想スクロールが動いていて、グループ化が無く、今の表示とデータが食い違っていない時だけ。
+const DB_ROW_DELTA_MAX_CHANGES = 60;
+function _dbTryApplyRowDelta(ctx, dbPath, delta) {
+  const v = ctx?._dbVirtualRows;
+  if (!v || v.disposed || typeof v.applyRowDelta !== 'function' || window.__meldexDisableSheetRowDelta) return false;
+  const config = v.config;
+  const table = v.table;
+  if (!config || !table?.isConnected || table._dbVirtualRows !== v) return false;
+  const normalize = typeof _dbNormalizePath === 'function' ? _dbNormalizePath : (path => String(path || ''));
+  if (normalize(config.dbPath || ctx.dbPath || '') !== normalize(dbPath || '')) return false;
+  if (config.renderToken && ctx._renderToken !== config.renderToken) return false;
+  const mode = typeof _dbCurrentViewModeForContext === 'function' ? _dbCurrentViewModeForContext(ctx, dbPath) : '';
+  if (['tree', 'gallery', 'blog', 'kanban', 'timeline', 'chart', 'graph', 'form'].includes(mode)) return false;
+  const entitiesMap = ctx.pivotData?.entities;
+  const rowOpts = config.entityRowOpts;
+  if (!entitiesMap || !rowOpts || rowOpts.entitiesMap !== entitiesMap) return false;
+  const names = config.entityNames;
+  const rowTasks = v.rowTasks;
+  // グループ見出しがある表・件数を絞って描いている表は、見出しの件数や並びが変わるので従来の経路へ戻す。
+  if (config.groupByProp && config.visibleProps?.includes(config.groupByProp)) return false;
+  if (!Array.isArray(names) || names.length !== rowTasks.length || rowOpts.entityNames !== names) return false;
+  const removedNames = [...new Set(delta?.removed || [])];
+  const inserted = Array.isArray(delta?.inserted) ? delta.inserted : [];
+  if (!removedNames.length && !inserted.length) return false;
+  if (removedNames.length + inserted.length > DB_ROW_DELTA_MAX_CHANGES) return false;
+  const own = name => Object.prototype.hasOwnProperty.call(entitiesMap, name);
+  if (removedNames.some(own) || inserted.some(item => !item?.name || !own(item.name))) return false;
+
+  // 必要な名前の今の位置だけを1回の走査で調べる。
+  const wanted = new Set(removedNames);
+  inserted.forEach(item => { wanted.add(item.name); if (item.after) wanted.add(item.after); });
+  const positions = new Map();
+  for (let i = 0; i < rowTasks.length && positions.size < wanted.size; i++) {
+    const task = rowTasks[i];
+    if (task.kind !== 'entity') return false;
+    if (wanted.has(task.entityName)) positions.set(task.entityName, i);
+  }
+  if (inserted.some(item => positions.has(item.name))) return false;
+  const removedIndexes = removedNames.filter(name => positions.has(name)).map(name => positions.get(name)).sort((a, b) => a - b);
+  const removedSet = new Set(removedNames);
+  const shiftAfterRemoval = index => {
+    let next = index;
+    for (let i = 0; i < removedIndexes.length && removedIndexes[i] < index; i++) next -= 1;
+    return next;
+  };
+  // 差し込み位置は「直前のトピックの次」。inserted は最終の並び順で渡される（直前が同時に差し込む行なら、その直後）。
+  // まず「既存の行のうち何行より後ろか」（base）を求め、同じ base の中は渡された順に並べる。
+  const bases = new Map();
+  const pending = [];
+  for (const item of inserted) {
+    let base;
+    if (!item.after) base = 0;
+    else if (bases.has(item.after)) base = bases.get(item.after);
+    else if (positions.has(item.after) && !removedSet.has(item.after)) base = shiftAfterRemoval(positions.get(item.after)) + 1;
+    else return false;
+    bases.set(item.name, base);
+    pending.push({ base, order: pending.length, name: item.name });
+  }
+  pending.sort((a, b) => a.base - b.base || a.order - b.order);
+  const insertions = pending.map((item, offset) => ({ index: item.base + offset, task: { kind: 'entity', entityName: item.name } }));
+  if (!removedIndexes.length && !insertions.length) return false;
+
+  const apply = () => {
+    for (let i = removedIndexes.length - 1; i >= 0; i--) names.splice(removedIndexes[i], 1);
+    insertions.forEach(item => names.splice(item.index, 0, item.task.entityName));
+    if (!v.applyRowDelta(removedIndexes, insertions)) return false;
+    ctx._lastEntityNames = names;
+    ctx._renderTotalRows = rowTasks.length;
+    if (typeof table._dbRefreshPivotFooter === 'function') table._dbRefreshPivotFooter();
+    if (typeof _syncPaneRowSelectHeader === 'function') _syncPaneRowSelectHeader(ctx);
+    window.GBStatusBar?.set(ctx?.containerEl || document.getElementById('db-view-container'), 'count', names.length + ' 件');
+    if (typeof _dbRefreshTopicCountStatus === 'function') _dbRefreshTopicCountStatus(ctx, ctx.pivotData);
+    if (typeof window.__meldexSheetRowDeltaProbe === 'function') window.__meldexSheetRowDeltaProbe({ removed: removedIndexes.length, inserted: insertions.length });
+    return true;
+  };
+  return typeof _withDbViewConfigReadMemo === 'function' ? _withDbViewConfigReadMemo(apply) : apply();
+}
+
+// 保存が済んだトピックの行だけを、今のデータで描き直す（追加の保存完了後に表全体を描き直さないため。M-041 第六弾）。
+// 行の並び・件数が変わらない時だけ使う。使えない時は false（呼び出し側が表全体を描き直す）。
+function _dbTryRefreshEntityRows(ctx, dbPath, entityNames) {
+  const v = ctx?._dbVirtualRows;
+  if (!v || v.disposed || typeof v.refreshRowsAt !== 'function' || window.__meldexDisableSheetRowDelta) return false;
+  const config = v.config;
+  const table = v.table;
+  if (!config || !table?.isConnected || table._dbVirtualRows !== v) return false;
+  const normalize = typeof _dbNormalizePath === 'function' ? _dbNormalizePath : (path => String(path || ''));
+  if (normalize(config.dbPath || ctx.dbPath || '') !== normalize(dbPath || '')) return false;
+  if (config.renderToken && ctx._renderToken !== config.renderToken) return false;
+  const entitiesMap = ctx.pivotData?.entities;
+  const rowOpts = config.entityRowOpts;
+  if (!entitiesMap || !rowOpts || rowOpts.entitiesMap !== entitiesMap) return false;
+  const names = config.entityNames;
+  if (config.groupByProp && config.visibleProps?.includes(config.groupByProp)) return false;
+  if (!Array.isArray(names) || names.length !== v.rowTasks.length || rowOpts.entityNames !== names) return false;
+  if (ctx._lastEntityNames !== names) return false;
+  const wanted = new Set((entityNames || []).filter(Boolean));
+  if (!wanted.size || wanted.size > DB_ROW_DELTA_MAX_CHANGES) return false;
+  for (const name of wanted) if (!Object.prototype.hasOwnProperty.call(entitiesMap, name)) return false;
+  // 描いてある行の中から探す。画面外の行は、次に描く時に今のデータで描かれる。
+  const indexes = [];
+  v.renderedRows.forEach((row, offset) => {
+    const task = v.rowTasks[v.start + offset];
+    if (task?.kind === 'entity' && wanted.has(task.entityName)) indexes.push(v.start + offset);
+  });
+  // 選択中のセルが描き直す行にある時は、描き直した後の同じセルへ選択を戻す。
+  const activeCell = table.querySelector('td.active-cell');
+  const activeName = activeCell?.closest?.('tr')?.dataset?.entityName || '';
+  const activeProp = activeCell?.dataset?.propName || '';
+  const restoreActive = activeName && wanted.has(activeName);
+  const apply = () => {
+    if (!v.refreshRowsAt(indexes)) return false;
+    if (restoreActive && typeof setActiveCell === 'function') {
+      const row = [...table.querySelectorAll('tbody tr[data-entity-name]')].find(tr => tr.dataset.entityName === activeName);
+      const cell = activeProp
+        ? [...(row?.querySelectorAll?.('td[data-prop-name]') || [])].find(td => td.dataset.propName === activeProp)
+        : row?.querySelector?.('td.col-entity');
+      if (cell) setActiveCell(cell, { scroll: false });
+    }
+    if (typeof table._dbRefreshPivotFooter === 'function') table._dbRefreshPivotFooter();
+    return true;
+  };
+  return typeof _withDbViewConfigReadMemo === 'function' ? _withDbViewConfigReadMemo(apply) : apply();
 }
 
 function _dbRevealVirtualEntityRow(ctx, entityName) {
@@ -216799,20 +217185,23 @@ function _dbUndoRename(dbPath, oldName, newName, ctx, ref = {}) {
     if (typeof ref?.beforeRestore === 'function' && await ref.beforeRestore() === false)
       throw new Error('回答の編集を保存できませんでした');
   };
-  const refresh = async () => {
+  const refresh = async (from, to, result) => {
     if (typeof ref?.onRestored === 'function') await ref.onRestored();
-    else await window.GbDbEntryIdentity.reload(ctx, dbPath);
+    else if (typeof _dbRefreshTopicHistoryRow !== 'function'
+        || !await _dbRefreshTopicHistoryRow(ctx, dbPath, to, result?.entry_id, from)) {
+      if (!ctx?.destroyed && (!ctx?.dbPath || ctx.dbPath === dbPath)) await window.GbDbEntryIdentity.reload(ctx, dbPath);
+    }
   };
   historyPush('名前を変更: ' + oldName + ' → ' + newName,
     async () => {
       await prepare();
-      await window.GbDbEntryIdentity.rename({ ...ref, dbPath, oldName: newName, newName: oldName, ctx });
-      await refresh();
+      const result = await window.GbDbEntryIdentity.rename({ ...ref, dbPath, oldName: newName, newName: oldName, ctx });
+      await refresh(newName, oldName, result);
     },
     async () => {
       await prepare();
-      await window.GbDbEntryIdentity.rename({ ...ref, dbPath, oldName, newName, ctx });
-      await refresh();
+      const result = await window.GbDbEntryIdentity.rename({ ...ref, dbPath, oldName, newName, ctx });
+      await refresh(oldName, newName, result);
     },
     scope
   );
@@ -217729,8 +218118,15 @@ function _dbUndoBulkDeleteEntities(dbPath, deletedItems, ctx) {
   if (!historyItems.length) return;
   const names = historyItems.map(item => item.name);
   let trashRefs = historyItems.map(toTrashRef).filter(Boolean);
-  const refresh = async (restoreSelection) => {
-    await selectDatabase(dbPath, ctx, { silent: true });
+  const refresh = async (restoreSelection, outcome) => {
+    const item = historyItems[0];
+    const patched = historyItems.length === 1 && outcome?.restored?.length === 1
+      && !outcome.restored[0].value.renamed && typeof _dbRefreshTopicHistoryRow === 'function'
+      && await _dbRefreshTopicHistoryRow(ctx, dbPath, item.name, item.entry_id);
+    if (!patched && !ctx?.destroyed && (!ctx?.dbPath || ctx.dbPath === dbPath)) {
+      await selectDatabase(dbPath, ctx, { silent: true });
+    }
+    if (ctx?.destroyed || (ctx?.dbPath && ctx.dbPath !== dbPath)) return;
     if (restoreSelection) _restoreSelectionByEntityNames(ctx, names);
     else if (ctx && ctx._selectedEntities) names.forEach(n => ctx._selectedEntities.delete(n));
     _updateBulkEditBar(ctx);
@@ -217758,7 +218154,7 @@ function _dbUndoBulkDeleteEntities(dbPath, deletedItems, ctx) {
       }
       // 戻さなかった分（失敗・利用者がスキップ）はゴミ箱に残る。もう一度の取り消しで選び直せる。
       trashRefs = outcome.failed.concat(outcome.skipped);
-      await refresh(true);
+      await refresh(true, outcome);
       if (outcome.failed.length) throw new Error(`${outcome.failed.length} 件のトピックを復元できませんでした`);
       if (outcome.skipped.length && typeof showStatus === 'function') {
         showStatus(`${outcome.skipped.length} 件は戻さず、ゴミ箱に残しました`);
@@ -218208,38 +218604,52 @@ async function _bulkDeleteEntities(entityNames, ctx) {
     entryId: String(ctx?.pivotData?.entities?.[name]?._id || ''),
     assetId: String(ctx?.pivotData?.entities?.[name]?.asset_id || ctx?.pivotData?.entities?.[name]?.assetId || ''),
   }));
-  // 名前から保存先を推定してはいけない。改名済みの実体を旧名の仮行が指すことがある。
-  let pivot;
-  try {
-    // 確認に要るのは選んだ行の保存状態だけ。シート全体ではなく、選んだ行だけを保存先から取り直す
-    // （数万トピックのシートで、1行の削除のたびに全トピックを読み直していた。M-041）。
-    pivot = await apiPost('/pivot/window', { path: dbPath, status_filter: null, entity_names: names });
-  } catch (error) {
-    console.warn('[Meldex] 一括削除の前の確認に失敗しました', error);
-    showStatus('一括削除できませんでした。選択した行の保存状態を確認できません: ' + (error?.message || error), true);
-    return;
-  }
-  const valid = entries.every(entry => {
-    const saved = pivot?.entities?.[entry.name];
-    return saved && (pivot.new_format !== true || (entry.entryId && saved._id === entry.entryId))
-      && _entityPath(dbPath, entry.name, pivot) === entry.path;
-  });
-  if (!valid) {
-    await window.GbDbEntryIdentity.reload(ctx, dbPath);
-    showStatus('選択した行の保存状態が変わったため削除を中止しました。行を選び直してください', true);
-    return;
-  }
-  const confirmed = typeof MeldexDeleteImpactWarning !== 'undefined'
-    ? await MeldexDeleteImpactWarning.authorizeReversibleDelete(
-        entries.map(entry => ({ path: entry.path, kind: 'file', ...(entry.assetId ? { assetId: entry.assetId } : {}) })),
-      )
-    : { confirmed: true, operation: 'trash' };
-  if (!confirmed) return;
+  // 保存済みの単一行は、既存の削除キューで退避・非表示にしてから照合する。
+  // キューが同じ行の先行保存を待ち、拒否・通信失敗時は退避した行と選択を復元する。
+  const early = entries.length === 1 && !!entries[0].entryId && ctx?.pivotData?.new_format === true
+    && !!ctx._dbVirtualRows && !ctx.embedded && !ctx.destroyed && ctx.dbPath === dbPath
+    && !ctx._selectDatabaseInFlight?.promise
+    && !(typeof _dbPendingValueMutations !== 'undefined'
+      && [..._dbPendingValueMutations.values()].some(path => path === _dbNormalizePath(dbPath)))
+    && typeof _dbEntityCreateIsEditing === 'function' && !_dbEntityCreateIsEditing(ctx);
+  const authorize = async latestPath => {
+    if (latestPath && typeof _dbNormalizePath === 'function'
+      && _dbNormalizePath(latestPath) !== _dbNormalizePath(entries[0].path)) return false;
+    let pivot;
+    try {
+      // 確認に要るのは選んだ行の保存状態だけ。シート全体ではなく、選んだ行だけを保存先から取り直す
+      // （数万トピックのシートで、1行の削除のたびに全トピックを読み直していた。M-041）。
+      pivot = await apiPost('/pivot/window', { path: dbPath, status_filter: null, entity_names: names });
+    } catch (error) {
+      console.warn('[Meldex] 一括削除の前の確認に失敗しました', error);
+      showStatus('一括削除できませんでした。選択した行の保存状態を確認できません: ' + (error?.message || error), true);
+      return;
+    }
+    const valid = entries.every(entry => {
+      const saved = pivot?.entities?.[entry.name];
+      return saved && (pivot.new_format !== true || (entry.entryId && saved._id === entry.entryId))
+        && _entityPath(dbPath, entry.name, pivot) === entry.path;
+    });
+    if (!valid) {
+      if (!early) await window.GbDbEntryIdentity.reload(ctx, dbPath);
+      showStatus('選択した行の保存状態が変わったため削除を中止しました。行を選び直してください', true);
+      return;
+    }
+    const confirmed = typeof MeldexDeleteImpactWarning !== 'undefined'
+      ? await MeldexDeleteImpactWarning.authorizeReversibleDelete(
+          entries.map(entry => ({ path: entry.path, kind: 'file', ...(entry.assetId ? { assetId: entry.assetId } : {}) })),
+        )
+      : { confirmed: true, operation: 'trash' };
+    return confirmed;
+  };
+  const confirmed = early ? null : await authorize();
+  if (!early && !confirmed) return;
   const result = await window.GbDbEntryIdentity.deleteEntries({
     dbPath,
     ctx,
     entries,
     source: 'bulk-delete',
+    authorize: early ? authorize : null,
     confirmation: confirmed,
   }).catch((error) => {
     console.warn('[Meldex] 一括削除に失敗しました', error);
@@ -258938,12 +259348,13 @@ _chatInstallTabActivationHook();
   }
 
   function _rememberRichInputSelection() {
-    const editor = _chatRichInput();
-    const input = _chatInput();
     const selection = window.getSelection();
-    if (!editor || !input || !selection || !selection.rangeCount || selection.isCollapsed) return;
+    if (!selection || !selection.rangeCount || selection.isCollapsed) return;
     const range = selection.getRangeAt(0);
-    if (!editor.contains(_nodeElement(range.commonAncestorContainer))) return;
+    const editor = document.getElementById(RICH_INPUT_ID);
+    if (!editor || !editor.contains(_nodeElement(range.commonAncestorContainer))) return;
+    const input = _chatInput();
+    if (!input || editor.dataset.sourceInputId !== input.id) return;
     const source = String(input.value || '');
     const selected = String(selection.toString() || '');
     let sourceRange = _richSelectionSourceRange(editor, false);
@@ -259204,6 +259615,8 @@ _chatInstallTabActivationHook();
   }
 
   function _hasActiveChatFormatSelection() {
+    // シート等の入力欄でキャレットを移しただけなら、非表示のチャットを探さない。
+    if (document.activeElement?.id !== 'chat-input' && window.getSelection()?.isCollapsed) return false;
     const input = _chatInput();
     if (input && document.activeElement === input && (input.selectionEnd || 0) > (input.selectionStart || 0)) {
       return true;

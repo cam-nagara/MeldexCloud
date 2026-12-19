@@ -1301,12 +1301,15 @@ function renderPivot(ctx) {
   tbody.appendChild(newEntrySpacerRow);
 
   // フッター集計行 (entityNames は確定済みなので即時計算)
-  renderPivotFooter(visibleProps, entitiesMap, entityNames, pinnedCols, savedWidths, propTypes, ctx, {
+  const renderFooter = () => renderPivotFooter(visibleProps, entitiesMap, entityNames, pinnedCols, savedWidths, propTypes, ctx, {
     renderedCols,
     entityColumnPinned,
     pinnedOffsets,
     entityWidth: _entityW,
   });
+  renderFooter();
+  // 行だけ差し込む・外す更新（_dbTryApplyRowDelta）の後に、同じ条件でフッター集計を出し直す。
+  if (tblEl) tblEl._dbRefreshPivotFooter = renderFooter;
   if (tblEl && typeof _dbReflowPinnedColumnOffsets === 'function') {
     requestAnimationFrame(() => {
       if (tblEl.isConnected) _dbReflowPinnedColumnOffsets(tblEl);

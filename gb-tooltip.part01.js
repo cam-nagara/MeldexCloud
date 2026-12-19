@@ -463,9 +463,14 @@
   }
 
   function isTooltipEligible(el) {
+    // 開いているメニューの確認は画面全体を調べるので、他の条件で説明を出すと決まった時だけ行う
+    // （シートのセルなど説明を出さない要素の上をポインターが通るたびに全体を調べない。結果は同じ）。
+    return isTooltipEligibleIgnoringOpenMenu(el) && !isBlockedByOpenMenu(el);
+  }
+
+  function isTooltipEligibleIgnoringOpenMenu(el) {
     if (!(el instanceof HTMLElement)) return false;
     if (el.closest('.gb-tooltip')) return false;
-    if (isBlockedByOpenMenu(el)) return false;
     // Dialog tabindex is for focus management, not a control hint. Its textContent
     // includes all descendants (even inline CSS), so never tooltip the shell itself.
     if (el.matches('[role="dialog"], [role="alertdialog"]')) return false;

@@ -49,12 +49,18 @@
     try { return selectors.some(selector => !!el.closest(selector)); } catch { return false; }
   }
 
+  // クリックのたびに呼ばれる。選択子ごとに文書全体を探す（8回）のをやめ、まとめて1回で探す。
+  // 返す順序は従来と同じ（選択子の順、その中は文書順。複数に当たる要素は最初の選択子の位置）。
+  const DROPDOWN_SELECTOR_ALL = DROPDOWN_SELECTORS.join(', ');
   function _dropdowns() {
-    const set = new Set();
-    DROPDOWN_SELECTORS.forEach(selector => {
-      document.querySelectorAll(selector).forEach(el => set.add(el));
+    const found = document.querySelectorAll(DROPDOWN_SELECTOR_ALL);
+    if (!found.length) return [];
+    const groups = DROPDOWN_SELECTORS.map(() => []);
+    found.forEach(el => {
+      const index = DROPDOWN_SELECTORS.findIndex(selector => el.matches(selector));
+      if (index >= 0) groups[index].push(el);
     });
-    return [...set];
+    return groups.flat();
   }
 
   function _hideThemeUiMenu(menu) {

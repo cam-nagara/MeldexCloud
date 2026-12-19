@@ -852,6 +852,8 @@ function renderHistoryList() {
   if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
   const el = document.getElementById('rp-history-list');
   if (!el) return;
+  // 右側の非選択タブは、開いた時に最新の履歴を描く。独立パネルとボタン更新は従来どおり。
+  if (el.parentElement?.matches?.('#right-panel > #rp-history.rp-content:not(.active)')) return;
   const html = _historyPanelHtml('rp-history-filter');
   el.innerHTML = html;
 }
