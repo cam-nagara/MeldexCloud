@@ -2,7 +2,7 @@
   'use strict';
   const config = {
   "version": {
-    "semver": "0.7.1220",
+    "semver": "0.7.1221",
     "variant": "cloud-beta"
   },
   "cloudPublicUrl": "https://cam-nagara.github.io/MeldexCloud/",
@@ -17,13 +17,20 @@
   },
   "updateCheck": {
     "url": "",
-    "pageUrl": "https://github.com/cam-nagara/MeldexCloud/releases/tag/v0.7.1220"
+    "pageUrl": "https://github.com/cam-nagara/MeldexCloud/releases/tag/v0.7.1221"
   },
   "desktop": {
-    "currentVersion": "0.7.1220",
-    "downloadUrl": "https://github.com/cam-nagara/MeldexCloud/releases/download/v0.7.1220/Meldex-v0.7.1220.zip",
-    "releasesUrl": "https://github.com/cam-nagara/MeldexCloud/releases/tag/v0.7.1220",
+    "currentVersion": "0.7.1221",
+    "downloadUrl": "https://github.com/cam-nagara/MeldexCloud/releases/download/v0.7.1221/Meldex-v0.7.1221.zip",
+    "releasesUrl": "https://github.com/cam-nagara/MeldexCloud/releases/tag/v0.7.1221",
     "versions": [
+      {
+        "publishedAt": "2026-12-23",
+        "pageUrl": "https://github.com/cam-nagara/MeldexCloud/releases/tag/v0.7.1221",
+        "assetName": "Meldex-v0.7.1221.zip",
+        "downloadUrl": "https://github.com/cam-nagara/MeldexCloud/releases/download/v0.7.1221/Meldex-v0.7.1221.zip",
+        "version": "0.7.1221"
+      },
       {
         "publishedAt": "2026-12-23",
         "pageUrl": "https://github.com/cam-nagara/MeldexCloud/releases/tag/v0.7.1220",
