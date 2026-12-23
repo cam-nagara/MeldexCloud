@@ -1,3 +1,9 @@
+        }
+        if (!/\.(?:md|mel-board|mel-scenario|mel-sheet|mel-form|mel-map|mel-chat)$/i.test(sourceLocator)) {
+          continue;
+        }
+        const preverified = options.publishedSnapshots?.get?.(item.path) || null;
+        let text;
         let meta;
         if (preverified && typeof preverified.text === 'string' && preverified.id && preverified.rev) {
           text = preverified.text;

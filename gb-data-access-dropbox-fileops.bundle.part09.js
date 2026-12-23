@@ -1,3 +1,9 @@
+        },
+      }, { id: _randomId('ann'), now: _nowIso() });
+      const prepared = await imageAftercare.prepare(provider, targetPath, screenshotBytes, {
+        source: 'annotation-screenshot', filename: _basename(targetPath),
+        linkedWrite: { kind: 'annotation-record', payload: annRecord },
+      });
       let uploadMeta = null;
       if (prepared.publish_required) {
         try {
@@ -892,9 +898,3 @@
       internals._recordSavedFileBrowseMeta?.(provider, filePath, fastCandidate, fastWriteMeta, etag);
       await internals._flushBrowseMetaWrites?.();
       const historySyncPending = await _commitCloudFileEdit(fastHistory, etag);
-      return {
-        ok: true,
-        ...await _fileIdentityAndRevision(provider, filePath, null, etag, fastWriteMeta, fastCandidate),
-        ..._savedNoteMetadata(filePath, fastCandidate),
-        ...(body?.include_saved_content ? { saved_content: fastCandidate } : {}),
-        history_recorded: !historySyncPending,

@@ -1,3 +1,9 @@
+  const safeToken = _safeVersionName(token);
+  const adapter = await _managementAdapterForProvider(provider, window.MeldexSystemStorage.SystemStorageKind.VERSIONS, normalized);
+  await _awaitPendingEditFinalizations();
+  const records = await adapter.listDocuments(window.MeldexSystemStorage.SystemStorageKind.VERSIONS);
+  const subject = target.providerId || await _fileVersionSubject(provider, normalized);
+  const stableDocId = typeof _readTargetStableDocIdIfNeeded === 'function'
     ? await _readTargetStableDocIdIfNeeded(provider, normalized, records)
     : '';
   const matching = records.filter(row => _matchesFileVersionSubject(row.payload, normalized, subject, stableDocId)
@@ -892,9 +898,3 @@ async function _executeFolderLinkBatch(provider, operation, body, scopeId, finge
       throw new Error('フォルダリンクの再試行履歴が破損しています');
     }
     const previous = requestId ? state.requests.find(record => record.request_id === requestId) : null;
-    _assertFolderLinkRequestFingerprint(previous, operation, fingerprint, scopeId);
-    if (previous) return { ...state, result: previous.result };
-    const applied = _applyFolderLinkBatch(state.links, operation, validated, folderPath, folderId,
-      typeof _folderLinkPathKey === 'function' ? path => _folderLinkPathKey(provider, path) : undefined, providerFolderId);
-    const result = _folderLinkBatchSummary(operation, requestId, applied.results.concat(validationFailures));
-    const requests = requestId ? [...state.requests, {

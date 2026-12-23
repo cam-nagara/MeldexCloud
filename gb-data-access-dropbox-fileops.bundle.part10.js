@@ -1,3 +1,9 @@
+      return {
+        ok: true,
+        ...await _fileIdentityAndRevision(provider, filePath, null, etag, fastWriteMeta, fastCandidate),
+        ..._savedNoteMetadata(filePath, fastCandidate),
+        ...(body?.include_saved_content ? { saved_content: fastCandidate } : {}),
+        history_recorded: !historySyncPending,
         history_sync_pending: historySyncPending,
       };
     }
@@ -892,8 +898,3 @@
       if (!Array.isArray(hooks)) return _runPathMutationHooksSafe(event, warnings);
       const settled = await Promise.allSettled([...hooks].map(hook => Promise.resolve().then(() => hook(event))));
       const errors = settled.filter(row => row.status === 'rejected').map(row => row.reason);
-      if (errors.length) {
-        console.warn('[cloud-move] パス変更後の保護メタデータ更新に失敗しました', errors);
-        warnings.push({ stage: 'path-mutation-hooks', message: 'パス変更後の保護メタデータ更新に失敗しました', code: '' });
-      }
-    }

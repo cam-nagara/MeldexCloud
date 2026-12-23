@@ -558,7 +558,9 @@ async function _saveFileVersionAt(provider, path, options) {
   if (!readIdentity && (await _resolveEntryHandle(provider, normalized))?.kind !== 'file') {
     throw new Error(`ファイルが見つかりません: ${normalized}`);
   }
-  const textFile = _isTextLikePath(normalized);
+  // 標準の形式（.mscn / .mnot など）は ZIP。本文として文字に直すと中身が壊れ、その版を復元するとファイルが開けなくなる
+  // （M-014 の実測で発見）。バイト列のまま保存する。
+  const textFile = _isTextLikePath(normalized) && !window.MeldexDocumentPackage?.formatForPath?.(normalized);
   const versionName = _fileVersionName(normalized, options || {});
   const adapter = await _managementAdapterForProvider(provider, window.MeldexSystemStorage.SystemStorageKind.VERSIONS, normalized);
   const expectedRevision = String(options?.expectedRevision || '');
@@ -857,6 +859,10 @@ async function _restoreFileVersion(provider, path, version, options = {}) {
   const expected = String(options.if_match_etag || options.transport_revision?.token || '').trim();
   if (!expected || expected !== data.etag) throw Object.assign(new Error('復元対象が更新されました。再確認してください'), { status: 409 });
   _rejectProductionLegacyEntryContent(normalized, data.content || '');
+  // 以前の保存で文字として積まれた標準の形式の版は中身が壊れている。書き戻すとファイルが開けなくなるので復元しない。
+  if (!data.binary && window.MeldexDocumentPackage?.formatForPath?.(normalized)) {
+    throw Object.assign(new Error('この版は以前の保存方法で内容が壊れているため復元できません。現在のファイルは変更していません'), { status: 409 });
+  }
   let restoredContent = data.content || '';
   if (!data.binary) {
     const identity = window.MeldexDocumentIdentity;

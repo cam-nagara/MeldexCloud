@@ -1,3 +1,9 @@
+    _assertFolderLinkRequestFingerprint(previous, operation, fingerprint, scopeId);
+    if (previous) return { ...state, result: previous.result };
+    const applied = _applyFolderLinkBatch(state.links, operation, validated, folderPath, folderId,
+      typeof _folderLinkPathKey === 'function' ? path => _folderLinkPathKey(provider, path) : undefined, providerFolderId);
+    const result = _folderLinkBatchSummary(operation, requestId, applied.results.concat(validationFailures));
+    const requests = requestId ? [...state.requests, {
       request_id: requestId,
       operation,
       fingerprint,
@@ -892,9 +898,3 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           height: body?.height || null,
           source_file: sourceTarget ? _basename(sourceTarget) : null,
           ...(sourceLink?{source_link:sourceLink}:{}),
-        },
-      }, { id: _randomId('ann'), now: _nowIso() });
-      const prepared = await imageAftercare.prepare(provider, targetPath, screenshotBytes, {
-        source: 'annotation-screenshot', filename: _basename(targetPath),
-        linkedWrite: { kind: 'annotation-record', payload: annRecord },
-      });

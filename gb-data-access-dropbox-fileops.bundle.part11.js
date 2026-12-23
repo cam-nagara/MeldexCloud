@@ -1,3 +1,9 @@
+      if (errors.length) {
+        console.warn('[cloud-move] パス変更後の保護メタデータ更新に失敗しました', errors);
+        warnings.push({ stage: 'path-mutation-hooks', message: 'パス変更後の保護メタデータ更新に失敗しました', code: '' });
+      }
+    }
+
     function moveCompletion(plan, relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false }) {
       const { source, destination, provider_id: providerId, provider_rev: revision } = plan.selected.intent;
       const kind = plan.selected.intent.kind === 'directory' ? 'directory' : 'file';
@@ -892,9 +898,3 @@
             }
           }
         };
-        const runRefTails = async () => {
-          const refJobs = tails.referenceTails.splice(0);
-          if (!refJobs.length) return;
-          const execRefs = async () => {
-            for (const refJob of refJobs) {
-              try { await refJob(); }

@@ -1,3 +1,9 @@
+        const runRefTails = async () => {
+          const refJobs = tails.referenceTails.splice(0);
+          if (!refJobs.length) return;
+          const execRefs = async () => {
+            for (const refJob of refJobs) {
+              try { await refJob(); }
               catch (error) {
                 console.warn('[cloud-move] 移動後の参照更新を後で再試行します。', error);
                 try { referenceWorker.enqueue(); } catch (_) {}
@@ -892,9 +898,3 @@
             ...(publishedMeta ? { meta: publishedMeta } : {}),
           });
           continue;
-        }
-        if (!/\.(?:md|mel-board|mel-scenario|mel-sheet|mel-form|mel-map|mel-chat)$/i.test(sourceLocator)) {
-          continue;
-        }
-        const preverified = options.publishedSnapshots?.get?.(item.path) || null;
-        let text;
